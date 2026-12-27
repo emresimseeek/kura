@@ -3955,7 +3955,22 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			if mergedJob, mErr := isJobForMergedPull(ctx, q, j, firstNonEmpty(deref(j.RepoID), chosenRepoID), is.ID); mErr != nil {
 				return mErr
 			} else if mergedJob {
-				return s.endJobRow(ctx, q, systemActor, j, jobCanceled, pullMergedDetail, true)
+				keepReason, kErr := unreadNonPullInputReason(ctx, q, j.ID)
+				if kErr != nil {
+					return kErr
+				}
+				if keepReason == "" {
+					if err := s.endJobRow(ctx, q, systemActor, j, jobCanceled, pullMergedDetail, true); err != nil {
+						return err
+					}
+					return s.clearIdleIssueJobState(ctx, q, is.ID)
+				}
+				if err := s.detachJobFromMergedPull(ctx, q, &j, keepReason); err != nil {
+					return err
+				}
+				if repo != nil {
+					repo.MergeDefault = false
+				}
 			}
 			if repo != nil && lacksNeutralBranch(runnerObj.Version) && matchesNeutralBranch(chosenBranch, is.ID) {
 				if j.HandedAt != nil {

@@ -36,6 +36,8 @@ var (
 	ErrConflicts = errors.New("merge conflicts")
 	// ErrRemoteUnreachable means the remote git server could not be reached.
 	ErrRemoteUnreachable = errors.New("remote unreachable")
+	// ErrBranchDisappeared means the job branch existed on ls-remote but was removed before fetch completed.
+	ErrBranchDisappeared = errors.New("remote branch disappeared before fetch")
 
 	emailRe       = regexp.MustCompile(`(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}`)
 	urlUserinfoRe = regexp.MustCompile(`(?i)(https?://)[^\s/]+@`)
@@ -470,6 +472,9 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 				res.RemoteBranchDisappeared = true
 			}
 		}
+	}
+	if req.ReadOnly && res.RemoteBranchDisappeared {
+		return res, fmt.Errorf("%w: %s", ErrBranchDisappeared, req.Branch)
 	}
 	res.WorktreeDir = wtPath
 	res.DefaultOID = defaultOID

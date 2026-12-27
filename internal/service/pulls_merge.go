@@ -1109,8 +1109,83 @@ func (s *Service) handleAgentPullTransitions(ctx context.Context, v *gitVisit) e
 	return nil
 }
 
+var keepOnPullMergeInputKinds = []string{
+	"assigned", "answered", "message", "agent_message", "mentioned", "comment",
+	"child_done", "child_question", "child_failed",
+	inputKindTalkAgentAnswer, inputKindTalkNoAnswer,
+}
+
+func isUnstartedPullJob(j AgentJob) bool {
+	return j.TalkID == nil && j.Attempt == 0 &&
+		oneOf(j.Reason, "ci", "conflict", jobReasonPRComment, jobReasonReview, jobReasonReviewChanges)
+}
+
+func unreadNonPullInputReason(ctx context.Context, q *store.Q, jobID string) (string, error) {
+	var f filter
+	f.add("job_id = ? AND delivered_at IS NULL", jobID)
+	f.in("kind", keepOnPullMergeInputKinds)
+	var kinds []string
+	if err := q.Select(ctx, &kinds, `SELECT kind FROM agent_job_inputs WHERE `+f.String(), f.args...); err != nil || len(kinds) == 0 {
+		return "", err
+	}
+	for _, want := range keepOnPullMergeInputKinds {
+		if slices.Contains(kinds, want) {
+			return want, nil
+		}
+	}
+	return kinds[0], nil
+}
+
+func (s *Service) detachJobFromMergedPull(ctx context.Context, q *store.Q, j *AgentJob, keepReason string) error {
+	nextReason := j.Reason
+	if j.Reason != jobReasonReview && keepReason != "" {
+		nextReason = keepReason
+	}
+	if j.Reason != jobReasonReview {
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET reason = ?, pr_number = NULL, branch = '', head_sha = '', merge_default = FALSE, not_before = NULL WHERE id = ?`,
+			nextReason, j.ID); err != nil {
+			return err
+		}
+	} else {
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET pr_number = NULL, branch = '', head_sha = '', merge_default = FALSE WHERE id = ?`,
+			j.ID); err != nil {
+			return err
+		}
+	}
+	j.Reason = nextReason
+	j.PRNumber = nil
+	j.Branch = ""
+	j.HeadSHA = ""
+	j.MergeDefault = false
+	if j.State == jobQueued && !isWaitDetailText(j.Detail) {
+		s.wakeRunners(q, deref(j.RunnerID))
+	}
+	return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil)
+}
+
+func (s *Service) clearIdleIssueJobState(ctx context.Context, q *store.Q, issueID string) error {
+	var hasOpen bool
+	if err := q.Get(ctx, &hasOpen, `SELECT EXISTS (SELECT 1 FROM agent_jobs WHERE issue_id = ? AND state IN ('queued', 'running', 'waiting'))`, issueID); err != nil || hasOpen {
+		return err
+	}
+	var hasHold bool
+	if err := q.Get(ctx, &hasHold, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open' AND holds)`, issueID); err != nil || hasHold {
+		return err
+	}
+	n, err := q.ExecN(ctx, `UPDATE issues SET agent_state = NULL, agent_state_at = ? WHERE id = ? AND resolved_at IS NULL AND agent_state IN ('queued', 'waiting')`,
+		s.clock().UnixMilli(), issueID)
+	if err != nil || n == 0 {
+		return err
+	}
+	p, err := projectWith(ctx, q, issueID)
+	if err != nil {
+		return err
+	}
+	return s.announce(ctx, q, systemActor, issueEvent(p, issueID, "issue.updated"))
+}
+
 func isJobForMergedPull(ctx context.Context, q *store.Q, j AgentJob, repoID, issueID string) (bool, error) {
-	if j.TalkID != nil || repoID == "" || issueID == "" {
+	if !isUnstartedPullJob(j) || repoID == "" || issueID == "" {
 		return false, nil
 	}
 	if j.PRNumber != nil {
@@ -1130,19 +1205,21 @@ func isJobForMergedPull(ctx context.Context, q *store.Q, j AgentJob, repoID, iss
 	return false, nil
 }
 
-// cancelQueuedJobsForMergedPull cancels waiting and unhanded queued jobs that
-// belong to a merged pull request while leaving running author jobs alone so
-// post-merge unpushed-commit reporting still completes.
+// cancelQueuedJobsForMergedPull cancels waiting and unhanded queued unstarted
+// pull-request jobs that belong to a merged pull request while keeping jobs
+// with unread non-pull-request inputs (detached onto the next branch) and
+// leaving retried or interrupted/running author jobs alone.
 func (s *Service) cancelQueuedJobsForMergedPull(ctx context.Context, q *store.Q, repoID, issueID string, prNumber int64, branch string) error {
 	var jobs []AgentJob
-	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.issue_id = ? AND j.talk_id IS NULL
+	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.attempt = 0
+		AND j.reason IN ('ci', 'conflict', ?, ?, ?)
 		AND (j.state = 'waiting' OR (j.state = 'queued' AND j.handed_at IS NULL))
 		AND (j.repo_id IS NULL OR j.repo_id = ?)
 		AND (
 			j.pr_number = ?
 			OR (j.reason IN (?, ?) AND j.branch <> '' AND j.branch = ?)
 		)
-		ORDER BY j.id`, issueID, repoID, prNumber, jobReasonReview, jobReasonReviewChanges, branch); err != nil || len(jobs) == 0 {
+		ORDER BY j.id`, issueID, jobReasonPRComment, jobReasonReview, jobReasonReviewChanges, repoID, prNumber, jobReasonReview, jobReasonReviewChanges, branch); err != nil || len(jobs) == 0 {
 		return err
 	}
 	branchOnlyMerged := false
@@ -1152,14 +1229,29 @@ func (s *Service) cancelQueuedJobsForMergedPull(ctx context.Context, q *store.Q,
 			return err
 		}
 	}
+	canceledAny := false
 	for _, j := range jobs {
 		byPR := j.PRNumber != nil && *j.PRNumber == prNumber
 		if !byPR && !branchOnlyMerged {
 			continue
 		}
+		keepReason, err := unreadNonPullInputReason(ctx, q, j.ID)
+		if err != nil {
+			return err
+		}
+		if keepReason != "" {
+			if err := s.detachJobFromMergedPull(ctx, q, &j, keepReason); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := s.endJobRow(ctx, q, systemActor, j, jobCanceled, pullMergedDetail, true); err != nil {
 			return err
 		}
+		canceledAny = true
+	}
+	if canceledAny {
+		return s.clearIdleIssueJobState(ctx, q, issueID)
 	}
 	return nil
 }
@@ -1174,7 +1266,8 @@ func (s *Service) cancelQueuedJobsForMergedPulls(ctx context.Context, v *gitVisi
 	if err := s.DB.Q().Select(ctx, &rows, `SELECT DISTINCT ap.issue_id, ap.pr_number, ap.branch
 		FROM agent_pulls ap
 		JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
-		JOIN agent_jobs j ON j.issue_id = ap.issue_id AND j.talk_id IS NULL
+		JOIN agent_jobs j ON j.issue_id = ap.issue_id AND j.talk_id IS NULL AND j.attempt = 0
+			AND j.reason IN ('ci', 'conflict', ?, ?, ?)
 			AND (j.state = 'waiting' OR (j.state = 'queued' AND j.handed_at IS NULL))
 			AND (j.repo_id IS NULL OR j.repo_id = ap.repo_id)
 			AND (
@@ -1182,7 +1275,7 @@ func (s *Service) cancelQueuedJobsForMergedPulls(ctx context.Context, v *gitVisi
 				OR (j.reason IN (?, ?) AND j.branch <> '' AND j.branch = ap.branch)
 			)
 		WHERE ap.repo_id = ? AND gc.state = 'merged'
-		ORDER BY ap.issue_id, ap.pr_number`, jobReasonReview, jobReasonReviewChanges, v.repo.ID); err != nil || len(rows) == 0 {
+		ORDER BY ap.issue_id, ap.pr_number`, jobReasonPRComment, jobReasonReview, jobReasonReviewChanges, jobReasonReview, jobReasonReviewChanges, v.repo.ID); err != nil || len(rows) == 0 {
 		return err
 	}
 	for _, r := range rows {

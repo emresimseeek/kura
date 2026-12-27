@@ -943,11 +943,15 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 		}
 		e.ok(e.RunnerEnd(ctx, ra, extJob.ID, RunnerEndInput{Attempt: extJob.Attempt, Outcome: "done"}))
 
-		// 3. A queued job referencing an already-merged PR is canceled at handoff instead of handed out.
+		// 3. A queued unstarted PR job referencing an already-merged PR is canceled at handoff
+		// and clears an idle issue agent_state.
+		isHandoff := e.issue("Handoff cancels idle PR job", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
+		e.sql(`UPDATE agent_jobs SET state = 'canceled', ended_at = ? WHERE issue_id = ?`, now, isHandoff.ID)
+		e.sql(`UPDATE issues SET agent_state = ? WHERE id = ?`, agentQueued, isHandoff.ID)
 		handoffStaleID := storeID()
 		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, created_at)
 			VALUES (?, ?, ?, ?, ?, 'codex', 'pr_comment', 'queued', 0, '', ?, ?, ?, ?, ?)`,
-			handoffStaleID, worker.AgentID, isRun.ID, e.p.ID, runnerID, repoID, wJob.Repo.Branch, pr1.Number, h1, now)
+			handoffStaleID, worker.AgentID, isHandoff.ID, e.p.ID, runnerID, repoID, wJob.Repo.Branch, pr1.Number, h1, now)
 		p := must(e.PollRunner(ctx, ra, RunnerPollInput{
 			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
 			Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
@@ -961,8 +965,13 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 		if jState != jobCanceled || jDetail != pullMergedDetail {
 			t.Fatalf("expected handoff-canceled job (%q), got state=%q detail=%q", pullMergedDetail, jState, jDetail)
 		}
+		var handoffAgentState *string
+		e.ok(e.DB.Q().Get(ctx, &handoffAgentState, `SELECT agent_state FROM issues WHERE id = ?`, isHandoff.ID))
+		if handoffAgentState != nil {
+			t.Fatalf("expected idle issue agent_state cleared after handoff cancel, got %q", *handoffAgentState)
+		}
 
-		// 4. claimAndMergePull cancels a queued review job in the same transaction.
+		// 4. claimAndMergePull cancels a waiting review job in the same transaction and clears idle agent_state.
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMerge: ptr(mergeTopAgent)}))(t)
 		isMerge := e.issue("Merge cancels review job", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
 		mJob := handoffOneJob(t, e, ra, "inst-1")
@@ -983,6 +992,7 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, head_sha, created_at)
 			VALUES (?, ?, ?, ?, ?, 'codex', 'review', 'waiting', 0, 'Waiting', ?, ?, ?, ?)`,
 			mRevID, revAgent.UserID, isMerge.ID, e.p.ID, runnerID, repoID, mJob.Repo.Branch, h3, now)
+		e.sql(`UPDATE issues SET agent_state = ? WHERE id = ?`, agentWaiting, isMerge.ID)
 		must(e.PostTalkMessage(ctx, e.owner, e.p.ID, lead.AgentID, "Merge PR3"))(t)
 		leadTalk := handoffOneJob(t, e, ra, "inst-1")
 		leadActor := actorForJob(t, e, lead.AgentID, leadTalk.ID)
@@ -992,7 +1002,172 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 		if jState != jobCanceled || jDetail != pullMergedDetail {
 			t.Fatalf("expected merge_pull_request to cancel waiting review job (%q), got state=%q detail=%q", pullMergedDetail, jState, jDetail)
 		}
+		var mergeAgentState *string
+		e.ok(e.DB.Q().Get(ctx, &mergeAgentState, `SELECT agent_state FROM issues WHERE id = ?`, isMerge.ID))
+		if mergeAgentState != nil {
+			t.Fatalf("expected idle issue agent_state cleared after merge canceled last review job, got %q", *mergeAgentState)
+		}
+		e.sql(`UPDATE agent_job_inputs SET delivered_at = ? WHERE job_id = ?`, now, leadTalk.ID)
 		e.ok(e.RunnerEnd(ctx, ra, leadTalk.ID, RunnerEndInput{Attempt: leadTalk.Attempt, Outcome: "done"}))
+
+		// 5. External merge clearing the last open job clears agent_state, while a job with an unread
+		// human message/comment stays open detached onto the next branch.
+		isLast := e.issue("External merge clears idle state", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
+		lastJob := handoffOneJob(t, e, ra, "inst-1")
+		if lastJob.Repo == nil {
+			t.Fatalf("expected repo job for %s, got id=%s reason=%s issue=%q", isLast.ID, lastJob.ID, lastJob.Reason, lastJob.Issue.ID)
+		}
+		must(e.PollRunner(ctx, ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Running: []RunnerRunningRef{{Job: lastJob.ID, Attempt: lastJob.Attempt}},
+		}))(t)
+		repo.Branch(lastJob.Repo.Branch, "main")
+		h4 := repo.Commit(lastJob.Repo.Branch, "worker", "Last job work")
+		pr4 := must(e.RunnerPullRequest(ctx, ra, lastJob.ID, RunnerPullRequestInput{
+			Attempt: lastJob.Attempt, Branch: lastJob.Repo.Branch, Head: h4, Title: "Last job", Body: "Done",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, lastJob.ID, RunnerEndInput{Attempt: lastJob.Attempt, Outcome: "done"}))
+		lastCIID := storeID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'ci', 'queued', 0, '', ?, ?, ?, ?, ?)`,
+			lastCIID, worker.AgentID, isLast.ID, e.p.ID, runnerID, repoID, lastJob.Repo.Branch, pr4.Number, h4, now)
+		e.sql(`UPDATE issues SET agent_state = ? WHERE id = ?`, agentQueued, isLast.ID)
+		repo.Merge(pr4.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		e.ok(e.DB.Q().Get(ctx, &jState, `SELECT state FROM agent_jobs WHERE id = ?`, lastCIID))
+		if jState != jobCanceled {
+			t.Fatalf("expected last queued ci job canceled, got %q", jState)
+		}
+		var lastAgentState *string
+		e.ok(e.DB.Q().Get(ctx, &lastAgentState, `SELECT agent_state FROM issues WHERE id = ?`, isLast.ID))
+		if lastAgentState != nil {
+			t.Fatalf("expected idle issue agent_state cleared after external merge canceled last job, got %q", *lastAgentState)
+		}
+
+		// Queued ci job carrying an unread comment stays open, is detached, and hands out on the next branch.
+		isKeep := e.issue("Keep job with human comment", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
+		keepJob := handoffOneJob(t, e, ra, "inst-1")
+		must(e.PollRunner(ctx, ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Running: []RunnerRunningRef{{Job: keepJob.ID, Attempt: keepJob.Attempt}},
+		}))(t)
+		repo.Branch(keepJob.Repo.Branch, "main")
+		h5 := repo.Commit(keepJob.Repo.Branch, "worker", "Commented work")
+		pr5 := must(e.RunnerPullRequest(ctx, ra, keepJob.ID, RunnerPullRequestInput{
+			Attempt: keepJob.Attempt, Branch: keepJob.Repo.Branch, Head: h5, Title: "Commented", Body: "Done",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, keepJob.ID, RunnerEndInput{Attempt: keepJob.Attempt, Outcome: "done"}))
+		keepCIID := storeID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'ci', 'queued', 0, '', ?, ?, ?, ?, ?)`,
+			keepCIID, worker.AgentID, isKeep.ID, e.p.ID, runnerID, repoID, keepJob.Repo.Branch, pr5.Number, h5, now)
+		e.sql(`UPDATE issues SET agent_state = ? WHERE id = ?`, agentQueued, isKeep.ID)
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, author_id, created_at) VALUES (?, ?, 'comment', 'Please also do X', ?, ?)`,
+			storeID(), keepCIID, e.owner.UserID, now)
+		repo.Merge(pr5.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		var keptRow struct {
+			State  string `db:"state"`
+			Reason string `db:"reason"`
+			Branch string `db:"branch"`
+			Head   string `db:"head_sha"`
+			PR     *int64 `db:"pr_number"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &keptRow, `SELECT state, reason, branch, head_sha, pr_number FROM agent_jobs WHERE id = ?`, keepCIID))
+		if keptRow.State != jobQueued || keptRow.Reason != "comment" || keptRow.Branch != "" || keptRow.Head != "" || keptRow.PR != nil {
+			t.Fatalf("expected queued ci job with unread comment detached, got %+v", keptRow)
+		}
+		nextKeep := handoffOneJob(t, e, ra, "inst-1")
+		if nextKeep.ID != keepCIID || nextKeep.Reason != "comment" || nextKeep.Repo.Branch == keepJob.Repo.Branch {
+			t.Fatalf("expected detached job handed out on next branch, got id=%q reason=%q branch=%q (old=%q)",
+				nextKeep.ID, nextKeep.Reason, nextKeep.Repo.Branch, keepJob.Repo.Branch)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = 'comment' AND body = 'Please also do X' AND delivered_at IS NULL`, keepCIID); n != 1 {
+			t.Fatalf("expected unread comment preserved on detached job, got %d", n)
+		}
+		e.sql(`UPDATE agent_job_inputs SET delivered_at = ? WHERE job_id = ?`, now, nextKeep.ID)
+		e.ok(e.RunnerEnd(ctx, ra, nextKeep.ID, RunnerEndInput{Attempt: nextKeep.Attempt, Outcome: "done"}))
+
+		// Queued job with unread message arriving before handoff (when ReadGitRepos hasn't run yet)
+		// also stays open and detaches at handoff onto the next branch.
+		e.sql(`UPDATE git_changes SET state = 'merged' WHERE repo_id = ? AND number = ?`, repoID, pr5.Number)
+		handoffKeepID := storeID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'ci', 'queued', 0, '', ?, ?, ?, ?, ?)`,
+			handoffKeepID, worker.AgentID, isKeep.ID, e.p.ID, runnerID, repoID, keepJob.Repo.Branch, pr5.Number, h5, now)
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, author_id, created_at) VALUES (?, ?, 'message', 'Please follow up', ?, ?)`,
+			storeID(), handoffKeepID, e.owner.UserID, now)
+		nextHandoffKeep := handoffOneJob(t, e, ra, "inst-1")
+		if nextHandoffKeep.ID != handoffKeepID || nextHandoffKeep.Reason != "message" || nextHandoffKeep.Repo.Branch == keepJob.Repo.Branch {
+			t.Fatalf("expected handoff to detach job with unread message onto next branch, got id=%q reason=%q branch=%q (old=%q)",
+				nextHandoffKeep.ID, nextHandoffKeep.Reason, nextHandoffKeep.Repo.Branch, keepJob.Repo.Branch)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = 'message' AND body = 'Please follow up' AND delivered_at IS NULL`, handoffKeepID); n != 1 {
+			t.Fatalf("expected unread message preserved on handoff-detached job, got %d", n)
+		}
+		e.sql(`UPDATE agent_job_inputs SET delivered_at = ? WHERE job_id = ?`, now, nextHandoffKeep.ID)
+		e.ok(e.RunnerEnd(ctx, ra, nextHandoffKeep.ID, RunnerEndInput{Attempt: nextHandoffKeep.Attempt, Outcome: "done"}))
+
+		// 6. Retrying a waiting job after merge continues on the next branch instead of being canceled.
+		isRetry := e.issue("Retry waiting job after merge", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
+		retryWaitJob := handoffOneJob(t, e, ra, "inst-1")
+		must(e.PollRunner(ctx, ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Running: []RunnerRunningRef{{Job: retryWaitJob.ID, Attempt: retryWaitJob.Attempt}},
+		}))(t)
+		repo.Branch(retryWaitJob.Repo.Branch, "main")
+		h6 := repo.Commit(retryWaitJob.Repo.Branch, "worker", "Retry work")
+		pr6 := must(e.RunnerPullRequest(ctx, ra, retryWaitJob.ID, RunnerPullRequestInput{
+			Attempt: retryWaitJob.Attempt, Branch: retryWaitJob.Repo.Branch, Head: h6, Title: "Retry", Body: "Done",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, retryWaitJob.ID, RunnerEndInput{Attempt: retryWaitJob.Attempt, Outcome: "waiting", Detail: "Waiting for person"}))
+		repo.Merge(pr6.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		retried := must(e.RetryJob(ctx, e.owner, retryWaitJob.ID))(t)
+		if retried.State != jobQueued || retried.Reason != "retry" {
+			t.Fatalf("expected retried waiting job queued with reason=retry, got %+v", retried)
+		}
+		nextRetry := handoffOneJob(t, e, ra, "inst-1")
+		if nextRetry.ID != retryWaitJob.ID || nextRetry.Repo.Branch == retryWaitJob.Repo.Branch {
+			t.Fatalf("expected retried job handed out on next branch, got id=%q branch=%q (old=%q)",
+				nextRetry.ID, nextRetry.Repo.Branch, retryWaitJob.Repo.Branch)
+		}
+		e.ok(e.RunnerEnd(ctx, ra, nextRetry.ID, RunnerEndInput{Attempt: nextRetry.Attempt, Outcome: "done"}))
+
+		// 7. An interrupted author job (attempt > 0, reason = resume) whose PR merges before
+		// re-handoff stays queued and is handed back out so local unpushed commits can be reported.
+		isResume := e.issue("Interrupted author job merged before resume", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
+		resJob := handoffOneJob(t, e, ra, "inst-1")
+		must(e.PollRunner(ctx, ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Running: []RunnerRunningRef{{Job: resJob.ID, Attempt: resJob.Attempt}},
+		}))(t)
+		repo.Branch(resJob.Repo.Branch, "main")
+		h7 := repo.Commit(resJob.Repo.Branch, "worker", "Resume work")
+		pr7 := must(e.RunnerPullRequest(ctx, ra, resJob.ID, RunnerPullRequestInput{
+			Attempt: resJob.Attempt, Branch: resJob.Repo.Branch, Head: h7, Title: "Resume", Body: "Done",
+		}))(t)
+		// Simulate the runner interruption update.
+		e.sql(`UPDATE agent_jobs SET state = 'queued', interrupts = 1, reason = 'resume',
+			detail = 'Interrupted; resuming', instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, not_before = NULL WHERE id = ?`, resJob.ID)
+		repo.Merge(pr7.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		e.ok(e.DB.Q().Get(ctx, &jState, `SELECT state FROM agent_jobs WHERE id = ?`, resJob.ID))
+		if jState != jobQueued {
+			t.Fatalf("expected interrupted author job to stay queued after merge, got %q", jState)
+		}
+		resumed := handoffOneJob(t, e, ra, "inst-1")
+		if resumed.ID != resJob.ID || resumed.Attempt != resJob.Attempt+1 {
+			t.Fatalf("expected interrupted author job re-handed out with next attempt, got id=%q attempt=%d (want id=%q attempt=%d)",
+				resumed.ID, resumed.Attempt, resJob.ID, resJob.Attempt+1)
+		}
+		e.ok(e.RunnerEnd(ctx, ra, resumed.ID, RunnerEndInput{Attempt: resumed.Attempt, Outcome: "stopped"}))
+		_ = isRetry
+		_ = isResume
 	})
 }
 

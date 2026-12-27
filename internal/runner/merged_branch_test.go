@@ -18,11 +18,8 @@ import (
 	"github.com/emresimseeek/kura/internal/runner/program"
 )
 
-func TestPrepareRepoSkipsStartWhenDeletedBranchIsMerged(t *testing.T) {
-	fs := newFakeServer(t, "kura_runner_delmerged")
-	fs.gitPushMerged = true
-	const issueID, branch = "01a2b58a-aa4e-772f-bb16-a1b6816702fe", "kura/a1b6816702fe"
-
+func setupDisappearingBranchRemote(t *testing.T, branch, token string) (string, *httptest.Server, *atomic.Int32) {
+	t.Helper()
 	root := t.TempDir()
 	bare := filepath.Join(root, "acme", "merged-start.git")
 	if err := os.MkdirAll(filepath.Dir(bare), 0o700); err != nil {
@@ -48,7 +45,7 @@ func TestPrepareRepoSkipsStartWhenDeletedBranchIsMerged(t *testing.T) {
 	var infoRefs atomic.Int32
 	gitSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, p, ok := r.BasicAuth()
-		if !ok || u != "x-access-token" || p != fs.gitToken {
+		if !ok || u != "x-access-token" || p != token {
 			w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
 			http.Error(w, "unauth", http.StatusUnauthorized)
 			return
@@ -87,13 +84,32 @@ func TestPrepareRepoSkipsStartWhenDeletedBranchIsMerged(t *testing.T) {
 		}
 	}))
 	t.Cleanup(gitSrv.Close)
+	return gitSrv.URL + "/acme/merged-start.git", gitSrv, &infoRefs
+}
+
+func runDisappearingBranchJob(t *testing.T, reason string, pushMerged bool) (EndRequest, int32, int32, int, int, []StepsRequest, string) {
+	t.Helper()
+	fs := newFakeServer(t, "kura_runner_delmerged")
+	fs.gitPushMerged = pushMerged
+	const issueID, branch = "01a2b58a-aa4e-772f-bb16-a1b6816702fe", "kura/a1b6816702fe"
+	cloneURL, _, infoRefs := setupDisappearingBranchRemote(t, branch, fs.gitToken)
 
 	var progStarts atomic.Int32
 	prog := &fakeProgram{
 		name: program.Codex,
 		onStart: func(_ context.Context, _ program.Spec) (*fakeSession, error) {
 			progStarts.Add(1)
-			return newFakeSession("should-not-start"), nil
+			sess := newFakeSession("started")
+			sess.res = program.Result{Outcome: program.Done}
+			sess.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(10)}
+			go func() {
+				select {
+				case <-sess.finishCh:
+				case <-sess.stopCh:
+				}
+				close(sess.events)
+			}()
+			return sess, nil
 		},
 	}
 
@@ -102,12 +118,13 @@ func TestPrepareRepoSkipsStartWhenDeletedBranchIsMerged(t *testing.T) {
 		if polls.Add(1) == 1 {
 			_ = json.NewEncoder(w).Encode(PollResponse{
 				Jobs: []Job{{
-					ID: "job-del-merged", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
-					Issue:   JobIssue{ID: issueID, Key: "KUR-292", Title: "Deleted after merge"},
+					ID: "job-del-" + reason, Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Reason:  reason,
+					Issue:   JobIssue{ID: issueID, Key: "KUR-292", Title: "Deleted between list and fetch"},
 					Project: JobProject{ID: "p1", Key: "KUR", Rights: RightsPullRequest},
 					Program: program.Codex,
 					Repo: &JobRepo{
-						Name: "acme/merged-start", CloneURL: gitSrv.URL + "/acme/merged-start.git",
+						Name: "acme/merged-start", CloneURL: cloneURL,
 						DefaultBranch: "main", Branch: branch, ExpectNewBranch: false,
 					},
 				}},
@@ -118,8 +135,9 @@ func TestPrepareRepoSkipsStartWhenDeletedBranchIsMerged(t *testing.T) {
 		return true
 	}
 
+	runnerDir := t.TempDir()
 	r, err := New(Options{
-		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_delmerged", Name: "r"},
+		Dir: runnerDir, Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_delmerged", Name: "r"},
 		Programs:       map[string]program.Program{program.Codex: prog},
 		StepFlushDelay: time.Millisecond,
 		IdlePollPause:  time.Millisecond,
@@ -138,18 +156,6 @@ func TestPrepareRepoSkipsStartWhenDeletedBranchIsMerged(t *testing.T) {
 	fs.atEnd(cancel)()
 	<-done
 
-	if progStarts.Load() != 0 {
-		t.Fatalf("expected agent program not to start for merged branch, started %d times", progStarts.Load())
-	}
-	if end.Outcome != OutcomeStopped {
-		t.Fatalf("expected OutcomeStopped when branch was merged, got %+v", end)
-	}
-	if !strings.Contains(end.Detail, "already merged") {
-		t.Fatalf("expected detail to mention already merged, got %q", end.Detail)
-	}
-	if got := infoRefs.Load(); got != 4 {
-		t.Fatalf("expected 4 info/refs calls (list, failed fetch, relist, fetch default), got %d", got)
-	}
 	fs.mu.Lock()
 	var readReqs, pushReqs int
 	for _, g := range fs.gitReqs {
@@ -159,17 +165,91 @@ func TestPrepareRepoSkipsStartWhenDeletedBranchIsMerged(t *testing.T) {
 			pushReqs++
 		}
 	}
-	var stepBatches []StepsRequest
-	stepBatches = append(stepBatches, fs.steps...)
+	stepBatches := append([]StepsRequest(nil), fs.steps...)
 	fs.mu.Unlock()
-	if readReqs != 1 || pushReqs != 1 {
-		t.Fatalf("expected 1 read and 1 push token request, got read=%d push=%d", readReqs, pushReqs)
-	}
-	for _, b := range stepBatches {
-		for _, st := range b.Steps {
-			if st.Title == "Repository setup failed" {
-				t.Fatalf("unexpected Repository setup failed step: %+v", st)
+	return end, progStarts.Load(), infoRefs.Load(), readReqs, pushReqs, stepBatches, runnerDir
+}
+
+func TestPrepareRepoSkipsStartWhenDeletedBranchIsMerged(t *testing.T) {
+	t.Run("merged_write_job_skips_start", func(t *testing.T) {
+		end, starts, infoRefs, readReqs, pushReqs, stepBatches, _ := runDisappearingBranchJob(t, "assigned", true)
+		if starts != 0 {
+			t.Fatalf("expected agent program not to start for merged branch, started %d times", starts)
+		}
+		if end.Outcome != OutcomeStopped {
+			t.Fatalf("expected OutcomeStopped when branch was merged, got %+v", end)
+		}
+		if !strings.Contains(end.Detail, "already merged") {
+			t.Fatalf("expected detail to mention already merged, got %q", end.Detail)
+		}
+		if infoRefs != 4 {
+			t.Fatalf("expected 4 info/refs calls (list, failed fetch, relist, fetch default), got %d", infoRefs)
+		}
+		if readReqs != 1 || pushReqs != 1 {
+			t.Fatalf("expected 1 read and 1 push token request, got read=%d push=%d", readReqs, pushReqs)
+		}
+		for _, b := range stepBatches {
+			for _, st := range b.Steps {
+				if st.Title == "Repository setup failed" {
+					t.Fatalf("unexpected Repository setup failed step: %+v", st)
+				}
 			}
 		}
-	}
+	})
+
+	t.Run("unmerged_write_job_still_starts", func(t *testing.T) {
+		end, starts, infoRefs, readReqs, pushReqs, stepBatches, _ := runDisappearingBranchJob(t, "assigned", false)
+		if starts != 1 {
+			t.Fatalf("expected agent program to start when branch disappeared without merge, started %d times (end=%+v)", starts, end)
+		}
+		if end.Outcome != OutcomeDone {
+			t.Fatalf("expected OutcomeDone when push token granted, got %+v", end)
+		}
+		if infoRefs != 4 {
+			t.Fatalf("expected 4 info/refs calls (list, failed fetch, relist, fetch default), got %d", infoRefs)
+		}
+		if readReqs != 1 || pushReqs != 1 {
+			t.Fatalf("expected 1 read and 1 push token request, got read=%d push=%d", readReqs, pushReqs)
+		}
+		for _, b := range stepBatches {
+			for _, st := range b.Steps {
+				if st.Title == "Repository setup failed" {
+					t.Fatalf("unexpected Repository setup failed step: %+v", st)
+				}
+			}
+		}
+	})
+
+	t.Run("review_job_stops_without_starting_or_creating_branch", func(t *testing.T) {
+		end, starts, infoRefs, readReqs, pushReqs, stepBatches, runnerDir := runDisappearingBranchJob(t, "review", true)
+		if starts != 0 {
+			t.Fatalf("expected review program not to start when branch disappeared, started %d times", starts)
+		}
+		if end.Outcome != OutcomeStopped {
+			t.Fatalf("expected OutcomeStopped for review job with disappeared branch, got %+v", end)
+		}
+		if !strings.Contains(end.Detail, "disappeared before fetch") {
+			t.Fatalf("expected detail to mention disappeared before fetch, got %q", end.Detail)
+		}
+		if infoRefs != 4 {
+			t.Fatalf("expected 4 info/refs calls (list, failed fetch, relist, fetch default), got %d", infoRefs)
+		}
+		if readReqs != 1 || pushReqs != 0 {
+			t.Fatalf("expected 1 read and 0 push token requests for review job, got read=%d push=%d", readReqs, pushReqs)
+		}
+		bareDir := filepath.Join(runnerDir, "repos", "acme", "merged-start.git")
+		if err := exec.Command("git", "--git-dir", bareDir, "show-ref", "--verify", "--quiet", "refs/remotes/origin/main").Run(); err != nil {
+			t.Fatalf("expected bare repo %s with origin/main to exist: %v", bareDir, err)
+		}
+		if err := exec.Command("git", "--git-dir", bareDir, "show-ref", "--verify", "--quiet", "refs/heads/kura/a1b6816702fe").Run(); err == nil {
+			t.Fatalf("expected review job not to create local branch ref in %s", bareDir)
+		}
+		for _, b := range stepBatches {
+			for _, st := range b.Steps {
+				if st.Title == "Repository setup failed" {
+					t.Fatalf("unexpected Repository setup failed step: %+v", st)
+				}
+			}
+		}
+	})
 }

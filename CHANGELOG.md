@@ -9,7 +9,9 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
-- A job whose branch is deleted by a merge between listing and fetching no longer fails as `remote unreachable`: the runner lists the remote once more and fetches only the default branch. When the pull request is already merged, the runner skips starting the program, `failed`/`time` ends on that branch are recorded as `stopped` without waking the agent above, and waiting or unhanded queued jobs tied to that pull request are canceled with `"The pull request was merged"`.
+- A job whose branch is deleted by a merge between listing and fetching no longer fails as `remote unreachable`: the runner lists the remote once more and fetches only the default branch. Read-only jobs whose branch disappeared before fetch end as `stopped` without starting the program; write jobs probe once and skip starting when the pull request is already merged. `failed`/`time` ends on an already-merged branch are recorded as `stopped` without waking the agent above. Unstarted queued or waiting pull-request jobs (`ci`, `conflict`, `pr_comment`, `review`, `review_changes`) tied to a merged pull request are canceled with `"The pull request was merged"` (clearing an idle `queued`/`waiting` issue state), while jobs carrying unread messages, comments, mentions, answers, or assignments stay open detached from the merged pull request and retried or interrupted author jobs stay open.
+- A job of Claude Code ends when the program read several messages at once. It reports them as one text, and the runner went on waiting for them up to
+  the time limit of the job.
 
 ## [2.4.5] - 2026-12-27
 
