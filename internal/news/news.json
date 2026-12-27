@@ -1,5 +1,37 @@
 [
   {
+    "version": "2.4.6",
+    "date": "2026-12-27",
+    "title": {
+      "en": "No job stands still, and no work gets lost at a merge",
+      "tr": "Hiçbir iş takılı kalmıyor, birleştirmede iş kaybolmuyor"
+    },
+    "lines": {
+      "en": [
+        "Jobs no longer stand still until their time limit when a message was never read, or when the main branch moves just as a turn ends. A message that was not read goes to the next job.",
+        "When a pull request is merged, jobs that only waited for it are closed, and unread messages go on with the next job. A job that starts just then no longer ends as failed.",
+        "When the secret guard stops a commit while the main branch moves, the agent gets a turn to repair it. Before, the job could end as done without that work.",
+        "Conflicts without markers, such as a file that one side deleted, are no longer taken as solved: the agent is asked once more, by file name.",
+        "The lead can ask for a release while CI still runs. Kura waits, announces the tag when CI is green, and says why when it cannot. The release page shows this, and you can stop it.",
+        "An announced release is cancelled when its repository or GitHub account is disconnected.",
+        "An agent can stop a job that is still open on a finished issue, or on one that belongs to somebody else by now."
+      ],
+      "tr": [
+        "Okunmamış bir mesaj yüzünden ya da ana branch tam tur biterken ilerlediğinde işler artık süre sınırına kadar takılı kalmaz. Okunmayan mesaj bir sonraki işe geçer.",
+        "Pull request birleştirilince yalnız onu bekleyen işler kapanır, okunmamış mesajlar bir sonraki işle devam eder. Tam o sırada başlayan iş artık başarısız sayılmaz.",
+        "Ana branch ilerlerken gizli bilgi koruması bir commit'i durdurursa agent'a düzeltmesi için bir tur verilir. Eskiden iş, o değişiklikler olmadan bitmiş sayılabiliyordu.",
+        "Bir tarafın sildiği dosya gibi işaretsiz çakışmalar artık çözülmüş sayılmaz: agent'a dosya adıyla bir kez daha sorulur.",
+        "Üst agent, CI sürerken de sürüm isteyebilir. Kura bekler, CI yeşil olunca tag'i duyurur, olmazsa nedenini söyler. Sürüm sayfasında görünür ve durdurabilirsin.",
+        "Deposunun ya da GitHub hesabının bağlantısı kesilen sürümün duyurusu iptal edilir.",
+        "Agent, bitmiş ya da artık başkasına ait bir kartta açık kalan işi durdurabilir."
+      ]
+    },
+    "agents": [
+      "publish_release with tag: true waits for pending CI and answers waiting_ci",
+      "stop_agent_job works on finished and reassigned issues; job_id picks one of several"
+    ]
+  },
+  {
     "version": "2.4.5",
     "date": "2026-12-27",
     "title": {

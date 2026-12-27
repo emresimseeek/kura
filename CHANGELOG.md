@@ -7,6 +7,13 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+## [2.4.6] - 2026-12-27
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.4.5 fails no request. One migration (`0060_release_tag_waits.sql`) adds a table, so the schema only grows.
+- Most repairs are in the runner and the build worker. Update them with the server; no new file is needed beside `compose.yaml`.
+
 ### Changed
 
 - Calling `publish_release` with `tag: true` while CI still runs on the head commit now keeps the request (`waiting_ci`) instead of refusing with `ci_pending`. Once CI turns green, Kura announces the tag automatically with the full waiting time; if CI fails, times out after 24 hours, the branch moves, or an issue reopens, Kura cancels the request and notifies the lead. People see the waiting state on the release page and can stop it.
@@ -1073,6 +1080,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.4.6]: https://github.com/emresimseeek/kura/releases/tag/v2.4.6
 [2.4.5]: https://github.com/emresimseeek/kura/releases/tag/v2.4.5
 [2.4.4]: https://github.com/emresimseeek/kura/releases/tag/v2.4.4
 [2.4.3]: https://github.com/emresimseeek/kura/releases/tag/v2.4.3
