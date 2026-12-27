@@ -344,6 +344,9 @@ func TestLinuxWallIsolationGraceAndSetsid(t *testing.T) {
 		}
 		t.Skipf("bwrap unavailable in this container: %s", probe.Detail)
 	}
+	if probe.HostnameBlocked {
+		t.Fatalf("expected sethostname allowed in nested bwrap without container profile, got HostnameBlocked=true")
+	}
 
 	base := t.TempDir()
 	home := filepath.Join(base, "home")
