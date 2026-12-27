@@ -259,6 +259,7 @@ export const planning: Translation<typeof english> = {
   "inbox.moved": "{count} issue pull request ile ilerledi",
   "inbox.approval": "onayını bekliyor",
   "inbox.quiet": "agent'ından ses çıkmıyor",
+  "inbox.unpushedAfterMerge": "birleştirme sonrası commit kaldı",
   "inbox.asked": "bir soru sordu",
   "inbox.planned": "bir plan sundu",
   "inbox.questionTitle": "Soru",

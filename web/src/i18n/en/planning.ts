@@ -287,6 +287,7 @@ export const planning = {
   },
   "inbox.approval": "needs your approval",
   "inbox.quiet": "its agent has gone quiet",
+  "inbox.unpushedAfterMerge": "commits left after merge",
   "inbox.asked": "asked a question",
   "inbox.planned": "handed in a plan",
   "inbox.questionTitle": "Question",

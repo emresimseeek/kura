@@ -1923,7 +1923,7 @@ type NotificationQuery struct {
 // notificationEvents tells the events behind each kind of notification, as
 // notify sorts them.
 var notificationEvents = map[string]string{
-	"assigned":              "e.field = 'assignee_id' OR e.kind IN ('agent.approval_needed', 'agent.quiet', 'agent.asked', 'agent.passed_question', 'agent.passed_plan', 'agent.job_failed', 'agent.ci_exhausted', 'agent.proposal_created', 'agent.brain_pending', 'issue.planned', 'issue.review_needed', 'release.tag_announced', 'release.tag_stopped', 'release.tag_cancelled', 'release.tag_workflow_blocked', 'release.tag_run_failed', 'release.tag_refused')",
+	"assigned":              "e.field = 'assignee_id' OR e.kind IN ('agent.approval_needed', 'agent.quiet', 'agent.asked', 'agent.passed_question', 'agent.passed_plan', 'agent.job_failed', 'agent.ci_exhausted', 'agent.unpushed_after_merge', 'agent.proposal_created', 'agent.brain_pending', 'issue.planned', 'issue.review_needed', 'release.tag_announced', 'release.tag_stopped', 'release.tag_cancelled', 'release.tag_workflow_blocked', 'release.tag_run_failed', 'release.tag_refused')",
 	"mentioned":             "e.kind = 'mentioned'",
 	"commented":             "e.kind = 'comment.created'",
 	"status":                "e.field = 'status_id' OR e.kind IN ('issue.children_done', 'repository.moved')",
