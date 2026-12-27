@@ -7,6 +7,11 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- The links to a wiki in the sidebar, the command palette and `G` `W` open that wiki while a page of another wiki is open. Until now Kura stayed on
+  the open page.
+
 ## [2.4.9] - 2026-12-27
 
 **When you update:**

@@ -12,7 +12,8 @@ export function GoToShortcuts() {
   const access = useWorkspaceAccess(workspace);
   const { projectKey } = useParams({ strict: false });
   const project = useProjects(workspace.id).data?.find((item) => item.key === projectKey);
-  const params = { slug: workspace.slug };
+  // The router fills a page that is not named here with the one that is open, which may be of another wiki.
+  const params = { slug: workspace.slug, pageId: undefined };
 
   return (
     <>

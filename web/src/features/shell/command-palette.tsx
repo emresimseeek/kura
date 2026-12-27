@@ -124,7 +124,8 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
   const changeLook = useChangeLook();
   const undo = useUndoLast();
   const canUndo = useCanUndo();
-  const params = { slug: workspace.slug };
+  // The router fills a page that is not named here with the one that is open, which may be of another wiki.
+  const params = { slug: workspace.slug, pageId: undefined };
 
   const searchable = canSearch(query);
   // Searches the open project first for numbers and keys while keeping text hits in it.

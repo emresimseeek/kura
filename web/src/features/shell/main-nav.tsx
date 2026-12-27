@@ -133,7 +133,11 @@ export function MainNav({
       )}
       {wiki && (
         <li>
-          <Link to="/w/$slug/wiki/{-$pageId}" params={params} className={navItem}>
+          <Link
+            to="/w/$slug/wiki/{-$pageId}"
+            params={{ ...params, pageId: undefined }}
+            className={navItem}
+          >
             <BookOpen aria-hidden="true" />
             {t("common.nav.workspaceWiki")}
           </Link>
@@ -229,7 +233,8 @@ function ProjectItem({
   const states = expanded.use();
   const current = projectKey === project.key;
   const open = states[project.id] ?? current;
-  const params = { slug, projectKey: project.key };
+  // The router fills a page that is not named here with the one that is open, which may be of another wiki.
+  const params = { slug, projectKey: project.key, pageId: undefined };
   const listId = useId();
 
   return (
