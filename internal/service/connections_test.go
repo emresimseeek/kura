@@ -79,7 +79,7 @@ func TestAgentKindRules(t *testing.T) {
 		}))(t)
 
 		// Rule 1: legacy key inserted directly on a runner agent keeps working and can be revoked.
-		legacyTok := randomToken("kura_")
+		legacyTok := newAPIKey()
 		legacyID := "legacy_key_" + runnerAgentID
 		e.sql(`INSERT INTO api_keys (id, user_id, name, prefix, key_hash, scopes, limited, own_names, hidden, created_at)
 			VALUES (?, ?, 'Old Mac', ?, ?, 'read,write', FALSE, TRUE, FALSE, 1)`, legacyID, runnerAgentID, legacyTok[:10], hashToken(legacyTok))

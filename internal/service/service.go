@@ -221,6 +221,23 @@ func randomToken(prefix string) string {
 	return prefix + base64.RawURLEncoding.EncodeToString(b)
 }
 
+// newAPIKey makes the token of an API key.
+func newAPIKey() string { return freeOfOtherPrefixes(func() string { return randomToken("kura_") }) }
+
+// freeOfOtherPrefixes takes the next token until one does not begin like a token of another
+// kind. The random part can spell such a beginning, and the key would then never be accepted.
+func freeOfOtherPrefixes(next func() string) string {
+	for {
+		token := next()
+		if !slices.ContainsFunc([]string{
+			runnerTokenPrefix, runnerCodePrefix, errorTokenPrefix, WakeKeyPrefix,
+			OAuthAccessPrefix, OAuthRefreshPrefix, oauthCodePrefix, oauthClientPrefix,
+		}, func(prefix string) bool { return strings.HasPrefix(token, prefix) }) {
+			return token
+		}
+	}
+}
+
 // hashToken is a plain SHA-256: tokens are 256 random bits, so they cannot be guessed.
 func hashToken(token string) string {
 	h := sha256.Sum256([]byte(token))

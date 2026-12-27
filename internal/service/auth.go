@@ -1229,7 +1229,7 @@ func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (AP
 		return k, "", invalid("A key needs at least the read scope")
 	}
 	k.Scopes = slices.DeleteFunc([]string{ScopeRead, ScopeWrite, ScopeDelete}, func(sc string) bool { return !slices.Contains(in.Scopes, sc) })
-	token := randomToken("kura_")
+	token := newAPIKey()
 	k.Prefix = token[:10]
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		if k.UserID, err = s.managedUser(ctx, q, a, in.UserID); err != nil {
