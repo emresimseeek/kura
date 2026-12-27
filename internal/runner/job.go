@@ -1175,6 +1175,12 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 					var leakErr *repo.LeakError
 					var longErr *longSubjectError
 					unmarkedOnly := isUnmarkedOnlyConflict(err)
+					syncBlockedByConflict := false
+					if !isFinalMain && !ev.Failed && !ev.More && turnPushErr == nil && !j.hasInbox() && !j.hasQueuedInputs() && j.hasPendingTargetSync() && !errors.Is(err, repo.ErrConflicts) {
+						_, open := j.runner.worktreeConflicts(j.worktreeKey())
+						syncBlockedByConflict = len(open) > 0
+					}
+					treatFinal := isFinalMain || syncBlockedByConflict
 					if errors.Is(err, repo.ErrTamperedWorktree) {
 						turnPushErr = err
 						j.requestStop(stopServer, err.Error())
@@ -1195,7 +1201,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 						} else if isFinalMain {
 							mainCommitted = true
 						}
-					} else if errors.As(err, &leakErr) && isFinalMain {
+					} else if errors.As(err, &leakErr) && treatFinal {
 						if j.leakRepairTurns < 1 {
 							if reason, _ := j.stopInfo(); reason == stopNone && j.currentDeadline().Sub(j.runner.now()) >= 30*time.Second {
 								sendCtx, sendCancel := context.WithTimeout(j.ctx, 15*time.Second)
@@ -1221,7 +1227,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 						// Leave an unmarked-only conflict open until the final turn so an
 						// intermediate turn (ev.More, waiting input, or pending sync) does not fail.
 						unmarkedConflictErr = err
-					} else if errors.Is(err, repo.ErrConflicts) || isFinalMain {
+					} else if errors.Is(err, repo.ErrConflicts) || treatFinal {
 						turnPushErr = err
 						startFinish()
 					}

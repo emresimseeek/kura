@@ -2281,6 +2281,321 @@ func TestUnmarkedConflictNonFinalTurn(t *testing.T) {
 			t.Fatalf("later-main.txt = %q, want %q", string(laterOut), "from newer main\n")
 		}
 	})
+
+	runSyncLeakCase := func(t *testing.T, name, token, repoName, issueKey, branch string, repair bool) {
+		t.Helper()
+		fs := newFakeServer(t, token)
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, repoName)
+		branchOID, mainOID := seedBinaryConflictRepo(t, bare, branch, map[string]byte{"bin.dat": 'b'})
+
+		// Prepare a newer commit on main before the runner starts; poll 2 advances
+		// refs/heads/main to newerMainOID right before delivering default_moved.
+		nextWT := t.TempDir()
+		mustGit(t, "", "clone", "--branch", "main", bare, nextWT)
+		mustGit(t, nextWT, "config", "user.name", "Seed")
+		mustGit(t, nextWT, "config", "user.email", "seed@example.test")
+		if err := os.WriteFile(filepath.Join(nextWT, "later-main.txt"), []byte("from newer main\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, nextWT, "add", "later-main.txt")
+		mustGit(t, nextWT, "commit", "-m", "newer main commit")
+		mustGit(t, nextWT, "push", bare, "HEAD:refs/heads/next-main")
+		newerOut, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/next-main").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		newerMainOID := strings.TrimSpace(string(newerOut))
+		if newerMainOID == mainOID {
+			t.Fatal("expected newerMainOID to differ from mainOID")
+		}
+
+		type snapshot struct {
+			msg    string
+			local  string
+			remote string
+			parent string
+			files  []string
+			state  map[string]string
+		}
+		started := make(chan struct{})
+		snapCh := make(chan snapshot, 1)
+		wtKey := issueKey + "-i1"
+		var r *Runner
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-sync-leak"), sentCh: make(chan string, 4)}
+				close(started)
+				go func() {
+					defer close(cs.events)
+					waitStep(t, fs.stepCh, cs.finishCh, func(st Step) bool { return st.Kind == StepMessage && st.Title == "default_moved" })
+					// Resolve the conflict, but leave a sensitive file (.env) in the tree.
+					_ = os.WriteFile(filepath.Join(spec.Dir, "bin.dat"), []byte{0x00, 0x09, 'r'}, 0o600)
+					_ = os.WriteFile(filepath.Join(spec.Dir, ".env"), []byte("APP_MODE=test\n"), 0o600)
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					select {
+					case msg := <-cs.sentCh:
+						localOID, _ := r.repo.BranchHeadFor(context.Background(), repoName, "i1", issueKey, branch, "main", nil)
+						remoteOut, _ := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/"+branch).Output()
+						parent, files := r.worktreeConflicts(wtKey)
+						snapCh <- snapshot{
+							msg:    msg,
+							local:  localOID,
+							remote: strings.TrimSpace(string(remoteOut)),
+							parent: parent,
+							files:  files,
+							state:  r.worktreeConflictState(wtKey),
+						}
+						if repair {
+							_ = os.Remove(filepath.Join(spec.Dir, ".env"))
+						}
+						cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(2)}
+					case <-cs.finishCh:
+					case <-cs.stopCh:
+					}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+				}()
+				return cs, nil
+			},
+		}
+
+		var polls atomic.Int32
+		fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+			switch polls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-" + name, Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: issueKey, Title: "Sync with secret"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: repoName, CloneURL: cloneURL, DefaultBranch: "main", Branch: branch, MergeDefault: true},
+					}},
+				})
+				return true
+			case 2:
+				select {
+				case <-started:
+				case <-req.Context().Done():
+					return true
+				}
+				if out, uErr := exec.Command("git", "-C", bare, "update-ref", "refs/heads/main", newerMainOID).CombinedOutput(); uErr != nil {
+					http.Error(w, fmt.Sprintf("update-ref: %v: %s", uErr, out), 500)
+					return true
+				}
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Inputs: []JobInputs{{
+						Job:   "job-" + name,
+						Items: []InputItem{{ID: "in-def", Kind: "default_moved", Text: "default moved"}},
+					}},
+				})
+				return true
+			default:
+				<-req.Context().Done()
+				return true
+			}
+		}
+
+		r, err = New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: token, Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		var snap snapshot
+		select {
+		case snap = <-snapCh:
+		default:
+			t.Fatal("expected secret repair turn to be sent while conflict is open and target sync waits")
+		}
+		for _, want := range []string{".env", "Nothing was committed or pushed"} {
+			if !strings.Contains(snap.msg, want) {
+				t.Fatalf("expected %q in repair prompt, got %q", want, snap.msg)
+			}
+		}
+		if snap.local != branchOID || snap.remote != branchOID {
+			t.Fatalf("expected nothing committed or pushed before repair: local=%s remote=%s want=%s", snap.local, snap.remote, branchOID)
+		}
+		if snap.parent != mainOID || !slices.Equal(snap.files, []string{"bin.dat"}) {
+			t.Fatalf("expected conflict record preserved before repair, got parent=%s files=%v (want %s [bin.dat])", snap.parent, snap.files, mainOID)
+		}
+		if !strings.HasPrefix(snap.state["bin.dat"], "file:0:") {
+			t.Fatalf("expected ConflictState preserved before repair, got %v", snap.state)
+		}
+
+		if repair {
+			if end.Outcome != OutcomeDone {
+				t.Fatalf("expected done after secret repair, got %+v", end)
+			}
+			if out, mErr := exec.Command("git", "-C", bare, "merge-base", "--is-ancestor", newerMainOID, "refs/heads/"+branch).CombinedOutput(); mErr != nil {
+				t.Fatalf("expected final branch to contain newer main %s: %v: %s", newerMainOID, mErr, out)
+			}
+			laterOut, err := exec.Command("git", "-C", bare, "show", "refs/heads/"+branch+":later-main.txt").Output()
+			if err != nil {
+				t.Fatalf("expected later-main.txt on final branch: %v", err)
+			}
+			if string(laterOut) != "from newer main\n" {
+				t.Fatalf("later-main.txt = %q, want %q", string(laterOut), "from newer main\n")
+			}
+			if err := exec.Command("git", "-C", bare, "cat-file", "-e", "refs/heads/"+branch+":.env").Run(); err == nil {
+				t.Fatal("expected .env absent from final branch")
+			}
+			if parent, files := r.worktreeConflicts(wtKey); parent != "" || len(files) != 0 {
+				t.Fatalf("expected conflict record cleared after commit, got parent=%s files=%v", parent, files)
+			}
+			return
+		}
+
+		if end.Outcome != OutcomeWaiting || end.WaitCause != "leak" || !strings.Contains(end.Detail, ".env") {
+			t.Fatalf("expected waiting (leak) after unrepaired secret, got %+v", end)
+		}
+		localOID, err := r.repo.BranchHeadFor(context.Background(), repoName, "i1", issueKey, branch, "main", nil)
+		if err != nil {
+			t.Fatalf("BranchHeadFor: %v", err)
+		}
+		remoteOut, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/"+branch).Output()
+		if err != nil {
+			t.Fatalf("rev-parse remote branch: %v", err)
+		}
+		if localOID != branchOID || strings.TrimSpace(string(remoteOut)) != branchOID {
+			t.Fatalf("expected nothing committed or pushed with unrepaired secret: local=%s remote=%s want=%s", localOID, strings.TrimSpace(string(remoteOut)), branchOID)
+		}
+		if parent, files := r.worktreeConflicts(wtKey); parent != mainOID || !slices.Equal(files, []string{"bin.dat"}) {
+			t.Fatalf("expected conflict record preserved with unrepaired secret, got parent=%s files=%v (want %s [bin.dat])", parent, files, mainOID)
+		}
+		if st := r.worktreeConflictState(wtKey); !strings.HasPrefix(st["bin.dat"], "file:0:") {
+			t.Fatalf("expected ConflictState preserved with unrepaired secret, got %v", st)
+		}
+	}
+
+	t.Run("pending target sync with secret repaired", func(t *testing.T) {
+		runSyncLeakCase(t, "unm-sync-leak", "kura_runner_unm_sync_leak", "acme/unmsyncleak", "KUR-43", "kura/kur-43", true)
+	})
+
+	t.Run("pending target sync with unrepaired secret", func(t *testing.T) {
+		runSyncLeakCase(t, "unm-sync-leak-wait", "kura_runner_unm_sync_leak_wait", "acme/unmsyncleakwait", "KUR-44", "kura/kur-44", false)
+	})
+
+	t.Run("pending target sync with commit error", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_unm_sync_err")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/unmsyncerr")
+		branchOID, mainOID := seedBinaryConflictRepo(t, bare, "kura/kur-45", map[string]byte{"bin.dat": 'b'})
+
+		started := make(chan struct{})
+		wtKey := "KUR-45-i1"
+		var r *Runner
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-sync-err"), sentCh: make(chan string, 4)}
+				close(started)
+				go func() {
+					defer close(cs.events)
+					waitStep(t, fs.stepCh, cs.finishCh, func(st Step) bool { return st.Kind == StepMessage && st.Title == "default_moved" })
+					// Resolve the conflict, then remove the runner's bare branch ref so CommitTurn
+					// fails with a non-ErrConflicts, non-LeakError error while the conflict record stays open.
+					_ = os.WriteFile(filepath.Join(spec.Dir, "bin.dat"), []byte{0x00, 0x09, 'r'}, 0o600)
+					bareRepo := filepath.Join(r.repo.ReposDir, "acme", "unmsyncerr.git")
+					_ = exec.Command("git", "-C", bareRepo, "update-ref", "-d", "refs/heads/kura/kur-45").Run()
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+				}()
+				return cs, nil
+			},
+		}
+
+		var polls atomic.Int32
+		fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+			switch polls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-unm-sync-err", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-45", Title: "Sync with commit error"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/unmsyncerr", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-45", MergeDefault: true},
+					}},
+				})
+				return true
+			case 2:
+				select {
+				case <-started:
+				case <-req.Context().Done():
+					return true
+				}
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Inputs: []JobInputs{{
+						Job:   "job-unm-sync-err",
+						Items: []InputItem{{ID: "in-def", Kind: "default_moved", Text: "default moved"}},
+					}},
+				})
+				return true
+			default:
+				<-req.Context().Done()
+				return true
+			}
+		}
+
+		var err error
+		r, err = New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_unm_sync_err", Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel = fs.atEnd(cancel)
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if end.Outcome != OutcomeFailed || !strings.Contains(end.Detail, "has no commit") {
+			t.Fatalf("expected failed outcome from commit error while sync waited, got %+v", end)
+		}
+		remoteOut, err := exec.Command("git", "-C", bare, "rev-parse", "refs/heads/kura/kur-45").Output()
+		if err != nil {
+			t.Fatalf("rev-parse remote branch: %v", err)
+		}
+		if got := strings.TrimSpace(string(remoteOut)); got != branchOID {
+			t.Fatalf("expected nothing pushed on commit error: remote=%s want=%s", got, branchOID)
+		}
+		if parent, files := r.worktreeConflicts(wtKey); parent != mainOID || !slices.Equal(files, []string{"bin.dat"}) {
+			t.Fatalf("expected conflict record preserved on commit error, got parent=%s files=%v (want %s [bin.dat])", parent, files, mainOID)
+		}
+		if st := r.worktreeConflictState(wtKey); !strings.HasPrefix(st["bin.dat"], "file:0:") {
+			t.Fatalf("expected ConflictState preserved on commit error, got %v", st)
+		}
+	})
 }
 
 func TestSecondUnmarkedConflictInSameJob(t *testing.T) {
