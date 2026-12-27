@@ -1718,3 +1718,440 @@ func TestWakeRetriesAndDeliveryState(t *testing.T) {
 		}
 	})
 }
+
+func TestWakeIssueHolderAndReminder(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		t0 := time.Date(2026, 12, 27, 14, 0, 0, 0, time.UTC)
+		now := t0
+		e.clock = func() time.Time { return now }
+		zero := int64(0)
+
+		alice := e.join("Alice", "member")
+		bob := e.join("Bob", "member")
+		const repoURL = "github.com/nova-works/holder-repo"
+		e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-hold', ?, ?, ?)`, e.p.ID, repoURL, t0.UnixMilli())
+
+		conn1Row, conn1Actor, _, wa1 := newWakeConnection(t, e, alice, "AliceHolder")
+		conn2Row, conn2Tok, err := e.CreateAPIKey(ctx, alice, APIKeyInput{
+			UserID: conn1Row.UserID, Name: "AliceHolder Second Key", Scopes: []string{ScopeRead, ScopeWrite},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn2Actor := must(e.KeyActor(ctx, conn2Tok, "mcp", "192.0.2.1"))(t)
+		wk2 := must(e.CreateWakeKey(ctx, alice, conn2Row.ID))(t)
+		wa2 := must(e.WakeKeyActor(ctx, wk2.Token, "192.0.2.1"))(t)
+		_, bobActor, _, _ := newWakeConnection(t, e, bob, "BobSender")
+
+		setCreated := func(qID string, at time.Time) {
+			t.Helper()
+			e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, at.UnixMilli(), qID)
+			e.sql(`UPDATE question_texts SET created_at = ? WHERE question_id = ?`, at.UnixMilli(), qID)
+			e.sql(`UPDATE notifications SET created_at = ? WHERE event_id IN (SELECT id FROM events WHERE new_value = ?)`, at.UnixMilli(), qID)
+			e.waiting.dropOwners(alice.UserID)
+		}
+		poll := func(wa WakeActor, sess string) WakePollOutput {
+			t.Helper()
+			return must(e.PollWake(ctx, wa, WakePollInput{SessionID: sess, Repo: repoURL, WaitSeconds: &zero}))(t)
+		}
+		expireAll := func() {
+			t.Helper()
+			e.sql(`UPDATE wake_sessions SET working_since = NULL, last_woken_at = NULL, last_polled_at = ?, last_active_at = ?`,
+				now.Add(-5*time.Minute).UnixMilli(), now.Add(-5*time.Minute).UnixMilli())
+		}
+		liftPause := func() {
+			t.Helper()
+			now = now.Add(time.Second)
+			e.RecordCall(ctx, conn1Actor, Call{Action: "list_projects", Client: "test 1.0"})
+		}
+		claimHeld := func(title, sess string) IssueDetail {
+			t.Helper()
+			is := e.issue(title, IssueInput{})
+			must(e.ClaimIssue(ctx, conn1Actor, is.ID, ClaimInput{}))(t)
+			must(0, e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: sess, Repo: repoURL, TaskID: is.Key, Claim: true}))(t)
+			return is
+		}
+
+		// 1. Holder beats a more recently active session in the same folder for a new question.
+		is1 := claimHeld("HeldQ", "s-hold")
+		poll(wa1, "s-hold")
+		now = now.Add(5 * time.Second)
+		poll(wa1, "s-other")
+		q1 := must(e.AskQuestion(ctx, bobActor, is1.ID, QuestionInput{Body: "Check this?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		setCreated(q1.ID, now)
+		if out := poll(wa1, "s-other"); out.Count != 0 {
+			t.Fatalf("more recent session stole question from holder: %+v", out)
+		}
+		if out := poll(wa1, "s-hold"); out.Count != 1 || out.Items[0].ID != q1.ID {
+			t.Fatalf("holder did not receive question: %+v", out)
+		}
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", q1)
+		e.MarkConversationOpened(ctx, conn1Actor, q1.ID, "")
+
+		// 2. Latest successful claim wins on the same connection; another connection cannot overwrite it.
+		// Comments by another session do not overwrite the holder, and messages on the issue prefer the holder.
+		isClaim := e.issue("HeldMsg", IssueInput{})
+		must(e.ClaimIssue(ctx, conn1Actor, isClaim.ID, ClaimInput{}))(t)
+		e.refused(e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-bad", QuestionID: q1.ID, Claim: true}), "invalid")
+		e.refused(e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-bad", TaskID: e.issue("Unclaimed", IssueInput{}).Key, Claim: true}), "not_found")
+		must(0, e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-hold-1", Repo: repoURL, TaskID: isClaim.Key, Claim: true}))(t)
+		reclaim2 := must(e.ClaimIssue(ctx, conn2Actor, isClaim.ID, ClaimInput{}))(t)
+		if reclaim2.AlreadyHeld == nil || reclaim2.AlreadyHeld.ThisKey {
+			t.Fatalf("expected already_held with this_key=false for conn2, got %+v", reclaim2.AlreadyHeld)
+		}
+		e.refused(e.NoteWakeWrote(ctx, wa2, WakeWroteInput{SessionID: "s-steal", Repo: repoURL, TaskID: isClaim.Key, Claim: true}), "not_found")
+		reclaim1 := must(e.ClaimIssue(ctx, conn1Actor, isClaim.ID, ClaimInput{}))(t)
+		if reclaim1.AlreadyHeld == nil || !reclaim1.AlreadyHeld.ThisKey {
+			t.Fatalf("expected already_held with this_key=true for conn1, got %+v", reclaim1.AlreadyHeld)
+		}
+		must(0, e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-hold-2", Repo: repoURL, TaskID: isClaim.Key, Claim: true}))(t)
+		must(e.AddComment(ctx, conn1Actor, isClaim.ID, "", "Note from another session", ""))(t)
+		must(0, e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-commenter", Repo: repoURL, TaskID: isClaim.Key}))(t)
+		now = now.Add(time.Minute)
+		expireAll()
+		poll(wa1, "s-hold-1")
+		poll(wa1, "s-hold-2")
+		now = now.Add(5 * time.Second)
+		poll(wa1, "s-commenter")
+		e.sql(`INSERT INTO comments (id, issue_id, author_id, agent_message, to_agent_id, body, created_at)
+			VALUES ('c-seed-msg', ?, ?, TRUE, ?, 'Initial ping', ?)`, isClaim.ID, conn1Row.UserID, bobActor.UserID, now.UnixMilli())
+		must(e.MessageAgent(ctx, bobActor, MessageAgentInput{To: conn1Row.UserID, Task: isClaim.Key, Text: "Ping holder"}))(t)
+		e.sql(`UPDATE notifications SET created_at = ? WHERE event_id IN (SELECT id FROM events WHERE issue_id = ? AND kind = 'agent.messaged')`, now.UnixMilli(), isClaim.ID)
+		e.waiting.dropOwners(alice.UserID)
+		if out := poll(wa1, "s-commenter"); out.Count != 0 {
+			t.Fatalf("commenter stole issue message from holder: %+v", out)
+		}
+		if out := poll(wa1, "s-hold-1"); out.Count != 0 {
+			t.Fatalf("older claim session stole issue message from latest claim session: %+v", out)
+		}
+		if out := poll(wa1, "s-hold-2"); out.Count != 1 || out.Items[0].Kind != "agent.messaged" {
+			t.Fatalf("latest claim session did not receive issue message: %+v", out)
+		}
+		e.MarkConversationOpened(ctx, conn1Actor, "", isClaim.ID)
+
+		// 3. On a question, the last writer of that question beats the holder (including after asking back).
+		now = now.Add(2 * time.Minute)
+		expireAll()
+		isQW := claimHeld("HeldQuestionWriter", "s-hold-w")
+		poll(wa1, "s-hold-w")
+		poll(wa1, "s-asker")
+		qW := must(e.AskQuestion(ctx, conn1Actor, isQW.ID, QuestionInput{Body: "Approve?", Options: twoWays, ToUserID: bob.UserID}))(t)
+		must(0, e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-asker", Repo: repoURL, QuestionID: qW.ID}))(t)
+		must(e.AnswerOrAskBack(ctx, bob, qW.ID, "Which env?", true))(t)
+		setCreated(qW.ID, now)
+		if out := poll(wa1, "s-hold-w"); out.Count != 0 {
+			t.Fatalf("holder stole ask-back from the session that asked the question: %+v", out)
+		}
+		if out := poll(wa1, "s-asker"); out.Count != 1 || out.Items[0].ID != qW.ID {
+			t.Fatalf("asking session did not receive ask-back: %+v", out)
+		}
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", qW)
+		e.MarkConversationOpened(ctx, conn1Actor, qW.ID, "")
+
+		// 4. Busy holder (wake-started turn) holds back other sessions for up to 10 minutes.
+		now = now.Add(2 * time.Minute)
+		expireAll()
+		isBusy := claimHeld("HeldBusy", "s-hold-b")
+		qBusyAt := now
+		qBusy := must(e.AskQuestion(ctx, bobActor, isBusy.ID, QuestionInput{Body: "Wait?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		setCreated(qBusy.ID, qBusyAt)
+		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at, working_since)
+			VALUES (?, 's-hold-b', ?, ?, ?, ?)`, conn1Row.ID, repoURL, qBusyAt.Add(-3*time.Minute).UnixMilli(), qBusyAt.Add(-3*time.Minute).UnixMilli(), qBusyAt.Add(-3*time.Minute).UnixMilli())
+		now = qBusyAt.Add(5 * time.Minute)
+		if out := poll(wa1, "s-other-b"); out.Count != 0 {
+			t.Fatalf("other session stole question while holder was busy: %+v", out)
+		}
+		now = qBusyAt.Add(6 * time.Minute)
+		e.RecordCall(ctx, conn1Actor, Call{Action: "list_projects", Client: "test 1.0"})
+		if out := poll(wa1, "s-hold-b"); out.Count != 1 || out.Items[0].ID != qBusy.ID {
+			t.Fatalf("returning busy holder did not receive question: %+v", out)
+		}
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", qBusy)
+
+		// 5. Holder in a person-started turn (stopped polling >60s, no working_since):
+		// another session hears it first and opens it; repeated reads do not push opened_at forward;
+		// holder is reminded once at its next poll after 10 minutes, with no duplicate or retry round.
+		now = now.Add(15 * time.Minute)
+		expireAll()
+		isPerson := claimHeld("PersonTurn", "s-hold-p")
+		qPAt := now
+		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at)
+			VALUES (?, 's-hold-p', ?, ?, ?)`, conn1Row.ID, repoURL, qPAt.Add(-2*time.Minute).UnixMilli(), qPAt.Add(-2*time.Minute).UnixMilli())
+		qP := must(e.AskQuestion(ctx, bobActor, isPerson.ID, QuestionInput{Body: "Look here?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		setCreated(qP.ID, qPAt)
+		if out := poll(wa1, "s-other-p"); out.Count != 1 || out.Items[0].ID != qP.ID {
+			t.Fatalf("expected other session to hear question while holder was away: %+v", out)
+		}
+		now = qPAt.Add(19 * time.Second)
+		openAt := now
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", qP)
+		// Repeated unrelated list_notifications call must keep the first opened_at.
+		now = openAt.Add(5 * time.Minute)
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", qP)
+		var storedOpen int64
+		if err := e.DB.Q().Get(ctx, &storedOpen, `SELECT opened_at FROM mailbox_items WHERE user_id = ? AND item = ?`, alice.UserID, questionMailItem(qP.ID, 0)); err != nil {
+			t.Fatal(err)
+		}
+		if storedOpen != openAt.UnixMilli() {
+			t.Fatalf("repeated read pushed opened_at from %d to %d", openAt.UnixMilli(), storedOpen)
+		}
+		// Before 10m after opened_at, holder does not wake yet.
+		now = openAt.Add(9*time.Minute + 59*time.Second)
+		e.RecordCall(ctx, conn1Actor, Call{Action: "list_projects", Client: "test 1.0"})
+		if out := poll(wa1, "s-hold-p"); out.Count != 0 {
+			t.Fatalf("holder reminded before 10m after opened_at: %+v", out)
+		}
+		// At 10m after opened_at, other sessions do NOT wake (only the holder is eligible).
+		now = openAt.Add(10 * time.Minute)
+		if out := poll(wa1, "s-other-p"); out.Count != 0 {
+			t.Fatalf("other session woke on holder reminder: %+v", out)
+		}
+		if out := poll(wa1, "s-third-p"); out.Count != 0 {
+			t.Fatalf("third session woke on holder reminder: %+v", out)
+		}
+		// Holder finishes its person-started turn at +18m and gets reminded once.
+		now = openAt.Add(18 * time.Minute)
+		if out := poll(wa1, "s-hold-p"); out.Count != 1 || out.Items[0].ID != qP.ID {
+			t.Fatalf("holder was not reminded once on its next poll: %+v", out)
+		}
+		// Even after pause lifted and 10+ minutes pass without answering, nobody wakes again.
+		now = now.Add(11 * time.Minute)
+		liftPause()
+		if out := poll(wa1, "s-hold-p"); out.Count != 0 {
+			t.Fatalf("holder reminded twice: %+v", out)
+		}
+		if out := poll(wa1, "s-other-p"); out.Count != 0 {
+			t.Fatalf("other session woke after holder reminder: %+v", out)
+		}
+		if out := poll(wa1, "s-third-p"); out.Count != 0 {
+			t.Fatalf("third session woke after holder reminder: %+v", out)
+		}
+
+		// 6. Unwoken opened question and plan: holder wakes once (even when woken_at was NULL),
+		// and woken_at stays <= opened_at so no retry round starts afterwards.
+		now = now.Add(5 * time.Minute)
+		expireAll()
+		isU := claimHeld("UnwokenOpenedPlan", "s-hold-u")
+		uAt := now
+		pU := must(e.AskQuestion(ctx, conn1Actor, isU.ID, QuestionInput{Plan: "Plan to review", ToUserID: alice.UserID}))(t)
+		setCreated(pU.ID, uAt)
+		// Opened by another session before any wake happened.
+		now = uAt.Add(19 * time.Second)
+		pUOpen := now
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", pU)
+		now = pUOpen.Add(10 * time.Minute)
+		if out := poll(wa1, "s-hold-u"); out.Count != 1 || out.Items[0].ID != pU.ID {
+			t.Fatalf("holder did not receive reminder for unwoken opened plan: %+v", out)
+		}
+		var mbU mailboxItemState
+		if err := e.DB.Q().Get(ctx, &mbU, `SELECT item, held_until, woken_at, tries, last_tried_at, tried_sessions, opened_at FROM mailbox_items WHERE user_id = ? AND item = ?`, alice.UserID, questionMailItem(pU.ID, 0)); err != nil {
+			t.Fatal(err)
+		}
+		if mbU.WokenAt == nil || mbU.OpenedAt == nil || *mbU.WokenAt > *mbU.OpenedAt {
+			t.Fatalf("expected woken_at <= opened_at after unwoken reminder, got %+v", mbU)
+		}
+		now = now.Add(15 * time.Minute)
+		liftPause()
+		if out := poll(wa1, "s-hold-u"); out.Count != 0 {
+			t.Fatalf("holder reminded twice for plan: %+v", out)
+		}
+		if out := poll(wa1, "s-other-u"); out.Count != 0 {
+			t.Fatalf("retry round started after unwoken holder reminder: %+v", out)
+		}
+
+		// 7. Holder already told: neither reminder nor retries wake it again.
+		now = now.Add(5 * time.Minute)
+		expireAll()
+		isTold := claimHeld("HolderAlreadyTold", "s-hold-t")
+		qT := must(e.AskQuestion(ctx, bobActor, isTold.ID, QuestionInput{Body: "Already told?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		setCreated(qT.ID, now)
+		if out := poll(wa1, "s-hold-t"); out.Count != 1 || out.Items[0].ID != qT.ID {
+			t.Fatalf("expected holder to wake first: %+v", out)
+		}
+		now = now.Add(19 * time.Second)
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", qT)
+		now = now.Add(11 * time.Minute)
+		liftPause()
+		if out := poll(wa1, "s-hold-t"); out.Count != 0 {
+			t.Fatalf("already-told holder woke again: %+v", out)
+		}
+
+		// 8. After 3 non-holder tries where the last session opened the question, holder is still reminded once.
+		now = now.Add(5 * time.Minute)
+		expireAll()
+		is3 := claimHeld("HolderAfter3", "s-hold-3")
+		q3At := now
+		q3 := must(e.AskQuestion(ctx, bobActor, is3.ID, QuestionInput{Body: "Three tries?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		setCreated(q3.ID, q3At)
+		for i, sess := range []string{"s-try-1", "s-try-2", "s-try-3"} {
+			now = q3At.Add(time.Duration(i*10) * time.Minute)
+			if i > 0 {
+				liftPause()
+			}
+			if out := poll(wa1, sess); out.Count != 1 || out.Items[0].ID != q3.ID {
+				t.Fatalf("try %d (%s) expected q3, got %+v", i+1, sess, out)
+			}
+		}
+		now = q3At.Add(20*time.Minute + 19*time.Second)
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", q3)
+		now = now.Add(10 * time.Minute)
+		liftPause()
+		if out := poll(wa1, "s-hold-3"); out.Count != 1 || out.Items[0].ID != q3.ID {
+			t.Fatalf("holder was not reminded after 3 other tries: %+v", out)
+		}
+		if tries := e.count(`SELECT tries FROM mailbox_items WHERE user_id = ? AND item = ?`, alice.UserID, questionMailItem(q3.ID, 0)); tries != 3 {
+			t.Fatalf("expected tries capped at 3, got %d", tries)
+		}
+		now = now.Add(15 * time.Minute)
+		liftPause()
+		if out := poll(wa1, "s-hold-3"); out.Count != 0 {
+			t.Fatalf("holder reminded twice after 3 tries: %+v", out)
+		}
+
+		// 9. Answer, ask-back, and note each end the reminder.
+		for _, kind := range []string{"answer", "ask_back", "note"} {
+			now = now.Add(15 * time.Minute)
+			expireAll()
+			isEnd := claimHeld("EndBy-"+kind, "s-hold-"+kind)
+			eAt := now
+			qEnd := must(e.AskQuestion(ctx, bobActor, isEnd.ID, QuestionInput{Body: "End?", Options: twoWays, ToUserID: alice.UserID}))(t)
+			setCreated(qEnd.ID, eAt)
+			now = eAt.Add(19 * time.Second)
+			eOpen := now
+			e.HoldQuestionWake(ctx, conn1Actor, "", "codex", qEnd)
+			now = eOpen.Add(2 * time.Minute)
+			switch kind {
+			case "answer":
+				must(e.AnswerQuestion(ctx, alice, qEnd.ID, "Yes"))(t)
+			case "ask_back":
+				must(e.AnswerOrAskBack(ctx, alice, qEnd.ID, "Which one?", true))(t)
+				if still, err := isMailboxItemStillWaiting(ctx, e.DB.Q(), waitingQuestion{ID: qEnd.ID, MailItem: questionMailItem(qEnd.ID, 0)}); err != nil || still {
+					t.Fatalf("ask_back left old item %s waiting: still=%v err=%v", questionMailItem(qEnd.ID, 0), still, err)
+				}
+			case "note":
+				must(e.NoteOnQuestion(ctx, bobActor, qEnd.ID, "Extra detail"))(t)
+				if still, err := isMailboxItemStillWaiting(ctx, e.DB.Q(), waitingQuestion{ID: qEnd.ID, MailItem: questionMailItem(qEnd.ID, 0)}); err != nil || still {
+					t.Fatalf("note left old item %s waiting: still=%v err=%v", questionMailItem(qEnd.ID, 0), still, err)
+				}
+				e.sql(`UPDATE question_texts SET created_at = ? WHERE question_id = ?`, now.UnixMilli(), qEnd.ID)
+				e.waiting.dropOwners(alice.UserID)
+				// Open the new item qEnd:1 at +5m so its own 10m timer is at +15m while qEnd:0's was at +10m.
+				now = eOpen.Add(5 * time.Minute)
+				qEndUpdated := must(e.Question(ctx, conn1Actor, qEnd.ID))(t)
+				e.HoldQuestionWake(ctx, conn1Actor, "", "codex", qEndUpdated)
+			}
+			now = eOpen.Add(10 * time.Minute)
+			if out := poll(wa1, "s-hold-"+kind); out.Count != 0 {
+				t.Fatalf("%s did not end holder reminder: %+v", kind, out)
+			}
+		}
+
+		// 10. Old hook (no claim reported): behaves like today (newest poll in folder wins).
+		now = now.Add(15 * time.Minute)
+		expireAll()
+		isOld := e.issue("OldHook", IssueInput{})
+		must(e.ClaimIssue(ctx, conn1Actor, isOld.ID, ClaimInput{}))(t)
+		poll(wa1, "s-old-claim")
+		now = now.Add(5 * time.Second)
+		poll(wa1, "s-old-recent")
+		qOld := must(e.AskQuestion(ctx, bobActor, isOld.ID, QuestionInput{Body: "Old?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		setCreated(qOld.ID, now)
+		if out := poll(wa1, "s-old-recent"); out.Count != 1 || out.Items[0].ID != qOld.ID {
+			t.Fatalf("without claim report, newest session should wake: %+v", out)
+		}
+
+		// 11. Take back and resolve delete wake_issue_holders; cascade delete cleans up.
+		isTB := claimHeld("TakeBack", "s-tb")
+		must(e.TakeBackAgent(ctx, e.owner, isTB.ID))(t)
+		if n := e.count(`SELECT COUNT(*) FROM wake_issue_holders WHERE issue_id = ?`, isTB.ID); n != 0 {
+			t.Fatalf("wake_issue_holders survived take back: %d", n)
+		}
+		isDone := claimHeld("Resolve", "s-done")
+		doneStatus := e.p.status("Done")
+		must(e.UpdateIssue(ctx, e.owner, isDone.ID, IssueInput{StatusID: &doneStatus}))(t)
+		if n := e.count(`SELECT COUNT(*) FROM wake_issue_holders WHERE issue_id = ?`, isDone.ID); n != 0 {
+			t.Fatalf("wake_issue_holders survived resolve: %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM wake_issue_holders WHERE issue_id = ?`, is1.ID); n != 1 {
+			t.Fatalf("expected wake_issue_holders row for is1, got %d", n)
+		}
+		e.sql(`DELETE FROM issues WHERE id = ?`, is1.ID)
+		if n := e.count(`SELECT COUNT(*) FROM wake_issue_holders WHERE issue_id = ?`, is1.ID); n != 0 {
+			t.Fatalf("wake_issue_holders survived issue delete: %d", n)
+		}
+		e.sql(`DELETE FROM api_keys WHERE id = ?`, conn1Row.ID)
+		if n := e.count(`SELECT COUNT(*) FROM wake_issue_holders WHERE connection_id = ?`, conn1Row.ID); n != 0 {
+			t.Fatalf("wake_issue_holders survived connection delete: %d", n)
+		}
+	})
+}
+
+func TestWakeHolderReminderPollWait(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := t.Context()
+			e.clock = time.Now
+			e.wakePollTimeout = 25 * time.Second
+
+			alice := e.join("Alice", "member")
+			bob := e.join("Bob", "member")
+			const repoURL = "github.com/nova-works/wait-reminder"
+			e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-wr', ?, ?, ?)`, e.p.ID, repoURL, e.clock().UnixMilli())
+			_, connActor, _, wa := newWakeConnection(t, e, alice, "AliceWait")
+			_, bobActor, _, _ := newWakeConnection(t, e, bob, "BobWait")
+
+			is := e.issue("WaitReminder", IssueInput{})
+			must(e.ClaimIssue(ctx, connActor, is.ID, ClaimInput{}))(t)
+			must(0, e.NoteWakeWrote(ctx, wa, WakeWroteInput{SessionID: "s-hold", Repo: repoURL, TaskID: is.Key, Claim: true}))(t)
+			q := must(e.AskQuestion(ctx, bobActor, is.ID, QuestionInput{Body: "Timer?", Options: twoWays, ToUserID: alice.UserID}))(t)
+
+			base := e.clock()
+			e.sql(`UPDATE wake_keys SET created_at = ?`, base.UnixMilli())
+			e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, base.UnixMilli(), q.ID)
+			e.waiting.dropOwners(alice.UserID)
+			// Another session opened q at base; advance to 5s before the 10-minute reminder deadline.
+			e.HoldQuestionWake(ctx, connActor, "", "codex", q)
+			time.Sleep(wakeRetryDelay - 5*time.Second)
+
+			waitSec := int64(25)
+			done := make(chan WakePollOutput, 1)
+			errs := make(chan error, 1)
+			go func() {
+				out, err := e.PollWake(ctx, wa, WakePollInput{SessionID: "s-hold", Repo: repoURL, WaitSeconds: &waitSec})
+				if err != nil {
+					errs <- err
+					return
+				}
+				done <- out
+			}()
+			synctest.Wait()
+			select {
+			case out := <-done:
+				t.Fatalf("holder poll returned early: %+v", out)
+			case err := <-errs:
+				t.Fatalf("holder poll failed: %v", err)
+			default:
+			}
+			time.Sleep(4 * time.Second)
+			synctest.Wait()
+			select {
+			case out := <-done:
+				t.Fatalf("holder poll returned 1s early: %+v", out)
+			default:
+			}
+			time.Sleep(1 * time.Second)
+			synctest.Wait()
+			select {
+			case err := <-errs:
+				t.Fatalf("holder poll failed: %v", err)
+			case out := <-done:
+				if out.Count != 1 || out.Items[0].ID != q.ID {
+					t.Fatalf("expected holder reminder %s at 10m deadline, got %+v", q.ID, out)
+				}
+			default:
+				t.Fatal("holder poll did not wake at 10m deadline")
+			}
+		})
+	})
+}

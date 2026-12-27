@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -121,10 +122,10 @@ func claimWake(ctx context.Context, q *store.Q, userID, item, session string, ho
 // holdMailboxItem holds an item for one session until holdUntil without modifying woken_at.
 // Another session may reclaim the item once held_until expires (or is NULL).
 func holdMailboxItem(ctx context.Context, q *store.Q, userID, item, session string, holdUntil, now int64) (claimed bool, err error) {
-	return holdMailboxItemRow(ctx, q, userID, item, session, holdUntil, now, false)
+	return holdMailboxItemRow(ctx, q, userID, item, session, holdUntil, now, false, 0)
 }
 
-func holdMailboxItemRow(ctx context.Context, q *store.Q, userID, item, session string, holdUntil, now int64, markOpened bool) (claimed bool, err error) {
+func holdMailboxItemRow(ctx context.Context, q *store.Q, userID, item, session string, holdUntil, now int64, markOpened bool, minOpenedAt int64) (claimed bool, err error) {
 	if userID == "" || item == "" {
 		return false, invalid("user_id and item are required")
 	}
@@ -136,16 +137,24 @@ func holdMailboxItemRow(ctx context.Context, q *store.Q, userID, item, session s
 	if markOpened {
 		opened = &now
 	}
+	// Preserve the first opened_at for the current item so repeated reads do not push
+	// the holder reminder deadline forward.
 	n, err := q.ExecN(ctx, `INSERT INTO mailbox_items (user_id, item, session, held_until, woken_at, opened_at)
 		VALUES (?, ?, ?, ?, NULL, ?)
 		ON CONFLICT (user_id, item) DO UPDATE
 		SET session = excluded.session,
 			held_until = excluded.held_until,
-			opened_at = COALESCE(excluded.opened_at, mailbox_items.opened_at)
+			opened_at = CASE
+				WHEN excluded.opened_at IS NULL THEN mailbox_items.opened_at
+				WHEN mailbox_items.opened_at IS NULL THEN excluded.opened_at
+				WHEN mailbox_items.woken_at IS NOT NULL AND mailbox_items.opened_at < mailbox_items.woken_at THEN excluded.opened_at
+				WHEN mailbox_items.woken_at IS NULL AND mailbox_items.opened_at < ? THEN excluded.opened_at
+				ELSE mailbox_items.opened_at
+			END
 		WHERE mailbox_items.session = excluded.session
 			OR mailbox_items.held_until IS NULL
 			OR mailbox_items.held_until <= ?`,
-		userID, item, session, held, opened, now)
+		userID, item, session, held, opened, minOpenedAt, now)
 	if err != nil {
 		return false, err
 	}
@@ -153,8 +162,10 @@ func holdMailboxItemRow(ctx context.Context, q *store.Q, userID, item, session s
 		// Another session may hold the item from a passive notice; still record the explicit open.
 		if err := q.Exec(ctx, `UPDATE mailbox_items SET opened_at = ?
 			WHERE user_id = ? AND item = ?
-				AND (opened_at IS NULL OR (woken_at IS NOT NULL AND opened_at < woken_at))`,
-			now, userID, item); err != nil {
+				AND (opened_at IS NULL
+					OR (woken_at IS NOT NULL AND opened_at < woken_at)
+					OR (woken_at IS NULL AND opened_at < ?))`,
+			now, userID, item, minOpenedAt); err != nil {
 			return false, err
 		}
 	}
@@ -221,10 +232,28 @@ func (s *Service) HoldQuestionWake(ctx context.Context, a Actor, sessionID, prog
 			return
 		}
 	}
+	itemCreatedAt := x.CreatedAt
+	for _, qt := range x.Texts {
+		if qt.CreatedAt > itemCreatedAt {
+			itemCreatedAt = qt.CreatedAt
+		}
+	}
+	if len(x.Texts) == 0 && textCount > 0 {
+		var lastTextAt int64
+		if err := q.Get(ctx, &lastTextAt, `SELECT COALESCE(MAX(created_at), 0) FROM question_texts WHERE question_id = ?`, x.ID); err == nil && lastTextAt > itemCreatedAt {
+			itemCreatedAt = lastTextAt
+		}
+	}
+	if x.ForPerson && x.IssueID != nil && *x.IssueID != "" {
+		var lastPassedAt int64
+		if err := q.Get(ctx, &lastPassedAt, `SELECT COALESCE(MAX(created_at), 0) FROM events WHERE issue_id = ? AND kind IN ('agent.passed_question', 'agent.passed_plan') AND new_value = ?`, *x.IssueID, x.ID); err == nil && lastPassedAt > itemCreatedAt {
+			itemCreatedAt = lastPassedAt
+		}
+	}
 	now := s.clock()
 	item := questionMailItem(x.ID, textCount)
 	mbSess := s.mailboxSessionID(a, sessionID, program)
-	claimed, err := holdMailboxItemRow(ctx, q, ownerID, item, mbSess, now.Add(mailboxHoldTTL).UnixMilli(), now.UnixMilli(), true)
+	claimed, err := holdMailboxItemRow(ctx, q, ownerID, item, mbSess, now.Add(mailboxHoldTTL).UnixMilli(), now.UnixMilli(), true, itemCreatedAt)
 	if err != nil || !claimed {
 		return
 	}
@@ -250,7 +279,7 @@ func (s *Service) HoldNotificationWakes(ctx context.Context, a Actor, sessionID,
 	var held []string
 	for _, id := range uniqueNonEmpty(ids) {
 		item := notificationMailItem(id)
-		claimed, err := holdMailboxItemRow(ctx, q, ownerID, item, mbSess, holdUntil, nowMs, true)
+		claimed, err := holdMailboxItemRow(ctx, q, ownerID, item, mbSess, holdUntil, nowMs, true, 0)
 		if err != nil {
 			continue
 		}
@@ -268,6 +297,17 @@ func isMailboxItemStillWaiting(ctx context.Context, q *store.Q, item waitingQues
 		var unread bool
 		err := q.Get(ctx, &unread, `SELECT EXISTS (SELECT 1 FROM notifications WHERE id = ? AND read_at IS NULL)`, item.ID)
 		return unread, err
+	}
+	if _, suffix, ok := strings.Cut(item.MailItem, ":"); ok {
+		if wantTexts, err := strconv.Atoi(suffix); err == nil {
+			var still bool
+			err := q.Get(ctx, &still, `SELECT EXISTS (
+				SELECT 1 FROM questions x
+				WHERE x.id = ? AND x.state = 'open'
+					AND (SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = x.id) = ?
+			)`, item.ID, wantTexts)
+			return still, err
+		}
 	}
 	var open bool
 	err := q.Get(ctx, &open, `SELECT EXISTS (SELECT 1 FROM questions WHERE id = ? AND state = 'open')`, item.ID)

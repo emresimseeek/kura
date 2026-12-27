@@ -251,7 +251,7 @@ elif not isinstance(hooks, dict):
 
 cmd = f'KURA_WAKE_DIR="{state_dir}" "{script_path}" {mode}'
 wrote_cmd = f'KURA_WAKE_DIR="{state_dir}" "{script_path}" wrote'
-wrote_matcher = "mcp__.*__(ask_question|answer_question|message_agent)"
+wrote_matcher = "mcp__.*__(ask_question|answer_question|message_agent|claim_task)"
 wrote_entry = {
     "matcher": wrote_matcher,
     "hooks": [{"type": "command", "command": wrote_cmd, "async": True, "timeout": 10}],

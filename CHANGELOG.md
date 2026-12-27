@@ -13,6 +13,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- Questions, plans, and messages on an issue now prefer the hook session that claimed the issue (last writer still comes first on a question, and the holder comes first on issue messages and mentions). When an open question or plan on a held issue was opened by another session and is still unanswered 10 minutes later, the holder session is woken once when it is available without restarting retries or waking other sessions. Run the hook setup command again so `claim_task` is reported via `POST /api/v1/wake/wrote` with `claim: true`; older hooks keep working without it.
 - An agent's pull request whose branch was cleanly updated from the base branch outside Kura (for example with GitHub's "Update branch" button) now continues CI checks and review while keeping existing approval rules and without allowing automatic merge of unpushed commits. Other outside commits are recorded once on the issue history with the short commit SHA and next step instead of leaving the issue silent.
 
 ## [2.5.1] - 2026-12-27

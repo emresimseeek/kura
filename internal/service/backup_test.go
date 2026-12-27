@@ -169,6 +169,7 @@ func (e *env) fill() {
 		{"wake_keys", "id, connection_id, prefix, key_hash, last_used_at, created_at", []any{store.NewID(), oauthKey, "kura_wk_ab", "wake-hash", now, now}},
 		{"wake_sessions", "connection_id, session_id, repo, last_active_at, last_polled_at", []any{oauthKey, "sess-1", "nova-works/rocket", now, now}},
 		{"wake_conversation_sessions", "owner_id, question_id, issue_id, connection_id, session_id, updated_at", []any{e.owner.UserID, questionRow, nil, oauthKey, "sess-1", now}},
+		{"wake_issue_holders", "issue_id, owner_id, connection_id, session_id, updated_at", []any{first.ID, e.owner.UserID, oauthKey, "sess-1", now}},
 		{"file_tickets", "token_hash, kind, key_id, expires_at, file_id, workspace_id, project_id", []any{"file-ticket-hash", ticketDownload, oauthKey, now + 60_000, "file-1", e.ws.ID, e.p.ID}},
 		{"release_news_seen", "user_id, version, seen_at", []any{e.owner.UserID, "2.4.2", now}},
 		{"release_news_told", "scope_kind, scope_id, version, told_at", []any{newsScopeKey, oauthKey, "2.4.2", now}},
@@ -329,7 +330,7 @@ func TestBackupAndRestore(t *testing.T) {
 						t.Fatal(err)
 					}
 					got := tables(t, db)
-					for _, name := range []string{"jobs", "sessions", "oauth_codes", "oauth_tokens", "password_resets", "email_verifications", "notification_mails", "runner_codes", "wake_sessions", "wake_conversation_sessions", "file_tickets"} {
+					for _, name := range []string{"jobs", "sessions", "oauth_codes", "oauth_tokens", "password_resets", "email_verifications", "notification_mails", "runner_codes", "wake_sessions", "wake_conversation_sessions", "wake_issue_holders", "file_tickets"} {
 						if len(got[name]) != 1 {
 							t.Errorf("%d rows of %s came back", len(got[name])-1, name)
 						}

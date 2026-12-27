@@ -240,6 +240,9 @@ func (s *Service) claim(ctx context.Context, a Actor, ref string, with ClaimInpu
 			}
 			// Whoever had it is gone, so this session takes its place.
 			is.ClaimedAt, is.ClaimedKeyID = nil, nil
+			if err := q.Exec(ctx, `DELETE FROM wake_issue_holders WHERE issue_id = ?`, is.ID); err != nil {
+				return err
+			}
 			if err := agentAlive(ctx, q, a, &is); err != nil {
 				return err
 			}
