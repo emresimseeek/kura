@@ -68,6 +68,9 @@ func (s *Service) CreateShortLink(ctx context.Context, a Actor, raw string) (Sho
 	if a.UserID == "" {
 		return ShortLink{}, errSignIn
 	}
+	if err := a.mayKeep(); err != nil {
+		return ShortLink{}, err
+	}
 	rawPath, rawQuery, err := parseRawShortLink(raw)
 	if err != nil {
 		return ShortLink{}, err
@@ -76,9 +79,6 @@ func (s *Service) CreateShortLink(ctx context.Context, a Actor, raw string) (Sho
 	q := s.DB.Q()
 	canonical, err := s.canonicalShortPath(ctx, q, a, parts, rawQuery)
 	if err != nil {
-		return ShortLink{}, err
-	}
-	if err := a.mayKeep(); err != nil {
 		return ShortLink{}, err
 	}
 	if !isSafeShortLinkPath(canonical) {

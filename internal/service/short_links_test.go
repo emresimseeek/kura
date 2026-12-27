@@ -27,6 +27,9 @@ func TestShortLinks(t *testing.T) {
 		_, viewerReadTok, err := e.CreateAPIKey(ctx, viewer, APIKeyInput{Name: "Viewer read", Scopes: []string{"read"}})
 		e.ok(err)
 		viewerReadKey := must(e.KeyActor(ctx, viewerReadTok, "api", ""))(t)
+		_, viewerWriteTok, err := e.CreateAPIKey(ctx, viewer, APIKeyInput{Name: "Viewer write", Scopes: []string{"read", "write"}})
+		e.ok(err)
+		viewerWriteKey := must(e.KeyActor(ctx, viewerWriteTok, "api", ""))(t)
 
 		is := e.issue("First issue", IssueInput{})
 		projSpace := e.space(e.p.ID)
@@ -192,8 +195,11 @@ func TestShortLinks(t *testing.T) {
 		if _, err := e.CreateShortLink(ctx, readKey, "/i/"+is.ID); StatusOfCode(err) != "forbidden" {
 			t.Errorf("read-only key: got %v, want forbidden", err)
 		}
-		if _, err := e.CreateShortLink(ctx, viewerReadKey, "/i/"+secIssue.ID); StatusOfCode(err) != "not_found" {
-			t.Errorf("viewer read-only key on private issue: got %v, want not_found", err)
+		if _, err := e.CreateShortLink(ctx, viewerReadKey, "/i/"+secIssue.ID); StatusOfCode(err) != "forbidden" {
+			t.Errorf("viewer read-only key on private issue: got %v, want forbidden", err)
+		}
+		if _, err := e.CreateShortLink(ctx, viewerWriteKey, "/i/"+secIssue.ID); StatusOfCode(err) != "not_found" {
+			t.Errorf("viewer write key on private issue: got %v, want not_found", err)
 		}
 
 		// Key rename, move, and workspace slug change keep issue and page short links working.
