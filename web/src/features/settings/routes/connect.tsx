@@ -545,7 +545,7 @@ function WakeSection({
     mutationFn: (id: string) => api.post<WakeKeyCreated>(`/me/api-keys/${id}/wake-key`),
     onSuccess: (created) => {
       setCreatedToken(created);
-      void queryClient.invalidateQueries({
+      return queryClient.invalidateQueries({
         queryKey: [...keys.apiKeys, created.connection_id, "wake-key"],
       });
     },
@@ -555,7 +555,7 @@ function WakeSection({
     mutationFn: (id: string) => api.delete<void>(`/me/api-keys/${id}/wake-key`),
     onSuccess: (_data, id) => {
       setCreatedToken((prev) => (prev?.connection_id === id ? null : prev));
-      void queryClient.invalidateQueries({ queryKey: [...keys.apiKeys, id, "wake-key"] });
+      return queryClient.invalidateQueries({ queryKey: [...keys.apiKeys, id, "wake-key"] });
     },
   });
 
@@ -631,7 +631,8 @@ function WakeSection({
               type="button"
               variant="outline"
               size="sm"
-              disabled={createMutation.isPending || deleteMutation.isPending}
+              pending={createMutation.isPending}
+              disabled={deleteMutation.isPending}
               onClick={() => createMutation.mutate(connId)}
             >
               {hasKey ? t("settings.connect.wakeReplace") : t("settings.connect.wakeCreate")}
@@ -641,7 +642,8 @@ function WakeSection({
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={createMutation.isPending || deleteMutation.isPending}
+                pending={deleteMutation.isPending}
+                disabled={createMutation.isPending}
                 onClick={() => deleteMutation.mutate(connId)}
               >
                 {t("settings.connect.wakeRemove")}

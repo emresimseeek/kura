@@ -239,6 +239,7 @@ export function useLinkedIssuesPart({ issue, lookup, editable }: SectionProps): 
               lookup={lookup}
               kind={t(`issues.links.${link.kind}`)}
               removeLabel={t("issues.links.remove", { key: link.issue.key })}
+              removePending={remove.isPending && remove.variables === link.id}
               onRemove={editable ? () => remove.mutate(link.id) : undefined}
             />
           ))}
@@ -312,6 +313,11 @@ export function useLinkedPagesPart({ issue, lookup, editable }: SectionProps): I
                   size="icon-xs"
                   edge="end"
                   label={t("issues.pages.remove", { title: page.title })}
+                  pending={
+                    link.isPending &&
+                    link.variables.pageId === page.id &&
+                    Boolean(link.variables.remove)
+                  }
                   className="relative z-10 text-muted-foreground print:hidden"
                   onClick={() => link.mutate({ pageId: page.id, issueId: issue.id, remove: true })}
                 >

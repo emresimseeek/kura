@@ -174,6 +174,9 @@ function IssueRow({ pageId, issue, editable, removable }: IssueRowProps) {
           <IconButton
             edge="end"
             label={t("wiki.issues.unlink", { key: issue.key })}
+            pending={
+              link.isPending && link.variables.issueId === issue.id && !link.variables.linked
+            }
             className="print:hidden"
             onClick={() => link.mutate({ issueId: issue.id, linked: false })}
           >

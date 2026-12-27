@@ -55,6 +55,11 @@ function Invitations() {
               <Button
                 variant="outline"
                 size="sm"
+                pending={
+                  answer.isPending &&
+                  answer.variables.id === invitation.id &&
+                  answer.variables.accept
+                }
                 disabled={answer.isPending}
                 onClick={() => answer.mutate({ id: invitation.id, accept: true })}
               >
@@ -63,6 +68,11 @@ function Invitations() {
               <Button
                 variant="ghost"
                 size="sm"
+                pending={
+                  answer.isPending &&
+                  answer.variables.id === invitation.id &&
+                  !answer.variables.accept
+                }
                 disabled={answer.isPending}
                 onClick={() => answer.mutate({ id: invitation.id, accept: false })}
               >

@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Changed
+
+- Buttons keep their size when waiting, replace their icon (or center over hidden text) with a spinner after about 150 ms, and block double clicks at once. A thin bar at the top edge of the content runs during foreground writes and slow screen changes until the updated result is visible, excluding background marks such as seen or read. With reduced motion, spinners and the bar use calm still forms and announce busy state to screen readers.
+
 ### Fixed
 
 - An agent's pull request whose branch was cleanly updated from the base branch outside Kura (for example with GitHub's "Update branch" button) now continues CI checks and review while keeping existing approval rules and without allowing automatic merge of unpushed commits. Other outside commits are recorded once on the issue history with the short commit SHA and next step instead of leaving the issue silent.

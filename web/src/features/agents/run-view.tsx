@@ -403,7 +403,12 @@ export function RunView({
               <Button
                 variant="outline"
                 size="sm"
-                pending={retry.isPending}
+                pending={
+                  retry.isPending &&
+                  typeof retry.variables !== "string" &&
+                  Boolean(retry.variables.fresh)
+                }
+                disabled={retry.isPending}
                 className="shrink-0 max-md:h-9"
                 onClick={() => setFreshOpen(true)}
               >
@@ -414,7 +419,8 @@ export function RunView({
               <Button
                 variant="outline"
                 size="sm"
-                pending={retry.isPending}
+                pending={retry.isPending && typeof retry.variables === "string"}
+                disabled={retry.isPending}
                 className="shrink-0 max-md:h-9"
                 onClick={() =>
                   retry.mutate(activeJob.id, { onSuccess: (next) => onSelectJob(next.id) })

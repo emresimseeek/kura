@@ -393,6 +393,7 @@ function CorePane({
             {canEdit && (
               <IconButton
                 label={t("agents.brain.unpin")}
+                pending={unpin.isPending && unpin.variables === item.id}
                 onClick={() => unpin.mutate(item.id)}
                 className="opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
               >
@@ -479,6 +480,7 @@ function CorePane({
                 {canEdit && change.status === "applied" && (
                   <IconButton
                     label={t("agents.brain.undo")}
+                    pending={undo.isPending && undo.variables === change.id}
                     onClick={() => undo.mutate(change.id)}
                     className="-mr-2"
                   >

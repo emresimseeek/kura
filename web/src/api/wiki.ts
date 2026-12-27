@@ -110,7 +110,7 @@ export function useUpdatePage(id: string, options: { silent?: boolean } = {}) {
     meta: { silent: options.silent },
     onSuccess: (page) => {
       queryClient.setQueryData(keys.page(id), page);
-      void refreshPages(queryClient);
+      return refreshPages(queryClient);
     },
   });
 }

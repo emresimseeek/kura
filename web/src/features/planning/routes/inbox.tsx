@@ -178,6 +178,10 @@ export default function InboxRoute() {
             <IconButton
               label={t(narrowed ? "planning.inbox.markShown" : "planning.inbox.markAll")}
               shortcut="readAll"
+              pending={
+                mark.isPending &&
+                (narrowed ? Boolean(mark.variables.ids) : Boolean(mark.variables.all))
+              }
               disabled={!canMarkAll}
               onClick={markAll}
             >
