@@ -11,6 +11,8 @@ number rises with every release, also for new features, and after 9 the middle o
 
 - A branch with an open pull request stays on its base when another issue blocks it later. Until now the runner could merge the unmerged branch of
   that issue into it instead of the main branch, and the conflict stayed.
+- The lead can still review an issue that it only moved to In Review for the agent that has it. Until now it counted as an author, no review started,
+  and moving the issue back did not help. When no review starts, the answer to the change of the status says why.
 
 ## [2.4.6] - 2026-12-27
 

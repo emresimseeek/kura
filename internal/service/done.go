@@ -385,13 +385,14 @@ type workStep struct {
 // somebody else who has it until it comes into review again: before that the work could be
 // anybody's.
 func workedOn(steps []workStep, stage, assignee string) (who []string, reviewed bool) {
-	return workedOnFor(steps, stage, assignee, nil)
+	return workedOnFor(steps, stage, assignee, nil, nil)
 }
 
 // workedOnFor is workedOn, except that IDs in agents are not counted as workers when they
-// give the issue away before it is in progress (in backlog or todo). People stay governed
-// by the strict rule, and DoneOther passes nil so finishing rules are unchanged.
-func workedOnFor(steps []workStep, stage, assignee string, agents map[string]bool) (who []string, reviewed bool) {
+// give the issue away before it is in progress (in backlog or todo), and IDs in movers not
+// when they only bring it into progress or review for the one who has it. People stay
+// governed by the strict rule, and DoneOther passes nil so finishing rules are unchanged.
+func workedOnFor(steps []workStep, stage, assignee string, agents, movers map[string]bool) (who []string, reviewed bool) {
 	// A move to another project did not always tell of the status there, so each knows what
 	// it led to.
 	led := make([]string, len(steps))
@@ -418,12 +419,14 @@ func workedOnFor(steps []workStep, stage, assignee string, agents map[string]boo
 		case next == "done":
 			reviewed = was == inReview || was == next && reviewed
 		case next == inReview && was != next:
-			add(actor)
+			if !movers[actor] || assignee == "" {
+				add(actor)
+			}
 			add(assignee)
 			sentBack = ""
 		case next == inProgress && was == inReview && assignee != "" && assignee != actor:
 			sentBack = actor
-		case next == inProgress:
+		case next == inProgress && (!movers[actor] || assignee == ""):
 			add(actor)
 		}
 	}

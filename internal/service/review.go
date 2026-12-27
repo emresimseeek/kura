@@ -243,13 +243,24 @@ func authorOfIssueWork(ctx context.Context, q *store.Q, is Issue, headSHA string
 			agents[id] = true
 		}
 	}
-	worked, _ = workedOnFor(steps, stage, assigneeMain, agents)
-
 	// Any agent that pushed any commit for this issue stays an author, even on an earlier head.
 	var pushers []string
 	if err := q.Select(ctx, &pushers, `SELECT DISTINCT agent_id FROM agent_job_pushes WHERE issue_id = ? AND agent_id IS NOT NULL ORDER BY agent_id`, is.ID); err != nil {
 		return "", nil, err
 	}
+	// Kura records what agents of a runner push. When it knows who wrote the code, such an agent that
+	// only moved the issue on for its assignee did not work on it, and may still review it.
+	movers := map[string]bool{}
+	if len(pushers) > 0 && len(ids) > 0 {
+		var runnerAgents []string
+		if err := q.SelectIn(ctx, &runnerAgents, `SELECT id FROM users WHERE id IN (?) AND kind = 'agent' AND agent_type = 'runner'`, ids); err != nil {
+			return "", nil, err
+		}
+		for _, id := range runnerAgents {
+			movers[id] = true
+		}
+	}
+	worked, _ = workedOnFor(steps, stage, assigneeMain, agents, movers)
 	for _, id := range pushers {
 		main, err := mainAgent(ctx, q, id)
 		if err != nil {
@@ -331,6 +342,21 @@ func (s *Service) notifyReviewNeeded(ctx context.Context, q *store.Q, p Project,
 	e := issueEvent(p, issueID, "issue.review_needed").changed("", nil, optional(cutRunes(detail, 300)))
 	e.Tell = users
 	return s.record(ctx, q, systemActor, e)
+}
+
+// ReviewNote says why the last change of the status started no review by an agent, or nothing when it
+// did or none was due. The caller has read the issue already.
+func (s *Service) ReviewNote(ctx context.Context, issueID string) (string, error) {
+	var last struct {
+		Kind string  `db:"kind"`
+		Text *string `db:"new_value"`
+	}
+	err := s.DB.Q().Get(ctx, &last, `SELECT kind, new_value FROM events
+		WHERE issue_id = ? AND (field = 'status_id' OR kind = 'issue.review_needed') ORDER BY id DESC LIMIT 1`, issueID)
+	if store.NotFound(err) || err == nil && (last.Kind != "issue.review_needed" || deref(last.Text) == "") {
+		return "", nil
+	}
+	return deref(last.Text) + ".", err
 }
 
 func (s *Service) waitForReviewPerson(ctx context.Context, q *store.Q, p Project, is Issue, stuckAgentID, detail string) error {

@@ -131,23 +131,29 @@ func TestWorkedOnForAgents(t *testing.T) {
 		return workStep{Field: "assignee_id", Actor: actor, Old: old, New: new}
 	}
 	agents := map[string]bool{"lead": true, "member": true}
+	movedOn := []workStep{assign("boss", "", "member"), status("member", "todo", inProgress), status("lead", inProgress, inReview)}
 	for _, x := range []struct {
 		name               string
 		steps              []workStep
 		category, assignee string
-		agents             map[string]bool
+		agents, movers     map[string]bool
 		want               []string
 	}{
-		{"agent gives away in backlog", []workStep{assign("boss", "", "lead"), assign("lead", "lead", "member"), status("member", "backlog", inProgress)}, inProgress, "member", agents, []string{"member"}},
-		{"agent gives away in todo", []workStep{assign("boss", "", "lead"), assign("lead", "lead", "member"), status("member", "todo", inProgress)}, inProgress, "member", agents, []string{"member"}},
-		{"agent unassigns itself in todo", []workStep{assign("boss", "", "lead"), assign("lead", "lead", ""), assign("boss", "", "member")}, "todo", "member", agents, nil},
-		{"person gives away in backlog stays author", []workStep{assign("boss", "", "ada"), assign("ada", "ada", "member"), status("member", "backlog", inProgress)}, inProgress, "member", agents, []string{"ada", "member"}},
-		{"person gives away in todo stays author", []workStep{assign("boss", "", "ada"), assign("ada", "ada", "member"), status("member", "todo", inProgress)}, inProgress, "member", agents, []string{"ada", "member"}},
-		{"agent gives away in progress stays author", []workStep{assign("boss", "", "lead"), status("boss", "todo", inProgress), assign("lead", "lead", "member")}, inProgress, "member", agents, []string{"boss", "lead", "member"}},
-		{"agent had it in progress then gave away in todo", []workStep{assign("boss", "", "lead"), status("lead", "todo", inProgress), status("lead", inProgress, "todo"), assign("lead", "lead", "member")}, "todo", "member", agents, []string{"lead"}},
-		{"nil agents keeps strict rule for DoneOther", []workStep{assign("boss", "", "lead"), assign("lead", "lead", "member"), status("member", "todo", inProgress)}, inProgress, "member", nil, []string{"lead", "member"}},
+		{"agent gives away in backlog", []workStep{assign("boss", "", "lead"), assign("lead", "lead", "member"), status("member", "backlog", inProgress)}, inProgress, "member", agents, nil, []string{"member"}},
+		{"agent gives away in todo", []workStep{assign("boss", "", "lead"), assign("lead", "lead", "member"), status("member", "todo", inProgress)}, inProgress, "member", agents, nil, []string{"member"}},
+		{"agent unassigns itself in todo", []workStep{assign("boss", "", "lead"), assign("lead", "lead", ""), assign("boss", "", "member")}, "todo", "member", agents, nil, nil},
+		{"person gives away in backlog stays author", []workStep{assign("boss", "", "ada"), assign("ada", "ada", "member"), status("member", "backlog", inProgress)}, inProgress, "member", agents, nil, []string{"ada", "member"}},
+		{"person gives away in todo stays author", []workStep{assign("boss", "", "ada"), assign("ada", "ada", "member"), status("member", "todo", inProgress)}, inProgress, "member", agents, nil, []string{"ada", "member"}},
+		{"agent gives away in progress stays author", []workStep{assign("boss", "", "lead"), status("boss", "todo", inProgress), assign("lead", "lead", "member")}, inProgress, "member", agents, nil, []string{"boss", "lead", "member"}},
+		{"agent had it in progress then gave away in todo", []workStep{assign("boss", "", "lead"), status("lead", "todo", inProgress), status("lead", inProgress, "todo"), assign("lead", "lead", "member")}, "todo", "member", agents, nil, []string{"lead"}},
+		{"nil agents keeps strict rule for DoneOther", []workStep{assign("boss", "", "lead"), assign("lead", "lead", "member"), status("member", "todo", inProgress)}, inProgress, "member", nil, nil, []string{"lead", "member"}},
+		{"agent moves on what another has", movedOn, inReview, "member", agents, agents, []string{"member"}},
+		{"agent moves on what another has, and nobody knows who wrote it", movedOn, inReview, "member", agents, nil, []string{"member", "lead"}},
+		{"agent moves on what nobody has", []workStep{status("lead", "todo", inReview)}, inReview, "", agents, agents, []string{"lead"}},
+		{"agent moves on what it had in progress", []workStep{assign("boss", "", "lead"), status("lead", "todo", inProgress), assign("boss", "lead", "member"), status("lead", inProgress, inReview)}, inReview, "member", agents, agents, []string{"lead", "member"}},
+		{"person moves on what an agent has", []workStep{assign("boss", "", "member"), status("member", "todo", inProgress), status("ada", inProgress, inReview)}, inReview, "member", agents, agents, []string{"member", "ada"}},
 	} {
-		if got, _ := workedOnFor(x.steps, x.category, x.assignee, x.agents); !slices.Equal(got, x.want) {
+		if got, _ := workedOnFor(x.steps, x.category, x.assignee, x.agents, x.movers); !slices.Equal(got, x.want) {
 			t.Errorf("%s: got %v, want %v", x.name, got, x.want)
 		}
 	}

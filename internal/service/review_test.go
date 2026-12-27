@@ -240,6 +240,27 @@ func TestLeadHandingOutAndMessagingMayReview(t *testing.T) {
 			t.Fatalf("expected latest pusher %s and lead excluded from worked=%v, got author=%s", member.UserID, worked2, authorMain2)
 		}
 		e.ok(e.RunnerEnd(ctx, f.ra, memberJob2.ID, RunnerEndInput{Attempt: memberJob2.Attempt, Outcome: "done"}))
+
+		// The member pushed but left the issue in progress. The lead moves it to review, and still reviews it.
+		must(e.UpdateIssue(ctx, leadActor2, is2.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		rev2 := f.handoffOne("inst-1")
+		if rev2.Reason != jobReasonReview || rev2.Agent.ID != lead.UserID || rev2.Issue.ID != is2.ID {
+			t.Fatalf("expected a review job for the lead, got reason=%q agent=%s issue=%s", rev2.Reason, rev2.Agent.ID, rev2.Issue.ID)
+		}
+		if note := must(e.ReviewNote(ctx, is2.ID))(t); note != "" {
+			t.Fatalf("a review started, so nothing is to be said, got %q", note)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rev2.ID, RunnerEndInput{Attempt: rev2.Attempt, Outcome: "done"}))
+
+		// Once the lead has pushed too, it cannot, and whoever moves the issue hears why.
+		must(e.UpdateIssue(ctx, e.owner, is2.ID, IssueInput{StatusID: &inProgress}))(t)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at)
+			VALUES (?, ?, 1, '3333333333333333333333333333333333333333', ?, ?, ?)`,
+			is2.ID, repoID, lead.UserID, leadJob2.ID, e.clock().UnixMilli()+3000)
+		must(e.UpdateIssue(ctx, leadActor2, is2.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		if note := must(e.ReviewNote(ctx, is2.ID))(t); !strings.Contains(note, "authored this work") {
+			t.Fatalf("expected the reason why no review started, got %q", note)
+		}
 	})
 }
 
