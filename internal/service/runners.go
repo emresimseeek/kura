@@ -4233,7 +4233,7 @@ var (
 
 func (s *Service) mintJobKey(ctx context.Context, q *store.Q, agentID, projectID, keyName string, now, maxMinutes int64) (id, token string, err error) {
 	id = store.NewID()
-	token = randomToken("kura_")
+	token = newAPIKey()
 	name := cutRunes(keyName, 60)
 	scopes := ScopeRead + "," + ScopeWrite
 	expires := now + (maxMinutes+60)*time.Minute.Milliseconds()

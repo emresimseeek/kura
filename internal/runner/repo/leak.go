@@ -168,7 +168,13 @@ func (m *Manager) scanAddedLines(ctx context.Context, repoPath, parentTree, newT
 	var hits []leak.Finding
 	for _, files := range batches {
 		// Paths are taken literally, and --text looks into files that .gitattributes calls binary.
-		args := []string{"--literal-pathspecs", "diff", "--unified=0", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", parentTree, newTree, "--"}
+		args := []string{"--literal-pathspecs", "diff", "--unified=0", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"}
+		singleTypeChange := len(files) == 1 && files[0].typeChange
+		if !singleTypeChange {
+			// A path replacing a directory also matches deleted entries below it; keep only A and M.
+			args = append(args, "--diff-filter=AM")
+		}
+		args = append(args, parentTree, newTree, "--")
 		for _, e := range files {
 			args = append(args, e.rawPath)
 		}
@@ -177,7 +183,7 @@ func (m *Manager) scanAddedLines(ctx context.Context, repoPath, parentTree, newT
 			return nil, fmt.Errorf("git diff: %w: %s", err, strings.TrimSpace(errStr))
 		}
 		sections := splitDiffFiles(raw)
-		if len(files) == 1 {
+		if singleTypeChange {
 			sections = [][]byte{raw}
 		}
 		if len(sections) != len(files) {
