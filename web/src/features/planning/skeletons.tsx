@@ -1,15 +1,18 @@
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import {
   CalendarOff,
+  CheckCheck,
   ChevronDown,
   ChevronRight,
   Download,
   Ellipsis,
+  MailX,
   Plus,
   RotateCcw,
   Search,
   Settings2,
   Table2,
+  Trash2,
   Upload,
 } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
@@ -221,9 +224,20 @@ export function InboxScreenSkeleton() {
       <TopBar
         title={t("common.nav.inbox")}
         actions={
-          <Button variant="ghost" size="icon-sm">
-            <Ellipsis aria-hidden="true" />
-          </Button>
+          <>
+            <Button variant="ghost" size="icon-sm">
+              <CheckCheck aria-hidden="true" />
+            </Button>
+            <Button className="@max-xl:hidden" variant="ghost" size="icon-sm">
+              <MailX aria-hidden="true" />
+            </Button>
+            <Button className="pull-end @max-xl:hidden" variant="ghost" size="icon-sm">
+              <Trash2 aria-hidden="true" />
+            </Button>
+            <Button className="@xl:hidden" variant="ghost" size="icon-sm">
+              <Ellipsis aria-hidden="true" />
+            </Button>
+          </>
         }
       />
       <Toolbar>

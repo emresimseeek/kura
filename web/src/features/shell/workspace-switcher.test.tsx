@@ -85,11 +85,8 @@ describe("unread counts across workspaces", () => {
     );
     renderApp("/w/acme/inbox");
 
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Actions for the inbox" }));
-    const markAll = await screen.findByRole("menuitem", { name: /Mark all as read/ });
-    expect(markAll).not.toHaveAttribute("aria-disabled", "true");
-    expect(markAll).not.toHaveAttribute("data-disabled");
+    const markAll = await screen.findByRole("button", { name: "Mark all as read" });
+    await waitFor(() => expect(markAll).toBeEnabled());
   });
 
   it("counts and lists notices without a workspace on Home and Inbox without lighting the switcher", async () => {
