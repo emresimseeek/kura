@@ -146,7 +146,7 @@ func (e *env) agent(owner Actor, name string) Actor {
 func (e *env) runnerAgent(owner Actor, name string) Actor {
 	e.t.Helper()
 	m := must(e.CreateAgentWith(e.t.Context(), owner, e.ws.ID, CreateAgentInput{Name: name, Type: agentRunner}))(e.t)
-	tok := randomToken("kura_")
+	tok := newAPIKey()
 	e.sql(`INSERT INTO api_keys (id, user_id, name, prefix, key_hash, scopes, limited, own_names, hidden, created_at)
 		VALUES (?, ?, 'Key', ?, ?, 'read,write', FALSE, TRUE, FALSE, ?)`,
 		store.NewID(), m.User.ID, tok[:10], hashToken(tok), store.Now())

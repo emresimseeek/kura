@@ -452,3 +452,15 @@ func TestDaysInZones(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIKeyNeverBeginsLikeAnotherToken(t *testing.T) {
+	tokens := []string{"kura_at_x", "kura_rt_x", "kura_wk_x", "kura_runner_x", "kura_good"}
+	got := freeOfOtherPrefixes(func() string {
+		next := tokens[0]
+		tokens = tokens[1:]
+		return next
+	})
+	if got != "kura_good" {
+		t.Fatalf("got %q, which is taken for another kind of token", got)
+	}
+}
