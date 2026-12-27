@@ -1171,3 +1171,51 @@ func TestListTasksOmitsRepeatedIDs(t *testing.T) {
 		}
 	})
 }
+
+func TestStopAgentJobTool(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		lead := must(w.CreateAgent(ctx, w.owner, w.ws, "Lead"))(t)
+		worker1 := must(w.CreateAgent(ctx, w.owner, w.ws, "Worker One"))(t)
+		worker2 := must(w.CreateAgent(ctx, w.owner, w.ws, "Worker Two"))(t)
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: lead.User.ID, Scopes: []string{"read", "write"}})
+		for _, id := range []string{lead.User.ID, worker1.User.ID, worker2.User.ID} {
+			must(0, w.DB.Q().Exec(ctx, `UPDATE users SET agent_type = 'runner' WHERE id = ?`, id))(t)
+		}
+		nLead := must(w.CreateTeamNode(ctx, w.owner, w.p.ID, service.TeamNodeInput{Role: "Lead", AgentID: lead.User.ID}))(t)
+		must(w.CreateTeamNode(ctx, w.owner, w.p.ID, service.TeamNodeInput{Role: "One", AgentID: worker1.User.ID, ParentID: &nLead.ID}))(t)
+		must(w.CreateTeamNode(ctx, w.owner, w.p.ID, service.TeamNodeInput{Role: "Two", AgentID: worker2.User.ID, ParentID: &nLead.ID}))(t)
+
+		doneStatus := ""
+		for _, st := range w.p.Statuses {
+			if st.Category == "done" {
+				doneStatus = st.ID
+				break
+			}
+		}
+		must(w.UpdateIssue(ctx, w.owner, "NOVA-1", service.IssueInput{StatusID: &doneStatus, AssigneeID: &worker2.User.ID}))(t)
+		j1, j2 := store.NewID(), store.NewID()
+		for _, row := range []struct{ id, agent, state, reason string }{
+			{j1, worker1.User.ID, "queued", "assigned"},
+			{j2, worker2.User.ID, "waiting", "review"},
+		} {
+			must(0, w.DB.Q().Exec(ctx, `INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+				VALUES (?, ?, ?, ?, NULL, 'codex', ?, ?, 0, '', 1)`, row.id, row.agent, w.args["task_id"], w.p.ID, row.reason, row.state))(t)
+		}
+
+		text, ok := c.call("stop_agent_job", map[string]any{"task_id": "NOVA-1"})
+		if ok || !strings.Contains(text, "ambiguous:") || !strings.Contains(text, j1) || !strings.Contains(text, j2) {
+			t.Fatalf("expected ambiguous listing both jobs, got ok=%v text=%s", ok, text)
+		}
+		text, ok = c.call("stop_agent_job", map[string]any{"task_id": "NOVA-1", "job_id": j1})
+		if !ok || !strings.Contains(text, j1) {
+			t.Fatalf("expected job_id stop to succeed, got ok=%v text=%s", ok, text)
+		}
+		var st1, st2 string
+		must(0, w.DB.Q().Get(ctx, &st1, `SELECT state FROM agent_jobs WHERE id = ?`, j1))(t)
+		must(0, w.DB.Q().Get(ctx, &st2, `SELECT state FROM agent_jobs WHERE id = ?`, j2))(t)
+		if st1 != "stopped" || st2 != "waiting" {
+			t.Fatalf("states after stop: j1=%s j2=%s", st1, st2)
+		}
+	})
+}

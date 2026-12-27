@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -30,10 +31,22 @@ type AgentPause struct {
 
 // StopAgent stops the agent on one issue. It keeps the issue.
 func (s *Service) StopAgent(ctx context.Context, a Actor, ref string) (Issue, error) {
-	var is Issue
+	is, _, err := s.StopAgentJob(ctx, a, ref, "")
+	return is, err
+}
+
+// StopAgentJob stops the agent on an issue, or an open job on it even when the issue is
+// finished or assigned to someone else. When jobID is set, only that job is stopped if it
+// belongs to the issue and the caller may stop it.
+func (s *Service) StopAgentJob(ctx context.Context, a Actor, ref, jobID string) (Issue, string, error) {
+	var (
+		is        Issue
+		stoppedID string
+	)
+	jobID = strings.TrimSpace(jobID)
 	if a.Kind != "agent" {
 		if err := a.Person(); err != nil {
-			return is, err
+			return is, "", err
 		}
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -42,28 +55,36 @@ func (s *Service) StopAgent(ctx context.Context, a Actor, ref string) (Issue, er
 		if is, acc, err = s.issue(ctx, q, a, ref, canWrite); err != nil {
 			return err
 		}
+		if jobID != "" {
+			stoppedID, err = s.stopChosenIssueJob(ctx, q, a, acc.Project, &is, jobID)
+			if err != nil {
+				return err
+			}
+			is, err = s.shownIssue(ctx, q, a, is.ID)
+			return err
+		}
 		agent, err := isAgent(ctx, q, is.AssigneeID)
 		if err != nil {
 			return err
 		}
-		switch {
-		case !agent || is.ResolvedAt != nil:
-			return fail(http.StatusConflict, "wrong_state", "No agent works on this issue")
-		case deref(is.AgentState) == agentNeedsApproval:
-			return fail(http.StatusConflict, "wrong_state", "The agent has not begun, because its owner has yet to approve")
-		case deref(is.AgentState) == agentStopped:
-			return fail(http.StatusConflict, "wrong_state", "The agent is stopped on this issue already")
-		}
-		if a.Kind == "agent" {
-			ok, err := mayStopAgentJob(ctx, q, a, acc.Project.ID, deref(is.AssigneeID), &is)
-			if err != nil {
+		if agent && is.ResolvedAt == nil && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
+			if a.Kind == "agent" {
+				ok, err := mayStopAgentJob(ctx, q, a, acc.Project.ID, deref(is.AssigneeID), &is)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return errForbidden
+				}
+			}
+			if err := s.stopWork(ctx, q, a, acc.Project, &is, false); err != nil {
 				return err
 			}
-			if !ok {
-				return errForbidden
-			}
+			is, err = s.shownIssue(ctx, q, a, is.ID)
+			return err
 		}
-		if err := s.stopWork(ctx, q, a, acc.Project, &is, false); err != nil {
+		stoppedID, err = s.stopOpenIssueJob(ctx, q, a, acc.Project, &is, agent)
+		if err != nil {
 			return err
 		}
 		is, err = s.shownIssue(ctx, q, a, is.ID)
@@ -72,7 +93,86 @@ func (s *Service) StopAgent(ctx context.Context, a Actor, ref string) (Issue, er
 	if err == nil {
 		_ = s.deliverPendingTalkNotices(ctx, s.clock())
 	}
-	return is, err
+	return is, stoppedID, err
+}
+
+func (s *Service) stopChosenIssueJob(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, jobID string) (string, error) {
+	j, err := s.lockIssueJob(ctx, q, is.ID, jobID)
+	if err != nil {
+		return "", err
+	}
+	if a.Kind == "agent" {
+		ok, err := mayStopAgentJob(ctx, q, a, p.ID, deref(j.AgentID), is)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", errForbidden
+		}
+	}
+	if err := s.stopLockedJob(ctx, q, a, p, is, "", j); err != nil {
+		return "", err
+	}
+	return j.ID, nil
+}
+
+func (s *Service) stopOpenIssueJob(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, assignedAgent bool) (string, error) {
+	var open []struct {
+		ID        string  `db:"id"`
+		AgentID   *string `db:"agent_id"`
+		AgentName string  `db:"agent_name"`
+		OwnerName *string `db:"owner_name"`
+		State     string  `db:"state"`
+		Reason    string  `db:"reason"`
+	}
+	err := q.Select(ctx, &open, `SELECT j.id, j.agent_id, COALESCE(u.name, '') AS agent_name, ow.name AS owner_name, j.state, j.reason
+		FROM agent_jobs j
+		LEFT JOIN users u ON u.id = j.agent_id
+		LEFT JOIN users ow ON ow.id = u.owner_id
+		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.state IN ('queued', 'running', 'waiting')
+		ORDER BY j.id`, is.ID)
+	if err != nil {
+		return "", err
+	}
+	if len(open) == 0 {
+		switch {
+		case !assignedAgent || is.ResolvedAt != nil:
+			return "", fail(http.StatusConflict, "wrong_state", "No agent works on this issue")
+		case deref(is.AgentState) == agentNeedsApproval:
+			return "", fail(http.StatusConflict, "wrong_state", "The agent has not begun, because its owner has yet to approve")
+		default:
+			return "", fail(http.StatusConflict, "wrong_state", "The agent is stopped on this issue already")
+		}
+	}
+	stoppable := open[:0]
+	for _, row := range open {
+		if a.Kind != "agent" {
+			stoppable = append(stoppable, row)
+			continue
+		}
+		ok, err := mayStopAgentJob(ctx, q, a, p.ID, deref(row.AgentID), is)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			stoppable = append(stoppable, row)
+		}
+	}
+	if len(stoppable) == 0 {
+		return "", errForbidden
+	}
+	if len(stoppable) > 1 {
+		parts := make([]string, len(stoppable))
+		for i, row := range stoppable {
+			label := "deleted agent"
+			if row.AgentID != nil {
+				label = QuoteName(PersonName("agent", row.AgentName, row.OwnerName))
+			}
+			parts[i] = row.ID + " (" + label + ", " + row.State + ", " + row.Reason + ")"
+		}
+		return "", fail(http.StatusConflict, "ambiguous", "Several open jobs on "+is.Key+". Pass job_id to stop_agent_job (or call POST /jobs/{id}/stop): "+strings.Join(parts, ", "))
+	}
+	return s.stopChosenIssueJob(ctx, q, a, p, is, stoppable[0].ID)
 }
 
 // stopWork stops the agent that is assigned to an issue. With paused that follows from
