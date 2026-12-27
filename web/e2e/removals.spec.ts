@@ -135,7 +135,7 @@ test("deletes an account and signs out", async ({ api, browser }) => {
   await page.context().close();
 });
 
-test("empties the inbox through its menu", async ({ api, browser }) => {
+test("empties the inbox through its buttons", async ({ api, browser }) => {
   const [page, own] = await newcomer(browser, api, "Mailbox");
   const me = await own.get<{ id: string }>("/me");
   const project = await api.createProject();
@@ -147,8 +147,7 @@ test("empties the inbox through its menu", async ({ api, browser }) => {
   await entry("Read this").hover();
   await entry("Read this").getByRole("button", { name: "Mark as read" }).click();
   const empty = async (what: string) => {
-    await page.getByRole("button", { name: "Actions for the inbox" }).click();
-    await page.getByRole("menuitem", { name: what }).click();
+    await page.getByRole("button", { name: what }).click();
     await page
       .getByRole("alertdialog", { name: what })
       .getByRole("button", { name: "Delete" })
