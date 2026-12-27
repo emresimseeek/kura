@@ -1715,6 +1715,7 @@ export interface Release {
 }
 
 export type ReleaseTagState =
+  | "waiting_ci"
   | "announced"
   | "tagging"
   | "done"
@@ -1738,6 +1739,7 @@ export interface ReleaseTag {
   end_reason?: string;
   end_note?: string;
   tagged_at: number | null;
+  note?: string;
 }
 
 export interface ReleaseNeed {

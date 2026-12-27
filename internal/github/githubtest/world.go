@@ -923,6 +923,23 @@ func (r *Repo) AddCheckSuite(headSHA, status, conclusion string) int64 {
 	return s.id
 }
 
+// SetCheckSuite updates the status and conclusion of an existing check suite.
+func (r *Repo) SetCheckSuite(suiteID int64, status, conclusion string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	for _, s := range r.checkSuites {
+		if s.id == suiteID {
+			s.status = status
+			s.conclusion = conclusion
+			break
+		}
+	}
+	r.f.tick()
+	if status == "completed" {
+		r.tell("check_suite", map[string]any{"action": "completed"})
+	}
+}
+
 // AddCheckRun adds a check run inside suiteID.
 func (r *Repo) AddCheckRun(suiteID int64, name, status, conclusion, rawURL string) int64 {
 	r.f.mu.Lock()
