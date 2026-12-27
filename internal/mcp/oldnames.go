@@ -54,8 +54,9 @@ func (n newName) translate(raw json.RawMessage) json.RawMessage {
 }
 
 // nearInputs takes project_id for project and task for task_id, and so on, where the tool has
-// the one and the call gives only the other. Agents that do not see the inputs guess this way,
-// and an ID is good for both. Everything else that a tool does not know is still refused.
+// the one and the call gives only the other, and bare id when the tool has exactly one *_id
+// input and it is not given. Agents that do not see the inputs guess this way, and an ID is
+// good for both. Everything else that a tool does not know is still refused.
 func (t *toolset) nearInputs(next sdk.MethodHandler) sdk.MethodHandler {
 	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 		if call, ok := req.(*sdk.CallToolRequest); ok && sdk.HasParams(req) {
@@ -71,6 +72,7 @@ func nearNames(known map[string]bool, raw json.RawMessage) json.RawMessage {
 		return raw
 	}
 	to := map[string]string{}
+	taken := map[string]bool{}
 	for name := range in {
 		if known[name] {
 			continue
@@ -81,12 +83,33 @@ func nearNames(known map[string]bool, raw json.RawMessage) json.RawMessage {
 		}
 		if _, given := in[other]; known[other] && !given {
 			to[name] = other
+			taken[other] = true
+		}
+	}
+	if _, given := in["id"]; given && !known["id"] {
+		if only := singleIDInput(known); only != "" && !taken[only] {
+			if _, already := in[only]; !already {
+				to["id"] = only
+			}
 		}
 	}
 	if len(to) == 0 {
 		return raw
 	}
 	return newName{inputs: to}.translate(raw)
+}
+
+func singleIDInput(known map[string]bool) string {
+	only := ""
+	for name := range known {
+		if strings.HasSuffix(name, "_id") {
+			if only != "" {
+				return ""
+			}
+			only = name
+		}
+	}
+	return only
 }
 
 // namesOf collects the names of the inputs of a tool, those of embedded structs too.

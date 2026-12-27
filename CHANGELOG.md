@@ -25,6 +25,11 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Fixed
 
 - When a job finishes commits after its pull request was merged (or its remote branch was removed, or it was stopped right before the merge) and they still change files against the default branch, Kura notifies the agent above (or the person who receives failed jobs, inbox-only) once with the issue, commit count, and up to 10 files instead of leaving the work only on the runner (retrying on delivery failure). Automated merging and `merge_pull_request` also wait while an author job is running, waiting, or queued on that pull request, new jobs switch to the next branch after a merge even before branch deletion, and Kura refuses pushes to an already-merged branch.
+- MCP refusals with code `ambiguous` now show the service message instead of always substituting the multi-workspace task-key text.
+- MCP tools accept a bare `id` when a tool has exactly one `*_id` input and neither it nor an alias for it is given (for example `brain_read` accepts `id` for `note_id`).
+- `run_build` and `build_wait` name the current program's per-call wait limit in their descriptions and in `still_running` replies (`max_wait_seconds` and `message`), and note when `wait_seconds` was capped.
+- `build_output` accepts `limit` as an alias for `lines`.
+- `browser_act` refuses a `wait` step with only `timeout_ms` with a message saying to pass a CSS `selector` or visible `text` instead.
 - `open_paths` now finds open jobs and pull requests below a folder (with or without a trailing slash, ignoring leading `./` or `/`), matches `%`, `_`, `\`, and ASCII case literally on both databases, and reports paths that cannot match in `unmatched` instead of returning everything or looking empty.
 - A job ends again after the default branch moved several times while it ran. The runner merged once and told the program once, but went on waiting
   for the other notices to be read, up to the time limit of the job.
