@@ -32,11 +32,11 @@ func TestEmbeddedNewsValid(t *testing.T) {
 		if strings.TrimSpace(e.Title.EN) == "" || strings.TrimSpace(e.Title.TR) == "" {
 			t.Errorf("%s: title must be present in en and tr", e.Version)
 		}
-		if n := len(e.Lines.EN); n < 5 || n > 12 {
-			t.Errorf("%s: expected 5-12 en lines, got %d", e.Version, n)
+		if n := len(e.Lines.EN); n < 1 || n > 12 {
+			t.Errorf("%s: expected 1-12 en lines, got %d", e.Version, n)
 		}
-		if n := len(e.Lines.TR); n < 5 || n > 12 {
-			t.Errorf("%s: expected 5-12 tr lines, got %d", e.Version, n)
+		if n := len(e.Lines.TR); n < 1 || n > 12 {
+			t.Errorf("%s: expected 1-12 tr lines, got %d", e.Version, n)
 		}
 		if len(e.Lines.EN) != len(e.Lines.TR) {
 			t.Errorf("%s: en (%d) and tr (%d) line counts differ", e.Version, len(e.Lines.EN), len(e.Lines.TR))

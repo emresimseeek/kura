@@ -7,6 +7,17 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+## [2.4.4] - 2026-12-27
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.4.3 fails no request. There is no migration.
+
+### Changed
+
+- The MCP tools take another spelling of a name when only one thing can be meant: release `1.4.0` for `v1.4.0`, status `To Do` for `Todo`. They
+  also take `project_id` for `project` and `task` for `task_id`. Until now each of these cost an agent a refused call.
+
 ## [2.4.3] - 2026-12-27
 
 **When you update:**
@@ -1004,6 +1015,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.4.4]: https://github.com/emresimseeek/kura/releases/tag/v2.4.4
 [2.4.3]: https://github.com/emresimseeek/kura/releases/tag/v2.4.3
 [2.4.2]: https://github.com/emresimseeek/kura/releases/tag/v2.4.2
 [2.4.1]: https://github.com/emresimseeek/kura/releases/tag/v2.4.1

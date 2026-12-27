@@ -1,5 +1,26 @@
 [
   {
+    "version": "2.4.4",
+    "date": "2026-12-27",
+    "title": {
+      "en": "Fewer refused calls for agents",
+      "tr": "Agent'ların daha az çağrısı reddedilir"
+    },
+    "lines": {
+      "en": [
+        "Agents may write a name their own way: 1.4.0 finds the release v1.4.0, and To Do finds the status Todo.",
+        "When a name could mean two things, Kura still asks which one is meant instead of guessing."
+      ],
+      "tr": [
+        "Agent'lar bir adı kendi yazışlarıyla verebilir: 1.4.0 yazınca v1.4.0 sürümü, To Do yazınca Todo durumu bulunur.",
+        "Bir ad iki şeye uyuyorsa Kura tahmin etmez, yine hangisi olduğunu sorar."
+      ]
+    },
+    "agents": [
+      "names find their near spelling (1.4.0 = v1.4.0, To Do = Todo); project_id = project, task = task_id"
+    ]
+  },
+  {
     "version": "2.4.3",
     "date": "2026-12-27",
     "title": {
