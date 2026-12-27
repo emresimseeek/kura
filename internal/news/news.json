@@ -1,5 +1,25 @@
 [
   {
+    "version": "2.4.8",
+    "date": "2026-12-27",
+    "title": {
+      "en": "Messages wait for the right session",
+      "tr": "Mesajlar doğru oturumu bekliyor"
+    },
+    "lines": {
+      "en": [
+        "A question, answer or mention waits for the session of its project while that one works, however long its turn takes. It no longer wakes a session of another project.",
+        "When no session of the project is open, another one of yours is still woken after 2 minutes.",
+        "Whoever asked sees after 10 minutes that nobody opened the question, also when only one session was told."
+      ],
+      "tr": [
+        "Bir soru, yanıt ya da bahsetme, projenin oturumu uzun süre çalışıyor olsa bile onu bekler. Artık başka bir projenin oturumunu uyandırmaz.",
+        "Projede açık oturum yoksa 2 dakika sonra yine başka bir oturumun uyandırılır.",
+        "Soruyu soran, yalnızca bir oturuma haber verilmiş olsa bile, 10 dakika sonra kimsenin açmadığını görür."
+      ]
+    }
+  },
+  {
     "version": "2.4.7",
     "date": "2026-12-27",
     "title": {
