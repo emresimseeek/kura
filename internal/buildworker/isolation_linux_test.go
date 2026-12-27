@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,6 +79,70 @@ func testMainExtra(args []string) bool {
 			os.Exit(1)
 		}
 		fmt.Print(string(data))
+		os.Exit(0)
+	case "test-exit-now":
+		os.Exit(0)
+	case "test-spawn-zombies":
+		// Args: test-spawn-zombies <count> <pids-fifo>
+		// Starts <count> children, waits without reaping until each is a zombie,
+		// writes their PIDs, and exits so the subreaper inherits them as zombies.
+		if len(args) != 3 {
+			os.Exit(2)
+		}
+		n, err := strconv.Atoi(args[1])
+		if err != nil || n <= 0 {
+			fmt.Fprintln(os.Stderr, "bad count")
+			os.Exit(2)
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		pids := make([]int, 0, n)
+		for range n {
+			cmd := exec.Command(exe, "test-exit-now")
+			if err := cmd.Start(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			waitLeaderExit(cmd.Process.Pid)
+			pids = append(pids, cmd.Process.Pid)
+		}
+		f, err := os.OpenFile(args[2], os.O_WRONLY, 0)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		for _, pid := range pids {
+			_, _ = fmt.Fprintf(f, "%d\n", pid)
+		}
+		_ = f.Close()
+		os.Exit(0)
+	case "test-spawn-orphan":
+		// Args: test-spawn-orphan <pid-fifo> <child-exit-fifo>
+		// Starts a child waiting on <child-exit-fifo>, writes its PID, and exits
+		// immediately so the subreaper inherits the living child.
+		if len(args) != 3 {
+			os.Exit(2)
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		cmd := exec.Command(exe, "test-wait-fifo", args[2])
+		if err := cmd.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		f, err := os.OpenFile(args[1], os.O_WRONLY, 0)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		_, _ = fmt.Fprintf(f, "%d\n", cmd.Process.Pid)
+		_ = f.Close()
 		os.Exit(0)
 	}
 	return false
@@ -531,6 +596,220 @@ func TestSetsidChildKilledWhileOtherRunSurvives(t *testing.T) {
 	}
 	if err := unix.Kill(pidC, 0); !errors.Is(err, unix.ESRCH) {
 		t.Fatalf("expected canceled run-c setsid child %d gone (ESRCH), got %v", pidC, err)
+	}
+
+	cancel()
+	<-done
+}
+
+func TestReparentedZombiesReapedDuringRun(t *testing.T) {
+	base := t.TempDir()
+	workDir := filepath.Join(base, "work")
+	sock := shortSockPath(t)
+	ready := make(chan struct{})
+	var reapedMu sync.Mutex
+	reaped := map[int]bool{}
+	reapedCh := make(chan struct{}, 1)
+	w, err := New(Options{
+		Dir:          workDir,
+		Socket:       sock,
+		DiskInterval: time.Hour,
+		Unconfined:   true,
+		Ready:        ready,
+		Statfs:       func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.onZombieReaped = func(pid int) {
+		reapedMu.Lock()
+		reaped[pid] = true
+		reapedMu.Unlock()
+		select {
+		case reapedCh <- struct{}{}:
+		default:
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+	<-ready
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fifoDir := filepath.Join(base, "fifos")
+	if err := os.MkdirAll(fifoDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mkFIFO := func(name string) string {
+		p := filepath.Join(fifoDir, name)
+		if err := unix.Mkfifo(p, 0o600); err != nil {
+			t.Fatalf("mkfifo %s: %v", p, err)
+		}
+		return p
+	}
+	fifoA := mkFIFO("daemon-a.fifo")
+	relA := mkFIFO("rel-a.fifo")
+	fifoB := mkFIFO("daemon-b.fifo")
+	relB := mkFIFO("rel-b.fifo")
+	pidsZ := mkFIFO("zombies.fifo")
+	pidO := mkFIFO("orphan.fifo")
+	parentDoneO := mkFIFO("orphan-parent-done.fifo")
+	goO := mkFIFO("orphan-go.fifo")
+
+	writeFIFO := func(p, body string) {
+		t.Helper()
+		f, err := os.OpenFile(p, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatalf("open fifo %s: %v", p, err)
+		}
+		_, _ = f.WriteString(body)
+		_ = f.Close()
+	}
+	readAllPIDs := func(p string, want int) []int {
+		t.Helper()
+		f, err := os.Open(p)
+		if err != nil {
+			t.Fatalf("open fifo %s: %v", p, err)
+		}
+		defer f.Close()
+		var pids []int
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			pid, err := strconv.Atoi(strings.TrimSpace(sc.Text()))
+			if err != nil || pid <= 0 {
+				t.Fatalf("bad pid %q from %s: %v", sc.Text(), p, err)
+			}
+			pids = append(pids, pid)
+		}
+		if err := sc.Err(); err != nil {
+			t.Fatalf("scan %s: %v", p, err)
+		}
+		if len(pids) != want {
+			t.Fatalf("got %d pids from %s, want %d", len(pids), p, want)
+		}
+		return pids
+	}
+
+	bDone := make(chan buildproto.WorkerMsg, 1)
+	go func() {
+		resp, _ := runWorkerBuild(t, sock, buildproto.WorkerMsg{
+			Type:       buildproto.MsgRun,
+			Protocol:   buildproto.ProtocolVersion,
+			ID:         "run-b",
+			ProjectID:  "proj-b",
+			WorkKey:    "KUR-1",
+			Command:    fmt.Sprintf(`%q test-daemon %q & %q test-wait-fifo %q; exit 23`, exe, fifoB, exe, relB),
+			TimeoutSec: 30,
+			FullSync:   true,
+		})
+		bDone <- resp
+	}()
+	daemonB := readPIDFromFIFO(t, fifoB)
+
+	aDone := make(chan buildproto.WorkerMsg, 1)
+	go func() {
+		resp, _ := runWorkerBuild(t, sock, buildproto.WorkerMsg{
+			Type:      buildproto.MsgRun,
+			Protocol:  buildproto.ProtocolVersion,
+			ID:        "run-a",
+			ProjectID: "proj-a",
+			WorkKey:   "KUR-1",
+			Command: fmt.Sprintf(`%q test-daemon %q & %q test-spawn-zombies 3 %q && %q test-spawn-orphan %q %q && echo done > %q && %q test-wait-fifo %q; exit 17`,
+				exe, fifoA, exe, pidsZ, exe, pidO, goO, parentDoneO, exe, relA),
+			TimeoutSec: 30,
+			FullSync:   true,
+		})
+		aDone <- resp
+	}()
+	daemonA := readPIDFromFIFO(t, fifoA)
+	zombiePIDs := readAllPIDs(pidsZ, 3)
+	orphanPID := readPIDFromFIFO(t, pidO)
+	// Waiting for parent-done guarantees test-spawn-orphan has exited so orphanPID
+	// is already reparented to the worker while still alive.
+	if _, err := os.ReadFile(parentDoneO); err != nil {
+		t.Fatalf("read %s: %v", parentDoneO, err)
+	}
+	if err := unix.Kill(orphanPID, 0); err != nil {
+		t.Fatalf("expected living reparented orphan %d alive, got %v", orphanPID, err)
+	}
+	writeFIFO(goO, "exit\n")
+
+	wantReaped := append(zombiePIDs, orphanPID)
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer waitCancel()
+	for {
+		allDone := true
+		reapedMu.Lock()
+		for _, pid := range wantReaped {
+			if !reaped[pid] {
+				allDone = false
+				break
+			}
+		}
+		reapedMu.Unlock()
+		if allDone {
+			break
+		}
+		select {
+		case <-reapedCh:
+		case <-waitCtx.Done():
+			reapedMu.Lock()
+			got := make(map[int]bool, len(reaped))
+			for k, v := range reaped {
+				got[k] = v
+			}
+			reapedMu.Unlock()
+			t.Fatalf("timed out waiting for reparented zombies %v to be reaped while build runs (saw %v)", wantReaped, got)
+		}
+	}
+
+	// Both builds must still be running, all ended grandchildren must be gone,
+	// and both living daemons must remain untouched.
+	select {
+	case resp := <-aDone:
+		t.Fatalf("run-a ended before release: %+v", resp)
+	default:
+	}
+	select {
+	case resp := <-bDone:
+		t.Fatalf("run-b ended before release: %+v", resp)
+	default:
+	}
+	for _, pid := range wantReaped {
+		if err := unix.Kill(pid, 0); !errors.Is(err, unix.ESRCH) {
+			t.Fatalf("expected reparented grandchild %d gone (ESRCH) while build runs, got %v", pid, err)
+		}
+	}
+	if err := unix.Kill(daemonA, 0); err != nil {
+		t.Fatalf("expected run-a daemon %d still alive, got %v", daemonA, err)
+	}
+	if err := unix.Kill(daemonB, 0); err != nil {
+		t.Fatalf("expected run-b daemon %d still alive, got %v", daemonB, err)
+	}
+
+	writeFIFO(relA, "go\n")
+	respA := <-aDone
+	if respA.Type != buildproto.MsgDone || respA.ExitCode != 17 {
+		t.Fatalf("expected run-a done with exit code 17, got %+v", respA)
+	}
+	if err := unix.Kill(daemonA, 0); !errors.Is(err, unix.ESRCH) {
+		t.Fatalf("expected run-a daemon %d gone (ESRCH) after exit, got %v", daemonA, err)
+	}
+	if err := unix.Kill(daemonB, 0); err != nil {
+		t.Fatalf("expected run-b daemon %d still alive after run-a exited, got %v", daemonB, err)
+	}
+
+	writeFIFO(relB, "go\n")
+	respB := <-bDone
+	if respB.Type != buildproto.MsgDone || respB.ExitCode != 23 {
+		t.Fatalf("expected run-b done with exit code 23, got %+v", respB)
+	}
+	if err := unix.Kill(daemonB, 0); !errors.Is(err, unix.ESRCH) {
+		t.Fatalf("expected run-b daemon %d gone (ESRCH) after exit, got %v", daemonB, err)
 	}
 
 	cancel()
