@@ -144,6 +144,13 @@ func leakRepairPrompt(summary string) string {
 	return fmt.Sprintf("%s\nNothing was committed or pushed. Remove the secret, sensitive file, or oversized file (for example, replace real credentials with placeholders in .env.example or delete stray files), then answer with a short summary and a Commit: line in the repository's style (at most %d characters). Do not commit.", summary, repo.MaxCommitSubjectRunes)
 }
 
+type pushPhaseError struct {
+	err error
+}
+
+func (e *pushPhaseError) Error() string { return e.err.Error() }
+func (e *pushPhaseError) Unwrap() error { return e.err }
+
 type longSubjectError struct {
 	commitLine string
 	prTitle    string
@@ -675,10 +682,39 @@ func (j *runningJob) emitTextChunks(chunks []textChunk) {
 	}
 }
 
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func (s jobState) clone() jobState {
+	s.CreatedCommits = slices.Clone(s.CreatedCommits)
+	s.SentInputs = slices.Clone(s.SentInputs)
+	s.DeliveredInputs = slices.Clone(s.DeliveredInputs)
+	s.PendingInputsAck = slices.Clone(s.PendingInputsAck)
+	if s.PendingEnd != nil {
+		e := *s.PendingEnd
+		e.Until = clonePtr(e.Until)
+		e.Usage = slices.Clone(e.Usage)
+		e.BrainTurn = clonePtr(e.BrainTurn)
+		e.CommitsCount = clonePtr(e.CommitsCount)
+		e.FilesChanged = clonePtr(e.FilesChanged)
+		e.LinesAdded = clonePtr(e.LinesAdded)
+		e.LinesRemoved = clonePtr(e.LinesRemoved)
+		e.UnpushedCommits = clonePtr(e.UnpushedCommits)
+		e.UnpushedFiles = slices.Clone(e.UnpushedFiles)
+		s.PendingEnd = &e
+	}
+	return s
+}
+
 func (j *runningJob) saveState() error {
 	j.stateMu.Lock()
 	j.state.UpdatedAt = j.runner.now().UnixMilli()
-	cp := j.state
+	cp := j.state.clone()
 	j.stateMu.Unlock()
 	return saveJobState(j.runner.stateDir, cp)
 }
@@ -1281,6 +1317,11 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 	}
 
 	handleCommitErr := func(err error, isFinal, failed, more bool) bool {
+		var pushErr *pushPhaseError
+		isPushErr := errors.As(err, &pushErr)
+		if isPushErr {
+			err = pushErr.err
+		}
 		var longErr *longSubjectError
 		if errors.Is(err, repo.ErrTamperedWorktree) {
 			turnPushErr = err
@@ -1323,7 +1364,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 		if isFinal {
 			return handleLeakOrFail(err)
 		}
-		if !failed && !more && turnPushErr == nil {
+		if !failed && !more && turnPushErr == nil && !isPushErr {
 			deferredCommitErr = err
 		}
 		return false
@@ -1343,10 +1384,10 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 	//  5. Queued input wait expired (queuedTimedOut): run the final commit and push (skipping
 	//     closing turn and leaving unread texts undelivered) and end.
 	//  6. Queued prompt awaiting InputRead (hasQueuedInputs): run any non-final target sync
-	//     when no conflict is open (starting the queued-input timer if a conflict prompt was
+	//     when no conflict is open and no commit error is deferred (starting the queued-input timer if a conflict prompt was
 	//     sent with now=false), else wait up to QueuedInputTimeout without any program event.
 	//  7. Unmarked conflict awaiting its one question (pendingUnmarkedErr != nil): ask or end.
-	//  8. Deferred commit error with a waiting target sync and open conflict: repair secret or end.
+	//  8. Deferred commit error with a waiting target sync: repair secret or end.
 	//  9. Pending target sync (hasPendingTargetSync): sync with isFinal=true; end on error,
 	//     wait if a conflict prompt was sent (with queued-input timer if queued), mark
 	//     turnCommitted once finished with nothing deferred, else re-check (catches a sync
@@ -1433,7 +1474,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 				return
 			}
 			if j.hasQueuedInputs() {
-				if j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() && pendingUnmarkedErr == nil {
+				if j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() && pendingUnmarkedErr == nil && deferredCommitErr == nil {
 					if _, open := j.runner.worktreeConflicts(j.worktreeKey()); len(open) == 0 {
 						stopQueuedTimer()
 						didContinue, sentNow, syncErr := j.syncTargetBetweenTurns(session, false)
@@ -1475,12 +1516,10 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 				return
 			}
 			if deferredCommitErr != nil && j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() {
-				if _, open := j.runner.worktreeConflicts(j.worktreeKey()); len(open) > 0 {
-					err := deferredCommitErr
-					deferredCommitErr = nil
-					handleLeakOrFail(err)
-					return
-				}
+				err := deferredCommitErr
+				deferredCommitErr = nil
+				handleLeakOrFail(err)
+				return
 			}
 			if j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() {
 				if _, open := j.runner.worktreeConflicts(j.worktreeKey()); len(open) > 0 {
@@ -2492,6 +2531,9 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 	if errors.Is(err, repo.ErrRemoteMoved) && !isFinal {
 		j.recordStep(StepStatus, "Push deferred", "Remote branch moved; will integrate at job end", j.runner.now(), 0)
 		return nil
+	}
+	if err != nil && !isFinal {
+		return &pushPhaseError{err: err}
 	}
 	return err
 }
