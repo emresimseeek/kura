@@ -62,6 +62,13 @@ describe("details of the server", () => {
     expect(translateDetail("This URL cannot be used: URL must use https")).toBe(
       "Bu URL kullanılamaz: URL https ile başlamalı",
     );
+    expect(
+      translateDetail(
+        "Author job (queued) is still open on KUR-12 for this pull request; wait for it, or stop it with stop_agent_job",
+      ),
+    ).toBe(
+      "Author job (queued), KUR-12 üzerinde bu pull request için hâlâ açık; bekle ya da stop_agent_job ile durdur",
+    );
   });
 
   it("are translated when they give several reasons", () => {

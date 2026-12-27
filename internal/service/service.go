@@ -53,8 +53,10 @@ type Service struct {
 	clock func() time.Time
 	// diskSpace reports free and total bytes of the local data volume. Tests set it.
 	diskSpace func() (free, total uint64, ok bool, err error)
-	aead      cipher.AEAD
-	hooks     *http.Client
+	// beforeUnpushedDeliver runs inside notifyUnpushedAfterMerge before delivery. Tests set it.
+	beforeUnpushedDeliver func(q *store.Q) error
+	aead                  cipher.AEAD
+	hooks                 *http.Client
 	// limits counts for 15 minutes, daily for a day, errorLimits for a minute.
 	limits, daily, errorLimits *limiter
 	// hashing and importing hold one value for each that runs.

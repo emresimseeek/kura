@@ -401,7 +401,7 @@ func isMergeableStateOK(state string) bool {
 	}
 }
 
-func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, p Project, is Issue, repoID, defaultBranch string, pr github.PullDetail, hasAnyChecks, isGreen, checksKnown bool, okValidForHead string) (ok bool, reason string, refuseOnce bool, err error) {
+func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, caller *Actor, p Project, is Issue, repoID, defaultBranch string, pr github.PullDetail, hasAnyChecks, isGreen, checksKnown bool, okValidForHead string) (ok bool, reason string, refuseOnce bool, err error) {
 	if !p.AgentsRun || p.ArchivedAt != nil {
 		return false, "Automated merging is unavailable for this project", false, nil
 	}
@@ -411,8 +411,28 @@ func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, p Pr
 	if is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil {
 		return false, "The issue is not open", false, nil
 	}
-	if oneOf(deref(is.AgentState), agentStopped, agentNeedsApproval) {
+	if deref(is.AgentState) == agentNeedsApproval {
 		return false, "The issue is stopped or waiting for approval", false, nil
+	}
+	if deref(is.AgentState) == agentStopped {
+		allow := false
+		if caller != nil && caller.Kind == "agent" && !caller.forAgent {
+			var byAgent bool
+			if err := q.Get(ctx, &byAgent, `SELECT EXISTS (SELECT 1 FROM events e JOIN users u ON u.id = e.actor_id
+				WHERE e.id = (SELECT MAX(id) FROM events WHERE issue_id = ? AND kind = 'agent.stopped') AND e.via <> 'system' AND u.kind = 'agent')`, is.ID); err != nil {
+				return false, "", false, err
+			}
+			if byAgent {
+				okStop, stopErr := mayStopAgentJob(ctx, q, *caller, p.ID, deref(is.AssigneeID), &is)
+				if stopErr != nil {
+					return false, "", false, stopErr
+				}
+				allow = okStop
+			}
+		}
+		if !allow {
+			return false, "The issue is stopped or waiting for approval", false, nil
+		}
 	}
 	var ap agentPullRow
 	if err := q.Get(ctx, &ap, `SELECT * FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, pr.Number); store.NotFound(err) {
@@ -464,6 +484,29 @@ func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, p Pr
 	}
 	if openQ {
 		return false, "The issue has an open question or plan", false, nil
+	}
+	var blockingJob struct {
+		ID    string `db:"id"`
+		State string `db:"state"`
+	}
+	err = q.Get(ctx, &blockingJob, `SELECT j.id, j.state FROM agent_jobs j
+		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ?
+			AND j.state IN ('running', 'waiting', 'queued')
+			AND (
+				j.pr_number = ?
+				OR (j.branch <> '' AND j.branch = ?)
+				OR EXISTS (
+					SELECT 1 FROM agent_job_pushes ajp
+					WHERE ajp.issue_id = j.issue_id AND ajp.repo_id = ? AND ajp.pr_number = ? AND ajp.agent_id = j.agent_id
+				)
+			)
+		ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, j.id DESC LIMIT 1`,
+		is.ID, jobReasonReview, pr.Number, pr.Branch, repoID, pr.Number)
+	if err != nil && !store.NotFound(err) {
+		return false, "", false, err
+	}
+	if err == nil {
+		return false, fmt.Sprintf("Author job (%s) is still open on %s for this pull request; wait for it, or stop it with stop_agent_job", blockingJob.State, firstNonEmpty(is.Key, issueKey(p.Key, is.Number))), false, nil
 	}
 	var latestRev struct {
 		Verdict string `db:"verdict"`
@@ -711,6 +754,9 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	if len(visit.projects) > 0 {
 		_ = s.moveIssues(ctx, &visit)
 	}
+	if err := s.notifyDeferredUnpushedAfterMerge(ctx, repo.ID, is.ID, pr.Branch); err != nil {
+		s.Log.Warn("failed to notify deferred unpushed commits after merge", "repo", repo.Name, "pr", pr.Number, "err", err)
+	}
 	return MergePullResult{Number: pr.Number, SHA: pr.Head, Method: method, Rule: rule}, true, nil
 }
 
@@ -718,7 +764,7 @@ func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, 
 	if p.AgentsMerge != mergeAuto || p.AgentsRights != rightsFull {
 		return nil
 	}
-	ok, reason, refuseOnce, err := s.checkPullMergeConditions(ctx, s.DB.Q(), p, is, v.repo.ID, v.repo.branch(), pr, hasAnyChecks, isGreen, checksKnown, okValidForHead)
+	ok, reason, refuseOnce, err := s.checkPullMergeConditions(ctx, s.DB.Q(), nil, p, is, v.repo.ID, v.repo.branch(), pr, hasAnyChecks, isGreen, checksKnown, okValidForHead)
 	if err != nil {
 		return err
 	}
@@ -876,7 +922,7 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 		}
 	}
 
-	ok, reason, _, err := s.checkPullMergeConditions(ctx, s.DB.Q(), p, is, repo.ID, repo.branch(), pr, hasAnyChecks, isGreen, suitesOK, okValidForHead)
+	ok, reason, _, err := s.checkPullMergeConditions(ctx, s.DB.Q(), &a, p, is, repo.ID, repo.branch(), pr, hasAnyChecks, isGreen, suitesOK, okValidForHead)
 	if err != nil {
 		return MergePullResult{}, err
 	}

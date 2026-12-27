@@ -421,7 +421,7 @@ func (s *Service) RunnerWorktreeActionResult(ctx context.Context, ra RunnerActor
 			if err := q.Exec(ctx, `UPDATE runners SET unpushed_worktrees = ? WHERE id = ?`, toJSON(kept), ra.RunnerID); err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET unpushed_commits = NULL WHERE runner_id = ? AND branch = ? AND unpushed_commits IS NOT NULL`, ra.RunnerID, act.Branch); err != nil {
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET unpushed_commits = NULL, unpushed_files = '[]', unpushed_files_more = 0 WHERE runner_id = ? AND branch = ? AND (unpushed_commits IS NOT NULL OR unpushed_files <> '[]' OR unpushed_files_more <> 0)`, ra.RunnerID, act.Branch); err != nil {
 				return err
 			}
 			if headSHA != "" && act.Action == "push" {

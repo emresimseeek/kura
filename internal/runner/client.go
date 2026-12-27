@@ -28,6 +28,8 @@ var (
 	ErrReplaced = errors.New("runner was replaced by another process")
 	// ErrStopped means the job or attempt is no longer active on the server.
 	ErrStopped = errors.New("job stopped on server")
+	// ErrBranchMerged means the pull request for this job's branch was already merged.
+	ErrBranchMerged = errors.New("pull request for this branch was already merged")
 	// ErrUnauthorized means the runner token was rejected.
 	ErrUnauthorized = errors.New("runner token was rejected")
 	// ErrUnsupported is returned on platforms where kura runner does not run yet.
@@ -63,6 +65,8 @@ func (e *APIError) Unwrap() error {
 	switch {
 	case e.Status == http.StatusConflict && e.Code == "replaced":
 		return ErrReplaced
+	case e.Status == http.StatusConflict && e.Code == "branch_merged":
+		return ErrBranchMerged
 	case e.Status == http.StatusConflict:
 		return ErrStopped
 	case (e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden) && !e.notKura:
@@ -90,7 +94,7 @@ func isTransient(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, ErrReplaced) || errors.Is(err, ErrStopped) || errors.Is(err, ErrUnauthorized) || errors.Is(err, errProxyBlocked) {
+	if errors.Is(err, ErrReplaced) || errors.Is(err, ErrBranchMerged) || errors.Is(err, ErrStopped) || errors.Is(err, ErrUnauthorized) || errors.Is(err, errProxyBlocked) {
 		return false
 	}
 	if errors.Is(err, context.Canceled) {

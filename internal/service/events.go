@@ -284,6 +284,8 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		}
 	case e.Kind == "agent.quiet", e.Kind == "agent.job_failed", e.Kind == "agent.ci_exhausted":
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
+	case e.Kind == "agent.unpushed_after_merge":
+		users = e.Tell
 	case oneOf(e.Kind, "issue.children_done", "issue.planned", "issue.review_needed", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
 		users = e.Tell
 	case kind == "assigned":
@@ -310,7 +312,7 @@ func (e Event) notificationKind() string {
 		return e.Kind
 	case e.Kind == "mentioned":
 		return "mentioned"
-	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
+	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.unpushed_after_merge", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
 		return "assigned"
 	case e.Kind == "comment.created":
 		return "commented"

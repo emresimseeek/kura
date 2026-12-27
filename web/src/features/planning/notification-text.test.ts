@@ -332,6 +332,9 @@ describe("question and agent message notices", () => {
     expect(notificationText(makeNotice("question.asked_back"))).toBe("asked back on a question");
     expect(notificationText(makeNotice("question.closed"))).toBe("closed a question");
     expect(notificationText(makeNotice("agent.messaged"))).toBe("sent a message to an agent");
+    expect(notificationText(makeNotice("agent.unpushed_after_merge"))).toBe(
+      "commits left after merge",
+    );
     expect(notificationText(makeNotice("future.unknown_kind"))).toBe("made a change");
     expect(notificationText(makeNotice("toString"))).toBe("made a change");
     expect(notificationTitle(makeNotice("question.answered", undefined, ""))).toBe("Question");
@@ -343,6 +346,9 @@ describe("question and agent message notices", () => {
     expect(notificationText(makeNotice("question.asked_back"))).toBe("soruyla ilgili geri sordu");
     expect(notificationText(makeNotice("question.closed"))).toBe("bir soruyu kapattı");
     expect(notificationText(makeNotice("agent.messaged"))).toBe("bir agent'a mesaj gönderdi");
+    expect(notificationText(makeNotice("agent.unpushed_after_merge"))).toBe(
+      "birleştirme sonrası commit kaldı",
+    );
     expect(notificationText(makeNotice("future.unknown_kind"))).toBe("değişiklik yaptı");
     expect(notificationTitle(makeNotice("question.closed", undefined, ""))).toBe("Soru");
   });
