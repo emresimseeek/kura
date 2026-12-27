@@ -4,9 +4,11 @@ package buildworker
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"strconv"
 
 	"golang.org/x/sys/unix"
@@ -99,6 +101,112 @@ func collectSubtree(children map[int][]int, roots []int, out map[int]bool) {
 	}
 }
 
+// snapshotChildrenLocked returns every direct child PID started by the worker
+// (build/app shells, browser leaders, and helper commands such as git). When
+// withTokens is true, it also returns the KURA_BUILD_RUN_ID tokens of live runs.
+// Callers must hold w.execMu so cmd.Start cannot race with the snapshot before
+// its PID is registered; each PID stays recorded until after cmd.Wait returns.
+func (w *Worker) snapshotChildrenLocked(withTokens bool) (owned map[int]bool, liveTokens map[string]bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if withTokens {
+		liveTokens = make(map[string]bool, len(w.active)+len(w.apps)+len(w.browsers))
+	}
+	owned = make(map[int]bool, len(w.active)+len(w.apps)+len(w.browsers)+len(w.helperPIDs))
+	recordRun := func(ar *activeRun) {
+		if withTokens && !ar.done && ar.runToken != "" {
+			liveTokens[ar.runToken] = true
+		}
+		ar.mu.Lock()
+		if ar.pgid > 0 {
+			owned[ar.pgid] = true
+		}
+		ar.mu.Unlock()
+	}
+	for _, ar := range w.active {
+		recordRun(ar)
+	}
+	for _, ar := range w.apps {
+		recordRun(ar)
+	}
+	for _, br := range w.browsers {
+		if withTokens && !br.done && br.runToken != "" {
+			liveTokens[br.runToken] = true
+		}
+		br.mu.Lock()
+		if br.pgid > 0 {
+			owned[br.pgid] = true
+		}
+		br.mu.Unlock()
+	}
+	for pid := range w.helperPIDs {
+		owned[pid] = true
+	}
+	return owned, liveTokens
+}
+
+// startZombieReaper registers SIGCHLD before returning and reaps exited
+// reparented children while builds run. Stopping follows ctx cancellation.
+func (w *Worker) startZombieReaper(ctx context.Context) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, unix.SIGCHLD)
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		defer signal.Stop(ch)
+		w.reapZombies()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ch:
+				w.reapZombies()
+			}
+		}
+	}()
+}
+
+// reapZombies reaps exited child processes reparented to the worker while runs
+// are still active, without signaling any living process. It distinguishes
+// worker-started children from reparented orphans via snapshotChildrenLocked
+// (every cmd.Start registers its PID under w.execMu.RLock and keeps it listed
+// until after cmd.Wait returns). Holding reapMu serializes Wait4 against
+// reapOrphans, and holding execMu.Lock prevents a concurrent cmd.Start from
+// spawning an unregistered direct child during the /proc scan.
+func (w *Worker) reapZombies() {
+	self := os.Getpid()
+	w.reapMu.Lock()
+	defer w.reapMu.Unlock()
+
+	w.execMu.Lock()
+	owned, _ := w.snapshotChildrenLocked(false)
+	var zombies []int
+	entries, err := os.ReadDir("/proc")
+	if err == nil {
+		for _, e := range entries {
+			pid, err := strconv.Atoi(e.Name())
+			if err != nil || pid <= 0 || owned[pid] {
+				continue
+			}
+			state, ppid, err := readProcStat(pid)
+			if err != nil || state != 'Z' || ppid != self {
+				continue
+			}
+			zombies = append(zombies, pid)
+		}
+	}
+	w.mu.Lock()
+	hook := w.onZombieReaped
+	w.mu.Unlock()
+	w.execMu.Unlock()
+
+	for _, pid := range zombies {
+		if reapExactPID(pid, unix.WNOHANG) && hook != nil {
+			hook(pid)
+		}
+	}
+}
+
 // reapOrphans kills and reaps every descendant of the worker that belongs to no
 // live run and no tracked helper command (git). Holding execMu only for the
 // snapshot and kill decision prevents racing with cmd.Start and cmd.Wait.
@@ -109,43 +217,11 @@ func (w *Worker) reapOrphans() {
 
 	for pass := range maxReapPasses {
 		w.execMu.Lock()
-		w.mu.Lock()
-		liveTokens := make(map[string]bool, len(w.active)+len(w.apps)+len(w.browsers))
-		var protectedRoots []int
-		for _, ar := range w.active {
-			if !ar.done && ar.runToken != "" {
-				liveTokens[ar.runToken] = true
-			}
-			ar.mu.Lock()
-			if ar.pgid > 0 {
-				protectedRoots = append(protectedRoots, ar.pgid)
-			}
-			ar.mu.Unlock()
-		}
-		for _, ar := range w.apps {
-			if !ar.done && ar.runToken != "" {
-				liveTokens[ar.runToken] = true
-			}
-			ar.mu.Lock()
-			if ar.pgid > 0 {
-				protectedRoots = append(protectedRoots, ar.pgid)
-			}
-			ar.mu.Unlock()
-		}
-		for _, br := range w.browsers {
-			if !br.done && br.runToken != "" {
-				liveTokens[br.runToken] = true
-			}
-			br.mu.Lock()
-			if br.pgid > 0 {
-				protectedRoots = append(protectedRoots, br.pgid)
-			}
-			br.mu.Unlock()
-		}
-		for pid := range w.helperPIDs {
+		owned, liveTokens := w.snapshotChildrenLocked(true)
+		protectedRoots := make([]int, 0, len(owned))
+		for pid := range owned {
 			protectedRoots = append(protectedRoots, pid)
 		}
-		w.mu.Unlock()
 
 		procs := listProcs()
 		children := buildChildrenMap(procs)
@@ -212,16 +288,16 @@ func (w *Worker) reapOrphans() {
 	}
 }
 
-func reapExactPID(pid, flags int) {
+func reapExactPID(pid, flags int) bool {
 	if pid <= 0 {
-		return
+		return false
 	}
 	var ws unix.WaitStatus
 	for {
-		_, err := unix.Wait4(pid, &ws, flags, nil)
+		wpid, err := unix.Wait4(pid, &ws, flags, nil)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
-		return
+		return err == nil && wpid == pid
 	}
 }
