@@ -108,11 +108,33 @@ type QuestionText struct {
 
 const questionTextColumns = "id, question_id, author_id, imported_name, body, created_at"
 
-// QuestionDelivery summarizes whether the receiver's wake hook opened an open question.
-// It never exposes session IDs, folder names, or program names.
+const (
+	deliveryNoSession = "no_session"
+	deliveryUnopened  = "unopened"
+
+	deliveryReasonNoHook       = "no_hook"
+	deliveryReasonAsleep       = "asleep"
+	deliveryReasonNoConnection = "no_connection"
+
+	deliveryNextUnopened     = "It stays in the inbox."
+	deliveryNextNoHook       = "It sees this at its next call."
+	deliveryNextNoHookSetup  = "It sees this at its next call. Its owner sets the hook up on Connect a program."
+	deliveryNextAsleep       = "It sees this at its next call, or when a session with the hook opens."
+	deliveryNextNoConnection = "They see this in Kura, or can connect a program for this project."
+)
+
+// QuestionDelivery summarizes whether the receiver's wake hook opened an open question
+// and, when no open session can be woken, the reason and next step.
+// It never exposes IP addresses, session IDs, folder names, repositories, key prefixes,
+// or names of other workspaces and projects.
 type QuestionDelivery struct {
-	State string `json:"state" enum:"no_session,unopened"`
-	Tries int    `json:"tries,omitempty"`
+	State         string `json:"state" enum:"no_session,unopened"`
+	Tries         int    `json:"tries,omitempty"`
+	Reason        string `json:"reason,omitempty" enum:"no_hook,asleep,no_connection"`
+	Program       string `json:"program,omitempty"`
+	LastUsedAt    *int64 `json:"last_used_at,omitempty"`
+	HookSupported bool   `json:"hook_supported,omitempty"`
+	Next          string `json:"next,omitempty"`
 }
 
 // Question is what an agent needs from a person to go on. A plan is one too: Body is its

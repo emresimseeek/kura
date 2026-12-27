@@ -14,30 +14,55 @@ type questionText struct {
 	Body string `json:"body"`
 }
 
+type questionDelivery struct {
+	State         string `json:"state"`
+	Tries         int    `json:"tries,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	Program       string `json:"program,omitempty"`
+	LastUsedAt    string `json:"last_used_at,omitempty"`
+	HookSupported bool   `json:"hook_supported,omitempty"`
+	Next          string `json:"next,omitempty"`
+}
+
+func deliveryView(d *service.QuestionDelivery) *questionDelivery {
+	if d == nil {
+		return nil
+	}
+	return &questionDelivery{
+		State:         d.State,
+		Tries:         d.Tries,
+		Reason:        d.Reason,
+		Program:       d.Program,
+		LastUsedAt:    atPtr(d.LastUsedAt),
+		HookSupported: d.HookSupported,
+		Next:          d.Next,
+	}
+}
+
 // question is a question of a task or project. What it was asked with is only of use
 // while it is open.
 type question struct {
-	ID            string                    `json:"id,omitempty"`
-	ProjectID     string                    `json:"project_id,omitempty"`
-	State         string                    `json:"state"`
-	By            string                    `json:"by,omitempty"`
-	At            string                    `json:"at"`
-	Question      string                    `json:"question"`
-	Explanation   string                    `json:"explanation,omitempty"`
-	Options       []string                  `json:"options,omitempty"`
-	ForPerson     bool                      `json:"for_person,omitempty"`
-	For           string                    `json:"for,omitempty"`
-	PassedOnBy    string                    `json:"passed_on_by,omitempty"`
-	Holds         bool                      `json:"holds,omitempty"`
-	WaitsForAsker bool                      `json:"waits_for_asker,omitempty"`
-	SeenAt        string                    `json:"seen_at,omitempty"`
-	SeenBy        string                    `json:"seen_by,omitempty"`
-	ClosedReason  string                    `json:"closed_reason,omitempty"`
-	Delivery      *service.QuestionDelivery `json:"delivery,omitempty"`
-	Texts         []questionText            `json:"texts,omitempty"`
-	Answer        string                    `json:"answer,omitempty"`
-	AnsweredBy    string                    `json:"answered_by,omitempty"`
-	AnsweredAt    string                    `json:"answered_at,omitempty"`
+	ID            string            `json:"id,omitempty"`
+	ProjectID     string            `json:"project_id,omitempty"`
+	State         string            `json:"state"`
+	By            string            `json:"by,omitempty"`
+	At            string            `json:"at"`
+	Question      string            `json:"question"`
+	Explanation   string            `json:"explanation,omitempty"`
+	Options       []string          `json:"options,omitempty"`
+	ForPerson     bool              `json:"for_person,omitempty"`
+	For           string            `json:"for,omitempty"`
+	PassedOnBy    string            `json:"passed_on_by,omitempty"`
+	Holds         bool              `json:"holds,omitempty"`
+	WaitsForAsker bool              `json:"waits_for_asker,omitempty"`
+	SeenAt        string            `json:"seen_at,omitempty"`
+	SeenBy        string            `json:"seen_by,omitempty"`
+	ClosedReason  string            `json:"closed_reason,omitempty"`
+	Delivery      *questionDelivery `json:"delivery,omitempty"`
+	Texts         []questionText    `json:"texts,omitempty"`
+	Answer        string            `json:"answer,omitempty"`
+	AnsweredBy    string            `json:"answered_by,omitempty"`
+	AnsweredAt    string            `json:"answered_at,omitempty"`
 }
 
 func (x *question) texts() []*string {
@@ -75,7 +100,7 @@ func questionView(people map[string]string, x service.Question) *question {
 		SeenAt:        atPtr(x.SeenAt),
 		SeenBy:        credited(people, x.SeenBy, nil),
 		ClosedReason:  deref(x.ClosedReason),
-		Delivery:      x.Delivery,
+		Delivery:      deliveryView(x.Delivery),
 	}
 	if len(x.Texts) > 0 {
 		v.Texts = make([]questionText, len(x.Texts))
@@ -94,21 +119,21 @@ func questionView(people map[string]string, x service.Question) *question {
 
 // plan is what an agent wants to do on a task, and what people said about it.
 type plan struct {
-	ID         string                    `json:"id,omitempty"`
-	State      string                    `json:"state"`
-	By         string                    `json:"by,omitempty"`
-	At         string                    `json:"at,omitempty"`
-	Plan       string                    `json:"plan,omitempty"`
-	ForPerson  bool                      `json:"for_person,omitempty"`
-	For        string                    `json:"for,omitempty"`
-	PassedOnBy string                    `json:"passed_on_by,omitempty"`
-	SeenAt     string                    `json:"seen_at,omitempty"`
-	SeenBy     string                    `json:"seen_by,omitempty"`
-	Delivery   *service.QuestionDelivery `json:"delivery,omitempty"`
-	Answer     string                    `json:"answer,omitempty"`
-	AnsweredBy string                    `json:"answered_by,omitempty"`
-	AnsweredAt string                    `json:"answered_at,omitempty"`
-	Next       string                    `json:"next,omitempty"`
+	ID         string            `json:"id,omitempty"`
+	State      string            `json:"state"`
+	By         string            `json:"by,omitempty"`
+	At         string            `json:"at,omitempty"`
+	Plan       string            `json:"plan,omitempty"`
+	ForPerson  bool              `json:"for_person,omitempty"`
+	For        string            `json:"for,omitempty"`
+	PassedOnBy string            `json:"passed_on_by,omitempty"`
+	SeenAt     string            `json:"seen_at,omitempty"`
+	SeenBy     string            `json:"seen_by,omitempty"`
+	Delivery   *questionDelivery `json:"delivery,omitempty"`
+	Answer     string            `json:"answer,omitempty"`
+	AnsweredBy string            `json:"answered_by,omitempty"`
+	AnsweredAt string            `json:"answered_at,omitempty"`
+	Next       string            `json:"next,omitempty"`
 }
 
 func (x *plan) texts() []*string { return []*string{&x.Plan, &x.Answer} }
@@ -131,7 +156,7 @@ func planView(people map[string]string, x service.Question) *plan {
 		PassedOnBy: credited(people, x.PassedOnBy, nil),
 		SeenAt:     atPtr(x.SeenAt),
 		SeenBy:     credited(people, x.SeenBy, nil),
-		Delivery:   x.Delivery,
+		Delivery:   deliveryView(x.Delivery),
 	}
 	if x.State == "open" {
 		v.State = "waiting"
@@ -307,7 +332,7 @@ func (t *toolset) asking() {
 			}
 			if x.Kind == kindPlan {
 				// The agent knows what it wrote.
-				return asked{Plan: &plan{ID: x.ID, State: "waiting", At: at(x.CreatedAt), ForPerson: x.ForPerson, For: credited(people, x.ToUserID, nil)}, Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until plan has the state approved or sent_back, with what to change in answer, or until it is gone because the task was taken back. Do not begin before that. The task stays yours; you can take another one meanwhile."}, nil
+				return asked{Plan: &plan{ID: x.ID, State: "waiting", At: at(x.CreatedAt), ForPerson: x.ForPerson, For: credited(people, x.ToUserID, nil), Delivery: deliveryView(x.Delivery)}, Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until plan has the state approved or sent_back, with what to change in answer, or until it is gone because the task was taken back. Do not begin before that. The task stays yours; you can take another one meanwhile."}, nil
 			}
 			return asked{Question: questionView(people, x), Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until question has the state answered, or closed when the task was taken back or finished. Until then do what does not depend on it, or take another task. This one stays yours. Leave a handover if you stop before the answer comes."}, nil
 		})

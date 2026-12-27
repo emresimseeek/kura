@@ -35,7 +35,31 @@ export const conversations: Translation<typeof english> = {
   "question.readers": "Workspace yöneticileri de bunu okuyabilir.",
   "question.answerShortcut": "Seçenek {number} ile cevapla",
   "question.deliveryNoSession": "Alıcının henüz açık bir oturumu yok.",
-  "question.deliveryUnopened": "{tries} denemeden sonra açılmadı.",
+  "question.deliveryJustNow": "az önce",
+  "question.deliveryNoHookWithHook":
+    "{program} {when} etkindi ama wake hook'u yok. Bunu bir sonraki çağrısında görür. Sahibi hook'u Program bağla sayfasında kurar.",
+  "question.deliveryNoHookNoSupport":
+    "{program} {when} etkindi ve wake hook'u yok. Bunu bir sonraki çağrısında görür.",
+  "question.deliveryNoHookUnusedWithHook":
+    "{program} için wake hook yok. Bunu bir sonraki çağrısında görür. Sahibi hook'u Program bağla sayfasında kurar.",
+  "question.deliveryNoHookUnusedNoSupport":
+    "{program} için wake hook yok. Bunu bir sonraki çağrısında görür.",
+  "question.deliveryNoHookUnnamedActive":
+    "Bir bağlantı {when} etkindi ama wake hook'u yok. Bunu bir sonraki çağrısında görür.",
+  "question.deliveryNoHookUnnamed":
+    "Alıcının bağlantısında wake hook yok. Bunu bir sonraki çağrısında görür.",
+  "question.deliveryAsleepActive":
+    "{program} {when} etkindi ve wake hook'u var ama açık bir oturum yok. Bunu bir sonraki çağrısında ya da hook'lu bir oturum açıldığında görür.",
+  "question.deliveryAsleepUnused":
+    "{program} için wake hook var ama açık bir oturum yok. Bunu bir sonraki çağrısında ya da hook'lu bir oturum açıldığında görür.",
+  "question.deliveryAsleepUnnamedActive":
+    "Bir bağlantı {when} etkindi ve wake hook'u var ama açık bir oturum yok. Bunu bir sonraki çağrısında ya da hook'lu bir oturum açıldığında görür.",
+  "question.deliveryAsleepUnnamed":
+    "Alıcının wake hook'u var ama açık bir oturum yok. Bunu bir sonraki çağrısında ya da hook'lu bir oturum açıldığında görür.",
+  "question.deliveryNoConnection":
+    "Alıcının bu projeye erişebilen bir bağlantısı yok. Bunu Kura'da görür ya da bu proje için bir program bağlayabilir.",
+  "question.deliveryUnopenedOne": "1 denemeden sonra açılmadı. Gelen kutusunda kalır.",
+  "question.deliveryUnopened": "{tries} denemeden sonra açılmadı. Gelen kutusunda kalır.",
   "actions.openIssue": "Issue'yu aç",
   "actions.copyLink": "Bağlantıyı kopyala",
   "actions.more": "Konuşma işlemleri",
