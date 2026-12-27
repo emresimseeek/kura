@@ -10,8 +10,8 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Fixed
 
 - `open_paths` now finds open jobs and pull requests below a folder (with or without a trailing slash, ignoring leading `./` or `/`), matches `%`, `_`, `\`, and ASCII case literally on both databases, and reports paths that cannot match in `unmatched` instead of returning everything or looking empty.
-- **Work not pushed** on the page of a runner no longer lists finished work with "invalid branch metadata". Everything there was pushed; the runner
-  checked the name of the branch without the ID of its issue. Entries from before go away by themselves.
+- **Work not pushed** on the page of a runner no longer lists every finished issue with "invalid branch metadata": the runner checked the name of the
+  branch without the ID of its issue. Entries from before are checked again, and only what was really not pushed stays.
 
 ## [2.4.4] - 2026-12-27
 
