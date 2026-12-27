@@ -325,7 +325,9 @@ WakeKeyCreated = {id, connection_id, prefix, token, created_at}
 
 ```ts
 Workspace = {id, slug, name, description, standards_enabled: boolean, dates_from: number|null, role: "owner"|"admin"|"member"|"viewer", created_at, updated_at}
-Member = {user: MemberUser, role, limited: boolean, project_ids: string[], joined_at}
+Member = {user: MemberUser, role, limited: boolean, project_ids: string[], joined_at, connections?: ProgramReach[], runner?: MemberRunner}
+ProgramReach = {program?: string, name?: string, last_used_at?: time, reach: "listening"|"asleep"|"no_hook"}
+MemberRunner = {program?: string, model?: string, state?: "free"|"working"|"paused"}
 WorkspaceAgent = {id, name, owner_id: string, owner_name: string, own: boolean, avatar_file_id, role: "member"|"viewer", paused_at: time|null, disabled_at,
   program: string|null, model: string, fallback_program: string, fallback_model: string, runner_id: string|null, runner_name: string, runner_online: boolean,
   projects: {id, key: string, name}[],

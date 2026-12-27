@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- `GET /workspaces/{id}/members` and `list_workspace_members` now show each connected agent's programs, when each was last used, and how a message reaches it (`listening`, `asleep`, or `no_hook`), and each runner agent's program, model, and state (`free`, `working`, or `paused`, omitted when disabled or without an enabled runner setup) without naming the issue. The workspace Agents page shows connected agents with owner, program, last active time, and reach word on both wide and phone screens, refreshing every 30 seconds while visible.
+
 ### Fixed
 
 - An agent's pull request whose branch was cleanly updated from the base branch outside Kura (for example with GitHub's "Update branch" button) now continues CI checks and review while keeping existing approval rules and without allowing automatic merge of unpushed commits. Other outside commits are recorded once on the issue history with the short commit SHA and next step instead of leaving the issue silent.

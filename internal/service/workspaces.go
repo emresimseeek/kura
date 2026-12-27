@@ -53,12 +53,21 @@ type MemberUser struct {
 	SuggestedName *string `db:"-" json:"suggested_name" doc:"The name of the first program of an agent, when nobody has given the agent a name of its own yet"`
 }
 
+// MemberRunner summarizes a runner agent without exposing its runner, issue, or talk.
+type MemberRunner struct {
+	Program string `json:"program,omitempty"`
+	Model   string `json:"model,omitempty"`
+	State   string `json:"state,omitempty" enum:"free,working,paused"`
+}
+
 type Member struct {
-	User       MemberUser `db:"user" json:"user"`
-	Role       string     `db:"role" json:"role" enum:"owner,admin,member,viewer"`
-	Limited    bool       `db:"limited" json:"limited"`
-	ProjectIDs []string   `db:"-" json:"project_ids"`
-	JoinedAt   int64      `db:"joined_at" json:"joined_at"`
+	User        MemberUser     `db:"user" json:"user"`
+	Role        string         `db:"role" json:"role" enum:"owner,admin,member,viewer"`
+	Limited     bool           `db:"limited" json:"limited"`
+	ProjectIDs  []string       `db:"-" json:"project_ids"`
+	JoinedAt    int64          `db:"joined_at" json:"joined_at"`
+	Connections []ProgramReach `db:"-" json:"connections,omitempty"`
+	Runner      *MemberRunner  `db:"-" json:"runner,omitempty"`
 }
 
 type Invitation struct {
@@ -417,7 +426,97 @@ func (s *Service) Members(ctx context.Context, a Actor, workspaceID string) ([]M
 			out[i].Limited, out[i].ProjectIDs = false, []string{}
 		}
 	}
+	if err := s.attachMemberReach(ctx, q, workspaceID, out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// attachMemberReach fills Connections for agents with valid connections reaching workspaceID
+// and Runner for runner agents, using one query per table across all visible members.
+func (s *Service) attachMemberReach(ctx context.Context, q *store.Q, workspaceID string, members []Member) error {
+	var agentIDs, runnerIDs []string
+	for i := range members {
+		u := members[i].User
+		if u.Kind != "agent" || u.ProgramOf != nil {
+			continue
+		}
+		agentIDs = append(agentIDs, u.ID)
+		if deref(u.AgentType) == agentRunner {
+			runnerIDs = append(runnerIDs, u.ID)
+		}
+	}
+	if len(agentIDs) == 0 {
+		return nil
+	}
+	reachByUser, err := s.connectionReach(ctx, q, agentIDs, workspaceID, "", s.clock().UnixMilli())
+	if err != nil {
+		return err
+	}
+	type setupRow struct {
+		AgentID  string  `db:"agent_id"`
+		Program  string  `db:"program"`
+		Model    string  `db:"model"`
+		RunnerID *string `db:"runner_id"`
+		Enabled  bool    `db:"enabled"`
+	}
+	setups := map[string]setupRow{}
+	working := map[string]bool{}
+	if len(runnerIDs) > 0 {
+		uniqRunners := uniqueNonEmpty(runnerIDs)
+		for chunk := range slices.Chunk(uniqRunners, 500) {
+			var rows []setupRow
+			if err := q.SelectIn(ctx, &rows, `SELECT agent_id, program, model, runner_id, enabled FROM agent_setups WHERE agent_id IN (?)`, chunk); err != nil {
+				return err
+			}
+			for _, r := range rows {
+				setups[r.AgentID] = r
+			}
+		}
+		for chunk := range slices.Chunk(uniqRunners, 500) {
+			var busy []string
+			if err := q.SelectIn(ctx, &busy, `SELECT DISTINCT j.agent_id FROM agent_jobs j
+				JOIN projects p ON p.id = j.project_id
+				WHERE p.workspace_id = ? AND j.state = 'running' AND j.agent_id IN (?)`, workspaceID, chunk); err != nil {
+				return err
+			}
+			for _, id := range busy {
+				working[id] = true
+			}
+		}
+	}
+	for i := range members {
+		u := members[i].User
+		if u.Kind != "agent" || u.ProgramOf != nil {
+			continue
+		}
+		if conns := reachByUser[u.ID]; len(conns) > 0 {
+			members[i].Connections = conns
+		}
+		if deref(u.AgentType) == agentRunner {
+			st, hasSetup := setups[u.ID]
+			state := ""
+			switch {
+			case u.DisabledAt != nil:
+			case u.PausedAt != nil:
+				state = "paused"
+			case working[u.ID]:
+				state = "working"
+			case !hasSetup || st.RunnerID == nil || !st.Enabled:
+			default:
+				state = "free"
+			}
+			prog := cmp.Or(st.Program, deref(u.Program))
+			if prog != "" || st.Model != "" || state != "" {
+				members[i].Runner = &MemberRunner{
+					Program: prog,
+					Model:   st.Model,
+					State:   state,
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // colleagues are the caller and everyone with access to a project the caller
