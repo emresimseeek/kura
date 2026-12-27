@@ -17,6 +17,10 @@ number rises with every release, also for new features, and after 9 the middle o
 - `list_task_comments` and `list_page_comments` over MCP now stay within about 12 KB by leaving out whole comments (the first comment in an answer always comes whole) and reporting `total` and `cut` with the next `offset` (and reminding to keep `order` and `since`). This also applies to calls without the new fields.
 - `list_notifications` over MCP now defaults to 20 entries (down from 50), lists unread notifications first when called without `unread` or `before`, omits `task_id` when `key` is present, and folds multiple non-question changes of the same issue (within unread or read) into one entry with `count` (plus `ids` on unread groups, `kinds`, and `actors`).
 
+### Fixed
+
+- An agent's pull request whose branch was cleanly updated from the base branch outside Kura (for example with GitHub's "Update branch" button) now continues CI checks and review while keeping existing approval rules and without allowing automatic merge of unpushed commits. Other outside commits are recorded once on the issue history with the short commit SHA and next step instead of leaving the issue silent.
+
 ## [2.5.1] - 2026-12-27
 
 **When you update:**

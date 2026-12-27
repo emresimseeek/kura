@@ -920,6 +920,7 @@ type RunnerEndInput struct {
 	UnpushedFiles      []string        `json:"unpushed_files,omitempty"`
 	UnpushedFilesMore  int             `json:"unpushed_files_more,omitempty"`
 	HeadSHA            string          `json:"head_sha,omitempty"`
+	PushedHeadSHA      string          `json:"pushed_head_sha,omitempty"`
 }
 
 // Errors
@@ -1996,7 +1997,7 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 			}
 			if in.Fresh && talkID == "" {
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, runner_id = ?, program = ?, detail = ?,
-					branch = ?, head_sha = '', pr_number = NULL, merge_default = FALSE,
+					branch = ?, head_sha = '', pushed_head_sha = '', pr_number = NULL, merge_default = FALSE,
 					instance = ?, handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
 					nextReason, setup.RunnerID, setup.Program, waitDetail, nextBranch, keepInst, now, j.ID); err != nil {
 					return err
@@ -4691,6 +4692,10 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 	if headSHA != "" && !github.CommitID.MatchString(headSHA) {
 		return invalid("head_sha must be a commit SHA")
 	}
+	pushedHeadSHA := strings.ToLower(strings.TrimSpace(in.PushedHeadSHA))
+	if pushedHeadSHA != "" && !github.CommitID.MatchString(pushedHeadSHA) {
+		return invalid("pushed_head_sha must be a commit SHA")
+	}
 	if in.BrainTurn != nil {
 		for _, n := range []int64{in.BrainTurn.Input, in.BrainTurn.CacheWrite, in.BrainTurn.CacheRead, in.BrainTurn.Output} {
 			if n < 0 || n > maxTokens {
@@ -4767,6 +4772,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				jCopy := j
 				postMergeJob = &jCopy
 			}
+			if pushedHeadSHA != "" && j.Branch != "" && j.TalkID == nil && j.Reason != jobReasonReview {
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET pushed_head_sha = ? WHERE id = ?`, pushedHeadSHA, j.ID); err != nil {
+					return err
+				}
+			}
 			stopped = true
 			return nil
 		}
@@ -4820,6 +4830,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		}
 		if headSHA != "" && j.Branch != "" {
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET head_sha = ? WHERE id = ?`, headSHA, j.ID); err != nil {
+				return err
+			}
+		}
+		if pushedHeadSHA != "" && j.Branch != "" && j.TalkID == nil && j.Reason != jobReasonReview {
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET pushed_head_sha = ? WHERE id = ?`, pushedHeadSHA, j.ID); err != nil {
 				return err
 			}
 		}

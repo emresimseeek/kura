@@ -136,6 +136,8 @@ type fakeServer struct {
 	stepsStatus   int
 	stepsCode     string
 	endStatus     int
+	prStatus      int
+	prCode        string
 	gitPushMerged bool
 	failOutage    atomic.Bool
 	gitToken      string
@@ -312,11 +314,20 @@ func (fs *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		var req PullRequestRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		fs.mu.Lock()
+		st := fs.prStatus
+		code := fs.prCode
 		fs.prs = append(fs.prs, req)
 		fs.mu.Unlock()
 		select {
 		case fs.prCh <- req:
 		default:
+		}
+		if st >= 400 {
+			if code == "" {
+				code = "invalid"
+			}
+			fs.writeProblem(w, st, code, "pr rejected")
+			return
 		}
 		_ = json.NewEncoder(w).Encode(PullRequestResponse{Number: 42, URL: "https://github.com/acme/app/pull/42"})
 	default:

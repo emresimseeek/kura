@@ -598,17 +598,8 @@ func (t *toolset) discussion() {
 			}
 			items := list.Items
 			var cut string
-			if !in.Unread && in.Before == "" && list.Unread > 0 {
-				unreadInAll := 0
-				for _, n := range list.Items {
-					if n.ReadAt == nil {
-						unreadInAll++
-					}
-				}
-				if unreadInAll == list.Unread {
-					if list.More && len(items) > 0 {
-						cut = beforeCut("notifications", items[len(items)-1].ID)
-					}
+			if !in.Unread && in.Before == "" {
+				if !list.More {
 					items = slices.Clone(items)
 					slices.SortStableFunc(items, func(x, y service.Notification) int {
 						xu, yu := x.ReadAt == nil, y.ReadAt == nil

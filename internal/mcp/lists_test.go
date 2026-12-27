@@ -670,11 +670,251 @@ func TestListNotificationsCompactAndUnreadFirst(t *testing.T) {
 		if res["cut"] == nil || !strings.Contains(res["cut"].(string), "before ") {
 			t.Fatalf("expected cut cursor, got %v", res["cut"])
 		}
+		// Follow the mixed page's before cursor and verify no read entry is skipped or miscounted.
+		beforeRe := regexp.MustCompile(`before "([^"]+)"`)
+		wantReadByKey := map[string]int{}
+		var readNewest []string
+		for _, n := range all.Items {
+			if n.Key != oldIssue.Key {
+				wantReadByKey[n.Key]++
+				readNewest = append(readNewest, n.ID)
+			}
+		}
+		match := beforeRe.FindStringSubmatch(res["cut"].(string))
+		if match == nil {
+			t.Fatalf("mixed cut missing before cursor: %q", res["cut"])
+		}
+		if len(readNewest) <= 18 || match[1] != readNewest[17] {
+			t.Fatalf("mixed cut before cursor = %q, want 18th newest read ID %q (total read=%d)", match[1], readNewest[17], len(readNewest))
+		}
+		seenReadByKey := map[string]int{}
+		countReadRows := func(pageRows []any) {
+			for _, raw := range pageRows {
+				m := raw.(map[string]any)
+				if m["read_at"] == nil {
+					continue
+				}
+				n := 1
+				if cnt, ok := m["count"].(float64); ok {
+					n = int(cnt)
+				}
+				seenReadByKey[m["key"].(string)] += n
+			}
+		}
+		countReadRows(rows)
+		cursor := match[1]
+		for {
+			nextRes, _ := callJSON(t, c, "list_notifications", map[string]any{"before": cursor})
+			countReadRows(nextRes["notifications"].([]any))
+			nextCut, hasCut := nextRes["cut"].(string)
+			if !hasCut {
+				break
+			}
+			m := beforeRe.FindStringSubmatch(nextCut)
+			if m == nil {
+				t.Fatalf("follow-up cut missing before cursor: %q", nextCut)
+			}
+			cursor = m[1]
+		}
+		if len(seenReadByKey) != len(wantReadByKey) {
+			t.Fatalf("read keys seen=%v, want=%v", seenReadByKey, wantReadByKey)
+		}
+		for k, want := range wantReadByKey {
+			if seenReadByKey[k] != want {
+				t.Fatalf("read count for %s = %d, want %d (seen=%v want=%v)", k, seenReadByKey[k], want, seenReadByKey, wantReadByKey)
+			}
+		}
 		// Marking the grouped unread IDs marks both notifications read.
 		uses(t, c)("mark_notifications_read", map[string]any{"ids": first["ids"]}, true)
 		after := must(w.Notifications(ctx, service.Actor{UserID: bot.ID, Kind: "agent", Via: "web"}, service.NotificationQuery{Unread: true}))(t)
 		if after.Unread != 0 {
 			t.Fatalf("after marking grouped ids, unread=%d", after.Unread)
+		}
+	})
+}
+
+func TestListNotificationsUnreadReleaseAndPaging(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		beforeRe := regexp.MustCompile(`before "([^"]+)"`)
+		addReleaseTag := func(userID, kind, val string) string {
+			t.Helper()
+			evID, notifID := store.NewID(), store.NewID()
+			now := time.Now().UnixMilli()
+			must(0, w.DB.Q().Exec(ctx, `INSERT INTO events (id, workspace_id, project_id, actor_id, via, kind, field, new_value, created_at) VALUES (?, ?, ?, ?, 'system', ?, 'tag', ?, ?)`,
+				evID, w.ws, w.p.ID, w.owner.UserID, kind, val, now))(t)
+			must(0, w.DB.Q().Exec(ctx, `INSERT INTO notifications (id, user_id, event_id, created_at) VALUES (?, ?, ?, ?)`,
+				notifID, userID, evID, now))(t)
+			return notifID
+		}
+		addBusyRead := func(userID string, excludeKey string) {
+			t.Helper()
+			for i := range 5 {
+				is := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr(fmt.Sprintf("Read %d", i)), AssigneeID: &userID}))(t)
+				for j := range 4 {
+					must(w.AddComment(ctx, w.owner, is.ID, "", fmt.Sprintf("r-%d-%d", i, j), ""))(t)
+				}
+			}
+			all := must(w.Notifications(ctx, service.Actor{UserID: userID, Kind: "agent", Via: "web"}, service.NotificationQuery{Limit: 100}))(t)
+			var readIDs []string
+			for _, n := range all.Items {
+				if n.ReadAt == nil && !strings.HasPrefix(n.Event.Kind, "release.tag_") && (excludeKey == "" || n.Key != excludeKey) {
+					readIDs = append(readIDs, n.ID)
+				}
+			}
+			if len(readIDs) <= 20 {
+				t.Fatalf("expected >20 read notifications, got %d", len(readIDs))
+			}
+			must(0, w.MarkNotifications(ctx, service.Actor{UserID: userID, Kind: "agent", Via: "web"}, readIDs, false, true))(t)
+		}
+
+		// 1. Unread release.tag_announced on page 1 + older unread assignment behind >20 read items.
+		bot1 := must(w.CreateAgent(ctx, w.owner, w.ws, "RelBot1"))(t).User
+		c1 := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot1.ID, Scopes: []string{"read", "write"}})
+		oldIssue := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Old assignment"), AssigneeID: &bot1.ID}))(t)
+		addBusyRead(bot1.ID, oldIssue.Key)
+		tagAnnouncedID := addReleaseTag(bot1.ID, "release.tag_announced", "v1.0.0@abc1234")
+		check1 := must(w.Notifications(ctx, service.Actor{UserID: bot1.ID, Kind: "agent", Via: "web"}, service.NotificationQuery{Limit: 1}))(t)
+		if len(check1.Items) != 1 || check1.Items[0].ID != tagAnnouncedID {
+			t.Fatalf("expected release.tag_announced newest on page 1, got %+v", check1.Items)
+		}
+		res1, _ := callJSON(t, c1, "list_notifications", map[string]any{})
+		rows1 := res1["notifications"].([]any)
+		if len(rows1) < 3 {
+			t.Fatalf("expected at least 3 rows, got %d", len(rows1))
+		}
+		r0, r1, r2 := rows1[0].(map[string]any), rows1[1].(map[string]any), rows1[2].(map[string]any)
+		if r0["id"] != tagAnnouncedID || r0["read_at"] != nil {
+			t.Fatalf("expected unread release.tag_announced first, got %v", r0)
+		}
+		if r1["key"] != oldIssue.Key || r1["read_at"] != nil {
+			t.Fatalf("expected older unread assignment second, got %v", r1)
+		}
+		if r2["read_at"] == nil {
+			t.Fatalf("expected third row read, got %v", r2)
+		}
+
+		// 2. list.Unread == 0 with an unread release.tag_refused older than >20 read items.
+		bot2 := must(w.CreateAgent(ctx, w.owner, w.ws, "RelBot2"))(t).User
+		c2 := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot2.ID, Scopes: []string{"read", "write"}})
+		tagRefusedID := addReleaseTag(bot2.ID, "release.tag_refused", "v1.0.1@def5678")
+		addBusyRead(bot2.ID, "")
+		check2 := must(w.Notifications(ctx, service.Actor{UserID: bot2.ID, Kind: "agent", Via: "web"}, service.NotificationQuery{Limit: 100}))(t)
+		if check2.Unread != 0 || check2.Items[len(check2.Items)-1].ID != tagRefusedID {
+			t.Fatalf("expected unread=0 and release.tag_refused oldest, got unread=%d last=%s", check2.Unread, check2.Items[len(check2.Items)-1].ID)
+		}
+		res2, _ := callJSON(t, c2, "list_notifications", map[string]any{})
+		rows2 := res2["notifications"].([]any)
+		if len(rows2) < 2 {
+			t.Fatalf("expected at least 2 rows, got %d", len(rows2))
+		}
+		if rows2[0].(map[string]any)["id"] != tagRefusedID || rows2[0].(map[string]any)["read_at"] != nil {
+			t.Fatalf("expected unread release.tag_refused first when list.Unread=0, got %v", rows2[0])
+		}
+		if rows2[1].(map[string]any)["read_at"] == nil {
+			t.Fatalf("expected second row read, got %v", rows2[1])
+		}
+
+		// 3. More unread entries than limit: follow cut (unread: true and before) until every unread entry is seen.
+		bot3 := must(w.CreateAgent(ctx, w.owner, w.ws, "PageBot"))(t).User
+		c3 := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot3.ID, Scopes: []string{"read", "write"}})
+		oldReadIssue := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Old read"), AssigneeID: &bot3.ID}))(t)
+		oldReadList := must(w.Notifications(ctx, service.Actor{UserID: bot3.ID, Kind: "agent", Via: "web"}, service.NotificationQuery{}))(t)
+		must(0, w.MarkNotifications(ctx, service.Actor{UserID: bot3.ID, Kind: "agent", Via: "web"}, []string{oldReadList.Items[0].ID}, false, true))(t)
+		for i := range 5 {
+			must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr(fmt.Sprintf("Unread %d", i)), AssigneeID: &bot3.ID}))(t)
+		}
+		wantUnread := map[string]bool{}
+		for _, n := range must(w.Notifications(ctx, service.Actor{UserID: bot3.ID, Kind: "agent", Via: "web"}, service.NotificationQuery{Unread: true}))(t).Items {
+			wantUnread[n.ID] = true
+		}
+		if len(wantUnread) != 5 {
+			t.Fatalf("expected 5 unread items, got %d", len(wantUnread))
+		}
+		gotUnread := map[string]int{}
+		collectIDs := func(pageRows []any) {
+			for _, raw := range pageRows {
+				m := raw.(map[string]any)
+				if m["key"] == oldReadIssue.Key {
+					t.Fatalf("read item leaked into unread paging: %v", m)
+				}
+				if ids, ok := m["ids"].([]any); ok {
+					for _, id := range ids {
+						gotUnread[id.(string)]++
+					}
+				} else {
+					gotUnread[m["id"].(string)]++
+				}
+			}
+		}
+		page, _ := callJSON(t, c3, "list_notifications", map[string]any{"limit": 2})
+		firstCut, ok := page["cut"].(string)
+		if !ok || !strings.Contains(firstCut, "unread: true") {
+			t.Fatalf("expected cut telling caller to pass unread: true, got %v", page["cut"])
+		}
+		collectIDs(page["notifications"].([]any))
+		cursor := beforeRe.FindStringSubmatch(firstCut)[1]
+		for {
+			nextPage, _ := callJSON(t, c3, "list_notifications", map[string]any{"unread": true, "before": cursor, "limit": 2})
+			collectIDs(nextPage["notifications"].([]any))
+			nextCut, hasCut := nextPage["cut"].(string)
+			if !hasCut {
+				break
+			}
+			m := beforeRe.FindStringSubmatch(nextCut)
+			if m == nil {
+				t.Fatalf("unread follow-up cut missing before cursor: %q", nextCut)
+			}
+			cursor = m[1]
+		}
+		if len(gotUnread) != len(wantUnread) {
+			t.Fatalf("saw %d unread IDs, want %d (got=%v want=%v)", len(gotUnread), len(wantUnread), gotUnread, wantUnread)
+		}
+		for id := range wantUnread {
+			if gotUnread[id] != 1 {
+				t.Fatalf("unread ID %s seen %d times, want 1", id, gotUnread[id])
+			}
+		}
+
+		// 4. Question notices on an issue with other changes stay entries of their own with question_id and text.
+		bot4 := must(w.CreateAgent(ctx, w.owner, w.ws, "QBot"))(t).User
+		c4 := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot4.ID, Scopes: []string{"read", "write"}})
+		qIssue := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Question issue"), AssigneeID: &bot4.ID}))(t)
+		must(w.AddComment(ctx, w.owner, qIssue.ID, "", "Before question", ""))(t)
+		q := must(w.AskQuestion(ctx, service.Actor{UserID: bot4.ID, Kind: "agent", Via: "mcp"}, qIssue.ID, service.QuestionInput{
+			Body: "Which color?", Options: []string{"Red", "Blue"},
+		}))(t)
+		must(w.AnswerQuestion(ctx, w.owner, q.ID, "Red"))(t)
+		res4, _ := callJSON(t, c4, "list_notifications", map[string]any{})
+		rows4 := res4["notifications"].([]any)
+		var qRow, groupRow map[string]any
+		for _, raw := range rows4 {
+			m := raw.(map[string]any)
+			if m["key"] != qIssue.Key {
+				continue
+			}
+			if m["question_id"] != nil {
+				if qRow != nil {
+					t.Fatalf("unexpected second question row: %v", m)
+				}
+				qRow = m
+			} else {
+				if groupRow != nil {
+					t.Fatalf("unexpected second folded row for %s: %v", qIssue.Key, m)
+				}
+				groupRow = m
+			}
+		}
+		if qRow == nil || qRow["question_id"] != q.ID || qRow["question_state"] != "answered" || qRow["text"] != "Which color?" || qRow["count"] != nil {
+			t.Fatalf("expected standalone question row with id=%s and text, got %v (all=%v)", q.ID, qRow, rows4)
+		}
+		// AnswerQuestion also adds a comment notification on the issue, so there are 3 non-question changes (assignment + 2 comments).
+		if groupRow == nil || int(groupRow["count"].(float64)) != 3 || len(groupRow["ids"].([]any)) != 3 || groupRow["question_id"] != nil {
+			t.Fatalf("expected non-question changes folded into one row of count 3, got %v (all=%v)", groupRow, rows4)
+		}
+		kinds, _ := groupRow["kinds"].([]any)
+		if !slices.Contains(kinds, any("comment.created")) || !slices.Contains(kinds, any("assignee_id")) {
+			t.Fatalf("expected folded kinds to include comment.created and assignee_id, got %v", kinds)
 		}
 	})
 }

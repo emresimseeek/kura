@@ -533,6 +533,7 @@ export const details: Record<string, string> = {
   "Fallback program and model must differ from the primary program and model":
     "Fallback program ve model, birincil program ve modelden farklı olmalı",
   "head_sha must be a commit SHA": "head_sha bir commit SHA olmalı",
+  "pushed_head_sha must be a commit SHA": "pushed_head_sha bir commit SHA olmalı",
   "head_oid must be a commit SHA": "head_oid bir commit SHA olmalı",
   "target_oid must be a commit SHA": "target_oid bir commit SHA olmalı",
   "At most 50 agents may be listed in works_for_agents":
@@ -549,6 +550,8 @@ export const details: Record<string, string> = {
     "unpushed_files_more değeri 0 ile 10.000 arasında olmalı",
   "Author job ({x}) is still open on {y} for this pull request; wait for it, or stop it with stop_agent_job":
     "Author job ({x}), {y} üzerinde bu pull request için hâlâ açık; bekle ya da stop_agent_job ile durdur",
+  "PR #{x} has commit {y} that was not pushed by Kura; review or revert it, or move the issue yourself to continue":
+    "PR #{x}, Kura tarafından push edilmemiş {y} commit'ini içeriyor; devam etmek için incele, geri al ya da issue'yu kendin taşı",
   "Waiting: the runner needs Kura 2.2 or newer for this job, update it":
     "Bekliyor: runner bu job için Kura 2.2 veya üzeri gerektiriyor, güncelleyin",
   "The agent may not change this pull request now": "Agent şu anda bu pull request'i değiştiremez",
