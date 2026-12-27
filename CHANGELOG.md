@@ -25,6 +25,8 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Fixed
 
 - `open_paths` now finds open jobs and pull requests below a folder (with or without a trailing slash, ignoring leading `./` or `/`), matches `%`, `_`, `\`, and ASCII case literally on both databases, and reports paths that cannot match in `unmatched` instead of returning everything or looking empty.
+- A job ends again after the default branch moved several times while it ran. The runner merged once and told the program once, but went on waiting
+  for the other notices to be read, up to the time limit of the job.
 - **Work not pushed** on the page of a runner no longer lists every finished issue with "invalid branch metadata": the runner checked the name of the
   branch without the ID of its issue. Entries from before are checked again, and only what was really not pushed stays.
 - Antigravity's shell commands work in the runner container with `runner/seccomp-bwrap.json`: `sethostname` is allowed without `CAP_SYS_ADMIN` (the kernel still restricts it to a sandbox's own UTS namespace under `cap_drop: [ALL]`, and `setdomainname` stays restricted). Runners still using an older profile warn in the log and `kura runner status` to take the new file, and tell the job in its first lines what works instead.

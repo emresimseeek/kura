@@ -1474,6 +1474,7 @@ func TestRealMergeConflictMessages(t *testing.T) {
 			name: program.Codex,
 			start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
 				cs := &captureSendSession{fakeSession: newFakeSession("s-rs"), sentCh: make(chan string, 4)}
+				cs.sendNow = false
 				go func() {
 					_ = os.WriteFile(filepath.Join(spec.Dir, "README.md"), []byte("agent edit\n"), 0o600)
 					pushRemoteFiles(t, bare, "main", "main", map[string]string{"README.md": "main moved\n"}, "main moved")
@@ -1502,6 +1503,8 @@ func TestRealMergeConflictMessages(t *testing.T) {
 						data, _ := os.ReadFile(filepath.Join(spec.Dir, "README.md"))
 						gotMarkers <- strings.Contains(string(data), "<<<<<<< ")
 						_ = os.WriteFile(filepath.Join(spec.Dir, "README.md"), []byte("combined\n"), 0o600)
+						// The program reads the one text once, however many inputs asked for the merge.
+						cs.events <- program.Event{Kind: program.InputRead, Body: msg, At: time.UnixMilli(2)}
 						cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(2)}
 					case <-cs.finishCh:
 					case <-cs.stopCh:
@@ -1543,8 +1546,11 @@ func TestRealMergeConflictMessages(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(PollResponse{
 					Inputs: []JobInputs{{
-						Job:   "job-rs",
-						Items: []InputItem{{ID: "in-def", Kind: "default_moved", Text: "default moved"}},
+						Job: "job-rs",
+						Items: []InputItem{
+							{ID: "in-def", Kind: "default_moved", Text: "default moved"},
+							{ID: "in-con", Kind: "conflict", Text: "conflict with main"},
+						},
 					}},
 				})
 				return true
