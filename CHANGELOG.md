@@ -7,8 +7,15 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- The secret guard no longer fails with a diff file-count mismatch when a commit replaces a directory with a regular file alongside other added or modified files; it still scans the new and changed files and refuses unexpected diff counts.
+
+## [2.4.5] - 2026-12-27
+
 **When you update:**
 
+- With `deploy/changeover.sh` the change over from 2.4.4 fails no request. One migration (`0059_job_unpushed_files.sql`) adds two columns with defaults and an index to `agent_jobs`, so the schema only grows.
 - Take the new `runner/seccomp-bwrap.json` (beside `compose.yaml` on the host; it does not come with the image) and recreate the runner container so Antigravity's shell commands work. Until then, the runner keeps going and warns in the log, in `kura runner status`, and at the start of Antigravity jobs.
 
 ### Added
@@ -39,7 +46,7 @@ number rises with every release, also for new features, and after 9 the middle o
   branch without the ID of its issue. Entries from before are checked again, and only what was really not pushed stays.
 - Antigravity's shell commands work in the runner container with `runner/seccomp-bwrap.json`: `sethostname` is allowed without `CAP_SYS_ADMIN` (the kernel still restricts it to a sandbox's own UTS namespace under `cap_drop: [ALL]`, and `setdomainname` stays restricted). Runners still using an older profile warn in the log and `kura runner status` to take the new file, and tell the job in its first lines what works instead.
 - When a job starts with a merge conflict, its first lines explain that the runner prepared the merge without `MERGE_HEAD`, list the conflicting files with a limit (including conflicts without markers), say that other changed files stay, and note that the runner commits.
-- The secret guard no longer fails with a diff file-count mismatch when a commit replaces a directory with a regular file alongside other added or modified files; it still scans the new and changed files and refuses unexpected diff counts.
+- `deploy/changeover.sh` and `deploy/autoupdate.sh` pass `--quiet` to `docker compose pull` without a terminal, so image pull progress no longer fills the journal of a server that updates itself. Errors still show, and a terminal still sees the progress.
 
 ## [2.4.4] - 2026-12-27
 
@@ -1049,6 +1056,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.4.5]: https://github.com/emresimseeek/kura/releases/tag/v2.4.5
 [2.4.4]: https://github.com/emresimseeek/kura/releases/tag/v2.4.4
 [2.4.3]: https://github.com/emresimseeek/kura/releases/tag/v2.4.3
 [2.4.2]: https://github.com/emresimseeek/kura/releases/tag/v2.4.2
