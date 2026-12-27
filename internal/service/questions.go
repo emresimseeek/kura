@@ -18,7 +18,7 @@ import (
 type QuestionInput struct {
 	Body        string   `json:"body,omitempty" doc:"The question, in Markdown"`
 	Explanation string   `json:"explanation,omitempty" doc:"What one has to know to answer"`
-	Options     []string `json:"options,omitempty" maxItems:"4" doc:"Two to four ready answers. People can also write one of their own"`
+	Options     []string `json:"options,omitempty" maxItems:"4" doc:"Two to four ready answers, required unless to_user_id is set. People can also write one of their own"`
 	Plan        string   `json:"plan,omitempty" doc:"What the agent is going to do, in Markdown, for a person to approve. Instead of a question"`
 	ForPerson   bool     `json:"for_person,omitempty" doc:"When true, only a person or their own agent may answer this question"`
 	ToUserID    string   `json:"to_user_id,omitempty" doc:"ID of a human project member who can write and has to answer; sets for_person"`
@@ -127,9 +127,6 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 			}
 			x.Kind, x.Body, kind = kindPlan, cleanAgentText(a, in.Plan), optional(kindPlan)
 		}
-		if err := x.check(); err != nil {
-			return err
-		}
 		toUser, err := resolveQuestionTarget(ctx, q, acc.Project, in.ToUserID)
 		if err != nil {
 			return err
@@ -137,6 +134,9 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		if toUser != nil {
 			x.ForPerson = true
 			x.ToUserID = toUser
+		}
+		if err := x.check(); err != nil {
+			return err
 		}
 		if holds {
 			if open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND state = 'open' AND holds`, is.ID); err != nil {

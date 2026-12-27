@@ -240,6 +240,7 @@ export const issues: Translation<typeof english> = {
   "needs.questionDismiss": "Kapat",
   "question.asks": "{name} soruyor ve cevap bekliyor",
   "question.own": "Ya da kendi cümlenle",
+  "question.answerLabel": "Cevabın",
   "question.send": "Cevapla",
   "question.askBack": "Geri sor",
   "question.noteLabel": "Mesaj ekle",

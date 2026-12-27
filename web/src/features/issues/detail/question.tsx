@@ -466,7 +466,7 @@ export function OpenQuestion({
           mode={perspective.answerMode}
           canAskBack={perspective.canAskBack}
         />
-      ) : !perspective.waitsForAsker ? (
+      ) : !perspective.waitsForAsker && question.options.length > 0 ? (
         <ul className="grid list-disc gap-1 pl-5">
           {question.options.map((option) => (
             <li key={option} className="wrap-anywhere">
@@ -638,7 +638,9 @@ export function Answers({
       ? "issues.question.replyLabel"
       : mode === "correct"
         ? "issues.question.correctionLabel"
-        : "issues.question.own";
+        : options.length > 0
+          ? "issues.question.own"
+          : "issues.question.answerLabel";
   const submitKey =
     mode === "reply"
       ? "issues.question.reply"
