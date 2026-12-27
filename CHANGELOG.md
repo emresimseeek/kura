@@ -7,11 +7,29 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+**When you update:**
+
+- Take the new `runner/seccomp-bwrap.json` (beside `compose.yaml` on the host; it does not come with the image) and recreate the runner container so Antigravity's shell commands work. Until then, the runner keeps going and warns in the log, in `kura runner status`, and at the start of Antigravity jobs.
+
+### Added
+
+- `kura-builder` adds pinned `file` (`1:5.46-5`) and `ripgrep` (`14.1.1-1+b4`).
+
+### Changed
+
+- `run_build` and `start_app` keep `mise` shims first on `PATH` and set `MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS`, so tools pinned in `go.mod`, `package.json` (`packageManager`/`devEngines`), and other idiomatic version files work by plain name in the pinned folder and below it without `mise x`. Untrusted configs run nothing; run `mise use -g <tool>@<version>` in `build_setup` to make a subfolder pin available at the root.
+- `MISE_NOT_FOUND_AUTO_INSTALL=0` stops missing versions from being installed automatically. If `build_setup` sets `mise use -g go@<new>` while `go.mod` pins an older uninstalled version, the shim now stops with `Tool not installed for shim` instead of using the global version; add `mise install` to `build_setup` (or use `mise x go@<new> -- ...`).
+- `MISE_NOT_FOUND_SYSTEM_FALLBACK=0` stops a shim from silently falling back to a system binary such as `/usr/bin/python3`. Once `mise` has installed a version of `python`, a missing pin stops with `Tool not installed for shim` and an unpinned folder stops with `No version is set for shim`; run `mise install` or `mise use -g python@<version>` in `build_setup`.
+- When `/tmp` is mounted `noexec` and a build or app command fails executing a file from `/tmp`, the output names the executable `$TMPDIR` folder (and the build copy).
+
 ### Fixed
 
-- When a job finishes commits after its pull request was merged (or its remote branch was removed) and they still change files against the default branch, Kura notifies the agent above (or the person who receives failed jobs) once with the issue, commit count, and up to 10 files instead of leaving the work only on the runner. Automated merging and `merge_pull_request` also wait while an author job is active on that pull request, and Kura refuses pushes to an already-merged branch.
-- When a job starts with a merge conflict, its first lines explain that the runner prepared the merge without `MERGE_HEAD`, list the conflicting files with a limit, say that other changed files stay, and note that the runner commits.
-- When Antigravity's shell cannot start in the runner container because `sethostname` is blocked, the job says so in its first lines and names what works instead.
+- When a job finishes commits after its pull request was merged (or its remote branch was removed) and they still change files against the default branch, Kura notifies the agent above (or the person who receives failed jobs) once with the issue, commit count, and up to 10 files instead of leaving the work only on the runner. Automated merging and `merge_pull_request` also wait while an author job is running or queued on that pull request, and Kura refuses pushes to an already-merged branch.
+- `open_paths` now finds open jobs and pull requests below a folder (with or without a trailing slash, ignoring leading `./` or `/`), matches `%`, `_`, `\`, and ASCII case literally on both databases, and reports paths that cannot match in `unmatched` instead of returning everything or looking empty.
+- **Work not pushed** on the page of a runner no longer lists every finished issue with "invalid branch metadata": the runner checked the name of the
+  branch without the ID of its issue. Entries from before are checked again, and only what was really not pushed stays.
+- Antigravity's shell commands work in the runner container with `runner/seccomp-bwrap.json`: `sethostname` is allowed without `CAP_SYS_ADMIN` (the kernel still restricts it to a sandbox's own UTS namespace under `cap_drop: [ALL]`, and `setdomainname` stays restricted). Runners still using an older profile warn in the log and `kura runner status` to take the new file, and tell the job in its first lines what works instead.
+- When a job starts with a merge conflict, its first lines explain that the runner prepared the merge without `MERGE_HEAD`, list the conflicting files with a limit (including conflicts without markers), say that other changed files stay, and note that the runner commits.
 
 ## [2.4.4] - 2026-12-27
 

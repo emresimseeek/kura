@@ -110,18 +110,88 @@ history.
 
 ## Releasing
 
-In `CHANGELOG.md`, give the section of the new version its date:
-`## [x.y.z] - YYYY-MM-DD`. Update the links at the bottom. Raise the
-version in `compose.yaml` and in `docs/configuration.md`. What repairs a security
-fault stands under the heading `### Security`: servers read that heading and tell
-their administrators. Then push the tag
-`vx.y.z`. The release notes are that changelog section. The release stops if the
-section has no date or `compose.yaml` names another version.
+The last number rises with every release, including new features, and after 9
+the middle one: `2.4.9`, then `2.5.0`. Pre-releases contain `-` (for example
+`2.5.0-rc.1`), stay unsigned, and are skipped by `kura update`.
 
-After a release, pin its migrations and add its data to the upgrade test: see
-`TestReleasedMigrations` in `internal/store/released_test.go` and
-`scripts/release-dump.sh`.
+1. **Prepare `CHANGELOG.md`.** Give the new section its date in the exact form
+   `## [x.y.z] - YYYY-MM-DD`, add a **When you update:** note whenever someone
+   must act (or to state whether `deploy/changeover.sh` works without failed
+   requests and whether there are migrations), and update the links at the
+   bottom (`[x.y.z]: https://github.com/emresimseeek/kura/releases/tag/vx.y.z`).
+   What repairs a security fault stands under the heading `### Security`:
+   servers read that heading and tell their administrators. The GitHub release
+   notes are that section, up to the next `## ` heading or link line; phrases
+   such as `cannot be taken back`, `breaking migration`, `needs approval`, or
+   `do not start an older version` set `needs_approval` in `images.json` (as do
+   `-- kura:breaking`, `-- kura:irreversible`, or `-- kura:needs-approval` in
+   a new migration file, or a `.breaking`/`.irreversible` filename).
+2. **Add the entry to `internal/news/news.json`.** Put the new version first
+   (entries stay sorted newest first, no duplicates, `version` without a leading
+   `v`, `date` as `YYYY-MM-DD`). Give a non-empty `title` and 1 to 12 `lines`
+   in both `en` and `tr`, with the same line count in both languages. The
+   optional `agents` list holds at most a few short English lines; Kura joins
+   them with `; ` (stripping trailing periods) into one line of at most 400
+   bytes (`MaxAgentNoticeBytes`), including the `Kura x.y.z: ` prefix and the
+   `. Earlier notes: whoami with news: true.` suffix. `FormatAgentNotice`
+   silently cuts anything longer (at the last `;` or space within the limit, or
+   at the byte limit itself), so `TestEmbeddedNewsValid` still passes while
+   agents get a truncated notice; check the formatted byte length by hand.
+3. **Update the version in `compose.yaml` and the docs.** Find every place
+   that names the previous version (without relying on line numbers):
 
-After the first release, check once that the container package is public.
+   ```sh
+   git grep -nF '<previous>' -- compose.yaml docs/ deploy/ runner/ README.md
+   ```
+
+   Today this covers `compose.yaml` (`${KURA_VERSION:-x.y.z}`),
+   `docs/configuration.md` (`KURA_VERSION` default), `docs/install.md` (binary,
+   signature check, and `changeover.sh` examples), and `docs/runner.md`
+   (`VERSION=`). Leave historical notes alone (such as the `2.4.0` minimum for
+   side-by-side change-over). If a migration prevents side-by-side change-over
+   from older versions, set the minimum version in
+   `internal/store/migrations/min_changeover`.
+4. **Check and merge into `main`.** Run `go test ./internal/news`, open a pull
+   request for the release preparation, review and merge it, and wait until CI
+   is green on that commit in `main`.
+5. **Tag `vx.y.z`.** Merge nothing into `main` between the release commit and
+   the tag. Either a person pushes `vx.y.z` on that green commit, or the top
+   agent in Kura calls `publish_release` with `tag: true` (normal releases only,
+   when `agents.release` is `top_agent`; call `save_release` first, since
+   `tag: true` cannot be combined with `notes`, `release_date`, `add_tasks`,
+   `add_done`, or `move_open_to`). Before accepting the call, Kura checks that
+   the release is planned with at least one issue, all of its issues are done,
+   none has an open question or plan, no open or draft pull request opened by
+   Kura belongs to them, and the current head of the default branch has green
+   CI (a later commit that changes only Markdown outside `docs/api.md` and
+   `docs/agents.md` skips `.github/workflows/ci.yml` and is refused with
+   `ci_missing`). The call takes that head commit, only announces the tag, and
+   creates it after `agents.release_minutes` (default `30`; `0` tags
+   immediately). A new commit on `main` during the waiting time cancels it
+   (`new_commit`), as do stopping it, red CI, a reopened issue, renaming the
+   release, or turning `agents.release` off. If the commit changes files under
+   `.github/workflows`, GitHub refuses tagging through the App and a person
+   must push the tag. See the **Releases** part of
+   [docs/agents.md](docs/agents.md) for the full list of checks and states.
+   Wait until tag `vx.y.z` exists before moving to step 6.
+6. **Wait for the release workflow.** Pushing `vx.y.z` runs
+   `.github/workflows/release.yml`, which re-runs CI only if CI has not already
+   passed for that commit, stops before building if `CHANGELOG.md` (section and
+   date), `internal/news/news.json`, or (for non-pre-releases) `compose.yaml`
+   fail validation, then builds archives and container images. For normal
+   releases it also writes `images.json`, signs `SHA256SUMS` using
+   `UPDATE_SIGNING_KEY` from the `release` GitHub environment, and verifies the
+   signature; finally it creates the GitHub release (with `--prerelease` for
+   tags containing `-`).
+7. **Afterwards, pin migrations (in a pull request of its own).** If the
+   release added migrations, pin them in
+   `internal/store/testdata/released_migrations.txt` (see
+   `TestReleasedMigrations` in `internal/store/released_test.go`:
+   `cd internal/store/migrations && sha256sum <file>.sql >>../testdata/released_migrations.txt`,
+   or `shasum -a 256` on macOS). Then, after the tag exists, add the release's
+   entry to `releases` and its data to `TestUpgrade` in
+   `internal/store/released_test.go` with
+   `KURA_DUMP_POSTGRES_URL=<empty-database> scripts/release-dump.sh vx.y.z x.y.z`
+   (the script builds from the tag via `git archive`).
 
 Contributions are accepted under the [MIT License](LICENSE).

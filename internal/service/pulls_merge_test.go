@@ -373,14 +373,46 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 			e.ok(e.RunnerInputs(ctx, ra, g.Job, RunnerInputsAck{Delivered: ids}))
 		}
 		leadActor := actorForJob(t, e, lead.AgentID, leadTalk.ID)
-		e.refused(skip(e.MergeIssuePullRequest(ctx, leadActor, isHold.ID)), "wrong_state")
+		_, runMergeErr := e.MergeIssuePullRequest(ctx, leadActor, isHold.ID)
+		e.refused(runMergeErr, "wrong_state")
+		for _, want := range []string{wJob.ID, jobRunning, "stop it to merge"} {
+			if !strings.Contains(runMergeErr.Error(), want) {
+				t.Fatalf("expected running-job refusal to contain %q, got %q", want, runMergeErr.Error())
+			}
+		}
 
-		// Finish the author job; now merge_pull_request succeeds.
+		// Queued author job without handed_at (e.g. waiting on a blocker, limit, or quiet hours) also holds back both merge paths.
 		e.ok(e.RunnerEnd(ctx, ra, wJob.ID, RunnerEndInput{Attempt: wJob.Attempt, Outcome: "done"}))
+		queuedJobID := storeID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, handed_at, created_at)
+			SELECT ?, agent_id, issue_id, project_id, runner_id, program, 'ci', 'queued', 0, 'Waiting for a blocker', repo_id, branch, pr_number, head_sha, NULL, ? FROM agent_jobs WHERE id = ?`,
+			queuedJobID, fake.Now().UnixMilli(), wJob.ID)
+		_, queuedMergeErr := e.MergeIssuePullRequest(ctx, leadActor, isHold.ID)
+		e.refused(queuedMergeErr, "wrong_state")
+		for _, want := range []string{queuedJobID, jobQueued, "stop it to merge"} {
+			if !strings.Contains(queuedMergeErr.Error(), want) {
+				t.Fatalf("expected queued-job refusal to contain %q, got %q", want, queuedMergeErr.Error())
+			}
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMerge: ptr(mergeAuto)}))(t)
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if repo.MergedMethod(pr.Number) != "" {
+			t.Fatal("auto-merge must wait while author job is queued without handed_at")
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMerge: ptr(mergeTopAgent)}))(t)
+
+		// Stopping the queued author job frees the merge even while another agent has a review job open.
+		e.sql(`UPDATE agent_jobs SET state = 'stopped' WHERE id = ?`, queuedJobID)
+		revJobID := storeID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, handed_at, created_at)
+			SELECT ?, ?, issue_id, project_id, runner_id, program, 'review', 'running', 1, '', repo_id, branch, pr_number, head_sha, ?, ? FROM agent_jobs WHERE id = ?`,
+			revJobID, lead.AgentID, fake.Now().UnixMilli(), fake.Now().UnixMilli(), wJob.ID)
 		must(e.MergeIssuePullRequest(ctx, leadActor, isHold.ID))(t)
+		e.sql(`UPDATE agent_jobs SET state = 'done' WHERE id = ?`, revJobID)
 		e.ok(e.RunnerEnd(ctx, ra, leadTalk.ID, RunnerEndInput{Attempt: leadTalk.Attempt, Outcome: "done"}))
 		if repo.MergedMethod(pr.Number) == "" {
-			t.Fatal("expected merge_pull_request to succeed once author job ended")
+			t.Fatal("expected merge_pull_request to succeed once author job stopped (even with review job open)")
 		}
 
 		// Move issue to Done via git read, then verify push/PR calls for the merged branch are refused.

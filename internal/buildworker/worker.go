@@ -103,6 +103,7 @@ type Worker struct {
 	waitDelay         time.Duration
 	sizeFn            func(context.Context, string) int64
 	statfsFn          func(path string) (freeBytes, totalBytes uint64, err error)
+	tmpNoexecFn       func() bool
 	afterRegisterTmp  func(key string)
 }
 
@@ -882,6 +883,8 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	start := w.now()
 	env := w.buildEnv(projDir, req.Env, runTmpDir, runToken, req.ProxyURL)
 	streamWriter := &frameLogWriter{send: send, id: req.ID}
+	var cmdTail noexecTail
+	outWriter := io.MultiWriter(streamWriter, &cmdTail)
 
 	setupRan := false
 	setupOK := true
@@ -892,11 +895,16 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	if req.SetupCmd != "" && (req.RunSetup || isFresh) {
 		setupRan = true
 		_, _ = fmt.Fprintf(streamWriter, "==> build_setup\n")
-		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, env, req.SetupCmd, streamWriter)
+		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, env, req.SetupCmd, outWriter)
 		if runErr != nil && code == 0 {
 			code = 1
 		}
 		if code != 0 || to || ccl {
+			if !to && !ccl {
+				if hint := tmpNoexecHint(w.isTmpNoexec(), code, cmdTail.String(), runTmpDir); hint != "" {
+					_, _ = io.WriteString(streamWriter, hint)
+				}
+			}
 			setupOK = false
 			exitCode = code
 			timedOut = to
@@ -905,9 +913,15 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}
 
 	if setupOK {
-		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, env, req.Command, streamWriter)
+		cmdTail.Reset()
+		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, env, req.Command, outWriter)
 		if runErr != nil && code == 0 {
 			code = 1
+		}
+		if !to && !ccl {
+			if hint := tmpNoexecHint(w.isTmpNoexec(), code, cmdTail.String(), runTmpDir); hint != "" {
+				_, _ = io.WriteString(streamWriter, hint)
+			}
 		}
 		exitCode = code
 		timedOut = to
@@ -1103,6 +1117,13 @@ func (w *Worker) receiveSync(conn net.Conn, copyRoot *os.Root) (map[string]bool,
 	}
 }
 
+// miseIdiomaticTools enables mise's idiomatic version files (such as go.mod,
+// go.work, .go-version, package.json devEngines/packageManager, .nvmrc,
+// .node-version, .python-version, rust-toolchain.toml, etc.). mise reads
+// .tool-versions and mise.toml without this setting, and intentionally ignores
+// compatibility ranges like package.json engines.node.
+const miseIdiomaticTools = "bun,deno,dotnet,elixir,erlang,go,java,node,npm,pnpm,python,ruby,rust,swift,yarn,zig"
+
 func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runToken, proxyURL string) []string {
 	if tmpDir == "" {
 		tmpDir = w.tmpDir
@@ -1117,7 +1138,7 @@ func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runTo
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	env := make([]string, 0, len(keys)+24)
+	env := make([]string, 0, len(keys)+27)
 	for _, k := range keys {
 		env = append(env, k+"="+extra[k])
 	}
@@ -1139,6 +1160,9 @@ func (w *Worker) buildEnv(projDir string, extra map[string]string, tmpDir, runTo
 		"MISE_CONFIG_DIR="+miseCfg,
 		"MISE_STATE_DIR="+miseState,
 		"MISE_DISABLE_UPDATE_WARNING=1",
+		"MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS="+miseIdiomaticTools,
+		"MISE_NOT_FOUND_AUTO_INSTALL=0",
+		"MISE_NOT_FOUND_SYSTEM_FALLBACK=0",
 		"GOCACHE="+filepath.Join(cacheDir, "go-build"),
 		"GOPATH="+filepath.Join(cacheDir, "go"),
 		"GOMODCACHE="+filepath.Join(cacheDir, "go", "pkg", "mod"),
