@@ -286,6 +286,51 @@ func TestCleanupRemovesFreshStartCopySkipsReviewAndKeepsUnpushedWorktree(t *test
 	}
 }
 
+// The branch of an issue is named after its ID. Finished work on it was shown as not pushed, for every issue.
+func TestFinishedWorkOnABranchNamedAfterTheIDIsNotShownAsUnsaved(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_id")
+	cloneURL := startLocalGitRemote(t, fs.gitToken, "acme/fresh")
+	r, err := New(Options{Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_id", Name: "r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id, branch = "01a2b006-36ac-711d-8c5b-5f2babf1f253", "kura/5f2babf1f253"
+	prep, err := r.repo.Prepare(context.Background(), repo.PrepareRequest{
+		RepoName: "acme/fresh", CloneURL: cloneURL, DefaultBranch: "main",
+		Branch: branch, IssueID: id, IssueKey: "KUR-1", ReadToken: fs.gitToken,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := &runningJob{runner: r, job: Job{
+		ID: "j1", Issue: JobIssue{ID: id, Key: "KUR-1"}, Project: JobProject{ID: "p1", Key: "KUR"},
+		Repo: &JobRepo{Name: "acme/fresh", DefaultBranch: "main", Branch: branch},
+	}}
+	j.state.BaseOID = prep.BaseOID
+	j.updateWorktreeRecord(true)
+	if got := r.unpushedWorktreesSnapshot(); len(got) != 0 {
+		t.Fatalf("finished work without changes is shown as unsaved: %+v", got)
+	}
+
+	// What a runner before this version wrote is looked at again.
+	key := j.worktreeKey()
+	rec := r.worktrees[key]
+	rec.UnpushedReason = repo.InvalidBranchReason
+	r.saveWorktreeRecord(rec)
+	r.cleanupWorktrees(context.Background(), false)
+	if got := r.unpushedWorktreesSnapshot(); len(got) != 0 {
+		t.Fatalf("the old mark stays: %+v", got)
+	}
+
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "unsaved.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j.updateWorktreeRecord(true)
+	if got := r.unpushedWorktreesSnapshot(); len(got) != 1 || got[0].Reason != "uncommitted changes" {
+		t.Fatalf("real unsaved work has to be shown: %+v", got)
+	}
+}
+
 func TestNeedFullTriggersExactlyOneFullSyncAndDoubleNeedFullFails(t *testing.T) {
 	base := t.TempDir()
 	rm, err := repo.NewManager(filepath.Join(base, "repos"), filepath.Join(base, "work"), filepath.Join(base, "sync"))
