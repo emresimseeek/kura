@@ -1100,8 +1100,8 @@ func (s *Service) loadOpenWakeSessionsIn(ctx context.Context, q *store.Q, where 
 }
 
 // clientProgram derives the canonical program ID (without version) and display name from a
-// connection's last_used_client, falling back to the account's program when unset or generic.
-func clientProgram(lastUsedClient string, userProgram *string) (id, name string) {
+// connection's last_used_client. It falls back to userProgram only when allowFallback is true.
+func clientProgram(lastUsedClient string, userProgram *string, allowFallback bool) (id, name string) {
 	if said := strings.TrimSpace(lastUsedClient); said != "" {
 		rec := recordedClient(said, Client{})
 		if rec.Name != "" {
@@ -1109,18 +1109,22 @@ func clientProgram(lastUsedClient string, userProgram *string) (id, name string)
 			return id, shownClient(said)
 		}
 		// HTTP libraries (curl, python, etc.) do not identify the agent's program.
-		if p := strings.ToLower(strings.TrimSpace(deref(userProgram))); p != "" {
-			if label := knownProgramLabel(p); label != "" {
-				return p, label
+		if allowFallback {
+			if p := strings.ToLower(strings.TrimSpace(deref(userProgram))); p != "" {
+				if label := knownProgramLabel(p); label != "" {
+					return p, label
+				}
 			}
 		}
 		return "", shownClient(said)
 	}
-	if p := strings.ToLower(strings.TrimSpace(deref(userProgram))); p != "" {
-		if label := knownProgramLabel(p); label != "" {
-			return p, label
+	if allowFallback {
+		if p := strings.ToLower(strings.TrimSpace(deref(userProgram))); p != "" {
+			if label := knownProgramLabel(p); label != "" {
+				return p, label
+			}
+			return p, p
 		}
-		return p, p
 	}
 	return "", ""
 }
@@ -1263,6 +1267,47 @@ func (s *Service) connectionReach(ctx context.Context, q *store.Q, userIDs []str
 			listening[sess.ConnectionID] = true
 		}
 	}
+	namedPrograms := map[string]map[string]bool{}
+	knownPrograms := map[string]map[string]bool{}
+	addProgram := func(m map[string]map[string]bool, userID, prog string) {
+		if prog == "" {
+			return
+		}
+		if m[userID] == nil {
+			m[userID] = map[string]bool{}
+		}
+		m[userID][prog] = true
+	}
+	var fallbackUsers []string
+	for _, k := range kept {
+		said := strings.TrimSpace(k.LastUsedClient)
+		if said != "" {
+			if rec := recordedClient(said, Client{}); rec.Name != "" {
+				progID, _ := rec.program()
+				addProgram(namedPrograms, k.UserID, progID)
+				addProgram(knownPrograms, k.UserID, progID)
+				continue
+			}
+		}
+		if userProg := strings.ToLower(strings.TrimSpace(deref(k.UserProgram))); userProg != "" {
+			addProgram(knownPrograms, k.UserID, userProg)
+			fallbackUsers = append(fallbackUsers, k.UserID)
+		}
+	}
+	if len(fallbackUsers) > 0 {
+		for chunk := range slices.Chunk(uniqueNonEmpty(fallbackUsers), 500) {
+			var rows []struct {
+				AgentID string `db:"agent_id"`
+				Program string `db:"program"`
+			}
+			if err := q.SelectIn(ctx, &rows, `SELECT agent_id, program FROM agent_programs WHERE agent_id IN (?)`, chunk); err != nil {
+				return nil, err
+			}
+			for _, r := range rows {
+				addProgram(knownPrograms, r.AgentID, strings.ToLower(strings.TrimSpace(r.Program)))
+			}
+		}
+	}
 	type progKey struct{ userID, key string }
 	type grouped struct {
 		best    connReachEntry
@@ -1271,7 +1316,11 @@ func (s *Service) connectionReach(ctx context.Context, q *store.Q, userIDs []str
 	byGroup := map[progKey]grouped{}
 	keysByUser := map[string][]string{}
 	for _, k := range kept {
-		progID, name := clientProgram(k.LastUsedClient, k.UserProgram)
+		userProg := strings.ToLower(strings.TrimSpace(deref(k.UserProgram)))
+		// Never let an HTTP-library or unnamed connection override a connection that named its
+		// program, or take the account's program when the account has more than one program.
+		allowFallback := userProg != "" && len(knownPrograms[k.UserID]) <= 1 && !namedPrograms[k.UserID][userProg]
+		progID, name := clientProgram(k.LastUsedClient, k.UserProgram, allowFallback)
 		key := progID
 		if key == "" {
 			key = strings.ToLower(name)

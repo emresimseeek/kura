@@ -1,7 +1,12 @@
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Bot, CircleStop, FolderOpen, Pencil, Play, Plug, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { useMembers, useWorkspaceAccess, useWorkspaceAgents } from "@/api/members";
+import {
+  useWorkspaceAccess,
+  useWorkspaceAgents,
+  membersQuery as workspaceMembersQuery,
+} from "@/api/members";
 import { useProjects } from "@/api/projects";
 import { useRunners } from "@/api/runners";
 import type { Member, MemberUser, ProgramReach, WorkspaceAgent } from "@/api/types";
@@ -39,6 +44,8 @@ const gridCols =
   "grid-cols-[minmax(0,1.1fr)_minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1.3fr)_2rem]";
 const connectedGridCols =
   "grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,0.9fr)]";
+// Open wake sessions expire after 60 seconds, so refresh reach twice as often while visible.
+export const membersRefreshMs = 30_000;
 
 function reachInfo(conn: ProgramReach | null): { dot: string; label: string } {
   if (!conn) return { dot: "bg-muted-foreground/60", label: t("settings.agents.reach.none") };
@@ -266,7 +273,13 @@ export default function WorkspaceAgentsRoute() {
   const workspace = useWorkspace();
   const navigate = useNavigate();
   const agentsQuery = useWorkspaceAgents(workspace.id);
-  const membersQuery = useMembers(workspace.id);
+  const membersQuery = useQuery({
+    ...workspaceMembersQuery(workspace.id),
+    refetchOnMount: "always",
+    refetchInterval: membersRefreshMs,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: "always",
+  });
   const runnersQuery = useRunners();
   const projectsQuery = useProjects(workspace.id);
   const access = useWorkspaceAccess(workspace);

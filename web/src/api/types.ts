@@ -425,7 +425,7 @@ export type MemberRunnerState = "free" | "working" | "paused";
 export interface MemberRunner {
   program?: string;
   model?: string;
-  state: MemberRunnerState;
+  state?: MemberRunnerState;
 }
 
 export interface Member {
