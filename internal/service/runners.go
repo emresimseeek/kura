@@ -4042,6 +4042,18 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			}
 			if repo != nil {
 				repo.MergeDefault = j.MergeDefault
+				open, isOpen, err := openPullBase(ctx, q, chosenRepoID, is.ID, chosenBranch)
+				if err != nil {
+					return err
+				}
+				if isOpen && (stackInfo == nil || open.Number == nil || *open.Number != stackInfo.PRNumber) {
+					// The branch goes on against the base of its pull request. Taking in the branch of an issue
+					// that blocks this one since then would put foreign, unmerged work into it.
+					stackInfo = nil
+					if open.Number == nil {
+						j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA = "", nil, ""
+					}
+				}
 				if stackInfo != nil && stackInfo.RepoID == chosenRepoID && j.Reason != jobReasonReview {
 					repo.BaseBranch = stackInfo.Branch
 					// An earlier attempt began on an earlier head, and its work goes on from there.

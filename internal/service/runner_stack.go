@@ -115,6 +115,28 @@ func stackBlockerFor(ctx context.Context, q *store.Q, issueID string) (*stackBas
 	}, true, "", nil
 }
 
+// pullBase is what a pull request of an agent stands on. Number is nil when that is the default branch.
+type pullBase struct {
+	Branch string `db:"base_branch"`
+	Number *int64 `db:"base_pr_number"`
+	Head   string `db:"base_head_sha"`
+}
+
+// openPullBase returns the base of the newest open pull request of branch, and whether there is one.
+func openPullBase(ctx context.Context, q *store.Q, repoID, issueID, branch string) (base pullBase, open bool, err error) {
+	if branch == "" {
+		return base, false, nil
+	}
+	err = q.Get(ctx, &base, `SELECT ap.base_branch, ap.base_pr_number, ap.base_head_sha FROM agent_pulls ap
+		JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
+		WHERE ap.repo_id = ? AND ap.issue_id = ? AND ap.branch = ? AND gc.state IN ('open', 'draft')
+		ORDER BY ap.pr_number DESC LIMIT 1`, repoID, issueID, branch)
+	if store.NotFound(err) {
+		return base, false, nil
+	}
+	return base, err == nil, err
+}
+
 // queueStackAction queues a program-free follow or retarget action on a stacked PR.
 func (s *Service) queueStackAction(ctx context.Context, q *store.Q, p Project, is Issue, repo gitRepo, prNumber int64, branch, kind, targetBranch, expectedHead, targetSHA, oldBaseSHA, agentID string, immediate bool) (bool, error) {
 	if !p.AgentsRun || p.ArchivedAt != nil || p.AgentsRights == rightsLocal {
