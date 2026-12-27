@@ -13,6 +13,8 @@ number rises with every release, also for new features, and after 9 the middle o
   that issue into it instead of the main branch, and the conflict stayed.
 - The lead can still review an issue that it only moved to In Review for the agent that has it. Until now it counted as an author, no review started,
   and moving the issue back did not help. When no review starts, the answer to the change of the status says why.
+- "Work not pushed" no longer lists commits whose changes reached the main branch in another way, for example with a squash merge that somebody else
+  finished.
 
 ## [2.4.6] - 2026-12-27
 
