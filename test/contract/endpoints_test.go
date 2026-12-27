@@ -296,7 +296,9 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/releases/{id}/issues", area: project, level: write, answer: "Release & {skipped: string[]}"},
 	{method: "GET", path: "/releases/{id}/notes", area: project, answer: "{notes}"},
 	{method: "POST", path: "/releases/{id}/release", area: project, level: write, answer: "Release"},
-	{method: "POST", path: "/releases/{id}/tag", area: project, level: manage, answer: "ReleaseTag", flow: "TestReleaseTagContract", noSuccess: true},
+	{method: "POST", path: "/releases/{id}/tag", area: project, level: manage, answer: "ReleaseTag", flow: "TestReleaseTagContract", noSuccess: true,
+		// The key of a running job of the lead may ask for a tag, so the other keys are told that and not to sign in.
+		except: except(forbidden, noDeleteKey, hereKey, adminKey)},
 	{method: "POST", path: "/releases/{id}/tag/stop", area: project, level: write, session: true, answer: "ReleaseTag", flow: "TestReleaseTagContract", noSuccess: true},
 	{method: "POST", path: "/releases/{id}/tag/now", area: project, level: manage, session: true, answer: "ReleaseTag", flow: "TestReleaseTagContract", noSuccess: true},
 	{method: "GET", path: "/releases/{id}/github-form", area: project, answer: "{url, notes_left_out: boolean}", flow: "TestNoGitHub", noSuccess: true},
