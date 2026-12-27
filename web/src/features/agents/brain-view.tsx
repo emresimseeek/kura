@@ -1,5 +1,7 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, Ellipsis, Pencil, Pin, Plus, Trash2, Undo2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { keys } from "@/api/keys";
 import {
   useAcceptBrainChange,
   useAgentBrain,
@@ -509,13 +511,25 @@ function NotePane({
   canEdit: boolean;
   onDeleted: () => void;
 }) {
+  const queryClient = useQueryClient();
   const noteQuery = useBrainNote(agentId, noteId);
   const update = useUpdateBrainNote(agentId);
   const remove = useDeleteBrainNote(agentId);
+  const deletedNoteRef = useRef<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [bodyDraft, setBodyDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // Drop the deleted note's cache entry only after NotePane unmounts or switches away.
+  useEffect(() => {
+    return () => {
+      if (deletedNoteRef.current === noteId) {
+        deletedNoteRef.current = null;
+        queryClient.removeQueries({ queryKey: keys.agentBrainNote(agentId, noteId), exact: true });
+      }
+    };
+  }, [agentId, noteId, queryClient]);
 
   if (noteQuery.isError) {
     return <ErrorState error={noteQuery.error} onRetry={() => void noteQuery.refetch()} />;
@@ -598,6 +612,7 @@ function NotePane({
         confirmLabel={t("agents.brain.deleteNote")}
         onConfirm={async () => {
           await remove.mutateAsync(note.id);
+          deletedNoteRef.current = note.id;
           onDeleted();
         }}
       />

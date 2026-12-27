@@ -144,15 +144,16 @@ function NewChild({
       if (created) setTitle("");
       return;
     }
+    const sent = title;
     create.mutate(
       {
         projectId: parent.project_id,
-        title: title.trim(),
+        title: sent.trim(),
         type_id: typeId,
         parent_id: parent.id,
         sprint_id: parent.sprint_id ?? undefined,
       },
-      { onSuccess: () => setTitle("") },
+      { onSuccess: () => setTitle((current) => (current === sent ? "" : current)) },
     );
   };
 

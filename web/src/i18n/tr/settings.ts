@@ -835,6 +835,12 @@ export const settings: Translation<typeof english> = {
     "Önce yukarıdan programı bağla, sonra burada onun için bir wake key oluştur.",
   "connect.wakeConnection": "Bağlantı",
   "connect.wakeConnectionOption": "{name} · {date}",
+  "connect.wakeLost":
+    "Bu bağlantının wake key'i yok; daha eski bir bağlantının ({name} · {date}) var. Hook'u buraya taşımak için aşağıdan bir wake key oluştur ve çıkan kurulum komutunu çalıştır.",
+  "connect.wakeOtherLost":
+    "Başka bir bağlantının ({name}) wake key'i yok; daha eski bir bağlantının ({older}) var.",
+  "connect.wakeNewerMissing": "Daha yeni bir bağlantının ({name} · {date}) wake key'i yok.",
+  "connect.wakeSwitch": "Seç",
   "connect.wakeCreate": "Wake key oluştur",
   "connect.wakeReplace": "Wake key yenile",
   "connect.wakeRemove": "Kaldır",

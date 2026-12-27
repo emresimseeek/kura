@@ -1100,6 +1100,11 @@ export interface QuestionText {
 export interface QuestionDelivery {
   state: "no_session" | "unopened";
   tries?: number;
+  reason?: "no_hook" | "asleep" | "no_connection";
+  program?: string;
+  last_used_at?: number;
+  hook_supported?: boolean;
+  next?: string;
 }
 
 export interface Question {

@@ -697,7 +697,7 @@ export function useUndo() {
       }
       return result;
     },
-    onSettled: refresh,
+    onSettled: () => void refresh(),
   });
 }
 

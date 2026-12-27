@@ -877,7 +877,17 @@ export function useDeleteBrainNote(agentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (noteId: string) => api.delete(`/agents/${agentId}/brain/notes/${noteId}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
+    onSuccess: (_data, noteId) => {
+      queryClient.removeQueries({
+        queryKey: keys.agentBrainNote(agentId, noteId),
+        exact: true,
+        type: "inactive",
+      });
+      return queryClient.invalidateQueries({
+        queryKey: ["agent-brain", agentId],
+        predicate: (query) => query.queryKey[2] !== "note" || query.queryKey[3] !== noteId,
+      });
+    },
   });
 }
 
