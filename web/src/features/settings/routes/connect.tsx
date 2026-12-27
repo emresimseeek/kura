@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { Check, Copy } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -20,6 +20,8 @@ import {
   type ConnectProgramId,
   connectPrograms,
   findConnectProgram,
+  findNewerMissingWakeConnection,
+  findOlderWakeConnection,
   findWakeConnections,
   getProgramHookInstructions,
   getProgramInstructions,
@@ -532,14 +534,23 @@ function WakeSection({
   const activeConn =
     connections.find((item) => item.id === selectedConnId) ?? connections[0] ?? null;
   const connId = activeConn?.id ?? "";
-  const wakeKeyQueryKey = [...keys.apiKeys, connId, "wake-key"] as const;
-
-  const statusQuery = useQuery({
-    queryKey: wakeKeyQueryKey,
-    queryFn: ({ signal }) =>
-      api.get<WakeKeyStatus>(`/me/api-keys/${connId}/wake-key`, undefined, signal),
-    enabled: instructions.kind === "command" && connId !== "",
+  const statusQueries = useQueries({
+    queries:
+      instructions.kind === "command"
+        ? connections.map((item) => ({
+            queryKey: [...keys.apiKeys, item.id, "wake-key"] as const,
+            queryFn: ({ signal }: { signal: AbortSignal }) =>
+              api.get<WakeKeyStatus>(`/me/api-keys/${item.id}/wake-key`, undefined, signal),
+          }))
+        : [],
   });
+  const wakeKeyById = new Map<string, boolean>();
+  connections.forEach((item, index) => {
+    const data = statusQueries[index]?.data;
+    if (data !== undefined) wakeKeyById.set(item.id, data.exists);
+  });
+  const activeIndex = activeConn ? connections.findIndex((item) => item.id === activeConn.id) : -1;
+  const status = activeIndex >= 0 ? statusQueries[activeIndex]?.data : undefined;
 
   const createMutation = useMutation({
     mutationFn: (id: string) => api.post<WakeKeyCreated>(`/me/api-keys/${id}/wake-key`),
@@ -563,11 +574,21 @@ function WakeSection({
     return <p className="text-muted-foreground">{t("settings.connect.wakeNone")}</p>;
   }
 
-  const status = statusQuery.data;
   const hasKey = Boolean(status?.exists);
-  const showCommand =
-    activeConn !== null &&
-    (hasKey || (createdToken !== null && createdToken.connection_id === connId));
+  const hasCreatedForActive = createdToken !== null && createdToken.connection_id === connId;
+  const showCommand = activeConn !== null && (hasKey || hasCreatedForActive);
+  const olderWake =
+    !hasKey && !hasCreatedForActive
+      ? findOlderWakeConnection(activeConn, connections, wakeKeyById)
+      : null;
+  const newerMissing = hasKey
+    ? findNewerMissingWakeConnection(activeConn, connections, wakeKeyById)
+    : null;
+  const formatConn = (item: ApiKey) =>
+    t("settings.connect.wakeConnectionOption", {
+      name: item.name,
+      date: formatDay(toDay(new Date(item.created_at))),
+    });
 
   const linkClass =
     "rounded-sm text-foreground underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -604,6 +625,47 @@ function WakeSection({
         <p className="text-muted-foreground">{t("settings.connect.wakeConnectFirst")}</p>
       ) : (
         <div className="grid gap-3">
+          {olderWake && (
+            <div
+              role="status"
+              className="flex min-w-0 items-start gap-2.5 rounded-[9px] border border-[var(--tag-amber)]/40 bg-[var(--tag-amber)]/10 px-3.5 py-3 text-foreground"
+            >
+              <span
+                aria-hidden="true"
+                className="mt-[8.5px] size-[7px] shrink-0 rounded-full bg-[var(--tag-amber)]"
+              />
+              <p className="min-w-0 break-words leading-6">
+                {t("settings.connect.wakeLost", {
+                  name: olderWake.name,
+                  date: formatDay(toDay(new Date(olderWake.created_at))),
+                })}
+              </p>
+            </div>
+          )}
+          {newerMissing && (
+            <div role="status" className="flex min-w-0 items-start gap-2.5 text-muted-foreground">
+              <span
+                aria-hidden="true"
+                className="mt-[8.5px] size-[7px] shrink-0 rounded-full bg-[var(--tag-amber)]"
+              />
+              <p className="min-w-0 break-words leading-6">
+                {t("settings.connect.wakeNewerMissing", {
+                  name: newerMissing.name,
+                  date: formatDay(toDay(new Date(newerMissing.created_at))),
+                })}{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedConnId(newerMissing.id);
+                    setCreatedToken(null);
+                  }}
+                  className={linkClass}
+                >
+                  {t("settings.connect.wakeSwitch")}
+                </button>
+              </p>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             {connections.length > 1 && (
               <label className="flex items-center gap-2 text-muted-foreground text-sm">
@@ -618,10 +680,7 @@ function WakeSection({
                 >
                   {connections.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {t("settings.connect.wakeConnectionOption", {
-                        name: item.name,
-                        date: formatDay(toDay(new Date(item.created_at))),
-                      })}
+                      {formatConn(item)}
                     </option>
                   ))}
                 </select>

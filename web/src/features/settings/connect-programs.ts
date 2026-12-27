@@ -250,6 +250,64 @@ export function findWakeConnections(
   ];
 }
 
+function isConnectionActive(key: ApiKey, now: number): boolean {
+  if (key.revoked_at !== null) return false;
+  return key.expires_at === null || key.expires_at > now;
+}
+
+function isOlderConnection(candidate: ApiKey, target: ApiKey): boolean {
+  if (candidate.created_at !== target.created_at) {
+    return candidate.created_at < target.created_at;
+  }
+  return candidate.id < target.id;
+}
+
+/**
+ * Returns the newest older active connection of the same agent that has a wake key when
+ * active is confirmed to have none, or null otherwise.
+ */
+export function findOlderWakeConnection(
+  active: ApiKey | null,
+  connections: readonly ApiKey[],
+  hasWakeKeyById: ReadonlyMap<string, boolean>,
+  now = Date.now(),
+): ApiKey | null {
+  if (!active || !isConnectionActive(active, now)) return null;
+  if (hasWakeKeyById.get(active.id) !== false) return null;
+  let best: ApiKey | null = null;
+  for (const item of connections) {
+    if (item.id === active.id || item.user_id !== active.user_id) continue;
+    if (!isConnectionActive(item, now)) continue;
+    if (!isOlderConnection(item, active)) continue;
+    if (hasWakeKeyById.get(item.id) !== true) continue;
+    if (!best || isOlderConnection(best, item)) best = item;
+  }
+  return best;
+}
+
+/**
+ * Returns the newest active connection of the same agent that is newer than active and
+ * confirmed to have no wake key when active already has one, or null otherwise.
+ */
+export function findNewerMissingWakeConnection(
+  active: ApiKey | null,
+  connections: readonly ApiKey[],
+  hasWakeKeyById: ReadonlyMap<string, boolean>,
+  now = Date.now(),
+): ApiKey | null {
+  if (!active || !isConnectionActive(active, now)) return null;
+  if (hasWakeKeyById.get(active.id) !== true) return null;
+  let best: ApiKey | null = null;
+  for (const item of connections) {
+    if (item.id === active.id || item.user_id !== active.user_id) continue;
+    if (!isConnectionActive(item, now)) continue;
+    if (!isOlderConnection(active, item)) continue;
+    if (hasWakeKeyById.get(item.id) !== false) continue;
+    if (!best || isOlderConnection(best, item)) best = item;
+  }
+  return best;
+}
+
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }

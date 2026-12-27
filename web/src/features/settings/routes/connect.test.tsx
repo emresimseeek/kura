@@ -6,6 +6,8 @@ import { instance, makeAccount, makeUser, makeWorkspace } from "@/test/fixtures"
 import { mockApi } from "@/test/mock-api";
 import { renderApp } from "@/test/render";
 import {
+  findNewerMissingWakeConnection,
+  findOlderWakeConnection,
   getProgramHookInstructions,
   getProgramInstructions,
   getProgramRemoveCommand,
@@ -360,6 +362,50 @@ describe("connect-programs helpers", () => {
       ),
     ).toBe(false);
   });
+
+  it("finds older connections with a wake key and newer connections without one for the same agent", () => {
+    const now = Date.UTC(2026, 11, 27, 12, 0, 0);
+    const oldConn = makeKey({ id: "k-1", created_at: now - 3_000 });
+    const midConn = makeKey({ id: "k-2", created_at: now - 2_000 });
+    const newConn = makeKey({ id: "k-3", created_at: now - 1_000 });
+    const otherAgent = makeKey({ id: "k-0", user_id: "agent-other", created_at: now - 4_000 });
+    const expired = makeKey({
+      id: "k-exp",
+      created_at: now - 5_000,
+      expires_at: now,
+    });
+    const list = [newConn, midConn, oldConn, otherAgent, expired];
+    const wakeMap = new Map<string, boolean>([
+      ["k-1", true],
+      ["k-2", true],
+      ["k-3", false],
+      ["k-0", true],
+      ["k-exp", true],
+    ]);
+
+    // Returns the newest older active connection of the same agent that has a wake key.
+    expect(findOlderWakeConnection(newConn, list, wakeMap, now)).toBe(midConn);
+    // Silent while loading (status undefined).
+    expect(findOlderWakeConnection(newConn, list, new Map([["k-1", true]]), now)).toBeNull();
+    // Silent when active has a wake key.
+    expect(findOlderWakeConnection(midConn, list, wakeMap, now)).toBeNull();
+    // Silent when only another agent or an expired connection has a wake key.
+    expect(
+      findOlderWakeConnection(
+        newConn,
+        [newConn, otherAgent, expired],
+        new Map([
+          ["k-3", false],
+          ["k-0", true],
+          ["k-exp", true],
+        ]),
+        now,
+      ),
+    ).toBeNull();
+    // When active has a wake key, finds the newest newer connection of the same agent without one.
+    expect(findNewerMissingWakeConnection(midConn, list, wakeMap, now)).toBe(newConn);
+    expect(findNewerMissingWakeConnection(newConn, list, wakeMap, now)).toBeNull();
+  });
 });
 
 describe("/settings/connect", () => {
@@ -661,6 +707,7 @@ describe("/settings/connect", () => {
         makeKey({ id: "conn-2", name: "Mac", kind: "browser", created_at: secondDate }),
       ],
       "GET /me/api-keys/conn-1/wake-key": { exists: false, connection_id: "conn-1" },
+      "GET /me/api-keys/conn-2/wake-key": { exists: false, connection_id: "conn-2" },
     });
 
     renderApp("/settings/connect?program=claude-code");
@@ -669,6 +716,79 @@ describe("/settings/connect", () => {
     expect(options).toHaveLength(2);
     expect(options[0]).toHaveTextContent(/Mac · .*18/);
     expect(options[1]).toHaveTextContent(/Mac · .*26/);
+    expect(screen.queryByText(/while an older one/)).not.toBeInTheDocument();
+  });
+
+  it("warns when a newer connection lacks a wake key while an older one has one", async () => {
+    const oldDate = new Date(2026, 11, 18, 10, 0, 0).getTime();
+    const newDate = new Date(2026, 11, 26, 10, 0, 0).getTime();
+    let newExists = false;
+    mockApi({
+      ...baseRoutes,
+      "GET /me/api-keys": [
+        makeKey({ id: "conn-new", name: "Laptop", kind: "browser", created_at: newDate }),
+        makeKey({ id: "conn-old", name: "Desk", kind: "browser", created_at: oldDate }),
+      ],
+      "GET /me/api-keys/conn-old/wake-key": {
+        exists: true,
+        connection_id: "conn-old",
+        id: "wk-old",
+        prefix: "kura_wk_old",
+        last_used_at: null,
+        created_at: oldDate,
+      },
+      "GET /me/api-keys/conn-new/wake-key": () =>
+        newExists
+          ? {
+              exists: true,
+              connection_id: "conn-new",
+              id: "wk-new",
+              prefix: "kura_wk_new",
+              last_used_at: null,
+              created_at: newDate,
+            }
+          : { exists: false, connection_id: "conn-new" },
+      "POST /me/api-keys/conn-new/wake-key": () => {
+        newExists = true;
+        return {
+          exists: true,
+          connection_id: "conn-new",
+          id: "wk-new",
+          prefix: "kura_wk_new",
+          token: "kura_wk_newtoken123456",
+          last_used_at: null,
+          created_at: newDate,
+        };
+      },
+    });
+
+    renderApp("/settings/connect?program=claude-code");
+    expect(
+      await screen.findByText(
+        /This connection has no wake key, while an older one \(Desk · .*18\) has one\./,
+      ),
+    ).toBeInTheDocument();
+
+    // Switching to the older connection hides the warning and offers a link back to the newer one.
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByLabelText("Connection"), "conn-old");
+    expect(screen.queryByText(/while an older one/)).not.toBeInTheDocument();
+    expect(
+      await screen.findByText(/A newer connection \(Laptop · .*26\) has no wake key\./),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Select it" }));
+    expect(
+      await screen.findByText(
+        /This connection has no wake key, while an older one \(Desk · .*18\) has one\./,
+      ),
+    ).toBeInTheDocument();
+
+    // Creating a wake key for the newer connection clears the warning and shows the setup command.
+    await user.click(screen.getByRole("button", { name: "Create wake key" }));
+    expect(await screen.findByText("kura_wk_newtoken123456")).toBeInTheDocument();
+    expect(screen.getByText(/\/hooks\/setup\.sh/)).toBeInTheDocument();
+    expect(screen.queryByText(/while an older one/)).not.toBeInTheDocument();
   });
 });
 
