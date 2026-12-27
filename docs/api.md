@@ -64,7 +64,7 @@ session is over.
 | 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `duplicate_circle`, `from_github`, `not_on_github`, `not_connected`, `git_connected`, `git_sign_in`, `git_no_access`, `git_missing`, `git_account_gone`, `git_permissions`, `git_releases_taken`, `git_issues_taken`, `git_issues_off`, `git_issues_running` (see GitHub), `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open`, and for an agent or runner `stopped`, `agent_paused`, `plan_needed`, `replaced` (see Issues and Runners) |
 | 410 | `expired`, for any link that is unknown, used, withdrawn or too old, and for an upload link that is unknown, used or expired |
 | 413 | `too_large` |
-| 422 | `invalid`, `standard_unmet`, `done_unmet` (both with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch` |
+| 422 | `invalid`, `standard_unmet`, `done_unmet` (both with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch`, `git_refused` (GitHub will not open the pull request; the same call fails again) |
 | 429 | `rate_limited`, `too_many_codes` |
 | 500, 502, 503, 507 | `internal`, `oauth_failed`, `oauth_unreachable`, `mail_failed`, `git_down`, `git_limited`, `busy`, `no_space` (free space on the local data volume would fall below the floor) |
 
