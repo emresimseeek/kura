@@ -1337,10 +1337,10 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 	//  5. Queued input wait expired (queuedTimedOut): run the final commit and push (skipping
 	//     closing turn and leaving unread texts undelivered) and end.
 	//  6. Queued prompt awaiting InputRead (hasQueuedInputs): run any non-final target sync
-	//     when no conflict is open (starting the queued-input timer if a conflict prompt was
+	//     when no conflict is open and no commit error is deferred (starting the queued-input timer if a conflict prompt was
 	//     sent with now=false), else wait up to QueuedInputTimeout without any program event.
 	//  7. Unmarked conflict awaiting its one question (pendingUnmarkedErr != nil): ask or end.
-	//  8. Deferred commit error with a waiting target sync and open conflict: repair secret or end.
+	//  8. Deferred commit error with a waiting target sync: repair secret or end.
 	//  9. Pending target sync (hasPendingTargetSync): sync with isFinal=true; end on error,
 	//     wait if a conflict prompt was sent (with queued-input timer if queued), mark
 	//     turnCommitted once finished with nothing deferred, else re-check (catches a sync
@@ -1427,7 +1427,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 				return
 			}
 			if j.hasQueuedInputs() {
-				if j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() && pendingUnmarkedErr == nil {
+				if j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() && pendingUnmarkedErr == nil && deferredCommitErr == nil {
 					if _, open := j.runner.worktreeConflicts(j.worktreeKey()); len(open) == 0 {
 						stopQueuedTimer()
 						didContinue, sentNow, syncErr := j.syncTargetBetweenTurns(session, false)
@@ -1469,12 +1469,10 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 				return
 			}
 			if deferredCommitErr != nil && j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() {
-				if _, open := j.runner.worktreeConflicts(j.worktreeKey()); len(open) > 0 {
-					err := deferredCommitErr
-					deferredCommitErr = nil
-					handleLeakOrFail(err)
-					return
-				}
+				err := deferredCommitErr
+				deferredCommitErr = nil
+				handleLeakOrFail(err)
+				return
 			}
 			if j.job.Repo != nil && !j.isReadOnly() && j.hasPendingTargetSync() {
 				if _, open := j.runner.worktreeConflicts(j.worktreeKey()); len(open) > 0 {
