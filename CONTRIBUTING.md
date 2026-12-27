@@ -130,9 +130,13 @@ the middle one: `2.4.9`, then `2.5.0`. Pre-releases contain `-` (for example
    (entries stay sorted newest first, no duplicates, `version` without a leading
    `v`, `date` as `YYYY-MM-DD`). Give a non-empty `title` and 1 to 12 `lines`
    in both `en` and `tr`, with the same line count in both languages. The
-   optional `agents` list holds at most a few short English lines; Kura formats
-   them into one line of at most 400 bytes (`MaxAgentNoticeBytes`), including
-   the `Kura x.y.z: ` prefix and the earlier-notes suffix.
+   optional `agents` list holds at most a few short English lines; Kura joins
+   them with `; ` (stripping trailing periods) into one line of at most 400
+   bytes (`MaxAgentNoticeBytes`), including the `Kura x.y.z: ` prefix and the
+   `. Earlier notes: whoami with news: true.` suffix. `FormatAgentNotice`
+   silently cuts anything longer (at the last `;` or space within the limit, or
+   at the byte limit itself), so `TestEmbeddedNewsValid` still passes while
+   agents get a truncated notice; check the formatted byte length by hand.
 3. **Update the version in `compose.yaml` and the docs.** Find every place
    that names the previous version (without relying on line numbers):
 
@@ -150,13 +154,26 @@ the middle one: `2.4.9`, then `2.5.0`. Pre-releases contain `-` (for example
 4. **Check and merge into `main`.** Run `go test ./internal/news`, open a pull
    request for the release preparation, review and merge it, and wait until CI
    is green on that commit in `main`.
-5. **Tag `vx.y.z`.** On that green commit, either a person pushes the tag
-   `vx.y.z`, or the top agent in Kura calls `publish_release` with `tag: true`
-   (normal releases only, when the project has `agents.release` set to
-   `top_agent`; call `save_release` first, since `tag: true` cannot be
-   combined with `notes`, `release_date`, `add_tasks`, `add_done`, or
-   `move_open_to`). If the commit changes files under `.github/workflows`,
-   GitHub refuses tagging through the App and a person must push the tag.
+5. **Tag `vx.y.z`.** Merge nothing into `main` between the release commit and
+   the tag. Either a person pushes `vx.y.z` on that green commit, or the top
+   agent in Kura calls `publish_release` with `tag: true` (normal releases only,
+   when `agents.release` is `top_agent`; call `save_release` first, since
+   `tag: true` cannot be combined with `notes`, `release_date`, `add_tasks`,
+   `add_done`, or `move_open_to`). Before accepting the call, Kura checks that
+   the release is planned with at least one issue, all of its issues are done,
+   none has an open question or plan, no open or draft pull request opened by
+   Kura belongs to them, and the current head of the default branch has green
+   CI (a later commit that changes only Markdown outside `docs/api.md` and
+   `docs/agents.md` skips `.github/workflows/ci.yml` and is refused with
+   `ci_missing`). The call takes that head commit, only announces the tag, and
+   creates it after `agents.release_minutes` (default `30`; `0` tags
+   immediately). A new commit on `main` during the waiting time cancels it
+   (`new_commit`), as do stopping it, red CI, a reopened issue, renaming the
+   release, or turning `agents.release` off. If the commit changes files under
+   `.github/workflows`, GitHub refuses tagging through the App and a person
+   must push the tag. See the **Releases** part of
+   [docs/agents.md](docs/agents.md) for the full list of checks and states.
+   Wait until tag `vx.y.z` exists before moving to step 6.
 6. **Wait for the release workflow.** Pushing `vx.y.z` runs
    `.github/workflows/release.yml`, which re-runs CI only if CI has not already
    passed for that commit, stops before building if `CHANGELOG.md` (section and
