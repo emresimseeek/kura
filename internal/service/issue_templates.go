@@ -612,14 +612,23 @@ func (s *Service) CreateIssueFrom(ctx context.Context, a Actor, projectID string
 		out.IssueDetail, err = s.CreateIssue(ctx, a, projectID, in.IssueInput)
 		return out, err
 	}
+	loaded, err := s.loadNewIssueFile(ctx, a, projectID, &in.IssueInput)
+	if err != nil {
+		return NewIssue{}, err
+	}
 	var id string
-	err := s.DB.Tx(ctx, func(q *store.Q) error {
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		acc, err := s.project(ctx, q, a, projectID, canWrite)
 		if err != nil {
 			return err
 		}
 		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
 			return err
+		}
+		if loaded != nil {
+			if err := consumeTextFile(ctx, q, a, acc.Project.WorkspaceID, "", "", *loaded, true); err != nil {
+				return err
+			}
 		}
 		ref := strings.TrimSpace(in.Template)
 		var rows []templateRow

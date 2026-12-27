@@ -75,8 +75,11 @@ func TestHTMLPagesThroughTools(t *testing.T) {
 		if !ok || part1.NextOffset != 40 || !strings.HasPrefix(part1.Source, "<!doctype html>") {
 			t.Errorf("get_page source part 1 = %v %+v", ok, part1)
 		}
-		if text, ok := c.call("get_page", map[string]any{"page_id": created.ID, "outline": true}); ok || !strings.Contains(text, "source_offset") {
+		if text, ok := c.call("get_page", map[string]any{"page_id": created.ID, "outline": true}); !ok || !strings.Contains(text, "# Dashboard") {
 			t.Errorf("outline on HTML page = %v %s", ok, text)
+		}
+		if text, ok := c.call("get_page", map[string]any{"page_id": created.ID, "section": "Dashboard"}); ok || !strings.Contains(text, "source_offset") {
+			t.Errorf("section on HTML page = %v %s", ok, text)
 		}
 		if text, ok := c.call("get_page", map[string]any{"page_id": w.args["page_id"], "source_offset": 0}); ok || !strings.Contains(text, "only for HTML") {
 			t.Errorf("source_offset on Markdown page = %v %s", ok, text)
@@ -110,6 +113,67 @@ func TestHTMLPagesThroughTools(t *testing.T) {
 		must(0, json.Unmarshal([]byte(got2Raw), &got2Parts))(t)
 		if !strings.Contains(got2Parts[0].Text, "Updated report") || !strings.Contains(got2Parts[0].Text, `"revision":2`) {
 			t.Errorf("after update get_page = %s", got2Parts[0].Text)
+		}
+
+		// Markdown page & task file_id round-trip and download: true without leaking body text.
+		const mdText = "# Guide\n\nLong markdown content.\n"
+		upload := func(name, body string) string {
+			p := must(c.CallTool(ctx, &sdk.CallToolParams{Name: "prepare_upload", Arguments: map[string]any{
+				"workspace": "Nova", "name": name, "size": len(body),
+			}}))(t)
+			var tk struct {
+				UploadURL string `json:"upload_url"`
+			}
+			must(0, json.Unmarshal([]byte(p.Content[0].(*sdk.TextContent).Text), &tk))(t)
+			tok := tk.UploadURL[strings.LastIndex(tk.UploadURL, "/")+1:]
+			return must(w.UploadFile(ctx, tok, "192.0.2.31", int64(len(body)), strings.NewReader(body)))(t).ID
+		}
+		mdFileID := upload("guide.md", mdText)
+		mdCreatedRaw, ok := c.call("create_page", map[string]any{"project": "NOVA", "title": "Guide", "file_id": mdFileID})
+		if !ok || strings.Contains(mdCreatedRaw, "Long markdown content.") {
+			t.Fatalf("create_page md file_id = %v %s", ok, mdCreatedRaw)
+		}
+		var mdCreatedParts []struct {
+			Text string `json:"text"`
+		}
+		must(0, json.Unmarshal([]byte(mdCreatedRaw), &mdCreatedParts))(t)
+		var mdCreated struct {
+			ID string `json:"id"`
+		}
+		must(0, json.Unmarshal([]byte(mdCreatedParts[0].Text), &mdCreated))(t)
+		dlPageRaw, ok := c.call("get_page", map[string]any{"page_id": mdCreated.ID, "download": true})
+		if !ok || !strings.Contains(dlPageRaw, "download_url") || strings.Contains(dlPageRaw, "Long markdown content.") {
+			t.Fatalf("get_page download = %v %s", ok, dlPageRaw)
+		}
+		if text, ok := c.call("get_page", map[string]any{"page_id": mdCreated.ID, "download": true, "outline": true}); ok || !strings.Contains(text, "cannot be combined") {
+			t.Errorf("get_page download+outline = %v %s", ok, text)
+		}
+
+		taskFileID := upload("task.txt", mdText)
+		taskRaw, ok := c.call("create_task", map[string]any{"project": "NOVA", "title": "FromFile", "file_id": taskFileID})
+		if !ok || strings.Contains(taskRaw, "Long markdown content.") {
+			t.Fatalf("create_task file_id = %v %s", ok, taskRaw)
+		}
+		var taskParts []struct {
+			Text string `json:"text"`
+		}
+		must(0, json.Unmarshal([]byte(taskRaw), &taskParts))(t)
+		var taskCreated struct {
+			Key string `json:"key"`
+		}
+		must(0, json.Unmarshal([]byte(taskParts[0].Text), &taskCreated))(t)
+		dlTaskRaw, ok := c.call("get_task", map[string]any{"task_id": taskCreated.Key, "download": true})
+		if !ok || !strings.Contains(dlTaskRaw, "download_url") || strings.Contains(dlTaskRaw, "Long markdown content.") {
+			t.Fatalf("get_task download = %v %s", ok, dlTaskRaw)
+		}
+		if text, ok := c.call("get_task", map[string]any{"task_id": taskCreated.Key, "download": true, "include": []string{"comments"}}); ok || !strings.Contains(text, "cannot be combined") {
+			t.Errorf("get_task download+include = %v %s", ok, text)
+		}
+		if text, ok := c.call("create_task", map[string]any{
+			"project": "NOVA", "title": "Main",
+			"plan": []map[string]any{{"title": "Sub", "file_id": upload("sub.md", "sub")}},
+		}); ok || !strings.Contains(text, "plan") {
+			t.Errorf("create_task plan with file_id = %v %s", ok, text)
 		}
 	})
 }

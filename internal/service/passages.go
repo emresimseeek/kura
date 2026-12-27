@@ -373,6 +373,9 @@ func (p PageDetail) Section(heading string) (TextSection, error) {
 
 // Outline lists the headings of a page with the marks of their level.
 func (p PageDetail) Outline() []string {
+	if p.Kind == pageKindHTML {
+		return HTMLOutline(p.Body)
+	}
 	o := refs.NewOutline(p.Body)
 	out := []string{}
 	for _, i := range sectionsIn(o, p.Title) {

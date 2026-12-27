@@ -88,5 +88,29 @@ func TestDownloadEndpoint(t *testing.T) {
 			strings.Contains(calls[0].Action, token) || strings.Contains(calls[0].Action, imgToken) {
 			t.Errorf("recorded calls = %+v", calls)
 		}
+
+		// HTML page download is served as an attachment (never text/html inline on our origin).
+		const htmlDoc = `<!doctype html><html><body><h1>Dash</h1><script>alert(1)</script></body></html>`
+		hp := must(w.s.CreatePage(w.t.Context(), w.owner, w.ids["spaces"], service.NewPageInput{Title: "Dash", Kind: ptr("html"), Body: ptr(htmlDoc)}))(w.t)
+		hpTicket := must(w.s.PreparePageDownload(w.t.Context(), key, hp.ID))(w.t)
+		hpToken := hpTicket.DownloadURL[strings.LastIndex(hpTicket.DownloadURL, "/")+1:]
+		hpHead := getDownload(w, "HEAD", hpToken, nil)
+		if hpHead.Code != 200 || hpHead.Body.Len() != 0 ||
+			hpHead.Header().Get("Content-Type") != "application/octet-stream" ||
+			hpHead.Header().Get("Content-Disposition") != `attachment; filename=Dash.html` ||
+			hpHead.Header().Get("Content-Security-Policy") != "default-src 'none'; sandbox" ||
+			hpHead.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("HTML page HEAD answered %d headers=%v", hpHead.Code, hpHead.Header())
+		}
+		hpGet := getDownload(w, "GET", hpToken, nil)
+		if hpGet.Code != 200 || hpGet.Body.String() != htmlDoc ||
+			hpGet.Header().Get("Content-Type") != "application/octet-stream" ||
+			hpGet.Header().Get("Content-Disposition") != `attachment; filename=Dash.html` ||
+			hpGet.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("HTML page GET answered %d headers=%v body=%q", hpGet.Code, hpGet.Header(), hpGet.Body)
+		}
+		if again := getDownload(w, "GET", hpToken, nil); again.Code != 410 {
+			t.Errorf("second GET on HTML page link = %d, want 410", again.Code)
+		}
 	})
 }

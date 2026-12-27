@@ -462,7 +462,7 @@ type PageInput struct {
 	Title    *string   `json:"title,omitempty"`
 	Icon     *string   `json:"icon,omitempty"`
 	Body     *string   `json:"body,omitempty"`
-	FileID   *string   `json:"file_id,omitempty" doc:"Uploaded HTML file that replaces the page body (HTML pages only)"`
+	FileID   *string   `json:"file_id,omitempty" doc:"Uploaded .md/.markdown/.txt file (Markdown) or HTML file that replaces the page body"`
 	State    *string   `json:"state,omitempty" enum:"draft,published"`
 	Archived *bool     `json:"archived,omitempty" doc:"Applies to the pages below as well"`
 	Revision *int64    `json:"revision,omitempty" doc:"Rejects a change of title or body with 409 when it is not current"`
@@ -509,7 +509,7 @@ type NewPageInput struct {
 	ParentID   *string `json:"parent_id,omitempty"`
 	Kind       *string `json:"kind,omitempty" enum:"markdown,html" doc:"Defaults to markdown and cannot be changed later"`
 	Body       *string `json:"body,omitempty"`
-	FileID     *string `json:"file_id,omitempty" doc:"Uploaded HTML file to use as the page body (HTML pages only)"`
+	FileID     *string `json:"file_id,omitempty" doc:"Uploaded .md/.markdown/.txt file (Markdown) or HTML file to use as the page body"`
 	TemplateID *string `json:"template_id,omitempty" doc:"Fills in the body and icon that are not given"`
 	Icon       *string `json:"icon,omitempty"`
 	State      *string `json:"state,omitempty" enum:"draft,published"`
@@ -526,24 +526,19 @@ func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in Ne
 		}
 		kind = *in.Kind
 	}
-	if in.FileID != nil && *in.FileID != "" {
-		if kind != pageKindHTML {
-			return PageDetail{}, invalid("file_id is only for HTML pages")
-		}
-		if in.Body != nil {
-			return PageDetail{}, invalid("Give either body or file_id, not both")
-		}
+	if in.FileID != nil && *in.FileID != "" && in.Body != nil {
+		return PageDetail{}, invalid("Give either body or file_id, not both")
 	}
 	if kind == pageKindHTML && deref(in.TemplateID) != "" {
 		return PageDetail{}, invalid("HTML pages cannot use a template")
 	}
-	var loaded *loadedHTML
+	var loaded *loadedTextFile
 	if fileID := deref(in.FileID); fileID != "" {
 		sp, err := s.space(ctx, s.DB.Q(), a, spaceID, canWrite)
 		if err != nil {
 			return PageDetail{}, err
 		}
-		l, err := s.readHTMLFile(ctx, a, sp.WorkspaceID, "", fileID)
+		l, err := s.readTextFile(ctx, a, sp.WorkspaceID, "", "", fileID, kind == pageKindMarkdown)
 		if err != nil {
 			return PageDetail{}, err
 		}
@@ -578,7 +573,7 @@ func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in Ne
 			return err
 		}
 		if loaded != nil {
-			if err := consumeHTMLFile(ctx, q, a, sp.WorkspaceID, "", *loaded); err != nil {
+			if err := consumeTextFile(ctx, q, a, sp.WorkspaceID, "", "", *loaded, p.Kind == pageKindMarkdown); err != nil {
 				return err
 			}
 		}
@@ -760,18 +755,15 @@ func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, b
 
 func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInput) (PageDetail, error) {
 	if in.FileID != nil && *in.FileID != "" && (in.Body != nil || len(in.Parts.Edits) > 0 || in.Parts.Section != nil) {
-		return PageDetail{}, invalid("Give either body or file_id, not both")
+		return PageDetail{}, invalid("Give only one of body, file_id, edits and section")
 	}
-	var loaded *loadedHTML
+	var loaded *loadedTextFile
 	if fileID := deref(in.FileID); fileID != "" {
 		p, sp, err := s.page(ctx, s.DB.Q(), a, id, canWrite)
 		if err != nil {
 			return PageDetail{}, err
 		}
-		if p.Kind != pageKindHTML {
-			return PageDetail{}, invalid("file_id is only for HTML pages")
-		}
-		l, err := s.readHTMLFile(ctx, a, sp.WorkspaceID, id, fileID)
+		l, err := s.readTextFile(ctx, a, sp.WorkspaceID, id, "", fileID, p.Kind == pageKindMarkdown)
 		if err != nil {
 			return PageDetail{}, err
 		}
@@ -806,7 +798,7 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 			return err
 		}
 		if loaded != nil {
-			if err := consumeHTMLFile(ctx, q, a, sp.WorkspaceID, id, *loaded); err != nil {
+			if err := consumeTextFile(ctx, q, a, sp.WorkspaceID, id, "", *loaded, p.Kind == pageKindMarkdown); err != nil {
 				return err
 			}
 		}

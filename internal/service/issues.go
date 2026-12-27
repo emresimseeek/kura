@@ -1351,6 +1351,7 @@ func (f *filter) search(ctx context.Context, q *store.Q, projects []string, inpu
 type IssueInput struct {
 	Title       *string        `json:"title,omitempty"`
 	Description *string        `json:"description,omitempty"`
+	FileID      *string        `json:"file_id,omitempty" doc:"Uploaded .md/.markdown/.txt file to use as the description (single create/update only)"`
 	TypeID      *string        `json:"type_id,omitempty"`
 	StatusID    *string        `json:"status_id,omitempty"`
 	Priority    *string        `json:"priority,omitempty" enum:"none,low,medium,high,urgent"`
@@ -1935,15 +1936,44 @@ func openStatus(ctx context.Context, q *store.Q, projectID string) (string, erro
 	return id, err
 }
 
+func (s *Service) loadNewIssueFile(ctx context.Context, a Actor, projectID string, in *IssueInput) (*loadedTextFile, error) {
+	fileID := deref(in.FileID)
+	if fileID == "" {
+		return nil, nil
+	}
+	if in.Description != nil {
+		return nil, invalid("Give either description or file_id, not both")
+	}
+	acc, err := s.project(ctx, s.DB.Q(), a, projectID, canWrite)
+	if err != nil {
+		return nil, err
+	}
+	l, err := s.readTextFile(ctx, a, acc.Project.WorkspaceID, "", "", fileID, true)
+	if err != nil {
+		return nil, err
+	}
+	in.Description = &l.body
+	return &l, nil
+}
+
 func (s *Service) CreateIssue(ctx context.Context, a Actor, projectID string, in IssueInput) (IssueDetail, error) {
+	loaded, err := s.loadNewIssueFile(ctx, a, projectID, &in)
+	if err != nil {
+		return IssueDetail{}, err
+	}
 	var id string
-	err := s.DB.Tx(ctx, func(q *store.Q) error {
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		acc, err := s.project(ctx, q, a, projectID, canWrite)
 		if err != nil {
 			return err
 		}
 		if err := q.Share(ctx, "workspaces", acc.Project.WorkspaceID); err != nil {
 			return err
+		}
+		if loaded != nil {
+			if err := consumeTextFile(ctx, q, a, acc.Project.WorkspaceID, "", "", *loaded, true); err != nil {
+				return err
+			}
 		}
 		if err := reserveJobIssues(ctx, q, a, 1); err != nil {
 			return err
@@ -2110,6 +2140,22 @@ func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, 
 }
 
 func (s *Service) UpdateIssue(ctx context.Context, a Actor, ref string, in IssueInput) (IssueDetail, error) {
+	if in.FileID != nil && *in.FileID != "" && (in.Description != nil || len(in.Parts.Edits) > 0 || in.Parts.Section != nil) {
+		return IssueDetail{}, invalid("Give only one of description, file_id, edits and section")
+	}
+	var loaded *loadedTextFile
+	if fileID := deref(in.FileID); fileID != "" {
+		is, acc, err := s.issue(ctx, s.DB.Q(), a, ref, canWrite)
+		if err != nil {
+			return IssueDetail{}, err
+		}
+		l, err := s.readTextFile(ctx, a, acc.Project.WorkspaceID, "", is.ID, fileID, true)
+		if err != nil {
+			return IssueDetail{}, err
+		}
+		loaded = &l
+		in.Description = &loaded.body
+	}
 	var id, from string
 	a.handsOver = in.onlyHandover()
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -2120,6 +2166,11 @@ func (s *Service) UpdateIssue(ctx context.Context, a Actor, ref string, in Issue
 		id = is.ID
 		if in.Description, err = in.Parts.change(is.Description, is.Title, "description", in.Description, in.Revision, is.Revision); err != nil {
 			return err
+		}
+		if loaded != nil {
+			if err := consumeTextFile(ctx, q, a, acc.Project.WorkspaceID, "", is.ID, *loaded, true); err != nil {
+				return err
+			}
 		}
 		before := is.AssigneeID
 		if err := s.changeIssue(ctx, q, a, acc, &is, in); err != nil {
