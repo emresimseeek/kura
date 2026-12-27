@@ -649,6 +649,11 @@ func (c *call) update(ctx context.Context, ref TaskRef, build func(d service.Iss
 			out.Next = strings.TrimSpace(note + " " + out.Next)
 		}
 	}
+	if in.StatusID != nil {
+		if note, nErr := c.s.ReviewNote(ctx, d.ID); nErr == nil && note != "" {
+			out.Next = strings.TrimSpace(note + " " + out.Next)
+		}
+	}
 	if d.TakenFrom == "" {
 		return out, nil
 	}
