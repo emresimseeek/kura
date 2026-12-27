@@ -344,7 +344,12 @@ curl -sS --fail-with-body --data-binary "@shot.png" 'https://kura.example.com/ap
 
 The link works for 10 minutes and once, and your rights are checked again when the
 bytes arrive. The answer is the `File` plus `markdown`: `![name](url)` for pictures
-and `[name](url)` for other files.
+and `[name](url)` for other files. For a Markdown page (`create_page`, `update_page`) or
+a task description (`create_task`, `update_task`), upload a `.md`, `.markdown` or `.txt`
+file and pass its `id` as `file_id` instead of pasting the text into the call (limit
+500,000 bytes, UTF-8 without NUL; a leading BOM is dropped; consumed on save). In the
+other direction, `get_page` and `get_task` with `download: true` answer with a one-use
+download link instead of the text.
 
 Settings, members, workflow, custom fields, standards and administration have no
 tools: they are for people. [api.md](api.md) lists what else has none, and why.
@@ -527,7 +532,7 @@ description, take one of these instead:
 - `section`: a `heading` and the `text` that replaces everything below it, smaller headings included.
   The heading itself stays; to rename it, use `edits`.
 
-`get_page` with `outline` gives only the headings of a long page, and with `section` only what stands
+`get_page` with `outline` gives only the headings of a long page (including `h1` to `h6` on HTML pages, skipping comments, `script`, `style`, `noscript`, `textarea` and `template`), and with `section` only what stands
 below one of them. Name a heading by its text, or with its marks, such as `### Setup`, when the same text is
 a heading on two levels. Headings with the same text on one level are named by their address, `#setup` and
 `#setup-1`. The title is no section, and neither is a line in a code block or in HTML that looks like a heading.
@@ -535,7 +540,7 @@ A section in a folded part ends with that part, and one that begins before a fol
 When nothing or more than one place fits, the call is refused, says how many there are and which
 headings are near, and changes nothing.
 
-For standalone HTML pages (`kind: "html"`), upload the HTML file with `prepare_upload` first and pass its ID as `file_id` to `create_page` (with `kind: "html"`) or `update_page`, so the HTML stays out of the conversation (limit 2 MB). `get_page` and `list_page_versions` return the extracted text (tags, scripts and styles removed) and `source_total`; pass `source_offset` (and optional `source_limit`, default 20,000, max 50,000) to read raw HTML source in parts.
+For long Markdown pages (`kind: "markdown"`, `.md`, `.markdown` or `.txt`, limit 500,000 bytes UTF-8 without NUL, leading BOM dropped) or standalone HTML pages (`kind: "html"`, limit 2 MB), upload the file with `prepare_upload` first and pass its ID as `file_id` to `create_page` or `update_page`, so the text stays out of the conversation. The file is consumed when saved (and kept if the save fails, such as on a stale `revision`). Pass `download: true` to `get_page` to receive a one-use download link (Markdown for Markdown pages, source for HTML pages) instead of the text. For HTML pages, `get_page` and `list_page_versions` otherwise return the extracted text (tags, scripts and styles removed) and `source_total`; pass `source_offset` (and optional `source_limit`, default 20,000, max 50,000) to read raw HTML source in parts, while `section` refuses and names `source_offset`.
 
 **Pages that hold, and pages that were replaced**
 

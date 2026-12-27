@@ -356,14 +356,39 @@ func (t *toolset) pages() {
 		Section      string `json:"section,omitempty" jsonschema:"section heading"`
 		SourceOffset *int   `json:"source_offset,omitempty" jsonschema:"HTML offset"`
 		SourceLimit  *int   `json:"source_limit,omitempty" jsonschema:"HTML bytes (<=50000)"`
+		Download     bool   `json:"download,omitempty" jsonschema:"one-use URL"`
 	}
-	add(t, "get_page", reads, "Read page, links, files, revision; use outline/section or source_offset (HTML).",
+	add(t, "get_page", reads, "Read page, links, files, revision; outline/section, source_offset (HTML), or download.",
 		func(ctx context.Context, c *call, in read) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
 				return nil, err
 			}
 			wantSource := in.SourceOffset != nil || in.SourceLimit != nil
+			if in.Download && (wantSource || in.Outline || in.Section != "") {
+				return nil, refuse("download cannot be combined with outline, section or source_offset")
+			}
+			if in.Download {
+				ticket, err := c.s.PreparePageDownload(ctx, c.a, p.ID)
+				if err != nil {
+					return nil, err
+				}
+				node, err := c.nodeOf(ctx, p.PageNode)
+				if err != nil {
+					return nil, err
+				}
+				node.Note = readInstead(p.ReplacedBy)
+				return struct {
+					pageNode
+					SpaceID     string `json:"space_id"`
+					Revision    int64  `json:"revision"`
+					Size        int    `json:"size"`
+					DownloadURL string `json:"download_url"`
+					ExpiresAt   string `json:"expires_at"`
+					Method      string `json:"method"`
+					Next        string `json:"next"`
+				}{node, p.SpaceID, p.Revision, len(p.Body), ticket.DownloadURL, at(ticket.ExpiresAt), ticket.Method, ticket.Next}, nil
+			}
 			if wantSource {
 				if p.Kind != "html" {
 					return nil, refuse("source_offset is only for HTML pages")
@@ -390,7 +415,7 @@ func (t *toolset) pages() {
 			if !in.Outline && in.Section == "" {
 				return c.page(ctx, p)
 			}
-			if p.Kind == "html" {
+			if p.Kind == "html" && in.Section != "" {
 				return nil, refuse("HTML pages have no Markdown sections; use source_offset to read the source")
 			}
 			part, err := c.written(ctx, p)
@@ -416,7 +441,7 @@ func (t *toolset) pages() {
 		Title    string  `json:"title"`
 		Kind     *string `json:"kind,omitempty" jsonschema:"markdown/html"`
 		Body     *string "json:\"body,omitempty\" jsonschema:\"Markdown: [@Name](/u/USER_ID) mention, [Title](/p/PAGE_ID) page, NOVA-12 issue, - [ ]/- [x] checklist, |a|b| table, top-level > [!NOTE|TIP|IMPORTANT|WARNING|CAUTION] callout, ```mermaid, ```issues (pages), ![alt](/api/v1/files/ID#width=320)\""
-		FileID   *string `json:"file_id,omitempty" jsonschema:"HTML file ID"`
+		FileID   *string `json:"file_id,omitempty" jsonschema:".md/.markdown/.txt or HTML file ID"`
 		ParentID *string `json:"parent_page_id,omitempty" jsonschema:"parent"`
 		State    *string `json:"state,omitempty" jsonschema:"draft/published"`
 		Template *string `json:"template,omitempty" jsonschema:"name/ID"`
@@ -453,7 +478,7 @@ func (t *toolset) pages() {
 		PageID   string    `json:"page_id"`
 		Title    *string   `json:"title,omitempty"`
 		Body     *string   `json:"body,omitempty" jsonschema:"whole text; Markdown as in create_page"`
-		FileID   *string   `json:"file_id,omitempty" jsonschema:"HTML file ID"`
+		FileID   *string   `json:"file_id,omitempty" jsonschema:"as in create_page"`
 		State    *string   `json:"state,omitempty" jsonschema:"draft/published"`
 		Archived *bool     `json:"archived,omitempty"`
 		Labels   *[]string `json:"labels,omitempty" jsonschema:"names/IDs; replaces all"`

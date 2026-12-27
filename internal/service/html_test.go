@@ -222,3 +222,170 @@ func TestHTMLPagesLifecycleAndSafety(t *testing.T) {
 		_ = io.Discard
 	})
 }
+
+func TestHTMLOutline(t *testing.T) {
+	raw := `<!doctype html><html><head><title>Title</title><style>h1 { color: red } /* <h1>Style</h1> */</style></head>` +
+		`<body><!-- <h2>Comment</h2> -->` +
+		`<script>const s = "<h1>Script</h1>";</script>` +
+		`<noscript><h2>Noscript</h2></noscript>` +
+		`<textarea><h3>Textarea</h3></textarea>` +
+		`<template><template><h4>Nested</h4></template><h5>Template</h5></template>` +
+		`<template><script>const q = "</template>";</script><h6>Also hidden</h6></template>` +
+		`<h1 title="a > b">Main &amp; Overview</h1>` +
+		`<h2>Part <span>One</span><br>Details</h2>` +
+		`<h3>   </h3><h4><!-- only comment --></h4><h5/>` +
+		`<h3>Sub</h3><h4>Deep</h4><h5>Deeper</h5><h6>Deepest</h6>` +
+		`</body></html>`
+	got := HTMLOutline(raw)
+	want := []string{
+		"# Main & Overview",
+		"## Part One Details",
+		"### Sub",
+		"#### Deep",
+		"##### Deeper",
+		"###### Deepest",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("HTMLOutline = %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("HTMLOutline[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+	if empty := HTMLOutline("<p>No headings</p>"); len(empty) != 0 {
+		t.Errorf("empty HTMLOutline = %q", empty)
+	}
+}
+
+func TestMarkdownFileIDRoundTripAndRules(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		space := e.space(e.p.ID)
+		member := e.join("Mia Member", "member")
+		otherWS := must(e.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("Other")}))(t)
+		readKey := e.key(e.owner, "", []string{ScopeRead})
+		readKey.Via = "mcp"
+
+		// 200 KB LF Markdown round-trip on page and issue.
+		big := "# Long Document\n\n" + strings.Repeat("Paragraph line with **markdown** and `code`.\n", 4500)
+		if len(big) < 200_000 || len(big) > maxBody {
+			t.Fatalf("unexpected fixture size %d", len(big))
+		}
+		stagedPage := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "doc.md", strings.NewReader(big)))(t)
+		page := must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Big Doc", FileID: &stagedPage.ID}))(t)
+		if page.Body != big || len(page.Files) != 0 || e.count(`SELECT COUNT(*) FROM files WHERE id = ?`, stagedPage.ID) != 0 {
+			t.Fatalf("create page from file failed: len=%d files=%d", len(page.Body), len(page.Files))
+		}
+		pgTicket := must(e.PreparePageDownload(ctx, readKey, page.ID))(t)
+		gotPGFile, gotPGData, err := readDownload(t, e, downloadToken(pgTicket), "192.0.2.70", true)
+		if err != nil || gotPGData != big || gotPGFile.Name != "Big Doc.md" {
+			t.Fatalf("page download: name=%q len=%d err=%v", gotPGFile.Name, len(gotPGData), err)
+		}
+
+		// BOM dropped; CRLF normalized to LF as body() does.
+		withBOM := "\xef\xbb\xbf# Title\nBody line\n"
+		bomFile := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "bom.MARKDOWN", strings.NewReader(withBOM)))(t)
+		page2 := must(e.UpdatePage(ctx, e.owner, page.ID, PageInput{FileID: &bomFile.ID, Revision: &page.Revision, Note: ptr("bom")}))(t)
+		if page2.Body != "# Title\nBody line\n" || page2.Revision != 2 || len(page2.Files) != 0 {
+			t.Fatalf("BOM update got rev=%d body=%q files=%d", page2.Revision, page2.Body, len(page2.Files))
+		}
+		crlfFile := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "win.TXT", strings.NewReader("one\r\ntwo\r\n")))(t)
+		page3 := must(e.UpdatePage(ctx, e.owner, page.ID, PageInput{FileID: &crlfFile.ID, Revision: &page2.Revision}))(t)
+		if page3.Body != "one\ntwo\n" {
+			t.Fatalf("CRLF update got %q, want %q", page3.Body, "one\ntwo\n")
+		}
+
+		// Stale revision rolls back and keeps the file for a retry.
+		retryFile := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "retry.md", strings.NewReader("Retry text")))(t)
+		staleRev := page2.Revision
+		e.refused(skip(e.UpdatePage(ctx, e.owner, page.ID, PageInput{FileID: &retryFile.ID, Revision: &staleRev})), "stale")
+		if e.count(`SELECT COUNT(*) FROM files WHERE id = ?`, retryFile.ID) != 1 {
+			t.Fatal("stale page update deleted retry file")
+		}
+		page4 := must(e.UpdatePage(ctx, e.owner, page.ID, PageInput{FileID: &retryFile.ID, Revision: &page3.Revision}))(t)
+		if page4.Body != "Retry text" || e.count(`SELECT COUNT(*) FROM files WHERE id = ?`, retryFile.ID) != 0 {
+			t.Fatalf("retry page update failed: %q", page4.Body)
+		}
+
+		// Issues: create, update with own staged file and with file attached to the exact issue, and download.
+		stagedIssue := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "task.md", strings.NewReader(big)))(t)
+		is := must(e.CreateIssue(ctx, e.owner, e.p.ID, IssueInput{Title: ptr("Big Task"), FileID: &stagedIssue.ID}))(t)
+		if is.Description != big || len(is.Files) != 0 || e.count(`SELECT COUNT(*) FROM files WHERE id = ?`, stagedIssue.ID) != 0 {
+			t.Fatalf("create issue from file failed: len=%d files=%d", len(is.Description), len(is.Files))
+		}
+		isTicket := must(e.PrepareIssueDownload(ctx, readKey, is.ID))(t)
+		gotISFile, gotISData, err := readDownload(t, e, downloadToken(isTicket), "192.0.2.71", true)
+		if err != nil || gotISData != big || gotISFile.Name != is.Key+".md" {
+			t.Fatalf("issue download: name=%q len=%d err=%v", gotISFile.Name, len(gotISData), err)
+		}
+		attached := must(e.AddFile(ctx, e.owner, is.ID, "", "desc.md", strings.NewReader("Attached update")))(t)
+		otherIs := e.issue("Other", IssueInput{})
+		e.refused(skip(e.UpdateIssue(ctx, e.owner, otherIs.ID, IssueInput{FileID: &attached.ID})), "not_found")
+		is2 := must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{FileID: &attached.ID, Revision: &is.Revision}))(t)
+		if is2.Description != "Attached update" || len(is2.Files) != 0 {
+			t.Fatalf("update issue from attached file: desc=%q files=%d", is2.Description, len(is2.Files))
+		}
+
+		// Stale revision on issue keeps file for retry.
+		isRetry := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "iretry.md", strings.NewReader("Second try")))(t)
+		e.refused(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{FileID: &isRetry.ID, Revision: &is.Revision})), "stale")
+		if e.count(`SELECT COUNT(*) FROM files WHERE id = ?`, isRetry.ID) != 1 {
+			t.Fatal("stale issue update deleted retry file")
+		}
+		is3 := must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{FileID: &isRetry.ID, Revision: &is2.Revision}))(t)
+		if is3.Description != "Second try" {
+			t.Fatalf("retry issue update = %q", is3.Description)
+		}
+
+		// CreateIssueFrom with template + file_id.
+		tplSrc := e.issue("Template src", IssueInput{Description: ptr("Template body")})
+		tpl := must(e.SaveIssueTemplate(ctx, e.owner, tplSrc.ID, "BugTpl"))(t)
+		tplFile := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "tpl.md", strings.NewReader("From file wins")))(t)
+		fromTpl := must(e.CreateIssueFrom(ctx, e.owner, e.p.ID, NewIssueInput{IssueInput: IssueInput{Title: ptr("With Tpl"), FileID: &tplFile.ID}, Template: tpl.ID}))(t)
+		if fromTpl.Description != "From file wins" || e.count(`SELECT COUNT(*) FROM files WHERE id = ?`, tplFile.ID) != 0 {
+			t.Fatalf("template + file_id = %q", fromTpl.Description)
+		}
+
+		// Conflicts with body/description/edits/section, bulk, and plan.
+		conflictFile := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "c.md", strings.NewReader("ok")))(t)
+		e.refused(skip(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "C", Body: ptr("x"), FileID: &conflictFile.ID})), "invalid")
+		e.refused(skip(e.UpdatePage(ctx, e.owner, page.ID, PageInput{Body: ptr("x"), FileID: &conflictFile.ID})), "invalid")
+		e.refused(skip(e.UpdatePage(ctx, e.owner, page.ID, PageInput{FileID: &conflictFile.ID, Parts: TextChange{Edits: []TextEdit{{"a", "b"}}}})), "invalid")
+		e.refused(skip(e.UpdatePage(ctx, e.owner, page.ID, PageInput{FileID: &conflictFile.ID, Parts: TextChange{Section: &TextSection{Heading: "H", Text: "T"}}})), "invalid")
+		e.refused(skip(e.CreateIssue(ctx, e.owner, e.p.ID, IssueInput{Title: ptr("C"), Description: ptr("x"), FileID: &conflictFile.ID})), "invalid")
+		e.refused(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Description: ptr("x"), FileID: &conflictFile.ID})), "invalid")
+		e.refused(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{FileID: &conflictFile.ID, Parts: TextChange{Edits: []TextEdit{{"a", "b"}}}})), "invalid")
+		e.refused(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{FileID: &conflictFile.ID, Parts: TextChange{Section: &TextSection{Heading: "H", Text: "T"}}})), "invalid")
+		e.refused(skip(e.BulkIssues(ctx, e.owner, BulkInput{IDs: []string{is.ID}, Change: &IssueInput{FileID: &conflictFile.ID}})), "invalid")
+		e.refused(skip(e.CreateIssuePlan(ctx, e.owner, e.p.ID, IssuePlanInput{Issue: IssueInput{Title: ptr("M"), FileID: &conflictFile.ID}, Plan: []PlannedIssue{{IssueInput: IssueInput{Title: ptr("S")}}}})), "invalid")
+		e.refused(skip(e.CreateIssuePlan(ctx, e.owner, e.p.ID, IssuePlanInput{Issue: IssueInput{Title: ptr("M")}, Plan: []PlannedIssue{{IssueInput: IssueInput{Title: ptr("S"), FileID: &conflictFile.ID}}}})), "invalid")
+
+		// Validation: extension, size (> 500,000), invalid UTF-8, NUL, other workspace, other user, read-only key.
+		pdfFile := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "spec.pdf", strings.NewReader("%PDF-1.4")))(t)
+		htmlFile := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "page.html", strings.NewReader("<p>hi</p>")))(t)
+		nulFile := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "nul.md", strings.NewReader("a\x00b")))(t)
+		badUTF8File := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "bad.md", bytes.NewReader([]byte{0xff, 0xfe})))(t)
+		tooBigFile := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "big.md", strings.NewReader(strings.Repeat("a", maxBody+1))))(t)
+		foreignFile := must(e.AddWorkspaceFile(ctx, e.owner, otherWS.ID, "foreign.md", strings.NewReader("secret")))(t)
+		for _, bad := range []string{pdfFile.ID, htmlFile.ID, nulFile.ID, badUTF8File.ID} {
+			e.refused(skip(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Bad", FileID: &bad})), "invalid")
+			e.refused(skip(e.CreateIssue(ctx, e.owner, e.p.ID, IssueInput{Title: ptr("Bad"), FileID: &bad})), "invalid")
+		}
+		e.refused(skip(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Big", FileID: &tooBigFile.ID})), "too_large")
+		e.refused(skip(e.CreateIssue(ctx, e.owner, e.p.ID, IssueInput{Title: ptr("Big"), FileID: &tooBigFile.ID})), "too_large")
+		e.refused(skip(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Foreign", FileID: &foreignFile.ID})), "not_found")
+		e.refused(skip(e.CreateIssue(ctx, e.owner, e.p.ID, IssueInput{Title: ptr("Foreign"), FileID: &foreignFile.ID})), "not_found")
+		e.refused(skip(e.CreatePage(ctx, member, space, NewPageInput{Title: "Steal", FileID: &conflictFile.ID})), "not_found")
+		e.refused(skip(e.CreateIssue(ctx, member, e.p.ID, IssueInput{Title: ptr("Steal"), FileID: &conflictFile.ID})), "not_found")
+		e.refused(skip(e.CreatePage(ctx, readKey, space, NewPageInput{Title: "RO", FileID: &conflictFile.ID})), "forbidden")
+		e.refused(skip(e.CreateIssue(ctx, readKey, e.p.ID, IssueInput{Title: ptr("RO"), FileID: &conflictFile.ID})), "forbidden")
+
+		// Mentions and linked issues still run when loaded from file_id.
+		mentionFile := must(e.AddWorkspaceFile(ctx, e.owner, e.ws.ID, "links.md", strings.NewReader("See "+is.Key+" and [@Mia Member](/u/"+member.UserID+")")))(t)
+		linked := must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Links", FileID: &mentionFile.ID}))(t)
+		if len(linked.Issues) != 1 || linked.Issues[0].ID != is.ID {
+			t.Errorf("page created from file_id did not link mentioned issue: %+v", linked.Issues)
+		}
+	})
+}
