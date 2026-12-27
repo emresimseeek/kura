@@ -4,7 +4,7 @@ VERSION := dev
 endif
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: dev dev-server dev-web web build test test-go test-web contract e2e lint
+.PHONY: dev dev-server dev-web web build test test-go test-go-service test-go-others test-web contract e2e lint
 
 # Server on :8080 and web app with hot reload on :5173. Open http://localhost:5173.
 dev:
@@ -35,9 +35,15 @@ test: test-go test-web
 # needed more than the 10 minutes that Go gives a package on a slow machine.
 GO_TEST := go test -race -gcflags=modernc.org/sqlite/lib=-race=false -shuffle=on
 test-go:
-	@fail=0; $(GO_TEST) ./internal/service || fail=1; \
-	$(GO_TEST) $$(go list ./... | grep -v '/internal/service$$') || fail=1; \
-	exit $$fail
+	@fail=0; $(MAKE) test-go-service || fail=1; $(MAKE) test-go-others || fail=1; exit $$fail
+
+# CI runs these at the same time, on a machine each. SKIP leaves tests out: with
+# '/^sqlite$$' those on SQLite.
+test-go-service:
+	$(GO_TEST) $(if $(SKIP),-skip '$(SKIP)') ./internal/service
+
+test-go-others:
+	$(GO_TEST) $$(go list ./... | grep -v '/internal/service$$')
 
 test-web: web/node_modules
 	pnpm -C web test

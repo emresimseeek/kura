@@ -79,9 +79,24 @@ jobs:
           retention-days: 1
 
   # Neither this job nor the next builds the web app: web/dist/.gitkeep stands in for it.
+  # internal/service is half of the work, so each database gets a machine for it. Together the
+  # three run every test: the first has no address of PostgreSQL, the second skips what the first did.
   go:
+    name: go (${{ matrix.part }})
     runs-on: ubuntu-26.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: service, sqlite
+            tests: make test-go-service
+          - part: service, postgres
+            tests: make test-go-service SKIP='/^sqlite$$'
+            server: postgres://postgres@localhost:5432/postgres?sslmode=disable
+          - part: others
+            tests: make test-go-others
+            server: postgres://postgres@localhost:5432/postgres?sslmode=disable
     services:
       postgres:
         image: postgres:18.7-alpine3.25@sha256:28d7b78a525431923d3d0131e6c35b0daea76c6f05d764fecfadc72f6203e607
@@ -115,13 +130,15 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev -- true
       - name: gofmt
+        if: matrix.part == 'others'
         run: |
           out="$(gofmt -l $(git ls-files '*.go'))"
           if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
       - run: go vet ./...
-      - run: make test-go
+        if: matrix.part == 'others'
+      - run: ${{ matrix.tests }}
         env:
-          KURA_TEST_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
+          KURA_TEST_POSTGRES_URL: ${{ matrix.server }}
 
   contract:
     runs-on: ubuntu-26.04
