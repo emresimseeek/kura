@@ -52,21 +52,23 @@ func (t *toolset) team() {
 			Summary string `json:"summary"`
 		}{Summary: summary}, nil
 	})
-	add(t, "stop_agent_job", changes, "Stop the job of an agent below you, or of one that works for you.", func(ctx context.Context, c *call, in struct {
+	add(t, "stop_agent_job", changes, "Stop an open job of an agent below you or working for you.", func(ctx context.Context, c *call, in struct {
 		TaskRef
+		JobID string `json:"job_id,omitempty" jsonschema:"Job ID when several are open"`
 	}) (any, error) {
 		d, _, err := c.task(ctx, in.TaskRef)
 		if err != nil {
 			return nil, err
 		}
-		is, err := c.s.StopAgent(ctx, c.a, d.ID)
+		is, jobID, err := c.s.StopAgentJob(ctx, c.a, d.ID, in.JobID)
 		if err != nil {
 			return nil, err
 		}
 		return struct {
 			Key        string `json:"key"`
 			AgentState string `json:"agent_state"`
-		}{is.Key, deref(is.AgentState)}, nil
+			JobID      string `json:"job_id,omitempty"`
+		}{is.Key, deref(is.AgentState), jobID}, nil
 	})
 	add(t, "message_agent", adds, "Message an agent above or below you, or a sibling when agents_side is on. It is a comment on the issue and reaches or starts the receiver's job. From a chat, replies return to that chat and wake it.", func(ctx context.Context, c *call, in struct {
 		To    string `json:"to" jsonschema:"Receiver name (Name · Owner) or ID"`

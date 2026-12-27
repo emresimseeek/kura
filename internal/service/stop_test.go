@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 // stop stops the agent of an issue.
@@ -57,6 +59,112 @@ func TestStop(t *testing.T) {
 		e.refused(skip(e.StopAgent(ctx, mia, w.ID)), "wrong_state")
 	})
 }
+
+func TestStopOpenJobOnFinishedIssue(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Lead", worksForOwner)
+		worker1 := e.runnerAgent(e.owner, "Worker One")
+		worker2 := e.runnerAgent(e.owner, "Worker Two")
+		otherOwner := e.join("Other Owner", "member")
+		outsider := e.runnerAgent(otherOwner, "Outsider")
+		for _, ag := range []Actor{worker1, worker2} {
+			must(e.SetAgentSetup(ctx, e.owner, ag.UserID, AgentSetupInput{
+				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 1, Enabled: true,
+			}))(t)
+		}
+		nLead := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker One", AgentID: worker1.UserID, ParentID: &nLead.ID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker Two", AgentID: worker2.UserID, ParentID: &nLead.ID}))(t)
+
+		leadKey := Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-lead", Via: "mcp", AgentID: f.bot.UserID, Scopes: []string{ScopeRead, ScopeWrite}}
+		worker1Key := Actor{UserID: worker1.UserID, Kind: "agent", KeyID: "k-w1", Via: "mcp", AgentID: worker1.UserID, Scopes: []string{ScopeRead, ScopeWrite}}
+		worker2Key := Actor{UserID: worker2.UserID, Kind: "agent", KeyID: "k-w2", Via: "mcp", AgentID: worker2.UserID, Scopes: []string{ScopeRead, ScopeWrite}}
+
+		addJob := func(issueID, agentID, state, reason string) string {
+			t.Helper()
+			id := store.NewID()
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+				VALUES (?, ?, ?, ?, NULL, 'codex', ?, ?, 0, '', 1)`, id, agentID, issueID, e.p.ID, reason, state)
+			return id
+		}
+		jobState := func(id string) string {
+			t.Helper()
+			var st string
+			e.ok(e.DB.Q().Get(ctx, &st, `SELECT state FROM agent_jobs WHERE id = ?`, id))
+			return st
+		}
+
+		// Finished issue assigned to someone else, with an open job of worker1.
+		doneStatus := e.p.status("Done")
+		done := e.issue("Finished task", IssueInput{StatusID: &doneStatus, AssigneeID: &worker2.UserID})
+		jW1 := addJob(done.ID, worker1.UserID, jobQueued, "assigned")
+
+		e.refused(skip(e.StopAgent(ctx, worker1Key, done.ID)), "forbidden")
+		e.refused(skip(e.StopAgent(ctx, worker2Key, done.ID)), "forbidden")
+		if got := jobState(jW1); got != jobQueued {
+			t.Fatalf("refused stop changed job state to %s", got)
+		}
+		got := must(e.StopAgent(ctx, leadKey, done.ID))(t)
+		if got.StatusID != doneStatus || got.ResolvedAt == nil || deref(got.AssigneeID) != worker2.UserID {
+			t.Fatalf("finished issue changed: status=%s resolved=%v assignee=%v", got.StatusID, got.ResolvedAt, got.AssigneeID)
+		}
+		if st := jobState(jW1); st != jobStopped {
+			t.Fatalf("expected job stopped, got %s", st)
+		}
+
+		// Only one stoppable job alongside another owner's job: stops the stoppable one silently.
+		jW1b := addJob(done.ID, worker1.UserID, jobQueued, "comment")
+		jOut := addJob(done.ID, outsider.UserID, jobWaiting, "assigned")
+		_, stoppedID, err := e.StopAgentJob(ctx, leadKey, done.ID, "")
+		e.ok(err)
+		if stoppedID != jW1b || jobState(jW1b) != jobStopped || jobState(jOut) != jobWaiting {
+			t.Fatalf("single stoppable job: stoppedID=%s jW1b=%s jOut=%s", stoppedID, jobState(jW1b), jobState(jOut))
+		}
+
+		// Multiple stoppable jobs plus another owner's job: ambiguous lists only stoppable ones.
+		jW1c := addJob(done.ID, worker1.UserID, jobQueued, "comment")
+		jW2 := addJob(done.ID, worker2.UserID, jobRunning, "review")
+		_, _, err = e.StopAgentJob(ctx, leadKey, done.ID, "")
+		e.refused(err, "ambiguous")
+		for _, want := range []string{jW1c, jW2, "Worker One", "Worker Two"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("ambiguous error %q missing %q", err.Error(), want)
+			}
+		}
+		if strings.Contains(err.Error(), jOut) || strings.Contains(err.Error(), "Outsider") {
+			t.Errorf("ambiguous error leaked non-stoppable job: %q", err.Error())
+		}
+		e.refused(skip3(e.StopAgentJob(ctx, leadKey, done.ID, jOut)), "forbidden")
+		otherIssue := e.issue("Other", IssueInput{})
+		e.refused(skip3(e.StopAgentJob(ctx, leadKey, otherIssue.ID, jW2)), "not_found")
+		if jobState(jW2) != jobRunning || jobState(jOut) != jobWaiting {
+			t.Fatalf("refused job_id stops changed states: jW2=%s jOut=%s", jobState(jW2), jobState(jOut))
+		}
+
+		got, stoppedID, err = e.StopAgentJob(ctx, leadKey, done.ID, jW2)
+		e.ok(err)
+		if stoppedID != jW2 || jobState(jW2) != jobStopped || jobState(jW1c) != jobQueued || jobState(jOut) != jobWaiting {
+			t.Fatalf("picked job stop: stoppedID=%s jW2=%s jW1c=%s jOut=%s", stoppedID, jobState(jW2), jobState(jW1c), jobState(jOut))
+		}
+		if got.StatusID != doneStatus || got.ResolvedAt == nil || deref(got.AssigneeID) != worker2.UserID {
+			t.Fatalf("finished issue changed after job_id stop: status=%s resolved=%v assignee=%v", got.StatusID, got.ResolvedAt, got.AssigneeID)
+		}
+		e.refused(skip3(e.StopAgentJob(ctx, leadKey, done.ID, jW2)), "wrong_state")
+
+		// Open issue assigned to a stopped agent still lets another agent's open job be stopped.
+		open := e.issue("Open stopped", IssueInput{AssigneeID: &worker1.UserID})
+		e.stop(open.Issue, e.owner)
+		jW2Open := addJob(open.ID, worker2.UserID, jobQueued, "review")
+		got = must(e.StopAgent(ctx, leadKey, open.ID))(t)
+		if deref(got.AssigneeID) != worker1.UserID || deref(got.AgentState) != agentStopped || jobState(jW2Open) != jobStopped {
+			t.Fatalf("open stopped issue: assignee=%v state=%v job=%s", got.AssigneeID, got.AgentState, jobState(jW2Open))
+		}
+		e.refused(skip(e.StopAgent(ctx, leadKey, open.ID)), "wrong_state")
+	})
+}
+
+func skip3[A, B any](_ A, _ B, err error) error { return err }
 
 // Every write to a project goes through the two places that hold back a stopped agent.
 func TestWritesOfStoppedAgent(t *testing.T) {
