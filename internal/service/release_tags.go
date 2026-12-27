@@ -1927,7 +1927,7 @@ func (s *Service) checkAnnouncedReleaseTag(ctx context.Context, rt releaseTagRow
 		return err
 	}
 	if repo.AccountID == nil {
-		return errGitAccount
+		return s.cancelReleaseTag(ctx, p, rt, "not_connected", "The repository has no connected GitHub App", nowMs)
 	}
 	readClient, err := s.gitClient(ctx, *repo.AccountID)
 	if err != nil {

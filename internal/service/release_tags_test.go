@@ -1053,6 +1053,35 @@ func TestReleaseAnnouncementCancelledWhenRepoDisconnected(t *testing.T) {
 	})
 }
 
+func TestReleaseAnnouncementCancelledWhenAccountRemoved(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := newReleaseTagFixture(t, e, 30)
+		f.markHeadGreen(f.repo.BranchHead("main"))
+
+		rel, _ := f.plannedDoneRelease(t, "v1.0.0")
+		must(e.RequestReleaseTag(ctx, f.leadKey, rel.ID, ReleaseTagInput{}))(t)
+
+		beforeInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag)
+
+		e.ok(e.DeleteGitAccount(ctx, e.owner, f.accountID))
+		// Before tag_at, SweepReleases runs checkAnnouncedReleaseTag.
+		f.fake.Pass(time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+
+		got := must(e.Release(ctx, e.owner, rel.ID))(t)
+		if got.Tag == nil || got.Tag.State != releaseTagCancelled || got.Tag.EndReason != "not_connected" || got.Tag.EndNote != "The repository has no connected GitHub App" {
+			t.Fatalf("expected cancelled(not_connected, no GitHub App) from checkAnnouncedReleaseTag, got %+v", got.Tag)
+		}
+		if f.repo.TagCommit("v1.0.0") != "" || f.repo.TagCreateCount() != 0 || f.repo.RefCreateCount() != 0 {
+			t.Fatalf("expected no tag created after account removal, commit=%q tags=%d refs=%d", f.repo.TagCommit("v1.0.0"), f.repo.TagCreateCount(), f.repo.RefCreateCount())
+		}
+		if afterInputs := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseTag); afterInputs != beforeInputs+1 {
+			t.Fatalf("expected lead woken after account removal, before=%d after=%d", beforeInputs, afterInputs)
+		}
+	})
+}
+
 type failGraphQLTransport struct {
 	base   http.RoundTripper
 	op     string
