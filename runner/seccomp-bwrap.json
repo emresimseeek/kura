@@ -1028,7 +1028,6 @@
         "quotactl",
         "quotactl_fd",
         "setdomainname",
-        "sethostname",
         "setns",
         "syslog",
         "umount",
@@ -1248,14 +1247,15 @@
       }
     },
     {
-      "comment": "Allow unprivileged user namespaces and nested sandbox mounts for bubblewrap (requires cap_drop ALL and no-new-privileges).",
+      "comment": "Allow unprivileged user namespaces, nested sandbox mounts, and sethostname (kernel checks CAP_SYS_ADMIN in the UTS namespace's owning user namespace) for bubblewrap (requires cap_drop ALL and no-new-privileges).",
       "names": [
         "clone",
         "unshare",
         "mount",
         "mount_setattr",
         "umount2",
-        "pivot_root"
+        "pivot_root",
+        "sethostname"
       ],
       "action": "SCMP_ACT_ALLOW"
     }
