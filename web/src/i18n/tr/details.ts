@@ -539,6 +539,8 @@ export const details: Record<string, string> = {
   "Select active agents only": "Yalnızca aktif agent'ları seç",
   "Duty must be auto, divides or works": "Duty, auto, divides ya da works olmalı",
   "At most 500 paths may be reported": "En fazla 500 path bildirilebilir",
+  "At most 500 paths may be checked; pass folder prefixes or split the call":
+    "En fazla 500 path kontrol edilebilir; klasör ön ekleri ver ya da çağrıyı böl",
   "Waiting: the runner needs Kura 2.2 or newer for this job, update it":
     "Bekliyor: runner bu job için Kura 2.2 veya üzeri gerektiriyor, güncelleyin",
   "The agent may not change this pull request now": "Agent şu anda bu pull request'i değiştiremez",
