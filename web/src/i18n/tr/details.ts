@@ -262,8 +262,8 @@ export const details: Record<string, string> = {
   "Give the time spent, or start a timer": "Harcanan süreyi gir ya da sayaç başlat",
   "Choose between 1 and 500 issues": "1 ile 500 arasında issue seç",
   "Give either a change or an action": "Ya bir değişiklik ya da bir işlem gönderilmeli",
-  "The title, description, revision, page and handover note cannot be changed in bulk":
-    "Başlık, açıklama, sürüm, sayfa ve devir notu toplu değiştirilemez",
+  "The title, description, file, revision, page and handover note cannot be changed in bulk":
+    "Başlık, açıklama, dosya, sürüm, sayfa ve devir notu toplu değiştirilemez",
   "Work starts today, {x}. The due date must not be before that":
     "İş bugün başlıyor: {x}. Bitiş tarihi bundan önce olamaz",
   "The issue is already in this project": "Issue zaten bu projede",
@@ -603,9 +603,17 @@ export const details: Record<string, string> = {
     "state, started, installed, rolled-back ya da failed olmalı",
   "The HTML file must be text in UTF-8": "HTML dosyası UTF-8 metin olmalı",
   "The HTML page is too large (max 2 MB)": "HTML sayfası çok büyük (en fazla 2 MB)",
+  "The text file must be text in UTF-8": "Metin dosyası UTF-8 metin olmalı",
+  "The text file is too large (max 500,000 bytes)":
+    "Metin dosyası çok büyük (en fazla 500.000 bayt)",
   "Unknown kind of page": "Tanınmayan sayfa türü",
   "file_id is only for HTML pages": "file_id yalnızca HTML sayfaları içindir",
+  "file_id must refer to a .md, .markdown or .txt file":
+    "file_id bir .md, .markdown veya .txt dosyası olmalı",
+  "file_id is not supported in a plan": "file_id bir planda desteklenmiyor",
   "Give either body or file_id, not both": "body veya file_id verin, ikisini birden değil",
+  "Give either description or file_id, not both":
+    "description veya file_id verin, ikisini birden değil",
   "HTML pages cannot use a template": "HTML sayfalarında şablon kullanılamaz",
   "HTML pages cannot be marked as skills": "HTML sayfaları skill olarak işaretlenemez",
   "Use body or file_id to replace an HTML page":
