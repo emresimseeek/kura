@@ -244,7 +244,7 @@ func ApplySandbox(name string, st *Status, probe SandboxProbe) {
 		return
 	}
 	if runtime.GOOS == "linux" && name == Antigravity && probe.HostnameBlocked {
-		st.SandboxDetail = "Shell command sandbox unavailable (sethostname is blocked in this environment); jobs note this at the start."
+		st.SandboxDetail = "Shell command sandbox unavailable (sethostname is blocked in this environment); take the new runner/seccomp-bwrap.json. Jobs note this at the start."
 		return
 	}
 	st.SandboxDetail = ""

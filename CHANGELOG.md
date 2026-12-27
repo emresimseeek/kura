@@ -7,9 +7,13 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+**When you update:**
+
+- Take the new `runner/seccomp-bwrap.json` (beside `compose.yaml` on the host; it does not come with the image) and recreate the runner container so Antigravity's shell commands work. Until then, the runner keeps going and warns in the log, in `kura runner status`, and at the start of Antigravity jobs.
+
 ### Fixed
 
-- When Antigravity's shell cannot start in the runner container because `sethostname` is blocked, the job says so in its first lines and names what works instead.
+- Antigravity's shell commands work in the runner container with `runner/seccomp-bwrap.json`: `sethostname` is allowed without `CAP_SYS_ADMIN` (the kernel still restricts it to a sandbox's own UTS namespace under `cap_drop: [ALL]`, and `setdomainname` stays restricted). Runners still using an older profile warn in the log and `kura runner status` to take the new file, and tell the job in its first lines what works instead.
 
 ## [2.4.4] - 2026-12-27
 

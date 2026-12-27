@@ -116,8 +116,8 @@ func TestSetHostnameDetectionAndApply(t *testing.T) {
 	if stAgy.SandboxOK == nil || !*stAgy.SandboxOK {
 		t.Fatalf("expected antigravity sandbox_ok to stay true when only sethostname is blocked, got %+v", stAgy)
 	}
-	if runtime.GOOS == "linux" && !strings.Contains(stAgy.SandboxDetail, "sethostname") {
-		t.Fatalf("expected antigravity linux detail mentioning sethostname, got %q", stAgy.SandboxDetail)
+	if runtime.GOOS == "linux" && (!strings.Contains(stAgy.SandboxDetail, "sethostname") || !strings.Contains(stAgy.SandboxDetail, "runner/seccomp-bwrap.json")) {
+		t.Fatalf("expected antigravity linux detail mentioning sethostname and runner/seccomp-bwrap.json, got %q", stAgy.SandboxDetail)
 	}
 
 	stCodex := Status{Version: "0.180.0", SignedIn: true}

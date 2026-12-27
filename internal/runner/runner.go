@@ -2158,7 +2158,10 @@ func (r *Runner) runProgramCheckOnce(ctx context.Context) {
 	}
 
 	checkedAt := r.now().UnixMilli()
-	r.hostnameBlocked.Store(sandbox.HostnameBlocked)
+	prevHostnameBlocked := r.hostnameBlocked.Swap(sandbox.HostnameBlocked)
+	if _, hasAntigravity := next[program.Antigravity]; hasAntigravity && sandbox.HostnameBlocked && !prevHostnameBlocked {
+		r.log.Warn("sethostname is blocked inside nested sandbox namespaces; Antigravity shell commands cannot start until you take the new runner/seccomp-bwrap.json")
+	}
 	r.progMu.Lock()
 	r.programStatuses = next
 	r.authStamps = stamps
