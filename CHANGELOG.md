@@ -10,6 +10,7 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Fixed
 
 - Merge conflicts without markers (such as modify/delete, binary, mode, file/directory, or rename conflicts) are no longer committed as resolved immediately when left unchanged: the runner asks once more by name, then accepts the answer and lists any files kept as they were.
+- A job no longer sits idle until its time limit when a branch-moved or conflict notice arrives as a turn ends or during a sync, when nothing is left to wake it between turns, or when a sent message is never reported as read: the runner runs the pending sync, asks about an open conflict without markers, or ends the job with its final commit and push (leaving unread messages for the next job).
 
 ## [2.4.5] - 2026-12-27
 
