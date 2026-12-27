@@ -37,6 +37,8 @@ var (
 	ErrConflicts = errors.New("merge conflicts")
 	// ErrRemoteUnreachable means the remote git server could not be reached.
 	ErrRemoteUnreachable = errors.New("remote unreachable")
+	// ErrBranchDisappeared means the job branch existed on ls-remote but was removed before fetch completed.
+	ErrBranchDisappeared = errors.New("remote branch disappeared before fetch")
 
 	emailRe       = regexp.MustCompile(`(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}`)
 	urlUserinfoRe = regexp.MustCompile(`(?i)(https?://)[^\s/]+@`)
@@ -359,7 +361,10 @@ type PrepareResult struct {
 	// FastForwardDefault is true when a reused branch has no remote branch and no commits
 	// beyond an older default branch commit, so the caller should fast-forward it.
 	FastForwardDefault bool
-	Reused             bool
+	// RemoteBranchDisappeared is true when ls-remote saw the job branch but it was
+	// deleted before fetch completed, so syncBare re-listed once and fetched only the target branch.
+	RemoteBranchDisappeared bool
+	Reused                  bool
 	// Replaced is true when an existing folder was removed or moved aside before cloning again.
 	Replaced  bool
 	Displaced *DisplacedWorktree
@@ -452,17 +457,25 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 		return res, err
 	}
 
-	defaultOID, remoteOID, err := m.syncBare(ctx, repoPath, u, allowHTTP, req.ReadToken, req.DefaultBranch, req.Branch)
+	defaultOID, remoteOID, disappeared, err := m.syncBareStatus(ctx, repoPath, u, allowHTTP, req.ReadToken, req.DefaultBranch, req.Branch)
 	if err != nil {
 		return res, err
 	}
+	res.RemoteBranchDisappeared = disappeared
 	startBranch := req.DefaultBranch
 	startOID := defaultOID
 	if req.BaseBranch != "" && req.BaseBranch != req.DefaultBranch && ValidateBranchName(req.BaseBranch) == nil {
-		if baseOID, _, bErr := m.syncBare(ctx, repoPath, u, allowHTTP, req.ReadToken, req.BaseBranch, req.Branch); bErr == nil && baseOID != "" {
+		if baseOID, _, baseDisappeared, bErr := m.syncBareStatus(ctx, repoPath, u, allowHTTP, req.ReadToken, req.BaseBranch, req.Branch); bErr == nil && baseOID != "" {
 			startBranch = req.BaseBranch
 			startOID = baseOID
+			if baseDisappeared {
+				remoteOID = ""
+				res.RemoteBranchDisappeared = true
+			}
 		}
+	}
+	if req.ReadOnly && res.RemoteBranchDisappeared {
+		return res, fmt.Errorf("%w: %s", ErrBranchDisappeared, req.Branch)
 	}
 	res.WorktreeDir = wtPath
 	res.DefaultOID = defaultOID
@@ -2352,30 +2365,35 @@ func clampLine(s string, maxBytes int) string {
 // directory with a token, then moves or fetches objects into repos/<name>.git
 // without any token in the environment.
 func (m *Manager) syncBare(ctx context.Context, repoPath string, u *url.URL, allowHTTP bool, token, defaultBranch, jobBranch string) (string, string, error) {
+	defOID, jobOID, _, err := m.syncBareStatus(ctx, repoPath, u, allowHTTP, token, defaultBranch, jobBranch)
+	return defOID, jobOID, err
+}
+
+func (m *Manager) syncBareStatus(ctx context.Context, repoPath string, u *url.URL, allowHTTP bool, token, defaultBranch, jobBranch string) (string, string, bool, error) {
 	exists, err := pathExistsNoFollow(repoPath)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	objFmt := "sha1"
 	var prevDefaultOID, prevJobOID string
 	if exists {
 		if err := m.sanitizeBareRepo(repoPath); err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
 		objFmt = detectObjectFormat(filepath.Join(repoPath, "config"))
 		prevDefaultOID, _, err = m.revParseCommit(ctx, repoPath, "refs/remotes/origin/"+defaultBranch)
 		if err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
 		prevJobOID, _, err = m.revParseCommit(ctx, repoPath, "refs/remotes/origin/"+jobBranch)
 		if err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
 	}
 
 	syncDir, err := m.newBareTemp("fetch-", objFmt)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	defer os.RemoveAll(syncDir)
 
@@ -2384,16 +2402,16 @@ func (m *Manager) syncBare(ctx context.Context, repoPath string, u *url.URL, all
 		// while never running token-bearing git inside repos/<name>.git.
 		syncRoot, err := os.OpenRoot(syncDir)
 		if err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
 		if err := syncRoot.MkdirAll("objects/info", 0o700); err != nil {
 			_ = syncRoot.Close()
-			return "", "", err
+			return "", "", false, err
 		}
 		err = writeFileAtomicInRoot(syncRoot, "objects/info/alternates", []byte(filepath.Join(repoPath, "objects")+"\n"), 0o600)
 		_ = syncRoot.Close()
 		if err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
 		if prevDefaultOID != "" {
 			_, _, _ = m.gitRun(ctx, gitOpts{gitDir: syncDir, emptyHome: m.emptyHome}, "update-ref", "refs/remotes/origin/"+defaultBranch, prevDefaultOID)
@@ -2407,48 +2425,74 @@ func (m *Manager) syncBare(ctx context.Context, repoPath string, u *url.URL, all
 	jobRef := "refs/heads/" + jobBranch
 	heads, err := m.lsRemoteHeads(ctx, syncDir, u, allowHTTP, token, defaultRef, jobRef)
 	if err != nil {
-		return "", "", fmt.Errorf("%w: %v", ErrRemoteUnreachable, err)
+		return "", "", false, fmt.Errorf("%w: %v", ErrRemoteUnreachable, err)
 	}
 	remoteDefaultOID, ok := heads[defaultRef]
 	if !ok {
-		return "", "", fmt.Errorf("default branch %q not found on remote", defaultBranch)
+		return "", "", false, fmt.Errorf("default branch %q not found on remote", defaultBranch)
 	}
 	remoteJobOID := heads[jobRef]
+	disappeared := false
 
-	fetchArgs := []string{
-		"fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-gc", "--refmap=",
-		"--", u.String(),
-		"+" + defaultRef + ":refs/remotes/origin/" + defaultBranch,
+	fetch := func(includeJob bool) (string, error) {
+		fetchArgs := []string{
+			"fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-gc", "--refmap=",
+			"--", u.String(),
+			"+" + defaultRef + ":refs/remotes/origin/" + defaultBranch,
+		}
+		if includeJob {
+			fetchArgs = append(fetchArgs, "+"+jobRef+":refs/remotes/origin/"+jobBranch)
+		}
+		_, errStr, fErr := m.gitRun(ctx, gitOpts{
+			gitDir:     syncDir,
+			allowHTTPS: true,
+			allowHTTP:  allowHTTP,
+			credURL:    u,
+			token:      token,
+			timeout:    networkGitTimeout,
+			emptyHome:  m.emptyHome,
+		}, fetchArgs...)
+		return errStr, fErr
 	}
-	if remoteJobOID != "" {
-		fetchArgs = append(fetchArgs, "+"+jobRef+":refs/remotes/origin/"+jobBranch)
-	}
-	if _, _, err := m.gitRun(ctx, gitOpts{
-		gitDir:     syncDir,
-		allowHTTPS: true,
-		allowHTTP:  allowHTTP,
-		credURL:    u,
-		token:      token,
-		timeout:    networkGitTimeout,
-		emptyHome:  m.emptyHome,
-	}, fetchArgs...); err != nil {
-		return "", "", fmt.Errorf("%w: %v", ErrRemoteUnreachable, err)
+	if errStr, err := fetch(remoteJobOID != ""); err != nil {
+		// Re-list once when a branch disappears between ls-remote and fetch (for example after a merge).
+		if remoteJobOID != "" && ctx.Err() == nil && isMissingRemoteRef(errStr) {
+			heads, lsErr := m.lsRemoteHeads(ctx, syncDir, u, allowHTTP, token, defaultRef, jobRef)
+			if lsErr != nil {
+				return "", "", false, fmt.Errorf("%w: %v", ErrRemoteUnreachable, lsErr)
+			}
+			newDefaultOID, hasDefault := heads[defaultRef]
+			if !hasDefault {
+				return "", "", false, fmt.Errorf("default branch %q not found on remote", defaultBranch)
+			}
+			if heads[jobRef] != "" {
+				return "", "", false, fmt.Errorf("%w: %v", ErrRemoteUnreachable, err)
+			}
+			remoteDefaultOID = newDefaultOID
+			remoteJobOID = ""
+			disappeared = true
+			if _, retryErr := fetch(false); retryErr != nil {
+				return "", "", false, fmt.Errorf("%w: %v", ErrRemoteUnreachable, retryErr)
+			}
+		} else {
+			return "", "", false, fmt.Errorf("%w: %v", ErrRemoteUnreachable, err)
+		}
 	}
 
 	if !exists {
 		if err := os.MkdirAll(filepath.Dir(repoPath), 0o700); err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
 		if err := m.checkNoSymlinkChain(m.ReposDir, filepath.Dir(repoPath)); err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
 		if err := os.Rename(syncDir, repoPath); err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
 		if err := m.writeBareConfig(repoPath, objFmt); err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
-		return remoteDefaultOID, remoteJobOID, nil
+		return remoteDefaultOID, remoteJobOID, disappeared, nil
 	}
 
 	localFetchArgs := []string{
@@ -2465,9 +2509,13 @@ func (m *Manager) syncBare(ctx context.Context, repoPath string, u *url.URL, all
 		allowFile: true,
 		emptyHome: m.emptyHome,
 	}, localFetchArgs...); err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
-	return remoteDefaultOID, remoteJobOID, nil
+	return remoteDefaultOID, remoteJobOID, disappeared, nil
+}
+
+func isMissingRemoteRef(errStr string) bool {
+	return strings.Contains(strings.ToLower(errStr), "couldn't find remote ref")
 }
 
 // BranchHead returns the commit ID of refs/heads/<branch> from the runner's bare repository.
