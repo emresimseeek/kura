@@ -1201,6 +1201,10 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 	}
 
 	startClosingOrFinish := func() {
+		if j.isReadOnly() {
+			startFinish()
+			return
+		}
 		now := j.runner.now()
 		elapsed := max(0, now.Sub(startedAt)-j.sleptDuration())
 		remaining := j.currentDeadline().Sub(now)

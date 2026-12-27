@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1359,4 +1361,161 @@ func (s *fnSendSession) Send(_ context.Context, text string) (bool, error) {
 		}
 	}
 	return now, err
+}
+
+func TestReadOnlyJobEndsWithoutClosingTurn(t *testing.T) {
+	cases := []struct {
+		name         string
+		token        string
+		jobID        string
+		issueKey     string
+		reason       string
+		readOnly     bool
+		openQuestion bool
+	}{
+		{
+			name:     "review",
+			token:    "kura_runner_ro_review",
+			jobID:    "job-ro-review",
+			issueKey: "KUR-100",
+			reason:   "review",
+		},
+		{
+			name:         "read-only project with open question",
+			token:        "kura_runner_ro_project",
+			jobID:        "job-ro-project",
+			issueKey:     "KUR-101",
+			reason:       "assigned",
+			readOnly:     true,
+			openQuestion: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := newFakeServer(t, tc.token)
+			serverURL := fs.srv.URL
+			var openQCalls atomic.Int32
+			if tc.openQuestion {
+				proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					if strings.Contains(req.URL.Path, "/open-question") {
+						openQCalls.Add(1)
+						_ = json.NewEncoder(w).Encode(map[string]bool{"open": true})
+						return
+					}
+					fs.srv.Config.Handler.ServeHTTP(w, req)
+				}))
+				t.Cleanup(proxy.Close)
+				serverURL = proxy.URL
+			}
+
+			now := time.Date(2026, 12, 27, 8, 0, 0, 0, time.UTC)
+			var nowMu sync.Mutex
+			clock := func() time.Time {
+				nowMu.Lock()
+				defer nowMu.Unlock()
+				return now
+			}
+			advance := func(d time.Duration) {
+				nowMu.Lock()
+				now = now.Add(d)
+				nowMu.Unlock()
+			}
+
+			var sentMu sync.Mutex
+			var gotSent []string
+			prog := &wrapSessionProgram{
+				name: program.Codex,
+				start: func(_ context.Context, _ program.Spec) (*captureSendSession, error) {
+					fsess := newFakeSession("s-" + tc.jobID)
+					fsess.events = make(chan program.Event)
+					cs := &captureSendSession{fakeSession: fsess, sentCh: make(chan string, 4)}
+					go func() {
+						defer close(cs.events)
+						// Unbuffered send guarantees runOneSession has recorded startedAt.
+						cs.events <- program.Event{Kind: "status", Title: "started", At: clock()}
+						advance(time.Second)
+						cs.events <- program.Event{Kind: program.Turn, At: clock()}
+						select {
+						case msg := <-cs.sentCh:
+							sentMu.Lock()
+							gotSent = append(gotSent, msg)
+							sentMu.Unlock()
+							cs.events <- program.Event{Kind: program.Turn, At: clock()}
+							<-cs.finishCh
+						case <-cs.finishCh:
+						}
+						cs.res = program.Result{Outcome: program.Done}
+					}()
+					return cs, nil
+				},
+			}
+
+			var sent atomic.Bool
+			fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+				if sent.CompareAndSwap(false, true) {
+					_ = json.NewEncoder(w).Encode(PollResponse{
+						Jobs: []Job{{
+							ID: tc.jobID, Attempt: 1, Reason: tc.reason, Key: "k", MCPURL: serverURL + "/mcp",
+							Issue:   JobIssue{ID: "i1", Key: tc.issueKey, Title: tc.name},
+							Project: JobProject{Key: "KUR", Rights: RightsLocal, ReadOnly: tc.readOnly},
+							Program: program.Codex, Prompt: "inspect", Minutes: 30,
+						}},
+					})
+					return true
+				}
+				<-req.Context().Done()
+				return true
+			}
+
+			r, err := New(Options{
+				Dir: t.TempDir(), Config: Config{ServerURL: serverURL, Token: tc.token, Name: "r"},
+				Programs:              map[string]program.Program{program.Codex: prog},
+				Now:                   clock,
+				BrainTurnMinDuration:  time.Nanosecond,
+				BrainTurnTimeout:      5 * time.Second,
+				BrainTurnMinRemaining: time.Minute,
+				StepFlushDelay:        time.Millisecond,
+				IdlePollPause:         time.Millisecond,
+				Sleep:                 func(context.Context, time.Duration) error { return nil },
+				Jitter:                func(d time.Duration) time.Duration { return d },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			steadyPolls(r)
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel = fs.atEnd(cancel)
+			done := make(chan error, 1)
+			go func() { done <- r.Run(ctx) }()
+
+			end := <-fs.endCh
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+
+			sentMu.Lock()
+			msgs := append([]string(nil), gotSent...)
+			sentMu.Unlock()
+			if len(msgs) != 0 {
+				t.Fatalf("expected nothing sent to read-only session, got %+v", msgs)
+			}
+			if end.Outcome != OutcomeDone || end.BrainTurn != nil {
+				t.Fatalf("expected OutcomeDone without BrainTurn, got %+v", end)
+			}
+			if tc.openQuestion && openQCalls.Load() != 0 {
+				t.Fatalf("expected no open-question check for read-only project, got %d", openQCalls.Load())
+			}
+			fs.mu.Lock()
+			defer fs.mu.Unlock()
+			for _, batch := range fs.steps {
+				for _, st := range batch.Steps {
+					if st.Title == "Handover and brain turn" || st.Title == "Handover turn" {
+						t.Fatalf("unexpected closing turn step %q for read-only job", st.Title)
+					}
+				}
+			}
+		})
+	}
 }
