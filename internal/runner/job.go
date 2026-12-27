@@ -968,6 +968,12 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		}
 		wtPath, err := j.prepareRepo()
 		if err != nil {
+			if errors.Is(err, ErrBranchMerged) || errors.Is(err, repo.ErrBranchDisappeared) {
+				endReq.Outcome = OutcomeStopped
+				endReq.Detail = err.Error()
+				j.fillEndCodeStats(&endReq, false)
+				return endReq, false
+			}
 			if reason, detail := j.stopInfo(); reason != stopNone {
 				return j.stoppedEnd(reason, detail), reason == stopShutdown || reason == stopReplaced
 			}
@@ -2203,6 +2209,10 @@ func (j *runningJob) prepareRepo() (string, error) {
 		ExpectNewBranch: j.job.Repo.ExpectNewBranch,
 	})
 	if err != nil {
+		if errors.Is(err, repo.ErrBranchDisappeared) {
+			j.recordStep(StepStatus, "Remote branch gone", "Remote branch "+j.job.Repo.Branch+" disappeared before fetch; skipping read-only job.", j.runner.now(), 0)
+			return "", err
+		}
 		// Only fall back to ReopenExisting when the remote itself is unreachable.
 		if errors.Is(err, repo.ErrRemoteUnreachable) && j.ctx.Err() == nil {
 			if wt, reopenErr := j.runner.repo.ReopenExistingFor(j.ctx, j.job.Repo.Name, repoID, j.job.Issue.ID, j.job.Issue.Key, wtKey, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys); reopenErr == nil {
@@ -2234,6 +2244,25 @@ func (j *runningJob) prepareRepo() (string, error) {
 		j.state.LastPushedOID = res.RemoteOID
 	}
 	j.stateMu.Unlock()
+
+	// When the job branch disappeared between ls-remote and fetch, check once
+	// whether its pull request was already merged before starting the program.
+	if res.RemoteBranchDisappeared && !j.isReadOnly() && j.job.Project.Rights != RightsLocal {
+		tok, tokErr := j.getGitTokenWithRetry("push")
+		if errors.Is(tokErr, ErrBranchMerged) {
+			j.stateMu.Lock()
+			j.mergedBranch = true
+			j.stateMu.Unlock()
+			j.recordStep(StepStatus, "Pull request already merged", "The pull request for "+j.job.Repo.Branch+" was already merged; skipping job start.", j.runner.now(), 0)
+			return "", ErrBranchMerged
+		}
+		if j.ctx.Err() != nil || errors.Is(tokErr, ErrReplaced) || errors.Is(tokErr, ErrStopped) {
+			return "", tokErr
+		}
+		if tokErr == nil {
+			j.redactor.Add(tok)
+		}
+	}
 
 	if j.isReadOnly() {
 		_ = j.saveState()
