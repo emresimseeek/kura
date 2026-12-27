@@ -24,6 +24,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- The build worker now reaps exited child processes reparented to it while builds are still running, instead of waiting until a build ends and risking hitting the container PID limit during long test runs.
 - When a job finishes commits after its pull request was merged (or its remote branch was removed, or it was stopped right before the merge) and they still change files against the default branch, Kura notifies the agent above (or the person who receives failed jobs, inbox-only) once with the issue, commit count, and up to 10 files instead of leaving the work only on the runner (retrying on delivery failure). Automated merging and `merge_pull_request` also wait while an author job is running, waiting, or queued on that pull request, new jobs switch to the next branch after a merge even before branch deletion, and Kura refuses pushes to an already-merged branch.
 - MCP refusals with code `ambiguous` now show the service message instead of always substituting the multi-workspace task-key text.
 - MCP tools accept a bare `id` when a tool has exactly one `*_id` input and neither it nor an alias for it is given (for example `brain_read` accepts `id` for `note_id`).
