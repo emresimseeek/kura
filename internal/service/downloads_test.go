@@ -258,3 +258,79 @@ func TestDownloadChecksRightsAgain(t *testing.T) {
 		e.refused(err, "expired")
 	})
 }
+
+func TestTextDownloadLinksLifecycleAndRights(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		space := e.space(e.p.ID)
+		other := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Other"), Key: ptr("OTHER")}))(t)
+		otherSpace := e.space(other.ID)
+		e.refused(skip(e.PreparePageDownload(ctx, e.owner, must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "NoKey"}))(t).ID)), "forbidden")
+
+		const htmlDoc = `<!doctype html><html><body><h1>Plan</h1><script>alert(1)</script></body></html>`
+		mdPage := must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "CON", Body: ptr("# Hello\nWorld\n")}))(t)
+		htmlPage := must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Report/v1:final?", Kind: ptr("html"), Body: ptr(htmlDoc)}))(t)
+		is := e.issue("Task", IssueInput{Description: ptr("Task body\n")})
+
+		mia := e.join("Mia Member", "member")
+		_, mtok, err := e.CreateAPIKey(ctx, mia, APIKeyInput{Name: "Mia", Scopes: []string{ScopeRead}})
+		must(mtok, err)(t)
+		ma := must(e.KeyActor(ctx, mtok, "mcp", ""))(t)
+
+		// Safe filename, HEAD does not consume, GET works once, second use returns expired.
+		tMD := must(e.PreparePageDownload(ctx, ma, mdPage.ID))(t)
+		tokMD := downloadToken(tMD)
+		if got, _, err := readDownload(t, e, tokMD, "192.0.2.80", false); err != nil || got.Name != "_CON.md" {
+			t.Fatalf("HEAD md page: name=%q err=%v", got.Name, err)
+		}
+		if got, body, err := readDownload(t, e, tokMD, "192.0.2.80", true); err != nil || body != "# Hello\nWorld\n" || got.Inline() {
+			t.Fatalf("GET md page: %+v %q %v", got, body, err)
+		}
+		_, _, err = readDownload(t, e, tokMD, "192.0.2.80", true)
+		e.refused(err, "expired")
+
+		tHTML := must(e.PreparePageDownload(ctx, ma, htmlPage.ID))(t)
+		if got, body, err := readDownload(t, e, downloadToken(tHTML), "192.0.2.81", true); err != nil || body != htmlDoc || got.Name != "Report-v1-final-.html" || got.Inline() {
+			t.Fatalf("GET html page: name=%q inline=%v body=%q err=%v", got.Name, got.Inline(), body, err)
+		}
+
+		// Rights taken away before download: member removed -> not_found; key revoked -> bad_key.
+		tRemoved := must(e.PreparePageDownload(ctx, ma, mdPage.ID))(t)
+		tIssueRemoved := must(e.PrepareIssueDownload(ctx, ma, is.ID))(t)
+		e.ok(e.RemoveMember(ctx, e.owner, e.ws.ID, mia.UserID))
+		_, _, err = readDownload(t, e, downloadToken(tRemoved), "192.0.2.82", true)
+		e.refused(err, "not_found")
+		_, _, err = readDownload(t, e, downloadToken(tIssueRemoved), "192.0.2.82", true)
+		e.refused(err, "not_found")
+
+		kRevoked, rtok, err := e.CreateAPIKey(ctx, e.owner, APIKeyInput{Name: "Revoked", Scopes: []string{ScopeRead}})
+		must(rtok, err)(t)
+		ra := must(e.KeyActor(ctx, rtok, "mcp", ""))(t)
+		tRevoked := must(e.PreparePageDownload(ctx, ra, mdPage.ID))(t)
+		e.ok(e.RevokeAPIKey(ctx, e.owner, kRevoked.ID))
+		_, _, err = readDownload(t, e, downloadToken(tRevoked), "192.0.2.82", true)
+		e.refused(err, "bad_key")
+
+		// Moved page or transferred issue invalidates the link.
+		ownerKey := e.key(e.owner, "", []string{ScopeRead})
+		tMovedPage := must(e.PreparePageDownload(ctx, ownerKey, mdPage.ID))(t)
+		must(e.MovePage(ctx, e.owner, mdPage.ID, MovePageInput{SpaceID: &otherSpace}))(t)
+		_, _, err = readDownload(t, e, downloadToken(tMovedPage), "192.0.2.83", true)
+		e.refused(err, "expired")
+
+		tMovedIssue := must(e.PrepareIssueDownload(ctx, ownerKey, is.ID))(t)
+		must(e.TransferIssue(ctx, e.owner, is.ID, TransferInput{ProjectID: other.ID}))(t)
+		_, _, err = readDownload(t, e, downloadToken(tMovedIssue), "192.0.2.83", true)
+		e.refused(err, "expired")
+
+		// Viewer loses access when a published page becomes a draft.
+		viewer := e.join("Vera Viewer", "viewer")
+		_, vtok, err := e.CreateAPIKey(ctx, viewer, APIKeyInput{Name: "Vera", Scopes: []string{ScopeRead}})
+		must(vtok, err)(t)
+		va := must(e.KeyActor(ctx, vtok, "mcp", ""))(t)
+		tDraft := must(e.PreparePageDownload(ctx, va, htmlPage.ID))(t)
+		must(e.UpdatePage(ctx, e.owner, htmlPage.ID, PageInput{State: ptr("draft")}))(t)
+		_, _, err = readDownload(t, e, downloadToken(tDraft), "192.0.2.84", true)
+		e.refused(err, "not_found")
+	})
+}

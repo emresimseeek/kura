@@ -512,6 +512,7 @@ func (c *call) task(ctx context.Context, ref TaskRef) (service.IssueDetail, serv
 // taskFields are what create_task and update_task share. Absent values stay.
 type taskFields struct {
 	Description *string   `json:"description,omitempty" jsonschema:"Markdown as in create_page"`
+	FileID      *string   `json:"file_id,omitempty" jsonschema:".md/.markdown/.txt ID"`
 	Status      *string   `json:"status,omitempty" jsonschema:"name/ID"`
 	Priority    *string   `json:"priority,omitempty" jsonschema:"none/low/medium/high/urgent"`
 	Type        *string   `json:"type,omitempty" jsonschema:"name/ID"`
@@ -531,7 +532,7 @@ type taskFields struct {
 // input resolves the names against the project the task is in. A refusal has all of them
 // that mean nothing there.
 func (c *call) input(ctx context.Context, p service.Project, f taskFields) (service.IssueInput, error) {
-	in := service.IssueInput{Description: f.Description, Priority: f.Priority, ParentID: f.Parent,
+	in := service.IssueInput{Description: f.Description, FileID: f.FileID, Priority: f.Priority, ParentID: f.Parent,
 		Estimate: f.Estimate, StartDate: f.StartDate, DueDate: f.DueDate, Recurrence: f.Recurrence}
 	var refused []error
 	one := func(ref *string, into **string, find func(ref string) (string, error)) error {
@@ -1327,9 +1328,13 @@ func (t *toolset) tasks() {
 		QuestionID string   `json:"question_id,omitempty" jsonschema:"standalone question ID"`
 		Workspace  string   `json:"workspace,omitempty"`
 		Include    []string `json:"include,omitempty" jsonschema:"handover (newest note), handovers (all), comments, blockers, pages, code (pull requests, commits, builds)"`
+		Download   bool     `json:"download,omitempty" jsonschema:"description URL"`
 	}
 	get := func(ctx context.Context, c *call, in getTask) (any, error) {
 		if in.QuestionID != "" && in.TaskID == "" {
+			if in.Download {
+				return nil, refuse("download is only for tasks")
+			}
 			x, err := c.s.Question(ctx, c.a, in.QuestionID)
 			if err != nil {
 				return nil, err
@@ -1353,9 +1358,30 @@ func (t *toolset) tasks() {
 		if in.TaskID == "" {
 			return nil, refuse("Give task_id or question_id")
 		}
+		if in.Download && len(in.Include) > 0 {
+			return nil, refuse("download cannot be combined with include")
+		}
 		d, _, err := c.task(ctx, TaskRef{TaskID: in.TaskID, Workspace: in.Workspace})
 		if err != nil {
 			return nil, err
+		}
+		if in.Download {
+			ticket, err := c.s.PrepareIssueDownload(ctx, c.a, d.ID)
+			if err != nil {
+				return nil, err
+			}
+			v, err := c.one(ctx, d.Issue)
+			if err != nil {
+				return nil, err
+			}
+			return struct {
+				task
+				Size        int    `json:"size"`
+				DownloadURL string `json:"download_url"`
+				ExpiresAt   string `json:"expires_at"`
+				Method      string `json:"method"`
+				Next        string `json:"next"`
+			}{v, len(d.Description), ticket.DownloadURL, at(ticket.ExpiresAt), ticket.Method, ticket.Next}, nil
 		}
 		return c.detail(ctx, d, in.Include)
 	}

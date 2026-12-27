@@ -89,9 +89,15 @@ func checkPlan(in IssuePlanInput) *planCheck {
 	n := len(in.Plan)
 	c := &planCheck{in: in, refs: map[string]int{}, lost: map[int]bool{}, parents: make([]int, n), blockers: make([][]int, n), problems: make([][]string, n+1)}
 	c.wrong(belowMain, in.Problem)
+	if in.Issue.FileID != nil {
+		c.wrong(belowMain, "file_id is not supported in a plan")
+	}
 	for i := range in.Plan {
 		e := &in.Plan[i]
 		c.wrong(i, e.Problem)
+		if e.FileID != nil {
+			c.wrong(i, "file_id is not supported in a plan")
+		}
 		e.Ref = strings.TrimSpace(e.Ref)
 		if e.ParentID != nil {
 			c.wrong(i, "Use parent, not parent_id")

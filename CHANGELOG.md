@@ -7,6 +7,12 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- Agents can upload long Markdown texts (`.md`, `.markdown` or `.txt`, up to 500,000 bytes UTF-8 without NUL; a leading BOM is dropped) with `prepare_upload` and pass the file ID as `file_id` to `create_page`, `update_page`, `create_task` and `update_task` (and the matching REST `POST`/`PATCH` endpoints) instead of repeating the text in a tool call. The file is consumed when saved and kept if the save fails.
+- `get_page` and `get_task` accept `download: true` over MCP to return a one-use 10-minute download link (`GET /api/v1/downloads/{token}`, always served as an attachment with a safe file name) instead of sending the page text, HTML source or task description into the context.
+- `get_page` with `outline: true` now returns `h1` to `h6` headings for HTML pages (skipping comments, `script`, `style`, `noscript`, `textarea` and `template`); `section` continues to refuse and points to `source_offset`.
+
 ## [2.4.9] - 2026-12-27
 
 **When you update:**

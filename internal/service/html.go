@@ -1,10 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"html"
 	"io"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"unicode"
@@ -267,56 +269,212 @@ func appendCleanText(b *strings.Builder, raw string, flushGap func(), spacePendi
 	}
 }
 
-// loadedHTML is an uploaded HTML file read before a database transaction starts.
-type loadedHTML struct {
+// HTMLOutline returns the headings (h1 to h6) of an HTML document in the same
+// "# Text" form as PageDetail.Outline. Headings inside comments, script, style,
+// noscript, textarea and template blocks are skipped.
+func HTMLOutline(src string) []string {
+	out := []string{}
+	i := 0
+	headingLevel := 0
+	var heading strings.Builder
+	templateDepth := 0
+	skipUntil := ""
+
+	flushHeading := func() {
+		if headingLevel == 0 {
+			return
+		}
+		if text := strings.Join(strings.Fields(heading.String()), " "); text != "" {
+			out = append(out, strings.Repeat("#", headingLevel)+" "+text)
+		}
+		headingLevel = 0
+		heading.Reset()
+	}
+	appendHeadingText := func(raw string) {
+		if headingLevel == 0 {
+			return
+		}
+		heading.WriteString(html.UnescapeString(raw))
+	}
+
+	for i < len(src) {
+		if skipUntil != "" {
+			end := findEndTag(src[i:], skipUntil)
+			if end < 0 {
+				break
+			}
+			i += end
+			skipUntil = ""
+			continue
+		}
+		next := strings.IndexByte(src[i:], '<')
+		if next < 0 {
+			if templateDepth == 0 {
+				appendHeadingText(src[i:])
+			}
+			break
+		}
+		if next > 0 && templateDepth == 0 {
+			appendHeadingText(src[i : i+next])
+		}
+		i += next
+		if strings.HasPrefix(src[i:], "<!--") {
+			if closeIdx := strings.Index(src[i+4:], "-->"); closeIdx >= 0 {
+				i += 4 + closeIdx + 3
+			} else {
+				break
+			}
+			continue
+		}
+		if i+1 >= len(src) {
+			break
+		}
+		if src[i+1] == '!' || src[i+1] == '?' {
+			end := skipTagStartEnd(src[i+2:])
+			if end < 0 {
+				break
+			}
+			i += 2 + end + 1
+			continue
+		}
+		closing := src[i+1] == '/'
+		nameStart := i + 1
+		if closing {
+			nameStart++
+		}
+		nameEnd := nameStart
+		for nameEnd < len(src) && isTagNameByte(src[nameEnd]) {
+			nameEnd++
+		}
+		if nameEnd == nameStart {
+			if templateDepth == 0 {
+				appendHeadingText("<")
+			}
+			i++
+			continue
+		}
+		tag := strings.ToLower(src[nameStart:nameEnd])
+		tagClose := skipTagStartEnd(src[nameEnd:])
+		if tagClose < 0 {
+			break
+		}
+		selfClosing := isSelfClosing(src[nameEnd : nameEnd+tagClose])
+		i = nameEnd + tagClose + 1
+
+		if tag == "template" {
+			if closing {
+				if templateDepth > 0 {
+					templateDepth--
+				}
+			} else if !selfClosing {
+				templateDepth++
+			}
+			continue
+		}
+		if !closing && (isSkippedTag(tag) || tag == "textarea") {
+			if !selfClosing {
+				skipUntil = tag
+			}
+			continue
+		}
+		if templateDepth > 0 {
+			continue
+		}
+		if len(tag) == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6' {
+			lvl := int(tag[1] - '0')
+			if closing {
+				if headingLevel == lvl {
+					flushHeading()
+				}
+			} else if !selfClosing {
+				flushHeading()
+				headingLevel = lvl
+			}
+			continue
+		}
+		if headingLevel > 0 && isBlockTag(tag) {
+			heading.WriteByte(' ')
+		}
+	}
+	flushHeading()
+	return out
+}
+
+// loadedTextFile is an uploaded text or HTML file read before a database transaction starts.
+type loadedTextFile struct {
 	id     string
 	sha256 string
 	body   string
-	pageID *string
 }
 
-// readHTMLFile checks read/write rights and loads an uploaded HTML file outside
-// a transaction so object storage reads never hold database locks.
-func (s *Service) readHTMLFile(ctx context.Context, a Actor, workspaceID, pageID, fileID string) (loadedHTML, error) {
+// readTextFile checks read/write rights and loads an uploaded HTML or Markdown
+// file outside a transaction so object storage reads never hold database locks.
+func (s *Service) readTextFile(ctx context.Context, a Actor, workspaceID, pageID, issueID, fileID string, markdown bool) (loadedTextFile, error) {
 	if a.UserID == "" {
-		return loadedHTML{}, errSignIn
+		return loadedTextFile{}, errSignIn
 	}
 	q := s.DB.Q()
 	var f File
 	if err := q.Get(ctx, &f, `SELECT * FROM files WHERE id = ?`, fileID); err != nil {
-		return loadedHTML{}, orNotFound(err)
+		return loadedTextFile{}, orNotFound(err)
 	}
-	if err := checkHTMLFileSource(ctx, q, a, f, workspaceID, pageID); err != nil {
-		return loadedHTML{}, err
+	if err := checkTextFileSource(ctx, q, a, f, workspaceID, pageID, issueID); err != nil {
+		return loadedTextFile{}, err
 	}
-	if f.Size > maxHTMLBody {
-		return loadedHTML{}, fail(http.StatusRequestEntityTooLarge, "too_large", "The HTML page is too large (max 2 MB)")
+	if err := checkTextFileKind(f, markdown); err != nil {
+		return loadedTextFile{}, err
+	}
+	limit := maxHTMLBody
+	tooLargeMsg := "The HTML page is too large (max 2 MB)"
+	badUTF8Msg := "The HTML file must be text in UTF-8"
+	if markdown {
+		limit = maxBody
+		tooLargeMsg = "The text file is too large (max 500,000 bytes)"
+		badUTF8Msg = "The text file must be text in UTF-8"
+	}
+	if f.Size > int64(limit) {
+		return loadedTextFile{}, fail(http.StatusRequestEntityTooLarge, "too_large", tooLargeMsg)
 	}
 	content, err := s.openStoredFile(ctx, f)
 	if err != nil {
-		return loadedHTML{}, err
+		return loadedTextFile{}, err
 	}
 	defer content.Close()
-	raw, err := io.ReadAll(io.LimitReader(content, maxHTMLBody+1))
+	raw, err := io.ReadAll(io.LimitReader(content, int64(limit)+1))
 	if err != nil {
-		return loadedHTML{}, err
+		return loadedTextFile{}, err
 	}
-	if len(raw) > maxHTMLBody {
-		return loadedHTML{}, fail(http.StatusRequestEntityTooLarge, "too_large", "The HTML page is too large (max 2 MB)")
+	if len(raw) > limit {
+		return loadedTextFile{}, fail(http.StatusRequestEntityTooLarge, "too_large", tooLargeMsg)
 	}
 	if !utf8.Valid(raw) || slices.Contains(raw, 0) {
-		return loadedHTML{}, invalid("The HTML file must be text in UTF-8")
+		return loadedTextFile{}, invalid(badUTF8Msg)
 	}
-	return loadedHTML{id: f.ID, sha256: f.SHA256, body: string(raw), pageID: f.PageID}, nil
+	if markdown {
+		raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
+	}
+	return loadedTextFile{id: f.ID, sha256: f.SHA256, body: string(raw)}, nil
 }
 
-// checkHTMLFileSource ensures fileID is either a waiting upload of the caller
-// in the same workspace or a file attached to the exact HTML page being updated.
-func checkHTMLFileSource(ctx context.Context, q *store.Q, a Actor, f File, workspaceID, pageID string) error {
-	if f.IssueID != nil || f.TemplateID != nil || f.StandardID != nil || f.WorkspaceID == nil || *f.WorkspaceID != workspaceID {
+// checkTextFileKind checks the filename extension for Markdown file_id imports.
+func checkTextFileKind(f File, markdown bool) error {
+	if !markdown {
+		return nil
+	}
+	switch strings.ToLower(path.Ext(f.Name)) {
+	case ".md", ".markdown", ".txt":
+		return nil
+	}
+	return invalid("file_id must refer to a .md, .markdown or .txt file")
+}
+
+// checkTextFileSource ensures fileID is either a waiting upload of the caller
+// in the same workspace or a file attached to the exact page or issue being updated.
+func checkTextFileSource(ctx context.Context, q *store.Q, a Actor, f File, workspaceID, pageID, issueID string) error {
+	if f.TemplateID != nil || f.StandardID != nil || f.WorkspaceID == nil || *f.WorkspaceID != workspaceID {
 		return errNotFound
 	}
-	if f.PageID == nil {
+	if f.PageID == nil && f.IssueID == nil {
 		own, err := a.owns(ctx, q, f.UploadedBy)
 		if err != nil {
 			return err
@@ -329,15 +487,21 @@ func checkHTMLFileSource(ctx context.Context, q *store.Q, a Actor, f File, works
 		}
 		return nil
 	}
-	if pageID == "" || *f.PageID != pageID {
+	if f.PageID != nil {
+		if f.IssueID != nil || pageID == "" || *f.PageID != pageID {
+			return errNotFound
+		}
+		return nil
+	}
+	if issueID == "" || *f.IssueID != issueID {
 		return errNotFound
 	}
 	return nil
 }
 
-// consumeHTMLFile re-checks the uploaded HTML file inside the write transaction
+// consumeTextFile re-checks the uploaded file inside the write transaction
 // and deletes the staging file row so it does not stay listed as an attachment.
-func consumeHTMLFile(ctx context.Context, q *store.Q, a Actor, workspaceID, pageID string, loaded loadedHTML) error {
+func consumeTextFile(ctx context.Context, q *store.Q, a Actor, workspaceID, pageID, issueID string, loaded loadedTextFile, markdown bool) error {
 	if err := q.Lock(ctx, "files", loaded.id); err != nil {
 		return err
 	}
@@ -348,7 +512,10 @@ func consumeHTMLFile(ctx context.Context, q *store.Q, a Actor, workspaceID, page
 	if f.SHA256 != loaded.sha256 {
 		return errStale
 	}
-	if err := checkHTMLFileSource(ctx, q, a, f, workspaceID, pageID); err != nil {
+	if err := checkTextFileSource(ctx, q, a, f, workspaceID, pageID, issueID); err != nil {
+		return err
+	}
+	if err := checkTextFileKind(f, markdown); err != nil {
 		return err
 	}
 	return q.Exec(ctx, `DELETE FROM files WHERE id = ?`, f.ID)

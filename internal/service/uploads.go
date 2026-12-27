@@ -1,9 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -52,7 +55,7 @@ type UploadTicket struct {
 
 func uploadNext(url string) string {
 	return "Send the bytes with: curl -sS --fail-with-body --data-binary \"@FILE\" '" + url +
-		"' (curl.exe in PowerShell). Then put markdown from the answer in text, or pass its id as file_id for an HTML page."
+		"' (curl.exe in PowerShell). Then put markdown from the answer in text, or pass its id as file_id to create_page/update_page/create_task/update_task (.md/.markdown/.txt, or HTML for HTML pages)."
 }
 
 const fileTicketColumns = `token_hash, kind, key_id, expires_at, actor_workspace_id, actor_program, signer_user_id, signer_name, file_id, workspace_id, project_id, issue_id, page_id, template_id, standard_id, file_name, file_size`
@@ -235,6 +238,36 @@ func downloadNext(url string) string {
 	return "Save it once with: curl -sS --fail-with-body -o 'FILE' '" + url + "' (curl.exe in PowerShell); FILE is a new path you choose. Works once within 10 minutes without your key; HEAD checks without using it."
 }
 
+type textContent struct {
+	*bytes.Reader
+	size int64
+}
+
+func (c textContent) Close() error { return nil }
+func (c textContent) Size() int64  { return c.size }
+
+func textDownloadFile(name, mimeType, body string, updatedAt int64) (File, files.Content) {
+	sum := sha256.Sum256([]byte(body))
+	raw := []byte(body)
+	size := int64(len(raw))
+	return File{
+		Name:      name,
+		MimeType:  mimeType,
+		Size:      size,
+		SHA256:    hex.EncodeToString(sum[:]),
+		CreatedAt: updatedAt,
+	}, textContent{Reader: bytes.NewReader(raw), size: size}
+}
+
+func (s *Service) issueDownloadTicket(ctx context.Context, t fileTicket) (DownloadTicket, error) {
+	token, expires, err := s.putTicket(ctx, t, s.clock(), downloadLifetime, maxOpenDownloads, "Too many download links are open for this key. Wait for one to expire or use it")
+	if err != nil {
+		return DownloadTicket{}, err
+	}
+	url := strings.TrimSuffix(s.Cfg.BaseURL, "/") + "/api/v1/downloads/" + token
+	return DownloadTicket{DownloadURL: url, ExpiresAt: expires.UnixMilli(), Method: "GET", Next: downloadNext(url)}, nil
+}
+
 // PrepareDownload checks read access to fileID and returns a one-use link.
 func (s *Service) PrepareDownload(ctx context.Context, a Actor, fileID string) (DownloadTicket, error) {
 	if a.KeyID == "" || a.UserID == "" || !a.allows(ScopeRead) {
@@ -253,12 +286,37 @@ func (s *Service) PrepareDownload(ctx context.Context, a Actor, fileID string) (
 	t := newFileTicket(ticketDownload, a)
 	t.FileID, t.WorkspaceID, t.ProjectID = f.ID, deref(f.WorkspaceID), c.ProjectID
 	t.IssueID, t.PageID, t.TemplateID, t.StandardID = deref(f.IssueID), deref(f.PageID), deref(f.TemplateID), deref(f.StandardID)
-	token, expires, err := s.putTicket(ctx, t, s.clock(), downloadLifetime, maxOpenDownloads, "Too many download links are open for this key. Wait for one to expire or use it")
+	return s.issueDownloadTicket(ctx, t)
+}
+
+// PreparePageDownload checks read access to pageID and returns a one-use link
+// that serves the page's Markdown or raw HTML source as an attachment.
+func (s *Service) PreparePageDownload(ctx context.Context, a Actor, pageID string) (DownloadTicket, error) {
+	if a.KeyID == "" || a.UserID == "" || !a.allows(ScopeRead) {
+		return DownloadTicket{}, errForbidden
+	}
+	p, sp, err := s.page(ctx, s.DB.Q(), a, pageID, canRead)
 	if err != nil {
 		return DownloadTicket{}, err
 	}
-	url := strings.TrimSuffix(s.Cfg.BaseURL, "/") + "/api/v1/downloads/" + token
-	return DownloadTicket{DownloadURL: url, ExpiresAt: expires.UnixMilli(), Method: "GET", Next: downloadNext(url)}, nil
+	t := newFileTicket(ticketDownload, a)
+	t.WorkspaceID, t.ProjectID, t.PageID = sp.WorkspaceID, deref(sp.ProjectID), p.ID
+	return s.issueDownloadTicket(ctx, t)
+}
+
+// PrepareIssueDownload checks read access to ref and returns a one-use link
+// that serves the issue's Markdown description as an attachment.
+func (s *Service) PrepareIssueDownload(ctx context.Context, a Actor, ref string) (DownloadTicket, error) {
+	if a.KeyID == "" || a.UserID == "" || !a.allows(ScopeRead) {
+		return DownloadTicket{}, errForbidden
+	}
+	is, acc, err := s.issue(ctx, s.DB.Q(), a, ref, canRead)
+	if err != nil {
+		return DownloadTicket{}, err
+	}
+	t := newFileTicket(ticketDownload, a)
+	t.WorkspaceID, t.ProjectID, t.IssueID = acc.Project.WorkspaceID, is.ProjectID, is.ID
+	return s.issueDownloadTicket(ctx, t)
 }
 
 // ticketActor reloads the key of the caller. Revoked keys, stopped agents and
@@ -313,6 +371,46 @@ func (s *Service) DownloadFile(ctx context.Context, token, ip string, consume bo
 		return File{}, nil, err
 	}
 	q := s.DB.Q()
+	if ticket.FileID == "" {
+		var f File
+		var content files.Content
+		switch {
+		case ticket.PageID != "" && ticket.IssueID == "":
+			p, sp, err := s.page(ctx, q, actor, ticket.PageID, canRead)
+			if err != nil {
+				failUse(err)
+				return File{}, nil, err
+			}
+			if sp.WorkspaceID != ticket.WorkspaceID || deref(sp.ProjectID) != ticket.ProjectID || p.ID != ticket.PageID {
+				failUse(errDownloadGone)
+				return File{}, nil, errDownloadGone
+			}
+			ext, mimeType := ".md", "text/markdown; charset=utf-8"
+			if p.Kind == pageKindHTML {
+				ext, mimeType = ".html", "text/html; charset=utf-8"
+			}
+			f, content = textDownloadFile(safeName(p.Title)+ext, mimeType, p.Body, p.UpdatedAt)
+		case ticket.IssueID != "" && ticket.PageID == "":
+			is, acc, err := s.issue(ctx, q, actor, ticket.IssueID, canRead)
+			if err != nil {
+				failUse(err)
+				return File{}, nil, err
+			}
+			if acc.Project.WorkspaceID != ticket.WorkspaceID || is.ProjectID != ticket.ProjectID || is.ID != ticket.IssueID {
+				failUse(errDownloadGone)
+				return File{}, nil, errDownloadGone
+			}
+			f, content = textDownloadFile(safeName(is.Key)+".md", "text/markdown; charset=utf-8", is.Description, is.UpdatedAt)
+		default:
+			failUse(errDownloadGone)
+			return File{}, nil, errDownloadGone
+		}
+		if consume {
+			s.finishTicket(ctx, ticket.TokenHash)
+		}
+		noteActor(ctx, actor)
+		return f, content, nil
+	}
 	f, c, err := s.file(ctx, q, actor, ticket.FileID, canRead)
 	if err != nil {
 		failUse(err)

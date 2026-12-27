@@ -428,13 +428,13 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   `![name](url)` for pictures and `[name](url)` for other files, the name escaped for Markdown.
   The rights of the key are checked again at upload time. Keys may have 20 open links at once,
   and an address may make 30 wrong attempts in 15 minutes.
-- `GET /downloads/{token}` is the link that `get_file` gives an agent for files it cannot show
-  inline. It needs no session or key, ignores cookies and sends no CORS headers. It always sends
-  the whole file as an attachment with `Cache-Control: no-store`, `Accept-Ranges: none` and the
+- `GET /downloads/{token}` is the link that `get_file`, `get_page` (`download: true`), and `get_task` (`download: true`) give an agent for files it cannot show
+  inline or for downloading a page's text (Markdown or raw HTML source) or a task's description without putting it into context. It needs no session or key, ignores cookies and sends no CORS headers. It always sends
+  the whole content as an attachment with a safe file name, `Cache-Control: no-store`, `Accept-Ranges: none` and the
   same safe headers as `GET /files/{id}`, ignoring `Range` and conditional request headers. A link is valid for 10 minutes and has one `GET`; `HEAD` checks without
   using it up, and parallel uses are refused. Unknown, used, expired and moved links all answer
   410 `expired`. The rights of the key and its owner are checked again at download time, and
-  deleted or moved files are refused. Keys may have 20 open links at once, and an address may
+  deleted or moved files/pages/issues are refused. Keys may have 20 open links at once, and an address may
   make 30 wrong attempts in 15 minutes.
 - A file of a template or standard stays as long as that does. It can be read by whoever can read
   the template, or the standard in any project. When the text of an issue, comment or page is
@@ -839,7 +839,7 @@ Multi-value filters are comma separated.
   Ties go by `rank`, then ID.
 
 ```ts
-IssueInput = {title, description, type_id, status_id, priority, assignee_id, parent_id, sprint_id, repo_id, repo_none, estimate, start_date, due_date,
+IssueInput = {title, description, file_id?, type_id, status_id, priority, assignee_id, parent_id, sprint_id, repo_id, repo_none, estimate, start_date, due_date,
   recurrence, label_ids: string[], add_label_ids: string[], remove_label_ids: string[], fields: {[field_id]: value},
   release_ids: string[], archived: boolean, revision, page_id, handover: {done, not_done, location, watch_out}, done_reason}
 Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, repo_id: id|null, repo_none: boolean, active_branch: string, title, priority: "none"|"low"|"medium"|"high"|"urgent",
@@ -1051,7 +1051,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   keys, at most 500 in all entries together. `parent_id` is refused in an entry. All that is wrong comes in one 422 `invalid`, whose `detail` has a line for each entry with every
   input that is wrong. What a rule says about a whole entry, such as the standard of its type, comes once its inputs are right. How an entry fits below
   a refused one is not checked, and the last line says so. The same call by the same account again makes nothing and answers with the same issues and
-  `already_created: true`, while the main one is neither finished nor in the trash. Those that are in the trash meanwhile are left out. Whoever got one of
+  `already_created: true`, while the main one is neither finished nor in the trash. Those that are in the trash meanwhile are left out. `file_id` is refused in `plan` (and in `/issues/bulk`). Whoever got one of
   the issues, and the owner of an agent that needs approval first, is told once (`issue.planned`),
   agents are asked to start as always, and mentions in the texts tell nobody.
 - `/undo` takes back what the caller changed within the last hour, by up to 20 values of the header `Kura-Change`: status, priority, assignee, sprint, dates,
@@ -1578,6 +1578,7 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
   the last of their numbers, so numbers can be missing. In the history of an issue they are one entry,
   unless a webhook hears of its changes. There, changes with a key are kept apart from those of its person.
 - `GET /spaces/{id}/export` exports Markdown pages as `.md` files and HTML pages as standalone `.html` files (with optional `_meta.json` for HTML page metadata).
+- `file_id` on `POST /spaces/{id}/pages`, `PATCH /pages/{id}`, `POST /projects/{id}/issues` and `PATCH /issues/{issue}` reads an uploaded text file (a waiting upload of the caller in the same workspace, or a file attached to the exact page or issue being updated) as `body` or `description` and consumes the file row when saved (rolling back keeps the file on error, such as 409 `stale`). For Markdown pages and issues, the filename must end in `.md`, `.markdown` or `.txt` (case-insensitive), the content must be valid UTF-8 without NUL bytes and at most 500,000 bytes (a leading UTF-8 BOM is dropped), and `file_id` cannot be combined with `body`/`description`, `edits`, or `section`. `file_id` is refused on `/issues/bulk` and `/projects/{id}/issues/plan`.
 - Standalone HTML pages are created with `kind: "html"` (chosen at creation and never changed) using `body` (up to 2 MB UTF-8) or `file_id` (an uploaded HTML file in the same workspace, consumed when saved). `POST /spaces/{id}/pages` and `PATCH /pages/{id}` allow JSON bodies up to 6 MB for escaped HTML. HTML pages cannot use templates, skills, or `edits`/`section` updates, never get `standard_missing` marks, do not parse Markdown mentions/links, and are served from `GET /html-pages/{id}` with the same read rights as `GET /pages/{id}`, `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: no-referrer`, `Cache-Control: private, no-store`, and no cookies. A browser request with `Sec-Fetch-Dest: document` redirects (302) to `/p/{id}` so HTML pages open inside Kura rather than as a bare top-level tab; iframe and non-document requests receive the HTML document. Markdown pages answer 404 there. The app's CSP sets `frame-src` only to `<base_url>/api/v1/html-pages/`.
 - A page and an issue have at most one link, with one `origin`. Saving a text adds `mention`
   links and removes those it no longer needs; `manual` and `created_from` links stay. POST
@@ -2272,7 +2273,7 @@ follow the rules of this document and call the same services. `task_id` takes an
   12 KB at most, its description included. `cut` says for each part that did not fit how much is there
   and which tool reads the rest. Without `include` nothing is cut, and `handover_at` and `handover_count` say when there are notes.
 - `update_task` takes `handover: {done, not_done, where, watch_out}`, a new note.
-- `get_task` accepts `task_id` or standalone `question_id` (marking seen when an answering agent opens it). On tasks, `question` is `{id, project_id?, state, by, at, question, explanation?, options?, for_person?, for?, passed_on_by?, holds?, waits_for_asker?, seen_at?, seen_by?, closed_reason?, texts?, answer?, answered_by?, answered_at?}` (the open holding one, else newest open, else newest), with `open_questions` listing all open questions when more than one exists. `ask_question` answers `{question?, plan?, next?}`.
+- `get_task` accepts `task_id` or standalone `question_id` (marking seen when an answering agent opens it), or `task_id` with `download: true` (cannot be combined with `include` or `question_id`) to answer with `{..., size, download_url, expires_at, method, next}` for its description instead of the text. On tasks, `question` is `{id, project_id?, state, by, at, question, explanation?, options?, for_person?, for?, passed_on_by?, holds?, waits_for_asker?, seen_at?, seen_by?, closed_reason?, texts?, answer?, answered_by?, answered_at?}` (the open holding one, else newest open, else newest), with `open_questions` listing all open questions when more than one exists. `ask_question` answers `{question?, plan?, next?}`.
 - `get_task` and `claim_task` have `plan: {state: "needed"|"waiting"|"approved"|"sent_back", by?, at?, plan?, for_person?, for?, passed_on_by?, answer?, answered_by?, answered_at?,
   next?}` when there is one or an agent has to hand one in, and not one that was taken back, and `stopped: {by?, at, note}` when a person stopped the agent.
 - `update_task` takes `doing`, the `line` of the run. Alone it answers `{key, doing}`. When it could not be kept beside another change, `next` says why.
@@ -2348,8 +2349,9 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `prepare_upload` checks the target, the write scope and `size` (more than 0 and at most
   `max_upload_bytes`), and answers `{upload_url, expires_at, method: "POST", next}`. `next` has a curl
   example, `curl -sS --fail-with-body --data-binary "@FILE" 'URL'` (`curl.exe` in PowerShell), and
-  says that `markdown` from the upload's answer goes where the picture or file should show: in a
-  description, comment or page.
+  says that `markdown` from the upload's answer goes where the picture or file should show (in a
+  description, comment or page), or its `id` goes as `file_id` to `create_page`, `update_page`,
+  `create_task`, or `update_task` (`.md`, `.markdown`, or `.txt` for Markdown, or HTML for HTML pages).
   At most one of `task_id` and `page_id` is given; with neither it is a file for a workspace or a
   text that is not saved yet. The upload is stored as if the agent attached it through MCP, and the
   rights are checked again when the bytes arrive.
@@ -2360,12 +2362,11 @@ follow the rules of this document and call the same services. `task_id` takes an
 - Pages in answers, also those of `search`, have `confirmed: {by?, at, changed}` when a person confirmed them, and `replaced_by: {id, title}` when
   another page took their place, or `{}` when the caller cannot read that one. The `pages` of a task have only `replaced_by`. `get_page` then begins with a `note`
   that says so. `update_page` takes `replaced_by`, an ID, and empty clears it. No tool confirms a page.
-- `get_page` takes `outline` and `section` (a heading, or its address such as `#setup-1`). It then answers the page without its text, but with
-  `outline: string[]`, the headings with their marks, or `section: {heading, text}`.
-- `update_page` takes one of `body`, `edits: {old, new}[]` (at most 100) and `section: {heading, text}`, and
-  `update_task` one of `description`, `edits` and `section`. All edits apply or none. No match, several
+- `get_page` takes `outline`, `section` (a heading, or its address such as `#setup-1`), `source_offset`/`source_limit` (HTML), or `download: true`. With `outline` it answers the page without its text and with `outline: string[]` (including `h1` to `h6` on HTML pages, skipping comments, `script`, `style`, `noscript`, `textarea` and `template`); `section` returns `section: {heading, text}` on Markdown pages and refuses HTML pages naming `source_offset`. With `download: true` (not combined with `outline`, `section`, `source_offset` or `source_limit`) it answers `{..., space_id, revision, size, download_url, expires_at, method, next}` without the text.
+- `update_page` takes one of `body`, `file_id`, `edits: {old, new}[]` (at most 100) and `section: {heading, text}`, and
+  `update_task` one of `description`, `file_id`, `edits` and `section`. All edits apply or none. No match, several
   matches and edits that overlap are `invalid`. With `revision`, a text that has changed is `stale`. A change of a part
-  makes a new version like any other. Only the tools have these; `PATCH` takes the whole text.
+  makes a new version like any other. `create_page` and `create_task` also take `file_id` (refused in `plan` entries and `update_tasks`). Only the tools have `edits` and `section`; `PATCH` takes `body`/`description` or `file_id`.
 - In the tools, `standards_enabled` and `enabled` are also true when only dates are asked for. Then nothing
   but `start_date` and `due_date` is required. `dates_for_tasks_created_from` is there when the dates hold from
   another time than the rest.
