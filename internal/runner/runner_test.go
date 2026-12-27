@@ -136,7 +136,6 @@ type fakeServer struct {
 	stepsCode     string
 	endStatus     int
 	gitPushMerged bool
-	gitTokenHook  func(w http.ResponseWriter, r *http.Request, req GitTokenRequest) bool
 	failOutage    atomic.Bool
 	gitToken      string
 	endCh         chan EndRequest
@@ -298,11 +297,7 @@ func (fs *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		fs.gitReqs = append(fs.gitReqs, req)
 		tok := fs.gitToken
 		merged := fs.gitPushMerged
-		hook := fs.gitTokenHook
 		fs.mu.Unlock()
-		if hook != nil && hook(w, r, req) {
-			return
-		}
 		if merged && req.For == "push" {
 			fs.writeProblem(w, http.StatusConflict, "branch_merged", "The pull request for this branch was already merged; nothing was pushed")
 			return

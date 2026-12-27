@@ -3,3 +3,6 @@
 
 ALTER TABLE agent_jobs ADD COLUMN unpushed_files TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE agent_jobs ADD COLUMN unpushed_files_more BIGINT NOT NULL DEFAULT 0 CHECK (unpushed_files_more >= 0);
+
+-- Every reading of a repository looks for reports that wait for a merge.
+CREATE INDEX agent_jobs_unpushed_files ON agent_jobs (repo_id) WHERE unpushed_files <> '[]';
