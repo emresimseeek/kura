@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Changed
+
+- Agents can omit ready answers (`options`) when asking a named person (`to` / `to_user_id`), on a task or on a project alone. Such a question shows no empty choices and opens directly with the answer field. Without a named person, two to four ready answers stay required, and one option or more than four stays refused.
+
 ### Fixed
 
 - An agent's pull request whose branch was cleanly updated from the base branch outside Kura (for example with GitHub's "Update branch" button) now continues CI checks and review while keeping existing approval rules and without allowing automatic merge of unpushed commits. Other outside commits are recorded once on the issue history with the short commit SHA and next step instead of leaving the issue silent.

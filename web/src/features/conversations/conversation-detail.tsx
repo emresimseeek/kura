@@ -377,7 +377,11 @@ function QuestionConversationView({
                   canAskBack={perspective.canAskBack && !askedForMe}
                   canNote={askedForMe && !perspective.waitsForAsker}
                   layout="conversation"
-                  placeholder={t("conversations.question.ownPlaceholder")}
+                  placeholder={
+                    question.options.length > 0
+                      ? t("conversations.question.ownPlaceholder")
+                      : undefined
+                  }
                   onSend={onBeforeSettle}
                   onSuccess={onSettled}
                 />

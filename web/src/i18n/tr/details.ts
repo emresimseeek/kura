@@ -337,6 +337,8 @@ export const details: Record<string, string> = {
   "The handover note is empty": "Devir notu boş",
   "A question needs two to four ready answers":
     "Bir soruda iki ile dört arasında hazır cevap olmalı",
+  "A question needs two to four ready answers, or a named person":
+    "Bir soruda iki ile dört arasında hazır cevap olmalı ya da bir kişi belirtilmeli",
   "Two ready answers are the same": "Hazır cevaplardan ikisi aynı",
   "A plan has no explanation and no ready answers": "Planın açıklaması ve hazır cevapları olmaz",
   "Give a question or a plan, not both": "Ya bir soru ya da bir plan ver, ikisini birden değil",

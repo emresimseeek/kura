@@ -334,3 +334,84 @@ func TestQuestionToUser(t *testing.T) {
 		e.needsAre(e.owner)
 	})
 }
+
+func TestOpenQuestionWithoutOptions(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		nora := e.join("Nora", "member")
+		f := e.runnerSetup("OpenQBox", worksForMembers)
+		above := f.bot
+		mid := e.runnerAgent(e.owner, "Mid")
+		must(e.SetAgentSetup(ctx, e.owner, mid.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		nAbove := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Top", AgentID: above.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Mid", AgentID: mid.UserID, ParentID: &nAbove.ID}))(t)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(10))}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, above.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, Enabled: true,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsAnswer: ptr(answerAbove)}))(t)
+		aboveKey, _ := activeJobActor(t, e, f, above, e.p.ID)
+		hook, _ := e.hook(nowhere, "", mid.UserID, wakeKinds...)
+
+		is := e.issue("Missing or fault?", IssueInput{})
+		must(e.ClaimIssue(ctx, mid, is.ID, ClaimInput{}))(t)
+
+		// Without a named person, empty options stay refused (even with for_person).
+		for _, in := range []QuestionInput{
+			{Body: "Anything missing?"},
+			{Body: "Anything missing?", Options: []string{}},
+			{Body: "Anything missing?", ForPerson: true},
+			// One option or more than four stays refused even with a named person.
+			{Body: "Anything missing?", Options: []string{"Yes"}, ToUserID: nora.UserID},
+			{Body: "Anything missing?", Options: []string{"1", "2", "3", "4", "5"}, ToUserID: nora.UserID},
+		} {
+			e.refused(skip(e.AskQuestion(ctx, mid, is.ID, in)), "invalid")
+		}
+		e.refused(skip(e.AskProjectQuestion(ctx, mid, e.p.ID, QuestionInput{
+			Body: "Anything missing?", Options: []string{"Only one"}, ToUserID: nora.UserID,
+		})), "invalid")
+
+		// On an issue with to_user_id and no options, it is stored as [] and answered with text.
+		qIssue := must(e.AskQuestion(ctx, mid, is.ID, QuestionInput{
+			Body: "Is there anything missing in Kura?", ToUserID: e.owner.UserID,
+		}))(t)
+		if qIssue.Options == nil || len(qIssue.Options) != 0 || qIssue.OptionsRaw != "[]" {
+			t.Fatalf("expected empty slice and [] JSON, got options=%#v raw=%q", qIssue.Options, qIssue.OptionsRaw)
+		}
+		reloaded := must(e.Question(ctx, e.owner, qIssue.ID))(t)
+		if reloaded.Options == nil || len(reloaded.Options) != 0 {
+			t.Fatalf("reloaded issue question options = %#v, want []", reloaded.Options)
+		}
+		// Passing on does not change empty options.
+		passed := must(e.AnswerQuestionAsAgent(ctx, aboveKey, is.ID, "Please check", true, nora.UserID))(t)
+		if passed.Options == nil || len(passed.Options) != 0 || passed.OptionsRaw != "[]" {
+			t.Fatalf("passed question options = %#v raw=%q, want []", passed.Options, passed.OptionsRaw)
+		}
+		// Text answer reaches the asker (comment + wake webhook).
+		answered := must(e.AnswerQuestion(ctx, nora, qIssue.ID, "Search needs date filters"))(t)
+		if answered.State != "answered" || deref(answered.Answer) != "Search needs date filters" {
+			t.Fatalf("answered = %+v", answered)
+		}
+		sent := e.queued(hook)
+		if got := kinds(sent); got != "agent.assigned" || deref(sent[0].CommentID) != deref(answered.CommentID) {
+			t.Errorf("answer sent %+v, want agent.assigned with comment %s", sent, deref(answered.CommentID))
+		}
+
+		// On a project alone with to_user_id and no options, it is stored as [] and answered with text.
+		qProj := must(e.AskProjectQuestion(ctx, mid, e.p.ID, QuestionInput{
+			Body: "Anything else before launch?", ToUserID: nora.UserID,
+		}))(t)
+		if qProj.Options == nil || len(qProj.Options) != 0 || qProj.OptionsRaw != "[]" {
+			t.Fatalf("project question options = %#v raw=%q, want []", qProj.Options, qProj.OptionsRaw)
+		}
+		answeredProj := must(e.AnswerQuestion(ctx, nora, qProj.ID, "Looks good"))(t)
+		if answeredProj.State != "answered" || deref(answeredProj.Answer) != "Looks good" {
+			t.Fatalf("answered project question = %+v", answeredProj)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.kind = 'question.answered' AND ev.new_value = ? AND n.user_id = ?`, qProj.ID, mid.UserID); n != 1 {
+			t.Errorf("expected 1 question.answered notice for asker, got %d", n)
+		}
+	})
+}

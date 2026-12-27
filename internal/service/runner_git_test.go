@@ -1893,7 +1893,7 @@ func TestOutsidePullHeadCleanMergeAndForeignCommit(t *testing.T) {
 			t.Fatal("foreign commit pinned by review job must not create agent_pr_events")
 		}
 
-		// 3f. An author job that ended with head_sha of its push (without RunnerPullRequest)
+		// 3f. An author job that ended with pushed_head_sha of its push (without RunnerPullRequest)
 		//     must not record issue.pull_outside_commit, including when StopAgentJob ran first.
 		isEnd, prEnd, brEnd, hEnd1 := openPR("Author end without PR report", inProgress)
 		passCI(hEnd1)
@@ -1907,14 +1907,20 @@ func TestOutsidePullHeadCleanMergeAndForeignCommit(t *testing.T) {
 		rjEnd := f.handoffOne("inst-1")
 		hEnd2 := repo.CommitWithFiles(brEnd, "bot", "Pushed without openPR", github.CommitFile{SHA: "end2", Filename: "end2.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package end2"})
 		repo.SetPullHead(prEnd, hEnd2)
-		e.ok(e.RunnerEnd(ctx, f.ra, rjEnd.ID, RunnerEndInput{Attempt: rjEnd.Attempt, Outcome: "done", HeadSHA: hEnd2}))
+		e.refused(e.RunnerEnd(ctx, f.ra, rjEnd.ID, RunnerEndInput{Attempt: rjEnd.Attempt, Outcome: "done", PushedHeadSHA: "not-a-sha"}), "invalid")
+		e.ok(e.RunnerEnd(ctx, f.ra, rjEnd.ID, RunnerEndInput{Attempt: rjEnd.Attempt, Outcome: "done", HeadSHA: hEnd2, PushedHeadSHA: hEnd2}))
+		var endPushed string
+		e.ok(e.DB.Q().Get(ctx, &endPushed, `SELECT pushed_head_sha FROM agent_jobs WHERE id = ?`, rjEnd.ID))
+		if endPushed != hEnd2 {
+			t.Fatalf("expected author job pushed_head_sha=%s, got %q", hEnd2, endPushed)
+		}
 		passCI(hEnd2)
 		readAgain()
 		if outsideEvents(isEnd.ID) != 0 {
-			t.Fatalf("author job end head_sha without RunnerPullRequest must not record pull_outside_commit, got %d", outsideEvents(isEnd.ID))
+			t.Fatalf("author job end pushed_head_sha without RunnerPullRequest must not record pull_outside_commit, got %d", outsideEvents(isEnd.ID))
 		}
 		if e.count(`SELECT COUNT(*) FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prEnd, hEnd2) != 0 {
-			t.Fatal("author job end head_sha must not be added to agent_job_pushes")
+			t.Fatal("author job end pushed_head_sha must not be added to agent_job_pushes")
 		}
 
 		isStop, prStop, brStop, hStop1 := openPR("Stopped author end without PR report", inProgress)
@@ -1932,7 +1938,7 @@ func TestOutsidePullHeadCleanMergeAndForeignCommit(t *testing.T) {
 		if _, _, err := e.StopAgentJob(ctx, e.owner, isStop.ID, rjStop.ID); err != nil {
 			t.Fatalf("StopAgentJob: %v", err)
 		}
-		e.refused(e.RunnerEnd(ctx, f.ra, rjStop.ID, RunnerEndInput{Attempt: rjStop.Attempt, Outcome: "stopped", HeadSHA: hStop2}), codeStopped)
+		e.refused(e.RunnerEnd(ctx, f.ra, rjStop.ID, RunnerEndInput{Attempt: rjStop.Attempt, Outcome: "stopped", HeadSHA: hStop2, PushedHeadSHA: hStop2}), codeStopped)
 		var stopPushed string
 		e.ok(e.DB.Q().Get(ctx, &stopPushed, `SELECT pushed_head_sha FROM agent_jobs WHERE id = ?`, rjStop.ID))
 		if stopPushed != hStop2 {
@@ -1941,10 +1947,53 @@ func TestOutsidePullHeadCleanMergeAndForeignCommit(t *testing.T) {
 		passCI(hStop2)
 		readAgain()
 		if outsideEvents(isStop.ID) != 0 {
-			t.Fatalf("stopped author job end head_sha without RunnerPullRequest must not record pull_outside_commit, got %d", outsideEvents(isStop.ID))
+			t.Fatalf("stopped author job end pushed_head_sha without RunnerPullRequest must not record pull_outside_commit, got %d", outsideEvents(isStop.ID))
 		}
 		if e.count(`SELECT COUNT(*) FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prStop, hStop2) != 0 {
-			t.Fatal("stopped author job end head_sha must not be added to agent_job_pushes")
+			t.Fatal("stopped author job end pushed_head_sha must not be added to agent_job_pushes")
+		}
+
+		// 3g. A foreign commit arriving while an author job is open, reported only as head_sha
+		//     (no pushed_head_sha, e.g. fetched/fast-forwarded or older runner), must record
+		//     issue.pull_outside_commit exactly once and must not move the issue on.
+		isOnly, prOnly, brOnly, hOnly1 := openPR("Foreign commit reported as head_sha only", inProgress)
+		passCI(hOnly1)
+		revOnly := f.handoffOne("inst-1")
+		var revOnlyKey string
+		e.ok(e.DB.Q().Get(ctx, &revOnlyKey, `SELECT key_id FROM agent_jobs WHERE id = ?`, revOnly.ID))
+		must(e.ReviewIssue(ctx, Actor{UserID: reviewer.UserID, Kind: "agent", KeyID: revOnlyKey, JobID: revOnly.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}, isOnly.ID, ReviewInput{
+			Verdict: "changes", Findings: []ReviewFinding{{Where: "work.go:1", Problem: "adjust"}},
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, revOnly.ID, RunnerEndInput{Attempt: revOnly.Attempt, Outcome: "done"}))
+		rjOnly := f.handoffOne("inst-1")
+		hOnlyForeign := repo.CommitWithFiles(brOnly, "alice", "Foreign while author open", github.CommitFile{SHA: "onlyf", Filename: "onlyf.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package onlyf"})
+		repo.SetPullHead(prOnly, hOnlyForeign)
+		passCI(hOnlyForeign)
+		if outsideEvents(isOnly.ID) != 0 {
+			t.Fatalf("expected no pull_outside_commit while author job is open, got %d", outsideEvents(isOnly.ID))
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjOnly.ID, RunnerEndInput{Attempt: rjOnly.Attempt, Outcome: "done", HeadSHA: hOnlyForeign}))
+		var onlyHead, onlyPushed string
+		e.ok(e.DB.Q().Get(ctx, &onlyHead, `SELECT head_sha FROM agent_jobs WHERE id = ?`, rjOnly.ID))
+		e.ok(e.DB.Q().Get(ctx, &onlyPushed, `SELECT pushed_head_sha FROM agent_jobs WHERE id = ?`, rjOnly.ID))
+		if onlyHead != hOnlyForeign || onlyPushed != "" {
+			t.Fatalf("expected head_sha=%s pushed_head_sha='', got head_sha=%s pushed_head_sha=%q", hOnlyForeign, onlyHead, onlyPushed)
+		}
+		readAgain()
+		readAgain()
+		if outsideEvents(isOnly.ID) != 1 {
+			t.Fatalf("foreign commit reported only as head_sha must record pull_outside_commit once, got %d", outsideEvents(isOnly.ID))
+		}
+		var onlyOld string
+		e.ok(e.DB.Q().Get(ctx, &onlyOld, `SELECT old_value FROM events WHERE issue_id = ? AND kind = 'issue.pull_outside_commit'`, isOnly.ID))
+		if onlyOld != hOnlyForeign {
+			t.Fatalf("expected pull_outside_commit old_value=%s, got %s", hOnlyForeign, onlyOld)
+		}
+		if e.load(isOnly.ID).StatusID != inProgress || reviewJobs(isOnly.ID) != 1 {
+			t.Fatalf("foreign commit reported only as head_sha must not advance: status=%s reviews=%d", e.load(isOnly.ID).StatusID, reviewJobs(isOnly.ID))
+		}
+		if e.count(`SELECT COUNT(*) FROM agent_pr_events WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prOnly, hOnlyForeign) != 0 {
+			t.Fatal("foreign commit reported only as head_sha must not create agent_pr_events")
 		}
 
 		// 4. Earlier ok review followed by outside clean merge keeps ok review without re-queuing;
