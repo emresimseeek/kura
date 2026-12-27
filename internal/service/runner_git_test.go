@@ -1755,6 +1755,36 @@ func TestOutsidePullHeadCleanMergeAndForeignCommit(t *testing.T) {
 		}
 		finishReview()
 
+		// 3c. Kura's own worktree push action seen while 'sent' and after RunnerWorktreeActionResult('done', head_sha).
+		isWT, prWT, brWT, hWT1 := openPR("Worktree push action", inProgress)
+		passCI(hWT1)
+		submitReview(isWT.ID, "ok")
+		wtActID := store.NewID()
+		wtNow := fake.Now().UnixMilli()
+		e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at)
+			VALUES (?, ?, ?, ?, 1, 'push', 'sent', '', ?, ?, ?)`,
+			wtActID, f.runner.ID, isWT.Key, brWT, e.owner.UserID, wtNow, wtNow)
+		hWT2 := repo.CommitWithFiles(brWT, "bot", "Leftover commit", github.CommitFile{SHA: "wt2", Filename: "wt.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package wt"})
+		repo.SetPullHead(prWT, hWT2)
+		passCI(hWT2)
+		if outsideEvents(isWT.ID) != 0 || reviewJobs(isWT.ID) != 1 {
+			t.Fatalf("worktree push seen while sent must stay quiet: events=%d reviews=%d", outsideEvents(isWT.ID), reviewJobs(isWT.ID))
+		}
+		e.ok(e.RunnerWorktreeActionResult(ctx, f.ra, wtActID, RunnerWorktreeActionResultInput{
+			OK: true, Detail: "Pushed " + brWT, HeadSHA: hWT2,
+		}))
+		readAgain()
+		if outsideEvents(isWT.ID) != 0 {
+			t.Fatalf("worktree push head reported by RunnerWorktreeActionResult must not record pull_outside_commit, got %d", outsideEvents(isWT.ID))
+		}
+		if e.count(`SELECT COUNT(*) FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prWT, hWT2) != 0 {
+			t.Fatal("worktree push head must not be added to agent_job_pushes")
+		}
+		if e.load(isWT.ID).StatusID != review || reviewJobs(isWT.ID) != 2 {
+			t.Fatalf("worktree push head must continue to a fresh review: status=%s reviews=%d", e.load(isWT.ID).StatusID, reviewJobs(isWT.ID))
+		}
+		finishReview()
+
 		// 4. Earlier ok review followed by outside clean merge keeps ok review without re-queuing;
 		//    earlier changes review followed by outside clean merge does not reopen review.
 		isOK, prOK, brOK, hOK := openPR("Approved then outside merge", inProgress)
@@ -1834,6 +1864,60 @@ func TestOutsidePullHeadCleanMergeAndForeignCommit(t *testing.T) {
 		}
 		if e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isNoRev.ID) != 1 {
 			t.Fatal("expected one issue.merge_refused event for outside clean merge commit")
+		}
+
+		// 7. Approved outside clean merge with agents_follow != 'never' and default branch moved again
+		//    must record issue.merge_refused once instead of stalling silently on queueFollowAction refusal.
+		followProj := e.project("Follow Auto", "FLWAUTO")
+		faNow := fake.Now().UnixMilli()
+		e.sql(`INSERT INTO project_repos (id, project_id, repo_id, follows_releases, enabled_at, created_at) VALUES (?, ?, ?, FALSE, ?, ?)`,
+			store.NewID(), followProj.ID, repoID, faNow, faNow)
+		var faTodo string
+		for _, st := range followProj.Statuses {
+			if st.Name == "Todo" {
+				faTodo = st.ID
+			}
+		}
+		must(e.UpdateProject(ctx, e.owner, followProj.ID, ProjectInput{
+			AgentsRun: ptr(true), AgentsRights: ptr(rightsFull), AgentsMerge: ptr(mergeAuto),
+			AgentsReviewerID: &reviewer.UserID, AgentsReviewRounds: ptr(int64(3)), AgentsFollow: ptr(followNeeded),
+		}))(t)
+		isFA := must(e.CreateIssue(ctx, e.owner, followProj.ID, IssueInput{
+			Title: ptr("Outside clean merge behind main"), AssigneeID: &f.bot.UserID, StatusID: &faTodo,
+		}))(t)
+		rjFA := f.handoffOne("inst-1")
+		repo.Branch(rjFA.Repo.Branch, "main")
+		hFA := repo.CommitWithFiles(rjFA.Repo.Branch, "bot", "Follow auto candidate", github.CommitFile{SHA: "fa1", Filename: "fa.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package fa"})
+		prFA := must(e.RunnerPullRequest(ctx, f.ra, rjFA.ID, RunnerPullRequestInput{
+			Attempt: rjFA.Attempt, Branch: rjFA.Repo.Branch, Head: hFA, Title: isFA.Key + " Follow auto", Body: "",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjFA.ID, RunnerEndInput{Attempt: rjFA.Attempt, Outcome: "done"}))
+		repo.CommitWithFiles("main", "alice", "Main before outside merge", github.CommitFile{SHA: "mfa1", Filename: "mfa1.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package mfa1"})
+		mFA := repo.MergeBranch(rjFA.Repo.Branch, "main", "alice", "Update branch")
+		repo.SetPullHead(prFA.Number, mFA)
+		// Default branch moves again before checks turn green.
+		repo.CommitWithFiles("main", "alice", "Main after outside merge", github.CommitFile{SHA: "mfa2", Filename: "mfa2.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package mfa2"})
+		passCI(mFA)
+		submitReview(isFA.ID, "ok")
+		readAgain()
+		readAgain()
+		if repo.MergedMethod(prFA.Number) != "" {
+			t.Fatalf("behind outside clean merge must not auto-merge, merged with %q", repo.MergedMethod(prFA.Number))
+		}
+		if outsideEvents(isFA.ID) != 0 {
+			t.Fatalf("clean outside merge must not record pull_outside_commit, got %d", outsideEvents(isFA.ID))
+		}
+		if e.count(`SELECT COUNT(*) FROM runner_git_actions WHERE repo_id = ? AND pr_number = ?`, repoID, prFA.Number) != 0 {
+			t.Fatal("must not queue follow action on outside clean merge head")
+		}
+		if e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isFA.ID) != 1 {
+			t.Fatalf("expected one issue.merge_refused event when behind follow is refused, got %d",
+				e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isFA.ID))
+		}
+		var refusedReason string
+		e.ok(e.DB.Q().Get(ctx, &refusedReason, `SELECT new_value FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isFA.ID))
+		if refusedReason != mergeRefusedOutsideCommit {
+			t.Fatalf("unexpected merge refusal reason: %q", refusedReason)
 		}
 	})
 }

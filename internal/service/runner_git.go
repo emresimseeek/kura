@@ -1624,11 +1624,47 @@ func hasOpenPullPush(ctx context.Context, q *store.Q, repoID string, prNumber in
 		return openJob, err
 	}
 	var sentAction bool
-	err := q.Get(ctx, &sentAction, `SELECT EXISTS (
+	if err := q.Get(ctx, &sentAction, `SELECT EXISTS (
 		SELECT 1 FROM runner_git_actions
 		WHERE repo_id = ? AND pr_number = ? AND state = 'sent'
-	)`, repoID, prNumber)
-	return sentAction, err
+	)`, repoID, prNumber); err != nil || sentAction {
+		return sentAction, err
+	}
+	var sentWorktreePush bool
+	err := q.Get(ctx, &sentWorktreePush, `SELECT EXISTS (
+		SELECT 1 FROM runner_worktree_actions wa
+		JOIN issues i ON i.id = ?
+		JOIN projects p ON p.id = i.project_id
+		WHERE wa.action = 'push' AND wa.state = 'sent'
+			AND wa.branch <> '' AND wa.branch = ?
+			AND (
+				LOWER(p.key || '-' || i.number) = LOWER(wa.issue_key)
+				OR EXISTS (SELECT 1 FROM project_keys pk WHERE pk.project_id = p.id AND LOWER(pk.key || '-' || i.number) = LOWER(wa.issue_key))
+			)
+	)`, issueID, branch)
+	return sentWorktreePush, err
+}
+
+func isWorktreePushedHead(ctx context.Context, q *store.Q, repoID, issueID, branch, headSHA string) (bool, error) {
+	if branch == "" || headSHA == "" {
+		return false, nil
+	}
+	var ok bool
+	err := q.Get(ctx, &ok, `SELECT EXISTS (
+		SELECT 1 FROM agent_jobs j
+		JOIN issues i ON i.id = j.issue_id
+		JOIN projects p ON p.id = i.project_id
+		JOIN runner_worktree_actions wa
+			ON wa.runner_id = j.runner_id AND wa.branch = j.branch
+			AND wa.action = 'push' AND wa.state = 'done'
+		WHERE j.issue_id = ? AND (j.repo_id IS NULL OR j.repo_id = ?)
+			AND j.branch = ? AND j.head_sha = ?
+			AND (
+				LOWER(p.key || '-' || i.number) = LOWER(wa.issue_key)
+				OR EXISTS (SELECT 1 FROM project_keys pk WHERE pk.project_id = p.id AND LOWER(pk.key || '-' || i.number) = LOWER(wa.issue_key))
+			)
+	)`, issueID, repoID, branch, headSHA)
+	return ok, err
 }
 
 func (s *Service) recordOutsidePullCommitOnce(ctx context.Context, v *gitVisit, c agentPullCandidate, pr github.PullDetail) error {
@@ -1654,7 +1690,11 @@ func (s *Service) recordOutsidePullCommitOnce(ctx context.Context, v *gitVisit, 
 			v.repo.ID, c.Number, pr.Head); err != nil || pushed {
 			return err
 		}
-		if openPush, err := hasOpenPullPush(ctx, q, v.repo.ID, c.Number, c.IssueID, firstNonEmpty(pr.Branch, c.Branch)); err != nil || openPush {
+		prBranch := firstNonEmpty(pr.Branch, c.Branch)
+		if openPush, err := hasOpenPullPush(ctx, q, v.repo.ID, c.Number, c.IssueID, prBranch); err != nil || openPush {
+			return err
+		}
+		if wtPushed, err := isWorktreePushedHead(ctx, q, v.repo.ID, c.IssueID, prBranch, pr.Head); err != nil || wtPushed {
 			return err
 		}
 		is, err := loadIssue(ctx, q, c.IssueID)
@@ -1750,6 +1790,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		}
 		outsideCleanMerge := false
 		outsideCleanBase := ""
+		worktreePushed := false
 		if c.LastAgentHead != pr.Head {
 			var pushed bool
 			if err := s.DB.Q().Get(ctx, &pushed, `SELECT EXISTS (SELECT 1 FROM agent_job_pushes
@@ -1759,7 +1800,8 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				continue
 			}
 			if !pushed {
-				openPush, err := hasOpenPullPush(ctx, s.DB.Q(), v.repo.ID, c.Number, c.IssueID, firstNonEmpty(pr.Branch, c.Branch))
+				prBranch := firstNonEmpty(pr.Branch, c.Branch)
+				openPush, err := hasOpenPullPush(ctx, s.DB.Q(), v.repo.ID, c.Number, c.IssueID, prBranch)
 				if err != nil {
 					s.Log.Warn("checking open pull request push failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 					continue
@@ -1767,31 +1809,40 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				if openPush {
 					continue
 				}
-				lastHead, err := lastAgentPushHead(ctx, s.DB.Q(), v.repo.ID, c.Number, c.IssueID, c.AgentID)
-				if store.NotFound(err) {
-					continue
-				}
+				wtPushed, err := isWorktreePushedHead(ctx, s.DB.Q(), v.repo.ID, c.IssueID, prBranch, pr.Head)
 				if err != nil {
-					s.Log.Warn("reading last agent push head failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+					s.Log.Warn("checking worktree pushed head failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 					continue
 				}
-				followedFrom, err := loadFollowedMerges(ctx, s.DB.Q(), c.IssueID, v.repo.ID, c.Number)
-				if err != nil {
-					s.Log.Warn("loading followed merges failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
-					continue
-				}
-				hasNew, nErr := s.hasNewWorkSinceChanges(ctx, v, pr, defaultHead, lastHead, followedFrom)
-				if nErr != nil {
-					return nErr
-				}
-				if hasNew {
-					if err := s.recordOutsidePullCommitOnce(ctx, v, c, pr); err != nil {
-						s.Log.Warn("recording outside pull request commit failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+				if wtPushed {
+					worktreePushed = true
+				} else {
+					lastHead, err := lastAgentPushHead(ctx, s.DB.Q(), v.repo.ID, c.Number, c.IssueID, c.AgentID)
+					if store.NotFound(err) {
+						continue
 					}
-					continue
+					if err != nil {
+						s.Log.Warn("reading last agent push head failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+						continue
+					}
+					followedFrom, err := loadFollowedMerges(ctx, s.DB.Q(), c.IssueID, v.repo.ID, c.Number)
+					if err != nil {
+						s.Log.Warn("loading followed merges failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+						continue
+					}
+					hasNew, nErr := s.hasNewWorkSinceChanges(ctx, v, pr, defaultHead, lastHead, followedFrom)
+					if nErr != nil {
+						return nErr
+					}
+					if hasNew {
+						if err := s.recordOutsidePullCommitOnce(ctx, v, c, pr); err != nil {
+							s.Log.Warn("recording outside pull request commit failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+						}
+						continue
+					}
+					outsideCleanMerge = true
+					outsideCleanBase = lastHead
 				}
-				outsideCleanMerge = true
-				outsideCleanBase = lastHead
 			}
 		}
 		hasConflict := pr.Base == v.repo.branch() && ((pr.Mergeable != nil && !*pr.Mergeable) || strings.EqualFold(pr.MergeableState, "dirty"))
@@ -1924,7 +1975,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				v.repo.ID, c.Number, pr.Head, c.IssueID, c.AgentID); err != nil {
 				return err
 			}
-			if !pushed && !outsideCleanMerge {
+			if !pushed && !outsideCleanMerge && !worktreePushed {
 				return nil
 			}
 			isGreen := suitesOK && hasAnyChecks && deref(liveChange.BuildState) == "passed" && !anyFailed && !anyPending && !anyInconclusive && !hasConflict
