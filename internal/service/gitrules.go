@@ -76,9 +76,9 @@ func (v version) compare(other version) int {
 	})
 }
 
-// sameVersion ignores a v in front, upper and lower case and zeros that are missing
+// SameVersion ignores a v in front, upper and lower case and zeros that are missing
 // at the end. Nothing else is guessed.
-func sameVersion(a, b string) bool {
+func SameVersion(a, b string) bool {
 	v, ok := parseVersion(a)
 	w, also := parseVersion(b)
 	return ok && also && v.build == w.build && v.compare(w) == 0
@@ -126,7 +126,7 @@ func matchRelease(tag, title string, prerelease bool, own []releaseName) string 
 	}
 	var same []string
 	for _, r := range own {
-		if sameVersion(r.Name, tag) && !slices.Contains(same, r.ID) {
+		if SameVersion(r.Name, tag) && !slices.Contains(same, r.ID) {
 			same = append(same, r.ID)
 		}
 	}

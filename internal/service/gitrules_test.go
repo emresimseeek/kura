@@ -29,7 +29,7 @@ func TestSameVersion(t *testing.T) {
 		{"nightly", "nightly", false},
 		{"", "", false},
 	} {
-		if sameVersion(x.a, x.b) != x.same || sameVersion(x.b, x.a) != x.same {
+		if SameVersion(x.a, x.b) != x.same || SameVersion(x.b, x.a) != x.same {
 			t.Errorf("%q and %q: want same %v", x.a, x.b, x.same)
 		}
 	}

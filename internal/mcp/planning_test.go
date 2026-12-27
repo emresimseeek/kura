@@ -55,6 +55,23 @@ func TestTaskTemplateThroughTools(t *testing.T) {
 	})
 }
 
+// Agents write names and inputs in their own spelling. What can only mean one thing is taken, everything else is refused.
+func TestNearSpellingsThroughTools(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		use := uses(t, connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}}))
+		use("save_release", map[string]any{"project": "NOVA", "name": "v1.4.0"}, true)
+		use("create_task", map[string]any{"project_id": "NOVA", "title": "Near", "status": "to do", "releases": []string{"1.4.0"}}, true, `"status":"Todo"`, `"releases":["v1.4.0"]`)
+		use("get_release", map[string]any{"project": "NOVA", "release": "1.4"}, true, `"name":"v1.4.0"`)
+		use("list_tasks", map[string]any{"project": "NOVA", "status": "To-Do", "release": "1.4.0"}, true, `"title":"Near"`)
+
+		use("get_release", map[string]any{"project": "NOVA", "release": "1.40"}, false, `There is no release "1.40"`)
+		use("get_project", map[string]any{"project": "NOVA", "project_id": "OTHER"}, false, "project_id")
+		use("save_release", map[string]any{"project": "NOVA", "name": "1.4.0"}, true)
+		use("get_release", map[string]any{"project": "NOVA", "release": "v1.4.0"}, true, `"name":"v1.4.0"`)
+		use("get_release", map[string]any{"project": "NOVA", "release": "1.4"}, false, "Several match")
+	})
+}
+
 // A new task is no duplicate of the subtasks that it came with, only of what was there before.
 func TestTaskTemplateIsNoDuplicateOfItself(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {

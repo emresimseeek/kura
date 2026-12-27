@@ -38,6 +38,18 @@ func refuse(message string) error {
 
 var errNotFound = &service.Error{Status: http.StatusNotFound, Code: "not_found", Message: "Not found, or you do not have access to it"}
 
+// near tells whether ref is another spelling of a name: "To Do" for "Todo", or
+// "1.4.0" for "v1.4.0". It only counts where nothing has the name itself.
+func near(what, name, ref string) bool {
+	if what == "release" {
+		return service.SameVersion(name, ref)
+	}
+	short := func(s string) string {
+		return strings.ToLower(strings.NewReplacer(" ", "", "-", "", "_", "").Replace(s))
+	}
+	return short(ref) != "" && short(name) == short(ref)
+}
+
 // pick finds the item that ref names, by ID or else by one of its names.
 func pick[T any](what, ref string, items []T, keys func(T) (id string, names []string)) (T, error) {
 	var found []T
@@ -52,6 +64,13 @@ func pick[T any](what, ref string, items []T, keys func(T) (id string, names []s
 		}
 		if len(names) > 0 && !slices.Contains(known, names[0]) {
 			known = append(known, names[0])
+		}
+	}
+	if len(found) == 0 {
+		for _, item := range items {
+			if _, names := keys(item); slices.ContainsFunc(names, func(n string) bool { return near(what, n, ref) }) {
+				found = append(found, item)
+			}
 		}
 	}
 	var none T

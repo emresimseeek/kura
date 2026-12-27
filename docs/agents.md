@@ -249,6 +249,10 @@ accept that form (ignoring case and spaces around `·`) and refuse ambiguous bar
 names, while `list_workspace_members` keeps `name` bare and adds `owner`. `me`
 is the agent itself, under the name that its program has. Times are ISO 8601 in UTC.
 
+When nothing has the exact name, a near spelling counts as long as only one thing can be meant: `1.4.0` for the
+release `v1.4.0`, `to do` for the status `Todo`. An input may be called `project_id` for `project` or `task` for
+`task_id`, and the other way round. Every other unknown name or input is refused.
+
 | Area | Tools |
 |---|---|
 | Who and where | `whoami`, `list_workspaces`, `list_workspace_members`, `list_projects`, `get_project`, `create_project`, `update_project`, `team_status`, `get_job_summary`, `open_paths`, `message_agent`, `stop_agent_job`, `propose_agent`, `order_builds` |

@@ -295,6 +295,11 @@ func (t *toolset) releases() {
 					return nil, refuse("Do not combine tag: true with notes, date, add_tasks, add_done or move_open_to; save the release first")
 				}
 				if known == nil {
+					if r, err := c.release(ctx, p.ID, in.Release); err == nil {
+						known = &r
+					}
+				}
+				if known == nil {
 					return nil, refuse("Release not found. Create and fill it with save_release before requesting the tag")
 				}
 				return c.s.RequestReleaseTag(ctx, c.a, known.ID, service.ReleaseTagInput{Repo: in.Repo})

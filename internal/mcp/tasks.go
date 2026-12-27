@@ -842,6 +842,14 @@ func matching[T any](what, ref string, projects []service.Project, items func(se
 			}
 		}
 	}
+	if len(out) > 0 {
+		return out, nil
+	}
+	for _, item := range all {
+		if id, names := keys(item); slices.ContainsFunc(names, func(n string) bool { return near(what, n, ref) }) {
+			out = append(out, id)
+		}
+	}
 	if len(out) == 0 {
 		_, err := pick(what, ref, all, keys)
 		return nil, err

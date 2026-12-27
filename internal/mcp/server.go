@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -179,6 +180,8 @@ type toolset struct {
 	deletable bool
 	// kinds has all tools, also those that the key is not offered.
 	kinds map[string]kind
+	// inputs has the names of the inputs of each tool.
+	inputs map[string]map[string]bool
 }
 
 func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey bool) *sdk.Server {
@@ -187,8 +190,9 @@ func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey b
 		s:         s,
 		deletable: deletable,
 		kinds:     map[string]kind{},
+		inputs:    map[string]map[string]bool{},
 	}
-	t.server.AddReceivingMiddleware(oldNames, t.recorded, t.waitingQuestions)
+	t.server.AddReceivingMiddleware(oldNames, t.nearInputs, t.recorded, t.waitingQuestions)
 	t.directory()
 	t.tasks()
 	t.discussion()
@@ -233,6 +237,8 @@ func add[In any](t *toolset, name string, k kind, description string, fn func(ct
 // addSchema registers a tool with an explicit JSON Schema when Go reflection cannot express it.
 func addSchema[In any](t *toolset, name string, k kind, description string, schema any, fn func(ctx context.Context, c *call, in In) (any, error)) {
 	t.kinds[name] = k
+	t.inputs[name] = map[string]bool{}
+	namesOf(reflect.TypeFor[In](), t.inputs[name])
 	if !t.offers(k) {
 		return
 	}

@@ -860,7 +860,7 @@ func (s *Service) RequestReleaseTag(ctx context.Context, a Actor, releaseID stri
 		return ReleaseTag{}, err
 	}
 	for _, t := range tags {
-		if t.Name == tagName || sameVersion(t.Name, tagName) {
+		if t.Name == tagName || SameVersion(t.Name, tagName) {
 			return ReleaseTag{}, fail(http.StatusConflict, "tag_exists",
 				fmt.Sprintf("Tag %s already exists at commit %s. Rename the release with save_release", t.Name, shortSHA(t.SHA)))
 		}
