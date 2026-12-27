@@ -13,6 +13,8 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- **Work not pushed** on the page of a runner no longer lists finished work with "invalid branch metadata". Everything there was pushed; the runner
+  checked the name of the branch without the ID of its issue. Entries from before go away by themselves.
 - Antigravity's shell commands work in the runner container with `runner/seccomp-bwrap.json`: `sethostname` is allowed without `CAP_SYS_ADMIN` (the kernel still restricts it to a sandbox's own UTS namespace under `cap_drop: [ALL]`, and `setdomainname` stays restricted). Runners still using an older profile warn in the log and `kura runner status` to take the new file, and tell the job in its first lines what works instead.
 
 ## [2.4.4] - 2026-12-27

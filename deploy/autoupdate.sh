@@ -157,6 +157,17 @@ compose_in() {
 	docker compose --project-directory "$in_dir" -f "$in_dir/compose.yaml" "$@"
 }
 
+# Without a terminal (journal, cron), keep pull progress quiet; errors still go to stderr.
+pull_in() {
+	in_dir=$1
+	shift
+	if [ -t 2 ]; then
+		compose_in "$in_dir" pull "$@"
+	else
+		compose_in "$in_dir" pull --quiet "$@"
+	fi
+}
+
 # with_env NAME=VALUE ... -- COMMAND runs a function of this script with these settings.
 with_env() (
 	while [ "$1" != "--" ]; do
@@ -712,7 +723,7 @@ update_runners() {
 			[ "$has_builder" -eq 1 ] && pull_list="$pull_list $bsvc"
 			[ "$has_proxy" -eq 1 ] && pull_list="$pull_list $psvc"
 			if ! with_env KURA_VERSION="$ver" KURA_RUNNER_DIGEST="$r_dig" KURA_BUILDER_DIGEST="$b_dig" -- \
-				runner_compose pull $pull_list; then
+				pull_in "$runner_dir" $pull_list; then
 				warn "failed to pull images for $rsvc"
 				env_ok=0
 				continue
@@ -1101,7 +1112,7 @@ fi
 # Single-container update: pull first, record state, stop, start new version, wait ready, watch 5 minutes.
 target_dig_ref="@$target_digest"
 if ! with_env KURA_VERSION="$target_ver" KURA_DIGEST="$target_dig_ref" -- \
-	compose pull kura; then
+	pull_in "$dir" kura; then
 	report_state kura "" "failed" "$target_ver" "image pull failed; previous version stays running"
 	die "pull failed for $target_ver; keeping current version"
 fi

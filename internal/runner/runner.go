@@ -2894,6 +2894,24 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 		}
 	}
 
+	// Runners up to 2.4.4 wrote this reason for every branch named after the ID of its issue.
+	// Look again, so that the list of unsaved work holds only what is unsaved.
+	for _, rec := range snapshot {
+		if rec.UnpushedReason != repo.InvalidBranchReason || rec.isReview() {
+			continue
+		}
+		unpushed, reason, err := r.repo.CheckUnpushedFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.storageKey(), rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+		switch {
+		case !unpushed:
+			updateUnpushed(rec.storageKey(), "", 0, 0)
+		case reason != rec.UnpushedReason:
+			commits := r.repo.CountUnpushedCommitsFor(ctx, rec.RepoName, rec.IssueID, rec.IssueKey, rec.Branch, rec.DefaultBranch, rec.BaseOID, rec.RemoteOID, rec.FormerKeys)
+			updateUnpushed(rec.storageKey(), reason, rec.UnpushedBytes, commits)
+		case err != nil:
+			r.log.Warn("could not check worktree for unsaved work", "issue", rec.storageKey(), "err", err)
+		}
+	}
+
 	// Pass 1: remove finished worktrees older than WorktreeDays.
 	for _, rec := range snapshot {
 		if rec.FinishedAt > cutoff {
