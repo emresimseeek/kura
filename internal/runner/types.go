@@ -321,21 +321,24 @@ type BrainTurnUsage struct {
 
 // EndRequest is sent to POST /api/v1/runner/jobs/{id}/end.
 type EndRequest struct {
-	Attempt         int             `json:"attempt"`
-	Outcome         string          `json:"outcome"`
-	Detail          string          `json:"detail"`
-	WaitCause       string          `json:"wait_cause,omitempty"`
-	Until           *int64          `json:"until,omitempty"`
-	LastMessages    string          `json:"last_messages,omitempty"`
-	Usage           []program.Usage `json:"usage"`
-	SessionFull     bool            `json:"session_full,omitempty"`
-	BrainTurn       *BrainTurnUsage `json:"brain_turn,omitempty"`
-	CommitsCount    *int64          `json:"commits_count,omitempty"`
-	FilesChanged    *int64          `json:"files_changed,omitempty"`
-	LinesAdded      *int64          `json:"lines_added,omitempty"`
-	LinesRemoved    *int64          `json:"lines_removed,omitempty"`
-	UnpushedCommits *int64          `json:"unpushed_commits,omitempty"`
-	HeadSHA         string          `json:"head_sha,omitempty"`
+	Attempt            int             `json:"attempt"`
+	Outcome            string          `json:"outcome"`
+	Detail             string          `json:"detail"`
+	WaitCause          string          `json:"wait_cause,omitempty"`
+	Until              *int64          `json:"until,omitempty"`
+	LastMessages       string          `json:"last_messages,omitempty"`
+	Usage              []program.Usage `json:"usage"`
+	SessionFull        bool            `json:"session_full,omitempty"`
+	BrainTurn          *BrainTurnUsage `json:"brain_turn,omitempty"`
+	CommitsCount       *int64          `json:"commits_count,omitempty"`
+	FilesChanged       *int64          `json:"files_changed,omitempty"`
+	LinesAdded         *int64          `json:"lines_added,omitempty"`
+	LinesRemoved       *int64          `json:"lines_removed,omitempty"`
+	UnpushedCommits    *int64          `json:"unpushed_commits,omitempty"`
+	UnpushedAfterMerge bool            `json:"unpushed_after_merge,omitempty"`
+	UnpushedFiles      []string        `json:"unpushed_files,omitempty"`
+	UnpushedFilesMore  int             `json:"unpushed_files_more,omitempty"`
+	HeadSHA            string          `json:"head_sha,omitempty"`
 }
 
 // GitTokenRequest is sent to POST /api/v1/runner/jobs/{id}/git.

@@ -1667,3 +1667,218 @@ func TestSyncLoopDoesNotResetFlushDelay(t *testing.T) {
 		t.Fatalf("expected partial batch flushed on first-step delay, got %d steps", len(batch.Steps))
 	}
 }
+
+func TestBranchMergedSkipsPushAndReportsUnpushedDiff(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_merged")
+	fs.gitPushMerged = true
+	cloneURL := startLocalGitRemote(t, fs.gitToken, "acme/merged")
+	const issueID, branch = "01a2b006-36ac-711d-8c5b-5f2babf1f254", "kura/5f2babf1f254"
+
+	sess := newFakeSession("s-merged")
+	prog := &fakeProgram{
+		name: program.Codex,
+		onStart: func(_ context.Context, spec program.Spec) (*fakeSession, error) {
+			go func() {
+				if err := os.WriteFile(filepath.Join(spec.Dir, "late.go"), []byte("package p\n"), 0o600); err != nil {
+					t.Errorf("write late.go: %v", err)
+				}
+				sess.events <- program.Event{Kind: program.Turn}
+				close(sess.events)
+			}()
+			return sess, nil
+		},
+	}
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		if polls.Add(1) == 1 {
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-merged", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue:   JobIssue{ID: issueID, Key: "KUR-291", Title: "Post merge"},
+					Project: JobProject{ID: "p1", Key: "KUR", Rights: RightsPullRequest},
+					Program: program.Codex,
+					Repo: &JobRepo{
+						Name: "acme/merged", CloneURL: cloneURL, DefaultBranch: "main", Branch: branch,
+					},
+				}},
+			})
+			return true
+		}
+		<-r.Context().Done()
+		return true
+	}
+
+	r, err := New(Options{
+		Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_merged", Name: "r"},
+		Programs:       map[string]program.Program{program.Codex: prog},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	end := <-fs.endCh
+	fs.atEnd(cancel)()
+	<-done
+
+	if end.Outcome != OutcomeFailed {
+		t.Fatalf("expected OutcomeFailed when push blocked by branch_merged, got %+v", end)
+	}
+	if !end.UnpushedAfterMerge || end.UnpushedCommits == nil || *end.UnpushedCommits != 1 {
+		t.Fatalf("expected unpushed_after_merge=true and unpushed_commits=1, got %+v", end)
+	}
+	if !slices.Equal(end.UnpushedFiles, []string{"late.go"}) || end.UnpushedFilesMore != 0 {
+		t.Fatalf("expected unpushed_files=[late.go] more=0, got %v more=%d", end.UnpushedFiles, end.UnpushedFilesMore)
+	}
+	fs.mu.Lock()
+	prs := len(fs.prs)
+	var readReqs, pushReqs int
+	for _, g := range fs.gitReqs {
+		if g.For == "read" {
+			readReqs++
+		} else if g.For == "push" {
+			pushReqs++
+		}
+	}
+	fs.mu.Unlock()
+	if prs != 0 || pushReqs != 1 || readReqs < 2 {
+		t.Fatalf("expected no PR call, 1 refused push token req, and read fetch after merge; got prs=%d push=%d read=%d", prs, pushReqs, readReqs)
+	}
+}
+
+func TestCanceledJobRefreshesDefaultBeforeReportingUnpushed(t *testing.T) {
+	cases := []struct {
+		name      string
+		onMain    map[string]string
+		localFile string
+		localBody string
+		wantFiles []string
+	}{
+		{
+			name:      "same correction already on main",
+			onMain:    map[string]string{"fix.go": "package p\nvar fix = 1\n"},
+			localFile: "fix.go",
+			localBody: "package p\nvar fix = 1\n",
+			wantFiles: nil,
+		},
+		{
+			name:      "different correction not on main",
+			onMain:    map[string]string{"other.go": "package p\nvar other = 1\n"},
+			localFile: "extra.go",
+			localBody: "package p\nvar extra = 1\n",
+			wantFiles: []string{"extra.go"},
+		},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := newFakeServer(t, fmt.Sprintf("kura_runner_cancel_%d", i))
+			cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/canceled")
+			issueID := fmt.Sprintf("01a2b006-36ac-711d-8c5b-5f2babf1f26%d", i)
+			branch := fmt.Sprintf("kura/5f2babf1f26%d", i)
+			jobID := fmt.Sprintf("job-cancel-%d", i)
+
+			sess := newFakeSession(fmt.Sprintf("s-cancel-%d", i))
+			wrote := make(chan struct{})
+			prog := &fakeProgram{
+				name: program.Codex,
+				onStart: func(_ context.Context, spec program.Spec) (*fakeSession, error) {
+					go func() {
+						// Land the commit on main AFTER the runner prepared the worktree.
+						pushRemoteFiles(t, bare, "main", "main", tc.onMain, "merge commit on main")
+						if err := os.WriteFile(filepath.Join(spec.Dir, tc.localFile), []byte(tc.localBody), 0o600); err != nil {
+							t.Errorf("write %s: %v", tc.localFile, err)
+						}
+						close(wrote)
+						<-sess.stopCh
+						close(sess.events)
+					}()
+					return sess, nil
+				},
+			}
+
+			var polls atomic.Int32
+			fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+				switch polls.Add(1) {
+				case 1:
+					_ = json.NewEncoder(w).Encode(PollResponse{
+						Jobs: []Job{{
+							ID: jobID, Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+							Issue:   JobIssue{ID: issueID, Key: "KUR-291", Title: "Canceled by merge"},
+							Project: JobProject{ID: "p1", Key: "KUR", Rights: RightsPullRequest},
+							Program: program.Codex,
+							Repo: &JobRepo{
+								Name: "acme/canceled", CloneURL: cloneURL, DefaultBranch: "main", Branch: branch,
+							},
+						}},
+					})
+					return true
+				case 2:
+					select {
+					case <-wrote:
+					case <-r.Context().Done():
+						return true
+					}
+					_ = json.NewEncoder(w).Encode(PollResponse{
+						Stop: []StopItem{{Job: jobID, Reason: "The issue was resolved"}},
+					})
+					return true
+				default:
+					<-r.Context().Done()
+					return true
+				}
+			}
+
+			r, err := New(Options{
+				Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: fs.token, Name: "r"},
+				Programs:       map[string]program.Program{program.Codex: prog},
+				StepFlushDelay: time.Millisecond,
+				IdlePollPause:  time.Millisecond,
+				Sleep:          func(context.Context, time.Duration) error { return nil },
+				Jitter:         func(d time.Duration) time.Duration { return d },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			steadyPolls(r)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- r.Run(ctx) }()
+
+			end := <-fs.endCh
+			fs.atEnd(cancel)()
+			<-done
+
+			if end.Outcome != OutcomeStopped {
+				t.Fatalf("expected OutcomeStopped, got %+v", end)
+			}
+			if end.UnpushedCommits == nil || *end.UnpushedCommits != 1 {
+				t.Fatalf("expected unpushed_commits=1, got %+v", end)
+			}
+			if !slices.Equal(end.UnpushedFiles, tc.wantFiles) || end.UnpushedFilesMore != 0 {
+				t.Fatalf("expected unpushed_files=%v more=0, got %v more=%d", tc.wantFiles, end.UnpushedFiles, end.UnpushedFilesMore)
+			}
+			fs.mu.Lock()
+			var readReqs, pushReqs int
+			for _, g := range fs.gitReqs {
+				if g.For == "read" {
+					readReqs++
+				} else if g.For == "push" {
+					pushReqs++
+				}
+			}
+			fs.mu.Unlock()
+			if pushReqs != 0 || readReqs < 2 {
+				t.Fatalf("expected 0 push reqs and >=2 read reqs (initial + refresh after cancel), got push=%d read=%d", pushReqs, readReqs)
+			}
+		})
+	}
+}
