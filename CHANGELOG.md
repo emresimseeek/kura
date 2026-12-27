@@ -7,6 +7,12 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- A question, answer or mention waits for the session of its project while that one works. Until now Kura took a woken session for closed after
+  10 minutes and woke a session in the folder of another project. When no session of the project is open, another one is still woken after 2 minutes.
+- Whoever asked hears after 10 minutes that a session was told and nobody opened the question, also when it was the only one.
+
 ## [2.4.7] - 2026-12-27
 
 **When you update:**

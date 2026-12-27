@@ -24,7 +24,12 @@ const (
 	wakeLastUsedMinStep = 60_000
 	wakeMaxCallConns    = 4096
 
-	wakeOpenWindow      = 60 * time.Second
+	wakeOpenWindow = 60 * time.Second
+	// wakeWorkingWindow is how long a woken session counts as working when its hook does not ask again.
+	// Turns of an hour happen; past this the session was closed or crashed in its turn.
+	wakeWorkingWindow = 2 * time.Hour
+	// wakeBusyWindow is how long an entry waits for the busy session that wrote last, before it goes to
+	// another session of the project.
 	wakeBusyWindow      = 10 * time.Minute
 	wakeStep3Delay      = 2 * time.Minute
 	wakeRetryDelay      = 10 * time.Minute
@@ -997,10 +1002,10 @@ func (s *Service) wakeSessionBetter(a, b wakeOpenSession) bool {
 }
 
 // loadOpenWakeSessions reads ownerID's sessions that polled within the last 60 seconds
-// or were woken within the last 10 minutes (busy) across restarts and side-by-side servers.
+// or still work since they were woken (busy) across restarts and side-by-side servers.
 func (s *Service) loadOpenWakeSessions(ctx context.Context, q *store.Q, ownerID string, nowMs int64) ([]wakeOpenSession, error) {
 	cutoff := nowMs - wakeOpenWindow.Milliseconds()
-	busyCutoff := nowMs - wakeBusyWindow.Milliseconds()
+	busyCutoff := nowMs - wakeWorkingWindow.Milliseconds()
 	var rows []wakeOpenSession
 	if err := q.Select(ctx, &rows, `SELECT ws.connection_id, ws.session_id, ws.repo, ws.last_active_at,
 			COALESCE(ws.last_woken_at, 0) AS last_woken_at,
@@ -1228,19 +1233,27 @@ func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer *
 
 	busyDeadline := c.createdAt + wakeBusyWindow.Milliseconds()
 	var (
-		writerBusy, repoBusy bool
-		bestRepo, bestAny    *wakeOpenSession
+		writerBusy        bool
+		homeOpen          bool
+		homeBusyUntil     int64
+		bestRepo, bestAny *wakeOpenSession
 	)
 	for i := range openSessions {
 		sess := &openSessions[i]
 		if !sess.reaches(c.projectID) || c.createdAt < sess.WakeCreatedAt {
 			continue
 		}
+		isWriter := c.directed && writer != nil && sess.ConnectionID == writer.ConnectionID && sess.SessionID == writer.SessionID
+		isRepo := !repos.empty() && repos.matches(sess.Repo)
+		if isWriter || isRepo {
+			homeOpen = true
+			if sess.Busy {
+				homeBusyUntil = max(homeBusyUntil, sess.WorkingSince+wakeWorkingWindow.Milliseconds())
+			}
+		}
 		if len(tried) > 0 && slices.Contains(tried, wakeTriedKey(sess.ConnectionID, sess.SessionID)) {
 			continue
 		}
-		isWriter := c.directed && writer != nil && sess.ConnectionID == writer.ConnectionID && sess.SessionID == writer.SessionID
-		isRepo := !repos.empty() && repos.matches(sess.Repo)
 		if isWriter {
 			if sess.Busy {
 				writerBusy = true
@@ -1252,11 +1265,7 @@ func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer *
 			continue
 		}
 		if isRepo {
-			if sess.Busy {
-				repoBusy = true
-				continue
-			}
-			if !sess.Paused && (bestRepo == nil || s.wakeSessionBetter(*sess, *bestRepo)) {
+			if !sess.Busy && !sess.Paused && (bestRepo == nil || s.wakeSessionBetter(*sess, *bestRepo)) {
 				bestRepo = sess
 			}
 			continue
@@ -1274,8 +1283,10 @@ func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer *
 	if !c.directed {
 		return nil, 0
 	}
-	if repoBusy && nowMs < busyDeadline {
-		return nil, busyDeadline
+	// The session that knows the matter is there, at work or told already. One of another project would
+	// only lose a turn.
+	if homeOpen {
+		return nil, homeBusyUntil
 	}
 	step3At := c.createdAt + wakeStep3Delay.Milliseconds()
 	if nowMs < step3At {
@@ -2045,13 +2056,13 @@ func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*
 		if ms.openedFor(itemCreatedAt) {
 			continue
 		}
-		if ms.Tries >= wakeMaxTries {
+		if ms.Tries > 0 {
 			if nowMs >= ms.retryBase()+wakeRetryDelay.Milliseconds() {
 				t.q.Delivery = &QuestionDelivery{State: "unopened", Tries: ms.Tries}
 			}
 			continue
 		}
-		if ms.Tries > 0 || ms.WokenAt != nil {
+		if ms.WokenAt != nil {
 			continue
 		}
 		sessions, loaded := sessionsByOwner[t.receiverID]
