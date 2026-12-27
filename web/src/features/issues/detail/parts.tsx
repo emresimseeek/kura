@@ -22,7 +22,7 @@ import { fieldPlace } from "@/features/standards/jump";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { Lookup } from "../lookup";
-import { OwnerName, PanelLink } from "../marks";
+import { PanelLink } from "../marks";
 import { factClass, factLabelClass } from "../measures";
 
 /** An issue opens beside another screen or as a page of its own. */
@@ -263,7 +263,6 @@ export function RelatedIssue({ issue, lookup, kind, removeLabel, onRemove }: Rel
   );
   const end = (
     <>
-      <OwnerName id={issue.assignee_id} lookup={lookup} className="hidden shrink-0 sm:inline" />
       <UserAvatar user={lookup.user(issue.assignee_id)} size="sm" />
       {onRemove && (
         <IconButton

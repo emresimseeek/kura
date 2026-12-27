@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- Board, list and backlog toolbars show avatars for everyone with issues there beside the search and filter button (with extra people under "+N" and a sideways-scrolling row on phones); one click toggles filtering by that assignee, and agent avatars now show their owner's initial on the corner badge across cards, lists and pickers.
+
 ## [2.5.0] - 2026-12-27
 
 **When you update:**

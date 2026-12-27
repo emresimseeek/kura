@@ -9,7 +9,7 @@ import { useMembers } from "@/api/members";
 import { releasesQuery, sprintsQuery } from "@/api/planning";
 import { useProjectDetail, useProjects } from "@/api/projects";
 import { checksIssues } from "@/api/standards";
-import type { CustomField, ProjectDetail } from "@/api/types";
+import type { CustomField, Issue, ProjectDetail } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
 import { IconButton } from "@/components/icon-button";
 import { ColorDot } from "@/components/label-badge";
@@ -25,6 +25,7 @@ import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
 import { groupUsers, personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
+import { AssigneeFaces } from "./assignee-faces";
 import {
   agentStates,
   categories,
@@ -63,6 +64,8 @@ interface IssueToolbarProps {
   added?: IssueFilters;
   /** Filters that make no sense on this screen, such as the sprint on a sprint board. */
   without?: readonly FilterName[];
+  /** Issues without the assignee filter applied, for the quick avatar buttons. */
+  assigneeItems?: readonly Pick<Issue, "assignee_id">[];
   /** The DisplayMenu. */
   display?: ReactNode;
   /**
@@ -232,6 +235,7 @@ export function IssueToolbar({
   onChange,
   added,
   without,
+  assigneeItems,
   display,
   lead,
   beside,
@@ -272,6 +276,14 @@ export function IssueToolbar({
       <search aria-label={t("issues.filter.label")} className="contents">
         <SearchInput {...search} />
         <AddFilter {...add} />
+        {assigneeItems !== undefined && !without?.includes("assignee_id") && (
+          <AssigneeFaces
+            workspaceId={workspaceId}
+            items={assigneeItems}
+            filters={filters}
+            onChange={onChange}
+          />
+        )}
         {hasFilters(filters) && <div className={toolbarChipsClass}>{chips}</div>}
       </search>
     </Toolbar>
