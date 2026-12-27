@@ -1024,13 +1024,11 @@ func (s *Service) RequestReleaseTag(ctx context.Context, a Actor, releaseID stri
 		return ReleaseTag{}, s.asked(ctx, *repo.AccountID, err)
 	}
 
-	hasAny, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK := s.checkCommitCIGreen(ctx, readClient, repo.Name, headSHA)
+	ci := s.inspectCommitCI(ctx, readClient, repo.Name, headSHA)
 	switch {
-	case !suitesOK:
+	case !ci.suitesOK || !ci.statusOK:
 		return ReleaseTag{}, fail(http.StatusConflict, "ci_unknown", fmt.Sprintf("CI status for %s (%s) could not be verified on GitHub. Retry shortly", defaultBranch, shortSHA(headSHA)))
-	case !hasAny:
-		return ReleaseTag{}, fail(http.StatusConflict, "ci_missing", fmt.Sprintf("No CI checks ran on %s (%s). Wait for CI checks or tag manually on GitHub", defaultBranch, shortSHA(headSHA)))
-	case anyFailed || anyInconclusive || (!anyPending && !isGreen):
+	case ci.anyFailed || ci.anyInconclusive || (!ci.anyPending && ci.buildState == "failed"):
 		if hadWait {
 			if err := s.DB.Tx(ctx, func(q *store.Q) error {
 				if err := lockWork(ctx, q, p.WorkspaceID, p.ID); err != nil {
@@ -1052,7 +1050,10 @@ func (s *Service) RequestReleaseTag(ctx context.Context, a Actor, releaseID stri
 			}
 		}
 		return ReleaseTag{}, fail(http.StatusConflict, "ci_not_green", fmt.Sprintf("CI is not green on %s (%s). Fix the failing check before requesting the tag", defaultBranch, shortSHA(headSHA)))
-	case anyPending:
+	case !ci.hasAny:
+		return ReleaseTag{}, fail(http.StatusConflict, "ci_missing", fmt.Sprintf("No CI checks ran on %s (%s). Wait for CI checks or tag manually on GitHub", defaultBranch, shortSHA(headSHA)))
+	case ci.anyPending || !ci.isGreen:
+		// Checks are pending, or suites passed while the build rollup is running, missing, or unreadable.
 		nowMs := s.clock().UnixMilli()
 		var out ReleaseTag
 		if err := s.DB.Tx(ctx, func(q *store.Q) error {

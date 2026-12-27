@@ -827,6 +827,66 @@ func TestReleaseTagWaitsForCI(t *testing.T) {
 		}
 		must(e.StopReleaseTag(ctx, e.owner, rel10.ID, StopReleaseTagInput{}))(t)
 
+		// 10b. RequestReleaseTag called while suites are completed/success and the rollup is
+		// PENDING answers waiting_ci; repeating in PENDING or when Builds fails keeps the
+		// existing row and requested_at; once SUCCESS arrives the sweep announces it.
+		h10b := f.repo.Commit("main", "ada", "Request while rollup pending")
+		s10b := f.repo.AddCheckSuite(h10b, "completed", "success")
+		f.repo.AddCheckRun(s10b, "ci", "completed", "success", "")
+		f.repo.Build(h10b, "PENDING")
+		rel10b, _ := f.plannedDoneRelease(t, "v1.9.1")
+		got10b := must(e.RequestReleaseTag(ctx, f.leadKey, rel10b.ID, ReleaseTagInput{}))(t)
+		if got10b.State != releaseTagWaitingCI || got10b.TagAt != 0 || !strings.Contains(got10b.Note, "30-minute") {
+			t.Fatalf("expected waiting_ci on first call with pending rollup, got %+v", got10b)
+		}
+		f.fake.Pass(2 * time.Minute)
+		got10bAgain := must(e.RequestReleaseTag(ctx, f.leadKey, rel10b.ID, ReleaseTagInput{}))(t)
+		if got10bAgain.State != releaseTagWaitingCI || got10bAgain.RequestedAt != got10b.RequestedAt || !strings.Contains(got10bAgain.Note, "Already waiting") {
+			t.Fatalf("expected idempotent waiting_ci on pending rollup, first=%+v second=%+v", got10b, got10bAgain)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM release_tag_waits WHERE release_id = ?`, rel10b.ID); n != 1 {
+			t.Fatalf("expected 1 wait row after repeat on pending rollup, got %d", n)
+		}
+		e.HTTP = &http.Client{Transport: failGraphQLTransport{base: baseClient.Transport, op: "query Builds(", status: http.StatusInternalServerError}}
+		e.dropGitClient(f.accountID)
+		f.fake.Pass(2 * time.Minute)
+		got10bErr := must(e.RequestReleaseTag(ctx, f.leadKey, rel10b.ID, ReleaseTagInput{}))(t)
+		if got10bErr.State != releaseTagWaitingCI || got10bErr.RequestedAt != got10b.RequestedAt || !strings.Contains(got10bErr.Note, "Already waiting") {
+			t.Fatalf("expected existing wait kept when Builds fails, first=%+v second=%+v", got10b, got10bErr)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM release_tag_waits WHERE release_id = ?`, rel10b.ID); n != 1 {
+			t.Fatalf("expected 1 wait row when Builds fails, got %d", n)
+		}
+		e.HTTP = baseClient
+		e.dropGitClient(f.accountID)
+		f.repo.Build(h10b, "SUCCESS")
+		f.fake.Pass(time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		announced10b := must(e.Release(ctx, e.owner, rel10b.ID))(t)
+		if announced10b.Tag == nil || announced10b.Tag.State != releaseTagAnnounced {
+			t.Fatalf("expected announced after rollup turns SUCCESS, got %+v", announced10b.Tag)
+		}
+		must(e.StopReleaseTag(ctx, e.owner, rel10b.ID, StopReleaseTagInput{}))(t)
+
+		// 10c. Suites completed/success with rollup FAILURE refuses with ci_not_green
+		// (both on a first call and while waiting, clearing the wait row).
+		h10c := f.repo.Commit("main", "ada", "Request while rollup failed")
+		s10c := f.repo.AddCheckSuite(h10c, "completed", "success")
+		f.repo.AddCheckRun(s10c, "ci", "completed", "success", "")
+		f.repo.Build(h10c, "FAILURE")
+		rel10c, _ := f.plannedDoneRelease(t, "v1.9.2")
+		e.refused(skip(e.RequestReleaseTag(ctx, f.leadKey, rel10c.ID, ReleaseTagInput{})), "ci_not_green")
+		if n := e.count(`SELECT COUNT(*) FROM release_tag_waits WHERE release_id = ?`, rel10c.ID); n != 0 {
+			t.Fatalf("expected no wait row on failed rollup, got %d", n)
+		}
+		f.repo.Build(h10c, "PENDING")
+		must(e.RequestReleaseTag(ctx, f.leadKey, rel10c.ID, ReleaseTagInput{}))(t)
+		f.repo.Build(h10c, "FAILURE")
+		e.refused(skip(e.RequestReleaseTag(ctx, f.leadKey, rel10c.ID, ReleaseTagInput{})), "ci_not_green")
+		if n := e.count(`SELECT COUNT(*) FROM release_tag_waits WHERE release_id = ?`, rel10c.ID); n != 0 {
+			t.Fatalf("expected wait row cleared on failed rollup, got %d", n)
+		}
+
 		// 11. Commit-status-only commit: a failed CommitStatus request does not cancel as missing CI.
 		h11 := f.repo.Commit("main", "ada", "Commit status only")
 		f.repo.SetCommitStatus(h11, "pending")
