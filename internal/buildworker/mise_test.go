@@ -1,3 +1,5 @@
+//go:build !windows
+
 package buildworker
 
 import (
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -207,6 +210,11 @@ func TestResolveMiseBinPathsSubdirsAndConflicts(t *testing.T) {
 			filepath.Join(buildDir, "app3"),
 			filepath.Join(buildDir, "app4"),
 			filepath.Join(buildDir, ".hidden"),
+			filepath.Join(buildDir, "vendor", "sub"),
+			filepath.Join(buildDir, "build", "sub"),
+			filepath.Join(buildDir, "dist", "sub"),
+			filepath.Join(buildDir, "target", "sub"),
+			filepath.Join(buildDir, "confd", ".mise", "conf.d"),
 			filepath.Join(buildDir, "node_modules"),
 			filepath.Join(base, "real-linked"),
 		} {
@@ -221,6 +229,11 @@ func TestResolveMiseBinPathsSubdirsAndConflicts(t *testing.T) {
 			filepath.Join(buildDir, "app3", "package.json"),
 			filepath.Join(buildDir, "app4", ".tool-versions"),
 			filepath.Join(buildDir, ".hidden", "mise.toml"),
+			filepath.Join(buildDir, "vendor", "sub", ".tool-versions"),
+			filepath.Join(buildDir, "build", "sub", ".tool-versions"),
+			filepath.Join(buildDir, "dist", "sub", ".tool-versions"),
+			filepath.Join(buildDir, "target", "sub", ".tool-versions"),
+			filepath.Join(buildDir, "confd", ".mise", "conf.d", "tools.toml"),
 			filepath.Join(buildDir, "node_modules", "package.json"),
 			filepath.Join(base, "real-linked", "mise.toml"),
 		} {
@@ -242,6 +255,7 @@ if [ "$1" = "ls" ]; then
     %q) printf '%%s\n' %q ;;
     %q) printf '%%s\n' %q ;;
     %q) printf '%%s\n' %q ;;
+    %q|%q|%q|%q|%q|%q) printf '%%s\n' %q ;;
     *) printf '%%s\n' %q ;;
   esac
   exit 0
@@ -253,6 +267,7 @@ case "$(pwd)" in
   %q) printf '%%s\n' ;;
   %q) printf '%%s\n' %q ;;
   %q) printf '%%s\n' %q ;;
+  %q|%q|%q|%q|%q|%q) printf '%%s\n' %q ;;
   *) printf '%%s\n' %q ;;
 esac
 `,
@@ -279,6 +294,15 @@ esac
 				"go":   {{Version: "1.27.5", RequestedVersion: "1.27.5", InstallPath: goRootInst, Installed: true}},
 				"ruby": {{Version: "3.4.0", RequestedVersion: "3.4.0", InstallPath: ruby34Inst, Installed: true}},
 			}),
+			filepath.Join(buildDir, ".hidden"),
+			filepath.Join(buildDir, "vendor", "sub"),
+			filepath.Join(buildDir, "build", "sub"),
+			filepath.Join(buildDir, "dist", "sub"),
+			filepath.Join(buildDir, "target", "sub"),
+			filepath.Join(buildDir, "confd"),
+			lsJSON(t, map[string][]miseLsEntry{
+				"go": {{Version: "1.27.5", RequestedVersion: "1.27.5", InstallPath: goRootInst, Installed: true}},
+			}),
 			lsJSON(t, map[string][]miseLsEntry{
 				"zig": {{Version: "0.14.0", RequestedVersion: "0.14.0", InstallPath: zigDir, Installed: true}},
 			}),
@@ -288,7 +312,14 @@ esac
 			filepath.Join(buildDir, "app2"),
 			filepath.Join(buildDir, "app3"), ruby34,
 			filepath.Join(buildDir, "app4"), ruby34,
-			zigDir, // must never be reached for .hidden, node_modules, or linked
+			filepath.Join(buildDir, ".hidden"),
+			filepath.Join(buildDir, "vendor", "sub"),
+			filepath.Join(buildDir, "build", "sub"),
+			filepath.Join(buildDir, "dist", "sub"),
+			filepath.Join(buildDir, "target", "sub"),
+			filepath.Join(buildDir, "confd"),
+			goRoot,
+			zigDir, // must never be reached for node_modules or linked
 		))
 
 		w, err := New(Options{Dir: filepath.Join(base, "work"), Socket: shortSockPath(t), Unconfined: true})
@@ -439,6 +470,355 @@ fi
 		if !strings.Contains(out, "root=go1.27.5") || !strings.Contains(out, "web=go1.26.0") {
 			t.Fatalf("expected root=go1.27.5 and web=go1.26.0, got %q", out)
 		}
+	})
+
+	t.Run("nested apps/web pin and previously skipped folders are not shadowed", func(t *testing.T) {
+		for _, subRel := range []string{
+			"apps/web",
+			".hidden",
+			"build/sub",
+			"dist/sub",
+			"target/sub",
+			"vendor/sub",
+			"confd/.mise/conf.d",
+		} {
+			t.Run(subRel, func(t *testing.T) {
+				base := t.TempDir()
+				workDir := filepath.Join(base, "work")
+				projDir := filepath.Join(workDir, "projects", "proj-a")
+				buildDir := filepath.Join(projDir, "builds", "KUR-1")
+				installs := filepath.Join(projDir, ".local", "share", "mise", "installs")
+				shims := filepath.Join(projDir, ".local", "share", "mise", "shims")
+				node24Inst := filepath.Join(installs, "node", "24.0.0")
+				node26Inst := filepath.Join(installs, "node", "26.15.0")
+				subDir := filepath.Join(buildDir, filepath.FromSlash(subRel))
+				runSub := subDir
+				cfgFile := filepath.Join(subDir, ".tool-versions")
+				if strings.HasSuffix(subRel, ".mise/conf.d") {
+					runSub = filepath.Dir(filepath.Dir(subDir))
+					cfgFile = filepath.Join(subDir, "node.toml")
+				}
+				for _, d := range []string{
+					subDir,
+					filepath.Join(node24Inst, "bin"),
+					filepath.Join(node26Inst, "bin"),
+					shims,
+				} {
+					if err := os.MkdirAll(d, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(buildDir, ".tool-versions"), []byte("node 24.0.0\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(cfgFile, []byte("node 26.15.0\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				writeExec(t, filepath.Join(node24Inst, "bin", "node"), "#!/bin/sh\necho v24.0.0\n")
+				writeExec(t, filepath.Join(node26Inst, "bin", "node"), "#!/bin/sh\necho v26.15.0\n")
+				writeExec(t, filepath.Join(shims, "node"), fmt.Sprintf(`#!/bin/sh
+if [ "$(pwd)" = %q ]; then
+  exec %q "$@"
+fi
+exec %q "$@"
+`, runSub, filepath.Join(node26Inst, "bin", "node"), filepath.Join(node24Inst, "bin", "node")))
+
+				fakeMise := filepath.Join(projDir, "fake-mise")
+				writeExec(t, fakeMise, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "ls" ]; then
+  if [ "$(pwd)" = %q ]; then
+    printf '%%s\n' %q
+  else
+    printf '%%s\n' %q
+  fi
+  exit 0
+fi
+if [ "$(pwd)" = %q ]; then
+  printf '%%s\n' %q
+else
+  printf '%%s\n' %q
+fi
+`,
+					runSub, lsJSON(t, map[string][]miseLsEntry{
+						"node": {{Version: "26.15.0", RequestedVersion: "26.15.0", InstallPath: node26Inst, Installed: true}},
+					}),
+					lsJSON(t, map[string][]miseLsEntry{
+						"node": {{Version: "24.0.0", RequestedVersion: "24.0.0", InstallPath: node24Inst, Installed: true}},
+					}),
+					runSub, filepath.Join(node26Inst, "bin"),
+					filepath.Join(node24Inst, "bin"),
+				))
+
+				w, err := New(Options{
+					Dir:        workDir,
+					Socket:     shortSockPath(t),
+					Unconfined: runtime.GOOS != "linux",
+					Statfs:     func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.miseBin = fakeMise
+
+				relRun, err := filepath.Rel(buildDir, runSub)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd := fmt.Sprintf("echo root=$(node --version) && echo sub=$(cd %q && node --version)", filepath.ToSlash(relRun))
+				resp, out := runMiseWorkerBuild(t, w, "run-nested", "", cmd, nil)
+				if resp.Type != buildproto.MsgDone || resp.ExitCode != 0 {
+					t.Fatalf("run-nested failed: %+v out=%q", resp, out)
+				}
+				if !strings.Contains(out, "root=v24.0.0") || !strings.Contains(out, "sub=v26.15.0") {
+					t.Fatalf("expected root=v24.0.0 and sub=v26.15.0, got %q", out)
+				}
+			})
+		}
+	})
+
+	t.Run("more than 32 config subdirs and deep trees fall back to shims", func(t *testing.T) {
+		base := t.TempDir()
+		workDir := filepath.Join(base, "work")
+		projDir := filepath.Join(workDir, "projects", "proj-a")
+		buildDir := filepath.Join(projDir, "builds", "KUR-1")
+		tmpDir := filepath.Join(projDir, "tmp", "run-1")
+		installs := filepath.Join(projDir, ".local", "share", "mise", "installs")
+		shims := filepath.Join(projDir, ".local", "share", "mise", "shims")
+		goRootInst := filepath.Join(installs, "go", "1.27.5")
+		goSubInst := filepath.Join(installs, "go", "1.26.0")
+		for _, d := range []string{
+			buildDir,
+			tmpDir,
+			filepath.Join(goRootInst, "bin"),
+			filepath.Join(goSubInst, "bin"),
+			shims,
+		} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(buildDir, ".tool-versions"), []byte("go 1.27.5\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var lastSub string
+		for i := 1; i <= maxMiseSubdirs+1; i++ {
+			sub := filepath.Join(buildDir, fmt.Sprintf("pkg%02d", i))
+			if err := os.MkdirAll(sub, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			ver := "1.27.5"
+			if i == maxMiseSubdirs+1 {
+				ver = "1.26.0"
+				lastSub = sub
+			}
+			if err := os.WriteFile(filepath.Join(sub, ".tool-versions"), []byte("go "+ver+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeExec(t, filepath.Join(goRootInst, "bin", "go"), "#!/bin/sh\necho go1.27.5\n")
+		writeExec(t, filepath.Join(goSubInst, "bin", "go"), "#!/bin/sh\necho go1.26.0\n")
+		writeExec(t, filepath.Join(shims, "go"), fmt.Sprintf(`#!/bin/sh
+if [ "$(pwd)" = %q ]; then
+  exec %q "$@"
+fi
+exec %q "$@"
+`, lastSub, filepath.Join(goSubInst, "bin", "go"), filepath.Join(goRootInst, "bin", "go")))
+
+		fakeMise := filepath.Join(projDir, "fake-mise")
+		writeExec(t, fakeMise, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "ls" ]; then
+  if [ "$(pwd)" = %q ]; then
+    printf '%%s\n' %q
+  else
+    printf '%%s\n' %q
+  fi
+  exit 0
+fi
+if [ "$(pwd)" = %q ]; then
+  printf '%%s\n' %q
+else
+  printf '%%s\n' %q
+fi
+`,
+			lastSub, lsJSON(t, map[string][]miseLsEntry{
+				"go": {{Version: "1.26.0", RequestedVersion: "1.26.0", InstallPath: goSubInst, Installed: true}},
+			}),
+			lsJSON(t, map[string][]miseLsEntry{
+				"go": {{Version: "1.27.5", RequestedVersion: "1.27.5", InstallPath: goRootInst, Installed: true}},
+			}),
+			lastSub, filepath.Join(goSubInst, "bin"),
+			filepath.Join(goRootInst, "bin"),
+		))
+
+		w, err := New(Options{
+			Dir:        workDir,
+			Socket:     shortSockPath(t),
+			Unconfined: runtime.GOOS != "linux",
+			Statfs:     func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.miseBin = fakeMise
+
+		if got, refs := w.resolveMiseBinPaths(context.Background(), projDir, buildDir, tmpDir); len(got) != 0 || len(refs) != 0 {
+			t.Fatalf("expected >%d config subdirs to fall back to shims, got paths=%v refs=%v", maxMiseSubdirs, got, refs)
+		}
+		cmd := fmt.Sprintf("echo root=$(go version) && echo last=$(cd %q && go version)", filepath.Base(lastSub))
+		resp, out := runMiseWorkerBuild(t, w, "run-many", "", cmd, nil)
+		if resp.Type != buildproto.MsgDone || resp.ExitCode != 0 {
+			t.Fatalf("run-many failed: %+v out=%q", resp, out)
+		}
+		if !strings.Contains(out, "root=go1.27.5") || !strings.Contains(out, "last=go1.26.0") {
+			t.Fatalf("expected root=go1.27.5 and last=go1.26.0, got %q", out)
+		}
+
+		// A directory deeper than maxMiseWalkDepth must also fall back cleanly.
+		deepRoot := filepath.Join(base, "deep")
+		deep := deepRoot
+		for i := 0; i <= maxMiseWalkDepth+1; i++ {
+			deep = filepath.Join(deep, "d")
+		}
+		if err := os.MkdirAll(deep, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := findMiseSubdirs(context.Background(), deepRoot, maxMiseSubdirs, maxMiseWalkDepth, maxMiseWalkDirs); ok {
+			t.Fatalf("expected depth > %d to report incomplete walk", maxMiseWalkDepth)
+		}
+	})
+
+	t.Run("subdir ls failure, truncated output, and deadline fall back to shims", func(t *testing.T) {
+		setupCase := func(t *testing.T) (projDir, buildDir, tmpDir, subDir, goRootInst, goRoot string, w *Worker) {
+			t.Helper()
+			base := t.TempDir()
+			projDir = filepath.Join(base, "work", "projects", "proj-a")
+			buildDir = filepath.Join(projDir, "builds", "KUR-1")
+			tmpDir = filepath.Join(projDir, "tmp", "run-1")
+			installs := filepath.Join(projDir, ".local", "share", "mise", "installs")
+			goRootInst = filepath.Join(installs, "go", "1.27.5")
+			goRoot = filepath.Join(goRootInst, "bin")
+			subDir = filepath.Join(buildDir, "sub")
+			for _, d := range []string{buildDir, subDir, tmpDir, goRoot} {
+				if err := os.MkdirAll(d, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(subDir, "mise.toml"), []byte("[tools]\ngo = \"1.26.0\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			w, err := New(Options{Dir: filepath.Join(base, "work"), Socket: shortSockPath(t), Unconfined: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return projDir, buildDir, tmpDir, subDir, goRootInst, goRoot, w
+		}
+
+		t.Run("exit error", func(t *testing.T) {
+			projDir, buildDir, tmpDir, subDir, goRootInst, goRoot, w := setupCase(t)
+			fakeMise := filepath.Join(projDir, "fake-mise")
+			writeExec(t, fakeMise, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "ls" ]; then
+  if [ "$(pwd)" = %q ]; then
+    exit 1
+  fi
+  printf '%%s\n' %q
+  exit 0
+fi
+printf '%%s\n' %q
+`, subDir, lsJSON(t, map[string][]miseLsEntry{
+				"go": {{Version: "1.27.5", RequestedVersion: "1.27.5", InstallPath: goRootInst, Installed: true}},
+			}), goRoot))
+			w.miseBin = fakeMise
+			if got, refs := w.resolveMiseBinPaths(context.Background(), projDir, buildDir, tmpDir); len(got) != 0 || len(refs) != 0 {
+				t.Fatalf("expected subdir ls failure to return nil, got paths=%v refs=%v", got, refs)
+			}
+		})
+
+		t.Run("truncated json", func(t *testing.T) {
+			projDir, buildDir, tmpDir, subDir, goRootInst, goRoot, w := setupCase(t)
+			fakeMise := filepath.Join(projDir, "fake-mise")
+			rootJSON := lsJSON(t, map[string][]miseLsEntry{
+				"go": {{Version: "1.27.5", RequestedVersion: "1.27.5", InstallPath: goRootInst, Installed: true}},
+			})
+			// Valid JSON prefix followed by trailing spaces exceeding maxMiseOutputBytes.
+			padded := filepath.Join(projDir, "big-ls.json")
+			if err := os.WriteFile(padded, []byte(rootJSON+strings.Repeat(" ", maxMiseOutputBytes+16)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeExec(t, fakeMise, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "ls" ]; then
+  if [ "$(pwd)" = %q ]; then
+    cat %q
+    exit 0
+  fi
+  printf '%%s\n' %q
+  exit 0
+fi
+printf '%%s\n' %q
+`, subDir, padded, rootJSON, goRoot))
+			w.miseBin = fakeMise
+			if got, refs := w.resolveMiseBinPaths(context.Background(), projDir, buildDir, tmpDir); len(got) != 0 || len(refs) != 0 {
+				t.Fatalf("expected truncated subdir ls output to return nil, got paths=%v refs=%v", got, refs)
+			}
+		})
+
+		t.Run("deadline during only subdir", func(t *testing.T) {
+			projDir, buildDir, tmpDir, subDir, goRootInst, goRoot, w := setupCase(t)
+			entered := filepath.Join(projDir, "entered.fifo")
+			if err := syscall.Mkfifo(entered, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			release := filepath.Join(projDir, "release.fifo")
+			if err := syscall.Mkfifo(release, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fakeMise := filepath.Join(projDir, "fake-mise")
+			writeExec(t, fakeMise, fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "ls" ]; then
+  if [ "$(pwd)" = %q ]; then
+    echo x > %q
+    read _ < %q
+    printf '%%s\n' %q
+    exit 0
+  fi
+  printf '%%s\n' %q
+  exit 0
+fi
+printf '%%s\n' %q
+`, subDir, entered, release, lsJSON(t, map[string][]miseLsEntry{
+				"go": {{Version: "1.27.5", RequestedVersion: "1.27.5", InstallPath: goRootInst, Installed: true}},
+			}), lsJSON(t, map[string][]miseLsEntry{
+				"go": {{Version: "1.27.5", RequestedVersion: "1.27.5", InstallPath: goRootInst, Installed: true}},
+			}), goRoot))
+			w.miseBin = fakeMise
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			type res struct {
+				paths []string
+				refs  []string
+			}
+			done := make(chan res, 1)
+			go func() {
+				p, r := w.resolveMiseBinPaths(ctx, projDir, buildDir, tmpDir)
+				done <- res{p, r}
+			}()
+			f, err := os.OpenFile(entered, os.O_RDONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = f.Read(make([]byte, 1))
+			_ = f.Close()
+			cancel()
+			// Unblock the read side in case the shell process exits after cancellation.
+			if rf, err := os.OpenFile(release, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+				_ = rf.Close()
+			}
+			got := <-done
+			if len(got.paths) != 0 || len(got.refs) != 0 {
+				t.Fatalf("expected canceled subdir probe to return nil, got paths=%v refs=%v", got.paths, got.refs)
+			}
+		})
 	})
 }
 
@@ -806,6 +1186,30 @@ description = "{{ exec(command='touch %s') }}"
 		}
 		if !strings.Contains(out, "root=fake-go-1.27.5") || !strings.Contains(out, "web=fake-go-1.26.0") {
 			t.Fatalf("expected global root=fake-go-1.27.5 and web=fake-go-1.26.0, got %q", out)
+		}
+
+		// Also verify a nested subdir (apps/web, with no version file in apps/) overrides root via shim.
+		if err := os.RemoveAll(filepath.Join(buildDir, "web")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(buildDir, "apps", "web"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(buildDir, "apps", "web", ".tool-versions"), []byte("go 1.26.0\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(miseCfg, "config.toml"), []byte(globalCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(buildDir, "mise.toml"), []byte("[tools]\ngo = \"1.27.5\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		resp, out = runMiseWorkerBuild(t, w, "real-nested-subdir", "", "echo root=$(go version) && echo nested=$(cd apps/web && go version)", nil)
+		if resp.Type != buildproto.MsgDone || resp.ExitCode != 0 {
+			t.Fatalf("real-nested-subdir failed: %+v out=%q", resp, out)
+		}
+		if !strings.Contains(out, "root=fake-go-1.27.5") || !strings.Contains(out, "nested=fake-go-1.26.0") {
+			t.Fatalf("expected nested root=fake-go-1.27.5 and nested=fake-go-1.26.0, got %q", out)
 		}
 	})
 }

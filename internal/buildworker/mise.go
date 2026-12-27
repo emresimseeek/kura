@@ -22,6 +22,8 @@ const (
 	miseIdiomaticTools = "bun,deno,dotnet,elixir,erlang,go,java,node,npm,pnpm,python,ruby,rust,swift,yarn,zig"
 	miseProbeTimeout   = 10 * time.Second
 	maxMiseSubdirs     = 32
+	maxMiseWalkDepth   = 16
+	maxMiseWalkDirs    = 4096
 	maxMiseOutputBytes = 256 << 10
 )
 
@@ -50,16 +52,30 @@ var miseConfigFiles = []string{
 	".exenv-version",
 	".swift-version",
 	".zig-version",
-	".mise/config.toml",
-	".config/mise.toml",
+	".yvmrc",
 }
 
-var miseSkipDirs = map[string]bool{
+var miseNestedConfigFiles = []string{
+	"mise/config.toml",
+	"mise/config.local.toml",
+	".mise/config.toml",
+	".mise/config.local.toml",
+	".config/mise.toml",
+	".config/mise.local.toml",
+	".config/mise/mise.toml",
+	".config/mise/config.toml",
+	".config/mise/config.local.toml",
+}
+
+var miseConfDDirs = []string{
+	"mise/conf.d",
+	".mise/conf.d",
+	".config/mise/conf.d",
+}
+
+var miseWalkSkipDirs = map[string]bool{
+	".git":         true,
 	"node_modules": true,
-	"vendor":       true,
-	"target":       true,
-	"dist":         true,
-	"build":        true,
 }
 
 type miseLsEntry struct {
@@ -83,15 +99,21 @@ type miseToolChoice struct {
 }
 
 // resolveMiseBinPaths resolves installed mise tool bin directories for buildDir
-// (and direct subdirectories) without running any hooks, tasks, env templates,
-// source scripts, plugins, or auto-installs from the repository.
+// (and subdirectories carrying a mise config or idiomatic version file) without
+// running any hooks, tasks, env templates, source scripts, plugins, or
+// auto-installs from the repository.
 //
-// It compares pinned versions (including missing and global pins) across the
-// root and direct subdirectories using `mise ls --current --json`, and only
-// returns `mise bin-paths` entries for tools whose pin is identical everywhere
-// they are configured and installed. Conflicting tools stay off the direct PATH
-// so shims resolve each directory's own version (and missing pins are never
-// shadowed by another directory's installed version).
+// It walks the build tree (skipping only .git, node_modules, and symlinks) up
+// to bounded depth and directory counts, compares pinned versions (including
+// missing and global pins) across root and discovered subdirectories using
+// `mise ls --current --json`, and only returns `mise bin-paths` entries for
+// tools whose pin is identical everywhere they are configured and installed.
+// If the walk hits a bound, a subdirectory cannot be read, or the probe times
+// out, it returns nil so nothing is shadowed. Conflicting tools stay off the
+// direct PATH so shims handle mise.toml/.tool-versions per directory (conflicting
+// idiomatic files such as go.mod or package.json are not read by shims by
+// default and still need `mise x` or a mise.toml/.tool-versions), and missing
+// pins are never shadowed by another directory's installed version.
 //
 // The second return value lists "<installDir>/<version>" identifiers for the
 // tools returned on PATH so callers can record them as used in disk state.
@@ -237,17 +259,33 @@ func (w *Worker) resolveMiseBinPaths(ctx context.Context, projDir, buildDir, tmp
 	}
 
 	recordDir(buildDir, rootLS)
+	if probeCtx.Err() != nil {
+		return nil, nil
+	}
 
-	for _, sub := range listMiseSubdirs(buildDir, maxMiseSubdirs) {
+	subdirs, ok := findMiseSubdirs(probeCtx, buildDir, maxMiseSubdirs, maxMiseWalkDepth, maxMiseWalkDirs)
+	if !ok {
+		// Fall back to shims when the tree walk is incomplete or exceeds bounds
+		// so uncompared pins are never shadowed.
+		return nil, nil
+	}
+	for _, sub := range subdirs {
 		if probeCtx.Err() != nil {
 			// Fall back to shims rather than shadowing an unprobed subdirectory's pin.
 			return nil, nil
 		}
 		subLS, ok := w.probeMiseLs(probeCtx, miseBin, projDir, sub, tmpDir, env)
 		if !ok {
-			continue
+			// Fall back to shims rather than shadowing an unreadable subdir or hiding a config error.
+			return nil, nil
 		}
 		recordDir(sub, subLS)
+		if probeCtx.Err() != nil {
+			return nil, nil
+		}
+	}
+	if probeCtx.Err() != nil {
+		return nil, nil
 	}
 
 	var paths []string
@@ -375,7 +413,7 @@ func (w *Worker) runMise(ctx context.Context, miseBin, projDir, targetDir, tmpDi
 		killProcGroup(pid, true)
 		err = <-done
 	}
-	if err != nil {
+	if err != nil || ctx.Err() != nil || stdout.truncated {
 		return "", false
 	}
 	return stdout.String(), true
@@ -451,44 +489,119 @@ func matchInstallTool(realBin string, installTool map[string]string, sep string)
 	return bestTool
 }
 
-func listMiseSubdirs(buildDir string, maxDirs int) []string {
-	entries, err := os.ReadDir(buildDir)
-	if err != nil {
-		return nil
+func findMiseSubdirs(ctx context.Context, buildDir string, maxDirs, maxDepth, maxWalkDirs int) ([]string, bool) {
+	type walkItem struct {
+		dir   string
+		depth int
 	}
-	var names []string
-	for _, e := range entries {
-		name := e.Name()
-		if strings.HasPrefix(name, ".") || miseSkipDirs[name] {
-			continue
+	rootDotConfig := filepath.Join(buildDir, ".config")
+	queue := []walkItem{{dir: buildDir, depth: 0}}
+	visited := 0
+	var found []string
+
+	for len(queue) > 0 {
+		if ctx.Err() != nil {
+			return nil, false
 		}
-		if e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
-			continue
+		cur := queue[0]
+		queue = queue[1:]
+
+		entries, err := os.ReadDir(cur.dir)
+		if err != nil {
+			return nil, false
 		}
-		full := filepath.Join(buildDir, name)
-		if hasMiseConfigFile(full) {
-			names = append(names, name)
+		if cur.depth > 0 {
+			checkNested := cur.dir != rootDotConfig
+			hasCfg, cfgOK := hasMiseConfigFile(cur.dir, checkNested)
+			if !cfgOK {
+				return nil, false
+			}
+			if hasCfg {
+				found = append(found, cur.dir)
+				if len(found) > maxDirs {
+					return nil, false
+				}
+			}
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if miseWalkSkipDirs[name] {
+				continue
+			}
+			if e.Type()&os.ModeSymlink != 0 || !e.IsDir() {
+				continue
+			}
+			if cur.depth >= maxDepth {
+				// Cannot prove a deeper directory holds no version file.
+				return nil, false
+			}
+			visited++
+			if visited > maxWalkDirs {
+				return nil, false
+			}
+			queue = append(queue, walkItem{dir: filepath.Join(cur.dir, name), depth: cur.depth + 1})
 		}
 	}
-	sort.Strings(names)
-	if len(names) > maxDirs {
-		names = names[:maxDirs]
-	}
-	out := make([]string, len(names))
-	for i, n := range names {
-		out[i] = filepath.Join(buildDir, n)
-	}
-	return out
+	sort.Strings(found)
+	return found, true
 }
 
-func hasMiseConfigFile(dir string) bool {
+func hasMiseConfigFile(dir string, checkNested bool) (bool, bool) {
 	for _, name := range miseConfigFiles {
-		st, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
-		if err == nil && st.Mode()&os.ModeSymlink == 0 && st.Mode().IsRegular() {
-			return true
+		if hasConfigEntry(filepath.Join(dir, name)) {
+			return true, true
 		}
 	}
-	return false
+	if !checkNested {
+		return false, true
+	}
+	for _, rel := range miseNestedConfigFiles {
+		if hasConfigEntry(filepath.Join(dir, filepath.FromSlash(rel))) {
+			return true, true
+		}
+	}
+	return hasMiseConfD(dir)
+}
+
+func hasMiseConfD(dir string) (bool, bool) {
+	for _, rel := range miseConfDDirs {
+		confDir := filepath.Join(dir, filepath.FromSlash(rel))
+		st, err := os.Lstat(confDir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return false, false
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return false, false
+		}
+		if !st.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(confDir)
+		if err != nil {
+			return false, false
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			if strings.HasSuffix(name, ".toml") && !e.IsDir() {
+				return true, true
+			}
+			if e.IsDir() && hasConfigEntry(filepath.Join(confDir, name, "mise.toml")) {
+				return true, true
+			}
+		}
+	}
+	return false, true
+}
+
+func hasConfigEntry(p string) bool {
+	st, err := os.Lstat(p)
+	return err == nil && (st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0)
 }
 
 func appendUniqueString(dst []string, v string) []string {
@@ -512,19 +625,29 @@ func mergeUniqueStrings(a, b []string) []string {
 }
 
 type cappedBuffer struct {
-	buf   bytes.Buffer
-	limit int
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
-	if c.limit > 0 && c.buf.Len() < c.limit {
+	if c.limit > 0 {
 		remain := c.limit - c.buf.Len()
+		if remain <= 0 {
+			if len(p) > 0 {
+				c.truncated = true
+			}
+			return len(p), nil
+		}
 		if len(p) > remain {
 			_, _ = c.buf.Write(p[:remain])
+			c.truncated = true
 		} else {
 			_, _ = c.buf.Write(p)
 		}
+		return len(p), nil
 	}
+	_, _ = c.buf.Write(p)
 	return len(p), nil
 }
 

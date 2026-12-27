@@ -13,7 +13,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Changed
 
-- `run_build` and `start_app` put installed `mise` tools pinned unambiguously by the project (`mise.toml`, `.tool-versions`, `go.mod`, `package.json` fields that `mise` reads, and direct subdirectories) directly on `PATH` using `mise ls --current --json` and `mise bin-paths` in safe mode (`MISE_SAFE=1`), so tools work by plain name without `mise x` and without running repository hooks, tasks, env templates, scripts, or plugins before the build. Conflicting pins across root, global config, and subdirectories stay on shims, and tools placed on `PATH` are marked as used.
+- `run_build` and `start_app` put installed `mise` tools pinned unambiguously by the project (`mise.toml`, `.tool-versions`, `go.mod`, `package.json` fields that `mise` reads, and subdirectories within bounded walk limits) directly on `PATH` using `mise ls --current --json` and `mise bin-paths` in safe mode (`MISE_SAFE=1`), so tools work by plain name without `mise x` and without running repository hooks, tasks, env templates, scripts, or plugins before the build. Conflicting pins across root, global config, and subdirectories (or trees exceeding the walk/probe bounds) stay off direct `PATH` (`mise.toml`/`.tool-versions` resolve per directory via shims; conflicting idiomatic files still need `mise x` or a `mise.toml`/`.tool-versions`), and tools placed on `PATH` are marked as used.
 - When `/tmp` is mounted `noexec` and a build or app command fails executing a file from `/tmp`, the output names the executable `$TMPDIR` folder (and the build copy).
 
 ## [2.4.4] - 2026-12-27
