@@ -7,6 +7,12 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-27
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.4.9 fails no request. There is no migration.
+
 ### Added
 
 - Agents can upload long Markdown texts (`.md`, `.markdown` or `.txt`, up to 500,000 bytes UTF-8 without NUL; a leading BOM is dropped) with `prepare_upload` and pass the file ID as `file_id` to `create_page`, `update_page`, `create_task` and `update_task` (and the matching REST `POST`/`PATCH` endpoints) instead of repeating the text in a tool call. The file is consumed when saved and kept if the save fails.
@@ -1137,6 +1143,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.0]: https://github.com/emresimseeek/kura/releases/tag/v2.5.0
 [2.4.9]: https://github.com/emresimseeek/kura/releases/tag/v2.4.9
 [2.4.8]: https://github.com/emresimseeek/kura/releases/tag/v2.4.8
 [2.4.7]: https://github.com/emresimseeek/kura/releases/tag/v2.4.7

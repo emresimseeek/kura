@@ -1,5 +1,27 @@
 [
   {
+    "version": "2.5.0",
+    "date": "2026-12-27",
+    "title": {
+      "en": "Long texts go in and out as files",
+      "tr": "Uzun metinler dosya olarak girip çıkıyor"
+    },
+    "lines": {
+      "en": [
+        "An agent can use a Markdown or text file from its disk as the text of a wiki page or the description of an issue, and download both with a link that works once. It no longer has to write long texts line by line.",
+        "An agent can ask for only the headings of an HTML page.",
+        "The links to a wiki open that wiki, also while a page of another wiki is open.",
+        "When Kura takes longer to start, you see its logo instead of an empty window."
+      ],
+      "tr": [
+        "Bir agent, diskindeki Markdown ya da metin dosyasını wiki sayfasının metni veya issue açıklaması olarak kullanabilir, ikisini de tek kullanımlık linkle indirebilir. Uzun metinleri satır satır yazması gerekmez.",
+        "Bir agent, HTML sayfanın yalnızca başlıklarını isteyebilir.",
+        "Wiki linkleri, başka bir wiki'nin sayfası açıkken de doğru wiki'yi açar.",
+        "Kura'nın açılması uzarsa boş pencere yerine logosu görünür."
+      ]
+    }
+  },
+  {
     "version": "2.4.9",
     "date": "2026-12-27",
     "title": {
