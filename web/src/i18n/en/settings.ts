@@ -645,6 +645,8 @@ export const settings = {
   "instance.reportsNone": "None (off)",
   "instance.reportsCurrent": "Current project",
   "instance.reportsCurrentOff": "Current project (off)",
+  "instance.reportsReenable": "Turn reporting back on",
+  "instance.reportsReenabled": "Reporting is back on.",
   "instance.save": "Save settings",
   "webhooks.create": "Create webhook",
   "webhooks.save": "Save webhook",

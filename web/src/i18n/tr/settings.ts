@@ -640,6 +640,8 @@ export const settings: Translation<typeof english> = {
   "instance.reportsNone": "Yok (kapalı)",
   "instance.reportsCurrent": "Seçili proje",
   "instance.reportsCurrentOff": "Seçili proje (kapalı)",
+  "instance.reportsReenable": "Raporlamayı yeniden aç",
+  "instance.reportsReenabled": "Raporlama yeniden açıldı.",
   "instance.save": "Ayarları kaydet",
   "webhooks.create": "Webhook oluştur",
   "webhooks.save": "Webhook'u kaydet",

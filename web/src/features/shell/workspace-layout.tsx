@@ -1,8 +1,8 @@
 import { Outlet, useParams } from "@tanstack/react-router";
-import { Suspense, useState } from "react";
+import { useState } from "react";
 import { useProjects } from "@/api/projects";
 import { canWriteWorkspace } from "@/api/workspaces";
-import { PartBoundary } from "@/components/part-boundary";
+import { DialogPart } from "@/components/part-boundary";
 import { IssuePanelHost, openNewIssue, UndoHost } from "@/features/issues";
 import { CompletionHost } from "@/features/standards";
 import { useShortcut } from "@/hooks/use-shortcut";
@@ -66,11 +66,14 @@ function WorkspaceShell() {
       <UndoHost />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} onNewIssue={newIssue} />
       {reportLoaded && (
-        <PartBoundary failed={() => null}>
-          <Suspense>
-            <ReportDialog open={reportOpen} onOpenChange={setReportOpen} />
-          </Suspense>
-        </PartBoundary>
+        <DialogPart
+          onClose={() => {
+            setReportOpen(false);
+            setReportLoaded(false);
+          }}
+        >
+          <ReportDialog open={reportOpen} onOpenChange={setReportOpen} />
+        </DialogPart>
       )}
     </>
   );
