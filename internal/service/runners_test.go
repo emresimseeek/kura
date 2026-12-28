@@ -1664,3 +1664,176 @@ func TestQueueRunnerJobsSkipsDeletedIssue(t *testing.T) {
 		}
 	})
 }
+
+func TestAgentSelfAssignWithActiveJob(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("SelfBox", worksForOwner)
+
+		isMain := e.issue("Main issue", IssueInput{AssigneeID: &f.bot.UserID})
+		mainJobID := f.jobID(isMain.ID)
+		p1 := f.poll("inst-self", nil, 2)
+		if len(p1.Jobs) != 1 || p1.Jobs[0].ID != mainJobID {
+			t.Fatalf("expected main job handed out, got %+v", p1.Jobs)
+		}
+		mainJob := p1.Jobs[0]
+		f.poll("inst-self", []RunnerRunningRef{{Job: mainJob.ID, Attempt: mainJob.Attempt}}, 2)
+		jobKey := must(e.KeyActor(ctx, mainJob.Key, "mcp", ""))(t)
+
+		checkHeld := func(label, issueID string, wantJobs int) {
+			t.Helper()
+			d := e.load(issueID)
+			if deref(d.AssigneeID) != f.bot.UserID {
+				t.Fatalf("%s: expected assignee %s, got %q", label, f.bot.UserID, deref(d.AssigneeID))
+			}
+			if deref(d.AgentState) != agentWorking {
+				t.Fatalf("%s: expected agent_state=%q, got %q", label, agentWorking, deref(d.AgentState))
+			}
+			if d.ClaimedAt == nil || deref(d.ClaimedKeyID) != jobKey.KeyID {
+				t.Fatalf("%s: expected claimed_at and claimed_key_id=%q, got at=%v key=%q", label, jobKey.KeyID, d.ClaimedAt, deref(d.ClaimedKeyID))
+			}
+			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind IN ('agent.approval_needed', 'agent.assigned')`, issueID); n != 0 {
+				t.Fatalf("%s: expected no approval/assigned events, got %d", label, n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, issueID); n != wantJobs {
+				t.Fatalf("%s: expected %d job(s), got %d", label, wantJobs, n)
+			}
+		}
+
+		// 1. Active job clears assignee on its own issue and assigns it back to itself.
+		e.sql(`DELETE FROM events WHERE issue_id = ? AND kind = 'agent.assigned'`, isMain.ID)
+		must(e.UpdateIssue(ctx, jobKey, isMain.ID, IssueInput{AssigneeID: ptr("")}))(t)
+		if got := e.load(isMain.ID).AssigneeID; got != nil {
+			t.Fatalf("expected unassigned before self-assign, got %q", *got)
+		}
+		must(e.UpdateIssue(ctx, jobKey, isMain.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		checkHeld("self-assign own active issue", isMain.ID, 1)
+		if pCheck := f.poll("inst-self", []RunnerRunningRef{{Job: mainJob.ID, Attempt: mainJob.Attempt}}, 2); len(pCheck.Stop) != 0 || len(pCheck.Jobs) != 0 {
+			t.Fatalf("expected running job to continue without second job, got stop=%+v jobs=%+v", pCheck.Stop, pCheck.Jobs)
+		}
+		var mainState string
+		e.ok(e.DB.Q().Get(ctx, &mainState, `SELECT state FROM agent_jobs WHERE id = ?`, mainJob.ID))
+		if mainState != jobRunning {
+			t.Fatalf("expected main job still running, got %q", mainState)
+		}
+
+		// 2. Assigning another unassigned issue to itself holds it as working without a second job.
+		isOther := e.issue("Other unassigned", IssueInput{})
+		must(e.UpdateIssue(ctx, jobKey, isOther.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		checkHeld("self-assign other issue", isOther.ID, 0)
+
+		// 3. ClaimIssue on an unassigned issue goes through assignAgent and also holds it as working.
+		isClaim := e.issue("Claim unassigned", IssueInput{})
+		claimed := must(e.ClaimIssue(ctx, jobKey, isClaim.ID, ClaimInput{}))(t)
+		if claimed.Issue.StatusID != e.p.status("In Progress") {
+			t.Fatalf("expected In Progress after claim, got status %s", claimed.Issue.StatusID)
+		}
+		checkHeld("claim unassigned issue", isClaim.ID, 0)
+
+		// ClaimIssue on an issue already assigned to the agent also holds it as working.
+		isAlready := e.issue("Already assigned", IssueInput{AssigneeID: &f.bot.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isAlready.ID)
+		e.sql(`DELETE FROM events WHERE issue_id = ? AND kind = 'agent.assigned'`, isAlready.ID)
+		must(e.ClaimIssue(ctx, jobKey, isAlready.ID, ClaimInput{}))(t)
+		checkHeld("claim already assigned issue", isAlready.ID, 0)
+
+		// 4. Creating a sub-issue assigned to itself holds it as working without a second job.
+		isSub := must(e.CreateIssue(ctx, jobKey, e.p.ID, IssueInput{
+			Title:      ptr("Sub for self"),
+			ParentID:   &isMain.ID,
+			AssigneeID: &f.bot.UserID,
+		}))(t)
+		checkHeld("create sub-issue for self", isSub.ID, 0)
+
+		// 5. Reassigning from another agent releases the old waiting state, holding question, and queued job.
+		otherBot := e.agent(e.owner, "OtherBot")
+		isStolen := e.issue("Held by other", IssueInput{AssigneeID: &otherBot.UserID})
+		stolenQ := must(e.AskQuestion(ctx, otherBot, isStolen.ID, QuestionInput{Body: "Which way?", Options: []string{"A", "B"}}))(t)
+		e.sql(`DELETE FROM events WHERE issue_id = ? AND kind = 'agent.assigned'`, isStolen.ID)
+		must(e.UpdateIssue(ctx, jobKey, isStolen.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		checkHeld("reassign waiting issue to self", isStolen.ID, 0)
+		var qState, qReason string
+		e.ok(e.DB.Q().Get(ctx, &qState, `SELECT state FROM questions WHERE id = ?`, stolenQ.ID))
+		e.ok(e.DB.Q().Get(ctx, &qReason, `SELECT COALESCE(closed_reason, '') FROM questions WHERE id = ?`, stolenQ.ID))
+		if qState != "closed" || qReason != closedIssueTaken {
+			t.Fatalf("expected holding question closed with %q, got state=%q reason=%q", closedIssueTaken, qState, qReason)
+		}
+
+		// 6. With works_for=members, an active job still skips queuing a second job on self-assign.
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		isMem := e.issue("Members mode self-assign", IssueInput{})
+		must(e.UpdateIssue(ctx, jobKey, isMem.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		checkHeld("self-assign under works_for=members", isMem.ID, 0)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+		}))(t)
+
+		// 7. Without a running job in the project, self-assign and claim still ask for approval.
+		checkNeedsApproval := func(label, issueID string) {
+			t.Helper()
+			if got := deref(e.load(issueID).AgentState); got != agentNeedsApproval {
+				t.Fatalf("%s: expected %q, got %q", label, agentNeedsApproval, got)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.approval_needed'`, issueID); n != 1 {
+				t.Fatalf("%s: expected 1 agent.approval_needed event, got %d", label, n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, issueID); n != 0 {
+				t.Fatalf("%s: expected 0 jobs, got %d", label, n)
+			}
+		}
+
+		isNoJob := e.issue("No active job update", IssueInput{})
+		must(e.UpdateIssue(ctx, f.bot, isNoJob.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		checkNeedsApproval("no active job update", isNoJob.ID)
+
+		isNoJobClaim := e.issue("No active job claim", IssueInput{})
+		must(e.ClaimIssue(ctx, f.bot, isNoJobClaim.ID, ClaimInput{}))(t)
+		checkNeedsApproval("no active job claim", isNoJobClaim.ID)
+
+		otherProj := e.project("Second", "SEC")
+		must(e.UpdateProject(ctx, e.owner, otherProj.ID, ProjectInput{AgentsRun: ptr(true)}))(t)
+		isOtherProj := must(e.CreateIssue(ctx, e.owner, otherProj.ID, IssueInput{Title: ptr("Other project")}))(t)
+		crossKey := jobKey
+		crossKey.Projects = []string{e.p.ID, otherProj.ID}
+		must(e.UpdateIssue(ctx, crossKey, isOtherProj.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		checkNeedsApproval("active job in different project", isOtherProj.ID)
+
+		// 8. Project agent_approval still requires approval even with an active job in the project.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentApproval: ptr(true)}))(t)
+		isProjApp := e.issue("Project approval update", IssueInput{})
+		must(e.UpdateIssue(ctx, jobKey, isProjApp.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		checkNeedsApproval("project agent_approval update", isProjApp.ID)
+		isProjAppClaim := e.issue("Project approval claim", IssueInput{})
+		e.refused(skip(e.ClaimIssue(ctx, jobKey, isProjAppClaim.ID, ClaimInput{})), "approval_needed")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentApproval: ptr(false)}))(t)
+
+		// 9. Outside issues still require approval even with an active job in the project.
+		isOut := e.issue("Outside update", IssueInput{})
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, isOut.ID)
+		must(e.UpdateIssue(ctx, jobKey, isOut.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		checkNeedsApproval("outside issue update", isOut.ID)
+		isOutClaim := e.issue("Outside claim", IssueInput{})
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, isOutClaim.ID)
+		e.refused(skip(e.ClaimIssue(ctx, jobKey, isOutClaim.ID, ClaimInput{})), "approval_needed")
+
+		// 10. A paused agent stays stopped even if its job row has not been canceled yet.
+		isPaused := e.issue("Paused self-assign", IssueInput{})
+		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, f.now.UnixMilli(), f.bot.UserID)
+		must(e.UpdateIssue(ctx, jobKey, isPaused.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		if got := deref(e.load(isPaused.ID).AgentState); got != agentStopped {
+			t.Fatalf("paused agent self-assign: expected %q, got %q", agentStopped, got)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, isPaused.ID); n != 0 {
+			t.Fatalf("paused agent self-assign: expected 0 jobs, got %d", n)
+		}
+		e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, f.bot.UserID)
+
+		// 11. An ended job key can no longer self-assign without approval.
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE id = ?`, f.now.UnixMilli(), mainJob.ID)
+		isEnded := e.issue("Ended job self-assign", IssueInput{})
+		must(e.UpdateIssue(ctx, jobKey, isEnded.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		checkNeedsApproval("ended job update", isEnded.ID)
+	})
+}

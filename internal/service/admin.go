@@ -580,6 +580,7 @@ type SettingsInput struct {
 	AutoUpdateQuietEnd       *string `json:"auto_update_quiet_end,omitempty"`
 	AutoUpdateQuietTZ        *string `json:"auto_update_quiet_tz,omitempty"`
 	AutoUpdatePaused         *bool   `json:"auto_update_paused,omitempty"`
+	ReportsProjectID         *string `json:"reports_project_id,omitempty"`
 }
 
 func (s *Service) SetSettings(ctx context.Context, a Actor, in SettingsInput) (Settings, error) {
@@ -686,6 +687,30 @@ func (s *Service) SetSettings(ctx context.Context, a Actor, in SettingsInput) (S
 			}
 			if in.AutoUpdatePaused != nil {
 				values["auto_update_paused"] = *in.AutoUpdatePaused
+			}
+			if in.ReportsProjectID != nil {
+				pid := strings.TrimSpace(*in.ReportsProjectID)
+				if pid == "" {
+					values[settingReportsProjectID] = ""
+					values[settingReportsSetBy] = ""
+				} else {
+					var p Project
+					if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, pid); err != nil {
+						return orNotFound(err)
+					}
+					if p.ArchivedAt != nil {
+						return fail(409, "archived", "The project is archived")
+					}
+					lvl, err := actorProjectLevel(ctx, q, a.UserID, p.ID)
+					if err != nil {
+						return err
+					}
+					if lvl < canWrite {
+						return fail(403, "forbidden", "You need write access to the receiving project")
+					}
+					values[settingReportsProjectID] = p.ID
+					values[settingReportsSetBy] = a.UserID
+				}
 			}
 			for key, value := range values {
 				raw, ok := value.(string)
