@@ -771,6 +771,14 @@ access to your server, and Kura itself never receives access to Docker.
    if two runner containers remain after a host restart), then recreates its
    builder and proxy as described in [runner.md](runner.md#updating).
 
+Before backing up and pulling, `autoupdate.sh` checks free space where Docker
+stores images (removing unused older images of this installation's Kura, runner,
+and default builder repositories first, and refusing with the free and needed
+space if that is not enough), and after a healthy update it removes unused older
+images of those repositories while keeping images used by any container and the
+current and previous versions (warning without failing the update if a removal
+fails).
+
 Administrators receive an inbox notice when an update finishes (no email on
 success), inbox and email when a rollback, failure, or signature failure occurs,
 and one notice if a fitting release is still not installed an hour after it
