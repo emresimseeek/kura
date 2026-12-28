@@ -87,6 +87,133 @@ func (h *mailboxHub) wake(userIDs ...string) {
 	}
 }
 
+// hasExplicitReceivers reports whether x stores its receivers in question_receivers
+// (used for questions asked to two or more distinct receivers).
+func hasExplicitReceivers(x Question) bool {
+	return len(x.Receivers) > 0
+}
+
+// questionReceivers returns the distinct active receiver user IDs of x in order:
+// from question_receivers when explicit rows exist (even if some accounts were deleted),
+// otherwise from x.ToUserID.
+func questionReceivers(x Question) []string {
+	if hasExplicitReceivers(x) {
+		var out []string
+		for _, r := range x.Receivers {
+			if r.UserID != nil && *r.UserID != "" && !slices.Contains(out, *r.UserID) {
+				out = append(out, *r.UserID)
+			}
+		}
+		return out
+	}
+	if x.ToUserID != nil && *x.ToUserID != "" {
+		return []string{*x.ToUserID}
+	}
+	return nil
+}
+
+// unansweredReceivers returns the active receiver user IDs of x that have not answered yet.
+func unansweredReceivers(x Question) []string {
+	if hasExplicitReceivers(x) {
+		var out []string
+		for _, r := range x.Receivers {
+			if r.UserID != nil && *r.UserID != "" && r.Answer == nil && !slices.Contains(out, *r.UserID) {
+				out = append(out, *r.UserID)
+			}
+		}
+		return out
+	}
+	if x.ToUserID != nil && *x.ToUserID != "" && x.State == "open" {
+		return []string{*x.ToUserID}
+	}
+	return nil
+}
+
+// questionHasReceiversSQL is true when question qAlias has explicit rows in question_receivers.
+func questionHasReceiversSQL(qAlias string) string {
+	return `EXISTS (SELECT 1 FROM question_receivers qrx WHERE qrx.question_id = ` + qAlias + `.id)`
+}
+
+// questionMatchesReceiverSQL is true when userExpr is an active receiver of question qAlias:
+// from question_receivers when rows exist, otherwise from qAlias.to_user.
+// userExpr appears exactly once so callers bind a single parameter when passing "?".
+func questionMatchesReceiverSQL(qAlias, userExpr string) string {
+	return `COALESCE(` + userExpr + ` IN (SELECT qrm.user_id FROM question_receivers qrm WHERE qrm.question_id = ` + qAlias + `.id AND qrm.user_id IS NOT NULL UNION ALL SELECT qx0.to_user FROM questions qx0 WHERE qx0.id = ` + qAlias + `.id AND qx0.to_user IS NOT NULL AND NOT ` + questionHasReceiversSQL(qAlias) + `), FALSE)`
+}
+
+// questionMatchesAnyReceiverSQL matches when any ID in userIDs is an active receiver of qAlias.
+func questionMatchesAnyReceiverSQL(qAlias string, userIDs []string) (string, []any) {
+	var inR, inT filter
+	inR.in("qrm.user_id", userIDs)
+	inT.in(qAlias+".to_user", userIDs)
+	return `CASE WHEN ` + questionHasReceiversSQL(qAlias) + ` THEN EXISTS (SELECT 1 FROM question_receivers qrm WHERE qrm.question_id = ` + qAlias + `.id AND ` + inR.String() + `) ELSE ` + inT.String() + ` END`, slices.Concat(inR.args, inT.args)
+}
+
+// queryQuestionReceiverIDs returns active receiver user IDs of questionID in position order.
+func queryQuestionReceiverIDs(ctx context.Context, q *store.Q, questionID string) ([]string, error) {
+	if questionID == "" {
+		return nil, nil
+	}
+	var ids []string
+	err := q.Select(ctx, &ids, `SELECT user_id FROM (
+		SELECT qr.user_id, qr.position AS pos FROM question_receivers qr WHERE qr.question_id = ? AND qr.user_id IS NOT NULL
+		UNION ALL
+		SELECT x.to_user, 0 AS pos FROM questions x WHERE x.id = ? AND x.to_user IS NOT NULL AND NOT `+questionHasReceiversSQL("x")+`
+	) r ORDER BY pos`, questionID, questionID)
+	return uniqueNonEmpty(ids), err
+}
+
+// questionTextCountsForReceiverWhereSQL restricts multi-receiver question texts to those
+// written by the asking side (the asking agent itself when its owner is also a receiver,
+// otherwise anyone on the asking owner's side), so one receiver's ask-back never wakes others.
+func questionTextCountsForReceiverWhereSQL(qAlias, qtAlias string) string {
+	return `NOT ` + questionHasReceiversSQL(qAlias) + ` OR EXISTS (
+		SELECT 1 FROM users qtu
+		LEFT JOIN users qtm ON qtm.id = qtu.program_of
+		JOIN users qta ON qta.id = ` + qAlias + `.asked_by
+		LEFT JOIN users qtam ON qtam.id = qta.program_of
+		WHERE qtu.id = ` + qtAlias + `.author_id
+			AND CASE
+				WHEN EXISTS (SELECT 1 FROM question_receivers qro WHERE qro.question_id = ` + qAlias + `.id AND qro.user_id = COALESCE(qta.owner_id, qtam.owner_id, qta.id))
+				THEN COALESCE(qtu.program_of, qtu.id) = COALESCE(qta.program_of, qta.id)
+				ELSE COALESCE(qtu.owner_id, qtm.owner_id, qtu.id) = COALESCE(qta.owner_id, qtam.owner_id, qta.id)
+			END
+	)`
+}
+
+func questionTextCountsForReceiversSQL(qAlias string) string {
+	return `(SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = ` + qAlias + `.id AND (` + questionTextCountsForReceiverWhereSQL(qAlias, "qt") + `))`
+}
+
+func questionLastTextAtForReceiversSQL(qAlias string) string {
+	return `COALESCE((SELECT MAX(qt.created_at) FROM question_texts qt WHERE qt.question_id = ` + qAlias + `.id AND (` + questionTextCountsForReceiverWhereSQL(qAlias, "qt") + `)), 0)`
+}
+
+func receiverTextCountAndLastAt(ctx context.Context, q *store.Q, questionID string) (count int, lastAt int64, err error) {
+	var row struct {
+		Count  int   `db:"text_count"`
+		LastAt int64 `db:"last_text_at"`
+	}
+	err = q.Get(ctx, &row, `SELECT `+questionTextCountsForReceiversSQL("x")+` AS text_count, `+questionLastTextAtForReceiversSQL("x")+` AS last_text_at FROM questions x WHERE x.id = ?`, questionID)
+	if store.NotFound(err) {
+		return 0, 0, nil
+	}
+	return row.Count, row.LastAt, err
+}
+
+func hasAskBackText(ctx context.Context, q *store.Q, x Question) (bool, error) {
+	if len(x.Texts) == 0 {
+		return false, nil
+	}
+	var exists bool
+	err := q.Get(ctx, &exists, `SELECT EXISTS (
+		SELECT 1 FROM questions x
+		JOIN question_texts qt ON qt.question_id = x.id
+		WHERE x.id = ? AND NOT (`+questionTextCountsForReceiverWhereSQL("x", "qt")+`)
+	)`, x.ID)
+	return exists, err
+}
+
 // questionMailItem returns the mailbox item key for a question at the given follow-up text count.
 // Asking back adds a text, producing a new item key so it can wake once on its own.
 func questionMailItem(questionID string, textCount int) string {
@@ -226,24 +353,11 @@ func (s *Service) HoldQuestionWake(ctx context.Context, a Actor, sessionID, prog
 	if err != nil || !waits {
 		return
 	}
-	textCount := len(x.Texts)
-	if textCount == 0 {
-		if err := q.Get(ctx, &textCount, `SELECT COUNT(*) FROM question_texts WHERE question_id = ?`, x.ID); err != nil {
-			return
-		}
+	textCount, lastTextAt, err := receiverTextCountAndLastAt(ctx, q, x.ID)
+	if err != nil {
+		return
 	}
-	itemCreatedAt := x.CreatedAt
-	for _, qt := range x.Texts {
-		if qt.CreatedAt > itemCreatedAt {
-			itemCreatedAt = qt.CreatedAt
-		}
-	}
-	if len(x.Texts) == 0 && textCount > 0 {
-		var lastTextAt int64
-		if err := q.Get(ctx, &lastTextAt, `SELECT COALESCE(MAX(created_at), 0) FROM question_texts WHERE question_id = ?`, x.ID); err == nil && lastTextAt > itemCreatedAt {
-			itemCreatedAt = lastTextAt
-		}
-	}
+	itemCreatedAt := max(x.CreatedAt, lastTextAt)
 	if x.ForPerson && x.IssueID != nil && *x.IssueID != "" {
 		var lastPassedAt int64
 		if err := q.Get(ctx, &lastPassedAt, `SELECT COALESCE(MAX(created_at), 0) FROM events WHERE issue_id = ? AND kind IN ('agent.passed_question', 'agent.passed_plan') AND new_value = ?`, *x.IssueID, x.ID); err == nil && lastPassedAt > itemCreatedAt {
@@ -304,7 +418,7 @@ func isMailboxItemStillWaiting(ctx context.Context, q *store.Q, item waitingQues
 			err := q.Get(ctx, &still, `SELECT EXISTS (
 				SELECT 1 FROM questions x
 				WHERE x.id = ? AND x.state = 'open'
-					AND (SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = x.id) = ?
+					AND `+questionTextCountsForReceiversSQL("x")+` = ?
 			)`, item.ID, wantTexts)
 			return still, err
 		}
@@ -354,23 +468,23 @@ func userHumanOwner(ctx context.Context, q *store.Q, userID string) (string, err
 	return owner, err
 }
 
-// questionParties returns the human owners on both sides of a question.
-func questionParties(ctx context.Context, q *store.Q, x Question) (askerOwner, toUser string, err error) {
+// questionParties returns the human owner who asked and the distinct active receiver user IDs.
+func questionParties(ctx context.Context, q *store.Q, x Question) (askerOwner string, receivers []string, err error) {
 	if x.AskedBy != nil && *x.AskedBy != "" {
 		askerOwner, err = userHumanOwner(ctx, q, *x.AskedBy)
 		if err != nil {
-			return "", "", err
+			return "", nil, err
 		}
 	}
-	return askerOwner, deref(x.ToUserID), nil
+	return askerOwner, questionReceivers(x), nil
 }
 
 func (s *Service) questionNotifyUsers(ctx context.Context, q *store.Q, x Question) ([]string, error) {
-	askerOwner, toUser, err := questionParties(ctx, q, x)
+	askerOwner, receivers, err := questionParties(ctx, q, x)
 	if err != nil {
 		return nil, err
 	}
-	return uniqueNonEmpty([]string{askerOwner, toUser}), nil
+	return uniqueNonEmpty(append([]string{askerOwner}, receivers...)), nil
 }
 
 func isStandaloneQuestionEvent(e Event) bool {
@@ -390,10 +504,9 @@ func (s *Service) standaloneQuestionAudience(ctx context.Context, q *store.Q, qu
 	var row struct {
 		ProjectID  *string `db:"project_id"`
 		AskedBy    *string `db:"asked_by"`
-		ToUserID   *string `db:"to_user"`
 		AskerOwner *string `db:"asker_owner"`
 	}
-	err := q.Get(ctx, &row, `SELECT x.project_id, x.asked_by, x.to_user,
+	err := q.Get(ctx, &row, `SELECT x.project_id, x.asked_by,
 		CASE WHEN u.id IS NOT NULL THEN COALESCE(u.owner_id, m.owner_id, u.id) END AS asker_owner
 		FROM questions x
 		LEFT JOIN users u ON u.id = x.asked_by
@@ -405,7 +518,11 @@ func (s *Service) standaloneQuestionAudience(ctx context.Context, q *store.Q, qu
 	if err != nil {
 		return nil, err
 	}
-	parties := uniqueNonEmpty([]string{deref(row.AskerOwner), deref(row.ToUserID)})
+	receivers, err := queryQuestionReceiverIDs(ctx, q, questionID)
+	if err != nil {
+		return nil, err
+	}
+	parties := uniqueNonEmpty(append([]string{deref(row.AskerOwner)}, receivers...))
 	if len(parties) == 0 {
 		return map[string]bool{}, nil
 	}
@@ -430,9 +547,9 @@ func isStandaloneQuestionParty(ctx context.Context, q *store.Q, a Actor, x Quest
 	if err != nil || callerOwner == "" {
 		return false, err
 	}
-	askerOwner, toUser, err := questionParties(ctx, q, x)
+	askerOwner, receivers, err := questionParties(ctx, q, x)
 	if err != nil {
 		return false, err
 	}
-	return callerOwner == askerOwner || (toUser != "" && callerOwner == toUser), nil
+	return callerOwner == askerOwner || slices.Contains(receivers, callerOwner), nil
 }

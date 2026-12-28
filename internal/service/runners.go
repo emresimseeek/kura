@@ -5824,7 +5824,7 @@ func waitsForOwner(ctx context.Context, q *store.Q, ownerID string, p Project, x
 		return err == nil && lvl >= canWrite, err
 	}
 	if x.IssueID == nil {
-		if x.ToUserID == nil || *x.ToUserID != ownerID {
+		if !slices.Contains(questionReceivers(x), ownerID) {
 			return false, nil
 		}
 		lvl, err := actorProjectLevel(ctx, q, ownerID, p.ID)

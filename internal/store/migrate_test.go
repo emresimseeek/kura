@@ -772,3 +772,57 @@ func TestMigrateQuestionsMailbox(t *testing.T) {
 		})
 	}
 }
+
+func TestMigration0065QuestionReceivers(t *testing.T) {
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, "0063_wake_issue_holders"); err != nil {
+				t.Fatal(err)
+			}
+			q := db.Q()
+			for _, sql := range []string{
+				`INSERT INTO users (id, kind, email, name, created_at, updated_at) VALUES ('nora', 'human', 'nora@example.com', 'Nora', 1, 1)`,
+				`INSERT INTO users (id, kind, email, name, created_at, updated_at) VALUES ('ben', 'human', 'ben@example.com', 'Ben', 1, 1)`,
+				`INSERT INTO workspaces (id, name, slug, created_at, updated_at) VALUES ('w', 'W', 'w', 1, 1)`,
+				`INSERT INTO projects (id, workspace_id, key, name, rank, created_at, updated_at) VALUES ('p', 'w', 'P', 'P', 'a', 1, 1)`,
+				`INSERT INTO questions (id, issue_id, project_id, kind, asked_by, to_user, body, options, state, for_person, holds, created_at) VALUES ('q-old', NULL, 'p', 'question', 'nora', 'ben', 'Old?', '[]', 'open', TRUE, FALSE, 1)`,
+			} {
+				if err := q.Exec(ctx, sql); err != nil {
+					t.Fatalf("seed failed (%s): %v", sql, err)
+				}
+			}
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var waitFor string
+			if err := q.Get(ctx, &waitFor, `SELECT wait_for FROM questions WHERE id = 'q-old'`); err != nil || waitFor != "one" {
+				t.Fatalf("old question wait_for = %q (%v), want one", waitFor, err)
+			}
+			var count int
+			if err := q.Get(ctx, &count, `SELECT COUNT(*) FROM question_receivers WHERE question_id = 'q-old'`); err != nil || count != 0 {
+				t.Fatalf("old question should have 0 receiver rows, got %d (%v)", count, err)
+			}
+			// Two rows including multiple NULL user_ids after deletion are allowed.
+			for _, good := range []string{
+				`INSERT INTO question_receivers (question_id, user_id, position, answer) VALUES ('q-old', NULL, 0, 'First')`,
+				`INSERT INTO question_receivers (question_id, user_id, position, answer) VALUES ('q-old', NULL, 1, 'Second')`,
+				`INSERT INTO question_receivers (question_id, user_id, position) VALUES ('q-old', 'ben', 2)`,
+			} {
+				if err := q.Exec(ctx, good); err != nil {
+					t.Fatalf("good SQL failed (%s): %v", good, err)
+				}
+			}
+			for name, bad := range map[string]string{
+				"duplicate user":     `INSERT INTO question_receivers (question_id, user_id, position) VALUES ('q-old', 'ben', 3)`,
+				"duplicate position": `INSERT INTO question_receivers (question_id, user_id, position) VALUES ('q-old', 'nora', 2)`,
+				"invalid wait_for":   `INSERT INTO questions (id, issue_id, project_id, kind, body, options, state, holds, wait_for, created_at) VALUES ('q-bad', NULL, 'p', 'question', '?', '[]', 'open', FALSE, 'some', 2)`,
+			} {
+				if err := q.Exec(ctx, bad); !store.Broken(err) {
+					t.Errorf("%s: expected constraint error, got %v", name, err)
+				}
+			}
+		})
+	}
+}

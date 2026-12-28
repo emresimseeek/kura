@@ -619,6 +619,28 @@ export const details: Record<string, string> = {
     "to_user_id yalnızca bir kişiye aktarırken kullanılabilir",
   "to_user_id can only be used when passing on a plan":
     "to_user_id yalnızca bir plan aktarılırken kullanılabilir",
+  "Give to_user_id or to_user_ids, not both":
+    "to_user_id veya to_user_ids verin, ikisini birden değil",
+  "A question can have at most 10 receivers": "Bir soruda en fazla 10 alıcı olabilir",
+  "Receiver ID cannot be empty": "Alıcı ID'si boş olamaz",
+  "A plan can only have one receiver": "Bir planın yalnızca bir alıcısı olabilir",
+  "A question with several receivers cannot be passed on. Answer it, or ask the new person":
+    "Birden fazla alıcısı olan bir soru aktarılamaz. Yanıtlayın veya yeni kişiye sorun",
+  "{x}: The named person cannot answer in this project":
+    "{x}: Belirtilen kişi bu projede yanıt veremez",
+  "{x}: The named person is disabled": "{x}: Belirtilen kişi devre dışı",
+  "{x}: The named person can only read this project":
+    "{x}: Belirtilen kişi bu projede yalnızca okuma yetkisine sahip",
+  "{x}: The named agent is disabled": "{x}: Belirtilen agent devre dışı",
+  "{x}: A runner agent cannot be named in ask_question. Use message_agent on the issue instead":
+    "{x}: ask_question içinde bir runner agent belirtilemez. Bunun yerine issue üzerinde message_agent kullanın",
+  "{x}: The named agent has no owner to answer":
+    "{x}: Belirtilen agent'ın yanıt verecek bir sahibi yok",
+  "{x}: The owner of the named agent cannot answer in this project":
+    "{x}: Belirtilen agent'ın sahibi bu projede yanıt veremez",
+  "{x}: The owner of the named agent is disabled": "{x}: Belirtilen agent'ın sahibi devre dışı",
+  "{x}: The owner of the named agent can only read this project":
+    "{x}: Belirtilen agent'ın sahibi bu projede yalnızca okuma yetkisine sahip",
   "A plan must belong to an issue": "Bir plan bir issue'ya ait olmalı",
   "Name the person to ask when there is no issue": "Issue olmadığında sorulacak kişiyi belirtin",
   "Plans cannot be asked back. Approve or send back instead":

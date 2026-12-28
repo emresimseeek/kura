@@ -255,20 +255,26 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 	case e.Kind == "agent.proposal_created":
 		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.OldValue)
 	case e.Kind == "agent.asked":
-		var to []string
-		if err = q.Select(ctx, &to, `SELECT to_user FROM questions WHERE id = ? AND to_user IS NOT NULL`, e.NewValue); err != nil {
+		to, err := queryQuestionReceiverIDs(ctx, q, deref(e.NewValue))
+		if err != nil {
 			return err
 		}
 		if len(to) > 0 {
 			users = to
 		} else if e.IssueID != nil {
-			users, err = responsibleFor(ctx, q, *e.IssueID, audience)
+			var hasRows bool
+			if err = q.Get(ctx, &hasRows, `SELECT `+questionHasReceiversSQL("x")+` FROM questions x WHERE x.id = ?`, e.NewValue); err != nil {
+				return err
+			}
+			if !hasRows {
+				users, err = responsibleFor(ctx, q, *e.IssueID, audience)
+			}
 		}
 		if err == nil && len(users) > 0 {
 			s.mailArrived(q, users...)
 		}
 	case e.Kind == "agent.passed_question", e.Kind == "agent.passed_plan":
-		err = q.Select(ctx, &users, `SELECT to_user FROM questions WHERE id = ? AND to_user IS NOT NULL`, e.NewValue)
+		users, err = queryQuestionReceiverIDs(ctx, q, deref(e.NewValue))
 		if err == nil && len(users) > 0 {
 			s.mailArrived(q, users...)
 		}

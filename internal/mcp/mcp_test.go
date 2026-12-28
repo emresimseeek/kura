@@ -290,10 +290,24 @@ func TestDefinitionsStaySmall(t *testing.T) {
 func TestListTasksSchemaUsesAnyOf(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read"}})
+		var sawList, sawAsk bool
 		for _, tool := range c.tools() {
+			if tool.Name == "ask_question" {
+				sawAsk = true
+				var schema struct {
+					Properties map[string]map[string]any `json:"properties"`
+				}
+				must(0, json.Unmarshal(must(json.Marshal(tool.InputSchema))(t), &schema))(t)
+				prop := schema.Properties["to"]
+				if len(prop) != 1 || prop["anyOf"] == nil {
+					t.Errorf("ask_question.to = %v, want only anyOf", prop)
+				}
+				continue
+			}
 			if tool.Name != "list_tasks" {
 				continue
 			}
+			sawList = true
 			var schema struct {
 				Properties map[string]map[string]any `json:"properties"`
 			}
@@ -304,9 +318,13 @@ func TestListTasksSchemaUsesAnyOf(t *testing.T) {
 					t.Errorf("list_tasks.%s = %v, want only anyOf", field, prop)
 				}
 			}
-			return
 		}
-		t.Fatal("missing list_tasks")
+		if !sawList {
+			t.Fatal("missing list_tasks")
+		}
+		if !sawAsk {
+			t.Fatal("missing ask_question")
+		}
 	})
 }
 

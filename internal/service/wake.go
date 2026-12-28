@@ -1891,7 +1891,7 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		var metas []qMeta
 		if err := q.SelectIn(ctx, &metas, `SELECT x.id, x.kind, x.issue_id, COALESCE(x.project_id, i.project_id) AS project_id,
 				COALESCE(p.key, '') AS project_key,
-				(SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = x.id) AS text_count,
+				`+questionTextCountsForReceiversSQL("x")+` AS text_count,
 				COALESCE(
 					CASE WHEN EXISTS (SELECT 1 FROM question_texts qt WHERE qt.question_id = x.id) THEN
 						(SELECT COALESCE(u.program_of, u.id)
@@ -1908,7 +1908,7 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 					''
 				) AS last_author_id,
 				x.created_at,
-				COALESCE((SELECT MAX(qt.created_at) FROM question_texts qt WHERE qt.question_id = x.id), 0) AS last_text_at,
+				`+questionLastTextAtForReceiversSQL("x")+` AS last_text_at,
 				COALESCE((SELECT MAX(e.created_at) FROM events e WHERE e.issue_id = x.issue_id AND e.kind IN ('agent.passed_question', 'agent.passed_plan') AND e.new_value = x.id), 0) AS last_passed_at
 			FROM questions x
 			LEFT JOIN issues i ON i.id = x.issue_id
@@ -2539,26 +2539,43 @@ func buildNoSessionDelivery(shown []ProgramReach, hasAny, hasAnyAsleep bool) *Qu
 	return d
 }
 
-// attachQuestionDelivery fills Delivery for open, unseen questions that have a single
-// receiving owner. It reports "unopened" with the try count, or "no_session" with the
-// reason from connectionReach across all receivers of each project at once.
+// attachQuestionDelivery fills Delivery for open, unseen questions (at Question.Delivery
+// for a single receiver, or at each unseen QuestionReceiver.Delivery when there are several).
+// It reports "unopened" with the try count, or "no_session" with the reason from
+// connectionReach across all receivers of each project at once.
 func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*Question) error {
 	type target struct {
-		q          *Question
-		receiverID string
-		projectID  string
-		item       string
+		q           *Question
+		receiverIdx int // -1 for single-receiver Question.Delivery
+		receiverID  string
+		projectID   string
+		item        string
+		createdAt   int64
 	}
 	var open []*Question
-	var askerIDs, issueIDs []string
+	var openIDs, askerIDs, issueIDs []string
 	for _, x := range qs {
-		// On an ask-back (waits_for_asker), seen_at belongs to the other side.
-		if x == nil || x.State != "open" || (x.SeenAt != nil && !x.WaitsForAsker) {
+		if x == nil || x.State != "open" {
 			continue
 		}
-		open = append(open, x)
-		if x.WaitsForAsker && x.AskedBy != nil && *x.AskedBy != "" {
-			askerIDs = append(askerIDs, *x.AskedBy)
+		if hasExplicitReceivers(*x) {
+			if !slices.ContainsFunc(x.Receivers, func(r QuestionReceiver) bool {
+				return r.UserID != nil && *r.UserID != "" && r.SeenAt == nil && r.Answer == nil
+			}) {
+				continue
+			}
+			open = append(open, x)
+			openIDs = append(openIDs, x.ID)
+		} else {
+			// On an ask-back (waits_for_asker), seen_at belongs to the other side.
+			if x.SeenAt != nil && !x.WaitsForAsker {
+				continue
+			}
+			open = append(open, x)
+			openIDs = append(openIDs, x.ID)
+			if x.WaitsForAsker && x.AskedBy != nil && *x.AskedBy != "" {
+				askerIDs = append(askerIDs, *x.AskedBy)
+			}
 		}
 		if (x.ProjectID == nil || *x.ProjectID == "") && x.IssueID != nil && *x.IssueID != "" {
 			issueIDs = append(issueIDs, *x.IssueID)
@@ -2566,6 +2583,21 @@ func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*
 	}
 	if len(open) == 0 {
 		return nil
+	}
+	type textMeta struct {
+		ID         string `db:"id"`
+		TextCount  int    `db:"text_count"`
+		LastTextAt int64  `db:"last_text_at"`
+	}
+	textMetaByID := make(map[string]textMeta, len(openIDs))
+	for chunk := range slices.Chunk(uniqueNonEmpty(openIDs), 500) {
+		var rows []textMeta
+		if err := q.SelectIn(ctx, &rows, `SELECT x.id, `+questionTextCountsForReceiversSQL("x")+` AS text_count, `+questionLastTextAtForReceiversSQL("x")+` AS last_text_at FROM questions x WHERE x.id IN (?)`, chunk); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			textMetaByID[r.ID] = r
+		}
 	}
 	ownerByUser := map[string]string{}
 	if len(askerIDs) > 0 {
@@ -2599,21 +2631,37 @@ func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*
 	var targets []target
 	var userIDs, items []string
 	for _, x := range open {
+		projectID := deref(x.ProjectID)
+		if projectID == "" {
+			projectID = projectByIssue[deref(x.IssueID)]
+		}
+		if projectID == "" {
+			continue
+		}
+		tm := textMetaByID[x.ID]
+		item := questionMailItem(x.ID, tm.TextCount)
+		itemCreatedAt := max(x.CreatedAt, tm.LastTextAt)
+		if hasExplicitReceivers(*x) {
+			for ri, r := range x.Receivers {
+				if r.UserID == nil || *r.UserID == "" || r.SeenAt != nil || r.Answer != nil {
+					continue
+				}
+				targets = append(targets, target{q: x, receiverIdx: ri, receiverID: *r.UserID, projectID: projectID, item: item, createdAt: itemCreatedAt})
+				userIDs = append(userIDs, *r.UserID)
+				items = append(items, item)
+			}
+			continue
+		}
 		var receiverID string
 		if x.WaitsForAsker {
 			receiverID = ownerByUser[deref(x.AskedBy)]
 		} else {
 			receiverID = deref(x.ToUserID)
 		}
-		projectID := deref(x.ProjectID)
-		if projectID == "" {
-			projectID = projectByIssue[deref(x.IssueID)]
-		}
-		if receiverID == "" || projectID == "" {
+		if receiverID == "" {
 			continue
 		}
-		item := questionMailItem(x.ID, len(x.Texts))
-		targets = append(targets, target{q: x, receiverID: receiverID, projectID: projectID, item: item})
+		targets = append(targets, target{q: x, receiverIdx: -1, receiverID: receiverID, projectID: projectID, item: item, createdAt: itemCreatedAt})
 		userIDs = append(userIDs, receiverID)
 		items = append(items, item)
 	}
@@ -2652,24 +2700,25 @@ func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*
 	nowMs := s.clock().UnixMilli()
 	var pending []target
 	var pendingOwners, pendingProjects []string
+	setDelivery := func(t target, d *QuestionDelivery) {
+		if t.receiverIdx >= 0 {
+			t.q.Receivers[t.receiverIdx].Delivery = d
+			return
+		}
+		t.q.Delivery = d
+	}
 	for _, t := range targets {
 		ms := mbByKey[mbKey{t.receiverID, t.item}]
-		itemCreatedAt := t.q.CreatedAt
-		for _, qt := range t.q.Texts {
-			if qt.CreatedAt > itemCreatedAt {
-				itemCreatedAt = qt.CreatedAt
-			}
-		}
-		if ms.openedFor(itemCreatedAt) {
+		if ms.openedFor(t.createdAt) {
 			continue
 		}
 		if ms.Tries > 0 {
 			if nowMs >= ms.retryBase()+wakeRetryDelay.Milliseconds() {
-				t.q.Delivery = &QuestionDelivery{
+				setDelivery(t, &QuestionDelivery{
 					State: deliveryUnopened,
 					Tries: ms.Tries,
 					Next:  deliveryNextUnopened,
-				}
+				})
 			}
 			continue
 		}
@@ -2768,7 +2817,7 @@ func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*
 				}
 			}
 			if !hasOpen {
-				t.q.Delivery = buildNoSessionDelivery(shown, hasAny, hasAnyAsleep)
+				setDelivery(t, buildNoSessionDelivery(shown, hasAny, hasAnyAsleep))
 			}
 		}
 	}

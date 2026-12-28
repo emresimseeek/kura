@@ -143,3 +143,77 @@ func TestQuestionBetweenTwoPrograms(t *testing.T) {
 	same(t, "the state after the news", str(a.use(t, "get_task", obj{"question_id": id}), "question", "state"), "answered")
 	same(t, "what waits after the news", append(needs(ada), needs(ben)...), []string{})
 }
+
+func TestQuestionWithSeveralReceivers(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	ada, ben, cleo := w.register(t, w.ws, "Ada "+letters(4), "member"), w.register(t, w.ws, "Ben "+letters(4), "member"), w.register(t, w.ws, "Cleo "+letters(4), "member")
+	p := w.newProject(t, nil)
+	repo := "example.test/multi/" + strings.ToLower(letters(6))
+	w.admin.object(t, "POST", "/projects/"+str(p, "id")+"/repo-addresses", obj{"address": repo}, "ProjectRepoAddress")
+	asker, recvB, recvC := w.program(t, ada, "asksM"), w.program(t, ben, "ansB"), w.program(t, cleo, "ansC")
+	a, b, c := asker.tools(t, "http"), recvB.tools(t, "http"), recvC.tools(t, "http")
+	hookB, hookC := w.waker(t, ben, recvB), w.waker(t, cleo, recvC)
+
+	// REST refuses both to_user_id and to_user_ids together.
+	asker.send(t, "POST", "/projects/"+str(p, "id")+"/questions", obj{"body": "Both?", "to_user_id": ben.id, "to_user_ids": []string{cleo.id}}).refused(t, 422, "invalid")
+
+	// Single receiver omits wait_for and receivers in MCP.
+	single := a.use(t, "ask_question", obj{"project": str(p, "key"), "question": "Solo?", "to": "Example " + ben.name})
+	singleQ := single["question"].(map[string]any)
+	if _, ok := singleQ["wait_for"]; ok {
+		t.Errorf("single receiver MCP question included wait_for: %+v", singleQ)
+	}
+	if _, ok := singleQ["receivers"]; ok {
+		t.Errorf("single receiver MCP question included receivers: %+v", singleQ)
+	}
+
+	// Two receivers over REST.
+	restQ := asker.object(t, "POST", "/projects/"+str(p, "id")+"/questions", obj{"body": "Which port?", "to_user_ids": []string{ben.id, cleo.id}}, "Question")
+	id := str(restQ, "id")
+	same(t, "wait_for", str(restQ, "wait_for"), "one")
+	same(t, "to_user_id", str(restQ, "to_user_id"), ben.id)
+	if len(objects(restQ["receivers"])) != 2 {
+		t.Fatalf("expected 2 receivers, got %+v", restQ["receivers"])
+	}
+
+	// Conversations includes to_ids for both receivers.
+	for _, who := range []*client{ben, cleo} {
+		list := who.object(t, "GET", "/workspaces/"+w.ws+"/conversations?tab=you", nil, "ConversationList")
+		item := find(objects(list["items"]), "id", id)
+		if item == nil {
+			t.Fatalf("%s missing multi-receiver question in conversations", who.name)
+		}
+		if len(item["to_ids"].([]any)) != 2 {
+			t.Errorf("expected 2 to_ids, got %+v", item["to_ids"])
+		}
+	}
+
+	// Per-receiver seen over MCP.
+	b.use(t, "get_task", obj{"question_id": id})
+	c.use(t, "get_task", obj{"question_id": id})
+	gotSeen := asker.object(t, "GET", "/questions/"+id, nil, "Question")
+	recvs := objects(gotSeen["receivers"])
+	if recvs[0]["seen_at"] == nil || recvs[1]["seen_at"] == nil {
+		t.Errorf("expected both receivers seen, got %+v", recvs)
+	}
+
+	// First answer settles it for both and removes NeedsYou and wake of Cleo.
+	b.use(t, "answer_question", obj{"question_id": id, "answer": "8080"})
+	if len(objects(cleo.object(t, "GET", "/workspaces/"+w.ws+"/needs-you", nil, "NeedsYou")["questions"])) != 0 {
+		t.Error("Cleo still sees answered question in needs-you")
+	}
+	same(t, "Ben wake after answer", hookB.woken(t, "one", repo), []string{})
+	same(t, "Cleo wake after answer", hookC.woken(t, "one", repo), []string{})
+	fin := cleo.object(t, "GET", "/workspaces/"+w.ws+"/conversations?tab=finished", nil, "ConversationList")
+	if find(objects(fin["items"]), "id", id) == nil {
+		t.Error("Cleo cannot find answered multi-receiver question in finished conversations")
+	}
+	// Multi-receiver question over MCP with to list.
+	mcpMulti := a.use(t, "ask_question", obj{"project": str(p, "key"), "question": "Next?", "to": []string{"Example " + ben.name, "Example " + cleo.name}})
+	mcpQ := mcpMulti["question"].(map[string]any)
+	same(t, "MCP multi wait_for", str(mcpQ, "wait_for"), "one")
+	if len(objects(mcpQ["receivers"])) != 2 {
+		t.Errorf("MCP multi receivers = %+v, want 2", mcpQ["receivers"])
+	}
+}

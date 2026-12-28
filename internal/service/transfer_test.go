@@ -626,3 +626,45 @@ func TestImportOpenQuestionWithoutOptions(t *testing.T) {
 		}
 	})
 }
+
+func TestExportImportQuestionReceivers(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bob := e.join("Bob", "member")
+		is := e.issue("Multi receiver export", IssueInput{})
+		e.ok(insertQuestion(ctx, e.DB.Q(), Question{
+			ID: "q-multi-exp", IssueID: &is.ID, Kind: kindQuestion, AskedBy: &e.owner.UserID,
+			Body: "Agree?", OptionsRaw: "[]", State: "answered", Answer: ptr("Yes"),
+			AnsweredBy: &bob.UserID, ForPerson: true, ToUserID: &bob.UserID, WaitFor: waitForOne,
+			Holds: false, CreatedAt: 10, ClosedAt: ptr(int64(12)),
+		}))
+		e.ok(insertQuestionReceiver(ctx, e.DB.Q(), QuestionReceiver{
+			QuestionID: "q-multi-exp", UserID: &bob.UserID, Position: 0,
+			SeenAt: ptr(int64(11)), SeenBy: &bob.UserID, Answer: ptr("Yes"),
+			AnsweredBy: &bob.UserID, AnsweredAt: ptr(int64(12)),
+		}))
+		e.ok(insertQuestionReceiver(ctx, e.DB.Q(), QuestionReceiver{
+			QuestionID: "q-multi-exp", UserID: nil, Position: 1,
+			SeenAt: ptr(int64(11)),
+		}))
+		file := []byte(e.export(e.p.ID))
+
+		db2 := storetest.Empty(t, e.DB.Dialect)
+		e.ok(db2.Migrate(ctx))
+		s2 := newService(t, db2)
+		e2 := &env{Service: s2, t: t}
+		e2.owner = e2.person("Other Owner")
+		e2.ws = must(s2.CreateWorkspace(ctx, e2.owner, WorkspaceInput{Name: ptr("Other WS")}))(t)
+		bob2 := e2.join("Bob", "member")
+		_ = bob2
+		must(s2.Import(ctx, e2.owner, e2.ws.ID, ImportInput{Data: file, Key: "MRX"}))(t)
+		copied := must(s2.Issue(ctx, e2.owner, "MRX-1"))(t)
+		asked := must(selectQuestions(ctx, db2.Q(), `WHERE issue_id = ?`, copied.ID))(t)
+		if len(asked) != 1 || asked[0].WaitFor != waitForOne || len(asked[0].Receivers) != 2 {
+			t.Fatalf("imported question = %+v, want wait_for=one and 2 receivers", asked)
+		}
+		if deref(asked[0].Receivers[0].Answer) != "Yes" || asked[0].Receivers[0].AnsweredAt == nil || asked[0].Receivers[1].UserID != nil {
+			t.Fatalf("imported receivers = %+v", asked[0].Receivers)
+		}
+	})
+}

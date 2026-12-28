@@ -421,15 +421,15 @@ func (s *Service) TeamStatusSince(ctx context.Context, a Actor, projectID string
 	}
 	out.Finished = finished
 
-	var waiting []TeamWaitingItem
-	if err := q.Select(ctx, &waiting, `SELECT p.key || '-' || i.number AS key,
+	var waitingRows []struct {
+		TeamWaitingItem
+		QuestionID string `db:"question_id"`
+	}
+	if err := q.Select(ctx, &waitingRows, `SELECT p.key || '-' || i.number AS key,
 		COALESCE((SELECT CASE WHEN q.kind = 'plan' THEN 'plan' ELSE 'question' END FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds LIMIT 1),
 			COALESCE(i.agent_state, 'status')) AS reason,
 		COALESCE((SELECT q.for_person FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds LIMIT 1), i.plan_person) AS for_person,
-		COALESCE((SELECT u.name FROM questions q JOIN users u ON u.id = q.to_user
-			WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds AND u.kind = 'human' AND u.disabled_at IS NULL
-			AND EXISTS (SELECT 1 FROM workspace_members wm WHERE wm.workspace_id = p.workspace_id AND wm.user_id = u.id AND `+levelSQL+` > 1)
-			LIMIT 1), '') AS for_name
+		COALESCE((SELECT q.id FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds LIMIT 1), '') AS question_id
 		FROM issues i JOIN projects p ON p.id = i.project_id
 		WHERE i.project_id = ? AND i.deleted_at IS NULL AND i.archived_at IS NULL AND i.resolved_at IS NULL
 			AND (i.agent_state = 'needs_approval'
@@ -437,6 +437,47 @@ func (s *Service) TeamStatusSince(ctx context.Context, a Actor, projectID string
 				OR EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = i.id AND j.state = 'waiting'))`+onlyVisible+`
 		ORDER BY i.updated_at DESC, i.id DESC LIMIT 20`, append([]any{projectID}, visible.args...)...); err != nil {
 		return TeamStatusResult{}, err
+	}
+	var qIDs []string
+	for _, r := range waitingRows {
+		if r.QuestionID != "" {
+			qIDs = append(qIDs, r.QuestionID)
+		}
+	}
+	forNames := map[string]string{}
+	if len(qIDs) > 0 {
+		var nameRows []struct {
+			QuestionID string `db:"question_id"`
+			Name       string `db:"name"`
+		}
+		if err := q.SelectIn(ctx, &nameRows, `SELECT q.id AS question_id, u.name
+			FROM questions q
+			JOIN issues i ON i.id = q.issue_id
+			JOIN projects p ON p.id = i.project_id
+			JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
+			JOIN users u ON u.id = wm.user_id
+			LEFT JOIN question_receivers qr ON qr.question_id = q.id AND qr.user_id = u.id
+			WHERE q.id IN (?)
+				AND u.kind = 'human' AND u.disabled_at IS NULL AND `+levelSQL+` > 1
+				AND `+questionMatchesReceiverSQL("q", "u.id")+`
+			ORDER BY q.id, COALESCE(qr.position, 0), u.name`, uniqueNonEmpty(qIDs)); err != nil {
+			return TeamStatusResult{}, err
+		}
+		grouped := map[string][]string{}
+		for _, nr := range nameRows {
+			if nr.Name != "" {
+				grouped[nr.QuestionID] = append(grouped[nr.QuestionID], nr.Name)
+			}
+		}
+		for qid, names := range grouped {
+			forNames[qid] = strings.Join(names, ", ")
+		}
+	}
+	waiting := make([]TeamWaitingItem, len(waitingRows))
+	for i, r := range waitingRows {
+		item := r.TeamWaitingItem
+		item.For = forNames[r.QuestionID]
+		waiting[i] = item
 	}
 	out.WaitingForPerson = waiting
 

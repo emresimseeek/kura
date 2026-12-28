@@ -10,14 +10,15 @@ import (
 const maxMCPConvText = 200
 
 type conversationItem struct {
-	ID    string `json:"id"`
-	Type  string `json:"type"`
-	Issue string `json:"issue,omitempty"`
-	From  string `json:"from,omitempty"`
-	To    string `json:"to,omitempty"`
-	State string `json:"state"`
-	Since string `json:"since,omitempty"`
-	Text  string `json:"text"`
+	ID        string   `json:"id"`
+	Type      string   `json:"type"`
+	Issue     string   `json:"issue,omitempty"`
+	From      string   `json:"from,omitempty"`
+	To        string   `json:"to,omitempty"`
+	Receivers []string `json:"receivers,omitempty"`
+	State     string   `json:"state"`
+	Since     string   `json:"since,omitempty"`
+	Text      string   `json:"text"`
 }
 
 func (t *toolset) conversations() {
@@ -74,6 +75,7 @@ func (t *toolset) conversations() {
 			var pids []string
 			for _, it := range res.Items {
 				pids = append(pids, deref(it.FromID), deref(it.ToID))
+				pids = append(pids, it.ToIDs...)
 			}
 			people, err := c.peopleFor(ctx, wsID, pids...)
 			if err != nil {
@@ -104,15 +106,25 @@ func (t *toolset) conversations() {
 				} else if it.LastAt > 0 {
 					since = at(it.LastAt)
 				}
+				var receivers []string
+				if len(it.ToIDs) > 0 {
+					receivers = make([]string, 0, len(it.ToIDs))
+					for _, rid := range it.ToIDs {
+						if name := people[rid]; name != "" {
+							receivers = append(receivers, name)
+						}
+					}
+				}
 				items = append(items, conversationItem{
-					ID:    id,
-					Type:  it.Type,
-					Issue: issueKey,
-					From:  people[deref(it.FromID)],
-					To:    people[deref(it.ToID)],
-					State: state,
-					Since: since,
-					Text:  cutRunesMCP(it.Text, maxMCPConvText),
+					ID:        id,
+					Type:      it.Type,
+					Issue:     issueKey,
+					From:      people[deref(it.FromID)],
+					To:        people[deref(it.ToID)],
+					Receivers: receivers,
+					State:     state,
+					Since:     since,
+					Text:      cutRunesMCP(it.Text, maxMCPConvText),
 				})
 			}
 			return map[string]any{"items": items, "next": res.Next, "counts": res.Counts}, nil

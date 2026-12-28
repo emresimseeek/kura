@@ -759,8 +759,11 @@ type listTasks struct {
 }
 
 func listTasksSchema() map[string]any {
+	return structToolSchema(reflect.TypeFor[listTasks]())
+}
+
+func structToolSchema(rt reflect.Type) map[string]any {
 	props := map[string]any{}
-	rt := reflect.TypeFor[listTasks]()
 	for i := range rt.NumField() {
 		f := rt.Field(i)
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
@@ -773,11 +776,17 @@ func listTasksSchema() map[string]any {
 			if desc != "" {
 				str["description"] = desc
 			}
-			p["anyOf"] = []map[string]any{
-				str,
-				{"type": "array", "items": map[string]any{"type": "string"}},
+			arr := map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+			if max := f.Tag.Get("maxItems"); max != "" {
+				if n, err := strconv.Atoi(max); err == nil {
+					arr["maxItems"] = n
+				}
 			}
+			p["anyOf"] = []map[string]any{str, arr}
 			desc = ""
+		case reflect.TypeFor[[]string]():
+			p["type"] = "array"
+			p["items"] = map[string]any{"type": "string"}
 		case reflect.TypeFor[bool]():
 			p["type"] = "boolean"
 		case reflect.TypeFor[int]():
