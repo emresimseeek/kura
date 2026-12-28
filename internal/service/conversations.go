@@ -50,6 +50,7 @@ type Conversation struct {
 	ProjectID  string             `json:"project_id"`
 	FromID     *string            `json:"from_id"`
 	ToID       *string            `json:"to_id"`
+	ToIDs      []string           `json:"to_ids,omitempty"`
 	Text       string             `json:"text"`
 	WaitsSince *int64             `json:"waits_since"`
 	LastAt     int64              `json:"last_at"`
@@ -352,14 +353,14 @@ func (sc *convScope) peopleClauseForQuestion(f *filter) {
 		f.in("x.asked_by", sc.fromIDs)
 	}
 	if len(sc.toIDs) > 0 {
-		var to, by, owner, assignee filter
-		to.in("x.to_user", sc.toIDs)
+		toSQL, toArgs := questionMatchesAnyReceiverSQL("x", sc.toIDs)
+		var by, owner, assignee filter
 		by.in("x.answered_by", sc.toIDs)
 		owner.in("ag.owner_id", sc.toIDs)
 		assignee.in("i.assignee_id", sc.toIDs)
 		// Like the receiver in toConversation: a question to nobody waits for whoever has the issue.
-		f.add(to.String()+" OR "+by.String()+" OR (x.to_user IS NULL AND x.answered_by IS NULL AND ("+owner.String()+" OR "+assignee.String()+"))",
-			slices.Concat(to.args, by.args, owner.args, assignee.args)...)
+		f.add(toSQL+" OR "+by.String()+" OR (x.to_user IS NULL AND NOT "+questionHasReceiversSQL("x")+" AND x.answered_by IS NULL AND ("+owner.String()+" OR "+assignee.String()+"))",
+			slices.Concat(toArgs, by.args, owner.args, assignee.args)...)
 	}
 	if sc.withID == "" {
 		return
@@ -370,10 +371,9 @@ func (sc *convScope) peopleClauseForQuestion(f *filter) {
 	tf.in("x.asked_by", sc.withIDs)
 	parts = append(parts, tf.String())
 	args = append(args, tf.args...)
-	var tf2 filter
-	tf2.in("x.to_user", sc.withIDs)
-	parts = append(parts, tf2.String())
-	args = append(args, tf2.args...)
+	tf2SQL, tf2Args := questionMatchesAnyReceiverSQL("x", sc.withIDs)
+	parts = append(parts, tf2SQL)
+	args = append(args, tf2Args...)
 	var tf3 filter
 	tf3.in("x.answered_by", sc.withIDs)
 	parts = append(parts, tf3.String())
@@ -395,7 +395,7 @@ func (sc *convScope) questionSideMatch(qAlias, iAlias, agAlias string) (string, 
 	sf.in(qAlias+".asked_by", sc.sideIDs)
 	parts = append(parts, sf.String())
 	args = append(args, sf.args...)
-	parts = append(parts, qAlias+".to_user = ?")
+	parts = append(parts, questionMatchesReceiverSQL(qAlias, "?"))
 	args = append(args, sc.callerOwner)
 	if sc.isJobKey {
 		// Job keys may also see issue-linked questions on issues they can read, never standalone of others.
@@ -419,7 +419,7 @@ func (sc *convScope) convAllowedByWith(c Conversation) bool {
 	}
 	if c.Type == "question" && c.Question != nil {
 		return slices.Contains(sc.withIDs, deref(c.Question.AskedBy)) ||
-			slices.Contains(sc.withIDs, deref(c.Question.ToUserID)) ||
+			slices.ContainsFunc(questionReceivers(*c.Question), func(id string) bool { return slices.Contains(sc.withIDs, id) }) ||
 			slices.Contains(sc.withIDs, deref(c.Question.AnsweredBy))
 	}
 	return slices.Contains(sc.withIDs, deref(c.FromID)) || slices.Contains(sc.withIDs, deref(c.ToID))
@@ -810,7 +810,7 @@ func loadYouQuestionRows(ctx context.Context, q *store.Q, sc convScope) ([]Conve
 	// 2. Non-holding open questions (standalone or on someone else's issue; exact looseQuestionWhere predicate).
 	lf := filter{args: []any{ownerID}}
 	lf.in("p.id", sc.visible)
-	lf.add(looseQuestionWhere, ownerID)
+	lf.add(looseQuestionWhere, ownerID, ownerID)
 	sc.peopleClauseForQuestion(&lf)
 	var loose []convQuestionRow
 	if err := q.Select(ctx, &loose, convQuestionSelect+`
@@ -929,6 +929,10 @@ func loadFinishedQuestionRows(ctx context.Context, q *store.Q, sc convScope, cur
 				where string
 				args  []any
 			}{where: "x.issue_id IS NULL AND x.to_user = ?", args: []any{sc.callerOwner}})
+			branches = append(branches, struct {
+				where string
+				args  []any
+			}{where: "x.issue_id IS NULL AND x.id IN (SELECT qr.question_id FROM question_receivers qr WHERE qr.user_id = ?)", args: []any{sc.callerOwner}})
 		}
 		return queryQuestionBranches(ctx, q, sc, branches, cur, fetchLimit)
 	}
@@ -965,6 +969,8 @@ func loadFinishedQuestionRows(ctx context.Context, q *store.Q, sc convScope, cur
 		}{
 			{where: af.String(), args: af.args},
 			{where: "x.to_user = ?", args: []any{sc.callerOwner}},
+			// Dedicated branch driven by question_receivers_user so questions_to_user_closed stays used.
+			{where: "x.id IN (SELECT qr.question_id FROM question_receivers qr WHERE qr.user_id = ?)", args: []any{sc.callerOwner}},
 			{where: "x.issue_id IS NOT NULL AND " + anf.String(), args: anf.args},
 		}
 		qOut, err := queryQuestionBranches(ctx, q, sc, qBranches, cur, fetchLimit)
@@ -1384,6 +1390,15 @@ func hydrateConversations(ctx context.Context, q *store.Q, items []Conversation)
 			if items[i].Type == "question" {
 				if x := byID[items[i].ID]; x != nil {
 					items[i].Question = x
+					if hasExplicitReceivers(*x) {
+						if ids := questionReceivers(*x); len(ids) > 0 {
+							items[i].ToIDs = ids
+							if items[i].ToID == nil || *items[i].ToID == "" {
+								first := ids[0]
+								items[i].ToID = &first
+							}
+						}
+					}
 					if items[i].WaitsSince != nil && len(x.Texts) > 0 {
 						last := x.Texts[len(x.Texts)-1].CreatedAt
 						if last > items[i].LastAt {

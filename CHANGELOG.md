@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- `ask_question` now accepts a list of up to 10 people and connected agents in `to` (REST: `to_user_ids` beside `to_user_id`, both together refused), storing multiple receivers in `question_receivers` and adding `questions.wait_for` and `question_texts.for_asker` (`0065_question_receivers.sql`, add-only; single-receiver questions keep living in `questions.to_user` and look unchanged). The first answer ends the question for all, clearing it from Needs you, waiting notices, and wakes of the others while staying readable in Conversations; each receiver tracks its own `seen_at`, `seen_by`, and `delivery` in `receivers` (and Conversations adds `to_ids`). Asking back does not set `waits_for_asker` or wake the other receivers, passing on a multi-receiver question is refused, withdrawing ends it for all, and plans keep one receiver.
+
 ### Changed
 
 - Marking inbox items read or unread (with unread counts), pinning or unpinning filters and brain rules, watching issues or wiki pages, and flipping settings switches that save immediately now update at once before the server answers, keep rapid clicks in order without older answers or reloads flipping them back, and roll back with an error message when the server refuses. Toggling MCP servers and error sources now reports failures instead of staying silent.
