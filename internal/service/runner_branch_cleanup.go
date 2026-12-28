@@ -55,7 +55,7 @@ type branchCleanupCandidate struct {
 // deleteEndedBranches removes GitHub branches created by Kura once their pull
 // request is merged or closed (or the issue is finished or in the trash with no
 // pull request), provided no open job or stacked pull request still depends on
-// them and GitHub's head still matches the last commit Kura pushed.
+// them and GitHub's head still matches a commit Kura pushed.
 func (s *Service) deleteEndedBranches(ctx context.Context, v *gitVisit) error {
 	if v.repo.AccountID == nil {
 		return nil
@@ -79,12 +79,23 @@ func (s *Service) deleteEndedBranches(ctx context.Context, v *gitVisit) error {
 				ORDER BY l.id DESC LIMIT 1
 			) < ?
 			AND (
-				j.head_sha <> ''
+				j.pushed_head_sha <> ''
 				OR EXISTS (
 					SELECT 1 FROM agent_job_pushes ajp
 					JOIN git_changes gc ON gc.repo_id = ajp.repo_id AND gc.number = ajp.pr_number
 					WHERE ajp.repo_id = j.repo_id AND ajp.issue_id = j.issue_id
 						AND NOT gc.fork AND gc.branch = j.branch
+				)
+				OR EXISTS (
+					SELECT 1 FROM runner_worktree_actions wa, projects p
+					WHERE p.id = i.project_id
+						AND wa.action = 'push' AND wa.state = 'done'
+						AND wa.runner_id = j.runner_id
+						AND wa.branch = j.branch AND wa.head_sha <> ''
+						AND (
+							LOWER(p.key || '-' || i.number) = LOWER(wa.issue_key)
+							OR EXISTS (SELECT 1 FROM project_keys pk WHERE pk.project_id = p.id AND LOWER(pk.key || '-' || i.number) = LOWER(wa.issue_key))
+						)
 				)
 			)
 			AND NOT EXISTS (
@@ -159,12 +170,12 @@ func (s *Service) deleteEndedBranches(ctx context.Context, v *gitVisit) error {
 			continue
 		}
 
-		lastPushed, allMerged, err := s.lastPushedBranchCommit(ctx, v.repo.ID, cand.IssueID, cand.Branch)
+		ownHeads, allMerged, err := s.branchCleanupHeads(ctx, v.repo.ID, cand.IssueID, cand.Branch)
 		if err != nil {
-			s.Log.Warn("looking up last pushed commit for branch cleanup failed", "repo", v.repo.Name, "branch", cand.Branch, "err", err)
+			s.Log.Warn("looking up own pushed commits for branch cleanup failed", "repo", v.repo.Name, "branch", cand.Branch, "err", err)
 			continue
 		}
-		if lastPushed == "" {
+		if len(ownHeads) == 0 {
 			continue
 		}
 
@@ -179,7 +190,14 @@ func (s *Service) deleteEndedBranches(ctx context.Context, v *gitVisit) error {
 			s.recordBranchDeleteRetry(ctx, v, cand.IssueID, cand.Branch, state.Tries, now, err)
 			continue
 		}
-		if !strings.EqualFold(remoteHead, lastPushed) {
+		matchedSHA := ""
+		for _, h := range ownHeads {
+			if strings.EqualFold(h, remoteHead) {
+				matchedSHA = h
+				break
+			}
+		}
+		if matchedSHA == "" {
 			// Somebody else pushed to this branch after Kura; leave it untouched.
 			if err := s.stopBranchDelete(ctx, v.repo.ID, cand.IssueID, cand.Branch); err != nil {
 				s.Log.Warn("recording skipped branch deletion failed", "repo", v.repo.Name, "branch", cand.Branch, "err", err)
@@ -198,7 +216,7 @@ func (s *Service) deleteEndedBranches(ctx context.Context, v *gitVisit) error {
 
 		commitsLost := false
 		if !allMerged {
-			cmp, err := v.client.CompareCommits(ctx, v.repo.Name, defBranch, lastPushed)
+			cmp, err := v.client.CompareCommits(ctx, v.repo.Name, defBranch, matchedSHA)
 			if err != nil {
 				s.recordBranchDeleteRetry(ctx, v, cand.IssueID, cand.Branch, state.Tries, now, err)
 				continue
@@ -226,14 +244,14 @@ func (s *Service) deleteEndedBranches(ctx context.Context, v *gitVisit) error {
 			s.recordBranchDeleteRetry(ctx, v, cand.IssueID, cand.Branch, state.Tries, now, err)
 			continue
 		}
-		if err := s.markBranchDeleted(ctx, v, cand.IssueID, cand.Branch, lastPushed, commitsLost && !missing, now); err != nil {
+		if err := s.markBranchDeleted(ctx, v, cand.IssueID, cand.Branch, matchedSHA, commitsLost && !missing, now); err != nil {
 			s.Log.Warn("recording deleted branch failed", "repo", v.repo.Name, "branch", cand.Branch, "err", err)
 		}
 	}
 	return nil
 }
 
-func (s *Service) lastPushedBranchCommit(ctx context.Context, repoID, issueID, branch string) (sha string, allMerged bool, err error) {
+func (s *Service) branchCleanupHeads(ctx context.Context, repoID, issueID, branch string) (ownHeads []string, allMerged bool, err error) {
 	q := s.DB.Q()
 	var prs []struct {
 		Number int64  `db:"number"`
@@ -241,7 +259,7 @@ func (s *Service) lastPushedBranchCommit(ctx context.Context, repoID, issueID, b
 	}
 	if err := q.Select(ctx, &prs, `SELECT number, state FROM git_changes
 		WHERE repo_id = ? AND NOT fork AND branch = ?`, repoID, branch); err != nil {
-		return "", false, err
+		return nil, false, err
 	}
 	if len(prs) > 0 {
 		allMerged = true
@@ -252,70 +270,11 @@ func (s *Service) lastPushedBranchCommit(ctx context.Context, repoID, issueID, b
 			}
 		}
 	}
-
-	var pushes []struct {
-		HeadSHA   string  `db:"head_sha"`
-		JobID     *string `db:"job_id"`
-		CreatedAt int64   `db:"created_at"`
-		PullHead  string  `db:"pull_head"`
+	ownHeads, err = ownPushedBranchHeads(ctx, q, repoID, issueID, branch, false, 0)
+	if err != nil {
+		return nil, false, err
 	}
-	if err := q.Select(ctx, &pushes, `SELECT ajp.head_sha, ajp.job_id, ajp.created_at, COALESCE(ap.head_sha, '') AS pull_head
-		FROM agent_job_pushes ajp
-		JOIN git_changes gc ON gc.repo_id = ajp.repo_id AND gc.number = ajp.pr_number
-		LEFT JOIN agent_pulls ap ON ap.repo_id = ajp.repo_id AND ap.pr_number = ajp.pr_number
-		WHERE ajp.repo_id = ? AND ajp.issue_id = ? AND NOT gc.fork AND gc.branch = ?
-		ORDER BY ajp.created_at DESC, COALESCE(ajp.job_id, '') DESC, ajp.head_sha DESC`,
-		repoID, issueID, branch); err != nil {
-		return "", false, err
-	}
-	var pushSHA, pushJobID string
-	var pushAt int64
-	if len(pushes) > 0 {
-		pushAt = pushes[0].CreatedAt
-		pushSHA = pushes[0].HeadSHA
-		pushJobID = deref(pushes[0].JobID)
-		for _, p := range pushes {
-			if p.CreatedAt != pushAt {
-				break
-			}
-			// Prefer agent_pulls.head_sha when a push and a follow merge share the same timestamp.
-			if p.PullHead != "" && strings.EqualFold(p.HeadSHA, p.PullHead) {
-				pushSHA = p.HeadSHA
-				pushJobID = deref(p.JobID)
-				break
-			}
-		}
-	}
-
-	var job struct {
-		ID      string `db:"id"`
-		HeadSHA string `db:"head_sha"`
-		At      int64  `db:"at"`
-	}
-	jErr := q.Get(ctx, &job, `SELECT id, head_sha, COALESCE(ended_at, started_at, created_at) AS at
-		FROM agent_jobs
-		WHERE repo_id = ? AND issue_id = ? AND branch = ? AND head_sha <> ''
-		ORDER BY id DESC LIMIT 1`, repoID, issueID, branch)
-	if jErr != nil && !store.NotFound(jErr) {
-		return "", false, jErr
-	}
-	jobSHA := ""
-	if jErr == nil {
-		jobSHA = job.HeadSHA
-	}
-
-	switch {
-	case pushSHA == "" && jobSHA == "":
-		return "", allMerged, nil
-	case pushSHA == "":
-		return jobSHA, allMerged, nil
-	case jobSHA == "":
-		return pushSHA, allMerged, nil
-	case job.At > pushAt || (job.At == pushAt && pushJobID != "" && job.ID > pushJobID):
-		return jobSHA, allMerged, nil
-	default:
-		return pushSHA, allMerged, nil
-	}
+	return ownHeads, allMerged, nil
 }
 
 func (s *Service) stopBranchDelete(ctx context.Context, repoID, issueID, branch string) error {
