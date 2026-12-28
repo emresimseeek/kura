@@ -265,6 +265,7 @@ export function IssueToolbar({
   }
 
   const showFaces = assigneeItems !== undefined && !without?.includes("assignee_id");
+  const inlineChips = count <= 1;
 
   return (
     <Toolbar
@@ -279,8 +280,15 @@ export function IssueToolbar({
         <SearchInput {...search} />
         <AddFilter {...add} />
         {showFaces ? (
-          // Keep the wide toolbar on one line by letting the face row shrink before chips wrap.
-          <div className="contents @4xl:flex @4xl:min-w-0 @4xl:flex-1 @4xl:items-start @4xl:gap-2">
+          // Keep the same tree so AssigneeFaces never remounts as filter count changes.
+          // At @6xl with at most one chip, truncate the chip so faces keep at least 14.25rem.
+          // With two or more chips (or narrower than @6xl), chips take a full line below.
+          <div
+            className={cn(
+              "contents",
+              inlineChips && "@6xl:flex @6xl:min-w-0 @6xl:flex-1 @6xl:items-start @6xl:gap-2",
+            )}
+          >
             <AssigneeFaces
               workspaceId={workspaceId}
               items={assigneeItems}
@@ -289,7 +297,11 @@ export function IssueToolbar({
             />
             {hasFilters(filters) && (
               <div
-                className={`${chipLine} @4xl:order-none @4xl:w-auto @4xl:min-w-0 @4xl:max-w-[calc(100%-3rem)] @4xl:flex-auto @4xl:shrink-0`}
+                className={cn(
+                  chipLine,
+                  inlineChips &&
+                    "@6xl:order-none @6xl:w-auto @6xl:min-w-0 @6xl:max-w-[min(calc(100%-14.75rem),21rem)] @6xl:shrink-0 @6xl:flex-nowrap",
+                )}
               >
                 {chips}
               </div>
@@ -1122,14 +1134,15 @@ function FilterChip({
           {t(negated ? "issues.filter.isNot" : "issues.filter.is", { name: label })}
         </Button>
       ) : (
-        <span className="truncate pl-2 text-muted-foreground">{label}</span>
+        <span className="shrink-0 truncate pl-2 text-muted-foreground">{label}</span>
       )}
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
             variant="ghost"
-            className="max-w-48 rounded-none px-1.5 font-normal"
+            className="min-w-0 max-w-48 shrink overflow-hidden rounded-none px-1.5 font-normal"
             aria-label={`${label}: ${text}`}
+            title={`${label}: ${text}`}
           >
             <span className="truncate tabular-nums">{text}</span>
           </Button>
@@ -1157,12 +1170,12 @@ function Chip({
   children: ReactNode;
 }) {
   return (
-    <span className="inline-flex h-8 min-w-0 items-center rounded-lg border">
+    <span className="inline-flex h-8 min-w-0 max-w-full items-center rounded-lg border">
       {children}
       <Button
         variant="ghost"
         size="icon-sm"
-        className="rounded-l-none"
+        className="shrink-0 rounded-l-none"
         aria-label={t("issues.filter.remove", { name: label })}
         onClick={onRemove}
       >

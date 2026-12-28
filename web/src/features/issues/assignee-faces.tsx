@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { Check, UserRound, Users } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Check, ChevronLeft, ChevronRight, UserRound, Users } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { accountQuery } from "@/api/account";
 import { peopleQuery, useFindUser } from "@/api/members";
 import type { Issue, Person } from "@/api/types";
@@ -166,6 +166,12 @@ export function AssigneeFaces({ workspaceId, items, filters, onChange }: Assigne
   const findUser = useFindUser(workspaceId);
   const locale = getLocale();
   const [open, setOpen] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const prevSelectedRef = useRef<Set<string>>(new Set());
+  const revealedWithPeopleRef = useRef<Set<string>>(new Set());
+  const wasOverflowingRef = useRef(false);
+  const revealRef = useRef<string | null>(null);
+  const [edges, setEdges] = useState({ left: false, right: false, width: 0 });
 
   const owners = useMemo(() => ownerMarks(people ?? [], locale), [people, locale]);
   const { all, visible, overflow } = useMemo(
@@ -175,11 +181,155 @@ export function AssigneeFaces({ workspaceId, items, filters, onChange }: Assigne
       }),
     [items, filters.assignee_id, ownUserId, findUser],
   );
+  const hasFaces = all.length > 0;
+  const peopleLoaded = people !== undefined;
 
-  if (all.length === 0) return null;
+  const updateEdges = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    const width = el.clientWidth;
+    setEdges((prev) =>
+      prev.left === left && prev.right === right && prev.width === width
+        ? prev
+        : { left, right, width },
+    );
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!hasFaces || !el) return;
+    // Let a plain vertical mouse wheel pan the horizontal face strip without warning in React.
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth || event.deltaX !== 0 || event.deltaY === 0) return;
+      const step =
+        event.deltaMode === 1
+          ? event.deltaY * 16
+          : event.deltaMode === 2
+            ? event.deltaY * el.clientWidth
+            : event.deltaY;
+      const next = Math.max(0, Math.min(el.scrollWidth - el.clientWidth, el.scrollLeft + step));
+      if (next !== el.scrollLeft) {
+        el.scrollLeft = next;
+        event.preventDefault();
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("scroll", updateEdges, { passive: true });
+    const observer =
+      typeof ResizeObserver === "function" ? new ResizeObserver(updateEdges) : undefined;
+    observer?.observe(el);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("scroll", updateEdges);
+      observer?.disconnect();
+    };
+  }, [hasFaces, updateEdges]);
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!hasFaces || !el) {
+      prevSelectedRef.current = new Set();
+      revealedWithPeopleRef.current = new Set();
+      wasOverflowingRef.current = false;
+      return;
+    }
+    const isOverflowing = el.scrollWidth > el.clientWidth;
+    const becameOverflowing = !wasOverflowingRef.current && isOverflowing;
+    wasOverflowingRef.current = isOverflowing;
+
+    const selectedIds = new Set(visible.filter((entry) => entry.selected).map((entry) => entry.id));
+    for (const id of revealedWithPeopleRef.current) {
+      if (!selectedIds.has(id)) revealedWithPeopleRef.current.delete(id);
+    }
+    let targetId: string | undefined;
+    if (revealRef.current && selectedIds.has(revealRef.current)) {
+      targetId = revealRef.current;
+    } else {
+      targetId =
+        [...selectedIds].find((id) => !prevSelectedRef.current.has(id)) ??
+        (peopleLoaded
+          ? [...selectedIds].find((id) => !revealedWithPeopleRef.current.has(id))
+          : undefined);
+    }
+    revealRef.current = null;
+    prevSelectedRef.current = selectedIds;
+    if (peopleLoaded && isOverflowing) {
+      for (const id of selectedIds) revealedWithPeopleRef.current.add(id);
+    }
+
+    if (!targetId && becameOverflowing && selectedIds.size > 0) {
+      const containerRect = el.getBoundingClientRect();
+      const anyVisible = [
+        ...el.querySelectorAll<HTMLButtonElement>("button[data-assignee-id]"),
+      ].some((node) => {
+        const id = node.dataset.assigneeId;
+        if (!id || !selectedIds.has(id)) return false;
+        const r = node.getBoundingClientRect();
+        return r.left >= containerRect.left && r.right <= containerRect.right;
+      });
+      if (!anyVisible) targetId = [...selectedIds][0];
+    }
+
+    if (targetId && isOverflowing) {
+      const button = [...el.querySelectorAll<HTMLButtonElement>("button[data-assignee-id]")].find(
+        (node) => node.dataset.assigneeId === targetId,
+      );
+      if (button) {
+        const containerRect = el.getBoundingClientRect();
+        const itemRect = button.getBoundingClientRect();
+        // Leave room beyond the 28px edge fade/chevron when wide; center wider pills on narrow phones.
+        const pad = Math.min(32, Math.max(4, Math.floor((el.clientWidth - itemRect.width) / 2)));
+        if (itemRect.left - pad < containerRect.left) {
+          el.scrollLeft = Math.max(0, el.scrollLeft + (itemRect.left - pad - containerRect.left));
+        } else if (itemRect.right + pad > containerRect.right) {
+          el.scrollLeft = Math.min(
+            el.scrollWidth - el.clientWidth,
+            el.scrollLeft + (itemRect.right + pad - containerRect.right),
+          );
+        }
+      }
+    }
+    updateEdges();
+  }, [hasFaces, peopleLoaded, visible, updateEdges]);
+
+  if (!hasFaces) return null;
   const hasSelected = all.some((entry) => entry.selected);
   const hasOverflow = overflow.length > 0 || open;
-  const toggle = (id: string) => onChange(toggleAssigneeFilter(filters, id, ownUserId));
+  const toggle = (id: string) => {
+    if (!isAssigneeSelected(id, filters.assignee_id, ownUserId)) {
+      revealRef.current = id;
+    }
+    onChange(toggleAssigneeFilter(filters, id, ownUserId));
+  };
+  const scrollBy = (direction: -1 | 1) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const step = Math.max(64, Math.round(el.clientWidth * 0.75));
+    const next = Math.max(
+      0,
+      Math.min(el.scrollWidth - el.clientWidth, el.scrollLeft + direction * step),
+    );
+    const reduced =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (typeof el.scrollBy === "function") {
+      el.scrollBy({ left: next - el.scrollLeft, behavior: reduced ? "auto" : "smooth" });
+    } else {
+      el.scrollLeft = next;
+    }
+    updateEdges();
+  };
+  const fade = edges.width > 0 ? Math.min(28, Math.max(12, Math.floor(edges.width / 6))) : 28;
+  const maskImage =
+    edges.left && edges.right
+      ? `linear-gradient(to right, transparent, black ${fade}px, black calc(100% - ${fade}px), transparent)`
+      : edges.left
+        ? `linear-gradient(to right, transparent, black ${fade}px)`
+        : edges.right
+          ? `linear-gradient(to right, black calc(100% - ${fade}px), transparent)`
+          : undefined;
 
   return (
     <fieldset
@@ -189,58 +339,93 @@ export function AssigneeFaces({ workspaceId, items, filters, onChange }: Assigne
         hasOverflow ? "min-w-10" : "min-w-0",
       )}
     >
-      <div className="no-scrollbar -mx-1 -my-1 flex min-w-0 items-center gap-1 overflow-x-auto px-1 py-1">
-        {visible.map((entry) => {
-          const user = entry.id === "none" ? null : findUser(entry.id);
-          const label = labelOf(entry.id, user);
-          const owner = entry.id === "none" ? undefined : owners.get(entry.id);
-          const shortOwner = owner?.sameBadge ? owner.short : undefined;
-          return (
-            <Tooltip key={entry.id}>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  aria-pressed={entry.selected}
-                  aria-label={t("issues.filter.assigneeLabel", {
-                    name: label,
-                    count: entry.count,
-                  })}
-                  onClick={() => toggle(entry.id)}
-                  className={cn(
-                    "relative inline-flex h-8 shrink-0 items-center justify-center rounded-full outline-none transition-[background-color,box-shadow,opacity,scale] duration-(--motion-press) ease-(--motion-ease) motion-safe:active:scale-(--motion-press-scale)",
-                    shortOwner ? "gap-1.5 px-2.5" : "w-8",
-                    entry.selected
-                      ? "bg-primary/10 ring-2 ring-primary ring-inset focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1"
-                      : cn(
-                          "hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                          hasSelected && "opacity-60 hover:opacity-100",
-                        ),
-                  )}
-                >
-                  {faceOf(entry.id, user)}
-                  {shortOwner && (
-                    <span aria-hidden="true" className="max-w-24 truncate font-medium text-xs">
-                      {shortOwner}
-                    </span>
-                  )}
-                  {entry.selected && (
-                    <span
-                      aria-hidden="true"
-                      data-slot="selected-badge"
-                      className="absolute -top-0.5 right-0 flex size-3 items-center justify-center rounded-full bg-foreground text-background ring-1 ring-background"
-                    >
-                      <Check className="size-2" strokeWidth={3.25} />
-                    </span>
-                  )}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>
-                <span>{label}</span>
-                <span className="text-background/70 tabular-nums">{formatNumber(entry.count)}</span>
-              </TooltipContent>
-            </Tooltip>
-          );
-        })}
+      <div className="relative -mx-1 flex min-w-0 items-center">
+        <div
+          ref={scrollRef}
+          style={maskImage ? { maskImage, WebkitMaskImage: maskImage } : undefined}
+          className={cn(
+            "no-scrollbar -my-1 flex min-w-0 items-center gap-1 overflow-x-auto px-1 py-1",
+            edges.left && "scroll-pl-8",
+            edges.right && "scroll-pr-8",
+          )}
+        >
+          {visible.map((entry) => {
+            const user = entry.id === "none" ? null : findUser(entry.id);
+            const label = labelOf(entry.id, user);
+            const owner = entry.id === "none" ? undefined : owners.get(entry.id);
+            const shortOwner = owner?.sameBadge ? owner.short : undefined;
+            return (
+              <Tooltip key={entry.id}>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    data-assignee-id={entry.id}
+                    aria-pressed={entry.selected}
+                    aria-label={t("issues.filter.assigneeLabel", {
+                      name: label,
+                      count: entry.count,
+                    })}
+                    onClick={() => toggle(entry.id)}
+                    className={cn(
+                      "relative inline-flex h-8 shrink-0 items-center justify-center rounded-full outline-none transition-[background-color,box-shadow,opacity,scale] duration-(--motion-press) ease-(--motion-ease) motion-safe:active:scale-(--motion-press-scale)",
+                      shortOwner ? "gap-1.5 px-2.5" : "w-8",
+                      entry.selected
+                        ? "bg-primary/10 ring-2 ring-primary ring-inset focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1"
+                        : cn(
+                            "hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                            hasSelected && "opacity-60 hover:opacity-100",
+                          ),
+                    )}
+                  >
+                    {faceOf(entry.id, user)}
+                    {shortOwner && (
+                      <span aria-hidden="true" className="max-w-24 truncate font-medium text-xs">
+                        {shortOwner}
+                      </span>
+                    )}
+                    {entry.selected && (
+                      <span
+                        aria-hidden="true"
+                        data-slot="selected-badge"
+                        className="absolute -top-0.5 right-0 flex size-3 items-center justify-center rounded-full bg-foreground text-background ring-1 ring-background"
+                      >
+                        <Check className="size-2" strokeWidth={3.25} />
+                      </span>
+                    )}
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  <span>{label}</span>
+                  <span className="text-background/70 tabular-nums">
+                    {formatNumber(entry.count)}
+                  </span>
+                </TooltipContent>
+              </Tooltip>
+            );
+          })}
+        </div>
+        {edges.left && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={t("issues.filter.scrollAssigneesLeft")}
+            onClick={() => scrollBy(-1)}
+            className="absolute inset-y-0 left-0 z-10 hidden w-7 items-center justify-start bg-linear-to-r from-35% from-background via-background/90 to-transparent text-muted-foreground hover:text-foreground @xl:flex"
+          >
+            <ChevronLeft aria-hidden="true" className="size-3.5" />
+          </button>
+        )}
+        {edges.right && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={t("issues.filter.scrollAssigneesRight")}
+            onClick={() => scrollBy(1)}
+            className="absolute inset-y-0 right-0 z-10 hidden w-7 items-center justify-end bg-linear-to-l from-35% from-background via-background/90 to-transparent text-muted-foreground hover:text-foreground @xl:flex"
+          >
+            <ChevronRight aria-hidden="true" className="size-3.5" />
+          </button>
+        )}
       </div>
       {hasOverflow && (
         <Popover open={open} onOpenChange={setOpen}>

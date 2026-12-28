@@ -189,4 +189,25 @@ describe("BoardRoute assignee avatar filter", () => {
     expect(boardCalls.some((call) => call.query.assignee_id === adaAgent.id)).toBe(true);
     expect(boardCalls.some((call) => call.query.assignee_id === undefined)).toBe(true);
   });
+
+  it("keeps the same AssigneeFaces buttons mounted when a second filter chip is added", async () => {
+    const { adaAgent } = setupBoard();
+    const encoded = encodeURIComponent(filterText({ assignee_id: [adaAgent.id] }) ?? "");
+
+    renderApp(`/w/acme/p/WEB/board?filters=${encoded}`);
+
+    const adaButton = await screen.findByRole("button", {
+      name: "Claude Code · Ada Stone, 1 issue",
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    await user.click(await screen.findByRole("option", { name: "Priority" }));
+    await user.click(await screen.findByRole("option", { name: "High" }));
+
+    expect(await screen.findByRole("button", { name: "Remove the filter Priority" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Claude Code · Ada Stone, 1 issue" })).toBe(
+      adaButton,
+    );
+    expect(adaButton).toHaveAttribute("aria-pressed", "true");
+  });
 });

@@ -1,8 +1,10 @@
-import { screen, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import type { Person } from "@/api/types";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { makeIssue, makeProjectDetail, makeUser } from "@/test/fixtures";
 import { mockApi } from "@/test/mock-api";
 import { renderWithClient } from "@/test/render";
@@ -163,6 +165,130 @@ describe("AssigneeFaces", () => {
     expect(changes.at(-1)).toEqual({ assignee_id: ["a-ahmet"] });
     const promoted = screen.getByRole("button", { name: "Claude Code · Ahmet Kaya, 1 issue" });
     expect(promoted).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("scrolls a newly chosen face into view and pans horizontally on vertical wheel", async () => {
+    mockApi({
+      "GET /workspaces/workspace-1/people": makePeople(),
+    });
+    const items = [
+      makeIssue({ id: "i1", assignee_id: "u-nora" }),
+      makeIssue({ id: "i2", assignee_id: "u-ben" }),
+      makeIssue({ id: "i3", assignee_id: "u-cam" }),
+      makeIssue({ id: "i4", assignee_id: "u-dan" }),
+      makeIssue({ id: "i5", assignee_id: "u-eli" }),
+    ];
+
+    renderWithClient(<Harness items={items} />);
+    const eliButton = await screen.findByRole("button", { name: "Eli Diaz, 1 issue" });
+    const scroller = eliButton.parentElement;
+    expect(scroller).not.toBeNull();
+    if (!scroller) return;
+
+    const rect = (left: number, width: number) =>
+      ({
+        left,
+        right: left + width,
+        top: 0,
+        bottom: 32,
+        width,
+        height: 32,
+        x: left,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 120 });
+    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 260 });
+    scroller.getBoundingClientRect = () => rect(0, 120);
+    eliButton.getBoundingClientRect = () => rect(200 - scroller.scrollLeft, 32);
+    fireEvent.scroll(scroller);
+
+    const rightArrow = await screen.findByRole("button", { name: "Scroll assignees right" });
+    const user = userEvent.setup();
+    await user.click(rightArrow);
+    expect(scroller.scrollLeft).toBeGreaterThan(0);
+
+    // Reset to start and select Eli: the chosen face must scroll back into view with fade padding.
+    scroller.scrollLeft = 0;
+    fireEvent.scroll(scroller);
+    await user.click(eliButton);
+    expect(eliButton).toHaveAttribute("aria-pressed", "true");
+    expect(scroller.scrollLeft).toBe(140);
+
+    // Vertical mouse wheel pans sideways while overflowing.
+    scroller.scrollLeft = 0;
+    fireEvent.wheel(scroller, { deltaY: 40 });
+    expect(scroller.scrollLeft).toBe(40);
+  });
+
+  it("reveals an already chosen face when late-arriving assignees push the row into overflow", async () => {
+    mockApi({
+      "GET /workspaces/workspace-1/people": makePeople(),
+    });
+    const rect = (left: number, width: number) =>
+      ({
+        left,
+        right: left + width,
+        top: 0,
+        bottom: 32,
+        width,
+        height: 32,
+        x: left,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const initialItems = [makeIssue({ id: "i-ada", assignee_id: "a-ada" })];
+    const { rerender, queryClient } = renderWithClient(
+      <AssigneeFaces
+        workspaceId="workspace-1"
+        items={initialItems}
+        filters={{ assignee_id: ["a-ada"] }}
+        onChange={() => {}}
+      />,
+    );
+
+    const adaFirst = await screen.findByRole("button", {
+      name: "Claude Code · Ada Stone, 1 issue",
+    });
+    const scroller = adaFirst.parentElement;
+    expect(scroller).not.toBeNull();
+    if (!scroller) return;
+
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 160 });
+    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 160 });
+    scroller.getBoundingClientRect = () => rect(0, 160);
+    adaFirst.getBoundingClientRect = () => rect(220 - scroller.scrollLeft, 68);
+
+    // Late unfiltered query arrives with 5 higher-count people in front of Ada, overflowing the row.
+    Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: 300 });
+    const fullItems = [
+      makeIssue({ id: "i1", assignee_id: "u-nora" }),
+      makeIssue({ id: "i2", assignee_id: "u-nora" }),
+      makeIssue({ id: "i3", assignee_id: "u-ben" }),
+      makeIssue({ id: "i4", assignee_id: "u-ben" }),
+      makeIssue({ id: "i5", assignee_id: "u-cam" }),
+      makeIssue({ id: "i6", assignee_id: "u-cam" }),
+      makeIssue({ id: "i7", assignee_id: "u-dan" }),
+      makeIssue({ id: "i8", assignee_id: "u-dan" }),
+      makeIssue({ id: "i9", assignee_id: "u-eli" }),
+      makeIssue({ id: "i10", assignee_id: "u-eli" }),
+      makeIssue({ id: "i-ada", assignee_id: "a-ada" }),
+    ];
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <AssigneeFaces
+            workspaceId="workspace-1"
+            items={fullItems}
+            filters={{ assignee_id: ["a-ada"] }}
+            onChange={() => {}}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    expect(scroller.scrollLeft).toBeGreaterThan(0);
   });
 });
 

@@ -102,6 +102,8 @@ export const issues: Translation<typeof english> = {
   "filter.assignees": "Atanana göre filtrele",
   "filter.assigneeLabel": "{name}, {count} issue",
   "filter.moreAssignees": "Diğer {count} atanan",
+  "filter.scrollAssigneesLeft": "Atananları sola kaydır",
+  "filter.scrollAssigneesRight": "Atananları sağa kaydır",
   "saved.menu": "Kayıtlı filtreler",
   "saved.empty": "Henüz kayıtlı filtre yok.",
   "saved.shared": "Paylaşılan",
