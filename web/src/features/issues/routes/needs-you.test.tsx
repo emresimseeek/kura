@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NeedQuestion, NeedsYou, Question } from "@/api/types";
 import { setLocale } from "@/i18n";
-import { clearDrafts, writeDraft } from "@/lib/drafts";
+import { clearDrafts, readDraft, writeDraft } from "@/lib/drafts";
 import {
   instance,
   makeAccount,
@@ -974,5 +974,150 @@ describe("Needs you questions", () => {
       await screen.findByText("This question changed while you were writing. Your text is kept:"),
     ).toBeInTheDocument();
     expect(screen.getByText("Second unsent note")).toBeInTheDocument();
+  });
+
+  it("keeps an unsent note when a wait_for all question ends after answering it on this page", async () => {
+    const at = Date.UTC(2026, 0, 15, 10);
+    const rOwnerOpen = {
+      user_id: owner.id,
+      seen_at: at - 60_000,
+      seen_by: owner.id,
+      answer: null,
+      answered_by: null,
+      answered_at: null,
+      comment_id: null,
+    };
+    const rOwnerAnswered = {
+      ...rOwnerOpen,
+      answer: "EU works",
+      answered_by: owner.id,
+      answered_at: at,
+    };
+    const rOtherOpen = {
+      user_id: other.id,
+      seen_at: null,
+      seen_by: null,
+      answer: null,
+      answered_by: null,
+      answered_at: null,
+      comment_id: null,
+    };
+    const qOpen = makeStandaloneQuestion({
+      id: "q-note-after-answer",
+      issue_id: "issue-note-after",
+      to_user_id: owner.id,
+      wait_for: "all",
+      holds: true,
+      receivers: [rOwnerOpen, rOtherOpen],
+    });
+    const qAfterOwnAnswer: Question = {
+      ...qOpen,
+      receivers: [rOwnerAnswered, rOtherOpen],
+    };
+    const qSettled: Question = {
+      ...qOpen,
+      state: "answered",
+      answer: "US",
+      answered_by: other.id,
+      closed_at: at + 60_000,
+      receivers: [
+        rOwnerAnswered,
+        {
+          ...rOtherOpen,
+          answer: "US",
+          answered_by: other.id,
+          answered_at: at + 60_000,
+        },
+      ],
+    };
+    const issue = {
+      id: "issue-note-after",
+      project_id: "project-1",
+      key: "NOVA-10",
+      number: 10,
+      title: "Region failover",
+      priority: "medium" as const,
+      status_id: "status-1",
+      type_id: "type-1",
+      assignee_id: ownAgent.id,
+      reporter_id: owner.id,
+      parent_id: null,
+      epic_id: null,
+      sprint_id: null,
+      rank: "a0",
+      estimate: null,
+      start_date: null,
+      due_date: null,
+      label_ids: [],
+      release_ids: [],
+      agent_state: "waiting" as const,
+      agent_seen_at: at,
+      created_at: at - 120_000,
+      updated_at: at,
+      archived_at: null,
+      deleted_at: null,
+    };
+    let currentQ: Question = qOpen;
+    let gone = false;
+    const calls = setup(
+      { total: 1, items: [], questions: [], github: [], agents: [] },
+      {
+        "GET /workspaces/workspace-1/needs-you": () =>
+          gone
+            ? { total: 0, items: [], questions: [], github: [], agents: [] }
+            : {
+                total: 1,
+                items: [
+                  {
+                    reason: "question" as const,
+                    issue,
+                    question: currentQ,
+                    since: currentQ.created_at,
+                  },
+                ],
+                questions: [],
+                github: [],
+                agents: [],
+              },
+        "POST /questions/q-note-after-answer/answer": () => {
+          currentQ = qAfterOwnAnswer;
+          return qAfterOwnAnswer;
+        },
+        "GET /questions/q-note-after-answer": qSettled,
+      },
+    );
+
+    const user = userEvent.setup();
+    const { queryClient } = renderApp("/w/acme/needs-you");
+    await user.type(await screen.findByLabelText("Or in your own words"), "EU works");
+    await user.click(screen.getByRole("button", { name: "Answer" }));
+
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (call) =>
+            call.method === "POST" &&
+            call.path === "/questions/q-note-after-answer/answer" &&
+            JSON.stringify(call.body) === JSON.stringify({ answer: "EU works" }),
+        ),
+      ).toBe(true);
+    });
+    // Waiting for the answer draft to clear guarantees Answers' .then() ran onAnswered too.
+    await waitFor(() => {
+      expect(readDraft<string>(`${owner.id}.answer.q-note-after-answer`)).toBeNull();
+    });
+
+    const noteInput = await screen.findByLabelText("Add a message");
+    await user.type(noteInput, "Unsent note after answering");
+
+    gone = true;
+    await queryClient.invalidateQueries({ queryKey: ["workspace", "workspace-1", "needs-you"] });
+
+    expect(
+      await screen.findByText("This question changed while you were writing. Your text is kept:"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Unsent note after answering")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Add as message" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Discard draft" })).toBeInTheDocument();
   });
 });

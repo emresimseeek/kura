@@ -112,10 +112,11 @@ export default function NeedsYouRoute() {
     const vanished: NeedQuestion[] = [];
     for (const [id, prev] of seenQuestionsRef.current) {
       if (current.has(id)) continue;
-      if (sentByMeRef.current.delete(id)) continue;
+      const sent = sentByMeRef.current.delete(id);
       const answerDraft = readDraft<string>(`${account.id}.answer.${id}`);
       const noteDraft = readDraft<string>(`${account.id}.note.${id}`);
-      if (answerDraft?.trim() || noteDraft?.trim()) vanished.push(prev);
+      // An earlier answer on this page suppresses only the answer draft, not a later unsent note.
+      if (noteDraft?.trim() || (!sent && answerDraft?.trim())) vanished.push(prev);
     }
     seenQuestionsRef.current = current;
     if (vanished.length > 0) {
