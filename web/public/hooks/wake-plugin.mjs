@@ -170,7 +170,8 @@ function unwrapResponse(val) {
     if (
       (val.question && typeof val.question === "object") ||
       (val.plan && typeof val.plan === "object") ||
-      (val.comment && typeof val.comment === "object")
+      (val.comment && typeof val.comment === "object") ||
+      (val.task && typeof val.task === "object")
     ) {
       return val;
     }
@@ -200,6 +201,10 @@ function wrotePayload(event, repo) {
       kind = "m";
       break;
     }
+    if (/(?:^|[_.])claim_task$/.test(name)) {
+      kind = "c";
+      break;
+    }
   }
   if (!kind) return null;
   const result = event.result;
@@ -215,6 +220,11 @@ function wrotePayload(event, repo) {
     if (qid) return { session_id: event.sessionID, repo, question_id: qid };
     const tid = firstString(input.task_id);
     if (tid) return { session_id: event.sessionID, repo, task_id: tid };
+    return null;
+  }
+  if (kind === "c") {
+    const tid = firstString(resp.task?.id, resp.task?.key);
+    if (tid) return { session_id: event.sessionID, repo, task_id: tid, claim: true };
     return null;
   }
   const tid = firstString(resp.comment?.issue_id, input.task, input.task_id);

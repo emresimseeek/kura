@@ -3088,6 +3088,9 @@ func (s *Service) releaseAgent(ctx context.Context, q *store.Q, a Actor, is *Iss
 		is.AgentState, now, is.ID); err != nil {
 		return err
 	}
+	if err := q.Exec(ctx, `DELETE FROM wake_issue_holders WHERE issue_id = ?`, is.ID); err != nil {
+		return err
+	}
 	if err := s.closeQuestionsAndPublish(ctx, q, reason, "id = ?", is.ID); err != nil {
 		return err
 	}

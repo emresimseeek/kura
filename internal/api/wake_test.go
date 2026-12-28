@@ -578,7 +578,7 @@ func TestWakeHookSetupScript(t *testing.T) {
 	}
 	postGroup := hooks["PostToolUse"].([]any)[0].(map[string]any)
 	postHook := postGroup["hooks"].([]any)[0].(map[string]any)
-	if postGroup["matcher"] != "mcp__.*__(ask_question|answer_question|message_agent)" ||
+	if postGroup["matcher"] != "mcp__.*__(ask_question|answer_question|message_agent|claim_task)" ||
 		postHook["async"] != true ||
 		postHook["timeout"] != float64(10) ||
 		!strings.HasSuffix(strVal(postHook["command"]), " wrote") {
@@ -649,7 +649,7 @@ func TestWakeHookSetupScript(t *testing.T) {
 	}
 	checkPost := checkHooks["PostToolUse"].([]any)[0].(map[string]any)
 	checkPostHook := checkPost["hooks"].([]any)[0].(map[string]any)
-	if checkPost["matcher"] != "mcp__.*__(ask_question|answer_question|message_agent)" ||
+	if checkPost["matcher"] != "mcp__.*__(ask_question|answer_question|message_agent|claim_task)" ||
 		checkPostHook["async"] != true ||
 		checkPostHook["timeout"] != float64(10) ||
 		!strings.HasSuffix(strVal(checkPostHook["command"]), " wrote") {
@@ -828,10 +828,11 @@ func TestWakeHookWroteMode(t *testing.T) {
 	}
 
 	cases := []struct {
-		name    string
-		payload map[string]any
-		wantKey string
-		wantVal string
+		name      string
+		payload   map[string]any
+		wantKey   string
+		wantVal   string
+		wantClaim bool
 	}{
 		{
 			name: "ask_question string response",
@@ -939,6 +940,65 @@ func TestWakeHookWroteMode(t *testing.T) {
 			},
 		},
 		{
+			name: "claim_task string response uses task.id",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__claim_task",
+				"tool_input":    map[string]any{"task_id": "NOVA-11"},
+				"tool_response": `{"task":{"id":"iss-11","key":"NOVA-11"}}`,
+			},
+			wantKey:   "task_id",
+			wantVal:   "iss-11",
+			wantClaim: true,
+		},
+		{
+			name: "claim_task by project without input task_id",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__claim_task",
+				"tool_input":    map[string]any{"project": "NOVA"},
+				"tool_response": map[string]any{"task": map[string]any{"id": "iss-next", "key": "NOVA-12"}},
+			},
+			wantKey:   "task_id",
+			wantVal:   "iss-next",
+			wantClaim: true,
+		},
+		{
+			name: "claim_task content block array",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__claim_task",
+				"tool_input":    map[string]any{"task_id": "NOVA-13"},
+				"tool_response": []any{map[string]any{"type": "text", "text": `{"task":{"id":"iss-13","key":"NOVA-13"}}`}},
+			},
+			wantKey:   "task_id",
+			wantVal:   "iss-13",
+			wantClaim: true,
+		},
+		{
+			name: "claim_task refused without task sends nothing",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__claim_task",
+				"tool_input":    map[string]any{"task_id": "NOVA-14"},
+				"tool_response": map[string]any{"code": "held", "message": "Taken"},
+			},
+		},
+		{
+			name: "claim_task isError with task sends nothing",
+			payload: map[string]any{
+				"session_id":    "s-1",
+				"cwd":           repoDir,
+				"tool_name":     "mcp__kura__claim_task",
+				"tool_input":    map[string]any{"task_id": "NOVA-15"},
+				"tool_response": map[string]any{"isError": true, "task": map[string]any{"id": "iss-15"}},
+			},
+		},
+		{
 			name: "unrelated tool sends nothing",
 			payload: map[string]any{
 				"session_id":    "s-1",
@@ -976,6 +1036,9 @@ func TestWakeHookWroteMode(t *testing.T) {
 				}
 				if r.body["session_id"] != "s-1" || r.body["repo"] != "https://github.com/nova/app" || r.body[tc.wantKey] != tc.wantVal {
 					t.Fatalf("%s: unexpected body: %v", tc.name, r.body)
+				}
+				if gotClaim, _ := r.body["claim"].(bool); gotClaim != tc.wantClaim {
+					t.Fatalf("%s: claim=%v want=%v body=%v", tc.name, gotClaim, tc.wantClaim, r.body)
 				}
 			}
 		})
@@ -1191,6 +1254,22 @@ const ctx = {
         input: { task: "NOVA-7" },
         result: { content: [{ type: "text", text: JSON.stringify({ comment: { issue_id: "iss-7" } }) }] },
       });
+      await afterHook({
+        status: "completed",
+        sessionID: "ses-1",
+        tool: "kura_claim_task",
+        info: { name: "claim_task" },
+        input: { project: "NOVA" },
+        result: { output: { task: { id: "iss-11", key: "NOVA-11" } } },
+      });
+      await afterHook({
+        status: "completed",
+        sessionID: "ses-1",
+        tool: "kura_claim_task",
+        info: { name: "claim_task" },
+        input: { task_id: "NOVA-12" },
+        result: { output: { code: "held", message: "Taken" } },
+      });
       resolvePrompt(p);
     },
   },
@@ -1221,6 +1300,7 @@ stop();
 	}
 	<-wroteDone
 	<-wroteDone
+	<-wroteDone
 	_ = in.Close()
 	if err := c.Wait(); err != nil {
 		t.Fatalf("node plugin driver failed: %v\nstdout=%s\nstderr=%s", err, out.String(), errBuf.String())
@@ -1231,19 +1311,22 @@ stop();
 	mu.Lock()
 	gotWrote := append([]map[string]any(nil), wrote...)
 	mu.Unlock()
-	if len(gotWrote) != 2 {
-		t.Fatalf("expected 2 wrote calls, got %v", gotWrote)
+	if len(gotWrote) != 3 {
+		t.Fatalf("expected 3 wrote calls, got %v", gotWrote)
 	}
-	sawQ, sawT := false, false
+	sawQ, sawT, sawC := false, false, false
 	for _, body := range gotWrote {
 		if body["session_id"] == "ses-1" && body["question_id"] == "q-99" {
 			sawQ = true
 		}
-		if body["session_id"] == "ses-1" && body["task_id"] == "iss-7" {
+		if body["session_id"] == "ses-1" && body["task_id"] == "iss-7" && body["claim"] == nil {
 			sawT = true
 		}
+		if body["session_id"] == "ses-1" && body["task_id"] == "iss-11" && body["claim"] == true {
+			sawC = true
+		}
 	}
-	if !sawQ || !sawT {
+	if !sawQ || !sawT || !sawC {
 		t.Fatalf("unexpected wrote payloads: %v", gotWrote)
 	}
 }
@@ -1278,11 +1361,16 @@ func TestWakeWroteContract(t *testing.T) {
 			return w.call(endpoint{method: http.MethodPost, url: prefix + "/wake/wrote", body: b}, headers)
 		}
 
-		// Success: 204 for question_id and task_id (key and ID).
+		isClaim := must(w.s.CreateIssue(ctx, w.owner, w.p, service.IssueInput{Title: ptr("Claim contract")}))(w.t)
+		must(w.s.ClaimIssue(ctx, a1, isClaim.ID, service.ClaimInput{}))(w.t)
+
+		// Success: 204 for question_id, task_id (key and ID), and claim: true.
 		for _, payload := range []map[string]any{
 			{"session_id": "s-1", "repo": "github.com/acme/app", "question_id": q.ID},
 			{"session_id": "s-1", "repo": "github.com/acme/app", "task_id": is.Key},
 			{"session_id": "s-2", "task_id": is.ID},
+			{"session_id": "s-hold", "repo": "github.com/acme/app", "task_id": isClaim.Key, "claim": true},
+			{"session_id": "s-hold-2", "task_id": isClaim.ID, "claim": true},
 		} {
 			if st, body := postWrote(h1, payload); st != http.StatusNoContent {
 				w.t.Fatalf("POST /wake/wrote %v returned %d: %s", payload, st, body)
@@ -1305,6 +1393,7 @@ func TestWakeWroteContract(t *testing.T) {
 			{"session_id": strings.Repeat("a", 129), "question_id": q.ID},
 			{"session_id": "s-1"},
 			{"session_id": "s-1", "question_id": q.ID, "task_id": is.ID},
+			{"session_id": "s-1", "question_id": q.ID, "claim": true},
 			{"session_id": "s-1", "question_id": strings.Repeat("x", 129)},
 		} {
 			if st, b := postWrote(h1, bad); st != http.StatusUnprocessableEntity {
@@ -1320,6 +1409,8 @@ func TestWakeWroteContract(t *testing.T) {
 		}{
 			{h2, map[string]any{"session_id": "s-x", "question_id": q.ID}, http.StatusNotFound},
 			{h2, map[string]any{"session_id": "s-x", "task_id": is.Key}, http.StatusNotFound},
+			{h2, map[string]any{"session_id": "s-x", "task_id": isClaim.Key, "claim": true}, http.StatusNotFound},
+			{h1, map[string]any{"session_id": "s-x", "task_id": is.Key, "claim": true}, http.StatusNotFound},
 			{h1, map[string]any{"session_id": "s-x", "question_id": "missing-q"}, http.StatusNotFound},
 			{h1, map[string]any{"session_id": "s-x", "task_id": "missing-task"}, http.StatusNotFound},
 			{map[string]string{"Authorization": "Bearer " + tok1}, map[string]any{"session_id": "s-x", "question_id": q.ID}, http.StatusUnauthorized},
