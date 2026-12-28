@@ -493,3 +493,56 @@ func TestCodexToolInputCompactedAndRedacted(t *testing.T) {
 		t.Fatalf("unexpected fileChange body: %q", got[3].Body)
 	}
 }
+
+func TestCodexResumedThreadAndMultiTurn(t *testing.T) {
+	newSess := func(resumed bool, model string) *codexSession {
+		return &codexSession{
+			events:       newEventStream(8),
+			resumed:      resumed,
+			currentModel: model,
+			ownTurns:     make(map[string]bool),
+			usageByModel: make(map[usageKey]Usage),
+		}
+	}
+
+	// Job 1 (fresh): two responses in one turn.
+	s1 := newSess(false, "gpt-a")
+	s1.turnStartCalled = true
+	s1.onNotify("turn/started", []byte(`{"turn":{"id":"t1"}}`))
+	s1.onNotify("thread/tokenUsage/updated", []byte(`{"turnId":"t1","tokenUsage":{"total":{"inputTokens":100,"cachedInputTokens":60,"cacheWriteInputTokens":10,"outputTokens":20},"last":{"inputTokens":100,"cachedInputTokens":60,"cacheWriteInputTokens":10,"outputTokens":20}}}`))
+	s1.onNotify("model/rerouted", []byte(`{"toModel":"gpt-b"}`))
+	s1.onNotify("thread/tokenUsage/updated", []byte(`{"turnId":"t1","tokenUsage":{"total":{"inputTokens":250,"cachedInputTokens":100,"cacheWriteInputTokens":20,"outputTokens":45},"last":{"inputTokens":150,"cachedInputTokens":40,"cacheWriteInputTokens":10,"outputTokens":25}}}`))
+	u1 := s1.UsageSnapshot()
+	want1 := []Usage{
+		{Model: "gpt-a", Input: 30, CacheWrite: 10, CacheRead: 60, Output: 20},
+		{Model: "gpt-b", Input: 100, CacheWrite: 10, CacheRead: 40, Output: 25},
+	}
+	if !slices.Equal(u1, want1) {
+		t.Fatalf("job 1 usage = %+v, want %+v", u1, want1)
+	}
+
+	// Job 2 (resumed): replayed baseline before turn/start must count as 0; turn 2 counts only delta.
+	s2 := newSess(true, "gpt-b")
+	s2.onNotify("thread/tokenUsage/updated", []byte(`{"turnId":"t1","tokenUsage":{"total":{"inputTokens":250,"cachedInputTokens":100,"cacheWriteInputTokens":20,"outputTokens":45},"last":{"inputTokens":150,"cachedInputTokens":40,"cacheWriteInputTokens":10,"outputTokens":25}}}`))
+	s2.turnStartCalled = true
+	s2.onNotify("turn/started", []byte(`{"turn":{"id":"t2"}}`))
+	s2.onNotify("thread/tokenUsage/updated", []byte(`{"turnId":"t2","tokenUsage":{"total":{"inputTokens":350,"cachedInputTokens":150,"cacheWriteInputTokens":20,"outputTokens":60},"last":{"inputTokens":100,"cachedInputTokens":50,"cacheWriteInputTokens":0,"outputTokens":15}}}`))
+	u2 := s2.UsageSnapshot()
+	want2 := []Usage{{Model: "gpt-b", Input: 50, CacheRead: 50, Output: 15}}
+	if !slices.Equal(u2, want2) {
+		t.Fatalf("job 2 usage = %+v, want %+v", u2, want2)
+	}
+
+	// Job 3 (resumed, no baseline emitted before turn/start): first event uses tokenUsage.last,
+	// then compaction resets total downward and subsequent usage is added cleanly.
+	s3 := newSess(true, "gpt-b")
+	s3.turnStartCalled = true
+	s3.onNotify("turn/started", []byte(`{"turn":{"id":"t3"}}`))
+	s3.onNotify("thread/tokenUsage/updated", []byte(`{"turnId":"t3","tokenUsage":{"total":{"inputTokens":430,"cachedInputTokens":200,"cacheWriteInputTokens":20,"outputTokens":70},"last":{"inputTokens":80,"cachedInputTokens":50,"cacheWriteInputTokens":0,"outputTokens":10}}}`))
+	s3.onNotify("thread/tokenUsage/updated", []byte(`{"turnId":"t3","tokenUsage":{"total":{"inputTokens":60,"cachedInputTokens":20,"cacheWriteInputTokens":0,"outputTokens":5},"last":{"inputTokens":60,"cachedInputTokens":20,"cacheWriteInputTokens":0,"outputTokens":5}}}`))
+	u3 := s3.UsageSnapshot()
+	want3 := []Usage{{Model: "gpt-b", Input: 70, CacheRead: 70, Output: 15}}
+	if !slices.Equal(u3, want3) {
+		t.Fatalf("job 3 usage = %+v, want %+v", u3, want3)
+	}
+}

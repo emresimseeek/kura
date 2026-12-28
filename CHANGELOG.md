@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- Resumed Claude Code (`2.1.358`) and Codex (`0.180.0`) jobs now count only the tokens used by that process instead of re-counting the whole session on every resumed job or retry after `limit`. Claude Code also keeps subagent tokens under `helper: true` across live snapshots and turn results so they are counted once instead of twice on the server (turn 1 of a resumed session uses `result.usage` for the main loop and live subagent `assistant` messages whose `output_tokens` are `message_start` placeholders; later turns and fresh sessions use exact `modelUsage` deltas). OpenCode (`v2.6.7`) and Antigravity (`1.6.4`) already read per-prompt `result.usage` with `session/load` replays suppressed (OpenCode excludes child sessions; live resumed `agy acp` behavior could not be verified while signed out). Existing rows in `agent_jobs` and `agent_job_usage` stay as recorded: if a daily or monthly token limit already filled from inflated earlier counts, it stays full until the next day or month begins unless you temporarily raise `max_day_tokens` or `agents_month_tokens` (or set it to `0`) and restore it afterward.
+
 ## [2.5.3] - 2026-12-28
 
 **When you update:**

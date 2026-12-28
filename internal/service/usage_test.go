@@ -262,3 +262,46 @@ func TestUsageOfJobsAndRuns(t *testing.T) {
 		}
 	})
 }
+
+func TestLimitRetryAndLiveHelperUsageCountedOnce(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Now()
+		e.clock = func() time.Time { return now }
+		bot := e.agent(e.owner, "Bot")
+		is := e.issue("Limit retry", IssueInput{})
+		jobID := store.NewID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, program, reason, state, attempt, created_at, started_at)
+			VALUES (?, ?, ?, ?, 'claude code', 'assigned', 'running', 1, ?, ?)`,
+			jobID, bot.UserID, is.ID, e.p.ID, now.UnixMilli(), now.UnixMilli())
+
+		// Attempt 1 sends a live snapshot keeping subagent tokens under helper=true, then
+		// finalizes attempt 1 with updated counts (still helper=true for the subagent),
+		// hits limit, and attempt 2 resumes and reports only its own delta.
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			if _, err := saveAgentJobUsage(ctx, q, jobID, 1, []UsageLine{
+				{Model: "claude-main", Tokens: Tokens{Input: 100, Output: 1}},
+				{Model: "claude-main", Helper: true, Tokens: Tokens{Input: 40, Output: 1}},
+			}, now.UnixMilli()); err != nil {
+				return err
+			}
+			if _, err := saveAgentJobUsage(ctx, q, jobID, 1, []UsageLine{
+				{Model: "claude-main", Tokens: Tokens{Input: 100, Output: 30}},
+				{Model: "claude-main", Helper: true, Tokens: Tokens{Input: 40, Output: 20}},
+			}, now.UnixMilli()+100); err != nil {
+				return err
+			}
+			_, err := saveAgentJobUsage(ctx, q, jobID, 2, []UsageLine{
+				{Model: "claude-main", Tokens: Tokens{Input: 50, Output: 10}},
+			}, now.UnixMilli()+200)
+			return err
+		}))
+
+		got, err := jobCountedTokens(ctx, e.DB.Q(), jobID)
+		e.ok(err)
+		// (100+30) + (40+20) + (50+10) = 250.
+		if got != 250 {
+			t.Fatalf("jobCountedTokens = %d, want 250", got)
+		}
+	})
+}
