@@ -15,7 +15,7 @@ export default function ProjectSprintsRoute() {
         label={t("settings.sprints.enable")}
         description={t("settings.sprints.hint")}
         checked={project.sprints_enabled}
-        disabled={!manage || update.isPending}
+        disabled={!manage}
         onChange={(sprints_enabled) => update.mutate({ sprints_enabled })}
       />
       {project.sprints_enabled && (
@@ -23,7 +23,7 @@ export default function ProjectSprintsRoute() {
           label={t("settings.sprints.auto")}
           description={t("settings.sprints.autoHint")}
           checked={project.sprints_auto}
-          disabled={!manage || update.isPending}
+          disabled={!manage}
           onChange={(sprints_auto) => update.mutate({ sprints_auto })}
         />
       )}

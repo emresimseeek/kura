@@ -40,7 +40,7 @@ export default function ProjectReleasesRoute() {
         label={t("settings.releases.auto")}
         description={t("settings.releases.autoHint")}
         checked={project.release_auto}
-        disabled={!manage || update.isPending}
+        disabled={!manage}
         onChange={(release_auto) => update.mutate({ release_auto })}
       />
       {giver && <p>{t("settings.releases.fromGit", { name: giver.name })}</p>}
