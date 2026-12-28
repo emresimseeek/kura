@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -215,5 +216,113 @@ func TestConnectedAgentMessagingAndAskMCP(t *testing.T) {
 		if txt, ok := cAlice.call("ask_question", map[string]any{"task_id": "NOVA-1", "to": "RunnerPeer", "question": "Runner?"}); ok || !strings.Contains(txt, "message_agent") {
 			t.Fatalf("expected runner refusal naming message_agent, got ok=%v %s", ok, txt)
 		}
+	})
+}
+
+func TestMultiReceiverGetTaskKeepsDeliveryMCP(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		addMember := func(name, email string) service.Actor {
+			id := store.NewID()
+			if err := w.DB.Q().Insert(ctx, "users", "id, kind, email, name, created_at, updated_at", id, "human", email, name, 1, 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.DB.Q().Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at", w.ws, id, "member", 1); err != nil {
+				t.Fatal(err)
+			}
+			return service.Actor{UserID: id, Name: name, Kind: "human", Via: "web"}
+		}
+		bob := addMember("Bob", "bob@example.com")
+		carol := addMember("Carol", "carol@example.com")
+
+		aliceBot := must(w.CreateAgent(ctx, w.owner, w.ws, "AliceDel"))(t)
+		bobBot := must(w.CreateAgent(ctx, bob, w.ws, "BobDel"))(t)
+		carolBot := must(w.CreateAgent(ctx, carol, w.ws, "CarolDel"))(t)
+		cAlice := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: aliceBot.User.ID, Scopes: []string{"read", "write"}})
+		cBob := connect(t, w.Service, bob, service.APIKeyInput{UserID: bobBot.User.ID, Scopes: []string{"read", "write"}})
+		_ = connect(t, w.Service, carol, service.APIKeyInput{UserID: carolBot.User.ID, Scopes: []string{"read", "write"}})
+
+		decodeQuestion := func(t *testing.T, label, raw string, ok bool) *question {
+			t.Helper()
+			if !ok {
+				t.Fatalf("%s failed: %s", label, raw)
+			}
+			var blocks []struct {
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal([]byte(raw), &blocks); err != nil || len(blocks) == 0 {
+				t.Fatalf("%s invalid MCP blocks: err=%v raw=%s", label, err, raw)
+			}
+			var env struct {
+				Question *question `json:"question"`
+			}
+			if err := json.Unmarshal([]byte(blocks[0].Text), &env); err != nil || env.Question == nil {
+				t.Fatalf("%s missing question: err=%v text=%s", label, err, blocks[0].Text)
+			}
+			if len(env.Question.Receivers) != 2 {
+				t.Fatalf("%s receivers len = %d, want 2: %+v", label, len(env.Question.Receivers), env.Question.Receivers)
+			}
+			return env.Question
+		}
+		assertDelivery := func(t *testing.T, label string, r questionReceiver) {
+			t.Helper()
+			if r.Delivery == nil || r.Delivery.State != "no_session" || r.Delivery.Reason != "no_hook" {
+				t.Fatalf("%s receiver %s missing expected delivery: %+v", label, r.For, r)
+			}
+		}
+
+		// Standalone question read via get_task(question_id).
+		askStandalone, ok := cAlice.call("ask_question", map[string]any{
+			"project": "NOVA", "to": []string{"Bob", "Carol"}, "question": "Which harbour?",
+		})
+		qID := decodeQuestion(t, "ask standalone", askStandalone, ok).ID
+		gotStandRaw, ok := cAlice.call("get_task", map[string]any{"question_id": qID})
+		gotStand := decodeQuestion(t, "asker get_task(question_id)", gotStandRaw, ok)
+		assertDelivery(t, "asker get_task(question_id) [0]", gotStand.Receivers[0])
+		assertDelivery(t, "asker get_task(question_id) [1]", gotStand.Receivers[1])
+
+		bobStandRaw, ok := cBob.call("get_task", map[string]any{"question_id": qID})
+		bobStand := decodeQuestion(t, "bob get_task(question_id)", bobStandRaw, ok)
+		if !strings.HasPrefix(bobStand.Receivers[0].SeenBy, "BobDel") || bobStand.Receivers[1].SeenAt != "" {
+			t.Fatalf("bob get_task(question_id) unexpected seen state: %+v", bobStand.Receivers)
+		}
+		assertDelivery(t, "bob get_task(question_id) [1]", bobStand.Receivers[1])
+
+		afterStandRaw, ok := cAlice.call("get_task", map[string]any{"question_id": qID})
+		afterStand := decodeQuestion(t, "asker get_task(question_id) after bob", afterStandRaw, ok)
+		if afterStand.Receivers[0].SeenAt == "" || afterStand.Receivers[0].Delivery != nil {
+			t.Fatalf("seen receiver after bob read unexpected: %+v", afterStand.Receivers[0])
+		}
+		if afterStand.Receivers[1].SeenAt != "" {
+			t.Fatalf("unseen receiver marked seen: %+v", afterStand.Receivers[1])
+		}
+		assertDelivery(t, "asker get_task(question_id) after bob [1]", afterStand.Receivers[1])
+
+		// Issue question read via get_task(task_id).
+		askTask, ok := cAlice.call("ask_question", map[string]any{
+			"task_id": "NOVA-1", "to": []string{"Bob", "Carol"}, "question": "Which port?",
+		})
+		_ = decodeQuestion(t, "ask task", askTask, ok)
+		gotTaskRaw, ok := cAlice.call("get_task", map[string]any{"task_id": "NOVA-1"})
+		gotTask := decodeQuestion(t, "asker get_task(task_id)", gotTaskRaw, ok)
+		assertDelivery(t, "asker get_task(task_id) [0]", gotTask.Receivers[0])
+		assertDelivery(t, "asker get_task(task_id) [1]", gotTask.Receivers[1])
+
+		bobTaskRaw, ok := cBob.call("get_task", map[string]any{"task_id": "NOVA-1"})
+		bobTask := decodeQuestion(t, "bob get_task(task_id)", bobTaskRaw, ok)
+		if !strings.HasPrefix(bobTask.Receivers[0].SeenBy, "BobDel") || bobTask.Receivers[1].SeenAt != "" {
+			t.Fatalf("bob get_task(task_id) unexpected seen state: %+v", bobTask.Receivers)
+		}
+		assertDelivery(t, "bob get_task(task_id) [1]", bobTask.Receivers[1])
+
+		afterTaskRaw, ok := cAlice.call("get_task", map[string]any{"task_id": "NOVA-1"})
+		afterTask := decodeQuestion(t, "asker get_task(task_id) after bob", afterTaskRaw, ok)
+		if afterTask.Receivers[0].SeenAt == "" || afterTask.Receivers[0].Delivery != nil {
+			t.Fatalf("seen receiver on task after bob read unexpected: %+v", afterTask.Receivers[0])
+		}
+		if afterTask.Receivers[1].SeenAt != "" {
+			t.Fatalf("unseen receiver on task marked seen: %+v", afterTask.Receivers[1])
+		}
+		assertDelivery(t, "asker get_task(task_id) after bob [1]", afterTask.Receivers[1])
 	})
 }
