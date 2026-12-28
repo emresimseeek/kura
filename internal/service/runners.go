@@ -1974,8 +1974,8 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 			nextBranch = j.Branch
 		}
 		nextReason := "retry"
-		if j.Reason == jobReasonReview {
-			nextReason = jobReasonReview
+		if isNoBlockerWaitReason(j.Reason) {
+			nextReason = j.Reason
 		}
 		if j.State == jobWaiting {
 			targetID = j.ID

@@ -239,12 +239,13 @@ type jobChoiceResult struct {
 	NotifyDetail  string
 }
 
-// limitReason is the reason of a job that waits for a limit. A review stays a review:
-// it may only read, and that hangs on its reason.
-const limitReason = `CASE WHEN reason = 'review' THEN reason ELSE 'limit' END`
+// limitReason is the reason of a job that waits for a limit. A review stays a review
+// (it may only read), and blocker-exempt correction reasons stay themselves so they
+// neither wait for open blockers nor queue a needless resume when done.
+const limitReason = `CASE WHEN reason IN ('review', 'review_changes', 'ci', 'conflict', 'pr_comment') THEN reason ELSE 'limit' END`
 
-// resumeReason is the same for a job that was interrupted.
-const resumeReason = `CASE WHEN reason = 'review' THEN reason ELSE 'resume' END`
+// resumeReason is the same for a job that was interrupted or moved.
+const resumeReason = `CASE WHEN reason IN ('review', 'review_changes', 'ci', 'conflict', 'pr_comment') THEN reason ELSE 'resume' END`
 
 // chooseJobProgram decides with which program and model a job is handed out. A job keeps
 // the second choice once it has taken it, and leaves it only when that one is not

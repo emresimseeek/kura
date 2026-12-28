@@ -833,13 +833,20 @@ func (s *Service) checkBlockerWaitsForLeader(ctx context.Context, projectID, tea
 				continue
 			}
 			causeKey := "blocker:" + b.ID
-			var exists bool
-			if err := q.Get(ctx, &exists, `SELECT EXISTS (SELECT 1 FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND cause_key = ?)`,
-				j.IssueID, stuckCauseBlockerWait, causeKey); err != nil || exists {
-				if err != nil {
-					return err
+			var existing struct {
+				ID          string `db:"id"`
+				WokenAt     *int64 `db:"woken_at"`
+				EscalatedAt *int64 `db:"escalated_at"`
+				ResolvedAt  *int64 `db:"resolved_at"`
+			}
+			err := q.Get(ctx, &existing, `SELECT id, woken_at, escalated_at, resolved_at FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND cause_key = ?`,
+				j.IssueID, stuckCauseBlockerWait, causeKey)
+			if err == nil {
+				if existing.WokenAt != nil || existing.EscalatedAt != nil || existing.ResolvedAt == nil {
+					continue
 				}
-				continue
+			} else if !store.NotFound(err) {
+				return err
 			}
 			detail, err := blockerHoldDetail(ctx, q, b.ID, b.Key)
 			if err != nil {
@@ -860,6 +867,11 @@ func (s *Service) checkBlockerWaitsForLeader(ctx context.Context, projectID, tea
 				}
 				if _, _, ok, err := leaderEligibleForSetup(ctx, tx, liveP, leaderAgentID); err != nil || !ok {
 					return err
+				}
+				if existing.ID != "" {
+					if err := tx.Exec(ctx, `DELETE FROM lead_stuck_events WHERE id = ? AND woken_at IS NULL AND escalated_at IS NULL AND resolved_at IS NOT NULL`, existing.ID); err != nil {
+						return err
+					}
 				}
 				return tx.Exec(ctx, `INSERT INTO lead_stuck_events (id, project_id, issue_id, leader_agent_id, stuck_agent_id, cause, cause_key, cause_job_id, cause_kind, detail, created_at)
 					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -919,6 +931,9 @@ func (s *Service) sweepLeadStuck(ctx context.Context, now time.Time) error {
 			if !stillOpen {
 				if reassignedHuman && ev.WokenAt != nil {
 					return s.escalateStuckEvent(ctx, q, ev, p, is, nowMs, true)
+				}
+				if ev.Cause == stuckCauseBlockerWait && ev.WokenAt == nil {
+					return q.Exec(ctx, `DELETE FROM lead_stuck_events WHERE id = ? AND woken_at IS NULL AND resolved_at IS NULL AND escalated_at IS NULL`, ev.ID)
 				}
 				return q.Exec(ctx, `UPDATE lead_stuck_events SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL AND escalated_at IS NULL`, nowMs, ev.ID)
 			}

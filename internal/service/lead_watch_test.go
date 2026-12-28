@@ -740,5 +740,64 @@ func TestLeadWatchBlockerWait(t *testing.T) {
 		if !strings.Contains(qMsg, blocked3.Key) || !strings.Contains(qMsg, blocker3.Key) {
 			t.Fatalf("expected delayed blocker_wait message to name %s and %s:\n%s", blocked3.Key, blocker3.Key, qMsg)
 		}
+
+		// A passing hold (open holding question) while the lead is in quiet hours deletes the unwoken
+		// event instead of marking it resolved, so once the hold clears and quiet hours end the lead
+		// still receives exactly one lead_stuck message.
+		must(e.UpdateRunner(ctx, e.owner, leadPaired.Runner.ID, RunnerInput{QuietHours: &qh}))(t)
+		blocker4 := e.issue("Transient-hold blocker", IssueInput{})
+		blocked4 := e.issue("Transient hold during quiet hours", IssueInput{AssigneeID: &coder.UserID})
+		must(e.LinkIssue(ctx, e.owner, blocker4.ID, "blocks", blocked4.ID))(t)
+		q4Start := baseAt.Add(9 * time.Hour)
+		e.sql(`UPDATE issue_links SET created_at = ? WHERE source_id = ? AND target_id = ?`, q4Start.UnixMilli(), blocker4.ID, blocked4.ID)
+		e.sql(`UPDATE agent_jobs SET created_at = ? WHERE issue_id = ?`, q4Start.UnixMilli(), blocked4.ID)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id IN (?, ?)`, q4Start.Add(6*time.Minute).UnixMilli(), f.runner.ID, leadPaired.Runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, q4Start.Add(6*time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NULL AND escalated_at IS NULL AND resolved_at IS NULL`, blocked4.ID, stuckCauseBlockerWait); n != 1 {
+			t.Fatalf("expected unwoken blocker_wait event for blocked4 during quiet hours, got %d", n)
+		}
+		msgsBefore4 := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck)
+		coderActor := Actor{UserID: coder.UserID, Kind: "agent", AgentID: coder.UserID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		q4 := must(e.AskQuestion(ctx, coderActor, blocked4.ID, QuestionInput{
+			Body: "Need a decision before continuing", Options: []string{"Go", "Stop"},
+		}))(t)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id IN (?, ?)`, q4Start.Add(10*time.Minute).UnixMilli(), f.runner.ID, leadPaired.Runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, q4Start.Add(10*time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ?`, blocked4.ID, stuckCauseBlockerWait); n != 0 {
+			t.Fatalf("expected unwoken blocker_wait event deleted while holding question is open, got %d", n)
+		}
+		if got := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); got != msgsBefore4 {
+			t.Fatalf("expected no lead_stuck message while holding question is open, got %d new", got-msgsBefore4)
+		}
+		must(e.AnswerQuestion(ctx, e.owner, q4.ID, "Go"))(t)
+		must(e.UpdateRunner(ctx, e.owner, leadPaired.Runner.ID, RunnerInput{QuietHours: &off}))(t)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id IN (?, ?)`, q4Start.Add(15*time.Minute).UnixMilli(), f.runner.ID, leadPaired.Runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, q4Start.Add(15*time.Minute)))
+		e.ok(e.SweepLeadWatch(ctx, q4Start.Add(16*time.Minute)))
+		if got := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); got != msgsBefore4+1 {
+			t.Fatalf("expected exactly 1 lead_stuck message after holding question answered and quiet hours ended, got %d new", got-msgsBefore4)
+		}
+		var q4Msg string
+		e.ok(e.DB.Q().Get(ctx, &q4Msg, `SELECT body FROM agent_job_inputs WHERE kind = ? ORDER BY created_at DESC, id DESC LIMIT 1`, jobReasonLeadStuck))
+		if !strings.Contains(q4Msg, blocked4.Key) || !strings.Contains(q4Msg, blocker4.Key) {
+			t.Fatalf("expected re-created blocker_wait message to name %s and %s:\n%s", blocked4.Key, blocker4.Key, q4Msg)
+		}
+
+		// A pre-existing row resolved with woken_at NULL is also replaced once the blocker still holds.
+		blocker5 := e.issue("Stale resolved unwoken blocker", IssueInput{})
+		blocked5 := e.issue("Stale resolved unwoken wait", IssueInput{AssigneeID: &coder.UserID})
+		must(e.LinkIssue(ctx, e.owner, blocker5.ID, "blocks", blocked5.ID))(t)
+		q5Start := baseAt.Add(10 * time.Hour)
+		e.sql(`UPDATE issue_links SET created_at = ? WHERE source_id = ? AND target_id = ?`, q5Start.UnixMilli(), blocker5.ID, blocked5.ID)
+		e.sql(`UPDATE agent_jobs SET created_at = ? WHERE issue_id = ?`, q5Start.UnixMilli(), blocked5.ID)
+		e.sql(`INSERT INTO lead_stuck_events (id, project_id, issue_id, leader_agent_id, stuck_agent_id, cause, cause_key, cause_kind, detail, resolved_at, created_at)
+			VALUES ('ev-stale-unwoken', ?, ?, ?, ?, ?, ?, ?, 'stale', ?, ?)`,
+			e.p.ID, blocked5.ID, f.bot.UserID, coder.UserID, stuckCauseBlockerWait, "blocker:"+blocker5.ID, blocker5.Key, q5Start.UnixMilli(), q5Start.UnixMilli())
+		msgsBefore5 := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id IN (?, ?)`, q5Start.Add(6*time.Minute).UnixMilli(), f.runner.ID, leadPaired.Runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, q5Start.Add(6*time.Minute)))
+		if got := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); got != msgsBefore5+1 {
+			t.Fatalf("expected 1 lead_stuck message replacing stale resolved unwoken event, got %d new", got-msgsBefore5)
+		}
 	})
 }
