@@ -131,7 +131,7 @@ func TestFetchScriptAndSum(t *testing.T) {
 		t.Fatalf("missing sig err = %v, want ErrBadSignature", err)
 	}
 
-	// Script asset served with a validly signed SHA256SUMS that omits it fails with ErrBadSignature.
+	// Script asset served with a validly signed SHA256SUMS that omits it returns ErrScriptMissing.
 	unlistedSrv := startScriptReleaseServer(t, "2.5.6", map[string][]byte{
 		AutoUpdateScriptName: autoBody,
 		"SHA256SUMS":         oldSums,
@@ -139,8 +139,8 @@ func TestFetchScriptAndSum(t *testing.T) {
 	})
 	unlistedOpts := opts
 	unlistedOpts.ReleaseBaseURL = unlistedSrv.URL
-	if _, _, err := FetchScript(t.Context(), unlistedOpts, "2.5.6", AutoUpdateScriptName); !errors.Is(err, ErrBadSignature) {
-		t.Fatalf("unlisted script asset err = %v, want ErrBadSignature", err)
+	if _, _, err := FetchScript(t.Context(), unlistedOpts, "2.5.6", AutoUpdateScriptName); !errors.Is(err, ErrScriptMissing) {
+		t.Fatalf("unlisted script asset err = %v, want ErrScriptMissing", err)
 	}
 
 	// Empty script is rejected even with matching signed checksum.

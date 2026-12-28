@@ -1042,9 +1042,8 @@ file_sha256() {
 	fi
 }
 
-# Downloads and verifies autoupdate.sh (and changeover.sh when used) from the
-# newly installed signed release, checks both before swapping either, and
-# warns without failing the update on any error.
+# Downloads, checks, and stages autoupdate.sh (and changeover.sh when used)
+# before swapping either. Any failure warns without failing the update.
 update_scripts_inner() {
 	us_svc=$1
 	us_prof=$2
@@ -1060,43 +1059,33 @@ update_scripts_inner() {
 		us_list="${us_list:+$us_list }changeover.sh"
 	fi
 	[ -n "$us_list" ] || return 0
-	for us_name in $us_list; do
-		us_dst="$dir/$us_name"
-		if { [ -e "$us_dst" ] || [ -L "$us_dst" ]; } && { [ -L "$us_dst" ] || [ ! -f "$us_dst" ]; }; then
-			warn "$us_dst is not a regular file; keeping current scripts"
-			return 0
-		fi
-	done
 	if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
 		warn "neither sha256sum nor shasum is installed; keeping current scripts"
 		return 0
 	fi
-
 	tmp_scripts_dir="$dir/.autoupdate-scripts.tmp.$$"
-	us_old_umask=$(umask)
-	umask 077
-	if ! mkdir "$tmp_scripts_dir" 2>/dev/null; then
-		umask "$us_old_umask"
+	if ! (umask 077 && mkdir "$tmp_scripts_dir") 2>/dev/null; then
 		tmp_scripts_dir=""
 		warn "could not create temporary folder in $dir; keeping current scripts"
 		return 0
 	fi
-	umask "$us_old_umask"
-
-	# Check both downloads first: exit code, non-empty, syntax, checksum.
+	us_to_swap=""
 	for us_name in $us_list; do
+		us_dst="$dir/$us_name"
 		us_dl="$tmp_scripts_dir/$us_name.new"
 		us_err="$tmp_scripts_dir/$us_name.err"
+		us_stage="$tmp_scripts_dir/$us_name.stage"
+		if [ -L "$us_dst" ] || { [ -e "$us_dst" ] && [ ! -f "$us_dst" ]; }; then
+			warn "$us_dst is not a regular file; keeping current scripts"
+			return 0
+		fi
 		if ! run_kura "$us_svc" "$us_prof" autoupdate script --version "$st_target_ver" --name "$us_name" >"$us_dl" 2>"$us_err"; then
-			us_msg=$(head -n 1 "$us_err" 2>/dev/null || true)
-			case "$us_msg" in
-				*"release has no update script"*|*"unknown autoupdate subcommand"*)
-					log "release $st_target_ver does not include signed update scripts; keeping current scripts"
-					;;
-				*)
-					warn "could not fetch $us_name for $st_target_ver: ${us_msg:-failed}; keeping current scripts"
-					;;
-			esac
+			if grep -Eq 'release has no update script|unknown autoupdate subcommand' "$us_err" 2>/dev/null; then
+				log "release $st_target_ver does not include signed update scripts; keeping current scripts"
+			else
+				us_msg=$(tail -n 1 "$us_err" 2>/dev/null || true)
+				warn "could not fetch $us_name for $st_target_ver: ${us_msg:-failed}; keeping current scripts"
+			fi
 			return 0
 		fi
 		if [ ! -s "$us_dl" ]; then
@@ -1113,20 +1102,18 @@ update_scripts_inner() {
 			warn "could not compute checksum for $us_name; keeping current scripts"
 			return 0
 		fi
-		printf '%s\n' "$us_new_sum" >"$tmp_scripts_dir/$us_name.newsum"
-	done
-
-	# Compare both on-disk scripts against the recorded hash, or signed old/new sums.
-	us_need_swap=0
-	for us_name in $us_list; do
-		us_dst="$dir/$us_name"
-		us_new_sum=$(cat "$tmp_scripts_dir/$us_name.newsum")
+		if ! printf '%s=%s\n' "$us_name" "$us_new_sum" >>"$tmp_scripts_dir/sums"; then
+			warn "could not write temporary checksums; keeping current scripts"
+			return 0
+		fi
 		if [ ! -e "$us_dst" ]; then
-			: >"$tmp_scripts_dir/$us_name.swap"
-			us_need_swap=1
+			if ! cp "$us_dl" "$us_stage" || ! chmod 755 "$us_stage"; then
+				warn "could not stage $us_name; keeping current scripts"
+				return 0
+			fi
+			us_to_swap="${us_to_swap:+$us_to_swap }$us_name"
 			continue
 		fi
-		: >"$tmp_scripts_dir/$us_name.existed"
 		us_cur_sum=$(file_sha256 "$us_dst" 2>/dev/null || true)
 		if ! valid_digest "sha256:$us_cur_sum"; then
 			warn "could not compute checksum for $us_dst; keeping current scripts"
@@ -1136,121 +1123,41 @@ update_scripts_inner() {
 			continue
 		fi
 		us_note_sum=$(read_env_var "$script_sums_file" "$us_name" | tr 'A-F' 'a-f')
-		if [ -n "$us_note_sum" ]; then
-			if [ "$us_cur_sum" != "$us_note_sum" ]; then
-				warn "$us_dst was changed by hand; not overwriting scripts (keep your changes and update manually, or replace with the signed $st_target_ver scripts)"
-				return 0
-			fi
-		else
+		if [ "$us_cur_sum" != "$us_note_sum" ]; then
 			us_old_sum=""
-			us_old_err="$tmp_scripts_dir/$us_name.olderr"
-			if valid_version "$st_old_ver"; then
-				us_old_sum=$(run_kura "$us_svc" "$us_prof" autoupdate script --version "$st_old_ver" --name "$us_name" --sum 2>"$us_old_err" || true)
+			if valid_version "$st_old_ver" && us_old_sum=$(run_kura "$us_svc" "$us_prof" autoupdate script --version "$st_old_ver" --name "$us_name" --sum 2>/dev/null); then
 				us_old_sum=$(printf '%s\n' "$us_old_sum" | tr -d '[:space:]' | tr 'A-F' 'a-f')
-			fi
-			if [ -z "$us_old_sum" ] || ! valid_digest "sha256:$us_old_sum" || [ "$us_cur_sum" != "$us_old_sum" ]; then
-				us_old_msg=$(head -n 1 "$us_old_err" 2>/dev/null || true)
-				case "$us_old_msg" in
-					""|*"release has no update script"*|*"unknown autoupdate subcommand"*)
-						warn "$us_dst does not match the signed $st_old_ver or $st_target_ver release; not overwriting scripts (keep your changes and update manually, or replace with the signed $st_target_ver scripts)"
-						;;
-					*)
-						warn "$us_dst does not match the signed $st_target_ver release and could not verify $st_old_ver ($us_old_msg); not overwriting scripts (keep your changes and update manually, or replace with the signed $st_target_ver scripts)"
-						;;
-				esac
-				return 0
-			fi
-		fi
-		: >"$tmp_scripts_dir/$us_name.swap"
-		us_need_swap=1
-	done
-
-	if [ "$us_need_swap" -eq 1 ]; then
-		# Stage new scripts preserving mode and owner, and back up old ones before swapping.
-		for us_name in $us_list; do
-			[ -f "$tmp_scripts_dir/$us_name.swap" ] || continue
-			us_dst="$dir/$us_name"
-			us_dl="$tmp_scripts_dir/$us_name.new"
-			us_stage="$tmp_scripts_dir/$us_name.stage"
-			if [ -f "$tmp_scripts_dir/$us_name.existed" ]; then
-				if ! cp -p "$us_dst" "$us_stage" || ! cat "$us_dl" >"$us_stage"; then
-					warn "could not stage $us_name with preserved permissions; keeping current scripts"
-					return 0
-				fi
-				if ! cp -p "$us_dst" "$tmp_scripts_dir/$us_name.old"; then
-					warn "could not back up $us_dst; keeping current scripts"
-					return 0
-				fi
 			else
-				if ! cp "$us_dl" "$us_stage" || ! chmod 755 "$us_stage"; then
-					warn "could not stage $us_name; keeping current scripts"
-					return 0
-				fi
+				us_old_sum=""
 			fi
-		done
-
-		us_swapped=""
-		for us_name in $us_list; do
-			[ -f "$tmp_scripts_dir/$us_name.swap" ] || continue
-			us_dst="$dir/$us_name"
-			us_swap_ok=1
-			if [ -f "$tmp_scripts_dir/$us_name.old" ] && ! mv -f "$tmp_scripts_dir/$us_name.old" "$us_dst.old"; then
-				us_swap_ok=0
-			elif ! mv -f "$tmp_scripts_dir/$us_name.stage" "$us_dst"; then
-				us_swap_ok=0
-			fi
-			if [ "$us_swap_ok" -ne 1 ]; then
-				warn "could not replace $us_dst; restoring previous scripts"
-				for us_prev in $us_swapped; do
-					if [ -f "$tmp_scripts_dir/$us_prev.existed" ]; then
-						cp -p "$dir/$us_prev.old" "$tmp_scripts_dir/$us_prev.restore" 2>/dev/null && \
-							mv -f "$tmp_scripts_dir/$us_prev.restore" "$dir/$us_prev" 2>/dev/null || \
-							warn "could not restore $dir/$us_prev from $dir/$us_prev.old"
-					else
-						rm -f "$dir/$us_prev" 2>/dev/null || :
-					fi
-				done
+			if ! valid_digest "sha256:$us_old_sum" || [ "$us_cur_sum" != "$us_old_sum" ]; then
+				warn "$us_dst was changed by hand or does not match the signed ${st_old_ver:-previous} or $st_target_ver release; keeping current scripts (keep your changes, or replace with the signed $st_target_ver scripts)"
 				return 0
 			fi
-			us_swapped="${us_swapped:+$us_swapped }$us_name"
-		done
-		log "updated scripts to $st_target_ver: $us_swapped"
-	fi
-
-	# Record the verified hashes of scripts this run installed or confirmed.
-	ss_tmp="$tmp_scripts_dir/sums.new"
-	ss_ok=1
-	if : >"$ss_tmp"; then
-		for ss_name in $us_list; do
-			ss_sum=$(cat "$tmp_scripts_dir/$ss_name.newsum")
-			printf '%s=%s\n' "$ss_name" "$ss_sum" >>"$ss_tmp" || ss_ok=0
-		done
-		if [ "$ss_ok" -eq 1 ] && [ -f "$script_sums_file" ]; then
-			while IFS='=' read -r ss_k ss_v || [ -n "$ss_k" ]; do
-				[ -n "$ss_k" ] && [ -n "$ss_v" ] || continue
-				case " $us_list " in
-					*" $ss_k "*) ;;
-					*) printf '%s=%s\n' "$ss_k" "$ss_v" >>"$ss_tmp" || ss_ok=0 ;;
-				esac
-			done <"$script_sums_file"
 		fi
-		if [ "$ss_ok" -eq 1 ] && { ! [ -f "$script_sums_file" ] || ! cmp -s "$ss_tmp" "$script_sums_file"; }; then
-			chmod 600 "$ss_tmp" && mv -f "$ss_tmp" "$script_sums_file" || ss_ok=0
+		if ! cp -p "$us_dst" "$us_stage" || ! cat "$us_dl" >"$us_stage" || ! cp -p "$us_dst" "$tmp_scripts_dir/$us_name.old"; then
+			warn "could not stage $us_name; keeping current scripts"
+			return 0
 		fi
-	else
-		ss_ok=0
+		us_to_swap="${us_to_swap:+$us_to_swap }$us_name"
+	done
+	for us_name in $us_to_swap; do
+		us_dst="$dir/$us_name"
+		if { [ -f "$tmp_scripts_dir/$us_name.old" ] && ! mv -f "$tmp_scripts_dir/$us_name.old" "$us_dst.old"; } || ! mv -f "$tmp_scripts_dir/$us_name.stage" "$us_dst"; then
+			warn "could not replace $us_dst; previous copies are kept as .old in $dir"
+			return 0
+		fi
+	done
+	if [ -n "$us_to_swap" ]; then
+		log "updated scripts to $st_target_ver: $us_to_swap"
 	fi
-	[ "$ss_ok" -eq 1 ] || warn "could not record script checksums in $script_sums_file"
-	return 0
+	chmod 600 "$tmp_scripts_dir/sums" && mv -f "$tmp_scripts_dir/sums" "$script_sums_file" || warn "could not record script checksums in $script_sums_file"
 }
 
 update_scripts() {
 	update_scripts_inner "$1" "$2" || :
-	if [ -n "$tmp_scripts_dir" ]; then
-		rm -rf "$tmp_scripts_dir" 2>/dev/null || :
-		tmp_scripts_dir=""
-	fi
-	return 0
+	[ -n "$tmp_scripts_dir" ] && rm -rf "$tmp_scripts_dir" 2>/dev/null || :
+	tmp_scripts_dir=""
 }
 
 watch_and_finish() {
