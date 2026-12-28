@@ -705,22 +705,45 @@ func composeJobPrompt(ctx context.Context, q *store.Q, j AgentJob, is Issue, p P
 	taskB := strings.Builder{}
 	taskB.WriteString(composeTaskPromptFor(issueK, is.Title, j.Reason, hasRepo, outsideSource))
 	if j.Reason != jobReasonReview {
+		var buildReady bool
+		if p.AgentsBuild {
+			buildReady, err = runnerBuildReady(ctx, q, j.RunnerID)
+			if err != nil {
+				return "", stats, err
+			}
+		}
 		switch {
-		case p.AgentsBuild && runnerBuildReady(ctx, q, j.RunnerID):
+		case p.AgentsBuild && buildReady:
 			taskB.WriteString("\nTests and builds only through run_build; run the tests of what you changed, the full round is for CI.")
 		case p.AgentsBuild:
 			taskB.WriteString("\nThis runner has no build place; do not build or test here, push and let CI check, say what you did not check.")
 		default:
 			taskB.WriteString("\nDo not build or test here, push and let CI check, say what you did not check.")
 		}
-		if p.AgentsBuild && p.AgentsBrowser && runnerBrowserReady(ctx, q, j.RunnerID) {
-			taskB.WriteString("\nIf this issue changes a screen, check it with start_app and the browser tools before handing it to review.\nPost pictures (wide and phone, light and dark) on the issue with browser_show.\nThe reviewer inspects them with get_file.")
+		if p.AgentsBuild && p.AgentsBrowser {
+			browserReady, bErr := runnerBrowserReady(ctx, q, j.RunnerID)
+			if bErr != nil {
+				return "", stats, bErr
+			}
+			if browserReady {
+				taskB.WriteString("\nIf this issue changes a screen, check it with start_app and the browser tools before handing it to review.\nPost pictures (wide and phone, light and dark) on the issue with browser_show.\nThe reviewer inspects them with get_file.")
+			}
 		}
-	} else if p.AgentsBuild && p.AgentsBrowser && runnerBrowserReady(ctx, q, j.RunnerID) {
-		taskB.WriteString("\nIf this issue changes a screen, inspect its attached pictures with get_file before approving.")
+	} else if p.AgentsBuild && p.AgentsBrowser {
+		browserReady, bErr := runnerBrowserReady(ctx, q, j.RunnerID)
+		if bErr != nil {
+			return "", stats, bErr
+		}
+		if browserReady {
+			taskB.WriteString("\nIf this issue changes a screen, inspect its attached pictures with get_file before approving.")
+		}
 	}
 	if oneOf(j.Reason, "child_done", "child_question", "child_failed") {
-		if summary, sErr := subIssueSummary(ctx, q, is.ID); sErr == nil && summary != "" {
+		summary, sErr := subIssueSummary(ctx, q, is.ID)
+		if sErr != nil {
+			return "", stats, sErr
+		}
+		if summary != "" {
 			taskB.WriteByte('\n')
 			taskB.WriteString(summary)
 		}
@@ -768,7 +791,11 @@ func composeJobPrompt(ctx context.Context, q *store.Q, j AgentJob, is Issue, p P
 		layer4 += "\n\n" + j.PromptExtra
 	}
 	if j.Reason != jobReasonReview {
-		if pathBlock := openPathsPrompt(ctx, q, p, j.ID, is); pathBlock != "" {
+		pathBlock, pErr := openPathsPrompt(ctx, q, p, j.ID, is)
+		if pErr != nil {
+			return "", stats, pErr
+		}
+		if pathBlock != "" {
 			layer4 += "\n\n" + pathBlock
 		}
 	}

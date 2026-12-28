@@ -23,15 +23,17 @@ type RunnerScreenshotOutput struct {
 	Markdown  string `json:"markdown"`
 }
 
-func runnerBrowserReady(ctx context.Context, q *store.Q, runnerID *string) bool {
+func runnerBrowserReady(ctx context.Context, q *store.Q, runnerID *string) (bool, error) {
 	if runnerID == nil || *runnerID == "" {
-		return false
+		return false, nil
 	}
 	var ready bool
-	if err := q.Get(ctx, &ready, `SELECT browser_ready FROM runners WHERE id = ?`, *runnerID); err != nil {
-		return false
+	if err := q.Get(ctx, &ready, `SELECT browser_ready FROM runners WHERE id = ?`, *runnerID); store.NotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
 	}
-	return ready
+	return ready, nil
 }
 
 // RunnerScreenshot validates an uploaded PNG/JPEG screenshot by content and attaches it
