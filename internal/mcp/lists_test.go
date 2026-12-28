@@ -794,14 +794,14 @@ func TestListNotificationsUnreadReleaseAndPaging(t *testing.T) {
 			t.Fatalf("expected third row read, got %v", r2)
 		}
 
-		// 2. list.Unread == 0 with an unread release.tag_refused older than >20 read items.
+		// 2. Only an unread release.tag_refused older than >20 read items.
 		bot2 := must(w.CreateAgent(ctx, w.owner, w.ws, "RelBot2"))(t).User
 		c2 := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot2.ID, Scopes: []string{"read", "write"}})
 		tagRefusedID := addReleaseTag(bot2.ID, "release.tag_refused", "v1.0.1@def5678")
 		addBusyRead(bot2.ID, "")
 		check2 := must(w.Notifications(ctx, service.Actor{UserID: bot2.ID, Kind: "agent", Via: "web"}, service.NotificationQuery{Limit: 100}))(t)
-		if check2.Unread != 0 || check2.Items[len(check2.Items)-1].ID != tagRefusedID {
-			t.Fatalf("expected unread=0 and release.tag_refused oldest, got unread=%d last=%s", check2.Unread, check2.Items[len(check2.Items)-1].ID)
+		if check2.Unread != 1 || check2.Items[len(check2.Items)-1].ID != tagRefusedID {
+			t.Fatalf("expected unread=1 and release.tag_refused oldest, got unread=%d last=%s", check2.Unread, check2.Items[len(check2.Items)-1].ID)
 		}
 		res2, _ := callJSON(t, c2, "list_notifications", map[string]any{})
 		rows2 := res2["notifications"].([]any)
@@ -809,7 +809,7 @@ func TestListNotificationsUnreadReleaseAndPaging(t *testing.T) {
 			t.Fatalf("expected at least 2 rows, got %d", len(rows2))
 		}
 		if rows2[0].(map[string]any)["id"] != tagRefusedID || rows2[0].(map[string]any)["read_at"] != nil {
-			t.Fatalf("expected unread release.tag_refused first when list.Unread=0, got %v", rows2[0])
+			t.Fatalf("expected unread release.tag_refused first ahead of older read items, got %v", rows2[0])
 		}
 		if rows2[1].(map[string]any)["read_at"] == nil {
 			t.Fatalf("expected second row read, got %v", rows2[1])

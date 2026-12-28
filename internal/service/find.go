@@ -1962,7 +1962,9 @@ var notificationEventKinds = strings.Join(slices.Sorted(maps.Keys(notificationEv
 const (
 	standaloneQuestionEventKinds = `'agent.asked', 'agent.answered', 'agent.passed_question', 'agent.withdrew', 'question.answered', 'question.corrected', 'question.asked_back', 'question.noted', 'question.closed'`
 	releaseTagEventKinds         = `'release.tag_announced', 'release.tag_stopped', 'release.tag_cancelled', 'release.tag_workflow_blocked', 'release.tag_run_failed', 'release.tag_refused'`
+	projectEventKinds            = `'repository.moved', 'agent.proposal_created', ` + releaseTagEventKinds
 	projectQuietMatch            = `(e.kind = 'agent.quiet' AND e.issue_id IS NULL)`
+	notificationProjectID        = `CASE WHEN e.kind IN (` + projectEventKinds + `) OR ` + projectQuietMatch + ` OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (` + standaloneQuestionEventKinds + `)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END`
 
 	notificationJoins = `FROM notifications n
 		JOIN events e ON e.id = n.event_id
@@ -1970,14 +1972,14 @@ const (
 		LEFT JOIN issues i ON i.id = e.issue_id
 		LEFT JOIN pages pg ON pg.id = e.page_id
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
-		LEFT JOIN projects p ON p.id = CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created', ` + releaseTagEventKinds + `) OR ` + projectQuietMatch + ` OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (` + standaloneQuestionEventKinds + `)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
+		LEFT JOIN projects p ON p.id = ` + notificationProjectID + `
 		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
 		LEFT JOIN users u ON u.id = CASE WHEN ` + projectQuietMatch + ` THEN e.new_value ELSE e.actor_id END
 		LEFT JOIN users o ON u.kind = 'agent' AND o.id = u.owner_id`
 
 	// notificationSubject names the issue or page, or the project when it is about that.
 	notificationSubject = `COALESCE(i.title, pg.title, p.name) AS title,
-		COALESCE(p.key || '-' || i.number, CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created', ` + releaseTagEventKinds + `) OR ` + projectQuietMatch + ` THEN p.key END, '') AS subject_key`
+		COALESCE(p.key || '-' || i.number, CASE WHEN e.kind IN (` + projectEventKinds + `) OR ` + projectQuietMatch + ` THEN p.key END, '') AS subject_key`
 
 	// subjectVisible is true for an issue or page that the receiver can read.
 	subjectVisible = "(i.id IS NOT NULL AND " + levelSQL + " > 0) OR (pg.id IS NOT NULL AND (" + pageVisible + ") AND (" + draftVisible + "))"
@@ -1993,7 +1995,7 @@ const (
 	)`
 
 	// notificationVisible is true for what the receiver can read.
-	notificationVisible = subjectVisible + " OR (e.kind IN ('repository.moved', 'agent.proposal_created', " + releaseTagEventKinds + ") AND " + levelSQL + " > 0) OR (" + projectQuietMatch + " AND " + levelSQL + " > 0) OR (" + levelSQL + " > 0 AND " + standaloneQuestionMatch + ")"
+	notificationVisible = subjectVisible + " OR (e.kind IN (" + projectEventKinds + ") AND " + levelSQL + " > 0) OR (" + projectQuietMatch + " AND " + levelSQL + " > 0) OR (" + levelSQL + " > 0 AND " + standaloneQuestionMatch + ")"
 )
 
 // sharedLevelSQL matches levelSQL when there is no project (such as a shared wiki page).
@@ -2066,11 +2068,11 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		LEFT JOIN issues i ON i.id = e.issue_id
 		LEFT JOIN pages pg ON pg.id = e.page_id
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
-		LEFT JOIN plvl ON plvl.id = CASE WHEN e.kind IN ('repository.moved', 'agent.proposal_created') OR ` + projectQuietMatch + ` OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (` + standaloneQuestionEventKinds + `)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END
+		LEFT JOIN plvl ON plvl.id = ` + notificationProjectID + `
 		WHERE ` + cf.String() + ` AND (
 			(i.id IS NOT NULL AND plvl.l > 0)
 			OR (pg.id IS NOT NULL AND COALESCE(plvl.l, wlvl.l) >= CASE WHEN pg.state = 'draft' THEN 2 ELSE 1 END AND (pg.state = 'published' OR COALESCE(plvl.l, wlvl.l) >= 2))
-			OR (e.kind IN ('repository.moved', 'agent.proposal_created') AND plvl.l > 0)
+			OR (e.kind IN (` + projectEventKinds + `) AND plvl.l > 0)
 			OR (` + projectQuietMatch + ` AND plvl.l > 0)
 			OR (plvl.l > 0 AND ` + standaloneQuestionMatch + `)
 		)
