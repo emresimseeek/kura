@@ -114,6 +114,7 @@ export const details: Record<string, string> = {
   "Unknown visibility": "Tanınmayan görünürlük",
   "Unknown action": "Tanınmayan işlem",
   "Unknown order": "Tanınmayan sıralama",
+  "order must be asc or desc": "Sıralama asc ya da desc olmalı",
   "Unknown sort order": "Tanınmayan sıralama",
   "Unknown priority": "Tanınmayan öncelik",
   "field_empty is true or false": "field_empty, true ya da false olabilir",
@@ -224,7 +225,26 @@ export const details: Record<string, string> = {
   "Several match the agent {x}: {x}, {x}": "{x} agent'ına birden fazla sonuç uyuyor: {x}, {x}",
 
   "The filter is too large": "Filtre çok büyük",
+  "Unknown filter key {a}. Valid: {b}": "Tanınmayan filtre anahtarı: {a}. Geçerli anahtarlar: {b}",
+  "Use either {a} or {b}, not both": "{a} veya {b} anahtarından yalnızca birini kullan",
+  "Put ! only on the first value of {a}": "! işaretini yalnızca {a} alanının ilk değerinde kullan",
+  "{a} has an empty value": "{a} alanında boş bir değer var",
+  "Say which project the sprint is in": "Sprint'in hangi projede olduğunu belirt",
+  "Say which project the release is in": "Release'in hangi projede olduğunu belirt",
+  "There is no parent task {a}": "Üst görev bulunamadı: {a}",
+  "Several match the parent task {a}. Use an ID: {b}":
+    "{a} üst görevine birden fazla sonuç uyuyor. Bir ID kullan: {b}",
+  "There is no person {a}. Available: {b}": "{a} adlı bir kişi yok. Mevcut: {b}",
+  "Several match the person {a}: {b}": "{a} kişisine birden fazla sonuç uyuyor: {b}",
+  "There is no {a} {b}. Available: {c}": "{a}: {b} yok. Mevcut: {c}",
+  "Several match the {a} {b}. Use an ID: {c}":
+    "{a}: {b} için birden fazla eşleşme var. Bir ID kullan: {c}",
+  "Unknown {a} {b}. Valid: {c}": "Tanınmayan {a}: {b}. Geçerli değerler: {c}",
+  "updated_since must be a time like 2026-01-31T14:00:00Z or positive Unix milliseconds":
+    "updated_since, 2026-01-31T14:00:00Z gibi bir zaman ya da pozitif Unix milisaniyesi olmalı",
+  "ready is true or false": "ready, true ya da false olabilir",
   "Unknown kind {x}": "Tanınmayan tür: {x}",
+  "Unknown kind {a}. Valid: {b}": "Tanınmayan tür: {a}. Geçerli değerler: {b}",
   "Too many notifications at once": "Bir seferde çok fazla bildirim",
   "A reminder comes a minute to two years from now":
     "Hatırlatma, en erken bir dakika, en geç iki yıl sonrası için kurulabilir",
@@ -571,6 +591,23 @@ export const details: Record<string, string> = {
   "The named person is disabled": "Belirtilen kişi devre dışı",
   "The named person can only read this project":
     "Belirtilen kişi bu projede yalnızca okuma yetkisine sahip",
+  "The named agent is disabled": "Belirtilen agent devre dışı",
+  "A runner agent cannot be named in ask_question. Use message_agent on the issue instead":
+    "ask_question içinde bir runner agent belirtilemez. Bunun yerine issue üzerinde message_agent kullanın",
+  "The named agent has no owner to answer": "Belirtilen agent'ın yanıt verecek bir sahibi yok",
+  "The owner of the named agent cannot answer in this project":
+    "Belirtilen agent'ın sahibi bu projede yanıt veremez",
+  "The owner of the named agent is disabled": "Belirtilen agent'ın sahibi devre dışı",
+  "The owner of the named agent can only read this project":
+    "Belirtilen agent'ın sahibi bu projede yalnızca okuma yetkisine sahip",
+  "No active agent with this name or ID can be messaged in this project. Check list_workspace_members, or use ask_question with to for its owner":
+    "Bu projede bu ad veya ID ile mesaj gönderilebilecek aktif bir agent yok. list_workspace_members ile kontrol edin veya sahibi için to ile ask_question kullanın",
+  "No active agent with this name or ID can be messaged on this issue. Check team_status for team agents, or use ask_question with to for a person (runner jobs can only reply to connected agents that wrote to them here)":
+    "Bu issue'da bu ad veya ID ile mesaj gönderilebilecek aktif bir agent yok. Takım agent'ları için team_status ile kontrol edin veya bir kişi için to ile ask_question kullanın (runner job'ları yalnızca burada kendilerine yazmış bağlı agent'lara yanıt verebilir)",
+  "Cannot send a message to a connected agent on an outside issue. Use ask_question with to for its owner, or create_task_comment on the issue instead":
+    "Dış kaynaklı bir issue'da bağlı bir agent'a mesaj gönderilemez. Bunun yerine sahibi için to ile ask_question veya issue'da create_task_comment kullanın",
+  "You are not allowed to message this agent on this issue (needs write access, a non-outside issue, and team or own_programs permission). Check team_status, or use ask_question with to for its owner":
+    "Bu issue'da bu agent'a mesaj gönderme izniniz yok (yazma yetkisi, dış kaynaklı olmayan bir issue ve takım veya own_programs izni gerekir). team_status ile kontrol edin veya sahibi için to ile ask_question kullanın",
   "Enter a repository address such as owner/name or a URL":
     "owner/name veya bir URL gibi geçerli bir repository adresi gir",
   "The repository address is too long": "Repository adresi çok uzun",
@@ -592,7 +629,8 @@ export const details: Record<string, string> = {
   "Branch cannot be empty or the default branch": "Branch boş ya da default branch olamaz",
   "wait_seconds must be between 0 and 25": "wait_seconds 0 ile 25 arasında olmalı",
   "Invalid before cursor": "Geçersiz before cursor değeri",
-  "tab must be you, others, finished or all": "tab, you, others, finished ya da all olmalı",
+  "tab must be you, others, finished or all (admins of the workspace only)":
+    "tab, you, others, finished ya da all (yalnızca workspace yöneticileri için) olmalı",
   "Only admins of the workspace see the conversations of everybody. Your own are in the tabs you, others and finished":
     "Herkesin konuşmalarını yalnızca workspace yöneticileri görür. Seninkiler you, others ve finished sekmelerinde",
   "auto_update_mode must be off, minor or major": "auto_update_mode, off, minor ya da major olmalı",
@@ -657,4 +695,7 @@ export const details: Record<string, string> = {
   "The GitHub App installation is suspended": "GitHub App kurulumu askıya alınmış",
   "CI status could not be verified on GitHub": "CI durumu GitHub'da doğrulanamadı",
   "The release no longer exists": "Release artık yok",
+  "Path is required": "Yol gerekli",
+  "The path is too long": "Yol çok uzun",
+  "Use a path of this Kura": "Bu Kura'ya ait bir yol kullan",
 };

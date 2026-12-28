@@ -6,6 +6,7 @@ import { canWriteProject, projectQuery } from "@/api/projects";
 import type { Issue, IssueType, Label, Person, ProjectDetail, Sprint, Status } from "@/api/types";
 import { sameList, useKept } from "@/hooks/use-kept";
 import { useToday } from "@/hooks/use-today";
+import { getLocale } from "@/i18n";
 import { type OwnerMark, ownerMarks } from "@/lib/person";
 
 /** Turns the IDs on an issue into what they stand for. Undefined while loading, or when deleted. */
@@ -61,6 +62,7 @@ export function useLookup(
   const { data: labels } = useLabels(workspaceId);
   const user = useFindUser(workspaceId);
   const { data: people } = useQuery(peopleQuery(workspaceId));
+  const locale = getLocale();
   const today = useToday();
   return useMemo(() => {
     const projectsById = byId(projects);
@@ -69,7 +71,7 @@ export function useLookup(
     const labelsById = byId(labels);
     const sprintsById = byId(sprints);
     const parentsById = byId(parents);
-    const owners = ownerMarks(people ?? []);
+    const owners = ownerMarks(people ?? [], locale);
     return {
       workspaceId,
       today,
@@ -92,7 +94,7 @@ export function useLookup(
       isOverdue: (issue) =>
         issue.due_date !== null && issue.resolved_at === null && issue.due_date < today,
     };
-  }, [workspaceId, projects, labels, user, people, today, sprints, parents]);
+  }, [workspaceId, projects, labels, user, people, locale, today, sprints, parents]);
 }
 
 const none: Issue[] = [];

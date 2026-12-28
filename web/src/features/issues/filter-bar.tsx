@@ -9,7 +9,7 @@ import { useMembers } from "@/api/members";
 import { releasesQuery, sprintsQuery } from "@/api/planning";
 import { useProjectDetail, useProjects } from "@/api/projects";
 import { checksIssues } from "@/api/standards";
-import type { CustomField, ProjectDetail } from "@/api/types";
+import type { CustomField, Issue, ProjectDetail } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
 import { IconButton } from "@/components/icon-button";
 import { ColorDot } from "@/components/label-badge";
@@ -25,6 +25,7 @@ import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
 import { groupUsers, personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
+import { AssigneeFaces } from "./assignee-faces";
 import {
   agentStates,
   categories,
@@ -63,6 +64,8 @@ interface IssueToolbarProps {
   added?: IssueFilters;
   /** Filters that make no sense on this screen, such as the sprint on a sprint board. */
   without?: readonly FilterName[];
+  /** Issues without the assignee filter applied, for the quick avatar buttons. */
+  assigneeItems?: readonly Pick<Issue, "assignee_id">[];
   /** The DisplayMenu. */
   display?: ReactNode;
   /**
@@ -232,6 +235,7 @@ export function IssueToolbar({
   onChange,
   added,
   without,
+  assigneeItems,
   display,
   lead,
   beside,
@@ -260,6 +264,9 @@ export function IssueToolbar({
     );
   }
 
+  const showFaces = assigneeItems !== undefined && !without?.includes("assignee_id");
+  const inlineChips = count <= 1;
+
   return (
     <Toolbar
       end={
@@ -272,7 +279,37 @@ export function IssueToolbar({
       <search aria-label={t("issues.filter.label")} className="contents">
         <SearchInput {...search} />
         <AddFilter {...add} />
-        {hasFilters(filters) && <div className={toolbarChipsClass}>{chips}</div>}
+        {showFaces ? (
+          // Keep the same tree so AssigneeFaces never remounts as filter count changes.
+          // At @6xl with at most one chip, truncate the chip so faces keep at least 14.25rem.
+          // With two or more chips (or narrower than @6xl), chips take a full line below.
+          <div
+            className={cn(
+              "contents",
+              inlineChips && "@6xl:flex @6xl:min-w-0 @6xl:flex-1 @6xl:items-start @6xl:gap-2",
+            )}
+          >
+            <AssigneeFaces
+              workspaceId={workspaceId}
+              items={assigneeItems}
+              filters={filters}
+              onChange={onChange}
+            />
+            {hasFilters(filters) && (
+              <div
+                className={cn(
+                  chipLine,
+                  inlineChips &&
+                    "@6xl:order-none @6xl:w-auto @6xl:min-w-0 @6xl:max-w-[min(calc(100%-14.75rem),21rem)] @6xl:shrink-0 @6xl:flex-nowrap",
+                )}
+              >
+                {chips}
+              </div>
+            )}
+          </div>
+        ) : (
+          hasFilters(filters) && <div className={toolbarChipsClass}>{chips}</div>
+        )}
       </search>
     </Toolbar>
   );
@@ -1097,14 +1134,15 @@ function FilterChip({
           {t(negated ? "issues.filter.isNot" : "issues.filter.is", { name: label })}
         </Button>
       ) : (
-        <span className="truncate pl-2 text-muted-foreground">{label}</span>
+        <span className="shrink-0 truncate pl-2 text-muted-foreground">{label}</span>
       )}
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
             variant="ghost"
-            className="max-w-48 rounded-none px-1.5 font-normal"
+            className="min-w-0 max-w-48 shrink overflow-hidden rounded-none px-1.5 font-normal"
             aria-label={`${label}: ${text}`}
+            title={`${label}: ${text}`}
           >
             <span className="truncate tabular-nums">{text}</span>
           </Button>
@@ -1132,12 +1170,12 @@ function Chip({
   children: ReactNode;
 }) {
   return (
-    <span className="inline-flex h-8 min-w-0 items-center rounded-lg border">
+    <span className="inline-flex h-8 min-w-0 max-w-full items-center rounded-lg border">
       {children}
       <Button
         variant="ghost"
         size="icon-sm"
-        className="rounded-l-none"
+        className="shrink-0 rounded-l-none"
         aria-label={t("issues.filter.remove", { name: label })}
         onClick={onRemove}
       >

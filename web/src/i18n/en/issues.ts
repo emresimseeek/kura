@@ -99,6 +99,17 @@ export const issues = {
   "filter.blocked": "Blocked",
   "filter.notBlocked": "Not blocked",
   "filter.noAgent": "No agent at work",
+  "filter.assignees": "Filter by assignee",
+  "filter.assigneeLabel": {
+    one: "{name}, {count} issue",
+    other: "{name}, {count} issues",
+  },
+  "filter.moreAssignees": {
+    one: "Show {count} more assignee",
+    other: "Show {count} more assignees",
+  },
+  "filter.scrollAssigneesLeft": "Scroll assignees left",
+  "filter.scrollAssigneesRight": "Scroll assignees right",
   "saved.menu": "Saved filters",
   "saved.empty": "No saved filters yet.",
   "saved.shared": "Shared",
