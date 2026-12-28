@@ -207,9 +207,10 @@ func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) (err error) {
 }
 
 // givenUp names the real cause when a transaction ended below its user: the caller gave up,
-// and database/sql rolled back by itself. What comes next only hears that it is over.
+// and database/sql rolled back by itself, or pgx saw the ended context before sending a query
+// and returned driver.ErrBadConn, which database/sql does not retry inside a transaction.
 func givenUp(ctx context.Context, err error) error {
-	if errors.Is(err, sql.ErrTxDone) && ctx.Err() != nil {
+	if (errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn)) && ctx.Err() != nil {
 		return ctx.Err()
 	}
 	return err

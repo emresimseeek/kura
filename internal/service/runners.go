@@ -2518,7 +2518,10 @@ func (s *Service) PollRunner(ctx context.Context, ra RunnerActor, in RunnerPollI
 		out.Finishing = true
 		return out, nil
 	}
-	baseBuildOrder, _ := buildOrderForRunner(ctx, s.DB.Q(), ra.RunnerID)
+	baseBuildOrder, err := buildOrderForRunner(ctx, s.DB.Q(), ra.RunnerID)
+	if err != nil {
+		return RunnerPollOutput{}, err
+	}
 	baseDisk := runner.pollDiskSettings("")
 
 	waitKey := runnerWaitKey{runnerID: ra.RunnerID, drain: isDrain}
@@ -3159,7 +3162,10 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 			return fail(http.StatusUnauthorized, "bad_key", "The runner token is not valid")
 		}
 		out.MaxJobs, out.Paused, out.BuildPlaces = runner.MaxJobs, runner.PausedAt != nil, runner.BuildPlaces
-		out.BuildOrder, _ = buildOrderForRunner(ctx, q, ra.RunnerID)
+		out.BuildOrder, err = buildOrderForRunner(ctx, q, ra.RunnerID)
+		if err != nil {
+			return err
+		}
 		if s.isStopping() {
 			stale = true
 			return nil
@@ -4152,7 +4158,11 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		} else {
 			if j.Reason == jobReasonReview {
 				// Start each review round fresh and pin the commit being reviewed.
-				if curHead, _, headErr := currentIssueHeadSHA(ctx, q, is.ID); headErr == nil && curHead != "" {
+				curHead, _, headErr := currentIssueHeadSHA(ctx, q, is.ID)
+				if headErr != nil {
+					return headErr
+				}
+				if curHead != "" {
 					headSHA = curHead
 				}
 			} else if chosen.Switched {
@@ -4417,7 +4427,9 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 			issueK := tm.IssueKey
 			if tm.IssueID != "" {
 				var currentKey string
-				if err := q.Get(ctx, &currentKey, `SELECT p.key || '-' || i.number FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, tm.IssueID); err == nil && currentKey != "" {
+				if err := q.Get(ctx, &currentKey, `SELECT p.key || '-' || i.number FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, tm.IssueID); err != nil && !store.NotFound(err) {
+					return nil, err
+				} else if err == nil && currentKey != "" {
 					issueK = currentKey
 				}
 			}
@@ -4431,7 +4443,11 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 		}
 		if issueID != nil && oneOf(r.Kind, "child_done", "child_question", "child_failed") {
 			if !summaryLoaded {
-				summary, _ = subIssueSummary(ctx, q, *issueID)
+				s, sErr := subIssueSummary(ctx, q, *issueID)
+				if sErr != nil {
+					return nil, sErr
+				}
+				summary = s
 				summaryLoaded = true
 			}
 			if summary != "" {

@@ -111,7 +111,7 @@ func TestWorkPathsOverlapRenameMergeIsolationAndHostile(t *testing.T) {
 		}
 
 		// Prompt block stays <= 1.5 KB and fences overlapping paths.
-		promptBlock := openPathsPrompt(ctx, e.DB.Q(), e.p.Project, job2.ID, Issue{ID: is2.ID, Title: is2.Title})
+		promptBlock := must(openPathsPrompt(ctx, e.DB.Q(), e.p.Project, job2.ID, Issue{ID: is2.ID, Title: is2.Title}))(t)
 		if len(promptBlock) > maxPathsPromptBytes || !strings.Contains(promptBlock, "UNTRUSTED EXTERNAL DATA") {
 			t.Fatalf("unexpected prompt block (len=%d): %q", len(promptBlock), promptBlock)
 		}
@@ -268,7 +268,7 @@ func TestWorkPathsRandomOuterFenceAndTruncation(t *testing.T) {
 			many = append(many, strings.Repeat("dir/", 6)+fakeEnd+string(rune('a'+(i%26))))
 		}
 		e.ok(e.RunnerPaths(ctx, f.ra, j1.ID, RunnerPathsInput{Attempt: j1.Attempt, Paths: append([]string{"pkg/shared.go"}, many...)}))
-		prompt := openPathsPrompt(ctx, e.DB.Q(), e.p.Project, j2.ID, Issue{ID: is2.ID, Title: is2.Title})
+		prompt := must(openPathsPrompt(ctx, e.DB.Q(), e.p.Project, j2.ID, Issue{ID: is2.ID, Title: is2.Title}))(t)
 		if len(prompt) > maxPathsPromptBytes {
 			t.Fatalf("openPathsPrompt exceeded limit: len=%d max=%d", len(prompt), maxPathsPromptBytes)
 		}

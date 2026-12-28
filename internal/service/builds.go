@@ -492,15 +492,17 @@ func (s *Service) stopOpenJobBuilds(ctx context.Context, q *store.Q, j AgentJob,
 	return nil
 }
 
-func runnerBuildReady(ctx context.Context, q *store.Q, runnerID *string) bool {
+func runnerBuildReady(ctx context.Context, q *store.Q, runnerID *string) (bool, error) {
 	if runnerID == nil || *runnerID == "" {
-		return false
+		return false, nil
 	}
 	var ready bool
-	if err := q.Get(ctx, &ready, `SELECT build_ready FROM runners WHERE id = ?`, *runnerID); err != nil {
-		return false
+	if err := q.Get(ctx, &ready, `SELECT build_ready FROM runners WHERE id = ?`, *runnerID); store.NotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
 	}
-	return ready
+	return ready, nil
 }
 
 func slicesEqualStrings(a, b []string) bool {
