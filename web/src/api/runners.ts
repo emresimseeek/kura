@@ -9,6 +9,7 @@ import {
 import { maxStepSeq, mergeSteps } from "@/features/agents/logic";
 import { api, isApiError } from "./client";
 import { keys } from "./keys";
+import { useOptimisticMutation } from "./optimistic";
 import type {
   AcceptedProposal,
   AcceptProposalInput,
@@ -149,11 +150,20 @@ export function useCreateRunnerCode() {
 }
 
 export function useUpdateRunner() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, input }: { id: string; input: RunnerInput }) =>
-      api.patch<Runner>(`/runners/${id}`, input),
-    onSuccess: (updated) => {
+  return useOptimisticMutation<{ id: string; input: RunnerInput }, Runner>({
+    scope: "runners",
+    filters: [{ queryKey: keys.runners, exact: true }],
+    mutationFn: ({ id, input }) => api.patch<Runner>(`/runners/${id}`, input),
+    patch: ({ id, input }) => {
+      if (!input.quiet_hours) return undefined;
+      const quiet_hours = input.quiet_hours;
+      return (queryClient) => {
+        queryClient.setQueryData<Runner[]>(keys.runners, (old) =>
+          old?.map((runner) => (runner.id === id ? { ...runner, quiet_hours } : runner)),
+        );
+      };
+    },
+    applyAnswer: (queryClient, updated) => {
       queryClient.setQueryData<Runner[]>(keys.runners, (old) =>
         old ? old.map((r) => (r.id === updated.id ? updated : r)) : [updated],
       );
@@ -891,20 +901,80 @@ export function useDeleteBrainNote(agentId: string) {
   });
 }
 
+let nextOptimisticPin = 0;
+
+function updateBrainPins(
+  queryClient: QueryClient,
+  agentId: string,
+  updater: (pins: BrainPin[], projectId: string | null) => BrainPin[],
+  targetProjectId?: string | null,
+) {
+  for (const [queryKey, view] of queryClient.getQueriesData<BrainView>({
+    queryKey: ["agent-brain", agentId],
+  })) {
+    if (!view || queryKey[2] === "note" || queryKey[2] === "changes") continue;
+    let next = view;
+    if (view.common && (targetProjectId === undefined || targetProjectId === null)) {
+      const pins = updater(view.common.pins, null);
+      if (pins !== view.common.pins) next = { ...next, common: { ...view.common, pins } };
+    }
+    if (
+      view.project &&
+      (targetProjectId === undefined || targetProjectId === view.project.project_id)
+    ) {
+      const pins = updater(view.project.pins, view.project.project_id);
+      if (pins !== view.project.pins) next = { ...next, project: { ...view.project, pins } };
+    }
+    if (next !== view) queryClient.setQueryData<BrainView>(queryKey, next);
+  }
+}
+
 export function usePinBrainRule(agentId: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input: BrainPinInput) =>
-      api.post<BrainPin>(`/agents/${agentId}/brain/pins`, input),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
+  return useOptimisticMutation<BrainPinInput, BrainPin>({
+    scope: `brain-pins:${agentId}`,
+    filters: [{ queryKey: ["agent-brain", agentId] }],
+    mutationFn: (input) => api.post<BrainPin>(`/agents/${agentId}/brain/pins`, input),
+    patch: (input) => {
+      const rule = input.rule.trim();
+      if (!rule) return undefined;
+      const tempId = `optimistic-${++nextOptimisticPin}`;
+      const pin: BrainPin = {
+        id: tempId,
+        agent_id: agentId,
+        project_id: input.project_id ?? null,
+        rule,
+        pinned_by: null,
+        created_at: Date.now(),
+      };
+      return (queryClient) =>
+        updateBrainPins(
+          queryClient,
+          agentId,
+          (pins) => (pins.some((item) => item.id === tempId) ? pins : [...pins, pin]),
+          pin.project_id,
+        );
+    },
+    applyAnswer: (queryClient, created) =>
+      updateBrainPins(
+        queryClient,
+        agentId,
+        (pins) => (pins.some((item) => item.id === created.id) ? pins : [...pins, created]),
+        created.project_id,
+      ),
+    invalidate: [["agent-brain", agentId]],
   });
 }
 
 export function useUnpinBrainRule(agentId: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (pinId: string) => api.delete(`/agents/${agentId}/brain/pins/${pinId}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
+  return useOptimisticMutation<string>({
+    scope: `brain-pins:${agentId}`,
+    filters: [{ queryKey: ["agent-brain", agentId] }],
+    mutationFn: (pinId) => api.delete(`/agents/${agentId}/brain/pins/${pinId}`),
+    patch: (pinId) => (queryClient) =>
+      updateBrainPins(queryClient, agentId, (pins) =>
+        pins.some((item) => item.id === pinId) ? pins.filter((item) => item.id !== pinId) : pins,
+      ),
+    invalidate: [["agent-brain", agentId]],
   });
 }
 

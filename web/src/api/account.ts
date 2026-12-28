@@ -13,6 +13,7 @@ import { clearDrafts, leaveFor } from "@/lib/drafts";
 import { defaultLook, forgetOlderMode, getLook, type Look, olderMode, setLook } from "@/lib/theme";
 import { api } from "./client";
 import { keys } from "./keys";
+import { useOptimisticMutation } from "./optimistic";
 import { sessionLeft, sessionStarted } from "./session";
 import type {
   Account,
@@ -113,14 +114,24 @@ export interface AccountInput {
 }
 
 export function useUpdateAccount() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input: AccountInput) => api.patch<Account>("/me", input),
-    onSuccess: (account) => {
+  return useOptimisticMutation<AccountInput, Account>({
+    scope: "account",
+    filters: [{ queryKey: keys.account, exact: true }],
+    mutationFn: (input) => api.patch<Account>("/me", input),
+    patch: ({ show_github_star }) => {
+      if (show_github_star === undefined) return undefined;
+      return (queryClient) => {
+        queryClient.setQueryData<Account>(
+          keys.account,
+          (old) => old && { ...old, show_github_star },
+        );
+      };
+    },
+    applyAnswer: (queryClient, account) => {
       queryClient.setQueryData(keys.account, account);
       setLocale(account.locale);
-      return queryClient.invalidateQueries({ queryKey: ["workspace"] });
     },
+    invalidate: [["workspace"]],
   });
 }
 
@@ -364,11 +375,28 @@ export function useNotificationSettings() {
 }
 
 export function useSaveNotificationSettings() {
-  return useAction(
-    (input: Partial<Omit<NotificationSettings, "workspaces">>) =>
-      api.patch("/me/notification-settings", input),
-    [keys.notificationSettings],
-  );
+  return useOptimisticMutation<
+    Partial<Omit<NotificationSettings, "workspaces">>,
+    NotificationSettings
+  >({
+    scope: "notification-settings",
+    filters: [{ queryKey: keys.notificationSettings, exact: true }],
+    mutationFn: (input) => api.patch<NotificationSettings>("/me/notification-settings", input),
+    patch: ({ email }) => {
+      if (email === undefined) return undefined;
+      return (queryClient) => {
+        queryClient.setQueryData<NotificationSettings>(
+          keys.notificationSettings,
+          (old) => old && { ...old, email },
+        );
+      };
+    },
+    applyAnswer: (queryClient, saved) => {
+      queryClient.setQueryData(keys.notificationSettings, saved);
+    },
+    invalidate: [keys.notificationSettings],
+    meta: { silent: true },
+  });
 }
 
 /** A rule replaces the personal settings for one workspace. Null removes it. */

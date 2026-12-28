@@ -47,6 +47,7 @@ import {
   thisChange,
 } from "./last-change";
 import { limits } from "./limits";
+import { useOptimisticMutation } from "./optimistic";
 import { projectQuery } from "./projects";
 import type {
   ArchiveDone,
@@ -923,9 +924,29 @@ export function useAddHandover(issueId: string) {
 }
 
 export function useWatch(issueId: string) {
-  return useIssueChange((watch: boolean) =>
-    watch ? api.put(`/issues/${issueId}/watch`) : api.delete(`/issues/${issueId}/watch`),
-  );
+  return useOptimisticMutation<boolean>({
+    scope: `issue-watch:${issueId}`,
+    filters: [
+      {
+        queryKey: ["issue"],
+        predicate: (query) =>
+          query.queryKey.length === 2 &&
+          (query.state.data as IssueDetail | undefined)?.id === issueId,
+      },
+    ],
+    mutationFn: (watch) =>
+      watch ? api.put(`/issues/${issueId}/watch`) : api.delete(`/issues/${issueId}/watch`),
+    patch: (watching) => (queryClient) => {
+      for (const [queryKey, data] of queryClient.getQueriesData<IssueDetail>({
+        queryKey: ["issue"],
+      })) {
+        if (queryKey.length === 2 && data?.id === issueId) {
+          queryClient.setQueryData<IssueDetail>(queryKey, { ...data, watching });
+        }
+      }
+    },
+    invalidate: [["issue"]],
+  });
 }
 
 const historyPage = 50;
@@ -1005,21 +1026,51 @@ export function usePinnedFilters(workspaceId: string) {
 /** How many filters a person can pin in one workspace. */
 export const mostPinned = 8;
 
-function usePinChange<Input>(workspaceId: string, mutationFn: (input: Input) => Promise<unknown>) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.pinnedFilters(workspaceId) }),
+/** Pins a filter, or moves it behind another pinned one, with "" to the front. */
+export function usePinFilter(workspaceId: string) {
+  return useOptimisticMutation<{ id: string; afterId?: string }>({
+    scope: `pinned-filters:${workspaceId}`,
+    filters: [{ queryKey: keys.pinnedFilters(workspaceId), exact: true }],
+    mutationFn: ({ id, afterId }) => api.put(`/filters/${id}/pin`, { after_id: afterId }),
+    patch:
+      ({ id, afterId }) =>
+      (queryClient) => {
+        const current = queryClient.getQueryData<PinnedFilter[]>(keys.pinnedFilters(workspaceId));
+        if (!current) return;
+        const existing = current.find((item) => item.id === id);
+        if (afterId !== undefined) {
+          if (!existing) return;
+          const rest = current.filter((item) => item.id !== id);
+          const at = afterId === "" ? 0 : rest.findIndex((item) => item.id === afterId) + 1;
+          const next = [...rest];
+          next.splice(at === 0 && afterId !== "" ? next.length : at, 0, existing);
+          queryClient.setQueryData(keys.pinnedFilters(workspaceId), next);
+          return;
+        }
+        if (existing) return;
+        const saved = queryClient
+          .getQueryData<SavedFilter[]>(keys.filters(workspaceId))
+          ?.find((item) => item.id === id);
+        if (!saved) return;
+        queryClient.setQueryData(keys.pinnedFilters(workspaceId), [
+          ...current,
+          { ...saved, count: null },
+        ]);
+      },
+    invalidate: [keys.pinnedFilters(workspaceId)],
   });
 }
 
-/** Pins a filter, or moves it behind another pinned one, with "" to the front. */
-export function usePinFilter(workspaceId: string) {
-  return usePinChange(workspaceId, ({ id, afterId }: { id: string; afterId?: string }) =>
-    api.put(`/filters/${id}/pin`, { after_id: afterId }),
-  );
-}
-
 export function useUnpinFilter(workspaceId: string) {
-  return usePinChange(workspaceId, (id: string) => api.delete(`/filters/${id}/pin`));
+  return useOptimisticMutation<string>({
+    scope: `pinned-filters:${workspaceId}`,
+    filters: [{ queryKey: keys.pinnedFilters(workspaceId), exact: true }],
+    mutationFn: (id) => api.delete(`/filters/${id}/pin`),
+    patch: (id) => (queryClient) => {
+      queryClient.setQueryData<PinnedFilter[]>(keys.pinnedFilters(workspaceId), (old) =>
+        old?.filter((item) => item.id !== id),
+      );
+    },
+    invalidate: [keys.pinnedFilters(workspaceId)],
+  });
 }

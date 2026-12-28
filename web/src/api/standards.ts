@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
+import { useOptimisticMutation } from "./optimistic";
 import type {
   IncompleteCount,
   Project,
@@ -119,11 +120,62 @@ export function useDeleteProjectStandard(projectId: string) {
   );
 }
 
+const markKeys = [
+  ["workspaces"],
+  ["workspace"],
+  ["project"],
+  ["issues"],
+  ["issue"],
+  ["pages"],
+  ["page"],
+] as const;
+
 /** Whether new issues of a project need a start and a due date. */
 export function useRequireDates(projectId: string) {
-  return useStandardChange((required: boolean) =>
-    api.put<ProjectStandard[]>(`/projects/${projectId}/standards/dates`, { required }),
-  );
+  const applyProjectDates = (queryClient: QueryClient, required: boolean) => {
+    const project = queryClient.getQueryData<ProjectDetail>(keys.project(projectId));
+    const shared = Boolean(
+      project &&
+        queryClient
+          .getQueryData<Workspace[]>(keys.workspaces)
+          ?.find((workspace) => workspace.id === project.workspace_id)?.dates_from,
+    );
+    queryClient.setQueryData<ProjectDetail>(
+      keys.project(projectId),
+      (old) =>
+        old && {
+          ...old,
+          dates: required ? (shared ? "inherit" : "on") : shared ? "off" : "inherit",
+          dates_from: required ? (old.dates_from ?? Date.now()) : null,
+        },
+    );
+  };
+  return useOptimisticMutation<boolean, ProjectStandard[]>({
+    scope: `project-dates:${projectId}`,
+    filters: [
+      { queryKey: keys.project(projectId), exact: true },
+      { queryKey: keys.projectStandards(projectId), exact: true },
+    ],
+    mutationFn: (required) =>
+      api.put<ProjectStandard[]>(`/projects/${projectId}/standards/dates`, { required }),
+    patch: (required) => (queryClient) => {
+      applyProjectDates(queryClient, required);
+      if (!required) {
+        queryClient.setQueryData<ProjectStandard[]>(keys.projectStandards(projectId), (old) =>
+          old?.map((item) => ({
+            ...item,
+            fields: item.fields.filter((field) => field !== "start_date" && field !== "due_date"),
+          })),
+        );
+      }
+    },
+    applyAnswer: (queryClient, standards, required) => {
+      applyProjectDates(queryClient, required);
+      queryClient.setQueryData(keys.projectStandards(projectId), standards);
+    },
+    invalidate: markKeys,
+    meta: { silent: true },
+  });
 }
 
 /** The same for every project of a workspace. */
@@ -134,9 +186,30 @@ export function useRequireDatesEverywhere(workspaceId: string) {
 }
 
 export function useSwitchWorkspaceStandards(workspaceId: string) {
-  return useStandardChange((standards_enabled: boolean) =>
-    api.patch<Workspace>(`/workspaces/${workspaceId}`, { standards_enabled }),
-  );
+  return useOptimisticMutation<boolean, Workspace>({
+    scope: `workspace-standards:${workspaceId}`,
+    filters: [{ queryKey: keys.workspaces, exact: true }],
+    mutationFn: (standards_enabled) =>
+      api.patch<Workspace>(`/workspaces/${workspaceId}`, { standards_enabled }),
+    // Turning standards on opens a confirmation dialog first; turning them off saves at once.
+    patch: (standards_enabled) => {
+      if (standards_enabled) return undefined;
+      return (queryClient) => {
+        queryClient.setQueryData<Workspace[]>(keys.workspaces, (old) =>
+          old?.map((workspace) =>
+            workspace.id === workspaceId ? { ...workspace, standards_enabled: false } : workspace,
+          ),
+        );
+      };
+    },
+    applyAnswer: (queryClient, updated) => {
+      queryClient.setQueryData<Workspace[]>(keys.workspaces, (old) =>
+        old?.map((workspace) => (workspace.id === updated.id ? updated : workspace)),
+      );
+    },
+    invalidate: markKeys,
+    meta: { silent: true },
+  });
 }
 
 export function useSwitchProjectStandards(projectId: string) {
