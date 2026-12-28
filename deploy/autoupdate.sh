@@ -540,8 +540,8 @@ prune_old_images() {
 		po_used=$(docker inspect --format '{{.Image}}' $po_cids 2>/dev/null) || { warn "could not inspect containers; skipping image cleanup"; return 0; }
 		printf '%s\n' "$po_used" | grep -q '[^[:space:]]' || { warn "could not read container image IDs; skipping image cleanup"; return 0; }
 	fi
-	po_removed=0
-	po_kept=0
+	po_kept_ids=""
+	po_rm_ids=""
 	for po_repo in "$@"; do
 		[ -n "$po_repo" ] || continue
 		po_list=$(docker image ls --all --digests --no-trunc --format '{{.CreatedAt}}|{{.ID}}|{{.Tag}}|{{.Digest}}' "$po_repo" 2>/dev/null) || { warn "could not list images for $po_repo; skipping"; continue; }
@@ -552,13 +552,13 @@ prune_old_images() {
 		while IFS='|' read -r _po_at po_id po_tag po_dig; do
 			[ -n "$po_id" ] || continue
 			if printf '%s\n' "$po_newest" | grep -Fxq -e "$po_id"; then
-				po_kept=$((po_kept + 1))
+				po_kept_ids=$(printf '%s\n%s' "$po_kept_ids" "$po_id")
 			elif [ "$po_n" -lt 2 ]; then
 				po_newest=$(printf '%s\n%s' "$po_newest" "$po_id")
 				po_n=$((po_n + 1))
-				po_kept=$((po_kept + 1))
+				po_kept_ids=$(printf '%s\n%s' "$po_kept_ids" "$po_id")
 			elif printf '%s\n' "$po_used" | grep -Fxq -e "$po_id"; then
-				po_kept=$((po_kept + 1))
+				po_kept_ids=$(printf '%s\n%s' "$po_kept_ids" "$po_id")
 			else
 				if [ -n "$po_tag" ] && [ "$po_tag" != "<none>" ]; then
 					po_ref="${po_repo}:${po_tag}"
@@ -566,21 +566,31 @@ prune_old_images() {
 					po_ref="${po_repo}@${po_dig}"
 				else
 					warn "skipping image $po_id in $po_repo without tag or digest"
-					po_kept=$((po_kept + 1))
+					po_kept_ids=$(printf '%s\n%s' "$po_kept_ids" "$po_id")
 					continue
 				fi
 				if docker image rm "$po_ref" >/dev/null 2>&1; then
-					po_removed=$((po_removed + 1))
+					po_rm_ids=$(printf '%s\n%s' "$po_rm_ids" "$po_id")
 				else
 					warn "failed to remove image $po_ref"
-					po_kept=$((po_kept + 1))
+					po_kept_ids=$(printf '%s\n%s' "$po_kept_ids" "$po_id")
 				fi
 			fi
 		done <<EOF
 $po_sorted
 EOF
 	done
-	log "images: removed $po_removed, kept $po_kept"
+	po_counts=$(printf '%s\n--\n%s\n' "$po_kept_ids" "$po_rm_ids" | awk '
+		$0 == "--" { s = 1; next }
+		NF { if (s) rm[$0] = 1; else kept[$0] = 1 }
+		END {
+			k = 0; r = 0
+			for (id in kept) k++
+			for (id in rm) if (!(id in kept)) r++
+			print r, k
+		}
+	')
+	log "images: removed ${po_counts%% *}, kept ${po_counts#* }"
 }
 
 prune_kura_images() {
@@ -588,6 +598,9 @@ prune_kura_images() {
 	pk_svc=${2:-}
 	pk_prof=${3:-}
 	pk_cids=""
+	pk_bcids=""
+	pk_cb=""
+	pk_skip=""
 	if [ "$pk_scope" != "runners" ]; then
 		if [ -n "$pk_prof" ]; then
 			pk_cids=$(compose --profile "$pk_prof" ps -q "$pk_svc" 2>/dev/null || true)
@@ -595,21 +608,41 @@ prune_kura_images() {
 			pk_cids=$(compose ps -q "$pk_svc" 2>/dev/null || true)
 		fi
 	fi
-	pk_skip=""
 	if [ -n "$runner_dir" ] && [ -f "$runner_dir/compose.yaml" ]; then
 		pk_cb=$(read_env_var "$runner_dir/.env" KURA_BUILDER_IMAGE)
 		if [ -n "$pk_cb" ]; then pk_skip=$(image_repo "$pk_cb"); fi
 		if [ "$pk_scope" != "server" ]; then
 			pk_svcs=${runner_services:-$(awk '/^  runner-[A-Za-z0-9_-]+:/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$runner_dir/compose.yaml")}
 			for pk_rsvc in $pk_svcs; do
-				for pk_s in "$pk_rsvc" "builder-${pk_rsvc#runner-}"; do
-					pk_id=$(runner_compose ps -q "$pk_s" 2>/dev/null || true)
-					if [ -n "$pk_id" ]; then pk_cids="$pk_cids $pk_id"; fi
-				done
+				pk_id=$(runner_compose ps -q "$pk_rsvc" 2>/dev/null || true)
+				if [ -n "$pk_id" ]; then pk_cids="$pk_cids $pk_id"; fi
+				pk_id=$(runner_compose ps -q "builder-${pk_rsvc#runner-}" 2>/dev/null || true)
+				if [ -n "$pk_id" ]; then
+					if [ -n "$pk_cb" ]; then
+						pk_bcids="$pk_bcids $pk_id"
+					else
+						pk_cids="$pk_cids $pk_id"
+					fi
+				fi
 			done
 		fi
 	fi
 	[ -n "$pk_cids" ] || return 0
+	if [ -n "$pk_bcids" ]; then
+		# shellcheck disable=SC2086
+		pk_bimgs=$(docker inspect --format '{{.Config.Image}}' $pk_bcids 2>/dev/null) || { warn "could not inspect container images; skipping image cleanup"; return 0; }
+		printf '%s\n' "$pk_bimgs" | grep -q '[^[:space:]]' || { warn "could not read container image names; skipping image cleanup"; return 0; }
+		while IFS= read -r pk_ref; do
+			if [ -n "$pk_ref" ]; then
+				pk_r=$(image_repo "$pk_ref")
+				if [ -n "$pk_r" ]; then
+					pk_skip=$(printf '%s\n%s' "$pk_skip" "$pk_r")
+				fi
+			fi
+		done <<EOF
+$pk_bimgs
+EOF
+	fi
 	# shellcheck disable=SC2086
 	pk_imgs=$(docker inspect --format '{{.Config.Image}}' $pk_cids 2>/dev/null) || { warn "could not inspect container images; skipping image cleanup"; return 0; }
 	printf '%s\n' "$pk_imgs" | grep -q '[^[:space:]]' || { warn "could not read container image names; skipping image cleanup"; return 0; }
@@ -617,8 +650,10 @@ prune_kura_images() {
 	while IFS= read -r pk_ref; do
 		if [ -n "$pk_ref" ]; then
 			pk_r=$(image_repo "$pk_ref")
-			if [ -n "$pk_r" ] && [ "$pk_r" != "$pk_skip" ]; then
-				pk_repos="$pk_repos $pk_r"
+			if [ -n "$pk_r" ]; then
+				if [ -z "$pk_skip" ] || ! printf '%s\n' "$pk_skip" | grep -Fxq -e "$pk_r"; then
+					pk_repos="$pk_repos $pk_r"
+				fi
 			fi
 		fi
 	done <<EOF

@@ -786,8 +786,8 @@ exec /bin/df "$@"
 		if err != nil {
 			t.Fatalf("autoupdate failed: %v\n%s", err, out)
 		}
-		if strings.Count(out, "images: removed 2, kept 4") != 2 {
-			t.Fatalf("expected two summary log lines (server and runners), got:\n%s", out)
+		if !strings.Contains(out, "images: removed 2, kept 3") || !strings.Contains(out, "images: removed 2, kept 4") {
+			t.Fatalf("expected summary log lines for server (removed 2, kept 3) and runners (removed 2, kept 4), got:\n%s", out)
 		}
 		log := mustRead(t, logFile)
 		for _, line := range strings.Split(log, "\n") {
@@ -953,48 +953,60 @@ exec /bin/df "$@"
 	})
 
 	t.Run("custom KURA_BUILDER_IMAGE repository is skipped even when shared by runner", func(t *testing.T) {
-		dir := copyDeploy(t, false)
-		runnerDir := setupRunner(t, "KURA_BUILDER_IMAGE=localhost:5000/custom/builder:2.4.2\n")
-		state := t.TempDir()
-		bin, logFile, _ := makeFakes(t, state)
-		allowRunnerExit(t, bin)
+		for _, tc := range []struct {
+			name string
+			line string
+		}{
+			{name: "unquoted", line: "KURA_BUILDER_IMAGE=localhost:5000/custom/builder:2.4.2\n"},
+			{name: "double quoted", line: "KURA_BUILDER_IMAGE=\"localhost:5000/custom/builder:2.4.2\"\n"},
+			{name: "single quoted", line: "KURA_BUILDER_IMAGE='localhost:5000/custom/builder:2.4.2'\n"},
+			{name: "untagged with comment", line: "KURA_BUILDER_IMAGE=localhost:5000/custom/builder # comment\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := copyDeploy(t, false)
+				runnerDir := setupRunner(t, tc.line)
+				state := t.TempDir()
+				bin, logFile, _ := makeFakes(t, state)
+				allowRunnerExit(t, bin)
 
-		_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(installJSON), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte(
-			"kura-blue\tcid-kura-blue\n"+
-				"kura-green\tcid-kura-green\n"+
-				"runner-alice\told-runner-cid\n"+
-				"builder-alice\tcid-builder-alice\n",
-		), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(
-			"cid-kura-green\tsha256:k3\tghcr.io/emresimseeek/kura:2.4.2\n"+
-				"old-runner-cid\tsha256:c3\tlocalhost:5000/custom/builder:2.4.2\n"+
-				"cid-builder-alice\tsha256:c3\tlocalhost:5000/custom/builder:2.4.2\n",
-		), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(
-			"2026-12-28 05:00:00 +0000 UTC\tsha256:k3\tghcr.io/emresimseeek/kura\t2.4.2\tsha256:kd3\n"+
-				"2026-12-27 05:00:00 +0000 UTC\tsha256:k2\tghcr.io/emresimseeek/kura\t2.4.1\tsha256:kd2\n"+
-				"2026-12-26 05:00:00 +0000 UTC\tsha256:k1\tghcr.io/emresimseeek/kura\t2.4.0\tsha256:kd1\n"+
-				"2026-12-28 05:00:00 +0000 UTC\tsha256:c3\tlocalhost:5000/custom/builder\t2.4.2\tsha256:cd3\n"+
-				"2026-12-27 05:00:00 +0000 UTC\tsha256:c2\tlocalhost:5000/custom/builder\t2.4.1\tsha256:cd2\n"+
-				"2026-12-26 05:00:00 +0000 UTC\tsha256:c1\tlocalhost:5000/custom/builder\t2.4.0\tsha256:cd1\n",
-		), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(installJSON), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte(
+					"kura-blue\tcid-kura-blue\n"+
+						"kura-green\tcid-kura-green\n"+
+						"runner-alice\told-runner-cid\n"+
+						"builder-alice\tcid-builder-alice\n",
+				), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(
+					"cid-kura-green\tsha256:k3\tghcr.io/emresimseeek/kura:2.4.2\n"+
+						"old-runner-cid\tsha256:c3\tlocalhost:5000/custom/builder:2.4.2\n"+
+						"cid-builder-alice\tsha256:c3\tlocalhost:5000/custom/builder:2.4.2\n",
+				), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(
+					"2026-12-28 05:00:00 +0000 UTC\tsha256:k3\tghcr.io/emresimseeek/kura\t2.4.2\tsha256:kd3\n"+
+						"2026-12-27 05:00:00 +0000 UTC\tsha256:k2\tghcr.io/emresimseeek/kura\t2.4.1\tsha256:kd2\n"+
+						"2026-12-26 05:00:00 +0000 UTC\tsha256:k1\tghcr.io/emresimseeek/kura\t2.4.0\tsha256:kd1\n"+
+						"2026-12-28 05:00:00 +0000 UTC\tsha256:c3\tlocalhost:5000/custom/builder\t2.4.2\tsha256:cd3\n"+
+						"2026-12-27 05:00:00 +0000 UTC\tsha256:c2\tlocalhost:5000/custom/builder\t2.4.1\tsha256:cd2\n"+
+						"2026-12-26 05:00:00 +0000 UTC\tsha256:c1\tlocalhost:5000/custom/builder\t2.4.0\tsha256:cd1\n",
+				), 0o644)
 
-		out, err := runScript(t, dir, bin, state, nil,
-			"--dir", dir, "--runner-dir", runnerDir, "--runner-services", "runner-alice",
-			"--watch-bg", "0", "--poll-interval", "1", "--runner-wait", "5",
-		)
-		if err != nil {
-			t.Fatalf("autoupdate failed: %v\n%s", err, out)
-		}
-		rms := strings.Join(imageRmLines(mustRead(t, logFile)), "\n")
-		if !strings.Contains(rms, "image rm ghcr.io/emresimseeek/kura:2.4.0") {
-			t.Fatalf("expected server image pruned:\n%s", rms)
-		}
-		if strings.Contains(rms, "localhost:5000/custom/builder") {
-			t.Fatalf("custom builder repository must be skipped even when shared by runner:\n%s", rms)
+				out, err := runScript(t, dir, bin, state, nil,
+					"--dir", dir, "--runner-dir", runnerDir, "--runner-services", "runner-alice",
+					"--watch-bg", "0", "--poll-interval", "1", "--runner-wait", "5",
+				)
+				if err != nil {
+					t.Fatalf("autoupdate failed: %v\n%s", err, out)
+				}
+				rms := strings.Join(imageRmLines(mustRead(t, logFile)), "\n")
+				if !strings.Contains(rms, "image rm ghcr.io/emresimseeek/kura:2.4.0") {
+					t.Fatalf("expected server image pruned:\n%s", rms)
+				}
+				if strings.Contains(rms, "localhost:5000/custom/builder") {
+					t.Fatalf("custom builder repository must be skipped even when shared by runner:\n%s", rms)
+				}
+			})
 		}
 	})
 }
