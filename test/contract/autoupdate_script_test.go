@@ -1,6 +1,8 @@
 package contract
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -307,6 +309,43 @@ case "$cmd" in
 						;;
 					clean-backup)
 						printf '{"ok":true}\n'
+						;;
+					script)
+						s_ver=""
+						s_name=""
+						s_sum=0
+						while [ $# -gt 0 ]; do
+							case "$1" in
+								--version) s_ver=$2; shift 2 ;;
+								--name) s_name=$2; shift 2 ;;
+								--sum) s_sum=1; shift ;;
+								*) shift ;;
+							esac
+						done
+						if [ ! -d "$state_dir/scripts" ]; then
+							printf 'kura: release has no update script: %s for %s\n' "$s_name" "$s_ver" >&2
+							exit 1
+						fi
+						if [ -f "$state_dir/scripts/${s_ver}-${s_name}.err" ]; then
+							cat "$state_dir/scripts/${s_ver}-${s_name}.err" >&2
+							exit 1
+						fi
+						if [ "$s_sum" -eq 1 ]; then
+							f="$state_dir/scripts/${s_ver}-${s_name}.sum"
+							if [ -f "$f" ]; then
+								cat "$f"
+								exit 0
+							fi
+							printf 'kura: release has no update script: %s for %s\n' "$s_name" "$s_ver" >&2
+							exit 1
+						fi
+						f="$state_dir/scripts/${s_ver}-${s_name}"
+						if [ -f "$f" ]; then
+							cat "$f"
+							exit 0
+						fi
+						printf 'kura: release has no update script: %s for %s\n' "$s_name" "$s_ver" >&2
+						exit 1
 						;;
 				esac
 				;;
@@ -1007,6 +1046,547 @@ exec /bin/df "$@"
 					t.Fatalf("custom builder repository must be skipped even when shared by runner:\n%s", rms)
 				}
 			})
+		}
+	})
+
+	sumBytes := func(b []byte) string {
+		h := sha256.Sum256(b)
+		return hex.EncodeToString(h[:])
+	}
+
+	writeWatchingState := func(t *testing.T, dir, mode, targetVer, oldVer string) {
+		t.Helper()
+		var saved string
+		if mode == "blue-green" {
+			saved = fmt.Sprintf(
+				"PHASE=watching\nMODE=blue-green\nTARGET_VERSION=%s\nTARGET_DIGEST=%s\nOLD_VERSION=%s\nOLD_SLOT=blue\nNEW_SLOT=green\nNEW_CONTAINER_ID=cid-kura-green\nWATCH_UNTIL=%d\nUNHEALTHY_STREAK=0\nRESTART_COUNT_BASE=0\nCHANGEOVER_ALLOWED=1\nNEEDS_APPROVAL=0\n",
+				targetVer, kuraDig, oldVer, time.Now().Unix()-5,
+			)
+		} else {
+			saved = fmt.Sprintf(
+				"PHASE=watching\nMODE=single\nTARGET_VERSION=%s\nTARGET_DIGEST=%s\nOLD_VERSION=%s\nWATCH_UNTIL=%d\nUNHEALTHY_STREAK=0\nRESTART_COUNT_BASE=0\nCHANGEOVER_ALLOWED=1\nNEEDS_APPROVAL=0\n",
+				targetVer, kuraDig, oldVer, time.Now().Unix()-5,
+			)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".autoupdate-state"), []byte(saved), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("self-updates both scripts atomically, preserves mode, backups and compose/.env", func(t *testing.T) {
+		dir := copyDeploy(t, false)
+		autoPath := filepath.Join(dir, "autoupdate.sh")
+		changePath := filepath.Join(dir, "changeover.sh")
+		origAuto, _ := os.ReadFile(autoPath)
+		origChange, _ := os.ReadFile(changePath)
+		origCompose, _ := os.ReadFile(filepath.Join(dir, "compose.yaml"))
+		origEnv, _ := os.ReadFile(filepath.Join(dir, ".env"))
+		if err := os.Chmod(autoPath, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(changePath, 0o751); err != nil {
+			t.Fatal(err)
+		}
+
+		newAuto := []byte("#!/bin/sh\n# autoupdate 2.5.8\necho ok\n")
+		newChange := []byte("#!/bin/sh\n# changeover 2.5.8\necho ok\n")
+
+		state := t.TempDir()
+		bin, _, reportsFile := makeFakes(t, state)
+		scriptsDir := filepath.Join(state, "scripts")
+		if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-autoupdate.sh.sum"), []byte(sumBytes(origAuto)+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-changeover.sh.sum"), []byte(sumBytes(origChange)+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh"), newAuto, 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh"), newChange, 0o644)
+		_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\nkura-green\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":5}`), 0o644)
+		writeWatchingState(t, dir, "blue-green", "2.5.8", "2.5.7")
+
+		out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--poll-interval", "1")
+		if err != nil {
+			t.Fatalf("self-update failed: %v\n%s", err, out)
+		}
+		if got := mustRead(t, reportsFile); !strings.Contains(got, "--state installed --version 2.5.8") {
+			t.Fatalf("expected installed report, got:\n%s", got)
+		}
+		if got, _ := os.ReadFile(autoPath); string(got) != string(newAuto) {
+			t.Fatalf("autoupdate.sh not updated: %q", string(got))
+		}
+		if got, _ := os.ReadFile(changePath); string(got) != string(newChange) {
+			t.Fatalf("changeover.sh not updated: %q", string(got))
+		}
+		if got, _ := os.ReadFile(autoPath + ".old"); string(got) != string(origAuto) {
+			t.Fatalf("autoupdate.sh.old does not match previous script")
+		}
+		if got, _ := os.ReadFile(changePath + ".old"); string(got) != string(origChange) {
+			t.Fatalf("changeover.sh.old does not match previous script")
+		}
+		if fi, err := os.Stat(autoPath); err != nil || fi.Mode().Perm() != 0o750 {
+			t.Fatalf("autoupdate.sh mode = %o (err=%v), want 0750", fi.Mode().Perm(), err)
+		}
+		if fi, err := os.Stat(changePath); err != nil || fi.Mode().Perm() != 0o751 {
+			t.Fatalf("changeover.sh mode = %o (err=%v), want 0751", fi.Mode().Perm(), err)
+		}
+		notePath := filepath.Join(dir, ".autoupdate-script-sums")
+		note := mustRead(t, notePath)
+		if !strings.Contains(note, "autoupdate.sh="+sumBytes(newAuto)) || !strings.Contains(note, "changeover.sh="+sumBytes(newChange)) {
+			t.Fatalf("unexpected .autoupdate-script-sums:\n%s", note)
+		}
+		if fi, err := os.Stat(notePath); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf(".autoupdate-script-sums mode = %o (err=%v), want 0600", fi.Mode().Perm(), err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, "compose.yaml")); string(got) != string(origCompose) {
+			t.Fatalf("compose.yaml was modified")
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, ".env")); string(got) != string(origEnv) {
+			t.Fatalf(".env was modified")
+		}
+		if matches, _ := filepath.Glob(filepath.Join(dir, ".autoupdate-scripts.tmp.*")); len(matches) != 0 {
+			t.Fatalf("leftover temp dir: %v", matches)
+		}
+	})
+
+	t.Run("self-update uses recorded hash after a skipped renewal", func(t *testing.T) {
+		dir := copyDeploy(t, false)
+		autoPath := filepath.Join(dir, "autoupdate.sh")
+		changePath := filepath.Join(dir, "changeover.sh")
+		origAuto, _ := os.ReadFile(autoPath)
+		origChange, _ := os.ReadFile(changePath)
+		note := fmt.Sprintf("autoupdate.sh=%s\nchangeover.sh=%s\n", sumBytes(origAuto), sumBytes(origChange))
+		_ = os.WriteFile(filepath.Join(dir, ".autoupdate-script-sums"), []byte(note), 0o600)
+
+		newAuto := []byte("#!/bin/sh\n# autoupdate 2.5.9\n")
+		newChange := []byte("#!/bin/sh\n# changeover 2.5.9\n")
+		state := t.TempDir()
+		bin, _, _ := makeFakes(t, state)
+		scriptsDir := filepath.Join(state, "scripts")
+		_ = os.MkdirAll(scriptsDir, 0o755)
+		// Deliberately set 2.5.8 signed sums to something different (simulating failed 2.5.8 renewal).
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh.sum"), []byte(strings.Repeat("1", 64)+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh.sum"), []byte(strings.Repeat("2", 64)+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.9-autoupdate.sh"), newAuto, 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.9-changeover.sh"), newChange, 0o644)
+		_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\nkura-green\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":5}`), 0o644)
+		writeWatchingState(t, dir, "blue-green", "2.5.9", "2.5.8")
+
+		out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--poll-interval", "1")
+		if err != nil {
+			t.Fatalf("skipped-renewal self-update failed: %v\n%s", err, out)
+		}
+		if got, _ := os.ReadFile(autoPath); string(got) != string(newAuto) {
+			t.Fatalf("expected autoupdate.sh updated via recorded hash")
+		}
+		if got, _ := os.ReadFile(changePath); string(got) != string(newChange) {
+			t.Fatalf("expected changeover.sh updated via recorded hash")
+		}
+	})
+
+	t.Run("self-update remembers signed scripts across a skipped renewal without a note", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			failFirst   bool
+			olderChange bool
+			wantWarn    string
+		}{
+			{
+				name:     "second script download fails",
+				wantWarn: "could not fetch changeover.sh for 2.5.8",
+			},
+			{
+				name:      "first script download fails",
+				failFirst: true,
+				wantWarn:  "could not fetch autoupdate.sh for 2.5.8",
+			},
+			{
+				name:        "older changeover.sh replaced before next release",
+				olderChange: true,
+				wantWarn:    "changeover.sh was changed by hand",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := copyDeploy(t, false)
+				autoPath := filepath.Join(dir, "autoupdate.sh")
+				changePath := filepath.Join(dir, "changeover.sh")
+				origAuto, _ := os.ReadFile(autoPath)
+				origChange, _ := os.ReadFile(changePath)
+				change258 := []byte("#!/bin/sh\n# changeover 2.5.8\n")
+				newAuto := []byte("#!/bin/sh\n# autoupdate 2.5.9\n")
+				newChange := []byte("#!/bin/sh\n# changeover 2.5.9\n")
+				notePath := filepath.Join(dir, ".autoupdate-script-sums")
+
+				state := t.TempDir()
+				bin, _, _ := makeFakes(t, state)
+				scriptsDir := filepath.Join(state, "scripts")
+				_ = os.MkdirAll(scriptsDir, 0o755)
+				_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-autoupdate.sh.sum"), []byte(sumBytes(origAuto)+"\n"), 0o644)
+				if tc.olderChange {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-changeover.sh.sum"), []byte(strings.Repeat("e", 64)+"\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh"), change258, 0o644)
+				} else {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-changeover.sh.sum"), []byte(sumBytes(origChange)+"\n"), 0o644)
+					if tc.failFirst {
+						_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh.err"), []byte("kura: download autoupdate.sh for 2.5.8: connection reset\n"), 0o644)
+						_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh"), change258, 0o644)
+					} else {
+						_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh.err"), []byte("kura: download changeover.sh for 2.5.8: connection reset\n"), 0o644)
+					}
+				}
+				if !tc.failFirst {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh"), []byte("#!/bin/sh\n# autoupdate 2.5.8\n"), 0o644)
+				}
+				_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh.sum"), []byte(strings.Repeat("1", 64)+"\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh.sum"), []byte(sumBytes(change258)+"\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.9-autoupdate.sh"), newAuto, 0o644)
+				_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.9-changeover.sh"), newChange, 0o644)
+				_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\nkura-green\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":5}`), 0o644)
+
+				// First update (2.5.7 -> 2.5.8) starts without a note and skips renewal.
+				writeWatchingState(t, dir, "blue-green", "2.5.8", "2.5.7")
+				out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--poll-interval", "1")
+				if err != nil {
+					t.Fatalf("first skipped renewal must not fail update: %v\n%s", err, out)
+				}
+				if !strings.Contains(out, tc.wantWarn) {
+					t.Fatalf("expected warning %q, got:\n%s", tc.wantWarn, out)
+				}
+				if got, _ := os.ReadFile(autoPath); string(got) != string(origAuto) {
+					t.Fatalf("autoupdate.sh must remain unchanged after first run")
+				}
+				if got, _ := os.ReadFile(changePath); string(got) != string(origChange) {
+					t.Fatalf("changeover.sh must remain unchanged after first run")
+				}
+				if _, err := os.Stat(autoPath + ".old"); !os.IsNotExist(err) {
+					t.Fatalf("unexpected autoupdate.sh.old after skipped renewal")
+				}
+				note1 := mustRead(t, notePath)
+				if !strings.Contains(note1, "autoupdate.sh="+sumBytes(origAuto)) {
+					t.Fatalf("expected autoupdate.sh hash recorded after first run, got:\n%s", note1)
+				}
+				if fi, err := os.Stat(notePath); err != nil || fi.Mode().Perm() != 0o600 {
+					t.Fatalf(".autoupdate-script-sums mode = %o (err=%v), want 0600", fi.Mode().Perm(), err)
+				}
+				if tc.olderChange {
+					if strings.Contains(note1, "changeover.sh=") {
+						t.Fatalf("unrecognized changeover.sh must not be recorded:\n%s", note1)
+					}
+					// Owner replaces the older changeover.sh with the signed 2.5.8 copy.
+					writeProgram(t, changePath, change258)
+				} else if !strings.Contains(note1, "changeover.sh="+sumBytes(origChange)) {
+					t.Fatalf("expected changeover.sh hash recorded after first run, got:\n%s", note1)
+				}
+
+				// Second update (2.5.8 -> 2.5.9) must replace both untouched scripts.
+				writeWatchingState(t, dir, "blue-green", "2.5.9", "2.5.8")
+				out, err = runScript(t, dir, bin, state, nil, "--dir", dir, "--poll-interval", "1")
+				if err != nil {
+					t.Fatalf("second update failed: %v\n%s", err, out)
+				}
+				if got, _ := os.ReadFile(autoPath); string(got) != string(newAuto) {
+					t.Fatalf("expected autoupdate.sh updated to 2.5.9, output:\n%s", out)
+				}
+				if got, _ := os.ReadFile(changePath); string(got) != string(newChange) {
+					t.Fatalf("expected changeover.sh updated to 2.5.9, output:\n%s", out)
+				}
+				if got, _ := os.ReadFile(autoPath + ".old"); string(got) != string(origAuto) {
+					t.Fatalf("autoupdate.sh.old does not match previous script")
+				}
+				wantPrevChange := origChange
+				if tc.olderChange {
+					wantPrevChange = change258
+				}
+				if got, _ := os.ReadFile(changePath + ".old"); string(got) != string(wantPrevChange) {
+					t.Fatalf("changeover.sh.old does not match previous script")
+				}
+				note2 := mustRead(t, notePath)
+				if !strings.Contains(note2, "autoupdate.sh="+sumBytes(newAuto)) || !strings.Contains(note2, "changeover.sh="+sumBytes(newChange)) {
+					t.Fatalf("expected .autoupdate-script-sums updated to 2.5.9:\n%s", note2)
+				}
+			})
+		}
+	})
+
+	t.Run("self-update replaces scripts matching signed old release despite stale note", func(t *testing.T) {
+		dir := copyDeploy(t, false)
+		autoPath := filepath.Join(dir, "autoupdate.sh")
+		changePath := filepath.Join(dir, "changeover.sh")
+		origAuto, _ := os.ReadFile(autoPath)
+		origChange, _ := os.ReadFile(changePath)
+		// Stale note from 2.5.8; on-disk files are the signed 2.5.9 scripts.
+		staleNote := fmt.Sprintf("autoupdate.sh=%s\nchangeover.sh=%s\n", strings.Repeat("a", 64), strings.Repeat("b", 64))
+		notePath := filepath.Join(dir, ".autoupdate-script-sums")
+		_ = os.WriteFile(notePath, []byte(staleNote), 0o600)
+
+		newAuto := []byte("#!/bin/sh\n# autoupdate 2.6.0\n")
+		newChange := []byte("#!/bin/sh\n# changeover 2.6.0\n")
+		state := t.TempDir()
+		bin, _, _ := makeFakes(t, state)
+		scriptsDir := filepath.Join(state, "scripts")
+		_ = os.MkdirAll(scriptsDir, 0o755)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.9-autoupdate.sh.sum"), []byte(sumBytes(origAuto)+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.9-changeover.sh.sum"), []byte(sumBytes(origChange)+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.6.0-autoupdate.sh"), newAuto, 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.6.0-changeover.sh"), newChange, 0o644)
+		_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\nkura-green\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":5}`), 0o644)
+		writeWatchingState(t, dir, "blue-green", "2.6.0", "2.5.9")
+
+		out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--poll-interval", "1")
+		if err != nil {
+			t.Fatalf("stale-note self-update failed: %v\n%s", err, out)
+		}
+		if got, _ := os.ReadFile(autoPath); string(got) != string(newAuto) {
+			t.Fatalf("expected autoupdate.sh replaced via signed old release")
+		}
+		if got, _ := os.ReadFile(changePath); string(got) != string(newChange) {
+			t.Fatalf("expected changeover.sh replaced via signed old release")
+		}
+		note := mustRead(t, notePath)
+		if !strings.Contains(note, "autoupdate.sh="+sumBytes(newAuto)) || !strings.Contains(note, "changeover.sh="+sumBytes(newChange)) {
+			t.Fatalf("expected .autoupdate-script-sums updated to 2.6.0:\n%s", note)
+		}
+	})
+
+	t.Run("self-update warns and keeps both scripts untouched on any failure", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			setup       func(t *testing.T, dir, scriptsDir string, origAuto, origChange []byte)
+			noScripts   bool
+			wantOut     string
+			wantNotWarn bool
+		}{
+			{
+				name:        "release without scripts",
+				noScripts:   true,
+				wantOut:     "does not include signed update scripts",
+				wantNotWarn: true,
+			},
+			{
+				name: "second script missing",
+				setup: func(t *testing.T, dir, scriptsDir string, origAuto, origChange []byte) {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-autoupdate.sh.sum"), []byte(sumBytes(origAuto)+"\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh"), []byte("#!/bin/sh\necho new\n"), 0o644)
+				},
+				wantOut:     "does not include signed update scripts",
+				wantNotWarn: true,
+			},
+			{
+				name: "second script missing after compose warning",
+				setup: func(t *testing.T, dir, scriptsDir string, origAuto, origChange []byte) {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-autoupdate.sh.sum"), []byte(sumBytes(origAuto)+"\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh"), []byte("#!/bin/sh\necho new\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh.err"), []byte("time=\"2026-12-28T12:00:00Z\" level=warning msg=\"The \\\"FOO\\\" variable is not set.\"\nkura: release has no update script: changeover.sh for 2.5.8\n"), 0o644)
+				},
+				wantOut:     "does not include signed update scripts",
+				wantNotWarn: true,
+			},
+			{
+				name: "bad signature on second script",
+				setup: func(t *testing.T, dir, scriptsDir string, origAuto, origChange []byte) {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-autoupdate.sh.sum"), []byte(sumBytes(origAuto)+"\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh"), []byte("#!/bin/sh\necho new\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh.err"), []byte("kura: release verification failed: bad signature\n"), 0o644)
+				},
+				wantOut: "release verification failed",
+			},
+			{
+				name: "wrong hash on second script",
+				setup: func(t *testing.T, dir, scriptsDir string, origAuto, origChange []byte) {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-autoupdate.sh.sum"), []byte(sumBytes(origAuto)+"\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh"), []byte("#!/bin/sh\necho new\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh.err"), []byte("kura: release verification failed: changeover.sh SHA-256 checksum mismatch\n"), 0o644)
+				},
+				wantOut: "checksum mismatch",
+			},
+			{
+				name: "empty script",
+				setup: func(t *testing.T, dir, scriptsDir string, origAuto, origChange []byte) {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-autoupdate.sh.sum"), []byte(sumBytes(origAuto)+"\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh"), []byte("#!/bin/sh\necho new\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh"), []byte{}, 0o644)
+				},
+				wantOut: "is empty",
+			},
+			{
+				name: "syntax error in second script",
+				setup: func(t *testing.T, dir, scriptsDir string, origAuto, origChange []byte) {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-autoupdate.sh.sum"), []byte(sumBytes(origAuto)+"\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh"), []byte("#!/bin/sh\necho new\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh"), []byte("#!/bin/sh\nif then fi (\n"), 0o644)
+				},
+				wantOut: "failed syntax check",
+			},
+			{
+				name: "changed by hand with note",
+				setup: func(t *testing.T, dir, scriptsDir string, origAuto, origChange []byte) {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh"), []byte("#!/bin/sh\necho new\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh"), []byte("#!/bin/sh\necho new\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-changeover.sh.sum"), []byte(strings.Repeat("e", 64)+"\n"), 0o644)
+					note := fmt.Sprintf("autoupdate.sh=%s\nchangeover.sh=%s\n", sumBytes(origAuto), strings.Repeat("f", 64))
+					_ = os.WriteFile(filepath.Join(dir, ".autoupdate-script-sums"), []byte(note), 0o600)
+				},
+				wantOut: "changeover.sh was changed by hand",
+			},
+			{
+				name: "changed by hand without note",
+				setup: func(t *testing.T, dir, scriptsDir string, origAuto, origChange []byte) {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh"), []byte("#!/bin/sh\necho new\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh"), []byte("#!/bin/sh\necho new\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-autoupdate.sh.sum"), []byte(sumBytes(origAuto)+"\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-changeover.sh.sum"), []byte(strings.Repeat("e", 64)+"\n"), 0o644)
+				},
+				wantOut: "does not match the signed 2.5.7 or 2.5.8 release",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := copyDeploy(t, false)
+				autoPath := filepath.Join(dir, "autoupdate.sh")
+				changePath := filepath.Join(dir, "changeover.sh")
+				origAuto, _ := os.ReadFile(autoPath)
+				origChange, _ := os.ReadFile(changePath)
+				origCompose, _ := os.ReadFile(filepath.Join(dir, "compose.yaml"))
+				origEnv, _ := os.ReadFile(filepath.Join(dir, ".env"))
+
+				state := t.TempDir()
+				bin, _, _ := makeFakes(t, state)
+				if !tc.noScripts {
+					scriptsDir := filepath.Join(state, "scripts")
+					_ = os.MkdirAll(scriptsDir, 0o755)
+					tc.setup(t, dir, scriptsDir, origAuto, origChange)
+				}
+				_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\nkura-green\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":5}`), 0o644)
+				writeWatchingState(t, dir, "blue-green", "2.5.8", "2.5.7")
+
+				out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--poll-interval", "1")
+				if err != nil {
+					t.Fatalf("script failure must not fail update: %v\n%s", err, out)
+				}
+				if !strings.Contains(out, tc.wantOut) {
+					t.Fatalf("expected output containing %q, got:\n%s", tc.wantOut, out)
+				}
+				if tc.wantNotWarn && strings.Count(out, "does not include signed update scripts") != 1 {
+					t.Fatalf("expected single info line for missing scripts, got:\n%s", out)
+				}
+				if got, _ := os.ReadFile(autoPath); string(got) != string(origAuto) {
+					t.Fatalf("autoupdate.sh must not be changed")
+				}
+				if got, _ := os.ReadFile(changePath); string(got) != string(origChange) {
+					t.Fatalf("changeover.sh must not be changed")
+				}
+				if got, _ := os.ReadFile(filepath.Join(dir, "compose.yaml")); string(got) != string(origCompose) {
+					t.Fatalf("compose.yaml was modified")
+				}
+				if got, _ := os.ReadFile(filepath.Join(dir, ".env")); string(got) != string(origEnv) {
+					t.Fatalf(".env was modified")
+				}
+				if _, err := os.Stat(autoPath + ".old"); !os.IsNotExist(err) {
+					t.Fatalf("unexpected backup created when nothing swapped")
+				}
+			})
+		}
+	})
+
+	t.Run("self-update records hash when matching new release and runs before failing runner update", func(t *testing.T) {
+		// Already matches new release without a note (old release before 2.5.7 has no script sums).
+		dir := copyDeploy(t, false)
+		autoPath := filepath.Join(dir, "autoupdate.sh")
+		changePath := filepath.Join(dir, "changeover.sh")
+		origAuto, _ := os.ReadFile(autoPath)
+		origChange, _ := os.ReadFile(changePath)
+		state := t.TempDir()
+		bin, _, _ := makeFakes(t, state)
+		scriptsDir := filepath.Join(state, "scripts")
+		_ = os.MkdirAll(scriptsDir, 0o755)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-autoupdate.sh"), origAuto, 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-changeover.sh"), origChange, 0o644)
+		_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\nkura-green\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":5}`), 0o644)
+		writeWatchingState(t, dir, "blue-green", "2.5.7", "2.5.6")
+
+		out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--poll-interval", "1")
+		if err != nil {
+			t.Fatalf("matching new release failed: %v\n%s", err, out)
+		}
+		if _, err := os.Stat(autoPath + ".old"); !os.IsNotExist(err) {
+			t.Fatalf("must not rewrite/backup script already matching target release")
+		}
+		if got := mustRead(t, filepath.Join(dir, ".autoupdate-script-sums")); !strings.Contains(got, "autoupdate.sh="+sumBytes(origAuto)) || !strings.Contains(got, "changeover.sh="+sumBytes(origChange)) {
+			t.Fatalf("expected .autoupdate-script-sums recorded:\n%s", got)
+		}
+
+		// Failing runner update (exit 1) still updates scripts beforehand.
+		dir2 := copyDeploy(t, false)
+		runnerDir := setupRunner(t, "")
+		autoPath2 := filepath.Join(dir2, "autoupdate.sh")
+		changePath2 := filepath.Join(dir2, "changeover.sh")
+		origAuto2, _ := os.ReadFile(autoPath2)
+		origChange2, _ := os.ReadFile(changePath2)
+		newAuto := []byte("#!/bin/sh\n# autoupdate 2.5.8\n")
+		newChange := []byte("#!/bin/sh\n# changeover 2.5.8\n")
+		state2 := t.TempDir()
+		bin2, _, _ := makeFakes(t, state2)
+		scriptsDir2 := filepath.Join(state2, "scripts")
+		_ = os.MkdirAll(scriptsDir2, 0o755)
+		_ = os.WriteFile(filepath.Join(scriptsDir2, "2.5.7-autoupdate.sh.sum"), []byte(sumBytes(origAuto2)+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir2, "2.5.7-changeover.sh.sum"), []byte(sumBytes(origChange2)+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir2, "2.5.8-autoupdate.sh"), newAuto, 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir2, "2.5.8-changeover.sh"), newChange, 0o644)
+		_ = os.WriteFile(filepath.Join(state2, "running"), []byte("proxy\ndb\nkura-blue\nkura-green\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(state2, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":5}`), 0o644)
+		writeWatchingState(t, dir2, "blue-green", "2.5.8", "2.5.7")
+
+		if _, err := runScript(t, dir2, bin2, state2, []string{"FAKE_RUNNER_PULL_EXIT=1"},
+			"--dir", dir2, "--runner-dir", runnerDir, "--runner-services", "runner-alice", "--poll-interval", "1", "--runner-wait", "5",
+		); err == nil {
+			t.Fatal("expected failure from runner update")
+		}
+		if got, _ := os.ReadFile(autoPath2); string(got) != string(newAuto) {
+			t.Fatalf("expected autoupdate.sh updated before failing runner update")
+		}
+		if got, _ := os.ReadFile(changePath2); string(got) != string(newChange) {
+			t.Fatalf("expected changeover.sh updated before failing runner update")
+		}
+	})
+
+	t.Run("single mode without changeover.sh updates only autoupdate.sh", func(t *testing.T) {
+		dir := copyDeploy(t, true)
+		_ = os.Remove(filepath.Join(dir, "changeover.sh"))
+		autoPath := filepath.Join(dir, "autoupdate.sh")
+		origAuto, _ := os.ReadFile(autoPath)
+		origCompose, _ := os.ReadFile(filepath.Join(dir, "compose.yaml"))
+		origEnv, _ := os.ReadFile(filepath.Join(dir, ".env"))
+		newAuto := []byte("#!/bin/sh\n# single autoupdate 2.5.8\n")
+
+		state := t.TempDir()
+		bin, _, _ := makeFakes(t, state)
+		scriptsDir := filepath.Join(state, "scripts")
+		_ = os.MkdirAll(scriptsDir, 0o755)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-autoupdate.sh.sum"), []byte(sumBytes(origAuto)+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh"), newAuto, 0o644)
+		_ = os.WriteFile(filepath.Join(state, "running"), []byte("kura\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":5}`), 0o644)
+		writeWatchingState(t, dir, "single", "2.5.8", "2.5.7")
+
+		out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--poll-interval", "1")
+		if err != nil {
+			t.Fatalf("single-mode self-update failed: %v\n%s", err, out)
+		}
+		if got, _ := os.ReadFile(autoPath); string(got) != string(newAuto) {
+			t.Fatalf("autoupdate.sh not updated in single mode")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "changeover.sh")); !os.IsNotExist(err) {
+			t.Fatalf("single mode without changeover.sh must not create changeover.sh")
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, "compose.yaml")); string(got) != string(origCompose) {
+			t.Fatalf("compose.yaml was modified")
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, ".env")); string(got) != string(origEnv) {
+			t.Fatalf(".env was modified")
 		}
 	})
 }
