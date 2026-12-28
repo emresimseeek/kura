@@ -11,6 +11,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 - `ask_question` now accepts a list of up to 10 people and connected agents in `to` (REST: `to_user_ids` beside `to_user_id`, both together refused), storing multiple receivers in `question_receivers` and adding `questions.wait_for` (`0065_question_receivers.sql`, add-only; single-receiver questions keep living in `questions.to_user` and look unchanged). The first answer ends the question for all, clearing it from Needs you, waiting notices, and wakes of the others while staying readable in Conversations; each receiver tracks its own `seen_at`, `seen_by`, and `delivery` in `receivers` (and Conversations adds `to_ids`). Asking back does not set `waits_for_asker` or wake the other receivers, passing on a multi-receiver question is refused, withdrawing ends it for all, and plans keep one receiver.
 
+### Fixed
+
+- Directed wake items (questions, plans, answers, notifications, messages, and mentions) never wake a session working in the repository of another project when the item's project has at least one connected repository or repository address under **Project settings → Code** (not even after 2 minutes or on a retry). The last writer of the conversation, the holder of the issue, and sessions without a repository still wake as before, and projects without any repository keep their previous behavior. `delivery` in `ask_question`, `get_task`, **Conversations**, and `message_agent` follows the same rule (reporting `asleep` when the only open session is in another repository), while the members page stays unchanged. Nobody has to run the setup command again.
+
 ## [2.5.3] - 2026-12-28
 
 **When you update:**

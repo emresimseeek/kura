@@ -86,6 +86,95 @@ func (rs wakeRepoSet) matches(sessionRepo string) bool {
 	return rs.exact[sHost+"/"+sPath] || rs.anyHost[sPath]
 }
 
+// wakeTarget holds the project repositories and conversation-specific sessions
+// (last writer and issue holder) used to decide whether an open session can take
+// a directed wake item.
+type wakeTarget struct {
+	repos  wakeRepoSet
+	writer *wakeWriter
+	holder *wakeHolder
+}
+
+// wakeSessionEligible reports whether sess may wake a directed entry for target.
+// The conversation's last writer and the issue holder stay eligible in any folder,
+// a project without repositories accepts any open session, and a project with
+// repositories accepts only a session in one of its repositories or without one.
+func wakeSessionEligible(sess wakeOpenSession, t wakeTarget) bool {
+	if t.writer != nil && sess.ConnectionID == t.writer.ConnectionID && sess.SessionID == t.writer.SessionID {
+		return true
+	}
+	if t.holder != nil && sess.ConnectionID == t.holder.writer.ConnectionID && sess.SessionID == t.holder.writer.SessionID {
+		return true
+	}
+	if t.repos.empty() {
+		return true
+	}
+	return sess.Repo == "" || t.repos.matches(sess.Repo)
+}
+
+func loadProjectWakeRepos(ctx context.Context, q *store.Q, projectIDs []string) (map[string]wakeRepoSet, error) {
+	reposByProject := map[string]wakeRepoSet{}
+	uniq := uniqueNonEmpty(projectIDs)
+	if len(uniq) == 0 {
+		return reposByProject, nil
+	}
+	addRepo := func(pid, raw string, isGitHub bool) {
+		norm := normalizeWakeRepo(raw)
+		if norm == "" {
+			return
+		}
+		if isGitHub {
+			if host, path := splitWakeRepo(norm); host == "" {
+				norm = "github.com/" + path
+			}
+		}
+		set := reposByProject[pid]
+		set.add(norm)
+		reposByProject[pid] = set
+	}
+	for chunk := range slices.Chunk(uniq, 500) {
+		var repoRows []struct {
+			ProjectID string `db:"project_id"`
+			Name      string `db:"name"`
+		}
+		if err := q.SelectIn(ctx, &repoRows, `SELECT pr.project_id, LOWER(gr.name) AS name
+			FROM project_repos pr
+			JOIN git_repos gr ON gr.id = pr.repo_id
+			WHERE pr.enabled AND pr.project_id IN (?)`, chunk); err != nil {
+			return nil, err
+		}
+		for _, r := range repoRows {
+			addRepo(r.ProjectID, r.Name, true)
+		}
+		var oldRows []struct {
+			ProjectID string `db:"project_id"`
+			Name      string `db:"name"`
+		}
+		if err := q.SelectIn(ctx, &oldRows, `SELECT pr.project_id, LOWER(grn.name) AS name
+			FROM project_repos pr
+			JOIN git_repo_names grn ON grn.repo_id = pr.repo_id
+			WHERE pr.enabled AND pr.project_id IN (?)`, chunk); err != nil {
+			return nil, err
+		}
+		for _, r := range oldRows {
+			addRepo(r.ProjectID, r.Name, true)
+		}
+		var addrRows []struct {
+			ProjectID string `db:"project_id"`
+			Address   string `db:"address"`
+		}
+		if err := q.SelectIn(ctx, &addrRows, `SELECT project_id, address
+			FROM project_repo_addresses
+			WHERE project_id IN (?)`, chunk); err != nil {
+			return nil, err
+		}
+		for _, r := range addrRows {
+			addRepo(r.ProjectID, r.Address, false)
+		}
+	}
+	return reposByProject, nil
+}
+
 // WakeKeyStatus describes whether a connection has a wake key without exposing its secret.
 type WakeKeyStatus struct {
 	Exists       bool    `json:"exists"`
@@ -1190,30 +1279,44 @@ func betterConnReach(a, b connReachEntry) bool {
 	return a.id > b.id
 }
 
-// connectionReach decides how each valid connection of userIDs can be reached ("listening",
-// "asleep", or "no_hook"), grouped per user and program (without version). When workspaceID or
-// projectID is set, limited keys count only when they can reach that scope.
-func (s *Service) connectionReach(ctx context.Context, q *store.Q, userIDs []string, workspaceID, projectID string, nowMs int64) (map[string][]ProgramReach, error) {
-	out := map[string][]ProgramReach{}
+type reachKeyRow struct {
+	ID             string  `db:"id"`
+	UserID         string  `db:"user_id"`
+	Limited        bool    `db:"limited"`
+	LastUsedAt     *int64  `db:"last_used_at"`
+	LastUsedClient string  `db:"last_used_client"`
+	CreatedAt      int64   `db:"created_at"`
+	UserProgram    *string `db:"user_program"`
+}
+
+type connectionReachData struct {
+	keysByUser    map[string][]reachKeyRow
+	hasWakeKey    map[string]bool
+	openByConn    map[string][]wakeOpenSession
+	namedPrograms map[string]map[string]bool
+	knownPrograms map[string]map[string]bool
+}
+
+// loadConnectionReachData loads valid connections, wake keys, open sessions, and program
+// hints for userIDs in batches so callers can evaluate per-conversation eligibility in memory.
+func (s *Service) loadConnectionReachData(ctx context.Context, q *store.Q, userIDs []string, workspaceID, projectID string, nowMs int64) (*connectionReachData, error) {
+	data := &connectionReachData{
+		keysByUser:    map[string][]reachKeyRow{},
+		hasWakeKey:    map[string]bool{},
+		openByConn:    map[string][]wakeOpenSession{},
+		namedPrograms: map[string]map[string]bool{},
+		knownPrograms: map[string]map[string]bool{},
+	}
 	uniqUsers := uniqueNonEmpty(userIDs)
 	if len(uniqUsers) == 0 {
-		return out, nil
+		return data, nil
 	}
-	type keyRow struct {
-		ID             string  `db:"id"`
-		UserID         string  `db:"user_id"`
-		Limited        bool    `db:"limited"`
-		LastUsedAt     *int64  `db:"last_used_at"`
-		LastUsedClient string  `db:"last_used_client"`
-		CreatedAt      int64   `db:"created_at"`
-		UserProgram    *string `db:"user_program"`
-	}
-	var keys []keyRow
+	var keys []reachKeyRow
 	for chunk := range slices.Chunk(uniqUsers, 500) {
 		var f filter
 		f.in("k.user_id", chunk)
 		args := append(slices.Clone(f.args), nowMs)
-		var part []keyRow
+		var part []reachKeyRow
 		if err := q.Select(ctx, &part, `SELECT k.id, k.user_id, k.limited, k.last_used_at, k.last_used_client, k.created_at, u.program AS user_program
 			FROM api_keys k
 			JOIN users u ON u.id = k.user_id
@@ -1229,7 +1332,7 @@ func (s *Service) connectionReach(ctx context.Context, q *store.Q, userIDs []str
 		keys = append(keys, part...)
 	}
 	if len(keys) == 0 {
-		return out, nil
+		return data, nil
 	}
 	checkScope := workspaceID != "" || projectID != ""
 	var limitedIDs []string
@@ -1273,11 +1376,11 @@ func (s *Service) connectionReach(ctx context.Context, q *store.Q, userIDs []str
 		}
 		kept = append(kept, k)
 		connIDs = append(connIDs, k.ID)
+		data.keysByUser[k.UserID] = append(data.keysByUser[k.UserID], k)
 	}
 	if len(kept) == 0 {
-		return out, nil
+		return data, nil
 	}
-	hasWakeKey := map[string]bool{}
 	var wakeConnIDs []string
 	for chunk := range slices.Chunk(uniqueNonEmpty(connIDs), 500) {
 		var found []string
@@ -1285,13 +1388,12 @@ func (s *Service) connectionReach(ctx context.Context, q *store.Q, userIDs []str
 			return nil, err
 		}
 		for _, id := range found {
-			if !hasWakeKey[id] {
-				hasWakeKey[id] = true
+			if !data.hasWakeKey[id] {
+				data.hasWakeKey[id] = true
 				wakeConnIDs = append(wakeConnIDs, id)
 			}
 		}
 	}
-	listening := map[string]bool{}
 	for chunk := range slices.Chunk(wakeConnIDs, 500) {
 		var f filter
 		f.in("k.id", chunk)
@@ -1300,11 +1402,9 @@ func (s *Service) connectionReach(ctx context.Context, q *store.Q, userIDs []str
 			return nil, err
 		}
 		for _, sess := range open {
-			listening[sess.ConnectionID] = true
+			data.openByConn[sess.ConnectionID] = append(data.openByConn[sess.ConnectionID], sess)
 		}
 	}
-	namedPrograms := map[string]map[string]bool{}
-	knownPrograms := map[string]map[string]bool{}
 	addProgram := func(m map[string]map[string]bool, userID, prog string) {
 		if prog == "" {
 			return
@@ -1320,13 +1420,13 @@ func (s *Service) connectionReach(ctx context.Context, q *store.Q, userIDs []str
 		if said != "" {
 			if rec := recordedClient(said, Client{}); rec.Name != "" {
 				progID, _ := rec.program()
-				addProgram(namedPrograms, k.UserID, progID)
-				addProgram(knownPrograms, k.UserID, progID)
+				addProgram(data.namedPrograms, k.UserID, progID)
+				addProgram(data.knownPrograms, k.UserID, progID)
 				continue
 			}
 		}
 		if userProg := strings.ToLower(strings.TrimSpace(deref(k.UserProgram))); userProg != "" {
-			addProgram(knownPrograms, k.UserID, userProg)
+			addProgram(data.knownPrograms, k.UserID, userProg)
 			fallbackUsers = append(fallbackUsers, k.UserID)
 		}
 	}
@@ -1340,9 +1440,17 @@ func (s *Service) connectionReach(ctx context.Context, q *store.Q, userIDs []str
 				return nil, err
 			}
 			for _, r := range rows {
-				addProgram(knownPrograms, r.AgentID, strings.ToLower(strings.TrimSpace(r.Program)))
+				addProgram(data.knownPrograms, r.AgentID, strings.ToLower(strings.TrimSpace(r.Program)))
 			}
 		}
+	}
+	return data, nil
+}
+
+func (d *connectionReachData) forUsers(userIDs []string, wt *wakeTarget) map[string][]ProgramReach {
+	out := map[string][]ProgramReach{}
+	if d == nil {
+		return out
 	}
 	type progKey struct{ userID, key string }
 	type grouped struct {
@@ -1351,44 +1459,53 @@ func (s *Service) connectionReach(ctx context.Context, q *store.Q, userIDs []str
 	}
 	byGroup := map[progKey]grouped{}
 	keysByUser := map[string][]string{}
-	for _, k := range kept {
-		userProg := strings.ToLower(strings.TrimSpace(deref(k.UserProgram)))
-		// Never let an HTTP-library or unnamed connection override a connection that named its
-		// program, or take the account's program when the account has more than one program.
-		allowFallback := userProg != "" && len(knownPrograms[k.UserID]) <= 1 && !namedPrograms[k.UserID][userProg]
-		progID, name := clientProgram(k.LastUsedClient, k.UserProgram, allowFallback)
-		key := progID
-		if key == "" {
-			key = strings.ToLower(name)
-		}
-		reach := ReachNoHook
-		if listening[k.ID] {
-			reach = ReachListening
-		} else if hasWakeKey[k.ID] {
-			reach = ReachAsleep
-		}
-		entry := connReachEntry{
-			id:         k.ID,
-			program:    progID,
-			name:       name,
-			lastUsedAt: k.LastUsedAt,
-			createdAt:  k.CreatedAt,
-			reach:      reach,
-		}
-		pk := progKey{userID: k.UserID, key: key}
-		cur, exists := byGroup[pk]
-		if !exists {
-			cur = grouped{best: entry, lastUse: k.LastUsedAt}
-			keysByUser[k.UserID] = append(keysByUser[k.UserID], key)
-		} else {
-			if betterConnReach(entry, cur.best) {
-				cur.best = entry
+	for _, userID := range uniqueNonEmpty(userIDs) {
+		for _, k := range d.keysByUser[userID] {
+			userProg := strings.ToLower(strings.TrimSpace(deref(k.UserProgram)))
+			// Never let an HTTP-library or unnamed connection override a connection that named its
+			// program, or take the account's program when the account has more than one program.
+			allowFallback := userProg != "" && len(d.knownPrograms[k.UserID]) <= 1 && !d.namedPrograms[k.UserID][userProg]
+			progID, name := clientProgram(k.LastUsedClient, k.UserProgram, allowFallback)
+			key := progID
+			if key == "" {
+				key = strings.ToLower(name)
 			}
-			if k.LastUsedAt != nil && (cur.lastUse == nil || *k.LastUsedAt > *cur.lastUse) {
-				cur.lastUse = k.LastUsedAt
+			isListening := false
+			for _, sess := range d.openByConn[k.ID] {
+				if wt == nil || wakeSessionEligible(sess, *wt) {
+					isListening = true
+					break
+				}
 			}
+			reach := ReachNoHook
+			if isListening {
+				reach = ReachListening
+			} else if d.hasWakeKey[k.ID] {
+				reach = ReachAsleep
+			}
+			entry := connReachEntry{
+				id:         k.ID,
+				program:    progID,
+				name:       name,
+				lastUsedAt: k.LastUsedAt,
+				createdAt:  k.CreatedAt,
+				reach:      reach,
+			}
+			pk := progKey{userID: k.UserID, key: key}
+			cur, exists := byGroup[pk]
+			if !exists {
+				cur = grouped{best: entry, lastUse: k.LastUsedAt}
+				keysByUser[k.UserID] = append(keysByUser[k.UserID], key)
+			} else {
+				if betterConnReach(entry, cur.best) {
+					cur.best = entry
+				}
+				if k.LastUsedAt != nil && (cur.lastUse == nil || *k.LastUsedAt > *cur.lastUse) {
+					cur.lastUse = k.LastUsedAt
+				}
+			}
+			byGroup[pk] = cur
 		}
-		byGroup[pk] = cur
 	}
 	for userID, gKeys := range keysByUser {
 		items := make([]ProgramReach, 0, len(gKeys))
@@ -1421,7 +1538,55 @@ func (s *Service) connectionReach(ctx context.Context, q *store.Q, userIDs []str
 		})
 		out[userID] = items
 	}
-	return out, nil
+	return out
+}
+
+// connectionReach decides how each valid connection of userIDs can be reached ("listening",
+// "asleep", or "no_hook"), grouped per user and program (without version). When workspaceID or
+// projectID is set, limited keys count only when they can reach that scope. When projectID is set,
+// open sessions are checked with wakeSessionEligible for that project's repositories and wt; when
+// wt is nil, the project's repositories are loaded automatically.
+func (s *Service) connectionReach(ctx context.Context, q *store.Q, userIDs []string, workspaceID, projectID string, wt *wakeTarget, nowMs int64) (map[string][]ProgramReach, error) {
+	if projectID != "" && wt == nil {
+		reposByProject, err := loadProjectWakeRepos(ctx, q, []string{projectID})
+		if err != nil {
+			return nil, err
+		}
+		t := wakeTarget{repos: reposByProject[projectID]}
+		wt = &t
+	}
+	data, err := s.loadConnectionReachData(ctx, q, userIDs, workspaceID, projectID, nowMs)
+	if err != nil {
+		return nil, err
+	}
+	return data.forUsers(userIDs, wt), nil
+}
+
+func (s *Service) loadIssueWakeTarget(ctx context.Context, q *store.Q, userID, projectID, issueID string) (wakeTarget, error) {
+	reposByProject, err := loadProjectWakeRepos(ctx, q, []string{projectID})
+	if err != nil {
+		return wakeTarget{}, err
+	}
+	wt := wakeTarget{repos: reposByProject[projectID]}
+	ownerID, err := userHumanOwner(ctx, q, userID)
+	if err != nil || ownerID == "" || issueID == "" {
+		return wt, err
+	}
+	_, byIssue, err := loadWakeWritersForOwners(ctx, q, []string{ownerID}, nil, []string{issueID})
+	if err != nil {
+		return wt, err
+	}
+	if wr, ok := byIssue[ownerConvKey{ownerID, issueID}]; ok {
+		wt.writer = &wr
+	}
+	holders, err := loadWakeHoldersForOwners(ctx, q, []string{ownerID}, []string{issueID})
+	if err != nil {
+		return wt, err
+	}
+	if hr, ok := holders[ownerConvKey{ownerID, issueID}]; ok {
+		wt.holder = &hr
+	}
+	return wt, nil
 }
 
 type mailboxItemState struct {
@@ -1483,6 +1648,66 @@ type wakeHolder struct {
 	mainUserID string
 }
 
+type ownerConvKey struct{ ownerID, convID string }
+
+func loadWakeWritersForOwners(ctx context.Context, q *store.Q, ownerIDs, qIDs, iIDs []string) (byQ, byIssue map[ownerConvKey]wakeWriter, err error) {
+	byQ = map[ownerConvKey]wakeWriter{}
+	byIssue = map[ownerConvKey]wakeWriter{}
+	uniqOwners := uniqueNonEmpty(ownerIDs)
+	if len(uniqOwners) == 0 {
+		return byQ, byIssue, nil
+	}
+	uniqQIDs := uniqueNonEmpty(qIDs)
+	if len(uniqQIDs) > 0 {
+		for ownerChunk := range slices.Chunk(uniqOwners, 250) {
+			for qChunk := range slices.Chunk(uniqQIDs, 250) {
+				var f filter
+				f.in("owner_id", ownerChunk)
+				f.in("question_id", qChunk)
+				f.add("session_id <> ''")
+				var rows []struct {
+					OwnerID      string `db:"owner_id"`
+					QuestionID   string `db:"question_id"`
+					ConnectionID string `db:"connection_id"`
+					SessionID    string `db:"session_id"`
+				}
+				if err := q.Select(ctx, &rows, `SELECT owner_id, question_id, connection_id, session_id
+					FROM wake_conversation_sessions WHERE `+f.String(), f.args...); err != nil {
+					return nil, nil, err
+				}
+				for _, r := range rows {
+					byQ[ownerConvKey{r.OwnerID, r.QuestionID}] = wakeWriter{ConnectionID: r.ConnectionID, SessionID: r.SessionID}
+				}
+			}
+		}
+	}
+	uniqIIDs := uniqueNonEmpty(iIDs)
+	if len(uniqIIDs) > 0 {
+		for ownerChunk := range slices.Chunk(uniqOwners, 250) {
+			for iChunk := range slices.Chunk(uniqIIDs, 250) {
+				var f filter
+				f.in("owner_id", ownerChunk)
+				f.in("issue_id", iChunk)
+				f.add("session_id <> ''")
+				var rows []struct {
+					OwnerID      string `db:"owner_id"`
+					IssueID      string `db:"issue_id"`
+					ConnectionID string `db:"connection_id"`
+					SessionID    string `db:"session_id"`
+				}
+				if err := q.Select(ctx, &rows, `SELECT owner_id, issue_id, connection_id, session_id
+					FROM wake_conversation_sessions WHERE `+f.String(), f.args...); err != nil {
+					return nil, nil, err
+				}
+				for _, r := range rows {
+					byIssue[ownerConvKey{r.OwnerID, r.IssueID}] = wakeWriter{ConnectionID: r.ConnectionID, SessionID: r.SessionID}
+				}
+			}
+		}
+	}
+	return byQ, byIssue, nil
+}
+
 func loadWakeWriters(ctx context.Context, q *store.Q, ownerID string, cands []wakeCandidate) (byQ, byIssue map[string]wakeWriter, err error) {
 	var qIDs, iIDs []string
 	for _, c := range cands {
@@ -1495,39 +1720,61 @@ func loadWakeWriters(ctx context.Context, q *store.Q, ownerID string, cands []wa
 			iIDs = append(iIDs, c.convID)
 		}
 	}
-	byQ = map[string]wakeWriter{}
-	byIssue = map[string]wakeWriter{}
-	if len(qIDs) > 0 {
-		var rows []struct {
-			QuestionID   string `db:"question_id"`
-			ConnectionID string `db:"connection_id"`
-			SessionID    string `db:"session_id"`
-		}
-		if err := q.SelectIn(ctx, &rows, `SELECT question_id, connection_id, session_id
-			FROM wake_conversation_sessions
-			WHERE owner_id = ? AND question_id IN (?) AND session_id <> ''`, ownerID, uniqueNonEmpty(qIDs)); err != nil {
-			return nil, nil, err
-		}
-		for _, r := range rows {
-			byQ[r.QuestionID] = wakeWriter{ConnectionID: r.ConnectionID, SessionID: r.SessionID}
-		}
+	rawQ, rawIssue, err := loadWakeWritersForOwners(ctx, q, []string{ownerID}, qIDs, iIDs)
+	if err != nil {
+		return nil, nil, err
 	}
-	if len(iIDs) > 0 {
-		var rows []struct {
-			IssueID      string `db:"issue_id"`
-			ConnectionID string `db:"connection_id"`
-			SessionID    string `db:"session_id"`
-		}
-		if err := q.SelectIn(ctx, &rows, `SELECT issue_id, connection_id, session_id
-			FROM wake_conversation_sessions
-			WHERE owner_id = ? AND issue_id IN (?) AND session_id <> ''`, ownerID, uniqueNonEmpty(iIDs)); err != nil {
-			return nil, nil, err
-		}
-		for _, r := range rows {
-			byIssue[r.IssueID] = wakeWriter{ConnectionID: r.ConnectionID, SessionID: r.SessionID}
-		}
+	byQ = make(map[string]wakeWriter, len(rawQ))
+	for k, v := range rawQ {
+		byQ[k.convID] = v
+	}
+	byIssue = make(map[string]wakeWriter, len(rawIssue))
+	for k, v := range rawIssue {
+		byIssue[k.convID] = v
 	}
 	return byQ, byIssue, nil
+}
+
+func loadWakeHoldersForOwners(ctx context.Context, q *store.Q, ownerIDs, issueIDs []string) (map[ownerConvKey]wakeHolder, error) {
+	out := map[ownerConvKey]wakeHolder{}
+	uniqOwners := uniqueNonEmpty(ownerIDs)
+	uniqIssues := uniqueNonEmpty(issueIDs)
+	if len(uniqOwners) == 0 || len(uniqIssues) == 0 {
+		return out, nil
+	}
+	for ownerChunk := range slices.Chunk(uniqOwners, 250) {
+		for iChunk := range slices.Chunk(uniqIssues, 250) {
+			var f filter
+			f.in("h.owner_id", ownerChunk)
+			f.in("h.issue_id", iChunk)
+			f.add("h.session_id <> ''")
+			f.add("i.claimed_key_id = h.connection_id")
+			f.add("i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
+			var rows []struct {
+				OwnerID      string `db:"owner_id"`
+				IssueID      string `db:"issue_id"`
+				ConnectionID string `db:"connection_id"`
+				SessionID    string `db:"session_id"`
+				MainUserID   string `db:"main_user_id"`
+			}
+			if err := q.Select(ctx, &rows, `SELECT h.owner_id, h.issue_id, h.connection_id, h.session_id,
+					COALESCE(u.program_of, u.id) AS main_user_id
+				FROM wake_issue_holders h
+				JOIN issues i ON i.id = h.issue_id
+				JOIN api_keys k ON k.id = h.connection_id
+				JOIN users u ON u.id = k.user_id
+				WHERE `+f.String(), f.args...); err != nil {
+				return nil, err
+			}
+			for _, r := range rows {
+				out[ownerConvKey{r.OwnerID, r.IssueID}] = wakeHolder{
+					writer:     wakeWriter{ConnectionID: r.ConnectionID, SessionID: r.SessionID},
+					mainUserID: r.MainUserID,
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 func loadWakeHolders(ctx context.Context, q *store.Q, ownerID string, cands []wakeCandidate) (map[string]wakeHolder, error) {
@@ -1537,33 +1784,13 @@ func loadWakeHolders(ctx context.Context, q *store.Q, ownerID string, cands []wa
 			issueIDs = append(issueIDs, c.issueID)
 		}
 	}
-	out := map[string]wakeHolder{}
-	if len(issueIDs) == 0 {
-		return out, nil
-	}
-	var rows []struct {
-		IssueID      string `db:"issue_id"`
-		ConnectionID string `db:"connection_id"`
-		SessionID    string `db:"session_id"`
-		MainUserID   string `db:"main_user_id"`
-	}
-	if err := q.SelectIn(ctx, &rows, `SELECT h.issue_id, h.connection_id, h.session_id,
-			COALESCE(u.program_of, u.id) AS main_user_id
-		FROM wake_issue_holders h
-		JOIN issues i ON i.id = h.issue_id
-		JOIN api_keys k ON k.id = h.connection_id
-		JOIN users u ON u.id = k.user_id
-		WHERE h.owner_id = ? AND h.issue_id IN (?) AND h.session_id <> ''
-			AND i.claimed_key_id = h.connection_id
-			AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL`,
-		ownerID, uniqueNonEmpty(issueIDs)); err != nil {
+	raw, err := loadWakeHoldersForOwners(ctx, q, []string{ownerID}, issueIDs)
+	if err != nil {
 		return nil, err
 	}
-	for _, r := range rows {
-		out[r.IssueID] = wakeHolder{
-			writer:     wakeWriter{ConnectionID: r.ConnectionID, SessionID: r.SessionID},
-			mainUserID: r.MainUserID,
-		}
+	out := make(map[string]wakeHolder, len(raw))
+	for k, v := range raw {
+		out[k.convID] = v
 	}
 	return out, nil
 }
@@ -1695,6 +1922,7 @@ func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer *
 	}
 
 	busyDeadline := c.createdAt + wakeBusyWindow.Milliseconds()
+	target := wakeTarget{repos: repos, writer: writer, holder: holder}
 	var (
 		firstBusy         bool
 		secondBusy        bool
@@ -1746,7 +1974,7 @@ func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer *
 			}
 			continue
 		}
-		if c.directed && !sess.Busy && !sess.Paused && (bestAny == nil || s.wakeSessionBetter(*sess, *bestAny)) {
+		if c.directed && wakeSessionEligible(*sess, target) && !sess.Busy && !sess.Paused && (bestAny == nil || s.wakeSessionBetter(*sess, *bestAny)) {
 			bestAny = sess
 		}
 	}
@@ -2045,58 +2273,9 @@ func (s *Service) wakeCandidates(ctx context.Context, ownerID string, items []wa
 	for pid := range projectSet {
 		projectIDs = append(projectIDs, pid)
 	}
-	var repoRows []struct {
-		ProjectID string `db:"project_id"`
-		Name      string `db:"name"`
-	}
-	if err := q.SelectIn(ctx, &repoRows, `SELECT pr.project_id, LOWER(gr.name) AS name
-		FROM project_repos pr
-		JOIN git_repos gr ON gr.id = pr.repo_id
-		WHERE pr.enabled AND pr.project_id IN (?)`, projectIDs); err != nil {
+	reposByProject, err := loadProjectWakeRepos(ctx, q, projectIDs)
+	if err != nil {
 		return nil, nil, err
-	}
-	var oldRows []struct {
-		ProjectID string `db:"project_id"`
-		Name      string `db:"name"`
-	}
-	if err := q.SelectIn(ctx, &oldRows, `SELECT pr.project_id, LOWER(grn.name) AS name
-		FROM project_repos pr
-		JOIN git_repo_names grn ON grn.repo_id = pr.repo_id
-		WHERE pr.enabled AND pr.project_id IN (?)`, projectIDs); err != nil {
-		return nil, nil, err
-	}
-	var addrRows []struct {
-		ProjectID string `db:"project_id"`
-		Address   string `db:"address"`
-	}
-	if err := q.SelectIn(ctx, &addrRows, `SELECT project_id, address
-		FROM project_repo_addresses
-		WHERE project_id IN (?)`, projectIDs); err != nil {
-		return nil, nil, err
-	}
-	reposByProject := map[string]wakeRepoSet{}
-	addRepo := func(pid, raw string, isGitHub bool) {
-		norm := normalizeWakeRepo(raw)
-		if norm == "" {
-			return
-		}
-		if isGitHub {
-			if host, path := splitWakeRepo(norm); host == "" {
-				norm = "github.com/" + path
-			}
-		}
-		set := reposByProject[pid]
-		set.add(norm)
-		reposByProject[pid] = set
-	}
-	for _, r := range repoRows {
-		addRepo(r.ProjectID, r.Name, true)
-	}
-	for _, r := range oldRows {
-		addRepo(r.ProjectID, r.Name, true)
-	}
-	for _, r := range addrRows {
-		addRepo(r.ProjectID, r.Address, false)
 	}
 	return candidates, reposByProject, nil
 }
@@ -2786,6 +2965,26 @@ func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*
 			}
 		}
 	}
+	reposByProject, err := loadProjectWakeRepos(ctx, q, uniqProjects)
+	if err != nil {
+		return err
+	}
+	pendingQIDs := make([]string, 0, len(pending))
+	var pendingIssueIDs []string
+	for _, t := range pending {
+		pendingQIDs = append(pendingQIDs, t.q.ID)
+		if t.q.IssueID != nil && *t.q.IssueID != "" {
+			pendingIssueIDs = append(pendingIssueIDs, *t.q.IssueID)
+		}
+	}
+	writersByQ, _, err := loadWakeWritersForOwners(ctx, q, uniqPendingOwners, pendingQIDs, nil)
+	if err != nil {
+		return err
+	}
+	holdersByIssue, err := loadWakeHoldersForOwners(ctx, q, uniqPendingOwners, pendingIssueIDs)
+	if err != nil {
+		return err
+	}
 	targetsByProject := make(map[string][]target, len(uniqProjects))
 	for _, t := range pending {
 		targetsByProject[t.projectID] = append(targetsByProject[t.projectID], t)
@@ -2803,16 +3002,34 @@ func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*
 				projUserIDs = append(projUserIDs, acc.ID)
 			}
 		}
-		reachByUser, err := s.connectionReach(ctx, q, projUserIDs, "", projectID, nowMs)
+		reachData, err := s.loadConnectionReachData(ctx, q, projUserIDs, "", projectID, nowMs)
 		if err != nil {
 			return err
 		}
+		projRepos := reposByProject[projectID]
 		for _, t := range projTargets {
+			var writer *wakeWriter
+			if wr, ok := writersByQ[ownerConvKey{t.receiverID, t.q.ID}]; ok {
+				writer = &wr
+			}
+			var holder *wakeHolder
+			if t.q.IssueID != nil && *t.q.IssueID != "" {
+				if hr, ok := holdersByIssue[ownerConvKey{t.receiverID, *t.q.IssueID}]; ok {
+					holder = &hr
+				}
+			}
+			wt := wakeTarget{repos: projRepos, writer: writer, holder: holder}
+			accs := accountsByOwnerProj[ownerProjKey{t.receiverID, projectID}]
+			accIDs := make([]string, len(accs))
+			for i, acc := range accs {
+				accIDs[i] = acc.ID
+			}
+			reachByUser := reachData.forUsers(accIDs, &wt)
 			hasOpen := false
 			hasAny := false
 			hasAnyAsleep := false
 			var shown []ProgramReach
-			for _, acc := range accountsByOwnerProj[ownerProjKey{t.receiverID, projectID}] {
+			for _, acc := range accs {
 				reaches := reachByUser[acc.ID]
 				if len(reaches) == 0 {
 					continue

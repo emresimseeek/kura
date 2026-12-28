@@ -1314,13 +1314,20 @@ func TestWakeRoutingConversationStepsAndGap(t *testing.T) {
 		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
 			t.Fatalf("step 3 woke before 2 minutes: %+v", out)
 		}
+		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3-norepo", Repo: "", WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("step 3 without repo woke before 2 minutes: %+v", out)
+		}
 		// Limited connection to another project never wakes, even after 2 minutes.
 		now = q2At.Add(3 * time.Minute)
-		if out := must(e.PollWake(ctx, limWA, WakePollInput{SessionID: "s-lim", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+		if out := must(e.PollWake(ctx, limWA, WakePollInput{SessionID: "s-lim", Repo: "", WaitSeconds: &zero}))(t); out.Count != 0 {
 			t.Fatalf("limited connection woke for unreadable project on step 3: %+v", out)
 		}
-		// Unrestricted session in another folder wakes at >= 2 minutes with other_project set.
-		gotStep3 := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		// Session in another repository never wakes when the project has a repository.
+		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("foreign repository session woke on step 3: %+v", out)
+		}
+		// Unrestricted session without a repository wakes at >= 2 minutes with other_project set.
+		gotStep3 := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3-norepo", Repo: "", WaitSeconds: &zero}))(t)
 		if gotStep3.Count != 1 || gotStep3.Items[0].ID != q2.ID || gotStep3.Items[0].OtherProject != e.p.Key {
 			t.Fatalf("expected step 3 wake with other_project=%q, got %+v", e.p.Key, gotStep3)
 		}
@@ -1334,9 +1341,9 @@ func TestWakeRoutingConversationStepsAndGap(t *testing.T) {
 		e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, q3At.UnixMilli(), q3.ID)
 		e.waiting.dropOwners(alice.UserID)
 
-		// Lift s-step3 pause (flushed to DB before restart), then let s-gap-repo poll at +2m10s (wait=0, so not in hub memory).
+		// Lift s-step3-norepo pause (flushed to DB before restart), then let s-gap-repo poll at +2m10s (wait=0, so not in hub memory).
 		now = q3At.Add(130 * time.Second)
-		e.sql(`UPDATE wake_sessions SET last_woken_at = NULL WHERE connection_id = ? AND session_id = 's-step3'`, conn1Row.ID)
+		e.sql(`UPDATE wake_sessions SET last_woken_at = NULL WHERE connection_id = ? AND session_id = 's-step3-norepo'`, conn1Row.ID)
 		e.ok(skipErr(holdMailboxItem(ctx, e.DB.Q(), alice.UserID, questionMailItem(q3.ID, 0), "other-mcp", q3At.Add(140*time.Second).UnixMilli(), now.UnixMilli())))
 		must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-gap-repo", Repo: projRepo, WaitSeconds: &zero}))(t)
 
@@ -1345,8 +1352,11 @@ func TestWakeRoutingConversationStepsAndGap(t *testing.T) {
 			slog.New(slog.NewTextHandler(io.Discard, nil)), "test"))(t)
 		restarted.clock = func() time.Time { return now }
 		now = q3At.Add(160 * time.Second)
-		if out := must(restarted.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+		if out := must(restarted.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3-norepo", Repo: "", WaitSeconds: &zero}))(t); out.Count != 0 {
 			t.Fatalf("step 3 stole item from step 2 during 60s poll gap after restart: %+v", out)
+		}
+		if out := must(restarted.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("foreign repository session stole item during 60s poll gap after restart: %+v", out)
 		}
 		// Matching session wakes with empty other_project.
 		gotGap := must(restarted.PollWake(ctx, wa1, WakePollInput{SessionID: "s-gap-repo", Repo: projRepo, WaitSeconds: &zero}))(t)
@@ -1433,15 +1443,18 @@ func TestWakeRoutingConversationStepsAndGap(t *testing.T) {
 		e.sql(`INSERT INTO wake_sessions (connection_id, session_id, repo, last_active_at, last_polled_at, working_since)
 			VALUES (?, 's-busy-repo', ?, ?, ?, ?)`, conn1Row.ID, projRepo, q6At.UnixMilli(), q6At.UnixMilli(), q6At.UnixMilli())
 		now = q6At.Add(5 * time.Minute)
-		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3-wait", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3-wait", Repo: "", WaitSeconds: &zero}))(t); out.Count != 0 {
 			t.Fatalf("step 3 stole item while step 2 session was busy: %+v", out)
 		}
 		now = q6At.Add(119 * time.Minute)
-		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3-wait", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3-wait", Repo: "", WaitSeconds: &zero}))(t); out.Count != 0 {
 			t.Fatalf("step 3 stole item from a session that still works: %+v", out)
 		}
 		now = q6At.Add(2 * time.Hour)
-		gotStep3AfterBusy := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3-wait", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		if out := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3-foreign", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("foreign repository session claimed q6 after working session expired: %+v", out)
+		}
+		gotStep3AfterBusy := must(e.PollWake(ctx, wa1, WakePollInput{SessionID: "s-step3-wait", Repo: "", WaitSeconds: &zero}))(t)
 		if gotStep3AfterBusy.Count != 1 || gotStep3AfterBusy.Items[0].ID != q6.ID || gotStep3AfterBusy.Items[0].OtherProject != e.p.Key {
 			t.Fatalf("expected step 3 to claim q6 once the working session counts as gone, got %+v", gotStep3AfterBusy)
 		}
@@ -2261,5 +2274,286 @@ func TestWakeHolderReminderPollWait(t *testing.T) {
 				t.Fatal("holder poll did not wake at 10m deadline")
 			}
 		})
+	})
+}
+
+func TestWakeForeignRepoNeverWakes(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		t0 := time.Date(2026, 12, 28, 4, 0, 0, 0, time.UTC)
+		now := t0
+		e.clock = func() time.Time { return now }
+		zero := int64(0)
+
+		const addrRepo = "gitlab.example.com/nova-works/addr-only"
+		const ghRepoName = "nova-works/connected-gh"
+		const ghRepoURL = "github.com/nova-works/connected-gh"
+		const otherRepo = "github.com/nova-works/other-project"
+
+		// Project with only a Project settings -> Code repository address.
+		e.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_at) VALUES ('pra-foreign', ?, ?, ?)`,
+			e.p.ID, addrRepo, t0.UnixMilli())
+		// Project with a connected GitHub repository.
+		ghProj := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("GHProj"), Key: ptr("GHP")}))(t)
+		e.sql(`INSERT INTO git_accounts (id, workspace_id, kind, external_id, name, secret, state, state_at, created_at)
+			VALUES ('ga-foreign', ?, 'token', 401, 'acct', 'sec', 'ok', ?, ?)`, e.ws.ID, t0.UnixMilli(), t0.UnixMilli())
+		e.sql(`INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at)
+			VALUES ('gr-foreign', ?, 'ga-foreign', 402, ?, 'main', ?, ?)`, e.ws.ID, ghRepoName, t0.UnixMilli(), t0.UnixMilli())
+		e.sql(`INSERT INTO project_repos (id, project_id, repo_id, enabled, enabled_at, created_at)
+			VALUES ('pr-foreign', ?, 'gr-foreign', TRUE, ?, ?)`, ghProj.ID, t0.UnixMilli(), t0.UnixMilli())
+		// Project without any repository.
+		noRepoProj := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("NoRepo"), Key: ptr("NRP")}))(t)
+
+		alice := e.join("Alice", "member")
+		bob := e.join("Bob", "member")
+		carol := e.join("Carol", "member")
+		aliceKey, aliceActor, _, aliceWA := newWakeConnection(t, e, alice, "AliceBot")
+		_, bobActor, _, _ := newWakeConnection(t, e, bob, "BobBot")
+		carolKey, _, _, carolWA := newWakeConnection(t, e, carol, "CarolBot")
+		e.sql(`UPDATE api_keys SET last_used_client = 'claude-code 2.1.5', last_used_at = ? WHERE id IN (?, ?)`,
+			t0.UnixMilli(), aliceKey.ID, carolKey.ID)
+
+		newIssue := func(proj ProjectDetail, title string) Issue {
+			t.Helper()
+			return must(e.CreateIssue(ctx, e.owner, proj.ID, IssueInput{Title: &title}))(t).Issue
+		}
+		ask := func(from Actor, is Issue, body string, to string) Question {
+			t.Helper()
+			q := must(e.AskQuestion(ctx, from, is.ID, QuestionInput{Body: body, Options: twoWays, ToUserID: to}))(t)
+			e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, now.UnixMilli(), q.ID)
+			e.waiting.dropOwners(alice.UserID, bob.UserID, carol.UserID)
+			return q
+		}
+		sendMsg := func(from Actor, is Issue, to, text string) MessageAgentResult {
+			t.Helper()
+			res := must(e.MessageAgent(ctx, from, MessageAgentInput{To: to, Task: is.Key, Text: text}))(t)
+			e.sql(`UPDATE notifications SET created_at = ? WHERE event_id IN (SELECT id FROM events WHERE issue_id = ? AND kind = 'agent.messaged' AND created_at > ?)`,
+				now.UnixMilli(), is.ID, 0)
+			e.waiting.dropOwners(alice.UserID, bob.UserID, carol.UserID)
+			return res
+		}
+		assertAsleep := func(label string, d *QuestionDelivery) {
+			t.Helper()
+			if d == nil || d.State != deliveryNoSession || d.Reason != deliveryReasonAsleep || d.Program != "Claude Code" || d.HookSupported || d.Next != deliveryNextAsleep {
+				t.Fatalf("%s: expected no_session/asleep Claude Code (not no_hook), got %+v", label, d)
+			}
+		}
+		assertListening := func(label string, d *QuestionDelivery) {
+			t.Helper()
+			if d != nil {
+				t.Fatalf("%s: expected nil (listening) delivery, got %+v", label, d)
+			}
+		}
+		memberReach := func(userID string) string {
+			t.Helper()
+			members := must(e.Members(ctx, e.owner, e.ws.ID))(t)
+			for _, m := range members {
+				if m.User.ID == userID && len(m.Connections) > 0 {
+					return m.Connections[0].Reach
+				}
+			}
+			t.Fatalf("member %s connections missing", userID)
+			return ""
+		}
+
+		// 1. Address-only project: only foreign-repo session open.
+		// Never wakes at 0, 2m, or 12m; delivery says no_session/asleep; members page stays listening;
+		// right session wakes on its first poll.
+		isAddr := newIssue(e.p, "AddrOnly")
+		must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-foreign", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		qAddr := ask(bobActor, isAddr, "Addr?", alice.UserID)
+		assertAsleep("addr AskQuestion", qAddr.Delivery)
+		assertAsleep("addr Question", must(e.Question(ctx, bobActor, qAddr.ID))(t).Delivery)
+		assertAsleep("addr Issue", must(e.Issue(ctx, bobActor, isAddr.ID))(t).Question.Delivery)
+		msgAddr := sendMsg(bobActor, isAddr, aliceKey.UserID, "Ping addr")
+		assertAsleep("addr MessageAgent", msgAddr.Delivery)
+		if strings.Contains(msgAddr.Note, "a session is listening") {
+			t.Fatalf("addr MessageAgent note falsely reported listening: %q", msgAddr.Note)
+		}
+		if got := memberReach(aliceKey.UserID); got != ReachListening {
+			t.Fatalf("members page without project should stay %q, got %q", ReachListening, got)
+		}
+		for _, delay := range []time.Duration{0, 2 * time.Minute, 12 * time.Minute} {
+			now = t0.Add(delay)
+			if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-foreign", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+				t.Fatalf("foreign session woke on address-only project at +%v: %+v", delay, out)
+			}
+			assertAsleep("addr Question +"+delay.String(), must(e.Question(ctx, bobActor, qAddr.ID))(t).Delivery)
+		}
+		// Right session opens later and wakes on its first poll.
+		now = t0.Add(12*time.Minute + time.Second)
+		gotRight := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-right", Repo: addrRepo, WaitSeconds: &zero}))(t)
+		if gotRight.Count != 1 || gotRight.Items[0].ID != qAddr.ID || gotRight.Items[0].OtherProject != "" {
+			t.Fatalf("right session did not wake with %s on first poll: %+v", qAddr.ID, gotRight)
+		}
+		e.HoldQuestionWake(ctx, aliceActor, "", "codex", qAddr)
+		e.MarkConversationOpened(ctx, aliceActor, qAddr.ID, isAddr.ID)
+
+		// 1b. Connected GitHub repo: foreign session never wakes; matching session wakes on first poll.
+		now = t0.Add(20 * time.Minute)
+		tGH := now
+		e.sql(`DELETE FROM wake_sessions`)
+		must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-foreign-gh", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		isGH := newIssue(ghProj, "GHRepo")
+		qGH := ask(bobActor, isGH, "GH?", alice.UserID)
+		assertAsleep("gh AskQuestion", qGH.Delivery)
+		msgGH := sendMsg(bobActor, isGH, aliceKey.UserID, "Ping GH")
+		assertAsleep("gh MessageAgent", msgGH.Delivery)
+		for _, delay := range []time.Duration{0, 2 * time.Minute, 12 * time.Minute} {
+			now = tGH.Add(delay)
+			if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-foreign-gh", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+				t.Fatalf("foreign session woke on connected GitHub project at +%v: %+v", delay, out)
+			}
+		}
+		now = tGH.Add(12*time.Minute + time.Second)
+		gotGH := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-gh-right", Repo: ghRepoURL, WaitSeconds: &zero}))(t)
+		if gotGH.Count != 1 || gotGH.Items[0].ID != qGH.ID || gotGH.Items[0].OtherProject != "" {
+			t.Fatalf("connected GitHub session did not wake on first poll: %+v", gotGH)
+		}
+		e.HoldQuestionWake(ctx, aliceActor, "", "codex", qGH)
+		e.MarkConversationOpened(ctx, aliceActor, qGH.ID, isGH.ID)
+
+		// 2. One connection with two open sessions (foreign repo + no repo), plus retry refusal on foreign repo.
+		now = t0.Add(40 * time.Minute)
+		tDual := now
+		e.sql(`DELETE FROM wake_sessions`)
+		must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-dual-foreign", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-dual-empty", Repo: "", WaitSeconds: &zero}))(t)
+		isDual := newIssue(e.p, "DualSession")
+		qDual := ask(bobActor, isDual, "Dual?", alice.UserID)
+		assertListening("dual AskQuestion", qDual.Delivery)
+		msgDual := sendMsg(bobActor, isDual, aliceKey.UserID, "Ping dual")
+		assertListening("dual MessageAgent", msgDual.Delivery)
+		if !strings.Contains(msgDual.Note, "a session is listening") {
+			t.Fatalf("dual MessageAgent note did not say listening: %q", msgDual.Note)
+		}
+		now = tDual.Add(119 * time.Second)
+		if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-dual-foreign", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("dual foreign session woke before 2m: %+v", out)
+		}
+		if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-dual-empty", Repo: "", WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("dual empty-repo session woke before 2m: %+v", out)
+		}
+		now = tDual.Add(2 * time.Minute)
+		if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-dual-foreign", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("dual foreign session woke at 2m: %+v", out)
+		}
+		gotEmpty := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-dual-empty", Repo: "", WaitSeconds: &zero}))(t)
+		if gotEmpty.Count != 1 || gotEmpty.Items[0].ID != qDual.ID || gotEmpty.Items[0].OtherProject != e.p.Key {
+			t.Fatalf("empty-repo session did not wake at 2m: %+v", gotEmpty)
+		}
+		// Leave qDual unopened so retry runs at +12m; with only s-dual-foreign open, retry must NOT wake it.
+		e.sql(`UPDATE wake_sessions SET working_since = NULL WHERE connection_id = ? AND session_id = 's-dual-empty'`, aliceKey.ID)
+		now = tDual.Add(12 * time.Minute)
+		e.RecordCall(ctx, aliceActor, Call{Action: "list_projects", Client: "claude-code 2.1.5"})
+		if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-dual-foreign", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("foreign session woke on retry at +12m: %+v", out)
+		}
+		e.HoldQuestionWake(ctx, aliceActor, "", "codex", qDual)
+		e.MarkConversationOpened(ctx, aliceActor, qDual.ID, isDual.ID)
+
+		// 3. Writer and holder in another folder are still woken and count as listening.
+		now = t0.Add(60 * time.Minute)
+		e.sql(`DELETE FROM wake_sessions`)
+		isWriter := newIssue(e.p, "WriterOther")
+		qWriter := must(e.AskQuestion(ctx, aliceActor, isWriter.ID, QuestionInput{Body: "Check?", Options: twoWays, ToUserID: bob.UserID}))(t)
+		must(0, e.NoteWakeWrote(ctx, aliceWA, WakeWroteInput{SessionID: "s-writer-other", Repo: otherRepo, QuestionID: qWriter.ID}))(t)
+		must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-writer-other", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-nonwriter-other", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		qWriter = must(e.AnswerOrAskBack(ctx, bob, qWriter.ID, "Which env?", true))(t)
+		e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, now.UnixMilli(), qWriter.ID)
+		e.sql(`UPDATE question_texts SET created_at = ? WHERE question_id = ?`, now.UnixMilli(), qWriter.ID)
+		e.sql(`UPDATE notifications SET created_at = ? WHERE event_id IN (SELECT id FROM events WHERE new_value = ?)`, now.UnixMilli(), qWriter.ID)
+		e.waiting.dropOwners(alice.UserID)
+		assertListening("writer in other folder ask-back", must(e.Question(ctx, bobActor, qWriter.ID))(t).Delivery)
+		if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-nonwriter-other", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("non-writer foreign session stole ask-back: %+v", out)
+		}
+		gotW := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-writer-other", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		if gotW.Count != 1 || gotW.Items[0].ID != qWriter.ID || gotW.Items[0].OtherProject != e.p.Key {
+			t.Fatalf("writer in other folder did not wake: %+v", gotW)
+		}
+		e.HoldQuestionWake(ctx, aliceActor, "", "codex", qWriter)
+		e.MarkConversationOpened(ctx, aliceActor, qWriter.ID, isWriter.ID)
+
+		// Holder in another folder (plus an unheld question and a multi-receiver question checked together in Conversations).
+		now = t0.Add(70 * time.Minute)
+		e.sql(`DELETE FROM wake_sessions`)
+		isHeld := newIssue(e.p, "HolderOther")
+		must(e.ClaimIssue(ctx, aliceActor, isHeld.ID, ClaimInput{}))(t)
+		must(0, e.NoteWakeWrote(ctx, aliceWA, WakeWroteInput{SessionID: "s-holder-other", Repo: otherRepo, TaskID: isHeld.Key, Claim: true}))(t)
+		must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-holder-other", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		must(e.PollWake(ctx, carolWA, WakePollInput{SessionID: "s-carol-other", Repo: otherRepo, WaitSeconds: &zero}))(t)
+
+		qHeld := ask(bobActor, isHeld, "Held?", alice.UserID)
+		assertListening("holder in other folder question", qHeld.Delivery)
+		isUnheld := newIssue(e.p, "UnheldSameProj")
+		qUnheld := ask(bobActor, isUnheld, "Unheld?", alice.UserID)
+		assertAsleep("unheld in same project", qUnheld.Delivery)
+		qMulti := must(e.AskQuestion(ctx, bobActor, isHeld.ID, QuestionInput{Body: "Both?", Options: twoWays, ToUserIDs: []string{alice.UserID, carol.UserID}}))(t)
+		e.sql(`UPDATE questions SET created_at = ? WHERE id = ?`, now.UnixMilli(), qMulti.ID)
+		e.waiting.dropOwners(alice.UserID, carol.UserID)
+		assertListening("multi receiver alice (holder)", qMulti.Receivers[0].Delivery)
+		assertAsleep("multi receiver carol (foreign only)", qMulti.Receivers[1].Delivery)
+
+		// Conversations loads delivery for all three questions in the same project in one batch.
+		convs := must(e.Conversations(ctx, e.owner, e.ws.ID, ConversationQuery{Tab: ConversationTabOthers}))(t)
+		convByID := map[string]*Question{}
+		for _, it := range convs.Items {
+			if it.Question != nil {
+				convByID[it.ID] = it.Question
+			}
+		}
+		assertListening("conversations qHeld", convByID[qHeld.ID].Delivery)
+		assertAsleep("conversations qUnheld", convByID[qUnheld.ID].Delivery)
+		assertListening("conversations qMulti alice", convByID[qMulti.ID].Receivers[0].Delivery)
+		assertAsleep("conversations qMulti carol", convByID[qMulti.ID].Receivers[1].Delivery)
+		e.HoldQuestionWake(ctx, aliceActor, "", "codex", qMulti)
+		e.MarkConversationOpened(ctx, aliceActor, qMulti.ID, "")
+
+		// Holder in another folder wakes for qHeld (and not for qUnheld).
+		gotHeld := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-holder-other", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		if gotHeld.Count != 1 || gotHeld.Items[0].ID != qHeld.ID || gotHeld.Items[0].OtherProject != e.p.Key {
+			t.Fatalf("expected holder wake to return only %s with other_project=%q, got %+v", qHeld.ID, e.p.Key, gotHeld)
+		}
+		e.HoldQuestionWake(ctx, aliceActor, "", "codex", qHeld)
+		e.MarkConversationOpened(ctx, aliceActor, qHeld.ID, isHeld.ID)
+
+		// MessageAgent to holder in another folder reports listening and wakes the holder.
+		now = now.Add(time.Second)
+		e.RecordCall(ctx, aliceActor, Call{Action: "list_projects", Client: "claude-code 2.1.5"})
+		msgHeld := sendMsg(bobActor, isHeld, aliceKey.UserID, "Ping holder")
+		assertListening("holder MessageAgent", msgHeld.Delivery)
+		if !strings.Contains(msgHeld.Note, "a session is listening") {
+			t.Fatalf("holder MessageAgent note did not say listening: %q", msgHeld.Note)
+		}
+		gotHeldMsg := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-holder-other", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		if gotHeldMsg.Count != 1 || gotHeldMsg.Items[0].Kind != "agent.messaged" || gotHeldMsg.Items[0].OtherProject != e.p.Key {
+			t.Fatalf("expected holder wake for agent.messaged with other_project=%q, got %+v", e.p.Key, gotHeldMsg)
+		}
+		e.MarkConversationOpened(ctx, aliceActor, "", isHeld.ID)
+
+		// 4. Project without any repository keeps previous behavior (foreign-repo session is listening and wakes after 2m).
+		now = t0.Add(90 * time.Minute)
+		tNoRepo := now
+		e.sql(`DELETE FROM wake_sessions`)
+		must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-norepo-proj-other", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		isNoRepo := newIssue(noRepoProj, "NoRepoTask")
+		qNoRepo := ask(bobActor, isNoRepo, "NoRepo?", alice.UserID)
+		assertListening("no-repo project AskQuestion", qNoRepo.Delivery)
+		msgNoRepo := sendMsg(bobActor, isNoRepo, aliceKey.UserID, "Ping no-repo")
+		assertListening("no-repo project MessageAgent", msgNoRepo.Delivery)
+		if !strings.Contains(msgNoRepo.Note, "a session is listening") {
+			t.Fatalf("no-repo project MessageAgent note did not say listening: %q", msgNoRepo.Note)
+		}
+		now = tNoRepo.Add(119 * time.Second)
+		if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-norepo-proj-other", Repo: otherRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+			t.Fatalf("no-repo project woke before 2m: %+v", out)
+		}
+		now = tNoRepo.Add(2 * time.Minute)
+		gotNoRepo := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-norepo-proj-other", Repo: otherRepo, WaitSeconds: &zero}))(t)
+		if gotNoRepo.Count != 1 || gotNoRepo.Items[0].ID != qNoRepo.ID || gotNoRepo.Items[0].OtherProject != noRepoProj.Key {
+			t.Fatalf("no-repo project did not wake foreign-repo session at 2m: %+v", gotNoRepo)
+		}
 	})
 }
