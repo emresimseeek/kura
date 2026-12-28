@@ -692,5 +692,53 @@ func TestLeadWatchBlockerWait(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL`, blocked2.ID, stuckCauseBlockerWait); n != 1 {
 			t.Fatalf("expected blocker_wait event resolved after PR merged, got %d", n)
 		}
+
+		// If the lead cannot be woken for more than 2 hours (quiet hours on its runner),
+		// the unwoken blocker_wait event stays open and wakes the lead exactly once when ready.
+		leadCode := must(e.CreateRunnerCode(ctx, e.owner))(t)
+		leadPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: leadCode.Code, Name: "LeadQuietBox", Platform: "darwin/arm64", Version: "2.2.0"}, "192.0.2.2"))(t)
+		leadRA := must(e.RunnerActor(ctx, leadPaired.Token, "192.0.2.2"))(t)
+		qh := QuietHours{Enabled: true, Days: quietWeekdays, From: "00:00", To: "23:59"}
+		must(e.UpdateRunner(ctx, e.owner, leadPaired.Runner.ID, RunnerInput{QuietHours: &qh}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &leadPaired.Runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 1, Enabled: true,
+		}))(t)
+		leadF := *f
+		leadF.runner, leadF.token, leadF.ra = leadPaired.Runner, leadPaired.Token, leadRA
+		leadF.poll("inst-lead-q", nil, 1)
+		blocker3 := e.issue("Quiet-hours blocker", IssueInput{})
+		blocked3 := e.issue("Waits during quiet hours", IssueInput{AssigneeID: &coder.UserID})
+		must(e.LinkIssue(ctx, e.owner, blocker3.ID, "blocks", blocked3.ID))(t)
+		qStart := baseAt.Add(5 * time.Hour)
+		e.sql(`UPDATE issue_links SET created_at = ? WHERE source_id = ? AND target_id = ?`, qStart.UnixMilli(), blocker3.ID, blocked3.ID)
+		e.sql(`UPDATE agent_jobs SET created_at = ? WHERE issue_id = ?`, qStart.UnixMilli(), blocked3.ID)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id IN (?, ?)`, qStart.Add(6*time.Minute).UnixMilli(), f.runner.ID, leadPaired.Runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, qStart.Add(6*time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NULL AND escalated_at IS NULL AND resolved_at IS NULL`, blocked3.ID, stuckCauseBlockerWait); n != 1 {
+			t.Fatalf("expected unwoken blocker_wait event created during quiet hours, got %d", n)
+		}
+		msgsBefore := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id IN (?, ?)`, qStart.Add(3*time.Hour).UnixMilli(), f.runner.ID, leadPaired.Runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, qStart.Add(3*time.Hour)))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NULL AND escalated_at IS NULL AND resolved_at IS NULL`, blocked3.ID, stuckCauseBlockerWait); n != 1 {
+			t.Fatalf("expected unwoken blocker_wait event kept open past 2h timeout, got %d", n)
+		}
+		if got := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); got != msgsBefore {
+			t.Fatalf("expected no lead_stuck message while lead runner in quiet hours, got %d new", got-msgsBefore)
+		}
+		// Lift quiet hours while the blocker still holds -> lead receives exactly one message.
+		off := QuietHours{Enabled: false, Days: quietWeekdays, From: "00:00", To: "23:59"}
+		must(e.UpdateRunner(ctx, e.owner, leadPaired.Runner.ID, RunnerInput{QuietHours: &off}))(t)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id IN (?, ?)`, qStart.Add(3*time.Hour+time.Minute).UnixMilli(), f.runner.ID, leadPaired.Runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, qStart.Add(3*time.Hour+time.Minute)))
+		e.ok(e.SweepLeadWatch(ctx, qStart.Add(3*time.Hour+2*time.Minute)))
+		if got := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); got != msgsBefore+1 {
+			t.Fatalf("expected exactly 1 lead_stuck message after quiet hours ended, got %d new", got-msgsBefore)
+		}
+		var qMsg string
+		e.ok(e.DB.Q().Get(ctx, &qMsg, `SELECT body FROM agent_job_inputs WHERE kind = ? ORDER BY created_at DESC, id DESC LIMIT 1`, jobReasonLeadStuck))
+		if !strings.Contains(qMsg, blocked3.Key) || !strings.Contains(qMsg, blocker3.Key) {
+			t.Fatalf("expected delayed blocker_wait message to name %s and %s:\n%s", blocked3.Key, blocker3.Key, qMsg)
+		}
 	})
 }

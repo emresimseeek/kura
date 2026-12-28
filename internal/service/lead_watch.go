@@ -923,7 +923,7 @@ func (s *Service) sweepLeadStuck(ctx context.Context, now time.Time) error {
 				return q.Exec(ctx, `UPDATE lead_stuck_events SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL AND escalated_at IS NULL`, nowMs, ev.ID)
 			}
 			if ev.WokenAt == nil {
-				if nowMs >= ev.CreatedAt+leadStuckTimeout.Milliseconds() {
+				if ev.Cause != stuckCauseBlockerWait && nowMs >= ev.CreatedAt+leadStuckTimeout.Milliseconds() {
 					return s.escalateStuckEvent(ctx, q, ev, p, is, nowMs, false)
 				}
 				var curParent string

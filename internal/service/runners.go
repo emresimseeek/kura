@@ -4078,6 +4078,19 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 					stackInfo = nil
 					if open.Number == nil {
 						j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA = "", nil, ""
+					} else if j.Reason != jobReasonReview && open.Branch != "" {
+						var lowerOpen bool
+						if err := q.Get(ctx, &lowerOpen, `SELECT EXISTS (SELECT 1 FROM git_changes WHERE repo_id = ? AND number = ? AND state IN ('open', 'draft'))`, chosenRepoID, *open.Number); err != nil {
+							return err
+						}
+						if lowerOpen {
+							// Keep the recorded base when an exempt job (or one without stackInfo) works on a PR
+							// stacked on a still-open lower pull request.
+							if j.BaseHeadSHA == "" || j.BaseBranch != open.Branch || j.BasePRNumber == nil || *j.BasePRNumber != *open.Number {
+								j.BaseHeadSHA = open.Head
+							}
+							j.BaseBranch, j.BasePRNumber = open.Branch, open.Number
+						}
 					}
 				}
 				if stackInfo != nil && stackInfo.RepoID == chosenRepoID && j.Reason != jobReasonReview {
@@ -5194,6 +5207,33 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 		same, err := sameAgent(ctx, q, *is.AssigneeID, *ended.AgentID)
 		if err != nil || !same {
 			return false, err
+		}
+		if isNoBlockerWaitReason(ended.Reason) {
+			// Exempt jobs ignore blockers that already existed; only queue a hand-over resume
+			// if the issue was blocked after this job started (or received an issue_blocked notice).
+			var blockedDuring bool
+			if err := q.Get(ctx, &blockedDuring, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND kind = ?)`, ended.ID, inputKindIssueBlocked); err != nil {
+				return false, err
+			}
+			if !blockedDuring {
+				started := ended.CreatedAt
+				if ended.StartedAt != nil {
+					started = *ended.StartedAt
+				}
+				blockers, err := openBlockersWithMeta(ctx, q, *ended.IssueID, 0)
+				if err != nil {
+					return false, err
+				}
+				for _, b := range blockers {
+					if b.LinkCreatedAt > started {
+						blockedDuring = true
+						break
+					}
+				}
+			}
+			if !blockedDuring {
+				return false, nil
+			}
 		}
 		nextID := store.NewID()
 		waitDetail, err := jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "", *ended.AgentID, "resume")
