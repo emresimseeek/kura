@@ -395,6 +395,25 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		mcpNames[spec.BuildMCP.Name] = true
 	}
 
+	lastModelUsage := make(map[usageKey]Usage)
+	hasModelBaseline := false
+	if spec.Resume != "" {
+		for _, u := range spec.ResumeModelUsage {
+			if u.Model == "" || !usageNonZero(u) {
+				continue
+			}
+			k := usageKey{model: u.Model}
+			cur := lastModelUsage[k]
+			cur.Model = u.Model
+			cur.Input += u.Input
+			cur.CacheWrite += u.CacheWrite
+			cur.CacheRead += u.CacheRead
+			cur.Output += u.Output
+			lastModelUsage[k] = cur
+			hasModelBaseline = true
+		}
+	}
+
 	s := &claudeSession{
 		proc:             proc,
 		ctx:              ctx,
@@ -406,10 +425,11 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		maxLineBytes:     c.maxLineBytes(),
 		finishGrace:      c.finishGrace,
 		resumed:          spec.Resume != "",
+		hasModelBaseline: hasModelBaseline,
 		defaultModel:     spec.Model,
 		toolNames:        make(map[string]string),
 		toolStarts:       make(map[string]time.Time),
-		lastModelUsage:   make(map[usageKey]Usage),
+		lastModelUsage:   lastModelUsage,
 		accumulatedUsage: make(map[usageKey]Usage),
 		pendingAssistant: make(map[string]Usage),
 		prompt:           spec.Prompt,
@@ -1081,14 +1101,22 @@ func classifyClaudeError(errCode, msg string, limitRejected bool) Outcome {
 // internal calls such as compaction).
 //
 // Therefore:
-//   - On the first non-empty result of a resumed process, modelUsage only sets the
-//     baseline for subsequent turns; turn 1 counts result.usage (main loop) plus
-//     deduplicated subagent assistant messages (helper=true). Those turn-1 subagent
-//     messages carry exact input/cache counts and message_start output_tokens.
-//   - On a fresh process's first result and on all later turns of any process, usage
-//     comes from modelUsage deltas against lastModelUsage, keeping subagent rows under
-//     helper=true so live snapshots sent during a turn never double-count against a
-//     helper=false row on the server (which keeps the maximum per (attempt, model, helper)).
+//   - When the runner supplies a saved modelUsage baseline (Spec.ResumeModelUsage),
+//     or on a fresh process's first result, or on all later turns of any process,
+//     usage comes from modelUsage deltas against lastModelUsage. This captures the
+//     main loop, subagents (including text/thinking-only responses not streamed),
+//     internal calls, and real output_tokens. Subagent rows stay under helper=true
+//     so live snapshots never double-count against a helper=false row on the server
+//     (which keeps the maximum per (attempt, model, helper)).
+//   - Fallback when resuming with no saved baseline yet (for example the first
+//     resumed job after upgrading or on another runner): the first non-empty
+//     modelUsage only sets the baseline for later turns, and turn 1 counts
+//     result.usage (main loop) plus streamed subagent assistant messages
+//     (helper=true). Because Claude Code omits foreground subagent text/thinking
+//     blocks by default and assistant messages carry message_start output_tokens
+//     placeholders, the cost-tracking docs warn that subagent usage is not
+//     recoverable from assistant messages; that single fallback turn can undercount
+//     subagents until modelUsage establishes the baseline.
 func (s *claudeSession) recordResultUsageLocked(ev claudeStreamLine) {
 	if len(ev.ModelUsage) == 0 {
 		return
@@ -1322,6 +1350,17 @@ func (s *claudeSession) UsageSnapshot() []Usage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.usageLocked()
+}
+
+// LastModelUsage returns the latest cumulative per-model totals reported by
+// result.modelUsage so the runner can persist them as the baseline for resume.
+func (s *claudeSession) LastModelUsage() []Usage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.hasModelBaseline || len(s.lastModelUsage) == 0 {
+		return nil
+	}
+	return usageSlice(s.lastModelUsage)
 }
 
 func (s *claudeSession) usageLocked() []Usage {

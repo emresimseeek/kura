@@ -544,14 +544,33 @@ func TestClaudeToolInputCompactedAndRedacted(t *testing.T) {
 	}
 }
 
-func newTestClaudeSession(resumed bool, defaultModel string) *claudeSession {
+func newTestClaudeSession(resumed bool, defaultModel string, resumeModelUsage ...Usage) *claudeSession {
+	last := make(map[usageKey]Usage)
+	hasBaseline := false
+	if resumed {
+		for _, u := range resumeModelUsage {
+			if u.Model == "" || !usageNonZero(u) {
+				continue
+			}
+			k := usageKey{model: u.Model}
+			cur := last[k]
+			cur.Model = u.Model
+			cur.Input += u.Input
+			cur.CacheWrite += u.CacheWrite
+			cur.CacheRead += u.CacheRead
+			cur.Output += u.Output
+			last[k] = cur
+			hasBaseline = true
+		}
+	}
 	return &claudeSession{
 		events:           newEventStream(16),
 		toolNames:        make(map[string]string),
 		toolStarts:       make(map[string]time.Time),
 		resumed:          resumed,
+		hasModelBaseline: hasBaseline,
 		defaultModel:     defaultModel,
-		lastModelUsage:   make(map[usageKey]Usage),
+		lastModelUsage:   last,
 		accumulatedUsage: make(map[usageKey]Usage),
 		pendingAssistant: make(map[string]Usage),
 	}
@@ -586,28 +605,36 @@ func TestClaudeThreeResumedJobsInOneChat(t *testing.T) {
 		t.Fatalf("job 1 usage = %+v, want {100 20 500 40}", got)
 	}
 
-	// Job 2 (resumed): Claude Code restores job 1 in modelUsage; result.usage has only job 2 turn 1.
-	j2 := newTestClaudeSession(true, "claude-main")
+	// Job 2 (resumed with saved baseline from job 1): runs a haiku subagent whose final
+	// text-only response is omitted from streamed assistant messages and whose output_tokens
+	// in modelUsage exceeds the message_start placeholder.
+	j2 := newTestClaudeSession(true, "claude-main", j1.LastModelUsage()...)
 	mustHandle(j2, `{"type":"assistant","session_id":"s1","message":{"id":"m2","model":"claude-main","content":[],"usage":{"input_tokens":150,"cache_creation_input_tokens":30,"cache_read_input_tokens":700,"output_tokens":1}}}`)
-	mustHandle(j2, `{"type":"result","subtype":"success","session_id":"s1","usage":{"input_tokens":150,"cache_creation_input_tokens":30,"cache_read_input_tokens":700,"output_tokens":50},"modelUsage":{"claude-main":{"inputTokens":250,"cacheCreationInputTokens":50,"cacheReadInputTokens":1200,"outputTokens":90}}}`)
+	mustHandle(j2, `{"type":"assistant","session_id":"s1","parent_tool_use_id":"tu-1","message":{"id":"h2","model":"claude-haiku","content":[],"usage":{"input_tokens":40,"cache_creation_input_tokens":5,"cache_read_input_tokens":60,"output_tokens":2}}}`)
+	mustHandle(j2, `{"type":"result","subtype":"success","session_id":"s1","usage":{"input_tokens":150,"cache_creation_input_tokens":30,"cache_read_input_tokens":700,"output_tokens":50},"modelUsage":{"claude-main":{"inputTokens":250,"cacheCreationInputTokens":50,"cacheReadInputTokens":1200,"outputTokens":90},"claude-haiku":{"inputTokens":90,"cacheCreationInputTokens":10,"cacheReadInputTokens":120,"outputTokens":25}}}`)
 	u2 := j2.UsageSnapshot()
-	if got := sumUsage(u2); got != (Usage{Input: 150, CacheWrite: 30, CacheRead: 700, Output: 50}) {
-		t.Fatalf("job 2 usage = %+v, want {150 30 700 50}", got)
+	want2 := []Usage{
+		{Model: "claude-haiku", Helper: true, Input: 90, CacheWrite: 10, CacheRead: 120, Output: 25},
+		{Model: "claude-main", Helper: false, Input: 150, CacheWrite: 30, CacheRead: 700, Output: 50},
+	}
+	if !slices.Equal(u2, want2) {
+		t.Fatalf("job 2 usage = %+v, want %+v", u2, want2)
 	}
 
-	// Job 3 (resumed, two turns in one process): turn 1 uses result.usage, turn 2 uses modelUsage delta.
-	j3 := newTestClaudeSession(true, "claude-main")
+	// Job 3 (resumed with saved baseline from job 2, two turns in one process):
+	// haiku does not run again, so its saved baseline produces zero delta.
+	j3 := newTestClaudeSession(true, "claude-main", j2.LastModelUsage()...)
 	mustHandle(j3, `{"type":"assistant","session_id":"s1","message":{"id":"m3","model":"claude-main","content":[],"usage":{"input_tokens":200,"cache_creation_input_tokens":10,"cache_read_input_tokens":900,"output_tokens":1}}}`)
-	mustHandle(j3, `{"type":"result","subtype":"success","session_id":"s1","usage":{"input_tokens":200,"cache_creation_input_tokens":10,"cache_read_input_tokens":900,"output_tokens":60},"modelUsage":{"claude-main":{"inputTokens":450,"cacheCreationInputTokens":60,"cacheReadInputTokens":2100,"outputTokens":150}}}`)
+	mustHandle(j3, `{"type":"result","subtype":"success","session_id":"s1","usage":{"input_tokens":200,"cache_creation_input_tokens":10,"cache_read_input_tokens":900,"output_tokens":60},"modelUsage":{"claude-main":{"inputTokens":450,"cacheCreationInputTokens":60,"cacheReadInputTokens":2100,"outputTokens":150},"claude-haiku":{"inputTokens":90,"cacheCreationInputTokens":10,"cacheReadInputTokens":120,"outputTokens":25}}}`)
 	mustHandle(j3, `{"type":"assistant","session_id":"s1","message":{"id":"m4","model":"claude-main","content":[],"usage":{"input_tokens":80,"cache_creation_input_tokens":5,"cache_read_input_tokens":1000,"output_tokens":1}}}`)
-	mustHandle(j3, `{"type":"result","subtype":"success","session_id":"s1","usage":{"input_tokens":80,"cache_creation_input_tokens":5,"cache_read_input_tokens":1000,"output_tokens":30},"modelUsage":{"claude-main":{"inputTokens":530,"cacheCreationInputTokens":65,"cacheReadInputTokens":3100,"outputTokens":180}}}`)
+	mustHandle(j3, `{"type":"result","subtype":"success","session_id":"s1","usage":{"input_tokens":80,"cache_creation_input_tokens":5,"cache_read_input_tokens":1000,"output_tokens":30},"modelUsage":{"claude-main":{"inputTokens":530,"cacheCreationInputTokens":65,"cacheReadInputTokens":3100,"outputTokens":180},"claude-haiku":{"inputTokens":90,"cacheCreationInputTokens":10,"cacheReadInputTokens":120,"outputTokens":25}}}`)
 	u3 := j3.UsageSnapshot()
 	if got := sumUsage(u3); got != (Usage{Input: 280, CacheWrite: 15, CacheRead: 1900, Output: 90}) {
 		t.Fatalf("job 3 usage = %+v, want {280 15 1900 90}", got)
 	}
 
 	total := sumUsage(append(append(slices.Clone(u1), u2...), u3...))
-	wantTotal := Usage{Input: 530, CacheWrite: 65, CacheRead: 3100, Output: 180}
+	wantTotal := Usage{Input: 620, CacheWrite: 75, CacheRead: 3220, Output: 205}
 	if total != wantTotal {
 		t.Fatalf("sum of 3 jobs = %+v, want session total %+v", total, wantTotal)
 	}
@@ -660,12 +687,48 @@ func TestClaudeSubagentLiveThenResultNotDoubled(t *testing.T) {
 		}
 	})
 
-	t.Run("resumed turn 1 subagent and turn 2 background subagent", func(t *testing.T) {
+	t.Run("resumed with saved baseline captures unstreamed subagent usage and stays monotonic", func(t *testing.T) {
+		s := newTestClaudeSession(true, "claude-main",
+			Usage{Model: "claude-main", Input: 2000000, Output: 300000},
+			Usage{Model: "claude-haiku", Input: 500000, Output: 20000},
+		)
+		mustHandle(s, `{"type":"assistant","session_id":"s1","message":{"id":"m1","model":"claude-main","content":[],"usage":{"input_tokens":100,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1}}}`)
+		mustHandle(s, `{"type":"assistant","session_id":"s1","parent_tool_use_id":"tu-1","message":{"id":"h1","model":"claude-haiku","content":[],"usage":{"input_tokens":40,"cache_creation_input_tokens":0,"cache_read_input_tokens":10,"output_tokens":2}}}`)
+		mustHandle(s, `{"type":"assistant","session_id":"s1","parent_tool_use_id":"tu-2","message":{"id":"hm1","model":"claude-main","content":[],"usage":{"input_tokens":20,"cache_creation_input_tokens":0,"cache_read_input_tokens":5,"output_tokens":1}}}`)
+		live1 := s.UsageSnapshot()
+		// Both subagents had extra unstreamed text-only usage (haiku +50 in / +15 cache / +18 out;
+		// same-model subagent +30 in / +10 cache / +19 out) beyond the streamed assistant messages.
+		mustHandle(s, `{"type":"result","subtype":"success","session_id":"s1","usage":{"input_tokens":100,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":30},"modelUsage":{"claude-main":{"inputTokens":2000150,"cacheReadInputTokens":15,"outputTokens":300050},"claude-haiku":{"inputTokens":500090,"cacheReadInputTokens":25,"outputTokens":20020}}}`)
+		after1 := s.UsageSnapshot()
+		assertMonotonic(live1, after1)
+		want1 := []Usage{
+			{Model: "claude-haiku", Helper: true, Input: 90, CacheRead: 25, Output: 20},
+			{Model: "claude-main", Helper: false, Input: 100, Output: 30},
+			{Model: "claude-main", Helper: true, Input: 50, CacheRead: 15, Output: 20},
+		}
+		if !slices.Equal(after1, want1) {
+			t.Fatalf("after1 = %+v, want %+v", after1, want1)
+		}
+
+		// Turn 2: background haiku subagent finishes with no assistant message in turn 2.
+		mustHandle(s, `{"type":"result","subtype":"success","session_id":"s1","usage":{"input_tokens":0,"output_tokens":0},"modelUsage":{"claude-main":{"inputTokens":2000150,"cacheReadInputTokens":15,"outputTokens":300050},"claude-haiku":{"inputTokens":500110,"cacheReadInputTokens":40,"outputTokens":20045}}}`)
+		after2 := s.UsageSnapshot()
+		assertMonotonic(after1, after2)
+		want2 := []Usage{
+			{Model: "claude-haiku", Helper: true, Input: 110, CacheRead: 40, Output: 45},
+			{Model: "claude-main", Helper: false, Input: 100, Output: 30},
+			{Model: "claude-main", Helper: true, Input: 50, CacheRead: 15, Output: 20},
+		}
+		if !slices.Equal(after2, want2) {
+			t.Fatalf("after2 = %+v, want %+v", after2, want2)
+		}
+	})
+
+	t.Run("resumed without saved baseline falls back to streamed subagent on turn 1 only", func(t *testing.T) {
 		s := newTestClaudeSession(true, "claude-main")
 		mustHandle(s, `{"type":"assistant","session_id":"s1","message":{"id":"m1","model":"claude-main","content":[],"usage":{"input_tokens":100,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":1}}}`)
 		mustHandle(s, `{"type":"assistant","session_id":"s1","parent_tool_use_id":"tu-1","message":{"id":"h1","model":"claude-haiku","content":[],"usage":{"input_tokens":40,"cache_creation_input_tokens":0,"cache_read_input_tokens":10,"output_tokens":2}}}`)
 		live1 := s.UsageSnapshot()
-		// Earlier session had 2,000,000 main and 500,000 haiku tokens already in modelUsage.
 		mustHandle(s, `{"type":"result","subtype":"success","session_id":"s1","usage":{"input_tokens":100,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":30},"modelUsage":{"claude-main":{"inputTokens":2000100,"outputTokens":300030},"claude-haiku":{"inputTokens":500040,"cacheReadInputTokens":10,"outputTokens":20020}}}`)
 		after1 := s.UsageSnapshot()
 		assertMonotonic(live1, after1)
@@ -677,7 +740,7 @@ func TestClaudeSubagentLiveThenResultNotDoubled(t *testing.T) {
 			t.Fatalf("after1 = %+v, want %+v", after1, want1)
 		}
 
-		// Turn 2: background haiku subagent finishes with no assistant message in turn 2.
+		// Turn 2 uses the modelUsage baseline recorded on turn 1.
 		mustHandle(s, `{"type":"result","subtype":"success","session_id":"s1","usage":{"input_tokens":0,"output_tokens":0},"modelUsage":{"claude-main":{"inputTokens":2000100,"outputTokens":300030},"claude-haiku":{"inputTokens":500060,"cacheReadInputTokens":25,"outputTokens":20045}}}`)
 		after2 := s.UsageSnapshot()
 		assertMonotonic(after1, after2)

@@ -7,8 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/emresimseeek/kura/internal/runner/program"
 )
 
 var safeJobIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
@@ -180,7 +183,7 @@ func listJobStates(stateDir string) ([]jobState, error) {
 	var out []jobState
 	for _, e := range entries {
 		name := e.Name()
-		if filepath.Ext(name) != ".json" || name == "worktrees.json" || name == "disk_settings.json" || name == "repo_gc.json" || name == "build_copies.json" || name == "proxy_block.json" {
+		if filepath.Ext(name) != ".json" || name == "worktrees.json" || name == "disk_settings.json" || name == "repo_gc.json" || name == "build_copies.json" || name == "proxy_block.json" || name == "session_usage.json" {
 			continue
 		}
 		id := name[:len(name)-len(".json")]
@@ -307,6 +310,52 @@ func saveRepoGCState(stateDir string, st map[string]int64) error {
 		return err
 	}
 	return writeFileAtomic(repoGCStatePath(stateDir), raw, 0o600)
+}
+
+const maxSessionUsageEntries = 512
+
+type sessionUsageEntry struct {
+	Usage     []program.Usage `json:"usage"`
+	UpdatedAt int64           `json:"updated_at"`
+}
+
+func sessionUsageStatePath(stateDir string) string {
+	return filepath.Join(stateDir, "session_usage.json")
+}
+
+func loadSessionUsageState(stateDir string) map[string]sessionUsageEntry {
+	raw, err := readFileNoSymlink(sessionUsageStatePath(stateDir), 4<<20)
+	if err != nil {
+		return map[string]sessionUsageEntry{}
+	}
+	var out map[string]sessionUsageEntry
+	if json.Unmarshal(raw, &out) != nil || out == nil {
+		return map[string]sessionUsageEntry{}
+	}
+	return out
+}
+
+func saveSessionUsageState(stateDir string, st map[string]sessionUsageEntry) error {
+	if len(st) > maxSessionUsageEntries {
+		keys := make([]string, 0, len(st))
+		for k := range st {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			if st[keys[i]].UpdatedAt != st[keys[j]].UpdatedAt {
+				return st[keys[i]].UpdatedAt < st[keys[j]].UpdatedAt
+			}
+			return keys[i] < keys[j]
+		})
+		for _, k := range keys[:len(st)-maxSessionUsageEntries] {
+			delete(st, k)
+		}
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(sessionUsageStatePath(stateDir), raw, 0o600)
 }
 
 type proxyBlockState struct {

@@ -546,3 +546,58 @@ func TestCodexResumedThreadAndMultiTurn(t *testing.T) {
 		t.Fatalf("job 3 usage = %+v, want %+v", u3, want3)
 	}
 }
+
+func TestCodexAlternatingParentAndChildThreads(t *testing.T) {
+	newSess := func(resumed bool, model string) *codexSession {
+		s := &codexSession{
+			events:       newEventStream(8),
+			resumed:      resumed,
+			currentModel: model,
+			ownTurns:     make(map[string]bool),
+			threadUsage:  make(map[string]codexThreadUsage),
+			usageByModel: make(map[usageKey]Usage),
+		}
+		s.id.Store("thr-parent")
+		return s
+	}
+
+	// Fresh session: alternating parent and child notifications must not look like compaction resets.
+	// parent 100000, child 1000, parent 101000, child 2000, parent 102000 => 104000 total (not 303000).
+	s1 := newSess(false, "gpt-a")
+	s1.turnStartCalled = true
+	s1.onNotify("turn/started", []byte(`{"threadId":"thr-parent","turn":{"id":"t1"}}`))
+	s1.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-parent","turnId":"t1","tokenUsage":{"total":{"inputTokens":100000,"outputTokens":0},"last":{"inputTokens":100000,"outputTokens":0}}}`))
+	s1.onNotify("turn/started", []byte(`{"threadId":"thr-child","turn":{"id":"ct1"}}`))
+	s1.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-child","turnId":"ct1","tokenUsage":{"total":{"inputTokens":1000,"outputTokens":0},"last":{"inputTokens":1000,"outputTokens":0}}}`))
+	s1.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-parent","turnId":"t1","tokenUsage":{"total":{"inputTokens":101000,"outputTokens":0},"last":{"inputTokens":1000,"outputTokens":0}}}`))
+	s1.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-child","turnId":"ct1","tokenUsage":{"total":{"inputTokens":2000,"outputTokens":0},"last":{"inputTokens":1000,"outputTokens":0}}}`))
+	s1.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-parent","turnId":"t1","tokenUsage":{"total":{"inputTokens":102000,"outputTokens":0},"last":{"inputTokens":1000,"outputTokens":0}}}`))
+	want1 := []Usage{{Model: "gpt-a", Input: 104000}}
+	if got := s1.UsageSnapshot(); !slices.Equal(got, want1) {
+		t.Fatalf("alternating fresh usage = %+v, want %+v", got, want1)
+	}
+	// Child turn/started must not overwrite parent activeTurnID or pollute ownTurns.
+	if s1.activeTurnID != "t1" || s1.ownTurns["ct1"] {
+		t.Fatalf("child turn/started polluted main state: activeTurnID=%q ownTurns=%+v", s1.activeTurnID, s1.ownTurns)
+	}
+
+	// Resumed parent: baseline ignores replayed parent total before turn/start, while child starts at 0.
+	// Compaction on child resets only the child baseline and does not affect the parent baseline.
+	s2 := newSess(true, "gpt-a")
+	s2.spec.Resume = "thr-parent"
+	s2.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-parent","turnId":"t1","tokenUsage":{"total":{"inputTokens":100000,"outputTokens":0},"last":{"inputTokens":1000,"outputTokens":0}}}`))
+	s2.turnStartCalled = true
+	s2.onNotify("turn/started", []byte(`{"threadId":"thr-parent","turn":{"id":"t2"}}`))
+	s2.onNotify("turn/started", []byte(`{"threadId":"thr-child","turn":{"id":"ct2"}}`))
+	s2.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-child","turnId":"ct2","tokenUsage":{"total":{"inputTokens":1500,"outputTokens":50},"last":{"inputTokens":500,"outputTokens":20}}}`))
+	s2.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-parent","turnId":"t2","tokenUsage":{"total":{"inputTokens":101200,"outputTokens":100},"last":{"inputTokens":1200,"outputTokens":100}}}`))
+	s2.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-child","turnId":"ct2","tokenUsage":{"total":{"inputTokens":300,"outputTokens":10},"last":{"inputTokens":300,"outputTokens":10}}}`))
+	s2.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-parent","turnId":"t2","tokenUsage":{"total":{"inputTokens":101500,"outputTokens":140},"last":{"inputTokens":300,"outputTokens":40}}}`))
+	want2 := []Usage{{Model: "gpt-a", Input: 3300, Output: 200}}
+	if got := s2.UsageSnapshot(); !slices.Equal(got, want2) {
+		t.Fatalf("alternating resumed usage = %+v, want %+v", got, want2)
+	}
+	if s2.activeTurnID != "t2" || s2.ownTurns["ct2"] {
+		t.Fatalf("child turn/started polluted resumed main state: activeTurnID=%q ownTurns=%+v", s2.activeTurnID, s2.ownTurns)
+	}
+}

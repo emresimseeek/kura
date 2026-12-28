@@ -739,6 +739,25 @@ func (j *runningJob) setSession(id string) {
 	}
 }
 
+func (j *runningJob) saveSessionModelUsage(session program.Session) {
+	rep, ok := session.(program.ModelUsageReporter)
+	if !ok {
+		return
+	}
+	sid := session.ID()
+	if sid == "" {
+		j.stateMu.Lock()
+		sid = j.state.Session
+		j.stateMu.Unlock()
+	}
+	usage := rep.LastModelUsage()
+	if sid == "" || len(usage) == 0 {
+		return
+	}
+	projID := program.SessionProjectID(j.job.Project.ID, j.job.Project.Key)
+	j.runner.saveSessionModelUsage(projID, j.job.Program, sid, usage)
+}
+
 func (j *runningJob) markInputDelivered(id string) {
 	j.stateMu.Lock()
 	changed := false
@@ -1010,6 +1029,11 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	j.stateMu.Lock()
 	resumeID := j.state.Session
 	j.stateMu.Unlock()
+	var resumeModelUsage []program.Usage
+	if resumeID != "" {
+		projID := program.SessionProjectID(j.job.Project.ID, j.job.Project.Key)
+		resumeModelUsage = j.runner.loadSessionModelUsage(projID, j.job.Program, resumeID)
+	}
 	_, conflicts := j.runner.worktreeConflicts(j.worktreeKey())
 
 	prompt := j.job.Prompt
@@ -1068,23 +1092,24 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	}
 
 	spec := program.Spec{
-		Dir:            workDir,
-		JobDir:         jobDir,
-		RunnerDir:      j.runner.opts.Dir,
-		ProjectID:      program.SessionProjectID(j.job.Project.ID, j.job.Project.Key),
-		ReadOnlyFiles:  buildReadOnly,
-		ReadWriteFiles: buildReadWrite,
-		Model:          j.job.Model,
-		Effort:         j.job.Effort,
-		Resume:         resumeID,
-		Instructions:   j.job.Instructions,
-		Prompt:         prompt,
-		MCPURL:         j.job.MCPURL,
-		Key:            j.job.Key,
-		Internet:       internet,
-		MCPServers:     mcpServers,
-		BuildMCP:       buildMCP,
-		Env:            gitIdentityEnv(j.job.Agent),
+		Dir:              workDir,
+		JobDir:           jobDir,
+		RunnerDir:        j.runner.opts.Dir,
+		ProjectID:        program.SessionProjectID(j.job.Project.ID, j.job.Project.Key),
+		ReadOnlyFiles:    buildReadOnly,
+		ReadWriteFiles:   buildReadWrite,
+		Model:            j.job.Model,
+		Effort:           j.job.Effort,
+		Resume:           resumeID,
+		ResumeModelUsage: resumeModelUsage,
+		Instructions:     j.job.Instructions,
+		Prompt:           prompt,
+		MCPURL:           j.job.MCPURL,
+		Key:              j.job.Key,
+		Internet:         internet,
+		MCPServers:       mcpServers,
+		BuildMCP:         buildMCP,
+		Env:              gitIdentityEnv(j.job.Agent),
 	}
 
 	var sessionFullRetried bool
@@ -1599,6 +1624,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 			if ev.Kind == program.Turn {
 				stopQueuedTimer()
 				queuedTimedOut = false
+				j.saveSessionModelUsage(session)
 				if j.isClosingTurn() {
 					stopClosingTimer()
 					if ev.Failed {
@@ -1703,6 +1729,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 	j.session = nil
 	j.sessionMu.Unlock()
 	j.setSession(session.ID())
+	j.saveSessionModelUsage(session)
 	cancelFinish()
 	if finishDone != nil {
 		<-finishDone
@@ -1818,6 +1845,7 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 			nextPrompt = shellNotice + nextPrompt
 		}
 		specPtr.Resume = ""
+		specPtr.ResumeModelUsage = nil
 		specPtr.Prompt = nextPrompt
 		j.recordStep(StepStatus, "Session full; starting fresh session", j.redactor.Scrub(res.Detail), j.runner.now(), 0)
 		return EndRequest{}, false, true

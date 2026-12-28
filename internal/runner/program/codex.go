@@ -67,7 +67,9 @@ const (
 //   - `thread/tokenUsage/updated` reports cumulative thread totals in `tokenUsage.total`
 //     (preserved across `thread/resume` in Codex 0.180.0; verified in Codex docs/source, not
 //     live signed-in runs) and the latest response in `tokenUsage.last`, without a per-model
-//     split or a helper flag. Deltas are attributed to the thread's active model (`model/rerouted`
+//     split or a helper flag. Totals and baselines are tracked per `threadId` (child threads
+//     started by this process begin at 0; only the resumed main thread uses `tokenUsage.last`
+//     on its first update). Deltas are attributed to the thread's active model (`model/rerouted`
 //     updates it).
 //
 //   - An unsupported or unknown `model` fails `turn/completed` with `codexErrorInfo: "modelNotFound"`
@@ -325,6 +327,7 @@ func (c *CodexCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		turnChanged:  make(chan struct{}, 1),
 		resumed:      spec.Resume != "",
 		ownTurns:     make(map[string]bool),
+		threadUsage:  make(map[string]codexThreadUsage),
 		usageByModel: make(map[usageKey]Usage),
 		toolNames:    make(map[string]string),
 		toolStarts:   make(map[string]time.Time),
@@ -652,8 +655,7 @@ type codexSession struct {
 	activeTurnID        string
 	lastCompletedTurnID string
 	currentModel        string
-	hasLastTotal        bool
-	lastTotal           codexRawTokens
+	threadUsage         map[string]codexThreadUsage
 	usageByModel        map[usageKey]Usage
 	limitUntil          time.Time
 	limitReached        bool
@@ -870,6 +872,21 @@ type codexRawTokens struct {
 	OutputTokens          int64 `json:"outputTokens"`
 }
 
+type codexThreadUsage struct {
+	hasLastTotal bool
+	lastTotal    codexRawTokens
+}
+
+func (s *codexSession) isMainThread(threadID string) bool {
+	if threadID == "" {
+		return true
+	}
+	if mainID := s.ID(); mainID != "" {
+		return threadID == mainID
+	}
+	return s.spec.Resume != "" && threadID == s.spec.Resume
+}
+
 func (t codexRawTokens) normalize() Usage {
 	// Codex inputTokens includes cachedInputTokens and cacheWriteInputTokens.
 	return Usage{
@@ -885,11 +902,12 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 	switch method {
 	case "turn/started":
 		var n struct {
-			Turn struct {
+			ThreadID string `json:"threadId"`
+			Turn     struct {
 				ID string `json:"id"`
 			} `json:"turn"`
 		}
-		if json.Unmarshal(params, &n) == nil && n.Turn.ID != "" {
+		if json.Unmarshal(params, &n) == nil && n.Turn.ID != "" && s.isMainThread(n.ThreadID) {
 			s.mu.Lock()
 			if s.turnStartCalled {
 				if s.ownTurns == nil {
@@ -956,6 +974,7 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 
 	case "thread/tokenUsage/updated":
 		var n struct {
+			ThreadID   string `json:"threadId"`
 			TurnID     string `json:"turnId"`
 			TokenUsage struct {
 				Total codexRawTokens  `json:"total"`
@@ -966,32 +985,42 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 			return
 		}
 		t := n.TokenUsage.Total
+		threadID := n.ThreadID
+		if threadID == "" {
+			threadID = s.ID()
+		}
+		isMain := s.isMainThread(n.ThreadID)
 		s.mu.Lock()
+		if s.threadUsage == nil {
+			s.threadUsage = make(map[string]codexThreadUsage)
+		}
+		tu := s.threadUsage[threadID]
 		model := s.currentModel
 		var add Usage
-		if !s.hasLastTotal {
-			s.hasLastTotal = true
-			if s.resumed {
+		if !tu.hasLastTotal {
+			tu.hasLastTotal = true
+			if s.resumed && isMain {
 				// Codex 0.180.0 carries lifetime thread totals in tokenUsage.total after
 				// thread/resume; count only tokenUsage.last once a turn started by this
 				// process emits usage (never a replayed baseline before turn/start).
+				// Child threads started by this process begin at 0 and count from total.
 				if s.turnStartCalled && n.TokenUsage.Last != nil && (n.TurnID == "" || s.ownTurns[n.TurnID]) {
 					add = n.TokenUsage.Last.normalize()
 				}
 			} else {
 				add = t.normalize()
 			}
-		} else if t.InputTokens < s.lastTotal.InputTokens ||
-			t.CachedInputTokens < s.lastTotal.CachedInputTokens ||
-			t.CacheWriteInputTokens < s.lastTotal.CacheWriteInputTokens ||
-			t.OutputTokens < s.lastTotal.OutputTokens {
+		} else if t.InputTokens < tu.lastTotal.InputTokens ||
+			t.CachedInputTokens < tu.lastTotal.CachedInputTokens ||
+			t.CacheWriteInputTokens < tu.lastTotal.CacheWriteInputTokens ||
+			t.OutputTokens < tu.lastTotal.OutputTokens {
 			// Compaction can reset cumulative counters; keep earlier usage and count from the reset.
 			add = t.normalize()
 		} else {
-			dInputTotal := t.InputTokens - s.lastTotal.InputTokens
-			dCached := t.CachedInputTokens - s.lastTotal.CachedInputTokens
-			dCacheWrite := t.CacheWriteInputTokens - s.lastTotal.CacheWriteInputTokens
-			dOutput := t.OutputTokens - s.lastTotal.OutputTokens
+			dInputTotal := t.InputTokens - tu.lastTotal.InputTokens
+			dCached := t.CachedInputTokens - tu.lastTotal.CachedInputTokens
+			dCacheWrite := t.CacheWriteInputTokens - tu.lastTotal.CacheWriteInputTokens
+			dOutput := t.OutputTokens - tu.lastTotal.OutputTokens
 			add = Usage{
 				Input:      max(0, dInputTotal-dCached-dCacheWrite),
 				CacheWrite: dCacheWrite,
@@ -999,7 +1028,8 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 				Output:     dOutput,
 			}
 		}
-		s.lastTotal = t
+		tu.lastTotal = t
+		s.threadUsage[threadID] = tu
 		if add.Input > 0 || add.CacheWrite > 0 || add.CacheRead > 0 || add.Output > 0 {
 			if s.usageByModel == nil {
 				s.usageByModel = make(map[usageKey]Usage)
