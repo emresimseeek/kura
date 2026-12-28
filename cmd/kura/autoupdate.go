@@ -23,7 +23,7 @@ const autoUpdateTempBackupName = ".kura-autoupdate.tar.gz"
 
 func autoUpdateCommand(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("use kura autoupdate next|health|report")
+		return errors.New("use kura autoupdate next|health|report|clean-backup|script")
 	}
 	switch args[0] {
 	case "next":
@@ -34,8 +34,10 @@ func autoUpdateCommand(ctx context.Context, args []string, out io.Writer) error 
 		return autoUpdateReport(ctx, args[1:], out)
 	case "clean-backup":
 		return autoUpdateCleanBackup(args[1:], out)
+	case "script":
+		return autoUpdateScript(ctx, args[1:], out, update.Options{})
 	default:
-		return fmt.Errorf("unknown autoupdate subcommand %q (expected next, health, report, or clean-backup)", args[0])
+		return fmt.Errorf("unknown autoupdate subcommand %q (expected next, health, report, clean-backup, or script)", args[0])
 	}
 }
 
@@ -154,4 +156,32 @@ func autoUpdateCleanBackup(args []string, out io.Writer) error {
 	return json.NewEncoder(out).Encode(struct {
 		OK bool `json:"ok"`
 	}{OK: true})
+}
+
+func autoUpdateScript(ctx context.Context, args []string, out io.Writer, opts update.Options) error {
+	flags := flag.NewFlagSet("kura autoupdate script", flag.ContinueOnError)
+	flags.SetOutput(os.Stderr)
+	ver := flags.String("version", "", "release version (e.g. 2.5.7)")
+	name := flags.String("name", "", "autoupdate.sh or changeover.sh")
+	sumOnly := flags.Bool("sum", false, "print only the verified SHA-256 checksum")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *ver == "" || *name == "" {
+		return errors.New("use kura autoupdate script --version V --name autoupdate.sh|changeover.sh [--sum]")
+	}
+	if *sumOnly {
+		sum, err := update.FetchScriptSum(ctx, opts, *ver, *name)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, sum)
+		return err
+	}
+	data, _, err := update.FetchScript(ctx, opts, *ver, *name)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(data)
+	return err
 }

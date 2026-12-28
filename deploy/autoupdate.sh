@@ -101,16 +101,19 @@ compose_file="$dir/compose.yaml"
 state_file="$dir/.autoupdate-state"
 rejected_file="$dir/.autoupdate-rejected"
 pending_reports_file="$dir/.autoupdate-pending-reports"
+script_sums_file="$dir/.autoupdate-script-sums"
 lock_path="$dir/.autoupdate.lock"
 tmp_state=""
 tmp_env=""
 tmp_aux=""
+tmp_scripts_dir=""
 have_mkdir_lock=0
 
 cleanup() {
 	[ -n "$tmp_state" ] && rm -f "$tmp_state" 2>/dev/null || :
 	[ -n "$tmp_env" ] && rm -f "$tmp_env" 2>/dev/null || :
 	[ -n "$tmp_aux" ] && rm -f "$tmp_aux" 2>/dev/null || :
+	[ -n "$tmp_scripts_dir" ] && rm -rf "$tmp_scripts_dir" 2>/dev/null || :
 	if [ "$have_mkdir_lock" -eq 1 ]; then
 		rm -f "$lock_path/pid" 2>/dev/null || :
 		rmdir "$lock_path" 2>/dev/null || :
@@ -1018,6 +1021,198 @@ do_rollback() {
 	return 1
 }
 
+run_kura() {
+	rk_svc=$1
+	rk_prof=$2
+	shift 2
+	if [ -n "$rk_prof" ]; then
+		compose --profile "$rk_prof" exec -T "$rk_svc" /usr/local/bin/kura "$@" </dev/null
+	else
+		compose exec -T "$rk_svc" /usr/local/bin/kura "$@" </dev/null
+	fi
+}
+
+file_sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | awk '{ print tolower($1) }'
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$1" | awk '{ print tolower($1) }'
+	else
+		return 1
+	fi
+}
+
+record_script_sum() {
+	rs_name=$1
+	rs_sum=$2
+	rs_tmp="$tmp_scripts_dir/sums.tmp"
+	if [ -f "$script_sums_file" ]; then
+		LC_ALL=C awk -v key="$rs_name" 'index($0, key "=") != 1 { print }' "$script_sums_file" >"$rs_tmp" || {
+			warn "could not record script checksum for $rs_name in $script_sums_file"
+			return 1
+		}
+	else
+		: >"$rs_tmp" || {
+			warn "could not record script checksum for $rs_name in $script_sums_file"
+			return 1
+		}
+	fi
+	if ! printf '%s=%s\n' "$rs_name" "$rs_sum" >>"$rs_tmp" || ! chmod 600 "$rs_tmp" || ! mv -f "$rs_tmp" "$script_sums_file"; then
+		rm -f "$rs_tmp" 2>/dev/null || :
+		warn "could not record script checksum for $rs_name in $script_sums_file"
+		return 1
+	fi
+}
+
+matches_old_script_sum() {
+	valid_version "$st_old_ver" || return 1
+	mo_sum=$(run_kura "$us_svc" "$us_prof" autoupdate script --version "$st_old_ver" --name "$1" --sum 2>/dev/null) || return 1
+	mo_sum=$(printf '%s\n' "$mo_sum" | tr -d '[:space:]' | tr 'A-F' 'a-f')
+	valid_digest "sha256:$mo_sum" && [ "$2" = "$mo_sum" ]
+}
+
+fetch_and_check_script() {
+	if ! run_kura "$us_svc" "$us_prof" autoupdate script --version "$st_target_ver" --name "$us_name" >"$us_dl" 2>"$us_err"; then
+		if grep -Eq 'release has no update script|unknown autoupdate subcommand' "$us_err" 2>/dev/null; then
+			log "release $st_target_ver does not include signed update scripts; keeping current scripts"
+			return 2
+		fi
+		us_msg=$(tail -n 1 "$us_err" 2>/dev/null || true)
+		warn "could not fetch $us_name for $st_target_ver: ${us_msg:-failed}; keeping current scripts"
+		return 1
+	fi
+	if [ ! -s "$us_dl" ]; then
+		warn "downloaded $us_name for $st_target_ver is empty; keeping current scripts"
+		return 1
+	fi
+	if ! sh -n "$us_dl" 2>"$us_err"; then
+		us_msg=$(head -n 1 "$us_err" 2>/dev/null || true)
+		warn "downloaded $us_name for $st_target_ver failed syntax check (${us_msg:-sh -n failed}); keeping current scripts"
+		return 1
+	fi
+	us_new_sum=$(file_sha256 "$us_dl" 2>/dev/null || true)
+	if ! valid_digest "sha256:$us_new_sum"; then
+		warn "could not compute checksum for $us_name; keeping current scripts"
+		return 1
+	fi
+	return 0
+}
+
+# Downloads, checks, and stages autoupdate.sh (and changeover.sh when used)
+# before swapping either. Any failure warns without failing the update.
+# Records each file's hash as soon as it is recognised as a signed copy.
+update_scripts_inner() {
+	us_svc=$1
+	us_prof=$2
+	if ! valid_version "$st_target_ver"; then
+		warn "invalid target version $st_target_ver; keeping current scripts"
+		return 0
+	fi
+	us_list=""
+	if [ -e "$dir/autoupdate.sh" ] || [ -L "$dir/autoupdate.sh" ]; then
+		us_list="autoupdate.sh"
+	fi
+	if [ "$st_mode" = "blue-green" ] || [ -e "$dir/changeover.sh" ] || [ -L "$dir/changeover.sh" ]; then
+		us_list="${us_list:+$us_list }changeover.sh"
+	fi
+	[ -n "$us_list" ] || return 0
+	if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+		warn "neither sha256sum nor shasum is installed; keeping current scripts"
+		return 0
+	fi
+	tmp_scripts_dir="$dir/.autoupdate-scripts.tmp.$$"
+	if ! (umask 077 && mkdir "$tmp_scripts_dir") 2>/dev/null; then
+		tmp_scripts_dir=""
+		warn "could not create temporary folder in $dir; keeping current scripts"
+		return 0
+	fi
+	us_to_swap=""
+	us_skip=0
+	for us_name in $us_list; do
+		us_dst="$dir/$us_name"
+		us_dl="$tmp_scripts_dir/$us_name.new"
+		us_err="$tmp_scripts_dir/$us_name.err"
+		us_stage="$tmp_scripts_dir/$us_name.stage"
+		if [ -L "$us_dst" ] || { [ -e "$us_dst" ] && [ ! -f "$us_dst" ]; }; then
+			warn "$us_dst is not a regular file; keeping current scripts"
+			return 0
+		fi
+		us_cur_sum=""
+		us_note_sum=""
+		if [ -e "$us_dst" ]; then
+			us_cur_sum=$(file_sha256 "$us_dst" 2>/dev/null || true)
+			if ! valid_digest "sha256:$us_cur_sum"; then
+				warn "could not compute checksum for $us_dst; keeping current scripts"
+				us_skip=1
+				continue
+			fi
+			us_note_sum=$(read_env_var "$script_sums_file" "$us_name" | tr 'A-F' 'a-f')
+		fi
+		if [ "$us_skip" -eq 0 ]; then
+			us_rc=0
+			fetch_and_check_script || us_rc=$?
+			[ "$us_rc" -ne 2 ] || return 0
+			[ "$us_rc" -eq 0 ] || us_skip=1
+		fi
+		if [ "$us_skip" -eq 1 ]; then
+			if [ -n "$us_cur_sum" ] && [ "$us_cur_sum" != "$us_note_sum" ] && matches_old_script_sum "$us_name" "$us_cur_sum"; then
+				record_script_sum "$us_name" "$us_cur_sum" || :
+			fi
+			continue
+		fi
+		if [ ! -e "$us_dst" ]; then
+			if ! cp "$us_dl" "$us_stage" || ! chmod 755 "$us_stage" || ! printf '%s\n' "$us_new_sum" >"$tmp_scripts_dir/$us_name.sum"; then
+				warn "could not stage $us_name; keeping current scripts"
+				us_skip=1
+				continue
+			fi
+			us_to_swap="${us_to_swap:+$us_to_swap }$us_name"
+			continue
+		fi
+		if [ "$us_cur_sum" = "$us_new_sum" ]; then
+			if [ "$us_cur_sum" != "$us_note_sum" ]; then
+				record_script_sum "$us_name" "$us_cur_sum" || :
+			fi
+			continue
+		fi
+		if [ "$us_cur_sum" != "$us_note_sum" ]; then
+			if ! matches_old_script_sum "$us_name" "$us_cur_sum"; then
+				warn "$us_dst was changed by hand or does not match the signed ${st_old_ver:-previous} or $st_target_ver release; keeping current scripts (keep your changes, or replace with the signed $st_target_ver scripts)"
+				us_skip=1
+				continue
+			fi
+			record_script_sum "$us_name" "$us_cur_sum" || :
+		fi
+		if ! cp -p "$us_dst" "$us_stage" || ! cat "$us_dl" >"$us_stage" || ! cp -p "$us_dst" "$tmp_scripts_dir/$us_name.old" || ! printf '%s\n' "$us_new_sum" >"$tmp_scripts_dir/$us_name.sum"; then
+			warn "could not stage $us_name; keeping current scripts"
+			us_skip=1
+			continue
+		fi
+		us_to_swap="${us_to_swap:+$us_to_swap }$us_name"
+	done
+	[ "$us_skip" -eq 0 ] || return 0
+	for us_name in $us_to_swap; do
+		us_dst="$dir/$us_name"
+		if { [ -f "$tmp_scripts_dir/$us_name.old" ] && ! mv -f "$tmp_scripts_dir/$us_name.old" "$us_dst.old"; } || ! mv -f "$tmp_scripts_dir/$us_name.stage" "$us_dst"; then
+			warn "could not replace $us_dst; previous copies are kept as .old in $dir"
+			return 0
+		fi
+		us_new_sum=$(cat "$tmp_scripts_dir/$us_name.sum" 2>/dev/null || true)
+		if valid_digest "sha256:$us_new_sum"; then
+			record_script_sum "$us_name" "$us_new_sum" || :
+		fi
+	done
+	if [ -n "$us_to_swap" ]; then
+		log "updated scripts to $st_target_ver: $us_to_swap"
+	fi
+}
+
+update_scripts() {
+	update_scripts_inner "$1" "$2" || :
+	[ -n "$tmp_scripts_dir" ] && rm -rf "$tmp_scripts_dir" 2>/dev/null || :
+	tmp_scripts_dir=""
+}
+
 watch_and_finish() {
 	if [ "$st_mode" = "blue-green" ]; then
 		w_svc="kura-$st_new_slot"
@@ -1093,6 +1288,7 @@ watch_and_finish() {
 	remove_rejected "$st_target_ver"
 	flush_pending_reports "$w_svc" "$w_prof"
 	report_state "$w_svc" "$w_prof" "installed" "$st_target_ver"
+	update_scripts "$w_svc" "$w_prof" || :
 	prune_kura_images server "$w_svc" "$w_prof"
 
 	if [ -n "$runner_dir" ]; then

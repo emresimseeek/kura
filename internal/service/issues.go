@@ -3146,6 +3146,28 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 	if a.UserID != deref(u.OwnerID) && (p.AgentApproval || a.Kind == "agent" && outside) {
 		return s.askApproval(ctx, q, a, p, is)
 	}
+	if a.Kind == "agent" {
+		if same, err := sameAgent(ctx, q, a.UserID, u.ID); err != nil {
+			return err
+		} else if same {
+			if active, err := callerHasActiveJobInProject(ctx, q, a, p.ID); err != nil {
+				return err
+			} else if active {
+				if paused, err := isPaused(ctx, q, u.ID); err != nil {
+					return err
+				} else if paused {
+					return s.stopWork(ctx, q, a, p, is, true)
+				}
+				if is.AgentState != nil {
+					is.AgentState = nil
+					if err := s.releaseAgent(ctx, q, a, is, closedIssueTaken); err != nil {
+						return err
+					}
+				}
+				return agentAlive(ctx, q, a, is)
+			}
+		}
+	}
 	if setup, owner, ok, err := hasRunnerSetup(ctx, q, u.ID, p); err != nil {
 		return err
 	} else if ok {
