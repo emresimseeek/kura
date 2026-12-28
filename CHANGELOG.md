@@ -10,6 +10,7 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Changed
 
 - Marking inbox items read or unread (with unread counts), pinning or unpinning filters and brain rules, watching issues or wiki pages, and flipping settings switches that save immediately now update at once before the server answers, keep rapid clicks in order without older answers or reloads flipping them back, and roll back with an error message when the server refuses. Toggling MCP servers and error sources now reports failures instead of staying silent.
+- The share button now shows its pending spinner after 150 ms and blocks double clicks until the link is copied or fails, and copying short links (from share buttons, menus, Markdown issue copies, and wiki headings) runs the top activity bar while waiting without delaying the clipboard gesture. Removing a label from a wiki page now also shows a pending mark on its remove button and disables sibling label removals while saving so rapid clicks do not drop a removal.
 
 ### Fixed
 
