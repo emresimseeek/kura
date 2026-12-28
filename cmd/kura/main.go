@@ -60,7 +60,7 @@ Usage: kura [command]
   build-mcp                         serve local build MCP tools over stdio
   update [--check] [--version V]    update kura from a signed release
   update --auto on|off | --undo     toggle automatic updates or restore kura.old
-  autoupdate next|health|report     manage host-driven server updates
+  autoupdate next|health|report|script  manage host-driven server updates
   version                           print the version
 
 Settings are read from the environment, see the documentation.

@@ -7,6 +7,15 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+**When you update:**
+
+- A server with an older `deploy/autoupdate.sh` needs the new one put in place by hand once so it can keep itself and `deploy/changeover.sh` up to date from later signed releases.
+
+### Added
+
+- `kura autoupdate script --version V --name autoupdate.sh|changeover.sh [--sum]` fetches a release script (or only its checksum), verifies `SHA256SUMS.sig` with the compiled-in keys and version and checks its SHA-256 digest before printing anything.
+- After reporting an update as `installed` (and before updating runners), `deploy/autoupdate.sh` fetches `autoupdate.sh` and `changeover.sh` (in blue-green mode or when present) from the signed release into a temporary folder, checks non-empty, `sh -n`, and manual edits against `.autoupdate-script-sums` (or signed old/new sums before that file exists), keeps `.old` copies and permissions, and swaps both together with `mv` without touching `compose.yaml` or `.env`. Missing scripts before 2.5.7 log one line; any failure warns without failing the update.
+
 ### Fixed
 
 - An issue, team entry, planned work item, or release deleted mid-operation is now recognized as gone everywhere instead of failing with `"not found"`, so sweeps and notifications skip it and continue with the remaining items (for example, closing stuck lead-watch events and canceling release tag waits or announcements whose release no longer exists).
