@@ -30,6 +30,21 @@ export function conversationSenderLabel(
   return personName(user);
 }
 
+function formatReceiverParts(
+  ids: readonly string[],
+  findUser: (id: string | null | undefined) => MemberUser | undefined,
+  maxShown = 2,
+): { names: string; overflow: number } {
+  const shown = ids.slice(0, maxShown).map((id) => {
+    const user = findUser(id);
+    return user ? personName(user) : t("common.unknownUser");
+  });
+  return {
+    names: shown.join(", "),
+    overflow: ids.length > maxShown ? ids.length - maxShown : 0,
+  };
+}
+
 export function conversationRowHeadline(item: Conversation): string {
   const clean = item.text.replace(/\s+/g, " ").trim();
   if (item.question?.kind === "plan") {
@@ -167,9 +182,20 @@ export function ConversationListPane({
               const sender = findUser(item.from_id);
               const receiver = findUser(item.to_id);
               const senderName = conversationSenderLabel(sender, item.question?.imported_name);
-              const receiverName = receiver ? personName(receiver) : undefined;
+              const receiverIds = item.to_ids && item.to_ids.length > 1 ? item.to_ids : undefined;
+              const receiverParts = receiverIds
+                ? formatReceiverParts(receiverIds, findUser)
+                : undefined;
+              const receiverOverflow = receiverParts?.overflow ?? 0;
+              const receiverName = receiverParts
+                ? receiverParts.names
+                : receiver
+                  ? personName(receiver)
+                  : undefined;
               const subtitle =
-                tab !== "you" && receiverName ? `${senderName} → ${receiverName}` : senderName;
+                (tab !== "you" || Boolean(receiverIds)) && receiverName
+                  ? `${senderName} → ${receiverName}`
+                  : senderName;
               const project = projectsById.get(item.project_id);
               const rightLabel = item.issue?.key ?? project?.name ?? "";
               const time = tab === "finished" ? item.last_at : (item.waits_since ?? item.last_at);
@@ -199,7 +225,12 @@ export function ConversationListPane({
                         />
                       </span>
                       <span className="flex min-w-0 items-baseline gap-2 text-muted-foreground text-xs">
-                        <span className="min-w-0 flex-1 truncate">{subtitle}</span>
+                        <span className="flex min-w-0 flex-1 items-baseline gap-1">
+                          <span className="min-w-0 truncate">{subtitle}</span>
+                          {receiverOverflow > 0 && (
+                            <span className="shrink-0 tabular-nums">+{receiverOverflow}</span>
+                          )}
+                        </span>
                         {tab === "all" && item.waits_since !== null && (
                           <span className="shrink-0 text-foreground">
                             {t("conversations.state.waiting")}
