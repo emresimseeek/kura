@@ -44,7 +44,19 @@ func (s *Service) NoteOnQuestion(ctx context.Context, a Actor, id, words string)
 			return fail(http.StatusForbidden, "forbidden", "Only who asked and who was asked can add to this question")
 		}
 		if x.State == "open" && x.WaitsForAsker == (side == askingSide) {
-			return fail(http.StatusConflict, "waits_for_you", "This question waits for your side. Answer it instead, or ask back")
+			alreadyAnswered := false
+			if isWaitForAll(x) && side == askedSide {
+				owner, err := userHumanOwner(ctx, q, a.UserID)
+				if err != nil {
+					return err
+				}
+				if idx := receiverRowIndex(x, owner); idx >= 0 && x.Receivers[idx].Answer != nil {
+					alreadyAnswered = true
+				}
+			}
+			if !alreadyAnswered {
+				return fail(http.StatusConflict, "waits_for_you", "This question waits for your side. Answer it instead, or ask back")
+			}
 		}
 		if words, err = text("Message", cleanAgentText(a, words), 1, maxAnswer); err != nil {
 			return err

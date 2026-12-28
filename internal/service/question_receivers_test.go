@@ -549,6 +549,612 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 	})
 }
 
+func TestQuestionWaitForAll(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		alice := e.join("Alice", "member")
+		bob := e.join("Bob", "member")
+		carol := e.join("Carol", "member")
+		dave := e.join("Dave", "member")
+		eve := e.join("Eve", "member")
+		_, aliceKey, _, aliceWake := newWakeConnection(t, e, alice, "AliceProg")
+		_, bobKey, _, bobWake := newWakeConnection(t, e, bob, "BobProg")
+		_, carolKey, _, carolWake := newWakeConnection(t, e, carol, "CarolProg")
+		_, _, _, daveWake := newWakeConnection(t, e, dave, "DaveProg")
+		eveProg := e.agent(eve, "EveProg")
+		bobOther := e.agent(bob, "BobOther")
+		const repo = "example.test/team/allapp"
+		must(e.AddProjectRepoAddress(ctx, e.owner, e.p.ID, ProjectRepoAddressInput{Address: repo}))(t)
+
+		// Validation: invalid wait_for refused; plan with wait_for="all" refused; single/deduped receiver becomes wait_for="one".
+		isVal := e.issue("WaitFor validation", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, aliceKey, isVal.ID, ClaimInput{}))(t)
+		e.refused(skip(e.AskQuestion(ctx, aliceKey, isVal.ID, QuestionInput{Body: "Bad?", ToUserIDs: []string{bob.UserID, carol.UserID}, WaitFor: "some"})), "invalid")
+		e.refused(skip(e.AskQuestion(ctx, aliceKey, isVal.ID, QuestionInput{Plan: "Plan", ToUserID: bob.UserID, WaitFor: waitForAll})), "invalid")
+		e.refused(skip(e.AskQuestion(ctx, aliceKey, isVal.ID, QuestionInput{Plan: "Plan", WaitFor: waitForAll})), "invalid")
+
+		oneAll := must(e.AskProjectQuestion(ctx, aliceKey, e.p.ID, QuestionInput{Body: "Only Bob?", ToUserIDs: []string{bob.UserID, bobKey.UserID}, WaitFor: waitForAll}))(t)
+		if oneAll.WaitFor != waitForOne || len(oneAll.Receivers) != 0 {
+			t.Fatalf("deduped wait_for=all should normalize to one: %+v", oneAll)
+		}
+		must(e.WithdrawQuestion(ctx, aliceKey, oneAll.ID))(t)
+
+		// 1. Holding issue question to 3 receivers (Bob, Carol, Dave) with wait_for="all".
+		is := e.issue("Three way vote", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, aliceKey, is.ID, ClaimInput{}))(t)
+		q := must(e.AskQuestion(ctx, aliceKey, is.ID, QuestionInput{
+			Body:      "Approve cutover?",
+			ToUserIDs: []string{bob.UserID, carol.UserID, dave.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		if q.WaitFor != waitForAll || len(q.Receivers) != 3 || !q.Holds {
+			t.Fatalf("unexpected wait_for=all question: %+v", q)
+		}
+		// Mark Carol's initial :0 opened so we verify Bob's/Dave's answers never wake Carol again.
+		e.clock = func() time.Time { return time.UnixMilli(q.CreatedAt + 1000) }
+		for _, r := range []struct {
+			owner Actor
+			wake  WakeActor
+			sid   string
+		}{{bob, bobWake, "b1"}, {carol, carolWake, "c1"}, {dave, daveWake, "d1"}} {
+			poll := must(e.PollWake(ctx, r.wake, WakePollInput{SessionID: r.sid, Repo: repo, WaitSeconds: ptr(int64(0))}))(t)
+			if !slices.ContainsFunc(poll.Items, func(it WakeItem) bool { return it.ID == q.ID }) {
+				t.Fatalf("receiver %s not woken initially: %+v", r.owner.UserID, poll.Items)
+			}
+		}
+
+		// Non-receiver (Eve, EveProg, and Alice's owner who wasn't asked) gets 403 naming all missing receivers and pointing to a comment.
+		_, errEve := e.AnswerOrAskBack(ctx, eve, q.ID, "Count me in", false)
+		e.refused(errEve, "forbidden")
+		for _, want := range []string{"Bob", "Carol", "Dave", "comment"} {
+			if !strings.Contains(errEve.Error(), want) {
+				t.Fatalf("non-receiver error missing %q: %q", want, errEve.Error())
+			}
+		}
+		e.refused(skip(e.AnswerOrAskBackAsAgent(ctx, eveProg, "", q.ID, "Agent vote", false, "", false)), "forbidden")
+		e.refused(skip(e.AnswerOrAskBack(ctx, alice, q.ID, "Asker owner vote", false)), "forbidden")
+
+		// First answer (Bob): still open, questions.answer/answered_by nil, issue still waiting,
+		// Bob leaves NeedsYou/OwnerWaitingQuestions/wake/Conversations(you)->others, Carol/Dave stay, asker woken once.
+		a1 := must(e.AnswerOrAskBack(ctx, bob, q.ID, "Bob yes", false))(t)
+		if a1.State != "open" || a1.Answer != nil || a1.AnsweredBy != nil || a1.ClosedAt != nil || a1.CommentID != nil {
+			t.Fatalf("first answer should keep question open with empty summary fields: %+v", a1)
+		}
+		if deref(a1.Receivers[0].Answer) != "Bob yes" || deref(a1.Receivers[0].AnsweredBy) != bob.UserID || a1.Receivers[0].CommentID == nil {
+			t.Fatalf("bob receiver row wrong: %+v", a1.Receivers[0])
+		}
+		if got := e.state(is.ID); got != agentWaiting {
+			t.Fatalf("issue left waiting after 1 of 3: %s", got)
+		}
+		if ny := must(e.NeedsYou(ctx, bob, e.ws.ID))(t); len(ny.Items) != 0 || len(ny.Questions) != 0 {
+			t.Fatalf("bob still sees answered question in NeedsYou: %+v", ny)
+		}
+		if wq, _, err := e.OwnerWaitingQuestions(ctx, bobKey, e.ws.ID); err != nil || len(wq) != 0 {
+			t.Fatalf("bob still has question in OwnerWaitingQuestions: %+v (%v)", wq, err)
+		}
+		if convYou := must(e.Conversations(ctx, bob, e.ws.ID, ConversationQuery{Tab: ConversationTabYou}))(t); len(convYou.Items) != 0 {
+			t.Fatalf("bob still has question in Conversations you: %+v", convYou.Items)
+		}
+		if convOthers := must(e.Conversations(ctx, bob, e.ws.ID, ConversationQuery{Tab: ConversationTabOthers}))(t); !slices.ContainsFunc(convOthers.Items, func(it Conversation) bool { return it.ID == q.ID }) {
+			t.Fatalf("bob should see open question in Conversations others: %+v", convOthers.Items)
+		}
+		for _, who := range []Actor{carol, dave} {
+			if ny := must(e.NeedsYou(ctx, who, e.ws.ID))(t); !slices.ContainsFunc(ny.Items, func(n Need) bool { return n.Question != nil && n.Question.ID == q.ID }) {
+				t.Fatalf("%s lost question from NeedsYou after Bob answered: %+v", who.UserID, ny.Items)
+			}
+		}
+		if ts := must(e.TeamStatus(ctx, alice, e.p.ID))(t); !slices.ContainsFunc(ts.WaitingForPerson, func(wi TeamWaitingItem) bool {
+			return wi.Key == is.Key && wi.For == "Carol, Dave"
+		}) {
+			t.Fatalf("team_status waiting should list Carol, Dave, got %+v", ts.WaitingForPerson)
+		}
+		// Bob's second answer (human or agent, or ask_back) is refused pointing to note; note still works.
+		_, errDup := e.AnswerOrAskBack(ctx, bob, q.ID, "Bob changed", false)
+		e.refused(errDup, "wrong_state")
+		if !strings.Contains(errDup.Error(), "note") {
+			t.Fatalf("duplicate answer refusal should point to note: %q", errDup.Error())
+		}
+		_, errDupAgent := e.AnswerOrAskBackAsAgent(ctx, bobKey, "", q.ID, "BobProg dup", false, "", false)
+		e.refused(errDupAgent, "wrong_state")
+		if !strings.Contains(errDupAgent.Error(), "note") {
+			t.Fatalf("duplicate agent answer refusal should point to note: %q", errDupAgent.Error())
+		}
+		e.refused(skip(e.AnswerOrAskBackAsAgent(ctx, bobOther, "", q.ID, "BobOther dup", false, "", false)), "wrong_state")
+		e.refused(skip(e.AnswerOrAskBack(ctx, bob, q.ID, "Late ask-back", true)), "wrong_state")
+		must(e.NoteOnQuestion(ctx, bob, q.ID, "Extra context from Bob"))(t)
+		// Carol is NOT woken again by Bob's answer (or Bob's note, wait: note wakes target! Clear Carol's note notif check before checking question wake).
+		carolPoll := must(e.PollWake(ctx, carolWake, WakePollInput{SessionID: "c1", Repo: repo, WaitSeconds: ptr(int64(0))}))(t)
+		if slices.ContainsFunc(carolPoll.Items, func(it WakeItem) bool { return it.ID == q.ID }) {
+			t.Fatalf("carol woken again for question %s after bob answered: %+v", q.ID, carolPoll.Items)
+		}
+		// Asker woken once for Bob's answer.
+		e.clock = func() time.Time { return time.UnixMilli(q.CreatedAt + 2000) }
+		alicePoll1 := must(e.PollWake(ctx, aliceWake, WakePollInput{SessionID: "a1", Repo: repo, WaitSeconds: ptr(int64(0))}))(t)
+		if alicePoll1.Count != 1 {
+			t.Fatalf("asker expected 1 wake after first answer, got %+v", alicePoll1)
+		}
+		e.clock = func() time.Time { return time.UnixMilli(q.CreatedAt + 2500) }
+		e.RecordCall(ctx, aliceKey, Call{Action: "get_task", Client: "test 1.0"})
+
+		// Second answer (Carol's agent): still open, Carol leaves NeedsYou, asker woken a second time.
+		a2 := must(e.AnswerOrAskBackAsAgent(ctx, carolKey, "", q.ID, "CarolProg tentative", false, "", false))(t)
+		if a2.State != "open" || a2.Answer != nil || deref(a2.Receivers[1].AnsweredBy) != carolKey.UserID {
+			t.Fatalf("second answer wrong: %+v", a2)
+		}
+		if got := e.state(is.ID); got != agentWaiting {
+			t.Fatalf("issue left waiting after 2 of 3: %s", got)
+		}
+		// Non-receiver error now names only Dave.
+		_, errEve2 := e.AnswerOrAskBack(ctx, eve, q.ID, "Still trying", false)
+		e.refused(errEve2, "forbidden")
+		if !strings.Contains(errEve2.Error(), "Dave") || strings.Contains(errEve2.Error(), "Bob") || strings.Contains(errEve2.Error(), "Carol") {
+			t.Fatalf("expected only Dave named as missing, got %q", errEve2.Error())
+		}
+		e.clock = func() time.Time { return time.UnixMilli(q.CreatedAt + 3000) }
+		alicePoll2 := must(e.PollWake(ctx, aliceWake, WakePollInput{SessionID: "a1", Repo: repo, WaitSeconds: ptr(int64(0))}))(t)
+		if alicePoll2.Count != 1 {
+			t.Fatalf("asker expected 1 wake after second answer, got %+v", alicePoll2)
+		}
+		e.clock = func() time.Time { return time.UnixMilli(q.CreatedAt + 3500) }
+		e.RecordCall(ctx, aliceKey, Call{Action: "get_task", Client: "test 1.0"})
+
+		// Carol corrects her own agent's answer while Dave is still missing; Dave cannot correct it.
+		e.refused(skip(e.AnswerOrAskBack(ctx, bob, q.ID, "Bob overrides Carol", false)), "wrong_state")
+		corr := must(e.AnswerOrAskBack(ctx, carol, q.ID, "Carol final", false))(t)
+		if corr.State != "open" || corr.Answer != nil || deref(corr.Receivers[0].Answer) != "Bob yes" || deref(corr.Receivers[1].Answer) != "Carol final" || deref(corr.Receivers[1].AnsweredBy) != carol.UserID || corr.Receivers[2].Answer != nil {
+			t.Fatalf("owner correction while open wrong: %+v", corr)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'question.corrected' AND new_value = ?`, q.ID); n != 1 {
+			t.Fatalf("expected 1 question.corrected event, got %d", n)
+		}
+		e.clock = func() time.Time { return time.UnixMilli(q.CreatedAt + 4000) }
+		alicePollCorr := must(e.PollWake(ctx, aliceWake, WakePollInput{SessionID: "a1", Repo: repo, WaitSeconds: ptr(int64(0))}))(t)
+		if alicePollCorr.Count != 1 {
+			t.Fatalf("asker expected 1 wake after correction while open, got %+v", alicePollCorr)
+		}
+		e.clock = func() time.Time { return time.UnixMilli(q.CreatedAt + 4500) }
+		e.RecordCall(ctx, aliceKey, Call{Action: "get_task", Client: "test 1.0"})
+
+		// Third answer (Dave): ends the question, fills summary fields with Dave's answer, moves issue to working, comments = 4 (3 answers + 1 correction).
+		a3 := must(e.AnswerOrAskBack(ctx, dave, q.ID, "Dave approved", false))(t)
+		if a3.State != "answered" || deref(a3.Answer) != "Dave approved" || deref(a3.AnsweredBy) != dave.UserID || a3.ClosedAt == nil || a3.CommentID == nil {
+			t.Fatalf("third answer should settle question: %+v", a3)
+		}
+		if got := e.state(is.ID); got != agentWorking {
+			t.Fatalf("issue should return to working after final answer, got %s", got)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM comments WHERE issue_id = ?`, is.ID); n != 4 {
+			t.Fatalf("expected 4 answer/correction comments on issue, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'agent.answered' AND issue_id = ?`, is.ID); n != 1 {
+			t.Fatalf("expected exactly 1 agent.answered event, got %d", n)
+		}
+		e.clock = func() time.Time { return time.UnixMilli(q.CreatedAt + 5000) }
+		alicePoll3 := must(e.PollWake(ctx, aliceWake, WakePollInput{SessionID: "a1", Repo: repo, WaitSeconds: ptr(int64(0))}))(t)
+		if alicePoll3.Count != 1 {
+			t.Fatalf("asker expected 1 wake after third answer, got %+v", alicePoll3)
+		}
+
+		// 2. Two last answers at once (3 receivers: Bob answers first, Carol and Dave race for last).
+		qRace := must(e.AskProjectQuestion(ctx, aliceKey, e.p.ID, QuestionInput{
+			Body:      "Race last?",
+			ToUserIDs: []string{bob.UserID, carol.UserID, dave.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		must(e.AnswerOrAskBack(ctx, bob, qRace.ID, "First", false))(t)
+		start := make(chan struct{})
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i, who := range []Actor{carol, dave} {
+			wg.Add(1)
+			go func(idx int, a Actor) {
+				defer wg.Done()
+				<-start
+				_, errs[idx] = e.AnswerOrAskBack(ctx, a, qRace.ID, fmt.Sprintf("Race %d", idx), false)
+			}(i, who)
+		}
+		close(start)
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("racer %d failed unexpectedly: %v", i, err)
+			}
+		}
+		raceFinal := must(e.Question(ctx, aliceKey, qRace.ID))(t)
+		if raceFinal.State != "answered" || raceFinal.Answer == nil {
+			t.Fatalf("race question should be settled: %+v", raceFinal)
+		}
+		for i, r := range raceFinal.Receivers {
+			if r.Answer == nil {
+				t.Fatalf("race receiver %d missing answer: %+v", i, raceFinal.Receivers)
+			}
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'agent.answered' AND new_value = ? AND field = ''`, qRace.ID); n != 1 {
+			t.Fatalf("expected exactly 1 final agent.answered event for concurrent last answers, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'question.answered' AND new_value = ? AND field = 'partial'`, qRace.ID); n != 2 {
+			t.Fatalf("expected 2 partial question.answered events, got %d", n)
+		}
+
+		// 3. Correction of an agent's non-final answer after settlement updates only that receiver's row.
+		qLateCorr := must(e.AskProjectQuestion(ctx, aliceKey, e.p.ID, QuestionInput{
+			Body:      "Late corr?",
+			ToUserIDs: []string{bob.UserID, carol.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		must(e.AnswerOrAskBackAsAgent(ctx, bobKey, "", qLateCorr.ID, "BobProg draft", false, "", false))(t)
+		must(e.AnswerOrAskBack(ctx, carol, qLateCorr.ID, "Carol final", false))(t)
+		lateCorrected := must(e.AnswerOrAskBack(ctx, bob, qLateCorr.ID, "Bob fixed", false))(t)
+		if deref(lateCorrected.Answer) != "Carol final" || deref(lateCorrected.AnsweredBy) != carol.UserID || deref(lateCorrected.Receivers[0].Answer) != "Bob fixed" {
+			t.Fatalf("late correction overwrote ending summary: %+v", lateCorrected)
+		}
+
+		// 3b. Correction of the ending agent answer on an issue updates both questions.* and
+		// the receiver row, whether the ending answer's comment was deleted or is still there.
+		isCorrDel := e.issue("Ending answer comment deleted", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, aliceKey, isCorrDel.ID, ClaimInput{}))(t)
+		qCorrDel := must(e.AskQuestion(ctx, aliceKey, isCorrDel.ID, QuestionInput{
+			Body:      "Final comment deleted?",
+			ToUserIDs: []string{bob.UserID, carol.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		must(e.AnswerOrAskBack(ctx, bob, qCorrDel.ID, "Bob early", false))(t)
+		settledDel := must(e.AnswerOrAskBackAsAgent(ctx, carolKey, "", qCorrDel.ID, "CarolProg wrong", false, "", false))(t)
+		if settledDel.CommentID == nil {
+			t.Fatalf("expected comment_id on settled issue question: %+v", settledDel)
+		}
+		e.ok(e.DeleteComment(ctx, e.owner, *settledDel.CommentID))
+		corrDel := must(e.AnswerOrAskBack(ctx, carol, qCorrDel.ID, "Carol fixed", false))(t)
+		if deref(corrDel.Answer) != "Carol fixed" || deref(corrDel.AnsweredBy) != carol.UserID || corrDel.CommentID == nil || deref(corrDel.Receivers[0].Answer) != "Bob early" || deref(corrDel.Receivers[1].Answer) != "Carol fixed" || deref(corrDel.Receivers[1].AnsweredBy) != carol.UserID || deref(corrDel.Receivers[1].CommentID) != deref(corrDel.CommentID) {
+			t.Fatalf("correction after deleting ending comment did not update both question and receiver row: %+v", corrDel)
+		}
+
+		isCorrKeep := e.issue("Ending answer comment kept", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, aliceKey, isCorrKeep.ID, ClaimInput{}))(t)
+		qCorrKeep := must(e.AskQuestion(ctx, aliceKey, isCorrKeep.ID, QuestionInput{
+			Body:      "Final comment kept?",
+			ToUserIDs: []string{bob.UserID, carol.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		must(e.AnswerOrAskBack(ctx, bob, qCorrKeep.ID, "Bob early", false))(t)
+		settledKeep := must(e.AnswerOrAskBackAsAgent(ctx, carolKey, "", qCorrKeep.ID, "CarolProg wrong", false, "", false))(t)
+		if settledKeep.CommentID == nil {
+			t.Fatalf("expected comment_id on settled issue question: %+v", settledKeep)
+		}
+		corrKeep := must(e.AnswerOrAskBack(ctx, carol, qCorrKeep.ID, "Carol fixed", false))(t)
+		if deref(corrKeep.Answer) != "Carol fixed" || deref(corrKeep.AnsweredBy) != carol.UserID || corrKeep.CommentID == nil || deref(corrKeep.CommentID) == deref(settledKeep.CommentID) || deref(corrKeep.Receivers[0].Answer) != "Bob early" || deref(corrKeep.Receivers[1].Answer) != "Carol fixed" || deref(corrKeep.Receivers[1].AnsweredBy) != carol.UserID || deref(corrKeep.Receivers[1].CommentID) != deref(corrKeep.CommentID) {
+			t.Fatalf("correction with ending comment intact did not update both question and receiver row: %+v", corrKeep)
+		}
+
+		// 4. Receiver without access any more (viewer, disabled, deleted):
+		// (a) loses write access before the other answers -> other answer settles the question.
+		lost := e.join("Lost", "member")
+		qLost := must(e.AskProjectQuestion(ctx, aliceKey, e.p.ID, QuestionInput{
+			Body:      "Lost access?",
+			ToUserIDs: []string{bob.UserID, lost.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		e.sql(`UPDATE workspace_members SET role = 'viewer' WHERE workspace_id = ? AND user_id = ?`, e.ws.ID, lost.UserID)
+		afterLost := must(e.AnswerOrAskBack(ctx, bob, qLost.ID, "Bob alone", false))(t)
+		if afterLost.State != "answered" || deref(afterLost.Answer) != "Bob alone" || afterLost.Receivers[1].Answer != nil {
+			t.Fatalf("answering with only ineligible receiver remaining should settle: %+v", afterLost)
+		}
+		// (b) last missing receiver leaves afterwards -> issue falls back in NeedsYou and asker withdraws; refusal notes no receiver left.
+		isLeave := e.issue("Last leaves", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, aliceKey, isLeave.ID, ClaimInput{}))(t)
+		gone := e.join("Gone", "member")
+		qGone := must(e.AskQuestion(ctx, aliceKey, isLeave.ID, QuestionInput{
+			Body:      "Gone later?",
+			ToUserIDs: []string{bob.UserID, gone.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		must(e.AnswerOrAskBack(ctx, bob, qGone.ID, "Bob here", false))(t)
+		e.ok(e.AdminDeleteUser(ctx, e.admin(), gone.UserID))
+		if ny := must(e.NeedsYou(ctx, alice, e.ws.ID))(t); !slices.ContainsFunc(ny.Items, func(n Need) bool { return n.Question != nil && n.Question.ID == qGone.ID }) {
+			t.Fatalf("asker should see holding issue in NeedsYou once last missing receiver is deleted: %+v", ny.Items)
+		}
+		_, errNoRecv := e.AnswerOrAskBack(ctx, eve, qGone.ID, "Nobody left", false)
+		e.refused(errNoRecv, "forbidden")
+		if !strings.Contains(errNoRecv.Error(), "No receiver is left") {
+			t.Fatalf("expected no-receiver refusal, got %q", errNoRecv.Error())
+		}
+		wGone := must(e.WithdrawQuestion(ctx, aliceKey, qGone.ID))(t)
+		if wGone.State != "withdrawn" || deref(wGone.Receivers[0].Answer) != "Bob here" || wGone.Receivers[1].UserID != nil {
+			t.Fatalf("withdraw after last receiver deleted lost partial answer: %+v", wGone)
+		}
+
+		// 5. Withdrawn and closed (issue finished / taken) keep received answers.
+		isClose := e.issue("Close keeps answers", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, aliceKey, isClose.ID, ClaimInput{}))(t)
+		qClose := must(e.AskQuestion(ctx, aliceKey, isClose.ID, QuestionInput{
+			Body:      "Keep me?",
+			ToUserIDs: []string{bob.UserID, carol.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		must(e.AnswerOrAskBack(ctx, bob, qClose.ID, "Bob kept", false))(t)
+		must(e.UpdateIssue(ctx, e.owner, isClose.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		closedQ := must(e.Question(ctx, aliceKey, qClose.ID))(t)
+		if closedQ.State != "closed" || deref(closedQ.Receivers[0].Answer) != "Bob kept" || closedQ.Receivers[1].Answer != nil {
+			t.Fatalf("closing finished issue lost partial answer: %+v", closedQ)
+		}
+
+		isTake := e.issue("Take keeps answers", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, aliceKey, isTake.ID, ClaimInput{}))(t)
+		qTake := must(e.AskQuestion(ctx, aliceKey, isTake.ID, QuestionInput{
+			Body:      "Keep on take?",
+			ToUserIDs: []string{bob.UserID, carol.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		must(e.AnswerOrAskBack(ctx, bob, qTake.ID, "Bob taken", false))(t)
+		must(e.TakeBackAgent(ctx, e.owner, isTake.ID))(t)
+		takenQ := must(e.Question(ctx, aliceKey, qTake.ID))(t)
+		if takenQ.State != "closed" || deref(takenQ.Receivers[0].Answer) != "Bob taken" {
+			t.Fatalf("taking back issue lost partial answer: %+v", takenQ)
+		}
+
+		// 6. Runner agent as asker gets exactly one job (reason="answered") for each answer.
+		// Verify both a human partial answer and an agent partial answer create 1 job each, never 2.
+		f := e.runnerSetup("AllBox", worksForMembers)
+		isRun := e.issue("Runner wait all", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, f.bot, isRun.ID, ClaimInput{}))(t)
+		qRun := must(e.AskQuestion(ctx, f.bot, isRun.ID, QuestionInput{
+			Body:      "Runner vote?",
+			ToUserIDs: []string{bob.UserID, carol.UserID, dave.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		if e.state(isRun.ID) != agentWaiting {
+			t.Fatalf("runner issue should be waiting, got %s", e.state(isRun.ID))
+		}
+		runPollAndEnd := func(wantJobCount int, wantState string) {
+			t.Helper()
+			if got := e.state(isRun.ID); got != wantState {
+				t.Fatalf("job %d before poll: state=%s, want %s", wantJobCount, got, wantState)
+			}
+			jobs := must(e.IssueJobs(ctx, e.owner, isRun.ID))(t)
+			if len(jobs) != wantJobCount {
+				t.Fatalf("expected %d runner jobs on %s, got %d: %+v", wantJobCount, isRun.Key, len(jobs), jobs)
+			}
+			newest := jobs[0]
+			if newest.Reason != "answered" || newest.State != jobQueued {
+				t.Fatalf("newest runner job = %+v, want state=queued reason=answered", newest)
+			}
+			polled := f.poll("inst-all", nil, 2)
+			var target *RunnerJob
+			for i := range polled.Jobs {
+				if polled.Jobs[i].ID == newest.ID {
+					target = &polled.Jobs[i]
+				}
+			}
+			if target == nil {
+				t.Fatalf("expected runner job %s handed out, got %+v", newest.ID, polled.Jobs)
+			}
+			// Confirm handoff so the job transitions to running.
+			f.poll("inst-all", []RunnerRunningRef{{Job: target.ID, Attempt: target.Attempt}}, 0)
+			if got := must(e.Job(ctx, e.owner, target.ID))(t); got.State != jobRunning {
+				t.Fatalf("job %d after confirm handoff: state=%s, want running", wantJobCount, got.State)
+			}
+			if got := e.state(isRun.ID); got != wantState {
+				t.Fatalf("job %d while running: state=%s, want %s", wantJobCount, got, wantState)
+			}
+			if wantState == agentWaiting {
+				if got := deref(e.load(isRun.ID).OpenQuestion); got != "question" {
+					t.Fatalf("job %d while running: open_question=%q, want question", wantJobCount, got)
+				}
+			}
+			for _, ji := range polled.Inputs {
+				if ji.Job == target.ID && len(ji.Items) > 0 {
+					ids := make([]string, len(ji.Items))
+					for i, it := range ji.Items {
+						ids[i] = it.ID
+					}
+					e.ok(e.RunnerInputs(ctx, f.ra, target.ID, RunnerInputsAck{Attempt: &target.Attempt, Delivered: ids}))
+				}
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, target.ID, RunnerEndInput{Attempt: target.Attempt, Outcome: "done"}))
+			if got := e.state(isRun.ID); got != wantState {
+				t.Fatalf("job %d after done: state=%s, want %s", wantJobCount, got, wantState)
+			}
+		}
+		// Human partial answer -> exactly 1 job with reason="answered", question still open, issue stays waiting.
+		must(e.AnswerOrAskBack(ctx, bob, qRun.ID, "Human Bob", false))(t)
+		if cur := must(e.Question(ctx, f.bot, qRun.ID))(t); cur.State != "open" {
+			t.Fatalf("runner question closed after 1/3: %+v", cur)
+		}
+		runPollAndEnd(1, agentWaiting)
+		// MarkQuietAgents (even with take-back enabled) must leave the waiting issue and open question alone.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{QuietMinutes: ptr(int64(30)), TakeBack: ptr(true)}))(t)
+		e.sql(`UPDATE issues SET agent_seen_at = 1 WHERE id = ?`, isRun.ID)
+		e.ok(e.MarkQuietAgents(ctx, time.Now().Add(2*time.Hour)))
+		if got := e.state(isRun.ID); got != agentWaiting {
+			t.Fatalf("MarkQuietAgents changed waiting issue to %s", got)
+		}
+		if cur := must(e.Question(ctx, f.bot, qRun.ID))(t); cur.State != "open" {
+			t.Fatalf("MarkQuietAgents closed open wait_for=all question: %+v", cur)
+		}
+		// Agent partial answer -> exactly 1 more job with reason="answered", question still open, issue stays waiting.
+		must(e.AnswerOrAskBackAsAgent(ctx, carolKey, "", qRun.ID, "Agent Carol", false, "", false))(t)
+		if cur := must(e.Question(ctx, f.bot, qRun.ID))(t); cur.State != "open" {
+			t.Fatalf("runner question closed after 2/3: %+v", cur)
+		}
+		runPollAndEnd(2, agentWaiting)
+		// Even a human correction of Carol's agent while open queues exactly 1 job (reason="answered") and keeps waiting.
+		must(e.AnswerOrAskBack(ctx, carol, qRun.ID, "Human Carol", false))(t)
+		if cur := must(e.Question(ctx, f.bot, qRun.ID))(t); cur.State != "open" {
+			t.Fatalf("runner question closed after correction while open: %+v", cur)
+		}
+		runPollAndEnd(3, agentWaiting)
+		// Final human answer -> exactly 1 more job with reason="answered", question now answered, issue working.
+		must(e.AnswerOrAskBack(ctx, dave, qRun.ID, "Human Dave", false))(t)
+		if cur := must(e.Question(ctx, f.bot, qRun.ID))(t); cur.State != "answered" || deref(cur.Answer) != "Human Dave" {
+			t.Fatalf("runner question not settled after 3/3: %+v", cur)
+		}
+		runPollAndEnd(4, agentWorking)
+
+		// 7. Runner asker with works_for "owner" or "managers": partial answers (and comments while open)
+		// must not trigger askApproval or close the open holding question.
+		for _, tc := range []struct {
+			name     string
+			botName  string
+			worksFor string
+		}{
+			{"owner", "OwnerBot", worksForOwner},
+			{"managers", "MgrBot", worksForManagers},
+		} {
+			bot := e.runnerAgent(e.owner, tc.botName)
+			must(e.SetAgentSetup(ctx, e.owner, bot.UserID, AgentSetupInput{
+				RunnerID: &f.runner.ID, Program: "codex", WorksFor: tc.worksFor, MaxMinutes: 60, Enabled: true,
+			}))(t)
+			isGuard := e.issue("Guard "+tc.name, IssueInput{StatusID: ptr(e.p.status("Todo")), AssigneeID: &bot.UserID})
+			jInit := f.jobID(isGuard.ID)
+			polledInit := f.poll("inst-guard-"+tc.name, nil, 2)
+			var targetInit *RunnerJob
+			for i := range polledInit.Jobs {
+				if polledInit.Jobs[i].ID == jInit {
+					targetInit = &polledInit.Jobs[i]
+				}
+			}
+			if targetInit == nil {
+				t.Fatalf("works_for=%s: expected initial job %s handed out, got %+v", tc.worksFor, jInit, polledInit.Jobs)
+			}
+			f.poll("inst-guard-"+tc.name, []RunnerRunningRef{{Job: targetInit.ID, Attempt: targetInit.Attempt}}, 0)
+			for _, ji := range polledInit.Inputs {
+				if ji.Job == targetInit.ID && len(ji.Items) > 0 {
+					ids := make([]string, len(ji.Items))
+					for i, it := range ji.Items {
+						ids[i] = it.ID
+					}
+					e.ok(e.RunnerInputs(ctx, f.ra, targetInit.ID, RunnerInputsAck{Attempt: &targetInit.Attempt, Delivered: ids}))
+				}
+			}
+			qGuard := must(e.AskQuestion(ctx, bot, isGuard.ID, QuestionInput{
+				Body:      "Guard vote " + tc.name + "?",
+				ToUserIDs: []string{bob.UserID, carol.UserID},
+				WaitFor:   waitForAll,
+			}))(t)
+			e.ok(e.RunnerEnd(ctx, f.ra, targetInit.ID, RunnerEndInput{Attempt: targetInit.Attempt, Outcome: "done"}))
+			if got := e.state(isGuard.ID); got != agentWaiting {
+				t.Fatalf("works_for=%s: after ending asker job state=%s, want waiting", tc.worksFor, got)
+			}
+			must(e.AnswerOrAskBack(ctx, bob, qGuard.ID, "Bob "+tc.name, false))(t)
+			if cur := must(e.Question(ctx, bot, qGuard.ID))(t); cur.State != "open" {
+				t.Fatalf("works_for=%s: partial answer closed question: %+v", tc.worksFor, cur)
+			}
+			if got := e.state(isGuard.ID); got != agentWaiting {
+				t.Fatalf("works_for=%s: partial answer moved issue to %s, want waiting", tc.worksFor, got)
+			}
+			if jobs := must(e.IssueJobs(ctx, e.owner, isGuard.ID))(t); len(jobs) != 1 {
+				t.Fatalf("works_for=%s: partial answer queued unauthorized job: %+v", tc.worksFor, jobs)
+			}
+			must(e.AddComment(ctx, eve, isGuard.ID, "", "Bystander comment", ""))(t)
+			if cur := must(e.Question(ctx, bot, qGuard.ID))(t); cur.State != "open" {
+				t.Fatalf("works_for=%s: bystander comment closed question: %+v", tc.worksFor, cur)
+			}
+			if got := e.state(isGuard.ID); got != agentWaiting {
+				t.Fatalf("works_for=%s: bystander comment moved issue to %s, want waiting", tc.worksFor, got)
+			}
+			if jobs := must(e.IssueJobs(ctx, e.owner, isGuard.ID))(t); len(jobs) != 1 {
+				t.Fatalf("works_for=%s: bystander comment queued unauthorized job: %+v", tc.worksFor, jobs)
+			}
+			settled := must(e.AnswerOrAskBack(ctx, carol, qGuard.ID, "Carol "+tc.name, false))(t)
+			if settled.State != "answered" || deref(settled.Receivers[0].Answer) != "Bob "+tc.name || deref(settled.Receivers[1].Answer) != "Carol "+tc.name {
+				t.Fatalf("works_for=%s: second receiver could not settle question: %+v", tc.worksFor, settled)
+			}
+		}
+	})
+}
+
+func TestQuestionWaitForAllFromChat(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("TalkAllBox", worksForMembers)
+		worker := f.bot
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRun: ptr(true)}))(t)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, Enabled: true,
+		}))(t)
+		talkKey, talkJob := activeJobActor(t, e, f, worker, e.p.ID)
+		bob := e.join("Bob", "member")
+		carol := e.join("Carol", "member")
+		dave := e.join("Dave", "member")
+		carolProg := e.agent(carol, "CarolProg")
+
+		findQuestionMsgs := func(questionID string) []string {
+			t.Helper()
+			tag := "[question " + questionID + "]"
+			msgs := must(e.TalkMessages(ctx, e.owner, e.p.ID, worker.UserID, "", 50))(t)
+			var out []string
+			for _, m := range msgs {
+				if strings.Contains(m.Body, tag) {
+					out = append(out, m.Body)
+				}
+			}
+			return out
+		}
+
+		// 1. Standalone wait_for="all" question asked from a chat job (3 receivers):
+		// person answer, agent answer, owner correction while open, and final person answer.
+		now := time.Now().UTC().Add(time.Second)
+		e.clock = func() time.Time { return now }
+		step := func() { now = now.Add(time.Second) }
+
+		qTalk := must(e.AskProjectQuestion(ctx, talkKey, e.p.ID, QuestionInput{
+			Body:      "Approve from chat?",
+			ToUserIDs: []string{bob.UserID, carol.UserID, dave.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		if deref(qTalk.AskedTalk) != deref(talkJob.TalkID) {
+			t.Fatalf("expected asked_talk=%s, got %s", deref(talkJob.TalkID), deref(qTalk.AskedTalk))
+		}
+		step()
+		must(e.AnswerOrAskBack(ctx, bob, qTalk.ID, "Bob talk yes", false))(t)
+		step()
+		must(e.AnswerOrAskBackAsAgent(ctx, carolProg, "", qTalk.ID, "CarolProg talk draft", false, "", false))(t)
+		step()
+		must(e.AnswerOrAskBack(ctx, carol, qTalk.ID, "Carol talk final", false))(t)
+		step()
+		finalTalk := must(e.AnswerOrAskBack(ctx, dave, qTalk.ID, "Dave talk yes", false))(t)
+		if finalTalk.State != "answered" {
+			t.Fatalf("expected standalone chat question answered, got %+v", finalTalk)
+		}
+		// TalkMessages returns newest-first.
+		wantTalk := []string{
+			fmt.Sprintf("Question answered [question %s]:\nDave talk yes", qTalk.ID),
+			fmt.Sprintf("Question answer corrected (still open, waiting for Dave) [question %s]:\nCarol talk final", qTalk.ID),
+			fmt.Sprintf("Question answered (still open, waiting for Dave) [question %s]:\nCarolProg talk draft", qTalk.ID),
+			fmt.Sprintf("Question answered (still open, waiting for Carol, Dave) [question %s]:\nBob talk yes", qTalk.ID),
+		}
+		gotTalk := findQuestionMsgs(qTalk.ID)
+		if !slices.Equal(gotTalk, wantTalk) {
+			t.Fatalf("standalone chat messages mismatch:\ngot:  %q\nwant: %q", gotTalk, wantTalk)
+		}
+
+		// 2. Issue-linked wait_for="all" question asked from a chat job (2 receivers):
+		// agent partial answer keeps the issue key and lists missing receivers; final answer reads normally.
+		isTalk := e.issue("Chat issue vote", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		qIssue := must(e.AskQuestion(ctx, talkKey, isTalk.ID, QuestionInput{
+			Body:      "Issue approve from chat?",
+			ToUserIDs: []string{bob.UserID, carol.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		step()
+		must(e.AnswerOrAskBackAsAgent(ctx, carolProg, "", qIssue.ID, "CarolProg issue yes", false, "", false))(t)
+		step()
+		finalIssue := must(e.AnswerOrAskBack(ctx, bob, qIssue.ID, "Bob issue yes", false))(t)
+		if finalIssue.State != "answered" {
+			t.Fatalf("expected issue chat question answered, got %+v", finalIssue)
+		}
+		wantIssue := []string{
+			fmt.Sprintf("Question answered (%s) [question %s]:\nBob issue yes", isTalk.Key, qIssue.ID),
+			fmt.Sprintf("Question answered (still open, waiting for Bob) (%s) [question %s]:\nCarolProg issue yes", isTalk.Key, qIssue.ID),
+		}
+		gotIssue := findQuestionMsgs(qIssue.ID)
+		if !slices.Equal(gotIssue, wantIssue) {
+			t.Fatalf("issue chat messages mismatch:\ngot:  %q\nwant: %q", gotIssue, wantIssue)
+		}
+	})
+}
+
 func TestMultiReceiverPassOnByTaskID(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

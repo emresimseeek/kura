@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- `ask_question` and REST question endpoints now accept `wait_for`: `"one"` (default) or `"all"` (same as `"one"` for a single receiver; refused for plans). With `"all"`, each receiver (or their agent) answers once (second answer refused pointing to `note`; others refused naming who is missing and pointing to a comment), the question stays open with `questions.answer`/`answered_by` empty until the last eligible receiver answers, each answer clears only that receiver's Needs you, waiting notice, and wake while waking the asker once (and keeping a holding issue waiting until the last answer, waking a runner asker once per answer), a person can correct their own agent's answer while open or after settlement without overwriting other rows, disabled/deleted/read-only receivers stop being waited for when an answer arrives, and withdrawing or closing keeps received answers in `receivers`. `ask_question` and `get_task` add a short `next` note while a `wait_for: "all"` question is open.
+
 ### Fixed
 
 - A large HTML wiki page opens about twice as fast. Its plain text for printing was read out of the whole page at every opening, before the frame was loaded. Now only a print does that.

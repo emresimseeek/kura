@@ -456,7 +456,7 @@ func (s *Service) WaitingQuestionsNotice(ctx context.Context, a Actor, sessionID
 		if !claimed {
 			continue
 		}
-		still, err := isMailboxItemStillWaiting(readCtx, q, item)
+		still, err := isMailboxItemStillWaitingFor(readCtx, q, holdOwnerID, item)
 		if err != nil {
 			s.Log.WarnContext(ctx, "mailbox item state could not be checked", "err", err)
 			continue

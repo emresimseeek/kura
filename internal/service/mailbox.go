@@ -141,6 +141,13 @@ func questionMatchesReceiverSQL(qAlias, userExpr string) string {
 	return `COALESCE(` + userExpr + ` IN (SELECT qrm.user_id FROM question_receivers qrm WHERE qrm.question_id = ` + qAlias + `.id AND qrm.user_id IS NOT NULL UNION ALL SELECT qx0.to_user FROM questions qx0 WHERE qx0.id = ` + qAlias + `.id AND qx0.to_user IS NOT NULL AND NOT ` + questionHasReceiversSQL(qAlias) + `), FALSE)`
 }
 
+// questionWaitsForReceiverSQL is true when userExpr is an active receiver of question qAlias
+// who is still waited for (for wait_for = 'all', has not answered yet).
+// userExpr appears exactly once so callers bind a single parameter when passing "?".
+func questionWaitsForReceiverSQL(qAlias, userExpr string) string {
+	return `COALESCE(` + userExpr + ` IN (SELECT qrm.user_id FROM question_receivers qrm WHERE qrm.question_id = ` + qAlias + `.id AND qrm.user_id IS NOT NULL AND (` + qAlias + `.wait_for <> 'all' OR qrm.answer IS NULL) UNION ALL SELECT qx0.to_user FROM questions qx0 WHERE qx0.id = ` + qAlias + `.id AND qx0.to_user IS NOT NULL AND NOT ` + questionHasReceiversSQL(qAlias) + `), FALSE)`
+}
+
 // questionMatchesAnyReceiverSQL matches when any ID in userIDs is an active receiver of qAlias.
 func questionMatchesAnyReceiverSQL(qAlias string, userIDs []string) (string, []any) {
 	var inR, inT filter
@@ -439,6 +446,10 @@ func (s *Service) HoldNotificationWakes(ctx context.Context, a Actor, sessionID,
 }
 
 func isMailboxItemStillWaiting(ctx context.Context, q *store.Q, item waitingQuestion) (bool, error) {
+	return isMailboxItemStillWaitingFor(ctx, q, "", item)
+}
+
+func isMailboxItemStillWaitingFor(ctx context.Context, q *store.Q, ownerID string, item waitingQuestion) (bool, error) {
 	if strings.HasPrefix(item.MailItem, "n:") {
 		var unread bool
 		err := q.Get(ctx, &unread, `SELECT EXISTS (SELECT 1 FROM notifications WHERE id = ? AND read_at IS NULL)`, item.ID)
@@ -451,7 +462,11 @@ func isMailboxItemStillWaiting(ctx context.Context, q *store.Q, item waitingQues
 				SELECT 1 FROM questions x
 				WHERE x.id = ? AND x.state = 'open'
 					AND `+questionTextCountsForReceiversSQL("x")+` = ?
-			)`, item.ID, wantTexts)
+					AND (x.wait_for <> 'all' OR x.waits_for_asker OR ? = '' OR NOT EXISTS (
+						SELECT 1 FROM question_receivers qr
+						WHERE qr.question_id = x.id AND qr.user_id = ? AND qr.answer IS NOT NULL
+					))
+			)`, item.ID, wantTexts, ownerID, ownerID)
 			return still, err
 		}
 	}

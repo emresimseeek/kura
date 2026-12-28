@@ -24,7 +24,9 @@ var hookKinds = []string{
 var wakeKinds = []string{"agent.assigned", "mentioned", "comment.created"}
 
 // runnerWakeKinds adds internal wakes that start runner jobs without sending external webhooks.
-var runnerWakeKinds = []string{"agent.assigned", "mentioned", "comment.created", "agent.asked_back"}
+// agent.asked_back precedes mentioned and comment.created so partial wait_for='all' answers
+// wake the holding runner job with reason "answered" rather than "comment".
+var runnerWakeKinds = []string{"agent.assigned", "agent.asked_back", "mentioned", "comment.created"}
 
 const (
 	// Agents wake each other on one issue or page this many times before a
@@ -102,7 +104,9 @@ func (n *notice) subject() string {
 func (s *Service) collect(ctx context.Context, q *store.Q, a Actor, e Event) error {
 	n := &notice{Event: e, by: a}
 	n.kind, n.fields = e.hookKind()
-	if n.kind == "" && e.Kind == "question.asked_back" && e.IssueID != nil && e.Field == "ask_back" && deref(e.OldValue) == "asker" && e.NewValue != nil {
+	if n.kind == "" && e.IssueID != nil && e.NewValue != nil &&
+		((e.Kind == "question.asked_back" && e.Field == "ask_back" && deref(e.OldValue) == "asker") ||
+			(oneOf(e.Kind, "question.answered", "question.corrected") && e.Field == "partial")) {
 		var holds bool
 		if err := q.Get(ctx, &holds, `SELECT holds FROM questions WHERE id = ?`, *e.NewValue); err != nil {
 			return err
@@ -459,7 +463,7 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 	if err != nil || !audience[agentID] {
 		return noWake, err
 	}
-	if !oneOf(e.Kind, "agent.assigned", "agent.answered", "question.asked_back") && (e.Kind != "mentioned" || a.UserID != owner) {
+	if !oneOf(e.Kind, "agent.assigned", "agent.answered", "question.asked_back", "question.answered", "question.corrected") && (e.Kind != "mentioned" || a.UserID != owner) {
 		if ok, err := approved(ctx, q, agentID, owner, e); err != nil || !ok {
 			return noWake, err
 		}
