@@ -936,14 +936,12 @@ export function useWatch(issueId: string) {
     ],
     mutationFn: (watch) =>
       watch ? api.put(`/issues/${issueId}/watch`) : api.delete(`/issues/${issueId}/watch`),
-    patch: (watching) => (queryClient) => {
-      for (const [queryKey, data] of queryClient.getQueriesData<IssueDetail>({
-        queryKey: ["issue"],
-      })) {
-        if (queryKey.length === 2 && data?.id === issueId) {
-          queryClient.setQueryData<IssueDetail>(queryKey, { ...data, watching });
-        }
-      }
+    fields: (watching, draft) => {
+      draft.setAll<IssueDetail>(
+        { queryKey: ["issue"] },
+        { watching },
+        (data, queryKey) => queryKey.length === 2 && data.id === issueId,
+      );
     },
     invalidate: [["issue"]],
   });

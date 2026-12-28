@@ -88,19 +88,23 @@ export function useUpdateMCPServer() {
     scope: "mcp-servers",
     filters: [{ queryKey: keys.mcpServers, exact: true }],
     mutationFn: ({ id, ...body }) => api.patch<AgentMCPServer>(`/me/mcp-servers/${id}`, body),
-    patch: ({ id, name, url, key, enabled }) => {
+    fields: ({ id, name, url, key, enabled }, draft) => {
       if (enabled === undefined || name !== undefined || url !== undefined || key !== undefined) {
-        return undefined;
+        return;
       }
-      return (queryClient) => {
-        queryClient.setQueryData<AgentMCPServer[]>(keys.mcpServers, (old) =>
-          old?.map((server) => (server.id === id ? { ...server, enabled } : server)),
-        );
-      };
+      draft.setItem<AgentMCPServer>(keys.mcpServers, id, { enabled });
     },
-    applyAnswer: (queryClient, updated) => {
+    applyAnswer: (queryClient, updated, { name, url, key, enabled }) => {
+      const enabledOnly =
+        enabled !== undefined && name === undefined && url === undefined && key === undefined;
       queryClient.setQueryData<AgentMCPServer[]>(keys.mcpServers, (old) =>
-        old ? old.map((server) => (server.id === updated.id ? updated : server)) : [updated],
+        old?.map((server) =>
+          server.id === updated.id
+            ? enabledOnly
+              ? { ...server, enabled: updated.enabled }
+              : updated
+            : server,
+        ),
       );
     },
     invalidate: [keys.mcpServers],

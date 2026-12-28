@@ -136,14 +136,10 @@ export function useUpdateRepo(projectId: string) {
     scope: `project-repos:${projectId}`,
     filters: [{ queryKey: keys.projectRepos(projectId), exact: true }],
     mutationFn: ({ id, ...change }) => api.patch<ProjectRepo>(`/project-repos/${id}`, change),
-    patch: ({ id, ...change }) => {
+    fields: ({ id, ...change }, draft) => {
       const switches = pickDefined(change, repoSwitchFields);
-      if (!switches) return undefined;
-      return (queryClient) => {
-        queryClient.setQueryData<ProjectRepo[]>(keys.projectRepos(projectId), (repos) =>
-          repos?.map((repo) => (repo.id === id ? { ...repo, ...switches } : repo)),
-        );
-      };
+      if (!switches) return;
+      draft.setItem<ProjectRepo>(keys.projectRepos(projectId), id, switches);
     },
     applyAnswer: (queryClient, saved) => {
       queryClient.setQueryData<ProjectRepo[]>(keys.projectRepos(projectId), (repos) =>

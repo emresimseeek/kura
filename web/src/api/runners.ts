@@ -154,20 +154,25 @@ export function useUpdateRunner() {
     scope: "runners",
     filters: [{ queryKey: keys.runners, exact: true }],
     mutationFn: ({ id, input }) => api.patch<Runner>(`/runners/${id}`, input),
-    patch: ({ id, input }) => {
-      if (!input.quiet_hours) return undefined;
-      const quiet_hours = input.quiet_hours;
-      return (queryClient) => {
-        queryClient.setQueryData<Runner[]>(keys.runners, (old) =>
-          old?.map((runner) => (runner.id === id ? { ...runner, quiet_hours } : runner)),
-        );
-      };
+    fields: ({ id, input }, draft) => {
+      if (!input.quiet_hours) return;
+      draft.setItem<Runner>(keys.runners, id, { quiet_hours: input.quiet_hours });
     },
-    applyAnswer: (queryClient, updated) => {
+    applyAnswer: (queryClient, updated, { input }) => {
+      const quietOnly =
+        input.quiet_hours !== undefined &&
+        Object.entries(input).every(([key, value]) => key === "quiet_hours" || value === undefined);
       queryClient.setQueryData<Runner[]>(keys.runners, (old) =>
-        old ? old.map((r) => (r.id === updated.id ? updated : r)) : [updated],
+        old?.map((r) =>
+          r.id === updated.id
+            ? quietOnly
+              ? { ...r, quiet_hours: updated.quiet_hours }
+              : updated
+            : r,
+        ),
       );
     },
+    invalidate: [keys.runners],
   });
 }
 

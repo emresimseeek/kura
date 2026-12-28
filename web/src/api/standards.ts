@@ -132,7 +132,7 @@ const markKeys = [
 
 /** Whether new issues of a project need a start and a due date. */
 export function useRequireDates(projectId: string) {
-  const applyProjectDates = (queryClient: QueryClient, required: boolean) => {
+  const projectDates = (queryClient: QueryClient, required: boolean) => {
     const project = queryClient.getQueryData<ProjectDetail>(keys.project(projectId));
     const shared = Boolean(
       project &&
@@ -140,15 +140,16 @@ export function useRequireDates(projectId: string) {
           .getQueryData<Workspace[]>(keys.workspaces)
           ?.find((workspace) => workspace.id === project.workspace_id)?.dates_from,
     );
-    queryClient.setQueryData<ProjectDetail>(
-      keys.project(projectId),
-      (old) =>
-        old && {
-          ...old,
-          dates: required ? (shared ? "inherit" : "on") : shared ? "off" : "inherit",
-          dates_from: required ? (old.dates_from ?? Date.now()) : null,
-        },
-    );
+    return {
+      dates: (required
+        ? shared
+          ? "inherit"
+          : "on"
+        : shared
+          ? "off"
+          : "inherit") as ProjectDetail["dates"],
+      dates_from: required ? (project?.dates_from ?? Date.now()) : null,
+    };
   };
   return useOptimisticMutation<boolean, ProjectStandard[]>({
     scope: `project-dates:${projectId}`,
@@ -158,23 +159,42 @@ export function useRequireDates(projectId: string) {
     ],
     mutationFn: (required) =>
       api.put<ProjectStandard[]>(`/projects/${projectId}/standards/dates`, { required }),
-    patch: (required) => (queryClient) => {
-      applyProjectDates(queryClient, required);
+    fields: (required, draft, queryClient) => {
+      draft.set<ProjectDetail>(keys.project(projectId), projectDates(queryClient, required));
       if (!required) {
-        queryClient.setQueryData<ProjectStandard[]>(keys.projectStandards(projectId), (old) =>
-          old?.map((item) => ({
-            ...item,
-            fields: item.fields.filter((field) => field !== "start_date" && field !== "due_date"),
-          })),
-        );
+        const items =
+          queryClient.getQueryData<ProjectStandard[]>(keys.projectStandards(projectId)) ?? [];
+        for (const item of items) {
+          const nextFields = item.fields.filter(
+            (field) => field !== "start_date" && field !== "due_date",
+          );
+          if (nextFields.length === item.fields.length) continue;
+          draft.setAllSlots<ProjectStandard[], ProjectStandard["fields"]>(
+            { queryKey: keys.projectStandards(projectId), exact: true },
+            `standard:${item.type_id}:fields`,
+            (old) => old.find((entry) => entry.type_id === item.type_id)?.fields,
+            (old, value) => {
+              const index = old.findIndex((entry) => entry.type_id === item.type_id);
+              const current = old[index];
+              if (!current || current.fields === value) return old;
+              const copy = old.slice();
+              copy[index] = { ...current, fields: value };
+              return copy;
+            },
+            nextFields,
+          );
+        }
       }
     },
     applyAnswer: (queryClient, standards, required) => {
-      applyProjectDates(queryClient, required);
+      const next = projectDates(queryClient, required);
+      queryClient.setQueryData<ProjectDetail>(
+        keys.project(projectId),
+        (old) => old && { ...old, ...next },
+      );
       queryClient.setQueryData(keys.projectStandards(projectId), standards);
     },
     invalidate: markKeys,
-    meta: { silent: true },
   });
 }
 
@@ -192,15 +212,9 @@ export function useSwitchWorkspaceStandards(workspaceId: string) {
     mutationFn: (standards_enabled) =>
       api.patch<Workspace>(`/workspaces/${workspaceId}`, { standards_enabled }),
     // Turning standards on opens a confirmation dialog first; turning them off saves at once.
-    patch: (standards_enabled) => {
-      if (standards_enabled) return undefined;
-      return (queryClient) => {
-        queryClient.setQueryData<Workspace[]>(keys.workspaces, (old) =>
-          old?.map((workspace) =>
-            workspace.id === workspaceId ? { ...workspace, standards_enabled: false } : workspace,
-          ),
-        );
-      };
+    fields: (standards_enabled, draft) => {
+      if (standards_enabled) return;
+      draft.setItem<Workspace>(keys.workspaces, workspaceId, { standards_enabled: false });
     },
     applyAnswer: (queryClient, updated) => {
       queryClient.setQueryData<Workspace[]>(keys.workspaces, (old) =>
@@ -208,7 +222,6 @@ export function useSwitchWorkspaceStandards(workspaceId: string) {
       );
     },
     invalidate: markKeys,
-    meta: { silent: true },
   });
 }
 

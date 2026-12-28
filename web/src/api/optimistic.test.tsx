@@ -4,10 +4,22 @@ import { afterEach, expect, it, vi } from "vitest";
 import { t } from "@/i18n";
 import { mockApi, problem } from "@/test/mock-api";
 import { renderWithClient } from "@/test/render";
+import { useSaveNotificationSettings } from "./account";
+import { useDeleteErrorSource, useErrorSources, useUpdateErrorSource } from "./error-sources";
+import { useWatch } from "./issues";
 import { keys } from "./keys";
 import { useUnreadCount } from "./notifications";
 import { inboxQuery, useInbox, useMarkRead } from "./planning";
-import type { Notification, NotificationList } from "./types";
+import { useRequireDates, useSwitchWorkspaceStandards } from "./standards";
+import type {
+  ErrorSource,
+  IssueDetail,
+  Notification,
+  NotificationList,
+  NotificationSettings,
+  ProjectDetail,
+  Workspace,
+} from "./types";
 
 const notice: Notification = {
   id: "n-1",
@@ -99,5 +111,237 @@ it("updates at once and rolls back with a message when the server refuses", asyn
 
   expect(screen.getByTestId("unread")).toHaveTextContent("2");
   expect(screen.getByTestId("state")).toHaveTextContent("unread");
+  expect(toastError).toHaveBeenCalledWith(t("common.error.forbidden"));
+});
+
+function WatchButton({ issueId }: { issueId: string }) {
+  const watch = useWatch(issueId);
+  return (
+    <button type="button" onClick={() => watch.mutate(true)}>
+      Watch
+    </button>
+  );
+}
+
+it("preserves outside manual writes when useWatch settles or rolls back", async () => {
+  vi.useFakeTimers();
+  let answerWatch = (_value: unknown) => {};
+  mockApi({
+    "GET /issues/i-1": () => new Promise(() => {}),
+    "PUT /issues/i-1/watch": () =>
+      new Promise((resolve) => {
+        answerWatch = resolve;
+      }),
+  });
+
+  const detail = {
+    id: "i-1",
+    key: "WEB-1",
+    status_id: "todo",
+    watching: false,
+    children: [],
+    parent: null,
+    links: [],
+  } as unknown as IssueDetail;
+
+  const { queryClient, unmount } = renderWithClient(<WatchButton issueId="i-1" />);
+  queryClient.setQueryData(keys.issue("i-1"), detail);
+
+  // Order A: watch clicked first, then status changes outside this scope, then a stale manual
+  // write brings back watching: false, then watch is refused.
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Watch" }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(queryClient.getQueryData<IssueDetail>(keys.issue("i-1"))?.watching).toBe(true);
+
+  await act(async () => {
+    queryClient.setQueryData<IssueDetail>(
+      keys.issue("i-1"),
+      (old) => old && { ...old, status_id: "done" },
+    );
+    queryClient.setQueryData<IssueDetail>(
+      keys.issue("i-1"),
+      (old) => old && { ...old, title: "Updated", watching: false },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(queryClient.getQueryData<IssueDetail>(keys.issue("i-1"))).toMatchObject({
+    status_id: "done",
+    title: "Updated",
+    watching: true,
+  });
+
+  await act(async () => {
+    answerWatch(problem(403, "forbidden"));
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(queryClient.getQueryData<IssueDetail>(keys.issue("i-1"))).toMatchObject({
+    status_id: "done",
+    title: "Updated",
+    watching: false,
+  });
+
+  // Order B: status changed optimistically before watch, then status reverts before watch succeeds.
+  await act(async () => {
+    queryClient.setQueryData<IssueDetail>(
+      keys.issue("i-1"),
+      (old) => old && { ...old, status_id: "in-progress" },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Watch" }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  await act(async () => {
+    queryClient.setQueryData<IssueDetail>(
+      keys.issue("i-1"),
+      (old) => old && { ...old, status_id: "todo" },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  await act(async () => {
+    answerWatch(new Response(null, { status: 204 }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(queryClient.getQueryData<IssueDetail>(keys.issue("i-1"))).toMatchObject({
+    status_id: "todo",
+    watching: true,
+  });
+  unmount();
+});
+
+function ErrorSourceControls({ projectId }: { projectId: string }) {
+  useErrorSources(projectId);
+  const update = useUpdateErrorSource(projectId);
+  const remove = useDeleteErrorSource(projectId);
+  return (
+    <div>
+      <button type="button" onClick={() => update.mutate({ id: "a", input: { enabled: false } })}>
+        Toggle A
+      </button>
+      <button type="button" onClick={() => remove.mutate("b")}>
+        Delete B
+      </button>
+    </div>
+  );
+}
+
+it("keeps deleted error sources removed and invalidates when a toggle settles", async () => {
+  vi.useFakeTimers();
+  let answerToggle = (_value: unknown) => {};
+  let listGets = 0;
+  const srcA = {
+    id: "a",
+    project_id: "p-1",
+    name: "A",
+    enabled: true,
+    max_per_hour: 10,
+    token_prefix: "tok",
+    last_used_at: null,
+    dropped_note: null,
+    created_at: 1,
+  } as unknown as ErrorSource;
+  const srcB = { ...srcA, id: "b", name: "B" } as unknown as ErrorSource;
+
+  mockApi({
+    // Hold refetches pending so the cache state proves the answer itself keeps B deleted.
+    "GET /projects/p-1/error-sources": () => {
+      listGets += 1;
+      return new Promise(() => {});
+    },
+    "PATCH /error-sources/a": () =>
+      new Promise((resolve) => {
+        answerToggle = resolve;
+      }),
+    "DELETE /error-sources/b": () => new Response(null, { status: 204 }),
+  });
+
+  const { queryClient } = renderWithClient(<ErrorSourceControls projectId="p-1" />);
+  await act(async () => {
+    queryClient.setQueryData(keys.projectErrorSources("p-1"), [srcA, srcB]);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  const getsBefore = listGets;
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Toggle A" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete B" }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(
+    queryClient.getQueryData<ErrorSource[]>(keys.projectErrorSources("p-1"))?.map((s) => s.id),
+  ).toEqual(["a"]);
+
+  await act(async () => {
+    answerToggle({ ...srcA, enabled: false });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(queryClient.getQueryData<ErrorSource[]>(keys.projectErrorSources("p-1"))).toEqual([
+    { ...srcA, enabled: false },
+  ]);
+  expect(listGets).toBeGreaterThan(getsBefore);
+});
+
+function SilentCheckButtons() {
+  const notifications = useSaveNotificationSettings();
+  const dates = useRequireDates("p-1");
+  const standards = useSwitchWorkspaceStandards("w-1");
+  return (
+    <div>
+      <button type="button" onClick={() => notifications.mutate({ email: true })}>
+        Toggle email
+      </button>
+      <button type="button" onClick={() => dates.mutate(true)}>
+        Require dates
+      </button>
+      <button type="button" onClick={() => standards.mutate(false)}>
+        Disable standards
+      </button>
+    </div>
+  );
+}
+
+it("shows refusal toasts for notification, dates, and workspace standards switches", async () => {
+  vi.useFakeTimers();
+  const toastError = vi.spyOn(toast, "error");
+  mockApi({
+    "PATCH /me/notification-settings": () => problem(403, "forbidden"),
+    "PUT /projects/p-1/standards/dates": () => problem(403, "forbidden"),
+    "PATCH /workspaces/w-1": () => problem(403, "forbidden"),
+    "GET /me/notification-settings": () => new Promise(() => {}),
+    "GET /projects/p-1": () => new Promise(() => {}),
+    "GET /projects/p-1/standards": () => new Promise(() => {}),
+    "GET /workspaces": () => new Promise(() => {}),
+  });
+
+  const { queryClient } = renderWithClient(<SilentCheckButtons />);
+  queryClient.setQueryData(keys.notificationSettings, {
+    email: false,
+    due_reminder_minutes: 60,
+    kinds: [],
+    workspaces: [],
+  } as unknown as NotificationSettings);
+  queryClient.setQueryData(keys.project("p-1"), {
+    id: "p-1",
+    workspace_id: "w-1",
+    dates: "inherit",
+    dates_from: null,
+  } as unknown as ProjectDetail);
+  queryClient.setQueryData(keys.workspaces, [
+    { id: "w-1", standards_enabled: true, dates_from: null },
+  ] as unknown as Workspace[]);
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Toggle email" }));
+    fireEvent.click(screen.getByRole("button", { name: "Require dates" }));
+    fireEvent.click(screen.getByRole("button", { name: "Disable standards" }));
+    await vi.advanceTimersByTimeAsync(150);
+  });
+
+  expect(queryClient.getQueryData<NotificationSettings>(keys.notificationSettings)?.email).toBe(
+    false,
+  );
+  expect(queryClient.getQueryData<ProjectDetail>(keys.project("p-1"))?.dates_from).toBeNull();
+  expect(queryClient.getQueryData<Workspace[]>(keys.workspaces)?.[0]?.standards_enabled).toBe(true);
+  expect(toastError).toHaveBeenCalledTimes(3);
   expect(toastError).toHaveBeenCalledWith(t("common.error.forbidden"));
 });

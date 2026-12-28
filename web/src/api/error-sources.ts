@@ -38,26 +38,32 @@ export function useUpdateErrorSource(projectId: string) {
     scope: `error-sources:${projectId}`,
     filters: [{ queryKey: keys.projectErrorSources(projectId), exact: true }],
     mutationFn: ({ id, input }) => api.patch<ErrorSource>(`/error-sources/${id}`, input),
-    patch: ({ id, input }) => {
+    fields: ({ id, input }, draft) => {
       if (
         input.enabled === undefined ||
         input.name !== undefined ||
         input.max_per_hour !== undefined
       ) {
-        return undefined;
+        return;
       }
-      const { enabled } = input;
-      return (queryClient) => {
-        queryClient.setQueryData<ErrorSource[]>(keys.projectErrorSources(projectId), (old) =>
-          old?.map((src) => (src.id === id ? { ...src, enabled } : src)),
-        );
-      };
+      draft.setItem<ErrorSource>(keys.projectErrorSources(projectId), id, {
+        enabled: input.enabled,
+      });
     },
-    applyAnswer: (queryClient, updated) => {
+    applyAnswer: (queryClient, updated, { input }) => {
+      const enabledOnly =
+        input.enabled !== undefined && input.name === undefined && input.max_per_hour === undefined;
       queryClient.setQueryData<ErrorSource[]>(keys.projectErrorSources(projectId), (old) =>
-        old ? old.map((src) => (src.id === updated.id ? updated : src)) : [updated],
+        old?.map((src) =>
+          src.id === updated.id
+            ? enabledOnly
+              ? { ...src, enabled: updated.enabled }
+              : updated
+            : src,
+        ),
       );
     },
+    invalidate: [keys.projectErrorSources(projectId)],
   });
 }
 

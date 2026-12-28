@@ -172,11 +172,12 @@ const projectSwitchFields = [
   "build_net_list",
 ] as const;
 
+const projectListsFilter: QueryFilters = {
+  predicate: (query) => query.queryKey[0] === "workspace" && query.queryKey[2] === "projects",
+};
+
 function projectScopeFilters(projectId: string): readonly QueryFilters[] {
-  return [
-    { queryKey: keys.project(projectId), exact: true },
-    { predicate: (query) => query.queryKey[0] === "workspace" && query.queryKey[2] === "projects" },
-  ];
+  return [{ queryKey: keys.project(projectId), exact: true }, projectListsFilter];
 }
 
 function patchProjectCaches(
@@ -201,11 +202,11 @@ export function useUpdateProject(projectId: string) {
     scope: `project:${projectId}`,
     filters: projectScopeFilters(projectId),
     mutationFn: (input) => api.patch<ProjectDetail>(`/projects/${projectId}`, input),
-    patch: (input) => {
+    fields: (input, draft) => {
       const changes = pickDefined(input, projectSwitchFields);
-      if (!changes) return undefined;
-      return (queryClient) =>
-        patchProjectCaches(queryClient, projectId, (project) => ({ ...project, ...changes }));
+      if (!changes) return;
+      draft.set<ProjectDetail>(keys.project(projectId), changes);
+      draft.setAllItems<Project>(projectListsFilter, projectId, changes);
     },
     applyAnswer: (queryClient, saved) => {
       const {
@@ -362,7 +363,7 @@ export function useSaveIssueType(projectId: string) {
     scope: `project:${projectId}`,
     filters: projectScopeFilters(projectId),
     mutationFn: send,
-    patch: (input) => {
+    fields: (input, draft, queryClient) => {
       if (
         !input.id ||
         input.plan_first === undefined ||
@@ -371,18 +372,49 @@ export function useSaveIssueType(projectId: string) {
         input.level !== undefined ||
         input.after_id !== undefined
       ) {
-        return undefined;
+        return;
       }
       const { id, plan_first } = input;
-      return (queryClient) =>
-        patchProjectCaches(queryClient, projectId, (project) => ({
-          ...project,
-          types: project.types.map((type) =>
-            type.id === id
-              ? { ...type, plan_first_at: plan_first ? (type.plan_first_at ?? Date.now()) : null }
-              : type,
-          ),
-        }));
+      const existing = queryClient
+        .getQueryData<ProjectDetail>(keys.project(projectId))
+        ?.types.find((type) => type.id === id);
+      const value = plan_first ? (existing?.plan_first_at ?? Date.now()) : null;
+      const writeTypes = (types: IssueType[], next: number | null) => {
+        const index = types.findIndex((type) => type.id === id);
+        const current = types[index];
+        if (!current || Object.is(current.plan_first_at, next)) return types;
+        const copy = types.slice();
+        copy[index] = { ...current, plan_first_at: next };
+        return copy;
+      };
+      draft.setAllSlots<ProjectDetail, number | null>(
+        { queryKey: keys.project(projectId), exact: true },
+        `type:${id}:plan_first_at`,
+        (project) => project.types.find((type) => type.id === id)?.plan_first_at,
+        (project, next) => {
+          const types = writeTypes(project.types, next);
+          return types === project.types ? project : { ...project, types };
+        },
+        value,
+      );
+      draft.setAllSlots<Project[], number | null>(
+        projectListsFilter,
+        `project:${projectId}:type:${id}:plan_first_at`,
+        (list) =>
+          list.find((project) => project.id === projectId)?.types.find((type) => type.id === id)
+            ?.plan_first_at,
+        (list, next) => {
+          const index = list.findIndex((project) => project.id === projectId);
+          const project = list[index];
+          if (!project) return list;
+          const types = writeTypes(project.types, next);
+          if (types === project.types) return list;
+          const copy = list.slice();
+          copy[index] = { ...project, types };
+          return copy;
+        },
+        value,
+      );
     },
     applyAnswer: (queryClient, saved, input) => {
       if (!input.id) return;

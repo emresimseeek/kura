@@ -118,18 +118,25 @@ export function useUpdateAccount() {
     scope: "account",
     filters: [{ queryKey: keys.account, exact: true }],
     mutationFn: (input) => api.patch<Account>("/me", input),
-    patch: ({ show_github_star }) => {
-      if (show_github_star === undefined) return undefined;
-      return (queryClient) => {
+    fields: ({ show_github_star }, draft) => {
+      if (show_github_star === undefined) return;
+      draft.set<Account>(keys.account, { show_github_star });
+    },
+    applyAnswer: (queryClient, account, input) => {
+      const starOnly =
+        input.show_github_star !== undefined &&
+        Object.entries(input).every(
+          ([key, value]) => key === "show_github_star" || value === undefined,
+        );
+      if (starOnly) {
         queryClient.setQueryData<Account>(
           keys.account,
-          (old) => old && { ...old, show_github_star },
+          (old) => old && { ...old, show_github_star: account.show_github_star },
         );
-      };
-    },
-    applyAnswer: (queryClient, account) => {
-      queryClient.setQueryData(keys.account, account);
-      setLocale(account.locale);
+      } else {
+        queryClient.setQueryData(keys.account, account);
+        setLocale(account.locale);
+      }
     },
     invalidate: [["workspace"]],
   });
@@ -382,20 +389,14 @@ export function useSaveNotificationSettings() {
     scope: "notification-settings",
     filters: [{ queryKey: keys.notificationSettings, exact: true }],
     mutationFn: (input) => api.patch<NotificationSettings>("/me/notification-settings", input),
-    patch: ({ email }) => {
-      if (email === undefined) return undefined;
-      return (queryClient) => {
-        queryClient.setQueryData<NotificationSettings>(
-          keys.notificationSettings,
-          (old) => old && { ...old, email },
-        );
-      };
+    fields: ({ email }, draft) => {
+      if (email === undefined) return;
+      draft.set<NotificationSettings>(keys.notificationSettings, { email });
     },
     applyAnswer: (queryClient, saved) => {
       queryClient.setQueryData(keys.notificationSettings, saved);
     },
     invalidate: [keys.notificationSettings],
-    meta: { silent: true },
   });
 }
 

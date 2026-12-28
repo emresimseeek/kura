@@ -218,8 +218,8 @@ export function useWatchPage(id: string) {
     filters: [{ queryKey: keys.page(id), exact: true }],
     mutationFn: (watch) =>
       watch ? api.put(`/pages/${id}/watch`) : api.delete(`/pages/${id}/watch`),
-    patch: (watching) => (queryClient) => {
-      queryClient.setQueryData<Page>(keys.page(id), (old) => old && { ...old, watching });
+    fields: (watching, draft) => {
+      draft.set<Page>(keys.page(id), { watching });
     },
     invalidate: [keys.page(id)],
   });
