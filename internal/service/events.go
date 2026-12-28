@@ -165,9 +165,15 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 				if _, err := s.notifyReportReopened(ctx, q, *e.IssueID); err != nil {
 					return err
 				}
-			case e.Kind == "issue.updated" && e.Field == "release_ids" && e.IssueID != nil && e.NewValue != nil:
-				if err := s.notifyReportIssueReleased(ctx, q, *e.IssueID, addedReleaseIDs(deref(e.OldValue), *e.NewValue)); err != nil {
+			case e.Kind == "issue.resolved" && e.IssueID != nil:
+				if err := s.notifyReportIssueReleased(ctx, q, *e.IssueID, nil); err != nil {
 					return err
+				}
+			case e.Kind == "issue.updated" && e.Field == "release_ids" && e.IssueID != nil && e.NewValue != nil:
+				if added := addedReleaseIDs(deref(e.OldValue), *e.NewValue); len(added) > 0 {
+					if err := s.notifyReportIssueReleased(ctx, q, *e.IssueID, added); err != nil {
+						return err
+					}
 				}
 			case e.Kind == "release.updated" && e.Field == "state" && deref(e.NewValue) == "released" && e.Ref != "" && !e.Quiet:
 				var relName string

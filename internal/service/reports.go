@@ -426,7 +426,7 @@ func loadUserReports(ctx context.Context, q *store.Q, ownerID string, onlyNumber
 		case row.DeclinedAt != nil && row.IssueResolved:
 			r.State = "declined"
 			r.Reason = deref(row.DeclineReason)
-		case row.ReleaseVersion != "":
+		case row.ReleaseVersion != "" && row.IssueResolved:
 			r.State = "released"
 			r.Version = row.ReleaseVersion
 		case row.StatusCategory == "done":
@@ -771,9 +771,6 @@ func addedReleaseIDs(before, after string) []string {
 }
 
 func (s *Service) notifyReportIssueReleased(ctx context.Context, q *store.Q, issueID string, releaseIDs []string) error {
-	if len(releaseIDs) == 0 {
-		return nil
-	}
 	var r userReportRow
 	err := q.Get(ctx, &r, `SELECT `+reportColumns+` FROM reports WHERE issue_id = ? AND declined_at IS NULL`, issueID)
 	if store.NotFound(err) {
@@ -787,7 +784,9 @@ func (s *Service) notifyReportIssueReleased(ctx context.Context, q *store.Q, iss
 	}
 	var f filter
 	f.add("ir.issue_id = ? AND ir.kind = 'fixes' AND rel.state = 'released' AND i.resolved_at IS NOT NULL AND i.deleted_at IS NULL", issueID)
-	f.in("rel.id", releaseIDs)
+	if len(releaseIDs) > 0 {
+		f.in("rel.id", releaseIDs)
+	}
 	if err := q.Select(ctx, &rels, `SELECT rel.name
 		FROM releases rel
 		JOIN issue_releases ir ON ir.release_id = rel.id
@@ -1064,26 +1063,32 @@ func (s *Service) AnswerReport(ctx context.Context, a Actor, number int64, answe
 			if err != nil {
 				return err
 			}
-			var open []AgentJob
-			if err := q.Select(issueCtx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, agentID, is.ID); err != nil {
-				return err
+			setup, sErr := loadSetup(issueCtx, q, agentID)
+			if sErr != nil && !store.NotFound(sErr) {
+				return sErr
 			}
-			if len(open) > 0 {
-				if err := q.Insert(issueCtx, "agent_job_inputs", "id, job_id, kind, event_id, body, outside, outside_job, created_at",
-					store.NewID(), open[0].ID, "answered", nil, fenced, true, true, now); err != nil {
+			if sErr == nil && setup.Enabled && setup.RunnerID != nil && setup.Wakes.allows("answered") {
+				var open []AgentJob
+				if err := q.Select(issueCtx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, agentID, is.ID); err != nil {
 					return err
 				}
-				if err := s.publishJob(issueCtx, q, open[0].ID, is.ID, p.ID, "job.changed", nil); err != nil {
-					return err
-				}
-				s.wakeRunners(q, deref(open[0].RunnerID))
-			} else {
-				setup, sErr := loadSetup(issueCtx, q, agentID)
-				if sErr == nil && setup.Enabled && setup.RunnerID != nil {
+				if len(open) > 0 {
+					if err := q.Insert(issueCtx, "agent_job_inputs", "id, job_id, kind, event_id, body, outside, outside_job, created_at",
+						store.NewID(), open[0].ID, "answered", nil, fenced, true, true, now); err != nil {
+						return err
+					}
+					if err := s.publishJob(issueCtx, q, open[0].ID, is.ID, p.ID, "job.changed", nil); err != nil {
+						return err
+					}
+					s.wakeRunners(q, deref(open[0].RunnerID))
+				} else {
 					owner, oErr := agentOwner(issueCtx, q, agentID)
 					var runnerOwner string
 					if oErr == nil && owner != "" {
 						oErr = q.Get(issueCtx, &runnerOwner, `SELECT user_id FROM runners WHERE id = ?`, *setup.RunnerID)
+					}
+					if oErr != nil && !store.NotFound(oErr) {
+						return oErr
 					}
 					if oErr == nil && runnerOwner == owner {
 						if lvl, lErr := agentProjectLevel(issueCtx, q, agentID, p.ID); lErr == nil && lvl >= canWrite {
@@ -1106,11 +1111,7 @@ func (s *Service) AnswerReport(ctx context.Context, a Actor, number int64, answe
 								s.wakeRunners(q, deref(setup.RunnerID))
 							}
 						}
-					} else if oErr != nil && !store.NotFound(oErr) {
-						return oErr
 					}
-				} else if sErr != nil && !store.NotFound(sErr) {
-					return sErr
 				}
 			}
 		}

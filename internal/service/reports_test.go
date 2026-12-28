@@ -937,6 +937,33 @@ func TestReportsReleasedFromGitHubAndUpdateIssue(t *testing.T) {
 		if got := releasedNotices("R-5"); len(got) != 1 || got[0] != "2.0.0" {
 			t.Fatalf("expected UpdateIssue release_ids report.released 2.0.0, got %v", got)
 		}
+
+		// 6. Open report issue in a planned release published while still open:
+		// no notice and not 'released' until finished; then exactly one notice with the version.
+		must(e.CreateReport(ctx, sender, ReportInput{Kind: "broken", Title: "Finished after publish"}))(t)
+		id6 := reportIssueID(6)
+		later := must(e.CreateFilledRelease(ctx, e.owner, e.p.ID, NewReleaseInput{
+			ReleaseInput:       ReleaseInput{Name: ptr("3.0.0")},
+			ReleaseIssuesInput: ReleaseIssuesInput{Add: []string{id6}},
+		}))(t)
+		must(e.PublishRelease(ctx, e.owner, e.p.ID, PublishInput{Name: later.Name}))(t)
+		if got := releasedNotices("R-6"); len(got) != 0 {
+			t.Fatalf("open report in published release must not notify, got %v", got)
+		}
+		for _, r := range must(e.ListReports(ctx, sender))(t) {
+			if r.Number == 6 && (r.State == "released" || r.Version != "") {
+				t.Fatalf("open report in published release must not show released, got %+v", r)
+			}
+		}
+		must(e.UpdateIssue(ctx, e.owner, id6, IssueInput{StatusID: &done}))(t)
+		if got := releasedNotices("R-6"); len(got) != 1 || got[0] != "3.0.0" {
+			t.Fatalf("expected report.released 3.0.0 after finishing issue, got %v", got)
+		}
+		for _, r := range must(e.ListReports(ctx, sender))(t) {
+			if r.Number == 6 && (r.State != "released" || r.Version != "3.0.0") {
+				t.Fatalf("expected R-6 released with 3.0.0 after Done, got %+v", r)
+			}
+		}
 	})
 }
 
@@ -1053,6 +1080,185 @@ func TestReportsReopenedViaStatusAndTransfer(t *testing.T) {
 			if r.Number == 2 && (r.State != "done" || r.Reason != "") {
 				t.Fatalf("R-2 after finishing again got %+v, want done with empty reason", r)
 			}
+		}
+	})
+}
+
+func TestReportsAnswerQueuesNewJobAfterEnd(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		e.owner.IsAdmin = true
+		f := e.runnerSetup("box-ans-new", worksForOwner)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+		must(e.SetSettings(ctx, e.owner, SettingsInput{ReportsProjectID: &e.p.ID}))(t)
+
+		secret := e.issue("Internal secret", IssueInput{})
+		sender := e.person("Devon Sender")
+		must(e.CreateReport(ctx, sender, ReportInput{Kind: "broken", Title: "Chart blank", Body: "Empty chart"}))(t)
+		var issueID string
+		e.ok(e.DB.Q().Get(ctx, &issueID, `SELECT issue_id FROM reports WHERE owner_id = ? AND number = 1`, sender.UserID))
+
+		// Poll initial job, confirm handoff, ack delivered inputs, ask holding question, and end the job.
+		p1 := f.poll("inst-1", nil, 2)
+		var rj1 *RunnerJob
+		for i := range p1.Jobs {
+			if p1.Jobs[i].Issue.ID == issueID {
+				rj1 = &p1.Jobs[i]
+			}
+		}
+		if rj1 == nil {
+			t.Fatalf("expected initial job for report %s, got %+v", issueID, p1.Jobs)
+		}
+		f.poll("inst-1", []RunnerRunningRef{{Job: rj1.ID, Attempt: rj1.Attempt}}, 0)
+		for _, ji := range p1.Inputs {
+			if ji.Job == rj1.ID && len(ji.Items) > 0 {
+				ids := make([]string, len(ji.Items))
+				for i, it := range ji.Items {
+					ids[i] = it.ID
+				}
+				e.ok(e.RunnerInputs(ctx, f.ra, rj1.ID, RunnerInputsAck{Attempt: &rj1.Attempt, Delivered: ids}))
+			}
+		}
+		job1Key := must(e.KeyActor(ctx, rj1.Key, "mcp", ""))(t)
+		must(e.AskQuestion(ctx, job1Key, issueID, QuestionInput{Body: "Which view shows the blank chart?"}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rj1.ID, RunnerEndInput{Attempt: rj1.Attempt, Outcome: "done"}))
+
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND state IN ('queued', 'running', 'waiting')`, issueID); n != 0 {
+			t.Fatalf("expected no open jobs after ending asking job, got %d", n)
+		}
+
+		// Sender answers later: creates one queued 'answered' job with outside_issue=true and agent_state='queued'.
+		answered := must(e.AnswerReport(ctx, sender, 1, "The monthly view"))(t)
+		if answered.OpenQuestion != "" {
+			t.Fatalf("expected open_question cleared, got %+v", answered)
+		}
+		var queued []struct {
+			ID           string `db:"id"`
+			Reason       string `db:"reason"`
+			State        string `db:"state"`
+			OutsideIssue bool   `db:"outside_issue"`
+		}
+		e.ok(e.DB.Q().Select(ctx, &queued, `SELECT id, reason, state, outside_issue FROM agent_jobs WHERE issue_id = ? AND state IN ('queued', 'running', 'waiting')`, issueID))
+		if len(queued) != 1 || queued[0].Reason != "answered" || queued[0].State != jobQueued || !queued[0].OutsideIssue {
+			t.Fatalf("expected 1 queued answered outside job, got %+v", queued)
+		}
+		if got := deref(e.load(issueID).AgentState); got != agentQueued {
+			t.Fatalf("expected agent_state=%q, got %q", agentQueued, got)
+		}
+
+		// Next poll hands out the job with a confined key that can read the sender's answer comment.
+		p2 := f.poll("inst-1", nil, 1)
+		var rj2 *RunnerJob
+		for i := range p2.Jobs {
+			if p2.Jobs[i].ID == queued[0].ID {
+				rj2 = &p2.Jobs[i]
+			}
+		}
+		if rj2 == nil {
+			t.Fatalf("expected answered job %s on next poll, got %+v", queued[0].ID, p2.Jobs)
+		}
+		if !rj2.Issue.Outside {
+			t.Fatal("expected RunnerJobIssue.Outside=true on answered job")
+		}
+		job2Key := must(e.KeyActor(ctx, rj2.Key, "mcp", ""))(t)
+		if !job2Key.JobOutside {
+			t.Fatal("expected confined JobOutside actor on answered job")
+		}
+		e.refused(skip(e.Issue(ctx, job2Key, secret.ID)), "outside_scope")
+		comments := must(e.Comments(ctx, job2Key, issueID, ""))(t)
+		found := false
+		for _, cm := range comments {
+			if deref(cm.Imported) == reportSenderName && strings.Contains(cm.Body, "The monthly view") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected answer comment readable with confined key, got %+v", comments)
+		}
+	})
+}
+
+func TestReportsAnswerRespectsWakesOff(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		e.owner.IsAdmin = true
+		f := e.runnerSetup("box-nowake", worksForOwner)
+		noAns := defaultWakes()
+		noAns.Answered = false
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", Model: "gpt-5", Effort: "high",
+			Instructions: "Follow repository rules.", Wakes: &noAns, WorksFor: worksForOwner, MaxMinutes: 60,
+			GitName: "Runner Bot", GitEmail: "bot@example.com", Enabled: true,
+		}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+		must(e.SetSettings(ctx, e.owner, SettingsInput{ReportsProjectID: &e.p.ID}))(t)
+
+		sender := e.person("Pat Sender")
+		askOnReport := func(title string) (issueID string, num int64, rj RunnerJob) {
+			t.Helper()
+			rep := must(e.CreateReport(ctx, sender, ReportInput{Kind: "broken", Title: title}))(t)
+			e.ok(e.DB.Q().Get(ctx, &issueID, `SELECT issue_id FROM reports WHERE owner_id = ? AND number = ?`, sender.UserID, rep.Number))
+			polled := f.poll("inst-1", nil, 1)
+			for _, j := range polled.Jobs {
+				if j.Issue.ID == issueID {
+					rj = j
+				}
+			}
+			if rj.ID == "" {
+				t.Fatalf("expected job for report %s (%s), got %+v", rep.Code, issueID, polled.Jobs)
+			}
+			f.poll("inst-1", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 0)
+			for _, ji := range polled.Inputs {
+				if ji.Job == rj.ID && len(ji.Items) > 0 {
+					ids := make([]string, len(ji.Items))
+					for i, it := range ji.Items {
+						ids[i] = it.ID
+					}
+					e.ok(e.RunnerInputs(ctx, f.ra, rj.ID, RunnerInputsAck{Attempt: &rj.Attempt, Delivered: ids}))
+				}
+			}
+			jobKey := must(e.KeyActor(ctx, rj.Key, "mcp", ""))(t)
+			must(e.AskQuestion(ctx, jobKey, issueID, QuestionInput{Body: "Need more detail for " + title}))(t)
+			return issueID, rep.Number, rj
+		}
+
+		// 1. Open job still running with wakes.answered=false: answer stored and question closed, no job input queued.
+		id1, num1, rj1 := askOnReport("Running case")
+		ans1 := must(e.AnswerReport(ctx, sender, num1, "Happens on reload"))(t)
+		if ans1.OpenQuestion != "" {
+			t.Fatalf("R-1 expected open_question cleared, got %+v", ans1)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM questions WHERE issue_id = ? AND state = 'open'`, id1); n != 0 {
+			t.Fatalf("R-1 expected question closed, got %d open", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM comments WHERE issue_id = ? AND imported_name = ?`, id1, reportSenderName); n != 1 {
+			t.Fatalf("R-1 expected 1 answer comment, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = 'answered'`, rj1.ID); n != 0 {
+			t.Fatalf("R-1 wakes.answered=false must not feed open job, got %d inputs", n)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj1.ID, RunnerEndInput{Attempt: rj1.Attempt, Outcome: "done"}))
+
+		// 2. No open job with wakes.answered=false: answer stored and question closed, no new job created.
+		id2, num2, rj2 := askOnReport("Ended case")
+		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
+		ans2 := must(e.AnswerReport(ctx, sender, num2, "Happens on save"))(t)
+		if ans2.OpenQuestion != "" {
+			t.Fatalf("R-2 expected open_question cleared, got %+v", ans2)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM questions WHERE issue_id = ? AND state = 'open'`, id2); n != 0 {
+			t.Fatalf("R-2 expected question closed, got %d open", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM comments WHERE issue_id = ? AND imported_name = ?`, id2, reportSenderName); n != 1 {
+			t.Fatalf("R-2 expected 1 answer comment, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, id2); n != 1 {
+			t.Fatalf("R-2 wakes.answered=false must not create answered job, got %d total jobs", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = 'answered'`, id2); n != 0 {
+			t.Fatalf("R-2 expected 0 answered jobs, got %d", n)
 		}
 	})
 }
