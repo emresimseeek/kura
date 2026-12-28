@@ -20,6 +20,8 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Fixed
 
 - File uploads and downloads over one-use links (`POST /uploads/{token}` and `GET /downloads/{token}`, usually run with `curl`) no longer overwrite a connection's `last_used_client` (or set it on an unused connection), while still updating `last_used_at` and appearing with `curl` in the key's call list. Connections without a wake hook keep showing their real program as `no_hook` in the members list and in question delivery notices right after a transfer; scripts calling the REST API directly with `curl` keep `curl`.
+- Saved filters now accept the `list_tasks` name keys (`project`, `status`, `type`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`) and resolve names to IDs on write (keeping `me`, `none`, `active`, leading `!` and comma lists), normalize and validate fixed values (`category`, `priority`, `agent_state`, `ready`, `archived`, `deleted`, `blocked`, `due_date`, `start_date`, `standard`, `sort`, `order`), dates (`due_from`, `due_to`, `start_from`, `start_to`, `created_from`, `created_to`, `finished_from`, `finished_to`) and `updated_since` (stored as milliseconds), refuse unknown keys (including `limit` and `offset`) and invalid values with the valid ones, and still open and rename filters saved earlier with old or wrong values.
+- Notification queries refuse an unknown `kind` with the sorted list of valid kinds, and conversation queries refuse an unknown `tab` saying that `all` is only for admins of the workspace.
 
 ## [2.5.2] - 2026-12-28
 
