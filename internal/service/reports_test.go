@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emresimseeek/kura/internal/github/githubtest"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -717,6 +718,340 @@ func TestReportsLifecycleNoticesWakeAndAnswer(t *testing.T) {
 				if strings.Contains(raw, secret) {
 					t.Fatalf("report notice leaked %q: %s", secret, raw)
 				}
+			}
+		}
+	})
+}
+
+func TestReportsDeclineReleasesRunCancelsOtherJobsAndNotifiesParent(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		e.owner.IsAdmin = true
+		f := e.runnerSetup("box-dec-rel", worksForOwner)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{ParentDone: ptr(parentTell)}))(t)
+
+		childBot := e.runnerAgent(e.owner, "ChildBot")
+		otherBot := e.runnerAgent(e.owner, "OtherBot")
+		waitBot := e.runnerAgent(e.owner, "WaitBot")
+		must(e.SetAgentSetup(ctx, e.owner, childBot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", Model: "gpt-5", Effort: "high",
+			Instructions: "Handle report.", WorksFor: worksForOwner, MaxMinutes: 60,
+			GitName: "Child Bot", GitEmail: "child@example.com", Enabled: true,
+		}))(t)
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: childBot.UserID, ParentID: &leadNode.ID}))(t)
+		must(e.SetSettings(ctx, e.owner, SettingsInput{ReportsProjectID: &e.p.ID}))(t)
+
+		// Parent issue held by the lead agent (leave its initial queued job open so child_done delivers an input to it).
+		parent := e.issue("Parent tracking issue", IssueInput{AssigneeID: &f.bot.UserID})
+
+		// Create a report, put it under parent, and reassign it to childBot.
+		sender := e.person("Riley Reporter")
+		must(e.CreateReport(ctx, sender, ReportInput{Kind: "broken", Title: "Button stuck"}))(t)
+		var issueID string
+		e.ok(e.DB.Q().Get(ctx, &issueID, `SELECT issue_id FROM reports WHERE owner_id = ? AND number = 1`, sender.UserID))
+		must(e.UpdateIssue(ctx, e.owner, issueID, IssueInput{ParentID: &parent.ID, AssigneeID: &childBot.UserID}))(t)
+
+		// Hand out and confirm childBot's job (skip any stale initial job for f.bot if still queued).
+		polled := f.poll("inst-1", nil, 4)
+		var childJob *RunnerJob
+		for i := range polled.Jobs {
+			if polled.Jobs[i].Issue.ID == issueID && polled.Jobs[i].Agent.ID == childBot.UserID {
+				childJob = &polled.Jobs[i]
+			}
+		}
+		if childJob == nil {
+			t.Fatalf("expected job for childBot on %s, got %+v", issueID, polled.Jobs)
+		}
+		f.poll("inst-1", []RunnerRunningRef{{Job: childJob.ID, Attempt: childJob.Attempt}}, 0)
+		childKey := must(e.KeyActor(ctx, childJob.Key, "mcp", ""))(t)
+
+		// Claim the report with the job key so an open agent_runs row and claim fields exist.
+		must(e.ClaimIssue(ctx, childKey, issueID, ClaimInput{}))(t)
+		if n := e.count(`SELECT COUNT(*) FROM agent_runs WHERE issue_id = ? AND ended_at IS NULL`, issueID); n != 1 {
+			t.Fatalf("expected 1 open agent_runs row before decline, got %d", n)
+		}
+		// Seed a wake_issue_holders row using the job's real key ID.
+		now := f.now.UnixMilli()
+		e.sql(`INSERT INTO wake_issue_holders (issue_id, owner_id, connection_id, session_id, updated_at) VALUES (?, ?, ?, 'sess-1', ?)`,
+			issueID, e.owner.UserID, childKey.KeyID, now)
+		// Seed queued and waiting jobs of other agents on the same report issue.
+		otherJobID := store.NewID()
+		waitJobID := store.NewID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at) VALUES (?, ?, ?, ?, ?, 'codex', 'mentioned', 'queued', 0, '', ?)`,
+			otherJobID, otherBot.UserID, issueID, e.p.ID, f.runner.ID, now)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at) VALUES (?, ?, ?, ?, ?, 'codex', 'mentioned', 'waiting', 0, 'waiting', ?)`,
+			waitJobID, waitBot.UserID, issueID, e.p.ID, f.runner.ID, now)
+
+		// Decline the report using childBot's active job key.
+		must(e.DeclineReport(ctx, childKey, issueID, DeclineReportInput{Kind: "declined", Reason: "Out of scope"}))(t)
+
+		// Open run ended as done; claim fields, agent_state and wake_issue_holders cleared.
+		if n := e.count(`SELECT COUNT(*) FROM agent_runs WHERE issue_id = ? AND ended_at IS NOT NULL AND result = 'done'`, issueID); n != 1 {
+			t.Fatalf("expected agent_runs row ended as done, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_runs WHERE issue_id = ? AND ended_at IS NULL`, issueID); n != 0 {
+			t.Fatalf("expected no open agent_runs row after decline, got %d", n)
+		}
+		var cleared struct {
+			AgentState   *string `db:"agent_state"`
+			AgentSeenAt  *int64  `db:"agent_seen_at"`
+			ClaimedAt    *int64  `db:"claimed_at"`
+			ClaimedKeyID *string `db:"claimed_key_id"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &cleared, `SELECT agent_state, agent_seen_at, claimed_at, claimed_key_id FROM issues WHERE id = ?`, issueID))
+		if cleared.AgentState != nil || cleared.AgentSeenAt != nil || cleared.ClaimedAt != nil || cleared.ClaimedKeyID != nil {
+			t.Fatalf("expected agent state and claim fields cleared, got %+v", cleared)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM wake_issue_holders WHERE issue_id = ?`, issueID); n != 0 {
+			t.Fatalf("expected wake_issue_holders cleared, got %d", n)
+		}
+
+		// Caller's active job remains running; other queued/waiting jobs on the issue are canceled.
+		var childState, otherState, waitState string
+		e.ok(e.DB.Q().Get(ctx, &childState, `SELECT state FROM agent_jobs WHERE id = ?`, childJob.ID))
+		e.ok(e.DB.Q().Get(ctx, &otherState, `SELECT state FROM agent_jobs WHERE id = ?`, otherJobID))
+		e.ok(e.DB.Q().Get(ctx, &waitState, `SELECT state FROM agent_jobs WHERE id = ?`, waitJobID))
+		if childState != jobRunning {
+			t.Fatalf("caller active job must stay running, got %q", childState)
+		}
+		if otherState != jobCanceled || waitState != jobCanceled {
+			t.Fatalf("other jobs must be canceled, got queued=%q waiting=%q", otherState, waitState)
+		}
+
+		// Parent hears via childFinished (issue.children_done) and notifyParentTeamAgent (child_done).
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.children_done'`, parent.ID); n != 1 {
+			t.Fatalf("expected 1 issue.children_done event on parent, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id WHERE j.issue_id = ? AND j.agent_id = ? AND inp.kind = 'child_done'`, parent.ID, f.bot.UserID); n != 1 {
+			t.Fatalf("expected 1 child_done input for parent lead agent, got %d", n)
+		}
+	})
+}
+
+func TestReportsReleasedFromGitHubAndUpdateIssue(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		e.owner.IsAdmin = true
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{ReleaseAuto: ptr(true)}))(t)
+		must(e.SetSettings(ctx, e.owner, SettingsInput{ReportsProjectID: &e.p.ID}))(t)
+
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+		r.look()
+
+		sender := e.person("Morgan Sender")
+		done := e.p.status("Done")
+		reportIssueID := func(number int64) string {
+			t.Helper()
+			var id string
+			e.ok(e.DB.Q().Get(ctx, &id, `SELECT issue_id FROM reports WHERE owner_id = ? AND number = ?`, sender.UserID, number))
+			return id
+		}
+		releasedNotices := func(code string) []string {
+			t.Helper()
+			var raw []string
+			e.ok(e.DB.Q().Select(ctx, &raw, `SELECT details FROM system_notices WHERE user_id = ? AND kind = ? ORDER BY created_at, id`, sender.UserID, noticeReportReleased))
+			var out []string
+			for _, s := range raw {
+				var m map[string]any
+				e.ok(json.Unmarshal([]byte(s), &m))
+				if m["code"] == code {
+					out = append(out, fmt.Sprint(m["version"]))
+				}
+			}
+			return out
+		}
+
+		// 1. Past GitHub release via codeListed (quiet=true) must NOT send report.released.
+		must(e.CreateReport(ctx, sender, ReportInput{Kind: "broken", Title: "Past fix"}))(t)
+		id1 := reportIssueID(1)
+		is1 := e.load(id1)
+		must(e.UpdateIssue(ctx, e.owner, id1, IssueInput{StatusID: &done}))(t)
+		repo.Merge(repo.Open(githubtest.Pull{Title: is1.Key + " Past fix", Branch: "past-fix"}), "squash")
+		must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("1.0.5")}))(t)
+		repo.Release(githubtest.Release{Tag: "v1.0.5"})
+		e.sql(`UPDATE project_repos SET enabled_at = ? WHERE id = ?`, fake.Now().UnixMilli()+1, r.link)
+		r.look()
+		if list := must(e.ListReports(ctx, sender))(t); list[len(list)-1].State != "released" || list[len(list)-1].Version != "1.0.5" {
+			t.Fatalf("expected past release linked quietly to R-1, got %+v", list[len(list)-1])
+		}
+		if got := releasedNotices("R-1"); len(got) != 0 {
+			t.Fatalf("past release must not notify sender, got %v", got)
+		}
+
+		// 2. Live GitHub release via codeListed (code waiting on branch before release).
+		must(e.CreateReport(ctx, sender, ReportInput{Kind: "broken", Title: "Code fix"}))(t)
+		id2 := reportIssueID(2)
+		is2 := e.load(id2)
+		must(e.UpdateIssue(ctx, e.owner, id2, IssueInput{StatusID: &done}))(t)
+		repo.Merge(repo.Open(githubtest.Pull{Title: is2.Key + " Code fix", Branch: "code-fix"}), "squash")
+		r.look()
+		repo.Release(githubtest.Release{Tag: "v1.1.0"})
+		r.look()
+		if got := releasedNotices("R-2"); len(got) != 1 || got[0] != "v1.1.0" {
+			t.Fatalf("expected codeListed report.released v1.1.0, got %v", got)
+		}
+
+		// 3. New GitHub release via placeRelease (joinSinceLast without branch code).
+		must(e.CreateReport(ctx, sender, ReportInput{Kind: "missing", Title: "Auto joined"}))(t)
+		id3 := reportIssueID(3)
+		must(e.UpdateIssue(ctx, e.owner, id3, IssueInput{StatusID: &done}))(t)
+		fake.Pass(time.Second)
+		e.sql(`UPDATE issues SET resolved_at = ? WHERE id = ?`, fake.Now().UnixMilli(), id3)
+		repo.Release(githubtest.Release{Tag: "v1.2.0"})
+		r.look()
+		if got := releasedNotices("R-3"); len(got) != 1 || got[0] != "v1.2.0" {
+			t.Fatalf("expected placeRelease report.released v1.2.0, got %v", got)
+		}
+
+		// 4. Pre-release promoted to final via placeRelease (joinSinceLast).
+		must(e.CreateReport(ctx, sender, ReportInput{Kind: "missing", Title: "Pre to final"}))(t)
+		id4 := reportIssueID(4)
+		must(e.UpdateIssue(ctx, e.owner, id4, IssueInput{StatusID: &done}))(t)
+		fake.Pass(time.Second)
+		e.sql(`UPDATE issues SET resolved_at = ? WHERE id = ?`, fake.Now().UnixMilli(), id4)
+		preID := repo.Release(githubtest.Release{Tag: "v1.3.0-rc.1", Prerelease: true})
+		r.look()
+		if got := releasedNotices("R-4"); len(got) != 0 {
+			t.Fatalf("pre-release must not notify sender, got %v", got)
+		}
+		repo.Edit(preID, "v1.3.0", "", false)
+		r.look()
+		if got := releasedNotices("R-4"); len(got) != 1 || got[0] != "v1.3.0-rc.1" {
+			t.Fatalf("expected pre-to-final report.released v1.3.0-rc.1, got %v", got)
+		}
+
+		// 5. Adding an already-released release via UpdateIssue release_ids.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{ReleaseAuto: ptr(false)}))(t)
+		manual := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.0.0"), State: ptr("released")}))(t)
+		must(e.CreateReport(ctx, sender, ReportInput{Kind: "broken", Title: "Manual link"}))(t)
+		id5 := reportIssueID(5)
+		must(e.UpdateIssue(ctx, e.owner, id5, IssueInput{StatusID: &done}))(t)
+		if got := releasedNotices("R-5"); len(got) != 0 {
+			t.Fatalf("unreleased report must not notify, got %v", got)
+		}
+		must(e.UpdateIssue(ctx, e.owner, id5, IssueInput{ReleaseIDs: &[]string{manual.ID}}))(t)
+		if got := releasedNotices("R-5"); len(got) != 1 || got[0] != "2.0.0" {
+			t.Fatalf("expected UpdateIssue release_ids report.released 2.0.0, got %v", got)
+		}
+	})
+}
+
+func TestReportsReopenedViaStatusAndTransfer(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		e.owner.IsAdmin = true
+		f := e.runnerSetup("box-reopen", worksForOwner)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+		must(e.SetSettings(ctx, e.owner, SettingsInput{ReportsProjectID: &e.p.ID}))(t)
+
+		done2 := must(e.CreateStatus(ctx, e.owner, e.p.ID, StatusInput{Name: ptr("Done2"), Category: ptr("done")}))(t)
+		done3 := must(e.CreateStatus(ctx, e.owner, e.p.ID, StatusInput{Name: ptr("Done3"), Category: ptr("done")}))(t)
+		p2 := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Key: ptr("ALT"), Name: ptr("Other")}))(t)
+		p2Statuses := must(e.Project(ctx, e.owner, p2.ID))(t).Statuses
+		var p2Todo string
+		for _, st := range p2Statuses {
+			if st.Category == "todo" {
+				p2Todo = st.ID
+				break
+			}
+		}
+
+		sender := e.person("Casey Sender")
+		declineNew := func(title string) string {
+			t.Helper()
+			rep := must(e.CreateReport(ctx, sender, ReportInput{Kind: "broken", Title: title}))(t)
+			var issueID string
+			e.ok(e.DB.Q().Get(ctx, &issueID, `SELECT issue_id FROM reports WHERE owner_id = ? AND number = ?`, sender.UserID, rep.Number))
+			polled := f.poll("inst-1", nil, 1)
+			var rj *RunnerJob
+			for i := range polled.Jobs {
+				if polled.Jobs[i].Issue.ID == issueID {
+					rj = &polled.Jobs[i]
+				}
+			}
+			if rj == nil {
+				t.Fatalf("expected job for report %s (%s)", rep.Code, issueID)
+			}
+			key := must(e.KeyActor(ctx, rj.Key, "mcp", ""))(t)
+			must(e.DeclineReport(ctx, key, issueID, DeclineReportInput{Kind: "declined", Reason: "Declined " + title}))(t)
+			must(e.StopJob(ctx, e.owner, rj.ID))(t)
+			return issueID
+		}
+
+		id1 := declineNew("Direct to in progress")
+		id2 := declineNew("Deleted done status")
+		id3 := declineNew("Recategorized done status")
+		id4 := declineNew("Transferred to open")
+
+		reopenCount := func(code string) int {
+			t.Helper()
+			var raw []string
+			e.ok(e.DB.Q().Select(ctx, &raw, `SELECT details FROM system_notices WHERE user_id = ? AND kind = ?`, sender.UserID, noticeReportReopened))
+			n := 0
+			for _, s := range raw {
+				var m map[string]any
+				e.ok(json.Unmarshal([]byte(s), &m))
+				if m["code"] == code {
+					n++
+				}
+			}
+			return n
+		}
+		assertCleared := func(issueID string, num int64, wantState string) {
+			t.Helper()
+			var row struct {
+				DeclinedAt    *int64  `db:"declined_at"`
+				DeclineKind   *string `db:"decline_kind"`
+				DeclineReason *string `db:"decline_reason"`
+				DeclinedBy    *string `db:"declined_by"`
+			}
+			e.ok(e.DB.Q().Get(ctx, &row, `SELECT declined_at, decline_kind, decline_reason, declined_by FROM reports WHERE issue_id = ?`, issueID))
+			if row.DeclinedAt != nil || row.DeclineKind != nil || row.DeclineReason != nil || row.DeclinedBy != nil {
+				t.Fatalf("R-%d decline fields not cleared: %+v", num, row)
+			}
+			if got := reopenCount(fmt.Sprintf("R-%d", num)); got != 1 {
+				t.Fatalf("R-%d expected 1 report.reopened notice, got %d", num, got)
+			}
+			for _, r := range must(e.ListReports(ctx, sender))(t) {
+				if r.Number == num && (r.State != wantState || r.Reason != "") {
+					t.Fatalf("R-%d got state=%q reason=%q, want %q and empty reason", num, r.State, r.Reason, wantState)
+				}
+			}
+		}
+
+		// 1. Reopen directly to In Progress: report.reopened fires, report.taken_up does not.
+		inProg := e.p.status("In Progress")
+		must(e.UpdateIssue(ctx, e.owner, id1, IssueInput{StatusID: &inProg}))(t)
+		assertCleared(id1, 1, "in_progress")
+		if n := e.count(`SELECT COUNT(*) FROM system_notices WHERE user_id = ? AND kind = ?`, sender.UserID, noticeReportTakenUp); n != 0 {
+			t.Fatalf("reopening declined report directly to In Progress must not send taken_up, got %d", n)
+		}
+
+		// 2. DeleteStatus replacing a done status with an open status (refileIssues).
+		must(e.UpdateIssue(ctx, e.owner, id2, IssueInput{StatusID: &done2.ID}))(t)
+		e.ok(e.DeleteStatus(ctx, e.owner, done2.ID, e.p.status("Todo")))
+		assertCleared(id2, 2, "received")
+
+		// 3. UpdateStatus changing a done status category to in_progress (refileIssues).
+		must(e.UpdateIssue(ctx, e.owner, id3, IssueInput{StatusID: &done3.ID}))(t)
+		must(e.UpdateStatus(ctx, e.owner, done3.ID, StatusInput{Category: ptr("in_progress")}))(t)
+		assertCleared(id3, 3, "in_progress")
+
+		// 4. TransferIssue to another project with an open status.
+		must(e.TransferIssue(ctx, e.owner, id4, TransferInput{ProjectID: p2.ID, StatusID: &p2Todo}))(t)
+		assertCleared(id4, 4, "received")
+
+		// Finishing a reopened report later reports state=done, not declined with the old reason.
+		done := e.p.status("Done")
+		must(e.UpdateIssue(ctx, e.owner, id2, IssueInput{StatusID: &done}))(t)
+		for _, r := range must(e.ListReports(ctx, sender))(t) {
+			if r.Number == 2 && (r.State != "done" || r.Reason != "") {
+				t.Fatalf("R-2 after finishing again got %+v, want done with empty reason", r)
 			}
 		}
 	})

@@ -550,9 +550,6 @@ func (s *Service) completeRelease(ctx context.Context, q *store.Q, a Actor, p Pr
 			return nil, err
 		}
 		events = append(events, done...)
-		if err := s.notifyReportsReleased(ctx, q, r.ID, r.Name); err != nil {
-			return nil, err
-		}
 	}
 	notes, from := r.Notes, r.NotesFrom
 	switch blank := strings.TrimSpace(r.Notes) == ""; {
@@ -703,8 +700,6 @@ func (s *Service) changeReleaseIssues(ctx context.Context, q *store.Q, a Actor, 
 	})
 	if err == nil && r.State == "planned" && (len(join) > 0 || len(leave) > 0) {
 		err = markReleaseReadyDirty(ctx, q, p.ID, r.ID, len(join) > 0, s.clock().UnixMilli())
-	} else if err == nil && r.State == "released" && len(join) > 0 {
-		err = s.notifyReportsReleased(ctx, q, r.ID, r.Name)
 	}
 	return events, skipped, err
 }

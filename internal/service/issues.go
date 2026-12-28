@@ -2337,6 +2337,12 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 			events[0].Mentions = mentions
 		}
 	}
+	var reopenedReport bool
+	if before.ResolvedAt != nil && is.ResolvedAt == nil {
+		if err := q.Get(ctx, &reopenedReport, `SELECT EXISTS (SELECT 1 FROM reports WHERE issue_id = ? AND declined_at IS NOT NULL)`, is.ID); err != nil {
+			return err
+		}
+	}
 	canUndo(events, repeats || in.AsDuplicate)
 	if len(events) == 0 {
 		err = s.announce(ctx, q, a, issueEvent(p, is.ID, "issue.updated"))
@@ -2375,13 +2381,6 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	}
 	if is.Title != before.Title || is.Description != before.Description {
 		if err := s.notifyRunningJobsOfIssue(ctx, q, a, is.ID, inputKindIssueChanged, issueEditCollectWindow); err != nil {
-			return err
-		}
-	}
-	var reopenedReport bool
-	if before.ResolvedAt != nil && is.ResolvedAt == nil {
-		var err error
-		if reopenedReport, err = s.notifyReportReopened(ctx, q, is.ID); err != nil {
 			return err
 		}
 	}

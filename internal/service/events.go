@@ -159,13 +159,24 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 		if err := s.onIssueReleaseEvent(ctx, q, e); err != nil {
 			return err
 		}
-		if e.Kind == "release.updated" && e.Field == "state" && deref(e.NewValue) == "released" && e.Ref != "" {
-			var relName string
-			if err := q.Get(ctx, &relName, `SELECT name FROM releases WHERE id = ?`, e.Ref); err != nil && !store.NotFound(err) {
-				return err
-			} else if err == nil {
-				if err := s.notifyReportsReleased(ctx, q, e.Ref, relName); err != nil {
+		if a.Via != "import" {
+			switch {
+			case e.Kind == "issue.reopened" && e.IssueID != nil:
+				if _, err := s.notifyReportReopened(ctx, q, *e.IssueID); err != nil {
 					return err
+				}
+			case e.Kind == "issue.updated" && e.Field == "release_ids" && e.IssueID != nil && e.NewValue != nil:
+				if err := s.notifyReportIssueReleased(ctx, q, *e.IssueID, addedReleaseIDs(deref(e.OldValue), *e.NewValue)); err != nil {
+					return err
+				}
+			case e.Kind == "release.updated" && e.Field == "state" && deref(e.NewValue) == "released" && e.Ref != "" && !e.Quiet:
+				var relName string
+				if err := q.Get(ctx, &relName, `SELECT name FROM releases WHERE id = ?`, e.Ref); err != nil && !store.NotFound(err) {
+					return err
+				} else if err == nil {
+					if err := s.notifyReportsReleased(ctx, q, e.Ref, relName); err != nil {
+						return err
+					}
 				}
 			}
 		}

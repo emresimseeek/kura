@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -755,6 +756,56 @@ func (s *Service) notifyReportReopened(ctx context.Context, q *store.Q, issueID 
 	return true, s.emitReportNotice(ctx, q, r, noticeReportReopened, store.NewID(), map[string]any{"state": "received"})
 }
 
+func addedReleaseIDs(before, after string) []string {
+	if after == "" {
+		return nil
+	}
+	old := strings.Split(before, ",")
+	var added []string
+	for _, id := range strings.Split(after, ",") {
+		if id != "" && !slices.Contains(old, id) {
+			added = append(added, id)
+		}
+	}
+	return added
+}
+
+func (s *Service) notifyReportIssueReleased(ctx context.Context, q *store.Q, issueID string, releaseIDs []string) error {
+	if len(releaseIDs) == 0 {
+		return nil
+	}
+	var r userReportRow
+	err := q.Get(ctx, &r, `SELECT `+reportColumns+` FROM reports WHERE issue_id = ? AND declined_at IS NULL`, issueID)
+	if store.NotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var rels []struct {
+		Name string `db:"name"`
+	}
+	var f filter
+	f.add("ir.issue_id = ? AND ir.kind = 'fixes' AND rel.state = 'released' AND i.resolved_at IS NOT NULL AND i.deleted_at IS NULL", issueID)
+	f.in("rel.id", releaseIDs)
+	if err := q.Select(ctx, &rels, `SELECT rel.name
+		FROM releases rel
+		JOIN issue_releases ir ON ir.release_id = rel.id
+		JOIN issues i ON i.id = ir.issue_id
+		WHERE `+f.String()+`
+		ORDER BY COALESCE(rel.released_at, 0) DESC, rel.id DESC
+		LIMIT 1`, f.args...); err != nil {
+		return err
+	}
+	if len(rels) == 0 {
+		return nil
+	}
+	if err := q.Exec(ctx, `UPDATE reports SET updated_at = ? WHERE id = ?`, s.clock().UnixMilli(), r.ID); err != nil {
+		return err
+	}
+	return s.emitReportNotice(ctx, q, r, noticeReportReleased, "", map[string]any{"state": "released", "version": rels[0].Name})
+}
+
 func (s *Service) notifyReportsReleased(ctx context.Context, q *store.Q, releaseID, releaseName string) error {
 	var rows []userReportRow
 	if err := q.Select(ctx, &rows, `SELECT r.id, r.sender_id, r.owner_id, r.workspace_id, r.issue_id, r.number, r.kind, r.title,
@@ -846,15 +897,12 @@ func (s *Service) DeclineReport(ctx context.Context, a Actor, ref string, in Dec
 		oldStatusID := is.StatusID
 		is.StatusID, is.ResolvedAt, is.UpdatedAt = doneStatusID, &now, now
 		is.Recurrence, is.RecurrenceDay = nil, nil
-		if err := q.Exec(ctx, `UPDATE issues SET status_id = ?, resolved_at = ?, agent_state = NULL, agent_state_at = ?, recurrence = NULL, recurrence_day = NULL, updated_at = ? WHERE id = ?`,
-			doneStatusID, now, now, now, is.ID); err != nil {
+		if err := q.Exec(ctx, `UPDATE issues SET status_id = ?, resolved_at = ?, recurrence = NULL, recurrence_day = NULL, updated_at = ? WHERE id = ?`,
+			doneStatusID, now, now, is.ID); err != nil {
 			return err
 		}
 		if err := q.Exec(ctx, `UPDATE reports SET decline_kind = ?, decline_reason = ?, declined_at = ?, declined_by = ?, updated_at = ? WHERE id = ?`,
 			in.Kind, why, now, optional(a.UserID), now, r.ID); err != nil {
-			return err
-		}
-		if err := s.closeQuestionsAndPublish(ctx, q, closedIssueFinished, "id = ?", is.ID); err != nil {
 			return err
 		}
 		ownerID, err := agentOwner(ctx, q, callerMain)
@@ -879,8 +927,27 @@ func (s *Service) DeclineReport(ctx context.Context, a Actor, ref string, in Dec
 		if err := s.record(ctx, q, a, events...); err != nil {
 			return err
 		}
+		if is.AgentState == nil && (is.ClaimedAt != nil || is.ClaimedKeyID != nil || is.AgentSeenAt != nil) {
+			if err := s.releaseAgent(ctx, q, a, &is, closedIssueFinished); err != nil {
+				return err
+			}
+		}
+		if err := s.agentWorked(ctx, q, a, &is); err != nil {
+			return err
+		}
+		if err := followRun(ctx, q, a, is); err != nil {
+			return err
+		}
 		if err := s.refreshBlockedJobs(ctx, q, is.ID); err != nil {
 			return err
+		}
+		if is.ParentID != nil {
+			if err := s.childFinished(ctx, q, a, p, is); err != nil {
+				return err
+			}
+			if err := s.notifyParentTeamAgent(ctx, q, p, is, "child_done", ""); err != nil {
+				return err
+			}
 		}
 		if err := s.emitReportNotice(ctx, q, r, noticeReportDeclined, store.NewID(), map[string]any{
 			"state":        "declined",
