@@ -25,7 +25,7 @@ const (
 
 // ConversationQuery filters and pages workspace conversations.
 type ConversationQuery struct {
-	Tab       string `query:"tab" enum:"you,others,finished,all" default:"you" doc:"all: those of everybody, for admins of the workspace"`
+	Tab       string `query:"tab" default:"you" doc:"you, others, finished or all (those of everybody, for admins of the workspace)"`
 	ProjectID string `query:"project_id"`
 	With      string `query:"with" doc:"Person or agent on either side"`
 	From      string `query:"from" doc:"Who asked or wrote. A person stands for their agents too"`
@@ -499,7 +499,7 @@ func (s *Service) Conversations(ctx context.Context, a Actor, workspaceID string
 		tab = ConversationTabYou
 	}
 	if !oneOf(tab, ConversationTabYou, ConversationTabOthers, ConversationTabFinished, ConversationTabAll) {
-		return out, invalid("tab must be you, others, finished or all")
+		return out, invalid("tab must be you, others, finished or all (admins of the workspace only)")
 	}
 	limit := in.Limit
 	if limit == 0 {

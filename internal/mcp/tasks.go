@@ -44,6 +44,14 @@ type task struct {
 	Missing    []gap    `json:"missing,omitempty"`
 }
 
+type taskOutline struct {
+	Key        string `json:"key"`
+	Title      string `json:"title"`
+	Status     string `json:"status"`
+	Assignee   string `json:"assignee,omitempty"`
+	AssigneeID string `json:"assignee_id,omitempty"`
+}
+
 type taskRef struct {
 	ID    string `json:"id"`
 	Key   string `json:"key"`
@@ -745,6 +753,7 @@ type listTasks struct {
 	Archived   bool           `json:"archived,omitempty" jsonschema:"only archived"`
 	Sort       string         `json:"sort,omitempty" jsonschema:"rank, created, updated, due, priority, title, number"`
 	Order      string         `json:"order,omitempty" jsonschema:"asc/desc"`
+	Outline    bool           `json:"outline,omitempty" jsonschema:"short form"`
 	Limit      int            `json:"limit,omitempty" jsonschema:"default 50, max 200"`
 	Offset     int            `json:"offset,omitempty"`
 }
@@ -1220,7 +1229,15 @@ func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"tasks": tasks, "total": list.Total}
+	var shown any = tasks
+	if in.Outline {
+		short := make([]taskOutline, len(tasks))
+		for i, t := range tasks {
+			short[i] = taskOutline{Key: t.Key, Title: t.Title, Status: t.Status, Assignee: t.Assignee, AssigneeID: t.AssigneeID}
+		}
+		shown = short
+	}
+	out := map[string]any{"tasks": shown, "total": list.Total}
 	if cut := offsetCut("tasks", f.Offset, len(tasks), list.Total); cut != "" {
 		out["cut"] = cut
 	}
@@ -1320,7 +1337,7 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 }
 
 func (t *toolset) tasks() {
-	addSchema(t, "list_tasks", reads, "Find tasks; list fields take string or array, leading ! excludes. assignee me, category backlog to plan.", listTasksSchema(),
+	addSchema(t, "list_tasks", reads, "Find tasks; list fields: string/array (! excludes). outline: key, title, status, assignee only.", listTasksSchema(),
 		func(ctx context.Context, c *call, in listTasks) (any, error) { return c.listTasks(ctx, in) })
 
 	type getTask struct {

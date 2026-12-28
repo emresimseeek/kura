@@ -301,3 +301,89 @@ func TestWaitingQuestionsToolCallBatchAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestLostWakeHookNoticeOrder(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		w.Service.Version = "2.4.1"
+		agent := must(w.CreateAgentWith(ctx, w.owner, w.ws, service.CreateAgentInput{Name: "HookBot", Program: ptr("claude code")}))(t)
+		oldKey, _, err := w.CreateAPIKey(ctx, w.owner, service.APIKeyInput{UserID: agent.User.ID, Name: "Old Mac", Scopes: []string{service.ScopeRead, service.ScopeWrite}})
+		must(oldKey, err)(t)
+		must(w.CreateWakeKey(ctx, w.owner, oldKey.ID))(t)
+		must(0, w.DB.Q().Exec(ctx, `UPDATE api_keys SET last_used_client = 'claude-code 2.1.0', created_at = created_at - 60000 WHERE id = ?`, oldKey.ID))(t)
+
+		newKeyRow, newTok, err := w.CreateAPIKey(ctx, w.owner, service.APIKeyInput{UserID: agent.User.ID, Name: "New Mac", Scopes: []string{service.ScopeRead, service.ScopeWrite}})
+		must(newKeyRow, err)(t)
+		newKey := must(w.KeyActor(ctx, newTok, "mcp", ""))(t)
+
+		// Bump version so release news is also waiting for newKey.
+		w.Service.Version = "2.4.2"
+		// Queue a waiting question in w.p.
+		is := w.askForOwner(w.p.ID, "Order check")
+
+		c1 := connectActor(t, w.Service, newKey, "claude-code", "2025-11-25")
+		c2 := connectActor(t, w.Service, newKey, "claude-code", "2025-11-25")
+
+		// 1. Waiting question notice comes first.
+		res1 := must(c1.CallTool(ctx, &sdk.CallToolParams{Name: "get_project", Arguments: map[string]any{"project": w.p.Key}}))(t)
+		if len(res1.Content) != 2 || !strings.Contains(res1.Content[1].(*sdk.TextContent).Text, is.Key) {
+			t.Fatalf("expected waiting question notice first, got %+v", res1.Content)
+		}
+
+		// 2. Lost wake hook notice comes next (before release news).
+		res2 := must(c1.CallTool(ctx, &sdk.CallToolParams{Name: "whoami"}))(t)
+		if len(res2.Content) != 2 {
+			t.Fatalf("expected lost wake hook notice on second call, got %+v", res2.Content)
+		}
+		tail2 := res2.Content[1].(*sdk.TextContent).Text
+		if !strings.Contains(tail2, "Claude Code") || !strings.Contains(tail2, "program=claude-code") {
+			t.Fatalf("unexpected lost wake hook notice: %q", tail2)
+		}
+
+		// 3. Release news comes after lost wake hook notice.
+		res3 := must(c2.CallTool(ctx, &sdk.CallToolParams{Name: "whoami"}))(t)
+		if len(res3.Content) != 2 || !strings.Contains(res3.Content[1].(*sdk.TextContent).Text, "Kura 2.4.2:") {
+			t.Fatalf("expected release news on third call, got %+v", res3.Content)
+		}
+
+		// 4. Subsequent calls across sessions stay silent.
+		res4 := must(c2.CallTool(ctx, &sdk.CallToolParams{Name: "whoami"}))(t)
+		if len(res4.Content) != 1 {
+			t.Fatalf("expected no further notices, got %+v", res4.Content)
+		}
+		res5 := must(c1.CallTool(ctx, &sdk.CallToolParams{Name: "whoami"}))(t)
+		if len(res5.Content) != 1 {
+			t.Fatalf("expected no repeat notice in session 1, got %+v", res5.Content)
+		}
+
+		// Unhooked program (Antigravity) and runner jobs stay silent.
+		ag := must(w.CreateAgentWith(ctx, w.owner, w.ws, service.CreateAgentInput{Name: "NoHookBot", Program: ptr("antigravity")}))(t)
+		agOld, _, err := w.CreateAPIKey(ctx, w.owner, service.APIKeyInput{UserID: ag.User.ID, Name: "Old", Scopes: []string{service.ScopeRead}})
+		must(agOld, err)(t)
+		must(w.CreateWakeKey(ctx, w.owner, agOld.ID))(t)
+		must(0, w.DB.Q().Exec(ctx, `UPDATE api_keys SET last_used_client = 'antigravity-client 1.0', created_at = created_at - 60000 WHERE id = ?`, agOld.ID))(t)
+		_, agTok, err := w.CreateAPIKey(ctx, w.owner, service.APIKeyInput{UserID: ag.User.ID, Name: "New", Scopes: []string{service.ScopeRead}})
+		must(agTok, err)(t)
+		agNew := must(w.KeyActor(ctx, agTok, "mcp", ""))(t)
+		agClient := connectActor(t, w.Service, agNew, "antigravity-client", "2025-11-25")
+		if res := must(agClient.CallTool(ctx, &sdk.CallToolParams{Name: "whoami"}))(t); len(res.Content) != 1 {
+			t.Fatalf("expected no lost wake hook notice for Antigravity, got %+v", res.Content)
+		}
+
+		// Job actor (with release news already told for its agent) hears no lost wake hook notice.
+		jobAgent := must(w.CreateAgentWith(ctx, w.owner, w.ws, service.CreateAgentInput{Name: "JobHookBot", Program: ptr("claude code")}))(t)
+		must(0, w.DB.Q().Exec(ctx, `INSERT INTO release_news_told (scope_kind, scope_id, version, told_at) VALUES ('agent', ?, '2.4.2', 1)`, jobAgent.User.ID))(t)
+		jobOld, _, err := w.CreateAPIKey(ctx, w.owner, service.APIKeyInput{UserID: jobAgent.User.ID, Name: "Old", Scopes: []string{service.ScopeRead}})
+		must(jobOld, err)(t)
+		must(w.CreateWakeKey(ctx, w.owner, jobOld.ID))(t)
+		must(0, w.DB.Q().Exec(ctx, `UPDATE api_keys SET last_used_client = 'claude-code 2.1.0', created_at = created_at - 60000 WHERE id = ?`, jobOld.ID))(t)
+		_, jobTok, err := w.CreateAPIKey(ctx, w.owner, service.APIKeyInput{UserID: jobAgent.User.ID, Name: "New", Scopes: []string{service.ScopeRead}})
+		must(jobTok, err)(t)
+		jobActor := must(w.KeyActor(ctx, jobTok, "mcp", ""))(t)
+		jobActor.JobID = "job-999"
+		jobClient := connectActor(t, w.Service, jobActor, "claude-code", "2025-11-25")
+		if res := must(jobClient.CallTool(ctx, &sdk.CallToolParams{Name: "whoami"}))(t); len(res.Content) != 1 {
+			t.Fatalf("expected no lost wake hook notice for runner job, got %+v", res.Content)
+		}
+	})
+}
