@@ -8,6 +8,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -158,9 +159,13 @@ type Error struct {
 	Missing []StandardMissing
 	// Conflict carries both texts when a brain undo finds a newer revision.
 	Conflict *BrainUndoConflict
+	cause    error
 }
 
 func (e *Error) Error() string { return e.Message }
+
+// Unwrap lets store.NotFound match errNotFound without changing its pointer identity.
+func (e *Error) Unwrap() error { return e.cause }
 
 func fail(status int, code, message string) error {
 	return &Error{Status: status, Code: code, Message: message}
@@ -169,7 +174,10 @@ func fail(status int, code, message string) error {
 func invalid(message string) error { return fail(http.StatusUnprocessableEntity, "invalid", message) }
 
 var (
-	errNotFound  = fail(http.StatusNotFound, "not_found", "Not found, or you do not have access to it")
+	// errNotFound matches store.NotFound and errors.Is(..., sql.ErrNoRows). Access
+	// checks return it too, so callers that treat missing as safe to create or skip
+	// must not pass an access-check error to store.NotFound.
+	errNotFound  = &Error{Status: http.StatusNotFound, Code: "not_found", Message: "Not found, or you do not have access to it", cause: sql.ErrNoRows}
 	errForbidden = fail(http.StatusForbidden, "forbidden", "You do not have permission to do this")
 	errStale     = fail(http.StatusConflict, "stale", "Someone else changed this in the meantime")
 	errSignIn    = fail(http.StatusUnauthorized, "unauthenticated", "Sign in to continue")

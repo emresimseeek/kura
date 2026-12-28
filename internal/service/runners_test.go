@@ -1616,3 +1616,51 @@ func TestHandoffJobDeletedRunnerAndFaults(t *testing.T) {
 		})
 	})
 }
+
+func TestQueueRunnerJobsSkipsDeletedIssue(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("QueueBox", worksForOwner)
+		live := e.issue("Live issue", IssueInput{AssigneeID: &f.bot.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, live.ID)
+
+		goneID := store.NewID()
+		gone := &notice{
+			Event: Event{
+				ID:          store.NewID(),
+				WorkspaceID: e.ws.ID,
+				ProjectID:   &e.p.ID,
+				IssueID:     &goneID,
+				Kind:        "agent.assigned",
+				NewValue:    &f.bot.UserID,
+			},
+			kind: "agent.assigned",
+			by:   e.owner,
+		}
+		alive := &notice{
+			Event: Event{
+				ID:          store.NewID(),
+				WorkspaceID: e.ws.ID,
+				ProjectID:   &e.p.ID,
+				IssueID:     &live.ID,
+				Kind:        "agent.assigned",
+				NewValue:    &f.bot.UserID,
+			},
+			kind: "agent.assigned",
+			by:   e.owner,
+		}
+		// Pre-populated places mirrors queueWebhooks when the first issue is deleted before loadIssue.
+		places := map[*notice]place{
+			gone: {WorkspaceID: e.ws.ID, ProjectID: &e.p.ID, Key: e.p.Key, AssigneeID: &f.bot.UserID},
+		}
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.queueRunnerJobs(ctx, q, []*notice{gone, alive}, places)
+		}))
+
+		var jobs int
+		e.ok(e.DB.Q().Get(ctx, &jobs, `SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND agent_id = ?`, live.ID, f.bot.UserID))
+		if jobs != 1 {
+			t.Fatalf("expected job queued for live issue after deleted issue was skipped, got %d", jobs)
+		}
+	})
+}
