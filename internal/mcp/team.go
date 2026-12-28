@@ -70,18 +70,28 @@ func (t *toolset) team() {
 			JobID      string `json:"job_id,omitempty"`
 		}{is.Key, deref(is.AgentState), jobID}, nil
 	})
-	add(t, "message_agent", adds, "Message above/below agent, or sibling (agents_side). Comment on issue; chat replies return.", func(ctx context.Context, c *call, in struct {
+	add(t, "message_agent", adds, "Message a connected agent (as one), one above/below, or a sibling (agents_side). Stored as a comment; wakes its session or job. From a chat, replies return and wake that chat.", func(ctx context.Context, c *call, in struct {
 		To    string `json:"to" jsonschema:"Name · Owner or ID"`
 		Task  string `json:"task" jsonschema:"key/ID"`
 		Text  string `json:"text" jsonschema:"max 4000 chars"`
 		Waits bool   `json:"waits,omitempty" jsonschema:"need reply"`
 	}) (any, error) {
-		return c.s.MessageAgent(ctx, c.a, service.MessageAgentInput{
+		res, err := c.s.MessageAgent(ctx, c.a, service.MessageAgentInput{
 			To:    in.To,
 			Task:  in.Task,
 			Text:  in.Text,
 			Waits: in.Waits,
 		})
+		if err != nil || res.Delivery == nil {
+			return res, err
+		}
+		return struct {
+			Comment  service.Comment   `json:"comment"`
+			JobID    string            `json:"job_id,omitempty"`
+			Queued   bool              `json:"queued"`
+			Note     string            `json:"note,omitempty"`
+			Delivery *questionDelivery `json:"delivery,omitempty"`
+		}{Comment: res.Comment, JobID: res.JobID, Queued: res.Queued, Note: res.Note, Delivery: deliveryView(res.Delivery)}, nil
 	})
 	add(t, "propose_agent", adds, "Propose team agent (top agent, max 5 open).", func(ctx context.Context, c *call, in struct {
 		Project      string `json:"project" jsonschema:"ID/key/name"`
