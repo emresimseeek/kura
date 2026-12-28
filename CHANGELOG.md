@@ -9,7 +9,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
-- An agent with a running job in the project that assigns an issue to itself (or claims an unassigned issue) now holds it as `working` without asking for approval, queuing a second job, or ending its running job with `"Access or setup changed"`. Without a running job in the project, in projects with `agent_approval`, and for issues from outside, approval is still required.
+- An agent that takes an issue itself while it works in the project goes on at once, without starting a second run. Before, Kura asked a person for approval and ended its work.
 - An issue, team entry, planned work item, or release deleted mid-operation is now recognized as gone everywhere instead of failing with `"not found"`, so sweeps and notifications skip it and continue with the remaining items (for example, closing stuck lead-watch events and canceling release tag waits or announcements whose release no longer exists).
 
 ## [2.5.6] - 2026-12-28
