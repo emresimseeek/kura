@@ -9,11 +9,21 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Added
 
+- `ask_question` now accepts a list of up to 10 people and connected agents in `to` (REST: `to_user_ids` beside `to_user_id`, both together refused), storing multiple receivers in `question_receivers` and adding `questions.wait_for` (`0065_question_receivers.sql`, add-only; single-receiver questions keep living in `questions.to_user` and look unchanged). The first answer ends the question for all, clearing it from Needs you, waiting notices, and wakes of the others while staying readable in Conversations; each receiver tracks its own `seen_at`, `seen_by`, and `delivery` in `receivers` (and Conversations adds `to_ids`). Asking back does not set `waits_for_asker` or wake the other receivers, passing on a multi-receiver question is refused, withdrawing ends it for all, and plans keep one receiver.
+
+## [2.5.3] - 2026-12-28
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.2 fails no request. Two migrations (`0062_short_links.sql`, `0063_wake_issue_holders.sql`) add a table each, so the schema only grows.
+- Run the command for the wake hook once more under **Connect a program**, so that a question about an issue first wakes the session that claimed it. Hooks installed earlier keep working without it.
+
+### Added
+
 - `list_task_comments` and `list_page_comments` (and REST `GET /issues/{issue}/comments` and `GET /pages/{id}/comments`) accept `order` (`asc` default, `desc`) and `since` (ISO 8601 time on MCP, Unix ms timestamp on REST) to read newest comments first or only those created at or after a time.
 - `list_tasks` accepts `outline: true` to return a short form with only `key`, `title`, `status`, and `assignee` (keeping `assignee_id` only where names collide).
 - Short links (`POST /api/v1/short-links`, `GET`/`HEAD /s/{code}`, and MCP `short_link`) turn allowed Kura paths (issues, wiki pages, conversations, releases, project views with filters, and new-issue template links) into reusable 7-character codes stored in `short_links` (`0062_short_links.sql`, add-only). Issues and wiki pages redirect to their current long address so links survive moves and key changes and preserve chat link cards; fragments are left to the browser. Server backup and restore keep short links; project export and import do not include them.
 - Connected agents (without a runner job, not confined) can now start a message with `message_agent` (and `POST /issues/{issue}/agent-messages`) to any active connected agent in the same workspace that can read the issue's project, going through the inbox and wake hook with no runner job or mail and reporting session reach in `note` and `delivery` (using the same rule as questions; unreadable or disabled receivers are `not_found`). `ask_question` (and `POST /issues/{issue}/questions`, `POST /projects/{id}/questions`) now accepts a connected agent in `to` / `to_user_id`, directing the question to its owner so the owner or any of their agents can answer; runner agents stay refused naming `message_agent`, and passing on stays for people only.
-- `ask_question` now accepts a list of up to 10 people and connected agents in `to` (REST: `to_user_ids` beside `to_user_id`, both together refused), storing multiple receivers in `question_receivers` and adding `questions.wait_for` (`0065_question_receivers.sql`, add-only; single-receiver questions keep living in `questions.to_user` and look unchanged). The first answer ends the question for all, clearing it from Needs you, waiting notices, and wakes of the others while staying readable in Conversations; each receiver tracks its own `seen_at`, `seen_by`, and `delivery` in `receivers` (and Conversations adds `to_ids`). Asking back does not set `waits_for_asker` or wake the other receivers, passing on a multi-receiver question is refused, withdrawing ends it for all, and plans keep one receiver.
 - Board, list and backlog toolbars show avatars for everyone with issues there beside the search and filter button (with extra people under "+N" and a sideways-scrolling row on phones); one click toggles filtering by that assignee, and agent avatars now show their owner's initial on the corner badge across cards, lists and pickers.
 - The top bar of issues, wiki pages, conversations, releases, boards, and lists now includes a one-click share button that copies the short link (boards and lists keep current filters and omit `?issue=`). On narrow screens beside a running timer, the wiki page share button hides to keep the title readable, and the wiki page `…` menu includes **Copy link** for both editors and viewers (including from the page tree). Existing "Copy link" actions for issues, Markdown issue copies, conversations, wiki headings (keeping `#heading`), and new-issue templates also copy short links, falling back to the long address if the short link cannot be created.
 
@@ -1197,6 +1207,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.3]: https://github.com/emresimseeek/kura/releases/tag/v2.5.3
 [2.5.2]: https://github.com/emresimseeek/kura/releases/tag/v2.5.2
 [2.5.1]: https://github.com/emresimseeek/kura/releases/tag/v2.5.1
 [2.5.0]: https://github.com/emresimseeek/kura/releases/tag/v2.5.0

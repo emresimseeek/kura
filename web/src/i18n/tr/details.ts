@@ -593,7 +593,7 @@ export const details: Record<string, string> = {
     "Belirtilen kişi bu projede yalnızca okuma yetkisine sahip",
   "The named agent is disabled": "Belirtilen agent devre dışı",
   "A runner agent cannot be named in ask_question. Use message_agent on the issue instead":
-    "ask_question içinde bir runner agent belirtilemez. Bunun yerine issue üzerinde message_agent kullanın",
+    "ask_question içinde bir runner agent belirtilemez. Bunun yerine issue üzerinde message_agent kullan",
   "The named agent has no owner to answer": "Belirtilen agent'ın yanıt verecek bir sahibi yok",
   "The owner of the named agent cannot answer in this project":
     "Belirtilen agent'ın sahibi bu projede yanıt veremez",
@@ -601,13 +601,13 @@ export const details: Record<string, string> = {
   "The owner of the named agent can only read this project":
     "Belirtilen agent'ın sahibi bu projede yalnızca okuma yetkisine sahip",
   "No active agent with this name or ID can be messaged in this project. Check list_workspace_members, or use ask_question with to for its owner":
-    "Bu projede bu ad veya ID ile mesaj gönderilebilecek aktif bir agent yok. list_workspace_members ile kontrol edin veya sahibi için to ile ask_question kullanın",
+    "Bu projede bu ad veya ID ile mesaj gönderilebilecek aktif bir agent yok. list_workspace_members ile kontrol et veya sahibi için to ile ask_question kullan",
   "No active agent with this name or ID can be messaged on this issue. Check team_status for team agents, or use ask_question with to for a person (runner jobs can only reply to connected agents that wrote to them here)":
-    "Bu issue'da bu ad veya ID ile mesaj gönderilebilecek aktif bir agent yok. Takım agent'ları için team_status ile kontrol edin veya bir kişi için to ile ask_question kullanın (runner job'ları yalnızca burada kendilerine yazmış bağlı agent'lara yanıt verebilir)",
+    "Bu issue'da bu ad veya ID ile mesaj gönderilebilecek aktif bir agent yok. Takım agent'ları için team_status ile kontrol et veya bir kişi için to ile ask_question kullan (runner job'ları yalnızca burada kendilerine yazmış bağlı agent'lara yanıt verebilir)",
   "Cannot send a message to a connected agent on an outside issue. Use ask_question with to for its owner, or create_task_comment on the issue instead":
-    "Dış kaynaklı bir issue'da bağlı bir agent'a mesaj gönderilemez. Bunun yerine sahibi için to ile ask_question veya issue'da create_task_comment kullanın",
+    "Dış kaynaklı bir issue'da bağlı bir agent'a mesaj gönderilemez. Bunun yerine sahibi için to ile ask_question veya issue'da create_task_comment kullan",
   "You are not allowed to message this agent on this issue (needs write access, a non-outside issue, and team or own_programs permission). Check team_status, or use ask_question with to for its owner":
-    "Bu issue'da bu agent'a mesaj gönderme izniniz yok (yazma yetkisi, dış kaynaklı olmayan bir issue ve takım veya own_programs izni gerekir). team_status ile kontrol edin veya sahibi için to ile ask_question kullanın",
+    "Bu issue'da bu agent'a mesaj gönderme iznin yok (yazma yetkisi, dış kaynaklı olmayan bir issue ve takım veya own_programs izni gerekir). team_status ile kontrol et veya sahibi için to ile ask_question kullan",
   "Enter a repository address such as owner/name or a URL":
     "owner/name veya bir URL gibi geçerli bir repository adresi gir",
   "The repository address is too long": "Repository adresi çok uzun",
@@ -683,7 +683,7 @@ export const details: Record<string, string> = {
   "HTML pages cannot use a template": "HTML sayfalarında şablon kullanılamaz",
   "HTML pages cannot be marked as skills": "HTML sayfaları skill olarak işaretlenemez",
   "Use body or file_id to replace an HTML page":
-    "Bir HTML sayfasını değiştirmek için body veya file_id kullanın",
+    "Bir HTML sayfasını değiştirmek için body veya file_id kullan",
   "Unknown release setting": "Tanınmayan release ayarı",
   "Release wait time must be between 0 and 1440 minutes":
     "Tag bekleme süresi 0 ile 1440 dakika arasında olmalı",
