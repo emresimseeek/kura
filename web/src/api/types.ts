@@ -82,6 +82,7 @@ export type ErrorCode =
   | "from_github"
   | "not_on_github"
   | "not_connected"
+  | "reports_disabled"
   | "busy"
   | "network"
   | "bad_response"
@@ -235,6 +236,8 @@ export interface Instance {
   email: boolean;
   max_upload_bytes: number;
   version: string;
+  /** Whether reporting to Kura is currently enabled on this instance. */
+  reports_enabled: boolean;
   /** The web app that the server has, see api/app-build.ts. Empty without one. */
   build: string;
 }
@@ -1015,6 +1018,8 @@ export interface IssueDetail extends Issue {
   github: IssueGitHub | null;
   /** By somebody without write rights at GitHub, or a copy of such an issue. */
   outside: boolean;
+  /** Who sent this report to Kura and when, for non-confined readers of the receiving project. */
+  report?: IssueReport | null;
   /** Latest review verdict on the issue. */
   review: IssueReview | null;
   /** Failing check names currently also red on the default branch head. */
@@ -2910,6 +2915,39 @@ export interface AdminSettings {
   auto_update_quiet_end: string;
   auto_update_quiet_tz: string;
   auto_update_paused: boolean;
+  reports_project_id: string;
+  reports_enabled: boolean;
+  reports_reason: string;
+}
+
+export type ReportKind = "missing" | "broken";
+export type ReportState = "received" | "in_progress" | "released" | "declined" | "done";
+
+export interface UserReport {
+  number: number;
+  code: string;
+  kind: ReportKind;
+  title: string;
+  state: ReportState;
+  reason: string;
+  version: string;
+  open_question: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ReportInput {
+  kind: ReportKind;
+  title: string;
+  body?: string;
+  workspace_id?: string;
+}
+
+export interface IssueReport {
+  sender_id: string | null;
+  sender_name: string;
+  kind: ReportKind;
+  created_at: number;
 }
 
 /** What a webhook can be about. */

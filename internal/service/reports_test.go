@@ -148,6 +148,11 @@ func TestReportsCreateConfinedJobAndBrain(t *testing.T) {
 		// Inspect the created issue in the receiving project.
 		var issueID string
 		e.ok(e.DB.Q().Get(ctx, &issueID, `SELECT issue_id FROM reports WHERE owner_id = ? AND number = 1`, sender.UserID))
+		// Non-confined reader of the receiving project sees who sent it and when.
+		detail := must(e.Issue(ctx, e.owner, issueID))(t)
+		if detail.Report == nil || deref(detail.Report.SenderID) != sender.UserID || detail.Report.SenderName != "Nora Outsider" || detail.Report.Kind != "broken" || detail.Report.CreatedAt != rep.CreatedAt {
+			t.Fatalf("unexpected IssueDetail.Report for human report: %+v", detail.Report)
+		}
 		is := e.load(issueID)
 		if is.StatusID != e.p.status("Todo") {
 			t.Fatalf("expected Todo status, got %s", is.StatusID)
@@ -188,6 +193,11 @@ func TestReportsCreateConfinedJobAndBrain(t *testing.T) {
 		if e.load(issueID2).TypeID != e.p.kind("Story") {
 			t.Fatalf("expected Story type for missing report, got %s", e.load(issueID2).TypeID)
 		}
+		// Agent-sent report names both the agent and its owner.
+		detail2 := must(e.Issue(ctx, e.owner, issueID2))(t)
+		if detail2.Report == nil || detail2.Report.SenderName != "SenderBot · Nora Outsider" || detail2.Report.Kind != "missing" {
+			t.Fatalf("unexpected IssueDetail.Report for agent report: %+v", detail2.Report)
+		}
 
 		// Runner poll hands out the job immediately with confined key, fenced title, and empty PR title/description.
 		polled := f.poll("inst-1", nil, 2)
@@ -222,6 +232,11 @@ func TestReportsCreateConfinedJobAndBrain(t *testing.T) {
 		}
 		e.refused(skip(e.Issue(ctx, jobKey, secret.ID)), "outside_scope")
 		e.refused(skip(e.Page(ctx, jobKey, page.ID)), "outside_scope")
+		// Confined job key cannot see the report sender identity even on its own issue.
+		jobDetail := must(e.Issue(ctx, jobKey, issueID))(t)
+		if jobDetail.Report != nil {
+			t.Fatalf("expected nil IssueDetail.Report for confined job key, got %+v", jobDetail.Report)
+		}
 
 		// jobHasOutside counts from_outside_job so brain notes wait for owner approval.
 		var jobRow AgentJob

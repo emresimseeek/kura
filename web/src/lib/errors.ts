@@ -131,4 +131,5 @@ const texts: Record<
   from_github: () => t("git.error.from_github"),
   not_on_github: () => t("git.error.not_on_github"),
   not_connected: () => t("git.error.not_connected"),
+  reports_disabled: () => t("common.error.reports_disabled"),
 };

@@ -639,6 +639,12 @@ export const settings = {
   "instance.everyone": "Everyone",
   "instance.admins": "Administrators only",
   "instance.verify": "Require a verified email to sign in",
+  "instance.reportsProject": "Project for reports",
+  "instance.reportsProjectHint":
+    "Reports sent from Kura become issues in this project. Only you and its team see them.",
+  "instance.reportsNone": "None (off)",
+  "instance.reportsCurrent": "Current project",
+  "instance.reportsCurrentOff": "Current project (off)",
   "instance.save": "Save settings",
   "webhooks.create": "Create webhook",
   "webhooks.save": "Save webhook",

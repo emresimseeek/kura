@@ -1,10 +1,13 @@
+import { useQueries } from "@tanstack/react-query";
 import { useState } from "react";
 import { useAdminSettings, useSaveAdminSettings } from "@/api/admin";
 import { useInstance, useProviderText } from "@/api/instance";
+import { canWriteProject, projectsQuery } from "@/api/projects";
 import type { AdminSettings, WorkspaceCreation } from "@/api/types";
+import { useWorkspaces } from "@/api/workspaces";
 import { TextField } from "@/components/text-field";
 import { FieldGroup } from "@/components/ui/field";
-import { t } from "@/i18n";
+import { t, translateDetail } from "@/i18n";
 import { CheckRow, Form, SelectField } from "../components/form";
 import { Loaded } from "../components/layout";
 import { SettingsPage } from "../settings-page";
@@ -25,16 +28,68 @@ function Fields({ settings }: { settings: AdminSettings }) {
   const save = useSaveAdminSettings();
   const email = useInstance().data?.email ?? false;
   const textOf = useProviderText();
+  const workspaces = useWorkspaces().data ?? [];
+  const projectLists = useQueries({
+    queries: workspaces.map((workspace) => projectsQuery(workspace.id)),
+  });
+  const [base, setBase] = useState(settings);
   const [draft, setDraft] = useState(settings);
   const change = (next: Partial<AdminSettings>) => {
     save.reset();
     setDraft({ ...draft, ...next });
   };
 
+  const projectOptions = [{ value: "", label: t("settings.instance.reportsNone") }];
+  const seenProjects = new Set<string>();
+  workspaces.forEach((workspace, index) => {
+    for (const project of projectLists[index]?.data ?? []) {
+      if (!canWriteProject(project)) continue;
+      seenProjects.add(project.id);
+      const name = `${project.name} (${project.key})`;
+      projectOptions.push({
+        value: project.id,
+        label: workspaces.length > 1 ? `${workspace.name} / ${name}` : name,
+      });
+    }
+  });
+  if (draft.reports_project_id && !seenProjects.has(draft.reports_project_id)) {
+    const isCurrentOff =
+      draft.reports_project_id === base.reports_project_id && !base.reports_enabled;
+    projectOptions.push({
+      value: draft.reports_project_id,
+      label: t(
+        isCurrentOff ? "settings.instance.reportsCurrentOff" : "settings.instance.reportsCurrent",
+      ),
+    });
+  }
+
+  const reportsReason =
+    draft.reports_project_id === base.reports_project_id &&
+    base.reports_project_id !== "" &&
+    !base.reports_enabled &&
+    base.reports_reason
+      ? (translateDetail(base.reports_reason) ?? base.reports_reason)
+      : undefined;
+
+  const submit = async () => {
+    const {
+      reports_enabled: _enabled,
+      reports_reason: _reason,
+      reports_project_id,
+      ...rest
+    } = draft;
+    const saved = await save.mutateAsync({
+      ...rest,
+      ...(reports_project_id !== base.reports_project_id ? { reports_project_id } : {}),
+    });
+    setBase(saved);
+    setDraft(saved);
+  };
+
   return (
     <Form
       inline
-      onSubmit={() => save.mutateAsync(draft)}
+      onSubmit={submit}
       submitLabel={t("settings.instance.save")}
       pending={save.isPending}
       error={save.error}
@@ -99,6 +154,20 @@ function Fields({ settings }: { settings: AdminSettings }) {
           description={t("settings.instance.versionCheckHint")}
           checked={draft.version_check}
           onChange={(version_check) => change({ version_check })}
+        />
+        <SelectField
+          label={t("settings.instance.reportsProject")}
+          description={
+            <>
+              {t("settings.instance.reportsProjectHint")}
+              {reportsReason && (
+                <span className="mt-1 block text-destructive">{reportsReason}</span>
+              )}
+            </>
+          }
+          value={draft.reports_project_id}
+          options={projectOptions}
+          onChange={(value) => change({ reports_project_id: value })}
         />
       </FieldGroup>
       {save.isSuccess && <p role="status">{t("settings.saved")}</p>}

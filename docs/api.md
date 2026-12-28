@@ -860,7 +860,7 @@ IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[]
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
   seconds_taken: number|null, handover: Handover|null, handover_count: number,
   question: Question|null, plan: Question|null, run: AgentRun|null, run_count: number, job: AgentJob|null, review: IssueReview|null, error: IssueError|null, stop: {by: id|null, at: time, handover: boolean}|null,
-  github: IssueGitHub|null, outside: boolean}
+  github: IssueGitHub|null, outside: boolean, report: IssueReport|null}
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
 Question = {id, issue_id: id|null, project_id: id|null, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
   state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, for_person: boolean, passed_on_by: id|null, to_user_id: id|null, wait_for: "one"|"all", receivers: QuestionReceiver[],
@@ -2573,9 +2573,11 @@ UserReport = {number: int, code: id, kind: "missing"|"broken", title: string,
   state: "received"|"in_progress"|"released"|"declined"|"done",
   reason: string, version: string, open_question: string,
   created_at: time, updated_at: time}
+IssueReport = {sender_id: id|null, sender_name: string, kind: "missing"|"broken", created_at: time}
 ```
 
 - `number` and `code` (`R-<number>`) count per owning person (shared with the person's agents). At most 20 reports may be sent per person in a rolling 24-hour window (`429 rate_limited`, naming when another can be sent).
 - `POST /reports` requires `write` scope for API keys; confined runner job keys are refused with `403 outside_scope`. When reporting is off, it returns `404 reports_disabled` without revealing project details.
 - Each report becomes a `Todo` issue (`Bug` for `broken`, `Story`/`Task` for `missing`) assigned to the top team agent of the administrator who chose the receiving project and attributed to that administrator (`via: "web"`), so its job starts immediately without `accept` while keeping `from_outside_job = true` (confined job key, fenced prompt title, brain changes waiting for owner approval, and empty runner PR title/description metadata). Untrusted report bodies do not send `@mention` notifications or auto-link wiki pages, and reporting calls never record the receiving workspace, project, or issue in `api_key_calls` or `Kura-Change`.
 - `state` and `version` are derived live from the issue status and newest released `fixes` release (`received`, `in_progress`, `done`, or `released` with `version`). `reason` and `open_question` are empty strings until follow-up support populates them.
+- `IssueDetail.report` carries `{sender_id, sender_name, kind, created_at}` for non-confined readers of the receiving project (`null` for confined runner job keys and non-report issues). Senders without access to the receiving project cannot read the issue.

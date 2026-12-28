@@ -112,6 +112,17 @@ func TestReports(t *testing.T) {
 	if createdID == "" {
 		t.Fatalf("receiving project missing issue for report %q", marker)
 	}
+	// Non-confined reader of the receiving project sees report sender metadata on IssueDetail.
+	detail := w.admin.object(t, "GET", "/issues/"+createdKey, nil, "IssueDetail")
+	repMeta, ok := detail["report"].(obj)
+	if !ok {
+		t.Fatalf("expected IssueDetail.report object for reader, got %#v", detail["report"])
+	}
+	same(t, "IssueDetail.report.sender_id", repMeta["sender_id"], sender.id)
+	same(t, "IssueDetail.report.kind", repMeta["kind"], "broken")
+	if str(repMeta, "sender_name") == "" || num(repMeta, "created_at") <= 0 {
+		t.Fatalf("unexpected IssueDetail.report: %+v", repMeta)
+	}
 
 	// Live messages before the fence must not leak the receiving project, workspace, or issue.
 	liveJSON := mustJSON(t, liveMsgs)

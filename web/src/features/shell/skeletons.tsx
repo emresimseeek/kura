@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import { Plus, Sparkles, SquarePen, Trash2 } from "lucide-react";
+import { MessageSquarePlus, Plus, Sparkles, SquarePen, Trash2 } from "lucide-react";
 import { accountQuery } from "@/api/account";
+import { instanceQuery } from "@/api/instance";
 import { projectsQuery } from "@/api/projects";
 import { canManageWorkspace, canWriteWorkspace } from "@/api/workspaces";
 import { ScrollArea } from "@/components/layout";
@@ -41,6 +42,7 @@ export function SidebarSkeleton() {
   const { slug = "" } = useParams({ strict: false });
   const workspace = useKnownWorkspace();
   const showStar = useQuery({ ...accountQuery, enabled: false }).data?.show_github_star;
+  const showReports = useQuery({ ...instanceQuery, enabled: false }).data?.reports_enabled;
   const projects = useQuery({
     ...projectsQuery(workspace?.id ?? ""),
     enabled: workspace !== undefined,
@@ -87,6 +89,12 @@ export function SidebarSkeleton() {
           <Sparkles aria-hidden="true" />
           {t("common.nav.whatsNew")}
         </span>
+        {showReports && (
+          <span className={navItem}>
+            <MessageSquarePlus aria-hidden="true" />
+            {t("common.nav.reportToKura")}
+          </span>
+        )}
         <span className={navItem}>
           <Trash2 aria-hidden="true" />
           {t("common.nav.trash")}

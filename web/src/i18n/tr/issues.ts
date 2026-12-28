@@ -714,4 +714,7 @@ export const issues: Translation<typeof english> = {
   "link.descriptionCut": "Açıklama {count} karakterden sonra kesildi.",
   "link.unseen": "Açıklamada görünmeyen metin de var: {text}",
   "filter.finished": "Bitirilme",
+  "report.by": "Bildiren: {name}",
+  "report.kind.missing": "Eksik",
+  "report.kind.broken": "Bozuk",
 };

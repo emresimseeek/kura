@@ -634,6 +634,12 @@ export const settings: Translation<typeof english> = {
   "instance.everyone": "Herkes",
   "instance.admins": "Yalnızca yöneticiler",
   "instance.verify": "Giriş için doğrulanmış e-posta iste",
+  "instance.reportsProject": "Raporların gideceği proje",
+  "instance.reportsProjectHint":
+    "Kura'dan gönderilen raporlar bu projede issue olur. Yalnızca sen ve bu projenin ekibi görür.",
+  "instance.reportsNone": "Yok (kapalı)",
+  "instance.reportsCurrent": "Seçili proje",
+  "instance.reportsCurrentOff": "Seçili proje (kapalı)",
   "instance.save": "Ayarları kaydet",
   "webhooks.create": "Webhook oluştur",
   "webhooks.save": "Webhook'u kaydet",

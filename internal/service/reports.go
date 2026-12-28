@@ -36,6 +36,42 @@ type UserReport struct {
 	UpdatedAt    int64  `db:"updated_at" json:"updated_at"`
 }
 
+// IssueReport is who sent a report and when, shown only to non-confined readers
+// of the receiving project.
+type IssueReport struct {
+	SenderID   *string `db:"sender_id" json:"sender_id"`
+	SenderName string  `db:"sender_name" json:"sender_name"`
+	Kind       string  `db:"kind" json:"kind" enum:"missing,broken"`
+	CreatedAt  int64   `db:"created_at" json:"created_at"`
+}
+
+func issueReport(ctx context.Context, q *store.Q, issueID string) (*IssueReport, error) {
+	var row struct {
+		IssueReport
+		SenderKind string `db:"sender_kind"`
+		OwnerName  string `db:"owner_name"`
+	}
+	err := q.Get(ctx, &row, `SELECT r.sender_id, COALESCE(u.name, '') AS sender_name,
+		COALESCE(u.kind, '') AS sender_kind, COALESCE(o.name, '') AS owner_name,
+		r.kind, r.created_at
+		FROM reports r
+		LEFT JOIN users u ON u.id = r.sender_id
+		LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users o ON o.id = COALESCE(u.owner_id, m.owner_id, r.owner_id)
+		WHERE r.issue_id = ?`, issueID)
+	if store.NotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := row.IssueReport
+	if row.SenderKind == "agent" && row.OwnerName != "" && out.SenderName != "" {
+		out.SenderName = out.SenderName + " · " + row.OwnerName
+	}
+	return &out, nil
+}
+
 // ReportInput is the payload for creating a report.
 type ReportInput struct {
 	Kind        string `json:"kind" enum:"missing,broken"`

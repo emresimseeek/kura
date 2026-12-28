@@ -10,6 +10,7 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Added
 
 - Administrators can now choose a project that receives reports about Kura; the feature is off by default. Once enabled, signed-in people and their agents (`report_to_kura`) can report what is missing or broken and follow only their own reports without seeing the receiving project. If that project is archived or deleted, or the person who chose it leaves or loses access, reporting turns off automatically and administrators see why.
+- The web app adds **Report to Kura** beside **What's new** while reporting is enabled, keeps unsent report text when the dialog closes, lists each person's own reports with their state, reason, version, and open question, shows the sender and time on the receiving issue, and lets administrators choose or clear the receiving project under Administration.
 
 ### Fixed
 

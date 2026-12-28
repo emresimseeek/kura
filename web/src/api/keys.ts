@@ -24,6 +24,7 @@ export const keys = {
 
   account: ["account"],
   news: (locale: string) => ["news", locale],
+  kuraReports: ["kura-reports"],
   sessions: ["account", "sessions"],
   ownInvitations: ["account", "invitations"],
   timer: ["account", "timer"],

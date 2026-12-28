@@ -1,8 +1,9 @@
 import { Link, useMatchRoute } from "@tanstack/react-router";
-import { Plus, Sparkles, SquarePen, Star, Trash2, XIcon } from "lucide-react";
+import { MessageSquarePlus, Plus, Sparkles, SquarePen, Star, Trash2, XIcon } from "lucide-react";
 import { Suspense, useRef, useState } from "react";
 import { useAccount, useUpdateAccount } from "@/api/account";
 import { useConversationsCount } from "@/api/conversations";
+import { useInstance } from "@/api/instance";
 import { useWorkspaceAccess } from "@/api/members";
 import { useNeedsYouCount } from "@/api/needs-you";
 import { useUnreadHereCount } from "@/api/notifications";
@@ -32,13 +33,15 @@ import { WorkspaceSwitcher } from "./workspace-switcher";
 interface SidebarProps {
   onSearch: () => void;
   onNewIssue: () => void;
+  onReport: () => void;
 }
 
 const githubRepoUrl = "https://github.com/emresimseeek/kura";
 const WhatsNewPopover = lazyPart(() => import("./whats-new-popover"));
 
-export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
+export function Sidebar({ onSearch, onNewIssue, onReport }: SidebarProps) {
   const account = useAccount();
+  const reportsEnabled = useInstance().data?.reports_enabled === true;
   const workspace = useWorkspace();
   const access = useWorkspaceAccess(workspace);
   const params = { slug: workspace.slug };
@@ -80,6 +83,12 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
       </SidebarNav>
       <div className={sidebarFoot}>
         <WhatsNewEntry slug={workspace.slug} hasUnseen={account.has_unseen_news} />
+        {reportsEnabled && (
+          <button type="button" aria-haspopup="dialog" className={navItem} onClick={onReport}>
+            <MessageSquarePlus aria-hidden="true" />
+            <span className="truncate">{t("common.nav.reportToKura")}</span>
+          </button>
+        )}
         <Link to="/w/$slug/trash" params={params} className={navItem}>
           <Trash2 aria-hidden="true" />
           {t("common.nav.trash")}
