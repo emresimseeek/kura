@@ -780,7 +780,9 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	free, total, fsErr := w.statfsFn(w.dir)
 	needFree := EffectiveMinFreeBytes(total, w.minFreeGB())
 	if (fsErr == nil && total > 0 && free < needFree) || w.diskUsed.Load() > w.limitBytes() {
+		sendWait(buildproto.WaitCleaningDisk)
 		w.cleanVolume(waitCtx, copyRef, cleanFree)
+		sendWait("")
 		free, total, fsErr = w.statfsFn(w.dir)
 		needFree = EffectiveMinFreeBytes(total, w.minFreeGB())
 	}

@@ -342,8 +342,14 @@ func TestLowFreeSpaceStopsRunAndRemovesCopy(t *testing.T) {
 		FullSync:   true,
 	})
 	var preResp buildproto.WorkerMsg
-	if err := buildproto.ReadFrame(conn, &preResp); err != nil {
-		t.Fatalf("read preResp: %v", err)
+	for {
+		if err := buildproto.ReadFrame(conn, &preResp); err != nil {
+			t.Fatalf("read preResp: %v", err)
+		}
+		if preResp.Type == buildproto.MsgStatus {
+			continue
+		}
+		break
 	}
 	conn.Close()
 	if preResp.Type != buildproto.MsgError || !strings.Contains(preResp.Error, "not enough disk space on the builder:") {
@@ -650,10 +656,23 @@ func TestRefusedLowSpaceRunSendsErrorWhileSyncFramesArrive(t *testing.T) {
 	_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: "low-sync"})
 
 	var resp buildproto.WorkerMsg
-	if err := buildproto.ReadFrame(conn, &resp); err != nil {
-		t.Fatalf("read resp: %v", err)
+	sawCleaning := false
+	for {
+		if err := buildproto.ReadFrame(conn, &resp); err != nil {
+			t.Fatalf("read resp: %v", err)
+		}
+		if resp.Type == buildproto.MsgStatus {
+			if resp.WaitReason == buildproto.WaitCleaningDisk {
+				sawCleaning = true
+			}
+			continue
+		}
+		break
 	}
 	conn.Close()
+	if !sawCleaning {
+		t.Fatal("expected cleaning_disk status before low-space refusal")
+	}
 	if resp.Type != buildproto.MsgError || !strings.Contains(resp.Error, "not enough disk space on the builder:") {
 		t.Fatalf("expected clear low-space error while files are sent, got %+v", resp)
 	}
@@ -816,8 +835,8 @@ func TestKeptAppAndBrowserDoNotHoldBackBuilds(t *testing.T) {
 			if resp.Type != buildproto.MsgDone || resp.ExitCode != 0 {
 				t.Fatalf("%s: expected build to succeed, got %+v", tc.name, resp)
 			}
-			if len(reasons) != 0 {
-				t.Fatalf("%s: build should not wait for disk cleanup, got wait reasons %v", tc.name, reasons)
+			if len(reasons) != 2 || reasons[0] != buildproto.WaitCleaningDisk || reasons[1] != "" {
+				t.Fatalf("%s: expected only pre-run cleaning_disk transition, got %v", tc.name, reasons)
 			}
 			if !pathExists(filepath.Join(pDir, ".cache", "go-build", "unit.bin")) {
 				t.Fatalf("%s: cache must still stay protected after build finishes", tc.name)
@@ -946,6 +965,157 @@ func TestKeptAppAndBrowserDoNotHoldBackBuilds(t *testing.T) {
 		w.mu.Unlock()
 		if pending {
 			t.Fatal("expected cleanPending cleared after deferred cleanAll")
+		}
+	})
+
+	freePort := func(t *testing.T) int {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		return port
+	}
+
+	t.Run("real_app_exit_cleans_deferred", func(t *testing.T) {
+		w, _, pDir, _ := setupWorker(t, false, nil)
+		port := freePort(t)
+		cConn, sConn := net.Pipe()
+		defer cConn.Close()
+		appDone := make(chan struct{})
+		go func() {
+			defer close(appDone)
+			defer sConn.Close()
+			w.handleAppStart(context.Background(), sConn, buildproto.WorkerMsg{
+				Type:       buildproto.MsgAppStart,
+				Protocol:   buildproto.ProtocolVersion,
+				ID:         "real-app",
+				ProjectID:  "proj-a",
+				WorkKey:    "APP-1",
+				Command:    "echo ready && exec sleep 60",
+				Port:       port,
+				TimeoutSec: 15,
+				FullSync:   false,
+			})
+		}()
+		writeDone := make(chan struct{})
+		go func() {
+			defer close(writeDone)
+			_ = buildproto.WriteFrame(cConn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: "real-app"})
+		}()
+
+		var out strings.Builder
+		for {
+			var m buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(cConn, &m); err != nil {
+				t.Fatalf("read app start frame: %v", err)
+			}
+			if m.Type == buildproto.MsgOutput {
+				out.Write(m.Data)
+				if strings.Contains(out.String(), "ready") {
+					break
+				}
+				continue
+			}
+			if m.Type == buildproto.MsgDone || m.Type == buildproto.MsgError {
+				t.Fatalf("app exited before ready: %+v out=%q", m, out.String())
+			}
+		}
+		<-writeDone
+
+		w.cleanVolume(context.Background(), buildproto.BuildCopyRef{}, cleanLimit)
+		if !pathExists(filepath.Join(pDir, ".cache", "go-build", "unit.bin")) {
+			t.Fatal("cache must stay protected while real app runs")
+		}
+		w.mu.Lock()
+		draining, pending := w.drainForClean, w.cleanPending
+		w.mu.Unlock()
+		if draining || !pending {
+			t.Fatalf("expected drainForClean=false cleanPending=true, got draining=%v pending=%v", draining, pending)
+		}
+
+		stopSent := make(chan struct{})
+		go func() {
+			defer close(stopSent)
+			_ = buildproto.WriteFrame(cConn, buildproto.WorkerMsg{Type: buildproto.MsgAppStop, ID: "real-app"})
+		}()
+		for {
+			var m buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(cConn, &m); err != nil {
+				t.Fatalf("read app stop frame: %v", err)
+			}
+			if m.Type == buildproto.MsgDone || m.Type == buildproto.MsgError {
+				break
+			}
+		}
+		<-stopSent
+		<-appDone
+
+		if pathExists(filepath.Join(pDir, ".cache", "go-build", "unit.bin")) {
+			t.Fatal("expected deferred cache cleaned when real app ended")
+		}
+		w.mu.Lock()
+		pending = w.cleanPending
+		w.mu.Unlock()
+		if pending {
+			t.Fatal("expected cleanPending cleared after real app ended")
+		}
+	})
+
+	t.Run("starting_app_need_full_cleans_deferred_clean_all", func(t *testing.T) {
+		w, _, pDir, _ := setupWorker(t, false, nil)
+		port := freePort(t)
+		cConn, sConn := net.Pipe()
+		appDone := make(chan struct{})
+		go func() {
+			defer close(appDone)
+			defer sConn.Close()
+			w.handleAppStart(context.Background(), sConn, buildproto.WorkerMsg{
+				Type:       buildproto.MsgAppStart,
+				Protocol:   buildproto.ProtocolVersion,
+				ID:         "app-miss",
+				ProjectID:  "proj-a",
+				WorkKey:    "APP-MISS",
+				Command:    "echo never",
+				Port:       port,
+				TimeoutSec: 15,
+				FullSync:   false,
+			})
+		}()
+
+		var resp buildproto.WorkerMsg
+		if err := buildproto.ReadFrame(cConn, &resp); err != nil {
+			t.Fatalf("read need_full: %v", err)
+		}
+		if resp.Type != buildproto.MsgNeedFull {
+			t.Fatalf("expected MsgNeedFull, got %+v", resp)
+		}
+
+		// handleAppStart is now past waitIfDrainingOrRemoving and blocked in drainSyncFrames.
+		w.cleanVolume(context.Background(), buildproto.BuildCopyRef{}, cleanAll)
+		if !pathExists(filepath.Join(pDir, ".cache", "go-build", "unit.bin")) {
+			t.Fatal("cache must stay protected while starting app is registered")
+		}
+		w.mu.Lock()
+		draining, pending, mode := w.drainForClean, w.cleanPending, w.cleanPendingMode
+		w.mu.Unlock()
+		if draining || !pending || mode != cleanAll {
+			t.Fatalf("expected draining=false pending=true mode=cleanAll, got draining=%v pending=%v mode=%v", draining, pending, mode)
+		}
+
+		_ = cConn.Close()
+		<-appDone
+
+		if pathExists(filepath.Join(pDir, ".cache", "go-build", "unit.bin")) {
+			t.Fatal("expected deferred cleanAll to remove cache when starting app exited on need_full")
+		}
+		w.mu.Lock()
+		pending, mode = w.cleanPending, w.cleanPendingMode
+		w.mu.Unlock()
+		if pending || mode != cleanLimit {
+			t.Fatalf("expected cleanPending cleared and mode reset, got pending=%v mode=%v", pending, mode)
 		}
 	})
 }

@@ -218,7 +218,7 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 		delete(w.starting, req.ID)
 		delete(w.startingApps, req.ID)
 		w.mu.Unlock()
-		w.maybeDrainClean(parentCtx)
+		w.maybeCleanDeferred(parentCtx)
 	}()
 
 	projRoot, err := w.openProjectRoot(req.ProjectID, true)
