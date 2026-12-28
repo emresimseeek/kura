@@ -110,6 +110,16 @@ func waitForAllDeniedMessage(ctx context.Context, q *store.Q, p Project, x Quest
 	return "Waiting for " + names + ". Use note to add news instead"
 }
 
+func questionTalkHeading(heading string, staysOpen bool, missingNames []string) string {
+	if !staysOpen {
+		return heading
+	}
+	if len(missingNames) == 0 {
+		return heading + " (still open, no receiver left to answer)"
+	}
+	return heading + " (still open, waiting for " + strings.Join(missingNames, ", ") + ")"
+}
+
 func isReceiverAlreadyAnswered(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, x Question) (bool, error) {
 	if !isWaitForAll(x) || a.Kind != "agent" || !a.allows(ScopeWrite) || a.outsideConfined() {
 		return false, nil
@@ -750,8 +760,19 @@ func (s *Service) TryMarkQuestionSeen(ctx context.Context, a Actor, x *Question)
 		if updated.SeenAt != nil {
 			x.SeenAt, x.SeenBy = updated.SeenAt, updated.SeenBy
 		}
-		if hasExplicitReceivers(updated) {
-			x.Receivers = updated.Receivers
+		if hasExplicitReceivers(*x) && hasExplicitReceivers(updated) {
+			for i := range x.Receivers {
+				uid := deref(x.Receivers[i].UserID)
+				if uid == "" || x.Receivers[i].SeenAt != nil {
+					continue
+				}
+				idx := slices.IndexFunc(updated.Receivers, func(r QuestionReceiver) bool {
+					return r.UserID != nil && *r.UserID == uid
+				})
+				if idx >= 0 && updated.Receivers[idx].SeenAt != nil {
+					x.Receivers[i].SeenAt, x.Receivers[i].SeenBy = updated.Receivers[idx].SeenAt, updated.Receivers[idx].SeenBy
+				}
+			}
 		}
 	}
 }
@@ -1176,11 +1197,16 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 		}
 		staysOpen := false
 		updateQuestionRow := true
+		var missingNames []string
 		if waitAll {
 			if correction {
 				staysOpen = x.State == "open"
 				if staysOpen {
 					updateQuestionRow = false
+					_, missingNames, err = eligibleMissingReceivers(ctx, q, p, *x, a.UserID)
+					if err != nil {
+						return err
+					}
 				} else if x.IssueID != nil {
 					prev := x.Receivers[corrIdx]
 					updateQuestionRow = deref(prev.CommentID) != "" && deref(prev.CommentID) == deref(x.CommentID)
@@ -1189,7 +1215,8 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 					updateQuestionRow = deref(prev.AnsweredBy) == deref(x.AnsweredBy) && deref(prev.Answer) == deref(x.Answer)
 				}
 			} else {
-				remaining, _, err := eligibleMissingReceivers(ctx, q, p, *x, a.UserID)
+				var remaining []string
+				remaining, missingNames, err = eligibleMissingReceivers(ctx, q, p, *x, a.UserID)
 				if err != nil {
 					return err
 				}
@@ -1215,6 +1242,7 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 		if staysOpen {
 			evField = "partial"
 		}
+		talkHeading = questionTalkHeading(talkHeading, staysOpen, missingNames)
 		notifyUsers := append([]string{askerOwner}, receivers...)
 		if staysOpen {
 			notifyUsers = []string{askerOwner, a.UserID}
@@ -1392,7 +1420,18 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 				}
 			}
 			if len(eligible) == 0 {
-				if !toPerson && isWaitForAll(qs[0]) {
+				if toPerson {
+					for _, cand := range qs {
+						if !hasExplicitReceivers(cand) {
+							continue
+						}
+						if canAnswer, err := mayAnswerOrReply(ctx, q, a, p, is, cand, false); err != nil {
+							return err
+						} else if canAnswer {
+							return fail(http.StatusConflict, "wrong_state", "A question with several receivers cannot be passed on. Answer it, or ask the new person")
+						}
+					}
+				} else if isWaitForAll(qs[0]) {
 					if len(qs) == 1 {
 						if already, err := isReceiverAlreadyAnswered(ctx, q, a, p, is, qs[0]); err != nil {
 							return err
@@ -1582,6 +1621,7 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			return err
 		}
 		staysOpen := false
+		var missingNames []string
 		if waitAll {
 			idx := receiverRowIndex(x, callerOwner)
 			if idx < 0 {
@@ -1590,16 +1630,17 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			if x.Receivers[idx].Answer != nil {
 				return alreadyAnsweredErr()
 			}
-			remaining, _, err := eligibleMissingReceivers(ctx, q, p, x, callerOwner)
+			_, missingNames, err = eligibleMissingReceivers(ctx, q, p, x, callerOwner)
 			if err != nil {
 				return err
 			}
-			staysOpen = len(remaining) > 0
+			staysOpen = len(missingNames) > 0
 		}
 		evField := ""
 		if staysOpen {
 			evField = "partial"
 		}
+		talkHeading := questionTalkHeading("Question answered", staysOpen, missingNames)
 		notifyUsers := append([]string{askerOwner}, receivers...)
 		if staysOpen {
 			notifyUsers = []string{askerOwner, callerOwner}
@@ -1647,7 +1688,7 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 				if err != nil {
 					return err
 				}
-				if err := s.deliverQuestionTalkUpdate(ctx, q, p, nil, x, callerMain, "Question answered", words, senderOutside, false, false); err != nil {
+				if err := s.deliverQuestionTalkUpdate(ctx, q, p, nil, x, callerMain, talkHeading, words, senderOutside, false, false); err != nil {
 					return err
 				}
 			}
@@ -1712,7 +1753,7 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			if err != nil {
 				return err
 			}
-			if err := s.deliverQuestionTalkUpdate(ctx, q, p, is, x, callerMain, "Question answered", words, senderOutside, false, false); err != nil {
+			if err := s.deliverQuestionTalkUpdate(ctx, q, p, is, x, callerMain, talkHeading, words, senderOutside, false, false); err != nil {
 				return err
 			}
 		}
@@ -2204,7 +2245,6 @@ func (s *Service) WithdrawQuestion(ctx context.Context, a Actor, id string) (Que
 			if err := s.record(ctx, q, a, Event{
 				WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
 				Kind: "agent.withdrew", NewValue: &x.ID,
-				Tell: uniqueNonEmpty(receivers),
 			}); err != nil {
 				return err
 			}

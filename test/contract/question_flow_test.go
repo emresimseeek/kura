@@ -227,7 +227,6 @@ func TestQuestionWithSeveralReceivers(t *testing.T) {
 		t.Errorf("MCP refusal should name written receiver and omit ID, got: %q", refusal)
 	}
 }
-
 func TestQuestionWaitForAll(t *testing.T) {
 	t.Parallel()
 	w := getWorld(t)
