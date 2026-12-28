@@ -38,7 +38,8 @@ export function PageLabels({ page }: { page: Page }) {
   const wiki = useWiki();
   const editable = useCanEdit(page);
   const labels = useLabels(wiki.workspaceId);
-  const toggle = useLabelToggle(page);
+  const update = useUpdatePage(page.id);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const chosen = labels.data?.filter((label) => page.label_ids.includes(label.id)) ?? [];
   if (chosen.length === 0) return null;
   return (
@@ -47,7 +48,19 @@ export function PageLabels({ page }: { page: Page }) {
         <LabelBadge
           key={label.id}
           label={label}
-          onRemove={editable ? () => toggle(label.id) : undefined}
+          removePending={update.isPending && removingId === label.id}
+          removeDisabled={update.isPending && removingId !== label.id}
+          onRemove={
+            editable
+              ? () => {
+                  setRemovingId(label.id);
+                  update.mutate(
+                    { label_ids: page.label_ids.filter((item) => item !== label.id) },
+                    { onSettled: () => setRemovingId(null) },
+                  );
+                }
+              : undefined
+          }
         />
       ))}
     </div>

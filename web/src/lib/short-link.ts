@@ -1,5 +1,6 @@
 import { api } from "@/api/client";
 import type { ShortLink } from "@/api/types";
+import { trackActivity } from "./activity";
 import { copyText } from "./clipboard";
 
 /** Maximum wait for the server before copying the long address instead. */
@@ -29,14 +30,7 @@ function formatHash(hash: string | undefined): string {
   return hash.startsWith("#") ? hash : `#${hash}`;
 }
 
-/**
- * Asks the server for a short link to a Kura path, falling back to the long URL on any error or
- * timeout so callers always get a usable address without surfacing an error.
- */
-export async function resolveShortLink(
-  path: string,
-  options: ShortLinkOptions = {},
-): Promise<string> {
+async function fetchShortLink(path: string, options: ShortLinkOptions = {}): Promise<string> {
   const { timeoutMs = shortLinkTimeoutMs } = options;
   const suffix = formatHash(options.hash);
   const fallback = `${window.location.origin}${path}${suffix}`;
@@ -56,6 +50,14 @@ export async function resolveShortLink(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Asks the server for a short link to a Kura path, falling back to the long URL on any error or
+ * timeout so callers always get a usable address without surfacing an error.
+ */
+export function resolveShortLink(path: string, options: ShortLinkOptions = {}): Promise<string> {
+  return trackActivity(fetchShortLink(path, options));
 }
 
 /** Resolves several paths independently, one URL per line. */
