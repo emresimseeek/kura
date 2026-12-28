@@ -21,6 +21,7 @@
 #   --watch-single SECONDS    Watch time after single-container start (default: 300)
 #   --poll-interval SECONDS   Health check interval while watching (default: 15)
 #   --runner-wait SECONDS     Max wait for a finishing runner to exit (default: 7800)
+#   --min-free-gb GB          Min free GiB for Docker images before backing up (default: 3)
 #   -h, --help                Show this help text
 set -eu
 
@@ -55,6 +56,7 @@ watch_bg=1800
 watch_single=300
 poll_interval=15
 runner_wait=7800
+min_free_gb=3
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -72,6 +74,7 @@ while [ $# -gt 0 ]; do
 		--watch-single) [ $# -ge 2 ] || die "--watch-single needs seconds"; watch_single=$2; shift 2 ;;
 		--poll-interval) [ $# -ge 2 ] || die "--poll-interval needs seconds"; poll_interval=$2; shift 2 ;;
 		--runner-wait) [ $# -ge 2 ] || die "--runner-wait needs seconds"; runner_wait=$2; shift 2 ;;
+		--min-free-gb) [ $# -ge 2 ] || die "--min-free-gb needs gigabytes"; min_free_gb=$2; shift 2 ;;
 		-h|--help) usage; exit 0 ;;
 		*) die "unknown option: $1 (see --help)" ;;
 	esac
@@ -82,6 +85,9 @@ for num in "$timeout" "$watch_bg" "$watch_single" "$poll_interval" "$runner_wait
 		''|*[!0-9]*) die "time values must be non-negative integers" ;;
 	esac
 done
+case "$min_free_gb" in
+	''|*[!0-9]*) die "--min-free-gb must be a non-negative integer" ;;
+esac
 [ "$timeout" -gt 0 ] || die "--timeout must be positive"
 [ "$poll_interval" -gt 0 ] || die "--poll-interval must be positive"
 case "$mode" in
@@ -516,6 +522,178 @@ report_state() {
 	fi
 }
 
+# Extracts repository name (cuts @digest first, then :tag only after last slash).
+image_repo() {
+	ir_ref=${1%%@*}
+	case "$ir_ref" in ''|sha256:*) return 0 ;; esac
+	case "${ir_ref##*/}" in *:*) ir_ref=${ir_ref%:*} ;; esac
+	if [ -n "$ir_ref" ]; then printf '%s\n' "$ir_ref"; fi
+}
+
+# Removes unused images older than the two newest distinct IDs per repository.
+prune_old_images() {
+	[ $# -gt 0 ] || return 0
+	po_cids=$(docker ps -aq 2>/dev/null) || { warn "could not list containers; skipping image cleanup"; return 0; }
+	po_used=""
+	if [ -n "$po_cids" ]; then
+		# shellcheck disable=SC2086
+		po_used=$(docker inspect --format '{{.Image}}' $po_cids 2>/dev/null) || { warn "could not inspect containers; skipping image cleanup"; return 0; }
+		printf '%s\n' "$po_used" | grep -q '[^[:space:]]' || { warn "could not read container image IDs; skipping image cleanup"; return 0; }
+	fi
+	po_kept_ids=""
+	po_rm_ids=""
+	for po_repo in "$@"; do
+		[ -n "$po_repo" ] || continue
+		po_list=$(docker image ls --all --digests --no-trunc --format '{{.CreatedAt}}|{{.ID}}|{{.Tag}}|{{.Digest}}' "$po_repo" 2>/dev/null) || { warn "could not list images for $po_repo; skipping"; continue; }
+		[ -n "$po_list" ] || continue
+		po_sorted=$(printf '%s\n' "$po_list" | LC_ALL=C sort -r)
+		po_newest=""
+		po_n=0
+		while IFS='|' read -r _po_at po_id po_tag po_dig; do
+			[ -n "$po_id" ] || continue
+			if printf '%s\n' "$po_newest" | grep -Fxq -e "$po_id"; then
+				po_kept_ids=$(printf '%s\n%s' "$po_kept_ids" "$po_id")
+			elif [ "$po_n" -lt 2 ]; then
+				po_newest=$(printf '%s\n%s' "$po_newest" "$po_id")
+				po_n=$((po_n + 1))
+				po_kept_ids=$(printf '%s\n%s' "$po_kept_ids" "$po_id")
+			elif printf '%s\n' "$po_used" | grep -Fxq -e "$po_id"; then
+				po_kept_ids=$(printf '%s\n%s' "$po_kept_ids" "$po_id")
+			else
+				if [ -n "$po_tag" ] && [ "$po_tag" != "<none>" ]; then
+					po_ref="${po_repo}:${po_tag}"
+				elif [ -n "$po_dig" ] && [ "$po_dig" != "<none>" ]; then
+					po_ref="${po_repo}@${po_dig}"
+				else
+					warn "skipping image $po_id in $po_repo without tag or digest"
+					po_kept_ids=$(printf '%s\n%s' "$po_kept_ids" "$po_id")
+					continue
+				fi
+				if docker image rm "$po_ref" >/dev/null 2>&1; then
+					po_rm_ids=$(printf '%s\n%s' "$po_rm_ids" "$po_id")
+				else
+					warn "failed to remove image $po_ref"
+					po_kept_ids=$(printf '%s\n%s' "$po_kept_ids" "$po_id")
+				fi
+			fi
+		done <<EOF
+$po_sorted
+EOF
+	done
+	po_counts=$(printf '%s\n--\n%s\n' "$po_kept_ids" "$po_rm_ids" | awk '
+		$0 == "--" { s = 1; next }
+		NF { if (s) rm[$0] = 1; else kept[$0] = 1 }
+		END {
+			k = 0; r = 0
+			for (id in kept) k++
+			for (id in rm) if (!(id in kept)) r++
+			print r, k
+		}
+	')
+	log "images: removed ${po_counts%% *}, kept ${po_counts#* }"
+}
+
+prune_kura_images() {
+	pk_scope=$1
+	pk_svc=${2:-}
+	pk_prof=${3:-}
+	pk_cids=""
+	pk_bcids=""
+	pk_cb=""
+	pk_skip=""
+	if [ "$pk_scope" != "runners" ]; then
+		if [ -n "$pk_prof" ]; then
+			pk_cids=$(compose --profile "$pk_prof" ps -q "$pk_svc" 2>/dev/null || true)
+		else
+			pk_cids=$(compose ps -q "$pk_svc" 2>/dev/null || true)
+		fi
+	fi
+	if [ -n "$runner_dir" ] && [ -f "$runner_dir/compose.yaml" ]; then
+		pk_cb=$(read_env_var "$runner_dir/.env" KURA_BUILDER_IMAGE)
+		if [ -n "$pk_cb" ]; then pk_skip=$(image_repo "$pk_cb"); fi
+		if [ "$pk_scope" != "server" ]; then
+			pk_svcs=${runner_services:-$(awk '/^  runner-[A-Za-z0-9_-]+:/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$runner_dir/compose.yaml")}
+			for pk_rsvc in $pk_svcs; do
+				pk_id=$(runner_compose ps -q "$pk_rsvc" 2>/dev/null || true)
+				if [ -n "$pk_id" ]; then pk_cids="$pk_cids $pk_id"; fi
+				pk_id=$(runner_compose ps -q "builder-${pk_rsvc#runner-}" 2>/dev/null || true)
+				if [ -n "$pk_id" ]; then
+					if [ -n "$pk_cb" ]; then
+						pk_bcids="$pk_bcids $pk_id"
+					else
+						pk_cids="$pk_cids $pk_id"
+					fi
+				fi
+			done
+		fi
+	fi
+	[ -n "$pk_cids" ] || return 0
+	if [ -n "$pk_bcids" ]; then
+		# shellcheck disable=SC2086
+		pk_bimgs=$(docker inspect --format '{{.Config.Image}}' $pk_bcids 2>/dev/null) || { warn "could not inspect container images; skipping image cleanup"; return 0; }
+		printf '%s\n' "$pk_bimgs" | grep -q '[^[:space:]]' || { warn "could not read container image names; skipping image cleanup"; return 0; }
+		while IFS= read -r pk_ref; do
+			if [ -n "$pk_ref" ]; then
+				pk_r=$(image_repo "$pk_ref")
+				if [ -n "$pk_r" ]; then
+					pk_skip=$(printf '%s\n%s' "$pk_skip" "$pk_r")
+				fi
+			fi
+		done <<EOF
+$pk_bimgs
+EOF
+	fi
+	# shellcheck disable=SC2086
+	pk_imgs=$(docker inspect --format '{{.Config.Image}}' $pk_cids 2>/dev/null) || { warn "could not inspect container images; skipping image cleanup"; return 0; }
+	printf '%s\n' "$pk_imgs" | grep -q '[^[:space:]]' || { warn "could not read container image names; skipping image cleanup"; return 0; }
+	pk_repos=""
+	while IFS= read -r pk_ref; do
+		if [ -n "$pk_ref" ]; then
+			pk_r=$(image_repo "$pk_ref")
+			if [ -n "$pk_r" ]; then
+				if [ -z "$pk_skip" ] || ! printf '%s\n' "$pk_skip" | grep -Fxq -e "$pk_r"; then
+					pk_repos="$pk_repos $pk_r"
+				fi
+			fi
+		fi
+	done <<EOF
+$pk_imgs
+EOF
+	[ -n "$pk_repos" ] || return 0
+	# shellcheck disable=SC2086
+	prune_old_images $(printf '%s\n' $pk_repos | LC_ALL=C sort -u) || true
+}
+
+image_free_bytes() {
+	if_min=""
+	if_root=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)
+	for if_dir in /var/lib/containerd "$if_root"; do
+		if [ -n "$if_dir" ] && [ -d "$if_dir" ]; then
+			if if_b=$(free_bytes_of "$if_dir"); then
+				if [ -z "$if_min" ] || [ "$if_b" -lt "$if_min" ]; then if_min=$if_b; fi
+			fi
+		fi
+	done
+	[ -n "$if_min" ] || return 1
+	printf '%s\n' "$if_min"
+}
+
+check_image_space() {
+	[ "$min_free_gb" -gt 0 ] || return 0
+	cs_need=$((min_free_gb * 1073741824))
+	cs_free=$(image_free_bytes) || { warn "could not measure free space for Docker images; continuing"; return 0; }
+	[ "$cs_free" -lt "$cs_need" ] || return 0
+	cs_free_gb=$(awk -v b="$cs_free" 'BEGIN { printf "%.1f", int(b * 10 / 1073741824) / 10 }')
+	warn "only ${cs_free_gb} GiB free for Docker images (need ${min_free_gb} GiB); removing old images first"
+	prune_kura_images all "$1" "$2"
+	cs_free=$(image_free_bytes) || { warn "could not measure free space for Docker images; continuing"; return 0; }
+	[ "$cs_free" -lt "$cs_need" ] || return 0
+	cs_free_gb=$(awk -v b="$cs_free" 'BEGIN { printf "%.1f", int(b * 10 / 1073741824) / 10 }')
+	cs_msg="only ${cs_free_gb} GiB free for Docker images, need ${min_free_gb} GiB; remove unused images or backups, free disk space, or lower --min-free-gb"
+	report_state "$1" "$2" "failed" "$3" "$cs_msg"
+	die "$cs_msg"
+}
+
 free_bytes_of() {
 	path=$1
 	kb=$(df -Pk "$path" 2>/dev/null | awk 'NR==2 {print $4}')
@@ -915,6 +1093,7 @@ watch_and_finish() {
 	remove_rejected "$st_target_ver"
 	flush_pending_reports "$w_svc" "$w_prof"
 	report_state "$w_svc" "$w_prof" "installed" "$st_target_ver"
+	prune_kura_images server "$w_svc" "$w_prof"
 
 	if [ -n "$runner_dir" ]; then
 		st_phase="runner_update"
@@ -924,6 +1103,7 @@ watch_and_finish() {
 			warn "Kura $st_target_ver installed, but runner update needs attention"
 			exit 1
 		fi
+		prune_kura_images runners
 	fi
 	rm -f "$state_file"
 	log "installed $st_target_ver"
@@ -988,6 +1168,7 @@ if [ -f "$state_file" ]; then
 		runner_update)
 			log "resuming runner update for $st_target_ver"
 			if update_runners; then
+				prune_kura_images runners
 				rm -f "$state_file"
 				exit 0
 			fi
@@ -1060,6 +1241,8 @@ if [ "$layout" = "blue-green" ] && [ "$changeover_ok" -ne 1 ]; then
 	report_state "$active_svc" "$active_prof" "failed" "$target_ver" "cannot change over from $running_ver side by side"
 	die "cannot change over from $running_ver to $target_ver side by side; upgrade with stop and start"
 fi
+
+check_image_space "$active_svc" "$active_prof" "$target_ver"
 
 if ! make_backup_and_verify "$active_svc" "$active_prof"; then
 	report_state "$active_svc" "$active_prof" "failed" "$target_ver" "backup failed or not enough free disk space"
