@@ -1107,6 +1107,17 @@ export interface QuestionDelivery {
   next?: string;
 }
 
+export interface QuestionReceiver {
+  user_id: string | null;
+  seen_at: number | null;
+  seen_by: string | null;
+  answer: string | null;
+  answered_by: string | null;
+  answered_at: number | null;
+  comment_id: string | null;
+  delivery?: QuestionDelivery | null;
+}
+
 export interface Question {
   id: string;
   issue_id: string | null;
@@ -1128,6 +1139,8 @@ export interface Question {
   for_person?: boolean;
   passed_on_by?: string | null;
   to_user_id?: string | null;
+  wait_for?: "one" | "all";
+  receivers?: QuestionReceiver[];
   holds?: boolean;
   delivery?: QuestionDelivery | null;
   waits_for_asker?: boolean;
@@ -3776,6 +3789,7 @@ export interface Conversation {
   project_id: string;
   from_id: string | null;
   to_id: string | null;
+  to_ids?: string[];
   text: string;
   waits_since: number | null;
   last_at: number;

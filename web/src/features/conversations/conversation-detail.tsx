@@ -13,7 +13,6 @@ import type {
   MemberUser,
   Project,
   Question,
-  QuestionDelivery,
   QuestionText,
 } from "@/api/types";
 import { Markdown } from "@/components/editor";
@@ -36,17 +35,21 @@ import {
   NoteForm,
   QuestionResult,
   QuestionStateLine,
+  questionDeliveryText,
+  questionReceivers,
   splitTexts,
   useQuestionPerspective,
   useQuestionSeen,
 } from "@/features/issues/detail/question";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
-import { formatClockTime, formatDateTime, formatRelative } from "@/lib/format";
+import { formatClockTime, formatDateTime } from "@/lib/format";
 import { personName } from "@/lib/person";
 import { copyShortLink } from "@/lib/short-link";
 import { cn } from "@/lib/utils";
 import { conversationSenderLabel } from "./conversation-list";
+
+export { questionDeliveryText };
 
 interface ConversationDetailProps {
   workspaceId: string;
@@ -268,8 +271,16 @@ function QuestionConversationView({
   const [before, after] = splitTexts(question);
   const showsReceiver = tab === "others" || tab === "all";
   const to = question.to_user_id;
-  const askedForMe = ownerOf(question.asked_by) === account.id && Boolean(to) && to !== account.id;
-  const askedMe = to ? to === account.id : ownerOf(question.answered_by) === account.id;
+  const multiReceivers = questionReceivers(question);
+  const isMulti = multiReceivers.length > 1;
+  const askedMe = isMulti
+    ? multiReceivers.some((r) => r.user_id === account.id)
+    : to
+      ? to === account.id
+      : ownerOf(question.answered_by) === account.id;
+  const askedForMe =
+    ownerOf(question.asked_by) === account.id &&
+    (isMulti ? !askedMe : Boolean(to) && to !== account.id);
   const canAdd =
     writable &&
     question.state !== "withdrawn" &&
@@ -352,10 +363,16 @@ function QuestionConversationView({
                 <Markdown value={question.explanation} workspaceId={workspaceId} />
               </div>
             )}
-            {question.state === "open" && showsReceiver && (
-              <div className="grid gap-1">
+            {question.state === "open" && (showsReceiver || perspective.isMulti) && (
+              <div className="grid min-w-0 gap-1">
                 <ForPersonLine question={question} lookup={lookup} />
-                <QuestionStateLine question={question} lookup={lookup} perspective={perspective} />
+                <QuestionStateLine
+                  question={question}
+                  lookup={lookup}
+                  perspective={perspective}
+                  workspaceId={workspaceId}
+                  answerLayout="conversation"
+                />
               </div>
             )}
           </div>
@@ -365,7 +382,7 @@ function QuestionConversationView({
             workspaceId={workspaceId}
             findUser={findUser}
             ownerOf={ownerOf}
-            named={tab === "all"}
+            named={tab === "all" || perspective.isMulti}
           />
 
           {question.state === "open" ? (
@@ -388,12 +405,23 @@ function QuestionConversationView({
                 />
               ) : (
                 <>
-                  {!showsReceiver && (
+                  {!showsReceiver && !perspective.isMulti && (
                     <QuestionStateLine
                       question={question}
                       lookup={lookup}
                       perspective={perspective}
+                      workspaceId={workspaceId}
+                      answerLayout="conversation"
                     />
+                  )}
+                  {perspective.unaskedWaitAll && (question.issue_id !== null || !canAdd) && (
+                    <p className="text-muted-foreground text-xs">
+                      {t(
+                        question.issue_id
+                          ? "issues.question.waitAllNotAskedIssue"
+                          : "issues.question.waitAllNotAsked",
+                      )}
+                    </p>
                   )}
                   {!perspective.waitsForAsker && question.options.length > 0 && (
                     <ul className="grid min-w-0 gap-2">
@@ -434,7 +462,7 @@ function QuestionConversationView({
             workspaceId={workspaceId}
             findUser={findUser}
             ownerOf={ownerOf}
-            named={tab === "all"}
+            named={tab === "all" || perspective.isMulti}
           />
           {canAdd && <NoteForm key={question.id} questionId={question.id} />}
         </div>
@@ -446,61 +474,12 @@ function QuestionConversationView({
   );
 }
 
-/** Formats a delivery notice with its reason and next step in the active language. */
-export function questionDeliveryText(delivery: QuestionDelivery, now = Date.now()): string {
-  if (delivery.state === "unopened") {
-    const tries = delivery.tries ?? 0;
-    return tries === 1
-      ? t("conversations.question.deliveryUnopenedOne")
-      : t("conversations.question.deliveryUnopened", { tries });
-  }
-  const when =
-    delivery.last_used_at !== undefined
-      ? now - delivery.last_used_at < 60_000
-        ? t("conversations.question.deliveryJustNow")
-        : formatRelative(delivery.last_used_at, now)
-      : undefined;
-  if (delivery.reason === "no_connection") {
-    return t("conversations.question.deliveryNoConnection");
-  }
-  if (delivery.reason === "no_hook") {
-    if (delivery.program) {
-      if (when) {
-        return delivery.hook_supported
-          ? t("conversations.question.deliveryNoHookWithHook", {
-              program: delivery.program,
-              when,
-            })
-          : t("conversations.question.deliveryNoHookNoSupport", {
-              program: delivery.program,
-              when,
-            });
-      }
-      return delivery.hook_supported
-        ? t("conversations.question.deliveryNoHookUnusedWithHook", { program: delivery.program })
-        : t("conversations.question.deliveryNoHookUnusedNoSupport", { program: delivery.program });
-    }
-    return when
-      ? t("conversations.question.deliveryNoHookUnnamedActive", { when })
-      : t("conversations.question.deliveryNoHookUnnamed");
-  }
-  if (delivery.reason === "asleep") {
-    if (delivery.program) {
-      return when
-        ? t("conversations.question.deliveryAsleepActive", { program: delivery.program, when })
-        : t("conversations.question.deliveryAsleepUnused", { program: delivery.program });
-    }
-    return when
-      ? t("conversations.question.deliveryAsleepUnnamedActive", { when })
-      : t("conversations.question.deliveryAsleepUnnamed");
-  }
-  return t("conversations.question.deliveryNoSession");
-}
-
 /** Quiet delivery notice shown when no session is open or all wake tries went unopened. */
 export function QuestionDeliveryLine({ question }: { question: Question }) {
   useMinute();
-  if (question.state !== "open" || !question.delivery) return null;
+  if (question.state !== "open" || !question.delivery || questionReceivers(question).length > 1) {
+    return null;
+  }
   return (
     <p
       data-question-delivery={question.delivery.state}

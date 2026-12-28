@@ -1,14 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { Bot, ChevronRight } from "lucide-react";
+import { Bot, Check, ChevronRight, Clock, Eye } from "lucide-react";
 import { type FormEvent, Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useAccount } from "@/api/account";
 import { isApiError } from "@/api/client";
 import { useAnswerQuestion, useMarkQuestionSeen, useNoteOnQuestion } from "@/api/issues";
 import { limits } from "@/api/limits";
 import { membersQuery, useFindUser } from "@/api/members";
-import type { Question, QuestionText } from "@/api/types";
+import type { Question, QuestionDelivery, QuestionReceiver, QuestionText } from "@/api/types";
 import { Markdown } from "@/components/editor";
-import { RelativeTime } from "@/components/relative-time";
+import { RelativeTime, useMinute } from "@/components/relative-time";
 import { Line, Loading } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { FieldLabel } from "@/components/ui/field";
@@ -18,6 +18,7 @@ import { useDraft } from "@/hooks/use-draft";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
+import { formatDateTime, formatRelative } from "@/lib/format";
 import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import type { Lookup } from "../lookup";
@@ -33,12 +34,104 @@ const knownClosedReasons = new Set<NonNullable<Question["closed_reason"]>>([
   "imported",
 ]);
 
+/** Returns explicit receiver rows when a question goes to two or more receivers. */
+export function questionReceivers(
+  question: Pick<Question, "receivers">,
+): readonly QuestionReceiver[] {
+  return question.receivers && question.receivers.length > 1 ? question.receivers : [];
+}
+
+/** Reports whether a multi-receiver question stays open until every eligible receiver answers. */
+export function isWaitForAll(question: Pick<Question, "wait_for" | "receivers">): boolean {
+  return question.wait_for === "all" && questionReceivers(question).length > 1;
+}
+
+/** Formats a delivery notice with its reason and next step in the active language. */
+export function questionDeliveryText(delivery: QuestionDelivery, now = Date.now()): string {
+  if (delivery.state === "unopened") {
+    const tries = delivery.tries ?? 0;
+    return tries === 1
+      ? t("conversations.question.deliveryUnopenedOne")
+      : t("conversations.question.deliveryUnopened", { tries });
+  }
+  const when =
+    delivery.last_used_at !== undefined
+      ? now - delivery.last_used_at < 60_000
+        ? t("conversations.question.deliveryJustNow")
+        : formatRelative(delivery.last_used_at, now)
+      : undefined;
+  if (delivery.reason === "no_connection") {
+    return t("conversations.question.deliveryNoConnection");
+  }
+  if (delivery.reason === "no_hook") {
+    if (delivery.program) {
+      if (when) {
+        return delivery.hook_supported
+          ? t("conversations.question.deliveryNoHookWithHook", {
+              program: delivery.program,
+              when,
+            })
+          : t("conversations.question.deliveryNoHookNoSupport", {
+              program: delivery.program,
+              when,
+            });
+      }
+      return delivery.hook_supported
+        ? t("conversations.question.deliveryNoHookUnusedWithHook", { program: delivery.program })
+        : t("conversations.question.deliveryNoHookUnusedNoSupport", { program: delivery.program });
+    }
+    return when
+      ? t("conversations.question.deliveryNoHookUnnamedActive", { when })
+      : t("conversations.question.deliveryNoHookUnnamed");
+  }
+  if (delivery.reason === "asleep") {
+    if (delivery.program) {
+      return when
+        ? t("conversations.question.deliveryAsleepActive", { program: delivery.program, when })
+        : t("conversations.question.deliveryAsleepUnused", { program: delivery.program });
+    }
+    return when
+      ? t("conversations.question.deliveryAsleepUnnamedActive", { when })
+      : t("conversations.question.deliveryAsleepUnnamed");
+  }
+  return t("conversations.question.deliveryNoSession");
+}
+
+function DeliveryNotice({
+  delivery,
+  className,
+}: {
+  delivery: QuestionDelivery;
+  className?: string;
+}) {
+  useMinute();
+  return (
+    <p
+      data-question-delivery={delivery.state}
+      data-question-delivery-reason={delivery.reason}
+      title={
+        delivery.last_used_at !== undefined ? formatDateTime(delivery.last_used_at) : undefined
+      }
+      className={cn("min-w-0 text-muted-foreground text-xs wrap-anywhere", className)}
+    >
+      {questionDeliveryText(delivery)}
+    </p>
+  );
+}
+
 export interface QuestionPerspective {
+  meId: string;
+  isMulti: boolean;
+  waitAll: boolean;
+  myReceiver: QuestionReceiver | null;
+  myAnswered: boolean;
   isOwnAgentToMe: boolean;
   isAskerSide: boolean;
   waitsForAsker: boolean;
   canAnswer: boolean;
   canAskBack: boolean;
+  canAddNote: boolean;
+  unaskedWaitAll: boolean;
   canCorrect: boolean;
   canMarkSeen: boolean;
   answerMode: "answer" | "reply";
@@ -52,9 +145,15 @@ export function useQuestionPerspective(
 ): QuestionPerspective {
   const account = useAccount();
   const findUser = useFindUser(workspaceId);
+  const receivers = questionReceivers(question);
+  const isMulti = receivers.length > 1;
+  const waitAll = isMulti && question.wait_for === "all";
   const waitsForAsker = question.state === "open" && Boolean(question.waits_for_asker);
-  // Only load workspace members when a question is asked back and the asker's owner matters.
-  const { data: members } = useQuery({ ...membersQuery(workspaceId), enabled: waitsForAsker });
+  // Only load workspace members when an ask-back or multi-receiver ownership check matters.
+  const { data: members } = useQuery({
+    ...membersQuery(workspaceId),
+    enabled: waitsForAsker || isMulti,
+  });
 
   return useMemo(() => {
     const byId = new Map(members?.map((member) => [member.user.id, member.user]));
@@ -69,58 +168,122 @@ export function useQuestionPerspective(
 
     const askerOwner = ownerOf(question.asked_by);
     const toUser = question.to_user_id ?? null;
-    const isOwnAgentToMe = Boolean(
-      askerOwner && toUser && askerOwner === toUser && toUser === account.id,
-    );
+    const myReceiver = isMulti ? (receivers.find((r) => r.user_id === account.id) ?? null) : null;
+    const myAnswered = Boolean(myReceiver && myReceiver.answer !== null);
+    const isOwnAgentToMe = isMulti
+      ? Boolean(askerOwner && myReceiver && askerOwner === account.id)
+      : Boolean(askerOwner && toUser && askerOwner === toUser && toUser === account.id);
     const isAskerSide = Boolean(askerOwner && askerOwner === account.id);
 
     let canAnswer = false;
     if (writable && question.state === "open" && question.kind === "question") {
-      if (waitsForAsker) canAnswer = isOwnAgentToMe || isAskerSide;
-      // On an issue everybody who can write may answer, so that an absence blocks nothing.
+      if (waitAll) canAnswer = myReceiver !== null && !myAnswered;
+      else if (waitsForAsker) canAnswer = isOwnAgentToMe || isAskerSide;
+      // On an issue everybody who can write may answer for wait_for "one", so an absence blocks nothing.
+      else if (isMulti) canAnswer = question.issue_id !== null || myReceiver !== null;
       else if (toUser && !question.issue_id) canAnswer = toUser === account.id;
       else canAnswer = true;
     }
 
     const answerMode: "answer" | "reply" = waitsForAsker && !isOwnAgentToMe ? "reply" : "answer";
     const canAskBack = canAnswer && !waitsForAsker && Boolean(question.asked_by);
-    const canCorrect =
+    const canAddNote =
       writable &&
       question.kind === "question" &&
-      question.state === "answered" &&
-      Boolean(question.answered_by && findUser(question.answered_by)?.kind === "agent") &&
-      (question.issue_id !== null || !toUser || toUser === account.id);
-    const canMarkSeen =
-      writable &&
       question.state === "open" &&
-      !question.seen_at &&
-      question.asked_by !== account.id &&
-      (waitsForAsker ? canAnswer : !toUser || toUser === account.id);
+      waitAll &&
+      myAnswered;
+    const unaskedWaitAll =
+      question.kind === "question" &&
+      question.state === "open" &&
+      waitAll &&
+      !waitsForAsker &&
+      myReceiver === null;
+
+    const isAgent = (id: string | null | undefined) =>
+      Boolean(id && (findUser(id)?.kind ?? byId.get(id)?.kind) === "agent");
+    let canCorrect = false;
+    if (writable && question.kind === "question") {
+      if (waitAll) {
+        canCorrect =
+          (question.state === "open" || question.state === "answered") &&
+          Boolean(
+            myReceiver &&
+              myReceiver.answer !== null &&
+              isAgent(myReceiver.answered_by) &&
+              ownerOf(myReceiver.answered_by) === account.id,
+          );
+      } else if (isMulti) {
+        canCorrect =
+          question.state === "answered" &&
+          Boolean(
+            isAgent(question.answered_by) &&
+              ownerOf(question.answered_by) === account.id &&
+              (question.issue_id !== null || myReceiver !== null),
+          );
+      } else {
+        canCorrect =
+          question.state === "answered" &&
+          Boolean(question.answered_by && findUser(question.answered_by)?.kind === "agent") &&
+          (question.issue_id !== null || !toUser || toUser === account.id);
+      }
+    }
+
+    const canMarkSeen = isMulti
+      ? writable &&
+        question.state === "open" &&
+        question.asked_by !== account.id &&
+        myReceiver !== null &&
+        myReceiver.seen_at === null
+      : writable &&
+        question.state === "open" &&
+        !question.seen_at &&
+        question.asked_by !== account.id &&
+        (waitsForAsker ? canAnswer : !toUser || toUser === account.id);
 
     return {
+      meId: account.id,
+      isMulti,
+      waitAll,
+      myReceiver,
+      myAnswered,
       isOwnAgentToMe,
       isAskerSide,
       waitsForAsker,
       canAnswer,
       canAskBack,
+      canAddNote,
+      unaskedWaitAll,
       canCorrect,
       canMarkSeen,
       answerMode,
     };
-  }, [account.id, findUser, members, question, waitsForAsker, writable]);
+  }, [
+    account.id,
+    findUser,
+    isMulti,
+    members,
+    question,
+    receivers,
+    waitAll,
+    waitsForAsker,
+    writable,
+  ]);
 }
 
 /** Calls POST /questions/{id}/seen once when the question element is actually in view and the tab is visible. */
 export function useQuestionSeen(
-  question: Pick<Question, "id" | "state" | "seen_at">,
+  question: Pick<Question, "id" | "state" | "seen_at" | "receivers">,
   canMarkSeen: boolean,
 ) {
   const [element, setElement] = useState<HTMLElement | null>(null);
   const { mutate } = useMarkQuestionSeen();
   const sentRef = useRef<string | null>(null);
+  const isMulti = questionReceivers(question).length > 1;
+  const alreadySeen = isMulti ? !canMarkSeen : Boolean(question.seen_at);
 
   useEffect(() => {
-    if (!element || !canMarkSeen || question.state !== "open" || question.seen_at) return;
+    if (!element || !canMarkSeen || question.state !== "open" || alreadySeen) return;
     let intersecting = false;
     const maybeSend = () => {
       if (!intersecting || document.visibilityState !== "visible") return;
@@ -141,7 +304,7 @@ export function useQuestionSeen(
       observer.disconnect();
       document.removeEventListener("visibilitychange", maybeSend);
     };
-  }, [canMarkSeen, element, mutate, question.id, question.seen_at, question.state]);
+  }, [alreadySeen, canMarkSeen, element, mutate, question.id, question.state]);
 
   return setElement;
 }
@@ -156,18 +319,273 @@ export function closedQuestionText(question: Pick<Question, "state" | "closed_re
   return t("issues.question.closed");
 }
 
+function questionSummaryText(question: Question, lookup: Pick<Lookup, "user">): string {
+  const receivers = questionReceivers(question);
+  if (receivers.length > 1) {
+    const answeredCount = receivers.filter((r) => r.answer !== null).length;
+    if (question.state === "answered") {
+      if (isWaitForAll(question)) {
+        return answeredCount === receivers.length
+          ? t("issues.question.answeredAll", { count: receivers.length })
+          : t("issues.question.answeredCount", {
+              answered: answeredCount,
+              total: receivers.length,
+            });
+      }
+      return t("issues.question.answeredBy", {
+        name: creditName(lookup.user(question.answered_by), question.answered_name),
+      });
+    }
+    const base = closedQuestionText(question);
+    if (answeredCount > 0) {
+      return `${base} · ${t("issues.question.answeredCount", {
+        answered: answeredCount,
+        total: receivers.length,
+      })}`;
+    }
+    return base;
+  }
+  return question.state === "answered"
+    ? t("issues.question.answeredBy", {
+        name: creditName(lookup.user(question.answered_by), question.answered_name),
+      })
+    : closedQuestionText(question);
+}
+
+/** Semantic list showing each receiver of a multi-receiver question, seen/answered state, and answers. */
+function QuestionReceiversList({
+  question,
+  workspaceId,
+  lookup,
+  meId,
+  canCorrect = false,
+  answerLayout = "default",
+  correcting: controlledCorrecting,
+  correctionSeed: controlledSeed,
+  onCorrectingChange,
+  className,
+}: {
+  question: Question;
+  workspaceId: string;
+  lookup: Pick<Lookup, "user">;
+  meId?: string;
+  canCorrect?: boolean;
+  answerLayout?: "default" | "conversation";
+  correcting?: boolean;
+  correctionSeed?: string | null;
+  onCorrectingChange?: (open: boolean, seed: string | null) => void;
+  className?: string;
+}) {
+  const [localCorrecting, setLocalCorrecting] = useState(false);
+  const [localSeed, setLocalSeed] = useState<string | null>(null);
+  const receivers = questionReceivers(question);
+  if (receivers.length <= 1) return null;
+
+  const waitAll = isWaitForAll(question);
+  const correcting = controlledCorrecting ?? localCorrecting;
+  const correctionSeed = controlledSeed !== undefined ? controlledSeed : localSeed;
+  const setCorrecting = (open: boolean, seed: string | null = null) => {
+    if (onCorrectingChange) {
+      onCorrectingChange(open, seed);
+    } else {
+      setLocalCorrecting(open);
+      setLocalSeed(seed);
+    }
+  };
+
+  return (
+    <ul
+      aria-label={t("issues.question.receiversLabel")}
+      className={cn(
+        "grid min-w-0 divide-y divide-border/70 border-y border-border/70 text-xs",
+        className,
+      )}
+    >
+      {receivers.map((receiver, index) => {
+        const isMine = Boolean(meId && receiver.user_id === meId);
+        const receiverName = receiver.user_id
+          ? creditName(lookup.user(receiver.user_id), null)
+          : t("common.unknownUser");
+        const hasAnswer = receiver.answer !== null;
+        const showAnswer = hasAnswer && (waitAll || question.state !== "open");
+        const Icon = hasAnswer ? Check : receiver.seen_at ? Eye : Clock;
+        const seenPart = receiver.seen_at ? (
+          <>
+            {receiver.seen_by
+              ? t("issues.question.seenBy", {
+                  name: creditName(lookup.user(receiver.seen_by), null),
+                })
+              : t("issues.question.seen")}
+            <span className="whitespace-nowrap">
+              {" · "}
+              <RelativeTime short value={receiver.seen_at} className="tabular-nums" />
+            </span>
+          </>
+        ) : null;
+
+        const statusParts: React.ReactNode[] = [];
+        if (hasAnswer) {
+          statusParts.push(
+            <>
+              {t("issues.question.answeredBy", {
+                name: creditName(lookup.user(receiver.answered_by), null),
+              })}
+              {receiver.answered_at !== null && (
+                <span className="whitespace-nowrap">
+                  {" · "}
+                  <RelativeTime short value={receiver.answered_at} className="tabular-nums" />
+                </span>
+              )}
+            </>,
+          );
+          if (seenPart) statusParts.push(seenPart);
+        } else if (question.state === "open") {
+          statusParts.push(t("issues.question.receiverWaiting"));
+          if (seenPart) statusParts.push(seenPart);
+        } else {
+          statusParts.push(t("issues.question.receiverNotAnswered"));
+          if (seenPart) statusParts.push(seenPart);
+        }
+
+        const allowRowCorrect = waitAll && isMine && hasAnswer && canCorrect;
+
+        return (
+          <li
+            key={receiver.user_id ?? `deleted-${index}`}
+            data-question-receiver={receiver.user_id ?? ""}
+            data-receiver-state={
+              hasAnswer
+                ? "answered"
+                : receiver.seen_at
+                  ? "seen"
+                  : question.state === "open"
+                    ? "waiting"
+                    : "unanswered"
+            }
+            className="grid min-w-0 gap-1 py-2"
+          >
+            <div className="flex min-w-0 items-start gap-1.5">
+              <Icon
+                aria-hidden="true"
+                className={cn(
+                  "mt-px size-3.5 shrink-0",
+                  hasAnswer ? "text-foreground" : "text-muted-foreground",
+                )}
+              />
+              <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                <span className="min-w-0 font-medium text-foreground wrap-anywhere">
+                  {receiverName}
+                  {isMine && (
+                    <span className="font-normal text-muted-foreground">
+                      {` (${t("issues.question.receiverYou")})`}
+                    </span>
+                  )}
+                </span>
+                {statusParts.map((part, partIndex) => (
+                  <span
+                    // biome-ignore lint/suspicious/noArrayIndexKey: fixed receiver status parts
+                    key={partIndex}
+                    className="inline-flex min-w-0 max-w-full items-baseline gap-1.5 text-muted-foreground"
+                  >
+                    <span aria-hidden="true" className="shrink-0">
+                      ·
+                    </span>
+                    <span className="min-w-0 wrap-anywhere">{part}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+            {question.state === "open" && !hasAnswer && !receiver.seen_at && receiver.delivery && (
+              <DeliveryNotice delivery={receiver.delivery} className="pl-5" />
+            )}
+            {showAnswer && (
+              <div className="min-w-0 pl-5 text-foreground text-sm wrap-anywhere [&_p:last-child]:mb-0">
+                <Markdown value={receiver.answer ?? ""} workspaceId={workspaceId} />
+              </div>
+            )}
+            {allowRowCorrect && (
+              <div className="grid min-w-0 gap-2 pl-5">
+                {correcting ? (
+                  <Answers
+                    key={`correct.${question.id}.${correctionSeed ?? ""}`}
+                    question={question}
+                    mode="correct"
+                    layout={answerLayout}
+                    initialText={correctionSeed ?? undefined}
+                    draftKey={correctionSeed !== null ? `answer.${question.id}` : undefined}
+                    onCancel={() => setCorrecting(false, null)}
+                    onSuccess={() => setCorrecting(false, null)}
+                  />
+                ) : (
+                  <>
+                    {question.state === "open" && (
+                      <KeptDraftNotice
+                        questionId={question.id}
+                        canCorrect={canCorrect}
+                        onUseAsCorrection={(draft) => setCorrecting(true, draft)}
+                      />
+                    )}
+                    <div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        edge="start"
+                        className="text-muted-foreground"
+                        onClick={() => setCorrecting(true, null)}
+                      >
+                        {t("issues.question.correct")}
+                      </Button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** Shared calm status line shown identically on issues, chat, and Needs you. */
 export function QuestionStateLine({
   question,
   lookup,
   perspective,
+  workspaceId = "",
+  showReceivers = true,
+  answerLayout = "default",
   className,
 }: {
   question: Question;
   lookup: Pick<Lookup, "user">;
-  perspective: Pick<QuestionPerspective, "waitsForAsker" | "isOwnAgentToMe" | "isAskerSide">;
+  perspective: Pick<QuestionPerspective, "waitsForAsker" | "isOwnAgentToMe" | "isAskerSide"> &
+    Partial<Pick<QuestionPerspective, "meId" | "canCorrect">>;
+  workspaceId?: string;
+  showReceivers?: boolean;
+  answerLayout?: "default" | "conversation";
   className?: string;
 }) {
+  const receivers = questionReceivers(question);
+  const isMulti = receivers.length > 1;
+  if (isMulti && question.state === "open") {
+    return (
+      <div data-question-state-line={question.state} className={cn("grid min-w-0", className)}>
+        {showReceivers && (
+          <QuestionReceiversList
+            question={question}
+            workspaceId={workspaceId}
+            lookup={lookup}
+            meId={perspective.meId}
+            canCorrect={perspective.canCorrect}
+            answerLayout={answerLayout}
+          />
+        )}
+      </div>
+    );
+  }
+
   const parts: React.ReactNode[] = [];
   if (question.state === "open") {
     if (perspective.waitsForAsker) {
@@ -193,32 +611,35 @@ export function QuestionStateLine({
         </>,
       );
     }
-  } else if (question.state === "answered") {
-    parts.push(
-      t("issues.question.answeredBy", {
-        name: creditName(lookup.user(question.answered_by), question.answered_name),
-      }),
-    );
   } else {
-    parts.push(closedQuestionText(question));
+    parts.push(questionSummaryText(question, lookup));
   }
 
   return (
-    <p
-      data-question-state-line={question.state}
-      className={cn(
-        "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-muted-foreground text-xs",
-        className,
+    <div className={cn("grid min-w-0 gap-2", className)}>
+      <p
+        data-question-state-line={question.state}
+        className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-muted-foreground text-xs"
+      >
+        {parts.map((part, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: fixed two-part status sequence
+          <Fragment key={index}>
+            {index > 0 && <span aria-hidden="true">·</span>}
+            <span className="min-w-0 break-words">{part}</span>
+          </Fragment>
+        ))}
+      </p>
+      {isMulti && showReceivers && (
+        <QuestionReceiversList
+          question={question}
+          workspaceId={workspaceId}
+          lookup={lookup}
+          meId={perspective.meId}
+          canCorrect={perspective.canCorrect}
+          answerLayout={answerLayout}
+        />
       )}
-    >
-      {parts.map((part, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: fixed two-part status sequence
-        <Fragment key={index}>
-          {index > 0 && <span aria-hidden="true">·</span>}
-          <span className="min-w-0 break-words">{part}</span>
-        </Fragment>
-      ))}
-    </p>
+    </div>
   );
 }
 
@@ -319,14 +740,116 @@ export function QuestionResult({
   perspective: Pick<
     QuestionPerspective,
     "canCorrect" | "waitsForAsker" | "isOwnAgentToMe" | "isAskerSide"
-  >;
+  > &
+    Partial<Pick<QuestionPerspective, "meId">>;
   showStateLine?: boolean;
   answerLayout?: "default" | "conversation";
 }) {
   const [correcting, setCorrecting] = useState(false);
   const [correctionSeed, setCorrectionSeed] = useState<string | null>(null);
+  const receivers = questionReceivers(question);
+  const isMulti = receivers.length > 1;
+  const waitAll = isWaitForAll(question);
+  const hasReceiverAnswer = receivers.some((r) => r.answer !== null);
 
   if (question.state === "answered") {
+    if (isMulti) {
+      return (
+        <div className="grid min-w-0 gap-2 border-t pt-2 text-sm">
+          {showStateLine && (
+            <QuestionStateLine
+              question={question}
+              lookup={lookup}
+              perspective={perspective}
+              workspaceId={workspaceId}
+              showReceivers={false}
+              answerLayout={answerLayout}
+            />
+          )}
+          <QuestionReceiversList
+            question={question}
+            workspaceId={workspaceId}
+            lookup={lookup}
+            meId={perspective.meId}
+            canCorrect={perspective.canCorrect}
+            answerLayout={answerLayout}
+            correcting={waitAll ? correcting : undefined}
+            correctionSeed={waitAll ? correctionSeed : undefined}
+            onCorrectingChange={
+              waitAll
+                ? (open, seed) => {
+                    setCorrecting(open);
+                    setCorrectionSeed(seed);
+                  }
+                : undefined
+            }
+          />
+          {!hasReceiverAnswer && question.answer && (
+            <div className="min-w-0 wrap-anywhere">
+              <Markdown value={question.answer} workspaceId={workspaceId} />
+            </div>
+          )}
+          {waitAll ? (
+            !correcting && (
+              <KeptDraftNotice
+                questionId={question.id}
+                canCorrect={perspective.canCorrect}
+                onUseAsCorrection={(draft) => {
+                  setCorrectionSeed(draft);
+                  setCorrecting(true);
+                }}
+              />
+            )
+          ) : correcting ? (
+            <Answers
+              key={`correct.${question.id}.${correctionSeed ?? ""}`}
+              question={question}
+              mode="correct"
+              layout={answerLayout}
+              initialText={correctionSeed ?? undefined}
+              draftKey={correctionSeed !== null ? `answer.${question.id}` : undefined}
+              onCancel={() => {
+                setCorrecting(false);
+                setCorrectionSeed(null);
+              }}
+              onSuccess={() => {
+                setCorrecting(false);
+                setCorrectionSeed(null);
+              }}
+            />
+          ) : (
+            <>
+              <KeptDraftNotice
+                questionId={question.id}
+                canCorrect={perspective.canCorrect}
+                onUseAsCorrection={(draft) => {
+                  setCorrectionSeed(draft);
+                  setCorrecting(true);
+                }}
+              />
+              {perspective.canCorrect && (
+                <div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    edge="start"
+                    className="text-muted-foreground"
+                    onClick={() => {
+                      setCorrectionSeed(null);
+                      setCorrecting(true);
+                    }}
+                  >
+                    {t("issues.question.correct")}
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      );
+    }
+
     return (
       <div className="grid min-w-0 gap-2 border-t pt-2 text-sm">
         {showStateLine && (
@@ -388,7 +911,23 @@ export function QuestionResult({
   return (
     <div className="grid min-w-0 gap-2 border-t pt-2">
       {showStateLine && (
-        <QuestionStateLine question={question} lookup={lookup} perspective={perspective} />
+        <QuestionStateLine
+          question={question}
+          lookup={lookup}
+          perspective={perspective}
+          workspaceId={workspaceId}
+          showReceivers={false}
+          answerLayout={answerLayout}
+        />
+      )}
+      {isMulti && (
+        <QuestionReceiversList
+          question={question}
+          workspaceId={workspaceId}
+          lookup={lookup}
+          meId={perspective.meId}
+          answerLayout={answerLayout}
+        />
       )}
       <KeptDraftNotice questionId={question.id} />
     </div>
@@ -400,10 +939,31 @@ export function ForPersonLine({
   question,
   lookup,
 }: {
-  question: Pick<Question, "for_person" | "passed_on_by" | "to_user_id">;
+  question: Pick<Question, "for_person" | "passed_on_by" | "to_user_id" | "wait_for" | "receivers">;
   lookup: Pick<Lookup, "user">;
 }) {
   const account = useAccount();
+  const receivers = questionReceivers(question);
+  if (receivers.length > 1) {
+    const total = receivers.length;
+    const answered = receivers.filter((r) => r.answer !== null).length;
+    const myRow = receivers.find((r) => r.user_id === account.id);
+    let text: string;
+    if (isWaitForAll(question)) {
+      if (myRow && myRow.answer === null) {
+        text = t("issues.question.waitAllYou", { answered, total });
+      } else if (myRow) {
+        text = t("issues.question.waitAllOthers", { answered, total });
+      } else {
+        text = t("issues.question.waitAll", { answered, total });
+      }
+    } else {
+      text = myRow
+        ? t("issues.question.waitOneYou", { count: total })
+        : t("issues.question.waitOne", { count: total });
+    }
+    return <p className="min-w-0 text-muted-foreground text-xs wrap-anywhere">{text}</p>;
+  }
   if (!question.for_person && !question.to_user_id) return null;
   const from = question.passed_on_by ? creditName(lookup.user(question.passed_on_by), null) : null;
   let text: string;
@@ -451,7 +1011,12 @@ export function OpenQuestion({
         <Markdown value={question.body} workspaceId={workspaceId} />
       </div>
       <ForPersonLine question={question} lookup={lookup} />
-      <QuestionStateLine question={question} lookup={lookup} perspective={perspective} />
+      <QuestionStateLine
+        question={question}
+        lookup={lookup}
+        perspective={perspective}
+        workspaceId={workspaceId}
+      />
       {question.explanation && (
         <div className="min-w-0 wrap-anywhere">
           <Markdown value={question.explanation} workspaceId={workspaceId} />
@@ -466,15 +1031,30 @@ export function OpenQuestion({
           mode={perspective.answerMode}
           canAskBack={perspective.canAskBack}
         />
-      ) : !perspective.waitsForAsker && question.options.length > 0 ? (
-        <ul className="grid list-disc gap-1 pl-5">
-          {question.options.map((option) => (
-            <li key={option} className="wrap-anywhere">
-              {option}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      ) : perspective.canAddNote ? (
+        <NoteForm key={question.id} questionId={question.id} />
+      ) : (
+        <>
+          {perspective.unaskedWaitAll && (
+            <p className="text-muted-foreground text-xs">
+              {t(
+                question.issue_id
+                  ? "issues.question.waitAllNotAskedIssue"
+                  : "issues.question.waitAllNotAsked",
+              )}
+            </p>
+          )}
+          {!perspective.waitsForAsker && question.options.length > 0 && (
+            <ul className="grid list-disc gap-1 pl-5">
+              {question.options.map((option) => (
+                <li key={option} className="wrap-anywhere">
+                  {option}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
     </section>
   );
 }
@@ -493,12 +1073,7 @@ export function PastQuestion({
   const textId = useId();
   const perspective = useQuestionPerspective(question, lookup.workspaceId, writable);
   const [before, after] = splitTexts(question);
-  const summary =
-    question.state === "answered"
-      ? t("issues.question.answeredBy", {
-          name: creditName(lookup.user(question.answered_by), question.answered_name),
-        })
-      : closedQuestionText(question);
+  const summary = questionSummaryText(question, lookup);
 
   return (
     <div className="grid grid-cols-1 gap-2">
@@ -554,7 +1129,7 @@ const optionShortcuts = [
 
 /** The ready answers as buttons, and a field for answering, asking back, replying, or correcting. */
 export function Answers({
-  question: { id, options },
+  question,
   mode = "answer",
   canAskBack = false,
   canNote = false,
@@ -582,6 +1157,8 @@ export function Answers({
   /** Closes the correction form without saving. */
   onCancel?: () => void;
 }) {
+  const { id, options } = question;
+  const waitAll = isWaitForAll(question);
   const fieldId = useId();
   const answer = useAnswerQuestion();
   const note = useNoteOnQuestion();
@@ -748,7 +1325,9 @@ export function Answers({
           </div>
           {alreadyAnswered && (
             <p role="alert" className="text-muted-foreground text-xs">
-              {t("issues.question.alreadyAnswered")}
+              {t(
+                waitAll ? "issues.question.alreadyAnsweredYou" : "issues.question.alreadyAnswered",
+              )}
             </p>
           )}
         </form>
@@ -819,7 +1398,7 @@ export function Answers({
         </div>
         {alreadyAnswered && (
           <p role="alert" className="text-muted-foreground text-xs">
-            {t("issues.question.alreadyAnswered")}
+            {t(waitAll ? "issues.question.alreadyAnsweredYou" : "issues.question.alreadyAnswered")}
           </p>
         )}
       </form>

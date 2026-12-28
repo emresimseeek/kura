@@ -30,6 +30,22 @@ export function conversationSenderLabel(
   return personName(user);
 }
 
+export function formatReceiverNames(
+  ids: readonly string[],
+  findUser: (id: string | null | undefined) => MemberUser | undefined,
+  maxShown = 2,
+): string {
+  const names = ids.map((id) => {
+    const user = findUser(id);
+    return user ? personName(user) : t("common.unknownUser");
+  });
+  if (names.length <= maxShown) return names.join(", ");
+  return t("conversations.list.moreReceivers", {
+    names: names.slice(0, maxShown).join(", "),
+    count: names.length - maxShown,
+  });
+}
+
 export function conversationRowHeadline(item: Conversation): string {
   const clean = item.text.replace(/\s+/g, " ").trim();
   if (item.question?.kind === "plan") {
@@ -167,9 +183,24 @@ export function ConversationListPane({
               const sender = findUser(item.from_id);
               const receiver = findUser(item.to_id);
               const senderName = conversationSenderLabel(sender, item.question?.imported_name);
-              const receiverName = receiver ? personName(receiver) : undefined;
+              const receiverIds = item.to_ids && item.to_ids.length > 1 ? item.to_ids : undefined;
+              const receiverOverflow =
+                receiverIds && receiverIds.length > 2 ? receiverIds.length - 2 : 0;
+              const receiverName = receiverIds
+                ? receiverIds
+                    .slice(0, 2)
+                    .map((id) => {
+                      const u = findUser(id);
+                      return u ? personName(u) : t("common.unknownUser");
+                    })
+                    .join(", ")
+                : receiver
+                  ? personName(receiver)
+                  : undefined;
               const subtitle =
-                tab !== "you" && receiverName ? `${senderName} → ${receiverName}` : senderName;
+                (tab !== "you" || Boolean(receiverIds)) && receiverName
+                  ? `${senderName} → ${receiverName}`
+                  : senderName;
               const project = projectsById.get(item.project_id);
               const rightLabel = item.issue?.key ?? project?.name ?? "";
               const time = tab === "finished" ? item.last_at : (item.waits_since ?? item.last_at);
@@ -199,7 +230,12 @@ export function ConversationListPane({
                         />
                       </span>
                       <span className="flex min-w-0 items-baseline gap-2 text-muted-foreground text-xs">
-                        <span className="min-w-0 flex-1 truncate">{subtitle}</span>
+                        <span className="flex min-w-0 flex-1 items-baseline gap-1">
+                          <span className="min-w-0 truncate">{subtitle}</span>
+                          {receiverOverflow > 0 && (
+                            <span className="shrink-0 tabular-nums">+{receiverOverflow}</span>
+                          )}
+                        </span>
                         {tab === "all" && item.waits_since !== null && (
                           <span className="shrink-0 text-foreground">
                             {t("conversations.state.waiting")}

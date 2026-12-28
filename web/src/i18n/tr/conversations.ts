@@ -23,6 +23,7 @@ export const conversations: Translation<typeof english> = {
   "empty.select": "Okumak için bir konuşma seç.",
   "list.label": "Konuşma listesi",
   "list.more": "Daha fazla yükle",
+  "list.moreReceivers": "{names} +{count}",
   "list.back": "Konuşmalara dön",
   "messages.label": "Agent mesajları",
   "messages.earlier": "Önceki mesajları yükle",

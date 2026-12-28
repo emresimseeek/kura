@@ -20,6 +20,7 @@ export const conversations = {
   "empty.select": "Choose a conversation to read it.",
   "list.label": "Conversation list",
   "list.more": "Load more",
+  "list.moreReceivers": "{names} +{count}",
   "list.back": "Back to conversations",
   "messages.label": "Agent messages",
   "messages.earlier": "Load earlier messages",

@@ -19,13 +19,107 @@ import {
 
 const nora = makeUser({ id: "u-nora", name: "Nora" });
 const mia = makeUser({ id: "u-mia", name: "Mia" });
+const alex = makeUser({ id: "u-alex", name: "Alex" });
 const lead = makeUser({ id: "u-lead", name: "Lead", kind: "agent" });
+const noraAgent = makeUser({ id: "a-nora", name: "NoraBot", kind: "agent" });
 
 const users = new Map([
   [nora.id, nora],
   [mia.id, mia],
+  [alex.id, alex],
   [lead.id, lead],
+  [noraAgent.id, noraAgent],
 ]);
+
+const memberList = [
+  {
+    user: {
+      ...nora,
+      owner_id: null,
+      program_of: null,
+      email: "nora@example.com",
+      disabled_at: null,
+      created_at: 1,
+      updated_at: 1,
+      paused_at: null,
+      programs: [],
+      suggested_name: null,
+    },
+    role: "owner" as const,
+    limited: false,
+    project_ids: [],
+  },
+  {
+    user: {
+      ...mia,
+      owner_id: null,
+      program_of: null,
+      email: "mia@example.com",
+      disabled_at: null,
+      created_at: 1,
+      updated_at: 1,
+      paused_at: null,
+      programs: [],
+      suggested_name: null,
+    },
+    role: "member" as const,
+    limited: false,
+    project_ids: [],
+  },
+  {
+    user: {
+      ...alex,
+      owner_id: null,
+      program_of: null,
+      email: "alex@example.com",
+      disabled_at: null,
+      created_at: 1,
+      updated_at: 1,
+      paused_at: null,
+      programs: [],
+      suggested_name: null,
+    },
+    role: "member" as const,
+    limited: false,
+    project_ids: [],
+  },
+  {
+    user: {
+      ...lead,
+      owner_id: alex.id,
+      owner_name: alex.name,
+      program_of: null,
+      email: null,
+      disabled_at: null,
+      created_at: 1,
+      updated_at: 1,
+      paused_at: null,
+      programs: [],
+      suggested_name: null,
+    },
+    role: "member" as const,
+    limited: false,
+    project_ids: [],
+  },
+  {
+    user: {
+      ...noraAgent,
+      owner_id: nora.id,
+      owner_name: nora.name,
+      program_of: null,
+      email: null,
+      disabled_at: null,
+      created_at: 1,
+      updated_at: 1,
+      paused_at: null,
+      programs: [],
+      suggested_name: null,
+    },
+    role: "member" as const,
+    limited: false,
+    project_ids: [],
+  },
+];
 
 const lookup = {
   workspaceId: "ws-1",
@@ -263,4 +357,260 @@ it("renders an open question without options directly with the answer field and 
   );
   await screen.findByText("Which region?");
   expect(screen.queryByRole("list")).not.toBeInTheDocument();
+});
+
+it("shows two receivers with wait_for one, marks seen for the second, and shows who answered what", async () => {
+  setLocale("en");
+  const seenAt = Date.UTC(2026, 0, 15, 10);
+  const r0 = {
+    user_id: nora.id,
+    seen_at: seenAt - 60_000,
+    seen_by: nora.id,
+    answer: null,
+    answered_by: null,
+    answered_at: null,
+    comment_id: null,
+  };
+  const r1 = {
+    user_id: mia.id,
+    seen_at: null,
+    seen_by: null,
+    answer: null,
+    answered_by: null,
+    answered_at: null,
+    comment_id: null,
+    delivery: { state: "no_session" as const, reason: "no_connection" as const },
+  };
+  const q = makeQuestion({
+    id: "q-one-multi",
+    to_user_id: nora.id,
+    wait_for: "one",
+    seen_at: seenAt - 60_000,
+    seen_by: nora.id,
+    receivers: [r0, r1],
+  });
+
+  const callbacks: IntersectionObserverCallback[] = [];
+  class FakeObserver {
+    constructor(cb: IntersectionObserverCallback) {
+      callbacks.push(cb);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal("IntersectionObserver", FakeObserver);
+  const calls = mockApi({
+    "GET /me": makeAccount({ id: mia.id, name: mia.name }),
+    "GET /workspaces/ws-1/members": memberList,
+    "POST /questions/q-one-multi/seen": {
+      ...q,
+      receivers: [r0, { ...r1, seen_at: seenAt, seen_by: mia.id, delivery: null }],
+    },
+  });
+
+  renderWithClient(
+    <Suspense>
+      <OpenQuestion question={q} lookup={lookup} writable />
+    </Suspense>,
+  );
+
+  expect(
+    await screen.findByText("First answer settles it for all 2 · Waits for you"),
+  ).toBeInTheDocument();
+  const list = screen.getByRole("list", { name: "Receivers" });
+  expect(list).toBeInTheDocument();
+  expect(
+    screen.getByText(/The receiver has no connection that can reach this project/),
+  ).toBeInTheDocument();
+  // Second receiver can still answer and mark seen even though question.seen_at is already set.
+  expect(screen.getByLabelText("Or in your own words")).toBeInTheDocument();
+
+  for (const cb of callbacks) {
+    cb([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+  }
+  await waitFor(() => {
+    expect(
+      calls.some((call) => call.method === "POST" && call.path === "/questions/q-one-multi/seen"),
+    ).toBe(true);
+  });
+
+  cleanup();
+  mockApi({
+    "GET /me": makeAccount({ id: mia.id, name: mia.name }),
+    "GET /workspaces/ws-1/members": memberList,
+  });
+  const settled = makeQuestion({
+    ...q,
+    state: "answered",
+    answer: "Use EU",
+    answered_by: nora.id,
+    closed_at: seenAt + 60_000,
+    receivers: [
+      {
+        user_id: nora.id,
+        seen_at: seenAt - 60_000,
+        seen_by: nora.id,
+        answer: "Use EU",
+        answered_by: nora.id,
+        answered_at: seenAt + 60_000,
+        comment_id: null,
+      },
+      {
+        user_id: mia.id,
+        seen_at: seenAt,
+        seen_by: mia.id,
+        answer: null,
+        answered_by: null,
+        answered_at: null,
+        comment_id: null,
+      },
+    ],
+  });
+  const { PastQuestion } = await import("./question");
+  renderWithClient(
+    <Suspense>
+      <PastQuestion question={settled} lookup={lookup} writable />
+    </Suspense>,
+  );
+
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Answered by Nora" }));
+  expect(screen.getByRole("list", { name: "Receivers" })).toBeInTheDocument();
+  expect(screen.getAllByText("Use EU")).toHaveLength(1);
+  expect(screen.getByText(/Not answered/)).toBeInTheDocument();
+  expect(screen.getByText(/Seen by Mia/)).toBeInTheDocument();
+});
+
+it("handles three wait_for all receivers: one answered, own answered with note and agent correction, and not asked", async () => {
+  setLocale("en");
+  const at = Date.UTC(2026, 0, 15, 10);
+  const r0 = {
+    user_id: nora.id,
+    seen_at: at - 60_000,
+    seen_by: nora.id,
+    answer: "EU works for me",
+    answered_by: noraAgent.id,
+    answered_at: at,
+    comment_id: "c1",
+  };
+  const r1 = {
+    user_id: mia.id,
+    seen_at: at - 30_000,
+    seen_by: mia.id,
+    answer: null,
+    answered_by: null,
+    answered_at: null,
+    comment_id: null,
+  };
+  const r2 = {
+    user_id: alex.id,
+    seen_at: null,
+    seen_by: null,
+    answer: null,
+    answered_by: null,
+    answered_at: null,
+    comment_id: null,
+  };
+  const q = makeQuestion({
+    id: "q-all-3",
+    issue_id: "issue-1",
+    to_user_id: nora.id,
+    wait_for: "all",
+    receivers: [r0, r1, r2],
+  });
+
+  // 1. Mia has not answered yet: sees progress, Nora's answer, and her own answer form + Ask back.
+  mockApi({
+    "GET /me": makeAccount({ id: mia.id, name: mia.name }),
+    "GET /workspaces/ws-1/members": memberList,
+  });
+  renderWithClient(
+    <Suspense>
+      <OpenQuestion question={q} lookup={lookup} writable />
+    </Suspense>,
+  );
+  expect(
+    await screen.findByText("Waiting for everyone · 1 of 3 answered · Waits for you"),
+  ).toBeInTheDocument();
+  expect(screen.getByText("EU works for me")).toBeInTheDocument();
+  expect(screen.getByText(/Answered by NoraBot/)).toBeInTheDocument();
+  expect(screen.getByText(/Seen by Mia/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Or in your own words")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Ask back" })).toBeInTheDocument();
+
+  // 2. Nora already answered via her agent while others are missing: answer field gone, note form shown, correction allowed.
+  cleanup();
+  const calls = mockApi({
+    "GET /me": makeAccount({ id: nora.id, name: nora.name }),
+    "GET /workspaces/ws-1/people": [...users.values()],
+    "GET /workspaces/ws-1/members": memberList,
+    "POST /questions/q-all-3/answer": {
+      ...q,
+      receivers: [{ ...r0, answer: "US actually", answered_by: nora.id }, r1, r2],
+    },
+  });
+  renderWithClient(
+    <Suspense>
+      <OpenQuestion question={q} lookup={lookup} writable />
+    </Suspense>,
+  );
+  expect(
+    await screen.findByText("Waiting for everyone · 1 of 3 answered · You answered"),
+  ).toBeInTheDocument();
+  expect(screen.queryByLabelText("Or in your own words")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Add a message")).toBeInTheDocument();
+
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Correct answer" }));
+  const corrInput = screen.getByLabelText("Corrected answer");
+  await user.type(corrInput, "US actually");
+  await user.click(screen.getByRole("button", { name: "Save correction" }));
+  await waitFor(() => {
+    expect(
+      calls.some(
+        (c) =>
+          c.method === "POST" &&
+          c.path === "/questions/q-all-3/answer" &&
+          (c.body as { answer?: string })?.answer === "US actually",
+      ),
+    ).toBe(true);
+  });
+
+  // 3. Unasked viewer on an issue sees no field and is pointed to comments.
+  cleanup();
+  const outsider = makeUser({ id: "u-out", name: "Sam" });
+  mockApi({
+    "GET /me": makeAccount({ id: outsider.id, name: outsider.name }),
+    "GET /workspaces/ws-1/members": memberList,
+  });
+  renderWithClient(
+    <Suspense>
+      <OpenQuestion question={q} lookup={lookup} writable />
+    </Suspense>,
+  );
+  expect(
+    await screen.findByText(
+      "Only the asked people can answer this question. Write a comment on the issue instead.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByLabelText("Or in your own words")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Add a message")).not.toBeInTheDocument();
+
+  // 4. Unasked viewer on a standalone question in Turkish sees the standalone notice.
+  cleanup();
+  setLocale("tr");
+  mockApi({
+    "GET /me": makeAccount({ id: outsider.id, name: outsider.name, locale: "tr" }),
+    "GET /workspaces/ws-1/members": memberList,
+  });
+  renderWithClient(
+    <Suspense>
+      <OpenQuestion question={{ ...q, issue_id: null }} lookup={lookup} writable />
+    </Suspense>,
+  );
+  expect(
+    await screen.findByText("Bu soruyu yalnızca sorulan kişiler yanıtlayabilir."),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("list", { name: "Alıcılar" })).toBeInTheDocument();
 });

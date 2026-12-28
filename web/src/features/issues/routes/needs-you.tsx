@@ -39,6 +39,8 @@ import { AgentActions } from "../detail/agent-actions";
 import { PlanDecision, PlanText } from "../detail/plan";
 import {
   Answers,
+  ForPersonLine,
+  NoteForm,
   QuestionResult,
   QuestionStateLine,
   QuestionTexts,
@@ -317,7 +319,13 @@ function NeedQuestionRow({
         <div className="min-w-0 font-medium wrap-anywhere">
           <Markdown value={question.body} workspaceId={workspace.id} />
         </div>
-        <QuestionStateLine question={question} lookup={lookup} perspective={perspective} />
+        {perspective.isMulti && <ForPersonLine question={question} lookup={lookup} />}
+        <QuestionStateLine
+          question={question}
+          lookup={lookup}
+          perspective={perspective}
+          workspaceId={workspace.id}
+        />
         {question.explanation && (
           <div className="min-w-0 wrap-anywhere">
             <Markdown value={question.explanation} workspaceId={workspace.id} />
@@ -332,15 +340,30 @@ function NeedQuestionRow({
             canAskBack={perspective.canAskBack}
             onSuccess={onAnswered}
           />
-        ) : !perspective.waitsForAsker && question.options.length > 0 ? (
-          <ul className="grid list-disc gap-1 pl-5">
-            {question.options.map((option) => (
-              <li key={option} className="wrap-anywhere">
-                {option}
-              </li>
-            ))}
-          </ul>
-        ) : null}
+        ) : perspective.canAddNote ? (
+          <NoteForm key={question.id} questionId={question.id} />
+        ) : (
+          <>
+            {perspective.unaskedWaitAll && (
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  question.issue_id
+                    ? "issues.question.waitAllNotAskedIssue"
+                    : "issues.question.waitAllNotAsked",
+                )}
+              </p>
+            )}
+            {!perspective.waitsForAsker && question.options.length > 0 && (
+              <ul className="grid list-disc gap-1 pl-5">
+                {question.options.map((option) => (
+                  <li key={option} className="wrap-anywhere">
+                    {option}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
       </div>
     </li>
   );
@@ -538,7 +561,13 @@ function NeedIssueQuestion({
       <div className="min-w-0 font-medium wrap-anywhere">
         <Markdown value={question.body} workspaceId={workspaceId} />
       </div>
-      <QuestionStateLine question={question} lookup={lookup} perspective={perspective} />
+      {perspective.isMulti && <ForPersonLine question={question} lookup={lookup} />}
+      <QuestionStateLine
+        question={question}
+        lookup={lookup}
+        perspective={perspective}
+        workspaceId={workspaceId}
+      />
       {question.explanation && (
         <div className="min-w-0 wrap-anywhere">
           <Markdown value={question.explanation} workspaceId={workspaceId} />
@@ -554,15 +583,30 @@ function NeedIssueQuestion({
           onSend={onSend}
           onSuccess={onAnswered}
         />
-      ) : !perspective.waitsForAsker && question.options.length > 0 ? (
-        <ul className="grid list-disc gap-1 pl-5">
-          {question.options.map((option) => (
-            <li key={option} className="wrap-anywhere">
-              {option}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      ) : perspective.canAddNote ? (
+        <NoteForm key={question.id} questionId={question.id} />
+      ) : (
+        <>
+          {perspective.unaskedWaitAll && (
+            <p className="text-muted-foreground text-xs">
+              {t(
+                question.issue_id
+                  ? "issues.question.waitAllNotAskedIssue"
+                  : "issues.question.waitAllNotAsked",
+              )}
+            </p>
+          )}
+          {!perspective.waitsForAsker && question.options.length > 0 && (
+            <ul className="grid list-disc gap-1 pl-5">
+              {question.options.map((option) => (
+                <li key={option} className="wrap-anywhere">
+                  {option}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
     </div>
   );
 }

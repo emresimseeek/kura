@@ -312,4 +312,72 @@ describe("Needs you questions", () => {
       screen.getByText("This question changed while you were writing. Your text is kept:"),
     ).toBeInTheDocument();
   });
+
+  it("shows all receivers and prior answers on a wait_for all question in Needs you", async () => {
+    const at = Date.UTC(2026, 0, 15, 10);
+    const r0 = {
+      user_id: other.id,
+      seen_at: at - 60_000,
+      seen_by: other.id,
+      answer: "EU looks right",
+      answered_by: other.id,
+      answered_at: at,
+      comment_id: null,
+    };
+    const r1 = {
+      user_id: owner.id,
+      seen_at: null,
+      seen_by: null,
+      answer: null,
+      answered_by: null,
+      answered_at: null,
+      comment_id: null,
+    };
+    const q = makeStandaloneQuestion({
+      id: "q-multi-need",
+      to_user_id: other.id,
+      wait_for: "all",
+      receivers: [r0, r1],
+    });
+    const calls = setup(
+      { total: 1, items: [], questions: [q], github: [], agents: [] },
+      {
+        "POST /questions/q-multi-need/answer": {
+          ...q,
+          state: "answered",
+          answer: "US",
+          answered_by: owner.id,
+          receivers: [
+            r0,
+            {
+              ...r1,
+              answer: "US",
+              answered_by: owner.id,
+              answered_at: at + 60_000,
+            },
+          ],
+        },
+      },
+    );
+
+    renderApp("/w/acme/needs-you");
+    expect(
+      await screen.findByText("Waiting for everyone · 1 of 2 answered · Waits for you"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Receivers" })).toBeInTheDocument();
+    expect(screen.getByText("EU looks right")).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "US" }));
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (call) =>
+            call.method === "POST" &&
+            call.path === "/questions/q-multi-need/answer" &&
+            JSON.stringify(call.body) === JSON.stringify({ answer: "US" }),
+        ),
+      ).toBe(true);
+    });
+  });
 });

@@ -794,7 +794,7 @@ export function useMarkQuestionSeen() {
   return useMutation({
     mutationFn: (id: string) => api.post<Question>(`/questions/${id}/seen`),
     onSuccess: (updated) => {
-      if (!updated.seen_at || isLive()) return;
+      if ((!updated.seen_at && !updated.receivers?.some((r) => r.seen_at)) || isLive()) return;
       void queryClient.invalidateQueries({ queryKey: ["issue"] });
       void queryClient.invalidateQueries({ queryKey: ["talks"] });
       void queryClient.invalidateQueries({ queryKey: ["workspace"] });
