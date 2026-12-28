@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- A large HTML wiki page opens about twice as fast. Its plain text for printing was read out of the whole page at every opening, before the frame was loaded. Now only a print does that.
+
 ## [2.5.4] - 2026-12-28
 
 **When you update:**
