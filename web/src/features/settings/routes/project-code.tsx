@@ -460,7 +460,7 @@ function Repo({
             giver ? t("git.repo.followOther", { name: giver }) : t("git.repo.followHint")
           }
           checked={repo.follows_releases}
-          disabled={fixed || gone || giver !== undefined}
+          disabled={!manage || gone || giver !== undefined}
           onChange={(follows_releases) => change({ follows_releases })}
         />
         <FieldGroup>
@@ -495,7 +495,7 @@ function Repo({
         </FieldGroup>
         <IssuesRow
           repo={repo}
-          disabled={fixed || gone}
+          disabled={!manage || gone}
           onTake={() => setOpen("issues")}
           onChange={(follows_issues) => change({ follows_issues })}
         />
