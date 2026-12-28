@@ -49,7 +49,7 @@ func TestHTMLPageHeadersAndRights(t *testing.T) {
 
 		for _, dest := range []string{"iframe", ""} {
 			rec := get(prefix+"/html-pages/"+p.ID, w.tokens["Vera"], dest)
-			if rec.Code != 200 || rec.Body.String() != doc {
+			if rec.Code != 200 || rec.Body.String() != doc+htmlLinks {
 				t.Fatalf("GET html-page (dest=%q) = %d %q", dest, rec.Code, rec.Body.String())
 			}
 			if got := rec.Header().Get("Content-Security-Policy"); got != wantCSP {

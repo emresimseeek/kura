@@ -135,8 +135,17 @@ func TestFollowMergeCleanAndConflict(t *testing.T) {
 
 // The work directory of the issue stays after its job. A merge made meanwhile must reach its files
 // before anything is committed there, or the next job would take the merge back.
+// The branch moves at the remote, and the next job of the author begins. Whatever happened to the
+// branch in between, its old files must not be committed on top and take the merge back.
 func TestFollowMergeKeepsIdleWorktree(t *testing.T) {
 	t.Parallel()
+	t.Run("nothing between", func(t *testing.T) { t.Parallel(); testIdleWorktree(t, "") })
+	t.Run("a review between", func(t *testing.T) { t.Parallel(); testIdleWorktree(t, "review") })
+	t.Run("the branch went ahead alone", func(t *testing.T) { t.Parallel(); testIdleWorktree(t, "ahead") })
+}
+
+func testIdleWorktree(t *testing.T, between string) {
+	t.Helper()
 	const tok = "ghs_follow_tok"
 	ctx := context.Background()
 	srv := newGitHTTPServer(t, tok)
@@ -189,6 +198,27 @@ func TestFollowMergeKeepsIdleWorktree(t *testing.T) {
 	})
 	if err != nil || followed.Status != "merged" {
 		t.Fatalf("got %+v, %v", followed, err)
+	}
+
+	switch between {
+	case "review":
+		review, err := m.Prepare(ctx, PrepareRequest{
+			RepoName: "acme/idle", CloneURL: srv.url("acme/idle"), DefaultBranch: "main",
+			Branch: "kura/kur-11", IssueID: "issue-11", IssueKey: "KUR-11", WorktreeKey: "KUR-11-review", ReadOnly: true, ReadToken: tok,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.ResetWorktree(ctx, ResetRequest{
+			RepoName: "acme/idle", DefaultBranch: "main", Branch: "kura/kur-11", IssueID: "issue-11", IssueKey: "KUR-11", WorktreeKey: "KUR-11-review",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(review.WorktreeDir, "other.txt")); err != nil {
+			t.Fatalf("the reviewer does not see the merge: %v", err)
+		}
+	case "ahead":
+		runPlainGit(t, repoPath, "update-ref", "refs/heads/kura/kur-11", "refs/remotes/origin/kura/kur-11")
 	}
 
 	again := prepare()
