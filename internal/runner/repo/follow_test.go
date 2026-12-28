@@ -142,6 +142,8 @@ func TestFollowMergeKeepsIdleWorktree(t *testing.T) {
 	t.Run("nothing between", func(t *testing.T) { t.Parallel(); testIdleWorktree(t, "") })
 	t.Run("a review between", func(t *testing.T) { t.Parallel(); testIdleWorktree(t, "review") })
 	t.Run("the branch went ahead alone", func(t *testing.T) { t.Parallel(); testIdleWorktree(t, "ahead") })
+	t.Run("a copy of an older runner", func(t *testing.T) { t.Parallel(); testIdleWorktree(t, "unrecorded") })
+	t.Run("a copy of an older runner with work", func(t *testing.T) { t.Parallel(); testIdleWorktree(t, "unrecorded work") })
 }
 
 func testIdleWorktree(t *testing.T, between string) {
@@ -217,8 +219,20 @@ func testIdleWorktree(t *testing.T, between string) {
 		if _, err := os.Stat(filepath.Join(review.WorktreeDir, "other.txt")); err != nil {
 			t.Fatalf("the reviewer does not see the merge: %v", err)
 		}
-	case "ahead":
+	case "ahead", "unrecorded", "unrecorded work":
 		runPlainGit(t, repoPath, "update-ref", "refs/heads/kura/kur-11", "refs/remotes/origin/kura/kur-11")
+	}
+	if strings.HasPrefix(between, "unrecorded") {
+		// Runners before 2.5.4 did not write down which commit a copy holds.
+		if err := m.noteWorktreeHead(first.WorktreeKey, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	work := between == "unrecorded work"
+	if work {
+		if err := os.WriteFile(filepath.Join(first.WorktreeDir, "work.txt"), []byte("work\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	again := prepare()
@@ -234,7 +248,11 @@ func testIdleWorktree(t *testing.T, between string) {
 	if _, err := os.Stat(filepath.Join(again.WorktreeDir, "other.txt")); err != nil {
 		t.Fatalf("the merge did not reach the work directory: %v", err)
 	}
-	if head := strings.TrimSpace(runPlainGit(t, repoPath, "rev-parse", "refs/heads/kura/kur-11")); head != followed.HeadOID {
+	if work {
+		if got := runPlainGit(t, repoPath, "ls-tree", "--name-only", "refs/heads/kura/kur-11", "other.txt", "work.txt"); got != "other.txt\nwork.txt\n" {
+			t.Fatalf("the branch holds %q, want the merge and the work", got)
+		}
+	} else if head := strings.TrimSpace(runPlainGit(t, repoPath, "rev-parse", "refs/heads/kura/kur-11")); head != followed.HeadOID {
 		t.Fatalf("the branch is at %s, want the merge %s", head, followed.HeadOID)
 	}
 }
