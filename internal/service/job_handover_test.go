@@ -494,6 +494,7 @@ func TestHandoverConcurrentWithRunnerHandoff(t *testing.T) {
 			{"answered", true},
 			{"agent_message", true},
 			{jobReasonReview, false},
+			{jobReasonMerge, false},
 		} {
 			t.Run(tc.reason, func(t *testing.T) {
 				each(t, func(t *testing.T, e *env) {
@@ -502,6 +503,12 @@ func TestHandoverConcurrentWithRunnerHandoff(t *testing.T) {
 					ada := e.join("Ada", "member")
 					if tc.reason == jobReasonReview {
 						must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewerID: &f.bot.UserID}))(t)
+					} else if tc.reason == jobReasonMerge {
+						must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+							AgentsRights: ptr(rightsFull),
+							AgentsMerge:  ptr(mergeTopAgent),
+						}))(t)
+						must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID, Duty: dutyWorks}))(t)
 					}
 					is := e.issue("Race "+tc.reason, IssueInput{StatusID: ptr(e.p.status("Todo"))})
 					must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
