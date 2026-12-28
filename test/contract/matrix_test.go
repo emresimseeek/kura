@@ -1172,7 +1172,7 @@ func TestUnknownIDs(t *testing.T) {
 			if e.key() == "GET /issues/{issue}" {
 				unknown = append(unknown, "ZZZZZ-999999")
 			}
-		case "n":
+		case "n", "number":
 			unknown = []string{"999999"}
 		}
 		// All parameters are unknown at first, then only the last one.
