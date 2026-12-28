@@ -278,6 +278,7 @@ export default function InboxRoute() {
           {(item) => {
             const isUnread = item.read_at === null;
             const byCode = item.event.kind === "repository.moved";
+            const projectQuiet = item.event.kind === "agent.quiet" && item.event.issue_id === null;
             const reminder = item.event.kind === "reminder";
             const time = noticeTime(item);
             const about = subjectOf(item);
@@ -328,9 +329,13 @@ export default function InboxRoute() {
                           item.key,
                           item.details
                             ? noticeText(item.details, item.event.kind)
-                            : [item.actor && personName(item.actor), notificationText(item)]
-                                .filter(Boolean)
-                                .join(" "),
+                            : projectQuiet
+                              ? [notificationText(item), item.actor && personName(item.actor)]
+                                  .filter(Boolean)
+                                  .join(" · ")
+                              : [item.actor && personName(item.actor), notificationText(item)]
+                                  .filter(Boolean)
+                                  .join(" "),
                           !filter && workspaces.length > 1 && from?.name,
                         ]
                           .filter(Boolean)

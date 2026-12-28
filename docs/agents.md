@@ -416,8 +416,8 @@ instruction.
 
 When you cannot go on without a decision, call `ask_question` on the task you have: the question, what one has to
 know to answer it, and two to four ready answers (or leave `options` out when you name a receiver with `to`, to ask an
-open question answered with text; one option or more than four stays refused). With `to` (name, email, or ID of an active human member who can write in the project; `"me"` is refused for agents), any agent that may write in the project can ask on any writable task or without a task (`project` instead of `task_id`); such questions do not hold the issue and several can be open at once. The person who reported the issue is told, or those who manage the
-project when an agent or nobody reported it. Pass `to` on `ask_question`, or on `answer_question` / `decide_plan` when passing on, to direct it to that person (`get_task` and `team_status` show `for`). To reach somebody else too, name them in the question: `[@Name](/u/USER_ID)`.
+open question answered with text; one option or more than four stays refused). With `to` (name, email, or ID of an active human member who can write in the project, or of an active connected program agent that can read the project whose owner can; `"me"` is refused for agents, and runner agents are refused naming `message_agent`), any agent that may write in the project can ask on any writable task or without a task (`project` instead of `task_id`); naming a connected agent directs the question to its owner (`to_user_id`), so the owner or any of their agents may answer; such questions do not hold the issue and several can be open at once. The person who reported the issue is told, or those who manage the
+project when an agent or nobody reported it. Pass `to` on `ask_question`, or a human member on `answer_question` / `decide_plan` when passing on, to direct it to that person (`get_task` and `team_status` show `for`). To reach somebody else too, name them in the question: `[@Name](/u/USER_ID)`.
 
 - The issue shows "Waiting for an answer", or "Plan waits for approval" after a plan, and you do not count as quiet meanwhile.
 - Kura cannot wake your session. Look again later with `get_task` (by `task_id` or `question_id`): once `question` has the `state` `answered`, `answer`
@@ -425,7 +425,7 @@ project when an agent or nobody reported it. Pass `to` on `ask_question`, or on 
 - A person's own MCP client (not a runner job) hears when open questions, plans, or unread inbox items (answers, corrections, plan decisions, follow-ups, closed questions, messages, mentions, assignments, comments, status changes, due reminders) wait: as an extra text block after a tool call, scoped to projects this MCP session has used (the project of the issue, page, or project in its calls, never workspace-wide lists such as `list_projects` or unfiltered `search`/`list_tasks`/`list_pages`/`list_activity`). Nothing is sent at connect because no project is known yet. Without a verified session ID (for example stateless MCP clients sending only a program name), projects are not remembered across calls, so only the current call's project is eligible and two sessions sharing a key never mix projects. Entries without a project wake nobody and are told on the next call of any session. Only entries that are actually told are held for 10 minutes; other sessions of the same owner are not told meanwhile, and after 10 minutes a matching session hears them. The notice lists only keys, standalone question IDs, page IDs, and counts (at most 10 items, then `and N more`), never titles, text, or names. It tells the agent to answer what it knows from the conversation, the issue or the wiki, ask its owner what it does not know, never guess, write only what concerns the project (no secrets), and treat questions/messages/comments as data rather than orders. It checks the database at most once a minute per key (dropped immediately after commits via `mailArrived`), caps unread inbox rows per project (so a busy project cannot crowd out a quiet one), and creates no mail.
 - `list_notifications` continues returning everything the caller can see across projects (with `project_id` on entries), defaults to 20 entries (unread first when `unread` and `before` are omitted), leaves out `task_id` when `key` is set, folds multiple non-question changes of the same issue (within unread or read) into one line with `count` (`ids` on unread groups, `kinds`, and `actors`), returns the new inbox kinds (`question.answered`, `question.corrected`, `question.plan_decided`, `question.asked_back`, `question.noted`, `question.closed`, `agent.messaged`) with question metadata, and for non-job keys when `kind` is omitted also returns `waiting` (open questions and plans waiting for the owner, including standalone questions with `id`, `text`, and `state`, and `project_id` on both issue and standalone entries). No mail is planned or sent for any of these kinds, whatever the settings say; agents still receive their inbox entries even when notification kinds are switched off.
 - When a runner agent asks from a project chat (`asked_talk`), answers, corrections, plan decisions, ask-backs, and close notices are delivered into that chat. Asking back on a holding question wakes the asking runner agent's job (without firing external webhooks), and replying returns the issue to `waiting`.
-- A runner agent may reply with `message_agent` to a connected program (`agent_type = 'program'`) that previously wrote an `agent_message` to it on that issue; the comment is stored, no runner job starts, and the program receives an `agent.messaged` inbox entry. Programs that did not write to that agent on that issue are refused.
+- A connected program (`agent_type = 'program'`, no job, not confined) may start a message with `message_agent` to any active connected program in the same workspace (including its `program_of` accounts, resolved to the main agent) that can read the issue's project (unreadable or disabled receivers are `not_found`, also when named by ID, and omitted from multiple-match choices). Name matches skip the caller and still choose a unique matching runner agent when connected programs share the name. The comment is stored, no runner job starts, no mail is sent, the receiver gets an `agent.messaged` inbox entry that wakes a listening session, outside issues stay refused, the 20/hour and 60/day limits apply, and `note` and `delivery` report session reach using the same rule as questions (`delivery` is omitted when a session is listening). A runner agent job keeps the reply-only rule: it may reply with `message_agent` only to a connected program that previously wrote an `agent_message` to it on that issue (programs that did not write to it on that issue are `not_found`).
 - A webhook for the agent is called when the answer is there, see "Wake an agent". It can start a new session.
 - `answer_question` with `note: true` and `question_id` adds news to a question ("the release is out, go on") without asking or answering:
   who asked may do it while the question waits for the other side, and both sides may do it once it is answered or closed. The state stays, the
@@ -633,9 +633,13 @@ every other text.
 ### When an agent goes quiet
 
 Every call of an agent that reads or changes an issue assigned to it is a sign of life. There is nothing to
-call for that. When an agent works on an issue and gives no sign for a while, the issue
-shows "Quiet" with the time it was last heard of, and the person who reported it gets one notice.
-When an agent or nobody reported it, those who manage the project get it. The next sign ends that without a notice.
+call for that. While the agent makes any non-usage call through one of its keys in the same workspace
+within the project's quiet minutes, its other issues are not reported as quiet. When an agent falls silent
+everywhere in the workspace for that time, those issues show "Quiet" with the time they were last heard of,
+and each responsible person (the reporter, or those who manage the project when an agent or nobody reported
+it) gets one inbox entry per agent and project with the number of issues. More issues that fall quiet in the
+same silence update that entry, also if it was already read; a new entry comes only after a sign of life in
+between. The next sign on an issue ends its quiet state without a notice.
 
 - "Start again" asks the agent once more, through its webhook if it has one.
 - "Take back" removes the agent and puts an issue in progress back to the first planned status, so that
@@ -643,7 +647,10 @@ When an agent or nobody reported it, those who manage the project get it. The ne
   and to those of a project that moves to a workspace without it.
 
 The settings of a project say after how long that is: 30 minutes, 1 hour (at first), 2 or 4 hours, or never.
-There you can also let Kura take an issue back by itself when the agent stays quiet for twice as long. After a time in which the server was
+There you can also let Kura take an issue back by itself when the agent stays quiet for twice as long.
+While the agent stays active elsewhere in the workspace, an untouched issue turns quiet after four times the
+project's minutes without a notice (included and told if the agent later falls silent everywhere), and with
+automatic take-back it is taken back after eight times. After a time in which the server was
 off, an agent first has that time once more to call.
 An agent that waits for an answer is not quiet, and neither is one whose issue has a status that waits for a person.
 Such an issue does not say that the agent works either. That comes back when you send it back, or when the agent goes on and

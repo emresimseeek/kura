@@ -352,4 +352,27 @@ describe("question and agent message notices", () => {
     expect(notificationText(makeNotice("future.unknown_kind"))).toBe("değişiklik yaptı");
     expect(notificationTitle(makeNotice("question.closed", undefined, ""))).toBe("Soru");
   });
+
+  it("formats grouped project-level and legacy issue-level agent.quiet notices", () => {
+    const projectQuiet = (count: string) => {
+      const n = makeNotice("agent.quiet", undefined, "Kura");
+      n.event.project_id = "p-1";
+      n.event.old_value = count;
+      n.event.new_value = "bot-1";
+      return n;
+    };
+    const issueQuiet = makeNotice("agent.quiet", undefined, "Work");
+    issueQuiet.event.issue_id = "i-1";
+    issueQuiet.event.new_value = "bot-1";
+
+    setLocale("en");
+    expect(notificationText(projectQuiet("1"))).toBe("1 quiet issue");
+    expect(notificationText(projectQuiet("3"))).toBe("3 quiet issues");
+    expect(notificationText(issueQuiet)).toBe("its agent has gone quiet");
+
+    setLocale("tr");
+    expect(notificationText(projectQuiet("1"))).toBe("1 sessiz issue");
+    expect(notificationText(projectQuiet("3"))).toBe("3 sessiz issue");
+    expect(notificationText(issueQuiet)).toBe("agent'ından ses çıkmıyor");
+  });
 });

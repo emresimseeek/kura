@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -522,12 +523,31 @@ func projectWith(ctx context.Context, q *store.Q, issueID string) (p Project, er
 
 // Quiet agents
 
+// activeElsewhere reports whether the issue's agent made a non-usage call
+// through any of its keys in the same workspace within times times the project's
+// quiet minutes.
+func activeElsewhere(times, now int64) (string, []any) {
+	// api_key_calls is indexed on (api_key_id, id). Bound id by times the largest
+	// quiet window, using min with store.Now() so tests that move s.clock forward
+	// still see recent calls.
+	minID := store.IDAt(min(now, store.Now()) - times*slices.Max(agentQuietTimes)*time.Minute.Milliseconds())
+	return `EXISTS (SELECT 1 FROM users u
+		JOIN api_keys k ON k.user_id = COALESCE(u.program_of, u.id)
+		JOIN api_key_calls c ON c.api_key_id = k.id
+		WHERE u.id = i.assignee_id AND c.id >= ? AND c.workspace_id = p.workspace_id
+		AND c.action <> '` + reportsUsage + `' AND c.created_at + p.agent_quiet_minutes * ? > ?)`,
+		[]any{minID, times * time.Minute.Milliseconds(), now}
+}
+
 // silent finds issues whose agent is in state and gave no sign of life for times
-// the minutes that its project allows. An unknown one is not counted. While it
-// waited for an answer, or the issue for a person, it had nothing to say, so the
-// time starts again after that: also when the status is gone or belongs to the
-// project that the issue came from, or when somebody took its mark away.
-func silent(state string, times int64, now int64) filter {
+// the minutes that its project allows. An unknown one is not counted. When
+// elsewhere is false, the agent must have made no workspace call within
+// callTimes the project's minutes; when true, it must have made one within that
+// window. While it waited for an answer, or the issue for a person, it had
+// nothing to say, so the time starts again after that: also when the status is
+// gone or belongs to the project that the issue came from, or when somebody took
+// its mark away.
+func silent(state string, times, callTimes, now int64, elsewhere bool) filter {
 	var f filter
 	f.add("i.agent_state = ? AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND p.archived_at IS NULL", state)
 	f.add("p.agent_quiet_minutes > 0 AND i.agent_seen_at IS NOT NULL AND i.agent_seen_at + p.agent_quiet_minutes * ? <= ?", times*time.Minute.Milliseconds(), now)
@@ -538,38 +558,257 @@ func silent(state string, times int64, now int64) filter {
 		AND ev.created_at + p.agent_quiet_minutes * ? > ?)`, times*time.Minute.Milliseconds(), now)
 	f.add(`NOT EXISTS (SELECT 1 FROM events ev WHERE ev.workspace_id = p.workspace_id AND ev.project_id = p.id AND ev.issue_id IS NULL
 		AND ev.field = 'waits_for_person' AND ev.new_value = 'false' AND ev.created_at + p.agent_quiet_minutes * ? > ?)`, times*time.Minute.Milliseconds(), now)
-	if times == 1 {
+	if state == agentWorking {
 		f.add(`NOT EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = i.id AND j.state IN ('queued', 'waiting'))`)
 		f.add(`NOT EXISTS (SELECT 1 FROM agent_jobs j JOIN runners r ON r.id = j.runner_id WHERE j.issue_id = i.id AND j.state = 'running' AND r.last_seen_at >= ?)`, now-runnerMissingAfter.Milliseconds())
 	} else {
 		f.add(`NOT EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = i.id AND j.state IN ('queued', 'running', 'waiting'))`)
 	}
+	cond, args := activeElsewhere(callTimes, now)
+	if elsewhere {
+		f.add(cond, args...)
+	} else {
+		f.add("NOT "+cond, args...)
+	}
 	return f
 }
 
+const (
+	quietLeftBehindMultiplier    = 4
+	takeBackLeftBehindMultiplier = 8
+)
+
 // MarkQuietAgents shows issues whose agent has fallen silent by the given time
-// and tells the people responsible. Where the project wants that, it takes them
+// and tells the people responsible once per agent and project. While an agent is
+// active elsewhere in the workspace, its untouched issues turn quiet later
+// without a notification; if the agent later falls silent everywhere, those
+// issues are included and told too. Where the project wants that, it takes them
 // back later.
 func (s *Service) MarkQuietAgents(ctx context.Context, now time.Time) error {
-	// What an agent did just now is not written yet.
-	if err := s.flushSigns(ctx); err != nil {
+	// Calls and signs made just now may still be waiting in memory.
+	if err := s.FlushCalls(ctx); err != nil {
 		return err
 	}
-	quiet := silent(agentWorking, 1, now.UnixMilli())
-	if err := s.eachSilent(ctx, quiet, func(q *store.Q, p Project, is *Issue) error {
+	nowMs := now.UnixMilli()
+	mark := func(q *store.Q, p Project, is *Issue, notify bool) error {
 		is.AgentState = optional(agentQuiet)
-		if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ? WHERE id = ?`, is.AgentState, now.UnixMilli(), is.ID); err != nil {
+		if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ? WHERE id = ?`, is.AgentState, nowMs, is.ID); err != nil {
 			return err
 		}
-		return s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.quiet").changed("", nil, is.AssigneeID))
+		field := ""
+		if !notify {
+			field = "left_behind"
+		}
+		if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.quiet").changed(field, nil, is.AssigneeID)); err != nil {
+			return err
+		}
+		if !notify || is.AssigneeID == nil {
+			return nil
+		}
+		return s.notifyQuietAgent(ctx, q, p, is, nowMs)
+	}
+	if err := s.eachSilent(ctx, silent(agentWorking, 1, 1, nowMs, false), func(q *store.Q, p Project, is *Issue) error {
+		return mark(q, p, is, true)
 	}); err != nil {
 		return err
 	}
-	gone := silent(agentQuiet, 2, now.UnixMilli())
-	gone.add("p.agent_take_back")
-	// After a time in which the server was off the agent first gets a chance to call.
-	gone.add("i.agent_state_at + p.agent_quiet_minutes * ? <= ?", time.Minute.Milliseconds(), now.UnixMilli())
-	return s.eachSilent(ctx, gone, func(q *store.Q, p Project, is *Issue) error { return s.takeBack(ctx, q, systemActor, p, is, nil) })
+	// Issues that turned quiet while the agent worked elsewhere were not notified
+	// yet. Once the agent falls silent everywhere, tell them (once) and clear the
+	// marker so a deleted notice does not reappear.
+	leftBehindQuiet := silent(agentQuiet, 1, 1, nowMs, false)
+	leftBehindQuiet.add(`(SELECT ev.field FROM events ev WHERE ev.issue_id = i.id AND ev.kind = 'agent.quiet' ORDER BY ev.id DESC LIMIT 1) = 'left_behind'`)
+	if err := s.eachSilent(ctx, leftBehindQuiet, func(q *store.Q, p Project, is *Issue) error {
+		if is.AssigneeID == nil {
+			return nil
+		}
+		if err := q.Exec(ctx, `UPDATE events SET field = '' WHERE id = (SELECT id FROM events WHERE issue_id = ? AND kind = 'agent.quiet' ORDER BY id DESC LIMIT 1) AND field = 'left_behind'`, is.ID); err != nil {
+			return err
+		}
+		return s.notifyQuietAgent(ctx, q, p, is, nowMs)
+	}); err != nil {
+		return err
+	}
+	if err := s.eachSilent(ctx, silent(agentWorking, quietLeftBehindMultiplier, 1, nowMs, true), func(q *store.Q, p Project, is *Issue) error {
+		return mark(q, p, is, false)
+	}); err != nil {
+		return err
+	}
+	takeBack := func(times int64, elsewhere bool) error {
+		gone := silent(agentQuiet, times, 2, nowMs, elsewhere)
+		gone.add("p.agent_take_back")
+		// After a time in which the server was off the agent first gets a chance to call.
+		gone.add("i.agent_state_at + p.agent_quiet_minutes * ? <= ?", time.Minute.Milliseconds(), nowMs)
+		return s.eachSilent(ctx, gone, func(q *store.Q, p Project, is *Issue) error { return s.takeBack(ctx, q, systemActor, p, is, nil) })
+	}
+	if err := takeBack(2, false); err != nil {
+		return err
+	}
+	return takeBack(takeBackLeftBehindMultiplier, true)
+}
+
+// lastAgentSign returns the newest sign of life of agentID in workspaceID: the
+// later of its keys' last non-usage call and its issues' last agent_seen_at.
+func lastAgentSign(ctx context.Context, q *store.Q, workspaceID, agentID string, now int64) (int64, error) {
+	var lastCall, lastSeen *int64
+	minID := store.IDAt(min(now, store.Now()) - keepCalls.Milliseconds())
+	if err := q.Get(ctx, &lastCall, `SELECT MAX(c.created_at) FROM users u
+		JOIN api_keys k ON k.user_id = COALESCE(u.program_of, u.id)
+		JOIN api_key_calls c ON c.api_key_id = k.id
+		WHERE u.id = ? AND c.id >= ? AND c.workspace_id = ? AND c.action <> '`+reportsUsage+`'`,
+		agentID, minID, workspaceID); err != nil {
+		return 0, err
+	}
+	if err := q.Get(ctx, &lastSeen, `SELECT MAX(i.agent_seen_at) FROM issues i
+		JOIN projects pr ON pr.id = i.project_id
+		WHERE pr.workspace_id = ? AND i.assignee_id = ?`, workspaceID, agentID); err != nil {
+		return 0, err
+	}
+	var callAt, seenAt int64
+	if lastCall != nil {
+		callAt = *lastCall
+	}
+	if lastSeen != nil {
+		seenAt = *lastSeen
+	}
+	return max(callAt, seenAt), nil
+}
+
+// notifyQuietAgent adds or updates the single inbox entry for each person
+// responsible for is, keyed by project, agent and the agent's last sign of life.
+func (s *Service) notifyQuietAgent(ctx context.Context, q *store.Q, p Project, is *Issue, nowMs int64) error {
+	agentID := *is.AssigneeID
+	audience, err := s.audience(ctx, q, p.WorkspaceID, p.ID)
+	if err != nil {
+		return err
+	}
+	receivers, err := responsibleFor(ctx, q, is.ID, audience)
+	if err != nil || len(receivers) == 0 {
+		return err
+	}
+	lastSign, err := lastAgentSign(ctx, q, p.WorkspaceID, agentID, nowMs)
+	if err != nil {
+		return err
+	}
+	counts, err := quietCountsFor(ctx, q, p.ID, agentID, audience)
+	if err != nil {
+		return err
+	}
+	people, err := recipients(ctx, q, p.WorkspaceID, receivers)
+	if err != nil {
+		return err
+	}
+	prefix := "agent.quiet:" + p.ID + ":" + agentID + ":"
+	topic := prefix + strconv.FormatInt(lastSign, 10)
+	forUpdate := ""
+	if q.Dialect == store.Postgres {
+		forUpdate = " FOR UPDATE OF n"
+	}
+	notified, added := map[string]bool{}, []string{}
+	for _, person := range people {
+		if !person.wants("assigned", p.ID) {
+			continue
+		}
+		count := max(1, counts[person.ID])
+		countText := strconv.Itoa(count)
+		var existing struct {
+			ID      string `db:"id"`
+			EventID string `db:"event_id"`
+			Topic   string `db:"topic"`
+			ReadAt  *int64 `db:"read_at"`
+			Count   string `db:"old_value"`
+		}
+		// Match by project and agent prefix and keep the stored high-water sign-of-life
+		// time, so finishing, reassigning or taking back the newest issue during a
+		// silence does not split the notice into a second entry.
+		err := q.Get(ctx, &existing, `SELECT n.id, n.event_id, n.topic, n.read_at, COALESCE(e.old_value, '') AS old_value
+			FROM notifications n JOIN events e ON e.id = n.event_id
+			WHERE n.user_id = ? AND SUBSTR(n.topic, 1, ?) = ?
+			ORDER BY n.id DESC LIMIT 1`+forUpdate, person.ID, len(prefix), prefix)
+		if err == nil {
+			if raw, ok := strings.CutPrefix(existing.Topic, prefix); ok {
+				if prevSign, parseErr := strconv.ParseInt(raw, 10, 64); parseErr == nil && lastSign <= prevSign {
+					if existing.Count == countText {
+						continue
+					}
+					if err := q.Exec(ctx, `UPDATE events SET old_value = ? WHERE id = ?`, countText, existing.EventID); err != nil {
+						return err
+					}
+					if existing.ReadAt == nil {
+						if err := q.Exec(ctx, `UPDATE notifications SET id = ?, created_at = ? WHERE id = ?`, store.NewID(), store.Now(), existing.ID); err != nil {
+							return err
+						}
+					}
+					notified[person.ID] = true
+					continue
+				}
+			}
+		} else if !store.NotFound(err) {
+			return err
+		}
+		e := projectEvent(p, "agent.quiet").changed("", &countText, &agentID)
+		if e, err = insertEvent(ctx, q, systemActor, e); err != nil {
+			return err
+		}
+		mail := !noMailEvent(e) && person.ByEmail && person.Address != nil && s.Cfg.SMTPURL != ""
+		if mail {
+			if err := s.planMail(ctx, q, person.ID, e.subject()); err != nil {
+				return err
+			}
+		}
+		if err := q.Insert(ctx, "notifications", "id, user_id, event_id, topic, mail_waits, created_at", store.NewID(), person.ID, e.ID, topic, mail, e.CreatedAt); err != nil {
+			return err
+		}
+		notified[person.ID] = true
+		added = append(added, person.ID)
+	}
+	if len(added) > 0 {
+		if err := s.mailArrivedForUsers(ctx, q, added...); err != nil {
+			return err
+		}
+	}
+	if len(notified) > 0 {
+		m := projectEvent(p, "notification").message()
+		s.publish(q, m, notified)
+	}
+	return nil
+}
+
+// quietCountsFor counts currently quiet open issues of agentID in projectID for
+// each responsible person, following responsibleFor.
+func quietCountsFor(ctx context.Context, q *store.Q, projectID, agentID string, audience map[string]bool) (map[string]int, error) {
+	var rows []struct {
+		Reporter string `db:"reporter"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT COALESCE(u.id, '') AS reporter
+		FROM issues i
+		LEFT JOIN users u ON u.id = i.reporter_id AND u.kind = 'human' AND u.disabled_at IS NULL
+		WHERE i.project_id = ? AND i.assignee_id = ? AND i.agent_state = ?
+		AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM statuses st WHERE st.id = i.status_id AND st.waits_for_person)`,
+		projectID, agentID, agentQuiet); err != nil {
+		return nil, err
+	}
+	counts := map[string]int{}
+	var managers []string
+	managersLoaded := false
+	for _, r := range rows {
+		if r.Reporter != "" && audience[r.Reporter] {
+			counts[r.Reporter]++
+			continue
+		}
+		if !managersLoaded {
+			if err := q.Select(ctx, &managers, `SELECT wm.user_id FROM projects p
+				JOIN workspace_members wm ON wm.workspace_id = p.workspace_id JOIN users u ON u.id = wm.user_id
+				WHERE p.id = ? AND u.kind = 'human' AND u.disabled_at IS NULL AND `+levelSQL+` = ? ORDER BY wm.user_id`, projectID, int(canManage)); err != nil {
+				return nil, err
+			}
+			managersLoaded = true
+		}
+		for _, id := range managers {
+			counts[id]++
+		}
+	}
+	return counts, nil
 }
 
 // eachSilent runs fn for every issue that matches f, each in its own transaction
