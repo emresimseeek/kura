@@ -58,7 +58,7 @@ type Need struct {
 
 const jobWaitingSQL = `EXISTS (SELECT 1 FROM agent_jobs jw WHERE jw.issue_id = i.id AND (jw.state = 'waiting' OR (jw.state = 'queued' AND jw.wait_cause IN ('signed_out', 'program_missing', 'sandbox'))))`
 const jobFailedSQL = `EXISTS (SELECT 1 FROM agent_jobs jf WHERE jf.issue_id = i.id AND jf.state = 'failed' AND NOT EXISTS (SELECT 1 FROM agent_jobs jf2 WHERE jf2.issue_id = i.id AND jf2.id > jf.id))`
-const leadHeldSQL = `EXISTS (SELECT 1 FROM lead_stuck_events lse WHERE lse.issue_id = i.id AND lse.escalated_at IS NULL AND lse.resolved_at IS NULL)`
+const leadHeldSQL = `EXISTS (SELECT 1 FROM lead_stuck_events lse WHERE lse.issue_id = i.id AND lse.cause <> 'blocker_wait' AND lse.escalated_at IS NULL AND lse.resolved_at IS NULL)`
 const leadEscalatedSQL = `EXISTS (SELECT 1 FROM lead_stuck_events lse WHERE lse.issue_id = i.id AND lse.escalated_at IS NOT NULL AND lse.resolved_at IS NULL AND lse.cause = 'review_limit' AND i.agent_state = 'waiting')`
 
 // needReason is why an issue waits, null when it does not. An issue in a status

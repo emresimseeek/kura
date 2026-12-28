@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
+import { useOptimisticMutation } from "./optimistic";
 import type {
   IncompleteCount,
   Project,
@@ -119,11 +120,82 @@ export function useDeleteProjectStandard(projectId: string) {
   );
 }
 
+const markKeys = [
+  ["workspaces"],
+  ["workspace"],
+  ["project"],
+  ["issues"],
+  ["issue"],
+  ["pages"],
+  ["page"],
+] as const;
+
 /** Whether new issues of a project need a start and a due date. */
 export function useRequireDates(projectId: string) {
-  return useStandardChange((required: boolean) =>
-    api.put<ProjectStandard[]>(`/projects/${projectId}/standards/dates`, { required }),
-  );
+  const projectDates = (queryClient: QueryClient, required: boolean) => {
+    const project = queryClient.getQueryData<ProjectDetail>(keys.project(projectId));
+    const shared = Boolean(
+      project &&
+        queryClient
+          .getQueryData<Workspace[]>(keys.workspaces)
+          ?.find((workspace) => workspace.id === project.workspace_id)?.dates_from,
+    );
+    return {
+      dates: (required
+        ? shared
+          ? "inherit"
+          : "on"
+        : shared
+          ? "off"
+          : "inherit") as ProjectDetail["dates"],
+      dates_from: required ? (project?.dates_from ?? Date.now()) : null,
+    };
+  };
+  return useOptimisticMutation<boolean, ProjectStandard[]>({
+    scope: `project-dates:${projectId}`,
+    filters: [
+      { queryKey: keys.project(projectId), exact: true },
+      { queryKey: keys.projectStandards(projectId), exact: true },
+    ],
+    mutationFn: (required) =>
+      api.put<ProjectStandard[]>(`/projects/${projectId}/standards/dates`, { required }),
+    fields: (required, draft, queryClient) => {
+      draft.set<ProjectDetail>(keys.project(projectId), projectDates(queryClient, required));
+      if (!required) {
+        const items =
+          queryClient.getQueryData<ProjectStandard[]>(keys.projectStandards(projectId)) ?? [];
+        for (const item of items) {
+          const nextFields = item.fields.filter(
+            (field) => field !== "start_date" && field !== "due_date",
+          );
+          if (nextFields.length === item.fields.length) continue;
+          draft.setAllSlots<ProjectStandard[], ProjectStandard["fields"]>(
+            { queryKey: keys.projectStandards(projectId), exact: true },
+            `standard:${item.type_id}:fields`,
+            (old) => old.find((entry) => entry.type_id === item.type_id)?.fields,
+            (old, value) => {
+              const index = old.findIndex((entry) => entry.type_id === item.type_id);
+              const current = old[index];
+              if (!current || current.fields === value) return old;
+              const copy = old.slice();
+              copy[index] = { ...current, fields: value };
+              return copy;
+            },
+            nextFields,
+          );
+        }
+      }
+    },
+    applyAnswer: (queryClient, standards, required) => {
+      const next = projectDates(queryClient, required);
+      queryClient.setQueryData<ProjectDetail>(
+        keys.project(projectId),
+        (old) => old && { ...old, ...next },
+      );
+      queryClient.setQueryData(keys.projectStandards(projectId), standards);
+    },
+    invalidate: markKeys,
+  });
 }
 
 /** The same for every project of a workspace. */
@@ -134,9 +206,23 @@ export function useRequireDatesEverywhere(workspaceId: string) {
 }
 
 export function useSwitchWorkspaceStandards(workspaceId: string) {
-  return useStandardChange((standards_enabled: boolean) =>
-    api.patch<Workspace>(`/workspaces/${workspaceId}`, { standards_enabled }),
-  );
+  return useOptimisticMutation<boolean, Workspace>({
+    scope: `workspace-standards:${workspaceId}`,
+    filters: [{ queryKey: keys.workspaces, exact: true }],
+    mutationFn: (standards_enabled) =>
+      api.patch<Workspace>(`/workspaces/${workspaceId}`, { standards_enabled }),
+    // Turning standards on opens a confirmation dialog first; turning them off saves at once.
+    fields: (standards_enabled, draft) => {
+      if (standards_enabled) return;
+      draft.setItem<Workspace>(keys.workspaces, workspaceId, { standards_enabled: false });
+    },
+    applyAnswer: (queryClient, updated) => {
+      queryClient.setQueryData<Workspace[]>(keys.workspaces, (old) =>
+        old?.map((workspace) => (workspace.id === updated.id ? updated : workspace)),
+      );
+    },
+    invalidate: markKeys,
+  });
 }
 
 export function useSwitchProjectStandards(projectId: string) {
