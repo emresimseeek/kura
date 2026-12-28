@@ -132,5 +132,41 @@ func TestSearchTotalHeaderAndAccess(t *testing.T) {
 		if code != 200 || total != "2" || len(hits) != 2 {
 			t.Fatalf("limited bigheader: code=%d total=%q len=%d", code, total, len(hits))
 		}
+
+		// REST search keeps id, issue_id/page_id, key, and project_id even when filtered to one project.
+		pg := must(w.s.CreatePage(ctx, w.owner, p.SpaceID, service.NewPageInput{Title: "Restshape", Body: ptr("restshape body")}))(w.t)
+		getRaw := func(query string) []map[string]any {
+			req := httptest.NewRequest("GET", prefix+"/workspaces/"+w.ws+"/search?"+query, nil)
+			req.Header.Set("Authorization", "Bearer "+ownTok)
+			rec := httptest.NewRecorder()
+			w.ServeHTTP(rec, req)
+			if rec.Code != 200 {
+				t.Fatalf("REST search %s returned %d: %s", query, rec.Code, rec.Body.String())
+			}
+			var rows []map[string]any
+			must(0, json.Unmarshal(rec.Body.Bytes(), &rows))(w.t)
+			return rows
+		}
+		issueRows := getRaw("q=headerprobe&project_id=" + p.ID + "&kind=issue")
+		if len(issueRows) != 2 {
+			t.Fatalf("REST issue search got %d rows, want 2", len(issueRows))
+		}
+		var taskRow map[string]any
+		for _, r := range issueRows {
+			if r["id"] == is1.ID {
+				taskRow = r
+			}
+		}
+		if taskRow == nil || taskRow["issue_id"] != is1.ID || taskRow["key"] != is1.Key || taskRow["project_id"] != p.ID {
+			t.Fatalf("REST task hit changed: %v", taskRow)
+		}
+		commentRows := getRaw("q=headerprobe&project_id=" + p.ID + "&kind=comment")
+		if len(commentRows) != 1 || commentRows[0]["id"] == nil || commentRows[0]["issue_id"] != is1.ID || commentRows[0]["key"] != is1.Key || commentRows[0]["project_id"] != p.ID {
+			t.Fatalf("REST comment hit changed: %v", commentRows)
+		}
+		pageRows := getRaw("q=restshape&project_id=" + p.ID + "&kind=page")
+		if len(pageRows) != 1 || pageRows[0]["id"] != pg.ID || pageRows[0]["page_id"] != pg.ID || pageRows[0]["project_id"] != p.ID {
+			t.Fatalf("REST page hit changed: %v", pageRows)
+		}
 	})
 }
