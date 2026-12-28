@@ -595,7 +595,7 @@ func (s *Service) waitingQuestionsFor(ctx context.Context, a Actor) ([]waitingQu
 		TextCount int `db:"text_count"`
 	}
 	if err := q.Select(ctx, &heldRows, `SELECT x.id, x.kind, p.key || '-' || i.number AS issue_key, COALESCE(x.project_id, i.project_id) AS project_id,
-			(SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = x.id) AS text_count
+			`+questionTextCountsForReceiversSQL("x")+` AS text_count
 		FROM issues i `+needJoins+`
 		WHERE `+f.String()+`
 		ORDER BY CASE x.kind WHEN 'question' THEN 0 ELSE 1 END, x.created_at, i.rank, i.id, x.id`, f.args...); err != nil {
@@ -651,7 +651,7 @@ func questionTextCounts(ctx context.Context, q *store.Q, ids []string) (map[stri
 		QuestionID string `db:"question_id"`
 		N          int    `db:"n"`
 	}
-	if err := q.SelectIn(ctx, &rows, `SELECT question_id, COUNT(*) AS n FROM question_texts WHERE question_id IN (?) GROUP BY question_id`, uniqueNonEmpty(ids)); err != nil {
+	if err := q.SelectIn(ctx, &rows, `SELECT x.id AS question_id, `+questionTextCountsForReceiversSQL("x")+` AS n FROM questions x WHERE x.id IN (?)`, uniqueNonEmpty(ids)); err != nil {
 		return nil, err
 	}
 	for _, r := range rows {

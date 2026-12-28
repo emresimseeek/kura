@@ -18,21 +18,28 @@ import (
 type QuestionInput struct {
 	Body        string   `json:"body,omitempty" doc:"The question, in Markdown"`
 	Explanation string   `json:"explanation,omitempty" doc:"What one has to know to answer"`
-	Options     []string `json:"options,omitempty" maxItems:"4" doc:"Two to four ready answers, required unless to_user_id is set. People can also write one of their own"`
+	Options     []string `json:"options,omitempty" maxItems:"4" doc:"Two to four ready answers, required unless to_user_id or to_user_ids is set. People can also write one of their own"`
 	Plan        string   `json:"plan,omitempty" doc:"What the agent is going to do, in Markdown, for a person to approve. Instead of a question"`
 	ForPerson   bool     `json:"for_person,omitempty" doc:"When true, only a person or their own agent may answer this question"`
 	ToUserID    string   `json:"to_user_id,omitempty" doc:"ID of a human project member who can write and has to answer (or, on ask, a connected program agent whose owner can); sets for_person"`
+	ToUserIDs   []string `json:"to_user_ids,omitempty" maxItems:"10" doc:"IDs of up to 10 human project members or connected program agents to ask together; cannot be combined with to_user_id"`
 }
 
 // resolveQuestionTarget validates an optional person (or, when allowProgram is true,
 // an active connected program agent, returning its owner) named on a question or plan.
 // Users outside the workspace or without project access receive the same error as missing IDs.
 func resolveQuestionTarget(ctx context.Context, q *store.Q, p Project, raw string, allowProgram bool) (*string, error) {
+	id, _, err := resolveQuestionTargetWithLabel(ctx, q, p, raw, allowProgram)
+	return id, err
+}
+
+func resolveQuestionTargetWithLabel(ctx context.Context, q *store.Q, p Project, raw string, allowProgram bool) (*string, string, error) {
 	id := strings.TrimSpace(raw)
 	if id == "" {
-		return nil, nil
+		return nil, "", nil
 	}
 	var target struct {
+		Name           string  `db:"name"`
 		Kind           string  `db:"kind"`
 		AgentType      *string `db:"agent_type"`
 		OwnerID        *string `db:"owner_id"`
@@ -40,7 +47,7 @@ func resolveQuestionTarget(ctx context.Context, q *store.Q, p Project, raw strin
 		DisabledAt     *int64  `db:"disabled_at"`
 		Level          int     `db:"level"`
 	}
-	err := q.Get(ctx, &target, `SELECT u.kind, u.agent_type, COALESCE(u.owner_id, m.owner_id) AS owner_id,
+	err := q.Get(ctx, &target, `SELECT u.name, u.kind, u.agent_type, COALESCE(u.owner_id, m.owner_id) AS owner_id,
 		m.disabled_at AS main_disabled_at, u.disabled_at, `+levelSQL+` AS level
 		FROM users u
 		JOIN workspace_members wm ON wm.workspace_id = ? AND wm.user_id = u.id
@@ -48,24 +55,25 @@ func resolveQuestionTarget(ctx context.Context, q *store.Q, p Project, raw strin
 		LEFT JOIN users m ON m.id = u.program_of
 		WHERE u.id = ?`, p.WorkspaceID, p.ID, id)
 	if store.NotFound(err) || (err == nil && target.Level == 0) {
-		return nil, invalid("The named person cannot answer in this project")
+		return nil, id, invalid("The named person cannot answer in this project")
 	}
 	if err != nil {
-		return nil, err
+		return nil, id, err
 	}
+	label := firstNonEmpty(target.Name, id)
 	if target.Kind != "human" {
 		if !allowProgram || target.Kind != "agent" {
-			return nil, invalid("Only a person can be named here, not an agent")
+			return nil, label, invalid("Only a person can be named here, not an agent")
 		}
 		if target.DisabledAt != nil || target.MainDisabledAt != nil {
-			return nil, invalid("The named agent is disabled")
+			return nil, label, invalid("The named agent is disabled")
 		}
 		if deref(target.AgentType) != agentProgram {
-			return nil, invalid("A runner agent cannot be named in ask_question. Use message_agent on the issue instead")
+			return nil, label, invalid("A runner agent cannot be named in ask_question. Use message_agent on the issue instead")
 		}
 		ownerID := strings.TrimSpace(deref(target.OwnerID))
 		if ownerID == "" {
-			return nil, invalid("The named agent has no owner to answer")
+			return nil, label, invalid("The named agent has no owner to answer")
 		}
 		var owner struct {
 			Kind       string `db:"kind"`
@@ -78,26 +86,103 @@ func resolveQuestionTarget(ctx context.Context, q *store.Q, p Project, raw strin
 			JOIN projects p ON p.id = ?
 			WHERE u.id = ?`, p.WorkspaceID, p.ID, ownerID)
 		if store.NotFound(err) || (err == nil && (owner.Kind != "human" || owner.Level == 0)) {
-			return nil, invalid("The owner of the named agent cannot answer in this project")
+			return nil, label, invalid("The owner of the named agent cannot answer in this project")
 		}
 		if err != nil {
-			return nil, err
+			return nil, label, err
 		}
 		if owner.DisabledAt != nil {
-			return nil, invalid("The owner of the named agent is disabled")
+			return nil, label, invalid("The owner of the named agent is disabled")
 		}
 		if owner.Level < int(canWrite) {
-			return nil, invalid("The owner of the named agent can only read this project")
+			return nil, label, invalid("The owner of the named agent can only read this project")
 		}
-		return &ownerID, nil
+		return &ownerID, label, nil
 	}
 	if target.DisabledAt != nil {
-		return nil, invalid("The named person is disabled")
+		return nil, label, invalid("The named person is disabled")
 	}
 	if target.Level < int(canWrite) {
-		return nil, invalid("The named person can only read this project")
+		return nil, label, invalid("The named person can only read this project")
 	}
-	return &id, nil
+	return &id, label, nil
+}
+
+// resolveQuestionTargets validates to_user_id or to_user_ids (mutually exclusive),
+// deduplicating agents and their owners in order. When one receiver remains, receivers is nil.
+func resolveQuestionTargets(ctx context.Context, q *store.Q, p Project, in QuestionInput, allowProgram bool) (first *string, receivers []string, err error) {
+	hasSingle := strings.TrimSpace(in.ToUserID) != ""
+	hasList := len(in.ToUserIDs) > 0
+	if hasSingle && hasList {
+		return nil, nil, invalid("Give to_user_id or to_user_ids, not both")
+	}
+	if !hasList {
+		toUser, err := resolveQuestionTarget(ctx, q, p, in.ToUserID, allowProgram)
+		return toUser, nil, err
+	}
+	if len(in.ToUserIDs) > maxQuestionReceivers {
+		return nil, nil, invalid("A question can have at most 10 receivers")
+	}
+	var resolved []string
+	for _, raw := range in.ToUserIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			return nil, nil, invalid("Receiver ID cannot be empty")
+		}
+		ownerID, label, err := resolveQuestionTargetWithLabel(ctx, q, p, id, allowProgram)
+		if err != nil {
+			if len(in.ToUserIDs) > 1 {
+				if status, code, msg := StatusOf(err); code == "invalid" {
+					return nil, nil, fail(status, code, label+": "+msg)
+				}
+			}
+			return nil, nil, err
+		}
+		if ownerID != nil && *ownerID != "" && !slices.Contains(resolved, *ownerID) {
+			resolved = append(resolved, *ownerID)
+		}
+	}
+	if len(resolved) == 0 {
+		return nil, nil, nil
+	}
+	firstID := resolved[0]
+	if len(resolved) == 1 {
+		return &firstID, nil, nil
+	}
+	return &firstID, resolved, nil
+}
+
+func makeQuestionReceivers(questionID string, ids []string) []QuestionReceiver {
+	if len(ids) < 2 {
+		return []QuestionReceiver{}
+	}
+	out := make([]QuestionReceiver, len(ids))
+	for i, id := range ids {
+		uid := id
+		out[i] = QuestionReceiver{QuestionID: questionID, UserID: &uid, Position: i}
+	}
+	return out
+}
+
+func recordQuestionReceiverAnswer(ctx context.Context, q *store.Q, x *Question, receiverUserID, answeredBy, answer string, commentID *string, now int64) error {
+	if !hasExplicitReceivers(*x) || receiverUserID == "" {
+		return nil
+	}
+	idx := slices.IndexFunc(x.Receivers, func(r QuestionReceiver) bool {
+		return r.UserID != nil && *r.UserID == receiverUserID
+	})
+	if idx < 0 {
+		return nil
+	}
+	if err := q.Exec(ctx, `UPDATE question_receivers SET answer = ?, answered_by = ?, answered_at = ?, comment_id = ? WHERE question_id = ? AND user_id = ?`,
+		answer, answeredBy, now, commentID, x.ID, receiverUserID); err != nil {
+		return err
+	}
+	x.Receivers[idx].Answer = &answer
+	x.Receivers[idx].AnsweredBy = &answeredBy
+	x.Receivers[idx].AnsweredAt = &now
+	x.Receivers[idx].CommentID = commentID
+	return nil
 }
 
 func jobTalkID(ctx context.Context, q *store.Q, a Actor) (*string, error) {
@@ -136,7 +221,7 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 			return fail(http.StatusConflict, "wrong_state", "The issue is archived. Take it out of the archive first")
 		}
 		isPlan := in.Plan != ""
-		hasTo := strings.TrimSpace(in.ToUserID) != ""
+		hasTo := strings.TrimSpace(in.ToUserID) != "" || len(in.ToUserIDs) > 0
 		isAssignee := is.AssigneeID != nil && *is.AssigneeID == a.UserID
 		holds := isAssignee
 		if !isAssignee {
@@ -149,6 +234,12 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		} else if deref(is.AgentState) == agentNeedsApproval {
 			return fail(http.StatusConflict, "approval_needed", "The agent cannot start on this issue before its owner approves")
 		}
+		if isPlan && strings.TrimSpace(in.ToUserID) != "" && len(in.ToUserIDs) > 0 {
+			return invalid("Give to_user_id or to_user_ids, not both")
+		}
+		if isPlan && len(in.ToUserIDs) > 0 {
+			return invalid("A plan can only have one receiver")
+		}
 		askedTalk, err := jobTalkID(ctx, q, a)
 		if err != nil {
 			return err
@@ -157,7 +248,7 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		x = Question{
 			ID: store.NewID(), IssueID: &issueID, Kind: kindQuestion, AskedBy: &a.UserID,
 			Body: cleanAgentText(a, in.Body), Explanation: cleanAgentText(a, in.Explanation), Options: in.Options,
-			State: "open", ForPerson: in.ForPerson, Holds: holds, AskedTalk: askedTalk,
+			State: "open", ForPerson: in.ForPerson, WaitFor: waitForOne, Receivers: []QuestionReceiver{}, Holds: holds, AskedTalk: askedTalk,
 			CreatedAt: store.Now(), Texts: []QuestionText{},
 		}
 		var kind *string
@@ -167,13 +258,14 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 			}
 			x.Kind, x.Body, kind = kindPlan, cleanAgentText(a, in.Plan), optional(kindPlan)
 		}
-		toUser, err := resolveQuestionTarget(ctx, q, acc.Project, in.ToUserID, true)
+		toUser, receivers, err := resolveQuestionTargets(ctx, q, acc.Project, in, true)
 		if err != nil {
 			return err
 		}
 		if toUser != nil {
 			x.ForPerson = true
 			x.ToUserID = toUser
+			x.Receivers = makeQuestionReceivers(x.ID, receivers)
 		}
 		if err := x.check(); err != nil {
 			return err
@@ -191,6 +283,11 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		if err := insertQuestion(ctx, q, x); err != nil {
 			return err
 		}
+		for _, r := range x.Receivers {
+			if err := insertQuestionReceiver(ctx, q, r); err != nil {
+				return err
+			}
+		}
 		if err := s.recordWakeWriter(ctx, q, a, x.ID, ""); err != nil {
 			return err
 		}
@@ -204,8 +301,8 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		}
 		e := issueEvent(acc.Project, is.ID, "agent.asked").changed("", kind, &x.ID)
 		e.Mentions = newMentions("", x.Body+"\n"+x.Explanation)
-		if x.ToUserID != nil {
-			e.Mentions = slices.DeleteFunc(e.Mentions, func(id string) bool { return id == *x.ToUserID })
+		if recvs := questionReceivers(x); len(recvs) > 0 {
+			e.Mentions = slices.DeleteFunc(e.Mentions, func(id string) bool { return slices.Contains(recvs, id) })
 		}
 		if err := s.record(ctx, q, a, e); err != nil {
 			return err
@@ -253,10 +350,10 @@ func (s *Service) AskProjectQuestion(ctx context.Context, a Actor, projectID str
 		if in.Plan != "" {
 			return invalid("A plan must belong to an issue")
 		}
-		if strings.TrimSpace(in.ToUserID) == "" {
+		if strings.TrimSpace(in.ToUserID) == "" && len(in.ToUserIDs) == 0 {
 			return invalid("Name the person to ask when there is no issue")
 		}
-		toUser, err := resolveQuestionTarget(ctx, q, acc.Project, in.ToUserID, true)
+		toUser, receivers, err := resolveQuestionTargets(ctx, q, acc.Project, in, true)
 		if err != nil {
 			return err
 		}
@@ -268,14 +365,20 @@ func (s *Service) AskProjectQuestion(ctx context.Context, a Actor, projectID str
 		x = Question{
 			ID: store.NewID(), IssueID: nil, ProjectID: &pid, Kind: kindQuestion, AskedBy: &a.UserID,
 			Body: cleanAgentText(a, in.Body), Explanation: cleanAgentText(a, in.Explanation), Options: in.Options,
-			State: "open", ForPerson: true, ToUserID: toUser, Holds: false, WaitsForAsker: false, AskedTalk: askedTalk,
+			State: "open", ForPerson: true, ToUserID: toUser, WaitFor: waitForOne, Receivers: []QuestionReceiver{}, Holds: false, WaitsForAsker: false, AskedTalk: askedTalk,
 			CreatedAt: store.Now(), Texts: []QuestionText{},
 		}
+		x.Receivers = makeQuestionReceivers(x.ID, receivers)
 		if err := x.check(); err != nil {
 			return err
 		}
 		if err := insertQuestion(ctx, q, x); err != nil {
 			return err
+		}
+		for _, r := range x.Receivers {
+			if err := insertQuestionReceiver(ctx, q, r); err != nil {
+				return err
+			}
 		}
 		if err := s.recordWakeWriter(ctx, q, a, x.ID, ""); err != nil {
 			return err
@@ -436,7 +539,8 @@ func (s *Service) lockQuestionForAccess(ctx context.Context, q *store.Q, a Actor
 }
 
 // MarkQuestionSeen sets seen_at and seen_by once when a caller who may answer
-// (and is not the asker) opens the question.
+// (and is not the asker) opens the question. With multiple receivers, each receiver
+// row records its own seen_at and seen_by, and the first one also fills the question.
 func (s *Service) MarkQuestionSeen(ctx context.Context, a Actor, id string) (Question, error) {
 	var out Question
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -448,7 +552,40 @@ func (s *Service) MarkQuestionSeen(ctx context.Context, a Actor, id string) (Que
 			return err
 		}
 		out = x
-		if x.State != "open" || x.SeenAt != nil {
+		if x.State != "open" {
+			return nil
+		}
+		if hasExplicitReceivers(x) {
+			callerOwner, err := userHumanOwner(ctx, q, a.UserID)
+			if err != nil || callerOwner == "" {
+				return err
+			}
+			idx := slices.IndexFunc(x.Receivers, func(r QuestionReceiver) bool {
+				return r.UserID != nil && *r.UserID == callerOwner
+			})
+			if idx < 0 || x.Receivers[idx].SeenAt != nil {
+				return nil
+			}
+			ok, err := mayMarkQuestionSeen(ctx, q, a, p, is, x)
+			if err != nil || !ok {
+				return err
+			}
+			now := store.Now()
+			n, err := q.ExecN(ctx, `UPDATE question_receivers SET seen_at = ?, seen_by = ? WHERE question_id = ? AND user_id = ? AND seen_at IS NULL`, now, a.UserID, x.ID, callerOwner)
+			if err != nil || n == 0 {
+				return err
+			}
+			out.Receivers[idx].SeenAt, out.Receivers[idx].SeenBy = &now, &a.UserID
+			if out.SeenAt == nil {
+				if qn, err := q.ExecN(ctx, `UPDATE questions SET seen_at = ?, seen_by = ? WHERE id = ? AND seen_at IS NULL`, now, a.UserID, x.ID); err != nil {
+					return err
+				} else if qn > 0 {
+					out.SeenAt, out.SeenBy = &now, &a.UserID
+				}
+			}
+			return s.announceQuestion(ctx, q, a, p, out, "question.updated")
+		}
+		if x.SeenAt != nil {
 			return nil
 		}
 		ok, err := mayMarkQuestionSeen(ctx, q, a, p, is, x)
@@ -468,17 +605,41 @@ func (s *Service) MarkQuestionSeen(ctx context.Context, a Actor, id string) (Que
 
 // TryMarkQuestionSeen best-effort marks an already-loaded question seen for MCP reads.
 func (s *Service) TryMarkQuestionSeen(ctx context.Context, a Actor, x *Question) {
-	if a.Kind != "agent" || x == nil || x.State != "open" || x.SeenAt != nil {
+	if a.Kind != "agent" || x == nil || x.State != "open" {
+		return
+	}
+	if !hasExplicitReceivers(*x) && x.SeenAt != nil {
+		return
+	}
+	if hasExplicitReceivers(*x) && !slices.ContainsFunc(x.Receivers, func(r QuestionReceiver) bool {
+		return r.UserID != nil && *r.UserID != "" && r.SeenAt == nil
+	}) {
 		return
 	}
 	updated, err := s.MarkQuestionSeen(ctx, a, x.ID)
-	if err == nil && updated.SeenAt != nil {
-		x.SeenAt, x.SeenBy = updated.SeenAt, updated.SeenBy
+	if err == nil {
+		if updated.SeenAt != nil {
+			x.SeenAt, x.SeenBy = updated.SeenAt, updated.SeenBy
+		}
+		if hasExplicitReceivers(*x) && hasExplicitReceivers(updated) {
+			for i := range x.Receivers {
+				uid := deref(x.Receivers[i].UserID)
+				if uid == "" || x.Receivers[i].SeenAt != nil {
+					continue
+				}
+				idx := slices.IndexFunc(updated.Receivers, func(r QuestionReceiver) bool {
+					return r.UserID != nil && *r.UserID == uid
+				})
+				if idx >= 0 && updated.Receivers[idx].SeenAt != nil {
+					x.Receivers[i].SeenAt, x.Receivers[i].SeenBy = updated.Receivers[idx].SeenAt, updated.Receivers[idx].SeenBy
+				}
+			}
+		}
 	}
 }
 
 func mayMarkQuestionSeen(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, x Question) (bool, error) {
-	if a.UserID == "" || a.outsideConfined() || x.State != "open" || x.SeenAt != nil {
+	if a.UserID == "" || a.outsideConfined() || x.State != "open" || (!hasExplicitReceivers(x) && x.SeenAt != nil) {
 		return false, nil
 	}
 	if a.Kind == "human" {
@@ -513,6 +674,50 @@ func mayMarkQuestionSeen(ctx context.Context, q *store.Q, a Actor, p Project, is
 
 func mayAnswerOrReply(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, x Question, toPerson bool) (bool, error) {
 	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) || a.outsideConfined() {
+		return false, nil
+	}
+	if hasExplicitReceivers(x) {
+		if !toPerson && x.Kind == kindQuestion {
+			if x.AskedBy != nil && *x.AskedBy != "" {
+				if same, err := sameAgent(ctx, q, a.UserID, *x.AskedBy); err != nil {
+					return false, err
+				} else if same {
+					hasAB, err := hasAskBackText(ctx, q, x)
+					if err != nil || !hasAB {
+						return false, err
+					}
+					if a.JobID == "" {
+						return a.agentType == agentProgram, nil
+					}
+					return callerHasActiveJobInProject(ctx, q, a, p.ID)
+				}
+			}
+			askerOwner, receivers, err := questionParties(ctx, q, x)
+			if err != nil {
+				return false, err
+			}
+			callerOwner, err := userHumanOwner(ctx, q, a.UserID)
+			if err != nil {
+				return false, err
+			}
+			if askerOwner != "" && callerOwner == askerOwner && !slices.Contains(receivers, askerOwner) {
+				hasPending, err := hasUnansweredAskBackText(ctx, q, x)
+				if err != nil {
+					return false, err
+				}
+				if hasPending {
+					return isOwnerDirectCaller(ctx, q, a, p.ID)
+				}
+			}
+		}
+		if !toPerson {
+			if ok, err := mayAnswerForOwner(ctx, q, a, p, x); err != nil || ok {
+				return ok, err
+			}
+		}
+		if is != nil {
+			return mayAnswerQuestion(ctx, q, a, p, *is, x)
+		}
 		return false, nil
 	}
 	if x.WaitsForAsker {
@@ -553,6 +758,33 @@ func questionDeniedMessage(ctx context.Context, q *store.Q, x Question, isPlan b
 	if x.WaitsForAsker {
 		return "Only the person or agent that asked can reply while this waits for them"
 	}
+	if hasExplicitReceivers(x) {
+		ids := questionReceivers(x)
+		if len(ids) > 0 {
+			var rows []struct {
+				ID   string `db:"id"`
+				Name string `db:"name"`
+			}
+			if err := q.SelectIn(ctx, &rows, `SELECT id, name FROM users WHERE id IN (?)`, ids); err == nil {
+				nameByID := make(map[string]string, len(rows))
+				for _, r := range rows {
+					if r.Name != "" {
+						nameByID[r.ID] = r.Name
+					}
+				}
+				var names []string
+				for _, id := range ids {
+					if n := nameByID[id]; n != "" {
+						names = append(names, n)
+					}
+				}
+				if len(names) > 0 {
+					return "Only " + strings.Join(names, ", ") + " or their agent can answer this question"
+				}
+			}
+		}
+		return "You are not allowed to answer this question. Only who it waits for or an authorized agent can answer"
+	}
 	if x.ToUserID != nil && *x.ToUserID != "" {
 		var name string
 		if err := q.Get(ctx, &name, `SELECT name FROM users WHERE id = ?`, *x.ToUserID); err == nil && name != "" {
@@ -574,6 +806,25 @@ func questionDeniedMessage(ctx context.Context, q *store.Q, x Question, isPlan b
 // the asking side only when the question waits for somebody else: the answer of a
 // person whose own agent asked is still an answer.
 func repliesForAsker(ctx context.Context, q *store.Q, a Actor, x Question) (bool, error) {
+	if hasExplicitReceivers(x) {
+		if x.State != "open" || x.AskedBy == nil || *x.AskedBy == "" {
+			return false, nil
+		}
+		if a.Kind == "agent" {
+			if same, err := sameAgent(ctx, q, a.UserID, *x.AskedBy); err != nil || same {
+				return same, err
+			}
+		}
+		askerOwner, receivers, err := questionParties(ctx, q, x)
+		if err != nil || askerOwner == "" || slices.Contains(receivers, askerOwner) {
+			return false, err
+		}
+		caller, err := userHumanOwner(ctx, q, a.UserID)
+		if err != nil || caller != askerOwner {
+			return false, err
+		}
+		return hasUnansweredAskBackText(ctx, q, x)
+	}
 	if x.State != "open" || !x.WaitsForAsker || x.AskedBy == nil || *x.AskedBy == "" {
 		return false, nil
 	}
@@ -582,8 +833,8 @@ func repliesForAsker(ctx context.Context, q *store.Q, a Actor, x Question) (bool
 			return same, err
 		}
 	}
-	askerOwner, toUser, err := questionParties(ctx, q, x)
-	if err != nil || askerOwner == "" || toUser == "" || toUser == askerOwner {
+	askerOwner, receivers, err := questionParties(ctx, q, x)
+	if err != nil || askerOwner == "" || len(receivers) == 0 || slices.Contains(receivers, askerOwner) {
 		return false, err
 	}
 	caller, err := userHumanOwner(ctx, q, a.UserID)
@@ -640,19 +891,20 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 			}
 			return fail(http.StatusConflict, "wrong_state", "This is a plan. Approve it or send it back")
 		}
+		multi := hasExplicitReceivers(*x)
 		if askBack {
 			if err := x.stillOpen(); err != nil {
 				return err
 			}
+			askerOwner, receivers, err := questionParties(ctx, q, *x)
+			if err != nil {
+				return err
+			}
 			if x.IssueID == nil {
-				askerOwner, toUser, err := questionParties(ctx, q, *x)
-				if err != nil {
-					return err
-				}
 				if x.WaitsForAsker && a.UserID != askerOwner {
 					return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, *x, false))
 				}
-				if !x.WaitsForAsker && a.UserID != toUser {
+				if !x.WaitsForAsker && !reply && !slices.Contains(receivers, a.UserID) {
 					return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, *x, false))
 				}
 			}
@@ -660,32 +912,36 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 			if err != nil {
 				return err
 			}
-			qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &a.UserID, Body: words, CreatedAt: store.Now()}
+			qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &a.UserID, Body: words, ForAsker: multi && !reply, CreatedAt: store.Now()}
 			if err := insertQuestionText(ctx, q, qt); err != nil {
 				return err
 			}
 			x.Texts = append(x.Texts, qt)
-			x.WaitsForAsker = !reply
+			if multi {
+				x.WaitsForAsker = false
+			} else {
+				x.WaitsForAsker = !reply
+			}
 			if x.Holds && x.IssueID != nil && !x.WaitsForAsker {
 				if err := turnAgent(ctx, q, *x.IssueID, agentWaiting); err != nil {
 					return err
 				}
 			}
-			askerOwner, toUser, err := questionParties(ctx, q, *x)
-			if err != nil {
-				return err
+			nextSides := receivers
+			side, tell := "target", receivers
+			if multi && reply {
+				nextSides = unansweredReceivers(*x)
+				tell = nextSides
 			}
-			nextSide := toUser
-			side, tell := "target", uniqueNonEmpty([]string{toUser})
-			if x.WaitsForAsker {
-				nextSide = askerOwner
+			if !reply {
+				nextSides = uniqueNonEmpty([]string{askerOwner})
 				side, tell = "asker", uniqueNonEmpty([]string{deref(x.AskedBy)})
 			}
 			if x.IssueID == nil {
 				if err := s.record(ctx, q, a, Event{
 					WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
 					Kind: "agent.answered", Field: "ask_back", NewValue: &x.ID,
-					Tell: uniqueNonEmpty([]string{nextSide}),
+					Tell: uniqueNonEmpty(nextSides),
 				}); err != nil {
 					return err
 				}
@@ -695,11 +951,11 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 			if err := s.record(ctx, q, a, Event{
 				WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: x.IssueID,
 				Kind: "question.asked_back", Field: "ask_back", OldValue: optional(side), NewValue: &x.ID,
-				Tell: tell,
+				Tell: uniqueNonEmpty(tell),
 			}); err != nil {
 				return err
 			}
-			if x.WaitsForAsker && x.AskedTalk != nil && *x.AskedTalk != "" {
+			if !reply && x.AskedTalk != nil && *x.AskedTalk != "" {
 				var isPtr *Issue
 				if x.IssueID != nil {
 					loaded, err := loadIssue(ctx, q, *x.IssueID)
@@ -714,14 +970,26 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 					return err
 				}
 			}
-			s.mailArrived(q, nextSide, askerOwner, toUser)
+			if multi && !reply {
+				s.mailArrived(q, askerOwner)
+			} else {
+				s.mailArrived(q, append(nextSides, append([]string{askerOwner}, receivers...)...)...)
+			}
 			return nil
 		}
 		correction := false
 		if x.State == "answered" && x.AnsweredBy != nil {
 			var prevKind string
 			if err := q.Get(ctx, &prevKind, `SELECT kind FROM users WHERE id = ?`, *x.AnsweredBy); err == nil && prevKind == "agent" {
-				correction = true
+				if multi {
+					prevOwner, err := userHumanOwner(ctx, q, *x.AnsweredBy)
+					if err != nil {
+						return err
+					}
+					correction = prevOwner != "" && prevOwner == a.UserID
+				} else {
+					correction = true
+				}
 			}
 		}
 		if !correction {
@@ -729,7 +997,7 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 				return err
 			}
 		}
-		askerOwner, toUser, err := questionParties(ctx, q, *x)
+		askerOwner, receivers, err := questionParties(ctx, q, *x)
 		if err != nil {
 			return err
 		}
@@ -737,10 +1005,10 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 			if x.WaitsForAsker && a.UserID != askerOwner {
 				return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, *x, false))
 			}
-			if !x.WaitsForAsker && a.UserID != toUser {
+			if !x.WaitsForAsker && !slices.Contains(receivers, a.UserID) {
 				return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, *x, false))
 			}
-		} else if x.IssueID == nil && correction && a.UserID != toUser {
+		} else if x.IssueID == nil && correction && !slices.Contains(receivers, a.UserID) {
 			return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, *x, false))
 		}
 		answer, err := text("Answer", answer, 1, maxAnswer)
@@ -756,12 +1024,19 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 		if correction {
 			prefix = "(Correction) "
 		}
+		now := store.Now()
 		x.State, x.WaitsForAsker, x.Answer, x.AnsweredBy, x.AnsweredName = "answered", false, &answer, &a.UserID, nil
+		if !correction {
+			x.ClosedAt = &now
+		}
 		evKind, talkHeading := "question.answered", "Question answered"
 		if correction {
 			evKind, talkHeading = "question.corrected", "Question answer corrected"
 		}
 		if x.IssueID == nil {
+			if err := recordQuestionReceiverAnswer(ctx, q, x, a.UserID, a.UserID, answer, nil, now); err != nil {
+				return err
+			}
 			if err := s.record(ctx, q, a, Event{
 				WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
 				Kind: "agent.answered", NewValue: &x.ID,
@@ -779,11 +1054,11 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 			if err := s.deliverQuestionTalkUpdate(ctx, q, p, nil, *x, a.UserID, talkHeading, answer, false, false, correction); err != nil {
 				return err
 			}
-			s.mailArrived(q, askerOwner, toUser)
+			s.mailArrived(q, append([]string{askerOwner}, receivers...)...)
 			return nil
 		}
 		c := container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: x.IssueID}
-		cm := Comment{ID: store.NewID(), IssueID: x.IssueID, AuthorID: &a.UserID, CreatedAt: store.Now(),
+		cm := Comment{ID: store.NewID(), IssueID: x.IssueID, AuthorID: &a.UserID, CreatedAt: now,
 			Body: "> " + strings.ReplaceAll(x.Body, "\n", "\n> ") + "\n\n" + prefix + answer}
 		x.CommentID = &cm.ID
 		if !correction && x.Holds {
@@ -815,8 +1090,11 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 				return err
 			}
 		}
-		s.mailArrived(q, askerOwner, toUser)
-		return s.insertComment(ctx, q, a, c, cm, answer)
+		s.mailArrived(q, append([]string{askerOwner}, receivers...)...)
+		if err := s.insertComment(ctx, q, a, c, cm, answer); err != nil {
+			return err
+		}
+		return recordQuestionReceiverAnswer(ctx, q, x, a.UserID, a.UserID, answer, x.CommentID, now)
 	})
 }
 
@@ -865,6 +1143,13 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			if err := x.stillOpen(); err != nil {
 				return err
 			}
+			if toPerson && hasExplicitReceivers(x) {
+				if canAnswer, err := mayAnswerOrReply(ctx, q, a, p, is, x, false); err != nil {
+					return err
+				} else if canAnswer {
+					return fail(http.StatusConflict, "wrong_state", "A question with several receivers cannot be passed on. Answer it, or ask the new person")
+				}
+			}
 			ok, err := mayAnswerOrReply(ctx, q, a, p, is, x, toPerson)
 			if err != nil {
 				return err
@@ -907,6 +1192,18 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 				}
 			}
 			if len(eligible) == 0 {
+				if toPerson {
+					for _, cand := range qs {
+						if !hasExplicitReceivers(cand) {
+							continue
+						}
+						if canAnswer, err := mayAnswerOrReply(ctx, q, a, p, is, cand, false); err != nil {
+							return err
+						} else if canAnswer {
+							return fail(http.StatusConflict, "wrong_state", "A question with several receivers cannot be passed on. Answer it, or ask the new person")
+						}
+					}
+				}
 				return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, qs[0], false))
 			}
 			if len(eligible) > 1 {
@@ -941,6 +1238,9 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			return err
 		}
 		if toPerson {
+			if hasExplicitReceivers(x) {
+				return fail(http.StatusConflict, "wrong_state", "A question with several receivers cannot be passed on. Answer it, or ask the new person")
+			}
 			if x.IssueID == nil || is == nil || x.WaitsForAsker {
 				return fail(http.StatusForbidden, "forbidden", "This question cannot be passed on")
 			}
@@ -972,13 +1272,21 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 		if err != nil {
 			return err
 		}
+		multi := hasExplicitReceivers(x)
+		preCount, _, err := receiverTextCountAndLastAt(ctx, q, x.ID)
+		if err != nil {
+			return err
+		}
+		preItem := questionMailItem(x.ID, preCount)
 		if askBack || reply {
-			preItem := questionMailItem(x.ID, len(x.Texts))
-			qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &callerMain, Body: words, CreatedAt: store.Now()}
+			qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &callerMain, Body: words, ForAsker: multi && !reply, CreatedAt: store.Now()}
 			if err := insertQuestionText(ctx, q, qt); err != nil {
 				return err
 			}
 			nextWaits := !reply
+			if multi {
+				nextWaits = false
+			}
 			n, err := q.ExecN(ctx, `UPDATE questions SET waits_for_asker = ? WHERE id = ? AND state = 'open'`, nextWaits, x.ID)
 			if err != nil {
 				return err
@@ -999,21 +1307,25 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 					return err
 				}
 			}
-			askerOwner, toUser, err := questionParties(ctx, q, x)
+			askerOwner, receivers, err := questionParties(ctx, q, x)
 			if err != nil {
 				return err
 			}
-			nextSide := toUser
-			side, tell := "target", uniqueNonEmpty([]string{toUser})
-			if x.WaitsForAsker {
-				nextSide = askerOwner
+			nextSides := receivers
+			side, tell := "target", receivers
+			if multi && reply {
+				nextSides = unansweredReceivers(x)
+				tell = nextSides
+			}
+			if !reply {
+				nextSides = uniqueNonEmpty([]string{askerOwner})
 				side, tell = "asker", uniqueNonEmpty([]string{deref(x.AskedBy)})
 			}
 			if x.IssueID == nil {
 				if err := s.record(ctx, q, a, Event{
 					WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
 					Kind: "agent.answered", Field: "ask_back", NewValue: &x.ID,
-					Tell: uniqueNonEmpty([]string{nextSide}),
+					Tell: uniqueNonEmpty(nextSides),
 				}); err != nil {
 					return err
 				}
@@ -1023,11 +1335,11 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			if err := s.record(ctx, q, a, Event{
 				WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: x.IssueID,
 				Kind: "question.asked_back", Field: "ask_back", OldValue: optional(side), NewValue: &x.ID,
-				Tell: tell,
+				Tell: uniqueNonEmpty(tell),
 			}); err != nil {
 				return err
 			}
-			if x.WaitsForAsker && x.AskedTalk != nil && *x.AskedTalk != "" {
+			if !reply && x.AskedTalk != nil && *x.AskedTalk != "" {
 				senderOutside, err := s.questionSenderOutside(ctx, q, a, p.WorkspaceID)
 				if err != nil {
 					return err
@@ -1036,7 +1348,11 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 					return err
 				}
 			}
-			s.mailArrived(q, nextSide, askerOwner, toUser)
+			if multi && !reply {
+				s.mailArrived(q, askerOwner)
+			} else {
+				s.mailArrived(q, append(nextSides, append([]string{askerOwner}, receivers...)...)...)
+			}
 			return s.publishQuestionTalksChanged(ctx, q, x.ID)
 		}
 		if x.Holds && is != nil && deref(is.AgentState) == agentStopped {
@@ -1045,7 +1361,11 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 		if err := x.stillOpen(); err != nil {
 			return err
 		}
-		askerOwner, toUser, err := questionParties(ctx, q, x)
+		askerOwner, receivers, err := questionParties(ctx, q, x)
+		if err != nil {
+			return err
+		}
+		callerOwner, err := userHumanOwner(ctx, q, callerMain)
 		if err != nil {
 			return err
 		}
@@ -1060,10 +1380,13 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			if n == 0 {
 				return x.stillOpen()
 			}
+			if err := recordQuestionReceiverAnswer(ctx, q, &x, callerOwner, callerMain, words, nil, now); err != nil {
+				return err
+			}
 			if err := s.recordWakeWriter(ctx, q, a, x.ID, ""); err != nil {
 				return err
 			}
-			if err := s.markConversationOpened(ctx, q, a, x.ID, "", questionMailItem(x.ID, len(x.Texts))); err != nil {
+			if err := s.markConversationOpened(ctx, q, a, x.ID, "", preItem); err != nil {
 				return err
 			}
 			if err := s.record(ctx, q, a, Event{
@@ -1089,7 +1412,7 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 					return err
 				}
 			}
-			s.mailArrived(q, askerOwner, toUser)
+			s.mailArrived(q, append([]string{askerOwner}, receivers...)...)
 			return s.publishQuestionTalksChanged(ctx, q, x.ID)
 		}
 		c := container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: x.IssueID}
@@ -1115,10 +1438,13 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 		if n == 0 {
 			return x.stillOpen()
 		}
+		if err := recordQuestionReceiverAnswer(ctx, q, &x, callerOwner, callerMain, words, x.CommentID, now); err != nil {
+			return err
+		}
 		if err := s.recordWakeWriter(ctx, q, a, x.ID, ""); err != nil {
 			return err
 		}
-		if err := s.markConversationOpened(ctx, q, a, x.ID, "", questionMailItem(x.ID, len(x.Texts))); err != nil {
+		if err := s.markConversationOpened(ctx, q, a, x.ID, "", preItem); err != nil {
 			return err
 		}
 		if err := s.record(ctx, q, a, Event{
@@ -1137,7 +1463,7 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 				return err
 			}
 		}
-		s.mailArrived(q, askerOwner, toUser)
+		s.mailArrived(q, append([]string{askerOwner}, receivers...)...)
 		if err := s.wakeMergedMoveRepos(ctx, q, *x.IssueID); err != nil {
 			return err
 		}
@@ -1227,11 +1553,11 @@ func (s *Service) decidePlan(ctx context.Context, a Actor, id string, approved b
 				return err
 			}
 		}
-		askerOwner, toUser, err := questionParties(ctx, q, *x)
+		askerOwner, receivers, err := questionParties(ctx, q, *x)
 		if err != nil {
 			return err
 		}
-		s.mailArrived(q, askerOwner, toUser)
+		s.mailArrived(q, append([]string{askerOwner}, receivers...)...)
 		// As with an answer, the comment is no reason of its own to wake the agent.
 		if err := s.recordAnswer(ctx, q, a, p, *x, &what); err != nil {
 			return err
@@ -1455,11 +1781,11 @@ func (s *Service) decidePlanAsAgent(ctx context.Context, a Actor, ref, questionI
 				return err
 			}
 		}
-		askerOwner, toUser, err := questionParties(ctx, q, x)
+		askerOwner, receivers, err := questionParties(ctx, q, x)
 		if err != nil {
 			return err
 		}
-		s.mailArrived(q, askerOwner, toUser)
+		s.mailArrived(q, append([]string{askerOwner}, receivers...)...)
 		if x.IssueID != nil {
 			if err := s.wakeMergedMoveRepos(ctx, q, *x.IssueID); err != nil {
 				return err
@@ -1615,7 +1941,7 @@ func (s *Service) WithdrawQuestion(ctx context.Context, a Actor, id string) (Que
 			return err
 		}
 		x.State, x.WaitsForAsker = "withdrawn", false
-		askerOwner, toUser, err := questionParties(ctx, q, *x)
+		askerOwner, receivers, err := questionParties(ctx, q, *x)
 		if err != nil {
 			return err
 		}
@@ -1623,11 +1949,10 @@ func (s *Service) WithdrawQuestion(ctx context.Context, a Actor, id string) (Que
 			if err := s.record(ctx, q, a, Event{
 				WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
 				Kind: "agent.withdrew", NewValue: &x.ID,
-				Tell: uniqueNonEmpty([]string{toUser}),
 			}); err != nil {
 				return err
 			}
-			s.mailArrived(q, askerOwner, toUser)
+			s.mailArrived(q, append([]string{askerOwner}, receivers...)...)
 			return nil
 		}
 		if x.Holds {
@@ -1649,7 +1974,7 @@ func (s *Service) WithdrawQuestion(ctx context.Context, a Actor, id string) (Que
 		if x.Kind == kindPlan {
 			kind = optional(kindPlan)
 		}
-		s.mailArrived(q, askerOwner, toUser)
+		s.mailArrived(q, append([]string{askerOwner}, receivers...)...)
 		return s.record(ctx, q, a, issueEvent(p, *x.IssueID, "agent.withdrew").changed("", kind, &x.ID))
 	})
 }

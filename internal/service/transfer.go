@@ -771,7 +771,7 @@ func collectDumpPeople(ctx context.Context, q *store.Q, workspaceID, projectID s
 	qWhere := `qx.issue_id IN (` + liveIssues + `)`
 	qArgs := []any{projectID}
 	if viewerOwner != "" {
-		qWhere = `(` + qWhere + ` OR (qx.issue_id IS NULL AND qx.project_id = ? AND (qx.to_user = ? OR COALESCE(qu.owner_id, qm.owner_id, qx.asked_by) = ?)))`
+		qWhere = `(` + qWhere + ` OR (qx.issue_id IS NULL AND qx.project_id = ? AND (` + questionMatchesReceiverSQL("qx", "?") + ` OR COALESCE(qu.owner_id, qm.owner_id, qx.asked_by) = ?)))`
 		qArgs = append(qArgs, projectID, viewerOwner, viewerOwner)
 	}
 	qFrom := `FROM questions qx LEFT JOIN users qu ON qu.id = qx.asked_by LEFT JOIN users qm ON qm.id = qu.program_of WHERE ` + qWhere
@@ -780,6 +780,17 @@ func collectDumpPeople(ctx context.Context, q *store.Q, workspaceID, projectID s
 	}
 	for _, r := range questionUsers {
 		add(r.AskedBy, r.AnsweredBy, r.ToUser, r.SeenBy)
+	}
+	var qrUsers []struct {
+		UserID     *string `db:"user_id"`
+		SeenBy     *string `db:"seen_by"`
+		AnsweredBy *string `db:"answered_by"`
+	}
+	if err := q.Select(ctx, &qrUsers, `SELECT DISTINCT qr.user_id, qr.seen_by, qr.answered_by FROM question_receivers qr WHERE qr.question_id IN (SELECT qx.id `+qFrom+`)`, qArgs...); err != nil {
+		return nil, err
+	}
+	for _, r := range qrUsers {
+		add(r.UserID, r.SeenBy, r.AnsweredBy)
 	}
 	var qtAuthors []string
 	if err := q.Select(ctx, &qtAuthors, `SELECT DISTINCT qt.author_id FROM question_texts qt WHERE qt.author_id IS NOT NULL AND qt.question_id IN (SELECT qx.id `+qFrom+`)`, qArgs...); err != nil {
@@ -1102,7 +1113,7 @@ func streamDumpQuestions(ctx context.Context, q *store.Q, js *jsonStream, projec
 			WHERE `
 		args := []any{projectID}
 		if viewerOwner != "" {
-			query += `(qx.issue_id IN (` + liveIssues + `) OR (qx.issue_id IS NULL AND qx.project_id = ? AND (qx.to_user = ? OR COALESCE(qu.owner_id, qm.owner_id, qx.asked_by) = ?)))`
+			query += `(qx.issue_id IN (` + liveIssues + `) OR (qx.issue_id IS NULL AND qx.project_id = ? AND (` + questionMatchesReceiverSQL("qx", "?") + ` OR COALESCE(qu.owner_id, qm.owner_id, qx.asked_by) = ?)))`
 			args = append(args, projectID, viewerOwner, viewerOwner)
 		} else {
 			query += `qx.issue_id IN (` + liveIssues + `)`
@@ -2715,8 +2726,9 @@ func (m *importer) agentWork(ctx context.Context) error {
 	}
 	unapproved := false
 	for _, x := range m.d.Questions {
-		// Files from before there were plans do not say what it is.
+		// Files from before there were plans or wait_for do not say what it is.
 		x.Kind = firstNonEmpty(x.Kind, kindQuestion)
+		x.WaitFor = firstNonEmpty(x.WaitFor, waitForOne)
 		plan := x.Kind == kindPlan
 		hasIssue := x.IssueID != nil && *x.IssueID != ""
 		hasProject := x.ProjectID != nil && *x.ProjectID != ""
@@ -2730,7 +2742,8 @@ func (m *importer) agentWork(ctx context.Context) error {
 			return errBadExport
 		}
 		if !oneOf(x.State, "open", "answered", "withdrawn", "closed") || (x.State == "answered") != (x.Answer != nil) ||
-			!oneOf(x.Kind, kindQuestion, kindPlan) || (x.Approved != nil) != (plan && x.State == "answered") {
+			!oneOf(x.Kind, kindQuestion, kindPlan) || (x.Approved != nil) != (plan && x.State == "answered") ||
+			!oneOf(x.WaitFor, waitForOne, waitForAll) || len(x.Receivers) > maxQuestionReceivers || (plan && len(x.Receivers) > 0) {
 			return errBadExport
 		}
 		if x.ClosedReason != nil && !oneOf(*x.ClosedReason, closedIssueFinished, closedIssueTaken, closedAgentStopped, closedAgentRemoved, closedImported) {
@@ -2777,6 +2790,8 @@ func (m *importer) agentWork(ctx context.Context) error {
 			x.ClosedAt = &now
 		}
 		origTexts := x.Texts
+		origReceivers := x.Receivers
+		x.Receivers = nil
 		x.ID = store.NewID()
 		if hasIssue {
 			mapped := m.ids[*x.IssueID]
@@ -2805,6 +2820,33 @@ func (m *importer) agentWork(ctx context.Context) error {
 		}
 		if err := insertQuestion(ctx, m.q, x); err != nil {
 			return err
+		}
+		for i, r := range origReceivers {
+			if r.Answer != nil {
+				ans, err := text("Answer", *r.Answer, 1, maxAnswer)
+				if err != nil {
+					return err
+				}
+				if ans, err = m.text(ans); err != nil {
+					return err
+				}
+				r.Answer = &ans
+			}
+			r.QuestionID = x.ID
+			r.Position = i
+			r.CommentID = m.ref(r.CommentID)
+			if r.UserID, _, err = m.credit(r.UserID, nil); err != nil {
+				return err
+			}
+			if r.SeenBy, _, err = m.credit(r.SeenBy, nil); err != nil {
+				return err
+			}
+			if r.AnsweredBy, _, err = m.credit(r.AnsweredBy, nil); err != nil {
+				return err
+			}
+			if err := insertQuestionReceiver(ctx, m.q, r); err != nil {
+				return err
+			}
 		}
 		for _, qt := range origTexts {
 			body, err := text("Answer", qt.Body, 1, maxAnswer)

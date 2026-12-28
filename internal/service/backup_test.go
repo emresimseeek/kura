@@ -165,6 +165,7 @@ func (e *env) fill() {
 		{"talk_waiters", "id, talk_id, project_id, issue_id, asker_agent_id, asked_agent_id, target_job_id, question_input_id, comment_id, state, reason, created_at, closed_at, deadline_at, notice_sent_at", []any{store.NewID(), talk, e.p.ID, first.ID, bot.UserID, "0tool", job, nil, question.ID, "waiting", "", now, nil, now + 900_000, nil}},
 		{"talk_questions", "question_id, talk_id, project_id, issue_id, created_at", []any{questionRow, talk, e.p.ID, first.ID, now}},
 		{"question_texts", "id, question_id, author_id, body, created_at", []any{store.NewID(), questionRow, e.owner.UserID, odd, now}},
+		{"question_receivers", "question_id, user_id, position, seen_at, seen_by, answer, answered_by, answered_at, comment_id", []any{questionRow, e.owner.UserID, 0, now, e.owner.UserID, odd, e.owner.UserID, now, question.ID}},
 		{"mailbox_items", "user_id, item, session, held_until, woken_at, tries, last_tried_at, tried_sessions, opened_at", []any{e.owner.UserID, questionRow + ":1", "sess-1", now + 60_000, now, 2, now, `["` + oauthKey + `\nsess-1"]`, now}},
 		{"wake_keys", "id, connection_id, prefix, key_hash, last_used_at, created_at", []any{store.NewID(), oauthKey, "kura_wk_ab", "wake-hash", now, now}},
 		{"wake_sessions", "connection_id, session_id, repo, last_active_at, last_polled_at", []any{oauthKey, "sess-1", "nova-works/rocket", now, now}},
