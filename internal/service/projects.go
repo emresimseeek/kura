@@ -1545,6 +1545,9 @@ func (s *Service) unassignOthers(ctx context.Context, q *store.Q, a Actor, p Pro
 			updated_at = ? WHERE id = ?`, store.Now(), is.ID); err != nil {
 			return n, err
 		}
+		if err := q.Exec(ctx, `DELETE FROM wake_issue_holders WHERE issue_id = ?`, is.ID); err != nil {
+			return n, err
+		}
 		if err := s.closeQuestionsAndPublish(ctx, q, closedAgentRemoved, "id = ?", is.ID); err != nil {
 			return n, err
 		}
@@ -1841,8 +1844,13 @@ func (s *Service) refileIssues(ctx context.Context, q *store.Q, a Actor, p Proje
 	holder := `agent_state = NULL, agent_state_at = NULL, agent_seen_at = NULL, claimed_at = NULL, claimed_key_id = NULL,`
 	if to.Category != "done" {
 		resolved, holder = nil, ""
-	} else if err := s.closeQuestionsAndPublish(ctx, q, closedIssueFinished, "project_id = ? AND status_id = ?", p.ID, from.ID); err != nil {
-		return err
+	} else {
+		if err := s.closeQuestionsAndPublish(ctx, q, closedIssueFinished, "project_id = ? AND status_id = ?", p.ID, from.ID); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `DELETE FROM wake_issue_holders WHERE issue_id IN (SELECT id FROM issues WHERE project_id = ? AND status_id = ?)`, p.ID, from.ID); err != nil {
+			return err
+		}
 	}
 	if err := q.Exec(ctx, `UPDATE issues SET status_id = ?, resolved_at = CASE WHEN resolved_at IS NOT NULL AND ? = 'done' THEN resolved_at ELSE ? END,
 		`+holder+` start_date = COALESCE(start_date, ?), updated_at = ? WHERE project_id = ? AND status_id = ?`,
