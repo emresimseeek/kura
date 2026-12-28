@@ -1,6 +1,7 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
+import { useOptimisticMutation } from "./optimistic";
 import type { CreatedErrorSource, ErrorSource } from "./types";
 
 export interface ErrorSourceInput {
@@ -33,16 +34,36 @@ export function useCreateErrorSource(projectId: string) {
 }
 
 export function useUpdateErrorSource(projectId: string) {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, input }: { id: string; input: ErrorSourceInput }) =>
-      api.patch<ErrorSource>(`/error-sources/${id}`, input),
-    onSuccess: (updated) => {
+  return useOptimisticMutation<{ id: string; input: ErrorSourceInput }, ErrorSource>({
+    scope: `error-sources:${projectId}`,
+    filters: [{ queryKey: keys.projectErrorSources(projectId), exact: true }],
+    mutationFn: ({ id, input }) => api.patch<ErrorSource>(`/error-sources/${id}`, input),
+    fields: ({ id, input }, draft) => {
+      if (
+        input.enabled === undefined ||
+        input.name !== undefined ||
+        input.max_per_hour !== undefined
+      ) {
+        return;
+      }
+      draft.setItem<ErrorSource>(keys.projectErrorSources(projectId), id, {
+        enabled: input.enabled,
+      });
+    },
+    applyAnswer: (queryClient, updated, { input }) => {
+      const enabledOnly =
+        input.enabled !== undefined && input.name === undefined && input.max_per_hour === undefined;
       queryClient.setQueryData<ErrorSource[]>(keys.projectErrorSources(projectId), (old) =>
-        old ? old.map((src) => (src.id === updated.id ? updated : src)) : [updated],
+        old?.map((src) =>
+          src.id === updated.id
+            ? enabledOnly
+              ? { ...src, enabled: updated.enabled }
+              : updated
+            : src,
+        ),
       );
     },
-    meta: { silent: true },
+    invalidate: [keys.projectErrorSources(projectId)],
   });
 }
 

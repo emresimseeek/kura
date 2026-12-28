@@ -385,11 +385,6 @@ export default function InboxRoute() {
                   <IconButton
                     label={t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
                     shortcut="toggleRead"
-                    pending={
-                      mark.isPending &&
-                      mark.variables.read !== undefined &&
-                      Boolean(mark.variables.ids?.includes(item.id))
-                    }
                     onClick={() => toggleRead(item)}
                   >
                     {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
