@@ -26,6 +26,7 @@ number rises with every release, also for new features, and after 9 the middle o
 - Notification queries refuse an unknown `kind` with the sorted list of valid kinds, and conversation queries refuse an unknown `tab` saying that `all` is only for admins of the workspace.
 - An agent that stays active elsewhere in the same workspace (any non-usage call through one of its keys) is no longer reported as quiet on its other issues after the project's quiet minutes. Untouched issues still turn quiet after four times that period without a notice (and are taken back after eight times when automatic take-back is enabled), and are included if the agent later falls silent everywhere.
 - When an agent falls silent everywhere in a workspace, each responsible person gets one inbox entry per agent and project with the number of quiet issues instead of one notification per issue. Additional issues in the same silence update that entry even if it was already read; existing unread entries stay as they are.
+- `GET /me/notifications` and `list_notifications` now count unread `release.tag_*` notices in `unread` and `unread_by_workspace`, matching the listed entries and access rules.
 
 ## [2.5.2] - 2026-12-28
 
