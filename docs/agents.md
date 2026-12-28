@@ -633,9 +633,13 @@ every other text.
 ### When an agent goes quiet
 
 Every call of an agent that reads or changes an issue assigned to it is a sign of life. There is nothing to
-call for that. When an agent works on an issue and gives no sign for a while, the issue
-shows "Quiet" with the time it was last heard of, and the person who reported it gets one notice.
-When an agent or nobody reported it, those who manage the project get it. The next sign ends that without a notice.
+call for that. While the agent makes any non-usage call through one of its keys in the same workspace
+within the project's quiet minutes, its other issues are not reported as quiet. When an agent falls silent
+everywhere in the workspace for that time, those issues show "Quiet" with the time they were last heard of,
+and each responsible person (the reporter, or those who manage the project when an agent or nobody reported
+it) gets one inbox entry per agent and project with the number of issues. More issues that fall quiet in the
+same silence update that entry, also if it was already read; a new entry comes only after a sign of life in
+between. The next sign on an issue ends its quiet state without a notice.
 
 - "Start again" asks the agent once more, through its webhook if it has one.
 - "Take back" removes the agent and puts an issue in progress back to the first planned status, so that
@@ -643,7 +647,10 @@ When an agent or nobody reported it, those who manage the project get it. The ne
   and to those of a project that moves to a workspace without it.
 
 The settings of a project say after how long that is: 30 minutes, 1 hour (at first), 2 or 4 hours, or never.
-There you can also let Kura take an issue back by itself when the agent stays quiet for twice as long. After a time in which the server was
+There you can also let Kura take an issue back by itself when the agent stays quiet for twice as long.
+While the agent stays active elsewhere in the workspace, an untouched issue turns quiet after four times the
+project's minutes without a notice (included and told if the agent later falls silent everywhere), and with
+automatic take-back it is taken back after eight times. After a time in which the server was
 off, an agent first has that time once more to call.
 An agent that waits for an answer is not quiet, and neither is one whose issue has a status that waits for a person.
 Such an issue does not say that the agent works either. That comes back when you send it back, or when the agent goes on and
