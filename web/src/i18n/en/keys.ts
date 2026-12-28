@@ -147,6 +147,7 @@ export const keys = {
   "what.history": "the history of {itemOf}",
   "what.versions": "earlier versions of {itemOf}",
   "what.watching": "whether to watch {itemOf}",
+  "what.shortLink": "a short link",
   "what.comment": "a comment on {itemTo}",
   "what.question": "a question on {itemTo}",
   "what.answer": "an answer on {itemTo}",

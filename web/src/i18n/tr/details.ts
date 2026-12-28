@@ -678,4 +678,7 @@ export const details: Record<string, string> = {
   "The GitHub App installation is suspended": "GitHub App kurulumu askıya alınmış",
   "CI status could not be verified on GitHub": "CI durumu GitHub'da doğrulanamadı",
   "The release no longer exists": "Release artık yok",
+  "Path is required": "Yol gerekli",
+  "The path is too long": "Yol çok uzun",
+  "Use a path of this Kura": "Bu Kura'ya ait bir yol kullan",
 };

@@ -2519,3 +2519,28 @@ ErrorIngestResult = {status: "created"|"updated"|"reopened"|"limited"|"ignored",
 `POST /errors` accepts `{title, fingerprint?, body?, url?, level?: "error" | "warning"}`. Titles are cut to 300 characters, bodies are limited to 64 KB (`413` above the limit), and the full request payload is capped at 128 KB (`413` above the limit). Bodies and URLs are stored inside a backtick code fence longer than any run inside the text so backticks, HTML, mentions, issue keys, and links remain literal. It also maps default webhook JSON from common uptime monitors such as Uptime Kuma and Better Stack, ignoring recovery notices.
 
 Matching by `fingerprint` (or by normalized `title` without digits and hex tokens) in the same project updates `count`, `first_at`, and `last_at` on `IssueDetail.error` without extra comments or notifications. If the issue was done, it reopens to the first `todo` status with one comment. Requests are limited per source (60/min) and unknown tokens per IP (60/min) with `429`. New issues above `max_per_hour` are counted on the source and return `202` (`status: "limited"`). Unknown, malformed, or disabled tokens return `401` without revealing whether a project exists. Issues created from errors keep `outside: true` until a person accepts them via `POST /issues/{issue}/accept`; before that, agents cannot claim, assign, accept, or start jobs on them.
+
+## Short links
+
+Short links turn a Kura path into a 7-character base62 code served at `/s/{code}`. Creating one requires read access to the target (and `write` scope for API keys). Asking again for the same page returns the same code without counting against the hourly limit (120 new links per hour per account; agent program names share the agent's limit).
+
+| Method and path | Body | Answer |
+|---|---|---|
+| POST `/short-links` | `{path}` | ShortLink |
+| GET `/s/{code}` | — | Redirect (302) to the page, or the web app "not found" page (outside `/api/v1`) |
+
+```ts
+ShortLink = {code: id, url: string}
+```
+
+- Accepted paths (at most 2048 bytes, no host/scheme, backslashes, control characters, dot segments, or `%` in the path; fragments are stripped before storing):
+  - Issues: `/i/{ref}` or `/w/{slug}/issue/{ref}` (stored as `/i/{issue_id}` so links survive key changes and moves).
+  - Wiki pages: `/p/{id}`, `/w/{slug}/wiki/{pageId}`, `/w/{slug}/p/{projectKey}/wiki/{pageId}` (stored as `/p/{page_id}`).
+  - Wiki roots: `/w/{slug}/wiki`, `/w/{slug}/p/{projectKey}/wiki`.
+  - Conversations: `/w/{slug}/conversations` with optional `tab` (`you`, `others`, `finished`, `all`; default `you` is dropped), `id` (question ID or `m:...` thread), `project`, `with`, `from`, `to`.
+  - Releases: `/w/{slug}/p/{projectKey}/releases/{releaseId}`.
+  - Project views: `/w/{slug}/p/{projectKey}/{view}` for `board`, `list`, `backlog`, `calendar`, `timeline` (keeps `filters` and optional `issue`), `sprints`, `releases`, and `reports` (keeps optional `issue`).
+  - New issue form: `/w/{slug}/new` (keeps optional `project` and `template`).
+- Unknown query parameters and empty values are dropped; kept parameters are sorted and trailing slashes removed so equivalent addresses share one code.
+- `GET` and `HEAD /s/{code}` require no session, send `Cache-Control: no-store`, and return `302` without a fragment in `Location` (browsers carry over `#heading` from the short URL). Issues and wiki pages redirect to their current long path (`/w/{slug}/issue/{KEY}` or `/w/{slug}/p/{KEY}/wiki/{id}` / `/w/{slug}/wiki/{id}`) so chat link cards match the long URL; deleted or trashed targets redirect to the stored `/i/{id}` or `/p/{id}` path. Unknown, malformed, or unsafe targets serve the web app's usual "not found" page without hinting whether a code was close.
+- Server backup and restore keep `short_links` rows. Project export and import do not include short links.

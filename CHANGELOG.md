@@ -11,6 +11,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 - `list_task_comments` and `list_page_comments` (and REST `GET /issues/{issue}/comments` and `GET /pages/{id}/comments`) accept `order` (`asc` default, `desc`) and `since` (ISO 8601 time on MCP, Unix ms timestamp on REST) to read newest comments first or only those created at or after a time.
 - `list_tasks` accepts `outline: true` to return a short form with only `key`, `title`, `status`, and `assignee` (keeping `assignee_id` only where names collide).
+- Short links (`POST /api/v1/short-links`, `GET`/`HEAD /s/{code}`, and MCP `short_link`) turn allowed Kura paths (issues, wiki pages, conversations, releases, project views with filters, and new-issue template links) into reusable 7-character codes stored in `short_links` (`0062_short_links.sql`, add-only). Issues and wiki pages redirect to their current long address so links survive moves and key changes and preserve chat link cards; fragments are left to the browser. Server backup and restore keep short links; project export and import do not include them.
 
 ### Changed
 
