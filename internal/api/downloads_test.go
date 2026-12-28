@@ -45,7 +45,7 @@ func TestDownloadEndpoint(t *testing.T) {
 		// Cookies and origins of browsers mean nothing here, and range/conditional headers do not shorten or skip the body.
 		out := getDownload(w, "GET", token, map[string]string{
 			"Cookie": sessionCookie + "=" + w.tokens["Vera"], "Origin": "http://evil.test", "Sec-Fetch-Site": "cross-site",
-			"Range": "bytes=0-1", "If-None-Match": head.Header().Get("ETag"),
+			"Range": "bytes=0-1", "If-None-Match": head.Header().Get("ETag"), "User-Agent": "curl/8.7.1",
 		})
 		if out.Code != 200 || out.Body.String() != pdf ||
 			out.Header().Get("Content-Type") != "application/octet-stream" ||
@@ -69,7 +69,7 @@ func TestDownloadEndpoint(t *testing.T) {
 		img := must(w.s.AddFile(w.t.Context(), w.owner, w.ids["issues"], "", "big.png", bytes.NewReader(pngBytes)))(w.t)
 		imgTicket := must(w.s.PrepareDownload(w.t.Context(), key, img.ID))(w.t)
 		imgToken := imgTicket.DownloadURL[strings.LastIndex(imgTicket.DownloadURL, "/")+1:]
-		imgResp := getDownload(w, "GET", imgToken+"?download=0", nil)
+		imgResp := getDownload(w, "GET", imgToken+"?download=0", map[string]string{"User-Agent": "curl/8.7.1"})
 		if imgResp.Code != 200 || imgResp.Header().Get("Content-Type") != "image/png" ||
 			imgResp.Header().Get("Content-Disposition") != `attachment; filename=big.png` ||
 			!bytes.Equal(imgResp.Body.Bytes(), pngBytes) {
@@ -84,9 +84,14 @@ func TestDownloadEndpoint(t *testing.T) {
 		must(0, w.s.FlushCalls(w.t.Context()))(w.t)
 		calls := must(w.s.APIKeyCalls(w.t.Context(), w.owner, key.KeyID, service.APIKeyCallQuery{}))(w.t)
 		if len(calls) != 2 || calls[0].Action != "GET /downloads/{token}" || calls[0].Writes || calls[0].Status != "ok" ||
-			calls[0].IssueID == nil || *calls[0].IssueID != w.ids["issues"] ||
+			calls[0].Client != "curl 8.7.1" || calls[1].Client != "curl 8.7.1" || calls[0].IssueID == nil || *calls[0].IssueID != w.ids["issues"] ||
 			strings.Contains(calls[0].Action, token) || strings.Contains(calls[0].Action, imgToken) {
 			t.Errorf("recorded calls = %+v", calls)
+		}
+		var storedClient string
+		must(0, w.s.DB.Q().Get(w.t.Context(), &storedClient, `SELECT last_used_client FROM api_keys WHERE id = ?`, key.KeyID))(w.t)
+		if storedClient != "" {
+			t.Errorf("download set last_used_client = %q, want empty", storedClient)
 		}
 
 		// HTML page download is served as an attachment (never text/html inline on our origin).

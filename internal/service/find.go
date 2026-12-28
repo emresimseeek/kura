@@ -144,6 +144,16 @@ func (s *Service) CreateFilter(ctx context.Context, a Actor, workspaceID string,
 		if _, err := s.filterAccess(ctx, q, a, f, f.IsShared); err != nil {
 			return err
 		}
+		if in.Query != nil {
+			normalized, err := s.normalizeFilterQuery(ctx, q, a, f.WorkspaceID, f.ProjectID, *in.Query)
+			if err != nil {
+				return err
+			}
+			f.Query = normalized
+			if f.QueryRaw = toJSON(f.Query); len(f.QueryRaw) > maxFilterQuery {
+				return invalid("The filter is too large")
+			}
+		}
 		if err := q.Insert(ctx, "saved_filters", "id, workspace_id, project_id, owner_id, name, query, is_shared, created_at, updated_at",
 			f.ID, f.WorkspaceID, f.ProjectID, f.OwnerID, f.Name, f.QueryRaw, f.IsShared, f.CreatedAt, f.UpdatedAt); err != nil {
 			return err
@@ -191,6 +201,16 @@ func (s *Service) UpdateFilter(ctx context.Context, a Actor, id string, in Filte
 		}
 		if _, err := s.filterAccess(ctx, q, a, f, f.IsShared || wasShared); err != nil {
 			return err
+		}
+		if in.Query != nil {
+			normalized, err := s.normalizeFilterQuery(ctx, q, a, f.WorkspaceID, f.ProjectID, *in.Query)
+			if err != nil {
+				return err
+			}
+			f.Query = normalized
+			if f.QueryRaw = toJSON(f.Query); len(f.QueryRaw) > maxFilterQuery {
+				return invalid("The filter is too large")
+			}
 		}
 		f.UpdatedAt = store.Now()
 		if err := q.Exec(ctx, `UPDATE saved_filters SET project_id = ?, name = ?, query = ?, is_shared = ?, updated_at = ? WHERE id = ?`,
@@ -1937,6 +1957,8 @@ var notificationEvents = map[string]string{
 	"agent.messaged":        "e.kind = 'agent.messaged'",
 }
 
+var notificationEventKinds = strings.Join(slices.Sorted(maps.Keys(notificationEvents)), ", ")
+
 const (
 	standaloneQuestionEventKinds = `'agent.asked', 'agent.answered', 'agent.passed_question', 'agent.withdrew', 'question.answered', 'question.corrected', 'question.asked_back', 'question.noted', 'question.closed'`
 	releaseTagEventKinds         = `'release.tag_announced', 'release.tag_stopped', 'release.tag_cancelled', 'release.tag_workflow_blocked', 'release.tag_run_failed', 'release.tag_refused'`
@@ -2108,7 +2130,7 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		for i, k := range in.Kind {
 			sql, ok := notificationEvents[k]
 			if !ok {
-				return out, invalid("Unknown kind " + QuoteName(k))
+				return out, invalid("Unknown kind " + QuoteName(k) + ". Valid: " + notificationEventKinds)
 			}
 			kinds[i] = "(" + sql + ")"
 		}

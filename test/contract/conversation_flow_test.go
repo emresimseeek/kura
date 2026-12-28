@@ -2,6 +2,7 @@ package contract
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -49,7 +50,11 @@ func TestConversations(t *testing.T) {
 	cleo.send(t, "GET", "/questions/"+qID, nil).refused(t, 404, "not_found")
 
 	// Wrong input.
-	ben.send(t, "GET", "/workspaces/"+w.ws+"/conversations?tab=invalid", nil).refused(t, 422, "invalid")
+	badTab := ben.send(t, "GET", "/workspaces/"+w.ws+"/conversations?tab=invalid", nil)
+	badTab.refused(t, 422, "invalid")
+	if !strings.Contains(string(badTab.body), "admins of the workspace") {
+		t.Errorf("unknown tab refusal should note all is admin-only, got %s", badTab.body)
+	}
 	ben.send(t, "GET", "/workspaces/"+w.ws+"/conversations?limit=500", nil).refused(t, 422, "invalid")
 	ben.send(t, "GET", "/workspaces/"+w.ws+"/conversations?before=not-valid", nil).refused(t, 422, "invalid")
 
