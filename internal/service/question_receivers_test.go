@@ -170,7 +170,14 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 		}
 
 		// Bob asks back: waits_for_asker stays false, Carol is NOT woken and Carol's mail item stays at :0.
+		aliceABCh, stopAliceAB := e.watchMailbox(alice.UserID)
 		ab := must(e.AnswerOrAskBackAsAgent(ctx, bobKey, "", q.ID, "North or south?", false, "", true))(t)
+		stopAliceAB()
+		select {
+		case <-aliceABCh:
+		default:
+			t.Fatalf("bob ask-back on multi-receiver question did not wake alice")
+		}
 		if ab.WaitsForAsker || ab.State != "open" {
 			t.Fatalf("ask-back turned question round: %+v", ab)
 		}
@@ -191,7 +198,18 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 		}
 
 		// Asking agent replies with answer_question (no ask_back): never ends the question, bumps count to 1, wakes both Bob and Carol.
+		bobRepCh, stopBobRep := e.watchMailbox(bob.UserID)
+		carolRepCh, stopCarolRep := e.watchMailbox(carol.UserID)
 		rep := must(e.AnswerOrAskBackAsAgent(ctx, aliceKey, "", q.ID, "North harbour", false, "", false))(t)
+		stopBobRep()
+		stopCarolRep()
+		for name, ch := range map[string]<-chan struct{}{"bob": bobRepCh, "carol": carolRepCh} {
+			select {
+			case <-ch:
+			default:
+				t.Fatalf("asker reply on multi-receiver question did not wake %s", name)
+			}
+		}
 		if rep.State != "open" || rep.WaitsForAsker || len(rep.Texts) != 2 {
 			t.Fatalf("asker reply ended question or lost text: %+v", rep)
 		}
@@ -209,7 +227,20 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 		e.refused(skip(e.AnswerOrAskBack(ctx, alice, q.ID, "Not a receiver", false)), "forbidden")
 
 		// First answer ends it for all; Carol loses it from NeedsYou, waiting notice, and wake, and still finds it in Conversations.
+		aliceAnsCh, stopAliceAns := e.watchMailbox(alice.UserID)
 		ans := must(e.AnswerOrAskBack(ctx, bob, q.ID, "Go north", false))(t)
+		stopAliceAns()
+		select {
+		case <-aliceAnsCh:
+		default:
+			t.Fatalf("bob answer on multi-receiver question did not wake alice")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE n.user_id = ? AND ev.kind = 'question.answered' AND ev.new_value = ?`, aliceKey.UserID, q.ID); n != 1 {
+			t.Fatalf("asker expected 1 question.answered notice, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.kind = 'agent.answered' AND ev.new_value = ?`, q.ID); n != 0 {
+			t.Fatalf("expected 0 agent.answered notifications for multi-receiver question, got %d", n)
+		}
 		if ans.State != "answered" || deref(ans.Answer) != "Go north" || deref(ans.AnsweredBy) != bob.UserID {
 			t.Fatalf("unexpected answered question: %+v", ans)
 		}
@@ -337,17 +368,40 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 
 		// Second receiver cannot overwrite first answer by another receiver's program; that program's owner still can.
 		qCorrStand := must(e.AskProjectQuestion(ctx, aliceKey, e.p.ID, QuestionInput{Body: "Stand corr?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
+		aliceCorrAnsCh, stopAliceCorrAns := e.watchMailbox(alice.UserID)
 		must(e.AnswerOrAskBackAsAgent(ctx, bobKey, "", qCorrStand.ID, "BobProg says A", false, "", false))(t)
+		stopAliceCorrAns()
+		select {
+		case <-aliceCorrAnsCh:
+		default:
+			t.Fatalf("agent answer on multi-receiver standalone question did not wake alice")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE n.user_id = ? AND ev.kind = 'question.answered' AND ev.new_value = ?`, aliceKey.UserID, qCorrStand.ID); n != 1 {
+			t.Fatalf("asker expected 1 question.answered notice on qCorrStand, got %d", n)
+		}
 		e.refused(skip(e.AnswerOrAskBack(ctx, carol, qCorrStand.ID, "Carol override", false)), "wrong_state")
 		if got := must(e.Question(ctx, aliceKey, qCorrStand.ID))(t); deref(got.Answer) != "BobProg says A" || got.Receivers[1].Answer != nil {
 			t.Fatalf("second receiver overwrote standalone answer: %+v", got)
 		}
+		aliceCorrCh, stopAliceCorr := e.watchMailbox(alice.UserID)
 		corrStand := must(e.AnswerOrAskBack(ctx, bob, qCorrStand.ID, "Bob says B", false))(t)
+		stopAliceCorr()
+		select {
+		case <-aliceCorrCh:
+		default:
+			t.Fatalf("owner correction on multi-receiver standalone question did not wake alice")
+		}
 		if deref(corrStand.Answer) != "Bob says B" || deref(corrStand.Receivers[0].Answer) != "Bob says B" || corrStand.Receivers[1].Answer != nil {
 			t.Fatalf("owner correction failed on standalone question: %+v", corrStand)
 		}
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'question.corrected' AND new_value = ?`, qCorrStand.ID); n != 1 {
 			t.Fatalf("expected 1 question.corrected event, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE n.user_id = ? AND ev.kind = 'question.corrected' AND ev.new_value = ?`, aliceKey.UserID, qCorrStand.ID); n != 1 {
+			t.Fatalf("asker expected 1 question.corrected notice on qCorrStand, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.kind = 'agent.answered' AND ev.new_value = ?`, qCorrStand.ID); n != 0 {
+			t.Fatalf("expected 0 agent.answered notifications on qCorrStand, got %d", n)
 		}
 		qCorrIssue := must(e.AskQuestion(ctx, aliceKey, is.ID, QuestionInput{Body: "Issue corr?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
 		must(e.AnswerOrAskBackAsAgent(ctx, bobKey, "", qCorrIssue.ID, "BobProg issue A", false, "", false))(t)
