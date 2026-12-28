@@ -989,3 +989,140 @@ func TestQuestionWaitForAll(t *testing.T) {
 		}
 	})
 }
+
+func TestQuestionWaitForAllFromChat(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("TalkAllBox", worksForMembers)
+		worker := f.bot
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRun: ptr(true)}))(t)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, Enabled: true,
+		}))(t)
+		talkKey, talkJob := activeJobActor(t, e, f, worker, e.p.ID)
+		bob := e.join("Bob", "member")
+		carol := e.join("Carol", "member")
+		dave := e.join("Dave", "member")
+		carolProg := e.agent(carol, "CarolProg")
+
+		findQuestionMsgs := func(questionID string) []string {
+			t.Helper()
+			tag := "[question " + questionID + "]"
+			msgs := must(e.TalkMessages(ctx, e.owner, e.p.ID, worker.UserID, "", 50))(t)
+			var out []string
+			for _, m := range msgs {
+				if strings.Contains(m.Body, tag) {
+					out = append(out, m.Body)
+				}
+			}
+			return out
+		}
+
+		// 1. Standalone wait_for="all" question asked from a chat job (3 receivers):
+		// person answer, agent answer, owner correction while open, and final person answer.
+		now := time.Now().UTC().Add(time.Second)
+		e.clock = func() time.Time { return now }
+		step := func() { now = now.Add(time.Second) }
+
+		qTalk := must(e.AskProjectQuestion(ctx, talkKey, e.p.ID, QuestionInput{
+			Body:      "Approve from chat?",
+			ToUserIDs: []string{bob.UserID, carol.UserID, dave.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		if deref(qTalk.AskedTalk) != deref(talkJob.TalkID) {
+			t.Fatalf("expected asked_talk=%s, got %s", deref(talkJob.TalkID), deref(qTalk.AskedTalk))
+		}
+		step()
+		must(e.AnswerOrAskBack(ctx, bob, qTalk.ID, "Bob talk yes", false))(t)
+		step()
+		must(e.AnswerOrAskBackAsAgent(ctx, carolProg, "", qTalk.ID, "CarolProg talk draft", false, "", false))(t)
+		step()
+		must(e.AnswerOrAskBack(ctx, carol, qTalk.ID, "Carol talk final", false))(t)
+		step()
+		finalTalk := must(e.AnswerOrAskBack(ctx, dave, qTalk.ID, "Dave talk yes", false))(t)
+		if finalTalk.State != "answered" {
+			t.Fatalf("expected standalone chat question answered, got %+v", finalTalk)
+		}
+		// TalkMessages returns newest-first.
+		wantTalk := []string{
+			fmt.Sprintf("Question answered [question %s]:\nDave talk yes", qTalk.ID),
+			fmt.Sprintf("Question answer corrected (still open, waiting for Dave) [question %s]:\nCarol talk final", qTalk.ID),
+			fmt.Sprintf("Question answered (still open, waiting for Dave) [question %s]:\nCarolProg talk draft", qTalk.ID),
+			fmt.Sprintf("Question answered (still open, waiting for Carol, Dave) [question %s]:\nBob talk yes", qTalk.ID),
+		}
+		gotTalk := findQuestionMsgs(qTalk.ID)
+		if !slices.Equal(gotTalk, wantTalk) {
+			t.Fatalf("standalone chat messages mismatch:\ngot:  %q\nwant: %q", gotTalk, wantTalk)
+		}
+
+		// 2. Issue-linked wait_for="all" question asked from a chat job (2 receivers):
+		// agent partial answer keeps the issue key and lists missing receivers; final answer reads normally.
+		isTalk := e.issue("Chat issue vote", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		qIssue := must(e.AskQuestion(ctx, talkKey, isTalk.ID, QuestionInput{
+			Body:      "Issue approve from chat?",
+			ToUserIDs: []string{bob.UserID, carol.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		step()
+		must(e.AnswerOrAskBackAsAgent(ctx, carolProg, "", qIssue.ID, "CarolProg issue yes", false, "", false))(t)
+		step()
+		finalIssue := must(e.AnswerOrAskBack(ctx, bob, qIssue.ID, "Bob issue yes", false))(t)
+		if finalIssue.State != "answered" {
+			t.Fatalf("expected issue chat question answered, got %+v", finalIssue)
+		}
+		wantIssue := []string{
+			fmt.Sprintf("Question answered (%s) [question %s]:\nBob issue yes", isTalk.Key, qIssue.ID),
+			fmt.Sprintf("Question answered (still open, waiting for Bob) (%s) [question %s]:\nCarolProg issue yes", isTalk.Key, qIssue.ID),
+		}
+		gotIssue := findQuestionMsgs(qIssue.ID)
+		if !slices.Equal(gotIssue, wantIssue) {
+			t.Fatalf("issue chat messages mismatch:\ngot:  %q\nwant: %q", gotIssue, wantIssue)
+		}
+	})
+}
+
+func TestMultiReceiverPassOnByTaskID(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		alice := e.join("Alice", "member")
+		bob := e.join("Bob", "member")
+		carol := e.join("Carol", "member")
+		dave := e.join("Dave", "member")
+		_, aliceKey, _, _ := newWakeConnection(t, e, alice, "AliceProg")
+		_, bobKey, _, _ := newWakeConnection(t, e, bob, "BobProg")
+		_, daveKey, _, _ := newWakeConnection(t, e, dave, "DaveProg")
+
+		assertRefusal := func(t *testing.T, label string, err error, wantStatus int, wantCode, wantSub string) {
+			t.Helper()
+			if err == nil {
+				t.Fatalf("%s: expected error, got nil", label)
+			}
+			gotStatus, gotCode, gotMsg := StatusOf(err)
+			if gotStatus != wantStatus || gotCode != wantCode || !strings.Contains(gotMsg, wantSub) {
+				t.Fatalf("%s: got (%d, %q, %q), want (%d, %q, containing %q)", label, gotStatus, gotCode, gotMsg, wantStatus, wantCode, wantSub)
+			}
+		}
+
+		// Issue with one open multi-receiver question.
+		is := e.issue("Pass on by task", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.AskQuestion(ctx, aliceKey, is.ID, QuestionInput{Body: "Pick one?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
+
+		_, errBob := e.AnswerOrAskBackAsAgent(ctx, bobKey, is.ID, "", "Pass", true, dave.UserID, false)
+		assertRefusal(t, "receiver program pass on by task_id", errBob, 409, "wrong_state", "cannot be passed on. Answer it, or ask the new person")
+
+		_, errDave := e.AnswerOrAskBackAsAgent(ctx, daveKey, is.ID, "", "Pass", true, carol.UserID, false)
+		assertRefusal(t, "non-receiver program pass on by task_id", errDave, 403, "forbidden", "Only Bob, Carol or their agent can answer this question")
+
+		// Earlier single-receiver question for Carol does not hide the multi-receiver question for Bob's program.
+		is2 := e.issue("Pass on mixed", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.AskQuestion(ctx, aliceKey, is2.ID, QuestionInput{Body: "Carol only?", ToUserID: carol.UserID}))(t)
+		must(e.AskQuestion(ctx, aliceKey, is2.ID, QuestionInput{Body: "Both?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
+
+		_, errBob2 := e.AnswerOrAskBackAsAgent(ctx, bobKey, is2.ID, "", "Pass", true, dave.UserID, false)
+		assertRefusal(t, "receiver program pass on mixed open questions", errBob2, 409, "wrong_state", "cannot be passed on. Answer it, or ask the new person")
+
+		_, errDave2 := e.AnswerOrAskBackAsAgent(ctx, daveKey, is2.ID, "", "Pass", true, carol.UserID, false)
+		assertRefusal(t, "non-receiver program pass on mixed open questions", errDave2, 403, "forbidden", "Only Carol or their agent can answer this question")
+	})
+}
