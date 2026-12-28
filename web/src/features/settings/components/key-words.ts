@@ -71,6 +71,7 @@ const tools: Record<string, Words> = {
   list_trash: ["read", "trash"],
   restore_item: ["restore", "item", "thing"],
   watch: ["change", "watching", "thing"],
+  short_link: ["create", "shortLink"],
   delete_item: ["delete", "item", "thing"],
   list_pages: ["read", "wiki"],
   get_page: ["read", "item", "page"],
@@ -258,6 +259,7 @@ const paths: Record<string, Words> = {
   "DELETE /pages/{id}/issues/{issue}": ["remove", "pageLinkGone"],
   "PUT /pages/{id}/watch": ["change", "watching", "page"],
   "DELETE /pages/{id}/watch": ["change", "watching", "page"],
+  "POST /short-links": ["create", "shortLink"],
 };
 
 export function wordsFor(action: string): Words | undefined {

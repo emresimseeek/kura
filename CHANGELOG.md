@@ -11,11 +11,20 @@ number rises with every release, also for new features, and after 9 the middle o
 
 - `list_task_comments` and `list_page_comments` (and REST `GET /issues/{issue}/comments` and `GET /pages/{id}/comments`) accept `order` (`asc` default, `desc`) and `since` (ISO 8601 time on MCP, Unix ms timestamp on REST) to read newest comments first or only those created at or after a time.
 - `list_tasks` accepts `outline: true` to return a short form with only `key`, `title`, `status`, and `assignee` (keeping `assignee_id` only where names collide).
+- Short links (`POST /api/v1/short-links`, `GET`/`HEAD /s/{code}`, and MCP `short_link`) turn allowed Kura paths (issues, wiki pages, conversations, releases, project views with filters, and new-issue template links) into reusable 7-character codes stored in `short_links` (`0062_short_links.sql`, add-only). Issues and wiki pages redirect to their current long address so links survive moves and key changes and preserve chat link cards; fragments are left to the browser. Server backup and restore keep short links; project export and import do not include them.
 
 ### Changed
 
 - `list_task_comments` and `list_page_comments` over MCP now stay within about 12 KB by leaving out whole comments (the first comment in an answer always comes whole) and reporting `total` and `cut` with the next `offset` (and reminding to keep `order` and `since`). This also applies to calls without the new fields.
 - `list_notifications` over MCP now defaults to 20 entries (down from 50), lists unread notifications first when called without `unread` or `before`, omits `task_id` when `key` is present, and folds multiple non-question changes of the same issue (within unread or read) into one entry with `count` (plus `ids` on unread groups, `kinds`, and `actors`).
+
+### Fixed
+
+- File uploads and downloads over one-use links (`POST /uploads/{token}` and `GET /downloads/{token}`, usually run with `curl`) no longer overwrite a connection's `last_used_client` (or set it on an unused connection), while still updating `last_used_at` and appearing with `curl` in the key's call list. Connections without a wake hook keep showing their real program as `no_hook` in the members list and in question delivery notices right after a transfer; scripts calling the REST API directly with `curl` keep `curl`.
+- Saved filters now accept the `list_tasks` name keys (`project`, `status`, `type`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`) and resolve names to IDs on write (keeping `me`, `none`, `active`, leading `!` and comma lists), normalize and validate fixed values (`category`, `priority`, `agent_state`, `ready`, `archived`, `deleted`, `blocked`, `due_date`, `start_date`, `standard`, `sort`, `order`), dates (`due_from`, `due_to`, `start_from`, `start_to`, `created_from`, `created_to`, `finished_from`, `finished_to`) and `updated_since` (stored as milliseconds), refuse unknown keys (including `limit` and `offset`) and invalid values with the valid ones, and still open and rename filters saved earlier with old or wrong values.
+- Notification queries refuse an unknown `kind` with the sorted list of valid kinds, and conversation queries refuse an unknown `tab` saying that `all` is only for admins of the workspace.
+- An agent that stays active elsewhere in the same workspace (any non-usage call through one of its keys) is no longer reported as quiet on its other issues after the project's quiet minutes. Untouched issues still turn quiet after four times that period without a notice (and are taken back after eight times when automatic take-back is enabled), and are included if the agent later falls silent everywhere.
+- When an agent falls silent everywhere in a workspace, each responsible person gets one inbox entry per agent and project with the number of quiet issues instead of one notification per issue. Additional issues in the same silence update that entry even if it was already read; existing unread entries stay as they are.
 
 ## [2.5.2] - 2026-12-28
 
@@ -32,8 +41,6 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Fixed
 
 - An agent's pull request whose branch was cleanly updated from the base branch outside Kura (for example with GitHub's "Update branch" button) now continues CI checks and review while keeping existing approval rules and without allowing automatic merge of unpushed commits. Other outside commits are recorded once on the issue history with the short commit SHA and next step instead of leaving the issue silent.
-- An agent that stays active elsewhere in the same workspace (any non-usage call through one of its keys) is no longer reported as quiet on its other issues after the project's quiet minutes. Untouched issues still turn quiet after four times that period without a notice (and are taken back after eight times when automatic take-back is enabled), and are included if the agent later falls silent everywhere.
-- When an agent falls silent everywhere in a workspace, each responsible person gets one inbox entry per agent and project with the number of quiet issues instead of one notification per issue. Additional issues in the same silence update that entry even if it was already read; existing unread entries stay as they are.
 
 ## [2.5.1] - 2026-12-27
 

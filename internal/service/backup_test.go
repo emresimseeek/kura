@@ -183,6 +183,7 @@ func (e *env) fill() {
 		{"release_tags", "release_id, project_id, repo_id, tag_name, commit_sha, default_branch, state, requested_by, requested_at, tag_at, claim_id, claimed_at, ended_by, ended_at, end_reason, end_note, tag_object_sha, tagged_at, lead_notice, lead_notice_at, ref_attempted, runs_checked_at, runs_settled, updated_at", []any{release.ID, e.p.ID, repo, "v1.0.0", "abc1234", "main", "announced", bot.UserID, now, now + 900_000, nil, nil, nil, nil, "", "", "", nil, "", nil, false, nil, false, now}},
 		{"release_tag_waits", "release_id, project_id, repo_id, tag_name, commit_sha, default_branch, requested_by, requested_at, updated_at", []any{release.ID, e.p.ID, repo, "v1.0.0", "abc1234", "main", bot.UserID, now, now}},
 		{"release_tag_failures", "release_id, run_id, workflow_id, project_id, repo_id, tag_name, commit_sha, run_url, failed_jobs, woken_at, job_id, needs_you, created_at", []any{release.ID, 42, 1, e.p.ID, repo, "v1.0.0", "abc1234", "https://github.com/nova-works/rocket/actions/runs/42", `["publish"]`, now, job, false, now}},
+		{"short_links", "code, path, created_by, created_at", []any{"Ab12Cd3", "/i/" + first.ID, e.owner.UserID, now}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))

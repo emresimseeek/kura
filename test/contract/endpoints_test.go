@@ -551,6 +551,10 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/oauth/authorize", area: open, answer: file, flow: "TestOAuthConnect", root: true},
 	{method: "POST", path: "/oauth/token", area: open, answer: file, flow: "TestOAuthConnect", root: true},
 	{method: "POST", path: "/oauth/revoke", area: open, answer: file, flow: "TestOAuthConnect", root: true},
+
+	// Short links
+	{method: "POST", path: "/short-links", area: project, level: read, answer: "ShortLink"},
+	{method: "GET", path: "/s/{code}", area: open, answer: file, flow: "TestShortLink", root: true},
 }
 
 func findEndpoint(key string) *endpoint {
