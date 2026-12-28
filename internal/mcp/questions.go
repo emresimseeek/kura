@@ -228,10 +228,10 @@ func (t *toolset) asking() {
 		Options     []string `json:"options,omitempty" jsonschema:"2-4 answers (required without to)"`
 		Plan        string   `json:"plan,omitempty" jsonschema:"plan for approval"`
 		ForPerson   bool     `json:"for_person,omitempty" jsonschema:"person only"`
-		To          string   `json:"to,omitempty" jsonschema:"person to answer"`
+		To          string   `json:"to,omitempty" jsonschema:"person or connected agent"`
 		Withdraw    bool     `json:"withdraw,omitempty" jsonschema:"withdraw open one"`
 	}
-	add(t, "ask_question", adds, "Ask a question or plan approval (with to: any writable task or project alone; options optional).",
+	add(t, "ask_question", adds, "Ask a question or plan (with to: any writable task or project alone; options optional).",
 		func(ctx context.Context, c *call, in ask) (any, error) {
 			if in.Withdraw {
 				if in.Question != "" || in.Plan != "" {
