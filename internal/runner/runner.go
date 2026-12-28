@@ -89,7 +89,8 @@ type Runner struct {
 	builds *buildManager
 	log    *slog.Logger
 	// worktreeActions holds the IDs of the discard and push actions at work.
-	worktreeActions sync.Map
+	worktreeActions  sync.Map
+	worktreeCloneURL func(repoName string) string
 	// gitActions holds the IDs of program-free follow actions currently running.
 	gitActions sync.Map
 	instance   string

@@ -315,35 +315,9 @@ func (s *Service) lastPushedBranchCommit(ctx context.Context, repoID, issueID, b
 		jobSHA = job.PushedHeadSHA
 	}
 
-	var wt struct {
-		ID        string `db:"id"`
-		HeadSHA   string `db:"head_sha"`
-		UpdatedAt int64  `db:"updated_at"`
-	}
-	wErr := q.Get(ctx, &wt, `SELECT wa.id, wa.head_sha, wa.updated_at
-		FROM runner_worktree_actions wa
-		JOIN issues i ON i.id = ?
-		JOIN projects p ON p.id = i.project_id
-		WHERE wa.action = 'push' AND wa.state = 'done'
-			AND wa.branch <> '' AND wa.branch = ?
-			AND wa.head_sha <> ''
-			AND (
-				LOWER(p.key || '-' || i.number) = LOWER(wa.issue_key)
-				OR EXISTS (SELECT 1 FROM project_keys pk WHERE pk.project_id = p.id AND LOWER(pk.key || '-' || i.number) = LOWER(wa.issue_key))
-			)
-			AND EXISTS (
-				SELECT 1 FROM agent_jobs j
-				WHERE j.issue_id = i.id AND j.runner_id = wa.runner_id
-					AND (j.repo_id IS NULL OR j.repo_id = ?)
-					AND j.branch = wa.branch
-			)
-		ORDER BY wa.updated_at DESC, wa.id DESC LIMIT 1`, issueID, branch, repoID)
-	if wErr != nil && !store.NotFound(wErr) {
-		return "", false, wErr
-	}
-	wtSHA := ""
-	if wErr == nil {
-		wtSHA = wt.HeadSHA
+	wtID, wtSHA, wtAt, err := latestWorktreePushHead(ctx, q, repoID, issueID, branch)
+	if err != nil {
+		return "", false, err
 	}
 
 	bestSHA, bestID, bestAt := pushSHA, pushJobID, pushAt
@@ -356,7 +330,7 @@ func (s *Service) lastPushedBranchCommit(ctx context.Context, repoID, issueID, b
 		}
 	}
 	take(jobSHA, job.ID, job.At)
-	take(wtSHA, wt.ID, wt.UpdatedAt)
+	take(wtSHA, wtID, wtAt)
 	return bestSHA, allMerged, nil
 }
 

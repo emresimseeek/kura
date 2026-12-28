@@ -524,4 +524,128 @@ func TestPushedHeadSHA(t *testing.T) {
 			t.Fatalf("expected no PR opened on foreign commit after Kura push, got %d", len(fs4.prCh))
 		}
 	})
+
+	t.Run("worktree_push_opened_by_followup_job_without_commits", func(t *testing.T) {
+		readBranchHead := func(bareDir, br string) string {
+			t.Helper()
+			out, err := exec.Command("git", "--git-dir", bareDir, "rev-parse", "refs/heads/"+br).Output()
+			if err != nil {
+				t.Fatalf("read remote branch head %s: %v", br, err)
+			}
+			return strings.TrimSpace(string(out))
+		}
+
+		fs1 := newFakeServer(t, tok)
+		base1 := fs1.srv.Config.Handler
+		fs1.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/git") {
+				var req GitTokenRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if req.For == "push" {
+					fs1.writeProblem(w, http.StatusBadRequest, "invalid", "push token refused")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(GitTokenResponse{Token: fs1.gitToken, ExpiresAt: time.Now().Add(time.Hour).UnixMilli()})
+				return
+			}
+			base1.ServeHTTP(w, r)
+		})
+		cloneURL, bareDir, initialOID := setupPushHeadRemote(t, fs1.gitToken, repoName, branch)
+		runnerDir := t.TempDir()
+
+		job1 := newJob("job-wt-push-1", cloneURL)
+		job1.MCPURL = fs1.srv.URL + "/mcp"
+		end1, _ := runOnePushHeadJob(t, fs1, runnerDir, job1, func(workDir string) {
+			if err := os.WriteFile(filepath.Join(workDir, "agent.txt"), []byte("unpushed commit\n"), 0o600); err != nil {
+				t.Errorf("write agent file: %v", err)
+			}
+		}, false)
+		if end1.Outcome != OutcomeFailed || end1.HeadSHA != "" || end1.PushedHeadSHA != "" {
+			t.Fatalf("unexpected job1 end: %+v (want OutcomeFailed with empty HeadSHA/PushedHeadSHA)", end1)
+		}
+		if got := readBranchHead(bareDir, branch); got != initialOID {
+			t.Fatalf("expected remote branch still at %s after failed push, got %q", initialOID, got)
+		}
+
+		// Runner owner triggers a worktree push action that pushes the committed head without opening a PR.
+		fsPush := newFakeServer(t, tok)
+		resCh := make(chan WorktreeActionResult, 1)
+		basePush := fsPush.srv.Config.Handler
+		fsPush.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/runner/worktrees/wa-push-1/git":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(GitTokenResponse{Token: fsPush.gitToken, ExpiresAt: time.Now().Add(time.Hour).UnixMilli()})
+				return
+			case "/api/v1/runner/worktrees/wa-push-1/result":
+				var res WorktreeActionResult
+				_ = json.NewDecoder(r.Body).Decode(&res)
+				resCh <- res
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte("{}"))
+				return
+			}
+			basePush.ServeHTTP(w, r)
+		})
+		var polls atomic.Int32
+		fsPush.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+			if polls.Add(1) == 1 {
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					MaxJobs: 1,
+					WorktreeActions: []WorktreeAction{{
+						ID: "wa-push-1", IssueKey: issueKey, Branch: branch, Commits: 1, Action: "push",
+					}},
+				})
+				return true
+			}
+			<-r.Context().Done()
+			return true
+		}
+		rPush, err := New(Options{
+			Dir:            runnerDir,
+			Config:         Config{ServerURL: fsPush.srv.URL, Token: fsPush.token, Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: &fakeProgram{name: program.Codex}},
+			StepFlushDelay: time.Millisecond,
+			InitialBackoff: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rPush.worktreeCloneURL = func(string) string { return cloneURL }
+		steadyPolls(rPush)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- rPush.Run(ctx) }()
+		wtRes := <-resCh
+		fsPush.atEnd(cancel)()
+		if err := <-done; err != nil {
+			t.Fatalf("worktree push Run: %v", err)
+		}
+		if !wtRes.OK || wtRes.HeadSHA == "" || wtRes.HeadSHA == initialOID {
+			t.Fatalf("expected successful worktree push advancing from %s, got %+v", initialOID, wtRes)
+		}
+		pushedOID := readBranchHead(bareDir, branch)
+		if pushedOID != wtRes.HeadSHA {
+			t.Fatalf("expected remote branch at %s, got %q", wtRes.HeadSHA, pushedOID)
+		}
+
+		// Follow-up job without commits opens the PR at the pushed head and still reports empty head_sha/pushed_head_sha.
+		fs2 := newFakeServer(t, tok)
+		job2 := newJob("job-wt-push-2", cloneURL)
+		job2.MCPURL = fs2.srv.URL + "/mcp"
+		end2, _ := runOnePushHeadJob(t, fs2, runnerDir, job2, nil, false)
+		if end2.Outcome != OutcomeDone || end2.HeadSHA != "" || end2.PushedHeadSHA != "" || end2.Detail != "" {
+			t.Fatalf("unexpected job2 end: %+v (want OutcomeDone with empty HeadSHA/PushedHeadSHA/Detail)", end2)
+		}
+		if len(fs2.prCh) != 1 {
+			t.Fatalf("expected follow-up job after worktree push to open PR, got %d", len(fs2.prCh))
+		}
+		if pr := <-fs2.prCh; pr.Head != pushedOID {
+			t.Fatalf("expected PR head %s, got %q", pushedOID, pr.Head)
+		}
+	})
 }

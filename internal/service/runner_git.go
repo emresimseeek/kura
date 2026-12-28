@@ -447,11 +447,27 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 	)`, rr.ID, issueID, branch, issueID, rr.ID, branch); err != nil {
 		return nil, "", "", err
 	}
-	var pushedHead string
-	if err := q.Get(ctx, &pushedHead, `SELECT pushed_head_sha FROM agent_jobs
+	var jobPush struct {
+		ID            string `db:"id"`
+		PushedHeadSHA string `db:"pushed_head_sha"`
+		At            int64  `db:"at"`
+	}
+	jErr := q.Get(ctx, &jobPush, `SELECT id, pushed_head_sha, COALESCE(ended_at, started_at, created_at) AS at
+		FROM agent_jobs
 		WHERE issue_id = ? AND (repo_id IS NULL OR repo_id = ?) AND branch = ? AND pushed_head_sha <> ''
-		ORDER BY id DESC LIMIT 1`, issueID, rr.ID, branch); err != nil && !store.NotFound(err) {
+		ORDER BY COALESCE(ended_at, started_at, created_at) DESC, id DESC LIMIT 1`, issueID, rr.ID, branch)
+	if jErr != nil && !store.NotFound(jErr) {
+		return nil, "", "", jErr
+	}
+	wtID, wtSHA, wtAt, err := latestWorktreePushHead(ctx, q, rr.ID, issueID, branch)
+	if err != nil {
 		return nil, "", "", err
+	}
+	pushedHead := jobPush.PushedHeadSHA
+	if jErr != nil {
+		pushedHead = wtSHA
+	} else if wtSHA != "" && (wtAt > jobPush.At || (wtAt == jobPush.At && jobPush.ID != "" && wtID > jobPush.ID)) {
+		pushedHead = wtSHA
 	}
 	return &RunnerJobRepo{
 		Name:            rr.Name,
@@ -1650,6 +1666,42 @@ func hasOpenPullPush(ctx context.Context, q *store.Q, repoID string, prNumber in
 			)
 	)`, issueID, branch)
 	return sentWorktreePush, err
+}
+
+func latestWorktreePushHead(ctx context.Context, q *store.Q, repoID, issueID, branch string) (id, headSHA string, updatedAt int64, err error) {
+	if branch == "" {
+		return "", "", 0, nil
+	}
+	var wt struct {
+		ID        string `db:"id"`
+		HeadSHA   string `db:"head_sha"`
+		UpdatedAt int64  `db:"updated_at"`
+	}
+	err = q.Get(ctx, &wt, `SELECT wa.id, wa.head_sha, wa.updated_at
+		FROM runner_worktree_actions wa
+		JOIN issues i ON i.id = ?
+		JOIN projects p ON p.id = i.project_id
+		WHERE wa.action = 'push' AND wa.state = 'done'
+			AND wa.branch <> '' AND wa.branch = ?
+			AND wa.head_sha <> ''
+			AND (
+				LOWER(p.key || '-' || i.number) = LOWER(wa.issue_key)
+				OR EXISTS (SELECT 1 FROM project_keys pk WHERE pk.project_id = p.id AND LOWER(pk.key || '-' || i.number) = LOWER(wa.issue_key))
+			)
+			AND EXISTS (
+				SELECT 1 FROM agent_jobs j
+				WHERE j.issue_id = i.id AND j.runner_id = wa.runner_id
+					AND (j.repo_id IS NULL OR j.repo_id = ?)
+					AND j.branch = wa.branch
+			)
+		ORDER BY wa.updated_at DESC, wa.id DESC LIMIT 1`, issueID, branch, repoID)
+	if store.NotFound(err) {
+		return "", "", 0, nil
+	}
+	if err != nil {
+		return "", "", 0, err
+	}
+	return wt.ID, wt.HeadSHA, wt.UpdatedAt, nil
 }
 
 func isWorktreePushedHead(ctx context.Context, q *store.Q, repoID, issueID, branch, headSHA string) (bool, error) {

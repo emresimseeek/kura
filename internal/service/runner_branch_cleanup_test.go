@@ -416,10 +416,15 @@ func TestResolveJobRepoPushedHeadSHA(t *testing.T) {
 	cases := []struct {
 		name           string
 		sendPushedHead bool
-		wantEmpty      bool
+		wtPushOffset   time.Duration
+		addWTPush      bool
+		want           string
 	}{
-		{name: "head_sha_only", sendPushedHead: false, wantEmpty: true},
-		{name: "pushed_head_sha", sendPushedHead: true, wantEmpty: false},
+		{name: "head_sha_only", sendPushedHead: false, want: ""},
+		{name: "pushed_head_sha", sendPushedHead: true, want: "job"},
+		{name: "worktree_push_without_job_pushed_head", sendPushedHead: false, addWTPush: true, wtPushOffset: time.Second, want: "wt"},
+		{name: "worktree_push_newer_than_job_pushed_head", sendPushedHead: true, addWTPush: true, wtPushOffset: time.Second, want: "wt"},
+		{name: "worktree_push_older_than_job_pushed_head", sendPushedHead: true, addWTPush: true, wtPushOffset: -time.Second, want: "job"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -435,7 +440,7 @@ func TestResolveJobRepoPushedHeadSHA(t *testing.T) {
 				instID := app.Install(repo)
 				e.connected(app, instID, repo)
 
-				e.issue("Follow-up repo pushed head", IssueInput{AssigneeID: &f.bot.UserID})
+				is := e.issue("Follow-up repo pushed head", IssueInput{AssigneeID: &f.bot.UserID})
 				rj1 := f.handoffOne("inst-1")
 				repo.Branch(rj1.Repo.Branch, "main")
 				head := repo.Commit(rj1.Repo.Branch, "bot", "Branch commit")
@@ -445,14 +450,33 @@ func TestResolveJobRepoPushedHeadSHA(t *testing.T) {
 				}
 				e.ok(e.RunnerEnd(ctx, f.ra, rj1.ID, endIn))
 
+				wtHead := ""
+				if tc.addWTPush {
+					wtAt := e.clock().Add(tc.wtPushOffset)
+					wtHead = repo.Commit(rj1.Repo.Branch, "bot", "Worktree push commit")
+					e.clock = func() time.Time { return wtAt }
+					actID := store.NewID()
+					now := wtAt.UnixMilli()
+					e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at)
+						VALUES (?, ?, ?, ?, 1, 'push', 'sent', '', ?, ?, ?)`,
+						actID, f.runner.ID, is.Key, rj1.Repo.Branch, e.owner.UserID, now, now)
+					e.ok(e.RunnerWorktreeActionResult(ctx, f.ra, actID, RunnerWorktreeActionResultInput{
+						OK: true, Detail: "Pushed " + rj1.Repo.Branch, HeadSHA: wtHead,
+					}))
+					e.clock = fake.Now
+				}
+
 				must(e.MessageJob(ctx, e.owner, rj1.ID, "Continue"))(t)
 				rj2 := f.handoffOne("inst-1")
 				if rj2.Repo == nil {
 					t.Fatal("expected Repo on follow-up job")
 				}
-				want := head
-				if tc.wantEmpty {
-					want = ""
+				want := ""
+				switch tc.want {
+				case "job":
+					want = head
+				case "wt":
+					want = wtHead
 				}
 				if rj2.Repo.PushedHeadSHA != want {
 					t.Fatalf("expected Repo.PushedHeadSHA=%q, got %q", want, rj2.Repo.PushedHeadSHA)
