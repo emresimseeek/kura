@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- The runner no longer records fetched or fast-forwarded remote heads as pushed commits (`LastPushedOID` / `EndRequest.head_sha`), no longer opens a pull request on a fetched-only commit, and branch cleanup only uses `agent_job_pushes` and `agent_jobs.pushed_head_sha` so a fetched commit from someone else is never deleted.
+
 ## [2.5.2] - 2026-12-28
 
 **When you update:**

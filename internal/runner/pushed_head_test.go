@@ -205,7 +205,7 @@ func TestPushedHeadSHA(t *testing.T) {
 	t.Run("new_worktree_fetch_only", func(t *testing.T) {
 		fs := newFakeServer(t, tok)
 		cloneURL, bareDir, _ := setupPushHeadRemote(t, fs.gitToken, repoName, branch)
-		foreignOID := pushForeignCommit(t, bareDir, branch, "foreign.txt", "foreign\n")
+		_ = pushForeignCommit(t, bareDir, branch, "foreign.txt", "foreign\n")
 		job := newJob("job-fetch-only", cloneURL)
 		job.MCPURL = fs.srv.URL + "/mcp"
 
@@ -213,27 +213,39 @@ func TestPushedHeadSHA(t *testing.T) {
 		if end.Outcome != OutcomeDone {
 			t.Fatalf("expected OutcomeDone, got %+v", end)
 		}
-		if end.HeadSHA != foreignOID {
-			t.Fatalf("expected HeadSHA=%s (unchanged LastPushedOID), got %q", foreignOID, end.HeadSHA)
+		if end.HeadSHA != "" {
+			t.Fatalf("expected empty HeadSHA when only fetching remote head, got %q", end.HeadSHA)
 		}
 		if end.PushedHeadSHA != "" {
 			t.Fatalf("expected empty PushedHeadSHA when only fetching remote head, got %q", end.PushedHeadSHA)
+		}
+		if end.UnpushedCommits != nil && *end.UnpushedCommits != 0 {
+			t.Fatalf("expected no unpushed commits when only fetching remote head, got %d", *end.UnpushedCommits)
+		}
+		if len(fs.prCh) != 0 {
+			t.Fatalf("expected no PR opened when only fetching remote head, got %d", len(fs.prCh))
 		}
 	})
 
 	t.Run("reused_worktree_fast_forward_only", func(t *testing.T) {
 		fs1 := newFakeServer(t, tok)
-		cloneURL, bareDir, baseOID := setupPushHeadRemote(t, fs1.gitToken, repoName, branch)
+		cloneURL, bareDir, _ := setupPushHeadRemote(t, fs1.gitToken, repoName, branch)
 		runnerDir := t.TempDir()
 
 		job1 := newJob("job-ff-1", cloneURL)
 		job1.MCPURL = fs1.srv.URL + "/mcp"
 		end1, _ := runOnePushHeadJob(t, fs1, runnerDir, job1, nil, false)
-		if end1.Outcome != OutcomeDone || end1.HeadSHA != baseOID || end1.PushedHeadSHA != "" {
-			t.Fatalf("unexpected job1 end: %+v (want HeadSHA=%s PushedHeadSHA='')", end1, baseOID)
+		if end1.Outcome != OutcomeDone || end1.HeadSHA != "" || end1.PushedHeadSHA != "" {
+			t.Fatalf("unexpected job1 end: %+v (want empty HeadSHA and PushedHeadSHA)", end1)
+		}
+		if end1.UnpushedCommits != nil && *end1.UnpushedCommits != 0 {
+			t.Fatalf("expected no unpushed commits on job1, got %d", *end1.UnpushedCommits)
+		}
+		if len(fs1.prCh) != 0 {
+			t.Fatalf("expected no PR opened on job1, got %d", len(fs1.prCh))
 		}
 
-		foreignOID := pushForeignCommit(t, bareDir, branch, "foreign.txt", "from person\n")
+		_ = pushForeignCommit(t, bareDir, branch, "foreign.txt", "from person\n")
 		fs2 := newFakeServer(t, tok)
 		job2 := newJob("job-ff-2", cloneURL)
 		job2.MCPURL = fs2.srv.URL + "/mcp"
@@ -241,11 +253,17 @@ func TestPushedHeadSHA(t *testing.T) {
 		if end2.Outcome != OutcomeDone {
 			t.Fatalf("expected OutcomeDone, got %+v", end2)
 		}
-		if end2.HeadSHA != foreignOID {
-			t.Fatalf("expected HeadSHA=%s (unchanged LastPushedOID), got %q", foreignOID, end2.HeadSHA)
+		if end2.HeadSHA != "" {
+			t.Fatalf("expected empty HeadSHA when only fast-forwarding to remote head, got %q", end2.HeadSHA)
 		}
 		if end2.PushedHeadSHA != "" {
 			t.Fatalf("expected empty PushedHeadSHA when only fast-forwarding to remote head, got %q", end2.PushedHeadSHA)
+		}
+		if end2.UnpushedCommits != nil && *end2.UnpushedCommits != 0 {
+			t.Fatalf("expected no unpushed commits when only fast-forwarding to remote head, got %d", *end2.UnpushedCommits)
+		}
+		if len(fs2.prCh) != 0 {
+			t.Fatalf("expected no PR opened when only fast-forwarding to remote head, got %d", len(fs2.prCh))
 		}
 		sawFF := false
 		for _, batch := range steps2 {
@@ -347,14 +365,14 @@ func TestPushedHeadSHA(t *testing.T) {
 		rj.stateMu.Lock()
 		gotLast, gotPushed := rj.state.LastPushedOID, rj.state.PushedHeadSHA
 		rj.stateMu.Unlock()
-		if gotLast != foreignOID {
-			t.Fatalf("expected LastPushedOID=%s, got %q", foreignOID, gotLast)
+		if gotLast != initialOID {
+			t.Fatalf("expected LastPushedOID to stay %s when AlreadyOnRemote head was not created by this job, got %q", initialOID, gotLast)
 		}
 		if gotPushed != "" {
 			t.Fatalf("expected empty PushedHeadSHA when AlreadyOnRemote head was not created by this job, got %q", gotPushed)
 		}
 
-		// When the commit IS in CreatedCommits, AlreadyOnRemote records and persists PushedHeadSHA.
+		// When the commit IS in CreatedCommits, AlreadyOnRemote records and persists both heads.
 		rj.stateMu.Lock()
 		rj.state.RemoteOID = initialOID
 		rj.state.LastPushedOID = initialOID
@@ -369,19 +387,19 @@ func TestPushedHeadSHA(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("loadJobState: ok=%v err=%v", ok, err)
 		}
-		if st.PushedHeadSHA != foreignOID {
-			t.Fatalf("expected persisted PushedHeadSHA=%s, got %q", foreignOID, st.PushedHeadSHA)
+		if st.LastPushedOID != foreignOID || st.PushedHeadSHA != foreignOID {
+			t.Fatalf("expected persisted LastPushedOID and PushedHeadSHA=%s, got last=%q pushed=%q", foreignOID, st.LastPushedOID, st.PushedHeadSHA)
 		}
 
-		// Reloading on the same branch preserves PushedHeadSHA; switching branch clears it.
+		// Reloading on the same branch preserves both heads; switching branch clears both.
 		reloaded, err := newRunningJob(r, job, &fakeProgram{name: program.Codex})
 		if err != nil {
 			t.Fatal(err)
 		}
 		reloaded.deadlineTimer.Stop()
 		reloaded.cancel()
-		if reloaded.state.PushedHeadSHA != foreignOID {
-			t.Fatalf("expected reload on same branch to keep PushedHeadSHA=%s, got %q", foreignOID, reloaded.state.PushedHeadSHA)
+		if reloaded.state.LastPushedOID != foreignOID || reloaded.state.PushedHeadSHA != foreignOID {
+			t.Fatalf("expected reload on same branch to keep LastPushedOID and PushedHeadSHA=%s, got last=%q pushed=%q", foreignOID, reloaded.state.LastPushedOID, reloaded.state.PushedHeadSHA)
 		}
 
 		jobNewBranch := job
@@ -394,8 +412,8 @@ func TestPushedHeadSHA(t *testing.T) {
 		}
 		restarted.deadlineTimer.Stop()
 		restarted.cancel()
-		if restarted.state.PushedHeadSHA != "" {
-			t.Fatalf("expected branch change to clear PushedHeadSHA, got %q", restarted.state.PushedHeadSHA)
+		if restarted.state.LastPushedOID != "" || restarted.state.PushedHeadSHA != "" {
+			t.Fatalf("expected branch change to clear LastPushedOID and PushedHeadSHA, got last=%q pushed=%q", restarted.state.LastPushedOID, restarted.state.PushedHeadSHA)
 		}
 	})
 }

@@ -59,7 +59,7 @@ func TestBranchCleanupCases(t *testing.T) {
 				rj := f.handoffOne("inst-1")
 				repo.Branch(rj.Repo.Branch, "main")
 				head := repo.Commit(rj.Repo.Branch, "bot", "Pushed without PR")
-				e.ok(e.RunnerEnd(t.Context(), f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done", HeadSHA: head}))
+				e.ok(e.RunnerEnd(t.Context(), f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done", HeadSHA: head, PushedHeadSHA: head}))
 				var doneID string
 				if err := e.DB.Q().Get(t.Context(), &doneID, `SELECT id FROM statuses WHERE project_id = ? AND category = 'done' ORDER BY rank LIMIT 1`, e.p.ID); err != nil {
 					t.Fatal(err)
@@ -77,7 +77,7 @@ func TestBranchCleanupCases(t *testing.T) {
 				rj := f.handoffOne("inst-1")
 				repo.Branch(rj.Repo.Branch, "main")
 				head := repo.Commit(rj.Repo.Branch, "bot", "Pushed before trash")
-				e.ok(e.RunnerEnd(t.Context(), f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done", HeadSHA: head}))
+				e.ok(e.RunnerEnd(t.Context(), f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done", HeadSHA: head, PushedHeadSHA: head}))
 				e.ok(e.DeleteIssue(t.Context(), e.owner, is.ID, false))
 				return is.ID, rj.Repo.Branch, head
 			},
@@ -186,6 +186,49 @@ func TestBranchCleanupCases(t *testing.T) {
 				return is.ID, rj.Repo.Branch, head
 			},
 		},
+		{
+			name:     "kept_fetched_head_only",
+			wantGone: false,
+			setup: func(t *testing.T, e *env, f *runnerFixture, repo *githubtest.Repo) (string, string, string) {
+				is := e.issue("Fetched person branch", IssueInput{AssigneeID: &f.bot.UserID})
+				rj := f.handoffOne("inst-1")
+				repo.Branch(rj.Repo.Branch, "main")
+				foreign := repo.Commit(rj.Repo.Branch, "ada", "Human work")
+				// Simulate an older runner that reported a fetched remote head in head_sha only.
+				e.ok(e.RunnerEnd(t.Context(), f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done", HeadSHA: foreign}))
+				var doneID string
+				if err := e.DB.Q().Get(t.Context(), &doneID, `SELECT id FROM statuses WHERE project_id = ? AND category = 'done' ORDER BY rank LIMIT 1`, e.p.ID); err != nil {
+					t.Fatal(err)
+				}
+				must(e.UpdateIssue(t.Context(), e.owner, is.ID, IssueInput{StatusID: &doneID}))(t)
+				return is.ID, rj.Repo.Branch, foreign
+			},
+		},
+		{
+			name:     "kept_foreign_commit_after_old_runner_fetch",
+			wantGone: false,
+			setup: func(t *testing.T, e *env, f *runnerFixture, repo *githubtest.Repo) (string, string, string) {
+				is := e.issue("Foreign commit fetched by older runner", IssueInput{AssigneeID: &f.bot.UserID})
+				rj1 := f.handoffOne("inst-1")
+				repo.Branch(rj1.Repo.Branch, "main")
+				head := repo.Commit(rj1.Repo.Branch, "bot", "Agent commit")
+				pr := must(e.RunnerPullRequest(t.Context(), f.ra, rj1.ID, RunnerPullRequestInput{
+					Attempt: rj1.Attempt, Branch: rj1.Repo.Branch, Head: head, Title: "PR", Body: "Body",
+				}))(t)
+				e.ok(e.RunnerEnd(t.Context(), f.ra, rj1.ID, RunnerEndInput{Attempt: rj1.Attempt, Outcome: "done", HeadSHA: head}))
+
+				foreign := repo.Commit(rj1.Repo.Branch, "ada", "Human follow-up")
+				repo.SetPullHead(pr.Number, foreign)
+				t2 := e.clock().Add(time.Second)
+				e.clock = func() time.Time { return t2 }
+				must(e.MessageJob(t.Context(), e.owner, rj1.ID, "Take a look"))(t)
+				rj2 := f.handoffOne("inst-1")
+				// Simulate an older runner that fetched foreign without pushing and reported head_sha only.
+				e.ok(e.RunnerEnd(t.Context(), f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done", HeadSHA: foreign}))
+				repo.Close(pr.Number)
+				return is.ID, rj1.Repo.Branch, foreign
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -253,7 +296,7 @@ func TestBranchCleanupRetryMissingAndReopen(t *testing.T) {
 		rjMiss := f.handoffOne("inst-1")
 		repo.Branch(rjMiss.Repo.Branch, "main")
 		hMiss := repo.Commit(rjMiss.Repo.Branch, "bot", "Work")
-		e.ok(e.RunnerEnd(ctx, f.ra, rjMiss.ID, RunnerEndInput{Attempt: rjMiss.Attempt, Outcome: "done", HeadSHA: hMiss}))
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMiss.ID, RunnerEndInput{Attempt: rjMiss.Attempt, Outcome: "done", HeadSHA: hMiss, PushedHeadSHA: hMiss}))
 		must(e.UpdateIssue(ctx, e.owner, isMiss.ID, IssueInput{StatusID: &doneID}))(t)
 		repo.SetDeleteRefFailure(http.StatusUnprocessableEntity, "Reference does not exist")
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
@@ -267,7 +310,7 @@ func TestBranchCleanupRetryMissingAndReopen(t *testing.T) {
 		rjRetry := f.handoffOne("inst-1")
 		repo.Branch(rjRetry.Repo.Branch, "main")
 		hRetry := repo.Commit(rjRetry.Repo.Branch, "bot", "Work")
-		e.ok(e.RunnerEnd(ctx, f.ra, rjRetry.ID, RunnerEndInput{Attempt: rjRetry.Attempt, Outcome: "done", HeadSHA: hRetry}))
+		e.ok(e.RunnerEnd(ctx, f.ra, rjRetry.ID, RunnerEndInput{Attempt: rjRetry.Attempt, Outcome: "done", HeadSHA: hRetry, PushedHeadSHA: hRetry}))
 		must(e.UpdateIssue(ctx, e.owner, isRetry.ID, IssueInput{StatusID: &doneID}))(t)
 		repo.SetDeleteRefFailure(http.StatusInternalServerError, "boom")
 		for range maxBranchDeleteTries + 2 {
@@ -293,7 +336,7 @@ func TestBranchCleanupRetryMissingAndReopen(t *testing.T) {
 		rjReopen := f.handoffOne("inst-1")
 		repo.Branch(rjReopen.Repo.Branch, "main")
 		hReopen := repo.Commit(rjReopen.Repo.Branch, "bot", "First run")
-		e.ok(e.RunnerEnd(ctx, f.ra, rjReopen.ID, RunnerEndInput{Attempt: rjReopen.Attempt, Outcome: "done", HeadSHA: hReopen}))
+		e.ok(e.RunnerEnd(ctx, f.ra, rjReopen.ID, RunnerEndInput{Attempt: rjReopen.Attempt, Outcome: "done", HeadSHA: hReopen, PushedHeadSHA: hReopen}))
 		must(e.UpdateIssue(ctx, e.owner, isReopen.ID, IssueInput{StatusID: &doneID}))(t)
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
 		e.ok(e.ReadGitRepos(ctx))

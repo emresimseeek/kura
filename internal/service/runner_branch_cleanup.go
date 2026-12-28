@@ -79,7 +79,7 @@ func (s *Service) deleteEndedBranches(ctx context.Context, v *gitVisit) error {
 				ORDER BY l.id DESC LIMIT 1
 			) < ?
 			AND (
-				j.head_sha <> ''
+				j.pushed_head_sha <> ''
 				OR EXISTS (
 					SELECT 1 FROM agent_job_pushes ajp
 					JOIN git_changes gc ON gc.repo_id = ajp.repo_id AND gc.number = ajp.pr_number
@@ -288,20 +288,20 @@ func (s *Service) lastPushedBranchCommit(ctx context.Context, repoID, issueID, b
 	}
 
 	var job struct {
-		ID      string `db:"id"`
-		HeadSHA string `db:"head_sha"`
-		At      int64  `db:"at"`
+		ID            string `db:"id"`
+		PushedHeadSHA string `db:"pushed_head_sha"`
+		At            int64  `db:"at"`
 	}
-	jErr := q.Get(ctx, &job, `SELECT id, head_sha, COALESCE(ended_at, started_at, created_at) AS at
+	jErr := q.Get(ctx, &job, `SELECT id, pushed_head_sha, COALESCE(ended_at, started_at, created_at) AS at
 		FROM agent_jobs
-		WHERE repo_id = ? AND issue_id = ? AND branch = ? AND head_sha <> ''
+		WHERE repo_id = ? AND issue_id = ? AND branch = ? AND pushed_head_sha <> ''
 		ORDER BY id DESC LIMIT 1`, repoID, issueID, branch)
 	if jErr != nil && !store.NotFound(jErr) {
 		return "", false, jErr
 	}
 	jobSHA := ""
 	if jErr == nil {
-		jobSHA = job.HeadSHA
+		jobSHA = job.PushedHeadSHA
 	}
 
 	switch {
