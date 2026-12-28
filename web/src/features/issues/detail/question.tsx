@@ -789,8 +789,12 @@ export function QuestionResult({
   const waitAll = isWaitForAll(question);
   const hasReceiverAnswer = receivers.some((r) => r.answer !== null);
   const hasCorrectionDraft = waitAll && Boolean(correctionDraft?.trim());
-  const effectiveCorrecting =
-    correcting || (hasCorrectionDraft && perspective.canCorrect && !correctionDismissed);
+  const shouldOpenCorrectionFromDraft =
+    hasCorrectionDraft && perspective.canCorrect && !correctionDismissed;
+  if (shouldOpenCorrectionFromDraft && !correcting) {
+    setCorrecting(true);
+  }
+  const effectiveCorrecting = correcting && perspective.canCorrect;
   const hasMyAnsweredWaitAllRow =
     waitAll &&
     question.state === "open" &&

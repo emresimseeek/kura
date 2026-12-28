@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { screen, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -814,5 +814,144 @@ describe("TalkView waiters and agent messages", () => {
         ),
       ).toBe(true);
     });
+  });
+
+  it("renders a wait_for all question in project chat for waiting, answered, and unasked viewers", async () => {
+    const people = [
+      { id: "u1", name: "Emre", kind: "human" as const, owner_id: null, program_of: null },
+      { id: "u2", name: "Mia", kind: "human" as const, owner_id: null, program_of: null },
+      { id: "u3", name: "Alex", kind: "human" as const, owner_id: null, program_of: null },
+      { id: "u-out", name: "Sam", kind: "human" as const, owner_id: null, program_of: null },
+      { id: "solo", name: "Solo", kind: "agent" as const, owner_id: "u1", program_of: null },
+    ];
+    const members = people.map((user) => ({
+      user: {
+        ...user,
+        email: user.kind === "human" ? `${user.id}@example.com` : null,
+        disabled_at: null,
+        created_at: 1,
+        updated_at: 1,
+        paused_at: null,
+        programs: [],
+        suggested_name: null,
+      },
+      role: "member" as const,
+      limited: false,
+      project_ids: [],
+    }));
+    const question: Question = {
+      id: "q-talk-all",
+      kind: "question",
+      issue_id: "i1",
+      project_id: "p1",
+      asked_by: "solo",
+      imported_name: null,
+      body: "Which region should we launch first?",
+      explanation: "",
+      options: ["EU", "US"],
+      state: "open",
+      answer: null,
+      approved: null,
+      answered_by: null,
+      answered_name: null,
+      comment_id: null,
+      for_person: true,
+      to_user_id: "u1",
+      wait_for: "all",
+      receivers: [
+        {
+          user_id: "u1",
+          seen_at: 2_000,
+          seen_by: "u1",
+          answer: null,
+          answered_by: null,
+          answered_at: null,
+          comment_id: null,
+        },
+        {
+          user_id: "u2",
+          seen_at: 2_000,
+          seen_by: "u2",
+          answer: "EU works for me",
+          answered_by: "u2",
+          answered_at: 2_500,
+          comment_id: null,
+        },
+        {
+          user_id: "u3",
+          seen_at: null,
+          seen_by: null,
+          answer: null,
+          answered_by: null,
+          answered_at: null,
+          comment_id: null,
+        },
+      ],
+      created_at: 2_000,
+      closed_at: null,
+    };
+
+    const renderAs = (id: string, name: string) => {
+      mockApi({
+        "GET /me": { id, name, email: `${id}@example.com`, kind: "human" },
+        "GET /workspaces/w1/people": people,
+        "GET /workspaces/w1/members": members,
+        "GET /projects/p1/talks/solo/messages": [
+          makeMessage({
+            id: "q-q-talk-all",
+            job_id: "",
+            kind: "question",
+            agent_id: "solo",
+            agent_name: "Solo",
+            issue_id: "i1",
+            issue_key: "PRJ-7",
+            question,
+            created_at: 2_000,
+          }),
+        ],
+      });
+      renderWithClient(
+        <TalkView
+          workspaceId="w1"
+          slug="acme"
+          projectId="p1"
+          node={{ ...leadNode, agent_id: "solo", role: "Solo", has_setup: false }}
+          talkJob={null}
+          canWrite
+          canManage
+          proposals={[]}
+          onOpenRun={vi.fn()}
+        />,
+      );
+    };
+
+    // 1. Waiting receiver sees receiver list, other answer, answer field, and Ask back.
+    renderAs("u1", "Emre");
+    expect(await screen.findByRole("list", { name: "Receivers" })).toBeInTheDocument();
+    expect(screen.getByText("EU works for me")).toBeInTheDocument();
+    expect(screen.getByLabelText("Or in your own words")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ask back" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Add a message")).not.toBeInTheDocument();
+
+    // 2. Receiver who already answered sees note field and no answer field.
+    cleanup();
+    renderAs("u2", "Mia");
+    expect(await screen.findByRole("list", { name: "Receivers" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Add a message")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Or in your own words")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ask back" })).not.toBeInTheDocument();
+
+    // 3. Viewer who was not asked sees the notice and no field.
+    cleanup();
+    renderAs("u-out", "Sam");
+    expect(await screen.findByRole("list", { name: "Receivers" })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Only the asked people can answer this question. Write a comment on the issue instead.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Or in your own words")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Add a message")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ask back" })).not.toBeInTheDocument();
   });
 });

@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Suspense } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -889,4 +889,84 @@ it("shows reply mode to the asking agent's owner on a wait_for one issue questio
   expect(await screen.findByRole("button", { name: "EU" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Answer" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Ask back" })).toBeInTheDocument();
+});
+
+it("keeps a wait_for all correction form open after clearing a reopened draft", async () => {
+  setLocale("en");
+  const at = Date.UTC(2026, 0, 15, 10);
+  const settledQ = makeQuestion({
+    id: "q-all-clear-draft",
+    issue_id: "issue-1",
+    to_user_id: nora.id,
+    wait_for: "all",
+    state: "answered",
+    answer: "US",
+    answered_by: mia.id,
+    closed_at: at + 60_000,
+    receivers: [
+      {
+        user_id: nora.id,
+        seen_at: at - 60_000,
+        seen_by: nora.id,
+        answer: "EU from bot",
+        answered_by: noraAgent.id,
+        answered_at: at,
+        comment_id: null,
+      },
+      {
+        user_id: mia.id,
+        seen_at: at + 30_000,
+        seen_by: mia.id,
+        answer: "US",
+        answered_by: mia.id,
+        answered_at: at + 60_000,
+        comment_id: null,
+      },
+    ],
+  });
+  writeDraft(`${nora.id}.correction.${settledQ.id}`, "Old correction");
+  mockApi({
+    "GET /me": makeAccount({ id: nora.id, name: nora.name }),
+    "GET /workspaces/ws-1/people": [...users.values()],
+    "GET /workspaces/ws-1/members": memberList,
+  });
+
+  const user = userEvent.setup();
+  renderWithClient(
+    <Suspense>
+      <PastQuestion question={settledQ} lookup={lookup} writable />
+    </Suspense>,
+  );
+
+  const corrInput = await screen.findByLabelText("Corrected answer");
+  expect(corrInput).toHaveValue("Old correction");
+  await user.clear(corrInput);
+  expect(corrInput).toBeInTheDocument();
+  await user.keyboard("New correction");
+  expect(screen.getByLabelText("Corrected answer")).toHaveValue("New correction");
+
+  // Also opens and stays latched when a correction draft appears after mounting.
+  cleanup();
+  clearDrafts();
+  mockApi({
+    "GET /me": makeAccount({ id: nora.id, name: nora.name }),
+    "GET /workspaces/ws-1/people": [...users.values()],
+    "GET /workspaces/ws-1/members": memberList,
+  });
+  renderWithClient(
+    <Suspense>
+      <PastQuestion question={settledQ} lookup={lookup} writable />
+    </Suspense>,
+  );
+  await user.click(await screen.findByRole("button", { name: "Answered by all 2" }));
+  expect(screen.queryByLabelText("Corrected answer")).not.toBeInTheDocument();
+
+  act(() => {
+    writeDraft(`${nora.id}.correction.${settledQ.id}`, "Late draft");
+  });
+  const lateInput = await screen.findByLabelText("Corrected answer");
+  expect(lateInput).toHaveValue("Late draft");
+  await user.clear(lateInput);
+  await user.keyboard("Rewritten draft");
+  expect(screen.getByLabelText("Corrected answer")).toHaveValue("Rewritten draft");
 });
