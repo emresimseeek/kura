@@ -1104,7 +1104,7 @@ Each works for issues and pages: `/issues/{issue}/...` and `/pages/{id}/...`.
 
 | Method and path | Body | Answer |
 |---|---|---|
-| GET, POST `.../comments` | `{body, parent_id?}` | Comment[] |
+| GET, POST `.../comments` | `?order=asc\|desc&since=` (Unix ms), or body `{body, parent_id?}` | Comment[] |
 | PATCH, DELETE `/comments/{id}` | `{body, resolved}` | Comment |
 | POST `.../files` | multipart field `file` | File |
 | POST `/uploads/{token}` | raw bytes, no session or key | File & {markdown: string} |
@@ -2299,14 +2299,14 @@ follow the rules of this document and call the same services. `task_id` takes an
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.
 - `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`, `created_from`, `finished_from`,
-  `finished_to` (days, included), `reporter`, `release`, `agent_state`, `updated_since` and `filter`, a saved filter whose values hold where the call has none.
+  `finished_to` (days, included), `reporter`, `release`, `agent_state`, `updated_since`, `outline` (boolean: return only `key`, `title`, `status`, `assignee`, and `assignee_id` only when names collide) and `filter`, a saved filter whose values hold where the call has none.
   Its list fields (`status`, `category`, `type`, `priority`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`, `agent_state`) accept a string or
   an array of strings; a leading `!` on the first value excludes all listed values, matching the API's issue list. `custom_fields` (with `project`) maps a
   field name or ID to a value, an array (leading `!` excludes), `null` (empty), or `{from?, to?, empty?}`.
-  `search`, `list_task_comments` and `list_page_comments` take `limit` (default 50, at most 200) and `offset`. Comments include `total` when paged or cut,
+  `search`, `list_task_comments` and `list_page_comments` take `limit` (default 50, at most 200) and `offset`. `list_task_comments` and `list_page_comments` also take `order` (`asc` default or `desc`) and `since` (ISO 8601 time, created at or after), and keep answers within about 12 KB by leaving out whole comments (the first comment always stays whole). Comments include `total` when paged or cut,
   and all bounded list tools (`list_tasks`, `list_task_comments`, `list_page_comments`, `list_task_activity`, `list_activity`, `list_notifications`,
-  `search`, `get_release`) add `cut` when more items exist with the `offset`, `before` or `list_tasks` call to fetch the rest.
-  `list_notifications` takes `kind`: `assigned`, `mentioned`, `commented`, `status`, `due`, `question.answered`, `question.corrected`, `question.plan_decided`, `question.asked_back`, `question.noted`, `question.closed` or `agent.messaged`. Question entries carry `question_id`, `question_state`, `text`, and (when applicable) `closed_reason` or `approved`. For a non-job key when `kind` is omitted, `waiting` lists open questions and plans waiting for its owner with `id`, `kind`, `state`, `text`, `key`, `task_id`, `project_id`, `holds`, and `waits_for_asker`. An item of the kind `repository.moved`
+  `search`, `get_release`) add `cut` when more items exist with the `offset`, `before` or `list_tasks` call to fetch the rest (keeping `order` and `since` on comment lists).
+  `list_notifications` defaults to `limit` 20 (at most 200), returns unread items first when `unread` and `before` are omitted, leaves out `task_id` when `key` is set, and folds multiple non-question notifications for the same issue (separately for unread and read) into one entry with `count` (plus `ids` for unread groups so `mark_notifications_read` can mark all of them, `kinds`, and `actors` when more than one). It takes `kind`: `assigned`, `mentioned`, `commented`, `status`, `due`, `question.answered`, `question.corrected`, `question.plan_decided`, `question.asked_back`, `question.noted`, `question.closed` or `agent.messaged`. Question entries carry `question_id`, `question_state`, `text`, and (when applicable) `closed_reason` or `approved`. For a non-job key when `kind` is omitted, `waiting` lists open questions and plans waiting for its owner with `id`, `kind`, `state`, `text`, `key`, `task_id`, `project_id`, `holds`, and `waits_for_asker`. An item of the kind `repository.moved`
   has the name and key of a project, and in `tasks` how many of its tasks pull requests moved at once.
 - `get_project` has `transitions` when the project does not allow every change of status, each
   `{from?, to, only?}` by name, `planned_releases`, `release_auto`, and while something is asked for
