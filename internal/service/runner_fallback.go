@@ -239,13 +239,15 @@ type jobChoiceResult struct {
 	NotifyDetail  string
 }
 
-// limitReason is the reason of a job that waits for a limit. A review stays a review
-// (it may only read), and blocker-exempt correction reasons stay themselves so they
-// neither wait for open blockers nor queue a needless resume when done.
-const limitReason = `CASE WHEN reason IN ('review', 'review_changes', 'ci', 'conflict', 'pr_comment') THEN reason ELSE 'limit' END`
+// limitReason is the reason of a job that waits for a limit. A review stays a review:
+// it may only read, and that hangs on its reason. Blocker exemptions live on ignores_blockers.
+const limitReason = `CASE WHEN reason = 'review' THEN reason ELSE 'limit' END`
 
 // resumeReason is the same for a job that was interrupted or moved.
-const resumeReason = `CASE WHEN reason IN ('review', 'review_changes', 'ci', 'conflict', 'pr_comment') THEN reason ELSE 'resume' END`
+const resumeReason = `CASE WHEN reason = 'review' THEN reason ELSE 'resume' END`
+
+// keepIgnoresBlockers preserves blocker exemptions across reason rewrites.
+const keepIgnoresBlockers = `(ignores_blockers OR reason IN ('review', 'review_changes', 'ci', 'conflict', 'pr_comment'))`
 
 // chooseJobProgram decides with which program and model a job is handed out. A job keeps
 // the second choice once it has taken it, and leaves it only when that one is not
@@ -377,7 +379,7 @@ func (s *Service) handleLimitOrSignedOutEnd(ctx context.Context, q *store.Q, ra 
 			if limitCheck.Kind == limitKindMonth {
 				cause, waitText = waitCauseMonthLimit, waitMonthLimit
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = `+limitReason+`, wait_cause = ?, detail = ?,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', ignores_blockers = `+keepIgnoresBlockers+`, reason = `+limitReason+`, wait_cause = ?, detail = ?,
 				instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL, not_before = ? WHERE id = ?`,
 				cause, waitText, limitCheck.ResumeAt, j.ID); err != nil {
 				return err
@@ -439,7 +441,7 @@ func (s *Service) handleLimitOrSignedOutEnd(ctx context.Context, q *store.Q, ra 
 	if outcome == "limit" {
 		reason = limitReason
 	}
-	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = `+reason+`, wait_cause = ?, detail = ?,
+	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', ignores_blockers = `+keepIgnoresBlockers+`, reason = `+reason+`, wait_cause = ?, detail = ?,
 		fallback_reason = CASE WHEN ? <> '' THEN ? ELSE fallback_reason END, fallback_context = ?,
 		instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL, not_before = ? WHERE id = ?`,
 		res.WaitCause, res.WaitDetail, res.FallbackReason, res.FallbackReason, sanitizeFallbackContext(lastMessages), optionalTime(res.WakeAt), j.ID); err != nil {

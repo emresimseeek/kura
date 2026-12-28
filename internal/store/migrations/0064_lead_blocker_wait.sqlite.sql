@@ -42,3 +42,7 @@ CREATE INDEX lead_stuck_open ON lead_stuck_events (escalated_at, resolved_at, wo
 CREATE INDEX lead_stuck_unresolved ON lead_stuck_events (escalated_at, created_at, id) WHERE resolved_at IS NULL;
 CREATE INDEX lead_stuck_issue ON lead_stuck_events (issue_id) WHERE resolved_at IS NULL;
 CREATE INDEX lead_stuck_issue_at ON lead_stuck_events (issue_id, created_at);
+
+-- Add-only on agent_jobs (never read with SELECT *) so previous releases keep running on this schema.
+ALTER TABLE agent_jobs ADD COLUMN ignores_blockers BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agent_jobs ADD COLUMN first_started_at BIGINT;

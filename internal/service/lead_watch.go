@@ -438,7 +438,7 @@ func isStuckEventStillOpen(ctx context.Context, q *store.Q, ev leadStuckEvent, p
 			is.StatusID, is.ID, is.TypeID, is.ClaimedAt, is.ID); err != nil || held {
 			return false, false, err
 		}
-		wait, err := jobWaitReasonFor(ctx, q, j.ID, is.ID, is.StatusID, deref(j.AgentID), j.Reason)
+		wait, err := jobWaitReasonFor(ctx, q, j.ID, is.ID, is.StatusID, deref(j.AgentID), j.Reason, j.IgnoresBlockers)
 		if err != nil {
 			return false, false, err
 		}
@@ -770,6 +770,7 @@ func (s *Service) checkBlockerWaitsForLeader(ctx context.Context, projectID, tea
 	f.add("i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
 	f.add("st.category <> 'backlog'")
 	f.add("COALESCE(i.agent_state, '') NOT IN ('needs_approval', 'stopped', 'waiting')")
+	f.add("NOT j.ignores_blockers")
 	f.add("j.reason NOT IN (?, ?, 'ci', 'conflict', ?)", jobReasonReview, jobReasonReviewChanges, jobReasonPRComment)
 	f.add("NOT EXISTS (SELECT 1 FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.delivered_at IS NULL AND inp.kind IN (?, ?, 'ci', 'conflict', ?))",
 		jobReasonReview, jobReasonReviewChanges, jobReasonPRComment)
@@ -810,7 +811,7 @@ func (s *Service) checkBlockerWaitsForLeader(ctx context.Context, projectID, tea
 			}
 			continue
 		}
-		wait, err := jobWaitReasonFor(ctx, q, j.ID, j.IssueID, j.StatusID, j.AgentID, j.Reason)
+		wait, err := jobWaitReasonFor(ctx, q, j.ID, j.IssueID, j.StatusID, j.AgentID, j.Reason, false)
 		if err != nil {
 			return err
 		}

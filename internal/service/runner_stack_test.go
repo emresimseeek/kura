@@ -1184,18 +1184,19 @@ func TestBlockerMergedPRsAndReasonExemptions(t *testing.T) {
 				t.Fatalf("expected no handoff on Free=0 after replacing runner, got %+v", pLost.Jobs)
 			}
 			var got struct {
-				State      string `db:"state"`
-				Reason     string `db:"reason"`
-				Detail     string `db:"detail"`
-				Interrupts int64  `db:"interrupts"`
+				State           string `db:"state"`
+				Reason          string `db:"reason"`
+				IgnoresBlockers bool   `db:"ignores_blockers"`
+				Detail          string `db:"detail"`
+				Interrupts      int64  `db:"interrupts"`
 			}
-			e.ok(e.DB.Q().Get(ctx, &got, `SELECT state, reason, detail, interrupts FROM agent_jobs WHERE id = ?`, jID))
-			if got.State != jobQueued || got.Interrupts != 1 || got.Reason != reason || got.Detail == waitBlocker {
-				t.Fatalf("expected interrupted %q job queued with reason kept and no waitBlocker, got %+v", reason, got)
+			e.ok(e.DB.Q().Get(ctx, &got, `SELECT state, reason, ignores_blockers, detail, interrupts FROM agent_jobs WHERE id = ?`, jID))
+			if got.State != jobQueued || got.Interrupts != 1 || got.Reason != "resume" || !got.IgnoresBlockers || got.Detail == waitBlocker {
+				t.Fatalf("expected interrupted %q job queued with reason=resume, ignores_blockers=true, and no waitBlocker, got %+v", reason, got)
 			}
 			rj2 := f.handoffOne(curInst)
-			if rj2.ID != jID || rj2.Attempt != 2 || rj2.Reason != reason {
-				t.Fatalf("expected interrupted %q job re-handed out on attempt 2, got %+v", reason, rj2)
+			if rj2.ID != jID || rj2.Attempt != 2 || rj2.Reason != "resume" {
+				t.Fatalf("expected interrupted %q job re-handed out on attempt 2 with reason=resume, got %+v", reason, rj2)
 			}
 			e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
 			if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND state = 'queued' AND reason = 'resume'`, isInt.ID); n != 0 {
@@ -1215,17 +1216,18 @@ func TestBlockerMergedPRsAndReasonExemptions(t *testing.T) {
 		curInst = "inst-int-norm"
 		f.poll(curInst, nil, 0)
 		var normInt struct {
-			State      string `db:"state"`
-			Reason     string `db:"reason"`
-			Detail     string `db:"detail"`
-			Interrupts int64  `db:"interrupts"`
+			State           string `db:"state"`
+			Reason          string `db:"reason"`
+			IgnoresBlockers bool   `db:"ignores_blockers"`
+			Detail          string `db:"detail"`
+			Interrupts      int64  `db:"interrupts"`
 		}
-		e.ok(e.DB.Q().Get(ctx, &normInt, `SELECT state, reason, detail, interrupts FROM agent_jobs WHERE id = ?`, rjNI.ID))
-		if normInt.State != jobQueued || normInt.Interrupts != 1 || normInt.Reason != "resume" || normInt.Detail != waitBlocker {
-			t.Fatalf("expected interrupted normal job to become waiting resume, got %+v", normInt)
+		e.ok(e.DB.Q().Get(ctx, &normInt, `SELECT state, reason, ignores_blockers, detail, interrupts FROM agent_jobs WHERE id = ?`, rjNI.ID))
+		if normInt.State != jobQueued || normInt.Interrupts != 1 || normInt.Reason != "resume" || normInt.IgnoresBlockers || normInt.Detail != waitBlocker {
+			t.Fatalf("expected interrupted normal job to become waiting resume without ignores_blockers, got %+v", normInt)
 		}
 
-		// (b) Usage limit end on running ci job keeps reason, avoids waitBlocker, resumes, and leaves no waiting resume.
+		// (b) Usage limit end on running ci job sets reason=limit, keeps ignores_blockers, avoids waitBlocker, resumes, and leaves no waiting resume.
 		isLim := e.issue("Limit end ci", IssueInput{})
 		e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, f.bot.UserID, isLim.ID)
 		must(e.LinkIssue(ctx, e.owner, bNoPR.ID, "blocks", isLim.ID))(t)
@@ -1241,14 +1243,15 @@ func TestBlockerMergedPRsAndReasonExemptions(t *testing.T) {
 		until := fake.Now().Add(time.Minute).UnixMilli()
 		e.ok(e.RunnerEnd(ctx, f.ra, rjLim.ID, RunnerEndInput{Attempt: rjLim.Attempt, Outcome: "limit", Detail: "usage cap", Until: &until}))
 		var limRow struct {
-			State     string `db:"state"`
-			Reason    string `db:"reason"`
-			Detail    string `db:"detail"`
-			WaitCause string `db:"wait_cause"`
+			State           string `db:"state"`
+			Reason          string `db:"reason"`
+			IgnoresBlockers bool   `db:"ignores_blockers"`
+			Detail          string `db:"detail"`
+			WaitCause       string `db:"wait_cause"`
 		}
-		e.ok(e.DB.Q().Get(ctx, &limRow, `SELECT state, reason, detail, wait_cause FROM agent_jobs WHERE id = 'j-ex-lim-ci'`))
-		if limRow.State != jobQueued || limRow.Reason != "ci" || limRow.WaitCause != waitCauseLimit || limRow.Detail == waitBlocker {
-			t.Fatalf("expected limited ci job queued with reason=ci and limit wait, got %+v", limRow)
+		e.ok(e.DB.Q().Get(ctx, &limRow, `SELECT state, reason, ignores_blockers, detail, wait_cause FROM agent_jobs WHERE id = 'j-ex-lim-ci'`))
+		if limRow.State != jobQueued || limRow.Reason != "limit" || !limRow.IgnoresBlockers || limRow.WaitCause != waitCauseLimit || limRow.Detail == waitBlocker {
+			t.Fatalf("expected limited ci job queued with reason=limit, ignores_blockers=true, and limit wait, got %+v", limRow)
 		}
 		repo.Branch("tick-lim", "main")
 		repo.Commit("tick-lim", "bot", "tick 1")
@@ -1258,15 +1261,15 @@ func TestBlockerMergedPRsAndReasonExemptions(t *testing.T) {
 			t.Fatalf("expected limited ci job not waiting on blocker after refresh, got %q", d)
 		}
 		rjLim2 := f.handoffOne(curInst)
-		if rjLim2.ID != "j-ex-lim-ci" || rjLim2.Attempt != 2 || rjLim2.Reason != "ci" {
-			t.Fatalf("expected limited ci job re-handed out on attempt 2, got %+v", rjLim2)
+		if rjLim2.ID != "j-ex-lim-ci" || rjLim2.Attempt != 2 || rjLim2.Reason != "limit" {
+			t.Fatalf("expected limited ci job re-handed out on attempt 2 with reason=limit, got %+v", rjLim2)
 		}
 		e.ok(e.RunnerEnd(ctx, f.ra, rjLim2.ID, RunnerEndInput{Attempt: rjLim2.Attempt, Outcome: "done"}))
 		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND state = 'queued' AND reason = 'resume'`, isLim.ID); n != 0 {
 			t.Fatalf("expected no waiting resume after limited ci job finished, got %d", n)
 		}
 
-		// (c) Retrying a failed or stopped correction job keeps its exemption and does not wait on blocker.
+		// (c) Retrying a failed or stopped correction job sets reason=retry, keeps ignores_blockers, and does not wait on blocker.
 		for _, tc := range []struct {
 			state  string
 			reason string
@@ -1283,19 +1286,95 @@ func TestBlockerMergedPRsAndReasonExemptions(t *testing.T) {
 				jID, f.bot.UserID, isRet.ID, e.p.ID, f.runner.ID, tc.reason, tc.state, fake.Now().UnixMilli())
 			e.sql(`DELETE FROM agent_jobs WHERE state = 'queued' AND issue_id <> ?`, isRet.ID)
 			retried := must(e.RetryJob(ctx, e.owner, jID))(t)
-			if retried.State != jobQueued || retried.Reason != tc.reason {
-				t.Fatalf("expected retried %s %q job queued with reason kept, got %+v", tc.state, tc.reason, retried)
+			if retried.State != jobQueued || retried.Reason != "retry" {
+				t.Fatalf("expected retried %s %q job queued with reason=retry, got %+v", tc.state, tc.reason, retried)
+			}
+			var retIgnores bool
+			e.ok(e.DB.Q().Get(ctx, &retIgnores, `SELECT ignores_blockers FROM agent_jobs WHERE id = ?`, retried.ID))
+			if !retIgnores {
+				t.Fatalf("expected retried %s %q job to keep ignores_blockers=true", tc.state, tc.reason)
 			}
 			if d := rawDetail(retried.ID); d != "" {
 				t.Fatalf("expected retried %s %q job not waiting on blocker, got %q", tc.state, tc.reason, d)
 			}
 			rjRet := f.handoffOne(curInst)
-			if rjRet.ID != retried.ID || rjRet.Reason != tc.reason {
-				t.Fatalf("expected retried %s %q job handed off, got %+v", tc.state, tc.reason, rjRet)
+			if rjRet.ID != retried.ID || rjRet.Reason != "retry" {
+				t.Fatalf("expected retried %s %q job handed off with reason=retry, got %+v", tc.state, tc.reason, rjRet)
 			}
 			e.ok(e.RunnerEnd(ctx, f.ra, rjRet.ID, RunnerEndInput{Attempt: rjRet.Attempt, Outcome: "done"}))
 			if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND state = 'queued' AND reason = 'resume'`, isRet.ID); n != 0 {
 				t.Fatalf("expected no waiting resume after retried %s %q job finished, got %d", tc.state, tc.reason, n)
+			}
+		}
+
+		// (d) Agent sets blocked_by on its own issue during a ci or review_changes job, then the job is
+		// interrupted or ended by a limit; attempt 2 ends done and still queues a waiting resume.
+		repo.Branch("tick-ho", "main")
+		for _, tc := range []struct {
+			reason string
+			kind   string
+		}{
+			{"ci", "interrupt"},
+			{jobReasonReviewChanges, "limit"},
+		} {
+			isHO := e.issue("Self-blocked "+tc.reason+" "+tc.kind, IssueInput{})
+			e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, f.bot.UserID, isHO.ID)
+			jID := "j-ex-ho-" + tc.reason + "-" + tc.kind
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, created_at)
+				VALUES (?, ?, ?, ?, ?, 'codex', ?, TRUE, 'queued', 0, '', ?)`,
+				jID, f.bot.UserID, isHO.ID, e.p.ID, f.runner.ID, tc.reason, fake.Now().UnixMilli())
+			e.sql(`DELETE FROM agent_jobs WHERE state = 'queued' AND id <> ?`, jID)
+			rj1 := f.handoffOne(curInst)
+			if rj1.ID != jID {
+				t.Fatalf("expected %s handed off, got %s", jID, rj1.ID)
+			}
+			f.poll(curInst, []RunnerRunningRef{{Job: rj1.ID, Attempt: rj1.Attempt}}, 0)
+			repo.Commit("tick-ho", "bot", "after attempt 1 start")
+			must(e.LinkIssue(ctx, f.bot, bNoPR.ID, "blocks", isHO.ID))(t)
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = ?`, jID, inputKindIssueBlocked); n != 0 {
+				t.Fatalf("expected agent LinkIssue not to insert issue_blocked input, got %d", n)
+			}
+			repo.Commit("tick-ho", "bot", "after agent link")
+			wantReason := "resume"
+			if tc.kind == "interrupt" {
+				curInst = "inst-ho-" + tc.reason
+				f.poll(curInst, nil, 0)
+			} else {
+				wantReason = "limit"
+				limUntil := fake.Now().Add(time.Minute).UnixMilli()
+				e.ok(e.RunnerEnd(ctx, f.ra, rj1.ID, RunnerEndInput{Attempt: rj1.Attempt, Outcome: "limit", Detail: "usage cap", Until: &limUntil}))
+				repo.Commit("tick-ho", "bot", "expire limit 1")
+				repo.Commit("tick-ho", "bot", "expire limit 2")
+				e.ok(e.refreshIssueWaitTx(ctx, isHO.ID))
+			}
+			var mid struct {
+				State           string `db:"state"`
+				Reason          string `db:"reason"`
+				IgnoresBlockers bool   `db:"ignores_blockers"`
+				Detail          string `db:"detail"`
+				StartedAt       *int64 `db:"started_at"`
+				FirstStartedAt  *int64 `db:"first_started_at"`
+			}
+			e.ok(e.DB.Q().Get(ctx, &mid, `SELECT state, reason, ignores_blockers, detail, started_at, first_started_at FROM agent_jobs WHERE id = ?`, jID))
+			if mid.State != jobQueued || mid.Reason != wantReason || !mid.IgnoresBlockers || mid.Detail == waitBlocker || mid.StartedAt != nil || mid.FirstStartedAt == nil {
+				t.Fatalf("%s/%s: unexpected requeued state: %+v", tc.reason, tc.kind, mid)
+			}
+			rj2 := f.handoffOne(curInst)
+			if rj2.ID != jID || rj2.Attempt != 2 || rj2.Reason != wantReason {
+				t.Fatalf("%s/%s: expected attempt 2 with reason=%s, got %+v", tc.reason, tc.kind, wantReason, rj2)
+			}
+			f.poll(curInst, []RunnerRunningRef{{Job: rj2.ID, Attempt: rj2.Attempt}}, 0)
+			e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
+			var hoRes struct {
+				Reason          string `db:"reason"`
+				IgnoresBlockers bool   `db:"ignores_blockers"`
+				Detail          string `db:"detail"`
+			}
+			if err := e.DB.Q().Get(ctx, &hoRes, `SELECT reason, ignores_blockers, detail FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isHO.ID); err != nil {
+				t.Fatalf("%s/%s: expected waiting resume queued after attempt 2 ended done, err=%v", tc.reason, tc.kind, err)
+			}
+			if hoRes.Reason != "resume" || hoRes.IgnoresBlockers || hoRes.Detail != waitBlocker {
+				t.Fatalf("%s/%s: expected waiting resume without ignores_blockers, got %+v", tc.reason, tc.kind, hoRes)
 			}
 		}
 		_ = doneStatus

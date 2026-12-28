@@ -646,7 +646,7 @@ func (s *Service) requeuePermissionJobs(ctx context.Context, q *store.Q, account
 		if j.IssueID == nil || j.State != jobWaiting || j.WaitCause != waitCausePermissions {
 			continue
 		}
-		waitDetail, err := jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "", deref(j.AgentID), j.Reason)
+		waitDetail, err := jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "", deref(j.AgentID), j.Reason, j.IgnoresBlockers)
 		if err != nil {
 			return err
 		}
@@ -2464,7 +2464,7 @@ func (s *Service) wakeAgentForPRIssue(ctx context.Context, q *store.Q, p Project
 			}
 			open[0] = live
 			jobRef = &open[0].ID
-			active := live.State == jobRunning || (live.State == jobQueued && live.HandedAt != nil)
+			active := live.State == jobRunning || (live.State == jobQueued && (live.HandedAt != nil || live.Attempt > 0))
 			queuedForOther := live.State == jobQueued && !oneOf(live.Reason, "ci", "conflict")
 			if active || queuedForOther || live.State == jobWaiting {
 				return q.Exec(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, job_id, created_at)
@@ -2491,8 +2491,8 @@ func (s *Service) wakeAgentForPRIssue(ctx context.Context, q *store.Q, p Project
 			}
 		} else {
 			ciJobID = store.NewID()
-			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, created_at",
-				ciJobID, agentID, is.ID, p.ID, setup.RunnerID, setup.Program, kind, jobWaiting, 0, detail, repoID, branch, prNumber, headSHA, now); err != nil {
+			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, repo_id, branch, pr_number, head_sha, created_at",
+				ciJobID, agentID, is.ID, p.ID, setup.RunnerID, setup.Program, kind, true, jobWaiting, 0, detail, repoID, branch, prNumber, headSHA, now); err != nil {
 				return err
 			}
 			if err := q.Exec(ctx, `UPDATE agent_pr_events SET job_id = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'limit' AND event_key = ?`,
@@ -2576,12 +2576,12 @@ func (s *Service) wakeAgentForPRIssue(ctx context.Context, q *store.Q, p Project
 	if err != nil || n == 0 {
 		return err
 	}
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, agentID, kind)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, agentID, kind, true)
 	if err != nil {
 		return err
 	}
-	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, head_sha, pr_number, merge_default, prompt_extra, created_at",
-		jobID, agentID, is.ID, p.ID, setup.RunnerID, setup.Program, kind, jobQueued, 0, waitDetail, repoID, branch, headSHA, prNumber, mergeDefault, promptExtra, now); err != nil {
+	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, repo_id, branch, head_sha, pr_number, merge_default, prompt_extra, created_at",
+		jobID, agentID, is.ID, p.ID, setup.RunnerID, setup.Program, kind, true, jobQueued, 0, waitDetail, repoID, branch, headSHA, prNumber, mergeDefault, promptExtra, now); err != nil {
 		return err
 	}
 	if err := q.Exec(ctx, `UPDATE agent_pr_events SET job_id = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = ? AND event_key = ?`,

@@ -309,12 +309,12 @@ func (s *Service) handlePRCommentMessage(ctx context.Context, repoID string, m g
 			}
 		} else {
 			jobID = store.NewID()
-			waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, agentID, jobReasonPRComment)
+			waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, agentID, jobReasonPRComment, true)
 			if err != nil {
 				return err
 			}
-			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, not_before, created_at",
-				jobID, agentID, is.ID, p.ID, setup.RunnerID, setup.Program, jobReasonPRComment, jobQueued, 0, waitDetail, repoID, ref.Branch, pc.PRNumber, ref.HeadSHA, availableAt, now); err != nil {
+			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, repo_id, branch, pr_number, head_sha, not_before, created_at",
+				jobID, agentID, is.ID, p.ID, setup.RunnerID, setup.Program, jobReasonPRComment, true, jobQueued, 0, waitDetail, repoID, ref.Branch, pc.PRNumber, ref.HeadSHA, availableAt, now); err != nil {
 				if store.Conflict(err) {
 					return nil
 				}
