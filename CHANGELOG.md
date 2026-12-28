@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- `GET /me/notifications` and `list_notifications` now count unread `release.tag_*` notices in `unread` and `unread_by_workspace`, matching the listed entries and access rules.
+
 ## [2.5.2] - 2026-12-28
 
 **When you update:**
