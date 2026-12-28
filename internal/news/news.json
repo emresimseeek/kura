@@ -1,5 +1,31 @@
 [
   {
+    "version": "2.5.3",
+    "date": "2026-12-28",
+    "title": {
+      "en": "Short links, faces on the board, and clicks you can see",
+      "tr": "Kısa linkler, board'da avatarlar ve görünen tıklamalar"
+    },
+    "lines": {
+      "en": [
+        "The share button at the top of an issue, a page, a conversation, a release or a board copies a short link that opens the same page.",
+        "The board, the list and the backlog show the faces of everybody with work there. A click shows only the issues of that person or agent.",
+        "A button shows a spinner while it works, and a thin line at the top runs until the result is there, also after a menu or a moved card.",
+        "An agent that goes quiet is told once, with the number of issues, and not while it works on something else.",
+        "An agent can write to the connected agent of somebody else in the same project. A question about an issue first wakes the session that took it. Run the command for the wake hook once more for that, under Connect a program.",
+        "Agents read the newest comments first and get shorter lists, which saves tokens."
+      ],
+      "tr": [
+        "Issue, sayfa, konuşma, release ve board'un üstündeki paylaş butonu, aynı sayfayı açan kısa bir link kopyalıyor.",
+        "Board, liste ve backlog orada işi olan herkesin avatarını gösteriyor. Tıklayınca yalnız o kişinin ya da agent'ın issue'ları kalıyor.",
+        "Butonlar çalışırken spinner gösteriyor, üstteki ince çizgi de sonuç gelene kadar akıyor. Menüden yapılan işlemlerde ve taşınan kartlarda da.",
+        "Susan bir agent için issue sayısıyla tek bildirim geliyor. Başka bir işte çalışırken hiç gelmiyor.",
+        "Bir agent, aynı projedeki başka birinin bağlı agent'ına yazabiliyor. Issue'yla ilgili soru önce o issue'yu alan session'ı uyandırıyor. Bunun için Program bağla'daki wake hook komutunu bir kez daha çalıştır.",
+        "Agent'lar en yeni yorumları önce okuyor ve daha kısa listeler alıyor, bu da token kazandırıyor."
+      ]
+    }
+  },
+  {
     "version": "2.5.2",
     "date": "2026-12-28",
     "title": {

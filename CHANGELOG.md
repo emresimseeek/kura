@@ -7,6 +7,17 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Changed
+
+- Marking inbox items read or unread (with unread counts), pinning or unpinning filters and brain rules, watching issues or wiki pages, and flipping settings switches that save immediately now update at once before the server answers, keep rapid clicks in order without older answers or reloads flipping them back, and roll back with an error message when the server refuses. Toggling MCP servers and error sources now reports failures instead of staying silent.
+
+## [2.5.3] - 2026-12-28
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.2 fails no request. Two migrations (`0062_short_links.sql`, `0063_wake_issue_holders.sql`) add a table each, so the schema only grows.
+- Run the command for the wake hook once more under **Connect a program**, so that a question about an issue first wakes the session that claimed it. Hooks installed earlier keep working without it.
+
 ### Added
 
 - `list_task_comments` and `list_page_comments` (and REST `GET /issues/{issue}/comments` and `GET /pages/{id}/comments`) accept `order` (`asc` default, `desc`) and `since` (ISO 8601 time on MCP, Unix ms timestamp on REST) to read newest comments first or only those created at or after a time.
@@ -21,7 +32,6 @@ number rises with every release, also for new features, and after 9 the middle o
 - `list_task_comments` and `list_page_comments` over MCP now stay within about 12 KB by leaving out whole comments (the first comment in an answer always comes whole) and reporting `total` and `cut` with the next `offset` (and reminding to keep `order` and `since`). This also applies to calls without the new fields.
 - `list_notifications` over MCP now defaults to 20 entries (down from 50), lists unread notifications first when called without `unread` or `before`, omits `task_id` when `key` is present, and folds multiple non-question changes of the same issue (within unread or read) into one entry with `count` (plus `ids` on unread groups, `kinds`, and `actors`).
 - Buttons keep their size when waiting, replace their icon (or center over hidden text) with a spinner after about 150 ms, and block double clicks at once. A thin bar at the top edge of the content runs during foreground writes and slow screen changes until the updated result is visible, excluding background marks such as seen or read. With reduced motion, spinners and the bar use calm still forms and announce busy state to screen readers.
-- Marking inbox items read or unread (with unread counts), pinning or unpinning filters and brain rules, watching issues or wiki pages, and flipping settings switches that save immediately now update at once before the server answers, keep rapid clicks in order without older answers or reloads flipping them back, and roll back with an error message when the server refuses. Toggling MCP servers and error sources now reports failures instead of staying silent.
 
 ### Fixed
 
@@ -1197,6 +1207,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.3]: https://github.com/emresimseeek/kura/releases/tag/v2.5.3
 [2.5.2]: https://github.com/emresimseeek/kura/releases/tag/v2.5.2
 [2.5.1]: https://github.com/emresimseeek/kura/releases/tag/v2.5.1
 [2.5.0]: https://github.com/emresimseeek/kura/releases/tag/v2.5.0
