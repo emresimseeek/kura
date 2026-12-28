@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -281,7 +282,7 @@ var (
 	selfISOTimeRe   = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[tT ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[zZ]|[+-]\d{2}:?\d{2})?`)
 	selfDurationRe  = regexp.MustCompile(`\b\d+(?:\.\d+)?(?:ns|µs|us|ms|s|m|h)\b`)
 	selfOpaqueIDRe  = regexp.MustCompile(`\b[A-Za-z0-9][A-Za-z0-9_-]{7,}\b`)
-	selfStackArgsRe = regexp.MustCompile(`\((?:0x[0-9a-fA-F]+|[^)]{0,80})\)`)
+	selfStackArgsRe = regexp.MustCompile(`\([^()]*\)$`)
 	selfTokenSpanRe = regexp.MustCompile("[^\\s\"'(,)\\[\\];=<>`]+")
 	selfNonHostTLDs = map[string]bool{
 		"go": true, "sql": true, "ts": true, "tsx": true, "js": true, "jsx": true,
@@ -305,7 +306,7 @@ var (
 		"spaces": true, "pages": true, "users": true, "jobs": true,
 		"runners": true, "error-sources": true, "invitations": true,
 		"calendar": true, "uploads": true, "downloads": true, "errors": true,
-		"webhook": true,
+		"webhook": true, "env": true,
 	}
 )
 
@@ -552,6 +553,8 @@ func scrubPanicStack(raw string, sc selfErrorScrubber) (stack, topFrame string) 
 	var kept []string
 	size := 0
 	prevFunc := ""
+	sawPanic := false
+	fallbackFrame := ""
 	for _, ln := range lines {
 		t := strings.TrimSpace(ln)
 		if t == "" || strings.HasPrefix(t, "goroutine ") || strings.HasPrefix(t, "runtime/debug.Stack") {
@@ -571,8 +574,20 @@ func scrubPanicStack(raw string, sc selfErrorScrubber) (stack, topFrame string) 
 					loc = strings.Join(segs[len(segs)-3:], "/")
 				}
 			}
-			if topFrame == "" && prevFunc != "" && !strings.HasPrefix(prevFunc, "runtime.") && !strings.HasPrefix(prevFunc, "panic(") && !strings.HasPrefix(prevFunc, "net/http.") && !strings.Contains(loc, "middleware.go:") && !strings.Contains(loc, "runtime/panic.go:") {
-				topFrame = prevFunc
+			isRecoverOrRuntime := strings.HasPrefix(prevFunc, "runtime.") ||
+				strings.HasPrefix(prevFunc, "runtime/") ||
+				strings.HasPrefix(prevFunc, "panic(") ||
+				strings.HasPrefix(prevFunc, "net/http.") ||
+				strings.Contains(loc, "middleware.go:") ||
+				strings.Contains(loc, "runtime/panic.go:")
+			if prevFunc != "" && !isRecoverOrRuntime {
+				if sawPanic {
+					if topFrame == "" {
+						topFrame = prevFunc
+					}
+				} else if fallbackFrame == "" {
+					fallbackFrame = prevFunc
+				}
 			}
 			entry := "\t" + loc
 			if size+len(entry)+1 > selfErrorStackMax {
@@ -583,12 +598,18 @@ func scrubPanicStack(raw string, sc selfErrorScrubber) (stack, topFrame string) 
 			continue
 		}
 		cleanFunc := selfStackArgsRe.ReplaceAllString(t, "(...)")
+		if strings.HasPrefix(cleanFunc, "panic(") {
+			sawPanic = true
+		}
 		prevFunc = cleanFunc
 		if size+len(cleanFunc)+1 > selfErrorStackMax {
 			break
 		}
 		kept = append(kept, cleanFunc)
 		size += len(cleanFunc) + 1
+	}
+	if !sawPanic {
+		topFrame = fallbackFrame
 	}
 	return scrubSelfErrorText(strings.Join(kept, "\n"), sc), scrubSelfErrorLine(topFrame, sc, 200)
 }
@@ -738,6 +759,18 @@ func classifyRunnerJobDetail(raw string) string {
 	return ""
 }
 
+var runnerWorktreeExpectedRefusals = map[string]bool{
+	"worktree not found on this runner":                                              true,
+	"a job for this issue is running":                                                true,
+	"worktree cleanup is already running":                                            true,
+	"the worktree has more unpushed commits than were confirmed":                     true,
+	"uncommitted changes remain in this worktree; only committed work can be pushed": true,
+}
+
+func isExpectedRunnerWorktreeRefusal(raw string) bool {
+	return runnerWorktreeExpectedRefusals[strings.ToLower(strings.TrimSpace(raw))]
+}
+
 var runnerWorktreeFixedDetails = map[string]string{
 	"more than one worktree matches this issue key and branch":                       "More than one worktree matches this issue key and branch",
 	"worktree not found on this runner":                                              "Worktree not found on this runner",
@@ -810,9 +843,6 @@ func selfErrorFingerprint(ev SelfError, topFrame string, sc selfErrorScrubber) s
 		if ev.Path != "" {
 			parts = append(parts, "path:"+scrubRoutePath(ev.Path))
 		}
-		if topFrame != "" {
-			parts = append(parts, "frame:"+topFrame)
-		}
 		if ev.Detail != "" {
 			parts = append(parts, "detail:"+ev.Detail)
 		}
@@ -828,6 +858,9 @@ func selfErrorFingerprint(ev SelfError, topFrame string, sc selfErrorScrubber) s
 		return tok
 	})
 	norm := normalizeErrorTitle(raw)
+	if source != "update" && topFrame != "" {
+		norm += "\nframe:" + strings.ToLower(scrubSelfErrorText(topFrame, sc))
+	}
 	return "self:" + sha256Hex(norm)
 }
 
@@ -1053,6 +1086,7 @@ func (h *selfErrorHandler) Handle(ctx context.Context, r slog.Record) error {
 		Title:  r.Message,
 		At:     r.Time,
 	}
+	canceled := false
 	apply := func(a slog.Attr) {
 		a.Value = a.Value.Resolve()
 		switch a.Key {
@@ -1071,6 +1105,10 @@ func (h *selfErrorHandler) Handle(ctx context.Context, r slog.Record) error {
 			}
 		case "err":
 			if err, ok := a.Value.Any().(error); ok && err != nil {
+				if errors.Is(err, context.Canceled) {
+					canceled = true
+					return
+				}
 				ev.Detail = err.Error()
 			} else {
 				ev.Detail = a.Value.String()
@@ -1080,11 +1118,17 @@ func (h *selfErrorHandler) Handle(ctx context.Context, r slog.Record) error {
 	if len(h.groups) == 0 {
 		for _, a := range h.attrs {
 			apply(a)
+			if canceled {
+				return baseErr
+			}
 		}
 		r.Attrs(func(a slog.Attr) bool {
 			apply(a)
-			return true
+			return !canceled
 		})
+	}
+	if canceled {
+		return baseErr
 	}
 	h.s.enqueueSelfError(ev)
 	return baseErr

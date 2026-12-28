@@ -412,6 +412,9 @@ func (s *Service) RunnerWorktreeActionResult(ctx context.Context, ra RunnerActor
 			return err
 		}
 		if !in.OK {
+			if isExpectedRunnerWorktreeRefusal(detail) {
+				return nil
+			}
 			var rv string
 			_ = q.Get(ctx, &rv, `SELECT version FROM runners WHERE id = ?`, ra.RunnerID)
 			failedReport = &SelfError{

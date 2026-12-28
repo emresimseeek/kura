@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
@@ -364,14 +365,28 @@ func TestSelfErrorsLogHandlerAndBackoff(t *testing.T) {
 
 		var buf bytes.Buffer
 		logger := slog.New(e.SelfErrorHandler(slog.NewTextHandler(&buf, nil)))
-		// Non-ERROR logs and guarded ERROR logs must never enqueue.
+		// Non-ERROR logs, guarded ERROR logs, and context.Canceled errors must never enqueue.
 		logger.Info("just info")
 		logger.Warn("just warn")
 		logger.ErrorContext(withSelfErrorGuard(ctx), "guarded error", "err", errors.New("boom"))
+		logger.Error("tool failed", "tool", "get_task", "err", context.Canceled)
+		logger.Error("tool failed", "tool", "get_task", "err", fmt.Errorf("aborted: %w", context.Canceled))
+		logger.With("err", context.Canceled).Error("tool failed", "tool", "get_task")
 		select {
 		case got := <-e.selfErr.ch:
 			t.Fatalf("unexpected enqueued event: %+v", got)
 		default:
+		}
+
+		// context.DeadlineExceeded is a real timeout and still enqueues.
+		logger.Error("tool failed", "tool", "get_task", "err", context.DeadlineExceeded)
+		select {
+		case got := <-e.selfErr.ch:
+			if got.Tool != "get_task" || !strings.Contains(got.Detail, context.DeadlineExceeded.Error()) {
+				t.Fatalf("unexpected deadline event: %+v", got)
+			}
+		default:
+			t.Fatal("expected context.DeadlineExceeded event in queue")
 		}
 
 		// Unguarded ERROR keeps only allowlisted fields and drops user/file/panic value attrs.
@@ -566,6 +581,33 @@ func TestSelfErrorsRunnerAndUpdateHooks(t *testing.T) {
 			t.Fatalf("Outcome=time must not create error issue, got %d", n)
 		}
 
+		// Expected worktree refusals are marked failed on the action without creating error issues.
+		expectedRefusals := []string{
+			"A job for this issue is running",
+			"Worktree cleanup is already running",
+			"The worktree has more unpushed commits than were confirmed",
+			"Uncommitted changes remain in this worktree; only committed work can be pushed",
+			"Worktree not found on this runner",
+		}
+		for i, reason := range expectedRefusals {
+			refID := store.NewID()
+			action := "push"
+			if i == 2 {
+				action = "discard"
+			}
+			e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at)
+				VALUES (?, ?, ?, ?, 1, ?, 'sent', '', ?, ?, ?)`, refID, f.runner.ID, is.Key, fmt.Sprintf("kura/ref-%d", i), action, e.owner.UserID, now.UnixMilli(), now.UnixMilli())
+			e.ok(e.RunnerWorktreeActionResult(ctx, f.ra, refID, RunnerWorktreeActionResultInput{OK: false, Detail: reason}))
+			var gotState string
+			e.ok(e.DB.Q().Get(ctx, &gotState, `SELECT state FROM runner_worktree_actions WHERE id = ?`, refID))
+			if gotState != "failed" {
+				t.Fatalf("expected action %q state=failed, got %q", reason, gotState)
+			}
+		}
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 5 {
+			t.Fatalf("expected worktree refusals must not create error issues, got %d", n)
+		}
+
 		// RunnerWorktreeActionResult with OK=false creates a runner error issue (and retry does not duplicate).
 		wtID := store.NewID()
 		e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at)
@@ -630,6 +672,155 @@ func TestSelfErrorsRunnerAndUpdateHooks(t *testing.T) {
 					t.Errorf("leaked %q in %q", bad, txt)
 				}
 			}
+		}
+	})
+}
+
+func TestSelfErrorsPanicStacksAndEnvPath(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		e.Version = "2.5.6"
+		setupReportsProjectForSelfErrors(t, e)
+		e.clock = func() time.Time { return now }
+
+		// Dynamic env variable names in /projects/{id}/env/{name} are scrubbed from path and fingerprint.
+		for _, tc := range []struct {
+			in, want string
+		}{
+			{"/projects/01a2bc7c-15fa-74ff-b31f-f99ca6a287a6/env/MY_SECRET_TOKEN", "/projects/#/env/#"},
+			{"/api/v1/projects/proj-1/env/DATABASE_PASSWORD?foo=bar", "/api/v1/projects/#/env/#"},
+		} {
+			if got := scrubRoutePath(tc.in); got != tc.want {
+				t.Errorf("scrubRoutePath(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		}
+		env1 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic", Path: "/projects/p1/env/ALPHA_SECRET", At: now}))(t)
+		env2 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic", Path: "/projects/p2/env/BETA_SECRET", At: now.Add(time.Second)}))(t)
+		if env1.Status != "created" || env2.Status != "updated" || env2.ID != env1.ID {
+			t.Fatalf("env paths with different var names should share one issue: %+v vs %+v", env1, env2)
+		}
+		envDetail := must(e.Issue(ctx, e.owner, env1.ID))(t)
+		if strings.Contains(envDetail.Description, "ALPHA_SECRET") || strings.Contains(envDetail.Description, "BETA_SECRET") {
+			t.Fatalf("env variable name leaked in:\n%s", envDetail.Description)
+		}
+
+		// Direct unit checks for topFrame across the three real call sites and runtime.sigpanic.
+		jobStackA := "goroutine 42 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/jobs.try.func1()\n" +
+			"\t/build/kura/internal/jobs/jobs.go:259 +0x52\n" +
+			"panic({0x10a8b40?, 0x10d8a20?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"github.com/emresimseeek/kura/internal/service.(*Service).WatchBackups(0xc000123400, {0x1100000, 0xc000042000}, {0xc000555000, 0x10, 0x20})\n" +
+			"\t/build/kura/internal/service/backups.go:123 +0x45\n" +
+			"github.com/emresimseeek/kura/internal/jobs.try({0x1100000, 0xc000042000}, 0xc000123400, {0x109a000, 0x10}, 0x10b0000)\n" +
+			"\t/build/kura/internal/jobs/jobs.go:265 +0x89\n"
+		jobStackADiffPtrs := "goroutine 901 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/jobs.try.func1()\n" +
+			"\t/srv/other/kura/internal/jobs/jobs.go:259 +0x9f\n" +
+			"panic({0x10a8b40?, 0x22d8a99?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"github.com/emresimseeek/kura/internal/service.(*Service).WatchBackups(0xc000abcdef, {0x1100000, 0xc000999999}, {0xc000888000, 0x33, 0x40})\n" +
+			"\t/srv/other/kura/internal/service/backups.go:123 +0x88\n" +
+			"github.com/emresimseeek/kura/internal/jobs.try({0x1100000, 0xc000999999}, 0xc000abcdef, {0x109a000, 0x10}, 0x10b0000)\n" +
+			"\t/srv/other/kura/internal/jobs/jobs.go:265 +0x11\n"
+		jobStackB := "goroutine 43 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/jobs.try.func1()\n" +
+			"\t/build/kura/internal/jobs/jobs.go:259 +0x52\n" +
+			"panic({0x10a8b40?, 0x10d8a20?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"runtime.sigpanic()\n" +
+			"\t/usr/local/go/src/runtime/signal_unix.go:900 +0x101\n" +
+			"github.com/emresimseeek/kura/internal/service.(*Service).CheckVersion(0xc000123400, {0x1100000, 0xc000042000})\n" +
+			"\t/build/kura/internal/service/version.go:88 +0x22\n" +
+			"github.com/emresimseeek/kura/internal/jobs.try({0x1100000, 0xc000042000}, 0xc000123400, {0x109a000, 0x10}, 0x10b0000)\n" +
+			"\t/build/kura/internal/jobs/jobs.go:265 +0x89\n"
+
+		mcpStackA := "goroutine 77 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/mcp.addSchema[...].func1.1()\n" +
+			"\t/build/kura/internal/mcp/server.go:264 +0x7a\n" +
+			"panic({0x10a8b40?, 0x10d8a20?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"github.com/emresimseeek/kura/internal/mcp.registerItems.func1({0x1100000, 0xc000042000}, 0xc000123400, {0xc0001, 0x2})\n" +
+			"\t/build/kura/internal/mcp/items.go:45 +0x2c\n"
+		mcpStackB := "goroutine 78 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/mcp.addSchema[...].func1.1()\n" +
+			"\t/build/kura/internal/mcp/server.go:264 +0x7a\n" +
+			"panic({0x10a8b40?, 0x10d8a20?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"github.com/emresimseeek/kura/internal/mcp.registerItems.func2({0x1100000, 0xc000042000}, 0xc000123400, {0xc0001, 0x2})\n" +
+			"\t/build/kura/internal/mcp/items.go:120 +0x2c\n"
+
+		apiStackA := "goroutine 17 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/api.(*Server).logged.func1.1()\n" +
+			"\t/build/kura/internal/api/middleware.go:89 +0x8a\n" +
+			"panic({0x10a8b40?, 0x10d8a20?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"github.com/emresimseeek/kura/internal/api.handleIssues(0xc000123400, {0x1100000, 0xc000042000})\n" +
+			"\t/build/kura/internal/api/issues.go:50 +0x1e\n"
+		apiStackB := "goroutine 18 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/api.(*Server).logged.func1.1()\n" +
+			"\t/build/kura/internal/api/middleware.go:89 +0x8a\n" +
+			"panic({0x10a8b40?, 0x10d8a20?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"github.com/emresimseeek/kura/internal/api.handleWiki(0xc000123400, {0x1100000, 0xc000042000})\n" +
+			"\t/build/kura/internal/api/wiki.go:70 +0x1e\n"
+
+		for _, tc := range []struct {
+			name, stack, want string
+		}{
+			{"job", jobStackA, "github.com/emresimseeek/kura/internal/service.(*Service).WatchBackups(...)"},
+			{"job-sigpanic", jobStackB, "github.com/emresimseeek/kura/internal/service.(*Service).CheckVersion(...)"},
+			{"mcp-1", mcpStackA, "github.com/emresimseeek/kura/internal/mcp.registerItems.func1(...)"},
+			{"mcp-2", mcpStackB, "github.com/emresimseeek/kura/internal/mcp.registerItems.func2(...)"},
+			{"api-1", apiStackA, "github.com/emresimseeek/kura/internal/api.handleIssues(...)"},
+			{"api-2", apiStackB, "github.com/emresimseeek/kura/internal/api.handleWiki(...)"},
+		} {
+			_, got := scrubPanicStack(tc.stack, e.selfErr.scrubber)
+			if got != tc.want {
+				t.Errorf("%s: topFrame = %q, want %q", tc.name, got, tc.want)
+			}
+		}
+
+		// Two panics at different places in the same background task create two issues;
+		// the same panic with different pointers and goroutine number deduplicates into one.
+		j1 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic in background work", Task: "watching", Stack: jobStackA, At: now}))(t)
+		j1dup := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic in background work", Task: "watching", Stack: jobStackADiffPtrs, At: now.Add(time.Second)}))(t)
+		j2 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic in background work", Task: "watching", Stack: jobStackB, At: now.Add(2 * time.Second)}))(t)
+		if j1.Status != "created" || j1dup.Status != "updated" || j1dup.ID != j1.ID || j1dup.Count != 2 {
+			t.Fatalf("same job panic with different pointers/goroutines should merge: %+v vs %+v", j1, j1dup)
+		}
+		if j2.Status != "created" || j2.ID == j1.ID {
+			t.Fatalf("different job panic in same task must create a second issue: %+v vs %+v", j1, j2)
+		}
+
+		// Two panics at different closures in the same MCP tool create two issues.
+		m1 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic", Tool: "get_task", Stack: mcpStackA, At: now}))(t)
+		m2 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic", Tool: "get_task", Stack: mcpStackB, At: now.Add(time.Second)}))(t)
+		if m1.Status != "created" || m2.Status != "created" || m2.ID == m1.ID {
+			t.Fatalf("different MCP panics in same tool must create two issues: %+v vs %+v", m1, m2)
+		}
+
+		// Two panics at different handlers on the same API path create two issues.
+		a1 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic", Path: "/issues/1", Stack: apiStackA, At: now}))(t)
+		a2 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic", Path: "/issues/1", Stack: apiStackB, At: now.Add(time.Second)}))(t)
+		if a1.Status != "created" || a2.Status != "created" || a2.ID == a1.ID {
+			t.Fatalf("different API panics on same path must create two issues: %+v vs %+v", a1, a2)
 		}
 	})
 }
