@@ -270,7 +270,7 @@ release `v1.4.0`, `to do` for the status `Todo`. An input may be called `project
 | Sprints | `list_sprints`, `create_sprint`, `update_sprint`, `start_sprint`, `close_sprint`, `get_sprint_report` |
 | Releases | `list_releases`, `get_release`, `save_release`, `publish_release` |
 | Wiki | `list_pages`, `get_page`, `create_page`, `update_page`, `move_page`, `list_page_versions`, `link_page_to_task`, `list_page_comments`, `create_page_comment` |
-| Finding | `search`, `list_filters`, `save_filter`, `list_activity`, `list_notifications`, `mark_notifications_read`, `list_conversations`, `watch`, `short_link` |
+| Finding | `search`, `list_filters`, `save_filter`, `list_activity`, `list_notifications`, `mark_notifications_read`, `list_conversations`, `watch`, `short_link`, `report_to_kura` |
 | Files, trash, deleting | `get_file`, `prepare_upload`, `list_trash`, `restore_item`, `delete_item` |
 
 The tools follow the same permissions as the web app, and history shows that a
@@ -1112,3 +1112,7 @@ Each runner job runs with a temporary API key scoped to the job's one project:
 ## Short links
 
 `short_link` (`path`, optional `workspace`) creates or reuses a 7-character `/s/<code>` link for an issue key/ID, wiki page ID, or Kura path the caller can read (requires `write` scope). It returns `{code, url}`. Server backup and restore keep short links; project export and import do not include them. See [api.md](api.md#short-links) for accepted paths and redirect rules.
+
+## Reports
+
+While an administrator has configured a valid receiving project (`reports_project_id` in instance settings), non-confined MCP connections see `report_to_kura` (`kind?: "missing"|"broken", title?, body?`). Provide `kind`, `title`, and optional `body` to submit a report (requires `write` scope; 20 per 24 hours per owning person including their agents), or omit them to list your own reports (`R-<number>`, `kind`, `title`, `state`, `reason`, `version`, `open_question`, timestamps). Reports never expose the receiving project or issue key. See [api.md](api.md#reports).

@@ -1917,3 +1917,63 @@ func TestTopAgentMergeWakeReviewFindings(t *testing.T) {
 		}
 	})
 }
+
+func TestPreviousIssueActorNoteSkipsMerge(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, runner, ra, lead, worker, _, _, _, repo, _ := setupAutoMergeWorld(t, e)
+		reviewStatus := e.p.status("In Review")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights:     ptr(rightsFull),
+			AgentsMerge:      ptr(mergeTopAgent),
+			AgentsReviewerID: ptr(lead.AgentID),
+		}))(t)
+
+		is := e.issue("Author PR before lead merge", IssueInput{AssigneeID: &worker.AgentID})
+		wj1 := handoffOneJob(t, e, ra, "inst-1")
+		if wj1.Agent.ID != worker.AgentID {
+			t.Fatalf("expected worker job, got %+v", wj1)
+		}
+		repo.Branch(wj1.Repo.Branch, "main")
+		head := repo.Commit(wj1.Repo.Branch, "worker", "initial commit")
+		pr := must(e.RunnerPullRequest(ctx, ra, wj1.ID, RunnerPullRequestInput{
+			Attempt: wj1.Attempt, Branch: wj1.Repo.Branch, Head: head, Title: "Author PR", Body: "Done",
+		}))(t)
+		repo.EditPull(pr.Number, "Author PR", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wj1.ID, RunnerEndInput{Attempt: wj1.Attempt, Outcome: "done"}))
+
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{Verdict: "ok"}))(t)
+		suite := repo.AddCheckSuite(head, "completed", "success")
+		repo.AddCheckRun(suite, "ci", "completed", "success", "")
+		repo.Build(head, "SUCCESS")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+
+		mj := handoffOneJob(t, e, ra, "inst-1")
+		if mj.Reason != jobReasonMerge || mj.Agent.ID != lead.AgentID {
+			t.Fatalf("expected lead merge job, got agent=%s reason=%s", mj.Agent.ID, mj.Reason)
+		}
+		if mj.ID <= wj1.ID {
+			t.Fatalf("expected merge job id %s after author job id %s", mj.ID, wj1.ID)
+		}
+		e.sql(`UPDATE agent_jobs SET started_at = ? WHERE id = ?`, fake.Now().UnixMilli(), mj.ID)
+		repo.SetMergeable(pr.Number, ptr(false), "dirty")
+		_, refuseErr := e.MergeIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mj.ID), is.ID)
+		e.refused(refuseErr, "wrong_state")
+		e.ok(e.RunnerEnd(ctx, ra, mj.ID, RunnerEndInput{Attempt: mj.Attempt, Outcome: "done"}))
+
+		// New session of the author with the same program and model must not attribute prior work to the lead.
+		e.sql(`DELETE FROM agent_sessions WHERE issue_id = ?`, is.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, branch, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'message', 'queued', 0, '', ?, ?)`,
+			storeID(), worker.AgentID, is.ID, e.p.ID, runner.ID, wj1.Program, wj1.Model, wj1.Repo.Branch, fake.Now().UnixMilli())
+		wj2 := handoffOneJob(t, e, ra, "inst-1")
+		if wj2.Agent.ID != worker.AgentID || wj2.Session != "" || wj2.Program != wj1.Program || wj2.Model != wj1.Model {
+			t.Fatalf("expected fresh worker job with same program/model, got %+v (want %s/%s)", wj2, wj1.Program, wj1.Model)
+		}
+		if strings.Contains(wj2.Prompt, "Previous work on this issue was done by") {
+			t.Fatalf("lead merge job must not produce previous-actor note:\n%s", wj2.Prompt)
+		}
+	})
+}

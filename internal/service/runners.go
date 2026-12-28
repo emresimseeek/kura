@@ -4331,13 +4331,21 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				gitEmail = botEmail
 			}
 		}
+		isReport, err := isReportIssue(ctx, q, is.ID)
+		if err != nil {
+			return err
+		}
+		jobTitle, jobDesc := is.Title, fallbackPRDescription(is.Description, outsideIssue)
+		if isReport {
+			jobTitle, jobDesc = "", ""
+		}
 		out = RunnerJob{
 			ID:           j.ID,
 			Attempt:      attempt,
 			Reason:       j.Reason,
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
-			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: is.Title, Description: fallbackPRDescription(is.Description, outsideIssue), Outside: outsideIssue, URL: s.Cfg.BaseURL + "/i/" + is.ID},
+			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: jobTitle, Description: jobDesc, Outside: outsideIssue, URL: s.Cfg.BaseURL + "/i/" + is.ID},
 			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, ReadOnly: readOnly, Build: p.AgentsBuild, Browser: p.AgentsBuild && p.AgentsBrowser && !readOnly, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, BuildNetList: buildNetList, BuildNetHosts: buildNetHosts, Internet: p.AgentsInternet, LeakAllow: leakAllows},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: gitEmail},
 			Program:      chosenChoice.Program,

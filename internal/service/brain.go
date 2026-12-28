@@ -543,6 +543,13 @@ func jobHasOutside(ctx context.Context, q *store.Q, j AgentJob, workspaceID stri
 	if outside, err := fromOutside(ctx, q, issueID); err != nil || outside {
 		return outside, err
 	}
+	var fromOutsideJob bool
+	if err := q.Get(ctx, &fromOutsideJob, `SELECT from_outside_job FROM issues WHERE id = ?`, issueID); err != nil && !store.NotFound(err) {
+		return false, err
+	}
+	if fromOutsideJob {
+		return true, nil
+	}
 	var prOutside bool
 	if err := q.Get(ctx, &prOutside, `SELECT EXISTS (SELECT 1 FROM git_change_issues gci
 		JOIN git_changes gc ON gc.id = gci.change_id

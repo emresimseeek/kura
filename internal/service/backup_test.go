@@ -187,6 +187,7 @@ func (e *env) fill() {
 		{"release_tag_waits", "release_id, project_id, repo_id, tag_name, commit_sha, default_branch, requested_by, requested_at, updated_at", []any{release.ID, e.p.ID, repo, "v1.0.0", "abc1234", "main", bot.UserID, now, now}},
 		{"release_tag_failures", "release_id, run_id, workflow_id, project_id, repo_id, tag_name, commit_sha, run_url, failed_jobs, woken_at, job_id, needs_you, created_at", []any{release.ID, 42, 1, e.p.ID, repo, "v1.0.0", "abc1234", "https://github.com/nova-works/rocket/actions/runs/42", `["publish"]`, now, job, false, now}},
 		{"short_links", "code, path, created_by, created_at", []any{"Ab12Cd3", "/i/" + first.ID, e.owner.UserID, now}},
+		{"reports", "id, sender_id, owner_id, workspace_id, issue_id, number, kind, title, created_at, updated_at", []any{store.NewID(), e.owner.UserID, e.owner.UserID, e.ws.ID, first.ID, 1, "broken", odd, now, now}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))

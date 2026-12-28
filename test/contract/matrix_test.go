@@ -551,6 +551,10 @@ var cases = map[string]func(x *env) request{
 	"POST /short-links": func(x *env) request {
 		return request{path: "/short-links", body: obj{"path": "/i/" + str(x.by.issue(x.t, x.proj, nil), "id")}}
 	},
+	"POST /reports": func(x *env) request {
+		return request{path: "/reports", body: obj{"kind": "broken", "title": "Report"}}
+	},
+	"GET /reports": func(x *env) request { return get("/reports") },
 
 	"GET /projects/{id}/issue-links": func(x *env) request {
 		x.by.object(x.t, "POST", x.issuePath()+"/links", obj{"kind": "blocks", "target": str(x.by.issue(x.t, x.proj, nil), "id")}, "IssueLink")

@@ -778,6 +778,18 @@ the updated repositories while keeping the two newest versions and any image
 used by a container (skipping a custom `KURA_BUILDER_IMAGE` repository and
 warning without failing if a removal fails).
 
+From 2.5.7 on, `autoupdate.sh` updates itself and `changeover.sh` (when used)
+from each healthy signed release, verifying them with `kura autoupdate script`
+and `SHA256SUMS.sig` before keeping `.old` copies and swapping both into place
+with their permissions preserved. `compose.yaml` and `.env` are never touched.
+If a file fails verification or was changed by hand, neither script is replaced
+and the update still succeeds with a warning. After a "changed by hand"
+warning, either keep your changes and update the scripts manually, or replace
+both with the signed copies from the release; later updates then resume on
+their own. Earlier releases without signed scripts log one line and continue.
+A server running older scripts needs `autoupdate.sh` and, with blue-green (or
+if present), `changeover.sh` put in place by hand once.
+
 Administrators receive an inbox notice when an update finishes (no email on
 success), inbox and email when a rollback, failure, or signature failure occurs,
 and one notice if a fitting release is still not installed an hour after it
