@@ -48,7 +48,7 @@ export function DatesSwitch({
           </>
         }
         checked={checked}
-        disabled={!manage || !standards || require.isPending}
+        disabled={!manage || !standards}
         onChange={(next) => require.mutate(next)}
       />
       <FormError error={require.error} />
