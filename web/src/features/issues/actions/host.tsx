@@ -22,6 +22,7 @@ import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
 import { errorMessage } from "@/lib/errors";
 import { lazyPart } from "@/lib/lazy-part";
+import { resolveShortLink, resolveShortLinks } from "@/lib/short-link";
 import { ariaKeys } from "@/lib/shortcuts";
 import { reportFailed } from "../bulk-result";
 import { openIssue } from "../open-issue";
@@ -116,8 +117,7 @@ export function IssueActionHost() {
       toast.error(errorMessage(error));
     }
   };
-  const linkOf = (issue: Issue) =>
-    `${window.location.origin}/w/${workspace.slug}/issue/${issue.key}`;
+  const issuePath = (issue: Issue) => `/w/${workspace.slug}/issue/${issue.key}`;
 
   const run = ({ action, issues, at }: ActionRequest) => {
     const [first] = issues;
@@ -125,7 +125,12 @@ export function IssueActionHost() {
     const lines = (read: (issue: Issue) => string) => issues.map(read).join("\n");
     switch (action) {
       case "copyLink":
-        return void copy(lines(linkOf), t("issues.action.linkCopied"));
+        return void copy(
+          issues.length === 1
+            ? resolveShortLink(issuePath(first))
+            : resolveShortLinks(issues.map(issuePath)),
+          t("issues.action.linkCopied"),
+        );
       case "copyKey":
         return void copy(
           lines((issue) => issue.key),
@@ -141,7 +146,7 @@ export function IssueActionHost() {
       case "copyMarkdown": {
         const text = queryClient
           .fetchQuery(issueQuery(workspace.id, first.id))
-          .then((issue) => issueMarkdown(issue, linkOf(issue)));
+          .then(async (issue) => issueMarkdown(issue, await resolveShortLink(issuePath(issue))));
         return void copy(text, t("issues.action.markdownCopied"));
       }
     }
