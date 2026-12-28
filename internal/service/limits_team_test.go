@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -1379,6 +1380,23 @@ func TestTeamProgramChangeStartsWaitingJob(t *testing.T) {
 		must(e.UpdateTeamNode(ctx, e.owner, e.p.ID, node.ID, TeamNodePatch{Program: ptr("claude code")}))(t)
 		if got := poll(); len(got) != 1 || got[0].Program != "claude code" {
 			t.Fatalf("after the change of the program the runner got %+v, want the job for it", got)
+		}
+	})
+}
+
+// resolveAgentLimitWait loads agent_setups (runner_id ON DELETE SET NULL) before loadRunnerStateAt,
+// so a deleted runner can only reach the errNotFound branch via a concurrent delete between those queries.
+func TestResolveAgentLimitWaitLoadRunnerFault(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("LimitFaultBox", worksForOwner)
+		var p Project
+		e.ok(e.DB.Q().Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, e.p.ID))
+
+		e.sql(`ALTER TABLE runner_program_states RENAME TO runner_program_states_gone`)
+		lw, owner, err := resolveAgentLimitWait(ctx, e.DB.Q(), p, f.bot.UserID, f.now.UnixMilli(), 1, AgentJob{}, false)
+		if err == nil || errors.Is(err, errNotFound) || lw != nil || owner != "" {
+			t.Fatalf("expected database error from resolveAgentLimitWait, got lw=%+v owner=%q err=%v", lw, owner, err)
 		}
 	})
 }

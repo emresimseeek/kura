@@ -180,7 +180,7 @@ func leaderReadyNow(ctx context.Context, q *store.Q, p Project, setup AgentSetup
 		return false, err
 	}
 	runner, err := loadRunnerStateAt(ctx, q, *setup.RunnerID, nowMs)
-	if store.NotFound(err) {
+	if errors.Is(err, errNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -719,7 +719,7 @@ func (s *Service) checkBlockerWaitsForLeader(ctx context.Context, projectID, tea
 			continue
 		}
 		cRunner, err := loadRunnerStateAt(ctx, q, *cSetup.RunnerID, nowMs)
-		if store.NotFound(err) {
+		if errors.Is(err, errNotFound) {
 			continue
 		}
 		if err != nil {
@@ -1130,7 +1130,7 @@ func (s *Service) checkWaitingForLeader(ctx context.Context, projectID, teamOf, 
 			continue
 		}
 		cRunner, err := loadRunnerStateAt(ctx, q, *cSetup.RunnerID, nowMs)
-		if store.NotFound(err) {
+		if errors.Is(err, errNotFound) {
 			continue
 		}
 		if err != nil {

@@ -1555,3 +1555,64 @@ func TestRunnerPollLoadRunnerErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestHandoffJobDeletedRunnerAndFaults(t *testing.T) {
+	t.Run("deleted runner", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f := e.runnerSetup("GoneBox", worksForOwner)
+			is := e.issue("Queued job", IssueInput{AssigneeID: &f.bot.UserID})
+			j := f.jobID(is.ID)
+
+			in := RunnerPollInput{Instance: "inst-A", Version: "2.2.0", Platform: "darwin/arm64", Free: 1}
+			_, seq, _, err := e.beginPoll(ctx, f.ra, in, `{}`)
+			e.ok(err)
+
+			e.ok(e.DeleteRunner(ctx, e.owner, f.runner.ID))
+			_, _, handed, _, stale, err := e.handoffJob(ctx, f.ra, seq, f.now.UnixMilli(), j, 2, map[string]runningEntry{})
+			if err != nil || !stale || handed {
+				t.Fatalf("expected deleted runner handoff to end stale without error, got handed=%v stale=%v err=%v", handed, stale, err)
+			}
+		})
+	})
+
+	t.Run("loadRunner faults", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f := e.runnerSetup("FaultBox", worksForOwner)
+			is := e.issue("Queued job", IssueInput{AssigneeID: &f.bot.UserID})
+			j := f.jobID(is.ID)
+
+			in := RunnerPollInput{Instance: "inst-A", Version: "2.2.0", Platform: "darwin/arm64", Free: 1}
+			_, seq, _, err := e.beginPoll(ctx, f.ra, in, `{}`)
+			e.ok(err)
+
+			cctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			origClock := e.clock
+			defer func() { e.clock = origClock }()
+			calls := 0
+			e.clock = func() time.Time {
+				calls++
+				if calls == 1 {
+					cancel()
+				}
+				return origClock()
+			}
+			_, _, handed, _, stale, err := e.handoffJob(cctx, f.ra, seq, f.now.UnixMilli(), j, 2, map[string]runningEntry{})
+			e.clock = origClock
+			if calls != 1 || !errors.Is(cctx.Err(), context.Canceled) {
+				t.Fatalf("expected cancel inside loadRunner, got calls=%d ctxErr=%v", calls, cctx.Err())
+			}
+			if !errors.Is(err, context.Canceled) || stale || handed {
+				t.Fatalf("expected context.Canceled from handoffJob, got handed=%v stale=%v err=%v", handed, stale, err)
+			}
+
+			e.sql(`ALTER TABLE runner_program_states RENAME TO runner_program_states_gone`)
+			_, _, handed, _, stale, err = e.handoffJob(ctx, f.ra, seq, f.now.UnixMilli(), j, 2, map[string]runningEntry{})
+			if err == nil || errors.Is(err, errNotFound) || stale || handed {
+				t.Fatalf("expected database error from handoffJob, got handed=%v stale=%v err=%v", handed, stale, err)
+			}
+		})
+	})
+}

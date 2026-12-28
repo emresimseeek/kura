@@ -3842,7 +3842,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			return err
 		}
 		runnerObj, err := s.loadRunner(ctx, q, ra.RunnerID)
-		if store.NotFound(err) {
+		if errors.Is(err, errNotFound) {
 			stale = true
 			return nil
 		} else if err != nil {
