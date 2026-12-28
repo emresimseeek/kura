@@ -15,6 +15,8 @@ declare module "@tanstack/react-query" {
     mutationMeta: {
       /** Set this when the screen shows the error itself. Otherwise it appears as a toast, unless a FormError has it. */
       silent?: boolean;
+      /** Set this for writes nobody started directly (such as seen or read marks), so the top bar stays hidden. */
+      background?: boolean;
     };
   }
 }

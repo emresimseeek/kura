@@ -48,6 +48,7 @@ export function Deliveries({ webhookId }: { webhookId: string }) {
                   variant="ghost"
                   size="sm"
                   edge="end"
+                  pending={retry.isPending && retry.variables === delivery.id}
                   onClick={() => retry.mutate(delivery.id)}
                 >
                   {t("settings.webhooks.retry")}

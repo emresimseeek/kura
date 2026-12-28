@@ -156,7 +156,7 @@ function CodeRow({
               <IconButton
                 size="icon-xs"
                 label={t("extras.code.unlink", { name })}
-                disabled={removal.isPending}
+                pending={removal.isPending}
                 onClick={unlink}
               >
                 <X aria-hidden="true" />

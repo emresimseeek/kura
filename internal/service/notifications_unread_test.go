@@ -118,3 +118,89 @@ func TestNotificationsUnreadByWorkspace(t *testing.T) {
 		check("mia after leaving north", must(e.Notifications(ctx, mia, NotificationQuery{}))(t), 3, 1, map[string]int{e.ws.ID: 2})
 	})
 }
+
+func TestNotificationsUnreadReleaseTag(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.at("2027-03-01T10:00:00Z")
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		admin := e.owner
+		admin.IsAdmin = true
+
+		mia := e.join("Mia Member", "member")
+		otherWS := must(e.CreateWorkspace(ctx, admin, WorkspaceInput{Name: ptr("North")}))(t)
+		otherProj := must(e.CreateProject(ctx, admin, otherWS.ID, ProjectInput{Name: ptr("North App"), Key: ptr("NTH")}))(t)
+		e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', ?)`, otherWS.ID, mia.UserID, store.Now())
+		secret := must(e.CreateProject(ctx, admin, e.ws.ID, ProjectInput{Name: ptr("Secret"), Key: ptr("SEC"), Visibility: ptr("private")}))(t)
+
+		addReleaseTag := func(p Project, userID, kind string) string {
+			t.Helper()
+			val := "v1.0.0"
+			ev := releaseTagEvent(p, store.NewID(), kind).changed("tag", &val, nil)
+			var notifID string
+			e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+				stored, err := insertEvent(ctx, q, admin, ev)
+				if err != nil {
+					return err
+				}
+				notifID = store.NewID()
+				return q.Insert(ctx, "notifications", "id, user_id, event_id, created_at", notifID, userID, stored.ID, store.Now())
+			}))
+			return notifID
+		}
+		check := func(name string, got NotificationList, wantUnread, wantItems int, wantByWS map[string]int) {
+			t.Helper()
+			if got.Unread != wantUnread || len(got.Items) != wantItems || !maps.Equal(got.UnreadByWorkspace, wantByWS) {
+				var kinds []string
+				for _, it := range got.Items {
+					kinds = append(kinds, it.Event.Kind)
+				}
+				t.Errorf("%s: unread=%d items=%d (%v) byWS=%v, want unread=%d items=%d byWS=%v",
+					name, got.Unread, len(got.Items), kinds, got.UnreadByWorkspace, wantUnread, wantItems, wantByWS)
+			}
+		}
+
+		// Only an unread release.tag_refused notice.
+		firstID := addReleaseTag(e.p.Project, mia.UserID, "release.tag_refused")
+		check("only release.tag_refused", must(e.Notifications(ctx, mia, NotificationQuery{}))(t), 1, 1, map[string]int{e.ws.ID: 1})
+
+		// An unread release.tag_refused notice in a private project Mia cannot read is neither listed nor counted.
+		addReleaseTag(secret.Project, mia.UserID, "release.tag_refused")
+		check("with inaccessible private release notice", must(e.Notifications(ctx, mia, NotificationQuery{}))(t), 1, 1, map[string]int{e.ws.ID: 1})
+
+		// After reading the visible notice, unread drops to 0.
+		e.ok(e.MarkNotifications(ctx, mia, []string{firstID}, false, true))
+		check("after reading unread filter", must(e.Notifications(ctx, mia, NotificationQuery{Unread: true}))(t), 0, 0, map[string]int{})
+		afterRead := must(e.Notifications(ctx, mia, NotificationQuery{}))(t)
+		check("after reading all", afterRead, 0, 1, map[string]int{})
+		if len(afterRead.Items) == 1 && afterRead.Items[0].ReadAt == nil {
+			t.Errorf("after reading: expected ReadAt to be set on %s", firstID)
+		}
+
+		// All six release.tag_* kinds across two workspaces alongside a regular issue notification.
+		for _, kind := range []string{
+			"release.tag_announced",
+			"release.tag_stopped",
+			"release.tag_cancelled",
+			"release.tag_workflow_blocked",
+		} {
+			addReleaseTag(e.p.Project, mia.UserID, kind)
+		}
+		for _, kind := range []string{
+			"release.tag_run_failed",
+			"release.tag_refused",
+		} {
+			addReleaseTag(otherProj.Project, mia.UserID, kind)
+		}
+		i1 := e.issue("Beside release notices", IssueInput{})
+		must(e.AddComment(ctx, admin, i1.ID, "", "Ping [@Mia](/u/"+mia.UserID+")", ""))(t)
+
+		check("mixed unread", must(e.Notifications(ctx, mia, NotificationQuery{Unread: true}))(t), 7, 7, map[string]int{e.ws.ID: 5, otherWS.ID: 2})
+		check("filtered to first workspace", must(e.Notifications(ctx, mia, NotificationQuery{Unread: true, WorkspaceID: e.ws.ID}))(t), 5, 5, map[string]int{e.ws.ID: 5, otherWS.ID: 2})
+		check("filtered to north workspace", must(e.Notifications(ctx, mia, NotificationQuery{Unread: true, WorkspaceID: otherWS.ID}))(t), 2, 2, map[string]int{e.ws.ID: 5, otherWS.ID: 2})
+
+		// A limited API key scoped to e.p counts only e.p notices.
+		limitedKey := e.key(mia, "", []string{ScopeRead}, e.p.ID)
+		check("limited key", must(e.Notifications(ctx, limitedKey, NotificationQuery{Unread: true}))(t), 5, 5, map[string]int{e.ws.ID: 5})
+	})
+}

@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Download,
   Ellipsis,
+  Link2,
   MailX,
   Plus,
   RotateCcw,
@@ -695,6 +696,11 @@ export function ReleasePageSkeleton({
             ),
           },
         ]}
+        actions={
+          <Button variant="ghost" size="icon-sm" inert>
+            <Link2 aria-hidden="true" />
+          </Button>
+        }
       />
       <ScrollArea>
         <Column>

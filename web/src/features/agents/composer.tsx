@@ -3,7 +3,6 @@ import { type KeyboardEvent, useRef, useState } from "react";
 import { useAttachWorkspaceFile } from "@/api/runners";
 import { FormError } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
@@ -101,12 +100,13 @@ export function AgentComposer({
         type="button"
         variant="ghost"
         size="icon-sm"
-        disabled={disabled || uploading}
+        pending={uploading}
+        disabled={disabled}
         aria-label={t("agents.composer.attach")}
         className="shrink-0 text-muted-foreground hover:text-foreground pointer-coarse:size-11"
         onClick={() => fileRef.current?.click()}
       >
-        {uploading ? <Spinner /> : <Paperclip aria-hidden="true" />}
+        <Paperclip aria-hidden="true" />
       </Button>
     </>
   );
@@ -115,7 +115,8 @@ export function AgentComposer({
     <Button
       type="button"
       size="icon"
-      disabled={!canSend}
+      pending={pending}
+      disabled={!value.trim() || disabled || uploading}
       aria-label={t("agents.composer.send")}
       className={cn(
         "shrink-0 rounded-lg bg-foreground text-background hover:bg-foreground/90 disabled:opacity-40",
@@ -123,7 +124,7 @@ export function AgentComposer({
       )}
       onClick={submit}
     >
-      {pending ? <Spinner /> : <ArrowUp aria-hidden="true" className="size-4" />}
+      <ArrowUp aria-hidden="true" className="size-4" />
     </Button>
   );
 

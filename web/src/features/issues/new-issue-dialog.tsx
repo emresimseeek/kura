@@ -290,6 +290,7 @@ function NewIssueForm({
   const [tried, setTried] = useState(false);
   /** Someone wanted to create it while the standard still missed something. */
   const [asked, setAsked] = useState(false);
+  const [backlogAction, setBacklogAction] = useState<{ id: string; name: string } | null>(null);
   const beforeDone = useBeforeDone();
   // What had a value when the other fields were folded stays, also while it is emptied to be written anew.
   const [kept, setKept] = useState<ReadonlySet<StandardField>>(new Set());
@@ -392,6 +393,9 @@ function NewIssueForm({
     (refused || asked) && gaps.length > 0 && !forAgent
       ? project.statuses.find((item) => item.category === "backlog")
       : undefined;
+  const sendingBacklog =
+    create.isPending && backlogAction !== null && create.variables.status_id === backlogAction.id;
+  const shownBacklog = toBacklog ?? (sendingBacklog ? backlogAction : undefined);
   // Without a choice the server takes the first one to do.
   const status =
     project.statuses.find((item) => item.id === values.status_id) ??
@@ -404,7 +408,8 @@ function NewIssueForm({
     jumpSoon(() => form.current, item);
   };
 
-  const submit = (statusId = values.status_id) => {
+  const submit = (backlog?: { id: string; name: string }) => {
+    const statusId = backlog?.id ?? values.status_id;
     setTried(true);
     if (!title.trim()) titleField.current?.focus();
     if (!ready || loading || create.isPending) return;
@@ -417,6 +422,7 @@ function NewIssueForm({
       jumpTo(form.current, gaps[0]);
       return;
     }
+    setBacklogAction(backlog ?? null);
     create.mutate(
       {
         ...values,
@@ -435,6 +441,7 @@ function NewIssueForm({
       },
       {
         onError: beforeDone.onError,
+        onSettled: () => setBacklogAction(null),
         onSuccess: (issue) => {
           const count = issue.sub_issues.length;
           const done = count
@@ -748,15 +755,22 @@ function NewIssueForm({
           <Label htmlFor={moreId}>{t("issues.create.more")}</Label>
         </div>
         {/* Two buttons fill a line of their own on a phone. */}
-        <div className={cn("flex flex-wrap gap-3", toBacklog && "max-sm:w-full max-sm:*:grow")}>
-          {toBacklog && (
-            <Button type="button" variant="outline" onClick={() => submit(toBacklog.id)}>
-              {t("standards.new.createInBacklog", { status: toBacklog.name })}
+        <div className={cn("flex flex-wrap gap-3", shownBacklog && "max-sm:w-full max-sm:*:grow")}>
+          {shownBacklog && (
+            <Button
+              type="button"
+              variant="outline"
+              pending={sendingBacklog}
+              disabled={create.isPending || loading}
+              onClick={() => submit(shownBacklog)}
+            >
+              {t("standards.new.createInBacklog", { status: shownBacklog.name })}
             </Button>
           )}
           <Button
             type="submit"
-            pending={create.isPending || loading}
+            pending={(create.isPending && !sendingBacklog) || loading}
+            disabled={sendingBacklog}
             aria-keyshortcuts="Meta+Enter Control+Enter"
           >
             {t("issues.create.submit")}

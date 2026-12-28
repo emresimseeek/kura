@@ -28,6 +28,7 @@ export function TransferForm({ issue, onDone }: TransferFormProps) {
   const projects = useProjects(workspace.id);
   const transfer = useTransferIssue();
   const [target, setTarget] = useState("");
+  const [backlogAction, setBacklogAction] = useState<{ id: string; name: string } | null>(null);
   const beforeDone = useBeforeDone();
   const others = (projects.data ?? []).filter(
     (project) => project.id !== issue.project_id && canWriteProject(project),
@@ -37,11 +38,24 @@ export function TransferForm({ issue, onDone }: TransferFormProps) {
   const refused = isApiError(transfer.error, "standard_unmet");
   const there = useProjectDetail(refused ? target : undefined).data;
   const backlog = there?.statuses.find((status) => status.category === "backlog");
-  const send = (status_id?: string) =>
+  const sendingToBacklog = transfer.isPending && Boolean(transfer.variables.status_id);
+  const shownBacklog = sendingToBacklog ? backlogAction : backlog;
+  const send = (toBacklog?: { id: string; name: string }) => {
+    setBacklogAction(toBacklog ?? null);
     transfer.mutate(
-      { id: issue.id, project_id: target, status_id, done_reason: beforeDone.reason },
-      { onSuccess: onDone, onError: beforeDone.onError },
+      {
+        id: issue.id,
+        project_id: target,
+        status_id: toBacklog?.id,
+        done_reason: beforeDone.reason,
+      },
+      {
+        onSuccess: onDone,
+        onError: beforeDone.onError,
+        onSettled: () => setBacklogAction(null),
+      },
     );
+  };
 
   return (
     <form
@@ -92,17 +106,22 @@ export function TransferForm({ issue, onDone }: TransferFormProps) {
       />
       <DialogFooter>
         {/* An agent gets nothing incomplete, not even there. */}
-        {backlog && !transfer.variables?.status_id && (
+        {shownBacklog && (
           <Button
             type="button"
             variant="outline"
+            pending={sendingToBacklog}
             disabled={transfer.isPending}
-            onClick={() => send(backlog.id)}
+            onClick={() => send(shownBacklog)}
           >
-            {t("standards.transfer.toBacklog", { status: backlog.name })}
+            {t("standards.transfer.toBacklog", { status: shownBacklog.name })}
           </Button>
         )}
-        <Button type="submit" pending={transfer.isPending} disabled={!chosen}>
+        <Button
+          type="submit"
+          pending={transfer.isPending && !sendingToBacklog}
+          disabled={!chosen || transfer.isPending}
+        >
           {t("issues.transfer.submit")}
         </Button>
       </DialogFooter>

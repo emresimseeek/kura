@@ -22,6 +22,8 @@ export const common: Translation<typeof english> = {
   importedUser: "{name} (içe aktarıldı)",
   toasts: "Bildirimler",
   copied: "Kopyalandı",
+  share: "Paylaş",
+  linkCopied: "Bağlantı kopyalandı",
   copyFailed: "Kopyalanamadı. Metni seçip kendin kopyala.",
   agent: "Agent",
   program: "Bağlı program",

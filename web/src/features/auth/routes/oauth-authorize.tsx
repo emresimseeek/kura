@@ -123,6 +123,7 @@ function OAuthConsentForm({
   const [access, setAccess] = useState<AccessLevel>(() => initialAccess(data.scopes));
   const [computer, setComputer] = useState<string>(data.computer);
   const [submitting, setSubmitting] = useState(false);
+  const [decision, setDecision] = useState<"allow" | "deny" | null>(null);
   const [done, setDone] = useState(false);
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const lockedRef = useRef(false);
@@ -146,6 +147,7 @@ function OAuthConsentForm({
     if (lockedRef.current) return;
     if (allow && noWorkspace) return;
     lockedRef.current = true;
+    setDecision(allow ? "allow" : "deny");
     setSubmitting(true);
 
     const chosenWorkspace = singleWorkspace
@@ -308,6 +310,7 @@ function OAuthConsentForm({
         <Button
           type="button"
           variant="outline"
+          pending={submitting && decision === "deny"}
           disabled={submitting}
           className="h-9 w-full justify-center"
           onClick={() => void decide(false)}
@@ -317,6 +320,7 @@ function OAuthConsentForm({
         <Button
           type="button"
           variant="default"
+          pending={submitting && decision === "allow"}
           disabled={submitting || noWorkspace}
           className="h-9 w-full justify-center"
           onClick={() => void decide(true)}

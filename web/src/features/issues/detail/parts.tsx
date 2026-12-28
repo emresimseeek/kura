@@ -238,11 +238,19 @@ interface RelatedIssueProps {
   /** Says how the issue is related. */
   kind?: string;
   removeLabel?: string;
+  removePending?: boolean;
   onRemove?: () => void;
 }
 
 /** One line for a sub-issue or a linked issue. */
-export function RelatedIssue({ issue, lookup, kind, removeLabel, onRemove }: RelatedIssueProps) {
+export function RelatedIssue({
+  issue,
+  lookup,
+  kind,
+  removeLabel,
+  removePending,
+  onRemove,
+}: RelatedIssueProps) {
   const status = lookup.status(issue);
   const icon = status && <StatusIcon status={status} />;
   const key = (
@@ -270,6 +278,7 @@ export function RelatedIssue({ issue, lookup, kind, removeLabel, onRemove }: Rel
           size="icon-xs"
           edge="end"
           label={removeLabel ?? t("common.delete")}
+          pending={removePending}
           className="relative z-10 text-muted-foreground print:hidden"
           onClick={onRemove}
         >

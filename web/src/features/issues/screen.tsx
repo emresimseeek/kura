@@ -11,11 +11,14 @@ import { type NewIssueOptions, openNewIssue, useNewIssueDefaults } from "./new-i
 /** The frame of the board, the lists and the backlog. Below the tools stands one area that scrolls. */
 export function IssueScreen({
   title,
+  actions,
   tools,
   create,
   children,
 }: {
   title: string;
+  /** Optional buttons on the right of the top bar. */
+  actions?: ReactNode;
   /** The IssueToolbar and, below it, what belongs to this screen alone. */
   tools: ReactNode;
   /** What a new issue starts with. Null without write access. */
@@ -25,7 +28,7 @@ export function IssueScreen({
   useNewIssueDefaults(create);
   return (
     <>
-      <TopBar title={title} />
+      <TopBar title={title} actions={actions} />
       {tools}
       {children}
     </>

@@ -222,6 +222,7 @@ function RepoAddressesSection({ projectId, manage }: { projectId: string; manage
                   <IconButton
                     label={t("git.addresses.remove", { address: item.address })}
                     edge="end"
+                    pending={deleteAddress.isPending && deleteAddress.variables === item.id}
                     disabled={deleteAddress.isPending}
                     onClick={() => void handleRemove(item.id)}
                   >

@@ -195,6 +195,7 @@ function RuleForm({
         <Button
           type="button"
           variant="outline"
+          pending={save.isPending && save.variables === null}
           className="justify-self-start"
           onClick={() => save.mutate(null, { onSuccess: onDone })}
         >
