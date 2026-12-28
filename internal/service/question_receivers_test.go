@@ -87,7 +87,27 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM question_receivers WHERE question_id = ?`, single.ID); n != 0 {
 			t.Fatalf("deduped single question wrote %d receiver rows", n)
 		}
+		singleAliceCh, stopSingleAlice := e.watchMailbox(alice.UserID)
+		singleBobCh, stopSingleBob := e.watchMailbox(bob.UserID)
 		must(e.WithdrawQuestion(ctx, aliceKey, single.ID))(t)
+		stopSingleAlice()
+		stopSingleBob()
+		for name, ch := range map[string]<-chan struct{}{"alice": singleAliceCh, "bob": singleBobCh} {
+			select {
+			case <-ch:
+			default:
+				t.Fatalf("withdraw of single-receiver question did not wake %s", name)
+			}
+		}
+		if ny := must(e.NeedsYou(ctx, bob, e.ws.ID))(t); len(ny.Questions) != 0 {
+			t.Fatalf("bob still has withdrawn single-receiver question in NeedsYou: %+v", ny.Questions)
+		}
+		if wq, _, err := e.OwnerWaitingQuestions(ctx, bobKey, e.ws.ID); err != nil || len(wq) != 0 {
+			t.Fatalf("bob still has withdrawn single-receiver question in OwnerWaitingQuestions: %+v (%v)", wq, err)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.kind = 'agent.withdrew' AND ev.new_value = ?`, single.ID); n != 0 {
+			t.Fatalf("expected 0 notifications for withdrawn single-receiver question, got %d", n)
+		}
 
 		// Ask standalone question to Bob and Carol; Dave is a third person.
 		q := must(e.AskProjectQuestion(ctx, aliceKey, e.p.ID, QuestionInput{Body: "Which harbour?", ToUserIDs: []string{bob.UserID, carolKey.UserID}}))(t)
@@ -358,6 +378,80 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 			t.Fatalf("asker owner could not answer issue question after reply: %+v", ownerFinished)
 		}
 
+		// Issue question to Bob and Carol: asking agent's owner (not a receiver) asks back first,
+		// neither receiver wakes or gets question.asked_back, and the asking agent can reply (staying open).
+		isOwnerAB := e.issue("Owner asks back first", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, aliceKey, isOwnerAB.ID, ClaimInput{}))(t)
+		qOwnerAB := must(e.AskQuestion(ctx, aliceKey, isOwnerAB.ID, QuestionInput{Body: "Deploy now?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
+		e.clock = func() time.Time { return time.UnixMilli(qOwnerAB.CreatedAt + 1000) }
+		for _, r := range []Actor{bob, carol} {
+			e.sql(`UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL`, qOwnerAB.CreatedAt, r.UserID)
+			e.sql(`INSERT INTO mailbox_items (user_id, item, session, opened_at) VALUES (?, ?, '', ?) ON CONFLICT (user_id, item) DO UPDATE SET opened_at = excluded.opened_at`,
+				r.UserID, questionMailItem(qOwnerAB.ID, 0), qOwnerAB.CreatedAt)
+		}
+		abOwner := must(e.AnswerOrAskBack(ctx, alice, qOwnerAB.ID, "What did you check?", true))(t)
+		if abOwner.State != "open" || abOwner.WaitsForAsker {
+			t.Fatalf("owner ask-back changed state or waits_for_asker: %+v", abOwner)
+		}
+		if c, _, err := receiverTextCountAndLastAt(ctx, e.DB.Q(), qOwnerAB.ID); err != nil || c != 0 {
+			t.Fatalf("receiverTextCount after owner ask-back = %d (%v), want 0", c, err)
+		}
+		for _, r := range []struct {
+			who  Actor
+			wake WakeActor
+			sess string
+		}{{bob, bobWake, "b-oab"}, {carol, carolWake, "c-oab"}} {
+			if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE n.user_id = ? AND ev.kind = 'question.asked_back' AND ev.new_value = ?`, r.who.UserID, qOwnerAB.ID); n != 0 {
+				t.Fatalf("receiver %s got %d question.asked_back notices from owner ask-back", r.who.UserID, n)
+			}
+			poll := must(e.PollWake(ctx, r.wake, WakePollInput{SessionID: r.sess, Repo: repo, WaitSeconds: ptr(int64(0))}))(t)
+			if slices.ContainsFunc(poll.Items, func(it WakeItem) bool { return it.ID == qOwnerAB.ID }) {
+				t.Fatalf("receiver %s was woken by owner ask-back: %+v", r.who.UserID, poll.Items)
+			}
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE n.user_id = ? AND ev.kind = 'question.asked_back' AND ev.new_value = ?`, aliceKey.UserID, qOwnerAB.ID); n != 1 {
+			t.Fatalf("asking agent expected 1 question.asked_back notice from owner ask-back, got %d", n)
+		}
+		ownerABRep := must(e.AnswerOrAskBackAsAgent(ctx, aliceKey, "", qOwnerAB.ID, "Checked smoke tests", false, "", false))(t)
+		if ownerABRep.State != "open" || ownerABRep.WaitsForAsker {
+			t.Fatalf("asking agent reply to owner ask-back ended question: %+v", ownerABRep)
+		}
+		if c, _, err := receiverTextCountAndLastAt(ctx, e.DB.Q(), qOwnerAB.ID); err != nil || c != 1 {
+			t.Fatalf("receiverTextCount after agent reply to owner ask-back = %d (%v), want 1", c, err)
+		}
+		must(e.AnswerOrAskBack(ctx, bob, qOwnerAB.ID, "Go ahead", false))(t)
+
+		// A note from the asker's owner (not a receiver) targets receivers and must not let the asking agent reply.
+		qOwnerNote := must(e.AskQuestion(ctx, aliceKey, is.ID, QuestionInput{Body: "Need signoff?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
+		must(e.NoteOnQuestion(ctx, alice, qOwnerNote.ID, "FYI blocking release"))(t)
+		if c, _, err := receiverTextCountAndLastAt(ctx, e.DB.Q(), qOwnerNote.ID); err != nil || c != 1 {
+			t.Fatalf("receiverTextCount after owner note = %d (%v), want 1", c, err)
+		}
+		e.refused(skip(e.AnswerOrAskBackAsAgent(ctx, aliceKey, "", qOwnerNote.ID, "Not allowed", false, "", false)), "forbidden")
+		// Sibling agent asking back (when owner is a receiver) also marks for_asker so AliceProg can reply without waking Bob.
+		qSibAB := must(e.AskProjectQuestion(ctx, aliceKey, e.p.ID, QuestionInput{Body: "Staging or prod?", ToUserIDs: []string{alice.UserID, bob.UserID}}))(t)
+		must(e.AnswerOrAskBackAsAgent(ctx, aliceOther, "", qSibAB.ID, "Which region?", false, "", true))(t)
+		if c, _, err := receiverTextCountAndLastAt(ctx, e.DB.Q(), qSibAB.ID); err != nil || c != 0 {
+			t.Fatalf("receiverTextCount after sibling agent ask-back = %d (%v), want 0", c, err)
+		}
+		sibRep := must(e.AnswerOrAskBackAsAgent(ctx, aliceKey, "", qSibAB.ID, "EU", false, "", false))(t)
+		if sibRep.State != "open" || sibRep.WaitsForAsker {
+			t.Fatalf("asking agent reply to sibling agent ask-back ended question: %+v", sibRep)
+		}
+		if c, _, err := receiverTextCountAndLastAt(ctx, e.DB.Q(), qSibAB.ID); err != nil || c != 1 {
+			t.Fatalf("receiverTextCount after agent reply to sibling ask-back = %d (%v), want 1", c, err)
+		}
+		must(e.AnswerOrAskBack(ctx, bob, qOwnerNote.ID, "Signed off", false))(t)
+		must(e.AnswerOrAskBack(ctx, bob, qSibAB.ID, "Prod", false))(t)
+
+		// Owner asking back first does not trap the owner from answering directly before the agent replies.
+		qOwnerDirect := must(e.AskQuestion(ctx, aliceKey, is.ID, QuestionInput{Body: "Which port?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
+		must(e.AnswerOrAskBack(ctx, alice, qOwnerDirect.ID, "Check defaults", true))(t)
+		directAns := must(e.AnswerOrAskBack(ctx, alice, qOwnerDirect.ID, "Use 8080", false))(t)
+		if directAns.State != "answered" || deref(directAns.Answer) != "Use 8080" {
+			t.Fatalf("owner could not answer directly after own ask-back: %+v", directAns)
+		}
+
 		// Carol asking back after Bob's holding session asked back does not trigger Bob's 10-minute reminder.
 		isRemind := e.issue("Holder reminder multi", IssueInput{StatusID: ptr(e.p.status("Todo"))})
 		must(e.ClaimIssue(ctx, bobKey, isRemind.ID, ClaimInput{}))(t)
@@ -385,12 +479,25 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 		}
 		must(e.AnswerOrAskBack(ctx, bob, qRemind.ID, "Done", false))(t)
 
-		// Withdraw ends it for all, tells each receiver, and keeps written texts.
+		// Withdraw ends it for all, wakes connected sessions without an inbox notification, and keeps written texts.
 		qW := must(e.AskProjectQuestion(ctx, aliceKey, e.p.ID, QuestionInput{Body: "Cancel me?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
 		must(e.AnswerOrAskBackAsAgent(ctx, bobKey, "", qW.ID, "Hold on?", false, "", true))(t)
+		aliceCh, stopAlice := e.watchMailbox(alice.UserID)
+		bobCh, stopBob := e.watchMailbox(bob.UserID)
+		carolCh, stopCarol := e.watchMailbox(carol.UserID)
 		w := must(e.WithdrawQuestion(ctx, aliceKey, qW.ID))(t)
+		stopAlice()
+		stopBob()
+		stopCarol()
 		if w.State != "withdrawn" || len(w.Texts) != 1 {
 			t.Fatalf("withdraw = %+v, want withdrawn keeping 1 text", w)
+		}
+		for name, ch := range map[string]<-chan struct{}{"alice": aliceCh, "bob": bobCh, "carol": carolCh} {
+			select {
+			case <-ch:
+			default:
+				t.Fatalf("withdraw of multi-receiver question did not wake %s", name)
+			}
 		}
 		for _, pair := range []struct{ user, key Actor }{{bob, bobKey}, {carol, carolKey}} {
 			if ny := must(e.NeedsYou(ctx, pair.user, e.ws.ID))(t); len(ny.Questions) != 0 {
@@ -402,6 +509,9 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 		}
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'agent.withdrew' AND new_value = ?`, qW.ID); n != 1 {
 			t.Fatalf("expected 1 agent.withdrew event, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.kind = 'agent.withdrew' AND ev.new_value = ?`, qW.ID); n != 0 {
+			t.Fatalf("expected 0 notifications for withdrawn multi-receiver question, got %d", n)
 		}
 
 		// Deleted receiver: answer and row survive with NULL user_id/answered_by, and the remaining receiver can still read/answer.

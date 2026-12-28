@@ -912,7 +912,7 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 			if err != nil {
 				return err
 			}
-			qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &a.UserID, Body: words, CreatedAt: store.Now()}
+			qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &a.UserID, Body: words, ForAsker: multi && !reply, CreatedAt: store.Now()}
 			if err := insertQuestionText(ctx, q, qt); err != nil {
 				return err
 			}
@@ -1279,7 +1279,7 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 		}
 		preItem := questionMailItem(x.ID, preCount)
 		if askBack || reply {
-			qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &callerMain, Body: words, CreatedAt: store.Now()}
+			qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &callerMain, Body: words, ForAsker: multi && !reply, CreatedAt: store.Now()}
 			if err := insertQuestionText(ctx, q, qt); err != nil {
 				return err
 			}
@@ -1949,7 +1949,6 @@ func (s *Service) WithdrawQuestion(ctx context.Context, a Actor, id string) (Que
 			if err := s.record(ctx, q, a, Event{
 				WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
 				Kind: "agent.withdrew", NewValue: &x.ID,
-				Tell: uniqueNonEmpty(receivers),
 			}); err != nil {
 				return err
 			}

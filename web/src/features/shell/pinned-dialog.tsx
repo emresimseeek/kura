@@ -50,7 +50,6 @@ export default function PinnedDialog({ pins, onClose }: { pins: Pin[]; onClose: 
                 <IconButton
                   edge="end"
                   label={t("common.nav.unpin", { name })}
-                  pending={unpin.isPending && unpin.variables === filterId}
                   onClick={() => unpin.mutate(filterId)}
                 >
                   <PinOff aria-hidden="true" />
