@@ -16,6 +16,7 @@ export function useMarkNewsSeen() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => api.post<{ has_unseen_news: boolean }>("/me/news/seen"),
+    meta: { background: true },
     onSuccess: (result) => {
       queryClient.setQueryData<Account>(keys.account, (prev) =>
         prev ? { ...prev, has_unseen_news: result.has_unseen_news } : prev,

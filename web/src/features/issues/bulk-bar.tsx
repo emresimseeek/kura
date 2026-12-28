@@ -85,6 +85,9 @@ export function BulkBar({
             size="icon"
             className="@max-3xl:ml-auto"
             label={t("issues.action.archive")}
+            pending={
+              bulk.isPending && "action" in bulk.variables && bulk.variables.action === "archive"
+            }
             disabled={bulk.isPending}
             onClick={() => void run({ ids, action: "archive" }).catch(() => {})}
           >

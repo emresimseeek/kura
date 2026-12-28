@@ -14,6 +14,7 @@ import { RunningTimer } from "@/features/issue-extras/running-timer";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { ActivityBar, useActivityBusy } from "./activity-bar";
 import { FrameBox, sidebarOpen, sidebarSurface } from "./frame-box";
 import { ShortcutList, serveShortcuts } from "./shortcut-list";
 
@@ -29,6 +30,7 @@ interface FrameProps {
 /** What lies around every screen. The workspace and the settings both use it. */
 export function Frame({ sidebar, onNewIssue, aside, children }: FrameProps) {
   const open = sidebarOpen.use();
+  const busy = useActivityBusy();
   // Pinned filters of the same screen differ in their filters only.
   const path = useLocation({
     select: ({ pathname, search }) => `${pathname}?${"filters" in search ? search.filters : ""}`,
@@ -82,6 +84,8 @@ export function Frame({ sidebar, onNewIssue, aside, children }: FrameProps) {
         }
         tools={<RunningTimer />}
         aside={aside}
+        busy={busy}
+        bar={<ActivityBar busy={busy} />}
       >
         {children}
       </FrameBox>

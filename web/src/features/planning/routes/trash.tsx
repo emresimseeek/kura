@@ -146,6 +146,11 @@ export default function TrashRoute() {
                               variant="outline"
                               size="sm"
                               className="text-foreground"
+                              pending={
+                                restore.isPending &&
+                                restore.variables.kind === entry.kind &&
+                                restore.variables.id === entry.id
+                              }
                               onClick={() => restore.mutate({ kind: entry.kind, id: entry.id })}
                             >
                               <RotateCcw aria-hidden="true" />

@@ -1,8 +1,11 @@
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { ApiError } from "@/api/client";
+import { ApiError, api } from "@/api/client";
 import { keys } from "@/api/keys";
+import type { Page } from "@/api/types";
+import { usePage } from "@/api/wiki";
+import { usePageDraft } from "@/features/wiki/use-page-draft";
 import { clearDrafts } from "@/lib/drafts";
 import { type TextChange, type TextVersion, useTextDraft } from "./use-draft";
 
@@ -123,19 +126,119 @@ it("leaves everything to be saved by hand while the title is another one", async
 });
 
 it("asks to save words that are typed while a tick is saved", async () => {
-  const page = open(none);
-  await page.do((draft) => draft.setText(first));
-  await page.do((draft) => draft.setText(`${first} words`));
-  expect(page.now()).toMatchObject({ dirty: true, quiet: false });
-  await page.answer();
-  expect(page.now()).toMatchObject({ text: `${first} words`, dirty: true, conflict: false });
-  let done: Promise<boolean> | undefined;
-  await page.do((draft) => {
-    done = draft.save();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY, retry: false } },
   });
-  await page.answer();
-  expect(await done).toBe(true);
-  expect(page.server.text).toBe(`${first} words`);
+  queryClient.setQueryData(keys.account, { id: "me" });
+  const initialPage: Page = {
+    id: "page-1",
+    space_id: "space-1",
+    parent_id: null,
+    title: "Title",
+    icon: "",
+    state: "published",
+    rank: "a",
+    archived_at: null,
+    deleted_at: null,
+    updated_at: 1,
+    revision: 1,
+    standard_missing: [],
+    confirmed: null,
+    replaced_by: null,
+    body: none,
+    template_id: null,
+    created_by: "me",
+    updated_by: "me",
+    imported_name: null,
+    created_at: 1,
+    label_ids: [],
+    files: [],
+    watching: false,
+    issues: [],
+    linked_from: [],
+  };
+  let serverPage = initialPage;
+  queryClient.setQueryData(keys.page("page-1"), serverPage);
+
+  let finishPatch: (() => void) | undefined;
+  const reloads: ((page: Page) => void)[] = [];
+  const patchSpy = vi.spyOn(api, "patch").mockImplementation(
+    (_path, body) =>
+      new Promise<Page>((resolve) => {
+        const input = body as { title?: string; body?: string; revision?: number };
+        finishPatch = () => {
+          serverPage = {
+            ...serverPage,
+            title: input.title ?? serverPage.title,
+            body: input.body ?? serverPage.body,
+            revision: serverPage.revision + 1,
+          };
+          resolve(serverPage);
+        };
+      }),
+  );
+  const getSpy = vi.spyOn(api, "get").mockImplementation(
+    () =>
+      new Promise<Page>((resolve) => {
+        reloads.push(resolve);
+      }),
+  );
+
+  try {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const view = renderHook(
+      () => {
+        const page = usePage("page-1");
+        return { page: page.data, draft: usePageDraft(page.data ?? initialPage) };
+      },
+      { wrapper },
+    );
+
+    await act(async () => view.result.current.draft.setText(first));
+    await act(async () => view.result.current.draft.setText(`${first} words`));
+    expect(view.result.current.draft).toMatchObject({ dirty: true, quiet: false });
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+
+    // Resolve the tick save while the background reload of the page is still pending.
+    await act(async () => {
+      finishPatch?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(view.result.current.page?.revision).toBe(2);
+    expect(reloads).toHaveLength(1);
+    expect(view.result.current.draft).toMatchObject({
+      text: `${first} words`,
+      dirty: true,
+      conflict: false,
+    });
+
+    // The explicit save runs right away and keeps waiting for its reload.
+    let done: Promise<boolean> | undefined;
+    let settled = false;
+    await act(async () => {
+      done = view.result.current.draft.save().then((result) => {
+        settled = true;
+        return result;
+      });
+    });
+    expect(patchSpy).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      finishPatch?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(settled).toBe(false);
+    await act(async () => {
+      for (const resolve of reloads.splice(0)) resolve(serverPage);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(await done).toBe(true);
+    expect(serverPage.body).toBe(`${first} words`);
+  } finally {
+    patchSpy.mockRestore();
+    getSpy.mockRestore();
+  }
 });
 
 it("saves by hand after the tick that is on its way", async () => {

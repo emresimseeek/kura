@@ -1,9 +1,10 @@
-import { CircleAlert, Loader2Icon } from "lucide-react";
+import { CircleAlert } from "lucide-react";
 import { useEffect } from "react";
 import { isApiError } from "@/api/client";
 import { NewVersion } from "@/components/new-version";
 import { NotFound } from "@/components/not-found";
 import { Button } from "@/components/ui/button";
+import { SpinnerIcon } from "@/components/ui/spinner";
 import { t } from "@/i18n";
 import { type ErrorMessages, errorMessage, markErrorShown } from "@/lib/errors";
 import { MissingPart } from "@/lib/lazy-part";
@@ -57,9 +58,10 @@ export function ErrorState({
           size="sm"
           className="mt-3 aria-disabled:opacity-50"
           aria-disabled={retrying || undefined}
+          aria-busy={retrying || undefined}
           onClick={retrying ? undefined : onRetry}
         >
-          {retrying && <Loader2Icon aria-hidden="true" className="animate-spin" />}
+          {retrying && <SpinnerIcon />}
           {t("common.retry")}
         </Button>
       )}

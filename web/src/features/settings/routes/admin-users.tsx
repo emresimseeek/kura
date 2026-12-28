@@ -247,6 +247,7 @@ function EditUser({
             {user.avatar_file_id && (
               <Button
                 variant="outline"
+                pending={update.isPending && update.variables.avatar_file_id === ""}
                 onClick={() => update.mutate({ id: user.id, avatar_file_id: "" })}
               >
                 {t("settings.users.removeAvatar")}
@@ -268,6 +269,7 @@ function EditUser({
           {!isName && (
             <Button
               variant="outline"
+              pending={disabled && update.isPending && update.variables.disabled === false}
               onClick={() =>
                 disabled
                   ? update.mutate({ id: user.id, disabled: false }, { onSuccess: onDone })

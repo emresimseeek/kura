@@ -30,7 +30,7 @@ export function RunningTimer() {
       <IconButton
         size="icon-xs"
         label={t("extras.timer.stop", { key: timer.issue_key })}
-        disabled={stop.isPending}
+        pending={stop.isPending}
         onClick={() => stop.mutate(timer.id)}
       >
         <Square aria-hidden="true" />

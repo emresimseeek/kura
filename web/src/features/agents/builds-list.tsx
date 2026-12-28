@@ -71,6 +71,7 @@ export function BuildsList({
   className?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [movingBuild, setMovingBuild] = useState<{ id: string; dir: -1 | 1 } | null>(null);
   const ordered = useMemo(() => sortBuilds(builds), [builds]);
 
   if (ordered.length === 0) {
@@ -152,12 +153,19 @@ export function BuildsList({
                   <span className="flex shrink-0 items-center gap-0.5">
                     <IconButton
                       label={t("agents.runners.buildMoveUp")}
+                      pending={
+                        reorderPending && movingBuild?.id === build.id && movingBuild.dir === -1
+                      }
                       disabled={isFirstWait || reorderPending}
                       className="size-6"
-                      onClick={() => onMoveWaiting(build, -1)}
+                      onClick={() => {
+                        setMovingBuild({ id: build.id, dir: -1 });
+                        onMoveWaiting(build, -1);
+                      }}
                       onKeyDown={(event) => {
                         if (event.key === "ArrowUp" && !isFirstWait) {
                           event.preventDefault();
+                          setMovingBuild({ id: build.id, dir: -1 });
                           onMoveWaiting(build, -1);
                         }
                       }}
@@ -166,12 +174,19 @@ export function BuildsList({
                     </IconButton>
                     <IconButton
                       label={t("agents.runners.buildMoveDown")}
+                      pending={
+                        reorderPending && movingBuild?.id === build.id && movingBuild.dir === 1
+                      }
                       disabled={isLastWait || reorderPending}
                       className="size-6"
-                      onClick={() => onMoveWaiting(build, 1)}
+                      onClick={() => {
+                        setMovingBuild({ id: build.id, dir: 1 });
+                        onMoveWaiting(build, 1);
+                      }}
                       onKeyDown={(event) => {
                         if (event.key === "ArrowDown" && !isLastWait) {
                           event.preventDefault();
+                          setMovingBuild({ id: build.id, dir: 1 });
                           onMoveWaiting(build, 1);
                         }
                       }}

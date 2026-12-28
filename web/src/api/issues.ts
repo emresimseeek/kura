@@ -198,6 +198,7 @@ function useIssueWrite<Input extends object, Answer>(options: {
   /** Runs right before a failed optimistic write is rolled back in the cache. */
   onBeforeRollback?: (id: string) => void;
   silent?: boolean;
+  background?: boolean;
 }) {
   const queryClient = useQueryClient();
   const settle = ({ patches }: Written, results: Patch[]) => {
@@ -210,7 +211,7 @@ function useIssueWrite<Input extends object, Answer>(options: {
   return useMutation<Answer, Error, Input, Written>({
     mutationFn: (input) => options.mutationFn(input, changes.get(input) ?? newChange()),
     scope: { id: "issues" },
-    meta: { silent: options.silent },
+    meta: { silent: options.silent, background: options.background },
     onMutate: (input) => {
       changes.set(input, thisChange());
       const patches = options.patches(input, queryClient);
@@ -404,11 +405,12 @@ export function useProjectLinks(workspaceId: string, projectId: string) {
 
 function useRefreshIssues(extraKeys: readonly (readonly string[])[] = []) {
   const queryClient = useQueryClient();
-  return () => {
-    for (const queryKey of [["issues"], ["issue"], ["page"], ["workspace"], ...extraKeys]) {
-      void queryClient.invalidateQueries({ queryKey });
-    }
-  };
+  return () =>
+    Promise.all(
+      [["issues"], ["issue"], ["page"], ["workspace"], ...extraKeys].map((queryKey) =>
+        queryClient.invalidateQueries({ queryKey }),
+      ),
+    );
 }
 
 /** The form shows the error itself, so there is no toast. */
@@ -422,10 +424,11 @@ export function useCreateIssue() {
       queryClient.setQueryData(keys.issue(issue.id), issue);
       const project = queryClient.getQueryData<ProjectDetail>(keys.project(issue.project_id));
       if (!project || !isLive()) return refresh();
-      // Shown at once. The live message brings what else has changed.
-      for (const queryKey of placeIssue(queryClient, project.workspace_id, issue).unsure) {
-        void queryClient.invalidateQueries({ queryKey, exact: true });
-      }
+      // Shown at once. Wait only for lists whose filters or order need the server.
+      const { unsure } = placeIssue(queryClient, project.workspace_id, issue);
+      return Promise.all(
+        unsure.map((queryKey) => queryClient.invalidateQueries({ queryKey, exact: true })),
+      );
     },
     meta: { silent: true },
   });
@@ -486,18 +489,21 @@ export function useUpdateIssue(options?: { onBeforeRollback?: (id: string) => vo
  * Title and description, where two people could overwrite each other. They change on screen only
  * with the answer, because until then the editor holds the text.
  */
-export function useSaveIssueTexts() {
+export function useSaveIssueTexts(options: { background?: boolean } = {}) {
   return useIssueWrite({
     mutationFn: ({
       id,
       ...input
     }: { id: string; revision: number } & Pick<IssueInput, "title" | "description">) =>
-      completed<IssueInput, IssueDetail>({ kind: "issue", id, change: input }, (filled) =>
-        sendUpdate(id, input, filled),
+      completed<IssueInput, IssueDetail>(
+        { kind: "issue", id, change: input },
+        (filled) => sendUpdate(id, input, filled),
+        { background: options.background },
       ),
     patches: () => [],
     answer: (issue) => [patchFromAnswer(issue)],
     silent: true,
+    background: options.background,
   });
 }
 
@@ -604,7 +610,7 @@ export function useIssueAction<Input, Answer>(
   const refresh = useRefreshIssues(extraKeys);
   const onError = (error: Error) => {
     // Somebody else was first, so what the screen offers is old.
-    if (isApiError(error) && [403, 404, 409].includes(error.status)) refresh();
+    if (isApiError(error) && [403, 404, 409].includes(error.status)) void refresh();
   };
   return useMutation({
     mutationFn: async (input: Input) => {
@@ -693,7 +699,7 @@ export function useUndo() {
       }
       return result;
     },
-    onSettled: refresh,
+    onSettled: () => void refresh(),
   });
 }
 
@@ -793,7 +799,7 @@ export function useMarkQuestionSeen() {
       void queryClient.invalidateQueries({ queryKey: ["talks"] });
       void queryClient.invalidateQueries({ queryKey: ["workspace"] });
     },
-    meta: { silent: true },
+    meta: { silent: true, background: true },
   });
 }
 
