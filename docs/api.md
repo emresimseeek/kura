@@ -265,7 +265,9 @@ WakeKeyCreated = {id, connection_id, prefix, token, created_at}
   calls of a revoked key can be listed until it is removed after 30 days. A key keeps
   its calls for 30 days, and at most the newest 5000. Under very heavy load some are left out.
 - `last_used_*` and `last_action` of ApiKey tell the last use in the same way. An MCP client that only connects
-  counts as a use, but not as an action. `last_call` is the newest call in the record. A deprecated `PUT /usage` (removed in 3.0) changes only `last_used_at`, and is `last_call` or
+  counts as a use, but not as an action. `last_call` is the newest call in the record. A file transfer over
+  `POST /uploads/{token}` or `GET /downloads/{token}` still counts as a use and keeps its `client` in the call
+  record, but leaves `last_used_client` as it was. A deprecated `PUT /usage` (removed in 3.0) changes only `last_used_at`, and is `last_call` or
   `last_action` only while the key did nothing else. Its `kura` version appears in `last_kura_version` while that call is still in the record. Only
   GET `/me/api-keys` fills it, everywhere else it is `null`.
 - `time_zone` is an IANA name, `UTC` by default. A due date ends with that day in the zone
