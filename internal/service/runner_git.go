@@ -1025,7 +1025,7 @@ func (s *Service) notifyDeferredUnpushedAfterMerge(ctx context.Context, repoID, 
 	if err := s.DB.Q().Select(ctx, &rows, `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id, j.reason, j.repo_id, j.branch,
 		j.unpushed_commits, j.unpushed_files, j.unpushed_files_more
 		FROM agent_jobs j
-		WHERE j.repo_id = ? AND j.talk_id IS NULL AND j.issue_id IS NOT NULL AND j.reason <> ?
+		WHERE j.repo_id = ? AND j.talk_id IS NULL AND j.issue_id IS NOT NULL AND j.reason NOT IN (?, ?)
 			AND j.branch <> '' AND j.state IN ('stopped', 'canceled', 'failed', 'done')
 			AND j.unpushed_commits > 0 AND j.unpushed_files <> '[]'
 			AND (? = '' OR j.issue_id = ?) AND (? = '' OR j.branch = ?)
@@ -1035,7 +1035,7 @@ func (s *Service) notifyDeferredUnpushedAfterMerge(ctx context.Context, repoID, 
 				WHERE ap.repo_id = j.repo_id AND ap.issue_id = j.issue_id AND ap.branch = j.branch AND gc.state = 'merged'
 			)
 		ORDER BY j.id`,
-		repoID, jobReasonReview, issueID, issueID, branch, branch); err != nil {
+		repoID, jobReasonReview, jobReasonMerge, issueID, issueID, branch, branch); err != nil {
 		return err
 	}
 	var firstErr error
@@ -1070,7 +1070,7 @@ func (s *Service) notifyUnpushedAfterMerge(ctx context.Context, j AgentJob, comm
 }
 
 func (s *Service) notifyUnpushedAfterMergeWith(ctx context.Context, j AgentJob, commits int64, files []string, more int, afterMerge bool, beforeDeliver func(q *store.Q) error) error {
-	if j.IssueID == nil || j.TalkID != nil || j.Reason == jobReasonReview || j.Branch == "" || commits <= 0 || len(files) == 0 {
+	if j.IssueID == nil || j.TalkID != nil || oneOf(j.Reason, jobReasonReview, jobReasonMerge) || j.Branch == "" || commits <= 0 || len(files) == 0 {
 		return nil
 	}
 	errProjectMoved := errors.New("issue project changed")
@@ -1618,7 +1618,7 @@ func hasOpenPullPush(ctx context.Context, q *store.Q, repoID string, prNumber in
 	var openJob bool
 	if err := q.Get(ctx, &openJob, `SELECT EXISTS (
 		SELECT 1 FROM agent_jobs j
-		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ?
+		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason NOT IN (?, ?)
 			AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))
 			AND (
 				j.pr_number = ?
@@ -1628,7 +1628,7 @@ func hasOpenPullPush(ctx context.Context, q *store.Q, repoID string, prNumber in
 					WHERE ajp.issue_id = j.issue_id AND ajp.repo_id = ? AND ajp.pr_number = ? AND ajp.agent_id = j.agent_id
 				)
 			)
-	)`, issueID, jobReasonReview, prNumber, branch, repoID, prNumber); err != nil || openJob {
+	)`, issueID, jobReasonReview, jobReasonMerge, prNumber, branch, repoID, prNumber); err != nil || openJob {
 		return openJob, err
 	}
 	var sentAction bool
@@ -1671,7 +1671,7 @@ func ownPushedBranchHeads(ctx context.Context, q *store.Q, repoID, issueID, bran
 	if allowNullRepo {
 		jobRepoClause = "(repo_id IS NULL OR repo_id = ?)"
 	}
-	jobArgs := []any{repoID, issueID, branch, jobReasonReview}
+	jobArgs := []any{repoID, issueID, branch, jobReasonReview, jobReasonMerge}
 	wtArgs := []any{issueID, branch, repoID}
 	if limit > 0 {
 		limitSQL = " LIMIT ?"
@@ -1692,7 +1692,7 @@ func ownPushedBranchHeads(ctx context.Context, q *store.Q, repoID, issueID, bran
 	var jobHeads []string
 	if err := q.Select(ctx, &jobHeads, `SELECT pushed_head_sha
 		FROM agent_jobs
-		WHERE `+jobRepoClause+` AND issue_id = ? AND branch = ? AND talk_id IS NULL AND reason <> ? AND pushed_head_sha <> ''
+		WHERE `+jobRepoClause+` AND issue_id = ? AND branch = ? AND talk_id IS NULL AND reason NOT IN (?, ?) AND pushed_head_sha <> ''
 		ORDER BY COALESCE(ended_at, started_at, created_at) DESC, id DESC`+limitSQL, jobArgs...); err != nil {
 		return nil, err
 	}
@@ -1817,10 +1817,10 @@ func isAuthorJobEndHead(ctx context.Context, q *store.Q, repoID, issueID, branch
 	var ok bool
 	err := q.Get(ctx, &ok, `SELECT EXISTS (
 		SELECT 1 FROM agent_jobs j
-		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ?
+		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason NOT IN (?, ?)
 			AND (j.repo_id IS NULL OR j.repo_id = ?)
 			AND j.branch = ? AND j.pushed_head_sha = ?
-	)`, issueID, jobReasonReview, repoID, branch, headSHA)
+	)`, issueID, jobReasonReview, jobReasonMerge, repoID, branch, headSHA)
 	return ok, err
 }
 
@@ -2376,6 +2376,9 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		}
 		if err := s.tryAutoMergePull(ctx, v, mergeProj, mergeIssue, pr, defaultHead, c.AgentID, hasAnyChecks, mergeGreen, suitesOK, noChecksEx, okValidForHead); err != nil {
 			s.Log.Warn("auto-merging pull request failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+		}
+		if err := s.tryTopAgentMergeWake(ctx, v, mergeProj, mergeIssue, pr, hasAnyChecks, mergeGreen, suitesOK, okValidForHead); err != nil {
+			s.Log.Warn("waking top agent to merge pull request failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 		}
 	}
 	return nil

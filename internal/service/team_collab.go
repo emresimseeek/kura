@@ -83,7 +83,7 @@ func isNodeDividesOnly(ctx context.Context, q *store.Q, projectID, agentID strin
 }
 
 func jobIsReadOnly(ctx context.Context, q *store.Q, j AgentJob) (bool, error) {
-	if j.Reason == jobReasonReview {
+	if oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
 		return true, nil
 	}
 	if j.IssueID == nil || j.AgentID == nil {

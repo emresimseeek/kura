@@ -296,7 +296,7 @@ func authorOfIssueWork(ctx context.Context, q *store.Q, is Issue, headSHA string
 		return assigneeMain, worked, nil
 	}
 	var lastJobAgents []string
-	if err := q.Select(ctx, &lastJobAgents, `SELECT agent_id FROM agent_jobs WHERE issue_id = ? AND reason <> ? AND agent_id IS NOT NULL ORDER BY created_at DESC, id DESC`, is.ID, jobReasonReview); err != nil {
+	if err := q.Select(ctx, &lastJobAgents, `SELECT agent_id FROM agent_jobs WHERE issue_id = ? AND reason NOT IN (?, ?) AND agent_id IS NOT NULL ORDER BY created_at DESC, id DESC`, is.ID, jobReasonReview, jobReasonMerge); err != nil {
 		return "", nil, err
 	}
 	seenJobs := map[string]bool{}
@@ -732,7 +732,7 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 					return err
 				}
 			}
-		} else if in.Verdict == "ok" && p.AgentsMerge == mergeAuto && p.AgentsRights == rightsFull {
+		} else if in.Verdict == "ok" && oneOf(p.AgentsMerge, mergeAuto, mergeTopAgent) && p.AgentsRights == rightsFull {
 			var repoID string
 			if err := q.Get(ctx, &repoID, `SELECT repo_id FROM agent_pulls WHERE issue_id = ? ORDER BY created_at DESC LIMIT 1`, is.ID); err == nil && repoID != "" {
 				if err := s.askGitRepo(ctx, q, repoID, false); err != nil {
