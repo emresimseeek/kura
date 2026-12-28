@@ -1388,13 +1388,60 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtKey, wtPath 
 	return res, m.noteWorktreeHead(wtKey, commitOID)
 }
 
+// maxNearestCommits limits how far back nearestCommit looks.
+const maxNearestCommits = 200
+
+// nearestCommit returns the commit of the branch whose files differ least from those of the copy, and
+// the newest of several. Runners before 2.5.4 did not write down which commit a copy holds.
+func (m *Manager) nearestCommit(ctx context.Context, repoPath, wtKey, branchOID string) (string, error) {
+	wtPath := filepath.Join(m.WorkDir, wtKey)
+	idxFile, err := m.newTempIndex()
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(idxFile)
+	opts := gitOpts{gitDir: repoPath, workTree: wtPath, indexFile: idxFile, dir: wtPath, emptyHome: m.emptyHome}
+	if _, _, err := m.gitRun(ctx, opts, "read-tree", branchOID); err != nil {
+		return "", err
+	}
+	if _, _, err := m.gitRun(ctx, opts, "add", "--all", "--", "."); err != nil {
+		return "", err
+	}
+	tree, _, err := m.gitRun(ctx, opts, "write-tree")
+	if err != nil {
+		return "", err
+	}
+	bare := gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}
+	commits, _, err := m.gitRun(ctx, bare, "rev-list", "--topo-order", "-n", strconv.Itoa(maxNearestCommits), branchOID)
+	if err != nil {
+		return "", err
+	}
+	nearest, fewest := branchOID, -1
+	for _, oid := range strings.Fields(commits) {
+		names, _, err := m.gitRun(ctx, bare, "diff-tree", "-r", "--name-only", oid, strings.TrimSpace(tree))
+		if err != nil {
+			return "", err
+		}
+		if n := strings.Count(names, "\n"); fewest < 0 || n < fewest {
+			nearest, fewest = oid, n
+		}
+		if fewest == 0 {
+			break
+		}
+	}
+	return nearest, nil
+}
+
 // alignBranchWithWorktree puts the branch back to the commit whose files the copy holds, when the
 // branch went ahead without it, and returns where the branch is. A commit on top of the newer one
 // would take back everything that came between, because the old files look like edits. Nothing is
 // lost: the newer commits are at the remote, and Integrate brings them with their files.
 func (m *Manager) alignBranchWithWorktree(ctx context.Context, repoPath, wtKey, branch, branchOID string) (string, error) {
 	held, err := m.worktreeHead(ctx, repoPath, wtKey)
-	if err != nil || held == "" || held == branchOID {
+	if err == nil && held == "" {
+		held, err = m.nearestCommit(ctx, repoPath, wtKey, branchOID)
+	}
+	if err != nil || held == branchOID {
 		return branchOID, err
 	}
 	if behind, err := m.isAncestor(ctx, repoPath, held, branchOID); err != nil || !behind {

@@ -7,6 +7,17 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- **Needs you** now keeps a question visible with the kept text when it ends while a note in **Add a message** is unsent, just as it does for an unsent answer. A note that was sent does not keep the question in the list.
+
+## [2.5.5] - 2026-12-28
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.4 fails no request. There is no migration.
+- When `deploy/autoupdate.sh` updates your server, copy the new one there. It removes the images of old versions, which the old one leaves on the disk.
+
 ### Added
 
 - `ask_question` and REST question endpoints now accept `wait_for`: `"one"` (default) or `"all"` (same as `"one"` for a single receiver; refused for plans). With `"all"`, each receiver (or their agent) answers once (second answer refused pointing to `note`; others refused naming who is missing and pointing to a comment), the question stays open with `questions.answer`/`answered_by` empty until the last eligible receiver answers, each answer clears only that receiver's Needs you, waiting notice, and wake while waking the asker once (and keeping a holding issue waiting until the last answer, waking a runner asker once per answer), a person can correct their own agent's answer while open or after settlement without overwriting other rows, disabled/deleted/read-only receivers stop being waited for when an answer arrives, and withdrawing or closing keeps received answers in `receivers`. `ask_question` and `get_task` add a short `next` note while a `wait_for: "all"` question is open.
@@ -14,7 +25,8 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
-- **Needs you** now keeps a question visible with the kept text when it ends while a note in **Add a message** is unsent, just as it does for an unsent answer. A note that was sent does not keep the question in the list.
+- The runner also takes back no merged work with a copy that a runner before 2.5.4 made. Such a copy does not say which commit its files are from, and the repair of 2.5.4 passed over it. Now the runner finds the commit of the branch that fits the files best and goes on from there.
+- A large HTML wiki page opens about twice as fast. Its plain text for printing was read out of the whole page at every opening, before the frame was loaded. Now only a print does that.
 - `deploy/autoupdate.sh` now removes unused older images of the updated Kura, runner, and default builder repositories after a healthy update (keeping the two newest versions, images used by any container, and custom `KURA_BUILDER_IMAGE` repositories, warning on removal failures) and checks free space for Docker images before backing up (`--min-free-gb`, default 3), cleaning first and refusing with the free and needed space if still short.
 
 ## [2.5.4] - 2026-12-28
@@ -1241,6 +1253,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.5]: https://github.com/emresimseeek/kura/releases/tag/v2.5.5
 [2.5.4]: https://github.com/emresimseeek/kura/releases/tag/v2.5.4
 [2.5.3]: https://github.com/emresimseeek/kura/releases/tag/v2.5.3
 [2.5.2]: https://github.com/emresimseeek/kura/releases/tag/v2.5.2
