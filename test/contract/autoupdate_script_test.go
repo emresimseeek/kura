@@ -1185,6 +1185,131 @@ exec /bin/df "$@"
 		}
 	})
 
+	t.Run("self-update remembers signed scripts across a skipped renewal without a note", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			failFirst   bool
+			olderChange bool
+			wantWarn    string
+		}{
+			{
+				name:     "second script download fails",
+				wantWarn: "could not fetch changeover.sh for 2.5.8",
+			},
+			{
+				name:      "first script download fails",
+				failFirst: true,
+				wantWarn:  "could not fetch autoupdate.sh for 2.5.8",
+			},
+			{
+				name:        "older changeover.sh replaced before next release",
+				olderChange: true,
+				wantWarn:    "changeover.sh was changed by hand",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := copyDeploy(t, false)
+				autoPath := filepath.Join(dir, "autoupdate.sh")
+				changePath := filepath.Join(dir, "changeover.sh")
+				origAuto, _ := os.ReadFile(autoPath)
+				origChange, _ := os.ReadFile(changePath)
+				change258 := []byte("#!/bin/sh\n# changeover 2.5.8\n")
+				newAuto := []byte("#!/bin/sh\n# autoupdate 2.5.9\n")
+				newChange := []byte("#!/bin/sh\n# changeover 2.5.9\n")
+				notePath := filepath.Join(dir, ".autoupdate-script-sums")
+
+				state := t.TempDir()
+				bin, _, _ := makeFakes(t, state)
+				scriptsDir := filepath.Join(state, "scripts")
+				_ = os.MkdirAll(scriptsDir, 0o755)
+				_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-autoupdate.sh.sum"), []byte(sumBytes(origAuto)+"\n"), 0o644)
+				if tc.olderChange {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-changeover.sh.sum"), []byte(strings.Repeat("e", 64)+"\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh"), change258, 0o644)
+				} else {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.7-changeover.sh.sum"), []byte(sumBytes(origChange)+"\n"), 0o644)
+					if tc.failFirst {
+						_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh.err"), []byte("kura: download autoupdate.sh for 2.5.8: connection reset\n"), 0o644)
+						_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh"), change258, 0o644)
+					} else {
+						_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh.err"), []byte("kura: download changeover.sh for 2.5.8: connection reset\n"), 0o644)
+					}
+				}
+				if !tc.failFirst {
+					_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh"), []byte("#!/bin/sh\n# autoupdate 2.5.8\n"), 0o644)
+				}
+				_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-autoupdate.sh.sum"), []byte(strings.Repeat("1", 64)+"\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.8-changeover.sh.sum"), []byte(sumBytes(change258)+"\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.9-autoupdate.sh"), newAuto, 0o644)
+				_ = os.WriteFile(filepath.Join(scriptsDir, "2.5.9-changeover.sh"), newChange, 0o644)
+				_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\nkura-green\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":5}`), 0o644)
+
+				// First update (2.5.7 -> 2.5.8) starts without a note and skips renewal.
+				writeWatchingState(t, dir, "blue-green", "2.5.8", "2.5.7")
+				out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--poll-interval", "1")
+				if err != nil {
+					t.Fatalf("first skipped renewal must not fail update: %v\n%s", err, out)
+				}
+				if !strings.Contains(out, tc.wantWarn) {
+					t.Fatalf("expected warning %q, got:\n%s", tc.wantWarn, out)
+				}
+				if got, _ := os.ReadFile(autoPath); string(got) != string(origAuto) {
+					t.Fatalf("autoupdate.sh must remain unchanged after first run")
+				}
+				if got, _ := os.ReadFile(changePath); string(got) != string(origChange) {
+					t.Fatalf("changeover.sh must remain unchanged after first run")
+				}
+				if _, err := os.Stat(autoPath + ".old"); !os.IsNotExist(err) {
+					t.Fatalf("unexpected autoupdate.sh.old after skipped renewal")
+				}
+				note1 := mustRead(t, notePath)
+				if !strings.Contains(note1, "autoupdate.sh="+sumBytes(origAuto)) {
+					t.Fatalf("expected autoupdate.sh hash recorded after first run, got:\n%s", note1)
+				}
+				if fi, err := os.Stat(notePath); err != nil || fi.Mode().Perm() != 0o600 {
+					t.Fatalf(".autoupdate-script-sums mode = %o (err=%v), want 0600", fi.Mode().Perm(), err)
+				}
+				if tc.olderChange {
+					if strings.Contains(note1, "changeover.sh=") {
+						t.Fatalf("unrecognized changeover.sh must not be recorded:\n%s", note1)
+					}
+					// Owner replaces the older changeover.sh with the signed 2.5.8 copy.
+					writeProgram(t, changePath, change258)
+				} else if !strings.Contains(note1, "changeover.sh="+sumBytes(origChange)) {
+					t.Fatalf("expected changeover.sh hash recorded after first run, got:\n%s", note1)
+				}
+
+				// Second update (2.5.8 -> 2.5.9) must replace both untouched scripts.
+				writeWatchingState(t, dir, "blue-green", "2.5.9", "2.5.8")
+				out, err = runScript(t, dir, bin, state, nil, "--dir", dir, "--poll-interval", "1")
+				if err != nil {
+					t.Fatalf("second update failed: %v\n%s", err, out)
+				}
+				if got, _ := os.ReadFile(autoPath); string(got) != string(newAuto) {
+					t.Fatalf("expected autoupdate.sh updated to 2.5.9, output:\n%s", out)
+				}
+				if got, _ := os.ReadFile(changePath); string(got) != string(newChange) {
+					t.Fatalf("expected changeover.sh updated to 2.5.9, output:\n%s", out)
+				}
+				if got, _ := os.ReadFile(autoPath + ".old"); string(got) != string(origAuto) {
+					t.Fatalf("autoupdate.sh.old does not match previous script")
+				}
+				wantPrevChange := origChange
+				if tc.olderChange {
+					wantPrevChange = change258
+				}
+				if got, _ := os.ReadFile(changePath + ".old"); string(got) != string(wantPrevChange) {
+					t.Fatalf("changeover.sh.old does not match previous script")
+				}
+				note2 := mustRead(t, notePath)
+				if !strings.Contains(note2, "autoupdate.sh="+sumBytes(newAuto)) || !strings.Contains(note2, "changeover.sh="+sumBytes(newChange)) {
+					t.Fatalf("expected .autoupdate-script-sums updated to 2.5.9:\n%s", note2)
+				}
+			})
+		}
+	})
+
 	t.Run("self-update replaces scripts matching signed old release despite stale note", func(t *testing.T) {
 		dir := copyDeploy(t, false)
 		autoPath := filepath.Join(dir, "autoupdate.sh")

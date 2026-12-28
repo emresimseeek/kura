@@ -787,8 +787,8 @@ and the update still succeeds with a warning. After a "changed by hand"
 warning, either keep your changes and update the scripts manually, or replace
 both with the signed copies from the release; later updates then resume on
 their own. Earlier releases without signed scripts log one line and continue.
-A server running an older `autoupdate.sh` needs the new one put in place by
-hand once.
+A server running older scripts needs `autoupdate.sh` and, with blue-green (or
+if present), `changeover.sh` put in place by hand once.
 
 Administrators receive an inbox notice when an update finishes (no email on
 success), inbox and email when a rollback, failure, or signature failure occurs,
