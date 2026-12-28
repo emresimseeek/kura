@@ -218,7 +218,8 @@ function AutoUpdateSection({ system }: { system: System }) {
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <Button
               variant="outline"
-              pending={save.isPending}
+              pending={save.isPending && save.variables.auto_update_paused !== undefined}
+              disabled={save.isPending}
               onClick={() => save.mutate({ auto_update_paused: !auto.paused })}
             >
               {auto.paused ? t("settings.autoUpdate.resume") : t("settings.autoUpdate.pause")}
@@ -249,7 +250,8 @@ function AutoUpdateSection({ system }: { system: System }) {
         <Form
           inline
           submitLabel={t("settings.instance.save")}
-          pending={save.isPending}
+          pending={save.isPending && save.variables.auto_update_paused === undefined}
+          disabled={save.isPending}
           error={save.error}
           onSubmit={() => {
             const parsedHours = Number.parseInt(draft.wait_hours, 10);

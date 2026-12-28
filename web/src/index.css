@@ -124,9 +124,12 @@
         font-size: 0;
       }
 
-      /* Pending, the spinner takes the place of the icon, so the button stays as wide. */
-      & > [data-slot="spinner"] ~ svg {
-        display: none;
+      /* Pending on a narrow icon-only bar button, center the spinner over the icon. */
+      &[data-pending][data-pending-icon] > [data-slot="pending-mark"] {
+        inset: 0;
+        left: 0;
+        top: 0;
+        transform: none;
       }
     }
   }
@@ -172,6 +175,73 @@
 @keyframes kura-panel-in {
   from {
     transform: translateX(calc(100% + var(--frame)));
+  }
+}
+
+@keyframes kura-pending-show {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes kura-pending-hide {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes kura-activity-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+
+/* Pending buttons hold their size and wait 150 ms before showing the spinner.
+ * Match [data-pending] without data-slot="button" because Radix *Trigger asChild replaces data-slot. */
+[data-pending] > [data-slot="pending-mark"] {
+  animation: kura-pending-show 0.01ms linear 150ms both;
+}
+
+[data-pending]:not([data-pending-icon]) > :not([data-slot="pending-mark"]) {
+  animation: kura-pending-hide 0.01ms linear 150ms both;
+}
+
+[data-pending][data-pending-icon] > [data-slot="pending-mark"] {
+  inset: auto;
+  left: var(--spinner-x);
+  top: var(--spinner-y);
+  transform: translate(-50%, -50%);
+}
+
+[data-pending][data-pending-icon] > [data-slot="pending-mark"] > [data-slot="spinner"] {
+  width: var(--spinner-size);
+  height: var(--spinner-size);
+}
+
+[data-pending][data-pending-icon] > [data-pending-target] {
+  animation: kura-pending-hide 0.01ms linear 150ms both;
+}
+
+/* Endless spinners switch to a still three-dot mark when motion is reduced. */
+[data-slot="spinner"] [data-spinner="still"] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="spinner"] [data-spinner="arc"] {
+    display: none;
+  }
+  [data-slot="spinner"] [data-spinner="still"] {
+    display: inline;
   }
 }
 

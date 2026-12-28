@@ -12,6 +12,7 @@ import { t } from "@/i18n";
 export function usePageDraft(page: Page) {
   const queryClient = useQueryClient();
   const update = useUpdatePage(page.id, { silent: true });
+  const saveTicks = useUpdatePage(page.id, { silent: true, background: true });
   /** Says in the history what this version changed. */
   const [note, setNote] = useState("");
   const [saved, setSaved] = useState(false);
@@ -22,7 +23,7 @@ export function usePageDraft(page: Page) {
       update.mutateAsync({ title, body: text, revision, note: note.trim() || undefined }),
     reload: () => queryClient.invalidateQueries({ queryKey: keys.page(page.id) }),
     ticks: {
-      save: ({ text, revision }) => update.mutateAsync({ body: text, revision }),
+      save: ({ text, revision }) => saveTicks.mutateAsync({ body: text, revision }),
       load: async () => {
         const now = await queryClient.fetchQuery({ ...pageQuery(page.id), staleTime: 0 });
         return { title: now.title, text: now.body, revision: now.revision };

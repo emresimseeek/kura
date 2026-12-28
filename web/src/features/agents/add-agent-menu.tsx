@@ -1,13 +1,5 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import {
-  ArrowUpRight,
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Loader2,
-  Server,
-} from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, Server } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useCreateQuickTeamAgent, useCreateTeamNode } from "@/api/runners";
@@ -21,6 +13,7 @@ import type {
 } from "@/api/types";
 import { findAgentProgram, ProgramLogo } from "@/components/agent-programs";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Spinner, SpinnerIcon } from "@/components/ui/spinner";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
 import { cn } from "@/lib/utils";
@@ -629,9 +622,9 @@ export function AddAgentMenu({
                           </span>
                         </button>
                         {isPending ? (
-                          <Loader2
+                          <Spinner
                             aria-label={t("agents.addMenu.creating")}
-                            className="size-4 animate-spin text-muted-foreground"
+                            className="text-muted-foreground"
                           />
                         ) : offering.signedIn ? (
                           <button
@@ -802,7 +795,7 @@ export function AddAgentMenu({
                   >
                     <ProgramLogo program={agent.program ?? ""} className="size-4" />
                     <span className="truncate font-medium">{agent.name}</span>
-                    {isPending && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
+                    {isPending && <SpinnerIcon className="text-muted-foreground" />}
                   </button>
                 );
               })}
