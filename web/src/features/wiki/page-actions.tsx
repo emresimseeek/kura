@@ -5,6 +5,7 @@ import {
   Copy,
   FilePlus,
   FolderInput,
+  Link2,
   MoreHorizontal,
   PencilLine,
   Replace,
@@ -36,6 +37,7 @@ import { RemindDialog, RemindMenu } from "@/features/planning/remind";
 import { type TextChange, useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
+import { copyShortLink } from "@/lib/short-link";
 import { MoveDialog } from "./move-dialog";
 import { NewPageDialog } from "./new-page-dialog";
 import { ReplaceDialog } from "./replace-dialog";
@@ -49,7 +51,7 @@ interface PageActionsProps {
   className?: string;
 }
 
-/** The menu of a page, in the tree and on the page itself. Readers can only be reminded of it. */
+/** The menu of a page, in the tree and on the page itself. Readers can copy its link or be reminded of it. */
 export function PageActions({ page, current, size = "icon-xs", className }: PageActionsProps) {
   const [dialog, setDialog] = useState<
     "new" | "move" | "replace" | "remind" | "archive" | "trash" | null
@@ -105,6 +107,17 @@ export function PageActions({ page, current, size = "icon-xs", className }: Page
               </DropdownMenuItem>
             </>
           )}
+          <DropdownMenuItem
+            onSelect={() => {
+              void copyShortLink(`/p/${page.id}`).then((copied) => {
+                if (copied) toast.success(t("issues.action.linkCopied"));
+                else toast.error(t("common.copyFailed"));
+              });
+            }}
+          >
+            <Link2 aria-hidden="true" />
+            {t("issues.action.copyLink")}
+          </DropdownMenuItem>
           <RemindMenu about={{ kind: "page", id: page.id }} onOther={() => setDialog("remind")} />
           {editable && (
             <>
