@@ -51,12 +51,12 @@ func (e endpoint) status() int {
 const (
 	file = "file"
 
-	instance     = `{needs_setup: boolean, name, registration, workspace_creation: "everyone"|"admins", providers: ("google"|"github"|"oidc")[], oidc_name: string, email: boolean, max_upload_bytes: int, version: id, build: string}`
+	instance     = `{needs_setup: boolean, name, registration, workspace_creation: "everyone"|"admins", providers: ("google"|"github"|"oidc")[], oidc_name: string, email: boolean, max_upload_bytes: int, version: id, reports_enabled: boolean, build: string}`
 	issueList    = "{items: Issue[], total: int}"
 	bulkResult   = "{changed: int, failed: {id, code: id, detail: id, missing?: StandardMissing[]}[]}"
 	notifyRules  = `{email: boolean, kinds: ("assigned"|"mentioned"|"commented"|"status"|"due")[], due_reminder_minutes: int, workspaces: NotificationRule[]}`
 	calendarFeed = "{active: boolean, project_id, url?}"
-	settings     = `{name, registration, google, github, workspace_creation: "everyone"|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"|"minor"|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean}`
+	settings     = `{name, registration, google, github, workspace_creation: "everyone"|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"|"minor"|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean, reports_project_id: string, reports_enabled: boolean, reports_reason: string}`
 )
 
 // endpoints holds every endpoint of docs/api.md, in the order of the document.
@@ -555,6 +555,10 @@ var endpoints = []endpoint{
 	// Short links
 	{method: "POST", path: "/short-links", area: project, level: read, answer: "ShortLink"},
 	{method: "GET", path: "/s/{code}", area: open, answer: file, flow: "TestShortLink", root: true},
+
+	// Reports
+	{method: "POST", path: "/reports", area: account, answer: "UserReport", keys: true, flow: "TestReports"},
+	{method: "GET", path: "/reports", area: account, answer: "UserReport[]", keys: true},
 }
 
 func findEndpoint(key string) *endpoint {

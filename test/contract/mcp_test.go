@@ -171,6 +171,14 @@ func (w *world) everyTool(t *testing.T, way string) {
 	boss := w.register(t, w.ws, "person", "admin") // In one workspace, so that no tool has to ask which.
 	m := boss.key(t, "tools of the owner", obj{"scopes": allScopes}).tools(t, way)
 	names := m.names(t)
+	if slices.Contains(names, "report_to_kura") {
+		t.Fatal("report_to_kura should not be listed while reporting is off")
+	}
+	sameSet(t, "tools (reports off)", append(slices.Clone(names), "report_to_kura"), documentedTools(t))
+	w.admin.object(t, "PATCH", "/admin/settings", obj{"reports_project_id": str(w.proj, "id")}, settings)
+	t.Cleanup(func() { w.admin.send(t, "PATCH", "/admin/settings", obj{"reports_project_id": ""}) })
+	mReports := boss.key(t, "tools with reports", obj{"scopes": allScopes}).tools(t, way)
+	names = mReports.names(t)
 	sameSet(t, "tools", names, documentedTools(t))
 	id := func(o obj) string { return str(o, "id") }
 
@@ -375,6 +383,10 @@ func (w *world) everyTool(t *testing.T, way string) {
 
 	m.refused(t, "not_found", "get_task", obj{"task_id": "ZZZZZ-1"})
 	m.refused(t, "invalid", "create_task", obj{"project": key, "title": ""})
+	rep := mReports.use(t, "report_to_kura", obj{"kind": "missing", "title": "MCP wish", "body": "Please add"})
+	same(t, "report_to_kura code", rep["code"], "R-1")
+	same(t, "report_to_kura list", len(objects(mReports.use(t, "report_to_kura", obj{})["reports"])), 1)
+	m.called["report_to_kura"] = true
 	for _, name := range names {
 		if !m.called[name] {
 			t.Errorf("%s was not used", name)

@@ -68,21 +68,25 @@ func requestOf(ctx context.Context) requestInfo {
 // the caller that the HTTP layer authenticated.
 func Handler(s *service.Service, actor func(context.Context) service.Actor) http.Handler {
 	schemas := sdk.NewSchemaCache()
-	var once [2][2]sync.Once
-	var servers [2][2]*sdk.Server
+	var once [2][2][2]sync.Once
+	var servers [2][2][2]*sdk.Server
 	stream := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
 		a := requestOf(r.Context()).actor
-		delIdx, jobIdx := 0, 0
+		delIdx, jobIdx, repIdx := 0, 0, 0
 		deletable := slices.Contains(a.Scopes, service.ScopeDelete)
 		jobKey := a.JobID != ""
+		reportsOn := !a.JobOutside && s.ReportsEnabled(r.Context())
 		if deletable {
 			delIdx = 1
 		}
 		if jobKey {
 			jobIdx = 1
 		}
-		once[delIdx][jobIdx].Do(func() { servers[delIdx][jobIdx] = newServer(s, schemas, deletable, jobKey) })
-		return servers[delIdx][jobIdx]
+		if reportsOn {
+			repIdx = 1
+		}
+		once[delIdx][jobIdx][repIdx].Do(func() { servers[delIdx][jobIdx][repIdx] = newServer(s, schemas, deletable, jobKey, reportsOn) })
+		return servers[delIdx][jobIdx][repIdx]
 	}, &sdk.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true, PropagateRequestCancellation: true,
 		// A proxy on the same machine passes the public host name on. Rebinding
@@ -184,7 +188,7 @@ type toolset struct {
 	inputs map[string]map[string]bool
 }
 
-func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey bool) *sdk.Server {
+func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey, reportsOn bool) *sdk.Server {
 	t := &toolset{
 		server:    sdk.NewServer(&sdk.Implementation{Name: "kura", Version: s.Version}, &sdk.ServerOptions{Instructions: instructions, SchemaCache: schemas}),
 		s:         s,
@@ -213,6 +217,9 @@ func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey b
 	t.builds()
 	t.paths()
 	t.shortLinks()
+	if reportsOn {
+		t.reports()
+	}
 	return t.server
 }
 

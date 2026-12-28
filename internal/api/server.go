@@ -96,6 +96,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	registerOAuth(r, app)
 	registerWake(r)
 	registerShortLinks(r)
+	registerReports(r)
 
 	srv.Mux.HandleFunc("GET "+internalHealthPath, srv.handleAutoupdateHealth)
 	srv.Mux.HandleFunc("GET /api/openapi.json", srv.openAPI())

@@ -1,0 +1,16 @@
+package api
+
+import (
+	"context"
+
+	"github.com/emresimseeek/kura/internal/service"
+)
+
+func registerReports(r *router) {
+	route(r, "POST", "/reports", "Send a report to Kura", func(ctx context.Context, a service.Actor, in *struct{ Body service.ReportInput }) (service.UserReport, error) {
+		return r.s.CreateReport(ctx, a, in.Body)
+	})
+	route(r, "GET", "/reports", "List own reports", func(ctx context.Context, a service.Actor, _ *struct{}) ([]service.UserReport, error) {
+		return r.s.ListReports(ctx, a)
+	})
+}

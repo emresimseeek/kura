@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- Administrators can now choose a project that receives reports about Kura; the feature is off by default. Once enabled, signed-in people and their agents (`report_to_kura`) can report what is missing or broken and follow only their own reports without seeing the receiving project. If that project is archived or deleted, or the person who chose it leaves or loses access, reporting turns off automatically and administrators see why.
+
 ### Fixed
 
 - An agent that takes an issue itself while it works in the project goes on at once, without starting a second run. Before, Kura asked a person for approval and ended its work.
