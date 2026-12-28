@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -1456,6 +1457,101 @@ func TestRunnerProgramModelsSanitizedAndOldRunnerCompatible(t *testing.T) {
 		codex := got.Programs["codex"]
 		if !codex.SignedIn || len(codex.Models) != 0 {
 			t.Fatalf("older runner without models should keep working: %+v", codex)
+		}
+	})
+}
+
+func TestRunnerPollLoadRunnerErrors(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		other := e.join("Mia Member", "member")
+		in := RunnerPollInput{Instance: "inst-err", Free: 1}
+		_, seq, _, _, _, err := e.beginPollWith(ctx, f.ra, in, "", "", false)
+		e.ok(err)
+
+		checkUnauthorized := func(name string, err error) {
+			t.Helper()
+			status, code, _ := StatusOf(err)
+			if status != http.StatusUnauthorized || code != "bad_key" {
+				t.Fatalf("%s: got %d %q (%v), want 401 bad_key", name, status, code, err)
+			}
+		}
+
+		// Missing runner: beginPollWith stays 401 bad_key, pollStepWith marks stale.
+		missingRA := RunnerActor{RunnerID: "missing-runner", UserID: e.owner.UserID}
+		_, _, _, _, _, err = e.beginPollWith(ctx, missingRA, in, "", "", false)
+		checkUnauthorized("beginPollWith missing runner", err)
+		if _, _, stale, err := e.pollStepWith(ctx, missingRA, seq, false, false, in, nil); err != nil || !stale {
+			t.Fatalf("pollStepWith missing runner: got stale=%v err=%v, want stale=true err=nil", stale, err)
+		}
+
+		// Wrong owner: both stay 401 bad_key.
+		wrongOwnerRA := RunnerActor{RunnerID: f.runner.ID, UserID: other.UserID}
+		_, _, _, _, _, err = e.beginPollWith(ctx, wrongOwnerRA, in, "", "", false)
+		checkUnauthorized("beginPollWith wrong owner", err)
+		_, _, _, err = e.pollStepWith(ctx, wrongOwnerRA, seq, false, false, in, nil)
+		checkUnauthorized("pollStepWith wrong owner", err)
+
+		// Context canceled inside loadRunner (2nd s.clock call, after Tx begun and Lock ran).
+		origClock := e.clock
+		defer func() { e.clock = origClock }()
+		for _, tc := range []struct {
+			name string
+			run  func(context.Context) (bool, error)
+		}{
+			{"beginPollWith", func(c context.Context) (bool, error) {
+				_, _, _, _, _, err := e.beginPollWith(c, f.ra, in, "", "", false)
+				return false, err
+			}},
+			{"pollStepWith", func(c context.Context) (bool, error) {
+				_, _, stale, err := e.pollStepWith(c, f.ra, seq, false, false, in, nil)
+				return stale, err
+			}},
+		} {
+			cctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			calls := 0
+			e.clock = func() time.Time {
+				calls++
+				if calls == 2 {
+					cancel()
+				}
+				return f.now
+			}
+			stale, err := tc.run(cctx)
+			if calls != 2 || !errors.Is(cctx.Err(), context.Canceled) {
+				t.Fatalf("%s: expected cancel inside loadRunner (calls=%d, ctx.Err=%v, err=%v)", tc.name, calls, cctx.Err(), err)
+			}
+			if stale || !errors.Is(err, context.Canceled) {
+				t.Fatalf("%s canceled in loadRunner: got stale=%v err=%v, want stale=false context.Canceled", tc.name, stale, err)
+			}
+		}
+
+		// Real database error inside loadRunner (runner_program_states is queried only in loadRunnerStateAt).
+		e.clock = origClock
+		e.sql(`ALTER TABLE runner_program_states RENAME TO runner_program_states_gone`)
+		for _, tc := range []struct {
+			name string
+			run  func(context.Context) (bool, error)
+		}{
+			{"beginPollWith", func(c context.Context) (bool, error) {
+				_, _, _, _, _, err := e.beginPollWith(c, f.ra, in, "", "", false)
+				return false, err
+			}},
+			{"pollStepWith", func(c context.Context) (bool, error) {
+				_, _, stale, err := e.pollStepWith(c, f.ra, seq, false, false, in, nil)
+				return stale, err
+			}},
+		} {
+			stale, err := tc.run(ctx)
+			status, code, _ := StatusOf(err)
+			if stale || status != http.StatusInternalServerError || code != "internal" {
+				t.Fatalf("%s DB error in loadRunner: got stale=%v %d %q (%v), want stale=false 500 internal", tc.name, stale, status, code, err)
+			}
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), "runner_program_states") {
+				t.Fatalf("%s DB error lost original cause: %v", tc.name, err)
+			}
 		}
 	})
 }
