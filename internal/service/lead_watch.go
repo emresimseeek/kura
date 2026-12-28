@@ -19,10 +19,12 @@ const (
 	stuckCauseReviewLimit = "review_limit"
 	stuckCauseCILimit     = "ci_limit"
 	stuckCauseJobFailed   = "job_failed"
+	stuckCauseBlockerWait = "blocker_wait"
 
 	leadWaitingCooldown     = 30 * time.Minute
 	leadWaitingNameTTL      = 24 * time.Hour
 	leadStuckTimeout        = 2 * time.Hour
+	leadBlockerWaitDelay    = 5 * time.Minute
 	leadStuckCapWindow      = 24 * time.Hour
 	maxLeadStuckPerIssueDay = 3
 	maxLeadWaitingList      = 10
@@ -238,8 +240,8 @@ func (s *Service) deferStuckToLead(ctx context.Context, q *store.Q, p Project, i
 		return false, err
 	}
 	var recentCount int
-	if err := q.Get(ctx, &recentCount, `SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND created_at > ?`,
-		is.ID, now-leadStuckCapWindow.Milliseconds()); err != nil {
+	if err := q.Get(ctx, &recentCount, `SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause <> ? AND created_at > ?`,
+		is.ID, stuckCauseBlockerWait, now-leadStuckCapWindow.Milliseconds()); err != nil {
 		return false, err
 	}
 	if recentCount >= maxLeadStuckPerIssueDay {
@@ -399,6 +401,48 @@ func isStuckEventStillOpen(ctx context.Context, q *store.Q, ev leadStuckEvent, p
 			return false, false, err
 		}
 		return latest.ID == *ev.CauseJobID && latest.State == jobFailed, false, nil
+	case stuckCauseBlockerWait:
+		if !strings.HasPrefix(ev.CauseKey, "blocker:") {
+			return false, false, nil
+		}
+		blockerID := strings.TrimPrefix(ev.CauseKey, "blocker:")
+		var linked bool
+		if err := q.Get(ctx, &linked, `SELECT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
+			WHERE l.target_id = ? AND l.source_id = ? AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL)`,
+			is.ID, blockerID); err != nil || !linked {
+			return false, false, err
+		}
+		merged, err := blockerPRsMerged(ctx, q, blockerID)
+		if err != nil || merged {
+			return false, false, err
+		}
+		if ev.CauseJobID == nil || *ev.CauseJobID == "" {
+			return false, false, nil
+		}
+		var j AgentJob
+		if err := q.Get(ctx, &j, jobSelect+`WHERE j.id = ? AND j.issue_id = ? AND j.state = 'queued' AND j.handed_at IS NULL`,
+			*ev.CauseJobID, is.ID); store.NotFound(err) {
+			return false, false, nil
+		} else if err != nil {
+			return false, false, err
+		}
+		if j.WaitCause != "" {
+			return false, false, nil
+		}
+		var held bool
+		if err := q.Get(ctx, &held, `SELECT EXISTS (SELECT 1 FROM statuses st WHERE st.id = ? AND st.category = 'backlog')
+			OR EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = ? AND q.state = 'open' AND q.holds)
+			OR EXISTS (SELECT 1 FROM issue_types it WHERE it.id = ? AND it.plan_first_at IS NOT NULL
+				AND it.plan_first_at <= COALESCE(?, 9223372036854775807)
+				AND NOT EXISTS (SELECT 1 FROM questions pq WHERE pq.issue_id = ? AND pq.kind = 'plan' AND pq.approved = TRUE))`,
+			is.StatusID, is.ID, is.TypeID, is.ClaimedAt, is.ID); err != nil || held {
+			return false, false, err
+		}
+		wait, err := jobWaitReasonFor(ctx, q, j.ID, is.ID, is.StatusID, deref(j.AgentID), j.Reason)
+		if err != nil {
+			return false, false, err
+		}
+		return wait == waitBlocker, false, nil
 	default:
 		return false, false, nil
 	}
@@ -554,6 +598,16 @@ func (s *Service) wakeTeamLeader(ctx context.Context, q *store.Q, p Project, lea
 }
 
 func formatLeadStuckMessage(issueKey string, ev leadStuckEvent) string {
+	if ev.Cause == stuckCauseBlockerWait {
+		blockerKey := firstNonEmpty(ev.CauseKind, strings.TrimPrefix(ev.CauseKey, "blocker:"))
+		var b strings.Builder
+		fmt.Fprintf(&b, "Work on %s waits only for open blocker %s while team agents are free.\n", issueKey, blockerKey)
+		if ev.Detail != "" {
+			fmt.Fprintf(&b, "%s\n", ev.Detail)
+		}
+		fmt.Fprintf(&b, "What helps: finish %s, merge its pull request into the default branch, or remove the blocked_by relation.", blockerKey)
+		return b.String()
+	}
 	var causeLabel string
 	switch ev.Cause {
 	case stuckCauseReviewLimit:
@@ -576,13 +630,247 @@ func formatLeadStuckMessage(issueKey string, ev leadStuckEvent) string {
 	return b.String()
 }
 
-// SweepLeadWatch handles both stuck-work wakes/escalations and free-agent waiting-work wakes.
+// SweepLeadWatch handles stuck-work wakes/escalations, stalled blocker waits, and free-agent waiting-work wakes.
 // Safe to run periodically from upkeep and across side-by-side servers.
 func (s *Service) SweepLeadWatch(ctx context.Context, now time.Time) error {
+	if err := s.sweepLeadBlockerWaits(ctx, now); err != nil {
+		return err
+	}
 	if err := s.sweepLeadStuck(ctx, now); err != nil {
 		return err
 	}
 	return s.sweepLeadWaiting(ctx, now)
+}
+
+func (s *Service) sweepLeadBlockerWaits(ctx context.Context, now time.Time) error {
+	nowMs := now.UnixMilli()
+	var leaders []struct {
+		ProjectID     string `db:"project_id"`
+		TeamOf        string `db:"team_of"`
+		LeaderNodeID  string `db:"leader_node_id"`
+		LeaderAgentID string `db:"leader_agent_id"`
+	}
+	if err := s.DB.Q().Select(ctx, &leaders, `SELECT DISTINCT par.project_id, par.team_of, par.id AS leader_node_id, par.agent_id AS leader_agent_id
+		FROM team_nodes par
+		JOIN projects p ON p.id = par.project_id
+		LEFT JOIN project_lead_watch plw ON plw.project_id = p.id
+		JOIN team_nodes ch ON ch.parent_id = par.id AND ch.project_id = par.project_id AND ch.team_of = par.team_of
+		WHERE COALESCE(plw.enabled, TRUE) = TRUE AND p.agents_run = TRUE AND p.archived_at IS NULL
+		ORDER BY par.project_id, par.team_of, par.id`); err != nil || len(leaders) == 0 {
+		return err
+	}
+	for _, ld := range leaders {
+		if err := s.checkBlockerWaitsForLeader(ctx, ld.ProjectID, ld.TeamOf, ld.LeaderNodeID, ld.LeaderAgentID, nowMs); err != nil {
+			s.Log.Warn("lead watch blocker wait sweep failed", "project", ld.ProjectID, "leader", ld.LeaderAgentID, "err", err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) checkBlockerWaitsForLeader(ctx context.Context, projectID, teamOf, leaderNodeID, leaderAgentID string, nowMs int64) error {
+	q := s.DB.Q()
+	var p Project
+	if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, projectID); store.NotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if _, _, ok, err := leaderEligibleForSetup(ctx, q, p, leaderAgentID); err != nil || !ok {
+		return err
+	}
+
+	var children []teamStatusRow
+	if err := q.Select(ctx, &children, `SELECT n.id, n.agent_id, u.kind AS agent_kind, u.name AS agent_name, COALESCE(u.owner_id, '') AS owner_id,
+		CASE WHEN u.kind = 'agent' THEN ow.name END AS owner_name,
+		n.role, n.purpose, n.duty, n.parent_id, n.position,
+		COALESCE(n.program, s.program, '') AS effective_program,
+		COALESCE(n.model, s.model, '') AS effective_model,
+		u.agent_paused_at,
+		CASE WHEN s.runner_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_runner,
+		CASE WHEN s.agent_id IS NOT NULL THEN TRUE ELSE FALSE END AS has_setup,
+		COALESCE(s.enabled, FALSE) AS setup_enabled,
+		r.paused_at AS runner_paused_at, r.last_seen_at AS runner_last_seen_at,
+		'' AS active_issue_key,
+		FALSE AS active_talk,
+		0 AS waiting_count,
+		EXISTS (SELECT 1 FROM team_nodes c WHERE c.parent_id = n.id AND c.project_id = n.project_id AND c.team_of = n.team_of) AS has_children
+		FROM team_nodes n
+		JOIN users u ON u.id = n.agent_id
+		LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)
+		LEFT JOIN agent_setups s ON s.agent_id = n.agent_id
+		LEFT JOIN runners r ON r.id = s.runner_id
+		WHERE n.project_id = ? AND n.team_of = ? AND n.parent_id = ? AND u.disabled_at IS NULL
+		ORDER BY n.position, n.id`, projectID, teamOf, leaderNodeID); err != nil || len(children) == 0 {
+		return err
+	}
+
+	readyAgentIDs := make([]string, 0, len(children))
+	runnerActiveByID := make(map[string]int64)
+	hasFreeAgent := false
+	for i := range children {
+		ch := &children[i]
+		ch.fill(nowMs)
+		if ch.PausedAt != nil || !ch.HasSetup || !ch.SetupEnabled || !ch.HasRunner || ch.RunnerPaused != nil || ch.RunnerSeenAt == nil || nowMs-*ch.RunnerSeenAt > runnerOnlineWindow.Milliseconds() {
+			continue
+		}
+		cSetup, cOwner, cOK, err := leaderEligibleForSetup(ctx, q, p, ch.AgentID)
+		if err != nil || !cOK {
+			continue
+		}
+		cRunner, err := loadRunnerStateAt(ctx, q, *cSetup.RunnerID, nowMs)
+		if store.NotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if quiet, _ := inQuietHours(cRunner.QuietHours, location(cRunner.OwnerTimeZone), time.UnixMilli(nowMs)); quiet {
+			continue
+		}
+		if tok, err := tokenLimitState(ctx, q, cSetup, p, cOwner, time.UnixMilli(nowMs)); err != nil || tok.Cause != "" {
+			continue
+		}
+		if chosen, err := chooseJobProgram(ctx, q, cRunner, cSetup, AgentJob{}, nowMs); err != nil || chosen.WaitCause != "" {
+			continue
+		}
+		readyAgentIDs = append(readyAgentIDs, ch.AgentID)
+		if !hasFreeAgent {
+			var agentActive int64
+			if err := q.Get(ctx, &agentActive, `SELECT COUNT(*) FROM agent_jobs
+				WHERE agent_id = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
+					OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance)))`,
+				ch.AgentID); err != nil {
+				return err
+			}
+			runnerActive, seen := runnerActiveByID[*cSetup.RunnerID]
+			if !seen {
+				if err := q.Get(ctx, &runnerActive, `SELECT COUNT(*) FROM agent_jobs
+					WHERE runner_id = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
+						OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance)))`,
+					*cSetup.RunnerID); err != nil {
+					return err
+				}
+				runnerActiveByID[*cSetup.RunnerID] = runnerActive
+			}
+			if agentActive < cSetup.AtOnce && runnerActive < cRunner.MaxJobs {
+				hasFreeAgent = true
+			}
+		}
+	}
+	if !hasFreeAgent || len(readyAgentIDs) == 0 {
+		return nil
+	}
+
+	var f filter
+	f.add("j.project_id = ? AND j.state = 'queued' AND j.handed_at IS NULL AND j.issue_id IS NOT NULL AND j.talk_id IS NULL", p.ID)
+	f.in("j.agent_id", readyAgentIDs)
+	f.add("j.wait_cause = '' AND j.detail = ?", waitBlocker)
+	f.add("(j.not_before IS NULL OR j.not_before <= ?)", nowMs)
+	f.add("i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
+	f.add("st.category <> 'backlog'")
+	f.add("COALESCE(i.agent_state, '') NOT IN ('needs_approval', 'stopped', 'waiting')")
+	f.add("j.reason NOT IN (?, ?, 'ci', 'conflict', ?)", jobReasonReview, jobReasonReviewChanges, jobReasonPRComment)
+	f.add("NOT EXISTS (SELECT 1 FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.delivered_at IS NULL AND inp.kind IN (?, ?, 'ci', 'conflict', ?))",
+		jobReasonReview, jobReasonReviewChanges, jobReasonPRComment)
+	f.add("NOT EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds)")
+	f.add(`NOT EXISTS (SELECT 1 FROM issue_types it WHERE it.id = i.type_id AND it.plan_first_at IS NOT NULL
+		AND it.plan_first_at <= COALESCE(i.claimed_at, 9223372036854775807)
+		AND NOT EXISTS (SELECT 1 FROM questions pq WHERE pq.issue_id = i.id AND pq.kind = 'plan' AND pq.approved = TRUE))`)
+
+	var rows []struct {
+		ID          string `db:"id"`
+		IssueID     string `db:"issue_id"`
+		StatusID    string `db:"status_id"`
+		AgentID     string `db:"agent_id"`
+		Reason      string `db:"reason"`
+		CreatedAt   int64  `db:"created_at"`
+		RestartedAt *int64 `db:"restarted_at"`
+		NotBefore   *int64 `db:"not_before"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT j.id, j.issue_id, i.status_id, j.agent_id, j.reason, j.created_at, j.restarted_at, j.not_before
+		FROM agent_jobs j
+		JOIN issues i ON i.id = j.issue_id
+		JOIN statuses st ON st.id = i.status_id
+		WHERE `+f.String()+` ORDER BY j.created_at, j.id LIMIT ?`, append(f.args, maxLeadSweepBatch)...); err != nil || len(rows) == 0 {
+		return err
+	}
+
+	delayMs := leadBlockerWaitDelay.Milliseconds()
+	for _, j := range rows {
+		if curParent, err := directParentTeamAgent(ctx, q, p.ID, j.AgentID); err != nil || curParent != leaderAgentID {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if outside, err := fromOutside(ctx, q, j.IssueID); err != nil || outside {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		wait, err := jobWaitReasonFor(ctx, q, j.ID, j.IssueID, j.StatusID, j.AgentID, j.Reason)
+		if err != nil {
+			return err
+		}
+		if wait != waitBlocker {
+			continue
+		}
+		blockers, err := openBlockersWithMeta(ctx, q, j.IssueID, 0)
+		if err != nil {
+			return err
+		}
+		for _, b := range blockers {
+			since := max(j.CreatedAt, b.LinkCreatedAt)
+			if j.RestartedAt != nil && *j.RestartedAt > since {
+				since = *j.RestartedAt
+			}
+			if j.NotBefore != nil && *j.NotBefore > since {
+				since = *j.NotBefore
+			}
+			if nowMs-since < delayMs {
+				continue
+			}
+			causeKey := "blocker:" + b.ID
+			var exists bool
+			if err := q.Get(ctx, &exists, `SELECT EXISTS (SELECT 1 FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND cause_key = ?)`,
+				j.IssueID, stuckCauseBlockerWait, causeKey); err != nil || exists {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			detail, err := blockerHoldDetail(ctx, q, b.ID, b.Key)
+			if err != nil {
+				return err
+			}
+			if err := s.DB.Tx(ctx, func(tx *store.Q) error {
+				if err := tx.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
+					return err
+				}
+				if err := tx.Share(ctx, "projects", p.ID); err != nil {
+					return err
+				}
+				var liveP Project
+				if err := tx.Get(ctx, &liveP, `SELECT * FROM projects WHERE id = ?`, p.ID); store.NotFound(err) {
+					return nil
+				} else if err != nil {
+					return err
+				}
+				if _, _, ok, err := leaderEligibleForSetup(ctx, tx, liveP, leaderAgentID); err != nil || !ok {
+					return err
+				}
+				return tx.Exec(ctx, `INSERT INTO lead_stuck_events (id, project_id, issue_id, leader_agent_id, stuck_agent_id, cause, cause_key, cause_job_id, cause_kind, detail, created_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					ON CONFLICT (issue_id, cause, cause_key) DO NOTHING`,
+					store.NewID(), liveP.ID, j.IssueID, leaderAgentID, j.AgentID, stuckCauseBlockerWait, causeKey, j.ID, b.Key, detail, nowMs)
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Service) sweepLeadStuck(ctx context.Context, now time.Time) error {

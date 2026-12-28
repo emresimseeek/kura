@@ -575,3 +575,122 @@ func TestLeadWatchSwitchAndRights(t *testing.T) {
 		}
 	})
 }
+
+func TestLeadWatchBlockerWait(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("BlockBox", worksForMembers)
+		f.poll("inst-blk", nil, 1)
+
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID,
+		}))(t)
+		coder := e.runnerAgent(e.owner, "BlockCoder")
+		must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 1, Enabled: true,
+		}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Coder", AgentID: coder.UserID, ParentID: &leadNode.ID,
+		}))(t)
+
+		baseAt := f.now
+		e.clock = func() time.Time { return baseAt }
+
+		blocker := e.issue("Open blocker", IssueInput{})
+		blocked := e.issue("Blocked work", IssueInput{AssigneeID: &coder.UserID})
+		must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", blocked.ID))(t)
+		e.sql(`UPDATE issue_links SET created_at = ? WHERE source_id = ? AND target_id = ?`, baseAt.UnixMilli(), blocker.ID, blocked.ID)
+		var blockedJobID string
+		e.ok(e.DB.Q().Get(ctx, &blockedJobID, `SELECT id FROM agent_jobs WHERE issue_id = ?`, blocked.ID))
+		if d := must(e.Job(ctx, e.owner, blockedJobID))(t).Detail; d != waitBlocker {
+			t.Fatalf("expected waitBlocker on blocked job, got %q", d)
+		}
+
+		// Before the 5-minute delay -> no wake yet.
+		e.ok(e.SweepLeadWatch(ctx, baseAt.Add(4*time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE cause = ?`, stuckCauseBlockerWait); n != 0 {
+			t.Fatalf("expected no blocker_wait event before delay, got %d", n)
+		}
+
+		// Also create an issue in backlog with the same blocker -> must NOT wake.
+		backlogID := e.p.status("Backlog")
+		inBacklog := e.issue("Backlog blocked", IssueInput{StatusID: &backlogID, AssigneeID: &coder.UserID})
+		must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", inBacklog.ID))(t)
+
+		// While the sole coder is busy on another running job (and runner max_jobs=2) -> no free agent, must NOT wake.
+		busyIs := e.issue("Busy task", IssueInput{AssigneeID: &coder.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, busyIs.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, started_at)
+			VALUES ('j-blk-busy', ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?, ?)`,
+			coder.UserID, busyIs.ID, e.p.ID, f.runner.ID, baseAt.UnixMilli(), baseAt.UnixMilli())
+		e.ok(e.SweepLeadWatch(ctx, baseAt.Add(6*time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE cause = ?`, stuckCauseBlockerWait); n != 0 {
+			t.Fatalf("expected no blocker_wait event while no team agent is free, got %d", n)
+		}
+
+		// Once the busy job finishes, coder has only the queued waitBlocker job -> free!
+		// Lead receives exactly one lead_stuck wake naming the blocker key and what helps.
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE id = 'j-blk-busy'`, baseAt.Add(6*time.Minute).UnixMilli())
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, baseAt.Add(6*time.Minute).UnixMilli(), f.runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, baseAt.Add(6*time.Minute)))
+		e.ok(e.SweepLeadWatch(ctx, baseAt.Add(10*time.Minute)))
+		var msgs []string
+		e.ok(e.DB.Q().Select(ctx, &msgs, `SELECT body FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck))
+		if len(msgs) != 1 {
+			t.Fatalf("expected 1 blocker_wait lead_stuck message, got %d: %v", len(msgs), msgs)
+		}
+		for _, want := range []string{blocked.Key, blocker.Key, "finish " + blocker.Key, "merge its pull request", "remove the blocked_by relation"} {
+			if !strings.Contains(msgs[0], want) {
+				t.Fatalf("expected message to contain %q:\n%s", want, msgs[0])
+			}
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ?`, inBacklog.ID, stuckCauseBlockerWait); n != 0 {
+			t.Fatalf("expected backlog issue not to produce blocker_wait, got %d", n)
+		}
+
+		// After 2h, blocker_wait does NOT page NeedsYou or prevent real stuck notices from using the 3/24h cap.
+		e.ok(e.SweepLeadWatch(ctx, baseAt.Add(3*time.Hour)))
+		ny := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t)
+		for _, it := range ny.Items {
+			if it.Issue.ID == blocked.ID {
+				t.Fatalf("expected blocker_wait issue not escalated to NeedsYou, got %+v", it)
+			}
+		}
+
+		// Resolving the blocker closes the event.
+		doneID := e.p.status("Done")
+		must(e.UpdateIssue(ctx, e.owner, blocker.ID, IssueInput{StatusID: &doneID}))(t)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, baseAt.Add(3*time.Hour+time.Minute).UnixMilli(), f.runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, baseAt.Add(3*time.Hour+time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL`, blocked.ID, stuckCauseBlockerWait); n != 1 {
+			t.Fatalf("expected blocker_wait event resolved after blocker finished, got %d", n)
+		}
+
+		// A fresh blocker with an open PR names the PR number and stays open until removed/merged.
+		blocker2 := e.issue("PR blocker", IssueInput{})
+		blocked2 := e.issue("Blocked by PR", IssueInput{AssigneeID: &coder.UserID})
+		nowMs := baseAt.UnixMilli()
+		e.sql(`INSERT INTO git_repos (id, workspace_id, external_id, name, default_branch, next_read_at, created_at)
+			VALUES ('repo-bw', ?, 123, 'nova-works/bw', 'main', 0, ?)`, e.ws.ID, nowMs)
+		e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, changed_at, created_at)
+			VALUES ('ch-bw-83', 'repo-bw', 83, 'Fix', 'https://github.com/nova-works/bw/pull/83', 'alice', FALSE, FALSE, FALSE, 'feat/bw', 'main', 'abc1234', 'open', ?, ?)`, nowMs, nowMs)
+		e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, created_at) VALUES ('ch-bw-83', ?, 'hand', TRUE, ?)`, blocker2.ID, nowMs)
+		must(e.LinkIssue(ctx, e.owner, blocker2.ID, "blocks", blocked2.ID))(t)
+		e.sql(`UPDATE issue_links SET created_at = ? WHERE source_id = ? AND target_id = ?`, baseAt.UnixMilli(), blocker2.ID, blocked2.ID)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, baseAt.Add(4*time.Hour).UnixMilli(), f.runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, baseAt.Add(4*time.Hour)))
+		var prMsg string
+		e.ok(e.DB.Q().Get(ctx, &prMsg, `SELECT body FROM agent_job_inputs WHERE kind = ? ORDER BY created_at DESC, id DESC LIMIT 1`, jobReasonLeadStuck))
+		if !strings.Contains(prMsg, blocker2.Key) || !strings.Contains(prMsg, "#83") {
+			t.Fatalf("expected blocker2 message to name key and PR #83:\n%s", prMsg)
+		}
+
+		// Merging the PR resolves the second event.
+		e.sql(`UPDATE git_changes SET state = 'merged', merged_at = ? WHERE id = 'ch-bw-83'`, baseAt.Add(4*time.Hour).UnixMilli())
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, baseAt.Add(4*time.Hour+time.Minute).UnixMilli(), f.runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, baseAt.Add(4*time.Hour+time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL`, blocked2.ID, stuckCauseBlockerWait); n != 1 {
+			t.Fatalf("expected blocker_wait event resolved after PR merged, got %d", n)
+		}
+	})
+}

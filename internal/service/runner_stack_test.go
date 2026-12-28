@@ -56,6 +56,9 @@ func TestStackStartsOnGreenBlockerLimitsDepthAndStopsOnClose(t *testing.T) {
 			t.Fatal("expected blocked issue to wait when agents_stack is off")
 		}
 
+		// Keep PR #1 open (not auto-merged) so step 2 cannot merge before it, maxStackDepth=3
+		// includes step 1, and closing PR #1 below genuinely closes an unmerged pull request.
+		e.sql(`UPDATE agent_pulls SET opened_by_kura = FALSE WHERE repo_id = ? AND pr_number = ?`, repoID, pr1.Number)
 		// Enable agents_stack on a legacy project (auto-merge without reviewer).
 		e.sql(`UPDATE projects SET agents_merge_reviewed = FALSE WHERE id = ?`, e.p.ID)
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
@@ -677,5 +680,334 @@ func TestStackLowerMergedIntoNonDefaultWaits(t *testing.T) {
 		if e.count(`SELECT COUNT(*) FROM runner_git_actions WHERE pr_number = ? AND kind = 'retarget' AND state = 'queued'`, pr3.Number) != 1 {
 			t.Fatal("expected Step 3 to retarget once Step 1 merged into main")
 		}
+	})
+}
+
+func TestBlockerMergedPRsAndReasonExemptions(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 4, MaxMinutes: 60, Enabled: true,
+		}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+		reviewStatus := e.p.status("In Review")
+		doneStatus := e.p.status("Done")
+
+		mkAgentPR := func(title string) (IssueDetail, RunnerJob, RunnerPullRequestOutput) {
+			is := e.issue(title, IssueInput{AssigneeID: &f.bot.UserID})
+			rj := f.handoffOne("inst-1")
+			repo.Branch(rj.Repo.Branch, "main")
+			h := repo.Commit(rj.Repo.Branch, "bot", title)
+			pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+				Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: h, Title: is.Key + " " + title, Body: "Done",
+			}))(t)
+			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+			return is, rj, pr
+		}
+		rawDetail := func(jobID string) string {
+			var d string
+			e.ok(e.DB.Q().Get(ctx, &d, `SELECT detail FROM agent_jobs WHERE id = ?`, jobID))
+			return d
+		}
+		pollNow := func() RunnerPollOutput {
+			in := RunnerPollInput{Instance: "inst-1", Version: "2.5.0", Platform: "darwin/arm64", Free: 4}
+			_, seq, replaced, err := f.beginPoll(ctx, f.ra, in, "{}")
+			e.ok(err)
+			out, _, _, err := f.pollStep(ctx, f.ra, seq, replaced, in, nil)
+			e.ok(err)
+			return out
+		}
+
+		// 1. Blocker with merged PR still in "In Review" releases waiting first-start job after ReadGitRepos.
+		bMerged, _, bMergedPR := mkAgentPR("Merged blocker")
+		must(e.UpdateIssue(ctx, e.owner, bMerged.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		w1 := e.issue("Waits on merged", IssueInput{AssigneeID: &f.bot.UserID})
+		must(e.LinkIssue(ctx, e.owner, bMerged.ID, "blocks", w1.ID))(t)
+		if d := must(e.Job(ctx, e.owner, f.jobID(w1.ID)))(t).Detail; d != waitBlocker {
+			t.Fatalf("expected w1 waiting while blocker PR open, got %q", d)
+		}
+		// Keep the runner online so e.Job returns the stored wait detail instead of "Runner Box is away".
+		if got := pollNow(); len(got.Jobs) != 0 {
+			t.Fatalf("expected w1 held while blocker PR open, got %+v", got.Jobs)
+		}
+		repo.Merge(bMergedPR.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		var w1Detail string
+		e.ok(e.DB.Q().Get(ctx, &w1Detail, `SELECT detail FROM agent_jobs WHERE id = ?`, f.jobID(w1.ID)))
+		if w1Detail != "" {
+			t.Fatalf("expected w1 cleared once blocker PR merged (even in review), got %q", w1Detail)
+		}
+		rjW1 := f.handoffOne("inst-1")
+		if rjW1.Issue.ID != w1.ID {
+			t.Fatalf("expected w1 handed off after blocker PR merge, got %+v", rjW1.Issue)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjW1.ID, RunnerEndInput{Attempt: rjW1.Attempt, Outcome: "done"}))
+
+		// 2. Blocker with one merged PR and one open PR still holds; unlinking open PR releases it, relinking holds again.
+		bTwo, _, bTwoPR1 := mkAgentPR("Two PR blocker")
+		nowMs := fake.Now().UnixMilli()
+		bTwoPR2ID := store.NewID()
+		e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, changed_at, created_at)
+			VALUES (?, ?, 901, 'Second open PR', 'https://github.com/nova-works/rocket/pull/901', 'alice', FALSE, FALSE, FALSE, 'feat/two-2', 'main', 'aaa1111', 'open', ?, ?)`,
+			bTwoPR2ID, repoID, nowMs, nowMs)
+		e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, created_at) VALUES (?, ?, 'hand', TRUE, ?)`,
+			bTwoPR2ID, bTwo.ID, nowMs)
+		repo.Merge(bTwoPR1.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		w2 := e.issue("Waits on two PRs", IssueInput{AssigneeID: &f.bot.UserID})
+		must(e.LinkIssue(ctx, e.owner, bTwo.ID, "blocks", w2.ID))(t)
+		if d := must(e.Job(ctx, e.owner, f.jobID(w2.ID)))(t).Detail; d != waitBlocker {
+			t.Fatalf("expected w2 held while second PR is open, got %q", d)
+		}
+		// Unlinking the open PR leaves only the merged PR -> w2 becomes ready.
+		e.ok(e.UnlinkChange(ctx, e.owner, bTwoPR2ID, bTwo.ID))
+		if d := rawDetail(f.jobID(w2.ID)); d != "" {
+			t.Fatalf("expected w2 ready after open PR unlinked, got %q", d)
+		}
+		// Relinking the open PR puts w2 back on waitBlocker.
+		must(e.LinkChange(ctx, e.owner, bTwoPR2ID, bTwo.ID))(t)
+		if d := rawDetail(f.jobID(w2.ID)); d != waitBlocker {
+			t.Fatalf("expected w2 back on waitBlocker after open PR relinked, got %q", d)
+		}
+
+		// 3. Blocker without any PR and blocker with only closed (unmerged) PR still hold.
+		bNoPR := e.issue("No PR blocker", IssueInput{})
+		wNoPR := e.issue("Waits on no PR", IssueInput{AssigneeID: &f.bot.UserID})
+		must(e.LinkIssue(ctx, e.owner, bNoPR.ID, "blocks", wNoPR.ID))(t)
+		if d := rawDetail(f.jobID(wNoPR.ID)); d != waitBlocker {
+			t.Fatalf("expected blocker without PR to hold, got %q", d)
+		}
+		bClosed := e.issue("Closed PR blocker", IssueInput{})
+		bClosedID := store.NewID()
+		e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, changed_at, created_at)
+			VALUES (?, ?, 902, 'Closed PR', 'https://github.com/nova-works/rocket/pull/902', 'alice', FALSE, FALSE, FALSE, 'feat/closed', 'main', 'bbb1111', 'closed', ?, ?)`,
+			bClosedID, repoID, nowMs, nowMs)
+		e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, created_at) VALUES (?, ?, 'hand', TRUE, ?)`,
+			bClosedID, bClosed.ID, nowMs)
+		wClosed := e.issue("Waits on closed PR", IssueInput{AssigneeID: &f.bot.UserID})
+		must(e.LinkIssue(ctx, e.owner, bClosed.ID, "blocks", wClosed.ID))(t)
+		if d := rawDetail(f.jobID(wClosed.ID)); d != waitBlocker {
+			t.Fatalf("expected blocker with only closed PR to hold, got %q", d)
+		}
+
+		// 4. Human PR in git_change_issues: moves=false (mention) holds, moves=true merged releases, removed=true holds.
+		bHuman := e.issue("Human PR blocker", IssueInput{})
+		hPRID := store.NewID()
+		e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, merged_at, changed_at, created_at)
+			VALUES (?, ?, 903, 'Human merged PR', 'https://github.com/nova-works/rocket/pull/903', 'alice', FALSE, FALSE, FALSE, 'feat/human', 'main', 'ccc1111', 'merged', ?, ?, ?)`,
+			hPRID, repoID, nowMs, nowMs, nowMs)
+		e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, removed, created_at) VALUES (?, ?, 'text', FALSE, FALSE, ?)`,
+			hPRID, bHuman.ID, nowMs)
+		wHuman := e.issue("Waits on human PR", IssueInput{AssigneeID: &f.bot.UserID})
+		must(e.LinkIssue(ctx, e.owner, bHuman.ID, "blocks", wHuman.ID))(t)
+		if d := rawDetail(f.jobID(wHuman.ID)); d != waitBlocker {
+			t.Fatalf("expected mention-only (moves=false) merged PR to keep holding, got %q", d)
+		}
+		e.sql(`UPDATE git_change_issues SET moves = TRUE WHERE change_id = ? AND issue_id = ?`, hPRID, bHuman.ID)
+		e.ok(e.refreshIssueWaitTx(ctx, wHuman.ID))
+		if d := rawDetail(f.jobID(wHuman.ID)); d != "" {
+			t.Fatalf("expected moving human merged PR to release blocker, got %q", d)
+		}
+		e.ok(e.UnlinkChange(ctx, e.owner, hPRID, bHuman.ID))
+		if d := rawDetail(f.jobID(wHuman.ID)); d != waitBlocker {
+			t.Fatalf("expected removed PR link to hold again, got %q", d)
+		}
+
+		// 5. Blocker merged into a non-default branch holds until the base PR lands on main, then refreshes automatically.
+		bBase, _, bBasePR := mkAgentPR("Base PR")
+		bUpper := e.issue("Stacked blocker", IssueInput{AssigneeID: &f.bot.UserID})
+		rjUp := f.handoffOne("inst-1")
+		repo.Branch(rjUp.Repo.Branch, "main")
+		hUp := repo.Commit(rjUp.Repo.Branch, "bot", "Upper")
+		bUpperPR := must(e.RunnerPullRequest(ctx, f.ra, rjUp.ID, RunnerPullRequestInput{
+			Attempt: rjUp.Attempt, Branch: rjUp.Repo.Branch, Head: hUp, Title: bUpper.Key + " Upper", Body: "Done",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjUp.ID, RunnerEndInput{Attempt: rjUp.Attempt, Outcome: "done"}))
+		e.sql(`UPDATE git_changes SET base = ? WHERE repo_id = ? AND number = ?`,
+			func() string {
+				var br string
+				e.ok(e.DB.Q().Get(ctx, &br, `SELECT branch FROM git_changes WHERE repo_id = ? AND number = ?`, repoID, bBasePR.Number))
+				return br
+			}(), repoID, bUpperPR.Number)
+		repo.Merge(bUpperPR.Number, "squash")
+		e.sql(`UPDATE git_changes SET state = 'merged', merged_at = ? WHERE repo_id = ? AND number = ?`, nowMs, repoID, bUpperPR.Number)
+		wLanded := e.issue("Waits on landed stack", IssueInput{AssigneeID: &f.bot.UserID})
+		must(e.LinkIssue(ctx, e.owner, bUpper.ID, "blocks", wLanded.ID))(t)
+		if d := rawDetail(f.jobID(wLanded.ID)); d != waitBlocker {
+			t.Fatalf("expected wLanded held while stacked blocker not yet in main, got %q", d)
+		}
+		// pollStep over-approximation may pick wLanded, but handoff must still refuse it!
+		if got := pollNow(); len(got.Jobs) != 0 {
+			for _, j := range got.Jobs {
+				if j.Issue.ID == wLanded.ID {
+					t.Fatalf("expected wLanded refused by handoff while not landed in main, got %+v", j)
+				}
+			}
+		}
+		_ = bBase
+		repo.Merge(bBasePR.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if d := rawDetail(f.jobID(wLanded.ID)); d != "" {
+			t.Fatalf("expected wLanded cleared once base PR merged into main, got %q", d)
+		}
+		rjLanded := f.handoffOne("inst-1")
+		if rjLanded.Issue.ID != wLanded.ID {
+			t.Fatalf("expected wLanded handed off once stack landed in main, got %+v", rjLanded.Issue)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjLanded.ID, RunnerEndInput{Attempt: rjLanded.Attempt, Outcome: "done"}))
+
+		// 6. Exempt reasons (review, review_changes, ci, conflict, pr_comment) and queued resume with such an input
+		// never wait on an open blocker and never take its green branch as base when agents_stack is on.
+		reviewer := e.runnerAgent(e.owner, "RevBot")
+		must(e.SetAgentSetup(ctx, e.owner, reviewer.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 4, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsStack: ptr(true), AgentsReviewerID: &reviewer.UserID}))(t)
+		bGreen, bGreenRJ, _ := mkAgentPR("Green open blocker")
+		sG := repo.AddCheckSuite(repo.BranchHead(bGreenRJ.Repo.Branch), "completed", "success")
+		repo.AddCheckRun(sG, "ci", "completed", "success", "")
+		repo.Build(repo.BranchHead(bGreenRJ.Repo.Branch), "SUCCESS")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+
+		for _, reason := range []string{jobReasonReview, jobReasonReviewChanges, "ci", "conflict", jobReasonPRComment} {
+			isEx := e.issue("Exempt "+reason, IssueInput{})
+			agID := f.bot.UserID
+			if reason == jobReasonReview {
+				agID = reviewer.UserID
+			} else {
+				e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, f.bot.UserID, isEx.ID)
+			}
+			must(e.LinkIssue(ctx, e.owner, bGreen.ID, "blocks", isEx.ID))(t)
+			jID := "j-ex-" + reason
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+				VALUES (?, ?, ?, ?, ?, 'codex', ?, 'queued', 0, '', ?)`,
+				jID, agID, isEx.ID, e.p.ID, f.runner.ID, reason, nowMs)
+			e.ok(e.refreshIssueWaitTx(ctx, isEx.ID))
+			if d := rawDetail(jID); d != "" {
+				t.Fatalf("expected reason %q not waiting on blocker, got %q", reason, d)
+			}
+			e.sql(`DELETE FROM agent_jobs WHERE state = 'queued' AND id <> ?`, jID)
+			pEx := f.poll("inst-1", nil, 1)
+			if len(pEx.Jobs) != 1 {
+				var st, det, wc string
+				_ = e.DB.Q().Get(ctx, &st, `SELECT state FROM agent_jobs WHERE id = ?`, jID)
+				_ = e.DB.Q().Get(ctx, &det, `SELECT detail FROM agent_jobs WHERE id = ?`, jID)
+				_ = e.DB.Q().Get(ctx, &wc, `SELECT wait_cause FROM agent_jobs WHERE id = ?`, jID)
+				t.Fatalf("expected exempt reason %q job %s handed off, got %d (state=%s detail=%q wait_cause=%q)", reason, jID, len(pEx.Jobs), st, det, wc)
+			}
+			rjEx := pEx.Jobs[0]
+			f.poll("inst-1", []RunnerRunningRef{{Job: rjEx.ID, Attempt: rjEx.Attempt}}, 1)
+			if rjEx.ID != jID {
+				t.Fatalf("expected exempt job %s handed off, got %s", jID, rjEx.ID)
+			}
+			if rjEx.Repo != nil && rjEx.Repo.BaseBranch != "" {
+				t.Fatalf("expected exempt reason %q not to adopt blocker base branch, got %q", reason, rjEx.Repo.BaseBranch)
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, rjEx.ID, RunnerEndInput{Attempt: rjEx.Attempt, Outcome: "done"}))
+		}
+
+		// 7. Hand-over resume job still waits while blocker holds, starts at merge, AND skips waiting if given a conflict input.
+		bRes, _, bResPR := mkAgentPR("Resume blocker")
+		isRes := e.issue("Resume work", IssueInput{AssigneeID: &f.bot.UserID})
+		rjRes := f.handoffOne("inst-1")
+		must(e.LinkIssue(ctx, e.owner, bRes.ID, "blocks", isRes.ID))(t)
+		pResAck := f.poll("inst-1", []RunnerRunningRef{{Job: rjRes.ID, Attempt: rjRes.Attempt}}, 1)
+		for _, g := range pResAck.Inputs {
+			var ids []string
+			for _, it := range g.Items {
+				ids = append(ids, it.ID)
+			}
+			if len(ids) > 0 {
+				e.ok(e.RunnerInputs(ctx, f.ra, g.Job, RunnerInputsAck{Delivered: ids}))
+			}
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjRes.ID, RunnerEndInput{Attempt: rjRes.Attempt, Outcome: "done"}))
+		var resumeJobID string
+		e.ok(e.DB.Q().Get(ctx, &resumeJobID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND state = 'queued' AND reason = 'resume'`, isRes.ID))
+		if d := rawDetail(resumeJobID); d != waitBlocker {
+			t.Fatalf("expected hand-over resume job waiting on blocker, got %q", d)
+		}
+		repo.Merge(bResPR.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if d := rawDetail(resumeJobID); d != "" {
+			t.Fatalf("expected resume job unblocked once blocker PR merged, got %q", d)
+		}
+
+		// Queued resume job receiving an undelivered conflict input ignores open blockers and skips blocker base.
+		isInp := e.issue("Resume with conflict input", IssueInput{})
+		e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, f.bot.UserID, isInp.ID)
+		must(e.LinkIssue(ctx, e.owner, bGreen.ID, "blocks", isInp.ID))(t)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+			VALUES ('j-res-inp', ?, ?, ?, ?, 'codex', 'resume', 'queued', 0, ?, ?)`,
+			f.bot.UserID, isInp.ID, e.p.ID, f.runner.ID, waitBlocker, nowMs)
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, created_at) VALUES ('inp-conf', 'j-res-inp', 'conflict', 'Resolve', ?)`, nowMs)
+		e.ok(e.refreshIssueWaitTx(ctx, isInp.ID))
+		if d := rawDetail("j-res-inp"); d != "" {
+			t.Fatalf("expected resume job with undelivered conflict input cleared, got %q", d)
+		}
+		e.sql(`DELETE FROM agent_jobs WHERE state = 'queued' AND id <> 'j-res-inp'`)
+		rjInp := f.handoffOne("inst-1")
+		if rjInp.ID != "j-res-inp" || (rjInp.Repo != nil && rjInp.Repo.BaseBranch != "") {
+			t.Fatalf("expected j-res-inp started without blocker base, got id=%s repo=%+v", rjInp.ID, rjInp.Repo)
+		}
+		e.ok(e.RunnerInputs(ctx, f.ra, rjInp.ID, RunnerInputsAck{Delivered: []string{"inp-conf"}}))
+		e.ok(e.RunnerEnd(ctx, f.ra, rjInp.ID, RunnerEndInput{Attempt: rjInp.Attempt, Outcome: "done"}))
+
+		// Clear the reviewer after step 6 so step 8 does not queue automatic review jobs alongside stack handoffs.
+		e.sql(`UPDATE projects SET agents_reviewer_id = NULL WHERE id = ?`, e.p.ID)
+		// 8. Stack depth walk ignores merged blockers, and multiple blockers ignore merged ones.
+		isM1, _, m1PR := mkAgentPR("Stack merged root")
+		repo.Merge(m1PR.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		// isM1 is merged but NOT resolved; isS2 is blocked by isM1 and has open green PR.
+		isS2, s2RJ, _ := mkAgentPR("Stack step 2")
+		sS2 := repo.AddCheckSuite(repo.BranchHead(s2RJ.Repo.Branch), "completed", "success")
+		repo.AddCheckRun(sS2, "ci", "completed", "success", "")
+		repo.Build(repo.BranchHead(s2RJ.Repo.Branch), "SUCCESS")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		must(e.LinkIssue(ctx, e.owner, isM1.ID, "blocks", isS2.ID))(t)
+
+		// isS3 blocked by BOTH isM1 (merged) and isS2 (open green) -> only isS2 holds -> stacks on isS2!
+		isS3 := e.issue("Stack step 3", IssueInput{AssigneeID: &f.bot.UserID})
+		must(e.LinkIssue(ctx, e.owner, isM1.ID, "blocks", isS3.ID))(t)
+		must(e.LinkIssue(ctx, e.owner, isS2.ID, "blocks", isS3.ID))(t)
+		e.ok(e.refreshIssueWaitTx(ctx, isS3.ID))
+		rjS3 := f.handoffOne("inst-1")
+		if rjS3.Issue.ID != isS3.ID || rjS3.Repo == nil || rjS3.Repo.BaseBranch != s2RJ.Repo.Branch {
+			t.Fatalf("expected isS3 to ignore merged isM1 and stack on isS2 (%s), got %+v", s2RJ.Repo.Branch, rjS3.Repo)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjS3.ID, RunnerEndInput{Attempt: rjS3.Attempt, Outcome: "done"}))
+		// Depth walk check: isM1 (merged) -> isS2 (open green) -> isS3d (open green) -> isS4d (open green) -> isS5d waits at depth 3.
+		isS3d, s3dRJ, _ := mkAgentPR("Depth step 3")
+		sS3d := repo.AddCheckSuite(repo.BranchHead(s3dRJ.Repo.Branch), "completed", "success")
+		repo.AddCheckRun(sS3d, "ci", "completed", "success", "")
+		repo.Build(repo.BranchHead(s3dRJ.Repo.Branch), "SUCCESS")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		must(e.LinkIssue(ctx, e.owner, isS2.ID, "blocks", isS3d.ID))(t)
+		isS4d := e.issue("Depth step 4", IssueInput{AssigneeID: &f.bot.UserID})
+		must(e.LinkIssue(ctx, e.owner, isS3d.ID, "blocks", isS4d.ID))(t)
+		e.ok(e.refreshIssueWaitTx(ctx, isS4d.ID))
+		rjS4d := f.handoffOne("inst-1")
+		if rjS4d.Issue.ID != isS4d.ID || rjS4d.Repo == nil || rjS4d.Repo.BaseBranch != s3dRJ.Repo.Branch {
+			t.Fatalf("expected depth walk to skip merged isM1 so isS4d stacks on isS3d (%s), got %+v", s3dRJ.Repo.Branch, rjS4d.Repo)
+		}
+		_ = doneStatus
 	})
 }

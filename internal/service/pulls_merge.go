@@ -392,7 +392,7 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return err
 	}
 	jobID := store.NewID()
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, reviewerMain)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, reviewerMain, jobReasonReview)
 	if err != nil {
 		return err
 	}
@@ -717,6 +717,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 
 	doneAt := s.clock().UnixMilli()
 	var visit gitVisit
+	var mergedChangeID string
 	if err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
 			return err
@@ -734,6 +735,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 		}
 		var change Change
 		if err := q.Get(ctx, &change, `SELECT * FROM git_changes WHERE repo_id = ? AND number = ?`, repo.ID, pr.Number); err == nil {
+			mergedChangeID = change.ID
 			was := change.State
 			change.State = github.Merged
 			change.MergedAt = &doneAt
@@ -786,6 +788,9 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	}
 	if len(visit.projects) > 0 {
 		_ = s.moveIssues(ctx, &visit)
+	}
+	if err := s.refreshBlockedJobsForChangeIDs(ctx, repo.ID, []blockerPRChange{{changeID: mergedChangeID, number: pr.Number, branch: pr.Branch}}, []string{is.ID}); err != nil {
+		s.Log.Warn("failed to refresh blocked jobs after merge", "repo", repo.Name, "pr", pr.Number, "err", err)
 	}
 	if err := s.notifyDeferredUnpushedAfterMerge(ctx, repo.ID, is.ID, pr.Branch); err != nil {
 		s.Log.Warn("failed to notify deferred unpushed commits after merge", "repo", repo.Name, "pr", pr.Number, "err", err)
@@ -1128,7 +1133,7 @@ func (s *Service) handleAgentPullTransitions(ctx context.Context, v *gitVisit) e
 					return err
 				}
 				jobID := store.NewID()
-				waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, *last.AgentID)
+				waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, *last.AgentID, "resume")
 				if err != nil {
 					return err
 				}

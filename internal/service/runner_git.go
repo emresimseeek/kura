@@ -646,7 +646,7 @@ func (s *Service) requeuePermissionJobs(ctx context.Context, q *store.Q, account
 		if j.IssueID == nil || j.State != jobWaiting || j.WaitCause != waitCausePermissions {
 			continue
 		}
-		waitDetail, err := jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "", deref(j.AgentID))
+		waitDetail, err := jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "", deref(j.AgentID), j.Reason)
 		if err != nil {
 			return err
 		}
@@ -1568,6 +1568,9 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		return s.askGitRepo(ctx, q, target.RepoID, false)
 	})
 	if err != nil {
+		return RunnerPullRequestOutput{}, err
+	}
+	if err := s.refreshBlockedJobsForIssuesTx(ctx, []string{issueID}); err != nil {
 		return RunnerPullRequestOutput{}, err
 	}
 	return RunnerPullRequestOutput{Number: pr.Number, URL: pr.URL}, nil
@@ -2556,6 +2559,9 @@ func (s *Service) wakeAgentForPRIssue(ctx context.Context, q *store.Q, p Project
 			store.NewID(), jobID, kind, eventKey, body, now); err != nil {
 			return err
 		}
+		if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
+			return err
+		}
 		if err := s.publishJob(ctx, q, jobID, is.ID, p.ID, "job.changed", nil); err != nil {
 			return err
 		}
@@ -2570,7 +2576,7 @@ func (s *Service) wakeAgentForPRIssue(ctx context.Context, q *store.Q, p Project
 	if err != nil || n == 0 {
 		return err
 	}
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, agentID)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, agentID, kind)
 	if err != nil {
 		return err
 	}

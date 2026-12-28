@@ -484,7 +484,7 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 	}
 	now := s.clock().UnixMilli()
 	jobID := store.NewID()
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, reviewerMain)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, reviewerMain, jobReasonReview)
 	if err != nil {
 		return err
 	}
@@ -796,7 +796,7 @@ func (s *Service) wakeAuthorForChanges(ctx context.Context, q *store.Q, p Projec
 	}
 	if len(open) > 0 {
 		if open[0].State == jobWaiting {
-			waitDetail, err := jobWaitReasonFor(ctx, q, open[0].ID, is.ID, is.StatusID, authorMain)
+			waitDetail, err := jobWaitReasonFor(ctx, q, open[0].ID, is.ID, is.StatusID, authorMain, jobReasonReviewChanges)
 			if err != nil {
 				return err
 			}
@@ -818,6 +818,9 @@ func (s *Service) wakeAuthorForChanges(ctx context.Context, q *store.Q, p Projec
 		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, created_at", store.NewID(), open[0].ID, jobReasonReviewChanges, now); err != nil {
 			return err
 		}
+		if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
+			return err
+		}
 		if err := s.publishJob(ctx, q, open[0].ID, is.ID, p.ID, "job.changed", nil); err != nil {
 			return err
 		}
@@ -825,7 +828,7 @@ func (s *Service) wakeAuthorForChanges(ctx context.Context, q *store.Q, p Projec
 		return nil
 	}
 	jobID := store.NewID()
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, authorMain)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, authorMain, jobReasonReviewChanges)
 	if err != nil {
 		return err
 	}

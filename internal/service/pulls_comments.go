@@ -309,7 +309,7 @@ func (s *Service) handlePRCommentMessage(ctx context.Context, repoID string, m g
 			}
 		} else {
 			jobID = store.NewID()
-			waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, agentID)
+			waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, agentID, jobReasonPRComment)
 			if err != nil {
 				return err
 			}
@@ -357,6 +357,11 @@ func (s *Service) handlePRCommentMessage(ctx context.Context, repoID string, m g
 			}
 		default:
 			return err
+		}
+		if len(open) > 0 {
+			if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
+				return err
+			}
 		}
 		return s.publishJob(ctx, q, jobID, is.ID, p.ID, "job.changed", nil)
 	})
