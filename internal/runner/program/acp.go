@@ -686,7 +686,7 @@ func (s *acpSession) handshake(ctx context.Context) error {
 			first = s.spec.Instructions + "\n\n" + first
 		}
 		s.sendMu.Lock()
-		err := s.launchPromptLocked(sid, first)
+		err := s.launchPromptLocked(sid, first, nil)
 		s.sendMu.Unlock()
 		if err != nil {
 			return fmt.Errorf("%s session/prompt: %w", s.cfg.name, err)
@@ -830,7 +830,7 @@ func (s *acpSession) Send(ctx context.Context, text string) (bool, error) {
 	}
 	if s.activePrompts > 0 {
 		if s.cfg.steer {
-			err := s.launchPromptLocked(sid, text)
+			err := s.launchPromptLocked(sid, text, nil)
 			s.sendMu.Unlock()
 			if err != nil {
 				return false, err
@@ -843,7 +843,8 @@ func (s *acpSession) Send(ctx context.Context, text string) (bool, error) {
 		s.sendMu.Unlock()
 		return false, nil
 	}
-	if err := s.launchPromptLocked(sid, text); err != nil {
+	ready := make(chan struct{})
+	if err := s.launchPromptLocked(sid, text, ready); err != nil {
 		s.sendMu.Unlock()
 		return false, err
 	}
@@ -853,10 +854,11 @@ func (s *acpSession) Send(ctx context.Context, text string) (bool, error) {
 		Body: redactSecrets(text, s.secrets),
 		At:   time.Now(),
 	})
+	close(ready)
 	return false, nil
 }
 
-func (s *acpSession) launchPromptLocked(sid, text string) error {
+func (s *acpSession) launchPromptLocked(sid, text string, inputReady <-chan struct{}) error {
 	_, ch, err := s.rpc.sendRequest("session/prompt", map[string]any{
 		"sessionId": sid,
 		"prompt":    []map[string]any{{"type": "text", "text": text}},
@@ -866,7 +868,7 @@ func (s *acpSession) launchPromptLocked(sid, text string) error {
 	}
 	s.activePrompts++
 	s.promptsWG.Add(1)
-	go s.awaitPrompt(sid, ch)
+	go s.awaitPrompt(sid, ch, inputReady)
 	return nil
 }
 
@@ -881,9 +883,12 @@ type acpPromptResponse struct {
 	} `json:"usage"`
 }
 
-func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
+func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult, inputReady <-chan struct{}) {
 	defer s.promptsWG.Done()
 	res := <-ch
+	if inputReady != nil {
+		<-inputReady
+	}
 	now := time.Now()
 	failed := false
 	detail := ""
@@ -933,10 +938,12 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 	s.activePrompts--
 	remainingActive := s.activePrompts
 	var launchedText string
+	var nextReady chan struct{}
 	if remainingActive == 0 && !s.finished && !s.stopping.Load() && !failed && len(s.queue) > 0 {
 		next := s.queue[0]
 		s.queue = s.queue[1:]
-		if err := s.launchPromptLocked(sid, next); err != nil {
+		ready := make(chan struct{})
+		if err := s.launchPromptLocked(sid, next, ready); err != nil {
 			// Failed to write the popped item: put it back at the front so Undelivered reports it.
 			s.queue = append([]string{next}, s.queue...)
 			s.mu.Lock()
@@ -947,17 +954,21 @@ func (s *acpSession) awaitPrompt(sid string, ch <-chan rpcResult) {
 			s.mu.Unlock()
 		} else {
 			launchedText = next
+			nextReady = ready
 		}
 		remainingActive = s.activePrompts
 	}
 	s.sendMu.Unlock()
 
-	if launchedText != "" {
-		s.events.emit(Event{
-			Kind: InputRead,
-			Body: redactSecrets(launchedText, s.secrets),
-			At:   now,
-		})
+	if nextReady != nil {
+		if launchedText != "" {
+			s.events.emit(Event{
+				Kind: InputRead,
+				Body: redactSecrets(launchedText, s.secrets),
+				At:   now,
+			})
+		}
+		close(nextReady)
 	}
 
 	s.mu.Lock()

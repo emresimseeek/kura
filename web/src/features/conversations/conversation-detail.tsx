@@ -44,6 +44,7 @@ import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { formatClockTime, formatDateTime, formatRelative } from "@/lib/format";
 import { personName } from "@/lib/person";
+import { copyShortLink } from "@/lib/short-link";
 import { cn } from "@/lib/utils";
 import { conversationSenderLabel } from "./conversation-list";
 
@@ -67,13 +68,11 @@ export function ConversationHeaderActions({
   workspaceSlug: string;
   issue: ConversationIssue | null;
 }) {
-  const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      toast.success(t("common.copied"));
-    } catch {
-      toast.error(t("common.copyFailed"));
-    }
+  const copyLink = () => {
+    void copyShortLink(window.location.pathname + window.location.search).then((copied) => {
+      if (copied) toast.success(t("common.copied"));
+      else toast.error(t("common.copyFailed"));
+    });
   };
   return (
     <RowMenu label={t("conversations.actions.more")}>
