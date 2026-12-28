@@ -263,15 +263,16 @@ type JobAgent struct {
 
 // JobRepo describes the repository and branch for a job.
 type JobRepo struct {
-	Name            string `json:"name"`
-	GitHubID        int64  `json:"github_id,omitempty"`
-	CloneURL        string `json:"clone_url"`
-	DefaultBranch   string `json:"default_branch"`
-	BaseBranch      string `json:"base_branch,omitempty"`
-	Branch          string `json:"branch"`
-	MergeDefault    bool   `json:"merge_default,omitempty"`
-	Private         *bool  `json:"private,omitempty"`
-	ExpectNewBranch bool   `json:"expect_new_branch,omitempty"`
+	Name            string   `json:"name"`
+	GitHubID        int64    `json:"github_id,omitempty"`
+	CloneURL        string   `json:"clone_url"`
+	DefaultBranch   string   `json:"default_branch"`
+	BaseBranch      string   `json:"base_branch,omitempty"`
+	Branch          string   `json:"branch"`
+	MergeDefault    bool     `json:"merge_default,omitempty"`
+	Private         *bool    `json:"private,omitempty"`
+	ExpectNewBranch bool     `json:"expect_new_branch,omitempty"`
+	PushedHeadSHAs  []string `json:"pushed_head_shas,omitempty"`
 }
 
 func (r *JobRepo) isPrivate() bool {

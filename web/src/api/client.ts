@@ -106,11 +106,20 @@ async function request<T>(
   return (await requestWithHeaders<T>(method, path, init, part)).data;
 }
 
-function send<T>(method: string, path: string, body?: unknown, change?: Change): Promise<T> {
-  const init: RequestInit =
-    body === undefined
-      ? {}
-      : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+function send<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  change?: Change,
+  signal?: AbortSignal,
+): Promise<T> {
+  const init: RequestInit = {
+    ...(body !== undefined && {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+    ...(signal && { signal }),
+  };
   return request<T>(method, path, init, change);
 }
 
@@ -123,8 +132,8 @@ export const api = {
     request<T>("GET", withQuery(path, query), { signal }),
   getWithHeaders: <T>(path: string, query?: object, signal?: AbortSignal) =>
     requestWithHeaders<T>("GET", withQuery(path, query), { signal }),
-  post: <T = void>(path: string, body?: unknown, change?: Change) =>
-    send<T>("POST", path, body, change),
+  post: <T = void>(path: string, body?: unknown, change?: Change, signal?: AbortSignal) =>
+    send<T>("POST", path, body, change, signal),
   patch: <T = void>(path: string, body: unknown, change?: Change) =>
     send<T>("PATCH", path, body, change),
   put: <T = void>(path: string, body?: unknown) => send<T>("PUT", path, body),

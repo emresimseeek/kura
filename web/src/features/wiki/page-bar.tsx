@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import type { Page, PageNode } from "@/api/types";
 import { usePages, useWatchPage } from "@/api/wiki";
 import { IconButton } from "@/components/icon-button";
+import { ShareButton } from "@/components/share-button";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -51,6 +52,7 @@ export function PageBar({ page, treeButton, onHistory, onPublish, publishing }: 
           <IconButton label={t("wiki.history.open")} onClick={onHistory}>
             <History aria-hidden="true" />
           </IconButton>
+          <ShareButton path={`/p/${page.id}`} className="bar-extra" />
           {page.deleted_at === null && <PageActions page={page} current size="icon-sm" />}
           {onPublish && (
             // Narrow, the title needs that room more.

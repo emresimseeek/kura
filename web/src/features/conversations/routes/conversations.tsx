@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { MessagesSquare, SlidersHorizontal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAccount } from "@/api/account";
@@ -12,12 +12,14 @@ import { canManageWorkspace } from "@/api/workspaces";
 import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { IconButton } from "@/components/icon-button";
+import { ShareButton } from "@/components/share-button";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
 import { readDraft } from "@/lib/drafts";
+import { currentSharePath } from "@/lib/short-link";
 import { cn } from "@/lib/utils";
 import {
   ConversationDetailPane,
@@ -201,6 +203,10 @@ export default function ConversationsRoute() {
   const hasFilters = Boolean(projectFilter || withFilter || fromFilter || toFilter);
   const people = { with: withFilter, from: fromFilter, to: toFilter };
   const mobileDetailOpen = Boolean(selectedId);
+  const sharePath = useLocation({
+    select: (location) => currentSharePath(location.pathname, location.searchStr),
+  });
+  const shareButton = <ShareButton path={sharePath} />;
 
   const filterButton = (
     <Popover open={filterOpen} onOpenChange={setFilterOpen}>
@@ -304,6 +310,7 @@ export default function ConversationsRoute() {
           ]}
           actions={
             <>
+              {shareButton}
               <div className="lg:hidden">
                 <ConversationHeaderActions workspaceSlug={workspace.slug} issue={phoneIssue} />
               </div>
@@ -321,7 +328,15 @@ export default function ConversationsRoute() {
           }
         />
       ) : (
-        <TopBar title={t("conversations.title")} actions={filterButton} />
+        <TopBar
+          title={t("conversations.title")}
+          actions={
+            <>
+              {shareButton}
+              {filterButton}
+            </>
+          }
+        />
       )}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div

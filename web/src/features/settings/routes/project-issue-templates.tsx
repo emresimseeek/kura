@@ -16,8 +16,8 @@ import { TextField } from "@/components/text-field";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { copyText } from "@/lib/clipboard";
 import { errorMessage } from "@/lib/errors";
+import { copyShortLink } from "@/lib/short-link";
 import { Form, Modal } from "../components/form";
 import { Loaded, Rows } from "../components/layout";
 import { useManage } from "../project/use-manage";
@@ -35,11 +35,12 @@ export default function ProjectIssueTemplatesRoute() {
   const [renaming, setRenaming] = useState<IssueTemplate | null>(null);
   const [removing, setRemoving] = useState<IssueTemplate | null>(null);
 
-  const copyLink = async ({ id }: IssueTemplate) => {
+  const copyLink = ({ id }: IssueTemplate) => {
     const search = new URLSearchParams({ project: project.key, template: id });
-    const address = `${window.location.origin}/w/${workspace.slug}/new?${search}`;
-    if (await copyText(address)) toast.success(t("issues.action.linkCopied"));
-    else toast.error(t("common.copyFailed"));
+    void copyShortLink(`/w/${workspace.slug}/new?${search}`).then((copied) => {
+      if (copied) toast.success(t("issues.action.linkCopied"));
+      else toast.error(t("common.copyFailed"));
+    });
   };
   const setDefault = ({ id, is_default }: IssueTemplate) =>
     update.mutate(

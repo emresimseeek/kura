@@ -89,7 +89,8 @@ type Runner struct {
 	builds *buildManager
 	log    *slog.Logger
 	// worktreeActions holds the IDs of the discard and push actions at work.
-	worktreeActions sync.Map
+	worktreeActions  sync.Map
+	worktreeCloneURL func(repoName string) string
 	// gitActions holds the IDs of program-free follow actions currently running.
 	gitActions sync.Map
 	instance   string
@@ -2486,6 +2487,9 @@ func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 				if rec.RemoteOID == "" {
 					rec.RemoteOID = prev.RemoteOID
 				}
+				if rec.PushedHeadSHA == "" {
+					rec.PushedHeadSHA = prev.PushedHeadSHA
+				}
 				if rec.ProjectID == "" {
 					rec.ProjectID = prev.ProjectID
 				}
@@ -2533,6 +2537,40 @@ func (r *Runner) removeTranscripts(rec worktreeRecord) {
 	for _, tr := range rec.Transcripts {
 		program.RemoveTranscript(tr.Program, r.opts.Dir, rec.ProjectID, wtPath, tr.SessionID)
 	}
+}
+
+func (r *Runner) worktreePushedHead(wtKey string, job Job) string {
+	if job.Repo == nil || wtKey == "" {
+		return ""
+	}
+	wtMap, err := r.readWorktrees()
+	if err != nil {
+		r.wtMu.Lock()
+		rec, ok := r.worktrees[wtKey]
+		r.wtMu.Unlock()
+		if !ok {
+			return ""
+		}
+		return matchingWorktreePushedHead(rec, job)
+	}
+	rec, ok := wtMap[wtKey]
+	if !ok {
+		return ""
+	}
+	return matchingWorktreePushedHead(rec, job)
+}
+
+func matchingWorktreePushedHead(rec worktreeRecord, job Job) string {
+	if rec.Displaced || rec.PushedHeadSHA == "" || job.Repo == nil {
+		return ""
+	}
+	repoID := repo.RepoIdentity(job.Repo.GitHubID, job.Repo.Name)
+	if rec.IssueID != job.Issue.ID ||
+		!repo.SameRepo(rec.RepoID, rec.RepoName, repoID, job.Repo.Name) ||
+		rec.Branch != job.Repo.Branch {
+		return ""
+	}
+	return rec.PushedHeadSHA
 }
 
 func (r *Runner) worktreeConflicts(wtKey string) (string, []string) {
