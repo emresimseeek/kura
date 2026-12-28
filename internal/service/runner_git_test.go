@@ -2340,3 +2340,97 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 		}
 	})
 }
+
+func TestCIJobAttemptLimitLeavesStartedQueuedJobAlone(t *testing.T) {
+	for _, kind := range []string{"limit", "interrupt", "signed_out"} {
+		t.Run(kind, func(t *testing.T) {
+			each(t, func(t *testing.T, e *env) {
+				ctx := t.Context()
+				fake := githubtest.New()
+				e.HTTP = fake.Client()
+				f := e.runnerSetup("Box", worksForOwner)
+				e.clock = fake.Now
+				must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsCIAttempts: ptr(int64(1))}))(t)
+
+				repo := fake.NewRepo("nova-works/rocket-"+kind, true)
+				repo.LogRedirect(true)
+				app := fake.NewApp("nova-works")
+				instID := app.Install(repo)
+				e.connected(app, instID, repo)
+
+				is := e.issue("CI limit with started queued job "+kind, IssueInput{AssigneeID: &f.bot.UserID})
+				curInst := "inst-1"
+				rj := f.handoffOne(curInst)
+				repo.Branch(rj.Repo.Branch, "main")
+				head1 := repo.Commit(rj.Repo.Branch, "bot", "First try")
+				pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+					Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: head1, Title: is.Key + " First try", Body: "",
+				}))(t)
+				e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+
+				// First CI failure (1/1) creates the ci job.
+				suite1 := repo.AddCheckSuite(head1, "completed", "failure")
+				repo.AddCheckRun(suite1, "ci", "completed", "failure", "")
+				e.sql(`UPDATE git_repos SET next_read_at = 0`)
+				e.ok(e.ReadGitRepos(ctx))
+
+				ci := f.handoffOne(curInst)
+				if ci.Reason != "ci" || ci.Attempt != 1 {
+					t.Fatalf("expected ci job on attempt 1, got %+v", ci)
+				}
+				f.poll(curInst, []RunnerRunningRef{{Job: ci.ID, Attempt: ci.Attempt}}, 0)
+
+				// Commit a newer head before the ci job gets requeued.
+				head2 := repo.Commit(rj.Repo.Branch, "bot", "Second try")
+				repo.SetPullHead(pr.Number, head2)
+				e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at)
+					SELECT ?, id, ?, ?, ?, ? FROM git_repos WHERE external_id = ?`, is.ID, pr.Number, head2, f.bot.UserID, fake.Now().UnixMilli(), repo.ID())
+
+				wantReason := "limit"
+				switch kind {
+				case "limit":
+					until := fake.Now().Add(time.Hour).UnixMilli()
+					e.ok(e.RunnerEnd(ctx, f.ra, ci.ID, RunnerEndInput{Attempt: ci.Attempt, Outcome: "limit", Detail: "usage cap", Until: &until}))
+				case "interrupt":
+					wantReason = "resume"
+					curInst = "inst-2"
+					f.poll(curInst, nil, 0)
+				case "signed_out":
+					wantReason = "ci"
+					e.ok(e.RunnerEnd(ctx, f.ra, ci.ID, RunnerEndInput{Attempt: ci.Attempt, Outcome: "signed_out", Detail: "signed out"}))
+				}
+
+				var mid struct {
+					State           string `db:"state"`
+					Reason          string `db:"reason"`
+					IgnoresBlockers bool   `db:"ignores_blockers"`
+					Attempt         int64  `db:"attempt"`
+					HandedAt        *int64 `db:"handed_at"`
+				}
+				e.ok(e.DB.Q().Get(ctx, &mid, `SELECT state, reason, ignores_blockers, attempt, handed_at FROM agent_jobs WHERE id = ?`, ci.ID))
+				if mid.State != jobQueued || mid.Reason != wantReason || !mid.IgnoresBlockers || mid.Attempt != 1 || mid.HandedAt != nil {
+					t.Fatalf("%s: expected queued unhanded job with reason=%s ignores_blockers=true attempt=1, got %+v", kind, wantReason, mid)
+				}
+
+				// CI fails on the newer head while attempts (1/1) are used up: keep the queued job and record a limit event.
+				suite2 := repo.AddCheckSuite(head2, "completed", "failure")
+				repo.AddCheckRun(suite2, "ci", "completed", "failure", "")
+				e.sql(`UPDATE git_repos SET next_read_at = 0`)
+				e.ok(e.ReadGitRepos(ctx))
+
+				var after struct {
+					State  string `db:"state"`
+					Reason string `db:"reason"`
+					Detail string `db:"detail"`
+				}
+				e.ok(e.DB.Q().Get(ctx, &after, `SELECT state, reason, detail FROM agent_jobs WHERE id = ?`, ci.ID))
+				if after.State != jobQueued || after.Reason != wantReason {
+					t.Fatalf("%s: expected queued job untouched by CI attempt limit, got %+v", kind, after)
+				}
+				if n := e.count(`SELECT COUNT(*) FROM agent_pr_events WHERE issue_id = ? AND head_sha = ? AND kind = 'limit' AND job_id = ?`, is.ID, head2, ci.ID); n != 1 {
+					t.Fatalf("%s: expected 1 limit event recorded for head2, got %d", kind, n)
+				}
+			})
+		})
+	}
+}
