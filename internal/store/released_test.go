@@ -78,6 +78,7 @@ var releases = []struct{ version, migration string }{
 	{"2.4.5", "0059_job_unpushed_files"},
 	{"2.4.6", "0060_release_tag_waits"},
 	{"2.5.2", "0061_runner_push_heads"},
+	{"2.5.3", "0063_wake_issue_holders"},
 }
 
 // TestUpgrade brings a filled server of each release to the present version. No

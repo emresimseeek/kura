@@ -1,0 +1,30 @@
+<script>
+(function () {
+  // The frame may only show this page, so Kura opens every other address that somebody clicks.
+  function open(event) {
+    if (event.defaultPrevented || event.button > 1) return;
+    var link = event.composedPath().find(function (node) {
+      return node.matches && node.matches("a[href], area[href]");
+    });
+    if (!link) return;
+    var here = document.baseURI.replace(/#.*$/, "");
+    try {
+      var target = new URL(link.getAttribute("href"), here);
+    } catch (_) {
+      return;
+    }
+    if (!/^(https?|mailto):$/.test(target.protocol) || target.href.replace(/#.*$/, "") === here) return;
+    event.preventDefault();
+    window.parent.postMessage(
+      {
+        type: "kura:open-link",
+        href: target.href,
+        newTab: event.button === 1 || event.ctrlKey || event.metaKey || event.shiftKey,
+      },
+      new URL(here).origin,
+    );
+  }
+  addEventListener("click", open);
+  addEventListener("auxclick", open);
+})();
+</script>

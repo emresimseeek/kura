@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -18,7 +19,9 @@ func TestHTMLPage(t *testing.T) {
 	same(t, "kind", str(page, "kind"), "html")
 
 	resp := w.callers[member].send(t, "GET", "/html-pages/"+id, nil).want(t, 200)
-	same(t, "body", string(resp.body), doc)
+	if !strings.HasPrefix(string(resp.body), doc) {
+		t.Errorf("body = %q, want it to begin with the saved document", resp.body)
+	}
 	same(t, "content-type", resp.header.Get("Content-Type"), "text/html; charset=utf-8")
 	same(t, "nosniff", resp.header.Get("X-Content-Type-Options"), "nosniff")
 	same(t, "cache-control", resp.header.Get("Cache-Control"), "private, no-store")

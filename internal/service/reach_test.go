@@ -300,7 +300,7 @@ func TestConnectionReachAndMemberFields(t *testing.T) {
 		}
 
 		// Project-scoped connectionReach excludes limited keys that cannot reach e.p.ID.
-		projReach := must(e.connectionReach(ctx, e.DB.Q(), []string{progID}, "", e.p.ID, nowMs))(t)
+		projReach := must(e.connectionReach(ctx, e.DB.Q(), []string{progID}, "", e.p.ID, nil, nowMs))(t)
 		if len(projReach[progID]) != 1 || projReach[progID][0].Program != "claude code" {
 			t.Fatalf("project-scoped reach for %s = %+v, want only claude code", e.p.ID, projReach[progID])
 		}
