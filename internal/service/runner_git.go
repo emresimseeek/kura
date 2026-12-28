@@ -447,6 +447,12 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 	)`, rr.ID, issueID, branch, issueID, rr.ID, branch); err != nil {
 		return nil, "", "", err
 	}
+	var pushedHead string
+	if err := q.Get(ctx, &pushedHead, `SELECT pushed_head_sha FROM agent_jobs
+		WHERE issue_id = ? AND (repo_id IS NULL OR repo_id = ?) AND branch = ? AND pushed_head_sha <> ''
+		ORDER BY id DESC LIMIT 1`, issueID, rr.ID, branch); err != nil && !store.NotFound(err) {
+		return nil, "", "", err
+	}
 	return &RunnerJobRepo{
 		Name:            rr.Name,
 		CloneURL:        github.RepoURL(rr.Name) + ".git",
@@ -454,6 +460,7 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 		Branch:          branch,
 		Private:         new(rr.Private),
 		ExpectNewBranch: !hasWork,
+		PushedHeadSHA:   pushedHead,
 	}, rr.ID, branch, nil
 }
 

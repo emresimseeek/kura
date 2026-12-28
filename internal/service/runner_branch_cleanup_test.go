@@ -229,6 +229,64 @@ func TestBranchCleanupCases(t *testing.T) {
 				return is.ID, rj1.Repo.Branch, foreign
 			},
 		},
+		{
+			name:     "merged_pr_after_worktree_push",
+			wantGone: true,
+			setup: func(t *testing.T, e *env, f *runnerFixture, repo *githubtest.Repo) (string, string, string) {
+				is := e.issue("Merged PR after worktree push", IssueInput{AssigneeID: &f.bot.UserID})
+				rj := f.handoffOne("inst-1")
+				repo.Branch(rj.Repo.Branch, "main")
+				head := repo.Commit(rj.Repo.Branch, "bot", "Initial commit")
+				pr := must(e.RunnerPullRequest(t.Context(), f.ra, rj.ID, RunnerPullRequestInput{
+					Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: head, Title: "PR", Body: "Body",
+				}))(t)
+				e.ok(e.RunnerEnd(t.Context(), f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done", HeadSHA: head, PushedHeadSHA: head}))
+
+				t2 := e.clock().Add(time.Second)
+				e.clock = func() time.Time { return t2 }
+				wtHead := repo.Commit(rj.Repo.Branch, "bot", "Leftover commit")
+				actID := store.NewID()
+				now := t2.UnixMilli()
+				e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at)
+					VALUES (?, ?, ?, ?, 1, 'push', 'sent', '', ?, ?, ?)`,
+					actID, f.runner.ID, is.Key, rj.Repo.Branch, e.owner.UserID, now, now)
+				e.ok(e.RunnerWorktreeActionResult(t.Context(), f.ra, actID, RunnerWorktreeActionResultInput{
+					OK: true, Detail: "Pushed " + rj.Repo.Branch, HeadSHA: wtHead,
+				}))
+				repo.SetPullHead(pr.Number, wtHead)
+				repo.Merge(pr.Number, "merge")
+				return is.ID, rj.Repo.Branch, wtHead
+			},
+		},
+		{
+			name:      "finished_without_pr_after_worktree_push",
+			wantGone:  true,
+			wantEvent: true,
+			setup: func(t *testing.T, e *env, f *runnerFixture, repo *githubtest.Repo) (string, string, string) {
+				is := e.issue("Done without PR after worktree push", IssueInput{AssigneeID: &f.bot.UserID})
+				rj := f.handoffOne("inst-1")
+				repo.Branch(rj.Repo.Branch, "main")
+				wtHead := repo.Commit(rj.Repo.Branch, "bot", "Unpushed leftover")
+				e.ok(e.RunnerEnd(t.Context(), f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+
+				t2 := e.clock().Add(time.Second)
+				e.clock = func() time.Time { return t2 }
+				actID := store.NewID()
+				now := t2.UnixMilli()
+				e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at)
+					VALUES (?, ?, ?, ?, 1, 'push', 'sent', '', ?, ?, ?)`,
+					actID, f.runner.ID, is.Key, rj.Repo.Branch, e.owner.UserID, now, now)
+				e.ok(e.RunnerWorktreeActionResult(t.Context(), f.ra, actID, RunnerWorktreeActionResultInput{
+					OK: true, Detail: "Pushed " + rj.Repo.Branch, HeadSHA: wtHead,
+				}))
+				var doneID string
+				if err := e.DB.Q().Get(t.Context(), &doneID, `SELECT id FROM statuses WHERE project_id = ? AND category = 'done' ORDER BY rank LIMIT 1`, e.p.ID); err != nil {
+					t.Fatal(err)
+				}
+				must(e.UpdateIssue(t.Context(), e.owner, is.ID, IssueInput{StatusID: &doneID}))(t)
+				return is.ID, rj.Repo.Branch, wtHead
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -348,8 +406,58 @@ func TestBranchCleanupRetryMissingAndReopen(t *testing.T) {
 		must(e.MessageJob(ctx, e.owner, rjReopen.ID, "Reopened, try again"))(t)
 		rj2 := f.handoffOne("inst-1")
 		wantBranch := rjReopen.Repo.Branch + "-2"
-		if rj2.Repo == nil || rj2.Repo.Branch != wantBranch || !rj2.Repo.ExpectNewBranch {
-			t.Fatalf("expected reopened job on fresh %s with expect_new_branch=true, got %+v", wantBranch, rj2.Repo)
+		if rj2.Repo == nil || rj2.Repo.Branch != wantBranch || !rj2.Repo.ExpectNewBranch || rj2.Repo.PushedHeadSHA != "" {
+			t.Fatalf("expected reopened job on fresh %s with expect_new_branch=true and empty pushed_head_sha, got %+v", wantBranch, rj2.Repo)
 		}
 	})
+}
+
+func TestResolveJobRepoPushedHeadSHA(t *testing.T) {
+	cases := []struct {
+		name           string
+		sendPushedHead bool
+		wantEmpty      bool
+	}{
+		{name: "head_sha_only", sendPushedHead: false, wantEmpty: true},
+		{name: "pushed_head_sha", sendPushedHead: true, wantEmpty: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			each(t, func(t *testing.T, e *env) {
+				ctx := t.Context()
+				fake := githubtest.New()
+				e.HTTP = fake.Client()
+				f := e.runnerSetup("Box", worksForOwner)
+				e.clock = fake.Now
+
+				repo := fake.NewRepo("nova-works/rocket", true)
+				app := fake.NewApp("nova-works")
+				instID := app.Install(repo)
+				e.connected(app, instID, repo)
+
+				e.issue("Follow-up repo pushed head", IssueInput{AssigneeID: &f.bot.UserID})
+				rj1 := f.handoffOne("inst-1")
+				repo.Branch(rj1.Repo.Branch, "main")
+				head := repo.Commit(rj1.Repo.Branch, "bot", "Branch commit")
+				endIn := RunnerEndInput{Attempt: rj1.Attempt, Outcome: "done", HeadSHA: head}
+				if tc.sendPushedHead {
+					endIn.PushedHeadSHA = head
+				}
+				e.ok(e.RunnerEnd(ctx, f.ra, rj1.ID, endIn))
+
+				must(e.MessageJob(ctx, e.owner, rj1.ID, "Continue"))(t)
+				rj2 := f.handoffOne("inst-1")
+				if rj2.Repo == nil {
+					t.Fatal("expected Repo on follow-up job")
+				}
+				want := head
+				if tc.wantEmpty {
+					want = ""
+				}
+				if rj2.Repo.PushedHeadSHA != want {
+					t.Fatalf("expected Repo.PushedHeadSHA=%q, got %q", want, rj2.Repo.PushedHeadSHA)
+				}
+			})
+		})
+	}
 }

@@ -71,6 +71,7 @@ type worktreeRecord struct {
 	DefaultBranch     string              `json:"default_branch"`
 	BaseOID           string              `json:"base_oid,omitempty"`
 	RemoteOID         string              `json:"remote_oid,omitempty"`
+	PushedHeadSHA     string              `json:"pushed_head_sha,omitempty"`
 	MergeSecondParent string              `json:"merge_second_parent,omitempty"`
 	ConflictBranch    string              `json:"conflict_branch,omitempty"`
 	ConflictFiles     []string            `json:"conflict_files,omitempty"`

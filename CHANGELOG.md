@@ -19,7 +19,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
-- The runner no longer records fetched or fast-forwarded remote heads as pushed commits (`LastPushedOID` / `EndRequest.head_sha`), no longer opens a pull request on a fetched-only commit, and branch cleanup only uses `agent_job_pushes` and `agent_jobs.pushed_head_sha` so a fetched commit from someone else is never deleted.
+- The runner no longer records fetched or fast-forwarded remote heads as pushed commits (`LastPushedOID` / `EndRequest.head_sha`), no longer opens a pull request on a fetched-only commit (while still opening a deferred pull request for Kura's own pushed commit on a follow-up job without commits via the worktree record or `RunnerJobRepo.pushed_head_sha`), leaves empty-done detail to the server when the remote branch already exists, and branch cleanup uses `agent_job_pushes`, `agent_jobs.pushed_head_sha`, and finished `runner_worktree_actions` push actions so a fetched commit from someone else is never deleted while branches finished by a worktree push still clean up.
 
 ## [2.5.2] - 2026-12-28
 

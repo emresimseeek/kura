@@ -222,6 +222,9 @@ func TestPushedHeadSHA(t *testing.T) {
 		if end.UnpushedCommits != nil && *end.UnpushedCommits != 0 {
 			t.Fatalf("expected no unpushed commits when only fetching remote head, got %d", *end.UnpushedCommits)
 		}
+		if end.Detail != "" {
+			t.Fatalf("expected empty Detail so server decides empty-done text when remote branch exists, got %q", end.Detail)
+		}
 		if len(fs.prCh) != 0 {
 			t.Fatalf("expected no PR opened when only fetching remote head, got %d", len(fs.prCh))
 		}
@@ -240,6 +243,9 @@ func TestPushedHeadSHA(t *testing.T) {
 		}
 		if end1.UnpushedCommits != nil && *end1.UnpushedCommits != 0 {
 			t.Fatalf("expected no unpushed commits on job1, got %d", *end1.UnpushedCommits)
+		}
+		if end1.Detail != "" {
+			t.Fatalf("expected empty Detail on job1 when remote branch exists, got %q", end1.Detail)
 		}
 		if len(fs1.prCh) != 0 {
 			t.Fatalf("expected no PR opened on job1, got %d", len(fs1.prCh))
@@ -261,6 +267,9 @@ func TestPushedHeadSHA(t *testing.T) {
 		}
 		if end2.UnpushedCommits != nil && *end2.UnpushedCommits != 0 {
 			t.Fatalf("expected no unpushed commits when only fast-forwarding to remote head, got %d", *end2.UnpushedCommits)
+		}
+		if end2.Detail != "" {
+			t.Fatalf("expected empty Detail when only fast-forwarding to remote head, got %q", end2.Detail)
 		}
 		if len(fs2.prCh) != 0 {
 			t.Fatalf("expected no PR opened when only fast-forwarding to remote head, got %d", len(fs2.prCh))
@@ -414,6 +423,105 @@ func TestPushedHeadSHA(t *testing.T) {
 		restarted.cancel()
 		if restarted.state.LastPushedOID != "" || restarted.state.PushedHeadSHA != "" {
 			t.Fatalf("expected branch change to clear LastPushedOID and PushedHeadSHA, got last=%q pushed=%q", restarted.state.LastPushedOID, restarted.state.PushedHeadSHA)
+		}
+	})
+
+	t.Run("deferred_pr_opened_by_followup_job_without_commits", func(t *testing.T) {
+		newOpenQServer := func(open bool) *fakeServer {
+			fs := newFakeServer(t, tok)
+			base := fs.srv.Config.Handler
+			fs.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "/open-question") {
+					_ = json.NewEncoder(w).Encode(map[string]bool{"open": open})
+					return
+				}
+				base.ServeHTTP(w, r)
+			})
+			return fs
+		}
+
+		fs1 := newOpenQServer(true)
+		cloneURL, bareDir, initialOID := setupPushHeadRemote(t, fs1.gitToken, repoName, branch)
+		runnerDir := t.TempDir()
+
+		job1 := newJob("job-defer-1", cloneURL)
+		job1.MCPURL = fs1.srv.URL + "/mcp"
+		end1, steps1 := runOnePushHeadJob(t, fs1, runnerDir, job1, func(workDir string) {
+			if err := os.WriteFile(filepath.Join(workDir, "agent.txt"), []byte("work awaiting answer\n"), 0o600); err != nil {
+				t.Errorf("write agent file: %v", err)
+			}
+		}, false)
+		out, err := exec.Command("git", "--git-dir", bareDir, "rev-parse", "refs/heads/"+branch).Output()
+		if err != nil {
+			t.Fatalf("read remote branch head: %v", err)
+		}
+		pushedOID := strings.TrimSpace(string(out))
+		if pushedOID == "" || pushedOID == initialOID {
+			t.Fatalf("expected remote branch to advance from %s, got %q", initialOID, pushedOID)
+		}
+		if end1.Outcome != OutcomeDone || end1.PushedHeadSHA != pushedOID || end1.HeadSHA != pushedOID {
+			t.Fatalf("unexpected job1 end: %+v (want OutcomeDone and HeadSHA/PushedHeadSHA=%s)", end1, pushedOID)
+		}
+		if len(fs1.prCh) != 0 {
+			t.Fatalf("expected PR deferred while question is open, got %d", len(fs1.prCh))
+		}
+		sawDeferred := false
+		for _, batch := range steps1 {
+			for _, st := range batch.Steps {
+				if st.Title == "Pull request deferred" {
+					sawDeferred = true
+				}
+			}
+		}
+		if !sawDeferred {
+			t.Fatalf("expected Pull request deferred step, got %+v", steps1)
+		}
+
+		// Same runner, new job ID, no commits: worktree record recognizes Kura's pushed head and opens PR.
+		fs2 := newOpenQServer(false)
+		job2 := newJob("job-defer-2", cloneURL)
+		job2.MCPURL = fs2.srv.URL + "/mcp"
+		end2, _ := runOnePushHeadJob(t, fs2, runnerDir, job2, nil, false)
+		if end2.Outcome != OutcomeDone || end2.HeadSHA != "" || end2.PushedHeadSHA != "" || end2.Detail != "" {
+			t.Fatalf("unexpected job2 end: %+v (want OutcomeDone with empty HeadSHA/PushedHeadSHA/Detail)", end2)
+		}
+		if len(fs2.prCh) != 1 {
+			t.Fatalf("expected follow-up job to open deferred PR, got %d", len(fs2.prCh))
+		}
+		pr := <-fs2.prCh
+		if pr.Head != pushedOID {
+			t.Fatalf("expected PR head %s, got %q", pushedOID, pr.Head)
+		}
+
+		// Fresh runner (no worktree record) with server-supplied repo.pushed_head_sha also opens PR.
+		fs3 := newOpenQServer(false)
+		job3 := newJob("job-defer-3", cloneURL)
+		job3.MCPURL = fs3.srv.URL + "/mcp"
+		job3.Repo.PushedHeadSHA = pushedOID
+		end3, _ := runOnePushHeadJob(t, fs3, t.TempDir(), job3, nil, false)
+		if end3.Outcome != OutcomeDone || end3.HeadSHA != "" || end3.PushedHeadSHA != "" || end3.Detail != "" {
+			t.Fatalf("unexpected job3 end: %+v (want OutcomeDone with empty HeadSHA/PushedHeadSHA/Detail)", end3)
+		}
+		if len(fs3.prCh) != 1 {
+			t.Fatalf("expected follow-up job on fresh runner to open PR via repo.pushed_head_sha, got %d", len(fs3.prCh))
+		}
+		if pr3 := <-fs3.prCh; pr3.Head != pushedOID {
+			t.Fatalf("expected PR head %s, got %q", pushedOID, pr3.Head)
+		}
+
+		// Once a foreign commit lands on top of Kura's pushed head, a follow-up job without commits
+		// neither opens a PR on the foreign commit nor reports empty-done detail.
+		_ = pushForeignCommit(t, bareDir, branch, "foreign.txt", "after pr\n")
+		fs4 := newOpenQServer(false)
+		job4 := newJob("job-defer-4", cloneURL)
+		job4.MCPURL = fs4.srv.URL + "/mcp"
+		job4.Repo.PushedHeadSHA = pushedOID
+		end4, _ := runOnePushHeadJob(t, fs4, runnerDir, job4, nil, false)
+		if end4.Outcome != OutcomeDone || end4.HeadSHA != "" || end4.PushedHeadSHA != "" || end4.Detail != "" {
+			t.Fatalf("unexpected job4 end: %+v (want OutcomeDone with empty HeadSHA/PushedHeadSHA/Detail)", end4)
+		}
+		if len(fs4.prCh) != 0 {
+			t.Fatalf("expected no PR opened on foreign commit after Kura push, got %d", len(fs4.prCh))
 		}
 	})
 }

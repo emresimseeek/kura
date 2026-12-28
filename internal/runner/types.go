@@ -272,6 +272,7 @@ type JobRepo struct {
 	MergeDefault    bool   `json:"merge_default,omitempty"`
 	Private         *bool  `json:"private,omitempty"`
 	ExpectNewBranch bool   `json:"expect_new_branch,omitempty"`
+	PushedHeadSHA   string `json:"pushed_head_sha,omitempty"`
 }
 
 func (r *JobRepo) isPrivate() bool {

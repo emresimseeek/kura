@@ -2277,6 +2277,7 @@ func (j *runningJob) prepareRepo() (string, error) {
 		j.state.RemoteOID = res.RemoteOID
 		if res.Replaced {
 			j.state.LastPushedOID = ""
+			j.state.PushedHeadSHA = ""
 		}
 	}
 	j.stateMu.Unlock()
@@ -2653,7 +2654,7 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 		knownOID = lastPushed
 	}
 	if knownOID != "" && headOID == knownOID {
-		if (prURL == "" && lastPushed != "" && headOID == lastPushed) || j.hasUnsentExplicitPR() {
+		if (prURL == "" && j.isKnownOwnPushedHead(headOID, lastPushed)) || j.hasUnsentExplicitPR() {
 			return j.openPR(headOID)
 		}
 		return nil
@@ -2724,13 +2725,27 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 	j.updateWorktreeRecord(false)
 
 	if !ownPush {
-		if j.hasUnsentExplicitPR() {
+		if j.hasUnsentExplicitPR() || (prURL == "" && j.isKnownOwnPushedHead(res.HeadOID, lastPushed)) {
 			return j.openPR(res.HeadOID)
 		}
 		return nil
 	}
 	j.recordStep(StepStatus, "Pushed "+j.job.Repo.Branch, "Commit "+shortOID(res.HeadOID), j.runner.now(), 0)
 	return j.openPR(res.HeadOID)
+}
+
+func (j *runningJob) isKnownOwnPushedHead(headOID, lastPushed string) bool {
+	if headOID == "" {
+		return false
+	}
+	if lastPushed != "" && strings.EqualFold(headOID, lastPushed) {
+		return true
+	}
+	if j.job.Repo != nil && j.job.Repo.PushedHeadSHA != "" && strings.EqualFold(headOID, j.job.Repo.PushedHeadSHA) {
+		return true
+	}
+	wtPushed := j.runner.worktreePushedHead(j.worktreeKey(), j.job)
+	return wtPushed != "" && strings.EqualFold(headOID, wtPushed)
 }
 
 func workflowPushMessage(pe *repo.PushRejectedError) string {
@@ -2770,10 +2785,11 @@ func (j *runningJob) doneWithoutCodeChanges() bool {
 	made := j.madeCommit
 	prNum := j.state.PRNumber
 	prURL := j.state.PRURL
+	remoteOID := j.state.RemoteOID
 	lastPushed := j.state.LastPushedOID
 	baseOID := j.state.BaseOID
 	j.stateMu.Unlock()
-	if made || prNum != 0 || prURL != "" || lastPushed != "" {
+	if made || prNum != 0 || prURL != "" || remoteOID != "" || lastPushed != "" {
 		return false
 	}
 	if j.job.Repo != nil && baseOID != "" {
@@ -3242,6 +3258,7 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 		DefaultBranch: j.job.Repo.DefaultBranch,
 		BaseOID:       j.state.BaseOID,
 		RemoteOID:     j.state.RemoteOID,
+		PushedHeadSHA: j.state.PushedHeadSHA,
 		LastJobID:     j.job.ID,
 		Review:        j.isReadOnly(),
 	}

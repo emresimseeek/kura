@@ -86,6 +86,17 @@ func (s *Service) deleteEndedBranches(ctx context.Context, v *gitVisit) error {
 					WHERE ajp.repo_id = j.repo_id AND ajp.issue_id = j.issue_id
 						AND NOT gc.fork AND gc.branch = j.branch
 				)
+				OR EXISTS (
+					SELECT 1 FROM runner_worktree_actions wa, projects p
+					WHERE p.id = i.project_id
+						AND wa.action = 'push' AND wa.state = 'done'
+						AND wa.runner_id = j.runner_id
+						AND wa.branch = j.branch AND wa.head_sha <> ''
+						AND (
+							LOWER(p.key || '-' || i.number) = LOWER(wa.issue_key)
+							OR EXISTS (SELECT 1 FROM project_keys pk WHERE pk.project_id = p.id AND LOWER(pk.key || '-' || i.number) = LOWER(wa.issue_key))
+						)
+				)
 			)
 			AND NOT EXISTS (
 				SELECT 1 FROM agent_jobs active
@@ -304,18 +315,49 @@ func (s *Service) lastPushedBranchCommit(ctx context.Context, repoID, issueID, b
 		jobSHA = job.PushedHeadSHA
 	}
 
-	switch {
-	case pushSHA == "" && jobSHA == "":
-		return "", allMerged, nil
-	case pushSHA == "":
-		return jobSHA, allMerged, nil
-	case jobSHA == "":
-		return pushSHA, allMerged, nil
-	case job.At > pushAt || (job.At == pushAt && pushJobID != "" && job.ID > pushJobID):
-		return jobSHA, allMerged, nil
-	default:
-		return pushSHA, allMerged, nil
+	var wt struct {
+		ID        string `db:"id"`
+		HeadSHA   string `db:"head_sha"`
+		UpdatedAt int64  `db:"updated_at"`
 	}
+	wErr := q.Get(ctx, &wt, `SELECT wa.id, wa.head_sha, wa.updated_at
+		FROM runner_worktree_actions wa
+		JOIN issues i ON i.id = ?
+		JOIN projects p ON p.id = i.project_id
+		WHERE wa.action = 'push' AND wa.state = 'done'
+			AND wa.branch <> '' AND wa.branch = ?
+			AND wa.head_sha <> ''
+			AND (
+				LOWER(p.key || '-' || i.number) = LOWER(wa.issue_key)
+				OR EXISTS (SELECT 1 FROM project_keys pk WHERE pk.project_id = p.id AND LOWER(pk.key || '-' || i.number) = LOWER(wa.issue_key))
+			)
+			AND EXISTS (
+				SELECT 1 FROM agent_jobs j
+				WHERE j.issue_id = i.id AND j.runner_id = wa.runner_id
+					AND (j.repo_id IS NULL OR j.repo_id = ?)
+					AND j.branch = wa.branch
+			)
+		ORDER BY wa.updated_at DESC, wa.id DESC LIMIT 1`, issueID, branch, repoID)
+	if wErr != nil && !store.NotFound(wErr) {
+		return "", false, wErr
+	}
+	wtSHA := ""
+	if wErr == nil {
+		wtSHA = wt.HeadSHA
+	}
+
+	bestSHA, bestID, bestAt := pushSHA, pushJobID, pushAt
+	take := func(sha, id string, at int64) {
+		if sha == "" {
+			return
+		}
+		if bestSHA == "" || at > bestAt || (at == bestAt && bestID != "" && id > bestID) {
+			bestSHA, bestID, bestAt = sha, id, at
+		}
+	}
+	take(jobSHA, job.ID, job.At)
+	take(wtSHA, wt.ID, wt.UpdatedAt)
+	return bestSHA, allMerged, nil
 }
 
 func (s *Service) stopBranchDelete(ctx context.Context, repoID, issueID, branch string) error {

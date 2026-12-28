@@ -822,6 +822,7 @@ type RunnerJobRepo struct {
 	MergeDefault    bool   `json:"merge_default"`
 	Private         *bool  `json:"private,omitempty"`
 	ExpectNewBranch bool   `json:"expect_new_branch,omitempty"`
+	PushedHeadSHA   string `json:"pushed_head_sha,omitempty"`
 }
 
 type RunnerJob struct {
