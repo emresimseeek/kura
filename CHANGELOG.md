@@ -10,6 +10,7 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Changed
 
 - Marking inbox items read or unread (with unread counts), pinning or unpinning filters and brain rules, watching issues or wiki pages, and flipping settings switches that save immediately now update at once before the server answers, keep rapid clicks in order without older answers or reloads flipping them back, and roll back with an error message when the server refuses. Toggling MCP servers and error sources now reports failures instead of staying silent.
+- MCP `search` hits now name each thing once: tasks carry `key` (no `id` or `task_id`), pages carry `page_id` (no `id`), comments carry their own `id` with `key` or `page_id`, and `project_id` is omitted when `project` is set. The REST search response is unchanged.
 
 ### Fixed
 
