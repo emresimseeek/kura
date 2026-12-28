@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -57,7 +58,7 @@ func (s *Service) NoteOnQuestion(ctx context.Context, a Actor, id, words string)
 				return err
 			}
 		}
-		askerOwner, toUser, err := questionParties(ctx, q, x)
+		askerOwner, receivers, err := questionParties(ctx, q, x)
 		if err != nil {
 			return err
 		}
@@ -67,16 +68,26 @@ func (s *Service) NoteOnQuestion(ctx context.Context, a Actor, id, words string)
 			tell = append(tell, askerOwner)
 		}
 		if side == askingSide {
-			other, tell, reader = askedSide, []string{toUser}, ""
+			other, tell, reader = askedSide, slices.Clone(receivers), ""
 			// Before the answer the agents of the person hear it with the question itself.
 			if x.State != "open" {
 				tell = append(tell, deref(x.AnsweredBy))
 				if seenBy, err := userHumanOwner(ctx, q, deref(x.SeenBy)); err != nil {
 					return err
-				} else if seenBy != "" && seenBy == toUser {
+				} else if seenBy != "" && slices.Contains(receivers, seenBy) {
 					tell = append(tell, *x.SeenBy)
 				}
-				if toUser == "" {
+				for _, r := range x.Receivers {
+					if r.SeenBy == nil || *r.SeenBy == "" {
+						continue
+					}
+					if seenBy, err := userHumanOwner(ctx, q, *r.SeenBy); err != nil {
+						return err
+					} else if seenBy != "" && slices.Contains(receivers, seenBy) {
+						tell = append(tell, *r.SeenBy)
+					}
+				}
+				if len(receivers) == 0 {
 					reader = deref(x.AnsweredBy)
 				}
 			}
@@ -88,7 +99,11 @@ func (s *Service) NoteOnQuestion(ctx context.Context, a Actor, id, words string)
 				return fail(http.StatusConflict, "not_reached", "That agent works on a runner and does not read this conversation. Name it in a comment on the issue, which starts it")
 			}
 		}
-		preItem := questionMailItem(x.ID, len(x.Texts))
+		preCount, _, err := receiverTextCountAndLastAt(ctx, q, x.ID)
+		if err != nil {
+			return err
+		}
+		preItem := questionMailItem(x.ID, preCount)
 		qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &author, Body: words, CreatedAt: store.Now()}
 		if err := insertQuestionText(ctx, q, qt); err != nil {
 			return err
@@ -116,7 +131,7 @@ func (s *Service) NoteOnQuestion(ctx context.Context, a Actor, id, words string)
 				return err
 			}
 		}
-		s.mailArrived(q, askerOwner, toUser)
+		s.mailArrived(q, append([]string{askerOwner}, receivers...)...)
 		return s.publishQuestionTalksChanged(ctx, q, x.ID)
 	})
 	return x, err
@@ -125,15 +140,16 @@ func (s *Service) NoteOnQuestion(ctx context.Context, a Actor, id, words string)
 // questionSide tells for which side of a question a may write, also when it is no longer
 // open: the one that asked, the one that was asked, or "" for neither.
 func questionSide(ctx context.Context, q *store.Q, a Actor, p Project, x Question) (string, error) {
-	askerOwner, toUser, err := questionParties(ctx, q, x)
+	askerOwner, receivers, err := questionParties(ctx, q, x)
 	if err != nil {
 		return "", err
 	}
+	isReceiver := func(uid string) bool { return slices.Contains(receivers, uid) }
 	if a.Kind == "human" {
 		switch {
-		case a.UserID == askerOwner && toUser != "" && toUser != askerOwner:
+		case a.UserID == askerOwner && len(receivers) > 0 && !isReceiver(askerOwner):
 			return askingSide, nil
-		case x.IssueID != nil || a.UserID == toUser:
+		case x.IssueID != nil || isReceiver(a.UserID):
 			return askedSide, nil
 		}
 		return "", nil
@@ -171,7 +187,7 @@ func questionSide(ctx context.Context, q *store.Q, a Actor, p Project, x Questio
 	switch {
 	case err != nil:
 		return "", err
-	case owner == toUser, toUser == "" && owner == answeredBy:
+	case isReceiver(owner), len(receivers) == 0 && !hasExplicitReceivers(x) && owner == answeredBy:
 		return askedSide, nil
 	case owner == askerOwner:
 		return askingSide, nil

@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/service"
@@ -39,36 +41,51 @@ func deliveryView(d *service.QuestionDelivery) *questionDelivery {
 	}
 }
 
+type questionReceiver struct {
+	For        string            `json:"for,omitempty"`
+	SeenAt     string            `json:"seen_at,omitempty"`
+	SeenBy     string            `json:"seen_by,omitempty"`
+	Answer     string            `json:"answer,omitempty"`
+	AnsweredBy string            `json:"answered_by,omitempty"`
+	AnsweredAt string            `json:"answered_at,omitempty"`
+	Delivery   *questionDelivery `json:"delivery,omitempty"`
+}
+
 // question is a question of a task or project. What it was asked with is only of use
 // while it is open.
 type question struct {
-	ID            string            `json:"id,omitempty"`
-	ProjectID     string            `json:"project_id,omitempty"`
-	State         string            `json:"state"`
-	By            string            `json:"by,omitempty"`
-	At            string            `json:"at"`
-	Question      string            `json:"question"`
-	Explanation   string            `json:"explanation,omitempty"`
-	Options       []string          `json:"options,omitempty"`
-	ForPerson     bool              `json:"for_person,omitempty"`
-	For           string            `json:"for,omitempty"`
-	PassedOnBy    string            `json:"passed_on_by,omitempty"`
-	Holds         bool              `json:"holds,omitempty"`
-	WaitsForAsker bool              `json:"waits_for_asker,omitempty"`
-	SeenAt        string            `json:"seen_at,omitempty"`
-	SeenBy        string            `json:"seen_by,omitempty"`
-	ClosedReason  string            `json:"closed_reason,omitempty"`
-	Delivery      *questionDelivery `json:"delivery,omitempty"`
-	Texts         []questionText    `json:"texts,omitempty"`
-	Answer        string            `json:"answer,omitempty"`
-	AnsweredBy    string            `json:"answered_by,omitempty"`
-	AnsweredAt    string            `json:"answered_at,omitempty"`
+	ID            string             `json:"id,omitempty"`
+	ProjectID     string             `json:"project_id,omitempty"`
+	State         string             `json:"state"`
+	By            string             `json:"by,omitempty"`
+	At            string             `json:"at"`
+	Question      string             `json:"question"`
+	Explanation   string             `json:"explanation,omitempty"`
+	Options       []string           `json:"options,omitempty"`
+	ForPerson     bool               `json:"for_person,omitempty"`
+	For           string             `json:"for,omitempty"`
+	WaitFor       string             `json:"wait_for,omitempty"`
+	Receivers     []questionReceiver `json:"receivers,omitempty"`
+	PassedOnBy    string             `json:"passed_on_by,omitempty"`
+	Holds         bool               `json:"holds,omitempty"`
+	WaitsForAsker bool               `json:"waits_for_asker,omitempty"`
+	SeenAt        string             `json:"seen_at,omitempty"`
+	SeenBy        string             `json:"seen_by,omitempty"`
+	ClosedReason  string             `json:"closed_reason,omitempty"`
+	Delivery      *questionDelivery  `json:"delivery,omitempty"`
+	Texts         []questionText     `json:"texts,omitempty"`
+	Answer        string             `json:"answer,omitempty"`
+	AnsweredBy    string             `json:"answered_by,omitempty"`
+	AnsweredAt    string             `json:"answered_at,omitempty"`
 }
 
 func (x *question) texts() []*string {
 	out := []*string{&x.Question, &x.Explanation, &x.Answer}
 	for i := range x.Texts {
 		out = append(out, &x.Texts[i].Body)
+	}
+	for i := range x.Receivers {
+		out = append(out, &x.Receivers[i].Answer)
 	}
 	return out
 }
@@ -79,6 +96,9 @@ func questionPersonIDs(qs ...service.Question) []string {
 		ids = append(ids, deref(x.AskedBy), deref(x.AnsweredBy), deref(x.ToUserID), deref(x.PassedOnBy), deref(x.SeenBy))
 		for _, qt := range x.Texts {
 			ids = append(ids, deref(qt.AuthorID))
+		}
+		for _, r := range x.Receivers {
+			ids = append(ids, deref(r.UserID), deref(r.SeenBy), deref(r.AnsweredBy))
 		}
 	}
 	return ids
@@ -100,7 +120,23 @@ func questionView(people map[string]string, x service.Question) *question {
 		SeenAt:        atPtr(x.SeenAt),
 		SeenBy:        credited(people, x.SeenBy, nil),
 		ClosedReason:  deref(x.ClosedReason),
-		Delivery:      deliveryView(x.Delivery),
+	}
+	if len(x.Receivers) > 0 {
+		v.WaitFor = x.WaitFor
+		v.Receivers = make([]questionReceiver, len(x.Receivers))
+		for i, r := range x.Receivers {
+			v.Receivers[i] = questionReceiver{
+				For:        credited(people, r.UserID, nil),
+				SeenAt:     atPtr(r.SeenAt),
+				SeenBy:     credited(people, r.SeenBy, nil),
+				Answer:     deref(r.Answer),
+				AnsweredBy: credited(people, r.AnsweredBy, nil),
+				AnsweredAt: atPtr(r.AnsweredAt),
+				Delivery:   deliveryView(r.Delivery),
+			}
+		}
+	} else {
+		v.Delivery = deliveryView(x.Delivery)
 	}
 	if len(x.Texts) > 0 {
 		v.Texts = make([]questionText, len(x.Texts))
@@ -203,6 +239,52 @@ func (c *call) questionTo(ctx context.Context, workspaceID, ref string) (string,
 	return c.person(ctx, workspaceID, trimmed)
 }
 
+type questionTargetRef struct {
+	ref string
+	id  string
+}
+
+func (c *call) questionToList(ctx context.Context, workspaceID string, refs terms) (single string, many []string, pairs []questionTargetRef, err error) {
+	switch len(refs) {
+	case 0:
+		return "", nil, nil, nil
+	case 1:
+		id, err := c.questionTo(ctx, workspaceID, refs[0])
+		return id, nil, nil, err
+	}
+	if len(refs) > 10 {
+		return "", nil, nil, refuse("A question can have at most 10 receivers")
+	}
+	many = make([]string, 0, len(refs))
+	pairs = make([]questionTargetRef, 0, len(refs))
+	for _, ref := range refs {
+		id, err := c.questionTo(ctx, workspaceID, ref)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		if id == "" {
+			return "", nil, nil, refuse("Receiver ID cannot be empty")
+		}
+		many = append(many, id)
+		pairs = append(pairs, questionTargetRef{ref: strings.TrimSpace(ref), id: id})
+	}
+	return "", many, pairs, nil
+}
+
+func questionTargetErr(err error, pairs []questionTargetRef) error {
+	if err == nil || len(pairs) == 0 {
+		return err
+	}
+	if status, code, msg := service.StatusOf(err); status == http.StatusUnprocessableEntity && code == "invalid" {
+		for _, pair := range pairs {
+			if strings.HasPrefix(msg, pair.id+": ") {
+				return refuse(pair.ref + strings.TrimPrefix(msg, pair.id))
+			}
+		}
+	}
+	return err
+}
+
 func (c *call) questionProject(ctx context.Context, x service.Question) (service.Project, error) {
 	if x.ProjectID != nil && *x.ProjectID != "" {
 		return c.projectByID(ctx, *x.ProjectID)
@@ -228,10 +310,10 @@ func (t *toolset) asking() {
 		Options     []string `json:"options,omitempty" jsonschema:"2-4 answers (required without to)"`
 		Plan        string   `json:"plan,omitempty" jsonschema:"plan for approval"`
 		ForPerson   bool     `json:"for_person,omitempty" jsonschema:"person only"`
-		To          string   `json:"to,omitempty" jsonschema:"person or connected agent"`
+		To          terms    `json:"to,omitempty" jsonschema:"person or connected agent" maxItems:"10"`
 		Withdraw    bool     `json:"withdraw,omitempty" jsonschema:"withdraw open one"`
 	}
-	add(t, "ask_question", adds, "Ask a question or plan (with to: any writable task or project alone; options optional).",
+	addSchema(t, "ask_question", adds, "Ask a question or plan (with to: any writable task or project alone; options optional).", structToolSchema(reflect.TypeFor[ask]()),
 		func(ctx context.Context, c *call, in ask) (any, error) {
 			if in.Withdraw {
 				if in.Question != "" || in.Plan != "" {
@@ -291,9 +373,12 @@ func (t *toolset) asking() {
 				return asked{Question: questionView(people, x)}, nil
 			}
 			var (
-				x   service.Question
-				p   service.Project
-				err error
+				x     service.Question
+				p     service.Project
+				toID  string
+				toIDs []string
+				pairs []questionTargetRef
+				err   error
 			)
 			switch {
 			case in.TaskID != "" && in.Project != "":
@@ -304,27 +389,30 @@ func (t *toolset) asking() {
 				if err != nil {
 					return nil, err
 				}
-				var toID string
-				if toID, err = c.questionTo(ctx, p.WorkspaceID, in.To); err != nil {
+				if in.Plan != "" && len(in.To) > 1 {
+					return nil, refuse("A plan can only have one receiver")
+				}
+				toID, toIDs, pairs, err = c.questionToList(ctx, p.WorkspaceID, in.To)
+				if err != nil {
 					return nil, err
 				}
-				x, err = c.s.AskQuestion(ctx, c.a, d.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson, ToUserID: toID})
+				x, err = c.s.AskQuestion(ctx, c.a, d.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson, ToUserID: toID, ToUserIDs: toIDs})
 			case in.Project != "":
 				p, err = c.projectMeta(ctx, in.Project, in.Workspace)
 				if err != nil {
 					return nil, err
 				}
 				c.a.WorkspaceID = p.WorkspaceID
-				var toID string
-				if toID, err = c.questionTo(ctx, p.WorkspaceID, in.To); err != nil {
+				toID, toIDs, pairs, err = c.questionToList(ctx, p.WorkspaceID, in.To)
+				if err != nil {
 					return nil, err
 				}
-				x, err = c.s.AskProjectQuestion(ctx, c.a, p.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson, ToUserID: toID})
+				x, err = c.s.AskProjectQuestion(ctx, c.a, p.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson, ToUserID: toID, ToUserIDs: toIDs})
 			default:
 				return nil, refuse("Give task_id or project")
 			}
 			if err != nil {
-				return nil, err
+				return nil, questionTargetErr(err, pairs)
 			}
 			people, err := c.peopleFor(ctx, p.WorkspaceID, questionPersonIDs(x)...)
 			if err != nil {

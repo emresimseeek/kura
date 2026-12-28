@@ -76,11 +76,11 @@ const needsNobody = `NOT EXISTS (SELECT 1 FROM workspace_members wm JOIN users u
 	WHERE wm.workspace_id = p.workspace_id AND (wm.user_id = i.assignee_id OR wm.user_id = i.reporter_id)
 	AND u.kind = 'human' AND u.disabled_at IS NULL AND ` + levelSQL + ` > 1)`
 
-// needsToValid holds when an open question or plan names a human member who can
+// needsToValid holds when an open question or plan names at least one human member who can
 // still write in the project.
-const needsToValid = `(x.to_user IS NOT NULL AND EXISTS (SELECT 1 FROM workspace_members wm JOIN users u ON u.id = wm.user_id
-	WHERE wm.workspace_id = p.workspace_id AND wm.user_id = x.to_user
-	AND u.kind = 'human' AND u.disabled_at IS NULL AND ` + levelSQL + ` > 1))`
+var needsToValid = `EXISTS (SELECT 1 FROM workspace_members wm JOIN users u ON u.id = wm.user_id
+	WHERE wm.workspace_id = p.workspace_id AND ` + questionMatchesReceiverSQL("x", "wm.user_id") + `
+	AND u.kind = 'human' AND u.disabled_at IS NULL AND ` + levelSQL + ` > 1)`
 
 // askerOwnerSQL is the person behind the asker of question x, as userHumanOwner finds it.
 const askerOwnerSQL = `(SELECT COALESCE(ask.owner_id, askp.owner_id, ask.id) FROM users ask LEFT JOIN users askp ON askp.id = ask.program_of WHERE ask.id = x.asked_by)`
@@ -89,7 +89,7 @@ const askerOwnerSQL = `(SELECT COALESCE(ask.owner_id, askp.owner_id, ask.id) FRO
 // six times. Whoever can only read cannot settle anything, and the owner of an agent
 // hears of what it needs, but not of what it has finished. A question that was asked
 // back waits for the side that asked.
-const needsCaller = `(` + levelSQL + ` > 1 AND CASE WHEN x.waits_for_asker THEN ` + askerOwnerSQL + ` = ? WHEN ` + needsToValid + ` THEN x.to_user = ?
+var needsCaller = `(` + levelSQL + ` > 1 AND CASE WHEN x.waits_for_asker THEN ` + askerOwnerSQL + ` = ? WHEN ` + needsToValid + ` THEN ` + questionMatchesReceiverSQL("x", "?") + `
 	ELSE (i.assignee_id = ? OR i.reporter_id = ? OR (ag.owner_id = ? AND ` + needReason + ` <> 'status') OR ` + needsNobody + `) END)`
 
 // needSince is when an issue began to wait for its reason. It reads a part of a query
@@ -238,7 +238,7 @@ type looseQuestion struct {
 }
 
 // looseQuestionWhere is the shared predicate for non-holding open questions waiting for a person.
-const looseQuestionWhere = `x.state = 'open' AND NOT x.holds AND p.archived_at IS NULL AND (i.id IS NULL OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL)) AND ` + levelSQL + ` > 1 AND CASE WHEN x.waits_for_asker THEN ` + askerOwnerSQL + ` ELSE x.to_user END = ?`
+var looseQuestionWhere = `x.state = 'open' AND NOT x.holds AND p.archived_at IS NULL AND (i.id IS NULL OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL)) AND ` + levelSQL + ` > 1 AND CASE WHEN x.waits_for_asker THEN ` + askerOwnerSQL + ` = ? ELSE ` + questionMatchesReceiverSQL("x", "?") + ` END`
 
 // looseQuestions finds the open questions that hold no issue and wait for userID, the
 // longest waiting first. It goes from the side that a question waits for, like needsCaller.
@@ -248,7 +248,7 @@ func looseQuestions(ctx context.Context, q *store.Q, userID string, visible []st
 	}
 	f := filter{args: []any{userID}}
 	f.in("p.id", visible)
-	f.add(looseQuestionWhere, userID)
+	f.add(looseQuestionWhere, userID, userID)
 	var out []looseQuestion
 	return out, q.Select(ctx, &out, `SELECT x.id, p.id AS project_id, p.key || '-' || i.number AS issue_key, i.title AS issue_title
 		FROM questions x LEFT JOIN issues i ON i.id = x.issue_id
