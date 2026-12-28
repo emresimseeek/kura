@@ -10,6 +10,7 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Added
 
 - Administrators can now choose a project that receives reports about Kura; the feature is off by default. Once enabled, signed-in people and their agents (`report_to_kura`) can report what is missing or broken and follow only their own reports without seeing the receiving project. If that project is archived or deleted, or the person who chose it leaves or loses access, reporting turns off automatically and administrators see why.
+- While a receiving project for reports is configured, Kura also files its own `ERROR`-level server logs, failed runner jobs and actions, and failed or rolled-back automatic updates there (at most 10 new issues per hour, deduplicated with counts, versions, and first/last times, reopened only in a newer version, scrubbed of secrets, addresses, and user data, and starting in `Todo` assigned to the lead as confined work).
 
 ### Fixed
 

@@ -20,6 +20,8 @@ import (
 
 const (
 	errorTokenPrefix     = "kura_err_"
+	selfErrorTokenPrefix = "self:"
+	selfErrorSourceName  = "Kura"
 	maxErrorBodyBytes    = 64 << 10
 	maxErrorTitleRunes   = 300
 	defaultErrorPerHour  = 10
@@ -78,6 +80,7 @@ type IssueError struct {
 	Count       int64   `db:"count" json:"count"`
 	FirstAt     int64   `db:"first_at" json:"first_at"`
 	LastAt      int64   `db:"last_at" json:"last_at"`
+	Version     string  `db:"version" json:"version"`
 }
 
 // ErrorIngestResult is returned by POST /api/v1/errors.
@@ -280,6 +283,37 @@ func parseErrorPayload(raw []byte) (parsedErrorEvent, error) {
 	return ev, nil
 }
 
+func isSelfErrorSource(tokenPrefix, tokenHash string) bool {
+	return tokenPrefix == "" && strings.HasPrefix(tokenHash, selfErrorTokenPrefix)
+}
+
+func isSelfErrorIssue(ctx context.Context, q *store.Q, issueID string) (bool, error) {
+	var ok bool
+	err := q.Get(ctx, &ok, `SELECT EXISTS (
+		SELECT 1 FROM error_issues ei
+		JOIN error_sources es ON es.id = ei.source_id
+		WHERE ei.issue_id = ? AND es.token_prefix = '' AND es.token_hash LIKE 'self:%'
+	)`, issueID)
+	return ok, err
+}
+
+func ensureSelfErrorSource(ctx context.Context, q *store.Q, projectID string, now int64) (id string, maxPerHour int64, err error) {
+	tokenHash := selfErrorTokenPrefix + projectID
+	if err := q.Exec(ctx, `INSERT INTO error_sources (id, project_id, name, token_hash, token_prefix, enabled, max_per_hour, created_by, created_at)
+		VALUES (?, ?, ?, ?, '', TRUE, ?, NULL, ?) ON CONFLICT (token_hash) DO NOTHING`,
+		store.NewID(), projectID, selfErrorSourceName, tokenHash, defaultErrorPerHour, now); err != nil {
+		return "", 0, err
+	}
+	var row struct {
+		ID         string `db:"id"`
+		MaxPerHour int64  `db:"max_per_hour"`
+	}
+	if err := q.Get(ctx, &row, `SELECT id, max_per_hour FROM error_sources WHERE token_hash = ?`, tokenHash); err != nil {
+		return "", 0, err
+	}
+	return row.ID, row.MaxPerHour, nil
+}
+
 // ErrorSources lists configured error sources for a project. Requires manage rights in a browser session.
 func (s *Service) ErrorSources(ctx context.Context, a Actor, projectID string) ([]ErrorSource, error) {
 	if err := a.Person(); err != nil {
@@ -291,7 +325,7 @@ func (s *Service) ErrorSources(ctx context.Context, a Actor, projectID string) (
 	}
 	out := []ErrorSource{}
 	if err := q.Select(ctx, &out, `SELECT id, project_id, name, token_prefix, enabled, max_per_hour, dropped_count, dropped_since, created_by, created_at, last_used_at
-		FROM error_sources WHERE project_id = ? ORDER BY created_at, id`, projectID); err != nil {
+		FROM error_sources WHERE project_id = ? AND NOT (token_prefix = '' AND token_hash LIKE 'self:%') ORDER BY created_at, id`, projectID); err != nil {
 		return nil, err
 	}
 	for i := range out {
@@ -360,10 +394,18 @@ func (s *Service) UpdateErrorSource(ctx context.Context, a Actor, id string, in 
 	}
 	var src ErrorSource
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		if err := q.Get(ctx, &src, `SELECT id, project_id, name, token_prefix, enabled, max_per_hour, dropped_count, dropped_since, created_by, created_at, last_used_at
+		var row struct {
+			ErrorSource
+			TokenHash string `db:"token_hash"`
+		}
+		if err := q.Get(ctx, &row, `SELECT id, project_id, name, token_prefix, token_hash, enabled, max_per_hour, dropped_count, dropped_since, created_by, created_at, last_used_at
 			FROM error_sources WHERE id = ?`, id); err != nil {
 			return orNotFound(err)
 		}
+		if isSelfErrorSource(row.TokenPrefix, row.TokenHash) {
+			return errNotFound
+		}
+		src = row.ErrorSource
 		if _, err := s.project(ctx, q, a, src.ProjectID, canManage); err != nil {
 			return err
 		}
@@ -399,21 +441,180 @@ func (s *Service) DeleteErrorSource(ctx context.Context, a Actor, id string) err
 		return err
 	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		var projectID string
-		if err := q.Get(ctx, &projectID, `SELECT project_id FROM error_sources WHERE id = ?`, id); err != nil {
+		var row struct {
+			ProjectID   string `db:"project_id"`
+			TokenPrefix string `db:"token_prefix"`
+			TokenHash   string `db:"token_hash"`
+		}
+		if err := q.Get(ctx, &row, `SELECT project_id, token_prefix, token_hash FROM error_sources WHERE id = ?`, id); err != nil {
 			return orNotFound(err)
 		}
-		if _, err := s.project(ctx, q, a, projectID, canManage); err != nil {
+		if isSelfErrorSource(row.TokenPrefix, row.TokenHash) {
+			return errNotFound
+		}
+		if _, err := s.project(ctx, q, a, row.ProjectID, canManage); err != nil {
 			return err
 		}
 		if err := q.Exec(ctx, `DELETE FROM error_sources WHERE id = ?`, id); err != nil {
 			return err
 		}
-		return s.audit(ctx, q, a, "error_source.deleted", "project", projectID, map[string]any{"source_id": id})
+		return s.audit(ctx, q, a, "error_source.deleted", "project", row.ProjectID, map[string]any{"source_id": id})
 	})
 }
 
 var errBadErrorToken = fail(http.StatusUnauthorized, "unauthenticated", "The error token is not valid")
+
+type errorTxInput struct {
+	sourceID    string
+	maxPerHour  int64
+	fingerprint string
+	title       string
+	desc        string
+	level       string
+	version     string
+	now         int64
+	self        *reportTarget
+}
+
+func (s *Service) recordErrorInTx(ctx context.Context, q *store.Q, p Project, in errorTxInput) (ErrorIngestResult, error) {
+	var existing struct {
+		IssueID    string `db:"issue_id"`
+		Number     int64  `db:"number"`
+		StatusID   string `db:"status_id"`
+		Count      int64  `db:"count"`
+		Level      string `db:"level"`
+		Version    string `db:"version"`
+		ResolvedAt *int64 `db:"resolved_at"`
+		DeletedAt  *int64 `db:"deleted_at"`
+	}
+	err := q.Get(ctx, &existing, `SELECT ei.issue_id, i.number, i.status_id, ei.count, ei.level, ei.version, i.resolved_at, i.deleted_at
+		FROM error_issues ei JOIN issues i ON i.id = ei.issue_id
+		WHERE ei.project_id = ? AND ei.fingerprint = ?`, p.ID, in.fingerprint)
+	if err == nil {
+		nextCount := existing.Count + 1
+		nextLevel := existing.Level
+		if in.level == "error" {
+			nextLevel = "error"
+		}
+		nextVersion := existing.Version
+		if in.self != nil && shouldAdvanceErrorVersion(existing.Version, in.version) {
+			nextVersion = in.version
+		}
+		if err := q.Exec(ctx, `UPDATE error_issues SET count = ?, last_at = ?, level = ?, source_id = ?, version = ? WHERE issue_id = ?`,
+			nextCount, in.now, nextLevel, in.sourceID, nextVersion, existing.IssueID); err != nil {
+			return ErrorIngestResult{}, err
+		}
+		if err := q.Exec(ctx, `UPDATE error_sources SET last_used_at = ? WHERE id = ?`, in.now, in.sourceID); err != nil {
+			return ErrorIngestResult{}, err
+		}
+		status := "updated"
+		reopen := existing.DeletedAt == nil && existing.ResolvedAt != nil
+		if in.self != nil {
+			reopen = reopen && isNewerErrorVersion(existing.Version, in.version)
+		}
+		if reopen {
+			reopenStatus, err := openStatus(ctx, q, p.ID)
+			if err != nil {
+				return ErrorIngestResult{}, err
+			}
+			if err := q.Exec(ctx, `UPDATE issues SET status_id = ?, resolved_at = NULL, updated_at = ? WHERE id = ?`,
+				reopenStatus, in.now, existing.IssueID); err != nil {
+				return ErrorIngestResult{}, err
+			}
+			cmID := store.NewID()
+			cmBody := fmt.Sprintf("This error happened again (occurrence #%d).", nextCount)
+			if in.self != nil && in.version != "" {
+				cmBody = fmt.Sprintf("This error happened again in version %s (occurrence #%d).", in.version, nextCount)
+			}
+			if err := q.Insert(ctx, "comments", "id, issue_id, author_id, body, created_at", cmID, existing.IssueID, nil, cmBody, in.now); err != nil {
+				return ErrorIngestResult{}, err
+			}
+			if err := q.IndexDoc(ctx, store.SearchDoc{Kind: "comment", ID: cmID, WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: &existing.IssueID, Body: cmBody}); err != nil {
+				return ErrorIngestResult{}, err
+			}
+			re := issueEvent(p, existing.IssueID, "issue.reopened").changed("status_id", &existing.StatusID, &reopenStatus)
+			re.Quiet = true
+			if err := s.record(ctx, q, systemActor, re); err != nil {
+				return ErrorIngestResult{}, err
+			}
+			if err := s.refreshBlockedJobs(ctx, q, existing.IssueID); err != nil {
+				return ErrorIngestResult{}, err
+			}
+			status = "reopened"
+		}
+		return ErrorIngestResult{Status: status, ID: existing.IssueID, Key: issueKey(p.Key, existing.Number), Count: nextCount}, nil
+	}
+	if !store.NotFound(err) {
+		return ErrorIngestResult{}, err
+	}
+
+	// New fingerprint: enforce per-source hourly cap.
+	var createdLastHour int64
+	if err := q.Get(ctx, &createdLastHour, `SELECT COUNT(*) FROM error_issues WHERE source_id = ? AND first_at > ?`,
+		in.sourceID, in.now-time.Hour.Milliseconds()); err != nil {
+		return ErrorIngestResult{}, err
+	}
+	if createdLastHour >= in.maxPerHour {
+		if err := q.Exec(ctx, `UPDATE error_sources SET dropped_count = dropped_count + 1, dropped_since = COALESCE(dropped_since, ?), last_used_at = ? WHERE id = ?`,
+			in.now, in.now, in.sourceID); err != nil {
+			return ErrorIngestResult{}, err
+		}
+		return ErrorIngestResult{Status: "limited"}, nil
+	}
+
+	priority := "high"
+	if in.level == "warning" {
+		priority = "medium"
+	}
+	var issueID string
+	var number int64
+	if in.self != nil {
+		is, err := s.createConfinedIssue(ctx, q, *in.self, "broken", in.title, in.desc, priority)
+		if err != nil {
+			return ErrorIngestResult{}, err
+		}
+		issueID, number = is.ID, is.Number
+	} else {
+		statusID, err := openStatus(ctx, q, p.ID)
+		if err != nil {
+			return ErrorIngestResult{}, err
+		}
+		var typeID string
+		if err := q.Get(ctx, &typeID, `SELECT id FROM issue_types WHERE project_id = ? AND level = 'standard'
+			ORDER BY CASE WHEN LOWER(name) = 'bug' THEN 0 ELSE 1 END, rank, id LIMIT 1`, p.ID); err != nil {
+			return ErrorIngestResult{}, err
+		}
+		if err := q.Get(ctx, &number, `UPDATE projects SET next_issue_number = next_issue_number + 1 WHERE id = ? RETURNING next_issue_number - 1`, p.ID); err != nil {
+			return ErrorIngestResult{}, err
+		}
+		rank, err := nextRank(ctx, q, "issues", "project_id = ?", p.ID)
+		if err != nil {
+			return ErrorIngestResult{}, err
+		}
+		issueID = store.NewID()
+		if err := q.Insert(ctx, "issues", `id, project_id, number, type_id, status_id, title, description, priority, rank, revision, outside, created_at, updated_at`,
+			issueID, p.ID, number, typeID, statusID, in.title, in.desc, priority, rank, 1, true, in.now, in.now); err != nil {
+			return ErrorIngestResult{}, err
+		}
+		is := Issue{ID: issueID, ProjectID: p.ID, Number: number, Title: in.title, Description: in.desc}
+		if err := indexIssue(ctx, q, p, is); err != nil {
+			return ErrorIngestResult{}, err
+		}
+		ce := issueEvent(p, issueID, "issue.created")
+		ce.Quiet = true
+		if err := s.record(ctx, q, systemActor, ce); err != nil {
+			return ErrorIngestResult{}, err
+		}
+	}
+	if err := q.Insert(ctx, "error_issues", "issue_id, project_id, source_id, fingerprint, level, count, first_at, last_at, version",
+		issueID, p.ID, in.sourceID, in.fingerprint, in.level, 1, in.now, in.now, in.version); err != nil {
+		return ErrorIngestResult{}, err
+	}
+	if err := q.Exec(ctx, `UPDATE error_sources SET last_used_at = ? WHERE id = ?`, in.now, in.sourceID); err != nil {
+		return ErrorIngestResult{}, err
+	}
+	return ErrorIngestResult{Status: "created", ID: issueID, Key: issueKey(p.Key, number), Count: 1}, nil
+}
 
 // ReceiveError ingests an error webhook using its source token without revealing
 // whether a project or source exists.
@@ -488,127 +689,16 @@ func (s *Service) ReceiveError(ctx context.Context, token, ip string, raw []byte
 		if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, src.ProjectID); err != nil {
 			return err
 		}
-		now := nowTime.UnixMilli()
-
-		var existing struct {
-			IssueID    string `db:"issue_id"`
-			Number     int64  `db:"number"`
-			StatusID   string `db:"status_id"`
-			Count      int64  `db:"count"`
-			Level      string `db:"level"`
-			ResolvedAt *int64 `db:"resolved_at"`
-			DeletedAt  *int64 `db:"deleted_at"`
-		}
-		err := q.Get(ctx, &existing, `SELECT ei.issue_id, i.number, i.status_id, ei.count, ei.level, i.resolved_at, i.deleted_at
-			FROM error_issues ei JOIN issues i ON i.id = ei.issue_id
-			WHERE ei.project_id = ? AND ei.fingerprint = ?`, p.ID, fp)
-		if err == nil {
-			nextCount := existing.Count + 1
-			nextLevel := existing.Level
-			if ev.level == "error" {
-				nextLevel = "error"
-			}
-			if err := q.Exec(ctx, `UPDATE error_issues SET count = ?, last_at = ?, level = ?, source_id = ? WHERE issue_id = ?`,
-				nextCount, now, nextLevel, src.ID, existing.IssueID); err != nil {
-				return err
-			}
-			if err := q.Exec(ctx, `UPDATE error_sources SET last_used_at = ? WHERE id = ?`, now, src.ID); err != nil {
-				return err
-			}
-			status := "updated"
-			if existing.DeletedAt == nil && existing.ResolvedAt != nil {
-				reopenStatus, err := openStatus(ctx, q, p.ID)
-				if err != nil {
-					return err
-				}
-				if err := q.Exec(ctx, `UPDATE issues SET status_id = ?, resolved_at = NULL, updated_at = ? WHERE id = ?`,
-					reopenStatus, now, existing.IssueID); err != nil {
-					return err
-				}
-				cmID := store.NewID()
-				cmBody := fmt.Sprintf("This error happened again (occurrence #%d).", nextCount)
-				if err := q.Insert(ctx, "comments", "id, issue_id, author_id, body, created_at", cmID, existing.IssueID, nil, cmBody, now); err != nil {
-					return err
-				}
-				if err := q.IndexDoc(ctx, store.SearchDoc{Kind: "comment", ID: cmID, WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: &existing.IssueID, Body: cmBody}); err != nil {
-					return err
-				}
-				re := issueEvent(p, existing.IssueID, "issue.reopened").changed("status_id", &existing.StatusID, &reopenStatus)
-				re.Quiet = true
-				if err := s.record(ctx, q, systemActor, re); err != nil {
-					return err
-				}
-				if err := s.refreshBlockedJobs(ctx, q, existing.IssueID); err != nil {
-					return err
-				}
-				status = "reopened"
-			}
-			out = ErrorIngestResult{Status: status, ID: existing.IssueID, Key: issueKey(p.Key, existing.Number), Count: nextCount}
-			return nil
-		}
-		if !store.NotFound(err) {
-			return err
-		}
-
-		// New fingerprint: enforce per-source hourly cap.
-		var createdLastHour int64
-		if err := q.Get(ctx, &createdLastHour, `SELECT COUNT(*) FROM error_issues WHERE source_id = ? AND first_at > ?`,
-			src.ID, now-time.Hour.Milliseconds()); err != nil {
-			return err
-		}
-		if createdLastHour >= live.MaxPerHour {
-			if err := q.Exec(ctx, `UPDATE error_sources SET dropped_count = dropped_count + 1, dropped_since = COALESCE(dropped_since, ?), last_used_at = ? WHERE id = ?`,
-				now, now, src.ID); err != nil {
-				return err
-			}
-			out = ErrorIngestResult{Status: "limited"}
-			return nil
-		}
-
-		statusID, err := openStatus(ctx, q, p.ID)
-		if err != nil {
-			return err
-		}
-		var typeID string
-		if err := q.Get(ctx, &typeID, `SELECT id FROM issue_types WHERE project_id = ? AND level = 'standard'
-			ORDER BY CASE WHEN LOWER(name) = 'bug' THEN 0 ELSE 1 END, rank, id LIMIT 1`, p.ID); err != nil {
-			return err
-		}
-		var number int64
-		if err := q.Get(ctx, &number, `UPDATE projects SET next_issue_number = next_issue_number + 1 WHERE id = ? RETURNING next_issue_number - 1`, p.ID); err != nil {
-			return err
-		}
-		rank, err := nextRank(ctx, q, "issues", "project_id = ?", p.ID)
-		if err != nil {
-			return err
-		}
-		priority := "high"
-		if ev.level == "warning" {
-			priority = "medium"
-		}
-		issueID := store.NewID()
-		if err := q.Insert(ctx, "issues", `id, project_id, number, type_id, status_id, title, description, priority, rank, revision, outside, created_at, updated_at`,
-			issueID, p.ID, number, typeID, statusID, ev.title, desc, priority, rank, 1, true, now, now); err != nil {
-			return err
-		}
-		if err := q.Insert(ctx, "error_issues", "issue_id, project_id, source_id, fingerprint, level, count, first_at, last_at",
-			issueID, p.ID, src.ID, fp, ev.level, 1, now, now); err != nil {
-			return err
-		}
-		if err := q.Exec(ctx, `UPDATE error_sources SET last_used_at = ? WHERE id = ?`, now, src.ID); err != nil {
-			return err
-		}
-		is := Issue{ID: issueID, ProjectID: p.ID, Number: number, Title: ev.title, Description: desc}
-		if err := indexIssue(ctx, q, p, is); err != nil {
-			return err
-		}
-		ce := issueEvent(p, issueID, "issue.created")
-		ce.Quiet = true
-		if err := s.record(ctx, q, systemActor, ce); err != nil {
-			return err
-		}
-		out = ErrorIngestResult{Status: "created", ID: issueID, Key: issueKey(p.Key, number), Count: 1}
-		return nil
+		out, err = s.recordErrorInTx(ctx, q, p, errorTxInput{
+			sourceID:    src.ID,
+			maxPerHour:  live.MaxPerHour,
+			fingerprint: fp,
+			title:       ev.title,
+			desc:        desc,
+			level:       ev.level,
+			now:         nowTime.UnixMilli(),
+		})
+		return err
 	})
 	return out, err
 }
@@ -652,7 +742,7 @@ func unacceptedErrorIssue(ctx context.Context, q *store.Q, issueID string) (bool
 
 func latestIssueError(ctx context.Context, q *store.Q, issueID string) (*IssueError, error) {
 	var e IssueError
-	err := q.Get(ctx, &e, `SELECT ei.source_id, COALESCE(es.name, '') AS source_name, ei.fingerprint, ei.level, ei.count, ei.first_at, ei.last_at
+	err := q.Get(ctx, &e, `SELECT ei.source_id, COALESCE(es.name, '') AS source_name, ei.fingerprint, ei.level, ei.count, ei.first_at, ei.last_at, ei.version
 		FROM error_issues ei LEFT JOIN error_sources es ON es.id = ei.source_id WHERE ei.issue_id = ?`, issueID)
 	if store.NotFound(err) {
 		return nil, nil

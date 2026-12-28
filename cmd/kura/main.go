@@ -183,6 +183,7 @@ func serve(ctx context.Context) error {
 		return fmt.Errorf("the file storage does not work: %w", err)
 	}
 	s.RemoveTempFiles()
+	s.Log = slog.New(s.SelfErrorHandler(s.Log.Handler()))
 	s.SetReady()
 
 	handler := api.New(s, web.Files())

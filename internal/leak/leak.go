@@ -64,6 +64,11 @@ var valueRules = []rule{
 // URLCredsPattern matches HTTP(S) URLs carrying embedded user:password credentials.
 var URLCredsPattern = regexp.MustCompile(`(?i)https?://[^/\s:@]+:[^/\s@]+@`)
 
+var (
+	privateKeyBlockPattern = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY-----)?`)
+	urlCredsReplacePattern = regexp.MustCompile(`(?i)(https?://)[^/\s:@]+:[^/\s@]+@`)
+)
+
 // AssignPattern matches literal credential assignments such as api_key = "...".
 var AssignPattern = regexp.MustCompile(`(?i)(?:api[_-]?key|client[_-]?secret|auth[_-]?token|access[_-]?token|private[_-]?key|secret[_-]?key|password)\s*[:=]\s*["']?([^\s"']{16,})["']?`)
 
@@ -91,6 +96,45 @@ func ScanLine(line string) string {
 // ScanText returns the kind of the first secret pattern found anywhere in s, or "".
 func ScanText(s string) string {
 	return ScanLine(s)
+}
+
+// Scrub replaces well-known secret formats, private key blocks, URL credentials,
+// and non-placeholder credential assignments with "[redacted]".
+func Scrub(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = privateKeyBlockPattern.ReplaceAllString(s, "[redacted]")
+	for _, r := range valueRules {
+		if r.kind == "private key block" {
+			continue
+		}
+		s = r.re.ReplaceAllStringFunc(s, func(m string) string {
+			if r.random != nil && !r.random(m) {
+				return m
+			}
+			return "[redacted]"
+		})
+	}
+	s = urlCredsReplacePattern.ReplaceAllString(s, "${1}[redacted]@")
+	if idxs := AssignPattern.FindAllStringSubmatchIndex(s, -1); len(idxs) > 0 {
+		var b strings.Builder
+		last := 0
+		for _, m := range idxs {
+			val := s[m[2]:m[3]]
+			if LooksLikePlaceholder(val) {
+				continue
+			}
+			b.WriteString(s[last:m[2]])
+			b.WriteString("[redacted]")
+			last = m[3]
+		}
+		if last > 0 {
+			b.WriteString(s[last:])
+			s = b.String()
+		}
+	}
+	return s
 }
 
 // LooksLikePlaceholder reports whether an assigned credential value is an obvious placeholder.

@@ -636,6 +636,7 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 	var retargetRepo gitRepo
 	var retargetPR int64
 	var retargetBase string
+	var failedReport *SelfError
 	// containsTarget notes that the branch holds everything of its target now, by this merge
 	// or by one that an agent made.
 	containsTarget := func(q *store.Q, act gitActionRow) error {
@@ -694,6 +695,17 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 		if err := q.Exec(ctx, `UPDATE runner_git_actions SET state = ?, detail = ?, updated_at = ? WHERE id = ?`,
 			nextState, detail, now, act.ID); err != nil {
 			return err
+		}
+		if in.Status == "failed" {
+			var rv string
+			_ = q.Get(ctx, &rv, `SELECT version FROM runners WHERE id = ?`, ra.RunnerID)
+			failedReport = &SelfError{
+				Source:        "runner",
+				Title:         "Runner git " + act.Kind + " action failed",
+				Detail:        detail,
+				RunnerVersion: rv,
+				At:            time.UnixMilli(now),
+			}
 		}
 
 		var p Project
@@ -786,6 +798,9 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 	}
 	if retargetPR > 0 {
 		s.retargetGitHubPullBase(ctx, retargetRepo, retargetPR, retargetBase)
+	}
+	if failedReport != nil {
+		s.recordSelfErrorSafely(ctx, *failedReport)
 	}
 	return nil
 }

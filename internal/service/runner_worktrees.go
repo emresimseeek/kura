@@ -385,7 +385,8 @@ func (s *Service) RunnerWorktreeActionResult(ctx context.Context, ra RunnerActor
 	if headSHA != "" && !github.CommitID.MatchString(headSHA) {
 		return invalid("head_sha must be a commit SHA")
 	}
-	return s.DB.Tx(ctx, func(q *store.Q) error {
+	var failedReport *SelfError
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := q.Lock(ctx, "runners", ra.RunnerID); err != nil {
 			return err
 		}
@@ -409,6 +410,18 @@ func (s *Service) RunnerWorktreeActionResult(ctx context.Context, ra RunnerActor
 		if err := q.Exec(ctx, `UPDATE runner_worktree_actions SET state = ?, detail = ?, head_sha = ?, updated_at = ? WHERE id = ?`,
 			nextState, detail, savedHead, now, act.ID); err != nil {
 			return err
+		}
+		if !in.OK {
+			var rv string
+			_ = q.Get(ctx, &rv, `SELECT version FROM runners WHERE id = ?`, ra.RunnerID)
+			failedReport = &SelfError{
+				Source:        "runner",
+				Title:         "Runner worktree " + act.Action + " failed",
+				Detail:        detail,
+				RunnerVersion: rv,
+				At:            time.UnixMilli(now),
+			}
+			return nil
 		}
 		if in.OK {
 			var raw string
@@ -439,4 +452,11 @@ func (s *Service) RunnerWorktreeActionResult(ctx context.Context, ra RunnerActor
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if failedReport != nil {
+		s.recordSelfErrorSafely(ctx, *failedReport)
+	}
+	return nil
 }

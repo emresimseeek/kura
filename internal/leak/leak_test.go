@@ -102,3 +102,21 @@ func TestAllowPatterns(t *testing.T) {
 		t.Errorf("expected unmatched path blocked")
 	}
 }
+
+func TestScrub(t *testing.T) {
+	kuraTok := "kura" + "_runner_abcdefghijklmnopqrstuvwxyz12"
+	skTok := "sk" + "-ant-1234567890abcdefghijklmnop"
+	priv := "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nabc123secretbody\n-----END " + "OPENSSH PRIVATE KEY-----"
+	raw := "key=" + kuraTok + " api=" + skTok + " url=https://alice:hunter2pw@example.com/p api_key=realSecretValue12345 placeholder=example_value_12345 func=kura_backup_before_upgrade_of_database\n" + priv
+	got := Scrub(raw)
+	for _, secret := range []string{kuraTok, skTok, "hunter2pw", "realSecretValue12345", "abc123secretbody", "BEGIN OPENSSH PRIVATE KEY"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("Scrub leaked %q in %q", secret, got)
+		}
+	}
+	for _, keep := range []string{"placeholder=example_value_12345", "kura_backup_before_upgrade_of_database", "[redacted]"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("Scrub should keep %q in %q", keep, got)
+		}
+	}
+}
