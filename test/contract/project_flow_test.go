@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -228,6 +229,20 @@ func TestCommentsAndFiles(t *testing.T) {
 	c.send(t, "DELETE", "/comments/"+str(first, "id"), nil).want(t, 204)
 	left := c.list(t, path+"/comments", "Comment[]")
 	same(t, "a deleted comment with replies", []any{len(left), left[0]["body"], left[0]["author_id"]}, []any{3, "", nil})
+	desc := c.list(t, path+"/comments?order=desc", "Comment[]")
+	same(t, "comments desc", []any{desc[0]["id"], desc[len(desc)-1]["id"]}, []any{left[len(left)-1]["id"], left[0]["id"]})
+	since := c.list(t, path+"/comments?order=desc&since="+fmt.Sprint(int64(num(second, "created_at"))), "Comment[]")
+	if len(since) == 0 || since[0]["id"] != second["id"] {
+		t.Fatalf("comments since: %v", since)
+	}
+	c.send(t, "GET", path+"/comments?order=wrong", nil).refused(t, 422, "invalid")
+	c.send(t, "GET", path+"/comments?since=notatime", nil).refused(t, 422, "invalid")
+	pagePath := "/pages/" + str(c.page(t, p, obj{"title": "Comment order"}), "id")
+	pc1 := c.comment(t, pagePath, "First page")
+	pc2 := c.comment(t, pagePath, "Second page")
+	pageDesc := c.list(t, pagePath+"/comments?order=desc", "Comment[]")
+	same(t, "page comments desc", []any{pageDesc[0]["id"], pageDesc[1]["id"]}, []any{pc2["id"], pc1["id"]})
+	c.send(t, "GET", pagePath+"/comments?order=wrong", nil).refused(t, 422, "invalid")
 
 	png := c.send(t, "POST", path+"/files", pngFile(t)).want(t, 200).decode(t, "File").(obj)
 	r := c.send(t, "GET", "/files/"+str(png, "id"), nil).want(t, 200)

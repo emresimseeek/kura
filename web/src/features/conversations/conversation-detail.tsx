@@ -13,6 +13,7 @@ import type {
   MemberUser,
   Project,
   Question,
+  QuestionDelivery,
   QuestionText,
 } from "@/api/types";
 import { Markdown } from "@/components/editor";
@@ -20,6 +21,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { ScrollArea } from "@/components/layout";
 import { ProjectIcon } from "@/components/project-icon";
+import { useMinute } from "@/components/relative-time";
 import { RowMenu } from "@/components/row-menu";
 import { Line, Loading } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
@@ -40,7 +42,7 @@ import {
 } from "@/features/issues/detail/question";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
-import { formatClockTime, formatDateTime } from "@/lib/format";
+import { formatClockTime, formatDateTime, formatRelative } from "@/lib/format";
 import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { conversationSenderLabel } from "./conversation-list";
@@ -445,16 +447,73 @@ function QuestionConversationView({
   );
 }
 
+/** Formats a delivery notice with its reason and next step in the active language. */
+export function questionDeliveryText(delivery: QuestionDelivery, now = Date.now()): string {
+  if (delivery.state === "unopened") {
+    const tries = delivery.tries ?? 0;
+    return tries === 1
+      ? t("conversations.question.deliveryUnopenedOne")
+      : t("conversations.question.deliveryUnopened", { tries });
+  }
+  const when =
+    delivery.last_used_at !== undefined
+      ? now - delivery.last_used_at < 60_000
+        ? t("conversations.question.deliveryJustNow")
+        : formatRelative(delivery.last_used_at, now)
+      : undefined;
+  if (delivery.reason === "no_connection") {
+    return t("conversations.question.deliveryNoConnection");
+  }
+  if (delivery.reason === "no_hook") {
+    if (delivery.program) {
+      if (when) {
+        return delivery.hook_supported
+          ? t("conversations.question.deliveryNoHookWithHook", {
+              program: delivery.program,
+              when,
+            })
+          : t("conversations.question.deliveryNoHookNoSupport", {
+              program: delivery.program,
+              when,
+            });
+      }
+      return delivery.hook_supported
+        ? t("conversations.question.deliveryNoHookUnusedWithHook", { program: delivery.program })
+        : t("conversations.question.deliveryNoHookUnusedNoSupport", { program: delivery.program });
+    }
+    return when
+      ? t("conversations.question.deliveryNoHookUnnamedActive", { when })
+      : t("conversations.question.deliveryNoHookUnnamed");
+  }
+  if (delivery.reason === "asleep") {
+    if (delivery.program) {
+      return when
+        ? t("conversations.question.deliveryAsleepActive", { program: delivery.program, when })
+        : t("conversations.question.deliveryAsleepUnused", { program: delivery.program });
+    }
+    return when
+      ? t("conversations.question.deliveryAsleepUnnamedActive", { when })
+      : t("conversations.question.deliveryAsleepUnnamed");
+  }
+  return t("conversations.question.deliveryNoSession");
+}
+
 /** Quiet delivery notice shown when no session is open or all wake tries went unopened. */
-function QuestionDeliveryLine({ question }: { question: Question }) {
+export function QuestionDeliveryLine({ question }: { question: Question }) {
+  useMinute();
   if (question.state !== "open" || !question.delivery) return null;
-  const text =
-    question.delivery.state === "unopened"
-      ? t("conversations.question.deliveryUnopened", { tries: question.delivery.tries ?? 0 })
-      : t("conversations.question.deliveryNoSession");
   return (
-    <p data-question-delivery={question.delivery.state} className="text-muted-foreground text-xs">
-      {text}
+    <p
+      data-question-delivery={question.delivery.state}
+      data-question-delivery-reason={question.delivery.reason}
+      title={
+        question.delivery.last_used_at !== undefined
+          ? formatDateTime(question.delivery.last_used_at)
+          : undefined
+      }
+      className="min-w-0 text-muted-foreground text-xs wrap-anywhere"
+    >
+      {questionDeliveryText(question.delivery)}
     </p>
   );
 }

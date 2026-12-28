@@ -114,6 +114,7 @@ export const details: Record<string, string> = {
   "Unknown visibility": "Tanınmayan görünürlük",
   "Unknown action": "Tanınmayan işlem",
   "Unknown order": "Tanınmayan sıralama",
+  "order must be asc or desc": "Sıralama asc ya da desc olmalı",
   "Unknown sort order": "Tanınmayan sıralama",
   "Unknown priority": "Tanınmayan öncelik",
   "field_empty is true or false": "field_empty, true ya da false olabilir",
