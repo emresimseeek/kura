@@ -814,15 +814,15 @@ type RunnerJobAgent struct {
 }
 
 type RunnerJobRepo struct {
-	Name            string `json:"name"`
-	CloneURL        string `json:"clone_url"`
-	DefaultBranch   string `json:"default_branch"`
-	BaseBranch      string `json:"base_branch,omitempty"`
-	Branch          string `json:"branch"`
-	MergeDefault    bool   `json:"merge_default"`
-	Private         *bool  `json:"private,omitempty"`
-	ExpectNewBranch bool   `json:"expect_new_branch,omitempty"`
-	PushedHeadSHA   string `json:"pushed_head_sha,omitempty"`
+	Name            string   `json:"name"`
+	CloneURL        string   `json:"clone_url"`
+	DefaultBranch   string   `json:"default_branch"`
+	BaseBranch      string   `json:"base_branch,omitempty"`
+	Branch          string   `json:"branch"`
+	MergeDefault    bool     `json:"merge_default"`
+	Private         *bool    `json:"private,omitempty"`
+	ExpectNewBranch bool     `json:"expect_new_branch,omitempty"`
+	PushedHeadSHAs  []string `json:"pushed_head_shas,omitempty"`
 }
 
 type RunnerJob struct {

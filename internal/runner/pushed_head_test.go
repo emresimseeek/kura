@@ -493,17 +493,18 @@ func TestPushedHeadSHA(t *testing.T) {
 			t.Fatalf("expected PR head %s, got %q", pushedOID, pr.Head)
 		}
 
-		// Fresh runner (no worktree record) with server-supplied repo.pushed_head_sha also opens PR.
+		// Fresh runner (no worktree record) with server-supplied repo.pushed_head_shas also opens PR,
+		// even when the matching commit is not the first entry.
 		fs3 := newOpenQServer(false)
 		job3 := newJob("job-defer-3", cloneURL)
 		job3.MCPURL = fs3.srv.URL + "/mcp"
-		job3.Repo.PushedHeadSHA = pushedOID
+		job3.Repo.PushedHeadSHAs = []string{strings.Repeat("a", 40), pushedOID}
 		end3, _ := runOnePushHeadJob(t, fs3, t.TempDir(), job3, nil, false)
 		if end3.Outcome != OutcomeDone || end3.HeadSHA != "" || end3.PushedHeadSHA != "" || end3.Detail != "" {
 			t.Fatalf("unexpected job3 end: %+v (want OutcomeDone with empty HeadSHA/PushedHeadSHA/Detail)", end3)
 		}
 		if len(fs3.prCh) != 1 {
-			t.Fatalf("expected follow-up job on fresh runner to open PR via repo.pushed_head_sha, got %d", len(fs3.prCh))
+			t.Fatalf("expected follow-up job on fresh runner to open PR via repo.pushed_head_shas, got %d", len(fs3.prCh))
 		}
 		if pr3 := <-fs3.prCh; pr3.Head != pushedOID {
 			t.Fatalf("expected PR head %s, got %q", pushedOID, pr3.Head)
@@ -515,7 +516,7 @@ func TestPushedHeadSHA(t *testing.T) {
 		fs4 := newOpenQServer(false)
 		job4 := newJob("job-defer-4", cloneURL)
 		job4.MCPURL = fs4.srv.URL + "/mcp"
-		job4.Repo.PushedHeadSHA = pushedOID
+		job4.Repo.PushedHeadSHAs = []string{pushedOID}
 		end4, _ := runOnePushHeadJob(t, fs4, runnerDir, job4, nil, false)
 		if end4.Outcome != OutcomeDone || end4.HeadSHA != "" || end4.PushedHeadSHA != "" || end4.Detail != "" {
 			t.Fatalf("unexpected job4 end: %+v (want OutcomeDone with empty HeadSHA/PushedHeadSHA/Detail)", end4)

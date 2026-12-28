@@ -443,31 +443,13 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 	if err := q.Get(ctx, &hasWork, `SELECT EXISTS (
 		SELECT 1 FROM agent_pulls WHERE repo_id = ? AND issue_id = ? AND branch = ?
 		UNION ALL
-		SELECT 1 FROM agent_jobs WHERE issue_id = ? AND (repo_id IS NULL OR repo_id = ?) AND branch = ? AND (head_sha <> '' OR pr_number IS NOT NULL)
+		SELECT 1 FROM agent_jobs WHERE issue_id = ? AND (repo_id IS NULL OR repo_id = ?) AND branch = ? AND (head_sha <> '' OR pushed_head_sha <> '' OR pr_number IS NOT NULL)
 	)`, rr.ID, issueID, branch, issueID, rr.ID, branch); err != nil {
 		return nil, "", "", err
 	}
-	var jobPush struct {
-		ID            string `db:"id"`
-		PushedHeadSHA string `db:"pushed_head_sha"`
-		At            int64  `db:"at"`
-	}
-	jErr := q.Get(ctx, &jobPush, `SELECT id, pushed_head_sha, COALESCE(ended_at, started_at, created_at) AS at
-		FROM agent_jobs
-		WHERE issue_id = ? AND (repo_id IS NULL OR repo_id = ?) AND branch = ? AND pushed_head_sha <> ''
-		ORDER BY COALESCE(ended_at, started_at, created_at) DESC, id DESC LIMIT 1`, issueID, rr.ID, branch)
-	if jErr != nil && !store.NotFound(jErr) {
-		return nil, "", "", jErr
-	}
-	wtID, wtSHA, wtAt, err := latestWorktreePushHead(ctx, q, rr.ID, issueID, branch)
+	pushedHeads, err := ownPushedBranchHeads(ctx, q, rr.ID, issueID, branch, true, maxJobRepoPushedHeads)
 	if err != nil {
 		return nil, "", "", err
-	}
-	pushedHead := jobPush.PushedHeadSHA
-	if jErr != nil {
-		pushedHead = wtSHA
-	} else if wtSHA != "" && (wtAt > jobPush.At || (wtAt == jobPush.At && jobPush.ID != "" && wtID > jobPush.ID)) {
-		pushedHead = wtSHA
 	}
 	return &RunnerJobRepo{
 		Name:            rr.Name,
@@ -475,8 +457,8 @@ func (s *Service) resolveJobRepo(ctx context.Context, q *store.Q, projectID, iss
 		DefaultBranch:   defBranch,
 		Branch:          branch,
 		Private:         new(rr.Private),
-		ExpectNewBranch: !hasWork,
-		PushedHeadSHA:   pushedHead,
+		ExpectNewBranch: !hasWork && len(pushedHeads) == 0,
+		PushedHeadSHAs:  pushedHeads,
 	}, rr.ID, branch, nil
 }
 
@@ -1668,16 +1650,52 @@ func hasOpenPullPush(ctx context.Context, q *store.Q, repoID string, prNumber in
 	return sentWorktreePush, err
 }
 
-func latestWorktreePushHead(ctx context.Context, q *store.Q, repoID, issueID, branch string) (id, headSHA string, updatedAt int64, err error) {
+const maxJobRepoPushedHeads = 20
+
+// ownPushedBranchHeads returns commit SHAs that Kura recorded pushing for the
+// given issue, repository, and branch across agent_job_pushes,
+// agent_jobs.pushed_head_sha (never agent_jobs.head_sha), and finished
+// runner_worktree_actions push actions. When limit > 0, at most limit unique
+// lowercase SHAs are returned, interleaved across the three sources so no
+// single source can crowd out the newest push from another.
+func ownPushedBranchHeads(ctx context.Context, q *store.Q, repoID, issueID, branch string, allowNullRepo bool, limit int) ([]string, error) {
 	if branch == "" {
-		return "", "", 0, nil
+		return nil, nil
 	}
-	var wt struct {
-		ID        string `db:"id"`
-		HeadSHA   string `db:"head_sha"`
-		UpdatedAt int64  `db:"updated_at"`
+	limitSQL := ""
+	pushArgs := []any{repoID, issueID, branch}
+	jobRepoClause := "repo_id = ?"
+	if allowNullRepo {
+		jobRepoClause = "(repo_id IS NULL OR repo_id = ?)"
 	}
-	err = q.Get(ctx, &wt, `SELECT wa.id, wa.head_sha, wa.updated_at
+	jobArgs := []any{repoID, issueID, branch, jobReasonReview}
+	wtArgs := []any{issueID, branch, repoID}
+	if limit > 0 {
+		limitSQL = " LIMIT ?"
+		pushArgs = append(pushArgs, limit)
+		jobArgs = append(jobArgs, limit)
+		wtArgs = append(wtArgs, limit)
+	}
+
+	var pushHeads []string
+	if err := q.Select(ctx, &pushHeads, `SELECT ajp.head_sha
+		FROM agent_job_pushes ajp
+		JOIN git_changes gc ON gc.repo_id = ajp.repo_id AND gc.number = ajp.pr_number
+		WHERE ajp.repo_id = ? AND ajp.issue_id = ? AND NOT gc.fork AND gc.branch = ? AND ajp.head_sha <> ''
+		ORDER BY ajp.created_at DESC, COALESCE(ajp.job_id, '') DESC, ajp.head_sha DESC`+limitSQL, pushArgs...); err != nil {
+		return nil, err
+	}
+
+	var jobHeads []string
+	if err := q.Select(ctx, &jobHeads, `SELECT pushed_head_sha
+		FROM agent_jobs
+		WHERE `+jobRepoClause+` AND issue_id = ? AND branch = ? AND talk_id IS NULL AND reason <> ? AND pushed_head_sha <> ''
+		ORDER BY COALESCE(ended_at, started_at, created_at) DESC, id DESC`+limitSQL, jobArgs...); err != nil {
+		return nil, err
+	}
+
+	var wtHeads []string
+	if err := q.Select(ctx, &wtHeads, `SELECT wa.head_sha
 		FROM runner_worktree_actions wa
 		JOIN issues i ON i.id = ?
 		JOIN projects p ON p.id = i.project_id
@@ -1694,14 +1712,45 @@ func latestWorktreePushHead(ctx context.Context, q *store.Q, repoID, issueID, br
 					AND (j.repo_id IS NULL OR j.repo_id = ?)
 					AND j.branch = wa.branch
 			)
-		ORDER BY wa.updated_at DESC, wa.id DESC LIMIT 1`, issueID, branch, repoID)
-	if store.NotFound(err) {
-		return "", "", 0, nil
+		ORDER BY wa.updated_at DESC, wa.id DESC`+limitSQL, wtArgs...); err != nil {
+		return nil, err
 	}
-	if err != nil {
-		return "", "", 0, err
+
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(raw string) bool {
+		sha := strings.ToLower(strings.TrimSpace(raw))
+		if sha == "" {
+			return false
+		}
+		if _, dup := seen[sha]; dup {
+			return false
+		}
+		seen[sha] = struct{}{}
+		out = append(out, sha)
+		return limit > 0 && len(out) >= limit
 	}
-	return wt.ID, wt.HeadSHA, wt.UpdatedAt, nil
+	if limit > 0 {
+		maxLen := max(len(wtHeads), len(jobHeads), len(pushHeads))
+		for i := range maxLen {
+			if i < len(wtHeads) && add(wtHeads[i]) {
+				return out, nil
+			}
+			if i < len(jobHeads) && add(jobHeads[i]) {
+				return out, nil
+			}
+			if i < len(pushHeads) && add(pushHeads[i]) {
+				return out, nil
+			}
+		}
+		return out, nil
+	}
+	for _, list := range [][]string{pushHeads, jobHeads, wtHeads} {
+		for _, h := range list {
+			add(h)
+		}
+	}
+	return out, nil
 }
 
 func isWorktreePushedHead(ctx context.Context, q *store.Q, repoID, issueID, branch, headSHA string) (bool, error) {

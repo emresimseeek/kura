@@ -2741,8 +2741,12 @@ func (j *runningJob) isKnownOwnPushedHead(headOID, lastPushed string) bool {
 	if lastPushed != "" && strings.EqualFold(headOID, lastPushed) {
 		return true
 	}
-	if j.job.Repo != nil && j.job.Repo.PushedHeadSHA != "" && strings.EqualFold(headOID, j.job.Repo.PushedHeadSHA) {
-		return true
+	if j.job.Repo != nil {
+		for _, sha := range j.job.Repo.PushedHeadSHAs {
+			if sha != "" && strings.EqualFold(headOID, sha) {
+				return true
+			}
+		}
 	}
 	wtPushed := j.runner.worktreePushedHead(j.worktreeKey(), j.job)
 	return wtPushed != "" && strings.EqualFold(headOID, wtPushed)
