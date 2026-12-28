@@ -175,9 +175,10 @@ type plan struct {
 func (x *plan) texts() []*string { return []*string{&x.Plan, &x.Answer} }
 
 const (
-	kindPlan   = "plan"
-	planNeeded = "needed"
-	nextPlan   = "Read what you need, then say what you are going to do with ask_question and plan. Until it is approved, the task cannot go to review or done."
+	kindPlan       = "plan"
+	planNeeded     = "needed"
+	nextPlan       = "Read what you need, then say what you are going to do with ask_question and plan. Until it is approved, the task cannot go to review or done."
+	waitForAllNext = "Answers arrive one by one in receivers; it stays open until the last one."
 )
 
 // planView shows a plan that waits or that someone decided about.
@@ -311,6 +312,7 @@ func (t *toolset) asking() {
 		Plan        string   `json:"plan,omitempty" jsonschema:"plan for approval"`
 		ForPerson   bool     `json:"for_person,omitempty" jsonschema:"person only"`
 		To          terms    `json:"to,omitempty" jsonschema:"person or connected agent" maxItems:"10"`
+		WaitFor     string   `json:"wait_for,omitempty" jsonschema:"one or all"`
 		Withdraw    bool     `json:"withdraw,omitempty" jsonschema:"withdraw open one"`
 	}
 	addSchema(t, "ask_question", adds, "Ask a question or plan (with to: any writable task or project alone; options optional).", structToolSchema(reflect.TypeFor[ask]()),
@@ -396,7 +398,7 @@ func (t *toolset) asking() {
 				if err != nil {
 					return nil, err
 				}
-				x, err = c.s.AskQuestion(ctx, c.a, d.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson, ToUserID: toID, ToUserIDs: toIDs})
+				x, err = c.s.AskQuestion(ctx, c.a, d.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson, ToUserID: toID, ToUserIDs: toIDs, WaitFor: in.WaitFor})
 			case in.Project != "":
 				p, err = c.projectMeta(ctx, in.Project, in.Workspace)
 				if err != nil {
@@ -407,7 +409,7 @@ func (t *toolset) asking() {
 				if err != nil {
 					return nil, err
 				}
-				x, err = c.s.AskProjectQuestion(ctx, c.a, p.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson, ToUserID: toID, ToUserIDs: toIDs})
+				x, err = c.s.AskProjectQuestion(ctx, c.a, p.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan, ForPerson: in.ForPerson, ToUserID: toID, ToUserIDs: toIDs, WaitFor: in.WaitFor})
 			default:
 				return nil, refuse("Give task_id or project")
 			}
@@ -422,7 +424,11 @@ func (t *toolset) asking() {
 				// The agent knows what it wrote.
 				return asked{Plan: &plan{ID: x.ID, State: "waiting", At: at(x.CreatedAt), ForPerson: x.ForPerson, For: credited(people, x.ToUserID, nil), Delivery: deliveryView(x.Delivery)}, Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until plan has the state approved or sent_back, with what to change in answer, or until it is gone because the task was taken back. Do not begin before that. The task stays yours; you can take another one meanwhile."}, nil
 			}
-			return asked{Question: questionView(people, x), Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until question has the state answered, or closed when the task was taken back or finished. Until then do what does not depend on it, or take another task. This one stays yours. Leave a handover if you stop before the answer comes."}, nil
+			next := "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until question has the state answered, or closed when the task was taken back or finished. Until then do what does not depend on it, or take another task. This one stays yours. Leave a handover if you stop before the answer comes."
+			if x.WaitFor == "all" && len(x.Receivers) > 0 {
+				next += " " + waitForAllNext
+			}
+			return asked{Question: questionView(people, x), Next: next}, nil
 		})
 	type ans struct {
 		TaskID     string `json:"task_id,omitempty" jsonschema:"key/ID"`

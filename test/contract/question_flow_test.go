@@ -227,3 +227,68 @@ func TestQuestionWithSeveralReceivers(t *testing.T) {
 		t.Errorf("MCP refusal should name written receiver and omit ID, got: %q", refusal)
 	}
 }
+func TestQuestionWaitForAll(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	ada, ben, cleo := w.register(t, w.ws, "Ada "+letters(4), "member"), w.register(t, w.ws, "Ben "+letters(4), "member"), w.register(t, w.ws, "Cleo "+letters(4), "member")
+	p := w.newProject(t, nil)
+	repo := "example.test/all/" + strings.ToLower(letters(6))
+	w.admin.object(t, "POST", "/projects/"+str(p, "id")+"/repo-addresses", obj{"address": repo}, "ProjectRepoAddress")
+	asker, recvB, recvC := w.program(t, ada, "asksA"), w.program(t, ben, "ansAB"), w.program(t, cleo, "ansAC")
+	a, b, c := asker.tools(t, "http"), recvB.tools(t, "http"), recvC.tools(t, "http")
+	hookB, hookC := w.waker(t, ben, recvB), w.waker(t, cleo, recvC)
+
+	// Invalid wait_for refused over REST and MCP.
+	asker.send(t, "POST", "/projects/"+str(p, "id")+"/questions", obj{"body": "Bad?", "to_user_ids": []string{ben.id, cleo.id}, "wait_for": "some"}).refused(t, 422, "invalid")
+
+	// Ask wait_for="all" with two receivers over MCP; check next hint.
+	res := a.use(t, "ask_question", obj{"project": str(p, "key"), "question": "Agree?", "to": []string{"Example " + ben.name, "Example " + cleo.name}, "wait_for": "all"})
+	mcpQ := res["question"].(map[string]any)
+	id := str(mcpQ, "id")
+	same(t, "wait_for", str(mcpQ, "wait_for"), "all")
+	if !strings.Contains(str(res, "next"), "one by one") {
+		t.Errorf("ask_question next should mention one by one: %q", str(res, "next"))
+	}
+	gotTask := a.use(t, "get_task", obj{"question_id": id})
+	if !strings.Contains(str(gotTask, "next"), "one by one") {
+		t.Errorf("get_task next should mention one by one: %q", str(gotTask, "next"))
+	}
+
+	// Both wake initially.
+	if got := hookB.woken(t, "one", repo); len(got) != 1 || got[0] != id {
+		t.Fatalf("Ben initial wake = %v, want [%s]", got, id)
+	}
+	if got := hookC.woken(t, "one", repo); len(got) != 1 || got[0] != id {
+		t.Fatalf("Cleo initial wake = %v, want [%s]", got, id)
+	}
+
+	// Ben answers: question stays open, Ben leaves needs-you, Cleo keeps it and is not woken again.
+	b.use(t, "answer_question", obj{"question_id": id, "answer": "Yes from Ben"})
+	afterFirst := asker.object(t, "GET", "/questions/"+id, nil, "Question")
+	same(t, "state after first", str(afterFirst, "state"), "open")
+	if afterFirst["answer"] != nil {
+		t.Errorf("summary answer should be null while open, got %v", afterFirst["answer"])
+	}
+	if len(objects(ben.object(t, "GET", "/workspaces/"+w.ws+"/needs-you", nil, "NeedsYou")["questions"])) != 0 {
+		t.Error("Ben still sees answered question in needs-you")
+	}
+	if len(objects(cleo.object(t, "GET", "/workspaces/"+w.ws+"/needs-you", nil, "NeedsYou")["questions"])) != 1 {
+		t.Error("Cleo lost open question from needs-you")
+	}
+	same(t, "Cleo wake after Ben answer", hookC.woken(t, "one", repo), []string{})
+
+	// Ben's second answer is refused pointing to note.
+	bRef := b.refused(t, "wrong_state", "answer_question", obj{"question_id": id, "answer": "Again"})
+	if !strings.Contains(bRef, "note") {
+		t.Errorf("duplicate answer refusal should mention note: %q", bRef)
+	}
+
+	// Cleo answers: question settles with Cleo's answer and both rows kept.
+	c.use(t, "answer_question", obj{"question_id": id, "answer": "Yes from Cleo"})
+	afterSecond := asker.object(t, "GET", "/questions/"+id, nil, "Question")
+	same(t, "state after second", str(afterSecond, "state"), "answered")
+	same(t, "summary answer", str(afterSecond, "answer"), "Yes from Cleo")
+	recvs := objects(afterSecond["receivers"])
+	same(t, "Ben row answer", str(recvs[0], "answer"), "Yes from Ben")
+	same(t, "Cleo row answer", str(recvs[1], "answer"), "Yes from Cleo")
+}
