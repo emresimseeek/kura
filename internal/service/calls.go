@@ -214,15 +214,35 @@ type keyUse struct {
 	ip, via, client, action string
 	// reports says that a program only reported the tokens of its work, see reportsUsage.
 	reports bool
+	// keepClient says that the call used a one-use transfer link (usually with curl) and
+	// must not replace the connection's last_used_client.
+	keepClient bool
 }
 
 func (c keyCall) use() keyUse {
-	return keyUse{at: c.CreatedAt, ip: c.IP, via: c.Via, client: c.Client, action: c.Action, reports: c.Action == reportsUsage}
+	return keyUse{
+		at:         c.CreatedAt,
+		ip:         c.IP,
+		via:        c.Via,
+		client:     c.Client,
+		action:     c.Action,
+		reports:    c.Action == reportsUsage,
+		keepClient: isTransfer(c.Action),
+	}
 }
 
 // reportsUsage is the call that a hook makes after each turn of an agent. It counts as a use
 // of the key, but would hide what the agent did last and which program that was.
 const reportsUsage = "PUT /usage"
+
+const (
+	uploadAction   = "POST /uploads/{token}"
+	downloadAction = "GET /downloads/{token}"
+)
+
+func isTransfer(action string) bool {
+	return action == uploadAction || action == downloadAction
+}
 
 // after joins two uses of one key, whichever came first.
 func (u keyUse) after(last keyUse) keyUse {
@@ -235,6 +255,9 @@ func (u keyUse) after(last keyUse) keyUse {
 		u = last
 	case u.reports || !last.reports:
 		u.action = firstNonEmpty(u.action, last.action)
+		if u.keepClient && !last.keepClient && !last.reports {
+			u.client, u.keepClient = last.client, false
+		}
 	}
 	u.at = at
 	return u
@@ -401,8 +424,10 @@ func writeCalls(ctx context.Context, q *store.Q, calls []keyCall, used map[strin
 	gone := map[string]bool{}
 	for _, id := range slices.Sorted(maps.Keys(used)) {
 		u := used[id]
-		n, err := q.ExecN(ctx, `UPDATE api_keys SET last_used_at = ?, last_used_ip = ?, last_used_via = ?, last_used_client = ?,
-			last_action = COALESCE(NULLIF(?, ''), last_action) WHERE id = ? AND (last_used_via IS NULL OR NOT ?)`, u.at, u.ip, u.via, u.client, u.action, id, u.reports)
+		n, err := q.ExecN(ctx, `UPDATE api_keys SET last_used_at = ?, last_used_ip = ?, last_used_via = ?,
+			last_used_client = CASE WHEN ? THEN last_used_client ELSE ? END,
+			last_action = COALESCE(NULLIF(?, ''), last_action) WHERE id = ? AND (last_used_via IS NULL OR NOT ?)`,
+			u.at, u.ip, u.via, u.keepClient, u.client, u.action, id, u.reports)
 		if err == nil && n == 0 && u.reports {
 			n, err = q.ExecN(ctx, `UPDATE api_keys SET last_used_at = ? WHERE id = ?`, u.at, id)
 		}

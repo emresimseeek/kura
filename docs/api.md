@@ -265,7 +265,9 @@ WakeKeyCreated = {id, connection_id, prefix, token, created_at}
   calls of a revoked key can be listed until it is removed after 30 days. A key keeps
   its calls for 30 days, and at most the newest 5000. Under very heavy load some are left out.
 - `last_used_*` and `last_action` of ApiKey tell the last use in the same way. An MCP client that only connects
-  counts as a use, but not as an action. `last_call` is the newest call in the record. A deprecated `PUT /usage` (removed in 3.0) changes only `last_used_at`, and is `last_call` or
+  counts as a use, but not as an action. `last_call` is the newest call in the record. A file transfer over
+  `POST /uploads/{token}` or `GET /downloads/{token}` still counts as a use and keeps its `client` in the call
+  record, but leaves `last_used_client` as it was. A deprecated `PUT /usage` (removed in 3.0) changes only `last_used_at`, and is `last_call` or
   `last_action` only while the key did nothing else. Its `kura` version appears in `last_kura_version` while that call is still in the record. Only
   GET `/me/api-keys` fills it, everywhere else it is `null`.
 - `time_zone` is an IANA name, `UTC` by default. A due date ends with that day in the zone
@@ -399,7 +401,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   - `releases` holds release tag entries for signed-in people (empty for API keys) and counts in `total`: `announced` for members with write access (`can_tag_now` is `true` for managers), `workflow_blocked` for managers while the release is `planned`, and `tag_failed` for managers when a tag-started workflow run failed past the 3 lead wakes (cleared once that workflow's newest run is green, a newer version tag of the same repository is created, the release is archived, or after 14 days).
 - `conversations` lists every question, plan, and agent-to-agent message pair (one conversation per issue and pair, regardless of direction) where the caller or one of their agents (program sub-accounts included) is on either side.
   - Tabs: `you` (open questions and plans waiting for the caller by the same rules as `needs-you`, including asked-back items; for a connected program key, what waits for its owner within the projects the key reaches; empty for job keys), `others` (open questions waiting for somebody else, or agent message pairs with an unanswered `message_waits`), and `finished` (everything else, including open questions and waiting messages on archived projects or resolved issues).
-  - The tab `all` lists the conversations of everybody, open and finished, in the projects the caller can read, newest first by when they were asked, answered or last written to. It is for people who are admins or owners of the workspace, also with a key of their own; everybody else, and every agent, gets 403 `forbidden`. Reading is all it adds: whoever is on neither side of a standalone question can neither answer it nor add to it, and hears no live event of it.
+  - The tab `all` lists the conversations of everybody, open and finished, in the projects the caller can read, newest first by when they were asked, answered or last written to. It is for people who are admins or owners of the workspace, also with a key of their own; everybody else, and every agent, gets 403 `forbidden`. Reading is all it adds: whoever is on neither side of a standalone question can neither answer it nor add to it, and hears no live event of it. An unknown `tab` is refused with 422 `invalid` naming all four tabs and noting that `all` is for admins of the workspace only.
   - `with` finds a person or agent on either side, `from` who asked or wrote, `to` who was asked, answered or was written to. A person stands for their agents too. The filters work in every tab and together. A message pair matches `from` and `to` when one of its messages went that way.
   - `you` and `others` sort longest waiting first; `finished` sorts newest first. `before` is an opaque time-and-ID cursor so paging stays gap- and duplicate-free when new entries arrive. `limit` is 1..100 (default 50). `counts` returns `{you, others}` for the active scope/filters; unfiltered `counts.you` equals the question and plan count of `needs-you`.
   - Standalone questions are visible only to the two people and their agents, and for reading to people who are admins or owners of the workspace (never project managers, third members, agents of admins, or confined jobs). Issue conversations require current read access to the issue (project access, trash, limited keys, confined jobs). Job keys may read issue conversations they already have access to, never standalone questions of others. Unknown and forbidden IDs answer 404.
@@ -1104,7 +1106,7 @@ Each works for issues and pages: `/issues/{issue}/...` and `/pages/{id}/...`.
 
 | Method and path | Body | Answer |
 |---|---|---|
-| GET, POST `.../comments` | `{body, parent_id?}` | Comment[] |
+| GET, POST `.../comments` | `?order=asc\|desc&since=` (Unix ms), or body `{body, parent_id?}` | Comment[] |
 | PATCH, DELETE `/comments/{id}` | `{body, resolved}` | Comment |
 | POST `.../files` | multipart field `file` | File |
 | POST `/uploads/{token}` | raw bytes, no session or key | File & {markdown: string} |
@@ -1253,9 +1255,7 @@ Flow = {from: date, weeks: {start: date, finished: number, created: number, seco
   `from` is later: the first week that is complete, or a day when it is the present one. It never tells anything about a person.
 - Velocity has the last ten closed sprints, oldest first. The counts of a closed Sprint cover
   the issues that stayed in it.
-- `query` of a filter has the names and text values of the issue list query, for example
-  `{"priority": "urgent,high"}`, and may add `view` and `group_by`. Only the owner can change
-  a filter. A filter with `project_id` is visible to people who can read that project.
+- `query` of a filter accepts the `query` keys of the issue list except `limit` and `offset` (plus `field.<id>`, `field_from.<id>`, `field_to.<id>`, `field_empty.<id>`, `view` and `group_by`), and the `*_id` keys without `_id` (`project`, `status`, `type`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`) with names resolved to IDs on write within what the caller may see; `me` stays `me`, `none` and `active` stay as sent, a leading `!` and comma lists work, and `sprint`/`release` names need a project (from the filter's `project_id` or a single `project`/`project_id` in `query`). `category`, `priority` and `agent_state` are trimmed, lower-cased and validated against their allowed values (keeping a leading `!` and comma lists); `updated_since` accepts an RFC 3339 time or positive Unix milliseconds and is stored as milliseconds; `ready`, `archived`, `deleted` and `blocked` must be `true` or `false`; `due_date` and `start_date` must be `none` or `any`; `standard` must be `incomplete` or `complete`; `sort` and `order` accept the values of the issue list (`rank`, `created`, `updated`, `due`, `priority`, `title`, `number`; `asc`, `desc`); all of these are trimmed and lower-cased. `due_from`, `due_to`, `start_from`, `start_to`, `created_from`, `created_to`, `finished_from` and `finished_to` are trimmed and must be dates like `2026-01-31`. Unknown keys (including `limit` and `offset`) and invalid values are refused with 422 `invalid` naming the valid ones or form. Validation runs on write only, so filters stored earlier still list, open and accept a rename. Only the owner can change a filter. A filter with `project_id` is visible to people who can read that project.
 - Pinned filters stand in the sidebar of the caller, at most 8 in each workspace, in their own order.
   `count` is the number of issues that the filter finds, without finished ones unless it names a `status_id` or
   `category`, and `null` when something it names is gone. `after_id` is the pinned filter to follow, `""`
@@ -1689,8 +1689,8 @@ list nor in `unread` or `unread_by_workspace` (403 `session_required` for the ad
 
 A notification with the event `repository.moved` is about a project: `title` is its name and `key` its key. It counts as `status`.
 
-`kind` of `/me/notifications` is one or more of `assigned`, `mentioned`, `commented`, `status` and `due`, comma
-separated, with the meaning they have in the notification settings. `unread`, `unread_by_workspace` and `unread_system`
+`kind` of `/me/notifications` is one or more of `assigned`, `mentioned`, `commented`, `status`, `due`, `question.answered`, `question.corrected`, `question.plan_decided`, `question.asked_back`, `question.noted`, `question.closed` or `agent.messaged`, comma
+separated, with the meaning they have in the notification settings. An unknown `kind` is refused with 422 `invalid` naming the valid kinds. `unread`, `unread_by_workspace` and `unread_system`
 always count all kinds. `unread_by_workspace` maps each workspace ID with unread entries (including private reminders
 for browser sessions) to its count, and `unread_system` counts unread notices without a workspace (always 0 for API
 keys), regardless of `workspace_id`. `unread` counts the matching scope (plus `unread_system` when `workspace_id` is
@@ -2299,14 +2299,14 @@ follow the rules of this document and call the same services. `task_id` takes an
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.
 - `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`, `created_from`, `finished_from`,
-  `finished_to` (days, included), `reporter`, `release`, `agent_state`, `updated_since` and `filter`, a saved filter whose values hold where the call has none.
+  `finished_to` (days, included), `reporter`, `release`, `agent_state`, `updated_since`, `outline` (boolean: return only `key`, `title`, `status`, `assignee`, and `assignee_id` only when names collide) and `filter`, a saved filter whose values hold where the call has none.
   Its list fields (`status`, `category`, `type`, `priority`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`, `agent_state`) accept a string or
   an array of strings; a leading `!` on the first value excludes all listed values, matching the API's issue list. `custom_fields` (with `project`) maps a
   field name or ID to a value, an array (leading `!` excludes), `null` (empty), or `{from?, to?, empty?}`.
-  `search`, `list_task_comments` and `list_page_comments` take `limit` (default 50, at most 200) and `offset`. Comments include `total` when paged or cut,
+  `search`, `list_task_comments` and `list_page_comments` take `limit` (default 50, at most 200) and `offset`. `list_task_comments` and `list_page_comments` also take `order` (`asc` default or `desc`) and `since` (ISO 8601 time, created at or after), and keep answers within about 12 KB by leaving out whole comments (the first comment always stays whole). Comments include `total` when paged or cut,
   and all bounded list tools (`list_tasks`, `list_task_comments`, `list_page_comments`, `list_task_activity`, `list_activity`, `list_notifications`,
-  `search`, `get_release`) add `cut` when more items exist with the `offset`, `before` or `list_tasks` call to fetch the rest.
-  `list_notifications` takes `kind`: `assigned`, `mentioned`, `commented`, `status`, `due`, `question.answered`, `question.corrected`, `question.plan_decided`, `question.asked_back`, `question.noted`, `question.closed` or `agent.messaged`. Question entries carry `question_id`, `question_state`, `text`, and (when applicable) `closed_reason` or `approved`. For a non-job key when `kind` is omitted, `waiting` lists open questions and plans waiting for its owner with `id`, `kind`, `state`, `text`, `key`, `task_id`, `project_id`, `holds`, and `waits_for_asker`. An item of the kind `repository.moved`
+  `search`, `get_release`) add `cut` when more items exist with the `offset`, `before` or `list_tasks` call to fetch the rest (keeping `order` and `since` on comment lists).
+  `list_notifications` defaults to `limit` 20 (at most 200), returns unread items first when `unread` and `before` are omitted, leaves out `task_id` when `key` is set, and folds multiple non-question notifications for the same issue (separately for unread and read) into one entry with `count` (plus `ids` for unread groups so `mark_notifications_read` can mark all of them, `kinds`, and `actors` when more than one). It takes `kind`: `assigned`, `mentioned`, `commented`, `status`, `due`, `question.answered`, `question.corrected`, `question.plan_decided`, `question.asked_back`, `question.noted`, `question.closed` or `agent.messaged`. Question entries carry `question_id`, `question_state`, `text`, and (when applicable) `closed_reason` or `approved`. For a non-job key when `kind` is omitted, `waiting` lists open questions and plans waiting for its owner with `id`, `kind`, `state`, `text`, `key`, `task_id`, `project_id`, `holds`, and `waits_for_asker`. An item of the kind `repository.moved`
   has the name and key of a project, and in `tasks` how many of its tasks pull requests moved at once.
 - `get_project` has `transitions` when the project does not allow every change of status, each
   `{from?, to, only?}` by name, `planned_releases`, `release_auto`, and while something is asked for

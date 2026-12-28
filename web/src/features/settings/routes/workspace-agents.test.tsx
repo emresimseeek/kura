@@ -370,9 +370,9 @@ describe("Workspace Agents and Connected programs", () => {
     expect(screen.getAllByText("Nora").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Claude Code 2.1.5").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Codex 1.0").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("No hook").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Listening").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Asleep").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Does not wake").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Wakes at once").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Wakes when opened").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Not connected").length).toBeGreaterThan(0);
   });
 
@@ -455,7 +455,7 @@ describe("Workspace Agents and Connected programs", () => {
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(memberFetches).toBe(1);
-      expect(screen.getAllByText("Asleep").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Wakes when opened").length).toBeGreaterThan(0);
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(membersRefreshMs);
