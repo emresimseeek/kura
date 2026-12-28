@@ -1090,7 +1090,6 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 				if err := s.record(ctx, q, a, Event{
 					WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
 					Kind: "agent.answered", Field: "ask_back", NewValue: &x.ID,
-					Tell: uniqueNonEmpty(nextSides),
 				}); err != nil {
 					return err
 				}
@@ -1255,7 +1254,6 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 			if err := s.record(ctx, q, a, Event{
 				WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
 				Kind: "agent.answered", Field: evField, NewValue: &x.ID,
-				Tell: uniqueNonEmpty([]string{askerOwner}),
 			}); err != nil {
 				return err
 			}
@@ -1577,7 +1575,6 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 				if err := s.record(ctx, q, a, Event{
 					WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
 					Kind: "agent.answered", Field: "ask_back", NewValue: &x.ID,
-					Tell: uniqueNonEmpty(nextSides),
 				}); err != nil {
 					return err
 				}
@@ -1673,7 +1670,6 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			if err := s.record(ctx, q, a, Event{
 				WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
 				Kind: "agent.answered", Field: evField, NewValue: &x.ID,
-				Tell: uniqueNonEmpty([]string{askerOwner}),
 			}); err != nil {
 				return err
 			}
