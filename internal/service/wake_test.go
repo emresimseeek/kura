@@ -2518,6 +2518,8 @@ func TestWakeForeignRepoNeverWakes(t *testing.T) {
 		}
 		e.HoldQuestionWake(ctx, aliceActor, "", "codex", qHeld)
 		e.MarkConversationOpened(ctx, aliceActor, qHeld.ID, isHeld.ID)
+		e.HoldQuestionWake(ctx, aliceActor, "", "codex", qUnheld)
+		e.MarkConversationOpened(ctx, aliceActor, qUnheld.ID, isUnheld.ID)
 
 		// MessageAgent to holder in another folder reports listening and wakes the holder.
 		now = now.Add(time.Second)
@@ -2554,6 +2556,119 @@ func TestWakeForeignRepoNeverWakes(t *testing.T) {
 		gotNoRepo := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: "s-norepo-proj-other", Repo: otherRepo, WaitSeconds: &zero}))(t)
 		if gotNoRepo.Count != 1 || gotNoRepo.Items[0].ID != qNoRepo.ID || gotNoRepo.Items[0].OtherProject != noRepoProj.Key {
 			t.Fatalf("no-repo project did not wake foreign-repo session at 2m: %+v", gotNoRepo)
+		}
+		e.HoldQuestionWake(ctx, aliceActor, "", "codex", qNoRepo)
+		e.MarkConversationOpened(ctx, aliceActor, qNoRepo.ID, isNoRepo.ID)
+
+		// 5. Non-empty remotes that normalize to "" (single-segment URLs, file:// remotes)
+		// are stored as wakeUnknownRepo without credentials, never wake a project with a
+		// repository (not at 0, 2m, 12m, or on retry), report no_session/asleep, still let a
+		// session with a blank repo wake at 2m, and still wake for a project without a repository.
+		unusableCases := []struct {
+			name      string
+			repo      string
+			blankRepo string
+		}{
+			{"single-segment", "https://user:secret@git.example.com/dotfiles.git", ""},
+			{"file", "file:///srv/git/other.git", "   "},
+		}
+		for i, uc := range unusableCases {
+			tCase := t0.Add(time.Duration(110+i*40) * time.Minute)
+			now = tCase
+			e.sql(`DELETE FROM wake_sessions`)
+			sessUnusable := "s-unusable-" + uc.name
+			sessBlank := "s-blank-" + uc.name
+			if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: sessUnusable, Repo: uc.repo, WaitSeconds: &zero}))(t); out.Count != 0 {
+				t.Fatalf("unusable %s setup poll unexpectedly woke: %+v", uc.name, out)
+			}
+			var storedRepo string
+			if err := e.DB.Q().Get(ctx, &storedRepo, `SELECT repo FROM wake_sessions WHERE connection_id = ? AND session_id = ?`, aliceKey.ID, sessUnusable); err != nil {
+				t.Fatal(err)
+			}
+			if storedRepo != wakeUnknownRepo || strings.Contains(storedRepo, "secret") || strings.Contains(storedRepo, "user") {
+				t.Fatalf("%s: expected stored repo %q without credentials, got %q", uc.name, wakeUnknownRepo, storedRepo)
+			}
+
+			isU := newIssue(e.p, "Unusable-"+uc.name)
+			qU := ask(bobActor, isU, "Unusable "+uc.name+"?", alice.UserID)
+			assertAsleep("unusable "+uc.name+" AskQuestion", qU.Delivery)
+			assertAsleep("unusable "+uc.name+" Question", must(e.Question(ctx, bobActor, qU.ID))(t).Delivery)
+			msgU := sendMsg(bobActor, isU, aliceKey.UserID, "Ping unusable "+uc.name)
+			assertAsleep("unusable "+uc.name+" MessageAgent", msgU.Delivery)
+			if strings.Contains(msgU.Note, "a session is listening") {
+				t.Fatalf("unusable %s MessageAgent note falsely reported listening: %q", uc.name, msgU.Note)
+			}
+			for _, delay := range []time.Duration{0, 2 * time.Minute, 12 * time.Minute} {
+				now = tCase.Add(delay)
+				if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: sessUnusable, Repo: uc.repo, WaitSeconds: &zero}))(t); out.Count != 0 {
+					t.Fatalf("unusable %s session woke on project with repo at +%v: %+v", uc.name, delay, out)
+				}
+				assertAsleep("unusable "+uc.name+" Question +"+delay.String(), must(e.Question(ctx, bobActor, qU.ID))(t).Delivery)
+			}
+			e.HoldQuestionWake(ctx, aliceActor, "", "codex", qU)
+			e.MarkConversationOpened(ctx, aliceActor, qU.ID, isU.ID)
+
+			// A session with a blank repo still counts as listening and wakes at 2m,
+			// while the unusable-remote session does not wake at 2m or on retry at 12m.
+			tBlank := tCase.Add(12*time.Minute + time.Second)
+			now = tBlank
+			if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: sessBlank, Repo: uc.blankRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+				t.Fatalf("blank %s setup poll unexpectedly woke: %+v", uc.name, out)
+			}
+			isBlank := newIssue(e.p, "BlankWithUnusable-"+uc.name)
+			qBlank := ask(bobActor, isBlank, "Blank "+uc.name+"?", alice.UserID)
+			assertListening("blank beside unusable "+uc.name, qBlank.Delivery)
+			now = tBlank.Add(119 * time.Second)
+			if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: sessUnusable, Repo: uc.repo, WaitSeconds: &zero}))(t); out.Count != 0 {
+				t.Fatalf("unusable %s woke before 2m: %+v", uc.name, out)
+			}
+			if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: sessBlank, Repo: uc.blankRepo, WaitSeconds: &zero}))(t); out.Count != 0 {
+				t.Fatalf("blank %s woke before 2m: %+v", uc.name, out)
+			}
+			now = tBlank.Add(2 * time.Minute)
+			if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: sessUnusable, Repo: uc.repo, WaitSeconds: &zero}))(t); out.Count != 0 {
+				t.Fatalf("unusable %s woke at 2m beside blank session: %+v", uc.name, out)
+			}
+			gotBlank := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: sessBlank, Repo: uc.blankRepo, WaitSeconds: &zero}))(t)
+			if gotBlank.Count != 1 || gotBlank.Items[0].ID != qBlank.ID || gotBlank.Items[0].OtherProject != e.p.Key {
+				t.Fatalf("blank %s did not wake at 2m: %+v", uc.name, gotBlank)
+			}
+			e.sql(`UPDATE wake_sessions SET working_since = NULL WHERE connection_id = ? AND session_id = ?`, aliceKey.ID, sessBlank)
+			now = tBlank.Add(12 * time.Minute)
+			e.RecordCall(ctx, aliceActor, Call{Action: "list_projects", Client: "claude-code 2.1.5"})
+			if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: sessUnusable, Repo: uc.repo, WaitSeconds: &zero}))(t); out.Count != 0 {
+				t.Fatalf("unusable %s woke on retry at +12m: %+v", uc.name, out)
+			}
+			e.HoldQuestionWake(ctx, aliceActor, "", "codex", qBlank)
+			e.MarkConversationOpened(ctx, aliceActor, qBlank.ID, isBlank.ID)
+
+			// A project without any repository still wakes the session with the unusable remote at 2m.
+			tNR := tCase.Add(30 * time.Minute)
+			now = tNR
+			e.sql(`DELETE FROM wake_sessions`)
+			sessNR := "s-unusable-nr-" + uc.name
+			if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: sessNR, Repo: uc.repo, WaitSeconds: &zero}))(t); out.Count != 0 {
+				t.Fatalf("no-repo unusable %s setup poll unexpectedly woke: %+v", uc.name, out)
+			}
+			isNR := newIssue(noRepoProj, "NoRepoUnusable-"+uc.name)
+			qNR := ask(bobActor, isNR, "NoRepo unusable "+uc.name+"?", alice.UserID)
+			assertListening("no-repo unusable "+uc.name+" AskQuestion", qNR.Delivery)
+			msgNR := sendMsg(bobActor, isNR, aliceKey.UserID, "Ping no-repo unusable "+uc.name)
+			assertListening("no-repo unusable "+uc.name+" MessageAgent", msgNR.Delivery)
+			if !strings.Contains(msgNR.Note, "a session is listening") {
+				t.Fatalf("no-repo unusable %s MessageAgent note did not say listening: %q", uc.name, msgNR.Note)
+			}
+			now = tNR.Add(119 * time.Second)
+			if out := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: sessNR, Repo: uc.repo, WaitSeconds: &zero}))(t); out.Count != 0 {
+				t.Fatalf("no-repo unusable %s woke before 2m: %+v", uc.name, out)
+			}
+			now = tNR.Add(2 * time.Minute)
+			gotNR := must(e.PollWake(ctx, aliceWA, WakePollInput{SessionID: sessNR, Repo: uc.repo, WaitSeconds: &zero}))(t)
+			if gotNR.Count != 1 || gotNR.Items[0].ID != qNR.ID || gotNR.Items[0].OtherProject != noRepoProj.Key {
+				t.Fatalf("no-repo project did not wake unusable %s session at 2m: %+v", uc.name, gotNR)
+			}
+			e.HoldQuestionWake(ctx, aliceActor, "", "codex", qNR)
+			e.MarkConversationOpened(ctx, aliceActor, qNR.ID, isNR.ID)
 		}
 	})
 }

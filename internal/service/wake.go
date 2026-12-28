@@ -17,10 +17,16 @@ const (
 	// WakeKeyPrefix identifies narrow hook keys accepted only by POST /api/v1/wake/poll and /api/v1/wake/wrote.
 	WakeKeyPrefix = "kura_wk_"
 
-	wakePollTimeout     = 25 * time.Second
-	wakeMaxWaitSeconds  = 25
-	wakeMaxSessionLen   = 128
-	wakeMaxRepoLen      = 300
+	wakePollTimeout    = 25 * time.Second
+	wakeMaxWaitSeconds = 25
+	wakeMaxSessionLen  = 128
+	wakeMaxRepoLen     = 300
+	// wakeUnknownRepo is stored in wake_sessions.repo when a session reports a
+	// non-empty remote that cannot be normalized. It has no slash, so splitWakeRepo
+	// returns no path and it never matches a project repository, while staying
+	// distinct from "" (no repository reported) so step (3) never treats it as
+	// repository-less. The raw address is never stored because it may contain credentials.
+	wakeUnknownRepo     = "unknown"
 	wakeLastUsedMinStep = 60_000
 	wakeMaxCallConns    = 4096
 
@@ -2290,6 +2296,9 @@ func (s *Service) PollWake(ctx context.Context, wa WakeActor, in WakePollInput) 
 		return empty, invalid("session_id is required")
 	}
 	repo := normalizeWakeRepo(in.Repo)
+	if repo == "" && strings.TrimSpace(in.Repo) != "" {
+		repo = wakeUnknownRepo
+	}
 	wait := s.wakePollTimeout
 	if wait <= 0 {
 		wait = wakePollTimeout
