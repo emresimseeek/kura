@@ -672,7 +672,7 @@ func (t *toolset) discussion() {
 				Text          string   `json:"text,omitempty"`
 				ClosedReason  string   `json:"closed_reason,omitempty"`
 				Approved      *bool    `json:"approved,omitempty"`
-				// Tasks is how many pull requests moved at once. Then title and key are those of the project.
+				// Tasks is how many issues moved at once or have a quiet agent. Then title and key are those of the project.
 				Tasks  int    `json:"tasks,omitempty"`
 				ReadAt string `json:"read_at,omitempty"`
 			}
@@ -735,6 +735,8 @@ func (t *toolset) discussion() {
 				}
 				if n.Event.Kind == "repository.moved" {
 					v.Tasks, _ = strconv.Atoi(deref(n.Event.NewValue))
+				} else if n.Event.Kind == "agent.quiet" && n.Event.IssueID == nil {
+					v.Tasks, _ = strconv.Atoi(deref(n.Event.OldValue))
 				}
 				if canGroup {
 					g := &groupState{idx: len(out), kinds: []string{eventLabel(n.Event.Kind, n.Event.Field)}, count: 1}

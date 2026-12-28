@@ -163,3 +163,57 @@ func TestListNotificationsNewKindsAndOwnerWaitingMCP(t *testing.T) {
 		}
 	})
 }
+
+func TestConnectedAgentMessagingAndAskMCP(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		id := store.NewID()
+		if err := w.DB.Q().Insert(ctx, "users", "id, kind, email, name, created_at, updated_at", id, "human", "bob@example.com", "Bob", 1, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.DB.Q().Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at", w.ws, id, "member", 1); err != nil {
+			t.Fatal(err)
+		}
+		bob := service.Actor{UserID: id, Name: "Bob", Kind: "human", Via: "web"}
+
+		aliceBot := must(w.CreateAgent(ctx, w.owner, w.ws, "AlicePeer"))(t)
+		bobBot := must(w.CreateAgent(ctx, bob, w.ws, "BobPeer"))(t)
+		runnerBot := must(w.CreateAgent(ctx, bob, w.ws, "RunnerPeer"))(t)
+		if err := w.DB.Q().Exec(ctx, `UPDATE users SET agent_type = 'runner' WHERE id = ?`, runnerBot.User.ID); err != nil {
+			t.Fatal(err)
+		}
+		cAlice := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: aliceBot.User.ID, Scopes: []string{"read", "write"}})
+		cBob := connect(t, w.Service, bob, service.APIKeyInput{UserID: bobBot.User.ID, Scopes: []string{"read", "write"}})
+		if err := w.DB.Q().Exec(ctx, `UPDATE api_keys SET last_used_client = 'claude-code 2.1.5', last_used_at = 1798372620000 WHERE user_id = ?`, bobBot.User.ID); err != nil {
+			t.Fatal(err)
+		}
+		unescape := func(s string) string { return strings.ReplaceAll(s, `\"`, `"`) }
+
+		// First message_agent between two connected agents includes ISO 8601 delivery details.
+		msgOut, ok := cAlice.call("message_agent", map[string]any{"to": "BobPeer", "task": "NOVA-1", "text": "Heads up"})
+		msgOut = unescape(msgOut)
+		if !ok || !strings.Contains(msgOut, `"queued":false`) || !strings.Contains(msgOut, `"state":"no_session"`) || !strings.Contains(msgOut, `"reason":"no_hook"`) || !strings.Contains(msgOut, `"program":"Claude Code"`) || !strings.Contains(msgOut, `"hook_supported":true`) || !strings.Contains(msgOut, `"last_used_at":"2026-12-27T11:57:00Z"`) {
+			t.Fatalf("message_agent failed: ok=%v %s", ok, msgOut)
+		}
+
+		// ask_question accepts a connected agent (without options) and targets its owner.
+		askOut, ok := cAlice.call("ask_question", map[string]any{"task_id": "NOVA-1", "to": "BobPeer", "question": "Which branch?"})
+		askOut = unescape(askOut)
+		if !ok || !strings.Contains(askOut, `"for":"Bob"`) || !strings.Contains(askOut, `"for_person":true`) {
+			t.Fatalf("ask_question to connected agent failed: ok=%v %s", ok, askOut)
+		}
+		qID := must(w.NeedsYou(ctx, bob, w.ws))(t).Questions[0].ID
+		if txt, ok := cBob.call("answer_question", map[string]any{"question_id": qID, "answer": "main"}); !ok {
+			t.Fatalf("bob answer_question failed: %s", txt)
+		}
+		aliceInbox, ok := cAlice.call("list_notifications", map[string]any{"kind": "question.answered"})
+		if !ok || !strings.Contains(unescape(aliceInbox), qID) {
+			t.Fatalf("alice did not receive question.answered: ok=%v %s", ok, aliceInbox)
+		}
+
+		// Runner agent in ask_question is refused naming message_agent.
+		if txt, ok := cAlice.call("ask_question", map[string]any{"task_id": "NOVA-1", "to": "RunnerPeer", "question": "Runner?"}); ok || !strings.Contains(txt, "message_agent") {
+			t.Fatalf("expected runner refusal naming message_agent, got ok=%v %s", ok, txt)
+		}
+	})
+}

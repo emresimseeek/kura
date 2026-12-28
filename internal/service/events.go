@@ -308,6 +308,8 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 // in their settings, or empty.
 func (e Event) notificationKind() string {
 	switch {
+	case e.Kind == "agent.quiet" && e.IssueID != nil:
+		return ""
 	case isMailboxOnlyKind(e.Kind):
 		return e.Kind
 	case e.Kind == "mentioned":
@@ -477,13 +479,13 @@ func (s *Service) mailWaiting(ctx context.Context, n plannedMail) error {
 		}
 		if err := q.Select(ctx, &waiting, `SELECT e.*, n.id AS notification_id, `+notificationSubject+`,
 				(SELECT slug FROM workspaces WHERE id = e.workspace_id) AS slug `+notificationJoins+`
-			WHERE n.user_id = ? AND n.mail_waits AND n.read_at IS NULL AND (e.issue_id = ? OR e.page_id = ? OR (e.kind = 'repository.moved' AND e.project_id = ?))
-			AND (`+notificationVisible+`) ORDER BY n.id`, n.UserID, n.SubjectID, n.SubjectID, n.SubjectID); err != nil {
+			WHERE n.user_id = ? AND n.mail_waits AND n.read_at IS NULL AND (e.issue_id = ? OR e.page_id = ? OR (e.kind = 'repository.moved' AND e.project_id = ?) OR (e.kind = 'agent.quiet' AND e.issue_id IS NULL AND e.project_id = ?))
+			AND (`+notificationVisible+`) ORDER BY n.id`, n.UserID, n.SubjectID, n.SubjectID, n.SubjectID, n.SubjectID); err != nil {
 			return err
 		}
 		if err := q.Exec(ctx, `UPDATE notifications SET mail_waits = FALSE WHERE id IN (SELECT id FROM notifications WHERE user_id = ? AND mail_waits
-			AND event_id IN (SELECT id FROM events WHERE issue_id = ? OR page_id = ? OR (kind = 'repository.moved' AND project_id = ?))`+skipLocked(q)+`)`,
-			n.UserID, n.SubjectID, n.SubjectID, n.SubjectID); err != nil {
+			AND event_id IN (SELECT id FROM events WHERE issue_id = ? OR page_id = ? OR (kind = 'repository.moved' AND project_id = ?) OR (kind = 'agent.quiet' AND issue_id IS NULL AND project_id = ?))`+skipLocked(q)+`)`,
+			n.UserID, n.SubjectID, n.SubjectID, n.SubjectID, n.SubjectID); err != nil {
 			return err
 		}
 		var to recipient
@@ -529,23 +531,25 @@ func (s *Service) mailWaiting(ctx context.Context, n plannedMail) error {
 var mailReasons = map[string]map[string]string{
 	"en": {"assigned": "This was assigned to you.", "mentioned": "You were mentioned.", "commented": "There is a new comment.",
 		"status": "The status changed.", "due": "This is due soon.", "overdue": "This is overdue.", "quiet": "The agent on this has gone quiet.",
-		"asked":        "The agent on this has a question and waits for the answer.",
-		"plan":         "The agent on this has a plan and waits for your approval.",
-		"job_failed":   "An agent job failed or reached its time limit.",
-		"ci_exhausted": "Automatic pull request attempts were used up and the issue waits for a person.",
-		"proposal":     "An agent proposed a new team member that waits for a decision.",
-		"brain_change": "A brain change from an agent waits for approval.",
-		"planned":      "This was assigned to you together with other new issues.", "children": "The last open issue below this is finished.",
+		"quiet_project": "An agent has gone quiet in this project.",
+		"asked":         "The agent on this has a question and waits for the answer.",
+		"plan":          "The agent on this has a plan and waits for your approval.",
+		"job_failed":    "An agent job failed or reached its time limit.",
+		"ci_exhausted":  "Automatic pull request attempts were used up and the issue waits for a person.",
+		"proposal":      "An agent proposed a new team member that waits for a decision.",
+		"brain_change":  "A brain change from an agent waits for approval.",
+		"planned":       "This was assigned to you together with other new issues.", "children": "The last open issue below this is finished.",
 		"moved": "Pull requests moved many issues of this project.", "reminder": "You wanted to be reminded of this."},
 	"tr": {"assigned": "Bu iş sana atandı.", "mentioned": "Senden bahsedildi.", "commented": "Yeni bir yorum var.",
 		"status": "Durum değişti.", "due": "Son tarih yaklaşıyor.", "overdue": "Son tarih geçti.", "quiet": "Bunun üzerindeki agent'tan ses çıkmıyor.",
-		"asked":        "Bunun üzerindeki agent'ın bir sorusu var, cevabını bekliyor.",
-		"plan":         "Bunun üzerindeki agent'ın bir planı var, onayını bekliyor.",
-		"job_failed":   "Bir agent job'ı fail oldu veya süre limitine ulaştı.",
-		"ci_exhausted": "Otomatik pull request denemeleri bitti; issue karar bekliyor.",
-		"proposal":     "Bir agent yeni bir takım üyesi önerdi ve onay bekliyor.",
-		"brain_change": "Bir agent'ın brain değişikliği onay bekliyor.",
-		"planned":      "Bu, başka yeni işlerle birlikte sana atandı.", "children": "Bunun altındaki son açık iş de bitti.",
+		"quiet_project": "Bu projede bir agent'tan ses çıkmıyor.",
+		"asked":         "Bunun üzerindeki agent'ın bir sorusu var, cevabını bekliyor.",
+		"plan":          "Bunun üzerindeki agent'ın bir planı var, onayını bekliyor.",
+		"job_failed":    "Bir agent job'ı fail oldu veya süre limitine ulaştı.",
+		"ci_exhausted":  "Otomatik pull request denemeleri bitti; issue karar bekliyor.",
+		"proposal":      "Bir agent yeni bir takım üyesi önerdi ve onay bekliyor.",
+		"brain_change":  "Bir agent'ın brain değişikliği onay bekliyor.",
+		"planned":       "Bu, başka yeni işlerle birlikte sana atandı.", "children": "Bunun altındaki son açık iş de bitti.",
 		"moved": "Pull request'ler bu projede çok sayıda issue'nun durumunu değiştirdi.", "reminder": "Bunun sana hatırlatılmasını istemiştin."},
 }
 
@@ -557,6 +561,9 @@ func (e Event) mailReason(locale string) string {
 		kind = "overdue"
 	case "agent.quiet":
 		kind = "quiet"
+		if e.IssueID == nil {
+			kind = "quiet_project"
+		}
 	case "agent.asked":
 		kind = "asked"
 		if deref(e.OldValue) == kindPlan {
