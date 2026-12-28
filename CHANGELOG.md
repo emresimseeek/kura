@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- The first sign-in with a new browser no longer ends in "Something went wrong" when the language of the account is another one than that of the browser. A screen that closes no longer takes back a question to the server that the next page waits for as well.
+
 ## [2.5.3] - 2026-12-28
 
 **When you update:**
