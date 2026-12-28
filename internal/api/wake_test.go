@@ -1377,10 +1377,13 @@ func TestWakeWroteContract(t *testing.T) {
 			}
 		}
 
-		// GET /questions/{id} exposes delivery state when no session is open.
+		// GET /questions/{id} exposes delivery state and reason when wake keys exist with no open session.
 		st, body := w.call(endpoint{method: http.MethodGet, url: prefix + "/questions/" + q.ID}, w.session("Olga"))
-		if st != http.StatusOK || !strings.Contains(body, `"delivery":{"state":"no_session"}`) {
+		if st != http.StatusOK || !strings.Contains(body, `"state":"no_session"`) || !strings.Contains(body, `"reason":"asleep"`) || !strings.Contains(body, `"next":`) {
 			w.t.Fatalf("GET /questions/%s returned %d: %s", q.ID, st, body)
+		}
+		if strings.Contains(body, "session_id") || strings.Contains(body, wk1.Prefix) || strings.Contains(body, wk2.Prefix) {
+			w.t.Fatalf("GET /questions/%s leaked private wake field: %s", q.ID, body)
 		}
 
 		// Invalid input: 422.

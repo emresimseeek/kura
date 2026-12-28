@@ -44,6 +44,14 @@ type task struct {
 	Missing    []gap    `json:"missing,omitempty"`
 }
 
+type taskOutline struct {
+	Key        string `json:"key"`
+	Title      string `json:"title"`
+	Status     string `json:"status"`
+	Assignee   string `json:"assignee,omitempty"`
+	AssigneeID string `json:"assignee_id,omitempty"`
+}
+
 type taskRef struct {
 	ID    string `json:"id"`
 	Key   string `json:"key"`
@@ -745,6 +753,7 @@ type listTasks struct {
 	Archived   bool           `json:"archived,omitempty" jsonschema:"only archived"`
 	Sort       string         `json:"sort,omitempty" jsonschema:"rank, created, updated, due, priority, title, number"`
 	Order      string         `json:"order,omitempty" jsonschema:"asc/desc"`
+	Outline    bool           `json:"outline,omitempty" jsonschema:"short form"`
 	Limit      int            `json:"limit,omitempty" jsonschema:"default 50, max 200"`
 	Offset     int            `json:"offset,omitempty"`
 }
@@ -1220,7 +1229,15 @@ func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"tasks": tasks, "total": list.Total}
+	var shown any = tasks
+	if in.Outline {
+		short := make([]taskOutline, len(tasks))
+		for i, t := range tasks {
+			short[i] = taskOutline{Key: t.Key, Title: t.Title, Status: t.Status, Assignee: t.Assignee, AssigneeID: t.AssigneeID}
+		}
+		shown = short
+	}
+	out := map[string]any{"tasks": shown, "total": list.Total}
 	if cut := offsetCut("tasks", f.Offset, len(tasks), list.Total); cut != "" {
 		out["cut"] = cut
 	}
@@ -1320,7 +1337,7 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 }
 
 func (t *toolset) tasks() {
-	addSchema(t, "list_tasks", reads, "Find tasks; list fields take string or array, leading ! excludes. assignee me, category backlog to plan.", listTasksSchema(),
+	addSchema(t, "list_tasks", reads, "Find tasks; list fields: string/array (! excludes). outline: key, title, status, assignee only.", listTasksSchema(),
 		func(ctx context.Context, c *call, in listTasks) (any, error) { return c.listTasks(ctx, in) })
 
 	type getTask struct {
@@ -1398,7 +1415,7 @@ func (t *toolset) tasks() {
 		taskFields
 		Plan []map[string]any `json:"plan,omitempty" jsonschema:"up to 50 subtasks below this, all or none; fields except project plus ref, parent (ref/key/none; default this), blocked_by (refs/keys)"`
 	}
-	add(t, "create_task", adds, "Create a task (search first). Give start_date, due_date, and required fields from get_project. Without status, complete=planned, incomplete=backlog (next says what to add). similar lists possible duplicates.",
+	add(t, "create_task", adds, "Create task (search first). Set dates/required fields. Without status: complete=planned, incomplete=backlog.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			p, err := c.projectMeta(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -1469,7 +1486,7 @@ func (t *toolset) tasks() {
 		textParts
 		taskFields
 	}
-	add(t, "update_task", changes, "Change only given fields. Leave handover if stopping early (assignee none to release). Send revision when rewriting title/description; edits/section change part of description.",
+	add(t, "update_task", changes, "Update given fields. Add handover when stopping early; send revision for title/description.",
 		func(ctx context.Context, c *call, in update) (any, error) {
 			// It is no change of the task, but goes to the run of the agent.
 			doing := in.Doing

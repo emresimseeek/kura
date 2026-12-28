@@ -246,6 +246,13 @@ func (w *world) everyTool(t *testing.T, way string) {
 	comment := id(objects(m.use(t, "list_task_comments", obj{"task_id": ref})["comments"])[0])
 	m.use(t, "update_task_comment", obj{"comment_id": comment, "body": "Finished"})
 	same(t, "comment", boss.list(t, issuePath(one)+"/comments", "Comment[]")[0]["body"], "Finished")
+	m.use(t, "create_task_comment", obj{"task_id": ref, "body": "Later"})
+	same(t, "comments desc", objects(m.use(t, "list_task_comments", obj{"task_id": ref, "order": "desc"})["comments"])[0]["body"], "Later")
+	m.refused(t, "invalid", "list_task_comments", obj{"task_id": ref, "order": "sideways"})
+	m.refused(t, "invalid", "list_task_comments", obj{"task_id": ref, "since": "nope"})
+	outlined := objects(m.use(t, "list_tasks", obj{"project": key, "outline": true})["tasks"])
+	same(t, "outline unassigned", len(find(outlined, "title", "Second")), 3)
+	same(t, "outline assigned", len(find(outlined, "title", "First again")), 4)
 	m.use(t, "delete_task_comment", obj{"comment_id": comment})
 	m.use(t, "create_time_entry", obj{"task_id": ref, "minutes": 30})
 	entry := id(objects(m.use(t, "list_task_time_entries", obj{"task_id": ref})["time_entries"])[0])
@@ -285,6 +292,7 @@ func (w *world) everyTool(t *testing.T, way string) {
 	}
 	m.use(t, "create_page_comment", obj{"page_id": page["id"], "body": "Good"})
 	same(t, "comments of a page", len(objects(m.use(t, "list_page_comments", obj{"page_id": page["id"]})["comments"])), 1)
+	m.refused(t, "invalid", "list_page_comments", obj{"page_id": page["id"], "order": "sideways"})
 
 	versions := objects(m.use(t, "list_page_versions", obj{"page_id": page["id"]})["versions"])
 	same(t, "the first version", m.use(t, "list_page_versions", obj{"page_id": page["id"], "revision": versions[len(versions)-1]["revision"]})["body"], "About zebras")
@@ -301,11 +309,19 @@ func (w *world) everyTool(t *testing.T, way string) {
 
 	// The rest.
 	same(t, "update_tasks", num(m.use(t, "update_tasks", obj{"task_ids": []any{ref, two["key"]}, "priority": "low"}), "changed"), 2)
-	m.use(t, "create_label", obj{"name": label})
+	labelID := id(m.use(t, "create_label", obj{"name": label}))
 	m.use(t, "update_label", obj{"label": label, "color": "red"})
 	m.use(t, "save_filter", obj{"project": key, "name": "Low", "query": obj{"priority": "low"}})
 	same(t, "filters", pluck(objects(m.use(t, "list_filters", obj{"project": key})["filters"]), "name"), []string{"Low"})
 	same(t, "tasks of the filter", num(m.use(t, "list_tasks", obj{"filter": "Low"}), "total"), 2)
+	badKey := m.refused(t, "invalid", "save_filter", obj{"project": key, "name": "Bad", "query": obj{"bogus": "x"}})
+	for _, want := range []string{"label_id", "field.<id>", "aliases:", "label"} {
+		if !strings.Contains(badKey, want) {
+			t.Errorf("save_filter unknown key refusal %q missing %q", badKey, want)
+		}
+	}
+	named := m.use(t, "save_filter", obj{"project": key, "name": "Labelled", "query": obj{"label": label, "assignee": "me"}})
+	same(t, "filter query resolved", named["query"], obj{"label_id": labelID, "assignee_id": "me"})
 	if len(objects(m.use(t, "list_activity", obj{"project": key, "limit": 5})["activity"])) != 5 {
 		t.Error("list_activity does not have five entries")
 	}
@@ -314,17 +330,30 @@ func (w *world) everyTool(t *testing.T, way string) {
 	same(t, "the report", []any{report["project"], num(report["counts"].(obj), "new") >= 2, report["released"]}, []any{key + " Tools " + key, true, nil})
 	m.use(t, "watch", obj{"page_id": page["id"], "stop": true})
 	same(t, "watching", boss.getPage(t, id(page))["watching"], false)
+	short := m.use(t, "short_link", obj{"path": ref})
+	same(t, "short link URL", strings.HasPrefix(str(short, "url"), w.srv.url+"/s/"), true)
+	same(t, "short link code length", len(str(short, "code")), 7)
+	m.refused(t, "invalid", "short_link", obj{"path": "https://evil.example"})
 	m.refused(t, "not_found", "get_file", obj{"file": "/api/v1/files/none"})
 	m.use(t, "prepare_upload", obj{"task_id": ref, "name": "note.txt", "size": 5})
 	same(t, "search", str(objects(m.use(t, "search", obj{"query": "giraffes", "project": key})["results"])[0], "id"), page["id"])
 	w.callers[wsAdmin].must(t, "PATCH", issuePath(two), obj{"assignee_id": boss.id})
 	news := objects(m.use(t, "list_notifications", obj{"kind": "assigned"})["notifications"])
 	same(t, "newest notification", str(news[0], "key"), two["key"])
+	badKind := m.refused(t, "invalid", "list_notifications", obj{"kind": "nope"})
+	for _, want := range []string{"agent.messaged", "assigned", "commented", "due", "mentioned", "question.answered", "status"} {
+		if !strings.Contains(badKind, want) {
+			t.Errorf("list_notifications unknown kind refusal %q missing %q", badKind, want)
+		}
+	}
 	m.refused(t, "session_required", "mark_notifications_read", obj{"all": true})
 	m.refused(t, "forbidden", "order_builds", obj{"project": key, "task_ids": []string{}})
 	m.refused(t, "forbidden", "propose_agent", obj{"project": key, "role": "Helper", "program": "codex"})
 	m.use(t, "team_status", obj{"project": key})
 	m.use(t, "list_conversations", obj{"tab": "you"})
+	if badTab := m.refused(t, "invalid", "list_conversations", obj{"tab": "nope"}); !strings.Contains(badTab, "admins of the workspace") {
+		t.Errorf("list_conversations unknown tab refusal %q should note all is admin-only", badTab)
+	}
 	same(t, "open paths", m.use(t, "open_paths", obj{"project": key})["total_files"], 0)
 	unmatched := m.use(t, "open_paths", obj{"project": key, "paths": []string{"go.sum"}})
 	same(t, "open paths ignored total", unmatched["total_files"], 0)

@@ -47,13 +47,19 @@ func TestStandaloneAskBackSeenAndOpenQuestionsMCP(t *testing.T) {
 
 		unescape := func(s string) string { return strings.ReplaceAll(s, `\"`, `"`) }
 
-		// Bob reads via get_task(question_id) which sets seen_at and seen_by, and exposes delivery state with no private fields.
+		// ask_question returns delivery state and reason immediately.
+		askUnesc := unescape(askOut)
+		if !strings.Contains(askUnesc, `"state":"no_session"`) || !strings.Contains(askUnesc, `"reason":"no_hook"`) || !strings.Contains(askUnesc, `"next":`) {
+			t.Fatalf("ask_question missing delivery reason: %s", askUnesc)
+		}
+
+		// Bob reads via get_task(question_id) which sets seen_at and seen_by, and exposes delivery state and reason with no private fields.
 		got, ok := cBob.call("get_task", map[string]any{"question_id": qID})
 		got = unescape(got)
-		if !ok || !strings.Contains(got, `"seen_by":"BobBot`) || !strings.Contains(got, `"id":"`+qID) || !strings.Contains(got, `"delivery":{"state":"no_session"}`) {
+		if !ok || !strings.Contains(got, `"seen_by":"BobBot`) || !strings.Contains(got, `"id":"`+qID) || !strings.Contains(got, `"state":"no_session"`) || !strings.Contains(got, `"reason":"no_hook"`) || !strings.Contains(got, `"next":`) {
 			t.Fatalf("bob get_task(question_id) failed: ok=%v %s", ok, got)
 		}
-		if strings.Contains(got, "session_id") || strings.Contains(got, "repo") || strings.Contains(got, "program") {
+		if strings.Contains(got, "session_id") || strings.Contains(got, "repo") || strings.Contains(got, "last_used_ip") || strings.Contains(got, "kura_wk_") {
 			t.Fatalf("get_task delivery leaked private wake field: %s", got)
 		}
 
@@ -88,6 +94,19 @@ func TestStandaloneAskBackSeenAndOpenQuestionsMCP(t *testing.T) {
 		}
 		if errTxt, ok := cBob.call("answer_question", map[string]any{"task_id": "NOVA-1", "answer": "X"}); ok || !strings.Contains(errTxt, "several_questions") {
 			t.Fatalf("expected ambiguous error, got ok=%v %s", ok, errTxt)
+		}
+
+		// ask_question for a plan also includes delivery with ISO 8601 last_used_at.
+		if txt, ok := cAlice.call("claim_task", map[string]any{"task_id": "NOVA-1"}); !ok {
+			t.Fatalf("claim_task failed: %s", txt)
+		}
+		if err := w.DB.Q().Exec(ctx, `UPDATE api_keys SET last_used_client = 'claude-code 2.1.5', last_used_at = 1798372620000 WHERE user_id = ?`, bobBot.User.ID); err != nil {
+			t.Fatal(err)
+		}
+		planOut, ok := cAlice.call("ask_question", map[string]any{"task_id": "NOVA-1", "to": "Bob", "plan": "1. Do work"})
+		planOut = unescape(planOut)
+		if !ok || !strings.Contains(planOut, `"state":"no_session"`) || !strings.Contains(planOut, `"reason":"no_hook"`) || !strings.Contains(planOut, `"program":"Claude Code"`) || !strings.Contains(planOut, `"hook_supported":true`) || !strings.Contains(planOut, `"last_used_at":"2026-12-27T11:57:00Z"`) {
+			t.Fatalf("plan ask_question missing delivery details: ok=%v %s", ok, planOut)
 		}
 	})
 }

@@ -136,6 +136,7 @@ func each(t *testing.T, fn func(t *testing.T, w *world)) {
 			"answer":        "Yes",
 			"decision":      "approve",
 			"id":            must(s.AddTime(ctx, a, one.ID, service.TimeInput{Seconds: ptr(int64(60))}))(t).ID,
+			"path":          "/i/" + one.ID,
 		}
 		fn(t, w)
 	})

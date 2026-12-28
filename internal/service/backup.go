@@ -444,7 +444,7 @@ func (s *Service) loadDatabase(ctx context.Context, name string, m manifest, oth
 		if m.Migration >= "0052_wake_routing" {
 			statements = append(statements, `DELETE FROM wake_conversation_sessions`)
 		}
-		if m.Migration >= "0062_wake_issue_holders" {
+		if m.Migration >= "0063_wake_issue_holders" {
 			statements = append(statements, `DELETE FROM wake_issue_holders`)
 		}
 		if otherKey {

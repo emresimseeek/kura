@@ -1928,13 +1928,13 @@ func TestWakeIssueHolderAndReminder(t *testing.T) {
 			t.Fatalf("third session woke after holder reminder: %+v", out)
 		}
 
-		// 6. Unwoken opened question and plan: holder wakes once (even when woken_at was NULL),
-		// and woken_at stays <= opened_at so no retry round starts afterwards.
+		// 6. Unwoken opened question that the holder session did not write: holder wakes once
+		// (even when woken_at was NULL), and woken_at stays <= opened_at so no retry round starts afterwards.
 		now = now.Add(5 * time.Minute)
 		expireAll()
-		isU := claimHeld("UnwokenOpenedPlan", "s-hold-u")
+		isU := claimHeld("UnwokenOpenedQuestion", "s-hold-u")
 		uAt := now
-		pU := must(e.AskQuestion(ctx, conn1Actor, isU.ID, QuestionInput{Plan: "Plan to review", ToUserID: alice.UserID}))(t)
+		pU := must(e.AskQuestion(ctx, bobActor, isU.ID, QuestionInput{Body: "Question to review?", Options: twoWays, ToUserID: alice.UserID}))(t)
 		setCreated(pU.ID, uAt)
 		// Opened by another session before any wake happened.
 		now = uAt.Add(19 * time.Second)
@@ -1942,7 +1942,7 @@ func TestWakeIssueHolderAndReminder(t *testing.T) {
 		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", pU)
 		now = pUOpen.Add(10 * time.Minute)
 		if out := poll(wa1, "s-hold-u"); out.Count != 1 || out.Items[0].ID != pU.ID {
-			t.Fatalf("holder did not receive reminder for unwoken opened plan: %+v", out)
+			t.Fatalf("holder did not receive reminder for unwoken opened question: %+v", out)
 		}
 		var mbU mailboxItemState
 		if err := e.DB.Q().Get(ctx, &mbU, `SELECT item, held_until, woken_at, tries, last_tried_at, tried_sessions, opened_at FROM mailbox_items WHERE user_id = ? AND item = ?`, alice.UserID, questionMailItem(pU.ID, 0)); err != nil {
@@ -1954,11 +1954,53 @@ func TestWakeIssueHolderAndReminder(t *testing.T) {
 		now = now.Add(15 * time.Minute)
 		liftPause()
 		if out := poll(wa1, "s-hold-u"); out.Count != 0 {
-			t.Fatalf("holder reminded twice for plan: %+v", out)
+			t.Fatalf("holder reminded twice for unwoken question: %+v", out)
 		}
 		if out := poll(wa1, "s-other-u"); out.Count != 0 {
 			t.Fatalf("retry round started after unwoken holder reminder: %+v", out)
 		}
+
+		// 6a. Holder wrote the plan waiting for its own owner, reported /wake/wrote, and get_task
+		// opened it before the first poll: no reminder after 10 minutes.
+		now = now.Add(5 * time.Minute)
+		expireAll()
+		isSelf := claimHeld("HolderOwnPlan", "s-hold-self")
+		selfAt := now
+		pSelf := must(e.AskQuestion(ctx, conn1Actor, isSelf.ID, QuestionInput{Plan: "Plan to review", ToUserID: alice.UserID}))(t)
+		must(0, e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-hold-self", Repo: repoURL, QuestionID: pSelf.ID}))(t)
+		setCreated(pSelf.ID, selfAt)
+		now = selfAt.Add(19 * time.Second)
+		selfOpen := now
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", pSelf)
+		now = selfOpen.Add(10 * time.Minute)
+		if out := poll(wa1, "s-hold-self"); out.Count != 0 {
+			t.Fatalf("holder reminded for its own plan: %+v", out)
+		}
+
+		// 6b. Holder asked a question, reported /wake/wrote, the other person asked back,
+		// and another session opened the ask-back: holder is still reminded once.
+		now = now.Add(5 * time.Minute)
+		expireAll()
+		isAB := claimHeld("AskBackReminder", "s-hold-ab")
+		qAB := must(e.AskQuestion(ctx, conn1Actor, isAB.ID, QuestionInput{Body: "Approve?", Options: twoWays, ToUserID: bob.UserID}))(t)
+		must(0, e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-hold-ab", Repo: repoURL, QuestionID: qAB.ID}))(t)
+		abAt := now
+		must(e.AnswerOrAskBack(ctx, bob, qAB.ID, "Which env?", true))(t)
+		setCreated(qAB.ID, abAt)
+		qABUpdated := must(e.Question(ctx, conn1Actor, qAB.ID))(t)
+		now = abAt.Add(19 * time.Second)
+		abOpen := now
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", qABUpdated)
+		now = abOpen.Add(10 * time.Minute)
+		if out := poll(wa1, "s-hold-ab"); out.Count != 1 || out.Items[0].ID != qAB.ID {
+			t.Fatalf("holder was not reminded once for ask-back it opened elsewhere: %+v", out)
+		}
+		now = now.Add(11 * time.Minute)
+		liftPause()
+		if out := poll(wa1, "s-hold-ab"); out.Count != 0 {
+			t.Fatalf("holder reminded twice for ask-back: %+v", out)
+		}
+		e.MarkConversationOpened(ctx, conn1Actor, qAB.ID, "")
 
 		// 7. Holder already told: neither reminder nor retries wake it again.
 		now = now.Add(5 * time.Minute)

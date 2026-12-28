@@ -1625,6 +1625,9 @@ func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer, 
 		}
 		if ms.openedFor(c.createdAt) {
 			if !c.isNews && c.convKind == "question" && holder != nil {
+				if writer != nil && *writer == *holder && !c.waitsForAsker {
+					return nil, 0, false
+				}
 				holderKey := wakeTriedKey(holder.ConnectionID, holder.SessionID)
 				if !slices.Contains(tried, holderKey) {
 					for i := range openSessions {
@@ -1760,17 +1763,18 @@ func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer, 
 }
 
 type wakeCandidate struct {
-	item       WakeItem
-	waiting    waitingQuestion
-	mailItem   string
-	projectID  string
-	projectKey string
-	issueID    string
-	convKind   string
-	convID     string
-	createdAt  int64
-	isNews     bool
-	directed   bool
+	item          WakeItem
+	waiting       waitingQuestion
+	mailItem      string
+	projectID     string
+	projectKey    string
+	issueID       string
+	convKind      string
+	convID        string
+	createdAt     int64
+	isNews        bool
+	directed      bool
+	waitsForAsker bool
 }
 
 func isWakeInboxKind(kind string) bool {
@@ -1855,15 +1859,16 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		}
 	}
 	type qMeta struct {
-		ID           string  `db:"id"`
-		Kind         string  `db:"kind"`
-		IssueID      *string `db:"issue_id"`
-		ProjectID    string  `db:"project_id"`
-		ProjectKey   string  `db:"project_key"`
-		TextCount    int     `db:"text_count"`
-		CreatedAt    int64   `db:"created_at"`
-		LastTextAt   int64   `db:"last_text_at"`
-		LastPassedAt int64   `db:"last_passed_at"`
+		ID            string  `db:"id"`
+		Kind          string  `db:"kind"`
+		IssueID       *string `db:"issue_id"`
+		ProjectID     string  `db:"project_id"`
+		ProjectKey    string  `db:"project_key"`
+		TextCount     int     `db:"text_count"`
+		WaitsForAsker bool    `db:"waits_for_asker"`
+		CreatedAt     int64   `db:"created_at"`
+		LastTextAt    int64   `db:"last_text_at"`
+		LastPassedAt  int64   `db:"last_passed_at"`
 	}
 	metaByID := make(map[string]qMeta, len(questionIDs))
 	projectSet := map[string]bool{}
@@ -1872,6 +1877,7 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		if err := q.SelectIn(ctx, &metas, `SELECT x.id, x.kind, x.issue_id, COALESCE(x.project_id, i.project_id) AS project_id,
 				COALESCE(p.key, '') AS project_key,
 				(SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = x.id) AS text_count,
+				x.waits_for_asker,
 				x.created_at,
 				COALESCE((SELECT MAX(qt.created_at) FROM question_texts qt WHERE qt.question_id = x.id), 0) AS last_text_at,
 				COALESCE((SELECT MAX(e.created_at) FROM events e WHERE e.issue_id = x.issue_id AND e.kind IN ('agent.passed_question', 'agent.passed_plan') AND e.new_value = x.id), 0) AS last_passed_at
@@ -1971,15 +1977,16 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 					Key:       it.Key,
 					ProjectID: m.ProjectID,
 				},
-				waiting:    it,
-				mailItem:   mailItem,
-				projectID:  m.ProjectID,
-				projectKey: m.ProjectKey,
-				issueID:    deref(m.IssueID),
-				convKind:   "question",
-				convID:     m.ID,
-				createdAt:  max(m.CreatedAt, m.LastTextAt, m.LastPassedAt),
-				directed:   true,
+				waiting:       it,
+				mailItem:      mailItem,
+				projectID:     m.ProjectID,
+				projectKey:    m.ProjectKey,
+				issueID:       deref(m.IssueID),
+				convKind:      "question",
+				convID:        m.ID,
+				createdAt:     max(m.CreatedAt, m.LastTextAt, m.LastPassedAt),
+				directed:      true,
+				waitsForAsker: m.WaitsForAsker,
 			})
 		}
 	}
@@ -2426,8 +2433,86 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 	return mergeWakeCandidates(claimed), 0, nil
 }
 
+// programSupportsWake reports whether a canonical program ID (from clientProgram)
+// has a Kura wake hook or plugin that can be set up on Connect a program.
+func programSupportsWake(programID string) bool {
+	return oneOf(programID, "claude code", "codex", "opencode")
+}
+
+func deliveryProgramLabel(p ProgramReach) string {
+	if label := knownProgramLabel(p.Program); label != "" {
+		return label
+	}
+	return p.Name
+}
+
+func betterDeliveryProgram(a, b ProgramReach) bool {
+	if (a.Program != "") != (b.Program != "") {
+		return a.Program != ""
+	}
+	if (a.LastUsedAt != nil) != (b.LastUsedAt != nil) {
+		return a.LastUsedAt != nil
+	}
+	if a.LastUsedAt != nil && b.LastUsedAt != nil && *a.LastUsedAt != *b.LastUsedAt {
+		return *a.LastUsedAt > *b.LastUsedAt
+	}
+	if (a.Reach == ReachAsleep) != (b.Reach == ReachAsleep) {
+		return a.Reach == ReachAsleep
+	}
+	return strings.ToLower(deliveryProgramLabel(a)) < strings.ToLower(deliveryProgramLabel(b))
+}
+
+func buildNoSessionDelivery(shown []ProgramReach, hasAny, hasAnyAsleep bool) *QuestionDelivery {
+	if !hasAny {
+		return &QuestionDelivery{
+			State:  deliveryNoSession,
+			Reason: deliveryReasonNoConnection,
+			Next:   deliveryNextNoConnection,
+		}
+	}
+	if len(shown) == 0 {
+		if hasAnyAsleep {
+			return &QuestionDelivery{
+				State:  deliveryNoSession,
+				Reason: deliveryReasonAsleep,
+				Next:   deliveryNextAsleep,
+			}
+		}
+		return &QuestionDelivery{
+			State:  deliveryNoSession,
+			Reason: deliveryReasonNoHook,
+			Next:   deliveryNextNoHook,
+		}
+	}
+	best := shown[0]
+	for _, item := range shown[1:] {
+		if betterDeliveryProgram(item, best) {
+			best = item
+		}
+	}
+	d := &QuestionDelivery{
+		State:      deliveryNoSession,
+		Program:    deliveryProgramLabel(best),
+		LastUsedAt: best.LastUsedAt,
+	}
+	if best.Reach == ReachAsleep {
+		d.Reason = deliveryReasonAsleep
+		d.Next = deliveryNextAsleep
+		return d
+	}
+	d.Reason = deliveryReasonNoHook
+	if programSupportsWake(best.Program) {
+		d.HookSupported = true
+		d.Next = deliveryNextNoHookSetup
+		return d
+	}
+	d.Next = deliveryNextNoHook
+	return d
+}
+
 // attachQuestionDelivery fills Delivery for open, unseen questions that have a single
-// receiving owner. It reports only "no_session" or "unopened" with the try count.
+// receiving owner. It reports "unopened" with the try count, or "no_session" with the
+// reason from connectionReach across all receivers of each project at once.
 func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*Question) error {
 	type target struct {
 		q          *Question
@@ -2536,7 +2621,8 @@ func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*
 		}
 	}
 	nowMs := s.clock().UnixMilli()
-	sessionsByOwner := map[string][]wakeOpenSession{}
+	var pending []target
+	var pendingOwners, pendingProjects []string
 	for _, t := range targets {
 		ms := mbByKey[mbKey{t.receiverID, t.item}]
 		itemCreatedAt := t.q.CreatedAt
@@ -2550,31 +2636,111 @@ func (s *Service) attachQuestionDelivery(ctx context.Context, q *store.Q, qs []*
 		}
 		if ms.Tries > 0 {
 			if nowMs >= ms.retryBase()+wakeRetryDelay.Milliseconds() {
-				t.q.Delivery = &QuestionDelivery{State: "unopened", Tries: ms.Tries}
+				t.q.Delivery = &QuestionDelivery{
+					State: deliveryUnopened,
+					Tries: ms.Tries,
+					Next:  deliveryNextUnopened,
+				}
 			}
 			continue
 		}
 		if ms.WokenAt != nil {
 			continue
 		}
-		sessions, loaded := sessionsByOwner[t.receiverID]
-		if !loaded {
-			var err error
-			sessions, err = s.loadOpenWakeSessions(ctx, q, t.receiverID, nowMs)
-			if err != nil {
+		pending = append(pending, t)
+		pendingOwners = append(pendingOwners, t.receiverID)
+		pendingProjects = append(pendingProjects, t.projectID)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	uniqProjects := uniqueNonEmpty(pendingProjects)
+	uniqPendingOwners := uniqueNonEmpty(pendingOwners)
+	type receiverAccount struct {
+		ProjectID string  `db:"project_id"`
+		ID        string  `db:"id"`
+		OwnerID   string  `db:"owner_id"`
+		Kind      string  `db:"kind"`
+		ProgramOf *string `db:"program_of"`
+	}
+	type ownerProjKey struct{ ownerID, projectID string }
+	accountsByOwnerProj := map[ownerProjKey][]receiverAccount{}
+	for ownerChunk := range slices.Chunk(uniqPendingOwners, 250) {
+		for projChunk := range slices.Chunk(uniqProjects, 250) {
+			var f filter
+			f.in("p.id", projChunk)
+			f.in("COALESCE(u.owner_id, m.owner_id, u.id)", ownerChunk)
+			f.add(levelSQL + " > 0")
+			f.add("u.disabled_at IS NULL")
+			f.add("m.disabled_at IS NULL")
+			var rows []receiverAccount
+			if err := q.Select(ctx, &rows, `SELECT p.id AS project_id, u.id, COALESCE(u.owner_id, m.owner_id, u.id) AS owner_id,
+					u.kind, u.program_of
+				FROM projects p
+				JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
+				JOIN users u ON COALESCE(u.program_of, u.id) = wm.user_id
+				LEFT JOIN users m ON m.id = u.program_of
+				WHERE `+f.String(), f.args...); err != nil {
 				return err
 			}
-			sessionsByOwner[t.receiverID] = sessions
-		}
-		hasOpen := false
-		for _, sess := range sessions {
-			if sess.reaches(t.projectID) {
-				hasOpen = true
-				break
+			for _, r := range rows {
+				k := ownerProjKey{r.OwnerID, r.ProjectID}
+				accountsByOwnerProj[k] = append(accountsByOwnerProj[k], r)
 			}
 		}
-		if !hasOpen {
-			t.q.Delivery = &QuestionDelivery{State: "no_session"}
+	}
+	targetsByProject := make(map[string][]target, len(uniqProjects))
+	for _, t := range pending {
+		targetsByProject[t.projectID] = append(targetsByProject[t.projectID], t)
+	}
+	for _, projectID := range uniqProjects {
+		projTargets := targetsByProject[projectID]
+		var projUserIDs []string
+		seenOwner := map[string]bool{}
+		for _, t := range projTargets {
+			if seenOwner[t.receiverID] {
+				continue
+			}
+			seenOwner[t.receiverID] = true
+			for _, acc := range accountsByOwnerProj[ownerProjKey{t.receiverID, projectID}] {
+				projUserIDs = append(projUserIDs, acc.ID)
+			}
+		}
+		reachByUser, err := s.connectionReach(ctx, q, projUserIDs, "", projectID, nowMs)
+		if err != nil {
+			return err
+		}
+		for _, t := range projTargets {
+			hasOpen := false
+			hasAny := false
+			hasAnyAsleep := false
+			var shown []ProgramReach
+			for _, acc := range accountsByOwnerProj[ownerProjKey{t.receiverID, projectID}] {
+				reaches := reachByUser[acc.ID]
+				if len(reaches) == 0 {
+					continue
+				}
+				hasAny = true
+				for _, pr := range reaches {
+					if pr.Reach == ReachListening {
+						hasOpen = true
+						break
+					}
+					if pr.Reach == ReachAsleep {
+						hasAnyAsleep = true
+					}
+				}
+				if hasOpen {
+					break
+				}
+				// Disclose program details only for accounts shown on the members list.
+				if acc.Kind == "agent" && acc.ProgramOf == nil {
+					shown = append(shown, reaches...)
+				}
+			}
+			if !hasOpen {
+				t.q.Delivery = buildNoSessionDelivery(shown, hasAny, hasAnyAsleep)
+			}
 		}
 	}
 	return nil
