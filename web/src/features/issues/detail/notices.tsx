@@ -122,7 +122,12 @@ export function Notices({ issue, project, lookup, complete }: NoticesProps) {
         issue.question.kind === "plan" ? (
           <OpenPlan plan={issue.question} lookup={lookup} writable={writable} />
         ) : (
-          <OpenQuestion question={issue.question} lookup={lookup} writable={writable} />
+          <OpenQuestion
+            key={issue.question.id}
+            question={issue.question}
+            lookup={lookup}
+            writable={writable}
+          />
         )
       ) : issue.agent_state === "waiting" && !complete ? (
         <OpenQuestionSkeleton />

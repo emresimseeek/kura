@@ -10,6 +10,7 @@ import {
   Answers,
   cardClass,
   ForPersonLine,
+  NoteForm,
   QuestionResult,
   QuestionStateLine,
   QuestionTexts,
@@ -252,7 +253,12 @@ function TalkQuestionItem({
       </div>
       {open && <ForPersonLine question={question} lookup={forPersonLookup} />}
       {open && (
-        <QuestionStateLine question={question} lookup={forPersonLookup} perspective={perspective} />
+        <QuestionStateLine
+          question={question}
+          lookup={forPersonLookup}
+          perspective={perspective}
+          workspaceId={workspaceId}
+        />
       )}
       {open && question.explanation && (
         <div className="min-w-0 wrap-anywhere">
@@ -268,15 +274,30 @@ function TalkQuestionItem({
             mode={perspective.answerMode}
             canAskBack={perspective.canAskBack}
           />
-        ) : !perspective.waitsForAsker && question.options.length > 0 ? (
-          <ul className="grid list-disc gap-1 pl-5">
-            {question.options.map((option) => (
-              <li key={option} className="wrap-anywhere">
-                {option}
-              </li>
-            ))}
-          </ul>
-        ) : null
+        ) : perspective.canAddNote ? (
+          <NoteForm key={question.id} questionId={question.id} />
+        ) : (
+          <>
+            {perspective.unaskedWaitAll && (
+              <p className="text-muted-foreground text-xs">
+                {defaultT(
+                  question.issue_id
+                    ? "issues.question.waitAllNotAskedIssue"
+                    : "issues.question.waitAllNotAsked",
+                )}
+              </p>
+            )}
+            {!perspective.waitsForAsker && question.options.length > 0 && (
+              <ul className="grid list-disc gap-1 pl-5">
+                {question.options.map((option) => (
+                  <li key={option} className="wrap-anywhere">
+                    {option}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )
       ) : (
         <QuestionResult
           question={question}
