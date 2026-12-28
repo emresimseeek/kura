@@ -257,8 +257,11 @@ wrote_entry = {
     "hooks": [{"type": "command", "command": wrote_cmd, "async": True, "timeout": 10}],
 }
 if mode == "wait":
+    # With asyncRewake alone, a session that a program starts (stream-json) and that has MCP servers waits for the
+    # hook before its first turn, up to its whole timeout. With async too it starts at once and is still woken.
+    waiting = {"type": "command", "command": cmd, "async": True, "asyncRewake": True, "timeout": 3600}
     plan = [
-        (("SessionStart", "Stop"), {"hooks": [{"type": "command", "command": cmd, "asyncRewake": True, "timeout": 3600}]}),
+        (("SessionStart", "Stop"), {"hooks": [waiting]}),
         (("PostToolUse",), wrote_entry),
     ]
 else:

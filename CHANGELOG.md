@@ -10,6 +10,7 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Fixed
 
 - The first sign-in with a new browser no longer ends in "Something went wrong" when the language of the account is another one than that of the browser. A screen that closes no longer takes back a question to the server that the next page waits for as well.
+- With the wake hook, a Claude Code session that another program starts (`--input-format stream-json`) no longer waits for the hook before its first turn. The setup command now writes `async` beside `asyncRewake`. Run it once more under **Connect a program**, or add `"async": true` to the two `wake.sh wait` entries in `~/.claude/settings.json`.
 
 ## [2.5.3] - 2026-12-28
 
