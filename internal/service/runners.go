@@ -1976,8 +1976,8 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 			nextBranch = j.Branch
 		}
 		nextReason := "retry"
-		if j.Reason == jobReasonReview {
-			nextReason = jobReasonReview
+		if oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
+			nextReason = j.Reason
 		}
 		nextIgnoresBlockers := talkID == "" && (j.IgnoresBlockers || isNoBlockerWaitReason(j.Reason))
 		if j.State == jobWaiting {
@@ -3361,7 +3361,7 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 				AND (j.talk_id IS NOT NULL OR (
 					st.category <> 'backlog'
 					AND (j.ignores_blockers
-						OR j.reason IN ('review', 'review_changes', 'ci', 'conflict', 'pr_comment')
+						OR j.reason IN ('review', 'merge', 'review_changes', 'ci', 'conflict', 'pr_comment')
 						OR EXISTS (SELECT 1 FROM agent_job_inputs inp
 							WHERE inp.job_id = j.id AND inp.delivered_at IS NULL
 								AND inp.kind IN ('review', 'review_changes', 'ci', 'conflict', 'pr_comment'))
@@ -4094,7 +4094,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 					stackInfo = nil
 					if open.Number == nil {
 						j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA = "", nil, ""
-					} else if j.Reason != jobReasonReview && open.Branch != "" {
+					} else if !oneOf(j.Reason, jobReasonReview, jobReasonMerge) && open.Branch != "" {
 						var lowerOpen bool
 						if err := q.Get(ctx, &lowerOpen, `SELECT EXISTS (SELECT 1 FROM git_changes WHERE repo_id = ? AND number = ? AND state IN ('open', 'draft'))`, chosenRepoID, *open.Number); err != nil {
 							return err
@@ -4109,7 +4109,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 						}
 					}
 				}
-				if stackInfo != nil && stackInfo.RepoID == chosenRepoID && j.Reason != jobReasonReview {
+				if stackInfo != nil && stackInfo.RepoID == chosenRepoID && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
 					repo.BaseBranch = stackInfo.Branch
 					// An earlier attempt began on an earlier head, and its work goes on from there.
 					if j.BaseHeadSHA == "" || j.BaseBranch != stackInfo.Branch || j.BasePRNumber == nil || *j.BasePRNumber != stackInfo.PRNumber {
@@ -4171,6 +4171,8 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				if curHead != "" {
 					headSHA = curHead
 				}
+			} else if j.Reason == jobReasonMerge {
+				// Start each merge job fresh and keep the pinned PR head.
 			} else if chosen.Switched {
 				// Another program or model always opens a fresh session in the same worktree.
 				if err := q.Exec(ctx, `DELETE FROM agent_sessions WHERE agent_id = ? AND issue_id = ?`, *j.AgentID, is.ID); err != nil {
@@ -4202,7 +4204,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			if err != nil {
 				return err
 			}
-			if newSession && j.Reason != jobReasonReview {
+			if newSession && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
 				if note, noteErr := previousIssueActorNote(ctx, q, is.ID, j.ID, *j.AgentID, chosenChoice.Program, chosenChoice.Model, chosenBranch); noteErr != nil {
 					return noteErr
 				} else if note != "" {
@@ -4808,7 +4810,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			}
 			return nil
 		}
-		eligibleUnpushedJob := hasPostMergeReport && j.IssueID != nil && j.TalkID == nil && j.Reason != jobReasonReview && j.Branch != ""
+		eligibleUnpushedJob := hasPostMergeReport && j.IssueID != nil && j.TalkID == nil && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) && j.Branch != ""
 		if j.State == jobStopped || j.State == jobCanceled {
 			if changed, err := saveAgentJobUsage(ctx, q, j.ID, in.Attempt, usageLines, now); err != nil {
 				return err
@@ -4830,7 +4832,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				jCopy := j
 				postMergeJob = &jCopy
 			}
-			if pushedHeadSHA != "" && j.Branch != "" && j.TalkID == nil && j.Reason != jobReasonReview {
+			if pushedHeadSHA != "" && j.Branch != "" && j.TalkID == nil && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET pushed_head_sha = ? WHERE id = ?`, pushedHeadSHA, j.ID); err != nil {
 					return err
 				}
@@ -4891,7 +4893,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				return err
 			}
 		}
-		if pushedHeadSHA != "" && j.Branch != "" && j.TalkID == nil && j.Reason != jobReasonReview {
+		if pushedHeadSHA != "" && j.Branch != "" && j.TalkID == nil && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET pushed_head_sha = ? WHERE id = ?`, pushedHeadSHA, j.ID); err != nil {
 				return err
 			}
@@ -4961,6 +4963,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := s.restoreWaitingIfHolding(ctx, q, j); err != nil {
 				return err
 			}
+			if j.IssueID != nil && j.TalkID == nil && j.Reason != jobReasonMerge {
+				if err := s.askGitRepoIfMergePending(ctx, q, j.ProjectID, *j.IssueID); err != nil {
+					return err
+				}
+			}
 			closed, err := s.closeTalkWaitersForEndedJob(ctx, q, j.ID, now)
 			if err != nil {
 				return err
@@ -5010,6 +5017,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 					return err
 				}
 			}
+			if j.IssueID != nil && j.TalkID == nil && !branchMerged && j.Reason != jobReasonMerge {
+				if err := s.askGitRepoIfMergePending(ctx, q, j.ProjectID, *j.IssueID); err != nil {
+					return err
+				}
+			}
 			if closed, err := s.closeTalkWaitersForEndedJob(ctx, q, j.ID, now); err != nil {
 				return err
 			} else {
@@ -5031,6 +5043,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 					if err := s.notifyFailedJob(ctx, q, j, in.Outcome, detail); err != nil {
 						return err
 					}
+				}
+			}
+			if j.IssueID != nil && j.TalkID == nil && !branchMerged && j.Reason != jobReasonMerge {
+				if err := s.askGitRepoIfMergePending(ctx, q, j.ProjectID, *j.IssueID); err != nil {
+					return err
 				}
 			}
 		case "stopped":
@@ -5064,6 +5081,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			}
 			if branchMerged && keepReason != "" {
 				if err := s.followUpOrNoteWaiting(ctx, q, ra, j, detail, now, keepReason); err != nil {
+					return err
+				}
+			}
+			if j.IssueID != nil && j.TalkID == nil && !branchMerged && j.Reason != jobReasonMerge {
+				if err := s.askGitRepoIfMergePending(ctx, q, j.ProjectID, *j.IssueID); err != nil {
 					return err
 				}
 			}
@@ -5217,7 +5239,7 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 	if err != nil || !allowed {
 		return false, err
 	}
-	if ended.IssueID != nil && ended.TalkID == nil && ended.Reason != jobReasonReview {
+	if ended.IssueID != nil && ended.TalkID == nil && !oneOf(ended.Reason, jobReasonReview, jobReasonMerge) {
 		isCurrentAssignee := false
 		if is.AssigneeID != nil {
 			var err error
@@ -6320,6 +6342,13 @@ func (s *Service) jobAccessOK(ctx context.Context, q *store.Q, runnerID, runnerO
 		if _, ok, err := s.reviewerCanStart(ctx, q, p, *j.AgentID); err != nil || !ok {
 			return false, AgentSetup{}, Issue{}, Project{}, "", err
 		}
+	} else if j.Reason == jobReasonMerge {
+		if p.AgentsMerge != mergeTopAgent || p.AgentsRights != rightsFull {
+			return false, AgentSetup{}, Issue{}, Project{}, "", nil
+		}
+		if top, err := isTopTeamAgent(ctx, q, p.ID, *j.AgentID); err != nil || !top {
+			return false, AgentSetup{}, Issue{}, Project{}, "", err
+		}
 	}
 	return true, setup, is, p, ag.Name, nil
 }
@@ -6609,7 +6638,7 @@ func isWaitDetailText(detail string) bool {
 }
 
 func isNoBlockerWaitReason(reason string) bool {
-	return oneOf(reason, jobReasonReview, jobReasonReviewChanges, "ci", "conflict", jobReasonPRComment)
+	return oneOf(reason, jobReasonReview, jobReasonMerge, jobReasonReviewChanges, "ci", "conflict", jobReasonPRComment)
 }
 
 func jobIgnoresBlockers(ctx context.Context, q *store.Q, jobID, reason string, ignoresBlockers bool) (bool, error) {
@@ -6773,7 +6802,7 @@ func hasOpenHoldingQuestion(ctx context.Context, q *store.Q, issueID string, wai
 }
 
 func (s *Service) restoreWaitingIfHolding(ctx context.Context, q *store.Q, j AgentJob) error {
-	if j.IssueID == nil || j.TalkID != nil || j.Reason == jobReasonReview {
+	if j.IssueID == nil || j.TalkID != nil || oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
 		return nil
 	}
 	openWait, err := hasOpenHoldingQuestion(ctx, q, *j.IssueID, true)

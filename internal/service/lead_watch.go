@@ -466,9 +466,9 @@ func (s *Service) wakeTeamLeader(ctx context.Context, q *store.Q, p Project, lea
 		FROM agent_jobs j
 		LEFT JOIN issues i ON i.id = j.issue_id
 		WHERE j.project_id = ? AND j.agent_id = ? AND j.state = 'running'
-			AND j.reason <> ? AND NOT j.outside_issue
+			AND j.reason NOT IN (?, ?) AND NOT j.outside_issue
 			AND (j.issue_id IS NULL OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND COALESCE(i.agent_state, '') <> 'stopped'))
-		ORDER BY j.started_at DESC, j.id DESC LIMIT 1`, p.ID, leaderAgentID, jobReasonReview); err != nil {
+		ORDER BY j.started_at DESC, j.id DESC LIMIT 1`, p.ID, leaderAgentID, jobReasonReview, jobReasonMerge); err != nil {
 		return "", false, err
 	}
 	metaJSON := toJSON(meta)
@@ -493,7 +493,7 @@ func (s *Service) wakeTeamLeader(ctx context.Context, q *store.Q, p Project, lea
 		if err != nil && !store.NotFound(err) {
 			return "", false, err
 		}
-		if err == nil && live.State == jobRunning && live.Reason != jobReasonReview && !live.OutsideIssue {
+		if err == nil && live.State == jobRunning && !oneOf(live.Reason, jobReasonReview, jobReasonMerge) && !live.OutsideIssue {
 			if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, meta, created_at",
 				store.NewID(), live.ID, reason, body, metaJSON, nowMs); err != nil {
 				return "", false, err
@@ -771,7 +771,7 @@ func (s *Service) checkBlockerWaitsForLeader(ctx context.Context, projectID, tea
 	f.add("st.category <> 'backlog'")
 	f.add("COALESCE(i.agent_state, '') NOT IN ('needs_approval', 'stopped', 'waiting')")
 	f.add("NOT j.ignores_blockers")
-	f.add("j.reason NOT IN (?, ?, 'ci', 'conflict', ?)", jobReasonReview, jobReasonReviewChanges, jobReasonPRComment)
+	f.add("j.reason NOT IN (?, ?, ?, 'ci', 'conflict', ?)", jobReasonReview, jobReasonMerge, jobReasonReviewChanges, jobReasonPRComment)
 	f.add("NOT EXISTS (SELECT 1 FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.delivered_at IS NULL AND inp.kind IN (?, ?, 'ci', 'conflict', ?))",
 		jobReasonReview, jobReasonReviewChanges, jobReasonPRComment)
 	f.add("NOT EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds)")
@@ -1230,7 +1230,7 @@ func loadLeadWaitingItems(ctx context.Context, q *store.Q, p Project, leaderAgen
 
 	if len(busyIDs) > 0 {
 		var f filter
-		f.add("j.project_id = ? AND j.state = 'queued' AND j.handed_at IS NULL AND j.issue_id IS NOT NULL AND j.reason <> ?", p.ID, jobReasonReview)
+		f.add("j.project_id = ? AND j.state = 'queued' AND j.handed_at IS NULL AND j.issue_id IS NOT NULL AND j.reason NOT IN (?, ?)", p.ID, jobReasonReview, jobReasonMerge)
 		f.in("j.agent_id", busyIDs)
 		f.add("i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
 		f.add("st.category <> 'backlog'")

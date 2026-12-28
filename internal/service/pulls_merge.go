@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	jobReasonMerge        = "merge"
 	mergePerson           = "person"
 	mergeAuto             = "auto"
 	mergeTopAgent         = "top_agent"
@@ -513,12 +514,17 @@ func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, call
 	if openQ {
 		return false, "The issue has an open question or plan", false, nil
 	}
+	callerJobID := ""
+	if caller != nil {
+		callerJobID = caller.JobID
+	}
 	var blockingJob struct {
 		ID    string `db:"id"`
 		State string `db:"state"`
 	}
 	err = q.Get(ctx, &blockingJob, `SELECT j.id, j.state FROM agent_jobs j
-		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ?
+		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason NOT IN (?, ?)
+			AND j.id <> ?
 			AND j.state IN ('running', 'waiting', 'queued')
 			AND (
 				j.pr_number = ?
@@ -529,7 +535,7 @@ func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, call
 				)
 			)
 		ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, j.id DESC LIMIT 1`,
-		is.ID, jobReasonReview, pr.Number, pr.Branch, repoID, pr.Number)
+		is.ID, jobReasonReview, jobReasonMerge, callerJobID, pr.Number, pr.Branch, repoID, pr.Number)
 	if err != nil && !store.NotFound(err) {
 		return false, "", false, err
 	}
@@ -857,6 +863,250 @@ func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, 
 	return nil
 }
 
+func (s *Service) eligibleTopAgentForMerge(ctx context.Context, q *store.Q, p Project, is Issue, headSHA string) (string, AgentSetup, bool, error) {
+	authorMain, worked, err := authorOfIssueWork(ctx, q, is, headSHA)
+	if err != nil || authorMain == "" {
+		return "", AgentSetup{}, false, err
+	}
+	authorOwner, err := agentOwner(ctx, q, authorMain)
+	if err != nil || authorOwner == "" {
+		return "", AgentSetup{}, false, err
+	}
+	var leadID string
+	err = q.Get(ctx, &leadID, `SELECT n.agent_id FROM team_nodes n
+		JOIN users u ON u.id = n.agent_id
+		LEFT JOIN users m ON m.id = u.program_of
+		WHERE n.project_id = ? AND n.team_of = ? AND n.parent_id IS NULL
+			AND COALESCE(u.owner_id, m.owner_id) = n.team_of
+		ORDER BY n.id LIMIT 1`, p.ID, authorOwner)
+	if store.NotFound(err) {
+		return "", AgentSetup{}, false, nil
+	}
+	if err != nil {
+		return "", AgentSetup{}, false, err
+	}
+	leadMain, err := mainAgent(ctx, q, leadID)
+	if err != nil || leadMain == "" {
+		return "", AgentSetup{}, false, err
+	}
+	if leadMain == authorMain || slices.Contains(worked, leadMain) {
+		return "", AgentSetup{}, false, nil
+	}
+	var leadUser struct {
+		Kind       string `db:"kind"`
+		DisabledAt *int64 `db:"disabled_at"`
+		PausedAt   *int64 `db:"agent_paused_at"`
+	}
+	if err := q.Get(ctx, &leadUser, `SELECT kind, disabled_at, agent_paused_at FROM users WHERE id = ?`, leadMain); store.NotFound(err) {
+		return "", AgentSetup{}, false, nil
+	} else if err != nil {
+		return "", AgentSetup{}, false, err
+	}
+	if leadUser.Kind != "agent" || leadUser.DisabledAt != nil || leadUser.PausedAt != nil {
+		return "", AgentSetup{}, false, nil
+	}
+	setup, err := loadSetup(ctx, q, leadMain)
+	if store.NotFound(err) || (err == nil && (!setup.Enabled || setup.RunnerID == nil)) {
+		return "", AgentSetup{}, false, nil
+	}
+	if err != nil {
+		return "", AgentSetup{}, false, err
+	}
+	if err := applyTeamNodeOverrides(ctx, q, p.ID, leadMain, &setup); err != nil {
+		return "", AgentSetup{}, false, err
+	}
+	var runnerOK bool
+	if err := q.Get(ctx, &runnerOK, `SELECT EXISTS (SELECT 1 FROM runners r JOIN users u ON u.id = r.user_id WHERE r.id = ? AND r.user_id = ? AND u.disabled_at IS NULL)`,
+		*setup.RunnerID, authorOwner); err != nil || !runnerOK {
+		return "", AgentSetup{}, false, err
+	}
+	if lvl, err := agentProjectLevel(ctx, q, leadMain, p.ID); err != nil || lvl < canWrite {
+		return "", AgentSetup{}, false, err
+	}
+	return leadMain, setup, true, nil
+}
+
+func (s *Service) recordMergeWakeRefusal(ctx context.Context, repoID string, prNumber int64, headSHA, reason string) error {
+	if headSHA == "" {
+		return nil
+	}
+	now := s.clock().UnixMilli()
+	return s.DB.Q().Exec(ctx, `UPDATE agent_merge_wakes SET refused_reason = ?, refused_at = ?, updated_at = ?
+		WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND attempts = 1 AND refused_at IS NULL`,
+		cutRunes(reason, 300), now, now, repoID, prNumber, headSHA)
+}
+
+func (s *Service) askGitRepoIfMergePending(ctx context.Context, q *store.Q, projectID, issueID string) error {
+	var p struct {
+		AgentsMerge  string `db:"agents_merge"`
+		AgentsRights string `db:"agents_rights"`
+		AgentsRun    bool   `db:"agents_run"`
+	}
+	if err := q.Get(ctx, &p, `SELECT agents_merge, agents_rights, agents_run FROM projects WHERE id = ?`, projectID); err != nil {
+		if store.NotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if !p.AgentsRun || p.AgentsMerge != mergeTopAgent || p.AgentsRights != rightsFull {
+		return nil
+	}
+	var verdict string
+	if err := q.Get(ctx, &verdict, `SELECT verdict FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, issueID); err != nil {
+		if store.NotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if verdict != "ok" {
+		return nil
+	}
+	var repoID string
+	if err := q.Get(ctx, &repoID, `SELECT ap.repo_id FROM agent_pulls ap
+		JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
+		WHERE ap.issue_id = ? AND gc.state IN ('open', 'draft') AND NOT gc.fork
+		ORDER BY ap.created_at DESC LIMIT 1`, issueID); err == nil && repoID != "" {
+		return s.askGitRepo(ctx, q, repoID, false)
+	} else if err != nil && !store.NotFound(err) {
+		return err
+	}
+	return nil
+}
+
+func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Project, is Issue, pr github.PullDetail, hasAnyChecks, isGreen, checksKnown bool, okValidForHead string) error {
+	if p.AgentsMerge != mergeTopAgent || p.AgentsRights != rightsFull || !p.AgentsRun || p.ArchivedAt != nil {
+		return nil
+	}
+	ok, _, _, err := s.checkPullMergeConditions(ctx, s.DB.Q(), nil, p, is, v.repo.ID, v.repo.branch(), pr, hasAnyChecks, isGreen, checksKnown, okValidForHead)
+	if err != nil || !ok {
+		return err
+	}
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
+			return err
+		}
+		if err := q.Lock(ctx, "issues", is.ID); err != nil {
+			return err
+		}
+		liveIs, err := loadIssue(ctx, q, is.ID)
+		if store.NotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var liveP Project
+		if err := q.Get(ctx, &liveP, `SELECT * FROM projects WHERE id = ?`, liveIs.ProjectID); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if liveP.AgentsMerge != mergeTopAgent || liveP.AgentsRights != rightsFull {
+			return nil
+		}
+		var ap agentPullRow
+		if err := q.Get(ctx, &ap, `SELECT * FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, v.repo.ID, pr.Number); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if ap.MergedByRule != "" || ap.MergeRefusedHead == pr.Head {
+			return nil
+		}
+		var chState struct {
+			State string  `db:"state"`
+			Head  *string `db:"head"`
+			Fork  bool    `db:"fork"`
+		}
+		if err := q.Get(ctx, &chState, `SELECT state, head, fork FROM git_changes WHERE repo_id = ? AND number = ?`, v.repo.ID, pr.Number); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if chState.State != github.Open || chState.Fork || deref(chState.Head) != pr.Head {
+			return nil
+		}
+		ok, _, _, err := s.checkPullMergeConditions(ctx, q, nil, liveP, liveIs, v.repo.ID, v.repo.branch(), pr, hasAnyChecks, isGreen, checksKnown, okValidForHead)
+		if err != nil || !ok {
+			return err
+		}
+		leadMain, setup, eligible, err := s.eligibleTopAgentForMerge(ctx, q, liveP, liveIs, pr.Head)
+		if err != nil || !eligible {
+			return err
+		}
+		var leadOpen bool
+		if err := q.Get(ctx, &leadOpen, `SELECT EXISTS (
+			SELECT 1 FROM agent_jobs j
+			WHERE j.agent_id = ? AND j.talk_id IS NULL
+				AND j.state IN ('queued', 'running', 'waiting')
+				AND (j.issue_id = ? OR (j.repo_id = ? AND j.pr_number = ?))
+		)`, leadMain, liveIs.ID, v.repo.ID, pr.Number); err != nil || leadOpen {
+			return err
+		}
+		now := s.clock().UnixMilli()
+		jobID := store.NewID()
+		var wake struct {
+			Attempts  int64  `db:"attempts"`
+			RefusedAt *int64 `db:"refused_at"`
+		}
+		wErr := q.Get(ctx, &wake, `SELECT attempts, refused_at FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+			v.repo.ID, pr.Number, pr.Head)
+		if wErr != nil && !store.NotFound(wErr) {
+			return wErr
+		}
+		if store.NotFound(wErr) {
+			n, err := q.ExecN(ctx, `INSERT INTO agent_merge_wakes (repo_id, pr_number, head_sha, issue_id, job_id, attempts, refused_reason, refused_at, created_at, updated_at)
+				VALUES (?, ?, ?, ?, NULL, 1, '', NULL, ?, ?) ON CONFLICT (repo_id, pr_number, head_sha) DO NOTHING`,
+				v.repo.ID, pr.Number, pr.Head, liveIs.ID, now, now)
+			if err != nil || n == 0 {
+				return err
+			}
+		} else if wake.Attempts == 1 && wake.RefusedAt != nil {
+			n, err := q.ExecN(ctx, `UPDATE agent_merge_wakes SET attempts = 2, refused_reason = '', refused_at = NULL, updated_at = ?
+				WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND attempts = 1 AND refused_at IS NOT NULL`,
+				now, v.repo.ID, pr.Number, pr.Head)
+			if err != nil || n == 0 {
+				return err
+			}
+		} else {
+			return nil
+		}
+		if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
+			return err
+		}
+		waitDetail, err := jobWaitReasonFor(ctx, q, jobID, liveIs.ID, liveIs.StatusID, leadMain, jobReasonMerge, true)
+		if err != nil {
+			return err
+		}
+		if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, repo_id, branch, head_sha, pr_number, created_at",
+			jobID, leadMain, liveIs.ID, liveP.ID, setup.RunnerID, setup.Program, jobReasonMerge, true, jobQueued, 0, waitDetail, v.repo.ID, pr.Branch, pr.Head, pr.Number, now); err != nil {
+			if store.Conflict(err) {
+				return nil
+			}
+			return err
+		}
+		if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET job_id = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+			jobID, v.repo.ID, pr.Number, pr.Head); err != nil {
+			return err
+		}
+		if err := s.setIssueJobState(ctx, q, liveIs.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet, agentWorking); err != nil {
+			return err
+		}
+		if deref(liveIs.AgentState) == "" {
+			if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ? WHERE id = ? AND agent_state IS NULL`, agentQueued, now, liveIs.ID); err != nil {
+				return err
+			}
+		}
+		if err := s.publishJob(ctx, q, jobID, liveIs.ID, liveP.ID, "job.changed", nil); err != nil {
+			return err
+		}
+		if waitDetail == "" {
+			s.wakeRunners(q, deref(setup.RunnerID))
+		}
+		return nil
+	})
+}
+
 // MergeIssuePullRequest merges an issue's pull request on behalf of the project's
 // top team agent when agents_merge is top_agent and agents_rights is full.
 func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string) (MergePullResult, error) {
@@ -979,11 +1229,16 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 		}
 	}
 
-	ok, reason, _, err := s.checkPullMergeConditions(ctx, s.DB.Q(), &a, p, is, repo.ID, repo.branch(), pr, hasAnyChecks, isGreen, suitesOK, okValidForHead)
+	ok, reason, refuseOnce, err := s.checkPullMergeConditions(ctx, s.DB.Q(), &a, p, is, repo.ID, repo.branch(), pr, hasAnyChecks, isGreen, suitesOK, okValidForHead)
 	if err != nil {
 		return MergePullResult{}, err
 	}
 	if !ok {
+		if !refuseOnce {
+			if rErr := s.recordMergeWakeRefusal(ctx, repo.ID, pr.Number, pr.Head, reason); rErr != nil {
+				s.Log.Warn("failed to record merge wake refusal", "repo", repo.Name, "pr", pr.Number, "err", rErr)
+			}
+		}
 		return MergePullResult{}, fail(http.StatusConflict, "wrong_state", reason)
 	}
 	if p.AgentsFollow != followNever && pr.Base == repo.branch() {
@@ -1170,7 +1425,7 @@ var keepOnPullMergeInputKinds = []string{
 
 func isUnstartedPullJob(j AgentJob) bool {
 	return j.TalkID == nil && j.Attempt == 0 &&
-		oneOf(j.Reason, "ci", "conflict", jobReasonPRComment, jobReasonReview, jobReasonReviewChanges)
+		oneOf(j.Reason, "ci", "conflict", jobReasonPRComment, jobReasonReview, jobReasonReviewChanges, jobReasonMerge)
 }
 
 func unreadNonPullInputReason(ctx context.Context, q *store.Q, jobID string) (string, error) {
@@ -1253,7 +1508,7 @@ func isJobForMergedPull(ctx context.Context, q *store.Q, j AgentJob, repoID, iss
 			return true, nil
 		}
 	}
-	if oneOf(j.Reason, jobReasonReview, jobReasonReviewChanges) && j.Branch != "" {
+	if oneOf(j.Reason, jobReasonReview, jobReasonReviewChanges, jobReasonMerge) && j.Branch != "" {
 		return isBranchMerged(ctx, q, repoID, issueID, j.Branch)
 	}
 	return false, nil
@@ -1266,14 +1521,14 @@ func isJobForMergedPull(ctx context.Context, q *store.Q, j AgentJob, repoID, iss
 func (s *Service) cancelQueuedJobsForMergedPull(ctx context.Context, q *store.Q, repoID, issueID string, prNumber int64, branch string) error {
 	var jobs []AgentJob
 	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.attempt = 0
-		AND j.reason IN ('ci', 'conflict', ?, ?, ?)
+		AND j.reason IN ('ci', 'conflict', ?, ?, ?, ?)
 		AND (j.state = 'waiting' OR (j.state = 'queued' AND j.handed_at IS NULL))
 		AND (j.repo_id IS NULL OR j.repo_id = ?)
 		AND (
 			j.pr_number = ?
-			OR (j.reason IN (?, ?) AND j.branch <> '' AND j.branch = ?)
+			OR (j.reason IN (?, ?, ?) AND j.branch <> '' AND j.branch = ?)
 		)
-		ORDER BY j.id`, issueID, jobReasonPRComment, jobReasonReview, jobReasonReviewChanges, repoID, prNumber, jobReasonReview, jobReasonReviewChanges, branch); err != nil || len(jobs) == 0 {
+		ORDER BY j.id`, issueID, jobReasonPRComment, jobReasonReview, jobReasonReviewChanges, jobReasonMerge, repoID, prNumber, jobReasonReview, jobReasonReviewChanges, jobReasonMerge, branch); err != nil || len(jobs) == 0 {
 		return err
 	}
 	branchOnlyMerged := false
@@ -1321,15 +1576,15 @@ func (s *Service) cancelQueuedJobsForMergedPulls(ctx context.Context, v *gitVisi
 		FROM agent_pulls ap
 		JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
 		JOIN agent_jobs j ON j.issue_id = ap.issue_id AND j.talk_id IS NULL AND j.attempt = 0
-			AND j.reason IN ('ci', 'conflict', ?, ?, ?)
+			AND j.reason IN ('ci', 'conflict', ?, ?, ?, ?)
 			AND (j.state = 'waiting' OR (j.state = 'queued' AND j.handed_at IS NULL))
 			AND (j.repo_id IS NULL OR j.repo_id = ap.repo_id)
 			AND (
 				j.pr_number = ap.pr_number
-				OR (j.reason IN (?, ?) AND j.branch <> '' AND j.branch = ap.branch)
+				OR (j.reason IN (?, ?, ?) AND j.branch <> '' AND j.branch = ap.branch)
 			)
 		WHERE ap.repo_id = ? AND gc.state = 'merged'
-		ORDER BY ap.issue_id, ap.pr_number`, jobReasonPRComment, jobReasonReview, jobReasonReviewChanges, jobReasonReview, jobReasonReviewChanges, v.repo.ID); err != nil || len(rows) == 0 {
+		ORDER BY ap.issue_id, ap.pr_number`, jobReasonPRComment, jobReasonReview, jobReasonReviewChanges, jobReasonMerge, jobReasonReview, jobReasonReviewChanges, jobReasonMerge, v.repo.ID); err != nil || len(rows) == 0 {
 		return err
 	}
 	for _, r := range rows {
@@ -1349,7 +1604,7 @@ func (s *Service) cancelQueuedJobsForMergedPulls(ctx context.Context, v *gitVisi
 }
 
 func (s *Service) emptyDoneDetail(ctx context.Context, q *store.Q, j AgentJob) (string, error) {
-	if j.IssueID == nil || j.RepoID == nil || j.Reason == jobReasonReview || j.PRNumber != nil || j.HeadSHA != "" {
+	if j.IssueID == nil || j.RepoID == nil || oneOf(j.Reason, jobReasonReview, jobReasonMerge) || j.PRNumber != nil || j.HeadSHA != "" {
 		return "", nil
 	}
 	var rights string

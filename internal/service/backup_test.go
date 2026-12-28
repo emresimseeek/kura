@@ -134,6 +134,7 @@ func (e *env) fill() {
 		{"agent_sessions", "agent_id, issue_id, program, runner_id, session, updated_at", []any{bot.UserID, first.ID, "codex", runner, "sess-1", now}},
 		{"agent_job_pushes", "issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at", []any{first.ID, repo, 4, "abc1234", bot.UserID, job, now}},
 		{"agent_pr_events", "issue_id, repo_id, pr_number, head_sha, kind, event_key, job_id, created_at", []any{first.ID, repo, 4, "abc1234", "ci", "suite-1", job, now}},
+		{"agent_merge_wakes", "repo_id, pr_number, head_sha, issue_id, job_id, attempts, refused_reason, refused_at, created_at, updated_at", []any{repo, 4, "abc1234", first.ID, job, 1, "", nil, now, now}},
 		{"agent_job_usage", "job_id, attempt, model, helper, input, cache_write, cache_read, output, updated_at", []any{job, 1, "gpt-5", false, 100, 20, 50, 30, now}},
 		{"team_nodes", "id, project_id, team_of, role, agent_id, parent_id, position, program, model, effort, instructions, added_by, created_at, updated_at", []any{teamRoot, e.p.ID, e.owner.UserID, "Lead", bot.UserID, nil, 0, "codex", "gpt-5", "high", odd, e.owner.UserID, now, now}},
 		{"team_nodes", "id, project_id, team_of, role, agent_id, parent_id, position, program, model, effort, instructions, added_by, created_at, updated_at", []any{teamChild, e.p.ID, e.owner.UserID, "Helper", "0tool", teamRoot, 1, "opencode", nil, nil, nil, e.owner.UserID, now, now}},
