@@ -9,7 +9,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Added
 
-- Instances can now enable report intake by setting `reports_project_id` in `PATCH /admin/settings` (browser session of an administrator with write access to the project; off by default). Signed-in people and agents from any workspace can submit `missing` or `broken` reports and follow only their own via `POST /reports`, `GET /reports`, and the MCP tool `report_to_kura` (listed only while reporting is enabled, 20 per 24 hours per owning person including their agents). Reports become `Todo` issues (`from_outside_job = true`, `outside = false`) assigned to the chooser's top team agent so confined jobs start without `accept`, brain changes wait for owner approval, and runner PR title/description metadata stay empty; reporting turns off automatically with `reports_reason` when the receiving project is deleted or archived or the chooser leaves or loses access.
+- Administrators can now choose a project that receives reports about Kura; the feature is off by default. Once enabled, signed-in people and their agents (`report_to_kura`) can report what is missing or broken and follow only their own reports without seeing the receiving project. If that project is archived or deleted, or the person who chose it leaves or loses access, reporting turns off automatically and administrators see why.
 
 ### Fixed
 
