@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -23,20 +24,23 @@ const (
 // WorktreeMeta binds a working copy folder in work/ to its issue, repository,
 // and branch from a file stored outside the working copy.
 type WorktreeMeta struct {
-	IssueID        string   `json:"issue_id,omitempty"`
-	IssueKey       string   `json:"issue_key,omitempty"`
-	FormerKeys     []string `json:"former_keys,omitempty"`
-	RepoID         string   `json:"repo_id,omitempty"`
-	RepoName       string   `json:"repo_name,omitempty"`
-	Branch         string   `json:"branch,omitempty"`
-	DefaultBranch  string   `json:"default_branch,omitempty"`
-	DefaultOID     string   `json:"default_oid,omitempty"`
-	BaseOID        string   `json:"base_oid,omitempty"`
-	RemoteOID      string   `json:"remote_oid,omitempty"`
-	ReadOnly       bool     `json:"read_only,omitempty"`
-	Displaced      bool     `json:"displaced,omitempty"`
-	UnpushedReason string   `json:"unpushed_reason,omitempty"`
-	FinishedAt     int64    `json:"finished_at,omitempty"`
+	IssueID       string   `json:"issue_id,omitempty"`
+	IssueKey      string   `json:"issue_key,omitempty"`
+	FormerKeys    []string `json:"former_keys,omitempty"`
+	RepoID        string   `json:"repo_id,omitempty"`
+	RepoName      string   `json:"repo_name,omitempty"`
+	Branch        string   `json:"branch,omitempty"`
+	DefaultBranch string   `json:"default_branch,omitempty"`
+	DefaultOID    string   `json:"default_oid,omitempty"`
+	BaseOID       string   `json:"base_oid,omitempty"`
+	RemoteOID     string   `json:"remote_oid,omitempty"`
+	// HeadOID is the commit whose files the copy holds, apart from what was edited since. The
+	// branch in the bare repository can be ahead of it. Empty in records of older runners.
+	HeadOID        string `json:"head_oid,omitempty"`
+	ReadOnly       bool   `json:"read_only,omitempty"`
+	Displaced      bool   `json:"displaced,omitempty"`
+	UnpushedReason string `json:"unpushed_reason,omitempty"`
+	FinishedAt     int64  `json:"finished_at,omitempty"`
 }
 
 // DisplacedWorktree describes a working copy moved aside by Prepare because its
@@ -385,6 +389,29 @@ func (m *Manager) saveWorktreeMeta(wtKey string, meta WorktreeMeta) error {
 		return err
 	}
 	return writeFileAtomicInRoot(root, wtKey+".json", raw, 0o600)
+}
+
+// noteWorktreeHead records that the copy now holds the files of oid.
+func (m *Manager) noteWorktreeHead(wtKey, oid string) error {
+	meta, ok, err := m.loadWorktreeMeta(wtKey)
+	if err != nil || !ok || meta.HeadOID == oid {
+		return err
+	}
+	meta.HeadOID = oid
+	return m.saveWorktreeMeta(wtKey, meta)
+}
+
+// worktreeHead returns the commit whose files the copy holds, or "" when it is not known.
+func (m *Manager) worktreeHead(ctx context.Context, repoPath, wtKey string) (string, error) {
+	meta, ok, err := m.loadWorktreeMeta(wtKey)
+	if err != nil || !ok || meta.HeadOID == "" {
+		return "", err
+	}
+	oid, ok, err := m.revParseCommit(ctx, repoPath, meta.HeadOID)
+	if err != nil || !ok {
+		return "", err
+	}
+	return oid, nil
 }
 
 func (m *Manager) removeWorktreeMeta(wtKey string) {

@@ -145,6 +145,11 @@ test("isolates hostile HTML page inside wiki iframe, full-size dialog, and direc
         .locator("#top-link")
         .click({ force: true })
         .catch(() => {});
+      // Another site is asked about first, and nothing is loaded before the answer.
+      const question = iso.getByRole("alertdialog");
+      await expect(question).toContainText(`${probe.url}/top`);
+      await question.getByRole("button", { name: "Cancel" }).click();
+      await expect(question).toBeHidden();
       expect(iso.url()).toContain(`/wiki/${created.id}`);
       expect(probe.hits).toEqual([]);
       expect(isoErrors.some((line) => line.includes("img-src data: blob:"))).toBe(true);
@@ -216,6 +221,40 @@ test("isolates hostile HTML page inside wiki iframe, full-size dialog, and direc
     } finally {
       await anon.close();
     }
+  } finally {
+    await probe.close();
+  }
+});
+
+test("opens the links of an HTML page outside of its frame", async ({ page, api }) => {
+  const probe = await startProbe();
+  try {
+    const project = await api.createProject();
+    const create = (title: string, body: string) =>
+      api.post<{ id: string }>(`/spaces/${project.space_id}/pages`, { title, kind: "html", body });
+    const target = await create("New Report", "<!doctype html><h1>New numbers</h1>");
+    const old = await create(
+      "Old Report",
+      `<!doctype html><a href="#end">Jump</a> <a href="/p/${target.id}"><b>Newer one</b></a>
+       <a href="${probe.url}/site">Elsewhere</a><h2 id="end" style="margin-top:3000px">The end</h2>`,
+    );
+    await page.goto(`/w/${slug}/p/${project.key}/wiki/${old.id}`);
+    await page.getByRole("button", { name: "Open full size" }).click();
+    const frame = page.getByRole("dialog").frameLocator("iframe");
+
+    await frame.getByRole("link", { name: "Jump" }).click();
+    await expect(frame.getByRole("heading", { name: "The end" })).toBeInViewport();
+
+    await frame.getByRole("link", { name: "Elsewhere" }).click();
+    const opened = page.waitForEvent("popup");
+    await page.getByRole("alertdialog").getByRole("button", { name: "Open" }).click();
+    await expect((await opened).getByText("probe-hit")).toBeVisible();
+
+    await frame.getByRole("link", { name: "Newer one" }).click();
+    await expect(page).toHaveURL(new RegExp(`/wiki/${target.id}$`));
+    await expect(
+      page.frameLocator("iframe").getByRole("heading", { name: "New numbers" }),
+    ).toBeVisible();
   } finally {
     await probe.close();
   }

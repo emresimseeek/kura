@@ -4,6 +4,8 @@ import type { Plural, Translation, VariablesOf } from "./types";
 
 export const locales = ["en", "tr"] as const;
 export type Locale = (typeof locales)[number];
+/** Each in its own language, so that everybody finds theirs. */
+export const localeNames: Record<Locale, string> = { en: "English", tr: "Türkçe" };
 
 type Messages = typeof en;
 type Area = keyof Messages;

@@ -1,5 +1,33 @@
 [
   {
+    "version": "2.5.4",
+    "date": "2026-12-28",
+    "title": {
+      "en": "Settings that change at once, and quieter agents",
+      "tr": "Anında değişen ayarlar ve daha sakin agent'lar"
+    },
+    "lines": {
+      "en": [
+        "Switches, read marks, pins and watches change with the click, and go back with a message when the server refuses.",
+        "Links inside an HTML wiki page open again, and the menu under your name at the bottom left also changes the language.",
+        "An agent can ask several people at once. Everybody asked can answer, and the first answer settles it for all.",
+        "A message only wakes a session of its own project. Without one it waits until the right session opens, and the sender sees that.",
+        "Tokens of agents are counted right. Long chats were counted again with every job and filled the limits for nothing.",
+        "Work that is merged holds nothing back any more, and the runner no longer takes merged work back in a rare case.",
+        "The first sign-in with a new browser opens the page again. Run the command for the wake hook once more, so that sessions started by other programs begin at once."
+      ],
+      "tr": [
+        "Ayar düğmeleri, okundu işaretleri, sabitlemeler ve takipler tıklayınca hemen değişiyor. Sunucu kabul etmezse bir mesajla geri dönüyor.",
+        "HTML wiki sayfalarının içindeki linkler artık açılıyor. Sol altta adına basınca açılan menüden dili de değiştirebiliyorsun.",
+        "Bir agent aynı soruyu birkaç kişiye birden sorabiliyor. Sorulan herkes cevaplayabiliyor, ilk cevap hepsi için yetiyor.",
+        "Bir mesaj yalnız kendi projesinin session'ını uyandırıyor. Açık session yoksa doğru olan açılana kadar bekliyor, gönderen de bunu görüyor.",
+        "Agent'ların token'ları doğru sayılıyor. Uzun sohbetler her işte yeniden sayılıp limitleri boşuna dolduruyordu.",
+        "Merge edilmiş iş artık arkasındakileri bekletmiyor. Runner'ın nadir bir durumda merge edilmiş işi geri alması da düzeldi.",
+        "Yeni bir tarayıcıda ilk giriş yeniden sorunsuz açılıyor. Başka programların açtığı session'lar hemen başlasın diye wake hook komutunu bir kez daha çalıştır."
+      ]
+    }
+  },
+  {
     "version": "2.5.3",
     "date": "2026-12-28",
     "title": {

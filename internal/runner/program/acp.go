@@ -47,7 +47,9 @@ const (
 //     and <worktree>/.agents/mcp_config.json was not verified live.
 //   - `agy acp --help` has no flag for a per-host network allowlist or toggling open network;
 //     `--sandbox` is always enabled.
-//   - `_meta.antigravity.turnUsage` shape is unverified; only standard ACP `result.usage` is read.
+//   - `_meta.antigravity.turnUsage` shape is unverified; only standard ACP per-turn
+//     `result.usage` is read (and `session/load` replays are suppressed). Live resumed
+//     `agy acp` 1.6.4 usage behavior was not verified while signed out.
 //
 // Agents do not commit; the runner commits after each turn using its own git folder and index.
 type AntigravityCLI struct {
@@ -185,7 +187,9 @@ func (a *AntigravityCLI) Start(ctx context.Context, spec Spec) (Session, error) 
 //   - OpenCode ACP advertises no system-prompt field on `session/new`, so Spec.Instructions is
 //     prepended to the initial prompt when starting a new session.
 //   - OpenCode's own `usage_update` reports context occupancy, not cumulative tokens; only
-//     standard ACP `result.usage` from `session/prompt` is counted.
+//     standard ACP `result.usage` from `session/prompt` is counted. In v2.6.7 docs, that
+//     usage sums only the prompt's model calls in this session (not earlier resumed turns)
+//     and excludes child sessions; `session/load` replays are suppressed.
 //
 // Agents do not commit; the runner commits after each turn using its own git folder and index.
 type OpenCodeCLI struct {
