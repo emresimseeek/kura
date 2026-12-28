@@ -344,7 +344,7 @@ func (s *Service) RunnerPaths(ctx context.Context, ra RunnerActor, jobID string,
 			stopped = true
 			return nil
 		}
-		if j.TalkID != nil || j.IssueID == nil || j.Reason == jobReasonReview {
+		if j.TalkID != nil || j.IssueID == nil || oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
 			return nil
 		}
 		if err := q.Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, j.ProjectID); store.NotFound(err) {
