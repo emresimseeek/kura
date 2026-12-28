@@ -186,6 +186,7 @@ export function BrainView({
           <div className="px-8 py-4 pb-8 max-md:px-4">
             {selection.kind === "change" ? (
               <PendingChangePane
+                key={selection.changeId}
                 agentId={node.agent_id}
                 change={allChanges.find((c) => c.id === selection.changeId) ?? null}
                 canEdit={canEdit}
@@ -318,8 +319,10 @@ function CorePane({
 
   const [editing, setEditing] = useState(false);
   const [bodyDraft, setBodyDraft] = useState(scopeView.core.body);
+  const bodyDraftRef = useRef(bodyDraft);
   const [addingPin, setAddingPin] = useState(false);
   const [pinText, setPinText] = useState("");
+  const pinTextRef = useRef(pinText);
   const pinnedSet = new Set(scopeView.pins.map((item) => item.rule.trim()));
   const bodyWithoutPins = scopeView.core.body
     .split("\n")
@@ -328,20 +331,25 @@ function CorePane({
     .trim();
 
   const saveCore = async () => {
+    const sent = bodyDraft;
     await setCore.mutateAsync({
       project_id: scopeView.project_id,
-      body: bodyDraft,
+      body: sent,
       revision: scopeView.core.revision,
     });
-    setEditing(false);
+    if (bodyDraftRef.current === sent) setEditing(false);
   };
 
   const submitPin = async () => {
-    const rule = pinText.trim();
+    const sent = pinText;
+    const rule = sent.trim();
     if (!rule) return;
     await pin.mutateAsync({ project_id: scopeView.project_id, rule });
-    setPinText("");
-    setAddingPin(false);
+    if (pinTextRef.current === sent) {
+      pinTextRef.current = "";
+      setPinText("");
+      setAddingPin(false);
+    }
   };
 
   return (
@@ -353,6 +361,7 @@ function CorePane({
             <IconButton
               label={t("common.edit")}
               onClick={() => {
+                bodyDraftRef.current = scopeView.core.body;
                 setBodyDraft(scopeView.core.body);
                 setEditing((v) => !v);
               }}
@@ -411,7 +420,10 @@ function CorePane({
               autoFocus
               value={pinText}
               placeholder={t("agents.brain.pinPlaceholder")}
-              onChange={(event) => setPinText(event.target.value)}
+              onChange={(event) => {
+                pinTextRef.current = event.target.value;
+                setPinText(event.target.value);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
@@ -431,7 +443,10 @@ function CorePane({
           <div className="grid gap-2 pt-3">
             <Textarea
               value={bodyDraft}
-              onChange={(event) => setBodyDraft(event.target.value)}
+              onChange={(event) => {
+                bodyDraftRef.current = event.target.value;
+                setBodyDraft(event.target.value);
+              }}
               className="min-h-48 font-mono text-[13px]"
             />
             {Boolean(setCore.error) && <FormError error={setCore.error} />}
@@ -519,6 +534,8 @@ function NotePane({
   const [editing, setEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [bodyDraft, setBodyDraft] = useState("");
+  const titleDraftRef = useRef(titleDraft);
+  const bodyDraftRef = useRef(bodyDraft);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   // Drop the deleted note's cache entry only after NotePane unmounts or switches away.
@@ -538,11 +555,13 @@ function NotePane({
   if (!note) return <p className="text-muted-foreground text-sm">{t("common.loading")}</p>;
 
   const save = async () => {
+    const sentTitle = titleDraft;
+    const sentBody = bodyDraft;
     await update.mutateAsync({
       noteId: note.id,
-      input: { title: titleDraft.trim(), body: bodyDraft, revision: note.revision },
+      input: { title: sentTitle.trim(), body: sentBody, revision: note.revision },
     });
-    setEditing(false);
+    if (titleDraftRef.current === sentTitle && bodyDraftRef.current === sentBody) setEditing(false);
   };
 
   return (
@@ -554,6 +573,8 @@ function NotePane({
             <IconButton
               label={t("common.edit")}
               onClick={() => {
+                titleDraftRef.current = note.title;
+                bodyDraftRef.current = note.body;
                 setTitleDraft(note.title);
                 setBodyDraft(note.body);
                 setEditing((v) => !v);
@@ -579,12 +600,18 @@ function NotePane({
         <div className="mt-5 grid gap-3">
           <Input
             value={titleDraft}
-            onChange={(event) => setTitleDraft(event.target.value)}
+            onChange={(event) => {
+              titleDraftRef.current = event.target.value;
+              setTitleDraft(event.target.value);
+            }}
             aria-label={t("agents.brain.noteTitle")}
           />
           <Textarea
             value={bodyDraft}
-            onChange={(event) => setBodyDraft(event.target.value)}
+            onChange={(event) => {
+              bodyDraftRef.current = event.target.value;
+              setBodyDraft(event.target.value);
+            }}
             className="min-h-60 font-mono text-[13px]"
             aria-label={t("agents.brain.noteBody")}
           />

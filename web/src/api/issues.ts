@@ -495,8 +495,10 @@ export function useSaveIssueTexts(options: { background?: boolean } = {}) {
       id,
       ...input
     }: { id: string; revision: number } & Pick<IssueInput, "title" | "description">) =>
-      completed<IssueInput, IssueDetail>({ kind: "issue", id, change: input }, (filled) =>
-        sendUpdate(id, input, filled),
+      completed<IssueInput, IssueDetail>(
+        { kind: "issue", id, change: input },
+        (filled) => sendUpdate(id, input, filled),
+        { background: options.background },
       ),
     patches: () => [],
     answer: (issue) => [patchFromAnswer(issue)],

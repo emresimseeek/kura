@@ -107,12 +107,18 @@ export function useUpdatePage(
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: PageInput) =>
-      completed<PageInput, Page>({ kind: "page", id, change: input }, (filled) =>
-        api.patch<Page>(`/pages/${id}`, { ...input, ...filled }),
+      completed<PageInput, Page>(
+        { kind: "page", id, change: input },
+        (filled) => api.patch<Page>(`/pages/${id}`, { ...input, ...filled }),
+        { background: options.background },
       ),
     meta: { silent: options.silent, background: options.background },
     onSuccess: (page) => {
       queryClient.setQueryData(keys.page(id), page);
+      if (options.background) {
+        void refreshPages(queryClient);
+        return;
+      }
       return refreshPages(queryClient);
     },
   });

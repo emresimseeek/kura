@@ -92,6 +92,24 @@ export function askWhenDue(refused: Refused) {
   opener?.({ refused, missing: [{ kind: "field", name: "due_date" }], later: true });
 }
 
+let waitingCompletions = 0;
+const waitingListeners = new Set<() => void>();
+
+function emitWaitingCompletions() {
+  for (const listener of waitingListeners) listener();
+}
+
+export function subscribeWaitingCompletions(listener: () => void) {
+  waitingListeners.add(listener);
+  return () => {
+    waitingListeners.delete(listener);
+  };
+}
+
+export function getWaitingCompletions() {
+  return waitingCompletions;
+}
+
 /**
  * Sends a change and answers when it is done, also when something had to be filled in first. Fails
  * with the first error when the person gives up.
@@ -100,18 +118,43 @@ export async function completed<Input extends IssueInput | PageInput, Answer>(
   subject: Subject<Input> | (() => Promise<Subject<Input>>),
   /** Called without values first, and then with those that were filled in. */
   send: (filled?: Input) => Promise<Answer>,
+  options?: { background?: boolean },
 ): Promise<Answer> {
   try {
     return await send();
   } catch (error) {
     if (!isUnmet(error)) throw error;
     const known = typeof subject === "function" ? await subject() : subject;
+    let waiting = false;
+    const setWaiting = (next: boolean) => {
+      if (options?.background || waiting === next) return;
+      waiting = next;
+      waitingCompletions += next ? 1 : -1;
+      emitWaitingCompletions();
+    };
     return new Promise((resolve, reject) => {
       const refused = {
         ...known,
-        send: async (filled: Input) => resolve(await send(filled)),
+        send: async (filled: Input) => {
+          setWaiting(false);
+          try {
+            resolve(await send(filled));
+          } catch (failure) {
+            setWaiting(true);
+            throw failure;
+          }
+        },
       } as Refused;
-      if (!askToComplete(error, refused, () => reject(error))) reject(error);
+      if (
+        !askToComplete(error, refused, () => {
+          setWaiting(false);
+          reject(error);
+        })
+      ) {
+        reject(error);
+        return;
+      }
+      setWaiting(true);
     });
   }
 }

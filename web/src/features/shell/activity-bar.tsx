@@ -1,6 +1,7 @@
 import { useIsMutating } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { getWaitingCompletions, subscribeWaitingCompletions } from "@/api/completion";
 import { t } from "@/i18n";
 
 const showDelayMs = 150;
@@ -48,7 +49,12 @@ export function useActivityBusy(): boolean {
     getPendingScreenShown,
     () => false,
   );
-  const active = mutating > 0 || (navigating && !pendingScreenShown);
+  const waitingForCompletion = useSyncExternalStore(
+    subscribeWaitingCompletions,
+    getWaitingCompletions,
+    () => 0,
+  );
+  const active = mutating > waitingForCompletion || (navigating && !pendingScreenShown);
   const [shown, setShown] = useState(false);
 
   useEffect(() => {
