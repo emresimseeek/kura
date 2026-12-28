@@ -712,9 +712,11 @@ func resolveProjectAgentByRef(ctx context.Context, q *store.Q, workspaceID, ref 
 	return mainAgent(ctx, q, matches[0].ID)
 }
 
-// resolveMessageReceiverByRef resolves a runner agent, or a connected program that can read
-// projectID (any active one when allowAnyProgram is true, otherwise only one that previously
-// sent an agent_message to senderMain on issueID).
+// resolveMessageReceiverByRef resolves a runner agent, or a connected program (including its
+// program_of accounts, mapped to the main agent) that can read projectID (any active one when
+// allowAnyProgram is true, otherwise only one that previously sent an agent_message to senderMain
+// on issueID). Name matches skip the caller and keep choosing a single matching runner agent even
+// when connected programs share the name.
 func resolveMessageReceiverByRef(ctx context.Context, q *store.Q, workspaceID, projectID, issueID, senderMain string, allowAnyProgram bool, ref string) (id, agentType string, err error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
@@ -722,7 +724,7 @@ func resolveMessageReceiverByRef(ctx context.Context, q *store.Q, workspaceID, p
 	}
 	progRule := `EXISTS (
 				SELECT 1 FROM comments c
-				WHERE c.issue_id = ? AND c.agent_message = TRUE AND c.author_id = u.id AND c.to_agent_id = ?
+				WHERE c.issue_id = ? AND c.agent_message = TRUE AND c.author_id = m.id AND c.to_agent_id = ?
 			)`
 	args := []any{workspaceID, projectID}
 	if allowAnyProgram {
@@ -732,19 +734,21 @@ func resolveMessageReceiverByRef(ctx context.Context, q *store.Q, workspaceID, p
 	}
 	var rows []struct {
 		ID        string  `db:"id"`
+		MainID    string  `db:"main_id"`
 		Name      string  `db:"name"`
 		OwnerName *string `db:"owner_name"`
 		AgentType string  `db:"agent_type"`
 	}
-	err = q.Select(ctx, &rows, `SELECT u.id, u.name, ow.name AS owner_name, u.agent_type
+	err = q.Select(ctx, &rows, `SELECT u.id, m.id AS main_id, u.name, ow.name AS owner_name, m.agent_type
 		FROM users u
 		JOIN workspace_members wm ON wm.workspace_id = ? AND wm.user_id = u.id
+		JOIN users m ON m.id = COALESCE(u.program_of, u.id)
 		JOIN projects p ON p.id = ?
-		LEFT JOIN users ow ON ow.id = u.owner_id
-		WHERE u.kind = 'agent' AND u.program_of IS NULL
-			AND (u.agent_type = 'runner' OR (
-				u.agent_type = 'program' AND u.disabled_at IS NULL
-				AND (u.owner_id IS NULL OR ow.disabled_at IS NULL)
+		LEFT JOIN users ow ON ow.id = COALESCE(u.owner_id, m.owner_id)
+		WHERE u.kind = 'agent'
+			AND ((m.agent_type = 'runner' AND u.program_of IS NULL) OR (
+				m.agent_type = 'program' AND u.disabled_at IS NULL AND m.disabled_at IS NULL
+				AND (COALESCE(u.owner_id, m.owner_id) IS NULL OR ow.disabled_at IS NULL)
 				AND `+levelSQL+` > 0
 				AND `+progRule+`
 			))
@@ -752,38 +756,56 @@ func resolveMessageReceiverByRef(ctx context.Context, q *store.Q, workspaceID, p
 	if err != nil {
 		return "", "", err
 	}
-	want := NormalizePersonRef(ref)
-	var matches []struct {
+	type candidate struct {
 		ID        string
+		MainID    string
 		Label     string
 		AgentType string
 	}
+	want := NormalizePersonRef(ref)
+	var matches, runnerMatches []candidate
+	seen := make(map[string]int)
 	for _, r := range rows {
 		if r.ID == ref {
-			main, err := mainAgent(ctx, q, r.ID)
-			return main, r.AgentType, err
+			return r.MainID, r.AgentType, nil
+		}
+		if r.MainID == senderMain {
+			continue
 		}
 		display := PersonName("agent", r.Name, r.OwnerName)
 		if strings.EqualFold(r.Name, ref) || NormalizePersonRef(display) == want {
-			matches = append(matches, struct {
-				ID        string
-				Label     string
-				AgentType string
-			}{r.ID, display, r.AgentType})
+			if idx, ok := seen[r.MainID]; ok {
+				if r.ID == r.MainID {
+					matches[idx].ID = r.ID
+					matches[idx].Label = display
+				}
+				continue
+			}
+			c := candidate{ID: r.ID, MainID: r.MainID, Label: display, AgentType: r.AgentType}
+			seen[r.MainID] = len(matches)
+			matches = append(matches, c)
+			if r.AgentType == agentRunner {
+				runnerMatches = append(runnerMatches, c)
+			}
 		}
 	}
 	if len(matches) == 0 {
-		return "", "", fail(http.StatusNotFound, "not_found", "Receiver agent not found")
+		if allowAnyProgram {
+			return "", "", fail(http.StatusNotFound, "not_found", "No active agent with this name or ID can be messaged in this project. Check list_workspace_members, or use ask_question with to for its owner")
+		}
+		return "", "", fail(http.StatusNotFound, "not_found", "No active agent with this name or ID can be messaged on this issue. Check team_status for team agents, or use ask_question with to for a person (runner jobs can only reply to connected agents that wrote to them here)")
 	}
 	if len(matches) > 1 {
+		if len(runnerMatches) == 1 {
+			return runnerMatches[0].MainID, runnerMatches[0].AgentType, nil
+		}
 		parts := make([]string, len(matches))
 		for i, m := range matches {
 			parts[i] = QuoteName(m.Label) + " (" + m.ID + ")"
 		}
 		return "", "", invalid("Several match the agent " + QuoteName(ref) + ": " + strings.Join(parts, ", "))
 	}
-	main, err := mainAgent(ctx, q, matches[0].ID)
-	return main, matches[0].AgentType, err
+	return matches[0].MainID, matches[0].AgentType, nil
 }
 
 func (s *Service) notifyMessageLimit(ctx context.Context, q *store.Q, p Project, is Issue, recvAgent, senderAgent string, nowMs int64, windowMs int64, limitLabel string) error {
@@ -884,7 +906,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 				return oErr
 			}
 			if outside {
-				return fail(http.StatusForbidden, "forbidden", "Cannot send a message to a connected agent on an outside issue")
+				return fail(http.StatusForbidden, "forbidden", "Cannot send a message to a connected agent on an outside issue. Use ask_question with to for its owner, or create_task_comment on the issue instead")
 			}
 			lvl, lErr := agentProjectLevel(ctx, q, recvMain, acc.Project.ID)
 			if lErr != nil {
@@ -898,7 +920,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			}
 		}
 		if !ok {
-			return fail(http.StatusForbidden, "forbidden", "You are not allowed to message this agent on this issue")
+			return fail(http.StatusForbidden, "forbidden", "You are not allowed to message this agent on this issue (needs write access, a non-outside issue, and team or own_programs permission). Check team_status, or use ask_question with to for its owner")
 		}
 
 		now := s.clock().UnixMilli()

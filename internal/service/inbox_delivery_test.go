@@ -476,7 +476,11 @@ func TestConnectedAgentsMessageEachOther(t *testing.T) {
 		hiddenSame := must(e.CreateAgentWith(ctx, alice, e.ws.ID, CreateAgentInput{Name: "SharedName"}))(t)
 		visibleSame := must(e.CreateAgentWith(ctx, bob, e.ws.ID, CreateAgentInput{Name: "SharedName"}))(t)
 		e.sql(`INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')`, priv.ID, visibleSame.User.ID)
-		e.refused(skip(e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: hiddenSame.User.ID, Task: privIssue.ID, Text: "Hidden"})), "not_found")
+		_, errHidden := e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: hiddenSame.User.ID, Task: privIssue.ID, Text: "Hidden"})
+		e.refused(errHidden, "not_found")
+		if errHidden == nil || !strings.Contains(errHidden.Error(), "list_workspace_members") || !strings.Contains(errHidden.Error(), "ask_question") {
+			t.Fatalf("expected not_found refusal with next calls, got %v", errHidden)
+		}
 		// Because hiddenSame cannot read priv, bare "SharedName" resolves uniquely to visibleSame.
 		uniqueMatch := must(e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: "SharedName", Task: privIssue.ID, Text: "Only visible"}))(t)
 		if deref(uniqueMatch.Comment.ToAgentID) != visibleSame.User.ID {
@@ -509,12 +513,97 @@ func TestConnectedAgentsMessageEachOther(t *testing.T) {
 		if deref(runnerToClash.Comment.ToAgentID) != runnerClash.UserID {
 			t.Fatalf("runner resolved Clash to %s, want runner %s", deref(runnerToClash.Comment.ToAgentID), runnerClash.UserID)
 		}
-		// Connected sender sees both runner and connected program -> Several match.
-		_, errClash := e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: "Clash", Task: is.ID, Text: "Ambiguous"})
-		if errClash == nil || !strings.Contains(errClash.Error(), "Several match") {
-			t.Fatalf("connected sender expected Several match for Clash, got %v", errClash)
+		// Connected sender still resolves bare "Clash" uniquely to the runner agent even when a connected program shares the name.
+		// aliceProg has no right to message e.owner's runner agent, so it gets forbidden (not Several match or not_found) with next calls.
+		_, errClash := e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: "Clash", Task: is.ID, Text: "To runner from connected"})
+		e.refused(errClash, "forbidden")
+		if errClash == nil || !strings.Contains(errClash.Error(), "team_status") || !strings.Contains(errClash.Error(), "ask_question") {
+			t.Fatalf("connected sender expected forbidden with next calls after resolving Clash to runner, got %v", errClash)
+		}
+		// Connected caller sharing the name (and same owner) is skipped in name matches and resolves to the runner agent.
+		ownerClashProg := e.agent(e.owner, "Clash")
+		ownerProgToClash := must(e.MessageAgent(ctx, ownerClashProg, MessageAgentInput{To: "Clash", Task: is.ID, Text: "Same name as runner"}))(t)
+		if deref(ownerProgToClash.Comment.ToAgentID) != runnerClash.UserID {
+			t.Fatalf("same-name caller resolved bare Clash to %s, want runner %s", deref(ownerProgToClash.Comment.ToAgentID), runnerClash.UserID)
+		}
+		ownerProgToClashFull := must(e.MessageAgent(ctx, ownerClashProg, MessageAgentInput{To: "Clash · " + e.owner.Name, Task: is.ID, Text: "Same display name as runner"}))(t)
+		if deref(ownerProgToClashFull.Comment.ToAgentID) != runnerClash.UserID {
+			t.Fatalf("same-name caller resolved full Clash to %s, want runner %s", deref(ownerProgToClashFull.Comment.ToAgentID), runnerClash.UserID)
+		}
+		// When only the caller has the name, name match skips the caller and returns not_found with next calls.
+		onlySelfProg := e.agent(bob, "OnlySelfName")
+		_, errOnlySelf := e.MessageAgent(ctx, onlySelfProg, MessageAgentInput{To: "OnlySelfName", Task: is.ID, Text: "Only me"})
+		e.refused(errOnlySelf, "not_found")
+		if errOnlySelf == nil || !strings.Contains(errOnlySelf.Error(), "list_workspace_members") || !strings.Contains(errOnlySelf.Error(), "ask_question") {
+			t.Fatalf("expected not_found refusal when only caller shares name, got %v", errOnlySelf)
+		}
+		// Runner job not_found names team_status, ask_question, and the reply-only rule.
+		_, errRunnerNotFound := e.MessageAgent(ctx, peerJobKey, MessageAgentInput{To: bobBot.User.ID, Task: is.ID, Text: "Never wrote to runner"})
+		e.refused(errRunnerNotFound, "not_found")
+		if errRunnerNotFound == nil || !strings.Contains(errRunnerNotFound.Error(), "team_status") || !strings.Contains(errRunnerNotFound.Error(), "ask_question") || !strings.Contains(errRunnerNotFound.Error(), "reply") {
+			t.Fatalf("expected runner not_found refusal with next calls, got %v", errRunnerNotFound)
 		}
 		_ = progClash
+
+		// 4b. Connected agent program_of sub-account resolves by ID, name, and display name to its main agent.
+		bobMulti := e.agent(bob, "BobMultiMsg")
+		bobMultiTok := mustTokenOf(t, e, bob, bobMulti.UserID)
+		e.as(bobMultiTok, "codex-mcp-client")
+		subBob := e.as(bobMultiTok, "opencode")
+		if subBob.UserID == bobMulti.UserID {
+			t.Fatalf("expected separate program_of sub-user")
+		}
+		var subBobName string
+		e.ok(e.DB.Q().Get(ctx, &subBobName, `SELECT name FROM users WHERE id = ?`, subBob.UserID))
+		subByID := must(e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: subBob.UserID, Task: is.ID, Text: "To sub by ID"}))(t)
+		if deref(subByID.Comment.ToAgentID) != bobMulti.UserID {
+			t.Fatalf("sub-user by ID resolved to %s, want main %s", deref(subByID.Comment.ToAgentID), bobMulti.UserID)
+		}
+		subByName := must(e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: subBobName, Task: is.ID, Text: "To sub by name"}))(t)
+		if deref(subByName.Comment.ToAgentID) != bobMulti.UserID {
+			t.Fatalf("sub-user by name %q resolved to %s, want main %s", subBobName, deref(subByName.Comment.ToAgentID), bobMulti.UserID)
+		}
+		subByDisplay := must(e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: subBobName + " · Bob", Task: is.ID, Text: "To sub by display"}))(t)
+		if deref(subByDisplay.Comment.ToAgentID) != bobMulti.UserID {
+			t.Fatalf("sub-user by display resolved to %s, want main %s", deref(subByDisplay.Comment.ToAgentID), bobMulti.UserID)
+		}
+		// Unreadable private project hides program_of sub-account (by ID and name).
+		e.refused(skip(e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: subBob.UserID, Task: privIssue.ID, Text: "Hidden sub ID"})), "not_found")
+		e.refused(skip(e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: subBobName, Task: privIssue.ID, Text: "Hidden sub name"})), "not_found")
+		// Runner job can reply to a program_of sub-account (by ID and name) after it wrote to the runner on this issue.
+		ownerMulti := e.agent(e.owner, "OwnerMultiMsg")
+		ownerMultiTok := mustTokenOf(t, e, e.owner, ownerMulti.UserID)
+		e.as(ownerMultiTok, "codex-mcp-client")
+		subOwner := e.as(ownerMultiTok, "opencode")
+		if subOwner.UserID == ownerMulti.UserID {
+			t.Fatalf("expected separate owner program_of sub-user")
+		}
+		var subOwnerName string
+		e.ok(e.DB.Q().Get(ctx, &subOwnerName, `SELECT name FROM users WHERE id = ?`, subOwner.UserID))
+		must(e.MessageAgent(ctx, subOwner, MessageAgentInput{To: runnerClash.UserID, Task: is.ID, Text: "Hi from owner sub"}))(t)
+		clashJobKey, _ := activeJobActor(t, e, f, runnerClash, e.p.ID)
+		runnerReplySub := must(e.MessageAgent(ctx, clashJobKey, MessageAgentInput{To: subOwner.UserID, Task: is.ID, Text: "Reply to sub ID"}))(t)
+		if deref(runnerReplySub.Comment.ToAgentID) != ownerMulti.UserID {
+			t.Fatalf("runner reply to sub ID resolved to %s, want main %s", deref(runnerReplySub.Comment.ToAgentID), ownerMulti.UserID)
+		}
+		runnerReplySubName := must(e.MessageAgent(ctx, clashJobKey, MessageAgentInput{To: subOwnerName, Task: is.ID, Text: "Reply to sub name"}))(t)
+		if deref(runnerReplySubName.Comment.ToAgentID) != ownerMulti.UserID {
+			t.Fatalf("runner reply to sub name resolved to %s, want main %s", deref(runnerReplySubName.Comment.ToAgentID), ownerMulti.UserID)
+		}
+		// Disabled sub-account, disabled main agent, or disabled owner returns not_found.
+		e.sql(`UPDATE users SET disabled_at = 1 WHERE id = ?`, subBob.UserID)
+		e.refused(skip(e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: subBob.UserID, Task: is.ID, Text: "Sub disabled"})), "not_found")
+		e.sql(`UPDATE users SET disabled_at = NULL WHERE id = ?`, subBob.UserID)
+		e.sql(`UPDATE users SET disabled_at = 1 WHERE id = ?`, bobMulti.UserID)
+		e.refused(skip(e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: subBob.UserID, Task: is.ID, Text: "Main disabled"})), "not_found")
+		e.sql(`UPDATE users SET disabled_at = NULL WHERE id = ?`, bobMulti.UserID)
+		subDisOwner := e.join("SubDisOwner", "member")
+		subDisMain := e.agent(subDisOwner, "SubDisMain")
+		subDisTok := mustTokenOf(t, e, subDisOwner, subDisMain.UserID)
+		e.as(subDisTok, "codex-mcp-client")
+		subDis := e.as(subDisTok, "opencode")
+		e.sql(`UPDATE users SET disabled_at = 1 WHERE id = ?`, subDisOwner.UserID)
+		e.refused(skip(e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: subDis.UserID, Task: is.ID, Text: "Sub owner disabled"})), "not_found")
 
 		// 5. Disabled agent, disabled owner, confined sender, self, outside issue, and read-only sender.
 		disabledProg := must(e.CreateAgentWith(ctx, bob, e.ws.ID, CreateAgentInput{Name: "DisabledProg"}))(t)
@@ -532,8 +621,8 @@ func TestConnectedAgentsMessageEachOther(t *testing.T) {
 		e.refused(skip(e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: aliceProg.UserID, Task: is.ID, Text: "Self"})), "forbidden")
 		_, errOutside := e.MessageAgent(ctx, aliceProg, MessageAgentInput{To: bobBot.User.ID, Task: outside.ID, Text: "Outside"})
 		e.refused(errOutside, "forbidden")
-		if errOutside == nil || !strings.Contains(errOutside.Error(), "outside issue") {
-			t.Fatalf("expected outside issue refusal reason, got %v", errOutside)
+		if errOutside == nil || !strings.Contains(errOutside.Error(), "outside issue") || !strings.Contains(errOutside.Error(), "ask_question") || !strings.Contains(errOutside.Error(), "create_task_comment") {
+			t.Fatalf("expected outside issue refusal with reason and next calls, got %v", errOutside)
 		}
 		e.refused(skip(e.MessageAgent(ctx, viewerProg, MessageAgentInput{To: bobBot.User.ID, Task: is.ID, Text: "Read only"})), "forbidden")
 

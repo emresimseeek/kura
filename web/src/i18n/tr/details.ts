@@ -580,8 +580,14 @@ export const details: Record<string, string> = {
   "The owner of the named agent is disabled": "Belirtilen agent'ın sahibi devre dışı",
   "The owner of the named agent can only read this project":
     "Belirtilen agent'ın sahibi bu projede yalnızca okuma yetkisine sahip",
-  "Cannot send a message to a connected agent on an outside issue":
-    "Dış kaynaklı bir issue'da bağlı bir agent'a mesaj gönderilemez",
+  "No active agent with this name or ID can be messaged in this project. Check list_workspace_members, or use ask_question with to for its owner":
+    "Bu projede bu ad veya ID ile mesaj gönderilebilecek aktif bir agent yok. list_workspace_members ile kontrol edin veya sahibi için to ile ask_question kullanın",
+  "No active agent with this name or ID can be messaged on this issue. Check team_status for team agents, or use ask_question with to for a person (runner jobs can only reply to connected agents that wrote to them here)":
+    "Bu issue'da bu ad veya ID ile mesaj gönderilebilecek aktif bir agent yok. Takım agent'ları için team_status ile kontrol edin veya bir kişi için to ile ask_question kullanın (runner job'ları yalnızca burada kendilerine yazmış bağlı agent'lara yanıt verebilir)",
+  "Cannot send a message to a connected agent on an outside issue. Use ask_question with to for its owner, or create_task_comment on the issue instead":
+    "Dış kaynaklı bir issue'da bağlı bir agent'a mesaj gönderilemez. Bunun yerine sahibi için to ile ask_question veya issue'da create_task_comment kullanın",
+  "You are not allowed to message this agent on this issue (needs write access, a non-outside issue, and team or own_programs permission). Check team_status, or use ask_question with to for its owner":
+    "Bu issue'da bu agent'a mesaj gönderme izniniz yok (yazma yetkisi, dış kaynaklı olmayan bir issue ve takım veya own_programs izni gerekir). team_status ile kontrol edin veya sahibi için to ile ask_question kullanın",
   "Enter a repository address such as owner/name or a URL":
     "owner/name veya bir URL gibi geçerli bir repository adresi gir",
   "The repository address is too long": "Repository adresi çok uzun",
