@@ -971,7 +971,9 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   project asks for approval and someone other than the agent's owner assigned it, the state
   is `needs_approval` until the owner approves; to decline, change the assignee. Without a
   matching webhook the state stays `null`. `working` starts with the agent's first change or
-  comment. `queued` becomes `not_started` after ten minutes. The state is cleared when the
+  comment. An agent with a running job in the project that assigns an issue to itself holds it as
+  `working` without approval or a second job, unless the project has `agent_approval` or the issue
+  is from outside. `queued` becomes `not_started` after ten minutes. The state is cleared when the
   assignee changes or the issue is `done`, and open questions of the agent are closed then.
 - A claim makes the caller, a person or an agent, the assignee and gives the issue the first status of
   `in_progress` that the transitions allow, in one step, so that of two calls at once only one gets
