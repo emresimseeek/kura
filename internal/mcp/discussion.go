@@ -815,7 +815,7 @@ func (t *toolset) discussion() {
 		Limit     int    `json:"limit,omitempty" jsonschema:"1-200 (10)"`
 		Offset    int    `json:"offset,omitempty"`
 	}
-	add(t, "search", reads, "Search tasks, wiki pages and comments (matches in passage). Returns up to 10 results by default with total; pass limit (max 200) and offset to get more.",
+	add(t, "search", reads, "Search tasks, pages and comments (matches in passage; default 10, max 200).",
 		func(ctx context.Context, c *call, in search) (any, error) {
 			query := service.SearchInput{Q: in.Query, Kind: in.Kind}
 			switch in.Kind {

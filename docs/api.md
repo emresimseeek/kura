@@ -134,7 +134,7 @@ session is over.
 
 | Method and path | Body | Answer |
 |---|---|---|
-| GET `/instance` | | `{needs_setup, name, registration, workspace_creation, providers: ["google"], oidc_name, email, max_upload_bytes, version, build}` |
+| GET `/instance` | | `{needs_setup, name, registration, workspace_creation, providers: ["google"], oidc_name, email, max_upload_bytes, version, reports_enabled, build}` |
 | GET `/ready` | | `{ready: boolean}` (200 once migrations are done and until stopping begins; 503 `not_ready` otherwise) |
 | POST `/setup` | `{name, email, password, workspace, locale, time_zone?}` | Account, sets cookie |
 | POST `/auth/login` | `{email, password, code?}` | Account, sets cookie |
@@ -1842,7 +1842,7 @@ Only administrators, only with a browser session.
 | PUT, DELETE `/admin/workspaces/{id}/members/{user_id}` | `{role}`; Member. PUT also adds someone |
 | GET `/admin/audit?before=&limit=&action=&actor_id=&target_type=&target_id=` | `[{id, actor_id, actor_name, action, target_type, target_id, target_name, details, ip, created_at}]` |
 | GET `/admin/system` | see below |
-| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"\|"minor"\|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean}` |
+| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"\|"minor"\|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean, reports_project_id: string, reports_enabled: boolean, reports_reason: string}` |
 | POST `/admin/autoupdate/allow` | `{version}`; answers AutoUpdateStatus |
 | POST `/admin/autoupdate/install-now` | `{version?}`; answers AutoUpdateStatus |
 | POST `/admin/test-email` | 204 |
@@ -2277,6 +2277,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `list_trash` | `workspace?` | read |
 | `restore_item` | `task_id?` or `page_id?`, `workspace?, revision?` | write |
 | `delete_item` | `kind: page\|sprint\|release\|filter\|page_template\|time_entry\|file, id` | delete |
+| `report_to_kura` | `kind?: missing\|broken, title?, body?` (omit `kind`, `title`, and `body` to list own reports; only listed while a receiving project is enabled and not for confined job keys) | write (read to list) |
 
 - `create_task` and `update_task` take `recurrence` (`1d`, `2w`, `1m`, `1y`, `1w:mon,thu`; empty clears) and
   `releases` (names or IDs, the whole set). Tasks in answers have `recurrence` and, when something is
@@ -2557,3 +2558,24 @@ ShortLink = {code: id, url: string}
 - Unknown query parameters and empty values are dropped; kept parameters are sorted and trailing slashes removed so equivalent addresses share one code.
 - `GET` and `HEAD /s/{code}` require no session, send `Cache-Control: no-store`, and return `302` without a fragment in `Location` (browsers carry over `#heading` from the short URL). Issues and wiki pages redirect to their current long path (`/w/{slug}/issue/{KEY}` or `/w/{slug}/p/{KEY}/wiki/{id}` / `/w/{slug}/wiki/{id}`) so chat link cards match the long URL; deleted or trashed targets redirect to the stored `/i/{id}` or `/p/{id}` path. Unknown, malformed, or unsafe targets serve the web app's usual "not found" page without hinting whether a code was close.
 - Server backup and restore keep `short_links` rows. Project export and import do not include short links.
+
+## Reports
+
+Signed-in people and agents from any workspace can send reports to the instance's configured receiving project and list only their own reports. Reporting is off by default; administrators with a browser session choose or clear `reports_project_id` through `PATCH /admin/settings` (requiring write access to the chosen project). When the receiving project is deleted or archived, or the administrator who chose it leaves, is disabled, or loses write access, reporting turns off automatically and `reports_reason` explains why in `GET /admin/settings`. `GET /instance` exposes only `reports_enabled`.
+
+| Method and path | Body | Answer |
+|---|---|---|
+| POST `/reports` | `{kind: "missing"\|"broken", title, body?, workspace_id?}` | UserReport |
+| GET `/reports` | — | UserReport[] |
+
+```ts
+UserReport = {number: int, code: id, kind: "missing"|"broken", title: string,
+  state: "received"|"in_progress"|"released"|"declined"|"done",
+  reason: string, version: string, open_question: string,
+  created_at: time, updated_at: time}
+```
+
+- `number` and `code` (`R-<number>`) count per owning person (shared with the person's agents). At most 20 reports may be sent per person in a rolling 24-hour window (`429 rate_limited`, naming when another can be sent).
+- `POST /reports` requires `write` scope for API keys; confined runner job keys are refused with `403 outside_scope`. When reporting is off, it returns `404 reports_disabled` without revealing project details.
+- Each report becomes a `Todo` issue (`Bug` for `broken`, `Story`/`Task` for `missing`) assigned to the top team agent of the administrator who chose the receiving project and attributed to that administrator (`via: "web"`), so its job starts immediately without `accept` while keeping `from_outside_job = true` (confined job key, fenced prompt title, brain changes waiting for owner approval, and empty runner PR title/description metadata). Untrusted report bodies do not send `@mention` notifications or auto-link wiki pages, and reporting calls never record the receiving workspace, project, or issue in `api_key_calls` or `Kura-Change`.
+- `state` and `version` are derived live from the issue status and newest released `fixes` release (`received`, `in_progress`, `done`, or `released` with `version`). `reason` and `open_question` are empty strings until follow-up support populates them.

@@ -26,6 +26,9 @@ type Settings struct {
 	AutoUpdateQuietEnd       string `json:"auto_update_quiet_end"`
 	AutoUpdateQuietTZ        string `json:"auto_update_quiet_tz"`
 	AutoUpdatePaused         bool   `json:"auto_update_paused"`
+	ReportsProjectID         string `json:"reports_project_id"`
+	ReportsEnabled           bool   `json:"reports_enabled"`
+	ReportsReason            string `json:"reports_reason"`
 }
 
 // title is the name of the installation in mails.
@@ -61,6 +64,10 @@ func (s *Service) settings(ctx context.Context, q *store.Q) (Settings, error) {
 	if !oneOf(autoMode, "off", "minor", "major") {
 		autoMode = "off"
 	}
+	reports, err := s.reportTarget(ctx, q)
+	if err != nil {
+		return Settings{}, err
+	}
 	return Settings{
 		Name:                     v["name"],
 		Registration:             firstNonEmpty(v["registration"], "closed"),
@@ -78,6 +85,9 @@ func (s *Service) settings(ctx context.Context, q *store.Q) (Settings, error) {
 		AutoUpdateQuietEnd:       v["auto_update_quiet_end"],
 		AutoUpdateQuietTZ:        firstNonEmpty(v["auto_update_quiet_tz"], "UTC"),
 		AutoUpdatePaused:         v["auto_update_paused"] == "true",
+		ReportsProjectID:         reports.ProjectID,
+		ReportsEnabled:           reports.Enabled,
+		ReportsReason:            reports.Reason,
 	}, nil
 }
 
@@ -105,6 +115,7 @@ type Instance struct {
 	Email             bool     `json:"email"`
 	MaxUploadBytes    int64    `json:"max_upload_bytes"`
 	Version           string   `json:"version"`
+	ReportsEnabled    bool     `json:"reports_enabled"`
 	// Build names the web app that the server has. Only package api knows it.
 	Build string `json:"build"`
 }
@@ -116,7 +127,7 @@ func (s *Service) Instance(ctx context.Context) (Instance, error) {
 		return Instance{}, err
 	}
 	out := Instance{Name: set.Name, Registration: set.Registration, WorkspaceCreation: set.WorkspaceCreation, Providers: []string{},
-		Email: s.Cfg.SMTPURL != "", MaxUploadBytes: s.Cfg.MaxUploadBytes, Version: s.Version}
+		Email: s.Cfg.SMTPURL != "", MaxUploadBytes: s.Cfg.MaxUploadBytes, Version: s.Version, ReportsEnabled: set.ReportsEnabled}
 	if set.Google {
 		out.Providers = append(out.Providers, "google")
 	}

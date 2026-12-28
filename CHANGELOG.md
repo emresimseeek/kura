@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- Instances can now enable report intake by setting `reports_project_id` in `PATCH /admin/settings` (browser session of an administrator with write access to the project; off by default). Signed-in people and agents from any workspace can submit `missing` or `broken` reports and follow only their own via `POST /reports`, `GET /reports`, and the MCP tool `report_to_kura` (listed only while reporting is enabled, 20 per 24 hours per owning person including their agents). Reports become `Todo` issues (`from_outside_job = true`, `outside = false`) assigned to the chooser's top team agent so confined jobs start without `accept`, brain changes wait for owner approval, and runner PR title/description metadata stay empty; reporting turns off automatically with `reports_reason` when the receiving project is deleted or archived or the chooser leaves or loses access.
+
 ### Fixed
 
 - An issue, team entry, planned work item, or release deleted mid-operation is now recognized as gone everywhere instead of failing with `"not found"`, so sweeps and notifications skip it and continue with the remaining items (for example, closing stuck lead-watch events and canceling release tag waits or announcements whose release no longer exists).
