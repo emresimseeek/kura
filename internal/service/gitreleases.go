@@ -595,7 +595,7 @@ func joinSinceLast(ctx context.Context, q *store.Q, p Project, r Release, until 
 // up to another and are in no release. more are further conditions.
 func joinFinished(ctx context.Context, q *store.Q, p Project, id string, after, until int64, more ...string) ([]Event, error) {
 	var f filter
-	f.add("i.resolved_at > ? AND i.resolved_at <= ? AND i.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM issue_releases WHERE issue_id = i.id)", after, until)
+	f.add("i.resolved_at > ? AND i.resolved_at <= ? AND i.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM issue_releases WHERE issue_id = i.id) AND NOT EXISTS (SELECT 1 FROM reports rp WHERE rp.issue_id = i.id AND rp.declined_at IS NOT NULL)", after, until)
 	for _, condition := range more {
 		f.add(condition)
 	}

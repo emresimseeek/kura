@@ -138,9 +138,36 @@ func TestReports(t *testing.T) {
 	if len(searchRes) != 0 {
 		t.Fatalf("sender search leaked report issue: %s", mustJSON(t, searchRes))
 	}
+	// Sender answers an open question on their own report without learning receiving metadata.
+	bot := w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "ReportBot"}, "Member")
+	botID := str(bot, "user", "id")
+	botKey := w.admin.key(t, "report-bot-key", obj{"user_id": botID, "scopes": allScopes})
+	w.admin.must(t, "PUT", "/projects/"+recvID+"/members/"+botID, obj{"role": "member"})
+	w.admin.must(t, "PATCH", "/issues/"+createdID, obj{"assignee_id": botID})
+	botKey.object(t, "POST", "/issues/"+createdID+"/questions", obj{"body": "Which screen shows this?", "options": []string{"Home", "Search"}}, "Question")
+
+	other.send(t, "POST", "/reports/1/answer", obj{"answer": "Own report without question"}).refused(t, 409, "wrong_state")
+	other.send(t, "POST", "/reports/2/answer", obj{"answer": "Not mine"}).refused(t, 404, "not_found")
+	sender.send(t, "POST", "/reports/1/answer", obj{"answer": ""}).refused(t, 422, "invalid")
+	readOnly := sender.key(t, "sender-ro", obj{"scopes": []string{"read"}})
+	readOnly.send(t, "POST", "/reports/1/answer", obj{"answer": "No write"}).refused(t, 403, "forbidden")
+	answered := senderKey.object(t, "POST", "/reports/1/answer", obj{"answer": "Search screen"}, answerOf("POST /reports/{number}/answer"))
+	same(t, "answered open_question cleared", answered["open_question"], "")
+	ansJSON := mustJSON(t, answered)
+	for _, secret := range []string{recvID, recvKey, recvName, createdID, createdKey, w.ws} {
+		if strings.Contains(ansJSON, secret) {
+			t.Fatalf("POST /reports/{number}/answer leaked %q: %s", secret, ansJSON)
+		}
+	}
+	sender.send(t, "POST", "/reports/1/answer", obj{"answer": "Again"}).refused(t, 409, "wrong_state")
+
+	// Sender's inbox includes report.question with no receiving project metadata.
 	notifs := sender.object(t, "GET", "/me/notifications", nil, answerOf("GET /me/notifications"))
 	notifsJSON := mustJSON(t, notifs)
-	for _, secret := range []string{recvID, recvKey, recvName, createdID, createdKey, otherMarker} {
+	if !strings.Contains(notifsJSON, "report.question") {
+		t.Fatalf("expected report.question in sender notifications: %s", notifsJSON)
+	}
+	for _, secret := range []string{recvID, recvKey, recvName, createdID, createdKey, otherMarker, w.ws} {
 		if strings.Contains(notifsJSON, secret) {
 			t.Fatalf("sender notifications leaked %q: %s", secret, notifsJSON)
 		}

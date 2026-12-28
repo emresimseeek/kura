@@ -159,6 +159,16 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 		if err := s.onIssueReleaseEvent(ctx, q, e); err != nil {
 			return err
 		}
+		if e.Kind == "release.updated" && e.Field == "state" && deref(e.NewValue) == "released" && e.Ref != "" {
+			var relName string
+			if err := q.Get(ctx, &relName, `SELECT name FROM releases WHERE id = ?`, e.Ref); err != nil && !store.NotFound(err) {
+				return err
+			} else if err == nil {
+				if err := s.notifyReportsReleased(ctx, q, e.Ref, relName); err != nil {
+					return err
+				}
+			}
+		}
 		m := e.message()
 		// The browser of whoever caused it knows already.
 		if m.ActorID = a.UserID; !sent[m] {

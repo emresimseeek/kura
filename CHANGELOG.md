@@ -10,6 +10,7 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Added
 
 - Administrators can now choose a project that receives reports about Kura; the feature is off by default. Once enabled, signed-in people and their agents (`report_to_kura`) can report what is missing or broken and follow only their own reports without seeing the receiving project. If that project is archived or deleted, or the person who chose it leaves or loses access, reporting turns off automatically and administrators see why.
+- The assignee's job on a report can now decline it (or mark it as already existing) with a reason via `decline_report`, recording a sender-free line on the project's **Declined reports** wiki page and passing the newest declined lines into report job prompts. Report senders now receive once-each inbox and wake notices (with no email) when a report is taken up, gets a question, is declined with the reason, is reopened, or is released with a version, and can reply to open questions via `POST /reports/{number}/answer` or `report_to_kura`.
 
 ### Fixed
 

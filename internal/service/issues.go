@@ -2378,6 +2378,13 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 			return err
 		}
 	}
+	var reopenedReport bool
+	if before.ResolvedAt != nil && is.ResolvedAt == nil {
+		var err error
+		if reopenedReport, err = s.notifyReportReopened(ctx, q, is.ID); err != nil {
+			return err
+		}
+	}
 	if is.StatusID != before.StatusID {
 		if err := followRun(ctx, q, a, *is); err != nil {
 			return err
@@ -2386,9 +2393,16 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 			return err
 		}
 		if fromSt, err := loadStatus(ctx, q, p.ID, before.StatusID); err == nil {
-			if toSt, err := loadStatus(ctx, q, p.ID, is.StatusID); err == nil && toSt.Category == "backlog" && fromSt.Category != "backlog" {
-				if err := s.notifyRunningJobsOfIssue(ctx, q, a, is.ID, inputKindIssueBacklog, 0); err != nil {
-					return err
+			if toSt, err := loadStatus(ctx, q, p.ID, is.StatusID); err == nil {
+				if toSt.Category == "backlog" && fromSt.Category != "backlog" {
+					if err := s.notifyRunningJobsOfIssue(ctx, q, a, is.ID, inputKindIssueBacklog, 0); err != nil {
+						return err
+					}
+				}
+				if !reopenedReport && is.ResolvedAt == nil && toSt.Category == inProgress && fromSt.Category != inProgress {
+					if err := s.notifyReportTakenUp(ctx, q, is.ID); err != nil {
+						return err
+					}
 				}
 			}
 		}

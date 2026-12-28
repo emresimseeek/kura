@@ -2092,12 +2092,17 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		}
 	}
 	// Installation notices are for administrators; personal runner notices are for every human in a browser.
+	// Report notices are visible to their recipient in a browser or through a non-confined API key.
 	isAdmin := a.admin() == nil
 	canSeeSystem := a.Person() == nil
-	if canSeeSystem {
+	canSeeReports := !canSeeSystem && !a.outsideConfined() && a.UserID != "" && a.allows(ScopeRead)
+	if canSeeSystem || canSeeReports {
 		query := `SELECT COUNT(*) FROM system_notices WHERE read_at IS NULL AND user_id = ?`
-		if !isAdmin {
-			query += ` AND kind LIKE 'runner.%'`
+		switch {
+		case canSeeReports:
+			query += ` AND kind LIKE 'report.%'`
+		case !isAdmin:
+			query += ` AND (kind LIKE 'runner.%' OR kind LIKE 'report.%')`
 		}
 		if err := q.Get(ctx, &out.UnreadSystem, query, a.UserID); err != nil {
 			return out, err
@@ -2114,7 +2119,7 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 			out.UnreadByWorkspace[wsID] += n
 		}
 	}
-	notices := canSeeSystem && (in.WorkspaceID == "" || in.IncludeSystem)
+	notices := (canSeeSystem || canSeeReports) && (in.WorkspaceID == "" || in.IncludeSystem)
 	if in.WorkspaceID == "" {
 		for _, n := range out.UnreadByWorkspace {
 			out.Unread += n
@@ -2192,7 +2197,7 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	}
 	found := len(out.Items)
 	if notices {
-		about, err := systemNotices(ctx, q, a.UserID, isAdmin, look)
+		about, err := systemNotices(ctx, q, a.UserID, canSeeSystem && isAdmin, canSeeReports, look)
 		if err != nil {
 			return out, err
 		}
@@ -2283,6 +2288,11 @@ var noticeTitles = map[string]string{
 	noticeRunnerUnpushed:       "Work on a runner has not been pushed",
 	noticeBrainPending:         "A brain change waits for approval",
 	noticeRunnerLimit:          "An agent waits at its limit",
+	noticeReportTakenUp:        "Your report was taken up",
+	noticeReportQuestion:       "There is a question about your report",
+	noticeReportDeclined:       "Your report was declined",
+	noticeReportReopened:       "Your report is being looked at again",
+	noticeReportReleased:       "Your report was released",
 }
 
 func (n SystemNotice) notification() Notification {
@@ -2290,11 +2300,14 @@ func (n SystemNotice) notification() Notification {
 		ReadAt: n.ReadAt, CreatedAt: n.CreatedAt, Details: n.Details}
 }
 
-func systemNotices(ctx context.Context, q *store.Q, userID string, includeInstall bool, in NotificationQuery) ([]Notification, error) {
+func systemNotices(ctx context.Context, q *store.Q, userID string, includeInstall, reportsOnly bool, in NotificationQuery) ([]Notification, error) {
 	var f filter
 	f.add("user_id = ?", userID)
-	if !includeInstall {
-		f.add("kind LIKE 'runner.%'")
+	switch {
+	case reportsOnly:
+		f.add("kind LIKE 'report.%'")
+	case !includeInstall:
+		f.add("(kind LIKE 'runner.%' OR kind LIKE 'report.%')")
 	}
 	if in.Unread {
 		f.add("read_at IS NULL")
@@ -2309,6 +2322,7 @@ func systemNotices(ctx context.Context, q *store.Q, userID string, includeInstal
 	out := make([]Notification, len(rows))
 	for i, n := range rows {
 		n.Details = fromJSON[map[string]any](n.DetailsRaw)
+		delete(n.Details, "notice_id")
 		out[i] = n.notification()
 	}
 	return out, nil
@@ -2357,6 +2371,17 @@ func (s *Service) changeNotifications(ctx context.Context, a Actor, statement st
 	if len(ids) > 1000 {
 		return invalid("Too many notifications at once")
 	}
+	var rf filter
+	agentReports := agentOK && a.KeyID != "" && a.Kind == "agent" && !a.outsideConfined()
+	if agentReports {
+		rf.args = slices.Clone(f.args)
+		rf.parts = slices.Clone(f.parts)
+		if !all {
+			rf.in("id", ids)
+		}
+		rf.add("user_id = ?", a.UserID)
+		rf.add("kind LIKE 'report.%'")
+	}
 	if !all {
 		f.in("id", ids)
 	}
@@ -2378,6 +2403,11 @@ func (s *Service) changeNotifications(ctx context.Context, a Actor, statement st
 				where += " AND told_at IS NOT NULL"
 			}
 			if err := q.Exec(ctx, fmt.Sprintf(statement, table)+" WHERE "+where, f.args...); err != nil {
+				return err
+			}
+		}
+		if agentReports {
+			if err := q.Exec(ctx, fmt.Sprintf(statement, "system_notices")+" WHERE "+rf.String(), rf.args...); err != nil {
 				return err
 			}
 		}

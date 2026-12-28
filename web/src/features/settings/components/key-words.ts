@@ -73,6 +73,7 @@ const tools: Record<string, Words> = {
   watch: ["change", "watching", "thing"],
   short_link: ["create", "shortLink"],
   report_to_kura: ["write", "kuraReport"],
+  decline_report: ["change", "kuraReport"],
   delete_item: ["delete", "item", "thing"],
   list_pages: ["read", "wiki"],
   get_page: ["read", "item", "page"],

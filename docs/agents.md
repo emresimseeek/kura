@@ -275,7 +275,8 @@ release `v1.4.0`, `to do` for the status `Todo`. An input may be called `project
 
 The tools follow the same permissions as the web app, and history shows that a
 change came through MCP. Active runner jobs also receive `brain_read`,
-`brain_search`, `brain_change`, `review_task` (review jobs only), and
+`brain_search`, `brain_change`, `review_task` (review jobs only),
+`decline_report` (assignee report jobs only), and
 `merge_pull_request` (top team agent when configured); see [api.md](api.md#agent-brain-and-wiki-skills)
 and [Review and merge tools](#review-and-merge-tools).
 
@@ -1115,4 +1116,6 @@ Each runner job runs with a temporary API key scoped to the job's one project:
 
 ## Reports
 
-While an administrator has configured a valid receiving project (`reports_project_id` in instance settings), non-confined MCP connections see `report_to_kura` (`kind?: "missing"|"broken", title?, body?`). Provide `kind`, `title`, and optional `body` to submit a report (requires `write` scope; 20 per 24 hours per owning person including their agents), or omit them to list your own reports (`R-<number>`, `kind`, `title`, `state`, `reason`, `version`, `open_question`, timestamps). Reports never expose the receiving project or issue key. See [api.md](api.md#reports).
+While an administrator has configured a valid receiving project (`reports_project_id` in instance settings), non-confined MCP connections see `report_to_kura` (`kind?: "missing"|"broken", title?, body?, number?, answer?`). Provide `kind`, `title`, and optional `body` to submit a report (requires `write` scope; 20 per 24 hours per owning person including their agents), omit all arguments to list your own reports (`R-<number>`, `kind`, `title`, `state`, `reason`, `version`, `open_question`, timestamps), or pass `number` and `answer` to reply to an open question. Reports never expose the receiving project or issue key.
+
+The active non-review runner job of the assignee on a report issue receives `decline_report` (`task_id?`, `kind: "declined"|"exists"`, `reason`), which finishes the issue with `done_reason`, appends a sender-free line to the project's **Declined reports** wiki page (created on first use, never linked to the issue), and notifies the sender once without email. Report job prompts include decision and privacy rules plus up to 4 KB of the newest lines from that page fenced as untrusted data. Senders receive `report.taken_up`, `report.question`, `report.declined`, `report.reopened` (when a declined report is reopened), and `report.released` once each in `list_notifications` and through their wake hook, with no email. See [api.md](api.md#reports).

@@ -2277,7 +2277,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `list_trash` | `workspace?` | read |
 | `restore_item` | `task_id?` or `page_id?`, `workspace?, revision?` | write |
 | `delete_item` | `kind: page\|sprint\|release\|filter\|page_template\|time_entry\|file, id` | delete |
-| `report_to_kura` | `kind?: missing\|broken, title?, body?` (omit `kind`, `title`, and `body` to list own reports; only listed while a receiving project is enabled and not for confined job keys) | write (read to list) |
+| `report_to_kura` | `kind?: missing\|broken, title?, body?, number?, answer?` (omit all to list; `number`+`answer` replies to `open_question`; listed while reporting is on, not for confined job keys) | write (read to list) |
 
 - `create_task` and `update_task` take `recurrence` (`1d`, `2w`, `1m`, `1y`, `1w:mon,thu`; empty clears) and
   `releases` (names or IDs, the whole set). Tasks in answers have `recurrence` and, when something is
@@ -2567,6 +2567,7 @@ Signed-in people and agents from any workspace can send reports to the instance'
 |---|---|---|
 | POST `/reports` | `{kind: "missing"\|"broken", title, body?, workspace_id?}` | UserReport |
 | GET `/reports` | — | UserReport[] |
+| POST `/reports/{number}/answer` | `{answer}` | UserReport |
 
 ```ts
 UserReport = {number: int, code: id, kind: "missing"|"broken", title: string,
@@ -2576,6 +2577,9 @@ UserReport = {number: int, code: id, kind: "missing"|"broken", title: string,
 ```
 
 - `number` and `code` (`R-<number>`) count per owning person (shared with the person's agents). At most 20 reports may be sent per person in a rolling 24-hour window (`429 rate_limited`, naming when another can be sent).
-- `POST /reports` requires `write` scope for API keys; confined runner job keys are refused with `403 outside_scope`. When reporting is off, it returns `404 reports_disabled` without revealing project details.
+- `POST /reports` and `POST /reports/{number}/answer` require `write` scope for API keys; confined runner job keys are refused with `403 outside_scope`. When reporting is off, `POST /reports` returns `404 reports_disabled` without revealing project details; `POST /reports/{number}/answer` still works for an existing report's open question.
 - Each report becomes a `Todo` issue (`Bug` for `broken`, `Story`/`Task` for `missing`) assigned to the top team agent of the administrator who chose the receiving project and attributed to that administrator (`via: "web"`), so its job starts immediately without `accept` while keeping `from_outside_job = true` (confined job key, fenced prompt title, brain changes waiting for owner approval, and empty runner PR title/description metadata). Untrusted report bodies do not send `@mention` notifications or auto-link wiki pages, and reporting calls never record the receiving workspace, project, or issue in `api_key_calls` or `Kura-Change`.
-- `state` and `version` are derived live from the issue status and newest released `fixes` release (`received`, `in_progress`, `done`, or `released` with `version`). `reason` and `open_question` are empty strings until follow-up support populates them.
+- Active report jobs receive the MCP tool `decline_report` (`task_id?`, `kind: "declined"|"exists"`, `reason`, 1–500 characters on one line; assignee's active non-review job key only). It finishes the issue with `done_reason` (regular API keys still cannot send `done_reason` elsewhere), excludes it from automatic release assignment, writes a sender-free line (date, kind, title, reason, issue link) to the project's **Declined reports** wiki page in the same transaction (creating it on first decline, never linking it to the issue so the confined job cannot read or edit it directly), and sends the sender a `report.declined` inbox/wake notice with no email.
+- Report job prompts carry decision and privacy instructions plus the newest lines of the **Declined reports** page (up to 4 KB, newest first, fenced as untrusted data, noting how many older lines were left out).
+- `state` and `version` are derived live from the issue status and newest released `fixes` release (`received`, `in_progress`, `done`, `declined` with `reason`, or `released` with `version`). `open_question` shows the body of the newest open holding question addressed to no project member; `POST /reports/{number}/answer` records the reply as an untrusted fenced comment attributed to `Report sender`, closes the question, and wakes or resumes the assigned job as confined.
+- Reopening a declined report clears its decline state and notifies the sender once (`report.reopened`). Senders receive each milestone notice once in their inbox (`GET /me/notifications`) and through their wake hook, with no email and no receiving project metadata: `report.taken_up`, `report.question`, `report.declined`, `report.reopened`, and `report.released` (with `version`). Non-confined agent keys can read and mark read their own `report.*` notices.

@@ -1,10 +1,13 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 func TestReportsSettingsAndDisableReasons(t *testing.T) {
@@ -317,6 +320,404 @@ func TestReportsDailyQuotaPerOwner(t *testing.T) {
 		repNext := must(e.CreateReport(ctx, senderAgent, ReportInput{Kind: "broken", Title: "Next day"}))(t)
 		if repNext.Number != maxReportsPerDay+1 {
 			t.Fatalf("expected R-21 next day, got %+v", repNext)
+		}
+	})
+}
+
+func TestReportsDeclineWikiPromptAndReopen(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.sql(`UPDATE users SET is_admin = TRUE, time_zone = 'America/St_Johns' WHERE id = ?`, e.owner.UserID)
+		e.owner.IsAdmin = true
+		e.standards(true)
+		must(e.SetProjectStandard(ctx, e.owner, e.p.ID, e.p.kind("Bug"), StandardInput{
+			Done: &[]string{DoneChecked, DoneBoxes, DoneCode, DoneOther},
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{ReleaseAuto: ptr(true)}))(t)
+		planned := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.5.8")}))(t)
+
+		f := e.runnerSetup("box-decline", worksForOwner)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+		must(e.SetSettings(ctx, e.owner, SettingsInput{ReportsProjectID: &e.p.ID}))(t)
+
+		// Set clock to 2026-12-29 01:00 UTC (still 2026-12-28 in America/St_Johns UTC-3:30).
+		now := time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+
+		// Create a non-report issue first to test non-report refusal.
+		regular := e.issue("Regular issue", IssueInput{
+			AssigneeID:  &f.bot.UserID,
+			Description: ptr("## What to do\nRegular check\n\n## Done when\nChecked\n"),
+		})
+		pollReg := f.poll("inst-1", nil, 1)
+		if len(pollReg.Jobs) != 1 {
+			t.Fatalf("expected 1 regular job, got %d", len(pollReg.Jobs))
+		}
+		regKey := must(e.KeyActor(ctx, pollReg.Jobs[0].Key, "mcp", ""))(t)
+		e.refused(skip(e.DeclineReport(ctx, regKey, regular.ID, DeclineReportInput{Kind: "declined", Reason: "Not a report"})), "wrong_state")
+		e.refused(skip(e.DeclineReport(ctx, e.owner, regular.ID, DeclineReportInput{Kind: "declined", Reason: "No job"})), "forbidden")
+		must(e.StopJob(ctx, e.owner, pollReg.Jobs[0].ID))(t)
+
+		// Outsider sends report 1 with hostile mention/link/backticks in title.
+		sender := e.person("Taylor Reporter")
+		e.sql(`UPDATE users SET email_verified_at = 1 WHERE id = ?`, sender.UserID)
+		must(e.SetNotificationSettings(ctx, sender, NotificationSettingsInput{Email: ptr(true)}))(t)
+		senderWS := must(e.CreateWorkspace(ctx, sender, WorkspaceInput{Name: ptr("Taylor WS")}))(t)
+		hostileTitle := fmt.Sprintf("Add Slack bot `x` [@Olga](/u/%s) [[Secret]]", e.owner.UserID)
+		must(e.CreateReport(ctx, sender, ReportInput{Kind: "broken", Title: hostileTitle, Body: "Belongs in another tool", WorkspaceID: senderWS.ID}))(t)
+		var issue1ID string
+		e.ok(e.DB.Q().Get(ctx, &issue1ID, `SELECT issue_id FROM reports WHERE owner_id = ? AND number = 1`, sender.UserID))
+		is1 := e.load(issue1ID)
+
+		// Poll report 1 job.
+		poll1 := f.poll("inst-1", nil, 1)
+		var rj1 *RunnerJob
+		for i := range poll1.Jobs {
+			if poll1.Jobs[i].Issue.ID == issue1ID {
+				rj1 = &poll1.Jobs[i]
+			}
+		}
+		if rj1 == nil {
+			t.Fatalf("expected job for report 1, got %+v", poll1.Jobs)
+		}
+		for _, want := range []string{
+			"Look at the declined reports below first",
+			"AGENTS.md",
+			"prefer the smallest change",
+			"belongs into another program",
+			"decline_report",
+			"never mention other reports",
+			"Never copy names",
+			"none recorded yet",
+		} {
+			if !strings.Contains(rj1.Prompt, want) {
+				t.Errorf("report 1 prompt missing %q:\n%s", want, rj1.Prompt)
+			}
+		}
+		job1Key := must(e.KeyActor(ctx, rj1.Key, "mcp", ""))(t)
+		// Regular key still cannot send done_reason through UpdateIssue.
+		e.refused(skip(e.UpdateIssue(ctx, job1Key, issue1ID, IssueInput{StatusID: ptr(e.p.status("Done")), DoneReason: ptr("Try bypass")})), "session_required")
+		// Validation refusals.
+		e.refused(skip(e.DeclineReport(ctx, job1Key, issue1ID, DeclineReportInput{Kind: "nope", Reason: "Bad"})), "invalid")
+		e.refused(skip(e.DeclineReport(ctx, job1Key, issue1ID, DeclineReportInput{Kind: "declined", Reason: "   "})), "invalid")
+		e.refused(skip(e.DeclineReport(ctx, job1Key, regular.ID, DeclineReportInput{Kind: "declined", Reason: "Wrong issue"})), "outside_scope")
+
+		// Decline report 1.
+		dec1 := must(e.DeclineReport(ctx, job1Key, "", DeclineReportInput{Kind: "declined", Reason: "Out of scope for Kura; use a separate bot"}))(t)
+		if dec1.Status != "declined" || dec1.Kind != "declined" || dec1.PageID == "" {
+			t.Fatalf("unexpected decline result: %+v", dec1)
+		}
+		// Double decline is refused.
+		e.refused(skip(e.DeclineReport(ctx, job1Key, issue1ID, DeclineReportInput{Kind: "declined", Reason: "Again"})), "wrong_state")
+
+		// Issue is done with done_reason in events, NOT in the auto-join planned release.
+		after1 := e.load(issue1ID)
+		if after1.ResolvedAt == nil || after1.StatusID != e.p.status("Done") {
+			t.Fatalf("expected declined report issue to be Done, got %+v", after1)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND field = 'done_reason' AND new_value = ? AND actor_id = ?`, issue1ID, "Out of scope for Kura; use a separate bot", f.bot.UserID); n != 1 {
+			t.Fatalf("expected 1 done_reason event attributed to agent, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM issue_releases WHERE issue_id = ? AND release_id = ?`, issue1ID, planned.ID); n != 0 {
+			t.Fatalf("declined report must not auto-join planned release, got %d rows", n)
+		}
+		// Declined reports page was created with chooser's local date (2026-12-28), no sender info, no mentions, no page_issues link.
+		pg := must(e.Page(ctx, e.owner, dec1.PageID))(t)
+		if pg.Title != reportDeclinedPageTitle {
+			t.Fatalf("unexpected page title %q", pg.Title)
+		}
+		for _, want := range []string{"2026-12-28", "declined", "Out of scope for Kura; use a separate bot", "[" + is1.Key + "](/i/" + issue1ID + ")"} {
+			if !strings.Contains(pg.Body, want) {
+				t.Errorf("declined page missing %q:\n%s", want, pg.Body)
+			}
+		}
+		for _, forbid := range []string{"Taylor Reporter", sender.UserID, "R-1", "Taylor WS"} {
+			if strings.Contains(pg.Body, forbid) {
+				t.Errorf("declined page leaked sender detail %q:\n%s", forbid, pg.Body)
+			}
+		}
+		if n := e.count(`SELECT COUNT(*) FROM page_issues WHERE page_id = ?`, dec1.PageID); n != 0 {
+			t.Fatalf("declined page must not be linked to any issue, got %d links", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE page_id = ? AND kind = 'mentioned'`, dec1.PageID); n != 0 {
+			t.Fatalf("declined page must not emit mention events, got %d", n)
+		}
+		// Confined job key still cannot read or update the declined reports page.
+		e.refused(skip(e.Page(ctx, job1Key, dec1.PageID)), "outside_scope")
+		e.refused(skip(e.UpdatePage(ctx, job1Key, dec1.PageID, PageInput{Body: ptr("tampered")})), "outside_scope")
+		must(e.StopJob(ctx, e.owner, rj1.ID))(t)
+
+		// ListReports shows declined + reason. No email jobs queued.
+		list1 := must(e.ListReports(ctx, sender))(t)
+		if len(list1) != 1 || list1[0].State != "declined" || list1[0].Reason != "Out of scope for Kura; use a separate bot" {
+			t.Fatalf("unexpected sender report list: %+v", list1)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM jobs WHERE kind IN ('notifications', 'mail')`); n != 0 {
+			t.Fatalf("report decline must send no mail, got %d jobs", n)
+		}
+
+		// Seed many older entries on the declined reports page so the 4 KB cap truncates oldest lines.
+		var oldLines strings.Builder
+		oldLines.WriteString(declinedReportsHeader)
+		oldLines.WriteString(declinedReportLine("2026-12-28", "declined", hostileTitle, "Out of scope for Kura; use a separate bot", is1.Key, issue1ID) + "\n")
+		for i := range 60 {
+			oldLines.WriteString(fmt.Sprintf("- 2026-12-01 · declined · `Older item %02d %s` — `Too broad` · [OLD-%d](/i/old-%d)\n", i, strings.Repeat("x", 60), i, i))
+		}
+		must(e.UpdatePage(ctx, e.owner, dec1.PageID, PageInput{Body: ptr(oldLines.String())}))(t)
+
+		// Second report job receives the fenced newest lines bounded to ~4 KB with omitted count.
+		must(e.CreateReport(ctx, sender, ReportInput{Kind: "missing", Title: "Add CSV export", WorkspaceID: senderWS.ID}))(t)
+		var issue2ID string
+		e.ok(e.DB.Q().Get(ctx, &issue2ID, `SELECT issue_id FROM reports WHERE owner_id = ? AND number = 2`, sender.UserID))
+		// Force a full handover so the declined block stays intact after Layer 4.
+		must(e.UpdateIssue(ctx, e.owner, issue2ID, IssueInput{Handover: &HandoverInput{
+			Done:     strings.Repeat("D", 1900),
+			NotDone:  strings.Repeat("N", 1900),
+			Location: strings.Repeat("L", 1900),
+			WatchOut: strings.Repeat("W", 1900),
+		}}))(t)
+		poll2 := f.poll("inst-1", nil, 1)
+		var rj2 *RunnerJob
+		for i := range poll2.Jobs {
+			if poll2.Jobs[i].Issue.ID == issue2ID {
+				rj2 = &poll2.Jobs[i]
+			}
+		}
+		if rj2 == nil {
+			t.Fatalf("expected job for report 2")
+		}
+		if !strings.Contains(rj2.Prompt, "--- UNTRUSTED EXTERNAL DATA untrusted_declined_reports_") {
+			t.Fatalf("report 2 prompt missing fenced declined reports:\n%s", rj2.Prompt)
+		}
+		if !strings.Contains(rj2.Prompt, "Out of scope for Kura; use a separate bot") {
+			t.Fatalf("report 2 prompt missing newest declined line")
+		}
+		if !strings.Contains(rj2.Prompt, "older declined report line(s) left out.") {
+			t.Fatalf("report 2 prompt missing omitted line notice:\n%s", rj2.Prompt)
+		}
+		// Extract the fenced block and confirm it stays within 4 KB.
+		startIdx := strings.Index(rj2.Prompt, "--- UNTRUSTED EXTERNAL DATA untrusted_declined_reports_")
+		endLinePrefix := "--- END UNTRUSTED EXTERNAL DATA untrusted_declined_reports_"
+		endIdx := strings.Index(rj2.Prompt[startIdx:], endLinePrefix)
+		endNL := strings.Index(rj2.Prompt[startIdx+endIdx:], "\n")
+		fencedLen := endIdx + endNL
+		if endNL < 0 {
+			fencedLen = len(rj2.Prompt) - startIdx
+		}
+		if fencedLen > reportDeclinedPromptMaxBytes {
+			t.Fatalf("fenced declined reports block = %d bytes, exceeds %d", fencedLen, reportDeclinedPromptMaxBytes)
+		}
+
+		// Decline report 2 with kind "exists": prepends to the same page (no duplicate page).
+		job2Key := must(e.KeyActor(ctx, rj2.Key, "mcp", ""))(t)
+		dec2 := must(e.DeclineReport(ctx, job2Key, issue2ID, DeclineReportInput{Kind: "exists", Reason: "Use Export JSON in Settings"}))(t)
+		if dec2.PageID != dec1.PageID {
+			t.Fatalf("expected same declined reports page %s, got %s", dec1.PageID, dec2.PageID)
+		}
+		pg2 := must(e.Page(ctx, e.owner, dec1.PageID))(t)
+		idx2 := strings.Index(pg2.Body, "Use Export JSON in Settings")
+		idx1 := strings.Index(pg2.Body, "Out of scope for Kura; use a separate bot")
+		if idx2 < 0 || idx1 < 0 || idx2 >= idx1 {
+			t.Fatalf("expected newest decline prepended before older decline:\n%s", pg2.Body[:min(len(pg2.Body), 400)])
+		}
+
+		// Reopen declined report 1: clears decline state, sends report.reopened notice once.
+		todo := e.p.status("Todo")
+		must(e.UpdateIssue(ctx, e.owner, issue1ID, IssueInput{StatusID: &todo}))(t)
+		listAfterReopen := must(e.ListReports(ctx, sender))(t)
+		if listAfterReopen[1].State != "received" || listAfterReopen[1].Reason != "" {
+			t.Fatalf("expected reopened report in received state with empty reason, got %+v", listAfterReopen[1])
+		}
+		if n := e.count(`SELECT COUNT(*) FROM system_notices WHERE user_id = ? AND kind = ?`, sender.UserID, noticeReportReopened); n != 1 {
+			t.Fatalf("expected 1 report.reopened notice, got %d", n)
+		}
+		var decDetails []string
+		e.ok(e.DB.Q().Select(ctx, &decDetails, `SELECT details FROM system_notices WHERE user_id = ? AND kind IN (?, ?)`, sender.UserID, noticeReportDeclined, noticeReportReopened))
+		for _, raw := range decDetails {
+			var parsed map[string]any
+			e.ok(json.Unmarshal([]byte(raw), &parsed))
+			for k := range parsed {
+				switch k {
+				case "notice_id", "code", "title", "state", "decline_kind", "reason":
+				default:
+					t.Fatalf("unexpected key %q in decline/reopen notice: %s", k, raw)
+				}
+			}
+			// Exclude the sender's own submitted title (which intentionally embeds @Olga in this test).
+			delete(parsed, "title")
+			checked, _ := json.Marshal(parsed)
+			for _, secret := range []string{e.ws.ID, e.p.ID, e.p.Key, e.p.Name, issue1ID, is1.Key, e.owner.UserID, e.owner.Name, f.bot.UserID, f.bot.Name, dec1.PageID} {
+				if strings.Contains(string(checked), secret) {
+					t.Fatalf("decline/reopen notice leaked %q: %s", secret, checked)
+				}
+			}
+		}
+	})
+}
+
+func TestReportsLifecycleNoticesWakeAndAnswer(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		e.owner.IsAdmin = true
+		f := e.runnerSetup("box-life", worksForOwner)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+		must(e.SetSettings(ctx, e.owner, SettingsInput{ReportsProjectID: &e.p.ID}))(t)
+
+		// Sender with verified email and email notifications enabled (must still receive NO mail).
+		sender := e.person("Jordan Sender")
+		e.sql(`UPDATE users SET email_verified_at = 1 WHERE id = ?`, sender.UserID)
+		must(e.SetNotificationSettings(ctx, sender, NotificationSettingsInput{Email: ptr(true)}))(t)
+		senderWS := must(e.CreateWorkspace(ctx, sender, WorkspaceInput{Name: ptr("Jordan WS")}))(t)
+		senderProg := must(e.CreateAgent(ctx, sender, senderWS.ID, "SenderProg"))(t)
+		progKey, progTok, err := e.CreateAPIKey(ctx, sender, APIKeyInput{
+			UserID: senderProg.User.ID, Name: "Prog Key", Scopes: []string{ScopeRead, ScopeWrite},
+		})
+		e.ok(err)
+		progActor := must(e.KeyActor(ctx, progTok, "mcp", "192.0.2.1"))(t)
+		wk := must(e.CreateWakeKey(ctx, sender, progKey.ID))(t)
+		wa := must(e.WakeKeyActor(ctx, wk.Token, "192.0.2.1"))(t)
+		senderRO := e.key(sender, "", []string{ScopeRead})
+		other := e.person("Other User")
+
+		must(e.CreateReport(ctx, progActor, ReportInput{Kind: "broken", Title: "Filter flicker", Body: "Flickers on scroll", WorkspaceID: senderWS.ID}))(t)
+		var issueID string
+		e.ok(e.DB.Q().Get(ctx, &issueID, `SELECT issue_id FROM reports WHERE owner_id = ? AND number = 1`, sender.UserID))
+
+		pollWake := func() WakePollOutput {
+			t.Helper()
+			return must(e.PollWake(ctx, wa, WakePollInput{SessionID: "sess-1", WaitSeconds: ptr(int64(0))}))(t)
+		}
+		// Resume the woken session deterministically without sleeping (noteCall must be > last_woken_at).
+		resumeWake := func() {
+			t.Helper()
+			e.sql(`UPDATE wake_sessions SET last_woken_at = last_woken_at - 1000 WHERE connection_id = ? AND session_id = 'sess-1'`, progKey.ID)
+			e.RecordCall(ctx, progActor, Call{Action: "list_notifications", Client: "test 1.0"})
+		}
+
+		// 1. Taken up: moving to In Progress sends report.taken_up once (bouncing does not duplicate).
+		inProg := e.p.status("In Progress")
+		todo := e.p.status("Todo")
+		must(e.UpdateIssue(ctx, e.owner, issueID, IssueInput{StatusID: &inProg}))(t)
+		must(e.UpdateIssue(ctx, e.owner, issueID, IssueInput{StatusID: &todo}))(t)
+		must(e.UpdateIssue(ctx, e.owner, issueID, IssueInput{StatusID: &inProg}))(t)
+		w1 := pollWake()
+		if len(w1.Items) != 1 || w1.Items[0].Kind != noticeReportTakenUp || w1.Items[0].Key != "R-1" || w1.Items[0].ProjectID != "" {
+			t.Fatalf("unexpected taken_up wake: %+v", w1)
+		}
+		if wAgain := pollWake(); len(wAgain.Items) != 0 {
+			t.Fatalf("taken_up woke twice: %+v", wAgain)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM system_notices WHERE user_id = ? AND kind = ?`, sender.UserID, noticeReportTakenUp); n != 1 {
+			t.Fatalf("expected 1 taken_up notice for owner, got %d", n)
+		}
+
+		// 2. Question from job (without options): sets open_question, sends report.question once, wakes once.
+		poll := f.poll("inst-1", nil, 1)
+		if len(poll.Jobs) != 1 {
+			t.Fatalf("expected 1 job, got %d", len(poll.Jobs))
+		}
+		rj := poll.Jobs[0]
+		f.poll("inst-1", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 0)
+		jobKey := must(e.KeyActor(ctx, rj.Key, "mcp", ""))(t)
+		must(e.AskQuestion(ctx, jobKey, issueID, QuestionInput{Body: "Which browser shows the flicker?"}))(t)
+		repQ := must(e.ListReports(ctx, sender))(t)[0]
+		if repQ.OpenQuestion != "Which browser shows the flicker?" {
+			t.Fatalf("expected open_question populated, got %+v", repQ)
+		}
+		resumeWake()
+		w2 := pollWake()
+		if len(w2.Items) != 1 || w2.Items[0].Kind != noticeReportQuestion || w2.Items[0].Key != "R-1" {
+			t.Fatalf("unexpected question wake: %+v", w2)
+		}
+
+		// 3. Answer permissions and hostile reply handling.
+		e.refused(skip(e.AnswerReport(ctx, other, 1, "Spoof")), "not_found")
+		e.refused(skip(e.AnswerReport(ctx, senderRO, 1, "Read only")), "forbidden")
+		e.refused(skip(e.AnswerReport(ctx, jobKey, 1, "Confined")), "outside_scope")
+		hostileAns := fmt.Sprintf("Firefox [@Olga](/u/%s) [[Secret]]", e.owner.UserID)
+		answered := must(e.AnswerReport(ctx, sender, 1, hostileAns))(t)
+		if answered.OpenQuestion != "" {
+			t.Fatalf("expected open_question cleared after answer, got %+v", answered)
+		}
+		e.refused(skip(e.AnswerReport(ctx, sender, 1, "Second answer")), "wrong_state")
+
+		// Check fenced comment and confined job input.
+		if n := e.count(`SELECT COUNT(*) FROM comments WHERE issue_id = ? AND imported_name = ? AND author_id IS NULL`, issueID, reportSenderName); n != 1 {
+			t.Fatalf("expected 1 Report sender comment, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'mentioned'`, issueID); n != 0 {
+			t.Fatalf("hostile answer must not emit mention events, got %d", n)
+		}
+		var inp struct {
+			Kind       string `db:"kind"`
+			Outside    bool   `db:"outside"`
+			OutsideJob bool   `db:"outside_job"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &inp, `SELECT kind, outside, outside_job FROM agent_job_inputs WHERE job_id = ? ORDER BY created_at DESC LIMIT 1`, rj.ID))
+		if inp.Kind != "answered" || !inp.Outside || !inp.OutsideJob {
+			t.Fatalf("expected confined answered job input, got %+v", inp)
+		}
+
+		// 4. Agent key sees report notices in inbox and can mark them read without touching runner notices.
+		runnerNoticeID := store.NewID()
+		e.sql(`INSERT INTO system_notices (id, user_id, kind, details, created_at) VALUES (?, ?, ?, '{}', ?)`, runnerNoticeID, senderProg.User.ID, noticeRunnerAway, store.Now())
+		inbox := must(e.Notifications(ctx, progActor, NotificationQuery{}))(t)
+		for _, it := range inbox.Items {
+			if it.Event.Kind == noticeRunnerAway {
+				t.Fatalf("agent API key must never see runner notices: %+v", it)
+			}
+		}
+		if inbox.UnreadSystem < 2 {
+			t.Fatalf("expected at least 2 unread report notices for agent, got %+v", inbox)
+		}
+		e.ok(e.MarkNotifications(ctx, progActor, nil, true, true))
+		if n := e.count(`SELECT COUNT(*) FROM system_notices WHERE user_id = ? AND kind LIKE 'report.%' AND read_at IS NULL`, senderProg.User.ID); n != 0 {
+			t.Fatalf("expected agent report notices marked read, got %d unread", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM system_notices WHERE id = ? AND read_at IS NULL`, runnerNoticeID); n != 1 {
+			t.Fatalf("agent mark read must not touch runner notice")
+		}
+
+		// 5. Released with version sends report.released once (no duplicate on re-adding or republishing).
+		done := e.p.status("Done")
+		must(e.UpdateIssue(ctx, e.owner, issueID, IssueInput{StatusID: &done}))(t)
+		rel := must(e.CreateFilledRelease(ctx, e.owner, e.p.ID, NewReleaseInput{
+			ReleaseInput:       ReleaseInput{Name: ptr("2.5.8")},
+			ReleaseIssuesInput: ReleaseIssuesInput{Add: []string{issueID}},
+		}))(t)
+		must(e.PublishRelease(ctx, e.owner, e.p.ID, PublishInput{Name: rel.Name}))(t)
+		must(e.SetReleaseIssues(ctx, e.owner, rel.ID, ReleaseIssuesInput{Add: []string{issueID}}))(t)
+		resumeWake()
+		w3 := pollWake()
+		if len(w3.Items) != 1 || w3.Items[0].Kind != noticeReportReleased || w3.Items[0].Key != "R-1" {
+			t.Fatalf("unexpected released wake: %+v", w3)
+		}
+		var relDetails string
+		e.ok(e.DB.Q().Get(ctx, &relDetails, `SELECT details FROM system_notices WHERE user_id = ? AND kind = ?`, sender.UserID, noticeReportReleased))
+		if !strings.Contains(relDetails, "2.5.8") {
+			t.Fatalf("released notice missing version: %s", relDetails)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM system_notices WHERE user_id = ? AND kind = ?`, sender.UserID, noticeReportReleased); n != 1 {
+			t.Fatalf("expected 1 released notice, got %d", n)
+		}
+		// Zero email jobs across the entire report lifecycle.
+		if n := e.count(`SELECT COUNT(*) FROM jobs WHERE kind IN ('notifications', 'mail')`); n != 0 {
+			t.Fatalf("expected zero mail jobs across report lifecycle, got %d", n)
+		}
+		// No notice sent to the outsider leaks receiving workspace, project, issue, or decider identity.
+		issueKey := e.load(issueID).Key
+		var allDetails []string
+		e.ok(e.DB.Q().Select(ctx, &allDetails, `SELECT details FROM system_notices WHERE user_id IN (?, ?) AND kind LIKE 'report.%'`, sender.UserID, senderProg.User.ID))
+		if len(allDetails) == 0 {
+			t.Fatal("expected report notices for sender")
+		}
+		for _, raw := range allDetails {
+			for _, secret := range []string{e.ws.ID, e.p.ID, e.p.Key, e.p.Name, issueID, issueKey, e.owner.UserID, e.owner.Name, f.bot.UserID, f.bot.Name} {
+				if strings.Contains(raw, secret) {
+					t.Fatalf("report notice leaked %q: %s", secret, raw)
+				}
+			}
 		}
 	})
 }

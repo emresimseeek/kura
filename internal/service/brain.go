@@ -797,6 +797,11 @@ func composeJobPrompt(ctx context.Context, q *store.Q, j AgentJob, is Issue, p P
 		// Sanitized CI failure tails are already bounded to 8 KB; keep them intact after Layer 4.
 		layer4 += "\n\n" + j.PromptExtra
 	}
+	if reportBlock, rErr := reportJobPromptExtra(ctx, q, p, is, j.Reason == jobReasonReview); rErr != nil {
+		return "", stats, rErr
+	} else if reportBlock != "" {
+		layer4 += "\n\n" + reportBlock
+	}
 	if j.Reason != jobReasonReview {
 		pathBlock, pErr := openPathsPrompt(ctx, q, p, j.ID, is)
 		if pErr != nil {
