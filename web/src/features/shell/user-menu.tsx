@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Keyboard, LogOut, Monitor, Moon, Settings, ShieldCheck, Sun } from "lucide-react";
-import { useAccount, useChangeLook, useSignOut } from "@/api/account";
+import { useAccount, useChangeLook, useSignOut, useUpdateAccount } from "@/api/account";
 import type { ThemeMode } from "@/api/types";
 import { ShortcutKeys } from "@/components/shortcut-keys";
 import {
@@ -14,7 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { UserAvatar } from "@/components/user-avatar";
-import { t } from "@/i18n";
+import { localeNames, locales, setLocale, t, useLocale } from "@/i18n";
 import { ariaKeys } from "@/lib/shortcuts";
 import { modes, useLook } from "@/lib/theme";
 import { navItem } from "./nav-item";
@@ -26,6 +26,8 @@ export function UserMenu() {
   const account = useAccount();
   const { mode } = useLook();
   const changeLook = useChangeLook();
+  const locale = useLocale();
+  const update = useUpdateAccount();
   const signOut = useSignOut();
 
   return (
@@ -73,6 +75,21 @@ export function UserMenu() {
               </DropdownMenuRadioItem>
             );
           })}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>{t("settings.preferences.language")}</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={locale}
+          onValueChange={(next) => {
+            setLocale(next);
+            update.mutate({ locale: next });
+          }}
+        >
+          {locales.map((name) => (
+            <DropdownMenuRadioItem key={name} value={name} lang={name}>
+              {localeNames[name]}
+            </DropdownMenuRadioItem>
+          ))}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => signOut.mutate()}>

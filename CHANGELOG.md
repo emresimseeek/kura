@@ -10,6 +10,7 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Changed
 
 - Marking inbox items read or unread (with unread counts), pinning or unpinning filters and brain rules, watching issues or wiki pages, and flipping settings switches that save immediately now update at once before the server answers, keep rapid clicks in order without older answers or reloads flipping them back, and roll back with an error message when the server refuses. Toggling MCP servers and error sources now reports failures instead of staying silent.
+- The menu under your name at the bottom left also changes the language, below the theme.
 
 ### Fixed
 
