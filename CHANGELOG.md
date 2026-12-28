@@ -9,20 +9,39 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Added
 
+- `ask_question` and REST question endpoints now accept `wait_for`: `"one"` (default) or `"all"` (same as `"one"` for a single receiver; refused for plans). With `"all"`, each receiver (or their agent) answers once (second answer refused pointing to `note`; others refused naming who is missing and pointing to a comment), the question stays open with `questions.answer`/`answered_by` empty until the last eligible receiver answers, each answer clears only that receiver's Needs you, waiting notice, and wake while waking the asker once (and keeping a holding issue waiting until the last answer, waking a runner asker once per answer), a person can correct their own agent's answer while open or after settlement without overwriting other rows, disabled/deleted/read-only receivers stop being waited for when an answer arrives, and withdrawing or closing keeps received answers in `receivers`. `ask_question` and `get_task` add a short `next` note while a `wait_for: "all"` question is open.
+
+### Fixed
+
+- `deploy/autoupdate.sh` now removes unused older images of the updated Kura, runner, and default builder repositories after a healthy update (keeping the two newest versions, images used by any container, and custom `KURA_BUILDER_IMAGE` repositories, warning on removal failures) and checks free space for Docker images before backing up (`--min-free-gb`, default 3), cleaning first and refusing with the free and needed space if still short.
+
+## [2.5.4] - 2026-12-28
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.3 fails no request. Two migrations only add: `0064_lead_blocker_wait` two columns and one more allowed cause, `0065_question_receivers` two columns with defaults and a table.
+- Run the command for the wake hook once more under **Connect a program**, so that sessions started by other programs begin at once.
+
+### Added
+
 - `ask_question` now accepts a list of up to 10 people and connected agents in `to` (REST: `to_user_ids` beside `to_user_id`, both together refused), storing multiple receivers in `question_receivers` and adding `questions.wait_for` and `question_texts.for_asker` (`0065_question_receivers.sql`, add-only; single-receiver questions keep living in `questions.to_user` and look unchanged). The first answer ends the question for all, clearing it from Needs you, waiting notices, and wakes of the others while staying readable in Conversations; each receiver tracks its own `seen_at`, `seen_by`, and `delivery` in `receivers` (and Conversations adds `to_ids`). Asking back does not set `waits_for_asker` or wake the other receivers, passing on a multi-receiver question is refused, withdrawing ends it for all, and plans keep one receiver.
 
 ### Changed
 
 - Marking inbox items read or unread (with unread counts), pinning or unpinning filters and brain rules, watching issues or wiki pages, and flipping settings switches that save immediately now update at once before the server answers, keep rapid clicks in order without older answers or reloads flipping them back, and roll back with an error message when the server refuses. Toggling MCP servers and error sources now reports failures instead of staying silent.
+- The menu under your name at the bottom left also changes the language, below the theme.
 - The share button now shows its pending spinner after 150 ms and blocks double clicks until the link is copied or fails, and copying short links (from share buttons, menus, Markdown issue copies, and wiki headings) runs the top activity bar while waiting without delaying the clipboard gesture. Removing a label from a wiki page now also shows a pending mark on its remove button and disables sibling label removals while saving so rapid clicks do not drop a removal.
 - MCP `search` hits now name each thing once: tasks carry `key` (no `id` or `task_id`), pages carry `page_id` (no `id`), comments carry their own `id` with `key` or `page_id`, and `project_id` is omitted when `project` is set. The REST search response is unchanged.
 
 ### Fixed
 
+- **The runner no longer takes back merged work.** When a branch moved at GitHub (a merge of the default branch, or of the pull request below) and a review came before the author went on, the runner committed the old files of the author's copy on top, which silently undid everything that had come in. A review no longer moves the branch, and a copy now knows which commit its files are from. Look at open pull requests of agents for files that have nothing to do with their issue: `git diff --stat main...branch`.
+- Links inside an HTML wiki page open again. A link to Kura opens there, a link to another site asks first and opens in a new tab, and jumps within the page stay in the frame. Until now the target was loaded into the frame, where the browser refused it.
+- The first sign-in with a new browser no longer ends in "Something went wrong" when the language of the account is another one than that of the browser. A screen that closes no longer takes back a question to the server that the next page waits for as well.
+- With the wake hook, a Claude Code session that another program starts (`--input-format stream-json`) no longer waits for the hook before its first turn. The setup command now writes `async` beside `asyncRewake`. Run it once more under **Connect a program**, or add `"async": true` to the two `wake.sh wait` entries in `~/.claude/settings.json`.
 - Jobs waiting on a blocker no longer wait once all of the blocker's pull requests (including human pull requests in `git_change_issues` that move the issue and are not removed) are merged into the default branch with none open or draft, even while the blocker issue stays open (blockers with no pull request or only closed pull requests still hold). Queued jobs for `review`, `review_changes`, `ci`, `conflict`, and `pr_comment` (and queued jobs with an unread input of those kinds) never wait for blockers and never adopt a blocker branch as their base, while the hand-over `resume` job still waits and starts automatically at the merge. Waiting jobs refresh on pull request open, state/base change, merge, link, and unlink (including stacked merges). When `agents_lead_watch` is enabled and team agents are free while a queued job waits only on a holding blocker for 5 minutes, the lead receives one `lead_stuck` notice (`blocker_wait`, migration `0064_lead_blocker_wait.{sqlite,postgres}.sql`) per blocker and issue naming the blocker key and what helps, without escalating to Needs you.
 - Resumed Claude Code (`2.1.358`) and Codex (`0.180.0`) jobs now count only the tokens used by that process instead of re-counting the whole session on every resumed job or retry after `limit`. Claude Code counts `result.usage` plus streamed subagent (`helper: true`) messages on the first turn of a resumed process and uses `modelUsage` only as an in-memory baseline for later turns in the same process (subagent output can be a little low in that first turn), keeping subagents under `helper: true` across live snapshots and turn results so they are counted once. Codex tracks `thread/tokenUsage/updated` per `threadId`, counts `tokenUsage.last` (falling back to `total` only when `last` is missing) on the first update of the resumed main thread after `turn/start` and of every child thread, and ignores child `turn/started` notifications for main-turn tracking. OpenCode (`v2.6.7`) and Antigravity (`1.6.4`) already read per-prompt `result.usage` with `session/load` replays suppressed (OpenCode excludes child sessions; live resumed `agy acp` behavior could not be verified while signed out). Old job numbers stay as recorded, and a limit that is already full ends with its day or month or when somebody raises it.
 - Directed wake items (questions, plans, answers, notifications, messages, and mentions) never wake a session working in the repository of another project when the item's project has at least one connected repository or repository address under **Project settings → Code** (not even after 2 minutes or on a retry). The last writer of the conversation, the holder of the issue, and sessions without a repository still wake as before, and projects without any repository keep their previous behavior. `delivery` in `ask_question`, `get_task`, **Conversations**, and `message_agent` follows the same rule (reporting `asleep` when the only open session is in another repository), while the members page stays unchanged. Nobody has to run the setup command again.
-- `deploy/autoupdate.sh` now removes unused older images of the updated Kura, runner, and default builder repositories after a healthy update (keeping the two newest versions, images used by any container, and custom `KURA_BUILDER_IMAGE` repositories, warning on removal failures) and checks free space for Docker images before backing up (`--min-free-gb`, default 3), cleaning first and refusing with the free and needed space if still short.
 
 ## [2.5.3] - 2026-12-28
 
@@ -1220,6 +1239,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.4]: https://github.com/emresimseeek/kura/releases/tag/v2.5.4
 [2.5.3]: https://github.com/emresimseeek/kura/releases/tag/v2.5.3
 [2.5.2]: https://github.com/emresimseeek/kura/releases/tag/v2.5.2
 [2.5.1]: https://github.com/emresimseeek/kura/releases/tag/v2.5.1

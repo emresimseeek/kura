@@ -1,5 +1,5 @@
 import { FileCode2, Maximize2, Upload, X } from "lucide-react";
-import { type FormEvent, useId, useMemo, useRef, useState } from "react";
+import { type FormEvent, useCallback, useId, useMemo, useRef, useState } from "react";
 import { api, htmlPageUrl } from "@/api/client";
 import { byteLength, limits } from "@/api/limits";
 import { useFindUser } from "@/api/members";
@@ -25,6 +25,7 @@ import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { formatBytes } from "@/lib/format";
 import { useDark } from "@/lib/theme";
+import { HtmlPageLinks } from "./html-links";
 import { htmlToText } from "./html-text";
 import { useWiki } from "./space";
 
@@ -180,8 +181,13 @@ export function HtmlPageFrame({ page, onReplace }: HtmlPageFrameProps) {
       </span>
     </div>
   );
-  const iframe = (className: string) => (
+  const inline = useRef<HTMLIFrameElement>(null);
+  const full = useRef<HTMLIFrameElement>(null);
+  const frames = useCallback(() => [inline.current, full.current], []);
+  const closeFull = useCallback(() => setFullSize(false), []);
+  const iframe = (ref: typeof inline, className: string) => (
     <iframe
+      ref={ref}
       // Safari tells a page only when it loads whether it stands on a dark ground.
       key={`${page.id}:${page.revision}:${dark}`}
       src={fullUrl}
@@ -212,7 +218,7 @@ export function HtmlPageFrame({ page, onReplace }: HtmlPageFrameProps) {
           </div>
         </div>
         {page.body ? (
-          iframe("block h-[75vh] min-h-[360px] w-full border-0")
+          iframe(inline, "block h-[75vh] min-h-[360px] w-full border-0")
         ) : (
           <div className="flex min-h-48 flex-col items-center justify-center gap-3 p-6 text-center text-muted-foreground text-sm">
             <p>{t("wiki.html.empty")}</p>
@@ -263,9 +269,12 @@ export function HtmlPageFrame({ page, onReplace }: HtmlPageFrameProps) {
               </Button>
             </div>
           </div>
-          <div className="min-h-0 flex-1">{fullSize && iframe("block h-full w-full border-0")}</div>
+          <div className="min-h-0 flex-1">
+            {fullSize && iframe(full, "block h-full w-full border-0")}
+          </div>
         </DialogContent>
       </Dialog>
+      <HtmlPageLinks frames={frames} onLeave={closeFull} />
       <div className="hidden whitespace-pre-wrap break-words text-sm print:block">{plainText}</div>
     </>
   );

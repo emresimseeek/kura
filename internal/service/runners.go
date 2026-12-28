@@ -4936,6 +4936,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := s.followUpJob(ctx, q, ra, j, now); err != nil {
 				return err
 			}
+			if err := s.restoreWaitingIfHolding(ctx, q, j); err != nil {
+				return err
+			}
 			closed, err := s.closeTalkWaitersForEndedJob(ctx, q, j.ID, now)
 			if err != nil {
 				return err
@@ -4975,6 +4978,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				nextState, detail, now, j.ID); err != nil {
+				return err
+			}
+			if err := s.restoreWaitingIfHolding(ctx, q, j); err != nil {
 				return err
 			}
 			if branchMerged && keepReason != "" {
@@ -5029,6 +5035,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'stopped', wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
+				return err
+			}
+			if err := s.restoreWaitingIfHolding(ctx, q, j); err != nil {
 				return err
 			}
 			if branchMerged && keepReason != "" {
@@ -5632,9 +5641,21 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 			}
 			if !ok {
 				if len(open) == 0 && kind != "mentioned" {
-					if same, err := sameAgent(ctx, q, deref(is.AssigneeID), agentID); err == nil && same && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
-						if err := s.askApproval(ctx, q, n.by, proj, &is); err != nil {
+					// Never call askApproval while a holding question is open: setAgentState(needs_approval)
+					// calls releaseAgent and closes the still-open question as issue_taken. This guards both
+					// agent.asked_back and any accompanying comment.created notice from the same answer.
+					openHolding := false
+					if kind != "agent.assigned" {
+						openHolding, err = hasOpenHoldingQuestion(ctx, q, is.ID, false)
+						if err != nil {
 							return err
+						}
+					}
+					if !openHolding {
+						if same, err := sameAgent(ctx, q, deref(is.AssigneeID), agentID); err == nil && same && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
+							if err := s.askApproval(ctx, q, n.by, proj, &is); err != nil {
+								return err
+							}
 						}
 					}
 				}
@@ -5670,8 +5691,14 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 				jobID, agentID, is.ID, proj.ID, setup.RunnerID, setup.Program, reason, jobQueued, 0, waitDetail, optional(n.by.UserID), inputOutside, now, restartedAt); err != nil {
 				return err
 			}
-			if err := s.setIssueJobState(ctx, q, is.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet); err != nil {
+			openWait, err := hasOpenHoldingQuestion(ctx, q, is.ID, true)
+			if err != nil {
 				return err
+			}
+			if !openWait {
+				if err := s.setIssueJobState(ctx, q, is.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet); err != nil {
+					return err
+				}
 			}
 			if err := s.publishJob(ctx, q, jobID, is.ID, proj.ID, "job.changed", nil); err != nil {
 				return err
@@ -5686,7 +5713,7 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 
 func jobReason(n *notice) string {
 	switch n.Event.Kind {
-	case "agent.answered", "question.asked_back":
+	case "agent.answered", "question.asked_back", "question.answered", "question.corrected":
 		return "answered"
 	case "agent.assigned":
 		return "assigned"
@@ -5892,7 +5919,7 @@ func waitsForOwner(ctx context.Context, q *store.Q, ownerID string, p Project, x
 		return err == nil && lvl >= canWrite, err
 	}
 	if x.IssueID == nil {
-		if !slices.Contains(questionReceivers(x), ownerID) {
+		if !slices.Contains(unansweredReceivers(x), ownerID) {
 			return false, nil
 		}
 		lvl, err := actorProjectLevel(ctx, q, ownerID, p.ID)
@@ -6711,6 +6738,27 @@ func (s *Service) refreshBlockedJobs(ctx context.Context, q *store.Q, blockerID 
 		}
 	}
 	return nil
+}
+
+func hasOpenHoldingQuestion(ctx context.Context, q *store.Q, issueID string, waitingForReceiver bool) (bool, error) {
+	where := `issue_id = ? AND state = 'open' AND holds`
+	if waitingForReceiver {
+		where += ` AND NOT waits_for_asker`
+	}
+	var open bool
+	err := q.Get(ctx, &open, `SELECT EXISTS (SELECT 1 FROM questions WHERE `+where+`)`, issueID)
+	return open, err
+}
+
+func (s *Service) restoreWaitingIfHolding(ctx context.Context, q *store.Q, j AgentJob) error {
+	if j.IssueID == nil || j.TalkID != nil || j.Reason == jobReasonReview {
+		return nil
+	}
+	openWait, err := hasOpenHoldingQuestion(ctx, q, *j.IssueID, true)
+	if err != nil || !openWait {
+		return err
+	}
+	return s.setIssueJobState(ctx, q, *j.IssueID, agentWaiting, agentQueued, agentWorking)
 }
 
 func (s *Service) setIssueJobState(ctx context.Context, q *store.Q, issueID, next string, onlyFrom ...string) error {

@@ -87,6 +87,7 @@ type taskDetail struct {
 	Blockers      []blocker  `json:"blockers,omitempty"`
 	Comments      []comment  `json:"comments,omitempty"`
 	Code          []change   `json:"code,omitempty"`
+	Next          string     `json:"next,omitempty"`
 	// Cut names what include left out, and how to read it.
 	Cut []string `json:"cut,omitempty"`
 }
@@ -443,11 +444,17 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 	}
 	if asked != nil {
 		out.Question = questionView(people, *asked)
+		if asked.State == "open" && asked.WaitFor == "all" && len(asked.Receivers) > 0 {
+			out.Next = waitForAllNext
+		}
 	}
 	if len(openQs) > 1 {
 		out.OpenQuestions = make([]question, len(openQs))
 		for i, oq := range openQs {
 			out.OpenQuestions[i] = *questionView(people, oq)
+			if oq.State == "open" && oq.WaitFor == "all" && len(oq.Receivers) > 0 {
+				out.Next = waitForAllNext
+			}
 		}
 	}
 	if out.Plan, err = c.planOf(ctx, people, d); err != nil {
@@ -1379,7 +1386,11 @@ func (t *toolset) tasks() {
 			if x.Kind == kindPlan {
 				return asked{Plan: planView(people, x)}, nil
 			}
-			return asked{Question: questionView(people, x)}, nil
+			res := asked{Question: questionView(people, x)}
+			if x.State == "open" && x.WaitFor == "all" && len(x.Receivers) > 0 {
+				res.Next = waitForAllNext
+			}
+			return res, nil
 		}
 		if in.TaskID == "" {
 			return nil, refuse("Give task_id or question_id")

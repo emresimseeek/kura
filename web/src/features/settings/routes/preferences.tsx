@@ -3,13 +3,10 @@ import type { ProjectView, WeekStart } from "@/api/types";
 import { FormError } from "@/components/error-state";
 import { Section } from "@/components/layout";
 import { FieldGroup } from "@/components/ui/field";
-import { type Locale, locales, setLocale, t, useLocale } from "@/i18n";
+import { localeNames, locales, setLocale, t, useLocale } from "@/i18n";
 import { AppearanceSection } from "../components/appearance";
 import { SelectField, SwitchRow } from "../components/form";
 import { SettingsPage } from "../settings-page";
-
-// Each language is named in itself, so it can be found by someone who reads only that one.
-const localeNames: Record<Locale, string> = { en: "English", tr: "Türkçe" };
 
 const weekStarts: WeekStart[] = ["monday", "sunday", "saturday"];
 const projectViewChoices: ProjectView[] = ["board", "list", "backlog", "calendar", "timeline"];
