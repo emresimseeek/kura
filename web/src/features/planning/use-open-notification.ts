@@ -94,6 +94,11 @@ export function useOpenNotification(): (item: Notification) => void {
       }
       return;
     }
+    if (kind === "agent.quiet" && !issue) {
+      const slug = workspaces.find((workspace) => workspace.id === workspaceId)?.slug ?? here.slug;
+      void navigate({ to: "/w/$slug/needs-you", params: { slug } });
+      return;
+    }
     if (issue && workspaceId === here.id) openIssue(issue);
     else if (issue) {
       // The workspace is known here. The link without one would load the issue and the frame twice.

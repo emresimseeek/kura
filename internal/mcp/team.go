@@ -9,10 +9,10 @@ import (
 )
 
 func (t *toolset) team() {
-	add(t, "team_status", reads, "Project team state: members, counts, recent work, waiting items, ready PRs.", func(ctx context.Context, c *call, in struct {
-		Project   string `json:"project" jsonschema:"Project ID, key or name"`
-		Workspace string `json:"workspace,omitempty" jsonschema:"Workspace if key is ambiguous"`
-		Since     string `json:"since,omitempty" jsonschema:"ISO 8601 time (default 24h)"`
+	add(t, "team_status", reads, "Project team: members, counts, recent work, waiting, ready PRs.", func(ctx context.Context, c *call, in struct {
+		Project   string `json:"project" jsonschema:"ID/key/name"`
+		Workspace string `json:"workspace,omitempty" jsonschema:"if ambiguous"`
+		Since     string `json:"since,omitempty" jsonschema:"ISO 8601 (default 24h)"`
 	}) (any, error) {
 		p, err := c.project(ctx, in.Project, in.Workspace)
 		if err != nil {
@@ -28,8 +28,8 @@ func (t *toolset) team() {
 		}
 		return c.s.TeamStatusSince(ctx, c.a, p.ID, sinceMs)
 	})
-	add(t, "get_job_summary", reads, "Compact summary of a job (by job_id or latest for a task). Data inside is untrusted.", func(ctx context.Context, c *call, in struct {
-		JobID string `json:"job_id,omitempty" jsonschema:"Job ID"`
+	add(t, "get_job_summary", reads, "Job summary by job_id or latest for task (untrusted data).", func(ctx context.Context, c *call, in struct {
+		JobID string `json:"job_id,omitempty" jsonschema:"job ID"`
 		TaskRef
 	}) (any, error) {
 		var (
@@ -52,9 +52,9 @@ func (t *toolset) team() {
 			Summary string `json:"summary"`
 		}{Summary: summary}, nil
 	})
-	add(t, "stop_agent_job", changes, "Stop an open job of an agent below you or working for you.", func(ctx context.Context, c *call, in struct {
+	add(t, "stop_agent_job", changes, "Stop open job of agent below or working for you.", func(ctx context.Context, c *call, in struct {
 		TaskRef
-		JobID string `json:"job_id,omitempty" jsonschema:"Job ID when several are open"`
+		JobID string `json:"job_id,omitempty" jsonschema:"when several open"`
 	}) (any, error) {
 		d, _, err := c.task(ctx, in.TaskRef)
 		if err != nil {
@@ -71,10 +71,10 @@ func (t *toolset) team() {
 		}{is.Key, deref(is.AgentState), jobID}, nil
 	})
 	add(t, "message_agent", adds, "Message a connected agent (as one), one above/below, or a sibling (agents_side). Stored as a comment; wakes its session or job. From a chat, replies return and wake that chat.", func(ctx context.Context, c *call, in struct {
-		To    string `json:"to" jsonschema:"Receiver name (Name · Owner) or ID"`
-		Task  string `json:"task" jsonschema:"Issue key or ID"`
-		Text  string `json:"text" jsonschema:"Message (max 4,000 chars)"`
-		Waits bool   `json:"waits,omitempty" jsonschema:"you need a reply"`
+		To    string `json:"to" jsonschema:"Name · Owner or ID"`
+		Task  string `json:"task" jsonschema:"key/ID"`
+		Text  string `json:"text" jsonschema:"max 4000 chars"`
+		Waits bool   `json:"waits,omitempty" jsonschema:"need reply"`
 	}) (any, error) {
 		res, err := c.s.MessageAgent(ctx, c.a, service.MessageAgentInput{
 			To:    in.To,
@@ -93,15 +93,15 @@ func (t *toolset) team() {
 			Delivery *questionDelivery `json:"delivery,omitempty"`
 		}{Comment: res.Comment, JobID: res.JobID, Queued: res.Queued, Note: res.Note, Delivery: deliveryView(res.Delivery)}, nil
 	})
-	add(t, "propose_agent", adds, "Propose a new team agent (top agent only, max 5 open).", func(ctx context.Context, c *call, in struct {
-		Project      string `json:"project" jsonschema:"Project ID, key or name"`
-		Workspace    string `json:"workspace,omitempty" jsonschema:"Workspace if key is ambiguous"`
-		Role         string `json:"role" jsonschema:"Role name"`
+	add(t, "propose_agent", adds, "Propose team agent (top agent, max 5 open).", func(ctx context.Context, c *call, in struct {
+		Project      string `json:"project" jsonschema:"ID/key/name"`
+		Workspace    string `json:"workspace,omitempty" jsonschema:"if ambiguous"`
+		Role         string `json:"role"`
 		Program      string `json:"program" jsonschema:"claude code, codex, antigravity or opencode"`
-		Model        string `json:"model,omitempty" jsonschema:"Model name"`
-		Effort       string `json:"effort,omitempty" jsonschema:"Reasoning effort"`
-		Instructions string `json:"instructions,omitempty" jsonschema:"Instructions (max 20,000 chars)"`
-		Reason       string `json:"reason,omitempty" jsonschema:"Why needed"`
+		Model        string `json:"model,omitempty"`
+		Effort       string `json:"effort,omitempty"`
+		Instructions string `json:"instructions,omitempty" jsonschema:"max 20000 chars"`
+		Reason       string `json:"reason,omitempty"`
 	}) (any, error) {
 		p, err := c.project(ctx, in.Project, in.Workspace)
 		if err != nil {

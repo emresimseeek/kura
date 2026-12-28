@@ -36,11 +36,17 @@ func registerDiscussion(r *router) {
 }
 
 func registerComments(r *router) {
-	route(r, "GET", "/issues/{issue}/comments", "List issue comments", func(ctx context.Context, a service.Actor, in *IssuePath) ([]service.Comment, error) {
-		return r.s.Comments(ctx, a, in.Issue, "")
+	route(r, "GET", "/issues/{issue}/comments", "List issue comments", func(ctx context.Context, a service.Actor, in *struct {
+		IssuePath
+		service.CommentFilter
+	}) ([]service.Comment, error) {
+		return r.s.CommentsFiltered(ctx, a, in.Issue, "", in.CommentFilter)
 	})
-	route(r, "GET", "/pages/{id}/comments", "List page comments", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.Comment, error) {
-		return r.s.Comments(ctx, a, "", in.ID)
+	route(r, "GET", "/pages/{id}/comments", "List page comments", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		service.CommentFilter
+	}) ([]service.Comment, error) {
+		return r.s.CommentsFiltered(ctx, a, "", in.ID, in.CommentFilter)
 	})
 	route(r, "POST", "/issues/{issue}/comments", "Comment on an issue", func(ctx context.Context, a service.Actor, in *struct {
 		IssuePath
