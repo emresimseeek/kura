@@ -87,7 +87,27 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM question_receivers WHERE question_id = ?`, single.ID); n != 0 {
 			t.Fatalf("deduped single question wrote %d receiver rows", n)
 		}
+		singleAliceCh, stopSingleAlice := e.watchMailbox(alice.UserID)
+		singleBobCh, stopSingleBob := e.watchMailbox(bob.UserID)
 		must(e.WithdrawQuestion(ctx, aliceKey, single.ID))(t)
+		stopSingleAlice()
+		stopSingleBob()
+		for name, ch := range map[string]<-chan struct{}{"alice": singleAliceCh, "bob": singleBobCh} {
+			select {
+			case <-ch:
+			default:
+				t.Fatalf("withdraw of single-receiver question did not wake %s", name)
+			}
+		}
+		if ny := must(e.NeedsYou(ctx, bob, e.ws.ID))(t); len(ny.Questions) != 0 {
+			t.Fatalf("bob still has withdrawn single-receiver question in NeedsYou: %+v", ny.Questions)
+		}
+		if wq, _, err := e.OwnerWaitingQuestions(ctx, bobKey, e.ws.ID); err != nil || len(wq) != 0 {
+			t.Fatalf("bob still has withdrawn single-receiver question in OwnerWaitingQuestions: %+v (%v)", wq, err)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.kind = 'agent.withdrew' AND ev.new_value = ?`, single.ID); n != 0 {
+			t.Fatalf("expected 0 notifications for withdrawn single-receiver question, got %d", n)
+		}
 
 		// Ask standalone question to Bob and Carol; Dave is a third person.
 		q := must(e.AskProjectQuestion(ctx, aliceKey, e.p.ID, QuestionInput{Body: "Which harbour?", ToUserIDs: []string{bob.UserID, carolKey.UserID}}))(t)
@@ -459,12 +479,25 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 		}
 		must(e.AnswerOrAskBack(ctx, bob, qRemind.ID, "Done", false))(t)
 
-		// Withdraw ends it for all, tells each receiver, and keeps written texts.
+		// Withdraw ends it for all, wakes connected sessions without an inbox notification, and keeps written texts.
 		qW := must(e.AskProjectQuestion(ctx, aliceKey, e.p.ID, QuestionInput{Body: "Cancel me?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
 		must(e.AnswerOrAskBackAsAgent(ctx, bobKey, "", qW.ID, "Hold on?", false, "", true))(t)
+		aliceCh, stopAlice := e.watchMailbox(alice.UserID)
+		bobCh, stopBob := e.watchMailbox(bob.UserID)
+		carolCh, stopCarol := e.watchMailbox(carol.UserID)
 		w := must(e.WithdrawQuestion(ctx, aliceKey, qW.ID))(t)
+		stopAlice()
+		stopBob()
+		stopCarol()
 		if w.State != "withdrawn" || len(w.Texts) != 1 {
 			t.Fatalf("withdraw = %+v, want withdrawn keeping 1 text", w)
+		}
+		for name, ch := range map[string]<-chan struct{}{"alice": aliceCh, "bob": bobCh, "carol": carolCh} {
+			select {
+			case <-ch:
+			default:
+				t.Fatalf("withdraw of multi-receiver question did not wake %s", name)
+			}
 		}
 		for _, pair := range []struct{ user, key Actor }{{bob, bobKey}, {carol, carolKey}} {
 			if ny := must(e.NeedsYou(ctx, pair.user, e.ws.ID))(t); len(ny.Questions) != 0 {
@@ -476,6 +509,9 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 		}
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'agent.withdrew' AND new_value = ?`, qW.ID); n != 1 {
 			t.Fatalf("expected 1 agent.withdrew event, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.kind = 'agent.withdrew' AND ev.new_value = ?`, qW.ID); n != 0 {
+			t.Fatalf("expected 0 notifications for withdrawn multi-receiver question, got %d", n)
 		}
 
 		// Deleted receiver: answer and row survive with NULL user_id/answered_by, and the remaining receiver can still read/answer.

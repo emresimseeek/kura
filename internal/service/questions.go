@@ -2245,7 +2245,6 @@ func (s *Service) WithdrawQuestion(ctx context.Context, a Actor, id string) (Que
 			if err := s.record(ctx, q, a, Event{
 				WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
 				Kind: "agent.withdrew", NewValue: &x.ID,
-				Tell: uniqueNonEmpty(receivers),
 			}); err != nil {
 				return err
 			}
