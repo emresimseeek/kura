@@ -2428,7 +2428,7 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 				s.wake.signalSession(winner.ConnectionID, winner.SessionID)
 				continue
 			}
-			still, err := isMailboxItemStillWaiting(ctx, tx, c.waiting)
+			still, err := isMailboxItemStillWaitingFor(ctx, tx, wa.OwnerID, c.waiting)
 			if err != nil {
 				return err
 			}

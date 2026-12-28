@@ -626,6 +626,18 @@ export const details: Record<string, string> = {
   "A plan can only have one receiver": "Bir planın yalnızca bir alıcısı olabilir",
   "A question with several receivers cannot be passed on. Answer it, or ask the new person":
     "Birden fazla alıcısı olan bir soru aktarılamaz. Yanıtlayın veya yeni kişiye sorun",
+  "wait_for must be one or all": "wait_for one ya da all olmalı",
+  "A plan can only wait for one receiver": "Bir plan yalnızca bir alıcıyı bekleyebilir",
+  "You have already answered this question. Use note to add news":
+    "Bu soruyu zaten yanıtladın. Ek bilgi için note kullan",
+  "Waiting for {x}. Write a comment on the issue instead":
+    "{x} bekleniyor. Bunun yerine issue'ya yorum yaz",
+  "Waiting for {x}. Use note to add news instead":
+    "{x} bekleniyor. Bunun yerine ek bilgi için note kullan",
+  "No receiver is left to answer. Withdraw the question or write a comment on the issue instead":
+    "Yanıtlayacak alıcı kalmadı. Soruyu geri çek ya da bunun yerine issue'ya yorum yaz",
+  "No receiver is left to answer. Withdraw the question instead":
+    "Yanıtlayacak alıcı kalmadı. Bunun yerine soruyu geri çek",
   "{x}: The named person cannot answer in this project":
     "{x}: Belirtilen kişi bu projede yanıt veremez",
   "{x}: The named person is disabled": "{x}: Belirtilen kişi devre dışı",

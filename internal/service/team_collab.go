@@ -459,7 +459,7 @@ func (s *Service) TeamStatusSince(ctx context.Context, a Actor, projectID string
 			LEFT JOIN question_receivers qr ON qr.question_id = q.id AND qr.user_id = u.id
 			WHERE q.id IN (?)
 				AND u.kind = 'human' AND u.disabled_at IS NULL AND `+levelSQL+` > 1
-				AND `+questionMatchesReceiverSQL("q", "u.id")+`
+				AND `+questionWaitsForReceiverSQL("q", "u.id")+`
 			ORDER BY q.id, COALESCE(qr.position, 0), u.name`, uniqueNonEmpty(qIDs)); err != nil {
 			return TeamStatusResult{}, err
 		}

@@ -5618,7 +5618,7 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 
 func jobReason(n *notice) string {
 	switch n.Event.Kind {
-	case "agent.answered", "question.asked_back":
+	case "agent.answered", "question.asked_back", "question.answered", "question.corrected":
 		return "answered"
 	case "agent.assigned":
 		return "assigned"
@@ -5824,7 +5824,7 @@ func waitsForOwner(ctx context.Context, q *store.Q, ownerID string, p Project, x
 		return err == nil && lvl >= canWrite, err
 	}
 	if x.IssueID == nil {
-		if !slices.Contains(questionReceivers(x), ownerID) {
+		if !slices.Contains(unansweredReceivers(x), ownerID) {
 			return false, nil
 		}
 		lvl, err := actorProjectLevel(ctx, q, ownerID, p.ID)
