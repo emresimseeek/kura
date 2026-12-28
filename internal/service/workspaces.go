@@ -449,7 +449,7 @@ func (s *Service) attachMemberReach(ctx context.Context, q *store.Q, workspaceID
 	if len(agentIDs) == 0 {
 		return nil
 	}
-	reachByUser, err := s.connectionReach(ctx, q, agentIDs, workspaceID, "", s.clock().UnixMilli())
+	reachByUser, err := s.connectionReach(ctx, q, agentIDs, workspaceID, "", nil, s.clock().UnixMilli())
 	if err != nil {
 		return err
 	}
