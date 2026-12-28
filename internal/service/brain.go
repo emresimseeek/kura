@@ -731,12 +731,26 @@ func composeJobPrompt(ctx context.Context, q *store.Q, j AgentJob, is Issue, p P
 		}
 	} else if j.Reason == jobReasonReview {
 		if p.AgentsMerge == mergeTopAgent && p.AgentsRights == rightsFull && j.AgentID != nil {
-			top, tErr := isTopTeamAgent(ctx, q, p.ID, *j.AgentID)
-			if tErr != nil {
-				return "", stats, tErr
+			headSHA := j.HeadSHA
+			if headSHA == "" {
+				var hErr error
+				headSHA, _, hErr = currentIssueHeadSHA(ctx, q, is.ID)
+				if hErr != nil {
+					return "", stats, hErr
+				}
 			}
-			if top {
-				taskB.WriteString("\nAfter submitting verdict \"ok\", call merge_pull_request with task_id " + issueK + ". If it refuses, write the refusal on the issue word for word (create_task_comment).")
+			leadMain, _, eligible, eErr := eligibleTopAgentForMerge(ctx, q, p, is, headSHA)
+			if eErr != nil {
+				return "", stats, eErr
+			}
+			if eligible {
+				reviewerMain, mErr := mainAgent(ctx, q, *j.AgentID)
+				if mErr != nil {
+					return "", stats, mErr
+				}
+				if reviewerMain == leadMain {
+					taskB.WriteString("\nAfter submitting verdict \"ok\", call merge_pull_request with task_id " + issueK + ". If it refuses, write the refusal on the issue word for word (create_task_comment).")
+				}
 			}
 		}
 		if p.AgentsBuild && p.AgentsBrowser {

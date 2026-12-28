@@ -552,3 +552,96 @@ func TestReviewStaysReviewAfterMoveToAnotherRunner(t *testing.T) {
 		}
 	})
 }
+
+func TestMergeStaysMergeOnLimitAndInterruption(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("merge-a", worksForOwner)
+		cB := must(e.CreateRunnerCode(ctx, e.owner))(t)
+		rB := must(e.PairRunner(ctx, PairRunnerInput{Code: cB.Code, Name: "merge-b", Version: "2.2.0"}, "192.0.2.2"))(t)
+		raB := must(e.RunnerActor(ctx, rB.Token, "192.0.2.2"))(t)
+		progs := map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}}
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{RunnerID: &f.runner.ID, Program: "codex", Enabled: true}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights: ptr(rightsFull),
+			AgentsMerge:  ptr(mergeTopAgent),
+		}))(t)
+		// Explicit duty=works ensures read-only comes from reason=merge, not from dividing duty.
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID, Duty: dutyWorks}))(t)
+
+		is := e.issue("Merge me", IssueInput{StatusID: ptr(e.p.status("In Review"))})
+		mergeJobID := store.NewID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'merge', TRUE, 'queued', 0, '', ?)`,
+			mergeJobID, f.bot.UserID, is.ID, e.p.ID, f.runner.ID, f.now.UnixMilli())
+
+		checkMergeJob := func(stage string, j RunnerJob) {
+			t.Helper()
+			if j.Reason != jobReasonMerge {
+				t.Fatalf("%s: expected reason=%q, got %q", stage, jobReasonMerge, j.Reason)
+			}
+			if !j.Project.ReadOnly {
+				t.Fatalf("%s: expected read-only merge job", stage)
+			}
+			if !strings.Contains(j.Prompt, "merge_pull_request") || strings.Contains(j.Prompt, "You have a job on issue") {
+				t.Fatalf("%s: unexpected merge prompt:\n%s", stage, j.Prompt)
+			}
+		}
+
+		// Initial handoff.
+		p := must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-1", Programs: progs, Free: 1}))(t)
+		if len(p.Jobs) != 1 || p.Jobs[0].ID != mergeJobID {
+			t.Fatalf("expected merge job, got %+v", p.Jobs)
+		}
+		j := p.Jobs[0]
+		checkMergeJob("initial", j)
+		must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-1", Programs: progs, Running: []RunnerRunningRef{{Job: j.ID, Attempt: j.Attempt}},
+		}))(t)
+
+		// Usage limit keeps reason=merge, ignores_blockers, read-only, and merge prompt.
+		e.ok(e.RunnerEnd(ctx, f.ra, j.ID, RunnerEndInput{Attempt: j.Attempt, Outcome: "limit", Detail: "limit"}))
+		if got := must(e.Job(ctx, e.owner, j.ID))(t); got.State != jobQueued || got.Reason != jobReasonMerge {
+			t.Fatalf("after limit: state=%s reason=%s", got.State, got.Reason)
+		}
+		f.now = f.now.Add(3 * time.Hour)
+		p = must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-1", Programs: progs, Free: 1}))(t)
+		if len(p.Jobs) != 1 {
+			t.Fatalf("expected merge job after limit, got %+v", p.Jobs)
+		}
+		j = p.Jobs[0]
+		checkMergeJob("after limit", j)
+		must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-1", Programs: progs, Running: []RunnerRunningRef{{Job: j.ID, Attempt: j.Attempt}},
+		}))(t)
+
+		// Runner interruption keeps reason=merge, read-only, and merge prompt.
+		must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-2", Programs: progs}))(t)
+		if got := must(e.Job(ctx, e.owner, j.ID))(t); got.State != jobQueued || got.Reason != jobReasonMerge {
+			t.Fatalf("after interruption: state=%s reason=%s", got.State, got.Reason)
+		}
+		p = must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-2", Programs: progs, Free: 1}))(t)
+		if len(p.Jobs) != 1 {
+			t.Fatalf("expected merge job after interruption, got %+v", p.Jobs)
+		}
+		j = p.Jobs[0]
+		checkMergeJob("after interruption", j)
+		must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-2", Programs: progs, Running: []RunnerRunningRef{{Job: j.ID, Attempt: j.Attempt}},
+		}))(t)
+
+		// Moving to another runner keeps reason=merge, read-only, and merge prompt.
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &rB.Runner.ID, Program: "codex", WorksFor: worksForOwner, Enabled: true, StopRunning: ptr(true),
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, j.ID, RunnerEndInput{Attempt: j.Attempt, Outcome: "stopped", Detail: "move"}))
+		if got := must(e.Job(ctx, e.owner, j.ID))(t); got.State != jobQueued || got.Reason != jobReasonMerge || deref(got.RunnerID) != rB.Runner.ID {
+			t.Fatalf("after move: %+v", got)
+		}
+		pB := must(e.PollRunner(ctx, raB, RunnerPollInput{Instance: "inst-b1", Version: "2.2.0", Programs: progs, Free: 1}))(t)
+		if len(pB.Jobs) != 1 {
+			t.Fatalf("expected merge job on B, got %+v", pB.Jobs)
+		}
+		checkMergeJob("after move", pB.Jobs[0])
+	})
+}

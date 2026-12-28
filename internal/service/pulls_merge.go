@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -863,7 +864,7 @@ func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, 
 	return nil
 }
 
-func (s *Service) eligibleTopAgentForMerge(ctx context.Context, q *store.Q, p Project, is Issue, headSHA string) (string, AgentSetup, bool, error) {
+func eligibleTopAgentForMerge(ctx context.Context, q *store.Q, p Project, is Issue, headSHA string) (string, AgentSetup, bool, error) {
 	authorMain, worked, err := authorOfIssueWork(ctx, q, is, headSHA)
 	if err != nil || authorMain == "" {
 		return "", AgentSetup{}, false, err
@@ -926,13 +927,64 @@ func (s *Service) eligibleTopAgentForMerge(ctx context.Context, q *store.Q, p Pr
 	return leadMain, setup, true, nil
 }
 
+func hasApprovedReview(ctx context.Context, q *store.Q, issueID, headSHA, okValidForHead string) (bool, error) {
+	var latestRev struct {
+		Verdict string `db:"verdict"`
+		HeadSHA string `db:"head_sha"`
+	}
+	err := q.Get(ctx, &latestRev, `SELECT verdict, head_sha FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, issueID)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return latestRev.Verdict == "ok" &&
+		(latestRev.HeadSHA == headSHA || (okValidForHead != "" && latestRev.HeadSHA == okValidForHead)), nil
+}
+
+func isPassingMergeFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if kind := github.KindOf(err); kind != 0 {
+		return kind == github.Down || kind == github.Limited
+	}
+	if e, ok := errors.AsType[*Error](err); ok {
+		return e.Code == "git_down" || e.Code == "git_limited"
+	}
+	return false
+}
+
+func mergeWakeFailureReason(err error) string {
+	if ge, ok := errors.AsType[*github.Error](err); ok {
+		err = gitProblem(ge)
+	}
+	if e, ok := errors.AsType[*Error](err); ok {
+		return e.Message
+	}
+	return err.Error()
+}
+
+func (s *Service) mergeWakeHeadForJob(ctx context.Context, jobID, repoID string, prNumber int64) string {
+	var head string
+	if jobID != "" {
+		if err := s.DB.Q().Get(ctx, &head, `SELECT head_sha FROM agent_merge_wakes WHERE job_id = ? AND repo_id = ? AND pr_number = ? LIMIT 1`, jobID, repoID, prNumber); err == nil && head != "" {
+			return head
+		}
+	}
+	_ = s.DB.Q().Get(ctx, &head, `SELECT COALESCE(head, '') FROM git_changes WHERE repo_id = ? AND number = ?`, repoID, prNumber)
+	return head
+}
+
 func (s *Service) recordMergeWakeRefusal(ctx context.Context, repoID string, prNumber int64, headSHA, reason string) error {
 	if headSHA == "" {
 		return nil
 	}
 	now := s.clock().UnixMilli()
 	return s.DB.Q().Exec(ctx, `UPDATE agent_merge_wakes SET refused_reason = ?, refused_at = ?, updated_at = ?
-		WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND attempts = 1 AND refused_at IS NULL`,
+		WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND attempts = 1 AND refused_at IS NULL
+			AND NOT EXISTS (SELECT 1 FROM agent_pulls ap WHERE ap.repo_id = agent_merge_wakes.repo_id AND ap.pr_number = agent_merge_wakes.pr_number AND ap.merge_refused_head = agent_merge_wakes.head_sha)`,
 		cutRunes(reason, 300), now, now, repoID, prNumber, headSHA)
 }
 
@@ -976,6 +1028,9 @@ func (s *Service) askGitRepoIfMergePending(ctx context.Context, q *store.Q, proj
 func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Project, is Issue, pr github.PullDetail, hasAnyChecks, isGreen, checksKnown bool, okValidForHead string) error {
 	if p.AgentsMerge != mergeTopAgent || p.AgentsRights != rightsFull || !p.AgentsRun || p.ArchivedAt != nil {
 		return nil
+	}
+	if approved, err := hasApprovedReview(ctx, s.DB.Q(), is.ID, pr.Head, okValidForHead); err != nil || !approved {
+		return err
 	}
 	ok, _, _, err := s.checkPullMergeConditions(ctx, s.DB.Q(), nil, p, is, v.repo.ID, v.repo.branch(), pr, hasAnyChecks, isGreen, checksKnown, okValidForHead)
 	if err != nil || !ok {
@@ -1026,11 +1081,14 @@ func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Proje
 		if chState.State != github.Open || chState.Fork || deref(chState.Head) != pr.Head {
 			return nil
 		}
+		if approved, err := hasApprovedReview(ctx, q, liveIs.ID, pr.Head, okValidForHead); err != nil || !approved {
+			return err
+		}
 		ok, _, _, err := s.checkPullMergeConditions(ctx, q, nil, liveP, liveIs, v.repo.ID, v.repo.branch(), pr, hasAnyChecks, isGreen, checksKnown, okValidForHead)
 		if err != nil || !ok {
 			return err
 		}
-		leadMain, setup, eligible, err := s.eligibleTopAgentForMerge(ctx, q, liveP, liveIs, pr.Head)
+		leadMain, setup, eligible, err := eligibleTopAgentForMerge(ctx, q, liveP, liveIs, pr.Head)
 		if err != nil || !eligible {
 			return err
 		}
@@ -1182,10 +1240,22 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 	}
 	readClient, err := s.gitClient(ctx, *repo.AccountID)
 	if err != nil {
+		if isPassingMergeFailure(err) {
+			head := s.mergeWakeHeadForJob(ctx, a.JobID, repo.ID, prNum)
+			if rErr := s.recordMergeWakeRefusal(ctx, repo.ID, prNum, head, mergeWakeFailureReason(err)); rErr != nil {
+				s.Log.Warn("failed to record merge wake refusal", "repo", repo.Name, "pr", prNum, "err", rErr)
+			}
+		}
 		return MergePullResult{}, gitProblem(err)
 	}
 	pr, err := readClient.Pull(ctx, repo.Name, prNum)
 	if err != nil {
+		if isPassingMergeFailure(err) {
+			head := s.mergeWakeHeadForJob(ctx, a.JobID, repo.ID, prNum)
+			if rErr := s.recordMergeWakeRefusal(ctx, repo.ID, prNum, head, mergeWakeFailureReason(err)); rErr != nil {
+				s.Log.Warn("failed to record merge wake refusal", "repo", repo.Name, "pr", prNum, "err", rErr)
+			}
+		}
 		return MergePullResult{}, s.asked(ctx, *repo.AccountID, err)
 	}
 
@@ -1264,6 +1334,11 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 	}
 	res, merged, err := s.claimAndMergePull(ctx, a, mergeTopAgent, p, is, repo, pr)
 	if err != nil {
+		if isPassingMergeFailure(err) {
+			if rErr := s.recordMergeWakeRefusal(ctx, repo.ID, pr.Number, pr.Head, mergeWakeFailureReason(err)); rErr != nil {
+				s.Log.Warn("failed to record merge wake refusal", "repo", repo.Name, "pr", pr.Number, "err", rErr)
+			}
+		}
 		return MergePullResult{}, err
 	}
 	if !merged {
