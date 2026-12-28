@@ -1,13 +1,15 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { Suspense } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MemberUser, Project, Question } from "@/api/types";
+import type { Conversation, MemberUser, Project, Question } from "@/api/types";
 import { setLocale } from "@/i18n";
-import { makeAccount, makeProject, makeUser } from "@/test/fixtures";
+import { clearDrafts } from "@/lib/drafts";
+import { instance, makeAccount, makeProject, makeUser, makeWorkspace } from "@/test/fixtures";
 import { mockApi } from "@/test/mock-api";
-import { renderWithClient } from "@/test/render";
+import { renderApp, renderWithClient } from "@/test/render";
 import { ConversationDetailPane, questionDeliveryText } from "./conversation-detail";
-import { formatReceiverNames } from "./conversation-list";
+import { ConversationListPane } from "./conversation-list";
 
 describe("questionDeliveryText", () => {
   const now = Date.UTC(2026, 11, 27, 12, 0, 0);
@@ -240,12 +242,221 @@ describe("multi-receiver conversations", () => {
   });
 
   afterEach(() => {
+    clearDrafts();
     setLocale("en");
   });
 
-  it("formats receiver names with +N when there are more than two", () => {
-    expect(formatReceiverNames([nora.id, mia.id], findUser)).toBe("Nora, Mia");
-    expect(formatReceiverNames([nora.id, mia.id, alex.id, sam.id], findUser)).toBe("Nora, Mia +2");
+  it("renders ConversationListPane rows with 2 and more than 2 to_ids", () => {
+    const qTwo = makeMultiQuestion({ id: "q-two", body: "Two receivers?" });
+    const qFour = makeMultiQuestion({ id: "q-four", body: "Four receivers?" });
+    const items: Conversation[] = [
+      {
+        id: qTwo.id,
+        type: "question",
+        question: qTwo,
+        issue: null,
+        project_id: project.id,
+        from_id: bot.id,
+        to_id: nora.id,
+        to_ids: [nora.id, mia.id],
+        text: qTwo.body,
+        waits_since: qTwo.created_at,
+        last_at: qTwo.created_at,
+      },
+      {
+        id: qFour.id,
+        type: "question",
+        question: qFour,
+        issue: null,
+        project_id: project.id,
+        from_id: bot.id,
+        to_id: nora.id,
+        to_ids: [nora.id, mia.id, alex.id, sam.id],
+        text: qFour.body,
+        waits_since: qFour.created_at,
+        last_at: qFour.created_at,
+      },
+    ];
+    renderWithClient(
+      <ConversationListPane
+        tabs={["you", "others", "finished"]}
+        tab="you"
+        onTabChange={vi.fn()}
+        counts={{ you: 2, others: 0 }}
+        items={items}
+        selectedId={undefined}
+        onSelect={vi.fn()}
+        findUser={findUser}
+        projectsById={projectsById}
+        filtered={false}
+        onClearFilters={vi.fn()}
+        isPending={false}
+        isError={false}
+        error={null}
+        onRetry={vi.fn()}
+        hasNextPage={false}
+        isFetchingNextPage={false}
+        onLoadMore={vi.fn()}
+      />,
+    );
+
+    const rowTwo = screen.getByRole("button", { name: /Two receivers\?/ });
+    expect(within(rowTwo).getByText("Helper · Alex → Nora, Mia")).toBeInTheDocument();
+    expect(within(rowTwo).queryByText(/^\+\d+$/)).not.toBeInTheDocument();
+
+    const rowFour = screen.getByRole("button", { name: /Four receivers\?/ });
+    const names = within(rowFour).getByText("Helper · Alex → Nora, Mia");
+    const overflow = within(rowFour).getByText("+2");
+    expect(names).toHaveClass("truncate");
+    expect(overflow).toHaveClass("shrink-0");
+    expect(names).not.toContainElement(overflow);
+  });
+
+  it("stays on a multi-receiver question after ask-back and keeps a later draft if another receiver settles it", async () => {
+    const q1 = makeMultiQuestion({
+      id: "q-multi-1",
+      body: "First multi question?",
+      wait_for: "one",
+      receivers: [
+        {
+          user_id: nora.id,
+          seen_at: 1000,
+          seen_by: nora.id,
+          answer: null,
+          answered_by: null,
+          answered_at: null,
+          comment_id: null,
+        },
+        {
+          user_id: mia.id,
+          seen_at: null,
+          seen_by: null,
+          answer: null,
+          answered_by: null,
+          answered_at: null,
+          comment_id: null,
+        },
+      ],
+    });
+    const q2 = makeMultiQuestion({
+      id: "q-multi-2",
+      body: "Second multi question?",
+      wait_for: "one",
+    });
+    const q1Settled: Question = {
+      ...q1,
+      state: "answered",
+      answer: "Yes",
+      answered_by: mia.id,
+      closed_at: 4000,
+      receivers: [
+        q1.receivers?.[0] ?? {
+          user_id: nora.id,
+          seen_at: 1000,
+          seen_by: nora.id,
+          answer: null,
+          answered_by: null,
+          answered_at: null,
+          comment_id: null,
+        },
+        {
+          user_id: mia.id,
+          seen_at: 3500,
+          seen_by: mia.id,
+          answer: "Yes",
+          answered_by: mia.id,
+          answered_at: 4000,
+          comment_id: null,
+        },
+      ],
+    };
+    let q1Current = q1;
+    let q1Open = true;
+    const itemOf = (q: Question): Conversation => ({
+      id: q.id,
+      type: "question",
+      question: q,
+      issue: null,
+      project_id: project.id,
+      from_id: bot.id,
+      to_id: nora.id,
+      to_ids: [nora.id, mia.id],
+      text: q.body,
+      waits_since: q.created_at,
+      last_at: q.created_at,
+    });
+    const calls = mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ id: nora.id, name: nora.name }),
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [project],
+      "GET /workspaces/workspace-1/people": allUsers,
+      "GET /workspaces/workspace-1/members": memberPayload,
+      "GET /workspaces/workspace-1/conversations": () => ({
+        items: q1Open ? [itemOf(q1Current), itemOf(q2)] : [itemOf(q2)],
+        counts: { you: q1Open ? 2 : 1, others: 0 },
+        next: null,
+      }),
+      "GET /questions/q-multi-1": () => q1Current,
+      "GET /questions/q-multi-2": q2,
+      "POST /questions/q-multi-1/answer": () => {
+        q1Current = {
+          ...q1Current,
+          texts: [
+            {
+              id: "t-ask-back",
+              question_id: q1.id,
+              author_id: nora.id,
+              imported_name: null,
+              body: "Which environment?",
+              created_at: 2000,
+            },
+          ],
+        };
+        return q1Current;
+      },
+    });
+
+    const user = userEvent.setup();
+    const { queryClient } = renderApp("/w/acme/conversations?id=q-multi-1");
+    const input = await screen.findByLabelText("Or in your own words");
+    await user.type(input, "Which environment?");
+    await user.click(screen.getByRole("button", { name: "Ask back" }));
+
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (call) =>
+            call.method === "POST" &&
+            call.path === "/questions/q-multi-1/answer" &&
+            JSON.stringify(call.body) ===
+              JSON.stringify({ answer: "Which environment?", ask_back: true }),
+        ),
+      ).toBe(true);
+    });
+    // Must stay on q-multi-1 instead of moving to q-multi-2.
+    expect(await screen.findByText("Which environment?")).toBeInTheDocument();
+    expect(screen.getByLabelText("Or in your own words")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Second multi question?" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Second multi question?", { selector: "p" })).not.toBeInTheDocument();
+
+    const nextInput = screen.getByLabelText("Or in your own words");
+    await user.type(nextInput, "Use EU tonight");
+
+    q1Open = false;
+    q1Current = q1Settled;
+    await queryClient.invalidateQueries({
+      queryKey: ["workspace", "workspace-1", "conversations"],
+    });
+    await queryClient.invalidateQueries({ queryKey: ["question", "q-multi-1"] });
+
+    expect(
+      await screen.findByText("This question changed while you were writing. Your text is kept:"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Use EU tonight")).toBeInTheDocument();
+    expect(screen.getByText("Yes")).toBeInTheDocument();
   });
 
   it("shows the note form (and no answer form) to a second receiver who already answered", async () => {

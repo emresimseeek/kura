@@ -174,6 +174,31 @@ export function useQuestionPerspective(
       ? Boolean(askerOwner && myReceiver && askerOwner === account.id)
       : Boolean(askerOwner && toUser && askerOwner === toUser && toUser === account.id);
     const isAskerSide = Boolean(askerOwner && askerOwner === account.id);
+    // Match repliesForAsker on the server: when the asking agent's owner is not a receiver
+    // and the newest follow-up text came from outside the asking side, sending stores a reply.
+    const multiAskerReply = (() => {
+      if (
+        !isMulti ||
+        question.state !== "open" ||
+        !askerOwner ||
+        receivers.some((r) => r.user_id === askerOwner) ||
+        !isAskerSide ||
+        !question.texts?.length
+      ) {
+        return false;
+      }
+      let latest = question.texts[0];
+      if (!latest) return false;
+      for (const entry of question.texts) {
+        if (
+          entry.created_at > latest.created_at ||
+          (entry.created_at === latest.created_at && entry.id > latest.id)
+        ) {
+          latest = entry;
+        }
+      }
+      return ownerOf(latest.author_id) !== askerOwner;
+    })();
 
     let canAnswer = false;
     if (writable && question.state === "open" && question.kind === "question") {
@@ -185,8 +210,10 @@ export function useQuestionPerspective(
       else canAnswer = true;
     }
 
-    const answerMode: "answer" | "reply" = waitsForAsker && !isOwnAgentToMe ? "reply" : "answer";
-    const canAskBack = canAnswer && !waitsForAsker && Boolean(question.asked_by);
+    const answerMode: "answer" | "reply" =
+      multiAskerReply || (waitsForAsker && !isOwnAgentToMe) ? "reply" : "answer";
+    const canAskBack =
+      canAnswer && !waitsForAsker && !multiAskerReply && Boolean(question.asked_by);
     const canAddNote =
       writable &&
       question.kind === "question" &&
@@ -373,7 +400,7 @@ function QuestionReceiversList({
   answerLayout?: "default" | "conversation";
   correcting?: boolean;
   correctionSeed?: string | null;
-  onCorrectingChange?: (open: boolean, seed: string | null) => void;
+  onCorrectingChange?: (open: boolean, seed: string | null, dismissed?: boolean) => void;
   className?: string;
 }) {
   const [localCorrecting, setLocalCorrecting] = useState(false);
@@ -384,9 +411,9 @@ function QuestionReceiversList({
   const waitAll = isWaitForAll(question);
   const correcting = controlledCorrecting ?? localCorrecting;
   const correctionSeed = controlledSeed !== undefined ? controlledSeed : localSeed;
-  const setCorrecting = (open: boolean, seed: string | null = null) => {
+  const setCorrecting = (open: boolean, seed: string | null = null, dismissed = false) => {
     if (onCorrectingChange) {
-      onCorrectingChange(open, seed);
+      onCorrectingChange(open, seed, dismissed);
     } else {
       setLocalCorrecting(open);
       setLocalSeed(seed);
@@ -447,7 +474,9 @@ function QuestionReceiversList({
           if (seenPart) statusParts.push(seenPart);
         }
 
-        const allowRowCorrect = waitAll && isMine && hasAnswer && canCorrect;
+        const isMyAnsweredWaitAll = waitAll && isMine && hasAnswer;
+        const allowRowCorrect = isMyAnsweredWaitAll && canCorrect;
+        const showRowDraft = isMyAnsweredWaitAll && question.state === "open";
 
         return (
           <li
@@ -503,9 +532,9 @@ function QuestionReceiversList({
                 <Markdown value={receiver.answer ?? ""} workspaceId={workspaceId} />
               </div>
             )}
-            {allowRowCorrect && (
-              <div className="grid min-w-0 gap-2 pl-5">
-                {correcting ? (
+            {(showRowDraft || allowRowCorrect) && (
+              <div className="grid min-w-0 gap-2 pl-5 empty:hidden">
+                {allowRowCorrect && correcting ? (
                   <Answers
                     key={`correct.${question.id}.${correctionSeed ?? ""}`}
                     question={question}
@@ -513,30 +542,34 @@ function QuestionReceiversList({
                     layout={answerLayout}
                     initialText={correctionSeed ?? undefined}
                     draftKey={correctionSeed !== null ? `answer.${question.id}` : undefined}
-                    onCancel={() => setCorrecting(false, null)}
-                    onSuccess={() => setCorrecting(false, null)}
+                    onCancel={() => setCorrecting(false, null, true)}
+                    onSuccess={() => setCorrecting(false, null, false)}
                   />
                 ) : (
                   <>
-                    {question.state === "open" && (
+                    {showRowDraft && (
                       <KeptDraftNotice
                         questionId={question.id}
-                        canCorrect={canCorrect}
-                        onUseAsCorrection={(draft) => setCorrecting(true, draft)}
+                        canCorrect={allowRowCorrect}
+                        onUseAsCorrection={
+                          allowRowCorrect ? (draft) => setCorrecting(true, draft) : undefined
+                        }
                       />
                     )}
-                    <div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        edge="start"
-                        className="text-muted-foreground"
-                        onClick={() => setCorrecting(true, null)}
-                      >
-                        {t("issues.question.correct")}
-                      </Button>
-                    </div>
+                    {allowRowCorrect && (
+                      <div>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          edge="start"
+                          className="text-muted-foreground"
+                          onClick={() => setCorrecting(true, null)}
+                        >
+                          {t("issues.question.correct")}
+                        </Button>
+                      </div>
+                    )}
                   </>
                 )}
               </div>
@@ -693,14 +726,16 @@ export function QuestionTexts({
 /** Keeps a person's unsent text visible when a question is answered or closed from elsewhere. */
 export function KeptDraftNotice({
   questionId,
+  draftKey,
   canCorrect = false,
   onUseAsCorrection,
 }: {
   questionId: string;
+  draftKey?: string;
   canCorrect?: boolean;
   onUseAsCorrection?: (draft: string) => void;
 }) {
-  const [draft, setDraft] = useDraft<string>(`answer.${questionId}`);
+  const [draft, setDraft] = useDraft<string>(draftKey ?? `answer.${questionId}`);
   if (!draft?.trim()) return null;
   return (
     <div role="status" className="grid min-w-0 gap-2 border-t pt-2 text-muted-foreground text-xs">
@@ -747,10 +782,24 @@ export function QuestionResult({
 }) {
   const [correcting, setCorrecting] = useState(false);
   const [correctionSeed, setCorrectionSeed] = useState<string | null>(null);
+  const [correctionDismissed, setCorrectionDismissed] = useState(false);
+  const [correctionDraft] = useDraft<string>(`correction.${question.id}`);
   const receivers = questionReceivers(question);
   const isMulti = receivers.length > 1;
   const waitAll = isWaitForAll(question);
   const hasReceiverAnswer = receivers.some((r) => r.answer !== null);
+  const hasCorrectionDraft = waitAll && Boolean(correctionDraft?.trim());
+  const effectiveCorrecting =
+    correcting || (hasCorrectionDraft && perspective.canCorrect && !correctionDismissed);
+  const hasMyAnsweredWaitAllRow =
+    waitAll &&
+    question.state === "open" &&
+    receivers.some((r) => r.user_id === perspective.meId && r.answer !== null);
+  const handleCorrectingChange = (open: boolean, seed: string | null, dismissed = false) => {
+    setCorrecting(open);
+    setCorrectionSeed(seed);
+    setCorrectionDismissed(dismissed);
+  };
 
   if (question.state === "answered") {
     if (isMulti) {
@@ -773,16 +822,9 @@ export function QuestionResult({
             meId={perspective.meId}
             canCorrect={perspective.canCorrect}
             answerLayout={answerLayout}
-            correcting={waitAll ? correcting : undefined}
+            correcting={waitAll ? effectiveCorrecting : undefined}
             correctionSeed={waitAll ? correctionSeed : undefined}
-            onCorrectingChange={
-              waitAll
-                ? (open, seed) => {
-                    setCorrecting(open);
-                    setCorrectionSeed(seed);
-                  }
-                : undefined
-            }
+            onCorrectingChange={waitAll ? handleCorrectingChange : undefined}
           />
           {!hasReceiverAnswer && question.answer && (
             <div className="min-w-0 wrap-anywhere">
@@ -790,15 +832,20 @@ export function QuestionResult({
             </div>
           )}
           {waitAll ? (
-            !correcting && (
-              <KeptDraftNotice
-                questionId={question.id}
-                canCorrect={perspective.canCorrect}
-                onUseAsCorrection={(draft) => {
-                  setCorrectionSeed(draft);
-                  setCorrecting(true);
-                }}
-              />
+            !effectiveCorrecting && (
+              <>
+                <KeptDraftNotice
+                  questionId={question.id}
+                  canCorrect={perspective.canCorrect}
+                  onUseAsCorrection={(draft) => handleCorrectingChange(true, draft, false)}
+                />
+                <KeptDraftNotice
+                  questionId={question.id}
+                  draftKey={`correction.${question.id}`}
+                  canCorrect={perspective.canCorrect}
+                  onUseAsCorrection={() => handleCorrectingChange(true, null, false)}
+                />
+              </>
             )
           ) : correcting ? (
             <Answers
@@ -926,10 +973,24 @@ export function QuestionResult({
           workspaceId={workspaceId}
           lookup={lookup}
           meId={perspective.meId}
+          canCorrect={perspective.canCorrect}
           answerLayout={answerLayout}
+          correcting={waitAll ? effectiveCorrecting : undefined}
+          correctionSeed={waitAll ? correctionSeed : undefined}
+          onCorrectingChange={waitAll ? handleCorrectingChange : undefined}
         />
       )}
-      <KeptDraftNotice questionId={question.id} />
+      {!hasMyAnsweredWaitAllRow && <KeptDraftNotice questionId={question.id} />}
+      {waitAll && !effectiveCorrecting && (
+        <KeptDraftNotice
+          questionId={question.id}
+          draftKey={`correction.${question.id}`}
+          canCorrect={perspective.canCorrect}
+          onUseAsCorrection={
+            perspective.canCorrect ? () => handleCorrectingChange(true, null, false) : undefined
+          }
+        />
+      )}
     </div>
   );
 }
@@ -1069,7 +1130,9 @@ export function PastQuestion({
   lookup: Lookup;
   writable: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [correctionDraft] = useDraft<string>(`correction.${question.id}`);
+  const hasCorrectionDraft = isWaitForAll(question) && Boolean(correctionDraft?.trim());
+  const [open, setOpen] = useState(hasCorrectionDraft);
   const textId = useId();
   const perspective = useQuestionPerspective(question, lookup.workspaceId, writable);
   const [before, after] = splitTexts(question);
@@ -1158,6 +1221,7 @@ export function Answers({
   onCancel?: () => void;
 }) {
   const { id, options } = question;
+  const isMulti = questionReceivers(question).length > 1;
   const waitAll = isWaitForAll(question);
   const fieldId = useId();
   const answer = useAnswerQuestion();
@@ -1174,13 +1238,15 @@ export function Answers({
     answer.error.code === "wrong_state";
 
   const send = (text: string, askBack: boolean, done: () => void) => {
-    onSend?.();
+    // On multi-receiver questions, asking back or replying keeps the question open for the sender.
+    const settles = !(askBack && isMulti);
+    if (settles) onSend?.();
     // The live update can take this form away before the answer arrives. The callbacks of mutate
     // would then never run, those of its promise do.
     answer.mutateAsync(askBack ? { id, answer: text, ask_back: true } : { id, answer: text }).then(
       () => {
         done();
-        onSuccess?.();
+        if (settles) onSuccess?.();
       },
       () => undefined, // The form shows the error of the mutation.
     );

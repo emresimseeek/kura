@@ -30,20 +30,19 @@ export function conversationSenderLabel(
   return personName(user);
 }
 
-export function formatReceiverNames(
+function formatReceiverParts(
   ids: readonly string[],
   findUser: (id: string | null | undefined) => MemberUser | undefined,
   maxShown = 2,
-): string {
-  const names = ids.map((id) => {
+): { names: string; overflow: number } {
+  const shown = ids.slice(0, maxShown).map((id) => {
     const user = findUser(id);
     return user ? personName(user) : t("common.unknownUser");
   });
-  if (names.length <= maxShown) return names.join(", ");
-  return t("conversations.list.moreReceivers", {
-    names: names.slice(0, maxShown).join(", "),
-    count: names.length - maxShown,
-  });
+  return {
+    names: shown.join(", "),
+    overflow: ids.length > maxShown ? ids.length - maxShown : 0,
+  };
 }
 
 export function conversationRowHeadline(item: Conversation): string {
@@ -184,16 +183,12 @@ export function ConversationListPane({
               const receiver = findUser(item.to_id);
               const senderName = conversationSenderLabel(sender, item.question?.imported_name);
               const receiverIds = item.to_ids && item.to_ids.length > 1 ? item.to_ids : undefined;
-              const receiverOverflow =
-                receiverIds && receiverIds.length > 2 ? receiverIds.length - 2 : 0;
-              const receiverName = receiverIds
-                ? receiverIds
-                    .slice(0, 2)
-                    .map((id) => {
-                      const u = findUser(id);
-                      return u ? personName(u) : t("common.unknownUser");
-                    })
-                    .join(", ")
+              const receiverParts = receiverIds
+                ? formatReceiverParts(receiverIds, findUser)
+                : undefined;
+              const receiverOverflow = receiverParts?.overflow ?? 0;
+              const receiverName = receiverParts
+                ? receiverParts.names
                 : receiver
                   ? personName(receiver)
                   : undefined;

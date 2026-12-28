@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { Question } from "@/api/types";
 import type { Lookup } from "@/features/issues/lookup";
 import { setLocale } from "@/i18n";
+import { clearDrafts, writeDraft } from "@/lib/drafts";
 import { makeAccount, makeUser } from "@/test/fixtures";
 import { mockApi, problem } from "@/test/mock-api";
 import { renderWithClient } from "@/test/render";
@@ -12,6 +13,7 @@ import {
   Answers,
   ForPersonLine,
   OpenQuestion,
+  PastQuestion,
   QuestionStateLine,
   QuestionTexts,
   useQuestionSeen,
@@ -142,6 +144,7 @@ function show(
 }
 
 afterEach(() => {
+  clearDrafts();
   setLocale("en");
 });
 
@@ -613,4 +616,277 @@ it("handles three wait_for all receivers: one answered, own answered with note a
     await screen.findByText("Bu soruyu yalnızca sorulan kişiler yanıtlayabilir."),
   ).toBeInTheDocument();
   expect(screen.getByRole("list", { name: "Alıcılar" })).toBeInTheDocument();
+});
+
+it("keeps a draft visible on an open wait_for all question answered by self elsewhere without a correction button", async () => {
+  setLocale("en");
+  const at = Date.UTC(2026, 0, 15, 10);
+  const q = makeQuestion({
+    id: "q-all-self-answered",
+    to_user_id: nora.id,
+    wait_for: "all",
+    receivers: [
+      {
+        user_id: nora.id,
+        seen_at: at - 60_000,
+        seen_by: nora.id,
+        answer: "EU from phone",
+        answered_by: nora.id,
+        answered_at: at,
+        comment_id: null,
+      },
+      {
+        user_id: mia.id,
+        seen_at: null,
+        seen_by: null,
+        answer: null,
+        answered_by: null,
+        answered_at: null,
+        comment_id: null,
+      },
+    ],
+  });
+  writeDraft(`${nora.id}.answer.${q.id}`, "Desktop draft");
+  mockApi({
+    "GET /me": makeAccount({ id: nora.id, name: nora.name }),
+    "GET /workspaces/ws-1/people": [...users.values()],
+    "GET /workspaces/ws-1/members": memberList,
+  });
+
+  renderWithClient(
+    <Suspense>
+      <OpenQuestion question={q} lookup={lookup} writable />
+    </Suspense>,
+  );
+
+  expect(await screen.findByText("EU from phone")).toBeInTheDocument();
+  expect(screen.getByLabelText("Add a message")).toBeInTheDocument();
+  expect(
+    screen.getByText("This question changed while you were writing. Your text is kept:"),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Desktop draft")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Discard draft" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Use as correction" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Correct answer" })).not.toBeInTheDocument();
+});
+
+it("preserves an in-progress wait_for all correction draft when the last receiver answers or closes", async () => {
+  setLocale("en");
+  const at = Date.UTC(2026, 0, 15, 10);
+  const r0 = {
+    user_id: nora.id,
+    seen_at: at - 60_000,
+    seen_by: nora.id,
+    answer: "EU from bot",
+    answered_by: noraAgent.id,
+    answered_at: at,
+    comment_id: null,
+  };
+  const openQ = makeQuestion({
+    id: "q-all-corr-draft",
+    issue_id: "issue-1",
+    to_user_id: nora.id,
+    wait_for: "all",
+    receivers: [
+      r0,
+      {
+        user_id: mia.id,
+        seen_at: null,
+        seen_by: null,
+        answer: null,
+        answered_by: null,
+        answered_at: null,
+        comment_id: null,
+      },
+    ],
+  });
+  const settledQ = makeQuestion({
+    ...openQ,
+    state: "answered",
+    answer: "US",
+    answered_by: mia.id,
+    closed_at: at + 60_000,
+    receivers: [
+      r0,
+      {
+        user_id: mia.id,
+        seen_at: at + 30_000,
+        seen_by: mia.id,
+        answer: "US",
+        answered_by: mia.id,
+        answered_at: at + 60_000,
+        comment_id: null,
+      },
+    ],
+  });
+  mockApi({
+    "GET /me": makeAccount({ id: nora.id, name: nora.name }),
+    "GET /workspaces/ws-1/people": [...users.values()],
+    "GET /workspaces/ws-1/members": memberList,
+  });
+
+  const user = userEvent.setup();
+  renderWithClient(
+    <Suspense>
+      <OpenQuestion question={openQ} lookup={lookup} writable />
+    </Suspense>,
+  );
+  await user.click(await screen.findByRole("button", { name: "Correct answer" }));
+  await user.type(screen.getByLabelText("Corrected answer"), "Actually US");
+
+  // Transition to PastQuestion once the last receiver answers.
+  cleanup();
+  mockApi({
+    "GET /me": makeAccount({ id: nora.id, name: nora.name }),
+    "GET /workspaces/ws-1/people": [...users.values()],
+    "GET /workspaces/ws-1/members": memberList,
+  });
+  renderWithClient(
+    <Suspense>
+      <PastQuestion question={settledQ} lookup={lookup} writable />
+    </Suspense>,
+  );
+  expect(await screen.findByLabelText("Corrected answer")).toHaveValue("Actually US");
+
+  // Cancelling keeps the draft visible via KeptDraftNotice and lets the user resume it.
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(
+    await screen.findByText("This question changed while you were writing. Your text is kept:"),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Actually US")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Use as correction" }));
+  expect(screen.getByLabelText("Corrected answer")).toHaveValue("Actually US");
+
+  // If the question instead closed while writing, PastQuestion expands and shows discard only.
+  cleanup();
+  mockApi({
+    "GET /me": makeAccount({ id: nora.id, name: nora.name }),
+    "GET /workspaces/ws-1/people": [...users.values()],
+    "GET /workspaces/ws-1/members": memberList,
+  });
+  renderWithClient(
+    <Suspense>
+      <PastQuestion
+        question={{
+          ...openQ,
+          state: "closed",
+          closed_reason: "issue_finished",
+          closed_at: at + 60_000,
+        }}
+        lookup={lookup}
+        writable
+      />
+    </Suspense>,
+  );
+  expect(await screen.findByText("Actually US")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Discard draft" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Use as correction" })).not.toBeInTheDocument();
+});
+
+it("shows reply mode to the asking agent's owner on a wait_for one issue question with an unanswered ask-back", async () => {
+  setLocale("en");
+  const baseReceivers = [
+    {
+      user_id: nora.id,
+      seen_at: 1_000,
+      seen_by: nora.id,
+      answer: null,
+      answered_by: null,
+      answered_at: null,
+      comment_id: null,
+    },
+    {
+      user_id: mia.id,
+      seen_at: null,
+      seen_by: null,
+      answer: null,
+      answered_by: null,
+      answered_at: null,
+      comment_id: null,
+    },
+  ];
+  const askedBack = makeQuestion({
+    id: "q-one-reply",
+    issue_id: "issue-1",
+    asked_by: lead.id,
+    to_user_id: nora.id,
+    wait_for: "one",
+    waits_for_asker: false,
+    receivers: baseReceivers,
+    texts: [
+      {
+        id: "t-1",
+        question_id: "q-one-reply",
+        author_id: nora.id,
+        imported_name: null,
+        body: "Which region is cheaper?",
+        created_at: 2_000,
+      },
+    ],
+  });
+  const calls = mockApi({
+    "GET /me": makeAccount({ id: alex.id, name: alex.name }),
+    "GET /workspaces/ws-1/people": [...users.values()],
+    "GET /workspaces/ws-1/members": memberList,
+    "POST /questions/q-one-reply/answer": askedBack,
+  });
+
+  const user = userEvent.setup();
+  renderWithClient(
+    <Suspense>
+      <OpenQuestion question={askedBack} lookup={lookup} writable />
+    </Suspense>,
+  );
+
+  const replyField = await screen.findByLabelText("Your reply");
+  expect(screen.queryByRole("button", { name: "EU" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "US" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ask back" })).not.toBeInTheDocument();
+
+  await user.type(replyField, "EU is cheaper");
+  await user.click(screen.getByRole("button", { name: "Reply" }));
+  await waitFor(() => {
+    expect(
+      calls.some(
+        (call) =>
+          call.method === "POST" &&
+          call.path === "/questions/q-one-reply/answer" &&
+          JSON.stringify(call.body) === JSON.stringify({ answer: "EU is cheaper", ask_back: true }),
+      ),
+    ).toBe(true);
+  });
+
+  // Once the asking side has replied, normal answer mode returns for the owner on an issue.
+  cleanup();
+  mockApi({
+    "GET /me": makeAccount({ id: alex.id, name: alex.name }),
+    "GET /workspaces/ws-1/people": [...users.values()],
+    "GET /workspaces/ws-1/members": memberList,
+  });
+  renderWithClient(
+    <Suspense>
+      <OpenQuestion
+        question={{
+          ...askedBack,
+          texts: [
+            ...(askedBack.texts ?? []),
+            {
+              id: "t-2",
+              question_id: "q-one-reply",
+              author_id: alex.id,
+              imported_name: null,
+              body: "EU is cheaper",
+              created_at: 3_000,
+            },
+          ],
+        }}
+        lookup={lookup}
+        writable
+      />
+    </Suspense>,
+  );
+  expect(await screen.findByRole("button", { name: "EU" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Answer" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Ask back" })).toBeInTheDocument();
 });
