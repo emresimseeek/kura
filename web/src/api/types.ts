@@ -3800,3 +3800,10 @@ export interface ConversationMessagesPage {
   agent_a: string | null;
   agent_b: string | null;
 }
+
+// Short links
+
+export interface ShortLink {
+  code: string;
+  url: string;
+}

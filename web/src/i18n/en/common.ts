@@ -19,6 +19,8 @@ export const common = {
   importedUser: "{name} (imported)",
   toasts: "Messages",
   copied: "Copied",
+  share: "Share",
+  linkCopied: "Link copied",
   copyFailed: "Could not copy. Select the text and copy it yourself.",
   agent: "Agent",
   program: "Connected program",

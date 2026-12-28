@@ -24,6 +24,10 @@ interface FrameBoxProps {
   tools?: ReactNode;
   /** Stands beside the content, such as the open issue. */
   aside?: ReactNode;
+  /** Thin activity bar rendered at the top of the content area. */
+  bar?: ReactNode;
+  /** Marks the content area as busy for screen readers. */
+  busy?: boolean;
   children: ReactNode;
 }
 
@@ -31,7 +35,7 @@ interface FrameBoxProps {
  * Sidebar, top bar and content, without what the buttons do. The window is the surface of the
  * sidebar, and the content lies on it as a panel with the same free room on all sides.
  */
-export function FrameBox({ sidebar, menu, tools, aside, children }: FrameBoxProps) {
+export function FrameBox({ sidebar, menu, tools, aside, bar, busy, children }: FrameBoxProps) {
   const open = sidebarOpen.use();
   const [breadcrumb, setBreadcrumb] = useState<HTMLElement | null>(null);
   const [actions, setActions] = useState<HTMLElement | null>(null);
@@ -72,9 +76,11 @@ export function FrameBox({ sidebar, menu, tools, aside, children }: FrameBoxProp
           <main
             id="content"
             tabIndex={-1}
+            aria-busy={busy || undefined}
             // A column that never scrolls: the fixed parts of a screen, then its ScrollArea.
             className="relative flex min-h-0 flex-1 flex-col overflow-clip rounded-none outline-none"
           >
+            {bar}
             {children}
           </main>
         </div>

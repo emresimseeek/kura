@@ -1,11 +1,15 @@
+import { useLocation } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 import { useIssues } from "@/api/issues";
 import { useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
 import type { Issue, ProjectDetail } from "@/api/types";
+import { ShareButton } from "@/components/share-button";
 import { GitHubWaiting } from "@/features/github-issues/box-line";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { currentSharePath } from "@/lib/short-link";
+import { hasAssigneeFilter, withoutAssigneeFilter } from "../assignee-faces";
 import { DisplayMenu, DisplaySwitch } from "../display-menu";
 import { IssueToolbar, useEpics } from "../filter-bar";
 import { hasFilters, useIssueFilters } from "../filters";
@@ -31,16 +35,26 @@ export default function ListRoute() {
   const workspace = useWorkspace();
   const project = useProject();
   const { filters, setFilters } = useIssueFilters();
+  const sharePath = useLocation({
+    select: (location) => currentSharePath(location.pathname, location.searchStr, ["issue"]),
+  });
   const groupBy = known(listGroup.use(), listGroupings);
   const sort = known(listSort.use(), projectSorts);
   const done = listDone.use();
   const [archived, setArchived] = useState(false);
 
+  const hasAssignee = hasAssigneeFilter(filters);
   const issues = useIssues(workspace.id, listQuery(project, filters, { sort, done, archived }));
+  const assigneeSource = useIssues(
+    workspace.id,
+    listQuery(project, withoutAssigneeFilter(filters), { sort, done, archived }),
+    { enabled: hasAssignee },
+  );
   const epics = useEpics(workspace.id, project).data?.items;
   const sprints = useSprints(project.sprints_enabled ? project.id : undefined).data;
   const projects = useMemo(() => [project], [project]);
   const items = issues.data?.items;
+  const assigneeItems = hasAssignee ? (assigneeSource.data?.items ?? items) : items;
   const fields = useShownFields("list", project.id, project);
   const nested = listNested.use();
   const { parentOf, outside } = useNesting(project, items, nested);
@@ -57,6 +71,7 @@ export default function ListRoute() {
   return (
     <IssueScreen
       title={t("common.nav.list")}
+      actions={<ShareButton path={sharePath} />}
       create={create}
       tools={
         <IssueToolbar
@@ -64,6 +79,7 @@ export default function ListRoute() {
           projectId={project.id}
           filters={filters}
           onChange={setFilters}
+          assigneeItems={assigneeItems}
           display={
             <DisplayMenu>
               <GroupChoice

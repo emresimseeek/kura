@@ -163,14 +163,15 @@ function Comparison({
         )}
         <Button
           variant="outline"
+          pending={take.isPending && !take.variables.title && !take.variables.body}
           disabled={take.isPending || newer}
           onClick={() => (offered ? send({ title: false, body: false }) : onClose())}
         >
           {t("git.issue.keep")}
         </Button>
         <Button
-          pending={take.isPending}
-          disabled={newer || (!takes.title && !takes.body)}
+          pending={take.isPending && Boolean(take.variables.title || take.variables.body)}
+          disabled={take.isPending || newer || (!takes.title && !takes.body)}
           onClick={() => send(takes)}
         >
           {t("git.issue.use")}

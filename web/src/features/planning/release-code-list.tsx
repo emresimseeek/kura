@@ -237,7 +237,7 @@ function ChangeRow({
                   edge="end"
                   label={t("planning.release.linkToIssue")}
                   aria-label={t("planning.release.linkChange", { name })}
-                  disabled={linkChange.isPending}
+                  pending={linkChange.isPending}
                   className="relative z-1 text-muted-foreground hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-2.75"
                 >
                   <Link2 aria-hidden="true" />

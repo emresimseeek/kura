@@ -271,8 +271,10 @@ export function PanelLink({
   );
 }
 
-/** Buttons on a card or row. Neither they nor their menus start a drag or open the issue. */
-/** Names the owner beside the picture of an agent when another person has one that looks the same. */
+/**
+ * Names the owner beside an agent's avatar when another person has a lookalike agent sharing the
+ * same single-letter owner badge.
+ */
 export function OwnerName({
   id,
   lookup,
@@ -283,7 +285,7 @@ export function OwnerName({
   className?: string;
 }) {
   const owner = lookup.owner(id);
-  if (!owner?.twin) return null;
+  if (!owner?.sameBadge) return null;
   // The picture beside it has the full name for screen readers.
   return (
     <span
@@ -295,6 +297,7 @@ export function OwnerName({
   );
 }
 
+/** Buttons on a card or row. Neither they nor their menus start a drag or open the issue. */
 export function Controls({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <div data-controls="" className={cn("relative z-10 flex shrink-0 items-center", className)}>

@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 import { Archive, Ban, Ellipsis, IterationCw, Plus } from "lucide-react";
 import { type ReactNode, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
@@ -26,6 +26,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { Actions, ViewLine } from "@/components/layout";
+import { ShareButton } from "@/components/share-button";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -37,7 +38,9 @@ import { useProject, useWorkspace } from "@/features/shell";
 import { useRemember } from "@/hooks/use-remember";
 import { t } from "@/i18n";
 import { formatDay, parseDay } from "@/lib/format";
+import { currentSharePath } from "@/lib/short-link";
 import { cn } from "@/lib/utils";
+import { hasAssigneeFilter, withoutAssigneeFilter } from "../assignee-faces";
 import { BulkBar } from "../bulk-bar";
 import { DisplayChoice, DisplayMenu } from "../display-menu";
 import { DragArea, type DragAreaHandle, IssueCell, useDropState, useNear } from "../drag";
@@ -86,6 +89,9 @@ export default function BoardRoute() {
   const project = useProject();
   const without = boardWithout(project);
   const { filters, setFilters } = useIssueFilters(without);
+  const sharePath = useLocation({
+    select: (location) => currentSharePath(location.pathname, location.searchStr, ["issue"]),
+  });
   const laneBy = known(boardLaneBy.use(), boardLanes);
   const sort = known(boardSort.use(), projectSorts);
   const sprints = useSprints(project.sprints_enabled ? project.id : undefined);
@@ -97,7 +103,23 @@ export default function BoardRoute() {
 
   const query = boardQuery(project, filters, sort);
   const hasBoard = !project.sprints_enabled || active !== undefined;
+  const hasAssignee = hasAssigneeFilter(filters);
   const issues = useIssues(workspace.id, query, { enabled: hasBoard });
+  const assigneeSource = useIssues(
+    workspace.id,
+    boardQuery(project, withoutAssigneeFilter(filters), sort),
+    { enabled: hasBoard && hasAssignee },
+  );
+  const columnIds = useMemo(
+    () => new Set(boardStatuses(project.statuses).map((status) => status.id)),
+    [project.statuses],
+  );
+  const assigneeItems = useMemo(() => {
+    const items = hasAssignee
+      ? (assigneeSource.data?.items ?? issues.data?.items)
+      : issues.data?.items;
+    return items?.filter((issue) => columnIds.has(issue.status_id));
+  }, [hasAssignee, assigneeSource.data?.items, issues.data?.items, columnIds]);
   const projects = useMemo(() => [project], [project]);
   const fields = useShownFields("board", project.id, project);
   const epics = useEpics(workspace.id, project).data?.items;
@@ -146,6 +168,7 @@ export default function BoardRoute() {
   return (
     <IssueScreen
       title={t("common.nav.board")}
+      actions={<ShareButton path={sharePath} />}
       create={create}
       tools={
         <IssueToolbar
@@ -154,6 +177,7 @@ export default function BoardRoute() {
           filters={filters}
           onChange={setFilters}
           without={without}
+          assigneeItems={assigneeItems}
           display={
             <DisplayMenu>
               <DisplayChoice
