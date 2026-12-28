@@ -14,6 +14,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- **Needs you** now keeps a question visible with the kept text when it ends while a note in **Add a message** is unsent, just as it does for an unsent answer. A note that was sent does not keep the question in the list.
 - `deploy/autoupdate.sh` now removes unused older images of the updated Kura, runner, and default builder repositories after a healthy update (keeping the two newest versions, images used by any container, and custom `KURA_BUILDER_IMAGE` repositories, warning on removal failures) and checks free space for Docker images before backing up (`--min-free-gb`, default 3), cleaning first and refusing with the free and needed space if still short.
 
 ## [2.5.4] - 2026-12-28

@@ -113,8 +113,9 @@ export default function NeedsYouRoute() {
     for (const [id, prev] of seenQuestionsRef.current) {
       if (current.has(id)) continue;
       if (sentByMeRef.current.delete(id)) continue;
-      const draft = readDraft<string>(`${account.id}.answer.${id}`);
-      if (draft?.trim()) vanished.push(prev);
+      const answerDraft = readDraft<string>(`${account.id}.answer.${id}`);
+      const noteDraft = readDraft<string>(`${account.id}.note.${id}`);
+      if (answerDraft?.trim() || noteDraft?.trim()) vanished.push(prev);
     }
     seenQuestionsRef.current = current;
     if (vanished.length > 0) {

@@ -783,8 +783,11 @@ export function useAnswerQuestion() {
 /** Adds news to a question. It neither asks nor answers, and works after the answer too. */
 export function useNoteOnQuestion() {
   return useIssueAction(
-    ({ id, text }: { id: string; text: string }) =>
-      api.post<Question>(`/questions/${id}/note`, { text }),
+    async ({ id, text, onSaved }: { id: string; text: string; onSaved?: () => void }) => {
+      const answer = await api.post<Question>(`/questions/${id}/note`, { text });
+      onSaved?.();
+      return answer;
+    },
     { extraKeys: [["talks"], ["question"]] },
   );
 }
