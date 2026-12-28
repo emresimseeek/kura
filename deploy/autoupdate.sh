@@ -21,6 +21,7 @@
 #   --watch-single SECONDS    Watch time after single-container start (default: 300)
 #   --poll-interval SECONDS   Health check interval while watching (default: 15)
 #   --runner-wait SECONDS     Max wait for a finishing runner to exit (default: 7800)
+#   --min-free-gb GB          Min free GiB for Docker images before backing up (default: 3)
 #   -h, --help                Show this help text
 set -eu
 
@@ -55,6 +56,7 @@ watch_bg=1800
 watch_single=300
 poll_interval=15
 runner_wait=7800
+min_free_gb=3
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -72,6 +74,7 @@ while [ $# -gt 0 ]; do
 		--watch-single) [ $# -ge 2 ] || die "--watch-single needs seconds"; watch_single=$2; shift 2 ;;
 		--poll-interval) [ $# -ge 2 ] || die "--poll-interval needs seconds"; poll_interval=$2; shift 2 ;;
 		--runner-wait) [ $# -ge 2 ] || die "--runner-wait needs seconds"; runner_wait=$2; shift 2 ;;
+		--min-free-gb) [ $# -ge 2 ] || die "--min-free-gb needs gigabytes"; min_free_gb=$2; shift 2 ;;
 		-h|--help) usage; exit 0 ;;
 		*) die "unknown option: $1 (see --help)" ;;
 	esac
@@ -82,6 +85,9 @@ for num in "$timeout" "$watch_bg" "$watch_single" "$poll_interval" "$runner_wait
 		''|*[!0-9]*) die "time values must be non-negative integers" ;;
 	esac
 done
+case "$min_free_gb" in
+	''|*[!0-9]*) die "--min-free-gb must be a non-negative integer" ;;
+esac
 [ "$timeout" -gt 0 ] || die "--timeout must be positive"
 [ "$poll_interval" -gt 0 ] || die "--poll-interval must be positive"
 case "$mode" in
@@ -95,9 +101,7 @@ compose_file="$dir/compose.yaml"
 state_file="$dir/.autoupdate-state"
 rejected_file="$dir/.autoupdate-rejected"
 pending_reports_file="$dir/.autoupdate-pending-reports"
-images_file="$dir/.autoupdate-images"
 lock_path="$dir/.autoupdate.lock"
-space_refusal_msg=""
 tmp_state=""
 tmp_env=""
 tmp_aux=""
@@ -365,11 +369,6 @@ RUNNER_DIGEST=${st_runner_digest}
 BUILDER_DIGEST=${st_builder_digest}
 OLD_VERSION=${st_old_ver}
 OLD_DIGEST=${st_old_digest}
-OLD_SERVER_IMAGE_ID=${st_old_server_id}
-OLD_RUNNER_DIGEST=${st_old_runner_digest}
-OLD_RUNNER_IMAGE_IDS=${st_old_runner_ids}
-OLD_BUILDER_DIGEST=${st_old_builder_digest}
-OLD_BUILDER_IMAGE_IDS=${st_old_builder_ids}
 OLD_SLOT=${st_old_slot}
 NEW_SLOT=${st_new_slot}
 NEW_CONTAINER_ID=${st_new_cid}
@@ -394,11 +393,6 @@ load_state() {
 	st_builder_digest=$(read_state_var BUILDER_DIGEST)
 	st_old_ver=$(read_state_var OLD_VERSION)
 	st_old_digest=$(read_state_var OLD_DIGEST)
-	st_old_server_id=$(read_state_var OLD_SERVER_IMAGE_ID)
-	st_old_runner_digest=$(read_state_var OLD_RUNNER_DIGEST)
-	st_old_runner_ids=$(read_state_var OLD_RUNNER_IMAGE_IDS)
-	st_old_builder_digest=$(read_state_var OLD_BUILDER_DIGEST)
-	st_old_builder_ids=$(read_state_var OLD_BUILDER_IMAGE_IDS)
 	st_old_slot=$(read_state_var OLD_SLOT)
 	st_new_slot=$(read_state_var NEW_SLOT)
 	st_new_cid=$(read_state_var NEW_CONTAINER_ID)
@@ -528,6 +522,143 @@ report_state() {
 	fi
 }
 
+# Extracts repository name (cuts @digest first, then :tag only after last slash).
+image_repo() {
+	ir_ref=${1%%@*}
+	case "$ir_ref" in ''|sha256:*) return 0 ;; esac
+	case "${ir_ref##*/}" in *:*) ir_ref=${ir_ref%:*} ;; esac
+	if [ -n "$ir_ref" ]; then printf '%s\n' "$ir_ref"; fi
+}
+
+# Removes unused images older than the two newest distinct IDs per repository.
+prune_old_images() {
+	[ $# -gt 0 ] || return 0
+	po_cids=$(docker ps -aq 2>/dev/null) || { warn "could not list containers; skipping image cleanup"; return 0; }
+	po_used=""
+	if [ -n "$po_cids" ]; then
+		# shellcheck disable=SC2086
+		po_used=$(docker inspect --format '{{.Image}}' $po_cids 2>/dev/null) || { warn "could not inspect containers; skipping image cleanup"; return 0; }
+		printf '%s\n' "$po_used" | grep -q '[^[:space:]]' || { warn "could not read container image IDs; skipping image cleanup"; return 0; }
+	fi
+	po_removed=0
+	po_kept=0
+	for po_repo in "$@"; do
+		[ -n "$po_repo" ] || continue
+		po_list=$(docker image ls --all --digests --no-trunc --format '{{.CreatedAt}}|{{.ID}}|{{.Tag}}|{{.Digest}}' "$po_repo" 2>/dev/null) || { warn "could not list images for $po_repo; skipping"; continue; }
+		[ -n "$po_list" ] || continue
+		po_sorted=$(printf '%s\n' "$po_list" | LC_ALL=C sort -r)
+		po_newest=""
+		po_n=0
+		while IFS='|' read -r _po_at po_id po_tag po_dig; do
+			[ -n "$po_id" ] || continue
+			if printf '%s\n' "$po_newest" | grep -Fxq -e "$po_id"; then
+				po_kept=$((po_kept + 1))
+			elif [ "$po_n" -lt 2 ]; then
+				po_newest=$(printf '%s\n%s' "$po_newest" "$po_id")
+				po_n=$((po_n + 1))
+				po_kept=$((po_kept + 1))
+			elif printf '%s\n' "$po_used" | grep -Fxq -e "$po_id"; then
+				po_kept=$((po_kept + 1))
+			else
+				if [ -n "$po_tag" ] && [ "$po_tag" != "<none>" ]; then
+					po_ref="${po_repo}:${po_tag}"
+				elif [ -n "$po_dig" ] && [ "$po_dig" != "<none>" ]; then
+					po_ref="${po_repo}@${po_dig}"
+				else
+					warn "skipping image $po_id in $po_repo without tag or digest"
+					po_kept=$((po_kept + 1))
+					continue
+				fi
+				if docker image rm "$po_ref" >/dev/null 2>&1; then
+					po_removed=$((po_removed + 1))
+				else
+					warn "failed to remove image $po_ref"
+					po_kept=$((po_kept + 1))
+				fi
+			fi
+		done <<EOF
+$po_sorted
+EOF
+	done
+	log "images: removed $po_removed, kept $po_kept"
+}
+
+prune_kura_images() {
+	pk_scope=$1
+	pk_svc=${2:-}
+	pk_prof=${3:-}
+	pk_cids=""
+	if [ "$pk_scope" != "runners" ]; then
+		if [ -n "$pk_prof" ]; then
+			pk_cids=$(compose --profile "$pk_prof" ps -q "$pk_svc" 2>/dev/null || true)
+		else
+			pk_cids=$(compose ps -q "$pk_svc" 2>/dev/null || true)
+		fi
+	fi
+	pk_skip=""
+	if [ -n "$runner_dir" ] && [ -f "$runner_dir/compose.yaml" ]; then
+		pk_cb=$(read_env_var "$runner_dir/.env" KURA_BUILDER_IMAGE)
+		if [ -n "$pk_cb" ]; then pk_skip=$(image_repo "$pk_cb"); fi
+		if [ "$pk_scope" != "server" ]; then
+			pk_svcs=${runner_services:-$(awk '/^  runner-[A-Za-z0-9_-]+:/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$runner_dir/compose.yaml")}
+			for pk_rsvc in $pk_svcs; do
+				for pk_s in "$pk_rsvc" "builder-${pk_rsvc#runner-}"; do
+					pk_id=$(runner_compose ps -q "$pk_s" 2>/dev/null || true)
+					if [ -n "$pk_id" ]; then pk_cids="$pk_cids $pk_id"; fi
+				done
+			done
+		fi
+	fi
+	[ -n "$pk_cids" ] || return 0
+	# shellcheck disable=SC2086
+	pk_imgs=$(docker inspect --format '{{.Config.Image}}' $pk_cids 2>/dev/null) || { warn "could not inspect container images; skipping image cleanup"; return 0; }
+	printf '%s\n' "$pk_imgs" | grep -q '[^[:space:]]' || { warn "could not read container image names; skipping image cleanup"; return 0; }
+	pk_repos=""
+	while IFS= read -r pk_ref; do
+		if [ -n "$pk_ref" ]; then
+			pk_r=$(image_repo "$pk_ref")
+			if [ -n "$pk_r" ] && [ "$pk_r" != "$pk_skip" ]; then
+				pk_repos="$pk_repos $pk_r"
+			fi
+		fi
+	done <<EOF
+$pk_imgs
+EOF
+	[ -n "$pk_repos" ] || return 0
+	# shellcheck disable=SC2086
+	prune_old_images $(printf '%s\n' $pk_repos | LC_ALL=C sort -u) || true
+}
+
+image_free_bytes() {
+	if_min=""
+	if_root=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)
+	for if_dir in /var/lib/containerd "$if_root"; do
+		if [ -n "$if_dir" ] && [ -d "$if_dir" ]; then
+			if if_b=$(free_bytes_of "$if_dir"); then
+				if [ -z "$if_min" ] || [ "$if_b" -lt "$if_min" ]; then if_min=$if_b; fi
+			fi
+		fi
+	done
+	[ -n "$if_min" ] || return 1
+	printf '%s\n' "$if_min"
+}
+
+check_image_space() {
+	[ "$min_free_gb" -gt 0 ] || return 0
+	cs_need=$((min_free_gb * 1073741824))
+	cs_free=$(image_free_bytes) || { warn "could not measure free space for Docker images; continuing"; return 0; }
+	[ "$cs_free" -lt "$cs_need" ] || return 0
+	cs_free_gb=$(awk -v b="$cs_free" 'BEGIN { printf "%.1f", int(b * 10 / 1073741824) / 10 }')
+	warn "only ${cs_free_gb} GiB free for Docker images (need ${min_free_gb} GiB); removing old images first"
+	prune_kura_images all "$1" "$2"
+	cs_free=$(image_free_bytes) || { warn "could not measure free space for Docker images; continuing"; return 0; }
+	[ "$cs_free" -lt "$cs_need" ] || return 0
+	cs_free_gb=$(awk -v b="$cs_free" 'BEGIN { printf "%.1f", int(b * 10 / 1073741824) / 10 }')
+	cs_msg="only ${cs_free_gb} GiB free for Docker images, need ${min_free_gb} GiB; remove unused images or backups, free disk space, or lower --min-free-gb"
+	report_state "$1" "$2" "failed" "$3" "$cs_msg"
+	die "$cs_msg"
+}
+
 free_bytes_of() {
 	path=$1
 	kb=$(df -Pk "$path" 2>/dev/null | awk 'NR==2 {print $4}')
@@ -535,824 +666,6 @@ free_bytes_of() {
 		''|*[!0-9]*) return 1 ;;
 	esac
 	printf '%s\n' "$((kb * 1024))"
-}
-
-# Reads one key from .autoupdate-images (previous version image references).
-read_image_record_var() {
-	key=$1
-	[ -f "$images_file" ] || return 0
-	LC_ALL=C awk -v key="$key" '
-		index($0, key "=") == 1 {
-			print substr($0, length(key) + 2)
-			exit
-		}
-	' "$images_file"
-}
-
-write_image_record() {
-	w_kd=$1
-	w_ki=$2
-	w_rd=$3
-	w_ri=$4
-	w_bd=$5
-	w_bi=$6
-	old_umask=$(umask)
-	umask 077
-	tmp_aux="$dir/.autoupdate-images.tmp.$$"
-	cat >"$tmp_aux" <<EOF
-PREV_KURA_DIGEST=${w_kd}
-PREV_KURA_ID=${w_ki}
-PREV_RUNNER_DIGEST=${w_rd}
-PREV_RUNNER_ID=${w_ri}
-PREV_BUILDER_DIGEST=${w_bd}
-PREV_BUILDER_ID=${w_bi}
-EOF
-	chmod 600 "$tmp_aux"
-	mv -f "$tmp_aux" "$images_file"
-	umask "$old_umask"
-	tmp_aux=""
-}
-
-# Strips @digest and :tag while preserving registry ports (host:port/repo).
-image_repo_of() {
-	ref=$1
-	ref=${ref%%@*}
-	base=${ref##*/}
-	case "$base" in
-		*:*) ref=${ref%:*} ;;
-	esac
-	printf '%s\n' "$ref"
-}
-
-unique_words() {
-	printf '%s\n' "$*" | tr ' \t\r\n' '\n\n\n\n' | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ *$//'
-}
-
-# Reads resolved image repositories for exact service names from compose config.
-compose_repos_for_services() {
-	c_dir=$1
-	c_ver=$2
-	c_svcs=$3
-	shift 3
-	if [ -n "$c_ver" ]; then
-		cfg=$(with_env KURA_VERSION="$c_ver" -- compose_in "$c_dir" "$@" config 2>/dev/null) || return 1
-	else
-		cfg=$(compose_in "$c_dir" "$@" config 2>/dev/null) || return 1
-	fi
-	printf '%s\n' "$cfg" | awk -v svcs="$c_svcs" '
-		BEGIN {
-			n = split(svcs, arr, /[ \t]+/)
-			for (i = 1; i <= n; i++) if (arr[i] != "") want[arr[i]] = 1
-			in_services = 0
-			svc_indent = -1
-			prop_indent = -1
-			cur_svc = ""
-		}
-		/^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-		{
-			match($0, /^[ ]*/)
-			ind = RLENGTH
-			line = substr($0, ind + 1)
-			if (ind == 0) {
-				in_services = (line ~ /^services:[[:space:]]*$/)
-				svc_indent = -1
-				prop_indent = -1
-				cur_svc = ""
-				next
-			}
-			if (!in_services) next
-			if (svc_indent < 0) svc_indent = ind
-			if (ind == svc_indent) {
-				prop_indent = -1
-				cur_svc = ""
-				if (match(line, /^[A-Za-z0-9_.-]+:/)) {
-					name = substr(line, 1, RLENGTH - 1)
-					if (name in want) cur_svc = name
-				}
-				next
-			}
-			if (cur_svc != "") {
-				if (prop_indent < 0 && ind > svc_indent) prop_indent = ind
-				if (ind == prop_indent && index(line, "image:") == 1) {
-					val = substr(line, 7)
-					sub(/^[[:space:]]+/, "", val)
-					sub(/[[:space:]]+$/, "", val)
-					if ((substr(val, 1, 1) == "\"" && substr(val, length(val), 1) == "\"") ||
-						(substr(val, 1, 1) == "'"'"'" && substr(val, length(val), 1) == "'"'"'")) {
-						val = substr(val, 2, length(val) - 2)
-					}
-					if (val != "") print val
-				}
-			}
-		}
-	' | while IFS= read -r img; do
-		[ -n "$img" ] && image_repo_of "$img"
-	done | awk 'NF && !seen[$0]++'
-}
-
-runner_service_list() {
-	if [ -n "$runner_services" ]; then
-		printf '%s\n' "$runner_services"
-	elif [ -n "$runner_dir" ] && [ -f "$runner_dir/compose.yaml" ]; then
-		awk '/^  runner-[A-Za-z0-9_-]+:/ { sub(/^  /, ""); sub(/:.*/, ""); print }' "$runner_dir/compose.yaml" | tr '\n' ' ' | sed 's/ *$//'
-	fi
-}
-
-server_managed_repos() {
-	srv_mode=$1
-	srv_ver=${2:-}
-	if [ "$srv_mode" = "blue-green" ]; then
-		compose_repos_for_services "$dir" "$srv_ver" "kura-blue kura-green" --profile blue --profile green
-	else
-		compose_repos_for_services "$dir" "$srv_ver" "kura"
-	fi
-}
-
-# Echoes "runner:<repo>" and (when KURA_BUILDER_IMAGE is empty) "builder:<repo>".
-runner_managed_repos() {
-	rm_ver=${1:-}
-	[ -n "$runner_dir" ] && [ -f "$runner_dir/compose.yaml" ] || return 0
-	rm_svcs=$(runner_service_list)
-	[ -n "$rm_svcs" ] || return 0
-	[ -n "$rm_ver" ] || rm_ver="0.0.0"
-
-	rm_r_list=""
-	rm_b_list=""
-	rm_custom=$(read_env_var "$runner_dir/.env" KURA_BUILDER_IMAGE)
-	rm_custom_repo=""
-	[ -n "$rm_custom" ] && rm_custom_repo=$(image_repo_of "$rm_custom")
-
-	for rm_r in $rm_svcs; do
-		rm_r_list="$rm_r_list $rm_r"
-		if [ -z "$rm_custom" ]; then
-			rm_suf=${rm_r#runner-}
-			grep -Eq "^  builder-${rm_suf}:" "$runner_dir/compose.yaml" && rm_b_list="$rm_b_list builder-$rm_suf"
-			grep -Eq "^  proxy-${rm_suf}:" "$runner_dir/compose.yaml" && rm_b_list="$rm_b_list proxy-$rm_suf"
-		fi
-	done
-
-	if rm_r_repos=$(compose_repos_for_services "$runner_dir" "$rm_ver" "$rm_r_list"); then
-		printf '%s\n' "$rm_r_repos" | while IFS= read -r repo; do
-			if [ -n "$repo" ] && [ "$repo" != "$rm_custom_repo" ]; then
-				printf 'runner:%s\n' "$repo"
-			fi
-		done
-	else
-		warn "could not read runner image repository from $runner_dir/compose.yaml"
-	fi
-	if [ -n "$rm_b_list" ]; then
-		if rm_b_repos=$(compose_repos_for_services "$runner_dir" "$rm_ver" "$rm_b_list"); then
-			printf '%s\n' "$rm_b_repos" | while IFS= read -r repo; do
-				if [ -n "$repo" ]; then
-					printf 'builder:%s\n' "$repo"
-				fi
-			done
-		else
-			warn "could not read builder image repository from $runner_dir/compose.yaml"
-		fi
-	fi
-}
-
-container_image_ids() {
-	ci_dir=$1
-	ci_svc=$2
-	ci_prof=${3:-}
-	if [ -n "$ci_prof" ]; then
-		ci_cids=$(compose_in "$ci_dir" --profile "$ci_prof" ps -q "$ci_svc" 2>/dev/null) || return 0
-	else
-		ci_cids=$(compose_in "$ci_dir" ps -q "$ci_svc" 2>/dev/null) || return 0
-	fi
-	[ -n "$ci_cids" ] || return 0
-	# shellcheck disable=SC2086
-	docker inspect --type container --format '{{.Image}}' $ci_cids 2>/dev/null | awk 'NF && !seen[$0]++'
-}
-
-all_container_image_ids() {
-	ac_cids=$(docker ps -aq --no-trunc 2>/dev/null) || return 1
-	[ -n "$ac_cids" ] || return 0
-	# shellcheck disable=SC2086
-	ac_raw=$(docker inspect --type container --format '{{.Image}}' $ac_cids 2>/dev/null) || true
-	ac_ids=$(printf '%s\n' "$ac_raw" | awk 'NF && !seen[$0]++')
-	[ -n "$ac_ids" ] || return 1
-	printf '%s\n' "$ac_ids"
-}
-
-# Captures runner and builder digests and image IDs before update_runners replaces
-# containers and overwrites KURA_RUNNER_DIGEST / KURA_BUILDER_DIGEST in .env.
-capture_old_runner_images() {
-	[ -n "$runner_dir" ] && [ -f "$runner_dir/compose.yaml" ] || return 0
-	co_custom=$(read_env_var "$runner_dir/.env" KURA_BUILDER_IMAGE)
-	if [ -z "$st_old_runner_digest" ]; then
-		co_raw=$(read_env_var "$runner_dir/.env" KURA_RUNNER_DIGEST)
-		co_dig=${co_raw#@}
-		valid_digest "$co_dig" && st_old_runner_digest=$co_dig
-	fi
-	if [ -z "$co_custom" ] && [ -z "$st_old_builder_digest" ]; then
-		co_raw=$(read_env_var "$runner_dir/.env" KURA_BUILDER_DIGEST)
-		co_dig=${co_raw#@}
-		valid_digest "$co_dig" && st_old_builder_digest=$co_dig
-	fi
-
-	co_svcs=$(runner_service_list)
-	[ -n "$co_svcs" ] || return 0
-	co_r_ids=$st_old_runner_ids
-	co_b_ids=$st_old_builder_ids
-	for co_rsvc in $co_svcs; do
-		if [ -z "$st_old_runner_ids" ]; then
-			co_cids=$(runner_compose ps -q "$co_rsvc" 2>/dev/null || true)
-			co_cnt=$(printf '%s\n' "$co_cids" | grep -c . || true)
-			if [ "$co_cnt" -eq 2 ]; then
-				# shellcheck disable=SC2086
-				co_old=$(docker inspect --format '{{.Created}} {{.Id}}' $co_cids 2>/dev/null | sort | head -n 1 | awk '{print $2}')
-				if [ -n "$co_old" ]; then
-					co_img=$(docker inspect --type container --format '{{.Image}}' "$co_old" 2>/dev/null | head -n 1 || true)
-					[ -n "$co_img" ] && co_r_ids="$co_r_ids $co_img"
-				fi
-			elif [ "$co_cnt" -eq 1 ]; then
-				co_img=$(docker inspect --type container --format '{{.Image}}' "$co_cids" 2>/dev/null | head -n 1 || true)
-				[ -n "$co_img" ] && co_r_ids="$co_r_ids $co_img"
-			fi
-		fi
-		if [ -z "$co_custom" ] && [ -z "$st_old_builder_ids" ]; then
-			co_suf=${co_rsvc#runner-}
-			for co_bp in "builder-$co_suf" "proxy-$co_suf"; do
-				if grep -Eq "^  ${co_bp}:" "$runner_dir/compose.yaml"; then
-					co_bp_imgs=$(container_image_ids "$runner_dir" "$co_bp" "" | tr '\n' ' ')
-					[ -n "$co_bp_imgs" ] && co_b_ids="$co_b_ids $co_bp_imgs"
-				fi
-			done
-		fi
-	done
-	st_old_runner_ids=$(unique_words "$co_r_ids")
-	st_old_builder_ids=$(unique_words "$co_b_ids")
-}
-
-# Saves previous image digests/IDs to .autoupdate-images after a successful update
-# so the pre-pull check on the next run still knows the previous version.
-record_prev_images() {
-	rp_with_runner=$1
-	rp_kd=$(read_image_record_var PREV_KURA_DIGEST)
-	rp_ki=$(read_image_record_var PREV_KURA_ID)
-	rp_rd=$(read_image_record_var PREV_RUNNER_DIGEST)
-	rp_ri=$(read_image_record_var PREV_RUNNER_ID)
-	rp_bd=$(read_image_record_var PREV_BUILDER_DIGEST)
-	rp_bi=$(read_image_record_var PREV_BUILDER_ID)
-
-	if [ -n "$st_old_digest" ] || [ -n "$st_old_server_id" ]; then
-		if [ "$st_old_digest" != "$st_target_digest" ] || { [ -z "$rp_kd" ] && [ -z "$rp_ki" ]; }; then
-			rp_kd=$st_old_digest
-			rp_ki=$st_old_server_id
-		fi
-	fi
-	if [ "$rp_with_runner" -eq 1 ] && [ -n "$runner_dir" ]; then
-		rp_custom=$(read_env_var "$runner_dir/.env" KURA_BUILDER_IMAGE)
-		if [ -n "$st_old_runner_digest" ] || [ -n "$st_old_runner_ids" ]; then
-			if [ "$st_old_runner_digest" != "$st_runner_digest" ] || { [ -z "$rp_rd" ] && [ -z "$rp_ri" ]; }; then
-				rp_rd=$st_old_runner_digest
-				rp_ri=$st_old_runner_ids
-			fi
-		fi
-		if [ -z "$rp_custom" ] && { [ -n "$st_old_builder_digest" ] || [ -n "$st_old_builder_ids" ]; }; then
-			if [ "$st_old_builder_digest" != "$st_builder_digest" ] || { [ -z "$rp_bd" ] && [ -z "$rp_bi" ]; }; then
-				rp_bd=$st_old_builder_digest
-				rp_bi=$st_old_builder_ids
-			fi
-		fi
-	fi
-	write_image_record "$rp_kd" "$rp_ki" "$rp_rd" "$rp_ri" "$rp_bd" "$rp_bi"
-}
-
-# Prints a byte count in MiB/GiB/KiB for logs and refusals.
-human_bytes() {
-	awk -v b="$1" 'BEGIN {
-		if (b >= 1073741824) printf "%.2f GiB\n", b / 1073741824
-		else if (b >= 1048576) printf "%.1f MiB\n", b / 1048576
-		else if (b >= 1024) printf "%.0f KiB\n", b / 1024
-		else printf "%.0f B\n", b
-	}'
-}
-
-# Finds the directory where Docker stores images: /var/lib/containerd (or root from
-# /etc/containerd/config.toml) when the containerd image store is active, otherwise
-# DockerRootDir from docker info.
-docker_image_store_dir() {
-	di_out=$(docker info --format '{{.DockerRootDir}}|{{.DriverStatus}}' 2>/dev/null) || return 1
-	di_root=${di_out%%|*}
-	di_status=${di_out#*|}
-	case "$di_status" in
-		*io.containerd.snapshotter.v1*)
-			di_cd_root="/var/lib/containerd"
-			if [ -r /etc/containerd/config.toml ]; then
-				di_parsed=$(awk '
-					/^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-					/^[[:space:]]*\[/ { exit }
-					/^[[:space:]]*root[[:space:]]*=/ {
-						sub(/^[[:space:]]*root[[:space:]]*=[[:space:]]*/, "")
-						sub(/[[:space:]]*(#.*)?$/, "")
-						if ((substr($0, 1, 1) == "\"" && substr($0, length($0), 1) == "\"") ||
-							(substr($0, 1, 1) == "'"'"'" && substr($0, length($0), 1) == "'"'"'")) {
-							$0 = substr($0, 2, length($0) - 2)
-						}
-						if ($0 != "") print
-						exit
-					}
-				' /etc/containerd/config.toml 2>/dev/null || true)
-				[ -n "$di_parsed" ] && di_cd_root=$di_parsed
-			fi
-			printf '%s\n' "$di_cd_root"
-			return 0
-			;;
-	esac
-	[ -n "$di_root" ] || return 1
-	printf '%s\n' "$di_root"
-}
-
-# Removes unused old images belonging strictly to this installation's managed
-# repositories (kura, and kura-runner / kura-builder when --runner-dir is set and
-# KURA_BUILDER_IMAGE is unset). Never uses -f or prune.
-# Mode: "pre" (before pulling; current is running, previous comes from .autoupdate-images)
-#   or "post" (after healthy update; current is running, previous comes from st_old_*).
-prune_old_images() {
-	po_mode=$1
-	po_with_runner=$2
-	po_ver=${st_target_ver:-${running_ver:-}}
-	po_mode_layout=${st_mode:-$(detect_mode)}
-
-	po_roles=""
-	if po_s_repos=$(server_managed_repos "$po_mode_layout" "$po_ver"); then
-		while IFS= read -r repo; do
-			if [ -n "$repo" ]; then
-				po_roles="${po_roles}kura:${repo}
-"
-			fi
-		done <<EOF
-$po_s_repos
-EOF
-	else
-		warn "could not read server image repository from $compose_file; skipping old image cleanup"
-		return 0
-	fi
-	if [ "$po_with_runner" -eq 1 ] && [ -n "$runner_dir" ] && [ -f "$runner_dir/compose.yaml" ]; then
-		po_r_roles=$(runner_managed_repos "$po_ver") || true
-		if [ -n "$po_r_roles" ]; then
-			po_roles="${po_roles}${po_r_roles}
-"
-		fi
-	fi
-	po_roles=$(printf '%s' "$po_roles" | awk 'NF && !seen[$0]++')
-	[ -n "$po_roles" ] || return 0
-
-	po_in_use=$(all_container_image_ids) || {
-		warn "cannot list container images; skipping old image cleanup"
-		return 0
-	}
-	po_ls=$(docker image ls --all --digests --no-trunc --format '{{.ID}}{{"\t"}}{{.Repository}}{{"\t"}}{{.Tag}}{{"\t"}}{{.Digest}}' 2>/dev/null) || {
-		warn "cannot list images; skipping old image cleanup"
-		return 0
-	}
-	[ -n "$po_ls" ] || return 0
-
-	po_repos=$(printf '%s\n' "$po_roles" | cut -d: -f2- | awk 'NF && !seen[$0]++')
-	po_matched_ls=$(
-		{
-			printf '%s\n' "$po_repos" | awk 'NF { printf "REPO\t%s\n", $0 }'
-			printf '%s\n' "$po_ls" | awk 'NF { printf "LS\t%s\n", $0 }'
-		} | awk -F'\t' '
-			$1 == "REPO" { want[$2] = 1; next }
-			$1 == "LS" && ($3 in want) && $2 != "" {
-				printf "%s\t%s\t%s\t%s\n", $2, $3, $4, $5
-			}
-		'
-	)
-	[ -n "$po_matched_ls" ] || return 0
-
-	# Collect per-role protected digests, protected IDs, and whether a previous image is recorded.
-	po_rec_kd=$(read_image_record_var PREV_KURA_DIGEST)
-	po_rec_ki=$(read_image_record_var PREV_KURA_ID)
-	po_rec_rd=$(read_image_record_var PREV_RUNNER_DIGEST)
-	po_rec_ri=$(read_image_record_var PREV_RUNNER_ID)
-	po_rec_bd=$(read_image_record_var PREV_BUILDER_DIGEST)
-	po_rec_bi=$(read_image_record_var PREV_BUILDER_ID)
-
-	po_keep_digests=""
-	po_keep_ids=""
-	po_curr_digests=""
-	po_curr_ids=""
-	po_has_prev=""
-
-	while IFS= read -r entry; do
-		[ -n "$entry" ] || continue
-		p_role=${entry%%:*}
-		p_repo=${entry#*:}
-		case "$p_role" in
-			kura)
-				if [ "$po_mode" = "pre" ]; then
-					[ -n "$st_old_digest" ] && po_curr_digests="${po_curr_digests}${p_repo}@${st_old_digest}
-"
-					[ -n "$st_target_digest" ] && po_curr_digests="${po_curr_digests}${p_repo}@${st_target_digest}
-"
-					[ -n "$st_old_server_id" ] && po_curr_ids="${po_curr_ids}${p_repo}|${st_old_server_id}
-"
-					if [ -n "$po_rec_kd" ] || [ -n "$po_rec_ki" ]; then
-						po_has_prev="${po_has_prev}${p_repo}
-"
-						[ -n "$po_rec_kd" ] && po_keep_digests="${po_keep_digests}${p_repo}@${po_rec_kd}
-"
-						for pid in $po_rec_ki; do po_keep_ids="${po_keep_ids}${p_repo}|${pid}
-"; done
-					fi
-				else
-					[ -n "$st_target_digest" ] && po_curr_digests="${po_curr_digests}${p_repo}@${st_target_digest}
-"
-					if [ -n "$st_old_digest" ] || [ -n "$st_old_server_id" ]; then
-						po_has_prev="${po_has_prev}${p_repo}
-"
-						[ -n "$st_old_digest" ] && po_keep_digests="${po_keep_digests}${p_repo}@${st_old_digest}
-"
-						for pid in $st_old_server_id; do po_keep_ids="${po_keep_ids}${p_repo}|${pid}
-"; done
-					elif [ -n "$po_rec_kd" ] || [ -n "$po_rec_ki" ]; then
-						po_has_prev="${po_has_prev}${p_repo}
-"
-						[ -n "$po_rec_kd" ] && po_keep_digests="${po_keep_digests}${p_repo}@${po_rec_kd}
-"
-						for pid in $po_rec_ki; do po_keep_ids="${po_keep_ids}${p_repo}|${pid}
-"; done
-					fi
-				fi
-				;;
-			runner)
-				if [ "$po_mode" = "pre" ]; then
-					[ -n "$st_old_runner_digest" ] && po_curr_digests="${po_curr_digests}${p_repo}@${st_old_runner_digest}
-"
-					[ -n "$st_runner_digest" ] && po_curr_digests="${po_curr_digests}${p_repo}@${st_runner_digest}
-"
-					for cid in $st_old_runner_ids; do po_curr_ids="${po_curr_ids}${p_repo}|${cid}
-"; done
-					if [ -n "$po_rec_rd" ] || [ -n "$po_rec_ri" ]; then
-						po_has_prev="${po_has_prev}${p_repo}
-"
-						[ -n "$po_rec_rd" ] && po_keep_digests="${po_keep_digests}${p_repo}@${po_rec_rd}
-"
-						for pid in $po_rec_ri; do po_keep_ids="${po_keep_ids}${p_repo}|${pid}
-"; done
-					fi
-				else
-					[ -n "$st_runner_digest" ] && po_curr_digests="${po_curr_digests}${p_repo}@${st_runner_digest}
-"
-					if [ -n "$st_old_runner_digest" ] || [ -n "$st_old_runner_ids" ]; then
-						po_has_prev="${po_has_prev}${p_repo}
-"
-						[ -n "$st_old_runner_digest" ] && po_keep_digests="${po_keep_digests}${p_repo}@${st_old_runner_digest}
-"
-						for pid in $st_old_runner_ids; do po_keep_ids="${po_keep_ids}${p_repo}|${pid}
-"; done
-					elif [ -n "$po_rec_rd" ] || [ -n "$po_rec_ri" ]; then
-						po_has_prev="${po_has_prev}${p_repo}
-"
-						[ -n "$po_rec_rd" ] && po_keep_digests="${po_keep_digests}${p_repo}@${po_rec_rd}
-"
-						for pid in $po_rec_ri; do po_keep_ids="${po_keep_ids}${p_repo}|${pid}
-"; done
-					fi
-				fi
-				;;
-			builder)
-				if [ "$po_mode" = "pre" ]; then
-					[ -n "$st_old_builder_digest" ] && po_curr_digests="${po_curr_digests}${p_repo}@${st_old_builder_digest}
-"
-					[ -n "$st_builder_digest" ] && po_curr_digests="${po_curr_digests}${p_repo}@${st_builder_digest}
-"
-					for cid in $st_old_builder_ids; do po_curr_ids="${po_curr_ids}${p_repo}|${cid}
-"; done
-					if [ -n "$po_rec_bd" ] || [ -n "$po_rec_bi" ]; then
-						po_has_prev="${po_has_prev}${p_repo}
-"
-						[ -n "$po_rec_bd" ] && po_keep_digests="${po_keep_digests}${p_repo}@${po_rec_bd}
-"
-						for pid in $po_rec_bi; do po_keep_ids="${po_keep_ids}${p_repo}|${pid}
-"; done
-					fi
-				else
-					[ -n "$st_builder_digest" ] && po_curr_digests="${po_curr_digests}${p_repo}@${st_builder_digest}
-"
-					if [ -n "$st_old_builder_digest" ] || [ -n "$st_old_builder_ids" ]; then
-						po_has_prev="${po_has_prev}${p_repo}
-"
-						[ -n "$st_old_builder_digest" ] && po_keep_digests="${po_keep_digests}${p_repo}@${st_old_builder_digest}
-"
-						for pid in $st_old_builder_ids; do po_keep_ids="${po_keep_ids}${p_repo}|${pid}
-"; done
-					elif [ -n "$po_rec_bd" ] || [ -n "$po_rec_bi" ]; then
-						po_has_prev="${po_has_prev}${p_repo}
-"
-						[ -n "$po_rec_bd" ] && po_keep_digests="${po_keep_digests}${p_repo}@${po_rec_bd}
-"
-						for pid in $po_rec_bi; do po_keep_ids="${po_keep_ids}${p_repo}|${pid}
-"; done
-					fi
-				fi
-				;;
-		esac
-	done <<EOF
-$po_roles
-EOF
-
-	po_cand_ids=$(printf '%s\n' "$po_matched_ls" | awk -F'\t' '!seen[$1]++ { print $1 }' | tr '\n' ' ')
-	# shellcheck disable=SC2086
-	po_inspect=$(docker image inspect --format '{{.Id}}{{"\t"}}{{.Created}}{{"\t"}}{{range .RepoTags}}{{.}} {{end}}{{"\t"}}{{range .RepoDigests}}{{.}} {{end}}' $po_cand_ids 2>/dev/null || true)
-	if [ -z "$po_inspect" ]; then
-		po_inspect=""
-		for pid in $po_cand_ids; do
-			pi_line=$(docker image inspect --format '{{.Id}}{{"\t"}}{{.Created}}{{"\t"}}{{range .RepoTags}}{{.}} {{end}}{{"\t"}}{{range .RepoDigests}}{{.}} {{end}}' "$pid" 2>/dev/null || true)
-			[ -n "$pi_line" ] && po_inspect="${po_inspect}${pi_line}
-"
-		done
-	fi
-
-	# Decide which image IDs to remove and which managed refs belong to each.
-	# Pass all lists as tagged lines on stdin so newlines/backslashes are safe in every awk.
-	# Output lines: KEEP|<id> or REMOVE|<id>|<tags>|<digests>
-	po_plan=$(
-		{
-			printf '%s\n' "$po_repos" | awk 'NF { printf "REPO\t%s\n", $0 }'
-			printf '%s\n' "$po_in_use" | awk 'NF { printf "INUSE\t%s\n", $0 }'
-			printf '%s\n' "$po_keep_digests" | awk 'NF { printf "KEEPD\t%s\n", $0 }'
-			printf '%s\n' "$po_keep_ids" | awk 'NF { printf "KEEPI\t%s\n", $0 }'
-			printf '%s\n' "$po_curr_digests" | awk 'NF { printf "CURRD\t%s\n", $0 }'
-			printf '%s\n' "$po_curr_ids" | awk 'NF { printf "CURRI\t%s\n", $0 }'
-			printf '%s\n' "$po_has_prev" | awk 'NF { printf "HPREV\t%s\n", $0 }'
-			printf '%s\n' "$po_matched_ls" | awk 'NF { printf "LS\t%s\n", $0 }'
-			printf '%s\n' "$po_inspect" | awk 'NF { printf "INSP\t%s\n", $0 }'
-		} | awk -F'\t' '
-		function is_leap(y) {
-			return (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0))
-		}
-		function rfc3339_key(s,    y, mo, d, h, mi, se, frac, rest, off_sign, off_s, days, i, md, epoch) {
-			if (!match(s, /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) return "000000000000.000000000"
-			y = substr(s, 1, 4) + 0
-			mo = substr(s, 6, 2) + 0
-			d = substr(s, 9, 2) + 0
-			h = substr(s, 12, 2) + 0
-			mi = substr(s, 15, 2) + 0
-			se = substr(s, 18, 2) + 0
-			rest = substr(s, 20)
-			frac = "000000000"
-			if (substr(rest, 1, 1) == ".") {
-				rest = substr(rest, 2)
-				match(rest, /^[0-9]+/)
-				frac = substr(rest, 1, RLENGTH) "000000000"
-				frac = substr(frac, 1, 9)
-				rest = substr(rest, RLENGTH + 1)
-			}
-			off_s = 0
-			if (substr(rest, 1, 1) == "+" || substr(rest, 1, 1) == "-") {
-				off_sign = (substr(rest, 1, 1) == "+") ? 1 : -1
-				if (match(substr(rest, 2), /^[0-9][0-9]:[0-9][0-9]/)) {
-					off_s = off_sign * ((substr(rest, 2, 2) + 0) * 3600 + (substr(rest, 5, 2) + 0) * 60)
-				}
-			}
-			days = 0
-			for (i = 1970; i < y; i++) days += is_leap(i) ? 366 : 365
-			md[1]=31; md[2]=is_leap(y)?29:28; md[3]=31; md[4]=30; md[5]=31; md[6]=30
-			md[7]=31; md[8]=31; md[9]=30; md[10]=31; md[11]=30; md[12]=31
-			for (i = 1; i < mo; i++) days += md[i]
-			days += (d - 1)
-			epoch = (days * 86400) + (h * 3600) + (mi * 60) + se - off_s
-			return sprintf("%012.0f.%s", epoch, frac)
-		}
-		function repo_of(ref,    b, p) {
-			p = index(ref, "@")
-			if (p > 0) ref = substr(ref, 1, p - 1)
-			b = ref
-			while ((p = index(b, "/")) > 0) b = substr(b, p + 1)
-			if (index(b, ":") > 0) {
-				sub(/:[^:\/]*$/, "", ref)
-			}
-			return ref
-		}
-		function add_uniq(map, id, val,    k) {
-			if (val == "" || index(val, "<none>") > 0) return
-			k = id SUBSEP val
-			if (!(k in seen_ref)) {
-				seen_ref[k] = 1
-				map[id] = (map[id] == "") ? val : map[id] " " val
-			}
-		}
-		$1 == "REPO" { managed[$2] = 1; next }
-		$1 == "INUSE" { used[$2] = 1; next }
-		$1 == "KEEPD" { kdig[tolower($2)] = 1; next }
-		$1 == "KEEPI" { kid[$2] = 1; next }
-		$1 == "CURRD" { cdig[tolower($2)] = 1; next }
-		$1 == "CURRI" { cid[$2] = 1; next }
-		$1 == "HPREV" { hprev[$2] = 1; next }
-		$1 == "LS" {
-			id = $2; repo = $3; tag = $4; dig = tolower($5)
-			if (!(repo in managed)) next
-			if (!(id in seen_id)) { seen_id[id] = 1; order[++nord] = id }
-			pair = repo "|" id
-			if (!(pair in seen_pair)) { seen_pair[pair] = 1; id_repos[id] = (id_repos[id] == "") ? repo : id_repos[id] "\n" repo }
-			if (tag != "" && tag != "<none>") add_uniq(tags, id, repo ":" tag)
-			if (dig != "" && dig != "<none>") add_uniq(digs, id, repo "@" dig)
-			if (dig != "" && dig != "<none>") {
-				rd = repo "@" dig
-				if (rd in kdig) protect[id] = 1
-				if (rd in cdig) { protect[id] = 1; is_curr[pair] = 1 }
-			}
-			if (pair in kid) protect[id] = 1
-			if (pair in cid) { protect[id] = 1; is_curr[pair] = 1 }
-			if (id in used) protect[id] = 1
-			next
-		}
-		$1 == "INSP" && $2 != "" {
-			id = $2
-			if (!(id in seen_id)) next
-			created[id] = rfc3339_key($3)
-			nt = split($4, ts, /[ ]+/)
-			for (j = 1; j <= nt; j++) {
-				if (ts[j] == "") continue
-				r = repo_of(ts[j])
-				if (r in managed) {
-					add_uniq(tags, id, ts[j])
-					pair = r "|" id
-					if (!(pair in seen_pair)) { seen_pair[pair] = 1; id_repos[id] = (id_repos[id] == "") ? r : id_repos[id] "\n" r }
-				}
-			}
-			nd = split($5, ds, /[ ]+/)
-			for (j = 1; j <= nd; j++) {
-				if (ds[j] == "") continue
-				r = repo_of(ds[j])
-				if (r in managed) {
-					dl = tolower(ds[j])
-					add_uniq(digs, id, ds[j])
-					pair = r "|" id
-					if (!(pair in seen_pair)) { seen_pair[pair] = 1; id_repos[id] = (id_repos[id] == "") ? r : id_repos[id] "\n" r }
-					if (dl in kdig) protect[id] = 1
-					if (dl in cdig) { protect[id] = 1; is_curr[pair] = 1 }
-				}
-			}
-		}
-		END {
-			# Without a recorded previous image for a repository (first run), keep
-			# the newest other image of that repository.
-			for (i = 1; i <= nord; i++) {
-				id = order[i]
-				nr = split(id_repos[id], ra, /\n/)
-				for (j = 1; j <= nr; j++) {
-					r = ra[j]
-					if (r == "" || (r in hprev)) continue
-					pair = r "|" id
-					if (pair in is_curr) continue
-					ck = (id in created) ? created[id] : "000000000000.000000000"
-					if (!(r in best_key) || ck > best_key[r] || (ck == best_key[r] && id > best_id[r])) {
-						best_key[r] = ck
-						best_id[r] = id
-					}
-				}
-			}
-			for (r in best_id) protect[best_id[r]] = 1
-
-			for (i = 1; i <= nord; i++) {
-				id = order[i]
-				if (id in protect) {
-					printf "KEEP|%s\n", id
-				} else {
-					printf "REMOVE|%s|%s|%s\n", id, tags[id], digs[id]
-				}
-			}
-		}
-	'
-	)
-
-	po_removed=0
-	po_kept=0
-	while IFS='|' read -r p_act p_id p_tags p_digs; do
-		[ -n "$p_act" ] || continue
-		if [ "$p_act" = "KEEP" ]; then
-			po_kept=$((po_kept + 1))
-			continue
-		fi
-		if [ -z "$p_tags" ] && [ -z "$p_digs" ]; then
-			warn "skipping image $p_id: no repository tag or digest found"
-			po_kept=$((po_kept + 1))
-			continue
-		fi
-		p_fail=0
-		p_did_tag=0
-		for p_ref in $p_tags; do
-			p_did_tag=1
-			if ! p_err=$(docker image rm "$p_ref" 2>&1); then
-				warn "could not remove old image $p_ref: $p_err"
-				p_fail=1
-			fi
-		done
-		for p_ref in $p_digs; do
-			if [ "$p_did_tag" -eq 1 ]; then
-				p_left=$(docker image inspect --format '{{range .RepoDigests}}{{.}} {{end}}' "$p_id" 2>/dev/null || true)
-				case " $p_left " in
-					*" $p_ref "*) ;;
-					*) continue ;;
-				esac
-			fi
-			if ! p_err=$(docker image rm "$p_ref" 2>&1); then
-				warn "could not remove old image $p_ref: $p_err"
-				p_fail=1
-			fi
-		done
-		if [ "$p_fail" -eq 0 ]; then
-			po_removed=$((po_removed + 1))
-		else
-			po_kept=$((po_kept + 1))
-		fi
-	done <<EOF
-$po_plan
-EOF
-	log "old image cleanup: removed $po_removed, kept $po_kept"
-	return 0
-}
-
-prune_after_update() {
-	pa_with_runner=$1
-	prune_old_images post "$pa_with_runner"
-}
-
-# Rule: require 1.5x the summed size of the currently installed images that this
-# run will pull, plus 256 MiB headroom. The 50% margin covers growth in the new
-# release and temporary overlap while layers are pulled and unpacked (on the
-# containerd image store, ImageInspect.Size already counts both compressed and
-# unpacked layers).
-check_image_space() {
-	cs_inc_server=$1
-	cs_inc_runner=$2
-	space_refusal_msg=""
-
-	cs_store=$(docker_image_store_dir) || {
-		warn "cannot determine Docker image storage directory; skipping free space check"
-		return 0
-	}
-	cs_free=$(free_bytes_of "$cs_store") || {
-		warn "cannot measure free space on $cs_store; skipping free space check"
-		return 0
-	}
-
-	cs_ids=""
-	if [ "$cs_inc_server" -eq 1 ] && [ -n "${st_old_server_id:-}" ]; then
-		cs_ids="$cs_ids $st_old_server_id"
-	fi
-	if [ "$cs_inc_runner" -eq 1 ] && [ -n "$runner_dir" ] && [ -f "$runner_dir/compose.yaml" ]; then
-		cs_custom=$(read_env_var "$runner_dir/.env" KURA_BUILDER_IMAGE)
-		cs_svcs=$(runner_service_list)
-		cs_will_pull=0
-		for cs_rsvc in $cs_svcs; do
-			cs_cids=$(runner_compose ps -q "$cs_rsvc" 2>/dev/null || true)
-			cs_cnt=$(printf '%s\n' "$cs_cids" | grep -c . || true)
-			if [ "$cs_cnt" -eq 1 ]; then
-				cs_will_pull=1
-				break
-			fi
-		done
-		if [ "$cs_will_pull" -eq 1 ]; then
-			[ -n "${st_old_runner_ids:-}" ] && cs_ids="$cs_ids $st_old_runner_ids"
-			[ -z "$cs_custom" ] && [ -n "${st_old_builder_ids:-}" ] && cs_ids="$cs_ids $st_old_builder_ids"
-		fi
-	fi
-	cs_ids=$(unique_words "$cs_ids")
-	[ -n "$cs_ids" ] || return 0
-
-	cs_base=0
-	for cs_id in $cs_ids; do
-		cs_sz=$(docker image inspect --format '{{.Size}}' "$cs_id" 2>/dev/null | head -n 1 || true)
-		case "$cs_sz" in
-			''|*[!0-9]*) continue ;;
-		esac
-		cs_base=$(awk -v a="$cs_base" -v b="$cs_sz" 'BEGIN { printf "%.0f\n", a + b }')
-	done
-	if [ "$(awk -v b="$cs_base" 'BEGIN { print (b > 0) ? 1 : 0 }')" -ne 1 ]; then
-		warn "cannot measure size of installed images; skipping free space check"
-		return 0
-	fi
-
-	cs_need=$(awk -v b="$cs_base" 'BEGIN { printf "%.0f\n", (b * 1.5) + (256 * 1024 * 1024) }')
-	if [ "$(awk -v f="$cs_free" -v n="$cs_need" 'BEGIN { print (f < n) ? 1 : 0 }')" -eq 0 ]; then
-		return 0
-	fi
-
-	cs_free_h=$(human_bytes "$cs_free")
-	cs_need_h=$(human_bytes "$cs_need")
-	log "low free space on $cs_store (${cs_free_h} free, ${cs_need_h} needed); removing old images first"
-	prune_old_images pre "$cs_inc_runner"
-
-	cs_free=$(free_bytes_of "$cs_store") || {
-		warn "cannot measure free space on $cs_store after cleanup; skipping free space check"
-		return 0
-	}
-	if [ "$(awk -v f="$cs_free" -v n="$cs_need" 'BEGIN { print (f < n) ? 1 : 0 }')" -eq 1 ]; then
-		cs_free_h=$(human_bytes "$cs_free")
-		space_refusal_msg="refusing update: only ${cs_free_h} free on ${cs_store}, need at least ${cs_need_h} to pull new images; free disk space or remove unused containers and images (docker ps -a, docker image ls), keeping the running version"
-		return 1
-	fi
-	log "free space on $cs_store is now $(human_bytes "$cs_free"); continuing"
-	return 0
 }
 
 make_backup_and_verify() {
@@ -1745,13 +1058,9 @@ watch_and_finish() {
 	remove_rejected "$st_target_ver"
 	flush_pending_reports "$w_svc" "$w_prof"
 	report_state "$w_svc" "$w_prof" "installed" "$st_target_ver"
+	prune_kura_images server "$w_svc" "$w_prof"
 
-	if [ "$st_mode" = "blue-green" ] && [ -z "$st_old_server_id" ] && [ -n "$st_old_slot" ]; then
-		st_old_server_id=$(container_image_ids "$dir" "kura-$st_old_slot" "$st_old_slot" | head -n 1 || true)
-	fi
-	record_prev_images 0
 	if [ -n "$runner_dir" ]; then
-		capture_old_runner_images
 		st_phase="runner_update"
 		write_state
 		if ! update_runners; then
@@ -1759,10 +1068,7 @@ watch_and_finish() {
 			warn "Kura $st_target_ver installed, but runner update needs attention"
 			exit 1
 		fi
-		prune_after_update 1
-		record_prev_images 1
-	else
-		prune_after_update 0
+		prune_kura_images runners
 	fi
 	rm -f "$state_file"
 	log "installed $st_target_ver"
@@ -1826,15 +1132,8 @@ if [ -f "$state_file" ]; then
 			;;
 		runner_update)
 			log "resuming runner update for $st_target_ver"
-			capture_old_runner_images
-			if ! check_image_space 0 1; then
-				warn "$space_refusal_msg"
-				rm -f "$state_file"
-				exit 1
-			fi
 			if update_runners; then
-				prune_after_update 1
-				record_prev_images 1
+				prune_kura_images runners
 				rm -f "$state_file"
 				exit 0
 			fi
@@ -1908,10 +1207,16 @@ if [ "$layout" = "blue-green" ] && [ "$changeover_ok" -ne 1 ]; then
 	die "cannot change over from $running_ver to $target_ver side by side; upgrade with stop and start"
 fi
 
+check_image_space "$active_svc" "$active_prof" "$target_ver"
+
+if ! make_backup_and_verify "$active_svc" "$active_prof"; then
+	report_state "$active_svc" "$active_prof" "failed" "$target_ver" "backup failed or not enough free disk space"
+	die "backup or disk space check failed; keeping current version"
+fi
+
 old_digest_raw=$(read_env_var "$dir/.env" "$old_dig_var")
 old_digest=${old_digest_raw#@}
 valid_digest "$old_digest" || old_digest=""
-old_server_id=$(container_image_ids "$dir" "$active_svc" "$active_prof" | head -n 1 || true)
 
 st_phase="switching"
 st_mode="$layout"
@@ -1921,11 +1226,6 @@ st_runner_digest="$runner_digest"
 st_builder_digest="$builder_digest"
 st_old_ver="$running_ver"
 st_old_digest="$old_digest"
-st_old_server_id="$old_server_id"
-st_old_runner_digest=""
-st_old_runner_ids=""
-st_old_builder_digest=""
-st_old_builder_ids=""
 st_old_slot="$old_slot"
 st_new_slot="$new_slot"
 st_new_cid=""
@@ -1934,19 +1234,6 @@ st_unhealthy=0
 st_restart_base=0
 st_changeover_ok="$changeover_ok"
 st_needs_approval="$needs_approval"
-if [ -n "$runner_dir" ]; then
-	capture_old_runner_images
-fi
-
-if ! check_image_space 1 1; then
-	report_state "$active_svc" "$active_prof" "failed" "$target_ver" "$space_refusal_msg"
-	die "$space_refusal_msg"
-fi
-
-if ! make_backup_and_verify "$active_svc" "$active_prof"; then
-	report_state "$active_svc" "$active_prof" "failed" "$target_ver" "backup failed or not enough free disk space"
-	die "backup or disk space check failed; keeping current version"
-fi
 
 report_state "$active_svc" "$active_prof" "started" "$target_ver"
 

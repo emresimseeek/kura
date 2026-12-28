@@ -79,206 +79,108 @@ set -eu
 state_dir="${FAKE_STATE_DIR:?}"
 printf '%s\n' "$*" >>"$state_dir/docker.log"
 
-case "${1:-}" in
-	info)
-		d_root=$(cat "$state_dir/docker_root" 2>/dev/null || printf '/var/lib/docker')
-		d_stat=$(cat "$state_dir/driver_status" 2>/dev/null || printf '[[driver-type overlay2]]')
-		printf '%s|%s\n' "$d_root" "$d_stat"
-		exit 0
-		;;
-	ps)
-		if [ "${2:-}" = "-aq" ]; then
-			if [ -f "$state_dir/containers.tsv" ]; then
-				awk -F'\t' 'NF >= 1 && $1 != "" { print $1 }' "$state_dir/containers.tsv"
-			fi
-			exit 0
-		fi
-		exit 0
-		;;
-	image)
-		sub=${2:-}
-		shift 2 || true
-		case "$sub" in
-			ls)
-				show_all=0
-				while [ $# -gt 0 ]; do
-					case "$1" in
-						--all|-a) show_all=1; shift ;;
-						--format|-f|--filter) [ $# -ge 2 ] && shift 2 || shift ;;
-						--digests|--no-trunc) shift ;;
-						*) shift ;;
-					esac
-				done
-				if [ -f "$state_dir/images.tsv" ]; then
-					awk -F'\t' -v all="$show_all" 'NF >= 4 && (all == 1 || ($3 != "" && $3 != "<none>")) { printf "%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }' "$state_dir/images.tsv"
-				fi
-				exit 0
-				;;
-			inspect)
-				fmt=""
-				while [ $# -gt 0 ]; do
-					case "$1" in
-						--format|-f) fmt=$2; shift 2 ;;
-						*) break ;;
-					esac
-				done
-				[ -f "$state_dir/images.tsv" ] || exit 1
-				found=0
-				for img_ref in "$@"; do
-					line=$(awk -F'\t' -v q="$img_ref" '
-						$1 == q { print; exit }
-						$2 ":" $3 == q { print; exit }
-						$2 "@" $4 == q { print; exit }
-						index(" " $7 " ", " " q " ") > 0 { print; exit }
-						index(" " $8 " ", " " q " ") > 0 { print; exit }
-					' "$state_dir/images.tsv")
-					[ -n "$line" ] || continue
-					found=1
-					if printf '%s\n' "$fmt" | grep -Fq '.Size'; then
-						printf '%s\n' "$line" | awk -F'\t' '{ print $6 }'
-					elif printf '%s\n' "$fmt" | grep -Fq '.Created'; then
-						printf '%s\n' "$line" | awk -F'\t' '{ printf "%s\t%s\t%s\t%s\n", $1, $5, $7, $8 }'
-					elif printf '%s\n' "$fmt" | grep -Fq '.RepoDigests'; then
-						printf '%s\n' "$line" | awk -F'\t' '{ print $8 }'
-					fi
-				done
-				[ "$found" -eq 1 ] || exit 1
-				exit 0
-				;;
-			rm)
-				for a in "$@"; do
-					case "$a" in
-						-f|--force)
-							printf 'fake docker refuses force image rm\n' >&2
-							exit 99
-							;;
-					esac
-				done
-				rc=0
-				for ref in "$@"; do
-					if [ -n "${FAKE_IMAGE_RM_FAIL:-}" ] && { [ "$FAKE_IMAGE_RM_FAIL" = "all" ] || [ "$FAKE_IMAGE_RM_FAIL" = "$ref" ]; }; then
-						printf 'simulated rm failure for %s\n' "$ref" >&2
-						rc=1
-						continue
-					fi
-					if [ -f "$state_dir/images.tsv" ]; then
-						tmp="$state_dir/images.tsv.tmp"
-						awk -F'\t' -v r="$ref" '
-							$2 ":" $3 == r { next }
-							$2 "@" $4 == r { next }
-							{
-								tags = ""
-								nt = split($7, ts, /[ ]+/)
-								kept_t = 0
-								for (i = 1; i <= nt; i++) {
-									if (ts[i] == "" || ts[i] == r) continue
-									tags = (tags == "") ? ts[i] : tags " " ts[i]
-									kept_t++
-								}
-								digs = ""
-								nd = split($8, ds, /[ ]+/)
-								kept_d = 0
-								for (i = 1; i <= nd; i++) {
-									if (ds[i] == "" || ds[i] == r) continue
-									digs = (digs == "") ? ds[i] : digs " " ds[i]
-									kept_d++
-								}
-								if (r == $2 ":" $3 || r == $2 "@" $4 || index(" " $7 " ", " " r " ") > 0 || index(" " $8 " ", " " r " ") > 0) {
-									if (kept_t == 0 && kept_d == 0) next
-									printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, $5, $6, tags, digs
-									next
-								}
-								print
-							}
-						' "$state_dir/images.tsv" >"$tmp"
-						mv "$tmp" "$state_dir/images.tsv"
-					fi
-					if [ -f "$state_dir/rm_frees_kb" ] && [ -f "$state_dir/df_map" ]; then
-						add_kb=$(cat "$state_dir/rm_frees_kb")
-						tmp="$state_dir/df_map.tmp"
-						awk -F'=' -v add="$add_kb" 'NF==2 && $2 ~ /^[0-9]+$/ { printf "%s=%d\n", $1, $2 + add; next } { print }' "$state_dir/df_map" >"$tmp"
-						mv "$tmp" "$state_dir/df_map"
-					fi
-				done
-				exit "$rc"
-				;;
-			prune)
-				printf 'fake docker refuses image prune\n' >&2
-				exit 99
-				;;
-		esac
+if [ "$1" = "info" ]; then
+	cat "$state_dir/docker_root" 2>/dev/null || true
+	exit 0
+fi
+if [ "$1" = "ps" ]; then
+	if [ "${FAKE_PS_FAIL:-0}" -ne 0 ]; then
 		exit 1
-		;;
-	system)
-		printf 'fake docker refuses system command\n' >&2
-		exit 99
-		;;
-	inspect)
-		shift # inspect
-		fmt=""
-		while [ $# -gt 0 ]; do
-			case "$1" in
-				--type)
-					shift 2
-					;;
-				--format|-f)
-					fmt=$2
-					shift 2
-					;;
-				*) break ;;
-			esac
-		done
-		if printf '%s\n' "$fmt" | grep -Fq 'State.Running'; then
-			if [ -f "$state_dir/containers.tsv" ] && [ $# -ge 1 ]; then
-				found_run=$(awk -F'\t' -v cid="$1" '$1 == cid { print $3; exit }' "$state_dir/containers.tsv")
-				if [ -n "$found_run" ]; then
-					printf '%s\n' "$found_run"
-					exit 0
-				fi
-			fi
+	fi
+	if [ -f "$state_dir/containers.tsv" ]; then
+		awk -F'\t' 'NF >= 1 && $1 != "" { print $1 }' "$state_dir/containers.tsv"
+	fi
+	exit 0
+fi
+if [ "$1" = "inspect" ]; then
+	shift
+	fmt=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--format|-f) fmt=$2; shift 2 ;;
+			--format=*) fmt=${1#--format=}; shift ;;
+			--type) shift 2 ;;
+			--type=*) shift ;;
+			*) break ;;
+		esac
+	done
+	case "$fmt" in
+		*State.Running*)
 			cat "$state_dir/inspect_running" 2>/dev/null || printf 'true\n'
-		elif printf '%s\n' "$fmt" | grep -Fq 'RestartCount'; then
+			;;
+		*RestartCount*)
 			cat "$state_dir/inspect_restarts" 2>/dev/null || printf '0\n'
-		elif printf '%s\n' "$fmt" | grep -Fq '.Image'; then
-			if [ "${FAKE_CONTAINER_INSPECT_FAIL:-0}" -ne 0 ]; then
-				printf 'simulated inspect error\n' >&2
-				exit "$FAKE_CONTAINER_INSPECT_FAIL"
-			fi
-			if [ -f "$state_dir/containers.tsv" ]; then
-				for cid in "$@"; do
-					awk -F'\t' -v c="$cid" '$1 == c { print $2; exit }' "$state_dir/containers.tsv"
-				done
-			else
-				for cid in "$@"; do
-					printf 'sha256:default-img-%s\n' "$cid"
-				done
-			fi
-		elif printf '%s\n' "$fmt" | grep -Fq '.Created' && printf '%s\n' "$fmt" | grep -Fq '.Id'; then
+			;;
+		*.Config.Image*)
+			[ "${FAKE_CONFIG_INSPECT_FAIL:-0}" -eq 0 ] || exit 1
+			[ "${FAKE_CONFIG_INSPECT_EMPTY:-0}" -eq 0 ] || exit 0
 			for cid in "$@"; do
-				if printf '%s\n' "$cid" | grep -Fq 'old-'; then
-					printf '2026-01-01T00:00:00Z %s\n' "$cid"
-				else
-					printf '2026-01-02T00:00:00Z %s\n' "$cid"
-				fi
+				awk -F'\t' -v c="$cid" '$1 == c { print $3 }' "$state_dir/containers.tsv" 2>/dev/null || true
 			done
-		fi
-		exit 0
-		;;
-	update)
-		exit 0
-		;;
-	rm)
-		shift
-		if [ -f "$state_dir/containers.tsv" ]; then
+			;;
+		*.Image*)
+			[ "${FAKE_CONTAINER_INSPECT_FAIL:-0}" -eq 0 ] || exit 1
+			[ "${FAKE_CONTAINER_INSPECT_EMPTY:-0}" -eq 0 ] || exit 0
 			for cid in "$@"; do
-				tmp="$state_dir/containers.tsv.tmp"
-				awk -F'\t' -v c="$cid" '$1 != c { print }' "$state_dir/containers.tsv" >"$tmp"
-				mv "$tmp" "$state_dir/containers.tsv"
+				awk -F'\t' -v c="$cid" '$1 == c { print $2 }' "$state_dir/containers.tsv" 2>/dev/null || true
 			done
-		fi
-		exit 0
-		;;
-esac
+			;;
+	esac
+	exit 0
+fi
+if [ "$1" = "image" ]; then
+	shift
+	sub=${1:-}
+	shift || true
+	case "$sub" in
+		ls)
+			[ "${FAKE_IMAGE_LS_FAIL:-0}" -eq 0 ] || exit 1
+			all=0
+			while [ $# -gt 0 ]; do
+				case "$1" in
+					--all|-a) all=1; shift ;;
+					--digests|--no-trunc) shift ;;
+					--format|-f|--filter) shift 2 ;;
+					--format=*|--filter=*) shift ;;
+					*) break ;;
+				esac
+			done
+			repo=${1:-}
+			if [ -f "$state_dir/images.tsv" ]; then
+				awk -F'\t' -v repo="$repo" -v all="$all" '
+					(repo == "" || $3 == repo) && (all == 1 || ($4 != "" && $4 != "<none>")) {
+						print $1 "|" $2 "|" $4 "|" $5
+					}
+				' "$state_dir/images.tsv"
+			fi
+			;;
+		rm)
+			[ "${FAKE_IMAGE_RM_FAIL:-0}" -eq 0 ] || exit 1
+			ref=$1
+			if [ -f "$state_dir/images.tsv" ]; then
+				tmp="$state_dir/images.tsv.tmp"
+				awk -F'\t' -v ref="$ref" '
+					{
+						by_tag = ($4 != "" && $4 != "<none>" && ($3 ":" $4) == ref)
+						by_dig = ($5 != "" && $5 != "<none>" && ($3 "@" $5) == ref)
+						if (!by_tag && !by_dig) print
+					}
+				' "$state_dir/images.tsv" >"$tmp"
+				mv "$tmp" "$state_dir/images.tsv"
+			fi
+			if [ -f "$state_dir/rm_bump_df" ]; then
+				cp "$state_dir/rm_bump_df" "$state_dir/df_map"
+			fi
+			;;
+		*)
+			exit 1
+			;;
+	esac
+	exit 0
+fi
+if [ "$1" = "update" ] || [ "$1" = "rm" ]; then
+	exit 0
+fi
 
 # docker compose --project-directory DIR -f FILE [--profile P] CMD ...
 shift # compose
@@ -294,69 +196,6 @@ cmd=${1:-}
 shift || true
 
 case "$cmd" in
-	config)
-		printf 'services:\n'
-		if [ -n "$proj_dir" ] && [ -f "$proj_dir/compose.yaml" ]; then
-			awk -v env_file="$proj_dir/.env" '
-				function env_val(k,    line, v) {
-					if (k in env) return env[k]
-					return ""
-				}
-				BEGIN {
-					while ((getline line < env_file) > 0) {
-						sub(/\r$/, "", line)
-						p = index(line, "=")
-						if (p > 1) env[substr(line, 1, p - 1)] = substr(line, p + 1)
-					}
-					close(env_file)
-					in_services = 0
-					cur = ""
-					anchor = ""
-				}
-				/^x-runner-common:/ { anchor = "runner"; next }
-				/^x-builder-common:/ { anchor = "builder"; next }
-				/^x-proxy-common:/ { anchor = "proxy"; next }
-				/^[^ ]/ { in_services = ($0 ~ /^services:/); anchor = ""; cur = ""; next }
-				anchor != "" && /^  image:/ {
-					v = $0; sub(/^  image:[[:space:]]*/, "", v)
-					if (anchor == "runner") r_img = v
-					else if (anchor == "builder") b_img = v
-					else if (anchor == "proxy") p_img = v
-					next
-				}
-				!in_services { next }
-				/^  [A-Za-z0-9_-]+:/ {
-					cur = $0; sub(/^  /, "", cur); sub(/:.*/, "", cur)
-					if (cur ~ /^runner-/ && r_img != "") svc_img[cur] = r_img
-					else if (cur ~ /^builder-/ && b_img != "") svc_img[cur] = b_img
-					else if (cur ~ /^proxy-/ && p_img != "") svc_img[cur] = p_img
-					next
-				}
-				cur != "" && /^    image:/ {
-					v = $0; sub(/^    image:[[:space:]]*/, "", v)
-					svc_img[cur] = v
-					next
-				}
-				END {
-					for (s in svc_img) {
-						img = svc_img[s]
-						if (index(img, "${KURA_BUILDER_IMAGE:-") == 1) {
-							if (env_val("KURA_BUILDER_IMAGE") != "") {
-								img = env_val("KURA_BUILDER_IMAGE")
-							} else {
-								sub(/^\$\{KURA_BUILDER_IMAGE:-/, "", img)
-								sub(/\}$/, "", img)
-							}
-						}
-						sub(/:.*/, "", img)
-						if (img != "") {
-							printf "  %s:\n    image: %s:resolved\n", s, img
-						}
-					}
-				}
-			' "$proj_dir/compose.yaml"
-		fi
-		;;
 	ps)
 		if [ "${1:-}" = "-q" ]; then
 			svc=$2
@@ -391,48 +230,6 @@ case "$cmd" in
 				fi
 				;;
 		esac
-		if [ -f "$state_dir/on_up.tsv" ]; then
-			for a in "$@"; do
-				case "$a" in
-					-*) continue ;;
-				esac
-				line=$(awk -F'\t' -v s="$a" '$1 == s { print; exit }' "$state_dir/on_up.tsv")
-				[ -n "$line" ] || continue
-				new_cid=$(printf '%s\n' "$line" | awk -F'\t' '{ print $2 }')
-				new_img=$(printf '%s\n' "$line" | awk -F'\t' '{ print $3 }')
-				replace=$(printf '%s\n' "$line" | awk -F'\t' '{ print $4 }')
-				if [ -f "$state_dir/svc_cids.tsv" ]; then
-					tmp="$state_dir/svc_cids.tsv.tmp"
-					if [ "$replace" = "replace" ]; then
-						awk -F'\t' -v s="$a" '$1 != s { print }' "$state_dir/svc_cids.tsv" >"$tmp"
-					else
-						cat "$state_dir/svc_cids.tsv" >"$tmp"
-					fi
-					if ! awk -F'\t' -v s="$a" -v c="$new_cid" '$1 == s && $2 == c { found=1 } END { exit (found ? 0 : 1) }' "$tmp"; then
-						printf '%s\t%s\n' "$a" "$new_cid" >>"$tmp"
-					fi
-					mv "$tmp" "$state_dir/svc_cids.tsv"
-				fi
-				if [ -f "$state_dir/containers.tsv" ]; then
-					tmp="$state_dir/containers.tsv.tmp"
-					if [ "$replace" = "replace" ]; then
-						old_cids=$(awk -F'\t' -v s="$a" '$1 == s { print $2 }' "$state_dir/svc_cids.tsv.prev" 2>/dev/null || true)
-						awk -F'\t' -v c="$new_cid" '$1 != c { print }' "$state_dir/containers.tsv" >"$tmp"
-						if [ -f "$state_dir/replace_removes.tsv" ]; then
-							rm_cid=$(awk -F'\t' -v s="$a" '$1 == s { print $2; exit }' "$state_dir/replace_removes.tsv")
-							if [ -n "$rm_cid" ]; then
-								awk -F'\t' -v rc="$rm_cid" '$1 != rc { print }' "$tmp" >"$tmp.2"
-								mv "$tmp.2" "$tmp"
-							fi
-						fi
-					else
-						awk -F'\t' -v c="$new_cid" '$1 != c { print }' "$state_dir/containers.tsv" >"$tmp"
-					fi
-					printf '%s\t%s\ttrue\n' "$new_cid" "$new_img" >>"$tmp"
-					mv "$tmp" "$state_dir/containers.tsv"
-				fi
-			done
-		fi
 		;;
 	stop|rm)
 		svc=""
@@ -519,16 +316,14 @@ esac
 `
 		dfScript := `#!/bin/sh
 state_dir="${FAKE_STATE_DIR:-}"
-path=""
-for a in "$@"; do path=$a; done
+last=""
+for a in "$@"; do last=$a; done
 if [ -n "$state_dir" ] && [ -f "$state_dir/df_map" ]; then
-	val=$(awk -F'=' -v p="$path" 'NF==2 && $1 == p { print $2; exit }' "$state_dir/df_map")
+	val=$(awk -F'=' -v p="$last" '$1 == p { print $2; exit }' "$state_dir/df_map")
 	if [ -n "$val" ]; then
-		if [ "$val" = "FAIL" ]; then
-			exit 1
-		fi
+		[ "$val" != "FAIL" ] || exit 1
 		printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
-		printf '/dev/fake 100000000 50000000 %s 50%% %s\n' "$val" "$path"
+		printf '/dev/fake 100000000 500000 %s 50%% %s\n' "$val" "$last"
 		exit 0
 	fi
 fi
@@ -900,8 +695,8 @@ exec /bin/df "$@"
 		}
 	})
 
-	t.Run("removes unused old images while protecting current, previous, stopped, other repos, and continuing on rm error", func(t *testing.T) {
-		dir := copyDeploy(t, false)
+	setupRunner := func(t *testing.T, extraEnv string) string {
+		t.Helper()
 		runnerDir := t.TempDir()
 		rawRunner, err := os.ReadFile(runnerSrc)
 		if err != nil {
@@ -910,675 +705,296 @@ exec /bin/df "$@"
 		if err := os.WriteFile(filepath.Join(runnerDir, "compose.yaml"), rawRunner, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		oldKuraDig := "sha256:" + strings.Repeat("1", 64)
-		oldRunnerDig := "sha256:" + strings.Repeat("2", 64)
-		oldBuilderDig := "sha256:" + strings.Repeat("3", 64)
-		stoppedDig := "sha256:" + strings.Repeat("4", 64)
-		pruneKuraDig := "sha256:" + strings.Repeat("5", 64)
-		failKuraDig := "sha256:" + strings.Repeat("6", 64)
-		tagKuraDig := "sha256:" + strings.Repeat("7", 64)
-		sharedDig := "sha256:" + strings.Repeat("8", 64)
-		pruneRunnerDig := "sha256:" + strings.Repeat("9", 64)
-		pruneBuilderDig := "sha256:" + strings.Repeat("0", 64)
-
-		id := func(ch string) string { return "sha256:" + strings.Repeat(ch, 64) }
-		kRepo := "ghcr.io/emresimseeek/kura"
-		rRepo := "ghcr.io/emresimseeek/kura-runner"
-		bRepo := "ghcr.io/emresimseeek/kura-builder"
-
-		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(fmt.Sprintf("KURA_BLUE_VERSION=2.4.1\nKURA_BLUE_DIGEST=@%s\nPOSTGRES_PASSWORD=supersecretpw\n", oldKuraDig)), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(runnerDir, ".env"), []byte("KURA_VERSION=2.4.1\n"+extraEnv), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(runnerDir, ".env"), []byte(fmt.Sprintf("KURA_VERSION=2.4.1\nKURA_RUNNER_DIGEST=@%s\nKURA_BUILDER_DIGEST=@%s\n", oldRunnerDig, oldBuilderDig)), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		return runnerDir
+	}
 
-		state := t.TempDir()
-		bin, logFile, _ := makeFakes(t, state)
-		_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(installJSON), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":100}`), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "df_map"), []byte("/var/lib/docker=50000000\n"), 0o644)
-
-		images := strings.Join([]string{
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t60000000\t\t%s@%s", id("a"), kRepo, kuraDig, kRepo, kuraDig),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t60000000\t\t%s@%s", id("1"), kRepo, oldKuraDig, kRepo, oldKuraDig),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-26T00:00:00Z\t60000000\t\t%s@%s", id("4"), kRepo, stoppedDig, kRepo, stoppedDig),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-25T00:00:00Z\t60000000\t\t%s@%s", id("5"), kRepo, pruneKuraDig, kRepo, pruneKuraDig),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-24T00:00:00Z\t60000000\t\t%s@%s", id("6"), kRepo, failKuraDig, kRepo, failKuraDig),
-			fmt.Sprintf("%s\t%s\t2.3.7\t%s\t2026-12-23T00:00:00Z\t60000000\t%s:2.3.7\t%s@%s", id("7"), kRepo, tagKuraDig, kRepo, kRepo, tagKuraDig),
-			fmt.Sprintf("%s\t%s\t2.3.6\t%s\t2026-12-22T00:00:00Z\t60000000\t%s:2.3.6 other/shared:1.0\t%s@%s", id("8"), kRepo, sharedDig, kRepo, kRepo, sharedDig),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t500000000\t\t%s@%s", id("b"), rRepo, runnerDig, rRepo, runnerDig),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t500000000\t\t%s@%s", id("2"), rRepo, oldRunnerDig, rRepo, oldRunnerDig),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-26T00:00:00Z\t500000000\t\t%s@%s", id("9"), rRepo, pruneRunnerDig, rRepo, pruneRunnerDig),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t200000000\t\t%s@%s", id("c"), bRepo, builderDig, bRepo, builderDig),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t200000000\t\t%s@%s", id("3"), bRepo, oldBuilderDig, bRepo, oldBuilderDig),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-26T00:00:00Z\t200000000\t\t%s@%s", id("0"), bRepo, pruneBuilderDig, bRepo, pruneBuilderDig),
-			fmt.Sprintf("%s\t%s-extra\t1.0\t<none>\t2026-12-20T00:00:00Z\t50000000\t%s-extra:1.0\t", id("d"), kRepo, kRepo),
-			fmt.Sprintf("%s\tpostgres\t18.7-alpine3.25\t<none>\t2026-12-20T00:00:00Z\t100000000\tpostgres:18.7-alpine3.25\t", id("e")),
-			fmt.Sprintf("%s\tcaddy\t2.11.9-alpine\t<none>\t2026-12-20T00:00:00Z\t40000000\tcaddy:2.11.9-alpine\t", id("f")),
-		}, "\n") + "\n"
-		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(images), 0o644)
-
-		containers := strings.Join([]string{
-			fmt.Sprintf("cid-kura-blue\t%s\ttrue", id("1")),
-			fmt.Sprintf("cid-stopped-kura\t%s\tfalse", id("4")),
-			fmt.Sprintf("cid-stopped-shared\t%s\tfalse", id("8")),
-			fmt.Sprintf("old-runner-cid\t%s\tfalse", id("2")),
-			fmt.Sprintf("cid-builder-alice\t%s\ttrue", id("3")),
-			fmt.Sprintf("cid-proxy-alice\t%s\ttrue", id("3")),
-		}, "\n") + "\n"
-		_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(containers), 0o644)
-
-		svcCids := strings.Join([]string{
-			"kura-blue\tcid-kura-blue",
-			"runner-alice\told-runner-cid",
-			"builder-alice\tcid-builder-alice",
-			"proxy-alice\tcid-proxy-alice",
-		}, "\n") + "\n"
-		_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte(svcCids), 0o644)
-
-		onUp := strings.Join([]string{
-			fmt.Sprintf("kura-green\tcid-kura-green\t%s\treplace", id("a")),
-			fmt.Sprintf("runner-alice\tnew-runner-cid\t%s\tadd", id("b")),
-			fmt.Sprintf("builder-alice\tnew-builder-alice\t%s\treplace", id("c")),
-			fmt.Sprintf("proxy-alice\tnew-proxy-alice\t%s\treplace", id("c")),
-		}, "\n") + "\n"
-		_ = os.WriteFile(filepath.Join(state, "on_up.tsv"), []byte(onUp), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "replace_removes.tsv"), []byte("builder-alice\tcid-builder-alice\nproxy-alice\tcid-proxy-alice\n"), 0o644)
-
-		out, err := runScript(t, dir, bin, state,
-			[]string{fmt.Sprintf("FAKE_IMAGE_RM_FAIL=%s@%s", kRepo, failKuraDig)},
-			"--dir", dir, "--runner-dir", runnerDir, "--runner-services", "runner-alice",
-			"--watch-bg", "0", "--poll-interval", "1", "--runner-wait", "5",
+	allowRunnerExit := func(t *testing.T, binDir string) {
+		t.Helper()
+		dockerPath := filepath.Join(binDir, "docker")
+		rawDocker, _ := os.ReadFile(dockerPath)
+		patched := strings.Replace(string(rawDocker),
+			`cat "$state_dir/inspect_running" 2>/dev/null || printf 'true\n'`,
+			`if printf '%s\n' "$*" | grep -Fq 'old-runner-cid'; then printf 'false\n'; else cat "$state_dir/inspect_running" 2>/dev/null || printf 'true\n'; fi`,
+			1,
 		)
-		if err != nil {
-			t.Fatalf("update failed despite rm failure being non-fatal: %v\n%s", err, out)
-		}
-		if !strings.Contains(out, "could not remove old image") {
-			t.Fatalf("expected warning for failed image removal, got:\n%s", out)
-		}
-		if !strings.Contains(out, "old image cleanup: removed 4, kept 9") {
-			t.Fatalf("expected summary 'removed 4, kept 9', got:\n%s", out)
-		}
+		writeProgram(t, dockerPath, []byte(patched))
+	}
 
-		left := mustRead(t, filepath.Join(state, "images.tsv"))
-		for _, mustKeep := range []string{
-			kuraDig, oldKuraDig, stoppedDig, failKuraDig, sharedDig,
-			runnerDig, oldRunnerDig,
-			builderDig, oldBuilderDig,
-			"kura-extra:1.0", "postgres:18.7-alpine3.25", "caddy:2.11.9-alpine",
-		} {
-			if !strings.Contains(left, mustKeep) {
-				t.Fatalf("expected image %s to stay, remaining:\n%s", mustKeep, left)
+	imageRmLines := func(log string) []string {
+		var rms []string
+		for _, line := range strings.Split(log, "\n") {
+			if strings.HasPrefix(line, "image rm ") {
+				rms = append(rms, line)
 			}
 		}
-		for _, mustGo := range []string{pruneKuraDig, tagKuraDig, pruneRunnerDig, pruneBuilderDig} {
-			if strings.Contains(left, mustGo) {
-				t.Fatalf("expected old image %s to be removed, remaining:\n%s", mustGo, left)
-			}
-		}
-		rmLines := func(log string) string {
-			var out []string
-			for _, line := range strings.Split(log, "\n") {
-				if strings.HasPrefix(line, "image rm ") {
-					out = append(out, line)
-				}
-			}
-			return strings.Join(out, "\n")
-		}
-		if rmLog := rmLines(mustRead(t, logFile)); strings.Contains(rmLog, "kura-extra") || strings.Contains(rmLog, "other/shared") || strings.Contains(rmLog, "postgres") || strings.Contains(rmLog, "caddy") {
-			t.Fatalf("unrelated repo appeared in image rm commands:\n%s", rmLog)
-		}
-		recPath := filepath.Join(dir, ".autoupdate-images")
-		info, err := os.Stat(recPath)
-		if err != nil {
-			t.Fatalf("expected .autoupdate-images record: %v", err)
-		}
-		if info.Mode().Perm() != 0o600 {
-			t.Fatalf("expected .autoupdate-images mode 0600, got %o", info.Mode().Perm())
-		}
-		rec := mustRead(t, recPath)
-		for _, want := range []string{
-			"PREV_KURA_DIGEST=" + oldKuraDig,
-			"PREV_RUNNER_DIGEST=" + oldRunnerDig,
-			"PREV_BUILDER_DIGEST=" + oldBuilderDig,
-		} {
-			if !strings.Contains(rec, want) {
-				t.Fatalf("expected %q in .autoupdate-images, got:\n%s", want, rec)
-			}
-		}
-	})
+		return rms
+	}
 
-	t.Run("keeps previous runner and builder images on resumed runner_update and old state file", func(t *testing.T) {
-		id := func(ch string) string { return "sha256:" + strings.Repeat(ch, 64) }
-		kRepo := "ghcr.io/emresimseeek/kura"
-		rRepo := "ghcr.io/emresimseeek/kura-runner"
-		bRepo := "ghcr.io/emresimseeek/kura-builder"
-		oldKuraDig := id("1")
-		oldRunnerDig := id("2")
-		oldBuilderDig := id("3")
-		pruneRunnerDig := id("9")
-		pruneBuilderDig := id("0")
-		pruneKuraDig := id("5")
-
-		setupCase := func(t *testing.T, withOldFields bool, twoRunners bool) (string, string, string, string) {
-			t.Helper()
-			dir := copyDeploy(t, false)
-			runnerDir := t.TempDir()
-			rawRunner, err := os.ReadFile(runnerSrc)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = os.WriteFile(filepath.Join(runnerDir, "compose.yaml"), rawRunner, 0o644)
-			_ = os.WriteFile(filepath.Join(runnerDir, ".env"), []byte(fmt.Sprintf("KURA_VERSION=2.4.1\nKURA_RUNNER_DIGEST=@%s\nKURA_BUILDER_DIGEST=@%s\n", oldRunnerDig, oldBuilderDig)), 0o600)
-			state := t.TempDir()
-			bin, _, _ := makeFakes(t, state)
-			_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-green\n"), 0o644)
-			_ = os.WriteFile(filepath.Join(state, "df_map"), []byte("/var/lib/docker=50000000\n"), 0o644)
-
-			images := strings.Join([]string{
-				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t60000000\t\t%s@%s", id("a"), kRepo, kuraDig, kRepo, kuraDig),
-				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t60000000\t\t%s@%s", id("1"), kRepo, oldKuraDig, kRepo, oldKuraDig),
-				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-25T00:00:00Z\t60000000\t\t%s@%s", id("5"), kRepo, pruneKuraDig, kRepo, pruneKuraDig),
-				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t500000000\t\t%s@%s", id("b"), rRepo, runnerDig, rRepo, runnerDig),
-				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t500000000\t\t%s@%s", id("2"), rRepo, oldRunnerDig, rRepo, oldRunnerDig),
-				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-25T00:00:00Z\t500000000\t\t%s@%s", id("9"), rRepo, pruneRunnerDig, rRepo, pruneRunnerDig),
-				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t200000000\t\t%s@%s", id("c"), bRepo, builderDig, bRepo, builderDig),
-				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t200000000\t\t%s@%s", id("3"), bRepo, oldBuilderDig, bRepo, oldBuilderDig),
-				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-25T00:00:00Z\t200000000\t\t%s@%s", id("0"), bRepo, pruneBuilderDig, bRepo, pruneBuilderDig),
-			}, "\n") + "\n"
-			_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(images), 0o644)
-
-			var cLines []string
-			var sLines []string
-			cLines = append(cLines, fmt.Sprintf("cid-kura-green\t%s\ttrue", id("a")))
-			cLines = append(cLines, fmt.Sprintf("old-runner-cid\t%s\tfalse", id("2")))
-			sLines = append(sLines, "runner-alice\told-runner-cid")
-			if twoRunners {
-				cLines = append(cLines, fmt.Sprintf("new-runner-cid\t%s\ttrue", id("b")))
-				sLines = append(sLines, "runner-alice\tnew-runner-cid")
-			}
-			cLines = append(cLines, fmt.Sprintf("cid-builder-alice\t%s\ttrue", id("3")))
-			cLines = append(cLines, fmt.Sprintf("cid-proxy-alice\t%s\ttrue", id("3")))
-			sLines = append(sLines, "builder-alice\tcid-builder-alice", "proxy-alice\tcid-proxy-alice")
-			_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(strings.Join(cLines, "\n")+"\n"), 0o644)
-			_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte(strings.Join(sLines, "\n")+"\n"), 0o644)
-
-			onUp := strings.Join([]string{
-				fmt.Sprintf("runner-alice\tnew-runner-cid\t%s\tadd", id("b")),
-				fmt.Sprintf("builder-alice\tnew-builder-alice\t%s\treplace", id("c")),
-				fmt.Sprintf("proxy-alice\tnew-proxy-alice\t%s\treplace", id("c")),
-			}, "\n") + "\n"
-			_ = os.WriteFile(filepath.Join(state, "on_up.tsv"), []byte(onUp), 0o644)
-			_ = os.WriteFile(filepath.Join(state, "replace_removes.tsv"), []byte("builder-alice\tcid-builder-alice\nproxy-alice\tcid-proxy-alice\n"), 0o644)
-
-			saved := fmt.Sprintf(
-				"PHASE=runner_update\nMODE=blue-green\nTARGET_VERSION=2.4.2\nTARGET_DIGEST=%s\nRUNNER_DIGEST=%s\nBUILDER_DIGEST=%s\nOLD_VERSION=2.4.1\nOLD_DIGEST=%s\nOLD_SLOT=blue\nNEW_SLOT=green\nNEW_CONTAINER_ID=cid-kura-green\nWATCH_UNTIL=0\nUNHEALTHY_STREAK=0\nRESTART_COUNT_BASE=0\nCHANGEOVER_ALLOWED=1\nNEEDS_APPROVAL=0\n",
-				kuraDig, runnerDig, builderDig, oldKuraDig,
-			)
-			if withOldFields {
-				saved += fmt.Sprintf(
-					"OLD_SERVER_IMAGE_ID=%s\nOLD_RUNNER_DIGEST=%s\nOLD_RUNNER_IMAGE_IDS=%s\nOLD_BUILDER_DIGEST=%s\nOLD_BUILDER_IMAGE_IDS=%s\n",
-					id("1"), oldRunnerDig, id("2"), oldBuilderDig, id("3"),
-				)
-			}
-			_ = os.WriteFile(filepath.Join(dir, ".autoupdate-state"), []byte(saved), 0o600)
-			return dir, runnerDir, bin, state
-		}
-
-		for _, tc := range []struct {
-			name          string
-			withOldFields bool
-			twoRunners    bool
-		}{
-			{name: "resumed after scale=2 with saved old fields", withOldFields: true, twoRunners: true},
-			{name: "resumed from old state file without old fields", withOldFields: false, twoRunners: false},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				dir, runnerDir, bin, state := setupCase(t, tc.withOldFields, tc.twoRunners)
-				out, err := runScript(t, dir, bin, state, nil,
-					"--dir", dir, "--runner-dir", runnerDir, "--runner-services", "runner-alice",
-					"--poll-interval", "1", "--runner-wait", "5",
-				)
-				if err != nil {
-					t.Fatalf("runner_update resume failed: %v\n%s", err, out)
-				}
-				left := mustRead(t, filepath.Join(state, "images.tsv"))
-				for _, mustKeep := range []string{kuraDig, oldKuraDig, runnerDig, oldRunnerDig, builderDig, oldBuilderDig} {
-					if !strings.Contains(left, mustKeep) {
-						t.Fatalf("expected %s kept, remaining:\n%s", mustKeep, left)
-					}
-				}
-				for _, mustGo := range []string{pruneKuraDig, pruneRunnerDig, pruneBuilderDig} {
-					if strings.Contains(left, mustGo) {
-						t.Fatalf("expected %s removed, remaining:\n%s", mustGo, left)
-					}
-				}
-			})
-		}
-	})
-
-	t.Run("first run without record keeps running and newest other per fork repo and leaves custom builder alone", func(t *testing.T) {
+	t.Run("prunes old images while keeping two newest, stopped container image, other repos and proxy", func(t *testing.T) {
 		dir := copyDeploy(t, false)
-		rawCompose, _ := os.ReadFile(filepath.Join(dir, "compose.yaml"))
-		forkCompose := strings.ReplaceAll(string(rawCompose), "ghcr.io/emresimseeek/kura", "ghcr.io/myfork/kura")
-		_ = os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(forkCompose), 0o644)
-
-		runnerDir := t.TempDir()
-		rawRunner, _ := os.ReadFile(runnerSrc)
-		_ = os.WriteFile(filepath.Join(runnerDir, "compose.yaml"), rawRunner, 0o644)
-		_ = os.WriteFile(filepath.Join(runnerDir, ".env"), []byte("KURA_VERSION=2.4.1\nKURA_BUILDER_IMAGE=myorg/my-builder:custom\n"), 0o600)
-
-		id := func(ch string) string { return "sha256:" + strings.Repeat(ch, 64) }
-		kRepo := "ghcr.io/myfork/kura"
-		rRepo := "ghcr.io/emresimseeek/kura-runner"
-		cRepo := "myorg/my-builder"
-
+		runnerDir := setupRunner(t, "")
 		state := t.TempDir()
 		bin, logFile, _ := makeFakes(t, state)
+		allowRunnerExit(t, bin)
+
 		_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644)
 		_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(installJSON), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":100}`), 0o644)
-		// Force pre-pull prune (no .autoupdate-images file yet!) and free enough space after rm.
-		_ = os.WriteFile(filepath.Join(state, "df_map"), []byte("/srv/docker=500000\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "docker_root"), []byte("/srv/docker\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "rm_frees_kb"), []byte("1000000\n"), 0o644)
-
-		images := strings.Join([]string{
-			fmt.Sprintf("%s\t%s\t2.4.1\t%s\t2026-12-27T12:00:00Z\t100000000\t%s:2.4.1\t%s@%s", id("1"), kRepo, id("1"), kRepo, kRepo, id("1")),
-			fmt.Sprintf("%s\t%s\t2.4.0\t%s\t2026-12-26T12:00:00.100Z\t100000000\t%s:2.4.0\t%s@%s", id("4"), kRepo, id("4"), kRepo, kRepo, id("4")),
-			fmt.Sprintf("%s\t%s\t2.3.9\t%s\t2026-12-26T12:00:00Z\t100000000\t%s:2.3.9\t%s@%s", id("5"), kRepo, id("5"), kRepo, kRepo, id("5")),
-			fmt.Sprintf("%s\t%s\t2.4.1\t%s\t2026-12-27T12:00:00Z\t400000000\t%s:2.4.1\t%s@%s", id("2"), rRepo, id("2"), rRepo, rRepo, id("2")),
-			fmt.Sprintf("%s\t%s\t2.4.0\t%s\t2026-12-26T12:00:00Z\t400000000\t%s:2.4.0\t%s@%s", id("8"), rRepo, id("8"), rRepo, rRepo, id("8")),
-			fmt.Sprintf("%s\t%s\t2.3.9\t%s\t2026-12-25T12:00:00Z\t400000000\t%s:2.3.9\t%s@%s", id("9"), rRepo, id("9"), rRepo, rRepo, id("9")),
-			fmt.Sprintf("%s\t%s\tcustom\t<none>\t2026-12-27T12:00:00Z\t900000000\t%s:custom\t", id("3"), cRepo, cRepo),
-			fmt.Sprintf("%s\t%s\told\t<none>\t2026-12-20T12:00:00Z\t900000000\t%s:old\t", id("6"), cRepo, cRepo),
-		}, "\n") + "\n"
-		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(images), 0o644)
-
-		containers := strings.Join([]string{
-			fmt.Sprintf("cid-kura-blue\t%s\ttrue", id("1")),
-			fmt.Sprintf("old-runner-cid\t%s\tfalse", id("2")),
-			fmt.Sprintf("cid-builder-alice\t%s\ttrue", id("3")),
-			fmt.Sprintf("cid-proxy-alice\t%s\ttrue", id("3")),
-		}, "\n") + "\n"
-		_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(containers), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte("kura-blue\tcid-kura-blue\nrunner-alice\told-runner-cid\nbuilder-alice\tcid-builder-alice\nproxy-alice\tcid-proxy-alice\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte(
+			"kura-blue\tcid-kura-blue\n"+
+				"kura-green\tcid-kura-green\n"+
+				"runner-alice\told-runner-cid\n"+
+				"builder-alice\tcid-builder-alice\n"+
+				"proxy-alice\tcid-proxy-alice\n",
+		), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(
+			"cid-kura-green\tsha256:k4\tghcr.io/emresimseeek/kura:2.4.2@sha256:kd4\n"+
+				"cid-kura-blue\tsha256:k3\tghcr.io/emresimseeek/kura:2.4.1\n"+
+				"cid-stopped-kura\tsha256:k1\tghcr.io/emresimseeek/kura:2.3.9\n"+
+				"old-runner-cid\tsha256:r3\tghcr.io/emresimseeek/kura-runner:2.4.2\n"+
+				"cid-builder-alice\tsha256:b3\tlocalhost:5000/org/kura-builder:2.4.2\n"+
+				"cid-proxy-alice\tsha256:p3\tother.example/proxy:2.4.2\n",
+		), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(
+			"2026-12-28 05:00:00 +0000 UTC\tsha256:k4\tghcr.io/emresimseeek/kura\t2.4.2\tsha256:kd4\n"+
+				"2026-12-28 05:00:00 +0000 UTC\tsha256:k4\tghcr.io/emresimseeek/kura\tlatest\tsha256:kd4\n"+
+				"2026-12-27 05:00:00 +0000 UTC\tsha256:k3\tghcr.io/emresimseeek/kura\t2.4.1\tsha256:kd3\n"+
+				"2026-12-26 05:00:00 +0000 UTC\tsha256:k2\tghcr.io/emresimseeek/kura\t<none>\tsha256:kd2\n"+
+				"2026-12-25 05:00:00 +0000 UTC\tsha256:k1\tghcr.io/emresimseeek/kura\t2.3.9\tsha256:kd1\n"+
+				"2026-12-24 05:00:00 +0000 UTC\tsha256:k0\tghcr.io/emresimseeek/kura\t2.3.8\tsha256:kd0\n"+
+				"2026-12-28 05:00:00 +0000 UTC\tsha256:r3\tghcr.io/emresimseeek/kura-runner\t2.4.2\tsha256:rd3\n"+
+				"2026-12-27 05:00:00 +0000 UTC\tsha256:r2\tghcr.io/emresimseeek/kura-runner\t2.4.1\tsha256:rd2\n"+
+				"2026-12-26 05:00:00 +0000 UTC\tsha256:r1\tghcr.io/emresimseeek/kura-runner\t2.4.0\tsha256:rd1\n"+
+				"2026-12-28 05:00:00 +0000 UTC\tsha256:b3\tlocalhost:5000/org/kura-builder\t2.4.2\tsha256:bd3\n"+
+				"2026-12-27 05:00:00 +0000 UTC\tsha256:b2\tlocalhost:5000/org/kura-builder\t2.4.1\tsha256:bd2\n"+
+				"2026-12-26 05:00:00 +0000 UTC\tsha256:b1\tlocalhost:5000/org/kura-builder\t2.4.0\tsha256:bd1\n"+
+				"2026-12-28 05:00:00 +0000 UTC\tsha256:o3\tother.example/app\t1.2\tsha256:od3\n"+
+				"2026-12-27 05:00:00 +0000 UTC\tsha256:o2\tother.example/app\t1.1\tsha256:od2\n"+
+				"2026-12-26 05:00:00 +0000 UTC\tsha256:o1\tother.example/app\t1.0\tsha256:od1\n"+
+				"2026-12-28 05:00:00 +0000 UTC\tsha256:p3\tother.example/proxy\t2.4.2\tsha256:pd3\n"+
+				"2026-12-27 05:00:00 +0000 UTC\tsha256:p2\tother.example/proxy\t2.4.1\tsha256:pd2\n"+
+				"2026-12-26 05:00:00 +0000 UTC\tsha256:p1\tother.example/proxy\t2.4.0\tsha256:pd1\n",
+		), 0o644)
 
 		out, err := runScript(t, dir, bin, state, nil,
 			"--dir", dir, "--runner-dir", runnerDir, "--runner-services", "runner-alice",
 			"--watch-bg", "0", "--poll-interval", "1", "--runner-wait", "5",
 		)
 		if err != nil {
-			t.Fatalf("first run with low space failed: %v\n%s", err, out)
+			t.Fatalf("autoupdate failed: %v\n%s", err, out)
 		}
-		if !strings.Contains(out, "low free space on /srv/docker") || !strings.Contains(out, "continuing") {
-			t.Fatalf("expected pre-pull prune to free space and continue, got:\n%s", out)
+		if strings.Count(out, "images: removed 2, kept 4") != 2 {
+			t.Fatalf("expected two summary log lines (server and runners), got:\n%s", out)
 		}
-		fullLog := mustRead(t, logFile)
-		pullIdx := strings.Index(fullLog, " pull --quiet kura-green")
-		if pullIdx < 0 {
-			t.Fatalf("expected kura-green pull in docker log:\n%s", fullLog)
+		log := mustRead(t, logFile)
+		for _, line := range strings.Split(log, "\n") {
+			if strings.Contains(line, " prune") || strings.HasPrefix(line, "prune") {
+				t.Fatalf("must never invoke docker prune:\n%s", line)
+			}
 		}
-		preLog := fullLog[:pullIdx]
-		if !strings.Contains(preLog, "image rm "+kRepo+":2.3.9") || !strings.Contains(preLog, "image rm "+rRepo+":2.3.9") {
-			t.Fatalf("expected pre-pull prune to remove 2.3.9 for both repos:\n%s", preLog)
+		rms := strings.Join(imageRmLines(log), "\n")
+		for _, want := range []string{
+			"image rm ghcr.io/emresimseeek/kura@sha256:kd2",
+			"image rm ghcr.io/emresimseeek/kura:2.3.8",
+			"image rm ghcr.io/emresimseeek/kura-runner:2.4.0",
+			"image rm localhost:5000/org/kura-builder:2.4.0",
+		} {
+			if !strings.Contains(rms, want) {
+				t.Fatalf("missing %q in image rm calls:\n%s", want, rms)
+			}
 		}
-		if strings.Contains(preLog, ":2.4.0") || strings.Contains(preLog, ":2.4.1") {
-			t.Fatalf("pre-pull prune without record must keep running (2.4.1) and newest other (2.4.0):\n%s", preLog)
+		if len(imageRmLines(log)) != 4 {
+			t.Fatalf("expected exactly 4 image rm calls, got:\n%s", rms)
+		}
+		if strings.Contains(rms, " -f") || strings.Contains(rms, "--force") {
+			t.Fatalf("must not pass force flag to image rm:\n%s", rms)
 		}
 		left := mustRead(t, filepath.Join(state, "images.tsv"))
-		for _, mustKeep := range []string{kRepo + ":2.4.1", rRepo + ":2.4.1", cRepo + ":custom", cRepo + ":old"} {
-			if !strings.Contains(left, mustKeep) {
-				t.Fatalf("expected %s kept, remaining:\n%s", mustKeep, left)
+		for _, keep := range []string{"sha256:k4", "sha256:k3", "sha256:k1", "sha256:r3", "sha256:r2", "sha256:b3", "sha256:b2", "sha256:o1", "sha256:p1"} {
+			if !strings.Contains(left, keep) {
+				t.Fatalf("expected %s to remain in images.tsv:\n%s", keep, left)
 			}
-		}
-		for _, mustGo := range []string{kRepo + ":2.3.9", rRepo + ":2.3.9"} {
-			if strings.Contains(left, mustGo) {
-				t.Fatalf("expected %s removed, remaining:\n%s", mustGo, left)
-			}
-		}
-		if strings.Contains(fullLog, "myorg/my-builder") {
-			t.Fatalf("custom builder must never be touched:\n%s", fullLog)
 		}
 	})
 
-	t.Run("refuses update before backup and pull when containerd store stays too full and keeps unpinned single old image", func(t *testing.T) {
-		id := func(ch string) string { return "sha256:" + strings.Repeat(ch, 64) }
-		kRepo := "ghcr.io/emresimseeek/kura"
+	t.Run("failed removal and unreadable lists do not fail the update", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			env    []string
+			wantRm bool
+		}{
+			{name: "image rm fails", env: []string{"FAKE_IMAGE_RM_FAIL=1"}, wantRm: true},
+			{name: "image ls fails", env: []string{"FAKE_IMAGE_LS_FAIL=1"}},
+			{name: "container inspect fails", env: []string{"FAKE_CONTAINER_INSPECT_FAIL=1"}},
+			{name: "container inspect returns empty", env: []string{"FAKE_CONTAINER_INSPECT_EMPTY=1"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := copyDeploy(t, false)
+				state := t.TempDir()
+				bin, logFile, _ := makeFakes(t, state)
+				_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(installJSON), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte("cid-kura-green\tsha256:k3\tghcr.io/emresimseeek/kura:2.4.2\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(
+					"2026-12-28 05:00:00 +0000 UTC\tsha256:k3\tghcr.io/emresimseeek/kura\t2.4.2\tsha256:kd3\n"+
+						"2026-12-27 05:00:00 +0000 UTC\tsha256:k2\tghcr.io/emresimseeek/kura\t2.4.1\tsha256:kd2\n"+
+						"2026-12-26 05:00:00 +0000 UTC\tsha256:k1\tghcr.io/emresimseeek/kura\t2.4.0\tsha256:kd1\n",
+				), 0o644)
 
-		// Sub-case A: containerd store /var/lib/containerd stays full while /var/lib/docker has plenty of space.
-		dir := copyDeploy(t, false)
-		state := t.TempDir()
-		bin, logFile, reportsFile := makeFakes(t, state)
-		_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(installJSON), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "driver_status"), []byte("[[driver-type io.containerd.snapshotter.v1]]\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "df_map"), []byte("/var/lib/docker=90000000\n/var/lib/containerd=100000\n"), 0o644)
-		images := strings.Join([]string{
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t100000000\t\t%s@%s", id("1"), kRepo, id("1"), kRepo, id("1")),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-26T00:00:00Z\t100000000\t\t%s@%s", id("2"), kRepo, id("2"), kRepo, id("2")),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-25T00:00:00Z\t100000000\t\t%s@%s", id("3"), kRepo, id("3"), kRepo, id("3")),
-		}, "\n") + "\n"
-		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(images), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(fmt.Sprintf("cid-kura-blue\t%s\ttrue\n", id("1"))), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte("kura-blue\tcid-kura-blue\n"), 0o644)
-
-		out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--watch-bg", "0", "--poll-interval", "1")
-		if err == nil {
-			t.Fatalf("expected refusal when /var/lib/containerd stays full:\n%s", out)
-		}
-		if !strings.Contains(out, "/var/lib/containerd") || !strings.Contains(out, "free on") || !strings.Contains(out, "need at least") || !strings.Contains(out, "docker image ls") {
-			t.Fatalf("refusal missing required details:\n%s", out)
-		}
-		if log := mustRead(t, logFile); strings.Contains(log, "kura backup") || strings.Contains(log, " pull --quiet ") || strings.Contains(log, " pull kura") {
-			t.Fatalf("must not back up or pull when image space check refuses:\n%s", log)
-		}
-		if rep := mustRead(t, reportsFile); !strings.Contains(rep, "--state failed --version 2.4.2") || !strings.Contains(rep, "/var/lib/containerd") {
-			t.Fatalf("expected failed report with containerd path, got:\n%s", rep)
-		}
-		if left := mustRead(t, filepath.Join(state, "images.tsv")); strings.Contains(left, id("3")) || !strings.Contains(left, id("1")) || !strings.Contains(left, id("2")) {
-			t.Fatalf("expected oldest image pruned while current and previous kept, remaining:\n%s", left)
-		}
-
-		// Sub-case B: unmeasurable containerd path warns and continues.
-		dir2 := copyDeploy(t, true)
-		state2 := t.TempDir()
-		bin2, _, _ := makeFakes(t, state2)
-		_ = os.WriteFile(filepath.Join(state2, "running"), []byte("kura\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "next.json"), []byte(installJSON), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "driver_status"), []byte("[[driver-type io.containerd.snapshotter.v1]]\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "df_map"), []byte("/var/lib/containerd=FAIL\n"), 0o644)
-		// Unpinned single container: OLD_DIGEST empty; old image ID captured from running container before replace.
-		images2 := strings.Join([]string{
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t60000000\t\t%s@%s", id("a"), kRepo, kuraDig, kRepo, kuraDig),
-			fmt.Sprintf("%s\t%s\t2.4.1\t<none>\t2026-12-27T00:00:00Z\t60000000\t%s:2.4.1\t", id("1"), kRepo, kRepo),
-			fmt.Sprintf("%s\t%s\t2.4.0\t<none>\t2026-12-26T00:00:00Z\t60000000\t%s:2.4.0\t", id("5"), kRepo, kRepo),
-		}, "\n") + "\n"
-		_ = os.WriteFile(filepath.Join(state2, "images.tsv"), []byte(images2), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "containers.tsv"), []byte(fmt.Sprintf("cid-kura\t%s\ttrue\n", id("1"))), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "svc_cids.tsv"), []byte("kura\tcid-kura\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "on_up.tsv"), []byte(fmt.Sprintf("kura\tcid-kura-new\t%s\treplace\n", id("a"))), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "replace_removes.tsv"), []byte("kura\tcid-kura\n"), 0o644)
-
-		out2, err := runScript(t, dir2, bin2, state2, nil, "--dir", dir2, "--watch-single", "0", "--poll-interval", "1")
-		if err != nil {
-			t.Fatalf("unmeasurable space check must warn and continue, got: %v\n%s", err, out2)
-		}
-		if !strings.Contains(out2, "cannot measure free space on /var/lib/containerd") {
-			t.Fatalf("expected warning about unmeasurable /var/lib/containerd, got:\n%s", out2)
-		}
-		left2 := mustRead(t, filepath.Join(state2, "images.tsv"))
-		if !strings.Contains(left2, id("a")) || !strings.Contains(left2, id("1")) || strings.Contains(left2, id("5")) {
-			t.Fatalf("expected unpinned old single image kept and older removed, remaining:\n%s", left2)
+				out, err := runScript(t, dir, bin, state, tc.env, "--dir", dir, "--watch-bg", "0", "--poll-interval", "1")
+				if err != nil {
+					t.Fatalf("cleanup fault must not fail update: %v\n%s", err, out)
+				}
+				rms := imageRmLines(mustRead(t, logFile))
+				if tc.wantRm && len(rms) != 1 {
+					t.Fatalf("expected 1 failed image rm attempt, got %v", rms)
+				}
+				if !tc.wantRm && len(rms) != 0 {
+					t.Fatalf("expected no image rm when list is unreadable, got %v", rms)
+				}
+			})
 		}
 	})
 
-	t.Run("rollback and failed runner update remove no images", func(t *testing.T) {
-		id := func(ch string) string { return "sha256:" + strings.Repeat(ch, 64) }
-		kRepo := "ghcr.io/emresimseeek/kura"
-		rRepo := "ghcr.io/emresimseeek/kura-runner"
-		images := strings.Join([]string{
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t60000000\t\t%s@%s", id("a"), kRepo, kuraDig, kRepo, kuraDig),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t60000000\t\t%s@%s", id("1"), kRepo, id("1"), kRepo, id("1")),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-25T00:00:00Z\t60000000\t\t%s@%s", id("5"), kRepo, id("5"), kRepo, id("5")),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t400000000\t\t%s@%s", id("2"), rRepo, id("2"), rRepo, id("2")),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-25T00:00:00Z\t400000000\t\t%s@%s", id("9"), rRepo, id("9"), rRepo, id("9")),
-		}, "\n") + "\n"
-
-		// Sub-case A: rollback.
+	t.Run("failed runner update still prunes server images", func(t *testing.T) {
 		dir := copyDeploy(t, false)
+		runnerDir := setupRunner(t, "")
 		state := t.TempDir()
 		bin, logFile, _ := makeFakes(t, state)
 		_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644)
 		_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(installJSON), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":25,"total":50}`), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "df_map"), []byte("/var/lib/docker=50000000\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(images), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(fmt.Sprintf("cid-kura-blue\t%s\ttrue\n", id("1"))), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte("kura-blue\tcid-kura-blue\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(
+			"cid-kura-green\tsha256:k3\tghcr.io/emresimseeek/kura:2.4.2\n"+
+				"old-runner-cid\tsha256:r3\tghcr.io/emresimseeek/kura-runner:2.4.1\n",
+		), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(
+			"2026-12-28 05:00:00 +0000 UTC\tsha256:k3\tghcr.io/emresimseeek/kura\t2.4.2\tsha256:kd3\n"+
+				"2026-12-27 05:00:00 +0000 UTC\tsha256:k2\tghcr.io/emresimseeek/kura\t2.4.1\tsha256:kd2\n"+
+				"2026-12-26 05:00:00 +0000 UTC\tsha256:k1\tghcr.io/emresimseeek/kura\t2.4.0\tsha256:kd1\n"+
+				"2026-12-28 05:00:00 +0000 UTC\tsha256:r3\tghcr.io/emresimseeek/kura-runner\t2.4.1\tsha256:rd3\n"+
+				"2026-12-27 05:00:00 +0000 UTC\tsha256:r2\tghcr.io/emresimseeek/kura-runner\t2.4.0\tsha256:rd2\n"+
+				"2026-12-26 05:00:00 +0000 UTC\tsha256:r1\tghcr.io/emresimseeek/kura-runner\t2.3.9\tsha256:rd1\n",
+		), 0o644)
 
-		if _, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--watch-bg", "5", "--poll-interval", "1"); err == nil {
-			t.Fatal("expected rollback exit")
-		}
-		if log := mustRead(t, logFile); strings.Contains(log, "image rm") {
-			t.Fatalf("rollback must not remove images:\n%s", log)
-		}
-		if left := mustRead(t, filepath.Join(state, "images.tsv")); !strings.Contains(left, id("5")) || !strings.Contains(left, id("9")) {
-			t.Fatalf("expected all images untouched on rollback:\n%s", left)
-		}
-
-		// Sub-case B: failed runner update.
-		dir2 := copyDeploy(t, false)
-		runnerDir := t.TempDir()
-		rawRunner, _ := os.ReadFile(runnerSrc)
-		_ = os.WriteFile(filepath.Join(runnerDir, "compose.yaml"), rawRunner, 0o644)
-		_ = os.WriteFile(filepath.Join(runnerDir, ".env"), []byte("KURA_VERSION=2.4.1\n"), 0o600)
-		state2 := t.TempDir()
-		bin2, logFile2, _ := makeFakes(t, state2)
-		_ = os.WriteFile(filepath.Join(state2, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "next.json"), []byte(installJSON), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "df_map"), []byte("/var/lib/docker=50000000\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "images.tsv"), []byte(images), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "containers.tsv"), []byte(fmt.Sprintf("cid-kura-blue\t%s\ttrue\nold-runner-cid\t%s\ttrue\n", id("1"), id("2"))), 0o644)
-		_ = os.WriteFile(filepath.Join(state2, "svc_cids.tsv"), []byte("kura-blue\tcid-kura-blue\nrunner-alice\told-runner-cid\n"), 0o644)
-
-		if _, err := runScript(t, dir2, bin2, state2, []string{"FAKE_RUNNER_PULL_EXIT=1"},
-			"--dir", dir2, "--runner-dir", runnerDir, "--runner-services", "runner-alice",
+		if _, err := runScript(t, dir, bin, state, []string{"FAKE_RUNNER_PULL_EXIT=1"},
+			"--dir", dir, "--runner-dir", runnerDir, "--runner-services", "runner-alice",
 			"--watch-bg", "0", "--poll-interval", "1", "--runner-wait", "5",
 		); err == nil {
 			t.Fatal("expected failure when runner pull fails")
 		}
-		if log := mustRead(t, logFile2); strings.Contains(log, "image rm") {
-			t.Fatalf("failed runner update must not remove images:\n%s", log)
+		rms := strings.Join(imageRmLines(mustRead(t, logFile)), "\n")
+		if !strings.Contains(rms, "image rm ghcr.io/emresimseeek/kura:2.4.0") {
+			t.Fatalf("expected server image pruned before failed runner update:\n%s", rms)
 		}
-		if left := mustRead(t, filepath.Join(state2, "images.tsv")); !strings.Contains(left, id("5")) || !strings.Contains(left, id("9")) {
-			t.Fatalf("expected all images untouched on failed runner update:\n%s", left)
-		}
-	})
-
-	t.Run("failed runner update records previous server image for next low-space update", func(t *testing.T) {
-		id := func(ch string) string { return "sha256:" + strings.Repeat(ch, 64) }
-		kRepo := "ghcr.io/emresimseeek/kura"
-		rRepo := "ghcr.io/emresimseeek/kura-runner"
-		d1, d2, d3, d4 := id("1"), id("2"), id("3"), id("4")
-		rd1, rd2 := id("b"), id("d")
-
-		dir := copyDeploy(t, true)
-		runnerDir := t.TempDir()
-		rawRunner, err := os.ReadFile(runnerSrc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = os.WriteFile(filepath.Join(runnerDir, "compose.yaml"), rawRunner, 0o644)
-		_ = os.WriteFile(filepath.Join(dir, ".env"), []byte(fmt.Sprintf("KURA_VERSION=2.5.1\nKURA_DIGEST=@%s\n", d1)), 0o600)
-		_ = os.WriteFile(filepath.Join(runnerDir, ".env"), []byte(fmt.Sprintf("KURA_VERSION=2.5.1\nKURA_RUNNER_DIGEST=@%s\n", rd1)), 0o600)
-
-		state := t.TempDir()
-		bin, logFile, _ := makeFakes(t, state)
-		_ = os.WriteFile(filepath.Join(state, "running"), []byte("kura\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "df_map"), []byte("/var/lib/docker=50000000\n"), 0o644)
-
-		images := strings.Join([]string{
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-25T00:00:00Z\t100000000\t\t%s@%s", d1, kRepo, d1, kRepo, d1),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-26T00:00:00Z\t100000000\t\t%s@%s", d2, kRepo, d2, kRepo, d2),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-26T00:00:00Z\t100000000\t\t%s@%s", rd1, rRepo, rd1, rRepo, rd1),
-			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t100000000\t\t%s@%s", rd2, rRepo, rd2, rRepo, rd2),
-		}, "\n") + "\n"
-		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(images), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(fmt.Sprintf("cid-kura\t%s\ttrue\nold-runner-cid\t%s\tfalse\n", d1, rd1)), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte("kura\tcid-kura\nrunner-alice\told-runner-cid\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "replace_removes.tsv"), []byte("kura\tcid-kura\n"), 0o644)
-
-		// Run 1: 2.5.1 -> 2.5.2 succeeds; records previous server digest d1.
-		next1 := fmt.Sprintf(`{"action":"install","version":"2.5.2","running_version":"2.5.1","images":{"kura":"%s","kura-runner":"%s"},"needs_approval":false,"min_changeover_version":"2.4.0","changeover_allowed":true}`, d2, rd2)
-		_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(next1), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "on_up.tsv"), []byte(fmt.Sprintf("kura\tcid-kura-2\t%s\treplace\nrunner-alice\tnew-runner-cid\t%s\tadd\n", d2, rd2)), 0o644)
-		if out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--runner-dir", runnerDir, "--runner-services", "runner-alice", "--watch-single", "0", "--poll-interval", "1", "--runner-wait", "5"); err != nil {
-			t.Fatalf("2.5.1 -> 2.5.2 failed: %v\n%s", err, out)
-		}
-		if rec := mustRead(t, filepath.Join(dir, ".autoupdate-images")); !strings.Contains(rec, "PREV_KURA_DIGEST="+d1) {
-			t.Fatalf("expected PREV_KURA_DIGEST=%s after first update, got:\n%s", d1, rec)
-		}
-
-		// Run 2: 2.5.2 -> 2.5.3 installs server but runner pull fails; must still record d2 as previous server image.
-		_ = os.Remove(logFile)
-		curImages := mustRead(t, filepath.Join(state, "images.tsv"))
-		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(curImages+fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t100000000\t\t%s@%s\n", d3, kRepo, d3, kRepo, d3)), 0o644)
-		next2 := fmt.Sprintf(`{"action":"install","version":"2.5.3","running_version":"2.5.2","images":{"kura":"%s","kura-runner":"%s"},"needs_approval":false,"min_changeover_version":"2.4.0","changeover_allowed":true}`, d3, rd2)
-		_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(next2), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "on_up.tsv"), []byte(fmt.Sprintf("kura\tcid-kura-3\t%s\treplace\n", d3)), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "replace_removes.tsv"), []byte("kura\tcid-kura-2\n"), 0o644)
-		if _, err := runScript(t, dir, bin, state, []string{"FAKE_RUNNER_PULL_EXIT=1"}, "--dir", dir, "--runner-dir", runnerDir, "--runner-services", "runner-alice", "--watch-single", "0", "--poll-interval", "1", "--runner-wait", "5"); err == nil {
-			t.Fatal("expected failure when runner pull fails on 2.5.3")
-		}
-		if log := mustRead(t, logFile); strings.Contains(log, "image rm ") {
-			t.Fatalf("failed runner update must not remove images:\n%s", log)
-		}
-		if rec := mustRead(t, filepath.Join(dir, ".autoupdate-images")); !strings.Contains(rec, "PREV_KURA_DIGEST="+d2) || !strings.Contains(rec, "PREV_RUNNER_DIGEST="+rd1) {
-			t.Fatalf("expected PREV_KURA_DIGEST=%s and preserved PREV_RUNNER_DIGEST=%s, got:\n%s", d2, rd1, rec)
-		}
-
-		// Run 3: 2.5.3 -> 2.5.4 with low space removes d1 and keeps d2 (previous) and d3 (running).
-		_ = os.Remove(logFile)
-		curImages = mustRead(t, filepath.Join(state, "images.tsv"))
-		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(curImages+fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t100000000\t\t%s@%s\n", d4, kRepo, d4, kRepo, d4)), 0o644)
-		curContainers := mustRead(t, filepath.Join(state, "containers.tsv"))
-		_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(strings.ReplaceAll(curContainers, "new-runner-cid\t"+rd2+"\ttrue", "new-runner-cid\t"+rd2+"\tfalse")), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte("kura\tcid-kura-3\nrunner-alice\tnew-runner-cid\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "df_map"), []byte("/var/lib/docker=150000\n"), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "rm_frees_kb"), []byte("500000\n"), 0o644)
-		next3 := fmt.Sprintf(`{"action":"install","version":"2.5.4","running_version":"2.5.3","images":{"kura":"%s","kura-runner":"%s"},"needs_approval":false,"min_changeover_version":"2.4.0","changeover_allowed":true}`, d4, rd2)
-		_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(next3), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "on_up.tsv"), []byte(fmt.Sprintf("kura\tcid-kura-4\t%s\treplace\n", d4)), 0o644)
-		_ = os.WriteFile(filepath.Join(state, "replace_removes.tsv"), []byte("kura\tcid-kura-3\n"), 0o644)
-		out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--runner-dir", runnerDir, "--runner-services", "runner-alice", "--watch-single", "0", "--poll-interval", "1", "--runner-wait", "5")
-		if err != nil {
-			t.Fatalf("2.5.3 -> 2.5.4 low-space update failed: %v\n%s", err, out)
-		}
-		fullLog := mustRead(t, logFile)
-		pullIdx := strings.Index(fullLog, " pull --quiet kura")
-		if pullIdx < 0 {
-			t.Fatalf("expected kura pull in docker log:\n%s", fullLog)
-		}
-		preLog := fullLog[:pullIdx]
-		var preRM []string
-		for _, line := range strings.Split(preLog, "\n") {
-			if strings.HasPrefix(line, "image rm ") {
-				preRM = append(preRM, line)
-			}
-		}
-		preRMLog := strings.Join(preRM, "\n")
-		if !strings.Contains(preRMLog, "image rm "+kRepo+"@"+d1) {
-			t.Fatalf("expected pre-pull cleanup to remove %s:\n%s", d1, preRMLog)
-		}
-		if strings.Contains(preRMLog, d2) || strings.Contains(preRMLog, d3) {
-			t.Fatalf("pre-pull cleanup must keep previous (%s) and running (%s):\n%s", d2, d3, preRMLog)
+		if strings.Contains(rms, "kura-runner") {
+			t.Fatalf("must not prune runner images after failed runner update:\n%s", rms)
 		}
 	})
 
-	t.Run("empty runner compose repos and failed container inspect never fail cleanup", func(t *testing.T) {
-		id := func(ch string) string { return "sha256:" + strings.Repeat(ch, 64) }
-		kRepo := "ghcr.io/emresimseeek/kura"
-		oldKuraDig := id("1")
-		pruneKuraDig := id("5")
-
-		// Sub-case A: runner service with only build: (no image:) leaves runner_managed_repos empty,
-		// and KURA_BUILDER_IMAGE matches the runner image repo in the second check.
+	t.Run("low image disk space cleans first and refuses before backup when still short", func(t *testing.T) {
 		for _, tc := range []struct {
-			name          string
-			runnerCompose string
-			runnerEnv     string
-			runnerSvc     string
+			name    string
+			bump    bool
+			wantErr bool
 		}{
-			{
-				name:          "build-only runner service",
-				runnerCompose: "services:\n  runner-alice:\n    build: .\n",
-				runnerEnv:     "KURA_VERSION=2.4.1\n",
-				runnerSvc:     "runner-alice",
-			},
-			{
-				name:          "custom builder matches runner repo",
-				runnerCompose: "services:\n  runner-alice:\n    image: myorg/same:2.4.1\n",
-				runnerEnv:     "KURA_VERSION=2.4.1\nKURA_BUILDER_IMAGE=myorg/same:custom\n",
-				runnerSvc:     "runner-alice",
-			},
+			{name: "cleanup frees enough space", bump: true},
+			{name: "still too little refuses before backup", wantErr: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				dir := copyDeploy(t, false)
-				runnerDir := t.TempDir()
-				_ = os.WriteFile(filepath.Join(runnerDir, "compose.yaml"), []byte(tc.runnerCompose), 0o644)
-				_ = os.WriteFile(filepath.Join(runnerDir, ".env"), []byte(tc.runnerEnv), 0o600)
-				_ = os.WriteFile(filepath.Join(dir, ".env"), []byte(fmt.Sprintf("KURA_BLUE_VERSION=2.4.1\nKURA_BLUE_DIGEST=@%s\n", oldKuraDig)), 0o600)
-
+				dockerRoot := t.TempDir()
 				state := t.TempDir()
-				bin, _, _ := makeFakes(t, state)
+				bin, logFile, reportsFile := makeFakes(t, state)
 				_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644)
 				_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(installJSON), 0o644)
 				_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
-				_ = os.WriteFile(filepath.Join(state, "inspect_running"), []byte("false\n"), 0o644)
-				_ = os.WriteFile(filepath.Join(state, "df_map"), []byte("/var/lib/docker=50000000\n"), 0o644)
-				images := strings.Join([]string{
-					fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t60000000\t\t%s@%s", id("a"), kRepo, kuraDig, kRepo, kuraDig),
-					fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t60000000\t\t%s@%s", id("1"), kRepo, oldKuraDig, kRepo, oldKuraDig),
-					fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-25T00:00:00Z\t60000000\t\t%s@%s", id("5"), kRepo, pruneKuraDig, kRepo, pruneKuraDig),
-				}, "\n") + "\n"
-				_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(images), 0o644)
-				_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(fmt.Sprintf("cid-kura-blue\t%s\ttrue\nold-runner-cid\t%s\tfalse\n", id("1"), id("9"))), 0o644)
-				_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte("kura-blue\tcid-kura-blue\nrunner-alice\told-runner-cid\n"), 0o644)
-				_ = os.WriteFile(filepath.Join(state, "on_up.tsv"), []byte(fmt.Sprintf("kura-green\tcid-kura-green\t%s\treplace\n", id("a"))), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "docker_root"), []byte(dockerRoot+"\n"), 0o644)
+				dfLow := fmt.Sprintf("/var/lib/containerd=99999999\n%s=1572864\n", dockerRoot)
+				_ = os.WriteFile(filepath.Join(state, "df_map"), []byte(dfLow), 0o644)
+				if tc.bump {
+					dfOK := fmt.Sprintf("/var/lib/containerd=99999999\n%s=4194304\n", dockerRoot)
+					_ = os.WriteFile(filepath.Join(state, "rm_bump_df"), []byte(dfOK), 0o644)
+				}
+				_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte("cid-kura-blue\tsha256:k3\tghcr.io/emresimseeek/kura:2.4.1\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(
+					"2026-12-28 05:00:00 +0000 UTC\tsha256:k3\tghcr.io/emresimseeek/kura\t2.4.1\tsha256:kd3\n"+
+						"2026-12-27 05:00:00 +0000 UTC\tsha256:k2\tghcr.io/emresimseeek/kura\t2.4.0\tsha256:kd2\n"+
+						"2026-12-26 05:00:00 +0000 UTC\tsha256:k1\tghcr.io/emresimseeek/kura\t2.3.9\tsha256:kd1\n",
+				), 0o644)
 
-				out, err := runScript(t, dir, bin, state, nil,
-					"--dir", dir, "--runner-dir", runnerDir, "--runner-services", tc.runnerSvc,
-					"--watch-bg", "0", "--poll-interval", "1", "--runner-wait", "5",
-				)
-				if err != nil {
-					t.Fatalf("update failed on %s: %v\n%s", tc.name, err, out)
+				out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--min-free-gb", "3", "--watch-bg", "0", "--poll-interval", "1")
+				log := mustRead(t, logFile)
+				if !strings.Contains(log, "image rm ghcr.io/emresimseeek/kura:2.3.9") {
+					t.Fatalf("expected cleanup before re-checking space:\n%s", log)
 				}
-				if _, err := os.Stat(filepath.Join(dir, ".autoupdate-state")); !os.IsNotExist(err) {
-					t.Fatalf("expected .autoupdate-state removed after healthy update")
-				}
-				if left := mustRead(t, filepath.Join(state, "images.tsv")); strings.Contains(left, pruneKuraDig) || !strings.Contains(left, oldKuraDig) || !strings.Contains(left, kuraDig) {
-					t.Fatalf("expected old kura image pruned while current and previous kept, remaining:\n%s", left)
+				if tc.wantErr {
+					if err == nil {
+						t.Fatalf("expected refusal when space remains low:\n%s", out)
+					}
+					if strings.Contains(log, "kura backup") || strings.Contains(log, "pull --quiet kura-green") {
+						t.Fatalf("must refuse before backup and pull:\n%s", log)
+					}
+					if !strings.Contains(out, "1.5 GiB") || !strings.Contains(out, "need 3 GiB") || !strings.Contains(out, "--min-free-gb") {
+						t.Fatalf("refusal must name free, needed, and help:\n%s", out)
+					}
+					if got := mustRead(t, reportsFile); !strings.Contains(got, "--state failed --version 2.4.2") || !strings.Contains(got, "1.5 GiB") {
+						t.Fatalf("expected failed report with free space:\n%s", got)
+					}
+				} else if err != nil {
+					t.Fatalf("expected update to proceed after cleanup freed space: %v\n%s", err, out)
 				}
 			})
 		}
+	})
 
-		// Sub-case B: docker ps lists containers but docker inspect fails for all of them.
-		t.Run("container inspect failure skips cleanup", func(t *testing.T) {
-			dir := copyDeploy(t, false)
-			_ = os.WriteFile(filepath.Join(dir, ".env"), []byte(fmt.Sprintf("KURA_BLUE_VERSION=2.4.1\nKURA_BLUE_DIGEST=@%s\n", oldKuraDig)), 0o600)
-			state := t.TempDir()
-			bin, logFile, _ := makeFakes(t, state)
-			_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644)
-			_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(installJSON), 0o644)
-			_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
-			_ = os.WriteFile(filepath.Join(state, "df_map"), []byte("/var/lib/docker=50000000\n"), 0o644)
-			images := strings.Join([]string{
-				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t60000000\t\t%s@%s", id("a"), kRepo, kuraDig, kRepo, kuraDig),
-				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t60000000\t\t%s@%s", id("1"), kRepo, oldKuraDig, kRepo, oldKuraDig),
-				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-25T00:00:00Z\t60000000\t\t%s@%s", id("5"), kRepo, pruneKuraDig, kRepo, pruneKuraDig),
-			}, "\n") + "\n"
-			_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(images), 0o644)
-			_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(fmt.Sprintf("cid-kura-blue\t%s\ttrue\ncid-stopped\t%s\tfalse\n", id("1"), pruneKuraDig)), 0o644)
+	t.Run("custom KURA_BUILDER_IMAGE repository is skipped even when shared by runner", func(t *testing.T) {
+		dir := copyDeploy(t, false)
+		runnerDir := setupRunner(t, "KURA_BUILDER_IMAGE=localhost:5000/custom/builder:2.4.2\n")
+		state := t.TempDir()
+		bin, logFile, _ := makeFakes(t, state)
+		allowRunnerExit(t, bin)
 
-			out, err := runScript(t, dir, bin, state, []string{"FAKE_CONTAINER_INSPECT_FAIL=1"}, "--dir", dir, "--watch-bg", "0", "--poll-interval", "1")
-			if err != nil {
-				t.Fatalf("update failed when container inspect failed: %v\n%s", err, out)
-			}
-			if !strings.Contains(out, "cannot list container images; skipping old image cleanup") {
-				t.Fatalf("expected warning skipping cleanup, got:\n%s", out)
-			}
-			if log := mustRead(t, logFile); strings.Contains(log, "image rm ") {
-				t.Fatalf("must not remove images when container inspect failed:\n%s", log)
-			}
-			if left := mustRead(t, filepath.Join(state, "images.tsv")); !strings.Contains(left, pruneKuraDig) {
-				t.Fatalf("expected all images kept when container inspect failed:\n%s", left)
-			}
-		})
+		_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(installJSON), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte(
+			"kura-blue\tcid-kura-blue\n"+
+				"kura-green\tcid-kura-green\n"+
+				"runner-alice\told-runner-cid\n"+
+				"builder-alice\tcid-builder-alice\n",
+		), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(
+			"cid-kura-green\tsha256:k3\tghcr.io/emresimseeek/kura:2.4.2\n"+
+				"old-runner-cid\tsha256:c3\tlocalhost:5000/custom/builder:2.4.2\n"+
+				"cid-builder-alice\tsha256:c3\tlocalhost:5000/custom/builder:2.4.2\n",
+		), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(
+			"2026-12-28 05:00:00 +0000 UTC\tsha256:k3\tghcr.io/emresimseeek/kura\t2.4.2\tsha256:kd3\n"+
+				"2026-12-27 05:00:00 +0000 UTC\tsha256:k2\tghcr.io/emresimseeek/kura\t2.4.1\tsha256:kd2\n"+
+				"2026-12-26 05:00:00 +0000 UTC\tsha256:k1\tghcr.io/emresimseeek/kura\t2.4.0\tsha256:kd1\n"+
+				"2026-12-28 05:00:00 +0000 UTC\tsha256:c3\tlocalhost:5000/custom/builder\t2.4.2\tsha256:cd3\n"+
+				"2026-12-27 05:00:00 +0000 UTC\tsha256:c2\tlocalhost:5000/custom/builder\t2.4.1\tsha256:cd2\n"+
+				"2026-12-26 05:00:00 +0000 UTC\tsha256:c1\tlocalhost:5000/custom/builder\t2.4.0\tsha256:cd1\n",
+		), 0o644)
+
+		out, err := runScript(t, dir, bin, state, nil,
+			"--dir", dir, "--runner-dir", runnerDir, "--runner-services", "runner-alice",
+			"--watch-bg", "0", "--poll-interval", "1", "--runner-wait", "5",
+		)
+		if err != nil {
+			t.Fatalf("autoupdate failed: %v\n%s", err, out)
+		}
+		rms := strings.Join(imageRmLines(mustRead(t, logFile)), "\n")
+		if !strings.Contains(rms, "image rm ghcr.io/emresimseeek/kura:2.4.0") {
+			t.Fatalf("expected server image pruned:\n%s", rms)
+		}
+		if strings.Contains(rms, "localhost:5000/custom/builder") {
+			t.Fatalf("custom builder repository must be skipped even when shared by runner:\n%s", rms)
+		}
 	})
 }
