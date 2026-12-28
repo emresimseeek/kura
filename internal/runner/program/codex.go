@@ -64,14 +64,8 @@ const (
 //     (MCP still works). Codex exposes no documented allow/deny host filter for `web_search`
 //     to block localhost, private, or link-local addresses in "read" mode.
 //
-//   - `thread/tokenUsage/updated` reports cumulative thread totals in `tokenUsage.total`
-//     (preserved across `thread/resume` in Codex 0.180.0; verified in Codex docs/source, not
-//     live signed-in runs) and the latest response in `tokenUsage.last`, without a per-model
-//     split or a helper flag. Totals and baselines are tracked per `threadId`. Because forked
-//     or resumed child threads can carry non-zero starting totals, the first update of the
-//     resumed main thread (after `turn/start`) and of every child thread counts
-//     `tokenUsage.last`, falling back to `tokenUsage.total` only when `last` is missing.
-//     Deltas are attributed to the thread's active model (`model/rerouted` updates it).
+//   - `thread/tokenUsage/updated` reports cumulative totals without a per-model split or a
+//     helper flag; usage is attributed to the thread's active model (`model/rerouted` updates it).
 //
 //   - An unsupported or unknown `model` fails `turn/completed` with `codexErrorInfo: "modelNotFound"`
 //     without falling back to another model (verified on 0.180.0).
@@ -326,10 +320,6 @@ func (c *CodexCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		events:       newEventStream(128),
 		readDone:     make(chan struct{}),
 		turnChanged:  make(chan struct{}, 1),
-		resumed:      spec.Resume != "",
-		ownTurns:     make(map[string]bool),
-		threadUsage:  make(map[string]codexThreadUsage),
-		usageByModel: make(map[usageKey]Usage),
 		toolNames:    make(map[string]string),
 		toolStarts:   make(map[string]time.Time),
 	}
@@ -606,18 +596,11 @@ func (s *codexSession) startTurn(ctx context.Context, threadID, text string) err
 			ID string `json:"id"`
 		} `json:"turn"`
 	}
-	s.mu.Lock()
-	s.turnStartCalled = true
-	s.mu.Unlock()
 	if err := s.rpc.call(ctx, "turn/start", params, &resp); err != nil {
 		return err
 	}
 	if resp.Turn.ID != "" {
 		s.mu.Lock()
-		if s.ownTurns == nil {
-			s.ownTurns = make(map[string]bool)
-		}
-		s.ownTurns[resp.Turn.ID] = true
 		if resp.Turn.ID != s.lastCompletedTurnID {
 			s.activeTurnID = resp.Turn.ID
 		}
@@ -650,14 +633,11 @@ type codexSession struct {
 
 	mu                  sync.Mutex
 	signedOutEarly      bool
-	resumed             bool
-	turnStartCalled     bool
-	ownTurns            map[string]bool
 	activeTurnID        string
 	lastCompletedTurnID string
 	currentModel        string
-	threadUsage         map[string]codexThreadUsage
-	usageByModel        map[usageKey]Usage
+	totalUsage          Usage
+	hasUsage            bool
 	limitUntil          time.Time
 	limitReached        bool
 	lastErrOutcome      Outcome
@@ -866,56 +846,17 @@ type codexTurnError struct {
 	CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
 }
 
-type codexRawTokens struct {
-	InputTokens           int64 `json:"inputTokens"`
-	CachedInputTokens     int64 `json:"cachedInputTokens"`
-	CacheWriteInputTokens int64 `json:"cacheWriteInputTokens"`
-	OutputTokens          int64 `json:"outputTokens"`
-}
-
-type codexThreadUsage struct {
-	hasLastTotal bool
-	lastTotal    codexRawTokens
-}
-
-func (s *codexSession) isMainThread(threadID string) bool {
-	if threadID == "" {
-		return true
-	}
-	if mainID := s.ID(); mainID != "" {
-		return threadID == mainID
-	}
-	return s.spec.Resume != "" && threadID == s.spec.Resume
-}
-
-func (t codexRawTokens) normalize() Usage {
-	// Codex inputTokens includes cachedInputTokens and cacheWriteInputTokens.
-	return Usage{
-		Input:      max(0, t.InputTokens-t.CachedInputTokens-t.CacheWriteInputTokens),
-		CacheWrite: t.CacheWriteInputTokens,
-		CacheRead:  t.CachedInputTokens,
-		Output:     t.OutputTokens,
-	}
-}
-
 func (s *codexSession) onNotify(method string, params json.RawMessage) {
 	now := time.Now()
 	switch method {
 	case "turn/started":
 		var n struct {
-			ThreadID string `json:"threadId"`
-			Turn     struct {
+			Turn struct {
 				ID string `json:"id"`
 			} `json:"turn"`
 		}
-		if json.Unmarshal(params, &n) == nil && n.Turn.ID != "" && s.isMainThread(n.ThreadID) {
+		if json.Unmarshal(params, &n) == nil && n.Turn.ID != "" {
 			s.mu.Lock()
-			if s.turnStartCalled {
-				if s.ownTurns == nil {
-					s.ownTurns = make(map[string]bool)
-				}
-				s.ownTurns[n.Turn.ID] = true
-			}
 			if n.Turn.ID != s.lastCompletedTurnID {
 				s.activeTurnID = n.Turn.ID
 			}
@@ -975,88 +916,31 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 
 	case "thread/tokenUsage/updated":
 		var n struct {
-			ThreadID   string `json:"threadId"`
-			TurnID     string `json:"turnId"`
 			TokenUsage struct {
-				Total codexRawTokens  `json:"total"`
-				Last  *codexRawTokens `json:"last"`
+				Total struct {
+					InputTokens           int64 `json:"inputTokens"`
+					CachedInputTokens     int64 `json:"cachedInputTokens"`
+					CacheWriteInputTokens int64 `json:"cacheWriteInputTokens"`
+					OutputTokens          int64 `json:"outputTokens"`
+				} `json:"total"`
 			} `json:"tokenUsage"`
 		}
 		if json.Unmarshal(params, &n) != nil {
 			return
 		}
 		t := n.TokenUsage.Total
-		threadID := n.ThreadID
-		if threadID == "" {
-			threadID = s.ID()
-		}
-		isMain := s.isMainThread(n.ThreadID)
+		// Codex inputTokens includes cachedInputTokens and cacheWriteInputTokens.
+		input := max(0, t.InputTokens-t.CachedInputTokens-t.CacheWriteInputTokens)
 		s.mu.Lock()
-		if s.threadUsage == nil {
-			s.threadUsage = make(map[string]codexThreadUsage)
-		}
-		tu := s.threadUsage[threadID]
 		model := s.currentModel
-		var add Usage
-		if !tu.hasLastTotal {
-			tu.hasLastTotal = true
-			if s.resumed && isMain {
-				// Codex 0.180.0 carries lifetime thread totals in tokenUsage.total after
-				// thread/resume; ignore replayed baselines before turn/start, and count
-				// tokenUsage.last (falling back to total only when last is missing) once
-				// a turn started by this process emits usage.
-				if s.turnStartCalled && (n.TurnID == "" || s.ownTurns[n.TurnID]) {
-					if n.TokenUsage.Last != nil {
-						add = n.TokenUsage.Last.normalize()
-					} else {
-						add = t.normalize()
-					}
-				}
-			} else if !isMain {
-				// Forked or resumed child threads can carry non-zero starting totals;
-				// tokenUsage.last is right in all cases (and equals total when a child
-				// starts at 0). Fall back to total only when last is missing.
-				if n.TokenUsage.Last != nil {
-					add = n.TokenUsage.Last.normalize()
-				} else {
-					add = t.normalize()
-				}
-			} else {
-				add = t.normalize()
-			}
-		} else if t.InputTokens < tu.lastTotal.InputTokens ||
-			t.CachedInputTokens < tu.lastTotal.CachedInputTokens ||
-			t.CacheWriteInputTokens < tu.lastTotal.CacheWriteInputTokens ||
-			t.OutputTokens < tu.lastTotal.OutputTokens {
-			// Compaction can reset cumulative counters; keep earlier usage and count from the reset.
-			add = t.normalize()
-		} else {
-			dInputTotal := t.InputTokens - tu.lastTotal.InputTokens
-			dCached := t.CachedInputTokens - tu.lastTotal.CachedInputTokens
-			dCacheWrite := t.CacheWriteInputTokens - tu.lastTotal.CacheWriteInputTokens
-			dOutput := t.OutputTokens - tu.lastTotal.OutputTokens
-			add = Usage{
-				Input:      max(0, dInputTotal-dCached-dCacheWrite),
-				CacheWrite: dCacheWrite,
-				CacheRead:  dCached,
-				Output:     dOutput,
-			}
+		s.totalUsage = Usage{
+			Model:      model,
+			Input:      input,
+			CacheWrite: t.CacheWriteInputTokens,
+			CacheRead:  t.CachedInputTokens,
+			Output:     t.OutputTokens,
 		}
-		tu.lastTotal = t
-		s.threadUsage[threadID] = tu
-		if add.Input > 0 || add.CacheWrite > 0 || add.CacheRead > 0 || add.Output > 0 {
-			if s.usageByModel == nil {
-				s.usageByModel = make(map[usageKey]Usage)
-			}
-			k := usageKey{model: model}
-			cur := s.usageByModel[k]
-			cur.Model = model
-			cur.Input += add.Input
-			cur.CacheWrite += add.CacheWrite
-			cur.CacheRead += add.CacheRead
-			cur.Output += add.Output
-			s.usageByModel[k] = cur
-		}
+		s.hasUsage = true
 		s.mu.Unlock()
 
 	case "item/started":
@@ -1430,18 +1314,24 @@ func isCodexSessionFull(te codexTurnError) bool {
 	return isSessionFullText(code + " " + te.Message)
 }
 
-// UsageSnapshot returns the cumulative token totals used by this process so far.
+// UsageSnapshot returns the cumulative token totals known so far for this session.
 func (s *codexSession) UsageSnapshot() []Usage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return usageSlice(s.usageByModel)
+	if s.hasUsage && (s.totalUsage.Input > 0 || s.totalUsage.CacheWrite > 0 || s.totalUsage.CacheRead > 0 || s.totalUsage.Output > 0) {
+		return []Usage{s.totalUsage}
+	}
+	return nil
 }
 
 func (s *codexSession) buildResult(waitErr error) Result {
 	stopping := s.stopping.Load()
 
 	s.mu.Lock()
-	usage := usageSlice(s.usageByModel)
+	var usage []Usage
+	if s.hasUsage && (s.totalUsage.Input > 0 || s.totalUsage.CacheWrite > 0 || s.totalUsage.CacheRead > 0 || s.totalUsage.Output > 0) {
+		usage = []Usage{s.totalUsage}
+	}
 	signedOutEarly := s.signedOutEarly
 	activeTurn := s.activeTurnID != ""
 	lastOutcome := s.lastErrOutcome

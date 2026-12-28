@@ -1,5 +1,4 @@
 import {
-  CancelledError,
   type FetchQueryOptions,
   MutationCache,
   QueryCache,
@@ -61,27 +60,6 @@ export function createQueryClient(): QueryClient {
   });
 }
 
-/** More screens than this do not leave while one answer is on its way. */
-const mostAsks = 3;
-
-/**
- * Asks the server, and again when the question was dropped. A screen that waits for the same answer
- * takes the question back when it closes, such as the sign-in form when the language of the account
- * replaces that of the browser. Whoever else waits still needs the answer.
- */
-async function ask<T, Key extends QueryKey>(
-  client: QueryClient,
-  query: FetchQueryOptions<T, Error, T, Key>,
-): Promise<T> {
-  for (let asked = 1; ; asked++) {
-    try {
-      return await client.fetchQuery(query);
-    } catch (error) {
-      if (!(error instanceof CancelledError) || asked === mostAsks) throw error;
-    }
-  }
-}
-
 /**
  * What is known, or the answer of the server. Known data that was marked as stale, such as that kept
  * by the browser, is loaded again behind.
@@ -91,7 +69,7 @@ export async function atHand<T, Key extends QueryKey>(
   query: FetchQueryOptions<T, Error, T, Key>,
 ): Promise<T> {
   const state = client.getQueryState<T>(query.queryKey);
-  if (state?.data === undefined) return ask(client, query);
+  if (state?.data === undefined) return client.fetchQuery(query);
   if (state.isInvalidated) void client.prefetchQuery(query);
   return state.data;
 }

@@ -512,15 +512,7 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 
 	if wtExists {
 		if !hasLocal {
-			held, err := m.worktreeHead(ctx, repoPath, wtKey)
-			if err != nil {
-				return res, err
-			}
 			switch {
-			case held != "":
-				if _, _, err := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", localBranchRef, held); err != nil {
-					return res, err
-				}
 			case remoteOID != "":
 				remoteBranchOID, ok, err := m.revParseCommit(ctx, repoPath, remoteRef)
 				if err != nil || !ok {
@@ -621,13 +613,6 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 		_ = removeTreeNoFollow(workRoot, wtKey)
 		return res, err
 	}
-	if req.ReadOnly && hasLocal && cloneTipOID != localOID {
-		// The branch belongs to the copy of the author, which still holds the files of localOID.
-		if _, _, err := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", localBranchRef, localOID, cloneTipOID); err != nil {
-			_ = removeTreeNoFollow(workRoot, wtKey)
-			return res, err
-		}
-	}
 	// Strip the local remote reference and refresh the default branch without running git in wtPath/.git.
 	m.stripOriginFromWorktree(wtKey)
 	writtenDefOID := m.refreshWorktreeDefaultRef(ctx, repoPath, wtKey, req.DefaultBranch, res.DefaultOID, cloneTipOID)
@@ -642,7 +627,6 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 		DefaultOID:    writtenDefOID,
 		BaseOID:       res.BaseOID,
 		RemoteOID:     res.RemoteOID,
-		HeadOID:       cloneTipOID,
 		ReadOnly:      req.ReadOnly,
 	}
 	if err := m.saveWorktreeMeta(wtKey, meta); err != nil {
@@ -1188,10 +1172,10 @@ func (m *Manager) CommitTurn(ctx context.Context, req CommitRequest) (CommitResu
 		return res, err
 	}
 	defer wtRoot.Close()
-	return m.commitTurnLocked(ctx, repoPath, wtKey, wtPath, wtRoot, req)
+	return m.commitTurnLocked(ctx, repoPath, wtPath, wtRoot, req)
 }
 
-func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtKey, wtPath string, wtRoot *os.Root, req CommitRequest) (CommitResult, error) {
+func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtPath string, wtRoot *os.Root, req CommitRequest) (CommitResult, error) {
 	var res CommitResult
 	var kept []string
 	if len(req.ConflictFiles) > 0 {
@@ -1282,9 +1266,6 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtKey, wtPath 
 	if !ok {
 		return res, fmt.Errorf("branch %s has no commit", req.Branch)
 	}
-	if parentOID, err = m.alignBranchWithWorktree(ctx, repoPath, wtKey, req.Branch, parentOID); err != nil {
-		return res, err
-	}
 	parentTree, err := m.revParseTree(ctx, repoPath, parentOID)
 	if err != nil {
 		return res, err
@@ -1319,7 +1300,7 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtKey, wtPath 
 	}
 	if newTree == parentTree && req.MergeSecondParent == "" {
 		res.HeadOID = parentOID
-		return res, m.noteWorktreeHead(wtKey, parentOID)
+		return res, nil
 	}
 	if err := m.checkTreeLeaks(ctx, repoPath, parentTree, newTree, req.MergeSecondParent, req.LeakAllow); err != nil {
 		return res, err
@@ -1385,38 +1366,7 @@ func (m *Manager) commitTurnLocked(ctx context.Context, repoPath, wtKey, wtPath 
 	res.Committed = true
 	res.HeadOID = commitOID
 	res.KeptConflictFiles = kept
-	return res, m.noteWorktreeHead(wtKey, commitOID)
-}
-
-// alignBranchWithWorktree puts the branch back to the commit whose files the copy holds, when the
-// branch went ahead without it, and returns where the branch is. A commit on top of the newer one
-// would take back everything that came between, because the old files look like edits. Nothing is
-// lost: the newer commits are at the remote, and Integrate brings them with their files.
-func (m *Manager) alignBranchWithWorktree(ctx context.Context, repoPath, wtKey, branch, branchOID string) (string, error) {
-	held, err := m.worktreeHead(ctx, repoPath, wtKey)
-	if err != nil || held == "" || held == branchOID {
-		return branchOID, err
-	}
-	if behind, err := m.isAncestor(ctx, repoPath, held, branchOID); err != nil || !behind {
-		return branchOID, err
-	}
-	remoteOID, ok, err := m.revParseCommit(ctx, repoPath, "refs/remotes/origin/"+branch)
-	if err != nil {
-		return branchOID, err
-	}
-	safe := false
-	if ok {
-		if safe, err = m.isAncestor(ctx, repoPath, branchOID, remoteOID); err != nil {
-			return branchOID, err
-		}
-	}
-	if !safe {
-		return branchOID, fmt.Errorf("branch %s is ahead of its work directory (%s) with commits that are not at the remote", branch, held)
-	}
-	if _, _, err := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", "refs/heads/"+branch, held, branchOID); err != nil {
-		return branchOID, err
-	}
-	return held, nil
+	return res, nil
 }
 
 // ResetWorktree restores all tracked files and removes all non-ignored untracked
@@ -1465,11 +1415,6 @@ func (m *Manager) ResetWorktree(ctx context.Context, req ResetRequest) (ResetRes
 	}
 	if !ok {
 		return res, fmt.Errorf("branch %s has no commit", req.Branch)
-	}
-	if held, err := m.worktreeHead(ctx, repoPath, wtKey); err != nil {
-		return res, err
-	} else if held != "" {
-		headOID = held
 	}
 
 	idxFile, err := m.newTempIndex()
@@ -1629,7 +1574,7 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 	}
 
 	// Commit any uncommitted edits left in the working copy before integrating.
-	comRes, err := m.commitTurnLocked(ctx, repoPath, wtKey, wtPath, wtRoot, CommitRequest{
+	comRes, err := m.commitTurnLocked(ctx, repoPath, wtPath, wtRoot, CommitRequest{
 		RepoName:          req.RepoName,
 		RepoID:            req.RepoID,
 		DefaultBranch:     req.DefaultBranch,
@@ -1683,7 +1628,7 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 		}
 		res.HeadOID = req.TargetOID
 		res.Changed = true
-		return res, m.noteWorktreeHead(wtKey, req.TargetOID)
+		return res, nil
 	}
 
 	// Diverged: perform a three-way merge in memory/objects using git merge-tree --write-tree.
@@ -1742,7 +1687,7 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 		res.HeadOID = mergeOID
 		res.Changed = true
 		res.Merged = true
-		return res, m.noteWorktreeHead(wtKey, mergeOID)
+		return res, nil
 	}
 	if code == 1 {
 		treeOID, files, _ := parseMergeTreeOutput(raw)

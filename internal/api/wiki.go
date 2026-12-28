@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	_ "embed"
 	"io"
 	"net/http"
 	"net/url"
@@ -10,12 +9,6 @@ import (
 
 	"github.com/emresimseeek/kura/internal/service"
 )
-
-// htmlLinks is a script at the end of every HTML page we serve. It tells the app which link was
-// clicked, because the sandboxed frame itself can open none.
-//
-//go:embed html_links.html
-var htmlLinks string
 
 // PageIssuePath takes the issue as an ID or a key such as NOVA-12.
 type PageIssuePath struct {
@@ -57,7 +50,7 @@ func registerWiki(r *router) {
 			w.WriteHeader(http.StatusOK)
 			return nil
 		}
-		_, err = io.WriteString(w, doc+htmlLinks)
+		_, err = io.WriteString(w, doc)
 		return err
 	})
 	routeWithLimit(r, "PATCH", "/pages/{id}", "Update a page", maxPageJSON, func(ctx context.Context, a service.Actor, in *struct {

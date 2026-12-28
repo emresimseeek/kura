@@ -850,9 +850,10 @@ func (t *toolset) discussion() {
 			}
 			type hit struct {
 				Kind      string `json:"kind"`
-				ID        string `json:"id,omitempty"`
+				ID        string `json:"id"`
 				Title     string `json:"title"`
 				Key       string `json:"key,omitempty"`
+				TaskID    string `json:"task_id,omitempty"`
 				PageID    string `json:"page_id,omitempty"`
 				ProjectID string `json:"project_id,omitempty"`
 				// Those of a page. Pages that were replaced come after all others.
@@ -875,28 +876,11 @@ func (t *toolset) discussion() {
 			}
 			out := []hit{}
 			for _, h := range list.Items {
-				item := hit{
-					Kind:       h.Kind,
-					Title:      h.Title,
-					Confirmed:  confirmationView(people, h.Confirmed),
-					ReplacedBy: replacementView(h.ReplacedBy),
-					Passage:    marked(h.Passage),
+				if h.Kind == "issue" {
+					h.Kind = "task"
 				}
-				switch item.Kind {
-				case "issue":
-					item.Kind = "task"
-					item.Key = h.Key
-				case "page":
-					item.PageID = deref(h.PageID)
-				case "comment":
-					item.ID = h.ID
-					item.Key = h.Key
-					item.PageID = deref(h.PageID)
-				}
-				if query.ProjectID == "" {
-					item.ProjectID = deref(h.ProjectID)
-				}
-				out = append(out, item)
+				out = append(out, hit{h.Kind, h.ID, h.Title, h.Key, deref(h.IssueID), deref(h.PageID), deref(h.ProjectID),
+					confirmationView(people, h.Confirmed), replacementView(h.ReplacedBy), marked(h.Passage)})
 			}
 			res := map[string]any{"results": out, "total": list.Total}
 			if list.TotalMore {

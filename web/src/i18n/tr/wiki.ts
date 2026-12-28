@@ -181,9 +181,6 @@ export const wiki: Translation<typeof english> = {
   "html.replaceTitle": "HTML dosyasını değiştir",
   "html.replaceDescription": "Yeni bir sürüm olarak kaydedilir. Önceki sürümler geçmişte kalır.",
   "html.replaceSubmit": "Sürümü kaydet",
-  "html.leaveTitle": "Başka bir site açılsın mı?",
-  "html.leaveText": "Sayfa bu adresi yeni sekmede açmak istiyor:",
-  "html.leaveSubmit": "Aç",
   "html.empty": "Bu HTML sayfasında henüz içerik yok.",
   "html.diffTooLarge": "HTML içeriği değişti ({from} → {to}).",
 };

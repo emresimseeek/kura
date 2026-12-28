@@ -405,12 +405,9 @@ func (c *ClaudeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
 		readDone:         make(chan struct{}),
 		maxLineBytes:     c.maxLineBytes(),
 		finishGrace:      c.finishGrace,
-		resumed:          spec.Resume != "",
-		defaultModel:     spec.Model,
 		toolNames:        make(map[string]string),
 		toolStarts:       make(map[string]time.Time),
 		lastModelUsage:   make(map[usageKey]Usage),
-		accumulatedUsage: make(map[usageKey]Usage),
 		pendingAssistant: make(map[string]Usage),
 		prompt:           spec.Prompt,
 	}
@@ -600,12 +597,7 @@ type claudeSession struct {
 	readErr            error
 	toolNames          map[string]string
 	toolStarts         map[string]time.Time
-	resumed            bool
-	hasModelBaseline   bool
-	defaultModel       string
-	lastMainModel      string
 	lastModelUsage     map[usageKey]Usage
-	accumulatedUsage   map[usageKey]Usage
 	pendingAssistant   map[string]Usage
 	prompt             string
 
@@ -745,15 +737,7 @@ type claudeStreamLine struct {
 	Result     string                  `json:"result"`
 	Error      string                  `json:"error"`
 	Errors     []string                `json:"errors"`
-	Usage      *claudeTokenU           `json:"usage"`
 	ModelUsage map[string]claudeModelU `json:"modelUsage"`
-}
-
-type claudeTokenU struct {
-	InputTokens              int64 `json:"input_tokens"`
-	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-	OutputTokens             int64 `json:"output_tokens"`
 }
 
 type claudeModelU struct {
@@ -767,7 +751,12 @@ type claudeMsg struct {
 	ID      string          `json:"id"`
 	Model   string          `json:"model"`
 	Content json.RawMessage `json:"content"`
-	Usage   claudeTokenU    `json:"usage"`
+	Usage   struct {
+		InputTokens              int64 `json:"input_tokens"`
+		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+		OutputTokens             int64 `json:"output_tokens"`
+	} `json:"usage"`
 }
 
 type claudeContentBlock struct {
@@ -905,9 +894,6 @@ func (s *claudeSession) handleAssistant(ev claudeStreamLine, now time.Time) {
 	helper := ev.ParentToolUseID != nil && *ev.ParentToolUseID != ""
 	if msg.Model != "" && msg.Model != "<synthetic>" && msg.ID != "" {
 		s.mu.Lock()
-		if !helper {
-			s.lastMainModel = msg.Model
-		}
 		prev := s.pendingAssistant[msg.ID]
 		s.pendingAssistant[msg.ID] = Usage{
 			Model:      msg.Model,
@@ -1030,7 +1016,23 @@ func (s *claudeSession) handleResult(ev claudeStreamLine, now time.Time) {
 
 	s.mu.Lock()
 	s.seenResult = true
-	s.recordResultUsageLocked(ev)
+	// modelUsage is cumulative across turns in the process; replace it and drop
+	// assistant entries already covered by this result.
+	if len(ev.ModelUsage) > 0 {
+		next := make(map[usageKey]Usage, len(ev.ModelUsage))
+		for model, u := range ev.ModelUsage {
+			k := usageKey{model: model}
+			next[k] = Usage{
+				Model:      model,
+				Input:      u.InputTokens,
+				CacheWrite: u.CacheCreationInputTokens,
+				CacheRead:  u.CacheReadInputTokens,
+				Output:     u.OutputTokens,
+			}
+		}
+		s.lastModelUsage = next
+		clear(s.pendingAssistant)
+	}
 	if isErr {
 		outcome := classifyClaudeError(ev.Error, msg, s.limitRejected)
 		s.lastErrOutcome = outcome
@@ -1072,254 +1074,7 @@ func classifyClaudeError(errCode, msg string, limitRejected bool) Outcome {
 	return classifyText(errCode + " " + msg)
 }
 
-// recordResultUsageLocked adds only this process's turn tokens to accumulatedUsage.
-// Verified against Claude Code 2.1.358 documentation (Agent SDK cost-tracking docs; live
-// subagent runs were not tested here): since v2.1.277, result.modelUsage carries cumulative
-// totals across turns plus totals restored from the transcript when --resume is passed,
-// whereas result.usage covers only this turn's main loop (with final output_tokens rather
-// than the message_start placeholder on assistant messages, excluding subagents and
-// internal calls such as compaction).
-//
-// Nothing is persisted between processes:
-//   - On the first non-empty modelUsage of a resumed process, modelUsage only sets
-//     the in-memory baseline (lastModelUsage) for later turns, and turn 1 counts
-//     result.usage (main loop) plus streamed subagent assistant messages (helper=true).
-//     Because Claude Code omits foreground subagent text/thinking blocks by default and
-//     assistant messages carry message_start output_tokens placeholders, helper output
-//     can be a little low in that first turn.
-//   - On a fresh process's first result and on all later turns of any process, usage
-//     comes from modelUsage deltas against lastModelUsage. Subagent rows stay under
-//     helper=true so live snapshots never double-count against a helper=false row on
-//     the server (which keeps the maximum per (attempt, model, helper)).
-func (s *claudeSession) recordResultUsageLocked(ev claudeStreamLine) {
-	if len(ev.ModelUsage) == 0 {
-		return
-	}
-	next := make(map[usageKey]Usage, len(ev.ModelUsage))
-	allZero := true
-	for model, u := range ev.ModelUsage {
-		if model == "" {
-			continue
-		}
-		val := Usage{
-			Model:      model,
-			Input:      u.InputTokens,
-			CacheWrite: u.CacheCreationInputTokens,
-			CacheRead:  u.CacheReadInputTokens,
-			Output:     u.OutputTokens,
-		}
-		if usageNonZero(val) {
-			allZero = false
-		}
-		next[usageKey{model: model}] = val
-	}
-	if allZero {
-		return
-	}
-	if s.accumulatedUsage == nil {
-		s.accumulatedUsage = make(map[usageKey]Usage)
-	}
-
-	pendingMain := make(map[string]Usage)
-	pendingHelper := make(map[string]Usage)
-	for _, u := range s.pendingAssistant {
-		if !usageNonZero(u) || u.Model == "" {
-			continue
-		}
-		if u.Helper {
-			cur := pendingHelper[u.Model]
-			cur.Model = u.Model
-			cur.Helper = true
-			cur.Input += u.Input
-			cur.CacheWrite += u.CacheWrite
-			cur.CacheRead += u.CacheRead
-			cur.Output += u.Output
-			pendingHelper[u.Model] = cur
-		} else {
-			cur := pendingMain[u.Model]
-			cur.Model = u.Model
-			cur.Input += u.Input
-			cur.CacheWrite += u.CacheWrite
-			cur.CacheRead += u.CacheRead
-			cur.Output += u.Output
-			pendingMain[u.Model] = cur
-		}
-	}
-
-	var resUsage Usage
-	if ev.Usage != nil {
-		resUsage = Usage{
-			Input:      ev.Usage.InputTokens,
-			CacheWrite: ev.Usage.CacheCreationInputTokens,
-			CacheRead:  ev.Usage.CacheReadInputTokens,
-			Output:     ev.Usage.OutputTokens,
-		}
-	}
-	hasResUsage := ev.Usage != nil && usageNonZero(resUsage)
-
-	mainEst := make(map[string]Usage, len(pendingMain))
-	switch {
-	case len(pendingMain) == 1:
-		for m, pm := range pendingMain {
-			if hasResUsage {
-				mainEst[m] = maxUsage(pm, resUsage)
-			} else {
-				mainEst[m] = pm
-			}
-		}
-	case len(pendingMain) > 1:
-		var sum Usage
-		for m, pm := range pendingMain {
-			mainEst[m] = pm
-			sum.Input += pm.Input
-			sum.CacheWrite += pm.CacheWrite
-			sum.CacheRead += pm.CacheRead
-			sum.Output += pm.Output
-		}
-		if hasResUsage {
-			target := s.lastMainModel
-			if _, ok := mainEst[target]; !ok {
-				for m := range mainEst {
-					if target == "" || m < target {
-						target = m
-					}
-				}
-			}
-			cur := mainEst[target]
-			cur.Input += max(0, resUsage.Input-sum.Input)
-			cur.CacheWrite += max(0, resUsage.CacheWrite-sum.CacheWrite)
-			cur.CacheRead += max(0, resUsage.CacheRead-sum.CacheRead)
-			cur.Output += max(0, resUsage.Output-sum.Output)
-			mainEst[target] = cur
-		}
-	case hasResUsage:
-		target := s.lastMainModel
-		if target == "" {
-			target = s.defaultModel
-		}
-		if target == "" {
-			for k := range next {
-				if target == "" || k.model < target {
-					target = k.model
-				}
-			}
-		}
-		if target != "" {
-			mainEst[target] = resUsage
-		}
-	}
-
-	if s.resumed && !s.hasModelBaseline {
-		for m, u := range mainEst {
-			addUsageTo(s.accumulatedUsage, usageKey{model: m, helper: false}, u)
-		}
-		for m, u := range pendingHelper {
-			addUsageTo(s.accumulatedUsage, usageKey{model: m, helper: true}, u)
-		}
-		s.lastModelUsage = next
-		s.hasModelBaseline = true
-		clear(s.pendingAssistant)
-		return
-	}
-
-	models := make([]usageKey, 0, len(next))
-	for k := range next {
-		models = append(models, k)
-	}
-	slices.SortFunc(models, func(a, b usageKey) int { return strings.Compare(a.model, b.model) })
-
-	for _, k := range models {
-		cur := next[k]
-		prev, hadPrev := s.lastModelUsage[k]
-		var delta Usage
-		if !hadPrev || cur.Input < prev.Input || cur.CacheWrite < prev.CacheWrite || cur.CacheRead < prev.CacheRead || cur.Output < prev.Output {
-			// New model in this process, or counter reset (for example after /clear).
-			delta = cur
-		} else {
-			delta = subUsage(cur, prev)
-		}
-		if !usageNonZero(delta) {
-			continue
-		}
-		m := cur.Model
-		pm, hasPM := pendingMain[m]
-		_, hasPH := pendingHelper[m]
-		_, seenMain := s.accumulatedUsage[usageKey{model: m, helper: false}]
-		_, seenHelper := s.accumulatedUsage[usageKey{model: m, helper: true}]
-		switch {
-		case hasPM && hasPH:
-			est := maxUsage(pm, mainEst[m])
-			mainPart := minUsage(delta, est)
-			helperPart := subUsage(delta, mainPart)
-			addUsageTo(s.accumulatedUsage, usageKey{model: m, helper: false}, mainPart)
-			addUsageTo(s.accumulatedUsage, usageKey{model: m, helper: true}, helperPart)
-		case hasPM && !hasPH:
-			addUsageTo(s.accumulatedUsage, usageKey{model: m, helper: false}, delta)
-		case !hasPM && hasPH:
-			addUsageTo(s.accumulatedUsage, usageKey{model: m, helper: true}, delta)
-		case seenHelper && !seenMain:
-			addUsageTo(s.accumulatedUsage, usageKey{model: m, helper: true}, delta)
-		case seenMain:
-			addUsageTo(s.accumulatedUsage, usageKey{model: m, helper: false}, delta)
-		case len(pendingMain) > 0:
-			// Unseen model while another model ran the main loop (subagent or compaction).
-			addUsageTo(s.accumulatedUsage, usageKey{model: m, helper: true}, delta)
-		default:
-			addUsageTo(s.accumulatedUsage, usageKey{model: m, helper: false}, delta)
-		}
-	}
-
-	s.lastModelUsage = next
-	s.hasModelBaseline = true
-	clear(s.pendingAssistant)
-}
-
-func usageNonZero(u Usage) bool {
-	return u.Input > 0 || u.CacheWrite > 0 || u.CacheRead > 0 || u.Output > 0
-}
-
-func minUsage(a, b Usage) Usage {
-	return Usage{
-		Input:      min(a.Input, b.Input),
-		CacheWrite: min(a.CacheWrite, b.CacheWrite),
-		CacheRead:  min(a.CacheRead, b.CacheRead),
-		Output:     min(a.Output, b.Output),
-	}
-}
-
-func maxUsage(a, b Usage) Usage {
-	return Usage{
-		Input:      max(a.Input, b.Input),
-		CacheWrite: max(a.CacheWrite, b.CacheWrite),
-		CacheRead:  max(a.CacheRead, b.CacheRead),
-		Output:     max(a.Output, b.Output),
-	}
-}
-
-func subUsage(a, b Usage) Usage {
-	return Usage{
-		Input:      max(0, a.Input-b.Input),
-		CacheWrite: max(0, a.CacheWrite-b.CacheWrite),
-		CacheRead:  max(0, a.CacheRead-b.CacheRead),
-		Output:     max(0, a.Output-b.Output),
-	}
-}
-
-func addUsageTo(dst map[usageKey]Usage, k usageKey, u Usage) {
-	if !usageNonZero(u) {
-		return
-	}
-	cur := dst[k]
-	cur.Model = k.model
-	cur.Helper = k.helper
-	cur.Input += u.Input
-	cur.CacheWrite += u.CacheWrite
-	cur.CacheRead += u.CacheRead
-	cur.Output += u.Output
-	dst[k] = cur
-}
-
-// UsageSnapshot returns the cumulative token totals used by this process so far.
+// UsageSnapshot returns the cumulative token totals known so far for this session.
 func (s *claudeSession) UsageSnapshot() []Usage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1327,13 +1082,20 @@ func (s *claudeSession) UsageSnapshot() []Usage {
 }
 
 func (s *claudeSession) usageLocked() []Usage {
-	totals := make(map[usageKey]Usage, len(s.accumulatedUsage)+len(s.pendingAssistant))
-	for k, v := range s.accumulatedUsage {
+	totals := make(map[usageKey]Usage, len(s.lastModelUsage))
+	for k, v := range s.lastModelUsage {
 		totals[k] = v
 	}
 	for _, u := range s.pendingAssistant {
 		k := usageKey{model: u.Model, helper: u.Helper}
-		addUsageTo(totals, k, u)
+		cur := totals[k]
+		cur.Model = u.Model
+		cur.Helper = u.Helper
+		cur.Input += u.Input
+		cur.CacheWrite += u.CacheWrite
+		cur.CacheRead += u.CacheRead
+		cur.Output += u.Output
+		totals[k] = cur
 	}
 	return usageSlice(totals)
 }

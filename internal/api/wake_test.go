@@ -573,7 +573,7 @@ func TestWakeHookSetupScript(t *testing.T) {
 		t.Fatalf("OtherEvent was lost: %v", hooks)
 	}
 	wakeGroup := ssList[len(ssList)-1].(map[string]any)["hooks"].([]any)[0].(map[string]any)
-	if wakeGroup["async"] != true || wakeGroup["asyncRewake"] != true || wakeGroup["timeout"] != float64(3600) {
+	if wakeGroup["asyncRewake"] != true || wakeGroup["timeout"] != float64(3600) {
 		t.Fatalf("unexpected wait hook entry: %v", wakeGroup)
 	}
 	postGroup := hooks["PostToolUse"].([]any)[0].(map[string]any)

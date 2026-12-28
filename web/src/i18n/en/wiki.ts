@@ -178,9 +178,6 @@ export const wiki = {
   "html.replaceTitle": "Replace HTML file",
   "html.replaceDescription": "Saves a new version. Earlier versions stay in history.",
   "html.replaceSubmit": "Save version",
-  "html.leaveTitle": "Open another site?",
-  "html.leaveText": "The page wants to open this address in a new tab:",
-  "html.leaveSubmit": "Open",
   "html.empty": "This HTML page has no content yet.",
   "html.diffTooLarge": "HTML content changed ({from} → {to}).",
 } as const;

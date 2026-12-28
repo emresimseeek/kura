@@ -4,7 +4,7 @@ import "testing"
 
 func TestUsageSnapshot(t *testing.T) {
 	cs := &claudeSession{
-		accumulatedUsage: map[usageKey]Usage{{model: "c-main"}: {Model: "c-main", Input: 10, CacheWrite: 5, CacheRead: 100, Output: 4}},
+		lastModelUsage:   map[usageKey]Usage{{model: "c-main"}: {Model: "c-main", Input: 10, CacheWrite: 5, CacheRead: 100, Output: 4}},
 		pendingAssistant: map[string]Usage{"m1": {Model: "c-main", Input: 2, Output: 3}},
 	}
 	cu := cs.UsageSnapshot()
@@ -13,7 +13,8 @@ func TestUsageSnapshot(t *testing.T) {
 	}
 
 	xs := &codexSession{
-		usageByModel: map[usageKey]Usage{{model: "x-main"}: {Model: "x-main", Input: 20, CacheRead: 80, Output: 9}},
+		hasUsage:   true,
+		totalUsage: Usage{Model: "x-main", Input: 20, CacheRead: 80, Output: 9},
 	}
 	xu := xs.UsageSnapshot()
 	if len(xu) != 1 || xu[0].Input != 20 || xu[0].Output != 9 {

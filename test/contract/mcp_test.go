@@ -336,8 +336,7 @@ func (w *world) everyTool(t *testing.T, way string) {
 	m.refused(t, "invalid", "short_link", obj{"path": "https://evil.example"})
 	m.refused(t, "not_found", "get_file", obj{"file": "/api/v1/files/none"})
 	m.use(t, "prepare_upload", obj{"task_id": ref, "name": "note.txt", "size": 5})
-	found := objects(m.use(t, "search", obj{"query": "giraffes", "project": key})["results"])[0]
-	same(t, "search", []any{found["page_id"], found["id"], found["project_id"]}, []any{page["id"], nil, nil})
+	same(t, "search", str(objects(m.use(t, "search", obj{"query": "giraffes", "project": key})["results"])[0], "id"), page["id"])
 	w.callers[wsAdmin].must(t, "PATCH", issuePath(two), obj{"assignee_id": boss.id})
 	news := objects(m.use(t, "list_notifications", obj{"kind": "assigned"})["notifications"])
 	same(t, "newest notification", str(news[0], "key"), two["key"])

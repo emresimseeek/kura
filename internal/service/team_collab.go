@@ -1049,11 +1049,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 		out.Comment = cm
 		if recvType == agentProgram {
 			out.Queued = false
-			wt, err := s.loadIssueWakeTarget(ctx, q, recvMain, acc.Project.ID, is.ID)
-			if err != nil {
-				return err
-			}
-			reachByUser, err := s.connectionReach(ctx, q, []string{recvMain}, "", acc.Project.ID, &wt, now)
+			reachByUser, err := s.connectionReach(ctx, q, []string{recvMain}, "", acc.Project.ID, now)
 			if err != nil {
 				return err
 			}
