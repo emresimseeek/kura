@@ -83,7 +83,13 @@ export function PageActionsSkeleton() {
   return (
     <>
       {[Bell, History, Link2, Ellipsis].map((Icon) => (
-        <Button key={Icon.displayName} variant="ghost" size="icon-sm" inert>
+        <Button
+          key={Icon.displayName}
+          variant="ghost"
+          size="icon-sm"
+          className={Icon === Link2 ? "bar-extra" : undefined}
+          inert
+        >
           <Icon aria-hidden="true" />
         </Button>
       ))}

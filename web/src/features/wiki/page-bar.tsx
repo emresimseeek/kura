@@ -53,7 +53,7 @@ export function PageBar({ page, treeButton, onHistory, onPublish, publishing }: 
           <IconButton label={t("wiki.history.open")} onClick={onHistory}>
             <History aria-hidden="true" />
           </IconButton>
-          <ShareButton path={`/p/${page.id}`} />
+          <ShareButton path={`/p/${page.id}`} className="bar-extra" />
           {page.deleted_at === null && <PageActions page={page} current size="icon-sm" />}
           {onPublish && (
             // Narrow, the title needs that room more.
