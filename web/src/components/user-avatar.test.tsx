@@ -11,13 +11,13 @@ describe("UserAvatar", () => {
           name: "Claude Code",
           kind: "agent",
           avatar_file_id: null,
-          owner_name: "Emre Şimşek",
+          owner_name: "Nora Reed",
           program: "claude code",
         }}
       />,
     );
-    expect(screen.getByRole("img", { name: "Claude Code · Emre Şimşek (Agent)" })).toBeVisible();
-    expect(container.querySelector('[data-slot="owner-badge"]')).toHaveTextContent("E");
+    expect(screen.getByRole("img", { name: "Claude Code · Nora Reed (Agent)" })).toBeVisible();
+    expect(container.querySelector('[data-slot="owner-badge"]')).toHaveTextContent("N");
 
     rerender(
       <UserAvatar
