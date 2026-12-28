@@ -375,7 +375,7 @@ build_wrote_body() {
         elif type == "object" then
           if (.isError == true or .is_error == true) then .
           elif (.structuredContent | type) == "object" then .structuredContent
-          elif (.question | type) == "object" or (.plan | type) == "object" or (.comment | type) == "object" then .
+          elif (.question | type) == "object" or (.plan | type) == "object" or (.comment | type) == "object" or (.task | type) == "object" then .
           elif (.content | type) == "array" then
             ([.content[] | select(type == "object" and .type == "text" and (.text | type == "string")) | (.text | parse_str) | select(type == "object")] | .[0])
           else .
@@ -387,6 +387,7 @@ build_wrote_body() {
       def tool_kind($tn):
         if ($tn == "ask_question" or $tn == "answer_question" or ($tn | endswith("__ask_question")) or ($tn | endswith("__answer_question"))) then "q"
         elif ($tn == "message_agent" or ($tn | endswith("__message_agent"))) then "m"
+        elif ($tn == "claim_task" or ($tn | endswith("__claim_task"))) then "c"
         else null
         end;
       def first_str: map(select(type == "string" and length > 0)) | .[0];
@@ -406,9 +407,12 @@ build_wrote_body() {
                 ([$in.task_id?] | first_str) as $tid |
                 if $tid != null then {session_id: $sid, repo: $repo, task_id: $tid} else empty end
               end
-            else
+            elif $kind == "m" then
               ([$resp.comment.issue_id?, $in.task?, $in.task_id?] | first_str) as $tid |
               if $tid != null then {session_id: $sid, repo: $repo, task_id: $tid} else empty end
+            else
+              ([$resp.task.id?, $resp.task.key?] | first_str) as $tid |
+              if $tid != null then {session_id: $sid, repo: $repo, task_id: $tid, claim: true} else empty end
             end
           end
         end
@@ -446,7 +450,7 @@ def unwrap(val):
             return val
         if isinstance(val.get("structuredContent"), dict):
             return val["structuredContent"]
-        if any(isinstance(val.get(k), dict) for k in ("question", "plan", "comment")):
+        if any(isinstance(val.get(k), dict) for k in ("question", "plan", "comment", "task")):
             return val
         if isinstance(val.get("content"), list):
             return unwrap(val["content"])
@@ -473,6 +477,8 @@ if tn in ("ask_question", "answer_question") or tn.endswith("__ask_question") or
     kind = "q"
 elif tn == "message_agent" or tn.endswith("__message_agent"):
     kind = "m"
+elif tn == "claim_task" or tn.endswith("__claim_task"):
+    kind = "c"
 else:
     sys.exit(0)
 resp = unwrap(d.get("tool_response"))
@@ -489,11 +495,16 @@ if kind == "q":
         tid = first_str(inp.get("task_id"))
         if tid:
             print(json.dumps({"session_id": sid, "repo": repo, "task_id": tid}, separators=(",", ":")))
-else:
+elif kind == "m":
     c_obj = resp.get("comment") if isinstance(resp.get("comment"), dict) else {}
     tid = first_str(c_obj.get("issue_id"), inp.get("task"), inp.get("task_id"))
     if tid:
         print(json.dumps({"session_id": sid, "repo": repo, "task_id": tid}, separators=(",", ":")))
+else:
+    t_obj = resp.get("task") if isinstance(resp.get("task"), dict) else {}
+    tid = first_str(t_obj.get("id"), t_obj.get("key"))
+    if tid:
+        print(json.dumps({"session_id": sid, "repo": repo, "task_id": tid, "claim": True}, separators=(",", ":")))
 ' "$SESSION_ID" "$REPO" 2>/dev/null || true
   fi
 }

@@ -629,6 +629,7 @@ export const details: Record<string, string> = {
   "Branch cannot be empty or the default branch": "Branch boş ya da default branch olamaz",
   "wait_seconds must be between 0 and 25": "wait_seconds 0 ile 25 arasında olmalı",
   "Invalid before cursor": "Geçersiz before cursor değeri",
+  "claim requires task_id, not question_id": "claim, question_id ile değil task_id ile kullanılır",
   "tab must be you, others, finished or all (admins of the workspace only)":
     "tab, you, others, finished ya da all (yalnızca workspace yöneticileri için) olmalı",
   "Only admins of the workspace see the conversations of everybody. Your own are in the tabs you, others and finished":
