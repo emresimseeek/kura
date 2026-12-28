@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -799,5 +800,57 @@ func TestLeadWatchBlockerWait(t *testing.T) {
 		if got := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); got != msgsBefore5+1 {
 			t.Fatalf("expected 1 lead_stuck message replacing stale resolved unwoken event, got %d new", got-msgsBefore5)
 		}
+	})
+}
+
+func TestLeaderReadyNowDeletedRunnerAndFaults(t *testing.T) {
+	t.Run("deleted runner", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f := e.runnerSetup("LeadReadyBox", worksForMembers)
+			setup := must(e.AgentSetup(ctx, e.owner, f.bot.UserID))(t)
+			var p Project
+			e.ok(e.DB.Q().Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, e.p.ID))
+
+			e.ok(e.DeleteRunner(ctx, e.owner, f.runner.ID))
+			ready, err := leaderReadyNow(ctx, e.DB.Q(), p, *setup, e.owner.UserID, f.bot.UserID, f.now.UnixMilli())
+			if err != nil || ready {
+				t.Fatalf("expected deleted runner in leaderReadyNow to return false, nil; got ready=%v err=%v", ready, err)
+			}
+		})
+	})
+
+	// checkBlockerWaitsForLeader and checkWaitingForLeader both call leaderEligibleForSetup
+	// (which checks EXISTS on runners) right before loadRunnerStateAt on s.DB.Q(), so a deleted
+	// runner can only reach those branches via a concurrent delete between the two queries.
+	t.Run("loadRunner faults", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f := e.runnerSetup("LeadFaultBox", worksForMembers)
+			f.poll("inst-lead", nil, 1)
+			leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+				Role: "Lead", AgentID: f.bot.UserID,
+			}))(t)
+			coder := e.runnerAgent(e.owner, "CoderBot")
+			must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{
+				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+			}))(t)
+			must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+				Role: "Coder", AgentID: coder.UserID, ParentID: &leadNode.ID,
+			}))(t)
+			setup := must(e.AgentSetup(ctx, e.owner, f.bot.UserID))(t)
+			var p Project
+			e.ok(e.DB.Q().Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, e.p.ID))
+
+			e.sql(`ALTER TABLE runner_program_states RENAME TO runner_program_states_gone`)
+			ready, err := leaderReadyNow(ctx, e.DB.Q(), p, *setup, e.owner.UserID, f.bot.UserID, f.now.UnixMilli())
+			if err == nil || errors.Is(err, errNotFound) || ready {
+				t.Fatalf("expected database error from leaderReadyNow, got ready=%v err=%v", ready, err)
+			}
+			err = e.checkBlockerWaitsForLeader(ctx, e.p.ID, e.owner.UserID, leadNode.ID, f.bot.UserID, f.now.UnixMilli())
+			if err == nil || errors.Is(err, errNotFound) {
+				t.Fatalf("expected database error from checkBlockerWaitsForLeader, got err=%v", err)
+			}
+		})
 	})
 }

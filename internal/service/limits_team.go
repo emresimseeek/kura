@@ -478,7 +478,7 @@ func resolveAgentLimitWait(ctx context.Context, q *store.Q, p Project, agentID s
 		return nil, owner, nil
 	}
 	runner, err := loadRunnerStateAt(ctx, q, *setup.RunnerID, nowMs)
-	if store.NotFound(err) {
+	if errors.Is(err, errNotFound) {
 		return nil, owner, nil
 	}
 	if err != nil {
