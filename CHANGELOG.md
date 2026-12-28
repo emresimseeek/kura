@@ -7,6 +7,12 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+## [2.5.6] - 2026-12-28
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.5 fails no request. There is no migration.
+
 ### Fixed
 
 - **Needs you** now keeps a question visible with the kept text when it ends while a note in **Add a message** is unsent, just as it does for an unsent answer. A note that was sent does not keep the question in the list.
@@ -1256,6 +1262,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.6]: https://github.com/emresimseeek/kura/releases/tag/v2.5.6
 [2.5.5]: https://github.com/emresimseeek/kura/releases/tag/v2.5.5
 [2.5.4]: https://github.com/emresimseeek/kura/releases/tag/v2.5.4
 [2.5.3]: https://github.com/emresimseeek/kura/releases/tag/v2.5.3

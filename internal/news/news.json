@@ -1,5 +1,27 @@
 [
   {
+    "version": "2.5.6",
+    "date": "2026-12-28",
+    "title": {
+      "en": "Runners keep going",
+      "tr": "Runner'lar durmadan çalışıyor"
+    },
+    "lines": {
+      "en": [
+        "A short fault of the database no longer stops a runner together with the jobs it is working on.",
+        "A message you are writing in Needs you stays when the question ends before you send it.",
+        "A check over several agents goes on when one of their runners was deleted meanwhile.",
+        "The server log no longer reports a broken database connection when a runner only took back its own request."
+      ],
+      "tr": [
+        "Veritabanındaki kısa bir hata artık runner'ı ve üzerinde çalıştığı işleri durdurmuyor.",
+        "Needs you'da yazdığın mesajı göndermeden soru kapanırsa metin sayfada kalıyor.",
+        "Birkaç agent'ı birden kontrol eden iş, içlerinden birinin runner'ı silinmişse kalanlarla devam ediyor.",
+        "Runner kendi isteğini geri çektiğinde server log'una artık veritabanı bağlantısı koptu diye yazılmıyor."
+      ]
+    }
+  },
+  {
     "version": "2.5.5",
     "date": "2026-12-28",
     "title": {
