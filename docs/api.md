@@ -265,7 +265,9 @@ WakeKeyCreated = {id, connection_id, prefix, token, created_at}
   calls of a revoked key can be listed until it is removed after 30 days. A key keeps
   its calls for 30 days, and at most the newest 5000. Under very heavy load some are left out.
 - `last_used_*` and `last_action` of ApiKey tell the last use in the same way. An MCP client that only connects
-  counts as a use, but not as an action. `last_call` is the newest call in the record. A deprecated `PUT /usage` (removed in 3.0) changes only `last_used_at`, and is `last_call` or
+  counts as a use, but not as an action. `last_call` is the newest call in the record. A file transfer over
+  `POST /uploads/{token}` or `GET /downloads/{token}` still counts as a use and keeps its `client` in the call
+  record, but leaves `last_used_client` as it was. A deprecated `PUT /usage` (removed in 3.0) changes only `last_used_at`, and is `last_call` or
   `last_action` only while the key did nothing else. Its `kura` version appears in `last_kura_version` while that call is still in the record. Only
   GET `/me/api-keys` fills it, everywhere else it is `null`.
 - `time_zone` is an IANA name, `UTC` by default. A due date ends with that day in the zone
@@ -399,7 +401,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   - `releases` holds release tag entries for signed-in people (empty for API keys) and counts in `total`: `announced` for members with write access (`can_tag_now` is `true` for managers), `workflow_blocked` for managers while the release is `planned`, and `tag_failed` for managers when a tag-started workflow run failed past the 3 lead wakes (cleared once that workflow's newest run is green, a newer version tag of the same repository is created, the release is archived, or after 14 days).
 - `conversations` lists every question, plan, and agent-to-agent message pair (one conversation per issue and pair, regardless of direction) where the caller or one of their agents (program sub-accounts included) is on either side.
   - Tabs: `you` (open questions and plans waiting for the caller by the same rules as `needs-you`, including asked-back items; for a connected program key, what waits for its owner within the projects the key reaches; empty for job keys), `others` (open questions waiting for somebody else, or agent message pairs with an unanswered `message_waits`), and `finished` (everything else, including open questions and waiting messages on archived projects or resolved issues).
-  - The tab `all` lists the conversations of everybody, open and finished, in the projects the caller can read, newest first by when they were asked, answered or last written to. It is for people who are admins or owners of the workspace, also with a key of their own; everybody else, and every agent, gets 403 `forbidden`. Reading is all it adds: whoever is on neither side of a standalone question can neither answer it nor add to it, and hears no live event of it.
+  - The tab `all` lists the conversations of everybody, open and finished, in the projects the caller can read, newest first by when they were asked, answered or last written to. It is for people who are admins or owners of the workspace, also with a key of their own; everybody else, and every agent, gets 403 `forbidden`. Reading is all it adds: whoever is on neither side of a standalone question can neither answer it nor add to it, and hears no live event of it. An unknown `tab` is refused with 422 `invalid` naming all four tabs and noting that `all` is for admins of the workspace only.
   - `with` finds a person or agent on either side, `from` who asked or wrote, `to` who was asked, answered or was written to. A person stands for their agents too. The filters work in every tab and together. A message pair matches `from` and `to` when one of its messages went that way.
   - `you` and `others` sort longest waiting first; `finished` sorts newest first. `before` is an opaque time-and-ID cursor so paging stays gap- and duplicate-free when new entries arrive. `limit` is 1..100 (default 50). `counts` returns `{you, others}` for the active scope/filters; unfiltered `counts.you` equals the question and plan count of `needs-you`.
   - Standalone questions are visible only to the two people and their agents, and for reading to people who are admins or owners of the workspace (never project managers, third members, agents of admins, or confined jobs). Issue conversations require current read access to the issue (project access, trash, limited keys, confined jobs). Job keys may read issue conversations they already have access to, never standalone questions of others. Unknown and forbidden IDs answer 404.
@@ -1253,9 +1255,7 @@ Flow = {from: date, weeks: {start: date, finished: number, created: number, seco
   `from` is later: the first week that is complete, or a day when it is the present one. It never tells anything about a person.
 - Velocity has the last ten closed sprints, oldest first. The counts of a closed Sprint cover
   the issues that stayed in it.
-- `query` of a filter has the names and text values of the issue list query, for example
-  `{"priority": "urgent,high"}`, and may add `view` and `group_by`. Only the owner can change
-  a filter. A filter with `project_id` is visible to people who can read that project.
+- `query` of a filter accepts the `query` keys of the issue list except `limit` and `offset` (plus `field.<id>`, `field_from.<id>`, `field_to.<id>`, `field_empty.<id>`, `view` and `group_by`), and the `*_id` keys without `_id` (`project`, `status`, `type`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`) with names resolved to IDs on write within what the caller may see; `me` stays `me`, `none` and `active` stay as sent, a leading `!` and comma lists work, and `sprint`/`release` names need a project (from the filter's `project_id` or a single `project`/`project_id` in `query`). `category`, `priority` and `agent_state` are trimmed, lower-cased and validated against their allowed values (keeping a leading `!` and comma lists); `updated_since` accepts an RFC 3339 time or positive Unix milliseconds and is stored as milliseconds; `ready`, `archived`, `deleted` and `blocked` must be `true` or `false`; `due_date` and `start_date` must be `none` or `any`; `standard` must be `incomplete` or `complete`; `sort` and `order` accept the values of the issue list (`rank`, `created`, `updated`, `due`, `priority`, `title`, `number`; `asc`, `desc`); all of these are trimmed and lower-cased. `due_from`, `due_to`, `start_from`, `start_to`, `created_from`, `created_to`, `finished_from` and `finished_to` are trimmed and must be dates like `2026-01-31`. Unknown keys (including `limit` and `offset`) and invalid values are refused with 422 `invalid` naming the valid ones or form. Validation runs on write only, so filters stored earlier still list, open and accept a rename. Only the owner can change a filter. A filter with `project_id` is visible to people who can read that project.
 - Pinned filters stand in the sidebar of the caller, at most 8 in each workspace, in their own order.
   `count` is the number of issues that the filter finds, without finished ones unless it names a `status_id` or
   `category`, and `null` when something it names is gone. `after_id` is the pinned filter to follow, `""`
@@ -1689,8 +1689,8 @@ list nor in `unread` or `unread_by_workspace` (403 `session_required` for the ad
 
 A notification with the event `repository.moved` is about a project: `title` is its name and `key` its key. It counts as `status`.
 
-`kind` of `/me/notifications` is one or more of `assigned`, `mentioned`, `commented`, `status` and `due`, comma
-separated, with the meaning they have in the notification settings. `unread`, `unread_by_workspace` and `unread_system`
+`kind` of `/me/notifications` is one or more of `assigned`, `mentioned`, `commented`, `status`, `due`, `question.answered`, `question.corrected`, `question.plan_decided`, `question.asked_back`, `question.noted`, `question.closed` or `agent.messaged`, comma
+separated, with the meaning they have in the notification settings. An unknown `kind` is refused with 422 `invalid` naming the valid kinds. `unread`, `unread_by_workspace` and `unread_system`
 always count all kinds. `unread_by_workspace` maps each workspace ID with unread entries (including private reminders
 for browser sessions) to its count, and `unread_system` counts unread notices without a workspace (always 0 for API
 keys), regardless of `workspace_id`. `unread` counts the matching scope (plus `unread_system` when `workspace_id` is
@@ -2519,3 +2519,28 @@ ErrorIngestResult = {status: "created"|"updated"|"reopened"|"limited"|"ignored",
 `POST /errors` accepts `{title, fingerprint?, body?, url?, level?: "error" | "warning"}`. Titles are cut to 300 characters, bodies are limited to 64 KB (`413` above the limit), and the full request payload is capped at 128 KB (`413` above the limit). Bodies and URLs are stored inside a backtick code fence longer than any run inside the text so backticks, HTML, mentions, issue keys, and links remain literal. It also maps default webhook JSON from common uptime monitors such as Uptime Kuma and Better Stack, ignoring recovery notices.
 
 Matching by `fingerprint` (or by normalized `title` without digits and hex tokens) in the same project updates `count`, `first_at`, and `last_at` on `IssueDetail.error` without extra comments or notifications. If the issue was done, it reopens to the first `todo` status with one comment. Requests are limited per source (60/min) and unknown tokens per IP (60/min) with `429`. New issues above `max_per_hour` are counted on the source and return `202` (`status: "limited"`). Unknown, malformed, or disabled tokens return `401` without revealing whether a project exists. Issues created from errors keep `outside: true` until a person accepts them via `POST /issues/{issue}/accept`; before that, agents cannot claim, assign, accept, or start jobs on them.
+
+## Short links
+
+Short links turn a Kura path into a 7-character base62 code served at `/s/{code}`. Creating one requires read access to the target (and `write` scope for API keys). Asking again for the same page returns the same code without counting against the hourly limit (120 new links per hour per account; agent program names share the agent's limit).
+
+| Method and path | Body | Answer |
+|---|---|---|
+| POST `/short-links` | `{path}` | ShortLink |
+| GET `/s/{code}` | — | Redirect (302) to the page, or the web app "not found" page (outside `/api/v1`) |
+
+```ts
+ShortLink = {code: id, url: string}
+```
+
+- Accepted paths (at most 2048 bytes, no host/scheme, backslashes, control characters, dot segments, or `%` in the path; fragments are stripped before storing):
+  - Issues: `/i/{ref}` or `/w/{slug}/issue/{ref}` (stored as `/i/{issue_id}` so links survive key changes and moves).
+  - Wiki pages: `/p/{id}`, `/w/{slug}/wiki/{pageId}`, `/w/{slug}/p/{projectKey}/wiki/{pageId}` (stored as `/p/{page_id}`).
+  - Wiki roots: `/w/{slug}/wiki`, `/w/{slug}/p/{projectKey}/wiki`.
+  - Conversations: `/w/{slug}/conversations` with optional `tab` (`you`, `others`, `finished`, `all`; default `you` is dropped), `id` (question ID or `m:...` thread), `project`, `with`, `from`, `to`.
+  - Releases: `/w/{slug}/p/{projectKey}/releases/{releaseId}`.
+  - Project views: `/w/{slug}/p/{projectKey}/{view}` for `board`, `list`, `backlog`, `calendar`, `timeline` (keeps `filters` and optional `issue`), `sprints`, `releases`, and `reports` (keeps optional `issue`).
+  - New issue form: `/w/{slug}/new` (keeps optional `project` and `template`).
+- Unknown query parameters and empty values are dropped; kept parameters are sorted and trailing slashes removed so equivalent addresses share one code.
+- `GET` and `HEAD /s/{code}` require no session, send `Cache-Control: no-store`, and return `302` without a fragment in `Location` (browsers carry over `#heading` from the short URL). Issues and wiki pages redirect to their current long path (`/w/{slug}/issue/{KEY}` or `/w/{slug}/p/{KEY}/wiki/{id}` / `/w/{slug}/wiki/{id}`) so chat link cards match the long URL; deleted or trashed targets redirect to the stored `/i/{id}` or `/p/{id}` path. Unknown, malformed, or unsafe targets serve the web app's usual "not found" page without hinting whether a code was close.
+- Server backup and restore keep `short_links` rows. Project export and import do not include short links.

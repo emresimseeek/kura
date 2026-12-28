@@ -212,6 +212,7 @@ func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey b
 	t.conversations()
 	t.builds()
 	t.paths()
+	t.shortLinks()
 	return t.server
 }
 

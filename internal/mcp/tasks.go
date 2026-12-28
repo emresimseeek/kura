@@ -1415,7 +1415,7 @@ func (t *toolset) tasks() {
 		taskFields
 		Plan []map[string]any `json:"plan,omitempty" jsonschema:"up to 50 subtasks below this, all or none; fields except project plus ref, parent (ref/key/none; default this), blocked_by (refs/keys)"`
 	}
-	add(t, "create_task", adds, "Create a task (search first). Give start_date, due_date, and required fields from get_project. Without status, complete=planned, incomplete=backlog (next says what to add). similar lists possible duplicates.",
+	add(t, "create_task", adds, "Create task (search first). Set dates/required fields. Without status: complete=planned, incomplete=backlog.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			p, err := c.projectMeta(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -1486,7 +1486,7 @@ func (t *toolset) tasks() {
 		textParts
 		taskFields
 	}
-	add(t, "update_task", changes, "Change only given fields. Leave handover if stopping early (assignee none to release). Send revision when rewriting title/description; edits/section change part of description.",
+	add(t, "update_task", changes, "Update given fields. Add handover when stopping early; send revision for title/description.",
 		func(ctx context.Context, c *call, in update) (any, error) {
 			// It is no change of the task, but goes to the run of the agent.
 			doing := in.Doing
