@@ -58,6 +58,14 @@ func TestQuestionBetweenTwoPrograms(t *testing.T) {
 	hookA.send(t, "POST", "/wake/wrote", obj{"session_id": "desk"}).refused(t, 422, "invalid")
 	hookC.send(t, "POST", "/wake/wrote", obj{"session_id": "desk", "question_id": id}).refused(t, 404, "not_found")
 	asker.send(t, "POST", "/wake/wrote", obj{"session_id": "desk", "question_id": id}).refused(t, 401, "bad_key")
+	// Claim reporting binds only the connection that holds the issue.
+	claimedIssue := w.admin.object(t, "POST", "/projects/"+str(p, "id")+"/issues", obj{"title": "Claimed " + letters(4)}, "IssueDetail & {sub_issues: {id, key, title, status_id}[], left_out: LeftOut[]}")
+	claimedID := str(claimedIssue, "id")
+	asker.must(t, "POST", "/issues/"+claimedID+"/claim", nil)
+	hookA.must(t, "POST", "/wake/wrote", obj{"session_id": "holder", "repo": elsewhere, "task_id": claimedID, "claim": true})
+	hookA.send(t, "POST", "/wake/wrote", obj{"session_id": "holder", "question_id": id, "claim": true}).refused(t, 422, "invalid")
+	hookC.send(t, "POST", "/wake/wrote", obj{"session_id": "holder", "task_id": claimedID, "claim": true}).refused(t, 404, "not_found")
+	asker.send(t, "POST", "/wake/wrote", obj{"session_id": "holder", "task_id": claimedID, "claim": true}).refused(t, 401, "bad_key")
 	needs := func(who *client) []string {
 		t.Helper()
 		return append([]string{}, pluck(objects(who.object(t, "GET", "/workspaces/"+w.ws+"/needs-you", nil, "NeedsYou")["questions"]), "id")...)
