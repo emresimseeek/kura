@@ -438,3 +438,48 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 		}
 	})
 }
+
+func TestMultiReceiverPassOnByTaskID(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		alice := e.join("Alice", "member")
+		bob := e.join("Bob", "member")
+		carol := e.join("Carol", "member")
+		dave := e.join("Dave", "member")
+		_, aliceKey, _, _ := newWakeConnection(t, e, alice, "AliceProg")
+		_, bobKey, _, _ := newWakeConnection(t, e, bob, "BobProg")
+		_, daveKey, _, _ := newWakeConnection(t, e, dave, "DaveProg")
+
+		assertRefusal := func(t *testing.T, label string, err error, wantStatus int, wantCode, wantSub string) {
+			t.Helper()
+			if err == nil {
+				t.Fatalf("%s: expected error, got nil", label)
+			}
+			gotStatus, gotCode, gotMsg := StatusOf(err)
+			if gotStatus != wantStatus || gotCode != wantCode || !strings.Contains(gotMsg, wantSub) {
+				t.Fatalf("%s: got (%d, %q, %q), want (%d, %q, containing %q)", label, gotStatus, gotCode, gotMsg, wantStatus, wantCode, wantSub)
+			}
+		}
+
+		// Issue with one open multi-receiver question.
+		is := e.issue("Pass on by task", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.AskQuestion(ctx, aliceKey, is.ID, QuestionInput{Body: "Pick one?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
+
+		_, errBob := e.AnswerOrAskBackAsAgent(ctx, bobKey, is.ID, "", "Pass", true, dave.UserID, false)
+		assertRefusal(t, "receiver program pass on by task_id", errBob, 409, "wrong_state", "cannot be passed on. Answer it, or ask the new person")
+
+		_, errDave := e.AnswerOrAskBackAsAgent(ctx, daveKey, is.ID, "", "Pass", true, carol.UserID, false)
+		assertRefusal(t, "non-receiver program pass on by task_id", errDave, 403, "forbidden", "Only Bob, Carol or their agent can answer this question")
+
+		// Earlier single-receiver question for Carol does not hide the multi-receiver question for Bob's program.
+		is2 := e.issue("Pass on mixed", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.AskQuestion(ctx, aliceKey, is2.ID, QuestionInput{Body: "Carol only?", ToUserID: carol.UserID}))(t)
+		must(e.AskQuestion(ctx, aliceKey, is2.ID, QuestionInput{Body: "Both?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
+
+		_, errBob2 := e.AnswerOrAskBackAsAgent(ctx, bobKey, is2.ID, "", "Pass", true, dave.UserID, false)
+		assertRefusal(t, "receiver program pass on mixed open questions", errBob2, 409, "wrong_state", "cannot be passed on. Answer it, or ask the new person")
+
+		_, errDave2 := e.AnswerOrAskBackAsAgent(ctx, daveKey, is2.ID, "", "Pass", true, carol.UserID, false)
+		assertRefusal(t, "non-receiver program pass on mixed open questions", errDave2, 403, "forbidden", "Only Carol or their agent can answer this question")
+	})
+}

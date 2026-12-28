@@ -621,8 +621,19 @@ func (s *Service) TryMarkQuestionSeen(ctx context.Context, a Actor, x *Question)
 		if updated.SeenAt != nil {
 			x.SeenAt, x.SeenBy = updated.SeenAt, updated.SeenBy
 		}
-		if hasExplicitReceivers(updated) {
-			x.Receivers = updated.Receivers
+		if hasExplicitReceivers(*x) && hasExplicitReceivers(updated) {
+			for i := range x.Receivers {
+				uid := deref(x.Receivers[i].UserID)
+				if uid == "" || x.Receivers[i].SeenAt != nil {
+					continue
+				}
+				idx := slices.IndexFunc(updated.Receivers, func(r QuestionReceiver) bool {
+					return r.UserID != nil && *r.UserID == uid
+				})
+				if idx >= 0 && updated.Receivers[idx].SeenAt != nil {
+					x.Receivers[i].SeenAt, x.Receivers[i].SeenBy = updated.Receivers[idx].SeenAt, updated.Receivers[idx].SeenBy
+				}
+			}
 		}
 	}
 }
@@ -1181,6 +1192,18 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 				}
 			}
 			if len(eligible) == 0 {
+				if toPerson {
+					for _, cand := range qs {
+						if !hasExplicitReceivers(cand) {
+							continue
+						}
+						if canAnswer, err := mayAnswerOrReply(ctx, q, a, p, is, cand, false); err != nil {
+							return err
+						} else if canAnswer {
+							return fail(http.StatusConflict, "wrong_state", "A question with several receivers cannot be passed on. Answer it, or ask the new person")
+						}
+					}
+				}
 				return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, qs[0], false))
 			}
 			if len(eligible) > 1 {
