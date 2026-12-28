@@ -95,12 +95,14 @@ func New(s *service.Service, app fs.FS) *Server {
 	registerErrorSources(r)
 	registerOAuth(r, app)
 	registerWake(r)
+	registerShortLinks(r)
 
 	srv.Mux.HandleFunc("GET "+internalHealthPath, srv.handleAutoupdateHealth)
 	srv.Mux.HandleFunc("GET /api/openapi.json", srv.openAPI())
 	srv.Mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "There is no such endpoint")
 	})
+	srv.Mux.HandleFunc("GET /s/{code}", srv.handleShortLink(app))
 	srv.Mux.Handle("/", webApp(app, s.Cfg.BaseURL))
 
 	srv.handler = srv.logged(srv.secured(compressed(srv.authenticated(srv.Mux))))
