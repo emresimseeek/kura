@@ -196,6 +196,9 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 			return
 		}
 		cloneURL := "https://github.com/" + rec.RepoName + ".git"
+		if r.worktreeCloneURL != nil {
+			cloneURL = r.worktreeCloneURL(rec.RepoName)
+		}
 		res, err := r.repo.Push(ctx, repo.PushRequest{
 			RepoName:          rec.RepoName,
 			CloneURL:          cloneURL,
@@ -218,6 +221,7 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 				return false
 			}
 			cur.RemoteOID = res.HeadOID
+			cur.PushedHeadSHA = res.HeadOID
 			cur.UnpushedReason = ""
 			cur.UnpushedBytes = 0
 			cur.UnpushedCommits = 0
