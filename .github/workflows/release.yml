@@ -109,7 +109,9 @@ jobs:
             done
           done
           cp "$RUNNER_TEMP/sbom.spdx.json" "dist/kura_${version}_sbom.spdx.json"
-          (cd dist && sha256sum kura_* > SHA256SUMS)
+          # A server renews its own copies of these two, so the signature has to cover them.
+          cp deploy/autoupdate.sh deploy/changeover.sh dist/
+          (cd dist && sha256sum kura_* autoupdate.sh changeover.sh > SHA256SUMS)
           cp runner/compose.yaml dist/runner-compose.yaml
           cp runner/seccomp-bwrap.json dist/seccomp-bwrap.json
           cp runner/apparmor-kura-runner dist/apparmor-kura-runner
@@ -311,7 +313,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           flags=()
-          files=(dist/kura_* dist/runner-compose.yaml dist/seccomp-bwrap.json dist/apparmor-kura-runner)
+          files=(dist/kura_* dist/autoupdate.sh dist/changeover.sh dist/runner-compose.yaml dist/seccomp-bwrap.json dist/apparmor-kura-runner)
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             files+=(dist/SHA256SUMS)
             flags+=(--prerelease)
