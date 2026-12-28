@@ -2002,6 +2002,72 @@ func TestWakeIssueHolderAndReminder(t *testing.T) {
 		}
 		e.MarkConversationOpened(ctx, conn1Actor, qAB.ID, "")
 
+		// 6c. Bob asks Alice, the holder session asks back and reports /wake/wrote with question_id,
+		// Bob replies (waits_for_asker becomes false, q:2), and another session opens q:2 before the
+		// holder polls: the holder is reminded once 10 minutes after opening, and not a second time.
+		now = now.Add(5 * time.Minute)
+		expireAll()
+		isReply := claimHeld("ReplyReminder", "s-hold-reply")
+		qRep := must(e.AskQuestion(ctx, bobActor, isReply.ID, QuestionInput{Body: "Which branch?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		must(e.AnswerOrAskBackAsAgent(ctx, conn1Actor, "", qRep.ID, "Main or release?", false, "", true))(t)
+		must(0, e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-hold-reply", Repo: repoURL, QuestionID: qRep.ID}))(t)
+		repAt := now
+		qRepAfter := must(e.AnswerOrAskBack(ctx, bob, qRep.ID, "Use release", false))(t)
+		if qRepAfter.WaitsForAsker || len(qRepAfter.Texts) != 2 {
+			t.Fatalf("expected Bob reply to wait for Alice with 2 texts, got %+v", qRepAfter)
+		}
+		setCreated(qRep.ID, repAt)
+		now = repAt.Add(19 * time.Second)
+		repOpen := now
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", qRepAfter)
+		e.MarkConversationOpened(ctx, conn1Actor, qRep.ID, "")
+		now = repOpen.Add(9 * time.Minute)
+		if out := poll(wa1, "s-hold-reply"); out.Count != 0 {
+			t.Fatalf("holder woke before 10m for reply: %+v", out)
+		}
+		now = repOpen.Add(10 * time.Minute)
+		if out := poll(wa1, "s-hold-reply"); out.Count != 1 || out.Questions != 1 || out.Items[0].ID != qRep.ID {
+			t.Fatalf("holder was not reminded once for Bob reply: %+v", out)
+		}
+		now = now.Add(11 * time.Minute)
+		liftPause()
+		if out := poll(wa1, "s-hold-reply"); out.Count != 0 {
+			t.Fatalf("holder reminded twice for Bob reply: %+v", out)
+		}
+
+		// 6d. Same as 6c, plus Bob adds a note after replying (waits_for_asker stays false, q:3):
+		// another session opens q:3 and the holder is reminded once 10 minutes after opening.
+		now = now.Add(5 * time.Minute)
+		expireAll()
+		isRN := claimHeld("ReplyNoteReminder", "s-hold-repnote")
+		qRN := must(e.AskQuestion(ctx, bobActor, isRN.ID, QuestionInput{Body: "Which host?", Options: twoWays, ToUserID: alice.UserID}))(t)
+		must(e.AnswerOrAskBackAsAgent(ctx, conn1Actor, "", qRN.ID, "Prod or staging?", false, "", true))(t)
+		must(0, e.NoteWakeWrote(ctx, wa1, WakeWroteInput{SessionID: "s-hold-repnote", Repo: repoURL, QuestionID: qRN.ID}))(t)
+		rnAt := now
+		must(e.AnswerOrAskBack(ctx, bob, qRN.ID, "Staging", false))(t)
+		qRNNote := must(e.NoteOnQuestion(ctx, bobActor, qRN.ID, "Use port 8443"))(t)
+		if qRNNote.WaitsForAsker || len(qRNNote.Texts) != 3 {
+			t.Fatalf("expected Bob note after reply with 3 texts, got %+v", qRNNote)
+		}
+		setCreated(qRN.ID, rnAt)
+		now = rnAt.Add(19 * time.Second)
+		rnOpen := now
+		e.HoldQuestionWake(ctx, conn1Actor, "", "codex", qRNNote)
+		e.MarkConversationOpened(ctx, conn1Actor, qRN.ID, "")
+		now = rnOpen.Add(9 * time.Minute)
+		if out := poll(wa1, "s-hold-repnote"); out.Count != 0 {
+			t.Fatalf("holder woke before 10m for note after reply: %+v", out)
+		}
+		now = rnOpen.Add(10 * time.Minute)
+		if out := poll(wa1, "s-hold-repnote"); out.Count != 1 || out.Questions != 1 || out.Items[0].ID != qRN.ID {
+			t.Fatalf("holder was not reminded once for Bob note after reply: %+v", out)
+		}
+		now = now.Add(11 * time.Minute)
+		liftPause()
+		if out := poll(wa1, "s-hold-repnote"); out.Count != 0 {
+			t.Fatalf("holder reminded twice for Bob note after reply: %+v", out)
+		}
+
 		// 7. Holder already told: neither reminder nor retries wake it again.
 		now = now.Add(5 * time.Minute)
 		expireAll()

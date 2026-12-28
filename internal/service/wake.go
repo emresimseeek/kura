@@ -1478,6 +1478,11 @@ type wakeWriter struct {
 	SessionID    string
 }
 
+type wakeHolder struct {
+	writer     wakeWriter
+	mainUserID string
+}
+
 func loadWakeWriters(ctx context.Context, q *store.Q, ownerID string, cands []wakeCandidate) (byQ, byIssue map[string]wakeWriter, err error) {
 	var qIDs, iIDs []string
 	for _, c := range cands {
@@ -1525,14 +1530,14 @@ func loadWakeWriters(ctx context.Context, q *store.Q, ownerID string, cands []wa
 	return byQ, byIssue, nil
 }
 
-func loadWakeHolders(ctx context.Context, q *store.Q, ownerID string, cands []wakeCandidate) (map[string]wakeWriter, error) {
+func loadWakeHolders(ctx context.Context, q *store.Q, ownerID string, cands []wakeCandidate) (map[string]wakeHolder, error) {
 	var issueIDs []string
 	for _, c := range cands {
 		if c.directed && c.issueID != "" {
 			issueIDs = append(issueIDs, c.issueID)
 		}
 	}
-	out := map[string]wakeWriter{}
+	out := map[string]wakeHolder{}
 	if len(issueIDs) == 0 {
 		return out, nil
 	}
@@ -1540,10 +1545,14 @@ func loadWakeHolders(ctx context.Context, q *store.Q, ownerID string, cands []wa
 		IssueID      string `db:"issue_id"`
 		ConnectionID string `db:"connection_id"`
 		SessionID    string `db:"session_id"`
+		MainUserID   string `db:"main_user_id"`
 	}
-	if err := q.SelectIn(ctx, &rows, `SELECT h.issue_id, h.connection_id, h.session_id
+	if err := q.SelectIn(ctx, &rows, `SELECT h.issue_id, h.connection_id, h.session_id,
+			COALESCE(u.program_of, u.id) AS main_user_id
 		FROM wake_issue_holders h
 		JOIN issues i ON i.id = h.issue_id
+		JOIN api_keys k ON k.id = h.connection_id
+		JOIN users u ON u.id = k.user_id
 		WHERE h.owner_id = ? AND h.issue_id IN (?) AND h.session_id <> ''
 			AND i.claimed_key_id = h.connection_id
 			AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL`,
@@ -1551,7 +1560,10 @@ func loadWakeHolders(ctx context.Context, q *store.Q, ownerID string, cands []wa
 		return nil, err
 	}
 	for _, r := range rows {
-		out[r.IssueID] = wakeWriter{ConnectionID: r.ConnectionID, SessionID: r.SessionID}
+		out[r.IssueID] = wakeHolder{
+			writer:     wakeWriter{ConnectionID: r.ConnectionID, SessionID: r.SessionID},
+			mainUserID: r.MainUserID,
+		}
 	}
 	return out, nil
 }
@@ -1607,7 +1619,7 @@ func claimDirectedWake(ctx context.Context, q *store.Q, userID, item, sessionID,
 	return n == 1, nil
 }
 
-func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer, holder *wakeWriter, openSessions []wakeOpenSession, repos wakeRepoSet, nowMs int64) (winner *wakeOpenSession, deferUntil int64, holderReminder bool) {
+func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer *wakeWriter, holder *wakeHolder, openSessions []wakeOpenSession, repos wakeRepoSet, nowMs int64) (winner *wakeOpenSession, deferUntil int64, holderReminder bool) {
 	if c.projectID == "" {
 		return nil, 0, false
 	}
@@ -1625,14 +1637,14 @@ func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer, 
 		}
 		if ms.openedFor(c.createdAt) {
 			if !c.isNews && c.convKind == "question" && holder != nil {
-				if writer != nil && *writer == *holder && !c.waitsForAsker {
+				if writer != nil && *writer == holder.writer && c.lastAuthorID != "" && c.lastAuthorID == holder.mainUserID {
 					return nil, 0, false
 				}
-				holderKey := wakeTriedKey(holder.ConnectionID, holder.SessionID)
+				holderKey := wakeTriedKey(holder.writer.ConnectionID, holder.writer.SessionID)
 				if !slices.Contains(tried, holderKey) {
 					for i := range openSessions {
 						sess := &openSessions[i]
-						if sess.ConnectionID != holder.ConnectionID || sess.SessionID != holder.SessionID {
+						if sess.ConnectionID != holder.writer.ConnectionID || sess.SessionID != holder.writer.SessionID {
 							continue
 						}
 						if !sess.reaches(c.projectID) || c.createdAt < sess.WakeCreatedAt || sess.Busy || sess.Paused {
@@ -1665,12 +1677,15 @@ func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer, 
 		}
 	}
 
-	var first, second *wakeWriter
+	var first, second, holderWriter *wakeWriter
+	if holder != nil {
+		holderWriter = &holder.writer
+	}
 	if c.directed {
 		if c.convKind == "issue" {
-			first, second = holder, writer
+			first, second = holderWriter, writer
 		} else {
-			first, second = writer, holder
+			first, second = writer, holderWriter
 		}
 		if first == nil {
 			first, second = second, nil
@@ -1763,18 +1778,18 @@ func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer, 
 }
 
 type wakeCandidate struct {
-	item          WakeItem
-	waiting       waitingQuestion
-	mailItem      string
-	projectID     string
-	projectKey    string
-	issueID       string
-	convKind      string
-	convID        string
-	createdAt     int64
-	isNews        bool
-	directed      bool
-	waitsForAsker bool
+	item         WakeItem
+	waiting      waitingQuestion
+	mailItem     string
+	projectID    string
+	projectKey   string
+	issueID      string
+	convKind     string
+	convID       string
+	createdAt    int64
+	isNews       bool
+	directed     bool
+	lastAuthorID string
 }
 
 func isWakeInboxKind(kind string) bool {
@@ -1859,16 +1874,16 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		}
 	}
 	type qMeta struct {
-		ID            string  `db:"id"`
-		Kind          string  `db:"kind"`
-		IssueID       *string `db:"issue_id"`
-		ProjectID     string  `db:"project_id"`
-		ProjectKey    string  `db:"project_key"`
-		TextCount     int     `db:"text_count"`
-		WaitsForAsker bool    `db:"waits_for_asker"`
-		CreatedAt     int64   `db:"created_at"`
-		LastTextAt    int64   `db:"last_text_at"`
-		LastPassedAt  int64   `db:"last_passed_at"`
+		ID           string  `db:"id"`
+		Kind         string  `db:"kind"`
+		IssueID      *string `db:"issue_id"`
+		ProjectID    string  `db:"project_id"`
+		ProjectKey   string  `db:"project_key"`
+		TextCount    int     `db:"text_count"`
+		LastAuthorID string  `db:"last_author_id"`
+		CreatedAt    int64   `db:"created_at"`
+		LastTextAt   int64   `db:"last_text_at"`
+		LastPassedAt int64   `db:"last_passed_at"`
 	}
 	metaByID := make(map[string]qMeta, len(questionIDs))
 	projectSet := map[string]bool{}
@@ -1877,7 +1892,21 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		if err := q.SelectIn(ctx, &metas, `SELECT x.id, x.kind, x.issue_id, COALESCE(x.project_id, i.project_id) AS project_id,
 				COALESCE(p.key, '') AS project_key,
 				(SELECT COUNT(*) FROM question_texts qt WHERE qt.question_id = x.id) AS text_count,
-				x.waits_for_asker,
+				COALESCE(
+					CASE WHEN EXISTS (SELECT 1 FROM question_texts qt WHERE qt.question_id = x.id) THEN
+						(SELECT COALESCE(u.program_of, u.id)
+							FROM question_texts qt
+							LEFT JOIN users u ON u.id = qt.author_id
+							WHERE qt.question_id = x.id
+							ORDER BY qt.created_at DESC, qt.id DESC
+							LIMIT 1)
+					ELSE
+						(SELECT COALESCE(u.program_of, u.id)
+							FROM users u
+							WHERE u.id = x.asked_by)
+					END,
+					''
+				) AS last_author_id,
 				x.created_at,
 				COALESCE((SELECT MAX(qt.created_at) FROM question_texts qt WHERE qt.question_id = x.id), 0) AS last_text_at,
 				COALESCE((SELECT MAX(e.created_at) FROM events e WHERE e.issue_id = x.issue_id AND e.kind IN ('agent.passed_question', 'agent.passed_plan') AND e.new_value = x.id), 0) AS last_passed_at
@@ -1977,16 +2006,16 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 					Key:       it.Key,
 					ProjectID: m.ProjectID,
 				},
-				waiting:       it,
-				mailItem:      mailItem,
-				projectID:     m.ProjectID,
-				projectKey:    m.ProjectKey,
-				issueID:       deref(m.IssueID),
-				convKind:      "question",
-				convID:        m.ID,
-				createdAt:     max(m.CreatedAt, m.LastTextAt, m.LastPassedAt),
-				directed:      true,
-				waitsForAsker: m.WaitsForAsker,
+				waiting:      it,
+				mailItem:     mailItem,
+				projectID:    m.ProjectID,
+				projectKey:   m.ProjectKey,
+				issueID:      deref(m.IssueID),
+				convKind:     "question",
+				convID:       m.ID,
+				createdAt:    max(m.CreatedAt, m.LastTextAt, m.LastPassedAt),
+				directed:     true,
+				lastAuthorID: m.LastAuthorID,
 			})
 		}
 	}
@@ -2269,7 +2298,7 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 		}
 		return nil
 	}
-	holderOf := func(c wakeCandidate) *wakeWriter {
+	holderOf := func(c wakeCandidate) *wakeHolder {
 		if c.issueID != "" {
 			if hr, ok := holders[c.issueID]; ok {
 				return &hr
@@ -2355,7 +2384,7 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 			}
 			return nil
 		}
-		txHolderOf := func(c wakeCandidate) *wakeWriter {
+		txHolderOf := func(c wakeCandidate) *wakeHolder {
 			if c.issueID != "" {
 				if hr, ok := txHolders[c.issueID]; ok {
 					return &hr
