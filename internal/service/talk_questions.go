@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/store"
@@ -19,8 +20,8 @@ const talkQuestionOwnerJoins = `
 
 // talkQuestionVisibleSQL holds when a linked question still belongs in its chat:
 // either standalone in the same project, or on a live issue in the same project,
-// and not naming a person other than the asking agent's owner.
-const talkQuestionVisibleSQL = `((x.issue_id IS NULL AND x.project_id = tq.project_id) OR (i.deleted_at IS NULL AND i.project_id = tq.project_id)) AND (x.to_user IS NULL OR x.to_user = ow.id)`
+// with no named receivers or with the asking agent's owner among them.
+var talkQuestionVisibleSQL = `((x.issue_id IS NULL AND x.project_id = tq.project_id) OR (i.deleted_at IS NULL AND i.project_id = tq.project_id)) AND ((NOT ` + questionHasReceiversSQL("x") + ` AND x.to_user IS NULL) OR ` + questionMatchesReceiverSQL("x", "ow.id") + `)`
 
 func prefixedColumns(alias, cols string) string {
 	parts := strings.Split(cols, ",")
@@ -57,7 +58,8 @@ func chooseQuestionTalkAgent(ctx context.Context, q *store.Q, p Project, is *Iss
 	if err != nil || owner == "" {
 		return "", false, err
 	}
-	if x.ToUserID != nil && *x.ToUserID != "" && *x.ToUserID != owner {
+	receivers := questionReceivers(x)
+	if len(receivers) > 0 && !slices.Contains(receivers, owner) {
 		return "", false, nil
 	}
 	target := askedMain
@@ -254,10 +256,36 @@ func (s *Service) closeQuestionsAndPublish(ctx context.Context, q *store.Q, reas
 	if err := closeQuestions(ctx, q, reason, where, args...); err != nil {
 		return err
 	}
+	closedIDs := make([]string, len(closedRows))
+	for i, r := range closedRows {
+		closedIDs[i] = r.ID
+	}
+	receiversByQ := map[string][]string{}
+	hasExplicit := map[string]bool{}
+	if len(closedIDs) > 0 {
+		var rRows []struct {
+			QuestionID string  `db:"question_id"`
+			UserID     *string `db:"user_id"`
+		}
+		if err := q.SelectIn(ctx, &rRows, `SELECT question_id, user_id FROM question_receivers WHERE question_id IN (?)`, closedIDs); err != nil {
+			return err
+		}
+		for _, rr := range rRows {
+			hasExplicit[rr.QuestionID] = true
+			if rr.UserID != nil && *rr.UserID != "" {
+				receiversByQ[rr.QuestionID] = append(receiversByQ[rr.QuestionID], *rr.UserID)
+			}
+		}
+	}
 	var wake []string
 	wokenIssues := map[string]bool{}
 	for _, r := range closedRows {
-		wake = append(wake, deref(r.ToUser), deref(r.AskerOwner), deref(r.AskedBy))
+		if hasExplicit[r.ID] {
+			wake = append(wake, receiversByQ[r.ID]...)
+		} else {
+			wake = append(wake, deref(r.ToUser))
+		}
+		wake = append(wake, deref(r.AskerOwner), deref(r.AskedBy))
 		pid, iid, qid := r.ProjectID, r.IssueID, r.ID
 		if reason != closedIssueFinished && !wokenIssues[iid] {
 			wokenIssues[iid] = true
@@ -455,6 +483,9 @@ func loadTalkQuestionMessages(ctx context.Context, q *store.Q, talkID, before st
 		qs = append(qs, out[len(out)-1].Question)
 	}
 	if err := loadQuestionTexts(ctx, q, qs); err != nil {
+		return nil, err
+	}
+	if err := loadQuestionReceivers(ctx, q, qs); err != nil {
 		return nil, err
 	}
 	return out, nil

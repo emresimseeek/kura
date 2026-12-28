@@ -1983,7 +1983,9 @@ const (
 
 	// subjectVisible is true for an issue or page that the receiver can read.
 	subjectVisible = "(i.id IS NOT NULL AND " + levelSQL + " > 0) OR (pg.id IS NOT NULL AND (" + pageVisible + ") AND (" + draftVisible + "))"
+)
 
+var (
 	standaloneQuestionMatch = `e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (` + standaloneQuestionEventKinds + `) AND EXISTS (
 		SELECT 1 FROM questions qx
 		LEFT JOIN users qau ON qau.id = qx.asked_by
@@ -1991,7 +1993,7 @@ const (
 		JOIN users me ON me.id = n.user_id
 		LEFT JOIN users mem ON mem.id = me.program_of
 		WHERE qx.id = e.new_value AND qx.issue_id IS NULL AND qx.project_id = e.project_id
-		AND COALESCE(me.owner_id, mem.owner_id, me.id) IN (qx.to_user, COALESCE(qau.owner_id, qam.owner_id, qx.asked_by))
+		AND (COALESCE(me.owner_id, mem.owner_id, me.id) = COALESCE(qau.owner_id, qam.owner_id, qx.asked_by) OR ` + questionMatchesReceiverSQL("qx", "COALESCE(me.owner_id, mem.owner_id, me.id)") + `)
 	)`
 
 	// notificationVisible is true for what the receiver can read.
