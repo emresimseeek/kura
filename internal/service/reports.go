@@ -157,6 +157,17 @@ func reportStatusAndType(ctx context.Context, q *store.Q, projectID, kind string
 	return statusID, typeID, err
 }
 
+func reportSetter(target reportTarget) Actor {
+	return Actor{
+		UserID:  target.SetByUser.ID,
+		Name:    target.SetByUser.Name,
+		Kind:    "human",
+		IsAdmin: target.SetByUser.IsAdmin,
+		Via:     "web",
+		Zone:    target.SetByUser.TimeZone,
+	}
+}
+
 // createConfinedIssue creates an issue in target's project on behalf of the person
 // who chose the receiving project: Todo status, outside=false, from_outside_job=true,
 // assigned to that person's top team agent so its confined job starts without accept.
@@ -167,14 +178,7 @@ func (s *Service) createConfinedIssue(ctx context.Context, q *store.Q, target re
 	if err != nil {
 		return Issue{}, err
 	}
-	setter := Actor{
-		UserID:  target.SetByUser.ID,
-		Name:    target.SetByUser.Name,
-		Kind:    "human",
-		IsAdmin: target.SetByUser.IsAdmin,
-		Via:     "web",
-		Zone:    target.SetByUser.TimeZone,
-	}
+	setter := reportSetter(target)
 	is := Issue{
 		ID:             store.NewID(),
 		ProjectID:      p.ID,

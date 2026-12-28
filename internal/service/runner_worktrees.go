@@ -417,7 +417,7 @@ func (s *Service) RunnerWorktreeActionResult(ctx context.Context, ra RunnerActor
 			failedReport = &SelfError{
 				Source:        "runner",
 				Title:         "Runner worktree " + act.Action + " failed",
-				Detail:        detail,
+				Detail:        classifyRunnerWorktreeDetail(detail),
 				RunnerVersion: rv,
 				At:            time.UnixMilli(now),
 			}

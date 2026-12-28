@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,78 +56,245 @@ type SelfError struct {
 	At            time.Time
 }
 
+type selfErrorScrubber struct {
+	secrets      []string
+	hostSet      map[string]bool
+	singleHostRe *regexp.Regexp
+	nameRes      []*regexp.Regexp
+}
+
 type selfErrors struct {
 	ch           chan SelfError
-	secrets      []string
+	scrubber     selfErrorScrubber
 	mu           sync.Mutex
 	backoffUntil time.Time
 }
 
 func newSelfErrors(cfg config.Config) selfErrors {
 	return selfErrors{
-		ch:      make(chan SelfError, selfErrorQueueSize),
-		secrets: collectConfigSecrets(cfg),
+		ch:       make(chan SelfError, selfErrorQueueSize),
+		scrubber: collectConfigScrubber(cfg),
 	}
 }
 
-func collectConfigSecrets(cfg config.Config) []string {
-	seen := map[string]bool{}
-	var out []string
-	add := func(v string) {
-		v = strings.TrimSpace(v)
-		if len(v) < 8 || seen[v] {
-			return
-		}
-		seen[v] = true
-		out = append(out, v)
+var selfSafeNames = map[string]bool{
+	"kura": true, "server": true, "runner": true, "update": true,
+	"error": true, "failed": true, "postgres": true, "postgresql": true,
+	"default": true, "admin": true, "public": true, "main": true,
+	"root": true, "user": true, "host": true, "database": true,
+	"backup": true, "files": true, "data": true, "mail": true,
+}
+
+func parseLibpqDSN(raw string) map[string]string {
+	if strings.Contains(raw, "://") || !strings.Contains(raw, "=") {
+		return nil
 	}
-	addURL := func(raw string) {
-		add(raw)
-		if u, err := url.Parse(raw); err == nil && u.User != nil {
-			if pw, ok := u.User.Password(); ok {
-				add(pw)
-				if enc := url.QueryEscape(pw); enc != pw {
-					add(enc)
+	out := map[string]string{}
+	i := 0
+	for i < len(raw) {
+		for i < len(raw) && unicode.IsSpace(rune(raw[i])) {
+			i++
+		}
+		eq := strings.IndexByte(raw[i:], '=')
+		if eq <= 0 {
+			break
+		}
+		key := strings.ToLower(strings.TrimSpace(raw[i : i+eq]))
+		i += eq + 1
+		var val strings.Builder
+		if i < len(raw) && raw[i] == '\'' {
+			i++
+			for i < len(raw) && raw[i] != '\'' {
+				if raw[i] == '\\' && i+1 < len(raw) {
+					i++
 				}
+				val.WriteByte(raw[i])
+				i++
+			}
+			if i < len(raw) && raw[i] == '\'' {
+				i++
+			}
+		} else {
+			for i < len(raw) && !unicode.IsSpace(rune(raw[i])) {
+				val.WriteByte(raw[i])
+				i++
 			}
 		}
-	}
-	if len(cfg.SecretKey) > 0 {
-		add(hex.EncodeToString(cfg.SecretKey))
-	}
-	addURL(cfg.DatabaseURL)
-	addURL(cfg.SMTPURL)
-	add(cfg.Google.ClientSecret)
-	add(cfg.GitHub.ClientSecret)
-	add(cfg.OIDC.ClientSecret)
-	add(cfg.S3.AccessKeyID)
-	add(cfg.S3.SecretAccessKey)
-	add(cfg.BackupS3.AccessKeyID)
-	add(cfg.BackupS3.SecretAccessKey)
-	if u, err := url.Parse(cfg.BaseURL); err == nil {
-		host := strings.ToLower(u.Hostname())
-		if len(host) >= 4 && host != "localhost" {
-			if _, err := netip.ParseAddr(host); err != nil {
-				add(host)
-			}
+		if key != "" && val.Len() > 0 {
+			out[key] = val.String()
 		}
 	}
-	slices.SortFunc(out, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	return out
 }
 
+func collectConfigScrubber(cfg config.Config) selfErrorScrubber {
+	seenSecrets := map[string]bool{}
+	seenHosts := map[string]bool{}
+	seenNames := map[string]bool{}
+	var secrets, names, singleHosts []string
+
+	addSecret := func(v string) {
+		v = strings.TrimSpace(v)
+		if len(v) < 8 || seenSecrets[v] {
+			return
+		}
+		seenSecrets[v] = true
+		secrets = append(secrets, v)
+	}
+	addHost := func(raw string) {
+		h := strings.TrimSpace(strings.ToLower(raw))
+		h = strings.TrimPrefix(h, "[")
+		h = strings.TrimSuffix(h, "]")
+		h = strings.TrimSuffix(h, ".")
+		if h == "" || strings.HasPrefix(h, "/") || h == "localhost" {
+			return
+		}
+		if hp, ok := splitHostPortToken(h); ok {
+			h = hp
+		}
+		if _, err := netip.ParseAddr(h); err == nil {
+			return
+		}
+		if seenHosts[h] {
+			return
+		}
+		seenHosts[h] = true
+		if !strings.Contains(h, ".") {
+			singleHosts = append(singleHosts, h)
+		}
+	}
+	addName := func(raw string) {
+		v := strings.TrimSpace(raw)
+		low := strings.ToLower(v)
+		if len(v) < 4 || selfSafeNames[low] || seenNames[low] {
+			return
+		}
+		seenNames[low] = true
+		names = append(names, v)
+	}
+	addURL := func(raw string, captureAuthAndPath bool) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		if captureAuthAndPath {
+			addSecret(raw)
+		}
+		if u, err := url.Parse(raw); err == nil && u.Scheme != "" {
+			if u.Hostname() != "" {
+				for part := range strings.SplitSeq(u.Hostname(), ",") {
+					addHost(part)
+				}
+			}
+			for part := range strings.SplitSeq(u.Query().Get("host"), ",") {
+				addHost(part)
+			}
+			if captureAuthAndPath {
+				if u.User != nil {
+					addName(u.User.Username())
+					if pw, ok := u.User.Password(); ok {
+						addSecret(pw)
+						if enc := url.QueryEscape(pw); enc != pw {
+							addSecret(enc)
+						}
+					}
+				}
+				if db := strings.TrimPrefix(u.Path, "/"); db != "" && !strings.Contains(db, "/") {
+					if dec, err := url.PathUnescape(db); err == nil {
+						addName(dec)
+					} else {
+						addName(db)
+					}
+				}
+			}
+			return
+		}
+		if captureAuthAndPath {
+			if kv := parseLibpqDSN(raw); len(kv) > 0 {
+				addSecret(kv["password"])
+				for part := range strings.SplitSeq(kv["host"], ",") {
+					addHost(part)
+				}
+				addName(kv["user"])
+				addName(kv["dbname"])
+			}
+		}
+	}
+
+	if len(cfg.SecretKey) > 0 {
+		addSecret(hex.EncodeToString(cfg.SecretKey))
+	}
+	addURL(cfg.DatabaseURL, true)
+	addURL(cfg.SMTPURL, true)
+	if _, domain, ok := strings.Cut(cfg.SMTPFrom, "@"); ok {
+		addHost(strings.TrimRight(domain, "> "))
+	}
+	addSecret(cfg.Google.ClientSecret)
+	addSecret(cfg.GitHub.ClientSecret)
+	addSecret(cfg.OIDC.ClientSecret)
+	addURL(cfg.OIDC.Issuer, false)
+	addURL(cfg.S3.Endpoint, false)
+	addName(cfg.S3.Bucket)
+	addSecret(cfg.S3.AccessKeyID)
+	addSecret(cfg.S3.SecretAccessKey)
+	addURL(cfg.BackupS3.Endpoint, false)
+	addName(cfg.BackupS3.Bucket)
+	addSecret(cfg.BackupS3.AccessKeyID)
+	addSecret(cfg.BackupS3.SecretAccessKey)
+	addURL(cfg.BaseURL, false)
+
+	slices.SortFunc(secrets, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	slices.SortFunc(names, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	slices.SortFunc(singleHosts, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+
+	nameRes := make([]*regexp.Regexp, 0, len(names))
+	for _, n := range names {
+		nameRes = append(nameRes, regexp.MustCompile(`(?i)\b`+regexp.QuoteMeta(n)+`\b`))
+	}
+	var singleHostRe *regexp.Regexp
+	if len(singleHosts) > 0 {
+		quoted := make([]string, len(singleHosts))
+		for i, h := range singleHosts {
+			quoted[i] = regexp.QuoteMeta(h)
+		}
+		singleHostRe = regexp.MustCompile(`(?i)(\()(?:` + strings.Join(quoted, "|") + `)(\))`)
+	}
+	return selfErrorScrubber{
+		secrets:      secrets,
+		hostSet:      seenHosts,
+		singleHostRe: singleHostRe,
+		nameRes:      nameRes,
+	}
+}
+
 var (
-	selfBearerRe     = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
-	selfURLRe        = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>()]+`)
-	selfEmailRe      = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
-	selfIPv6BrackRe  = regexp.MustCompile(`\[[0-9a-fA-F:]*:[0-9a-fA-F:]*\](?::\d{1,5})?`)
-	selfHomePathRe   = regexp.MustCompile(`(/(?:home|Users)/)[^/\s"':]+`)
-	selfKuraTokenRe  = regexp.MustCompile(`\bkura_[A-Za-z0-9_-]{12,}`)
-	selfIssueKeyRe   = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,9})-([0-9]+)\b`)
-	selfISOTimeRe    = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[tT ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[zZ]|[+-]\d{2}:?\d{2})?`)
-	selfDurationRe   = regexp.MustCompile(`\b\d+(?:\.\d+)?(?:ns|µs|us|ms|s|m|h)\b`)
-	selfStackArgsRe  = regexp.MustCompile(`\((?:0x[0-9a-fA-F]+|[^)]{0,80})\)`)
-	selfTokenSpanRe  = regexp.MustCompile(`[^\s"'(,)[\];=<>]+`)
+	selfBearerRe    = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+`)
+	selfURLRe       = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>()]+`)
+	selfEmailRe     = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+	selfConnKVRe    = regexp.MustCompile("(?i)\\b(user|username|database|dbname|host|hostname)=(\"[^\"]*\"|'[^']*'|[^\\s`\"',;)]+)")
+	selfSQLNameRe   = regexp.MustCompile(`(?i)\b(database|role|user)\s+("[^"]+"|'[^']+')`)
+	selfLookupRe    = regexp.MustCompile("(?i)\\b(lookup\\s+)([^\\s:,\"'()\\[\\]`]+)(:\\d{1,5})?")
+	selfIPv6BrackRe = regexp.MustCompile(`\[[0-9a-fA-F:]*:[0-9a-fA-F:]*\](?::\d{1,5})?`)
+	selfHomePathRe  = regexp.MustCompile(`(/(?:home|Users)/)[^/\s"':]+`)
+	selfKuraTokenRe = regexp.MustCompile(`\bkura_[A-Za-z0-9_-]{12,}`)
+	selfIssueKeyRe  = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,9})-([0-9]+)\b`)
+	selfISOTimeRe   = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[tT ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[zZ]|[+-]\d{2}:?\d{2})?`)
+	selfDurationRe  = regexp.MustCompile(`\b\d+(?:\.\d+)?(?:ns|µs|us|ms|s|m|h)\b`)
+	selfOpaqueIDRe  = regexp.MustCompile(`\b[A-Za-z0-9][A-Za-z0-9_-]{7,}\b`)
+	selfStackArgsRe = regexp.MustCompile(`\((?:0x[0-9a-fA-F]+|[^)]{0,80})\)`)
+	selfTokenSpanRe = regexp.MustCompile("[^\\s\"'(,)\\[\\];=<>`]+")
+	selfNonHostTLDs = map[string]bool{
+		"go": true, "sql": true, "ts": true, "tsx": true, "js": true, "jsx": true,
+		"mjs": true, "cjs": true, "json": true, "yaml": true, "yml": true, "toml": true,
+		"md": true, "txt": true, "sh": true, "css": true, "html": true, "htm": true,
+		"xml": true, "gz": true, "tar": true, "zip": true, "png": true, "jpg": true,
+		"jpeg": true, "gif": true, "svg": true, "webp": true, "pdf": true, "pem": true,
+		"key": true, "crt": true, "cer": true, "db": true, "sqlite": true, "log": true,
+		"tmp": true, "bak": true, "env": true, "mod": true, "sum": true, "lock": true,
+		"exe": true, "bin": true, "so": true, "wasm": true, "csv": true, "ini": true,
+		"cfg": true, "conf": true, "pid": true, "sock": true, "out": true, "err": true,
+		"patch": true, "diff": true,
+	}
 	selfKnownCodePre = map[string]bool{
 		"UTF": true, "SHA": true, "ISO": true, "RFC": true,
 		"TLS": true, "AES": true, "RSA": true, "MD": true, "EC": true,
@@ -158,19 +326,118 @@ func scrubIPTokens(s string) string {
 	})
 }
 
-func scrubSelfErrorText(s string, secrets []string) string {
+func splitHostPortToken(s string) (string, bool) {
+	if strings.Count(s, ":") != 1 {
+		return s, false
+	}
+	host, portStr, ok := strings.Cut(s, ":")
+	if !ok || host == "" || portStr == "" || len(portStr) > 5 {
+		return s, false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return s, false
+	}
+	return host, true
+}
+
+func isBareHost(host string) bool {
+	if !strings.Contains(host, ".") || strings.ContainsAny(host, `/\@_`) {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for i, lbl := range labels {
+		if lbl == "" || len(lbl) > 63 || lbl[0] == '-' || lbl[len(lbl)-1] == '-' {
+			return false
+		}
+		for _, r := range lbl {
+			isLower := r >= 'a' && r <= 'z'
+			isDigit := r >= '0' && r <= '9'
+			if i == len(labels)-1 {
+				if !isLower {
+					return false
+				}
+			} else if !isLower && !isDigit && r != '-' {
+				return false
+			}
+		}
+	}
+	tld := labels[len(labels)-1]
+	return len(tld) >= 2 && len(tld) <= 24 && !selfNonHostTLDs[tld]
+}
+
+func scrubHostTokens(s string, sc selfErrorScrubber) string {
+	return selfTokenSpanRe.ReplaceAllStringFunc(s, func(tok string) string {
+		trimmed := strings.TrimRight(tok, ".:,")
+		suffix := tok[len(trimmed):]
+		if trimmed == "" || strings.ContainsAny(trimmed, `/\@`) {
+			return tok
+		}
+		host, hasPort := splitHostPortToken(trimmed)
+		host = strings.TrimPrefix(host, "*.")
+		if host == "" {
+			return tok
+		}
+		lower := strings.ToLower(host)
+		if sc.hostSet[lower] && (strings.Contains(lower, ".") || hasPort) {
+			return "[host]" + suffix
+		}
+		if isBareHost(host) {
+			return "[host]" + suffix
+		}
+		return tok
+	})
+}
+
+func scrubSelfErrorText(s string, sc selfErrorScrubber) string {
 	if s == "" {
 		return ""
 	}
 	s = selfURLRe.ReplaceAllString(s, "[url]")
-	for _, secret := range secrets {
+	for _, secret := range sc.secrets {
 		s = strings.ReplaceAll(s, secret, "[redacted]")
 	}
 	s = leak.Scrub(s)
 	s = selfBearerRe.ReplaceAllString(s, "$1 [redacted]")
 	s = selfEmailRe.ReplaceAllString(s, "[email]")
+	s = selfConnKVRe.ReplaceAllStringFunc(s, func(match string) string {
+		key, val, ok := strings.Cut(match, "=")
+		if !ok || strings.HasPrefix(val, "[") {
+			return match
+		}
+		lowKey := strings.ToLower(key)
+		if lowKey == "host" || lowKey == "hostname" {
+			return key + "=[host]"
+		}
+		return key + "=[redacted]"
+	})
+	s = selfSQLNameRe.ReplaceAllStringFunc(s, func(match string) string {
+		idx := strings.IndexAny(match, `"'`)
+		if idx < 0 {
+			return match
+		}
+		q := match[idx : idx+1]
+		return match[:idx] + q + "[redacted]" + q
+	})
+	s = selfLookupRe.ReplaceAllStringFunc(s, func(match string) string {
+		parts := selfLookupRe.FindStringSubmatch(match)
+		if len(parts) < 3 || strings.HasPrefix(parts[2], "[") {
+			return match
+		}
+		return parts[1] + "[host]"
+	})
 	s = selfIPv6BrackRe.ReplaceAllString(s, "[addr]")
 	s = scrubIPTokens(s)
+	s = scrubHostTokens(s, sc)
+	if sc.singleHostRe != nil {
+		s = sc.singleHostRe.ReplaceAllString(s, "${1}[host]${2}")
+	}
+	for _, re := range sc.nameRes {
+		s = re.ReplaceAllString(s, "[redacted]")
+	}
 	s = selfHomePathRe.ReplaceAllString(s, "${1}[redacted]")
 	s = selfKuraTokenRe.ReplaceAllStringFunc(s, func(tok string) string {
 		if strings.ContainsAny(tok, "0123456789") {
@@ -200,8 +467,8 @@ func scrubSelfErrorText(s string, secrets []string) string {
 	return strings.TrimSpace(b.String())
 }
 
-func scrubSelfErrorLine(s string, secrets []string, maxBytes int) string {
-	s = scrubSelfErrorText(s, secrets)
+func scrubSelfErrorLine(s string, sc selfErrorScrubber, maxBytes int) string {
+	s = scrubSelfErrorText(s, sc)
 	if s == "" {
 		return ""
 	}
@@ -277,7 +544,7 @@ func digitsOnly(s string) bool {
 	return s != ""
 }
 
-func scrubPanicStack(raw string, secrets []string) (stack, topFrame string) {
+func scrubPanicStack(raw string, sc selfErrorScrubber) (stack, topFrame string) {
 	if raw == "" {
 		return "", ""
 	}
@@ -323,7 +590,7 @@ func scrubPanicStack(raw string, secrets []string) (stack, topFrame string) {
 		kept = append(kept, cleanFunc)
 		size += len(cleanFunc) + 1
 	}
-	return scrubSelfErrorText(strings.Join(kept, "\n"), secrets), scrubSelfErrorLine(topFrame, secrets, 200)
+	return scrubSelfErrorText(strings.Join(kept, "\n"), sc), scrubSelfErrorLine(topFrame, sc, 200)
 }
 
 func normalizeErrorVersion(raw string) string {
@@ -363,7 +630,170 @@ func shouldAdvanceErrorVersion(prev, next string) bool {
 	return isNewerErrorVersion(prev, n)
 }
 
-func selfErrorFingerprint(ev SelfError, topFrame string, secrets []string) string {
+func isOpaqueID(tok string) bool {
+	hasSep := strings.ContainsAny(tok, "_-")
+	for _, seg := range strings.FieldsFunc(tok, func(r rune) bool { return r == '_' || r == '-' }) {
+		if len(seg) < 6 {
+			continue
+		}
+		hasLetter, hasDigit := false, false
+		digitsAfterLetters := true
+		sawDigit := false
+		hasUpper := false
+		for _, r := range seg {
+			switch {
+			case r >= '0' && r <= '9':
+				hasDigit = true
+				sawDigit = true
+			case r >= 'A' && r <= 'Z':
+				hasLetter = true
+				hasUpper = true
+				if sawDigit {
+					digitsAfterLetters = false
+				}
+			case r >= 'a' && r <= 'z':
+				hasLetter = true
+				if sawDigit {
+					digitsAfterLetters = false
+				}
+			}
+		}
+		if !hasLetter || !hasDigit {
+			continue
+		}
+		if len(seg) >= 8 && (!digitsAfterLetters || hasUpper || hasSep) {
+			return true
+		}
+		if hasSep && !digitsAfterLetters {
+			return true
+		}
+	}
+	return false
+}
+
+func classifyRunnerRepoDetail(low string) (string, bool) {
+	switch {
+	case strings.HasPrefix(low, "repository or worktree metadata was altered"):
+		return "repository or worktree metadata was altered", true
+	case strings.HasPrefix(low, "remote branch moved"):
+		return "remote branch moved", true
+	case strings.HasPrefix(low, "push rejected"):
+		return "push rejected", true
+	case strings.HasPrefix(low, "merge conflicts"):
+		return "merge conflicts", true
+	case strings.HasPrefix(low, "remote unreachable"):
+		return "remote unreachable", true
+	case strings.HasPrefix(low, "remote branch disappeared before fetch"):
+		return "remote branch disappeared before fetch", true
+	case strings.HasPrefix(low, "invalid repository or branch name"):
+		return "invalid repository or branch name", true
+	case strings.HasPrefix(low, "invalid clone url"):
+		return "invalid clone URL", true
+	case strings.HasPrefix(low, "invalid git token"):
+		return "invalid git token", true
+	default:
+		return "", false
+	}
+}
+
+func classifyRunnerJobDetail(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	low := strings.ToLower(s)
+	switch {
+	case s == "The Kura tools were not reachable.":
+		return "The Kura tools were not reachable."
+	case strings.HasPrefix(low, "cannot create job directory"):
+		return "cannot create job directory"
+	case strings.HasPrefix(low, "cannot create work directory"):
+		return "cannot create work directory"
+	case strings.HasPrefix(low, "cannot lock job resources"):
+		return "cannot lock job resources"
+	case strings.HasPrefix(low, "program ") && strings.HasSuffix(low, " is not available on this runner"):
+		return "program is not available on this runner"
+	case strings.HasPrefix(low, "push rejected for workflow files ("):
+		return "push rejected for workflow files"
+	case low == "job mcp_url is empty":
+		return "job mcp_url is empty"
+	case low == "invalid job mcp_url":
+		return "invalid job mcp_url"
+	case low == "job mcp_url origin does not match runner server":
+		return "job mcp_url origin does not match runner server"
+	case low == "cancelled":
+		return "cancelled"
+	case low == "interrupted":
+		return "interrupted"
+	case low == "model refused request":
+		return "model refused request"
+	case low == "time limit reached":
+		return "time limit reached"
+	case strings.HasSuffix(low, " acp exited") || low == "codex app-server exited":
+		return "program exited"
+	}
+	if cls, ok := classifyRunnerRepoDetail(low); ok {
+		return cls
+	}
+	return ""
+}
+
+var runnerWorktreeFixedDetails = map[string]string{
+	"more than one worktree matches this issue key and branch":                       "More than one worktree matches this issue key and branch",
+	"worktree not found on this runner":                                              "Worktree not found on this runner",
+	"a job for this issue is running":                                                "A job for this issue is running",
+	"worktree cleanup is already running":                                            "Worktree cleanup is already running",
+	"the worktree record is incomplete; confirm zero commits to discard":             "The worktree record is incomplete; confirm zero commits to discard",
+	"the worktree has more unpushed commits than were confirmed":                     "The worktree has more unpushed commits than were confirmed",
+	"worktree record is missing or incomplete; only discard is possible":             "Worktree record is missing or incomplete; only discard is possible",
+	"uncommitted changes remain in this worktree; only committed work can be pushed": "Uncommitted changes remain in this worktree; only committed work can be pushed",
+	"invalid push token":      "Invalid push token",
+	"unknown worktree action": "Unknown worktree action",
+}
+
+func classifyRunnerWorktreeDetail(raw string) string {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	if low == "" {
+		return ""
+	}
+	if fixed, ok := runnerWorktreeFixedDetails[low]; ok {
+		return fixed
+	}
+	if cls, ok := classifyRunnerRepoDetail(low); ok {
+		return cls
+	}
+	return ""
+}
+
+var runnerGitActionFixedDetails = map[string]string{
+	"unknown git action":                   "unknown git action",
+	"invalid read token":                   "invalid read token",
+	"push token callback is required":      "push token callback is required",
+	"unexpected merge-tree result":         "unexpected merge-tree result",
+	"unexpected merge commit id":           "unexpected merge commit id",
+	"remote branch was not found":          "remote branch was not found",
+	"remote branch moved since last check": "remote branch moved since last check",
+	"remote branch moved before push":      "remote branch moved before push",
+}
+
+func classifyRunnerGitActionDetail(raw string) string {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	if low == "" {
+		return ""
+	}
+	if fixed, ok := runnerGitActionFixedDetails[low]; ok {
+		return fixed
+	}
+	if strings.HasPrefix(low, "git merge-tree:") {
+		return "git merge-tree failed"
+	}
+	if cls, ok := classifyRunnerRepoDetail(low); ok {
+		return cls
+	}
+	return ""
+}
+
+func selfErrorFingerprint(ev SelfError, topFrame string, sc selfErrorScrubber) string {
 	source := firstNonEmpty(strings.TrimSpace(ev.Source), "server")
 	var parts []string
 	parts = append(parts, source, ev.Title)
@@ -387,69 +817,75 @@ func selfErrorFingerprint(ev SelfError, topFrame string, secrets []string) strin
 			parts = append(parts, "detail:"+ev.Detail)
 		}
 	}
-	raw := scrubSelfErrorText(strings.Join(parts, "\n"), secrets)
+	raw := scrubSelfErrorText(strings.Join(parts, "\n"), sc)
 	raw = selfISOTimeRe.ReplaceAllString(raw, "[time]")
 	raw = selfDurationRe.ReplaceAllString(raw, "[dur]")
 	raw = selfIssueKeyRe.ReplaceAllString(raw, "[key]")
+	raw = selfOpaqueIDRe.ReplaceAllStringFunc(raw, func(tok string) string {
+		if isOpaqueID(tok) {
+			return "#"
+		}
+		return tok
+	})
 	norm := normalizeErrorTitle(raw)
 	return "self:" + sha256Hex(norm)
 }
 
-func formatSelfErrorTitle(ev SelfError, secrets []string) string {
+func formatSelfErrorTitle(ev SelfError, sc selfErrorScrubber) string {
 	source := firstNonEmpty(strings.TrimSpace(ev.Source), "server")
-	msg := scrubSelfErrorLine(ev.Title, secrets, 200)
+	msg := scrubSelfErrorLine(ev.Title, sc, 200)
 	if msg == "" {
 		msg = "unexpected error"
 	}
 	var head strings.Builder
 	fmt.Fprintf(&head, "Kura %s: %s", source, msg)
 	if ev.Task != "" {
-		if task := scrubSelfErrorLine(ev.Task, secrets, 60); task != "" {
+		if task := scrubSelfErrorLine(ev.Task, sc, 60); task != "" {
 			fmt.Fprintf(&head, " (%s)", task)
 		}
 	} else if ev.Tool != "" {
-		if tool := scrubSelfErrorLine(ev.Tool, secrets, 60); tool != "" {
+		if tool := scrubSelfErrorLine(ev.Tool, sc, 60); tool != "" {
 			fmt.Fprintf(&head, " (%s)", tool)
 		}
 	} else if ev.Program != "" {
-		if prog := scrubSelfErrorLine(ev.Program, secrets, 60); prog != "" {
+		if prog := scrubSelfErrorLine(ev.Program, sc, 60); prog != "" {
 			fmt.Fprintf(&head, " (%s)", prog)
 		}
 	}
 	if ev.Detail != "" && source != "update" {
-		if detail := scrubSelfErrorLine(ev.Detail, secrets, 140); detail != "" {
+		if detail := scrubSelfErrorLine(ev.Detail, sc, 140); detail != "" {
 			fmt.Fprintf(&head, ": %s", detail)
 		}
 	}
 	return cutRunes(head.String(), maxErrorTitleRunes)
 }
 
-func formatSelfErrorBody(ev SelfError, version, stack string, secrets []string) (string, error) {
+func formatSelfErrorBody(ev SelfError, version, stack string, sc selfErrorScrubber) (string, error) {
 	source := firstNonEmpty(strings.TrimSpace(ev.Source), "server")
 	var b strings.Builder
 	if version != "" {
-		fmt.Fprintf(&b, "Version: %s\n", scrubSelfErrorLine(version, secrets, 64))
+		fmt.Fprintf(&b, "Version: %s\n", scrubSelfErrorLine(version, sc, 64))
 	}
 	if ev.RunnerVersion != "" {
-		fmt.Fprintf(&b, "Runner version: %s\n", scrubSelfErrorLine(ev.RunnerVersion, secrets, 64))
+		fmt.Fprintf(&b, "Runner version: %s\n", scrubSelfErrorLine(ev.RunnerVersion, sc, 64))
 	}
 	if ev.Program != "" {
-		fmt.Fprintf(&b, "Program: %s\n", scrubSelfErrorLine(ev.Program, secrets, 64))
+		fmt.Fprintf(&b, "Program: %s\n", scrubSelfErrorLine(ev.Program, sc, 64))
 	}
 	if ev.Task != "" {
-		fmt.Fprintf(&b, "Task: %s\n", scrubSelfErrorLine(ev.Task, secrets, 64))
+		fmt.Fprintf(&b, "Task: %s\n", scrubSelfErrorLine(ev.Task, sc, 64))
 	}
 	if ev.Tool != "" {
-		fmt.Fprintf(&b, "Tool: %s\n", scrubSelfErrorLine(ev.Tool, secrets, 64))
+		fmt.Fprintf(&b, "Tool: %s\n", scrubSelfErrorLine(ev.Tool, sc, 64))
 	}
 	if ev.Path != "" {
-		fmt.Fprintf(&b, "Path: %s\n", scrubSelfErrorLine(scrubRoutePath(ev.Path), secrets, 200))
+		fmt.Fprintf(&b, "Path: %s\n", scrubSelfErrorLine(scrubRoutePath(ev.Path), sc, 200))
 	}
 	if ev.Ping != nil {
 		fmt.Fprintf(&b, "Ping: %t\n", *ev.Ping)
 	}
 	if ev.Detail != "" {
-		detail := cutRunes(scrubSelfErrorText(ev.Detail, secrets), selfErrorDetailMax)
+		detail := cutRunes(scrubSelfErrorText(ev.Detail, sc), selfErrorDetailMax)
 		if detail != "" {
 			fmt.Fprintf(&b, "Detail: %s\n", detail)
 		}
@@ -475,10 +911,10 @@ func (s *Service) ReportSelfError(ctx context.Context, ev SelfError) (ErrorInges
 		now = s.clock()
 	}
 	ver := normalizeErrorVersion(firstNonEmpty(ev.Version, s.Version, "dev"))
-	stack, topFrame := scrubPanicStack(ev.Stack, s.selfErr.secrets)
-	fp := selfErrorFingerprint(ev, topFrame, s.selfErr.secrets)
-	title := formatSelfErrorTitle(ev, s.selfErr.secrets)
-	desc, err := formatSelfErrorBody(ev, ver, stack, s.selfErr.secrets)
+	stack, topFrame := scrubPanicStack(ev.Stack, s.selfErr.scrubber)
+	fp := selfErrorFingerprint(ev, topFrame, s.selfErr.scrubber)
+	title := formatSelfErrorTitle(ev, s.selfErr.scrubber)
+	desc, err := formatSelfErrorBody(ev, ver, stack, s.selfErr.scrubber)
 	if err != nil {
 		return ErrorIngestResult{}, err
 	}

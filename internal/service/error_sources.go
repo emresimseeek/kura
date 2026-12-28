@@ -478,16 +478,17 @@ type errorTxInput struct {
 
 func (s *Service) recordErrorInTx(ctx context.Context, q *store.Q, p Project, in errorTxInput) (ErrorIngestResult, error) {
 	var existing struct {
-		IssueID    string `db:"issue_id"`
-		Number     int64  `db:"number"`
-		StatusID   string `db:"status_id"`
-		Count      int64  `db:"count"`
-		Level      string `db:"level"`
-		Version    string `db:"version"`
-		ResolvedAt *int64 `db:"resolved_at"`
-		DeletedAt  *int64 `db:"deleted_at"`
+		IssueID    string  `db:"issue_id"`
+		Number     int64   `db:"number"`
+		StatusID   string  `db:"status_id"`
+		AssigneeID *string `db:"assignee_id"`
+		Count      int64   `db:"count"`
+		Level      string  `db:"level"`
+		Version    string  `db:"version"`
+		ResolvedAt *int64  `db:"resolved_at"`
+		DeletedAt  *int64  `db:"deleted_at"`
 	}
-	err := q.Get(ctx, &existing, `SELECT ei.issue_id, i.number, i.status_id, ei.count, ei.level, ei.version, i.resolved_at, i.deleted_at
+	err := q.Get(ctx, &existing, `SELECT ei.issue_id, i.number, i.status_id, i.assignee_id, ei.count, ei.level, ei.version, i.resolved_at, i.deleted_at
 		FROM error_issues ei JOIN issues i ON i.id = ei.issue_id
 		WHERE ei.project_id = ? AND ei.fingerprint = ?`, p.ID, in.fingerprint)
 	if err == nil {
@@ -513,31 +514,66 @@ func (s *Service) recordErrorInTx(ctx context.Context, q *store.Q, p Project, in
 			reopen = reopen && isNewerErrorVersion(existing.Version, in.version)
 		}
 		if reopen {
-			reopenStatus, err := openStatus(ctx, q, p.ID)
-			if err != nil {
-				return ErrorIngestResult{}, err
-			}
-			if err := q.Exec(ctx, `UPDATE issues SET status_id = ?, resolved_at = NULL, updated_at = ? WHERE id = ?`,
-				reopenStatus, in.now, existing.IssueID); err != nil {
-				return ErrorIngestResult{}, err
+			issueCtx := ctx
+			actor := systemActor
+			var reopenStatus string
+			var nextAssignee *string
+			if in.self != nil {
+				issueCtx = withoutAction(withoutSubject(ctx))
+				actor = reportSetter(*in.self)
+				reopenStatus, _, err = reportStatusAndType(issueCtx, q, p.ID, "broken")
+				if err != nil {
+					return ErrorIngestResult{}, err
+				}
+				nextAssignee = optional(in.self.AgentID)
+				if err := q.Exec(issueCtx, `UPDATE issues SET status_id = ?, assignee_id = ?, resolved_at = NULL, updated_at = ? WHERE id = ?`,
+					reopenStatus, nextAssignee, in.now, existing.IssueID); err != nil {
+					return ErrorIngestResult{}, err
+				}
+			} else {
+				reopenStatus, err = openStatus(ctx, q, p.ID)
+				if err != nil {
+					return ErrorIngestResult{}, err
+				}
+				if err := q.Exec(ctx, `UPDATE issues SET status_id = ?, resolved_at = NULL, updated_at = ? WHERE id = ?`,
+					reopenStatus, in.now, existing.IssueID); err != nil {
+					return ErrorIngestResult{}, err
+				}
 			}
 			cmID := store.NewID()
 			cmBody := fmt.Sprintf("This error happened again (occurrence #%d).", nextCount)
 			if in.self != nil && in.version != "" {
 				cmBody = fmt.Sprintf("This error happened again in version %s (occurrence #%d).", in.version, nextCount)
 			}
-			if err := q.Insert(ctx, "comments", "id, issue_id, author_id, body, created_at", cmID, existing.IssueID, nil, cmBody, in.now); err != nil {
+			if err := q.Insert(issueCtx, "comments", "id, issue_id, author_id, body, created_at", cmID, existing.IssueID, nil, cmBody, in.now); err != nil {
 				return ErrorIngestResult{}, err
 			}
-			if err := q.IndexDoc(ctx, store.SearchDoc{Kind: "comment", ID: cmID, WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: &existing.IssueID, Body: cmBody}); err != nil {
+			if err := q.IndexDoc(issueCtx, store.SearchDoc{Kind: "comment", ID: cmID, WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: &existing.IssueID, Body: cmBody}); err != nil {
 				return ErrorIngestResult{}, err
 			}
 			re := issueEvent(p, existing.IssueID, "issue.reopened").changed("status_id", &existing.StatusID, &reopenStatus)
+			if in.self != nil && deref(existing.AssigneeID) != deref(nextAssignee) {
+				re = re.changed("assignee_id", existing.AssigneeID, nextAssignee)
+			}
 			re.Quiet = true
-			if err := s.record(ctx, q, systemActor, re); err != nil {
+			if err := s.record(issueCtx, q, actor, re); err != nil {
 				return ErrorIngestResult{}, err
 			}
-			if err := s.refreshBlockedJobs(ctx, q, existing.IssueID); err != nil {
+			if in.self != nil && nextAssignee != nil {
+				if err := s.watch(issueCtx, q, *nextAssignee, &existing.IssueID, nil); err != nil {
+					return ErrorIngestResult{}, err
+				}
+				is, err := loadIssue(issueCtx, q, existing.IssueID)
+				if err != nil {
+					return ErrorIngestResult{}, err
+				}
+				if is.AssigneeID != nil {
+					if err := s.assignAgent(issueCtx, q, actor, p, &is); err != nil {
+						return ErrorIngestResult{}, err
+					}
+				}
+			}
+			if err := s.refreshBlockedJobs(issueCtx, q, existing.IssueID); err != nil {
 				return ErrorIngestResult{}, err
 			}
 			status = "reopened"

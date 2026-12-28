@@ -5001,6 +5001,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if branchMerged {
 				detail = firstNonEmpty(detail, pullMergedDetail)
 			}
+			rawFailureDetail := detail
 			if keepReason == "" {
 				detail, err = withWaitingInputsDetail(ctx, q, j.ID, detail)
 				if err != nil {
@@ -5011,15 +5012,24 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if branchMerged {
 				nextState = jobStopped
 			} else if in.Outcome == "failed" {
-				var rv string
-				_ = q.Get(ctx, &rv, `SELECT version FROM runners WHERE id = ?`, ra.RunnerID)
-				failedReport = &SelfError{
-					Source:        "runner",
-					Title:         "Runner job failed",
-					Detail:        detail,
-					Program:       j.Program,
-					RunnerVersion: rv,
-					At:            time.UnixMilli(now),
+				isSelfErr := false
+				if j.IssueID != nil {
+					isSelfErr, err = isSelfErrorIssue(ctx, q, *j.IssueID)
+					if err != nil {
+						return err
+					}
+				}
+				if !isSelfErr {
+					var rv string
+					_ = q.Get(ctx, &rv, `SELECT version FROM runners WHERE id = ?`, ra.RunnerID)
+					failedReport = &SelfError{
+						Source:        "runner",
+						Title:         "Runner job failed",
+						Detail:        classifyRunnerJobDetail(rawFailureDetail),
+						Program:       j.Program,
+						RunnerVersion: rv,
+						At:            time.UnixMilli(now),
+					}
 				}
 			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,

@@ -169,10 +169,10 @@ func TestSelfErrorsDedupeReopenScrubAndConfined(t *testing.T) {
 			t.Fatalf("expected no comment on repeat, got %d", n)
 		}
 
-		// Resolving and repeating in the SAME version updates count without reopening.
+		// Resolving, reassigning, and repeating in the SAME version updates count without reopening or starting a job.
 		doneStatus := e.p.status("Done")
 		todoStatus := e.p.status("Todo")
-		must(e.UpdateIssue(ctx, e.owner, r1.ID, IssueInput{StatusID: &doneStatus}))(t)
+		must(e.UpdateIssue(ctx, e.owner, r1.ID, IssueInput{StatusID: &doneStatus, AssigneeID: &e.owner.UserID}))(t)
 		t3 := now.Add(time.Minute)
 		now = t3
 		r3 := must(e.ReportSelfError(ctx, SelfError{
@@ -185,11 +185,11 @@ func TestSelfErrorsDedupeReopenScrubAndConfined(t *testing.T) {
 		if r3.Status != "updated" || r3.Count != 3 {
 			t.Fatalf("same version must not reopen, got %+v", r3)
 		}
-		if e.load(r1.ID).StatusID != doneStatus {
-			t.Fatalf("issue should remain Done on same version")
+		if got := e.load(r1.ID); got.StatusID != doneStatus || deref(got.AssigneeID) != e.owner.UserID {
+			t.Fatalf("issue should remain Done assigned to owner on same version, got status=%s assignee=%v", got.StatusID, got.AssigneeID)
 		}
 
-		// Repeating in a NEWER version reopens to Todo with version comment.
+		// Repeating in a NEWER version reopens to Todo, reassigns to the lead, and queues a job.
 		e.Version = "2.5.7"
 		t4 := now.Add(time.Minute)
 		now = t4
@@ -204,13 +204,106 @@ func TestSelfErrorsDedupeReopenScrubAndConfined(t *testing.T) {
 			t.Fatalf("newer version must reopen, got %+v", r4)
 		}
 		detail = must(e.Issue(ctx, e.owner, r1.ID))(t)
-		if detail.StatusID != todoStatus || detail.Error.Version != "2.5.7" {
-			t.Fatalf("expected reopened Todo at 2.5.7, got status=%s err=%+v", detail.StatusID, detail.Error)
+		if detail.StatusID != todoStatus || deref(detail.AssigneeID) != f.bot.UserID || detail.Error.Version != "2.5.7" {
+			t.Fatalf("expected reopened Todo assigned to lead at 2.5.7, got status=%s assignee=%v err=%+v", detail.StatusID, detail.AssigneeID, detail.Error)
+		}
+		reopenPolled := f.poll("inst-1", nil, 1)
+		if len(reopenPolled.Jobs) != 1 || reopenPolled.Jobs[0].Issue.ID != r1.ID {
+			t.Fatalf("expected queued job for reopened self-error %s, got %+v", r1.ID, reopenPolled.Jobs)
 		}
 		var reopenComment string
 		e.ok(e.DB.Q().Get(ctx, &reopenComment, `SELECT body FROM comments WHERE issue_id = ?`, r1.ID))
 		if !strings.Contains(reopenComment, "2.5.7") || !strings.Contains(reopenComment, "#4") {
 			t.Fatalf("unexpected reopen comment: %q", reopenComment)
+		}
+	})
+}
+
+func TestSelfErrorsScrubHostsConfigAndOpaqueIDs(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		e.Cfg = config.Config{
+			BaseURL:     "https://kura.io",
+			DatabaseURL: "postgres://acme_user:superSecretDbPass@pg:5432/acme_prod",
+			SMTPURL:     "smtp://mailer_acct:superSecretMailPass@smtp.company.example:587",
+			SMTPFrom:    "noreply@alerts.company.example",
+			OIDC:        config.OIDC{Issuer: "https://sso.company.example/realms/main"},
+			S3:          config.S3{Endpoint: "https://objects.company.example", Bucket: "acme-uploads"},
+		}
+		e.selfErr = newSelfErrors(e.Cfg)
+		setupReportsProjectForSelfErrors(t, e)
+		e.clock = func() time.Time { return now }
+
+		// Bare hostnames (DNS lookup, x509 cert, pgx connect), short BASE_URL host, single-label DB host, DB user/name, and S3 bucket.
+		dns1 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "smtp failed",
+			Detail: "dial tcp: lookup smtp.company.example on 127.0.0.11:53: no such host",
+			At:     now,
+		}))(t)
+		dns2 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "smtp failed",
+			Detail: "dial tcp: lookup mail.other.example on 127.0.0.53:53: no such host",
+			At:     now.Add(time.Second),
+		}))(t)
+		if dns1.Status != "created" || dns2.Status != "updated" || dns2.ID != dns1.ID {
+			t.Fatalf("differing DNS hosts should share fingerprint: %+v vs %+v", dns1, dns2)
+		}
+
+		cert1 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "tls failed",
+			Detail: "tls: failed to verify certificate: x509: certificate is valid for a.example, not b.example",
+			At:     now,
+		}))(t)
+		pgx1 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "db connect failed",
+			Detail: "failed to connect to `user=acme_user database=acme_prod`: 127.0.0.1:5432 (pg): dial error; base=kura.io s3=acme-uploads host=objects.company.example:443 oidc=sso.company.example from=alerts.company.example",
+			At:     now,
+		}))(t)
+		pgx2 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "db short",
+			Detail: "failed to connect to `user=kura database=kura`: dial tcp pg:5432: connection refused",
+			At:     now,
+		}))(t)
+		for _, tc := range []struct {
+			id  string
+			bad []string
+		}{
+			{dns1.ID, []string{"smtp.company.example", "127.0.0.11"}},
+			{cert1.ID, []string{"a.example", "b.example"}},
+			{pgx1.ID, []string{"acme_user", "acme_prod", "127.0.0.1", "(pg)", "kura.io", "acme-uploads", "objects.company.example", "sso.company.example", "alerts.company.example"}},
+			{pgx2.ID, []string{"user=kura", "database=kura", "pg:5432"}},
+		} {
+			d := must(e.Issue(ctx, e.owner, tc.id))(t)
+			txt := d.Title + "\n" + d.Description
+			for _, bad := range tc.bad {
+				if strings.Contains(txt, bad) {
+					t.Errorf("issue %s leaked %q in:\n%s", tc.id, bad, txt)
+				}
+			}
+		}
+
+		// Non-UUID mixed letter/digit request IDs collapse into a single fingerprint.
+		req1 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "upstream error",
+			Detail: `{"type":"error","request_id":"req_011CSHoEeqsABC123"}`,
+			At:     now,
+		}))(t)
+		req2 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "upstream error",
+			Detail: `{"type":"error","request_id":"req_992XYZaBbCdEfG789"}`,
+			At:     now.Add(time.Second),
+		}))(t)
+		if req1.Status != "created" || req2.Status != "updated" || req2.ID != req1.ID || req2.Count != 2 {
+			t.Fatalf("different request IDs must deduplicate: %+v vs %+v", req1, req2)
 		}
 	})
 }
@@ -378,20 +471,26 @@ func TestSelfErrorsRunnerAndUpdateHooks(t *testing.T) {
 		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(10))}))(t)
 		e.sql(`UPDATE agent_setups SET at_once = 8 WHERE agent_id = ?`, f.bot.UserID)
 
-		// RunnerEnd with Outcome=failed reports once (idempotent retry does not bump count).
+		// RunnerEnd with Outcome=failed reports once (idempotent retry does not bump count),
+		// drops unknown free text and file names, and ignores waiting-message suffixes.
 		is := e.issue("Work for runner", IssueInput{AssigneeID: &f.bot.UserID})
+		var selfErrIssueID string
+		e.ok(e.DB.Q().Get(ctx, &selfErrIssueID, `SELECT ei.issue_id FROM error_issues ei JOIN issues i ON i.id = ei.issue_id WHERE i.title LIKE 'Kura update:%' ORDER BY i.id LIMIT 1`))
 		polled := f.poll("inst-r", nil, 10)
-		var rj *RunnerJob
+		var rj, selfJob *RunnerJob
 		for i := range polled.Jobs {
 			if polled.Jobs[i].Issue.ID == is.ID {
 				rj = &polled.Jobs[i]
+			}
+			if polled.Jobs[i].Issue.ID == selfErrIssueID {
+				selfJob = &polled.Jobs[i]
 			}
 		}
 		if rj == nil {
 			t.Fatalf("expected job for %s", is.ID)
 		}
-		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "failed", Detail: "program crashed at 192.168.1.9"}))
-		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "failed", Detail: "program crashed at 192.168.1.9"}))
+		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "failed", Detail: "private-roadmap.md confidential customer text at 192.168.1.9"}))
+		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "failed", Detail: "private-roadmap.md confidential customer text at 192.168.1.9"}))
 		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 4 {
 			t.Fatalf("expected 4 error issues after RunnerEnd failed, got %d", n)
 		}
@@ -399,6 +498,55 @@ func TestSelfErrorsRunnerAndUpdateHooks(t *testing.T) {
 		e.ok(e.DB.Q().Get(ctx, &jobErrCount, `SELECT ei.count FROM error_issues ei JOIN issues i ON i.id = ei.issue_id WHERE i.title LIKE 'Kura runner: Runner job failed%'`))
 		if jobErrCount != 1 {
 			t.Fatalf("idempotent RunnerEnd retry must not double count, got %d", jobErrCount)
+		}
+
+		// A second failure with a waiting message and different free text/file name deduplicates with the first.
+		isWait := e.issue("Work with waiting input", IssueInput{AssigneeID: &f.bot.UserID})
+		polled = f.poll("inst-r", nil, 10)
+		var rjWait *RunnerJob
+		for i := range polled.Jobs {
+			if polled.Jobs[i].Issue.ID == isWait.ID {
+				rjWait = &polled.Jobs[i]
+			}
+		}
+		if rjWait == nil {
+			t.Fatalf("expected job for %s", isWait.ID)
+		}
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, group_key, body, created_at) VALUES (?, ?, 'comment', 'k1', 'waiting note', ?)`,
+			store.NewID(), rjWait.ID, now.UnixMilli())
+		e.ok(e.RunnerEnd(ctx, f.ra, rjWait.ID, RunnerEndInput{Attempt: rjWait.Attempt, Outcome: "failed", Detail: "other-secret.go: agent text"}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 4 {
+			t.Fatalf("waiting-message suffix and free text must not split fingerprint, got %d issues", n)
+		}
+		e.ok(e.DB.Q().Get(ctx, &jobErrCount, `SELECT ei.count FROM error_issues ei JOIN issues i ON i.id = ei.issue_id WHERE i.title LIKE 'Kura runner: Runner job failed%'`))
+		if jobErrCount != 2 {
+			t.Fatalf("expected Runner job failed count 2, got %d", jobErrCount)
+		}
+
+		// Workflow push rejection reports only the fixed class without workflow file names.
+		isWF := e.issue("Workflow push job", IssueInput{AssigneeID: &f.bot.UserID})
+		polled = f.poll("inst-r", nil, 10)
+		var rjWF *RunnerJob
+		for i := range polled.Jobs {
+			if polled.Jobs[i].Issue.ID == isWF.ID {
+				rjWF = &polled.Jobs[i]
+			}
+		}
+		if rjWF == nil {
+			t.Fatalf("expected job for %s", isWF.ID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjWF.ID, RunnerEndInput{Attempt: rjWF.Attempt, Outcome: "failed", Detail: `Push rejected for workflow files (.github/workflows/secret-deploy.yml): the GitHub App has no "Workflows" permission.`}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 5 {
+			t.Fatalf("expected 5 error issues after workflow push rejection, got %d", n)
+		}
+
+		// A failed job working on a self-error issue must not report a new self-error (loop guard).
+		if selfJob == nil {
+			t.Fatalf("expected running job for self-error issue %s", selfErrIssueID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, selfJob.ID, RunnerEndInput{Attempt: selfJob.Attempt, Outcome: "failed", Detail: "repository or worktree metadata was altered"}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 5 {
+			t.Fatalf("failed job on self-error issue must not create a new error issue, got %d", n)
 		}
 
 		// RunnerEnd with Outcome=time does not report a runner error issue.
@@ -414,7 +562,7 @@ func TestSelfErrorsRunnerAndUpdateHooks(t *testing.T) {
 			t.Fatalf("expected job for %s", isTime.ID)
 		}
 		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "time"}))
-		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 4 {
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 5 {
 			t.Fatalf("Outcome=time must not create error issue, got %d", n)
 		}
 
@@ -422,10 +570,10 @@ func TestSelfErrorsRunnerAndUpdateHooks(t *testing.T) {
 		wtID := store.NewID()
 		e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at)
 			VALUES (?, ?, ?, 'kura/test', 1, 'push', 'sent', '', ?, ?, ?)`, wtID, f.runner.ID, is.Key, e.owner.UserID, now.UnixMilli(), now.UnixMilli())
-		e.ok(e.RunnerWorktreeActionResult(ctx, f.ra, wtID, RunnerWorktreeActionResultInput{OK: false, Detail: "push rejected by alice@example.com"}))
-		e.ok(e.RunnerWorktreeActionResult(ctx, f.ra, wtID, RunnerWorktreeActionResultInput{OK: false, Detail: "push rejected by alice@example.com"}))
-		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 5 {
-			t.Fatalf("expected 5 error issues after failed worktree action, got %d", n)
+		e.ok(e.RunnerWorktreeActionResult(ctx, f.ra, wtID, RunnerWorktreeActionResultInput{OK: false, Detail: "push rejected by alice@example.com for private-file.txt"}))
+		e.ok(e.RunnerWorktreeActionResult(ctx, f.ra, wtID, RunnerWorktreeActionResultInput{OK: false, Detail: "push rejected by alice@example.com for private-file.txt"}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 6 {
+			t.Fatalf("expected 6 error issues after failed worktree action, got %d", n)
 		}
 		var wtErrCount int64
 		e.ok(e.DB.Q().Get(ctx, &wtErrCount, `SELECT ei.count FROM error_issues ei JOIN issues i ON i.id = ei.issue_id WHERE i.title LIKE 'Kura runner: Runner worktree push failed%'`))
@@ -433,7 +581,7 @@ func TestSelfErrorsRunnerAndUpdateHooks(t *testing.T) {
 			t.Fatalf("duplicate worktree failure must not double count, got %d", wtErrCount)
 		}
 
-		// RunnerGitActionResult with Status=failed creates a runner error issue; conflict does not.
+		// RunnerGitActionResult with Status=failed creates a runner error issue; conflict and self-error issues do not.
 		fake := githubtest.New()
 		e.HTTP = fake.Client()
 		ghRepo := fake.NewRepo("nova-works/app", true)
@@ -445,19 +593,27 @@ func TestSelfErrorsRunnerAndUpdateHooks(t *testing.T) {
 			VALUES (?, ?, ?, ?, ?, ?, 1, 'follow', 'kura/b', 'main', 'abc1234', 'def5678', 'sent', ?, ?, ?)`,
 			gaConfID, f.runner.ID, repoID, e.p.ID, is.ID, f.bot.UserID, now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
 		e.ok(e.RunnerGitActionResult(ctx, f.ra, gaConfID, RunnerGitActionResultInput{Status: "conflict", Detail: "merge conflict"}))
-		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 5 {
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 6 {
 			t.Fatalf("conflict git action must not create error issue, got %d", n)
+		}
+		gaSelfID := store.NewID()
+		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, state, not_before, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, 3, 'follow', 'kura/self', 'main', 'abc1234', 'def5678', 'sent', ?, ?, ?)`,
+			gaSelfID, f.runner.ID, repoID, e.p.ID, selfErrIssueID, f.bot.UserID, now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, gaSelfID, RunnerGitActionResultInput{Status: "failed", Detail: "git merge-tree: leaked.go"}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 6 {
+			t.Fatalf("failed git action on self-error issue must not create error issue, got %d", n)
 		}
 		gaID := store.NewID()
 		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, state, not_before, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, 2, 'follow', 'kura/c', 'main', 'abc1234', 'def5678', 'sent', ?, ?, ?)`,
 			gaID, f.runner.ID, repoID, e.p.ID, is.ID, f.bot.UserID, now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
-		e.ok(e.RunnerGitActionResult(ctx, f.ra, gaID, RunnerGitActionResultInput{Status: "failed", Detail: "git fetch failed"}))
-		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 6 {
-			t.Fatalf("expected 6 error issues after failed git action, got %d", n)
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, gaID, RunnerGitActionResultInput{Status: "failed", Detail: "git fetch failed for secret-branch.go"}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 7 {
+			t.Fatalf("expected 7 error issues after failed git action, got %d", n)
 		}
 
-		// Verify no update/runner error issues leaked addresses or emails.
+		// Verify no update/runner error issues leaked addresses, emails, file names, or free text.
 		var rows []struct {
 			Title string `db:"title"`
 			Desc  string `db:"description"`
@@ -465,7 +621,11 @@ func TestSelfErrorsRunnerAndUpdateHooks(t *testing.T) {
 		e.ok(e.DB.Q().Select(ctx, &rows, `SELECT i.title, i.description FROM issues i JOIN error_issues ei ON ei.issue_id = i.id`))
 		for _, row := range rows {
 			txt := row.Title + "\n" + row.Desc
-			for _, bad := range []string{"registry.example", "bob@example.com", "alice@example.com", "10.0.0.2", "192.168.1.9"} {
+			for _, bad := range []string{
+				"registry.example", "bob@example.com", "alice@example.com", "10.0.0.2", "192.168.1.9",
+				"private-roadmap.md", "confidential customer text", "other-secret.go", "agent text",
+				"secret-deploy.yml", "private-file.txt", "secret-branch.go", "leaked.go", "waiting message",
+			} {
 				if strings.Contains(txt, bad) {
 					t.Errorf("leaked %q in %q", bad, txt)
 				}

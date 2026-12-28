@@ -689,6 +689,7 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 		case "deferred":
 			nextState = "canceled"
 		}
+		rawDetail := detail
 		if detail == "" {
 			detail = in.Status
 		}
@@ -697,14 +698,20 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 			return err
 		}
 		if in.Status == "failed" {
-			var rv string
-			_ = q.Get(ctx, &rv, `SELECT version FROM runners WHERE id = ?`, ra.RunnerID)
-			failedReport = &SelfError{
-				Source:        "runner",
-				Title:         "Runner git " + act.Kind + " action failed",
-				Detail:        detail,
-				RunnerVersion: rv,
-				At:            time.UnixMilli(now),
+			isSelfErr, err := isSelfErrorIssue(ctx, q, act.IssueID)
+			if err != nil {
+				return err
+			}
+			if !isSelfErr {
+				var rv string
+				_ = q.Get(ctx, &rv, `SELECT version FROM runners WHERE id = ?`, ra.RunnerID)
+				failedReport = &SelfError{
+					Source:        "runner",
+					Title:         "Runner git " + act.Kind + " action failed",
+					Detail:        classifyRunnerGitActionDetail(rawDetail),
+					RunnerVersion: rv,
+					At:            time.UnixMilli(now),
+				}
 			}
 		}
 
