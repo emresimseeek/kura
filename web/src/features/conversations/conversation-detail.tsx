@@ -222,6 +222,7 @@ export function ConversationDetailPane({
           )}
           {!loading && !loadError && !isMessages && question && (
             <QuestionConversationView
+              key={question.id}
               question={question}
               tab={tab}
               workspaceId={workspaceId}
@@ -454,6 +455,7 @@ function QuestionConversationView({
               lookup={lookup}
               perspective={perspective}
               answerLayout="conversation"
+              showNoteDraft={!canAdd}
             />
           )}
 

@@ -528,6 +528,7 @@ function NeedRow({
             </Fragment>
           ) : (
             <NeedIssueQuestion
+              key={question.id}
               question={question}
               lookup={{ user: findUser }}
               workspaceId={workspace.id}

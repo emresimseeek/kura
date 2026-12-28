@@ -1,9 +1,9 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NeedQuestion, NeedsYou, Question } from "@/api/types";
 import { setLocale } from "@/i18n";
-import { clearDrafts } from "@/lib/drafts";
+import { clearDrafts, writeDraft } from "@/lib/drafts";
 import {
   instance,
   makeAccount,
@@ -576,5 +576,104 @@ describe("Needs you questions", () => {
         ),
       ).toBe(true);
     });
+  });
+
+  it("resets open correction state when another question replaces the open question on the same issue", async () => {
+    const at = Date.UTC(2026, 0, 15, 10);
+    const makeNeedQuestion = (id: string, body: string, botAnswer: string): Question => ({
+      ...makeStandaloneQuestion({
+        id,
+        issue_id: "issue-1",
+        project_id: "project-1",
+        body,
+        to_user_id: owner.id,
+        wait_for: "all",
+        receivers: [
+          {
+            user_id: owner.id,
+            seen_at: at - 60_000,
+            seen_by: owner.id,
+            answer: botAnswer,
+            answered_by: ownAgent.id,
+            answered_at: at,
+            comment_id: null,
+          },
+          {
+            user_id: other.id,
+            seen_at: null,
+            seen_by: null,
+            answer: null,
+            answered_by: null,
+            answered_at: null,
+            comment_id: null,
+          },
+        ],
+      }),
+    });
+    const qA = makeNeedQuestion("q-ny-a", "Need question A?", "Bot answer A");
+    const qB = makeNeedQuestion("q-ny-b", "Need question B?", "Bot answer B");
+    const issue = {
+      id: "issue-1",
+      project_id: "project-1",
+      key: "NOVA-1",
+      number: 1,
+      title: "Shared issue",
+      priority: "medium" as const,
+      status_id: "status-1",
+      type_id: "type-1",
+      assignee_id: ownAgent.id,
+      reporter_id: owner.id,
+      parent_id: null,
+      epic_id: null,
+      sprint_id: null,
+      rank: "a0",
+      estimate: null,
+      start_date: null,
+      due_date: null,
+      label_ids: [],
+      release_ids: [],
+      agent_state: "waiting" as const,
+      agent_seen_at: at,
+      created_at: at - 120_000,
+      updated_at: at,
+      archived_at: null,
+      deleted_at: null,
+    };
+    let currentQ = qA;
+    writeDraft(`${owner.id}.answer.${qA.id}`, "Correction for A");
+    setup(
+      { total: 1, items: [], questions: [], github: [], agents: [] },
+      {
+        "GET /workspaces/workspace-1/needs-you": () => ({
+          total: 1,
+          items: [
+            {
+              reason: "question" as const,
+              issue,
+              question: currentQ,
+              since: currentQ.created_at,
+            },
+          ],
+          questions: [],
+          github: [],
+          agents: [],
+        }),
+      },
+    );
+
+    const user = userEvent.setup();
+    const { queryClient } = renderApp("/w/acme/needs-you");
+    await user.click(await screen.findByRole("button", { name: "Use as correction" }));
+    expect(screen.getByLabelText("Corrected answer")).toHaveValue("Correction for A");
+
+    currentQ = qB;
+    await queryClient.invalidateQueries({ queryKey: ["workspace", "workspace-1", "needs-you"] });
+
+    const answerB = await screen.findByText("Bot answer B");
+    const rowB = answerB.closest("[data-issue-item]");
+    if (!(rowB instanceof HTMLElement)) throw new Error("expected NeedRow for question B");
+    expect(within(rowB).queryByLabelText("Corrected answer")).not.toBeInTheDocument();
+    expect(within(rowB).queryByDisplayValue("Correction for A")).not.toBeInTheDocument();
+    expect(within(rowB).queryByText("Correction for A")).not.toBeInTheDocument();
   });
 });

@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Conversation, MemberUser, Project, Question } from "@/api/types";
 import { setLocale } from "@/i18n";
-import { clearDrafts } from "@/lib/drafts";
+import { clearDrafts, writeDraft } from "@/lib/drafts";
 import { instance, makeAccount, makeProject, makeUser, makeWorkspace } from "@/test/fixtures";
 import { mockApi } from "@/test/mock-api";
 import { renderApp, renderWithClient } from "@/test/render";
@@ -545,5 +545,298 @@ describe("multi-receiver conversations", () => {
     expect(screen.getByRole("list", { name: "Receivers" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Answer" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Ask back" })).toBeInTheDocument();
+  });
+
+  it("does not carry a kept correction draft from a settled question onto a non-correctable question", async () => {
+    const noraAgent: MemberUser = {
+      ...nora,
+      id: "a-nora",
+      name: "NoraBot",
+      kind: "agent",
+      owner_id: nora.id,
+      owner_name: nora.name,
+      email: null,
+    };
+    const usersWithAgent = [...allUsers, noraAgent];
+    const membersWithAgent = usersWithAgent.map((user) => ({
+      user,
+      role: "member" as const,
+      limited: false,
+      project_ids: [],
+    }));
+    const qA = makeMultiQuestion({
+      id: "q-settled-a",
+      body: "Settled multi A?",
+      state: "answered",
+      answer: "US",
+      answered_by: mia.id,
+      closed_at: 4000,
+      receivers: [
+        {
+          user_id: nora.id,
+          seen_at: 1000,
+          seen_by: nora.id,
+          answer: "EU from bot",
+          answered_by: noraAgent.id,
+          answered_at: 2000,
+          comment_id: null,
+        },
+        {
+          user_id: mia.id,
+          seen_at: 2500,
+          seen_by: mia.id,
+          answer: "US",
+          answered_by: mia.id,
+          answered_at: 4000,
+          comment_id: null,
+        },
+      ],
+    });
+    const qB: Question = {
+      ...makeMultiQuestion({
+        id: "q-settled-b",
+        body: "Settled single B?",
+        state: "answered",
+        answer: "Human answer B",
+        answered_by: mia.id,
+        closed_at: 5000,
+      }),
+      receivers: undefined,
+      wait_for: undefined,
+    };
+    const itemOf = (q: Question, toIds: string[]): Conversation => ({
+      id: q.id,
+      type: "question",
+      question: q,
+      issue: null,
+      project_id: project.id,
+      from_id: bot.id,
+      to_id: nora.id,
+      to_ids: toIds,
+      text: q.body,
+      waits_since: null,
+      last_at: q.closed_at ?? q.created_at,
+    });
+    writeDraft(`${nora.id}.correction.${qA.id}`, "Draft for A");
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ id: nora.id, name: nora.name }),
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [project],
+      "GET /workspaces/workspace-1/people": usersWithAgent,
+      "GET /workspaces/workspace-1/members": membersWithAgent,
+      "GET /workspaces/workspace-1/conversations": {
+        items: [itemOf(qA, [nora.id, mia.id]), itemOf(qB, [nora.id])],
+        counts: { you: 0, others: 0 },
+        next: null,
+      },
+      "GET /questions/q-settled-a": qA,
+      "GET /questions/q-settled-b": qB,
+    });
+
+    const user = userEvent.setup();
+    renderApp("/w/acme/conversations?tab=finished&id=q-settled-a");
+    expect(await screen.findByLabelText("Corrected answer")).toHaveValue("Draft for A");
+
+    await user.click(screen.getByRole("button", { name: /Settled single B\?/ }));
+    expect(await screen.findByText("Human answer B")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Corrected answer")).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue("Draft for A")).not.toBeInTheDocument();
+    expect(screen.queryByText("Draft for A")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Settled multi A\?/ }));
+    expect(await screen.findByLabelText("Corrected answer")).toHaveValue("Draft for A");
+  });
+
+  it("does not carry an open Use as correction seed onto another open question", async () => {
+    const noraAgent: MemberUser = {
+      ...nora,
+      id: "a-nora",
+      name: "NoraBot",
+      kind: "agent",
+      owner_id: nora.id,
+      owner_name: nora.name,
+      email: null,
+    };
+    const usersWithAgent = [...allUsers, noraAgent];
+    const membersWithAgent = usersWithAgent.map((user) => ({
+      user,
+      role: "member" as const,
+      limited: false,
+      project_ids: [],
+    }));
+    const openRow = (id: string, body: string, botAnswer: string) =>
+      makeMultiQuestion({
+        id,
+        body,
+        receivers: [
+          {
+            user_id: nora.id,
+            seen_at: 1000,
+            seen_by: nora.id,
+            answer: botAnswer,
+            answered_by: noraAgent.id,
+            answered_at: 2000,
+            comment_id: null,
+          },
+          {
+            user_id: mia.id,
+            seen_at: null,
+            seen_by: null,
+            answer: null,
+            answered_by: null,
+            answered_at: null,
+            comment_id: null,
+          },
+        ],
+      });
+    const qA = openRow("q-open-a", "Open multi A?", "Bot answer A");
+    const qB = openRow("q-open-b", "Open multi B?", "Bot answer B");
+    const itemOf = (q: Question): Conversation => ({
+      id: q.id,
+      type: "question",
+      question: q,
+      issue: null,
+      project_id: project.id,
+      from_id: bot.id,
+      to_id: nora.id,
+      to_ids: [nora.id, mia.id],
+      text: q.body,
+      waits_since: q.created_at,
+      last_at: q.created_at,
+    });
+    writeDraft(`${nora.id}.answer.${qA.id}`, "Text from A");
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ id: nora.id, name: nora.name }),
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [project],
+      "GET /workspaces/workspace-1/people": usersWithAgent,
+      "GET /workspaces/workspace-1/members": membersWithAgent,
+      "GET /workspaces/workspace-1/conversations": {
+        items: [itemOf(qA), itemOf(qB)],
+        counts: { you: 0, others: 2 },
+        next: null,
+      },
+      "GET /questions/q-open-a": qA,
+      "GET /questions/q-open-b": qB,
+    });
+
+    const user = userEvent.setup();
+    renderApp("/w/acme/conversations?tab=others&id=q-open-a");
+    await user.click(await screen.findByRole("button", { name: "Use as correction" }));
+    expect(screen.getByLabelText("Corrected answer")).toHaveValue("Text from A");
+
+    await user.click(screen.getByRole("button", { name: /Open multi B\?/ }));
+    expect(await screen.findByText("Bot answer B")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Corrected answer")).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue("Text from A")).not.toBeInTheDocument();
+    expect(screen.queryByText("Text from A")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Open multi A\?/ }));
+    expect(await screen.findByText("Bot answer A")).toBeInTheDocument();
+    expect(screen.getByText("Text from A")).toBeInTheDocument();
+    expect(
+      screen.getByText("This question changed while you were writing. Your text is kept:"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a kept note draft on a withdrawn question and avoids duplicating it where NoteForm stays visible", async () => {
+    const qWithdrawn = makeMultiQuestion({
+      id: "q-note-withdrawn",
+      state: "withdrawn",
+      closed_at: 4000,
+    });
+    writeDraft(`${mia.id}.note.${qWithdrawn.id}`, "Note before withdraw");
+    mockApi({
+      "GET /me": makeAccount({ id: mia.id, name: mia.name }),
+      "GET /workspaces/ws-1/members": memberPayload,
+      "GET /questions/q-note-withdrawn": qWithdrawn,
+    });
+    const view = renderWithClient(
+      <Suspense>
+        <ConversationDetailPane
+          workspaceId="ws-1"
+          workspaceSlug="acme"
+          tab="finished"
+          conversationId={qWithdrawn.id}
+          item={{
+            id: qWithdrawn.id,
+            type: "question",
+            question: qWithdrawn,
+            issue: null,
+            project_id: project.id,
+            from_id: bot.id,
+            to_id: nora.id,
+            to_ids: [nora.id, mia.id],
+            text: qWithdrawn.body,
+            waits_since: null,
+            last_at: qWithdrawn.closed_at ?? qWithdrawn.created_at,
+          }}
+          findUser={findUser}
+          allUsers={allUsers}
+          projectsById={projectsById}
+          onBeforeSettle={vi.fn()}
+          onSettled={vi.fn()}
+        />
+      </Suspense>,
+    );
+
+    expect(await screen.findByText("Note before withdraw")).toBeInTheDocument();
+    expect(
+      screen.getByText("This question changed while you were writing. Your text is kept:"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Discard draft" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add as message" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Add a message")).not.toBeInTheDocument();
+
+    view.unmount();
+    const qAnswered = makeMultiQuestion({
+      id: "q-note-answered",
+      state: "answered",
+      answer: "Yes",
+      answered_by: nora.id,
+      closed_at: 4000,
+    });
+    writeDraft(`${mia.id}.note.${qAnswered.id}`, "Still editable note");
+    mockApi({
+      "GET /me": makeAccount({ id: mia.id, name: mia.name }),
+      "GET /workspaces/ws-1/members": memberPayload,
+      "GET /questions/q-note-answered": qAnswered,
+    });
+    renderWithClient(
+      <Suspense>
+        <ConversationDetailPane
+          workspaceId="ws-1"
+          workspaceSlug="acme"
+          tab="finished"
+          conversationId={qAnswered.id}
+          item={{
+            id: qAnswered.id,
+            type: "question",
+            question: qAnswered,
+            issue: null,
+            project_id: project.id,
+            from_id: bot.id,
+            to_id: nora.id,
+            to_ids: [nora.id, mia.id],
+            text: qAnswered.body,
+            waits_since: null,
+            last_at: qAnswered.closed_at ?? qAnswered.created_at,
+          }}
+          findUser={findUser}
+          allUsers={allUsers}
+          projectsById={projectsById}
+          onBeforeSettle={vi.fn()}
+          onSettled={vi.fn()}
+        />
+      </Suspense>,
+    );
+
+    expect(await screen.findByLabelText("Add a message")).toHaveValue("Still editable note");
+    expect(screen.getAllByText("Still editable note")).toHaveLength(1);
+    expect(
+      screen.queryByText("This question changed while you were writing. Your text is kept:"),
+    ).not.toBeInTheDocument();
   });
 });

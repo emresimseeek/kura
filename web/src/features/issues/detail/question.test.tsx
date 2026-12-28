@@ -970,3 +970,176 @@ it("keeps a wait_for all correction form open after clearing a reopened draft", 
   await user.keyboard("Rewritten draft");
   expect(screen.getByLabelText("Corrected answer")).toHaveValue("Rewritten draft");
 });
+
+it("keeps a wait_for all note draft visible and sendable when the last receiver answers or the question closes", async () => {
+  setLocale("en");
+  const at = Date.UTC(2026, 0, 15, 10);
+  const r0 = {
+    user_id: nora.id,
+    seen_at: at - 60_000,
+    seen_by: nora.id,
+    answer: "EU works",
+    answered_by: nora.id,
+    answered_at: at,
+    comment_id: null,
+  };
+  const openQ = makeQuestion({
+    id: "q-all-note-draft",
+    issue_id: "issue-1",
+    to_user_id: nora.id,
+    wait_for: "all",
+    receivers: [
+      r0,
+      {
+        user_id: mia.id,
+        seen_at: null,
+        seen_by: null,
+        answer: null,
+        answered_by: null,
+        answered_at: null,
+        comment_id: null,
+      },
+    ],
+  });
+  const settledQ = makeQuestion({
+    ...openQ,
+    state: "answered",
+    answer: "US works",
+    answered_by: mia.id,
+    closed_at: at + 60_000,
+    receivers: [
+      r0,
+      {
+        user_id: mia.id,
+        seen_at: at + 30_000,
+        seen_by: mia.id,
+        answer: "US works",
+        answered_by: mia.id,
+        answered_at: at + 60_000,
+        comment_id: null,
+      },
+    ],
+  });
+  const calls = mockApi({
+    "GET /me": makeAccount({ id: nora.id, name: nora.name }),
+    "GET /workspaces/ws-1/people": [...users.values()],
+    "GET /workspaces/ws-1/members": memberList,
+    "POST /questions/q-all-note-draft/note": {
+      ...settledQ,
+      texts: [
+        {
+          id: "t-note",
+          question_id: settledQ.id,
+          author_id: nora.id,
+          imported_name: null,
+          body: "Also check EU latency",
+          created_at: at + 90_000,
+        },
+      ],
+    },
+  });
+
+  const user = userEvent.setup();
+  renderWithClient(
+    <Suspense>
+      <OpenQuestion question={openQ} lookup={lookup} writable />
+    </Suspense>,
+  );
+  await user.type(await screen.findByLabelText("Add a message"), "Also check EU latency");
+
+  // Once the last receiver answers, PastQuestion expands and keeps the note visible and sendable.
+  cleanup();
+  renderWithClient(
+    <Suspense>
+      <PastQuestion question={settledQ} lookup={lookup} writable />
+    </Suspense>,
+  );
+  expect(
+    await screen.findByText("This question changed while you were writing. Your text is kept:"),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Also check EU latency")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Add as message" }));
+  await waitFor(() => {
+    expect(
+      calls.some(
+        (c) =>
+          c.method === "POST" &&
+          c.path === "/questions/q-all-note-draft/note" &&
+          JSON.stringify(c.body) === JSON.stringify({ text: "Also check EU latency" }),
+      ),
+    ).toBe(true);
+  });
+  await waitFor(() => {
+    expect(screen.queryByText("Also check EU latency")).not.toBeInTheDocument();
+  });
+
+  // Closed questions also expand PastQuestion and keep the note sendable.
+  cleanup();
+  const closedQ = makeQuestion({
+    ...openQ,
+    id: "q-all-note-closed",
+    state: "closed",
+    closed_reason: "issue_finished",
+    closed_at: at + 60_000,
+  });
+  writeDraft(`${nora.id}.note.${closedQ.id}`, "Closed note draft");
+  renderWithClient(
+    <Suspense>
+      <PastQuestion question={closedQ} lookup={lookup} writable />
+    </Suspense>,
+  );
+  expect(await screen.findByText("Closed note draft")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Add as message" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Discard draft" })).toBeInTheDocument();
+});
+
+it("keeps a note draft visible on a withdrawn PastQuestion without offering to send it", async () => {
+  setLocale("en");
+  const at = Date.UTC(2026, 0, 15, 10);
+  const withdrawnQ = makeQuestion({
+    id: "q-all-note-withdrawn",
+    issue_id: "issue-1",
+    to_user_id: nora.id,
+    wait_for: "all",
+    state: "withdrawn",
+    closed_at: at + 60_000,
+    receivers: [
+      {
+        user_id: nora.id,
+        seen_at: at - 60_000,
+        seen_by: nora.id,
+        answer: "EU works",
+        answered_by: nora.id,
+        answered_at: at,
+        comment_id: null,
+      },
+      {
+        user_id: mia.id,
+        seen_at: null,
+        seen_by: null,
+        answer: null,
+        answered_by: null,
+        answered_at: null,
+        comment_id: null,
+      },
+    ],
+  });
+  writeDraft(`${nora.id}.note.${withdrawnQ.id}`, "Draft lost on withdraw");
+  mockApi({
+    "GET /me": makeAccount({ id: nora.id, name: nora.name }),
+    "GET /workspaces/ws-1/people": [...users.values()],
+    "GET /workspaces/ws-1/members": memberList,
+  });
+
+  renderWithClient(
+    <Suspense>
+      <PastQuestion question={withdrawnQ} lookup={lookup} writable />
+    </Suspense>,
+  );
+  expect(
+    await screen.findByText("This question changed while you were writing. Your text is kept:"),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Draft lost on withdraw")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Discard draft" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Add as message" })).not.toBeInTheDocument();
+});

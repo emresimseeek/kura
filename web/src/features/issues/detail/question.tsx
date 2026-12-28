@@ -131,6 +131,7 @@ export interface QuestionPerspective {
   canAnswer: boolean;
   canAskBack: boolean;
   canAddNote: boolean;
+  canNoteEnded: boolean;
   unaskedWaitAll: boolean;
   canCorrect: boolean;
   canMarkSeen: boolean;
@@ -220,6 +221,17 @@ export function useQuestionPerspective(
       question.state === "open" &&
       waitAll &&
       myAnswered;
+    const canNoteEnded =
+      writable &&
+      question.kind === "question" &&
+      question.state !== "open" &&
+      question.state !== "withdrawn" &&
+      (isMulti
+        ? Boolean(myReceiver) || question.issue_id !== null || isAskerSide
+        : question.issue_id !== null ||
+          (toUser
+            ? toUser === account.id || isAskerSide
+            : ownerOf(question.answered_by) === account.id || isAskerSide));
     const unaskedWaitAll =
       question.kind === "question" &&
       question.state === "open" &&
@@ -280,6 +292,7 @@ export function useQuestionPerspective(
       canAnswer,
       canAskBack,
       canAddNote,
+      canNoteEnded,
       unaskedWaitAll,
       canCorrect,
       canMarkSeen,
@@ -729,11 +742,15 @@ export function KeptDraftNotice({
   draftKey,
   canCorrect = false,
   onUseAsCorrection,
+  onSendAsNote,
+  sendingNote = false,
 }: {
   questionId: string;
   draftKey?: string;
   canCorrect?: boolean;
   onUseAsCorrection?: (draft: string) => void;
+  onSendAsNote?: (draft: string) => void;
+  sendingNote?: boolean;
 }) {
   const [draft, setDraft] = useDraft<string>(draftKey ?? `answer.${questionId}`);
   if (!draft?.trim()) return null;
@@ -752,6 +769,17 @@ export function KeptDraftNotice({
             {t("issues.question.useAsCorrection")}
           </Button>
         )}
+        {onSendAsNote && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            pending={sendingNote}
+            onClick={() => onSendAsNote(draft)}
+          >
+            {t("issues.question.noteOnly")}
+          </Button>
+        )}
         <Button type="button" variant="ghost" size="sm" onClick={() => setDraft(null)}>
           {t("issues.question.discardDraft")}
         </Button>
@@ -767,6 +795,7 @@ export function QuestionResult({
   lookup,
   perspective,
   showStateLine = true,
+  showNoteDraft = true,
   answerLayout = "default",
 }: {
   question: Question;
@@ -776,14 +805,17 @@ export function QuestionResult({
     QuestionPerspective,
     "canCorrect" | "waitsForAsker" | "isOwnAgentToMe" | "isAskerSide"
   > &
-    Partial<Pick<QuestionPerspective, "meId">>;
+    Partial<Pick<QuestionPerspective, "meId" | "canNoteEnded">>;
   showStateLine?: boolean;
+  showNoteDraft?: boolean;
   answerLayout?: "default" | "conversation";
 }) {
   const [correcting, setCorrecting] = useState(false);
   const [correctionSeed, setCorrectionSeed] = useState<string | null>(null);
   const [correctionDismissed, setCorrectionDismissed] = useState(false);
   const [correctionDraft] = useDraft<string>(`correction.${question.id}`);
+  const [, , noteDraftSent] = useDraft<string>(`note.${question.id}`);
+  const note = useNoteOnQuestion();
   const receivers = questionReceivers(question);
   const isMulti = receivers.length > 1;
   const waitAll = isWaitForAll(question);
@@ -799,6 +831,23 @@ export function QuestionResult({
     waitAll &&
     question.state === "open" &&
     receivers.some((r) => r.user_id === perspective.meId && r.answer !== null);
+  const sendNote = perspective.canNoteEnded
+    ? (text: string) => {
+        if (note.isPending) return;
+        note.mutateAsync({ id: question.id, text }).then(
+          () => noteDraftSent(text),
+          () => undefined,
+        );
+      }
+    : undefined;
+  const noteDraftNotice = showNoteDraft ? (
+    <KeptDraftNotice
+      questionId={question.id}
+      draftKey={`note.${question.id}`}
+      onSendAsNote={sendNote}
+      sendingNote={note.isPending}
+    />
+  ) : null;
   const handleCorrectingChange = (open: boolean, seed: string | null, dismissed = false) => {
     setCorrecting(open);
     setCorrectionSeed(seed);
@@ -851,7 +900,7 @@ export function QuestionResult({
                 />
               </>
             )
-          ) : correcting ? (
+          ) : effectiveCorrecting ? (
             <Answers
               key={`correct.${question.id}.${correctionSeed ?? ""}`}
               question={question}
@@ -897,6 +946,7 @@ export function QuestionResult({
               )}
             </>
           )}
+          {noteDraftNotice}
         </div>
       );
     }
@@ -909,7 +959,7 @@ export function QuestionResult({
         <div className="min-w-0 wrap-anywhere">
           <Markdown value={question.answer ?? ""} workspaceId={workspaceId} />
         </div>
-        {correcting ? (
+        {effectiveCorrecting ? (
           <Answers
             key={`correct.${question.id}.${correctionSeed ?? ""}`}
             question={question}
@@ -955,6 +1005,7 @@ export function QuestionResult({
             )}
           </>
         )}
+        {noteDraftNotice}
       </div>
     );
   }
@@ -995,6 +1046,7 @@ export function QuestionResult({
           }
         />
       )}
+      {noteDraftNotice}
     </div>
   );
 }
@@ -1135,8 +1187,10 @@ export function PastQuestion({
   writable: boolean;
 }) {
   const [correctionDraft] = useDraft<string>(`correction.${question.id}`);
+  const [noteDraft] = useDraft<string>(`note.${question.id}`);
   const hasCorrectionDraft = isWaitForAll(question) && Boolean(correctionDraft?.trim());
-  const [open, setOpen] = useState(hasCorrectionDraft);
+  const hasNoteDraft = Boolean(noteDraft?.trim());
+  const [open, setOpen] = useState(hasCorrectionDraft || hasNoteDraft);
   const textId = useId();
   const perspective = useQuestionPerspective(question, lookup.workspaceId, writable);
   const [before, after] = splitTexts(question);

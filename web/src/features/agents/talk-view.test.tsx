@@ -12,6 +12,7 @@ import type {
 } from "@/api/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { setLocale, t } from "@/i18n";
+import { clearDrafts, writeDraft } from "@/lib/drafts";
 import { mockApi } from "@/test/mock-api";
 import { renderWithClient } from "@/test/render";
 import { TalkView } from "./talk-view";
@@ -143,6 +144,7 @@ describe("TalkView waiters and agent messages", () => {
   });
 
   afterEach(() => {
+    clearDrafts();
     Range.prototype.getClientRects = origGetClientRects;
   });
 
@@ -953,5 +955,200 @@ describe("TalkView waiters and agent messages", () => {
     expect(screen.queryByLabelText("Or in your own words")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Add a message")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Ask back" })).not.toBeInTheDocument();
+  });
+
+  it("keeps a wait_for all note draft visible in project chat when the last receiver answers or the question is withdrawn", async () => {
+    const people = [
+      { id: "u1", name: "Emre", kind: "human" as const, owner_id: null, program_of: null },
+      { id: "u2", name: "Mia", kind: "human" as const, owner_id: null, program_of: null },
+      { id: "solo", name: "Solo", kind: "agent" as const, owner_id: "u1", program_of: null },
+    ];
+    const members = people.map((user) => ({
+      user: {
+        ...user,
+        email: user.kind === "human" ? `${user.id}@example.com` : null,
+        disabled_at: null,
+        created_at: 1,
+        updated_at: 1,
+        paused_at: null,
+        programs: [],
+        suggested_name: null,
+      },
+      role: "member" as const,
+      limited: false,
+      project_ids: [],
+    }));
+    const r0 = {
+      user_id: "u1",
+      seen_at: 2_000,
+      seen_by: "u1",
+      answer: "EU works for me",
+      answered_by: "u1",
+      answered_at: 2_500,
+      comment_id: null,
+    };
+    const openQ: Question = {
+      id: "q-talk-note",
+      kind: "question",
+      issue_id: "i1",
+      project_id: "p1",
+      asked_by: "solo",
+      imported_name: null,
+      body: "Ship EU first?",
+      explanation: "",
+      options: ["Yes", "No"],
+      state: "open",
+      answer: null,
+      approved: null,
+      answered_by: null,
+      answered_name: null,
+      comment_id: null,
+      for_person: true,
+      to_user_id: "u1",
+      wait_for: "all",
+      receivers: [
+        r0,
+        {
+          user_id: "u2",
+          seen_at: null,
+          seen_by: null,
+          answer: null,
+          answered_by: null,
+          answered_at: null,
+          comment_id: null,
+        },
+      ],
+      created_at: 2_000,
+      closed_at: null,
+    };
+    const settledQ: Question = {
+      ...openQ,
+      state: "answered",
+      answer: "Yes",
+      answered_by: "u2",
+      closed_at: 3_000,
+      receivers: [
+        r0,
+        {
+          user_id: "u2",
+          seen_at: 2_800,
+          seen_by: "u2",
+          answer: "Yes",
+          answered_by: "u2",
+          answered_at: 3_000,
+          comment_id: null,
+        },
+      ],
+    };
+    let currentQ = openQ;
+    const calls = mockApi({
+      "GET /me": { id: "u1", name: "Emre", email: "u1@example.com", kind: "human" },
+      "GET /workspaces/w1/people": people,
+      "GET /workspaces/w1/members": members,
+      "GET /projects/p1/talks/solo/messages": () => [
+        makeMessage({
+          id: `q-${currentQ.id}`,
+          job_id: "",
+          kind: "question",
+          agent_id: "solo",
+          agent_name: "Solo",
+          issue_id: "i1",
+          issue_key: "PRJ-7",
+          question: currentQ,
+          created_at: 2_000,
+        }),
+      ],
+      "POST /questions/q-talk-note/note": {
+        ...settledQ,
+        texts: [
+          {
+            id: "t-talk-note",
+            question_id: settledQ.id,
+            author_id: "u1",
+            imported_name: null,
+            body: "Extra deploy note",
+            created_at: 3_500,
+          },
+        ],
+      },
+    });
+
+    const user = userEvent.setup();
+    renderWithClient(
+      <TalkView
+        workspaceId="w1"
+        slug="acme"
+        projectId="p1"
+        node={{ ...leadNode, agent_id: "solo", role: "Solo", has_setup: false }}
+        talkJob={null}
+        canWrite
+        canManage
+        proposals={[]}
+        onOpenRun={vi.fn()}
+      />,
+    );
+
+    await user.type(await screen.findByLabelText("Add a message"), "Extra deploy note");
+
+    cleanup();
+    currentQ = settledQ;
+    renderWithClient(
+      <TalkView
+        workspaceId="w1"
+        slug="acme"
+        projectId="p1"
+        node={{ ...leadNode, agent_id: "solo", role: "Solo", has_setup: false }}
+        talkJob={null}
+        canWrite
+        canManage
+        proposals={[]}
+        onOpenRun={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByText("This question changed while you were writing. Your text is kept:"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Extra deploy note")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add as message" }));
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) =>
+            c.method === "POST" &&
+            c.path === "/questions/q-talk-note/note" &&
+            JSON.stringify(c.body) === JSON.stringify({ text: "Extra deploy note" }),
+        ),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("Extra deploy note")).not.toBeInTheDocument();
+    });
+
+    cleanup();
+    currentQ = {
+      ...openQ,
+      id: "q-talk-note-wd",
+      state: "withdrawn",
+      closed_at: 3_000,
+    };
+    writeDraft(`u1.note.${currentQ.id}`, "Withdrawn chat note");
+    renderWithClient(
+      <TalkView
+        workspaceId="w1"
+        slug="acme"
+        projectId="p1"
+        node={{ ...leadNode, agent_id: "solo", role: "Solo", has_setup: false }}
+        talkJob={null}
+        canWrite
+        canManage
+        proposals={[]}
+        onOpenRun={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Withdrawn chat note")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Discard draft" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add as message" })).not.toBeInTheDocument();
   });
 });
