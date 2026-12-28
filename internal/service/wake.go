@@ -1857,7 +1857,7 @@ func mergeWakeCandidates(claimed []wakeCandidate) WakePollOutput {
 	return out
 }
 
-func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) ([]wakeCandidate, map[string]wakeRepoSet, error) {
+func (s *Service) wakeCandidates(ctx context.Context, ownerID string, items []waitingQuestion) ([]wakeCandidate, map[string]wakeRepoSet, error) {
 	if len(items) == 0 {
 		return nil, nil, nil
 	}
@@ -1892,28 +1892,47 @@ func (s *Service) wakeCandidates(ctx context.Context, items []waitingQuestion) (
 		if err := q.SelectIn(ctx, &metas, `SELECT x.id, x.kind, x.issue_id, COALESCE(x.project_id, i.project_id) AS project_id,
 				COALESCE(p.key, '') AS project_key,
 				`+questionTextCountsForReceiversSQL("x")+` AS text_count,
-				COALESCE(
-					CASE WHEN EXISTS (SELECT 1 FROM question_texts qt WHERE qt.question_id = x.id) THEN
-						(SELECT COALESCE(u.program_of, u.id)
-							FROM question_texts qt
-							LEFT JOIN users u ON u.id = qt.author_id
-							WHERE qt.question_id = x.id
-							ORDER BY qt.created_at DESC, qt.id DESC
-							LIMIT 1)
+				CASE
+					WHEN NOT `+questionHasReceiversSQL("x")+` THEN
+						COALESCE(
+							CASE WHEN EXISTS (SELECT 1 FROM question_texts qt WHERE qt.question_id = x.id) THEN
+								(SELECT COALESCE(u.program_of, u.id)
+									FROM question_texts qt
+									LEFT JOIN users u ON u.id = qt.author_id
+									WHERE qt.question_id = x.id
+									ORDER BY qt.created_at DESC, qt.id DESC
+									LIMIT 1)
+							ELSE
+								(SELECT COALESCE(u.program_of, u.id)
+									FROM users u
+									WHERE u.id = x.asked_by)
+							END,
+							''
+						)
 					ELSE
-						(SELECT COALESCE(u.program_of, u.id)
-							FROM users u
-							WHERE u.id = x.asked_by)
-					END,
-					''
-				) AS last_author_id,
+						COALESCE(
+							(SELECT COALESCE(u.program_of, u.id)
+								FROM question_texts qt
+								LEFT JOIN users u ON u.id = qt.author_id
+								LEFT JOIN users m ON m.id = u.program_of
+								WHERE qt.question_id = x.id
+									AND ((`+questionTextCountsForReceiverWhereSQL("x", "qt")+`)
+										OR (? <> '' AND COALESCE(u.owner_id, m.owner_id, u.id) = ?))
+								ORDER BY qt.created_at DESC, qt.id DESC
+								LIMIT 1),
+							(SELECT COALESCE(u.program_of, u.id)
+								FROM users u
+								WHERE u.id = x.asked_by),
+							''
+						)
+				END AS last_author_id,
 				x.created_at,
 				`+questionLastTextAtForReceiversSQL("x")+` AS last_text_at,
 				COALESCE((SELECT MAX(e.created_at) FROM events e WHERE e.issue_id = x.issue_id AND e.kind IN ('agent.passed_question', 'agent.passed_plan') AND e.new_value = x.id), 0) AS last_passed_at
 			FROM questions x
 			LEFT JOIN issues i ON i.id = x.issue_id
 			LEFT JOIN projects p ON p.id = COALESCE(x.project_id, i.project_id)
-			WHERE x.id IN (?)`, uniqueNonEmpty(questionIDs)); err != nil {
+			WHERE x.id IN (?)`, ownerID, ownerID, uniqueNonEmpty(questionIDs)); err != nil {
 			return nil, nil, err
 		}
 		for _, m := range metas {
@@ -2255,7 +2274,7 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 	if !ok || len(items) == 0 {
 		return empty, 0, nil
 	}
-	candidates, reposByProject, err := s.wakeCandidates(ctx, items)
+	candidates, reposByProject, err := s.wakeCandidates(ctx, wa.OwnerID, items)
 	if errors.Is(err, errWakeStopping) {
 		return empty, 0, nil
 	}

@@ -255,7 +255,8 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 	case e.Kind == "agent.proposal_created":
 		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.OldValue)
 	case e.Kind == "agent.asked":
-		to, err := queryQuestionReceiverIDs(ctx, q, deref(e.NewValue))
+		var to []string
+		to, err = queryQuestionReceiverIDs(ctx, q, deref(e.NewValue))
 		if err != nil {
 			return err
 		}

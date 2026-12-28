@@ -214,6 +214,28 @@ func hasAskBackText(ctx context.Context, q *store.Q, x Question) (bool, error) {
 	return exists, err
 }
 
+// hasUnansweredAskBackText reports whether the newest follow-up text on x
+// is from outside the asking side (an ask-back still waiting for a reply).
+func hasUnansweredAskBackText(ctx context.Context, q *store.Q, x Question) (bool, error) {
+	if len(x.Texts) == 0 {
+		return false, nil
+	}
+	var pending bool
+	err := q.Get(ctx, &pending, `SELECT NOT (`+questionTextCountsForReceiverWhereSQL("x", "qt")+`)
+		FROM questions x
+		JOIN question_texts qt ON qt.id = (
+			SELECT qt2.id FROM question_texts qt2
+			WHERE qt2.question_id = x.id
+			ORDER BY qt2.created_at DESC, qt2.id DESC
+			LIMIT 1
+		)
+		WHERE x.id = ?`, x.ID)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	return pending, err
+}
+
 // questionMailItem returns the mailbox item key for a question at the given follow-up text count.
 // Asking back adds a text, producing a new item key so it can wake once on its own.
 func questionMailItem(questionID string, textCount int) string {

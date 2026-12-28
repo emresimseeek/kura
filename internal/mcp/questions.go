@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"net/http"
 	"reflect"
 	"strings"
 
@@ -238,29 +239,50 @@ func (c *call) questionTo(ctx context.Context, workspaceID, ref string) (string,
 	return c.person(ctx, workspaceID, trimmed)
 }
 
-func (c *call) questionToList(ctx context.Context, workspaceID string, refs terms) (single string, many []string, err error) {
+type questionTargetRef struct {
+	ref string
+	id  string
+}
+
+func (c *call) questionToList(ctx context.Context, workspaceID string, refs terms) (single string, many []string, pairs []questionTargetRef, err error) {
 	switch len(refs) {
 	case 0:
-		return "", nil, nil
+		return "", nil, nil, nil
 	case 1:
 		id, err := c.questionTo(ctx, workspaceID, refs[0])
-		return id, nil, err
+		return id, nil, nil, err
 	}
 	if len(refs) > 10 {
-		return "", nil, refuse("A question can have at most 10 receivers")
+		return "", nil, nil, refuse("A question can have at most 10 receivers")
 	}
 	many = make([]string, 0, len(refs))
+	pairs = make([]questionTargetRef, 0, len(refs))
 	for _, ref := range refs {
 		id, err := c.questionTo(ctx, workspaceID, ref)
 		if err != nil {
-			return "", nil, err
+			return "", nil, nil, err
 		}
 		if id == "" {
-			return "", nil, refuse("Receiver ID cannot be empty")
+			return "", nil, nil, refuse("Receiver ID cannot be empty")
 		}
 		many = append(many, id)
+		pairs = append(pairs, questionTargetRef{ref: strings.TrimSpace(ref), id: id})
 	}
-	return "", many, nil
+	return "", many, pairs, nil
+}
+
+func questionTargetErr(err error, pairs []questionTargetRef) error {
+	if err == nil || len(pairs) == 0 {
+		return err
+	}
+	if status, code, msg := service.StatusOf(err); status == http.StatusUnprocessableEntity && code == "invalid" {
+		for _, pair := range pairs {
+			if strings.HasPrefix(msg, pair.id+": ") {
+				return refuse(pair.ref + strings.TrimPrefix(msg, pair.id))
+			}
+		}
+	}
+	return err
 }
 
 func (c *call) questionProject(ctx context.Context, x service.Question) (service.Project, error) {
@@ -355,6 +377,7 @@ func (t *toolset) asking() {
 				p     service.Project
 				toID  string
 				toIDs []string
+				pairs []questionTargetRef
 				err   error
 			)
 			switch {
@@ -369,7 +392,7 @@ func (t *toolset) asking() {
 				if in.Plan != "" && len(in.To) > 1 {
 					return nil, refuse("A plan can only have one receiver")
 				}
-				toID, toIDs, err = c.questionToList(ctx, p.WorkspaceID, in.To)
+				toID, toIDs, pairs, err = c.questionToList(ctx, p.WorkspaceID, in.To)
 				if err != nil {
 					return nil, err
 				}
@@ -380,7 +403,7 @@ func (t *toolset) asking() {
 					return nil, err
 				}
 				c.a.WorkspaceID = p.WorkspaceID
-				toID, toIDs, err = c.questionToList(ctx, p.WorkspaceID, in.To)
+				toID, toIDs, pairs, err = c.questionToList(ctx, p.WorkspaceID, in.To)
 				if err != nil {
 					return nil, err
 				}
@@ -389,7 +412,7 @@ func (t *toolset) asking() {
 				return nil, refuse("Give task_id or project")
 			}
 			if err != nil {
-				return nil, err
+				return nil, questionTargetErr(err, pairs)
 			}
 			people, err := c.peopleFor(ctx, p.WorkspaceID, questionPersonIDs(x)...)
 			if err != nil {

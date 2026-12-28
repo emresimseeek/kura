@@ -185,6 +185,9 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 			t.Fatalf("carol was not woken by asker reply: %+v", carolPoll2.Items)
 		}
 
+		// Asking agent's owner (not a receiver) cannot reply on a standalone question once the asking agent already replied.
+		e.refused(skip(e.AnswerOrAskBack(ctx, alice, q.ID, "Not a receiver", false)), "forbidden")
+
 		// First answer ends it for all; Carol loses it from NeedsYou, waiting notice, and wake, and still finds it in Conversations.
 		ans := must(e.AnswerOrAskBack(ctx, bob, q.ID, "Go north", false))(t)
 		if ans.State != "answered" || deref(ans.Answer) != "Go north" || deref(ans.AnsweredBy) != bob.UserID {
@@ -266,8 +269,35 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 			t.Fatalf("concurrent answers: wins=%d conflicts=%d errs=%v", wins, conflicts, errs)
 		}
 
-		// When the asker's owner is a receiver too, their own words count as an answer.
+		// When the asker's owner is a receiver too, it appears in their project chat and marks it unread.
 		qOwnerRecv := must(e.AskProjectQuestion(ctx, aliceKey, e.p.ID, QuestionInput{Body: "Both agree?", ToUserIDs: []string{alice.UserID, bob.UserID}}))(t)
+		if n := e.count(`SELECT COUNT(*) FROM talk_questions WHERE question_id = ?`, qOwnerRecv.ID); n != 1 {
+			t.Fatalf("expected multi-receiver question including owner in talk_questions, got %d", n)
+		}
+		if talk := must(e.ProjectTalk(ctx, alice, e.p.ID, aliceKey.UserID))(t); !talk.Unread || talk.OpenQuestions != 1 {
+			t.Fatalf("owner chat = %+v, want unread=true open_questions=1", talk)
+		}
+		if msgs := questionMsgs(must(e.TalkMessages(ctx, alice, e.p.ID, aliceKey.UserID, "", 50))(t)); !slices.ContainsFunc(msgs, func(m TalkMessage) bool { return m.Question != nil && m.Question.ID == qOwnerRecv.ID }) {
+			t.Fatalf("owner chat missing qOwnerRecv: %+v", msgs)
+		}
+		if ny := must(e.NeedsYou(ctx, alice, e.ws.ID))(t); !slices.ContainsFunc(ny.Questions, func(nq NeedQuestion) bool { return nq.ID == qOwnerRecv.ID }) {
+			t.Fatalf("owner missing qOwnerRecv in NeedsYou: %+v", ny.Questions)
+		}
+		// Verify TalkAgentID is set for owner and empty for the other receiver on a holding issue question including owner.
+		isOwnerRecv := e.issue("Owner recv issue", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, aliceKey, isOwnerRecv.ID, ClaimInput{}))(t)
+		qOwnerIssue := must(e.AskQuestion(ctx, aliceKey, isOwnerRecv.ID, QuestionInput{Body: "Owner and Bob?", ToUserIDs: []string{alice.UserID, bob.UserID}}))(t)
+		if ny := must(e.NeedsYou(ctx, alice, e.ws.ID))(t); !slices.ContainsFunc(ny.Items, func(n Need) bool {
+			return n.Question != nil && n.Question.ID == qOwnerIssue.ID && n.TalkAgentID == aliceKey.UserID
+		}) {
+			t.Fatalf("owner NeedsYou missing talk_agent_id=%s for %s: %+v", aliceKey.UserID, qOwnerIssue.ID, ny.Items)
+		}
+		if ny := must(e.NeedsYou(ctx, bob, e.ws.ID))(t); !slices.ContainsFunc(ny.Items, func(n Need) bool { return n.Question != nil && n.Question.ID == qOwnerIssue.ID && n.TalkAgentID == "" }) {
+			t.Fatalf("bob NeedsYou unexpectedly had talk_agent_id for %s: %+v", qOwnerIssue.ID, ny.Items)
+		}
+		must(e.AnswerOrAskBack(ctx, bob, qOwnerIssue.ID, "Settled", false))(t)
+
+		// When the asker's owner is a receiver too, their own words count as an answer.
 		must(e.AnswerOrAskBackAsAgent(ctx, bobKey, "", qOwnerRecv.ID, "Clarify?", false, "", true))(t)
 		ownerReply := must(e.AnswerOrAskBackAsAgent(ctx, aliceKey, "", qOwnerRecv.ID, "Clarified", false, "", false))(t)
 		if ownerReply.State != "open" {
@@ -284,6 +314,76 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 		if otherAgentAns.State != "answered" {
 			t.Fatalf("owner's other agent did not end question: %+v", otherAgentAns)
 		}
+
+		// Second receiver cannot overwrite first answer by another receiver's program; that program's owner still can.
+		qCorrStand := must(e.AskProjectQuestion(ctx, aliceKey, e.p.ID, QuestionInput{Body: "Stand corr?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
+		must(e.AnswerOrAskBackAsAgent(ctx, bobKey, "", qCorrStand.ID, "BobProg says A", false, "", false))(t)
+		e.refused(skip(e.AnswerOrAskBack(ctx, carol, qCorrStand.ID, "Carol override", false)), "wrong_state")
+		if got := must(e.Question(ctx, aliceKey, qCorrStand.ID))(t); deref(got.Answer) != "BobProg says A" || got.Receivers[1].Answer != nil {
+			t.Fatalf("second receiver overwrote standalone answer: %+v", got)
+		}
+		corrStand := must(e.AnswerOrAskBack(ctx, bob, qCorrStand.ID, "Bob says B", false))(t)
+		if deref(corrStand.Answer) != "Bob says B" || deref(corrStand.Receivers[0].Answer) != "Bob says B" || corrStand.Receivers[1].Answer != nil {
+			t.Fatalf("owner correction failed on standalone question: %+v", corrStand)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'question.corrected' AND new_value = ?`, qCorrStand.ID); n != 1 {
+			t.Fatalf("expected 1 question.corrected event, got %d", n)
+		}
+		qCorrIssue := must(e.AskQuestion(ctx, aliceKey, is.ID, QuestionInput{Body: "Issue corr?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
+		must(e.AnswerOrAskBackAsAgent(ctx, bobKey, "", qCorrIssue.ID, "BobProg issue A", false, "", false))(t)
+		e.refused(skip(e.AnswerOrAskBack(ctx, carol, qCorrIssue.ID, "Carol issue override", false)), "wrong_state")
+		if got := must(e.Question(ctx, aliceKey, qCorrIssue.ID))(t); deref(got.Answer) != "BobProg issue A" || got.Receivers[1].Answer != nil {
+			t.Fatalf("second receiver overwrote issue answer: %+v", got)
+		}
+		corrIssue := must(e.AnswerOrAskBack(ctx, bob, qCorrIssue.ID, "Bob issue B", false))(t)
+		if deref(corrIssue.Answer) != "Bob issue B" || deref(corrIssue.Receivers[0].Answer) != "Bob issue B" {
+			t.Fatalf("owner correction failed on issue question: %+v", corrIssue)
+		}
+
+		// Issue question to Bob and Carol: Bob asks back, agent replies, agent's owner can answer (agent itself still cannot).
+		isOwnerAns := e.issue("Owner answers after reply", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, aliceKey, isOwnerAns.ID, ClaimInput{}))(t)
+		qOwnerAns := must(e.AskQuestion(ctx, aliceKey, isOwnerAns.ID, QuestionInput{Body: "Which branch?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
+		must(e.AnswerOrAskBackAsAgent(ctx, bobKey, "", qOwnerAns.ID, "Main or dev?", false, "", true))(t)
+		rep1 := must(e.AnswerOrAskBackAsAgent(ctx, aliceKey, "", qOwnerAns.ID, "Main", false, "", false))(t)
+		if rep1.State != "open" {
+			t.Fatalf("asking agent ended question on reply: %+v", rep1)
+		}
+		rep2 := must(e.AnswerOrAskBackAsAgent(ctx, aliceKey, "", qOwnerAns.ID, "Still main", false, "", false))(t)
+		if rep2.State != "open" {
+			t.Fatalf("asking agent ended question on second reply: %+v", rep2)
+		}
+		ownerFinished := must(e.AnswerOrAskBack(ctx, alice, qOwnerAns.ID, "Owner decides main", false))(t)
+		if ownerFinished.State != "answered" || deref(ownerFinished.Answer) != "Owner decides main" {
+			t.Fatalf("asker owner could not answer issue question after reply: %+v", ownerFinished)
+		}
+
+		// Carol asking back after Bob's holding session asked back does not trigger Bob's 10-minute reminder.
+		isRemind := e.issue("Holder reminder multi", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, bobKey, isRemind.ID, ClaimInput{}))(t)
+		must(0, e.NoteWakeWrote(ctx, bobWake, WakeWroteInput{SessionID: "b-hold", Repo: repo, TaskID: isRemind.Key, Claim: true}))(t)
+		qRemind := must(e.AskQuestion(ctx, aliceKey, isRemind.ID, QuestionInput{Body: "Holder check?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)
+		e.sql(`UPDATE notifications SET read_at = ? WHERE user_id IN (?, ?) AND read_at IS NULL`, qRemind.CreatedAt, bob.UserID, bobKey.UserID)
+		e.waiting.dropOwners(bob.UserID)
+		remindClock := time.UnixMilli(qRemind.CreatedAt + 1000)
+		e.clock = func() time.Time { return remindClock }
+		must(e.AnswerOrAskBackAsAgent(ctx, bobKey, "", qRemind.ID, "Bob asks back", false, "", true))(t)
+		must(0, e.NoteWakeWrote(ctx, bobWake, WakeWroteInput{SessionID: "b-hold", Repo: repo, QuestionID: qRemind.ID}))(t)
+		must(e.AnswerOrAskBackAsAgent(ctx, carolKey, "", qRemind.ID, "Carol asks back later", false, "", true))(t)
+		remindClock = remindClock.Add(11 * time.Minute)
+		e.RecordCall(ctx, bobKey, Call{Action: "get_task", Client: "test 1.0"})
+		remPoll := must(e.PollWake(ctx, bobWake, WakePollInput{SessionID: "b-hold", Repo: repo, WaitSeconds: ptr(int64(0))}))(t)
+		if remPoll.Count != 0 {
+			t.Fatalf("Carol's ask-back triggered Bob's holding session reminder (or unexpected item): %+v", remPoll.Items)
+		}
+		repRemind := must(e.AnswerOrAskBackAsAgent(ctx, aliceKey, "", qRemind.ID, "Alice replies", false, "", false))(t)
+		e.sql(`UPDATE question_texts SET created_at = ? WHERE id = ?`, qRemind.CreatedAt+2000, repRemind.Texts[len(repRemind.Texts)-1].ID)
+		e.waiting.dropOwners(bob.UserID)
+		remPoll2 := must(e.PollWake(ctx, bobWake, WakePollInput{SessionID: "b-hold", Repo: repo, WaitSeconds: ptr(int64(0))}))(t)
+		if !slices.ContainsFunc(remPoll2.Items, func(it WakeItem) bool { return it.ID == qRemind.ID }) {
+			t.Fatalf("asking side reply did not wake Bob's holding session: remPoll=%+v remPoll2=%+v", remPoll.Items, remPoll2.Items)
+		}
+		must(e.AnswerOrAskBack(ctx, bob, qRemind.ID, "Done", false))(t)
 
 		// Withdraw ends it for all, tells each receiver, and keeps written texts.
 		qW := must(e.AskProjectQuestion(ctx, aliceKey, e.p.ID, QuestionInput{Body: "Cancel me?", ToUserIDs: []string{bob.UserID, carol.UserID}}))(t)

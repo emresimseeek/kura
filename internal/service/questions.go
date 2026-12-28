@@ -132,8 +132,8 @@ func resolveQuestionTargets(ctx context.Context, q *store.Q, p Project, in Quest
 		ownerID, label, err := resolveQuestionTargetWithLabel(ctx, q, p, id, allowProgram)
 		if err != nil {
 			if len(in.ToUserIDs) > 1 {
-				if _, code, msg := StatusOf(err); code == "invalid" {
-					return nil, nil, invalid(label + ": " + msg)
+				if status, code, msg := StatusOf(err); code == "invalid" {
+					return nil, nil, fail(status, code, label+": "+msg)
 				}
 			}
 			return nil, nil, err
@@ -667,16 +667,13 @@ func mayAnswerOrReply(ctx context.Context, q *store.Q, a Actor, p Project, is *I
 	}
 	if hasExplicitReceivers(x) {
 		if !toPerson && x.Kind == kindQuestion {
-			hasAB, err := hasAskBackText(ctx, q, x)
-			if err != nil {
-				return false, err
-			}
 			if x.AskedBy != nil && *x.AskedBy != "" {
 				if same, err := sameAgent(ctx, q, a.UserID, *x.AskedBy); err != nil {
 					return false, err
 				} else if same {
-					if !hasAB {
-						return false, nil
+					hasAB, err := hasAskBackText(ctx, q, x)
+					if err != nil || !hasAB {
+						return false, err
 					}
 					if a.JobID == "" {
 						return a.agentType == agentProgram, nil
@@ -684,16 +681,20 @@ func mayAnswerOrReply(ctx context.Context, q *store.Q, a Actor, p Project, is *I
 					return callerHasActiveJobInProject(ctx, q, a, p.ID)
 				}
 			}
-			if hasAB {
-				askerOwner, receivers, err := questionParties(ctx, q, x)
+			askerOwner, receivers, err := questionParties(ctx, q, x)
+			if err != nil {
+				return false, err
+			}
+			callerOwner, err := userHumanOwner(ctx, q, a.UserID)
+			if err != nil {
+				return false, err
+			}
+			if askerOwner != "" && callerOwner == askerOwner && !slices.Contains(receivers, askerOwner) {
+				hasPending, err := hasUnansweredAskBackText(ctx, q, x)
 				if err != nil {
 					return false, err
 				}
-				callerOwner, err := userHumanOwner(ctx, q, a.UserID)
-				if err != nil {
-					return false, err
-				}
-				if askerOwner != "" && callerOwner == askerOwner && !slices.Contains(receivers, askerOwner) {
+				if hasPending {
 					return isOwnerDirectCaller(ctx, q, a, p.ID)
 				}
 			}
@@ -811,7 +812,7 @@ func repliesForAsker(ctx context.Context, q *store.Q, a Actor, x Question) (bool
 		if err != nil || caller != askerOwner {
 			return false, err
 		}
-		return hasAskBackText(ctx, q, x)
+		return hasUnansweredAskBackText(ctx, q, x)
 	}
 	if x.State != "open" || !x.WaitsForAsker || x.AskedBy == nil || *x.AskedBy == "" {
 		return false, nil
@@ -969,7 +970,15 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 		if x.State == "answered" && x.AnsweredBy != nil {
 			var prevKind string
 			if err := q.Get(ctx, &prevKind, `SELECT kind FROM users WHERE id = ?`, *x.AnsweredBy); err == nil && prevKind == "agent" {
-				correction = true
+				if multi {
+					prevOwner, err := userHumanOwner(ctx, q, *x.AnsweredBy)
+					if err != nil {
+						return err
+					}
+					correction = prevOwner != "" && prevOwner == a.UserID
+				} else {
+					correction = true
+				}
 			}
 		}
 		if !correction {

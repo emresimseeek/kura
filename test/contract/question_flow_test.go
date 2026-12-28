@@ -216,4 +216,14 @@ func TestQuestionWithSeveralReceivers(t *testing.T) {
 	if len(objects(mcpQ["receivers"])) != 2 {
 		t.Errorf("MCP multi receivers = %+v, want 2", mcpQ["receivers"])
 	}
+
+	// MCP refusal for a list by name names the inaccessible member as written, never an internal ID.
+	priv := w.newProject(t, obj{"visibility": "private"})
+	w.admin.must(t, "PUT", "/projects/"+str(priv, "id")+"/members/"+ada.id, obj{"role": "member"})
+	w.admin.must(t, "PUT", "/projects/"+str(priv, "id")+"/members/"+asker.id, obj{"role": "member"})
+	w.admin.must(t, "PUT", "/projects/"+str(priv, "id")+"/members/"+ben.id, obj{"role": "member"})
+	refusal := a.refused(t, "invalid", "ask_question", obj{"project": str(priv, "key"), "question": "Hidden?", "to": []string{"Example " + ben.name, "Example " + cleo.name}})
+	if !strings.Contains(refusal, "Example "+cleo.name) || strings.Contains(refusal, cleo.id) {
+		t.Errorf("MCP refusal should name written receiver and omit ID, got: %q", refusal)
+	}
 }

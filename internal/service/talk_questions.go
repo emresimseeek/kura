@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/store"
@@ -19,8 +20,8 @@ const talkQuestionOwnerJoins = `
 
 // talkQuestionVisibleSQL holds when a linked question still belongs in its chat:
 // either standalone in the same project, or on a live issue in the same project,
-// and directed only to the asking agent's owner (never multiple receivers or someone else).
-var talkQuestionVisibleSQL = `((x.issue_id IS NULL AND x.project_id = tq.project_id) OR (i.deleted_at IS NULL AND i.project_id = tq.project_id)) AND (NOT ` + questionHasReceiversSQL("x") + ` AND (x.to_user IS NULL OR x.to_user = ow.id))`
+// with no named receivers or with the asking agent's owner among them.
+var talkQuestionVisibleSQL = `((x.issue_id IS NULL AND x.project_id = tq.project_id) OR (i.deleted_at IS NULL AND i.project_id = tq.project_id)) AND ((NOT ` + questionHasReceiversSQL("x") + ` AND x.to_user IS NULL) OR ` + questionMatchesReceiverSQL("x", "ow.id") + `)`
 
 func prefixedColumns(alias, cols string) string {
 	parts := strings.Split(cols, ",")
@@ -58,7 +59,7 @@ func chooseQuestionTalkAgent(ctx context.Context, q *store.Q, p Project, is *Iss
 		return "", false, err
 	}
 	receivers := questionReceivers(x)
-	if hasExplicitReceivers(x) || (len(receivers) == 1 && receivers[0] != owner) {
+	if len(receivers) > 0 && !slices.Contains(receivers, owner) {
 		return "", false, nil
 	}
 	target := askedMain
