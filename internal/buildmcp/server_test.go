@@ -54,18 +54,22 @@ func TestBuildMCPTools(t *testing.T) {
 					Message: "still running; call build_wait",
 				})
 			case "build_wait":
-				code := 0
 				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{
-					OK: true, BuildID: req.BuildID, State: "done", ExitCode: &code, OutputTail: "PASS", TotalLines: 1,
+					OK: true, BuildID: req.BuildID, State: "running", StillRunning: true,
+					WaitReason: buildproto.WaitCleaningDisk, Message: "build waits until the builder has cleaned its disk after 20s",
 				})
 			case "build_output":
 				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{
-					OK: true, BuildID: req.BuildID, State: "done", From: 1, TotalLines: 10, NextFrom: 2, Truncated: true,
-					Lines: []string{"PASS"}, Message: "output capped; call build_output with from=2",
+					OK: true, BuildID: req.BuildID, State: "running", StillRunning: true, WaitReason: buildproto.WaitCleaningDisk,
+					From: 1, TotalLines: 10, NextFrom: 2, Truncated: true,
+					Lines: []string{"PASS"}, Message: "waits until the builder has cleaned its disk; output capped; call build_output with from=2",
 				})
 			case "build_queue":
 				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{
-					OK: true, BuildPlaces: 2, Queue: []buildproto.QueueEntry{{ID: "b-1", IssueKey: "KUR-1", State: "running", Position: 0}},
+					OK: true, BuildPlaces: 2, Queue: []buildproto.QueueEntry{{
+						ID: "b-1", IssueKey: "KUR-1", State: "running", Position: 0,
+						WaitReason: buildproto.WaitCleaningDisk, Message: "waits until the builder has cleaned its disk",
+					}},
 				})
 			}
 			c.Close()
@@ -101,16 +105,24 @@ func TestBuildMCPTools(t *testing.T) {
 	if err != nil || resWait.IsError {
 		t.Fatalf("build_wait failed: res=%+v err=%v", resWait, err)
 	}
+	rawWait, _ := json.Marshal(resWait.StructuredContent)
+	if !strings.Contains(string(rawWait), `"wait_reason":"cleaning_disk"`) {
+		t.Fatalf("unexpected build_wait result: %s", rawWait)
+	}
 	res2, err := sess.CallTool(ctx, &sdk.CallToolParams{Name: "build_output", Arguments: map[string]any{"id": "b-1"}})
 	if err != nil || res2.IsError {
 		t.Fatalf("build_output failed: res=%+v err=%v", res2, err)
 	}
 	raw2, _ := json.Marshal(res2.StructuredContent)
-	if !strings.Contains(string(raw2), `"next_from":2`) || !strings.Contains(string(raw2), `"truncated":true`) {
+	if !strings.Contains(string(raw2), `"next_from":2`) || !strings.Contains(string(raw2), `"truncated":true`) || !strings.Contains(string(raw2), `"wait_reason":"cleaning_disk"`) {
 		t.Fatalf("unexpected build_output result: %s", raw2)
 	}
 	res3, err := sess.CallTool(ctx, &sdk.CallToolParams{Name: "build_queue"})
 	if err != nil || res3.IsError {
 		t.Fatalf("build_queue failed: res=%+v err=%v", res3, err)
+	}
+	raw3, _ := json.Marshal(res3.StructuredContent)
+	if !strings.Contains(string(raw3), `"wait_reason":"cleaning_disk"`) || !strings.Contains(string(raw3), "cleaned its disk") {
+		t.Fatalf("unexpected build_queue result: %s", raw3)
 	}
 }

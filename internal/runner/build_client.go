@@ -239,6 +239,7 @@ type workerRunParams struct {
 	Deleted    []string
 	PreEntries map[string]repo.TreeEntry
 	OnOutput   func([]byte)
+	OnWait     func(string)
 }
 
 type syncFileRef struct {
@@ -420,6 +421,13 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 		backDel   []string
 		backBytes int64
 	)
+	lastWait := ""
+	setWait := func(reason string) {
+		if p.OnWait != nil && reason != lastWait {
+			lastWait = reason
+			p.OnWait(reason)
+		}
+	}
 	for {
 		var m buildproto.WorkerMsg
 		if err := buildproto.ReadFrame(conn, &m); err != nil {
@@ -429,10 +437,14 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 			return res, err
 		}
 		switch m.Type {
+		case buildproto.MsgStatus:
+			setWait(m.WaitReason)
 		case buildproto.MsgNeedFull:
+			setWait("")
 			res.NeedFull = true
 			return res, nil
 		case buildproto.MsgOutput:
+			setWait("")
 			if p.OnOutput != nil && len(m.Data) > 0 {
 				p.OnOutput(m.Data)
 			}
@@ -498,8 +510,10 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 				}
 			}
 		case buildproto.MsgError:
+			setWait("")
 			return res, errors.New(m.Error)
 		case buildproto.MsgDone:
+			setWait("")
 			res.ExitCode = m.ExitCode
 			res.DurationMS = m.DurationMS
 			res.TimedOut = m.TimedOut
@@ -598,17 +612,24 @@ applyBack:
 func earlyReply(conn net.Conn, res *workerRunResult, err *error) bool {
 	_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
 	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
-	var m buildproto.WorkerMsg
-	if buildproto.ReadFrame(conn, &m) != nil {
-		return false
-	}
-	switch m.Type {
-	case buildproto.MsgNeedFull:
-		res.NeedFull = true
-		return true
-	case buildproto.MsgError:
-		if m.Error != "" {
-			*err = errors.New(m.Error)
+	for range 16 {
+		var m buildproto.WorkerMsg
+		if buildproto.ReadFrame(conn, &m) != nil {
+			return false
+		}
+		switch m.Type {
+		case buildproto.MsgStatus:
+			continue
+		case buildproto.MsgNeedFull:
+			res.NeedFull = true
+			return true
+		case buildproto.MsgError:
+			if m.Error != "" {
+				*err = errors.New(m.Error)
+			}
+			return false
+		default:
+			return false
 		}
 	}
 	return false

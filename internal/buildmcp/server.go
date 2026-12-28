@@ -108,6 +108,9 @@ func runResultMap(resp buildproto.JobRPCResponse, requested, maxWait int) map[st
 	if resp.Position > 0 {
 		out["position"] = resp.Position
 	}
+	if resp.WaitReason != "" {
+		out["wait_reason"] = resp.WaitReason
+	}
 	msg := resp.Message
 	if resp.StillRunning {
 		out["max_wait_seconds"] = maxWait
@@ -245,6 +248,9 @@ func NewServer(version string, c Client) *sdk.Server {
 		}
 		if resp.NextFrom > 0 {
 			out["next_from"] = resp.NextFrom
+		}
+		if resp.WaitReason != "" {
+			out["wait_reason"] = resp.WaitReason
 		}
 		if resp.Message != "" {
 			out["message"] = resp.Message

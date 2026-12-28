@@ -205,7 +205,7 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 	// Like a build: nothing starts in a copy that is being cleaned or removed.
 	waitCtx, waitCancel := context.WithTimeout(parentCtx, time.Minute)
 	defer waitCancel()
-	if err := w.waitIfDrainingOrRemoving(waitCtx, req.ID, buildproto.BuildCopyRef{ProjectID: req.ProjectID, WorkKey: req.WorkKey}); err != nil {
+	if err := w.waitIfDrainingOrRemoving(waitCtx, req.ID, buildproto.BuildCopyRef{ProjectID: req.ProjectID, WorkKey: req.WorkKey}, true, nil); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = errors.New("the builder was still cleaning its disk; try again")
 		}
@@ -216,6 +216,7 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 	defer func() {
 		w.mu.Lock()
 		delete(w.starting, req.ID)
+		delete(w.startingApps, req.ID)
 		w.mu.Unlock()
 		w.maybeDrainClean(parentCtx)
 	}()
@@ -288,6 +289,7 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 	ar := &activeRun{projectID: req.ProjectID, workKey: req.WorkKey, runToken: runToken, tmpDir: appTmpDir, cancel: cancel}
 	w.mu.Lock()
 	delete(w.starting, req.ID)
+	delete(w.startingApps, req.ID)
 	w.apps[req.ID] = ar
 	w.mu.Unlock()
 	defer func() {
@@ -296,6 +298,7 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 		delete(w.apps, req.ID)
 		w.mu.Unlock()
 		w.reapOrphans()
+		w.maybeCleanDeferred(parentCtx)
 	}()
 
 	received, err := w.receiveSync(conn, copyRoot)
@@ -603,6 +606,7 @@ func (w *Worker) handleBrowserSession(parentCtx context.Context, conn net.Conn, 
 		delete(w.browsers, req.ID)
 		w.mu.Unlock()
 		w.reapOrphans()
+		w.maybeCleanDeferred(parentCtx)
 	}()
 
 	execHelper := ""

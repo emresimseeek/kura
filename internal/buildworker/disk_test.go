@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -658,4 +659,293 @@ func TestRefusedLowSpaceRunSendsErrorWhileSyncFramesArrive(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestKeptAppAndBrowserDoNotHoldBackBuilds(t *testing.T) {
+	setupWorker := func(t *testing.T, startLoop bool, setup func(*Worker)) (*Worker, string, string, *atomic.Int64) {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "work")
+		sock := shortSockPath(t)
+		now := time.Unix(1_700_000_000, 0)
+		ready := make(chan struct{})
+		w, err := New(Options{
+			Dir:              dir,
+			Socket:           sock,
+			BuildDiskLimitGB: 1,
+			BuildCopyHours:   24,
+			DiskInterval:     time.Hour,
+			Unconfined:       runtime.GOOS != "linux",
+			Now:              func() time.Time { return now },
+			Ready:            ready,
+			Statfs:           func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var unitSize atomic.Int64
+		unitSize.Store(600 << 20) // 2 units = 1200 MiB > 1024 MiB limit (target ~819 MiB)
+		var firstWalkOnce sync.Once
+		firstWalk := make(chan struct{})
+		w.sizeFn = func(_ context.Context, root string) int64 {
+			firstWalkOnce.Do(func() { close(firstWalk) })
+			scale := unitSize.Load()
+			var n int64
+			_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+				if err != nil || d.Type()&os.ModeSymlink != 0 || d.IsDir() {
+					return nil
+				}
+				if strings.HasSuffix(p, "unit.bin") {
+					n += scale
+				}
+				return nil
+			})
+			return n
+		}
+		pDir := filepath.Join(dir, "projects", "proj-a")
+		makeFile(t, filepath.Join(pDir, "builds", "APP-1", "unit.bin"), 1)
+		makeFile(t, filepath.Join(pDir, ".cache", "go-build", "unit.bin"), 1)
+		w.diskMeta.ProjectUsed["proj-a"] = now.Add(-1 * time.Hour).UnixMilli()
+		w.diskMeta.CopyUsed[copyKey("proj-a", "APP-1")] = now.Add(-1 * time.Hour).UnixMilli()
+		w.applyLimits(1, 24, 5, true, []buildproto.BuildCopyRef{{ProjectID: "proj-a", WorkKey: "APP-1"}})
+		if setup != nil {
+			w.mu.Lock()
+			setup(w)
+			w.mu.Unlock()
+		}
+
+		if startLoop {
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- w.Run(ctx) }()
+			<-ready
+			<-firstWalk
+			w.cleanMu.Lock()
+			w.cleanMu.Unlock()
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
+		}
+		return w, sock, pDir, &unitSize
+	}
+
+	runBuild := func(t *testing.T, sock, id, projectID, workKey string) (buildproto.WorkerMsg, []string) {
+		t.Helper()
+		conn := dialWorker(t, sock)
+		defer conn.Close()
+		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+			Type:       buildproto.MsgRun,
+			Protocol:   buildproto.ProtocolVersion,
+			ID:         id,
+			ProjectID:  projectID,
+			WorkKey:    workKey,
+			Command:    "echo ok",
+			TimeoutSec: 30,
+			FullSync:   true,
+		})
+		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: id})
+		var reasons []string
+		for {
+			var m buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(conn, &m); err != nil {
+				t.Fatalf("read frame for %s: %v", id, err)
+			}
+			if m.Type == buildproto.MsgStatus {
+				reasons = append(reasons, m.WaitReason)
+				continue
+			}
+			if m.Type == buildproto.MsgDone || m.Type == buildproto.MsgError {
+				return m, reasons
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		add   func(w *Worker)
+		clear func(w *Worker)
+	}{
+		{
+			name: "kept_app",
+			add: func(w *Worker) {
+				w.apps["app-1"] = &activeRun{projectID: "proj-a", workKey: "APP-1", cancel: func() {}}
+			},
+			clear: func(w *Worker) { delete(w.apps, "app-1") },
+		},
+		{
+			name: "open_browser",
+			add: func(w *Worker) {
+				w.browsers["br-1"] = &activeBrowser{id: "br-1", projectID: "proj-a", workKey: "APP-1", cancel: func() {}}
+			},
+			clear: func(w *Worker) { delete(w.browsers, "br-1") },
+		},
+		{
+			name: "starting_app",
+			add: func(w *Worker) {
+				w.starting["app-start"] = buildproto.BuildCopyRef{ProjectID: "proj-a", WorkKey: "APP-1"}
+				w.startingApps["app-start"] = true
+			},
+			clear: func(w *Worker) {
+				delete(w.starting, "app-start")
+				delete(w.startingApps, "app-start")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, sock, pDir, _ := setupWorker(t, true, tc.add)
+
+			w.cleanVolume(context.Background(), buildproto.BuildCopyRef{}, cleanLimit)
+			if !pathExists(filepath.Join(pDir, ".cache", "go-build", "unit.bin")) {
+				t.Fatalf("%s: cache must stay protected while %s is active", tc.name, tc.name)
+			}
+			if !pathExists(filepath.Join(pDir, "builds", "APP-1", "unit.bin")) {
+				t.Fatalf("%s: copy must stay protected while %s is active", tc.name, tc.name)
+			}
+			w.mu.Lock()
+			draining, pending := w.drainForClean, w.cleanPending
+			w.mu.Unlock()
+			if draining {
+				t.Fatalf("%s: drainForClean must stay false", tc.name)
+			}
+			if !pending {
+				t.Fatalf("%s: cleanPending must be recorded", tc.name)
+			}
+
+			// A new build in the same project begins and finishes without waiting for the app/browser.
+			resp, reasons := runBuild(t, sock, "b-"+tc.name, "proj-a", "KUR-NEXT")
+			if resp.Type != buildproto.MsgDone || resp.ExitCode != 0 {
+				t.Fatalf("%s: expected build to succeed, got %+v", tc.name, resp)
+			}
+			if len(reasons) != 0 {
+				t.Fatalf("%s: build should not wait for disk cleanup, got wait reasons %v", tc.name, reasons)
+			}
+			if !pathExists(filepath.Join(pDir, ".cache", "go-build", "unit.bin")) {
+				t.Fatalf("%s: cache must still stay protected after build finishes", tc.name)
+			}
+
+			// Ending the app/browser cleans the deferred cache.
+			w.mu.Lock()
+			tc.clear(w)
+			w.mu.Unlock()
+			w.maybeCleanDeferred(context.Background())
+
+			if pathExists(filepath.Join(pDir, ".cache", "go-build", "unit.bin")) {
+				t.Fatalf("%s: expected deferred cache cleaned once %s ended", tc.name, tc.name)
+			}
+			w.mu.Lock()
+			stillPending := w.cleanPending
+			w.mu.Unlock()
+			if stillPending {
+				t.Fatalf("%s: expected cleanPending cleared after cleanup", tc.name)
+			}
+		})
+	}
+
+	t.Run("running_build_holds_back_and_reports_wait_reason", func(t *testing.T) {
+		w, sock, pDir, _ := setupWorker(t, true, func(w *Worker) {
+			w.active["run-1"] = &activeRun{projectID: "proj-a", workKey: "APP-1", cancel: func() {}}
+		})
+
+		w.cleanVolume(context.Background(), buildproto.BuildCopyRef{}, cleanLimit)
+		w.mu.Lock()
+		draining := w.drainForClean
+		w.mu.Unlock()
+		if !draining {
+			t.Fatal("expected drainForClean true while build is running")
+		}
+
+		conn := dialWorker(t, sock)
+		defer conn.Close()
+		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+			Type:       buildproto.MsgRun,
+			Protocol:   buildproto.ProtocolVersion,
+			ID:         "wait-1",
+			ProjectID:  "proj-b",
+			WorkKey:    "KUR-WAIT",
+			Command:    "echo after-clean",
+			TimeoutSec: 30,
+			FullSync:   true,
+		})
+		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: "wait-1"})
+
+		var first buildproto.WorkerMsg
+		if err := buildproto.ReadFrame(conn, &first); err != nil {
+			t.Fatalf("read first frame: %v", err)
+		}
+		if first.Type != buildproto.MsgStatus || first.WaitReason != buildproto.WaitCleaningDisk {
+			t.Fatalf("expected MsgStatus cleaning_disk, got %+v", first)
+		}
+
+		// End the blocking build and drain caches: waiting build receives clear status and completes.
+		w.mu.Lock()
+		delete(w.active, "run-1")
+		w.mu.Unlock()
+		w.maybeDrainClean(context.Background())
+
+		if pathExists(filepath.Join(pDir, ".cache", "go-build", "unit.bin")) {
+			t.Fatal("expected cache cleaned after blocking build ended")
+		}
+		sawCleared := false
+		var final buildproto.WorkerMsg
+		for {
+			var m buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(conn, &m); err != nil {
+				t.Fatalf("read frame: %v", err)
+			}
+			if m.Type == buildproto.MsgStatus && m.WaitReason == "" {
+				sawCleared = true
+				continue
+			}
+			if m.Type == buildproto.MsgDone || m.Type == buildproto.MsgError {
+				final = m
+				break
+			}
+		}
+		if !sawCleared {
+			t.Fatal("expected MsgStatus clearing wait_reason once cleanup finished")
+		}
+		if final.Type != buildproto.MsgDone || final.ExitCode != 0 {
+			t.Fatalf("expected waiting build to succeed, got %+v", final)
+		}
+	})
+
+	t.Run("clean_all_deferred_by_app_survives_limit_clean", func(t *testing.T) {
+		w, _, pDir, unitSize := setupWorker(t, false, func(w *Worker) {
+			w.apps["app-1"] = &activeRun{projectID: "proj-a", workKey: "APP-1", cancel: func() {}}
+		})
+
+		w.cleanVolume(context.Background(), buildproto.BuildCopyRef{}, cleanAll)
+		w.mu.Lock()
+		pending, mode := w.cleanPending, w.cleanPendingMode
+		w.mu.Unlock()
+		if !pending || mode != cleanAll {
+			t.Fatalf("expected cleanPending=true mode=cleanAll, got pending=%v mode=%v", pending, mode)
+		}
+
+		// Shrink apparent size below target so a cleanLimit pass finishes without needing more.
+		unitSize.Store(50 << 20)
+		w.cleanVolume(context.Background(), buildproto.BuildCopyRef{}, cleanLimit)
+		w.mu.Lock()
+		pending, mode = w.cleanPending, w.cleanPendingMode
+		w.mu.Unlock()
+		if !pending || mode != cleanAll {
+			t.Fatalf("expected cleanAll pending to survive cleanLimit, got pending=%v mode=%v", pending, mode)
+		}
+
+		unitSize.Store(600 << 20)
+		w.mu.Lock()
+		delete(w.apps, "app-1")
+		w.mu.Unlock()
+		w.maybeCleanDeferred(context.Background())
+
+		if pathExists(filepath.Join(pDir, ".cache", "go-build", "unit.bin")) {
+			t.Fatal("expected deferred cleanAll to remove cache once app ended")
+		}
+		w.mu.Lock()
+		pending = w.cleanPending
+		w.mu.Unlock()
+		if pending {
+			t.Fatal("expected cleanPending cleared after deferred cleanAll")
+		}
+	})
 }
