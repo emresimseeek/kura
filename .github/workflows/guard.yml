@@ -5,9 +5,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
-concurrency:
-  group: guard-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+# No concurrency group: a push and a new title come within seconds, and a canceled run
+# would stand beside the good one as a check that never passed.
 
 permissions:
   contents: read
