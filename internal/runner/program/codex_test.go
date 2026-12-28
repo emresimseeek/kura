@@ -493,3 +493,86 @@ func TestCodexToolInputCompactedAndRedacted(t *testing.T) {
 		t.Fatalf("unexpected fileChange body: %q", got[3].Body)
 	}
 }
+
+func TestCodexAlternatingParentAndChildThreads(t *testing.T) {
+	newSess := func(resumed bool, model string) *codexSession {
+		s := &codexSession{
+			events:       newEventStream(8),
+			resumed:      resumed,
+			currentModel: model,
+			ownTurns:     make(map[string]bool),
+			threadUsage:  make(map[string]codexThreadUsage),
+			usageByModel: make(map[usageKey]Usage),
+		}
+		s.id.Store("thr-parent")
+		return s
+	}
+
+	// Fresh session: alternating parent and child notifications must not look like compaction resets.
+	// parent 100000, child 1000, parent 101000, child 2000, parent 102000 => 104000 total (not 303000).
+	s1 := newSess(false, "gpt-a")
+	s1.turnStartCalled = true
+	s1.onNotify("turn/started", []byte(`{"threadId":"thr-parent","turn":{"id":"t1"}}`))
+	s1.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-parent","turnId":"t1","tokenUsage":{"total":{"inputTokens":100000,"outputTokens":0},"last":{"inputTokens":100000,"outputTokens":0}}}`))
+	s1.onNotify("turn/started", []byte(`{"threadId":"thr-child","turn":{"id":"ct1"}}`))
+	s1.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-child","turnId":"ct1","tokenUsage":{"total":{"inputTokens":1000,"outputTokens":0},"last":{"inputTokens":1000,"outputTokens":0}}}`))
+	s1.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-parent","turnId":"t1","tokenUsage":{"total":{"inputTokens":101000,"outputTokens":0},"last":{"inputTokens":1000,"outputTokens":0}}}`))
+	s1.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-child","turnId":"ct1","tokenUsage":{"total":{"inputTokens":2000,"outputTokens":0},"last":{"inputTokens":1000,"outputTokens":0}}}`))
+	s1.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-parent","turnId":"t1","tokenUsage":{"total":{"inputTokens":102000,"outputTokens":0},"last":{"inputTokens":1000,"outputTokens":0}}}`))
+	want1 := []Usage{{Model: "gpt-a", Input: 104000}}
+	if got := s1.UsageSnapshot(); !slices.Equal(got, want1) {
+		t.Fatalf("alternating fresh usage = %+v, want %+v", got, want1)
+	}
+	// Child turn/started must not overwrite parent activeTurnID or pollute ownTurns.
+	if s1.activeTurnID != "t1" || s1.ownTurns["ct1"] {
+		t.Fatalf("child turn/started polluted main state: activeTurnID=%q ownTurns=%+v", s1.activeTurnID, s1.ownTurns)
+	}
+
+	// Resumed parent: replayed parent baseline before turn/start counts 0, and child's first
+	// update counts tokenUsage.last (500/20), never total (1500/50). Compaction on child resets
+	// only the child baseline and does not affect the parent baseline.
+	s2 := newSess(true, "gpt-a")
+	s2.spec.Resume = "thr-parent"
+	s2.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-parent","turnId":"t1","tokenUsage":{"total":{"inputTokens":100000,"outputTokens":0},"last":{"inputTokens":1000,"outputTokens":0}}}`))
+	s2.turnStartCalled = true
+	s2.onNotify("turn/started", []byte(`{"threadId":"thr-parent","turn":{"id":"t2"}}`))
+	s2.onNotify("turn/started", []byte(`{"threadId":"thr-child","turn":{"id":"ct2"}}`))
+	s2.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-child","turnId":"ct2","tokenUsage":{"total":{"inputTokens":1500,"outputTokens":50},"last":{"inputTokens":500,"outputTokens":20}}}`))
+	s2.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-parent","turnId":"t2","tokenUsage":{"total":{"inputTokens":101200,"outputTokens":100},"last":{"inputTokens":1200,"outputTokens":100}}}`))
+	s2.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-child","turnId":"ct2","tokenUsage":{"total":{"inputTokens":300,"outputTokens":10},"last":{"inputTokens":300,"outputTokens":10}}}`))
+	s2.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-parent","turnId":"t2","tokenUsage":{"total":{"inputTokens":101500,"outputTokens":140},"last":{"inputTokens":300,"outputTokens":40}}}`))
+	want2 := []Usage{{Model: "gpt-a", Input: 2300, Output: 170}}
+	if got := s2.UsageSnapshot(); !slices.Equal(got, want2) {
+		t.Fatalf("alternating resumed usage = %+v, want %+v", got, want2)
+	}
+	if s2.activeTurnID != "t2" || s2.ownTurns["ct2"] {
+		t.Fatalf("child turn/started polluted resumed main state: activeTurnID=%q ownTurns=%+v", s2.activeTurnID, s2.ownTurns)
+	}
+}
+
+func TestCodexChildWithLargeFirstTotal(t *testing.T) {
+	s := &codexSession{
+		events:       newEventStream(8),
+		resumed:      false,
+		currentModel: "gpt-a",
+		ownTurns:     make(map[string]bool),
+		threadUsage:  make(map[string]codexThreadUsage),
+		usageByModel: make(map[usageKey]Usage),
+	}
+	s.id.Store("thr-parent")
+	s.turnStartCalled = true
+	s.onNotify("turn/started", []byte(`{"threadId":"thr-parent","turn":{"id":"t1"}}`))
+	s.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-parent","turnId":"t1","tokenUsage":{"total":{"inputTokens":100000,"outputTokens":2000},"last":{"inputTokens":100000,"outputTokens":2000}}}`))
+
+	// Forked child inherits the parent's lifetime rollout total; first update counts only last.
+	s.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-child-forked","turnId":"ct1","tokenUsage":{"total":{"inputTokens":100500,"outputTokens":2050},"last":{"inputTokens":500,"outputTokens":50}}}`))
+	s.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-child-forked","turnId":"ct1","tokenUsage":{"total":{"inputTokens":101200,"outputTokens":2090},"last":{"inputTokens":700,"outputTokens":40}}}`))
+
+	// Child update with tokenUsage.last missing falls back to tokenUsage.total.
+	s.onNotify("thread/tokenUsage/updated", []byte(`{"threadId":"thr-child-nolast","turnId":"ct2","tokenUsage":{"total":{"inputTokens":400,"outputTokens":10}}}`))
+
+	want := []Usage{{Model: "gpt-a", Input: 101600, Output: 2100}}
+	if got := s.UsageSnapshot(); !slices.Equal(got, want) {
+		t.Fatalf("usage with large first child total = %+v, want %+v", got, want)
+	}
+}

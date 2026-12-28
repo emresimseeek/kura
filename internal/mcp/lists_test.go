@@ -331,6 +331,130 @@ func TestSearchAndListByNumber(t *testing.T) {
 	})
 }
 
+func TestSearchOmitsRepeatedIDs(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		other := must(w.CreateProject(ctx, w.owner, w.ws, service.ProjectInput{Name: ptr("Other"), Key: ptr("OTH")}))(t)
+		task := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Lanternmark task"), Description: ptr("about lanternmark")}))(t)
+		page := must(w.CreatePage(ctx, w.owner, w.p.SpaceID, service.NewPageInput{Title: "Lanternmark page", Body: ptr("about lanternmark")}))(t)
+		otherTask := must(w.CreateIssue(ctx, w.owner, other.ID, service.IssueInput{Title: ptr("Lanternmark other")}))(t)
+		taskComment := must(w.AddComment(ctx, w.owner, task.ID, "", "lanternmark note on task", ""))(t)
+		pageComment := must(w.AddComment(ctx, w.owner, "", page.ID, "lanternmark note on page", ""))(t)
+		must(w.AddComment(ctx, w.owner, task.ID, "", "foldmark unique word", ""))(t)
+
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read"}})
+		hits := func(args map[string]any) []map[string]any {
+			t.Helper()
+			res, _ := callJSON(t, c, "search", args)
+			raw := res["results"].([]any)
+			out := make([]map[string]any, len(raw))
+			for i, item := range raw {
+				out[i] = item.(map[string]any)
+			}
+			return out
+		}
+		assertKeys := func(label string, got map[string]any, wantPresent map[string]any, wantAbsent ...string) {
+			t.Helper()
+			for k, want := range wantPresent {
+				if v, ok := got[k]; !ok || v != want {
+					t.Errorf("%s: %s = %v (present=%v), want %v (hit=%v)", label, k, v, ok, want, got)
+				}
+			}
+			for _, k := range wantAbsent {
+				if v, ok := got[k]; ok {
+					t.Errorf("%s: unexpected %s = %v (hit=%v)", label, k, v, got)
+				}
+			}
+		}
+
+		// Search in one project: task has key only (no UUID), page has page_id only (one UUID), no project_id.
+		scoped := hits(map[string]any{"query": "lanternmark", "project": "NOVA"})
+		if len(scoped) != 2 {
+			t.Fatalf("scoped search got %d hits, want 2: %v", len(scoped), scoped)
+		}
+		var taskHit, pageHit map[string]any
+		for _, h := range scoped {
+			switch h["kind"] {
+			case "task":
+				taskHit = h
+			case "page":
+				pageHit = h
+			}
+		}
+		if taskHit == nil || pageHit == nil {
+			t.Fatalf("scoped search missing task or page hit: %v", scoped)
+		}
+		assertKeys("scoped task", taskHit, map[string]any{"key": task.Key}, "id", "task_id", "page_id", "project_id")
+		assertKeys("scoped page", pageHit, map[string]any{"page_id": page.ID}, "id", "task_id", "key", "project_id")
+
+		// Results can be passed straight to get_task and get_page.
+		gotTask, _ := callJSON(t, c, "get_task", map[string]any{"task_id": taskHit["key"]})
+		if gotTask["key"] != task.Key {
+			t.Fatalf("get_task(hit.key) = %v, want %s", gotTask["key"], task.Key)
+		}
+		gotPage, _ := callJSON(t, c, "get_page", map[string]any{"page_id": pageHit["page_id"]})
+		if gotPage["id"] != page.ID {
+			t.Fatalf("get_page(hit.page_id) = %v, want %s", gotPage["id"], page.ID)
+		}
+
+		// Folded comment hit in one project keeps task shape without UUIDs.
+		folded := hits(map[string]any{"query": "foldmark", "project": "NOVA"})
+		if len(folded) != 1 {
+			t.Fatalf("folded search got %d hits, want 1: %v", len(folded), folded)
+		}
+		assertKeys("scoped folded task", folded[0], map[string]any{"kind": "task", "key": task.Key}, "id", "task_id", "page_id", "project_id")
+
+		// Comment hits in one project carry their own id plus key or page_id, no task_id or project_id.
+		scopedComments := hits(map[string]any{"query": "lanternmark", "project": "NOVA", "kind": "comment"})
+		if len(scopedComments) != 2 {
+			t.Fatalf("scoped comment search got %d hits, want 2: %v", len(scopedComments), scopedComments)
+		}
+		var taskCommentHit, pageCommentHit map[string]any
+		for _, h := range scopedComments {
+			switch h["id"] {
+			case taskComment.ID:
+				taskCommentHit = h
+			case pageComment.ID:
+				pageCommentHit = h
+			}
+		}
+		if taskCommentHit == nil || pageCommentHit == nil {
+			t.Fatalf("scoped comment search missing expected comments: %v", scopedComments)
+		}
+		assertKeys("scoped task comment", taskCommentHit, map[string]any{"kind": "comment", "id": taskComment.ID, "key": task.Key}, "task_id", "page_id", "project_id")
+		assertKeys("scoped page comment", pageCommentHit, map[string]any{"kind": "comment", "id": pageComment.ID, "page_id": page.ID}, "task_id", "key", "project_id")
+
+		// Search across workspace keeps project_id on all three kinds, still omitting repeated IDs.
+		wide := hits(map[string]any{"query": "lanternmark"})
+		if len(wide) != 3 {
+			t.Fatalf("workspace search got %d hits, want 3: %v", len(wide), wide)
+		}
+		byKindKey := map[string]map[string]any{}
+		for _, h := range wide {
+			if h["kind"] == "page" {
+				byKindKey["page"] = h
+			} else {
+				byKindKey[h["key"].(string)] = h
+			}
+		}
+		assertKeys("wide task", byKindKey[task.Key], map[string]any{"kind": "task", "key": task.Key, "project_id": w.p.ID}, "id", "task_id", "page_id")
+		assertKeys("wide other task", byKindKey[otherTask.Key], map[string]any{"kind": "task", "key": otherTask.Key, "project_id": other.ID}, "id", "task_id", "page_id")
+		assertKeys("wide page", byKindKey["page"], map[string]any{"kind": "page", "page_id": page.ID, "project_id": w.p.ID}, "id", "task_id", "key")
+
+		wideComments := hits(map[string]any{"query": "lanternmark", "kind": "comment"})
+		if len(wideComments) != 2 {
+			t.Fatalf("workspace comment search got %d hits, want 2: %v", len(wideComments), wideComments)
+		}
+		for _, h := range wideComments {
+			if h["id"] == taskComment.ID {
+				assertKeys("wide task comment", h, map[string]any{"kind": "comment", "id": taskComment.ID, "key": task.Key, "project_id": w.p.ID}, "task_id", "page_id")
+			} else {
+				assertKeys("wide page comment", h, map[string]any{"kind": "comment", "id": pageComment.ID, "page_id": page.ID, "project_id": w.p.ID}, "task_id", "key")
+			}
+		}
+	})
+}
+
 func TestSearchTotalCapAndCut(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		ctx := t.Context()

@@ -312,7 +312,9 @@ and [Review and merge tools](#review-and-merge-tools).
   `filter` starts from a filter that somebody saved in the web app. Pass `outline: true` when only `key`, `title`, `status`, and `assignee` are needed (`assignee_id` stays only on name collisions).
 - `search` gives the sentence that matched as `passage`, with the words in `**`. An asterisk of the text itself has
   a backslash. Often that is enough to know which result to open. It is missing when only the title matched.
-  Each task or page appears once (comment matches fold in with the comment's `passage`; `kind=comment` keeps
+  A task hit carries `key` (no `id` or `task_id`), a page hit carries `page_id` (no `id`), a comment hit carries
+  its own `id` with the `key` or `page_id` of where it stands, and `project_id` is included only when `project` is
+  omitted. Each task or page appears once (comment matches fold in with the comment's `passage`; `kind=comment` keeps
   comments, at most one per task or page). Results put key/number hits first, then title matches, open before
   finished, newer first, and replaced pages last. It takes `limit` (default 10, max 200) and `offset`, and
   returns `total` as a number up to `1000` or `"1000+"` above it. When exact matches total fewer than 10,

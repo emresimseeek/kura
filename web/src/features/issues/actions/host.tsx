@@ -19,6 +19,7 @@ import { RemindMenu } from "@/features/planning/remind";
 import { useWorkspace } from "@/features/shell";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
+import { trackActivity } from "@/lib/activity";
 import { copyText } from "@/lib/clipboard";
 import { errorMessage } from "@/lib/errors";
 import { lazyPart } from "@/lib/lazy-part";
@@ -144,9 +145,11 @@ export function IssueActionHost() {
       case "copyBranch":
         return void copy(branchName(first), t("issues.action.branchCopied"));
       case "copyMarkdown": {
-        const text = queryClient
-          .fetchQuery(issueQuery(workspace.id, first.id))
-          .then(async (issue) => issueMarkdown(issue, await resolveShortLink(issuePath(issue))));
+        const text = trackActivity(
+          queryClient
+            .fetchQuery(issueQuery(workspace.id, first.id))
+            .then(async (issue) => issueMarkdown(issue, await resolveShortLink(issuePath(issue)))),
+        );
         return void copy(text, t("issues.action.markdownCopied"));
       }
     }
