@@ -56,15 +56,15 @@ func TestListPaginationEdges(t *testing.T) {
 		for _, target := range []struct {
 			name, issueID, pageID string
 		}{{"issue", issue.ID, ""}, {"page", "", page.ID}} {
-			full := must(e.CommentsPage(ctx, e.owner, target.issueID, target.pageID, 3, 0))(t)
+			full := must(e.CommentsPage(ctx, e.owner, target.issueID, target.pageID, 3, 0, CommentFilter{}))(t)
 			if len(full.Items) != 3 || full.Total != 3 {
 				t.Fatalf("%s comments 3/3: len=%d total=%d", target.name, len(full.Items), full.Total)
 			}
-			part := must(e.CommentsPage(ctx, e.owner, target.issueID, target.pageID, 2, 0))(t)
+			part := must(e.CommentsPage(ctx, e.owner, target.issueID, target.pageID, 2, 0, CommentFilter{}))(t)
 			if len(part.Items) != 2 || part.Total != 3 {
 				t.Fatalf("%s comments 2/3: len=%d total=%d", target.name, len(part.Items), part.Total)
 			}
-			rest := must(e.CommentsPage(ctx, e.owner, target.issueID, target.pageID, 2, 2))(t)
+			rest := must(e.CommentsPage(ctx, e.owner, target.issueID, target.pageID, 2, 2, CommentFilter{}))(t)
 			if len(rest.Items) != 1 || rest.Total != 3 {
 				t.Fatalf("%s comments tail: len=%d total=%d", target.name, len(rest.Items), rest.Total)
 			}
@@ -217,6 +217,94 @@ func TestAgentMarksNotificationsRead(t *testing.T) {
 		}
 		if n := must(e.Notifications(ctx, actorA, NotificationQuery{Unread: true}))(t).Unread; n != 0 {
 			t.Fatalf("botA unread=%d, want 0", n)
+		}
+	})
+}
+
+func TestCommentsOrderAndSince(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		issue := e.issue("Threaded", IssueInput{})
+		page := must(e.CreatePage(ctx, e.owner, e.p.SpaceID, NewPageInput{Title: "Threaded Page"}))(t)
+
+		for _, target := range []struct {
+			name, issueID, pageID string
+		}{{"issue", issue.ID, ""}, {"page", "", page.ID}} {
+			ids := make([]string, 5)
+			for i := range 5 {
+				cm := must(e.AddComment(ctx, e.owner, target.issueID, target.pageID, fmt.Sprintf("m%d", i), ""))(t)
+				ids[i] = cm.ID
+			}
+			// Give comments 0 and 1 time 1000, comments 2 and 3 time 2000 (tie), comment 4 time 3000.
+			times := []int64{1000, 1000, 2000, 2000, 3000}
+			for i, id := range ids {
+				e.sql(`UPDATE comments SET created_at = ? WHERE id = ?`, times[i], id)
+			}
+
+			asc := must(e.CommentsFiltered(ctx, e.owner, target.issueID, target.pageID, CommentFilter{Order: "asc"}))(t)
+			desc := must(e.CommentsFiltered(ctx, e.owner, target.issueID, target.pageID, CommentFilter{Order: "desc"}))(t)
+			if len(asc) != 5 || len(desc) != 5 {
+				t.Fatalf("%s len asc=%d desc=%d", target.name, len(asc), len(desc))
+			}
+			// desc must be the exact reverse of asc, including tied created_at rows.
+			for i := range 5 {
+				if asc[i].ID != desc[4-i].ID {
+					t.Fatalf("%s desc[%d]=%s != asc[%d]=%s", target.name, i, desc[i].ID, 4-i, asc[4-i].ID)
+				}
+			}
+
+			// Walk both orders page by page with limit 2; each comment appears exactly once.
+			for _, order := range []string{"asc", "desc"} {
+				want := asc
+				if order == "desc" {
+					want = desc
+				}
+				var seen []string
+				for offset := 0; ; {
+					pg := must(e.CommentsPage(ctx, e.owner, target.issueID, target.pageID, 2, offset, CommentFilter{Order: order}))(t)
+					if pg.Total != 5 {
+						t.Fatalf("%s %s offset=%d total=%d, want 5", target.name, order, offset, pg.Total)
+					}
+					for _, cm := range pg.Items {
+						seen = append(seen, cm.ID)
+					}
+					offset += len(pg.Items)
+					if offset >= pg.Total || len(pg.Items) == 0 {
+						break
+					}
+				}
+				if len(seen) != 5 {
+					t.Fatalf("%s %s saw %d comments, want 5", target.name, order, len(seen))
+				}
+				for i := range 5 {
+					if seen[i] != want[i].ID {
+						t.Fatalf("%s %s seen[%d]=%s != want=%s", target.name, order, i, seen[i], want[i].ID)
+					}
+				}
+			}
+
+			// since filters inclusively and total counts only matching comments (even past end).
+			s1 := must(e.CommentsPage(ctx, e.owner, target.issueID, target.pageID, 2, 0, CommentFilter{Order: "desc", Since: 2000}))(t)
+			if s1.Total != 3 || len(s1.Items) != 2 || s1.Items[0].ID != desc[0].ID || s1.Items[1].ID != desc[1].ID {
+				t.Fatalf("%s since page 0: total=%d len=%d", target.name, s1.Total, len(s1.Items))
+			}
+			s2 := must(e.CommentsPage(ctx, e.owner, target.issueID, target.pageID, 2, 2, CommentFilter{Order: "desc", Since: 2000}))(t)
+			if s2.Total != 3 || len(s2.Items) != 1 || s2.Items[0].ID != desc[2].ID {
+				t.Fatalf("%s since page 2: total=%d len=%d", target.name, s2.Total, len(s2.Items))
+			}
+			sPast := must(e.CommentsPage(ctx, e.owner, target.issueID, target.pageID, 2, 5, CommentFilter{Order: "desc", Since: 2000}))(t)
+			if sPast.Total != 3 || len(sPast.Items) != 0 {
+				t.Fatalf("%s since past end: total=%d len=%d", target.name, sPast.Total, len(sPast.Items))
+			}
+
+			// Invalid order is refused naming asc and desc.
+			_, err := e.CommentsFiltered(ctx, e.owner, target.issueID, target.pageID, CommentFilter{Order: "sideways"})
+			e.refused(err, "invalid")
+			if err == nil || err.Error() != "order must be asc or desc" {
+				t.Fatalf("%s invalid order err = %v", target.name, err)
+			}
+			_, err = e.CommentsPage(ctx, e.owner, target.issueID, target.pageID, 10, 0, CommentFilter{Order: "sideways"})
+			e.refused(err, "invalid")
 		}
 	})
 }
