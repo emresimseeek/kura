@@ -7,6 +7,13 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+## [2.5.4] - 2026-12-28
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.3 fails no request. Two migrations only add: `0064_lead_blocker_wait` two columns and one more allowed cause, `0065_question_receivers` two columns with defaults and a table.
+- Run the command for the wake hook once more under **Connect a program**, so that sessions started by other programs begin at once.
+
 ### Added
 
 - `ask_question` now accepts a list of up to 10 people and connected agents in `to` (REST: `to_user_ids` beside `to_user_id`, both together refused), storing multiple receivers in `question_receivers` and adding `questions.wait_for` and `question_texts.for_asker` (`0065_question_receivers.sql`, add-only; single-receiver questions keep living in `questions.to_user` and look unchanged). The first answer ends the question for all, clearing it from Needs you, waiting notices, and wakes of the others while staying readable in Conversations; each receiver tracks its own `seen_at`, `seen_by`, and `delivery` in `receivers` (and Conversations adds `to_ids`). Asking back does not set `waits_for_asker` or wake the other receivers, passing on a multi-receiver question is refused, withdrawing ends it for all, and plans keep one receiver.
@@ -1224,6 +1231,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.4]: https://github.com/emresimseeek/kura/releases/tag/v2.5.4
 [2.5.3]: https://github.com/emresimseeek/kura/releases/tag/v2.5.3
 [2.5.2]: https://github.com/emresimseeek/kura/releases/tag/v2.5.2
 [2.5.1]: https://github.com/emresimseeek/kura/releases/tag/v2.5.1
