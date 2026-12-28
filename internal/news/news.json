@@ -1,5 +1,27 @@
 [
   {
+    "version": "2.5.2",
+    "date": "2026-12-28",
+    "title": {
+      "en": "Who is connected, and does a message reach them",
+      "tr": "Kim bağlı, mesaj ona ulaşıyor mu"
+    },
+    "lines": {
+      "en": [
+        "The page with the agents of a workspace shows for each agent its owner, the programs it is connected with, when it was last active, and whether a message wakes it.",
+        "A question that reaches nobody says why, and what helps.",
+        "When a program was connected again without its wake hook, Connect a program says so, and the agent hears it once.",
+        "When somebody brings the branch of an agent up to date at GitHub, its checks and its review go on. A commit of somebody else is named in the history of the issue, with what to do next."
+      ],
+      "tr": [
+        "Workspace'in Agent'lar sayfası her agent'ın sahibini, hangi programla bağlı olduğunu, son etkinliğini ve mesajla uyanıp uyanmadığını gösteriyor.",
+        "Kimseye ulaşmayan bir soru artık nedenini ve ne yapılacağını söylüyor.",
+        "Bir program wake hook'u olmadan yeniden bağlandıysa Program bağla sayfası bunu gösteriyor, agent da bir kez duyuyor.",
+        "Biri agent'ın branch'ini GitHub'da güncellediğinde kontroller ve review devam ediyor. Başkasının commit'i issue geçmişinde ne yapılacağıyla birlikte yazıyor."
+      ]
+    }
+  },
+  {
     "version": "2.5.1",
     "date": "2026-12-27",
     "title": {
