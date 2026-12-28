@@ -1,0 +1,45 @@
+name: Guard
+
+# Looks at the pull request itself: what it takes back, and what its texts would make public.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+concurrency:
+  group: guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    env:
+      BASE: ${{ github.event.pull_request.base.sha }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # The program comes from the base branch, so a pull request cannot change its own guard.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: git fetch --quiet origin "$HEAD" && go build -o "$RUNNER_TEMP/guard" ./scripts/guard
+      # A person who really wants to go back sets the label.
+      - name: Files that went back to an older content
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'goes back') }}
+        run: '"$RUNNER_TEMP/guard" back "$BASE" "$HEAD"'
+      - name: Names that must not be public
+        if: ${{ !cancelled() }}
+        env:
+          GUARD_TITLE: ${{ github.event.pull_request.title }}
+          GUARD_BODY: ${{ github.event.pull_request.body }}
+          # One name on each line. Empty for a pull request from a fork.
+          GUARD_NAMES: ${{ secrets.GUARD_NAMES }}
+        run: '"$RUNNER_TEMP/guard" texts "$BASE" "$HEAD"'

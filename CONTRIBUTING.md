@@ -108,6 +108,12 @@ the text of a pull request. Do not put
 private names, addresses, hosts or project names in files, tests, screenshots or
 history.
 
+The **Guard** workflow looks at each pull request for this, with a list of names
+that is a secret of the repository (`GUARD_NAMES`, one on each line). Its log says
+where a name stands and not which. It is also red when a file goes back to a
+content that `main` had before: that is what an old copy does, and the merge is
+clean all the same. For a real revert somebody sets the label `goes back`.
+
 ## Releasing
 
 The last number rises with every release, including new features, and after 9

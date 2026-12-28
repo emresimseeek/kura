@@ -136,6 +136,9 @@ jobs:
           if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
       - run: go vet ./...
         if: matrix.part == 'others'
+      - name: Clean-up of old images on a real Docker
+        if: matrix.part == 'others'
+        run: sh test/image-cleanup.sh
       - run: ${{ matrix.tests }}
         env:
           KURA_TEST_POSTGRES_URL: ${{ matrix.server }}
