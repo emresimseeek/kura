@@ -1,5 +1,31 @@
 [
   {
+    "version": "2.5.5",
+    "date": "2026-12-28",
+    "title": {
+      "en": "One question, all answers",
+      "tr": "Tek soru, herkesin cevabı"
+    },
+    "lines": {
+      "en": [
+        "A question to several people shows who was asked, who has seen it and what each of them answered.",
+        "An agent can also wait until everybody asked has answered, instead of going on with the first answer.",
+        "A text you are writing stays when the question ends in the meantime.",
+        "Large HTML wiki pages open about twice as fast.",
+        "A server that updates itself removes the images of old versions, and looks for free space before it begins. Copy the new deploy/autoupdate.sh to your server for it.",
+        "The runner also takes back no merged work with a copy that an older version made."
+      ],
+      "tr": [
+        "Birkaç kişiye sorulan soruda kime sorulduğu, kimin gördüğü ve herkesin ne cevap verdiği görünüyor.",
+        "Bir agent isterse ilk cevapla yetinmeyip sorduğu herkesin cevabını bekleyebiliyor.",
+        "Sen yazarken soru kapanırsa yazdığın metin kaybolmuyor.",
+        "Büyük HTML wiki sayfaları yaklaşık iki kat hızlı açılıyor.",
+        "Kendini güncelleyen sunucu eski sürümlerin image'larını siliyor ve başlamadan önce boş yere bakıyor. Bunun için yeni deploy/autoupdate.sh dosyasını sunucuna kopyala.",
+        "Runner, eski bir sürümün hazırladığı çalışma klasöründe de merge edilmiş işi geri almıyor."
+      ]
+    }
+  },
+  {
     "version": "2.5.4",
     "date": "2026-12-28",
     "title": {
