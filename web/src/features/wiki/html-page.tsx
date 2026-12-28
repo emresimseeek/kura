@@ -1,5 +1,6 @@
 import { FileCode2, Maximize2, Upload, X } from "lucide-react";
-import { type FormEvent, useCallback, useId, useMemo, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { api, htmlPageUrl } from "@/api/client";
 import { byteLength, limits } from "@/api/limits";
 import { useFindUser } from "@/api/members";
@@ -171,7 +172,6 @@ export function HtmlPageFrame({ page, onReplace }: HtmlPageFrameProps) {
   const dark = useDark();
   const [fullSize, setFullSize] = useState(false);
   const fullUrl = htmlPageUrl(page.id, page.revision);
-  const plainText = useMemo(() => htmlToText(page.body), [page.body]);
   const attribution = (
     <div className="flex min-w-0 items-center gap-2">
       <FileCode2 aria-hidden="true" className="size-4 shrink-0" />
@@ -275,9 +275,26 @@ export function HtmlPageFrame({ page, onReplace }: HtmlPageFrameProps) {
         </DialogContent>
       </Dialog>
       <HtmlPageLinks frames={frames} onLeave={closeFull} />
-      <div className="hidden whitespace-pre-wrap break-words text-sm print:block">{plainText}</div>
+      <PrintedText html={page.body} />
     </>
   );
+}
+
+/** The text of a page on paper. Reading it out of a large page takes long, so only a print does it. */
+function PrintedText({ html }: { html: string }) {
+  const [text, setText] = useState("");
+  useEffect(() => {
+    // The browser takes its picture right after this event.
+    const fill = () => flushSync(() => setText(htmlToText(html)));
+    const clear = () => setText("");
+    window.addEventListener("beforeprint", fill);
+    window.addEventListener("afterprint", clear);
+    return () => {
+      window.removeEventListener("beforeprint", fill);
+      window.removeEventListener("afterprint", clear);
+    };
+  }, [html]);
+  return <div className="hidden whitespace-pre-wrap break-words text-sm print:block">{text}</div>;
 }
 
 interface ReplaceHtmlDialogProps {
