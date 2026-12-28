@@ -3,21 +3,44 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/emresimseeek/kura/internal/files"
 	"github.com/emresimseeek/kura/internal/service"
 )
 
+type clientWriter struct {
+	w        io.Writer
+	writeErr error
+}
+
+func (cw *clientWriter) Write(p []byte) (int, error) {
+	n, err := cw.w.Write(p)
+	if err != nil && cw.writeErr == nil {
+		cw.writeErr = err
+	}
+	return n, err
+}
+
+func clientWriteGone(ctx context.Context, writeErr, err error) bool {
+	if writeErr != nil && (errors.Is(writeErr, syscall.EPIPE) || errors.Is(writeErr, syscall.ECONNRESET) || errors.Is(ctx.Err(), context.Canceled)) {
+		return true
+	}
+	return errors.Is(err, context.Canceled)
+}
+
 // send writes a download. Errors after the first byte can only be logged.
-func (r *router) send(w http.ResponseWriter, d service.Download, disposition string) {
+func (r *router) send(w http.ResponseWriter, req *http.Request, d service.Download, disposition string) {
 	w.Header().Set("Content-Type", d.Type)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": d.Name}))
-	if err := d.Write(w); err != nil {
+	cw := &clientWriter{w: w}
+	if err := d.Write(cw); err != nil && !clientWriteGone(req.Context(), cw.writeErr, err) {
 		r.s.Log.Error("download failed", "name", d.Name, "err", err)
 	}
 }
@@ -129,7 +152,8 @@ func registerTransfer(r *router) {
 				w.WriteHeader(http.StatusOK)
 				return nil
 			}
-			if _, err := io.Copy(w, ef.File.File); err != nil {
+			cw := &clientWriter{w: w}
+			if _, err := io.Copy(cw, ef.File.File); err != nil && !clientWriteGone(req.Context(), cw.writeErr, err) {
 				r.s.Log.Error("download failed", "name", ef.Name, "err", err)
 			}
 			return nil
@@ -138,7 +162,7 @@ func registerTransfer(r *router) {
 		if err != nil {
 			return err
 		}
-		r.send(w, d, "attachment")
+		r.send(w, req, d, "attachment")
 		return nil
 	})
 	raw(r, "GET", "/spaces/{id}/export", "Export a wiki", func(w http.ResponseWriter, req *http.Request, a service.Actor) error {
@@ -146,7 +170,7 @@ func registerTransfer(r *router) {
 		if err != nil {
 			return err
 		}
-		r.send(w, d, "attachment")
+		r.send(w, req, d, "attachment")
 		return nil
 	})
 	raw(r, "POST", "/spaces/{id}/import", "Import Markdown files into a wiki", func(w http.ResponseWriter, req *http.Request, a service.Actor) error {
@@ -224,7 +248,7 @@ func registerTransfer(r *router) {
 		if err != nil {
 			return err
 		}
-		r.send(w, d, "inline")
+		r.send(w, req, d, "inline")
 		return nil
 	})
 

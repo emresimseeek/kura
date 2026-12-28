@@ -310,8 +310,32 @@ var (
 	}
 )
 
+func replaceSelfTokens(s string, fn func(tok string) string) string {
+	matches := selfTokenSpanRe.FindAllStringIndex(s, -1)
+	if len(matches) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, m := range matches {
+		start, end := m[0], m[1]
+		b.WriteString(s[last:start])
+		tok := s[start:end]
+		if strings.HasSuffix(tok, "-") && end < len(s) && s[end] == '>' {
+			b.WriteString(fn(tok[:len(tok)-1]))
+			b.WriteByte('-')
+		} else {
+			b.WriteString(fn(tok))
+		}
+		last = end
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 func scrubIPTokens(s string) string {
-	return selfTokenSpanRe.ReplaceAllStringFunc(s, func(tok string) string {
+	return replaceSelfTokens(s, func(tok string) string {
 		trimmed := strings.TrimRight(tok, ".:,")
 		suffix := tok[len(trimmed):]
 		if trimmed == "" || (!strings.Contains(trimmed, ".") && !strings.Contains(trimmed, ":")) {
@@ -371,7 +395,7 @@ func isBareHost(host string) bool {
 }
 
 func scrubHostTokens(s string, sc selfErrorScrubber) string {
-	return selfTokenSpanRe.ReplaceAllStringFunc(s, func(tok string) string {
+	return replaceSelfTokens(s, func(tok string) string {
 		trimmed := strings.TrimRight(tok, ".:,")
 		suffix := tok[len(trimmed):]
 		if trimmed == "" || strings.ContainsAny(trimmed, `/\@`) {

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -290,6 +291,67 @@ func TestSelfErrorsScrubHostsConfigAndOpaqueIDs(t *testing.T) {
 			}
 		}
 
+		// Go socket pairs (IPv4->IPv4, host:port->IPv4, single-label configured host:port->IPv4, IPv4->[IPv6]:port)
+		// scrub both sides in title and description while keeping hyphenated hosts intact.
+		pair1 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "read tcp 10.0.0.5:43210->10.0.0.9:5432: read: connection reset by peer",
+			Detail: "read tcp 10.0.0.5:43210->10.0.0.9:5432: read: connection reset by peer",
+			At:     now,
+		}))(t)
+		pair2 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "read tcp 172.16.0.8:51111->192.0.2.10:5432: read: connection reset by peer",
+			Detail: "read tcp 172.16.0.8:51111->192.0.2.10:5432: read: connection reset by peer",
+			At:     now.Add(time.Second),
+		}))(t)
+		if pair1.Status != "created" || pair2.Status != "updated" || pair2.ID != pair1.ID || pair2.Count != 2 {
+			t.Fatalf("differing IPv4 socket pairs should deduplicate: %+v vs %+v", pair1, pair2)
+		}
+		pairHost := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "dial tcp db-1.internal:43210->10.0.0.9:5432: read: connection reset by peer",
+			Detail: "dial tcp db-1.internal:43210->10.0.0.9:5432: read: connection reset by peer",
+			At:     now,
+		}))(t)
+		pairShortHost := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "dial tcp pg:5432->10.0.0.9:5432: read: connection reset by peer",
+			Detail: "dial tcp pg:5432->10.0.0.9:5432: read: connection reset by peer",
+			At:     now,
+		}))(t)
+		pairMixed := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "write tcp 10.0.0.5:43210->[2001:db8::1]:5432: write: broken pipe",
+			Detail: "write tcp 10.0.0.5:43210->[2001:db8::1]:5432: write: broken pipe",
+			At:     now,
+		}))(t)
+		hyphenHost := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "dial tcp db-1.internal:5432: connection refused",
+			Detail: "dial tcp db-1.internal:5432: connection refused",
+			At:     now,
+		}))(t)
+		for _, tc := range []struct {
+			id  string
+			bad []string
+		}{
+			{pair1.ID, []string{"10.0.0.5", "43210", "10.0.0.9", "5432"}},
+			{pairHost.ID, []string{"db-1.internal", "43210", "10.0.0.9", "5432"}},
+			{pairShortHost.ID, []string{"pg:5432", "10.0.0.9", "5432"}},
+			{pairMixed.ID, []string{"10.0.0.5", "43210", "2001:db8::1", "5432"}},
+			{hyphenHost.ID, []string{"db-1.internal", "5432"}},
+		} {
+			d := must(e.Issue(ctx, e.owner, tc.id))(t)
+			for _, field := range []struct{ name, txt string }{{"title", d.Title}, {"description", d.Description}} {
+				for _, bad := range tc.bad {
+					if strings.Contains(field.txt, bad) {
+						t.Errorf("issue %s %s leaked %q in:\n%s", tc.id, field.name, bad, field.txt)
+					}
+				}
+			}
+		}
+
 		// Non-UUID mixed letter/digit request IDs collapse into a single fingerprint.
 		req1 := must(e.ReportSelfError(ctx, SelfError{
 			Source: "server",
@@ -378,15 +440,25 @@ func TestSelfErrorsLogHandlerAndBackoff(t *testing.T) {
 		default:
 		}
 
-		// context.DeadlineExceeded is a real timeout and still enqueues.
-		logger.Error("tool failed", "tool", "get_task", "err", context.DeadlineExceeded)
-		select {
-		case got := <-e.selfErr.ch:
-			if got.Tool != "get_task" || !strings.Contains(got.Detail, context.DeadlineExceeded.Error()) {
-				t.Fatalf("unexpected deadline event: %+v", got)
+		// context.DeadlineExceeded, syscall.ECONNRESET, and syscall.EPIPE still enqueue in the handler
+		// (the last two can mean a lost database connection; client download aborts are filtered at transfer sites).
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"deadline", context.DeadlineExceeded},
+			{"connreset", syscall.ECONNRESET},
+			{"epipe", syscall.EPIPE},
+		} {
+			logger.Error("tool failed", "tool", "get_task", "err", tc.err)
+			select {
+			case got := <-e.selfErr.ch:
+				if got.Tool != "get_task" || !strings.Contains(got.Detail, tc.err.Error()) {
+					t.Fatalf("%s: unexpected event: %+v", tc.name, got)
+				}
+			default:
+				t.Fatalf("expected %s event in queue", tc.name)
 			}
-		default:
-			t.Fatal("expected context.DeadlineExceeded event in queue")
 		}
 
 		// Unguarded ERROR keeps only allowlisted fields and drops user/file/panic value attrs.
