@@ -102,9 +102,6 @@ type Spec struct {
 	Model, Effort string
 	// Resume is the session to go on with, or empty.
 	Resume string
-	// ResumeModelUsage is the previous cumulative per-model baseline saved by the runner
-	// for Resume (used by Claude Code so resumed turn 1 computes exact modelUsage deltas).
-	ResumeModelUsage []Usage
 	// Instructions stay the same for every turn, Prompt is the first one.
 	Instructions, Prompt string
 	// MCPURL is Kura, and Key the key for it.
@@ -144,13 +141,6 @@ type Session interface {
 // token usage while running (for example, to enforce token limits and measure a closing turn's delta).
 type UsageReporter interface {
 	UsageSnapshot() []Usage
-}
-
-// ModelUsageReporter is optionally implemented by sessions that track cumulative
-// session-wide per-model totals (such as Claude Code's result.modelUsage) so the
-// runner can persist them as the baseline for the next resumed process.
-type ModelUsageReporter interface {
-	LastModelUsage() []Usage
 }
 
 // The kinds of events.

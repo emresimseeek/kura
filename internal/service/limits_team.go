@@ -272,7 +272,7 @@ func agentDayTokens(ctx context.Context, q *store.Q, agentID string, zone *time.
 	var n int64
 	err := q.Get(ctx, &n, `SELECT COALESCE(CAST(SUM(tokens_used) AS BIGINT), 0)
 		FROM agent_jobs
-		WHERE agent_id = ? AND COALESCE(started_at, created_at) >= ? AND counts_in_limits = TRUE`, agentID, startMs)
+		WHERE agent_id = ? AND COALESCE(started_at, created_at) >= ?`, agentID, startMs)
 	return n, err
 }
 
@@ -281,7 +281,7 @@ func projectMonthTokens(ctx context.Context, q *store.Q, projectID string, zone 
 	var n int64
 	err := q.Get(ctx, &n, `SELECT COALESCE(CAST(SUM(tokens_used) AS BIGINT), 0)
 		FROM agent_jobs
-		WHERE project_id = ? AND COALESCE(started_at, created_at) >= ? AND counts_in_limits = TRUE`, projectID, startMs)
+		WHERE project_id = ? AND COALESCE(started_at, created_at) >= ?`, projectID, startMs)
 	return n, err
 }
 

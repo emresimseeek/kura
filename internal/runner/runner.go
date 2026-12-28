@@ -126,7 +126,6 @@ type Runner struct {
 	diskSettingsDirty bool
 	repoGCMu          sync.Mutex
 	repoGC            map[string]int64
-	sessionUsageMu    sync.Mutex
 	codexShareDir     string
 	codexBinDir       string
 
@@ -2537,57 +2536,6 @@ func (r *Runner) removeTranscripts(rec worktreeRecord) {
 	}
 	for _, tr := range rec.Transcripts {
 		program.RemoveTranscript(tr.Program, r.opts.Dir, rec.ProjectID, wtPath, tr.SessionID)
-		r.deleteSessionModelUsage(rec.ProjectID, tr.Program, tr.SessionID)
-	}
-}
-
-func sessionUsageKey(projectID, progName, sessionID string) string {
-	return projectID + "\x00" + progName + "\x00" + sessionID
-}
-
-func (r *Runner) loadSessionModelUsage(projectID, progName, sessionID string) []program.Usage {
-	if sessionID == "" {
-		return nil
-	}
-	r.sessionUsageMu.Lock()
-	defer r.sessionUsageMu.Unlock()
-	entry, ok := loadSessionUsageState(r.stateDir)[sessionUsageKey(projectID, progName, sessionID)]
-	if !ok || len(entry.Usage) == 0 {
-		return nil
-	}
-	return slices.Clone(entry.Usage)
-}
-
-func (r *Runner) saveSessionModelUsage(projectID, progName, sessionID string, usage []program.Usage) {
-	if sessionID == "" || len(usage) == 0 {
-		return
-	}
-	r.sessionUsageMu.Lock()
-	defer r.sessionUsageMu.Unlock()
-	st := loadSessionUsageState(r.stateDir)
-	st[sessionUsageKey(projectID, progName, sessionID)] = sessionUsageEntry{
-		Usage:     slices.Clone(usage),
-		UpdatedAt: r.now().UnixMilli(),
-	}
-	if err := saveSessionUsageState(r.stateDir, st); err != nil {
-		r.log.Warn("could not save session usage baseline", "err", err)
-	}
-}
-
-func (r *Runner) deleteSessionModelUsage(projectID, progName, sessionID string) {
-	if sessionID == "" {
-		return
-	}
-	r.sessionUsageMu.Lock()
-	defer r.sessionUsageMu.Unlock()
-	st := loadSessionUsageState(r.stateDir)
-	k := sessionUsageKey(projectID, progName, sessionID)
-	if _, ok := st[k]; !ok {
-		return
-	}
-	delete(st, k)
-	if err := saveSessionUsageState(r.stateDir, st); err != nil {
-		r.log.Warn("could not update session usage baseline", "err", err)
 	}
 }
 

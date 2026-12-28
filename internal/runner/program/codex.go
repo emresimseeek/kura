@@ -67,10 +67,11 @@ const (
 //   - `thread/tokenUsage/updated` reports cumulative thread totals in `tokenUsage.total`
 //     (preserved across `thread/resume` in Codex 0.180.0; verified in Codex docs/source, not
 //     live signed-in runs) and the latest response in `tokenUsage.last`, without a per-model
-//     split or a helper flag. Totals and baselines are tracked per `threadId` (child threads
-//     started by this process begin at 0; only the resumed main thread uses `tokenUsage.last`
-//     on its first update). Deltas are attributed to the thread's active model (`model/rerouted`
-//     updates it).
+//     split or a helper flag. Totals and baselines are tracked per `threadId`. Because forked
+//     or resumed child threads can carry non-zero starting totals, the first update of the
+//     resumed main thread (after `turn/start`) and of every child thread counts
+//     `tokenUsage.last`, falling back to `tokenUsage.total` only when `last` is missing.
+//     Deltas are attributed to the thread's active model (`model/rerouted` updates it).
 //
 //   - An unsupported or unknown `model` fails `turn/completed` with `codexErrorInfo: "modelNotFound"`
 //     without falling back to another model (verified on 0.180.0).
@@ -1001,11 +1002,24 @@ func (s *codexSession) onNotify(method string, params json.RawMessage) {
 			tu.hasLastTotal = true
 			if s.resumed && isMain {
 				// Codex 0.180.0 carries lifetime thread totals in tokenUsage.total after
-				// thread/resume; count only tokenUsage.last once a turn started by this
-				// process emits usage (never a replayed baseline before turn/start).
-				// Child threads started by this process begin at 0 and count from total.
-				if s.turnStartCalled && n.TokenUsage.Last != nil && (n.TurnID == "" || s.ownTurns[n.TurnID]) {
+				// thread/resume; ignore replayed baselines before turn/start, and count
+				// tokenUsage.last (falling back to total only when last is missing) once
+				// a turn started by this process emits usage.
+				if s.turnStartCalled && (n.TurnID == "" || s.ownTurns[n.TurnID]) {
+					if n.TokenUsage.Last != nil {
+						add = n.TokenUsage.Last.normalize()
+					} else {
+						add = t.normalize()
+					}
+				}
+			} else if !isMain {
+				// Forked or resumed child threads can carry non-zero starting totals;
+				// tokenUsage.last is right in all cases (and equals total when a child
+				// starts at 0). Fall back to total only when last is missing.
+				if n.TokenUsage.Last != nil {
 					add = n.TokenUsage.Last.normalize()
+				} else {
+					add = t.normalize()
 				}
 			} else {
 				add = t.normalize()
