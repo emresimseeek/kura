@@ -2658,8 +2658,11 @@ func (s *Service) beginPollWith(ctx context.Context, ra RunnerActor, in RunnerPo
 		}
 		var err error
 		runner, err = s.loadRunner(ctx, q, ra.RunnerID)
-		if err != nil || runner.UserID != ra.UserID {
+		if errors.Is(err, errNotFound) || (err == nil && runner.UserID != ra.UserID) {
 			return fail(http.StatusUnauthorized, "bad_key", "The runner token is not valid")
+		}
+		if err != nil {
+			return err
 		}
 		olds := fromJSON[[]string](runner.OldInstances)
 		if slices.Contains(olds, in.Instance) {
@@ -3154,11 +3157,14 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 		}
 		var err error
 		runner, err = s.loadRunner(ctx, q, ra.RunnerID)
-		if store.NotFound(err) {
+		if errors.Is(err, errNotFound) {
 			stale = true
 			return nil
 		}
-		if err != nil || runner.UserID != ra.UserID {
+		if err != nil {
+			return err
+		}
+		if runner.UserID != ra.UserID {
 			return fail(http.StatusUnauthorized, "bad_key", "The runner token is not valid")
 		}
 		out.MaxJobs, out.Paused, out.BuildPlaces = runner.MaxJobs, runner.PausedAt != nil, runner.BuildPlaces
