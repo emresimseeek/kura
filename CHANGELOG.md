@@ -9,8 +9,33 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Added
 
+- `list_task_comments` and `list_page_comments` (and REST `GET /issues/{issue}/comments` and `GET /pages/{id}/comments`) accept `order` (`asc` default, `desc`) and `since` (ISO 8601 time on MCP, Unix ms timestamp on REST) to read newest comments first or only those created at or after a time.
+- `list_tasks` accepts `outline: true` to return a short form with only `key`, `title`, `status`, and `assignee` (keeping `assignee_id` only where names collide).
+- Short links (`POST /api/v1/short-links`, `GET`/`HEAD /s/{code}`, and MCP `short_link`) turn allowed Kura paths (issues, wiki pages, conversations, releases, project views with filters, and new-issue template links) into reusable 7-character codes stored in `short_links` (`0062_short_links.sql`, add-only). Issues and wiki pages redirect to their current long address so links survive moves and key changes and preserve chat link cards; fragments are left to the browser. Server backup and restore keep short links; project export and import do not include them.
 - Board, list and backlog toolbars show avatars for everyone with issues there beside the search and filter button (with extra people under "+N" and a sideways-scrolling row on phones); one click toggles filtering by that assignee, and agent avatars now show their owner's initial on the corner badge across cards, lists and pickers.
+
+### Changed
+
+- `list_task_comments` and `list_page_comments` over MCP now stay within about 12 KB by leaving out whole comments (the first comment in an answer always comes whole) and reporting `total` and `cut` with the next `offset` (and reminding to keep `order` and `since`). This also applies to calls without the new fields.
+- `list_notifications` over MCP now defaults to 20 entries (down from 50), lists unread notifications first when called without `unread` or `before`, omits `task_id` when `key` is present, and folds multiple non-question changes of the same issue (within unread or read) into one entry with `count` (plus `ids` on unread groups, `kinds`, and `actors`).
+
+### Fixed
+
+- File uploads and downloads over one-use links (`POST /uploads/{token}` and `GET /downloads/{token}`, usually run with `curl`) no longer overwrite a connection's `last_used_client` (or set it on an unused connection), while still updating `last_used_at` and appearing with `curl` in the key's call list. Connections without a wake hook keep showing their real program as `no_hook` in the members list and in question delivery notices right after a transfer; scripts calling the REST API directly with `curl` keep `curl`.
+- Saved filters now accept the `list_tasks` name keys (`project`, `status`, `type`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`) and resolve names to IDs on write (keeping `me`, `none`, `active`, leading `!` and comma lists), normalize and validate fixed values (`category`, `priority`, `agent_state`, `ready`, `archived`, `deleted`, `blocked`, `due_date`, `start_date`, `standard`, `sort`, `order`), dates (`due_from`, `due_to`, `start_from`, `start_to`, `created_from`, `created_to`, `finished_from`, `finished_to`) and `updated_since` (stored as milliseconds), refuse unknown keys (including `limit` and `offset`) and invalid values with the valid ones, and still open and rename filters saved earlier with old or wrong values.
+- Notification queries refuse an unknown `kind` with the sorted list of valid kinds, and conversation queries refuse an unknown `tab` saying that `all` is only for admins of the workspace.
+
+## [2.5.2] - 2026-12-28
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.1 fails no request. One migration (`0061_runner_push_heads.sql`) adds two columns with defaults, so the schema only grows.
+
+### Added
+
 - `GET /workspaces/{id}/members` and `list_workspace_members` now show each connected agent's programs, when each was last used, and how a message reaches it (`listening`, `asleep`, or `no_hook`), and each runner agent's program, model, and state (`free`, `working`, or `paused`, omitted when disabled or without an enabled runner setup) without naming the issue. The workspace Agents page shows connected agents with owner, program, last active time, and reach word on both wide and phone screens, refreshing every 30 seconds while visible.
+- When a Claude Code, Codex, or OpenCode connection has no wake key while an older valid connection—or a browser sign-in on the same computer replaced when signing in again—of the same agent and program (ignoring version) has one, **Connect a program** warns its owner across all matching agents (distinguishing equal names, selecting the affected connection first, and pointing to **Create wake key** and the setup command), and the connection hears a one-time notice over MCP after waiting questions and before release news.
+- Open, unseen questions and plans in `ask_question`, `get_task`, the REST API, and **Conversations** now explain why no session can be woken (`no_hook`, `asleep`, or `no_connection`), the most recently active program that can reach the project, when it was last used, and the next step while keeping `state` as `no_session` or `unopened`. Programs without a wake hook (such as Antigravity) never get advice to set one up, and connections that cannot reach the project are never named.
 
 ### Fixed
 
@@ -1163,6 +1188,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.2]: https://github.com/emresimseeek/kura/releases/tag/v2.5.2
 [2.5.1]: https://github.com/emresimseeek/kura/releases/tag/v2.5.1
 [2.5.0]: https://github.com/emresimseeek/kura/releases/tag/v2.5.0
 [2.4.9]: https://github.com/emresimseeek/kura/releases/tag/v2.4.9

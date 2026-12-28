@@ -618,7 +618,10 @@ func (s *Service) People(ctx context.Context, a Actor, workspaceID string) ([]Pe
 // PeopleNames returns the names for the requested user IDs that the caller may
 // see in the workspace, applying the same rules as People.
 func (s *Service) PeopleNames(ctx context.Context, a Actor, workspaceID string, userIDs []string) (map[string]string, error) {
-	q := s.DB.Q()
+	return s.peopleNames(ctx, s.DB.Q(), a, workspaceID, userIDs)
+}
+
+func (s *Service) peopleNames(ctx context.Context, q *store.Q, a Actor, workspaceID string, userIDs []string) (map[string]string, error) {
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
 		return nil, err
 	}

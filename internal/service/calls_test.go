@@ -194,6 +194,225 @@ func TestReportsHideNoAction(t *testing.T) {
 	})
 }
 
+// File transfers over one-use links run with curl, so they count as a use and stay in the
+// call record with curl, but must not replace the connection's last_used_client.
+func TestTransfersKeepConnectionProgram(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+
+		keyOf := func(id string) APIKey {
+			t.Helper()
+			e.ok(e.FlushCalls(ctx))
+			for _, k := range must(e.APIKeys(ctx, e.owner, APIKeyQuery{Agents: true}))(t) {
+				if k.ID == id {
+					return k
+				}
+			}
+			t.Fatalf("key %s not found", id)
+			return APIKey{}
+		}
+		mcpActor := func(userID, keyID string) Actor {
+			return Actor{UserID: userID, Kind: "agent", Via: "mcp", IP: "192.0.2.1", KeyID: keyID}
+		}
+
+		// 1. Transfer after a flushed MCP call leaves last_used_client as it was, advances
+		// last_used_at, and still records the transfer with curl in api_key_calls.
+		bot := e.agent(e.owner, "Bot")
+		botMCP := mcpActor(bot.UserID, bot.KeyID)
+		e.RecordCall(ctx, botMCP, Call{Action: "prepare_upload", Client: "claude-code 2.1.5"})
+		if k := keyOf(bot.KeyID); k.LastUsedClient != "Claude Code 2.1.5" {
+			t.Fatalf("after MCP call last_used_client = %q", k.LastUsedClient)
+		}
+		t1 := now.Add(time.Minute)
+		now = t1
+		e.RecordCall(ctx, botMCP, Call{Action: "POST /uploads/{token}", Writes: true, Client: "curl 8.7.1"})
+		if k := keyOf(bot.KeyID); k.LastUsedClient != "Claude Code 2.1.5" || k.LastUsedAt == nil || *k.LastUsedAt != t1.UnixMilli() {
+			t.Fatalf("after upload last_used_client = %q last_used_at = %v, want Claude Code 2.1.5 at %d", k.LastUsedClient, k.LastUsedAt, t1.UnixMilli())
+		}
+		t2 := now.Add(time.Minute)
+		now = t2
+		e.RecordCall(ctx, botMCP, Call{Action: "GET /downloads/{token}", Client: "curl 8.7.1"})
+		if k := keyOf(bot.KeyID); k.LastUsedClient != "Claude Code 2.1.5" || k.LastUsedAt == nil || *k.LastUsedAt != t2.UnixMilli() {
+			t.Fatalf("after download last_used_client = %q last_used_at = %v, want Claude Code 2.1.5 at %d", k.LastUsedClient, k.LastUsedAt, t2.UnixMilli())
+		}
+		calls := e.recorded(e.owner, bot.KeyID, APIKeyCallQuery{})
+		if len(calls) != 3 || calls[0].Action != "GET /downloads/{token}" || calls[0].Client != "curl 8.7.1" ||
+			calls[1].Action != "POST /uploads/{token}" || calls[1].Client != "curl 8.7.1" || calls[2].Client != "Claude Code 2.1.5" {
+			t.Fatalf("recorded calls = %+v", calls)
+		}
+
+		// 2. MCP call and transfer in the same batch: MCP program wins in every order and tie.
+		for _, tc := range []struct {
+			name   string
+			first  func(a Actor)
+			second func(a Actor)
+			wantAt int64
+		}{
+			{
+				name: "mcp then newer transfer",
+				first: func(a Actor) {
+					e.RecordCall(ctx, a, Call{Action: "prepare_upload", Client: "claude-code 2.1.5"})
+				},
+				second: func(a Actor) {
+					now = now.Add(time.Second)
+					e.RecordCall(ctx, a, Call{Action: "POST /uploads/{token}", Writes: true, Client: "curl 8.7.1"})
+				},
+			},
+			{
+				name: "transfer then newer mcp",
+				first: func(a Actor) {
+					e.RecordCall(ctx, a, Call{Action: "GET /downloads/{token}", Client: "curl 8.7.1"})
+				},
+				second: func(a Actor) {
+					now = now.Add(time.Second)
+					e.RecordCall(ctx, a, Call{Action: "get_file", Client: "claude-code 2.1.5"})
+				},
+			},
+			{
+				name: "mcp then transfer same millisecond",
+				first: func(a Actor) {
+					e.RecordCall(ctx, a, Call{Action: "prepare_upload", Client: "claude-code 2.1.5"})
+				},
+				second: func(a Actor) {
+					e.RecordCall(ctx, a, Call{Action: "POST /uploads/{token}", Writes: true, Client: "curl 8.7.1"})
+				},
+			},
+			{
+				name: "transfer then mcp same millisecond",
+				first: func(a Actor) {
+					e.RecordCall(ctx, a, Call{Action: "GET /downloads/{token}", Client: "curl 8.7.1"})
+				},
+				second: func(a Actor) {
+					e.RecordCall(ctx, a, Call{Action: "get_file", Client: "claude-code 2.1.5"})
+				},
+			},
+		} {
+			now = now.Add(time.Minute)
+			prog := must(e.CreateAgentWith(ctx, e.owner, e.ws.ID, CreateAgentInput{Name: tc.name, Program: ptr("claude code")}))(t)
+			k, _, err := e.CreateAPIKey(ctx, e.owner, APIKeyInput{UserID: prog.User.ID, Name: "Key", Scopes: []string{ScopeRead, ScopeWrite}})
+			e.ok(err)
+			a := mcpActor(prog.User.ID, k.ID)
+			tc.first(a)
+			tc.second(a)
+			tc.wantAt = now.UnixMilli()
+			got := keyOf(k.ID)
+			if got.LastUsedClient != "Claude Code 2.1.5" || got.LastUsedAt == nil || *got.LastUsedAt != tc.wantAt {
+				t.Fatalf("%s: last_used_client = %q last_used_at = %v, want Claude Code 2.1.5 at %d", tc.name, got.LastUsedClient, got.LastUsedAt, tc.wantAt)
+			}
+		}
+
+		// 3. Transfer on an unused connection leaves last_used_client empty so clientProgram
+		// still falls back to the agent's program.
+		now = now.Add(time.Minute)
+		fresh := must(e.CreateAgentWith(ctx, e.owner, e.ws.ID, CreateAgentInput{Name: "FreshBot", Program: ptr("claude code")}))(t)
+		kFresh, _, err := e.CreateAPIKey(ctx, e.owner, APIKeyInput{UserID: fresh.User.ID, Name: "FreshKey", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		e.RecordCall(ctx, mcpActor(fresh.User.ID, kFresh.ID), Call{Action: "POST /uploads/{token}", Writes: true, Client: "curl 8.7.1"})
+		freshAt := now.UnixMilli()
+		if got := keyOf(kFresh.ID); got.LastUsedClient != "" || got.LastUsedAt == nil || *got.LastUsedAt != freshAt {
+			t.Fatalf("unused key after transfer: last_used_client = %q last_used_at = %v, want empty at %d", got.LastUsedClient, got.LastUsedAt, freshAt)
+		}
+		if got := e.recorded(e.owner, kFresh.ID, APIKeyCallQuery{}); len(got) != 1 || got[0].Action != "POST /uploads/{token}" || got[0].Client != "curl 8.7.1" {
+			t.Fatalf("unused key recorded calls = %+v", got)
+		}
+		freshMembers := must(e.Members(ctx, e.owner, e.ws.ID))(t)
+		var freshConns []ProgramReach
+		for _, m := range freshMembers {
+			if m.User.ID == fresh.User.ID {
+				freshConns = m.Connections
+			}
+		}
+		if len(freshConns) != 1 || freshConns[0].Program != "claude code" || freshConns[0].Name != "Claude Code" || freshConns[0].Reach != ReachNoHook {
+			t.Fatalf("unused key member connections = %+v, want fallback Claude Code no_hook", freshConns)
+		}
+
+		// 4. PUT /usage and a transfer in the same batch never turn last_used_client into curl or kura.
+		for _, tc := range []struct {
+			name   string
+			first  string
+			firstC string
+			second string
+			secC   string
+		}{
+			{"report then transfer", reportsUsage, "kura 1.8.0", "POST /uploads/{token}", "curl 8.7.1"},
+			{"transfer then report", "POST /uploads/{token}", "curl 8.7.1", reportsUsage, "kura 1.8.0"},
+		} {
+			now = now.Add(time.Minute)
+			p := must(e.CreateAgentWith(ctx, e.owner, e.ws.ID, CreateAgentInput{Name: tc.name, Program: ptr("claude code")}))(t)
+			k, _, err := e.CreateAPIKey(ctx, e.owner, APIKeyInput{UserID: p.User.ID, Name: "Key", Scopes: []string{ScopeRead, ScopeWrite}})
+			e.ok(err)
+			a := mcpActor(p.User.ID, k.ID)
+			e.RecordCall(ctx, a, Call{Action: tc.first, Writes: true, Client: tc.firstC})
+			now = now.Add(time.Second)
+			e.RecordCall(ctx, a, Call{Action: tc.second, Writes: true, Client: tc.secC})
+			if got := keyOf(k.ID); got.LastUsedClient != "" {
+				t.Fatalf("%s on unused key: last_used_client = %q, want empty", tc.name, got.LastUsedClient)
+			}
+			// Now set Claude Code and repeat the same batch.
+			e.RecordCall(ctx, a, Call{Action: "get_task", Client: "claude-code 2.1.5"})
+			_ = keyOf(k.ID)
+			now = now.Add(time.Second)
+			e.RecordCall(ctx, a, Call{Action: tc.first, Writes: true, Client: tc.firstC})
+			now = now.Add(time.Second)
+			e.RecordCall(ctx, a, Call{Action: tc.second, Writes: true, Client: tc.secC})
+			if got := keyOf(k.ID); got.LastUsedClient != "Claude Code 2.1.5" {
+				t.Fatalf("%s on used key: last_used_client = %q, want Claude Code 2.1.5", tc.name, got.LastUsedClient)
+			}
+		}
+
+		// 5. A script calling the REST API directly with curl keeps curl as last_used_client.
+		now = now.Add(time.Minute)
+		script := e.agent(e.owner, "Script")
+		e.RecordCall(ctx, Actor{UserID: script.UserID, Kind: "agent", Via: "api", IP: "192.0.2.2", KeyID: script.KeyID}, Call{Action: "GET /issues/{issue}", Client: "curl 8.7.1"})
+		if got := keyOf(script.KeyID); got.LastUsedClient != "curl 8.7.1" {
+			t.Fatalf("curl API script last_used_client = %q, want curl 8.7.1", got.LastUsedClient)
+		}
+
+		// 6. Older asleep Claude Code + newer hookless Claude Code that uploads a file with curl:
+		// members and question delivery must both report no_hook for Claude Code right after the transfer.
+		now = now.Add(time.Minute)
+		pDual := e.join("DualPerson", "member")
+		dual := must(e.CreateAgentWith(ctx, pDual, e.ws.ID, CreateAgentInput{Name: "DualClaude", Program: ptr("claude code")}))(t)
+		kOld, _, err := e.CreateAPIKey(ctx, pDual, APIKeyInput{UserID: dual.User.ID, Name: "OldHook", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		must(e.CreateWakeKey(ctx, pDual, kOld.ID))(t)
+		e.sql(`UPDATE api_keys SET last_used_at = ?, last_used_client = 'claude-code 2.1.0', created_at = ? WHERE id = ?`,
+			now.Add(-2*time.Hour).UnixMilli(), now.Add(-4*time.Hour).UnixMilli(), kOld.ID)
+
+		kNew, _, err := e.CreateAPIKey(ctx, pDual, APIKeyInput{UserID: dual.User.ID, Name: "NewNoHook", Scopes: []string{ScopeRead, ScopeWrite}})
+		e.ok(err)
+		newActor := mcpActor(dual.User.ID, kNew.ID)
+		e.RecordCall(ctx, newActor, Call{Action: "prepare_upload", Client: "claude-code 2.1.5"})
+		e.ok(e.FlushCalls(ctx))
+		now = now.Add(time.Minute)
+		transferAt := now.UnixMilli()
+		e.RecordCall(ctx, newActor, Call{Action: "POST /uploads/{token}", Writes: true, Client: "curl 8.7.1"})
+		e.ok(e.FlushCalls(ctx))
+
+		members := must(e.Members(ctx, e.owner, e.ws.ID))(t)
+		var dualConns []ProgramReach
+		for _, m := range members {
+			if m.User.ID == dual.User.ID {
+				dualConns = m.Connections
+			}
+		}
+		if len(dualConns) != 1 || dualConns[0].Program != "claude code" || dualConns[0].Name != "Claude Code 2.1.5" ||
+			dualConns[0].Reach != ReachNoHook || dualConns[0].LastUsedAt == nil || *dualConns[0].LastUsedAt != transferAt {
+			t.Fatalf("DualClaude connections after upload = %+v, want single Claude Code 2.1.5 no_hook at %d", dualConns, transferAt)
+		}
+
+		asker := e.agent(e.owner, "Asker")
+		is := e.issue("CheckDelivery", IssueInput{AssigneeID: &asker.UserID})
+		q := must(e.AskQuestion(ctx, asker, is.ID, QuestionInput{Body: "Reach?", Options: twoWays, ToUserID: pDual.UserID}))(t)
+		if d := q.Delivery; d == nil || d.State != "no_session" || d.Reason != "no_hook" || d.Program != "Claude Code" ||
+			!d.HookSupported || d.LastUsedAt == nil || *d.LastUsedAt != transferAt {
+			t.Fatalf("delivery after upload = %+v, want no_hook Claude Code hook_supported=true at %d", d, transferAt)
+		}
+	})
+}
+
 func TestTrimCalls(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		busy, quiet := e.agent(e.owner, "Busy"), e.agent(e.owner, "Quiet")

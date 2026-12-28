@@ -327,6 +327,7 @@ func (s *Service) CleanUp(ctx context.Context) error {
 			{`DELETE FROM lead_stuck_events WHERE resolved_at IS NOT NULL AND resolved_at < ?`, ago(keepFinished)},
 			{`DELETE FROM release_ready_wakes WHERE woken_at < ?`, ago(keepFinished)},
 			{`DELETE FROM release_news_told WHERE scope_kind = 'key' AND told_at < ? AND NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.id = release_news_told.scope_id)`, ago(keepFinished)},
+			{`DELETE FROM mailbox_items WHERE item LIKE 'wake_lost:%' AND woken_at < ? AND NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.id = SUBSTR(mailbox_items.item, 11))`, ago(keepFinished)},
 			// Uploads that no text took over, and avatars that were replaced.
 			{`DELETE FROM files WHERE workspace_id IS NOT NULL AND issue_id IS NULL AND page_id IS NULL AND template_id IS NULL AND standard_id IS NULL AND created_at < ?`, ago(unusedFiles)},
 			{`DELETE FROM files WHERE workspace_id IS NULL AND created_at < ?
