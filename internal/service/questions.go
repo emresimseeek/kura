@@ -21,26 +21,31 @@ type QuestionInput struct {
 	Options     []string `json:"options,omitempty" maxItems:"4" doc:"Two to four ready answers, required unless to_user_id is set. People can also write one of their own"`
 	Plan        string   `json:"plan,omitempty" doc:"What the agent is going to do, in Markdown, for a person to approve. Instead of a question"`
 	ForPerson   bool     `json:"for_person,omitempty" doc:"When true, only a person or their own agent may answer this question"`
-	ToUserID    string   `json:"to_user_id,omitempty" doc:"ID of a human project member who can write and has to answer; sets for_person"`
+	ToUserID    string   `json:"to_user_id,omitempty" doc:"ID of a human project member who can write and has to answer (or, on ask, a connected program agent whose owner can); sets for_person"`
 }
 
-// resolveQuestionTarget validates an optional person named on a question or plan.
+// resolveQuestionTarget validates an optional person (or, when allowProgram is true,
+// an active connected program agent, returning its owner) named on a question or plan.
 // Users outside the workspace or without project access receive the same error as missing IDs.
-func resolveQuestionTarget(ctx context.Context, q *store.Q, p Project, raw string) (*string, error) {
+func resolveQuestionTarget(ctx context.Context, q *store.Q, p Project, raw string, allowProgram bool) (*string, error) {
 	id := strings.TrimSpace(raw)
 	if id == "" {
 		return nil, nil
 	}
 	var target struct {
-		Kind       string `db:"kind"`
-		DisabledAt *int64 `db:"disabled_at"`
-		Level      int    `db:"level"`
+		Kind           string  `db:"kind"`
+		AgentType      *string `db:"agent_type"`
+		OwnerID        *string `db:"owner_id"`
+		MainDisabledAt *int64  `db:"main_disabled_at"`
+		DisabledAt     *int64  `db:"disabled_at"`
+		Level          int     `db:"level"`
 	}
-	err := q.Get(ctx, &target, `SELECT u.kind, u.disabled_at, `+levelSQL+` AS level
+	err := q.Get(ctx, &target, `SELECT u.kind, u.agent_type, COALESCE(u.owner_id, m.owner_id) AS owner_id,
+		m.disabled_at AS main_disabled_at, u.disabled_at, `+levelSQL+` AS level
 		FROM users u
 		JOIN workspace_members wm ON wm.workspace_id = ? AND wm.user_id = u.id
 		JOIN projects p ON p.id = ?
-		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
+		LEFT JOIN users m ON m.id = u.program_of
 		WHERE u.id = ?`, p.WorkspaceID, p.ID, id)
 	if store.NotFound(err) || (err == nil && target.Level == 0) {
 		return nil, invalid("The named person cannot answer in this project")
@@ -49,7 +54,42 @@ func resolveQuestionTarget(ctx context.Context, q *store.Q, p Project, raw strin
 		return nil, err
 	}
 	if target.Kind != "human" {
-		return nil, invalid("Only a person can be named here, not an agent")
+		if !allowProgram || target.Kind != "agent" {
+			return nil, invalid("Only a person can be named here, not an agent")
+		}
+		if target.DisabledAt != nil || target.MainDisabledAt != nil {
+			return nil, invalid("The named agent is disabled")
+		}
+		if deref(target.AgentType) != agentProgram {
+			return nil, invalid("A runner agent cannot be named in ask_question. Use message_agent on the issue instead")
+		}
+		ownerID := strings.TrimSpace(deref(target.OwnerID))
+		if ownerID == "" {
+			return nil, invalid("The named agent has no owner to answer")
+		}
+		var owner struct {
+			Kind       string `db:"kind"`
+			DisabledAt *int64 `db:"disabled_at"`
+			Level      int    `db:"level"`
+		}
+		err := q.Get(ctx, &owner, `SELECT u.kind, u.disabled_at, `+levelSQL+` AS level
+			FROM users u
+			JOIN workspace_members wm ON wm.workspace_id = ? AND wm.user_id = u.id
+			JOIN projects p ON p.id = ?
+			WHERE u.id = ?`, p.WorkspaceID, p.ID, ownerID)
+		if store.NotFound(err) || (err == nil && (owner.Kind != "human" || owner.Level == 0)) {
+			return nil, invalid("The owner of the named agent cannot answer in this project")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if owner.DisabledAt != nil {
+			return nil, invalid("The owner of the named agent is disabled")
+		}
+		if owner.Level < int(canWrite) {
+			return nil, invalid("The owner of the named agent can only read this project")
+		}
+		return &ownerID, nil
 	}
 	if target.DisabledAt != nil {
 		return nil, invalid("The named person is disabled")
@@ -127,7 +167,7 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 			}
 			x.Kind, x.Body, kind = kindPlan, cleanAgentText(a, in.Plan), optional(kindPlan)
 		}
-		toUser, err := resolveQuestionTarget(ctx, q, acc.Project, in.ToUserID)
+		toUser, err := resolveQuestionTarget(ctx, q, acc.Project, in.ToUserID, true)
 		if err != nil {
 			return err
 		}
@@ -216,7 +256,7 @@ func (s *Service) AskProjectQuestion(ctx context.Context, a Actor, projectID str
 		if strings.TrimSpace(in.ToUserID) == "" {
 			return invalid("Name the person to ask when there is no issue")
 		}
-		toUser, err := resolveQuestionTarget(ctx, q, acc.Project, in.ToUserID)
+		toUser, err := resolveQuestionTarget(ctx, q, acc.Project, in.ToUserID, true)
 		if err != nil {
 			return err
 		}
@@ -904,7 +944,7 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			if x.IssueID == nil || is == nil || x.WaitsForAsker {
 				return fail(http.StatusForbidden, "forbidden", "This question cannot be passed on")
 			}
-			toUser, err := resolveQuestionTarget(ctx, q, p, toUserID)
+			toUser, err := resolveQuestionTarget(ctx, q, p, toUserID, false)
 			if err != nil {
 				return err
 			}
@@ -1339,7 +1379,7 @@ func (s *Service) decidePlanAsAgent(ctx context.Context, a Actor, ref, questionI
 		}
 		c := container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: x.IssueID}
 		if decision == "pass_on" {
-			toUser, err := resolveQuestionTarget(ctx, q, p, toUserID)
+			toUser, err := resolveQuestionTarget(ctx, q, p, toUserID, false)
 			if err != nil {
 				return err
 			}
