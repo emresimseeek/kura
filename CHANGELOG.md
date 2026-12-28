@@ -17,6 +17,10 @@ number rises with every release, also for new features, and after 9 the middle o
 - `list_task_comments` and `list_page_comments` over MCP now stay within about 12 KB by leaving out whole comments (the first comment in an answer always comes whole) and reporting `total` and `cut` with the next `offset` (and reminding to keep `order` and `since`). This also applies to calls without the new fields.
 - `list_notifications` over MCP now defaults to 20 entries (down from 50), lists unread notifications first when called without `unread` or `before`, omits `task_id` when `key` is present, and folds multiple non-question changes of the same issue (within unread or read) into one entry with `count` (plus `ids` on unread groups, `kinds`, and `actors`).
 
+### Fixed
+
+- File uploads and downloads over one-use links (`POST /uploads/{token}` and `GET /downloads/{token}`, usually run with `curl`) no longer overwrite a connection's `last_used_client` (or set it on an unused connection), while still updating `last_used_at` and appearing with `curl` in the key's call list. Connections without a wake hook keep showing their real program as `no_hook` in the members list and in question delivery notices right after a transfer; scripts calling the REST API directly with `curl` keep `curl`.
+
 ## [2.5.2] - 2026-12-28
 
 **When you update:**
