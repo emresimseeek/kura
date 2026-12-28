@@ -9,7 +9,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 **When you update:**
 
-- Put the new `deploy/autoupdate.sh` in place by hand once so future signed releases can update it and `deploy/changeover.sh` automatically.
+- Take `deploy/autoupdate.sh` of this release from the repository or from the files of the release and replace the copy on your server with it once, so future signed releases can update it and `deploy/changeover.sh` automatically.
 
 ### Added
 
