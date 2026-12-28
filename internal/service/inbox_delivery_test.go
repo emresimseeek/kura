@@ -34,13 +34,33 @@ func TestInboxKindsAndNoMail(t *testing.T) {
 		hookID, _ := e.hook(nowhere, "", "", hookKinds...)
 
 		// 1. Standalone question: ask back -> reply -> answer -> correction.
+		expectWoken := func(name string, ch <-chan struct{}, stop func()) {
+			t.Helper()
+			stop()
+			select {
+			case <-ch:
+			default:
+				t.Errorf("%s was not woken", name)
+			}
+		}
 		qStandalone := must(e.AskProjectQuestion(ctx, aliceProg, e.p.ID, QuestionInput{
 			Body: "Standalone body?", Options: twoWays, ToUserID: bob.UserID,
 		}))(t)
+		aliceCh, stopAlice := e.watchMailbox(alice.UserID)
 		must(e.AnswerOrAskBackAsAgent(ctx, bobProg, "", qStandalone.ID, "Which env?", false, "", true))(t)
+		expectWoken("alice on agent ask-back", aliceCh, stopAlice)
+		bobCh, stopBob := e.watchMailbox(bob.UserID)
 		must(e.AnswerOrAskBackAsAgent(ctx, aliceProg, "", qStandalone.ID, "Production", false, "", false))(t)
+		expectWoken("bob on agent reply", bobCh, stopBob)
+		aliceCh, stopAlice = e.watchMailbox(alice.UserID)
 		must(e.AnswerOrAskBackAsAgent(ctx, bobProg, "", qStandalone.ID, "PostgreSQL", false, "", false))(t)
+		expectWoken("alice on agent answer", aliceCh, stopAlice)
+		aliceCh, stopAlice = e.watchMailbox(alice.UserID)
 		must(e.AnswerQuestion(ctx, bob, qStandalone.ID, "SQLite"))(t)
+		expectWoken("alice on human correction", aliceCh, stopAlice)
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.kind = 'agent.answered' AND ev.new_value = ?`, qStandalone.ID); n != 0 {
+			t.Errorf("expected 0 agent.answered notifications for standalone question, got %d", n)
+		}
 
 		// Carol cannot see standalone notifications.
 		if got := must(e.Notifications(ctx, carolProg, NotificationQuery{}))(t); len(got.Items) != 0 {
@@ -139,6 +159,20 @@ func TestInboxKindsAndNoMail(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM webhook_deliveries wd JOIN events ev ON ev.id = wd.event_id
 			WHERE wd.webhook_id = ? AND ev.issue_id IS NULL AND ev.new_value = ?`, hookID, qStandalone.ID); n != 0 {
 			t.Fatalf("expected 0 webhook deliveries for standalone question, got %d", n)
+		}
+
+		// Human ask-back on a standalone question wakes the asker and sends one question.asked_back notice (no agent.answered notice).
+		qHumanAB := must(e.AskProjectQuestion(ctx, aliceProg, e.p.ID, QuestionInput{
+			Body: "Human ask-back?", Options: twoWays, ToUserID: bob.UserID,
+		}))(t)
+		aliceCh, stopAlice = e.watchMailbox(alice.UserID)
+		must(e.AnswerOrAskBack(ctx, bob, qHumanAB.ID, "Which cluster?", true))(t)
+		expectWoken("alice on human ask-back", aliceCh, stopAlice)
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE n.user_id = ? AND ev.kind = 'question.asked_back' AND ev.new_value = ?`, aliceProg.UserID, qHumanAB.ID); n != 1 {
+			t.Errorf("expected 1 question.asked_back notice for human ask-back, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.kind = 'agent.answered' AND ev.new_value = ?`, qHumanAB.ID); n != 0 {
+			t.Errorf("expected 0 agent.answered notifications for human ask-back, got %d", n)
 		}
 	})
 }

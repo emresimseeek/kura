@@ -1539,11 +1539,11 @@ export function NoteForm({ questionId }: { questionId: string }) {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!own.trim() || note.isPending) return;
-    // The text stays when it could not be sent.
-    note.mutateAsync({ id: questionId, text: own }).then(
-      () => draftSent(own),
-      () => undefined,
-    );
+    // Clear as soon as the save succeeds (before refresh runs) so a vanished question does not
+    // keep already-sent text. Text typed while the request ran stays, as does text on failure.
+    note
+      .mutateAsync({ id: questionId, text: own, onSaved: () => draftSent(own) })
+      .catch(() => undefined);
   };
   return (
     <form

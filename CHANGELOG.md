@@ -9,6 +9,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- **Needs you** now keeps a question visible with the kept text when it ends while a note in **Add a message** is unsent, just as it does for an unsent answer. A note that was sent does not keep the question in the list.
 - A runner poll canceled while starting a query inside a PostgreSQL transaction no longer fails with 500 and `"driver: bad connection"` in the server log; transactions now report the ended context (499 when canceled), and poll transactions no longer drop query errors.
 
 ## [2.5.5] - 2026-12-28

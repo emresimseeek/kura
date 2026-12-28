@@ -279,11 +279,6 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		if err == nil && len(users) > 0 {
 			s.mailArrived(q, users...)
 		}
-	case e.Kind == "agent.answered" && isStandaloneQuestionEvent(e):
-		users = e.Tell
-		if len(users) > 0 {
-			s.mailArrived(q, users...)
-		}
 	case e.Kind == "agent.quiet", e.Kind == "agent.job_failed", e.Kind == "agent.ci_exhausted":
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
 	case e.Kind == "agent.unpushed_after_merge":
