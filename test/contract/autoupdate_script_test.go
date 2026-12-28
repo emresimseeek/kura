@@ -100,8 +100,17 @@ case "${1:-}" in
 		shift 2 || true
 		case "$sub" in
 			ls)
+				show_all=0
+				while [ $# -gt 0 ]; do
+					case "$1" in
+						--all|-a) show_all=1; shift ;;
+						--format|-f|--filter) [ $# -ge 2 ] && shift 2 || shift ;;
+						--digests|--no-trunc) shift ;;
+						*) shift ;;
+					esac
+				done
 				if [ -f "$state_dir/images.tsv" ]; then
-					awk -F'\t' 'NF >= 4 { printf "%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }' "$state_dir/images.tsv"
+					awk -F'\t' -v all="$show_all" 'NF >= 4 && (all == 1 || ($3 != "" && $3 != "<none>")) { printf "%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }' "$state_dir/images.tsv"
 				fi
 				exit 0
 				;;
@@ -231,6 +240,10 @@ case "${1:-}" in
 		elif printf '%s\n' "$fmt" | grep -Fq 'RestartCount'; then
 			cat "$state_dir/inspect_restarts" 2>/dev/null || printf '0\n'
 		elif printf '%s\n' "$fmt" | grep -Fq '.Image'; then
+			if [ "${FAKE_CONTAINER_INSPECT_FAIL:-0}" -ne 0 ]; then
+				printf 'simulated inspect error\n' >&2
+				exit "$FAKE_CONTAINER_INSPECT_FAIL"
+			fi
 			if [ -f "$state_dir/containers.tsv" ]; then
 				for cid in "$@"; do
 					awk -F'\t' -v c="$cid" '$1 == c { print $2; exit }' "$state_dir/containers.tsv"
@@ -1365,5 +1378,207 @@ exec /bin/df "$@"
 		if left := mustRead(t, filepath.Join(state2, "images.tsv")); !strings.Contains(left, id("5")) || !strings.Contains(left, id("9")) {
 			t.Fatalf("expected all images untouched on failed runner update:\n%s", left)
 		}
+	})
+
+	t.Run("failed runner update records previous server image for next low-space update", func(t *testing.T) {
+		id := func(ch string) string { return "sha256:" + strings.Repeat(ch, 64) }
+		kRepo := "ghcr.io/emresimseeek/kura"
+		rRepo := "ghcr.io/emresimseeek/kura-runner"
+		d1, d2, d3, d4 := id("1"), id("2"), id("3"), id("4")
+		rd1, rd2 := id("b"), id("d")
+
+		dir := copyDeploy(t, true)
+		runnerDir := t.TempDir()
+		rawRunner, err := os.ReadFile(runnerSrc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(runnerDir, "compose.yaml"), rawRunner, 0o644)
+		_ = os.WriteFile(filepath.Join(dir, ".env"), []byte(fmt.Sprintf("KURA_VERSION=2.5.1\nKURA_DIGEST=@%s\n", d1)), 0o600)
+		_ = os.WriteFile(filepath.Join(runnerDir, ".env"), []byte(fmt.Sprintf("KURA_VERSION=2.5.1\nKURA_RUNNER_DIGEST=@%s\n", rd1)), 0o600)
+
+		state := t.TempDir()
+		bin, logFile, _ := makeFakes(t, state)
+		_ = os.WriteFile(filepath.Join(state, "running"), []byte("kura\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "df_map"), []byte("/var/lib/docker=50000000\n"), 0o644)
+
+		images := strings.Join([]string{
+			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-25T00:00:00Z\t100000000\t\t%s@%s", d1, kRepo, d1, kRepo, d1),
+			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-26T00:00:00Z\t100000000\t\t%s@%s", d2, kRepo, d2, kRepo, d2),
+			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-26T00:00:00Z\t100000000\t\t%s@%s", rd1, rRepo, rd1, rRepo, rd1),
+			fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t100000000\t\t%s@%s", rd2, rRepo, rd2, rRepo, rd2),
+		}, "\n") + "\n"
+		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(images), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(fmt.Sprintf("cid-kura\t%s\ttrue\nold-runner-cid\t%s\tfalse\n", d1, rd1)), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte("kura\tcid-kura\nrunner-alice\told-runner-cid\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "replace_removes.tsv"), []byte("kura\tcid-kura\n"), 0o644)
+
+		// Run 1: 2.5.1 -> 2.5.2 succeeds; records previous server digest d1.
+		next1 := fmt.Sprintf(`{"action":"install","version":"2.5.2","running_version":"2.5.1","images":{"kura":"%s","kura-runner":"%s"},"needs_approval":false,"min_changeover_version":"2.4.0","changeover_allowed":true}`, d2, rd2)
+		_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(next1), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "on_up.tsv"), []byte(fmt.Sprintf("kura\tcid-kura-2\t%s\treplace\nrunner-alice\tnew-runner-cid\t%s\tadd\n", d2, rd2)), 0o644)
+		if out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--runner-dir", runnerDir, "--runner-services", "runner-alice", "--watch-single", "0", "--poll-interval", "1", "--runner-wait", "5"); err != nil {
+			t.Fatalf("2.5.1 -> 2.5.2 failed: %v\n%s", err, out)
+		}
+		if rec := mustRead(t, filepath.Join(dir, ".autoupdate-images")); !strings.Contains(rec, "PREV_KURA_DIGEST="+d1) {
+			t.Fatalf("expected PREV_KURA_DIGEST=%s after first update, got:\n%s", d1, rec)
+		}
+
+		// Run 2: 2.5.2 -> 2.5.3 installs server but runner pull fails; must still record d2 as previous server image.
+		_ = os.Remove(logFile)
+		curImages := mustRead(t, filepath.Join(state, "images.tsv"))
+		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(curImages+fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t100000000\t\t%s@%s\n", d3, kRepo, d3, kRepo, d3)), 0o644)
+		next2 := fmt.Sprintf(`{"action":"install","version":"2.5.3","running_version":"2.5.2","images":{"kura":"%s","kura-runner":"%s"},"needs_approval":false,"min_changeover_version":"2.4.0","changeover_allowed":true}`, d3, rd2)
+		_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(next2), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "on_up.tsv"), []byte(fmt.Sprintf("kura\tcid-kura-3\t%s\treplace\n", d3)), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "replace_removes.tsv"), []byte("kura\tcid-kura-2\n"), 0o644)
+		if _, err := runScript(t, dir, bin, state, []string{"FAKE_RUNNER_PULL_EXIT=1"}, "--dir", dir, "--runner-dir", runnerDir, "--runner-services", "runner-alice", "--watch-single", "0", "--poll-interval", "1", "--runner-wait", "5"); err == nil {
+			t.Fatal("expected failure when runner pull fails on 2.5.3")
+		}
+		if log := mustRead(t, logFile); strings.Contains(log, "image rm ") {
+			t.Fatalf("failed runner update must not remove images:\n%s", log)
+		}
+		if rec := mustRead(t, filepath.Join(dir, ".autoupdate-images")); !strings.Contains(rec, "PREV_KURA_DIGEST="+d2) || !strings.Contains(rec, "PREV_RUNNER_DIGEST="+rd1) {
+			t.Fatalf("expected PREV_KURA_DIGEST=%s and preserved PREV_RUNNER_DIGEST=%s, got:\n%s", d2, rd1, rec)
+		}
+
+		// Run 3: 2.5.3 -> 2.5.4 with low space removes d1 and keeps d2 (previous) and d3 (running).
+		_ = os.Remove(logFile)
+		curImages = mustRead(t, filepath.Join(state, "images.tsv"))
+		_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(curImages+fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t100000000\t\t%s@%s\n", d4, kRepo, d4, kRepo, d4)), 0o644)
+		curContainers := mustRead(t, filepath.Join(state, "containers.tsv"))
+		_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(strings.ReplaceAll(curContainers, "new-runner-cid\t"+rd2+"\ttrue", "new-runner-cid\t"+rd2+"\tfalse")), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte("kura\tcid-kura-3\nrunner-alice\tnew-runner-cid\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "df_map"), []byte("/var/lib/docker=150000\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "rm_frees_kb"), []byte("500000\n"), 0o644)
+		next3 := fmt.Sprintf(`{"action":"install","version":"2.5.4","running_version":"2.5.3","images":{"kura":"%s","kura-runner":"%s"},"needs_approval":false,"min_changeover_version":"2.4.0","changeover_allowed":true}`, d4, rd2)
+		_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(next3), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "on_up.tsv"), []byte(fmt.Sprintf("kura\tcid-kura-4\t%s\treplace\n", d4)), 0o644)
+		_ = os.WriteFile(filepath.Join(state, "replace_removes.tsv"), []byte("kura\tcid-kura-3\n"), 0o644)
+		out, err := runScript(t, dir, bin, state, nil, "--dir", dir, "--runner-dir", runnerDir, "--runner-services", "runner-alice", "--watch-single", "0", "--poll-interval", "1", "--runner-wait", "5")
+		if err != nil {
+			t.Fatalf("2.5.3 -> 2.5.4 low-space update failed: %v\n%s", err, out)
+		}
+		fullLog := mustRead(t, logFile)
+		pullIdx := strings.Index(fullLog, " pull --quiet kura")
+		if pullIdx < 0 {
+			t.Fatalf("expected kura pull in docker log:\n%s", fullLog)
+		}
+		preLog := fullLog[:pullIdx]
+		var preRM []string
+		for _, line := range strings.Split(preLog, "\n") {
+			if strings.HasPrefix(line, "image rm ") {
+				preRM = append(preRM, line)
+			}
+		}
+		preRMLog := strings.Join(preRM, "\n")
+		if !strings.Contains(preRMLog, "image rm "+kRepo+"@"+d1) {
+			t.Fatalf("expected pre-pull cleanup to remove %s:\n%s", d1, preRMLog)
+		}
+		if strings.Contains(preRMLog, d2) || strings.Contains(preRMLog, d3) {
+			t.Fatalf("pre-pull cleanup must keep previous (%s) and running (%s):\n%s", d2, d3, preRMLog)
+		}
+	})
+
+	t.Run("empty runner compose repos and failed container inspect never fail cleanup", func(t *testing.T) {
+		id := func(ch string) string { return "sha256:" + strings.Repeat(ch, 64) }
+		kRepo := "ghcr.io/emresimseeek/kura"
+		oldKuraDig := id("1")
+		pruneKuraDig := id("5")
+
+		// Sub-case A: runner service with only build: (no image:) leaves runner_managed_repos empty,
+		// and KURA_BUILDER_IMAGE matches the runner image repo in the second check.
+		for _, tc := range []struct {
+			name          string
+			runnerCompose string
+			runnerEnv     string
+			runnerSvc     string
+		}{
+			{
+				name:          "build-only runner service",
+				runnerCompose: "services:\n  runner-alice:\n    build: .\n",
+				runnerEnv:     "KURA_VERSION=2.4.1\n",
+				runnerSvc:     "runner-alice",
+			},
+			{
+				name:          "custom builder matches runner repo",
+				runnerCompose: "services:\n  runner-alice:\n    image: myorg/same:2.4.1\n",
+				runnerEnv:     "KURA_VERSION=2.4.1\nKURA_BUILDER_IMAGE=myorg/same:custom\n",
+				runnerSvc:     "runner-alice",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := copyDeploy(t, false)
+				runnerDir := t.TempDir()
+				_ = os.WriteFile(filepath.Join(runnerDir, "compose.yaml"), []byte(tc.runnerCompose), 0o644)
+				_ = os.WriteFile(filepath.Join(runnerDir, ".env"), []byte(tc.runnerEnv), 0o600)
+				_ = os.WriteFile(filepath.Join(dir, ".env"), []byte(fmt.Sprintf("KURA_BLUE_VERSION=2.4.1\nKURA_BLUE_DIGEST=@%s\n", oldKuraDig)), 0o600)
+
+				state := t.TempDir()
+				bin, _, _ := makeFakes(t, state)
+				_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(installJSON), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "inspect_running"), []byte("false\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "df_map"), []byte("/var/lib/docker=50000000\n"), 0o644)
+				images := strings.Join([]string{
+					fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t60000000\t\t%s@%s", id("a"), kRepo, kuraDig, kRepo, kuraDig),
+					fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t60000000\t\t%s@%s", id("1"), kRepo, oldKuraDig, kRepo, oldKuraDig),
+					fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-25T00:00:00Z\t60000000\t\t%s@%s", id("5"), kRepo, pruneKuraDig, kRepo, pruneKuraDig),
+				}, "\n") + "\n"
+				_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(images), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(fmt.Sprintf("cid-kura-blue\t%s\ttrue\nold-runner-cid\t%s\tfalse\n", id("1"), id("9"))), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "svc_cids.tsv"), []byte("kura-blue\tcid-kura-blue\nrunner-alice\told-runner-cid\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(state, "on_up.tsv"), []byte(fmt.Sprintf("kura-green\tcid-kura-green\t%s\treplace\n", id("a"))), 0o644)
+
+				out, err := runScript(t, dir, bin, state, nil,
+					"--dir", dir, "--runner-dir", runnerDir, "--runner-services", tc.runnerSvc,
+					"--watch-bg", "0", "--poll-interval", "1", "--runner-wait", "5",
+				)
+				if err != nil {
+					t.Fatalf("update failed on %s: %v\n%s", tc.name, err, out)
+				}
+				if _, err := os.Stat(filepath.Join(dir, ".autoupdate-state")); !os.IsNotExist(err) {
+					t.Fatalf("expected .autoupdate-state removed after healthy update")
+				}
+				if left := mustRead(t, filepath.Join(state, "images.tsv")); strings.Contains(left, pruneKuraDig) || !strings.Contains(left, oldKuraDig) || !strings.Contains(left, kuraDig) {
+					t.Fatalf("expected old kura image pruned while current and previous kept, remaining:\n%s", left)
+				}
+			})
+		}
+
+		// Sub-case B: docker ps lists containers but docker inspect fails for all of them.
+		t.Run("container inspect failure skips cleanup", func(t *testing.T) {
+			dir := copyDeploy(t, false)
+			_ = os.WriteFile(filepath.Join(dir, ".env"), []byte(fmt.Sprintf("KURA_BLUE_VERSION=2.4.1\nKURA_BLUE_DIGEST=@%s\n", oldKuraDig)), 0o600)
+			state := t.TempDir()
+			bin, logFile, _ := makeFakes(t, state)
+			_ = os.WriteFile(filepath.Join(state, "running"), []byte("proxy\ndb\nkura-blue\n"), 0o644)
+			_ = os.WriteFile(filepath.Join(state, "next.json"), []byte(installJSON), 0o644)
+			_ = os.WriteFile(filepath.Join(state, "health.json"), []byte(`{"ready":true,"window_seconds":600,"errors":0,"total":10}`), 0o644)
+			_ = os.WriteFile(filepath.Join(state, "df_map"), []byte("/var/lib/docker=50000000\n"), 0o644)
+			images := strings.Join([]string{
+				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-28T00:00:00Z\t60000000\t\t%s@%s", id("a"), kRepo, kuraDig, kRepo, kuraDig),
+				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-27T00:00:00Z\t60000000\t\t%s@%s", id("1"), kRepo, oldKuraDig, kRepo, oldKuraDig),
+				fmt.Sprintf("%s\t%s\t<none>\t%s\t2026-12-25T00:00:00Z\t60000000\t\t%s@%s", id("5"), kRepo, pruneKuraDig, kRepo, pruneKuraDig),
+			}, "\n") + "\n"
+			_ = os.WriteFile(filepath.Join(state, "images.tsv"), []byte(images), 0o644)
+			_ = os.WriteFile(filepath.Join(state, "containers.tsv"), []byte(fmt.Sprintf("cid-kura-blue\t%s\ttrue\ncid-stopped\t%s\tfalse\n", id("1"), pruneKuraDig)), 0o644)
+
+			out, err := runScript(t, dir, bin, state, []string{"FAKE_CONTAINER_INSPECT_FAIL=1"}, "--dir", dir, "--watch-bg", "0", "--poll-interval", "1")
+			if err != nil {
+				t.Fatalf("update failed when container inspect failed: %v\n%s", err, out)
+			}
+			if !strings.Contains(out, "cannot list container images; skipping old image cleanup") {
+				t.Fatalf("expected warning skipping cleanup, got:\n%s", out)
+			}
+			if log := mustRead(t, logFile); strings.Contains(log, "image rm ") {
+				t.Fatalf("must not remove images when container inspect failed:\n%s", log)
+			}
+			if left := mustRead(t, filepath.Join(state, "images.tsv")); !strings.Contains(left, pruneKuraDig) {
+				t.Fatalf("expected all images kept when container inspect failed:\n%s", left)
+			}
+		})
 	})
 }

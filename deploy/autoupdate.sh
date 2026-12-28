@@ -693,7 +693,9 @@ runner_managed_repos() {
 
 	if rm_r_repos=$(compose_repos_for_services "$runner_dir" "$rm_ver" "$rm_r_list"); then
 		printf '%s\n' "$rm_r_repos" | while IFS= read -r repo; do
-			[ -n "$repo" ] && [ "$repo" != "$rm_custom_repo" ] && printf 'runner:%s\n' "$repo"
+			if [ -n "$repo" ] && [ "$repo" != "$rm_custom_repo" ]; then
+				printf 'runner:%s\n' "$repo"
+			fi
 		done
 	else
 		warn "could not read runner image repository from $runner_dir/compose.yaml"
@@ -701,7 +703,9 @@ runner_managed_repos() {
 	if [ -n "$rm_b_list" ]; then
 		if rm_b_repos=$(compose_repos_for_services "$runner_dir" "$rm_ver" "$rm_b_list"); then
 			printf '%s\n' "$rm_b_repos" | while IFS= read -r repo; do
-				[ -n "$repo" ] && printf 'builder:%s\n' "$repo"
+				if [ -n "$repo" ]; then
+					printf 'builder:%s\n' "$repo"
+				fi
 			done
 		else
 			warn "could not read builder image repository from $runner_dir/compose.yaml"
@@ -727,7 +731,10 @@ all_container_image_ids() {
 	ac_cids=$(docker ps -aq --no-trunc 2>/dev/null) || return 1
 	[ -n "$ac_cids" ] || return 0
 	# shellcheck disable=SC2086
-	docker inspect --type container --format '{{.Image}}' $ac_cids 2>/dev/null | awk 'NF && !seen[$0]++'
+	ac_raw=$(docker inspect --type container --format '{{.Image}}' $ac_cids 2>/dev/null) || true
+	ac_ids=$(printf '%s\n' "$ac_raw" | awk 'NF && !seen[$0]++')
+	[ -n "$ac_ids" ] || return 1
+	printf '%s\n' "$ac_ids"
 }
 
 # Captures runner and builder digests and image IDs before update_runners replaces
@@ -874,8 +881,10 @@ prune_old_images() {
 	po_roles=""
 	if po_s_repos=$(server_managed_repos "$po_mode_layout" "$po_ver"); then
 		while IFS= read -r repo; do
-			[ -n "$repo" ] && po_roles="${po_roles}kura:${repo}
+			if [ -n "$repo" ]; then
+				po_roles="${po_roles}kura:${repo}
 "
+			fi
 		done <<EOF
 $po_s_repos
 EOF
@@ -884,9 +893,11 @@ EOF
 		return 0
 	fi
 	if [ "$po_with_runner" -eq 1 ] && [ -n "$runner_dir" ] && [ -f "$runner_dir/compose.yaml" ]; then
-		po_r_roles=$(runner_managed_repos "$po_ver")
-		[ -n "$po_r_roles" ] && po_roles="${po_roles}${po_r_roles}
+		po_r_roles=$(runner_managed_repos "$po_ver") || true
+		if [ -n "$po_r_roles" ]; then
+			po_roles="${po_roles}${po_r_roles}
 "
+		fi
 	fi
 	po_roles=$(printf '%s' "$po_roles" | awk 'NF && !seen[$0]++')
 	[ -n "$po_roles" ] || return 0
@@ -895,7 +906,7 @@ EOF
 		warn "cannot list container images; skipping old image cleanup"
 		return 0
 	}
-	po_ls=$(docker image ls --digests --no-trunc --format '{{.ID}}{{"\t"}}{{.Repository}}{{"\t"}}{{.Tag}}{{"\t"}}{{.Digest}}' 2>/dev/null) || {
+	po_ls=$(docker image ls --all --digests --no-trunc --format '{{.ID}}{{"\t"}}{{.Repository}}{{"\t"}}{{.Tag}}{{"\t"}}{{.Digest}}' 2>/dev/null) || {
 		warn "cannot list images; skipping old image cleanup"
 		return 0
 	}
@@ -1078,7 +1089,7 @@ EOF
 			return (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0))
 		}
 		function rfc3339_key(s,    y, mo, d, h, mi, se, frac, rest, off_sign, off_s, days, i, md, epoch) {
-			if (!match(s, /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}/)) return "000000000000.000000000"
+			if (!match(s, /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) return "000000000000.000000000"
 			y = substr(s, 1, 4) + 0
 			mo = substr(s, 6, 2) + 0
 			d = substr(s, 9, 2) + 0
@@ -1097,7 +1108,7 @@ EOF
 			off_s = 0
 			if (substr(rest, 1, 1) == "+" || substr(rest, 1, 1) == "-") {
 				off_sign = (substr(rest, 1, 1) == "+") ? 1 : -1
-				if (match(substr(rest, 2), /^[0-9]{2}:[0-9]{2}/)) {
+				if (match(substr(rest, 2), /^[0-9][0-9]:[0-9][0-9]/)) {
 					off_s = off_sign * ((substr(rest, 2, 2) + 0) * 3600 + (substr(rest, 5, 2) + 0) * 60)
 				}
 			}
@@ -1738,6 +1749,7 @@ watch_and_finish() {
 	if [ "$st_mode" = "blue-green" ] && [ -z "$st_old_server_id" ] && [ -n "$st_old_slot" ]; then
 		st_old_server_id=$(container_image_ids "$dir" "kura-$st_old_slot" "$st_old_slot" | head -n 1 || true)
 	fi
+	record_prev_images 0
 	if [ -n "$runner_dir" ]; then
 		capture_old_runner_images
 		st_phase="runner_update"
@@ -1751,7 +1763,6 @@ watch_and_finish() {
 		record_prev_images 1
 	else
 		prune_after_update 0
-		record_prev_images 0
 	fi
 	rm -f "$state_file"
 	log "installed $st_target_ver"
