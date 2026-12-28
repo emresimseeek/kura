@@ -789,6 +789,43 @@ func TestQuestionWaitForAll(t *testing.T) {
 			t.Fatalf("late correction overwrote ending summary: %+v", lateCorrected)
 		}
 
+		// 3b. Correction of the ending agent answer on an issue updates both questions.* and
+		// the receiver row, whether the ending answer's comment was deleted or is still there.
+		isCorrDel := e.issue("Ending answer comment deleted", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, aliceKey, isCorrDel.ID, ClaimInput{}))(t)
+		qCorrDel := must(e.AskQuestion(ctx, aliceKey, isCorrDel.ID, QuestionInput{
+			Body:      "Final comment deleted?",
+			ToUserIDs: []string{bob.UserID, carol.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		must(e.AnswerOrAskBack(ctx, bob, qCorrDel.ID, "Bob early", false))(t)
+		settledDel := must(e.AnswerOrAskBackAsAgent(ctx, carolKey, "", qCorrDel.ID, "CarolProg wrong", false, "", false))(t)
+		if settledDel.CommentID == nil {
+			t.Fatalf("expected comment_id on settled issue question: %+v", settledDel)
+		}
+		e.ok(e.DeleteComment(ctx, e.owner, *settledDel.CommentID))
+		corrDel := must(e.AnswerOrAskBack(ctx, carol, qCorrDel.ID, "Carol fixed", false))(t)
+		if deref(corrDel.Answer) != "Carol fixed" || deref(corrDel.AnsweredBy) != carol.UserID || corrDel.CommentID == nil || deref(corrDel.Receivers[0].Answer) != "Bob early" || deref(corrDel.Receivers[1].Answer) != "Carol fixed" || deref(corrDel.Receivers[1].AnsweredBy) != carol.UserID || deref(corrDel.Receivers[1].CommentID) != deref(corrDel.CommentID) {
+			t.Fatalf("correction after deleting ending comment did not update both question and receiver row: %+v", corrDel)
+		}
+
+		isCorrKeep := e.issue("Ending answer comment kept", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.ClaimIssue(ctx, aliceKey, isCorrKeep.ID, ClaimInput{}))(t)
+		qCorrKeep := must(e.AskQuestion(ctx, aliceKey, isCorrKeep.ID, QuestionInput{
+			Body:      "Final comment kept?",
+			ToUserIDs: []string{bob.UserID, carol.UserID},
+			WaitFor:   waitForAll,
+		}))(t)
+		must(e.AnswerOrAskBack(ctx, bob, qCorrKeep.ID, "Bob early", false))(t)
+		settledKeep := must(e.AnswerOrAskBackAsAgent(ctx, carolKey, "", qCorrKeep.ID, "CarolProg wrong", false, "", false))(t)
+		if settledKeep.CommentID == nil {
+			t.Fatalf("expected comment_id on settled issue question: %+v", settledKeep)
+		}
+		corrKeep := must(e.AnswerOrAskBack(ctx, carol, qCorrKeep.ID, "Carol fixed", false))(t)
+		if deref(corrKeep.Answer) != "Carol fixed" || deref(corrKeep.AnsweredBy) != carol.UserID || corrKeep.CommentID == nil || deref(corrKeep.CommentID) == deref(settledKeep.CommentID) || deref(corrKeep.Receivers[0].Answer) != "Bob early" || deref(corrKeep.Receivers[1].Answer) != "Carol fixed" || deref(corrKeep.Receivers[1].AnsweredBy) != carol.UserID || deref(corrKeep.Receivers[1].CommentID) != deref(corrKeep.CommentID) {
+			t.Fatalf("correction with ending comment intact did not update both question and receiver row: %+v", corrKeep)
+		}
+
 		// 4. Receiver without access any more (viewer, disabled, deleted):
 		// (a) loses write access before the other answers -> other answer settles the question.
 		lost := e.join("Lost", "member")

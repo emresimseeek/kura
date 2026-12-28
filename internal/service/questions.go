@@ -1207,12 +1207,13 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 					if err != nil {
 						return err
 					}
-				} else if x.IssueID != nil {
-					prev := x.Receivers[corrIdx]
-					updateQuestionRow = deref(prev.CommentID) != "" && deref(prev.CommentID) == deref(x.CommentID)
 				} else {
 					prev := x.Receivers[corrIdx]
-					updateQuestionRow = deref(prev.AnsweredBy) == deref(x.AnsweredBy) && deref(prev.Answer) == deref(x.Answer)
+					if x.IssueID != nil && (deref(x.CommentID) != "" || deref(prev.CommentID) != "") {
+						updateQuestionRow = deref(prev.CommentID) == deref(x.CommentID)
+					} else {
+						updateQuestionRow = deref(prev.AnsweredBy) == deref(x.AnsweredBy) && deref(prev.Answer) == deref(x.Answer)
+					}
 				}
 			} else {
 				var remaining []string
