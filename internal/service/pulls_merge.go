@@ -392,7 +392,7 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return err
 	}
 	jobID := store.NewID()
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, reviewerMain)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, reviewerMain, jobReasonReview, true)
 	if err != nil {
 		return err
 	}
@@ -401,8 +401,8 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 	} else if !ok {
 		branch = ""
 	}
-	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, head_sha, created_at",
-		jobID, reviewerMain, is.ID, p.ID, setup.RunnerID, setup.Program, jobReasonReview, jobQueued, 0, waitDetail, branch, headSHA, now); err != nil {
+	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, branch, head_sha, created_at",
+		jobID, reviewerMain, is.ID, p.ID, setup.RunnerID, setup.Program, jobReasonReview, true, jobQueued, 0, waitDetail, branch, headSHA, now); err != nil {
 		if store.Conflict(err) {
 			return nil
 		}
@@ -717,6 +717,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 
 	doneAt := s.clock().UnixMilli()
 	var visit gitVisit
+	var mergedChangeID string
 	if err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
 			return err
@@ -734,6 +735,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 		}
 		var change Change
 		if err := q.Get(ctx, &change, `SELECT * FROM git_changes WHERE repo_id = ? AND number = ?`, repo.ID, pr.Number); err == nil {
+			mergedChangeID = change.ID
 			was := change.State
 			change.State = github.Merged
 			change.MergedAt = &doneAt
@@ -786,6 +788,9 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	}
 	if len(visit.projects) > 0 {
 		_ = s.moveIssues(ctx, &visit)
+	}
+	if err := s.refreshBlockedJobsForChangeIDs(ctx, repo.ID, []blockerPRChange{{changeID: mergedChangeID, number: pr.Number, branch: pr.Branch}}, []string{is.ID}); err != nil {
+		s.Log.Warn("failed to refresh blocked jobs after merge", "repo", repo.Name, "pr", pr.Number, "err", err)
 	}
 	if err := s.notifyDeferredUnpushedAfterMerge(ctx, repo.ID, is.ID, pr.Branch); err != nil {
 		s.Log.Warn("failed to notify deferred unpushed commits after merge", "repo", repo.Name, "pr", pr.Number, "err", err)
@@ -1128,7 +1133,7 @@ func (s *Service) handleAgentPullTransitions(ctx context.Context, v *gitVisit) e
 					return err
 				}
 				jobID := store.NewID()
-				waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, *last.AgentID)
+				waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, *last.AgentID, "resume", false)
 				if err != nil {
 					return err
 				}
@@ -1190,10 +1195,11 @@ func (s *Service) detachJobFromMergedPull(ctx context.Context, q *store.Q, j *Ag
 		nextReason = keepReason
 	}
 	if j.Reason != jobReasonReview {
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET reason = ?, pr_number = NULL, branch = '', head_sha = '', pushed_head_sha = '', merge_default = FALSE, not_before = NULL WHERE id = ?`,
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET reason = ?, ignores_blockers = FALSE, pr_number = NULL, branch = '', head_sha = '', pushed_head_sha = '', merge_default = FALSE, not_before = NULL WHERE id = ?`,
 			nextReason, j.ID); err != nil {
 			return err
 		}
+		j.IgnoresBlockers = false
 	} else {
 		if err := q.Exec(ctx, `UPDATE agent_jobs SET pr_number = NULL, branch = '', head_sha = '', pushed_head_sha = '', merge_default = FALSE WHERE id = ?`,
 			j.ID); err != nil {
