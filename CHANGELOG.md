@@ -7,13 +7,19 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+**When you update:**
+
+- Take `deploy/autoupdate.sh` and, with blue-green (or if present), `deploy/changeover.sh` of this release from the repository or from the files of the release and replace the copies on your server with them once, so future signed releases can update them automatically.
+
 ### Added
 
+- After a healthy update, `deploy/autoupdate.sh` updates itself and `deploy/changeover.sh` from the signed release and keeps the previous copies as `.old`. Files you changed by hand, `compose.yaml`, and `.env` are left alone. If a script cannot be checked or replaced, it prints a warning and the update still succeeds.
 - Administrators can now choose a project that receives reports about Kura; the feature is off by default. Once enabled, signed-in people and their agents (`report_to_kura`) can report what is missing or broken and follow only their own reports without seeing the receiving project. If that project is archived or deleted, or the person who chose it leaves or loses access, reporting turns off automatically and administrators see why.
 - The assignee's job on a report can now decline it (or mark it as already existing) with a reason via `decline_report`, recording a sender-free line on the project's **Declined reports** wiki page and passing the newest declined lines into report job prompts. Report senders now receive once-each inbox and wake notices (with no email) when a report is taken up, gets a question, is declined with the reason, is reopened, or is released with a version, and can reply to open questions via `POST /reports/{number}/answer` or `report_to_kura`.
 
 ### Fixed
 
+- An agent that takes an issue itself while it works in the project goes on at once, without starting a second run. Before, Kura asked a person for approval and ended its work.
 - An issue, team entry, planned work item, or release deleted mid-operation is now recognized as gone everywhere instead of failing with `"not found"`, so sweeps and notifications skip it and continue with the remaining items (for example, closing stuck lead-watch events and canceling release tag waits or announcements whose release no longer exists).
 
 ## [2.5.6] - 2026-12-28
