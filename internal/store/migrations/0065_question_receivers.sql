@@ -2,7 +2,6 @@
 -- and wait_for mode ('one' or 'all', default 'one'). Single-receiver questions
 -- keep living in questions.to_user alone for blue-green compatibility.
 ALTER TABLE questions ADD COLUMN wait_for TEXT NOT NULL DEFAULT 'one' CHECK (wait_for IN ('one', 'all'));
-ALTER TABLE question_texts ADD COLUMN for_asker BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE question_receivers (
   question_id TEXT NOT NULL REFERENCES questions (id) ON DELETE CASCADE,

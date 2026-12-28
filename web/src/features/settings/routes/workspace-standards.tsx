@@ -59,7 +59,7 @@ export default function WorkspaceStandardsRoute() {
           label={t("standards.switch.workspace")}
           description={t("standards.switch.workspaceHint")}
           checked={workspace.standards_enabled}
-          disabled={!manage}
+          disabled={!manage || change.isPending}
           onChange={(on) => (on ? setAsking(true) : change.mutate(false))}
         />
         {!asking && <FormError error={change.error} />}

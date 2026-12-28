@@ -13,7 +13,6 @@ import { clearDrafts, leaveFor } from "@/lib/drafts";
 import { defaultLook, forgetOlderMode, getLook, type Look, olderMode, setLook } from "@/lib/theme";
 import { api } from "./client";
 import { keys } from "./keys";
-import { useOptimisticMutation } from "./optimistic";
 import { sessionLeft, sessionStarted } from "./session";
 import type {
   Account,
@@ -114,31 +113,14 @@ export interface AccountInput {
 }
 
 export function useUpdateAccount() {
-  return useOptimisticMutation<AccountInput, Account>({
-    scope: "account",
-    filters: [{ queryKey: keys.account, exact: true }],
-    mutationFn: (input) => api.patch<Account>("/me", input),
-    fields: ({ show_github_star }, draft) => {
-      if (show_github_star === undefined) return;
-      draft.set<Account>(keys.account, { show_github_star });
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: AccountInput) => api.patch<Account>("/me", input),
+    onSuccess: (account) => {
+      queryClient.setQueryData(keys.account, account);
+      setLocale(account.locale);
+      return queryClient.invalidateQueries({ queryKey: ["workspace"] });
     },
-    applyAnswer: (queryClient, account, input) => {
-      const starOnly =
-        input.show_github_star !== undefined &&
-        Object.entries(input).every(
-          ([key, value]) => key === "show_github_star" || value === undefined,
-        );
-      if (starOnly) {
-        queryClient.setQueryData<Account>(
-          keys.account,
-          (old) => old && { ...old, show_github_star: account.show_github_star },
-        );
-      } else {
-        queryClient.setQueryData(keys.account, account);
-        setLocale(account.locale);
-      }
-    },
-    invalidate: [["workspace"]],
   });
 }
 
@@ -382,22 +364,11 @@ export function useNotificationSettings() {
 }
 
 export function useSaveNotificationSettings() {
-  return useOptimisticMutation<
-    Partial<Omit<NotificationSettings, "workspaces">>,
-    NotificationSettings
-  >({
-    scope: "notification-settings",
-    filters: [{ queryKey: keys.notificationSettings, exact: true }],
-    mutationFn: (input) => api.patch<NotificationSettings>("/me/notification-settings", input),
-    fields: ({ email }, draft) => {
-      if (email === undefined) return;
-      draft.set<NotificationSettings>(keys.notificationSettings, { email });
-    },
-    applyAnswer: (queryClient, saved) => {
-      queryClient.setQueryData(keys.notificationSettings, saved);
-    },
-    invalidate: [keys.notificationSettings],
-  });
+  return useAction(
+    (input: Partial<Omit<NotificationSettings, "workspaces">>) =>
+      api.patch("/me/notification-settings", input),
+    [keys.notificationSettings],
+  );
 }
 
 /** A rule replaces the personal settings for one workspace. Null removes it. */

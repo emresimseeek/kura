@@ -94,7 +94,7 @@ export default function ProjectErrorSourcesRoute() {
                   <Actions>
                     <Switch
                       checked={src.enabled}
-                      disabled={locked}
+                      disabled={locked || update.isPending}
                       aria-label={t("agents.errorSources.enabled")}
                       onCheckedChange={(enabled) =>
                         update.mutate({ id: src.id, input: { enabled } })

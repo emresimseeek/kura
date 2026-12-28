@@ -163,11 +163,11 @@ func queryQuestionReceiverIDs(ctx context.Context, q *store.Q, questionID string
 	return uniqueNonEmpty(ids), err
 }
 
-// questionTextFromAskingSideSQL is true when qtAlias was written by the asking side
-// (the asking agent itself when its owner is also a receiver, otherwise anyone on
-// the asking owner's side).
-func questionTextFromAskingSideSQL(qAlias, qtAlias string) string {
-	return `EXISTS (
+// questionTextCountsForReceiverWhereSQL restricts multi-receiver question texts to those
+// written by the asking side (the asking agent itself when its owner is also a receiver,
+// otherwise anyone on the asking owner's side), so one receiver's ask-back never wakes others.
+func questionTextCountsForReceiverWhereSQL(qAlias, qtAlias string) string {
+	return `NOT ` + questionHasReceiversSQL(qAlias) + ` OR EXISTS (
 		SELECT 1 FROM users qtu
 		LEFT JOIN users qtm ON qtm.id = qtu.program_of
 		JOIN users qta ON qta.id = ` + qAlias + `.asked_by
@@ -179,13 +179,6 @@ func questionTextFromAskingSideSQL(qAlias, qtAlias string) string {
 				ELSE COALESCE(qtu.owner_id, qtm.owner_id, qtu.id) = COALESCE(qta.owner_id, qtam.owner_id, qta.id)
 			END
 	)`
-}
-
-// questionTextCountsForReceiverWhereSQL restricts multi-receiver question texts to those
-// aimed at the receivers (not ask-backs marked for_asker) and written by the asking side,
-// so an ask-back from a receiver, third party, or the asking agent's owner never wakes receivers.
-func questionTextCountsForReceiverWhereSQL(qAlias, qtAlias string) string {
-	return `NOT ` + questionHasReceiversSQL(qAlias) + ` OR (NOT ` + qtAlias + `.for_asker AND ` + questionTextFromAskingSideSQL(qAlias, qtAlias) + `)`
 }
 
 func questionTextCountsForReceiversSQL(qAlias string) string {
@@ -208,9 +201,6 @@ func receiverTextCountAndLastAt(ctx context.Context, q *store.Q, questionID stri
 	return row.Count, row.LastAt, err
 }
 
-// hasAskBackText reports whether x has any ask-back text allowing the asking agent
-// itself to reply: any row marked for_asker (including an ask-back from its owner or
-// sibling agent), or any row written outside the asking side.
 func hasAskBackText(ctx context.Context, q *store.Q, x Question) (bool, error) {
 	if len(x.Texts) == 0 {
 		return false, nil
@@ -219,7 +209,7 @@ func hasAskBackText(ctx context.Context, q *store.Q, x Question) (bool, error) {
 	err := q.Get(ctx, &exists, `SELECT EXISTS (
 		SELECT 1 FROM questions x
 		JOIN question_texts qt ON qt.question_id = x.id
-		WHERE x.id = ? AND (qt.for_asker OR NOT (`+questionTextFromAskingSideSQL("x", "qt")+`))
+		WHERE x.id = ? AND NOT (`+questionTextCountsForReceiverWhereSQL("x", "qt")+`)
 	)`, x.ID)
 	return exists, err
 }
@@ -231,7 +221,7 @@ func hasUnansweredAskBackText(ctx context.Context, q *store.Q, x Question) (bool
 		return false, nil
 	}
 	var pending bool
-	err := q.Get(ctx, &pending, `SELECT NOT (`+questionTextFromAskingSideSQL("x", "qt")+`)
+	err := q.Get(ctx, &pending, `SELECT NOT (`+questionTextCountsForReceiverWhereSQL("x", "qt")+`)
 		FROM questions x
 		JOIN question_texts qt ON qt.id = (
 			SELECT qt2.id FROM question_texts qt2

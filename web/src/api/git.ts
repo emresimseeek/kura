@@ -1,7 +1,6 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
-import { pickDefined, useOptimisticMutation } from "./optimistic";
 import type {
   CodeChange,
   ConnectRepo,
@@ -128,25 +127,17 @@ export function useConnectRepo(workspaceId: string, projectId: string) {
   );
 }
 
-const repoSwitchFields = ["follows_releases", "follows_issues"] as const;
-
 /** The switches show their new state at once. */
 export function useUpdateRepo(projectId: string) {
-  return useOptimisticMutation<RepoChange & { id: string }, ProjectRepo>({
-    scope: `project-repos:${projectId}`,
-    filters: [{ queryKey: keys.projectRepos(projectId), exact: true }],
-    mutationFn: ({ id, ...change }) => api.patch<ProjectRepo>(`/project-repos/${id}`, change),
-    fields: ({ id, ...change }, draft) => {
-      const switches = pickDefined(change, repoSwitchFields);
-      if (!switches) return;
-      draft.setItem<ProjectRepo>(keys.projectRepos(projectId), id, switches);
-    },
-    applyAnswer: (queryClient, saved) => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ...change }: RepoChange & { id: string }) =>
+      api.patch<ProjectRepo>(`/project-repos/${id}`, change),
+    onSuccess: (saved) =>
       queryClient.setQueryData<ProjectRepo[]>(keys.projectRepos(projectId), (repos) =>
         repos?.map((repo) => (repo.id === saved.id ? saved : repo)),
-      );
-    },
-    invalidate: [keys.projectRepos(projectId)],
+      ),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: keys.projectRepos(projectId) }),
   });
 }
 

@@ -40,9 +40,6 @@ func (s *Service) readChanges(ctx context.Context, v *gitVisit) (err error) {
 	if err := s.readPulls(ctx, v); err != nil {
 		return err
 	}
-	if err := s.refreshBlockedJobsForVisit(ctx, v); err != nil {
-		return err
-	}
 	if err := s.moveIssues(ctx, v); err != nil {
 		return err
 	}
@@ -55,9 +52,6 @@ func (s *Service) readChanges(ctx context.Context, v *gitVisit) (err error) {
 		return err
 	}
 	if err := s.findAddresses(ctx, v); err != nil {
-		return err
-	}
-	if err := s.refreshBlockedJobsForVisit(ctx, v); err != nil {
 		return err
 	}
 	if err := s.moveIssues(ctx, v); err != nil {
@@ -146,7 +140,6 @@ func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id
 	if p.State == github.Merged {
 		now.MergedAt = new(unixMilli(p.MergedAt))
 	}
-	var changedPRs []blockerPRChange
 	err = s.changeCode(ctx, v, func(q *store.Q) error {
 		var known Change
 		err := q.Get(ctx, &known, `SELECT * FROM git_changes WHERE repo_id = ? AND number = ?`, v.repo.ID, p.Number)
@@ -160,9 +153,6 @@ func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id
 				now.BuildState, now.BuildURL = &p.Build.State, optional(p.Build.URL)
 			}
 			err = insertChange(ctx, q, now.Change)
-			if err == nil {
-				changedPRs = append(changedPRs, blockerPRChange{changeID: now.ID, number: p.Number, branch: p.Branch})
-			}
 		case err != nil:
 			return err
 		default:
@@ -183,12 +173,6 @@ func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id
 			}
 			err = q.Exec(ctx, `UPDATE git_changes SET title = ?, url = ?, author = ?, bot = ?, outside = ?, fork = ?, branch = ?, base = ?, head = ?, state = ?, build_state = ?, build_url = ?, merged_at = ?, changed_at = ? WHERE id = ?`,
 				now.Title, now.URL, now.Author, now.Bot, now.Outside, now.Fork, now.Branch, now.Base, now.Head, now.State, now.BuildState, now.BuildURL, now.MergedAt, now.ChangedAt, now.ID)
-			if err == nil && (known.State != now.State || known.Base != now.Base || known.Branch != now.Branch) {
-				changedPRs = append(changedPRs, blockerPRChange{changeID: now.ID, number: p.Number, branch: p.Branch})
-				if known.Branch != "" && known.Branch != p.Branch {
-					changedPRs = append(changedPRs, blockerPRChange{changeID: now.ID, number: p.Number, branch: known.Branch})
-				}
-			}
 		}
 		if err != nil {
 			return err
@@ -211,9 +195,6 @@ func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id
 	})
 	if err == nil {
 		v.linked[p.Number] = true
-		for _, ch := range changedPRs {
-			v.touchBlockerPR(ch.changeID, ch.number, ch.branch)
-		}
 	}
 	return id, err
 }

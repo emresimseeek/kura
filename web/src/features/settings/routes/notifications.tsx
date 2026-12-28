@@ -73,7 +73,7 @@ function Personal({ settings }: { settings: NotificationSettings }) {
           label={t("settings.notifications.email")}
           description={email ? undefined : t("settings.notifications.noEmail")}
           checked={settings.email}
-          disabled={!email}
+          disabled={!email || save.isPending}
           onChange={(on) => save.mutate({ email: on })}
         />
         <SelectField

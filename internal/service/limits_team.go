@@ -1677,7 +1677,7 @@ func (s *Service) notifyParentTeamAgent(ctx context.Context, q *store.Q, p Proje
 		return nil
 	}
 	jobID := store.NewID()
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, parent.ID, parent.StatusID, parentAgent, kind, false)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, parent.ID, parent.StatusID, parentAgent)
 	if err != nil {
 		return err
 	}

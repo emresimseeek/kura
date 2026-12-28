@@ -1211,7 +1211,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			noAnswer = talkNoAnswerRunnerAway
 		}
 		jobID := store.NewID()
-		waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, recvMain, "agent_message", false)
+		waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, recvMain)
 		if err != nil {
 			return err
 		}

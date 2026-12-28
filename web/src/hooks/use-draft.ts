@@ -41,7 +41,7 @@ interface TextDraftOptions {
   name: string;
   /** What the cache holds now. It may change at any time, edited text stays. */
   current: TextVersion;
-  /** Sends the change with its revision. Put the answer into the cache before returning it. Should be a foreground mutation so the top bar follows it and rests for a completion dialog. */
+  /** Sends the change with its revision. Put the answer into the cache before returning it. */
   save: (change: TextChange) => Promise<{ revision: number }>;
   /** Loads the current version into the cache. Runs after the answer 409 stale. */
   reload: () => Promise<unknown>;
@@ -119,18 +119,13 @@ export function useTextDraft({ name, current, save, reload, ticks }: TextDraftOp
       });
   };
 
-  const reloadMutation = useMutation({
-    mutationFn: reload,
-    meta: { silent: true },
-  });
-
   const mutation = useMutation({
     mutationFn: async ({ sent, before }: { sent: TextChange; before: string }) => {
       let revision: number;
       try {
         ({ revision } = await save(sent));
       } catch (error) {
-        if (isApiError(error, "stale")) await reloadMutation.mutateAsync();
+        if (isApiError(error, "stale")) await reload();
         // Taken back while the request ran, so nothing is unsaved after all.
         const left = readDraft<TextChange>(key);
         if (left?.title === undefined && left?.text === before) writeDraft(key, null);
@@ -147,8 +142,7 @@ export function useTextDraft({ name, current, save, reload, ticks }: TextDraftOp
         startTicks({ text, revision });
       }
     },
-    // save() is already a foreground mutation whose completion dialog pauses the top bar.
-    meta: { silent: true, background: true },
+    meta: { silent: true },
   });
 
   const conflict =

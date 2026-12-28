@@ -484,7 +484,7 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 	}
 	now := s.clock().UnixMilli()
 	jobID := store.NewID()
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, reviewerMain, jobReasonReview, true)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, reviewerMain)
 	if err != nil {
 		return err
 	}
@@ -493,8 +493,8 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 	} else if !ok {
 		branch = ""
 	}
-	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, branch, head_sha, created_at",
-		jobID, reviewerMain, is.ID, p.ID, setup.RunnerID, setup.Program, jobReasonReview, true, jobQueued, 0, waitDetail, branch, headSHA, now); err != nil {
+	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, head_sha, created_at",
+		jobID, reviewerMain, is.ID, p.ID, setup.RunnerID, setup.Program, jobReasonReview, jobQueued, 0, waitDetail, branch, headSHA, now); err != nil {
 		if store.Conflict(err) {
 			return nil
 		}
@@ -796,11 +796,11 @@ func (s *Service) wakeAuthorForChanges(ctx context.Context, q *store.Q, p Projec
 	}
 	if len(open) > 0 {
 		if open[0].State == jobWaiting {
-			waitDetail, err := jobWaitReasonFor(ctx, q, open[0].ID, is.ID, is.StatusID, authorMain, jobReasonReviewChanges, true)
+			waitDetail, err := jobWaitReasonFor(ctx, q, open[0].ID, is.ID, is.StatusID, authorMain)
 			if err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = ?, ignores_blockers = TRUE, wait_cause = '', detail = ?, branch = ?, head_sha = ?, instance = '', handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, first_started_at = NULL, ended_at = NULL, interrupts = 0 WHERE id = ?`,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = ?, wait_cause = '', detail = ?, branch = ?, head_sha = ?, instance = '', handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, ended_at = NULL, interrupts = 0 WHERE id = ?`,
 				jobReasonReviewChanges, waitDetail, branch, headSHA, open[0].ID); err != nil {
 				return err
 			}
@@ -818,9 +818,6 @@ func (s *Service) wakeAuthorForChanges(ctx context.Context, q *store.Q, p Projec
 		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, created_at", store.NewID(), open[0].ID, jobReasonReviewChanges, now); err != nil {
 			return err
 		}
-		if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
-			return err
-		}
 		if err := s.publishJob(ctx, q, open[0].ID, is.ID, p.ID, "job.changed", nil); err != nil {
 			return err
 		}
@@ -828,12 +825,12 @@ func (s *Service) wakeAuthorForChanges(ctx context.Context, q *store.Q, p Projec
 		return nil
 	}
 	jobID := store.NewID()
-	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, authorMain, jobReasonReviewChanges, true)
+	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, authorMain)
 	if err != nil {
 		return err
 	}
-	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, branch, head_sha, created_at",
-		jobID, authorMain, is.ID, p.ID, setup.RunnerID, setup.Program, jobReasonReviewChanges, true, jobQueued, 0, waitDetail, branch, headSHA, now); err != nil {
+	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, head_sha, created_at",
+		jobID, authorMain, is.ID, p.ID, setup.RunnerID, setup.Program, jobReasonReviewChanges, jobQueued, 0, waitDetail, branch, headSHA, now); err != nil {
 		if store.Conflict(err) {
 			return nil
 		}

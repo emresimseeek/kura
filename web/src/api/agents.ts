@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "./client";
 import { useIssueAction } from "./issues";
 import { keys } from "./keys";
-import { useOptimisticMutation } from "./optimistic";
 import type {
   AgentMCPServer,
   AgentMCPServerInput,
@@ -84,31 +83,11 @@ export function useCreateMCPServer() {
 
 /** Updates a custom or built-in MCP server. Changing url drops the stored key unless key is sent. */
 export function useUpdateMCPServer() {
-  return useOptimisticMutation<{ id: string } & AgentMCPServerPatch, AgentMCPServer>({
-    scope: "mcp-servers",
-    filters: [{ queryKey: keys.mcpServers, exact: true }],
-    mutationFn: ({ id, ...body }) => api.patch<AgentMCPServer>(`/me/mcp-servers/${id}`, body),
-    fields: ({ id, name, url, key, enabled }, draft) => {
-      if (enabled === undefined || name !== undefined || url !== undefined || key !== undefined) {
-        return;
-      }
-      draft.setItem<AgentMCPServer>(keys.mcpServers, id, { enabled });
-    },
-    applyAnswer: (queryClient, updated, { name, url, key, enabled }) => {
-      const enabledOnly =
-        enabled !== undefined && name === undefined && url === undefined && key === undefined;
-      queryClient.setQueryData<AgentMCPServer[]>(keys.mcpServers, (old) =>
-        old?.map((server) =>
-          server.id === updated.id
-            ? enabledOnly
-              ? { ...server, enabled: updated.enabled }
-              : updated
-            : server,
-        ),
-      );
-    },
-    invalidate: [keys.mcpServers],
-  });
+  return useAction(
+    ({ id, ...body }: { id: string } & AgentMCPServerPatch) =>
+      api.patch<AgentMCPServer>(`/me/mcp-servers/${id}`, body),
+    [keys.mcpServers],
+  );
 }
 
 /** Removes a custom MCP server owned by the signed-in person. */

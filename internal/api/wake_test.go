@@ -1182,20 +1182,7 @@ func TestWakeHookOneShotAndOtherProject(t *testing.T) {
 func TestWakePluginScript(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatalf("node unavailable in CI: %v", err)
-		}
-		t.Skipf("node not installed: %v", err)
-	}
-	if verOut, err := exec.CommandContext(t.Context(), node, "--version").CombinedOutput(); err != nil {
-		reason := err.Error()
-		if msg := strings.TrimSpace(string(verOut)); msg != "" {
-			reason += ": " + msg
-		}
-		if os.Getenv("CI") != "" {
-			t.Fatalf("node unavailable in CI (%s --version): %s", node, reason)
-		}
-		t.Skipf("node cannot run (%s --version): %s", node, reason)
+		t.Skip("node not installed")
 	}
 	plugin, err := filepath.Abs(filepath.Join("..", "..", "web", "public", "hooks", "wake-plugin.mjs"))
 	if err != nil {
@@ -1299,7 +1286,7 @@ process.stdin.resume();
 await new Promise((r) => process.stdin.once("end", r));
 stop();
 `
-	c := exec.CommandContext(t.Context(), node, "--input-type=module", "-e", driver)
+	c := exec.Command(node, "--input-type=module", "-e", driver)
 	c.Env = append(os.Environ(), "KURA_WAKE_DIR="+wakeDir, "PLUGIN_PATH="+plugin)
 	in, err := c.StdinPipe()
 	if err != nil {
@@ -1311,28 +1298,11 @@ stop();
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
-	waitDone := make(chan error, 1)
-	go func() {
-		waitDone <- c.Wait()
-	}()
-	for i := range 3 {
-		select {
-		case <-wroteDone:
-		case err := <-waitDone:
-			_ = in.Close()
-			status := "exit status 0"
-			if err != nil {
-				status = err.Error()
-			}
-			t.Fatalf("node plugin driver exited early after %d/3 wrote requests: %s\nstdout=%s\nstderr=%s", i, status, out.String(), errBuf.String())
-		case <-t.Context().Done():
-			_ = in.Close()
-			err := <-waitDone
-			t.Fatalf("node plugin driver canceled after %d/3 wrote requests: %v (wait: %v)\nstdout=%s\nstderr=%s", i, t.Context().Err(), err, out.String(), errBuf.String())
-		}
-	}
+	<-wroteDone
+	<-wroteDone
+	<-wroteDone
 	_ = in.Close()
-	if err := <-waitDone; err != nil {
+	if err := c.Wait(); err != nil {
 		t.Fatalf("node plugin driver failed: %v\nstdout=%s\nstderr=%s", err, out.String(), errBuf.String())
 	}
 	if !strings.Contains(out.String(), " This is about project ORBIT, not about this folder.") {

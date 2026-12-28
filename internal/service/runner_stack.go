@@ -3,8 +3,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/github"
@@ -24,154 +22,15 @@ type stackBase struct {
 	IssueID  string
 }
 
-type blockerPRRow struct {
-	RepoID        string `db:"repo_id"`
-	PRNumber      int64  `db:"pr_number"`
-	State         string `db:"state"`
-	DefaultBranch string `db:"default_branch"`
-	RepoBranch    string `db:"repo_branch"`
-}
-
-func loadBlockerPRs(ctx context.Context, q *store.Q, blockerID string) ([]blockerPRRow, error) {
-	var rows []blockerPRRow
-	err := q.Select(ctx, &rows, `SELECT gc.repo_id, gc.number AS pr_number, gc.state,
-		gr.default_branch, COALESCE(gr.branch, '') AS repo_branch
-		FROM git_changes gc
-		JOIN git_repos gr ON gr.id = gc.repo_id
-		WHERE gc.number IS NOT NULL AND (
-			EXISTS (SELECT 1 FROM git_change_issues ci
-				WHERE ci.change_id = gc.id AND ci.issue_id = ? AND ci.moves AND NOT ci.removed)
-			OR (EXISTS (SELECT 1 FROM agent_pulls ap
-				WHERE ap.repo_id = gc.repo_id AND ap.pr_number = gc.number AND ap.issue_id = ?)
-				AND NOT EXISTS (SELECT 1 FROM git_change_issues ci
-					WHERE ci.change_id = gc.id AND ci.issue_id = ? AND ci.removed))
-		)
-		ORDER BY gc.repo_id, gc.number`, blockerID, blockerID, blockerID)
-	return rows, err
-}
-
-// blockerPRsMerged reports whether blockerID has at least one pull request, none open or draft,
-// and every merged pull request has reached its repository's default branch. Pull requests closed
-// without merging count neither way; if only closed ones exist (or none), the blocker still holds.
-func blockerPRsMerged(ctx context.Context, q *store.Q, blockerID string) (bool, error) {
-	rows, err := loadBlockerPRs(ctx, q, blockerID)
-	if err != nil {
-		return false, err
-	}
-	merged := 0
-	for _, r := range rows {
-		switch r.State {
-		case github.Open, github.Draft:
-			return false, nil
-		case github.Closed:
-			continue
-		case github.Merged:
-			defBr := firstNonEmpty(r.RepoBranch, r.DefaultBranch)
-			landed, err := pullLanded(ctx, q, r.RepoID, r.PRNumber, defBr)
-			if err != nil || !landed {
-				return false, err
-			}
-			merged++
-		default:
-			return false, nil
-		}
-	}
-	return merged > 0, nil
-}
-
-func formatBlockerPRNums(nums []int64) string {
-	slices.Sort(nums)
-	nums = slices.Compact(nums)
-	parts := make([]string, len(nums))
-	for i, n := range nums {
-		parts[i] = fmt.Sprintf("#%d", n)
-	}
-	return strings.Join(parts, ", ")
-}
-
-func blockerHoldDetail(ctx context.Context, q *store.Q, blockerID, blockerKey string) (string, error) {
-	rows, err := loadBlockerPRs(ctx, q, blockerID)
-	if err != nil {
-		return "", err
-	}
-	var openNums, unlandedNums []int64
-	for _, r := range rows {
-		switch r.State {
-		case github.Open, github.Draft:
-			openNums = append(openNums, r.PRNumber)
-		case github.Merged:
-			defBr := firstNonEmpty(r.RepoBranch, r.DefaultBranch)
-			landed, err := pullLanded(ctx, q, r.RepoID, r.PRNumber, defBr)
-			if err != nil {
-				return "", err
-			}
-			if !landed {
-				unlandedNums = append(unlandedNums, r.PRNumber)
-			}
-		}
-	}
-	switch {
-	case len(openNums) > 0:
-		return cutRunes(fmt.Sprintf("Blocker %s has open pull request(s): %s.", blockerKey, formatBlockerPRNums(openNums)), 300), nil
-	case len(unlandedNums) > 0:
-		return cutRunes(fmt.Sprintf("Blocker %s has merged pull request(s) not yet in the default branch: %s.", blockerKey, formatBlockerPRNums(unlandedNums)), 300), nil
-	default:
-		return cutRunes(fmt.Sprintf("Blocker %s is not done and has no open or merged pull request.", blockerKey), 300), nil
-	}
-}
-
-type openBlockerInfo struct {
-	ID            string `db:"id"`
-	Key           string `db:"key"`
-	LinkCreatedAt int64  `db:"link_created_at"`
-}
-
-func openBlockersWithMeta(ctx context.Context, q *store.Q, issueID string, limit int) ([]openBlockerInfo, error) {
-	var raw []openBlockerInfo
-	if err := q.Select(ctx, &raw, `SELECT l.source_id AS id, p.key || '-' || b.number AS key, l.created_at AS link_created_at
-		FROM issue_links l
-		JOIN issues b ON b.id = l.source_id
-		JOIN projects p ON p.id = b.project_id
-		WHERE l.target_id = ? AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL
-		ORDER BY l.source_id`, issueID); err != nil {
-		return nil, err
-	}
-	var out []openBlockerInfo
-	for _, b := range raw {
-		merged, err := blockerPRsMerged(ctx, q, b.ID)
-		if err != nil {
-			return nil, err
-		}
-		if merged {
-			continue
-		}
-		out = append(out, b)
-		if limit > 0 && len(out) >= limit {
-			break
-		}
-	}
-	return out, nil
-}
-
-func openBlockersFor(ctx context.Context, q *store.Q, issueID string, limit int) ([]string, error) {
-	infos, err := openBlockersWithMeta(ctx, q, issueID, limit)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, len(infos))
-	for i, b := range infos {
-		out[i] = b.ID
-	}
-	return out, nil
-}
-
 // stackBlockerFor returns the blocker PR base when issueID lives in a project with
-// agents_stack enabled, has exactly one holding blocker within maxStackDepth steps,
+// agents_stack enabled, has exactly one open blocker within maxStackDepth steps,
 // and that blocker's pull request is open with green checks in the repository where the
 // work on issueID happens too.
 func stackBlockerFor(ctx context.Context, q *store.Q, issueID string) (*stackBase, bool, string, error) {
-	blockers, err := openBlockersFor(ctx, q, issueID, 2)
-	if err != nil {
+	var blockers []string
+	if err := q.Select(ctx, &blockers, `SELECT l.source_id FROM issue_links l JOIN issues b ON b.id = l.source_id
+		WHERE l.target_id = ? AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL
+		LIMIT 2`, issueID); err != nil {
 		return nil, false, "", err
 	}
 	if len(blockers) == 0 {
@@ -199,8 +58,10 @@ func stackBlockerFor(ctx context.Context, q *store.Q, issueID string) (*stackBas
 			return nil, false, waitBlocker, nil
 		}
 		seen[cur] = true
-		next, err := openBlockersFor(ctx, q, cur, 2)
-		if err != nil {
+		var next []string
+		if err := q.Select(ctx, &next, `SELECT l.source_id FROM issue_links l JOIN issues b ON b.id = l.source_id
+			WHERE l.target_id = ? AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL
+			LIMIT 2`, cur); err != nil {
 			return nil, false, "", err
 		}
 		if len(next) == 0 {
@@ -222,7 +83,7 @@ func stackBlockerFor(ctx context.Context, q *store.Q, issueID string) (*stackBas
 		DefBr    string `db:"default_branch"`
 		RepoBr   string `db:"repo_branch"`
 	}
-	err = q.Get(ctx, &row, `SELECT ap.repo_id, ap.pr_number, ap.branch, COALESCE(gc.head, ap.head_sha) AS head_sha, ap.issue_id,
+	err := q.Get(ctx, &row, `SELECT ap.repo_id, ap.pr_number, ap.branch, COALESCE(gc.head, ap.head_sha) AS head_sha, ap.issue_id,
 		gr.default_branch, COALESCE(gr.branch, '') AS repo_branch
 		FROM agent_pulls ap
 		JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
@@ -513,121 +374,4 @@ func (s *Service) retargetGitHubPullBase(ctx context.Context, repo gitRepo, prNu
 	}); err != nil {
 		s.Log.Warn("saving the new base of a stacked PR failed", "repo", repo.Name, "pr", prNumber, "err", err)
 	}
-}
-
-func (s *Service) refreshBlockedJobsForVisit(ctx context.Context, v *gitVisit) error {
-	if len(v.blockerPRs) == 0 && len(v.blockerIssues) == 0 {
-		return nil
-	}
-	prs := v.blockerPRs
-	issues := slices.Collect(maps.Keys(v.blockerIssues))
-	v.blockerPRs = nil
-	v.blockerIssues = nil
-	return s.refreshBlockedJobsForChangeIDs(ctx, v.repo.ID, prs, issues)
-}
-
-func (s *Service) refreshBlockedJobsForChangeIDs(ctx context.Context, repoID string, seedPRs []blockerPRChange, seedIssues []string) error {
-	q := s.DB.Q()
-	issueSet := make(map[string]bool, len(seedIssues))
-	for _, id := range seedIssues {
-		if id != "" {
-			issueSet[id] = true
-		}
-	}
-	changeIDs := make([]string, 0, len(seedPRs))
-	branchSet := make(map[string]bool)
-	for _, pr := range seedPRs {
-		if pr.changeID != "" {
-			changeIDs = append(changeIDs, pr.changeID)
-		}
-		if pr.branch != "" {
-			branchSet[pr.branch] = true
-		}
-	}
-	// Follow stacked merged PRs whose base branch matches a changed PR's branch.
-	if repoID != "" && len(branchSet) > 0 {
-		seenChanges := make(map[string]bool, len(changeIDs))
-		for _, id := range changeIDs {
-			seenChanges[id] = true
-		}
-		frontier := slices.Collect(maps.Keys(branchSet))
-		for range maxStackDepth + 2 {
-			if len(frontier) == 0 {
-				break
-			}
-			var stacked []struct {
-				ID     string `db:"id"`
-				Branch string `db:"branch"`
-			}
-			var f filter
-			f.add("repo_id = ? AND number IS NOT NULL AND state = 'merged'", repoID)
-			f.in("base", frontier)
-			if err := q.Select(ctx, &stacked, `SELECT id, branch FROM git_changes WHERE `+f.String(), f.args...); err != nil {
-				return err
-			}
-			frontier = frontier[:0]
-			for _, st := range stacked {
-				if seenChanges[st.ID] {
-					continue
-				}
-				seenChanges[st.ID] = true
-				changeIDs = append(changeIDs, st.ID)
-				if st.Branch != "" && !branchSet[st.Branch] {
-					branchSet[st.Branch] = true
-					frontier = append(frontier, st.Branch)
-				}
-			}
-		}
-	}
-	if len(changeIDs) > 0 {
-		var linked []string
-		if err := q.SelectIn(ctx, &linked, `SELECT DISTINCT ci.issue_id FROM git_change_issues ci WHERE ci.change_id IN (?)`, changeIDs); err != nil {
-			return err
-		}
-		for _, id := range linked {
-			issueSet[id] = true
-		}
-		var agentLinked []string
-		if err := q.SelectIn(ctx, &agentLinked, `SELECT DISTINCT ap.issue_id FROM git_changes gc
-			JOIN agent_pulls ap ON ap.repo_id = gc.repo_id AND ap.pr_number = gc.number
-			WHERE gc.id IN (?)`, changeIDs); err != nil {
-			return err
-		}
-		for _, id := range agentLinked {
-			issueSet[id] = true
-		}
-	}
-	if len(issueSet) == 0 {
-		return nil
-	}
-	return s.refreshBlockedJobsForIssuesTx(ctx, slices.Collect(maps.Keys(issueSet)))
-}
-
-func (s *Service) refreshBlockedJobsForIssuesTx(ctx context.Context, blockerIDs []string) error {
-	if len(blockerIDs) == 0 {
-		return nil
-	}
-	q := s.DB.Q()
-	seenTargets := make(map[string]bool)
-	frontier := slices.Clone(blockerIDs)
-	for len(frontier) > 0 {
-		var targets []string
-		if err := q.SelectIn(ctx, &targets, `SELECT DISTINCT target_id FROM issue_links WHERE kind = 'blocks' AND source_id IN (?) ORDER BY target_id`, frontier); err != nil {
-			return err
-		}
-		frontier = frontier[:0]
-		for _, tid := range targets {
-			if seenTargets[tid] {
-				continue
-			}
-			seenTargets[tid] = true
-			frontier = append(frontier, tid)
-		}
-	}
-	for _, tid := range slices.Sorted(maps.Keys(seenTargets)) {
-		if err := s.refreshIssueWaitTx(ctx, tid); err != nil {
-			return err
-		}
-	}
-	return nil
 }

@@ -1,14 +1,6 @@
-import {
-  type QueryClient,
-  type QueryFilters,
-  queryOptions,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
-import { pickDefined, useOptimisticMutation } from "./optimistic";
 import { dropVanished } from "./query-client";
 import type {
   Color,
@@ -156,83 +148,10 @@ function useProjectChange<Input, Result>(
   });
 }
 
-const projectSwitchFields = [
-  "sprints_enabled",
-  "sprints_auto",
-  "agent_approval",
-  "agent_take_back",
-  "release_auto",
-  "agents_run",
-  "agents_stack",
-  "agents_side",
-  "agents_lead_watch",
-  "agents_coauthor",
-  "agents_build",
-  "agents_browser",
-  "build_net_list",
-] as const;
-
-const projectListsFilter: QueryFilters = {
-  predicate: (query) => query.queryKey[0] === "workspace" && query.queryKey[2] === "projects",
-};
-
-function projectScopeFilters(projectId: string): readonly QueryFilters[] {
-  return [{ queryKey: keys.project(projectId), exact: true }, projectListsFilter];
-}
-
-function patchProjectCaches(
-  queryClient: QueryClient,
-  projectId: string,
-  updater: <T extends Project>(project: T) => T,
-) {
-  queryClient.setQueryData<ProjectDetail>(keys.project(projectId), (old) => old && updater(old));
-  for (const [queryKey, list] of queryClient.getQueriesData<Project[]>({
-    predicate: (query) => query.queryKey[0] === "workspace" && query.queryKey[2] === "projects",
-  })) {
-    if (!list?.some((item) => item.id === projectId)) continue;
-    queryClient.setQueryData<Project[]>(
-      queryKey,
-      list.map((item) => (item.id === projectId ? updater(item) : item)),
-    );
-  }
-}
-
 export function useUpdateProject(projectId: string) {
-  return useOptimisticMutation<ProjectInput, ProjectDetail>({
-    scope: `project:${projectId}`,
-    filters: projectScopeFilters(projectId),
-    mutationFn: (input) => api.patch<ProjectDetail>(`/projects/${projectId}`, input),
-    fields: (input, draft) => {
-      const changes = pickDefined(input, projectSwitchFields);
-      if (!changes) return;
-      draft.set<ProjectDetail>(keys.project(projectId), changes);
-      draft.setAllItems<Project>(projectListsFilter, projectId, changes);
-    },
-    applyAnswer: (queryClient, saved) => {
-      const {
-        agent_text: _a,
-        transitions: _t,
-        fields: _f,
-        members: _m,
-        agents_month_tokens_used: _u,
-        build_no_worker: _b,
-        space_id: _s,
-        required_fields: _r,
-        ...summary
-      } = saved;
-      queryClient.setQueryData(keys.project(projectId), saved);
-      for (const [queryKey, list] of queryClient.getQueriesData<Project[]>({
-        predicate: (query) => query.queryKey[0] === "workspace" && query.queryKey[2] === "projects",
-      })) {
-        if (!list?.some((item) => item.id === projectId)) continue;
-        queryClient.setQueryData<Project[]>(
-          queryKey,
-          list.map((item) => (item.id === projectId ? summary : item)),
-        );
-      }
-    },
-    invalidate: [keys.project(projectId), ["workspace"], ["issues"]],
-  });
+  return useProjectChange(projectId, (input: ProjectInput) =>
+    api.patch<ProjectDetail>(`/projects/${projectId}`, input),
+  );
 }
 
 /** How many issues archive_after_days would archive now with this value. */
@@ -358,73 +277,7 @@ export function useDeleteStatus(projectId: string) {
 }
 
 export function useSaveIssueType(projectId: string) {
-  const send = save<IssueType>(projectId, "types");
-  return useOptimisticMutation<IssueTypeInput, IssueType>({
-    scope: `project:${projectId}`,
-    filters: projectScopeFilters(projectId),
-    mutationFn: send,
-    fields: (input, draft, queryClient) => {
-      if (
-        !input.id ||
-        input.plan_first === undefined ||
-        input.name !== undefined ||
-        input.icon !== undefined ||
-        input.level !== undefined ||
-        input.after_id !== undefined
-      ) {
-        return;
-      }
-      const { id, plan_first } = input;
-      const existing = queryClient
-        .getQueryData<ProjectDetail>(keys.project(projectId))
-        ?.types.find((type) => type.id === id);
-      const value = plan_first ? (existing?.plan_first_at ?? Date.now()) : null;
-      const writeTypes = (types: IssueType[], next: number | null) => {
-        const index = types.findIndex((type) => type.id === id);
-        const current = types[index];
-        if (!current || Object.is(current.plan_first_at, next)) return types;
-        const copy = types.slice();
-        copy[index] = { ...current, plan_first_at: next };
-        return copy;
-      };
-      draft.setAllSlots<ProjectDetail, number | null>(
-        { queryKey: keys.project(projectId), exact: true },
-        `type:${id}:plan_first_at`,
-        (project) => project.types.find((type) => type.id === id)?.plan_first_at,
-        (project, next) => {
-          const types = writeTypes(project.types, next);
-          return types === project.types ? project : { ...project, types };
-        },
-        value,
-      );
-      draft.setAllSlots<Project[], number | null>(
-        projectListsFilter,
-        `project:${projectId}:type:${id}:plan_first_at`,
-        (list) =>
-          list.find((project) => project.id === projectId)?.types.find((type) => type.id === id)
-            ?.plan_first_at,
-        (list, next) => {
-          const index = list.findIndex((project) => project.id === projectId);
-          const project = list[index];
-          if (!project) return list;
-          const types = writeTypes(project.types, next);
-          if (types === project.types) return list;
-          const copy = list.slice();
-          copy[index] = { ...project, types };
-          return copy;
-        },
-        value,
-      );
-    },
-    applyAnswer: (queryClient, saved, input) => {
-      if (!input.id) return;
-      patchProjectCaches(queryClient, projectId, (project) => ({
-        ...project,
-        types: project.types.map((type) => (type.id === saved.id ? saved : type)),
-      }));
-    },
-    invalidate: [keys.project(projectId), ["workspace"], ["issues"]],
-  });
+  return useProjectChange<IssueTypeInput, IssueType>(projectId, save(projectId, "types"));
 }
 
 export function useDeleteIssueType(projectId: string) {

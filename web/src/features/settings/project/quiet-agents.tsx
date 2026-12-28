@@ -36,7 +36,7 @@ export function QuietAgents({ project, locked }: { project: ProjectDetail; locke
             : t("settings.quiet.takeBackHint", { time: timeText(minutes * 2) })
         }
         checked={project.agent_take_back && minutes > 0}
-        disabled={locked || minutes === 0}
+        disabled={disabled || minutes === 0}
         onChange={(agent_take_back) => update.mutate({ agent_take_back })}
       />
     </>

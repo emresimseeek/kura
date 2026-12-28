@@ -70,6 +70,7 @@ export default function MCPServersRoute() {
                   <Switch
                     checked={server.enabled}
                     aria-label={t("agents.mcp.enabled")}
+                    disabled={update.isPending}
                     onCheckedChange={(enabled) => update.mutate({ id: server.id, enabled })}
                   />
                   <IconButton

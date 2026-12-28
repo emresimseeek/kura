@@ -152,6 +152,7 @@ function GitHubStarRow() {
         size="icon-xs"
         className="mr-1 text-muted-foreground/70 hover:bg-foreground/10 hover:text-foreground"
         label={t("common.nav.hideStarOnGitHub")}
+        pending={update.isPending}
         onClick={() => update.mutate({ show_github_star: false })}
       >
         <XIcon aria-hidden="true" className="size-3.5" />

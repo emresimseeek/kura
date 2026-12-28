@@ -788,7 +788,6 @@ func TestMigration0065QuestionReceivers(t *testing.T) {
 				`INSERT INTO workspaces (id, name, slug, created_at, updated_at) VALUES ('w', 'W', 'w', 1, 1)`,
 				`INSERT INTO projects (id, workspace_id, key, name, rank, created_at, updated_at) VALUES ('p', 'w', 'P', 'P', 'a', 1, 1)`,
 				`INSERT INTO questions (id, issue_id, project_id, kind, asked_by, to_user, body, options, state, for_person, holds, created_at) VALUES ('q-old', NULL, 'p', 'question', 'nora', 'ben', 'Old?', '[]', 'open', TRUE, FALSE, 1)`,
-				`INSERT INTO question_texts (id, question_id, author_id, body, created_at) VALUES ('qt-old', 'q-old', 'ben', 'Detail?', 2)`,
 			} {
 				if err := q.Exec(ctx, sql); err != nil {
 					t.Fatalf("seed failed (%s): %v", sql, err)
@@ -800,10 +799,6 @@ func TestMigration0065QuestionReceivers(t *testing.T) {
 			var waitFor string
 			if err := q.Get(ctx, &waitFor, `SELECT wait_for FROM questions WHERE id = 'q-old'`); err != nil || waitFor != "one" {
 				t.Fatalf("old question wait_for = %q (%v), want one", waitFor, err)
-			}
-			var forAsker bool
-			if err := q.Get(ctx, &forAsker, `SELECT for_asker FROM question_texts WHERE id = 'qt-old'`); err != nil || forAsker {
-				t.Fatalf("old question_text for_asker = %v (%v), want false", forAsker, err)
 			}
 			var count int
 			if err := q.Get(ctx, &count, `SELECT COUNT(*) FROM question_receivers WHERE question_id = 'q-old'`); err != nil || count != 0 {

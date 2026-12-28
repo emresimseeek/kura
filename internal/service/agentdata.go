@@ -103,11 +103,10 @@ type QuestionText struct {
 	AuthorID   *string `db:"author_id" json:"author_id"`
 	Imported   *string `db:"imported_name" json:"imported_name"`
 	Body       string  `db:"body" json:"body"`
-	ForAsker   bool    `db:"for_asker" json:"-"`
 	CreatedAt  int64   `db:"created_at" json:"created_at"`
 }
 
-const questionTextColumns = "id, question_id, author_id, imported_name, body, for_asker, created_at"
+const questionTextColumns = "id, question_id, author_id, imported_name, body, created_at"
 
 const (
 	deliveryNoSession = "no_session"
@@ -296,7 +295,7 @@ func loadQuestionReceivers(ctx context.Context, q *store.Q, qs []*Question) erro
 }
 
 func insertQuestionText(ctx context.Context, q *store.Q, t QuestionText) error {
-	return q.Insert(ctx, "question_texts", questionTextColumns, t.ID, t.QuestionID, t.AuthorID, t.Imported, t.Body, t.ForAsker, t.CreatedAt)
+	return q.Insert(ctx, "question_texts", questionTextColumns, t.ID, t.QuestionID, t.AuthorID, t.Imported, t.Body, t.CreatedAt)
 }
 
 // loadQuestionTexts attaches follow-up texts in creation order to each question.

@@ -332,9 +332,6 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 			if err := s.dropLink(ctx, q, *old, urls); err != nil {
 				return err
 			}
-			if c.Number != nil {
-				v.touchBlockerIssue(id)
-			}
 			v.touch(pr.ProjectID)
 			continue
 		}
@@ -350,9 +347,6 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 		if !sameLink(old, l) {
 			if err := l.save(ctx, q); err != nil {
 				return err
-			}
-			if c.Number != nil {
-				v.touchBlockerIssue(id)
 			}
 			v.touch(pr.ProjectID)
 		}
@@ -613,9 +607,6 @@ func (s *Service) linkAddress(ctx context.Context, v *gitVisit, u codeAddress, c
 			if err := l.save(ctx, q); err != nil {
 				return err
 			}
-			if c.Number != nil {
-				v.touchBlockerIssue(u.IssueID)
-			}
 		}
 		urls, err := urlsOf(ctx, q, v.repo, u.IssueID, c)
 		if err != nil || slices.ContainsFunc(urls, func(o IssueURL) bool { return o.ChangeID != nil }) {
@@ -665,11 +656,6 @@ func (s *Service) recognize(ctx context.Context, q *store.Q, a Actor, is Issue, 
 		if err := l.save(ctx, q); err != nil {
 			return false, err
 		}
-		if c.Number != nil {
-			if err := s.refreshBlockedJobs(ctx, q, is.ID); err != nil {
-				return false, err
-			}
-		}
 	} else if err := old.vouch(ctx, q, a); err != nil {
 		return false, err
 	}
@@ -707,7 +693,6 @@ var errOtherRepo = fail(409, "not_connected", "The repository of this change is 
 
 // LinkChange links code to an issue by hand. Repeating it changes nothing.
 func (s *Service) LinkChange(ctx context.Context, a Actor, id, issue string) (out CodeChange, err error) {
-	var refreshIssueID string
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		is, acc, err := s.issue(ctx, q, a, issue, canWrite)
 		if err != nil {
@@ -736,9 +721,6 @@ func (s *Service) LinkChange(ctx context.Context, a Actor, id, issue string) (ou
 			if err := l.save(ctx, q); err != nil {
 				return err
 			}
-			if c.Number != nil {
-				refreshIssueID = is.ID
-			}
 			var repo gitRepo
 			if err := q.Get(ctx, &repo, `SELECT * FROM git_repos WHERE id = ?`, c.RepoID); err != nil {
 				return err
@@ -764,18 +746,12 @@ func (s *Service) LinkChange(ctx context.Context, a Actor, id, issue string) (ou
 		out = rows[0]
 		return err
 	})
-	if err == nil && refreshIssueID != "" {
-		if rErr := s.refreshBlockedJobsForIssuesTx(ctx, []string{refreshIssueID}); rErr != nil {
-			return out, rErr
-		}
-	}
 	return out, err
 }
 
 // UnlinkChange takes code away from an issue. What the code names does not bring it back.
 func (s *Service) UnlinkChange(ctx context.Context, a Actor, id, issue string) error {
-	var refreshIssueID string
-	err := s.DB.Tx(ctx, func(q *store.Q) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
 		is, acc, err := s.issue(ctx, q, a, issue, canWrite)
 		if err != nil {
 			return err
@@ -790,11 +766,8 @@ func (s *Service) UnlinkChange(ctx context.Context, a Actor, id, issue string) e
 		if l == nil || l.Removed {
 			return errNotFound
 		}
-		var ch struct {
-			URL    string `db:"url"`
-			Number *int64 `db:"number"`
-		}
-		if err := q.Get(ctx, &ch, `SELECT url, number FROM git_changes WHERE id = ?`, id); err != nil {
+		var url string
+		if err := q.Get(ctx, &url, `SELECT url FROM git_changes WHERE id = ?`, id); err != nil {
 			return orNotFound(err)
 		}
 		if err := removeLink(ctx, q, id, is.ID); err != nil {
@@ -803,15 +776,8 @@ func (s *Service) UnlinkChange(ctx context.Context, a Actor, id, issue string) e
 		if err := q.Exec(ctx, `DELETE FROM issue_urls WHERE issue_id = ? AND change_id = ?`, is.ID, id); err != nil {
 			return err
 		}
-		if ch.Number != nil {
-			refreshIssueID = is.ID
-		}
-		return s.urlsChanged(ctx, q, a, acc.Project, &is, &ch.URL, nil)
+		return s.urlsChanged(ctx, q, a, acc.Project, &is, &url, nil)
 	})
-	if err == nil && refreshIssueID != "" {
-		return s.refreshBlockedJobsForIssuesTx(ctx, []string{refreshIssueID})
-	}
-	return err
 }
 
 // removeLink keeps a link away for good.

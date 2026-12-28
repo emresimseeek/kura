@@ -8,7 +8,6 @@ import {
 import { api } from "./client";
 import { completed } from "./completion";
 import { keys } from "./keys";
-import { useOptimisticMutation } from "./optimistic";
 import type {
   IssueList,
   Page,
@@ -213,15 +212,11 @@ export function useRevision(pageId: string, revision: number | undefined) {
 }
 
 export function useWatchPage(id: string) {
-  return useOptimisticMutation<boolean>({
-    scope: `page-watch:${id}`,
-    filters: [{ queryKey: keys.page(id), exact: true }],
-    mutationFn: (watch) =>
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (watch: boolean) =>
       watch ? api.put(`/pages/${id}/watch`) : api.delete(`/pages/${id}/watch`),
-    fields: (watching, draft) => {
-      draft.set<Page>(keys.page(id), { watching });
-    },
-    invalidate: [keys.page(id)],
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.page(id) }),
   });
 }
 

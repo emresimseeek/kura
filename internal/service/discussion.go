@@ -987,7 +987,7 @@ func (s *Service) link(ctx context.Context, q *store.Q, a Actor, is Issue, acc p
 		return "", fail(409, "exists", taken)
 	}
 	id := store.NewID()
-	if err := q.Insert(ctx, "issue_links", "id, source_id, target_id, kind, created_by, created_at", id, source, dest, kind, a.UserID, s.clock().UnixMilli()); err != nil {
+	if err := q.Insert(ctx, "issue_links", "id, source_id, target_id, kind, created_by, created_at", id, source, dest, kind, a.UserID, store.Now()); err != nil {
 		return "", orConflict(err, taken)
 	}
 	if kind == "blocks" {

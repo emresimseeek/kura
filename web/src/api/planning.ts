@@ -1,5 +1,4 @@
 import {
-  type InfiniteData,
   infiniteQueryOptions,
   keepPreviousData,
   type QueryClient,
@@ -12,14 +11,12 @@ import {
 import { api } from "./client";
 import { keys } from "./keys";
 import { newChange } from "./last-change";
-import { useOptimisticMutation } from "./optimistic";
 import type {
   Burndown,
   ChangedRelease,
   ImportResult,
   NotificationKind,
   NotificationList,
-  NotificationQuery,
   Release,
   ReleaseState,
   ReleaseTag,
@@ -307,167 +304,38 @@ export function useInbox(query: InboxQuery) {
   return useInfiniteQuery(inboxQuery(query));
 }
 
-const isInfiniteNotifications = (data: unknown): data is InfiniteData<NotificationList> =>
-  typeof data === "object" && data !== null && "pages" in data;
-
-function adjustNotificationCounts(
-  list: NotificationList,
-  totalDelta: number,
-  byWorkspaceDelta: ReadonlyMap<string, number>,
-  systemDelta: number,
-): NotificationList {
-  let byWorkspace = list.unread_by_workspace;
-  if (byWorkspace && byWorkspaceDelta.size > 0) {
-    byWorkspace = { ...byWorkspace };
-    for (const [workspaceId, delta] of byWorkspaceDelta) {
-      byWorkspace[workspaceId] = Math.max(0, (byWorkspace[workspaceId] ?? 0) + delta);
-    }
-  }
-  return {
-    ...list,
-    unread: Math.max(0, list.unread + totalDelta),
-    ...(byWorkspace && { unread_by_workspace: byWorkspace }),
-    ...(list.unread_system !== undefined && {
-      unread_system: Math.max(0, list.unread_system + systemDelta),
-    }),
-  };
-}
-
-function clearNotificationCounts(list: NotificationList): NotificationList {
-  return {
-    ...list,
-    unread: 0,
-    ...(list.unread_by_workspace && { unread_by_workspace: {} }),
-    ...(list.unread_system !== undefined && { unread_system: 0 }),
-  };
-}
-
-type MarkReadBody = { ids?: string[]; all?: boolean; read?: boolean };
-
-function applyMarkRead(queryClient: QueryClient, body: MarkReadBody) {
-  const markAsRead = body.read !== false;
-  const now = Date.now();
-  const listEntries = queryClient.getQueriesData<InfiniteData<NotificationList> | NotificationList>(
-    { queryKey: ["notifications", "list"] },
-  );
-
-  if (body.all) {
-    if (!markAsRead) return;
-    queryClient.setQueryData<NotificationList>(
-      keys.unreadCount,
-      (old) => old && clearNotificationCounts(old),
-    );
-    for (const [queryKey, data] of listEntries) {
-      if (!data) continue;
-      const query = queryKey[2] as NotificationQuery | undefined;
-      if (isInfiniteNotifications(data)) {
-        queryClient.setQueryData<InfiniteData<NotificationList>>(queryKey, {
-          ...data,
-          pages: data.pages.map((page) => ({
-            ...clearNotificationCounts(page),
-            items: query?.unread
-              ? []
-              : page.items.map((item) =>
-                  item.read_at === null ? { ...item, read_at: now } : item,
-                ),
-          })),
-        });
-      } else {
-        queryClient.setQueryData<NotificationList>(queryKey, {
-          ...clearNotificationCounts(data),
-          items: query?.unread
-            ? []
-            : data.items.map((item) => (item.read_at === null ? { ...item, read_at: now } : item)),
-        });
-      }
-    }
-    return;
-  }
-
-  if (!body.ids || body.ids.length === 0) return;
-  const idSet = new Set(body.ids);
-  const seen = new Set<string>();
-  const byWorkspaceDelta = new Map<string, number>();
-  let totalDelta = 0;
-  let systemDelta = 0;
-
-  // Count each changed notification once even when it is cached in several lists.
-  for (const [, data] of listEntries) {
-    if (!data) continue;
-    const pages = isInfiniteNotifications(data) ? data.pages : [data];
-    for (const page of pages) {
-      for (const item of page.items) {
-        if (!idSet.has(item.id) || seen.has(item.id)) continue;
-        seen.add(item.id);
-        const isUnread = item.read_at === null;
-        const delta = markAsRead && isUnread ? -1 : !markAsRead && !isUnread ? 1 : 0;
-        if (delta === 0) continue;
-        totalDelta += delta;
-        const wsId = item.event.workspace_id;
-        if (!wsId) systemDelta += delta;
-        else byWorkspaceDelta.set(wsId, (byWorkspaceDelta.get(wsId) ?? 0) + delta);
-      }
-    }
-  }
-
-  const updatePage = (page: NotificationList, unreadOnly: boolean): NotificationList => {
-    const counted = adjustNotificationCounts(page, totalDelta, byWorkspaceDelta, systemDelta);
-    if (markAsRead && unreadOnly) {
-      return { ...counted, items: page.items.filter((item) => !idSet.has(item.id)) };
-    }
-    return {
-      ...counted,
-      items: page.items.map((item) =>
-        idSet.has(item.id) ? { ...item, read_at: markAsRead ? (item.read_at ?? now) : null } : item,
-      ),
-    };
-  };
-
-  queryClient.setQueryData<NotificationList>(
-    keys.unreadCount,
-    (old) => old && adjustNotificationCounts(old, totalDelta, byWorkspaceDelta, systemDelta),
-  );
-  for (const [queryKey, data] of listEntries) {
-    if (!data) continue;
-    const unreadOnly = Boolean((queryKey[2] as NotificationQuery | undefined)?.unread);
-    if (isInfiniteNotifications(data)) {
-      queryClient.setQueryData<InfiniteData<NotificationList>>(queryKey, {
-        ...data,
-        pages: data.pages.map((page) => updatePage(page, unreadOnly)),
-      });
-    } else {
-      queryClient.setQueryData<NotificationList>(queryKey, updatePage(data, unreadOnly));
-    }
-  }
+function useInboxChange<Input>(
+  mutationFn: (input: Input) => Promise<unknown>,
+  { silent = false, background = false }: { silent?: boolean; background?: boolean } = {},
+) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.notifications }),
+    meta: { silent, background },
+  });
 }
 
 export function useMarkRead(options: { background?: boolean } = {}) {
-  return useOptimisticMutation<MarkReadBody>({
-    scope: "notifications",
-    filters: [{ queryKey: keys.notifications }],
-    mutationFn: (body) => api.post("/me/notifications/read", body),
-    patch: (body) => (queryClient) => applyMarkRead(queryClient, body),
-    invalidate: [keys.notifications],
-    meta: { silent: false, background: options.background },
-  });
+  return useInboxChange(
+    (body: { ids?: string[]; all?: boolean; read?: boolean }) =>
+      api.post("/me/notifications/read", body),
+    options,
+  );
 }
 
 /** How many IDs fit into one address. */
 const deletedAtOnce = 100;
 
 export function useDeleteNotifications() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    scope: { id: "notifications" },
-    mutationFn: async ({ ids, ...query }: { ids?: string[]; read?: boolean; all?: boolean }) => {
+  return useInboxChange(
+    async ({ ids, ...query }: { ids?: string[]; read?: boolean; all?: boolean }) => {
       if (!ids) return api.delete("/me/notifications", query);
       for (let start = 0; start < ids.length; start += deletedAtOnce) {
         await api.delete("/me/notifications", { ids: ids.slice(start, start + deletedAtOnce) });
       }
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.notifications }),
-    meta: { silent: false, background: false },
-  });
+  );
 }
 
 // Search

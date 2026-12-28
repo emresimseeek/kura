@@ -404,7 +404,7 @@ function CorePane({
             {canEdit && (
               <IconButton
                 label={t("agents.brain.unpin")}
-                disabled={item.id.startsWith("optimistic-")}
+                pending={unpin.isPending && unpin.variables === item.id}
                 onClick={() => unpin.mutate(item.id)}
                 className="opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
               >

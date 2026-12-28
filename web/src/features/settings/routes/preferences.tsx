@@ -64,6 +64,7 @@ export default function PreferencesRoute() {
             label={t("settings.preferences.showGitHubStar")}
             description={t("settings.preferences.showGitHubStarHint")}
             checked={account.show_github_star}
+            disabled={update.isPending}
             onChange={(show_github_star) => update.mutate({ show_github_star })}
           />
           <FormError error={update.error} />

@@ -25,12 +25,6 @@ const (
 	gitListTime = 24 * time.Hour
 )
 
-type blockerPRChange struct {
-	changeID string
-	number   int64
-	branch   string
-}
-
 // gitVisit is one round of one repository. Its parts read first and write in short
 // transactions afterwards, each of which can be repeated. What they put into etags
 // and the fields below it is saved only when the whole round worked.
@@ -72,9 +66,6 @@ type gitVisit struct {
 	since map[string]int64
 	// touched are the projects that open browsers should load again.
 	touched map[string]bool
-	// blockerPRs and blockerIssues track PR changes whose blocked issues need wait re-evaluation.
-	blockerPRs    []blockerPRChange
-	blockerIssues map[string]bool
 }
 
 // following are the connections whose releases follow the repository. Those that go
@@ -86,23 +77,6 @@ func (v *gitVisit) following() []ProjectRepo {
 }
 
 func (v *gitVisit) touch(projectID string) { v.touched[projectID] = true }
-
-func (v *gitVisit) touchBlockerPR(changeID string, number int64, branch string) {
-	if changeID == "" {
-		return
-	}
-	v.blockerPRs = append(v.blockerPRs, blockerPRChange{changeID: changeID, number: number, branch: branch})
-}
-
-func (v *gitVisit) touchBlockerIssue(issueID string) {
-	if issueID == "" {
-		return
-	}
-	if v.blockerIssues == nil {
-		v.blockerIssues = make(map[string]bool)
-	}
-	v.blockerIssues[issueID] = true
-}
 
 func (v *gitVisit) wakeAt(ms int64) {
 	if ms > 0 && (v.againAt == 0 || ms < v.againAt) {

@@ -43,7 +43,7 @@ export default function ProjectAgentsRoute() {
         label={t("settings.project.approval")}
         description={t("settings.project.approvalHint")}
         checked={project.agent_approval}
-        disabled={locked}
+        disabled={locked || update.isPending}
         onChange={(agent_approval) => update.mutate({ agent_approval })}
       />
       <PlanFirst project={project} locked={locked} />
@@ -106,7 +106,7 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
           label={t("agents.project.run")}
           description={t("agents.project.runHint")}
           checked={project.agents_run}
-          disabled={locked}
+          disabled={locked || update.isPending}
           onChange={(agents_run) => update.mutate({ agents_run })}
         />
 
@@ -199,7 +199,7 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                   label={t("agents.project.stack")}
                   description={t("agents.project.stackHint")}
                   checked={project.agents_stack}
-                  disabled={locked}
+                  disabled={locked || update.isPending}
                   onChange={(agents_stack) => update.mutate({ agents_stack })}
                 />
               )}
@@ -256,14 +256,14 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                 label={t("agents.project.side")}
                 description={t("agents.project.sideHint")}
                 checked={project.agents_side}
-                disabled={locked}
+                disabled={locked || update.isPending}
                 onChange={(agents_side) => update.mutate({ agents_side })}
               />
               <SwitchRow
                 label={t("agents.project.leadWatch")}
                 description={t("agents.project.leadWatchHint")}
                 checked={project.agents_lead_watch}
-                disabled={locked}
+                disabled={locked || update.isPending}
                 onChange={(agents_lead_watch) => update.mutate({ agents_lead_watch })}
               />
               <NewIssuesForm project={project} locked={locked} />
@@ -271,7 +271,7 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                 label={t("agents.project.coauthor")}
                 description={t("agents.project.coauthorHint")}
                 checked={project.agents_coauthor}
-                disabled={locked}
+                disabled={locked || update.isPending}
                 onChange={(agents_coauthor) => update.mutate({ agents_coauthor })}
               />
               <div className="border-t pt-4">
@@ -288,7 +288,7 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                   label={t("agents.project.build")}
                   description={t("agents.project.buildHint")}
                   checked={project.agents_build}
-                  disabled={locked}
+                  disabled={locked || update.isPending}
                   onChange={(agents_build) => update.mutate({ agents_build })}
                 />
                 {project.build_no_worker && (
@@ -303,7 +303,7 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                     label={t("agents.project.browser")}
                     description={t("agents.project.browserHint")}
                     checked={project.agents_browser}
-                    disabled={locked}
+                    disabled={locked || update.isPending}
                     onChange={(agents_browser) => update.mutate({ agents_browser })}
                   />
                   <BuildSettingsForm project={project} locked={locked} />
@@ -395,7 +395,7 @@ function BuildNetworkForm({ project, locked }: { project: ProjectDetail; locked:
         label={t("agents.project.buildNetList")}
         description={t("agents.project.buildNetListHint")}
         checked={project.build_net_list}
-        disabled={locked}
+        disabled={locked || update.isPending}
         onChange={(build_net_list) => update.mutate({ build_net_list })}
       />
       {project.build_net_list && (
@@ -712,7 +712,7 @@ function PlanFirst({ project, locked }: { project: ProjectDetail; locked: boolea
               key={type.id}
               label={type.name}
               checked={type.plan_first_at !== null}
-              disabled={locked}
+              disabled={locked || save.isPending}
               onChange={(plan_first) => save.mutate({ id: type.id, plan_first })}
             />
           ))}
