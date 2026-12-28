@@ -125,14 +125,15 @@ export function TalkView({
   const sending = post.isPending || sendToJob.isPending;
 
   const handleSend = async () => {
-    const body = draft.trim();
+    const sent = draft;
+    const body = sent.trim();
     if (!body) return;
     if (activeJob) {
       await sendToJob.mutateAsync({ id: activeJob.id, body });
     } else {
       await post.mutateAsync(body);
     }
-    setDraft("");
+    setDraft((current) => (current === sent ? "" : current));
   };
 
   const showProposals = node.parent_id === null ? proposals : [];

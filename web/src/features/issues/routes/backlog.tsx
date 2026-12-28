@@ -19,6 +19,7 @@ import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { hasAssigneeFilter, withoutAssigneeFilter } from "../assignee-faces";
 import { BulkBar } from "../bulk-bar";
 import { reportFailed } from "../bulk-result";
 import { DisplayMenu } from "../display-menu";
@@ -48,9 +49,17 @@ export default function BacklogRoute() {
   const sprints = useSprints(withSprints ? project.id : undefined);
   const open = useMemo(() => openSprints(sprints.data), [sprints.data]);
 
+  const hasAssignee = hasAssigneeFilter(filters);
+  const baseFilters = withoutAssigneeFilter(filters);
   const waiting = useIssues(workspace.id, waitingQuery(project, filters));
   const planned = useIssues(workspace.id, plannedQuery(project, filters, open), {
     enabled: open.length > 0,
+  });
+  const waitingBase = useIssues(workspace.id, waitingQuery(project, baseFilters), {
+    enabled: hasAssignee,
+  });
+  const plannedBase = useIssues(workspace.id, plannedQuery(project, baseFilters, open), {
+    enabled: hasAssignee && open.length > 0,
   });
   const projects = useMemo(() => [project], [project]);
   const fields = useShownFields("backlog", project.id, project);
@@ -65,6 +74,21 @@ export default function BacklogRoute() {
     () => groupBySprint([...(waitingItems ?? []), ...(plannedItems ?? [])], open, project),
     [waitingItems, plannedItems, open, project],
   );
+  const baseWaitingItems = hasAssignee ? (waitingBase.data?.items ?? waitingItems) : waitingItems;
+  const basePlannedItems =
+    open.length > 0
+      ? hasAssignee
+        ? (plannedBase.data?.items ?? plannedItems)
+        : plannedItems
+      : undefined;
+  const assigneeItems = useMemo(() => {
+    if (!baseWaitingItems && !basePlannedItems) return undefined;
+    return groupBySprint(
+      [...(baseWaitingItems ?? []), ...(basePlannedItems ?? [])],
+      open,
+      project,
+    ).flatMap((section) => section.items);
+  }, [baseWaitingItems, basePlannedItems, open, project]);
 
   const failed = [sprints, waiting, planned].find((query) => query.isError && !query.data);
   const loading =
@@ -82,6 +106,7 @@ export default function BacklogRoute() {
           filters={filters}
           onChange={setFilters}
           without={backlogWithout}
+          assigneeItems={assigneeItems}
           display={
             <DisplayMenu>
               <FieldsMenu label={t("issues.display.rowFields")} choice={fields} />

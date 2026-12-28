@@ -9,6 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { IssuePanelSkeleton } from "@/features/issues/skeletons";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { useRegisterPendingScreen } from "./activity-bar";
 import { FrameBox, sidebarOpen } from "./frame-box";
 import { useKnownWorkspace } from "./scope";
 import { LoadingContext, noTopBar, TopBarContext } from "./top-bar";
@@ -27,6 +28,7 @@ declare module "@tanstack/react-router" {
  * workspace or the project. It brings the sidebar and the top bar along where they are not there yet.
  */
 export function PendingScreen() {
+  useRegisterPendingScreen();
   const router = useRouter();
   const path = useLocation({ select: (location) => location.pathname });
   const { issue } = useSearch({ strict: false });

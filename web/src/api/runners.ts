@@ -195,7 +195,7 @@ export function useDeleteRunner() {
       queryClient.setQueryData<Runner[]>(keys.runners, (old) =>
         old ? old.filter((r) => r.id !== id) : old,
       );
-      void queryClient.invalidateQueries({ queryKey: keys.runners });
+      return queryClient.invalidateQueries({ queryKey: keys.runners });
     },
   });
 }
@@ -234,10 +234,11 @@ export function useOrderProjectBuilds(projectId: string) {
   return useMutation({
     mutationFn: (taskIds: string[]) =>
       api.put<string[]>(`/projects/${projectId}/builds/order`, { task_ids: taskIds }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: keys.projectBuilds(projectId), exact: true });
-      void queryClient.invalidateQueries({ queryKey: keys.runnerBuildsAll });
-    },
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.projectBuilds(projectId), exact: true }),
+        queryClient.invalidateQueries({ queryKey: keys.runnerBuildsAll }),
+      ]),
   });
 }
 
@@ -272,10 +273,11 @@ export function useDiscardRunnerWorktree(runnerId: string) {
           ...(branch ? { branch } : {}),
         },
       ),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: keys.runnerWorktreeActions(runnerId) });
-      void queryClient.invalidateQueries({ queryKey: keys.runners });
-    },
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.runnerWorktreeActions(runnerId) }),
+        queryClient.invalidateQueries({ queryKey: keys.runners }),
+      ]),
     meta: { silent: true },
   });
 }
@@ -288,10 +290,11 @@ export function usePushRunnerWorktree(runnerId: string) {
         `/runners/${runnerId}/worktrees/${encodeURIComponent(issueKey)}/push`,
         branch ? { branch } : {},
       ),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: keys.runnerWorktreeActions(runnerId) });
-      void queryClient.invalidateQueries({ queryKey: keys.runners });
-    },
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.runnerWorktreeActions(runnerId) }),
+        queryClient.invalidateQueries({ queryKey: keys.runners }),
+      ]),
     meta: { silent: true },
   });
 }
@@ -441,7 +444,7 @@ export function useSaveAgentSetup(agentId: string) {
     meta: { silent: true },
     onSuccess: (setup) => {
       queryClient.setQueryData(keys.agentSetup(agentId), setup);
-      void queryClient.invalidateQueries({ queryKey: ["team"] });
+      return queryClient.invalidateQueries({ queryKey: ["team"] });
     },
   });
 }
@@ -513,14 +516,20 @@ export function useMessageJob() {
       api.post<AgentJob>(`/jobs/${id}/message`, { body }),
     onSuccess: (job, { id }) => {
       patchJobInCache(queryClient, job);
-      if (job.id === id) void fetchNewJobSteps(queryClient, job.id);
-      if (job.talk_id && job.agent_id) {
-        void queryClient.invalidateQueries({
-          queryKey: keys.projectTalkMessages(job.project_id, job.agent_id),
-        });
-        void queryClient.invalidateQueries({ queryKey: keys.projectTalks(job.project_id) });
-        void queryClient.invalidateQueries({ queryKey: keys.projectTeam(job.project_id) });
+      const updates: Promise<unknown>[] = [];
+      if (job.id === id) {
+        updates.push(fetchNewJobSteps(queryClient, job.id).catch(() => undefined));
       }
+      if (job.talk_id && job.agent_id) {
+        updates.push(
+          queryClient.invalidateQueries({
+            queryKey: keys.projectTalkMessages(job.project_id, job.agent_id),
+          }),
+          queryClient.invalidateQueries({ queryKey: keys.projectTalks(job.project_id) }),
+          queryClient.invalidateQueries({ queryKey: keys.projectTeam(job.project_id) }),
+        );
+      }
+      return Promise.all(updates);
     },
   });
 }
@@ -543,19 +552,26 @@ export function useRetryJob() {
     },
     onSuccess: (job) => {
       patchJobInCache(queryClient, job);
+      const updates: Promise<unknown>[] = [
+        queryClient.invalidateQueries({ queryKey: ["project-jobs", job.project_id] }),
+      ];
       if (job.talk_id && job.agent_id) {
-        void queryClient.invalidateQueries({
-          queryKey: keys.projectTalkJobs(job.project_id, job.agent_id),
-        });
+        updates.push(
+          queryClient.invalidateQueries({
+            queryKey: keys.projectTalkJobs(job.project_id, job.agent_id),
+          }),
+        );
       }
       if (job.issue_id) {
-        void queryClient.invalidateQueries({ queryKey: keys.issueJobs(job.issue_id) });
-        void queryClient.invalidateQueries({ queryKey: ["issue"] });
+        updates.push(
+          queryClient.invalidateQueries({ queryKey: keys.issueJobs(job.issue_id) }),
+          queryClient.invalidateQueries({ queryKey: ["issue"] }),
+        );
       }
-      void queryClient.invalidateQueries({ queryKey: ["project-jobs", job.project_id] });
       if (job.agent_id) {
-        void queryClient.invalidateQueries({ queryKey: ["agent-jobs", job.agent_id] });
+        updates.push(queryClient.invalidateQueries({ queryKey: ["agent-jobs", job.agent_id] }));
       }
+      return Promise.all(updates);
     },
   });
 }
@@ -594,8 +610,10 @@ export function useCreateTeamNode(projectId: string) {
       queryClient.setQueryData<TeamNode[]>(keys.projectTeam(projectId), (old) =>
         old ? [...old, created] : [created],
       );
-      void queryClient.invalidateQueries({ queryKey: ["team", projectId] });
-      void queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) });
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["team", projectId] }),
+        queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) }),
+      ]);
     },
   });
 }
@@ -610,13 +628,18 @@ export function useCreateQuickTeamAgent(projectId: string) {
       queryClient.setQueryData<TeamNode[]>(keys.projectTeam(projectId), (old) =>
         old ? [...old, created.node] : [created.node],
       );
-      void queryClient.invalidateQueries({ queryKey: ["team", projectId] });
-      void queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) });
-      void queryClient.invalidateQueries({ queryKey: ["workspace"] });
+      const updates: Promise<unknown>[] = [
+        queryClient.invalidateQueries({ queryKey: ["team", projectId] }),
+        queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) }),
+        queryClient.invalidateQueries({ queryKey: ["workspace"] }),
+      ];
       if (created.project_changed.length > 0) {
-        void queryClient.invalidateQueries({ queryKey: keys.project(projectId) });
-        void queryClient.invalidateQueries({ queryKey: ["projects"] });
+        updates.push(
+          queryClient.invalidateQueries({ queryKey: keys.project(projectId) }),
+          queryClient.invalidateQueries({ queryKey: ["projects"] }),
+        );
       }
+      return Promise.all(updates);
     },
   });
 }
@@ -630,8 +653,10 @@ export function useUpdateTeamNode(projectId: string) {
       queryClient.setQueryData<TeamNode[]>(keys.projectTeam(projectId), (old) =>
         old ? old.map((n) => (n.id === updated.id ? updated : n)) : [updated],
       );
-      void queryClient.invalidateQueries({ queryKey: ["team", projectId] });
-      void queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) });
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["team", projectId] }),
+        queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) }),
+      ]);
     },
   });
 }
@@ -640,10 +665,11 @@ export function useDeleteTeamNode(projectId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (nodeId: string) => api.delete(`/projects/${projectId}/team/${nodeId}`),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["team", projectId] });
-      void queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) });
-    },
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["team", projectId] }),
+        queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) }),
+      ]),
   });
 }
 
@@ -699,14 +725,16 @@ export function usePostTalkMessage(projectId: string, agentId: string) {
       api.post<AgentJob>(`/projects/${projectId}/talks/${agentId}/messages`, { body }),
     onSuccess: (job) => {
       patchJobInCache(queryClient, job);
-      void queryClient.invalidateQueries({
-        queryKey: keys.projectTalkMessages(projectId, agentId),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: keys.projectTalkJobs(projectId, agentId),
-      });
-      void queryClient.invalidateQueries({ queryKey: keys.projectTalks(projectId) });
-      void queryClient.invalidateQueries({ queryKey: keys.projectTeam(projectId) });
+      return Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: keys.projectTalkMessages(projectId, agentId),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: keys.projectTalkJobs(projectId, agentId),
+        }),
+        queryClient.invalidateQueries({ queryKey: keys.projectTalks(projectId) }),
+        queryClient.invalidateQueries({ queryKey: keys.projectTeam(projectId) }),
+      ]);
     },
   });
 }
@@ -715,7 +743,7 @@ export function useMarkTalkRead(projectId: string, agentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => api.post<void>(`/projects/${projectId}/talks/${agentId}/read`),
-    meta: { silent: true },
+    meta: { silent: true, background: true },
     onSuccess: () => {
       queryClient.setQueryData<ProjectTalk[]>(keys.projectTalks(projectId), (old) =>
         old?.map((talk) => (talk.agent_id === agentId ? { ...talk, unread: false } : talk)),
@@ -760,12 +788,13 @@ export function useAcceptProposal(projectId: string) {
   return useMutation({
     mutationFn: ({ proposalId, input }: { proposalId: string; input: AcceptProposalInput }) =>
       api.post<AcceptedProposal>(`/projects/${projectId}/proposals/${proposalId}/accept`, input),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["proposals", projectId] });
-      void queryClient.invalidateQueries({ queryKey: ["team", projectId] });
-      void queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) });
-      void queryClient.invalidateQueries({ queryKey: ["workspace"] });
-    },
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["proposals", projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["team", projectId] }),
+        queryClient.invalidateQueries({ queryKey: keys.projectTeams(projectId) }),
+        queryClient.invalidateQueries({ queryKey: ["workspace"] }),
+      ]),
   });
 }
 
@@ -774,7 +803,7 @@ export function useRefuseProposal(projectId: string) {
   return useMutation({
     mutationFn: (proposalId: string) =>
       api.post<AgentProposal>(`/projects/${projectId}/proposals/${proposalId}/refuse`),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["proposals", projectId] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["proposals", projectId] }),
   });
 }
 
@@ -822,7 +851,7 @@ export function useSetBrainCore(agentId: string) {
   return useMutation({
     mutationFn: (input: BrainCoreInput) =>
       api.put<BrainCore>(`/agents/${agentId}/brain/core`, input),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
   });
 }
 
@@ -831,7 +860,7 @@ export function useCreateBrainNote(agentId: string) {
   return useMutation({
     mutationFn: (input: BrainNoteInput) =>
       api.post<BrainNoteDetail>(`/agents/${agentId}/brain/notes`, input),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
   });
 }
 
@@ -840,7 +869,7 @@ export function useUpdateBrainNote(agentId: string) {
   return useMutation({
     mutationFn: ({ noteId, input }: { noteId: string; input: BrainNoteUpdateInput }) =>
       api.patch<BrainNoteDetail>(`/agents/${agentId}/brain/notes/${noteId}`, input),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
   });
 }
 
@@ -848,7 +877,17 @@ export function useDeleteBrainNote(agentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (noteId: string) => api.delete(`/agents/${agentId}/brain/notes/${noteId}`),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
+    onSuccess: (_data, noteId) => {
+      queryClient.removeQueries({
+        queryKey: keys.agentBrainNote(agentId, noteId),
+        exact: true,
+        type: "inactive",
+      });
+      return queryClient.invalidateQueries({
+        queryKey: ["agent-brain", agentId],
+        predicate: (query) => query.queryKey[2] !== "note" || query.queryKey[3] !== noteId,
+      });
+    },
   });
 }
 
@@ -857,7 +896,7 @@ export function usePinBrainRule(agentId: string) {
   return useMutation({
     mutationFn: (input: BrainPinInput) =>
       api.post<BrainPin>(`/agents/${agentId}/brain/pins`, input),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
   });
 }
 
@@ -865,7 +904,7 @@ export function useUnpinBrainRule(agentId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (pinId: string) => api.delete(`/agents/${agentId}/brain/pins/${pinId}`),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
   });
 }
 
@@ -874,7 +913,7 @@ export function useUndoBrainChange(agentId: string) {
   return useMutation({
     mutationFn: (changeId: string) =>
       api.post<BrainChange>(`/agents/${agentId}/brain/changes/${changeId}/undo`),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
   });
 }
 
@@ -883,7 +922,7 @@ export function useAcceptBrainChange(agentId: string) {
   return useMutation({
     mutationFn: (changeId: string) =>
       api.post<BrainChange>(`/agents/${agentId}/brain/changes/${changeId}/accept`),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
   });
 }
 
@@ -892,6 +931,6 @@ export function useRejectBrainChange(agentId: string) {
   return useMutation({
     mutationFn: (changeId: string) =>
       api.post<BrainChange>(`/agents/${agentId}/brain/changes/${changeId}/reject`),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["agent-brain", agentId] }),
   });
 }

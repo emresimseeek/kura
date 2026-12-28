@@ -28,6 +28,7 @@ const followsGitHub = ({ github }: IssueDetail) => github?.follows && github.tex
 export function useIssueTexts(issue: IssueDetail) {
   const queryClient = useQueryClient();
   const update = useSaveIssueTexts();
+  const saveTicks = useSaveIssueTexts({ background: true });
   const draft = useTextDraft({
     name: `issue.${issue.id}`,
     current: { title: issue.title, text: issue.description, revision: issue.revision },
@@ -39,7 +40,7 @@ export function useIssueTexts(issue: IssueDetail) {
       ? undefined
       : {
           save: ({ text, revision }) =>
-            update.mutateAsync({ id: issue.id, description: text, revision }),
+            saveTicks.mutateAsync({ id: issue.id, description: text, revision }),
           load: async () => {
             // It may be on screen by its key, while this asks by its ID.
             await queryClient.invalidateQueries({ queryKey: ["issue"] });

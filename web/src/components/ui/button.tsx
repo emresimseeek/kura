@@ -1,8 +1,16 @@
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "cn";
-import { Loader2Icon } from "lucide-react";
 import { Slot } from "radix-ui";
-import type * as React from "react";
+import {
+  Children,
+  type ComponentProps,
+  Fragment,
+  isValidElement,
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+} from "react";
+import { SpinnerIcon } from "@/components/ui/spinner";
 
 /** Inside the button, where it covers no neighbour and no container cuts it off. */
 const innerRing =
@@ -12,7 +20,7 @@ const innerRing =
 const pressClass = "motion-safe:active:not-disabled:not-aria-disabled:scale-(--motion-press-scale)";
 
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,opacity,scale] duration-(--motion-press) ease-(--motion-ease) outline-none select-none disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button relative inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,opacity,scale] duration-(--motion-press) ease-(--motion-ease) outline-none select-none disabled:pointer-events-none not-data-pending:disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
@@ -82,7 +90,53 @@ const buttonVariants = cva(
   },
 );
 
+function assignRef<T>(ref: React.Ref<T> | undefined, value: T | null) {
+  if (typeof ref === "function") ref(value);
+  else if (ref) ref.current = value;
+}
+
+/** Wraps consecutive raw text nodes while pending so CSS opacity hides them without affecting the spinner color or flex spacing. */
+function wrapPendingText(children: ReactNode): ReactNode {
+  const flat: ReactNode[] = [];
+  const collect = (node: ReactNode) => {
+    Children.forEach(node, (child) => {
+      if (isValidElement<{ children?: ReactNode }>(child) && child.type === Fragment) {
+        collect(child.props.children);
+      } else {
+        flat.push(child);
+      }
+    });
+  };
+  collect(children);
+  const out: ReactNode[] = [];
+  let run: (string | number)[] = [];
+  const flush = () => {
+    if (run.length === 0) return;
+    const text = run.join("");
+    if (text.trim() !== "") {
+      out.push(
+        <span key={`pending-text-${out.length}`} data-slot="pending-text">
+          {text}
+        </span>,
+      );
+    } else {
+      out.push(text);
+    }
+    run = [];
+  };
+  for (const child of flat) {
+    if (typeof child === "string" || typeof child === "number") run.push(child);
+    else {
+      flush();
+      out.push(child);
+    }
+  }
+  flush();
+  return out;
+}
+
 function Button({
+  ref,
   className,
   variant = "default",
   size = "default",
@@ -92,27 +146,72 @@ function Button({
   disabled,
   children,
   ...props
-}: React.ComponentProps<"button"> &
+}: ComponentProps<"button"> &
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean;
-    /** Shows a spinner and blocks clicks. Not for asChild. */
+    /** Shows a spinner after a short delay and blocks clicks at once. Not for asChild. */
     pending?: boolean;
   }) {
+  const localRef = useRef<HTMLButtonElement>(null);
+  const showPending = pending && !asChild;
+  const iconOnly = typeof size === "string" && size.startsWith("icon");
   const Comp = asChild ? Slot.Root : "button";
+
+  // When a button with text has a direct icon, overlay the spinner at that icon's exact box.
+  // Without one (or on icon-only buttons), CSS centers the spinner over the hidden content.
+  useLayoutEffect(() => {
+    const button = localRef.current;
+    if (!showPending || iconOnly || !button) return;
+    const icon = button.querySelector<SVGElement>(":scope > svg:not([data-slot='spinner'])");
+    if (!icon) return;
+    const buttonRect = button.getBoundingClientRect();
+    const iconRect = icon.getBoundingClientRect();
+    if (iconRect.width === 0 || iconRect.height === 0) return;
+    // Account for an active press scale so the spinner lands cleanly once the press settles.
+    const scaleX = button.offsetWidth > 0 ? buttonRect.width / button.offsetWidth : 1;
+    const scaleY = button.offsetHeight > 0 ? buttonRect.height / button.offsetHeight : 1;
+    const x = (iconRect.left + iconRect.width / 2 - buttonRect.left) / scaleX - button.clientLeft;
+    const y = (iconRect.top + iconRect.height / 2 - buttonRect.top) / scaleY - button.clientTop;
+    const iconSize = Math.max(iconRect.width / scaleX, iconRect.height / scaleY);
+    button.dataset.pendingIcon = "";
+    icon.dataset.pendingTarget = "";
+    button.style.setProperty("--spinner-x", `${x}px`);
+    button.style.setProperty("--spinner-y", `${y}px`);
+    button.style.setProperty("--spinner-size", `${iconSize}px`);
+    return () => {
+      delete button.dataset.pendingIcon;
+      delete icon.dataset.pendingTarget;
+      button.style.removeProperty("--spinner-x");
+      button.style.removeProperty("--spinner-y");
+      button.style.removeProperty("--spinner-size");
+    };
+  }, [showPending, iconOnly]);
 
   return (
     <Comp
+      ref={(node: HTMLButtonElement | null) => {
+        localRef.current = node;
+        assignRef(ref, node);
+      }}
       data-slot="button"
       data-variant={variant}
       data-size={size}
+      data-pending={showPending ? "" : undefined}
+      aria-busy={showPending || undefined}
       className={cn(buttonVariants({ variant, size, edge, className }))}
       disabled={disabled || pending}
       {...props}
     >
-      {pending && !asChild ? (
+      {showPending ? (
         <>
-          <Loader2Icon data-slot="spinner" aria-hidden="true" className="animate-spin" />
-          {children}
+          <span
+            data-slot="pending-mark"
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 flex items-center justify-center"
+          >
+            <SpinnerIcon />
+          </span>
+          {wrapPendingText(children)}
         </>
       ) : (
         children

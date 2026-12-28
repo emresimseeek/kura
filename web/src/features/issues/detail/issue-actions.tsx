@@ -25,7 +25,8 @@ export function IssueActions({
     <>
       <IconButton
         label={t(issue.watching ? "issues.action.unwatch" : "issues.action.watch")}
-        disabled={disabled || watch.isPending}
+        disabled={disabled}
+        pending={watch.isPending}
         // For so short a time it does not turn grey.
         className={disabled ? "disabled:opacity-100" : undefined}
         onClick={() => watch.mutate(!issue.watching)}

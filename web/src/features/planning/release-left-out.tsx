@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { toast } from "sonner";
 import { issueListQuery, useIssues } from "@/api/issues";
 import { useChangeReleaseIssues } from "@/api/planning";
@@ -24,14 +25,18 @@ export function LeftOut({ release }: { release: Release }) {
   const change = useChangeReleaseIssues(project.workspace_id, project.id);
   const update = useUpdateProject(project.id);
   const focusNext = useFocusNext();
+  const [fetching, setFetching] = useState(false);
   if (issues.length === 0) return null;
   const short = shortName(release.name);
 
   const add = async () => {
-    const { items } = await client.fetchQuery(issueListQuery(project.workspace_id, query));
+    setFetching(true);
+    const list = await client
+      .fetchQuery(issueListQuery(project.workspace_id, query))
+      .finally(() => setFetching(false));
     const changed = await change.mutateAsync({ id: release.id, add_done: true });
     focusNext(issueGroup);
-    const ids = items.map((issue) => issue.id);
+    const ids = list.items.map((issue) => issue.id);
     toast.success(
       t("planning.release.added", { count: changed.issue_count - release.issue_count }),
       {
@@ -67,7 +72,7 @@ export function LeftOut({ release }: { release: Release }) {
           variant="outline"
           size="sm"
           className="text-foreground"
-          pending={change.isPending}
+          pending={fetching || change.isPending}
           onClick={() => void add().catch(() => {})}
         >
           {short

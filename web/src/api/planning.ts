@@ -304,18 +304,23 @@ export function useInbox(query: InboxQuery) {
   return useInfiniteQuery(inboxQuery(query));
 }
 
-function useInboxChange<Input>(mutationFn: (input: Input) => Promise<unknown>, silent = false) {
+function useInboxChange<Input>(
+  mutationFn: (input: Input) => Promise<unknown>,
+  { silent = false, background = false }: { silent?: boolean; background?: boolean } = {},
+) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.notifications }),
-    meta: { silent },
+    meta: { silent, background },
   });
 }
 
-export function useMarkRead() {
-  return useInboxChange((body: { ids?: string[]; all?: boolean; read?: boolean }) =>
-    api.post("/me/notifications/read", body),
+export function useMarkRead(options: { background?: boolean } = {}) {
+  return useInboxChange(
+    (body: { ids?: string[]; all?: boolean; read?: boolean }) =>
+      api.post("/me/notifications/read", body),
+    options,
   );
 }
 

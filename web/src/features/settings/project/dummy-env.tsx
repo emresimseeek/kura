@@ -181,6 +181,8 @@ export function DummyEnvSection({ projectId, locked }: { projectId: string; lock
                   editing={editingName === item.name}
                   editValue={editValue}
                   error={rowErrors[item.name]}
+                  saving={saveEnv.isPending && saveEnv.variables.name === item.name}
+                  removing={deleteEnv.isPending && deleteEnv.variables === item.name}
                   onStartEdit={() => {
                     setEditingName(item.name);
                     setEditValue(item.value);
@@ -202,6 +204,7 @@ export function DummyEnvSection({ projectId, locked }: { projectId: string; lock
                 <PendingEnvRow
                   key={row.key}
                   row={row}
+                  saving={saveEnv.isPending && saveEnv.variables.name === row.name.trim()}
                   onChange={(patch) =>
                     setPendingRows((prev) =>
                       prev.map((item) => (item.key === row.key ? { ...item, ...patch } : item)),
@@ -234,6 +237,8 @@ function ExistingEnvRow({
   editing,
   editValue,
   error,
+  saving = false,
+  removing = false,
   onStartEdit,
   onEditValue,
   onSave,
@@ -245,6 +250,8 @@ function ExistingEnvRow({
   editing: boolean;
   editValue: string;
   error?: string;
+  saving?: boolean;
+  removing?: boolean;
   onStartEdit: () => void;
   onEditValue: (next: string) => void;
   onSave: () => void;
@@ -282,10 +289,18 @@ function ExistingEnvRow({
             <div className="inline-flex items-center justify-end gap-0.5">
               {editing ? (
                 <>
-                  <IconButton label={t("agents.project.env.save")} onClick={onSave}>
+                  <IconButton
+                    label={t("agents.project.env.save")}
+                    pending={saving}
+                    onClick={onSave}
+                  >
                     <Check aria-hidden="true" />
                   </IconButton>
-                  <IconButton label={t("agents.project.env.cancel")} onClick={onCancel}>
+                  <IconButton
+                    label={t("agents.project.env.cancel")}
+                    disabled={saving}
+                    onClick={onCancel}
+                  >
                     <X aria-hidden="true" />
                   </IconButton>
                 </>
@@ -293,12 +308,14 @@ function ExistingEnvRow({
                 <>
                   <IconButton
                     label={t("agents.project.env.edit", { name: item.name })}
+                    disabled={removing}
                     onClick={onStartEdit}
                   >
                     <Pencil aria-hidden="true" />
                   </IconButton>
                   <IconButton
                     label={t("agents.project.env.remove", { name: item.name })}
+                    pending={removing}
                     onClick={onRemove}
                   >
                     <Trash2 aria-hidden="true" />
@@ -322,11 +339,13 @@ function ExistingEnvRow({
 
 function PendingEnvRow({
   row,
+  saving = false,
   onChange,
   onSave,
   onRemove,
 }: {
   row: PendingRow;
+  saving?: boolean;
   onChange: (patch: Partial<PendingRow>) => void;
   onSave: () => void;
   onRemove: () => void;
@@ -366,10 +385,10 @@ function PendingEnvRow({
         </TableCell>
         <TableCell className="pr-0 text-right align-middle">
           <div className="inline-flex items-center justify-end gap-0.5">
-            <IconButton label={t("agents.project.env.save")} onClick={onSave}>
+            <IconButton label={t("agents.project.env.save")} pending={saving} onClick={onSave}>
               <Check aria-hidden="true" />
             </IconButton>
-            <IconButton label={t("agents.project.env.cancel")} onClick={onRemove}>
+            <IconButton label={t("agents.project.env.cancel")} disabled={saving} onClick={onRemove}>
               <X aria-hidden="true" />
             </IconButton>
           </div>
