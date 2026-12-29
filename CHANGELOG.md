@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Changed
+
+- MCP write tools no longer echo back text that the caller just sent (comment bodies, agent messages, question/explanation/options/answer/plan texts, template bodies and guidance, proposal instructions and reasons, review findings, decline reasons, time entry notes, sprint goals, and project descriptions); they return IDs, ISO 8601 timestamps, and server-side state instead. `claim_task` now returns only the ID, title, and replacement info for linked wiki pages; pass `include: ["pages"]` to `get_task` to read page text.
+
 ### Fixed
 
 - A canceled GitHub Actions check suite no longer holds back a pull request review, merge, or release tag when a newer run of the same workflow (matching `workflow_id`, `event`, and `head_branch` on the same commit) passed. Uncovered canceled runs, runs followed by a newer failed, running, or canceled run (including a re-run of an older run), other workflows, and non-Actions suites continue to hold back checks as before, and GitHub workflow runs are requested (using the app's existing `actions:read` permission) only when a canceled Actions suite is present.

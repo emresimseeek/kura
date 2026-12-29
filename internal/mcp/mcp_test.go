@@ -751,7 +751,8 @@ func TestAskQuestion(t *testing.T) {
 		use("ask_question", ask, true, "Nobody wakes you", "")
 		use("ask_question", ask, false, "with withdraw takes it back", "")
 		use("ask_question", map[string]any{"task_id": "NOVA-1", "withdraw": true}, true, `"state":"withdrawn"`, "Nobody wakes you")
-		use("ask_question", ask, true, `"options":["Red","Blue"]`, "")
+		use("ask_question", ask, true, `"state":"open"`, `"options"`)
+		use("get_task", map[string]any{"task_id": "NOVA-1"}, true, `"options":["Red","Blue"]`, "")
 		x := must(w.Issue(ctx, w.owner, "NOVA-1"))(t).Question
 		must(w.AnswerQuestion(ctx, w.owner, x.ID, "Green"))(t)
 		use("get_task", map[string]any{"task_id": "NOVA-1"}, true, `"answer":"Green"`, "Both work")
