@@ -18,6 +18,7 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Fixed
 
 - A canceled GitHub Actions check suite no longer holds back a pull request review, merge, or release tag when a newer run of the same workflow (matching `workflow_id`, `event`, and `head_branch` on the same commit) passed. Uncovered canceled runs, runs followed by a newer failed, running, or canceled run (including a re-run of an older run), other workflows, and non-Actions suites continue to hold back checks as before, and GitHub workflow runs are requested (using the app's existing `actions:read` permission) only when a canceled Actions suite is present.
+- Only reviews that ask for changes now count toward a project's `agents_review_rounds` limit (and toward `review.rounds` on an issue), so an `ok` verdict made stale by a newer commit no longer uses up a round. Green CI still queues at most one automated review per pull request head since the last job restart (a stale-`ok` re-queue refused at the limit does not block green CI after a reset, and direct moves back to review skip repeating after an `ok` verdict even without a pull request head), raising `agents_review_rounds` immediately continues waiting review-limit issues, and the review-limit message now names the ways out (raising review rounds in project settings, reassigning the issue, or retrying a waiting, failed, stopped, or canceled job), translated in Turkish on **Needs you**.
 
 ## [2.5.7] - 2026-12-29
 
