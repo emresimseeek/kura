@@ -164,10 +164,12 @@ func openSQLite(ctx context.Context, path string) (*DB, error) {
 	q.Set("_synchronous", "NORMAL")
 	q.Set("_foreign_keys", "on")
 	q.Add("_pragma", "cache_size(-8000)")
-	x, err := sqlx.Open("sqlite", (&url.URL{Scheme: "file", Opaque: (&url.URL{Path: path}).EscapedPath(), RawQuery: q.Encode()}).String())
+	dsn := (&url.URL{Scheme: "file", Opaque: (&url.URL{Path: path}).EscapedPath(), RawQuery: q.Encode()}).String()
+	connector, err := newSQLiteConnector(dsn, sqliteStatementCacheCapacity)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
+	x := sqlx.NewDb(sql.OpenDB(connector), "sqlite")
 	x.SetMaxOpenConns(4)
 	x.SetMaxIdleConns(4) // A new connection reads the whole schema first.
 	if err := x.PingContext(ctx); err != nil {
