@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -33,7 +34,7 @@ var (
 	squashMDImageRe     = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
 	squashMDLinkRe      = regexp.MustCompile(`\[([^\]]*)\]\(([^)]+)\)`)
 	squashAngleURLRe    = regexp.MustCompile(`(?i)<(https?://[^>]+)>`)
-	squashBareURLRe     = regexp.MustCompile(`(?i)https?://[^\s"'<>()\[\]]+`)
+	squashBareURLRe     = regexp.MustCompile(`(?i)https?://[^\s"'<>()\[\]\x60]+`)
 	squashEmptyParensRe = regexp.MustCompile(`\(\s*\)`)
 	squashSpaceBeforeRe = regexp.MustCompile(`[ \t]+([.,;:!?])`)
 	squashMultiSpaceRe  = regexp.MustCompile(` {2,}`)
@@ -435,26 +436,131 @@ func stripHTMLPreservingLines(s string) string {
 	return s
 }
 
-func stripBoardURLs(line string, board *boardMatcher, mdLinks bool) (string, bool) {
-	removed := false
-	if mdLinks {
-		line = squashMDLinkRe.ReplaceAllStringFunc(line, func(m string) string {
-			sub := squashMDLinkRe.FindStringSubmatch(m)
-			if len(sub) != 3 {
-				return m
+type textRange struct{ start, end int }
+
+type backtickSpan struct {
+	openStart  int
+	openEnd    int
+	closeStart int
+	closeEnd   int
+}
+
+func findBacktickSpans(line string) []backtickSpan {
+	var spans []backtickSpan
+	for i := 0; i < len(line); {
+		if line[i] != '`' {
+			i++
+			continue
+		}
+		openEnd := i
+		for openEnd < len(line) && line[openEnd] == '`' {
+			openEnd++
+		}
+		n := openEnd - i
+		matched := false
+		for j := openEnd; j < len(line); {
+			if line[j] != '`' {
+				j++
+				continue
 			}
-			fields := strings.Fields(sub[2])
-			if len(fields) == 0 {
-				return m
+			closeEnd := j
+			for closeEnd < len(line) && line[closeEnd] == '`' {
+				closeEnd++
 			}
-			target := strings.TrimPrefix(strings.TrimSuffix(fields[0], ">"), "<")
-			if board.matches(target) {
-				removed = true
-				return ""
+			if closeEnd-j == n {
+				spans = append(spans, backtickSpan{openStart: i, openEnd: openEnd, closeStart: j, closeEnd: closeEnd})
+				i = closeEnd
+				matched = true
+				break
 			}
-			return m
-		})
+			j = closeEnd
+		}
+		if !matched {
+			i = openEnd
+		}
 	}
+	return spans
+}
+
+func applyBoardMDLinks(line string, board *boardMatcher) (string, bool) {
+	matches := squashMDLinkRe.FindAllStringSubmatchIndex(line, -1)
+	if len(matches) == 0 {
+		return line, false
+	}
+	var drops []textRange
+	for _, idx := range matches {
+		fields := strings.Fields(line[idx[4]:idx[5]])
+		if len(fields) == 0 {
+			continue
+		}
+		target := strings.TrimPrefix(strings.TrimSuffix(fields[0], ">"), "<")
+		if board.matches(target) {
+			drops = append(drops, textRange{idx[0], idx[1]})
+		}
+	}
+	if len(drops) == 0 {
+		return line, false
+	}
+	for _, sp := range findBacktickSpans(line) {
+		touched := false
+		for _, d := range drops {
+			if d.start >= sp.openEnd && d.end <= sp.closeStart {
+				touched = true
+				break
+			}
+		}
+		if !touched {
+			continue
+		}
+		hasOther := false
+		pos := sp.openEnd
+		for _, d := range drops {
+			if d.end <= sp.openEnd || d.start >= sp.closeStart {
+				continue
+			}
+			if d.start > pos && strings.Trim(line[pos:d.start], " \t") != "" {
+				hasOther = true
+				break
+			}
+			if d.end > pos {
+				pos = d.end
+			}
+		}
+		if !hasOther && pos < sp.closeStart && strings.Trim(line[pos:sp.closeStart], " \t") != "" {
+			hasOther = true
+		}
+		if !hasOther {
+			drops = append(drops, textRange{sp.openStart, sp.closeEnd})
+		}
+	}
+	slices.SortFunc(drops, func(a, b textRange) int {
+		if a.start != b.start {
+			return a.start - b.start
+		}
+		return a.end - b.end
+	})
+	var b strings.Builder
+	b.Grow(len(line))
+	pos := 0
+	for _, d := range drops {
+		if d.end <= pos {
+			continue
+		}
+		if d.start > pos {
+			b.WriteString(line[pos:d.start])
+		}
+		if d.end > pos {
+			pos = d.end
+		}
+	}
+	if pos < len(line) {
+		b.WriteString(line[pos:])
+	}
+	return b.String(), true
+}
+
+func stripBoardURLsPlain(line string, board *boardMatcher) (string, bool) {
+	removed := false
 	line = squashAngleURLRe.ReplaceAllStringFunc(line, func(m string) string {
 		sub := squashAngleURLRe.FindStringSubmatch(m)
 		if len(sub) == 2 && board.matches(sub[1]) {
@@ -474,6 +580,51 @@ func stripBoardURLs(line string, board *boardMatcher, mdLinks bool) (string, boo
 	return line, removed
 }
 
+func stripBoardURLs(line string, board *boardMatcher, mdLinks bool) (string, bool) {
+	if !mdLinks {
+		return stripBoardURLsPlain(line, board)
+	}
+	line, removed := applyBoardMDLinks(line, board)
+	spans := findBacktickSpans(line)
+	if len(spans) == 0 {
+		rest, r := stripBoardURLsPlain(line, board)
+		return rest, removed || r
+	}
+	var b strings.Builder
+	b.Grow(len(line))
+	pos := 0
+	for _, sp := range spans {
+		if sp.openStart > pos {
+			seg, r := stripBoardURLsPlain(line[pos:sp.openStart], board)
+			b.WriteString(seg)
+			removed = removed || r
+		}
+		inner, r := stripBoardURLsPlain(line[sp.openEnd:sp.closeStart], board)
+		if r {
+			removed = true
+			if strings.Trim(inner, " \t") == "" {
+				pos = sp.closeEnd
+				continue
+			}
+			if strings.Trim(inner, ".,;:!? \t") == "" {
+				b.WriteString(strings.Trim(inner, " \t"))
+				pos = sp.closeEnd
+				continue
+			}
+		}
+		b.WriteString(line[sp.openStart:sp.openEnd])
+		b.WriteString(inner)
+		b.WriteString(line[sp.closeStart:sp.closeEnd])
+		pos = sp.closeEnd
+	}
+	if pos < len(line) {
+		seg, r := stripBoardURLsPlain(line[pos:], board)
+		b.WriteString(seg)
+		removed = removed || r
+	}
+	return b.String(), removed
+}
+
 func splitSquashTrailingPunct(raw string) (core, tail string) {
 	end := len(raw)
 	for end > 0 {
@@ -490,9 +641,30 @@ func splitSquashTrailingPunct(raw string) (core, tail string) {
 func cleanupAfterStrip(line string) string {
 	indent := leadingPrefix(line)
 	rest := line[len(indent):]
-	rest = squashEmptyParensRe.ReplaceAllString(rest, "")
-	rest = squashMultiSpaceRe.ReplaceAllString(rest, " ")
-	rest = squashSpaceBeforeRe.ReplaceAllString(rest, "$1")
+	cleanOutside := func(s string) string {
+		s = squashEmptyParensRe.ReplaceAllString(s, "")
+		s = squashMultiSpaceRe.ReplaceAllString(s, " ")
+		return squashSpaceBeforeRe.ReplaceAllString(s, "$1")
+	}
+	spans := findBacktickSpans(rest)
+	if len(spans) == 0 {
+		rest = cleanOutside(rest)
+	} else {
+		var b strings.Builder
+		b.Grow(len(rest))
+		pos := 0
+		for _, sp := range spans {
+			if sp.openStart > pos {
+				b.WriteString(cleanOutside(rest[pos:sp.openStart]))
+			}
+			b.WriteString(rest[sp.openStart:sp.closeEnd])
+			pos = sp.closeEnd
+		}
+		if pos < len(rest) {
+			b.WriteString(cleanOutside(rest[pos:]))
+		}
+		rest = b.String()
+	}
 	rest = strings.TrimRight(rest, " \t")
 	if strings.TrimSpace(rest) == "" {
 		return ""
@@ -590,6 +762,9 @@ func openingSquashFence(line string) (byte, int) {
 		n++
 	}
 	if n < 3 {
+		return 0, 0
+	}
+	if ch == '`' && strings.IndexByte(trimmed[n:], '`') >= 0 {
 		return 0, 0
 	}
 	return ch, n

@@ -106,6 +106,7 @@ func TestBuildSquashCommitMessage(t *testing.T) {
 			"Also https://board.example.test:9443/i/1 stays.",
 			"```text",
 			"board=" + board + "/i/01a2",
+			"s := `" + board + "/i/01a3`",
 			"```",
 		}, "\n")
 		_, msg := buildSquashCommitMessage(8, "fix: links", raw, board, "")
@@ -115,10 +116,64 @@ func TestBuildSquashCommitMessage(t *testing.T) {
 			"Also https://board.example.test:9443/i/1 stays.",
 			"```text",
 			"board=",
+			"s := ``",
 			"```",
 		}, "\n")
 		if msg != want {
 			t.Fatalf("msg mismatch:\ngot:\n%s\n\nwant:\n%s", msg, want)
+		}
+	})
+
+	t.Run("strips board links inside inline code without stray backticks", func(t *testing.T) {
+		raw := strings.Join([]string{
+			"See `" + board + "/i/1` for details.",
+			"See `" + board + "/i/1.` for details.",
+			"See ``" + board + "/i/1`` for details.",
+			"See `<" + board + "/i/1>` for details.",
+			"See `[KEY-1](" + board + "/i/1)` for details.",
+			"See [`KEY-1`](" + board + "/i/1) for details.",
+			"See `foo` and ``bar`` and ```go test ./...``` and `" + board + "/i/1`.",
+			"See `" + board + "/i/1` and `https://docs.example.test/guide`.",
+			"Issue: `" + board + "/i/1`",
+		}, "\n")
+		_, msg := buildSquashCommitMessage(11, "fix: inline board links", raw, board, "")
+		want := strings.Join([]string{
+			"See for details.",
+			"See. for details.",
+			"See for details.",
+			"See for details.",
+			"See for details.",
+			"See for details.",
+			"See `foo` and ``bar`` and ```go test ./...``` and.",
+			"See and `https://docs.example.test/guide`.",
+		}, "\n")
+		if msg != want {
+			t.Fatalf("msg mismatch:\ngot:\n%s\n\nwant:\n%s", msg, want)
+		}
+	})
+
+	t.Run("inline triple backticks do not open a code fence", func(t *testing.T) {
+		raw := strings.Join([]string{
+			"```go test ./...```",
+			"- [x] Done item",
+			"![shot](https://img.example.test/inline.png)",
+			"Co-authored-by: Bot <bot@example.test>",
+			"~~~`tilde`",
+			"- [ ] keep inside tilde fence",
+			"~~~",
+		}, "\n")
+		_, msg := buildSquashCommitMessage(14, "fix: inline fence", raw, board, "")
+		want := strings.Join([]string{
+			"```go test ./...```",
+			"~~~`tilde`",
+			"- [ ] keep inside tilde fence",
+			"~~~",
+		}, "\n")
+		if msg != want {
+			t.Fatalf("msg mismatch:\ngot:\n%s\n\nwant:\n%s", msg, want)
+		}
+		if ch, _ := unclosedSquashFence(msg); ch != 0 {
+			t.Fatalf("expected no unclosed fence, got %q", ch)
 		}
 	})
 
