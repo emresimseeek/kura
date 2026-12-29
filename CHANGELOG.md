@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- `GET /workspaces/{id}/issues` and `list_tasks` now accept `activity_since` to find issues updated or with recorded activity (comments, agent messages, questions, handovers, reviews, links, files, and issue events) at or after a given time, while `updated_since` keeps matching only `issues.updated_at`.
+
 ## [2.5.7] - 2026-12-29
 
 **When you update:**

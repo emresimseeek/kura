@@ -605,3 +605,178 @@ func TestCancelled(t *testing.T) {
 		}
 	})
 }
+
+func TestActivitySince(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("ActBox", worksForMembers)
+		top := f.bot
+		must(e.SetAgentSetup(ctx, e.owner, top.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 2, Enabled: true,
+		}))(t)
+		worker := e.runnerAgent(e.owner, "ActWorker")
+		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		nTop := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Top", AgentID: top.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: worker.UserID, ParentID: &nTop.ID}))(t)
+		topKey, _ := activeJobActor(t, e, f, top, e.p.ID)
+
+		quiet := e.issue("Quiet", IssueInput{})
+		edited := e.issue("Edited", IssueInput{})
+		commented := e.issue("Commented", IssueInput{})
+		commentEdited := e.issue("CommentEdited", IssueInput{})
+		messaged := e.issue("Messaged", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		timed := e.issue("Timed", IssueInput{})
+		archived := e.issue("Archived", IssueInput{})
+		must(e.UpdateIssue(ctx, e.owner, archived.ID, IssueInput{Archived: ptr(true)}))(t)
+
+		oldCm := must(e.AddComment(ctx, e.owner, commentEdited.ID, "", "Before", ""))(t)
+		pg := must(e.CreatePage(ctx, e.owner, e.space(e.p.ID), NewPageInput{Title: "Notes"}))(t)
+		other := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("OtherAct"), Key: ptr("OAC")}))(t)
+		otherIs := must(e.CreateIssue(ctx, e.owner, other.ID, IssueInput{Title: ptr("Other")}))(t)
+		limited := e.join("LimAct", "member")
+		e.sql(`UPDATE workspace_members SET limited = TRUE WHERE workspace_id = ? AND user_id = ?`, e.ws.ID, limited.UserID)
+		e.sql(`INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')`, e.p.ID, limited.UserID)
+
+		cutoff := store.Now() - 60_000
+		past := cutoff - 10_000
+		e.sql(`UPDATE issues SET created_at = ?, updated_at = ?`, past, past)
+		e.sql(`UPDATE events SET created_at = ?`, past)
+		e.sql(`UPDATE comments SET created_at = ?`, past)
+
+		// Bump only updated_at (no new event).
+		e.sql(`UPDATE issues SET updated_at = ? WHERE id = ?`, cutoff, edited.ID)
+		// Comment added after cutoff (does not bump issues.updated_at).
+		must(e.AddComment(ctx, e.owner, commented.ID, "", "Fresh comment", ""))(t)
+		// Existing comment edited after cutoff.
+		must(e.UpdateComment(ctx, e.owner, oldCm.ID, CommentInput{Body: ptr("After")}))(t)
+		// Agent message after cutoff (does not bump issues.updated_at).
+		must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: messaged.ID, Text: "Please check"}))(t)
+		// Comment on archived issue and other project.
+		must(e.AddComment(ctx, e.owner, archived.ID, "", "Archived note", ""))(t)
+		must(e.AddComment(ctx, e.owner, otherIs.ID, "", "Other note", ""))(t)
+		// Time entry and page comment do not match issues.
+		must(e.AddTime(ctx, e.owner, timed.ID, TimeInput{Seconds: ptr(int64(60))}))(t)
+		must(e.AddComment(ctx, e.owner, "", pg.ID, "Page note", ""))(t)
+
+		keys := func(a Actor, in IssueFilter) string {
+			t.Helper()
+			got := must(e.Issues(ctx, a, e.ws.ID, in))(t)
+			var out []string
+			for _, is := range got.Items {
+				out = append(out, is.Key)
+			}
+			slices.Sort(out)
+			return strings.Join(out, " ")
+		}
+		want := func(ids ...string) string {
+			slices.Sort(ids)
+			return strings.Join(ids, " ")
+		}
+
+		// updated_since still matches only issues.updated_at.
+		if got, exp := keys(e.owner, IssueFilter{ProjectID: []string{e.p.ID}, UpdatedSince: cutoff}), want(edited.Key); got != exp {
+			t.Errorf("updated_since = %q, want %q", got, exp)
+		}
+		// activity_since finds edited, commented, comment-edited, and messaged, excluding quiet, timed, archived, and other project.
+		expMain := want(edited.Key, commented.Key, commentEdited.Key, messaged.Key)
+		if got := keys(e.owner, IssueFilter{ProjectID: []string{e.p.ID}, ActivitySince: cutoff}); got != expMain {
+			t.Errorf("activity_since(project) = %q, want %q", got, expMain)
+		}
+		// Whole workspace includes the other project for owner, but not for a member limited to e.p.
+		if got, exp := keys(e.owner, IssueFilter{ActivitySince: cutoff}), want(edited.Key, commented.Key, commentEdited.Key, messaged.Key, otherIs.Key); got != exp {
+			t.Errorf("activity_since(workspace) = %q, want %q", got, exp)
+		}
+		if got := keys(limited, IssueFilter{ActivitySince: cutoff}); got != expMain {
+			t.Errorf("activity_since(limited) = %q, want %q", got, expMain)
+		}
+		// Negated project filter excludes other project cleanly.
+		if got := keys(e.owner, IssueFilter{ProjectID: []string{"!" + other.ID}, ActivitySince: cutoff}); got != expMain {
+			t.Errorf("activity_since(!other) = %q, want %q", got, expMain)
+		}
+		// archived=true finds the archived issue with a fresh comment.
+		if got, exp := keys(e.owner, IssueFilter{ProjectID: []string{e.p.ID}, Archived: true, ActivitySince: cutoff}), want(archived.Key); got != exp {
+			t.Errorf("activity_since(archived) = %q, want %q", got, exp)
+		}
+		// Sanity: quiet and timed never matched.
+		if got := keys(e.owner, IssueFilter{ProjectID: []string{e.p.ID}, ActivitySince: cutoff}); strings.Contains(got, quiet.Key) || strings.Contains(got, timed.Key) {
+			t.Errorf("unexpected quiet/timed in %q", got)
+		}
+	})
+}
+
+func checkActivitySincePlan(t *testing.T, label, plan string, generic bool) {
+	t.Helper()
+	t.Logf("%s plan:\n%s", label, plan)
+	for _, idx := range []string{"issues_project_updated", "events_project_issue_created"} {
+		if !strings.Contains(plan, idx) {
+			t.Errorf("%s plan does not use %s:\n%s", label, idx, plan)
+		}
+	}
+	if strings.Contains(plan, "Seq Scan on events") || strings.Contains(plan, "SCAN ev") ||
+		strings.Contains(plan, "Seq Scan on issues i2") || strings.Contains(plan, "SCAN i2") {
+		t.Errorf("%s plan sequentially scans events or i2:\n%s", label, plan)
+	}
+	if !generic && (strings.Contains(plan, "Seq Scan on issues i") || strings.Contains(plan, "SCAN i\n") || strings.Contains(plan, "SCAN i ")) {
+		t.Errorf("%s plan sequentially scans issues i:\n%s", label, plan)
+	}
+}
+
+func TestActivitySinceHasAnIndex(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		seed := e.issue("Seed", IssueInput{})
+		const (
+			oldTime = int64(1_000)
+			cutoff  = int64(1_000_000)
+		)
+		e.sql(`UPDATE issues SET created_at = ?, updated_at = ? WHERE id = ?`, oldTime, oldTime, seed.ID)
+		e.sql(`UPDATE events SET created_at = ?`, oldTime)
+		if e.DB.Dialect == store.Postgres {
+			e.sql(`INSERT INTO issues (id, project_id, number, title, status_id, type_id, rank, created_at, updated_at)
+				SELECT 'ai' || n, project_id, 1000 + n, 'Old', status_id, type_id, rank, ?, CASE WHEN n <= 2 THEN ? ELSE ? END
+				FROM generate_series(1, 2000) n, issues WHERE id = ?`, oldTime, cutoff, oldTime, seed.ID)
+			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, created_at)
+				SELECT 'ae' || n, ?, ?, 'ai' || ((n - 1) % 2000 + 1), 'web', 'comment.created', CASE WHEN n <= 2 THEN ? ELSE ? END
+				FROM generate_series(1, 12500) n`, e.ws.ID, e.p.ID, cutoff, oldTime)
+			// Vacuum so PostgreSQL's visibility map reflects production index-only scans.
+			e.sql(`VACUUM ANALYZE issues`)
+			e.sql(`VACUUM ANALYZE events`)
+		} else {
+			e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+				for n := 1; n <= 500; n++ {
+					upd := oldTime
+					if n <= 2 {
+						upd = cutoff
+					}
+					if err := q.Exec(ctx, `INSERT INTO issues (id, project_id, number, title, status_id, type_id, rank, created_at, updated_at)
+						SELECT ?, project_id, ?, 'Old', status_id, type_id, rank, ?, ? FROM issues WHERE id = ?`,
+						fmt.Sprintf("ai%d", n), 1000+n, oldTime, upd, seed.ID); err != nil {
+						return err
+					}
+				}
+				for n := 1; n <= 5000; n++ {
+					at := oldTime
+					if n <= 2 {
+						at = cutoff
+					}
+					if err := q.Exec(ctx, `INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, created_at)
+						VALUES (?, ?, ?, ?, 'web', 'comment.created', ?)`,
+						fmt.Sprintf("ae%d", n), e.ws.ID, e.p.ID, fmt.Sprintf("ai%d", (n-1)%500+1), at); err != nil {
+						return err
+					}
+				}
+				return nil
+			}))
+			e.sql(`ANALYZE`)
+		}
+		f, err := (IssueFilter{ProjectID: []string{e.p.ID}, ActivitySince: cutoff}).where(ctx, e.DB.Q(), e.owner, []string{e.p.ID})
+		e.ok(err)
+		query := `SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE ` + f.String() + ` ORDER BY p.rank, p.id, i.rank, i.id LIMIT 50`
+		checkActivitySincePlan(t, "custom", explainPlan(t, e, query, f.args...), false)
+		if e.DB.Dialect == store.Postgres {
+			checkActivitySincePlan(t, "generic", explainGenericPlan(t, e, query), true)
+		}
+	})
+}

@@ -753,7 +753,8 @@ type listTasks struct {
 	Created    string         `json:"created_from,omitempty" jsonschema:"YYYY-MM-DD"`
 	DoneFrom   string         `json:"finished_from,omitempty"`
 	DoneTo     string         `json:"finished_to,omitempty"`
-	Updated    string         `json:"updated_since,omitempty" jsonschema:"e.g. 2026-01-31T14:00:00Z"`
+	Updated    string         `json:"updated_since,omitempty" jsonschema:"fields changed, e.g. 2026-01-31T14:00:00Z"`
+	Active     string         `json:"activity_since,omitempty" jsonschema:"any news: edits, comments, messages, questions, handovers, reviews, links, files"`
 	Missing    bool           `json:"incomplete,omitempty" jsonschema:"missing required fields"`
 	Ready      bool           `json:"ready,omitempty" jsonschema:"claimable"`
 	Blocked    bool           `json:"blocked,omitempty" jsonschema:"open blocker"`
@@ -1115,6 +1116,11 @@ func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 	}
 	if in.Updated != "" {
 		if f.UpdatedSince, err = when("updated_since", in.Updated); err != nil {
+			return nil, err
+		}
+	}
+	if in.Active != "" {
+		if f.ActivitySince, err = when("activity_since", in.Active); err != nil {
 			return nil, err
 		}
 	}

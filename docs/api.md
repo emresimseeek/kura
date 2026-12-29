@@ -814,7 +814,7 @@ List query: `project_id`, `key`, `q`, `status_id`, `category`, `type_id`, `prior
 (`none` and `me` work), `label_id`, `sprint_id` (`none`, `active`), `parent_id` (`none`), `release_id` (`none`),
 `field.FIELD_ID`, `field_from.FIELD_ID`, `field_to.FIELD_ID`, `field_empty.FIELD_ID`, `due_from`, `due_to`, `due_date`
 (`none`, `any`), `start_from`, `start_to`, `start_date` (`none`, `any`), `standard` (`incomplete`, `complete`),
-`ready` (`true`), `blocked` (`true`, `false`), `agent_state` (a state or `none`), `updated_since`, `created_from`, `created_to`, `finished_from`, `finished_to`,
+`ready` (`true`), `blocked` (`true`, `false`), `agent_state` (a state or `none`), `updated_since`, `activity_since`, `created_from`, `created_to`, `finished_from`, `finished_to`,
 `reporter_id` (`none`, `me`), `archived`, `deleted`, `sort`
 (`rank`, `created`, `updated`, `due`, `priority`, `title`, `number`), `order` (`asc`, `desc`),
 `limit` (default 200, at most 5000), `offset`.
@@ -829,6 +829,7 @@ Multi-value filters are comma separated.
   `field_to.ID` are a range for `number` and `date`, both ends included. `field_empty.ID=true` finds issues
   without a value, `false` those with one. A field finds only issues of its project.
 - `due_date=none` and `start_date=none` find issues without the date, `any` those with one.
+- `updated_since` compares only `issues.updated_at` (changes to the issue itself and its URLs). `activity_since` finds issues updated or with recorded activity at or after the given Unix ms time: edits, comments (created, edited, resolved, or deleted), agent messages, questions and plans, handovers, reviews, links, files, and status/agent events. Time entries do not count.
   `standard=incomplete` finds issues with something in `standard_missing`, `complete` all others.
 - `created_from` and `created_to`, `finished_from` and `finished_to` are days in the time zone of the caller, both included.
   The latter find only issues that are done.
@@ -1146,7 +1147,7 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
   connections. Its own theme, font and layout settings are ignored.
 - A code block with the language `issues` in a wiki page is a live list of issues. Each line is `name: value`, with the names and
   values of the issue list query, where a comma stands between several values and `!` before them leaves them out. `sort` and `order`
-  are possible as well, and `limit` up to 50, which is 10 without it. Not possible are `key`, `updated_since`, `archived`, `deleted` and
+  are possible as well, and `limit` up to 50, which is 10 without it. Not possible are `key`, `updated_since`, `activity_since`, `archived`, `deleted` and
   `offset`: with a line that cannot be read an error stands in place of the list, which names the line.
 
   ````
@@ -1268,7 +1269,7 @@ Flow = {from: date, weeks: {start: date, finished: number, created: number, seco
   `from` is later: the first week that is complete, or a day when it is the present one. It never tells anything about a person.
 - Velocity has the last ten closed sprints, oldest first. The counts of a closed Sprint cover
   the issues that stayed in it.
-- `query` of a filter accepts the `query` keys of the issue list except `limit` and `offset` (plus `field.<id>`, `field_from.<id>`, `field_to.<id>`, `field_empty.<id>`, `view` and `group_by`), and the `*_id` keys without `_id` (`project`, `status`, `type`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`) with names resolved to IDs on write within what the caller may see; `me` stays `me`, `none` and `active` stay as sent, a leading `!` and comma lists work, and `sprint`/`release` names need a project (from the filter's `project_id` or a single `project`/`project_id` in `query`). `category`, `priority` and `agent_state` are trimmed, lower-cased and validated against their allowed values (keeping a leading `!` and comma lists); `updated_since` accepts an RFC 3339 time or positive Unix milliseconds and is stored as milliseconds; `ready`, `archived`, `deleted` and `blocked` must be `true` or `false`; `due_date` and `start_date` must be `none` or `any`; `standard` must be `incomplete` or `complete`; `sort` and `order` accept the values of the issue list (`rank`, `created`, `updated`, `due`, `priority`, `title`, `number`; `asc`, `desc`); all of these are trimmed and lower-cased. `due_from`, `due_to`, `start_from`, `start_to`, `created_from`, `created_to`, `finished_from` and `finished_to` are trimmed and must be dates like `2026-01-31`. Unknown keys (including `limit` and `offset`) and invalid values are refused with 422 `invalid` naming the valid ones or form. Validation runs on write only, so filters stored earlier still list, open and accept a rename. Only the owner can change a filter. A filter with `project_id` is visible to people who can read that project.
+- `query` of a filter accepts the `query` keys of the issue list except `limit` and `offset` (plus `field.<id>`, `field_from.<id>`, `field_to.<id>`, `field_empty.<id>`, `view` and `group_by`), and the `*_id` keys without `_id` (`project`, `status`, `type`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`) with names resolved to IDs on write within what the caller may see; `me` stays `me`, `none` and `active` stay as sent, a leading `!` and comma lists work, and `sprint`/`release` names need a project (from the filter's `project_id` or a single `project`/`project_id` in `query`). `category`, `priority` and `agent_state` are trimmed, lower-cased and validated against their allowed values (keeping a leading `!` and comma lists); `updated_since` and `activity_since` accept an RFC 3339 time or positive Unix milliseconds and are stored as milliseconds; `ready`, `archived`, `deleted` and `blocked` must be `true` or `false`; `due_date` and `start_date` must be `none` or `any`; `standard` must be `incomplete` or `complete`; `sort` and `order` accept the values of the issue list (`rank`, `created`, `updated`, `due`, `priority`, `title`, `number`; `asc`, `desc`); all of these are trimmed and lower-cased. `due_from`, `due_to`, `start_from`, `start_to`, `created_from`, `created_to`, `finished_from` and `finished_to` are trimmed and must be dates like `2026-01-31`. Unknown keys (including `limit` and `offset`) and invalid values are refused with 422 `invalid` naming the valid ones or form. Validation runs on write only, so filters stored earlier still list, open and accept a rename. Only the owner can change a filter. A filter with `project_id` is visible to people who can read that project.
 - Pinned filters stand in the sidebar of the caller, at most 8 in each workspace, in their own order.
   `count` is the number of issues that the filter finds, without finished ones unless it names a `status_id` or
   `category`, and `null` when something it names is gone. `after_id` is the pinned filter to follow, `""`
@@ -2314,7 +2315,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.
 - `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`, `created_from`, `finished_from`,
-  `finished_to` (days, included), `reporter`, `release`, `agent_state`, `updated_since`, `outline` (boolean: return only `key`, `title`, `status`, `assignee`, and `assignee_id` only when names collide) and `filter`, a saved filter whose values hold where the call has none.
+  `finished_to` (days, included), `reporter`, `release`, `agent_state`, `updated_since` (issue fields/URLs only), `activity_since` (also comments, agent messages, questions, handovers, reviews, links, files, and recorded issue events), `outline` (boolean: return only `key`, `title`, `status`, `assignee`, and `assignee_id` only when names collide) and `filter`, a saved filter whose values hold where the call has none.
   Its list fields (`status`, `category`, `type`, `priority`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`, `agent_state`) accept a string or
   an array of strings; a leading `!` on the first value excludes all listed values, matching the API's issue list. `custom_fields` (with `project`) maps a
   field name or ID to a value, an array (leading `!` excludes), `null` (empty), or `{from?, to?, empty?}`.
