@@ -335,6 +335,14 @@ describe("question and agent message notices", () => {
     expect(notificationText(makeNotice("agent.unpushed_after_merge"))).toBe(
       "commits left after merge",
     );
+    const refusalNotice = (field: string) => {
+      const n = makeNotice("issue.merge_refused");
+      n.event.field = field;
+      return n;
+    };
+    expect(notificationText(refusalNotice("merge"))).toBe("did not merge automatically");
+    expect(notificationText(refusalNotice("move"))).toBe("could not move the issue after merging");
+    expect(notificationText(refusalNotice(""))).toBe("did not merge automatically");
     expect(notificationText(makeNotice("future.unknown_kind"))).toBe("made a change");
     expect(notificationText(makeNotice("toString"))).toBe("made a change");
     expect(notificationTitle(makeNotice("question.answered", undefined, ""))).toBe("Question");
@@ -349,6 +357,9 @@ describe("question and agent message notices", () => {
     expect(notificationText(makeNotice("agent.unpushed_after_merge"))).toBe(
       "birleştirme sonrası commit kaldı",
     );
+    expect(notificationText(refusalNotice("merge"))).toBe("otomatik merge etmedi");
+    expect(notificationText(refusalNotice("move"))).toBe("merge sonrasında issue'yu taşıyamadı");
+    expect(notificationText(refusalNotice(""))).toBe("otomatik merge etmedi");
     expect(notificationText(makeNotice("future.unknown_kind"))).toBe("değişiklik yaptı");
     expect(notificationTitle(makeNotice("question.closed", undefined, ""))).toBe("Soru");
   });
