@@ -100,7 +100,7 @@ func (s *Service) moveIssues(ctx context.Context, v *gitVisit) error {
 			(EXISTS (SELECT 1 FROM git_change_issues oi JOIN git_changes o ON o.id = oi.change_id JOIN project_repos pr ON pr.repo_id = o.repo_id
 				WHERE oi.issue_id = ci.issue_id AND oi.change_id <> ci.change_id AND NOT oi.removed AND o.state IN ('open', 'draft') AND o.created_at <= c.merged_at
 				AND pr.project_id = i.project_id AND pr.enabled)
-			 OR EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = ci.issue_id AND q.state = 'open')) AS waits
+			 OR EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = ci.issue_id AND q.state = 'open' AND `+nonPersonReportQuestionWhereSQL("q")+`)) AS waits
 		FROM git_change_issues ci JOIN git_changes c ON c.id = ci.change_id JOIN issues i ON i.id = ci.issue_id
 		WHERE c.repo_id = ? AND ci.due IS NOT NULL AND NOT ci.removed
 		ORDER BY COALESCE(c.merged_at, c.created_at), c.id, ci.issue_id`, v.repo.ID); err != nil || len(due) == 0 {

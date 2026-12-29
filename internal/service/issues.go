@@ -577,7 +577,7 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		}
 		d.Handover = &newest
 	}
-	questions, err := selectQuestions(ctx, q, `WHERE issue_id = ? ORDER BY CASE WHEN state = 'open' AND holds THEN 0 WHEN state = 'open' THEN 1 ELSE 2 END, id DESC LIMIT 1`, is.ID)
+	questions, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND `+nonPersonReportQuestionWhereSQL("questions")+` ORDER BY CASE WHEN state = 'open' AND holds THEN 0 WHEN state = 'open' THEN 1 ELSE 2 END, id DESC LIMIT 1`, is.ID)
 	if err != nil {
 		return d, err
 	}

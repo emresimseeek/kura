@@ -1,16 +1,26 @@
 # Changelog
 
 All notable changes are listed here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). From 2.4.1 on the last
-number rises with every release, also for new features, and after 9 the middle one:
-2.4.9, then 2.5.0. What you have to do for a version stands under **When you update**.
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The last number rises
+with every release and goes on after 9 (`2.5.9`, `2.5.10`, `2.5.11`). The middle
+number rises only when a version brings something large that people notice as
+new. What you have to do for a version stands under **When you update**.
+Unreleased entries live as separate files in `changes/` and move here at release.
 
 ## [Unreleased]
 
+## [2.5.8] - 2026-12-29
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.7 fails no request. Migrations `0070_activity_since_indexes.sql`, `0071_notification_comment.sql`, and `0074_default_branch_red.sql` only add a table, a nullable column, and indexes (`0072` and `0073` are unused).
+
 ### Added
 
+- People with write access to the receiving project can now write to the sender of a report directly from the report line on the issue without stopping the agent or replacing the agent's own open question. The sender receives the same `report.question` notice and replies in **Report to Kura** (or via `report_to_kura` / `POST /reports/{number}/answer` with `question_id` when multiple questions are open) without seeing who asked, the receiving project, or the issue key, and the asker receives the answer in their inbox with no email while the reply appears on the issue marked as untrusted outside text.
 - `GET /workspaces/{id}/issues` and `list_tasks` now accept `activity_since` to find issues updated or with recorded activity (comments, agent messages, questions, handovers, reviews, links, files, and issue events) at or after a given time, while `updated_since` keeps matching only `issues.updated_at`.
 - `get_page` with `section` now works on HTML wiki pages as well as Markdown pages, returning the extracted readable text below a heading from `outline` (or its `#slug` / `#slug-1` address). Duplicate headings are refused with each byte offset, parent heading, and address; writing a section of an HTML page still requires `body` or `file_id`.
+- `GET /me/notifications` (`project_id`) and MCP `list_notifications` (`project` by key, name, or ID) can now filter the inbox, `unread` count, and MCP `waiting` list to one project. Entries for comments, comment mentions, and agent messages now include `comment_id` and the comment's current state checked at read time (first 200 characters with `comment_edited_at` if edited, or `comment_deleted: true` if deleted), with a `note` over MCP marking comment text as data written by others. Over MCP, `agent.messaged` entries stay unfolded, and folded issue groups list every comment and comment mention in `comments` with its own `comment_id`, `actor`, `at`, `text`, `comment_edited_at`, and `comment_deleted` instead of attaching comment fields to the group row.
 
 ### Changed
 
@@ -1307,6 +1317,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.8]: https://github.com/emresimseeek/kura/releases/tag/v2.5.8
 [2.5.7]: https://github.com/emresimseeek/kura/releases/tag/v2.5.7
 [2.5.6]: https://github.com/emresimseeek/kura/releases/tag/v2.5.6
 [2.5.5]: https://github.com/emresimseeek/kura/releases/tag/v2.5.5
