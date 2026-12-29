@@ -6,7 +6,7 @@ import { atHand } from "@/api/query-client";
 import type { Notification } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { openIssue } from "@/features/issues";
-import { useWorkspace } from "@/features/shell";
+import { openReportDialog, useWorkspace } from "@/features/shell";
 import { gitNotice, runnerNotice } from "./notification-text";
 
 const standaloneQuestionKinds = new Set([
@@ -34,6 +34,10 @@ export function useOpenNotification(): (item: Notification) => void {
   const navigate = useNavigate();
   return (item) => {
     if (item.read_at === null) mark.mutate({ ids: [item.id] });
+    if (item.event.kind.startsWith("report.")) {
+      openReportDialog();
+      return;
+    }
     const git = gitNotice(item);
     if (git) {
       const place = workspaces.find((workspace) => workspace.id === git.workspace_id);

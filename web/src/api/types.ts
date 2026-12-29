@@ -2137,7 +2137,13 @@ export interface Notification {
   read_at: number | null;
   created_at: number;
   /** Only in a notice of the server itself, whose event has no workspace. */
-  details?: BackupNotice | GitNotice | VersionNotice | RunnerNotice | AutoUpdateNotice;
+  details?:
+    | BackupNotice
+    | GitNotice
+    | VersionNotice
+    | RunnerNotice
+    | AutoUpdateNotice
+    | ReportNotice;
   /** Only in a reminder, when something was noted. */
   note?: string;
   /** Only in a reminder of an issue: what its status is now. */
@@ -2212,6 +2218,18 @@ export interface RunnerNotice {
   change_id?: string;
   title?: string;
   project_id?: string;
+}
+
+/** What a notice about one of the caller's own reports says. */
+export interface ReportNotice {
+  code: string;
+  title: string;
+  state: ReportState;
+  question?: string;
+  options?: string[];
+  decline_kind?: "declined" | "exists";
+  reason?: string;
+  version?: string;
 }
 
 export interface NotificationList {

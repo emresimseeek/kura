@@ -4,6 +4,7 @@ import type {
   BackupNotice,
   GitNotice,
   Notification,
+  ReportNotice,
   RunnerNotice,
   VersionNotice,
 } from "@/api/types";
@@ -61,6 +62,14 @@ const runnerTitles: Record<string, MessageKey> = {
   "runner.limit_reached": "planning.inbox.runnerLimitReached",
 };
 
+const reportTitles: Record<string, MessageKey> = {
+  "report.taken_up": "planning.inbox.reportTakenUp",
+  "report.question": "planning.inbox.reportQuestion",
+  "report.declined": "planning.inbox.reportDeclined",
+  "report.reopened": "planning.inbox.reportReopened",
+  "report.released": "planning.inbox.reportReleased",
+};
+
 const runnerUnpushedReasons: Record<string, MessageKey> = {
   "uncommitted changes": "planning.inbox.runnerUnpushedUncommitted",
   "unpushed commits": "planning.inbox.runnerUnpushedCommits",
@@ -77,10 +86,12 @@ function unpushedReasonText(reason: string | undefined): string | undefined {
   return key ? t(key as "agents.runners.unpushedLocal") : trimmed;
 }
 
-/** The notice about a GitHub account, or undefined for one about backups or runners. */
+/** The notice about a GitHub account, or undefined for one about backups, runners, or reports. */
 export function gitNotice(item: Notification): GitNotice | undefined {
   const { details } = item;
-  if (item.event.kind.startsWith("runner.")) return undefined;
+  if (item.event.kind.startsWith("runner.") || item.event.kind.startsWith("report.")) {
+    return undefined;
+  }
   return details && "workspace_id" in details ? details : undefined;
 }
 
@@ -127,13 +138,21 @@ export function notificationTitle(item: Notification): string {
   if (git) return t(git as "planning.inbox.gitExpired");
   const runner = Object.hasOwn(runnerTitles, kind) ? runnerTitles[kind] : undefined;
   if (runner) return t(runner as "planning.inbox.runnerAway");
+  const report = Object.hasOwn(reportTitles, kind) ? reportTitles[kind] : undefined;
+  if (report) return t(report as "planning.inbox.reportTakenUp");
   if (!item.title && questionKinds.has(kind)) return t("planning.inbox.questionTitle");
   return item.title || "";
 }
 
 /** What a notice of the server is about. */
 export function noticeText(
-  details: BackupNotice | GitNotice | VersionNotice | RunnerNotice | AutoUpdateNotice,
+  details:
+    | BackupNotice
+    | GitNotice
+    | VersionNotice
+    | RunnerNotice
+    | AutoUpdateNotice
+    | ReportNotice,
   kind?: string,
 ): string {
   if (kind?.startsWith("autoupdate.")) {
@@ -149,7 +168,11 @@ export function noticeText(
       ? ""
       : runnerText(details, kind);
   }
+  if (kind?.startsWith("report.")) {
+    return "code" in details ? reportText(details) : "";
+  }
   if ("place" in details) return backupText(details);
+  if ("code" in details) return reportText(details);
   if ("version" in details) {
     return t("planning.inbox.versionOut", { version: details.version });
   }
@@ -164,6 +187,17 @@ export function noticeText(
     missingEvents.length > 0 &&
     t("planning.inbox.gitMissingEvents", { events: missingEvents.join(", ") });
   return [name, events, when, workspace].filter(Boolean).join(" · ");
+}
+
+/** What a notice about one of the caller's own reports says. */
+function reportText({ code, title, reason, version }: ReportNotice): string {
+  const trimmedVersion = version?.trim();
+  const trimmedReason = reason?.trim();
+  const released = trimmedVersion
+    ? t("common.report.state.released", { version: trimmedVersion })
+    : undefined;
+  const why = trimmedReason ? t("common.report.reason", { reason: trimmedReason }) : undefined;
+  return [code, title, released, why].filter(Boolean).join(" · ");
 }
 
 /** What is wrong with the nightly backups of a place, if anything, and which place it is. */

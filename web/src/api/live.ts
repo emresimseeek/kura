@@ -55,7 +55,7 @@ const fromGitHub = (project: string): QueryKey[] => [keys.githubBox(project), ["
 /** The query keys a message makes stale. Only what is on screen loads again. */
 export function staleKeys(message: LiveMessage): QueryKey[] {
   const { kind, workspace_id: workspace, project_id: project } = message;
-  if (kind === "notification") return [keys.notifications];
+  if (kind === "notification") return [keys.notifications, keys.kuraReports];
   if (kind === "news.seen") return [keys.account];
   if (!workspace) return [keys.workspaces, keys.account];
 

@@ -1,5 +1,5 @@
 import { Outlet, useParams } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useProjects } from "@/api/projects";
 import { canWriteWorkspace } from "@/api/workspaces";
 import { DialogPart } from "@/components/part-boundary";
@@ -10,6 +10,7 @@ import { lazyPart } from "@/lib/lazy-part";
 import { CommandPalette } from "./command-palette";
 import { Frame } from "./frame";
 import { GoToShortcuts } from "./go-to";
+import { serveOpenReportDialog } from "./open-report";
 import { useWorkspace, WorkspaceScope } from "./scope";
 import { Sidebar } from "./sidebar";
 import { useVisits } from "./visit";
@@ -34,6 +35,20 @@ function WorkspaceShell() {
   const canWrite = canWriteWorkspace(workspace);
   useVisits(workspace.id);
 
+  const openReport = () => {
+    setReportLoaded(true);
+    setReportOpen(true);
+  };
+
+  useEffect(
+    () =>
+      serveOpenReportDialog(() => {
+        setReportLoaded(true);
+        setReportOpen(true);
+      }),
+    [],
+  );
+
   const newIssue = (title?: string) => {
     const project = projects.data?.find((item) => item.key === projectKey);
     void openNewIssue({ projectId: project?.id, title });
@@ -49,10 +64,7 @@ function WorkspaceShell() {
           <Sidebar
             onSearch={() => setPaletteOpen(true)}
             onNewIssue={() => newIssue()}
-            onReport={() => {
-              setReportLoaded(true);
-              setReportOpen(true);
-            }}
+            onReport={openReport}
           />
         }
         onNewIssue={canWrite ? () => newIssue() : undefined}
