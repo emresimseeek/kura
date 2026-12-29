@@ -759,8 +759,17 @@ const (
 	messageReceiverReplyOnly messageReceiverMode = iota
 	messageReceiverAnyProgram
 	messageReceiverConfinedOwnIssue
-	messageReceiverNoProgram
+	messageReceiverConfinedOtherIssue
 )
+
+func programMessagedAgent(ctx context.Context, q *store.Q, issueID, programMainID, agentMainID string) (bool, error) {
+	var ok bool
+	err := q.Get(ctx, &ok, `SELECT EXISTS (
+		SELECT 1 FROM comments
+		WHERE issue_id = ? AND agent_message = TRUE AND author_id = ? AND to_agent_id = ?
+	)`, issueID, programMainID, agentMainID)
+	return ok, err
+}
 
 // resolveMessageReceiverByRef resolves a runner agent, or a connected program (including its
 // program_of accounts, mapped to the main agent) allowed by mode in projectID. Name matches
@@ -772,20 +781,19 @@ func resolveMessageReceiverByRef(ctx context.Context, q *store.Q, workspaceID, p
 		return "", "", invalid("Receiver agent is required")
 	}
 	args := []any{workspaceID, projectID}
+	replySQL := `EXISTS (
+				SELECT 1 FROM comments c
+				WHERE c.issue_id = ? AND c.agent_message = TRUE AND c.author_id = m.id AND c.to_agent_id = ?
+			)`
 	var progRule string
 	switch mode {
 	case messageReceiverAnyProgram:
 		progRule = `TRUE`
 	case messageReceiverConfinedOwnIssue:
-		progRule = `COALESCE(u.owner_id, m.owner_id) = ? AND m.owner_id = ? AND ow.disabled_at IS NULL AND ` + levelSQL + ` >= ?`
-		args = append(args, callerOwner, callerOwner, int(canManage))
-	case messageReceiverNoProgram:
-		progRule = `FALSE`
+		progRule = `(` + replySQL + ` OR (COALESCE(u.owner_id, m.owner_id) = ? AND m.owner_id = ? AND ow.disabled_at IS NULL AND ` + levelSQL + ` >= ?))`
+		args = append(args, issueID, senderMain, callerOwner, callerOwner, int(canManage))
 	default:
-		progRule = `EXISTS (
-				SELECT 1 FROM comments c
-				WHERE c.issue_id = ? AND c.agent_message = TRUE AND c.author_id = m.id AND c.to_agent_id = ?
-			)`
+		progRule = replySQL
 		args = append(args, issueID, senderMain)
 	}
 	var rows []struct {
@@ -850,9 +858,9 @@ func resolveMessageReceiverByRef(ctx context.Context, q *store.Q, workspaceID, p
 		case messageReceiverAnyProgram:
 			return "", "", fail(http.StatusNotFound, "not_found", "No active agent with this name or ID can be messaged in this project. Check list_workspace_members, or use ask_question with to for its owner")
 		case messageReceiverConfinedOwnIssue:
-			return "", "", fail(http.StatusNotFound, "not_found", "No active agent with this name or ID can be messaged on this issue. A job on an issue from outside can only message team agents or an active connected program of the same owner that manages this project. Check team_status or list_workspace_members, or use ask_question with to for its owner")
-		case messageReceiverNoProgram:
-			return "", "", fail(http.StatusNotFound, "not_found", "No active agent with this name or ID can be messaged on this issue. A job on an issue from outside can message a connected program only on its own issue. Check team_status for team agents, or use ask_question with to for a person")
+			return "", "", fail(http.StatusNotFound, "not_found", "No active agent with this name or ID can be messaged on this issue. A job on an issue from outside can only message team agents, connected programs that wrote to it here, or an active connected program of the same owner that manages this project. Check team_status or list_workspace_members, or use ask_question with to for its owner")
+		case messageReceiverConfinedOtherIssue:
+			return "", "", fail(http.StatusNotFound, "not_found", "No active agent with this name or ID can be messaged on this issue. Runner jobs can only reply to connected programs that wrote to them here; a job on an issue from outside can message its owner's managing connected program only on its own issue. Check team_status for team agents, or use ask_question with to for a person")
 		default:
 			return "", "", fail(http.StatusNotFound, "not_found", "No active agent with this name or ID can be messaged on this issue. Check team_status for team agents, or use ask_question with to for a person (runner jobs can only reply to connected agents that wrote to them here)")
 		}
@@ -961,7 +969,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 		case callerConnected:
 			mode = messageReceiverAnyProgram
 		case a.outsideConfined():
-			mode = messageReceiverNoProgram
+			mode = messageReceiverConfinedOtherIssue
 			if a.JobID != "" && a.JobIssueID != "" && is.ID == a.JobIssueID {
 				active, actErr := callerHasActiveJobInProject(ctx, q, a, acc.Project.ID)
 				if actErr != nil {
@@ -999,14 +1007,19 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			if lErr != nil {
 				return lErr
 			}
-			if a.outsideConfined() {
-				recvOwner, rErr := agentOwner(ctx, q, recvMain)
+			ok = a.allows(ScopeWrite) && lvl >= canRead
+			if ok && a.outsideConfined() {
+				replied, rErr := programMessagedAgent(ctx, q, is.ID, recvMain, callerMain)
 				if rErr != nil {
 					return rErr
 				}
-				ok = confinedOwnIssue && a.allows(ScopeWrite) && lvl >= canManage && callerOwner != "" && recvOwner == callerOwner
-			} else {
-				ok = a.allows(ScopeWrite) && lvl >= canRead
+				if !replied {
+					recvOwner, oErr := agentOwner(ctx, q, recvMain)
+					if oErr != nil {
+						return oErr
+					}
+					ok = confinedOwnIssue && lvl >= canManage && callerOwner != "" && recvOwner == callerOwner
+				}
 			}
 		} else {
 			ok, err = mayMessageAgent(ctx, q, a, acc.Project, is, recvMain)

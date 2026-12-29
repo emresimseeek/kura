@@ -504,8 +504,10 @@ func TestConfinedJobMessageManagingProgram(t *testing.T) {
 			t.Fatalf("expected separate program_of sub-user")
 		}
 
-		// Owner's non-managing connected program (member only) and viewer connected program.
+		// Owner's non-managing connected programs (member only) and viewer connected program.
 		memberProg := must(e.CreateAgent(ctx, e.owner, e.ws.ID, "OwnerMemberProg"))(t)
+		memberProgKey := e.key(e.owner, memberProg.User.ID, nil)
+		silentMemberProg := must(e.CreateAgent(ctx, e.owner, e.ws.ID, "OwnerSilentMemberProg"))(t)
 		viewerProg := must(e.CreateAgent(ctx, e.owner, e.ws.ID, "OwnerViewerProg"))(t)
 		e.sql(`INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'viewer')`, e.p.ID, viewerProg.User.ID)
 		disabledMgrProg := must(e.CreateAgent(ctx, e.owner, e.ws.ID, "DisabledMgrProg"))(t)
@@ -644,10 +646,18 @@ func TestConfinedJobMessageManagingProgram(t *testing.T) {
 			t.Fatalf("expected 60 per day limit error, got %v", errDay)
 		}
 
-		// Finish report job and verify a self-error job (KUR-409 path) also gets the prompt sentence
-		// and can message the owner's managing connected program.
+		// Finish report job and verify a self-error job (KUR-409 path) also gets the prompt sentence,
+		// can message the owner's managing connected program, and keeps replying to a non-managing
+		// connected program that wrote to it first (both on its own issue and on an allowed parent issue).
 		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", Model: "gpt-5", Effort: "high",
+			Instructions: "Follow repository rules.", WorksFor: worksForOwner, OwnPrograms: ptr(true), MaxMinutes: 60,
+			GitName: "Runner Bot", GitEmail: "bot@example.com", Enabled: true,
+		}))(t)
 		se := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "db lookup failed", Detail: "no such host", At: f.now}))(t)
+		seParent := e.issue("Parent of self-error", IssueInput{})
+		must(e.UpdateIssue(ctx, e.owner, se.ID, IssueInput{ParentID: &seParent.ID}))(t)
 		pSE := f.poll("inst-1", nil, 1)
 		if len(pSE.Jobs) != 1 || pSE.Jobs[0].Issue.ID != se.ID {
 			t.Fatalf("expected 1 self-error job, got %+v", pSE.Jobs)
@@ -661,6 +671,23 @@ func TestConfinedJobMessageManagingProgram(t *testing.T) {
 		if !seRes.Comment.Outside || seRes.Queued {
 			t.Fatalf("unexpected self-error message result: %+v", seRes)
 		}
+		// Non-managing program of the same owner writes first on the self-error issue: reply succeeds and is marked outside.
+		// Another non-managing program that did not write first stays refused.
+		must(e.MessageAgent(ctx, memberProgKey, MessageAgentInput{To: f.bot.UserID, Task: se.ID, Text: "Can you share the DNS detail?"}))(t)
+		replySE := must(e.MessageAgent(ctx, seKey, MessageAgentInput{To: memberProg.User.ID, Task: se.ID, Text: "Lookup failed for db host"}))(t)
+		if !replySE.Comment.Outside || replySE.Queued || deref(replySE.Comment.ToAgentID) != memberProg.User.ID {
+			t.Fatalf("unexpected reply to non-managing program on self-error issue: %+v", replySE)
+		}
+		e.refused(skip(e.MessageAgent(ctx, seKey, MessageAgentInput{To: silentMemberProg.User.ID, Task: se.ID, Text: "uninvited"})), "not_found")
+		// On an allowed parent issue (not the job's own issue), replying to a program that wrote first still works and is marked outside,
+		// while programs that did not write first (even the managing program) stay refused.
+		e.refused(skip(e.MessageAgent(ctx, seKey, MessageAgentInput{To: mgrProg.User.ID, Task: seParent.ID, Text: "not own issue"})), "not_found")
+		must(e.MessageAgent(ctx, memberProgKey, MessageAgentInput{To: f.bot.UserID, Task: seParent.ID, Text: "Context on parent"}))(t)
+		replyParent := must(e.MessageAgent(ctx, seKey, MessageAgentInput{To: memberProg.User.ID, Task: seParent.ID, Text: "Checked from self-error"}))(t)
+		if !replyParent.Comment.Outside || replyParent.Queued || deref(replyParent.Comment.ToAgentID) != memberProg.User.ID {
+			t.Fatalf("unexpected reply to non-managing program on parent issue: %+v", replyParent)
+		}
+		e.refused(skip(e.MessageAgent(ctx, seKey, MessageAgentInput{To: silentMemberProg.User.ID, Task: seParent.ID, Text: "uninvited"})), "not_found")
 		// Same owner's managing program on an unaccepted outside=true issue stays forbidden.
 		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, se.ID)
 		e.refused(skip(e.MessageAgent(ctx, seKey, MessageAgentInput{To: mgrProg.User.ID, Task: se.ID, Text: "unaccepted"})), "forbidden")

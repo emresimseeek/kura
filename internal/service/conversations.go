@@ -52,6 +52,7 @@ type Conversation struct {
 	ToID       *string            `json:"to_id"`
 	ToIDs      []string           `json:"to_ids,omitempty"`
 	Text       string             `json:"text"`
+	Outside    bool               `json:"outside,omitempty"`
 	WaitsSince *int64             `json:"waits_since"`
 	LastAt     int64              `json:"last_at"`
 
@@ -1415,17 +1416,25 @@ func hydrateConversations(ctx context.Context, q *store.Q, items []Conversation)
 	}
 	if len(commentIDs) > 0 {
 		var rows []struct {
-			ID   string `db:"id"`
-			Body string `db:"body"`
+			ID         string  `db:"id"`
+			AuthorID   *string `db:"author_id"`
+			Body       string  `db:"body"`
+			JobOutside bool    `db:"job_outside"`
 		}
-		if err := q.SelectIn(ctx, &rows, `SELECT id, body FROM comments WHERE id IN (?)`, commentIDs); err != nil {
+		if err := q.SelectIn(ctx, &rows, `SELECT c.id, c.author_id, c.body,
+			(COALESCE(j.outside_issue, FALSE) OR COALESCE(j.brain_outside, FALSE)) AS job_outside
+			FROM comments c
+			LEFT JOIN agent_jobs j ON j.id = c.job_id
+			WHERE c.id IN (?)`, commentIDs); err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
 			foundComments[r.ID] = true
 			text := plainConvText(r.Body, maxConversationText)
+			outside := r.JobOutside && !(r.AuthorID == nil && r.Body == "")
 			for _, idx := range idxByComment[r.ID] {
 				items[idx].Text = text
+				items[idx].Outside = outside
 			}
 		}
 	}
