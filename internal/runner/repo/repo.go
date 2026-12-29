@@ -1099,6 +1099,7 @@ type IntegrateRequest struct {
 // IntegrateResult reports the outcome of integrating a commit into the branch and worktree.
 type IntegrateResult struct {
 	HeadOID           string
+	CommittedOID      string
 	Changed           bool
 	Merged            bool
 	ResolvedConflicts bool
@@ -1703,6 +1704,9 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 	branchRef := "refs/heads/" + req.Branch
 	localOID := comRes.HeadOID
 	res.HeadOID = localOID
+	if comRes.Committed {
+		res.CommittedOID = comRes.HeadOID
+	}
 	res.ResolvedConflicts = comRes.Committed && len(req.ConflictFiles) > 0
 	if comRes.Committed && len(comRes.KeptConflictFiles) > 0 {
 		res.KeptConflictFiles = comRes.KeptConflictFiles
