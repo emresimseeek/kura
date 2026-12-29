@@ -169,23 +169,12 @@ func (s *Service) Reminders(ctx context.Context, a Actor) ([]Reminder, error) {
 	return orEmpty(out), err
 }
 
-func unreadRemindersByWorkspace(ctx context.Context, q *store.Q, userID string) (map[string]int, error) {
+func unreadReminders(ctx context.Context, q *store.Q, userID string) ([]unreadCount, error) {
 	f := reminderFilter(userID, "")
 	f.add("r.told_at IS NOT NULL AND r.read_at IS NULL")
-	var rows []struct {
-		WorkspaceID string `db:"workspace_id"`
-		N           int    `db:"n"`
-	}
-	if err := q.Select(ctx, &rows, `SELECT wm.workspace_id, COUNT(*) AS n `+reminderJoins+` WHERE `+f.String()+` GROUP BY wm.workspace_id`, f.args...); err != nil {
-		return nil, err
-	}
-	out := make(map[string]int, len(rows))
-	for _, r := range rows {
-		if r.N > 0 {
-			out[r.WorkspaceID] = r.N
-		}
-	}
-	return out, nil
+	var rows []unreadCount
+	err := q.Select(ctx, &rows, `SELECT wm.workspace_id, COALESCE(p.id, '') AS project_id, COUNT(*) AS n `+reminderJoins+` WHERE `+f.String()+` GROUP BY wm.workspace_id, COALESCE(p.id, '')`, f.args...)
+	return rows, err
 }
 
 // toldReminders are those that stand in the inbox. The time of the entry is when it came
@@ -193,6 +182,9 @@ func unreadRemindersByWorkspace(ctx context.Context, q *store.Q, userID string) 
 func toldReminders(ctx context.Context, q *store.Q, userID string, in NotificationQuery) ([]Notification, error) {
 	f := reminderFilter(userID, in.WorkspaceID)
 	f.add("r.told_at IS NOT NULL")
+	if in.ProjectID != "" {
+		f.add("p.id = ?", in.ProjectID)
+	}
 	if in.Unread {
 		f.add("r.read_at IS NULL")
 	}
