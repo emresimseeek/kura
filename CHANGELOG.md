@@ -7,6 +7,12 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+## [2.5.8] - 2026-12-29
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.7 fails no request. Migrations `0070_activity_since_indexes.sql`, `0071_notification_comment.sql`, and `0074_default_branch_red.sql` only add a table, a nullable column, and indexes (`0072` and `0073` are unused).
+
 ### Added
 
 - People with write access to the receiving project can now write to the sender of a report directly from the report line on the issue without stopping the agent or replacing the agent's own open question. The sender receives the same `report.question` notice and replies in **Report to Kura** (or via `report_to_kura` / `POST /reports/{number}/answer` with `question_id` when multiple questions are open) without seeing who asked, the receiving project, or the issue key, and the asker receives the answer in their inbox with no email while the reply appears on the issue marked as untrusted outside text.
@@ -1309,6 +1315,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.8]: https://github.com/emresimseeek/kura/releases/tag/v2.5.8
 [2.5.7]: https://github.com/emresimseeek/kura/releases/tag/v2.5.7
 [2.5.6]: https://github.com/emresimseeek/kura/releases/tag/v2.5.6
 [2.5.5]: https://github.com/emresimseeek/kura/releases/tag/v2.5.5
