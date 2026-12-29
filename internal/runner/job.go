@@ -240,6 +240,9 @@ type runningJob struct {
 	sentUsage             []program.Usage
 	codexDir              string
 
+	defaultMergePushRetried bool
+	mergedDefaultOnReject   string
+
 	ownerMu          sync.Mutex
 	repoUseLock      *repo.FileLock
 	projLock         *repo.FileLock
@@ -1543,6 +1546,12 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 				}
 				didContinue, sentNow, syncErr := j.syncTargetBetweenTurns(session, true)
 				if syncErr != nil {
+					if errors.Is(syncErr, repo.ErrConflicts) && j.conflictTurns < maxConflictTurns && j.sendConflictTurn(session, syncErr) {
+						stopQueuedTimer()
+						betweenTurns = false
+						turnCommitted = false
+						return
+					}
 					turnPushErr = syncErr
 					startFinish()
 					return
@@ -1835,9 +1844,14 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 
 	// Unread queued inputs stay unacknowledged so the server hands them to the next job.
 	// Final commit + push + PR check (skipped if already committed before the closing turn).
+	// When a push was already rejected and ended the session, still commit any files
+	// written after the refusal without retrying the push.
 	if j.job.Repo != nil && !mainCommitted && !closingTurnRan {
+		var rejectedPush *repo.PushRejectedError
 		if j.isReadOnly() {
 			j.resetReviewWorktree()
+		} else if errors.As(turnPushErr, &rejectedPush) {
+			j.commitLocalOnStop()
 		} else if err := j.commitAndMaybePush(true); err != nil {
 			if reason, detail := j.stopInfo(); reason != stopNone {
 				return j.stoppedEndWithUsage(reason, detail, mergeUsage(*prevUsage, res.Usage)), reason == stopShutdown || reason == stopReplaced, false
@@ -1873,8 +1887,8 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 			outcome = OutcomeFailed
 		}
 		var pushErr *repo.PushRejectedError
-		if errors.As(turnPushErr, &pushErr) && len(pushErr.WorkflowFiles) > 0 {
-			endDetail = j.redactor.Scrub(workflowPushMessage(pushErr))
+		if errors.As(turnPushErr, &pushErr) {
+			endDetail = j.redactor.Scrub(pushRejectedMessage(pushErr, j.mergedDefaultOnReject))
 		} else {
 			endDetail = turnPushErr.Error()
 		}
@@ -2361,6 +2375,11 @@ func (j *runningJob) prepareRepo() (string, error) {
 }
 
 func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch bool) error {
+	_, err := j.integrateTargetResult(targetOID, label, isRemoteJobBranch)
+	return err
+}
+
+func (j *runningJob) integrateTargetResult(targetOID, label string, isRemoteJobBranch bool) (bool, error) {
 	wtKey := j.worktreeKey()
 	secondParent, conflicts := j.runner.worktreeConflicts(wtKey)
 
@@ -2415,7 +2434,7 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 		j.clearConflictAsked("")
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !intRes.Conflicts {
 		if intRes.ResolvedConflicts {
@@ -2440,7 +2459,7 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 	} else if intRes.Changed {
 		j.recordStep(StepStatus, "Updated to "+label, shortOID(intRes.HeadOID), j.runner.now(), 0)
 	}
-	return nil
+	return intRes.Changed || intRes.Merged, nil
 }
 
 func (j *runningJob) commitAndMaybePush(isFinal bool) error {
@@ -2579,16 +2598,85 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 	if j.job.Project.Rights == RightsLocal || j.isReadOnly() {
 		return nil
 	}
-	err = j.pushAndPR(isFinal)
+	return j.pushWithRetries(isFinal)
+}
+
+func (j *runningJob) pushWithRetries(isFinal bool) error {
+	err := j.pushAndPR(isFinal)
 	if errors.Is(err, repo.ErrRemoteMoved) && isFinal {
-		return j.integrateAndRetryPush()
-	}
-	if errors.Is(err, repo.ErrRemoteMoved) && !isFinal {
+		err = j.integrateAndRetryPush()
+	} else if errors.Is(err, repo.ErrRemoteMoved) && !isFinal {
 		j.recordStep(StepStatus, "Push deferred", "Remote branch moved; will integrate at job end", j.runner.now(), 0)
 		return nil
 	}
+	var pushErr *repo.PushRejectedError
+	if errors.As(err, &pushErr) && j.shouldMergeDefaultOnPushReject(pushErr) {
+		if !isFinal {
+			j.recordStep(StepStatus, "Push deferred", "Workflow push rejected; will merge "+j.job.Repo.DefaultBranch+" at job end", j.runner.now(), 0)
+			return nil
+		}
+		return j.mergeDefaultAndRetryPush(pushErr)
+	}
 	if err != nil && !isFinal {
 		return &pushPhaseError{err: err}
+	}
+	return err
+}
+
+func (j *runningJob) mergeDefaultAndRetryPush(origErr *repo.PushRejectedError) error {
+	j.defaultMergePushRetried = true
+	defBranch := j.job.Repo.DefaultBranch
+	j.recordStep(StepStatus, "Push rejected (workflows); merging "+defBranch, j.redactor.Scrub(origErr.Reason), j.runner.now(), 0)
+	tok, err := j.getGitTokenWithRetry("read")
+	if err != nil {
+		if errors.Is(err, ErrBranchMerged) || j.ctx.Err() != nil || errors.Is(err, ErrReplaced) || errors.Is(err, ErrStopped) {
+			return err
+		}
+		j.recordStep(StepStatus, "Default branch fetch failed", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
+		j.recordPushRejectedStep(origErr, "")
+		return origErr
+	}
+	j.redactor.Add(tok)
+	defOID, _, err := j.runner.repo.FetchTargetAndBranchFor(
+		j.ctx,
+		j.job.Repo.Name,
+		j.job.Repo.CloneURL,
+		defBranch,
+		defBranch,
+		j.job.Repo.Branch,
+		j.job.Issue.ID,
+		j.job.Issue.Key,
+		j.job.Issue.FormerKeys,
+		tok,
+	)
+	if err != nil {
+		if j.ctx.Err() != nil {
+			return j.ctx.Err()
+		}
+		j.recordStep(StepStatus, "Default branch fetch failed", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
+		j.recordPushRejectedStep(origErr, "")
+		return origErr
+	}
+	if defOID == "" {
+		j.recordPushRejectedStep(origErr, "")
+		return origErr
+	}
+	changed, err := j.integrateTargetResult(defOID, defBranch, false)
+	if err != nil {
+		return err
+	}
+	if _, conflicts := j.runner.worktreeConflicts(j.worktreeKey()); len(conflicts) > 0 {
+		j.mergedDefaultOnReject = defBranch
+		return fmt.Errorf("%w: %s", repo.ErrConflicts, strings.Join(conflicts, ", "))
+	}
+	if !changed {
+		j.recordPushRejectedStep(origErr, "")
+		return origErr
+	}
+	j.mergedDefaultOnReject = defBranch
+	err = j.pushAndPR(true)
+	if errors.Is(err, repo.ErrRemoteMoved) {
+		return j.integrateAndRetryPush()
 	}
 	return err
 }
@@ -2724,13 +2812,11 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 			return j.ctx.Err()
 		}
 		var pushErr *repo.PushRejectedError
-		if errors.As(err, &pushErr) && len(pushErr.WorkflowFiles) > 0 {
-			msg := j.redactor.Scrub(workflowPushMessage(pushErr))
-			stepBody := msg
-			if pushErr.Reason != "" {
-				stepBody += "\n" + j.redactor.Scrub(pushErr.Reason)
+		if errors.As(err, &pushErr) {
+			if j.shouldMergeDefaultOnPushReject(pushErr) {
+				return err
 			}
-			j.recordStep(StepError, "Push rejected (workflows)", stepBody, j.runner.now(), 0)
+			j.recordPushRejectedStep(pushErr, j.mergedDefaultOnReject)
 			return err
 		}
 		if !errors.Is(err, repo.ErrRemoteMoved) || isFinal {
@@ -2738,6 +2824,7 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 		}
 		return err
 	}
+	j.mergedDefaultOnReject = ""
 	if !res.Pushed && !res.AlreadyOnRemote {
 		return nil
 	}
@@ -2781,6 +2868,63 @@ func (j *runningJob) isKnownOwnPushedHead(headOID, lastPushed string) bool {
 	}
 	wtPushed := j.runner.worktreePushedHead(j.worktreeKey(), j.job)
 	return wtPushed != "" && strings.EqualFold(headOID, wtPushed)
+}
+
+func (j *runningJob) recordPushRejectedStep(pe *repo.PushRejectedError, mergedDefault string) {
+	title := "Push rejected"
+	if len(pe.WorkflowFiles) > 0 || isWorkflowPushRejection(pe.Reason) {
+		title = "Push rejected (workflows)"
+	}
+	stepBody := j.redactor.Scrub(pushRejectedMessage(pe, mergedDefault))
+	if pe.Reason != "" && len(pe.WorkflowFiles) > 0 {
+		stepBody += "\n" + j.redactor.Scrub(pe.Reason)
+	}
+	j.recordStep(StepError, title, stepBody, j.runner.now(), 0)
+}
+
+func (j *runningJob) shouldMergeDefaultOnPushReject(pe *repo.PushRejectedError) bool {
+	return pe != nil &&
+		len(pe.WorkflowFiles) == 0 &&
+		!j.defaultMergePushRetried &&
+		j.job.Repo != nil &&
+		j.job.Repo.DefaultBranch != "" &&
+		isWorkflowPushRejection(pe.Reason)
+}
+
+func isWorkflowPushRejection(reason string) bool {
+	low := strings.ToLower(reason)
+	return strings.Contains(low, "workflow") &&
+		(strings.Contains(low, "github app") ||
+			strings.Contains(low, "permission") ||
+			strings.Contains(low, "refusing to allow"))
+}
+
+func pushRejectedMessage(pe *repo.PushRejectedError, mergedDefault string) string {
+	if len(pe.WorkflowFiles) > 0 {
+		return workflowPushMessage(pe)
+	}
+	const maxRunes = 275
+	prefix := "Push rejected: "
+	suffix := ". Fix the cause or ask a person; commit kept on runner."
+	if mergedDefault != "" {
+		def := mergedDefault
+		if r := []rune(def); len(r) > 60 {
+			def = string(r[:57]) + "..."
+		}
+		prefix = "Push rejected after merging " + def + ": "
+		suffix = ". A person checks or pushes it; commit kept on runner."
+	} else if isWorkflowPushRejection(pe.Reason) {
+		suffix = ". A person checks or pushes it; commit kept on runner."
+	}
+	reason := strings.TrimSpace(pe.Reason)
+	if reason == "" {
+		reason = "rejected by remote"
+	}
+	avail := max(maxRunes-utf8.RuneCountInString(prefix)-utf8.RuneCountInString(suffix), 20)
+	if r := []rune(reason); len(r) > avail {
+		reason = string(r[:avail-3]) + "..."
+	}
+	return prefix + reason + suffix
 }
 
 func workflowPushMessage(pe *repo.PushRejectedError) string {
