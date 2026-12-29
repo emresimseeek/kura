@@ -730,6 +730,8 @@ func classifyRunnerRepoDetail(low string) (string, bool) {
 		return "remote unreachable", true
 	case strings.HasPrefix(low, "remote branch disappeared before fetch"):
 		return "remote branch disappeared before fetch", true
+	case strings.HasPrefix(low, "could not fetch review commit"):
+		return "could not fetch review commit", true
 	case strings.HasPrefix(low, "invalid repository or branch name"):
 		return "invalid repository or branch name", true
 	case strings.HasPrefix(low, "invalid clone url"):

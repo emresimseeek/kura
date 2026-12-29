@@ -6,7 +6,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -39,6 +41,8 @@ var (
 	ErrRemoteUnreachable = errors.New("remote unreachable")
 	// ErrBranchDisappeared means the job branch existed on ls-remote but was removed before fetch completed.
 	ErrBranchDisappeared = errors.New("remote branch disappeared before fetch")
+	// ErrReviewHeadUnavailable means the pinned commit of a review pull request could not be fetched.
+	ErrReviewHeadUnavailable = errors.New("could not fetch review commit")
 
 	emailRe       = regexp.MustCompile(`(?i)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}`)
 	urlUserinfoRe = regexp.MustCompile(`(?i)(https?://)[^\s/]+@`)
@@ -336,6 +340,9 @@ type PrepareRequest struct {
 	DefaultBranch   string
 	BaseBranch      string
 	Branch          string
+	ReviewBranch    string
+	ReviewPRNumber  int64
+	ReviewHeadSHA   string
 	IssueID         string
 	IssueKey        string
 	WorktreeKey     string
@@ -380,6 +387,26 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 	var res PrepareResult
 	if err := ValidateJobBranchFor(req.Branch, req.IssueID, req.IssueKey, req.DefaultBranch, req.FormerKeys); err != nil {
 		return res, err
+	}
+	if req.ReviewHeadSHA == "" {
+		if req.ReviewBranch != "" || req.ReviewPRNumber != 0 {
+			return res, fmt.Errorf("%w: review branch or pull request requires review commit", ErrInvalidName)
+		}
+	} else {
+		if !req.ReadOnly {
+			return res, fmt.Errorf("%w: review commit is only allowed for read-only jobs", ErrInvalidName)
+		}
+		if !isHexOID(req.ReviewHeadSHA) {
+			return res, fmt.Errorf("%w: invalid review commit %q", ErrInvalidName, req.ReviewHeadSHA)
+		}
+		if req.ReviewBranch != "" {
+			if err := ValidateBranchName(req.ReviewBranch); err != nil {
+				return res, err
+			}
+		}
+		if req.ReviewPRNumber < 0 {
+			return res, fmt.Errorf("%w: invalid review pull request number %d", ErrInvalidName, req.ReviewPRNumber)
+		}
 	}
 	u, allowHTTP, err := ValidateCloneURL(req.CloneURL)
 	if err != nil {
@@ -455,6 +482,65 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 
 	if err := m.checkNoSymlinkChain(m.ReposDir, repoPath); err != nil {
 		return res, err
+	}
+
+	if req.ReviewHeadSHA != "" {
+		defaultOID, err := m.syncBareReview(ctx, repoPath, u, allowHTTP, req.ReadToken, req.RepoName, req.DefaultBranch, req.ReviewBranch, req.ReviewPRNumber, req.ReviewHeadSHA, wtKey)
+		if err != nil {
+			return res, err
+		}
+		res.WorktreeDir = wtPath
+		res.DefaultOID = defaultOID
+		res.TargetOID, res.TargetBranch = defaultOID, req.DefaultBranch
+		res.RemoteOID = req.ReviewHeadSHA
+		res.BaseOID = req.ReviewHeadSHA
+		if err := m.sanitizeBareRepo(repoPath); err != nil {
+			return res, err
+		}
+		var randBuf [8]byte
+		if _, err := rand.Read(randBuf[:]); err != nil {
+			return res, err
+		}
+		tempBranch := "kura-review-tmp-" + hex.EncodeToString(randBuf[:])
+		tempRef := "refs/heads/" + tempBranch
+		if _, _, err := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", tempRef, req.ReviewHeadSHA, ""); err != nil {
+			return res, err
+		}
+		defer func() {
+			_, _, _ = m.gitRun(context.WithoutCancel(ctx), gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", "-d", tempRef)
+		}()
+		if _, _, err := m.gitRun(ctx, gitOpts{
+			allowFile: true,
+			emptyHome: m.emptyHome,
+		}, "clone", "--no-hardlinks", "--no-tags", "--no-recurse-submodules", "--single-branch", "--branch", tempBranch, "--", repoPath, wtPath); err != nil {
+			_ = removeTreeNoFollow(workRoot, wtKey)
+			return res, err
+		}
+		m.stripOriginFromWorktree(wtKey)
+		if err := m.detachWorktreeHead(wtKey, tempBranch, req.ReviewHeadSHA); err != nil {
+			_ = removeTreeNoFollow(workRoot, wtKey)
+			return res, err
+		}
+		writtenDefOID := m.refreshWorktreeDefaultRef(ctx, repoPath, wtKey, req.DefaultBranch, res.DefaultOID, req.ReviewHeadSHA)
+		meta := WorktreeMeta{
+			IssueID:       req.IssueID,
+			IssueKey:      req.IssueKey,
+			FormerKeys:    slices.Clone(req.FormerKeys),
+			RepoID:        repoID,
+			RepoName:      req.RepoName,
+			Branch:        req.Branch,
+			DefaultBranch: req.DefaultBranch,
+			DefaultOID:    writtenDefOID,
+			BaseOID:       res.BaseOID,
+			RemoteOID:     res.RemoteOID,
+			HeadOID:       req.ReviewHeadSHA,
+			ReadOnly:      true,
+		}
+		if err := m.saveWorktreeMeta(wtKey, meta); err != nil {
+			_ = removeTreeNoFollow(workRoot, wtKey)
+			return res, err
+		}
+		return res, nil
 	}
 
 	defaultOID, remoteOID, disappeared, err := m.syncBareStatus(ctx, repoPath, u, allowHTTP, req.ReadToken, req.DefaultBranch, req.Branch)
@@ -802,6 +888,67 @@ func stripOriginFromGitConfig(cfg string) string {
 					continue
 				}
 			}
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+// detachWorktreeHead points a freshly cloned review worktree's HEAD directly at
+// oid and removes the temporary clone branch through os.Root without running git
+// with the worktree's .git directory.
+func (m *Manager) detachWorktreeHead(wtKey, tempBranch, oid string) error {
+	wtRoot, err := m.openWorktreeRoot(wtKey)
+	if err != nil {
+		return err
+	}
+	defer wtRoot.Close()
+	gitRoot, err := openRegularDirRoot(wtRoot, ".git")
+	if err != nil {
+		return err
+	}
+	defer gitRoot.Close()
+	if err := writeFileAtomicInRoot(gitRoot, "HEAD", []byte(oid+"\n"), 0o644); err != nil {
+		return err
+	}
+	tempRef := "refs/heads/" + tempBranch
+	_ = gitRoot.Remove(tempRef)
+	_ = gitRoot.Remove("logs/" + tempRef)
+	if raw, err := readFileNoFollowInRoot(gitRoot, "config", 1<<20); err == nil {
+		cleaned := stripTempBranchFromGitConfig(string(raw), tempBranch)
+		_ = writeFileAtomicInRoot(gitRoot, "config", []byte(cleaned), 0o644)
+	}
+	if raw, err := readFileNoFollowInRoot(gitRoot, "packed-refs", 4<<20); err == nil {
+		var kept []string
+		for _, line := range strings.Split(string(raw), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && fields[1] == tempRef {
+				continue
+			}
+			kept = append(kept, line)
+		}
+		_ = writeFileAtomicInRoot(gitRoot, "packed-refs", []byte(strings.Join(kept, "\n")), 0o644)
+	}
+	return nil
+}
+
+func stripTempBranchFromGitConfig(cfg, branch string) string {
+	target := strings.ToLower(`branch "` + branch + `"`)
+	var out []string
+	skip := false
+	for _, line := range strings.Split(cfg, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "[") && strings.HasSuffix(trim, "]") {
+			hdr := strings.ToLower(strings.TrimSpace(trim[1 : len(trim)-1]))
+			skip = hdr == target
+			if skip {
+				continue
+			}
+			out = append(out, line)
+			continue
+		}
+		if skip {
+			continue
 		}
 		out = append(out, line)
 	}
@@ -1506,18 +1653,20 @@ func (m *Manager) ResetWorktree(ctx context.Context, req ResetRequest) (ResetRes
 	}
 	defer wtRoot.Close()
 
-	branchRef := "refs/heads/" + req.Branch
-	headOID, ok, err := m.revParseCommit(ctx, repoPath, branchRef)
+	headOID, err := m.worktreeHead(ctx, repoPath, wtKey)
 	if err != nil {
 		return res, err
 	}
-	if !ok {
-		return res, fmt.Errorf("branch %s has no commit", req.Branch)
-	}
-	if held, err := m.worktreeHead(ctx, repoPath, wtKey); err != nil {
-		return res, err
-	} else if held != "" {
-		headOID = held
+	if headOID == "" {
+		branchRef := "refs/heads/" + req.Branch
+		var ok bool
+		headOID, ok, err = m.revParseCommit(ctx, repoPath, branchRef)
+		if err != nil {
+			return res, err
+		}
+		if !ok {
+			return res, fmt.Errorf("branch %s has no commit", req.Branch)
+		}
 	}
 
 	idxFile, err := m.newTempIndex()
@@ -2624,6 +2773,203 @@ func isMissingRemoteRef(errStr string) bool {
 	return strings.Contains(strings.ToLower(errStr), "couldn't find remote ref")
 }
 
+func (m *Manager) syncBareReview(ctx context.Context, repoPath string, u *url.URL, allowHTTP bool, token, repoName, defaultBranch, reviewBranch string, reviewPRNumber int64, reviewHeadSHA, wtKey string) (string, error) {
+	exists, err := pathExistsNoFollow(repoPath)
+	if err != nil {
+		return "", err
+	}
+	objFmt := "sha1"
+	var prevDefaultOID string
+	if exists {
+		if err := m.sanitizeBareRepo(repoPath); err != nil {
+			return "", err
+		}
+		objFmt = detectObjectFormat(filepath.Join(repoPath, "config"))
+		prevDefaultOID, _, err = m.revParseCommit(ctx, repoPath, "refs/remotes/origin/"+defaultBranch)
+		if err != nil {
+			return "", err
+		}
+	}
+	syncDir, err := m.newBareTemp("fetch-", objFmt)
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(syncDir)
+
+	if exists {
+		syncRoot, err := os.OpenRoot(syncDir)
+		if err != nil {
+			return "", err
+		}
+		if err := syncRoot.MkdirAll("objects/info", 0o700); err != nil {
+			_ = syncRoot.Close()
+			return "", err
+		}
+		err = writeFileAtomicInRoot(syncRoot, "objects/info/alternates", []byte(filepath.Join(repoPath, "objects")+"\n"), 0o600)
+		_ = syncRoot.Close()
+		if err != nil {
+			return "", err
+		}
+		if prevDefaultOID != "" {
+			_, _, _ = m.gitRun(ctx, gitOpts{gitDir: syncDir, emptyHome: m.emptyHome}, "update-ref", "refs/remotes/origin/"+defaultBranch, prevDefaultOID)
+		}
+	}
+
+	defaultRef := "refs/heads/" + defaultBranch
+	var branchRef, pullRef string
+	listRefs := []string{defaultRef}
+	if reviewBranch != "" && reviewBranch != defaultBranch && ValidateBranchName(reviewBranch) == nil {
+		branchRef = "refs/heads/" + reviewBranch
+		listRefs = append(listRefs, branchRef)
+	}
+	if reviewPRNumber > 0 {
+		pullRef = fmt.Sprintf("refs/pull/%d/head", reviewPRNumber)
+		listRefs = append(listRefs, pullRef)
+	}
+	heads, err := m.lsRemoteRefs(ctx, syncDir, u, allowHTTP, token, listRefs...)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrRemoteUnreachable, err)
+	}
+	remoteDefaultOID, ok := heads[defaultRef]
+	if !ok {
+		return "", fmt.Errorf("default branch %q not found on remote", defaultBranch)
+	}
+
+	const (
+		fetchBranchRef = "refs/kura-review-fetch/branch"
+		fetchPullRef   = "refs/kura-review-fetch/pull"
+		fetchSHARef    = "refs/kura-review-fetch/sha"
+	)
+	fetchRefs := func(refspecs ...string) (string, error) {
+		args := append([]string{
+			"fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-gc", "--refmap=",
+			"--", u.String(),
+		}, refspecs...)
+		_, errStr, fErr := m.gitRun(ctx, gitOpts{
+			gitDir:     syncDir,
+			allowHTTPS: true,
+			allowHTTP:  allowHTTP,
+			credURL:    u,
+			token:      token,
+			timeout:    networkGitTimeout,
+			emptyHome:  m.emptyHome,
+		}, args...)
+		return errStr, fErr
+	}
+	defaultSpec := "+" + defaultRef + ":refs/remotes/origin/" + defaultBranch
+	fetchedBranch := false
+	if branchRef != "" && heads[branchRef] != "" {
+		errStr, fErr := fetchRefs(defaultSpec, "+"+branchRef+":"+fetchBranchRef)
+		if fErr == nil {
+			fetchedBranch = true
+		} else if ctx.Err() == nil && isMissingRemoteRef(errStr) {
+			if _, retryErr := fetchRefs(defaultSpec); retryErr != nil {
+				return "", fmt.Errorf("%w: %v", ErrRemoteUnreachable, retryErr)
+			}
+		} else {
+			return "", fmt.Errorf("%w: %v", ErrRemoteUnreachable, fErr)
+		}
+	} else {
+		if _, fErr := fetchRefs(defaultSpec); fErr != nil {
+			return "", fmt.Errorf("%w: %v", ErrRemoteUnreachable, fErr)
+		}
+	}
+
+	hasCommitFromRef := func(ref string) bool {
+		oid, ok, rErr := m.revParseCommit(ctx, syncDir, ref)
+		if rErr != nil || !ok {
+			return false
+		}
+		if oid == reviewHeadSHA {
+			return true
+		}
+		anc, aErr := m.isAncestor(ctx, syncDir, reviewHeadSHA, oid)
+		return aErr == nil && anc
+	}
+
+	found := fetchedBranch && hasCommitFromRef(fetchBranchRef)
+	if !found && pullRef != "" && heads[pullRef] != "" {
+		if _, fErr := fetchRefs("+" + pullRef + ":" + fetchPullRef); fErr == nil {
+			found = hasCommitFromRef(fetchPullRef)
+		} else if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+	}
+	if !found {
+		// Fetch a raw commit SHA in an alternate-free bare directory so local
+		// objects in repoPath never satisfy a commit missing from the remote.
+		shaDir, sErr := m.newBareTemp("fetch-sha-", objFmt)
+		if sErr != nil {
+			return "", sErr
+		}
+		defer os.RemoveAll(shaDir)
+		_, _, fErr := m.gitRun(ctx, gitOpts{
+			gitDir:     shaDir,
+			allowHTTPS: true,
+			allowHTTP:  allowHTTP,
+			credURL:    u,
+			token:      token,
+			timeout:    networkGitTimeout,
+			emptyHome:  m.emptyHome,
+		}, "fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-gc", "--refmap=",
+			"--", u.String(), reviewHeadSHA+":"+fetchSHARef)
+		if fErr == nil {
+			if oid, ok, rErr := m.revParseCommit(ctx, shaDir, fetchSHARef); rErr == nil && ok && oid == reviewHeadSHA {
+				if _, _, lErr := m.gitRun(ctx, gitOpts{
+					gitDir:    syncDir,
+					allowFile: true,
+					emptyHome: m.emptyHome,
+				}, "fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-gc", "--refmap=",
+					"--upload-pack=git-upload-pack", "--", shaDir, "+"+fetchSHARef+":"+fetchSHARef); lErr == nil {
+					found = true
+				}
+			}
+		} else if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+	}
+	if !found {
+		return "", fmt.Errorf("%w: commit %s could not be fetched from %s", ErrReviewHeadUnavailable, reviewHeadSHA[:7], repoName)
+	}
+	if _, ok, rErr := m.revParseCommit(ctx, syncDir, reviewHeadSHA); rErr != nil || !ok {
+		return "", fmt.Errorf("%w: commit %s could not be verified in %s", ErrReviewHeadUnavailable, reviewHeadSHA[:7], repoName)
+	}
+	reviewRef := "refs/kura-review/" + wtKey
+	if _, _, err := m.gitRun(ctx, gitOpts{gitDir: syncDir, emptyHome: m.emptyHome}, "update-ref", reviewRef, reviewHeadSHA); err != nil {
+		return "", err
+	}
+	for _, tmp := range []string{fetchBranchRef, fetchPullRef, fetchSHARef} {
+		_, _, _ = m.gitRun(ctx, gitOpts{gitDir: syncDir, emptyHome: m.emptyHome}, "update-ref", "-d", tmp)
+	}
+
+	if !exists {
+		if err := os.MkdirAll(filepath.Dir(repoPath), 0o700); err != nil {
+			return "", err
+		}
+		if err := m.checkNoSymlinkChain(m.ReposDir, filepath.Dir(repoPath)); err != nil {
+			return "", err
+		}
+		if err := os.Rename(syncDir, repoPath); err != nil {
+			return "", err
+		}
+		if err := m.writeBareConfig(repoPath, objFmt); err != nil {
+			return "", err
+		}
+		return remoteDefaultOID, nil
+	}
+	if _, _, err := m.gitRun(ctx, gitOpts{
+		gitDir:    repoPath,
+		allowFile: true,
+		emptyHome: m.emptyHome,
+	}, "fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-gc", "--refmap=",
+		"--upload-pack=git-upload-pack", "--", syncDir,
+		"+refs/remotes/origin/"+defaultBranch+":refs/remotes/origin/"+defaultBranch,
+		"+"+reviewRef+":"+reviewRef); err != nil {
+		return "", err
+	}
+	return remoteDefaultOID, nil
+}
+
 // BranchHead returns the commit ID of refs/heads/<branch> from the runner's bare repository.
 // The agent's working copy .git directory is never read.
 func (m *Manager) BranchHead(ctx context.Context, repoName, issueKey, branch, defaultBranch string) (string, error) {
@@ -3162,11 +3508,23 @@ func (m *Manager) RemoveReadOnlyWorktree(ctx context.Context, worktreeKey string
 	}
 	unlockWT := m.lockWorktree(worktreeKey)
 	defer unlockWT()
+	meta, hasMeta, metaErr := m.loadWorktreeMeta(worktreeKey)
 	freed, err := m.removeWorktreeInRoot(worktreeKey, wtPath)
 	if err != nil {
 		return false, 0, "worktree remove failed", err
 	}
 	m.removeWorktreeMeta(worktreeKey)
+	if hasMeta && metaErr == nil && meta.RepoName != "" && ValidateIssueKey(worktreeKey) == nil {
+		if repoPath, rErr := m.repoPath(meta.RepoName); rErr == nil {
+			unlock := m.lockRepo(meta.RepoName)
+			if existsRepo, _ := pathExistsNoFollow(repoPath); existsRepo {
+				if m.checkNoSymlinkChain(m.ReposDir, repoPath) == nil {
+					_, _, _ = m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", "-d", "refs/kura-review/"+worktreeKey)
+				}
+			}
+			unlock()
+		}
+	}
 	_ = ctx
 	return true, freed, "", nil
 }

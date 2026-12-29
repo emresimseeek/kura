@@ -269,6 +269,9 @@ type JobRepo struct {
 	DefaultBranch   string   `json:"default_branch"`
 	BaseBranch      string   `json:"base_branch,omitempty"`
 	Branch          string   `json:"branch"`
+	ReviewBranch    string   `json:"review_branch,omitempty"`
+	ReviewPRNumber  int64    `json:"review_pr_number,omitempty"`
+	ReviewHeadSHA   string   `json:"review_head_sha,omitempty"`
 	MergeDefault    bool     `json:"merge_default,omitempty"`
 	Private         *bool    `json:"private,omitempty"`
 	ExpectNewBranch bool     `json:"expect_new_branch,omitempty"`
