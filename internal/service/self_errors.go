@@ -1110,7 +1110,7 @@ func (h *selfErrorHandler) Handle(ctx context.Context, r slog.Record) error {
 		Title:  r.Message,
 		At:     r.Time,
 	}
-	canceled := false
+	skip := false
 	apply := func(a slog.Attr) {
 		a.Value = a.Value.Resolve()
 		switch a.Key {
@@ -1129,8 +1129,8 @@ func (h *selfErrorHandler) Handle(ctx context.Context, r slog.Record) error {
 			}
 		case "err":
 			if err, ok := a.Value.Any().(error); ok && err != nil {
-				if errors.Is(err, context.Canceled) {
-					canceled = true
+				if errors.Is(err, context.Canceled) || store.Unreachable(err) {
+					skip = true
 					return
 				}
 				ev.Detail = err.Error()
@@ -1142,16 +1142,16 @@ func (h *selfErrorHandler) Handle(ctx context.Context, r slog.Record) error {
 	if len(h.groups) == 0 {
 		for _, a := range h.attrs {
 			apply(a)
-			if canceled {
+			if skip {
 				return baseErr
 			}
 		}
 		r.Attrs(func(a slog.Attr) bool {
 			apply(a)
-			return !canceled
+			return !skip
 		})
 	}
-	if canceled {
+	if skip {
 		return baseErr
 	}
 	h.s.enqueueSelfError(ev)
