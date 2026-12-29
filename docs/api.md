@@ -1148,7 +1148,7 @@ AutomationAction = {do: "set"|"comment"|"create_issue"|"link"|"notify"|"start_ag
   agent_id?: string,   // start_agent: an agent, or "assignee" for the one that has the issue
   text?: string}   // comment, notify and start_agent
 AutomationRun = {id, automation_id: id, issue_id: id|null, issue_key?: id, title?: string, state: "queued"|"done"|"skipped"|"failed", reason: string, steps: {do: string, note: string, issue_id?: id}[],
-  on: string, field?: string, actor_id: id|null, more?: int, depth: int, starts_at?: time (of a run that waits for a later hour), created_at, ended_at: time|null}
+  on: string, field?: string, actor_id: id|null, more?: int, depth: int, starts_at?: time, created_at, ended_at: time|null}  // starts_at: when a run begins that waits for a later hour
 AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, key: id, title, at: time}[], partly: boolean, note?: string}
 ```
 
