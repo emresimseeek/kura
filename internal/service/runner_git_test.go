@@ -694,6 +694,279 @@ func TestRunnerCheckSuitesEmptyCancelledAndRollup(t *testing.T) {
 	})
 }
 
+type failingPathTransport struct {
+	base   http.RoundTripper
+	substr string
+	status int
+}
+
+func (rt failingPathTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.Contains(req.URL.Path, rt.substr) && req.Method == http.MethodGet {
+		return &http.Response{
+			StatusCode: rt.status,
+			Status:     fmt.Sprintf("%d Error", rt.status),
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       http.NoBody,
+			Request:    req,
+		}, nil
+	}
+	return rt.base.RoundTrip(req)
+}
+
+func TestCancelledSuiteSupersededReviewAndMerge(t *testing.T) {
+	countActionsRuns := func(calls []string) int {
+		n := 0
+		for _, c := range calls {
+			if strings.Contains(c, "/actions/runs") && !strings.Contains(c, "/jobs") {
+				n++
+			}
+		}
+		return n
+	}
+
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		accountID, _, _ := e.connected(app, instID, repo)
+		inProgress, review := e.p.status("In Progress"), e.p.status("In Review")
+
+		makePR := func(title string) (IssueDetail, string, string, int64) {
+			is := e.issue(title, IssueInput{AssigneeID: &f.bot.UserID})
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &inProgress}))(t)
+			rj := f.handoffOne("inst-1")
+			repo.Branch(rj.Repo.Branch, "main")
+			head := repo.Commit(rj.Repo.Branch, "bot", title)
+			pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+				Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: head, Title: is.Key + " " + title, Body: "",
+			}))(t)
+			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+			return is, rj.Repo.Branch, head, pr.Number
+		}
+
+		// 1. No GitHub Actions canceled suite -> zero /actions/runs calls.
+		isGreen, _, headGreen, prGreen := makePR("Plain green")
+		sGreen := repo.AddCheckSuite(headGreen, "completed", "success")
+		repo.AddCheckRun(sGreen, "ci", "completed", "success", "")
+		repo.Build(headGreen, "SUCCESS")
+
+		isOtherApp, branchOther, headOther, prOther := makePR("Other app cancelled")
+		sOtherCancel := repo.AddCheckSuite(headOther, "completed", "cancelled")
+		repo.SetCheckSuiteApp(sOtherCancel, "other-ci")
+		repo.AddCheckRun(sOtherCancel, "ext", "completed", "cancelled", "")
+		sOtherPass := repo.AddCheckSuite(headOther, "completed", "success")
+		repo.AddCheckRun(sOtherPass, "Guard", "completed", "success", "")
+		repo.AddWorkflowRunFor(sOtherPass, 42, "Guard", "pull_request", branchOther, headOther, "completed", "success")
+		repo.Build(headOther, "SUCCESS")
+
+		isStale, _, headStale, prStale := makePR("Stale only")
+		sStale := repo.AddCheckSuite(headStale, "completed", "stale")
+		repo.AddCheckRun(sStale, "ci", "completed", "stale", "")
+		repo.Build(headStale, "SUCCESS")
+
+		fake.Calls()
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if got := countActionsRuns(fake.Calls()); got != 0 {
+			t.Fatalf("expected 0 /actions/runs calls without a canceled github-actions suite, got %d", got)
+		}
+		if e.load(isGreen.ID).StatusID != review {
+			t.Fatal("plain green PR must move to review")
+		}
+		if e.load(isOtherApp.ID).StatusID != inProgress {
+			t.Fatal("canceled suite from another app must not be covered")
+		}
+		if e.load(isStale.ID).StatusID != inProgress {
+			t.Fatal("stale suite must stay in progress")
+		}
+
+		// Close earlier PRs so later checks isolate /actions/runs counts cleanly.
+		repo.Close(prGreen)
+		repo.Close(prOther)
+		repo.Close(prStale)
+		e.sql(`UPDATE git_changes SET state = 'closed' WHERE number IS NOT NULL`)
+
+		// 2. Two canceled runs + newer passing run of same workflow: moves to review, promotes draft, 1 /actions/runs call.
+		isCov, branchCov, headCov, prCov := makePR("Covered cancelled")
+		sCov1 := repo.AddCheckSuite(headCov, "completed", "cancelled")
+		repo.AddCheckRun(sCov1, "Guard", "completed", "cancelled", "")
+		repo.AddWorkflowRunFor(sCov1, 42, "Guard", "pull_request", branchCov, headCov, "completed", "cancelled")
+		sCov2 := repo.AddCheckSuite(headCov, "completed", "cancelled")
+		repo.AddCheckRun(sCov2, "Guard", "completed", "cancelled", "")
+		repo.AddWorkflowRunFor(sCov2, 42, "Guard", "pull_request", branchCov, headCov, "completed", "cancelled")
+		sCov3 := repo.AddCheckSuite(headCov, "completed", "success")
+		repo.AddCheckRun(sCov3, "Guard", "completed", "success", "")
+		repo.AddWorkflowRunFor(sCov3, 42, "Guard", "pull_request", branchCov, headCov, "completed", "success")
+		repo.Build(headCov, "SUCCESS")
+
+		// 3. Different workflow_id with same name never covers canceled run.
+		isDiffWF, branchDiffWF, headDiffWF, prDiffWF := makePR("Different workflow")
+		sDiff1 := repo.AddCheckSuite(headDiffWF, "completed", "cancelled")
+		repo.AddCheckRun(sDiff1, "Guard", "completed", "cancelled", "")
+		repo.AddWorkflowRunFor(sDiff1, 42, "Guard", "pull_request", branchDiffWF, headDiffWF, "completed", "cancelled")
+		sDiff2 := repo.AddCheckSuite(headDiffWF, "completed", "success")
+		repo.AddCheckRun(sDiff2, "Guard", "completed", "success", "")
+		repo.AddWorkflowRunFor(sDiff2, 99, "Guard", "pull_request", branchDiffWF, headDiffWF, "completed", "success")
+		repo.Build(headDiffWF, "SUCCESS")
+
+		// 4. Older passing run followed by newer canceled run holds PR back.
+		isOlderPass, branchOlderPass, headOlderPass, _ := makePR("Older pass")
+		sOld1 := repo.AddCheckSuite(headOlderPass, "completed", "success")
+		repo.AddCheckRun(sOld1, "Guard", "completed", "success", "")
+		repo.AddWorkflowRunFor(sOld1, 42, "Guard", "pull_request", branchOlderPass, headOlderPass, "completed", "success")
+		sOld2 := repo.AddCheckSuite(headOlderPass, "completed", "cancelled")
+		repo.AddCheckRun(sOld2, "Guard", "completed", "cancelled", "")
+		repo.AddWorkflowRunFor(sOld2, 42, "Guard", "pull_request", branchOlderPass, headOlderPass, "completed", "cancelled")
+		repo.Build(headOlderPass, "SUCCESS")
+
+		// 5. Re-run of older run canceled after passing run holds PR back.
+		isRerun, branchRerun, headRerun, _ := makePR("Rerun cancelled")
+		sRR1 := repo.AddCheckSuite(headRerun, "completed", "cancelled")
+		repo.AddCheckRun(sRR1, "Guard", "completed", "cancelled", "")
+		rr1 := repo.AddWorkflowRunFor(sRR1, 42, "Guard", "pull_request", branchRerun, headRerun, "completed", "cancelled")
+		sRR2 := repo.AddCheckSuite(headRerun, "completed", "success")
+		repo.AddCheckRun(sRR2, "Guard", "completed", "success", "")
+		repo.AddWorkflowRunFor(sRR2, 42, "Guard", "pull_request", branchRerun, headRerun, "completed", "success")
+		repo.RerunWorkflowRun(rr1, "completed", "cancelled")
+		repo.Build(headRerun, "SUCCESS")
+
+		// 6. Newer running suite keeps PR in progress.
+		isRunning, branchRunning, headRunning, _ := makePR("Newer running")
+		sRun1 := repo.AddCheckSuite(headRunning, "completed", "cancelled")
+		repo.AddCheckRun(sRun1, "Guard", "completed", "cancelled", "")
+		repo.AddWorkflowRunFor(sRun1, 42, "Guard", "pull_request", branchRunning, headRunning, "completed", "cancelled")
+		sRun2 := repo.AddCheckSuite(headRunning, "completed", "success")
+		repo.AddCheckRun(sRun2, "Guard", "completed", "success", "")
+		repo.AddWorkflowRunFor(sRun2, 42, "Guard", "pull_request", branchRunning, headRunning, "completed", "success")
+		sRun3 := repo.AddCheckSuite(headRunning, "in_progress", "")
+		repo.AddCheckRun(sRun3, "Guard", "in_progress", "", "")
+		repo.AddWorkflowRunFor(sRun3, 42, "Guard", "pull_request", branchRunning, headRunning, "in_progress", "")
+		repo.Build(headRunning, "SUCCESS")
+
+		// 7. Newer failed suite still wakes the agent as today.
+		isFail, branchFail, headFail, _ := makePR("Newer failed")
+		sFail1 := repo.AddCheckSuite(headFail, "completed", "cancelled")
+		repo.AddCheckRun(sFail1, "Guard", "completed", "cancelled", "")
+		repo.AddWorkflowRunFor(sFail1, 42, "Guard", "pull_request", branchFail, headFail, "completed", "cancelled")
+		sFail2 := repo.AddCheckSuite(headFail, "completed", "success")
+		repo.AddCheckRun(sFail2, "Guard", "completed", "success", "")
+		repo.AddWorkflowRunFor(sFail2, 42, "Guard", "pull_request", branchFail, headFail, "completed", "success")
+		sFail3 := repo.AddCheckSuite(headFail, "completed", "failure")
+		repo.AddCheckRun(sFail3, "Guard", "completed", "failure", "")
+		repo.AddWorkflowRunFor(sFail3, 42, "Guard", "pull_request", branchFail, headFail, "completed", "failure")
+		repo.Build(headFail, "SUCCESS")
+
+		fake.Calls()
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		// 5 non-failing PRs with canceled suites make 1 call each; isFail skips head_sha lookup and makes 1 call for its failure log.
+		if got := countActionsRuns(fake.Calls()); got != 6 {
+			t.Fatalf("expected 6 /actions/runs calls (5 canceled-check lookups + 1 failure log lookup), got %d", got)
+		}
+		if e.load(isCov.ID).StatusID != review || repo.IsPullDraft(prCov) {
+			t.Fatalf("covered canceled suites must move PR to review and mark ready: status=%s draft=%v", e.load(isCov.ID).StatusID, repo.IsPullDraft(prCov))
+		}
+		if e.load(isDiffWF.ID).StatusID != inProgress || !repo.IsPullDraft(prDiffWF) {
+			t.Fatal("different workflow must not cover canceled suite")
+		}
+		if e.load(isOlderPass.ID).StatusID != inProgress {
+			t.Fatal("older passing run must not cover newer canceled suite")
+		}
+		if e.load(isRerun.ID).StatusID != inProgress {
+			t.Fatal("re-run of older run canceled after pass must hold PR back")
+		}
+		if e.load(isRunning.ID).StatusID != inProgress {
+			t.Fatal("newer running suite must keep PR in progress")
+		}
+		if jobs := must(e.IssueJobs(ctx, e.owner, isFail.ID))(t); len(jobs) != 2 || jobs[0].Reason != "ci" {
+			t.Fatalf("expected ci wake for newer failed suite, got %+v", jobs)
+		}
+
+		// 8. MergeIssuePullRequest agrees with checkAgentPulls on covered vs different-workflow canceled suites.
+		e.sql(`UPDATE agent_jobs SET state = 'canceled' WHERE issue_id = ? AND state = 'queued'`, isFail.ID)
+		lead := e.runnerAgent(e.owner, "LeadBot")
+		e.sql(`INSERT INTO agent_setups (agent_id, runner_id, program, enabled) VALUES (?, ?, 'codex', TRUE)`, lead.UserID, f.runner.ID)
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, lead.UserID, "member"))(t)
+		e.sql(`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, parent_id, created_at, updated_at) VALUES (?, ?, ?, 'Lead', ?, NULL, ?, ?)`,
+			storeID(), e.p.ID, e.owner.UserID, lead.UserID, fake.Now().UnixMilli(), fake.Now().UnixMilli())
+		e.sql(`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, parent_id, created_at, updated_at)
+			SELECT ?, ?, team_of, 'Worker', ?, id, ?, ? FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id IS NULL`,
+			storeID(), e.p.ID, f.bot.UserID, fake.Now().UnixMilli(), fake.Now().UnixMilli(), e.p.ID, e.owner.UserID)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights: ptr(rightsFull),
+			AgentsMerge:  ptr(mergeTopAgent),
+		}))(t)
+		e.sql(`UPDATE projects SET agents_merge_reviewed = FALSE WHERE id = ?`, e.p.ID)
+		repo.EditPull(prDiffWF, isDiffWF.Key+" Different workflow", "", false)
+		must(e.PostTalkMessage(ctx, e.owner, e.p.ID, lead.UserID, "Check merge"))(t)
+		rjLead := f.handoffOne("inst-1")
+		inLead := f.poll("inst-1", []RunnerRunningRef{{Job: rjLead.ID, Attempt: rjLead.Attempt}}, 0)
+		for _, g := range inLead.Inputs {
+			var ids []string
+			for _, it := range g.Items {
+				ids = append(ids, it.ID)
+			}
+			e.ok(e.RunnerInputs(ctx, f.ra, g.Job, RunnerInputsAck{Delivered: ids}))
+		}
+		e.sql(`UPDATE agent_jobs SET key_id = 'k-lead-cancel' WHERE id = ?`, rjLead.ID)
+		leadActor := Actor{UserID: lead.UserID, Kind: "agent", KeyID: "k-lead-cancel", JobID: rjLead.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		e.refused(skip(e.MergeIssuePullRequest(ctx, leadActor, isDiffWF.ID)), "wrong_state")
+		res := must(e.MergeIssuePullRequest(ctx, leadActor, isCov.ID))(t)
+		if res.Number != prCov || repo.MergedMethod(prCov) == "" {
+			t.Fatalf("expected MergeIssuePullRequest to agree and merge covered PR, got %+v method=%q", res, repo.MergedMethod(prCov))
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjLead.ID, RunnerEndInput{Attempt: rjLead.Attempt, Outcome: "done"}))
+
+		// 9. Transient 500 on /actions/runs holds PR back without failing the repo read.
+		e.sql(`UPDATE git_changes SET state = 'closed' WHERE number IS NOT NULL`)
+		isErr, branchErr, headErr, prErr := makePR("Actions 500")
+		sErr1 := repo.AddCheckSuite(headErr, "completed", "cancelled")
+		repo.AddCheckRun(sErr1, "Guard", "completed", "cancelled", "")
+		repo.AddWorkflowRunFor(sErr1, 42, "Guard", "pull_request", branchErr, headErr, "completed", "cancelled")
+		sErr2 := repo.AddCheckSuite(headErr, "completed", "success")
+		repo.AddCheckRun(sErr2, "Guard", "completed", "success", "")
+		repo.AddWorkflowRunFor(sErr2, 42, "Guard", "pull_request", branchErr, headErr, "completed", "success")
+		repo.Build(headErr, "SUCCESS")
+
+		baseClient := e.HTTP
+		e.HTTP = &http.Client{Transport: failingPathTransport{base: baseClient.Transport, substr: "/actions/runs", status: http.StatusInternalServerError}}
+		e.dropGitClient(accountID)
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if e.load(isErr.ID).StatusID != inProgress || !repo.IsPullDraft(prErr) {
+			t.Fatal("transient /actions/runs failure must hold PR back")
+		}
+		e.HTTP = baseClient
+		e.dropGitClient(accountID)
+
+		// 10. Missing actions:read degrades cleanly, records missing permission, and skips /actions/runs afterwards.
+		app.SetPermissions(map[string]string{
+			"metadata": "read", "contents": "write", "pull_requests": "write", "checks": "read", "statuses": "read", "issues": "read",
+		})
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if e.load(isErr.ID).StatusID != inProgress {
+			t.Fatal("missing actions:read must keep canceled suite holding PR back")
+		}
+		accounts := must(e.GitAccounts(ctx, e.owner, e.ws.ID))(t)
+		if !slices.Contains(accounts[0].MissingPermissions, "actions:read") {
+			t.Fatalf("expected actions:read recorded in missing permissions, got %+v", accounts[0].MissingPermissions)
+		}
+		fake.Calls()
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if got := countActionsRuns(fake.Calls()); got != 0 {
+			t.Fatalf("expected 0 /actions/runs calls once actions:read is known missing, got %d", got)
+		}
+	})
+}
+
 type failingPRTransport struct {
 	base   http.RoundTripper
 	failPR int64
