@@ -1638,7 +1638,7 @@ func loadLeadWaitingItems(ctx context.Context, q *store.Q, p Project, leaderAgen
 		f.add("j.detail NOT IN (?, ?, ?, ?, ?, ?, ?, ?, ?)", waitBlocker, waitBacklog, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner)
 		f.add("COALESCE(i.agent_state, '') NOT IN ('needs_approval', 'stopped', 'waiting')")
 		f.add("NOT EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds)")
-		f.add("NOT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL)")
+		f.add("NOT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL AND " + holdingBlockerSQL("b.id") + ")")
 		f.add("NOT EXISTS (SELECT 1 FROM lead_waiting_named wn WHERE wn.project_id = ? AND wn.leader_agent_id = ? AND wn.issue_id = i.id AND wn.named_at > ?)", p.ID, leaderAgentID, nameCutoff)
 		// Skip issues whose type requires an approved plan that does not exist yet.
 		f.add(`NOT EXISTS (SELECT 1 FROM issue_types it WHERE it.id = i.type_id AND it.plan_first_at IS NOT NULL
@@ -1687,7 +1687,7 @@ func loadLeadWaitingItems(ctx context.Context, q *store.Q, p Project, leaderAgen
 	fb.add("st.category = 'backlog'")
 	fb.add("COALESCE(i.agent_state, '') NOT IN ('needs_approval', 'stopped', 'waiting')")
 	fb.add("NOT EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds)")
-	fb.add("NOT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL)")
+	fb.add("NOT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL AND " + holdingBlockerSQL("b.id") + ")")
 	fb.add("NOT EXISTS (SELECT 1 FROM lead_waiting_named wn WHERE wn.project_id = ? AND wn.leader_agent_id = ? AND wn.issue_id = i.id AND wn.named_at > ?)", p.ID, leaderAgentID, nameCutoff)
 	fb.add(`NOT EXISTS (SELECT 1 FROM issue_types it WHERE it.id = i.type_id AND it.plan_first_at IS NOT NULL
 		AND it.plan_first_at <= COALESCE(i.claimed_at, 9223372036854775807)
