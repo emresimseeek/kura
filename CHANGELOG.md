@@ -14,6 +14,7 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Fixed
 
 - A canceled GitHub Actions check suite no longer holds back a pull request review, merge, or release tag when a newer run of the same workflow (matching `workflow_id`, `event`, and `head_branch` on the same commit) passed. Uncovered canceled runs, runs followed by a newer failed, running, or canceled run (including a re-run of an older run), other workflows, and non-Actions suites continue to hold back checks as before, and GitHub workflow runs are requested (using the app's existing `actions:read` permission) only when a canceled Actions suite is present.
+- When checks on the newest commit of a connected repository's default branch finish with a failure—also when no pull request is open—Kura now wakes the project's top team agent once per project and commit with the commit, failing checks and links (marked as untrusted data), and any matching open issue keys, asking it to check whether the commit broke it or a test depends on timing and to hand the repair to a coder. Canceled checks do not count, unreadable checks are treated as unknown, nothing is sent while checks are still running or while a newer commit is being checked, alerts stay pending until the lead is ready, and turning green again closes open alerts and withdraws still-undelivered notes without stopping a running job.
 
 ## [2.5.7] - 2026-12-29
 
