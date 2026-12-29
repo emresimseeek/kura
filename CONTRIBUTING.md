@@ -93,7 +93,23 @@ against, and has the commands for single tests and what a test must keep to.
   actions to a digest or commit as well. Take only versions that have been public
   for at least 14 days, unless a younger one is the only fix for a known
   vulnerability.
-- Add user-visible changes to [CHANGELOG.md](CHANGELOG.md).
+- Add user-visible changes as a file in `changes/<short-name>.md` instead of
+  editing [CHANGELOG.md](CHANGELOG.md) directly (only releases touch
+  `CHANGELOG.md`). Start with one of the headings `### When you update` (or
+  `**When you update:**`), `### Added`, `### Changed`, `### Fixed`,
+  `### Removed`, or `### Security`, followed by the text as a `- ` bullet:
+
+  ```markdown
+  ### Fixed
+
+  - Keep manual links on save.
+  ```
+
+  `go test ./scripts/changelog` (part of `go test ./...` and CI) refuses
+  unknown sections, other heading levels, release link lines, non-`.md` files,
+  subdirectories, and empty entries. If an open pull request still has a line in
+  `CHANGELOG.md`, move that line into a file in `changes/` and restore
+  `CHANGELOG.md` to `main`.
 
 ## Commits and pull requests
 
@@ -116,22 +132,28 @@ clean all the same. For a real revert somebody sets the label `goes back`.
 
 ## Releasing
 
-The last number rises with every release, including new features, and after 9
-the middle one: `2.4.9`, then `2.5.0`. Pre-releases contain `-` (for example
+The last number rises with every release and goes on after 9 (`2.5.9`,
+`2.5.10`, `2.5.11`). The middle number rises only when a version brings
+something large that people notice as new. Pre-releases contain `-` (for example
 `2.5.0-rc.1`), stay unsigned, and are skipped by `kura update`.
 
-1. **Prepare `CHANGELOG.md`.** Give the new section its date in the exact form
-   `## [x.y.z] - YYYY-MM-DD`, add a **When you update:** note whenever someone
-   must act (or to state whether `deploy/changeover.sh` works without failed
-   requests and whether there are migrations), and update the links at the
-   bottom (`[x.y.z]: https://github.com/emresimseeek/kura/releases/tag/vx.y.z`).
-   What repairs a security fault stands under the heading `### Security`:
-   servers read that heading and tell their administrators. The GitHub release
-   notes are that section, up to the next `## ` heading or link line; phrases
-   such as `cannot be taken back`, `breaking migration`, `needs approval`, or
-   `do not start an older version` set `needs_approval` in `images.json` (as do
-   `-- kura:breaking`, `-- kura:irreversible`, or `-- kura:needs-approval` in
-   a new migration file, or a `.breaking`/`.irreversible` filename).
+1. **Prepare `CHANGELOG.md`.** Run `go run ./scripts/changelog release x.y.z`
+   (pass `--date YYYY-MM-DD` to override today's UTC date). It validates and
+   combines every file in `changes/` (in order: `When you update`, `Added`,
+   `Changed`, `Fixed`, `Removed`, `Security`) together with any lines still
+   sitting below `## [Unreleased]`, writes the `## [x.y.z] - YYYY-MM-DD` section
+   and the `[x.y.z]: https://github.com/emresimseeek/kura/releases/tag/vx.y.z`
+   link at the bottom, and deletes the merged files in `changes/`. Add a
+   **When you update:** note whenever someone must act (or to state whether
+   `deploy/changeover.sh` works without failed requests and whether there are
+   migrations). What repairs a security fault stands under the heading
+   `### Security`: servers read that heading and tell their administrators. The
+   GitHub release notes are that section, up to the next `## ` heading or link
+   line; phrases such as `cannot be taken back`, `breaking migration`,
+   `needs approval`, or `do not start an older version` set `needs_approval` in
+   `images.json` (as do `-- kura:breaking`, `-- kura:irreversible`, or
+   `-- kura:needs-approval` in a new migration file, or a
+   `.breaking`/`.irreversible` filename).
 2. **Add the entry to `internal/news/news.json`.** Put the new version first
    (entries stay sorted newest first, no duplicates, `version` without a leading
    `v`, `date` as `YYYY-MM-DD`). Give a non-empty `title` and 1 to 12 `lines`
@@ -157,7 +179,7 @@ the middle one: `2.4.9`, then `2.5.0`. Pre-releases contain `-` (for example
    side-by-side change-over). If a migration prevents side-by-side change-over
    from older versions, set the minimum version in
    `internal/store/migrations/min_changeover`.
-4. **Check and merge into `main`.** Run `go test ./internal/news`, open a pull
+4. **Check and merge into `main`.** Run `go test ./internal/news ./scripts/changelog`, open a pull
    request for the release preparation, review and merge it, and wait until CI
    is green on that commit in `main`.
 5. **Tag `vx.y.z`.** Merge nothing into `main` between the release commit and

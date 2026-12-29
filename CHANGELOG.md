@@ -1,9 +1,11 @@
 # Changelog
 
 All notable changes are listed here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). From 2.4.1 on the last
-number rises with every release, also for new features, and after 9 the middle one:
-2.4.9, then 2.5.0. What you have to do for a version stands under **When you update**.
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The last number rises
+with every release and goes on after 9 (`2.5.9`, `2.5.10`, `2.5.11`). The middle
+number rises only when a version brings something large that people notice as
+new. What you have to do for a version stands under **When you update**.
+Unreleased entries live as separate files in `changes/` and move here at release.
 
 ## [Unreleased]
 
