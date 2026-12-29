@@ -7,8 +7,11 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+## [2.5.7] - 2026-12-29
+
 **When you update:**
 
+- With `deploy/changeover.sh` the change over from 2.5.6 fails no request. Migrations 0066 to 0069 only add tables and columns.
 - Take `deploy/autoupdate.sh` and, with blue-green (or if present), `deploy/changeover.sh` of this release from the repository or from the files of the release and replace the copies on your server with them once, so future signed releases can update them automatically.
 - When you run runners with `runner/compose.yaml`: take the new options of the `*-build-net` networks into your copy, then `docker compose up -d` while no job runs. They need Docker Engine 28 or newer.
 
@@ -1283,6 +1286,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.7]: https://github.com/emresimseeek/kura/releases/tag/v2.5.7
 [2.5.6]: https://github.com/emresimseeek/kura/releases/tag/v2.5.6
 [2.5.5]: https://github.com/emresimseeek/kura/releases/tag/v2.5.5
 [2.5.4]: https://github.com/emresimseeek/kura/releases/tag/v2.5.4
