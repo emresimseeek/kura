@@ -358,6 +358,64 @@ type GitTokenResponse struct {
 	ExpiresAt int64  `json:"expires_at"`
 }
 
+// ArtifactsRequest is sent to POST /api/v1/runner/jobs/{id}/artifacts and /artifacts/download.
+type ArtifactsRequest struct {
+	Attempt  int    `json:"attempt"`
+	Repo     string `json:"repo,omitempty"`
+	Tag      string `json:"tag,omitempty"`
+	RunID    int64  `json:"run_id,omitempty"`
+	Workflow string `json:"workflow,omitempty"`
+	Name     string `json:"name,omitempty"`
+}
+
+// ArtifactRun summarizes the GitHub Actions workflow run for an artifact.
+type ArtifactRun struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	WorkflowPath string `json:"workflow_path"`
+	Event        string `json:"event"`
+	HeadBranch   string `json:"head_branch"`
+	HeadSHA      string `json:"head_sha"`
+	Status       string `json:"status"`
+	Conclusion   string `json:"conclusion"`
+	RunNumber    int64  `json:"run_number,omitempty"`
+	RunAttempt   int    `json:"run_attempt,omitempty"`
+	CreatedAt    string `json:"created_at,omitempty"`
+}
+
+// ArtifactInfo describes one GitHub Actions artifact returned by Kura.
+type ArtifactInfo struct {
+	ID          int64       `json:"id"`
+	Name        string      `json:"name"`
+	SizeInBytes int64       `json:"size_in_bytes"`
+	Expired     bool        `json:"expired"`
+	Digest      string      `json:"digest,omitempty"`
+	CreatedAt   string      `json:"created_at,omitempty"`
+	ExpiresAt   string      `json:"expires_at,omitempty"`
+	Run         ArtifactRun `json:"run"`
+}
+
+// ArtifactsResponse is returned by POST /api/v1/runner/jobs/{id}/artifacts.
+type ArtifactsResponse struct {
+	Repo           string         `json:"repo"`
+	Tag            string         `json:"tag,omitempty"`
+	CommitSHA      string         `json:"commit_sha,omitempty"`
+	Artifacts      []ArtifactInfo `json:"artifacts"`
+	UnfinishedRuns []ArtifactRun  `json:"unfinished_runs,omitempty"`
+	TruncatedRuns  bool           `json:"truncated_runs,omitempty"`
+	Message        string         `json:"message,omitempty"`
+}
+
+// ArtifactDownloadMeta is decoded from X-Kura-Artifact-Meta on /artifacts/download.
+type ArtifactDownloadMeta struct {
+	Repo      string       `json:"repo"`
+	Tag       string       `json:"tag,omitempty"`
+	CommitSHA string       `json:"commit_sha,omitempty"`
+	Artifact  ArtifactInfo `json:"artifact"`
+	Size      int64        `json:"size"`
+	Digest    string       `json:"digest"`
+}
+
 // PullRequestRequest is sent to POST /api/v1/runner/jobs/{id}/pull-request.
 type PullRequestRequest struct {
 	Attempt  int      `json:"attempt"`

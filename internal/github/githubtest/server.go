@@ -254,6 +254,23 @@ func (f *Fake) rest(r *http.Request) answer {
 		}
 		return notFound
 	}
+	if parts[0] == "_artifacts" && len(parts) == 2 && r.Method == http.MethodGet {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-GitHub-Api-Version") != "" {
+			return refuse(http.StatusBadRequest, "GitHub headers must not be forwarded to artifact download")
+		}
+		id, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil {
+			return notFound
+		}
+		for _, repo := range f.repos {
+			for _, a := range repo.artifacts {
+				if a.id == id {
+					return answer{status: http.StatusOK, value: rawPayload{body: a.zip, contentType: "application/zip"}}
+				}
+			}
+		}
+		return notFound
+	}
 	if r.Header.Get("X-GitHub-Api-Version") != "2026-03-10" {
 		return refuse(http.StatusBadRequest, "The test expects another version of the API")
 	}
@@ -867,26 +884,111 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 			if shaFilter != "" && wr.headSHA != shaFilter {
 				continue
 			}
+			list = append(list, workflowRunJSON(repo, wr))
+		}
+		return ok(map[string]any{"total_count": len(list), "workflow_runs": list})
+	case len(rest) == 3 && rest[0] == "actions" && rest[1] == "runs" && r.Method == http.MethodGet:
+		if !g.allows("actions", "read") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		runID, err := strconv.ParseInt(rest[2], 10, 64)
+		if err != nil {
+			return notFound
+		}
+		for _, wr := range repo.workflowRuns {
+			if wr.id == runID {
+				return ok(workflowRunJSON(repo, wr))
+			}
+		}
+		return notFound
+	case len(rest) == 4 && rest[0] == "actions" && rest[1] == "runs" && rest[3] == "artifacts" && r.Method == http.MethodGet:
+		if !g.allows("actions", "read") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		runID, err := strconv.ParseInt(rest[2], 10, 64)
+		if err != nil {
+			return notFound
+		}
+		var run *workflowRun
+		for _, wr := range repo.workflowRuns {
+			if wr.id == runID {
+				run = wr
+				break
+			}
+		}
+		if run == nil {
+			return notFound
+		}
+		list := []map[string]any{}
+		for _, a := range repo.artifacts {
+			if a.runID != runID {
+				continue
+			}
 			entry := map[string]any{
-				"id": wr.id, "workflow_id": wr.workflowID, "name": wr.name, "event": wr.event, "head_branch": wr.headBranch,
-				"check_suite_id": wr.suiteID, "head_sha": wr.headSHA,
-				"status": wr.status, "conclusion": wr.conclusion, "html_url": wr.url,
+				"id":                   a.id,
+				"name":                 a.name,
+				"size_in_bytes":        a.sizeInBytes,
+				"expired":              a.expired,
+				"archive_download_url": fmt.Sprintf("%s/repos/%s/actions/artifacts/%d/zip", github.Host, repo.name, a.id),
+				"created_at":           moment(a.createdAt),
+				"expires_at":           moment(a.expiresAt),
 			}
-			if wr.runNumber > 0 {
-				entry["run_number"] = wr.runNumber
+			if !a.noDigest && a.digest != "" {
+				entry["digest"] = a.digest
 			}
-			if wr.runAttempt > 0 {
-				entry["run_attempt"] = wr.runAttempt
-			}
-			if !wr.createdAt.IsZero() {
-				entry["created_at"] = moment(wr.createdAt)
-			}
-			if !wr.runStartedAt.IsZero() {
-				entry["run_started_at"] = moment(wr.runStartedAt)
+			if !a.omitWorkflowRun {
+				repoID := a.repoID
+				if repoID == 0 {
+					repoID = run.repoID
+				}
+				if repoID == 0 {
+					repoID = repo.id
+				}
+				headRepoID := a.headRepoID
+				if headRepoID == 0 {
+					headRepoID = run.headRepoID
+				}
+				if headRepoID == 0 {
+					headRepoID = repo.id
+				}
+				entry["workflow_run"] = map[string]any{
+					"id":                 run.id,
+					"repository_id":      repoID,
+					"head_repository_id": headRepoID,
+					"head_branch":        run.headBranch,
+					"head_sha":           run.headSHA,
+				}
 			}
 			list = append(list, entry)
 		}
-		return ok(map[string]any{"total_count": len(list), "workflow_runs": list})
+		return ok(map[string]any{"total_count": len(list), "artifacts": list})
+	case len(rest) == 4 && rest[0] == "actions" && rest[1] == "artifacts" && rest[3] == "zip" && r.Method == http.MethodGet:
+		if !g.allows("actions", "read") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		artID, err := strconv.ParseInt(rest[2], 10, 64)
+		if err != nil {
+			return notFound
+		}
+		for _, a := range repo.artifacts {
+			if a.id != artID {
+				continue
+			}
+			if a.downloadStatus != 0 {
+				return refuse(a.downloadStatus, "Artifact unavailable")
+			}
+			if a.expired {
+				return refuse(http.StatusGone, "Artifact has expired")
+			}
+			if a.redirectLocation != "" {
+				return answer{status: http.StatusFound, header: map[string]string{"Location": a.redirectLocation}}
+			}
+			if repo.artifactRedirect {
+				return answer{status: http.StatusFound, header: map[string]string{"Location": fmt.Sprintf("%s/_artifacts/%d?sig=fake-artifact-sig", github.Host, a.id)}}
+			}
+			return answer{status: http.StatusOK, value: rawPayload{body: a.zip, contentType: "application/zip"}}
+		}
+		return notFound
 	case len(rest) == 4 && rest[0] == "actions" && rest[1] == "runs" && rest[3] == "jobs" && r.Method == http.MethodGet:
 		if !g.allows("actions", "read") {
 			return refuse(http.StatusForbidden, "Resource not accessible by integration")
@@ -931,6 +1033,57 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 		return notFound
 	}
 	return notFound
+}
+
+func workflowRunJSON(repo *Repo, wr *workflowRun) map[string]any {
+	wfPath := wr.path
+	if !wr.pathSet && wfPath == "" {
+		wfPath = ".github/workflows/ci.yml"
+	}
+	repoID := wr.repoID
+	if repoID == 0 {
+		repoID = repo.id
+	}
+	headRepoID := wr.headRepoID
+	if headRepoID == 0 {
+		headRepoID = repo.id
+	}
+	repoName := wr.repoName
+	if repoName == "" {
+		repoName = repo.name
+	}
+	headRepoName := wr.headRepoName
+	if headRepoName == "" {
+		headRepoName = repo.name
+	}
+	entry := map[string]any{
+		"id":              wr.id,
+		"workflow_id":     wr.workflowID,
+		"name":            wr.name,
+		"path":            wfPath,
+		"event":           wr.event,
+		"head_branch":     wr.headBranch,
+		"check_suite_id":  wr.suiteID,
+		"head_sha":        wr.headSHA,
+		"status":          wr.status,
+		"conclusion":      wr.conclusion,
+		"html_url":        wr.url,
+		"repository":      map[string]any{"id": repoID, "full_name": repoName},
+		"head_repository": map[string]any{"id": headRepoID, "full_name": headRepoName},
+	}
+	if wr.runNumber > 0 {
+		entry["run_number"] = wr.runNumber
+	}
+	if wr.runAttempt > 0 {
+		entry["run_attempt"] = wr.runAttempt
+	}
+	if !wr.createdAt.IsZero() {
+		entry["created_at"] = moment(wr.createdAt)
+	}
+	if !wr.runStartedAt.IsZero() {
+		entry["run_started_at"] = moment(wr.runStartedAt)
+	}
+	return entry
 }
 
 func (f *Fake) createPull(r *http.Request, g *grant, repo *Repo) answer {

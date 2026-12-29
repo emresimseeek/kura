@@ -703,17 +703,21 @@ func (m *buildManager) cancelAll() {
 
 // registerJob opens a private per-job unix socket carrying an unguessable token.
 func (m *buildManager) registerJob(ctx context.Context, job Job, workKey, jobDir string, pauseCB func(delta time.Duration)) (*buildJobReg, error) {
-	if m == nil || !m.isReady() || !job.Project.Build || job.Repo == nil || job.Reason == "review" {
+	buildsOn := m.buildsEnabled(job)
+	artifactsOn := m.artifactsEnabled(job)
+	if !buildsOn && !artifactsOn {
 		return nil, nil
 	}
-	if err := buildproto.ValidateProjectID(job.Project.ID); err != nil {
-		return nil, err
+	if buildsOn {
+		if err := buildproto.ValidateProjectID(job.Project.ID); err != nil {
+			return nil, err
+		}
 	}
 	var (
 		copyLock      *repo.FileLock
 		copyOwnerFile string
 	)
-	if m.r != nil && m.r.stateDir != "" && buildproto.ValidateWorkKey(workKey) == nil {
+	if buildsOn && m.r != nil && m.r.stateDir != "" && buildproto.ValidateWorkKey(workKey) == nil {
 		fl, err := m.lockCopy(ctx, job.Project.ID, workKey)
 		if err != nil {
 			return nil, err
@@ -888,7 +892,9 @@ func (m *buildManager) serveJob(reg *buildJobReg) {
 			if req.Method == "browser_look" {
 				maxResp = buildproto.MaxBrowserRPCBytes
 			}
-			_ = buildproto.WriteFrameLimit(c, resp, maxResp)
+			if err := buildproto.WriteFrameLimit(c, resp, maxResp); errors.Is(err, buildproto.ErrFrameTooLarge) {
+				_ = buildproto.WriteFrameLimit(c, buildproto.JobRPCResponse{OK: false, Error: "response exceeds protocol frame limit"}, maxResp)
+			}
 		}(conn)
 	}
 }
@@ -917,6 +923,8 @@ func (m *buildManager) handleJobRPC(reg *buildJobReg, req buildproto.JobRPCReque
 		return m.browserReadForJob(reg, req.ReadMode)
 	case "browser_show":
 		return m.browserShowForJob(reg, req.Shots, req.Text)
+	case "ci_artifact":
+		return m.artifactForJob(reg, req)
 	default:
 		return buildproto.JobRPCResponse{OK: false, Error: "unknown method"}
 	}
@@ -1145,7 +1153,7 @@ func (m *buildManager) runBuildForJob(reg *buildJobReg, command string, timeoutM
 	if command == "" || len(command) > buildproto.MaxCommandBytes {
 		return buildproto.JobRPCResponse{OK: false, Error: "command must be 1 to 16384 bytes"}
 	}
-	if !m.isReady() {
+	if !m.buildsEnabled(reg.job) {
 		return buildproto.JobRPCResponse{OK: false, Error: "this runner has no build place; push and let CI check"}
 	}
 	projMin := reg.job.Project.BuildMinutes
