@@ -196,6 +196,7 @@ const paths: Record<string, Words> = {
   "GET /issues/{issue}/runs": ["read", "runs"],
   "PUT /usage": ["report", "tokens"],
   "POST /issues/{issue}/questions": ["write", "question"],
+  "POST /issues/{issue}/report/question": ["write", "question"],
   "POST /questions/{id}/answer": ["write", "answer"],
   "POST /issues/{issue}/agent-messages": ["write", "comment"],
   "POST /issues/{issue}/move": ["move", "item"],

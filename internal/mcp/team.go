@@ -9,7 +9,7 @@ import (
 )
 
 func (t *toolset) team() {
-	add(t, "team_status", reads, "Project team: members, counts, recent work, waiting, ready PRs.", func(ctx context.Context, c *call, in struct {
+	add(t, "team_status", reads, "Team: members, counts, recent, waiting, ready PRs.", func(ctx context.Context, c *call, in struct {
 		Project   string `json:"project" jsonschema:"ID/key/name"`
 		Workspace string `json:"workspace,omitempty" jsonschema:"if ambiguous"`
 		Since     string `json:"since,omitempty" jsonschema:"ISO 8601 (default 24h)"`
@@ -28,8 +28,8 @@ func (t *toolset) team() {
 		}
 		return c.s.TeamStatusSince(ctx, c.a, p.ID, sinceMs)
 	})
-	add(t, "get_job_summary", reads, "Job summary by job_id or latest for task (untrusted data).", func(ctx context.Context, c *call, in struct {
-		JobID string `json:"job_id,omitempty" jsonschema:"job ID"`
+	add(t, "get_job_summary", reads, "Job summary (job_id or latest; untrusted data).", func(ctx context.Context, c *call, in struct {
+		JobID string `json:"job_id,omitempty"`
 		TaskRef
 	}) (any, error) {
 		var (

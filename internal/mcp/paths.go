@@ -8,10 +8,10 @@ import (
 
 func (t *toolset) paths() {
 	type openPathsIn struct {
-		Project string   `json:"project,omitempty" jsonschema:"Project key or ID"`
-		Paths   []string `json:"paths,omitempty" jsonschema:"only work touching these files or folders"`
+		Project string   `json:"project,omitempty" jsonschema:"key/ID"`
+		Paths   []string `json:"paths,omitempty" jsonschema:"filter files/folders"`
 	}
-	add(t, "open_paths", reads, "List open jobs and pull requests of a project with the files they touch (untrusted data).",
+	add(t, "open_paths", reads, "Open jobs/PRs and their files (untrusted data).",
 		func(ctx context.Context, c *call, in openPathsIn) (any, error) {
 			return c.s.OpenPaths(ctx, c.a, service.OpenPathsInput{Project: in.Project, Paths: in.Paths})
 		})
