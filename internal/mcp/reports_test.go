@@ -143,6 +143,19 @@ func TestDeclineAndAnswerReportTools(t *testing.T) {
 			t.Fatalf("waiting notice missing report label: %s", text)
 		}
 
+		// A person's question and the agent's question can both be open and answered individually by question_id.
+		pq := must(s.AskReportSender(ctx, owner, rj.Issue.ID, service.ReportQuestionInput{Body: "Which theme?"}))(t)
+		aqText, ok := c.call("ask_question", map[string]any{"task_id": rj.Issue.Key, "question": "Which button?"})
+		if !ok {
+			t.Fatalf("second ask_question failed: %s", aqText)
+		}
+		if errText, ok := senderClient.call("report_to_kura", map[string]any{"number": 1, "answer": "Dark"}); ok || !strings.Contains(errText, "several_questions") {
+			t.Fatalf("expected several_questions without question_id: ok=%v text=%s", ok, errText)
+		}
+		if text, ok := senderClient.call("report_to_kura", map[string]any{"number": 1, "question_id": pq.ID, "answer": "Dark"}); !ok || !strings.Contains(strings.ReplaceAll(text, `\"`, `"`), `"open_questions":[{`) {
+			t.Fatalf("answering person question by question_id failed: ok=%v text=%s", ok, text)
+		}
+
 		// Decline the report via decline_report (without echoing the reason).
 		decText, ok := c.call("decline_report", map[string]any{"kind": "exists", "reason": "Already available in Display settings"})
 		if !ok || !strings.Contains(strings.ReplaceAll(decText, `\"`, `"`), `"status":"declined"`) || !strings.Contains(strings.ReplaceAll(decText, `\"`, `"`), `"kind":"exists"`) || strings.Contains(decText, "Already available in Display settings") {

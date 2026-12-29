@@ -17,6 +17,12 @@ func registerReports(r *router) {
 		Number int64 `path:"number"`
 		Body   service.ReportAnswerInput
 	}) (service.UserReport, error) {
-		return r.s.AnswerReport(ctx, a, in.Number, in.Body.Answer)
+		return r.s.AnswerReport(ctx, a, in.Number, in.Body.Answer, in.Body.QuestionID)
+	})
+	route(r, "POST", "/issues/{issue}/report/question", "Write to the sender of a report issue", func(ctx context.Context, a service.Actor, in *struct {
+		IssuePath
+		Body service.ReportQuestionInput
+	}) (service.Question, error) {
+		return r.s.AskReportSender(ctx, a, in.Issue, in.Body)
 	})
 }

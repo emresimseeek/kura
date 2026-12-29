@@ -196,6 +196,8 @@ export function useActivityText(workspaceId: string): (entry: Happened) => strin
       }
       case "agent.asked":
         return t(isPlan ? "planning.activity.planned" : "planning.activity.asked", { actor });
+      case "report.question_asked":
+        return t("planning.activity.reportQuestionAsked", { actor });
       case "agent.answered":
         if (event.old_value === "approved") return t("planning.activity.planApproved", { actor });
         if (event.old_value === "sent_back") return t("planning.activity.planSentBack", { actor });

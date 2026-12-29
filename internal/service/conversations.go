@@ -843,6 +843,7 @@ func loadOthersQuestionRows(ctx context.Context, q *store.Q, sc convScope, youRo
 	f := filter{}
 	f.add("x.state = 'open' AND p.archived_at IS NULL")
 	f.add("i.id IS NULL OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL)")
+	f.add(nonPersonReportQuestionWhereSQL("x"))
 	f.in("COALESCE(x.project_id, i.project_id)", sc.visible)
 	if sc.confined {
 		if len(sc.allowedIssues) == 0 {
@@ -878,6 +879,7 @@ func buildFinishedQuestionBranch(sc convScope, extraWhere string, extraArgs []an
 	f := filter{}
 	f.add("x.state <> 'open'")
 	f.add("i.id IS NULL OR i.deleted_at IS NULL")
+	f.add(nonPersonReportQuestionWhereSQL("x"))
 	f.in("COALESCE(x.project_id, i.project_id)", sc.visible)
 	if sc.confined {
 		f.in("x.issue_id", sc.allowedIssues)
@@ -999,6 +1001,7 @@ func queryIssueFinishedQuestionBranches(ctx context.Context, q *store.Q, sc conv
 	for _, b := range branches {
 		f := filter{}
 		f.add("i.deleted_at IS NULL AND x.state <> 'open'")
+		f.add(nonPersonReportQuestionWhereSQL("x"))
 		f.in("i.project_id", sc.visible)
 		if sc.confined {
 			f.in("i.id", sc.allowedIssues)
@@ -1070,6 +1073,7 @@ func loadArchivedOpenQuestionRows(ctx context.Context, q *store.Q, sc convScope,
 	}
 	f.add("x.state = 'open'")
 	f.add("i.id IS NULL OR i.deleted_at IS NULL")
+	f.add(nonPersonReportQuestionWhereSQL("x"))
 	f.in("COALESCE(x.project_id, i.project_id)", projects)
 	if sc.confined {
 		if len(sc.allowedIssues) == 0 {
