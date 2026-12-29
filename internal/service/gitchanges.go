@@ -203,8 +203,16 @@ func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id
 				return err
 			}
 		}
-		if err := s.linkChange(ctx, q, v, now); err != nil || p.State != github.Merged || now.Was == github.Merged {
+		if err := s.linkChange(ctx, q, v, now); err != nil {
 			return err
+		}
+		if known.ID != "" {
+			if err := s.signalPull(ctx, q, known, now.Change); err != nil {
+				return err
+			}
+		}
+		if p.State != github.Merged || now.Was == github.Merged {
+			return nil
 		}
 		// What is on the branch is counted anew, whatever GitHub says about its commit, and
 		// also when this round breaks off. This comes last, because those who have a project
@@ -644,6 +652,14 @@ func (s *Service) readBuilds(ctx context.Context, v *gitVisit) error {
 			v.touchAll()
 			if err := q.Exec(ctx, `UPDATE `+t.table+` SET build_state = ?, build_url = ? WHERE id = ?`, optional(now.State), optional(now.URL), t.id); err != nil {
 				return err
+			}
+			if t.table == "git_changes" && now.State == "failed" {
+				i := slices.IndexFunc(pulls, func(c Change) bool { return c.ID == t.id })
+				red := pulls[i]
+				red.BuildState = &now.State
+				if err := s.signalPull(ctx, q, pulls[i], red); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

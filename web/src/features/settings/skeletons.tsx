@@ -1245,6 +1245,27 @@ export function ProjectTransitionsScreenSkeleton() {
   );
 }
 
+export function ProjectAutomationsScreenSkeleton() {
+  const project = useKnownProject();
+  const writes = !project || canWriteProject(project);
+  return (
+    <SettingsPage
+      title={t("settings.page.automations")}
+      description={writes ? undefined : t("settings.automations.readOnly")}
+      actions={
+        <Allowed when={writes}>
+          <Button size="sm">
+            <Plus aria-hidden="true" className="bar-icon" />
+            {t("settings.automations.add")}
+          </Button>
+        </Allowed>
+      }
+    >
+      <RowsSkeleton two rows={3} icons={writes ? 3 : 1} />
+    </SettingsPage>
+  );
+}
+
 export function ProjectFieldsScreenSkeleton() {
   const manages = useManagesProject();
   return (

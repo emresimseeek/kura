@@ -187,6 +187,7 @@ const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS 
 	(SELECT COUNT(*) FROM comments c WHERE c.issue_id = i.id AND c.body <> '') AS comment_count,
 	(SELECT COUNT(*) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_count,
 	(SELECT COUNT(c.resolved_at) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_done_count,
+	-- Candidate flag only: checkBlocked (in forCaller) applies holdingBlockerSQL and visibility.
 	EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
 		WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL) AS blocked`
 
@@ -225,7 +226,7 @@ func (s *Service) checkBlocked(ctx context.Context, q *store.Q, a Actor, issues 
 	}
 	f := filter{args: []any{a.UserID}}
 	f.in("l.target_id", ids)
-	f.add("l.kind = 'blocks' AND i.resolved_at IS NULL AND i.deleted_at IS NULL")
+	f.add("l.kind = 'blocks' AND i.resolved_at IS NULL AND i.deleted_at IS NULL AND " + holdingBlockerSQL("i.id"))
 	f.add(levelSQL + " > 0")
 	if a.limited() {
 		f.in("p.id", a.Projects)
@@ -728,7 +729,7 @@ type IssueFilter struct {
 	StartDate     string   `query:"start_date" enum:"none,any" doc:"Without or with a start date"`
 	Standard      string   `query:"standard" enum:"incomplete,complete"`
 	Ready         bool     `query:"ready" doc:"Only issues that somebody can take now: planned, not blocked, without an assignee, complete, no epic, and not in a status that waits for a person"`
-	Blocked       string   `query:"blocked" enum:"true,false" doc:"Whether an open issue that the caller can read blocks it"`
+	Blocked       string   `query:"blocked" enum:"true,false" doc:"Whether an unresolved blocker the caller can read still holds it (no pull request yet, open/draft PR, or merged PR not yet in the default branch)"`
 	AgentState    []string `query:"agent_state" doc:"needs_approval, queued, working, not_started, quiet, waiting, stopped or none"`
 	UpdatedSince  int64    `query:"updated_since" doc:"Issues whose own fields changed at or after this Unix ms time"`
 	ActivitySince int64    `query:"activity_since" doc:"Issues updated or with recorded activity (comments, agent messages, questions, handovers, reviews, links, files) at or after this Unix ms time"`
@@ -1044,7 +1045,7 @@ func (f *filter) blocked(want bool, visible []string) {
 	// SQLite keeps the order of a CROSS JOIN. With another one it reads all issues of the
 	// project for every issue, because it finds them by their project.
 	f.add(not+`EXISTS (SELECT 1 FROM issue_links l CROSS JOIN issues b
-		WHERE b.id = l.source_id AND l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL AND `+by.String()+`)`, by.args...)
+		WHERE b.id = l.source_id AND l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL AND `+by.String()+` AND `+holdingBlockerSQL("b.id")+`)`, by.args...)
 }
 
 // fieldConditions adds the filters on custom fields. A field the caller cannot
@@ -1652,13 +1653,14 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 				is.ResolvedAt = in.TakesBack.ResolvedAt
 			}
 		}
-		if category == inProgress && !isNew && a.KeyID != "" && deref(in.DueDate) != "" {
+		if category == inProgress && !isNew && a.byProgram() && deref(in.DueDate) != "" {
 			if err := s.canBeKept(ctx, q, a, was, *in.DueDate); err != nil {
 				return err
 			}
 		}
 		// Work that an agent starts is its own, so that others see who has it.
-		if category == inProgress && a.Kind == "agent" && a.Via != "import" && is.AssigneeID == nil && in.AssigneeID == nil {
+		// A rule of an agent does no work. It gives an issue to one only where starts are counted.
+		if category == inProgress && a.Kind == "agent" && a.rule == nil && a.Via != "import" && is.AssigneeID == nil && in.AssigneeID == nil {
 			is.AssigneeID = &a.UserID
 		}
 	}
@@ -2462,7 +2464,11 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		if err := s.childFinished(ctx, q, a, p, *is); err != nil {
 			return err
 		}
-		return s.notifyParentTeamAgent(ctx, q, p, *is, "child_done", "")
+		told, err := s.notifyParentTeamAgentSent(ctx, q, p, *is, "child_done", "")
+		if err != nil || !told {
+			return err
+		}
+		return s.ruleStarted(ctx, q, a.withRule(ctx), *is.ParentID, false)
 	}
 	return nil
 }
@@ -3326,7 +3332,7 @@ func (s *Service) agentWorked(ctx context.Context, q *store.Q, a Actor, is *Issu
 		}
 		return s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobCanceled, "The issue was resolved")
 	}
-	if a.Kind == "agent" && a.UserID == deref(is.AssigneeID) && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
+	if a.Kind == "agent" && a.rule == nil && a.UserID == deref(is.AssigneeID) && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
 		return agentAlive(ctx, q, a, is)
 	}
 	return nil

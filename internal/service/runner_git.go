@@ -1891,7 +1891,18 @@ func (s *Service) recordOutsidePullCommitOnce(ctx context.Context, v *gitVisit, 
 			return err
 		}
 		msg := cutRunes(fmt.Sprintf("PR #%d has commit %s that was not pushed by Kura; review or revert it, or move the issue yourself to continue", c.Number, shortSHA(pr.Head)), 300)
-		return s.record(ctx, q, systemActor, issueEvent(p, is.ID, "issue.pull_outside_commit").changed("head", optional(pr.Head), optional(msg)))
+		if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "issue.pull_outside_commit").changed("head", optional(pr.Head), optional(msg))); err != nil {
+			return err
+		}
+		stuckAgentID := c.AgentID
+		if stuckAgentID == "" {
+			stuckAgentID, _, err = authorOfIssueWork(ctx, q, is, pr.Head)
+			if err != nil {
+				return err
+			}
+		}
+		causeKey := fmt.Sprintf("pr:%s:%d:%s", v.repo.ID, c.Number, pr.Head)
+		return s.deferOutsideCommitToLead(ctx, q, p, is, stuckAgentID, causeKey, msg)
 	})
 }
 

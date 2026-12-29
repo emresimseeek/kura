@@ -48,6 +48,8 @@ type Event struct {
 	// ActionID is the same for all that one request of a person changed, see Undo.
 	ActionID *string `db:"action_id" json:"-"`
 
+	// Automation is the name of the rule that made the change, in answers that show the history.
+	Automation string `db:"-" json:"automation,omitempty" doc:"The automation that made the change. actor_id is whose rights it used"`
 	// Mentions are the users newly named in the text this event is about.
 	Mentions []string `db:"-" json:"-"`
 	// Quiet events notify nobody. They belong to a change of many issues, and
@@ -144,6 +146,7 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 		by := a
 		if e.BySystem {
 			by = systemActor
+			by.rule = a.rule
 		}
 		if e, err = insertEvent(ctx, q, by, e); err != nil {
 			return err
@@ -226,8 +229,14 @@ func insertEvent(ctx context.Context, q *store.Q, a Actor, e Event) (Event, erro
 	if about := subjectOf(ctx); about != nil {
 		about.note(true, e.WorkspaceID, deref(e.ProjectID), deref(e.IssueID), deref(e.PageID))
 	}
-	return e, q.Insert(ctx, "events", "id, workspace_id, project_id, issue_id, page_id, actor_id, api_key_id, job_id, via, kind, field, old_value, new_value, action_id, created_at",
-		e.ID, e.WorkspaceID, e.ProjectID, e.IssueID, e.PageID, e.ActorID, e.APIKeyID, e.JobID, e.Via, e.Kind, e.Field, e.OldValue, e.NewValue, e.ActionID, e.CreatedAt)
+	if err := q.Insert(ctx, "events", "id, workspace_id, project_id, issue_id, page_id, actor_id, api_key_id, job_id, via, kind, field, old_value, new_value, action_id, created_at",
+		e.ID, e.WorkspaceID, e.ProjectID, e.IssueID, e.PageID, e.ActorID, e.APIKeyID, e.JobID, e.Via, e.Kind, e.Field, e.OldValue, e.NewValue, e.ActionID, e.CreatedAt); err != nil {
+		return e, err
+	}
+	if a = a.withRule(ctx); a.rule == nil || a.rule.RuleID == "" {
+		return e, nil
+	}
+	return e, q.Insert(ctx, "automation_events", "event_id, rule_id, rule_name", e.ID, a.rule.RuleID, a.rule.Name)
 }
 
 // Notifications
@@ -310,6 +319,8 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
 	case e.Kind == "agent.unpushed_after_merge":
 		users = e.Tell
+	case strings.HasPrefix(e.Kind, "automation."):
+		users = e.Tell
 	case oneOf(e.Kind, "issue.children_done", "issue.planned", "issue.review_needed", "issue.merge_refused", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
 		users = e.Tell
 	case kind == "assigned":
@@ -338,7 +349,7 @@ func (e Event) notificationKind() string {
 		return e.Kind
 	case e.Kind == "mentioned":
 		return "mentioned"
-	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.unpushed_after_merge", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed", "issue.merge_refused", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
+	case strings.HasPrefix(e.Kind, "automation."), e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.unpushed_after_merge", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed", "issue.merge_refused", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
 		return "assigned"
 	case e.Kind == "comment.created":
 		return "commented"
@@ -869,7 +880,36 @@ func (s *Service) ActivityPage(ctx context.Context, a Actor, workspaceID string,
 	for i, r := range rows {
 		out[i] = Activity{Event: r.Event, Title: r.Title, Key: r.Key}
 	}
+	shown := make([]*Event, len(out))
+	for i := range out {
+		shown[i] = &out[i].Event
+	}
+	if err := nameRules(ctx, q, shown); err != nil {
+		return nil, false, err
+	}
 	return out, more, nameValues(ctx, q, readable, out)
+}
+
+// nameRules adds the names of the automations that made some of the entries.
+func nameRules(ctx context.Context, q *store.Q, events []*Event) error {
+	if len(events) == 0 {
+		return nil
+	}
+	ids := make([]string, len(events))
+	for i, e := range events {
+		ids[i] = e.ID
+	}
+	var rows []struct {
+		ID   string `db:"event_id"`
+		Name string `db:"rule_name"`
+	}
+	if err := q.SelectIn(ctx, &rows, `SELECT event_id, rule_name FROM automation_events WHERE event_id IN (?)`, ids); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		events[slices.Index(ids, r.ID)].Automation = r.Name
+	}
+	return nil
 }
 
 // namedFields are the fields whose values are IDs of a project, and where their names are.

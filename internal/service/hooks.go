@@ -102,6 +102,11 @@ func (n *notice) subject() string {
 // collect keeps an event for the webhooks until the request is done, so that
 // all of its changes are told together.
 func (s *Service) collect(ctx context.Context, q *store.Q, a Actor, e Event) error {
+	if g, ok := e.ruleSignal(a.withRule(ctx)); ok {
+		if err := q.Collect(g, s.settle(ctx, q)); err != nil {
+			return err
+		}
+	}
 	n := &notice{Event: e, by: a}
 	n.kind, n.fields = e.hookKind()
 	if n.kind == "" && e.IssueID != nil && e.NewValue != nil &&
@@ -118,13 +123,7 @@ func (s *Service) collect(ctx context.Context, q *store.Q, a Actor, e Event) err
 	if n.kind == "" || e.Via == "import" {
 		return nil
 	}
-	return q.Collect(n, func(all []any) error {
-		notices := make([]*notice, len(all))
-		for i, one := range all {
-			notices[i] = one.(*notice)
-		}
-		return s.queueWebhooks(ctx, q, merge(notices))
-	})
+	return q.Collect(n, s.settle(ctx, q))
 }
 
 // hookKind translates an entry of the history into a kind for webhooks, and for
@@ -421,6 +420,11 @@ func (n *notice) target(p place) string {
 
 // wakes reports whether a notice is a reason for an agent, its target, to start.
 func (s *Service) wakes(ctx context.Context, q *store.Q, agentID string, n *notice, p place) (bool, error) {
+	// A rule starts an agent with start_agent only, where the starts are counted. What it
+	// writes or whom it mentions wakes nobody.
+	if n.by.rule != nil && n.kind != "agent.assigned" {
+		return false, nil
+	}
 	// Two agents would answer each other without end.
 	if agentID == "" || n.kind == "comment.created" && n.by.Kind != "human" {
 		return false, nil
@@ -447,7 +451,7 @@ const (
 // mayWake decides whether something a did can wake an agent. e is the event,
 // which may not be written yet.
 func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID string, e Event) (wakeAnswer, error) {
-	if a.UserID == "" || a.UserID == agentID || a.Via == "import" {
+	if a.UserID == "" || a.UserID == agentID && a.rule == nil || a.Via == "import" {
 		return noWake, nil
 	}
 	var owner string

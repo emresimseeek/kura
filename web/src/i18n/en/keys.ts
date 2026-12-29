@@ -162,6 +162,8 @@ export const keys = {
   "what.trash": "the trash",
   "what.labels": "the labels of {placeOf}",
   "what.label": "a label",
+  "what.automation": "an automation",
+  "what.automations": "the automations",
   "what.filters": "the saved filters",
   "what.filter": "a saved filter",
   "what.file": "a file",

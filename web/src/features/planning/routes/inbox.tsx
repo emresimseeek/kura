@@ -8,6 +8,7 @@ import {
   MailX,
   Server,
   Trash2,
+  Zap,
 } from "lucide-react";
 import { useRef, useState } from "react";
 import { useUnreadCount } from "@/api/notifications";
@@ -284,6 +285,8 @@ export default function InboxRoute() {
           {(item) => {
             const isUnread = item.read_at === null;
             const byCode = item.event.kind === "repository.moved";
+            const byAutomation =
+              item.event.kind === "automation.stopped" || item.event.kind === "automation.notice";
             const projectQuiet = item.event.kind === "agent.quiet" && item.event.issue_id === null;
             const reminder = item.event.kind === "reminder";
             const time = noticeTime(item);
@@ -308,13 +311,15 @@ export default function InboxRoute() {
                       isUnread && "border-primary bg-primary",
                     )}
                   />
-                  {item.details || byCode || reminder ? (
+                  {item.details || byCode || byAutomation || reminder ? (
                     <span
                       aria-hidden="true"
                       className="flex size-5 shrink-0 items-center justify-center rounded-full border text-muted-foreground"
                     >
                       {reminder ? (
                         <AlarmClock className="size-[65%]" />
+                      ) : byAutomation ? (
+                        <Zap className="size-[65%]" />
                       ) : byCode || gitNotice(item) ? (
                         <FolderGit2 className="size-[65%]" />
                       ) : (
@@ -335,13 +340,15 @@ export default function InboxRoute() {
                           item.key,
                           item.details
                             ? noticeText(item.details, item.event.kind)
-                            : projectQuiet
-                              ? [notificationText(item), item.actor && personName(item.actor)]
-                                  .filter(Boolean)
-                                  .join(" · ")
-                              : [item.actor && personName(item.actor), notificationText(item)]
-                                  .filter(Boolean)
-                                  .join(" "),
+                            : byAutomation
+                              ? notificationText(item)
+                              : projectQuiet
+                                ? [notificationText(item), item.actor && personName(item.actor)]
+                                    .filter(Boolean)
+                                    .join(" · ")
+                                : [item.actor && personName(item.actor), notificationText(item)]
+                                    .filter(Boolean)
+                                    .join(" "),
                           !filter && workspaces.length > 1 && from?.name,
                         ]
                           .filter(Boolean)
