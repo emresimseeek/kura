@@ -126,3 +126,88 @@ func TestBuildMCPTools(t *testing.T) {
 		t.Fatalf("unexpected build_queue result: %s", raw3)
 	}
 }
+
+func TestBuildMCPArtifactTool(t *testing.T) {
+	sockDir, err := os.MkdirTemp("/tmp", "kma-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "job.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var req buildproto.JobRPCRequest
+			if err := buildproto.ReadFrame(c, &req); err != nil {
+				c.Close()
+				continue
+			}
+			if req.Method == "ci_artifact" && req.ArtifactName == "" {
+				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{
+					OK:   true,
+					Repo: "acme/app",
+					Tag:  req.Tag,
+					Artifacts: []buildproto.ArtifactEntry{{
+						ID: 12, Name: "upgrade-data", SizeInBytes: 2048,
+						Run: buildproto.ArtifactRun{ID: 77, Event: "workflow_dispatch", Status: "completed"},
+					}},
+				})
+			} else if req.Method == "ci_artifact" {
+				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{
+					OK:         true,
+					Repo:       "acme/app",
+					Tag:        req.Tag,
+					Digest:     "sha256:" + strings.Repeat("a", 64),
+					FilesTotal: 1,
+					TotalBytes: 123,
+					Files:      []buildproto.UnpackedArtifactFile{{Path: "a.gz", Size: 123, SHA256: "sha256:" + strings.Repeat("b", 64)}},
+				})
+			} else {
+				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{OK: false, Error: "unexpected method"})
+			}
+			c.Close()
+		}
+	}()
+
+	srv := NewServer("test", Client{Socket: sock, Token: "tok", Artifacts: true, NoBuilds: true})
+	st, ct := sdk.NewInMemoryTransports()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = srv.Run(ctx, st) }()
+
+	cli := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil)
+	sess, err := cli.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer sess.Close()
+
+	tools, err := sess.ListTools(ctx, nil)
+	if err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != "ci_artifact" {
+		t.Fatalf("expected only ci_artifact, got %+v err=%v", tools, err)
+	}
+	listRes, err := sess.CallTool(ctx, &sdk.CallToolParams{Name: "ci_artifact", Arguments: map[string]any{"tag": "v2.5.7"}})
+	if err != nil || listRes.IsError {
+		t.Fatalf("ci_artifact list failed: %+v err=%v", listRes, err)
+	}
+	rawList, _ := json.Marshal(listRes.StructuredContent)
+	if !strings.Contains(string(rawList), `"upgrade-data"`) || !strings.Contains(string(rawList), `"workflow_dispatch"`) {
+		t.Fatalf("unexpected list result: %s", rawList)
+	}
+	dlRes, err := sess.CallTool(ctx, &sdk.CallToolParams{Name: "ci_artifact", Arguments: map[string]any{"tag": "v2.5.7", "name": "upgrade-data"}})
+	if err != nil || dlRes.IsError {
+		t.Fatalf("ci_artifact download failed: %+v err=%v", dlRes, err)
+	}
+	rawDL, _ := json.Marshal(dlRes.StructuredContent)
+	if !strings.Contains(string(rawDL), `"a.gz"`) || !strings.Contains(string(rawDL), `"files_total":1`) {
+		t.Fatalf("unexpected download result: %s", rawDL)
+	}
+}
