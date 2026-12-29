@@ -3,10 +3,13 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -378,6 +381,75 @@ func TestHTMLSection(t *testing.T) {
 	says(t, err, "invalid", "0 matches", `"# Dashboard"`)
 	_, err = HTMLSection("<p>No headings</p>", "Intro")
 	says(t, err, "invalid", "0 matches", "no sections")
+
+	// Pages near the 2 MB limit with hundreds of thousands of headings stay linear.
+	t.Run("many headings", func(t *testing.T) {
+		dupCount := maxHTMLBody / len("<h1>a")
+		dups := strings.Repeat("<h1>a", dupCount)
+
+		start := time.Now()
+		_, err := HTMLSection(dups, "a")
+		dupElapsed := time.Since(start)
+		says(t, err, "invalid",
+			fmt.Sprintf("%d sections", dupCount),
+			"as #a-9",
+			fmt.Sprintf("%d more", dupCount-maxNamed),
+			fmt.Sprintf("such as #a-%d", dupCount-1),
+		)
+		if got := strings.Count(err.Error(), " at offset "); got != maxNamed {
+			t.Errorf("duplicate refusal listed %d places, want %d: %v", got, maxNamed, err)
+		}
+		if strings.Contains(err.Error(), "as #a-10,") {
+			t.Errorf("duplicate refusal listed more than %d places: %v", maxNamed, err)
+		}
+
+		start = time.Now()
+		got, err := HTMLSection(dups, "#a")
+		addrElapsed := time.Since(start)
+		if err != nil || got != (TextSection{Heading: "#a", Text: ""}) {
+			t.Errorf("HTMLSection(dups, #a) = %+v %v", got, err)
+		}
+
+		var distinctBuf strings.Builder
+		distinctBuf.Grow(maxHTMLBody)
+		distinctCount := 0
+		for i := 0; ; i++ {
+			entry := "<h1>h" + strconv.Itoa(i)
+			if distinctBuf.Len()+len(entry) > maxHTMLBody {
+				break
+			}
+			distinctBuf.WriteString(entry)
+			distinctCount++
+		}
+		distinct := distinctBuf.String()
+
+		start = time.Now()
+		_, err = HTMLSection(distinct, "Missing")
+		missElapsed := time.Since(start)
+		says(t, err, "invalid",
+			"0 matches",
+			`"# h0"`,
+			`"# h9"`,
+			fmt.Sprintf("%d more", distinctCount-maxNamed),
+		)
+		if strings.Contains(err.Error(), `"# h10"`) {
+			t.Errorf("missing refusal listed more than %d headings: %v", maxNamed, err)
+		}
+		t.Logf("many headings (%d dup, %d distinct): dup=%s addr=%s miss=%s", dupCount, distinctCount, dupElapsed, addrElapsed, missElapsed)
+		const maxElapsed = 10 * time.Second
+		for _, tc := range []struct {
+			name    string
+			elapsed time.Duration
+		}{
+			{"duplicate refusal", dupElapsed},
+			{"address read", addrElapsed},
+			{"missing refusal", missElapsed},
+		} {
+			if tc.elapsed > maxElapsed {
+				t.Errorf("%s took %s, want <= %s", tc.name, tc.elapsed, maxElapsed)
+			}
+		}
+	})
 }
 
 func TestMarkdownFileIDRoundTripAndRules(t *testing.T) {

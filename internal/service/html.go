@@ -466,11 +466,70 @@ func htmlHeadingsOf(headings []htmlHeading) string {
 	if len(headings) == 0 {
 		return "The text has no sections"
 	}
-	names := make([]string, len(headings))
-	for i, h := range headings {
-		names[i] = htmlHeadingLine(h)
+	seen := make(map[string]struct{}, min(len(headings), maxNamed))
+	out := make([]string, 0, min(len(headings), maxNamed)+1)
+	more := 0
+	for _, h := range headings {
+		name := htmlHeadingLine(h)
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		if len(out) < maxNamed {
+			out = append(out, name)
+		} else {
+			more++
+		}
 	}
-	return "The headings are " + someOf(names)
+	if more > 0 {
+		out = append(out, fmt.Sprintf("%d more", more))
+	}
+	return "The headings are " + strings.Join(out, ", ")
+}
+
+// htmlParentsFor returns, for each strictly increasing index in targets, the
+// nearest preceding heading index with a lower level, or -1 when there is none.
+func htmlParentsFor(headings []htmlHeading, targets []int) []int {
+	out := make([]int, len(targets))
+	var stack [7]int
+	for l := range stack {
+		stack[l] = -1
+	}
+	next := 0
+	for i, h := range headings {
+		if next == len(targets) {
+			break
+		}
+		if i == targets[next] {
+			parent := -1
+			for l := h.level - 1; l >= 1; l-- {
+				if stack[l] >= 0 {
+					parent = stack[l]
+					break
+				}
+			}
+			out[next] = parent
+			next++
+		}
+		stack[h.level] = i
+		for l := h.level + 1; l < len(stack); l++ {
+			stack[l] = -1
+		}
+	}
+	return out
+}
+
+func htmlHeadingUnique(headings []htmlHeading, level int, text string) bool {
+	matches := 0
+	for _, other := range headings {
+		if other.level == level && other.text == text {
+			matches++
+			if matches > 1 {
+				return false
+			}
+		}
+	}
+	return matches == 1
 }
 
 func readHTMLHeading(name string) (level int, text string) {
@@ -490,6 +549,7 @@ func findHTMLSection(headings []htmlHeading, name string) (int, error) {
 	if text == "" {
 		return 0, invalid("Give the heading of the section")
 	}
+	wantKey := typeKey(text)
 	var same, alike []int
 	for i, h := range headings {
 		if level != 0 && h.level != level {
@@ -497,8 +557,7 @@ func findHTMLSection(headings []htmlHeading, name string) (int, error) {
 		}
 		if h.text == text {
 			same = append(same, i)
-		}
-		if typeKey(h.text) == typeKey(text) {
+		} else if len(same) == 0 && typeKey(h.text) == wantKey {
 			alike = append(alike, i)
 		}
 	}
@@ -517,19 +576,21 @@ func findHTMLSection(headings []htmlHeading, name string) (int, error) {
 	case 1:
 		return same[0], nil
 	}
-	places := make([]string, len(same))
-	for n, i := range same {
+	shown := same[:min(len(same), maxNamed)]
+	parents := htmlParentsFor(headings, shown)
+	places := make([]string, len(shown), len(shown)+1)
+	for n, i := range shown {
 		h := headings[i]
-		places[n] = fmt.Sprintf("%s at offset %d", htmlHeadingLine(h), h.start)
-		for _, above := range slices.Backward(headings[:i]) {
-			if above.level < h.level {
-				places[n] += " under " + htmlHeadingLine(above)
-				break
-			}
+		place := fmt.Sprintf("%s at offset %d", htmlHeadingLine(h), h.start)
+		if p := parents[n]; p >= 0 {
+			place += " under " + htmlHeadingLine(headings[p])
 		}
-		places[n] += " as #" + h.address
+		places[n] = place + " as #" + h.address
 	}
-	return 0, invalid(fmt.Sprintf("%d sections have the heading %s: %s. Name the one you mean by its address, such as #%s", len(same), shortName(name), someOf(places), headings[same[len(same)-1]].address))
+	if more := len(same) - len(shown); more > 0 {
+		places = append(places, fmt.Sprintf("%d more", more))
+	}
+	return 0, invalid(fmt.Sprintf("%d sections have the heading %s: %s. Name the one you mean by its address, such as #%s", len(same), shortName(name), strings.Join(places, ", "), headings[same[len(same)-1]].address))
 }
 
 func htmlSectionEnd(headings []htmlHeading, idx, total int) int {
@@ -554,7 +615,7 @@ func HTMLSection(src, heading string) (TextSection, error) {
 	h := headings[i]
 	end := htmlSectionEnd(headings, i, len(src))
 	name := strings.Repeat("#", h.level) + " " + h.text
-	if _, err := findHTMLSection(headings, name); err != nil {
+	if !htmlHeadingUnique(headings, h.level, h.text) {
 		// One of several with this text on the same level. What is read names it unambiguously.
 		name = "#" + h.address
 	}
