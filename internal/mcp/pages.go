@@ -415,9 +415,6 @@ func (t *toolset) pages() {
 			if !in.Outline && in.Section == "" {
 				return c.page(ctx, p)
 			}
-			if p.Kind == "html" && in.Section != "" {
-				return nil, refuse("HTML pages have no Markdown sections; use source_offset to read the source")
-			}
 			part, err := c.written(ctx, p)
 			if err != nil {
 				return nil, err

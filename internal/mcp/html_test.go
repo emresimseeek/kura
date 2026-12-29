@@ -78,8 +78,23 @@ func TestHTMLPagesThroughTools(t *testing.T) {
 		if text, ok := c.call("get_page", map[string]any{"page_id": created.ID, "outline": true}); !ok || !strings.Contains(text, "# Dashboard") {
 			t.Errorf("outline on HTML page = %v %s", ok, text)
 		}
-		if text, ok := c.call("get_page", map[string]any{"page_id": created.ID, "section": "Dashboard"}); ok || !strings.Contains(text, "source_offset") {
-			t.Errorf("section on HTML page = %v %s", ok, text)
+		secRaw, ok := c.call("get_page", map[string]any{"page_id": created.ID, "section": "# Dashboard"})
+		var secParts []struct {
+			Text string `json:"text"`
+		}
+		must(0, json.Unmarshal([]byte(secRaw), &secParts))(t)
+		var secResp struct {
+			Section struct {
+				Heading string `json:"heading"`
+				Text    string `json:"text"`
+			} `json:"section"`
+		}
+		must(0, json.Unmarshal([]byte(secParts[0].Text), &secResp))(t)
+		if !ok || secResp.Section.Heading != "# Dashboard" || secResp.Section.Text != "Summary value 42." {
+			t.Errorf("section on HTML page = %v %s", ok, secRaw)
+		}
+		if text, ok := c.call("update_page", map[string]any{"page_id": created.ID, "section": map[string]any{"heading": "Dashboard", "text": "Changed"}}); ok || !strings.Contains(text, "body or file_id") {
+			t.Errorf("update_page section on HTML page = %v %s", ok, text)
 		}
 		if text, ok := c.call("get_page", map[string]any{"page_id": w.args["page_id"], "source_offset": 0}); ok || !strings.Contains(text, "only for HTML") {
 			t.Errorf("source_offset on Markdown page = %v %s", ok, text)
