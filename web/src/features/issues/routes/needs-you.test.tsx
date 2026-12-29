@@ -7,6 +7,7 @@ import { clearDrafts, readDraft, writeDraft } from "@/lib/drafts";
 import {
   instance,
   makeAccount,
+  makeIssue,
   makeProject,
   makeProjectDetail,
   makeUser,
@@ -1119,5 +1120,53 @@ describe("Needs you questions", () => {
     expect(screen.getByText("Unsent note after answering")).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Add as message" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Discard draft" })).toBeInTheDocument();
+  });
+
+  it("translates review limit detail and next step in Turkish", async () => {
+    setLocale("tr");
+    const at = Date.UTC(2026, 0, 15, 10);
+    const issue = makeIssue({
+      id: "issue-review-limit",
+      project_id: "project-1",
+      key: "NOVA-11",
+      number: 11,
+      title: "Review limit issue",
+      priority: "medium",
+      status_id: "status-1",
+      type_id: "type-1",
+      assignee_id: ownAgent.id,
+      reporter_id: owner.id,
+      agent_state: "waiting",
+      agent_seen_at: at,
+      created_at: at - 120_000,
+      updated_at: at,
+    });
+    setup(
+      {
+        total: 1,
+        items: [
+          {
+            reason: "waiting",
+            issue,
+            question: null,
+            since: at,
+            detail:
+              "Review limit reached (3/3 reviews requesting changes); a manager can raise review rounds in project settings, or a person can reassign the issue or retry a waiting, failed, stopped, or canceled job",
+            next_step: "Review the issue and decide how to continue",
+          },
+        ],
+        questions: [],
+        github: [],
+        agents: [],
+      },
+      { "GET /me": makeAccount({ id: owner.id, name: owner.name, locale: "tr" }) },
+    );
+
+    renderApp("/w/acme/needs-you");
+    expect(
+      await screen.findByText(
+        "Review sınırına ulaşıldı (3/3 değişiklik isteyen review); bir yönetici proje ayarlarında review turunu artırabilir ya da bir kişi issue'yu yeniden atayabilir veya bekleyen, fail olan, durdurulmuş ya da iptal edilmiş bir job'ı yeniden deneyebilir · Issue'yu inceleyip nasıl devam edileceğine karar ver",
+      ),
+    ).toBeInTheDocument();
   });
 });

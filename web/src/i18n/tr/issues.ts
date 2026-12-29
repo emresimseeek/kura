@@ -236,6 +236,7 @@ export const issues: Translation<typeof english> = {
   "needs.quiet": "{name}: son haber {when}",
   "needs.next.retry": "Tekrar dene",
   "needs.next.lookAtPR": "Pull request'e bak",
+  "needs.next.reviewLimit": "Issue'yu inceleyip nasıl devam edileceğine karar ver",
   "needs.open": "Aç",
   "needs.empty": "Bekleyen iş yok",
   "needs.emptyDescription":

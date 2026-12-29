@@ -316,13 +316,54 @@ func authorOfIssueWork(ctx context.Context, q *store.Q, is Issue, headSHA string
 	return "", worked, nil
 }
 
-func reviewRoundsSince(ctx context.Context, q *store.Q, issueID string) (int64, error) {
+const reviewLimitPrefix = "Review limit reached ("
+
+func reviewResetAt(ctx context.Context, q *store.Q, issueID string) (int64, error) {
 	var since int64
-	if err := q.Get(ctx, &since, `SELECT COALESCE(MAX(restarted_at), 0) FROM agent_jobs WHERE issue_id = ?`, issueID); err != nil {
+	return since, q.Get(ctx, &since, `SELECT COALESCE(MAX(restarted_at), 0) FROM agent_jobs WHERE issue_id = ?`, issueID)
+}
+
+func reviewRoundsSince(ctx context.Context, q *store.Q, issueID string) (int64, error) {
+	since, err := reviewResetAt(ctx, q, issueID)
+	if err != nil {
 		return 0, err
 	}
 	var count int64
-	return count, q.Get(ctx, &count, `SELECT COUNT(*) FROM issue_reviews WHERE issue_id = ? AND created_at >= ?`, issueID, since)
+	return count, q.Get(ctx, &count, `SELECT COUNT(*) FROM issue_reviews WHERE issue_id = ? AND verdict = 'changes' AND created_at >= ?`, issueID, since)
+}
+
+func reviewEventUsed(ctx context.Context, q *store.Q, issueID, repoID string, prNumber int64, headSHA, eventKey string) (bool, error) {
+	since, err := reviewResetAt(ctx, q, issueID)
+	if err != nil {
+		return false, err
+	}
+	var already bool
+	if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM agent_pr_events
+		WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review'
+			AND created_at >= ?
+			AND (job_id IS NOT NULL OR event_key IN ('review', ?)))`,
+		repoID, prNumber, headSHA, since, eventKey); err != nil {
+		return false, err
+	}
+	return already, nil
+}
+
+func claimReviewEvent(ctx context.Context, q *store.Q, issueID, repoID string, prNumber int64, headSHA, eventKey string, now int64) (bool, error) {
+	since, err := reviewResetAt(ctx, q, issueID)
+	if err != nil {
+		return false, err
+	}
+	n, err := q.ExecN(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, created_at)
+		VALUES (?, ?, ?, ?, 'review', ?, ?)
+		ON CONFLICT (repo_id, pr_number, head_sha, kind, event_key) DO UPDATE
+		SET issue_id = excluded.issue_id, job_id = NULL, created_at = excluded.created_at
+		WHERE agent_pr_events.created_at < ?`,
+		issueID, repoID, prNumber, headSHA, eventKey, now, since)
+	return n > 0, err
+}
+
+func reviewLimitMessage(rounds, maxRounds int64) string {
+	return fmt.Sprintf(reviewLimitPrefix+"%d/%d reviews requesting changes); a manager can raise review rounds in project settings, or a person can reassign the issue or retry a waiting, failed, stopped, or canceled job", rounds, maxRounds)
 }
 
 func projectManagers(ctx context.Context, q *store.Q, workspaceID, projectID string) ([]string, error) {
@@ -433,81 +474,323 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 		}
 		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "The configured reviewer authored this work; a manager needs to review it")
 	}
+	since, err := reviewResetAt(ctx, q, is.ID)
+	if err != nil {
+		return err
+	}
+	var latest struct {
+		Verdict   string `db:"verdict"`
+		HeadSHA   string `db:"head_sha"`
+		CreatedAt int64  `db:"created_at"`
+	}
+	if err := q.Get(ctx, &latest, `SELECT verdict, head_sha, created_at FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID); err == nil && latest.Verdict == "ok" && latest.HeadSHA == headSHA && latest.CreatedAt >= since {
+		return nil
+	} else if err != nil && !store.NotFound(err) {
+		return err
+	}
 	rounds, err := reviewRoundsSince(ctx, q, is.ID)
 	if err != nil {
 		return err
 	}
 	if rounds >= p.AgentsReviewRounds {
-		detail := fmt.Sprintf("Review limit reached (%d/%d rounds); waiting for a person", rounds, p.AgentsReviewRounds)
-		return s.waitForReviewPerson(ctx, q, p, is, authorMain, detail)
+		return s.waitForReviewPerson(ctx, q, p, is, authorMain, reviewLimitMessage(rounds, p.AgentsReviewRounds))
 	}
+	_, err = s.startAgentReview(ctx, q, p, is, reviewerMain, headSHA, branch, "The reviewer agent cannot start with current permissions; a manager needs to review it", "Ready for review")
+	return err
+}
+
+func (s *Service) startAgentReview(ctx context.Context, q *store.Q, p Project, is Issue, reviewerMain, headSHA, branch, permMsg, humanMsg string) (string, error) {
 	var reviewer struct {
 		ID         string `db:"id"`
 		Kind       string `db:"kind"`
 		DisabledAt *int64 `db:"disabled_at"`
 	}
 	if err := q.Get(ctx, &reviewer, `SELECT id, kind, disabled_at FROM users WHERE id = ?`, reviewerMain); store.NotFound(err) {
-		return nil
+		return "", nil
 	} else if err != nil {
-		return err
+		return "", err
 	}
 	if reviewer.DisabledAt != nil {
 		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
 		if err != nil {
-			return err
+			return "", err
 		}
-		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "The configured reviewer is disabled")
+		return "", s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "The configured reviewer is disabled")
 	}
 	if reviewer.Kind != "agent" {
-		return s.notifyReviewNeeded(ctx, q, p, is.ID, []string{reviewer.ID}, "Ready for review")
+		return "", s.notifyReviewNeeded(ctx, q, p, is.ID, []string{reviewer.ID}, humanMsg)
 	}
 	setup, ok, err := s.reviewerCanStart(ctx, q, p, reviewerMain)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !ok {
 		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
 		if err != nil {
-			return err
+			return "", err
 		}
-		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "The reviewer agent cannot start with current permissions; a manager needs to review it")
+		return "", s.notifyReviewNeeded(ctx, q, p, is.ID, managers, permMsg)
 	}
 	if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
-		return err
+		return "", err
 	}
 	var open int
 	if err := q.Get(ctx, &open, `SELECT COUNT(*) FROM agent_jobs WHERE agent_id = ? AND issue_id = ? AND state IN ('queued', 'running', 'waiting')`, reviewerMain, is.ID); err != nil {
-		return err
+		return "", err
 	}
 	if open > 0 {
-		return nil
+		return "", nil
 	}
 	now := s.clock().UnixMilli()
 	jobID := store.NewID()
 	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, reviewerMain, jobReasonReview, true)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if ok, err := isValidIssueBranch(ctx, q, is.ID, "", "", branch); err != nil {
-		return err
+		return "", err
 	} else if !ok {
 		branch = ""
 	}
 	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, branch, head_sha, created_at",
 		jobID, reviewerMain, is.ID, p.ID, setup.RunnerID, setup.Program, jobReasonReview, true, jobQueued, 0, waitDetail, branch, headSHA, now); err != nil {
 		if store.Conflict(err) {
-			return nil
+			return "", nil
 		}
-		return err
+		return "", err
 	}
 	if err := s.setIssueJobState(ctx, q, is.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet, agentWorking); err != nil {
-		return err
+		return "", err
 	}
 	if err := s.publishJob(ctx, q, jobID, is.ID, p.ID, "job.changed", nil); err != nil {
-		return err
+		return "", err
 	}
 	if waitDetail == "" {
 		s.wakeRunners(q, deref(setup.RunnerID))
+	}
+	return jobID, nil
+}
+
+func waitingOnReviewLimit(ctx context.Context, q *store.Q, issueID string) (bool, error) {
+	var hold bool
+	if err := q.Get(ctx, &hold, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open' AND holds)`, issueID); err != nil || hold {
+		return false, err
+	}
+	var blockingJob bool
+	if err := q.Get(ctx, &blockingJob, `SELECT EXISTS (SELECT 1 FROM agent_jobs
+		WHERE issue_id = ? AND state = 'waiting' AND wait_cause <> '')`, issueID); err != nil || blockingJob {
+		return false, err
+	}
+	var otherStuck bool
+	if err := q.Get(ctx, &otherStuck, `SELECT EXISTS (SELECT 1 FROM lead_stuck_events
+		WHERE issue_id = ? AND cause NOT IN (?, ?) AND resolved_at IS NULL)`,
+		issueID, stuckCauseReviewLimit, stuckCauseBlockerWait); err != nil || otherStuck {
+		return false, err
+	}
+	var lastWaitID string
+	err := q.Get(ctx, &lastWaitID, `SELECT id FROM events
+		WHERE issue_id = ? AND field = 'agent_state' AND new_value = ?
+		ORDER BY id DESC LIMIT 1`, issueID, agentWaiting)
+	if err != nil && !store.NotFound(err) {
+		return false, err
+	}
+	if lastWaitID != "" {
+		var otherAfter bool
+		if err := q.Get(ctx, &otherAfter, `SELECT EXISTS (SELECT 1 FROM events
+			WHERE issue_id = ? AND id > ? AND kind IN ('agent.ci_exhausted', 'agent.job_failed', 'issue.pull_closed', 'issue.stack_base_closed'))`,
+			issueID, lastWaitID); err != nil || otherAfter {
+			return false, err
+		}
+		var need *string
+		err = q.Get(ctx, &need, `SELECT new_value FROM events
+			WHERE issue_id = ? AND kind = 'issue.review_needed' AND id > ?
+			ORDER BY id DESC LIMIT 1`, issueID, lastWaitID)
+		if err == nil && strings.HasPrefix(deref(need), reviewLimitPrefix) {
+			return true, nil
+		}
+		if err != nil && !store.NotFound(err) {
+			return false, err
+		}
+	}
+	causeKey, err := reviewLimitCauseKey(ctx, q, issueID)
+	if err != nil {
+		return false, err
+	}
+	var stuckID string
+	err = q.Get(ctx, &stuckID, `SELECT id FROM lead_stuck_events
+		WHERE issue_id = ? AND cause = ? AND cause_key = ? AND resolved_at IS NULL
+		ORDER BY id DESC LIMIT 1`, issueID, stuckCauseReviewLimit, causeKey)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var otherAfterStuck bool
+	if err := q.Get(ctx, &otherAfterStuck, `SELECT EXISTS (SELECT 1 FROM events
+		WHERE issue_id = ? AND id > ? AND kind IN ('agent.ci_exhausted', 'agent.job_failed', 'issue.pull_closed', 'issue.stack_base_closed'))`,
+		issueID, stuckID); err != nil || otherAfterStuck {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Service) wakeProjectReviewLimitIssues(ctx context.Context, q *store.Q, p Project) error {
+	if p.ArchivedAt != nil || !p.AgentsRun {
+		return nil
+	}
+	var issues []Issue
+	if err := q.Select(ctx, &issues, `SELECT `+issueColumns+` FROM issues i JOIN projects p ON p.id = i.project_id
+		WHERE i.project_id = ? AND i.agent_state = ? AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL
+		ORDER BY i.id`, p.ID, agentWaiting); err != nil {
+		return err
+	}
+	if len(issues) == 0 {
+		return nil
+	}
+	now := s.clock().UnixMilli()
+	for _, item := range issues {
+		if err := q.Lock(ctx, "issues", item.ID); err != nil {
+			return err
+		}
+		is, err := loadIssue(ctx, q, item.ID)
+		if store.NotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if deref(is.AgentState) != agentWaiting || is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil {
+			continue
+		}
+		since, err := reviewResetAt(ctx, q, is.ID)
+		if err != nil {
+			return err
+		}
+		rounds, err := reviewRoundsSince(ctx, q, is.ID)
+		if err != nil {
+			return err
+		}
+		if rounds == 0 || rounds >= p.AgentsReviewRounds {
+			continue
+		}
+		waiting, err := waitingOnReviewLimit(ctx, q, is.ID)
+		if err != nil || !waiting {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		var latest struct {
+			Verdict   string `db:"verdict"`
+			HeadSHA   string `db:"head_sha"`
+			CreatedAt int64  `db:"created_at"`
+		}
+		if err := q.Get(ctx, &latest, `SELECT verdict, head_sha, created_at FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID); store.NotFound(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		curSt, err := loadStatus(ctx, q, p.ID, is.StatusID)
+		if err != nil {
+			return err
+		}
+		headSHA, branch, err := currentIssueHeadSHA(ctx, q, is.ID)
+		if err != nil {
+			return err
+		}
+		authorMain, worked, err := authorOfIssueWork(ctx, q, is, headSHA)
+		if err != nil {
+			return err
+		}
+		if !isReviewStatus(curSt) {
+			if latest.Verdict != "changes" || latest.CreatedAt < since || authorMain == "" {
+				continue
+			}
+			if err := s.wakeAuthorForChanges(ctx, q, p, is, authorMain, branch, headSHA, now); err != nil {
+				return err
+			}
+			var stateAfter *string
+			if err := q.Get(ctx, &stateAfter, `SELECT agent_state FROM issues WHERE id = ?`, is.ID); err != nil {
+				return err
+			}
+			if deref(stateAfter) != agentWaiting {
+				if err := q.Exec(ctx, `UPDATE lead_stuck_events SET resolved_at = ? WHERE issue_id = ? AND cause = ? AND resolved_at IS NULL`,
+					now, is.ID, stuckCauseReviewLimit); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if p.AgentsReviewerID == nil || *p.AgentsReviewerID == "" {
+			continue
+		}
+		if latest.Verdict == "ok" && latest.HeadSHA == headSHA && latest.CreatedAt >= since {
+			continue
+		}
+		reviewerMain, err := mainAgent(ctx, q, *p.AgentsReviewerID)
+		if err != nil {
+			return err
+		}
+		if reviewerMain == authorMain || slices.Contains(worked, reviewerMain) {
+			continue
+		}
+		var pr struct {
+			RepoID string `db:"repo_id"`
+			Number int64  `db:"number"`
+		}
+		hasPR := false
+		if headSHA != "" {
+			err = q.Get(ctx, &pr, `SELECT gc.repo_id, gc.number
+				FROM git_change_issues ci JOIN git_changes gc ON gc.id = ci.change_id
+				WHERE ci.issue_id = ? AND NOT ci.removed AND NOT gc.fork AND gc.state IN ('open', 'draft') AND gc.head = ?
+				ORDER BY gc.changed_at DESC, gc.id DESC LIMIT 1`, is.ID, headSHA)
+			if err == nil {
+				hasPR = true
+			} else if !store.NotFound(err) {
+				return err
+			}
+		}
+		if hasPR {
+			var alreadyQueued bool
+			if err := q.Get(ctx, &alreadyQueued, `SELECT EXISTS (SELECT 1 FROM agent_pr_events
+				WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review'
+					AND created_at >= ? AND job_id IS NOT NULL)`,
+				pr.RepoID, pr.Number, headSHA, since); err != nil {
+				return err
+			}
+			if alreadyQueued {
+				continue
+			}
+		}
+		jobID, err := s.startAgentReview(ctx, q, p, is, reviewerMain, headSHA, branch, "The reviewer agent cannot start with current permissions; a manager needs to review it", "Ready for review")
+		if err != nil {
+			return err
+		}
+		if jobID == "" {
+			continue
+		}
+		if hasPR {
+			n, err := q.ExecN(ctx, `UPDATE agent_pr_events SET job_id = ?
+				WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND job_id IS NULL`,
+				jobID, pr.RepoID, pr.Number, headSHA)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				if err := q.Exec(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, job_id, created_at)
+					VALUES (?, ?, ?, ?, 'review', 'review', ?, ?)
+					ON CONFLICT (repo_id, pr_number, head_sha, kind, event_key) DO UPDATE
+					SET issue_id = excluded.issue_id, job_id = excluded.job_id, created_at = excluded.created_at`,
+					is.ID, pr.RepoID, pr.Number, headSHA, jobID, now); err != nil {
+					return err
+				}
+			}
+		}
+		if err := q.Exec(ctx, `UPDATE lead_stuck_events SET resolved_at = ? WHERE issue_id = ? AND cause = ? AND resolved_at IS NULL`,
+			now, is.ID, stuckCauseReviewLimit); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -723,8 +1006,7 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 		}
 		if in.Verdict == "changes" {
 			if rounds >= p.AgentsReviewRounds {
-				detail := fmt.Sprintf("Review limit reached (%d/%d rounds); waiting for a person", rounds, p.AgentsReviewRounds)
-				if err := s.waitForReviewPerson(ctx, q, p, is, authorMain, detail); err != nil {
+				if err := s.waitForReviewPerson(ctx, q, p, is, authorMain, reviewLimitMessage(rounds, p.AgentsReviewRounds)); err != nil {
 					return err
 				}
 			} else if authorMain != "" {

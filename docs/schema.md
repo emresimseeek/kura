@@ -315,7 +315,7 @@ Added in `0018_runners.sql`:
 
 | Table / Columns | Purpose |
 |---|---|
-| `projects.agents_reviewer_id`, `agents_reviewer_set_by`, `agents_review_rounds` | Configured human or agent reviewer, the manager who set it (re-checked with `mayStartAgentSetup` at each start), and round limit (`1..10`, default `3`). |
+| `projects.agents_reviewer_id`, `agents_reviewer_set_by`, `agents_review_rounds` | Configured human or agent reviewer, the manager who set it (re-checked with `mayStartAgentSetup` at each start), and round limit for `changes` verdicts (`1..10`, default `3`). |
 | `issue_reviews` | `id`, `issue_id`, `reviewer_id`, `author_id`, `job_id`, `head_sha`, `verdict` (`ok`, `changes`), `findings` (JSON), `comment_id`, `created_at`. |
 | `error_sources` | `id`, `project_id`, `name`, `token_hash` (unique SHA-256 of `kura_err_...`), `token_prefix`, `enabled`, `max_per_hour` (`1..100`, default `10`), `dropped_count`, `dropped_since`, `created_by`, `created_at`, `last_used_at`. |
 | `error_issues` | `issue_id` (PK), `project_id`, `source_id`, `fingerprint`, `level` (`error`, `warning`), `count`, `first_at`, `last_at`, `version` (default `''`, added in `0069_self_errors.sql`, add-only). Unique `(project_id, fingerprint)`. Internal self-reported errors use a hidden `error_sources` row per receiving project (`token_prefix = ''`, `token_hash = 'self:' \|\| project_id`, `max_per_hour = 10`). |
