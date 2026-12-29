@@ -557,6 +557,7 @@ export const issues: Translation<typeof english> = {
   "history.through.api": "{name} (API üzerinden)",
   "history.through.mcp": "{name} (MCP üzerinden)",
   "history.through.import": "{name} (içe aktarma ile)",
+  "history.automation": '"{name}" otomasyonu',
   "history.deletedValue": "silinmiş",
   "history.otherIssue": "başka bir issue",
   "history.on": "açık",

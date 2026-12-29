@@ -600,6 +600,7 @@ export const issues = {
   "history.through.api": "{name}, through the API,",
   "history.through.mcp": "{name}, through MCP,",
   "history.through.import": "{name}, through an import,",
+  "history.automation": 'Automation "{name}"',
   "history.deletedValue": "deleted",
   "history.otherIssue": "another issue",
   "history.on": "on",

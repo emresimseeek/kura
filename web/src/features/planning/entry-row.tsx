@@ -1,13 +1,15 @@
 import { Link } from "@tanstack/react-router";
-import { FileText, SquareCheck, Tag } from "lucide-react";
+import { FileText, SquareCheck, Tag, Zap } from "lucide-react";
+import { useProjects } from "@/api/projects";
 import type { ActivityEntry, Person } from "@/api/types";
 import { innerRowClass, rowClass } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { UserAvatar } from "@/components/user-avatar";
 import { openIssue } from "@/features/issues";
+import { useWorkspace } from "@/features/shell";
 import { cn } from "@/lib/utils";
 
-/** One thing that happened, which opens the issue or page. */
+/** One thing that happened, which opens the issue, page, or automation settings. */
 export function EntryRow({
   entry,
   actor,
@@ -20,16 +22,32 @@ export function EntryRow({
   /** In a section, whose edges it shares. Otherwise it is as wide as the screen. */
   inner?: boolean;
 }) {
+  const workspace = useWorkspace();
+  const projects = useProjects(workspace.id, { archived: true }).data;
   const { event } = entry;
   const className = cn(inner ? innerRowClass : rowClass, "py-2");
   const isReleaseTag =
     !event.page_id &&
     !event.issue_id &&
     (event.kind === "release.tagged" || event.kind.startsWith("release.tag_"));
-  const Icon = event.page_id ? FileText : isReleaseTag ? Tag : SquareCheck;
+  const isAutomation = Boolean(event.automation) || event.kind.startsWith("automation.");
+  const automationProject =
+    !event.page_id && !event.issue_id && event.kind.startsWith("automation.") && event.project_id
+      ? projects?.find((project) => project.id === event.project_id)
+      : undefined;
+  const Icon = event.page_id ? FileText : isReleaseTag ? Tag : isAutomation ? Zap : SquareCheck;
   const content = (
     <>
-      <UserAvatar user={actor} size="sm" decorative />
+      {isAutomation ? (
+        <span
+          aria-hidden="true"
+          className="flex size-5 shrink-0 items-center justify-center rounded-full border text-muted-foreground"
+        >
+          <Zap className="size-[65%]" />
+        </span>
+      ) : (
+        <UserAvatar user={actor} size="sm" decorative />
+      )}
       <span className="min-w-0 flex-1">
         <span className="block truncate">{text}</span>
         <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs">
@@ -48,6 +66,17 @@ export function EntryRow({
   if (event.page_id) {
     return (
       <Link to="/p/$id" params={{ id: event.page_id }} className={className}>
+        {content}
+      </Link>
+    );
+  }
+  if (automationProject) {
+    return (
+      <Link
+        to="/settings/w/$slug/p/$projectKey/automations"
+        params={{ slug: workspace.slug, projectKey: automationProject.key }}
+        className={className}
+      >
         {content}
       </Link>
     );

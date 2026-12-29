@@ -1679,6 +1679,8 @@ export interface HistoryEvent {
   old_value: string | null;
   new_value: string | null;
   created_at: number;
+  /** Name of the automation that made the change; actor_id is whose rights it used. */
+  automation?: string;
 }
 
 // Planning
@@ -3893,4 +3895,141 @@ export interface ConversationMessagesPage {
 export interface ShortLink {
   code: string;
   url: string;
+}
+
+// Automations
+
+export type AutomationTriggerOn =
+  | "issue.created"
+  | "issue.changed"
+  | "issue.resolved"
+  | "issue.reopened"
+  | "comment.created"
+  | "issue.overdue"
+  | "pull.merged"
+  | "pull.failed"
+  | "release.released"
+  | "schedule";
+
+export type AutomationTriggerBy = "people" | "agents";
+
+export interface AutomationTrigger {
+  on: AutomationTriggerOn;
+  field?: string;
+  from?: string[];
+  to?: string[];
+  by?: AutomationTriggerBy;
+  every?: string;
+  time?: string;
+  date?: string;
+}
+
+export type AutomationAction =
+  | {
+      do: "set";
+      status_id?: string;
+      type_id?: string;
+      priority?: string;
+      assignee_id?: string;
+      sprint_id?: string;
+      add_label_ids?: string[];
+      remove_label_ids?: string[];
+      due_in_days?: number;
+    }
+  | { do: "comment"; text: string }
+  | {
+      do: "create_issue";
+      title: string;
+      description?: string;
+      child?: boolean;
+      status_id?: string;
+      type_id?: string;
+      priority?: string;
+      assignee_id?: string;
+      sprint_id?: string;
+      add_label_ids?: string[];
+      due_in_days?: number;
+    }
+  | { do: "link"; kind: IssueLinkKind; issue_id: string }
+  | { do: "notify"; to: string[]; text: string }
+  | { do: "start_agent"; agent_id: string; text?: string };
+
+export type AutomationActionKind = AutomationAction["do"];
+
+export interface Automation {
+  id: string;
+  project_id: string;
+  name: string;
+  enabled: boolean;
+  trigger: AutomationTrigger;
+  condition: Record<string, string>;
+  actions: AutomationAction[];
+  after_rules: boolean;
+  max_per_hour: number;
+  runs_as: string | null;
+  created_by: string | null;
+  off_reason: string | null;
+  failures: number;
+  next_run_at: number | null;
+  last_run_at: number | null;
+  revision: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AutomationInput {
+  name?: string;
+  enabled?: boolean;
+  trigger?: AutomationTrigger;
+  condition?: Record<string, string>;
+  actions?: AutomationAction[];
+  after_rules?: boolean;
+  max_per_hour?: number;
+  revision?: number;
+}
+
+export interface AutomationTryInput extends AutomationInput {
+  automation_id?: string;
+}
+
+export type AutomationRunState = "queued" | "done" | "skipped" | "failed";
+
+export interface AutomationRunStep {
+  do: string;
+  note: string;
+  issue_id?: string;
+}
+
+export interface AutomationRun {
+  id: string;
+  automation_id: string;
+  issue_id: string | null;
+  issue_key?: string;
+  title?: string;
+  state: AutomationRunState;
+  reason: string;
+  steps: AutomationRunStep[];
+  on: string;
+  field?: string;
+  actor_id: string | null;
+  more?: number;
+  depth: number;
+  created_at: number;
+  ended_at: number | null;
+}
+
+export interface AutomationTrialIssue {
+  issue_id: string;
+  key: string;
+  title: string;
+  at: number;
+}
+
+export interface AutomationTrial {
+  days: number;
+  matched: number;
+  runs: number;
+  issues: AutomationTrialIssue[];
+  partly: boolean;
+  note?: string;
 }
