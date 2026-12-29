@@ -1743,7 +1743,14 @@ func (s *Service) MessageJob(ctx context.Context, a Actor, id string, body strin
 		if err := s.publishJobTarget(ctx, q, target.ID, target.IssueID, target.TalkID, target.ProjectID, "job.changed", nil); err != nil {
 			return err
 		}
-		if !isWaitDetailText(target.Detail) {
+		if talkID == "" && target.State == jobQueued && target.HandedAt == nil && target.Detail == waitBlocker {
+			if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
+				return err
+			}
+			if target, err = loadJob(ctx, q, target.ID); err != nil {
+				return err
+			}
+		} else if !isWaitDetailText(target.Detail) {
 			s.wakeRunners(q, deref(target.RunnerID))
 		}
 		single := []AgentJob{target}
@@ -3361,10 +3368,10 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 				AND (j.talk_id IS NOT NULL OR (
 					st.category <> 'backlog'
 					AND (j.ignores_blockers
-						OR j.reason IN ('review', 'merge', 'review_changes', 'ci', 'conflict', 'pr_comment')
+						OR j.reason IN (`+noBlockerWaitReasonsSQL+`)
 						OR EXISTS (SELECT 1 FROM agent_job_inputs inp
 							WHERE inp.job_id = j.id AND inp.delivered_at IS NULL
-								AND inp.kind IN ('review', 'review_changes', 'ci', 'conflict', 'pr_comment'))
+								AND inp.kind IN (`+noBlockerInputKindsSQL+`))
 						OR NOT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
 							WHERE l.target_id = j.issue_id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL
 								AND NOT (
@@ -4014,7 +4021,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		)
 		if !isTalk {
 			issueK = issueKey(p.Key, is.Number)
-			skipBlockers, err := jobIgnoresBlockers(ctx, q, j.ID, j.Reason, j.IgnoresBlockers)
+			skipBlockers, err := jobSkipsStackBase(ctx, q, j.ID, j.Reason, j.IgnoresBlockers)
 			if err != nil {
 				return err
 			}
@@ -5408,7 +5415,7 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 			reason = forcedReason
 		}
 	}
-	nextIgnoresBlockers := isNoBlockerWaitReason(reason)
+	nextIgnoresBlockers := isNoStackBaseReason(reason)
 	nextID := store.NewID()
 	var waitDetail string
 	if ended.IssueID != nil {
@@ -5785,7 +5792,13 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 				if err := s.publishJob(ctx, q, open[0].ID, is.ID, proj.ID, "job.changed", nil); err != nil {
 					return err
 				}
-				s.wakeRunners(q, deref(open[0].RunnerID))
+				if isNoBlockerWaitReason(reason) && open[0].State == jobQueued && open[0].HandedAt == nil && open[0].Detail == waitBlocker {
+					if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
+						return err
+					}
+				} else {
+					s.wakeRunners(q, deref(open[0].RunnerID))
+				}
 				continue
 			}
 			jobID := store.NewID()
@@ -6703,22 +6716,67 @@ func isWaitDetailText(detail string) bool {
 	return oneOf(detail, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner)
 }
 
+func sqlStringLiterals(items []string) string {
+	quoted := make([]string, len(items))
+	for i, item := range items {
+		quoted[i] = "'" + item + "'"
+	}
+	return strings.Join(quoted, ", ")
+}
+
+var (
+	// noStackBaseReasons are pull-request and review job reasons that ignore blockers
+	// and must not adopt a blocker branch as a new stack base.
+	noStackBaseReasons = []string{jobReasonReview, jobReasonMerge, jobReasonReviewChanges, "ci", "conflict", jobReasonPRComment}
+	// noStackBaseInputKinds are undelivered input kinds corresponding to noStackBaseReasons.
+	noStackBaseInputKinds = []string{jobReasonReview, jobReasonReviewChanges, "ci", "conflict", jobReasonPRComment}
+	// messageNoBlockerReasons are message and reply reasons that do not wait for blockers
+	// while still keeping a ready blocker stack base.
+	messageNoBlockerReasons = []string{"agent_message", "message", "mentioned", "answered"}
+
+	noBlockerWaitReasons = slices.Concat(noStackBaseReasons, messageNoBlockerReasons)
+	noBlockerInputKinds  = slices.Concat(noStackBaseInputKinds, messageNoBlockerReasons)
+
+	noBlockerWaitReasonsSQL    = sqlStringLiterals(noBlockerWaitReasons)
+	noBlockerInputKindsSQL     = sqlStringLiterals(noBlockerInputKinds)
+	noStackBaseInputKindsSQL   = sqlStringLiterals(noStackBaseInputKinds)
+	messageNoBlockerReasonsSQL = sqlStringLiterals(messageNoBlockerReasons)
+)
+
 func isNoBlockerWaitReason(reason string) bool {
-	return oneOf(reason, jobReasonReview, jobReasonMerge, jobReasonReviewChanges, "ci", "conflict", jobReasonPRComment)
+	return slices.Contains(noBlockerWaitReasons, reason)
+}
+
+func isNoStackBaseReason(reason string) bool {
+	return slices.Contains(noStackBaseReasons, reason)
+}
+
+func isMessageNoBlockerReason(reason string) bool {
+	return slices.Contains(messageNoBlockerReasons, reason)
+}
+
+func hasUndeliveredInputKind(ctx context.Context, q *store.Q, jobID, kindsSQL string) (bool, error) {
+	if jobID == "" {
+		return false, nil
+	}
+	var has bool
+	err := q.Get(ctx, &has, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs
+		WHERE job_id = ? AND delivered_at IS NULL AND kind IN (`+kindsSQL+`))`, jobID)
+	return has, err
 }
 
 func jobIgnoresBlockers(ctx context.Context, q *store.Q, jobID, reason string, ignoresBlockers bool) (bool, error) {
 	if ignoresBlockers || isNoBlockerWaitReason(reason) {
 		return true, nil
 	}
-	if jobID == "" {
-		return false, nil
+	return hasUndeliveredInputKind(ctx, q, jobID, noBlockerInputKindsSQL)
+}
+
+func jobSkipsStackBase(ctx context.Context, q *store.Q, jobID, reason string, ignoresBlockers bool) (bool, error) {
+	if ignoresBlockers || isNoStackBaseReason(reason) {
+		return true, nil
 	}
-	var has bool
-	err := q.Get(ctx, &has, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs
-		WHERE job_id = ? AND delivered_at IS NULL AND kind IN (?, ?, 'ci', 'conflict', ?))`,
-		jobID, jobReasonReview, jobReasonReviewChanges, jobReasonPRComment)
-	return has, err
+	return hasUndeliveredInputKind(ctx, q, jobID, noStackBaseInputKindsSQL)
 }
 
 // jobWaitReasonFor returns why a queued job for issueID must wait, or "" if it may start.

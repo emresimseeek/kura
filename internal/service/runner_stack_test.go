@@ -1380,3 +1380,96 @@ func TestBlockerMergedPRsAndReasonExemptions(t *testing.T) {
 		_ = doneStatus
 	})
 }
+
+func TestMessageAgentKeepsReadyStackBase(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("StackMsgBox", worksForMembers)
+		e.clock = fake.Now
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsStack: ptr(true)}))(t)
+
+		repo := fake.NewRepo("nova-works/stackmsg", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, _, _ = e.connected(app, instID, repo)
+
+		top := f.bot
+		worker := e.runnerAgent(e.owner, "StackWorker")
+		must(e.SetAgentSetup(ctx, e.owner, top.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 2, Enabled: true,
+		}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 2, Enabled: true,
+		}))(t)
+		nTop := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: top.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: worker.UserID, ParentID: &nTop.ID}))(t)
+
+		// Create blocker issue with an open green PR ready to stack on.
+		blocker := e.issue("Stack blocker PR", IssueInput{AssigneeID: &worker.UserID})
+		rjB := f.handoffOne("inst-stack-1")
+		repo.Branch(rjB.Repo.Branch, "main")
+		hB := repo.Commit(rjB.Repo.Branch, "bot", "blocker work")
+		must(e.RunnerPullRequest(ctx, f.ra, rjB.ID, RunnerPullRequestInput{
+			Attempt: rjB.Attempt, Branch: rjB.Repo.Branch, Head: hB, Title: blocker.Key + " Blocker", Body: "Ready",
+		}))(t)
+		sB := repo.AddCheckSuite(hB, "completed", "success")
+		repo.AddCheckRun(sB, "ci", "completed", "success", "")
+		repo.Build(hB, "SUCCESS")
+		e.ok(e.RunnerEnd(ctx, f.ra, rjB.ID, RunnerEndInput{Attempt: rjB.Attempt, Outcome: "done"}))
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+
+		topKey, _ := activeJobActor(t, e, f, top, e.p.ID)
+		target := e.issue("Stacked msg target", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", target.ID))(t)
+
+		// Direct agent_message job keeps the ready blocker stack base and old-runner guard.
+		msgRes := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: target.ID, Text: "Ready to stack?"}))(t)
+		if !msgRes.Queued {
+			t.Fatalf("expected queued message job, got %+v", msgRes)
+		}
+		jobRow := must(e.Job(ctx, e.owner, msgRes.JobID))(t)
+		proj := must(e.Project(ctx, e.owner, e.p.ID))(t).Project
+		if oldWait, err := oldRunnerWait(ctx, e.DB.Q(), proj, jobRow); err != nil || oldWait != waitOldRunner {
+			t.Fatalf("expected oldRunnerWait=%q for stacked agent_message, got %q err=%v", waitOldRunner, oldWait, err)
+		}
+		var topRunning []RunnerRunningRef
+		e.ok(e.DB.Q().Select(ctx, &topRunning, `SELECT id AS job, attempt FROM agent_jobs
+			WHERE runner_id = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)) ORDER BY id`, f.runner.ID))
+		polled := f.poll("inst-collab", topRunning, 4)
+		var rjMsg *RunnerJob
+		for i := range polled.Jobs {
+			if polled.Jobs[i].ID == msgRes.JobID {
+				rjMsg = &polled.Jobs[i]
+			}
+		}
+		if rjMsg == nil || rjMsg.Repo == nil || rjMsg.Repo.BaseBranch != rjB.Repo.Branch {
+			t.Fatalf("expected agent_message job to keep stack base %s, got %+v", rjB.Repo.Branch, rjMsg)
+		}
+		// End without acking the agent_message input -> followUpJob creates a new agent_message job
+		// with ignores_blockers=false that also keeps the ready blocker stack base.
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMsg.ID, RunnerEndInput{Attempt: rjMsg.Attempt, Outcome: "done"}))
+		var follow struct {
+			ID              string `db:"id"`
+			Reason          string `db:"reason"`
+			IgnoresBlockers bool   `db:"ignores_blockers"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &follow, `SELECT id, reason, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, target.ID))
+		if follow.Reason != "agent_message" || follow.IgnoresBlockers {
+			t.Fatalf("expected follow-up agent_message with ignores_blockers=false, got %+v", follow)
+		}
+		polled2 := f.poll("inst-collab", topRunning, 4)
+		var rjFollow *RunnerJob
+		for i := range polled2.Jobs {
+			if polled2.Jobs[i].ID == follow.ID {
+				rjFollow = &polled2.Jobs[i]
+			}
+		}
+		if rjFollow == nil || rjFollow.Repo == nil || rjFollow.Repo.BaseBranch != rjB.Repo.Branch {
+			t.Fatalf("expected follow-up agent_message job to keep stack base %s, got %+v", rjB.Repo.Branch, rjFollow)
+		}
+	})
+}

@@ -712,6 +712,14 @@ func composeJobPrompt(ctx context.Context, q *store.Q, j AgentJob, is Issue, p P
 	taskB := strings.Builder{}
 	taskB.WriteString(composeTaskPromptFor(issueK, is.Title, j.Reason, hasRepo, outsideSource))
 	if !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
+		if blockedLine, bErr := blockedMessagePromptLine(ctx, q, j, is.ID); bErr != nil {
+			return "", stats, bErr
+		} else if blockedLine != "" {
+			taskB.WriteByte('\n')
+			taskB.WriteString(blockedLine)
+		}
+	}
+	if !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
 		var buildReady bool
 		if p.AgentsBuild {
 			buildReady, err = runnerBuildReady(ctx, q, j.RunnerID)
@@ -904,6 +912,34 @@ func fenceUntrustedBlockBounded(name, what, text string, maxBytes int) string {
 		return formatUntrustedBlock(tag, what, "")
 	}
 	return formatUntrustedBlock(tag, what, truncateUTF8(text, maxBytes-overhead))
+}
+
+func blockedMessagePromptLine(ctx context.Context, q *store.Q, j AgentJob, issueID string) (string, error) {
+	if !isMessageNoBlockerReason(j.Reason) {
+		hasMsgInput, err := hasUndeliveredInputKind(ctx, q, j.ID, messageNoBlockerReasonsSQL)
+		if err != nil || !hasMsgInput {
+			return "", err
+		}
+	}
+	_, ready, _, err := stackBlockerFor(ctx, q, issueID)
+	if err != nil || ready {
+		return "", err
+	}
+	blockers, err := openBlockersWithMeta(ctx, q, issueID, 0)
+	if err != nil || len(blockers) == 0 {
+		return "", err
+	}
+	const maxListed = 10
+	listed := min(len(blockers), maxListed)
+	keys := make([]string, listed)
+	for i := range listed {
+		keys[i] = blockers[i].Key
+	}
+	summary := strings.Join(keys, ", ")
+	if extra := len(blockers) - listed; extra > 0 {
+		summary += fmt.Sprintf(" and %d more", extra)
+	}
+	return fmt.Sprintf("This issue is still blocked by %s. Answer or handle the message, question, or mention, and do not begin the blocked work itself.", summary), nil
 }
 
 func composeTaskPrompt(issueKey, title, reason string) string {

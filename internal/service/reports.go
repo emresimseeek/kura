@@ -1131,7 +1131,13 @@ func (s *Service) AnswerReport(ctx context.Context, a Actor, number int64, answe
 					if err := s.publishJob(issueCtx, q, open[0].ID, is.ID, p.ID, "job.changed", nil); err != nil {
 						return err
 					}
-					s.wakeRunners(q, deref(open[0].RunnerID))
+					if open[0].State == jobQueued && open[0].HandedAt == nil && open[0].Detail == waitBlocker {
+						if err := s.refreshJobWait(issueCtx, q, is.ID); err != nil {
+							return err
+						}
+					} else {
+						s.wakeRunners(q, deref(open[0].RunnerID))
+					}
 				} else {
 					owner, oErr := agentOwner(issueCtx, q, agentID)
 					var runnerOwner string

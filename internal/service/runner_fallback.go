@@ -247,7 +247,7 @@ const limitReason = `CASE WHEN reason IN ('review', 'merge') THEN reason ELSE 'l
 const resumeReason = `CASE WHEN reason IN ('review', 'merge') THEN reason ELSE 'resume' END`
 
 // keepIgnoresBlockers preserves blocker exemptions across reason rewrites.
-const keepIgnoresBlockers = `(ignores_blockers OR reason IN ('review', 'merge', 'review_changes', 'ci', 'conflict', 'pr_comment'))`
+var keepIgnoresBlockers = `(ignores_blockers OR reason IN (` + noBlockerWaitReasonsSQL + `))`
 
 // chooseJobProgram decides with which program and model a job is handed out. A job keeps
 // the second choice once it has taken it, and leaves it only when that one is not
