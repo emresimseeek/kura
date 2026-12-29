@@ -1545,6 +1545,10 @@ export function InstanceSkeleton() {
           label={t("settings.instance.versionCheck")}
           description={t("settings.instance.versionCheckHint")}
         />
+        <ChoiceFieldSkeleton
+          label={t("settings.instance.reportsProject")}
+          description={t("settings.instance.reportsProjectHint")}
+        />
       </FieldGroup>
       <div>
         <Button inert>{t("settings.instance.save")}</Button>

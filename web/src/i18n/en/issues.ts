@@ -762,4 +762,7 @@ export const issues = {
   "link.descriptionCut": "The description was cut after {count} characters.",
   "link.unseen": "The description also holds text that is not shown: {text}",
   "filter.finished": "Finished",
+  "report.by": "Reported by {name}",
+  "report.kind.missing": "Missing",
+  "report.kind.broken": "Broken",
 } as const;

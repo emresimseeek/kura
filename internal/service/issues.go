@@ -131,6 +131,8 @@ type IssueDetail struct {
 	// GitHub is where the issue came from.
 	GitHub  *IssueGitHub `json:"github" doc:"The issue at GitHub that this one follows. null for one that was made here"`
 	Outside bool         `json:"outside" doc:"Somebody without write rights at GitHub wrote this issue, or the one that it is a copy of"`
+	// Report is who sent a report and when, only for non-confined readers of the receiving project.
+	Report *IssueReport `json:"report" doc:"Who sent this report to Kura and when, for non-confined readers of the receiving project. null otherwise"`
 	// TakenFrom is who had the issue until this change took it from them.
 	TakenFrom string `json:"-"`
 	// AssignedBy names who assigned the issue to the calling agent when that is
@@ -513,6 +515,11 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 	}
 	if d.GitHub, err = issueGitHub(ctx, q, is.ID, a.Person() == nil && acc.Level >= canWrite); err != nil {
 		return d, err
+	}
+	if !a.outsideConfined() {
+		if d.Report, err = issueReport(ctx, q, is.ID); err != nil {
+			return d, err
+		}
 	}
 	if err := q.Select(ctx, &d.ReleaseIDs, `SELECT release_id FROM issue_releases WHERE issue_id = ? AND kind = 'fixes' ORDER BY release_id`, is.ID); err != nil {
 		return d, err

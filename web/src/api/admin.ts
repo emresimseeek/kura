@@ -34,7 +34,8 @@ export const useAdminSettings = () => useGet<AdminSettings>(keys.adminSettings, 
 
 export function useSaveAdminSettings() {
   return useAction(
-    (input: Partial<AdminSettings>) => api.patch("/admin/settings", input),
+    (input: Partial<Omit<AdminSettings, "reports_enabled" | "reports_reason">>) =>
+      api.patch<AdminSettings>("/admin/settings", input),
     [keys.adminSettings, keys.instance, keys.adminSystem],
   );
 }

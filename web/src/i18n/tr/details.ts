@@ -734,6 +734,12 @@ export const details: Record<string, string> = {
   "The path is too long": "Yol çok uzun",
   "Use a path of this Kura": "Bu Kura'ya ait bir yol kullan",
   "kind must be missing or broken": "kind, missing ya da broken olmalı",
+  "The receiving project was deleted": "Raporların gideceği proje silindi",
+  "The receiving project is archived": "Raporların gideceği proje arşivlendi",
+  "The person who chose the receiving project left or was disabled":
+    "Raporların gideceği projeyi seçen kişi ayrıldı ya da devre dışı bırakıldı",
+  "The person who chose the receiving project no longer has write access to it":
+    "Raporların gideceği projeyi seçen kişinin artık yazma yetkisi yok",
   "kind must be declined or exists": "kind, declined ya da exists olmalı",
   "Report number must be positive": "Rapor numarası pozitif olmalı",
 };

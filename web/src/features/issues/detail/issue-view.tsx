@@ -21,6 +21,7 @@ import { SurfaceContext } from "./parts";
 import { DecidedPlan } from "./plan";
 import { Properties } from "./properties";
 import { PastQuestion } from "./question";
+import { ReportLine } from "./report-line";
 import { Runs } from "./runs";
 import {
   useFilesPart,
@@ -166,6 +167,7 @@ function Rest({
   return (
     <>
       <div data-print-block="" className="grid grid-cols-1 gap-3">
+        <ReportLine issue={issue} />
         <GitHubLine issue={issue} editable={editable} />
         <DescriptionField
           issue={issue}

@@ -23,6 +23,7 @@ export const instance: Instance = {
   email: false,
   max_upload_bytes: 25 * 1024 * 1024,
   version: "0.1.0",
+  reports_enabled: false,
   build: "",
 };
 
@@ -291,6 +292,7 @@ export function makeDetail(values: Partial<IssueDetail> = {}): IssueDetail {
     stop: null,
     github: null,
     outside: false,
+    report: null,
     review: null,
     error: null,
     ...values,

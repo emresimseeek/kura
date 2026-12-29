@@ -1,10 +1,15 @@
+import { useQueries } from "@tanstack/react-query";
 import { useState } from "react";
 import { useAdminSettings, useSaveAdminSettings } from "@/api/admin";
 import { useInstance, useProviderText } from "@/api/instance";
+import { canWriteProject, projectsQuery } from "@/api/projects";
 import type { AdminSettings, WorkspaceCreation } from "@/api/types";
+import { useWorkspaces } from "@/api/workspaces";
+import { FormError } from "@/components/error-state";
 import { TextField } from "@/components/text-field";
+import { Button } from "@/components/ui/button";
 import { FieldGroup } from "@/components/ui/field";
-import { t } from "@/i18n";
+import { t, translateDetail } from "@/i18n";
 import { CheckRow, Form, SelectField } from "../components/form";
 import { Loaded } from "../components/layout";
 import { SettingsPage } from "../settings-page";
@@ -23,20 +28,96 @@ export default function AdminSettingsRoute() {
 
 function Fields({ settings }: { settings: AdminSettings }) {
   const save = useSaveAdminSettings();
+  const reenable = useSaveAdminSettings();
   const email = useInstance().data?.email ?? false;
   const textOf = useProviderText();
+  const workspaces = useWorkspaces().data ?? [];
+  const projectLists = useQueries({
+    queries: workspaces.map((workspace) => projectsQuery(workspace.id)),
+  });
+  const [base, setBase] = useState(settings);
   const [draft, setDraft] = useState(settings);
   const change = (next: Partial<AdminSettings>) => {
     save.reset();
+    reenable.reset();
     setDraft({ ...draft, ...next });
+  };
+
+  const projectOptions = [{ value: "", label: t("settings.instance.reportsNone") }];
+  const seenProjects = new Set<string>();
+  workspaces.forEach((workspace, index) => {
+    for (const project of projectLists[index]?.data ?? []) {
+      if (!canWriteProject(project)) continue;
+      seenProjects.add(project.id);
+      const name = `${project.name} (${project.key})`;
+      projectOptions.push({
+        value: project.id,
+        label: workspaces.length > 1 ? `${workspace.name} / ${name}` : name,
+      });
+    }
+  });
+  if (draft.reports_project_id && !seenProjects.has(draft.reports_project_id)) {
+    const isCurrentOff =
+      draft.reports_project_id === base.reports_project_id && !base.reports_enabled;
+    projectOptions.push({
+      value: draft.reports_project_id,
+      label: t(
+        isCurrentOff ? "settings.instance.reportsCurrentOff" : "settings.instance.reportsCurrent",
+      ),
+    });
+  }
+
+  const isUnchangedOff =
+    draft.reports_project_id === base.reports_project_id &&
+    base.reports_project_id !== "" &&
+    !base.reports_enabled;
+  const reportsReason =
+    isUnchangedOff && base.reports_reason
+      ? (translateDetail(base.reports_reason) ?? base.reports_reason)
+      : undefined;
+  const canReenableReports = isUnchangedOff && seenProjects.has(base.reports_project_id);
+
+  const reenableReports = async () => {
+    save.reset();
+    try {
+      const saved = await reenable.mutateAsync({
+        reports_project_id: base.reports_project_id,
+      });
+      const nextReports = {
+        reports_project_id: saved.reports_project_id,
+        reports_enabled: saved.reports_enabled,
+        reports_reason: saved.reports_reason,
+      };
+      setBase((prev) => ({ ...prev, ...nextReports }));
+      setDraft((prev) => ({ ...prev, ...nextReports }));
+    } catch {
+      // FormError shows the failure beside the button.
+    }
+  };
+
+  const submit = async () => {
+    reenable.reset();
+    const {
+      reports_enabled: _enabled,
+      reports_reason: _reason,
+      reports_project_id,
+      ...rest
+    } = draft;
+    const saved = await save.mutateAsync({
+      ...rest,
+      ...(reports_project_id !== base.reports_project_id ? { reports_project_id } : {}),
+    });
+    setBase(saved);
+    setDraft(saved);
   };
 
   return (
     <Form
       inline
-      onSubmit={() => save.mutateAsync(draft)}
+      onSubmit={submit}
       submitLabel={t("settings.instance.save")}
       pending={save.isPending}
+      disabled={reenable.isPending}
       error={save.error}
     >
       <FieldGroup>
@@ -100,6 +181,42 @@ function Fields({ settings }: { settings: AdminSettings }) {
           checked={draft.version_check}
           onChange={(version_check) => change({ version_check })}
         />
+        <div className="grid gap-2">
+          <SelectField
+            label={t("settings.instance.reportsProject")}
+            description={
+              <>
+                {t("settings.instance.reportsProjectHint")}
+                {reportsReason && (
+                  <span className="mt-1 block text-destructive">{reportsReason}</span>
+                )}
+              </>
+            }
+            value={draft.reports_project_id}
+            options={projectOptions}
+            onChange={(value) => change({ reports_project_id: value })}
+          />
+          {canReenableReports && (
+            <div className="flex flex-col items-start gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                pending={reenable.isPending}
+                disabled={save.isPending}
+                onClick={() => void reenableReports()}
+              >
+                {t("settings.instance.reportsReenable")}
+              </Button>
+              <FormError error={reenable.error} />
+            </div>
+          )}
+          {reenable.isSuccess && base.reports_enabled && (
+            <p role="status" className="text-muted-foreground text-sm">
+              {t("settings.instance.reportsReenabled")}
+            </p>
+          )}
+        </div>
       </FieldGroup>
       {save.isSuccess && <p role="status">{t("settings.saved")}</p>}
     </Form>

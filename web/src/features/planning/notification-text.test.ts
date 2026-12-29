@@ -376,3 +376,109 @@ describe("question and agent message notices", () => {
     expect(notificationText(issueQuiet)).toBe("agent'ından ses çıkmıyor");
   });
 });
+
+describe("report notices", () => {
+  it("formats all five report notice titles and details in English and Turkish", () => {
+    const takenUpDetails = {
+      code: "R-1",
+      title: "Slow search",
+      state: "in_progress" as const,
+    };
+    const questionDetails = {
+      code: "R-2",
+      title: "Filter resets on reload",
+      state: "in_progress" as const,
+      question: "Which filter was selected?",
+    };
+    const declinedDetails = {
+      code: "R-3",
+      title: "Sync with another app",
+      state: "declined" as const,
+      decline_kind: "declined" as const,
+      reason: "Belongs elsewhere.",
+    };
+    const reopenedDetails = {
+      code: "R-3",
+      title: "Sync with another app",
+      state: "received" as const,
+    };
+    const releasedDetails = {
+      code: "R-4",
+      title: "Add CSV export",
+      state: "released" as const,
+      version: "2.5.8",
+    };
+
+    setLocale("en");
+    expect(notificationTitle(makeNotice("report.taken_up", takenUpDetails))).toBe(
+      "Your report was taken up",
+    );
+    expect(noticeText(takenUpDetails, "report.taken_up")).toBe("R-1 · Slow search");
+
+    expect(notificationTitle(makeNotice("report.question", questionDetails))).toBe(
+      "There is a question about your report",
+    );
+    expect(noticeText(questionDetails, "report.question")).toBe("R-2 · Filter resets on reload");
+
+    expect(notificationTitle(makeNotice("report.declined", declinedDetails))).toBe(
+      "Your report was declined",
+    );
+    expect(noticeText(declinedDetails, "report.declined")).toBe(
+      "R-3 · Sync with another app · Reason: Belongs elsewhere.",
+    );
+
+    expect(notificationTitle(makeNotice("report.reopened", reopenedDetails))).toBe(
+      "Your report is being looked at again",
+    );
+    expect(noticeText(reopenedDetails, "report.reopened")).toBe("R-3 · Sync with another app");
+
+    expect(notificationTitle(makeNotice("report.released", releasedDetails))).toBe(
+      "Your report was released",
+    );
+    expect(noticeText(releasedDetails, "report.released")).toBe(
+      "R-4 · Add CSV export · Released in 2.5.8",
+    );
+    // Does not fall through to the version notice text even if kind is omitted.
+    expect(noticeText(releasedDetails)).toBe("R-4 · Add CSV export · Released in 2.5.8");
+
+    setLocale("tr");
+    expect(notificationTitle(makeNotice("report.taken_up", takenUpDetails))).toBe(
+      "Raporun ele alındı",
+    );
+    expect(noticeText(takenUpDetails, "report.taken_up")).toBe("R-1 · Slow search");
+
+    expect(notificationTitle(makeNotice("report.question", questionDetails))).toBe(
+      "Raporunla ilgili bir soru var",
+    );
+    expect(noticeText(questionDetails, "report.question")).toBe("R-2 · Filter resets on reload");
+
+    expect(notificationTitle(makeNotice("report.declined", declinedDetails))).toBe(
+      "Raporun reddedildi",
+    );
+    expect(noticeText(declinedDetails, "report.declined")).toBe(
+      "R-3 · Sync with another app · Neden: Belongs elsewhere.",
+    );
+
+    expect(notificationTitle(makeNotice("report.reopened", reopenedDetails))).toBe(
+      "Raporuna yeniden bakılıyor",
+    );
+    expect(noticeText(reopenedDetails, "report.reopened")).toBe("R-3 · Sync with another app");
+
+    expect(notificationTitle(makeNotice("report.released", releasedDetails))).toBe(
+      "Raporun yayımlandı",
+    );
+    expect(noticeText(releasedDetails, "report.released")).toBe(
+      "R-4 · Add CSV export · 2.5.8 sürümünde çıktı",
+    );
+
+    const weirdDetails = {
+      name: "should-not-match",
+      workspace_id: "ws-1",
+      workspace: "Acme",
+    };
+    const weirdReport = makeNotice("report.question", weirdDetails);
+    expect(gitNotice(weirdReport)).toBeUndefined();
+    expect(runnerNotice(weirdReport)).toBeUndefined();
+    expect(noticeText(weirdDetails, "report.question")).toBe("");
+  });
+});

@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Notification } from "@/api/types";
 import {
@@ -85,6 +85,20 @@ function setupRoutes(notices: Notification[]) {
       name: "Ops",
     }),
     "GET /projects/project-gone": problem(404, "not_found"),
+    "GET /reports": [
+      {
+        number: 1,
+        code: "R-1",
+        kind: "broken",
+        title: "Filter resets on reload",
+        state: "in_progress",
+        reason: "",
+        version: "",
+        open_question: "Which filter was selected?",
+        created_at: now,
+        updated_at: now,
+      },
+    ],
     "GET /runners": [],
     "GET /me/notifications": {
       unread: notices.length,
@@ -171,6 +185,32 @@ describe("runner notices in Inbox and Home", () => {
 
     await user.click(await screen.findByRole("button", { name: /Disk space is low on a runner/ }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/settings/runners"));
+  });
+
+  it("opens the Report to Kura dialog for a non-admin clicking a report.question notice", async () => {
+    const user = userEvent.setup();
+    const notice = makeNotice("n-report-1", "report.question", {
+      code: "R-1",
+      title: "Filter resets on reload",
+      state: "in_progress",
+      question: "Which filter was selected?",
+    });
+    const calls = setupRoutes([notice]);
+    const { router } = renderApp("/w/acme/inbox");
+
+    await user.click(await screen.findByRole("button", { name: /Filter resets on reload/ }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Report to Kura" }));
+    expect(await dialog.findByText("Which filter was selected?")).toBeInTheDocument();
+    expect(dialog.getByLabelText("Your answer")).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/w/acme/inbox");
+    expect(
+      calls.some(
+        (call) =>
+          call.method === "POST" &&
+          call.path === "/me/notifications/read" &&
+          JSON.stringify(call.body) === JSON.stringify({ ids: [notice.id] }),
+      ),
+    ).toBe(true);
   });
 
   it("asks the server for unread and mentions when switching inbox views", async () => {

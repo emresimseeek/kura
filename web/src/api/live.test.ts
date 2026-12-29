@@ -135,17 +135,35 @@ describe("connectLive", () => {
     disconnect();
   });
 
-  it("loads the inbox again after a notification, which names its issue", async () => {
+  it("loads the inbox and own reports again after a notification", async () => {
     const calls = mockApi({});
     const client = new QueryClient();
     const inbox = keys.notificationList({});
     client.setQueryData(inbox, { items: [], unread: 0 });
+    client.setQueryData(keys.kuraReports, []);
     const disconnect = connectLive(client);
     sockets[0]?.onopen?.();
     const data = JSON.stringify({ kind: "notification", workspace_id: "w", issue_id: "i" });
     sockets[0]?.onmessage?.({ data });
     await vi.advanceTimersByTimeAsync(200);
     expect(client.getQueryState(inbox)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keys.kuraReports)?.isInvalidated).toBe(true);
+    expect(calls).toHaveLength(0);
+    disconnect();
+  });
+
+  it("refreshes own reports on a notification without workspace or issue", async () => {
+    const calls = mockApi({});
+    const client = new QueryClient();
+    const inbox = keys.notificationList({});
+    client.setQueryData(inbox, { items: [], unread: 0 });
+    client.setQueryData(keys.kuraReports, []);
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+    sockets[0]?.onmessage?.({ data: JSON.stringify({ kind: "notification" }) });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.getQueryState(inbox)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keys.kuraReports)?.isInvalidated).toBe(true);
     expect(calls).toHaveLength(0);
     disconnect();
   });
