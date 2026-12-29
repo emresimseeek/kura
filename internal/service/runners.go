@@ -6562,6 +6562,13 @@ func (s *Service) endJobRowKeep(ctx context.Context, q *store.Q, a Actor, j Agen
 		state, cutRunes(detail, 300), waitCause, keepInst, endedAt, j.ID); err != nil {
 		return err
 	}
+	if j.Reason == jobReasonMerge && state == jobStopped && a.Kind == "human" {
+		if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET stopped_by_person = TRUE, wake_due_at = NULL,
+			wake_kind = CASE WHEN wake_kind = 'release' THEN wake_kind ELSE '' END,
+			updated_at = ? WHERE job_id = ?`, s.clock().UnixMilli(), j.ID); err != nil {
+			return err
+		}
+	}
 	if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled, jobWaiting) {
 		if err := s.stopOpenJobBuilds(ctx, q, j, s.clock().UnixMilli()); err != nil {
 			return err

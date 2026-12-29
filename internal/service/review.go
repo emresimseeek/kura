@@ -1027,6 +1027,9 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 			return err
 		}
 		if in.Verdict == "changes" {
+			if err := clearActiveMergeHoldsForIssue(ctx, q, is.ID, now); err != nil {
+				return err
+			}
 			if rounds >= p.AgentsReviewRounds {
 				if err := s.waitForReviewPerson(ctx, q, p, is, authorMain, reviewLimitMessage(rounds, p.AgentsReviewRounds)); err != nil {
 					return err

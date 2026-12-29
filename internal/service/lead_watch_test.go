@@ -1882,7 +1882,7 @@ func TestLeadWatchReviewUnavailable(t *testing.T) {
 		e.sql(`INSERT INTO issue_reviews (id, issue_id, reviewer_id, author_id, head_sha, verdict, findings, created_at)
 			VALUES ('rev-stale-1', ?, ?, ?, ?, 'ok', '[]', ?)`, isReq.ID, revBot.UserID, coder.UserID, h1, fake.Now().UnixMilli())
 		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
-			return e.requeueStaleReviewOnce(ctx, q, proj, isReq.Issue, repoID, prReq.Number, h2, rjReq.Repo.Branch, "")
+			return e.requeueStaleReviewOnce(ctx, q, proj, isReq.Issue, repoID, prReq.Number, h2, rjReq.Repo.Branch, "", "")
 		}))
 		if reviewNotifs(isReq.ID) != 0 {
 			t.Fatalf("expected 0 manager notifications for requeue authored with lead, got %d", reviewNotifs(isReq.ID))

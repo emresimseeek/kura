@@ -1,0 +1,898 @@
+package service
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/github"
+)
+
+func TestMergeHoldReleaseLifecycle(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, _, ra, lead, worker, _, repoID, _, repo, _ := setupAutoMergeWorld(t, e)
+		reviewStatus := e.p.status("In Review")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights:     ptr(rightsFull),
+			AgentsMerge:      ptr(mergeTopAgent),
+			AgentsReviewerID: ptr(lead.AgentID),
+			AgentsLeadWatch:  ptr(false),
+		}))(t)
+
+		passCI := func(head string) int64 {
+			s := repo.AddCheckSuite(head, "completed", "success")
+			repo.AddCheckRun(s, "unit", "completed", "success", "https://github.com/check/1")
+			repo.Build(head, "SUCCESS")
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+			return s
+		}
+		readRepos := func() {
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		openApprovedPR := func(title string) (IssueDetail, int64, string) {
+			is := e.issue(title, IssueInput{AssigneeID: &worker.AgentID})
+			wj := handoffOneJob(t, e, ra, "inst-1")
+			if wj.Repo == nil {
+				t.Fatalf("expected repo job for %s, got job=%s reason=%s issue=%v", title, wj.ID, wj.Reason, wj.Issue)
+			}
+			repo.Branch(wj.Repo.Branch, "main")
+			head := repo.Commit(wj.Repo.Branch, "worker", title)
+			pr := must(e.RunnerPullRequest(ctx, ra, wj.ID, RunnerPullRequestInput{
+				Attempt: wj.Attempt, Branch: wj.Repo.Branch, Head: head, Commits: []string{head}, Title: title, Body: "Done",
+			}))(t)
+			repo.EditPull(pr.Number, title, "Done", false)
+			e.ok(e.RunnerEnd(ctx, ra, wj.ID, RunnerEndInput{Attempt: wj.Attempt, Outcome: "done"}))
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+			must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{Verdict: "ok"}))(t)
+			return is, pr.Number, head
+		}
+		// Refresh runner last_seen_at so lead eligibility stays green after fake clock advances.
+		keepRunnerOnline := func() {
+			e.sql(`UPDATE runners SET last_seen_at = ?`, fake.Now().UnixMilli())
+		}
+
+		planned := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.5.10")}))(t)
+		shipped := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.5.9"), State: ptr("released")}))(t)
+		archived := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.5.0"), State: ptr("archived")}))(t)
+
+		// Missing agent_merge_wakes row is refused with a clear message.
+		isNoWake, _, _ := openApprovedPR("No wake row")
+		must(e.PostTalkMessage(ctx, e.owner, e.p.ID, lead.AgentID, "check"))(t)
+		talkJob := handoffOneJob(t, e, ra, "inst-1")
+		talkPoll := must(e.PollRunner(ctx, ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Running: []RunnerRunningRef{{Job: talkJob.ID, Attempt: talkJob.Attempt}},
+		}))(t)
+		for _, g := range talkPoll.Inputs {
+			var ids []string
+			for _, it := range g.Items {
+				ids = append(ids, it.ID)
+			}
+			e.ok(e.RunnerInputs(ctx, ra, g.Job, RunnerInputsAck{Delivered: ids}))
+		}
+		talkActor := actorForJob(t, e, lead.AgentID, talkJob.ID)
+		_, noWakeErr := e.HoldIssuePullRequest(ctx, talkActor, isNoWake.ID, HoldMergeInput{WaitForRelease: planned.Name})
+		e.refused(noWakeErr, "wrong_state")
+		if !strings.Contains(noWakeErr.Error(), "No merge wake exists") {
+			t.Fatalf("expected clear missing-wake error, got %q", noWakeErr.Error())
+		}
+		e.ok(e.RunnerEnd(ctx, ra, talkJob.ID, RunnerEndInput{Attempt: talkJob.Attempt, Outcome: "done"}))
+
+		// 1. Hold for planned release -> ships while green -> new merge job for same head, auto_tries still 0.
+		isRel, prRel, headRel := openApprovedPR("Wait for 2.5.10")
+		passCI(headRel)
+		mj1 := handoffOneJob(t, e, ra, "inst-1")
+		if mj1.Reason != jobReasonMerge {
+			t.Fatalf("expected merge job, got %+v", mj1)
+		}
+		mj1Actor := actorForJob(t, e, lead.AgentID, mj1.ID)
+
+		// Reject already-released, archived, and unknown releases.
+		_, relErr := e.HoldIssuePullRequest(ctx, mj1Actor, isRel.ID, HoldMergeInput{WaitForRelease: shipped.Name})
+		e.refused(relErr, "wrong_state")
+		if !strings.Contains(relErr.Error(), "already out") {
+			t.Fatalf("expected already-out error, got %q", relErr.Error())
+		}
+		_, archErr := e.HoldIssuePullRequest(ctx, mj1Actor, isRel.ID, HoldMergeInput{WaitForRelease: archived.Name})
+		e.refused(archErr, "wrong_state")
+		if !strings.Contains(archErr.Error(), "archived") {
+			t.Fatalf("expected archived error, got %q", archErr.Error())
+		}
+		e.refused(skip(e.HoldIssuePullRequest(ctx, mj1Actor, isRel.ID, HoldMergeInput{WaitForRelease: "9.9.9"})), "invalid")
+
+		// Hold for planned release never merges.
+		holdRes := must(e.HoldIssuePullRequest(ctx, mj1Actor, isRel.ID, HoldMergeInput{
+			WaitForRelease: planned.Name, HoldReason: "Hold until 2.5.10 tag",
+		}))(t)
+		if !holdRes.Held || holdRes.Kind != "release" || holdRes.WaitReleaseName != "2.5.10" || repo.MergedMethod(prRel) != "" {
+			t.Fatalf("expected unmerged release hold, got %+v merged=%q", holdRes, repo.MergedMethod(prRel))
+		}
+		detail := must(e.Issue(ctx, e.owner, isRel.ID))(t)
+		if detail.MergeHold == nil || detail.MergeHold.Kind != "release" || detail.MergeHold.WaitReleaseName != "2.5.10" || detail.MergeHold.Reason != "Hold until 2.5.10 tag" {
+			t.Fatalf("expected IssueDetail.merge_hold release, got %+v", detail.MergeHold)
+		}
+		e.ok(e.RunnerEnd(ctx, ra, mj1.ID, RunnerEndInput{Attempt: mj1.Attempt, Outcome: "done"}))
+
+		// Even 3 hours later while release is planned, no timer wake fires.
+		fake.Pass(3 * time.Hour)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isRel.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected still 1 merge job while release planned, got %d", n)
+		}
+
+		// Ship release -> 1 new merge job for same head, prompt says release is out, auto_tries remains 0.
+		must(e.ShipRelease(ctx, e.owner, planned.ID, ""))(t)
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isRel.ID, jobReasonMerge); n != 2 {
+			t.Fatalf("expected 2nd merge job after release shipped, got %d", n)
+		}
+		mj2 := handoffOneJob(t, e, ra, "inst-1")
+		if mj2.Reason != jobReasonMerge || !strings.Contains(mj2.Prompt, "Release 2.5.10 is out.") {
+			t.Fatalf("expected merge job prompt to mention release out, got reason=%q prompt=%q", mj2.Reason, mj2.Prompt)
+		}
+		var autoTries int64
+		e.ok(e.DB.Q().Get(ctx, &autoTries, `SELECT auto_tries FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prRel, headRel))
+		if autoTries != 0 {
+			t.Fatalf("expected release wake not to count toward auto_tries, got %d", autoTries)
+		}
+		// Calling MergeIssuePullRequest without hold fields merges even if a hold is present.
+		holdAgain := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.5.11")}))(t)
+		mj2Actor := actorForJob(t, e, lead.AgentID, mj2.ID)
+		must(e.HoldIssuePullRequest(ctx, mj2Actor, isRel.ID, HoldMergeInput{WaitForRelease: holdAgain.Name}))(t)
+		resMerge := must(e.MergeIssuePullRequest(ctx, mj2Actor, isRel.ID))(t)
+		if resMerge.Number != prRel || repo.MergedMethod(prRel) == "" {
+			t.Fatalf("expected merge without hold fields to succeed even with active hold, got %+v", resMerge)
+		}
+		if j := must(e.Job(ctx, e.owner, mj2.ID))(t); j.State == jobRunning {
+			e.ok(e.RunnerEnd(ctx, ra, mj2.ID, RunnerEndInput{Attempt: mj2.Attempt, Outcome: "done"}))
+		}
+		if d := must(e.Issue(ctx, e.owner, isRel.ID))(t); d.MergeHold != nil {
+			t.Fatalf("expected merge_hold cleared after merge, got %+v", d.MergeHold)
+		}
+
+		// 2. Release ships while PR is NOT green -> wake stays pending until green.
+		relRed := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.5.12")}))(t)
+		isWaitGreen, _, headWaitGreen := openApprovedPR("Wait green after release")
+		suiteWG := passCI(headWaitGreen)
+		mjWG1 := handoffOneJob(t, e, ra, "inst-1")
+		must(e.HoldIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjWG1.ID), isWaitGreen.ID, HoldMergeInput{WaitForRelease: relRed.Name}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, mjWG1.ID, RunnerEndInput{Attempt: mjWG1.Attempt, Outcome: "done"}))
+		repo.SetCheckSuite(suiteWG, "completed", "failure")
+		repo.Build(headWaitGreen, "FAILURE")
+		readRepos()
+		// Drain the CI wake job queued by the failure so it does not block the later merge wake.
+		ciJob := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, ciJob.ID, RunnerEndInput{Attempt: ciJob.Attempt, Outcome: "done"}))
+		must(e.ShipRelease(ctx, e.owner, relRed.ID, ""))(t)
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isWaitGreen.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected no merge job while PR is red after release, got %d", n)
+		}
+		if d := must(e.Issue(ctx, e.owner, isWaitGreen.ID))(t); d.MergeHold == nil || d.MergeHold.Kind != "retry" {
+			t.Fatalf("expected pending retry notice while waiting for green CI, got %+v", d.MergeHold)
+		}
+		repo.SetCheckSuite(suiteWG, "completed", "success")
+		repo.Build(headWaitGreen, "SUCCESS")
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isWaitGreen.ID, jobReasonMerge); n != 2 {
+			t.Fatalf("expected merge job once PR turns green after release, got %d", n)
+		}
+		mjWG2 := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mjWG2.ID, RunnerEndInput{Attempt: mjWG2.Attempt, Outcome: "done"}))
+
+		// 3. Archived release ends hold and new job says so.
+		relArch := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.5.13")}))(t)
+		isArch, _, headArch := openApprovedPR("Wait for archived release")
+		passCI(headArch)
+		mjA1 := handoffOneJob(t, e, ra, "inst-1")
+		must(e.HoldIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjA1.ID), isArch.ID, HoldMergeInput{WaitForRelease: relArch.Name}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, mjA1.ID, RunnerEndInput{Attempt: mjA1.Attempt, Outcome: "done"}))
+		must(e.UpdateRelease(ctx, e.owner, relArch.ID, ReleaseInput{State: ptr("archived")}))(t)
+		readRepos()
+		mjA2 := handoffOneJob(t, e, ra, "inst-1")
+		if !strings.Contains(mjA2.Prompt, "Release 2.5.13 was archived") {
+			t.Fatalf("expected archived note in prompt, got %q", mjA2.Prompt)
+		}
+		e.ok(e.RunnerEnd(ctx, ra, mjA2.ID, RunnerEndInput{Attempt: mjA2.Attempt, Outcome: "done"}))
+
+		// 4. Deleted release ends hold and new job says so.
+		relDel := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.5.14")}))(t)
+		isDel, _, headDel := openApprovedPR("Wait for deleted release")
+		passCI(headDel)
+		mjD1 := handoffOneJob(t, e, ra, "inst-1")
+		must(e.HoldIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjD1.ID), isDel.ID, HoldMergeInput{WaitForRelease: relDel.Name}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, mjD1.ID, RunnerEndInput{Attempt: mjD1.Attempt, Outcome: "done"}))
+		e.ok(e.DeleteRelease(ctx, e.owner, relDel.ID))
+		readRepos()
+		mjD2 := handoffOneJob(t, e, ra, "inst-1")
+		if !strings.Contains(mjD2.Prompt, "Release 2.5.14 was deleted") {
+			t.Fatalf("expected deleted note in prompt, got %q", mjD2.Prompt)
+		}
+		e.ok(e.RunnerEnd(ctx, ra, mjD2.ID, RunnerEndInput{Attempt: mjD2.Attempt, Outcome: "done"}))
+	})
+}
+
+func TestMergeHoldBackoffAndEndConditions(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, _, ra, lead, worker, _, repoID, _, repo, _ := setupAutoMergeWorld(t, e)
+		reviewStatus := e.p.status("In Review")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights:     ptr(rightsFull),
+			AgentsMerge:      ptr(mergeTopAgent),
+			AgentsReviewerID: ptr(lead.AgentID),
+			AgentsLeadWatch:  ptr(false),
+		}))(t)
+
+		passCI := func(head string) {
+			s := repo.AddCheckSuite(head, "completed", "success")
+			repo.AddCheckRun(s, "unit", "completed", "success", "https://github.com/check/1")
+			repo.Build(head, "SUCCESS")
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		readRepos := func() {
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		keepRunnerOnline := func() {
+			e.sql(`UPDATE runners SET last_seen_at = ?`, fake.Now().UnixMilli())
+		}
+		openApprovedPR := func(title string) (IssueDetail, int64, string, string) {
+			t.Helper()
+			is := e.issue(title, IssueInput{AssigneeID: &worker.AgentID})
+			wj := handoffOneJob(t, e, ra, "inst-1")
+			if wj.Repo == nil || wj.Reason == jobReasonMerge || wj.Reason == jobReasonReview {
+				t.Fatalf("expected worker job for %s, got id=%s reason=%s agent=%s", title, wj.ID, wj.Reason, wj.Agent.ID)
+			}
+			repo.Branch(wj.Repo.Branch, "main")
+			head := repo.Commit(wj.Repo.Branch, "worker", title)
+			pr, prErr := e.RunnerPullRequest(ctx, ra, wj.ID, RunnerPullRequestInput{
+				Attempt: wj.Attempt, Branch: wj.Repo.Branch, Head: head, Commits: []string{head}, Title: title, Body: "Done",
+			})
+			if prErr != nil {
+				t.Fatalf("RunnerPullRequest failed for %s (job=%s reason=%s agent=%s worker=%s): %v", title, wj.ID, wj.Reason, wj.Agent.ID, worker.AgentID, prErr)
+			}
+			repo.EditPull(pr.Number, title, "Done", false)
+			e.ok(e.RunnerEnd(ctx, ra, wj.ID, RunnerEndInput{Attempt: wj.Attempt, Outcome: "done"}))
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+			must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{Verdict: "ok"}))(t)
+			passCI(head)
+			return is, pr.Number, wj.Repo.Branch, head
+		}
+
+		// 1. No reason: 2 automatic tries (30m, then 2h), then none.
+		isBackoff, prBackoff, _, headBackoff := openApprovedPR("No reason backoff")
+		mj1 := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mj1.ID, RunnerEndInput{Attempt: mj1.Attempt, Outcome: "done"}))
+		fake.Pass(29 * time.Minute)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isBackoff.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected no retry at 29m, got %d", n)
+		}
+		if d := must(e.Issue(ctx, e.owner, isBackoff.ID))(t); d.MergeHold == nil || d.MergeHold.Kind != "retry" || d.MergeHold.NextWakeAt == nil {
+			t.Fatalf("expected retry merge_hold with next_wake_at at 29m, got %+v", d.MergeHold)
+		}
+		fake.Pass(time.Minute)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isBackoff.ID, jobReasonMerge); n != 2 {
+			t.Fatalf("expected 1st auto retry at 30m, got %d", n)
+		}
+		mj2 := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mj2.ID, RunnerEndInput{Attempt: mj2.Attempt, Outcome: "done"}))
+		fake.Pass(119 * time.Minute)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isBackoff.ID, jobReasonMerge); n != 2 {
+			t.Fatalf("expected no 2nd auto retry at 1h59m, got %d", n)
+		}
+		fake.Pass(time.Minute)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isBackoff.ID, jobReasonMerge); n != 3 {
+			t.Fatalf("expected 2nd auto retry at 2h, got %d", n)
+		}
+		mj3 := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mj3.ID, RunnerEndInput{Attempt: mj3.Attempt, Outcome: "done"}))
+		fake.Pass(24 * time.Hour)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isBackoff.ID, jobReasonMerge); n != 3 {
+			t.Fatalf("expected capped at 3 jobs (1 + 2 auto retries), got %d", n)
+		}
+		if d := must(e.Issue(ctx, e.owner, isBackoff.ID))(t); d.MergeHold == nil || d.MergeHold.Kind != "exhausted" || d.MergeHold.AutoTries != 2 {
+			t.Fatalf("expected exhausted merge_hold after 2 auto tries, got %+v", d.MergeHold)
+		}
+		_ = prBackoff
+		_ = headBackoff
+
+		// 1b. Reason-only hold shares the same 2-try limit (30m, then 2h, then none).
+		isReason, _, _, _ := openApprovedPR("Reason-only hold")
+		mjR1 := handoffOneJob(t, e, ra, "inst-1")
+		reasonRes := must(e.HoldIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjR1.ID), isReason.ID, HoldMergeInput{
+			HoldReason: "waiting for CI flake check",
+		}))(t)
+		if !reasonRes.Held || reasonRes.Kind != "reason" || reasonRes.NextWakeAt == nil {
+			t.Fatalf("expected reason hold with next_wake_at, got %+v", reasonRes)
+		}
+		if d := must(e.Issue(ctx, e.owner, isReason.ID))(t); d.MergeHold == nil || d.MergeHold.Kind != "reason" || d.MergeHold.Reason != "waiting for CI flake check" {
+			t.Fatalf("expected reason merge_hold on issue detail, got %+v", d.MergeHold)
+		}
+		e.ok(e.RunnerEnd(ctx, ra, mjR1.ID, RunnerEndInput{Attempt: mjR1.Attempt, Outcome: "done"}))
+		fake.Pass(30 * time.Minute)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		mjR2 := handoffOneJob(t, e, ra, "inst-1")
+		must(e.HoldIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjR2.ID), isReason.ID, HoldMergeInput{
+			HoldReason: "still checking",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, mjR2.ID, RunnerEndInput{Attempt: mjR2.Attempt, Outcome: "done"}))
+		fake.Pass(2 * time.Hour)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		mjR3 := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mjR3.ID, RunnerEndInput{Attempt: mjR3.Attempt, Outcome: "done"}))
+		fake.Pass(24 * time.Hour)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isReason.ID, jobReasonMerge); n != 3 {
+			t.Fatalf("expected reason-only hold capped at 3 jobs (1 + 2 auto tries), got %d", n)
+		}
+
+		// 2. Stopped by a person -> no automatic try.
+		isStop, _, _, _ := openApprovedPR("Stopped by person")
+		mjStop := handoffOneJob(t, e, ra, "inst-1")
+		must(e.StopJob(ctx, e.owner, mjStop.ID))(t)
+		fake.Pass(24 * time.Hour)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isStop.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected no auto retry after person stop, got %d", n)
+		}
+		if d := must(e.Issue(ctx, e.owner, isStop.ID))(t); d.MergeHold == nil || d.MergeHold.Kind != "stopped" {
+			t.Fatalf("expected stopped merge_hold, got %+v", d.MergeHold)
+		}
+
+		// 3. Holding question blocks automatic retry until answered.
+		isQ, _, _, _ := openApprovedPR("Open holding question")
+		mjQ := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mjQ.ID, RunnerEndInput{Attempt: mjQ.Attempt, Outcome: "done"}))
+		workerActor := Actor{UserID: worker.AgentID, Kind: "agent", AgentID: worker.AgentID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		q := must(e.AskQuestion(ctx, workerActor, isQ.ID, QuestionInput{Body: "Merge now?", Options: []string{"Yes", "No"}}))(t)
+		if !q.Holds {
+			t.Fatalf("expected holding question, got %+v", q)
+		}
+		fake.Pass(time.Hour)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isQ.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected no auto retry while holding question open, got %d", n)
+		}
+		must(e.AnswerQuestion(ctx, e.owner, q.ID, "Yes"))(t)
+		// Drain the worker's answered wake job so it no longer blocks the merge check.
+		ansJob := handoffOneJob(t, e, ra, "inst-1")
+		ansPoll := must(e.PollRunner(ctx, ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Running: []RunnerRunningRef{{Job: ansJob.ID, Attempt: ansJob.Attempt}},
+		}))(t)
+		for _, g := range ansPoll.Inputs {
+			var ids []string
+			for _, it := range g.Items {
+				ids = append(ids, it.ID)
+			}
+			e.ok(e.RunnerInputs(ctx, ra, g.Job, RunnerInputsAck{Delivered: ids}))
+		}
+		e.ok(e.RunnerEnd(ctx, ra, ansJob.ID, RunnerEndInput{Attempt: ansJob.Attempt, Outcome: "done"}))
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isQ.ID, jobReasonMerge); n != 2 {
+			t.Fatalf("expected auto retry after holding question answered, got %d", n)
+		}
+		mjQ2 := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mjQ2.ID, RunnerEndInput{Attempt: mjQ2.Attempt, Outcome: "done"}))
+
+		// 4. New head, closed PR, and verdict "changes" each end the hold.
+		rel := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.6.0")}))(t)
+
+		isNewHead, prNewHead, brNewHead, oldHead := openApprovedPR("New head ends hold")
+		mjNH := handoffOneJob(t, e, ra, "inst-1")
+		must(e.HoldIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjNH.ID), isNewHead.ID, HoldMergeInput{WaitForRelease: rel.Name}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, mjNH.ID, RunnerEndInput{Attempt: mjNH.Attempt, Outcome: "done"}))
+		h2 := repo.Commit(brNewHead, "worker", "new head")
+		repo.SetPullHead(prNewHead, h2)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			isNewHead.ID, repoID, prNewHead, h2, worker.AgentID, fake.Now().UnixMilli())
+		readRepos()
+		var oldHoldKind string
+		e.ok(e.DB.Q().Get(ctx, &oldHoldKind, `SELECT hold_kind FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prNewHead, oldHead))
+		if oldHoldKind != "" {
+			t.Fatalf("expected old head hold cleared on new head, got %q", oldHoldKind)
+		}
+		if d := must(e.Issue(ctx, e.owner, isNewHead.ID))(t); d.MergeHold != nil {
+			t.Fatalf("expected merge_hold nil on new head, got %+v", d.MergeHold)
+		}
+
+		isClosed, prClosed, _, _ := openApprovedPR("Closed PR ends hold")
+		mjC := handoffOneJob(t, e, ra, "inst-1")
+		must(e.HoldIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjC.ID), isClosed.ID, HoldMergeInput{WaitForRelease: rel.Name}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, mjC.ID, RunnerEndInput{Attempt: mjC.Attempt, Outcome: "done"}))
+		repo.Close(prClosed)
+		readRepos()
+		if d := must(e.Issue(ctx, e.owner, isClosed.ID))(t); d.MergeHold != nil {
+			t.Fatalf("expected merge_hold nil after PR closed, got %+v", d.MergeHold)
+		}
+
+		isChg, prChg, _, headChg := openApprovedPR("Changes ends hold")
+		mjChg := handoffOneJob(t, e, ra, "inst-1")
+		must(e.HoldIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjChg.ID), isChg.ID, HoldMergeInput{WaitForRelease: rel.Name}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, mjChg.ID, RunnerEndInput{Attempt: mjChg.Attempt, Outcome: "done"}))
+		must(e.ReviewIssue(ctx, e.owner, isChg.ID, ReviewInput{
+			Verdict: "changes", Findings: []ReviewFinding{{Where: "a.go:1", Problem: "fix it"}},
+		}))(t)
+		var chgHoldKind string
+		e.ok(e.DB.Q().Get(ctx, &chgHoldKind, `SELECT hold_kind FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prChg, headChg))
+		if chgHoldKind != "" {
+			t.Fatalf("expected hold cleared after changes verdict, got %q", chgHoldKind)
+		}
+		if d := must(e.Issue(ctx, e.owner, isChg.ID))(t); d.MergeHold != nil {
+			t.Fatalf("expected merge_hold nil after changes verdict, got %+v", d.MergeHold)
+		}
+		// Shipping the release does not wake the PR with changes verdict.
+		must(e.ShipRelease(ctx, e.owner, rel.ID, ""))(t)
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isChg.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected no merge job after release for changes verdict, got %d", n)
+		}
+	})
+}
+
+func TestMergeHoldFollowCanceledAndFailed(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, _, ra, lead, worker, _, repoID, _, repo, _ := setupAutoMergeWorld(t, e)
+		reviewStatus := e.p.status("In Review")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights:     ptr(rightsFull),
+			AgentsMerge:      ptr(mergeTopAgent),
+			AgentsFollow:     ptr(followNeeded),
+			AgentsReviewerID: ptr(lead.AgentID),
+			AgentsLeadWatch:  ptr(false),
+		}))(t)
+
+		passCI := func(head string) {
+			s := repo.AddCheckSuite(head, "completed", "success")
+			repo.AddCheckRun(s, "unit", "completed", "success", "https://github.com/check/1")
+			repo.Build(head, "SUCCESS")
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		readRepos := func() {
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		keepRunnerOnline := func() {
+			e.sql(`UPDATE runners SET last_seen_at = ?`, fake.Now().UnixMilli())
+		}
+
+		is := e.issue("Follow cancel and fail", IssueInput{AssigneeID: &worker.AgentID})
+		wj := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wj.Repo.Branch, "main")
+		h1 := repo.Commit(wj.Repo.Branch, "worker", "work commit")
+		pr := must(e.RunnerPullRequest(ctx, ra, wj.ID, RunnerPullRequestInput{
+			Attempt: wj.Attempt, Branch: wj.Repo.Branch, Head: h1, Commits: []string{h1}, Title: "Follow test", Body: "Done",
+		}))(t)
+		repo.EditPull(pr.Number, "Follow test", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wj.ID, RunnerEndInput{Attempt: wj.Attempt, Outcome: "done"}))
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{Verdict: "ok"}))(t)
+		passCI(h1)
+
+		// Move main so merge_pull_request queues a follow action.
+		main2 := repo.Commit("main", "alice", "main moves")
+		mj1 := handoffOneJob(t, e, ra, "inst-1")
+		_, err1 := e.MergeIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mj1.ID), is.ID)
+		e.refused(err1, "wrong_state")
+		if !strings.Contains(err1.Error(), "an update merge has been queued") {
+			t.Fatalf("expected follow queued message, got %q", err1.Error())
+		}
+		var holdKind string
+		e.ok(e.DB.Q().Get(ctx, &holdKind, `SELECT hold_kind FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, pr.Number, h1))
+		if holdKind != "follow" {
+			t.Fatalf("expected hold_kind='follow', got %q", holdKind)
+		}
+
+		// Runner defers (cancels) the follow action while mj1 is active, and simulate no active follow left after mj1 ends.
+		poll1 := must(e.PollRunner(ctx, ra, RunnerPollInput{Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Running: []RunnerRunningRef{{Job: mj1.ID, Attempt: mj1.Attempt}}}))(t)
+		if len(poll1.GitActions) != 1 {
+			t.Fatalf("expected 1 git action handed out, got %+v", poll1.GitActions)
+		}
+		e.ok(e.RunnerGitActionResult(ctx, ra, poll1.GitActions[0].ID, RunnerGitActionResultInput{
+			Status: "deferred", TargetOID: main2, Detail: "active job will merge between turns",
+		}))
+		// Mark prior defers at limit so RunnerEnd won't re-queue a fresh follow action.
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE id = ?`, fake.Now().UnixMilli(), mj1.ID)
+
+		// Immediately after end, still in 30m backoff -> no 2nd merge job yet.
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, is.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected canceled follow to wait 30m, got %d merge jobs", n)
+		}
+		fake.Pass(30 * time.Minute)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, is.ID, jobReasonMerge); n != 2 {
+			t.Fatalf("expected 1st auto retry after canceled update merge, got %d", n)
+		}
+
+		// Second merge job queues another follow action, which FAILS -> uses 2nd auto try AT ONCE.
+		polled2 := must(e.PollRunner(ctx, ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+			Free:     1,
+		}))(t)
+		if len(polled2.Jobs) != 1 {
+			t.Fatalf("expected 1 merge job (mj2), got %d", len(polled2.Jobs))
+		}
+		mj2 := polled2.Jobs[0]
+		if !strings.Contains(mj2.Prompt, "Update merge was canceled") {
+			t.Fatalf("expected canceled update note in prompt, got %q", mj2.Prompt)
+		}
+		_, err2 := e.MergeIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mj2.ID), is.ID)
+		e.refused(err2, "wrong_state")
+		if !strings.Contains(err2.Error(), "an update merge has been queued") {
+			t.Fatalf("expected 2nd follow queued message, got %q", err2.Error())
+		}
+		poll2 := must(e.PollRunner(ctx, ra, RunnerPollInput{Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Running: []RunnerRunningRef{{Job: mj2.ID, Attempt: mj2.Attempt}}}))(t)
+		if len(poll2.GitActions) != 1 {
+			t.Fatalf("expected 2nd git action handed out, got %+v", poll2.GitActions)
+		}
+		e.ok(e.RunnerGitActionResult(ctx, ra, poll2.GitActions[0].ID, RunnerGitActionResultInput{
+			Status: "failed", TargetOID: main2, Detail: "push rejected",
+		}))
+		e.ok(e.RunnerEnd(ctx, ra, mj2.ID, RunnerEndInput{Attempt: mj2.Attempt, Outcome: "done"}))
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, is.ID, jobReasonMerge); n != 3 {
+			t.Fatalf("expected failed follow to trigger 2nd auto try at once, got %d", n)
+		}
+		mj3 := handoffOneJob(t, e, ra, "inst-1")
+		if !strings.Contains(mj3.Prompt, "Update merge failed: push rejected") {
+			t.Fatalf("expected failed update note in prompt, got %q", mj3.Prompt)
+		}
+		e.ok(e.RunnerEnd(ctx, ra, mj3.ID, RunnerEndInput{Attempt: mj3.Attempt, Outcome: "done"}))
+
+		// Limit reached (2 auto tries spent) -> no 4th merge job even 24h later.
+		fake.Pass(24 * time.Hour)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, is.ID, jobReasonMerge); n != 3 {
+			t.Fatalf("expected cap at 3 merge jobs (1 + 2 auto tries), got %d", n)
+		}
+	})
+}
+
+func TestMergeHoldIdleLeadNotice(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, _, ra, lead, worker, _, repoID, _, repo, _ := setupAutoMergeWorld(t, e)
+		reviewStatus := e.p.status("In Review")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights:     ptr(rightsFull),
+			AgentsMerge:      ptr(mergeTopAgent),
+			AgentsReviewerID: ptr(lead.AgentID),
+		}))(t)
+
+		passCI := func(head string) {
+			s := repo.AddCheckSuite(head, "completed", "success")
+			repo.AddCheckRun(s, "unit", "completed", "success", "https://github.com/check/1")
+			repo.Build(head, "SUCCESS")
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		keepRunnerOnline := func() {
+			e.sql(`UPDATE runners SET last_seen_at = ?`, fake.Now().UnixMilli())
+		}
+		openApprovedPR := func(title string) (IssueDetail, int64, string, string) {
+			t.Helper()
+			is := e.issue(title, IssueInput{AssigneeID: &worker.AgentID})
+			wj := handoffOneJob(t, e, ra, "inst-1")
+			if wj.Repo == nil || wj.Reason == jobReasonMerge || wj.Reason == jobReasonReview {
+				t.Fatalf("expected worker job for %s, got id=%s reason=%s agent=%s", title, wj.ID, wj.Reason, wj.Agent.ID)
+			}
+			repo.Branch(wj.Repo.Branch, "main")
+			head := repo.Commit(wj.Repo.Branch, "worker", title)
+			pr, prErr := e.RunnerPullRequest(ctx, ra, wj.ID, RunnerPullRequestInput{
+				Attempt: wj.Attempt, Branch: wj.Repo.Branch, Head: head, Commits: []string{head}, Title: title, Body: "Done",
+			})
+			if prErr != nil {
+				t.Fatalf("RunnerPullRequest failed for %s (job=%s reason=%s agent=%s worker=%s): %v", title, wj.ID, wj.Reason, wj.Agent.ID, worker.AgentID, prErr)
+			}
+			repo.EditPull(pr.Number, title, "Done", false)
+			e.ok(e.RunnerEnd(ctx, ra, wj.ID, RunnerEndInput{Attempt: wj.Attempt, Outcome: "done"}))
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+			must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{Verdict: "ok"}))(t)
+			passCI(head)
+			return is, pr.Number, wj.Repo.Branch, head
+		}
+
+		rel := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.5.10")}))(t)
+
+		// PR 1: held for planned release (should be listed).
+		isRel, prRel, brRel, _ := openApprovedPR("Idle held release")
+		mjRel := handoffOneJob(t, e, ra, "inst-1")
+		must(e.HoldIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjRel.ID), isRel.ID, HoldMergeInput{
+			WaitForRelease: rel.Name, HoldReason: "tag first",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, mjRel.ID, RunnerEndInput{Attempt: mjRel.Attempt, Outcome: "done"}))
+
+		// PR 2: automatic tries used up (should be listed).
+		_, prExh, _, headExh := openApprovedPR("Idle exhausted")
+		mjExh := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mjExh.ID, RunnerEndInput{Attempt: mjExh.Attempt, Outcome: "done"}))
+		e.sql(`UPDATE agent_merge_wakes SET auto_tries = 2 WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prExh, headExh)
+
+		// PR 4: try still to come (must NOT be listed).
+		isDue, prDue, _, headDue := openApprovedPR("Idle due later")
+		mjDue := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mjDue.ID, RunnerEndInput{Attempt: mjDue.Attempt, Outcome: "done"}))
+		e.sql(`UPDATE agent_merge_wakes SET wake_due_at = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, fake.Now().Add(time.Hour).UnixMilli(), repoID, prDue, headDue)
+
+		// PR 3: open merge job (must NOT be listed).
+		isOpen, _, _, _ := openApprovedPR("Idle open job")
+		mjOpen := handoffOneJob(t, e, ra, "inst-1")
+
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		var msgs []string
+		e.ok(e.DB.Q().Select(ctx, &msgs, `SELECT body FROM agent_job_inputs WHERE kind = ? ORDER BY created_at, id`, jobReasonLeadWaiting))
+		if len(msgs) != 1 {
+			t.Fatalf("expected 1 lead_waiting message, got %d", len(msgs))
+		}
+		msg := msgs[0]
+		for _, want := range []string{fmt.Sprintf("PR #%d", prRel), "2.5.10", "tag first", fmt.Sprintf("PR #%d", prExh), "automatic merge tries used up"} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("expected idle notice to contain %q:\n%s", want, msg)
+			}
+		}
+		for _, forbid := range []string{isOpen.Key, isDue.Key} {
+			if strings.Contains(msg, forbid) {
+				t.Fatalf("expected idle notice to exclude %s:\n%s", forbid, msg)
+			}
+		}
+		e.ok(e.RunnerEnd(ctx, ra, mjOpen.ID, RunnerEndInput{Attempt: mjOpen.Attempt, Outcome: "done"}))
+		// Drain the lead_waiting talk job so it does not precede mjNew later.
+		lwJob := handoffOneJob(t, e, ra, "inst-1")
+		lwPoll := must(e.PollRunner(ctx, ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Running: []RunnerRunningRef{{Job: lwJob.ID, Attempt: lwJob.Attempt}},
+		}))(t)
+		for _, g := range lwPoll.Inputs {
+			var ids []string
+			for _, it := range g.Items {
+				ids = append(ids, it.ID)
+			}
+			e.ok(e.RunnerInputs(ctx, ra, g.Job, RunnerInputsAck{Delivered: ids}))
+		}
+		e.ok(e.RunnerEnd(ctx, ra, lwJob.ID, RunnerEndInput{Attempt: lwJob.Attempt, Outcome: "done"}))
+
+		// Even 25 hours later (past lead_waiting_named 24h TTL), the same heads are NOT named again.
+		// First cancel PR 4's scheduled try so it doesn't queue a merge job at +25h and interfere with handoffOneJob.
+		e.sql(`UPDATE agent_merge_wakes SET wake_due_at = NULL, stopped_by_person = TRUE WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prDue, headDue)
+		fake.Pass(25 * time.Hour)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadWaiting); n != 1 {
+			t.Fatalf("expected same heads not repeated after 25h, got %d messages", n)
+		}
+
+		// A new head on PR 1 held for the release IS named once again.
+		hNew := repo.Commit(brRel, "worker", "new head for idle notice")
+		repo.SetPullHead(prRel, hNew)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			isRel.ID, repoID, prRel, hNew, worker.AgentID, fake.Now().UnixMilli())
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		must(e.ReviewIssue(ctx, e.owner, isRel.ID, ReviewInput{Verdict: "ok"}))(t)
+		passCI(hNew)
+		mjNew := handoffOneJob(t, e, ra, "inst-1")
+		if mjNew.Reason != jobReasonMerge || mjNew.Issue.ID != isRel.ID {
+			t.Fatalf("expected merge job for %s new head, got reason=%q issue=%+v", isRel.Key, mjNew.Reason, mjNew.Issue)
+		}
+		must(e.HoldIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjNew.ID), isRel.ID, HoldMergeInput{WaitForRelease: rel.Name}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, mjNew.ID, RunnerEndInput{Attempt: mjNew.Attempt, Outcome: "done"}))
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadWaiting); n != 2 {
+			t.Fatalf("expected new head named once again, got %d messages", n)
+		}
+	})
+}
+
+func TestReviewRequeueAfterChangesWhileInReview(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, _, ra, lead, worker, _, _, _, repo, _ := setupAutoMergeWorld(t, e)
+		inProgress := e.p.status("In Progress")
+		reviewStatus := e.p.status("In Review")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights:     ptr(rightsPullRequest),
+			AgentsReviewerID: ptr(lead.AgentID),
+		}))(t)
+
+		passCI := func(head string) {
+			s := repo.AddCheckSuite(head, "completed", "success")
+			repo.AddCheckRun(s, "unit", "completed", "success", "https://github.com/check/1")
+			repo.Build(head, "SUCCESS")
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		reviewJobCount := func(issueID string) int {
+			return e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, issueID, jobReasonReview)
+		}
+
+		// Subcase A: changes on h1 -> repaired to h2 -> In Review before CI green (no review job yet) -> h3 pushed without status change -> CI green -> exactly 1 review job.
+		isA := e.issue("Changes then new head in review", IssueInput{AssigneeID: &worker.AgentID})
+		wjA := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjA.Repo.Branch, "main")
+		h1 := repo.Commit(wjA.Repo.Branch, "worker", "first")
+		prA := must(e.RunnerPullRequest(ctx, ra, wjA.ID, RunnerPullRequestInput{
+			Attempt: wjA.Attempt, Branch: wjA.Repo.Branch, Head: h1, Commits: []string{h1}, Title: "PR A", Body: "Body",
+		}))(t)
+		repo.EditPull(prA.Number, "PR A", "Body", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjA.ID, RunnerEndInput{Attempt: wjA.Attempt, Outcome: "done"}))
+		passCI(h1)
+		revA1 := handoffOneJob(t, e, ra, "inst-1")
+		if revA1.Reason != jobReasonReview {
+			t.Fatalf("expected initial review job, got %+v", revA1)
+		}
+		must(e.ReviewIssue(ctx, actorForJob(t, e, lead.AgentID, revA1.ID), isA.ID, ReviewInput{
+			Verdict: "changes", Findings: []ReviewFinding{{Where: "main.go:1", Problem: "fix bug"}},
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, revA1.ID, RunnerEndInput{Attempt: revA1.Attempt, Outcome: "done"}))
+		fixA := handoffOneJob(t, e, ra, "inst-1")
+		h2 := repo.Commit(wjA.Repo.Branch, "worker", "repair h2")
+		repo.SetPullHead(prA.Number, h2)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			isA.ID, mustRepoID(t, e), prA.Number, h2, worker.AgentID, fake.Now().UnixMilli())
+		e.ok(e.RunnerEnd(ctx, ra, fixA.ID, RunnerEndInput{Attempt: fixA.Attempt, Outcome: "done"}))
+		// Move to In Review before CI is green (by owner so afterStatusToReview doesn't start h2's job).
+		must(e.UpdateIssue(ctx, e.owner, isA.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		if n := reviewJobCount(isA.ID); n != 1 {
+			t.Fatalf("expected still 1 review job before CI green, got %d", n)
+		}
+		// Push h3 without changing status.
+		fake.Pass(time.Minute)
+		h3 := repo.Commit(wjA.Repo.Branch, "worker", "extra commit h3")
+		repo.SetPullHead(prA.Number, h3)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			isA.ID, mustRepoID(t, e), prA.Number, h3, worker.AgentID, fake.Now().UnixMilli())
+		passCI(h3)
+		if n := reviewJobCount(isA.ID); n != 2 {
+			t.Fatalf("expected exactly 1 new review job for h3 after green CI (total 2), got %d", n)
+		}
+		// Repeating ReadGitRepos keeps 1 review job for h3.
+		passCI(h3)
+		if n := reviewJobCount(isA.ID); n != 2 {
+			t.Fatalf("expected no duplicate review job for h3, got %d", n)
+		}
+		revA2 := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, revA2.ID, RunnerEndInput{Attempt: revA2.Attempt, Outcome: "done"}))
+
+		// Subcase B: agent sets In Review on h2 (afterStatusToReview starts 1 job for h2) -> CI green on h2 -> still 1 job;
+		// h3 pushed while h2 job is open -> CI green on h3 -> still 1 job, and once h2 job ends without verdict, h3 gets 1 job.
+		isB := e.issue("Agent sets in review before CI", IssueInput{AssigneeID: &worker.AgentID})
+		wjB := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjB.Repo.Branch, "main")
+		bh1 := repo.Commit(wjB.Repo.Branch, "worker", "b1")
+		prB := must(e.RunnerPullRequest(ctx, ra, wjB.ID, RunnerPullRequestInput{
+			Attempt: wjB.Attempt, Branch: wjB.Repo.Branch, Head: bh1, Commits: []string{bh1}, Title: "PR B", Body: "Body",
+		}))(t)
+		repo.EditPull(prB.Number, "PR B", "Body", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjB.ID, RunnerEndInput{Attempt: wjB.Attempt, Outcome: "done"}))
+		passCI(bh1)
+		revB1 := handoffOneJob(t, e, ra, "inst-1")
+		must(e.ReviewIssue(ctx, actorForJob(t, e, lead.AgentID, revB1.ID), isB.ID, ReviewInput{
+			Verdict: "changes", Findings: []ReviewFinding{{Where: "b.go:1", Problem: "fix"}},
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, revB1.ID, RunnerEndInput{Attempt: revB1.Attempt, Outcome: "done"}))
+		fixB := handoffOneJob(t, e, ra, "inst-1")
+		bh2 := repo.Commit(wjB.Repo.Branch, "worker", "b2")
+		repo.SetPullHead(prB.Number, bh2)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			isB.ID, mustRepoID(t, e), prB.Number, bh2, worker.AgentID, fake.Now().UnixMilli())
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		must(e.UpdateIssue(ctx, actorForJob(t, e, worker.AgentID, fixB.ID), isB.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, fixB.ID, RunnerEndInput{Attempt: fixB.Attempt, Outcome: "done"}))
+		if n := reviewJobCount(isB.ID); n != 2 {
+			t.Fatalf("expected afterStatusToReview to start review for bh2 (total 2), got %d", n)
+		}
+		passCI(bh2)
+		if n := reviewJobCount(isB.ID); n != 2 {
+			t.Fatalf("expected requeueStaleReviewOnce to count review started by afterStatusToReview for bh2, got %d", n)
+		}
+		revB2 := handoffOneJob(t, e, ra, "inst-1")
+		// Push bh3 while revB2 (for bh2) is still running and turn CI green on bh3.
+		bh3 := repo.Commit(wjB.Repo.Branch, "worker", "b3")
+		repo.SetPullHead(prB.Number, bh3)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			isB.ID, mustRepoID(t, e), prB.Number, bh3, worker.AgentID, fake.Now().UnixMilli())
+		passCI(bh3)
+		if n := reviewJobCount(isB.ID); n != 2 {
+			t.Fatalf("expected no duplicate review job while revB2 is open, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_pr_events WHERE pr_number = ? AND head_sha = ? AND kind = 'review'`, prB.Number, bh3); n != 0 {
+			t.Fatalf("expected requeue event for bh3 not burned while revB2 is open, got %d", n)
+		}
+		// End revB2 without verdict -> next green CI read queues 1 review job for bh3 (event was not burned).
+		e.ok(e.RunnerEnd(ctx, ra, revB2.ID, RunnerEndInput{Attempt: revB2.Attempt, Outcome: "done"}))
+		passCI(bh3)
+		if n := reviewJobCount(isB.ID); n != 3 {
+			t.Fatalf("expected 1 review job for bh3 once revB2 ended without verdict (total 3), got %d", n)
+		}
+		revB3 := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, revB3.ID, RunnerEndInput{Attempt: revB3.Attempt, Outcome: "done"}))
+
+		// Subcase C: clean base merge while already in In Review after changes starts NO review.
+		isC := e.issue("Clean base merge after changes", IssueInput{AssigneeID: &worker.AgentID})
+		wjC := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjC.Repo.Branch, "main")
+		ch1 := repo.CommitWithFiles(wjC.Repo.Branch, "worker", "c1", github.CommitFile{
+			SHA: "c1", Filename: "c.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package c",
+		})
+		prC := must(e.RunnerPullRequest(ctx, ra, wjC.ID, RunnerPullRequestInput{
+			Attempt: wjC.Attempt, Branch: wjC.Repo.Branch, Head: ch1, Commits: []string{ch1}, Title: "PR C", Body: "Body",
+		}))(t)
+		repo.EditPull(prC.Number, "PR C", "Body", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjC.ID, RunnerEndInput{Attempt: wjC.Attempt, Outcome: "done"}))
+		passCI(ch1)
+		revC1 := handoffOneJob(t, e, ra, "inst-1")
+		must(e.ReviewIssue(ctx, actorForJob(t, e, lead.AgentID, revC1.ID), isC.ID, ReviewInput{
+			Verdict: "changes", Findings: []ReviewFinding{{Where: "c.go:1", Problem: "fix"}},
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, revC1.ID, RunnerEndInput{Attempt: revC1.Attempt, Outcome: "done"}))
+		fixC := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, fixC.ID, RunnerEndInput{Attempt: fixC.Attempt, Outcome: "done"}))
+		must(e.UpdateIssue(ctx, e.owner, isC.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		repo.CommitWithFiles("main", "alice", "unrelated main", github.CommitFile{
+			SHA: "m1", Filename: "other.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package other",
+		})
+		chMerge := repo.MergeBranch(wjC.Repo.Branch, "main", "worker", "Merge main")
+		repo.SetPullHead(prC.Number, chMerge)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			isC.ID, mustRepoID(t, e), prC.Number, chMerge, worker.AgentID, fake.Now().UnixMilli())
+		passCI(chMerge)
+		if n := reviewJobCount(isC.ID); n != 1 {
+			t.Fatalf("expected no review job for clean base merge after changes, got %d", n)
+		}
+		_ = inProgress
+	})
+}
+
+func mustRepoID(t *testing.T, e *env) string {
+	t.Helper()
+	var id string
+	e.ok(e.DB.Q().Get(t.Context(), &id, `SELECT id FROM git_repos LIMIT 1`))
+	return id
+}

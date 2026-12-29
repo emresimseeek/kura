@@ -1025,6 +1025,8 @@ export interface IssueDetail extends Issue {
   review: IssueReview | null;
   /** Failing check names currently also red on the default branch head. */
   default_red_checks?: string;
+  /** Active merge hold or retry state for an open approved pull request. */
+  merge_hold?: IssueMergeHold | null;
   /** Other open jobs or pull requests in this project touching the same files. */
   path_overlaps?: {
     source_kind: "job" | "pull";
@@ -1036,6 +1038,20 @@ export interface IssueDetail extends Issue {
   }[];
   /** Error tracking counts when the issue came from an error source. */
   error: IssueError | null;
+}
+
+export interface IssueMergeHold {
+  pr_number: number;
+  head_sha: string;
+  kind: "release" | "reason" | "follow" | "retry" | "exhausted" | "stopped";
+  reason?: string;
+  wait_release_id?: string | null;
+  wait_release_name?: string;
+  held_by?: string | null;
+  held_at?: number | null;
+  next_wake_at?: number | null;
+  auto_tries: number;
+  max_auto_tries: number;
 }
 
 export interface ReviewFinding {

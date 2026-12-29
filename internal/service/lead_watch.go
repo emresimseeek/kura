@@ -1022,9 +1022,12 @@ func formatLeadStuckMessage(issueKey string, ev leadStuckEvent) string {
 	return b.String()
 }
 
-// SweepLeadWatch handles stuck-work wakes/escalations, stalled blocker waits, and free-agent waiting-work wakes.
+// SweepLeadWatch handles merge holds/re-wakes, stuck-work wakes/escalations, stalled blocker waits, and free-agent waiting-work wakes.
 // Safe to run periodically from upkeep and across side-by-side servers.
 func (s *Service) SweepLeadWatch(ctx context.Context, now time.Time) error {
+	if err := s.sweepAgentMergeWakes(ctx, now); err != nil {
+		return err
+	}
 	if err := s.sweepLeadBlockerWaits(ctx, now); err != nil {
 		return err
 	}
@@ -1436,6 +1439,16 @@ type waitingLeadItem struct {
 	Found   bool
 }
 
+type waitingMergeItem struct {
+	RepoID          string
+	PRNumber        int64
+	HeadSHA         string
+	IssueKey        string
+	HoldKind        string
+	WaitReleaseName string
+	HoldReason      string
+}
+
 func (s *Service) sweepLeadWaiting(ctx context.Context, now time.Time) error {
 	nowMs := now.UnixMilli()
 	nameCutoff := nowMs - leadWaitingNameTTL.Milliseconds()
@@ -1448,8 +1461,10 @@ func (s *Service) sweepLeadWaiting(ctx context.Context, now time.Time) error {
 		TeamOf        string `db:"team_of"`
 		LeaderNodeID  string `db:"leader_node_id"`
 		LeaderAgentID string `db:"leader_agent_id"`
+		IsTop         bool   `db:"is_top"`
 	}
-	if err := s.DB.Q().Select(ctx, &leaders, `SELECT DISTINCT par.project_id, par.team_of, par.id AS leader_node_id, par.agent_id AS leader_agent_id
+	if err := s.DB.Q().Select(ctx, &leaders, `SELECT DISTINCT par.project_id, par.team_of, par.id AS leader_node_id, par.agent_id AS leader_agent_id,
+			(par.parent_id IS NULL) AS is_top
 		FROM team_nodes par
 		JOIN projects p ON p.id = par.project_id
 		LEFT JOIN project_lead_watch plw ON plw.project_id = p.id
@@ -1461,14 +1476,14 @@ func (s *Service) sweepLeadWaiting(ctx context.Context, now time.Time) error {
 		return err
 	}
 	for _, ld := range leaders {
-		if err := s.checkWaitingForLeader(ctx, ld.ProjectID, ld.TeamOf, ld.LeaderNodeID, ld.LeaderAgentID, nowMs, cutoff); err != nil {
+		if err := s.checkWaitingForLeader(ctx, ld.ProjectID, ld.TeamOf, ld.LeaderNodeID, ld.LeaderAgentID, ld.IsTop, nowMs, cutoff); err != nil {
 			s.Log.Warn("lead watch waiting sweep failed", "project", ld.ProjectID, "leader", ld.LeaderAgentID, "err", err)
 		}
 	}
 	return nil
 }
 
-func (s *Service) checkWaitingForLeader(ctx context.Context, projectID, teamOf, leaderNodeID, leaderAgentID string, nowMs, cutoff int64) error {
+func (s *Service) checkWaitingForLeader(ctx context.Context, projectID, teamOf, leaderNodeID, leaderAgentID string, isTop bool, nowMs, cutoff int64) error {
 	q := s.DB.Q()
 	var p Project
 	if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, projectID); store.NotFound(err) {
@@ -1557,10 +1572,21 @@ func (s *Service) checkWaitingForLeader(ctx context.Context, projectID, teamOf, 
 
 	nameCutoff := nowMs - leadWaitingNameTTL.Milliseconds()
 	items, total, err := loadLeadWaitingItems(ctx, q, p, leaderAgentID, nameCutoff, busyIDs, nameByAgent)
-	if err != nil || total == 0 {
+	if err != nil {
 		return err
 	}
-	body := formatLeadWaitingMessage(freeRows, items, total)
+	var mergeItems []waitingMergeItem
+	mergeTotal := 0
+	if isTop && len(busyIDs) == 0 && p.AgentsMerge == mergeTopAgent && p.AgentsRights == rightsFull {
+		mergeItems, mergeTotal, err = loadIdleApprovedMergeItems(ctx, q, p, teamOf, leaderAgentID)
+		if err != nil {
+			return err
+		}
+	}
+	if total == 0 && mergeTotal == 0 {
+		return nil
+	}
+	body := formatLeadWaitingMessage(freeRows, items, total, mergeItems, mergeTotal)
 
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
@@ -1612,6 +1638,13 @@ func (s *Service) checkWaitingForLeader(ctx context.Context, projectID, teamOf, 
 				VALUES (?, ?, ?, ?)
 				ON CONFLICT (project_id, leader_agent_id, issue_id) DO UPDATE SET named_at = excluded.named_at`,
 				liveP.ID, leaderAgentID, it.IssueID, nowMs); err != nil {
+				return err
+			}
+		}
+		for _, mi := range mergeItems {
+			if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET named_at = ?, updated_at = ?
+				WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND named_at IS NULL`,
+				nowMs, nowMs, mi.RepoID, mi.PRNumber, mi.HeadSHA); err != nil {
 				return err
 			}
 		}
@@ -1734,7 +1767,90 @@ func loadLeadWaitingItems(ctx context.Context, q *store.Q, p Project, leaderAgen
 	return items, total, nil
 }
 
-func formatLeadWaitingMessage(freeRows []teamStatusRow, items []waitingLeadItem, total int) string {
+func loadIdleApprovedMergeItems(ctx context.Context, q *store.Q, p Project, teamOf, leaderAgentID string) ([]waitingMergeItem, int, error) {
+	var rows []struct {
+		RepoID          string `db:"repo_id"`
+		PRNumber        int64  `db:"pr_number"`
+		HeadSHA         string `db:"head_sha"`
+		IssueID         string `db:"issue_id"`
+		IssueKey        string `db:"issue_key"`
+		HoldKind        string `db:"hold_kind"`
+		WaitReleaseName string `db:"wait_release_name"`
+		HoldReason      string `db:"hold_reason"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT w.repo_id, w.pr_number, w.head_sha, w.issue_id,
+			p.key || '-' || i.number AS issue_key,
+			w.hold_kind,
+			COALESCE(NULLIF(r.name, ''), w.wait_release_name) AS wait_release_name,
+			w.hold_reason
+		FROM agent_merge_wakes w
+		JOIN issues i ON i.id = w.issue_id
+		JOIN projects p ON p.id = i.project_id
+		JOIN agent_pulls ap ON ap.repo_id = w.repo_id AND ap.pr_number = w.pr_number
+		JOIN git_changes gc ON gc.repo_id = w.repo_id AND gc.number = w.pr_number
+		LEFT JOIN releases r ON r.id = w.wait_release_id
+		WHERE i.project_id = ?
+			AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL
+			AND COALESCE(i.agent_state, '') NOT IN ('stopped', 'needs_approval')
+			AND ap.opened_by_kura = TRUE AND ap.merged_by_rule = '' AND ap.merge_refused_head <> w.head_sha
+			AND gc.state = 'open' AND NOT gc.fork AND gc.head = w.head_sha
+			AND w.named_at IS NULL
+			AND w.wake_due_at IS NULL AND w.wake_kind = ''
+			AND ((w.hold_kind = 'release' AND r.state = 'planned') OR (w.auto_tries >= ? AND w.hold_kind <> 'follow'))
+			AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds)
+			AND EXISTS (SELECT 1 FROM issue_reviews ir
+				WHERE ir.issue_id = i.id AND ir.id = (SELECT MAX(ir2.id) FROM issue_reviews ir2 WHERE ir2.issue_id = i.id)
+					AND ir.verdict = 'ok')
+			AND NOT EXISTS (SELECT 1 FROM agent_jobs j
+				WHERE (j.id = w.job_id OR (j.issue_id = i.id AND j.reason = ?))
+					AND j.state IN ('queued', 'running', 'waiting'))
+		ORDER BY w.updated_at, w.repo_id, w.pr_number`, p.ID, maxMergeAutoTries, jobReasonMerge); err != nil || len(rows) == 0 {
+		return nil, 0, err
+	}
+	leadMain, err := mainAgent(ctx, q, leaderAgentID)
+	if err != nil {
+		return nil, 0, err
+	}
+	items := make([]waitingMergeItem, 0, min(len(rows), maxLeadWaitingList))
+	total := 0
+	for _, r := range rows {
+		is, err := loadIssue(ctx, q, r.IssueID)
+		if store.NotFound(err) {
+			continue
+		} else if err != nil {
+			return nil, 0, err
+		}
+		authorMain, worked, err := authorOfIssueWork(ctx, q, is, r.HeadSHA)
+		if err != nil {
+			return nil, 0, err
+		}
+		if authorMain == "" || authorMain == leadMain || slices.Contains(worked, leadMain) {
+			continue
+		}
+		authorOwner, err := agentOwner(ctx, q, authorMain)
+		if err != nil {
+			return nil, 0, err
+		}
+		if authorOwner != teamOf {
+			continue
+		}
+		total++
+		if len(items) < maxLeadWaitingList {
+			items = append(items, waitingMergeItem{
+				RepoID:          r.RepoID,
+				PRNumber:        r.PRNumber,
+				HeadSHA:         r.HeadSHA,
+				IssueKey:        r.IssueKey,
+				HoldKind:        r.HoldKind,
+				WaitReleaseName: r.WaitReleaseName,
+				HoldReason:      r.HoldReason,
+			})
+		}
+	}
+	return items, total, nil
+}
+
+func formatLeadWaitingMessage(freeRows []teamStatusRow, items []waitingLeadItem, total int, mergeItems []waitingMergeItem, mergeTotal int) string {
 	var b strings.Builder
 	b.WriteString("Free agents in your team while work waits:\n")
 	var freeParts []string
@@ -1748,18 +1864,52 @@ func formatLeadWaitingMessage(freeRows []teamStatusRow, items []waitingLeadItem,
 		}
 	}
 	fmt.Fprintf(&b, "- Free: %s\n", strings.Join(freeParts, ", "))
-	b.WriteString("Waiting issues:\n")
-	for _, it := range items {
-		since := time.UnixMilli(it.Since).UTC().Format("2006-01-02T15:04Z")
-		if it.Found {
-			fmt.Fprintf(&b, "- %s (backlog, found by agent, since %s)\n", it.Key, since)
-		} else {
-			fmt.Fprintf(&b, "- %s (behind %s since %s)\n", it.Key, singleLineFold(it.Behind, 60), since)
+	if len(items) > 0 {
+		b.WriteString("Waiting issues:\n")
+		for _, it := range items {
+			since := time.UnixMilli(it.Since).UTC().Format("2006-01-02T15:04Z")
+			if it.Found {
+				fmt.Fprintf(&b, "- %s (backlog, found by agent, since %s)\n", it.Key, since)
+			} else {
+				fmt.Fprintf(&b, "- %s (behind %s since %s)\n", it.Key, singleLineFold(it.Behind, 60), since)
+			}
+		}
+		if total > len(items) {
+			fmt.Fprintf(&b, "and %d more\n", total-len(items))
 		}
 	}
-	if total > len(items) {
-		fmt.Fprintf(&b, "and %d more\n", total-len(items))
+	if len(mergeItems) > 0 {
+		b.WriteString("Approved pull requests not merging:\n")
+		for _, mi := range mergeItems {
+			head := shortSHA(mi.HeadSHA)
+			if mi.HoldKind == "release" {
+				reason := singleLineFold(mi.HoldReason, 120)
+				if reason != "" {
+					fmt.Fprintf(&b, "- %s PR #%d (head %s): waiting for release %s — %s\n",
+						mi.IssueKey, mi.PRNumber, head, singleLineFold(mi.WaitReleaseName, 80), reason)
+				} else {
+					fmt.Fprintf(&b, "- %s PR #%d (head %s): waiting for release %s\n",
+						mi.IssueKey, mi.PRNumber, head, singleLineFold(mi.WaitReleaseName, 80))
+				}
+			} else {
+				reason := singleLineFold(mi.HoldReason, 120)
+				if reason != "" {
+					fmt.Fprintf(&b, "- %s PR #%d (head %s): automatic merge tries used up (held: %s)\n",
+						mi.IssueKey, mi.PRNumber, head, reason)
+				} else {
+					fmt.Fprintf(&b, "- %s PR #%d (head %s): automatic merge tries used up\n",
+						mi.IssueKey, mi.PRNumber, head)
+				}
+			}
+		}
+		if mergeTotal > len(mergeItems) {
+			fmt.Fprintf(&b, "and %d more\n", mergeTotal-len(mergeItems))
+		}
 	}
-	b.WriteString("Decide: move a waiting issue to a free agent, plan a backlog issue, or leave it. Kura moves nothing by itself.")
+	if len(items) > 0 {
+		b.WriteString("Decide: move a waiting issue to a free agent, plan a backlog issue, or leave it. Kura moves nothing by itself.")
+	} else {
+		b.WriteString("Decide: review the pull requests above, merge or wait for their release, or leave them. Kura moves nothing by itself.")
+	}
 	return b.String()
 }

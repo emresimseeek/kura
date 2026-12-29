@@ -2291,16 +2291,30 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				}
 				if _, forward, rErr := s.nextReviewStatus(ctx, q, p, is); rErr != nil {
 					return rErr
-				} else if forward {
-					already, err := reviewEventUsed(ctx, q, is.ID, v.repo.ID, c.Number, pr.Head, "review")
-					if err != nil {
-						return err
+				} else {
+					inReview := false
+					if !forward {
+						if curSt, stErr := loadStatus(ctx, q, p.ID, is.StatusID); stErr != nil {
+							return stErr
+						} else {
+							inReview = isReviewStatus(curSt)
+						}
 					}
-					if !already && revErr == nil && rev.Verdict == "changes" {
-						changesReviewID = rev.ID
-						changesHead = rev.HeadSHA
-						if changesHead != "" && changesHead != pr.Head {
-							needFollowed = true
+					if forward || inReview {
+						eventKey := "review"
+						if !forward {
+							eventKey = "requeue:" + pr.Head
+						}
+						already, err := reviewEventUsed(ctx, q, is.ID, v.repo.ID, c.Number, pr.Head, eventKey)
+						if err != nil {
+							return err
+						}
+						if !already && revErr == nil && rev.Verdict == "changes" {
+							changesReviewID = rev.ID
+							changesHead = rev.HeadSHA
+							if changesHead != "" && changesHead != pr.Head {
+								needFollowed = true
+							}
 						}
 					}
 				}
@@ -2328,8 +2342,8 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		}
 		okValidForHead := ""
 		okCheckBlocked := false
+		skipChangesReviewID := ""
 		if mergeGreen {
-			skipChangesReviewID := ""
 			if changesReviewID != "" && changesHead != "" {
 				if changesHead == pr.Head || (outsideCleanMerge && changesHead == outsideCleanBase) {
 					skipChangesReviewID = changesReviewID
@@ -2387,7 +2401,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				if okCheckBlocked {
 					return nil
 				}
-				return s.requeueStaleReviewOnce(ctx, q, p, is, v.repo.ID, c.Number, pr.Head, c.Branch, okValidForHead)
+				return s.requeueStaleReviewOnce(ctx, q, p, is, v.repo.ID, c.Number, pr.Head, c.Branch, okValidForHead, skipChangesReviewID)
 			}); err != nil {
 				s.Log.Warn("moving pull request issue to review failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 				continue
