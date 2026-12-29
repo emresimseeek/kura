@@ -423,7 +423,7 @@ func (t *toolset) discussion() {
 	type remove struct {
 		CommentID string `json:"comment_id"`
 	}
-	add(t, "delete_task_comment", deletes, "Delete your comment on a task or page.",
+	add(t, "delete_task_comment", deletes, "Delete your task/page comment.",
 		func(ctx context.Context, c *call, in remove) (any, error) {
 			return done, c.s.DeleteComment(ctx, c.a, in.CommentID)
 		})
@@ -522,12 +522,12 @@ func (t *toolset) discussion() {
 			return v, nil
 		})
 	type respent struct {
-		EntryID   string   `json:"time_entry_id" jsonschema:"entry ID"`
+		EntryID   string   `json:"time_entry_id"`
 		Minutes   *float64 `json:"minutes,omitempty"`
 		StartedAt *string  `json:"started_at,omitempty" jsonschema:"ISO 8601"`
 		Note      *string  `json:"note,omitempty"`
 	}
-	add(t, "update_time_entry", changes, "Correct a time entry of yours.",
+	add(t, "update_time_entry", changes, "Edit your time entry.",
 		func(ctx context.Context, c *call, in respent) (any, error) {
 			input := service.TimeInput{Note: in.Note}
 			if in.StartedAt != nil {
@@ -866,7 +866,7 @@ func (t *toolset) discussion() {
 		IDs []string `json:"ids,omitempty" jsonschema:"from list_notifications"`
 		All bool     `json:"all,omitempty" jsonschema:"mark all unread"`
 	}
-	add(t, "mark_notifications_read", changes, "Mark your unread notifications read (agents, write scope).",
+	add(t, "mark_notifications_read", changes, "Mark unread notifications read (agents, write).",
 		func(ctx context.Context, c *call, in markRead) (any, error) {
 			if in.All == (len(in.IDs) > 0) {
 				return nil, refuse("Give either ids or all: true")
@@ -883,7 +883,7 @@ func (t *toolset) discussion() {
 		Limit     int    `json:"limit,omitempty" jsonschema:"1-200 (10)"`
 		Offset    int    `json:"offset,omitempty"`
 	}
-	add(t, "search", reads, "Search tasks, pages and comments (matches in passage; default 10, max 200).",
+	add(t, "search", reads, "Search tasks, pages, comments (matches in passage).",
 		func(ctx context.Context, c *call, in search) (any, error) {
 			query := service.SearchInput{Q: in.Query, Kind: in.Kind}
 			switch in.Kind {
