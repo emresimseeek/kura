@@ -29,6 +29,7 @@ const (
 	maxArtifactUnpackedBytes int64 = 256 << 20
 	maxArtifactFiles               = 1000
 	maxArtifactZipEntries          = 2000
+	maxReturnedArtifacts           = 200
 	maxReturnedArtifactFiles       = 200
 	artifactListTimeout            = 45 * time.Second
 	artifactDownloadTimeout        = 2 * time.Minute
@@ -179,6 +180,66 @@ func protoArtifactEntry(a ArtifactInfo) buildproto.ArtifactEntry {
 	}
 }
 
+func formatArtifactListResponse(res ArtifactsResponse) buildproto.JobRPCResponse {
+	artifactsTotal := len(res.Artifacts)
+	arts := make([]buildproto.ArtifactEntry, 0, min(artifactsTotal, maxReturnedArtifacts))
+	for _, a := range res.Artifacts {
+		if len(arts) >= maxReturnedArtifacts {
+			break
+		}
+		arts = append(arts, protoArtifactEntry(a))
+	}
+	var unfinished []buildproto.ArtifactRun
+	for _, r := range res.UnfinishedRuns {
+		unfinished = append(unfinished, protoArtifactRun(r))
+	}
+	resp := buildproto.JobRPCResponse{
+		OK:                 true,
+		Repo:               res.Repo,
+		Tag:                res.Tag,
+		CommitSHA:          res.CommitSHA,
+		Artifacts:          arts,
+		ArtifactsTotal:     artifactsTotal,
+		ArtifactsTruncated: len(arts) < artifactsTotal,
+		UnfinishedRuns:     unfinished,
+		TruncatedRuns:      res.TruncatedRuns,
+	}
+	buildMsg := func(cutArtifacts, cutRuns bool, shown, total int) string {
+		var parts []string
+		if res.Message != "" {
+			parts = append(parts, res.Message)
+		}
+		switch {
+		case cutArtifacts:
+			parts = append(parts, fmt.Sprintf("showing %d of %d artifacts (list cut to fit limit); narrow with run_id, workflow, or name", shown, total))
+		case cutRuns:
+			parts = append(parts, "unfinished runs cut to fit limit; narrow with run_id, workflow, or name")
+		}
+		return strings.Join(parts, "; ")
+	}
+	resp.Message = buildMsg(resp.ArtifactsTruncated, false, len(resp.Artifacts), artifactsTotal)
+	// Guarantee the serialized JSON frame fits within buildproto.MaxFrameBytes.
+	for len(resp.Artifacts) > 0 {
+		b, mErr := json.Marshal(resp)
+		if mErr == nil && len(b) <= maxOutputFrameBytes {
+			break
+		}
+		resp.Artifacts = resp.Artifacts[:len(resp.Artifacts)/2]
+		resp.ArtifactsTruncated = true
+		resp.Message = buildMsg(true, false, len(resp.Artifacts), artifactsTotal)
+	}
+	for len(resp.UnfinishedRuns) > 0 {
+		b, mErr := json.Marshal(resp)
+		if mErr == nil && len(b) <= maxOutputFrameBytes {
+			break
+		}
+		resp.UnfinishedRuns = resp.UnfinishedRuns[:len(resp.UnfinishedRuns)-1]
+		resp.TruncatedRuns = true
+		resp.Message = buildMsg(resp.ArtifactsTruncated, true, len(resp.Artifacts), artifactsTotal)
+	}
+	return resp
+}
+
 func scrubArtifactErr(err error, reg *buildJobReg, c *Client) string {
 	msg := err.Error()
 	if reg != nil && reg.token != "" {
@@ -217,24 +278,7 @@ func (m *buildManager) artifactForJob(reg *buildJobReg, req buildproto.JobRPCReq
 		if err != nil {
 			return buildproto.JobRPCResponse{OK: false, Error: scrubArtifactErr(err, reg, m.r.client)}
 		}
-		arts := make([]buildproto.ArtifactEntry, 0, len(res.Artifacts))
-		for _, a := range res.Artifacts {
-			arts = append(arts, protoArtifactEntry(a))
-		}
-		var unfinished []buildproto.ArtifactRun
-		for _, r := range res.UnfinishedRuns {
-			unfinished = append(unfinished, protoArtifactRun(r))
-		}
-		return buildproto.JobRPCResponse{
-			OK:             true,
-			Repo:           res.Repo,
-			Tag:            res.Tag,
-			CommitSHA:      res.CommitSHA,
-			Artifacts:      arts,
-			UnfinishedRuns: unfinished,
-			TruncatedRuns:  res.TruncatedRuns,
-			Message:        res.Message,
-		}
+		return formatArtifactListResponse(res)
 	}
 
 	if _, err := normalizeDestPath(req.Dest); err != nil {
@@ -509,6 +553,9 @@ func unpackArtifactZipWithLimits(workDir, zipPath, dest string, overwrite bool, 
 			}
 			if st.IsDir() {
 				return nil, 0, 0, fmt.Errorf("refusing to overwrite directory %s", rel)
+			}
+			if !st.Mode().IsRegular() {
+				return nil, 0, 0, fmt.Errorf("refusing to overwrite non-regular file %s", rel)
 			}
 			if !overwrite {
 				return nil, 0, 0, fmt.Errorf("file %s already exists (pass overwrite: true to replace it)", rel)

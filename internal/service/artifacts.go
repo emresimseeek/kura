@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"os"
 	"path"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/emresimseeek/kura/internal/files"
 	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -88,7 +89,7 @@ type RunnerArtifactDownload struct {
 	Size      int64          `json:"size"`
 	Digest    string         `json:"digest"`
 
-	file *os.File
+	file *files.Held
 }
 
 // Read reads bytes from the verified archive file.
@@ -101,11 +102,9 @@ func (d *RunnerArtifactDownload) Close() error {
 	if d == nil || d.file == nil {
 		return nil
 	}
-	name := d.file.Name()
-	err := d.file.Close()
+	h := d.file
 	d.file = nil
-	_ = os.Remove(name)
-	return err
+	return h.Close()
 }
 
 func artifactRunSummary(wr github.WorkflowRun) RunnerArtifactRun {
@@ -573,20 +572,16 @@ func (s *Service) RunnerDownloadArtifact(ctx context.Context, ra RunnerActor, jo
 		return nil, fail(http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf("Artifact %q exceeds the archive size limit (%d bytes > %d bytes)", chosenArtifact.Name, chosenArtifact.SizeInBytes, MaxArtifactArchiveBytes))
 	}
 
-	tmp, err := os.CreateTemp("", "kura-artifact-*.zip")
+	var (
+		size   int64
+		digest string
+	)
+	held, err := s.Files.HoldWrite(func(w io.Writer) error {
+		var dlErr error
+		size, digest, dlErr = client.DownloadArtifactZip(ctx, target.RepoName, chosenArtifact.ID, MaxArtifactArchiveBytes, chosenArtifact.Digest, w)
+		return dlErr
+	})
 	if err != nil {
-		return nil, err
-	}
-	dl := &RunnerArtifactDownload{
-		Repo:      target.RepoName,
-		Tag:       in.Tag,
-		CommitSHA: commitSHA,
-		Artifact:  artifactSummary(*chosenArtifact, *chosenRun),
-		file:      tmp,
-	}
-	size, digest, err := client.DownloadArtifactZip(ctx, target.RepoName, chosenArtifact.ID, MaxArtifactArchiveBytes, chosenArtifact.Digest, tmp)
-	if err != nil {
-		_ = dl.Close()
 		if ge, ok := errors.AsType[*github.Error](err); ok {
 			switch {
 			case ge.Status == http.StatusGone:
@@ -601,11 +596,13 @@ func (s *Service) RunnerDownloadArtifact(ctx context.Context, ra RunnerActor, jo
 		}
 		return nil, s.asked(ctx, target.AccountID, err)
 	}
-	if _, err := tmp.Seek(0, 0); err != nil {
-		_ = dl.Close()
-		return nil, err
-	}
-	dl.Size = size
-	dl.Digest = digest
-	return dl, nil
+	return &RunnerArtifactDownload{
+		Repo:      target.RepoName,
+		Tag:       in.Tag,
+		CommitSHA: commitSHA,
+		Artifact:  artifactSummary(*chosenArtifact, *chosenRun),
+		Size:      size,
+		Digest:    digest,
+		file:      held,
+	}, nil
 }

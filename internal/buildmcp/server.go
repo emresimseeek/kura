@@ -353,6 +353,10 @@ func registerArtifactTools(srv *sdk.Server, c Client) {
 				arts = []buildproto.ArtifactEntry{}
 			}
 			out["artifacts"] = arts
+			out["artifacts_total"] = resp.ArtifactsTotal
+			if resp.ArtifactsTruncated {
+				out["artifacts_truncated"] = true
+			}
 			if len(resp.UnfinishedRuns) > 0 {
 				out["unfinished_runs"] = resp.UnfinishedRuns
 			}

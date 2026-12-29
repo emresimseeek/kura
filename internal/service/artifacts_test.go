@@ -4,11 +4,18 @@ import (
 	"archive/zip"
 	"bytes"
 	"io"
+	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/emresimseeek/kura/internal/config"
 	"github.com/emresimseeek/kura/internal/github/githubtest"
+	"github.com/emresimseeek/kura/internal/service/servicetest"
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 func buildArtifactZip(t *testing.T, files map[string][]byte) []byte {
@@ -154,6 +161,17 @@ func TestRunnerArtifactsListDownloadAndSafety(t *testing.T) {
 		toolsRepo.SetWorkflowRunSource(toolsRun, "push", ".github/workflows/tools.yml", toolsRepo.ID(), toolsRepo.ID(), toolsRepo.Name(), toolsRepo.Name())
 		toolsRepo.AddArtifact(toolsRun, "tools-bundle", toolsZip, false)
 
+		// Tag whose older matching workflow run finished and newer matching run is unfinished.
+		v258SHA := mainRepo.Commit("main", "alice", "Release 2.5.8")
+		mainRepo.Tag("v2.5.8", v258SHA)
+		v258Suite := mainRepo.AddCheckSuite(v258SHA, "completed", "success")
+		oldV258Run := mainRepo.AddWorkflowRunFor(v258Suite, 30, "Release dump", "workflow_dispatch", "v2.5.8", v258SHA, "completed", "success")
+		mainRepo.SetWorkflowRunSource(oldV258Run, "workflow_dispatch", ".github/workflows/release-dump.yml", mainRepo.ID(), mainRepo.ID(), mainRepo.Name(), mainRepo.Name())
+		mainRepo.AddArtifact(oldV258Run, "upgrade-data", zipBytes, false)
+		fake.Pass(time.Minute)
+		newV258Run := mainRepo.AddWorkflowRunFor(v258Suite, 31, "Release dump", "workflow_dispatch", "v2.5.8", v258SHA, "in_progress", "")
+		mainRepo.SetWorkflowRunSource(newV258Run, "workflow_dispatch", ".github/workflows/release-dump.yml", mainRepo.ID(), mainRepo.ID(), mainRepo.Name(), mainRepo.Name())
+
 		e.issue("Fetch upgrade data", IssueInput{AssigneeID: &f.bot.UserID, RepoID: &mainRepoID})
 		rj := f.handoffOne("inst-1")
 
@@ -197,6 +215,54 @@ func TestRunnerArtifactsListDownloadAndSafety(t *testing.T) {
 		_ = dl.Close()
 		if err != nil || !bytes.Equal(gotZip, zipBytes) || !strings.HasPrefix(dl.Digest, "sha256:") {
 			t.Fatalf("download mismatch: err=%v digest=%q equal=%v", err, dl.Digest, bytes.Equal(gotZip, zipBytes))
+		}
+		assertNoTempFiles(t, e.Cfg.FilesDir())
+
+		// Workflow filter matches full path and file name, excludes other workflows' unfinished runs.
+		for _, wf := range []string{".github/workflows/release-dump.yml", "release-dump.yml"} {
+			wfList := must(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{
+				Attempt: rj.Attempt, Tag: "v2.5.7", Workflow: wf,
+			}))(t)
+			if len(wfList.UnfinishedRuns) != 0 {
+				t.Fatalf("workflow=%q should exclude ci.yml unfinished run, got %+v", wf, wfList.UnfinishedRuns)
+			}
+			if len(wfList.Artifacts) == 0 {
+				t.Fatalf("workflow=%q returned no artifacts", wf)
+			}
+			for _, a := range wfList.Artifacts {
+				if a.Run.ID != goodRun {
+					t.Fatalf("workflow=%q returned unexpected run %d", wf, a.Run.ID)
+				}
+			}
+			wfDL := must(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{
+				Attempt: rj.Attempt, Tag: "v2.5.7", Workflow: wf, Name: "upgrade-data",
+			}))(t)
+			gotWF, wfErr := io.ReadAll(wfDL)
+			_ = wfDL.Close()
+			if wfErr != nil || !bytes.Equal(gotWF, zipBytes) {
+				t.Fatalf("workflow=%q download mismatch: err=%v", wf, wfErr)
+			}
+			assertNoTempFiles(t, e.Cfg.FilesDir())
+		}
+
+		// Workflow filter mismatches return 404 on tag and 403 on run_id.
+		e.refused(skip(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Tag: "v2.5.7", Workflow: "missing.yml"})), "not_found")
+		e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Tag: "v2.5.7", Workflow: "missing.yml", Name: "upgrade-data"})), "not_found")
+		e.refused(skip(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun, Workflow: "ci.yml"})), "forbidden")
+		e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun, Workflow: "ci.yml", Name: "upgrade-data"})), "forbidden")
+
+		// Tag with workflow filter whose newest matching run is unfinished returns 409 on list and download.
+		for _, wf := range []string{".github/workflows/release-dump.yml", "release-dump.yml"} {
+			_, err = e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Tag: "v2.5.8", Workflow: wf})
+			e.refused(err, "wrong_state")
+			if !strings.Contains(err.Error(), "not finished") {
+				t.Fatalf("workflow=%q list expected unfinished message, got %v", wf, err)
+			}
+			_, err = e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Tag: "v2.5.8", Workflow: wf, Name: "upgrade-data"})
+			e.refused(err, "wrong_state")
+			if !strings.Contains(err.Error(), "not finished") {
+				t.Fatalf("workflow=%q download expected unfinished message, got %v", wf, err)
+			}
 		}
 
 		// Download from second repository followed by the same project succeeds.
@@ -248,8 +314,9 @@ func TestRunnerArtifactsListDownloadAndSafety(t *testing.T) {
 		// Missing artifact returns 404 not_found.
 		e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun, Name: "does-not-exist"})), "not_found")
 
-		// Digest mismatch, oversized archive, and disallowed redirect refused without leaking URL.
+		// Digest mismatch, oversized archive, and disallowed redirect refused without leaking URL or leaving temp files.
 		e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun, Name: "bad-digest"})), "artifact_invalid")
+		assertNoTempFiles(t, e.Cfg.FilesDir())
 		e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun, Name: "huge-art"})), "too_large")
 		_, err = e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun, Name: "evil-redirect"})
 		e.refused(err, "artifact_invalid")
@@ -282,4 +349,104 @@ func TestRunnerArtifactsRefusesReviewJob(t *testing.T) {
 		rj := f.handoffOne("inst-rev")
 		e.refused(skip(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Tag: "v1.0.0"})), "forbidden")
 	})
+}
+
+func TestRunnerArtifactsRefusesDividesJob(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		repo := fake.NewRepo("nova-works/app", false)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", Duty: dutyDivides, AgentID: f.bot.UserID,
+		}))(t)
+
+		e.issue("Divide work", IssueInput{AssigneeID: &f.bot.UserID, RepoID: &repoID})
+		rj := f.handoffOne("inst-div")
+		if rj.Reason == jobReasonReview {
+			t.Fatalf("expected non-review job for divides node, got reason %q", rj.Reason)
+		}
+		e.refused(skip(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Tag: "v1.0.0"})), "forbidden")
+		e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Tag: "v1.0.0", Name: "upgrade-data"})), "forbidden")
+	})
+}
+
+func TestRunnerArtifactsUsesDataDirWithoutTMPDIR(t *testing.T) {
+	ctx := t.Context()
+	dbDir := t.TempDir()
+	dataDir := t.TempDir()
+	missingTmp := filepath.Join(t.TempDir(), "does-not-exist")
+	t.Setenv("TMPDIR", missingTmp)
+
+	db, err := store.Open(ctx, "", dbDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		DataDir: dataDir, BaseURL: "http://kura.test", MaxUploadBytes: 1 << 20,
+		SecretKey: bytes.Repeat([]byte{7}, 32), AllowPrivateWebhooks: true, BackupKeep: 3,
+	}
+	s, err := New(db, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.hashMemory = 64
+	s.HTTP = servicetest.LocalHTTP(t)
+	e := &env{Service: s, t: t}
+	e.owner = e.person("Olga Owner")
+	e.ws = must(s.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("Nova Works")}))(t)
+	e.p = e.project("Nova", "NOVA")
+
+	fake := githubtest.New()
+	e.HTTP = fake.Client()
+	f := e.runnerSetup("Box", worksForOwner)
+	e.clock = fake.Now
+	repo := fake.NewRepo("nova-works/app", false)
+	repo.SetArtifactRedirect(true)
+	app := fake.NewApp("nova-works")
+	instID := app.Install(repo)
+	_, repoID, _ := e.connected(app, instID, repo)
+
+	zipBytes := buildArtifactZip(t, map[string][]byte{"data.gz": {0x1f, 0x8b, 0x08, 0x00, 0xaa, 0xbb}})
+	commitSHA := repo.Commit("main", "alice", "Release 2.5.8")
+	repo.Tag("v2.5.8", commitSHA)
+	suite := repo.AddCheckSuite(commitSHA, "completed", "success")
+	runID := repo.AddWorkflowRunFor(suite, 10, "Release dump", "workflow_dispatch", "v2.5.8", commitSHA, "completed", "success")
+	repo.SetWorkflowRunSource(runID, "workflow_dispatch", ".github/workflows/release-dump.yml", repo.ID(), repo.ID(), repo.Name(), repo.Name())
+	repo.AddArtifact(runID, "upgrade-data", zipBytes, false)
+	repo.AddArtifactWith(githubtest.ArtifactInput{
+		RunID: runID, Name: "bad-digest", Zip: zipBytes, Digest: "sha256:" + strings.Repeat("e", 64),
+	})
+
+	e.issue("Fetch without TMPDIR", IssueInput{AssigneeID: &f.bot.UserID, RepoID: &repoID})
+	rj := f.handoffOne("inst-notmp")
+
+	dl := must(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{
+		Attempt: rj.Attempt, Tag: "v2.5.8", Name: "upgrade-data",
+	}))(t)
+	got, err := io.ReadAll(dl)
+	if closeErr := dl.Close(); closeErr != nil {
+		t.Fatalf("close download: %v", closeErr)
+	}
+	if err != nil || !bytes.Equal(got, zipBytes) {
+		t.Fatalf("download mismatch: err=%v equal=%v", err, bytes.Equal(got, zipBytes))
+	}
+	if _, err := os.Stat(missingTmp); !os.IsNotExist(err) {
+		t.Fatalf("expected missing TMPDIR to stay untouched, stat err=%v", err)
+	}
+	assertNoTempFiles(t, e.Cfg.FilesDir())
+
+	e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{
+		Attempt: rj.Attempt, RunID: runID, Name: "bad-digest",
+	})), "artifact_invalid")
+	assertNoTempFiles(t, e.Cfg.FilesDir())
 }

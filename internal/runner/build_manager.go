@@ -892,7 +892,9 @@ func (m *buildManager) serveJob(reg *buildJobReg) {
 			if req.Method == "browser_look" {
 				maxResp = buildproto.MaxBrowserRPCBytes
 			}
-			_ = buildproto.WriteFrameLimit(c, resp, maxResp)
+			if err := buildproto.WriteFrameLimit(c, resp, maxResp); errors.Is(err, buildproto.ErrFrameTooLarge) {
+				_ = buildproto.WriteFrameLimit(c, buildproto.JobRPCResponse{OK: false, Error: "response exceeds protocol frame limit"}, maxResp)
+			}
 		}(conn)
 	}
 }

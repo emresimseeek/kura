@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -345,5 +346,126 @@ func TestArtifactClientAndBuildManagerWithoutBuildWorker(t *testing.T) {
 	gotGZ, err := os.ReadFile(filepath.Join(wtPath, "internal/store/testdata/2.5.7.sqlite.jsonl.gz"))
 	if err != nil || !bytes.Equal(gotGZ, gzBytes) {
 		t.Fatalf("unpacked binary mismatch: err=%v got=%x", err, gotGZ)
+	}
+}
+
+func TestArtifactListCappedToFitFrame(t *testing.T) {
+	runnerToken := "invented-runner-bearer"
+	longName := strings.Repeat("artifact-name-", 16)
+	longWorkflow := ".github/workflows/" + strings.Repeat("w", 180) + ".yml"
+	longRunName := strings.Repeat("Release Build ", 18)
+	longBranch := strings.Repeat("release/", 20) + "v2.5.7"
+	const totalArtifacts = 350
+
+	var bigResp ArtifactsResponse
+	bigResp.Repo = "acme/app"
+	bigResp.Tag = "v2.5.7"
+	bigResp.CommitSHA = strings.Repeat("a", 40)
+	bigResp.Artifacts = make([]ArtifactInfo, totalArtifacts)
+	for i := range totalArtifacts {
+		bigResp.Artifacts[i] = ArtifactInfo{
+			ID:          int64(i + 1),
+			Name:        longName,
+			SizeInBytes: 4096,
+			Digest:      "sha256:" + strings.Repeat("c", 64),
+			CreatedAt:   "2026-12-29T10:00:00Z",
+			ExpiresAt:   "2027-03-29T10:00:00Z",
+			Run: ArtifactRun{
+				ID:           int64(1000 + i),
+				Name:         longRunName,
+				WorkflowPath: longWorkflow,
+				Event:        "workflow_dispatch",
+				HeadBranch:   longBranch,
+				HeadSHA:      strings.Repeat("b", 40),
+				Status:       "completed",
+				Conclusion:   "success",
+			},
+		}
+	}
+	rawBig, err := json.Marshal(bigResp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawBig) <= buildproto.MaxFrameBytes {
+		t.Fatalf("test fixture too small: %d <= %d", len(rawBig), buildproto.MaxFrameBytes)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+runnerToken || r.URL.Path != "/api/v1/runner/jobs/job-big/artifacts" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(rawBig)
+	}))
+	defer srv.Close()
+
+	cli, err := NewClient(srv.URL, runnerToken, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseDir := t.TempDir()
+	mgr, err := repo.NewManager(filepath.Join(baseDir, "repos"), filepath.Join(baseDir, "wt"), filepath.Join(baseDir, "sync"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{
+		log:      slog.New(slog.DiscardHandler),
+		stateDir: filepath.Join(baseDir, "state"),
+		client:   cli,
+		repo:     mgr,
+		opts:     Options{Now: time.Now},
+	}
+	bm := &buildManager{
+		r:             r,
+		log:           r.log,
+		projectOrd:    map[string][]string{},
+		running:       map[string]*buildQueueItem{},
+		jobs:          map[string]*buildJobReg{},
+		copyState:     map[string]buildCopyState{},
+		knownProjects: map[string]string{},
+		reportWake:    make(chan struct{}, 1),
+	}
+	job := Job{
+		ID:      "job-big",
+		Attempt: 1,
+		Project: JobProject{ID: "proj-1", Key: "KUR", Build: false},
+		Repo:    &JobRepo{Name: "acme/app"},
+	}
+	jobDir, err := os.MkdirTemp("/tmp", "ka-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(jobDir)
+	reg, err := bm.registerJob(context.Background(), job, "KUR-401", jobDir, nil)
+	if err != nil {
+		t.Fatalf("registerJob: %v", err)
+	}
+	defer bm.unregisterJob(reg)
+
+	conn, err := net.Dial("unix", reg.sockPath)
+	if err != nil {
+		t.Fatalf("dial job socket: %v", err)
+	}
+	defer conn.Close()
+	if err := buildproto.WriteFrame(conn, buildproto.JobRPCRequest{Token: reg.token, Method: "ci_artifact", Tag: "v2.5.7"}); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	var resp buildproto.JobRPCResponse
+	if err := buildproto.ReadFrame(conn, &resp); err != nil {
+		t.Fatalf("read response over job socket: %v", err)
+	}
+	if !resp.OK || !resp.ArtifactsTruncated || resp.ArtifactsTotal != totalArtifacts {
+		t.Fatalf("unexpected truncated response: ok=%v truncated=%v total=%d err=%q", resp.OK, resp.ArtifactsTruncated, resp.ArtifactsTotal, resp.Error)
+	}
+	if len(resp.Artifacts) == 0 || len(resp.Artifacts) > maxReturnedArtifacts {
+		t.Fatalf("unexpected returned artifact count: %d", len(resp.Artifacts))
+	}
+	if !strings.Contains(resp.Message, "run_id") || !strings.Contains(resp.Message, "workflow") {
+		t.Fatalf("expected message to suggest narrowing with run_id and workflow, got %q", resp.Message)
+	}
+	encoded, err := json.Marshal(resp)
+	if err != nil || len(encoded) > buildproto.MaxFrameBytes {
+		t.Fatalf("response frame exceeds limit: len=%d err=%v", len(encoded), err)
 	}
 }
