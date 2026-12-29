@@ -316,13 +316,22 @@ func authorOfIssueWork(ctx context.Context, q *store.Q, is Issue, headSHA string
 	return "", worked, nil
 }
 
-func reviewRoundsSince(ctx context.Context, q *store.Q, issueID string) (int64, error) {
+func reviewResetAt(ctx context.Context, q *store.Q, issueID string) (int64, error) {
 	var since int64
-	if err := q.Get(ctx, &since, `SELECT COALESCE(MAX(restarted_at), 0) FROM agent_jobs WHERE issue_id = ?`, issueID); err != nil {
+	return since, q.Get(ctx, &since, `SELECT COALESCE(MAX(restarted_at), 0) FROM agent_jobs WHERE issue_id = ?`, issueID)
+}
+
+func reviewRoundsSince(ctx context.Context, q *store.Q, issueID string) (int64, error) {
+	since, err := reviewResetAt(ctx, q, issueID)
+	if err != nil {
 		return 0, err
 	}
 	var count int64
-	return count, q.Get(ctx, &count, `SELECT COUNT(*) FROM issue_reviews WHERE issue_id = ? AND created_at >= ?`, issueID, since)
+	return count, q.Get(ctx, &count, `SELECT COUNT(*) FROM issue_reviews WHERE issue_id = ? AND verdict = 'changes' AND created_at >= ?`, issueID, since)
+}
+
+func reviewLimitMessage(rounds, maxRounds int64) string {
+	return fmt.Sprintf("Review limit reached (%d/%d reviews requesting changes); a manager can raise review rounds in project settings, or a person can reassign the issue or retry a waiting, failed, stopped, or canceled job", rounds, maxRounds)
 }
 
 func projectManagers(ctx context.Context, q *store.Q, workspaceID, projectID string) ([]string, error) {
@@ -433,13 +442,28 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 		}
 		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "The configured reviewer authored this work; a manager needs to review it")
 	}
+	since, err := reviewResetAt(ctx, q, is.ID)
+	if err != nil {
+		return err
+	}
+	if headSHA != "" {
+		var latest struct {
+			Verdict   string `db:"verdict"`
+			HeadSHA   string `db:"head_sha"`
+			CreatedAt int64  `db:"created_at"`
+		}
+		if err := q.Get(ctx, &latest, `SELECT verdict, head_sha, created_at FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID); err == nil && latest.Verdict == "ok" && latest.HeadSHA == headSHA && latest.CreatedAt >= since {
+			return nil
+		} else if err != nil && !store.NotFound(err) {
+			return err
+		}
+	}
 	rounds, err := reviewRoundsSince(ctx, q, is.ID)
 	if err != nil {
 		return err
 	}
 	if rounds >= p.AgentsReviewRounds {
-		detail := fmt.Sprintf("Review limit reached (%d/%d rounds); waiting for a person", rounds, p.AgentsReviewRounds)
-		return s.waitForReviewPerson(ctx, q, p, is, authorMain, detail)
+		return s.waitForReviewPerson(ctx, q, p, is, authorMain, reviewLimitMessage(rounds, p.AgentsReviewRounds))
 	}
 	var reviewer struct {
 		ID         string `db:"id"`
@@ -723,8 +747,7 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 		}
 		if in.Verdict == "changes" {
 			if rounds >= p.AgentsReviewRounds {
-				detail := fmt.Sprintf("Review limit reached (%d/%d rounds); waiting for a person", rounds, p.AgentsReviewRounds)
-				if err := s.waitForReviewPerson(ctx, q, p, is, authorMain, detail); err != nil {
+				if err := s.waitForReviewPerson(ctx, q, p, is, authorMain, reviewLimitMessage(rounds, p.AgentsReviewRounds)); err != nil {
 					return err
 				}
 			} else if authorMain != "" {

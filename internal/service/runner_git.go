@@ -2270,7 +2270,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				} else if forward {
 					var already bool
 					if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM agent_pr_events
-						WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND event_key = 'review')`,
+						WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review')`,
 						v.repo.ID, c.Number, pr.Head); err != nil {
 						return err
 					}
@@ -2822,6 +2822,12 @@ func (s *Service) moveIssueToReviewOnce(ctx context.Context, q *store.Q, p Proje
 	}
 	if revErr == nil && rev.Verdict == "changes" && ((rev.HeadSHA != "" && rev.HeadSHA == headSHA) || (skipChangesReviewID != "" && rev.ID == skipChangesReviewID)) {
 		return nil
+	}
+	var already bool
+	if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM agent_pr_events
+		WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review')`,
+		repoID, prNumber, headSHA); err != nil || already {
+		return err
 	}
 	now := s.clock().UnixMilli()
 	n, err := q.ExecN(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, created_at)

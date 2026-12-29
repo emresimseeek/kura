@@ -76,6 +76,13 @@ describe("details of the server", () => {
     ).toBe(
       "PR #78, Kura tarafından push edilmemiş abc1234 commit'ini içeriyor; devam etmek için incele, geri al ya da issue'yu kendin taşı",
     );
+    expect(
+      translateDetail(
+        "Review limit reached (3/3 reviews requesting changes); a manager can raise review rounds in project settings, or a person can reassign the issue or retry a waiting, failed, stopped, or canceled job",
+      ),
+    ).toBe(
+      "Review sınırına ulaşıldı (3/3 değişiklik isteyen review); bir yönetici proje ayarlarında review turunu artırabilir ya da bir kişi issue'yu yeniden atayabilir veya bekleyen, fail olan, durdurulmuş ya da iptal edilmiş bir job'ı yeniden deneyebilir",
+    );
   });
 
   it("are translated when they give several reasons", () => {

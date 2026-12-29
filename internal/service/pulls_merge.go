@@ -317,6 +317,12 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 	if err != nil || latest == nil || latest.Verdict != "ok" || latest.HeadSHA == headSHA || (okValidForHead != "" && latest.HeadSHA == okValidForHead) {
 		return err
 	}
+	var already bool
+	if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM agent_pr_events
+		WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review')`,
+		repoID, prNumber, headSHA); err != nil || already {
+		return err
+	}
 	now := s.clock().UnixMilli()
 	eventKey := "requeue:" + headSHA
 	n, err := q.ExecN(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, created_at)
@@ -352,8 +358,7 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return err
 	}
 	if rounds >= p.AgentsReviewRounds {
-		detail := fmt.Sprintf("Review limit reached (%d/%d rounds); waiting for a person", rounds, p.AgentsReviewRounds)
-		return s.waitForReviewPerson(ctx, q, p, is, authorMain, detail)
+		return s.waitForReviewPerson(ctx, q, p, is, authorMain, reviewLimitMessage(rounds, p.AgentsReviewRounds))
 	}
 	var reviewer struct {
 		ID         string `db:"id"`
