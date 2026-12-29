@@ -538,6 +538,12 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return err
 	}
 	if reviewerMain == authorMain || slices.Contains(worked, reviewerMain) {
+		msg := "The configured reviewer authored this work; a manager needs to review the new push"
+		if deferred, err := s.deferReviewUnavailableToLead(ctx, q, p, is, authorMain, reviewerMain, repoID, prNumber, headSHA, "authored", msg); err != nil {
+			return err
+		} else if deferred {
+			return s.recordReviewNeeded(ctx, q, p, is.ID, nil, msg)
+		}
 		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
 		if err != nil {
 			return err
@@ -549,7 +555,7 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 				return err
 			}
 		}
-		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "The configured reviewer authored this work; a manager needs to review the new push")
+		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, msg)
 	}
 	rounds, err := reviewRoundsSince(ctx, q, is.ID)
 	if err != nil {
@@ -569,11 +575,17 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return err
 	}
 	if reviewer.DisabledAt != nil {
+		msg := "The configured reviewer is disabled"
+		if deferred, err := s.deferReviewUnavailableToLead(ctx, q, p, is, authorMain, reviewerMain, repoID, prNumber, headSHA, "disabled", msg); err != nil {
+			return err
+		} else if deferred {
+			return s.recordReviewNeeded(ctx, q, p, is.ID, nil, msg)
+		}
 		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
 		if err != nil {
 			return err
 		}
-		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "The configured reviewer is disabled")
+		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, msg)
 	}
 	if reviewer.Kind != "agent" {
 		return s.notifyReviewNeeded(ctx, q, p, is.ID, []string{reviewer.ID}, "New commits pushed; ready for another review")
@@ -583,11 +595,17 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return err
 	}
 	if !ok {
+		msg := "The reviewer agent cannot start with current permissions; a manager needs to review the new push"
+		if deferred, err := s.deferReviewUnavailableToLead(ctx, q, p, is, authorMain, reviewerMain, repoID, prNumber, headSHA, "cannot_start", msg); err != nil {
+			return err
+		} else if deferred {
+			return s.recordReviewNeeded(ctx, q, p, is.ID, nil, msg)
+		}
 		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
 		if err != nil {
 			return err
 		}
-		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "The reviewer agent cannot start with current permissions; a manager needs to review the new push")
+		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, msg)
 	}
 	if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
 		return err
@@ -777,7 +795,7 @@ func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, call
 	return true, "", false, nil
 }
 
-func (s *Service) recordMergeRefusalOnce(ctx context.Context, p Project, issueID, repoID string, prNumber int64, headSHA, reason string) error {
+func (s *Service) recordMergeRefusalOnce(ctx context.Context, actor Actor, p Project, issueID, repoID string, prNumber int64, headSHA, reason string) error {
 	cut := cutRunes(reason, 300)
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
@@ -814,17 +832,37 @@ func (s *Service) recordMergeRefusalOnce(ctx context.Context, p Project, issueID
 			issueID, headSHA, cut); err != nil || seen {
 			return err
 		}
-		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
-		if err != nil {
-			return err
+		deferred := false
+		if actor.Kind != "agent" || actor.UserID == "" {
+			is, err := loadIssue(ctx, q, issueID)
+			if err != nil && !store.NotFound(err) {
+				return err
+			}
+			if err == nil {
+				authorMain, _, err := authorOfIssueWork(ctx, q, is, headSHA)
+				if err != nil {
+					return err
+				}
+				causeKey := fmt.Sprintf("pr:%s:%d:%s", repoID, prNumber, headSHA)
+				deferred, err = s.deferStuckToLead(ctx, q, p, is, authorMain, stuckCauseMergeRefused, causeKey, "", "", cut)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		e := issueEvent(p, issueID, "issue.merge_refused").changed("merge", optional(headSHA), optional(cut))
-		e.Tell = managers
+		if !deferred {
+			managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
+			if err != nil {
+				return err
+			}
+			e.Tell = managers
+		}
 		return s.record(ctx, q, systemActor, e)
 	})
 }
 
-func (s *Service) recordTemporaryMergeRefusalOnce(ctx context.Context, p Project, issueID, repoID string, prNumber int64, headSHA, reason string) error {
+func (s *Service) recordTemporaryMergeRefusalOnce(ctx context.Context, actor Actor, p Project, issueID, repoID string, prNumber int64, headSHA, reason string) error {
 	cut := cutRunes(reason, 300)
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
@@ -845,12 +883,32 @@ func (s *Service) recordTemporaryMergeRefusalOnce(ctx context.Context, p Project
 			issueID, headSHA, cut); err != nil || seen {
 			return err
 		}
-		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
-		if err != nil {
-			return err
+		deferred := false
+		if actor.Kind != "agent" || actor.UserID == "" {
+			is, err := loadIssue(ctx, q, issueID)
+			if err != nil && !store.NotFound(err) {
+				return err
+			}
+			if err == nil {
+				authorMain, _, err := authorOfIssueWork(ctx, q, is, headSHA)
+				if err != nil {
+					return err
+				}
+				causeKey := fmt.Sprintf("pr:%s:%d:%s:temp", repoID, prNumber, headSHA)
+				deferred, err = s.deferStuckToLead(ctx, q, p, is, authorMain, stuckCauseMergeRefused, causeKey, "", "temporary", cut)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		e := issueEvent(p, issueID, "issue.merge_refused").changed("merge", optional(headSHA), optional(cut))
-		e.Tell = managers
+		if !deferred {
+			managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
+			if err != nil {
+				return err
+			}
+			e.Tell = managers
+		}
 		return s.record(ctx, q, systemActor, e)
 	})
 }
@@ -1084,7 +1142,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	if err != nil {
 		if e, ok := err.(*Error); ok {
 			if e.Code == codeGitPermissions {
-				if recErr := s.recordMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, e.Message); recErr != nil {
+				if recErr := s.recordMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, e.Message); recErr != nil {
 					releaseClaim()
 				}
 			} else {
@@ -1104,12 +1162,12 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	}
 	if !commitsOK {
 		if permanent {
-			if recErr := s.recordMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, commitReason); recErr != nil {
+			if recErr := s.recordMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, commitReason); recErr != nil {
 				releaseClaim()
 				return MergePullResult{}, false, recErr
 			}
 		} else {
-			if recErr := s.recordTemporaryMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, commitReason); recErr != nil {
+			if recErr := s.recordTemporaryMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, commitReason); recErr != nil {
 				releaseClaim()
 				return MergePullResult{}, false, recErr
 			}
@@ -1130,7 +1188,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	method := settings.PreferredMergeMethod()
 	if method == "" {
 		msg := "No allowed merge method (squash, merge, rebase) is enabled on the repository"
-		if recErr := s.recordMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, msg); recErr != nil {
+		if recErr := s.recordMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, msg); recErr != nil {
 			releaseClaim()
 			return MergePullResult{}, false, recErr
 		}
@@ -1161,7 +1219,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 		}
 		msg := "GitHub refused to merge the pull request: " + cutRunes(err.Error(), 220)
 		if kind == github.Refused || kind == github.NoAccess {
-			if recErr := s.recordMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, msg); recErr != nil {
+			if recErr := s.recordMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, msg); recErr != nil {
 				releaseClaim()
 			}
 		} else {
@@ -1171,7 +1229,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	}
 	if !res.Merged {
 		msg := firstNonEmpty(res.Message, "GitHub did not merge the pull request")
-		if recErr := s.recordMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, msg); recErr != nil {
+		if recErr := s.recordMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, msg); recErr != nil {
 			releaseClaim()
 		}
 		return MergePullResult{}, false, fail(http.StatusConflict, "merge_refused", msg)
@@ -1270,7 +1328,7 @@ func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, 
 	}
 	if !ok {
 		if refuseOnce && (noChecksExpired || (hasAnyChecks && isGreen)) {
-			return s.recordMergeRefusalOnce(ctx, p, is.ID, v.repo.ID, pr.Number, pr.Head, reason)
+			return s.recordMergeRefusalOnce(ctx, systemActor, p, is.ID, v.repo.ID, pr.Number, pr.Head, reason)
 		}
 		return nil
 	}
@@ -1303,7 +1361,7 @@ func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, 
 				return nil
 			})
 			if refuseOutside {
-				return s.recordMergeRefusalOnce(ctx, p, is.ID, v.repo.ID, pr.Number, pr.Head, mergeRefusedOutsideCommit)
+				return s.recordMergeRefusalOnce(ctx, systemActor, p, is.ID, v.repo.ID, pr.Number, pr.Head, mergeRefusedOutsideCommit)
 			}
 			return nil
 		}
@@ -1507,7 +1565,7 @@ func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Proje
 		}
 		if !commitsOK {
 			if permanent {
-				return s.recordMergeRefusalOnce(ctx, p, is.ID, v.repo.ID, pr.Number, pr.Head, commitReason)
+				return s.recordMergeRefusalOnce(ctx, systemActor, p, is.ID, v.repo.ID, pr.Number, pr.Head, commitReason)
 			}
 			return nil
 		}
