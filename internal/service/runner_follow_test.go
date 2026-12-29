@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/github/githubtest"
 )
 
@@ -440,6 +441,328 @@ func TestOldRunnerVersionGatingAndNewVersions(t *testing.T) {
 		}
 		if e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = 'ci' AND state = 'queued'`, is.ID) != 1 {
 			t.Fatal("expected red check to reach agent on 2.1.1 runner")
+		}
+	})
+}
+
+func TestLeadReviewBehindMainUpdatesAndMerges(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+
+		lead := e.runnerAgent(e.owner, "Lead")
+		e.sql(`INSERT INTO agent_setups (agent_id, runner_id, program, enabled) VALUES (?, ?, 'codex', TRUE)`, lead.UserID, f.runner.ID)
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, lead.UserID, "member"))(t)
+		now := fake.Now().UnixMilli()
+		e.sql(`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, parent_id, created_at, updated_at) VALUES (?, ?, ?, 'Lead', ?, NULL, ?, ?)`,
+			storeID(), e.p.ID, e.owner.UserID, lead.UserID, now, now)
+		e.sql(`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, parent_id, created_at, updated_at)
+			SELECT ?, ?, team_of, 'Worker', ?, id, ?, ? FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id IS NULL`,
+			storeID(), e.p.ID, f.bot.UserID, now, now, e.p.ID, e.owner.UserID)
+
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights:     ptr(rightsFull),
+			AgentsMerge:      ptr(mergeTopAgent),
+			AgentsFollow:     ptr(followNeeded),
+			AgentsReviewerID: ptr(lead.UserID),
+		}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+
+		is := e.issue("Behind PR", IssueInput{AssigneeID: &f.bot.UserID})
+		rjWorker := f.handoffOne("inst-1")
+		repo.Branch(rjWorker.Repo.Branch, "main")
+		h1 := repo.CommitWithFiles(rjWorker.Repo.Branch, "bot", "Add a.go", github.CommitFile{
+			SHA: "a1", Filename: "a.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package a",
+		})
+		pr := must(e.RunnerPullRequest(ctx, f.ra, rjWorker.ID, RunnerPullRequestInput{
+			Attempt: rjWorker.Attempt, Branch: rjWorker.Repo.Branch, Head: h1, Title: "Add a.go", Body: "Done",
+		}))(t)
+		repo.EditPull(pr.Number, "Add a.go", "Done", false)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjWorker.ID, RunnerEndInput{Attempt: rjWorker.Attempt, Outcome: "done"}))
+
+		passCI := func(sha string) {
+			s := repo.AddCheckSuite(sha, "completed", "success")
+			repo.AddCheckRun(s, "unit", "completed", "success", "https://github.com/check/"+sha)
+			repo.Build(sha, "SUCCESS")
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		main2 := repo.CommitWithFiles("main", "alice", "Add b.go", github.CommitFile{
+			SHA: "b1", Filename: "b.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package b",
+		})
+		passCI(h1)
+
+		// Lead's review job approves h1 and calls merge_pull_request while behind main.
+		revJob := f.handoffOne("inst-1")
+		if revJob.Reason != jobReasonReview || revJob.Agent.ID != lead.UserID {
+			t.Fatalf("expected review job for lead, got reason=%q agent=%q", revJob.Reason, revJob.Agent.ID)
+		}
+		revActor := actorForJob(t, e, lead.UserID, revJob.ID)
+		must(e.ReviewIssue(ctx, revActor, is.ID, ReviewInput{Verdict: "ok"}))(t)
+		_, mergeErr := e.MergeIssuePullRequest(ctx, revActor, is.ID)
+		e.refused(mergeErr, "wrong_state")
+		if !strings.Contains(mergeErr.Error(), "an update merge has been queued") {
+			t.Fatalf("expected queued update message, got %q", mergeErr.Error())
+		}
+		if e.count(`SELECT COUNT(*) FROM runner_git_actions WHERE repo_id = ? AND pr_number = ? AND state = 'queued' AND expected_head = ? AND target_sha = ?`, repoID, pr.Number, h1, main2) != 1 {
+			t.Fatal("expected follow action queued for behind PR")
+		}
+
+		// Older runner defers the action while the lead's review job is still active.
+		p1 := f.poll("inst-1", []RunnerRunningRef{{Job: revJob.ID, Attempt: revJob.Attempt}}, 0)
+		if len(p1.GitActions) != 1 {
+			t.Fatalf("expected follow action handed out, got %+v", p1.GitActions)
+		}
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, p1.GitActions[0].ID, RunnerGitActionResultInput{
+			Status: "deferred", TargetOID: main2, Detail: "active job will merge between turns",
+		}))
+		// While the review job is still running, do not burn a retry right away.
+		if e.count(`SELECT COUNT(*) FROM runner_git_actions WHERE repo_id = ? AND pr_number = ? AND state = 'queued'`, repoID, pr.Number) != 0 {
+			t.Fatal("expected deferred action to wait while active review job runs")
+		}
+
+		// Once the review job ends, the deferred action is immediately re-queued.
+		e.ok(e.RunnerEnd(ctx, f.ra, revJob.ID, RunnerEndInput{Attempt: revJob.Attempt, Outcome: "done"}))
+		p2 := f.poll("inst-1", nil, 0)
+		if len(p2.GitActions) != 1 || p2.GitActions[0].ExpectedHead != h1 || p2.GitActions[0].TargetSHA != main2 {
+			t.Fatalf("expected deferred follow action re-queued immediately after review job ended, got %+v", p2.GitActions)
+		}
+
+		// Runner completes the clean follow merge; CI passes on m2.
+		m2 := repo.MergeBranch(rjWorker.Repo.Branch, "main", "bot", "Merge main")
+		repo.SetPullHead(pr.Number, m2)
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, p2.GitActions[0].ID, RunnerGitActionResultInput{
+			Status: "merged", HeadOID: m2, TargetOID: main2,
+		}))
+		passCI(m2)
+
+		// The ok on h1 still counts: no second review job, and tryTopAgentMergeWake queues a merge job for m2.
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, is.ID, jobReasonReview); n != 1 {
+			t.Fatalf("expected no second review job after clean follow merge, got %d", n)
+		}
+		mergeJob := f.handoffOne("inst-1")
+		if mergeJob.Reason != jobReasonMerge {
+			t.Fatalf("expected merge job queued for updated head, got reason=%q", mergeJob.Reason)
+		}
+		mergeActor := actorForJob(t, e, lead.UserID, mergeJob.ID)
+		res := must(e.MergeIssuePullRequest(ctx, mergeActor, is.ID))(t)
+		if res.Number != pr.Number || res.SHA != m2 || repo.MergedMethod(pr.Number) == "" {
+			t.Fatalf("expected PR merged at %s, got res=%+v method=%q", m2, res, repo.MergedMethod(pr.Number))
+		}
+	})
+}
+
+func TestDeferredGitActionRetryLimitAndHonestMergeRefusal(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+
+		lead := e.runnerAgent(e.owner, "Lead")
+		e.sql(`INSERT INTO agent_setups (agent_id, runner_id, program, enabled) VALUES (?, ?, 'codex', TRUE)`, lead.UserID, f.runner.ID)
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, lead.UserID, "member"))(t)
+		now := fake.Now().UnixMilli()
+		e.sql(`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, parent_id, created_at, updated_at) VALUES (?, ?, ?, 'Lead', ?, NULL, ?, ?)`,
+			storeID(), e.p.ID, e.owner.UserID, lead.UserID, now, now)
+		e.sql(`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, parent_id, created_at, updated_at)
+			SELECT ?, ?, team_of, 'Worker', ?, id, ?, ? FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id IS NULL`,
+			storeID(), e.p.ID, f.bot.UserID, now, now, e.p.ID, e.owner.UserID)
+
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights:     ptr(rightsFull),
+			AgentsMerge:      ptr(mergeTopAgent),
+			AgentsFollow:     ptr(followAlways),
+			AgentsReviewerID: ptr(lead.UserID),
+		}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+
+		// 1. Writable job deferred without pushing -> re-queued immediately; after maxGitActionDefers (3), stops.
+		is := e.issue("Defer limit", IssueInput{AssigneeID: &f.bot.UserID})
+		rj := f.handoffOne("inst-1")
+		repo.Branch(rj.Repo.Branch, "main")
+		h1 := repo.Commit(rj.Repo.Branch, "bot", "Change")
+		pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+			Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: h1, Title: "Defer limit", Body: "Done",
+		}))(t)
+		repo.EditPull(pr.Number, "Defer limit", "Done", false)
+		main2 := repo.Commit("main", "alice", "Move main")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		// Acknowledge the default_moved input so ending rj does not leave a follow-up author job blocking merge checks.
+		inRJ := f.poll("inst-1", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 0)
+		for _, g := range inRJ.Inputs {
+			var ids []string
+			for _, it := range g.Items {
+				ids = append(ids, it.ID)
+			}
+			e.ok(e.RunnerInputs(ctx, f.ra, g.Job, RunnerInputsAck{Delivered: ids}))
+		}
+		// Hand a follow action manually to simulate defer #1 during active writable job.
+		act1 := storeID()
+		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, reason, state, not_before, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'follow', ?, 'main', ?, ?, 'always', 'sent', ?, ?, ?)`,
+			act1, f.runner.ID, repoID, e.p.ID, is.ID, f.bot.UserID, pr.Number, rj.Repo.Branch, h1, main2, now, now, now)
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, act1, RunnerGitActionResultInput{
+			Status: "deferred", TargetOID: main2, Detail: "active job will merge between turns",
+		}))
+		// Still active -> nothing queued yet.
+		if e.count(`SELECT COUNT(*) FROM runner_git_actions WHERE pr_number = ? AND state = 'queued'`, pr.Number) != 0 {
+			t.Fatal("expected deferred action not re-queued while writable job is running")
+		}
+		// Writable job ends without pushing -> retry #2 queued immediately.
+		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+		p2 := f.poll("inst-1", nil, 0)
+		if len(p2.GitActions) != 1 {
+			t.Fatalf("expected retry #2 immediately after writable job ended without pushing, got %+v", p2.GitActions)
+		}
+		// Defer #2 with no active job -> re-queued after followDebounce (not before).
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, p2.GitActions[0].ID, RunnerGitActionResultInput{
+			Status: "deferred", TargetOID: main2, Detail: "issue is busy",
+		}))
+		if pEarly := f.poll("inst-1", nil, 0); len(pEarly.GitActions) != 0 {
+			t.Fatalf("expected no-active-job retry debounced, got %+v", pEarly.GitActions)
+		}
+		fake.Pass(followDebounce + time.Second)
+		p3 := f.poll("inst-1", nil, 0)
+		if len(p3.GitActions) != 1 {
+			t.Fatalf("expected retry #3 after debounce, got %+v", p3.GitActions)
+		}
+		// Defer #3 hits maxGitActionDefers (3) -> no more retries queued.
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, p3.GitActions[0].ID, RunnerGitActionResultInput{
+			Status: "deferred", TargetOID: main2, Detail: "issue is busy",
+		}))
+		fake.Pass(followDebounce + time.Second)
+		if e.count(`SELECT COUNT(*) FROM runner_git_actions WHERE pr_number = ? AND state = 'queued'`, pr.Number) != 0 {
+			t.Fatal("expected deferred action to stop retrying at maxGitActionDefers")
+		}
+
+		// Check honest refusal in MergeIssuePullRequest when defer limit is reached, and when pushAgent is empty.
+		s1 := repo.AddCheckSuite(h1, "completed", "success")
+		repo.AddCheckRun(s1, "unit", "completed", "success", "https://github.com/check/1")
+		repo.Build(h1, "SUCCESS")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{Verdict: "ok"}))(t)
+		must(e.PostTalkMessage(ctx, e.owner, e.p.ID, lead.UserID, "Merge check"))(t)
+		leadTalk := f.handoffOne("inst-1")
+		leadIn := f.poll("inst-1", []RunnerRunningRef{{Job: leadTalk.ID, Attempt: leadTalk.Attempt}}, 0)
+		for _, g := range leadIn.Inputs {
+			var ids []string
+			for _, it := range g.Items {
+				ids = append(ids, it.ID)
+			}
+			e.ok(e.RunnerInputs(ctx, f.ra, g.Job, RunnerInputsAck{Delivered: ids}))
+		}
+		leadActor := actorForJob(t, e, lead.UserID, leadTalk.ID)
+		_, limitErr := e.MergeIssuePullRequest(ctx, leadActor, is.ID)
+		e.refused(limitErr, "wrong_state")
+		if strings.Contains(limitErr.Error(), "has been queued") || !strings.Contains(limitErr.Error(), "no update merge was queued:") {
+			t.Fatalf("expected honest refusal after defer limit, got %q", limitErr.Error())
+		}
+
+		// Missing agent push record -> honest refusal (never claims queued).
+		e.sql(`DELETE FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, pr.Number, h1)
+		e.sql(`UPDATE projects SET agents_merge_reviewed = FALSE WHERE id = ?`, e.p.ID)
+		_, noPushErr := e.MergeIssuePullRequest(ctx, leadActor, is.ID)
+		e.refused(noPushErr, "wrong_state")
+		if strings.Contains(noPushErr.Error(), "has been queued") || !strings.Contains(noPushErr.Error(), "no update merge was queued:") {
+			t.Fatalf("expected honest refusal without push agent, got %q", noPushErr.Error())
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, leadTalk.ID, RunnerEndInput{Attempt: leadTalk.Attempt, Outcome: "done"}))
+
+		// 2. Writable job ending WITH a newer pushedHeadSHA does NOT re-queue a deferred action for the old head.
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, is.ID)
+		is2 := e.issue("Writer pushed new head", IssueInput{AssigneeID: &f.bot.UserID})
+		rj2 := f.handoffOne("inst-1")
+		repo.Branch(rj2.Repo.Branch, "main")
+		hOld := repo.Commit(rj2.Repo.Branch, "bot", "Old head")
+		pr2 := must(e.RunnerPullRequest(ctx, f.ra, rj2.ID, RunnerPullRequestInput{
+			Attempt: rj2.Attempt, Branch: rj2.Repo.Branch, Head: hOld, Title: "New head", Body: "WIP",
+		}))(t)
+		hNew := repo.Commit(rj2.Repo.Branch, "bot", "New head")
+		actOld := storeID()
+		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, reason, state, detail, not_before, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'follow', ?, 'main', ?, ?, 'always', 'canceled', 'active job will merge between turns', ?, ?, ?)`,
+			actOld, f.runner.ID, repoID, e.p.ID, is2.ID, f.bot.UserID, pr2.Number, rj2.Repo.Branch, hOld, main2, now, now, now)
+		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done", PushedHeadSHA: hNew}))
+		if e.count(`SELECT COUNT(*) FROM runner_git_actions WHERE pr_number = ? AND state = 'queued'`, pr2.Number) != 0 {
+			t.Fatal("expected deferred action NOT re-queued when job pushed a newer head")
+		}
+	})
+}
+
+func TestReadReposSkipsReadOnlyJobsForSync(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+
+		lead := e.runnerAgent(e.owner, "Lead")
+		e.sql(`INSERT INTO agent_setups (agent_id, runner_id, program, enabled) VALUES (?, ?, 'codex', TRUE)`, lead.UserID, f.runner.ID)
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, lead.UserID, "member"))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights:     ptr(rightsFull),
+			AgentsFollow:     ptr(followAlways),
+			AgentsReviewerID: ptr(lead.UserID),
+		}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		e.connected(app, instID, repo)
+
+		is := e.issue("Review active on main move", IssueInput{AssigneeID: &f.bot.UserID})
+		rj := f.handoffOne("inst-1")
+		repo.Branch(rj.Repo.Branch, "main")
+		h1 := repo.Commit(rj.Repo.Branch, "bot", "Change")
+		pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+			Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: h1, Title: "Change", Body: "Done",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+
+		// Insert a running read-only review job for the lead.
+		revJobID := storeID()
+		now := fake.Now().UnixMilli()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, pr_number, head_sha, handed_at, started_at, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'review', 'running', 1, '', (SELECT id FROM git_repos LIMIT 1), ?, ?, ?, ?, ?, ?)`,
+			revJobID, lead.UserID, is.ID, e.p.ID, f.runner.ID, rj.Repo.Branch, pr.Number, h1, now, now, now)
+
+		// Default branch moves while only the review job is active -> follow action queued, NO default_moved on review job.
+		repo.Commit("main", "alice", "Advance main")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind IN ('default_moved', 'conflict')`, revJobID) != 0 {
+			t.Fatal("expected no sync input delivered to read-only review job")
+		}
+		if e.count(`SELECT COUNT(*) FROM runner_git_actions WHERE pr_number = ? AND state = 'queued'`, pr.Number) != 1 {
+			t.Fatal("expected follow action queued while only read-only review job is active")
+		}
+
+		// Conflict while only the review job is active -> NO conflict input on review job, author woken instead.
+		falseVal := false
+		repo.SetMergeable(pr.Number, &falseVal, "dirty")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind IN ('default_moved', 'conflict')`, revJobID) != 0 {
+			t.Fatal("expected no conflict input delivered to read-only review job")
+		}
+		if e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND agent_id = ? AND reason = 'conflict' AND state = 'queued'`, is.ID, f.bot.UserID) != 1 {
+			t.Fatal("expected author woken for conflict while only read-only review job is active")
 		}
 	})
 }

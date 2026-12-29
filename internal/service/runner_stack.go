@@ -301,6 +301,9 @@ func (s *Service) queueStackAction(ctx context.Context, q *store.Q, p Project, i
 	if n, err := gitActionFailed(ctx, q, *setup.RunnerID, repo.ID, prNumber, kind, expectedHead, targetSHA); err != nil || n >= maxStackTries {
 		return false, err
 	}
+	if n, err := gitActionDefers(ctx, q, *setup.RunnerID, repo.ID, prNumber, kind, expectedHead, targetSHA); err != nil || n >= maxGitActionDefers {
+		return false, err
+	}
 	authorName := firstNonEmpty(strings.TrimSpace(setup.GitName), agName)
 	authorEmail := strings.TrimSpace(setup.GitEmail)
 	if authorEmail == "" {
