@@ -2423,11 +2423,14 @@ func TestMergePullAllowsEarlierJobAndMergedPRCommits(t *testing.T) {
 
 		// 6. Auto mode records the temporary refusal once per head and reason (with manager notice)
 		// without locking merge_refused_head, then merges on the same head once the other PR lands.
+		// Turn off lead_watch here to check the manager notice and no-email rule directly
+		// (deferred-to-lead behavior is covered by TestLeadWatchMergeRefused).
 		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
 		e.sql(`UPDATE users SET email_verified_at = 1 WHERE id = ?`, e.owner.UserID)
 		must(e.SetNotificationSettings(ctx, e.owner, NotificationSettingsInput{Email: ptr(true)}))(t)
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
-			AgentsMerge: ptr(mergeAuto),
+			AgentsMerge:     ptr(mergeAuto),
+			AgentsLeadWatch: ptr(false),
 		}))(t)
 		_ = e.issue("Auto base PR", IssueInput{AssigneeID: &worker.AgentID})
 		wjAB := handoffOneJob(t, e, ra, "inst-1")

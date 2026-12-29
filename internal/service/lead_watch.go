@@ -1354,8 +1354,14 @@ func (s *Service) sweepLeadStuck(ctx context.Context, now time.Time) error {
 				if reassignedHuman && ev.WokenAt != nil {
 					return s.escalateStuckEvent(ctx, q, ev, p, is, nowMs, true)
 				}
-				if ev.WokenAt == nil && isPRStopCause(ev.Cause) && causeStillOpen {
-					return s.escalateStuckEvent(ctx, q, ev, p, is, nowMs, false)
+				if isPRStopCause(ev.Cause) && causeStillOpen {
+					if ev.WokenAt == nil {
+						return s.escalateStuckEvent(ctx, q, ev, p, is, nowMs, false)
+					}
+					if ev.PassedOnAt != nil || nowMs >= *ev.WokenAt+leadStuckTimeout.Milliseconds() {
+						return s.escalateStuckEvent(ctx, q, ev, p, is, nowMs, ev.PassedOnAt != nil)
+					}
+					return nil
 				}
 				if ev.Cause == stuckCauseBlockerWait && ev.WokenAt == nil {
 					return q.Exec(ctx, `DELETE FROM lead_stuck_events WHERE id = ? AND woken_at IS NULL AND resolved_at IS NULL AND escalated_at IS NULL`, ev.ID)

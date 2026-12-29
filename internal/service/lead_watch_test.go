@@ -1083,13 +1083,21 @@ func TestLeadWatchMergeRefused(t *testing.T) {
 			repo.Build(sha, "SUCCESS")
 		}
 
+		mergeNotifs := func(isID string) int {
+			return e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.merge_refused' AND ev.field = 'merge' AND n.user_id = ?`, isID, e.owner.UserID)
+		}
+
 		// 1. Auto-merge permanent refusal with eligible lead: history recorded immediately,
-		// lead woken once with PR, head, reason and next steps, escalated to managers after 2h.
+		// 0 manager notifications while deferred, lead woken once with PR, head, reason and
+		// next steps, escalated to managers after 2h.
 		isPerm, prPerm, _, headPerm := openPR("Permanent refusal", coder.UserID, coderRA)
 		fake.Pass(noChecksGrace + time.Second)
 		readRepos()
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isPerm.ID); n != 1 {
 			t.Fatalf("expected 1 issue.merge_refused in history, got %d", n)
+		}
+		if mergeNotifs(isPerm.ID) != 0 {
+			t.Fatalf("expected 0 manager merge_refused notifications while deferred, got %d", mergeNotifs(isPerm.ID))
 		}
 		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND escalated_at IS NULL AND resolved_at IS NULL`, isPerm.ID, stuckCauseMergeRefused); n != 1 {
 			t.Fatalf("expected 1 open merge_refused lead_stuck_events row, got %d", n)
@@ -1097,6 +1105,9 @@ func TestLeadWatchMergeRefused(t *testing.T) {
 		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
 		fake.Pass(time.Minute)
 		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if mergeNotifs(isPerm.ID) != 0 {
+			t.Fatalf("expected 0 manager merge_refused notifications after waking lead, got %d", mergeNotifs(isPerm.ID))
+		}
 		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 1 {
 			t.Fatalf("expected exactly 1 lead_stuck wake for permanent merge refusal, got %d", n)
 		}
@@ -1113,12 +1124,18 @@ func TestLeadWatchMergeRefused(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isPerm.ID); n != 2 {
 			t.Fatalf("expected escalation issue.merge_refused event after 2h, got %d", n)
 		}
+		if mergeNotifs(isPerm.ID) != 1 {
+			t.Fatalf("expected 1 manager merge_refused notification after 2h, got %d", mergeNotifs(isPerm.ID))
+		}
 
 		// 2. Temporary refusal wakes lead once per head, and resolves when head moves before escalation.
 		isTemp, prTemp, brTemp, headTemp := openPR("Temporary refusal", coder.UserID, coderRA)
 		tempReason := "Commits from open PR #99 must merge into main first"
 		e.ok(e.recordTemporaryMergeRefusalOnce(ctx, systemActor, proj, isTemp.ID, repoID, prTemp, headTemp, tempReason))
 		e.ok(e.recordTemporaryMergeRefusalOnce(ctx, systemActor, proj, isTemp.ID, repoID, prTemp, headTemp, tempReason))
+		if mergeNotifs(isTemp.ID) != 0 {
+			t.Fatalf("expected 0 manager merge_refused notifications while temporary refusal deferred, got %d", mergeNotifs(isTemp.ID))
+		}
 		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND cause_kind = 'temporary'`, isTemp.ID, stuckCauseMergeRefused); n != 1 {
 			t.Fatalf("expected 1 temporary merge_refused row, got %d", n)
 		}
@@ -1138,6 +1155,9 @@ func TestLeadWatchMergeRefused(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL AND escalated_at IS NULL`, isTemp.ID, stuckCauseMergeRefused); n != 1 {
 			t.Fatalf("expected temporary merge_refused resolved when head moved, got %d", n)
 		}
+		if mergeNotifs(isTemp.ID) != 0 {
+			t.Fatalf("expected 0 manager merge_refused notifications after resolved temporary refusal, got %d", mergeNotifs(isTemp.ID))
+		}
 
 		// 3. Issue assigned to top lead itself (no parent): goes straight to managers, no lead_stuck_events.
 		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE agent_id = ? AND talk_id IS NOT NULL AND state IN ('queued', 'running')`, fake.Now().UnixMilli(), f.bot.UserID)
@@ -1146,6 +1166,9 @@ func TestLeadWatchMergeRefused(t *testing.T) {
 		readRepos()
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isLeadOwn.ID); n != 1 {
 			t.Fatalf("expected issue.merge_refused for lead's own PR, got %d", n)
+		}
+		if mergeNotifs(isLeadOwn.ID) != 1 {
+			t.Fatalf("expected 1 manager merge_refused notification for lead's own PR, got %d", mergeNotifs(isLeadOwn.ID))
 		}
 		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isLeadOwn.ID); n != 0 {
 			t.Fatalf("expected 0 lead_stuck_events for lead's own PR, got %d", n)
@@ -1159,6 +1182,9 @@ func TestLeadWatchMergeRefused(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isOutside.ID); n != 1 {
 			t.Fatalf("expected issue.merge_refused for outside issue, got %d", n)
 		}
+		if mergeNotifs(isOutside.ID) != 1 {
+			t.Fatalf("expected 1 manager merge_refused notification for outside issue, got %d", mergeNotifs(isOutside.ID))
+		}
 		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isOutside.ID); n != 0 {
 			t.Fatalf("expected 0 lead_stuck_events for outside issue, got %d", n)
 		}
@@ -1170,6 +1196,9 @@ func TestLeadWatchMergeRefused(t *testing.T) {
 		readRepos()
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isOff.ID); n != 1 {
 			t.Fatalf("expected issue.merge_refused with lead_watch off, got %d", n)
+		}
+		if mergeNotifs(isOff.ID) != 1 {
+			t.Fatalf("expected 1 manager merge_refused notification with lead_watch off, got %d", mergeNotifs(isOff.ID))
 		}
 		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isOff.ID); n != 0 {
 			t.Fatalf("expected 0 lead_stuck_events with lead_watch off, got %d", n)
@@ -1196,6 +1225,9 @@ func TestLeadWatchMergeRefused(t *testing.T) {
 		e.refused(callErr, "merge_refused")
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isSelfCall.ID); n != 1 {
 			t.Fatalf("expected 1 issue.merge_refused for lead's own refused call, got %d", n)
+		}
+		if mergeNotifs(isSelfCall.ID) != 1 {
+			t.Fatalf("expected 1 manager merge_refused notification for lead's own refused call, got %d", mergeNotifs(isSelfCall.ID))
 		}
 		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isSelfCall.ID); n != 0 {
 			t.Fatalf("expected 0 lead_stuck_events when lead made the refused call itself, got %d", n)
@@ -1226,6 +1258,9 @@ func TestLeadWatchMergeRefused(t *testing.T) {
 			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isOther.ID); n != 1 {
 				t.Fatalf("%s: expected 1 issue.merge_refused immediately, got %d", tc.name, n)
 			}
+			if mergeNotifs(isOther.ID) != 1 {
+				t.Fatalf("%s: expected 1 manager merge_refused notification immediately, got %d", tc.name, mergeNotifs(isOther.ID))
+			}
 			if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isOther.ID); n != 0 {
 				t.Fatalf("%s: expected 0 lead_stuck_events when assignee != author, got %d", tc.name, n)
 			}
@@ -1248,6 +1283,9 @@ func TestLeadWatchMergeRefused(t *testing.T) {
 			if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isRe.ID, stuckCauseMergeRefused); n != 1 {
 				t.Fatalf("%s: expected 1 unwoken merge_refused event while lead paused, got %d", tc.name, n)
 			}
+			if mergeNotifs(isRe.ID) != 0 {
+				t.Fatalf("%s: expected 0 manager merge_refused notifications before escalation, got %d", tc.name, mergeNotifs(isRe.ID))
+			}
 			e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, tc.assignee, isRe.ID)
 			e.ok(e.SweepLeadWatch(ctx, fake.Now()))
 			if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NULL AND escalated_at IS NOT NULL AND passed_on_at IS NULL`, isRe.ID, stuckCauseMergeRefused); n != 1 {
@@ -1255,6 +1293,9 @@ func TestLeadWatchMergeRefused(t *testing.T) {
 			}
 			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isRe.ID); n != 2 {
 				t.Fatalf("%s: expected escalation issue.merge_refused event, got %d", tc.name, n)
+			}
+			if mergeNotifs(isRe.ID) != 1 {
+				t.Fatalf("%s: expected 1 manager merge_refused notification after reassignment escalation, got %d", tc.name, mergeNotifs(isRe.ID))
 			}
 		}
 		isReGone, prReGone, brReGone, _ := openPR("Merge refused reassigned and fixed", coder.UserID, coderRA)
@@ -1268,7 +1309,60 @@ func TestLeadWatchMergeRefused(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL AND escalated_at IS NULL`, isReGone.ID, stuckCauseMergeRefused); n != 1 {
 			t.Fatalf("expected merge_refused resolved (not escalated) when head moved before reassignment sweep, got %d", n)
 		}
+		if mergeNotifs(isReGone.ID) != 0 {
+			t.Fatalf("expected 0 manager merge_refused notifications when cause cleared, got %d", mergeNotifs(isReGone.ID))
+		}
 		e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, f.bot.UserID)
+
+		// 9. Lead woken, then assignee changed to another agent:
+		// keep open and escalate after 2h while cause is still open; resolve silently if cause clears.
+		isWokenOpen, _, _, _ := openPR("Merge refused woken then reassigned open", coder.UserID, coderRA)
+		fake.Pass(noChecksGrace + time.Second)
+		readRepos()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWokenOpen.ID, stuckCauseMergeRefused); n != 1 {
+			t.Fatalf("expected 1 woken merge_refused row, got %d", n)
+		}
+		if mergeNotifs(isWokenOpen.ID) != 0 {
+			t.Fatalf("expected 0 manager notifications after waking lead, got %d", mergeNotifs(isWokenOpen.ID))
+		}
+		e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, otherCoder.UserID, isWokenOpen.ID)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWokenOpen.ID, stuckCauseMergeRefused); n != 1 {
+			t.Fatalf("expected woken merge_refused kept open after reassignment to another agent, got %d", n)
+		}
+		if mergeNotifs(isWokenOpen.ID) != 0 {
+			t.Fatalf("expected 0 manager notifications before 2h elapses, got %d", mergeNotifs(isWokenOpen.ID))
+		}
+		fake.Pass(2 * time.Hour)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND escalated_at IS NOT NULL AND passed_on_at IS NULL`, isWokenOpen.ID, stuckCauseMergeRefused); n != 1 {
+			t.Fatalf("expected woken merge_refused escalated after 2h despite reassignment to another agent, got %d", n)
+		}
+		if mergeNotifs(isWokenOpen.ID) != 1 {
+			t.Fatalf("expected 1 manager merge_refused notification after 2h, got %d", mergeNotifs(isWokenOpen.ID))
+		}
+
+		isWokenGone, prWokenGone, brWokenGone, _ := openPR("Merge refused woken then reassigned fixed", coder.UserID, coderRA)
+		fake.Pass(noChecksGrace + time.Second)
+		readRepos()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWokenGone.ID, stuckCauseMergeRefused); n != 1 {
+			t.Fatalf("expected 1 woken merge_refused row for cleared case, got %d", n)
+		}
+		e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, otherCoder.UserID, isWokenGone.ID)
+		headWokenFixed := repo.Commit(brWokenGone, "bot", "Fixed after wake")
+		repo.SetPullHead(prWokenGone, headWokenFixed)
+		readRepos()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		fake.Pass(2 * time.Hour)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL AND escalated_at IS NULL`, isWokenGone.ID, stuckCauseMergeRefused); n != 1 {
+			t.Fatalf("expected woken merge_refused resolved when head moved after reassignment, got %d", n)
+		}
+		if mergeNotifs(isWokenGone.ID) != 0 {
+			t.Fatalf("expected 0 manager merge_refused notifications when cause cleared after wake, got %d", mergeNotifs(isWokenGone.ID))
+		}
 	})
 }
 
@@ -1477,6 +1571,66 @@ func TestLeadWatchOutsideCommit(t *testing.T) {
 			}
 		}
 		e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, f.bot.UserID)
+
+		// 7. Lead woken, then assignee changed to another agent:
+		// keep open and escalate after 2h while outside commit remains; resolve silently if fixed.
+		isWokenOpen, prWokenOpen, brWokenOpen := openPR("Outside commit woken then reassigned open", coder.UserID, coderRA)
+		hWokenOut := repo.CommitWithFiles(brWokenOpen, "alice", "External edit woken open", github.CommitFile{
+			SHA: "ext-wo-1", Filename: "extwo1.go", Status: "added", Additions: 1, Changes: 1,
+		})
+		repo.SetPullHead(prWokenOpen, hWokenOut)
+		readWithCI(hWokenOut)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWokenOpen.ID, stuckCauseOutsideCommit); n != 1 {
+			t.Fatalf("expected 1 woken outside_commit row, got %d", n)
+		}
+		e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, otherCoder.UserID, isWokenOpen.ID)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWokenOpen.ID, stuckCauseOutsideCommit); n != 1 {
+			t.Fatalf("expected woken outside_commit kept open after reassignment to another agent, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.review_needed'`, isWokenOpen.ID); n != 0 {
+			t.Fatalf("expected 0 manager notifications before 2h elapses, got %d", n)
+		}
+		fake.Pass(2 * time.Hour)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND escalated_at IS NOT NULL AND passed_on_at IS NULL`, isWokenOpen.ID, stuckCauseOutsideCommit); n != 1 {
+			t.Fatalf("expected woken outside_commit escalated after 2h despite reassignment to another agent, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.review_needed' AND n.user_id = ?`, isWokenOpen.ID, e.owner.UserID); n != 1 {
+			t.Fatalf("expected 1 manager escalation notification after 2h, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.pull_outside_commit'`, isWokenOpen.ID); n != 0 {
+			t.Fatalf("expected issue.pull_outside_commit to stay notification-free, got %d", n)
+		}
+
+		isWokenGone, prWokenGone, brWokenGone := openPR("Outside commit woken then reassigned fixed", coder.UserID, coderRA)
+		hWokenOut2 := repo.CommitWithFiles(brWokenGone, "alice", "External edit woken fixed", github.CommitFile{
+			SHA: "ext-wo-2", Filename: "extwo2.go", Status: "added", Additions: 1, Changes: 1,
+		})
+		repo.SetPullHead(prWokenGone, hWokenOut2)
+		readWithCI(hWokenOut2)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWokenGone.ID, stuckCauseOutsideCommit); n != 1 {
+			t.Fatalf("expected 1 woken outside_commit row for cleared case, got %d", n)
+		}
+		e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, otherCoder.UserID, isWokenGone.ID)
+		hWokenFix := repo.CommitWithFiles(brWokenGone, "bot", "Runner fix after wake", github.CommitFile{
+			SHA: "fix-wo-2", Filename: "fixwo2.go", Status: "added", Additions: 1, Changes: 1,
+		})
+		repo.SetPullHead(prWokenGone, hWokenFix)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			isWokenGone.ID, repoID, prWokenGone, hWokenFix, otherCoder.UserID, fake.Now().UnixMilli())
+		readWithCI(hWokenFix)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		fake.Pass(2 * time.Hour)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL AND escalated_at IS NULL`, isWokenGone.ID, stuckCauseOutsideCommit); n != 1 {
+			t.Fatalf("expected woken outside_commit resolved when head pushed by runner after reassignment, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.review_needed'`, isWokenGone.ID); n != 0 {
+			t.Fatalf("expected 0 manager notifications when outside commit cleared after wake, got %d", n)
+		}
 	})
 }
 
@@ -1725,6 +1879,53 @@ func TestLeadWatchReviewUnavailable(t *testing.T) {
 				t.Fatalf("%s: expected 1 manager escalation notification, got %d", tc.name, reviewNotifs(isRe.ID))
 			}
 		}
+		e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, f.bot.UserID)
+
+		// 9. Lead woken, then assignee changed to another agent:
+		// keep open and escalate after 2h while reviewer stays disabled; resolve silently if re-enabled.
+		isWokenOpen := e.issue("Review unavailable woken then reassigned open", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		moveToReview(isWokenOpen.ID)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWokenOpen.ID, stuckCauseReviewUnavailable); n != 1 {
+			t.Fatalf("expected 1 woken review_unavailable row, got %d", n)
+		}
+		if reviewNotifs(isWokenOpen.ID) != 0 {
+			t.Fatalf("expected 0 manager notifications after waking lead, got %d", reviewNotifs(isWokenOpen.ID))
+		}
+		e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, otherCoder.UserID, isWokenOpen.ID)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWokenOpen.ID, stuckCauseReviewUnavailable); n != 1 {
+			t.Fatalf("expected woken review_unavailable kept open after reassignment to another agent, got %d", n)
+		}
+		if reviewNotifs(isWokenOpen.ID) != 0 {
+			t.Fatalf("expected 0 manager notifications before 2h elapses, got %d", reviewNotifs(isWokenOpen.ID))
+		}
+		fake.Pass(2 * time.Hour)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND escalated_at IS NOT NULL AND passed_on_at IS NULL`, isWokenOpen.ID, stuckCauseReviewUnavailable); n != 1 {
+			t.Fatalf("expected woken review_unavailable escalated after 2h despite reassignment to another agent, got %d", n)
+		}
+		if reviewNotifs(isWokenOpen.ID) != 1 {
+			t.Fatalf("expected 1 manager escalation notification after 2h, got %d", reviewNotifs(isWokenOpen.ID))
+		}
+
+		isWokenGone := e.issue("Review unavailable woken then reassigned fixed", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		moveToReview(isWokenGone.ID)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWokenGone.ID, stuckCauseReviewUnavailable); n != 1 {
+			t.Fatalf("expected 1 woken review_unavailable row for cleared case, got %d", n)
+		}
+		e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, otherCoder.UserID, isWokenGone.ID)
+		e.sql(`UPDATE users SET disabled_at = NULL WHERE id = ?`, revBot.UserID)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		fake.Pass(2 * time.Hour)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL AND escalated_at IS NULL`, isWokenGone.ID, stuckCauseReviewUnavailable); n != 1 {
+			t.Fatalf("expected woken review_unavailable resolved when reviewer re-enabled after reassignment, got %d", n)
+		}
+		if reviewNotifs(isWokenGone.ID) != 0 {
+			t.Fatalf("expected 0 manager notifications when reviewer re-enabled after wake, got %d", reviewNotifs(isWokenGone.ID))
+		}
 		e.sql(`UPDATE users SET agent_paused_at = NULL, disabled_at = NULL WHERE id = ?`, f.bot.UserID)
 		e.sql(`UPDATE users SET disabled_at = NULL WHERE id = ?`, revBot.UserID)
 	})
@@ -1794,6 +1995,50 @@ func TestLeadWatchNewCausesDoNotBlockReviewRoundsOrNeedsYou(t *testing.T) {
 			if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ? AND state = 'queued'`, is.ID, jobReasonReviewChanges); n != 1 {
 				t.Fatalf("cause %s (escalated=%v): expected queued review_changes job after raise, got %d", tc.cause, tc.escalated, n)
 			}
+		}
+
+		// 1b. Review-limit notice sent straight to managers (no review_limit row because the
+		// 24h cap of 3 stuck events was already filled by the new causes), followed by an
+		// outside_commit issue.review_needed notice: raising agents_review_rounds still continues it.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewerID:   &revBot.UserID,
+			AgentsReviewRounds: ptr(int64(1)),
+		}))(t)
+		var capProj Project
+		e.ok(e.DB.Q().Get(ctx, &capProj, `SELECT * FROM projects WHERE id = ?`, e.p.ID))
+		isCap := e.issue("Review limit hidden by outside commit", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isCap.ID)
+		e.sql(`INSERT INTO issue_reviews (id, issue_id, reviewer_id, author_id, head_sha, verdict, findings, created_at)
+			VALUES (?, ?, ?, ?, 'cccc', 'changes', '[]', ?)`, store.NewID(), isCap.ID, revBot.UserID, coder.UserID, now)
+		for i, cause := range []string{stuckCauseMergeRefused, stuckCauseOutsideCommit, stuckCauseReviewUnavailable} {
+			e.sql(`INSERT INTO lead_stuck_events (id, project_id, issue_id, leader_agent_id, stuck_agent_id, cause, cause_key, cause_kind, detail, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, '', 'cap filler', ?)`,
+				store.NewID(), e.p.ID, isCap.ID, f.bot.UserID, coder.UserID, cause, fmt.Sprintf("pr:r:%d:cccc", 90+i), now)
+		}
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.waitForReviewPerson(ctx, q, capProj, isCap.Issue, coder.UserID, reviewLimitMessage(1, 1))
+		}))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ?`, isCap.ID, stuckCauseReviewLimit); n != 0 {
+			t.Fatalf("expected 0 review_limit rows when daily cap filled, got %d", n)
+		}
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.deferOutsideCommitToLead(ctx, q, capProj, isCap.Issue, coder.UserID, "pr:r:99:cccc", "PR #99 has commit cccc that was not pushed by Kura")
+		}))
+		var newestNeed string
+		e.ok(e.DB.Q().Get(ctx, &newestNeed, `SELECT new_value FROM events WHERE issue_id = ? AND kind = 'issue.review_needed' ORDER BY id DESC LIMIT 1`, isCap.ID))
+		if strings.HasPrefix(newestNeed, reviewLimitPrefix) {
+			t.Fatalf("expected outside_commit issue.review_needed to be newest event, got %q", newestNeed)
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewRounds: ptr(int64(2)),
+		}))(t)
+		var capStateAfter *string
+		e.ok(e.DB.Q().Get(ctx, &capStateAfter, `SELECT agent_state FROM issues WHERE id = ?`, isCap.ID))
+		if deref(capStateAfter) == agentWaiting {
+			t.Fatal("expected capped review-limit issue to continue after raising agents_review_rounds despite later outside_commit notice, still waiting")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ? AND state = 'queued'`, isCap.ID, jobReasonReviewChanges); n != 1 {
+			t.Fatalf("expected queued review_changes job after raise for capped issue, got %d", n)
 		}
 
 		// 2. Needs you still shows a failed job next to an open unwoken row of any of the new causes,

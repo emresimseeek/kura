@@ -622,15 +622,16 @@ func waitingOnReviewLimit(ctx context.Context, q *store.Q, issueID string) (bool
 			issueID, lastWaitID); err != nil || otherAfter {
 			return false, err
 		}
-		var need *string
-		err = q.Get(ctx, &need, `SELECT new_value FROM events
+		var needs []*string
+		if err := q.Select(ctx, &needs, `SELECT new_value FROM events
 			WHERE issue_id = ? AND kind = 'issue.review_needed' AND id > ?
-			ORDER BY id DESC LIMIT 1`, issueID, lastWaitID)
-		if err == nil && strings.HasPrefix(deref(need), reviewLimitPrefix) {
-			return true, nil
-		}
-		if err != nil && !store.NotFound(err) {
+			ORDER BY id DESC`, issueID, lastWaitID); err != nil {
 			return false, err
+		}
+		for _, need := range needs {
+			if strings.HasPrefix(deref(need), reviewLimitPrefix) {
+				return true, nil
+			}
 		}
 	}
 	causeKey, err := reviewLimitCauseKey(ctx, q, issueID)
