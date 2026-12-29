@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/github"
+	runnerrepo "github.com/emresimseeek/kura/internal/runner/repo"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -1106,7 +1107,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 				releaseClaim()
 				return MergePullResult{}, false, progErr
 			}
-			coauthor = programCoauthor(prog)
+			coauthor = runnerrepo.ProgramCoauthor(prog)
 		}
 		commitTitle, commitMsg := buildSquashCommitMessage(pr.Number, pr.Title, pr.Text, s.Cfg.BaseURL, coauthor)
 		mergeIn.CommitTitle = &commitTitle

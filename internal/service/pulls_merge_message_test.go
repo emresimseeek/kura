@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/github/githubtest"
+	runnerrepo "github.com/emresimseeek/kura/internal/runner/repo"
 )
 
 func TestBuildSquashCommitMessage(t *testing.T) {
@@ -135,7 +136,10 @@ func TestBuildSquashCommitMessage(t *testing.T) {
 	})
 
 	t.Run("strips trailers and keeps single program coauthor", func(t *testing.T) {
-		coauthor := programCoauthor("claude code")
+		coauthor := runnerrepo.ProgramCoauthor("claude code")
+		if coauthor == "" {
+			t.Fatal("expected claude code coauthor line")
+		}
 		raw := strings.Join([]string{
 			"Removes `Co-authored-by:` lines from squash commits.",
 			"Generated without external tools.",
@@ -149,7 +153,7 @@ func TestBuildSquashCommitMessage(t *testing.T) {
 			"",
 			"---------",
 			"Co-authored-by: Helium <h@users.noreply.github.com>",
-			"Co-authored-by: Claude Code <noreply@anthropic.com>",
+			coauthor,
 			"> Signed-off-by: Alice <alice@example.test>",
 			"**Made-by:** Tool",
 			"Assisted-by: Helper",
@@ -189,7 +193,10 @@ func TestBuildSquashCommitMessage(t *testing.T) {
 	})
 
 	t.Run("truncates at whole UTF-8 runes and reserves coauthor", func(t *testing.T) {
-		coauthor := programCoauthor("codex")
+		coauthor := runnerrepo.ProgramCoauthor("codex")
+		if coauthor == "" {
+			t.Fatal("expected codex coauthor line")
+		}
 		longTitle, longMsg := buildSquashCommitMessage(99, strings.Repeat("ş", 400), strings.Repeat("ğ", maxSquashMessageRunes+500), board, coauthor)
 		if !utf8.ValidString(longTitle) || utf8.RuneCountInString(longTitle) > maxSquashTitleRunes || !strings.HasSuffix(longTitle, " (#99)") {
 			t.Fatalf("unexpected truncated title: len=%d valid=%v suffix=%v", utf8.RuneCountInString(longTitle), utf8.ValidString(longTitle), strings.HasSuffix(longTitle, " (#99)"))
@@ -295,9 +302,13 @@ func TestMergeCommitMessageSentToGitHub(t *testing.T) {
 		}
 
 		// Trailers with agents_coauthor on for Claude Code: foreign & duplicate removed, program line kept once.
-		rawTrailers := "Body line.\n\nCo-authored-by: Evil <e@e>\nCo-authored-by: Claude Code <noreply@anthropic.com>\nSigned-off-by: X <x@e>"
+		claudeCoauthor := runnerrepo.ProgramCoauthor("claude code")
+		if claudeCoauthor == "" {
+			t.Fatal("expected claude code coauthor line")
+		}
+		rawTrailers := "Body line.\n\nCo-authored-by: Evil <e@e>\n" + claudeCoauthor + "\nSigned-off-by: X <x@e>"
 		mcCoauthorOn := mergePR("feat: coauthor on", rawTrailers, "claude code", true, true, true, true)
-		wantCoauthor := "Body line.\n\nCo-authored-by: Claude Code <noreply@anthropic.com>"
+		wantCoauthor := "Body line.\n\n" + claudeCoauthor
 		if mcCoauthorOn.Message != wantCoauthor {
 			t.Fatalf("coauthor on message = %q, want %q", mcCoauthorOn.Message, wantCoauthor)
 		}

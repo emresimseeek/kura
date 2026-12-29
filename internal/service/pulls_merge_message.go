@@ -48,18 +48,6 @@ var (
 	}
 )
 
-// programCoauthor matches internal/runner/repo.ProgramCoauthor for documented trailers.
-func programCoauthor(prog string) string {
-	switch strings.ToLower(strings.TrimSpace(prog)) {
-	case "claude code":
-		return "Co-authored-by: Claude Code <noreply@anthropic.com>"
-	case "codex":
-		return "Co-authored-by: Codex <noreply@openai.com>"
-	default:
-		return ""
-	}
-}
-
 func (s *Service) pullAuthorProgram(ctx context.Context, repoID string, prNumber int64, headSHA, issueID string) (string, error) {
 	var prog string
 	err := s.DB.Q().Get(ctx, &prog, `SELECT COALESCE(NULLIF(j.program, ''), u.program, '')
