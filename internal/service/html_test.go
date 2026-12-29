@@ -3,10 +3,13 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -256,6 +259,197 @@ func TestHTMLOutline(t *testing.T) {
 	if empty := HTMLOutline("<p>No headings</p>"); len(empty) != 0 {
 		t.Errorf("empty HTMLOutline = %q", empty)
 	}
+}
+
+func TestHTMLSection(t *testing.T) {
+	raw := `<!doctype html><html><head><title>Dashboard</title><style>.h{color:red} style-secret</style></head>` +
+		`<body><p>Before</p>` +
+		`<h1 title="a > b">Dashboard</h1>` +
+		`<script>const fake = "<h2>Fake</h2>";</script>` +
+		`<p>Intro &amp; summary.</p>` +
+		`<template><h2>Hidden</h2><p>tpl-secret</p></template>` +
+		`<h2>Part <span>One</span></h2><p>First body.</p>` +
+		`<h3>Details</h3><p>Detail one.</p>` +
+		`<h2>Part Two</h2><p>Second body.</p>` +
+		`<h3>Details</h3><p>Detail two.</p>` +
+		`<h2>Empty</h2>` +
+		`<h2>Use ` + "`code`" + ` &amp; *stars* ##</h2><p>Literal marks.</p>` +
+		`<h1>#1 Priority</h1><p>Top item.</p>` +
+		`<h1>More</h1>` +
+		`<h2>Level</h2><p>Outer level.</p><h3>Level</h3><p>Inner level.</p>` +
+		`<h2>???</h2><p>First symbols.</p><h2>!!!</h2><p>Second symbols.</p>` +
+		`<h2>Next</h2><p>After.</p>` +
+		`<h2>Unclosed<p>Folded into heading</p><h2>After Unclosed</h2><p>Tail.</p>` +
+		`</body></html>`
+
+	// Every heading returned by HTMLOutline can be matched back directly (duplicates refuse).
+	outline := HTMLOutline(raw)
+	for _, h := range outline {
+		sec, err := HTMLSection(raw, h)
+		if h == "### Details" {
+			says(t, err, "invalid", "2 sections", `"### Details" at offset`, `under "## Part One"`, `under "## Part Two"`, "as #details", "as #details-1", "by its address")
+			continue
+		}
+		if err != nil {
+			t.Errorf("HTMLSection(%q) failed: %v", h, err)
+			continue
+		}
+		if sec.Heading != h {
+			t.Errorf("HTMLSection(%q).Heading = %q", h, sec.Heading)
+		}
+	}
+
+	// Title-matching h1 is still a section on HTML pages, includes subsections, and strips scripts/templates.
+	dash, err := HTMLSection(raw, "Dashboard")
+	if err != nil || dash.Heading != "# Dashboard" {
+		t.Fatalf("Dashboard = %+v %v", dash, err)
+	}
+	for _, want := range []string{"Intro & summary.", "Part One", "Detail one.", "Second body.", "Detail two."} {
+		if !strings.Contains(dash.Text, want) {
+			t.Errorf("Dashboard missing %q in %q", want, dash.Text)
+		}
+	}
+	for _, forbid := range []string{"Before", "style-secret", "Fake", "tpl-secret", "#1 Priority"} {
+		if strings.Contains(dash.Text, forbid) {
+			t.Errorf("Dashboard leaked %q in %q", forbid, dash.Text)
+		}
+	}
+	p := PageDetail{Page: Page{PageNode: PageNode{Title: "Dashboard", Kind: pageKindHTML}, Body: raw}}
+	if viaPage, err := p.Section("# Dashboard"); err != nil || viaPage != dash {
+		t.Errorf("PageDetail.Section(# Dashboard) = %+v %v, want %+v", viaPage, err, dash)
+	}
+
+	// Case-insensitive match, section stops at next same-or-higher heading, and empty section returns "".
+	if got, err := HTMLSection(raw, "part one"); err != nil || got != (TextSection{Heading: "## Part One", Text: "First body.\nDetails\nDetail one."}) {
+		t.Errorf("part one = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "Empty"); err != nil || got != (TextSection{Heading: "## Empty", Text: ""}) {
+		t.Errorf("Empty = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "Use `code` & *stars* ##"); err != nil || got != (TextSection{Heading: "## Use `code` & *stars* ##", Text: "Literal marks."}) {
+		t.Errorf("literal marks = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "#1 Priority"); err != nil || got != (TextSection{Heading: "# #1 Priority", Text: "Top item."}) {
+		t.Errorf("#1 Priority = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "Unclosed Folded into heading"); err != nil || got.Text != "" {
+		t.Errorf("unclosed heading = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "After Unclosed"); err != nil || got.Text != "Tail." {
+		t.Errorf("After Unclosed = %+v %v", got, err)
+	}
+
+	// Duplicate headings: text and heading+level refuse; #slug, #slug-1 and unique slug-1 select directly.
+	_, err = HTMLSection(raw, "Details")
+	says(t, err, "invalid", "2 sections", `under "## Part One" as #details`, `under "## Part Two" as #details-1`, "#details-1")
+	_, err = HTMLSection(raw, "details")
+	says(t, err, "invalid", "2 sections", "as #details", "as #details-1")
+	if got, err := HTMLSection(raw, "#details"); err != nil || got != (TextSection{Heading: "#details", Text: "Detail one."}) {
+		t.Errorf("#details = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "#details-1"); err != nil || got != (TextSection{Heading: "#details-1", Text: "Detail two."}) {
+		t.Errorf("#details-1 = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "details-1"); err != nil || got != (TextSection{Heading: "#details-1", Text: "Detail two."}) {
+		t.Errorf("details-1 = %+v %v", got, err)
+	}
+
+	// Same text on two levels: unqualified refuses; level marks pick the exact one.
+	_, err = HTMLSection(raw, "Level")
+	says(t, err, "invalid", "2 sections", `"## Level" at offset`, `"### Level" at offset`, "as #level", "as #level-1")
+	if got, err := HTMLSection(raw, "## Level"); err != nil || got != (TextSection{Heading: "## Level", Text: "Outer level.\nLevel\nInner level."}) {
+		t.Errorf("## Level = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "### Level"); err != nil || got != (TextSection{Heading: "### Level", Text: "Inner level."}) {
+		t.Errorf("### Level = %+v %v", got, err)
+	}
+
+	// Headings without letters or digits get section / section-1 addresses.
+	if got, err := HTMLSection(raw, "???"); err != nil || got != (TextSection{Heading: "## ???", Text: "First symbols."}) {
+		t.Errorf("??? = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "#section-1"); err != nil || got != (TextSection{Heading: "## !!!", Text: "Second symbols."}) {
+		t.Errorf("#section-1 = %+v %v", got, err)
+	}
+
+	// Empty name, wrong level, missing heading, and document without headings.
+	_, err = HTMLSection(raw, " ")
+	says(t, err, "invalid", "Give the heading")
+	_, err = HTMLSection(raw, "# Part One")
+	says(t, err, "invalid", "0 matches", `"# Dashboard"`, `"## Part One"`)
+	_, err = HTMLSection(raw, "Missing")
+	says(t, err, "invalid", "0 matches", `"# Dashboard"`)
+	_, err = HTMLSection("<p>No headings</p>", "Intro")
+	says(t, err, "invalid", "0 matches", "no sections")
+
+	// Pages near the 2 MB limit with hundreds of thousands of headings stay linear.
+	t.Run("many headings", func(t *testing.T) {
+		dupCount := maxHTMLBody / len("<h1>a")
+		dups := strings.Repeat("<h1>a", dupCount)
+
+		start := time.Now()
+		_, err := HTMLSection(dups, "a")
+		dupElapsed := time.Since(start)
+		says(t, err, "invalid",
+			fmt.Sprintf("%d sections", dupCount),
+			"as #a-9",
+			fmt.Sprintf("%d more", dupCount-maxNamed),
+			fmt.Sprintf("such as #a-%d", dupCount-1),
+		)
+		if got := strings.Count(err.Error(), " at offset "); got != maxNamed {
+			t.Errorf("duplicate refusal listed %d places, want %d: %v", got, maxNamed, err)
+		}
+		if strings.Contains(err.Error(), "as #a-10,") {
+			t.Errorf("duplicate refusal listed more than %d places: %v", maxNamed, err)
+		}
+
+		start = time.Now()
+		got, err := HTMLSection(dups, "#a")
+		addrElapsed := time.Since(start)
+		if err != nil || got != (TextSection{Heading: "#a", Text: ""}) {
+			t.Errorf("HTMLSection(dups, #a) = %+v %v", got, err)
+		}
+
+		var distinctBuf strings.Builder
+		distinctBuf.Grow(maxHTMLBody)
+		distinctCount := 0
+		for i := 0; ; i++ {
+			entry := "<h1>h" + strconv.Itoa(i)
+			if distinctBuf.Len()+len(entry) > maxHTMLBody {
+				break
+			}
+			distinctBuf.WriteString(entry)
+			distinctCount++
+		}
+		distinct := distinctBuf.String()
+
+		start = time.Now()
+		_, err = HTMLSection(distinct, "Missing")
+		missElapsed := time.Since(start)
+		says(t, err, "invalid",
+			"0 matches",
+			`"# h0"`,
+			`"# h9"`,
+			fmt.Sprintf("%d more", distinctCount-maxNamed),
+		)
+		if strings.Contains(err.Error(), `"# h10"`) {
+			t.Errorf("missing refusal listed more than %d headings: %v", maxNamed, err)
+		}
+		t.Logf("many headings (%d dup, %d distinct): dup=%s addr=%s miss=%s", dupCount, distinctCount, dupElapsed, addrElapsed, missElapsed)
+		const maxElapsed = 10 * time.Second
+		for _, tc := range []struct {
+			name    string
+			elapsed time.Duration
+		}{
+			{"duplicate refusal", dupElapsed},
+			{"address read", addrElapsed},
+			{"missing refusal", missElapsed},
+		} {
+			if tc.elapsed > maxElapsed {
+				t.Errorf("%s took %s, want <= %s", tc.name, tc.elapsed, maxElapsed)
+			}
+		}
+	})
 }
 
 func TestMarkdownFileIDRoundTripAndRules(t *testing.T) {
