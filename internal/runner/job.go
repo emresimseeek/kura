@@ -45,6 +45,8 @@ type queuedInput struct {
 
 const maxConflictTurns = 2
 
+const maxCreatedCommits = 100
+
 const emptyDoneDetail = "Done without changes to code"
 
 const maxConflictPromptFiles = 20
@@ -2025,7 +2027,11 @@ func (j *runningJob) commitLocalOnStop() {
 		j.stateMu.Lock()
 		j.madeCommit = true
 		j.recordCreatedCommitLocked(com.HeadOID)
+		baseOID, remoteOID := j.state.BaseOID, j.state.RemoteOID
 		j.stateMu.Unlock()
+		if !j.isReadOnly() {
+			j.runner.recordWorktreeCreatedCommit(j.worktreeKey(), j.job, baseOID, remoteOID, com.HeadOID)
+		}
 		j.runner.clearWorktreeConflicts(j.worktreeKey())
 		j.clearConflictAsked(secondParent)
 		j.recordStep(StepStatus, "Committed "+shortOID(com.HeadOID), msg, j.runner.now(), 0)
@@ -2399,6 +2405,22 @@ func (j *runningJob) integrateTargetResult(targetOID, label string, isRemoteJobB
 		LeakAllow:         j.job.Project.LeakAllow,
 		Public:            public,
 	})
+	recordMadeCommit := func(oid string) {
+		if oid == "" {
+			return
+		}
+		j.stateMu.Lock()
+		j.madeCommit = true
+		j.recordCreatedCommitLocked(oid)
+		baseOID, remoteOID := j.state.BaseOID, j.state.RemoteOID
+		j.stateMu.Unlock()
+		if !j.isReadOnly() {
+			j.runner.recordWorktreeCreatedCommit(wtKey, j.job, baseOID, remoteOID, oid)
+		}
+	}
+	if intRes.CommittedOID != "" {
+		recordMadeCommit(intRes.CommittedOID)
+	}
 	if intRes.Conflicts {
 		j.runner.setWorktreeConflicts(wtKey, j.job, intRes.SecondParent, label, intRes.ConflictFiles, intRes.ConflictState, intRes.ConflictRenames)
 		j.clearConflictAsked("")
@@ -2411,11 +2433,8 @@ func (j *runningJob) integrateTargetResult(targetOID, label string, isRemoteJobB
 			j.runner.clearWorktreeConflicts(wtKey)
 			j.clearConflictAsked(secondParent)
 		}
-		if intRes.Merged && !isRemoteJobBranch {
-			j.stateMu.Lock()
-			j.madeCommit = true
-			j.recordCreatedCommitLocked(intRes.HeadOID)
-			j.stateMu.Unlock()
+		if intRes.Merged {
+			recordMadeCommit(intRes.HeadOID)
 		}
 		if isRemoteJobBranch {
 			j.stateMu.Lock()
@@ -2537,7 +2556,11 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 		j.stateMu.Lock()
 		j.madeCommit = true
 		j.recordCreatedCommitLocked(committed.HeadOID)
+		baseOID, remoteOID := j.state.BaseOID, j.state.RemoteOID
 		j.stateMu.Unlock()
+		if !j.isReadOnly() {
+			j.runner.recordWorktreeCreatedCommit(wtKey, j.job, baseOID, remoteOID, committed.HeadOID)
+		}
 		j.runner.clearWorktreeConflicts(wtKey)
 		j.clearConflictAsked(secondParent)
 		j.recordStep(StepStatus, "Committed "+shortOID(committed.HeadOID), msg, j.runner.now(), 0)
@@ -2923,8 +2946,8 @@ func (j *runningJob) recordCreatedCommitLocked(oid string) {
 		return
 	}
 	j.state.CreatedCommits = append(j.state.CreatedCommits, oid)
-	if len(j.state.CreatedCommits) > 100 {
-		j.state.CreatedCommits = j.state.CreatedCommits[len(j.state.CreatedCommits)-100:]
+	if len(j.state.CreatedCommits) > maxCreatedCommits {
+		j.state.CreatedCommits = j.state.CreatedCommits[len(j.state.CreatedCommits)-maxCreatedCommits:]
 	}
 }
 
@@ -3048,8 +3071,9 @@ func (j *runningJob) openPR(headOID string) error {
 	title := j.resolvePRTitleLocked(workDirs, runnerDirs)
 	explicit := j.state.PRHasBody && j.state.PRBody != ""
 	rawBody := j.state.PRBody
-	commits := slices.Clone(j.state.CreatedCommits)
+	jobCommits := slices.Clone(j.state.CreatedCommits)
 	j.stateMu.Unlock()
+	commits := mergeCommitLists(j.runner.worktreeCreatedCommits(j.worktreeKey(), j.job), jobCommits, maxCreatedCommits)
 
 	public := !j.job.Repo.isPrivate()
 	var body string
@@ -3090,6 +3114,7 @@ func (j *runningJob) openPR(headOID string) error {
 			if changed {
 				j.recordStep(StepStatus, fmt.Sprintf("Pull request #%d", pr.Number), pr.URL, j.runner.now(), 0)
 			}
+			j.runner.clearWorktreeCreatedCommits(j.worktreeKey(), j.job, commits)
 			return nil
 		}
 		if j.handleAPIError(err) {

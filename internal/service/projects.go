@@ -1136,6 +1136,11 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 				return err
 			}
 		}
+		if p.AgentsReviewRounds > before.AgentsReviewRounds {
+			if err := s.wakeProjectReviewLimitIssues(ctx, q, p); err != nil {
+				return err
+			}
+		}
 		if err := q.Exec(ctx, `UPDATE spaces SET name = ?, updated_at = ? WHERE project_id = ? AND name <> ?`, p.Name, now, id, p.Name); err != nil {
 			return err
 		}

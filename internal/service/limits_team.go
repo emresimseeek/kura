@@ -1586,7 +1586,7 @@ func (s *Service) notifyParentTeamAgentSent(ctx context.Context, q *store.Q, p P
 	}
 	setup, err := loadSetup(ctx, q, parentAgent)
 	if store.NotFound(err) || (err == nil && (!setup.Enabled || setup.RunnerID == nil)) {
-		return false, err
+		return false, nil
 	}
 	if err != nil {
 		return false, err

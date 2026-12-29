@@ -29,7 +29,7 @@ import { jobWaitText, programDisplayName } from "@/features/agents/status";
 import { waitingText } from "@/features/github-issues/box-line";
 import { StopReleaseTagDialog } from "@/features/planning/release-tag-notice";
 import { TopBar, useWorkspace } from "@/features/shell";
-import { t } from "@/i18n";
+import { t, translateDetail } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { readDraft } from "@/lib/drafts";
 import { formatDateTime, formatNumber, formatRelative } from "@/lib/format";
@@ -448,6 +448,10 @@ function NeedRow({
   const project = useProjects(workspace.id).data?.find(({ id }) => id === issue.project_id);
   const { issue: openRef } = useSearch({ strict: false });
   const open = openRef === issue.key || openRef === issue.id;
+  const wrapDetail =
+    reason === "waiting" &&
+    need.next_step === "Review the issue and decide how to continue" &&
+    Boolean(need.detail);
   const settle = () => onSettle(issue.id);
   const chatLink =
     talkAgentId && question && project
@@ -490,11 +494,18 @@ function NeedRow({
               {issue.title}
             </PanelLink>
           )}
-          <p className="flex min-w-0 text-muted-foreground text-xs tabular-nums">
-            <span className="shrink-0 whitespace-pre">{`${issue.key} · `}</span>
-            <About need={need} />
+          <p
+            className={cn(
+              "min-w-0 text-muted-foreground text-xs tabular-nums",
+              wrapDetail ? "wrap-anywhere" : "flex",
+            )}
+          >
+            <span className={wrapDetail ? undefined : "shrink-0 whitespace-pre"}>
+              {`${issue.key} · `}
+            </span>
+            <About need={need} wrap={wrapDetail} />
             {reason !== "quiet" && (
-              <span className="shrink-0 whitespace-pre">
+              <span className={wrapDetail ? undefined : "shrink-0 whitespace-pre"}>
                 {" · "}
                 <RelativeTime short value={since} />
               </span>
@@ -862,8 +873,10 @@ function BoxRow({ box: { project_id, issues, later } }: { box: GitNeed }) {
 /** Who it is about: the agent, or for a status its name and who has the issue. */
 function About({
   need: { reason, issue, question, wait_cause: waitCause, detail, next_step: nextStep },
+  wrap = false,
 }: {
   need: Need;
+  wrap?: boolean;
 }) {
   const workspace = useWorkspace();
   const findUser = useFindUser(workspace.id);
@@ -888,8 +901,13 @@ function About({
             ? t("issues.needs.next.retry")
             : nextStep === "Look at the pull request"
               ? t("issues.needs.next.lookAtPR")
-              : nextStep;
-        return [detail || t(`issues.needs.${reason}`, { name }), localizedNext]
+              : nextStep === "Review the issue and decide how to continue"
+                ? t("issues.needs.next.reviewLimit")
+                : nextStep;
+        return [
+          detail ? (translateDetail(detail) ?? detail) : t(`issues.needs.${reason}`, { name }),
+          localizedNext,
+        ]
           .filter(Boolean)
           .join(" · ");
       }
@@ -906,7 +924,7 @@ function About({
         return t(`issues.needs.${reason}`, { name });
     }
   };
-  return <span className="truncate">{text()}</span>;
+  return <span className={wrap ? undefined : "truncate"}>{text()}</span>;
 }
 
 const noNeeds: Need[] = [];

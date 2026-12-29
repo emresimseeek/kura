@@ -2260,10 +2260,8 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				if _, forward, rErr := s.nextReviewStatus(ctx, q, p, is); rErr != nil {
 					return rErr
 				} else if forward {
-					var already bool
-					if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM agent_pr_events
-						WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND event_key = 'review')`,
-						v.repo.ID, c.Number, pr.Head); err != nil {
+					already, err := reviewEventUsed(ctx, q, is.ID, v.repo.ID, c.Number, pr.Head, "review")
+					if err != nil {
 						return err
 					}
 					if !already && revErr == nil && rev.Verdict == "changes" {
@@ -2815,11 +2813,12 @@ func (s *Service) moveIssueToReviewOnce(ctx context.Context, q *store.Q, p Proje
 	if revErr == nil && rev.Verdict == "changes" && ((rev.HeadSHA != "" && rev.HeadSHA == headSHA) || (skipChangesReviewID != "" && rev.ID == skipChangesReviewID)) {
 		return nil
 	}
+	if already, err := reviewEventUsed(ctx, q, is.ID, repoID, prNumber, headSHA, "review"); err != nil || already {
+		return err
+	}
 	now := s.clock().UnixMilli()
-	n, err := q.ExecN(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, created_at)
-		VALUES (?, ?, ?, ?, 'review', 'review', ?) ON CONFLICT (repo_id, pr_number, head_sha, kind, event_key) DO NOTHING`,
-		is.ID, repoID, prNumber, headSHA, now)
-	if err != nil || n == 0 {
+	claimed, err := claimReviewEvent(ctx, q, is.ID, repoID, prNumber, headSHA, "review", now)
+	if err != nil || !claimed {
 		return err
 	}
 	a := systemActor
@@ -2828,6 +2827,16 @@ func (s *Service) moveIssueToReviewOnce(ctx context.Context, q *store.Q, p Proje
 		if _, ok := err.(*Error); ok {
 			return nil
 		}
+		return err
+	}
+	var jobID string
+	if err := q.Get(ctx, &jobID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND reason = ? AND created_at >= ? ORDER BY created_at DESC, id DESC LIMIT 1`,
+		is.ID, jobReasonReview, now); err == nil && jobID != "" {
+		if err := q.Exec(ctx, `UPDATE agent_pr_events SET job_id = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND event_key = 'review'`,
+			jobID, repoID, prNumber, headSHA); err != nil {
+			return err
+		}
+	} else if err != nil && !store.NotFound(err) {
 		return err
 	}
 	return nil

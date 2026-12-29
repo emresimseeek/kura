@@ -72,6 +72,7 @@ type worktreeRecord struct {
 	BaseOID           string              `json:"base_oid,omitempty"`
 	RemoteOID         string              `json:"remote_oid,omitempty"`
 	PushedHeadSHA     string              `json:"pushed_head_sha,omitempty"`
+	CreatedCommits    []string            `json:"created_commits,omitempty"`
 	MergeSecondParent string              `json:"merge_second_parent,omitempty"`
 	ConflictBranch    string              `json:"conflict_branch,omitempty"`
 	ConflictFiles     []string            `json:"conflict_files,omitempty"`

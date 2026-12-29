@@ -861,8 +861,12 @@ func TestSubIssueFailedJobReachesLeadOnce(t *testing.T) {
 		f := e.runnerSetup("SubFailBox", worksForMembers)
 		f.poll("inst-sub", nil, 1)
 
+		noSetupTop := e.runnerAgent(e.owner, "NoSetupTop")
+		topNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Top", AgentID: noSetupTop.UserID,
+		}))(t)
 		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
-			Role: "Lead", AgentID: f.bot.UserID,
+			Role: "Lead", AgentID: f.bot.UserID, ParentID: &topNode.ID,
 		}))(t)
 		coder := e.runnerAgent(e.owner, "SubCoder")
 		must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{
@@ -941,6 +945,36 @@ func TestSubIssueFailedJobReachesLeadOnce(t *testing.T) {
 		}
 		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, child3.ID); n != 0 {
 			t.Fatalf("expected no lead_stuck_events when parent agent was notified, got %d", n)
+		}
+
+		// 4. Sub-issue under an ancestor agent without a setup -> returns no error and wakes the lead once.
+		noSetupParent := e.issue("No setup top parent", IssueInput{AssigneeID: &noSetupTop.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, noSetupParent.ID)
+		child4 := e.issue("Child under no setup top", IssueInput{ParentID: &noSetupParent.ID, AssigneeID: &coder.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, child4.ID)
+		j4 := AgentJob{ID: store.NewID(), AgentID: &coder.UserID, IssueID: &child4.ID, ProjectID: e.p.ID}
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'failed', 1, ?, ?, ?)`, j4.ID, coder.UserID, child4.ID, e.p.ID, f.runner.ID, refusedMsg, f.now.UnixMilli(), f.now.UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.notifyFailedJob(ctx, q, j4, "failed", refusedMsg)
+		}))
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.job_failed'`, child4.ID); n != 0 {
+			t.Fatalf("expected agent.job_failed deferred for child4, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = 'child_failed'`); n != 1 {
+			t.Fatalf("expected no extra child_failed input for no-setup parent, got %d", n)
+		}
+		var leaderID string
+		e.ok(e.DB.Q().Get(ctx, &leaderID, `SELECT leader_agent_id FROM lead_stuck_events WHERE issue_id = ?`, child4.ID))
+		if leaderID != f.bot.UserID {
+			t.Fatalf("expected lead_stuck_events leader %s for child4, got %s", f.bot.UserID, leaderID)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, child4.ID); n != 1 {
+			t.Fatalf("expected 1 lead_stuck_events row for child4, got %d", n)
+		}
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 3 {
+			t.Fatalf("expected 1 additional lead_stuck wake for child4 (total 3), got %d", n)
 		}
 	})
 }

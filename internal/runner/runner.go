@@ -2490,6 +2490,9 @@ func (r *Runner) saveWorktreeRecord(rec worktreeRecord) {
 				if rec.PushedHeadSHA == "" {
 					rec.PushedHeadSHA = prev.PushedHeadSHA
 				}
+				if len(rec.CreatedCommits) == 0 && prev.IssueID != "" && len(prev.CreatedCommits) > 0 {
+					rec.CreatedCommits = slices.Clone(prev.CreatedCommits)
+				}
 				if rec.ProjectID == "" {
 					rec.ProjectID = prev.ProjectID
 				}
@@ -2560,6 +2563,16 @@ func (r *Runner) worktreePushedHead(wtKey string, job Job) string {
 	return matchingWorktreePushedHead(rec, job)
 }
 
+func sameWorktreeJob(rec worktreeRecord, job Job) bool {
+	if rec.Displaced || rec.IssueID == "" || job.Repo == nil {
+		return false
+	}
+	repoID := repo.RepoIdentity(job.Repo.GitHubID, job.Repo.Name)
+	return rec.IssueID == job.Issue.ID &&
+		repo.SameRepo(rec.RepoID, rec.RepoName, repoID, job.Repo.Name) &&
+		rec.Branch == job.Repo.Branch
+}
+
 func matchingWorktreePushedHead(rec worktreeRecord, job Job) string {
 	if rec.Displaced || rec.PushedHeadSHA == "" || job.Repo == nil {
 		return ""
@@ -2571,6 +2584,132 @@ func matchingWorktreePushedHead(rec worktreeRecord, job Job) string {
 		return ""
 	}
 	return rec.PushedHeadSHA
+}
+
+func mergeCommitLists(prev, cur []string, limit int) []string {
+	seen := make(map[string]struct{}, len(prev)+len(cur))
+	out := make([]string, 0, len(prev)+len(cur))
+	for _, list := range [][]string{prev, cur} {
+		for _, raw := range list {
+			sha := strings.ToLower(strings.TrimSpace(raw))
+			if sha == "" {
+				continue
+			}
+			if _, dup := seen[sha]; dup {
+				continue
+			}
+			seen[sha] = struct{}{}
+			out = append(out, sha)
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (r *Runner) worktreeCreatedCommits(wtKey string, job Job) []string {
+	if job.Repo == nil || wtKey == "" {
+		return nil
+	}
+	wtMap, err := r.readWorktrees()
+	if err != nil {
+		r.wtMu.Lock()
+		rec, ok := r.worktrees[wtKey]
+		r.wtMu.Unlock()
+		if !ok || !sameWorktreeJob(rec, job) {
+			return nil
+		}
+		return slices.Clone(rec.CreatedCommits)
+	}
+	rec, ok := wtMap[wtKey]
+	if !ok || !sameWorktreeJob(rec, job) {
+		return nil
+	}
+	return slices.Clone(rec.CreatedCommits)
+}
+
+func (r *Runner) recordWorktreeCreatedCommit(wtKey string, job Job, baseOID, remoteOID, oid string) {
+	oid = strings.ToLower(strings.TrimSpace(oid))
+	if job.Repo == nil || wtKey == "" || oid == "" || job.Issue.ID == "" {
+		return
+	}
+	err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
+		rec, ok := list[wtKey]
+		if !ok || !sameWorktreeJob(rec, job) {
+			rec = worktreeRecord{
+				IssueID:       job.Issue.ID,
+				IssueKey:      job.Issue.Key,
+				FormerKeys:    slices.Clone(job.Issue.FormerKeys),
+				WorktreeKey:   wtKey,
+				ProjectID:     program.SessionProjectID(job.Project.ID, job.Project.Key),
+				RepoID:        repo.RepoIdentity(job.Repo.GitHubID, job.Repo.Name),
+				RepoName:      job.Repo.Name,
+				Branch:        job.Repo.Branch,
+				DefaultBranch: job.Repo.DefaultBranch,
+				BaseOID:       baseOID,
+				RemoteOID:     remoteOID,
+				LastJobID:     job.ID,
+			}
+		} else {
+			if rec.BaseOID == "" {
+				rec.BaseOID = baseOID
+			}
+			if rec.RemoteOID == "" {
+				rec.RemoteOID = remoteOID
+			}
+		}
+		merged := mergeCommitLists(rec.CreatedCommits, []string{oid}, maxCreatedCommits)
+		if slices.Equal(rec.CreatedCommits, merged) {
+			return false
+		}
+		rec.CreatedCommits = merged
+		list[wtKey] = rec
+		return true
+	})
+	if err != nil {
+		r.log.Warn("could not save created commit in worktree index", "err", err)
+	}
+}
+
+func (r *Runner) clearWorktreeCreatedCommits(wtKey string, job Job, reported []string) {
+	if job.Repo == nil || wtKey == "" || len(reported) == 0 {
+		return
+	}
+	drop := make(map[string]struct{}, len(reported))
+	for _, raw := range reported {
+		if sha := strings.ToLower(strings.TrimSpace(raw)); sha != "" {
+			drop[sha] = struct{}{}
+		}
+	}
+	if len(drop) == 0 {
+		return
+	}
+	err := r.updateWorktrees(func(list map[string]worktreeRecord) bool {
+		rec, ok := list[wtKey]
+		if !ok || !sameWorktreeJob(rec, job) || len(rec.CreatedCommits) == 0 {
+			return false
+		}
+		kept := slices.DeleteFunc(slices.Clone(rec.CreatedCommits), func(sha string) bool {
+			_, found := drop[strings.ToLower(strings.TrimSpace(sha))]
+			return found
+		})
+		if len(kept) == len(rec.CreatedCommits) {
+			return false
+		}
+		if len(kept) == 0 {
+			kept = nil
+		}
+		rec.CreatedCommits = kept
+		list[wtKey] = rec
+		return true
+	})
+	if err != nil {
+		r.log.Warn("could not clear reported commits from worktree index", "err", err)
+	}
 }
 
 func (r *Runner) worktreeConflicts(wtKey string) (string, []string) {
