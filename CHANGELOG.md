@@ -20,6 +20,7 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Fixed
 
 - When a project is set to `top_agent` merging with `full` rights, `merge_pull_request` no longer blocks on the calling job itself, a reviewing team lead is prompted to merge after approving (posting any refusal word for word), and an approved pull request that meets all merge conditions automatically wakes the top agent of the author's team with a read-only merge job (at most once per head, plus one more after a refusal clears).
+- A server kept for the browser or an open browser no longer holds back all builds when the builder disk is above its limit; that project's caches stay protected until the server or browser ends, and builds go on (its caches are cleaned once they end). While the builder holds a build back to clean its disk or remove an old build copy, `build_wait`, `build_queue`, and `build_output` now say why instead of showing only running.
 - An agent that takes an issue itself while it works in the project goes on at once, without starting a second run. Before, Kura asked a person for approval and ended its work.
 - An issue, team entry, planned work item, or release deleted mid-operation is now recognized as gone everywhere instead of failing with `"not found"`, so sweeps and notifications skip it and continue with the remaining items (for example, closing stuck lead-watch events and canceling release tag waits or announcements whose release no longer exists).
 

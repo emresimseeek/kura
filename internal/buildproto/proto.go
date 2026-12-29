@@ -394,6 +394,9 @@ type WorkerMsg struct {
 	File *FileEntry `json:"file,omitempty"`
 	Data []byte     `json:"data,omitempty"`
 
+	// Optional wait reason sent via MsgStatus while a build waits on the worker.
+	WaitReason string `json:"wait_reason,omitempty"`
+
 	// Result fields.
 	ExitCode   int   `json:"exit_code,omitempty"`
 	DurationMS int64 `json:"duration_ms,omitempty"`
@@ -460,6 +463,7 @@ const (
 	MsgRemove       = "remove"
 	MsgList         = "list"
 	MsgClean        = "clean"
+	MsgStatus       = "status"
 	MsgOutput       = "output"
 	MsgSyncStart    = "sync_start"
 	MsgSyncDelete   = "sync_delete"
@@ -474,6 +478,12 @@ const (
 	MsgBrowserLook  = "browser_look"
 	MsgBrowserRead  = "browser_read"
 	MsgBrowserClose = "browser_close"
+)
+
+// Wait reasons carried by MsgStatus, JobRPCResponse, and QueueEntry while a build waits on the worker.
+const (
+	WaitCleaningDisk = "cleaning_disk"
+	WaitRemovingCopy = "removing_copy"
 )
 
 // JobRPCRequest is sent from kura build-mcp to the runner's per-job socket.
@@ -508,6 +518,7 @@ type JobRPCResponse struct {
 	BuildID        string       `json:"build_id,omitempty"`
 	State          string       `json:"state,omitempty"`
 	StillRunning   bool         `json:"still_running,omitempty"`
+	WaitReason     string       `json:"wait_reason,omitempty"`
 	Position       int          `json:"position,omitempty"`
 	ExitCode       *int         `json:"exit_code,omitempty"`
 	DurationMS     int64        `json:"duration_ms,omitempty"`
@@ -550,4 +561,6 @@ type QueueEntry struct {
 	Position   int    `json:"position"`
 	QueuedAt   int64  `json:"queued_at"`
 	StartedAt  *int64 `json:"started_at,omitempty"`
+	WaitReason string `json:"wait_reason,omitempty"`
+	Message    string `json:"message,omitempty"`
 }

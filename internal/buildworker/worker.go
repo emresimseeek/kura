@@ -78,6 +78,7 @@ type Worker struct {
 	apps              map[string]*activeRun
 	browsers          map[string]*activeBrowser
 	starting          map[string]buildproto.BuildCopyRef
+	startingApps      map[string]bool
 	helperPIDs        map[int]bool
 	removing          map[string]bool
 	removeDoneCh      chan struct{}
@@ -89,6 +90,8 @@ type Worker struct {
 	minFreeGBVal      int
 	drainForClean     bool
 	drainMode         cleanMode
+	cleanPending      bool
+	cleanPendingMode  cleanMode
 	cleaning          bool
 	cleanDoneCh       chan struct{}
 	diskMeta          diskState
@@ -237,6 +240,7 @@ func New(opts Options) (*Worker, error) {
 		apps:              map[string]*activeRun{},
 		browsers:          map[string]*activeBrowser{},
 		starting:          map[string]buildproto.BuildCopyRef{},
+		startingApps:      map[string]bool{},
 		helperPIDs:        map[int]bool{},
 		removing:          map[string]bool{},
 		removeDoneCh:      make(chan struct{}),
@@ -587,8 +591,15 @@ func (w *Worker) watchDiskDuringRun(stopCh <-chan struct{}, ar *activeRun) {
 	}
 }
 
-func (w *Worker) waitIfDrainingOrRemoving(ctx context.Context, runID string, ref buildproto.BuildCopyRef) error {
+func (w *Worker) waitIfDrainingOrRemoving(ctx context.Context, runID string, ref buildproto.BuildCopyRef, isApp bool, onWait func(string)) error {
 	ck := copyKey(ref.ProjectID, ref.WorkKey)
+	lastReason := ""
+	notify := func(reason string) {
+		if onWait != nil && reason != lastReason {
+			lastReason = reason
+			onWait(reason)
+		}
+	}
 	for {
 		w.mu.Lock()
 		if _, exists := w.active[runID]; exists {
@@ -599,9 +610,16 @@ func (w *Worker) waitIfDrainingOrRemoving(ctx context.Context, runID string, ref
 			w.mu.Unlock()
 			return errors.New("duplicate run id")
 		}
+		if isApp {
+			if _, exists := w.apps[runID]; exists {
+				w.mu.Unlock()
+				return errors.New("duplicate app id")
+			}
+		}
 		if w.drainForClean || w.cleaning {
 			ch := w.cleanDoneCh
 			w.mu.Unlock()
+			notify(buildproto.WaitCleaningDisk)
 			select {
 			case <-ch:
 				continue
@@ -612,6 +630,7 @@ func (w *Worker) waitIfDrainingOrRemoving(ctx context.Context, runID string, ref
 		if w.removing[ck] {
 			ch := w.removeDoneCh
 			w.mu.Unlock()
+			notify(buildproto.WaitRemovingCopy)
 			select {
 			case <-ch:
 				continue
@@ -620,7 +639,11 @@ func (w *Worker) waitIfDrainingOrRemoving(ctx context.Context, runID string, ref
 			}
 		}
 		w.starting[runID] = ref
+		if isApp {
+			w.startingApps[runID] = true
+		}
 		w.mu.Unlock()
+		notify("")
 		return nil
 	}
 }
@@ -709,7 +732,15 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	// the cleaning before the start have their own time, not the one of the build.
 	waitCtx, waitCancel := context.WithTimeout(parentCtx, buildproto.StartWait(timeoutSec))
 	defer waitCancel()
-	if err := w.waitIfDrainingOrRemoving(waitCtx, req.ID, copyRef); err != nil {
+	var lastWait string
+	sendWait := func(reason string) {
+		if reason == lastWait {
+			return
+		}
+		lastWait = reason
+		_ = send(buildproto.WorkerMsg{Type: buildproto.MsgStatus, ID: req.ID, WaitReason: reason})
+	}
+	if err := w.waitIfDrainingOrRemoving(waitCtx, req.ID, copyRef, false, sendWait); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = errors.New("the builder was still cleaning its disk; try again")
 		}
@@ -749,7 +780,9 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	free, total, fsErr := w.statfsFn(w.dir)
 	needFree := EffectiveMinFreeBytes(total, w.minFreeGB())
 	if (fsErr == nil && total > 0 && free < needFree) || w.diskUsed.Load() > w.limitBytes() {
+		sendWait(buildproto.WaitCleaningDisk)
 		w.cleanVolume(waitCtx, copyRef, cleanFree)
+		sendWait("")
 		free, total, fsErr = w.statfsFn(w.dir)
 		needFree = EffectiveMinFreeBytes(total, w.minFreeGB())
 	}
