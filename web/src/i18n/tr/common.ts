@@ -134,6 +134,7 @@ export const common: Translation<typeof english> = {
   "error.oauth_failed": "Sağlayıcı girişi onaylamadı. Tekrar dene.",
   "error.oauth_unreachable": "Giriş sunucusu şu anda yanıt vermiyor. Parolanla giriş yapabilirsin.",
   "error.busy": "Sunucu meşgul. Birazdan tekrar dene.",
+  "error.database_unavailable": "Veritabanına şu anda ulaşılamıyor. Birazdan tekrar dene.",
   "error.reports_disabled": "Kura'ya rapor gönderme şu anda kapalı.",
 
   "conflict.title": "Sen yazarken başka biri burayı değiştirdi",

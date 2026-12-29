@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -532,5 +534,139 @@ func TestGCIdleReposRespectsIntervalAndAlternatesGuard(t *testing.T) {
 	r.repoGCMu.Unlock()
 	if second != first {
 		t.Fatalf("expected GC skipped within 24h, got %d -> %d", first, second)
+	}
+}
+
+func TestCleanupEnforcesLimitWithLogsAndPartialDirSize(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_lim")
+	cloneURL := startLocalGitRemote(t, fs.gitToken, "acme/lim")
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 29, 10, 40, 0, 0, time.UTC)
+	var logBuf bytes.Buffer
+	r, err := New(Options{
+		Dir:    dir,
+		Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_lim", Name: "r", WorktreeDays: 3, DiskLimitGB: 1},
+		Now:    func() time.Time { return now },
+		Log:    slog.New(slog.NewTextHandler(&logBuf, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeWT := func(key, branch string, age time.Duration) repo.PrepareResult {
+		prep, err := r.repo.Prepare(context.Background(), repo.PrepareRequest{
+			RepoName: "acme/lim", CloneURL: cloneURL, DefaultBranch: "main",
+			Branch: branch, IssueKey: key, ReadToken: fs.gitToken,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.saveWorktreeRecord(worktreeRecord{
+			IssueKey: key, RepoName: "acme/lim", Branch: branch,
+			DefaultBranch: "main", BaseOID: prep.BaseOID, FinishedAt: now.Add(-age).UnixMilli(),
+		})
+		return prep
+	}
+	cleanOld := makeWT("KUR-1", "kura/kur-1", 48*time.Hour)
+	cleanNew := makeWT("KUR-2", "kura/kur-2", 24*time.Hour)
+	dirty := makeWT("KUR-3", "kura/kur-3", 72*time.Hour)
+	if err := os.WriteFile(filepath.Join(dirty.WorktreeDir, "unsaved.txt"), []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	checkPerm := os.Geteuid() != 0
+	if checkPerm {
+		blocked := filepath.Join(dir, "unreadable")
+		if err := os.Mkdir(blocked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(blocked, 0o700) })
+		if err := os.Chmod(blocked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r.cleanupWorktreesTo(context.Background(), false, 1)
+
+	if _, err := os.Stat(cleanOld.WorktreeDir); !os.IsNotExist(err) {
+		t.Fatalf("expected clean worktree KUR-1 removed under disk limit")
+	}
+	if _, err := os.Stat(cleanNew.WorktreeDir); !os.IsNotExist(err) {
+		t.Fatalf("expected clean worktree KUR-2 removed under disk limit")
+	}
+	if _, err := os.Stat(dirty.WorktreeDir); err != nil {
+		t.Fatalf("unpushed worktree KUR-3 must stay: %v", err)
+	}
+	if r.diskUsedBytes.Load() <= 0 {
+		t.Fatalf("expected positive diskUsedBytes, got %d", r.diskUsedBytes.Load())
+	}
+	logs := logBuf.String()
+	if checkPerm && !strings.Contains(logs, "could not measure runner disk usage") {
+		t.Fatalf("expected warning for partial DirSize error, got logs:\n%s", logs)
+	}
+	if !strings.Contains(logs, "removed worktrees for disk limit") || !strings.Contains(logs, "count=2") {
+		t.Fatalf("expected pass 2 removal log with count=2, got logs:\n%s", logs)
+	}
+	if !strings.Contains(logs, "runner disk usage is over limit") || !strings.Contains(logs, "kept_count=1") {
+		t.Fatalf("expected over-limit warning with kept_count=1, got logs:\n%s", logs)
+	}
+}
+
+func TestGCIdleReposRunsWhileRepoHasActiveJobAndSkipsBusyLocks(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Unix(1_700_000_000, 0)
+	var logBuf bytes.Buffer
+	r, err := New(Options{
+		Dir:    dir,
+		Config: Config{ServerURL: "https://kura.example", Token: "t", Name: "r"},
+		Now:    func() time.Time { return now },
+		Log:    slog.New(slog.NewTextHandler(&logBuf, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoPath := filepath.Join(r.reposDir, "acme", "busy.git")
+	if err := os.MkdirAll(repoPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "--bare", repoPath).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v: %s", err, out)
+	}
+
+	// Simulate an active job holding the shared repo-use lock and present in r.active.
+	tbl := ownerTableLockPath(r.stateDir)
+	useLock, ok, err := repo.AcquireOwnerLock(tbl, repoUseLockPath(r.stateDir, "acme/busy"), true)
+	if err != nil || !ok {
+		t.Fatalf("acquire shared repo-use lock: ok=%v err=%v", ok, err)
+	}
+	defer repo.ReleaseOwnerLock(tbl, useLock)
+	r.mu.Lock()
+	r.active["j-busy"] = &runningJob{job: Job{ID: "j-busy", Repo: &JobRepo{Name: "acme/busy"}}}
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.active, "j-busy")
+		r.mu.Unlock()
+	}()
+
+	// When another gc holds repo-gc-<hash>.lock, skip without recording a timestamp.
+	gcLock, ok, err := repo.AcquireOwnerLock(tbl, repoGCLockPath(r.stateDir, "acme/busy"), false)
+	if err != nil || !ok {
+		t.Fatalf("acquire repo-gc lock: ok=%v err=%v", ok, err)
+	}
+	r.gcIdleRepos(context.Background())
+	repo.ReleaseOwnerLock(tbl, gcLock)
+	if got := readRepoGCStateLocked(r.stateDir)["acme/busy"]; got != 0 {
+		t.Fatalf("expected GC skipped while repo-gc lock held, got %d", got)
+	}
+
+	// With only the active job holding repo-use shared, gc gets its turn.
+	r.gcIdleRepos(context.Background())
+	if got := readRepoGCStateLocked(r.stateDir)["acme/busy"]; got != now.UnixMilli() {
+		t.Fatalf("expected GC to run while job stays active on repo, got %d want %d", got, now.UnixMilli())
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, "packed bare repository") || !strings.Contains(logs, "duration_ms=") {
+		t.Fatalf("expected packed bare repository log with duration_ms, got:\n%s", logs)
 	}
 }

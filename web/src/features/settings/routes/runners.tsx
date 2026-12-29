@@ -770,6 +770,9 @@ function RunnerDiskSection({ runner }: { runner: Runner }) {
 
   const runnerLimitGB = runner.disk.disk_limit_gb ?? runner.disk.defaults.disk_limit_gb;
   const buildLimitGB = runner.disk.build_disk_limit_gb ?? runner.disk.defaults.build_disk_limit_gb;
+  const keptCount = runner.unpushed_worktrees.length;
+  const keptBytes = runner.unpushed_worktrees.reduce((sum, wt) => sum + wt.bytes, 0);
+  const keptCapped = keptCount >= 50;
 
   return (
     <div className="mt-5 border-t pt-5">
@@ -801,11 +804,21 @@ function RunnerDiskSection({ runner }: { runner: Runner }) {
       {hasUsage && (
         <div className="mt-4 grid gap-3">
           {hasRunnerBytes && runner.disk_runner_bytes !== undefined && (
-            <DiskUsageBar
-              label={t("agents.runners.diskWork")}
-              used={runner.disk_runner_bytes}
-              limit={runnerLimitGB * diskGib}
-            />
+            <div className="grid gap-1">
+              <DiskUsageBar
+                label={t("agents.runners.diskWork")}
+                used={runner.disk_runner_bytes}
+                limit={runnerLimitGB * diskGib}
+              />
+              {keptCount > 0 && (
+                <p className="text-muted-foreground text-xs tabular-nums">
+                  {t(keptCapped ? "agents.runners.diskKeptCapped" : "agents.runners.diskKept", {
+                    count: keptCount,
+                    size: formatBytes(keptBytes),
+                  })}
+                </p>
+              )}
+            </div>
           )}
           {hasBuildBytes && runner.disk_build_bytes !== undefined && (
             <DiskUsageBar

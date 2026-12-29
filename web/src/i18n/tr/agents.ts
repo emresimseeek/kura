@@ -564,6 +564,12 @@ export const agents: Translation<typeof english> = {
   "runners.cleanOffline": "Diski temizlemek için bu runner'ı başlat.",
   "runners.diskLowPause": "Diskte yer açılana kadar yeni job başlamaz.",
   "runners.diskWork": "Agent'ların işi",
+  "runners.diskKept": {
+    one: "{count} kopya tutuldu ({size}) — nedeni aşağıda Push edilmemiş işler altında.",
+    other: "{count} kopya tutuldu ({size}) — nedeni aşağıda Push edilmemiş işler altında.",
+  },
+  "runners.diskKeptCapped":
+    "En az {count} kopya tutuldu ({size}) — nedeni aşağıda Push edilmemiş işler altında.",
   "runners.diskBuilds": "Build'ler",
   "runners.diskUsage": "{used} / {limit}",
   "runners.diskOverLimit": "(limit aşıldı)",
