@@ -181,14 +181,22 @@ func shortName(value string) string {
 
 // someOf joins names without repeats, and leaves out what is too much to read.
 func someOf(names []string) string {
-	var out []string
+	seen := make(map[string]struct{}, min(len(names), maxNamed))
+	out := make([]string, 0, min(len(names), maxNamed)+1)
+	more := 0
 	for _, n := range names {
-		if !slices.Contains(out, n) {
+		if _, ok := seen[n]; ok {
+			continue
+		}
+		seen[n] = struct{}{}
+		if len(out) < maxNamed {
 			out = append(out, n)
+		} else {
+			more++
 		}
 	}
-	if more := len(out) - maxNamed; more > 0 {
-		out = append(out[:maxNamed], fmt.Sprintf("%d more", more))
+	if more > 0 {
+		out = append(out, fmt.Sprintf("%d more", more))
 	}
 	return strings.Join(out, ", ")
 }
@@ -212,14 +220,78 @@ func sectionsIn(o refs.Outline, title string) (out []int) {
 }
 
 func headingsOf(o refs.Outline, title string) string {
-	var names []string
-	for _, i := range sectionsIn(o, title) {
-		names = append(names, headingLine(o.Headings[i]))
-	}
-	if len(names) == 0 {
+	return headingsOfIn(o, sectionsIn(o, title))
+}
+
+func headingsOfIn(o refs.Outline, sections []int) string {
+	if len(sections) == 0 {
 		return "The text has no sections"
 	}
-	return "The headings are " + someOf(names)
+	seen := make(map[string]struct{}, min(len(sections), maxNamed))
+	out := make([]string, 0, min(len(sections), maxNamed)+1)
+	more := 0
+	for _, i := range sections {
+		name := headingLine(o.Headings[i])
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		if len(out) < maxNamed {
+			out = append(out, name)
+		} else {
+			more++
+		}
+	}
+	if more > 0 {
+		out = append(out, fmt.Sprintf("%d more", more))
+	}
+	return "The headings are " + strings.Join(out, ", ")
+}
+
+// parentsFor returns, for each strictly increasing index in targets, the
+// nearest preceding heading index with a lower level, or -1 when there is none.
+func parentsFor(headings []refs.Heading, targets []int) []int {
+	out := make([]int, len(targets))
+	var stack [7]int
+	for l := range stack {
+		stack[l] = -1
+	}
+	next := 0
+	for i, h := range headings {
+		if next == len(targets) {
+			break
+		}
+		if i == targets[next] {
+			parent := -1
+			for l := h.Level - 1; l >= 1; l-- {
+				if stack[l] >= 0 {
+					parent = stack[l]
+					break
+				}
+			}
+			out[next] = parent
+			next++
+		}
+		stack[h.Level] = i
+		for l := h.Level + 1; l < len(stack); l++ {
+			stack[l] = -1
+		}
+	}
+	return out
+}
+
+func headingUnique(o refs.Outline, sections []int, level int, text string) bool {
+	matches := 0
+	for _, i := range sections {
+		h := o.Headings[i]
+		if h.Level == level && h.Text == text {
+			matches++
+			if matches > 1 {
+				return false
+			}
+		}
+	}
+	return matches == 1
 }
 
 // findSection returns the number of the one heading that name means: its text,
@@ -227,20 +299,24 @@ func headingsOf(o refs.Outline, title string) string {
 // an address first. Without one it is a text first, because the address of the
 // first of several is often the text of all.
 func findSection(o refs.Outline, title, name string) (int, error) {
+	return findSectionIn(o, sectionsIn(o, title), title, name)
+}
+
+func findSectionIn(o refs.Outline, sections []int, title, name string) (int, error) {
 	level, text := refs.ReadHeading(name)
 	if text == "" {
 		return 0, invalid("Give the heading of the section")
 	}
+	wantKey := typeKey(text)
 	var same, alike []int
-	for _, i := range sectionsIn(o, title) {
+	for _, i := range sections {
 		h := o.Headings[i]
 		if level != 0 && h.Level != level {
 			continue
 		}
 		if h.Text == text {
 			same = append(same, i)
-		}
-		if typeKey(h.Text) == typeKey(text) {
+		} else if len(same) == 0 && typeKey(h.Text) == wantKey {
 			alike = append(alike, i)
 		}
 	}
@@ -249,33 +325,37 @@ func findSection(o refs.Outline, title, name string) (int, error) {
 	}
 	address, marked := strings.CutPrefix(strings.TrimSpace(name), "#")
 	if level == 0 && (marked || len(same) == 0) {
-		if i := slices.IndexFunc(o.Headings, func(h refs.Heading) bool { return h.Address == address }); i >= 0 && slices.Contains(sectionsIn(o, title), i) {
-			return i, nil
+		for _, i := range sections {
+			if o.Headings[i].Address == address {
+				return i, nil
+			}
 		}
 	}
 	switch len(same) {
 	case 0:
 		message := "No section has the heading " + shortName(name) + " (0 matches). "
-		if typeKey(text) == typeKey(title) {
+		if wantKey == typeKey(title) {
 			message += "The title is not a section. "
 		}
-		return 0, invalid(message + headingsOf(o, title))
+		return 0, invalid(message + headingsOfIn(o, sections))
 	case 1:
 		return same[0], nil
 	}
-	places := make([]string, len(same))
-	for n, i := range same {
+	shown := same[:min(len(same), maxNamed)]
+	parents := parentsFor(o.Headings, shown)
+	places := make([]string, len(shown), len(shown)+1)
+	for n, i := range shown {
 		h := o.Headings[i]
-		places[n] = fmt.Sprintf("%s in line %d", headingLine(h), h.First+1)
-		for _, above := range slices.Backward(o.Headings[:i]) {
-			if above.Level < h.Level {
-				places[n] += " under " + headingLine(above)
-				break
-			}
+		place := fmt.Sprintf("%s in line %d", headingLine(h), h.First+1)
+		if p := parents[n]; p >= 0 {
+			place += " under " + headingLine(o.Headings[p])
 		}
-		places[n] += " as #" + h.Address
+		places[n] = place + " as #" + h.Address
 	}
-	return 0, invalid(fmt.Sprintf("%d sections have the heading %s: %s. Name the one you mean by its address, such as #%s", len(same), shortName(name), someOf(places), o.Headings[same[len(same)-1]].Address))
+	if more := len(same) - len(shown); more > 0 {
+		places = append(places, fmt.Sprintf("%d more", more))
+	}
+	return 0, invalid(fmt.Sprintf("%d sections have the heading %s: %s. Name the one you mean by its address, such as #%s", len(same), shortName(name), strings.Join(places, ", "), o.Headings[same[len(same)-1]].Address))
 }
 
 // blankLines counts the lines without text at the start.
@@ -301,15 +381,16 @@ func trimLines(lines []string) (inner []string, after int) {
 
 func readSection(text, title, heading string) (TextSection, error) {
 	o := refs.NewOutline(strings.ReplaceAll(text, "\r\n", "\n"))
-	i, err := findSection(o, title, heading)
+	sections := sectionsIn(o, title)
+	i, err := findSectionIn(o, sections, title, heading)
 	if err != nil {
 		return TextSection{}, err
 	}
 	h := o.Headings[i]
 	inner, _ := trimLines(o.Lines[h.End:o.End(i)])
 	name := strings.Repeat("#", h.Level) + " " + h.Text
-	if _, err := findSection(o, title, name); err != nil {
-		// One of several with this text. What is read can be given back to write it.
+	if level, text := refs.ReadHeading(name); level != h.Level || text != h.Text || !headingUnique(o, sections, level, text) {
+		// One of several with this text, or changed when re-read. What is read can be given back to write it.
 		name = "#" + h.Address
 	}
 	return TextSection{name, strings.Join(inner, "\n")}, nil
