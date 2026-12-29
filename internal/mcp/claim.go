@@ -76,7 +76,7 @@ func (t *toolset) claiming() {
 			if err != nil {
 				return nil, err
 			}
-			task, err := c.detail(ctx, got.Issue, included)
+			task, err := c.detail(ctx, got.Issue, claimIncluded)
 			return claimed{rulesOf(p.AgentText), heldView(got.AlreadyHeld), linking, task}, err
 		})
 }
