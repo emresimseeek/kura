@@ -51,7 +51,7 @@ func (s *Service) TryAutomation(ctx context.Context, a Actor, projectID, ruleID 
 	} else if in.Trigger == nil || in.Actions == nil {
 		return out, invalid("A trial needs the ID of a rule, or trigger and actions")
 	}
-	scopes, err := s.readRule(ctx, q, acc.Project, &r, in)
+	scopes, err := s.readRule(ctx, q, a, acc.Project, &r, in)
 	if err != nil {
 		return out, err
 	}

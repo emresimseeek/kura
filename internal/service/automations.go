@@ -267,13 +267,21 @@ func (r automationRow) actsLike(o automationRow) bool {
 }
 
 // readRule applies in to r with the names in it turned into IDs.
-func (s *Service) readRule(ctx context.Context, q *store.Q, p Project, r *automationRow, in AutomationInput) (ruleScopes, error) {
+func (s *Service) readRule(ctx context.Context, q *store.Q, a Actor, p Project, r *automationRow, in AutomationInput) (ruleScopes, error) {
 	if err := in.apply(r); err != nil {
 		return nil, err
 	}
 	scopes, err := s.ruleScopes(ctx, q, p)
 	if err != nil || in.Trigger == nil && in.Condition == nil && in.Actions == nil {
 		return scopes, err
+	}
+	if in.Condition != nil {
+		// The same names and short forms as in a saved filter.
+		condition, err := s.normalizeFilterQuery(ctx, q, a, p.WorkspaceID, &p.ID, r.condition())
+		if err != nil {
+			return scopes, err
+		}
+		r.ConditionRaw = toJSON(condition)
 	}
 	return scopes, r.named(scopes)
 }
@@ -290,13 +298,13 @@ func (r *automationRow) takeOver(a Actor) {
 
 func (s *Service) CreateAutomation(ctx context.Context, a Actor, projectID string, in AutomationInput) (Automation, error) {
 	var out Automation
-	if in.Name == nil || in.Trigger == nil || in.Actions == nil {
-		return out, invalid("A rule needs name, trigger and actions")
-	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		acc, err := s.ruleProject(ctx, q, a, projectID, canWrite)
 		if err != nil {
 			return err
+		}
+		if in.Name == nil || in.Trigger == nil || in.Actions == nil {
+			return invalid("A rule needs name, trigger and actions")
 		}
 		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
 			return err
@@ -310,7 +318,7 @@ func (s *Service) CreateAutomation(ctx context.Context, a Actor, projectID strin
 		}
 		now := s.clock().UnixMilli()
 		r := automationRow{ID: store.NewID(), ProjectID: projectID, ConditionRaw: "{}", MaxPerHour: ruleRunsPerHour, CreatedBy: &a.UserID, Revision: 1, CreatedAt: now, UpdatedAt: now}
-		scopes, err := s.readRule(ctx, q, acc.Project, &r, in)
+		scopes, err := s.readRule(ctx, q, a, acc.Project, &r, in)
 		if err != nil {
 			return err
 		}
@@ -361,7 +369,7 @@ func (s *Service) UpdateAutomation(ctx context.Context, a Actor, projectID, id s
 			return errStale
 		}
 		before := r
-		scopes, err := s.readRule(ctx, q, acc.Project, &r, in)
+		scopes, err := s.readRule(ctx, q, a, acc.Project, &r, in)
 		if err != nil {
 			return err
 		}
@@ -474,7 +482,13 @@ func (c ruleScope) id(v string, words ...string) (string, error) {
 	if v == "" || c.ids[v] || slices.Contains(words, v) {
 		return v, nil
 	}
-	switch found := c.names[strings.ToLower(strings.TrimSpace(v))]; len(found) {
+	found := c.names[strings.ToLower(strings.TrimSpace(v))]
+	if len(found) != 1 {
+		if full := c.names[NormalizePersonRef(v)]; len(full) > 0 {
+			found = full
+		}
+	}
+	switch len(found) {
 	case 0:
 		known := slices.Sorted(maps.Keys(c.names))
 		more := ""
@@ -514,11 +528,12 @@ func (s *Service) ruleScopes(ctx context.Context, q *store.Q, p Project) (ruleSc
 		"release": {"release", `SELECT id, name FROM releases WHERE project_id = ?`, p.ID},
 		"label":   {"label", `SELECT id, name FROM labels WHERE workspace_id = ?`, p.WorkspaceID},
 		"field":   {"custom field", `SELECT id, name FROM custom_fields WHERE project_id = ?`, p.ID},
-		"person":  {"person or agent", `SELECT u.id, u.name FROM users u JOIN workspace_members wm ON wm.user_id = u.id WHERE wm.workspace_id = ? AND u.disabled_at IS NULL`, p.WorkspaceID},
+		"person":  {"person or agent", `SELECT u.id, u.name, COALESCE(o.name, '') AS owner FROM users u JOIN workspace_members wm ON wm.user_id = u.id LEFT JOIN users o ON o.id = u.owner_id WHERE wm.workspace_id = ? AND u.disabled_at IS NULL`, p.WorkspaceID},
 	} {
 		var rows []struct {
-			ID   string `db:"id"`
-			Name string `db:"name"`
+			ID    string `db:"id"`
+			Name  string `db:"name"`
+			Owner string `db:"owner"`
 		}
 		if err := q.Select(ctx, &rows, look[1], look[2]); err != nil {
 			return nil, err
@@ -530,6 +545,11 @@ func (s *Service) ruleScopes(ctx context.Context, q *store.Q, p Project) (ruleSc
 			}
 			key := strings.ToLower(strings.TrimSpace(r.Name))
 			c.ids[r.ID], c.names[key] = true, append(c.names[key], r.ID)
+			if r.Owner != "" {
+				// "Helper · Ada" tells two agents with one name apart.
+				full := NormalizePersonRef(r.Name + " · " + r.Owner)
+				c.names[full] = append(c.names[full], r.ID)
+			}
 		}
 		out[name] = c
 	}
@@ -538,9 +558,6 @@ func (s *Service) ruleScopes(ctx context.Context, q *store.Q, p Project) (ruleSc
 
 // fieldScopes says for which fields of a change the values are IDs.
 var fieldScopes = map[string]string{"status_id": "status", "type_id": "type", "sprint_id": "sprint", "label_ids": "label", "release_ids": "release", "assignee_id": "person"}
-
-// conditionScopes says the same for the names of a condition.
-var conditionScopes = map[string]string{"status_id": "status", "type_id": "type", "sprint_id": "sprint", "label_id": "label", "release_id": "release", "assignee_id": "person", "reporter_id": "person"}
 
 // named writes the ID wherever somebody gave a name, so that a rule goes on when a
 // status or a person is renamed.
@@ -562,23 +579,6 @@ func (r *automationRow) named(scopes ruleScopes) (err error) {
 		}
 	}
 	r.TriggerRaw = toJSON(t)
-
-	condition := r.condition()
-	for name, value := range condition {
-		scope, ok := conditionScopes[name]
-		if !ok {
-			continue
-		}
-		value, not := strings.CutPrefix(value, "!")
-		ids, err := scopes[scope].all(strings.Split(value, ","), "none", "me", "active")
-		if err != nil {
-			return err
-		}
-		if condition[name] = strings.Join(ids, ","); not {
-			condition[name] = "!" + condition[name]
-		}
-	}
-	r.ConditionRaw = toJSON(condition)
 
 	actions := r.actions()
 	for i := range actions {
