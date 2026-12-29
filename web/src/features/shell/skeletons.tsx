@@ -165,7 +165,7 @@ export function WhatsNewScreenSkeleton() {
     <>
       <TopBar title={t("common.nav.whatsNew")} />
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
-        <Loading className="max-w-3xl divide-y px-(--gutter) py-6">
+        <Loading className="divide-y px-(--gutter) py-6">
           {range(3).map((row) => (
             <div key={row} className="space-y-3 py-6 first:pt-0">
               <div className="flex items-center justify-between gap-4">
