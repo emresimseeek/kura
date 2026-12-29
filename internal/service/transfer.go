@@ -985,7 +985,7 @@ func streamDumpIssues(ctx context.Context, q *store.Q, js *jsonStream, projectID
 		}
 		// Where an issue is from. An import makes an ordinary link of it.
 		for _, g := range origins {
-			if is := byID[g.IssueID]; is != nil && !slices.ContainsFunc(is.URLs, func(u IssueURL) bool { return u.URL == g.URL }) {
+			if is := byID[g.IssueID]; is != nil && !slices.ContainsFunc(is.URLs, func(u IssueURL) bool { return sameIssueURL(u.URL, g.URL) }) {
 				is.URLs = append(is.URLs, IssueURL{ID: g.ID, IssueID: g.IssueID, Kind: "link", URL: g.URL, Title: g.Repo + " #" + strconv.FormatInt(g.Number, 10), CreatedAt: g.CreatedAt})
 			}
 		}
@@ -2480,6 +2480,15 @@ func (m *importer) url(ctx context.Context, issueID string, src IssueURL) error 
 	u.IssueID, u.CreatedAt = issueID, src.CreatedAt
 	if u.CreatedBy, _, err = m.credit(src.CreatedBy, nil); err != nil {
 		return err
+	}
+	all, err := issueURLs(ctx, m.q, issueID)
+	if err != nil {
+		return err
+	}
+	if matches := matchingIssueURLs(all, u.URL, nil, nil); len(matches) > 0 {
+		plan := mergeIssueURLGroup(append(matches, u), false)
+		plan.drop = slices.DeleteFunc(plan.drop, func(id string) bool { return id == u.ID })
+		return applyIssueURLMerge(ctx, m.q, plan)
 	}
 	return insertIssueURL(ctx, m.q, u)
 }
