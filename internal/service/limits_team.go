@@ -33,7 +33,7 @@ const (
 const (
 	waitOldRunner           = "Waiting: the runner needs Kura 2.2 or newer for this job, update it"
 	waitNeutralBranchRunner = "Waiting: the runner needs Kura 2.3 or newer for a neutral branch in a public repository, update it"
-	waitReviewCommitRunner  = "Waiting: the runner needs Kura 2.5.9 or newer to review a pull request from a branch Kura did not create, update it"
+	waitReviewCommitRunner  = "Waiting: the runner needs Kura 2.5.10 or newer to review a pull request from a branch Kura did not create, update it"
 	waitDayLimit            = "Waiting: daily token limit reached"
 	waitMonthLimit          = "Waiting: monthly token limit reached"
 	waitQuietHours          = "Waiting for quiet hours to end"

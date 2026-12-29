@@ -952,7 +952,9 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 		if err != nil {
 			return err
 		}
-		if headSHA == "" {
+		if headSHA == "" && jobID == nil {
+			// Only people fall back to the current head; a job without a pinned head
+			// must not approve a commit it did not receive.
 			headSHA = curHead
 		}
 		authorMain, _, err := authorOfIssueWork(ctx, q, is, headSHA)
