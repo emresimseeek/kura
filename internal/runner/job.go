@@ -975,7 +975,15 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	if j.job.Repo != nil {
 		j.runner.ensureDiskRoom()
 
-		j.recordStep(StepStatus, "Preparing repository", j.job.Repo.Name+" ("+j.job.Repo.Branch+")", j.runner.now(), 0)
+		prepTarget := j.job.Repo.Branch
+		if j.job.Repo.ReviewHeadSHA != "" {
+			if j.job.Repo.ReviewBranch != "" {
+				prepTarget = j.job.Repo.ReviewBranch + " @ " + shortOID(j.job.Repo.ReviewHeadSHA)
+			} else {
+				prepTarget = shortOID(j.job.Repo.ReviewHeadSHA)
+			}
+		}
+		j.recordStep(StepStatus, "Preparing repository", j.job.Repo.Name+" ("+prepTarget+")", j.runner.now(), 0)
 		if !j.runner.hasWorktreeRecord(j.worktreeKey()) {
 			// The transcript went with the old worktree, so there is nothing to resume.
 			j.stateMu.Lock()
@@ -2248,8 +2256,10 @@ func (j *runningJob) prepareRepo() (string, error) {
 		if j.ctx.Err() != nil || errors.Is(err, ErrReplaced) || errors.Is(err, ErrStopped) {
 			return "", err
 		}
-		if wt, reopenErr := j.runner.repo.ReopenExistingFor(j.ctx, j.job.Repo.Name, repoID, j.job.Issue.ID, j.job.Issue.Key, wtKey, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys); reopenErr == nil {
-			return wt, nil
+		if j.job.Repo.ReviewHeadSHA == "" {
+			if wt, reopenErr := j.runner.repo.ReopenExistingFor(j.ctx, j.job.Repo.Name, repoID, j.job.Issue.ID, j.job.Issue.Key, wtKey, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys); reopenErr == nil {
+				return wt, nil
+			}
 		}
 		return "", err
 	}
@@ -2262,6 +2272,9 @@ func (j *runningJob) prepareRepo() (string, error) {
 		DefaultBranch:   j.job.Repo.DefaultBranch,
 		BaseBranch:      j.job.Repo.BaseBranch,
 		Branch:          j.job.Repo.Branch,
+		ReviewBranch:    j.job.Repo.ReviewBranch,
+		ReviewPRNumber:  j.job.Repo.ReviewPRNumber,
+		ReviewHeadSHA:   j.job.Repo.ReviewHeadSHA,
 		IssueID:         j.job.Issue.ID,
 		IssueKey:        j.job.Issue.Key,
 		WorktreeKey:     wtKey,
@@ -2275,8 +2288,8 @@ func (j *runningJob) prepareRepo() (string, error) {
 			j.recordStep(StepStatus, "Remote branch gone", "Remote branch "+j.job.Repo.Branch+" disappeared before fetch; skipping read-only job.", j.runner.now(), 0)
 			return "", err
 		}
-		// Only fall back to ReopenExisting when the remote itself is unreachable.
-		if errors.Is(err, repo.ErrRemoteUnreachable) && j.ctx.Err() == nil {
+		// Only fall back to ReopenExisting when the remote itself is unreachable and no exact review commit is required.
+		if j.job.Repo.ReviewHeadSHA == "" && errors.Is(err, repo.ErrRemoteUnreachable) && j.ctx.Err() == nil {
 			if wt, reopenErr := j.runner.repo.ReopenExistingFor(j.ctx, j.job.Repo.Name, repoID, j.job.Issue.ID, j.job.Issue.Key, wtKey, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys); reopenErr == nil {
 				j.recordStep(StepStatus, "Using existing worktree", "Could not refresh remote; continuing locally", j.runner.now(), 0)
 				return wt, nil

@@ -3395,3 +3395,214 @@ func TestCanceledJobRefreshesDefaultBeforeReportingUnpushed(t *testing.T) {
 		})
 	}
 }
+
+func TestRunnerReviewForeignBranchAndUnavailableCommit(t *testing.T) {
+	t.Run("foreign_branch_checks_out_exact_commit", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_revext")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/revext")
+		pushRemoteFiles(t, bare, "automations", "main", map[string]string{"feature.txt": "hello\n"}, "feat")
+		h1Out, err := exec.Command("git", "--git-dir", bare, "rev-parse", "refs/heads/automations").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		h1 := strings.TrimSpace(string(h1Out))
+		// Advance automations past h1 so only exact commit checkout passes.
+		pushRemoteFiles(t, bare, "automations", "automations", map[string]string{"later.txt": "v2\n"}, "later")
+
+		var (
+			gotHead     string
+			gotDetached bool
+			gotDiff     string
+		)
+		prog := &fakeProgram{
+			name: program.Codex,
+			onStart: func(_ context.Context, spec program.Spec) (*fakeSession, error) {
+				out, err := exec.Command("git", "-C", spec.Dir, "rev-parse", "HEAD").Output()
+				if err != nil {
+					return nil, err
+				}
+				gotHead = strings.TrimSpace(string(out))
+				gotDetached = exec.Command("git", "-C", spec.Dir, "symbolic-ref", "-q", "HEAD").Run() != nil
+				diffOut, err := exec.Command("git", "-C", spec.Dir, "diff", "--name-only", "main...HEAD").Output()
+				if err != nil {
+					return nil, err
+				}
+				gotDiff = strings.TrimSpace(string(diffOut))
+
+				sess := newFakeSession("s-revext")
+				go func() {
+					sess.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					<-sess.finishCh
+					sess.res = program.Result{Outcome: program.Done}
+					close(sess.events)
+				}()
+				return sess, nil
+			},
+		}
+
+		var polls atomic.Int32
+		fs.mu.Lock()
+		fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+			if polls.Add(1) == 1 {
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-revext", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Reason:  "review",
+						Issue:   JobIssue{ID: "i-415", Key: "KUR-415", Title: "Review external branch"},
+						Project: JobProject{ID: "p1", Key: "KUR", Rights: RightsLocal, ReadOnly: true},
+						Program: program.Codex,
+						Repo: &JobRepo{
+							Name: "acme/revext", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-415",
+							ReviewBranch: "automations", ReviewPRNumber: 7, ReviewHeadSHA: h1,
+						},
+					}},
+				})
+				return true
+			}
+			<-r.Context().Done()
+			return true
+		}
+		fs.mu.Unlock()
+
+		r, err := New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_revext", Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		end := <-fs.endCh
+		fs.atEnd(cancel)()
+		<-done
+
+		if end.Outcome != OutcomeDone {
+			t.Fatalf("expected OutcomeDone, got %+v", end)
+		}
+		if gotHead != h1 || !gotDetached || gotDiff != "feature.txt" {
+			t.Fatalf("unexpected review checkout: head=%s (want %s) detached=%v diff=%q", gotHead, h1, gotDetached, gotDiff)
+		}
+		fs.mu.Lock()
+		var pushReqs int
+		for _, g := range fs.gitReqs {
+			if g.For == "push" {
+				pushReqs++
+			}
+		}
+		fs.mu.Unlock()
+		if pushReqs != 0 {
+			t.Fatalf("review job must make 0 push token requests, got %d", pushReqs)
+		}
+	})
+
+	t.Run("unavailable_commit_fails_without_starting", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_revmiss")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/revmiss")
+
+		// Create a commit locally that is never pushed to the remote.
+		wt := t.TempDir()
+		mustGit(t, "", "clone", "--branch", "main", bare, wt)
+		if err := os.WriteFile(filepath.Join(wt, "missing.txt"), []byte("nope\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, wt, "add", "missing.txt")
+		mustGit(t, wt, "commit", "-m", "missing")
+		missOut, err := exec.Command("git", "-C", wt, "rev-parse", "HEAD").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		hMissing := strings.TrimSpace(string(missOut))
+
+		var starts atomic.Int32
+		prog := &fakeProgram{
+			name: program.Codex,
+			onStart: func(context.Context, program.Spec) (*fakeSession, error) {
+				starts.Add(1)
+				return newFakeSession("unexpected"), nil
+			},
+		}
+
+		var polls atomic.Int32
+		fs.mu.Lock()
+		fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+			if polls.Add(1) == 1 {
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-revmiss", Attempt: 1, Key: "k", MCPURL: fs.srv.URL + "/mcp",
+						Reason:  "review",
+						Issue:   JobIssue{ID: "i-416", Key: "KUR-416", Title: "Review missing commit"},
+						Project: JobProject{ID: "p1", Key: "KUR", Rights: RightsLocal, ReadOnly: true},
+						Program: program.Codex,
+						Repo: &JobRepo{
+							Name: "acme/revmiss", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-416",
+							ReviewBranch: "missing-branch", ReviewPRNumber: 8, ReviewHeadSHA: hMissing,
+						},
+					}},
+				})
+				return true
+			}
+			<-r.Context().Done()
+			return true
+		}
+		fs.mu.Unlock()
+
+		dir := t.TempDir()
+		r, err := New(Options{
+			Dir: dir, Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_revmiss", Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Pre-create a stale review worktree to confirm no ReopenExisting fallback runs.
+		if _, err := r.repo.Prepare(context.Background(), repo.PrepareRequest{
+			RepoName: "acme/revmiss", CloneURL: cloneURL, DefaultBranch: "main",
+			Branch: "kura/kur-416", IssueID: "i-416", IssueKey: "KUR-416",
+			WorktreeKey: "KUR-416-i416-review", ReadOnly: true, ReadToken: fs.gitToken,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+
+		end := <-fs.endCh
+		fs.atEnd(cancel)()
+		<-done
+
+		if starts.Load() != 0 {
+			t.Fatalf("expected review program not to start when commit cannot be fetched, started %d times", starts.Load())
+		}
+		if end.Outcome != OutcomeFailed {
+			t.Fatalf("expected OutcomeFailed when review commit cannot be fetched, got %+v", end)
+		}
+		if !strings.Contains(end.Detail, "could not fetch review commit") || !strings.Contains(end.Detail, hMissing[:7]) {
+			t.Fatalf("expected detail to name unavailable commit %s, got %q", hMissing[:7], end.Detail)
+		}
+		fs.mu.Lock()
+		var pushReqs int
+		for _, g := range fs.gitReqs {
+			if g.For == "push" {
+				pushReqs++
+			}
+		}
+		fs.mu.Unlock()
+		if pushReqs != 0 {
+			t.Fatalf("failed review job must make 0 push token requests, got %d", pushReqs)
+		}
+	})
+}
