@@ -265,22 +265,31 @@ type CheckRun struct {
 	} `json:"app"`
 }
 
+// WorkflowRepo identifies a repository attached to a workflow run.
+type WorkflowRepo struct {
+	ID       int64  `json:"id"`
+	FullName string `json:"full_name"`
+}
+
 // WorkflowRun is a GitHub Actions workflow run linked to a check suite.
 type WorkflowRun struct {
-	ID           int64  `json:"id"`
-	WorkflowID   int64  `json:"workflow_id"`
-	Name         string `json:"name"`
-	Event        string `json:"event"`
-	HeadBranch   string `json:"head_branch"`
-	CheckSuiteID int64  `json:"check_suite_id"`
-	HeadSHA      string `json:"head_sha"`
-	Status       string `json:"status"`
-	Conclusion   string `json:"conclusion"`
-	URL          string `json:"html_url"`
-	RunNumber    int64  `json:"run_number"`
-	RunAttempt   int    `json:"run_attempt"`
-	CreatedAt    string `json:"created_at"`
-	RunStartedAt string `json:"run_started_at"`
+	ID             int64         `json:"id"`
+	WorkflowID     int64         `json:"workflow_id"`
+	Name           string        `json:"name"`
+	Path           string        `json:"path"`
+	Event          string        `json:"event"`
+	HeadBranch     string        `json:"head_branch"`
+	CheckSuiteID   int64         `json:"check_suite_id"`
+	HeadSHA        string        `json:"head_sha"`
+	Status         string        `json:"status"`
+	Conclusion     string        `json:"conclusion"`
+	URL            string        `json:"html_url"`
+	RunNumber      int64         `json:"run_number"`
+	RunAttempt     int           `json:"run_attempt"`
+	CreatedAt      string        `json:"created_at"`
+	RunStartedAt   string        `json:"run_started_at"`
+	Repository     *WorkflowRepo `json:"repository"`
+	HeadRepository *WorkflowRepo `json:"head_repository"`
 }
 
 // WorkflowJobStep is one step inside a GitHub Actions workflow job.

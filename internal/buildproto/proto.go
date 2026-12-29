@@ -486,6 +486,40 @@ const (
 	WaitRemovingCopy = "removing_copy"
 )
 
+// ArtifactRun summarizes a GitHub Actions workflow run for runner MCP responses.
+type ArtifactRun struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	WorkflowPath string `json:"workflow_path"`
+	Event        string `json:"event"`
+	HeadBranch   string `json:"head_branch"`
+	HeadSHA      string `json:"head_sha"`
+	Status       string `json:"status"`
+	Conclusion   string `json:"conclusion"`
+	RunNumber    int64  `json:"run_number,omitempty"`
+	RunAttempt   int    `json:"run_attempt,omitempty"`
+	CreatedAt    string `json:"created_at,omitempty"`
+}
+
+// ArtifactEntry describes one GitHub Actions artifact for runner MCP responses.
+type ArtifactEntry struct {
+	ID          int64       `json:"id"`
+	Name        string      `json:"name"`
+	SizeInBytes int64       `json:"size_in_bytes"`
+	Expired     bool        `json:"expired"`
+	Digest      string      `json:"digest,omitempty"`
+	CreatedAt   string      `json:"created_at,omitempty"`
+	ExpiresAt   string      `json:"expires_at,omitempty"`
+	Run         ArtifactRun `json:"run"`
+}
+
+// UnpackedArtifactFile summarizes one file unpacked into the job's working copy.
+type UnpackedArtifactFile struct {
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
 // JobRPCRequest is sent from kura build-mcp to the runner's per-job socket.
 type JobRPCRequest struct {
 	Token          string        `json:"token"`
@@ -509,46 +543,67 @@ type JobRPCRequest struct {
 	ReadMode       string        `json:"read_mode,omitempty"`
 	Shots          []string      `json:"shots,omitempty"`
 	Text           string        `json:"text,omitempty"`
+	Repo           string        `json:"repo,omitempty"`
+	Tag            string        `json:"tag,omitempty"`
+	RunID          int64         `json:"run_id,omitempty"`
+	Workflow       string        `json:"workflow,omitempty"`
+	ArtifactName   string        `json:"artifact_name,omitempty"`
+	Dest           string        `json:"dest,omitempty"`
+	Overwrite      bool          `json:"overwrite,omitempty"`
 }
 
 // JobRPCResponse is returned from the runner's per-job socket to kura build-mcp.
 type JobRPCResponse struct {
-	OK             bool         `json:"ok"`
-	Error          string       `json:"error,omitempty"`
-	BuildID        string       `json:"build_id,omitempty"`
-	State          string       `json:"state,omitempty"`
-	StillRunning   bool         `json:"still_running,omitempty"`
-	WaitReason     string       `json:"wait_reason,omitempty"`
-	Position       int          `json:"position,omitempty"`
-	ExitCode       *int         `json:"exit_code,omitempty"`
-	DurationMS     int64        `json:"duration_ms,omitempty"`
-	TimedOut       bool         `json:"timed_out,omitempty"`
-	OutputTail     string       `json:"output_tail,omitempty"`
-	TotalLines     int          `json:"total_lines,omitempty"`
-	From           int          `json:"from,omitempty"`
-	NextFrom       int          `json:"next_from,omitempty"`
-	Lines          []string     `json:"lines,omitempty"`
-	Truncated      bool         `json:"truncated,omitempty"`
-	Message        string       `json:"message,omitempty"`
-	KeptFiles      []string     `json:"kept_files,omitempty"`
-	Queue          []QueueEntry `json:"queue,omitempty"`
-	BuildPlaces    int          `json:"build_places,omitempty"`
-	Port           int          `json:"port,omitempty"`
-	URL            string       `json:"url,omitempty"`
-	Title          string       `json:"title,omitempty"`
-	ConsoleErrors  int          `json:"console_errors,omitempty"`
-	CompletedSteps int          `json:"completed_steps,omitempty"`
-	Text           string       `json:"text,omitempty"`
-	ShotID         string       `json:"shot_id,omitempty"`
-	ImageData      []byte       `json:"image_data,omitempty"`
-	ImageMIME      string       `json:"image_mime,omitempty"`
-	ImageWidth     int          `json:"image_width,omitempty"`
-	ImageHeight    int          `json:"image_height,omitempty"`
-	ImageBytes     int          `json:"image_bytes,omitempty"`
-	CommentID      string       `json:"comment_id,omitempty"`
-	FileID         string       `json:"file_id,omitempty"`
-	FileURL        string       `json:"file_url,omitempty"`
-	Markdown       string       `json:"markdown,omitempty"`
+	OK                 bool                   `json:"ok"`
+	Error              string                 `json:"error,omitempty"`
+	BuildID            string                 `json:"build_id,omitempty"`
+	State              string                 `json:"state,omitempty"`
+	StillRunning       bool                   `json:"still_running,omitempty"`
+	WaitReason         string                 `json:"wait_reason,omitempty"`
+	Position           int                    `json:"position,omitempty"`
+	ExitCode           *int                   `json:"exit_code,omitempty"`
+	DurationMS         int64                  `json:"duration_ms,omitempty"`
+	TimedOut           bool                   `json:"timed_out,omitempty"`
+	OutputTail         string                 `json:"output_tail,omitempty"`
+	TotalLines         int                    `json:"total_lines,omitempty"`
+	From               int                    `json:"from,omitempty"`
+	NextFrom           int                    `json:"next_from,omitempty"`
+	Lines              []string               `json:"lines,omitempty"`
+	Truncated          bool                   `json:"truncated,omitempty"`
+	Message            string                 `json:"message,omitempty"`
+	KeptFiles          []string               `json:"kept_files,omitempty"`
+	Queue              []QueueEntry           `json:"queue,omitempty"`
+	BuildPlaces        int                    `json:"build_places,omitempty"`
+	Port               int                    `json:"port,omitempty"`
+	URL                string                 `json:"url,omitempty"`
+	Title              string                 `json:"title,omitempty"`
+	ConsoleErrors      int                    `json:"console_errors,omitempty"`
+	CompletedSteps     int                    `json:"completed_steps,omitempty"`
+	Text               string                 `json:"text,omitempty"`
+	ShotID             string                 `json:"shot_id,omitempty"`
+	ImageData          []byte                 `json:"image_data,omitempty"`
+	ImageMIME          string                 `json:"image_mime,omitempty"`
+	ImageWidth         int                    `json:"image_width,omitempty"`
+	ImageHeight        int                    `json:"image_height,omitempty"`
+	ImageBytes         int                    `json:"image_bytes,omitempty"`
+	CommentID          string                 `json:"comment_id,omitempty"`
+	FileID             string                 `json:"file_id,omitempty"`
+	FileURL            string                 `json:"file_url,omitempty"`
+	Markdown           string                 `json:"markdown,omitempty"`
+	Repo               string                 `json:"repo,omitempty"`
+	Tag                string                 `json:"tag,omitempty"`
+	CommitSHA          string                 `json:"commit_sha,omitempty"`
+	Digest             string                 `json:"digest,omitempty"`
+	Artifacts          []ArtifactEntry        `json:"artifacts,omitempty"`
+	ArtifactsTotal     int                    `json:"artifacts_total,omitempty"`
+	ArtifactsTruncated bool                   `json:"artifacts_truncated,omitempty"`
+	UnfinishedRuns     []ArtifactRun          `json:"unfinished_runs,omitempty"`
+	TruncatedRuns      bool                   `json:"truncated_runs,omitempty"`
+	Artifact           *ArtifactEntry         `json:"artifact,omitempty"`
+	Files              []UnpackedArtifactFile `json:"files,omitempty"`
+	FilesTotal         int                    `json:"files_total,omitempty"`
+	FilesTruncated     bool                   `json:"files_truncated,omitempty"`
+	TotalBytes         int64                  `json:"total_bytes,omitempty"`
 }
 
 // QueueEntry describes one build in the runner queue.
