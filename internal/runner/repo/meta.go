@@ -32,6 +32,8 @@ type WorktreeMeta struct {
 	Branch        string   `json:"branch,omitempty"`
 	DefaultBranch string   `json:"default_branch,omitempty"`
 	DefaultOID    string   `json:"default_oid,omitempty"`
+	TargetBranch  string   `json:"target_branch,omitempty"`
+	TargetOID     string   `json:"target_oid,omitempty"`
 	BaseOID       string   `json:"base_oid,omitempty"`
 	RemoteOID     string   `json:"remote_oid,omitempty"`
 	// HeadOID is the commit whose files the copy holds, apart from what was edited since. The
