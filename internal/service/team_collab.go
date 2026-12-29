@@ -1043,7 +1043,9 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 		if err := s.markConversationOpened(ctx, q, a, "", is.ID, ""); err != nil {
 			return err
 		}
-		if err := s.record(ctx, q, a, issueEvent(acc.Project, is.ID, "agent.messaged").changed("", nil, &recvMain)); err != nil {
+		msgEv := issueEvent(acc.Project, is.ID, "agent.messaged").changed("", nil, &recvMain)
+		msgEv.Ref = cm.ID
+		if err := s.record(ctx, q, a, msgEv); err != nil {
 			return err
 		}
 		out.Comment = cm

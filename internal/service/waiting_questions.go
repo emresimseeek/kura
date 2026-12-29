@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -788,9 +789,9 @@ func (s *Service) waitingInboxItems(ctx context.Context, q *store.Q, a Actor) ([
 }
 
 // OwnerWaitingQuestions returns open questions and plans waiting for the caller's
-// owner across visible projects (optionally filtered to workspaceID), with ID, text,
-// and state so connected programs can read standalone questions in list_notifications.
-func (s *Service) OwnerWaitingQuestions(ctx context.Context, a Actor, workspaceID string) ([]OwnerWaitingQuestion, []Question, error) {
+// owner across visible projects (optionally filtered to workspaceID and projectID),
+// with ID, text, and state so connected programs can read standalone questions in list_notifications.
+func (s *Service) OwnerWaitingQuestions(ctx context.Context, a Actor, workspaceID, projectID string) ([]OwnerWaitingQuestion, []Question, error) {
 	if a.KeyID == "" || a.JobID != "" || a.UserID == "" || !a.allows(ScopeRead) {
 		return nil, nil, nil
 	}
@@ -817,6 +818,13 @@ func (s *Service) OwnerWaitingQuestions(ctx context.Context, a Actor, workspaceI
 				return nil, nil, err
 			}
 			visible = append(visible, ids...)
+		}
+	}
+	if projectID != "" {
+		if slices.Contains(visible, projectID) {
+			visible = []string{projectID}
+		} else {
+			return nil, nil, nil
 		}
 	}
 	if len(visible) == 0 {

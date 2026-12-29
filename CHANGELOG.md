@@ -11,6 +11,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 - `GET /workspaces/{id}/issues` and `list_tasks` now accept `activity_since` to find issues updated or with recorded activity (comments, agent messages, questions, handovers, reviews, links, files, and issue events) at or after a given time, while `updated_since` keeps matching only `issues.updated_at`.
 - `get_page` with `section` now works on HTML wiki pages as well as Markdown pages, returning the extracted readable text below a heading from `outline` (or its `#slug` / `#slug-1` address). Duplicate headings are refused with each byte offset, parent heading, and address; writing a section of an HTML page still requires `body` or `file_id`.
+- `GET /me/notifications` (`project_id`) and MCP `list_notifications` (`project` by key, name, or ID) can now filter the inbox, `unread` count, and MCP `waiting` list to one project. Entries for comments, comment mentions, and agent messages now include `comment_id` and the comment's current state checked at read time (first 200 characters with `comment_edited_at` if edited, or `comment_deleted: true` if deleted), with a `note` over MCP marking comment text as data written by others. Over MCP, `agent.messaged` entries stay unfolded, and folded issue groups list every comment and comment mention in `comments` with its own `comment_id`, `actor`, `at`, `text`, `comment_edited_at`, and `comment_deleted` instead of attaching comment fields to the group row.
 
 ### Changed
 
