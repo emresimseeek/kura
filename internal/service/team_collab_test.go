@@ -1278,6 +1278,93 @@ func TestMessagesBypassBlockersAndPreserveResume(t *testing.T) {
 			ackAndEnd(rjStart, nil)
 		}
 
+		// 5d-retry. Retrying a failed agent_message job that received an owing input (or became
+		// blocked while assigned) uses reason=retry so owed work is not lost: it waits on the
+		// blocker when no unread message remains, starts at once with both prompt lines and queues
+		// a waiting resume when an unread agent_message remains, and starts once resolved.
+		for _, tc := range []struct {
+			name          string
+			unreadMsg     bool
+			blockedDuring bool
+		}{
+			{"assigned_failed", false, false},
+			{"assigned_failed_with_unread_msg", true, false},
+			{"blocked_during_failed", false, true},
+		} {
+			blk := e.issue("Retry blocker "+tc.name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			isCase := e.issue("Retry msg "+tc.name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			if tc.blockedDuring {
+				must(e.UpdateIssue(ctx, e.owner, isCase.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+				e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isCase.ID)
+			} else {
+				must(e.LinkIssue(ctx, e.owner, blk.ID, "blocks", isCase.ID))(t)
+			}
+			f.now = f.now.Add(2 * time.Second)
+			msgRes := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isCase.ID, Text: "Status before retry?"}))(t)
+			rjOpenMsg, _ := pollJob("inst-msg-6", msgRes.JobID)
+			confirmRunning("inst-msg-6")
+			f.now = f.now.Add(2 * time.Second)
+			if tc.blockedDuring {
+				must(e.LinkIssue(ctx, e.owner, blk.ID, "blocks", isCase.ID))(t)
+			} else {
+				must(e.UpdateIssue(ctx, e.owner, isCase.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+			}
+			var ackIDs []string
+			e.ok(e.DB.Q().Select(ctx, &ackIDs, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL`, rjOpenMsg.ID))
+			wantAck := 2
+			if tc.blockedDuring {
+				wantAck = 1
+			}
+			if len(ackIDs) < wantAck {
+				t.Fatalf("%s: expected at least %d undelivered inputs on %s, got %d", tc.name, wantAck, rjOpenMsg.ID, len(ackIDs))
+			}
+			e.ok(e.RunnerInputs(ctx, f.ra, rjOpenMsg.ID, RunnerInputsAck{Attempt: &rjOpenMsg.Attempt, Delivered: ackIDs}))
+			if tc.unreadMsg {
+				f.now = f.now.Add(2 * time.Second)
+				must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isCase.ID, Text: "Still there?"}))(t)
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, rjOpenMsg.ID, RunnerEndInput{Attempt: rjOpenMsg.Attempt, Outcome: "failed", Detail: "boom"}))
+			retried := must(e.RetryJob(ctx, e.owner, rjOpenMsg.ID))(t)
+			e.ok(e.DB.Q().Get(ctx, &ignores, `SELECT ignores_blockers FROM agent_jobs WHERE id = ?`, retried.ID))
+			if retried.Reason != "retry" || ignores {
+				t.Fatalf("%s: expected retried reason=retry ignores_blockers=false, got reason=%q ignores=%v", tc.name, retried.Reason, ignores)
+			}
+			waitID := retried.ID
+			if tc.unreadMsg {
+				if retried.Detail != "" {
+					t.Fatalf("%s: expected retry with unread agent_message to start at once, got detail=%q", tc.name, retried.Detail)
+				}
+				rjRetry, inpRetry := pollJob("inst-msg-6", retried.ID)
+				if !strings.Contains(rjRetry.Prompt, blk.Key) || !strings.Contains(rjRetry.Prompt, "do not begin the blocked work") {
+					t.Fatalf("%s: expected retry prompt to name %s and warn not to begin work, got:\n%s", tc.name, blk.Key, rjRetry.Prompt)
+				}
+				if !strings.Contains(rjRetry.Prompt, "write back with message_agent on this issue") {
+					t.Fatalf("%s: expected retry prompt to include message_agent reply instruction, got:\n%s", tc.name, rjRetry.Prompt)
+				}
+				ackAndEnd(rjRetry, inpRetry)
+				var waitRes struct {
+					ID              string `db:"id"`
+					Reason          string `db:"reason"`
+					Detail          string `db:"detail"`
+					IgnoresBlockers bool   `db:"ignores_blockers"`
+				}
+				e.ok(e.DB.Q().Get(ctx, &waitRes, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isCase.ID))
+				if waitRes.Reason != "resume" || waitRes.Detail != waitBlocker || waitRes.IgnoresBlockers {
+					t.Fatalf("%s: expected waiting resume after retry ended, got %+v", tc.name, waitRes)
+				}
+				waitID = waitRes.ID
+			} else if retried.Detail != waitBlocker {
+				t.Fatalf("%s: expected retry waiting on blocker, got detail=%q", tc.name, retried.Detail)
+			}
+			must(e.UpdateIssue(ctx, e.owner, blk.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+			e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, waitID))
+			if detail != "" {
+				t.Fatalf("%s: expected waiting job cleared after blocker resolved, got %q", tc.name, detail)
+			}
+			rjStart, _ := pollJob("inst-msg-6", waitID)
+			ackAndEnd(rjStart, nil)
+		}
+
 		// 5e. On an unblocked issue, a late unread agent_message keeps reason=agent_message
 		// and its prompt includes the message_agent reply instruction without a blocker warning.
 		isUnblocked := e.issue("Unblocked with late msg", IssueInput{StatusID: ptr(e.p.status("Todo"))})

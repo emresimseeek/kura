@@ -1983,8 +1983,33 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 			nextBranch = j.Branch
 		}
 		nextReason := "retry"
-		if oneOf(j.Reason, jobReasonReview, jobReasonMerge) || (talkID == "" && isMessageNoBlockerReason(j.Reason)) {
+		if oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
 			nextReason = j.Reason
+		} else if talkID == "" && isMessageNoBlockerReason(j.Reason) {
+			keep := j.Reason != "agent_message"
+			if !keep {
+				exempt, eErr := exemptFromBlockerResume(ctx, q, j)
+				if eErr != nil {
+					return eErr
+				}
+				keep = exempt
+				if keep && is.AssigneeID != nil {
+					same, sErr := sameAgent(ctx, q, *is.AssigneeID, *j.AgentID)
+					if sErr != nil {
+						return sErr
+					}
+					if same {
+						blockedDuring, bErr := jobBlockedDuring(ctx, q, j)
+						if bErr != nil {
+							return bErr
+						}
+						keep = !blockedDuring
+					}
+				}
+			}
+			if keep {
+				nextReason = j.Reason
+			}
 		}
 		nextIgnoresBlockers := talkID == "" && (j.IgnoresBlockers || isNoStackBaseReason(j.Reason))
 		if j.State == jobWaiting {
@@ -2043,7 +2068,11 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 					return fail(http.StatusConflict, "wrong_state", "Another job is already open for this agent on this issue")
 				}
 				targetID = store.NewID()
-				waitDetail, err = jobWaitReasonFor(ctx, q, targetID, is.ID, is.StatusID, *j.AgentID, nextReason, nextIgnoresBlockers)
+				hasNoBlockerInput, hErr := hasUndeliveredInputKind(ctx, q, j.ID, noBlockerInputKindsSQL)
+				if hErr != nil {
+					return hErr
+				}
+				waitDetail, err = jobWaitReasonFor(ctx, q, targetID, is.ID, is.StatusID, *j.AgentID, nextReason, nextIgnoresBlockers || hasNoBlockerInput)
 				if err != nil {
 					return err
 				}
