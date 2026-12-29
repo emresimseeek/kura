@@ -151,3 +151,33 @@ it("hides finishing notice when no old process is finishing", async () => {
   await screen.findByText("Studio Runner");
   expect(screen.queryByText(/Old process/i)).not.toBeInTheDocument();
 });
+
+it("shows total kept copy count and size under agent disk bar", async () => {
+  setup(
+    makeRunner({
+      disk_runner_bytes: 4096,
+      unpushed_worktrees: [
+        { issue_key: "KUR-1", branch: "kura/kur-1", reason: "uncommitted changes", bytes: 2048 },
+        { issue_key: "KUR-2", branch: "kura/kur-2", reason: "unpushed commits", bytes: 1024 },
+      ],
+    }),
+  );
+  await screen.findByText("Studio Runner");
+  expect(
+    screen.getByText(/Kept 2 copies \(3 kB\) — see Work not pushed below for why\./i),
+  ).toBeInTheDocument();
+});
+
+it("marks kept copy total as capped at 50 entries", async () => {
+  const unpushed = Array.from({ length: 50 }, (_, i) => ({
+    issue_key: `KUR-${i + 1}`,
+    branch: `kura/kur-${i + 1}`,
+    reason: "unpushed commits",
+    bytes: 1024,
+  }));
+  setup(makeRunner({ disk_runner_bytes: 102400, unpushed_worktrees: unpushed }));
+  await screen.findByText("Studio Runner");
+  expect(
+    screen.getByText(/Kept at least 50 copies \(50 kB\) — see Work not pushed below for why\./i),
+  ).toBeInTheDocument();
+});

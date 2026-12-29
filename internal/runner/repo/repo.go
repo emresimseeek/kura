@@ -632,6 +632,14 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 			}
 		}
 		writtenDefOID := m.refreshWorktreeDefaultRef(ctx, repoPath, wtKey, req.DefaultBranch, res.DefaultOID, prevDefaultOID)
+		writtenTargetOID := ""
+		if res.TargetBranch != "" && res.TargetBranch != req.DefaultBranch && res.TargetBranch != req.Branch {
+			prevTargetOID := writtenDefOID
+			if existingMeta.TargetBranch == res.TargetBranch && existingMeta.TargetOID != "" {
+				prevTargetOID = existingMeta.TargetOID
+			}
+			writtenTargetOID = m.refreshWorktreeDefaultRef(ctx, repoPath, wtKey, res.TargetBranch, res.TargetOID, prevTargetOID)
+		}
 		existingMeta.IssueKey = req.IssueKey
 		existingMeta.FormerKeys = slices.Clone(req.FormerKeys)
 		existingMeta.RepoID = repoID
@@ -639,6 +647,15 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 		existingMeta.DefaultBranch = req.DefaultBranch
 		if writtenDefOID != "" {
 			existingMeta.DefaultOID = writtenDefOID
+		}
+		if res.TargetBranch != "" && res.TargetBranch != req.DefaultBranch && res.TargetBranch != req.Branch {
+			existingMeta.TargetBranch = res.TargetBranch
+			if writtenTargetOID != "" {
+				existingMeta.TargetOID = writtenTargetOID
+			}
+		} else {
+			existingMeta.TargetBranch = ""
+			existingMeta.TargetOID = ""
 		}
 		if existingMeta.BaseOID == "" {
 			existingMeta.BaseOID = res.BaseOID
@@ -699,11 +716,12 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 		cloneTipOID = defOID
 	}
 
-	// Create a standalone copy with no hardlinks and no common git folder with repos/<name>.git.
+	// Create a standalone copy over the regular git transport so only objects
+	// reachable from req.Branch are copied, with no hardlinks or alternates.
 	if _, _, err := m.gitRun(ctx, gitOpts{
 		allowFile: true,
 		emptyHome: m.emptyHome,
-	}, "clone", "--no-hardlinks", "--no-tags", "--no-recurse-submodules", "--single-branch", "--branch", req.Branch, "--", repoPath, wtPath); err != nil {
+	}, "clone", "--no-local", "--no-tags", "--no-recurse-submodules", "--single-branch", "--branch", req.Branch, "--upload-pack=git-upload-pack", "--", repoPath, wtPath); err != nil {
 		_ = removeTreeNoFollow(workRoot, wtKey)
 		return res, err
 	}
@@ -717,6 +735,11 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 	// Strip the local remote reference and refresh the default branch without running git in wtPath/.git.
 	m.stripOriginFromWorktree(wtKey)
 	writtenDefOID := m.refreshWorktreeDefaultRef(ctx, repoPath, wtKey, req.DefaultBranch, res.DefaultOID, cloneTipOID)
+	targetBranch, writtenTargetOID := "", ""
+	if res.TargetBranch != "" && res.TargetBranch != req.DefaultBranch && res.TargetBranch != req.Branch {
+		targetBranch = res.TargetBranch
+		writtenTargetOID = m.refreshWorktreeDefaultRef(ctx, repoPath, wtKey, res.TargetBranch, res.TargetOID, cloneTipOID)
+	}
 	meta := WorktreeMeta{
 		IssueID:       req.IssueID,
 		IssueKey:      req.IssueKey,
@@ -726,6 +749,8 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 		Branch:        req.Branch,
 		DefaultBranch: req.DefaultBranch,
 		DefaultOID:    writtenDefOID,
+		TargetBranch:  targetBranch,
+		TargetOID:     writtenTargetOID,
 		BaseOID:       res.BaseOID,
 		RemoteOID:     res.RemoteOID,
 		HeadOID:       cloneTipOID,
@@ -3590,39 +3615,6 @@ func (m *Manager) removeWorktree(ctx context.Context, repoName, issueID, issueKe
 		}
 	}
 	return true, freed, "", nil
-}
-
-// DirSize returns total regular-file bytes beneath root, skipping symlinks.
-func DirSize(root string) (int64, error) {
-	st, err := os.Lstat(root)
-	if err != nil {
-		return 0, err
-	}
-	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-		return 0, fmt.Errorf("%w: %s is not a real directory", ErrTamperedWorktree, filepath.Base(root))
-	}
-	var total int64
-	err = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
-			return err
-		}
-		if d.Type()&os.ModeSymlink != 0 || !d.Type().IsRegular() {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
-			return err
-		}
-		total += info.Size()
-		return nil
-	})
-	return total, err
 }
 
 func (m *Manager) revParseTree(ctx context.Context, gitDir, commitOID string) (string, error) {
