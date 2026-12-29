@@ -376,13 +376,17 @@ func projectManagers(ctx context.Context, q *store.Q, workspaceID, projectID str
 		ORDER BY u.id`, projectID, workspaceID)
 }
 
+func (s *Service) recordReviewNeeded(ctx context.Context, q *store.Q, p Project, issueID string, users []string, detail string) error {
+	e := issueEvent(p, issueID, "issue.review_needed").changed("", nil, optional(cutRunes(detail, 300)))
+	e.Tell = users
+	return s.record(ctx, q, systemActor, e)
+}
+
 func (s *Service) notifyReviewNeeded(ctx context.Context, q *store.Q, p Project, issueID string, users []string, detail string) error {
 	if len(users) == 0 {
 		return nil
 	}
-	e := issueEvent(p, issueID, "issue.review_needed").changed("", nil, optional(cutRunes(detail, 300)))
-	e.Tell = users
-	return s.record(ctx, q, systemActor, e)
+	return s.recordReviewNeeded(ctx, q, p, issueID, users, detail)
 }
 
 // ReviewNote says why the last change of the status started no review by an agent, or nothing when it
@@ -461,6 +465,12 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 		return err
 	}
 	if reviewerMain == authorMain || slices.Contains(worked, reviewerMain) {
+		msg := "The configured reviewer authored this work; a manager needs to review it"
+		if deferred, err := s.deferReviewUnavailableToLead(ctx, q, p, is, authorMain, reviewerMain, "", 0, headSHA, "authored", msg); err != nil {
+			return err
+		} else if deferred {
+			return s.recordReviewNeeded(ctx, q, p, is.ID, nil, msg)
+		}
 		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
 		if err != nil {
 			return err
@@ -472,7 +482,7 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 				return err
 			}
 		}
-		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "The configured reviewer authored this work; a manager needs to review it")
+		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, msg)
 	}
 	since, err := reviewResetAt(ctx, q, is.ID)
 	if err != nil {
@@ -497,21 +507,29 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 	}
 	if spent, err := s.ruleStartsSpent(ctx, q, a); err != nil {
 		return err
-	} else if spent {
+	} else if agent, err := isAgent(ctx, q, &reviewerMain); err != nil {
+		return err
+	} else if spent && agent {
+		msg := "An automation started agents too often today, so the reviewer agent does not start; somebody has to start the review"
+		if deferred, err := s.deferReviewUnavailableToLead(ctx, q, p, is, authorMain, reviewerMain, "", 0, headSHA, "cannot_start", msg); err != nil {
+			return err
+		} else if deferred {
+			return s.recordReviewNeeded(ctx, q, p, is.ID, nil, msg)
+		}
 		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
 		if err != nil {
 			return err
 		}
-		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "An automation started agents too often today, so the reviewer agent does not start; a manager needs to review it")
+		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, msg)
 	}
-	jobID, err := s.startAgentReview(ctx, q, p, is, reviewerMain, headSHA, branch, "The reviewer agent cannot start with current permissions; a manager needs to review it", "Ready for review")
+	jobID, err := s.startAgentReview(ctx, q, p, is, authorMain, reviewerMain, "", 0, headSHA, branch, "The reviewer agent cannot start with current permissions; a manager needs to review it", "Ready for review")
 	if err != nil || jobID == "" {
 		return err
 	}
 	return s.ruleStarted(ctx, q, a, is.ID, true)
 }
 
-func (s *Service) startAgentReview(ctx context.Context, q *store.Q, p Project, is Issue, reviewerMain, headSHA, branch, permMsg, humanMsg string) (string, error) {
+func (s *Service) startAgentReview(ctx context.Context, q *store.Q, p Project, is Issue, authorMain, reviewerMain, repoID string, prNumber int64, headSHA, branch, permMsg, humanMsg string) (string, error) {
 	var reviewer struct {
 		ID         string `db:"id"`
 		Kind       string `db:"kind"`
@@ -523,11 +541,17 @@ func (s *Service) startAgentReview(ctx context.Context, q *store.Q, p Project, i
 		return "", err
 	}
 	if reviewer.DisabledAt != nil {
+		msg := "The configured reviewer is disabled"
+		if deferred, err := s.deferReviewUnavailableToLead(ctx, q, p, is, authorMain, reviewerMain, repoID, prNumber, headSHA, "disabled", msg); err != nil {
+			return "", err
+		} else if deferred {
+			return "", s.recordReviewNeeded(ctx, q, p, is.ID, nil, msg)
+		}
 		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
 		if err != nil {
 			return "", err
 		}
-		return "", s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "The configured reviewer is disabled")
+		return "", s.notifyReviewNeeded(ctx, q, p, is.ID, managers, msg)
 	}
 	if reviewer.Kind != "agent" {
 		return "", s.notifyReviewNeeded(ctx, q, p, is.ID, []string{reviewer.ID}, humanMsg)
@@ -537,6 +561,11 @@ func (s *Service) startAgentReview(ctx context.Context, q *store.Q, p Project, i
 		return "", err
 	}
 	if !ok {
+		if deferred, err := s.deferReviewUnavailableToLead(ctx, q, p, is, authorMain, reviewerMain, repoID, prNumber, headSHA, "cannot_start", permMsg); err != nil {
+			return "", err
+		} else if deferred {
+			return "", s.recordReviewNeeded(ctx, q, p, is.ID, nil, permMsg)
+		}
 		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
 		if err != nil {
 			return "", err
@@ -595,8 +624,8 @@ func waitingOnReviewLimit(ctx context.Context, q *store.Q, issueID string) (bool
 	}
 	var otherStuck bool
 	if err := q.Get(ctx, &otherStuck, `SELECT EXISTS (SELECT 1 FROM lead_stuck_events
-		WHERE issue_id = ? AND cause NOT IN (?, ?) AND resolved_at IS NULL)`,
-		issueID, stuckCauseReviewLimit, stuckCauseBlockerWait); err != nil || otherStuck {
+		WHERE issue_id = ? AND cause NOT IN (?, ?, ?, ?, ?) AND resolved_at IS NULL)`,
+		issueID, stuckCauseReviewLimit, stuckCauseBlockerWait, stuckCauseMergeRefused, stuckCauseOutsideCommit, stuckCauseReviewUnavailable); err != nil || otherStuck {
 		return false, err
 	}
 	var lastWaitID string
@@ -613,15 +642,16 @@ func waitingOnReviewLimit(ctx context.Context, q *store.Q, issueID string) (bool
 			issueID, lastWaitID); err != nil || otherAfter {
 			return false, err
 		}
-		var need *string
-		err = q.Get(ctx, &need, `SELECT new_value FROM events
+		var needs []*string
+		if err := q.Select(ctx, &needs, `SELECT new_value FROM events
 			WHERE issue_id = ? AND kind = 'issue.review_needed' AND id > ?
-			ORDER BY id DESC LIMIT 1`, issueID, lastWaitID)
-		if err == nil && strings.HasPrefix(deref(need), reviewLimitPrefix) {
-			return true, nil
-		}
-		if err != nil && !store.NotFound(err) {
+			ORDER BY id DESC`, issueID, lastWaitID); err != nil {
 			return false, err
+		}
+		for _, need := range needs {
+			if strings.HasPrefix(deref(need), reviewLimitPrefix) {
+				return true, nil
+			}
 		}
 	}
 	causeKey, err := reviewLimitCauseKey(ctx, q, issueID)
@@ -775,7 +805,7 @@ func (s *Service) wakeProjectReviewLimitIssues(ctx context.Context, q *store.Q, 
 				continue
 			}
 		}
-		jobID, err := s.startAgentReview(ctx, q, p, is, reviewerMain, headSHA, branch, "The reviewer agent cannot start with current permissions; a manager needs to review it", "Ready for review")
+		jobID, err := s.startAgentReview(ctx, q, p, is, authorMain, reviewerMain, pr.RepoID, pr.Number, headSHA, branch, "The reviewer agent cannot start with current permissions; a manager needs to review it", "Ready for review")
 		if err != nil {
 			return err
 		}
@@ -1083,6 +1113,11 @@ func (s *Service) wakeAuthorForChanges(ctx context.Context, q *store.Q, p Projec
 	}
 	if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
 		return err
+	}
+	if ok, err := isValidIssueBranch(ctx, q, is.ID, "", "", branch); err != nil {
+		return err
+	} else if !ok {
+		branch = ""
 	}
 	var open []AgentJob
 	if err := q.Select(ctx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, authorMain, is.ID); err != nil {

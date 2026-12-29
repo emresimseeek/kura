@@ -778,3 +778,943 @@ func TestTeamStatusOutsideConfinementAndCorrectionLeavesState(t *testing.T) {
 		}
 	})
 }
+
+func TestMessagesBypassBlockersAndPreserveResume(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("MsgBlockBox", worksForMembers)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsLeadWatch: ptr(true), AgentsAtOnce: ptr(int64(2))}))(t)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
+
+		top := f.bot
+		worker := e.runnerAgent(e.owner, "MsgWorker")
+		must(e.SetAgentSetup(ctx, e.owner, top.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 2, Enabled: true,
+		}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 1, Enabled: true,
+		}))(t)
+		nTop := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: top.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: worker.UserID, ParentID: &nTop.ID}))(t)
+		topKey, topJob := activeJobActor(t, e, f, top, e.p.ID)
+
+		ackAndEnd := func(rj RunnerJob, inputs *RunnerJobInputs) {
+			if inputs != nil && inputs.Job == rj.ID {
+				ids := make([]string, 0, len(inputs.Items))
+				for _, it := range inputs.Items {
+					ids = append(ids, it.ID)
+				}
+				if len(ids) > 0 {
+					e.ok(e.RunnerInputs(ctx, f.ra, rj.ID, RunnerInputsAck{Attempt: &rj.Attempt, Delivered: ids}))
+				}
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+		}
+		pollJob := func(inst, wantID string) (RunnerJob, *RunnerJobInputs) {
+			var running []RunnerRunningRef
+			e.ok(e.DB.Q().Select(ctx, &running, `SELECT id AS job, attempt FROM agent_jobs
+				WHERE runner_id = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)) ORDER BY id`, f.runner.ID))
+			p := f.poll(inst, running, 4)
+			var found *RunnerJob
+			for i := range p.Jobs {
+				if p.Jobs[i].ID == wantID {
+					found = &p.Jobs[i]
+				}
+			}
+			if found == nil {
+				t.Fatalf("expected job %s handed out immediately, got %+v", wantID, p.Jobs)
+			}
+			var inp *RunnerJobInputs
+			for i := range p.Inputs {
+				if p.Inputs[i].Job == wantID {
+					inp = &p.Inputs[i]
+				}
+			}
+			return *found, inp
+		}
+		confirmRunning := func(inst string) {
+			var running []RunnerRunningRef
+			e.ok(e.DB.Q().Select(ctx, &running, `SELECT id AS job, attempt FROM agent_jobs
+				WHERE runner_id = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)) ORDER BY id`, f.runner.ID))
+			f.poll(inst, running, 0)
+		}
+
+		blocker := e.issue("Release blocker", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		blocker2 := e.issue("Later blocker", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+
+		// 1. Standalone agent_message on blocked issue starts immediately, tells prompt the blocker,
+		// keeps ignores_blockers=false, and does not queue a waiting resume when done.
+		isStandalone := e.issue("Blocked standalone msg", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.UpdateIssue(ctx, e.owner, isStandalone.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+		must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", isStandalone.ID))(t)
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isStandalone.ID)
+
+		res := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isStandalone.ID, Text: "Quick status?"}))(t)
+		if !res.Queued || res.JobID == "" {
+			t.Fatalf("expected queued agent_message job, got %+v", res)
+		}
+		var detail string
+		var ignores bool
+		e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, res.JobID))
+		e.ok(e.DB.Q().Get(ctx, &ignores, `SELECT ignores_blockers FROM agent_jobs WHERE id = ?`, res.JobID))
+		if detail != "" || ignores {
+			t.Fatalf("expected detail=\"\" ignores_blockers=false, got detail=%q ignores=%v", detail, ignores)
+		}
+		// Lead watch must not flag the message job as stuck on a blocker.
+		f.now = f.now.Add(10 * time.Minute)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, f.now.UnixMilli(), f.runner.ID)
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = 'blocker_wait'`, isStandalone.ID); n != 0 {
+			t.Fatalf("expected lead_watch to skip agent_message job, got %d stuck events", n)
+		}
+		rj, inp := pollJob("inst-collab", res.JobID)
+		if !strings.Contains(rj.Prompt, blocker.Key) || !strings.Contains(rj.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected prompt to name %s and warn not to begin work, got:\n%s", blocker.Key, rj.Prompt)
+		}
+		ackAndEnd(rj, inp)
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND state = 'queued' AND reason = 'resume'`, isStandalone.ID); n != 0 {
+			t.Fatalf("expected no waiting resume after standalone agent_message finished, got %d", n)
+		}
+
+		// 2. If a blocker is added after an agent_message job starts, finishing queues a waiting resume.
+		isBlockedDuring := e.issue("Blocked during msg", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.UpdateIssue(ctx, e.owner, isBlockedDuring.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isBlockedDuring.ID)
+		res2 := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isBlockedDuring.ID, Text: "Any updates?"}))(t)
+		rj2, _ := pollJob("inst-collab", res2.JobID)
+		confirmRunning("inst-collab")
+		f.now = f.now.Add(2 * time.Second)
+		must(e.LinkIssue(ctx, e.owner, blocker2.ID, "blocks", isBlockedDuring.ID))(t)
+		var undeliv []string
+		e.ok(e.DB.Q().Select(ctx, &undeliv, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL`, rj2.ID))
+		if len(undeliv) > 0 {
+			e.ok(e.RunnerInputs(ctx, f.ra, rj2.ID, RunnerInputsAck{Attempt: &rj2.Attempt, Delivered: undeliv}))
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
+		var resRow struct {
+			Reason          string `db:"reason"`
+			Detail          string `db:"detail"`
+			IgnoresBlockers bool   `db:"ignores_blockers"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &resRow, `SELECT reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isBlockedDuring.ID))
+		if resRow.Reason != "resume" || resRow.Detail != waitBlocker || resRow.IgnoresBlockers {
+			t.Fatalf("expected waiting resume after blocker added during agent_message, got %+v", resRow)
+		}
+
+		// 3. Message to an open assigned job waiting on waitBlocker clears waitBlocker, warns in prompt,
+		// and finishing queues a waiting resume that starts once the blocker resolves.
+		blocker3 := e.issue("Open job blocker", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		isOpenAssigned := e.issue("Assigned waiting on blocker", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.LinkIssue(ctx, e.owner, blocker3.ID, "blocks", isOpenAssigned.ID))(t)
+		must(e.UpdateIssue(ctx, e.owner, isOpenAssigned.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+		assignedJobID := f.jobID(isOpenAssigned.ID)
+		if d := must(e.Job(ctx, e.owner, assignedJobID))(t).Detail; d != waitBlocker {
+			t.Fatalf("expected assigned job waiting on blocker, got %q", d)
+		}
+		openMsg := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isOpenAssigned.ID, Text: "Can you answer first?"}))(t)
+		if !openMsg.Queued || openMsg.JobID != assignedJobID {
+			t.Fatalf("expected message attached to open job %s, got %+v", assignedJobID, openMsg)
+		}
+		e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, assignedJobID))
+		if detail != "" {
+			t.Fatalf("expected open assigned job unblocked after agent_message, got %q", detail)
+		}
+		rjOpen, inpOpen := pollJob("inst-collab", assignedJobID)
+		if rjOpen.Reason != "assigned" || !strings.Contains(rjOpen.Prompt, blocker3.Key) || !strings.Contains(rjOpen.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected assigned job prompt to name %s and warn not to begin work, got reason=%q prompt:\n%s", blocker3.Key, rjOpen.Reason, rjOpen.Prompt)
+		}
+		ackAndEnd(rjOpen, inpOpen)
+		var afterOpen struct {
+			ID              string `db:"id"`
+			Reason          string `db:"reason"`
+			Detail          string `db:"detail"`
+			IgnoresBlockers bool   `db:"ignores_blockers"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &afterOpen, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isOpenAssigned.ID))
+		if afterOpen.Reason != "resume" || afterOpen.Detail != waitBlocker || afterOpen.IgnoresBlockers {
+			t.Fatalf("expected waiting resume after open assigned job answered message, got %+v", afterOpen)
+		}
+		must(e.UpdateIssue(ctx, e.owner, blocker3.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, afterOpen.ID))
+		if detail != "" {
+			t.Fatalf("expected waiting resume cleared after blocker resolved, got %q", detail)
+		}
+		rjResume, _ := pollJob("inst-collab", afterOpen.ID)
+		ackAndEnd(rjResume, nil)
+
+		// 4. Interrupted, limited, and retried agent_message jobs keep reason=agent_message,
+		// ignores_blockers=false, stay unblocked, and keep the blocked warning in their prompt
+		// even when inputs were already acknowledged before the interruption.
+		isInt := e.issue("Interrupted agent_message", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.UpdateIssue(ctx, e.owner, isInt.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+		must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", isInt.ID))(t)
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isInt.ID)
+		resInt := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isInt.ID, Text: "Stay responsive"}))(t)
+		rjInt, inpInt := pollJob("inst-collab", resInt.JobID)
+		confirmRunning("inst-collab")
+		if inpInt == nil || len(inpInt.Items) == 0 {
+			t.Fatalf("expected agent_message input before interruption, got %+v", inpInt)
+		}
+		intInputIDs := make([]string, 0, len(inpInt.Items))
+		for _, it := range inpInt.Items {
+			intInputIDs = append(intInputIDs, it.ID)
+		}
+		e.ok(e.RunnerInputs(ctx, f.ra, rjInt.ID, RunnerInputsAck{Attempt: &rjInt.Attempt, Delivered: intInputIDs}))
+		// Replace runner instance so the running job is interrupted back to queued.
+		f.poll("inst-msg-6", nil, 0)
+		var intRow struct {
+			State           string `db:"state"`
+			Reason          string `db:"reason"`
+			Detail          string `db:"detail"`
+			IgnoresBlockers bool   `db:"ignores_blockers"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &intRow, `SELECT state, reason, detail, ignores_blockers FROM agent_jobs WHERE id = ?`, resInt.JobID))
+		if intRow.State != jobQueued || intRow.Reason != "agent_message" || intRow.IgnoresBlockers || intRow.Detail == waitBlocker {
+			t.Fatalf("expected interrupted agent_message to keep reason=agent_message and ignores_blockers=false, got %+v", intRow)
+		}
+		rjInt2, _ := pollJob("inst-msg-6", resInt.JobID)
+		if rjInt2.Reason != "agent_message" || !strings.Contains(rjInt2.Prompt, blocker.Key) || !strings.Contains(rjInt2.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected resumed agent_message prompt to name blocker %s and warn not to begin work, got reason=%q prompt:\n%s", blocker.Key, rjInt2.Reason, rjInt2.Prompt)
+		}
+		confirmRunning("inst-msg-6")
+		limUntil := f.now.Add(10 * time.Minute).UnixMilli()
+		e.ok(e.RunnerEnd(ctx, f.ra, rjInt2.ID, RunnerEndInput{Attempt: rjInt2.Attempt, Outcome: "limit", Detail: "usage cap", Until: &limUntil}))
+		e.ok(e.DB.Q().Get(ctx, &intRow, `SELECT state, reason, detail, ignores_blockers FROM agent_jobs WHERE id = ?`, resInt.JobID))
+		if intRow.State != jobQueued || intRow.Reason != "agent_message" || intRow.IgnoresBlockers || intRow.Detail == waitBlocker {
+			t.Fatalf("expected limited agent_message to keep reason=agent_message and ignores_blockers=false, got %+v", intRow)
+		}
+		f.now = f.now.Add(11 * time.Minute)
+		rjIntLim, _ := pollJob("inst-msg-6", resInt.JobID)
+		if rjIntLim.Reason != "agent_message" || !strings.Contains(rjIntLim.Prompt, blocker.Key) || !strings.Contains(rjIntLim.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected post-limit agent_message prompt to name blocker %s and warn not to begin work, got reason=%q prompt:\n%s", blocker.Key, rjIntLim.Reason, rjIntLim.Prompt)
+		}
+		e.ok(e.DB.Q().Get(ctx, &topKey.KeyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, topJob.ID))
+		e.ok(e.RunnerEnd(ctx, f.ra, rjIntLim.ID, RunnerEndInput{Attempt: rjIntLim.Attempt, Outcome: "failed", Detail: "boom"}))
+		retried := must(e.RetryJob(ctx, e.owner, rjIntLim.ID))(t)
+		e.ok(e.DB.Q().Get(ctx, &ignores, `SELECT ignores_blockers FROM agent_jobs WHERE id = ?`, retried.ID))
+		if retried.Reason != "agent_message" || ignores || retried.Detail == waitBlocker {
+			t.Fatalf("expected retried agent_message job unblocked with reason=agent_message and ignores_blockers=false, got reason=%q ignores=%v detail=%q", retried.Reason, ignores, retried.Detail)
+		}
+		rjRet, _ := pollJob("inst-msg-6", retried.ID)
+		if rjRet.Reason != "agent_message" || !strings.Contains(rjRet.Prompt, blocker.Key) || !strings.Contains(rjRet.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected retried agent_message prompt to name blocker %s and warn not to begin work, got reason=%q prompt:\n%s", blocker.Key, rjRet.Reason, rjRet.Prompt)
+		}
+		ackAndEnd(rjRet, nil)
+
+		// 5. Reasons message, mentioned, and answered also bypass blockers and warn in prompt.
+		isOther := e.issue("Other message reasons", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", isOther.ID))(t)
+		must(e.UpdateIssue(ctx, e.owner, isOther.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+		baseJobID := f.jobID(isOther.ID)
+		msgJob := must(e.MessageJob(ctx, e.owner, baseJobID, "Reply to this first"))(t)
+		if msgJob.Detail != "" {
+			t.Fatalf("expected MessageJob to unblock waiting job, got %q", msgJob.Detail)
+		}
+		rjMsg, inpMsg := pollJob("inst-msg-6", msgJob.ID)
+		if !strings.Contains(rjMsg.Prompt, blocker.Key) || !strings.Contains(rjMsg.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected MessageJob prompt to name blocker %s, got:\n%s", blocker.Key, rjMsg.Prompt)
+		}
+		ackAndEnd(rjMsg, inpMsg)
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isOther.ID)
+		// Mentioned on blocked issue.
+		mentionAgent := e.runnerAgent(e.owner, "MentionBot")
+		must(e.SetAgentSetup(ctx, e.owner, mentionAgent.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		must(e.AddComment(ctx, e.owner, isOther.ID, "", fmt.Sprintf("Hey [@%s](/u/%s) can you check?", "MentionBot", mentionAgent.UserID), ""))(t)
+		var mentionJobID string
+		e.ok(e.DB.Q().Get(ctx, &mentionJobID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND agent_id = ? AND reason = 'mentioned' AND state = 'queued'`, isOther.ID, mentionAgent.UserID))
+		rjMent, inpMent := pollJob("inst-msg-6", mentionJobID)
+		if !strings.Contains(rjMent.Prompt, blocker.Key) || !strings.Contains(rjMent.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected mentioned prompt to name blocker %s, got:\n%s", blocker.Key, rjMent.Prompt)
+		}
+		ackAndEnd(rjMent, inpMent)
+		// Answered on a separate blocked issue (line above left a comment job on isOther).
+		ansBlocker := e.issue("Answered blocker", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		isAns := e.issue("Answered on blocked issue", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.LinkIssue(ctx, e.owner, ansBlocker.ID, "blocks", isAns.ID))(t)
+		must(e.UpdateIssue(ctx, e.owner, isAns.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isAns.ID)
+		qAns := must(e.AskQuestion(ctx, worker, isAns.ID, QuestionInput{Body: "Which flag?", Options: []string{"A", "B"}}))(t)
+		f.now = f.now.Add(2 * time.Second)
+		must(e.AnswerQuestion(ctx, e.owner, qAns.ID, "A"))(t)
+		var ansJobID string
+		e.ok(e.DB.Q().Get(ctx, &ansJobID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND agent_id = ? AND reason = 'answered' AND state = 'queued'`, isAns.ID, worker.UserID))
+		rjAns, inpAns := pollJob("inst-msg-6", ansJobID)
+		if !strings.Contains(rjAns.Prompt, ansBlocker.Key) || !strings.Contains(rjAns.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected answered prompt to name blocker %s, got:\n%s", ansBlocker.Key, rjAns.Prompt)
+		}
+		ackAndEnd(rjAns, inpAns)
+		var ansResume struct {
+			ID              string `db:"id"`
+			Reason          string `db:"reason"`
+			Detail          string `db:"detail"`
+			IgnoresBlockers bool   `db:"ignores_blockers"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &ansResume, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isAns.ID))
+		if ansResume.Reason != "resume" || ansResume.Detail != waitBlocker || ansResume.IgnoresBlockers {
+			t.Fatalf("expected waiting resume after answered job ended, got %+v", ansResume)
+		}
+		must(e.UpdateIssue(ctx, e.owner, ansBlocker.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, ansResume.ID))
+		if detail != "" {
+			t.Fatalf("expected waiting resume cleared after ansBlocker resolved, got %q", detail)
+		}
+		rjAnsRes, _ := pollJob("inst-msg-6", ansResume.ID)
+		ackAndEnd(rjAnsRes, nil)
+
+		// 5b. Late second agent_message on an open assigned job waiting on a blocker carries over owed work:
+		// follow-up job runs at once with the blocked warning, and finishing it queues a waiting resume
+		// that starts once the blocker is resolved.
+		lateBlocker := e.issue("Late msg blocker", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		isLate := e.issue("Assigned with late second message", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.LinkIssue(ctx, e.owner, lateBlocker.ID, "blocks", isLate.ID))(t)
+		must(e.UpdateIssue(ctx, e.owner, isLate.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+		lateAssignedID := f.jobID(isLate.ID)
+		f.now = f.now.Add(2 * time.Second)
+		must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isLate.ID, Text: "Message 1"}))(t)
+		rjLate1, inpLate1 := pollJob("inst-msg-6", lateAssignedID)
+		confirmRunning("inst-msg-6")
+		if inpLate1 == nil || len(inpLate1.Items) == 0 {
+			t.Fatalf("expected message 1 input on assigned job, got %+v", inpLate1)
+		}
+		late1IDs := make([]string, 0, len(inpLate1.Items))
+		for _, it := range inpLate1.Items {
+			late1IDs = append(late1IDs, it.ID)
+		}
+		e.ok(e.RunnerInputs(ctx, f.ra, rjLate1.ID, RunnerInputsAck{Attempt: &rjLate1.Attempt, Delivered: late1IDs}))
+		f.now = f.now.Add(2 * time.Second)
+		must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isLate.ID, Text: "Message 2 (late)"}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjLate1.ID, RunnerEndInput{Attempt: rjLate1.Attempt, Outcome: "done"}))
+		var lateFollow struct {
+			ID              string `db:"id"`
+			Reason          string `db:"reason"`
+			Detail          string `db:"detail"`
+			IgnoresBlockers bool   `db:"ignores_blockers"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &lateFollow, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isLate.ID))
+		if lateFollow.Reason != "resume" || lateFollow.Detail != "" || lateFollow.IgnoresBlockers {
+			t.Fatalf("expected unblocked follow-up resume carrying late agent_message, got %+v", lateFollow)
+		}
+		rjLate2, inpLate2 := pollJob("inst-msg-6", lateFollow.ID)
+		if !strings.Contains(rjLate2.Prompt, lateBlocker.Key) || !strings.Contains(rjLate2.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected late follow-up prompt to name %s and warn not to begin work, got:\n%s", lateBlocker.Key, rjLate2.Prompt)
+		}
+		if !strings.Contains(rjLate2.Prompt, "write back with message_agent on this issue") {
+			t.Fatalf("expected late follow-up prompt to include message_agent reply instruction, got:\n%s", rjLate2.Prompt)
+		}
+		if inpLate2 == nil || len(inpLate2.Items) == 0 {
+			t.Fatalf("expected message 2 delivered to follow-up job, got %+v", inpLate2)
+		}
+		ackAndEnd(rjLate2, inpLate2)
+		var lateResume struct {
+			ID              string `db:"id"`
+			Reason          string `db:"reason"`
+			Detail          string `db:"detail"`
+			IgnoresBlockers bool   `db:"ignores_blockers"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &lateResume, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isLate.ID))
+		if lateResume.Reason != "resume" || lateResume.Detail != waitBlocker || lateResume.IgnoresBlockers {
+			t.Fatalf("expected waiting resume after late follow-up finished, got %+v", lateResume)
+		}
+		must(e.UpdateIssue(ctx, e.owner, lateBlocker.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, lateResume.ID))
+		if detail != "" {
+			t.Fatalf("expected waiting resume cleared after lateBlocker resolved, got %q", detail)
+		}
+		rjLateRes, _ := pollJob("inst-msg-6", lateResume.ID)
+		ackAndEnd(rjLateRes, nil)
+
+		// 5c. Blocker linked while no job is open after asking a holding question, handing in a plan,
+		// or ending a job before a person sends MessageJob: answered/message jobs run at once with the
+		// blocked warning and still queue a waiting resume that starts once the blocker is resolved.
+		for _, tc := range []struct {
+			name string
+			kind string
+		}{
+			{"holding_question", "question"},
+			{"approved_plan", "plan"},
+			{"ended_message_job", "message"},
+		} {
+			blk := e.issue("Pre-answer blocker "+tc.name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			isCase := e.issue("Blocked after end "+tc.name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			must(e.UpdateIssue(ctx, e.owner, isCase.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+			initJobID := f.jobID(isCase.ID)
+			rjInit, inpInit := pollJob("inst-msg-6", initJobID)
+			var asked Question
+			switch tc.kind {
+			case "question":
+				asked = must(e.AskQuestion(ctx, worker, isCase.ID, QuestionInput{Body: "Proceed?", Options: []string{"Yes", "No"}}))(t)
+			case "plan":
+				asked = must(e.AskQuestion(ctx, worker, isCase.ID, QuestionInput{Plan: "Step 1: ship it."}))(t)
+			}
+			ackAndEnd(rjInit, inpInit)
+			f.now = f.now.Add(2 * time.Second)
+			must(e.LinkIssue(ctx, e.owner, blk.ID, "blocks", isCase.ID))(t)
+			f.now = f.now.Add(2 * time.Second)
+			wantReason := "answered"
+			switch tc.kind {
+			case "question":
+				must(e.AnswerQuestion(ctx, e.owner, asked.ID, "Yes"))(t)
+			case "plan":
+				must(e.ApprovePlan(ctx, e.owner, asked.ID, "Approved"))(t)
+			case "message":
+				wantReason = "message"
+				must(e.MessageJob(ctx, e.owner, initJobID, "Follow up once ready"))(t)
+			}
+			var wakeID string
+			e.ok(e.DB.Q().Get(ctx, &wakeID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND agent_id = ? AND reason = ? AND state = 'queued'`, isCase.ID, worker.UserID, wantReason))
+			rjWake, inpWake := pollJob("inst-msg-6", wakeID)
+			if !strings.Contains(rjWake.Prompt, blk.Key) || !strings.Contains(rjWake.Prompt, "do not begin the blocked work") {
+				t.Fatalf("%s: expected %s prompt to name %s and warn not to begin work, got:\n%s", tc.name, wantReason, blk.Key, rjWake.Prompt)
+			}
+			ackAndEnd(rjWake, inpWake)
+			var caseRes struct {
+				ID              string `db:"id"`
+				Reason          string `db:"reason"`
+				Detail          string `db:"detail"`
+				IgnoresBlockers bool   `db:"ignores_blockers"`
+			}
+			e.ok(e.DB.Q().Get(ctx, &caseRes, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isCase.ID))
+			if caseRes.Reason != "resume" || caseRes.Detail != waitBlocker || caseRes.IgnoresBlockers {
+				t.Fatalf("%s: expected waiting resume after %s job ended, got %+v", tc.name, wantReason, caseRes)
+			}
+			must(e.UpdateIssue(ctx, e.owner, blk.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+			e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, caseRes.ID))
+			if detail != "" {
+				t.Fatalf("%s: expected waiting resume cleared after blocker resolved, got %q", tc.name, detail)
+			}
+			rjCaseRes, _ := pollJob("inst-msg-6", caseRes.ID)
+			ackAndEnd(rjCaseRes, nil)
+		}
+
+		// 5d. An open agent_message job on a blocked issue that receives an owing input (assigned,
+		// answered, message, or mentioned for the assignee) is no longer standalone even after the
+		// input is acknowledged: ending it (with or without a later unread agent_message) queues a
+		// waiting resume that starts once the blocker resolves.
+		for _, tc := range []struct {
+			name string
+			kind string
+		}{
+			{"assigned", "assigned"},
+			{"answered", "answered"},
+			{"message", "message"},
+			{"mentioned", "mentioned"},
+			{"assigned_with_late_msg", "assigned_late"},
+		} {
+			blk := e.issue("Join blocker "+tc.name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			isCase := e.issue("Owing input on msg "+tc.name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			var asked Question
+			if tc.kind == "answered" || tc.kind == "message" || tc.kind == "mentioned" {
+				must(e.UpdateIssue(ctx, e.owner, isCase.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+				e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isCase.ID)
+			}
+			if tc.kind == "answered" {
+				asked = must(e.AskQuestion(ctx, worker, isCase.ID, QuestionInput{Body: "Ship A or B?", Options: []string{"A", "B"}}))(t)
+			}
+			must(e.LinkIssue(ctx, e.owner, blk.ID, "blocks", isCase.ID))(t)
+			f.now = f.now.Add(2 * time.Second)
+			msgRes := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isCase.ID, Text: "Status before work?"}))(t)
+			rjOpenMsg, _ := pollJob("inst-msg-6", msgRes.JobID)
+			confirmRunning("inst-msg-6")
+			f.now = f.now.Add(2 * time.Second)
+			switch tc.kind {
+			case "assigned", "assigned_late":
+				must(e.UpdateIssue(ctx, e.owner, isCase.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+			case "answered":
+				must(e.AnswerQuestion(ctx, e.owner, asked.ID, "A"))(t)
+			case "message":
+				must(e.MessageJob(ctx, e.owner, msgRes.JobID, "Go ahead once unblocked"))(t)
+			case "mentioned":
+				must(e.AddComment(ctx, e.owner, isCase.ID, "", fmt.Sprintf("Hey [@%s](/u/%s) handle this after unblocking", "MsgWorker", worker.UserID), ""))(t)
+			}
+			var ackIDs []string
+			e.ok(e.DB.Q().Select(ctx, &ackIDs, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL`, rjOpenMsg.ID))
+			if len(ackIDs) < 2 {
+				t.Fatalf("%s: expected agent_message and owing input on job %s, got %d undelivered inputs", tc.name, rjOpenMsg.ID, len(ackIDs))
+			}
+			e.ok(e.RunnerInputs(ctx, f.ra, rjOpenMsg.ID, RunnerInputsAck{Attempt: &rjOpenMsg.Attempt, Delivered: ackIDs}))
+			if tc.kind == "assigned_late" {
+				f.now = f.now.Add(2 * time.Second)
+				must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isCase.ID, Text: "Second late message"}))(t)
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, rjOpenMsg.ID, RunnerEndInput{Attempt: rjOpenMsg.Attempt, Outcome: "done"}))
+			if tc.kind == "assigned_late" {
+				var followRow struct {
+					ID              string `db:"id"`
+					Reason          string `db:"reason"`
+					Detail          string `db:"detail"`
+					IgnoresBlockers bool   `db:"ignores_blockers"`
+				}
+				e.ok(e.DB.Q().Get(ctx, &followRow, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isCase.ID))
+				if followRow.Reason != "resume" || followRow.Detail != "" || followRow.IgnoresBlockers {
+					t.Fatalf("%s: expected unblocked follow-up resume, got %+v", tc.name, followRow)
+				}
+				rjFollow, inpFollow := pollJob("inst-msg-6", followRow.ID)
+				if !strings.Contains(rjFollow.Prompt, blk.Key) || !strings.Contains(rjFollow.Prompt, "do not begin the blocked work") {
+					t.Fatalf("%s: expected follow-up prompt to name %s and warn not to begin work, got:\n%s", tc.name, blk.Key, rjFollow.Prompt)
+				}
+				if !strings.Contains(rjFollow.Prompt, "write back with message_agent on this issue") {
+					t.Fatalf("%s: expected follow-up prompt to include message_agent reply instruction, got:\n%s", tc.name, rjFollow.Prompt)
+				}
+				ackAndEnd(rjFollow, inpFollow)
+			}
+			var waitRes struct {
+				ID              string `db:"id"`
+				Reason          string `db:"reason"`
+				Detail          string `db:"detail"`
+				IgnoresBlockers bool   `db:"ignores_blockers"`
+			}
+			e.ok(e.DB.Q().Get(ctx, &waitRes, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isCase.ID))
+			if waitRes.Reason != "resume" || waitRes.Detail != waitBlocker || waitRes.IgnoresBlockers {
+				t.Fatalf("%s: expected waiting resume after open agent_message with %s ended, got %+v", tc.name, tc.kind, waitRes)
+			}
+			must(e.UpdateIssue(ctx, e.owner, blk.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+			e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, waitRes.ID))
+			if detail != "" {
+				t.Fatalf("%s: expected waiting resume cleared after blocker resolved, got %q", tc.name, detail)
+			}
+			rjStart, _ := pollJob("inst-msg-6", waitRes.ID)
+			ackAndEnd(rjStart, nil)
+		}
+
+		// 5d-retry. Retrying a failed agent_message job that received an owing input (or became
+		// blocked while assigned) uses reason=retry so owed work is not lost: it waits on the
+		// blocker when no unread message remains, starts at once with both prompt lines and queues
+		// a waiting resume when an unread agent_message remains, and starts once resolved.
+		for _, tc := range []struct {
+			name          string
+			unreadMsg     bool
+			blockedDuring bool
+		}{
+			{"assigned_failed", false, false},
+			{"assigned_failed_with_unread_msg", true, false},
+			{"blocked_during_failed", false, true},
+		} {
+			blk := e.issue("Retry blocker "+tc.name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			isCase := e.issue("Retry msg "+tc.name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			if tc.blockedDuring {
+				must(e.UpdateIssue(ctx, e.owner, isCase.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+				e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isCase.ID)
+			} else {
+				must(e.LinkIssue(ctx, e.owner, blk.ID, "blocks", isCase.ID))(t)
+			}
+			f.now = f.now.Add(2 * time.Second)
+			msgRes := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isCase.ID, Text: "Status before retry?"}))(t)
+			rjOpenMsg, _ := pollJob("inst-msg-6", msgRes.JobID)
+			confirmRunning("inst-msg-6")
+			f.now = f.now.Add(2 * time.Second)
+			if tc.blockedDuring {
+				must(e.LinkIssue(ctx, e.owner, blk.ID, "blocks", isCase.ID))(t)
+			} else {
+				must(e.UpdateIssue(ctx, e.owner, isCase.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+			}
+			var ackIDs []string
+			e.ok(e.DB.Q().Select(ctx, &ackIDs, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL`, rjOpenMsg.ID))
+			wantAck := 2
+			if tc.blockedDuring {
+				wantAck = 1
+			}
+			if len(ackIDs) < wantAck {
+				t.Fatalf("%s: expected at least %d undelivered inputs on %s, got %d", tc.name, wantAck, rjOpenMsg.ID, len(ackIDs))
+			}
+			e.ok(e.RunnerInputs(ctx, f.ra, rjOpenMsg.ID, RunnerInputsAck{Attempt: &rjOpenMsg.Attempt, Delivered: ackIDs}))
+			if tc.unreadMsg {
+				f.now = f.now.Add(2 * time.Second)
+				must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isCase.ID, Text: "Still there?"}))(t)
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, rjOpenMsg.ID, RunnerEndInput{Attempt: rjOpenMsg.Attempt, Outcome: "failed", Detail: "boom"}))
+			retried := must(e.RetryJob(ctx, e.owner, rjOpenMsg.ID))(t)
+			e.ok(e.DB.Q().Get(ctx, &ignores, `SELECT ignores_blockers FROM agent_jobs WHERE id = ?`, retried.ID))
+			if retried.Reason != "retry" || ignores {
+				t.Fatalf("%s: expected retried reason=retry ignores_blockers=false, got reason=%q ignores=%v", tc.name, retried.Reason, ignores)
+			}
+			waitID := retried.ID
+			if tc.unreadMsg {
+				if retried.Detail != "" {
+					t.Fatalf("%s: expected retry with unread agent_message to start at once, got detail=%q", tc.name, retried.Detail)
+				}
+				rjRetry, inpRetry := pollJob("inst-msg-6", retried.ID)
+				if !strings.Contains(rjRetry.Prompt, blk.Key) || !strings.Contains(rjRetry.Prompt, "do not begin the blocked work") {
+					t.Fatalf("%s: expected retry prompt to name %s and warn not to begin work, got:\n%s", tc.name, blk.Key, rjRetry.Prompt)
+				}
+				if !strings.Contains(rjRetry.Prompt, "write back with message_agent on this issue") {
+					t.Fatalf("%s: expected retry prompt to include message_agent reply instruction, got:\n%s", tc.name, rjRetry.Prompt)
+				}
+				ackAndEnd(rjRetry, inpRetry)
+				var waitRes struct {
+					ID              string `db:"id"`
+					Reason          string `db:"reason"`
+					Detail          string `db:"detail"`
+					IgnoresBlockers bool   `db:"ignores_blockers"`
+				}
+				e.ok(e.DB.Q().Get(ctx, &waitRes, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isCase.ID))
+				if waitRes.Reason != "resume" || waitRes.Detail != waitBlocker || waitRes.IgnoresBlockers {
+					t.Fatalf("%s: expected waiting resume after retry ended, got %+v", tc.name, waitRes)
+				}
+				waitID = waitRes.ID
+			} else if retried.Detail != waitBlocker {
+				t.Fatalf("%s: expected retry waiting on blocker, got detail=%q", tc.name, retried.Detail)
+			}
+			must(e.UpdateIssue(ctx, e.owner, blk.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+			e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, waitID))
+			if detail != "" {
+				t.Fatalf("%s: expected waiting job cleared after blocker resolved, got %q", tc.name, detail)
+			}
+			rjStart, _ := pollJob("inst-msg-6", waitID)
+			ackAndEnd(rjStart, nil)
+		}
+
+		// 5e. On an unblocked issue, a late unread agent_message keeps reason=agent_message
+		// and its prompt includes the message_agent reply instruction without a blocker warning.
+		isUnblocked := e.issue("Unblocked with late msg", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.UpdateIssue(ctx, e.owner, isUnblocked.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+		unblockedID := f.jobID(isUnblocked.ID)
+		rjUnb1, inpUnb1 := pollJob("inst-msg-6", unblockedID)
+		confirmRunning("inst-msg-6")
+		if inpUnb1 != nil && len(inpUnb1.Items) > 0 {
+			ids := make([]string, 0, len(inpUnb1.Items))
+			for _, it := range inpUnb1.Items {
+				ids = append(ids, it.ID)
+			}
+			e.ok(e.RunnerInputs(ctx, f.ra, rjUnb1.ID, RunnerInputsAck{Attempt: &rjUnb1.Attempt, Delivered: ids}))
+		}
+		f.now = f.now.Add(2 * time.Second)
+		must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isUnblocked.ID, Text: "Late unblocked ping"}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjUnb1.ID, RunnerEndInput{Attempt: rjUnb1.Attempt, Outcome: "done"}))
+		var unbFollow struct {
+			ID              string `db:"id"`
+			Reason          string `db:"reason"`
+			Detail          string `db:"detail"`
+			IgnoresBlockers bool   `db:"ignores_blockers"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &unbFollow, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isUnblocked.ID))
+		if unbFollow.Reason != "agent_message" || unbFollow.Detail != "" || unbFollow.IgnoresBlockers {
+			t.Fatalf("expected unblocked follow-up reason=agent_message detail=\"\" ignores_blockers=false, got %+v", unbFollow)
+		}
+		rjUnb2, inpUnb2 := pollJob("inst-msg-6", unbFollow.ID)
+		if rjUnb2.Reason != "agent_message" || strings.Count(rjUnb2.Prompt, "write back with message_agent on this issue") != 1 || strings.Contains(rjUnb2.Prompt, "do not begin the blocked work") {
+			t.Fatalf("unexpected unblocked follow-up prompt (reason=%q):\n%s", rjUnb2.Reason, rjUnb2.Prompt)
+		}
+		ackAndEnd(rjUnb2, inpUnb2)
+
+		// 6. Backlog and busy issue still hold agent_message jobs.
+		isBacklog := e.issue("Backlog msg target", IssueInput{StatusID: ptr(e.p.status("Backlog"))})
+		blRes := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isBacklog.ID, Text: "In backlog"}))(t)
+		if !blRes.Queued || !strings.Contains(strings.ToLower(blRes.Note), "backlog") {
+			t.Fatalf("expected backlog wait note, got %+v", blRes)
+		}
+		e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, blRes.JobID))
+		if detail != waitBacklog {
+			t.Fatalf("expected agent_message held by waitBacklog, got %q", detail)
+		}
+
+		// Busy issue: another job on the issue is running (topJob is on its own issue; use isBusy with worker's running job and top messaging worker? Use a third agent on isBusy).
+		busyAgent := e.runnerAgent(e.owner, "BusyPeer")
+		must(e.SetAgentSetup(ctx, e.owner, busyAgent.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Peer", AgentID: busyAgent.UserID, ParentID: &nTop.ID}))(t)
+		isBusy := e.issue("Busy msg target", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.UpdateIssue(ctx, e.owner, isBusy.ID, IssueInput{AssigneeID: &busyAgent.UserID}))(t)
+		busyJobID := f.jobID(isBusy.ID)
+		rjBusy, _ := pollJob("inst-msg-6", busyJobID)
+		confirmRunning("inst-msg-6")
+		_ = rjBusy
+		busyMsg := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isBusy.ID, Text: "Busy check"}))(t)
+		if !busyMsg.Queued || !strings.Contains(strings.ToLower(busyMsg.Note), "another job is running") {
+			t.Fatalf("expected busy issue wait note, got %+v", busyMsg)
+		}
+		e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, busyMsg.JobID))
+		if detail != waitIssueBusy {
+			t.Fatalf("expected agent_message held by waitIssueBusy, got %q", detail)
+		}
+		_ = topJob
+	})
+}
+
+func TestMessageAgentWaitNotesPrivacyAndLimitReset(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		otherHuman := e.join("Other Owner", "member")
+		f := e.runnerSetup("PrivateRunner", worksForMembers)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(2))}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsAtOnce: ptr(int64(5))}))(t)
+
+		top := f.bot
+		worker := e.runnerAgent(e.owner, "NoteWorker")
+		must(e.SetAgentSetup(ctx, e.owner, top.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 2, Enabled: true,
+		}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 1, Enabled: true,
+		}))(t)
+		nTop := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: top.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: worker.UserID, ParentID: &nTop.ID}))(t)
+		topKey, _ := activeJobActor(t, e, f, top, e.p.ID)
+		proj := must(e.Project(ctx, e.owner, e.p.ID))(t).Project
+
+		is := e.issue("Wait note target", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+
+		// Switched off agent: Queued=false with reason and what helps.
+		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 1, Enabled: false,
+		}))(t)
+		offRes := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: is.ID, Text: "Hello?"}))(t)
+		if offRes.Queued || !strings.Contains(offRes.Note, "no active runner setup") || !strings.Contains(offRes.Note, "Enable") {
+			t.Fatalf("expected switched-off note with help, got %+v", offRes)
+		}
+
+		// Re-enable, then pause agent: Queued=false with reason and what helps.
+		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 1, Enabled: true,
+		}))(t)
+		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, f.now.UnixMilli(), worker.UserID)
+		pausedRes := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: is.ID, Text: "Paused?"}))(t)
+		if pausedRes.Queued || !strings.Contains(pausedRes.Note, "paused") || !strings.Contains(pausedRes.Note, "unpause") {
+			t.Fatalf("expected paused note with help, got %+v", pausedRes)
+		}
+		e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, worker.UserID)
+
+		// Runner away (new job) and privacy for another owner.
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, f.now.Add(-5*time.Minute).UnixMilli(), f.runner.ID)
+		awayRes := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: is.ID, Text: "Away?"}))(t)
+		if !awayRes.Queued || !strings.Contains(awayRes.Note, "PrivateRunner") || !strings.Contains(awayRes.Note, "away") || !strings.Contains(awayRes.Note, "Start or reconnect") {
+			t.Fatalf("expected owner away note with runner name and help, got %+v", awayRes)
+		}
+		awayJob := must(e.Job(ctx, e.owner, awayRes.JobID))(t)
+		otherAwayNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), proj, awayJob, worker.UserID, otherHuman.UserID, "", f.now.UnixMilli())
+		e.ok(err)
+		if strings.Contains(otherAwayNote, "PrivateRunner") || !strings.Contains(otherAwayNote, "the runner is away") {
+			t.Fatalf("expected redacted away note for other owner, got %q", otherAwayNote)
+		}
+
+		// Runner paused (open job) and privacy for another owner.
+		e.sql(`UPDATE runners SET paused_at = ?, last_seen_at = ? WHERE id = ?`, f.now.UnixMilli(), f.now.UnixMilli(), f.runner.ID)
+		rPausedRes := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: is.ID, Text: "Runner paused?"}))(t)
+		if !rPausedRes.Queued || !strings.Contains(rPausedRes.Note, "PrivateRunner") || !strings.Contains(rPausedRes.Note, "paused") || !strings.Contains(rPausedRes.Note, "Resume") {
+			t.Fatalf("expected owner runner-paused note with help, got %+v", rPausedRes)
+		}
+		otherPausedNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), proj, awayJob, worker.UserID, otherHuman.UserID, "", f.now.UnixMilli())
+		e.ok(err)
+		if strings.Contains(otherPausedNote, "PrivateRunner") || !strings.Contains(otherPausedNote, "the runner is paused") {
+			t.Fatalf("expected redacted runner-paused note for other owner, got %q", otherPausedNote)
+		}
+
+		// Quiet hours (open job) and privacy for another owner.
+		curTime := f.now.In(location("UTC"))
+		from := curTime.Add(-30 * time.Minute).Format("15:04")
+		to := curTime.Add(30 * time.Minute).Format("15:04")
+		e.sql(`UPDATE users SET time_zone = 'UTC' WHERE id = ?`, e.owner.UserID)
+		e.sql(`UPDATE runners SET paused_at = NULL, quiet_hours = ? WHERE id = ?`, toJSON(QuietHours{Enabled: true, Days: []string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}, From: from, To: to}), f.runner.ID)
+		quietNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), proj, awayJob, worker.UserID, e.owner.UserID, "", f.now.UnixMilli())
+		e.ok(err)
+		if !strings.Contains(quietNote, "PrivateRunner") || !strings.Contains(quietNote, "quiet hours") || !strings.Contains(quietNote, to) {
+			t.Fatalf("expected owner quiet-hours note with runner and time, got %q", quietNote)
+		}
+		otherQuietNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), proj, awayJob, worker.UserID, otherHuman.UserID, "", f.now.UnixMilli())
+		e.ok(err)
+		if strings.Contains(otherQuietNote, "PrivateRunner") || strings.Contains(otherQuietNote, to) || !strings.Contains(otherQuietNote, "quiet hours") {
+			t.Fatalf("expected redacted quiet-hours note for other owner, got %q", otherQuietNote)
+		}
+		e.sql(`UPDATE runners SET quiet_hours = '' WHERE id = ?`, f.runner.ID)
+
+		// Agent busy (at_once=1) and runner full (max_jobs=1): owner sees counts, other owner does not.
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+			VALUES ('j-worker-busy', ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?)`,
+			worker.UserID, e.issue("Worker busy issue", IssueInput{StatusID: ptr(e.p.status("Todo"))}).ID, e.p.ID, f.runner.ID, f.now.UnixMilli())
+		busyOwnerNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), proj, awayJob, worker.UserID, e.owner.UserID, "", f.now.UnixMilli())
+		e.ok(err)
+		if !strings.Contains(busyOwnerNote, "1 of 1 jobs running") || !strings.Contains(busyOwnerNote, "at_once") {
+			t.Fatalf("expected owner agent-busy note with count, got %q", busyOwnerNote)
+		}
+		busyOtherNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), proj, awayJob, worker.UserID, otherHuman.UserID, "", f.now.UnixMilli())
+		e.ok(err)
+		if strings.Contains(busyOtherNote, "1 of 1") || !strings.Contains(busyOtherNote, "agent is busy") {
+			t.Fatalf("expected redacted agent-busy note for other owner, got %q", busyOtherNote)
+		}
+		e.sql(`DELETE FROM agent_jobs WHERE id = 'j-worker-busy'`)
+		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, Enabled: true,
+		}))(t)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(1))}))(t)
+		fullOwnerNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), proj, awayJob, worker.UserID, e.owner.UserID, "", f.now.UnixMilli())
+		e.ok(err)
+		if !strings.Contains(fullOwnerNote, "PrivateRunner") || !strings.Contains(fullOwnerNote, "1 of 1 jobs running") || !strings.Contains(fullOwnerNote, "max_jobs") {
+			t.Fatalf("expected owner runner-full note with name and count, got %q", fullOwnerNote)
+		}
+		fullOtherNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), proj, awayJob, worker.UserID, otherHuman.UserID, "", f.now.UnixMilli())
+		e.ok(err)
+		if strings.Contains(fullOtherNote, "PrivateRunner") || strings.Contains(fullOtherNote, "1 of 1") || !strings.Contains(fullOtherNote, "the runner is full") {
+			t.Fatalf("expected redacted runner-full note for other owner, got %q", fullOtherNote)
+		}
+
+		// Project concurrency limit (agents_at_once=1). Talk jobs have no issue_id, so seed an active issue job.
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+			VALUES ('j-proj-busy', ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?)`,
+			top.UserID, e.issue("Project busy issue", IssueInput{StatusID: ptr(e.p.status("Todo"))}).ID, e.p.ID, f.runner.ID, f.now.UnixMilli())
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(5))}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsAtOnce: ptr(int64(1))}))(t)
+		projFull := must(e.Project(ctx, e.owner, e.p.ID))(t).Project
+		projNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), projFull, awayJob, worker.UserID, e.owner.UserID, "", f.now.UnixMilli())
+		e.ok(err)
+		if !strings.Contains(projNote, "concurrent-agent limit") || !strings.Contains(projNote, "agents_at_once") {
+			t.Fatalf("expected project limit note with help, got %q", projNote)
+		}
+		projOtherNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), projFull, awayJob, worker.UserID, otherHuman.UserID, "", f.now.UnixMilli())
+		e.ok(err)
+		if strings.Contains(projOtherNote, "agents_at_once") || !strings.Contains(projOtherNote, "concurrent-agent limit") {
+			t.Fatalf("expected redacted project limit note for other owner, got %q", projOtherNote)
+		}
+		e.sql(`DELETE FROM agent_jobs WHERE id = 'j-proj-busy'`)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsAtOnce: ptr(int64(5))}))(t)
+
+		// Waiting open job: name known wait_cause values with what helps, keep general text
+		// for empty or unknown causes, and never leak raw detail to other owners.
+		const generalWaitingNote = "Queued; the open job is waiting. Resolve what holds it or retry the job, or ask the agent's owner to check it."
+		waitCases := []struct {
+			name        string
+			cause       string
+			detail      string
+			viaMessage  bool
+			ownerWant   []string
+			ownerReject []string
+			otherWant   []string
+			otherReject []string
+		}{
+			{
+				name:        "runner_deleted",
+				cause:       waitCauseRunnerDeleted,
+				detail:      "Runner PrivateRunner was deleted",
+				viaMessage:  true,
+				ownerWant:   []string{"runner was deleted", "Assign another runner", "retry"},
+				ownerReject: []string{"PrivateRunner"},
+				otherWant:   []string{"runner was deleted", "Ask the agent's owner", "retry"},
+				otherReject: []string{"PrivateRunner"},
+			},
+			{
+				name:        "runner_gone",
+				cause:       waitCauseRunnerGone,
+				detail:      "PrivateRunner has not been seen for 24 hours",
+				ownerWant:   []string{"not been seen for 24 hours", "reconnect", "retry"},
+				ownerReject: []string{"PrivateRunner"},
+				otherWant:   []string{"not been seen for 24 hours", "Ask the agent's owner", "retry"},
+				otherReject: []string{"PrivateRunner"},
+			},
+			{
+				name:        "permissions",
+				cause:       waitCausePermissions,
+				detail:      permissionWaitDetail([]string{"contents: write"}),
+				ownerWant:   []string{"contents: write", "Approve the missing permissions", "retry"},
+				ownerReject: []string{"Approve it in GitHub settings. Approve"},
+				otherWant:   []string{"GitHub App permissions are missing", "Ask a project manager", "retry"},
+				otherReject: []string{"contents: write"},
+			},
+			{
+				name:        "leak",
+				cause:       waitCauseLeak,
+				detail:      "Commit blocked: secret in config/prod.env",
+				ownerWant:   []string{"config/prod.env", "Remove the secret or allow the path", "retry"},
+				otherWant:   []string{"secret guard", "Ask the agent's owner", "retry"},
+				otherReject: []string{"config/prod.env"},
+			},
+			{
+				name:        "repo",
+				cause:       waitCauseRepo,
+				detail:      "Choose which repository to use for PrivateRunner",
+				ownerWant:   []string{"no repository is chosen", "Choose a repository", "retry"},
+				ownerReject: []string{"PrivateRunner"},
+				otherWant:   []string{"no repository is chosen", "Choose a repository", "retry"},
+				otherReject: []string{"PrivateRunner"},
+			},
+			{
+				name:        "empty",
+				cause:       "",
+				detail:      "Private empty detail",
+				viaMessage:  true,
+				ownerWant:   []string{generalWaitingNote},
+				ownerReject: []string{"Private empty detail"},
+				otherWant:   []string{generalWaitingNote},
+				otherReject: []string{"Private empty detail"},
+			},
+			{
+				name:        "unknown",
+				cause:       "future_cause",
+				detail:      "Private unknown detail",
+				ownerWant:   []string{generalWaitingNote},
+				ownerReject: []string{"Private unknown detail", "future_cause"},
+				otherWant:   []string{generalWaitingNote},
+				otherReject: []string{"Private unknown detail", "future_cause"},
+			},
+		}
+		for _, tc := range waitCases {
+			e.sql(`UPDATE agent_jobs SET state = 'waiting', wait_cause = ?, detail = ? WHERE id = ?`, tc.cause, tc.detail, awayJob.ID)
+			waitJob := must(e.Job(ctx, e.owner, awayJob.ID))(t)
+			ownerNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), proj, waitJob, worker.UserID, e.owner.UserID, "", f.now.UnixMilli())
+			e.ok(err)
+			if tc.viaMessage {
+				waitRes := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: is.ID, Text: "On waiting job " + tc.name}))(t)
+				if !waitRes.Queued || waitRes.Note != ownerNote {
+					t.Fatalf("%s: expected MessageAgent queued note %q, got %+v", tc.name, ownerNote, waitRes)
+				}
+			}
+			for _, s := range tc.ownerWant {
+				if !strings.Contains(ownerNote, s) {
+					t.Fatalf("%s: owner note missing %q: %q", tc.name, s, ownerNote)
+				}
+			}
+			for _, s := range tc.ownerReject {
+				if strings.Contains(ownerNote, s) {
+					t.Fatalf("%s: owner note unexpectedly contained %q: %q", tc.name, s, ownerNote)
+				}
+			}
+			otherNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), proj, waitJob, worker.UserID, otherHuman.UserID, "", f.now.UnixMilli())
+			e.ok(err)
+			for _, s := range tc.otherWant {
+				if !strings.Contains(otherNote, s) {
+					t.Fatalf("%s: other-owner note missing %q: %q", tc.name, s, otherNote)
+				}
+			}
+			for _, s := range tc.otherReject {
+				if strings.Contains(otherNote, s) {
+					t.Fatalf("%s: other-owner note leaked %q: %q", tc.name, s, otherNote)
+				}
+			}
+		}
+
+		// Hourly and daily message limit refusals name next-allowed time and another issue.
+		isLim := e.issue("Rate limit text target", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		start := f.now.UTC().Truncate(time.Second)
+		f.now = start
+		for i := range agentMsgMaxPerHour {
+			e.sql(`INSERT INTO comments (id, issue_id, author_id, agent_message, to_agent_id, body, created_at)
+				VALUES (?, ?, ?, TRUE, ?, 'old', ?)`,
+				fmt.Sprintf("cm-hr-%d", i), isLim.ID, top.UserID, worker.UserID, start.Add(time.Duration(i)*time.Second).UnixMilli())
+		}
+		_, hrErr := e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isLim.ID, Text: "over hour"})
+		wantHrAt := start.Add(time.Hour + time.Second).Format(time.RFC3339)
+		if hrErr == nil || !strings.Contains(hrErr.Error(), "20 per hour") || !strings.Contains(hrErr.Error(), wantHrAt) || !strings.Contains(hrErr.Error(), "another issue") {
+			t.Fatalf("expected hourly limit refusal with %s and another issue, got %v", wantHrAt, hrErr)
+		}
+		f.now = start.Add(time.Hour + time.Second)
+		must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isLim.ID, Text: "allowed again"}))(t)
+
+		// Daily limit (60 messages spread across >1 hour inside 24h).
+		isDay := e.issue("Daily limit text target", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		dayStart := start.Add(3 * time.Hour)
+		f.now = dayStart
+		for i := range agentMsgMaxPerDay {
+			at := dayStart.Add(-10*time.Hour + time.Duration(i)*5*time.Minute)
+			e.sql(`INSERT INTO comments (id, issue_id, author_id, agent_message, to_agent_id, body, created_at)
+				VALUES (?, ?, ?, TRUE, ?, 'day', ?)`,
+				fmt.Sprintf("cm-day-%d", i), isDay.ID, top.UserID, worker.UserID, at.UnixMilli())
+		}
+		_, dayErr := e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isDay.ID, Text: "over day"})
+		wantDayAt := dayStart.Add(14*time.Hour + time.Second).Format(time.RFC3339)
+		if dayErr == nil || !strings.Contains(dayErr.Error(), "60 per day") || !strings.Contains(dayErr.Error(), wantDayAt) || !strings.Contains(dayErr.Error(), "another issue") {
+			t.Fatalf("expected daily limit refusal with %s and another issue, got %v", wantDayAt, dayErr)
+		}
+		f.now = dayStart.Add(14*time.Hour + time.Second)
+		must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isDay.ID, Text: "allowed next day"}))(t)
+	})
+}

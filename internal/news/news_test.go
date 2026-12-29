@@ -61,6 +61,26 @@ func TestUpToAndLatestWithAgents(t *testing.T) {
 	if _, _, ok := LatestWithAgents("test", ""); ok {
 		t.Fatal("non-version build must not emit an agent notice")
 	}
+	for _, pseudo := range []string{
+		"v0.0.0-20261229130237-21040e0e26f3",
+		"v0.0.0-20261229130237-21040e0e26f3+dirty",
+	} {
+		if _, ok := IsVersion(pseudo); ok {
+			t.Fatalf("pseudo-version %q must not be treated as a release tag", pseudo)
+		}
+		if got, want := len(UpTo(pseudo)), len(All()); got != want {
+			t.Fatalf("UpTo(%q) returned %d entries, want %d", pseudo, got, want)
+		}
+		if LatestVersion(pseudo) != "" {
+			t.Fatalf("LatestVersion(%q) must be empty", pseudo)
+		}
+		if _, _, ok := LatestWithAgents(pseudo, ""); ok {
+			t.Fatalf("LatestWithAgents(%q) must not emit an agent notice", pseudo)
+		}
+	}
+	if _, ok := IsVersion("0.0.0-rc.1"); !ok {
+		t.Fatal("pre-release tag 0.0.0-rc.1 must still count as a version")
+	}
 	e, missed, ok := LatestWithAgents("2.4.2", "2.3.0")
 	if !ok || e.Version != "2.4.2" || !missed {
 		t.Fatalf("LatestWithAgents(2.4.2, 2.3.0) = (%s, %t, %t), want (2.4.2, true, true)", e.Version, missed, ok)

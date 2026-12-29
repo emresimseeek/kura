@@ -379,7 +379,7 @@ var endpoints = []endpoint{
 			state?: "draft"|"published", confirmed?: Confirmation, replaced_by?: Replacement}[]`},
 	// The event of a notice of the server belongs to no workspace.
 	{method: "GET", path: "/me/notifications", area: account, keys: true,
-		answer: "{unread: int, unread_by_workspace: object, unread_system: int, items: {id, event: Event|{id, workspace_id: \"\", project_id: null, issue_id: null, page_id: null, actor_id: null, via: \"system\", kind, field: \"\", old_value: null, new_value: null, created_at}, actor: Person|null, title, key?, read_at, created_at, note?, status_id?, question_id?: id, question_state?: string, question_body?: string, closed_reason?: string, approved?: boolean, comment_id?: id, comment_body?: string, comment_deleted?: boolean, comment_edited_at?: time, details?: object}[]}"},
+		answer: "{unread: int, unread_by_workspace: object, unread_system: int, items: {id, event: Event|{id, workspace_id: \"\", project_id: null, issue_id: null, page_id: null, actor_id: null, via: \"system\", kind, field: \"\", old_value: null, new_value: null, created_at}, actor: Person|null, title, key?, read_at, created_at, note?, status_id?, question_id?: id, question_state?: string, question_body?: string, closed_reason?: string, approved?: boolean, comment_id?: id, comment_body?: string, comment_deleted?: boolean, comment_edited_at?: time, comment_outside?: boolean, details?: object}[]}"},
 	{method: "POST", path: "/me/notifications/read", area: account,
 		except: except(allowed, agentKey, weakAgent)},
 	{method: "DELETE", path: "/me/notifications", area: account},
@@ -518,6 +518,8 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/runner/git-actions/{id}/result", area: open, answer: "{}", flow: "TestRunnersAndBrain", noSuccess: true},
 	{method: "POST", path: "/runner/jobs/{id}/end", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/jobs/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain", noSuccess: true},
+	{method: "POST", path: "/runner/jobs/{id}/artifacts", area: open, answer: "{repo: string, tag?: string, commit_sha?: string, artifacts: value, unfinished_runs?: value, truncated_runs?: boolean, message?: string}", flow: "TestRunnersAndBrain", noSuccess: true},
+	{method: "POST", path: "/runner/jobs/{id}/artifacts/download", area: open, answer: "{}", flow: "TestRunnersAndBrain", noSuccess: true},
 	{method: "POST", path: "/runner/jobs/{id}/pull-request", area: open, answer: "{number: int, url: id}", flow: "TestRunnersAndBrain", noSuccess: true},
 	{method: "POST", path: "/runner/jobs/{id}/screenshot", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/worktrees/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain", noSuccess: true},

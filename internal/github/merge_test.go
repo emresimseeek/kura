@@ -2,7 +2,10 @@ package github_test
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/emresimseeek/kura/internal/github"
@@ -118,8 +121,96 @@ func TestMergeDraftReadyAndCommits(t *testing.T) {
 	if _, err := c.MergePull(ctx, repo.Name(), pr.Number, github.MergePullInput{SHA: "0000000000000000000000000000000000000000", MergeMethod: "squash"}); github.KindOf(err) != github.Refused {
 		t.Fatalf("expected wrong SHA merge refusal, got %v", err)
 	}
-	res, err := c.MergePull(ctx, repo.Name(), pr.Number, github.MergePullInput{SHA: head, MergeMethod: "squash"})
+	title := "NOV-1 (#1)"
+	emptyMsg := ""
+	res, err := c.MergePull(ctx, repo.Name(), pr.Number, github.MergePullInput{SHA: head, MergeMethod: "squash", CommitTitle: &title, CommitMessage: &emptyMsg})
 	if err != nil || !res.Merged || repo.MergedMethod(pr.Number) != "squash" {
 		t.Fatalf("unexpected merge result: %+v method=%q err=%v", res, repo.MergedMethod(pr.Number), err)
+	}
+	mc := repo.MergedCommit(pr.Number)
+	if !mc.HasTitle || mc.Title != title || !mc.HasMessage || mc.Message != "" {
+		t.Fatalf("unexpected merged commit: %+v", mc)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return fn(req) }
+
+func TestMergePullJSONPresence(t *testing.T) {
+	ctx := t.Context()
+	fake := githubtest.New()
+	repo := fake.NewRepo("nova-works/rocket", true)
+	app := fake.NewApp("nova-works")
+	instID := app.Install(repo)
+	baseRT := fake.Client().Transport
+
+	var bodies []map[string]json.RawMessage
+	hc := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPut && strings.HasSuffix(req.URL.Path, "/merge") {
+			raw, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			var m map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &m); err != nil {
+				return nil, err
+			}
+			bodies = append(bodies, m)
+			req.Body = io.NopCloser(strings.NewReader(string(raw)))
+		}
+		return baseRT.RoundTrip(req)
+	})}
+	api := github.API{HTTP: hc, Now: fake.Now}
+	ga, err := api.App(app.ID(), app.ClientID(), app.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := ga.RepoToken(ctx, instID, repo.ID(), map[string]string{"pull_requests": "write", "contents": "write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := api.Token(tok.Token)
+
+	openPR := func(branch string) (int64, string) {
+		t.Helper()
+		repo.Branch(branch, "main")
+		head := repo.Commit(branch, "bot", "Change")
+		pr, err := c.CreatePull(ctx, repo.Name(), github.CreatePullInput{Title: "feat: x", Head: branch, Base: "main"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pr.Number, head
+	}
+
+	n1, h1 := openPR("kura/empty")
+	title := "feat: x (#1)"
+	empty := ""
+	if _, err := c.MergePull(ctx, repo.Name(), n1, github.MergePullInput{SHA: h1, MergeMethod: "squash", CommitTitle: &title, CommitMessage: &empty}); err != nil {
+		t.Fatal(err)
+	}
+	n2, h2 := openPR("kura/merge")
+	if _, err := c.MergePull(ctx, repo.Name(), n2, github.MergePullInput{SHA: h2, MergeMethod: "merge"}); err != nil {
+		t.Fatal(err)
+	}
+	n3, h3 := openPR("kura/rebase")
+	if _, err := c.MergePull(ctx, repo.Name(), n3, github.MergePullInput{SHA: h3, MergeMethod: "rebase"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(bodies) != 3 {
+		t.Fatalf("expected 3 merge requests, got %d", len(bodies))
+	}
+	if string(bodies[0]["commit_title"]) != `"feat: x (#1)"` || string(bodies[0]["commit_message"]) != `""` {
+		t.Fatalf("squash must serialize commit_title and empty commit_message, got %v", bodies[0])
+	}
+	for i, name := range []string{"merge", "rebase"} {
+		b := bodies[i+1]
+		if _, ok := b["commit_title"]; ok {
+			t.Fatalf("%s must omit commit_title, got %v", name, b)
+		}
+		if _, ok := b["commit_message"]; ok {
+			t.Fatalf("%s must omit commit_message, got %v", name, b)
+		}
 	}
 }

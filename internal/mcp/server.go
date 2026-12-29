@@ -279,7 +279,7 @@ func addSchema[In any](t *toolset, name string, k kind, description string, sche
 			if missing := service.MissingOf(err); len(missing) > 0 {
 				return nil, nil, unmet(name, err.Error(), missing)
 			}
-			if status >= http.StatusInternalServerError && code == "internal" {
+			if status >= http.StatusInternalServerError && (code == "internal" || code == "database_unavailable") {
 				t.s.Log.LogAttrs(ctx, slog.LevelError, "tool failed", slog.String("tool", name), slog.Any("err", err))
 			}
 			return nil, nil, fmt.Errorf("%s: %s", code, advise(a, code, message, k))

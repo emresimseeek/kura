@@ -235,6 +235,10 @@ func TestRunnersAndBrain(t *testing.T) {
 		t.Fatalf("screenshot returned %d: %s", shotResp.StatusCode, shotBody)
 	}
 
+	// Artifacts endpoints refuse invalid input (missing tag/run_id) with 422.
+	rc.send(t, "POST", "/runner/jobs/"+jobID+"/artifacts", obj{"attempt": 1}).refusedSomehow(t, 422)
+	rc.send(t, "POST", "/runner/jobs/"+jobID+"/artifacts/download", obj{"attempt": 1, "name": "data"}).refusedSomehow(t, 422)
+
 	// Builds reporting, listing, and ordering.
 	rc.object(t, "POST", "/runner/builds", obj{
 		"builds": []obj{{"id": "b-flow-1", "job_id": jobID, "issue_id": isID, "command": "go test", "state": "waiting", "sort_order": 1, "queued_at": 1767225600000}},

@@ -61,10 +61,11 @@ export function NewsEntryList({
                 {meta}
               </span>
             </div>
-            <ul className={cn(compact ? "mt-2 space-y-1.5" : "mt-3 space-y-2")}>
+            <ul className={cn(compact ? "mt-2 space-y-1.5" : "mt-3 max-w-3xl space-y-2")}>
               {lines.map((line) => (
                 <li
                   key={line}
+                  data-list-item=""
                   className={cn(
                     "flex items-start gap-2.5 text-muted-foreground leading-relaxed",
                     compact ? "text-[13px]" : "text-sm",
