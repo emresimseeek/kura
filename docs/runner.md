@@ -78,7 +78,7 @@ Because neither systemd nor launchd exposes its restart policy in the child envi
 Download `runner/compose.yaml`, `runner/seccomp-bwrap.json`, and `runner/apparmor-kura-runner` for your Kura version into one directory on the server (the same three files are also attached to each GitHub Release as `runner-compose.yaml`, `seccomp-bwrap.json`, and `apparmor-kura-runner`):
 
 ```sh
-VERSION=2.5.6
+VERSION=2.5.7
 mkdir -p kura-runner && cd kura-runner
 curl -fsSLO "https://raw.githubusercontent.com/emresimseeek/kura/v${VERSION}/runner/compose.yaml"
 curl -fsSLO "https://raw.githubusercontent.com/emresimseeek/kura/v${VERSION}/runner/seccomp-bwrap.json"
@@ -119,6 +119,7 @@ One good answer from Kura resets the timer, and restarting `kura runner` by hand
 
 All runner state, clones, installed agent binaries, and sign-in files live inside the single volume mounted at `/data`.
 `builder-alice` holds only build copies and toolchain caches in `/work`, connects to `runner-alice` over `/run/kura-build`, and sits only on the internal network `alice-build-net`.
+That network has no address on the host (`gateway_mode_ipv4: isolated`), so a build reaches neither the internet nor a service of the server. This needs Docker Engine 28 or newer; an older one refuses to create the network. Without these two options builds run too, but reach everything that listens on all addresses of the server.
 `proxy-alice` runs `kura build-proxy` from the same image, mounts `/run/kura-proxy` shared only with `runner-alice`, and bridges `alice-build-net` (`internal: true`) to `alice-build-egress-net`.
 No ports are published and no container engine socket is mounted.
 
@@ -336,16 +337,17 @@ Alternatively, skip copying `runner.json`, delete the old runner in Kura, and pa
 - Read-only root filesystem with a size-limited `tmpfs` at `/tmp`.
 - `cap_drop: [ALL]`, `no-new-privileges:true`, no published ports, no container engine socket.
 - Separate bridge networks block container-to-container traffic between people on default Docker networking.
+- `test/runner-walls.sh` brings up the six containers of `runner/compose.yaml` for two people and tries from one to reach files, sign-ins, sockets, ports, the build proxy and processes of the other. Run it with `KURA_VERSION=<version>` on your server when you want to see it there.
 - Hard `SIGKILL` leaves no orphaned agent processes once the container stops.
 
 When the server decides to fall back to another program on the same runner after `limit` or `signed_out`, the runner sends up to 4 KB of scrubbed trailing messages (`last_messages`) in `/runner/jobs/{id}/end`, leaves the worktree and any unpushed commits in place, and runs the next attempt of the same job in a fresh session in that same worktree. The runner itself never chooses a fallback program.
 
 ### What the container does not protect from
 
-- The server administrator (root on the host) can read every volume, including `runner.json` and every program's sign-in files.
+- The server administrator (root on the host) can read every volume, including `runner.json` and every program's sign-in files. Whoever signs in on the server of somebody else hands over the account that way, which the terms of a provider may forbid: read them first, or let each person run the runner on an own machine ([runner-home.md](runner-home.md)).
 - Inside a container on Linux, every agent program launch runs inside an outer `bubblewrap` wall (below). However, an agent runs as the same OS UID (`65532`) as the runner, so what stays shared (for example its own sign-in files and `opencode.db`) remains readable to that program.
 - On a personal macOS machine (or other non-Linux systems) there is no outer `bubblewrap` wall: an agent can read what the user can read, except what the program itself hides. A Linux server running the hardened container is the closed setup.
-- Separate bridge networks do not block outbound access to host services, private RFC1918 ranges, or cloud metadata endpoints. Add host firewall rules allowing only outbound HTTPS (443) to public addresses if needed.
+- Separate bridge networks do not block outbound access of the runner container to host services, private RFC1918 ranges, or cloud metadata endpoints. Add host firewall rules allowing only outbound HTTPS (443) to public addresses if needed.
 - On hosts with Docker `iptables` disabled, separate bridge networks do not isolate containers from each other.
 
 ### Outer bubblewrap wall on Linux and programs' own sandboxes

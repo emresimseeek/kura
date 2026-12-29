@@ -526,6 +526,15 @@ func (t *toolset) standards() {
 			if err != nil {
 				return nil, err
 			}
-			return pageTemplate{out.ID, out.Name, deref(out.ProjectID), out.Body, sectionViews(out.Sections)}, nil
+			sections := make([]sectionView, len(out.Sections))
+			for i, s := range out.Sections {
+				sections[i] = sectionView{Heading: s.Heading, Required: s.Required}
+			}
+			return struct {
+				ID        string        `json:"id"`
+				Name      string        `json:"name"`
+				ProjectID string        `json:"project_id,omitempty"`
+				Sections  []sectionView `json:"sections"`
+			}{out.ID, out.Name, deref(out.ProjectID), sections}, nil
 		})
 }

@@ -13,7 +13,7 @@ type questionText struct {
 	ID   string `json:"id"`
 	By   string `json:"by,omitempty"`
 	At   string `json:"at"`
-	Body string `json:"body"`
+	Body string `json:"body,omitempty"`
 }
 
 type questionDelivery struct {
@@ -59,7 +59,7 @@ type question struct {
 	State         string             `json:"state"`
 	By            string             `json:"by,omitempty"`
 	At            string             `json:"at"`
-	Question      string             `json:"question"`
+	Question      string             `json:"question,omitempty"`
 	Explanation   string             `json:"explanation,omitempty"`
 	Options       []string           `json:"options,omitempty"`
 	ForPerson     bool               `json:"for_person,omitempty"`
@@ -180,6 +180,57 @@ const (
 	nextPlan       = "Read what you need, then say what you are going to do with ask_question and plan. Until it is approved, the task cannot go to review or done."
 	waitForAllNext = "Answers arrive one by one in receivers; it stays open until the last one."
 )
+
+// writtenQuestionView returns question metadata after a write without echoing
+// text the caller sent or already has. When added is non-nil, only the ID and
+// time of that appended text are included.
+func writtenQuestionView(people map[string]string, x service.Question, added *service.QuestionText) *question {
+	v := &question{
+		ID:            x.ID,
+		ProjectID:     deref(x.ProjectID),
+		State:         x.State,
+		At:            at(x.CreatedAt),
+		ForPerson:     x.ForPerson,
+		For:           credited(people, x.ToUserID, nil),
+		PassedOnBy:    credited(people, x.PassedOnBy, nil),
+		Holds:         x.Holds,
+		WaitsForAsker: x.WaitsForAsker,
+		SeenAt:        atPtr(x.SeenAt),
+		SeenBy:        credited(people, x.SeenBy, nil),
+		ClosedReason:  deref(x.ClosedReason),
+	}
+	if len(x.Receivers) > 0 {
+		v.WaitFor = x.WaitFor
+		v.Receivers = make([]questionReceiver, len(x.Receivers))
+		for i, r := range x.Receivers {
+			v.Receivers[i] = questionReceiver{
+				For:        credited(people, r.UserID, nil),
+				SeenAt:     atPtr(r.SeenAt),
+				SeenBy:     credited(people, r.SeenBy, nil),
+				AnsweredBy: credited(people, r.AnsweredBy, nil),
+				AnsweredAt: atPtr(r.AnsweredAt),
+				Delivery:   deliveryView(r.Delivery),
+			}
+		}
+	} else {
+		v.Delivery = deliveryView(x.Delivery)
+	}
+	if added != nil {
+		v.Texts = []questionText{{ID: added.ID, At: at(added.CreatedAt)}}
+	}
+	if x.State == "answered" {
+		v.AnsweredBy, v.AnsweredAt = credited(people, x.AnsweredBy, x.AnsweredName), atPtr(x.ClosedAt)
+	}
+	return v
+}
+
+// writtenPlanView returns plan metadata after a decision without echoing the
+// plan text or decision note.
+func writtenPlanView(people map[string]string, x service.Question) *plan {
+	v := planView(people, x)
+	v.By, v.Plan, v.Answer = "", "", ""
+	return v
+}
 
 // planView shows a plan that waits or that someone decided about.
 func planView(people map[string]string, x service.Question) *plan {
@@ -372,7 +423,7 @@ func (t *toolset) asking() {
 				if err != nil {
 					return nil, err
 				}
-				return asked{Question: questionView(people, x)}, nil
+				return asked{Question: writtenQuestionView(people, x, nil)}, nil
 			}
 			var (
 				x     service.Question
@@ -428,7 +479,7 @@ func (t *toolset) asking() {
 			if x.WaitFor == "all" && len(x.Receivers) > 0 {
 				next += " " + waitForAllNext
 			}
-			return asked{Question: questionView(people, x), Next: next}, nil
+			return asked{Question: writtenQuestionView(people, x, nil), Next: next}, nil
 		})
 	type ans struct {
 		TaskID     string `json:"task_id,omitempty" jsonschema:"key/ID"`
@@ -487,7 +538,7 @@ func (t *toolset) asking() {
 			if err != nil {
 				return nil, err
 			}
-			return asked{Question: questionView(people, x)}, nil
+			return asked{Question: writtenQuestionView(people, x, x.AddedText)}, nil
 		})
 	type planDec struct {
 		TaskID     string `json:"task_id,omitempty" jsonschema:"key/ID"`
@@ -541,6 +592,6 @@ func (t *toolset) asking() {
 			if err != nil {
 				return nil, err
 			}
-			return asked{Plan: planView(people, x)}, nil
+			return asked{Plan: writtenPlanView(people, x)}, nil
 		})
 }

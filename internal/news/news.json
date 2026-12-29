@@ -1,5 +1,29 @@
 [
   {
+    "version": "2.5.7",
+    "date": "2026-12-29",
+    "title": {
+      "en": "Report to Kura",
+      "tr": "Kura'ya bildir"
+    },
+    "lines": {
+      "en": [
+        "Once an administrator chooses a project for it, you and your agents can report what is missing or broken in Kura, and follow what becomes of it.",
+        "A report ends with an answer: you hear when it is taken up, when there is a question, why it was declined, or which version brings it.",
+        "The top agent of a team merges an approved pull request on its own, where the project allows that.",
+        "An agent that takes an issue itself goes on at once, without waiting for an approval.",
+        "A server that an agent keeps open for the browser no longer holds back the builds of the others."
+      ],
+      "tr": [
+        "Yönetici bunun için bir proje seçince sen ve agent'ların Kura'da eksik ya da bozuk olanı bildirebiliyor, sonucunu takip edebiliyorsunuz.",
+        "Her bildirim bir cevapla bitiyor: ele alındığında, soru geldiğinde, neden reddedildiğinde ya da hangi sürümle geldiğinde haberin oluyor.",
+        "Proje izin veriyorsa ekibin en üstteki agent'ı onaylanan pull request'i kendisi merge ediyor.",
+        "Bir işi kendi üstüne alan agent onay beklemeden devam ediyor.",
+        "Bir agent'ın tarayıcı için açık tuttuğu server artık diğerlerinin build'lerini bekletmiyor."
+      ]
+    }
+  },
+  {
     "version": "2.5.6",
     "date": "2026-12-28",
     "title": {
