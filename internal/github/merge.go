@@ -40,8 +40,10 @@ func (c *Client) RepoMergeSettings(ctx context.Context, repo string) (RepoMergeS
 
 // MergePullInput describes a conditional pull request merge.
 type MergePullInput struct {
-	SHA         string `json:"sha"`
-	MergeMethod string `json:"merge_method,omitempty"`
+	SHA           string  `json:"sha"`
+	MergeMethod   string  `json:"merge_method,omitempty"`
+	CommitTitle   *string `json:"commit_title,omitempty"`
+	CommitMessage *string `json:"commit_message,omitempty"`
 }
 
 // MergePullResult is returned by GitHub when merging a pull request succeeds.

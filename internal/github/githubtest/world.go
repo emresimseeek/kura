@@ -538,6 +538,7 @@ type Repo struct {
 	refCreateCount    int
 	tagObjects        map[string]tagObject
 	mergedMethod      map[int64]string
+	mergedCommit      map[int64]MergedCommit
 	commitStatuses    map[string]string
 	pullFiles         map[int64][]github.PullFile
 }
@@ -690,11 +691,27 @@ func (r *Repo) SetCommitStatus(sha, state string) {
 	r.commitStatuses[sha] = state
 }
 
+// MergedCommit records the commit_title and commit_message sent to PUT /pulls/{n}/merge.
+type MergedCommit struct {
+	Method     string
+	Title      string
+	Message    string
+	HasTitle   bool
+	HasMessage bool
+}
+
 // MergedMethod returns the merge method recorded when PR number was merged via API.
 func (r *Repo) MergedMethod(number int64) string {
 	r.f.mu.Lock()
 	defer r.f.mu.Unlock()
 	return r.mergedMethod[number]
+}
+
+// MergedCommit returns the merge details recorded when PR number was merged via API.
+func (r *Repo) MergedCommit(number int64) MergedCommit {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	return r.mergedCommit[number]
 }
 
 // IsPullDraft reports whether PR number is currently a draft.
