@@ -521,10 +521,11 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 	}
 	now := s.clock().UnixMilli()
 	eventKey := "requeue:" + headSHA
-	n, err := q.ExecN(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, created_at)
-		VALUES (?, ?, ?, ?, 'review', ?, ?) ON CONFLICT (repo_id, pr_number, head_sha, kind, event_key) DO NOTHING`,
-		is.ID, repoID, prNumber, headSHA, eventKey, now)
-	if err != nil || n == 0 {
+	if already, err := reviewEventUsed(ctx, q, is.ID, repoID, prNumber, headSHA, eventKey); err != nil || already {
+		return err
+	}
+	claimed, err := claimReviewEvent(ctx, q, is.ID, repoID, prNumber, headSHA, eventKey, now)
+	if err != nil || !claimed {
 		return err
 	}
 	reviewerMain, err := mainAgent(ctx, q, *p.AgentsReviewerID)
@@ -554,8 +555,7 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return err
 	}
 	if rounds >= p.AgentsReviewRounds {
-		detail := fmt.Sprintf("Review limit reached (%d/%d rounds); waiting for a person", rounds, p.AgentsReviewRounds)
-		return s.waitForReviewPerson(ctx, q, p, is, authorMain, detail)
+		return s.waitForReviewPerson(ctx, q, p, is, authorMain, reviewLimitMessage(rounds, p.AgentsReviewRounds))
 	}
 	var reviewer struct {
 		ID         string `db:"id"`
@@ -610,6 +610,10 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		if store.Conflict(err) {
 			return nil
 		}
+		return err
+	}
+	if err := q.Exec(ctx, `UPDATE agent_pr_events SET job_id = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND event_key = ?`,
+		jobID, repoID, prNumber, headSHA, eventKey); err != nil {
 		return err
 	}
 	if err := s.setIssueJobState(ctx, q, is.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet, agentWorking); err != nil {
