@@ -1171,8 +1171,9 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return err
 	}
 	var startedForHead bool
-	if err := q.Get(ctx, &startedForHead, `SELECT EXISTS (SELECT 1 FROM agent_jobs
-		WHERE issue_id = ? AND reason = ? AND head_sha = ? AND created_at >= ?)`,
+	if err := q.Get(ctx, &startedForHead, `SELECT EXISTS (SELECT 1 FROM agent_jobs j
+		WHERE j.issue_id = ? AND j.reason = ? AND j.head_sha = ? AND j.created_at >= ?
+			AND NOT EXISTS (SELECT 1 FROM issue_reviews ir WHERE ir.job_id = j.id AND ir.head_sha <> j.head_sha))`,
 		is.ID, jobReasonReview, headSHA, since); err != nil || startedForHead {
 		return err
 	}

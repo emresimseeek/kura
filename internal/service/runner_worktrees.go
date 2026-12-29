@@ -446,7 +446,7 @@ func (s *Service) RunnerWorktreeActionResult(ctx context.Context, ra RunnerActor
 			}
 			if headSHA != "" && act.Action == "push" {
 				var latestJobID string
-				if err := q.Get(ctx, &latestJobID, `SELECT id FROM agent_jobs WHERE runner_id = ? AND branch = ? AND issue_id IS NOT NULL ORDER BY id DESC LIMIT 1`, ra.RunnerID, act.Branch); err == nil && latestJobID != "" {
+				if err := q.Get(ctx, &latestJobID, `SELECT id FROM agent_jobs WHERE runner_id = ? AND branch = ? AND issue_id IS NOT NULL AND reason NOT IN (?, ?) ORDER BY id DESC LIMIT 1`, ra.RunnerID, act.Branch, jobReasonReview, jobReasonMerge); err == nil && latestJobID != "" {
 					if err := q.Exec(ctx, `UPDATE agent_jobs SET head_sha = ? WHERE id = ?`, headSHA, latestJobID); err != nil {
 						return err
 					}
