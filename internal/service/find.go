@@ -1914,13 +1914,17 @@ type Notification struct {
 	Details map[string]any `json:"details,omitempty"`
 	// Note and StatusID belong to a reminder, whose event has the kind reminder and
 	// neither an ID in the history nor somebody who did it. No key gets one.
-	Note          *string `json:"note,omitempty"`
-	StatusID      *string `json:"status_id,omitempty" doc:"What the issue of a reminder is now"`
-	QuestionID    *string `json:"question_id,omitempty"`
-	QuestionState *string `json:"question_state,omitempty"`
-	QuestionBody  *string `json:"question_body,omitempty"`
-	ClosedReason  *string `json:"closed_reason,omitempty"`
-	Approved      *bool   `json:"approved,omitempty"`
+	Note            *string `json:"note,omitempty"`
+	StatusID        *string `json:"status_id,omitempty" doc:"What the issue of a reminder is now"`
+	QuestionID      *string `json:"question_id,omitempty"`
+	QuestionState   *string `json:"question_state,omitempty"`
+	QuestionBody    *string `json:"question_body,omitempty"`
+	ClosedReason    *string `json:"closed_reason,omitempty"`
+	Approved        *bool   `json:"approved,omitempty"`
+	CommentID       *string `db:"-" json:"comment_id,omitempty"`
+	CommentBody     *string `db:"-" json:"comment_body,omitempty"`
+	CommentDeleted  bool    `db:"-" json:"comment_deleted,omitempty"`
+	CommentEditedAt *int64  `db:"-" json:"comment_edited_at,omitempty"`
 }
 
 type NotificationList struct {
@@ -1934,10 +1938,17 @@ type NotificationList struct {
 type NotificationQuery struct {
 	Unread        bool     `query:"unread" doc:"Only unread ones"`
 	WorkspaceID   string   `query:"workspace_id"`
+	ProjectID     string   `query:"project_id" doc:"Only entries currently in this project"`
 	IncludeSystem bool     `query:"include_system" doc:"With workspace_id, also include notices that belong to no workspace"`
 	Kind          []string `query:"kind" doc:"assigned, mentioned, commented, status, due, question.answered, question.corrected, question.plan_decided, question.asked_back, question.noted, question.closed or agent.messaged"`
 	Before        string   `query:"before" doc:"The ID of the last item received"`
 	Limit         int      `query:"limit" minimum:"0" maximum:"200" doc:"50 when not given"`
+}
+
+type unreadCount struct {
+	WorkspaceID string `db:"workspace_id"`
+	ProjectID   string `db:"project_id"`
+	N           int    `db:"n"`
 }
 
 // notificationEvents tells the events behind each kind of notification, as
@@ -2031,6 +2042,9 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	if in.WorkspaceID != "" {
 		f.add("e.workspace_id = ?", in.WorkspaceID)
 	}
+	if in.ProjectID != "" {
+		f.add("p.id = ?", in.ProjectID)
+	}
 	if a.outsideConfined() {
 		var oi, op filter
 		if err := s.outsideIssueFilter(ctx, q, a, &oi, "i.id"); err != nil {
@@ -2064,7 +2078,7 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		SELECT wm.workspace_id, ` + sharedLevelSQL + ` AS l
 		FROM workspace_members wm WHERE wm.user_id = ?
 	)
-	SELECT e.workspace_id, COUNT(*) AS n FROM notifications n
+	SELECT e.workspace_id, COALESCE(plvl.id, '') AS project_id, COUNT(*) AS n FROM notifications n
 		JOIN events e ON e.id = n.event_id
 		JOIN wlvl ON wlvl.workspace_id = e.workspace_id
 		LEFT JOIN issues i ON i.id = e.issue_id
@@ -2078,17 +2092,18 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 			OR (` + projectQuietMatch + ` AND plvl.l > 0)
 			OR (plvl.l > 0 AND ` + standaloneQuestionMatch + `)
 		)
-		GROUP BY e.workspace_id`
-	var counts []struct {
-		WorkspaceID string `db:"workspace_id"`
-		N           int    `db:"n"`
-	}
+		GROUP BY e.workspace_id, COALESCE(plvl.id, '')`
+	var counts []unreadCount
 	if err := q.Select(ctx, &counts, countSQL, append([]any{a.UserID, a.UserID}, cf.args...)...); err != nil {
 		return out, err
 	}
+	var projectUnread int
 	for _, c := range counts {
 		if c.N > 0 {
 			out.UnreadByWorkspace[c.WorkspaceID] += c.N
+			if in.ProjectID != "" && c.ProjectID == in.ProjectID && (in.WorkspaceID == "" || c.WorkspaceID == in.WorkspaceID) {
+				projectUnread += c.N
+			}
 		}
 	}
 	// Installation notices are for administrators; personal runner notices are for every human in a browser.
@@ -2111,21 +2126,29 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	// Reminders are private, so no key gets them, not even one of the person.
 	private := a.Person() == nil
 	if private {
-		rem, err := unreadRemindersByWorkspace(ctx, q, a.UserID)
+		rem, err := unreadReminders(ctx, q, a.UserID)
 		if err != nil {
 			return out, err
 		}
-		for wsID, n := range rem {
-			out.UnreadByWorkspace[wsID] += n
+		for _, c := range rem {
+			if c.N > 0 {
+				out.UnreadByWorkspace[c.WorkspaceID] += c.N
+				if in.ProjectID != "" && c.ProjectID == in.ProjectID && (in.WorkspaceID == "" || c.WorkspaceID == in.WorkspaceID) {
+					projectUnread += c.N
+				}
+			}
 		}
 	}
-	notices := (canSeeSystem || canSeeReports) && (in.WorkspaceID == "" || in.IncludeSystem)
-	if in.WorkspaceID == "" {
+	notices := (canSeeSystem || canSeeReports) && in.ProjectID == "" && (in.WorkspaceID == "" || in.IncludeSystem)
+	switch {
+	case in.ProjectID != "":
+		out.Unread = projectUnread
+	case in.WorkspaceID == "":
 		for _, n := range out.UnreadByWorkspace {
 			out.Unread += n
 		}
 		out.Unread += out.UnreadSystem
-	} else {
+	default:
 		out.Unread = out.UnreadByWorkspace[in.WorkspaceID]
 		if notices {
 			out.Unread += out.UnreadSystem
@@ -2158,6 +2181,8 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		Event
 		NotificationID   string  `db:"notification_id"`
 		CurrentProjectID string  `db:"current_project_id"`
+		StoredCommentID  string  `db:"notification_comment_id"`
+		StoredTopic      string  `db:"notification_topic"`
 		ReadAt           *int64  `db:"read_at"`
 		NotifiedAt       int64   `db:"notified_at"`
 		Title            string  `db:"title"`
@@ -2169,12 +2194,15 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		ActorProgram     *string `db:"actor_program"`
 	}
 	if err := q.Select(ctx, &rows, `SELECT e.id, e.workspace_id, e.project_id, e.issue_id, e.page_id, e.actor_id, e.via, e.kind, e.field,
-		e.old_value, e.new_value, e.created_at, n.id AS notification_id, COALESCE(p.id, '') AS current_project_id, n.read_at, n.created_at AS notified_at,
+		e.old_value, e.new_value, e.created_at, n.id AS notification_id, COALESCE(p.id, '') AS current_project_id,
+		COALESCE(n.comment_id, '') AS notification_comment_id, COALESCE(n.topic, '') AS notification_topic,
+		n.read_at, n.created_at AS notified_at,
 		`+notificationSubject+`,
 		u.kind AS actor_kind, u.name AS actor_name, CASE WHEN u.kind = 'agent' THEN o.name END AS actor_owner_name, u.avatar_file_id AS actor_avatar, u.program AS actor_program `+notificationJoins+
 		` WHERE `+f.String()+` ORDER BY n.id DESC LIMIT ?`, append(f.args, look.Limit)...); err != nil {
 		return out, err
 	}
+	commentRefs := make([]notificationCommentRef, 0, len(rows))
 	for _, r := range rows {
 		item := Notification{ID: r.NotificationID, Event: r.Event, Title: r.Title, Key: r.Key, CurrentProjectID: r.CurrentProjectID, ReadAt: r.ReadAt, CreatedAt: r.NotifiedAt}
 		actorID := r.ActorID
@@ -2185,8 +2213,12 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 			item.Actor = &Person{ID: *actorID, Kind: deref(r.ActorKind), Name: *r.ActorName, OwnerName: r.ActorOwnerName, AvatarFileID: r.ActorAvatar, Program: r.ActorProgram}
 		}
 		out.Items = append(out.Items, item)
+		commentRefs = append(commentRefs, notificationCommentRef{CommentID: r.StoredCommentID, Topic: r.StoredTopic})
 	}
 	if err := attachNotificationQuestions(ctx, q, out.Items); err != nil {
+		return out, err
+	}
+	if err := attachNotificationComments(ctx, q, out.Items, commentRefs); err != nil {
 		return out, err
 	}
 	if len(in.Kind) > 0 {
@@ -2262,6 +2294,103 @@ func attachNotificationQuestions(ctx context.Context, q *store.Q, items []Notifi
 		items[i].QuestionID, items[i].QuestionState, items[i].QuestionBody = &id, &state, &body
 		items[i].ClosedReason = r.ClosedReason
 		items[i].Approved = r.Approved
+	}
+	return nil
+}
+
+const maxNotificationCommentRunes = 200
+
+type notificationCommentRef struct {
+	CommentID string
+	Topic     string
+}
+
+func notificationCommentID(ev Event, ref notificationCommentRef) string {
+	if ref.CommentID != "" {
+		return ref.CommentID
+	}
+	switch ev.Kind {
+	case "comment.created":
+		return deref(ev.NewValue)
+	case "mentioned":
+		parts := strings.SplitN(ref.Topic, ":", 4)
+		if len(parts) >= 3 && parts[0] == "mentioned" && parts[2] != "" {
+			return parts[2]
+		}
+	}
+	return ""
+}
+
+func notificationExcerpt(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 {
+		return ""
+	}
+	n, cut := 0, -1
+	for i := range s {
+		if n == maxRunes-1 {
+			cut = i
+		} else if n == maxRunes {
+			return strings.TrimSpace(s[:cut]) + "…"
+		}
+		n++
+	}
+	return s
+}
+
+func attachNotificationComments(ctx context.Context, q *store.Q, items []Notification, refs []notificationCommentRef) error {
+	var ids []string
+	cids := make([]string, len(refs))
+	for i, ref := range refs {
+		if cid := notificationCommentID(items[i].Event, ref); cid != "" {
+			cids[i] = cid
+			ids = append(ids, cid)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	type cRow struct {
+		ID       string  `db:"id"`
+		IssueID  *string `db:"issue_id"`
+		PageID   *string `db:"page_id"`
+		AuthorID *string `db:"author_id"`
+		Body     string  `db:"body"`
+		EditedAt *int64  `db:"edited_at"`
+	}
+	var rows []cRow
+	if err := q.SelectIn(ctx, &rows, `SELECT id, issue_id, page_id, author_id, body, edited_at FROM comments WHERE id IN (?)`, uniqueNonEmpty(ids)); err != nil {
+		return err
+	}
+	byID := make(map[string]cRow, len(rows))
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	for i, cid := range cids {
+		if cid == "" {
+			continue
+		}
+		r, ok := byID[cid]
+		if !ok {
+			id := cid
+			items[i].CommentID = &id
+			items[i].CommentDeleted = true
+			continue
+		}
+		sameIssue := items[i].Event.IssueID != nil && r.IssueID != nil && *items[i].Event.IssueID == *r.IssueID
+		samePage := items[i].Event.PageID != nil && r.PageID != nil && *items[i].Event.PageID == *r.PageID
+		if !sameIssue && !samePage {
+			continue
+		}
+		id := cid
+		items[i].CommentID = &id
+		if r.AuthorID == nil && r.Body == "" {
+			items[i].CommentDeleted = true
+			continue
+		}
+		excerpt := notificationExcerpt(r.Body, maxNotificationCommentRunes)
+		items[i].CommentBody = &excerpt
+		items[i].CommentEditedAt = r.EditedAt
 	}
 	return nil
 }

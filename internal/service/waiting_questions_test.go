@@ -434,7 +434,7 @@ func TestWaitingQuestionsProjectScopingAndMemory(t *testing.T) {
 		}
 
 		// OwnerWaitingQuestions includes project_id for issue-attached questions too.
-		waiting, _, err := e.OwnerWaitingQuestions(ctx, bot, e.ws.ID)
+		waiting, _, err := e.OwnerWaitingQuestions(ctx, bot, e.ws.ID, "")
 		e.ok(err)
 		byKey := map[string]string{}
 		for _, wq := range waiting {

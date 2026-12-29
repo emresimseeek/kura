@@ -102,7 +102,7 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 		if ny := must(e.NeedsYou(ctx, bob, e.ws.ID))(t); len(ny.Questions) != 0 {
 			t.Fatalf("bob still has withdrawn single-receiver question in NeedsYou: %+v", ny.Questions)
 		}
-		if wq, _, err := e.OwnerWaitingQuestions(ctx, bobKey, e.ws.ID); err != nil || len(wq) != 0 {
+		if wq, _, err := e.OwnerWaitingQuestions(ctx, bobKey, e.ws.ID, ""); err != nil || len(wq) != 0 {
 			t.Fatalf("bob still has withdrawn single-receiver question in OwnerWaitingQuestions: %+v (%v)", wq, err)
 		}
 		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.kind = 'agent.withdrew' AND ev.new_value = ?`, single.ID); n != 0 {
@@ -250,7 +250,7 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 		if ny := must(e.NeedsYou(ctx, carol, e.ws.ID))(t); len(ny.Questions) != 0 {
 			t.Fatalf("carol still has answered question in NeedsYou: %+v", ny.Questions)
 		}
-		if wq, _, err := e.OwnerWaitingQuestions(ctx, carolKey, e.ws.ID); err != nil || len(wq) != 0 {
+		if wq, _, err := e.OwnerWaitingQuestions(ctx, carolKey, e.ws.ID, ""); err != nil || len(wq) != 0 {
 			t.Fatalf("carol still has answered question in OwnerWaitingQuestions: %+v (%v)", wq, err)
 		}
 		if bobPoll := must(e.PollWake(ctx, bobWake, WakePollInput{SessionID: "b1", Repo: repo, WaitSeconds: ptr(int64(0))}))(t); slices.ContainsFunc(bobPoll.Items, func(it WakeItem) bool { return it.ID == q.ID }) {
@@ -557,7 +557,7 @@ func TestQuestionSeveralReceivers(t *testing.T) {
 			if ny := must(e.NeedsYou(ctx, pair.user, e.ws.ID))(t); len(ny.Questions) != 0 {
 				t.Fatalf("receiver %s still has withdrawn question in NeedsYou: %+v", pair.user.UserID, ny.Questions)
 			}
-			if wq, _, err := e.OwnerWaitingQuestions(ctx, pair.key, e.ws.ID); err != nil || len(wq) != 0 {
+			if wq, _, err := e.OwnerWaitingQuestions(ctx, pair.key, e.ws.ID, ""); err != nil || len(wq) != 0 {
 				t.Fatalf("receiver %s still has withdrawn question in OwnerWaitingQuestions: %+v (%v)", pair.user.UserID, wq, err)
 			}
 		}
@@ -683,7 +683,7 @@ func TestQuestionWaitForAll(t *testing.T) {
 		if ny := must(e.NeedsYou(ctx, bob, e.ws.ID))(t); len(ny.Items) != 0 || len(ny.Questions) != 0 {
 			t.Fatalf("bob still sees answered question in NeedsYou: %+v", ny)
 		}
-		if wq, _, err := e.OwnerWaitingQuestions(ctx, bobKey, e.ws.ID); err != nil || len(wq) != 0 {
+		if wq, _, err := e.OwnerWaitingQuestions(ctx, bobKey, e.ws.ID, ""); err != nil || len(wq) != 0 {
 			t.Fatalf("bob still has question in OwnerWaitingQuestions: %+v (%v)", wq, err)
 		}
 		if convYou := must(e.Conversations(ctx, bob, e.ws.ID, ConversationQuery{Tab: ConversationTabYou}))(t); len(convYou.Items) != 0 {

@@ -442,19 +442,36 @@ func skipLocked(q *store.Q) string {
 	return ""
 }
 
+// commentID returns the ID of the comment behind a comment, mention-in-comment,
+// or agent message event, or nil when there is none.
+func (e Event) commentID() *string {
+	switch e.Kind {
+	case "comment.created":
+		if e.Ref != "" {
+			return optional(e.Ref)
+		}
+		return optional(deref(e.NewValue))
+	case "mentioned", "agent.messaged":
+		return optional(e.Ref)
+	default:
+		return nil
+	}
+}
+
 // addNotification puts e into an inbox. It takes the place of an unread entry
 // on the same topic, with a new ID, because the inbox is in the order of IDs.
 func addNotification(ctx context.Context, q *store.Q, e Event, userID string, mail bool) error {
 	topic := e.topic()
+	commentID := e.commentID()
 	if topic != nil {
-		n, err := q.ExecN(ctx, `UPDATE notifications SET id = ?, event_id = ?, mail_waits = ?, created_at = ?
+		n, err := q.ExecN(ctx, `UPDATE notifications SET id = ?, event_id = ?, mail_waits = ?, created_at = ?, comment_id = ?
 			WHERE id = (SELECT id FROM notifications WHERE user_id = ? AND topic = ? AND read_at IS NULL ORDER BY id DESC LIMIT 1`+skipLocked(q)+`)`,
-			store.NewID(), e.ID, mail, e.CreatedAt, userID, topic)
+			store.NewID(), e.ID, mail, e.CreatedAt, commentID, userID, topic)
 		if err != nil || n > 0 {
 			return err
 		}
 	}
-	return q.Insert(ctx, "notifications", "id, user_id, event_id, topic, mail_waits, created_at", store.NewID(), userID, e.ID, topic, mail, e.CreatedAt)
+	return q.Insert(ctx, "notifications", "id, user_id, event_id, topic, mail_waits, created_at, comment_id", store.NewID(), userID, e.ID, topic, mail, e.CreatedAt, commentID)
 }
 
 // mailPause lies between two mails to one person about one issue or page.

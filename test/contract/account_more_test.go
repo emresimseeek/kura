@@ -137,8 +137,8 @@ func TestInbox(t *testing.T) {
 	issue := author.issue(t, w.other, obj{"assignee_id": c.id})
 	path := "/issues/" + str(issue, "id")
 	c.must(t, "PATCH", path, obj{"priority": "low"}) // nobody is told of their own actions
-	author.comment(t, path, "Look here, [@Example person](/u/"+c.id+")")
-	author.comment(t, path, "And here")
+	mentionCM := author.comment(t, path, "Look here, [@Example person](/u/"+c.id+")")
+	plainCM := author.comment(t, path, "And here")
 	author.must(t, "PATCH", path, obj{"status_id": status(w.other, "done")})
 
 	all := inbox("")
@@ -147,6 +147,29 @@ func TestInbox(t *testing.T) {
 	same(t, "key", objects(all["items"])[0]["key"], issue["key"])
 	same(t, "kind=mentioned", kinds("?kind=mentioned"), []string{"mentioned"})
 	same(t, "kind=commented", kinds("?kind=commented"), []string{"comment.created"})
+	mentionedItem := objects(inbox("?kind=mentioned")["items"])[0]
+	same(t, "mentioned comment_id", mentionedItem["comment_id"], mentionCM["id"])
+	same(t, "mentioned comment_body", mentionedItem["comment_body"], "Look here, [@Example person](/u/"+c.id+")")
+	commentedItem := objects(inbox("?kind=commented")["items"])[0]
+	same(t, "commented comment_id", commentedItem["comment_id"], plainCM["id"])
+	same(t, "commented comment_body", commentedItem["comment_body"], "And here")
+	author.object(t, "PATCH", "/comments/"+str(plainCM, "id"), obj{"body": "Edited here"}, "Comment")
+	editedItem := objects(inbox("?kind=commented")["items"])[0]
+	same(t, "edited comment_body", editedItem["comment_body"], "Edited here")
+	if editedItem["comment_edited_at"] == nil {
+		t.Error("edited comment notification missing comment_edited_at")
+	}
+	author.send(t, "DELETE", "/comments/"+str(plainCM, "id"), nil).want(t, 204)
+	deletedItem := objects(inbox("?kind=commented")["items"])[0]
+	same(t, "deleted comment_deleted", deletedItem["comment_deleted"], true)
+	if deletedItem["comment_body"] != nil {
+		t.Errorf("deleted comment notification kept comment_body: %v", deletedItem["comment_body"])
+	}
+	byOther := inbox("?project_id=" + str(w.other, "id"))
+	same(t, "project_id unread", num(byOther, "unread"), len(objects(all["items"])))
+	byMissing := inbox("?project_id=nonexistent")
+	same(t, "missing project_id unread", num(byMissing, "unread"), 0)
+	same(t, "missing project_id items", len(objects(byMissing["items"])), 0)
 	if got := kinds("?kind=assigned,status"); len(got) != 2 {
 		t.Errorf("kind=assigned,status: want two, got %v", got)
 	}
