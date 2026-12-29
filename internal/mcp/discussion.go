@@ -669,29 +669,38 @@ func (t *toolset) discussion() {
 			} else if list.More && len(items) > 0 {
 				cut = beforeCut("notifications", items[len(items)-1].ID)
 			}
+			type commentItem struct {
+				CommentID       string `json:"comment_id"`
+				Actor           string `json:"actor,omitempty"`
+				At              string `json:"at"`
+				Text            string `json:"text,omitempty"`
+				CommentDeleted  bool   `json:"comment_deleted,omitempty"`
+				CommentEditedAt string `json:"comment_edited_at,omitempty"`
+			}
 			type item struct {
-				ID              string   `json:"id"`
-				IDs             []string `json:"ids,omitempty"`
-				At              string   `json:"at"`
-				Kind            string   `json:"kind"`
-				Kinds           []string `json:"kinds,omitempty"`
-				Field           string   `json:"field,omitempty"`
-				Count           int      `json:"count,omitempty"`
-				Actor           string   `json:"actor,omitempty"`
-				Actors          []string `json:"actors,omitempty"`
-				Title           string   `json:"title,omitempty"`
-				Key             string   `json:"key,omitempty"`
-				ProjectID       string   `json:"project_id,omitempty"`
-				TaskID          string   `json:"task_id,omitempty"`
-				PageID          string   `json:"page_id,omitempty"`
-				CommentID       string   `json:"comment_id,omitempty"`
-				CommentDeleted  bool     `json:"comment_deleted,omitempty"`
-				CommentEditedAt string   `json:"comment_edited_at,omitempty"`
-				QuestionID      string   `json:"question_id,omitempty"`
-				QuestionState   string   `json:"question_state,omitempty"`
-				Text            string   `json:"text,omitempty"`
-				ClosedReason    string   `json:"closed_reason,omitempty"`
-				Approved        *bool    `json:"approved,omitempty"`
+				ID              string        `json:"id"`
+				IDs             []string      `json:"ids,omitempty"`
+				At              string        `json:"at"`
+				Kind            string        `json:"kind"`
+				Kinds           []string      `json:"kinds,omitempty"`
+				Field           string        `json:"field,omitempty"`
+				Count           int           `json:"count,omitempty"`
+				Actor           string        `json:"actor,omitempty"`
+				Actors          []string      `json:"actors,omitempty"`
+				Title           string        `json:"title,omitempty"`
+				Key             string        `json:"key,omitempty"`
+				ProjectID       string        `json:"project_id,omitempty"`
+				TaskID          string        `json:"task_id,omitempty"`
+				PageID          string        `json:"page_id,omitempty"`
+				CommentID       string        `json:"comment_id,omitempty"`
+				CommentDeleted  bool          `json:"comment_deleted,omitempty"`
+				CommentEditedAt string        `json:"comment_edited_at,omitempty"`
+				Comments        []commentItem `json:"comments,omitempty"`
+				QuestionID      string        `json:"question_id,omitempty"`
+				QuestionState   string        `json:"question_state,omitempty"`
+				Text            string        `json:"text,omitempty"`
+				ClosedReason    string        `json:"closed_reason,omitempty"`
+				Approved        *bool         `json:"approved,omitempty"`
 				// Tasks is how many issues moved at once or have a quiet agent. Then title and key are those of the project.
 				Tasks  int    `json:"tasks,omitempty"`
 				ReadAt string `json:"read_at,omitempty"`
@@ -701,11 +710,22 @@ func (t *toolset) discussion() {
 				unread bool
 			}
 			type groupState struct {
-				idx    int
-				actors []string
-				kinds  []string
-				ids    []string
-				count  int
+				idx      int
+				actors   []string
+				kinds    []string
+				ids      []string
+				comments []commentItem
+				count    int
+			}
+			commentOf := func(n service.Notification, actor string) commentItem {
+				return commentItem{
+					CommentID:       *n.CommentID,
+					Actor:           actor,
+					At:              at(n.CreatedAt),
+					Text:            deref(n.CommentBody),
+					CommentDeleted:  n.CommentDeleted,
+					CommentEditedAt: atPtr(n.CommentEditedAt),
+				}
 			}
 			eventLabel := func(kind, field string) string {
 				if kind == "issue.updated" && field != "" {
@@ -744,11 +764,8 @@ func (t *toolset) discussion() {
 						if actor != "" && !slices.Contains(g.actors, actor) {
 							g.actors = append(g.actors, actor)
 						}
-						if out[g.idx].CommentID == "" && n.CommentID != nil {
-							out[g.idx].CommentID = *n.CommentID
-							out[g.idx].CommentDeleted = n.CommentDeleted
-							out[g.idx].CommentEditedAt = atPtr(n.CommentEditedAt)
-							out[g.idx].Text = deref(n.CommentBody)
+						if n.CommentID != nil {
+							g.comments = append(g.comments, commentOf(n, actor))
 							if n.CommentBody != nil && *n.CommentBody != "" {
 								hasCommentText = true
 							}
@@ -784,6 +801,9 @@ func (t *toolset) discussion() {
 					if actor != "" {
 						g.actors = []string{actor}
 					}
+					if n.CommentID != nil {
+						g.comments = []commentItem{commentOf(n, actor)}
+					}
 					groups[groupKey{taskID: taskID, unread: n.ReadAt == nil}] = g
 				}
 				out = append(out, v)
@@ -806,6 +826,13 @@ func (t *toolset) discussion() {
 					v.Actor = ""
 				} else if len(g.actors) == 1 {
 					v.Actor = g.actors[0]
+				}
+				if len(g.comments) > 0 {
+					v.Comments = g.comments
+					v.CommentID = ""
+					v.CommentDeleted = false
+					v.CommentEditedAt = ""
+					v.Text = ""
 				}
 			}
 			ri := requestOf(ctx)
