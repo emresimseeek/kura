@@ -1114,6 +1114,75 @@ UsageShare = {id: string|null, name, runs: number, input: number, cache_write: n
 - The reports cover the last 12 weeks, as Flow does, by the week in which a job began (`COALESCE(started_at, created_at)`), include only jobs with rows in `agent_job_usage`, and leave out issues in the trash. Helper work counts toward the job and its model; a fallback program counts under its own model. Talks count toward the project, workspace, agent, model, and week, not toward `epics`, and only for the owner of the agent.
 - `models`, `agents`, and `epics` or `projects` each split the same sum, most tokens first. In `models`, a job counts once for each of its models. The epic is the one that an issue has now; an `id` of `null` stands for issues without an epic and for deleted agents. For a workspace only projects that the caller can read are counted. Whoever can read an issue can read what it used; public pages never show it.
 
+## Automations
+
+A rule of one project: when something happens and the issue matches a condition, Kura
+does what the rule says. Everybody who can write in the project may make, change, try
+and switch on rules, agents too.
+
+| Request | Body | Answer |
+|---|---|---|
+| GET `/projects/{id}/automations` | — | Automation[] |
+| POST `/projects/{id}/automations` | `{name, trigger, actions, condition?, enabled?, after_rules?, max_per_hour?}` | Automation |
+| GET `/projects/{id}/automations/{automation_id}` | — | Automation |
+| PATCH `/projects/{id}/automations/{automation_id}` | any of them, and `revision?` | Automation |
+| DELETE `/projects/{id}/automations/{automation_id}` | — | 204. Keys need the scope `delete` |
+| GET `/projects/{id}/automations/{automation_id}/runs?before=&limit=` | — | AutomationRun[], newest first |
+| POST `/projects/{id}/automations/try` | the fields of a rule, or `{automation_id, ...}` | AutomationTrial. Changes nothing |
+
+```ts
+Automation = {id, project_id, name, enabled, trigger: Trigger, condition: {[name]: string}, actions: Action[], after_rules, max_per_hour,
+  runs_as: id|null, created_by: id|null, off_reason: string|null, failures, next_run_at: time|null, last_run_at: time|null, revision, created_at, updated_at}
+Trigger = {on: "issue.created"|"issue.changed"|"issue.resolved"|"issue.reopened"|"comment.created"|"issue.overdue"|"pull.merged"|"pull.failed"|"release.released"|"schedule",
+  field?: string, from?: string[], to?: string[],   // issue.changed only
+  by?: "people"|"agents",
+  every?: string, time?: "HH:MM", date?: "YYYY-MM-DD"}   // schedule only
+Action = {do: "set", status_id?, type_id?, priority?, assignee_id?, sprint_id?, add_label_ids?, remove_label_ids?, due_in_days?}
+  | {do: "comment", text}
+  | {do: "create_issue", title, description?, child?: boolean, status_id?, type_id?, priority?, assignee_id?, sprint_id?, add_label_ids?, due_in_days?}
+  | {do: "link", kind: "blocks"|"blocked_by"|"relates"|"duplicates"|"duplicated_by", issue_id}
+  | {do: "notify", to: (id|"assignee"|"reporter"|"managers")[], text}
+  | {do: "start_agent", agent_id: id|"assignee", text?}
+AutomationRun = {id, automation_id, issue_id: id|null, issue_key?, title?, state: "queued"|"done"|"skipped"|"failed", reason, steps: {do, note, issue_id?}[],
+  on, field?, actor_id: id|null, more?: int, depth, created_at, ended_at: time|null}
+AutomationTrial = {days, matched, runs, issues: {issue_id, key, title, at}[], partly: boolean, note?}
+```
+
+- **Names.** Wherever an ID of a status, type, label, sprint, release, custom field, person
+  or agent is asked for, its name works too. It is stored as the ID.
+- **Trigger.** `field` is a field of an issue or `field:ID` for a custom one, and any field when
+  absent. `from` and `to` are lists of values, of which one has to fit. For `label_ids` and
+  `release_ids` they are what was taken away and what was added. `none` means empty. An
+  import starts no rule.
+- **Condition.** The names and values of the issue list query, without those that choose the
+  project or shape the list. `me` is whoever the rule acts for. It is judged when the run
+  begins, a moment after the change. A `schedule` with a condition acts on each issue that
+  matches, at most `max_per_hour` of them at once. Without one it has no issue, like
+  `release.released`, and can only `create_issue` and `notify`.
+- **issue.overdue** comes shortly after midnight for issues whose due date has passed since
+  the rule was switched on. What was overdue before stays as it is.
+- **Texts.** `{{key}}`, `{{date}}`, and in the title of a new issue `{{title}}`.
+- **Rights.** A rule acts for `runs_as`: the last one who changed what it does or switched it on.
+  What they may do is asked at each run. A rule cannot delete, merge, release or change
+  settings, and what the project asks for before an issue is done holds as for an API key.
+  When they lose access, their account is disabled or the API key of the change is
+  revoked, the rule is switched off.
+- **All or nothing.** The actions of a run are one change: when one is refused, none is made,
+  and the run is `failed` with the number of the action and the reason.
+- **Limits.** 50 rules in a project and 10 actions in a rule. More than `max_per_hour` runs (60 when
+  not given, at most 500) or 5 failures in a row switch a rule off, and `off_reason` says why. A rule
+  starts an agent at most 10 times within a day.
+- **Chains.** A change by a rule starts others only when they have `after_rules`. What an
+  agent changes that a rule started does start rules. Both count: after 3 in a row the
+  chain ends.
+- **Agents.** `start_agent` gives the issue to an agent and starts it, as an assignment by
+  `runs_as` would: an approval that is needed stays needed. A comment or mention by a rule wakes no agent.
+- **Jobs on text from outside** can neither read nor write rules (403 `outside_scope`).
+- Kept are runs for 90 days, skipped ones for 7. Project managers hear of a new rule in their
+  inbox (`automation.created`), and whoever a rule acted for when somebody else changes it
+  or Kura switches it off (`automation.changed`, `automation.on`, `automation.off`, `automation.stopped`).
+  `notify` arrives as `automation.notice` with the text in `new_value` and the name of the rule in `old_value`. No mails are sent for these.
+
 ## Comments, files, history
 
 Each works for issues and pages: `/issues/{issue}/...` and `/pages/{id}/...`.
@@ -1133,7 +1202,8 @@ Each works for issues and pages: `/issues/{issue}/...` and `/pages/{id}/...`.
 ```ts
 Comment = {id, issue_id, page_id, parent_id, author_id, imported_name: string|null, body, resolved_at, edited_at, agent_message: boolean, to_agent_id?: id|null, message_waits?: boolean, created_at}
 File = {id, issue_id, page_id, uploaded_by, name, mime_type, size, created_at, url}
-Event = {id, workspace_id, project_id, issue_id, page_id, actor_id, via: "web"|"api"|"mcp"|"import"|"system", kind, field, old_value, new_value, created_at}
+Event = {id, workspace_id, project_id, issue_id, page_id, actor_id, via: "web"|"api"|"mcp"|"import"|"system", kind, field, old_value, new_value, created_at,
+  automation?: string}  // the automation that made the change; actor_id is whose rights it used
 ```
 
 Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as

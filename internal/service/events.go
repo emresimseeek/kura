@@ -48,6 +48,8 @@ type Event struct {
 	// ActionID is the same for all that one request of a person changed, see Undo.
 	ActionID *string `db:"action_id" json:"-"`
 
+	// Automation is the name of the rule that made the change, in answers that show the history.
+	Automation string `db:"-" json:"automation,omitempty" doc:"The automation that made the change. actor_id is whose rights it used"`
 	// Mentions are the users newly named in the text this event is about.
 	Mentions []string `db:"-" json:"-"`
 	// Quiet events notify nobody. They belong to a change of many issues, and
@@ -878,7 +880,36 @@ func (s *Service) ActivityPage(ctx context.Context, a Actor, workspaceID string,
 	for i, r := range rows {
 		out[i] = Activity{Event: r.Event, Title: r.Title, Key: r.Key}
 	}
+	shown := make([]*Event, len(out))
+	for i := range out {
+		shown[i] = &out[i].Event
+	}
+	if err := nameRules(ctx, q, shown); err != nil {
+		return nil, false, err
+	}
 	return out, more, nameValues(ctx, q, readable, out)
+}
+
+// nameRules adds the names of the automations that made some of the entries.
+func nameRules(ctx context.Context, q *store.Q, events []*Event) error {
+	if len(events) == 0 {
+		return nil
+	}
+	ids := make([]string, len(events))
+	for i, e := range events {
+		ids[i] = e.ID
+	}
+	var rows []struct {
+		ID   string `db:"event_id"`
+		Name string `db:"rule_name"`
+	}
+	if err := q.SelectIn(ctx, &rows, `SELECT event_id, rule_name FROM automation_events WHERE event_id IN (?)`, ids); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		events[slices.Index(ids, r.ID)].Automation = r.Name
+	}
+	return nil
 }
 
 // namedFields are the fields whose values are IDs of a project, and where their names are.

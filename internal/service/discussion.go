@@ -751,7 +751,14 @@ func (s *Service) HistoryPage(ctx context.Context, a Actor, issueID, pageID, bef
 	if more {
 		out = out[:limit]
 	}
-	return orEmpty(out), more, err
+	if err != nil {
+		return nil, false, err
+	}
+	shown := make([]*Event, len(out))
+	for i := range out {
+		shown[i] = &out[i]
+	}
+	return orEmpty(out), more, nameRules(ctx, q, shown)
 }
 
 // SetWatching subscribes the caller to an issue or page, or ends that.
