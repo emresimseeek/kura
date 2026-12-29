@@ -9,6 +9,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Added
 
+- `GET /workspaces/{id}/issues` and `list_tasks` now accept `activity_since` to find issues updated or with recorded activity (comments, agent messages, questions, handovers, reviews, links, files, and issue events) at or after a given time, while `updated_since` keeps matching only `issues.updated_at`.
 - `get_page` with `section` now works on HTML wiki pages as well as Markdown pages, returning the extracted readable text below a heading from `outline` (or its `#slug` / `#slug-1` address). Duplicate headings are refused with each byte offset, parent heading, and address; writing a section of an HTML page still requires `body` or `file_id`.
 
 ### Changed
