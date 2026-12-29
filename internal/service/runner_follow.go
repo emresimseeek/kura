@@ -13,13 +13,14 @@ import (
 )
 
 const (
-	followNever     = "never"
-	followNeeded    = "needed"
-	followAlways    = "always"
-	followDebounce  = 30 * time.Second
-	followMaxWait   = 90 * time.Second
-	gitActionLife   = time.Hour
-	gitActionResend = 2 * time.Minute
+	followNever        = "never"
+	followNeeded       = "needed"
+	followAlways       = "always"
+	followDebounce     = 30 * time.Second
+	followMaxWait      = 90 * time.Second
+	gitActionLife      = time.Hour
+	gitActionResend    = 2 * time.Minute
+	maxGitActionDefers = 3
 )
 
 // RunnerGitActionRef is a lightweight program-free git action delivered via /runner/poll.
@@ -233,32 +234,60 @@ func gitActionFailed(ctx context.Context, q *store.Q, runnerID, repoID string, p
 	return n, err
 }
 
+// gitActionDefers counts how often the runner deferred the same action for the same commits.
+func gitActionDefers(ctx context.Context, q *store.Q, runnerID, repoID string, prNumber int64, kind, expectedHead, targetSHA string) (n int, err error) {
+	err = q.Get(ctx, &n, `SELECT COUNT(*) FROM runner_git_actions WHERE repo_id = ? AND pr_number = ? AND kind = ?
+		AND expected_head = ? AND target_sha = ? AND runner_id = ? AND state = 'canceled'
+		AND detail NOT IN ('covered by merge', 'retargeted to default branch', 'already up to date')`,
+		repoID, prNumber, kind, expectedHead, targetSHA, runnerID)
+	return n, err
+}
+
 // queueFollowAction queues or coalesces a program-free follow merge on the agent's runner.
 // Rapid moves of targetSHA coalesce into one queued row using the service clock.
 func (s *Service) queueFollowAction(ctx context.Context, q *store.Q, p Project, is Issue, repo gitRepo, prNumber int64, branch, targetBranch, expectedHead, targetSHA, agentID, reason string, immediate bool) (bool, error) {
+	queued, _, err := s.queueFollowActionWithReason(ctx, q, p, is, repo, prNumber, branch, targetBranch, expectedHead, targetSHA, agentID, reason, immediate)
+	return queued, err
+}
+
+// queueFollowActionWithReason matches queueFollowAction and reports why nothing was queued.
+func (s *Service) queueFollowActionWithReason(ctx context.Context, q *store.Q, p Project, is Issue, repo gitRepo, prNumber int64, branch, targetBranch, expectedHead, targetSHA, agentID, reason string, immediate bool) (bool, string, error) {
 	if !p.AgentsRun || p.ArchivedAt != nil || p.AgentsRights == rightsLocal {
-		return false, nil
+		return false, "automated git updates are disabled for this project", nil
 	}
 	if is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil || oneOf(deref(is.AgentState), agentStopped, agentNeedsApproval) {
-		return false, nil
+		return false, "the issue is closed, archived, stopped, or waiting for approval", nil
 	}
 	if expectedHead == "" || targetSHA == "" || agentID == "" {
-		return false, nil
+		return false, "no agent is recorded for this head commit", nil
 	}
 	// Never follow on a branch whose head was pushed by a person after the agent.
 	var pushed bool
 	if err := q.Get(ctx, &pushed, `SELECT EXISTS (SELECT 1 FROM agent_job_pushes
 		WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND issue_id = ? AND agent_id = ?)`,
-		repo.ID, prNumber, expectedHead, is.ID, agentID); err != nil || !pushed {
-		return false, err
+		repo.ID, prNumber, expectedHead, is.ID, agentID); err != nil {
+		return false, "", err
+	}
+	if !pushed {
+		return false, "this head commit was not pushed by the agent", nil
 	}
 	setup, agName, ok, err := gitActionAgent(ctx, q, p.ID, agentID)
-	if err != nil || !ok {
-		return false, err
+	if err != nil {
+		return false, "", err
+	}
+	if !ok {
+		return false, "the agent's runner is unavailable or cannot update this pull request", nil
 	}
 	// What failed for these commits fails again: the agent hears of its red checks instead.
-	if n, err := gitActionFailed(ctx, q, *setup.RunnerID, repo.ID, prNumber, "follow", expectedHead, targetSHA); err != nil || n > 0 {
-		return false, err
+	if n, err := gitActionFailed(ctx, q, *setup.RunnerID, repo.ID, prNumber, "follow", expectedHead, targetSHA); err != nil {
+		return false, "", err
+	} else if n > 0 {
+		return false, "a previous update merge for these commits failed; update the branch manually or push a new commit", nil
+	}
+	if n, err := gitActionDefers(ctx, q, *setup.RunnerID, repo.ID, prNumber, "follow", expectedHead, targetSHA); err != nil {
+		return false, "", err
+	} else if n >= maxGitActionDefers {
+		return false, "the update merge was deferred too many times for these commits; wait for active work to finish or update the branch manually", nil
 	}
 	authorName := firstNonEmpty(strings.TrimSpace(setup.GitName), agName)
 	authorEmail := strings.TrimSpace(setup.GitEmail)
@@ -275,7 +304,7 @@ func (s *Service) queueFollowAction(ctx context.Context, q *store.Q, p Project, 
 	}
 
 	if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	// Do not duplicate an in-flight action for the same head and target.
@@ -283,10 +312,10 @@ func (s *Service) queueFollowAction(ctx context.Context, q *store.Q, p Project, 
 	if err := q.Get(ctx, &inflight, `SELECT EXISTS (SELECT 1 FROM runner_git_actions
 		WHERE repo_id = ? AND pr_number = ? AND kind = 'follow' AND state = 'sent' AND expected_head = ? AND target_sha = ?)`,
 		repo.ID, prNumber, expectedHead, targetSHA); err != nil {
-		return false, err
+		return false, "", err
 	}
 	if inflight {
-		return true, nil
+		return true, "", nil
 	}
 
 	var queued gitActionRow
@@ -306,15 +335,15 @@ func (s *Service) queueFollowAction(ctx context.Context, q *store.Q, p Project, 
 		if err := q.Exec(ctx, `UPDATE runner_git_actions SET target_branch = ?, expected_head = ?, target_sha = ?, reason = ?,
 			author_name = ?, author_email = ?, not_before = ?, updated_at = ? WHERE id = ?`,
 			targetBranch, expectedHead, targetSHA, reason, authorName, authorEmail, nextNB, now, queued.ID); err != nil {
-			return false, err
+			return false, "", err
 		}
 		if immediate {
 			s.wakeRunners(q, queued.RunnerID)
 		}
-		return true, nil
+		return true, "", nil
 	}
 	if !store.NotFound(err) {
-		return false, err
+		return false, "", err
 	}
 
 	id := store.NewID()
@@ -322,14 +351,121 @@ func (s *Service) queueFollowAction(ctx context.Context, q *store.Q, p Project, 
 		"id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, reason, author_name, author_email, state, detail, not_before, created_at, updated_at",
 		id, *setup.RunnerID, repo.ID, p.ID, is.ID, agentID, prNumber, "follow", branch, targetBranch, expectedHead, targetSHA, reason, authorName, authorEmail, "queued", "", notBefore, now, now); err != nil {
 		if store.Conflict(err) {
-			return false, nil
+			var same bool
+			if sErr := q.Get(ctx, &same, `SELECT EXISTS (SELECT 1 FROM runner_git_actions
+				WHERE repo_id = ? AND pr_number = ? AND kind = 'follow' AND state = 'queued' AND expected_head = ? AND target_sha = ?)`,
+				repo.ID, prNumber, expectedHead, targetSHA); sErr == nil && same {
+				return true, "", nil
+			}
+			return false, "another update merge is already queued for this pull request", nil
 		}
-		return false, err
+		return false, "", err
 	}
 	if immediate {
 		s.wakeRunners(q, *setup.RunnerID)
 	}
-	return true, nil
+	return true, "", nil
+}
+
+func (s *Service) requeueDeferredGitAction(ctx context.Context, q *store.Q, act gitActionRow, immediate bool) (bool, error) {
+	if act.AgentID == nil || *act.AgentID == "" || act.ExpectedHead == "" {
+		return false, nil
+	}
+	var hasActiveJob bool
+	if err := q.Get(ctx, &hasActiveJob, `SELECT EXISTS (SELECT 1 FROM agent_jobs
+		WHERE issue_id = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)))`, act.IssueID); err != nil || hasActiveJob {
+		return false, err
+	}
+	var prState struct {
+		State string `db:"state"`
+		Fork  bool   `db:"fork"`
+		Head  string `db:"head"`
+	}
+	if err := q.Get(ctx, &prState, `SELECT state, fork, COALESCE(head, '') AS head FROM git_changes WHERE repo_id = ? AND number = ?`, act.RepoID, act.PRNumber); store.NotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if prState.Fork || !oneOf(prState.State, github.Open, github.Draft) || prState.Head != act.ExpectedHead {
+		return false, nil
+	}
+	var already bool
+	if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM runner_git_actions n
+		WHERE n.repo_id = ? AND n.pr_number = ? AND n.kind = ?
+			AND (n.state IN ('queued', 'sent')
+				OR (n.expected_head = ? AND n.target_sha = ? AND n.state IN ('done', 'failed'))))`,
+		act.RepoID, act.PRNumber, act.Kind, act.ExpectedHead, act.TargetSHA); err != nil || already {
+		return false, err
+	}
+	var p Project
+	if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, act.ProjectID); store.NotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	is, err := loadIssue(ctx, q, act.IssueID)
+	if store.NotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	var repo gitRepo
+	if err := q.Get(ctx, &repo, `SELECT * FROM git_repos WHERE id = ?`, act.RepoID); store.NotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if act.Kind == "follow" && act.TargetBranch == repo.branch() {
+		if p.AgentsFollow == followNever {
+			return false, nil
+		}
+		queued, _, err := s.queueFollowActionWithReason(ctx, q, p, is, repo, act.PRNumber, act.Branch, act.TargetBranch, act.ExpectedHead, act.TargetSHA, *act.AgentID, act.Reason, immediate)
+		return queued, err
+	}
+	if !p.AgentsStack {
+		return false, nil
+	}
+	return s.queueStackAction(ctx, q, p, is, repo, act.PRNumber, act.Branch, act.Kind, act.TargetBranch, act.ExpectedHead, act.TargetSHA, act.OldBaseSHA, *act.AgentID, immediate)
+}
+
+func (s *Service) requeueDeferredGitActions(ctx context.Context, q *store.Q, ended AgentJob, pushedHeadSHA string) error {
+	if ended.IssueID == nil || ended.TalkID != nil {
+		return nil
+	}
+	var hasActiveJob bool
+	if err := q.Get(ctx, &hasActiveJob, `SELECT EXISTS (SELECT 1 FROM agent_jobs
+		WHERE issue_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)))`, *ended.IssueID, ended.ID); err != nil || hasActiveJob {
+		return err
+	}
+	if oneOf(ended.Reason, jobReasonReview, jobReasonMerge) {
+		pushedHeadSHA = ""
+	}
+	var rows []gitActionRow
+	if err := q.Select(ctx, &rows, `SELECT a.* FROM runner_git_actions a
+		WHERE a.issue_id = ? AND a.state = 'canceled'
+			AND a.detail NOT IN ('covered by merge', 'retargeted to default branch', 'already up to date')
+			AND NOT EXISTS (SELECT 1 FROM runner_git_actions n
+				WHERE n.repo_id = a.repo_id AND n.pr_number = a.pr_number AND n.kind = a.kind
+					AND (n.state IN ('queued', 'sent')
+						OR (n.expected_head = a.expected_head AND n.target_sha = a.target_sha AND n.state IN ('done', 'failed'))))
+		ORDER BY a.updated_at DESC, a.id DESC`, *ended.IssueID); err != nil || len(rows) == 0 {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, act := range rows {
+		key := fmt.Sprintf("%s:%d:%s", act.RepoID, act.PRNumber, act.Kind)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if pushedHeadSHA != "" && pushedHeadSHA != act.ExpectedHead {
+			continue
+		}
+		if _, err := s.requeueDeferredGitAction(ctx, q, act, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // queueActiveJobSyncInput delivers a conflict or default-branch-moved input to an open job
@@ -637,6 +773,7 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 	var retargetPR int64
 	var retargetBase string
 	var failedReport *SelfError
+	var requeueAfter *gitActionRow
 	// containsTarget notes that the branch holds everything of its target now, by this merge
 	// or by one that an agent made.
 	containsTarget := func(q *store.Q, act gitActionRow) error {
@@ -688,6 +825,9 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 			nextState = "failed"
 		case "deferred":
 			nextState = "canceled"
+			if oneOf(detail, "covered by merge", "retargeted to default branch", "already up to date") {
+				detail = "deferred: " + detail
+			}
 		}
 		rawDetail := detail
 		if detail == "" {
@@ -797,11 +937,43 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 			}
 			msg += ". Resolve the conflicts carefully without losing the other changes."
 			return s.wakeAgentForPRIssue(ctx, q, p, is, act.RepoID, act.PRNumber, firstNonEmpty(headOID, act.ExpectedHead), act.Branch, *act.AgentID, "conflict", firstNonEmpty(targetOID, act.TargetSHA), msg, true)
+
+		case "deferred":
+			var hasActiveJob bool
+			if err := q.Get(ctx, &hasActiveJob, `SELECT EXISTS (SELECT 1 FROM agent_jobs
+				WHERE issue_id = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)))`, act.IssueID); err != nil {
+				return err
+			}
+			if !hasActiveJob {
+				requeueAct := act
+				requeueAfter = &requeueAct
+			}
+			return nil
 		}
 		return nil
 	})
 	if err != nil {
 		return err
+	}
+	if requeueAfter != nil {
+		if rErr := s.DB.Tx(ctx, func(q *store.Q) error {
+			var wsID string
+			if err := q.Get(ctx, &wsID, `SELECT workspace_id FROM projects WHERE id = ?`, requeueAfter.ProjectID); store.NotFound(err) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			if err := q.Share(ctx, "workspaces", wsID); err != nil {
+				return err
+			}
+			if err := q.Lock(ctx, "issues", requeueAfter.IssueID); err != nil {
+				return err
+			}
+			_, err := s.requeueDeferredGitAction(ctx, q, *requeueAfter, false)
+			return err
+		}); rErr != nil {
+			s.Log.Warn("requeuing deferred git action failed", "action", actionID, "err", rErr)
+		}
 	}
 	if retargetPR > 0 {
 		s.retargetGitHubPullBase(ctx, retargetRepo, retargetPR, retargetBase)
