@@ -407,6 +407,55 @@ func TestAutomationTakesAllOverdueIssues(t *testing.T) {
 	})
 }
 
+// Runs that wait for hours belong to the rule as it was, and a pause loses none.
+func TestAutomationsThatWait(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		night := func(day, hour int) {
+			now = time.Date(2026, 12, day, hour, 30, 0, 0, time.UTC)
+			e.ok(e.QueueDueRules(ctx))
+			e.ok(e.RunAutomations(ctx))
+		}
+		bot := e.agent(e.owner, "Bot")
+		e.sql(`UPDATE users SET time_zone = 'UTC'`)
+		late := AutomationInput{Trigger: &AutomationTrigger{On: onIssueOverdue}, MaxPerHour: ptr(1), Actions: does(AutomationAction{Do: doSet, Priority: "high"})}
+		high := func() int { return e.count(`SELECT COUNT(*) FROM issues WHERE priority = 'high'`) }
+		pause := func(since *int) {
+			e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, since, bot.UserID)
+		}
+
+		r := e.rule(bot, "Late", late)
+		e.issue("Due", IssueInput{DueDate: ptr("2026-12-25")})
+		pause(ptr(1))
+		night(26, 0)
+		pause(nil)
+		night(27, 0)
+		if n := high(); n != 1 {
+			t.Fatalf("%d issues: what became overdue during a pause is lost", n)
+		}
+		for range 3 {
+			e.issue("Due", IssueInput{DueDate: ptr("2026-12-27")})
+		}
+		night(28, 0)
+		pause(ptr(1))
+		night(28, 2)
+		pause(nil)
+		night(28, 4)
+		if n := high(); n != 3 {
+			t.Fatalf("%d issues: the run that began during a pause is lost", n)
+		}
+
+		must(e.UpdateAutomation(ctx, bot, e.p.ID, r.ID, AutomationInput{Trigger: &AutomationTrigger{On: onIssueCreated}, Actions: does(AutomationAction{Do: doComment, Text: "Welcome"})}))(t)
+		night(28, 6)
+		night(28, 8)
+		if n := e.count(`SELECT COUNT(*) FROM comments`); n != 0 {
+			t.Errorf("%d welcomes on issues that nobody created", n)
+		}
+	})
+}
+
 func TestTrialOfAnAutomationChangesNothing(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

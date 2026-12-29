@@ -62,7 +62,7 @@ export default function ProjectAutomationsRoute() {
       { id: rule.id, input: { enabled, revision: rule.revision } },
       {
         onError: (err) => {
-          if (err instanceof ApiError && (err.status === 409 || err.code === "stale")) {
+          if (err instanceof ApiError && err.code === "stale") {
             toast.error(t("settings.automations.conflict"));
             void automations.refetch();
             return;

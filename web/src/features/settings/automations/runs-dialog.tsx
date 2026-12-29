@@ -89,6 +89,13 @@ export function RunsDialog({
                       {run.more !== undefined && run.more > 0 && (
                         <span>{t("settings.automations.run.more", { count: run.more })}</span>
                       )}
+                      {run.starts_at && (
+                        <span>
+                          {t("settings.automations.run.startsAt", {
+                            time: formatDateTime(run.starts_at),
+                          })}
+                        </span>
+                      )}
                       <span title={formatDateTime(run.created_at)}>
                         <RelativeTime value={run.created_at} />
                       </span>

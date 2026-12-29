@@ -56,7 +56,7 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { UserPicker } from "@/components/user-picker";
-import { IssuePicker, openIssue } from "@/features/issues";
+import { IssuePicker } from "@/features/issues";
 import { RepeatPicker, repeatText } from "@/features/issues/detail/repeat";
 import {
   categories,
@@ -111,6 +111,9 @@ const standardFields = [
   "links",
 ] as const;
 
+/** The history keeps no values of these that could be compared. */
+const incomparable = new Set<string>(["title", "description", "links"]);
+
 const actionKinds: readonly AutomationActionKind[] = [
   "set",
   "comment",
@@ -141,6 +144,8 @@ type EditableConditionKey = (typeof editableConditionKeys)[number];
 
 const editableConditionSet = new Set<string>(editableConditionKeys);
 const maxActions = 10;
+
+type PickerUser = Parameters<typeof personName>[0] & { id: string };
 
 interface PickerOption {
   value: string;
@@ -266,6 +271,7 @@ export function AutomationRuleForm({
 
   const users = useMemo(() => members.map((m) => m.user), [members]);
   const agents = useMemo(() => users.filter((u) => u.kind === "agent"), [users]);
+  const people = useMemo(() => users.filter((u) => u.kind !== "agent"), [users]);
 
   const initialCond = useMemo(() => splitConditions(rule?.condition ?? {}), [rule]);
   const [name, setName] = useState(rule?.name ?? "");
@@ -422,7 +428,7 @@ export function AutomationRuleForm({
       }
       onDone();
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 409 || err.code === "stale")) {
+      if (err instanceof ApiError && err.code === "stale") {
         setConflict(true);
       }
     }
@@ -571,7 +577,7 @@ export function AutomationRuleForm({
               />
               {trigger.field && (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {valueOpts ? (
+                  {incomparable.has(trigger.field) ? null : valueOpts ? (
                     <>
                       <MultiValueField
                         label={t(
@@ -600,23 +606,21 @@ export function AutomationRuleForm({
                     </>
                   ) : (
                     <>
-                      <TextField
+                      <ValuesField
+                        key={`from:${trigger.field}`}
                         label={t("settings.automations.from")}
-                        description={t("settings.automations.valuesHint")}
-                        value={(trigger.from ?? []).join(", ")}
-                        onChange={(e) => {
-                          const from = parseList(e.target.value);
-                          setTrigger({ ...trigger, from: from.length > 0 ? from : undefined });
-                        }}
+                        values={trigger.from ?? []}
+                        onChange={(from) =>
+                          setTrigger({ ...trigger, from: from.length > 0 ? from : undefined })
+                        }
                       />
-                      <TextField
+                      <ValuesField
+                        key={`to:${trigger.field}`}
                         label={t("settings.automations.to")}
-                        description={t("settings.automations.valuesHint")}
-                        value={(trigger.to ?? []).join(", ")}
-                        onChange={(e) => {
-                          const to = parseList(e.target.value);
-                          setTrigger({ ...trigger, to: to.length > 0 ? to : undefined });
-                        }}
+                        values={trigger.to ?? []}
+                        onChange={(to) =>
+                          setTrigger({ ...trigger, to: to.length > 0 ? to : undefined })
+                        }
                       />
                     </>
                   )}
@@ -800,6 +804,7 @@ export function AutomationRuleForm({
                   sprintOptions={sprintOptions}
                   labels={labels}
                   agents={agents}
+                  people={people}
                 />
               </li>
             ))}
@@ -873,19 +878,18 @@ export function AutomationRuleForm({
                         key={`${item.issue_id}-${item.at}`}
                         className="flex flex-wrap items-center gap-2 py-1.5 text-xs"
                       >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onDone();
-                            openIssue(item.issue_id);
-                          }}
+                        {/* In a tab of its own, or what is not saved yet would be gone. */}
+                        <a
+                          href={`/i/${encodeURIComponent(item.key)}`}
+                          target="_blank"
+                          rel="noreferrer"
                           className="min-w-0 flex-1 truncate text-left underline-offset-4 hover:underline"
                         >
                           <span className="mr-1.5 text-muted-foreground tabular-nums">
                             {item.key}
                           </span>
                           <span>{item.title}</span>
-                        </button>
+                        </a>
                         <span
                           title={formatDateTime(item.at)}
                           className="shrink-0 text-muted-foreground tabular-nums"
@@ -952,6 +956,7 @@ function ActionEditor({
   sprintOptions,
   labels,
   agents,
+  people,
 }: {
   action: AutomationAction;
   onChange: (next: AutomationAction) => void;
@@ -960,7 +965,8 @@ function ActionEditor({
   labelOptions: PickerOption[];
   sprintOptions: PickerOption[];
   labels: Label[];
-  agents: { id: string; name: string; kind: "human" | "agent"; owner_name: string | null }[];
+  agents: PickerUser[];
+  people: PickerUser[];
 }) {
   const workspace = useWorkspace();
   const project = useProject();
@@ -1001,23 +1007,19 @@ function ActionEditor({
             ]}
             onChange={(sprint_id) => onChange({ ...action, sprint_id: sprint_id || undefined })}
           />
-          <Field>
-            <FieldLabel>{t("settings.automations.field.assignee_id")}</FieldLabel>
-            <UserPicker
-              workspaceId={workspace.id}
-              label={t("settings.automations.field.assignee_id")}
-              noneLabel={
-                action.assignee_id === "none"
-                  ? t("settings.automations.condition.none")
-                  : t("settings.automations.set.keep")
-              }
-              value={action.assignee_id === "none" ? null : (action.assignee_id ?? null)}
-              onChange={(assignee_id) =>
-                onChange({ ...action, assignee_id: assignee_id ?? undefined })
-              }
-              className="w-full"
-            />
-          </Field>
+          <SelectField
+            label={t("settings.automations.field.assignee_id")}
+            value={action.assignee_id ?? ""}
+            // An agent gets an issue with the action that starts it.
+            options={[
+              { value: "", label: t("settings.automations.set.keep") },
+              { value: "none", label: t("settings.automations.condition.none") },
+              ...people.map((u) => ({ value: u.id, label: personName(u) })),
+            ]}
+            onChange={(assignee_id) =>
+              onChange({ ...action, assignee_id: assignee_id || undefined })
+            }
+          />
           <TextField
             type="number"
             label={t("settings.automations.set.dueInDays")}
@@ -1090,20 +1092,26 @@ function ActionEditor({
             <SelectField
               label={t("settings.automations.field.status_id")}
               value={action.status_id ?? ""}
-              options={[{ value: "", label: t("settings.automations.set.keep") }, ...statusOptions]}
+              options={[
+                { value: "", label: t("settings.automations.create.default") },
+                ...statusOptions,
+              ]}
               onChange={(status_id) => onChange({ ...action, status_id: status_id || undefined })}
             />
             <SelectField
               label={t("settings.automations.field.type_id")}
               value={action.type_id ?? ""}
-              options={[{ value: "", label: t("settings.automations.set.keep") }, ...typeOptions]}
+              options={[
+                { value: "", label: t("settings.automations.create.default") },
+                ...typeOptions,
+              ]}
               onChange={(type_id) => onChange({ ...action, type_id: type_id || undefined })}
             />
             <SelectField
               label={t("settings.automations.field.priority")}
               value={action.priority ?? ""}
               options={[
-                { value: "", label: t("settings.automations.set.keep") },
+                { value: "", label: t("settings.automations.create.default") },
                 ...priorities.map((p) => ({ value: p, label: t(`common.priority.${p}`) })),
               ]}
               onChange={(priority) => onChange({ ...action, priority: priority || undefined })}
@@ -1111,7 +1119,10 @@ function ActionEditor({
             <SelectField
               label={t("settings.automations.field.sprint_id")}
               value={action.sprint_id ?? ""}
-              options={[{ value: "", label: t("settings.automations.set.keep") }, ...sprintOptions]}
+              options={[
+                { value: "", label: t("settings.automations.create.default") },
+                ...sprintOptions,
+              ]}
               onChange={(sprint_id) => onChange({ ...action, sprint_id: sprint_id || undefined })}
             />
             <Field>
@@ -1313,6 +1324,32 @@ function ActionEditor({
         </div>
       );
   }
+}
+
+/** Values that no list offers, with commas between them. The text stays as it is typed. */
+function ValuesField({
+  label,
+  values,
+  onChange,
+}: {
+  label: string;
+  values: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const [text, setText] = useState(() =>
+    values.map((value) => value.replaceAll(",", "\\,")).join(", "),
+  );
+  return (
+    <TextField
+      label={label}
+      description={t("settings.automations.valuesHint")}
+      value={text}
+      onChange={(e) => {
+        setText(e.target.value);
+        onChange(parseList(e.target.value));
+      }}
+    />
+  );
 }
 
 function MultiValueField({

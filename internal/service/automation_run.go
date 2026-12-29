@@ -51,6 +51,7 @@ type AutomationRun struct {
 	ActorID   *string          `json:"actor_id" doc:"Who made the change that started it"`
 	More      int              `json:"more,omitempty" doc:"Issues that a schedule found beyond those it handles at once"`
 	Depth     int              `json:"depth" doc:"1, and one more for each rule that led to it"`
+	StartsAt  *int64           `json:"starts_at,omitempty" doc:"When a run begins that waits for a later hour"`
 	CreatedAt int64            `json:"created_at"`
 	EndedAt   *int64           `json:"ended_at"`
 }
@@ -103,6 +104,9 @@ func (s *Service) AutomationRuns(ctx context.Context, a Actor, projectID, ruleID
 		c := fromJSON[ruleCause](r.CauseRaw)
 		out[i] = AutomationRun{ID: r.ID, RuleID: r.RuleID, IssueID: r.IssueID, State: r.State, Reason: r.Reason, Steps: orEmpty(fromJSON[[]AutomationStep](r.StepsRaw)),
 			On: c.On, Field: c.Field, ActorID: optional(c.ActorID), More: c.More, Depth: r.Depth, CreatedAt: r.CreatedAt, EndedAt: r.FinishedAt}
+		if r.State == "queued" && r.RunAt > r.CreatedAt {
+			out[i].StartsAt = &r.RunAt
+		}
 		if r.Number != nil {
 			out[i].IssueKey, out[i].Title = issueKey(r.Key, *r.Number), deref(r.Title)
 		} else {
@@ -163,10 +167,21 @@ func (s *Service) ruleActor(ctx context.Context, q *store.Q, r automationRow, ru
 	return a, acc, stop, err
 }
 
+const ruleOffEarly = "The rule was switched off before it began"
+
+// dropRuns ends the runs of a rule that wait. The caller has locked the rule.
+func (s *Service) dropRuns(ctx context.Context, q *store.Q, ruleID, reason string) error {
+	return q.Exec(ctx, `UPDATE automation_runs SET state = 'skipped', reason = ?, finished_at = ? WHERE rule_id = ? AND state = 'queued'`,
+		reason, s.clock().UnixMilli(), ruleID)
+}
+
 // stopRule switches a rule off, and tells whoever it acted for.
 func (s *Service) stopRule(ctx context.Context, q *store.Q, r automationRow, reason string) error {
 	if err := q.Exec(ctx, `UPDATE automation_rules SET enabled = FALSE, off_reason = ?, next_run_at = NULL, scan_from = NULL, revision = revision + 1, updated_at = ? WHERE id = ?`,
 		reason, s.clock().UnixMilli(), r.ID); err != nil {
+		return err
+	}
+	if err := s.dropRuns(ctx, q, r.ID, ruleOffEarly); err != nil {
 		return err
 	}
 	var p Project
@@ -328,7 +343,7 @@ func (s *Service) tryAutomation(ctx context.Context, id string) (err error) {
 func (s *Service) act(ctx context.Context, q *store.Q, r automationRow, run automationRunRow) (ruleOutcome, error) {
 	skip := func(reason string) (ruleOutcome, error) { return ruleOutcome{state: "skipped", reason: reason}, nil }
 	if !r.Enabled {
-		return skip("The rule was switched off before it began")
+		return skip(ruleOffEarly)
 	}
 	a, acc, stop, err := s.ruleActor(ctx, q, r, &ruleRun{ID: run.ID, RuleID: r.ID, Name: r.Name, Depth: run.Depth})
 	if err != nil {
@@ -345,15 +360,19 @@ func (s *Service) act(ctx context.Context, q *store.Q, r automationRow, run auto
 	if stop.off {
 		return off(stop.reason)
 	}
+	now := s.clock()
+	overdue := fromJSON[ruleCause](run.CauseRaw).On == onIssueOverdue
 	if stop.reason != "" {
+		if overdue {
+			// It becomes overdue once, so the run waits until the pause is over.
+			return ruleOutcome{later: now.Add(time.Hour).UnixMilli()}, nil
+		}
 		return skip(stop.reason)
 	}
-	now := s.clock()
 	zone, err := zoneOf(ctx, q, a)
 	if err != nil {
 		return ruleOutcome{}, err
 	}
-	overdue := fromJSON[ruleCause](run.CauseRaw).On == onIssueOverdue
 	issueID := deref(run.IssueID)
 	if issueID != "" {
 		match, err := s.ruleMatches(ctx, q, a, r.ProjectID, r.condition(), []string{issueID})

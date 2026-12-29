@@ -394,6 +394,10 @@ func (s *Service) UpdateAutomation(ctx context.Context, a Actor, projectID, id s
 			if err := s.planRule(ctx, q, &r); err != nil {
 				return err
 			}
+			if r.ScanFrom != nil && before.ScanFrom != nil {
+				// It goes on waiting for the same, so the days not looked at yet stay.
+				r.ScanFrom = before.ScanFrom
+			}
 		}
 		if reflect.DeepEqual(before, r) {
 			out = r.view()
@@ -405,6 +409,18 @@ func (s *Service) UpdateAutomation(ctx context.Context, a Actor, projectID, id s
 			r.Name, r.Enabled, r.TriggerOn, r.TriggerRaw, r.ConditionRaw, r.ActionsRaw, r.AfterRules, r.MaxPerHour,
 			r.RunsAs, r.KeyID, r.OffReason, r.Failures, r.NextRunAt, r.NextRunDate, r.RecurrenceDay, r.ScanFrom, r.Revision, r.UpdatedAt, id); err != nil {
 			return err
+		}
+		// What waits was started by the rule as it was.
+		drop := ""
+		if !r.Enabled {
+			drop = ruleOffEarly
+		} else if r.TriggerRaw != before.TriggerRaw {
+			drop = "The trigger of the rule was changed before it began"
+		}
+		if drop != "" {
+			if err := s.dropRuns(ctx, q, id, drop); err != nil {
+				return err
+			}
 		}
 		out = r.view()
 		// Whoever the rule acted for hears that somebody else changed or stopped it.

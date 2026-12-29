@@ -4016,6 +4016,8 @@ export interface AutomationRun {
   actor_id: string | null;
   more?: number;
   depth: number;
+  /** When a run begins that waits for a later hour. */
+  starts_at?: number;
   created_at: number;
   ended_at: number | null;
 }

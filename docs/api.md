@@ -1146,7 +1146,7 @@ AutomationAction = {do: "set"|"comment"|"create_issue"|"link"|"notify"|"start_ag
   agent_id?: string,   // start_agent: an agent, or "assignee" for the one that has the issue
   text?: string}   // comment, notify and start_agent
 AutomationRun = {id, automation_id: id, issue_id: id|null, issue_key?: id, title?: string, state: "queued"|"done"|"skipped"|"failed", reason: string, steps: {do: string, note: string, issue_id?: id}[],
-  on: string, field?: string, actor_id: id|null, more?: int, depth: int, created_at, ended_at: time|null}
+  on: string, field?: string, actor_id: id|null, more?: int, depth: int, starts_at?: time (of a run that waits for a later hour), created_at, ended_at: time|null}
 AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, key: id, title, at: time}[], partly: boolean, note?: string}
 ```
 
@@ -1165,13 +1165,16 @@ AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, ke
 - **issue.overdue** comes shortly after midnight for issues whose due date has passed since
   the rule was switched on. What was overdue before stays as it is. Of more than `max_per_hour`
   issues the rest waits for the next hours, and is left out when it is not overdue by then.
+  While the agent is paused or the project archived they wait. Switching a rule off or giving it
+  another trigger ends the runs that wait.
 - **Texts.** `{{key}}`, `{{date}}`, and in the title of a new issue `{{title}}`.
 - **Rights.** A rule acts for `runs_as`: the last one who changed what it does or switched it on.
   What they may do is asked at each run. A rule cannot delete, merge, release or change
   settings, and what the project asks for before an issue is done holds as for an API key.
   When they lose access, their account is disabled or the API key of the change is
   revoked, the rule is switched off. The key of a runner job ends with the job, so there
-  only the agent has to stay.
+  only the agent has to stay. A program that signs in again on the same computer keeps its rules.
+  A new password ends the programs that were connected in the browser, and with them their rules.
 - **Text from outside.** On an issue from GitHub, from an error report, or made by a job on
   one, a rule reaches as far as a job there would: the issue, those above and below it and what
   a person related to it. What it creates is marked in the same way. A run that is refused for this is `skipped`.

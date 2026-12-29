@@ -339,8 +339,8 @@ func (s *Service) queueDueRule(ctx context.Context, q *store.Q, id string) error
 		return s.stopRule(ctx, q, r, "Its schedule has no next day")
 	}
 	scanFrom := r.ScanFrom
-	if scanFrom != nil {
-		scanFrom = &today
+	if scanFrom != nil && stop.reason == "" {
+		scanFrom = &today // Otherwise the days of a pause are looked at after it.
 	}
 	if err := q.Exec(ctx, `UPDATE automation_rules SET next_run_at = ?, next_run_date = ?, recurrence_day = ?, scan_from = ? WHERE id = ?`,
 		r.NextRunAt, r.NextRunDate, r.RecurrenceDay, scanFrom, r.ID); err != nil {
