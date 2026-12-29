@@ -596,31 +596,168 @@ func (s *Service) recordMergeRefusalOnce(ctx context.Context, p Project, issueID
 
 const mergeRefusedOutsideCommit = "A commit on this pull request was not pushed by the runner for this issue; a person must merge it"
 
-func (s *Service) checkPullCommitsFromRunner(ctx context.Context, client *github.Client, repoName, repoID string, prNumber int64, issueID string) (bool, string, error) {
+func (s *Service) pullLandedInDefault(ctx context.Context, q *store.Q, repoID string, prNumber int64, defaultBranch string) (bool, error) {
+	if defaultBranch == "" {
+		return false, nil
+	}
+	var at struct {
+		State string `db:"state"`
+		Base  string `db:"base"`
+		Fork  bool   `db:"fork"`
+	}
+	err := q.Get(ctx, &at, `SELECT state, COALESCE(base, '') AS base, fork FROM git_changes WHERE repo_id = ? AND number = ?`, repoID, prNumber)
+	seen := map[string]bool{}
+	for range maxStackDepth + 2 {
+		if store.NotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if at.Fork || at.State != github.Merged || at.Base == "" {
+			return false, nil
+		}
+		if at.Base == defaultBranch {
+			return true, nil
+		}
+		if seen[at.Base] {
+			return false, nil
+		}
+		seen[at.Base] = true
+		branch := at.Base
+		err = q.Get(ctx, &at, `SELECT state, COALESCE(base, '') AS base, fork FROM git_changes
+			WHERE repo_id = ? AND branch = ? AND number > 0 AND NOT fork ORDER BY number DESC LIMIT 1`, repoID, branch)
+	}
+	return false, nil
+}
+
+func (s *Service) checkPullCommitsFromRunner(ctx context.Context, client *github.Client, repoName, repoID, defaultBranch string, prNumber int64, issueID string) (bool, string, bool, error) {
 	commits, truncated, err := client.PullCommits(ctx, repoName, prNumber, maxPullCommitsCheck)
 	if err != nil {
-		return false, "", err
+		return false, "", false, err
 	}
 	if truncated {
-		return false, "Too many commits on this pull request to verify runner origin; a person must merge it", nil
+		return false, "Too many commits on this pull request to verify runner origin; a person must merge it", true, nil
 	}
 	if len(commits) == 0 {
-		return false, "No commits were found on this pull request", nil
+		return false, "No commits were found on this pull request", true, nil
 	}
+	q := s.DB.Q()
 	var pushed []string
-	if err := s.DB.Q().Select(ctx, &pushed, `SELECT head_sha FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND issue_id = ?`, repoID, prNumber, issueID); err != nil {
-		return false, "", err
+	if err := q.Select(ctx, &pushed, `SELECT head_sha FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND issue_id = ?`, repoID, prNumber, issueID); err != nil {
+		return false, "", false, err
 	}
 	allowed := make(map[string]bool, len(pushed))
 	for _, sha := range pushed {
-		allowed[sha] = true
+		allowed[strings.ToLower(sha)] = true
 	}
+	var missing []string
+	missingSeen := make(map[string]bool)
 	for _, cm := range commits {
-		if !allowed[cm.SHA] {
-			return false, mergeRefusedOutsideCommit, nil
+		sha := strings.ToLower(cm.SHA)
+		if !allowed[sha] && !missingSeen[sha] {
+			missingSeen[sha] = true
+			missing = append(missing, sha)
 		}
 	}
-	return true, "", nil
+	if len(missing) == 0 {
+		return true, "", false, nil
+	}
+	if defaultBranch == "" {
+		return false, mergeRefusedOutsideCommit, true, nil
+	}
+	type otherPush struct {
+		HeadSHA   string `db:"head_sha"`
+		PRNumber  int64  `db:"pr_number"`
+		IssueID   string `db:"issue_id"`
+		HasChange bool   `db:"has_change"`
+		State     string `db:"state"`
+		Base      string `db:"base"`
+		Fork      bool   `db:"fork"`
+	}
+	var f filter
+	f.add("ajp.repo_id = ?", repoID)
+	f.in("ajp.head_sha", missing)
+	var rows []otherPush
+	if err := q.Select(ctx, &rows, `SELECT ajp.head_sha, ajp.pr_number, ajp.issue_id,
+		(gc.id IS NOT NULL) AS has_change,
+		COALESCE(gc.state, '') AS state,
+		COALESCE(gc.base, '') AS base,
+		COALESCE(gc.fork, FALSE) AS fork
+		FROM agent_job_pushes ajp
+		LEFT JOIN git_changes gc ON gc.repo_id = ajp.repo_id AND gc.number = ajp.pr_number
+		WHERE `+f.String()+` ORDER BY ajp.pr_number`, f.args...); err != nil {
+		return false, "", false, err
+	}
+	bySHA := make(map[string][]otherPush, len(missing))
+	for _, r := range rows {
+		sha := strings.ToLower(r.HeadSHA)
+		bySHA[sha] = append(bySHA[sha], r)
+	}
+	landedCache := make(map[int64]bool)
+	var waitOpen, waitUnlanded, closedPRs []int64
+	for _, sha := range missing {
+		cands := bySHA[sha]
+		if len(cands) == 0 {
+			return false, mergeRefusedOutsideCommit, true, nil
+		}
+		landed := false
+		var openCand, unlandedCand, closedCand int64
+		for _, c := range cands {
+			if c.PRNumber == prNumber || !c.HasChange || c.Fork {
+				continue
+			}
+			switch c.State {
+			case github.Merged:
+				okLanded, cached := landedCache[c.PRNumber]
+				if !cached {
+					okLanded, err = s.pullLandedInDefault(ctx, q, repoID, c.PRNumber, defaultBranch)
+					if err != nil {
+						return false, "", false, err
+					}
+					landedCache[c.PRNumber] = okLanded
+				}
+				if okLanded {
+					landed = true
+				} else if c.Base != "" && unlandedCand == 0 {
+					unlandedCand = c.PRNumber
+				}
+			case github.Open, github.Draft:
+				if openCand == 0 {
+					openCand = c.PRNumber
+				}
+			case github.Closed:
+				if closedCand == 0 {
+					closedCand = c.PRNumber
+				}
+			}
+			if landed {
+				break
+			}
+		}
+		if landed {
+			continue
+		}
+		switch {
+		case openCand != 0:
+			waitOpen = append(waitOpen, openCand)
+		case unlandedCand != 0:
+			waitUnlanded = append(waitUnlanded, unlandedCand)
+		case closedCand != 0:
+			closedPRs = append(closedPRs, closedCand)
+		default:
+			return false, mergeRefusedOutsideCommit, true, nil
+		}
+	}
+	switch {
+	case len(closedPRs) > 0:
+		return false, fmt.Sprintf("A commit on this pull request was pushed for %s, which was closed without merging; a person must merge this pull request", formatBlockerPRNums(closedPRs)), true, nil
+	case len(waitOpen) > 0:
+		return false, fmt.Sprintf("A commit on this pull request was pushed for %s, which is not merged into %s yet; merge it first or have a person merge this pull request", formatBlockerPRNums(waitOpen), defaultBranch), false, nil
+	case len(waitUnlanded) > 0:
+		return false, fmt.Sprintf("A commit on this pull request was pushed for %s, which is merged but not yet in %s; land it in %s first or have a person merge this pull request", formatBlockerPRNums(waitUnlanded), defaultBranch, defaultBranch), false, nil
+	}
+	return true, "", false, nil
 }
 
 func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule string, p Project, is Issue, repo gitRepo, pr github.PullDetail) (MergePullResult, bool, error) {
@@ -675,14 +812,18 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	}
 	writeClient := s.github().Token(tok)
 
-	commitsOK, commitReason, err := s.checkPullCommitsFromRunner(ctx, writeClient, repo.Name, repo.ID, pr.Number, is.ID)
+	commitsOK, commitReason, permanent, err := s.checkPullCommitsFromRunner(ctx, writeClient, repo.Name, repo.ID, repo.branch(), pr.Number, is.ID)
 	if err != nil {
 		releaseClaim()
 		return MergePullResult{}, false, err
 	}
 	if !commitsOK {
-		if recErr := s.recordMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, commitReason); recErr != nil {
-			return MergePullResult{}, false, recErr
+		if permanent {
+			if recErr := s.recordMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, commitReason); recErr != nil {
+				return MergePullResult{}, false, recErr
+			}
+		} else {
+			releaseClaim()
 		}
 		return MergePullResult{}, false, fail(http.StatusConflict, "merge_refused", commitReason)
 	}
