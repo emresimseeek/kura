@@ -13,6 +13,32 @@ import (
 	"github.com/emresimseeek/kura/internal/store"
 )
 
+func requireStringField(t *testing.T, label string, m map[string]any, key string) string {
+	t.Helper()
+	s, ok := m[key].(string)
+	if !ok || s == "" {
+		t.Errorf("%s missing or empty string %q: %+v", label, key, m)
+		return ""
+	}
+	return s
+}
+
+func requireTimeField(t *testing.T, label string, m map[string]any, key string) string {
+	t.Helper()
+	s := requireStringField(t, label, m, key)
+	if s != "" && !strings.Contains(s, "T") {
+		t.Errorf("%s %q is not ISO 8601: %q", label, key, s)
+	}
+	return s
+}
+
+func requireAbsentKey(t *testing.T, label string, m map[string]any, key string) {
+	t.Helper()
+	if v, ok := m[key]; ok {
+		t.Errorf("%s unexpectedly included %q: %v", label, key, v)
+	}
+}
+
 func TestWriteToolsOmitEchoedText(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		ctx := t.Context()
@@ -40,61 +66,74 @@ func TestWriteToolsOmitEchoedText(t *testing.T) {
 		const projDesc = "LONG_PROJECT_DESCRIPTION_NEEDLE"
 		projRaw, proj := decode("create_project", map[string]any{"name": "Brief", "key": "BRIEF", "description": projDesc})
 		assertAbsent("create_project", projRaw, projDesc)
-		if proj["id"] == "" || proj["key"] != "BRIEF" {
-			t.Errorf("create_project metadata missing: %+v", proj)
+		projID := requireStringField(t, "create_project", proj, "id")
+		if proj["key"] != "BRIEF" {
+			t.Errorf("create_project key = %v, want BRIEF", proj["key"])
 		}
 		updProjRaw, updProj := decode("update_project", map[string]any{"project": "BRIEF", "description": projDesc + "_2"})
 		assertAbsent("update_project", updProjRaw, projDesc)
-		if updProj["id"] != proj["id"] {
-			t.Errorf("update_project id = %v, want %v", updProj["id"], proj["id"])
+		if got := requireStringField(t, "update_project", updProj, "id"); got != projID {
+			t.Errorf("update_project id = %q, want %q", got, projID)
 		}
 
 		// Sprints omit goal on create and update.
 		const sprintGoal = "LONG_SPRINT_GOAL_NEEDLE"
 		spRaw, sp := decode("create_sprint", map[string]any{"project": "NOVA", "name": "Sprint X", "goal": sprintGoal})
 		assertAbsent("create_sprint", spRaw, sprintGoal)
-		if sp["id"] == "" || sp["state"] != "planned" {
-			t.Errorf("create_sprint metadata missing: %+v", sp)
+		spID := requireStringField(t, "create_sprint", sp, "id")
+		if sp["state"] != "planned" {
+			t.Errorf("create_sprint state = %v, want planned", sp["state"])
 		}
-		updSpRaw, _ := decode("update_sprint", map[string]any{"project": "NOVA", "sprint": "Sprint X", "goal": sprintGoal + "_2"})
+		updSpRaw, updSp := decode("update_sprint", map[string]any{"project": "NOVA", "sprint": "Sprint X", "goal": sprintGoal + "_2"})
 		assertAbsent("update_sprint", updSpRaw, sprintGoal)
+		if got := requireStringField(t, "update_sprint", updSp, "id"); got != spID {
+			t.Errorf("update_sprint id = %q, want %q", got, spID)
+		}
 
 		// Time entries omit note on create and update.
 		const timeNote = "LONG_TIME_NOTE_NEEDLE"
 		teRaw, te := decode("create_time_entry", map[string]any{"task_id": "NOVA-1", "minutes": 15, "note": timeNote})
 		assertAbsent("create_time_entry", teRaw, timeNote)
-		if te["id"] == "" || te["seconds"] != float64(900) || te["started_at"] == "" {
-			t.Errorf("create_time_entry metadata missing: %+v", te)
+		teID := requireStringField(t, "create_time_entry", te, "id")
+		if te["seconds"] != float64(900) {
+			t.Errorf("create_time_entry seconds = %v, want 900", te["seconds"])
 		}
-		updTeRaw, _ := decode("update_time_entry", map[string]any{"time_entry_id": te["id"], "note": timeNote + "_2"})
+		requireTimeField(t, "create_time_entry", te, "started_at")
+		updTeRaw, updTe := decode("update_time_entry", map[string]any{"time_entry_id": teID, "note": timeNote + "_2"})
 		assertAbsent("update_time_entry", updTeRaw, timeNote)
+		if got := requireStringField(t, "update_time_entry", updTe, "id"); got != teID {
+			t.Errorf("update_time_entry id = %q, want %q", got, teID)
+		}
 
 		// Page templates omit body and section guidance while keeping heading/required.
 		const tplBody = "## Scope\nTEMPLATE_GUIDANCE_NEEDLE\n"
 		tplRaw, tpl := decode("save_page_template", map[string]any{"project": "NOVA", "name": "Spec", "body": tplBody})
 		assertAbsent("save_page_template", tplRaw, "TEMPLATE_GUIDANCE_NEEDLE")
-		if tpl["id"] == "" || !strings.Contains(tplRaw, `"heading":"Scope"`) {
-			t.Errorf("save_page_template metadata missing: %s", tplRaw)
+		requireStringField(t, "save_page_template", tpl, "id")
+		if !strings.Contains(tplRaw, `"heading":"Scope"`) {
+			t.Errorf("save_page_template metadata missing heading: %s", tplRaw)
 		}
 
 		// Task and page comments omit body on create and update.
 		const commentBody = "LONG_COMMENT_BODY_NEEDLE"
 		tcRaw, tc := decode("create_task_comment", map[string]any{"task_id": "NOVA-1", "body": commentBody})
 		assertAbsent("create_task_comment", tcRaw, commentBody)
-		if tc["id"] == "" || tc["created_at"] == "" {
-			t.Errorf("create_task_comment metadata missing: %+v", tc)
-		}
-		utRaw, ut := decode("update_task_comment", map[string]any{"comment_id": tc["id"], "body": commentBody + "_EDITED"})
+		tcID := requireStringField(t, "create_task_comment", tc, "id")
+		requireTimeField(t, "create_task_comment", tc, "created_at")
+		requireAbsentKey(t, "create_task_comment", tc, "body")
+		utRaw, ut := decode("update_task_comment", map[string]any{"comment_id": tcID, "body": commentBody + "_EDITED"})
 		assertAbsent("update_task_comment", utRaw, commentBody)
-		if ut["id"] != tc["id"] || ut["edited_at"] == "" {
-			t.Errorf("update_task_comment metadata missing: %+v", ut)
+		if got := requireStringField(t, "update_task_comment", ut, "id"); got != tcID {
+			t.Errorf("update_task_comment id = %q, want %q", got, tcID)
 		}
+		requireTimeField(t, "update_task_comment", ut, "edited_at")
+		requireAbsentKey(t, "update_task_comment", ut, "body")
 		pageID := w.args["page_id"].(string)
 		pcRaw, pc := decode("create_page_comment", map[string]any{"page_id": pageID, "body": commentBody + "_PAGE"})
 		assertAbsent("create_page_comment", pcRaw, commentBody)
-		if pc["id"] == "" || pc["created_at"] == "" {
-			t.Errorf("create_page_comment metadata missing: %+v", pc)
-		}
+		requireStringField(t, "create_page_comment", pc, "id")
+		requireTimeField(t, "create_page_comment", pc, "created_at")
+		requireAbsentKey(t, "create_page_comment", pc, "body")
 
 		// claim_task returns linked page id/title without body; get_task include pages returns body.
 		const pageBody = "LINKED_PAGE_BODY_NEEDLE"
@@ -111,15 +150,21 @@ func TestWriteToolsOmitEchoedText(t *testing.T) {
 			t.Errorf("get_task include pages missing page body: %s", getRaw)
 		}
 
-		// Question note, ask_question withdraw, and decide_plan omit echoed texts.
-		bobID := store.NewID()
-		must(0, w.DB.Q().Insert(ctx, "users", "id, kind, email, name, created_at, updated_at", bobID, "human", "bob@example.com", "Bob", 1, 1))(t)
-		must(0, w.DB.Q().Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at", w.ws, bobID, "member", 1))(t)
-		bob := service.Actor{UserID: bobID, Name: "Bob", Kind: "human", Via: "web"}
+		// Question note, ask_question withdraw, decide_plan, and multi-receiver answers omit echoed texts.
+		addMember := func(name, email string) service.Actor {
+			id := store.NewID()
+			must(0, w.DB.Q().Insert(ctx, "users", "id, kind, email, name, created_at, updated_at", id, "human", email, name, 1, 1))(t)
+			must(0, w.DB.Q().Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at", w.ws, id, "member", 1))(t)
+			return service.Actor{UserID: id, Name: name, Kind: "human", Via: "web"}
+		}
+		bob := addMember("Bob", "bob@example.com")
+		carol := addMember("Carol", "carol@example.com")
 		aliceBot := must(w.CreateAgent(ctx, w.owner, w.ws, "AliceBot"))(t)
 		bobBot := must(w.CreateAgent(ctx, bob, w.ws, "BobBot"))(t)
+		carolBot := must(w.CreateAgent(ctx, carol, w.ws, "CarolBot"))(t)
 		cAlice := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: aliceBot.User.ID, Scopes: []string{"read", "write"}})
 		cBob := connect(t, w.Service, bob, service.APIKeyInput{UserID: bobBot.User.ID, Scopes: []string{"read", "write"}})
+		cCarol := connect(t, w.Service, carol, service.APIKeyInput{UserID: carolBot.User.ID, Scopes: []string{"read", "write"}})
 
 		callFor := func(c client, name string, args map[string]any) (string, map[string]any) {
 			t.Helper()
@@ -142,15 +187,22 @@ func TestWriteToolsOmitEchoedText(t *testing.T) {
 		assertAbsent("ask_question", askRaw, qBody)
 		assertAbsent("ask_question", askRaw, qExpl)
 		assertAbsent("ask_question", askRaw, "Alpha")
-		qID := askOut["question"].(map[string]any)["id"].(string)
+		askQ, _ := askOut["question"].(map[string]any)
+		qID := requireStringField(t, "ask_question question", askQ, "id")
+		requireTimeField(t, "ask_question question", askQ, "at")
 
 		note1Raw, note1 := callFor(cAlice, "answer_question", map[string]any{"question_id": qID, "answer": qNote, "note": true})
 		assertAbsent("answer_question note 1", note1Raw, qBody)
 		assertAbsent("answer_question note 1", note1Raw, qNote)
 		texts1, _ := note1["question"].(map[string]any)["texts"].([]any)
-		if len(texts1) != 1 || texts1[0].(map[string]any)["id"] == "" || texts1[0].(map[string]any)["at"] == "" {
-			t.Errorf("answer_question note 1 texts = %+v", texts1)
+		if len(texts1) != 1 {
+			t.Fatalf("answer_question note 1 texts = %+v, want 1 entry", texts1)
 		}
+		t1 := texts1[0].(map[string]any)
+		t1ID := requireStringField(t, "answer_question note 1 texts[0]", t1, "id")
+		requireTimeField(t, "answer_question note 1 texts[0]", t1, "at")
+		requireAbsentKey(t, "answer_question note 1 texts[0]", t1, "body")
+
 		callFor(cBob, "answer_question", map[string]any{"question_id": qID, "answer": "Alpha"})
 		note2Raw, note2 := callFor(cAlice, "answer_question", map[string]any{"question_id": qID, "answer": qNote2, "note": true})
 		assertAbsent("answer_question note 2", note2Raw, qBody)
@@ -158,28 +210,145 @@ func TestWriteToolsOmitEchoedText(t *testing.T) {
 		assertAbsent("answer_question note 2", note2Raw, qNote2)
 		assertAbsent("answer_question note 2", note2Raw, "Alpha")
 		texts2, _ := note2["question"].(map[string]any)["texts"].([]any)
-		if len(texts2) != 1 || texts2[0].(map[string]any)["id"] == texts1[0].(map[string]any)["id"] {
-			t.Errorf("answer_question note 2 texts = %+v, want only new text", texts2)
+		if len(texts2) != 1 {
+			t.Fatalf("answer_question note 2 texts = %+v, want 1 entry", texts2)
+		}
+		t2 := texts2[0].(map[string]any)
+		t2ID := requireStringField(t, "answer_question note 2 texts[0]", t2, "id")
+		requireTimeField(t, "answer_question note 2 texts[0]", t2, "at")
+		requireAbsentKey(t, "answer_question note 2 texts[0]", t2, "body")
+		if t2ID == t1ID {
+			t.Errorf("answer_question note 2 texts[0].id = %q, want new text ID", t2ID)
 		}
 
 		// ask_question withdraw omits question body.
 		const wBody = "WITHDRAW_BODY_NEEDLE"
 		_, wAsk := callFor(cAlice, "ask_question", map[string]any{"project": "NOVA", "to": "Bob", "question": wBody, "options": []string{"One", "Two"}})
-		wqID := wAsk["question"].(map[string]any)["id"].(string)
-		wdRaw, _ := callFor(cAlice, "ask_question", map[string]any{"question_id": wqID, "withdraw": true})
+		wqID := requireStringField(t, "ask_question withdraw setup", wAsk["question"].(map[string]any), "id")
+		wdRaw, wdOut := callFor(cAlice, "ask_question", map[string]any{"question_id": wqID, "withdraw": true})
 		assertAbsent("ask_question withdraw", wdRaw, wBody)
+		wdQ, _ := wdOut["question"].(map[string]any)
+		if got := requireStringField(t, "ask_question withdraw question", wdQ, "id"); got != wqID {
+			t.Errorf("ask_question withdraw id = %q, want %q", got, wqID)
+		}
+		if wdQ["state"] != "withdrawn" {
+			t.Errorf("ask_question withdraw state = %v, want withdrawn", wdQ["state"])
+		}
 
 		// decide_plan omits plan body and decision note.
 		const planBody = "LONG_PLAN_BODY_NEEDLE"
 		const planNote = "PLAN_DECISION_NOTE_NEEDLE"
 		callFor(cAlice, "claim_task", map[string]any{"task_id": "NOVA-2"})
 		_, pAsk := callFor(cAlice, "ask_question", map[string]any{"task_id": "NOVA-2", "to": "Bob", "plan": planBody})
-		pID := pAsk["plan"].(map[string]any)["id"].(string)
+		pID := requireStringField(t, "ask_question plan", pAsk["plan"].(map[string]any), "id")
 		decRaw, dec := callFor(cBob, "decide_plan", map[string]any{"question_id": pID, "decision": "send_back", "note": planNote})
 		assertAbsent("decide_plan", decRaw, planBody)
 		assertAbsent("decide_plan", decRaw, planNote)
-		if dec["plan"].(map[string]any)["state"] != "sent_back" {
-			t.Errorf("decide_plan state = %+v", dec)
+		decPlan, _ := dec["plan"].(map[string]any)
+		if got := requireStringField(t, "decide_plan plan", decPlan, "id"); got != pID {
+			t.Errorf("decide_plan id = %q, want %q", got, pID)
+		}
+		if decPlan["state"] != "sent_back" {
+			t.Errorf("decide_plan state = %+v, want sent_back", decPlan["state"])
+		}
+
+		// Multi-receiver wait_for=all: ask-back, asker reply by task_id without ask_back, and receiver answers.
+		multiIssue := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Multi receiver test")}))(t)
+		callFor(cAlice, "claim_task", map[string]any{"task_id": multiIssue.Key})
+		const mBody = "MULTI_QUESTION_BODY_NEEDLE"
+		const mAskBack = "MULTI_ASK_BACK_NEEDLE"
+		const mReply = "MULTI_REPLY_BY_TASK_NEEDLE"
+		const mBobAns = "MULTI_BOB_ANSWER_NEEDLE"
+		const mCarolAns = "MULTI_CAROL_ANSWER_NEEDLE"
+		mAskRaw, mAsk := callFor(cAlice, "ask_question", map[string]any{
+			"task_id": multiIssue.Key, "to": []string{"Bob", "Carol"}, "wait_for": "all",
+			"question": mBody, "options": []string{"OptOne", "OptTwo"},
+		})
+		assertAbsent("multi ask_question", mAskRaw, mBody)
+		assertAbsent("multi ask_question", mAskRaw, "OptOne")
+		mQ, _ := mAsk["question"].(map[string]any)
+		mID := requireStringField(t, "multi ask_question", mQ, "id")
+		requireTimeField(t, "multi ask_question", mQ, "at")
+
+		mABRaw, mAB := callFor(cBob, "answer_question", map[string]any{"question_id": mID, "answer": mAskBack, "ask_back": true})
+		assertAbsent("multi ask_back", mABRaw, mBody)
+		assertAbsent("multi ask_back", mABRaw, mAskBack)
+		mABTexts, _ := mAB["question"].(map[string]any)["texts"].([]any)
+		if len(mABTexts) != 1 {
+			t.Fatalf("multi ask_back texts = %+v, want 1 entry", mABTexts)
+		}
+		mABT := mABTexts[0].(map[string]any)
+		mABTID := requireStringField(t, "multi ask_back texts[0]", mABT, "id")
+		requireTimeField(t, "multi ask_back texts[0]", mABT, "at")
+		requireAbsentKey(t, "multi ask_back texts[0]", mABT, "body")
+
+		mRepRaw, mRep := callFor(cAlice, "answer_question", map[string]any{"task_id": multiIssue.Key, "answer": mReply})
+		assertAbsent("multi reply by task_id", mRepRaw, mBody)
+		assertAbsent("multi reply by task_id", mRepRaw, mAskBack)
+		assertAbsent("multi reply by task_id", mRepRaw, mReply)
+		mRepQ, _ := mRep["question"].(map[string]any)
+		mRepTexts, _ := mRepQ["texts"].([]any)
+		if len(mRepTexts) != 1 {
+			t.Fatalf("multi reply by task_id texts = %+v, want 1 entry", mRepTexts)
+		}
+		mRepT := mRepTexts[0].(map[string]any)
+		mRepTID := requireStringField(t, "multi reply by task_id texts[0]", mRepT, "id")
+		requireTimeField(t, "multi reply by task_id texts[0]", mRepT, "at")
+		requireAbsentKey(t, "multi reply by task_id texts[0]", mRepT, "body")
+		if mRepTID == mABTID {
+			t.Errorf("multi reply by task_id texts[0].id = %q, want distinct ID", mRepTID)
+		}
+
+		mBobRaw, mBob := callFor(cBob, "answer_question", map[string]any{"question_id": mID, "answer": mBobAns})
+		assertAbsent("multi bob answer", mBobRaw, mBody)
+		assertAbsent("multi bob answer", mBobRaw, mAskBack)
+		assertAbsent("multi bob answer", mBobRaw, mReply)
+		assertAbsent("multi bob answer", mBobRaw, mBobAns)
+		mBobQ, _ := mBob["question"].(map[string]any)
+		if mBobQ["state"] != "open" {
+			t.Errorf("multi bob answer state = %v, want open", mBobQ["state"])
+		}
+		requireAbsentKey(t, "multi bob answer", mBobQ, "texts")
+		requireAbsentKey(t, "multi bob answer", mBobQ, "answer")
+		bobRecs, _ := mBobQ["receivers"].([]any)
+		if len(bobRecs) != 2 {
+			t.Fatalf("multi bob answer receivers = %+v, want 2", bobRecs)
+		}
+		for i, item := range bobRecs {
+			rec := item.(map[string]any)
+			requireAbsentKey(t, "multi bob answer receiver", rec, "answer")
+			if i == 0 {
+				requireStringField(t, "multi bob answer receivers[0]", rec, "answered_by")
+				requireTimeField(t, "multi bob answer receivers[0]", rec, "answered_at")
+			}
+		}
+
+		mCarolRaw, mCarol := callFor(cCarol, "answer_question", map[string]any{"question_id": mID, "answer": mCarolAns})
+		assertAbsent("multi carol answer", mCarolRaw, mBody)
+		assertAbsent("multi carol answer", mCarolRaw, mAskBack)
+		assertAbsent("multi carol answer", mCarolRaw, mReply)
+		assertAbsent("multi carol answer", mCarolRaw, mCarolAns)
+		mCarolQ, _ := mCarol["question"].(map[string]any)
+		if mCarolQ["state"] != "answered" {
+			t.Errorf("multi carol answer state = %v, want answered", mCarolQ["state"])
+		}
+		requireAbsentKey(t, "multi carol answer", mCarolQ, "texts")
+		requireAbsentKey(t, "multi carol answer", mCarolQ, "answer")
+		requireStringField(t, "multi carol answer", mCarolQ, "answered_by")
+		requireTimeField(t, "multi carol answer", mCarolQ, "answered_at")
+		carolRecs, _ := mCarolQ["receivers"].([]any)
+		if len(carolRecs) != 2 {
+			t.Fatalf("multi carol answer receivers = %+v, want 2", carolRecs)
+		}
+		for _, item := range carolRecs {
+			requireAbsentKey(t, "multi carol answer receiver", item.(map[string]any), "answer")
+		}
+
+		readMultiRaw, _ := callFor(cAlice, "get_task", map[string]any{"question_id": mID})
+		for _, needle := range []string{mAskBack, mReply, mBobAns, mCarolAns} {
+			if !strings.Contains(readMultiRaw, needle) {
+				t.Errorf("get_task(question_id) missing %q: %s", needle, readMultiRaw)
+			}
 		}
 	})
 }
@@ -188,7 +357,7 @@ func TestRunnerWriteToolsOmitEchoedText(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		ctx := t.Context()
 		s, owner := w.Service, w.owner
-		must(s.UpdateProject(ctx, owner, w.p.ID, service.ProjectInput{AgentsRun: ptr(true)}))(t)
+		must(s.UpdateProject(ctx, owner, w.p.ID, service.ProjectInput{AgentsRun: ptr(true), AgentsAnswer: ptr("above")}))(t)
 		lead := must(s.CreateAgent(ctx, owner, w.ws, "Lead"))(t)
 		worker := must(s.CreateAgent(ctx, owner, w.ws, "Worker"))(t)
 		code := must(s.CreateRunnerCode(ctx, owner))(t)
@@ -234,10 +403,12 @@ func TestRunnerWriteToolsOmitEchoedText(t *testing.T) {
 			t.Errorf("message_agent echoed text: %s", msgRaw)
 		}
 		cm := msg["comment"].(map[string]any)
-		createdAt, _ := cm["created_at"].(string)
-		if cm["id"] == "" || cm["issue_id"] != is.ID || !strings.Contains(createdAt, "T") {
-			t.Errorf("message_agent comment = %+v", cm)
+		requireStringField(t, "message_agent comment", cm, "id")
+		if cm["issue_id"] != is.ID {
+			t.Errorf("message_agent comment.issue_id = %v, want %s", cm["issue_id"], is.ID)
 		}
+		requireTimeField(t, "message_agent comment", cm, "created_at")
+		requireAbsentKey(t, "message_agent comment", cm, "body")
 
 		// propose_agent omits instructions and reason.
 		const instr = "PROPOSAL_INSTRUCTIONS_NEEDLE"
@@ -248,10 +419,47 @@ func TestRunnerWriteToolsOmitEchoedText(t *testing.T) {
 		if strings.Contains(propRaw, instr) || strings.Contains(propRaw, reason) {
 			t.Errorf("propose_agent echoed text: %s", propRaw)
 		}
-		propCreated, _ := prop["created_at"].(string)
-		if prop["id"] == "" || prop["state"] != "open" || !strings.Contains(propCreated, "T") {
-			t.Errorf("propose_agent metadata = %+v", prop)
+		requireStringField(t, "propose_agent", prop, "id")
+		if prop["state"] != "open" {
+			t.Errorf("propose_agent state = %v, want open", prop["state"])
 		}
+		requireTimeField(t, "propose_agent", prop, "created_at")
+
+		// answer_question with to_person omits question body and pass-on text.
+		passIssue := must(s.CreateIssue(ctx, owner, w.p.ID, service.IssueInput{Title: ptr("Pass on test"), AssigneeID: &worker.User.ID}))(t)
+		workerPoll := must(s.PollRunner(ctx, ra, service.RunnerPollInput{
+			Instance: "i1", Running: []service.RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, Free: 1,
+		}))(t)
+		if len(workerPoll.Jobs) != 1 {
+			t.Fatalf("expected 1 worker job, got %d", len(workerPoll.Jobs))
+		}
+		workerJob := workerPoll.Jobs[0]
+		must(s.PollRunner(ctx, ra, service.RunnerPollInput{
+			Instance: "i1", Running: []service.RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}, {Job: workerJob.ID, Attempt: workerJob.Attempt}}, Free: 0,
+		}))(t)
+		workerActor := must(s.KeyActor(ctx, workerJob.Key, "mcp", ""))(t)
+		const pqBody = "PASS_ON_QUESTION_BODY_NEEDLE"
+		const passReason = "PASS_ON_REASON_NEEDLE"
+		pq := must(s.AskQuestion(ctx, workerActor, passIssue.ID, service.QuestionInput{Body: pqBody, Options: []string{"Left", "Right"}}))(t)
+		passRaw, passOut := decode("answer_question", map[string]any{
+			"question_id": pq.ID, "to_person": true, "to": owner.UserID, "answer": passReason,
+		})
+		if strings.Contains(passRaw, pqBody) || strings.Contains(passRaw, passReason) {
+			t.Errorf("answer_question to_person echoed text: %s", passRaw)
+		}
+		passQ, _ := passOut["question"].(map[string]any)
+		if got := requireStringField(t, "answer_question to_person", passQ, "id"); got != pq.ID {
+			t.Errorf("answer_question to_person id = %q, want %q", got, pq.ID)
+		}
+		requireTimeField(t, "answer_question to_person", passQ, "at")
+		if passQ["state"] != "open" || passQ["for_person"] != true {
+			t.Errorf("answer_question to_person state/for_person = %+v", passQ)
+		}
+		requireStringField(t, "answer_question to_person", passQ, "for")
+		requireStringField(t, "answer_question to_person", passQ, "passed_on_by")
+		requireAbsentKey(t, "answer_question to_person", passQ, "texts")
+		requireAbsentKey(t, "answer_question to_person", passQ, "answer")
+		must(0, s.RunnerEnd(ctx, ra, workerJob.ID, service.RunnerEndInput{Attempt: workerJob.Attempt, Outcome: "done"}))(t)
 
 		// review_task omits findings on a review job.
 		must(s.UpdateProject(ctx, owner, w.p.ID, service.ProjectInput{AgentsReviewerID: &lead.User.ID}))(t)
@@ -300,9 +508,10 @@ func TestRunnerWriteToolsOmitEchoedText(t *testing.T) {
 		}
 		var revOut map[string]any
 		must(0, json.Unmarshal([]byte(revRaw), &revOut))(t)
-		revCreated, _ := revOut["created_at"].(string)
-		if revOut["id"] == "" || revOut["verdict"] != "changes" || !strings.Contains(revCreated, "T") {
-			t.Errorf("review_task metadata = %+v", revOut)
+		requireStringField(t, "review_task", revOut, "id")
+		if revOut["verdict"] != "changes" {
+			t.Errorf("review_task verdict = %v, want changes", revOut["verdict"])
 		}
+		requireTimeField(t, "review_task", revOut, "created_at")
 	})
 }

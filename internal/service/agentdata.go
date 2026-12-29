@@ -198,7 +198,9 @@ type Question struct {
 	CreatedAt     int64              `db:"created_at" json:"created_at"`
 	ClosedAt      *int64             `db:"closed_at" json:"closed_at"`
 	Texts         []QuestionText     `db:"-" json:"texts"`
-	Delivery      *QuestionDelivery  `db:"-" json:"delivery,omitempty"`
+	// AddedText is the follow-up or note appended by this write, if any.
+	AddedText *QuestionText     `db:"-" json:"-"`
+	Delivery  *QuestionDelivery `db:"-" json:"delivery,omitempty"`
 }
 
 const questionColumns = "id, issue_id, project_id, kind, asked_by, imported_name, body, explanation, options, state, answer, approved, answered_by, answered_name, comment_id, for_person, passed_on_by, to_user, wait_for, holds, waits_for_asker, seen_at, seen_by, closed_reason, asked_talk, created_at, closed_at"

@@ -182,9 +182,9 @@ const (
 )
 
 // writtenQuestionView returns question metadata after a write without echoing
-// text the caller sent or already has. When lastText is true, only the ID and
-// time of the newest appended text are included.
-func writtenQuestionView(people map[string]string, x service.Question, lastText bool) *question {
+// text the caller sent or already has. When added is non-nil, only the ID and
+// time of that appended text are included.
+func writtenQuestionView(people map[string]string, x service.Question, added *service.QuestionText) *question {
 	v := &question{
 		ID:            x.ID,
 		ProjectID:     deref(x.ProjectID),
@@ -215,9 +215,8 @@ func writtenQuestionView(people map[string]string, x service.Question, lastText 
 	} else {
 		v.Delivery = deliveryView(x.Delivery)
 	}
-	if lastText && len(x.Texts) > 0 {
-		qt := x.Texts[len(x.Texts)-1]
-		v.Texts = []questionText{{ID: qt.ID, At: at(qt.CreatedAt)}}
+	if added != nil {
+		v.Texts = []questionText{{ID: added.ID, At: at(added.CreatedAt)}}
 	}
 	if x.State == "answered" {
 		v.AnsweredBy, v.AnsweredAt = credited(people, x.AnsweredBy, x.AnsweredName), atPtr(x.ClosedAt)
@@ -424,7 +423,7 @@ func (t *toolset) asking() {
 				if err != nil {
 					return nil, err
 				}
-				return asked{Question: writtenQuestionView(people, x, false)}, nil
+				return asked{Question: writtenQuestionView(people, x, nil)}, nil
 			}
 			var (
 				x     service.Question
@@ -480,7 +479,7 @@ func (t *toolset) asking() {
 			if x.WaitFor == "all" && len(x.Receivers) > 0 {
 				next += " " + waitForAllNext
 			}
-			return asked{Question: writtenQuestionView(people, x, false), Next: next}, nil
+			return asked{Question: writtenQuestionView(people, x, nil), Next: next}, nil
 		})
 	type ans struct {
 		TaskID     string `json:"task_id,omitempty" jsonschema:"key/ID"`
@@ -499,13 +498,11 @@ func (t *toolset) asking() {
 				p   service.Project
 				err error
 			)
-			prevTexts := -1
 			if in.QuestionID != "" {
 				q, qErr := c.s.Question(ctx, c.a, in.QuestionID)
 				if qErr != nil {
 					return nil, qErr
 				}
-				prevTexts = len(q.Texts)
 				p, err = c.questionProject(ctx, q)
 				if err != nil {
 					return nil, err
@@ -541,8 +538,7 @@ func (t *toolset) asking() {
 			if err != nil {
 				return nil, err
 			}
-			addedText := in.Note || in.AskBack || (prevTexts >= 0 && len(x.Texts) > prevTexts) || (prevTexts < 0 && x.State == "open" && !in.ToPerson && len(x.Receivers) == 0)
-			return asked{Question: writtenQuestionView(people, x, addedText)}, nil
+			return asked{Question: writtenQuestionView(people, x, x.AddedText)}, nil
 		})
 	type planDec struct {
 		TaskID     string `json:"task_id,omitempty" jsonschema:"key/ID"`
