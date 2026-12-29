@@ -341,7 +341,7 @@ func (t *toolset) directory() {
 		Project   string `json:"project" jsonschema:"key/name/ID"`
 		Workspace string `json:"workspace,omitempty"`
 	}
-	add(t, "get_project", reads, "Project details: for_agents, statuses, transitions, types, fields, members, sprints, releases.",
+	add(t, "get_project", reads, "Project: for_agents, statuses, transitions, types, fields, members, sprints, releases.",
 		func(ctx context.Context, c *call, in get) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -358,7 +358,7 @@ func (t *toolset) directory() {
 		Name        string  `json:"name"`
 		Key         *string `json:"key,omitempty" jsonschema:"2-10 alnum; auto"`
 		Description *string `json:"description,omitempty"`
-		Icon        *string `json:"icon,omitempty" jsonschema:"icon name"`
+		Icon        *string `json:"icon,omitempty" jsonschema:"icon"`
 	}
 	add(t, "create_project", adds, "Create a project (only when asked).",
 		func(ctx context.Context, c *call, in create) (any, error) {
@@ -409,9 +409,9 @@ func (t *toolset) directory() {
 	type label struct {
 		inWorkspace
 		Name  string  `json:"name"`
-		Color *string `json:"color,omitempty" jsonschema:"color name"`
+		Color *string `json:"color,omitempty" jsonschema:"color"`
 	}
-	add(t, "create_label", adds, "Create workspace label.",
+	add(t, "create_label", adds, "Create label.",
 		func(ctx context.Context, c *call, in label) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
@@ -441,7 +441,7 @@ func (t *toolset) directory() {
 		inWorkspace
 		Label string `json:"label" jsonschema:"name/ID"`
 	}
-	add(t, "delete_label", deletes, "Delete workspace label from all tasks/pages (use detach_label_from_task for one).",
+	add(t, "delete_label", deletes, "Delete label from all tasks/pages (one: detach_label_from_task).",
 		func(ctx context.Context, c *call, in dropLabel) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
