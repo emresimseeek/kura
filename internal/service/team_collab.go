@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -930,6 +931,268 @@ func (s *Service) notifyMessageLimit(ctx context.Context, q *store.Q, p Project,
 	return s.record(ctx, q, systemActor, e)
 }
 
+func messageLimitNextAt(ctx context.Context, q *store.Q, issueID string, now, windowMs int64, limit int) (int64, error) {
+	var oldest int64
+	if err := q.Get(ctx, &oldest, `SELECT created_at FROM comments
+		WHERE issue_id = ? AND agent_message = TRUE AND created_at >= ?
+		ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?`, issueID, now-windowMs, limit-1); store.NotFound(err) {
+		oldest = now
+	} else if err != nil {
+		return 0, err
+	}
+	return ((oldest+windowMs)/1000 + 1) * 1000, nil
+}
+
+func messageLimitWaitHelp(cause string, sameOwner bool) string {
+	switch cause {
+	case waitCauseDayLimit:
+		if sameOwner {
+			return "Wait until it resets, or raise the daily token limit in agent settings."
+		}
+		return "Wait until it resets, or ask the agent's owner."
+	case waitCauseMonthLimit:
+		if sameOwner {
+			return "Wait until it resets, or raise the project's monthly token limit."
+		}
+		return "Wait until it resets, or ask a project manager."
+	case waitCauseLimit:
+		if sameOwner {
+			return "Wait until the limit resets, or configure a fallback program."
+		}
+		return "Wait until the limit resets, or ask the agent's owner."
+	case waitCauseSignedOut:
+		if sameOwner {
+			return "Sign in again on the runner."
+		}
+		return "Ask the agent's owner to sign in again on the runner."
+	case waitCauseProgramMissing:
+		if sameOwner {
+			return "Install the program on the runner."
+		}
+		return "Ask the agent's owner to install the program on the runner."
+	case waitCauseSandbox:
+		if sameOwner {
+			return "Check the sandbox setup on the runner."
+		}
+		return "Ask the agent's owner to check the runner sandbox."
+	default:
+		return ""
+	}
+}
+
+func messageWaitingJobNote(j AgentJob, sameOwner bool) string {
+	detail := ""
+	if sameOwner {
+		detail = strings.TrimRight(strings.Join(strings.Fields(j.Detail), " "), ".")
+	}
+	switch j.WaitCause {
+	case waitCauseRunnerDeleted:
+		if sameOwner {
+			return "Queued; the open job is waiting because the runner was deleted. Assign another runner to this agent in agent settings and retry the job."
+		}
+		return "Queued; the open job is waiting because the runner was deleted. Ask the agent's owner to assign another runner and retry the job."
+	case waitCauseRunnerGone:
+		if sameOwner {
+			return "Queued; the open job is waiting because the runner has not been seen for 24 hours. Start or reconnect the runner, or assign another runner and retry the job."
+		}
+		return "Queued; the open job is waiting because the runner has not been seen for 24 hours. Ask the agent's owner to reconnect it or assign another runner and retry the job."
+	case waitCausePermissions:
+		if sameOwner {
+			if detail != "" {
+				cause := strings.TrimSuffix(detail, ". Approve it in GitHub settings")
+				return fmt.Sprintf("Queued; the open job is waiting: %s. Approve the missing permissions in GitHub settings and retry the job.", cutRunes(cause, 200))
+			}
+			return "Queued; the open job is waiting because GitHub App permissions are missing. Approve the missing permissions in GitHub settings and retry the job."
+		}
+		return "Queued; the open job is waiting because GitHub App permissions are missing. Ask a project manager or GitHub App administrator to approve them and retry the job."
+	case waitCauseLeak:
+		if sameOwner {
+			if detail != "" {
+				return fmt.Sprintf("Queued; the open job is waiting: %s. Remove the secret or allow the path in project settings, then retry the job.", cutRunes(detail, 200))
+			}
+			return "Queued; the open job is waiting because a commit was blocked by the secret guard. Remove the secret or allow the path in project settings, then retry the job."
+		}
+		return "Queued; the open job is waiting because a commit was blocked by the secret guard. Ask the agent's owner or a project manager to resolve it, then retry the job."
+	case waitCauseRepo:
+		return "Queued; the open job is waiting because no repository is chosen for this issue. Choose a repository on the issue (or set no repository) and retry the job."
+	default:
+		return "Queued; the open job is waiting. Resolve what holds it or retry the job, or ask the agent's owner to check it."
+	}
+}
+
+func (s *Service) messageJobWaitNote(ctx context.Context, q *store.Q, p Project, j AgentJob, recvMain, callerOwner, waitDetail string, nowMs int64) (string, error) {
+	recvOwner, err := agentOwner(ctx, q, recvMain)
+	if err != nil {
+		return "", err
+	}
+	sameOwner := callerOwner != "" && callerOwner == recvOwner
+	if j.State == jobWaiting {
+		return messageWaitingJobNote(j, sameOwner), nil
+	}
+	if j.State == jobRunning || (j.State == jobQueued && j.HandedAt != nil) {
+		if j.RunnerID != nil {
+			var r struct {
+				UserID     string `db:"user_id"`
+				Name       string `db:"name"`
+				PausedAt   *int64 `db:"paused_at"`
+				LastSeenAt *int64 `db:"last_seen_at"`
+			}
+			if rErr := q.Get(ctx, &r, `SELECT user_id, name, paused_at, last_seen_at FROM runners WHERE id = ?`, *j.RunnerID); store.NotFound(rErr) {
+				return "Queued; the job's runner is unavailable. Ask the agent's owner to check it, or stop and retry the job.", nil
+			} else if rErr != nil {
+				return "", rErr
+			} else if runnerAwayForTalkWait(r.PausedAt, r.LastSeenAt, j.State == jobRunning, nowMs) {
+				sameOwner = callerOwner != "" && callerOwner == r.UserID
+				if r.PausedAt != nil && j.State != jobRunning {
+					if sameOwner {
+						return fmt.Sprintf("Queued; runner %s is paused. Resume the runner so the job can continue.", cmp.Or(r.Name, "runner")), nil
+					}
+					return "Queued; the runner is paused. Ask its owner to resume it so the job can continue.", nil
+				}
+				if sameOwner {
+					return fmt.Sprintf("Queued; runner %s is away. Start or reconnect the runner, or stop and retry the job.", cmp.Or(r.Name, "runner")), nil
+				}
+				return "Queued; the runner is away. Ask its owner to start or reconnect it, or stop and retry the job.", nil
+			}
+		}
+		return "", nil
+	}
+
+	if paused, pErr := isPaused(ctx, q, recvMain); pErr != nil {
+		return "", pErr
+	} else if paused {
+		return "Queued; receiver is paused. Ask the agent's owner to unpause it in agent settings so the job can start.", nil
+	}
+	if !p.AgentsRun {
+		return "Queued; agents are turned off for this project. Enable agents_run in project settings, or ask a project manager.", nil
+	}
+	setup, owner, okSetup, err := hasRunnerSetup(ctx, q, recvMain, p)
+	if err != nil {
+		return "", err
+	}
+	if !okSetup || setup.RunnerID == nil {
+		return "Queued; receiver has no active runner setup. Enable the agent and assign a runner in agent settings so the job can start.", nil
+	}
+	if j.RunnerID == nil {
+		return "Queued; the receiver's runner is unavailable. Ask its owner to check the runner setup in agent settings.", nil
+	}
+	var r struct {
+		UserID        string `db:"user_id"`
+		Name          string `db:"name"`
+		PausedAt      *int64 `db:"paused_at"`
+		LastSeenAt    *int64 `db:"last_seen_at"`
+		QuietHoursRaw string `db:"quiet_hours"`
+		MaxJobs       int64  `db:"max_jobs"`
+		OwnerTimeZone string `db:"time_zone"`
+	}
+	if rErr := q.Get(ctx, &r, `SELECT r.user_id, r.name, r.paused_at, r.last_seen_at, r.quiet_hours, r.max_jobs, u.time_zone
+		FROM runners r JOIN users u ON u.id = r.user_id WHERE r.id = ?`, *j.RunnerID); store.NotFound(rErr) || (rErr == nil && r.UserID != owner) {
+		return "Queued; the receiver's runner is unavailable. Ask its owner to check the runner setup in agent settings.", nil
+	} else if rErr != nil {
+		return "", rErr
+	}
+	sameOwner = callerOwner != "" && callerOwner == r.UserID
+	rName := cmp.Or(r.Name, "runner")
+	if r.PausedAt != nil {
+		if sameOwner {
+			return fmt.Sprintf("Queued; runner %s is paused. Resume the runner so the job can start.", rName), nil
+		}
+		return "Queued; the runner is paused. Ask its owner to resume it so the job can start.", nil
+	}
+	if r.LastSeenAt == nil || nowMs-*r.LastSeenAt > runnerOnlineWindow.Milliseconds() {
+		if sameOwner {
+			return fmt.Sprintf("Queued; runner %s is away. Start or reconnect the runner so the job can start.", rName), nil
+		}
+		return "Queued; the runner is away. Ask its owner to start or reconnect it so the job can start.", nil
+	}
+	zone := location(r.OwnerTimeZone)
+	if quiet, quietEnd := inQuietHours(fromJSON[QuietHours](r.QuietHoursRaw), zone, time.UnixMilli(nowMs)); quiet {
+		if sameOwner {
+			return fmt.Sprintf("Queued; quiet hours on runner %s (until %s). It starts when quiet hours end, or change quiet hours in runner settings.", rName, time.UnixMilli(quietEnd).In(zone).Format("15:04")), nil
+		}
+		return "Queued; the runner has quiet hours. It starts when quiet hours end.", nil
+	}
+	if waitDetail == "" && j.IssueID != nil {
+		waitDetail, err = jobWaitReasonFor(ctx, q, j.ID, *j.IssueID, "", recvMain, j.Reason, j.IgnoresBlockers)
+		if err != nil {
+			return "", err
+		}
+	}
+	if waitDetail == "" && oneOf(j.Detail, waitOldRunner, waitNeutralBranchRunner) {
+		waitDetail = j.Detail
+	}
+	switch waitDetail {
+	case waitBacklog:
+		return "Queued; waits because the issue is in backlog. Move the issue out of backlog so the job can start.", nil
+	case waitIssueBusy:
+		return "Queued; waits because another job is running on this issue. It starts once that job finishes.", nil
+	case waitProjectLimit:
+		if sameOwner {
+			return "Queued; waits because the project's concurrent-agent limit is reached. It starts when another job finishes, or raise agents_at_once in project settings.", nil
+		}
+		return "Queued; waits because the project's concurrent-agent limit is reached. It starts when another job finishes.", nil
+	case waitBlocker:
+		return "Queued; waits for an open blocker. Resolve or unlink the blocker, or wait for its pull requests to merge.", nil
+	case waitOldRunner:
+		if sameOwner {
+			return fmt.Sprintf("Queued; runner %s needs Kura 2.2 or newer for this job. Update the runner so the job can start.", rName), nil
+		}
+		return "Queued; the runner needs a Kura update for this job. Ask its owner to update it.", nil
+	case waitNeutralBranchRunner:
+		if sameOwner {
+			return fmt.Sprintf("Queued; runner %s needs Kura 2.3 or newer for a neutral branch in a public repository. Update the runner so the job can start.", rName), nil
+		}
+		return "Queued; the runner needs a Kura update for this job. Ask its owner to update it.", nil
+	}
+	lw, lwOwner, lwErr := resolveAgentLimitWait(ctx, q, p, recvMain, nowMs, 0, j, true)
+	if lwErr != nil {
+		return "", lwErr
+	}
+	if lw != nil {
+		limSameOwner := callerOwner != "" && callerOwner == lwOwner
+		note := "Queued; " + formatLimitWaitNote(*lw, limSameOwner)
+		if help := messageLimitWaitHelp(lw.Cause, limSameOwner); help != "" {
+			note += " " + help
+		}
+		return note, nil
+	}
+	if err := applyTeamNodeOverrides(ctx, q, p.ID, recvMain, &setup); err != nil {
+		return "", err
+	}
+	if setup.AtOnce > 0 {
+		var agentActive int64
+		if err := q.Get(ctx, &agentActive, `SELECT COUNT(*) FROM agent_jobs
+			WHERE agent_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
+				OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance)))`, recvMain, j.ID); err != nil {
+			return "", err
+		}
+		if agentActive >= setup.AtOnce {
+			if sameOwner {
+				return fmt.Sprintf("Queued; agent is busy (%d of %d jobs running). It starts when one finishes, or raise at_once in agent settings.", agentActive, setup.AtOnce), nil
+			}
+			return "Queued; agent is busy with other jobs. It starts when one finishes.", nil
+		}
+	}
+	if r.MaxJobs > 0 {
+		var runnerActive int64
+		if err := q.Get(ctx, &runnerActive, `SELECT COUNT(*) FROM agent_jobs
+			WHERE runner_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
+				OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance)))`, *j.RunnerID, j.ID); err != nil {
+			return "", err
+		}
+		if runnerActive >= r.MaxJobs {
+			if sameOwner {
+				return fmt.Sprintf("Queued; runner %s is full (%d of %d jobs running). It starts when one finishes, or raise max_jobs in runner settings.", rName, runnerActive, r.MaxJobs), nil
+			}
+			return "Queued; the runner is full. It starts when another job finishes.", nil
+		}
+	}
+	if j.NotBefore != nil && *j.NotBefore > nowMs {
+		return fmt.Sprintf("Queued; delayed until %s. It starts then.", formatLimitWaitResume(*j.NotBefore, "")), nil
+	}
+	return "", nil
+}
+
 // MessageAgent stores a marked inter-agent comment on the receiver's issue and delivers it
 // as an input to the receiver's open job (or starts a queued job with reason agent_message).
 func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInput) (MessageAgentResult, error) {
@@ -1041,18 +1304,34 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			is.ID, now-(24*time.Hour).Milliseconds()); err != nil {
 			return err
 		}
-		if hourCount >= agentMsgMaxPerHour {
-			if err := s.notifyMessageLimit(ctx, q, acc.Project, is, recvMain, callerMain, now, time.Hour.Milliseconds(), "20 per hour"); err != nil {
+		if hourCount >= agentMsgMaxPerHour || dayCount >= agentMsgMaxPerDay {
+			var (
+				hitLabel  string
+				hitWindow int64
+				hitNext   int64
+			)
+			if hourCount >= agentMsgMaxPerHour {
+				nextAt, nErr := messageLimitNextAt(ctx, q, is.ID, now, time.Hour.Milliseconds(), agentMsgMaxPerHour)
+				if nErr != nil {
+					return nErr
+				}
+				hitLabel, hitWindow, hitNext = "20 per hour", time.Hour.Milliseconds(), nextAt
+			}
+			if dayCount >= agentMsgMaxPerDay {
+				nextAt, nErr := messageLimitNextAt(ctx, q, is.ID, now, (24 * time.Hour).Milliseconds(), agentMsgMaxPerDay)
+				if nErr != nil {
+					return nErr
+				}
+				if hitLabel == "" || nextAt >= hitNext {
+					hitLabel, hitWindow, hitNext = "60 per day", (24 * time.Hour).Milliseconds(), nextAt
+				}
+			}
+			if err := s.notifyMessageLimit(ctx, q, acc.Project, is, recvMain, callerMain, now, hitWindow, hitLabel); err != nil {
 				return err
 			}
-			limitErr = fail(http.StatusTooManyRequests, "limit_reached", "Message limit reached for this issue (20 per hour)")
-			return nil
-		}
-		if dayCount >= agentMsgMaxPerDay {
-			if err := s.notifyMessageLimit(ctx, q, acc.Project, is, recvMain, callerMain, now, (24 * time.Hour).Milliseconds(), "60 per day"); err != nil {
-				return err
-			}
-			limitErr = fail(http.StatusTooManyRequests, "limit_reached", "Message limit reached for this issue (60 per day)")
+			limitErr = fail(http.StatusTooManyRequests, "limit_reached",
+				fmt.Sprintf("Message limit reached for this issue (%s). Next message allowed at %s, or use another issue for the same work.",
+					hitLabel, time.UnixMilli(hitNext).UTC().Format(time.RFC3339)))
 			return nil
 		}
 
@@ -1176,16 +1455,9 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			}
 			return nil
 		}
-		limitNote := func(sample AgentJob) (string, error) {
-			lw, lwOwner, lwErr := resolveAgentLimitWait(ctx, q, acc.Project, recvMain, now, 0, sample, true)
-			if lwErr != nil || lw == nil {
-				return "", lwErr
-			}
-			callerOwner, coErr := agentOwner(ctx, q, a.UserID)
-			if coErr != nil {
-				return "", coErr
-			}
-			return "Queued; " + formatLimitWaitNote(*lw, callerOwner == lwOwner), nil
+		callerOwner, coErr := agentOwner(ctx, q, callerMain)
+		if coErr != nil {
+			return coErr
 		}
 		var open []AgentJob
 		if err := q.Select(ctx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, recvMain, is.ID); err != nil {
@@ -1200,7 +1472,14 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			if err := s.publishJobTarget(ctx, q, open[0].ID, open[0].IssueID, open[0].TalkID, acc.Project.ID, "job.changed", nil); err != nil {
 				return err
 			}
-			if !isWaitDetailText(open[0].Detail) {
+			if open[0].State == jobQueued && open[0].HandedAt == nil && open[0].Detail == waitBlocker {
+				if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
+					return err
+				}
+				if open[0], err = loadJob(ctx, q, open[0].ID); err != nil {
+					return err
+				}
+			} else if !isWaitDetailText(open[0].Detail) {
 				s.wakeRunners(q, deref(open[0].RunnerID))
 			}
 			noAnswer := ""
@@ -1230,13 +1509,11 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 				return err
 			}
 			out.JobID, out.Queued = open[0].ID, true
-			if open[0].State == jobQueued && open[0].HandedAt == nil {
-				note, nErr := limitNote(open[0])
-				if nErr != nil {
-					return nErr
-				}
-				out.Note = note
+			note, nErr := s.messageJobWaitNote(ctx, q, acc.Project, open[0], recvMain, callerOwner, "", now)
+			if nErr != nil {
+				return nErr
 			}
+			out.Note = note
 			return nil
 		}
 
@@ -1245,13 +1522,17 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			return err
 		}
 		if !okSetup || setup.RunnerID == nil {
-			out.Note = "Comment saved; receiver has no active runner setup"
+			if !acc.Project.AgentsRun {
+				out.Note = "Comment saved; agents are turned off for this project. Enable agents_run in project settings, or ask a project manager."
+			} else {
+				out.Note = "Comment saved; receiver has no active runner setup. Enable the agent and assign a runner in agent settings, or message another active agent."
+			}
 			return recordWaiter(nil, nil, talkNoAnswerNoRunner)
 		}
 		if paused, err := isPaused(ctx, q, recvMain); err != nil {
 			return err
 		} else if paused {
-			out.Note = "Comment saved; receiver is paused"
+			out.Note = "Comment saved; receiver is paused. Ask the agent's owner to unpause it in agent settings, or message another active agent."
 			return recordWaiter(nil, nil, talkNoAnswerPaused)
 		}
 		var runnerRow struct {
@@ -1260,19 +1541,19 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			LastSeenAt *int64 `db:"last_seen_at"`
 		}
 		if err := q.Get(ctx, &runnerRow, `SELECT user_id, paused_at, last_seen_at FROM runners WHERE id = ?`, *setup.RunnerID); store.NotFound(err) {
-			out.Note = "Comment saved; receiver runner is unavailable"
+			out.Note = "Comment saved; receiver runner is unavailable. Ask the agent's owner to pair a runner and assign it in agent settings, or message another active agent."
 			return recordWaiter(nil, nil, talkNoAnswerNoRunner)
 		} else if err != nil {
 			return err
 		}
 		if runnerRow.Owner != owner {
-			out.Note = "Comment saved; receiver runner owner mismatch"
+			out.Note = "Comment saved; receiver runner owner mismatch. Ask the agent's owner to assign one of their own runners in agent settings, or message another active agent."
 			return recordWaiter(nil, nil, talkNoAnswerNoRunner)
 		}
 		if lvl, err := agentProjectLevel(ctx, q, recvMain, acc.Project.ID); err != nil {
 			return err
 		} else if lvl < canWrite {
-			out.Note = "Comment saved; receiver cannot write in this project"
+			out.Note = "Comment saved; receiver cannot write in this project. Ask a project manager to grant write access, or message another active agent."
 			return recordWaiter(nil, nil, talkNoAnswerNoRunner)
 		}
 
@@ -1316,7 +1597,10 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			return err
 		}
 		out.JobID, out.Queued = jobID, true
-		note, nErr := limitNote(AgentJob{})
+		note, nErr := s.messageJobWaitNote(ctx, q, acc.Project, AgentJob{
+			ID: jobID, IssueID: &is.ID, RunnerID: setup.RunnerID, Program: setup.Program,
+			Reason: "agent_message", State: jobQueued, Detail: waitDetail,
+		}, recvMain, callerOwner, waitDetail, now)
 		if nErr != nil {
 			return nErr
 		}
