@@ -3403,18 +3403,7 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 								AND inp.kind IN (`+noBlockerInputKindsSQL+`))
 						OR NOT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
 							WHERE l.target_id = j.issue_id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL
-								AND NOT (
-									NOT EXISTS (SELECT 1 FROM git_changes gc
-										WHERE gc.number IS NOT NULL AND gc.state IN ('open', 'draft')
-											AND (EXISTS (SELECT 1 FROM git_change_issues ci WHERE ci.change_id = gc.id AND ci.issue_id = b.id AND ci.moves AND NOT ci.removed)
-												OR (EXISTS (SELECT 1 FROM agent_pulls ap WHERE ap.repo_id = gc.repo_id AND ap.pr_number = gc.number AND ap.issue_id = b.id)
-													AND NOT EXISTS (SELECT 1 FROM git_change_issues ci WHERE ci.change_id = gc.id AND ci.issue_id = b.id AND ci.removed))))
-									AND EXISTS (SELECT 1 FROM git_changes gc
-										WHERE gc.number IS NOT NULL AND gc.state = 'merged'
-											AND (EXISTS (SELECT 1 FROM git_change_issues ci WHERE ci.change_id = gc.id AND ci.issue_id = b.id AND ci.moves AND NOT ci.removed)
-												OR (EXISTS (SELECT 1 FROM agent_pulls ap WHERE ap.repo_id = gc.repo_id AND ap.pr_number = gc.number AND ap.issue_id = b.id)
-													AND NOT EXISTS (SELECT 1 FROM git_change_issues ci WHERE ci.change_id = gc.id AND ci.issue_id = b.id AND ci.removed))))
-								))
+								AND `+holdingBlockerSQL("b.id")+`)
 						OR EXISTS (SELECT 1 FROM projects sp WHERE sp.id = j.project_id AND sp.agents_stack))
 					AND NOT EXISTS (SELECT 1 FROM agent_jobs o
 						WHERE o.issue_id = j.issue_id AND o.id <> j.id
