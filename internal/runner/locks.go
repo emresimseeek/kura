@@ -89,6 +89,10 @@ func repoUseLockPath(stateDir, repoName string) string {
 	return filepath.Join(locksDir(stateDir), "repo-use-"+repo.LockKeyHash(repoName)+".lock")
 }
 
+func repoGCLockPath(stateDir, repoName string) string {
+	return filepath.Join(locksDir(stateDir), "repo-gc-"+repo.LockKeyHash(repoName)+".lock")
+}
+
 func projLockPath(stateDir, projID string) string {
 	return filepath.Join(locksDir(stateDir), "proj-"+repo.LockKeyHash(projID)+".lock")
 }
