@@ -177,11 +177,13 @@ func lacksNeutralBranch(name string) bool {
 	return ok && len(v.pre) == 0 && slices.Compare(v.numbers, []int64{2, 3}) < 0
 }
 
-// lacksReviewCommit tells whether a runner is a released version before 2.5.10, which
-// ignores review_head_sha and would check out the wrong branch for a pull request Kura did not create.
+// lacksReviewCommit tells whether a runner is a released version before
+// reviewCommitRunnerVersion, which ignores review_head_sha and would check out
+// the wrong branch for a pull request Kura did not create.
 func lacksReviewCommit(name string) bool {
 	v, ok := parseVersion(name)
-	return ok && len(v.pre) == 0 && slices.Compare(v.numbers, []int64{2, 5, 10}) < 0
+	need, needOK := parseVersion(reviewCommitRunnerVersion)
+	return ok && needOK && len(v.pre) == 0 && v.compare(need) < 0
 }
 
 // oldRunnerWait says why a job cannot run on a runner before 2.2, or nothing when it can.
