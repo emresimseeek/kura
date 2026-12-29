@@ -189,6 +189,99 @@ func TestLeadWatchWaitingWorkAndExclusions(t *testing.T) {
 	})
 }
 
+func TestLeadWatchWaitingMergedBlockers(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("LeadMergeBox", worksForMembers)
+		f.poll("inst-lead-merge", nil, 1)
+
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID,
+		}))(t)
+		mkWorker := func(name string) Actor {
+			ag := e.runnerAgent(e.owner, name)
+			must(e.SetAgentSetup(ctx, e.owner, ag.UserID, AgentSetupInput{
+				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+			}))(t)
+			must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+				Role: "Coder", AgentID: ag.UserID, ParentID: &leadNode.ID,
+			}))(t)
+			return ag
+		}
+		_ = mkWorker("FreeOne")
+		busy := mkWorker("BusyBot")
+
+		nowMs := f.now.UnixMilli()
+		runIs := e.issue("Running task", IssueInput{AssigneeID: &busy.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, runIs.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, created_at, started_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, '', 'feat/run', ?, ?)`,
+			"job-busy-run", busy.UserID, runIs.ID, e.p.ID, f.runner.ID, nowMs, nowMs)
+
+		e.sql(`INSERT INTO git_repos (id, workspace_id, external_id, name, default_branch, next_read_at, created_at)
+			VALUES ('repo-lw-block', ?, 321, 'nova-works/lw', 'main', 0, ?)`, e.ws.ID, nowMs)
+		addBlocker := func(title, prID string, prNum int64, state string) Issue {
+			b := e.issue(title, IssueInput{})
+			var mergedAt any
+			if state == "merged" {
+				mergedAt = nowMs
+			}
+			e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, merged_at, changed_at, created_at)
+				VALUES (?, 'repo-lw-block', ?, ?, ?, 'alice', FALSE, FALSE, FALSE, ?, 'main', 'abc1234', ?, ?, ?, ?)`,
+				prID, prNum, title, fmt.Sprintf("https://github.com/nova-works/lw/pull/%d", prNum),
+				fmt.Sprintf("feat/lw-%d", prNum), state, mergedAt, nowMs, nowMs)
+			e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, created_at)
+				VALUES (?, ?, 'hand', TRUE, ?)`, prID, b.ID, nowMs)
+			return b.Issue
+		}
+
+		// Queued jobs behind BusyBot: one with a merged blocker PR (shown), one with an open blocker PR (hidden).
+		qMergedBlocker := addBlocker("Queued merged blocker", "ch-lw-q-merged", 11, "merged")
+		qOpenBlocker := addBlocker("Queued open blocker", "ch-lw-q-open", 12, "open")
+		qShown := e.issue("Queued behind merged blocker", IssueInput{AssigneeID: &busy.UserID})
+		qHidden := e.issue("Queued behind open blocker", IssueInput{AssigneeID: &busy.UserID})
+		must(e.LinkIssue(ctx, e.owner, qMergedBlocker.ID, "blocks", qShown.ID))(t)
+		must(e.LinkIssue(ctx, e.owner, qOpenBlocker.ID, "blocks", qHidden.ID))(t)
+		for i, is := range []Issue{qShown.Issue, qHidden.Issue} {
+			e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, is.ID)
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+				VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, '', ?)`,
+				fmt.Sprintf("job-lw-q-%d", i), busy.UserID, is.ID, e.p.ID, f.runner.ID, nowMs+int64(i))
+		}
+
+		// Unassigned backlog issues created by a job: one with a merged blocker PR (shown), one with an open blocker PR (hidden).
+		bMergedBlocker := addBlocker("Backlog merged blocker", "ch-lw-b-merged", 13, "merged")
+		bOpenBlocker := addBlocker("Backlog open blocker", "ch-lw-b-open", 14, "open")
+		bShown := e.issue("Backlog behind merged blocker", IssueInput{StatusID: ptr(e.p.status("Backlog"))})
+		bHidden := e.issue("Backlog behind open blocker", IssueInput{StatusID: ptr(e.p.status("Backlog"))})
+		must(e.LinkIssue(ctx, e.owner, bMergedBlocker.ID, "blocks", bShown.ID))(t)
+		must(e.LinkIssue(ctx, e.owner, bOpenBlocker.ID, "blocks", bHidden.ID))(t)
+		e.sql(`UPDATE issues SET created_by_job_id = 'job-busy-run', created_at = ? WHERE id = ?`, nowMs+2, bShown.ID)
+		e.sql(`UPDATE issues SET created_by_job_id = 'job-busy-run', created_at = ? WHERE id = ?`, nowMs+3, bHidden.ID)
+
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		var msgs []string
+		e.ok(e.DB.Q().Select(ctx, &msgs, `SELECT body FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadWaiting))
+		if len(msgs) != 1 {
+			t.Fatalf("expected 1 lead_waiting message, got %d: %v", len(msgs), msgs)
+		}
+		msg := msgs[0]
+		for _, want := range []string{qShown.Key, bShown.Key, "BusyBot", "backlog, found by agent"} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("message missing %q:\n%s", want, msg)
+			}
+		}
+		for _, forbid := range []string{qHidden.Key, bHidden.Key} {
+			if strings.Contains(msg, forbid) {
+				t.Fatalf("message unexpectedly named open-blocker issue %s:\n%s", forbid, msg)
+			}
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_waiting_named WHERE project_id = ? AND leader_agent_id = ?`, e.p.ID, f.bot.UserID); n != 2 {
+			t.Fatalf("expected 2 named waiting issues, got %d", n)
+		}
+	})
+}
+
 func TestLeadWatchTwoAgentsFreeCooldownAndGates(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
