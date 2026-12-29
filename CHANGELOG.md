@@ -7,10 +7,6 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
-### Added
-
-- Runner jobs working on a writable repository can now list and download GitHub Actions artifacts into their working copy byte-for-byte (without shell network) through `ci_artifact` on the runner's local `runner` MCP server, backed by `POST /runner/jobs/{id}/artifacts` and `POST /runner/jobs/{id}/artifacts/download` using the GitHub App's existing `actions: read` permission (plus `contents: read` for tags). Only repositories followed by the job's own project and `push` or `workflow_dispatch` runs whose `repository` and `head_repository` match that repository are accepted; unfinished runs, expired artifacts, and missing artifacts return clear errors; redirects never carry tokens or leave Kura; GitHub's `sha256` digest is checked when present; and unpacking refuses path escapes, `.git`, symlinks, non-regular files, duplicates, existing files without `overwrite: true`, archives over 64 MiB, unpacked totals over 256 MiB, and over 1,000 files.
-
 ## [2.5.8] - 2026-12-29
 
 **When you update:**
