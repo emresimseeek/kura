@@ -3,11 +3,13 @@ package service
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"html"
 	"io"
 	"net/http"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -269,25 +271,67 @@ func appendCleanText(b *strings.Builder, raw string, flushGap func(), spacePendi
 	}
 }
 
-// HTMLOutline returns the headings (h1 to h6) of an HTML document in the same
-// "# Text" form as PageDetail.Outline. Headings inside comments, script, style,
-// noscript, textarea and template blocks are skipped.
-func HTMLOutline(src string) []string {
-	out := []string{}
+type htmlHeading struct {
+	level        int
+	text         string
+	address      string
+	start        int
+	contentStart int
+}
+
+// htmlHeadingAddress builds the same GitHub-style slug as internal/refs for an
+// already decoded HTML heading text, adding -1, -2, ... on duplicates.
+func htmlHeadingAddress(used map[string]int, text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		switch {
+		case r == ' ':
+			b.WriteByte('-')
+		case r == '-' || unicode.In(r, unicode.L, unicode.M, unicode.Nd, unicode.Pc):
+			b.WriteRune(unicode.ToLower(r))
+		}
+	}
+	name := b.String()
+	if strings.Trim(name, "-") == "" {
+		name = "section"
+	}
+	out := name
+	for {
+		if _, taken := used[out]; !taken {
+			break
+		}
+		used[name]++
+		out = name + "-" + strconv.Itoa(used[name])
+	}
+	used[out] = 0
+	return out
+}
+
+func htmlHeadings(src string) []htmlHeading {
+	out := []htmlHeading{}
+	used := map[string]int{}
 	i := 0
 	headingLevel := 0
+	headingStart := 0
 	var heading strings.Builder
 	templateDepth := 0
 	skipUntil := ""
 
-	flushHeading := func() {
+	flushHeading := func(contentStart int) {
 		if headingLevel == 0 {
 			return
 		}
 		if text := strings.Join(strings.Fields(heading.String()), " "); text != "" {
-			out = append(out, strings.Repeat("#", headingLevel)+" "+text)
+			out = append(out, htmlHeading{
+				level:        headingLevel,
+				text:         text,
+				address:      htmlHeadingAddress(used, text),
+				start:        headingStart,
+				contentStart: contentStart,
+			})
 		}
 		headingLevel = 0
+		headingStart = 0
 		heading.Reset()
 	}
 	appendHeadingText := func(raw string) {
@@ -337,6 +381,7 @@ func HTMLOutline(src string) []string {
 			i += 2 + end + 1
 			continue
 		}
+		tagStart := i
 		closing := src[i+1] == '/'
 		nameStart := i + 1
 		if closing {
@@ -384,11 +429,12 @@ func HTMLOutline(src string) []string {
 			lvl := int(tag[1] - '0')
 			if closing {
 				if headingLevel == lvl {
-					flushHeading()
+					flushHeading(i)
 				}
 			} else if !selfClosing {
-				flushHeading()
+				flushHeading(tagStart)
 				headingLevel = lvl
+				headingStart = tagStart
 			}
 			continue
 		}
@@ -396,8 +442,123 @@ func HTMLOutline(src string) []string {
 			heading.WriteByte(' ')
 		}
 	}
-	flushHeading()
+	flushHeading(len(src))
 	return out
+}
+
+// HTMLOutline returns the headings (h1 to h6) of an HTML document in the same
+// "# Text" form as PageDetail.Outline. Headings inside comments, script, style,
+// noscript, textarea and template blocks are skipped.
+func HTMLOutline(src string) []string {
+	headings := htmlHeadings(src)
+	out := make([]string, len(headings))
+	for i, h := range headings {
+		out[i] = strings.Repeat("#", h.level) + " " + h.text
+	}
+	return out
+}
+
+func htmlHeadingLine(h htmlHeading) string {
+	return shortName(strings.Repeat("#", h.level) + " " + h.text)
+}
+
+func htmlHeadingsOf(headings []htmlHeading) string {
+	if len(headings) == 0 {
+		return "The text has no sections"
+	}
+	names := make([]string, len(headings))
+	for i, h := range headings {
+		names[i] = htmlHeadingLine(h)
+	}
+	return "The headings are " + someOf(names)
+}
+
+func readHTMLHeading(name string) (level int, text string) {
+	name = strings.TrimSpace(name)
+	n := 0
+	for n < len(name) && n < 6 && name[n] == '#' {
+		n++
+	}
+	if n > 0 && n < len(name) && (name[n] == ' ' || name[n] == '\t') {
+		return n, strings.Join(strings.Fields(name[n+1:]), " ")
+	}
+	return 0, strings.Join(strings.Fields(name), " ")
+}
+
+func findHTMLSection(headings []htmlHeading, name string) (int, error) {
+	level, text := readHTMLHeading(name)
+	if text == "" {
+		return 0, invalid("Give the heading of the section")
+	}
+	var same, alike []int
+	for i, h := range headings {
+		if level != 0 && h.level != level {
+			continue
+		}
+		if h.text == text {
+			same = append(same, i)
+		}
+		if typeKey(h.text) == typeKey(text) {
+			alike = append(alike, i)
+		}
+	}
+	if len(same) == 0 {
+		same = alike
+	}
+	address, marked := strings.CutPrefix(strings.TrimSpace(name), "#")
+	if level == 0 && (marked || len(same) == 0) {
+		if i := slices.IndexFunc(headings, func(h htmlHeading) bool { return h.address == address }); i >= 0 {
+			return i, nil
+		}
+	}
+	switch len(same) {
+	case 0:
+		return 0, invalid("No section has the heading " + shortName(name) + " (0 matches). " + htmlHeadingsOf(headings))
+	case 1:
+		return same[0], nil
+	}
+	places := make([]string, len(same))
+	for n, i := range same {
+		h := headings[i]
+		places[n] = fmt.Sprintf("%s at offset %d", htmlHeadingLine(h), h.start)
+		for _, above := range slices.Backward(headings[:i]) {
+			if above.level < h.level {
+				places[n] += " under " + htmlHeadingLine(above)
+				break
+			}
+		}
+		places[n] += " as #" + h.address
+	}
+	return 0, invalid(fmt.Sprintf("%d sections have the heading %s: %s. Name the one you mean by its address, such as #%s", len(same), shortName(name), someOf(places), headings[same[len(same)-1]].address))
+}
+
+func htmlSectionEnd(headings []htmlHeading, idx, total int) int {
+	lvl := headings[idx].level
+	for _, next := range headings[idx+1:] {
+		if next.level <= lvl {
+			return next.start
+		}
+	}
+	return total
+}
+
+// HTMLSection returns the readable text below one heading of an HTML document,
+// up to the next heading of the same or higher level. Duplicate headings are
+// refused with each offset, parent heading and address (#slug, #slug-1).
+func HTMLSection(src, heading string) (TextSection, error) {
+	headings := htmlHeadings(src)
+	i, err := findHTMLSection(headings, heading)
+	if err != nil {
+		return TextSection{}, err
+	}
+	h := headings[i]
+	end := htmlSectionEnd(headings, i, len(src))
+	name := strings.Repeat("#", h.level) + " " + h.text
+	if _, err := findHTMLSection(headings, name); err != nil {
+		// One of several with this text on the same level. What is read names it unambiguously.
+		name = "#" + h.address
+	}
+	return TextSection{Heading: name, Text: HTMLText(src[h.contentStart:end])}, nil
 }
 
 // loadedTextFile is an uploaded text or HTML file read before a database transaction starts.

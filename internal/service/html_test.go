@@ -258,6 +258,128 @@ func TestHTMLOutline(t *testing.T) {
 	}
 }
 
+func TestHTMLSection(t *testing.T) {
+	raw := `<!doctype html><html><head><title>Dashboard</title><style>.h{color:red} style-secret</style></head>` +
+		`<body><p>Before</p>` +
+		`<h1 title="a > b">Dashboard</h1>` +
+		`<script>const fake = "<h2>Fake</h2>";</script>` +
+		`<p>Intro &amp; summary.</p>` +
+		`<template><h2>Hidden</h2><p>tpl-secret</p></template>` +
+		`<h2>Part <span>One</span></h2><p>First body.</p>` +
+		`<h3>Details</h3><p>Detail one.</p>` +
+		`<h2>Part Two</h2><p>Second body.</p>` +
+		`<h3>Details</h3><p>Detail two.</p>` +
+		`<h2>Empty</h2>` +
+		`<h2>Use ` + "`code`" + ` &amp; *stars* ##</h2><p>Literal marks.</p>` +
+		`<h1>#1 Priority</h1><p>Top item.</p>` +
+		`<h1>More</h1>` +
+		`<h2>Level</h2><p>Outer level.</p><h3>Level</h3><p>Inner level.</p>` +
+		`<h2>???</h2><p>First symbols.</p><h2>!!!</h2><p>Second symbols.</p>` +
+		`<h2>Next</h2><p>After.</p>` +
+		`<h2>Unclosed<p>Folded into heading</p><h2>After Unclosed</h2><p>Tail.</p>` +
+		`</body></html>`
+
+	// Every heading returned by HTMLOutline can be matched back directly (duplicates refuse).
+	outline := HTMLOutline(raw)
+	for _, h := range outline {
+		sec, err := HTMLSection(raw, h)
+		if h == "### Details" {
+			says(t, err, "invalid", "2 sections", `"### Details" at offset`, `under "## Part One"`, `under "## Part Two"`, "as #details", "as #details-1", "by its address")
+			continue
+		}
+		if err != nil {
+			t.Errorf("HTMLSection(%q) failed: %v", h, err)
+			continue
+		}
+		if sec.Heading != h {
+			t.Errorf("HTMLSection(%q).Heading = %q", h, sec.Heading)
+		}
+	}
+
+	// Title-matching h1 is still a section on HTML pages, includes subsections, and strips scripts/templates.
+	dash, err := HTMLSection(raw, "Dashboard")
+	if err != nil || dash.Heading != "# Dashboard" {
+		t.Fatalf("Dashboard = %+v %v", dash, err)
+	}
+	for _, want := range []string{"Intro & summary.", "Part One", "Detail one.", "Second body.", "Detail two."} {
+		if !strings.Contains(dash.Text, want) {
+			t.Errorf("Dashboard missing %q in %q", want, dash.Text)
+		}
+	}
+	for _, forbid := range []string{"Before", "style-secret", "Fake", "tpl-secret", "#1 Priority"} {
+		if strings.Contains(dash.Text, forbid) {
+			t.Errorf("Dashboard leaked %q in %q", forbid, dash.Text)
+		}
+	}
+	p := PageDetail{Page: Page{PageNode: PageNode{Title: "Dashboard", Kind: pageKindHTML}, Body: raw}}
+	if viaPage, err := p.Section("# Dashboard"); err != nil || viaPage != dash {
+		t.Errorf("PageDetail.Section(# Dashboard) = %+v %v, want %+v", viaPage, err, dash)
+	}
+
+	// Case-insensitive match, section stops at next same-or-higher heading, and empty section returns "".
+	if got, err := HTMLSection(raw, "part one"); err != nil || got != (TextSection{Heading: "## Part One", Text: "First body.\nDetails\nDetail one."}) {
+		t.Errorf("part one = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "Empty"); err != nil || got != (TextSection{Heading: "## Empty", Text: ""}) {
+		t.Errorf("Empty = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "Use `code` & *stars* ##"); err != nil || got != (TextSection{Heading: "## Use `code` & *stars* ##", Text: "Literal marks."}) {
+		t.Errorf("literal marks = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "#1 Priority"); err != nil || got != (TextSection{Heading: "# #1 Priority", Text: "Top item."}) {
+		t.Errorf("#1 Priority = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "Unclosed Folded into heading"); err != nil || got.Text != "" {
+		t.Errorf("unclosed heading = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "After Unclosed"); err != nil || got.Text != "Tail." {
+		t.Errorf("After Unclosed = %+v %v", got, err)
+	}
+
+	// Duplicate headings: text and heading+level refuse; #slug, #slug-1 and unique slug-1 select directly.
+	_, err = HTMLSection(raw, "Details")
+	says(t, err, "invalid", "2 sections", `under "## Part One" as #details`, `under "## Part Two" as #details-1`, "#details-1")
+	_, err = HTMLSection(raw, "details")
+	says(t, err, "invalid", "2 sections", "as #details", "as #details-1")
+	if got, err := HTMLSection(raw, "#details"); err != nil || got != (TextSection{Heading: "#details", Text: "Detail one."}) {
+		t.Errorf("#details = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "#details-1"); err != nil || got != (TextSection{Heading: "#details-1", Text: "Detail two."}) {
+		t.Errorf("#details-1 = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "details-1"); err != nil || got != (TextSection{Heading: "#details-1", Text: "Detail two."}) {
+		t.Errorf("details-1 = %+v %v", got, err)
+	}
+
+	// Same text on two levels: unqualified refuses; level marks pick the exact one.
+	_, err = HTMLSection(raw, "Level")
+	says(t, err, "invalid", "2 sections", `"## Level" at offset`, `"### Level" at offset`, "as #level", "as #level-1")
+	if got, err := HTMLSection(raw, "## Level"); err != nil || got != (TextSection{Heading: "## Level", Text: "Outer level.\nLevel\nInner level."}) {
+		t.Errorf("## Level = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "### Level"); err != nil || got != (TextSection{Heading: "### Level", Text: "Inner level."}) {
+		t.Errorf("### Level = %+v %v", got, err)
+	}
+
+	// Headings without letters or digits get section / section-1 addresses.
+	if got, err := HTMLSection(raw, "???"); err != nil || got != (TextSection{Heading: "## ???", Text: "First symbols."}) {
+		t.Errorf("??? = %+v %v", got, err)
+	}
+	if got, err := HTMLSection(raw, "#section-1"); err != nil || got != (TextSection{Heading: "## !!!", Text: "Second symbols."}) {
+		t.Errorf("#section-1 = %+v %v", got, err)
+	}
+
+	// Empty name, wrong level, missing heading, and document without headings.
+	_, err = HTMLSection(raw, " ")
+	says(t, err, "invalid", "Give the heading")
+	_, err = HTMLSection(raw, "# Part One")
+	says(t, err, "invalid", "0 matches", `"# Dashboard"`, `"## Part One"`)
+	_, err = HTMLSection(raw, "Missing")
+	says(t, err, "invalid", "0 matches", `"# Dashboard"`)
+	_, err = HTMLSection("<p>No headings</p>", "Intro")
+	says(t, err, "invalid", "0 matches", "no sections")
+}
+
 func TestMarkdownFileIDRoundTripAndRules(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
