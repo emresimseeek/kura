@@ -79,6 +79,32 @@ type Comment struct {
 	ResolvedAt   *int64  `db:"resolved_at" json:"resolved_at"`
 	EditedAt     *int64  `db:"edited_at" json:"edited_at"`
 	CreatedAt    int64   `db:"created_at" json:"created_at"`
+	// Automation is the name of the rule that wrote it, in lists of comments.
+	Automation string `db:"-" json:"automation,omitempty" doc:"The automation that wrote it. author_id is whose rights it used"`
+}
+
+// commentRules adds the names of the automations that wrote some of the comments, so that
+// nobody takes them for the words of the author.
+func commentRules(ctx context.Context, q *store.Q, issueID *string, comments []Comment) error {
+	if issueID == nil || len(comments) == 0 {
+		return nil
+	}
+	var rows []struct {
+		ID   *string `db:"new_value"`
+		Name string  `db:"rule_name"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT e.new_value, ae.rule_name FROM events e JOIN automation_events ae ON ae.event_id = e.id
+		WHERE e.issue_id = ? AND e.kind = 'comment.created'`, *issueID); err != nil {
+		return err
+	}
+	names := map[string]string{}
+	for _, r := range rows {
+		names[deref(r.ID)] = r.Name
+	}
+	for i := range comments {
+		comments[i].Automation = names[comments[i].ID]
+	}
+	return nil
 }
 
 func (c Comment) removed() bool { return c.AuthorID == nil && c.Body == "" }
@@ -147,7 +173,10 @@ func (s *Service) CommentsFiltered(ctx context.Context, a Actor, issueID, pageID
 	f := commentWhere(column, id, in)
 	var out []Comment
 	err = q.Select(ctx, &out, "SELECT * FROM comments WHERE "+f.String()+" ORDER BY "+orderBy, f.args...)
-	return orEmpty(out), err
+	if err != nil {
+		return nil, err
+	}
+	return orEmpty(out), commentRules(ctx, q, c.IssueID, out)
 }
 
 // CommentsPage lists one page of comments of an issue or a page, oldest first by default.
@@ -169,6 +198,9 @@ func (s *Service) CommentsPage(ctx context.Context, a Actor, issueID, pageID str
 	column, id := c.column()
 	f := commentWhere(column, id, in)
 	if err := q.Select(ctx, &out.Items, "SELECT * FROM comments WHERE "+f.String()+" ORDER BY "+orderBy+" LIMIT ? OFFSET ?", append(f.args, limit, offset)...); err != nil {
+		return out, err
+	}
+	if err := commentRules(ctx, q, c.IssueID, out.Items); err != nil {
 		return out, err
 	}
 	out.Items = orEmpty(out.Items)

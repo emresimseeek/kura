@@ -311,6 +311,7 @@ export const common: Translation<typeof english> = {
   "comments.reply": "Yanıtla",
   "comments.edit": "Yorumu düzenle",
   "comments.save": "Yorumu kaydet",
+  "comments.automation": '"{name}" otomasyonu yazdı',
   "comments.edited": "düzenlendi",
   "comments.more": "Bu yorum için seçenekler",
   "comments.resolve": "Çözüldü olarak işaretle",

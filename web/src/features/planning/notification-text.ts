@@ -9,7 +9,7 @@ import type {
   VersionNotice,
 } from "@/api/types";
 import { agentLimitLabel, programDisplayName } from "@/features/agents/status";
-import { type MessageKey, t } from "@/i18n";
+import { type MessageKey, t, translateDetail } from "@/i18n";
 import { formatBytes, formatClockTime, formatCompact, formatDay, toDay } from "@/lib/format";
 
 const byKind: Record<string, MessageKey> = {
@@ -314,7 +314,7 @@ export function notificationText({ event, note }: Notification): string {
     case "automation.stopped":
       return t("planning.inbox.automationStopped", {
         name: event.old_value ?? "",
-        reason: event.new_value ?? "",
+        reason: translateDetail(event.new_value ?? "") ?? event.new_value ?? "",
       });
     case "automation.notice":
       return t("planning.inbox.automationNotice", {

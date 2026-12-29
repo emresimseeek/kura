@@ -245,6 +245,7 @@ var removals = map[string]func(c *call, ctx context.Context, id string) error{
 	"filter":        func(c *call, ctx context.Context, id string) error { return c.s.DeleteFilter(ctx, c.a, id) },
 	"page_template": func(c *call, ctx context.Context, id string) error { return c.s.DeleteTemplate(ctx, c.a, id) },
 	"time_entry":    func(c *call, ctx context.Context, id string) error { return c.s.DeleteTime(ctx, c.a, id) },
+	"automation":    func(c *call, ctx context.Context, id string) error { return c.s.DeleteAutomation(ctx, c.a, "", id) },
 	"file":          func(c *call, ctx context.Context, id string) error { return c.s.DeleteFile(ctx, c.a, id) },
 }
 
@@ -298,14 +299,14 @@ func (t *toolset) items() {
 		})
 
 	type remove struct {
-		Kind string `json:"kind" jsonschema:"page/sprint/release/filter/page_template/time_entry/file"`
+		Kind string `json:"kind" jsonschema:"page/sprint/release/filter/page_template/time_entry/automation/file"`
 		ID   string `json:"id"`
 	}
 	add(t, "delete_item", deletes, "Delete (if asked). Pages: trash; others: permanent (tasks stay).",
 		func(ctx context.Context, c *call, in remove) (any, error) {
 			fn := removals[in.Kind]
 			if fn == nil {
-				return nil, refuse("kind must be page, sprint, release, filter, page_template, time_entry or file")
+				return nil, refuse("kind must be page, sprint, release, filter, page_template, time_entry, automation or file")
 			}
 			return done, fn(c, ctx, in.ID)
 		})

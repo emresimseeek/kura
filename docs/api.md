@@ -1120,7 +1120,7 @@ A rule of one project: when something happens and the issue matches a condition,
 does what the rule says. Everybody who can write in the project may make, change, try
 and switch on rules, agents too.
 
-| Request | Body | Answer |
+| Method and path | Body | Answer |
 |---|---|---|
 | GET `/projects/{id}/automations` | — | Automation[] |
 | POST `/projects/{id}/automations` | `{name, trigger, actions, condition?, enabled?, after_rules?, max_per_hour?}` | Automation |
@@ -1131,27 +1131,30 @@ and switch on rules, agents too.
 | POST `/projects/{id}/automations/try` | the fields of a rule, or `{automation_id, ...}` | AutomationTrial. Changes nothing |
 
 ```ts
-Automation = {id, project_id, name, enabled, trigger: Trigger, condition: {[name]: string}, actions: Action[], after_rules, max_per_hour,
-  runs_as: id|null, created_by: id|null, off_reason: string|null, failures, next_run_at: time|null, last_run_at: time|null, revision, created_at, updated_at}
-Trigger = {on: "issue.created"|"issue.changed"|"issue.resolved"|"issue.reopened"|"comment.created"|"issue.overdue"|"pull.merged"|"pull.failed"|"release.released"|"schedule",
+Automation = {id, project_id, name, enabled, trigger: AutomationTrigger, condition: {[name]: string}, actions: AutomationAction[], after_rules: boolean, max_per_hour: int,
+  runs_as: id|null, created_by: id|null, off_reason: string|null, failures: int, next_run_at: time|null, last_run_at: time|null, revision, created_at, updated_at}
+AutomationTrigger = {on: "issue.created"|"issue.changed"|"issue.resolved"|"issue.reopened"|"comment.created"|"issue.overdue"|"pull.merged"|"pull.failed"|"release.released"|"schedule",
   field?: string, from?: string[], to?: string[],   // issue.changed only
   by?: "people"|"agents",
-  every?: string, time?: "HH:MM", date?: "YYYY-MM-DD"}   // schedule only
-Action = {do: "set", status_id?, type_id?, priority?, assignee_id?, sprint_id?, add_label_ids?, remove_label_ids?, due_in_days?}
-  | {do: "comment", text}
-  | {do: "create_issue", title, description?, child?: boolean, status_id?, type_id?, priority?, assignee_id?, sprint_id?, add_label_ids?, due_in_days?}
-  | {do: "link", kind: "blocks"|"blocked_by"|"relates"|"duplicates"|"duplicated_by", issue_id}
-  | {do: "notify", to: (id|"assignee"|"reporter"|"managers")[], text}
-  | {do: "start_agent", agent_id: id|"assignee", text?}
-AutomationRun = {id, automation_id, issue_id: id|null, issue_key?, title?, state: "queued"|"done"|"skipped"|"failed", reason, steps: {do, note, issue_id?}[],
-  on, field?, actor_id: id|null, more?: int, depth, created_at, ended_at: time|null}
-AutomationTrial = {days, matched, runs, issues: {issue_id, key, title, at}[], partly: boolean, note?}
+  every?: string, time?: string, date?: date}   // schedule only: 1d, 2w, 1m or 1w:mon,thu; HH:MM; the first day
+AutomationAction = {do: "set"|"comment"|"create_issue"|"link"|"notify"|"start_agent",
+  status_id?: id, type_id?: id, priority?: "none"|"low"|"medium"|"high"|"urgent", assignee_id?: string, sprint_id?: string, add_label_ids?: id[], due_in_days?: int,   // set and create_issue
+  remove_label_ids?: id[],   // set
+  title?: string, description?: string, child?: boolean,   // create_issue. With child it is below the issue of the run
+  kind?: "blocks"|"blocked_by"|"relates"|"duplicates"|"duplicated_by", issue_id?: id,   // link
+  to?: string[],   // notify: user IDs, "assignee", "reporter" or "managers"
+  agent_id?: string,   // start_agent: an agent, or "assignee" for the one that has the issue
+  text?: string}   // comment, notify and start_agent
+AutomationRun = {id, automation_id: id, issue_id: id|null, issue_key?: id, title?: string, state: "queued"|"done"|"skipped"|"failed", reason: string, steps: {do: string, note: string, issue_id?: id}[],
+  on: string, field?: string, actor_id: id|null, more?: int, depth: int, created_at, ended_at: time|null}
+AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, key: id, title, at: time}[], partly: boolean, note?: string}
 ```
 
 - **Names.** Wherever an ID of a status, type, label, sprint, release, custom field, person
   or agent is asked for, its name works too. It is stored as the ID.
 - **Trigger.** `field` is a field of an issue or `field:ID` for a custom one, and any field when
-  absent. `from` and `to` are lists of values, of which one has to fit. For `label_ids` and
+  absent: `title`, `description`, `type_id`, `status_id`, `priority`, `assignee_id`, `parent_id`, `sprint_id`,
+  `estimate`, `start_date`, `due_date`, `label_ids`, `release_ids` or `links`. `from` and `to` are lists of values, of which one has to fit. For `label_ids` and
   `release_ids` they are what was taken away and what was added. `none` means empty. An
   import starts no rule.
 - **Condition.** The names and values of the issue list query, without those that choose the
@@ -1200,7 +1203,8 @@ Each works for issues and pages: `/issues/{issue}/...` and `/pages/{id}/...`.
 | PUT, DELETE `.../watch` | | 204 |
 
 ```ts
-Comment = {id, issue_id, page_id, parent_id, author_id, imported_name: string|null, body, resolved_at, edited_at, agent_message: boolean, to_agent_id?: id|null, message_waits?: boolean, created_at}
+Comment = {id, issue_id, page_id, parent_id, author_id, imported_name: string|null, body, resolved_at, edited_at, agent_message: boolean, to_agent_id?: id|null, message_waits?: boolean, created_at,
+  automation?: string}  // in lists: the automation that wrote it
 File = {id, issue_id, page_id, uploaded_by, name, mime_type, size, created_at, url}
 Event = {id, workspace_id, project_id, issue_id, page_id, actor_id, via: "web"|"api"|"mcp"|"import"|"system", kind, field, old_value, new_value, created_at,
   automation?: string}  // the automation that made the change; actor_id is whose rights it used
@@ -2338,6 +2342,8 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `list_page_versions` | `page_id, revision?` | read |
 | `list_filters` | `project?, workspace?` | read |
 | `save_filter` | `project?, workspace?, filter?, name?, shared?, query?` | write |
+| `list_automations` | `project, workspace?, automation?` | read. With `automation` its last 20 runs too |
+| `save_automation` | `project, workspace?, automation?, rule?, try?`; `rule` has the fields of a POST or PATCH above | write. With `try` it changes nothing |
 | `list_activity` | `project?, workspace?, page_id?, before?, limit?` or `since, project?, workspace?, limit?` | read |
 | `mark_notifications_read` | `ids?` or `all?` (agents only; own visible notifications) | write |
 | `watch` | `task_id?` or `page_id?`, `workspace?, stop?` | write |
@@ -2352,7 +2358,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `prepare_upload` | `task_id?`, `page_id?`, `workspace?`, `name`, `size` | write |
 | `list_trash` | `workspace?` | read |
 | `restore_item` | `task_id?` or `page_id?`, `workspace?, revision?` | write |
-| `delete_item` | `kind: page\|sprint\|release\|filter\|page_template\|time_entry\|file, id` | delete |
+| `delete_item` | `kind: page\|sprint\|release\|filter\|page_template\|time_entry\|automation\|file, id` | delete |
 | `report_to_kura` | `kind?: missing\|broken, title?, body?, number?, answer?, question_id?` (omit all to list; `number`+`answer` replies to `open_question`, pass `question_id` when several are open; listed while reporting is on, not for confined job keys) | write (read to list) |
 
 - `create_task` and `update_task` take `recurrence` (`1d`, `2w`, `1m`, `1y`, `1w:mon,thu`; empty clears) and

@@ -1652,6 +1652,8 @@ export interface Comment {
   resolved_at: number | null;
   edited_at: number | null;
   created_at: number;
+  /** The automation that wrote it with the rights of the author. */
+  automation?: string;
 }
 
 export interface StoredFile {

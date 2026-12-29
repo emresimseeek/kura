@@ -415,11 +415,17 @@ func (s *Service) UpdateAutomation(ctx context.Context, a Actor, projectID, id s
 	return out, err
 }
 
+// DeleteAutomation deletes a rule with its runs. Without projectID it is looked up.
 func (s *Service) DeleteAutomation(ctx context.Context, a Actor, projectID, id string) error {
 	if err := a.mayDelete(); err != nil {
 		return err
 	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
+		if projectID == "" {
+			if err := q.Get(ctx, &projectID, `SELECT project_id FROM automation_rules WHERE id = ?`, id); err != nil {
+				return orNotFound(err)
+			}
+		}
 		acc, err := s.ruleProject(ctx, q, a, projectID, canWrite)
 		if err != nil {
 			return err
@@ -624,8 +630,8 @@ func (s *Service) checkRule(ctx context.Context, q *store.Q, a Actor, acc projec
 	}
 	hasIssue := t.On != onReleaseReleased && (t.On != onSchedule || len(condition) > 0)
 	starts := 0
-	for i, act := range actions {
-		start, err := s.checkRuleAction(ctx, q, a, acc, act, hasIssue, scopes)
+	for i := range actions {
+		start, err := s.checkRuleAction(ctx, q, a, acc, &actions[i], hasIssue, scopes)
 		if err != nil {
 			return inAction(i, err)
 		}
@@ -636,6 +642,7 @@ func (s *Service) checkRule(ctx context.Context, q *store.Q, a Actor, acc projec
 	if starts > 1 {
 		return invalid("A rule starts at most one agent")
 	}
+	r.ActionsRaw = toJSON(actions)
 	return nil
 }
 
@@ -754,7 +761,7 @@ func (s *Service) ruleMatches(ctx context.Context, q *store.Q, a Actor, projectI
 	return out, q.Select(ctx, &out, `SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE `+f.String(), f.args...)
 }
 
-func (s *Service) checkRuleAction(ctx context.Context, q *store.Q, a Actor, acc projectAccess, act AutomationAction, hasIssue bool, scopes ruleScopes) (starts bool, err error) {
+func (s *Service) checkRuleAction(ctx context.Context, q *store.Q, a Actor, acc projectAccess, act *AutomationAction, hasIssue bool, scopes ruleScopes) (starts bool, err error) {
 	if !slices.Contains(ruleActions, act.Do) {
 		return false, invalid("Unknown action " + QuoteName(act.Do) + ". Use one of " + strings.Join(ruleActions, ", "))
 	}
@@ -831,6 +838,8 @@ func (s *Service) checkRuleAction(ctx context.Context, q *store.Q, a Actor, acc 
 		if other.ProjectID != acc.Project.ID {
 			return false, invalid("A rule links issues of its own project only")
 		}
+		// The key is what people and agents can read, and an old one still finds the issue.
+		act.IssueID = other.Key
 	case doNotify:
 		if strings.TrimSpace(act.Text) == "" || len(act.To) == 0 {
 			return false, invalid("notify needs text and to")

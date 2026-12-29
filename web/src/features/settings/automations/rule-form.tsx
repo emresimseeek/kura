@@ -7,10 +7,11 @@ import {
   ChevronsUpDown,
   Play,
   Plus,
+  Repeat,
   Trash2,
   X,
 } from "lucide-react";
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 import {
   automationQuery,
   useCreateAutomation,
@@ -56,6 +57,7 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { UserPicker } from "@/components/user-picker";
 import { IssuePicker, openIssue } from "@/features/issues";
+import { RepeatPicker, repeatText } from "@/features/issues/detail/repeat";
 import {
   categories,
   priorities,
@@ -63,7 +65,7 @@ import {
   withNegation,
 } from "@/features/issues/filter-values";
 import { useProject, useWorkspace } from "@/features/shell";
-import { t } from "@/i18n";
+import { t, translateDetail } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
 import { formatDateTime } from "@/lib/format";
 import { personName } from "@/lib/person";
@@ -511,7 +513,7 @@ export function AutomationRuleForm({
           label={t("settings.automations.name")}
           placeholder={t("settings.automations.namePlaceholder")}
           required
-          maxLength={120}
+          maxLength={80}
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
@@ -525,7 +527,7 @@ export function AutomationRuleForm({
         <fieldset className="grid gap-3 rounded-lg border p-3">
           <legend className="px-1 font-medium text-xs">{t("settings.automations.trigger")}</legend>
           <SelectField
-            label={t("settings.automations.trigger")}
+            label={t("settings.automations.event")}
             value={trigger.on}
             options={triggerOns.map((on) => ({
               value: on,
@@ -616,14 +618,22 @@ export function AutomationRuleForm({
 
           {trigger.on === "schedule" && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <TextField
-                label={t("settings.automations.every")}
-                description={t("settings.automations.everyHint")}
-                placeholder="1d"
-                required
-                value={trigger.every ?? ""}
-                onChange={(e) => setTrigger({ ...trigger, every: e.target.value })}
-              />
+              <Field>
+                <FieldLabel>{t("settings.automations.every")}</FieldLabel>
+                <RepeatPicker
+                  value={trigger.every ?? null}
+                  // A schedule without a rhythm does not exist, so stopping goes back to the daily one.
+                  onChange={(every) => setTrigger({ ...trigger, every: every || "1d" })}
+                  trigger={
+                    <Button type="button" variant="outline" className="justify-start font-normal">
+                      <Repeat aria-hidden="true" />
+                      <span className="truncate">
+                        {repeatText(trigger.every ?? null) ?? t("settings.automations.every")}
+                      </span>
+                    </Button>
+                  }
+                />
+              </Field>
               <Field>
                 <FieldLabel htmlFor="auto-schedule-time">
                   {t("settings.automations.time")}
@@ -839,7 +849,9 @@ export function AutomationRuleForm({
                   </p>
                 )}
                 {trialResult.note && (
-                  <p className="break-words text-muted-foreground text-xs">{trialResult.note}</p>
+                  <p className="break-words text-muted-foreground text-xs">
+                    {translateDetail(trialResult.note) ?? trialResult.note}
+                  </p>
                 )}
                 {trialResult.issues.length === 0 ? (
                   <p className="text-muted-foreground text-xs">
@@ -1299,11 +1311,14 @@ function MultiValueField({
   options,
   values,
   onChange,
+  aside,
 }: {
   label: string;
   options: PickerOption[];
   values: string[];
   onChange: (next: string[]) => void;
+  /** Stands at the end of the line of the label. */
+  aside?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const display =
@@ -1318,12 +1333,16 @@ function MultiValueField({
 
   return (
     <Field>
-      <FieldLabel>{label}</FieldLabel>
+      <div className="flex items-center justify-between gap-2">
+        <FieldLabel>{label}</FieldLabel>
+        {aside}
+      </div>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
             type="button"
             variant="outline"
+            aria-label={`${label}: ${display}`}
             className={cn(
               "w-full justify-between font-normal",
               values.length === 0 && "text-muted-foreground",
@@ -1378,16 +1397,19 @@ function ConditionField({
   onChange: (nextValues: string[], nextNegated: boolean) => void;
 }) {
   return (
-    <div className="grid gap-1">
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-medium text-xs">{label}</span>
-        {values.length > 0 && (
+    <MultiValueField
+      label={label}
+      options={options}
+      values={values}
+      onChange={(nextValues) => onChange(nextValues, nextValues.length > 0 ? negated : false)}
+      aside={
+        values.length > 0 && (
           <button
             type="button"
             aria-pressed={negated}
             onClick={() => onChange(values, !negated)}
             className={cn(
-              "rounded px-1.5 py-0.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "rounded px-1.5 text-xs leading-4 outline-none focus-visible:ring-2 focus-visible:ring-ring",
               negated
                 ? "bg-muted font-medium text-foreground"
                 : "text-muted-foreground hover:text-foreground",
@@ -1395,14 +1417,8 @@ function ConditionField({
           >
             {t("settings.automations.condition.not")}
           </button>
-        )}
-      </div>
-      <MultiValueField
-        label={label}
-        options={options}
-        values={values}
-        onChange={(nextValues) => onChange(nextValues, nextValues.length > 0 ? negated : false)}
-      />
-    </div>
+        )
+      }
+    />
   );
 }

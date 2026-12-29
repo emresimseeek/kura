@@ -1,7 +1,7 @@
 import { useFindUser } from "@/api/members";
 import type { ActivityEntry, Priority } from "@/api/types";
 import { findAgentProgram } from "@/components/agent-programs";
-import { t } from "@/i18n";
+import { t, translateDetail } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { personName } from "@/lib/person";
 
@@ -288,7 +288,7 @@ export function useActivityText(workspaceId: string): (entry: Happened) => strin
       case "automation.stopped":
         return t("planning.activity.automationStopped", {
           name: event.old_value ?? "",
-          reason: event.new_value ?? "",
+          reason: translateDetail(event.new_value ?? "") ?? event.new_value ?? "",
         });
       case "automation.notice":
         return t("planning.activity.automationNotice", {

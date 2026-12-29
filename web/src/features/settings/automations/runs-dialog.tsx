@@ -7,7 +7,7 @@ import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { DialogBody, DialogFooter } from "@/components/ui/dialog";
 import { openIssue } from "@/features/issues";
-import { t } from "@/i18n";
+import { t, translateDetail } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Modal } from "../components/form";
@@ -83,7 +83,7 @@ export function RunsDialog({
                       </button>
                     )}
                     <span className="ml-auto flex shrink-0 items-center gap-2 text-muted-foreground text-xs tabular-nums">
-                      {run.depth > 0 && (
+                      {run.depth > 1 && (
                         <span>{t("settings.automations.run.depth", { depth: run.depth })}</span>
                       )}
                       {run.more !== undefined && run.more > 0 && (
@@ -101,7 +101,7 @@ export function RunsDialog({
                         run.state === "failed" ? "text-destructive" : "text-muted-foreground",
                       )}
                     >
-                      {run.reason}
+                      {translateDetail(run.reason) ?? run.reason}
                     </p>
                   )}
                   {run.steps.length > 0 && (
@@ -116,7 +116,7 @@ export function RunsDialog({
                                 )
                               : step.do}
                           </span>
-                          {step.note && `: ${step.note}`}
+                          {step.note && `: ${translateDetail(step.note) ?? step.note}`}
                         </li>
                       ))}
                     </ul>

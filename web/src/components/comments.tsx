@@ -195,6 +195,11 @@ function CommentItem({
               : t(comment.message_waits ? "agents.message.labelWaits" : "agents.message.label")}
           </span>
         )}
+        {comment.automation && (
+          <span className="truncate text-muted-foreground text-xs">
+            {t("common.comments.automation", { name: comment.automation })}
+          </span>
+        )}
         <RelativeTime
           value={comment.created_at}
           className="shrink-0 text-muted-foreground text-xs"

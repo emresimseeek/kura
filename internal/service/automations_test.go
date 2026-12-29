@@ -45,7 +45,7 @@ func TestAutomationActsForWhoeverWroteIt(t *testing.T) {
 			t.Fatalf("run: %+v", run)
 		}
 		comments := must(e.Comments(ctx, e.owner, is.ID, ""))(t)
-		if len(comments) != 1 || deref(comments[0].AuthorID) != member.UserID || comments[0].Body != is.Key+" is urgent now" {
+		if len(comments) != 1 || deref(comments[0].AuthorID) != member.UserID || comments[0].Body != is.Key+" is urgent now" || comments[0].Automation != "Urgent" {
 			t.Fatalf("comments: %+v", comments)
 		}
 		if e.load(is.ID).DueDate == nil {

@@ -45,7 +45,7 @@ describe("summarizeAutomation", () => {
         },
         lookup,
       ),
-    ).toBe('When every 1w:mon at 09:00: create "Weekly triage"');
+    ).toBe('Every week: Mon at 09:00: create "Weekly triage"');
   });
 
   it("preserves unknown condition keys and handles negation", () => {
@@ -75,7 +75,7 @@ describe("summarizeAutomation", () => {
         },
         lookup,
       ),
-    ).toBe("When Labels adds urgent: set status to To Do, priority to High, due in 2 d");
+    ).toBe("When Labels adds urgent: set status to To Do, priority to High, due in 2 days");
   });
 
   it("formats sentences in Turkish", () => {

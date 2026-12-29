@@ -13,6 +13,7 @@ import type {
   Status,
   StatusCategory,
 } from "@/api/types";
+import { repeatText } from "@/features/issues/detail/repeat";
 import { t } from "@/i18n";
 import { personName } from "@/lib/person";
 
@@ -117,10 +118,8 @@ function triggerText(trigger: AutomationTrigger, lookup: AutomationLookup): stri
         : "";
 
   if (trigger.on === "schedule") {
-    const every = trigger.every || "1d";
-    return trigger.time
-      ? t("settings.automations.summary.scheduleAt", { every, time: trigger.time })
-      : t("settings.automations.summary.on.schedule", { every });
+    const every = repeatText(trigger.every || "1d") ?? trigger.every ?? "";
+    return t("settings.automations.summary.scheduleAt", { every, time: trigger.time || "09:00" });
   }
 
   if (trigger.on === "issue.changed" && trigger.field) {
@@ -267,9 +266,7 @@ function actionText(action: AutomationAction, lookup: AutomationLookup): string 
       }
       if (action.due_in_days !== undefined) {
         fields.push(
-          t("settings.automations.summary.set.due_in_days", {
-            value: String(action.due_in_days),
-          }),
+          t("settings.automations.summary.set.due_in_days", { count: action.due_in_days }),
         );
       }
       if (fields.length === 0) return t("settings.automations.action.set");
@@ -309,9 +306,23 @@ export function summarizeAutomation(
   rule: Pick<Automation, "trigger" | "condition" | "actions">,
   lookup: AutomationLookup = {},
 ): string {
+  const text = sentence(rule, lookup);
+  // Without the language: "issue" would begin with a dotted capital in Turkish.
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function sentence(
+  rule: Pick<Automation, "trigger" | "condition" | "actions">,
+  lookup: AutomationLookup,
+): string {
   const when = triggerText(rule.trigger, lookup);
   const condition = conditionText(rule.condition ?? {}, lookup);
   const actions = rule.actions.map((action) => actionText(action, lookup)).join(", ") || "—";
+  if (rule.trigger.on === "schedule") {
+    return condition
+      ? t("settings.automations.summary.clockIf", { when, condition, actions })
+      : t("settings.automations.summary.clock", { when, actions });
+  }
   return condition
     ? t("settings.automations.summary.sentenceIf", { when, condition, actions })
     : t("settings.automations.summary.sentence", { when, actions });

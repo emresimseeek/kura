@@ -44,8 +44,8 @@ func TestReportToKuraTool(t *testing.T) {
 		if !slices.Contains(names, "report_to_kura") {
 			t.Fatal("report_to_kura missing once receiving project is set")
 		}
-		if size := len(must(json.Marshal(tools))(t)); size > 50_300 {
-			t.Errorf("tool definitions with report_to_kura = %d bytes, exceeds 50300", size)
+		if size := len(must(json.Marshal(tools))(t)); size > maxDefinitions {
+			t.Errorf("tool definitions with report_to_kura = %d bytes, exceeds %d", size, maxDefinitions)
 		}
 
 		// Submit and list.

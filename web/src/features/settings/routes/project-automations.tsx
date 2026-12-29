@@ -14,7 +14,7 @@ import { Actions } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useProject, useWorkspace } from "@/features/shell";
-import { t } from "@/i18n";
+import { t, translateDetail } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { personName } from "@/lib/person";
@@ -115,7 +115,8 @@ export default function ProjectAutomationsRoute() {
                   })
                 : rule.next_run_at
                   ? t("settings.automations.nextRun", {
-                      when: formatRelative(rule.next_run_at),
+                      // "Tomorrow" would be all that a relative time says about the day after it.
+                      when: formatDateTime(rule.next_run_at),
                     })
                   : t("settings.automations.neverRun");
 
@@ -148,7 +149,7 @@ export default function ProjectAutomationsRoute() {
                     {rule.off_reason && (
                       <p className="flex items-start gap-1.5 break-words text-[var(--tag-amber)] text-xs">
                         <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-                        <span>{rule.off_reason}</span>
+                        <span>{translateDetail(rule.off_reason) ?? rule.off_reason}</span>
                       </p>
                     )}
                   </div>

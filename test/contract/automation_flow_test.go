@@ -1,0 +1,55 @@
+package contract
+
+import (
+	"fmt"
+	"testing"
+	"time"
+)
+
+// TestAutomations makes a rule, sees it act on a new issue and switches it off again.
+func TestAutomations(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	p := w.newProject(t, obj{})
+	path := "/projects/" + str(p, "id") + "/automations"
+	rule := obj{"name": "Bugs first", "enabled": true, "trigger": obj{"on": "issue.created"}, "condition": obj{"q": "crash"},
+		"actions": []any{obj{"do": "set", "priority": "urgent"}, obj{"do": "comment", "text": "{{key}} goes first"}}}
+
+	w.callers[signedOut].send(t, "GET", path, nil).refused(t, 401, "unauthenticated")
+	w.callers[signedOut].send(t, "POST", path+"/try", rule).refused(t, 401, "unauthenticated")
+	w.callers[outsider].send(t, "GET", path, nil).refused(t, 404, "not_found")
+	w.callers[outsider].send(t, "POST", path, rule).refused(t, 404, "not_found")
+	w.admin.send(t, "POST", path, obj{"name": "X", "trigger": obj{"on": "full.moon"}, "actions": rule["actions"]}).refused(t, 422, "invalid")
+
+	trial := w.admin.object(t, "POST", path+"/try", rule, "AutomationTrial")
+	if fmt.Sprint(trial["runs"]) != "0" {
+		t.Errorf("a trial in an empty project: %v", trial)
+	}
+	made := w.admin.object(t, "POST", path, rule, "Automation")
+	one := path + "/" + str(made, "id")
+	w.admin.list(t, path, "Automation[]")
+	w.callers[outsider].send(t, "GET", one+"/runs", nil).refused(t, 404, "not_found")
+	w.callers[outsider].send(t, "PATCH", one, obj{"enabled": false}).refused(t, 404, "not_found")
+	w.callers[outsider].send(t, "DELETE", one, nil).refused(t, 404, "not_found")
+
+	is := w.admin.object(t, "POST", "/projects/"+str(p, "id")+"/issues", obj{"title": "A crash"}, answerOf("POST /projects/{id}/issues"))
+	var runs []obj
+	for end := time.Now().Add(20 * time.Second); ; {
+		if runs = w.admin.list(t, one+"/runs", "AutomationRun[]"); len(runs) > 0 && str(runs[0], "state") != "queued" || time.Now().After(end) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(runs) != 1 || str(runs[0], "state") != "done" {
+		t.Fatalf("runs: %v", runs)
+	}
+	if got := w.admin.object(t, "GET", "/issues/"+str(is, "id"), nil, "IssueDetail"); str(got, "priority") != "urgent" {
+		t.Errorf("the priority is %v", got["priority"])
+	}
+	if got := w.admin.object(t, "PATCH", one, obj{"enabled": false, "revision": 1}, "Automation"); got["enabled"] != false {
+		t.Errorf("it is still on: %v", got)
+	}
+	w.admin.send(t, "PATCH", one, obj{"name": "Old", "revision": 1}).refused(t, 409, "stale")
+	w.admin.object(t, "GET", one, nil, "Automation")
+	w.admin.must(t, "DELETE", one, nil)
+}
