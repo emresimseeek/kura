@@ -252,7 +252,7 @@ func (t *toolset) releases() {
 			}
 			changed, err := c.s.SetReleaseIssues(ctx, c.a, r.ID, tasks)
 			if err != nil {
-				if status, code, message := service.StatusOf(err); code != "internal" && input != (service.ReleaseInput{}) {
+				if status, code, message := service.StatusOf(err); code != "internal" && code != "database_unavailable" && input != (service.ReleaseInput{}) {
 					err = &service.Error{Status: status, Code: code, Message: "The release was saved, but its tasks were not changed: " + message}
 				}
 				return nil, err

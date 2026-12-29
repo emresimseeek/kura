@@ -66,7 +66,7 @@ session is over.
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet`, `done_unmet` (both with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch`, `git_refused` (GitHub will not open the pull request; the same call fails again) |
 | 429 | `rate_limited`, `too_many_codes` |
-| 500, 502, 503, 507 | `internal`, `oauth_failed`, `oauth_unreachable`, `mail_failed`, `git_down`, `git_limited`, `busy`, `no_space` (free space on the local data volume would fall below the floor) |
+| 500, 502, 503, 507 | `internal`, `oauth_failed`, `oauth_unreachable`, `mail_failed`, `git_down`, `git_limited`, `busy`, `database_unavailable` (with `Retry-After`), `no_space` (free space on the local data volume would fall below the floor) |
 
 ### Limits
 

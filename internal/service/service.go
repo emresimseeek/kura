@@ -205,6 +205,9 @@ func StatusOf(err error) (status int, code, message string) {
 	if errors.As(err, &e) {
 		return e.Status, e.Code, e.Message
 	}
+	if store.Unreachable(err) {
+		return http.StatusServiceUnavailable, "database_unavailable", "The database cannot be reached right now. Try again in a moment"
+	}
 	return http.StatusInternalServerError, "internal", "Something went wrong on the server"
 }
 
