@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -484,6 +488,451 @@ done
 		out, err := exec.Command("git", "-C", bare, "show", "refs/heads/kura/kur-376:README.md").Output()
 		if err != nil || string(out) != "resolved\n" {
 			t.Fatalf("expected resolved README on remote, err=%v out=%q", err, out)
+		}
+	})
+}
+
+func commitFileOnRef(t *testing.T, bare, baseRef, targetRef, rel, body, msg string) string {
+	t.Helper()
+	wt := t.TempDir()
+	mustGit(t, "", "clone", "--branch", baseRef, bare, wt)
+	mustGit(t, wt, "config", "user.name", "Seed")
+	mustGit(t, wt, "config", "user.email", "seed@example.test")
+	p := filepath.Join(wt, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, wt, "add", rel)
+	mustGit(t, wt, "commit", "-m", msg)
+	mustGit(t, bare, "fetch", wt, "HEAD:"+targetRef)
+	out, err := exec.Command("git", "-C", bare, "rev-parse", targetRef).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestSyncPushRejectionHandling(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("shell hook test uses unix shell")
+	}
+
+	readPushCount := func(t *testing.T, countPath string) int {
+		t.Helper()
+		b, err := os.ReadFile(countPath)
+		if err != nil {
+			t.Fatalf("read push count: %v", err)
+		}
+		return len(strings.Fields(string(b)))
+	}
+
+	collectSteps := func(fs *fakeServer) []Step {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		var out []Step
+		for _, batch := range fs.steps {
+			out = append(out, batch.Steps...)
+		}
+		return out
+	}
+
+	hasStep := func(steps []Step, title, substr string) bool {
+		for _, st := range steps {
+			if st.Title == title && (substr == "" || strings.Contains(st.Body, substr)) {
+				return true
+			}
+		}
+		return false
+	}
+
+	waitStep := func(t *testing.T, stepCh <-chan StepsRequest, doneCh, stopCh <-chan struct{}, match func(Step) bool) bool {
+		t.Helper()
+		for {
+			select {
+			case batch := <-stepCh:
+				for _, st := range batch.Steps {
+					if match(st) {
+						return true
+					}
+				}
+			case <-doneCh:
+				t.Errorf("session finished before expected step")
+				return false
+			case <-stopCh:
+				t.Errorf("session stopped before expected step")
+				return false
+			}
+		}
+	}
+
+	t.Run("pending_sync_fetch_fails_once", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_syncfail")
+		realCloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/wf-sync-fetch")
+		parsedURL, err := url.Parse(realCloneURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rp := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: parsedURL.Scheme, Host: parsedURL.Host})
+		var failNextFetch atomic.Bool
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Query().Get("service") == "git-upload-pack" && failNextFetch.CompareAndSwap(true, false) {
+				http.Error(w, "temporary fetch failure", http.StatusInternalServerError)
+				return
+			}
+			rp.ServeHTTP(w, req)
+		}))
+		t.Cleanup(proxy.Close)
+		cloneURL := proxy.URL + parsedURL.Path
+
+		countPath := filepath.Join(t.TempDir(), "push-count")
+		script := fmt.Sprintf(`#!/bin/sh
+echo x >> %q
+while read old new ref; do
+  if git diff --name-only refs/heads/main "$new" | grep -q '^\.github/workflows/release\.yml$'; then
+    echo "refusing to allow a GitHub App to create or update workflow release.yml" >&2
+    exit 1
+  fi
+done
+`, countPath)
+		if err := os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		nextMainOID := commitFileOnRef(t, bare, "main", "refs/heads/next-main", ".github/workflows/release.yml", "name: release\n", "update release workflow")
+
+		var inSession atomic.Bool
+		fs.gitHook = func(req GitTokenRequest) {
+			if req.For == "read" && inSession.CompareAndSwap(true, false) {
+				failNextFetch.Store(true)
+			}
+		}
+
+		var r *Runner
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-syncfail"), sentCh: make(chan string, 4)}
+				go func() {
+					defer close(cs.events)
+					if err := os.WriteFile(filepath.Join(spec.Dir, "work.txt"), []byte("ok\n"), 0o600); err != nil {
+						t.Errorf("write work.txt: %v", err)
+						return
+					}
+					if out, err := exec.Command("git", "-C", bare, "update-ref", "refs/heads/main", nextMainOID).CombinedOutput(); err != nil {
+						t.Errorf("update-ref main: %v: %s", err, out)
+						return
+					}
+					inSession.Store(true)
+					if rj := r.findActiveJobForIssue("i1", "KUR-376"); rj != nil {
+						rj.requestTargetSync("main", nextMainOID)
+					} else {
+						t.Errorf("active job not found")
+						return
+					}
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(1)}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+				}()
+				return cs, nil
+			},
+		}
+
+		var sent atomic.Bool
+		fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+			if sent.CompareAndSwap(false, true) {
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-syncfail", Attempt: 1, Key: "ksf", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-376", Title: "Sync fetch fail"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/wf-sync-fetch", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-376"},
+					}},
+				})
+				return true
+			}
+			<-req.Context().Done()
+			return true
+		}
+
+		r, err = New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_syncfail", Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if end.Outcome != OutcomeDone || end.HeadSHA == "" {
+			t.Fatalf("expected OutcomeDone after merge retry, got %+v", end)
+		}
+		if pushes := readPushCount(t, countPath); pushes != 3 {
+			t.Fatalf("expected 3 pushes (deferred reject, sync-skipped reject, merged retry), got %d", pushes)
+		}
+		steps := collectSteps(fs)
+		if !hasStep(steps, "Sync skipped", "500") {
+			t.Fatalf("expected Sync skipped step from fetch 500, got %+v", steps)
+		}
+		if !hasStep(steps, "Push deferred", "will merge main at job end") {
+			t.Fatalf("expected Push deferred step, got %+v", steps)
+		}
+		if !hasStep(steps, "Push rejected (workflows); merging main", "") {
+			t.Fatalf("expected merge retry step, got %+v", steps)
+		}
+		for _, want := range []string{"work.txt", ".github/workflows/release.yml"} {
+			if out, err := exec.Command("git", "-C", bare, "show", "refs/heads/kura/kur-376:"+want).Output(); err != nil || len(out) == 0 {
+				t.Fatalf("expected %s on remote branch, err=%v out=%q", want, err, out)
+			}
+		}
+	})
+
+	t.Run("non_final_sync_defers_workflow_rejection", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_syncdefer")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/wf-sync-defer")
+		countPath := filepath.Join(t.TempDir(), "push-count")
+		script := fmt.Sprintf(`#!/bin/sh
+echo x >> %q
+while read old new ref; do
+  if git diff --name-only refs/heads/main "$new" | grep -q '^\.github/workflows/release\.yml$'; then
+    echo "refusing to allow a GitHub App to create or update workflow release.yml" >&2
+    exit 1
+  fi
+done
+`, countPath)
+		if err := os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		otherOID := commitFileOnRef(t, bare, "main", "refs/heads/other", "other.txt", "from other\n", "other branch commit")
+		nextMainOID := commitFileOnRef(t, bare, "main", "refs/heads/next-main", ".github/workflows/release.yml", "name: release\n", "update release workflow")
+
+		var pushReqs atomic.Int32
+		fs.gitHook = func(req GitTokenRequest) {
+			if req.For == "push" && pushReqs.Add(1) == 2 {
+				if out, err := exec.Command("git", "-C", bare, "update-ref", "refs/heads/main", nextMainOID).CombinedOutput(); err != nil {
+					t.Errorf("update-ref main: %v: %s", err, out)
+				}
+			}
+		}
+
+		var r *Runner
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-syncdefer"), sentCh: make(chan string, 4)}
+				go func() {
+					defer close(cs.events)
+					if err := os.WriteFile(filepath.Join(spec.Dir, "work.txt"), []byte("before\n"), 0o600); err != nil {
+						t.Errorf("write work.txt: %v", err)
+						return
+					}
+					if rj := r.findActiveJobForIssue("i1", "KUR-376"); rj != nil {
+						rj.requestTargetSync("other", otherOID)
+					} else {
+						t.Errorf("active job not found")
+						return
+					}
+					cs.events <- program.Event{Kind: program.Turn, More: true, At: time.UnixMilli(1)}
+					if !waitStep(t, fs.stepCh, cs.finishCh, cs.stopCh, func(st Step) bool {
+						return st.Title == "Push deferred" && strings.Contains(st.Body, "will merge main at job end")
+					}) {
+						return
+					}
+					if err := os.WriteFile(filepath.Join(spec.Dir, "after-defer.txt"), []byte("after\n"), 0o600); err != nil {
+						t.Errorf("write after-defer.txt: %v", err)
+						return
+					}
+					cs.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(2)}
+					<-cs.finishCh
+					cs.res = program.Result{Outcome: program.Done}
+				}()
+				return cs, nil
+			},
+		}
+
+		var sent atomic.Bool
+		fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+			if sent.CompareAndSwap(false, true) {
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-syncdefer", Attempt: 1, Key: "ksd", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-376", Title: "Sync defer"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/wf-sync-defer", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-376"},
+					}},
+				})
+				return true
+			}
+			<-req.Context().Done()
+			return true
+		}
+
+		var err error
+		r, err = New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_syncdefer", Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if end.Outcome != OutcomeDone || end.HeadSHA == "" {
+			t.Fatalf("expected OutcomeDone after deferred workflow push merged main, got %+v", end)
+		}
+		if pushes := readPushCount(t, countPath); pushes != 4 {
+			t.Fatalf("expected 4 pushes (initial, deferred reject, final reject, merged retry), got %d", pushes)
+		}
+		steps := collectSteps(fs)
+		if !hasStep(steps, "Push deferred", "will merge main at job end") {
+			t.Fatalf("expected Push deferred step, got %+v", steps)
+		}
+		if !hasStep(steps, "Push rejected (workflows); merging main", "") {
+			t.Fatalf("expected merge retry step, got %+v", steps)
+		}
+		for _, want := range []string{"work.txt", "other.txt", "after-defer.txt", ".github/workflows/release.yml"} {
+			if out, err := exec.Command("git", "-C", bare, "show", "refs/heads/kura/kur-376:"+want).Output(); err != nil || len(out) == 0 {
+				t.Fatalf("expected %s on remote branch, err=%v out=%q", want, err, out)
+			}
+		}
+	})
+
+	t.Run("non_final_sync_rejected_commits_late_file", func(t *testing.T) {
+		fs := newFakeServer(t, "kura_runner_synclate")
+		cloneURL, bare := startLocalGitRemoteBare(t, fs.gitToken, "acme/sync-late-file")
+		countPath := filepath.Join(t.TempDir(), "push-count")
+		rejectFlag := filepath.Join(t.TempDir(), "reject-now")
+		script := fmt.Sprintf(`#!/bin/sh
+echo x >> %q
+if [ -f %q ]; then
+  echo "blocked by hook policy" >&2
+  exit 1
+fi
+`, countPath, rejectFlag)
+		if err := os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		otherOID := commitFileOnRef(t, bare, "main", "refs/heads/other", "other.txt", "from other\n", "other branch commit")
+
+		var pushReqs atomic.Int32
+		fs.gitHook = func(req GitTokenRequest) {
+			if req.For == "push" && pushReqs.Add(1) == 2 {
+				if err := os.WriteFile(rejectFlag, []byte("1"), 0o600); err != nil {
+					t.Errorf("write reject flag: %v", err)
+				}
+			}
+		}
+
+		var r *Runner
+		prog := &wrapSessionProgram{
+			name: program.Codex,
+			start: func(_ context.Context, spec program.Spec) (*captureSendSession, error) {
+				cs := &captureSendSession{fakeSession: newFakeSession("s-synclate"), sentCh: make(chan string, 4)}
+				go func() {
+					defer close(cs.events)
+					if err := os.WriteFile(filepath.Join(spec.Dir, "before.txt"), []byte("before\n"), 0o600); err != nil {
+						t.Errorf("write before.txt: %v", err)
+						return
+					}
+					if rj := r.findActiveJobForIssue("i1", "KUR-376"); rj != nil {
+						rj.requestTargetSync("other", otherOID)
+					} else {
+						t.Errorf("active job not found")
+						return
+					}
+					cs.events <- program.Event{Kind: program.Turn, More: true, At: time.UnixMilli(1)}
+					<-cs.finishCh
+					if err := os.WriteFile(filepath.Join(spec.Dir, "after.txt"), []byte("written after refusal\n"), 0o600); err != nil {
+						t.Errorf("write after.txt: %v", err)
+						return
+					}
+					cs.res = program.Result{Outcome: program.Done}
+				}()
+				return cs, nil
+			},
+		}
+
+		var sent atomic.Bool
+		fs.pollHook = func(w http.ResponseWriter, req *http.Request, _ PollRequest) bool {
+			if sent.CompareAndSwap(false, true) {
+				_ = json.NewEncoder(w).Encode(PollResponse{
+					Jobs: []Job{{
+						ID: "job-synclate", Attempt: 1, Key: "ksl", MCPURL: fs.srv.URL + "/mcp",
+						Issue:   JobIssue{ID: "i1", Key: "KUR-376", Title: "Sync late file"},
+						Project: JobProject{Key: "KUR", Rights: RightsPullRequest},
+						Program: program.Codex, Prompt: "work", Minutes: 5,
+						Repo: &JobRepo{Name: "acme/sync-late-file", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-376"},
+					}},
+				})
+				return true
+			}
+			<-req.Context().Done()
+			return true
+		}
+
+		var err error
+		r, err = New(Options{
+			Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_synclate", Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: prog},
+			StepFlushDelay: time.Millisecond,
+			IdlePollPause:  time.Millisecond,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		steadyPolls(r)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- r.Run(ctx) }()
+		end := <-fs.endCh
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if end.Outcome != OutcomeFailed || !strings.Contains(end.Detail, "blocked by hook policy") {
+			t.Fatalf("expected OutcomeFailed with hook policy reason, got %+v", end)
+		}
+		if pushes := readPushCount(t, countPath); pushes != 2 {
+			t.Fatalf("expected 2 pushes (no duplicate push after refusal), got %d", pushes)
+		}
+		paths, err := r.repo.ChangedPathsFor(context.Background(), "acme/sync-late-file", "i1", "KUR-376", "kura/kur-376", "main", "", nil)
+		if err != nil {
+			t.Fatalf("ChangedPathsFor: %v", err)
+		}
+		for _, want := range []string{"before.txt", "other.txt", "after.txt"} {
+			if !slices.Contains(paths, want) {
+				t.Fatalf("expected %s committed on runner branch, got %v", want, paths)
+			}
+		}
+		if err := exec.Command("git", "-C", bare, "cat-file", "-e", "refs/heads/kura/kur-376:after.txt").Run(); err == nil {
+			t.Fatal("expected after.txt to stay unpushed on the runner")
 		}
 	})
 }

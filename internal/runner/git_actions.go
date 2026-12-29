@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -229,7 +228,7 @@ func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal boo
 		j.recordStep(StepStatus, "Sync skipped", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
 		ackAll()
 		if isFinal && j.job.Project.Rights != RightsLocal {
-			return false, false, j.pushAndPR(true)
+			return false, false, j.pushWithRetries(true)
 		}
 		return false, false, nil
 	}
@@ -251,7 +250,7 @@ func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal boo
 		j.recordStep(StepStatus, "Sync skipped", j.redactor.Scrub(err.Error()), j.runner.now(), 0)
 		ackAll()
 		if isFinal && j.job.Project.Rights != RightsLocal {
-			return false, false, j.pushAndPR(true)
+			return false, false, j.pushWithRetries(true)
 		}
 		return false, false, nil
 	}
@@ -305,15 +304,7 @@ func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal boo
 
 	ackAll()
 	if j.job.Project.Rights != RightsLocal {
-		err := j.pushAndPR(isFinal)
-		if errors.Is(err, repo.ErrRemoteMoved) && isFinal {
-			err = j.integrateAndRetryPush()
-		}
-		var pushErr *repo.PushRejectedError
-		if errors.As(err, &pushErr) && isFinal && j.shouldMergeDefaultOnPushReject(pushErr) {
-			return false, false, j.mergeDefaultAndRetryPush(pushErr)
-		}
-		return false, false, err
+		return false, false, j.pushWithRetries(isFinal)
 	}
 	return false, false, nil
 }

@@ -1827,12 +1827,15 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 	}
 
 	// Unread queued inputs stay unacknowledged so the server hands them to the next job.
-	// Final commit + push + PR check (skipped if already committed before the closing turn
-	// or if a push was already rejected and ended the session).
-	var rejectedPush *repo.PushRejectedError
-	if j.job.Repo != nil && !mainCommitted && !closingTurnRan && !errors.As(turnPushErr, &rejectedPush) {
+	// Final commit + push + PR check (skipped if already committed before the closing turn).
+	// When a push was already rejected and ended the session, still commit any files
+	// written after the refusal without retrying the push.
+	if j.job.Repo != nil && !mainCommitted && !closingTurnRan {
+		var rejectedPush *repo.PushRejectedError
 		if j.isReadOnly() {
 			j.resetReviewWorktree()
+		} else if errors.As(turnPushErr, &rejectedPush) {
+			j.commitLocalOnStop()
 		} else if err := j.commitAndMaybePush(true); err != nil {
 			if reason, detail := j.stopInfo(); reason != stopNone {
 				return j.stoppedEndWithUsage(reason, detail, mergeUsage(*prevUsage, res.Usage)), reason == stopShutdown || reason == stopReplaced, false
