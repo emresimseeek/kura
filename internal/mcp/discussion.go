@@ -24,6 +24,8 @@ type comment struct {
 	CreatedAt  string `json:"created_at"`
 	EditedAt   string `json:"edited_at,omitempty"`
 	ResolvedAt string `json:"resolved_at,omitempty"`
+	// Automation is the rule that wrote it with the rights of the author.
+	Automation string `json:"automation,omitempty"`
 }
 
 // credited names who did something. A name that came with an import is only what
@@ -40,7 +42,7 @@ func commentView(people, roles map[string]string, m service.Comment) comment {
 	if m.Outside && body != "" {
 		body = service.FenceOutsideMessage(body)
 	}
-	return comment{m.ID, deref(m.ParentID), deref(m.AuthorID), credited(people, m.AuthorID, m.Imported), authorRole(roles, m.AuthorID, m.Imported), m.Outside, body, at(m.CreatedAt), atPtr(m.EditedAt), atPtr(m.ResolvedAt)}
+	return comment{m.ID, deref(m.ParentID), deref(m.AuthorID), credited(people, m.AuthorID, m.Imported), authorRole(roles, m.AuthorID, m.Imported), m.Outside, body, at(m.CreatedAt), atPtr(m.EditedAt), atPtr(m.ResolvedAt), m.Automation}
 }
 
 type pageArgs struct {

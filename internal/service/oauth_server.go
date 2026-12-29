@@ -877,6 +877,12 @@ func (s *Service) exchangeOAuthCode(ctx context.Context, in OAuthTokenInput, ip 
 			keyID, agentID, apiKeyKindBrowser, row.Computer, "oauth", noKeyHash, row.Scopes, false, false, now); err != nil {
 			return err
 		}
+		// The same program goes on, so its automations do too, with what the new key may do.
+		for _, oldID := range replaced {
+			if err := q.Exec(ctx, `UPDATE automation_rules SET key_id = ? WHERE key_id = ?`, keyID, oldID); err != nil {
+				return err
+			}
+		}
 		if err := s.markNewsTold(ctx, q, newsScopeKey, keyID, now); err != nil {
 			return err
 		}

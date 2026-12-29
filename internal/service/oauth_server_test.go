@@ -275,12 +275,17 @@ func TestOAuthAgentReuseReplacementAndUpdateAPIKey(t *testing.T) {
 
 		// Connect in ws1 on Mac, then reconnect same program & Mac -> replaces old connection, reuses same agent.
 		tok1, a1 := connect(&e.ws.ID, "Mac")
+		rule := e.rule(a1, "Mine", AutomationInput{Trigger: &AutomationTrigger{On: onIssueCreated}, Actions: does(AutomationAction{Do: doSet, Priority: "low"})})
 		tok2, a2 := connect(&e.ws.ID, "Mac")
 		if a1.AgentID != a2.AgentID {
 			t.Fatalf("expected same agent, got %s and %s", a1.AgentID, a2.AgentID)
 		}
 		e.refused(skip(e.OAuthAccessActor(ctx, tok1.AccessToken, "192.0.2.1")), "bad_key")
 		must(e.OAuthAccessActor(ctx, tok2.AccessToken, "192.0.2.1"))(t)
+		e.issue("After the reconnect", IssueInput{})
+		if run := e.work(rule); run.State != "done" {
+			t.Errorf("the automation of the program ended with its old key: %+v", run)
+		}
 
 		// Connect with "all" (nil): agent in ws1 only (subset of {ws1, ws2}) is reused and added to ws2.
 		_, aAll := connect(nil, "Linux")

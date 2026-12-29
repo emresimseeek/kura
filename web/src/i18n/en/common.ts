@@ -318,6 +318,7 @@ export const common = {
   "comments.reply": "Reply",
   "comments.edit": "Edit comment",
   "comments.save": "Save comment",
+  "comments.automation": 'By the automation "{name}"',
   "comments.edited": "edited",
   "comments.more": "Options for this comment",
   "comments.resolve": "Resolve",

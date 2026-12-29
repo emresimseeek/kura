@@ -160,6 +160,8 @@ export const keys: Translation<typeof english> = {
   "what.trash": "çöp kutusunu",
   "what.labels": "{placeOf} label'larını",
   "what.label": "bir label",
+  "what.automation": "bir otomasyon",
+  "what.automations": "otomasyonları",
   "what.filters": "kayıtlı filtreleri",
   "what.filter": "kayıtlı bir filtre",
   "what.file": "bir dosya",
