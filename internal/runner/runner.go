@@ -157,10 +157,11 @@ type Runner struct {
 	pollWakeTime time.Time
 	pollTimer    *time.Timer
 
-	wtMu           sync.Mutex
-	inUseIssues    map[string]string
-	inUseWorktrees map[string]string
-	cleaningIssues map[string]chan struct{}
+	wtMu            sync.Mutex
+	inUseIssues     map[string]string
+	inUseWorktrees  map[string]string
+	inUseGitActions map[string]string
+	cleaningIssues  map[string]chan struct{}
 
 	ownerMu        sync.Mutex
 	procLock       *repo.FileLock
@@ -346,6 +347,7 @@ func New(opts Options) (*Runner, error) {
 		repoGC:          readRepoGCStateLocked(stateDir),
 		inUseIssues:     make(map[string]string),
 		inUseWorktrees:  make(map[string]string),
+		inUseGitActions: make(map[string]string),
 		cleaningIssues:  make(map[string]chan struct{}),
 		ownedJobs:       make(map[string]*repo.FileLock),
 		ownedIssues:     make(map[string]*repo.FileLock),
@@ -949,6 +951,11 @@ func (r *Runner) reserveJob(ctx context.Context, issueKey, wtKey, jobID string) 
 			r.log.Warn("refusing second concurrent job for issue", "issue", issueKey, "job", jobID, "active_job", holder)
 			return false
 		}
+		if holder, busy := r.inUseGitActions[issueKey]; busy && holder != jobID {
+			r.wtMu.Unlock()
+			r.log.Warn("refusing job while git action runs for issue", "issue", issueKey, "job", jobID, "action", holder)
+			return false
+		}
 		if wtKey != "" {
 			if holder, busy := r.inUseWorktrees[wtKey]; busy && holder != jobID {
 				r.wtMu.Unlock()
@@ -1030,7 +1037,13 @@ func (r *Runner) releaseJob(issueKey, wtKey, jobID string) {
 	r.wtMu.Lock()
 	releaseIssue := r.inUseIssues[issueKey] == jobID
 	if releaseIssue {
-		delete(r.inUseIssues, issueKey)
+		if ga := r.inUseGitActions[issueKey]; ga != "" {
+			// Transfer the issue lock to the concurrent git action running beside a read-only job.
+			r.inUseIssues[issueKey] = ga
+			releaseIssue = false
+		} else {
+			delete(r.inUseIssues, issueKey)
+		}
 	}
 	releaseWT := wtKey != "" && r.inUseWorktrees[wtKey] == jobID
 	if releaseWT {
@@ -2983,7 +2996,7 @@ func (r *Runner) tryBeginClean(issueKey string) (chan struct{}, bool) {
 
 func (r *Runner) tryBeginCleanFor(issueLockKey, wtKey string) (chan struct{}, bool) {
 	r.wtMu.Lock()
-	if issueLockKey != "" && r.inUseIssues[issueLockKey] != "" {
+	if issueLockKey != "" && (r.inUseIssues[issueLockKey] != "" || r.inUseGitActions[issueLockKey] != "") {
 		r.wtMu.Unlock()
 		return nil, false
 	}

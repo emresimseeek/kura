@@ -9,6 +9,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Added
 
+- `GET /workspaces/{id}/issues` and `list_tasks` now accept `activity_since` to find issues updated or with recorded activity (comments, agent messages, questions, handovers, reviews, links, files, and issue events) at or after a given time, while `updated_since` keeps matching only `issues.updated_at`.
 - `get_page` with `section` now works on HTML wiki pages as well as Markdown pages, returning the extracted readable text below a heading from `outline` (or its `#slug` / `#slug-1` address). Duplicate headings are refused with each byte offset, parent heading, and address; writing a section of an HTML page still requires `body` or `file_id`.
 
 ### Changed
@@ -17,6 +18,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- Approved pull requests behind the default branch now update and merge automatically even when the lead's own read-only `review` or `merge` job calls `merge_pull_request`. Read-only jobs no longer take over runner git actions or `default_moved`/`conflict` sync notices (the runner executes the follow merge alongside them while transferring the issue lock if the job finishes first, and the server skips read-only jobs when looking for an active writer), `deferred` git actions are re-queued up to 3 times per runner and commit pair when active jobs end without advancing the head (or after the debounce window when no job is active, so older runners recover too), and `merge_pull_request` now reports that an update merge was queued only when it actually was (otherwise returning the reason or error).
 - Small optimistic changes (such as switches, watch buttons, pins, and read marks) now use `fetch` `keepalive` so reloading, leaving, or closing the tab right after a click no longer aborts the request and loses the change. Larger writes and uploads stay normal requests, and refusals still roll back with a message as before.
 - Project managers now receive an inbox notification (without email) when Kura records `issue.merge_refused` for a refused automatic merge (`field: "merge"`) or a refused status move after merging (`field: "move"`). Both appear as distinct entries under `assigned` with English and Turkish labels.
 - A canceled GitHub Actions check suite no longer holds back a pull request review, merge, or release tag when a newer run of the same workflow (matching `workflow_id`, `event`, and `head_branch` on the same commit) passed. Uncovered canceled runs, runs followed by a newer failed, running, or canceled run (including a re-run of an older run), other workflows, and non-Actions suites continue to hold back checks as before, and GitHub workflow runs are requested (using the app's existing `actions:read` permission) only when a canceled Actions suite is present.
