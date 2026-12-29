@@ -152,6 +152,10 @@ func isExport(path string) bool {
 	return strings.HasPrefix(path, prefix+"/projects/") && strings.HasSuffix(path, "/export")
 }
 
+func isArtifactDownload(path string) bool {
+	return strings.HasPrefix(path, prefix+"/runner/jobs/") && strings.HasSuffix(path, "/artifacts/download")
+}
+
 func compressed(next http.Handler) http.Handler {
 	wrap, err := gzhttp.NewWrapper(gzhttp.CompressionLevel(jsonGzipLevel))
 	if err != nil {
@@ -160,8 +164,8 @@ func compressed(next http.Handler) http.Handler {
 	zipped := wrap(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Messages are answered before their work is done, and compressing holds an answer back.
-		// Project exports are already prepared on disk (optionally gzipped) with Content-Length set.
-		if r.URL.Path == prefix+"/live" || r.URL.Path == prefix+"/runner/poll" || r.URL.Path == prefix+"/wake/poll" || isGitMessage(r.URL.Path) || isExport(r.URL.Path) {
+		// Project exports and artifact archives are already prepared/compressed with Content-Length set.
+		if r.URL.Path == prefix+"/live" || r.URL.Path == prefix+"/runner/poll" || r.URL.Path == prefix+"/wake/poll" || isGitMessage(r.URL.Path) || isExport(r.URL.Path) || isArtifactDownload(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
