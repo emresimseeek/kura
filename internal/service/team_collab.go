@@ -753,24 +753,39 @@ func resolveProjectAgentByRef(ctx context.Context, q *store.Q, workspaceID, ref 
 	return mainAgent(ctx, q, matches[0].ID)
 }
 
+type messageReceiverMode int
+
+const (
+	messageReceiverReplyOnly messageReceiverMode = iota
+	messageReceiverAnyProgram
+	messageReceiverConfinedOwnIssue
+	messageReceiverNoProgram
+)
+
 // resolveMessageReceiverByRef resolves a runner agent, or a connected program (including its
-// program_of accounts, mapped to the main agent) that can read projectID (any active one when
-// allowAnyProgram is true, otherwise only one that previously sent an agent_message to senderMain
-// on issueID). Name matches skip the caller and keep choosing a single matching runner agent even
-// when connected programs share the name.
-func resolveMessageReceiverByRef(ctx context.Context, q *store.Q, workspaceID, projectID, issueID, senderMain string, allowAnyProgram bool, ref string) (id, agentType string, err error) {
+// program_of accounts, mapped to the main agent) allowed by mode in projectID. Name matches
+// skip the caller and keep choosing a single matching runner agent even when connected programs
+// share the name.
+func resolveMessageReceiverByRef(ctx context.Context, q *store.Q, workspaceID, projectID, issueID, senderMain string, mode messageReceiverMode, callerOwner, ref string) (id, agentType string, err error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return "", "", invalid("Receiver agent is required")
 	}
-	progRule := `EXISTS (
+	args := []any{workspaceID, projectID}
+	var progRule string
+	switch mode {
+	case messageReceiverAnyProgram:
+		progRule = `TRUE`
+	case messageReceiverConfinedOwnIssue:
+		progRule = `COALESCE(u.owner_id, m.owner_id) = ? AND m.owner_id = ? AND ow.disabled_at IS NULL AND ` + levelSQL + ` >= ?`
+		args = append(args, callerOwner, callerOwner, int(canManage))
+	case messageReceiverNoProgram:
+		progRule = `FALSE`
+	default:
+		progRule = `EXISTS (
 				SELECT 1 FROM comments c
 				WHERE c.issue_id = ? AND c.agent_message = TRUE AND c.author_id = m.id AND c.to_agent_id = ?
 			)`
-	args := []any{workspaceID, projectID}
-	if allowAnyProgram {
-		progRule = `TRUE`
-	} else {
 		args = append(args, issueID, senderMain)
 	}
 	var rows []struct {
@@ -831,10 +846,16 @@ func resolveMessageReceiverByRef(ctx context.Context, q *store.Q, workspaceID, p
 		}
 	}
 	if len(matches) == 0 {
-		if allowAnyProgram {
+		switch mode {
+		case messageReceiverAnyProgram:
 			return "", "", fail(http.StatusNotFound, "not_found", "No active agent with this name or ID can be messaged in this project. Check list_workspace_members, or use ask_question with to for its owner")
+		case messageReceiverConfinedOwnIssue:
+			return "", "", fail(http.StatusNotFound, "not_found", "No active agent with this name or ID can be messaged on this issue. A job on an issue from outside can only message team agents or an active connected program of the same owner that manages this project. Check team_status or list_workspace_members, or use ask_question with to for its owner")
+		case messageReceiverNoProgram:
+			return "", "", fail(http.StatusNotFound, "not_found", "No active agent with this name or ID can be messaged on this issue. A job on an issue from outside can message a connected program only on its own issue. Check team_status for team agents, or use ask_question with to for a person")
+		default:
+			return "", "", fail(http.StatusNotFound, "not_found", "No active agent with this name or ID can be messaged on this issue. Check team_status for team agents, or use ask_question with to for a person (runner jobs can only reply to connected agents that wrote to them here)")
 		}
-		return "", "", fail(http.StatusNotFound, "not_found", "No active agent with this name or ID can be messaged on this issue. Check team_status for team agents, or use ask_question with to for a person (runner jobs can only reply to connected agents that wrote to them here)")
 	}
 	if len(matches) > 1 {
 		if len(runnerMatches) == 1 {
@@ -933,7 +954,32 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			return err
 		}
 		callerConnected := a.agentType == agentProgram && a.JobID == "" && !a.outsideConfined()
-		recvMain, recvType, err := resolveMessageReceiverByRef(ctx, q, acc.Project.WorkspaceID, acc.Project.ID, is.ID, callerMain, callerConnected, in.To)
+		confinedOwnIssue := false
+		callerOwner := ""
+		mode := messageReceiverReplyOnly
+		switch {
+		case callerConnected:
+			mode = messageReceiverAnyProgram
+		case a.outsideConfined():
+			mode = messageReceiverNoProgram
+			if a.JobID != "" && a.JobIssueID != "" && is.ID == a.JobIssueID {
+				active, actErr := callerHasActiveJobInProject(ctx, q, a, acc.Project.ID)
+				if actErr != nil {
+					return actErr
+				}
+				if active {
+					callerOwner, err = agentOwner(ctx, q, callerMain)
+					if err != nil {
+						return err
+					}
+					if callerOwner != "" {
+						confinedOwnIssue = true
+						mode = messageReceiverConfinedOwnIssue
+					}
+				}
+			}
+		}
+		recvMain, recvType, err := resolveMessageReceiverByRef(ctx, q, acc.Project.WorkspaceID, acc.Project.ID, is.ID, callerMain, mode, callerOwner, in.To)
 		if err != nil {
 			return err
 		}
@@ -953,7 +999,15 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			if lErr != nil {
 				return lErr
 			}
-			ok = a.allows(ScopeWrite) && lvl >= canRead
+			if a.outsideConfined() {
+				recvOwner, rErr := agentOwner(ctx, q, recvMain)
+				if rErr != nil {
+					return rErr
+				}
+				ok = confinedOwnIssue && a.allows(ScopeWrite) && lvl >= canManage && callerOwner != "" && recvOwner == callerOwner
+			} else {
+				ok = a.allows(ScopeWrite) && lvl >= canRead
+			}
 		} else {
 			ok, err = mayMessageAgent(ctx, q, a, acc.Project, is, recvMain)
 			if err != nil {
@@ -1027,6 +1081,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			AgentMessage: true,
 			ToAgentID:    &recvMain,
 			MessageWaits: in.Waits,
+			Outside:      senderOutside,
 			Body:         commentBody,
 			CreatedAt:    now,
 		}

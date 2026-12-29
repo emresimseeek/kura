@@ -480,3 +480,215 @@ func TestConfinedNonTeamMentionMarksInputOutside(t *testing.T) {
 		}
 	})
 }
+
+func TestConfinedJobMessageManagingProgram(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+
+		// Make owner an admin so reporting can be enabled on e.p.
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		e.owner.IsAdmin = true
+		e.selfErr = newSelfErrors(e.Cfg)
+		must(e.SetSettings(ctx, e.owner, SettingsInput{ReportsProjectID: &e.p.ID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+
+		// Owner's managing connected program (project lead) and a program_of sub-user under it.
+		mgrProg := must(e.CreateAgent(ctx, e.owner, e.ws.ID, "OwnerMgrProg"))(t)
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, mgrProg.User.ID, "lead"))(t)
+		mgrProgKey := e.key(e.owner, mgrProg.User.ID, nil)
+		mgrTok := mustTokenOf(t, e, e.owner, mgrProg.User.ID)
+		e.as(mgrTok, "codex-mcp-client")
+		mgrSub := e.as(mgrTok, "opencode")
+		if mgrSub.UserID == mgrProg.User.ID {
+			t.Fatalf("expected separate program_of sub-user")
+		}
+
+		// Owner's non-managing connected program (member only) and viewer connected program.
+		memberProg := must(e.CreateAgent(ctx, e.owner, e.ws.ID, "OwnerMemberProg"))(t)
+		viewerProg := must(e.CreateAgent(ctx, e.owner, e.ws.ID, "OwnerViewerProg"))(t)
+		e.sql(`INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'viewer')`, e.p.ID, viewerProg.User.ID)
+		disabledMgrProg := must(e.CreateAgent(ctx, e.owner, e.ws.ID, "DisabledMgrProg"))(t)
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, disabledMgrProg.User.ID, "lead"))(t)
+		e.sql(`UPDATE users SET disabled_at = 1 WHERE id = ?`, disabledMgrProg.User.ID)
+
+		// Another owner's managing connected program (both workspace admin and project lead).
+		otherAdmin := e.join("OtherAdmin", "admin")
+		otherMgrProg := must(e.CreateAgent(ctx, otherAdmin, e.ws.ID, "OtherMgrProg"))(t)
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, otherMgrProg.User.ID, "lead"))(t)
+
+		// Unrelated project, issue, and page that must remain out of reach.
+		otherProj := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Other"), Key: ptr("OTH")}))(t)
+		foreignIssue := e.issue("Foreign secret", IssueInput{Description: ptr("vault")})
+		otherProjIssue := must(e.CreateIssue(ctx, e.owner, otherProj.ID, IssueInput{Title: ptr("Other proj issue")}))(t)
+		foreignPage := must(e.CreatePage(ctx, e.owner, e.space(e.p.ID), NewPageInput{Title: "Secret page", Body: ptr("secret")}))(t)
+		normalIssue := e.issue("Normal task", IssueInput{AssigneeID: &f.bot.UserID})
+
+		// First check a normal job prompt does not mention the confined-job exception.
+		pNorm := f.poll("inst-1", nil, 1)
+		if len(pNorm.Jobs) != 1 || pNorm.Jobs[0].Issue.ID != normalIssue.ID {
+			t.Fatalf("expected 1 normal job, got %+v", pNorm.Jobs)
+		}
+		if strings.Contains(pNorm.Jobs[0].Prompt, "marked as data from a job with outside text") {
+			t.Fatalf("normal job prompt should not contain confined-job message sentence:\n%s", pNorm.Jobs[0].Prompt)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, pNorm.Jobs[0].ID, RunnerEndInput{Attempt: pNorm.Jobs[0].Attempt, Outcome: "done"}))
+
+		// Submit a user report so a confined report job starts.
+		sender := e.person("Outside Reporter")
+		must(e.CreateWorkspace(ctx, sender, WorkspaceInput{Name: ptr("Reporter WS")}))(t)
+		must(e.CreateReport(ctx, sender, ReportInput{Kind: "broken", Title: "Need server check", Body: "Fails on prod"}))(t)
+		var reportIssueID string
+		e.ok(e.DB.Q().Get(ctx, &reportIssueID, `SELECT issue_id FROM reports ORDER BY created_at DESC LIMIT 1`))
+		parent := e.issue("Parent of report", IssueInput{})
+		must(e.UpdateIssue(ctx, e.owner, reportIssueID, IssueInput{ParentID: &parent.ID}))(t)
+
+		pRep := f.poll("inst-1", nil, 1)
+		if len(pRep.Jobs) != 1 || pRep.Jobs[0].Issue.ID != reportIssueID {
+			t.Fatalf("expected 1 report job, got %+v", pRep.Jobs)
+		}
+		rj := pRep.Jobs[0]
+		const wantPromptLine = "When you need help outside this repository or another issue you cannot reach, use message_agent on this issue to tell your owner's connected program that manages this project; it sees the message marked as data from a job with outside text."
+		if !strings.Contains(rj.Prompt, wantPromptLine) {
+			t.Fatalf("report job prompt missing confined-job message sentence:\n%s", rj.Prompt)
+		}
+		f.poll("inst-1", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 1)
+		jobKey := must(f.KeyActor(ctx, rj.Key, "mcp", ""))(f.t)
+
+		// Mentioning a runner agent inside the message must not start any runner job or emit a mention event.
+		jobsBefore := e.count(`SELECT COUNT(*) FROM agent_jobs`)
+		msgText := "Need a server log look; cc [@" + f.bot.Name + "](/u/" + f.bot.UserID + ")"
+		msgRes := must(e.MessageAgent(ctx, jobKey, MessageAgentInput{To: mgrProg.User.ID, Task: reportIssueID, Text: msgText}))(t)
+		if msgRes.Queued || msgRes.JobID != "" {
+			t.Fatalf("message to managing connected program must not queue a job: %+v", msgRes)
+		}
+		if !msgRes.Comment.Outside || !msgRes.Comment.AgentMessage || deref(msgRes.Comment.ToAgentID) != mgrProg.User.ID {
+			t.Fatalf("unexpected stored message comment: %+v", msgRes.Comment)
+		}
+		if gotJobs := e.count(`SELECT COUNT(*) FROM agent_jobs`); gotJobs != jobsBefore {
+			t.Fatalf("agent_jobs grew from %d to %d after message to connected program", jobsBefore, gotJobs)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'mentioned'`, reportIssueID); n != 0 {
+			t.Fatalf("expected 0 mention events from agent message, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE n.mail_waits = TRUE AND ev.kind = 'agent.messaged'`); n != 0 {
+			t.Fatalf("expected 0 mail_waits for agent.messaged, got %d", n)
+		}
+
+		// Inbox and comment reads expose Outside / CommentOutside = true.
+		inbox := must(e.Notifications(ctx, mgrProgKey, NotificationQuery{Kind: []string{"agent.messaged"}}))(t)
+		if len(inbox.Items) != 1 || !inbox.Items[0].CommentOutside || deref(inbox.Items[0].CommentID) != msgRes.Comment.ID || !strings.Contains(deref(inbox.Items[0].CommentBody), "Need a server log look") {
+			t.Fatalf("unexpected managing program inbox: %+v", inbox.Items)
+		}
+		cms := must(e.Comments(ctx, mgrProgKey, reportIssueID, ""))(t)
+		if len(cms) != 1 || !cms[0].Outside {
+			t.Fatalf("expected Comment.Outside=true from Comments, got %+v", cms)
+		}
+		cmPage := must(e.CommentsPage(ctx, mgrProgKey, reportIssueID, "", 10, 0, CommentFilter{}))(t)
+		if len(cmPage.Items) != 1 || !cmPage.Items[0].Outside {
+			t.Fatalf("expected Comment.Outside=true from CommentsPage, got %+v", cmPage.Items)
+		}
+		conv := must(e.ConversationMessages(ctx, mgrProgKey, messageConvID(reportIssueID, f.bot.UserID, mgrProg.User.ID), "", 10))(t)
+		if len(conv.Items) != 1 || !conv.Items[0].Outside {
+			t.Fatalf("expected Comment.Outside=true from ConversationMessages, got %+v", conv.Items)
+		}
+
+		// Addressing the program_of sub-user resolves to the main managing connected program.
+		subRes := must(e.MessageAgent(ctx, jobKey, MessageAgentInput{To: mgrSub.UserID, Task: reportIssueID, Text: "Via sub-program"}))(t)
+		if deref(subRes.Comment.ToAgentID) != mgrProg.User.ID || subRes.Queued {
+			t.Fatalf("expected sub-program message routed to main managing program without job, got %+v", subRes)
+		}
+
+		// Refused receivers: other owner's managing program, same owner's non-managing/viewer/disabled programs, and people.
+		for _, tc := range []struct {
+			name string
+			to   string
+		}{
+			{"other owner managing program", otherMgrProg.User.ID},
+			{"other owner managing program by name", otherMgrProg.User.Name},
+			{"same owner member program", memberProg.User.ID},
+			{"same owner viewer program", viewerProg.User.ID},
+			{"disabled managing program", disabledMgrProg.User.ID},
+			{"owner person", e.owner.UserID},
+			{"other admin person", otherAdmin.UserID},
+		} {
+			e.refused(skip(e.MessageAgent(ctx, jobKey, MessageAgentInput{To: tc.to, Task: reportIssueID, Text: "no"})), "not_found")
+		}
+
+		// Scope stays tight: other issues, pages, and projects stay refused with outside_scope,
+		// and even allowed parent/other issues refuse connected program messages.
+		e.refused(skip(e.MessageAgent(ctx, jobKey, MessageAgentInput{To: mgrProg.User.ID, Task: foreignIssue.ID, Text: "nope"})), "outside_scope")
+		e.refused(skip(e.Issue(ctx, jobKey, foreignIssue.ID)), "outside_scope")
+		e.refused(skip(e.Page(ctx, jobKey, foreignPage.ID)), "outside_scope")
+		e.refused(skip(e.Issue(ctx, jobKey, otherProjIssue.ID)), "not_found")
+		e.refused(skip(e.Project(ctx, jobKey, otherProj.ID)), "not_found")
+		e.refused(skip(e.MessageAgent(ctx, jobKey, MessageAgentInput{To: mgrProg.User.ID, Task: parent.ID, Text: "not own issue"})), "not_found")
+
+		// Present message limits (20/hour, 60/day) still apply on the report issue.
+		for range agentMsgMaxPerHour - 2 {
+			must(e.MessageAgent(ctx, jobKey, MessageAgentInput{To: mgrProg.User.ID, Task: reportIssueID, Text: "m"}))(t)
+		}
+		e.refused(skip(e.MessageAgent(ctx, jobKey, MessageAgentInput{To: mgrProg.User.ID, Task: reportIssueID, Text: "21st"})), "limit_reached")
+		e.sql(`UPDATE comments SET created_at = created_at - ? WHERE issue_id = ? AND agent_message = TRUE`, (61 * time.Minute).Milliseconds(), reportIssueID)
+		for range agentMsgMaxPerHour {
+			must(e.MessageAgent(ctx, jobKey, MessageAgentInput{To: mgrProg.User.ID, Task: reportIssueID, Text: "m2"}))(t)
+		}
+		e.sql(`UPDATE comments SET created_at = created_at - ? WHERE issue_id = ? AND agent_message = TRUE`, (61 * time.Minute).Milliseconds(), reportIssueID)
+		for range agentMsgMaxPerHour {
+			must(e.MessageAgent(ctx, jobKey, MessageAgentInput{To: mgrProg.User.ID, Task: reportIssueID, Text: "m3"}))(t)
+		}
+		e.sql(`UPDATE comments SET created_at = created_at - ? WHERE issue_id = ? AND agent_message = TRUE`, (61 * time.Minute).Milliseconds(), reportIssueID)
+		_, errDay := e.MessageAgent(ctx, jobKey, MessageAgentInput{To: mgrProg.User.ID, Task: reportIssueID, Text: "61st"})
+		e.refused(errDay, "limit_reached")
+		if errDay == nil || !strings.Contains(errDay.Error(), "60 per day") {
+			t.Fatalf("expected 60 per day limit error, got %v", errDay)
+		}
+
+		// Finish report job and verify a self-error job (KUR-409 path) also gets the prompt sentence
+		// and can message the owner's managing connected program.
+		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+		se := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "db lookup failed", Detail: "no such host", At: f.now}))(t)
+		pSE := f.poll("inst-1", nil, 1)
+		if len(pSE.Jobs) != 1 || pSE.Jobs[0].Issue.ID != se.ID {
+			t.Fatalf("expected 1 self-error job, got %+v", pSE.Jobs)
+		}
+		if !strings.Contains(pSE.Jobs[0].Prompt, wantPromptLine) {
+			t.Fatalf("self-error job prompt missing confined-job message sentence:\n%s", pSE.Jobs[0].Prompt)
+		}
+		f.poll("inst-1", []RunnerRunningRef{{Job: pSE.Jobs[0].ID, Attempt: pSE.Jobs[0].Attempt}}, 1)
+		seKey := must(f.KeyActor(ctx, pSE.Jobs[0].Key, "mcp", ""))(f.t)
+		seRes := must(e.MessageAgent(ctx, seKey, MessageAgentInput{To: mgrProg.User.ID, Task: se.ID, Text: "Check DNS on server"}))(t)
+		if !seRes.Comment.Outside || seRes.Queued {
+			t.Fatalf("unexpected self-error message result: %+v", seRes)
+		}
+		// Same owner's managing program on an unaccepted outside=true issue stays forbidden.
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, se.ID)
+		e.refused(skip(e.MessageAgent(ctx, seKey, MessageAgentInput{To: mgrProg.User.ID, Task: se.ID, Text: "unaccepted"})), "forbidden")
+
+		// Connected program that is project lead while its owner is only a workspace member (not lead) is refused.
+		e.ok(e.RunnerEnd(ctx, f.ra, pSE.Jobs[0].ID, RunnerEndInput{Attempt: pSE.Jobs[0].Attempt, Outcome: "done"}))
+		memberOwner := e.join("MemberLeadOwner", "member")
+		memberOwnerBot := e.runnerAgent(memberOwner, "MemberLeadBot")
+		mCode := must(e.CreateRunnerCode(ctx, memberOwner))(t)
+		mPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: mCode.Code, Name: "MemberBox"}, "192.0.2.50"))(t)
+		mRA := must(e.RunnerActor(ctx, mPaired.Token, "192.0.2.50"))(t)
+		must(e.SetAgentSetup(ctx, memberOwner, memberOwnerBot.UserID, AgentSetupInput{
+			RunnerID: &mPaired.Runner.ID, Program: "codex", Enabled: true, WorksFor: worksForMembers,
+		}))(t)
+		halfLeadProg := must(e.CreateAgent(ctx, memberOwner, e.ws.ID, "HalfLeadProg"))(t)
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, halfLeadProg.User.ID, "lead"))(t)
+		// Assign a self-error issue to memberOwnerBot (owner is workspace member, so agentProjectLevel(halfLeadProg) == canWrite < canManage).
+		se2 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "second error", Detail: "boom", At: f.now}))(t)
+		must(e.UpdateIssue(ctx, e.owner, se2.ID, IssueInput{AssigneeID: &memberOwnerBot.UserID}))(t)
+		pM := must(e.PollRunner(ctx, mRA, RunnerPollInput{Instance: "m1", Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}}, Free: 1}))(t)
+		if len(pM.Jobs) != 1 || pM.Jobs[0].Issue.ID != se2.ID {
+			t.Fatalf("expected 1 job for memberOwnerBot, got %+v", pM.Jobs)
+		}
+		must(e.PollRunner(ctx, mRA, RunnerPollInput{Instance: "m1", Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}}, Running: []RunnerRunningRef{{Job: pM.Jobs[0].ID, Attempt: pM.Jobs[0].Attempt}}, Free: 0}))(t)
+		mJobKey := must(e.KeyActor(ctx, pM.Jobs[0].Key, "mcp", ""))(t)
+		e.refused(skip(e.MessageAgent(ctx, mJobKey, MessageAgentInput{To: halfLeadProg.User.ID, Task: se2.ID, Text: "nope"})), "not_found")
+		// An unaccepted outside=true issue stays refused for connected programs.
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, se2.ID)
+		e.refused(skip(e.MessageAgent(ctx, mJobKey, MessageAgentInput{To: mgrProg.User.ID, Task: se2.ID, Text: "unaccepted"})), "not_found")
+	})
+}

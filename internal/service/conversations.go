@@ -1505,6 +1505,9 @@ func (s *Service) ConversationMessages(ctx context.Context, a Actor, id, before 
 		out.Next = encodeConvCursor(convCursor{T: oldest.CreatedAt, K: 1, I: oldest.ID})
 	}
 	slices.Reverse(rows)
+	if err := attachCommentOutside(ctx, q, rows); err != nil {
+		return out, err
+	}
 	out.Items = orEmpty(rows)
 	out.Issue = ConversationIssue{ID: is.ID, Key: is.Key, Title: is.Title}
 	out.ProjectID = acc.Project.ID
