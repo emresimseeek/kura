@@ -10,6 +10,7 @@ number rises with every release, also for new features, and after 9 the middle o
 ### Added
 
 - People with write access to the receiving project can now write to the sender of a report directly from the report line on the issue without stopping the agent or replacing the agent's own open question. The sender receives the same `report.question` notice and replies in **Report to Kura** (or via `report_to_kura` / `POST /reports/{number}/answer` with `question_id` when multiple questions are open) without seeing who asked, the receiving project, or the issue key, and the asker receives the answer in their inbox with no email while the reply appears on the issue marked as untrusted outside text.
+- `get_page` with `section` now works on HTML wiki pages as well as Markdown pages, returning the extracted readable text below a heading from `outline` (or its `#slug` / `#slug-1` address). Duplicate headings are refused with each byte offset, parent heading, and address; writing a section of an HTML page still requires `body` or `file_id`.
 
 ### Changed
 
