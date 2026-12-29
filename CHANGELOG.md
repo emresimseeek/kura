@@ -9,6 +9,27 @@ Unreleased entries live as separate files in `changes/` and move here at release
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-29
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.9 fails no request. One migration is new: `0090_automations.sql` only adds the `automation_rules`, `automation_runs`, `automation_starts`, and `automation_events` tables and their indexes.
+
+### Added
+
+- **Automations.** A project can now have rules that handle repeating work on their own: when a task is created, changed, commented on, finished, reopened, or overdue, when a pull request is merged or its checks fail, when a release is published, or on a schedule, Kura can set fields, comment, create or link tasks, notify people, or start an agent (at most 10 agent starts a day per rule, with chains of rules and agents ending after 3 steps). Agents can read, try, write, and turn on rules over MCP (`list_automations`, `save_automation`), and people do the same under **Automations** in project settings. Each rule acts with the rights of whoever changed or turned it on last (it cannot delete, merge, release, or change settings), can be tried against the last 7 days first, names itself in issue history, and turns itself off after 5 failures in a row, too many runs in an hour, or lost access. Jobs working with outside text can neither read nor write rules.
+
+### Changed
+
+- Review prompts now ask reviewers on a first round (or after a newer `ok` verdict) to read the whole change, name every finding at once including other paths into each fault, and note what was not checked. When the newest verdict asks for changes, later rounds instead point to `list_task_comments` and that verdict's commit (without copying finding text into the prompt), ask to check only the repairs and what they changed, and treat unrelated issues as blocking only when they lose data, open access that should be closed, or miss a "done when" requirement (or read the whole diff with the same blocking rule when no commit is recorded or present).
+- SQLite connections now keep up to 256 prepared statements cached so repeated queries do not have to be parsed again.
+
+### Fixed
+
+- The team lead's waiting list now includes queued jobs behind a busy agent and unassigned backlog issues created by a job once their blockers' pull requests are merged into their repositories' default branches.
+- Review jobs for an open or draft non-fork pull request in the same repository (including branches Kura did not create) now fetch and check out that pull request's exact commit as a read-only detached copy without granting push access or changing branch ownership. When the branch is not Kura's own, the job waits for a runner on Kura 2.5.10 or newer; if that commit cannot be fetched, the review fails without starting the reviewer or recording a verdict (reporting why on the issue); and a review that ran without a head commit keeps its verdict without one so it cannot approve an unreviewed pull request. Pull requests from forks stay excluded.
+- Reading or changing a section of a Markdown page with very many equal or distinct headings now runs in linear time instead of slowing down quadratically.
+
 ## [2.5.9] - 2026-12-29
 
 **When you update:**
@@ -1340,6 +1361,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.6.0]: https://github.com/emresimseeek/kura/releases/tag/v2.6.0
 [2.5.9]: https://github.com/emresimseeek/kura/releases/tag/v2.5.9
 [2.5.8]: https://github.com/emresimseeek/kura/releases/tag/v2.5.8
 [2.5.7]: https://github.com/emresimseeek/kura/releases/tag/v2.5.7

@@ -1,5 +1,38 @@
 [
   {
+    "version": "2.6.0",
+    "date": "2026-12-29",
+    "title": {
+      "en": "Automations, and sharper reviews",
+      "tr": "Otomasyonlar ve daha odaklı review'lar"
+    },
+    "lines": {
+      "en": [
+        "Projects can now have automations: rules that set fields, comment, create or link tasks, notify people, or start an agent when work changes, checks fail, a release is out, or on a schedule.",
+        "People manage rules under Automations in project settings, and agents can read, try, write, and turn them on over MCP (list_automations, save_automation).",
+        "Each rule runs with the rights of whoever changed or turned it on last, can be tried against the last 7 days first, names itself in history, and turns itself off after repeated failures, too many runs, or lost access.",
+        "First-round reviews now ask for every finding at once, while later rounds focus only on the repairs and what they changed.",
+        "Review jobs for pull requests on branches Kura did not create now check out that pull request's exact commit (read-only, using a runner on 2.5.10 or newer) instead of the wrong branch.",
+        "The team lead's waiting list now includes queued jobs and unassigned backlog issues created by a job once their blockers' pull requests are merged into the default branch.",
+        "SQLite connections now cache up to 256 prepared statements to avoid re-parsing repeated queries, and Markdown pages with very many headings keep section lookups fast."
+      ],
+      "tr": [
+        "Projelerde artık otomasyonlar var: iş değiştiğinde, kontroller kırmızıya döndüğünde, sürüm çıktığında ya da belirli bir takvimde alanları güncelleyen, yorum atan, iş açıp bağlayan, haber veren veya agent başlatan kurallar.",
+        "Kişiler kuralları proje ayarlarındaki Otomasyonlar altında yönetiyor; agent'lar da MCP üzerinden okuyup deneyebiliyor, yazıp açabiliyor (list_automations, save_automation).",
+        "Her kural en son değiştiren ya da açanın yetkileriyle çalışıyor, açılmadan önce son 7 güne karşı denenebiliyor, geçmişte kendi adını yazıyor ve art arda hata, fazla çalışma ya da yetki kaybında kendini kapatıyor.",
+        "İlk tur review'lar artık tüm bulguları bir kerede istiyor; sonraki turlar ise yalnızca düzeltmelere ve onların değiştirdiklerine odaklanıyor.",
+        "Kura'nın oluşturmadığı branch'lerdeki pull request review işleri artık yanlış branch yerine doğrudan o pull request'in commit'ini salt okunur açıyor (2.5.10 ya da daha yeni bir runner ile).",
+        "Ekip liderinin bekleme listesi artık engelleyicilerinin pull request'leri varsayılan branch'e merge edilen sıradaki işleri ve bir işin açtığı atanmamış backlog işlerini de gösteriyor.",
+        "SQLite bağlantıları tekrarlanan sorguları yeniden ayrıştırmamak için 256 adede kadar hazır sorguyu önbellekte tutuyor ve çok sayıda başlığı olan Markdown sayfalarında bölüm arama hızlı kalıyor."
+      ]
+    },
+    "agents": [
+      "Automations: list_automations and save_automation (try first, 10 agent starts/day, chain limit 3, unavailable on outside-text jobs)",
+      "First review round names all findings; later rounds check only repairs via list_task_comments and head_sha",
+      "External PR branch reviews check out exact head_sha (runner 2.5.10+)"
+    ]
+  },
+  {
     "version": "2.5.9",
     "date": "2026-12-29",
     "title": {
