@@ -1983,10 +1983,10 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 			nextBranch = j.Branch
 		}
 		nextReason := "retry"
-		if oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
+		if oneOf(j.Reason, jobReasonReview, jobReasonMerge) || (talkID == "" && isMessageNoBlockerReason(j.Reason)) {
 			nextReason = j.Reason
 		}
-		nextIgnoresBlockers := talkID == "" && (j.IgnoresBlockers || isNoBlockerWaitReason(j.Reason))
+		nextIgnoresBlockers := talkID == "" && (j.IgnoresBlockers || isNoStackBaseReason(j.Reason))
 		if j.State == jobWaiting {
 			targetID = j.ID
 			if talkID == "" {
@@ -5338,33 +5338,12 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 		if err != nil || !same {
 			return false, err
 		}
-		if ended.IgnoresBlockers || isNoBlockerWaitReason(ended.Reason) {
+		if exemptFromBlockerResume(ended) {
 			// Exempt jobs ignore blockers that already existed; only queue a hand-over resume
 			// if the issue was blocked after this job first started (or received an issue_blocked notice).
-			var blockedDuring bool
-			if err := q.Get(ctx, &blockedDuring, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND kind = ?)`, ended.ID, inputKindIssueBlocked); err != nil {
+			blockedDuring, err := jobBlockedDuring(ctx, q, ended)
+			if err != nil {
 				return false, err
-			}
-			if !blockedDuring {
-				started := ended.CreatedAt
-				if ended.RestartedAt != nil && *ended.RestartedAt > started {
-					started = *ended.RestartedAt
-				}
-				if ended.FirstStartedAt != nil {
-					started = *ended.FirstStartedAt
-				} else if ended.StartedAt != nil {
-					started = *ended.StartedAt
-				}
-				blockers, err := openBlockersWithMeta(ctx, q, *ended.IssueID, 0)
-				if err != nil {
-					return false, err
-				}
-				for _, b := range blockers {
-					if b.LinkCreatedAt > started {
-						blockedDuring = true
-						break
-					}
-				}
 			}
 			if !blockedDuring {
 				return false, nil
@@ -5415,11 +5394,35 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 			reason = forcedReason
 		}
 	}
+	if reason == "agent_message" && !detachedFromMerged && ended.IssueID != nil && ended.TalkID == nil && is.AssigneeID != nil {
+		same, err := sameAgent(ctx, q, *is.AssigneeID, *ended.AgentID)
+		if err != nil {
+			return false, err
+		}
+		if same {
+			owesWork := true
+			if exemptFromBlockerResume(ended) {
+				owesWork, err = jobBlockedDuring(ctx, q, ended)
+				if err != nil {
+					return false, err
+				}
+			}
+			if owesWork {
+				reason = "resume"
+			}
+		}
+	}
 	nextIgnoresBlockers := isNoStackBaseReason(reason)
+	hasNoBlockerInput := slices.ContainsFunc(inputs, func(in struct {
+		ID   string `db:"id"`
+		Kind string `db:"kind"`
+	}) bool {
+		return slices.Contains(noBlockerInputKinds, in.Kind)
+	})
 	nextID := store.NewID()
 	var waitDetail string
 	if ended.IssueID != nil {
-		waitDetail, err = jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "", *ended.AgentID, reason, nextIgnoresBlockers)
+		waitDetail, err = jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "", *ended.AgentID, reason, nextIgnoresBlockers || hasNoBlockerInput)
 		if err != nil {
 			return false, err
 		}
@@ -6737,11 +6740,45 @@ var (
 	noBlockerWaitReasons = slices.Concat(noStackBaseReasons, messageNoBlockerReasons)
 	noBlockerInputKinds  = slices.Concat(noStackBaseInputKinds, messageNoBlockerReasons)
 
+	noStackBaseReasonsSQL      = sqlStringLiterals(noStackBaseReasons)
 	noBlockerWaitReasonsSQL    = sqlStringLiterals(noBlockerWaitReasons)
 	noBlockerInputKindsSQL     = sqlStringLiterals(noBlockerInputKinds)
 	noStackBaseInputKindsSQL   = sqlStringLiterals(noStackBaseInputKinds)
 	messageNoBlockerReasonsSQL = sqlStringLiterals(messageNoBlockerReasons)
 )
+
+func exemptFromBlockerResume(j AgentJob) bool {
+	return j.IgnoresBlockers || isNoStackBaseReason(j.Reason) || j.Reason == "agent_message"
+}
+
+func jobBlockedDuring(ctx context.Context, q *store.Q, j AgentJob) (bool, error) {
+	var blockedDuring bool
+	if err := q.Get(ctx, &blockedDuring, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND kind = ?)`, j.ID, inputKindIssueBlocked); err != nil {
+		return false, err
+	}
+	if blockedDuring {
+		return true, nil
+	}
+	started := j.CreatedAt
+	if j.RestartedAt != nil && *j.RestartedAt > started {
+		started = *j.RestartedAt
+	}
+	if j.FirstStartedAt != nil {
+		started = *j.FirstStartedAt
+	} else if j.StartedAt != nil {
+		started = *j.StartedAt
+	}
+	blockers, err := openBlockersWithMeta(ctx, q, *j.IssueID, 0)
+	if err != nil {
+		return false, err
+	}
+	for _, b := range blockers {
+		if b.LinkCreatedAt > started {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 func isNoBlockerWaitReason(reason string) bool {
 	return slices.Contains(noBlockerWaitReasons, reason)

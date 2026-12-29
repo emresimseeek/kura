@@ -942,15 +942,25 @@ func TestMessagesBypassBlockersAndPreserveResume(t *testing.T) {
 		rjResume, _ := pollJob("inst-collab", afterOpen.ID)
 		ackAndEnd(rjResume, nil)
 
-		// 4. Interrupted and retried agent_message jobs keep ignores_blockers=true and stay unblocked.
+		// 4. Interrupted, limited, and retried agent_message jobs keep reason=agent_message,
+		// ignores_blockers=false, stay unblocked, and keep the blocked warning in their prompt
+		// even when inputs were already acknowledged before the interruption.
 		isInt := e.issue("Interrupted agent_message", IssueInput{StatusID: ptr(e.p.status("Todo"))})
 		must(e.UpdateIssue(ctx, e.owner, isInt.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
 		must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", isInt.ID))(t)
 		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isInt.ID)
 		resInt := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isInt.ID, Text: "Stay responsive"}))(t)
-		_, _ = pollJob("inst-collab", resInt.JobID)
+		rjInt, inpInt := pollJob("inst-collab", resInt.JobID)
 		confirmRunning("inst-collab")
-		// Replace runner instance so the running job is interrupted back to queued with reason=resume.
+		if inpInt == nil || len(inpInt.Items) == 0 {
+			t.Fatalf("expected agent_message input before interruption, got %+v", inpInt)
+		}
+		intInputIDs := make([]string, 0, len(inpInt.Items))
+		for _, it := range inpInt.Items {
+			intInputIDs = append(intInputIDs, it.ID)
+		}
+		e.ok(e.RunnerInputs(ctx, f.ra, rjInt.ID, RunnerInputsAck{Attempt: &rjInt.Attempt, Delivered: intInputIDs}))
+		// Replace runner instance so the running job is interrupted back to queued.
 		f.poll("inst-msg-6", nil, 0)
 		var intRow struct {
 			State           string `db:"state"`
@@ -959,25 +969,36 @@ func TestMessagesBypassBlockersAndPreserveResume(t *testing.T) {
 			IgnoresBlockers bool   `db:"ignores_blockers"`
 		}
 		e.ok(e.DB.Q().Get(ctx, &intRow, `SELECT state, reason, detail, ignores_blockers FROM agent_jobs WHERE id = ?`, resInt.JobID))
-		if intRow.State != jobQueued || intRow.Reason != "resume" || !intRow.IgnoresBlockers || intRow.Detail == waitBlocker {
-			t.Fatalf("expected interrupted agent_message to keep ignores_blockers, got %+v", intRow)
+		if intRow.State != jobQueued || intRow.Reason != "agent_message" || intRow.IgnoresBlockers || intRow.Detail == waitBlocker {
+			t.Fatalf("expected interrupted agent_message to keep reason=agent_message and ignores_blockers=false, got %+v", intRow)
 		}
-		rjInt2, inpInt2 := pollJob("inst-msg-6", resInt.JobID)
+		rjInt2, _ := pollJob("inst-msg-6", resInt.JobID)
+		if rjInt2.Reason != "agent_message" || !strings.Contains(rjInt2.Prompt, blocker.Key) || !strings.Contains(rjInt2.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected resumed agent_message prompt to name blocker %s and warn not to begin work, got reason=%q prompt:\n%s", blocker.Key, rjInt2.Reason, rjInt2.Prompt)
+		}
+		confirmRunning("inst-msg-6")
+		limUntil := f.now.Add(10 * time.Minute).UnixMilli()
+		e.ok(e.RunnerEnd(ctx, f.ra, rjInt2.ID, RunnerEndInput{Attempt: rjInt2.Attempt, Outcome: "limit", Detail: "usage cap", Until: &limUntil}))
+		e.ok(e.DB.Q().Get(ctx, &intRow, `SELECT state, reason, detail, ignores_blockers FROM agent_jobs WHERE id = ?`, resInt.JobID))
+		if intRow.State != jobQueued || intRow.Reason != "agent_message" || intRow.IgnoresBlockers || intRow.Detail == waitBlocker {
+			t.Fatalf("expected limited agent_message to keep reason=agent_message and ignores_blockers=false, got %+v", intRow)
+		}
+		f.now = f.now.Add(11 * time.Minute)
+		rjIntLim, _ := pollJob("inst-msg-6", resInt.JobID)
+		if rjIntLim.Reason != "agent_message" || !strings.Contains(rjIntLim.Prompt, blocker.Key) || !strings.Contains(rjIntLim.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected post-limit agent_message prompt to name blocker %s and warn not to begin work, got reason=%q prompt:\n%s", blocker.Key, rjIntLim.Reason, rjIntLim.Prompt)
+		}
 		e.ok(e.DB.Q().Get(ctx, &topKey.KeyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, topJob.ID))
-		if inpInt2 != nil {
-			ids := make([]string, 0, len(inpInt2.Items))
-			for _, it := range inpInt2.Items {
-				ids = append(ids, it.ID)
-			}
-			e.ok(e.RunnerInputs(ctx, f.ra, rjInt2.ID, RunnerInputsAck{Attempt: &rjInt2.Attempt, Delivered: ids}))
-		}
-		e.ok(e.RunnerEnd(ctx, f.ra, rjInt2.ID, RunnerEndInput{Attempt: rjInt2.Attempt, Outcome: "failed", Detail: "boom"}))
-		retried := must(e.RetryJob(ctx, e.owner, rjInt2.ID))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjIntLim.ID, RunnerEndInput{Attempt: rjIntLim.Attempt, Outcome: "failed", Detail: "boom"}))
+		retried := must(e.RetryJob(ctx, e.owner, rjIntLim.ID))(t)
 		e.ok(e.DB.Q().Get(ctx, &ignores, `SELECT ignores_blockers FROM agent_jobs WHERE id = ?`, retried.ID))
-		if !ignores || retried.Detail == waitBlocker {
-			t.Fatalf("expected retried agent_message job unblocked with ignores_blockers=true, got ignores=%v detail=%q", ignores, retried.Detail)
+		if retried.Reason != "agent_message" || ignores || retried.Detail == waitBlocker {
+			t.Fatalf("expected retried agent_message job unblocked with reason=agent_message and ignores_blockers=false, got reason=%q ignores=%v detail=%q", retried.Reason, ignores, retried.Detail)
 		}
 		rjRet, _ := pollJob("inst-msg-6", retried.ID)
+		if rjRet.Reason != "agent_message" || !strings.Contains(rjRet.Prompt, blocker.Key) || !strings.Contains(rjRet.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected retried agent_message prompt to name blocker %s and warn not to begin work, got reason=%q prompt:\n%s", blocker.Key, rjRet.Reason, rjRet.Prompt)
+		}
 		ackAndEnd(rjRet, nil)
 
 		// 5. Reasons message, mentioned, and answered also bypass blockers and warn in prompt.
@@ -1009,19 +1030,160 @@ func TestMessagesBypassBlockersAndPreserveResume(t *testing.T) {
 		}
 		ackAndEnd(rjMent, inpMent)
 		// Answered on a separate blocked issue (line above left a comment job on isOther).
+		ansBlocker := e.issue("Answered blocker", IssueInput{StatusID: ptr(e.p.status("Todo"))})
 		isAns := e.issue("Answered on blocked issue", IssueInput{StatusID: ptr(e.p.status("Todo"))})
-		must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", isAns.ID))(t)
+		must(e.LinkIssue(ctx, e.owner, ansBlocker.ID, "blocks", isAns.ID))(t)
 		must(e.UpdateIssue(ctx, e.owner, isAns.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
 		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isAns.ID)
 		qAns := must(e.AskQuestion(ctx, worker, isAns.ID, QuestionInput{Body: "Which flag?", Options: []string{"A", "B"}}))(t)
+		f.now = f.now.Add(2 * time.Second)
 		must(e.AnswerQuestion(ctx, e.owner, qAns.ID, "A"))(t)
 		var ansJobID string
 		e.ok(e.DB.Q().Get(ctx, &ansJobID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND agent_id = ? AND reason = 'answered' AND state = 'queued'`, isAns.ID, worker.UserID))
 		rjAns, inpAns := pollJob("inst-msg-6", ansJobID)
-		if !strings.Contains(rjAns.Prompt, blocker.Key) || !strings.Contains(rjAns.Prompt, "do not begin the blocked work") {
-			t.Fatalf("expected answered prompt to name blocker %s, got:\n%s", blocker.Key, rjAns.Prompt)
+		if !strings.Contains(rjAns.Prompt, ansBlocker.Key) || !strings.Contains(rjAns.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected answered prompt to name blocker %s, got:\n%s", ansBlocker.Key, rjAns.Prompt)
 		}
 		ackAndEnd(rjAns, inpAns)
+		var ansResume struct {
+			ID              string `db:"id"`
+			Reason          string `db:"reason"`
+			Detail          string `db:"detail"`
+			IgnoresBlockers bool   `db:"ignores_blockers"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &ansResume, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isAns.ID))
+		if ansResume.Reason != "resume" || ansResume.Detail != waitBlocker || ansResume.IgnoresBlockers {
+			t.Fatalf("expected waiting resume after answered job ended, got %+v", ansResume)
+		}
+		must(e.UpdateIssue(ctx, e.owner, ansBlocker.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, ansResume.ID))
+		if detail != "" {
+			t.Fatalf("expected waiting resume cleared after ansBlocker resolved, got %q", detail)
+		}
+		rjAnsRes, _ := pollJob("inst-msg-6", ansResume.ID)
+		ackAndEnd(rjAnsRes, nil)
+
+		// 5b. Late second agent_message on an open assigned job waiting on a blocker carries over owed work:
+		// follow-up job runs at once with the blocked warning, and finishing it queues a waiting resume
+		// that starts once the blocker is resolved.
+		lateBlocker := e.issue("Late msg blocker", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		isLate := e.issue("Assigned with late second message", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.LinkIssue(ctx, e.owner, lateBlocker.ID, "blocks", isLate.ID))(t)
+		must(e.UpdateIssue(ctx, e.owner, isLate.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+		lateAssignedID := f.jobID(isLate.ID)
+		f.now = f.now.Add(2 * time.Second)
+		must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isLate.ID, Text: "Message 1"}))(t)
+		rjLate1, inpLate1 := pollJob("inst-msg-6", lateAssignedID)
+		confirmRunning("inst-msg-6")
+		if inpLate1 == nil || len(inpLate1.Items) == 0 {
+			t.Fatalf("expected message 1 input on assigned job, got %+v", inpLate1)
+		}
+		late1IDs := make([]string, 0, len(inpLate1.Items))
+		for _, it := range inpLate1.Items {
+			late1IDs = append(late1IDs, it.ID)
+		}
+		e.ok(e.RunnerInputs(ctx, f.ra, rjLate1.ID, RunnerInputsAck{Attempt: &rjLate1.Attempt, Delivered: late1IDs}))
+		f.now = f.now.Add(2 * time.Second)
+		must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isLate.ID, Text: "Message 2 (late)"}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjLate1.ID, RunnerEndInput{Attempt: rjLate1.Attempt, Outcome: "done"}))
+		var lateFollow struct {
+			ID              string `db:"id"`
+			Reason          string `db:"reason"`
+			Detail          string `db:"detail"`
+			IgnoresBlockers bool   `db:"ignores_blockers"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &lateFollow, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isLate.ID))
+		if lateFollow.Reason != "resume" || lateFollow.Detail != "" || lateFollow.IgnoresBlockers {
+			t.Fatalf("expected unblocked follow-up resume carrying late agent_message, got %+v", lateFollow)
+		}
+		rjLate2, inpLate2 := pollJob("inst-msg-6", lateFollow.ID)
+		if !strings.Contains(rjLate2.Prompt, lateBlocker.Key) || !strings.Contains(rjLate2.Prompt, "do not begin the blocked work") {
+			t.Fatalf("expected late follow-up prompt to name %s and warn not to begin work, got:\n%s", lateBlocker.Key, rjLate2.Prompt)
+		}
+		if inpLate2 == nil || len(inpLate2.Items) == 0 {
+			t.Fatalf("expected message 2 delivered to follow-up job, got %+v", inpLate2)
+		}
+		ackAndEnd(rjLate2, inpLate2)
+		var lateResume struct {
+			ID              string `db:"id"`
+			Reason          string `db:"reason"`
+			Detail          string `db:"detail"`
+			IgnoresBlockers bool   `db:"ignores_blockers"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &lateResume, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isLate.ID))
+		if lateResume.Reason != "resume" || lateResume.Detail != waitBlocker || lateResume.IgnoresBlockers {
+			t.Fatalf("expected waiting resume after late follow-up finished, got %+v", lateResume)
+		}
+		must(e.UpdateIssue(ctx, e.owner, lateBlocker.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, lateResume.ID))
+		if detail != "" {
+			t.Fatalf("expected waiting resume cleared after lateBlocker resolved, got %q", detail)
+		}
+		rjLateRes, _ := pollJob("inst-msg-6", lateResume.ID)
+		ackAndEnd(rjLateRes, nil)
+
+		// 5c. Blocker linked while no job is open after asking a holding question, handing in a plan,
+		// or ending a job before a person sends MessageJob: answered/message jobs run at once with the
+		// blocked warning and still queue a waiting resume that starts once the blocker is resolved.
+		for _, tc := range []struct {
+			name string
+			kind string
+		}{
+			{"holding_question", "question"},
+			{"approved_plan", "plan"},
+			{"ended_message_job", "message"},
+		} {
+			blk := e.issue("Pre-answer blocker "+tc.name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			isCase := e.issue("Blocked after end "+tc.name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			must(e.UpdateIssue(ctx, e.owner, isCase.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
+			initJobID := f.jobID(isCase.ID)
+			rjInit, inpInit := pollJob("inst-msg-6", initJobID)
+			var asked Question
+			switch tc.kind {
+			case "question":
+				asked = must(e.AskQuestion(ctx, worker, isCase.ID, QuestionInput{Body: "Proceed?", Options: []string{"Yes", "No"}}))(t)
+			case "plan":
+				asked = must(e.AskQuestion(ctx, worker, isCase.ID, QuestionInput{Plan: "Step 1: ship it."}))(t)
+			}
+			ackAndEnd(rjInit, inpInit)
+			f.now = f.now.Add(2 * time.Second)
+			must(e.LinkIssue(ctx, e.owner, blk.ID, "blocks", isCase.ID))(t)
+			f.now = f.now.Add(2 * time.Second)
+			wantReason := "answered"
+			switch tc.kind {
+			case "question":
+				must(e.AnswerQuestion(ctx, e.owner, asked.ID, "Yes"))(t)
+			case "plan":
+				must(e.ApprovePlan(ctx, e.owner, asked.ID, "Approved"))(t)
+			case "message":
+				wantReason = "message"
+				must(e.MessageJob(ctx, e.owner, initJobID, "Follow up once ready"))(t)
+			}
+			var wakeID string
+			e.ok(e.DB.Q().Get(ctx, &wakeID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND agent_id = ? AND reason = ? AND state = 'queued'`, isCase.ID, worker.UserID, wantReason))
+			rjWake, inpWake := pollJob("inst-msg-6", wakeID)
+			if !strings.Contains(rjWake.Prompt, blk.Key) || !strings.Contains(rjWake.Prompt, "do not begin the blocked work") {
+				t.Fatalf("%s: expected %s prompt to name %s and warn not to begin work, got:\n%s", tc.name, wantReason, blk.Key, rjWake.Prompt)
+			}
+			ackAndEnd(rjWake, inpWake)
+			var caseRes struct {
+				ID              string `db:"id"`
+				Reason          string `db:"reason"`
+				Detail          string `db:"detail"`
+				IgnoresBlockers bool   `db:"ignores_blockers"`
+			}
+			e.ok(e.DB.Q().Get(ctx, &caseRes, `SELECT id, reason, detail, ignores_blockers FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isCase.ID))
+			if caseRes.Reason != "resume" || caseRes.Detail != waitBlocker || caseRes.IgnoresBlockers {
+				t.Fatalf("%s: expected waiting resume after %s job ended, got %+v", tc.name, wantReason, caseRes)
+			}
+			must(e.UpdateIssue(ctx, e.owner, blk.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+			e.ok(e.DB.Q().Get(ctx, &detail, `SELECT detail FROM agent_jobs WHERE id = ?`, caseRes.ID))
+			if detail != "" {
+				t.Fatalf("%s: expected waiting resume cleared after blocker resolved, got %q", tc.name, detail)
+			}
+			rjCaseRes, _ := pollJob("inst-msg-6", caseRes.ID)
+			ackAndEnd(rjCaseRes, nil)
+		}
 
 		// 6. Backlog and busy issue still hold agent_message jobs.
 		isBacklog := e.issue("Backlog msg target", IssueInput{StatusID: ptr(e.p.status("Backlog"))})
