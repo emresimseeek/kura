@@ -1,9 +1,12 @@
 package service
 
 import (
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/refs"
 )
@@ -96,6 +99,8 @@ func TestReplaceSection(t *testing.T) {
 		{"the title that is not in the text", text, "Page", "x", "", []string{"title is not a section"}},
 		{"equal headings", "## 1.1\n\n### Fixed\n\na\n\n## 1.0\n\n### Fixed\n\nb\n", "Fixed", "x", "",
 			[]string{"2 sections", `"### Fixed" in line 3 under "## 1.1" as #fixed,`, `"### Fixed" in line 9 under "## 1.0" as #fixed-1.`, "by its address"}},
+		{"equal headings after higher level", "## A\n# B\n### C\n## D\n### C\n", "C", "x", "",
+			[]string{`"### C" in line 3 under "# B" as #c,`, `"### C" in line 5 under "## D" as #c-1.`}},
 		{"equal headings of two levels", "## A\n\n### A\n", "A", "x", "", []string{"2 sections", "#a-1"}},
 		{"one of equal headings by its address", "## A\n\na\n\n## A\n\nold\n", "a-1", "new", "## A\n\na\n\n## A\n\nnew\n", nil},
 		{"the first of them", "## A\n\nold\n\n## A\n\na\n", "#a", "new", "## A\n\nnew\n\n## A\n\na\n", nil},
@@ -158,6 +163,62 @@ func TestReadSection(t *testing.T) {
 			t.Errorf("%q finds section %d %v, want %d", name, got, err, i)
 		}
 	}
+
+	// Pages near the 500,000-byte limit with very many headings stay fast.
+	t.Run("many headings", func(t *testing.T) {
+		dupCount := maxBody / len("# a\n")
+		dups := strings.Repeat("# a\n", dupCount)
+
+		start := time.Now()
+		_, err := readSection(dups, "Page", "a")
+		dupElapsed := time.Since(start)
+		says(t, err, "invalid",
+			fmt.Sprintf("%d sections", dupCount),
+			"as #a-9",
+			fmt.Sprintf("%d more", dupCount-maxNamed),
+			fmt.Sprintf("such as #a-%d", dupCount-1),
+		)
+		if got := strings.Count(err.Error(), " in line "); got != maxNamed {
+			t.Errorf("duplicate refusal listed %d places, want %d: %v", got, maxNamed, err)
+		}
+		if strings.Contains(err.Error(), "as #a-10,") {
+			t.Errorf("duplicate refusal listed more than %d places: %v", maxNamed, err)
+		}
+
+		start = time.Now()
+		got, err := readSection(dups, "Page", "#a")
+		addrElapsed := time.Since(start)
+		if err != nil || got != (TextSection{"#a", ""}) {
+			t.Errorf("readSection(dups, #a) = %+v %v", got, err)
+		}
+
+		var distinctBuf strings.Builder
+		distinctBuf.Grow(maxBody)
+		distinctCount := 0
+		for i := 0; ; i++ {
+			entry := "# h" + strconv.Itoa(i) + "\n"
+			if distinctBuf.Len()+len(entry) > maxBody {
+				break
+			}
+			distinctBuf.WriteString(entry)
+			distinctCount++
+		}
+		distinct := distinctBuf.String()
+
+		start = time.Now()
+		_, err = readSection(distinct, "Page", "Missing")
+		missElapsed := time.Since(start)
+		says(t, err, "invalid",
+			"0 matches",
+			`"# h0"`,
+			`"# h9"`,
+			fmt.Sprintf("%d more", distinctCount-maxNamed),
+		)
+		if strings.Contains(err.Error(), `"# h10"`) {
+			t.Errorf("missing refusal listed more than %d headings: %v", maxNamed, err)
+		}
+		t.Logf("many headings (%d dup, %d distinct): dup=%s addr=%s miss=%s", dupCount, distinctCount, dupElapsed, addrElapsed, missElapsed)
+	})
 }
 
 func TestTextChange(t *testing.T) {
