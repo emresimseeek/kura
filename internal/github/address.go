@@ -49,7 +49,14 @@ func ParseAddress(raw string) (Address, bool) {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
 		return Address{}, false
 	}
-	if host := strings.ToLower(u.Host); host != "github.com" && host != "www.github.com" {
+	host := strings.ToLower(u.Host)
+	switch u.Scheme {
+	case "https":
+		host = strings.TrimSuffix(host, ":443")
+	case "http":
+		host = strings.TrimSuffix(host, ":80")
+	}
+	if host != "github.com" && host != "www.github.com" {
 		return Address{}, false
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")

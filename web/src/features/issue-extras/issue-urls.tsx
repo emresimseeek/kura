@@ -253,7 +253,8 @@ function AddForm({ issueId, onDone }: { issueId: string; onDone: () => void }) {
   const [title, setTitle] = useState("");
   // Follows the address until the person picks one.
   const [picked, setPicked] = useState<IssueUrlKind | null>(null);
-  const [state, setState] = useState<PullRequestState>("open");
+  const [pickedState, setPickedState] = useState<PullRequestState | null>(null);
+  const state = pickedState ?? "open";
   const kind = picked ?? (pullRequestPath.test(url) ? "pull_request" : "link");
   useUnsaved(url !== "" || title !== "");
 
@@ -264,7 +265,7 @@ function AddForm({ issueId, onDone }: { issueId: string; onDone: () => void }) {
         url: url.trim(),
         title: title.trim(),
         kind,
-        state: kind === "pull_request" ? state : undefined,
+        state: kind === "pull_request" ? (pickedState ?? undefined) : undefined,
       },
       { onSuccess: onDone },
     );
@@ -307,7 +308,7 @@ function AddForm({ issueId, onDone }: { issueId: string; onDone: () => void }) {
           onChange={setPicked}
           options={kinds.map((item) => ({ value: item, label: t(`extras.kind.${item}`) }))}
         />
-        {kind === "pull_request" && <StateChoice value={state} onChange={setState} />}
+        {kind === "pull_request" && <StateChoice value={state} onChange={setPickedState} />}
         <Button type="button" variant="ghost" className="ml-auto" onClick={onDone}>
           {t("common.cancel")}
         </Button>
