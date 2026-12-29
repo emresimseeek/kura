@@ -255,13 +255,21 @@ func TestSilentHasAnIndex(t *testing.T) {
 		explain := "EXPLAIN QUERY PLAN "
 		if e.DB.Dialect == store.Postgres {
 			explain = "EXPLAIN "
-			// It chooses by what is in the table: here much that belongs to no issue.
+			// It chooses by what is in the table: here much that belongs to no issue,
+			// plus enough issue events that partial index events_project_issue_created is not empty.
+			seed := e.issue("Seed", IssueInput{})
+			e.sql(`INSERT INTO issues (id, project_id, number, title, status_id, type_id, rank, created_at, updated_at)
+				SELECT 'si' || n, project_id, 1000 + n, 'Other', status_id, type_id, rank, created_at, updated_at
+				FROM generate_series(1, 100) n, issues WHERE id = ?`, seed.ID)
+			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, created_at)
+				SELECT 'ei' || n, ?, ?, 'si' || ((n - 1) % 100 + 1), 'web', 'issue.updated', n FROM generate_series(1, 1000) n`, e.ws.ID, e.p.ID)
 			e.sql(`INSERT INTO events (id, workspace_id, project_id, via, kind, created_at)
 				SELECT 'e' || n, ?, ?, 'web', 'page.updated', n FROM generate_series(1, 5000) n`, e.ws.ID, e.p.ID)
 			keyID := store.NewID()
 			e.sql(`INSERT INTO api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES (?, ?, 'Other', 'kura_other', ?, 'read', 1)`, keyID, e.owner.UserID, keyID)
 			e.sql(`INSERT INTO api_key_calls (id, api_key_id, workspace_id, via, action, writes, status, created_at)
 				SELECT '00000000-0000-' || lpad(n::text, 12, '0'), ?, ?, 'mcp', 'list_tasks', FALSE, 'ok', n FROM generate_series(1, 5000) n`, keyID, e.ws.ID)
+			e.sql(`ANALYZE issues`)
 			e.sql(`ANALYZE events`)
 			e.sql(`ANALYZE api_key_calls`)
 		}
