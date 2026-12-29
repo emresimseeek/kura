@@ -2486,7 +2486,7 @@ func (m *importer) url(ctx context.Context, issueID string, src IssueURL) error 
 		return err
 	}
 	if matches := matchingIssueURLs(all, u.URL, nil, nil); len(matches) > 0 {
-		plan := mergeIssueURLGroup(append(matches, u))
+		plan := mergeIssueURLGroup(append(matches, u), false)
 		plan.drop = slices.DeleteFunc(plan.drop, func(id string) bool { return id == u.ID })
 		return applyIssueURLMerge(ctx, m.q, plan)
 	}

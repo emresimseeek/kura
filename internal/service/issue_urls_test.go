@@ -359,6 +359,175 @@ func TestLinkAddressKeepsCommitRowAndCollapsesDuplicatePRs(t *testing.T) {
 	})
 }
 
+func TestIssueURLMergeKeepsDeletedPersonVouch(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := store.Now()
+		bot := e.agent(e.owner, "Bot")
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+
+		// (a) Unlinked deleted-person row (created_by NULL, by_key FALSE) and an agent-key
+		// row, in both orders, across DedupeIssueURLs and AddIssueURL (both before the PR
+		// is read by Kura and after it is already known in git_changes).
+		type unlinkedCase struct {
+			name         string
+			deletedFirst bool
+			joinBy       string // "dedupe", "add_unread", "add_known"
+		}
+		unlinkedCases := []unlinkedCase{
+			{name: "dedupe deleted first", deletedFirst: true, joinBy: "dedupe"},
+			{name: "dedupe key first", deletedFirst: false, joinBy: "dedupe"},
+			{name: "add unread PR deleted first", deletedFirst: true, joinBy: "add_unread"},
+			{name: "add unread PR key first", deletedFirst: false, joinBy: "add_unread"},
+			{name: "add known PR deleted first", deletedFirst: true, joinBy: "add_known"},
+			{name: "add known PR key first", deletedFirst: false, joinBy: "add_known"},
+		}
+		for i, c := range unlinkedCases {
+			is := e.issue(c.name, IssueInput{})
+			n := repo.Open(githubtest.Pull{Title: "No key " + c.name, Branch: fmt.Sprintf("del-u-%d", i)})
+			if c.joinBy == "add_known" {
+				r.look()
+			}
+			firstURL := fmt.Sprintf("https://github.com/%s/pull/%d", repo.Name(), n)
+			secondURL := fmt.Sprintf("https://www.github.com/%s/pull/%d/files/", repo.Name(), n)
+			idFirst := store.IDAt(now-500) + store.NewID()[13:]
+			idSecond := store.IDAt(now) + store.NewID()[13:]
+			switch c.joinBy {
+			case "dedupe":
+				if c.deletedFirst {
+					e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', NULL, FALSE, ?)`, idFirst, is.ID, firstURL, now-500)
+					e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', ?, TRUE, ?)`, idSecond, is.ID, secondURL, bot.UserID, now)
+				} else {
+					e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', ?, TRUE, ?)`, idFirst, is.ID, firstURL, bot.UserID, now-500)
+					e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', NULL, FALSE, ?)`, idSecond, is.ID, secondURL, now)
+				}
+				e.ok(e.DedupeIssueURLs(ctx))
+			case "add_unread", "add_known":
+				if c.deletedFirst {
+					e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', NULL, FALSE, ?)`, idFirst, is.ID, firstURL, now-500)
+					must(e.AddIssueURL(ctx, bot, is.ID, IssueURLInput{URL: secondURL}))(t)
+				} else {
+					e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', ?, TRUE, ?)`, idFirst, is.ID, firstURL, bot.UserID, now-500)
+					e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', NULL, FALSE, ?)`, idSecond, is.ID, secondURL, now)
+					must(e.AddIssueURL(ctx, bot, is.ID, IssueURLInput{URL: secondURL}))(t)
+				}
+			}
+
+			got := must(e.IssueURLs(ctx, e.owner, is.ID))(t)
+			if len(got) != 1 || got[0].ID != idFirst || got[0].ByKey || got[0].CreatedBy != nil {
+				t.Fatalf("%s: after join got %+v (want id=%s created_by=nil by_key=false)", c.name, got, idFirst)
+			}
+			r.look()
+			chID := r.change("No key " + c.name)
+			d := r.load(is.ID)
+			if len(d.URLs) != 1 || d.URLs[0].ID != idFirst || d.URLs[0].ByKey || d.URLs[0].CreatedBy != nil {
+				t.Fatalf("%s: after look urls=%+v", c.name, d.URLs)
+			}
+			link, err := loadLink(ctx, e.DB.Q(), chID, is.ID)
+			if err != nil || link == nil || link.FoundIn != "address" || link.ByKey {
+				t.Fatalf("%s: after look link=%+v err=%v (want found_in=address by_key=false)", c.name, link, err)
+			}
+		}
+
+		// An unlinked deleted-person row may still take over the author of a living person row.
+		isPerson := e.issue("Deleted takes living person", IssueInput{})
+		idDel := store.IDAt(now-500) + store.NewID()[13:]
+		idLiving := store.IDAt(now) + store.NewID()[13:]
+		e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', 'https://code.example.com/pull/55', '', 'open', NULL, FALSE, ?)`, idDel, isPerson.ID, now-500)
+		e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', 'https://www.code.example.com/pull/55/files/', '', 'open', ?, FALSE, ?)`, idLiving, isPerson.ID, e.owner.UserID, now)
+		e.ok(e.DedupeIssueURLs(ctx))
+		uPerson := must(e.IssueURLs(ctx, e.owner, isPerson.ID))(t)
+		if len(uPerson) != 1 || uPerson[0].ID != idDel || uPerson[0].ByKey || deref(uPerson[0].CreatedBy) != e.owner.UserID {
+			t.Fatalf("deleted+living person: got %+v", uPerson)
+		}
+
+		// A Kura-created linked row joined with both an unlinked deleted-person row and an
+		// unlinked agent-key row must stay vouched regardless of row order.
+		for i, deletedFirst := range []bool{true, false} {
+			isMix := e.issue(fmt.Sprintf("Kura+deleted+key %v", deletedFirst), IssueInput{})
+			nMix := repo.Open(githubtest.Pull{Title: isMix.Key + " mix", Branch: fmt.Sprintf("del-mix-%d", i)})
+			r.look()
+			chID := r.change(isMix.Key + " mix")
+			idA := store.IDAt(now-500) + store.NewID()[13:]
+			idB := store.IDAt(now) + store.NewID()[13:]
+			urlA := fmt.Sprintf("https://www.github.com/%s/pull/%d/files", repo.Name(), nMix)
+			urlB := fmt.Sprintf("https://github.com:443/%s/pull/%d/", repo.Name(), nMix)
+			if deletedFirst {
+				e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', NULL, FALSE, ?)`, idA, isMix.ID, urlA, now-500)
+				e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', ?, TRUE, ?)`, idB, isMix.ID, urlB, bot.UserID, now)
+			} else {
+				e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', ?, TRUE, ?)`, idA, isMix.ID, urlA, bot.UserID, now-500)
+				e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', NULL, FALSE, ?)`, idB, isMix.ID, urlB, now)
+			}
+			e.ok(e.DedupeIssueURLs(ctx))
+			// Also edit the title while still naming the key before dropping it,
+			// confirming the deleted person's vouch survives intermediate title edits.
+			repo.EditPull(nMix, isMix.Key+" mix edited", "", false)
+			r.look()
+			repo.EditPull(nMix, "mix renamed without key", "", false)
+			r.look()
+			link, err := loadLink(ctx, e.DB.Q(), chID, isMix.ID)
+			if err != nil || link == nil || link.FoundIn != "hand" || link.ByKey {
+				t.Fatalf("kura+deleted+key (deletedFirst=%v): link=%+v err=%v", deletedFirst, link, err)
+			}
+			urls := must(e.IssueURLs(ctx, e.owner, isMix.ID))(t)
+			if len(urls) != 1 || urls[0].ByKey || urls[0].CreatedBy != nil {
+				t.Fatalf("kura+deleted+key (deletedFirst=%v): urls=%+v", deletedFirst, urls)
+			}
+		}
+
+		// (b) Linked entry with found_in='address' added by a person whose account is then
+		// deleted: agent AddIssueURL, DedupeIssueURLs, and showURL must not overwrite it with
+		// the key, and merging the PR must keep link.ByKey FALSE.
+		for i, joinBy := range []string{"add", "dedupe", "look"} {
+			former := e.join(fmt.Sprintf("Former %d", i), "member", e.p.ID)
+			is := e.issue("Deleted linked "+joinBy, IssueInput{})
+			n := repo.Open(githubtest.Pull{Title: "Linked address " + joinBy, Branch: fmt.Sprintf("del-l-%d", i)})
+			r.look()
+			chID := r.change("Linked address " + joinBy)
+			prURL := fmt.Sprintf("https://github.com/%s/pull/%d", repo.Name(), n)
+			added := must(e.AddIssueURL(ctx, former, is.ID, IssueURLInput{URL: prURL}))(t)
+			e.sql(`DELETE FROM users WHERE id = ?`, former.UserID)
+
+			afterDel := must(e.IssueURLs(ctx, e.owner, is.ID))(t)
+			if len(afterDel) != 1 || afterDel[0].ID != added.ID || afterDel[0].CreatedBy != nil || afterDel[0].ByKey || deref(afterDel[0].ChangeID) != chID {
+				t.Fatalf("linked %s: unexpected row after deleting user: %+v", joinBy, afterDel)
+			}
+
+			dupURL := fmt.Sprintf("https://www.github.com/%s/pull/%d/files/", repo.Name(), n)
+			switch joinBy {
+			case "add":
+				must(e.AddIssueURL(ctx, bot, is.ID, IssueURLInput{URL: dupURL}))(t)
+			case "dedupe", "look":
+				idBot := store.IDAt(now) + store.NewID()[13:]
+				e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', ?, TRUE, ?)`, idBot, is.ID, dupURL, bot.UserID, now)
+				if joinBy == "dedupe" {
+					e.ok(e.DedupeIssueURLs(ctx))
+				} else {
+					r.look()
+				}
+			}
+
+			afterJoin := must(e.IssueURLs(ctx, e.owner, is.ID))(t)
+			if len(afterJoin) != 1 || afterJoin[0].ID != added.ID || afterJoin[0].CreatedBy != nil || afterJoin[0].ByKey {
+				t.Fatalf("linked %s: after join got %+v (want id=%s created_by=nil by_key=false)", joinBy, afterJoin, added.ID)
+			}
+
+			repo.Merge(n, "merge")
+			r.look()
+			d := r.load(is.ID)
+			if len(d.URLs) != 1 || d.URLs[0].ID != added.ID || d.URLs[0].CreatedBy != nil || d.URLs[0].ByKey || deref(d.URLs[0].State) != github.Merged {
+				t.Fatalf("linked %s: after merge urls=%+v", joinBy, d.URLs)
+			}
+			link, err := loadLink(ctx, e.DB.Q(), chID, is.ID)
+			if err != nil || link == nil || link.FoundIn != "address" || link.ByKey {
+				t.Fatalf("linked %s: after merge link=%+v err=%v (want found_in=address by_key=false)", joinBy, link, err)
+			}
+		}
+	})
+}
+
 func TestImportJoinsDuplicateIssueURLs(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

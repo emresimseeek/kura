@@ -58,6 +58,30 @@ func (l codeLink) vouch(ctx context.Context, q *store.Q, a Actor) error {
 	return l.save(ctx, q)
 }
 
+// vouches reports whether the link records a non-key address or hand link, so
+// a NULL created_by on its issue_urls row means a deleted person rather than a
+// row Kura created because the change named the issue.
+func (l codeLink) vouches() bool {
+	return !l.Removed && !l.ByKey && (l.FoundIn == "address" || l.FoundIn == "hand")
+}
+
+// persistVouchedLink keeps a deleted person's or imported row's vouch on the
+// git_change_issues link when collapsing duplicate URLs leaves created_by NULL.
+func persistVouchedLink(ctx context.Context, q *store.Q, l *codeLink, winner IssueURL, winnerVouched bool) error {
+	if !winnerVouched || l == nil || l.Removed {
+		return nil
+	}
+	if !l.ByKey && (winner.CreatedBy != nil || l.vouches()) {
+		return nil
+	}
+	if l.ByKey {
+		l.ByKey, l.CreatedBy = false, winner.CreatedBy
+	} else {
+		l.FoundIn, l.ByKey, l.CreatedBy = "hand", false, nil
+	}
+	return l.save(ctx, q)
+}
+
 // loadLink returns the link of a change to an issue, or nil. It can be a removed one.
 func loadLink(ctx context.Context, q *store.Q, changeID, issueID string) (*codeLink, error) {
 	var l codeLink
@@ -345,7 +369,9 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 			l.ByKey = false
 		case l.FoundIn == "address" && (!late || old == nil):
 			// The account of who added it can be gone.
-			l.ByKey = !slices.ContainsFunc(urls, func(u IssueURL) bool { return !u.ByKey && (u.CreatedBy != nil || old != nil && !old.ByKey) })
+			l.ByKey = !slices.ContainsFunc(urls, func(u IssueURL) bool {
+				return !u.ByKey && (u.ChangeID == nil || u.CreatedBy != nil || old != nil && !old.ByKey)
+			})
 		}
 		if !sameLink(old, l) {
 			if err := l.save(ctx, q); err != nil {
@@ -429,12 +455,33 @@ func showURL(ctx context.Context, q *store.Q, issueID string, c Change, urls []I
 		u.show(c)
 		return insertIssueURL(ctx, q, u)
 	}
-	plan := mergeIssueURLGroup(urls)
+	var link *codeLink
+	linkLoaded := false
+	if slices.ContainsFunc(urls, func(u IssueURL) bool { return u.ChangeID != nil && u.CreatedBy == nil && !u.ByKey }) {
+		var err error
+		if link, err = loadLink(ctx, q, c.ID, issueID); err != nil {
+			return err
+		}
+		linkLoaded = true
+	}
+	plan := mergeIssueURLGroup(urls, link != nil && link.vouches())
 	if plan.winner.ChangeID == nil {
 		plan.winner.show(c)
 		plan.changed = true
 	}
-	return applyIssueURLMerge(ctx, q, plan)
+	if err := applyIssueURLMerge(ctx, q, plan); err != nil {
+		return err
+	}
+	if plan.winnerVouched && plan.winner.CreatedBy == nil && len(plan.drop) > 0 {
+		if !linkLoaded {
+			var err error
+			if link, err = loadLink(ctx, q, c.ID, issueID); err != nil {
+				return err
+			}
+		}
+		return persistVouchedLink(ctx, q, link, plan.winner, plan.winnerVouched)
+	}
+	return nil
 }
 
 // maxURLTitle is how long the title of an address can be.

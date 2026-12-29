@@ -121,31 +121,48 @@ func prStateRank(state string) int {
 }
 
 type issueURLMerge struct {
-	winner  IssueURL
-	drop    []string
-	changed bool
+	winner        IssueURL
+	drop          []string
+	changed       bool
+	winnerVouched bool
+}
+
+func isIssueURLVouched(u IssueURL, linkVouched bool) bool {
+	return !u.ByKey && (u.ChangeID == nil || u.CreatedBy != nil || linkVouched)
 }
 
 // mergeIssueURLAuthor preserves who added the address when collapsing rows.
-// A Kura-created linked row has created_by NULL and by_key FALSE, so any known
-// author is taken over with its by_key flag; a person wins over an API key.
-// An unlinked non-key row without an author (such as a deleted person) still
-// vouches over a key row.
-func mergeIssueURLAuthor(winner *IssueURL, other IssueURL) {
+// Precedence is: a living person (by_key FALSE, created_by set), a vouched row
+// without an author (unlinked non-key row such as a deleted person or import,
+// or a linked row whose git_change_issues link is an unremoved non-key address
+// or hand link), a living API key (by_key TRUE, created_by set), and an
+// unvouched row without an author (a Kura-created linked row or a deleted key).
+func mergeIssueURLAuthor(winner *IssueURL, winnerVouched *bool, other IssueURL) {
+	otherVouched := isIssueURLVouched(other, false)
 	switch {
-	case other.CreatedBy != nil && (winner.CreatedBy == nil || winner.ByKey && !other.ByKey):
+	case other.CreatedBy != nil && !other.ByKey:
+		if winner.ByKey || winner.CreatedBy == nil {
+			winner.ByKey, winner.CreatedBy = false, other.CreatedBy
+		}
+		*winnerVouched = true
+	case otherVouched:
+		if !*winnerVouched {
+			winner.ByKey, winner.CreatedBy = false, nil
+			*winnerVouched = true
+		}
+	case other.CreatedBy != nil && !*winnerVouched && winner.CreatedBy == nil:
 		winner.ByKey, winner.CreatedBy = other.ByKey, other.CreatedBy
-	case winner.ByKey && !other.ByKey && other.ChangeID == nil:
-		winner.ByKey, winner.CreatedBy = false, other.CreatedBy
 	}
 }
 
 // mergeIssueURLGroup collapses duplicate rows that belong to the same address.
 // A row linked to git_changes wins over unlinked rows; otherwise the earliest
-// row (by ID) wins. Titles, pull_request kind, furthest PR state (when
-// unlinked), and who added the address (preferring a person over an API key,
-// and any known author over none) are preserved.
-func mergeIssueURLGroup(urls []IssueURL) issueURLMerge {
+// row (by ID) wins. linkVouched reports whether the winning linked row's
+// git_change_issues entry vouches for it (so a NULL created_by means a deleted
+// person rather than a row Kura created because the change named the issue).
+// Titles, pull_request kind, furthest PR state (when unlinked), and who added
+// the address are preserved.
+func mergeIssueURLGroup(urls []IssueURL, linkVouched bool) issueURLMerge {
 	winnerIdx := 0
 	for i, u := range urls {
 		if u.ChangeID != nil {
@@ -155,6 +172,7 @@ func mergeIssueURLGroup(urls []IssueURL) issueURLMerge {
 	}
 	winner := urls[winnerIdx]
 	before := winner
+	winnerVouched := isIssueURLVouched(winner, linkVouched)
 	drop := make([]string, 0, len(urls)-1)
 	for i, other := range urls {
 		if i == winnerIdx {
@@ -170,13 +188,14 @@ func mergeIssueURLGroup(urls []IssueURL) issueURLMerge {
 				winner.State = other.State
 			}
 		}
-		mergeIssueURLAuthor(&winner, other)
+		mergeIssueURLAuthor(&winner, &winnerVouched, other)
 		drop = append(drop, other.ID)
 	}
 	return issueURLMerge{
-		winner:  winner,
-		drop:    drop,
-		changed: !sameIssueURLRow(before, winner),
+		winner:        winner,
+		drop:          drop,
+		changed:       !sameIssueURLRow(before, winner),
+		winnerVouched: winnerVouched,
 	}
 }
 
@@ -212,7 +231,19 @@ func applyIssueURLMerge(ctx context.Context, q *store.Q, plan issueURLMerge) err
 // the result. changed reports whether the winner row changed or duplicate rows
 // were removed.
 func mergeAndSaveIssueURL(ctx context.Context, q *store.Q, matches []IssueURL, in IssueURLInput, u IssueURL, c *Change) (IssueURL, bool, error) {
-	plan := mergeIssueURLGroup(matches)
+	var winnerLink *codeLink
+	for _, m := range matches {
+		if m.ChangeID != nil {
+			if m.CreatedBy == nil && !m.ByKey {
+				var err error
+				if winnerLink, err = loadLink(ctx, q, *m.ChangeID, m.IssueID); err != nil {
+					return IssueURL{}, false, err
+				}
+			}
+			break
+		}
+	}
+	plan := mergeIssueURLGroup(matches, winnerLink != nil && winnerLink.vouches())
 	before := plan.winner
 	if c != nil && plan.winner.ChangeID == nil {
 		plan.winner.show(*c)
@@ -226,19 +257,31 @@ func mergeAndSaveIssueURL(ctx context.Context, q *store.Q, matches []IssueURL, i
 	if plan.winner.Kind == "pull_request" && in.State != nil && *in.State != "" {
 		plan.winner.State = in.State
 	}
-	mergeIssueURLAuthor(&plan.winner, u)
+	mergeIssueURLAuthor(&plan.winner, &plan.winnerVouched, u)
 	if !sameIssueURLRow(before, plan.winner) {
 		plan.changed = true
 	}
 	if err := applyIssueURLMerge(ctx, q, plan); err != nil {
 		return IssueURL{}, false, err
 	}
+	if plan.winnerVouched && c != nil && (winnerLink == nil || winnerLink.ByKey || plan.winner.CreatedBy == nil && !winnerLink.vouches()) {
+		l := winnerLink
+		if l == nil {
+			var err error
+			if l, err = loadLink(ctx, q, c.ID, plan.winner.IssueID); err != nil {
+				return IssueURL{}, false, err
+			}
+		}
+		if err := persistVouchedLink(ctx, q, l, plan.winner, plan.winnerVouched); err != nil {
+			return IssueURL{}, false, err
+		}
+	}
 	return plan.winner, plan.changed || len(plan.drop) > 0, nil
 }
 
 // planIssueURLMerges groups already-stored rows for one issue. Rows linked to
 // different git_changes entries are never merged together.
-func planIssueURLMerges(urls []IssueURL, changes map[string]Change, repos map[string]gitRepo) []issueURLMerge {
+func planIssueURLMerges(urls []IssueURL, changes map[string]Change, repos map[string]gitRepo, links map[string]codeLink) []issueURLMerge {
 	type group struct {
 		change *Change
 		repo   *gitRepo
@@ -293,7 +336,13 @@ func planIssueURLMerges(urls []IssueURL, changes map[string]Change, repos map[st
 		if len(g.rows) < 2 {
 			continue
 		}
-		plans = append(plans, mergeIssueURLGroup(g.rows))
+		linkVouched := false
+		if g.rows[0].ChangeID != nil {
+			if l, ok := links[*g.rows[0].ChangeID]; ok {
+				linkVouched = l.vouches()
+			}
+		}
+		plans = append(plans, mergeIssueURLGroup(g.rows, linkVouched))
 	}
 	return plans
 }
@@ -365,10 +414,18 @@ func (s *Service) dedupeIssueURLsFor(ctx context.Context, issueID string) error 
 		}
 		changes := map[string]Change{}
 		repos := map[string]gitRepo{}
+		links := map[string]codeLink{}
 		if len(changeIDs) > 0 {
 			var cs []Change
 			if err := q.SelectIn(ctx, &cs, `SELECT * FROM git_changes WHERE id IN (?)`, changeIDs); err != nil {
 				return err
+			}
+			var ls []codeLink
+			if err := q.SelectIn(ctx, &ls, `SELECT * FROM git_change_issues WHERE issue_id = ? AND change_id IN (?)`, issueID, changeIDs); err != nil {
+				return err
+			}
+			for _, l := range ls {
+				links[l.ChangeID] = l
 			}
 			var repoIDs []string
 			for _, c := range cs {
@@ -390,9 +447,16 @@ func (s *Service) dedupeIssueURLsFor(ctx context.Context, issueID string) error 
 				}
 			}
 		}
-		for _, plan := range planIssueURLMerges(urls, changes, repos) {
+		for _, plan := range planIssueURLMerges(urls, changes, repos, links) {
 			if err := applyIssueURLMerge(ctx, q, plan); err != nil {
 				return err
+			}
+			if plan.winner.ChangeID != nil {
+				if l, ok := links[*plan.winner.ChangeID]; ok {
+					if err := persistVouchedLink(ctx, q, &l, plan.winner, plan.winnerVouched); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		return nil
