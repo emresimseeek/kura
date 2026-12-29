@@ -1135,7 +1135,7 @@ Automation = {id, project_id, name, enabled, trigger: AutomationTrigger, conditi
   runs_as: id|null, created_by: id|null, off_reason: string|null, failures: int, next_run_at: time|null, last_run_at: time|null, revision, created_at, updated_at}
 AutomationTrigger = {on: "issue.created"|"issue.changed"|"issue.resolved"|"issue.reopened"|"comment.created"|"issue.overdue"|"pull.merged"|"pull.failed"|"release.released"|"schedule",
   field?: string, from?: string[], to?: string[],   // issue.changed only
-  by?: "people"|"agents",
+  by?: "people"|"agents",   // issue.created, changed, resolved, reopened and comment.created only
   every?: string, time?: string, date?: date}   // schedule only: 1d, 2w, 1m or 1w:mon,thu; HH:MM; the first day
 AutomationAction = {do: "set"|"comment"|"create_issue"|"link"|"notify"|"start_agent",
   status_id?: id, type_id?: id, priority?: "none"|"low"|"medium"|"high"|"urgent", assignee_id?: string, sprint_id?: string, add_label_ids?: id[], due_in_days?: int,   // set and create_issue

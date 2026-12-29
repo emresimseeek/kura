@@ -2,6 +2,8 @@ package service
 
 import (
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -202,6 +204,23 @@ func TestAutomationStartsAnAgent(t *testing.T) {
 			t.Errorf("a comment of a rule: %+v, %d jobs", run, jobs(is.ID))
 		}
 
+		// Work that a person stopped stays stopped, whoever wrote the rule. That is no failure of the rule.
+		must(e.UpdateAutomation(ctx, e.owner, e.p.ID, talk.ID, AutomationInput{Actions: does(AutomationAction{Do: doSet, StatusID: "In Progress"})}))(t)
+		e.sql(`UPDATE issues SET agent_state = 'stopped' WHERE id = ?`, is.ID)
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Priority: ptr("low")}))(t)
+		if run := e.work(talk); run.State != "skipped" || e.load(is.ID).StatusID == e.p.status("In Progress") {
+			t.Errorf("a stopped issue: %+v", run)
+		}
+
+		// An agent that begins work has the issue. A rule of an agent does not, or it would start the
+		// agent without counting it.
+		sly := e.rule(f.bot, "Sly", AutomationInput{Trigger: &AutomationTrigger{On: onIssueChanged, Field: "estimate"},
+			Actions: does(AutomationAction{Do: doCreateIssue, Title: "Begun", StatusID: "In Progress"})})
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Estimate: ptr(3.0)}))(t)
+		if run := e.work(sly); run.State != "done" || e.load(run.Steps[0].IssueID).AssigneeID != nil || jobs(run.Steps[0].IssueID) != 0 {
+			t.Errorf("an issue that a rule of an agent began: %+v", run)
+		}
+
 		// Starts cost money, so there is a most for each day.
 		r = e.rule(e.owner, "Many", start)
 		for range ruleAgentsPerDay + ruleFailures {
@@ -270,6 +289,66 @@ func TestTrialOfAnAutomationChangesNothing(t *testing.T) {
 		}
 		if n := e.count(`SELECT COUNT(*) FROM comments`) + e.count(`SELECT COUNT(*) FROM automation_rules`) + e.count(`SELECT COUNT(*) FROM automation_runs`); n != 0 {
 			t.Errorf("a trial left %d rows", n)
+		}
+	})
+}
+
+// Everything that touches a rule at the same time takes its locks in one order. On
+// PostgreSQL another order ends in a deadlock now and then, and a run is lost.
+func TestAutomationsSideBySide(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.sql(`UPDATE projects SET agents_run = FALSE WHERE id = ?`, e.p.ID)
+		is := e.issue("Busy", IssueInput{})
+		in := AutomationInput{Trigger: &AutomationTrigger{On: onCommentCreated}, MaxPerHour: ptr(maxRunsPerHour),
+			Actions: does(AutomationAction{Do: doSet, StatusID: "In Progress", DueInDays: ptr(1)}, AutomationAction{Do: doCreateIssue, Title: "Next", Child: true})}
+		var failed atomic.Pointer[error]
+		note := func(err error) {
+			if err != nil && codeOf(err) != "not_found" {
+				failed.CompareAndSwap(nil, &err)
+			}
+		}
+		var working sync.WaitGroup
+		for worker := range 4 {
+			working.Go(func() {
+				for i := range 12 {
+					switch worker {
+					case 0:
+						in := in
+						in.Name, in.Enabled = ptr("Rule"), ptr(true)
+						r, err := e.CreateAutomation(ctx, e.owner, e.p.ID, in)
+						note(err)
+						for range 3 {
+							_, err = e.AddComment(ctx, e.owner, is.ID, "", "Go", "")
+							note(err)
+						}
+						_, err = e.UpdateAutomation(ctx, e.owner, e.p.ID, r.ID, AutomationInput{MaxPerHour: ptr(400 + i)})
+						note(err)
+						if i > 0 {
+							note(e.DeleteAutomation(ctx, e.owner, e.p.ID, r.ID))
+						}
+					case 1:
+						_, err := e.AddComment(ctx, e.owner, is.ID, "", "Go", "")
+						note(err)
+					default:
+						note(e.RunAutomations(ctx))
+						_, err := e.CreateIssue(ctx, e.owner, e.p.ID, IssueInput{Title: ptr("Other")})
+						note(err)
+					}
+				}
+			})
+		}
+		working.Wait()
+		must(e.AddComment(ctx, e.owner, is.ID, "", "Once more", ""))(t)
+		e.ok(e.RunAutomations(ctx))
+		if err := failed.Load(); err != nil {
+			t.Fatal(*err)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM automation_runs WHERE state NOT IN ('done', 'skipped') OR attempts > 1`); n != 0 {
+			t.Errorf("%d runs were tried again or failed", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM automation_runs WHERE state = 'done'`); n == 0 {
+			t.Error("nothing ran")
 		}
 	})
 }

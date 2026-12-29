@@ -60,6 +60,9 @@ CREATE TABLE automation_runs (
 );
 CREATE INDEX automation_runs_queued ON automation_runs (run_at, id) WHERE state = 'queued';
 CREATE INDEX automation_runs_rule ON automation_runs (rule_id, id);
+CREATE INDEX automation_runs_waiting ON automation_runs (rule_id, issue_id) WHERE state = 'queued';
+CREATE INDEX automation_runs_done ON automation_runs (rule_id, finished_at) WHERE state = 'done';
+CREATE INDEX automation_runs_starts ON automation_runs (rule_id, finished_at) WHERE agent_issue_id IS NOT NULL;
 CREATE INDEX automation_runs_issue ON automation_runs (issue_id);
 CREATE INDEX automation_runs_project ON automation_runs (project_id);
 CREATE INDEX automation_runs_agent ON automation_runs (agent_issue_id, finished_at) WHERE agent_issue_id IS NOT NULL;

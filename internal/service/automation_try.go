@@ -42,10 +42,12 @@ func (s *Service) TryAutomation(ctx context.Context, a Actor, projectID, ruleID 
 		return out, err
 	}
 	r := automationRow{ProjectID: projectID, ConditionRaw: "{}", MaxPerHour: ruleRunsPerHour}
+	var stored automationRow
 	if ruleID != "" {
-		if r, err = loadRule(ctx, q, projectID, ruleID); err != nil {
+		if stored, err = loadRule(ctx, q, projectID, ruleID); err != nil {
 			return out, err
 		}
+		r = stored
 	} else if in.Trigger == nil || in.Actions == nil {
 		return out, invalid("A trial needs the ID of a rule, or trigger and actions")
 	}
@@ -55,6 +57,14 @@ func (s *Service) TryAutomation(ctx context.Context, a Actor, projectID, ruleID 
 	}
 	if err := s.checkRule(ctx, q, a, acc, &r, scopes); err != nil {
 		return out, err
+	}
+	if ruleID != "" && r.actsLike(stored) {
+		// As it stands it acts for somebody else, who is "me" in its condition.
+		if owner, _, stop, err := s.ruleActor(ctx, q, r, &ruleRun{}); err != nil {
+			return out, err
+		} else if stop.reason == "" {
+			a = owner
+		}
 	}
 	hits, err := s.pastSignals(ctx, q, a, r, &out)
 	if err != nil {
@@ -128,7 +138,7 @@ func (s *Service) pastSignals(ctx context.Context, q *store.Q, a Actor, r automa
 			At int64  `db:"merged_at"`
 		}
 		err := q.Select(ctx, &rows, `SELECT DISTINCT i.id, c.merged_at FROM git_changes c JOIN issue_urls u ON u.change_id = c.id JOIN issues i ON i.id = u.issue_id
-			WHERE i.project_id = ? AND c.number IS NOT NULL AND c.state = 'merged' AND c.merged_at >= ? ORDER BY c.merged_at DESC, i.id LIMIT ?`, r.ProjectID, since, ruleTrialEvents)
+			WHERE i.project_id = ? AND i.deleted_at IS NULL AND c.number IS NOT NULL AND c.state = 'merged' AND c.merged_at >= ? ORDER BY c.merged_at DESC, i.id LIMIT ?`, r.ProjectID, since, ruleTrialEvents)
 		hits := make([]ruleSignal, len(rows))
 		for i, row := range rows {
 			hits[i] = ruleSignal{On: t.On, IssueID: row.ID, At: row.At}
@@ -137,7 +147,15 @@ func (s *Service) pastSignals(ctx context.Context, q *store.Q, a Actor, r automa
 	case onIssueChanged:
 		kind = "issue.updated"
 	case onReleaseReleased:
-		kind = "release.updated"
+		// Not from the history, which does not say that one was made as released.
+		var rows []int64
+		err := q.Select(ctx, &rows, `SELECT released_at FROM releases WHERE project_id = ? AND state = 'released' AND released_at >= ? ORDER BY released_at DESC LIMIT ?`,
+			r.ProjectID, since, ruleTrialEvents)
+		hits := make([]ruleSignal, len(rows))
+		for i, at := range rows {
+			hits[i] = ruleSignal{On: t.On, At: at}
+		}
+		return hits, err
 	}
 	var f filter
 	f.add("e.project_id = ? AND e.created_at >= ? AND e.kind = ?", r.ProjectID, since, kind)

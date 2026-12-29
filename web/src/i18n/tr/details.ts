@@ -819,4 +819,28 @@ export const details: Record<string, string> = {
   "A rule links issues of its own project only":
     "Otomasyon yalnızca kendi projesindeki issue'ları bağlar",
   "due_in_days is 0 to 3650": "Bitiş için gün sayısı 0 ile 3650 arasında olmalı",
+  "A trial needs the ID of a rule, or trigger and actions":
+    "Deneme için kayıtlı bir otomasyon ya da olay ile işlemler gerekli",
+  "A rule needs name, trigger and actions": "Otomasyon için ad, olay ve işlemler gerekli",
+  "{x} is no {y} of this project. There are: {z}": "{x}, bu projede bir {y} değil. Olanlar: {z}",
+  "Several have the name {x}. Give the ID of the {y}":
+    "{x} adında birden fazla var. {y} için ID ver",
+  "by is people or agents": "by, people ya da agents olmalı",
+  "by is for changes of issues and comments only":
+    "Kimin değiştirdiği yalnızca issue değişiklikleri ve yorumlar için seçilebilir",
+  "field, from and to are for issue.changed only":
+    "field, from ve to yalnızca issue.changed için kullanılır",
+  "every, time and date are for schedule only":
+    "every, time ve date yalnızca schedule için kullanılır",
+  "from and to need a field": "Eski ve yeni değer için bir alan seç",
+  "from and to have at most {n} values": "Eski ve yeni değerde en fazla {n} değer olabilir",
+  "The history does not compare values of {x}": "{x} alanının değerleri geçmişte karşılaştırılmaz",
+  "time must be like 09:00": "Saat 09:00 gibi olmalı",
+  "The condition does not know {x}. It takes the names of the issue list, such as status_id, category, type_id, priority, label_id, assignee_id or q":
+    "Koşul {x} adını tanımıyor. Issue listesindeki adlar kullanılır; örneğin status_id, category, type_id, priority, label_id, assignee_id ya da q",
+  "kind is blocks, blocked_by, relates, duplicates or duplicated_by":
+    "kind; blocks, blocked_by, relates, duplicates ya da duplicated_by olmalı",
+  "notify reaches at most {n}": "En fazla {n} kişiye haber verilebilir",
+  "{x} is no agent": "{x} bir agent değil",
+  "every has no next day": "Tekrarın sonraki bir günü yok",
 };

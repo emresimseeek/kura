@@ -199,6 +199,16 @@ func jobDepth(ctx context.Context, q *store.Q, jobID string, now time.Time) (dep
 // queueRun adds a run, unless one for the same issue waits already: that one will see the
 // newest state too.
 func (s *Service) queueRun(ctx context.Context, q *store.Q, r automationRow, issueID string, cause ruleCause, depth int) error {
+	if q.Dialect == store.Postgres {
+		// Somebody can delete the rule after it was read. Their change goes on then, and the one
+		// that would have started the rule must not fail because of it.
+		var there int
+		if err := q.Get(ctx, &there, `SELECT 1 FROM automation_rules WHERE id = ? FOR KEY SHARE`, r.ID); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
 	now := s.clock().UnixMilli()
 	state, reason, finished := "queued", "", (*int64)(nil)
 	if depth > maxRuleDepth {
@@ -269,15 +279,36 @@ func (s *Service) QueueDueRules(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) queueDueRule(ctx context.Context, q *store.Q, id string) error {
-	if err := q.Lock(ctx, "automation_rules", id); err != nil {
-		if store.NotFound(err) {
-			return nil
-		}
-		return err
+// lockRule locks the project of a rule and then the rule, in the order of everybody who
+// changes or deletes one, and reads it. Without it ok is false.
+func lockRule(ctx context.Context, q *store.Q, id string) (r automationRow, ok bool, err error) {
+	var at struct {
+		ProjectID   string `db:"project_id"`
+		WorkspaceID string `db:"workspace_id"`
 	}
-	var r automationRow
-	if err := q.Get(ctx, &r, `SELECT * FROM automation_rules WHERE id = ?`, id); err != nil {
+	err = q.Get(ctx, &at, `SELECT p.id AS project_id, p.workspace_id FROM automation_rules r JOIN projects p ON p.id = r.project_id WHERE r.id = ?`, id)
+	if store.NotFound(err) {
+		return r, false, nil
+	}
+	if err != nil {
+		return r, false, err
+	}
+	if err := lockWork(ctx, q, at.WorkspaceID, at.ProjectID); err != nil {
+		return r, false, err
+	}
+	if err := q.Lock(ctx, "automation_rules", id); err != nil {
+		return r, false, err
+	}
+	err = q.Get(ctx, &r, `SELECT * FROM automation_rules WHERE id = ?`, id)
+	if store.NotFound(err) {
+		return r, false, nil
+	}
+	return r, err == nil, err
+}
+
+func (s *Service) queueDueRule(ctx context.Context, q *store.Q, id string) error {
+	r, ok, err := lockRule(ctx, q, id)
+	if err != nil || !ok {
 		return err
 	}
 	now := s.clock()

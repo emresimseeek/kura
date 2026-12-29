@@ -661,6 +661,9 @@ func (t AutomationTrigger) check(scopes ruleScopes) error {
 	if t.By != "" && !oneOf(t.By, "people", "agents") {
 		return invalid("by is people or agents")
 	}
+	if t.By != "" && !oneOf(t.On, onIssueCreated, onIssueChanged, onIssueResolved, onIssueReopened, onCommentCreated) {
+		return invalid("by is for changes of issues and comments only")
+	}
 	if t.On != onIssueChanged && (t.Field != "" || len(t.From)+len(t.To) > 0) {
 		return invalid("field, from and to are for issue.changed only")
 	}

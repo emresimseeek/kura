@@ -85,6 +85,15 @@ const triggerOns: readonly AutomationTriggerOn[] = [
   "schedule",
 ];
 
+/** Only these have somebody who did it. The others Kura sees by itself. */
+const knowsAuthor = new Set<AutomationTriggerOn>([
+  "issue.created",
+  "issue.changed",
+  "issue.resolved",
+  "issue.reopened",
+  "comment.created",
+]);
+
 const standardFields = [
   "title",
   "description",
@@ -377,7 +386,7 @@ export function AutomationRuleForm({
       if (trigger.time?.trim()) cleanTrigger.time = trigger.time.trim();
       if (trigger.date?.trim()) cleanTrigger.date = trigger.date.trim();
     } else {
-      if (trigger.on !== "issue.overdue" && trigger.by) {
+      if (knowsAuthor.has(trigger.on) && trigger.by) {
         cleanTrigger.by = trigger.by;
       }
       if (trigger.on === "issue.changed" && trigger.field) {
@@ -657,7 +666,7 @@ export function AutomationRuleForm({
             </div>
           )}
 
-          {trigger.on !== "schedule" && trigger.on !== "issue.overdue" && (
+          {knowsAuthor.has(trigger.on) && (
             <SelectField
               label={t("settings.automations.by")}
               value={trigger.by ?? ""}

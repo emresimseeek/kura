@@ -225,36 +225,36 @@ func (s *Service) runAutomation(ctx context.Context, id string) (err error) {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	reason, again := failure.Error(), false
-	if e := (*Error)(nil); !errors.As(failure, &e) || e.Status >= 500 {
+	reason, again, held := failure.Error(), false, false
+	var e *Error
+	switch {
+	case errors.As(failure, &e) && oneOf(e.Code, "held", codeStopped):
+		// Somebody stopped the work on this issue. That is no fault of the rule.
+		held = true
+	case !errors.As(failure, &e) || e.Status >= 500:
 		// It is in the log. What it says is nothing for readers of the project.
 		s.Log.Warn("an automation failed", "run", id, "err", failure)
 		reason, again = "Kura had a problem of its own", true
 	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		if err := q.Lock(ctx, "automation_runs", id); err != nil {
-			if store.NotFound(err) {
-				return nil
-			}
+		r, run, ok, err := lockRun(ctx, q, id)
+		if err != nil || !ok {
 			return err
-		}
-		var run automationRunRow
-		if err := q.Get(ctx, &run, `SELECT * FROM automation_runs WHERE id = ?`, id); err != nil {
-			return err
-		}
-		if run.State != "queued" {
-			return nil
 		}
 		now := s.clock()
 		if run.Attempts++; again && run.Attempts < ruleAttempts {
 			return q.Exec(ctx, `UPDATE automation_runs SET attempts = ?, run_at = ? WHERE id = ?`, run.Attempts, now.Add(time.Duration(run.Attempts)*time.Minute).UnixMilli(), id)
 		}
-		if err := q.Exec(ctx, `UPDATE automation_runs SET state = 'failed', attempts = ?, reason = ?, finished_at = ? WHERE id = ?`,
-			run.Attempts, cutRunes(reason, 500), now.UnixMilli(), id); err != nil {
+		state := "failed"
+		if held {
+			state = "skipped"
+		}
+		if err := q.Exec(ctx, `UPDATE automation_runs SET state = ?, attempts = ?, reason = ?, finished_at = ? WHERE id = ?`,
+			state, run.Attempts, cutRunes(reason, 500), now.UnixMilli(), id); err != nil || held {
 			return err
 		}
-		var r automationRow
-		if err := q.Get(ctx, &r, `UPDATE automation_rules SET failures = failures + 1, last_run_at = ? WHERE id = ? RETURNING *`, now.UnixMilli(), run.RuleID); err != nil {
+		r.Failures++
+		if err := q.Exec(ctx, `UPDATE automation_rules SET failures = ?, last_run_at = ? WHERE id = ?`, r.Failures, now.UnixMilli(), r.ID); err != nil {
 			return err
 		}
 		if r.Enabled && r.Failures >= ruleFailures {
@@ -262,6 +262,30 @@ func (s *Service) runAutomation(ctx context.Context, id string) (err error) {
 		}
 		return nil
 	})
+}
+
+// lockRun locks a waiting run after its rule, and reads both. ok is false when it waits no
+// more or the rule is gone.
+func lockRun(ctx context.Context, q *store.Q, id string) (r automationRow, run automationRunRow, ok bool, err error) {
+	var ruleID string
+	err = q.Get(ctx, &ruleID, `SELECT rule_id FROM automation_runs WHERE id = ?`, id)
+	if store.NotFound(err) {
+		return r, run, false, nil
+	}
+	if err != nil {
+		return r, run, false, err
+	}
+	if r, ok, err = lockRule(ctx, q, ruleID); err != nil || !ok {
+		return r, run, false, err
+	}
+	if err := q.Lock(ctx, "automation_runs", id); err != nil {
+		return r, run, false, err
+	}
+	err = q.Get(ctx, &run, `SELECT * FROM automation_runs WHERE id = ? AND state = 'queued'`, id)
+	if store.NotFound(err) {
+		return r, run, false, nil
+	}
+	return r, run, err == nil, err
 }
 
 func (s *Service) tryAutomation(ctx context.Context, id string) (err error) {
@@ -273,24 +297,18 @@ func (s *Service) tryAutomation(ctx context.Context, id string) (err error) {
 	}()
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		now := s.clock().UnixMilli()
-		n, err := q.ExecN(ctx, `UPDATE automation_runs SET state = 'done', attempts = attempts + 1, finished_at = ? WHERE id = ? AND state = 'queued'`, now, id)
-		if err != nil || n == 0 {
-			return err
-		}
-		var run automationRunRow
-		if err := q.Get(ctx, &run, `SELECT * FROM automation_runs WHERE id = ?`, id); err != nil {
-			return err
-		}
-		var r automationRow
-		if err := q.Get(ctx, &r, `SELECT * FROM automation_rules WHERE id = ?`, run.RuleID); err != nil {
+		// Whoever switches the rule off or changes it waits until this run is over, or is
+		// first, and then the run sees it.
+		r, run, ok, err := lockRun(ctx, q, id)
+		if err != nil || !ok {
 			return err
 		}
 		out, err := s.act(ctx, q, r, run)
 		if err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE automation_runs SET state = ?, reason = ?, steps = ?, agent_issue_id = ? WHERE id = ?`,
-			out.state, out.reason, toJSON(orEmpty(out.steps)), optional(out.agentIssue), id); err != nil {
+		if err := q.Exec(ctx, `UPDATE automation_runs SET state = ?, attempts = attempts + 1, finished_at = ?, reason = ?, steps = ?, agent_issue_id = ? WHERE id = ?`,
+			out.state, now, out.reason, toJSON(orEmpty(out.steps)), optional(out.agentIssue), id); err != nil {
 			return err
 		}
 		if out.state != "done" {
@@ -336,6 +354,12 @@ func (s *Service) act(ctx context.Context, q *store.Q, r automationRow, run auto
 		outside, err := fromOutside(ctx, q, issueID)
 		if err != nil {
 			return ruleOutcome{}, err
+		}
+		if !outside {
+			// Or a job that worked for one made it.
+			if err := q.Get(ctx, &outside, `SELECT from_outside_job FROM issues WHERE id = ?`, issueID); err != nil {
+				return ruleOutcome{}, err
+			}
 		}
 		if outside {
 			// A stranger wrote the issue. The rule reaches as far from it as an agent would.
@@ -510,6 +534,10 @@ func (w *ruleWork) create(ctx context.Context, act AutomationAction) (Automation
 		return AutomationStep{}, err
 	}
 	if agent {
+		if w.a.Kind == "agent" && w.a.outsideConfined() {
+			// The new issue would carry words of a stranger to an agent, and no person looked at them.
+			return AutomationStep{}, errOutside
+		}
 		if err := w.mayStart(ctx); err != nil {
 			return AutomationStep{}, err
 		}
@@ -534,7 +562,14 @@ func (w *ruleWork) link(ctx context.Context, act AutomationAction) (AutomationSt
 	if err != nil {
 		return AutomationStep{}, err
 	}
-	_, err = w.s.link(ctx, w.q, w.a, is, acc, act.Kind, act.IssueID)
+	other, _, err := w.s.issue(ctx, w.q, w.a, act.IssueID, canRead)
+	if err != nil {
+		return AutomationStep{}, err
+	}
+	if other.ProjectID != is.ProjectID {
+		return AutomationStep{}, invalid("A rule links issues of its own project only")
+	}
+	_, err = w.s.link(ctx, w.q, w.a, is, acc, act.Kind, other.ID)
 	if e := (*Error)(nil); errors.As(err, &e) && e.Code == "exists" {
 		return AutomationStep{Note: "Linked already"}, nil
 	}

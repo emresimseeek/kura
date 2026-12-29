@@ -89,6 +89,6 @@ describe("summarizeAutomation", () => {
         },
         lookup,
       ),
-    ).toBe("Durum In Review olduğunda ve Öncelik: Acil: Helium-1 başlat");
+    ).toBe("Durum In Review olduğunda (Öncelik: Acil): Helium-1 başlat");
   });
 });

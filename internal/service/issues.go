@@ -1658,7 +1658,8 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 			}
 		}
 		// Work that an agent starts is its own, so that others see who has it.
-		if category == inProgress && a.Kind == "agent" && a.Via != "import" && is.AssigneeID == nil && in.AssigneeID == nil {
+		// A rule of an agent does no work. It gives an issue to one only where starts are counted.
+		if category == inProgress && a.Kind == "agent" && a.rule == nil && a.Via != "import" && is.AssigneeID == nil && in.AssigneeID == nil {
 			is.AssigneeID = &a.UserID
 		}
 	}
@@ -3326,7 +3327,7 @@ func (s *Service) agentWorked(ctx context.Context, q *store.Q, a Actor, is *Issu
 		}
 		return s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobCanceled, "The issue was resolved")
 	}
-	if a.Kind == "agent" && a.UserID == deref(is.AssigneeID) && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
+	if a.Kind == "agent" && a.rule == nil && a.UserID == deref(is.AssigneeID) && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
 		return agentAlive(ctx, q, a, is)
 	}
 	return nil
