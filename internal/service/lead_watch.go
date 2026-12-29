@@ -454,8 +454,13 @@ func isStuckEventStillOpen(ctx context.Context, q *store.Q, ev leadStuckEvent, p
 // Caller must hold workspaces Share (and projects Share/Lock if applicable) and
 // must NOT hold issues, project_talks, runners, or agent_jobs locks.
 func (s *Service) wakeTeamLeader(ctx context.Context, q *store.Q, p Project, leaderAgentID string, setup AgentSetup, reason, body string, meta talkInputMeta, nowMs int64) (string, bool, error) {
+	jobID, _, woke, err := s.wakeTeamLeaderInput(ctx, q, p, leaderAgentID, setup, reason, body, meta, nowMs)
+	return jobID, woke, err
+}
+
+func (s *Service) wakeTeamLeaderInput(ctx context.Context, q *store.Q, p Project, leaderAgentID string, setup AgentSetup, reason, body string, meta talkInputMeta, nowMs int64) (string, string, bool, error) {
 	if setup.RunnerID == nil {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	var running []struct {
 		ID      string  `db:"id"`
@@ -469,132 +474,134 @@ func (s *Service) wakeTeamLeader(ctx context.Context, q *store.Q, p Project, lea
 			AND j.reason NOT IN (?, ?) AND NOT j.outside_issue
 			AND (j.issue_id IS NULL OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND COALESCE(i.agent_state, '') <> 'stopped'))
 		ORDER BY j.started_at DESC, j.id DESC LIMIT 1`, p.ID, leaderAgentID, jobReasonReview, jobReasonMerge); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	metaJSON := toJSON(meta)
 	if len(running) > 0 {
 		cand := running[0]
 		if cand.IssueID != nil {
 			if err := q.Lock(ctx, "issues", *cand.IssueID); err != nil {
-				return "", false, err
+				return "", "", false, err
 			}
 		} else if cand.TalkID != nil {
 			if err := q.Lock(ctx, "project_talks", *cand.TalkID); err != nil {
-				return "", false, err
+				return "", "", false, err
 			}
 		}
 		if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		if err := q.Lock(ctx, "agent_jobs", cand.ID); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		live, err := loadJob(ctx, q, cand.ID)
 		if err != nil && !store.NotFound(err) {
-			return "", false, err
+			return "", "", false, err
 		}
 		if err == nil && live.State == jobRunning && !oneOf(live.Reason, jobReasonReview, jobReasonMerge) && !live.OutsideIssue {
+			inputID := store.NewID()
 			if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, meta, created_at",
-				store.NewID(), live.ID, reason, body, metaJSON, nowMs); err != nil {
-				return "", false, err
+				inputID, live.ID, reason, body, metaJSON, nowMs); err != nil {
+				return "", "", false, err
 			}
 			if live.TalkID != nil {
 				if err := q.Exec(ctx, `UPDATE project_talks SET unread = TRUE, updated_at = CASE WHEN updated_at < ? THEN ? ELSE updated_at END WHERE id = ?`,
 					nowMs, nowMs, *live.TalkID); err != nil {
-					return "", false, err
+					return "", "", false, err
 				}
 				if err := s.publishTalkChanged(ctx, q, p.ID, *live.TalkID); err != nil {
-					return "", false, err
+					return "", "", false, err
 				}
 			}
 			if err := s.publishJobTarget(ctx, q, live.ID, live.IssueID, live.TalkID, p.ID, "job.changed", nil); err != nil {
-				return "", false, err
+				return "", "", false, err
 			}
 			s.wakeRunners(q, deref(live.RunnerID))
-			return live.ID, true, nil
+			return live.ID, inputID, true, nil
 		}
 	}
 
 	talkID, err := ensureTalkRow(ctx, q, p.ID, leaderAgentID, nowMs)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	if err := q.Lock(ctx, "project_talks", talkID); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	var open []AgentJob
 	if err := q.Select(ctx, &open, jobSelect+`WHERE j.talk_id = ? AND j.agent_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, talkID, leaderAgentID); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	var targetID string
 	if len(open) > 0 {
 		j := open[0]
 		if j.State == jobWaiting || j.OutsideIssue {
-			return "", false, nil
+			return "", "", false, nil
 		}
 		if j.RunnerID != nil {
 			if err := q.Share(ctx, "runners", *j.RunnerID); err != nil {
-				return "", false, err
+				return "", "", false, err
 			}
 		}
 		if err := q.Lock(ctx, "agent_jobs", j.ID); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		live, err := loadJob(ctx, q, j.ID)
 		if err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		if !oneOf(live.State, jobQueued, jobRunning) || live.OutsideIssue {
-			return "", false, nil
+			return "", "", false, nil
 		}
 		if live.State == jobQueued && live.HandedAt == nil && live.NotBefore != nil {
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET not_before = NULL WHERE id = ?`, live.ID); err != nil {
-				return "", false, err
+				return "", "", false, err
 			}
 		}
 		targetID = live.ID
 	} else {
 		var latestState string
 		if err := q.Get(ctx, &latestState, `SELECT state FROM agent_jobs WHERE talk_id = ? ORDER BY id DESC LIMIT 1`, talkID); err != nil && !store.NotFound(err) {
-			return "", false, err
+			return "", "", false, err
 		}
 		if latestState == jobStopped {
-			return "", false, nil
+			return "", "", false, nil
 		}
 		if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		newID := store.NewID()
 		if err := q.Insert(ctx, "agent_jobs",
 			"id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, created_at",
 			newID, leaderAgentID, nil, talkID, p.ID, setup.RunnerID, setup.Program, reason, jobQueued, 0, "", nowMs); err != nil {
 			if store.Conflict(err) {
-				return "", false, nil
+				return "", "", false, nil
 			}
-			return "", false, err
+			return "", "", false, err
 		}
 		if err := q.Exec(ctx, `UPDATE agent_job_inputs SET job_id = ? WHERE job_id IN (SELECT id FROM agent_jobs WHERE talk_id = ? AND id <> ?) AND delivered_at IS NULL`,
 			newID, talkID, newID); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		targetID = newID
 	}
+	inputID := store.NewID()
 	if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, meta, created_at",
-		store.NewID(), targetID, reason, body, metaJSON, nowMs); err != nil {
-		return "", false, err
+		inputID, targetID, reason, body, metaJSON, nowMs); err != nil {
+		return "", "", false, err
 	}
 	if err := q.Exec(ctx, `UPDATE project_talks SET unread = TRUE, updated_at = CASE WHEN updated_at < ? THEN ? ELSE updated_at END WHERE id = ?`,
 		nowMs, nowMs, talkID); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	if err := s.publishJobTarget(ctx, q, targetID, nil, &talkID, p.ID, "job.changed", nil); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	if err := s.publishTalkChanged(ctx, q, p.ID, talkID); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	s.wakeRunners(q, deref(setup.RunnerID))
-	return targetID, true, nil
+	return targetID, inputID, true, nil
 }
 
 func formatLeadStuckMessage(issueKey string, ev leadStuckEvent) string {

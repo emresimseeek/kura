@@ -70,8 +70,14 @@ test("asks for dates on new issues and leaves older ones alone", async ({ page, 
   const old = await api.createIssue(project, "From before");
   await page.goto(`/settings/w/${slug}/p/${project.key}/standards`);
   const dates = page.getByRole("switch", { name: /^New issues need a start and a due date/ });
+  const savedDates = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v1/projects/${project.id}/standards/dates`,
+  );
   await dates.click();
   await expect(dates).toBeChecked();
+  expect((await savedDates).ok()).toBe(true);
 
   await page.goto(`/w/${slug}/p/${project.key}/board`);
   await expect(page.getByRole("heading", { level: 1, name: "Board" })).toBeVisible();
@@ -126,9 +132,15 @@ test("asks for dates in every project of a workspace, and one project stays out"
 
   await page.goto(`/settings/w/${workspace.slug}/p/LEFT/standards`);
   await expect(page.getByText("Set for the whole workspace.")).toBeVisible();
+  const savedLeft = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v1/projects/${left.id}/standards/dates`,
+  );
   await dates.click();
   await expect(page.getByText("This project is left out.")).toBeVisible();
   await expect(dates).not.toBeChecked();
+  expect((await savedLeft).ok()).toBe(true);
   expect(await missing(left.id)).toEqual({});
   expect(await missing((await make("LATER")).id)).not.toEqual({});
 });
