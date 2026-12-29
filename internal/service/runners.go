@@ -4335,8 +4335,12 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		if err != nil {
 			return err
 		}
+		isSelfErr, err := isSelfErrorIssue(ctx, q, is.ID)
+		if err != nil {
+			return err
+		}
 		jobTitle, jobDesc := is.Title, fallbackPRDescription(is.Description, outsideIssue)
-		if isReport {
+		if isReport || isSelfErr {
 			jobTitle, jobDesc = "", ""
 		}
 		out = RunnerJob{
@@ -4783,6 +4787,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		closedWaiterIDs []string
 		endedAt         int64
 		postMergeJob    *AgentJob
+		failedReport    *SelfError
 	)
 	hasPostMergeReport := in.UnpushedCommits != nil && *in.UnpushedCommits > 0 && len(unpushedFiles) > 0
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
@@ -5003,6 +5008,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if branchMerged {
 				detail = firstNonEmpty(detail, pullMergedDetail)
 			}
+			rawFailureDetail := detail
 			if keepReason == "" {
 				detail, err = withWaitingInputsDetail(ctx, q, j.ID, detail)
 				if err != nil {
@@ -5012,6 +5018,26 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			nextState := jobFailed
 			if branchMerged {
 				nextState = jobStopped
+			} else if in.Outcome == "failed" {
+				isSelfErr := false
+				if j.IssueID != nil {
+					isSelfErr, err = isSelfErrorIssue(ctx, q, *j.IssueID)
+					if err != nil {
+						return err
+					}
+				}
+				if !isSelfErr {
+					var rv string
+					_ = q.Get(ctx, &rv, `SELECT version FROM runners WHERE id = ?`, ra.RunnerID)
+					failedReport = &SelfError{
+						Source:        "runner",
+						Title:         "Runner job failed",
+						Detail:        classifyRunnerJobDetail(rawFailureDetail),
+						Program:       j.Program,
+						RunnerVersion: rv,
+						At:            time.UnixMilli(now),
+					}
+				}
 			}
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				nextState, detail, now, j.ID); err != nil {
@@ -5161,6 +5187,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			s.Log.Warn("failed to notify unpushed commits after merge", "job", jobID, "err", pmErr)
 			return pmErr
 		}
+	}
+	if failedReport != nil {
+		s.recordSelfErrorSafely(ctx, *failedReport)
 	}
 	if stopped {
 		return errRunnerStopped

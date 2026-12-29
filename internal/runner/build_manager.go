@@ -88,6 +88,7 @@ type buildQueueItem struct {
 	command    string
 	timeoutSec int
 	state      string // waiting, running, done, failed, time, stopped (guarded by m.mu)
+	waitReason string // optional Wait* code while held back on the builder (guarded by m.mu)
 	queuedAt   int64
 	startedAt  *int64
 	endedAt    *int64
@@ -136,6 +137,7 @@ type buildManager struct {
 	reportWake        chan struct{}
 	seqCounter        int64
 	wg                sync.WaitGroup
+	onWaitChange      func(id, reason string) // test hook
 }
 
 const (
@@ -920,6 +922,17 @@ func (m *buildManager) handleJobRPC(reg *buildJobReg, req buildproto.JobRPCReque
 	}
 }
 
+func formatBuildWaitReason(reason string) string {
+	switch reason {
+	case buildproto.WaitCleaningDisk:
+		return "waits until the builder has cleaned its disk"
+	case buildproto.WaitRemovingCopy:
+		return "waits until the builder has removed the old build copy"
+	default:
+		return ""
+	}
+}
+
 func (m *buildManager) queueSnapshot() buildproto.JobRPCResponse {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -942,6 +955,8 @@ func (m *buildManager) queueSnapshot() buildproto.JobRPCResponse {
 			Position:   0,
 			QueuedAt:   it.queuedAt,
 			StartedAt:  it.startedAt,
+			WaitReason: it.waitReason,
+			Message:    formatBuildWaitReason(it.waitReason),
 		})
 	}
 	for _, it := range m.waiting {
@@ -973,6 +988,7 @@ func (m *buildManager) readOutput(reg *buildJobReg, buildID string, from, lines 
 	}
 	var (
 		state      string
+		waitReason string
 		exitCode   *int
 		durationMS int64
 		timedOut   bool
@@ -982,6 +998,9 @@ func (m *buildManager) readOutput(reg *buildJobReg, buildID string, from, lines 
 		m.mu.Lock()
 		state = it.state
 		stillRun = state == "waiting" || state == "running"
+		if stillRun {
+			waitReason = it.waitReason
+		}
 		if it.exitCode != nil {
 			ec := *it.exitCode
 			exitCode = &ec
@@ -999,17 +1018,29 @@ func (m *buildManager) readOutput(reg *buildJobReg, buildID string, from, lines 
 	if lines > 500 {
 		lines = 500
 	}
+	waitText := ""
+	if stillRun {
+		waitText = formatBuildWaitReason(waitReason)
+	}
+	if waitText == "" {
+		waitReason = ""
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		if stillRun {
+			msg := "build has not written output yet; call build_wait or build_output again"
+			if waitText != "" {
+				msg = waitText + "; call build_wait or build_output again"
+			}
 			return buildproto.JobRPCResponse{
 				OK:           true,
 				BuildID:      buildID,
 				State:        state,
 				StillRunning: true,
+				WaitReason:   waitReason,
 				From:         from,
 				Lines:        []string{},
-				Message:      "build has not written output yet; call build_wait or build_output again",
+				Message:      msg,
 			}
 		}
 		return buildproto.JobRPCResponse{OK: false, Error: "output file unavailable"}
@@ -1047,6 +1078,7 @@ func (m *buildManager) readOutput(reg *buildJobReg, buildID string, from, lines 
 		BuildID:      buildID,
 		State:        state,
 		StillRunning: stillRun,
+		WaitReason:   waitReason,
 		ExitCode:     exitCode,
 		DurationMS:   durationMS,
 		TimedOut:     timedOut,
@@ -1063,8 +1095,18 @@ func (m *buildManager) readOutput(reg *buildJobReg, buildID string, from, lines 
 			resp.Message = fmt.Sprintf("output capped to fit protocol frame; call build_output with id=%s and from=%d to read on", buildID, resp.NextFrom)
 		} else if !truncated && from+len(resp.Lines) <= total {
 			resp.NextFrom = from + len(resp.Lines)
+			resp.Message = ""
 		} else if truncated {
 			resp.Message = "line was truncated to fit protocol frame"
+		} else {
+			resp.Message = ""
+		}
+		if waitText != "" {
+			if resp.Message != "" {
+				resp.Message = waitText + "; " + resp.Message
+			} else {
+				resp.Message = waitText + "; call build_wait or build_output again"
+			}
 		}
 		b, mErr := json.Marshal(resp)
 		if mErr == nil && len(b) <= maxOutputFrameBytes {
@@ -1189,15 +1231,25 @@ func (m *buildManager) waitForResult(reg *buildJobReg, it *buildQueueItem, waitS
 		default:
 		}
 		state := it.state
+		waitReason := it.waitReason
 		pos := m.positionLocked(it.id)
 		m.mu.Unlock()
+		waitText := formatBuildWaitReason(waitReason)
+		if waitText == "" {
+			waitReason = ""
+		}
+		msg := fmt.Sprintf("build is still %s after %ds; do NOT call run_build again for this command—call build_wait with id=%s or build_output to inspect progress", state, waitSec, it.id)
+		if waitText != "" {
+			msg = fmt.Sprintf("build %s after %ds; do NOT call run_build again for this command—call build_wait with id=%s or build_output to inspect progress", waitText, waitSec, it.id)
+		}
 		return buildproto.JobRPCResponse{
 			OK:           true,
 			BuildID:      it.id,
 			State:        state,
 			Position:     pos,
 			StillRunning: true,
-			Message:      fmt.Sprintf("build is still %s after %ds; do NOT call run_build again for this command—call build_wait with id=%s or build_output to inspect progress", state, waitSec, it.id),
+			WaitReason:   waitReason,
+			Message:      msg,
 		}
 	}
 }
@@ -1543,6 +1595,17 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 		releaseProxy()
 	}()
 
+	setWait := func(reason string) {
+		m.mu.Lock()
+		it.waitReason = reason
+		hook := m.onWaitChange
+		m.mu.Unlock()
+		if hook != nil {
+			hook(it.id, reason)
+		}
+	}
+	defer setWait("")
+
 	limits := m.workerLimits()
 	wRes, err := m.client.RunBuild(runCtx, m.r.repo, workerRunParams{
 		ID:         it.id,
@@ -1561,6 +1624,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 		Deleted:    deleted,
 		PreEntries: entries,
 		OnOutput:   onOut,
+		OnWait:     setWait,
 	})
 	if err == nil && wRes.NeedFull {
 		m.dropCopyState(workKey)
@@ -1586,6 +1650,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 			Deleted:    deleted,
 			PreEntries: entries,
 			OnOutput:   onOut,
+			OnWait:     setWait,
 		})
 		if err == nil && wRes.NeedFull {
 			for _, h := range releaseProxy() {
@@ -1708,6 +1773,7 @@ func (m *buildManager) recordDone(it *buildQueueItem, state string, exitCode *in
 	nowMS := m.r.now().UnixMilli()
 	m.mu.Lock()
 	it.state = state
+	it.waitReason = ""
 	it.endedAt = &nowMS
 	it.exitCode = exitCode
 	m.queueReportsLocked(m.snapshotReportLocked(it, 0))

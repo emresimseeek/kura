@@ -302,11 +302,34 @@ func (w *Worker) protectedCopiesLocked(extraProtect buildproto.BuildCopyRef) map
 	return out
 }
 
-func (w *Worker) isProjectBusyLocked(projectID string, extraProtect buildproto.BuildCopyRef) bool {
+func (w *Worker) hasProjectBuildLocked(projectID string, extraProtect buildproto.BuildCopyRef) bool {
 	for _, ar := range w.active {
 		if ar.projectID == projectID {
 			return true
 		}
+	}
+	startingCount := 0
+	for id, ref := range w.starting {
+		if w.startingApps[id] {
+			continue
+		}
+		if ref.ProjectID == projectID {
+			startingCount++
+		}
+	}
+	if startingCount > 1 {
+		return true
+	}
+	// A sole starting build calling cleanVolume before it begins may clean its own project caches.
+	if startingCount == 1 && extraProtect.ProjectID != projectID {
+		return true
+	}
+	return false
+}
+
+func (w *Worker) isProjectBusyLocked(projectID string, extraProtect buildproto.BuildCopyRef) bool {
+	if w.hasProjectBuildLocked(projectID, extraProtect) {
+		return true
 	}
 	for _, ar := range w.apps {
 		if ar.projectID == projectID {
@@ -318,18 +341,10 @@ func (w *Worker) isProjectBusyLocked(projectID string, extraProtect buildproto.B
 			return true
 		}
 	}
-	startingCount := 0
-	for _, ref := range w.starting {
-		if ref.ProjectID == projectID {
-			startingCount++
+	for id := range w.startingApps {
+		if ref, ok := w.starting[id]; ok && ref.ProjectID == projectID {
+			return true
 		}
-	}
-	if startingCount > 1 {
-		return true
-	}
-	// A sole starting build calling cleanVolume before it begins may clean its own project caches.
-	if startingCount == 1 && extraProtect.ProjectID != projectID {
-		return true
 	}
 	return false
 }
@@ -485,24 +500,29 @@ func (w *Worker) cleanVolume(ctx context.Context, extraProtect buildproto.BuildC
 		return removed
 	}
 
-	// Steps 4 & 5: hold back new starts while clearing caches and 30-day unused mise tools
-	// of idle projects (oldest-used project first). Busy projects wait for their builds to end.
+	// Steps 4 & 5: clear caches and 30-day unused mise tools of idle projects
+	// (oldest-used project first). Running and starting builds hold back new starts
+	// until caches can be cleaned; kept apps and open browsers only protect their own
+	// project's caches and defer cleanup until they end.
 	w.mu.Lock()
 	w.cleaning = true
 	w.mu.Unlock()
 
-	var deferredBusy bool
-	used, deferredBusy = w.cleanCachesAndMiseLocked(ctx, root, sizeFn, used, target, mode, now, extraProtect)
-	keepDrain := deferredBusy && needMore()
+	var deferredByBuild, deferredByApp bool
+	used, deferredByBuild, deferredByApp = w.cleanCachesAndMiseLocked(ctx, root, sizeFn, used, target, mode, now, extraProtect)
+	keepDrain := deferredByBuild && needMore()
+	keepPending := deferredByApp && needMore()
 	if keepDrain {
 		w.log.Info("holding back new builds to clean busy project caches", "used_bytes", used, "limit_bytes", limit)
+	} else if keepPending {
+		w.log.Info("deferring project cache cleanup until app or browser ends", "used_bytes", used, "limit_bytes", limit)
 	}
-	w.finishCleanPassLocked(keepDrain, mode)
+	w.finishCleanPassLocked(keepDrain, keepPending, mode)
 	w.diskUsed.Store(used)
 	return removed
 }
 
-func (w *Worker) finishCleanPassLocked(keepDrain bool, mode cleanMode) {
+func (w *Worker) finishCleanPassLocked(keepDrain, keepPending bool, mode cleanMode) {
 	w.mu.Lock()
 	w.cleaning = false
 	if keepDrain {
@@ -512,29 +532,50 @@ func (w *Worker) finishCleanPassLocked(keepDrain bool, mode cleanMode) {
 		w.drainForClean = false
 		w.drainMode = cleanLimit
 	}
+	if keepPending {
+		w.cleanPending = true
+		w.cleanPendingMode = max(w.cleanPendingMode, mode)
+	} else if mode >= w.cleanPendingMode {
+		w.cleanPending = false
+		w.cleanPendingMode = cleanLimit
+	}
 	close(w.cleanDoneCh)
 	w.cleanDoneCh = make(chan struct{})
 	w.mu.Unlock()
 }
 
-// maybeDrainClean runs pending cache cleanup once busy projects become idle.
+// maybeDrainClean runs pending cache cleanup once busy builds finish.
 func (w *Worker) maybeDrainClean(ctx context.Context) {
+	w.drainClean(ctx, false)
+}
+
+// maybeCleanDeferred also runs cache cleanup that was deferred only for a kept app or open browser.
+func (w *Worker) maybeCleanDeferred(ctx context.Context) {
+	w.drainClean(ctx, true)
+}
+
+func (w *Worker) drainClean(ctx context.Context, includePending bool) {
 	// cleanMu comes first so the end of another cleanup cannot let builds start
 	// while this one still removes caches.
 	w.cleanMu.Lock()
 	defer w.cleanMu.Unlock()
 	w.mu.Lock()
-	if !w.drainForClean {
+	wasDrain := w.drainForClean
+	wasPending := w.cleanPending
+	if !wasDrain && !(includePending && wasPending) {
 		w.mu.Unlock()
 		return
 	}
 	w.cleaning = true
 	mode := w.drainMode
+	if wasPending && w.cleanPendingMode > mode {
+		mode = w.cleanPendingMode
+	}
 	w.mu.Unlock()
 
 	root, err := os.OpenRoot(w.dir)
 	if err != nil {
-		w.finishCleanPassLocked(true, mode)
+		w.finishCleanPassLocked(wasDrain, wasPending, mode)
 		return
 	}
 	defer root.Close()
@@ -545,28 +586,33 @@ func (w *Worker) maybeDrainClean(ctx context.Context) {
 	target := (w.limitBytes() * cleanTargetPercent) / 100
 	used := sizeFn(ctx, w.dir)
 	if ctx.Err() != nil {
-		w.finishCleanPassLocked(true, mode)
+		w.finishCleanPassLocked(wasDrain, wasPending, mode)
 		return
 	}
-	var deferredBusy bool
-	used, deferredBusy = w.cleanCachesAndMiseLocked(ctx, root, sizeFn, used, target, mode, w.now(), buildproto.BuildCopyRef{})
+	var deferredByBuild, deferredByApp bool
+	used, deferredByBuild, deferredByApp = w.cleanCachesAndMiseLocked(ctx, root, sizeFn, used, target, mode, w.now(), buildproto.BuildCopyRef{})
 	needMore := mode == cleanAll || used > target || (mode == cleanFree && w.freeLow())
-	w.finishCleanPassLocked(deferredBusy && needMore, mode)
+	w.finishCleanPassLocked(deferredByBuild && needMore, deferredByApp && needMore, mode)
 	w.diskUsed.Store(used)
 }
 
-func (w *Worker) cleanCachesAndMiseLocked(ctx context.Context, root *os.Root, sizeFn func(context.Context, string) int64, used, target int64, mode cleanMode, now time.Time, extraProtect buildproto.BuildCopyRef) (int64, bool) {
+func (w *Worker) cleanCachesAndMiseLocked(ctx context.Context, root *os.Root, sizeFn func(context.Context, string) int64, used, target int64, mode cleanMode, now time.Time, extraProtect buildproto.BuildCopyRef) (int64, bool, bool) {
 	needMore := func() bool {
 		return mode == cleanAll || used > target || (mode == cleanFree && w.freeLow())
 	}
 
 	projects := w.projectsByAge(root)
 	var idleProjects []string
-	deferredBusy := false
+	deferredByBuild := false
+	deferredByApp := false
 	w.mu.Lock()
 	for _, pid := range projects {
 		if w.isProjectBusyLocked(pid, extraProtect) {
-			deferredBusy = true
+			if w.hasProjectBuildLocked(pid, extraProtect) {
+				deferredByBuild = true
+			} else {
+				deferredByApp = true
+			}
 			continue
 		}
 		idleProjects = append(idleProjects, pid)
@@ -623,7 +669,7 @@ func (w *Worker) cleanCachesAndMiseLocked(ctx context.Context, root *os.Root, si
 	}
 
 	if !needMore() || ctx.Err() != nil {
-		return used, deferredBusy
+		return used, deferredByBuild, deferredByApp
 	}
 
 	// Step 5: installed mise tools not used for 30 days across idle projects,
@@ -650,7 +696,7 @@ func (w *Worker) cleanCachesAndMiseLocked(ctx context.Context, root *os.Root, si
 			}
 		}
 	}
-	return used, deferredBusy
+	return used, deferredByBuild, deferredByApp
 }
 
 type copyCandidate struct {

@@ -1,0 +1,898 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/config"
+	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/github/githubtest"
+	"github.com/emresimseeek/kura/internal/store"
+	"github.com/emresimseeek/kura/internal/update"
+)
+
+func setupReportsProjectForSelfErrors(t *testing.T, e *env) *runnerFixture {
+	t.Helper()
+	ctx := t.Context()
+	e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+	e.owner.IsAdmin = true
+	f := e.runnerSetup("self-err-box", worksForOwner)
+	must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentApproval: ptr(true), AgentsInternet: ptr(internetDocs)}))(t)
+	must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+	must(e.SetSettings(ctx, e.owner, SettingsInput{ReportsProjectID: &e.p.ID}))(t)
+	return f
+}
+
+func TestSelfErrorsDisabledWhenUnsetOrOff(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		res := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "db down"}))(t)
+		if res.Status != "ignored" {
+			t.Fatalf("expected ignored when unset, got %+v", res)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 0 {
+			t.Fatalf("expected 0 error_issues, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM error_sources`); n != 0 {
+			t.Fatalf("expected 0 error_sources, got %d", n)
+		}
+
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		e.owner.IsAdmin = true
+		must(e.SetSettings(ctx, e.owner, SettingsInput{ReportsProjectID: &e.p.ID}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{Archived: ptr(true)}))(t)
+		res = must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "db down"}))(t)
+		if res.Status != "ignored" {
+			t.Fatalf("expected ignored when archived, got %+v", res)
+		}
+	})
+}
+
+func TestSelfErrorsDedupeReopenScrubAndConfined(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		e.Version = "2.5.6"
+		e.Cfg = config.Config{
+			BaseURL:     "https://board.internal.example",
+			DatabaseURL: "postgres://dbuser:superSecretDbPass@db.internal:5432/kura",
+			SMTPURL:     "smtp://mailuser:superSecretMailPass@smtp.internal:587",
+			SecretKey:   bytes.Repeat([]byte{0xab}, 32),
+		}
+		e.selfErr = newSelfErrors(e.Cfg)
+		f := setupReportsProjectForSelfErrors(t, e)
+		e.clock = func() time.Time { return now }
+		secretIssue := e.issue("Private unrelated issue", IssueInput{})
+
+		// First occurrence with secrets, URLs, emails, IPs, UUIDs, timestamps, durations, home path, and issue key.
+		kuraTok := "kura" + "_runner_0123456789abcdefABCDEF"
+		r1 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "request failed",
+			Detail: fmt.Sprintf("timeout after 250ms at 2026-12-28T12:00:01Z for 01a2bc7c-15fa-74ff-b31f-f99ca6a287a6 on 192.168.10.20:5432 and [2001:db8::1]:8080 user alice@example.com url https://board.internal.example/secret key=%s db=%s mail=superSecretMailPass path=/home/alice/data ref=ACME-42",
+				kuraTok, e.Cfg.DatabaseURL),
+			Path: "/w/private-ws/issue/ACME-42?token=abc123",
+			At:   now,
+		}))(t)
+		if r1.Status != "created" || r1.Count != 1 {
+			t.Fatalf("expected created count 1, got %+v", r1)
+		}
+
+		detail := must(e.Issue(ctx, e.owner, r1.ID))(t)
+		if detail.Outside {
+			t.Fatal("self-error issue must have outside=false so it does not wait for accept")
+		}
+		if detail.StatusID != e.p.status("Todo") {
+			t.Fatalf("expected Todo status, got %s", detail.StatusID)
+		}
+		if detail.TypeID != e.p.kind("Bug") {
+			t.Fatalf("expected Bug type, got %s", detail.TypeID)
+		}
+		if deref(detail.ReporterID) != e.owner.UserID {
+			t.Fatalf("expected reporter=%s, got %s", e.owner.UserID, deref(detail.ReporterID))
+		}
+		if deref(detail.AssigneeID) != f.bot.UserID {
+			t.Fatalf("expected assignee=%s, got %s", f.bot.UserID, deref(detail.AssigneeID))
+		}
+		if detail.Error == nil || detail.Error.Count != 1 || detail.Error.Version != "2.5.6" || detail.Error.SourceName != selfErrorSourceName || detail.Error.FirstAt != now.UnixMilli() || detail.Error.LastAt != now.UnixMilli() {
+			t.Fatalf("unexpected IssueError metadata: %+v", detail.Error)
+		}
+
+		var flags struct {
+			Outside        bool `db:"outside"`
+			FromOutsideJob bool `db:"from_outside_job"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &flags, `SELECT outside, from_outside_job FROM issues WHERE id = ?`, r1.ID))
+		if flags.Outside || !flags.FromOutsideJob {
+			t.Fatalf("expected outside=false from_outside_job=true, got %+v", flags)
+		}
+
+		// Verify no secrets, addresses, names, paths, or keys leaked into title or description.
+		combined := detail.Title + "\n" + detail.Description
+		for _, forbidden := range []string{
+			kuraTok, "superSecretDbPass", "superSecretMailPass", "board.internal.example",
+			"192.168.10.20", "2001:db8::1", "alice@example.com", "/home/alice", "ACME-42", "private-ws", "token=abc123",
+		} {
+			if strings.Contains(combined, forbidden) {
+				t.Errorf("self-error issue leaked %q:\n%s", forbidden, combined)
+			}
+		}
+
+		// Hidden internal error source does not show in ErrorSources and cannot be changed or deleted.
+		if list := must(e.ErrorSources(ctx, e.owner, e.p.ID))(t); len(list) != 0 {
+			t.Fatalf("internal self-error source must stay hidden, got %+v", list)
+		}
+		srcID := deref(detail.Error.SourceID)
+		e.refused(skip(e.UpdateErrorSource(ctx, e.owner, srcID, ErrorSourceInput{Enabled: ptr(false)})), "not_found")
+		e.refused(e.DeleteErrorSource(ctx, e.owner, srcID), "not_found")
+
+		// Job starts immediately with a confined key and fenced title.
+		polled := f.poll("inst-1", nil, 1)
+		if len(polled.Jobs) != 1 || polled.Jobs[0].Issue.ID != r1.ID {
+			t.Fatalf("expected queued job for %s, got %+v", r1.ID, polled.Jobs)
+		}
+		rj := polled.Jobs[0]
+		if !rj.Issue.Outside || rj.Issue.Title != "" || rj.Issue.Description != "" {
+			t.Fatalf("expected confined RunnerJobIssue, got %+v", rj.Issue)
+		}
+		jobKey := must(e.KeyActor(ctx, rj.Key, "api", ""))(t)
+		e.refused(skip(e.Issue(ctx, jobKey, secretIssue.ID)), "outside_scope")
+
+		// Same error with different ID, time, duration, IPv4/IPv6, URL, email, and key deduplicates.
+		t2 := now.Add(2 * time.Minute)
+		now = t2
+		r2 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "request failed",
+			Detail: "timeout after 9s at 2026-12-28T12:02:09+03:00 for 99b2bc7c-15fa-74ff-b31f-f99ca6a287ff on 10.0.0.5:5432 and [fe80::1]:8080 user bob@example.org url https://other.example/x key=" + "kura" + "_runner_999988887777666655 db=postgres://u:p@h/d mail=superSecretMailPass path=/home/bob/data ref=WEB-9",
+			Path:   "/w/other-ws/issue/WEB-9",
+			At:     t2,
+		}))(t)
+		if r2.Status != "updated" || r2.ID != r1.ID || r2.Count != 2 {
+			t.Fatalf("expected deduped update count 2, got %+v", r2)
+		}
+		detail = must(e.Issue(ctx, e.owner, r1.ID))(t)
+		if detail.Error.FirstAt != now.Add(-2*time.Minute).UnixMilli() || detail.Error.LastAt != t2.UnixMilli() {
+			t.Fatalf("unexpected timestamps after update: %+v", detail.Error)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM comments WHERE issue_id = ?`, r1.ID); n != 0 {
+			t.Fatalf("expected no comment on repeat, got %d", n)
+		}
+
+		// Resolving, reassigning, and repeating in the SAME version updates count without reopening or starting a job.
+		doneStatus := e.p.status("Done")
+		todoStatus := e.p.status("Todo")
+		must(e.UpdateIssue(ctx, e.owner, r1.ID, IssueInput{StatusID: &doneStatus, AssigneeID: &e.owner.UserID}))(t)
+		t3 := now.Add(time.Minute)
+		now = t3
+		r3 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "request failed",
+			Detail: "timeout after 4s at 2026-12-28T12:03:00Z for 11111111-1111-7111-8111-111111111111 on 172.16.0.1:5432 and [::1]:8080 user c@example.net url https://c.example/y key=" + "kura" + "_runner_abcdef123456789012 db=postgres://u3:p3@h3/d3 mail=superSecretMailPass path=/home/carol/data ref=OPS-1",
+			Path:   "/w/third-ws/issue/OPS-1",
+			At:     t3,
+		}))(t)
+		if r3.Status != "updated" || r3.Count != 3 {
+			t.Fatalf("same version must not reopen, got %+v", r3)
+		}
+		if got := e.load(r1.ID); got.StatusID != doneStatus || deref(got.AssigneeID) != e.owner.UserID {
+			t.Fatalf("issue should remain Done assigned to owner on same version, got status=%s assignee=%v", got.StatusID, got.AssigneeID)
+		}
+
+		// Repeating in a NEWER version reopens to Todo, reassigns to the lead, and queues a job.
+		e.Version = "2.5.7"
+		t4 := now.Add(time.Minute)
+		now = t4
+		r4 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "request failed",
+			Detail: "timeout after 1s at 2026-12-28T12:04:00Z for 22222222-2222-7222-8222-222222222222 on 198.51.100.7:5432 and [2001:db8::2]:8080 user d@example.net url https://d.example/z key=" + "kura" + "_runner_fedcba098765432109 db=postgres://u4:p4@h4/d4 mail=superSecretMailPass path=/home/dan/data ref=DEV-7",
+			Path:   "/w/fourth-ws/issue/DEV-7",
+			At:     t4,
+		}))(t)
+		if r4.Status != "reopened" || r4.ID != r1.ID || r4.Count != 4 {
+			t.Fatalf("newer version must reopen, got %+v", r4)
+		}
+		detail = must(e.Issue(ctx, e.owner, r1.ID))(t)
+		if detail.StatusID != todoStatus || deref(detail.AssigneeID) != f.bot.UserID || detail.Error.Version != "2.5.7" {
+			t.Fatalf("expected reopened Todo assigned to lead at 2.5.7, got status=%s assignee=%v err=%+v", detail.StatusID, detail.AssigneeID, detail.Error)
+		}
+		reopenPolled := f.poll("inst-1", nil, 1)
+		if len(reopenPolled.Jobs) != 1 || reopenPolled.Jobs[0].Issue.ID != r1.ID {
+			t.Fatalf("expected queued job for reopened self-error %s, got %+v", r1.ID, reopenPolled.Jobs)
+		}
+		var reopenComment string
+		e.ok(e.DB.Q().Get(ctx, &reopenComment, `SELECT body FROM comments WHERE issue_id = ?`, r1.ID))
+		if !strings.Contains(reopenComment, "2.5.7") || !strings.Contains(reopenComment, "#4") {
+			t.Fatalf("unexpected reopen comment: %q", reopenComment)
+		}
+	})
+}
+
+func TestSelfErrorsScrubHostsConfigAndOpaqueIDs(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		e.Cfg = config.Config{
+			BaseURL:     "https://kura.io",
+			DatabaseURL: "postgres://acme_user:superSecretDbPass@pg:5432/acme_prod",
+			SMTPURL:     "smtp://mailer_acct:superSecretMailPass@smtp.company.example:587",
+			SMTPFrom:    "noreply@alerts.company.example",
+			OIDC:        config.OIDC{Issuer: "https://sso.company.example/realms/main"},
+			S3:          config.S3{Endpoint: "https://objects.company.example", Bucket: "acme-uploads"},
+		}
+		e.selfErr = newSelfErrors(e.Cfg)
+		setupReportsProjectForSelfErrors(t, e)
+		e.clock = func() time.Time { return now }
+
+		// Bare hostnames (DNS lookup, x509 cert, pgx connect), short BASE_URL host, single-label DB host, DB user/name, and S3 bucket.
+		dns1 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "smtp failed",
+			Detail: "dial tcp: lookup smtp.company.example on 127.0.0.11:53: no such host",
+			At:     now,
+		}))(t)
+		dns2 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "smtp failed",
+			Detail: "dial tcp: lookup mail.other.example on 127.0.0.53:53: no such host",
+			At:     now.Add(time.Second),
+		}))(t)
+		if dns1.Status != "created" || dns2.Status != "updated" || dns2.ID != dns1.ID {
+			t.Fatalf("differing DNS hosts should share fingerprint: %+v vs %+v", dns1, dns2)
+		}
+
+		cert1 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "tls failed",
+			Detail: "tls: failed to verify certificate: x509: certificate is valid for a.example, not b.example",
+			At:     now,
+		}))(t)
+		pgx1 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "db connect failed",
+			Detail: "failed to connect to `user=acme_user database=acme_prod`: 127.0.0.1:5432 (pg): dial error; base=kura.io s3=acme-uploads host=objects.company.example:443 oidc=sso.company.example from=alerts.company.example",
+			At:     now,
+		}))(t)
+		pgx2 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "db short",
+			Detail: "failed to connect to `user=kura database=kura`: dial tcp pg:5432: connection refused",
+			At:     now,
+		}))(t)
+		for _, tc := range []struct {
+			id  string
+			bad []string
+		}{
+			{dns1.ID, []string{"smtp.company.example", "127.0.0.11"}},
+			{cert1.ID, []string{"a.example", "b.example"}},
+			{pgx1.ID, []string{"acme_user", "acme_prod", "127.0.0.1", "(pg)", "kura.io", "acme-uploads", "objects.company.example", "sso.company.example", "alerts.company.example"}},
+			{pgx2.ID, []string{"user=kura", "database=kura", "pg:5432"}},
+		} {
+			d := must(e.Issue(ctx, e.owner, tc.id))(t)
+			txt := d.Title + "\n" + d.Description
+			for _, bad := range tc.bad {
+				if strings.Contains(txt, bad) {
+					t.Errorf("issue %s leaked %q in:\n%s", tc.id, bad, txt)
+				}
+			}
+		}
+
+		// Go socket pairs (IPv4->IPv4, host:port->IPv4, single-label configured host:port->IPv4, IPv4->[IPv6]:port)
+		// scrub both sides in title and description while keeping hyphenated hosts intact.
+		pair1 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "read tcp 10.0.0.5:43210->10.0.0.9:5432: read: connection reset by peer",
+			Detail: "read tcp 10.0.0.5:43210->10.0.0.9:5432: read: connection reset by peer",
+			At:     now,
+		}))(t)
+		pair2 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "read tcp 172.16.0.8:51111->192.0.2.10:5432: read: connection reset by peer",
+			Detail: "read tcp 172.16.0.8:51111->192.0.2.10:5432: read: connection reset by peer",
+			At:     now.Add(time.Second),
+		}))(t)
+		if pair1.Status != "created" || pair2.Status != "updated" || pair2.ID != pair1.ID || pair2.Count != 2 {
+			t.Fatalf("differing IPv4 socket pairs should deduplicate: %+v vs %+v", pair1, pair2)
+		}
+		pairHost := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "dial tcp db-1.internal:43210->10.0.0.9:5432: read: connection reset by peer",
+			Detail: "dial tcp db-1.internal:43210->10.0.0.9:5432: read: connection reset by peer",
+			At:     now,
+		}))(t)
+		pairShortHost := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "dial tcp pg:5432->10.0.0.9:5432: read: connection reset by peer",
+			Detail: "dial tcp pg:5432->10.0.0.9:5432: read: connection reset by peer",
+			At:     now,
+		}))(t)
+		pairMixed := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "write tcp 10.0.0.5:43210->[2001:db8::1]:5432: write: broken pipe",
+			Detail: "write tcp 10.0.0.5:43210->[2001:db8::1]:5432: write: broken pipe",
+			At:     now,
+		}))(t)
+		hyphenHost := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "dial tcp db-1.internal:5432: connection refused",
+			Detail: "dial tcp db-1.internal:5432: connection refused",
+			At:     now,
+		}))(t)
+		for _, tc := range []struct {
+			id  string
+			bad []string
+		}{
+			{pair1.ID, []string{"10.0.0.5", "43210", "10.0.0.9", "5432"}},
+			{pairHost.ID, []string{"db-1.internal", "43210", "10.0.0.9", "5432"}},
+			{pairShortHost.ID, []string{"pg:5432", "10.0.0.9", "5432"}},
+			{pairMixed.ID, []string{"10.0.0.5", "43210", "2001:db8::1", "5432"}},
+			{hyphenHost.ID, []string{"db-1.internal", "5432"}},
+		} {
+			d := must(e.Issue(ctx, e.owner, tc.id))(t)
+			for _, field := range []struct{ name, txt string }{{"title", d.Title}, {"description", d.Description}} {
+				for _, bad := range tc.bad {
+					if strings.Contains(field.txt, bad) {
+						t.Errorf("issue %s %s leaked %q in:\n%s", tc.id, field.name, bad, field.txt)
+					}
+				}
+			}
+		}
+
+		// Non-UUID mixed letter/digit request IDs collapse into a single fingerprint.
+		req1 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "upstream error",
+			Detail: `{"type":"error","request_id":"req_011CSHoEeqsABC123"}`,
+			At:     now,
+		}))(t)
+		req2 := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "upstream error",
+			Detail: `{"type":"error","request_id":"req_992XYZaBbCdEfG789"}`,
+			At:     now.Add(time.Second),
+		}))(t)
+		if req1.Status != "created" || req2.Status != "updated" || req2.ID != req1.ID || req2.Count != 2 {
+			t.Fatalf("different request IDs must deduplicate: %+v vs %+v", req1, req2)
+		}
+	})
+}
+
+func TestSelfErrorsHourlyCap(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		setupReportsProjectForSelfErrors(t, e)
+		e.clock = func() time.Time { return now }
+
+		for i := range defaultErrorPerHour {
+			r := must(e.ReportSelfError(ctx, SelfError{
+				Source: "server",
+				Title:  fmt.Sprintf("distinct fault %c", 'a'+i),
+				At:     now,
+			}))(t)
+			if r.Status != "created" {
+				t.Fatalf("error %d: got %+v, want created", i, r)
+			}
+		}
+		limited := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "distinct fault z",
+			At:     now,
+		}))(t)
+		if limited.Status != "limited" {
+			t.Fatalf("11th error: got %+v, want limited", limited)
+		}
+		var dropped int64
+		e.ok(e.DB.Q().Get(ctx, &dropped, `SELECT dropped_count FROM error_sources WHERE token_hash = ?`, selfErrorTokenPrefix+e.p.ID))
+		if dropped != 1 {
+			t.Fatalf("expected dropped_count=1, got %d", dropped)
+		}
+
+		// After an hour, new self-errors can be created again.
+		now = now.Add(61 * time.Minute)
+		after := must(e.ReportSelfError(ctx, SelfError{
+			Source: "server",
+			Title:  "distinct fault z",
+			At:     now,
+		}))(t)
+		if after.Status != "created" {
+			t.Fatalf("after 61m: got %+v, want created", after)
+		}
+	})
+}
+
+func TestSelfErrorsLogHandlerAndBackoff(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		e.selfErr = newSelfErrors(e.Cfg)
+		setupReportsProjectForSelfErrors(t, e)
+		e.clock = func() time.Time { return now }
+
+		var buf bytes.Buffer
+		logger := slog.New(e.SelfErrorHandler(slog.NewTextHandler(&buf, nil)))
+		// Non-ERROR logs, guarded ERROR logs, and context.Canceled errors must never enqueue.
+		logger.Info("just info")
+		logger.Warn("just warn")
+		logger.ErrorContext(withSelfErrorGuard(ctx), "guarded error", "err", errors.New("boom"))
+		logger.Error("tool failed", "tool", "get_task", "err", context.Canceled)
+		logger.Error("tool failed", "tool", "get_task", "err", fmt.Errorf("aborted: %w", context.Canceled))
+		logger.With("err", context.Canceled).Error("tool failed", "tool", "get_task")
+		select {
+		case got := <-e.selfErr.ch:
+			t.Fatalf("unexpected enqueued event: %+v", got)
+		default:
+		}
+
+		// context.DeadlineExceeded, syscall.ECONNRESET, and syscall.EPIPE still enqueue in the handler
+		// (the last two can mean a lost database connection; client download aborts are filtered at transfer sites).
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"deadline", context.DeadlineExceeded},
+			{"connreset", syscall.ECONNRESET},
+			{"epipe", syscall.EPIPE},
+		} {
+			logger.Error("tool failed", "tool", "get_task", "err", tc.err)
+			select {
+			case got := <-e.selfErr.ch:
+				if got.Tool != "get_task" || !strings.Contains(got.Detail, tc.err.Error()) {
+					t.Fatalf("%s: unexpected event: %+v", tc.name, got)
+				}
+			default:
+				t.Fatalf("expected %s event in queue", tc.name)
+			}
+		}
+
+		// Unguarded ERROR keeps only allowlisted fields and drops user/file/panic value attrs.
+		logger.Error("download failed",
+			"name", "private-contract.pdf",
+			"user", "user-123",
+			"file", "file-456",
+			"value", "secret user message",
+			"task", "deliveries",
+			"path", "/w/acme/issue/ACME-7",
+			"err", errors.New("missing blob"),
+		)
+		var ev SelfError
+		select {
+		case ev = <-e.selfErr.ch:
+		default:
+			t.Fatal("expected ERROR log event in queue")
+		}
+		res := must(e.ReportSelfError(ctx, ev))(t)
+		if res.Status != "created" {
+			t.Fatalf("expected created, got %+v", res)
+		}
+		detail := must(e.Issue(ctx, e.owner, res.ID))(t)
+		text := detail.Title + "\n" + detail.Description
+		for _, dropped := range []string{"private-contract.pdf", "user-123", "file-456", "secret user message", "acme", "ACME-7"} {
+			if strings.Contains(text, dropped) {
+				t.Errorf("log handler leaked %q in %q", dropped, text)
+			}
+		}
+		if !strings.Contains(text, "deliveries") || !strings.Contains(text, "missing blob") {
+			t.Fatalf("expected safe task/err in issue: %q", text)
+		}
+
+		// Backoff stops enqueuing until selfErrorBackoff passes.
+		e.tripSelfErrorBackoff()
+		logger.Error("during backoff")
+		select {
+		case got := <-e.selfErr.ch:
+			t.Fatalf("expected enqueue suppressed during backoff, got %+v", got)
+		default:
+		}
+		now = now.Add(selfErrorBackoff + time.Second)
+		logger.Error("after backoff")
+		select {
+		case <-e.selfErr.ch:
+		default:
+			t.Fatal("expected enqueue resumed after backoff")
+		}
+	})
+}
+
+func TestSelfErrorsRunnerAndUpdateHooks(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		e.Version = "2.5.6"
+		f := setupReportsProjectForSelfErrors(t, e)
+		f.now = now
+		e.clock = func() time.Time { return now }
+
+		// Auto-update reports: started ignored; failed/rolled-back create issues with scrubbed detail.
+		e.ok(e.RecordAutoUpdateReport(ctx, now, "started", "2.5.7", ""))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 0 {
+			t.Fatalf("started update must not create error issue, got %d", n)
+		}
+		e.ok(e.RecordAutoUpdateReport(ctx, now, "failed", "2.5.7", "pull failed from https://registry.example/kura as bob@example.com"))
+		e.ok(e.RecordAutoUpdateReport(ctx, now, "rolled-back", "2.5.7", "health failed on 10.0.0.2"))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 2 {
+			t.Fatalf("expected 2 update error issues (failed + rolled-back), got %d", n)
+		}
+		// Bad signature via AutoUpdateNext creates one issue even if checked twice.
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		e.ok(err)
+		otherPub, _, err := ed25519.GenerateKey(rand.Reader)
+		e.ok(err)
+		_ = pub
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		must(e.SetSettings(ctx, e.owner, SettingsInput{AutoUpdateMode: ptr("minor"), AutoUpdateWaitHours: ptr(0)}))(t)
+		ft := &fakeReleaseTransport{
+			releases: []github.Release{{Tag: "v2.5.8", PublishedAt: now.Add(-time.Hour)}},
+			assets:   signTestAssets(priv, "2.5.8", testManifest("2.5.8", false, "2.4.0")),
+		}
+		e.HTTP = &http.Client{Transport: ft}
+		dec, err := e.AutoUpdateNext(ctx, now, "auto", update.Options{PublicKeys: []string{hex.EncodeToString(otherPub)}, HTTPClient: e.HTTP})
+		e.ok(err)
+		if dec.Action != "bad_signature" {
+			t.Fatalf("expected bad_signature, got %+v", dec)
+		}
+		_, err = e.AutoUpdateNext(ctx, now.Add(time.Minute), "auto", update.Options{PublicKeys: []string{hex.EncodeToString(otherPub)}, HTTPClient: e.HTTP})
+		e.ok(err)
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 3 {
+			t.Fatalf("expected 3 update error issues after bad signature, got %d", n)
+		}
+
+		// Raise runner capacity and agent at_once so the queued update error jobs do not block test jobs.
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(10))}))(t)
+		e.sql(`UPDATE agent_setups SET at_once = 8 WHERE agent_id = ?`, f.bot.UserID)
+
+		// RunnerEnd with Outcome=failed reports once (idempotent retry does not bump count),
+		// drops unknown free text and file names, and ignores waiting-message suffixes.
+		is := e.issue("Work for runner", IssueInput{AssigneeID: &f.bot.UserID})
+		var selfErrIssueID string
+		e.ok(e.DB.Q().Get(ctx, &selfErrIssueID, `SELECT ei.issue_id FROM error_issues ei JOIN issues i ON i.id = ei.issue_id WHERE i.title LIKE 'Kura update:%' ORDER BY i.id LIMIT 1`))
+		polled := f.poll("inst-r", nil, 10)
+		var rj, selfJob *RunnerJob
+		for i := range polled.Jobs {
+			if polled.Jobs[i].Issue.ID == is.ID {
+				rj = &polled.Jobs[i]
+			}
+			if polled.Jobs[i].Issue.ID == selfErrIssueID {
+				selfJob = &polled.Jobs[i]
+			}
+		}
+		if rj == nil {
+			t.Fatalf("expected job for %s", is.ID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "failed", Detail: "private-roadmap.md confidential customer text at 192.168.1.9"}))
+		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "failed", Detail: "private-roadmap.md confidential customer text at 192.168.1.9"}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 4 {
+			t.Fatalf("expected 4 error issues after RunnerEnd failed, got %d", n)
+		}
+		var jobErrCount int64
+		e.ok(e.DB.Q().Get(ctx, &jobErrCount, `SELECT ei.count FROM error_issues ei JOIN issues i ON i.id = ei.issue_id WHERE i.title LIKE 'Kura runner: Runner job failed%'`))
+		if jobErrCount != 1 {
+			t.Fatalf("idempotent RunnerEnd retry must not double count, got %d", jobErrCount)
+		}
+
+		// A second failure with a waiting message and different free text/file name deduplicates with the first.
+		isWait := e.issue("Work with waiting input", IssueInput{AssigneeID: &f.bot.UserID})
+		polled = f.poll("inst-r", nil, 10)
+		var rjWait *RunnerJob
+		for i := range polled.Jobs {
+			if polled.Jobs[i].Issue.ID == isWait.ID {
+				rjWait = &polled.Jobs[i]
+			}
+		}
+		if rjWait == nil {
+			t.Fatalf("expected job for %s", isWait.ID)
+		}
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, group_key, body, created_at) VALUES (?, ?, 'comment', 'k1', 'waiting note', ?)`,
+			store.NewID(), rjWait.ID, now.UnixMilli())
+		e.ok(e.RunnerEnd(ctx, f.ra, rjWait.ID, RunnerEndInput{Attempt: rjWait.Attempt, Outcome: "failed", Detail: "other-secret.go: agent text"}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 4 {
+			t.Fatalf("waiting-message suffix and free text must not split fingerprint, got %d issues", n)
+		}
+		e.ok(e.DB.Q().Get(ctx, &jobErrCount, `SELECT ei.count FROM error_issues ei JOIN issues i ON i.id = ei.issue_id WHERE i.title LIKE 'Kura runner: Runner job failed%'`))
+		if jobErrCount != 2 {
+			t.Fatalf("expected Runner job failed count 2, got %d", jobErrCount)
+		}
+
+		// Workflow push rejection reports only the fixed class without workflow file names.
+		isWF := e.issue("Workflow push job", IssueInput{AssigneeID: &f.bot.UserID})
+		polled = f.poll("inst-r", nil, 10)
+		var rjWF *RunnerJob
+		for i := range polled.Jobs {
+			if polled.Jobs[i].Issue.ID == isWF.ID {
+				rjWF = &polled.Jobs[i]
+			}
+		}
+		if rjWF == nil {
+			t.Fatalf("expected job for %s", isWF.ID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjWF.ID, RunnerEndInput{Attempt: rjWF.Attempt, Outcome: "failed", Detail: `Push rejected for workflow files (.github/workflows/secret-deploy.yml): the GitHub App has no "Workflows" permission.`}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 5 {
+			t.Fatalf("expected 5 error issues after workflow push rejection, got %d", n)
+		}
+
+		// A failed job working on a self-error issue must not report a new self-error (loop guard).
+		if selfJob == nil {
+			t.Fatalf("expected running job for self-error issue %s", selfErrIssueID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, selfJob.ID, RunnerEndInput{Attempt: selfJob.Attempt, Outcome: "failed", Detail: "repository or worktree metadata was altered"}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 5 {
+			t.Fatalf("failed job on self-error issue must not create a new error issue, got %d", n)
+		}
+
+		// RunnerEnd with Outcome=time does not report a runner error issue.
+		isTime := e.issue("Slow work", IssueInput{AssigneeID: &f.bot.UserID})
+		polled = f.poll("inst-r", nil, 10)
+		rj = nil
+		for i := range polled.Jobs {
+			if polled.Jobs[i].Issue.ID == isTime.ID {
+				rj = &polled.Jobs[i]
+			}
+		}
+		if rj == nil {
+			t.Fatalf("expected job for %s", isTime.ID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "time"}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 5 {
+			t.Fatalf("Outcome=time must not create error issue, got %d", n)
+		}
+
+		// Expected worktree refusals are marked failed on the action without creating error issues.
+		expectedRefusals := []string{
+			"A job for this issue is running",
+			"Worktree cleanup is already running",
+			"The worktree has more unpushed commits than were confirmed",
+			"Uncommitted changes remain in this worktree; only committed work can be pushed",
+			"Worktree not found on this runner",
+		}
+		for i, reason := range expectedRefusals {
+			refID := store.NewID()
+			action := "push"
+			if i == 2 {
+				action = "discard"
+			}
+			e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at)
+				VALUES (?, ?, ?, ?, 1, ?, 'sent', '', ?, ?, ?)`, refID, f.runner.ID, is.Key, fmt.Sprintf("kura/ref-%d", i), action, e.owner.UserID, now.UnixMilli(), now.UnixMilli())
+			e.ok(e.RunnerWorktreeActionResult(ctx, f.ra, refID, RunnerWorktreeActionResultInput{OK: false, Detail: reason}))
+			var gotState string
+			e.ok(e.DB.Q().Get(ctx, &gotState, `SELECT state FROM runner_worktree_actions WHERE id = ?`, refID))
+			if gotState != "failed" {
+				t.Fatalf("expected action %q state=failed, got %q", reason, gotState)
+			}
+		}
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 5 {
+			t.Fatalf("expected worktree refusals must not create error issues, got %d", n)
+		}
+
+		// RunnerWorktreeActionResult with OK=false creates a runner error issue (and retry does not duplicate).
+		wtID := store.NewID()
+		e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, requested_by, created_at, updated_at)
+			VALUES (?, ?, ?, 'kura/test', 1, 'push', 'sent', '', ?, ?, ?)`, wtID, f.runner.ID, is.Key, e.owner.UserID, now.UnixMilli(), now.UnixMilli())
+		e.ok(e.RunnerWorktreeActionResult(ctx, f.ra, wtID, RunnerWorktreeActionResultInput{OK: false, Detail: "push rejected by alice@example.com for private-file.txt"}))
+		e.ok(e.RunnerWorktreeActionResult(ctx, f.ra, wtID, RunnerWorktreeActionResultInput{OK: false, Detail: "push rejected by alice@example.com for private-file.txt"}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 6 {
+			t.Fatalf("expected 6 error issues after failed worktree action, got %d", n)
+		}
+		var wtErrCount int64
+		e.ok(e.DB.Q().Get(ctx, &wtErrCount, `SELECT ei.count FROM error_issues ei JOIN issues i ON i.id = ei.issue_id WHERE i.title LIKE 'Kura runner: Runner worktree push failed%'`))
+		if wtErrCount != 1 {
+			t.Fatalf("duplicate worktree failure must not double count, got %d", wtErrCount)
+		}
+
+		// RunnerGitActionResult with Status=failed creates a runner error issue; conflict and self-error issues do not.
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		ghRepo := fake.NewRepo("nova-works/app", true)
+		ghApp := fake.NewApp("nova-works")
+		instID := ghApp.Install(ghRepo)
+		_, repoID, _ := e.connected(ghApp, instID, ghRepo)
+		gaConfID := store.NewID()
+		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, state, not_before, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, 1, 'follow', 'kura/b', 'main', 'abc1234', 'def5678', 'sent', ?, ?, ?)`,
+			gaConfID, f.runner.ID, repoID, e.p.ID, is.ID, f.bot.UserID, now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, gaConfID, RunnerGitActionResultInput{Status: "conflict", Detail: "merge conflict"}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 6 {
+			t.Fatalf("conflict git action must not create error issue, got %d", n)
+		}
+		gaSelfID := store.NewID()
+		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, state, not_before, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, 3, 'follow', 'kura/self', 'main', 'abc1234', 'def5678', 'sent', ?, ?, ?)`,
+			gaSelfID, f.runner.ID, repoID, e.p.ID, selfErrIssueID, f.bot.UserID, now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, gaSelfID, RunnerGitActionResultInput{Status: "failed", Detail: "git merge-tree: leaked.go"}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 6 {
+			t.Fatalf("failed git action on self-error issue must not create error issue, got %d", n)
+		}
+		gaID := store.NewID()
+		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, state, not_before, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, 2, 'follow', 'kura/c', 'main', 'abc1234', 'def5678', 'sent', ?, ?, ?)`,
+			gaID, f.runner.ID, repoID, e.p.ID, is.ID, f.bot.UserID, now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, gaID, RunnerGitActionResultInput{Status: "failed", Detail: "git fetch failed for secret-branch.go"}))
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 7 {
+			t.Fatalf("expected 7 error issues after failed git action, got %d", n)
+		}
+
+		// Verify no update/runner error issues leaked addresses, emails, file names, or free text.
+		var rows []struct {
+			Title string `db:"title"`
+			Desc  string `db:"description"`
+		}
+		e.ok(e.DB.Q().Select(ctx, &rows, `SELECT i.title, i.description FROM issues i JOIN error_issues ei ON ei.issue_id = i.id`))
+		for _, row := range rows {
+			txt := row.Title + "\n" + row.Desc
+			for _, bad := range []string{
+				"registry.example", "bob@example.com", "alice@example.com", "10.0.0.2", "192.168.1.9",
+				"private-roadmap.md", "confidential customer text", "other-secret.go", "agent text",
+				"secret-deploy.yml", "private-file.txt", "secret-branch.go", "leaked.go", "waiting message",
+			} {
+				if strings.Contains(txt, bad) {
+					t.Errorf("leaked %q in %q", bad, txt)
+				}
+			}
+		}
+	})
+}
+
+func TestSelfErrorsPanicStacksAndEnvPath(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		e.Version = "2.5.6"
+		setupReportsProjectForSelfErrors(t, e)
+		e.clock = func() time.Time { return now }
+
+		// Dynamic env variable names in /projects/{id}/env/{name} are scrubbed from path and fingerprint.
+		for _, tc := range []struct {
+			in, want string
+		}{
+			{"/projects/01a2bc7c-15fa-74ff-b31f-f99ca6a287a6/env/MY_SECRET_TOKEN", "/projects/#/env/#"},
+			{"/api/v1/projects/proj-1/env/DATABASE_PASSWORD?foo=bar", "/api/v1/projects/#/env/#"},
+		} {
+			if got := scrubRoutePath(tc.in); got != tc.want {
+				t.Errorf("scrubRoutePath(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		}
+		env1 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic", Path: "/projects/p1/env/ALPHA_SECRET", At: now}))(t)
+		env2 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic", Path: "/projects/p2/env/BETA_SECRET", At: now.Add(time.Second)}))(t)
+		if env1.Status != "created" || env2.Status != "updated" || env2.ID != env1.ID {
+			t.Fatalf("env paths with different var names should share one issue: %+v vs %+v", env1, env2)
+		}
+		envDetail := must(e.Issue(ctx, e.owner, env1.ID))(t)
+		if strings.Contains(envDetail.Description, "ALPHA_SECRET") || strings.Contains(envDetail.Description, "BETA_SECRET") {
+			t.Fatalf("env variable name leaked in:\n%s", envDetail.Description)
+		}
+
+		// Direct unit checks for topFrame across the three real call sites and runtime.sigpanic.
+		jobStackA := "goroutine 42 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/jobs.try.func1()\n" +
+			"\t/build/kura/internal/jobs/jobs.go:259 +0x52\n" +
+			"panic({0x10a8b40?, 0x10d8a20?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"github.com/emresimseeek/kura/internal/service.(*Service).WatchBackups(0xc000123400, {0x1100000, 0xc000042000}, {0xc000555000, 0x10, 0x20})\n" +
+			"\t/build/kura/internal/service/backups.go:123 +0x45\n" +
+			"github.com/emresimseeek/kura/internal/jobs.try({0x1100000, 0xc000042000}, 0xc000123400, {0x109a000, 0x10}, 0x10b0000)\n" +
+			"\t/build/kura/internal/jobs/jobs.go:265 +0x89\n"
+		jobStackADiffPtrs := "goroutine 901 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/jobs.try.func1()\n" +
+			"\t/srv/other/kura/internal/jobs/jobs.go:259 +0x9f\n" +
+			"panic({0x10a8b40?, 0x22d8a99?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"github.com/emresimseeek/kura/internal/service.(*Service).WatchBackups(0xc000abcdef, {0x1100000, 0xc000999999}, {0xc000888000, 0x33, 0x40})\n" +
+			"\t/srv/other/kura/internal/service/backups.go:123 +0x88\n" +
+			"github.com/emresimseeek/kura/internal/jobs.try({0x1100000, 0xc000999999}, 0xc000abcdef, {0x109a000, 0x10}, 0x10b0000)\n" +
+			"\t/srv/other/kura/internal/jobs/jobs.go:265 +0x11\n"
+		jobStackB := "goroutine 43 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/jobs.try.func1()\n" +
+			"\t/build/kura/internal/jobs/jobs.go:259 +0x52\n" +
+			"panic({0x10a8b40?, 0x10d8a20?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"runtime.sigpanic()\n" +
+			"\t/usr/local/go/src/runtime/signal_unix.go:900 +0x101\n" +
+			"github.com/emresimseeek/kura/internal/service.(*Service).CheckVersion(0xc000123400, {0x1100000, 0xc000042000})\n" +
+			"\t/build/kura/internal/service/version.go:88 +0x22\n" +
+			"github.com/emresimseeek/kura/internal/jobs.try({0x1100000, 0xc000042000}, 0xc000123400, {0x109a000, 0x10}, 0x10b0000)\n" +
+			"\t/build/kura/internal/jobs/jobs.go:265 +0x89\n"
+
+		mcpStackA := "goroutine 77 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/mcp.addSchema[...].func1.1()\n" +
+			"\t/build/kura/internal/mcp/server.go:264 +0x7a\n" +
+			"panic({0x10a8b40?, 0x10d8a20?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"github.com/emresimseeek/kura/internal/mcp.registerItems.func1({0x1100000, 0xc000042000}, 0xc000123400, {0xc0001, 0x2})\n" +
+			"\t/build/kura/internal/mcp/items.go:45 +0x2c\n"
+		mcpStackB := "goroutine 78 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/mcp.addSchema[...].func1.1()\n" +
+			"\t/build/kura/internal/mcp/server.go:264 +0x7a\n" +
+			"panic({0x10a8b40?, 0x10d8a20?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"github.com/emresimseeek/kura/internal/mcp.registerItems.func2({0x1100000, 0xc000042000}, 0xc000123400, {0xc0001, 0x2})\n" +
+			"\t/build/kura/internal/mcp/items.go:120 +0x2c\n"
+
+		apiStackA := "goroutine 17 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/api.(*Server).logged.func1.1()\n" +
+			"\t/build/kura/internal/api/middleware.go:89 +0x8a\n" +
+			"panic({0x10a8b40?, 0x10d8a20?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"github.com/emresimseeek/kura/internal/api.handleIssues(0xc000123400, {0x1100000, 0xc000042000})\n" +
+			"\t/build/kura/internal/api/issues.go:50 +0x1e\n"
+		apiStackB := "goroutine 18 [running]:\n" +
+			"runtime/debug.Stack()\n" +
+			"\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+			"github.com/emresimseeek/kura/internal/api.(*Server).logged.func1.1()\n" +
+			"\t/build/kura/internal/api/middleware.go:89 +0x8a\n" +
+			"panic({0x10a8b40?, 0x10d8a20?})\n" +
+			"\t/usr/local/go/src/runtime/panic.go:792 +0x132\n" +
+			"github.com/emresimseeek/kura/internal/api.handleWiki(0xc000123400, {0x1100000, 0xc000042000})\n" +
+			"\t/build/kura/internal/api/wiki.go:70 +0x1e\n"
+
+		for _, tc := range []struct {
+			name, stack, want string
+		}{
+			{"job", jobStackA, "github.com/emresimseeek/kura/internal/service.(*Service).WatchBackups(...)"},
+			{"job-sigpanic", jobStackB, "github.com/emresimseeek/kura/internal/service.(*Service).CheckVersion(...)"},
+			{"mcp-1", mcpStackA, "github.com/emresimseeek/kura/internal/mcp.registerItems.func1(...)"},
+			{"mcp-2", mcpStackB, "github.com/emresimseeek/kura/internal/mcp.registerItems.func2(...)"},
+			{"api-1", apiStackA, "github.com/emresimseeek/kura/internal/api.handleIssues(...)"},
+			{"api-2", apiStackB, "github.com/emresimseeek/kura/internal/api.handleWiki(...)"},
+		} {
+			_, got := scrubPanicStack(tc.stack, e.selfErr.scrubber)
+			if got != tc.want {
+				t.Errorf("%s: topFrame = %q, want %q", tc.name, got, tc.want)
+			}
+		}
+
+		// Two panics at different places in the same background task create two issues;
+		// the same panic with different pointers and goroutine number deduplicates into one.
+		j1 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic in background work", Task: "watching", Stack: jobStackA, At: now}))(t)
+		j1dup := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic in background work", Task: "watching", Stack: jobStackADiffPtrs, At: now.Add(time.Second)}))(t)
+		j2 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic in background work", Task: "watching", Stack: jobStackB, At: now.Add(2 * time.Second)}))(t)
+		if j1.Status != "created" || j1dup.Status != "updated" || j1dup.ID != j1.ID || j1dup.Count != 2 {
+			t.Fatalf("same job panic with different pointers/goroutines should merge: %+v vs %+v", j1, j1dup)
+		}
+		if j2.Status != "created" || j2.ID == j1.ID {
+			t.Fatalf("different job panic in same task must create a second issue: %+v vs %+v", j1, j2)
+		}
+
+		// Two panics at different closures in the same MCP tool create two issues.
+		m1 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic", Tool: "get_task", Stack: mcpStackA, At: now}))(t)
+		m2 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic", Tool: "get_task", Stack: mcpStackB, At: now.Add(time.Second)}))(t)
+		if m1.Status != "created" || m2.Status != "created" || m2.ID == m1.ID {
+			t.Fatalf("different MCP panics in same tool must create two issues: %+v vs %+v", m1, m2)
+		}
+
+		// Two panics at different handlers on the same API path create two issues.
+		a1 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic", Path: "/issues/1", Stack: apiStackA, At: now}))(t)
+		a2 := must(e.ReportSelfError(ctx, SelfError{Source: "server", Title: "panic", Path: "/issues/1", Stack: apiStackB, At: now.Add(time.Second)}))(t)
+		if a1.Status != "created" || a2.Status != "created" || a2.ID == a1.ID {
+			t.Fatalf("different API panics on same path must create two issues: %+v vs %+v", a1, a2)
+		}
+	})
+}

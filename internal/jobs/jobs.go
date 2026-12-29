@@ -40,6 +40,7 @@ type jobsLock interface {
 func Run(ctx context.Context, s *service.Service) {
 	var running sync.WaitGroup
 	running.Go(func() { record(ctx, s) })
+	running.Go(func() { s.RunSelfErrorReporter(ctx) })
 	if s.DB.Dialect == store.Postgres {
 		running.Go(func() {
 			runWithLock(ctx, s, func(lctx context.Context) (jobsLock, error) {

@@ -570,7 +570,9 @@ func (s *Service) AutoUpdateNext(ctx context.Context, now time.Time, layout stri
 		}
 	}
 
+	var badSigNow bool
 	if err := s.updateAutoUpdateState(ctx, func(q *store.Q, cur *autoUpdateState) error {
+		badSigNow = false
 		prevCandidate := cur.LastCandidate
 		cur.LastNextAt = now.UnixMilli()
 		cur.ETag = newETag
@@ -594,6 +596,7 @@ func (s *Service) AutoUpdateNext(ctx context.Context, now time.Time, layout stri
 			cur.BadSigTold = dec.Version
 			cur.BadSigAt = now.UnixMilli()
 			cur.BadSigError = dec.Detail
+			badSigNow = true
 			link := s.Cfg.BaseURL + "/settings/admin/system"
 			details := map[string]any{"version": dec.Version, "detail": dec.Detail}
 			return s.tellAdmins(ctx, q, noticeAutoUpdateBadSig, details, func(installation string, u User) Mail {
@@ -603,6 +606,15 @@ func (s *Service) AutoUpdateNext(ctx context.Context, now time.Time, layout stri
 		return nil
 	}); err != nil {
 		return AutoUpdateDecision{}, err
+	}
+	if badSigNow {
+		s.recordSelfErrorSafely(ctx, SelfError{
+			Source:  "update",
+			Title:   "Automatic update signature check failed",
+			Detail:  dec.Detail,
+			Version: dec.Version,
+			At:      now,
+		})
 	}
 	return dec, nil
 }
@@ -619,7 +631,7 @@ func (s *Service) RecordAutoUpdateReport(ctx context.Context, now time.Time, sta
 		return invalid("version must be a release version like 2.4.2")
 	}
 	detail = cleanOneLine(detail, 500)
-	return s.updateAutoUpdateState(ctx, func(q *store.Q, cur *autoUpdateState) error {
+	err := s.updateAutoUpdateState(ctx, func(q *store.Q, cur *autoUpdateState) error {
 		rep := AutoUpdateReport{State: state, Version: normVer, Detail: detail, At: now.UnixMilli()}
 		cur.Reports = append([]AutoUpdateReport{rep}, cur.Reports...)
 		if len(cur.Reports) > maxAutoUpdateReports {
@@ -700,6 +712,23 @@ func (s *Service) RecordAutoUpdateReport(ctx context.Context, now time.Time, sta
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if state == "failed" || state == "rolled-back" {
+		title := "Automatic update failed"
+		if state == "rolled-back" {
+			title = "Automatic update rolled back"
+		}
+		s.recordSelfErrorSafely(ctx, SelfError{
+			Source:  "update",
+			Title:   title,
+			Detail:  detail,
+			Version: normVer,
+			At:      now,
+		})
+	}
+	return nil
 }
 
 func trimToldMap(m map[string]int64, limit int) {

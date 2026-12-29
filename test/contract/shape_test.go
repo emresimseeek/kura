@@ -709,7 +709,7 @@ var fieldTypes = map[string]string{
 	"ErrorSource.created_by": "id|null", "ErrorSource.last_used_at": "time|null",
 
 	"IssueError.source_id": "id|null", "IssueError.source_name": "string", "IssueError.fingerprint": "string",
-	"IssueError.count": "int", "IssueError.first_at": "time", "IssueError.last_at": "time",
+	"IssueError.count": "int", "IssueError.first_at": "time", "IssueError.last_at": "time", "IssueError.version": "string",
 
 	"AgentSetup.fallback_model": "string", "AgentSetup.fallback_effort": "string", "AgentSetup.fallback_signed_out": "boolean",
 

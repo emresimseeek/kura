@@ -215,6 +215,68 @@ func reportStatusAndType(ctx context.Context, q *store.Q, projectID, kind string
 	return statusID, typeID, err
 }
 
+func reportSetter(target reportTarget) Actor {
+	return Actor{
+		UserID:  target.SetByUser.ID,
+		Name:    target.SetByUser.Name,
+		Kind:    "human",
+		IsAdmin: target.SetByUser.IsAdmin,
+		Via:     "web",
+		Zone:    target.SetByUser.TimeZone,
+	}
+}
+
+// createConfinedIssue creates an issue in target's project on behalf of the person
+// who chose the receiving project: Todo status, outside=false, from_outside_job=true,
+// assigned to that person's top team agent so its confined job starts without accept.
+func (s *Service) createConfinedIssue(ctx context.Context, q *store.Q, target reportTarget, kind, title, desc, priority string) (Issue, error) {
+	p := target.Project
+	issueCtx := withoutAction(withoutSubject(ctx))
+	statusID, typeID, err := reportStatusAndType(issueCtx, q, p.ID, kind)
+	if err != nil {
+		return Issue{}, err
+	}
+	setter := reportSetter(target)
+	is := Issue{
+		ID:             store.NewID(),
+		ProjectID:      p.ID,
+		TypeID:         typeID,
+		StatusID:       statusID,
+		Title:          title,
+		Description:    desc,
+		Priority:       priority,
+		ReporterID:     &target.SetByUser.ID,
+		AssigneeID:     optional(target.AgentID),
+		FromOutsideJob: true,
+	}
+	if err := insertIssue(issueCtx, q, setter, p, &is); err != nil {
+		return Issue{}, err
+	}
+	if err := indexIssue(issueCtx, q, p, is); err != nil {
+		return Issue{}, err
+	}
+	for _, uid := range []*string{is.ReporterID, is.AssigneeID} {
+		if uid != nil {
+			if err := s.watch(issueCtx, q, *uid, &is.ID, nil); err != nil {
+				return Issue{}, err
+			}
+		}
+	}
+	events := createdEvents(p, is)
+	if is.AssigneeID != nil {
+		events = append(events, issueEvent(p, is.ID, "issue.updated").changed("assignee_id", nil, is.AssigneeID))
+	}
+	if err := s.record(issueCtx, q, setter, events...); err != nil {
+		return Issue{}, err
+	}
+	if is.AssigneeID != nil {
+		if err := s.assignAgent(issueCtx, q, setter, p, &is); err != nil {
+			return Issue{}, err
+		}
+	}
+	return is, nil
+}
+
 // CreateReport turns a report from any signed-in person or agent into an issue
 // in the instance's receiving project without exposing that project to the sender.
 func (s *Service) CreateReport(ctx context.Context, a Actor, in ReportInput) (UserReport, error) {
@@ -239,7 +301,6 @@ func (s *Service) CreateReport(ctx context.Context, a Actor, in ReportInput) (Us
 		return UserReport{}, err
 	}
 	var out UserReport
-	issueCtx := withoutAction(withoutSubject(ctx))
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		target, err := s.reportTarget(ctx, q)
 		if err != nil {
@@ -281,58 +342,12 @@ func (s *Service) CreateReport(ctx context.Context, a Actor, in ReportInput) (Us
 			return err
 		}
 		number := lastNumber + 1
-		p := target.Project
-		if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
+		if err := q.Share(ctx, "workspaces", target.Project.WorkspaceID); err != nil {
 			return err
 		}
-		statusID, typeID, err := reportStatusAndType(ctx, q, p.ID, in.Kind)
+		is, err := s.createConfinedIssue(ctx, q, target, in.Kind, cleanTitle, cleanBody, "none")
 		if err != nil {
 			return err
-		}
-		setter := Actor{
-			UserID:  target.SetByUser.ID,
-			Name:    target.SetByUser.Name,
-			Kind:    "human",
-			IsAdmin: target.SetByUser.IsAdmin,
-			Via:     "web",
-			Zone:    target.SetByUser.TimeZone,
-		}
-		is := Issue{
-			ID:             store.NewID(),
-			ProjectID:      p.ID,
-			TypeID:         typeID,
-			StatusID:       statusID,
-			Title:          cleanTitle,
-			Description:    cleanBody,
-			Priority:       "none",
-			ReporterID:     &target.SetByUser.ID,
-			AssigneeID:     optional(target.AgentID),
-			FromOutsideJob: true,
-		}
-		if err := insertIssue(issueCtx, q, setter, p, &is); err != nil {
-			return err
-		}
-		if err := indexIssue(issueCtx, q, p, is); err != nil {
-			return err
-		}
-		for _, uid := range []*string{is.ReporterID, is.AssigneeID} {
-			if uid != nil {
-				if err := s.watch(issueCtx, q, *uid, &is.ID, nil); err != nil {
-					return err
-				}
-			}
-		}
-		events := createdEvents(p, is)
-		if is.AssigneeID != nil {
-			events = append(events, issueEvent(p, is.ID, "issue.updated").changed("assignee_id", nil, is.AssigneeID))
-		}
-		if err := s.record(issueCtx, q, setter, events...); err != nil {
-			return err
-		}
-		if is.AssigneeID != nil {
-			if err := s.assignAgent(issueCtx, q, setter, p, &is); err != nil {
-				return err
-			}
 		}
 		if err := q.Insert(ctx, "reports", "id, sender_id, owner_id, workspace_id, issue_id, number, kind, title, created_at, updated_at",
 			store.NewID(), optional(a.UserID), optional(ownerID), optional(wsID), is.ID, number, in.Kind, cleanTitle, now, now); err != nil {
