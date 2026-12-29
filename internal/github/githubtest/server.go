@@ -867,11 +867,24 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 			if shaFilter != "" && wr.headSHA != shaFilter {
 				continue
 			}
-			list = append(list, map[string]any{
+			entry := map[string]any{
 				"id": wr.id, "workflow_id": wr.workflowID, "name": wr.name, "event": wr.event, "head_branch": wr.headBranch,
 				"check_suite_id": wr.suiteID, "head_sha": wr.headSHA,
 				"status": wr.status, "conclusion": wr.conclusion, "html_url": wr.url,
-			})
+			}
+			if wr.runNumber > 0 {
+				entry["run_number"] = wr.runNumber
+			}
+			if wr.runAttempt > 0 {
+				entry["run_attempt"] = wr.runAttempt
+			}
+			if !wr.createdAt.IsZero() {
+				entry["created_at"] = moment(wr.createdAt)
+			}
+			if !wr.runStartedAt.IsZero() {
+				entry["run_started_at"] = moment(wr.runStartedAt)
+			}
+			list = append(list, entry)
 		}
 		return ok(map[string]any{"total_count": len(list), "workflow_runs": list})
 	case len(rest) == 4 && rest[0] == "actions" && rest[1] == "runs" && rest[3] == "jobs" && r.Method == http.MethodGet:
