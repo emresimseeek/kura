@@ -2828,7 +2828,11 @@ func (r *Runner) clearWorktreeConflicts(issueKey string) {
 
 func (r *Runner) ensureDiskRoom() {
 	size, err := repo.DirSize(r.opts.Dir)
-	if err != nil || size < r.effectiveCfg().diskLimitBytes() {
+	limit := r.effectiveCfg().diskLimitBytes()
+	if err != nil {
+		r.log.Warn("could not measure runner disk usage", "err", err, "bytes", size)
+	}
+	if size < limit {
 		return
 	}
 	r.cleanupWorktrees(context.Background(), true)
@@ -2846,17 +2850,6 @@ func (r *Runner) maybeCleanup() {
 	r.builds.cleanNow(ctx, false)
 	r.pruneCodexPackages()
 	r.gcIdleRepos(ctx)
-}
-
-func (r *Runner) isRepoInUse(repoName string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, rj := range r.active {
-		if rj.job.Repo != nil && rj.job.Repo.Name == repoName {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *Runner) gcIdleRepos(ctx context.Context) {
@@ -2887,15 +2880,24 @@ func (r *Runner) gcIdleRepos(ctx context.Context) {
 		if last > 0 && last > cutoff {
 			continue
 		}
-		if r.isRepoInUse(name) {
-			continue
-		}
 		var (
-			ran   bool
-			gcErr error
+			ran         bool
+			gcErr       error
+			beforeBytes int64
+			afterBytes  int64
+			dur         time.Duration
 		)
-		busy, lockErr := repo.WithCleanOwnerLock(tbl, repoUseLockPath(r.stateDir, name), func() error {
+		repoDir := filepath.Join(r.reposDir, filepath.FromSlash(name)+".git")
+		// Serialize gc per repository without waiting for jobs to leave the repo idle;
+		// GCBareRepo itself takes the non-blocking repo-op lock so active fetches win.
+		busy, lockErr := repo.WithCleanOwnerLock(tbl, repoGCLockPath(r.stateDir, name), func() error {
+			beforeBytes, _ = repo.DirSize(repoDir)
+			start := time.Now()
 			ran, gcErr = r.repo.GCBareRepo(ctx, name)
+			dur = time.Since(start)
+			if ran {
+				afterBytes, _ = repo.DirSize(repoDir)
+			}
 			return nil
 		})
 		if ctx.Err() != nil {
@@ -2903,6 +2905,9 @@ func (r *Runner) gcIdleRepos(ctx context.Context) {
 		}
 		if lockErr != nil || busy {
 			continue
+		}
+		if ran {
+			r.log.Info("packed bare repository", "repo", name, "before_bytes", beforeBytes, "after_bytes", afterBytes, "duration_ms", dur.Milliseconds())
 		}
 		if gcErr != nil {
 			r.log.Warn("git gc failed for bare repository", "repo", name, "err", gcErr)
@@ -2984,7 +2989,11 @@ func (r *Runner) refreshDiskUsed(force bool) {
 	if !force && prev > 0 && now-prev < diskRefreshInterval.Milliseconds() {
 		return
 	}
-	if size, err := repo.DirSize(r.opts.Dir); err == nil && size >= 0 {
+	size, err := repo.DirSize(r.opts.Dir)
+	if err != nil {
+		r.log.Warn("could not measure runner disk usage", "err", err, "bytes", size)
+	}
+	if size >= 0 && (err == nil || size > 0) {
 		r.diskUsedBytes.Store(size)
 		r.diskCheckedAt.Store(now)
 	}
@@ -3159,6 +3168,10 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 	}
 
 	// Pass 1: remove finished worktrees older than WorktreeDays.
+	var (
+		pass1Removed int
+		pass1Freed   int64
+	)
 	for _, rec := range snapshot {
 		if rec.FinishedAt > cutoff {
 			continue
@@ -3168,7 +3181,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 		if !ok {
 			continue
 		}
-		removed, _, reason, err := removeRec(rec)
+		removed, freed, reason, err := removeRec(rec)
 		if removed {
 			r.removeTranscripts(rec)
 			if !rec.isReview() {
@@ -3176,6 +3189,8 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			}
 			deleteRecord(key)
 			removedKeys[key] = true
+			pass1Removed++
+			pass1Freed += freed
 		}
 		r.endClean(key, done)
 		if removed {
@@ -3200,15 +3215,26 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			}
 		}
 	}
+	if pass1Removed > 0 {
+		r.log.Info("removed expired worktrees", "count", pass1Removed, "bytes", pass1Freed)
+	}
 
 	// Pass 2: measure folder size once and subtract freed bytes after each removal.
 	size, err := repo.DirSize(r.opts.Dir)
-	if err == nil && size >= 0 {
+	if err != nil {
+		r.log.Warn("could not measure runner disk usage", "err", err, "bytes", size)
+	}
+	hasSize := size >= 0 && (err == nil || size > 0)
+	if hasSize {
 		r.diskUsedBytes.Store(size)
 		r.diskCheckedAt.Store(r.now().UnixMilli())
 	}
-	if err == nil && (size >= limitBytes || forceLimit) {
-		var candidates []worktreeRecord
+	if (hasSize && size >= limitBytes) || forceLimit {
+		var (
+			candidates   []worktreeRecord
+			pass2Removed int
+			pass2Freed   int64
+		)
 		for _, rec := range snapshot {
 			if removedKeys[rec.storageKey()] {
 				continue
@@ -3219,7 +3245,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			return candidates[i].FinishedAt < candidates[j].FinishedAt
 		})
 		for _, rec := range candidates {
-			if limitBytes > 0 && size < limitBytes {
+			if hasSize && limitBytes > 0 && size < limitBytes {
 				break
 			}
 			key := rec.storageKey()
@@ -3234,7 +3260,11 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 					r.builds.removeWorkCopy(ctx, key)
 				}
 				deleteRecord(key)
-				size = max(0, size-freed)
+				pass2Removed++
+				pass2Freed += freed
+				if hasSize {
+					size = max(0, size-freed)
+				}
 			}
 			r.endClean(key, done)
 			if removed {
@@ -3259,14 +3289,33 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 				}
 			}
 		}
-		if limitBytes > 0 && size >= limitBytes {
-			r.log.Warn("runner disk usage is over limit", "bytes", size, "limit_bytes", limitBytes)
+		if pass2Removed > 0 {
+			r.log.Info("removed worktrees for disk limit", "count", pass2Removed, "bytes", pass2Freed, "remaining_bytes", size, "limit_bytes", limitBytes)
 		}
-		r.diskUsedBytes.Store(max(0, size))
-		r.diskCheckedAt.Store(r.now().UnixMilli())
+		if hasSize && limitBytes > 0 && size >= limitBytes {
+			var keptCount int
+			var keptBytes int64
+			if curMap, readErr := r.readWorktrees(); readErr == nil {
+				for _, rec := range curMap {
+					if rec.UnpushedReason != "" {
+						keptCount++
+						keptBytes += max(0, rec.UnpushedBytes)
+					}
+				}
+			}
+			r.log.Warn("runner disk usage is over limit", "bytes", size, "limit_bytes", limitBytes, "kept_count", keptCount, "kept_bytes", keptBytes)
+		}
+		if hasSize {
+			r.diskUsedBytes.Store(max(0, size))
+			r.diskCheckedAt.Store(r.now().UnixMilli())
+		}
 	}
 
-	r.cleanupSessions(ctx, cutoff, &size, limitBytes)
+	var sizePtr *int64
+	if hasSize {
+		sizePtr = &size
+	}
+	r.cleanupSessions(ctx, cutoff, sizePtr, limitBytes)
 }
 
 // cleanupSessions removes per-project program session folders under state/sessions
@@ -3295,7 +3344,8 @@ func (r *Runner) cleanupSessions(ctx context.Context, cutoffMS int64, size *int6
 		sizeBytes int64
 	}
 	var remaining []sessCandidate
-	freedAny := false
+	var removedCount int
+	var freedBytes int64
 	for _, pe := range projEntries {
 		if ctx.Err() != nil {
 			return
@@ -3321,7 +3371,8 @@ func (r *Runner) cleanupSessions(ctx context.Context, cutoffMS int64, size *int6
 						if size != nil && *size >= 0 {
 							*size = max(0, *size-bytes)
 						}
-						freedAny = true
+						removedCount++
+						freedBytes += bytes
 					}
 					continue
 				}
@@ -3349,16 +3400,20 @@ func (r *Runner) cleanupSessions(ctx context.Context, cutoffMS int64, size *int6
 			_, _ = repo.WithCleanOwnerLock(tbl, projLockPath(r.stateDir, c.projName), func() error {
 				if repo.RemoveTree(c.path) == nil {
 					*size = max(0, *size-c.sizeBytes)
-					freedAny = true
+					removedCount++
+					freedBytes += c.sizeBytes
 					_ = os.Remove(c.projPath)
 				}
 				return nil
 			})
 		}
 	}
-	if freedAny && size != nil {
-		r.diskUsedBytes.Store(max(0, *size))
-		r.diskCheckedAt.Store(r.now().UnixMilli())
+	if removedCount > 0 {
+		r.log.Info("removed inactive session folders", "count", removedCount, "bytes", freedBytes)
+		if size != nil {
+			r.diskUsedBytes.Store(max(0, *size))
+			r.diskCheckedAt.Store(r.now().UnixMilli())
+		}
 	}
 }
 
@@ -3377,11 +3432,9 @@ func dirNewestMtimeAndSize(root string) (newestMS, totalBytes int64) {
 		if ms := info.ModTime().UnixMilli(); ms > newestMS {
 			newestMS = ms
 		}
-		if info.Mode().IsRegular() {
-			totalBytes += info.Size()
-		}
 		return nil
 	})
+	totalBytes, _ = repo.DirSize(root)
 	return newestMS, totalBytes
 }
 
