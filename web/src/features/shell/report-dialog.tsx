@@ -2,7 +2,7 @@ import { type FormEvent, useId, useRef, useState } from "react";
 import { isApiError } from "@/api/client";
 import { limits } from "@/api/limits";
 import { useAnswerKuraReport, useCreateKuraReport, useKuraReports } from "@/api/reports";
-import type { ReportKind, UserReport } from "@/api/types";
+import type { ReportKind, ReportQuestion, UserReport } from "@/api/types";
 import { ErrorState, FormError } from "@/components/error-state";
 import { RelativeTime } from "@/components/relative-time";
 import { Line, Loading } from "@/components/skeletons";
@@ -190,42 +190,13 @@ export default function ReportDialog({ open, onOpenChange }: ReportDialogProps) 
 }
 
 function ReportRow({ report }: { report: UserReport }) {
-  const [savedAnswer, setSavedAnswer, answerSent] = useDraft<string>(
-    `kura-report-answer-${report.number}`,
-  );
-  const answer = savedAnswer ?? "";
-  const sendAnswer = useAnswerKuraReport();
-  const [tried, setTried] = useState(false);
   const [answered, setAnswered] = useState(false);
-  const answerRef = useRef<HTMLTextAreaElement>(null);
-  const answerId = useId();
-  const errorId = `${answerId}-error`;
-  const validationError = tried && !answer.trim() ? t("common.required") : undefined;
-
-  const updateAnswer = (value: string) => {
-    if (sendAnswer.isError) sendAnswer.reset();
-    if (answered) setAnswered(false);
-    setSavedAnswer(value ? value : null);
-  };
-
-  const handleAnswer = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setTried(true);
-    const cleanAnswer = answer.trim();
-    if (!cleanAnswer) {
-      answerRef.current?.focus();
-      return;
-    }
-    const submitted = savedAnswer;
-    try {
-      await sendAnswer.mutateAsync({ number: report.number, answer: cleanAnswer });
-      if (submitted !== null) answerSent(submitted);
-      setTried(false);
-      setAnswered(true);
-    } catch {
-      // FormError displays the failure in place while preserving the draft.
-    }
-  };
+  const questions: ReportQuestion[] =
+    report.open_questions && report.open_questions.length > 0
+      ? report.open_questions
+      : report.open_question
+        ? [{ id: "", body: report.open_question, created_at: report.updated_at }]
+        : [];
 
   const badge = (() => {
     switch (report.state) {
@@ -268,47 +239,112 @@ function ReportRow({ report }: { report: UserReport }) {
           {t("common.report.reason", { reason: report.reason })}
         </p>
       )}
-      {report.open_question ? (
-        <div className="mt-1 grid min-w-0 gap-2 rounded-md border bg-muted/50 p-3">
-          <p className="font-medium text-muted-foreground text-xs">{t("common.report.question")}</p>
-          <p className="min-w-0 whitespace-pre-wrap text-sm wrap-anywhere">
-            {report.open_question}
-          </p>
-          <form onSubmit={(event) => void handleAnswer(event)} className="grid gap-2 pt-1">
-            <Field data-invalid={Boolean(validationError)}>
-              <FieldLabel htmlFor={answerId}>{t("common.report.answerLabel")}</FieldLabel>
-              <Textarea
-                ref={answerRef}
-                id={answerId}
-                rows={2}
-                maxLength={limits.answer}
-                placeholder={t("common.report.answerPlaceholder")}
-                className="bg-background"
-                aria-invalid={Boolean(validationError)}
-                aria-describedby={validationError ? errorId : undefined}
-                value={answer}
-                onChange={(event) => updateAnswer(event.target.value)}
-              />
-              {validationError && <FieldError id={errorId}>{validationError}</FieldError>}
-            </Field>
-            <FormError
-              error={sendAnswer.error}
-              messages={{ wrong_state: t("common.report.noOpenQuestion") }}
-            />
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <Button type="submit" size="sm" pending={sendAnswer.isPending}>
-                {t("common.report.answerSubmit")}
-              </Button>
-            </div>
-          </form>
-        </div>
-      ) : (
-        answered && (
-          <p role="status" className="text-muted-foreground text-xs">
-            {t("common.report.answerSent")}
-          </p>
-        )
+      {answered && (
+        <p role="status" className="text-muted-foreground text-xs">
+          {t("common.report.answerSent")}
+        </p>
       )}
+      {questions.map((question) => (
+        <ReportQuestionCard
+          key={question.id || "legacy"}
+          reportNumber={report.number}
+          question={question}
+          onAnswered={() => setAnswered(true)}
+          onEdit={() => {
+            if (answered) setAnswered(false);
+          }}
+        />
+      ))}
     </li>
+  );
+}
+
+function ReportQuestionCard({
+  reportNumber,
+  question,
+  onAnswered,
+  onEdit,
+}: {
+  reportNumber: number;
+  question: ReportQuestion;
+  onAnswered: () => void;
+  onEdit: () => void;
+}) {
+  const draftKey = question.id
+    ? `kura-report-answer-${reportNumber}-${question.id}`
+    : `kura-report-answer-${reportNumber}`;
+  const [savedAnswer, setSavedAnswer, answerSent] = useDraft<string>(draftKey);
+  const answer = savedAnswer ?? "";
+  const sendAnswer = useAnswerKuraReport();
+  const [tried, setTried] = useState(false);
+  const answerRef = useRef<HTMLTextAreaElement>(null);
+  const answerId = useId();
+  const errorId = `${answerId}-error`;
+  const validationError = tried && !answer.trim() ? t("common.required") : undefined;
+
+  const updateAnswer = (value: string) => {
+    if (sendAnswer.isError) sendAnswer.reset();
+    onEdit();
+    setSavedAnswer(value ? value : null);
+  };
+
+  const handleAnswer = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setTried(true);
+    const cleanAnswer = answer.trim();
+    if (!cleanAnswer) {
+      answerRef.current?.focus();
+      return;
+    }
+    const submitted = savedAnswer;
+    try {
+      await sendAnswer.mutateAsync({
+        number: reportNumber,
+        answer: cleanAnswer,
+        question_id: question.id || undefined,
+      });
+      if (submitted !== null) answerSent(submitted);
+      setTried(false);
+      onAnswered();
+    } catch {
+      // FormError displays the failure in place while preserving the draft.
+    }
+  };
+
+  return (
+    <div
+      data-report-question={question.id || undefined}
+      className="mt-1 grid min-w-0 gap-2 rounded-md border bg-muted/50 p-3"
+    >
+      <p className="font-medium text-muted-foreground text-xs">{t("common.report.question")}</p>
+      <p className="min-w-0 whitespace-pre-wrap text-sm wrap-anywhere">{question.body}</p>
+      <form onSubmit={(event) => void handleAnswer(event)} className="grid gap-2 pt-1">
+        <Field data-invalid={Boolean(validationError)}>
+          <FieldLabel htmlFor={answerId}>{t("common.report.answerLabel")}</FieldLabel>
+          <Textarea
+            ref={answerRef}
+            id={answerId}
+            rows={2}
+            maxLength={limits.answer}
+            placeholder={t("common.report.answerPlaceholder")}
+            className="bg-background"
+            aria-invalid={Boolean(validationError)}
+            aria-describedby={validationError ? errorId : undefined}
+            value={answer}
+            onChange={(event) => updateAnswer(event.target.value)}
+          />
+          {validationError && <FieldError id={errorId}>{validationError}</FieldError>}
+        </Field>
+        <FormError
+          error={sendAnswer.error}
+          messages={{ wrong_state: t("common.report.noOpenQuestion") }}
+        />
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button type="submit" size="sm" pending={sendAnswer.isPending}>
+            {t("common.report.answerSubmit")}
+          </Button>
+        </div>
+      </form>
+    </div>
   );
 }

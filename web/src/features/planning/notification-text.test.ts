@@ -327,6 +327,12 @@ describe("question and agent message notices", () => {
   it("formats all new question kinds and safely falls back for unknown kinds", () => {
     setLocale("en");
     expect(notificationText(makeNotice("question.answered"))).toBe("answered a question");
+    expect(
+      notificationText({
+        ...makeNotice("question.answered"),
+        event: { ...makeNotice("question.answered").event, field: "report_sender" },
+      }),
+    ).toBe("Report sender answered your question");
     expect(notificationText(makeNotice("question.corrected"))).toBe("corrected an answer");
     expect(notificationText(makeNotice("question.plan_decided"))).toBe("decided on a plan");
     expect(notificationText(makeNotice("question.asked_back"))).toBe("asked back on a question");
@@ -349,6 +355,12 @@ describe("question and agent message notices", () => {
 
     setLocale("tr");
     expect(notificationText(makeNotice("question.answered"))).toBe("bir soruyu yanıtladı");
+    expect(
+      notificationText({
+        ...makeNotice("question.answered"),
+        event: { ...makeNotice("question.answered").event, field: "report_sender" },
+      }),
+    ).toBe("Bildiren sorunu yanıtladı");
     expect(notificationText(makeNotice("question.corrected"))).toBe("bir yanıtı düzeltti");
     expect(notificationText(makeNotice("question.plan_decided"))).toBe("bir planı karara bağladı");
     expect(notificationText(makeNotice("question.asked_back"))).toBe("soruyla ilgili geri sordu");
