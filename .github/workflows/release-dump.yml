@@ -1,0 +1,140 @@
+name: Release dump
+
+# Builds the TestUpgrade data files of a released tag on a real PostgreSQL,
+# verifies TestReleasedMigrations and TestUpgrade for that version, and uploads
+# the files plus unpinned migration checksums as an artifact.
+on:
+  push:
+    tags: ["v[0-9]*.[0-9]*.[0-9]*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to dump (for example v2.5.7)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  dump:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && !contains(inputs.tag, '-')) ||
+      (github.event_name == 'push' && !contains(github.ref_name, '-'))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18.7-alpine3.25@sha256:28d7b78a525431923d3d0131e6c35b0daea76c6f05d764fecfadc72f6203e607
+        env:
+          # Throwaway database that only this job can reach.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --mount type=tmpfs,destination=/var/lib/postgresql
+          --health-cmd "pg_isready -h localhost -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Check tag and find unpinned migrations
+        id: meta
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::tag must look like v2.5.7, got: $TAG"
+            exit 1
+          fi
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::tag $TAG does not exist"
+            exit 1
+          fi
+          version="${TAG#v}"
+          out="$RUNNER_TEMP/release-dump"
+          mkdir -p "$out"
+          added="$out/added_migrations.txt"
+          : > "$added"
+          last=""
+          while IFS= read -r path; do
+            name="${path##*/}"
+            last="$name"
+            if ! grep -Fq "  $name" internal/store/testdata/released_migrations.txt; then
+              git show "$TAG:$path" | sha256sum | awk -v n="$name" '{ print $1 "  " n }' >> "$added"
+            fi
+          done < <(git ls-tree --name-only "$TAG" internal/store/migrations/ | grep '\.sql$' | LC_ALL=C sort)
+          migration="$(printf '%s\n' "$last" | sed -E 's/(\.(postgres|sqlite))?\.sql$//')"
+          if [ -z "$migration" ]; then
+            echo "::error::no SQL migrations found in $TAG"
+            exit 1
+          fi
+          has_new=false
+          if [ -s "$added" ]; then
+            has_new=true
+          fi
+          {
+            echo "tag=$TAG"
+            echo "version=$version"
+            echo "migration=$migration"
+            echo "has_new=$has_new"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$TAG"
+            echo "version=$version"
+            echo "migration=$migration"
+            echo "has_new=$has_new"
+          } > "$out/release.env"
+          echo "tag=$TAG version=$version migration=$migration unpinned=$(wc -l < "$added")"
+      - name: Generate dumps with scripts/release-dump.sh
+        if: ${{ github.event_name == 'workflow_dispatch' || steps.meta.outputs.has_new == 'true' }}
+        env:
+          CGO_ENABLED: 0
+          KURA_DUMP_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          sh scripts/release-dump.sh "$TAG" "$VERSION"
+          out="$RUNNER_TEMP/release-dump"
+          cp "internal/store/testdata/$VERSION.sqlite.db.gz" "$out/"
+          cp "internal/store/testdata/$VERSION.postgres.jsonl.gz" "$out/"
+      - name: Verify TestReleasedMigrations and TestUpgrade
+        if: ${{ github.event_name == 'workflow_dispatch' || steps.meta.outputs.has_new == 'true' }}
+        env:
+          KURA_TEST_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
+          VERSION: ${{ steps.meta.outputs.version }}
+          MIGRATION: ${{ steps.meta.outputs.migration }}
+        run: |
+          set -euo pipefail
+          added="$RUNNER_TEMP/release-dump/added_migrations.txt"
+          if [ -s "$added" ]; then
+            cat "$added" >> internal/store/testdata/released_migrations.txt
+          fi
+          if ! grep -Fq "{\"$VERSION\"," internal/store/released_test.go; then
+            awk -v v="$VERSION" -v m="$MIGRATION" '
+              /^var releases = / { in_rel = 1 }
+              in_rel && /^\}/ { printf "\t{\"%s\", \"%s\"},\n", v, m; in_rel = 0 }
+              { print }
+            ' internal/store/released_test.go > "$RUNNER_TEMP/released_test.go"
+            mv "$RUNNER_TEMP/released_test.go" internal/store/released_test.go
+          fi
+          go test -count=1 -v -run '^TestReleasedMigrations$' ./internal/store
+          go test -count=1 -v -run "^TestUpgrade$/^${VERSION//./\\.}$" ./internal/store
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ github.event_name == 'workflow_dispatch' || steps.meta.outputs.has_new == 'true' }}
+        with:
+          name: release-dump-${{ steps.meta.outputs.version }}
+          path: ${{ runner.temp }}/release-dump/
+          if-no-files-found: error
+          retention-days: 30
