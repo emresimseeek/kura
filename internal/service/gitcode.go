@@ -58,6 +58,30 @@ func (l codeLink) vouch(ctx context.Context, q *store.Q, a Actor) error {
 	return l.save(ctx, q)
 }
 
+// vouches reports whether the link records a non-key address or hand link, so
+// a NULL created_by on its issue_urls row means a deleted person rather than a
+// row Kura created because the change named the issue.
+func (l codeLink) vouches() bool {
+	return !l.Removed && !l.ByKey && (l.FoundIn == "address" || l.FoundIn == "hand")
+}
+
+// persistVouchedLink keeps a deleted person's or imported row's vouch on the
+// git_change_issues link when collapsing duplicate URLs leaves created_by NULL.
+func persistVouchedLink(ctx context.Context, q *store.Q, l *codeLink, winner IssueURL, winnerVouched bool) error {
+	if !winnerVouched || l == nil || l.Removed {
+		return nil
+	}
+	if !l.ByKey && (winner.CreatedBy != nil || l.vouches()) {
+		return nil
+	}
+	if l.ByKey {
+		l.ByKey, l.CreatedBy = false, winner.CreatedBy
+	} else {
+		l.FoundIn, l.ByKey, l.CreatedBy = "hand", false, nil
+	}
+	return l.save(ctx, q)
+}
+
 // loadLink returns the link of a change to an issue, or nil. It can be a removed one.
 func loadLink(ctx context.Context, q *store.Q, changeID, issueID string) (*codeLink, error) {
 	var l codeLink
@@ -192,7 +216,7 @@ func openAddresses(ctx context.Context, q *store.Q, repo gitRepo, where string, 
 	var f filter
 	f.in(where, ids)
 	err := q.Select(ctx, &rows, `SELECT u.id, u.issue_id, i.project_id, u.url, u.created_at FROM issue_urls u JOIN issues i ON i.id = u.issue_id
-		WHERE u.change_id IS NULL AND lower(u.url) LIKE '%github.com/%' AND `+f.String()+` ORDER BY u.id`, f.args...)
+		WHERE u.change_id IS NULL AND lower(u.url) LIKE '%github.com%' AND `+f.String()+` ORDER BY u.id`, f.args...)
 	out := rows[:0]
 	for _, u := range rows {
 		if at, ok := github.ParseAddress(u.URL); ok && repo.named(at.Repo) {
@@ -345,7 +369,9 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 			l.ByKey = false
 		case l.FoundIn == "address" && (!late || old == nil):
 			// The account of who added it can be gone.
-			l.ByKey = !slices.ContainsFunc(urls, func(u IssueURL) bool { return !u.ByKey && (u.CreatedBy != nil || old != nil && !old.ByKey) })
+			l.ByKey = !slices.ContainsFunc(urls, func(u IssueURL) bool {
+				return !u.ByKey && (u.ChangeID == nil || u.CreatedBy != nil || old != nil && !old.ByKey)
+			})
 		}
 		if !sameLink(old, l) {
 			if err := l.save(ctx, q); err != nil {
@@ -417,11 +443,9 @@ func urlsOf(ctx context.Context, q *store.Q, repo gitRepo, issueID string, c Cha
 }
 
 // showURL gives a pull request its entry in the addresses of an issue, or makes the one
-// that somebody added that entry. A commit gets none, but keeps one that was added.
+// that somebody added that entry, collapsing any duplicate unlinked rows without losing
+// their title or human vouching. A commit gets none, but keeps one that was added.
 func showURL(ctx context.Context, q *store.Q, issueID string, c Change, urls []IssueURL) error {
-	if slices.ContainsFunc(urls, func(u IssueURL) bool { return u.ChangeID != nil }) {
-		return nil
-	}
 	if len(urls) == 0 {
 		if c.Number == nil {
 			return nil
@@ -431,9 +455,33 @@ func showURL(ctx context.Context, q *store.Q, issueID string, c Change, urls []I
 		u.show(c)
 		return insertIssueURL(ctx, q, u)
 	}
-	u := urls[0]
-	u.show(c)
-	return q.Exec(ctx, `UPDATE issue_urls SET kind = ?, title = ?, state = ?, change_id = ? WHERE id = ?`, u.Kind, u.Title, u.State, u.ChangeID, u.ID)
+	var link *codeLink
+	linkLoaded := false
+	if slices.ContainsFunc(urls, func(u IssueURL) bool { return u.ChangeID != nil && u.CreatedBy == nil && !u.ByKey }) {
+		var err error
+		if link, err = loadLink(ctx, q, c.ID, issueID); err != nil {
+			return err
+		}
+		linkLoaded = true
+	}
+	plan := mergeIssueURLGroup(urls, link != nil && link.vouches())
+	if plan.winner.ChangeID == nil {
+		plan.winner.show(c)
+		plan.changed = true
+	}
+	if err := applyIssueURLMerge(ctx, q, plan); err != nil {
+		return err
+	}
+	if plan.winnerVouched && plan.winner.CreatedBy == nil && len(plan.drop) > 0 {
+		if !linkLoaded {
+			var err error
+			if link, err = loadLink(ctx, q, c.ID, issueID); err != nil {
+				return err
+			}
+		}
+		return persistVouchedLink(ctx, q, link, plan.winner, plan.winnerVouched)
+	}
+	return nil
 }
 
 // maxURLTitle is how long the title of an address can be.
@@ -443,7 +491,8 @@ const maxURLTitle = 300
 func (u *IssueURL) show(c Change) {
 	u.ChangeID = &c.ID
 	if c.Number != nil {
-		u.Kind, u.Title, u.State = "pull_request", gitLine(c.Title, maxURLTitle), &c.State
+		u.Kind, u.State = "pull_request", &c.State
+		u.Title = firstNonEmpty(gitLine(c.Title, maxURLTitle), u.Title)
 		return
 	}
 	u.Kind, u.State = "link", nil
@@ -607,9 +656,15 @@ func (s *Service) linkAddress(ctx context.Context, v *gitVisit, u codeAddress, c
 			return err
 		}
 		v.touch(u.ProjectID)
+		urls, err := urlsOf(ctx, q, v.repo, u.IssueID, c)
+		if err != nil {
+			return err
+		}
 		if old == nil {
 			l := linkOf(nil, u.IssueID, c, "address", true, "", v.repo.branch(), since)
-			l.ByKey = is.ByKey
+			l.ByKey = is.ByKey && !slices.ContainsFunc(urls, func(o IssueURL) bool {
+				return !o.ByKey && (o.ChangeID == nil || o.CreatedBy != nil)
+			})
 			if err := l.save(ctx, q); err != nil {
 				return err
 			}
@@ -617,30 +672,36 @@ func (s *Service) linkAddress(ctx context.Context, v *gitVisit, u codeAddress, c
 				v.touchBlockerIssue(u.IssueID)
 			}
 		}
-		urls, err := urlsOf(ctx, q, v.repo, u.IssueID, c)
-		if err != nil || slices.ContainsFunc(urls, func(o IssueURL) bool { return o.ChangeID != nil }) {
-			return err
+		if len(urls) == 0 {
+			return showURL(ctx, q, u.IssueID, c, []IssueURL{is})
 		}
-		return showURL(ctx, q, u.IssueID, c, []IssueURL{is})
+		return showURL(ctx, q, u.IssueID, c, urls)
 	})
 }
 
 // recognize looks whether an address that somebody adds to an issue leads to code of a
-// connected repository, and links that. The issue is locked. there says that the issue had
-// the change among its addresses already, and u is that entry then. What is not known yet
+// connected repository, and links that. The issue is locked. It returns the repository
+// (with former names) and, when already read, the matching change. What is not known yet
 // is looked for in the next round, which comes soon.
-func (s *Service) recognize(ctx context.Context, q *store.Q, a Actor, is Issue, u *IssueURL) (there bool, err error) {
+func (s *Service) recognize(ctx context.Context, q *store.Q, a Actor, is Issue, u *IssueURL) (*gitRepo, *Change, error) {
 	at, ok := github.ParseAddress(u.URL)
 	if !ok {
-		return false, nil
+		return nil, nil, nil
 	}
 	name := strings.ToLower(at.Repo)
 	connected, err := selectProjectRepos(ctx, q, `WHERE pr.project_id = ? AND pr.enabled AND (lower(gr.name) = ?
 		OR EXISTS (SELECT 1 FROM git_repo_names n WHERE n.repo_id = gr.id AND n.name = ?)) ORDER BY CASE WHEN lower(gr.name) = ? THEN 0 ELSE 1 END`, is.ProjectID, name, name, name)
 	if err != nil || len(connected) == 0 {
-		return false, err
+		return nil, nil, err
 	}
 	pr := connected[0]
+	var repo gitRepo
+	if err := q.Get(ctx, &repo, `SELECT * FROM git_repos WHERE id = ?`, pr.RepoID); err != nil {
+		return nil, nil, err
+	}
+	if repo.former, err = formerNames(ctx, q, repo.ID); err != nil {
+		return nil, nil, err
+	}
 	if at.Pull != 0 && u.Kind != "pull_request" {
 		u.Kind, u.State = "pull_request", new(github.Open)
 	} else if at.Pull == 0 {
@@ -648,41 +709,32 @@ func (s *Service) recognize(ctx context.Context, q *store.Q, a Actor, is Issue, 
 	}
 	c, err := changeAt(ctx, q, pr.RepoID, at)
 	if err != nil {
-		return false, err
+		return &repo, nil, err
 	}
 	if err := s.askGitRepo(ctx, q, pr.RepoID, false); err != nil || c == nil {
-		return false, err
+		return &repo, nil, err
 	}
 	old, err := loadLink(ctx, q, c.ID, is.ID)
 	if err != nil {
-		return false, err
+		return &repo, c, err
 	}
 	if old == nil || old.Removed {
 		l, err := linkNow(ctx, q, pr, *c, is.ID, "address", a)
 		if err != nil {
-			return false, err
+			return &repo, c, err
 		}
 		if err := l.save(ctx, q); err != nil {
-			return false, err
+			return &repo, c, err
 		}
 		if c.Number != nil {
 			if err := s.refreshBlockedJobs(ctx, q, is.ID); err != nil {
-				return false, err
+				return &repo, c, err
 			}
 		}
 	} else if err := old.vouch(ctx, q, a); err != nil {
-		return false, err
+		return &repo, c, err
 	}
-	var shown []IssueURL
-	if err := q.Select(ctx, &shown, `SELECT * FROM issue_urls WHERE issue_id = ? AND change_id = ?`, is.ID, c.ID); err != nil {
-		return false, err
-	}
-	if len(shown) > 0 {
-		*u = shown[0]
-		return true, nil
-	}
-	u.show(*c)
-	return false, nil
+	return &repo, c, nil
 }
 
 // linkNow is a link that somebody makes. An address stands for a pull request that names
