@@ -2386,6 +2386,22 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 		LeakAllow:         j.job.Project.LeakAllow,
 		Public:            public,
 	})
+	recordMadeCommit := func(oid string) {
+		if oid == "" {
+			return
+		}
+		j.stateMu.Lock()
+		j.madeCommit = true
+		j.recordCreatedCommitLocked(oid)
+		baseOID, remoteOID := j.state.BaseOID, j.state.RemoteOID
+		j.stateMu.Unlock()
+		if !j.isReadOnly() {
+			j.runner.recordWorktreeCreatedCommit(wtKey, j.job, baseOID, remoteOID, oid)
+		}
+	}
+	if intRes.CommittedOID != "" {
+		recordMadeCommit(intRes.CommittedOID)
+	}
 	if intRes.Conflicts {
 		j.runner.setWorktreeConflicts(wtKey, j.job, intRes.SecondParent, label, intRes.ConflictFiles, intRes.ConflictState, intRes.ConflictRenames)
 		j.clearConflictAsked("")
@@ -2398,15 +2414,8 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 			j.runner.clearWorktreeConflicts(wtKey)
 			j.clearConflictAsked(secondParent)
 		}
-		if intRes.Merged && !isRemoteJobBranch {
-			j.stateMu.Lock()
-			j.madeCommit = true
-			j.recordCreatedCommitLocked(intRes.HeadOID)
-			baseOID, remoteOID := j.state.BaseOID, j.state.RemoteOID
-			j.stateMu.Unlock()
-			if !j.isReadOnly() {
-				j.runner.recordWorktreeCreatedCommit(wtKey, j.job, baseOID, remoteOID, intRes.HeadOID)
-			}
+		if intRes.Merged {
+			recordMadeCommit(intRes.HeadOID)
 		}
 		if isRemoteJobBranch {
 			j.stateMu.Lock()

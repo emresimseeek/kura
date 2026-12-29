@@ -2036,10 +2036,14 @@ func TestMergePullAllowsEarlierJobAndMergedPRCommits(t *testing.T) {
 			Attempt: wj2.Attempt, Branch: wj2.Repo.Branch, Head: c2, Commits: []string{c1, c2}, Title: "Earlier job PR", Body: "Done",
 		}))(t)
 		repo.EditPull(pr1.Number, "Earlier job PR", "Done", false)
-		e.ok(e.RunnerEnd(ctx, ra, wj2.ID, RunnerEndInput{Attempt: wj2.Attempt, Outcome: "done"}))
+		e.ok(e.RunnerEnd(ctx, ra, wj2.ID, RunnerEndInput{Attempt: wj2.Attempt, Outcome: "done", CommitsCount: ptr(int64(1))}))
 		approveAndGreen(is1.ID, c2)
 		if got := e.count(`SELECT COUNT(*) FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND issue_id = ? AND head_sha IN (?, ?)`, repoID, pr1.Number, is1.ID, c1, c2); got != 2 {
 			t.Fatalf("expected both c1 and c2 in agent_job_pushes, got %d", got)
+		}
+		sumWJ2 := must(e.JobSummary(ctx, e.owner, wj2.ID))(t)
+		if sumWJ2.Code == nil || sumWJ2.Code.Commits != 1 {
+			t.Fatalf("expected job summary to prefer reported commits_count=1 over 2 pushed rows, got %+v", sumWJ2.Code)
 		}
 		res1, err := mergeAsLead(is1.ID)
 		if err != nil {
@@ -2126,16 +2130,23 @@ func TestMergePullAllowsEarlierJobAndMergedPRCommits(t *testing.T) {
 			t.Fatalf("expected merge_refused_head=%s, got %q", tipOutOpen, got)
 		}
 
-		// After PR #A is squash-merged into main, PR #B merges cleanly at the same head b1.
+		// While PR #A is still open, ReadGitRepos must not queue a second merge job.
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isB.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected no second merge job while %s is still open, got %d", wantPRRef, n)
+		}
+
+		// After PR #A is squash-merged into main, ReadGitRepos queues the second merge job by itself
+		// and PR #B merges cleanly at the same head b1.
 		repo.Merge(prA.Number, "squash")
 		readRepos()
-		// Manually call MergeIssuePullRequest via a fresh lead job since wake attempts are capped at 1 without passing error.
-		mjB2ID := storeID()
-		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, repo_id, branch, head_sha, pr_number, created_at)
-			SELECT ?, agent_id, issue_id, project_id, runner_id, program, 'merge', TRUE, 'queued', 0, '', repo_id, branch, head_sha, pr_number, ?
-			FROM agent_jobs WHERE issue_id = ? AND reason = 'merge' ORDER BY id DESC LIMIT 1`,
-			mjB2ID, fake.Now().UnixMilli(), isB.ID)
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isB.ID, jobReasonMerge); n != 2 {
+			t.Fatalf("expected ReadGitRepos to queue second merge job after %s landed, got %d", wantPRRef, n)
+		}
 		mjB2 := handoffOneJob(t, e, ra, "inst-1")
+		if mjB2.Reason != jobReasonMerge || mjB2.Agent.ID != lead.AgentID {
+			t.Fatalf("expected lead merge job after %s landed, got agent=%s reason=%s", wantPRRef, mjB2.Agent.ID, mjB2.Reason)
+		}
 		resB, errB := e.MergeIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjB2.ID), isB.ID)
 		if errB != nil {
 			t.Fatalf("expected PR #B to merge after squash merge of %s, got %v", wantPRRef, errB)
@@ -2162,12 +2173,13 @@ func TestMergePullAllowsEarlierJobAndMergedPRCommits(t *testing.T) {
 			t.Fatalf("expected outside commit refusal over merged PR, got %v", errOutMerged)
 		}
 
-		// 3. PR merged into a non-default branch refuses naming it until that branch lands in main.
+		// 3. PR merged into a non-default branch refuses naming it and stays un-woken until that branch lands in main.
 		repo.Branch("feat", "main")
 		prFeat := repo.Open(githubtest.Pull{Title: "Feature branch", Branch: "feat", Base: "main", Author: "ada"})
 		readRepos()
 		_ = e.issue("Merged into feat", IssueInput{AssigneeID: &worker.AgentID})
 		wjMid := handoffOneJob(t, e, ra, "inst-1")
+		e.sql(`UPDATE agent_jobs SET base_branch = 'feat' WHERE id = ?`, wjMid.ID)
 		repo.Branch(wjMid.Repo.Branch, "main")
 		mid1 := repo.Commit(wjMid.Repo.Branch, "worker", "mid commit")
 		prMid := must(e.RunnerPullRequest(ctx, ra, wjMid.ID, RunnerPullRequestInput{
@@ -2175,6 +2187,8 @@ func TestMergePullAllowsEarlierJobAndMergedPRCommits(t *testing.T) {
 		}))(t)
 		repo.EditPull(prMid.Number, "Mid PR", "Done", false)
 		e.ok(e.RunnerEnd(ctx, ra, wjMid.ID, RunnerEndInput{Attempt: wjMid.Attempt, Outcome: "done"}))
+		repo.Merge(prMid.Number, "squash")
+		readRepos()
 
 		isAbove := e.issue("Above feat PR", IssueInput{AssigneeID: &worker.AgentID})
 		wjAbove := handoffOneJob(t, e, ra, "inst-1")
@@ -2186,8 +2200,6 @@ func TestMergePullAllowsEarlierJobAndMergedPRCommits(t *testing.T) {
 		repo.EditPull(prAbove.Number, "Above PR", "Done", false)
 		e.ok(e.RunnerEnd(ctx, ra, wjAbove.ID, RunnerEndInput{Attempt: wjAbove.Attempt, Outcome: "done"}))
 		approveAndGreen(isAbove.ID, above1)
-		// Mark prMid as merged into feat (while feat is still open against main).
-		e.sql(`UPDATE git_changes SET state = 'merged', base = 'feat' WHERE repo_id = ? AND number = ?`, repoID, prMid.Number)
 		_, errUnlanded := mergeAsLead(isAbove.ID)
 		e.refused(errUnlanded, "merge_refused")
 		midRef := formatBlockerPRNums([]int64{prMid.Number})
@@ -2197,14 +2209,21 @@ func TestMergePullAllowsEarlierJobAndMergedPRCommits(t *testing.T) {
 		if got := refusedHeadOf(prAbove.Number); got != "" {
 			t.Fatalf("expected merge_refused_head empty while %s is unlanded, got %q", midRef, got)
 		}
-		// Once feat merges into main, PR #Above merges cleanly at the same head.
-		e.sql(`UPDATE git_changes SET state = 'merged', base = 'main' WHERE repo_id = ? AND number = ?`, repoID, prFeat)
-		mjAbove2ID := storeID()
-		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, repo_id, branch, head_sha, pr_number, created_at)
-			SELECT ?, agent_id, issue_id, project_id, runner_id, program, 'merge', TRUE, 'queued', 0, '', repo_id, branch, head_sha, pr_number, ?
-			FROM agent_jobs WHERE issue_id = ? AND reason = 'merge' ORDER BY id DESC LIMIT 1`,
-			mjAbove2ID, fake.Now().UnixMilli(), isAbove.ID)
+		// While feat is still open, ReadGitRepos must not queue a second merge job.
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isAbove.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected no second merge job while feat is still open, got %d", n)
+		}
+		// Once feat merges into main, ReadGitRepos queues the second merge job and PR #Above merges cleanly at the same head.
+		repo.Merge(prFeat, "squash")
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isAbove.ID, jobReasonMerge); n != 2 {
+			t.Fatalf("expected ReadGitRepos to queue second merge job after feat landed, got %d", n)
+		}
 		mjAbove2 := handoffOneJob(t, e, ra, "inst-1")
+		if mjAbove2.Reason != jobReasonMerge || mjAbove2.Agent.ID != lead.AgentID {
+			t.Fatalf("expected lead merge job after feat landed, got agent=%s reason=%s", mjAbove2.Agent.ID, mjAbove2.Reason)
+		}
 		if _, err := e.MergeIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjAbove2.ID), isAbove.ID); err != nil {
 			t.Fatalf("expected PR #Above to merge once feat landed in main, got %v", err)
 		}
@@ -2239,6 +2258,66 @@ func TestMergePullAllowsEarlierJobAndMergedPRCommits(t *testing.T) {
 		}
 		if got := refusedHeadOf(prD.Number); got != dTip {
 			t.Fatalf("expected merge_refused_head=%s for closed base PR, got %q", dTip, got)
+		}
+
+		// 5. Auto mode records the temporary refusal once per head and reason (with manager notice)
+		// without locking merge_refused_head, then merges on the same head once the other PR lands.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsMerge: ptr(mergeAuto),
+		}))(t)
+		_ = e.issue("Auto base PR", IssueInput{AssigneeID: &worker.AgentID})
+		wjAB := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjAB.Repo.Branch, "main")
+		ab1 := repo.Commit(wjAB.Repo.Branch, "worker", "auto base commit")
+		prAB := must(e.RunnerPullRequest(ctx, ra, wjAB.ID, RunnerPullRequestInput{
+			Attempt: wjAB.Attempt, Branch: wjAB.Repo.Branch, Head: ab1, Commits: []string{ab1}, Title: "Auto base", Body: "Done",
+		}))(t)
+		repo.EditPull(prAB.Number, "Auto base", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjAB.ID, RunnerEndInput{Attempt: wjAB.Attempt, Outcome: "done"}))
+		readRepos()
+
+		isAC := e.issue("Auto child PR", IssueInput{AssigneeID: &worker.AgentID})
+		wjAC := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjAC.Repo.Branch, wjAB.Repo.Branch)
+		ac1 := repo.Commit(wjAC.Repo.Branch, "worker", "auto child commit")
+		prAC := must(e.RunnerPullRequest(ctx, ra, wjAC.ID, RunnerPullRequestInput{
+			Attempt: wjAC.Attempt, Branch: wjAC.Repo.Branch, Head: ac1, Commits: []string{ac1}, Title: "Auto child", Body: "Done",
+		}))(t)
+		repo.EditPull(prAC.Number, "Auto child", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjAC.ID, RunnerEndInput{Attempt: wjAC.Attempt, Outcome: "done"}))
+		must(e.UpdateIssue(ctx, e.owner, isAC.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.ReviewIssue(ctx, e.owner, isAC.ID, ReviewInput{Verdict: "ok"}))(t)
+		passAutoMergeCI(t, e, repo, ac1)
+
+		readRepos()
+		if repo.MergedMethod(prAC.Number) != "" {
+			t.Fatalf("expected auto child PR refused while %s is open", formatBlockerPRNums([]int64{prAB.Number}))
+		}
+		if got := refusedHeadOf(prAC.Number); got != "" {
+			t.Fatalf("expected merge_refused_head empty in auto mode while base PR is open, got %q", got)
+		}
+		abRef := formatBlockerPRNums([]int64{prAB.Number})
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isAC.ID); n != 1 {
+			t.Fatalf("expected 1 issue.merge_refused event in auto mode, got %d", n)
+		}
+		var autoReason string
+		e.ok(e.DB.Q().Get(ctx, &autoReason, `SELECT new_value FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isAC.ID))
+		if !strings.Contains(autoReason, abRef) {
+			t.Fatalf("expected auto mode refusal naming %s, got %q", abRef, autoReason)
+		}
+		// Repeated sweep with same head and reason must not emit a duplicate event.
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isAC.ID); n != 1 {
+			t.Fatalf("expected auto mode refusal deduplicated per head and reason, got %d", n)
+		}
+		// Once prAB lands in main, auto mode merges prAC on the same head ac1.
+		repo.Merge(prAB.Number, "squash")
+		readRepos()
+		if repo.MergedMethod(prAC.Number) == "" {
+			t.Fatalf("expected auto mode to merge PR #%d on same head after %s landed", prAC.Number, abRef)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.pull_merged' AND new_value = 'auto'`, isAC.ID); n != 1 {
+			t.Fatalf("expected issue.pull_merged event for auto mode, got %d", n)
 		}
 	})
 }

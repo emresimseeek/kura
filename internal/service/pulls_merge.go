@@ -594,7 +594,41 @@ func (s *Service) recordMergeRefusalOnce(ctx context.Context, p Project, issueID
 	})
 }
 
-const mergeRefusedOutsideCommit = "A commit on this pull request was not pushed by the runner for this issue; a person must merge it"
+func (s *Service) recordTemporaryMergeRefusalOnce(ctx context.Context, p Project, issueID, repoID string, prNumber int64, headSHA, reason string) error {
+	cut := cutRunes(reason, 300)
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
+			return err
+		}
+		if err := q.Lock(ctx, "issues", issueID); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `UPDATE agent_pulls SET merge_claimed_head = '', merge_claimed_at = NULL
+			WHERE repo_id = ? AND pr_number = ? AND merge_claimed_head = ?`,
+			repoID, prNumber, headSHA); err != nil {
+			return err
+		}
+		var seen bool
+		if err := q.Get(ctx, &seen, `SELECT EXISTS (SELECT 1 FROM events
+			WHERE issue_id = ? AND kind = 'issue.merge_refused' AND field = 'merge'
+				AND COALESCE(old_value, '') = ? AND COALESCE(new_value, '') = ?)`,
+			issueID, headSHA, cut); err != nil || seen {
+			return err
+		}
+		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
+		if err != nil {
+			return err
+		}
+		e := issueEvent(p, issueID, "issue.merge_refused").changed("merge", optional(headSHA), optional(cut))
+		e.Tell = managers
+		return s.record(ctx, q, systemActor, e)
+	})
+}
+
+const (
+	mergeRefusedOutsideCommit = "A commit on this pull request was not pushed by the runner for this issue; a person must merge it"
+	mergeWakeWaitPRsPrefix    = "waiting_for_pr: "
+)
 
 func (s *Service) pullLandedInDefault(ctx context.Context, q *store.Q, repoID string, prNumber int64, defaultBranch string) (bool, error) {
 	if defaultBranch == "" {
@@ -823,7 +857,15 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 				return MergePullResult{}, false, recErr
 			}
 		} else {
-			releaseClaim()
+			if recErr := s.recordTemporaryMergeRefusalOnce(ctx, p, is.ID, repo.ID, pr.Number, pr.Head, commitReason); recErr != nil {
+				releaseClaim()
+				return MergePullResult{}, false, recErr
+			}
+			if rule == mergeTopAgent {
+				if rErr := s.recordMergeWakeRefusal(ctx, repo.ID, pr.Number, pr.Head, mergeWakeWaitPRsPrefix+commitReason); rErr != nil {
+					s.Log.Warn("failed to record merge wake refusal", "repo", repo.Name, "pr", pr.Number, "err", rErr)
+				}
+			}
 		}
 		return MergePullResult{}, false, fail(http.StatusConflict, "merge_refused", commitReason)
 	}
@@ -1177,6 +1219,33 @@ func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Proje
 	if err != nil || !ok {
 		return err
 	}
+	var checkedWaitPR bool
+	var preWake struct {
+		Attempts      int64  `db:"attempts"`
+		RefusedAt     *int64 `db:"refused_at"`
+		RefusedReason string `db:"refused_reason"`
+	}
+	if wErr := s.DB.Q().Get(ctx, &preWake, `SELECT attempts, refused_at, refused_reason FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+		v.repo.ID, pr.Number, pr.Head); wErr == nil {
+		if preWake.Attempts != 1 || preWake.RefusedAt == nil {
+			return nil
+		}
+		if strings.HasPrefix(preWake.RefusedReason, mergeWakeWaitPRsPrefix) {
+			commitsOK, commitReason, permanent, err := s.checkPullCommitsFromRunner(ctx, v.client, v.repo.Name, v.repo.ID, v.repo.branch(), pr.Number, is.ID)
+			if err != nil {
+				return err
+			}
+			if !commitsOK {
+				if permanent {
+					return s.recordMergeRefusalOnce(ctx, p, is.ID, v.repo.ID, pr.Number, pr.Head, commitReason)
+				}
+				return nil
+			}
+			checkedWaitPR = true
+		}
+	} else if !store.NotFound(wErr) {
+		return wErr
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
 			return err
@@ -1245,10 +1314,11 @@ func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Proje
 		now := s.clock().UnixMilli()
 		jobID := store.NewID()
 		var wake struct {
-			Attempts  int64  `db:"attempts"`
-			RefusedAt *int64 `db:"refused_at"`
+			Attempts      int64  `db:"attempts"`
+			RefusedAt     *int64 `db:"refused_at"`
+			RefusedReason string `db:"refused_reason"`
 		}
-		wErr := q.Get(ctx, &wake, `SELECT attempts, refused_at FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+		wErr := q.Get(ctx, &wake, `SELECT attempts, refused_at, refused_reason FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
 			v.repo.ID, pr.Number, pr.Head)
 		if wErr != nil && !store.NotFound(wErr) {
 			return wErr
@@ -1261,6 +1331,9 @@ func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Proje
 				return err
 			}
 		} else if wake.Attempts == 1 && wake.RefusedAt != nil {
+			if !checkedWaitPR && strings.HasPrefix(wake.RefusedReason, mergeWakeWaitPRsPrefix) {
+				return nil
+			}
 			n, err := q.ExecN(ctx, `UPDATE agent_merge_wakes SET attempts = 2, refused_reason = '', refused_at = NULL, updated_at = ?
 				WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND attempts = 1 AND refused_at IS NOT NULL`,
 				now, v.repo.ID, pr.Number, pr.Head)
