@@ -307,7 +307,11 @@ func (j *runningJob) syncTargetBetweenTurns(session program.Session, isFinal boo
 	if j.job.Project.Rights != RightsLocal {
 		err := j.pushAndPR(isFinal)
 		if errors.Is(err, repo.ErrRemoteMoved) && isFinal {
-			return false, false, j.integrateAndRetryPush()
+			err = j.integrateAndRetryPush()
+		}
+		var pushErr *repo.PushRejectedError
+		if errors.As(err, &pushErr) && isFinal && j.shouldMergeDefaultOnPushReject(pushErr) {
+			return false, false, j.mergeDefaultAndRetryPush(pushErr)
 		}
 		return false, false, err
 	}

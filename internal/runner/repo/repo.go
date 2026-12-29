@@ -2895,44 +2895,74 @@ func formatPushError(out, errOut, token string) string {
 
 func (m *Manager) changedWorkflowFiles(ctx context.Context, pushDir, repoPath, repoName, defaultBranch, baseOID, remoteOID, localOID string, remoteExists bool) []string {
 	var (
-		out string
-		err error
+		remoteDiff string
+		remoteErr  error
 	)
 	if remoteExists && remoteOID != "" {
-		out, _, err = m.gitRun(ctx, gitOpts{gitDir: pushDir, emptyHome: m.emptyHome},
+		remoteDiff, _, remoteErr = m.gitRun(ctx, gitOpts{gitDir: pushDir, emptyHome: m.emptyHome},
 			"diff", "--no-renames", "--name-only", "-z", remoteOID, localOID)
-	} else {
-		unlock := m.lockRepo(repoName)
-		defer unlock()
-		cmpBase := ""
-		if baseOID != "" {
-			if _, ok, bErr := m.revParseCommit(ctx, repoPath, baseOID); bErr == nil && ok {
+	}
+	unlock := m.lockRepo(repoName)
+	defer unlock()
+	cmpBase := ""
+	if defaultBranch != "" {
+		if mbOut, _, mbErr := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
+			"merge-base", "refs/remotes/origin/"+defaultBranch, localOID); mbErr == nil {
+			if mb := strings.TrimSpace(mbOut); isHexOID(mb) {
+				cmpBase = mb
+			}
+		}
+	}
+	if cmpBase == "" && baseOID != "" {
+		if _, ok, bErr := m.revParseCommit(ctx, repoPath, baseOID); bErr == nil && ok {
+			if anc, aErr := m.isAncestor(ctx, repoPath, baseOID, localOID); aErr == nil && anc {
 				cmpBase = baseOID
 			}
 		}
-		if cmpBase == "" && defaultBranch != "" {
-			if mbOut, _, mbErr := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
-				"merge-base", "refs/remotes/origin/"+defaultBranch, localOID); mbErr == nil {
-				if mb := strings.TrimSpace(mbOut); isHexOID(mb) {
-					cmpBase = mb
+	}
+	var (
+		branchDiff string
+		branchErr  error
+		hasBranch  bool
+	)
+	if cmpBase != "" {
+		branchDiff, _, branchErr = m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
+			"diff", "--no-renames", "--name-only", "-z", cmpBase, localOID)
+		hasBranch = branchErr == nil
+	} else if !remoteExists || remoteOID == "" {
+		branchDiff, _, branchErr = m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
+			"diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", localOID)
+		hasBranch = branchErr == nil
+	}
+
+	if remoteExists && remoteOID != "" {
+		if remoteErr != nil || remoteDiff == "" {
+			return nil
+		}
+		var allowed map[string]bool
+		if hasBranch {
+			allowed = make(map[string]bool)
+			for _, p := range strings.Split(branchDiff, "\x00") {
+				if p != "" {
+					allowed[p] = true
 				}
 			}
 		}
-		if cmpBase != "" {
-			out, _, err = m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
-				"diff", "--no-renames", "--name-only", "-z", cmpBase, localOID)
-		} else {
-			out, _, err = m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome},
-				"diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", localOID)
-		}
+		return filterWorkflowFiles(remoteDiff, allowed)
 	}
-	if err != nil || out == "" {
+	if !hasBranch || branchDiff == "" {
 		return nil
 	}
+	return filterWorkflowFiles(branchDiff, nil)
+}
+
+func filterWorkflowFiles(raw string, allowed map[string]bool) []string {
 	var files []string
-	for _, p := range strings.Split(out, "\x00") {
+	for _, p := range strings.Split(raw, "\x00") {
 		if p != "" && strings.HasPrefix(strings.ToLower(p), ".github/workflows/") {
-			files = append(files, p)
+			if allowed == nil || allowed[p] {
+				files = append(files, p)
+			}
 		}
 	}
 	if len(files) == 0 {

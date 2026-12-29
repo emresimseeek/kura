@@ -1547,75 +1547,81 @@ func applyTeamNodeOverrides(ctx context.Context, q *store.Q, projectID, agentID 
 // needs a decision, or fails — only when the parent agent is above the child agent
 // in the project's team tree. Multiple events collapse into one open job with several inputs.
 func (s *Service) notifyParentTeamAgent(ctx context.Context, q *store.Q, p Project, child Issue, kind, detail string) error {
+	_, err := s.notifyParentTeamAgentSent(ctx, q, p, child, kind, detail)
+	return err
+}
+
+// notifyParentTeamAgentSent is notifyParentTeamAgent returning whether the parent agent was told.
+func (s *Service) notifyParentTeamAgentSent(ctx context.Context, q *store.Q, p Project, child Issue, kind, detail string) (bool, error) {
 	if child.ParentID == nil || !p.AgentsRun || p.ArchivedAt != nil {
-		return nil
+		return false, nil
 	}
 	if outside, err := fromOutside(ctx, q, child.ID); err != nil || outside {
-		return err
+		return false, err
 	}
 	if err := q.Lock(ctx, "issues", *child.ParentID); err != nil {
-		return err
+		return false, err
 	}
 	parent, err := loadIssue(ctx, q, *child.ParentID)
 	if store.NotFound(err) || err != nil {
-		return err
+		return false, err
 	}
 	if parent.ResolvedAt != nil || parent.ArchivedAt != nil || parent.DeletedAt != nil || parent.AssigneeID == nil {
-		return nil
+		return false, nil
 	}
 	parentAgent, err := mainAgent(ctx, q, *parent.AssigneeID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if parentAgent == "" || child.AssigneeID == nil {
-		return nil
+		return false, nil
 	}
 	childAgent, err := mainAgent(ctx, q, *child.AssigneeID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	above, err := isTeamAncestor(ctx, q, p.ID, parentAgent, childAgent)
 	if err != nil || !above {
-		return err
+		return false, err
 	}
 	setup, err := loadSetup(ctx, q, parentAgent)
 	if store.NotFound(err) || (err == nil && (!setup.Enabled || setup.RunnerID == nil)) {
-		return err
+		return false, err
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if paused, err := isPaused(ctx, q, parentAgent); err != nil || paused {
-		return err
+		return false, err
 	}
 	owner, err := agentOwner(ctx, q, parentAgent)
 	if err != nil || owner == "" {
-		return err
+		return false, err
 	}
 	var runnerOwner string
 	if err := q.Get(ctx, &runnerOwner, `SELECT user_id FROM runners WHERE id = ?`, *setup.RunnerID); store.NotFound(err) {
-		return nil
+		return false, nil
 	} else if err != nil {
-		return err
+		return false, err
 	}
 	if runnerOwner != owner {
-		return nil
+		return false, nil
 	}
 	if lvl, err := agentProjectLevel(ctx, q, parentAgent, p.ID); err != nil || lvl < canWrite {
-		return err
+		return false, err
 	}
 	if outside, err := fromOutside(ctx, q, parent.ID); err != nil || outside {
-		return err
+		return false, err
 	}
 	childOwner, err := agentOwner(ctx, q, childAgent)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if setup.WorksFor == worksForOwner && childOwner != owner {
-		return nil
+		return false, nil
 	}
 	if deref(parent.AgentState) == agentStopped || deref(parent.AgentState) == agentNeedsApproval {
-		return nil
+		return false, nil
 	}
 	// Anti-loop safety cap (matches hooks.go wakesInARow).
 	var recentCount int
@@ -1623,22 +1629,26 @@ func (s *Service) notifyParentTeamAgent(ctx context.Context, q *store.Q, p Proje
 		JOIN agent_jobs j ON j.id = inp.job_id
 		WHERE j.issue_id = ? AND j.agent_id = ? AND inp.kind IN ('child_done', 'child_question', 'child_failed') AND inp.created_at >= ?`,
 		parent.ID, parentAgent, s.clock().Add(-time.Hour).UnixMilli()); err != nil {
-		return err
+		return false, err
 	}
 	if recentCount >= wakesInARow*2 {
-		return nil
+		return false, nil
 	}
 
 	childKey := issueKey(p.Key, child.Number)
 	body := childKey
 	if detail != "" {
-		body = childKey + " (" + cutRunes(detail, 120) + ")"
+		cut := 120
+		if kind == "child_failed" {
+			cut = 300
+		}
+		body = childKey + " (" + cutRunes(detail, cut) + ")"
 	}
 	now := s.clock().UnixMilli()
 	if kind == "child_done" {
 		var childJobs []AgentJob
 		if err := q.Select(ctx, &childJobs, jobSelect+`WHERE j.issue_id = ? ORDER BY j.id DESC LIMIT 1`, child.ID); err != nil {
-			return err
+			return false, err
 		}
 		if len(childJobs) > 0 {
 			parentViewer := Actor{
@@ -1653,7 +1663,7 @@ func (s *Service) notifyParentTeamAgent(ctx context.Context, q *store.Q, p Proje
 			}
 			sum, err := s.buildJobSummary(ctx, q, parentViewer, childJobs[0], now)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if summaryText := FormatJobSummary(sum, maxJobSummaryTextBytes-len(body)-1); summaryText != "" {
 				body += "\n" + summaryText
@@ -1662,42 +1672,42 @@ func (s *Service) notifyParentTeamAgent(ctx context.Context, q *store.Q, p Proje
 	}
 	var open []AgentJob
 	if err := q.Select(ctx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, parentAgent, parent.ID); err != nil {
-		return err
+		return false, err
 	}
 	if len(open) > 0 {
 		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, created_at", store.NewID(), open[0].ID, kind, body, now); err != nil {
-			return err
+			return false, err
 		}
 		if err := s.publishJobTarget(ctx, q, open[0].ID, open[0].IssueID, open[0].TalkID, p.ID, "job.changed", nil); err != nil {
-			return err
+			return false, err
 		}
 		if !isWaitDetailText(open[0].Detail) {
 			s.wakeRunners(q, deref(open[0].RunnerID))
 		}
-		return nil
+		return true, nil
 	}
 	jobID := store.NewID()
 	waitDetail, err := jobWaitReasonFor(ctx, q, jobID, parent.ID, parent.StatusID, parentAgent, kind, false)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at",
 		jobID, parentAgent, parent.ID, p.ID, setup.RunnerID, setup.Program, kind, jobQueued, 0, waitDetail, now); err != nil {
 		if store.Conflict(err) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, created_at", store.NewID(), jobID, kind, body, now); err != nil {
-		return err
+		return false, err
 	}
 	if err := s.publishJobTarget(ctx, q, jobID, &parent.ID, nil, p.ID, "job.changed", nil); err != nil {
-		return err
+		return false, err
 	}
 	if waitDetail == "" {
 		s.wakeRunners(q, deref(setup.RunnerID))
 	}
-	return nil
+	return true, nil
 }
 
 // subIssueSummary reports which sub-issues of parentID are finished, need a decision, failed, or remain open.

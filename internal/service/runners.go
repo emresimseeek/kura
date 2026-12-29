@@ -4211,6 +4211,13 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 					prompt = note + "\n\n" + prompt
 				}
 			}
+			if !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
+				if note, noteErr := previousFailedPushNote(ctx, q, is.ID, j.ID, chosenBranch); noteErr != nil {
+					return noteErr
+				} else if note != "" {
+					prompt = note + "\n\n" + prompt
+				}
+			}
 			if newSession && j.Attempt > 0 && (chosen.Switched || fallbackReason != "") {
 				prompt = formatFallbackContextPrompt(fallbackFrom, fallbackReason, j.FallbackContext) + "\n\n" + prompt
 			}
@@ -5209,30 +5216,36 @@ func (s *Service) notifyFailedJob(ctx context.Context, q *store.Q, j AgentJob, o
 	if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, j.ProjectID); store.NotFound(err) || err != nil {
 		return nil
 	}
-	if is.ParentID == nil {
-		if is.ResolvedAt == nil && is.ArchivedAt == nil && is.DeletedAt == nil && p.ArchivedAt == nil {
-			leadDetail := "Job ended with " + outcome
-			if strings.TrimSpace(detail) != "" {
-				leadDetail += ": " + cutRunes(strings.TrimSpace(detail), 240)
-			}
-			deferred, err := s.deferStuckToLead(ctx, q, p, is, deref(j.AgentID), stuckCauseJobFailed, "job:"+j.ID, j.ID, outcome, leadDetail)
-			if err != nil {
-				return err
-			}
-			if !deferred {
+	if is.ParentID != nil {
+		sent, err := s.notifyParentTeamAgentSent(ctx, q, p, is, "child_failed", detail)
+		if err != nil {
+			return err
+		}
+		if sent {
+			if is.ResolvedAt == nil && is.ArchivedAt == nil && is.DeletedAt == nil && p.ArchivedAt == nil {
 				if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.job_failed").changed("", &outcome, &j.ID)); err != nil {
 					return err
 				}
 			}
+			return nil
 		}
-		return nil
 	}
 	if is.ResolvedAt == nil && is.ArchivedAt == nil && is.DeletedAt == nil && p.ArchivedAt == nil {
-		if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.job_failed").changed("", &outcome, &j.ID)); err != nil {
+		leadDetail := "Job ended with " + outcome
+		if strings.TrimSpace(detail) != "" {
+			leadDetail += ": " + cutRunes(strings.TrimSpace(detail), 275)
+		}
+		deferred, err := s.deferStuckToLead(ctx, q, p, is, deref(j.AgentID), stuckCauseJobFailed, "job:"+j.ID, j.ID, outcome, leadDetail)
+		if err != nil {
 			return err
 		}
+		if !deferred {
+			if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.job_failed").changed("", &outcome, &j.ID)); err != nil {
+				return err
+			}
+		}
 	}
-	return s.notifyParentTeamAgent(ctx, q, p, is, "child_failed", detail)
+	return nil
 }
 
 // followUpOrNoteWaiting hands the unread inputs of a job that ended because its pull request was merged
