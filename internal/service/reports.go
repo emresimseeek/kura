@@ -36,28 +36,60 @@ const (
 
 var errReportsDisabled = fail(http.StatusNotFound, "reports_disabled", "Reporting to Kura is not enabled")
 
+// ReportQuestion is one open question sent to a report's sender.
+// It never exposes who asked, nor the receiving project or issue.
+type ReportQuestion struct {
+	ID        string `db:"id" json:"id"`
+	Body      string `db:"body" json:"body"`
+	CreatedAt int64  `db:"created_at" json:"created_at"`
+}
+
 // UserReport is a report as seen by its sender (or the sender's owner).
 // It never exposes the receiving project, its key, or the issue created there.
 type UserReport struct {
-	Number       int64  `db:"number" json:"number" doc:"Sequence number for the sender's account"`
-	Code         string `db:"-" json:"code" doc:"Display code such as R-14"`
-	Kind         string `db:"kind" json:"kind" enum:"missing,broken"`
-	Title        string `db:"title" json:"title"`
-	State        string `db:"-" json:"state" enum:"received,in_progress,released,declined,done"`
-	Reason       string `db:"-" json:"reason" doc:"Reason when declined; empty otherwise"`
-	Version      string `db:"-" json:"version" doc:"Release version when released; empty otherwise"`
-	OpenQuestion string `db:"-" json:"open_question" doc:"Open question for the sender; empty when none"`
-	CreatedAt    int64  `db:"created_at" json:"created_at"`
-	UpdatedAt    int64  `db:"updated_at" json:"updated_at"`
+	Number        int64            `db:"number" json:"number" doc:"Sequence number for the sender's account"`
+	Code          string           `db:"-" json:"code" doc:"Display code such as R-14"`
+	Kind          string           `db:"kind" json:"kind" enum:"missing,broken"`
+	Title         string           `db:"title" json:"title"`
+	State         string           `db:"-" json:"state" enum:"received,in_progress,released,declined,done"`
+	Reason        string           `db:"-" json:"reason" doc:"Reason when declined; empty otherwise"`
+	Version       string           `db:"-" json:"version" doc:"Release version when released; empty otherwise"`
+	OpenQuestion  string           `db:"-" json:"open_question" doc:"Newest open question for the sender (holding first); empty when none"`
+	OpenQuestions []ReportQuestion `db:"-" json:"open_questions" doc:"All open questions for the sender, oldest first"`
+	CreatedAt     int64            `db:"created_at" json:"created_at"`
+	UpdatedAt     int64            `db:"updated_at" json:"updated_at"`
+}
+
+// IssueReportQuestion is an open question sent to a report's sender, shown on the issue line.
+type IssueReportQuestion struct {
+	ID        string  `db:"id" json:"id"`
+	AskedBy   *string `db:"asked_by" json:"asked_by"`
+	Body      string  `db:"body" json:"body"`
+	CreatedAt int64   `db:"created_at" json:"created_at"`
 }
 
 // IssueReport is who sent a report and when, shown only to non-confined readers
 // of the receiving project.
 type IssueReport struct {
-	SenderID   *string `db:"sender_id" json:"sender_id"`
-	SenderName string  `db:"sender_name" json:"sender_name"`
-	Kind       string  `db:"kind" json:"kind" enum:"missing,broken"`
-	CreatedAt  int64   `db:"created_at" json:"created_at"`
+	SenderID      *string               `db:"sender_id" json:"sender_id"`
+	SenderName    string                `db:"sender_name" json:"sender_name"`
+	Kind          string                `db:"kind" json:"kind" enum:"missing,broken"`
+	CreatedAt     int64                 `db:"created_at" json:"created_at"`
+	OpenQuestions []IssueReportQuestion `db:"-" json:"open_questions,omitempty"`
+}
+
+// isPersonReportQuestion reports whether x is a non-holding question from a person
+// addressed to the sender of a report issue (no named project receiver).
+func isPersonReportQuestion(x Question) bool {
+	return x.IssueID != nil && x.Kind == kindQuestion && !x.Holds && !x.ForPerson && x.ToUserID == nil && !hasExplicitReceivers(x)
+}
+
+func reportSenderQuestionWhereSQL(qAlias string) string {
+	return qAlias + `.kind = 'question' AND ` + qAlias + `.state = 'open' AND ` + qAlias + `.to_user IS NULL AND NOT ` + questionHasReceiversSQL(qAlias) + ` AND (` + qAlias + `.holds OR NOT ` + qAlias + `.for_person)`
+}
+
+func nonPersonReportQuestionWhereSQL(qAlias string) string {
+	return `(` + qAlias + `.issue_id IS NULL OR ` + qAlias + `.kind <> 'question' OR ` + qAlias + `.holds OR ` + qAlias + `.for_person OR ` + qAlias + `.to_user IS NOT NULL OR ` + questionHasReceiversSQL(qAlias) + `)`
 }
 
 func issueReport(ctx context.Context, q *store.Q, issueID string) (*IssueReport, error) {
@@ -83,6 +115,17 @@ func issueReport(ctx context.Context, q *store.Q, issueID string) (*IssueReport,
 	out := row.IssueReport
 	if row.SenderKind == "agent" && row.OwnerName != "" && out.SenderName != "" {
 		out.SenderName = out.SenderName + " · " + row.OwnerName
+	}
+	var open []IssueReportQuestion
+	if err := q.Select(ctx, &open, `SELECT x.id, x.asked_by, x.body, x.created_at
+		FROM questions x
+		WHERE x.issue_id = ? AND x.kind = 'question' AND x.state = 'open'
+			AND NOT x.holds AND NOT x.for_person AND x.to_user IS NULL AND NOT `+questionHasReceiversSQL("x")+`
+		ORDER BY x.created_at ASC, x.id ASC`, issueID); err != nil {
+		return nil, err
+	}
+	if len(open) > 0 {
+		out.OpenQuestions = open
 	}
 	return &out, nil
 }
@@ -110,9 +153,15 @@ type DeclinedReportResult struct {
 	PageID string `json:"page_id"`
 }
 
+// ReportQuestionInput is the payload for a person writing to a report's sender from the issue.
+type ReportQuestionInput struct {
+	Body string `json:"body"`
+}
+
 // ReportAnswerInput is the payload for answering an open question on a report.
 type ReportAnswerInput struct {
-	Answer string `json:"answer"`
+	Answer     string `json:"answer"`
+	QuestionID string `json:"question_id,omitempty"`
 }
 
 type userReportRow struct {
@@ -390,13 +439,14 @@ func (s *Service) CreateReport(ctx context.Context, a Actor, in ReportInput) (Us
 			return err
 		}
 		out = UserReport{
-			Number:    number,
-			Code:      fmt.Sprintf("R-%d", number),
-			Kind:      in.Kind,
-			Title:     cleanTitle,
-			State:     "received",
-			CreatedAt: now,
-			UpdatedAt: now,
+			Number:        number,
+			Code:          fmt.Sprintf("R-%d", number),
+			Kind:          in.Kind,
+			Title:         cleanTitle,
+			State:         "received",
+			OpenQuestions: []ReportQuestion{},
+			CreatedAt:     now,
+			UpdatedAt:     now,
 		}
 		return nil
 	})
@@ -431,15 +481,15 @@ func loadUserReports(ctx context.Context, q *store.Q, ownerID string, onlyNumber
 	}
 	var rows []struct {
 		UserReport
+		IssueID        *string `db:"issue_id"`
 		DeclinedAt     *int64  `db:"declined_at"`
 		DeclineReason  *string `db:"decline_reason"`
 		IssueResolved  bool    `db:"issue_resolved"`
 		StatusCategory string  `db:"status_category"`
 		ReleaseVersion string  `db:"release_version"`
-		OpenQuestion   string  `db:"open_question"`
 	}
 	if err := q.Select(ctx, &rows, `SELECT r.number, r.kind, r.title, r.created_at, r.updated_at,
-		r.declined_at, r.decline_reason,
+		r.issue_id, r.declined_at, r.decline_reason,
 		(i.resolved_at IS NOT NULL) AS issue_resolved,
 		COALESCE(st.category, '') AS status_category,
 		COALESCE((
@@ -448,18 +498,7 @@ func loadUserReports(ctx context.Context, q *store.Q, ownerID string, onlyNumber
 			WHERE ir.issue_id = r.issue_id AND ir.kind = 'fixes' AND rel.state = 'released'
 			ORDER BY COALESCE(rel.released_at, 0) DESC, rel.id DESC
 			LIMIT 1
-		), '') AS release_version,
-		COALESCE((
-			SELECT x.body FROM questions x
-			WHERE x.issue_id = r.issue_id
-				AND x.kind = 'question'
-				AND x.state = 'open'
-				AND x.holds
-				AND x.to_user IS NULL
-				AND NOT `+questionHasReceiversSQL("x")+`
-			ORDER BY x.created_at DESC, x.id DESC
-			LIMIT 1
-		), '') AS open_question
+		), '') AS release_version
 		FROM reports r
 		LEFT JOIN issues i ON i.id = r.issue_id
 		LEFT JOIN statuses st ON st.id = i.status_id
@@ -468,11 +507,38 @@ func loadUserReports(ctx context.Context, q *store.Q, ownerID string, onlyNumber
 		LIMIT ?`, append(f.args, maxListedReports)...); err != nil {
 		return nil, err
 	}
+	var openIssueIDs []string
+	for _, row := range rows {
+		if !row.IssueResolved && row.IssueID != nil && *row.IssueID != "" {
+			openIssueIDs = append(openIssueIDs, *row.IssueID)
+		}
+	}
+	type openQRow struct {
+		IssueID   string `db:"issue_id"`
+		ID        string `db:"id"`
+		Body      string `db:"body"`
+		Holds     bool   `db:"holds"`
+		CreatedAt int64  `db:"created_at"`
+	}
+	questionsByIssue := make(map[string][]openQRow)
+	if len(openIssueIDs) > 0 {
+		var openRows []openQRow
+		if err := q.SelectIn(ctx, &openRows, `SELECT x.issue_id, x.id, x.body, x.holds, x.created_at
+			FROM questions x
+			WHERE x.issue_id IN (?) AND `+reportSenderQuestionWhereSQL("x")+`
+			ORDER BY x.created_at ASC, x.id ASC`, uniqueNonEmpty(openIssueIDs)); err != nil {
+			return nil, err
+		}
+		for _, qr := range openRows {
+			questionsByIssue[qr.IssueID] = append(questionsByIssue[qr.IssueID], qr)
+		}
+	}
 	out := make([]UserReport, len(rows))
 	for i, row := range rows {
 		r := row.UserReport
 		r.Code = fmt.Sprintf("R-%d", r.Number)
 		r.State = "received"
+		r.OpenQuestions = []ReportQuestion{}
 		switch {
 		case row.DeclinedAt != nil && row.IssueResolved:
 			r.State = "declined"
@@ -485,8 +551,21 @@ func loadUserReports(ctx context.Context, q *store.Q, ownerID string, onlyNumber
 		case row.StatusCategory == "in_progress":
 			r.State = "in_progress"
 		}
-		if !row.IssueResolved {
-			r.OpenQuestion = row.OpenQuestion
+		if !row.IssueResolved && row.IssueID != nil {
+			qRows := questionsByIssue[*row.IssueID]
+			if len(qRows) > 0 {
+				r.OpenQuestions = make([]ReportQuestion, len(qRows))
+				bestHolding := ""
+				bestAny := ""
+				for j, qr := range qRows {
+					r.OpenQuestions[j] = ReportQuestion{ID: qr.ID, Body: qr.Body, CreatedAt: qr.CreatedAt}
+					bestAny = qr.Body
+					if qr.Holds {
+						bestHolding = qr.Body
+					}
+				}
+				r.OpenQuestion = firstNonEmpty(bestHolding, bestAny)
+			}
 		}
 		out[i] = r
 	}
@@ -1018,9 +1097,65 @@ func (s *Service) DeclineReport(ctx context.Context, a Actor, ref string, in Dec
 	return out, err
 }
 
-// AnswerReport delivers the sender's answer to the open holding question on their
-// report without exposing the receiving project, issue, or workspace to the sender.
-func (s *Service) AnswerReport(ctx context.Context, a Actor, number int64, answer string) (UserReport, error) {
+// AskReportSender puts a non-holding question from a person with write access onto a
+// report issue and sends the sender the same report.question notice without revealing
+// who asked, the receiving project, or the issue key.
+func (s *Service) AskReportSender(ctx context.Context, a Actor, ref string, in ReportQuestionInput) (Question, error) {
+	if a.UserID == "" {
+		return Question{}, errSignIn
+	}
+	if a.outsideConfined() {
+		return Question{}, errOutsideScope
+	}
+	if a.Kind != "human" {
+		return Question{}, fail(http.StatusForbidden, "forbidden", "Only people ask the report sender this way. Agents use ask_question")
+	}
+	var x Question
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		is, acc, err := s.issue(ctx, q, a, ref, canWrite)
+		if err != nil {
+			return err
+		}
+		isReport, err := isReportIssue(ctx, q, is.ID)
+		if err != nil {
+			return err
+		}
+		if !isReport {
+			return fail(http.StatusConflict, "wrong_state", "This issue is not a report")
+		}
+		switch {
+		case is.ResolvedAt != nil:
+			return fail(http.StatusConflict, "wrong_state", "The issue is done")
+		case is.ArchivedAt != nil:
+			return fail(http.StatusConflict, "wrong_state", "The issue is archived. Take it out of the archive first")
+		}
+		issueID := is.ID
+		x = Question{
+			ID: store.NewID(), IssueID: &issueID, Kind: kindQuestion, AskedBy: &a.UserID,
+			Body: in.Body, Options: []string{}, State: "open",
+			ForPerson: false, WaitFor: waitForOne, Receivers: []QuestionReceiver{},
+			Holds: false, WaitsForAsker: false,
+			CreatedAt: s.clock().UnixMilli(), Texts: []QuestionText{},
+		}
+		if err := x.checkWith(true); err != nil {
+			return err
+		}
+		if err := insertQuestion(ctx, q, x); err != nil {
+			return err
+		}
+		if err := s.record(ctx, q, a, issueEvent(acc.Project, is.ID, "report.question_asked").changed("", nil, &x.ID)); err != nil {
+			return err
+		}
+		return s.notifyReportQuestion(ctx, q, is.ID, x)
+	})
+	return x, err
+}
+
+// AnswerReport delivers the sender's answer to an open question on their report
+// without exposing the receiving project, issue, or workspace to the sender.
+// Holding questions wake the assigned agent; non-holding questions from a person
+// notify that person in their inbox without touching the agent.
+func (s *Service) AnswerReport(ctx context.Context, a Actor, number int64, answer, questionID string) (UserReport, error) {
 	if a.UserID == "" {
 		return UserReport{}, errSignIn
 	}
@@ -1037,6 +1172,7 @@ func (s *Service) AnswerReport(ctx context.Context, a Actor, number int64, answe
 	if err != nil {
 		return UserReport{}, err
 	}
+	targetQID := strings.TrimSpace(questionID)
 	var out UserReport
 	issueCtx := withoutAction(withoutSubject(ctx))
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
@@ -1074,12 +1210,24 @@ func (s *Service) AnswerReport(ctx context.Context, a Actor, number int64, answe
 		if err := q.Lock(issueCtx, "issues", is.ID); err != nil {
 			return err
 		}
-		openQs, err := selectQuestions(issueCtx, q, `WHERE issue_id = ? AND kind = 'question' AND state = 'open' AND holds AND to_user IS NULL AND NOT `+questionHasReceiversSQL("questions")+` ORDER BY created_at DESC, id DESC LIMIT 1`, is.ID)
+		var openQs []Question
+		if targetQID != "" {
+			openQs, err = selectQuestions(issueCtx, q, `WHERE id = ? AND issue_id = ? AND `+reportSenderQuestionWhereSQL("questions")+` LIMIT 1`, targetQID, is.ID)
+		} else {
+			openQs, err = selectQuestions(issueCtx, q, `WHERE issue_id = ? AND `+reportSenderQuestionWhereSQL("questions")+` ORDER BY CASE WHEN holds THEN 0 ELSE 1 END, created_at DESC, id DESC`, is.ID)
+		}
 		if err != nil {
 			return err
 		}
 		if len(openQs) == 0 {
 			return fail(http.StatusConflict, "wrong_state", "This report has no open question")
+		}
+		if targetQID == "" && len(openQs) > 1 {
+			ids := make([]string, len(openQs))
+			for i, cand := range openQs {
+				ids[i] = cand.ID
+			}
+			return fail(http.StatusConflict, "several_questions", "This report has several open questions ("+strings.Join(ids, ", ")+"). Pass question_id")
 		}
 		x := openQs[0]
 		now := s.clock().UnixMilli()
@@ -1099,77 +1247,87 @@ func (s *Service) AnswerReport(ctx context.Context, a Actor, number int64, answe
 		if err := q.Exec(issueCtx, `UPDATE reports SET updated_at = ? WHERE id = ?`, now, r.ID); err != nil {
 			return err
 		}
-		if err := turnAgent(issueCtx, q, is.ID, agentWorking); err != nil {
-			return err
-		}
 		cmEv := issueEvent(p, is.ID, "comment.created").changed("", nil, &cmID)
 		cmEv.Ref, cmEv.BySystem = cmID, true
-		ansEv := issueEvent(p, is.ID, "agent.answered").changed("", nil, is.AssigneeID)
-		ansEv.Ref, ansEv.BySystem = cmID, true
-		if err := s.record(issueCtx, q, systemActor, cmEv, ansEv); err != nil {
-			return err
-		}
-		if is.AssigneeID != nil && p.AgentsRun && p.ArchivedAt == nil {
-			agentID, err := mainAgent(issueCtx, q, *is.AssigneeID)
-			if err != nil {
+		if x.Holds {
+			if err := turnAgent(issueCtx, q, is.ID, agentWorking); err != nil {
 				return err
 			}
-			setup, sErr := loadSetup(issueCtx, q, agentID)
-			if sErr != nil && !store.NotFound(sErr) {
-				return sErr
+			ansEv := issueEvent(p, is.ID, "agent.answered").changed("", nil, is.AssigneeID)
+			ansEv.Ref, ansEv.BySystem = cmID, true
+			if err := s.record(issueCtx, q, systemActor, cmEv, ansEv); err != nil {
+				return err
 			}
-			if sErr == nil && setup.Enabled && setup.RunnerID != nil && setup.Wakes.allows("answered") {
-				var open []AgentJob
-				if err := q.Select(issueCtx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, agentID, is.ID); err != nil {
+			if is.AssigneeID != nil && p.AgentsRun && p.ArchivedAt == nil {
+				agentID, err := mainAgent(issueCtx, q, *is.AssigneeID)
+				if err != nil {
 					return err
 				}
-				if len(open) > 0 {
-					if err := q.Insert(issueCtx, "agent_job_inputs", "id, job_id, kind, event_id, body, outside, outside_job, created_at",
-						store.NewID(), open[0].ID, "answered", nil, fenced, true, true, now); err != nil {
+				setup, sErr := loadSetup(issueCtx, q, agentID)
+				if sErr != nil && !store.NotFound(sErr) {
+					return sErr
+				}
+				if sErr == nil && setup.Enabled && setup.RunnerID != nil && setup.Wakes.allows("answered") {
+					var open []AgentJob
+					if err := q.Select(issueCtx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, agentID, is.ID); err != nil {
 						return err
 					}
-					if err := s.publishJob(issueCtx, q, open[0].ID, is.ID, p.ID, "job.changed", nil); err != nil {
-						return err
-					}
-					if open[0].State == jobQueued && open[0].HandedAt == nil && open[0].Detail == waitBlocker {
-						if err := s.refreshJobWait(issueCtx, q, is.ID); err != nil {
+					if len(open) > 0 {
+						if err := q.Insert(issueCtx, "agent_job_inputs", "id, job_id, kind, event_id, body, outside, outside_job, created_at",
+							store.NewID(), open[0].ID, "answered", nil, fenced, true, true, now); err != nil {
 							return err
 						}
+						if err := s.publishJob(issueCtx, q, open[0].ID, is.ID, p.ID, "job.changed", nil); err != nil {
+							return err
+						}
+						if open[0].State == jobQueued && open[0].HandedAt == nil && open[0].Detail == waitBlocker {
+							if err := s.refreshJobWait(issueCtx, q, is.ID); err != nil {
+								return err
+							}
+						} else {
+							s.wakeRunners(q, deref(open[0].RunnerID))
+						}
 					} else {
-						s.wakeRunners(q, deref(open[0].RunnerID))
-					}
-				} else {
-					owner, oErr := agentOwner(issueCtx, q, agentID)
-					var runnerOwner string
-					if oErr == nil && owner != "" {
-						oErr = q.Get(issueCtx, &runnerOwner, `SELECT user_id FROM runners WHERE id = ?`, *setup.RunnerID)
-					}
-					if oErr != nil && !store.NotFound(oErr) {
-						return oErr
-					}
-					if oErr == nil && runnerOwner == owner {
-						if lvl, lErr := agentProjectLevel(issueCtx, q, agentID, p.ID); lErr == nil && lvl >= canWrite {
-							jobID := store.NewID()
-							waitDetail, wErr := jobWaitReasonFor(issueCtx, q, jobID, is.ID, is.StatusID, agentID, "answered", isNoBlockerWaitReason("answered"))
-							if wErr != nil {
-								return wErr
-							}
-							if err := q.Insert(issueCtx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, outside_issue, created_at",
-								jobID, agentID, is.ID, p.ID, setup.RunnerID, setup.Program, "answered", jobQueued, 0, waitDetail, true, now); err != nil {
-								return err
-							}
-							if err := s.setIssueJobState(issueCtx, q, is.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet, agentWorking); err != nil {
-								return err
-							}
-							if err := s.publishJob(issueCtx, q, jobID, is.ID, p.ID, "job.changed", nil); err != nil {
-								return err
-							}
-							if waitDetail == "" {
-								s.wakeRunners(q, deref(setup.RunnerID))
+						owner, oErr := agentOwner(issueCtx, q, agentID)
+						var runnerOwner string
+						if oErr == nil && owner != "" {
+							oErr = q.Get(issueCtx, &runnerOwner, `SELECT user_id FROM runners WHERE id = ?`, *setup.RunnerID)
+						}
+						if oErr != nil && !store.NotFound(oErr) {
+							return oErr
+						}
+						if oErr == nil && runnerOwner == owner {
+							if lvl, lErr := agentProjectLevel(issueCtx, q, agentID, p.ID); lErr == nil && lvl >= canWrite {
+								jobID := store.NewID()
+								waitDetail, wErr := jobWaitReasonFor(issueCtx, q, jobID, is.ID, is.StatusID, agentID, "answered", isNoBlockerWaitReason("answered"))
+								if wErr != nil {
+									return wErr
+								}
+								if err := q.Insert(issueCtx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, outside_issue, created_at",
+									jobID, agentID, is.ID, p.ID, setup.RunnerID, setup.Program, "answered", jobQueued, 0, waitDetail, true, now); err != nil {
+									return err
+								}
+								if err := s.setIssueJobState(issueCtx, q, is.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet, agentWorking); err != nil {
+									return err
+								}
+								if err := s.publishJob(issueCtx, q, jobID, is.ID, p.ID, "job.changed", nil); err != nil {
+									return err
+								}
+								if waitDetail == "" {
+									s.wakeRunners(q, deref(setup.RunnerID))
+								}
 							}
 						}
 					}
 				}
+			}
+		} else {
+			asker := uniqueNonEmpty([]string{deref(x.AskedBy)})
+			cmEv.Skip = asker
+			qAnsEv := issueEvent(p, is.ID, "question.answered").changed("report_sender", nil, &x.ID)
+			qAnsEv.Ref, qAnsEv.BySystem, qAnsEv.Tell = cmID, true, asker
+			if err := s.record(issueCtx, q, systemActor, cmEv, qAnsEv); err != nil {
+				return err
 			}
 		}
 		list, err := loadUserReports(ctx, q, ownerID, number)
