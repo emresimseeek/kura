@@ -1561,6 +1561,7 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 			}
 			x.WaitsForAsker = nextWaits
 			x.Texts = append(x.Texts, qt)
+			x.AddedText = &qt
 			if x.Holds && x.IssueID != nil && !x.WaitsForAsker {
 				if err := turnAgent(ctx, q, *x.IssueID, agentWaiting); err != nil {
 					return err

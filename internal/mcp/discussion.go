@@ -160,12 +160,25 @@ func (c *call) addComment(ctx context.Context, issueID, pageID, body, replyTo st
 	if err != nil {
 		return nil, err
 	}
-	author := map[string]string{c.a.UserID: c.a.Name}
-	roles := map[string]string{}
-	if c.a.Kind == "agent" {
-		roles[c.a.UserID] = "agent"
+	return writtenCommentView(m), nil
+}
+
+type writtenComment struct {
+	ID         string `json:"id"`
+	ParentID   string `json:"reply_to,omitempty"`
+	CreatedAt  string `json:"created_at"`
+	EditedAt   string `json:"edited_at,omitempty"`
+	ResolvedAt string `json:"resolved_at,omitempty"`
+}
+
+func writtenCommentView(m service.Comment) writtenComment {
+	return writtenComment{
+		ID:         m.ID,
+		ParentID:   deref(m.ParentID),
+		CreatedAt:  at(m.CreatedAt),
+		EditedAt:   atPtr(m.EditedAt),
+		ResolvedAt: atPtr(m.ResolvedAt),
 	}
-	return commentView(author, roles, m), nil
 }
 
 type activity struct {
@@ -404,15 +417,7 @@ func (t *toolset) discussion() {
 			if err != nil {
 				return nil, err
 			}
-			author := map[string]string{}
-			roles := map[string]string{}
-			if deref(m.AuthorID) == c.a.UserID {
-				author[c.a.UserID] = c.a.Name
-				if c.a.Kind == "agent" {
-					roles[c.a.UserID] = "agent"
-				}
-			}
-			return commentView(author, roles, m), nil
+			return writtenCommentView(m), nil
 		})
 
 	type remove struct {
@@ -512,7 +517,9 @@ func (t *toolset) discussion() {
 			if err != nil {
 				return nil, err
 			}
-			return timeView(map[string]string{c.a.UserID: c.a.Name}, e), nil
+			v := timeView(map[string]string{c.a.UserID: c.a.Name}, e)
+			v.Note = ""
+			return v, nil
 		})
 	type respent struct {
 		EntryID   string   `json:"time_entry_id" jsonschema:"entry ID"`
@@ -542,7 +549,9 @@ func (t *toolset) discussion() {
 			if deref(e.UserID) == c.a.UserID {
 				user[c.a.UserID] = c.a.Name
 			}
-			return timeView(user, e), nil
+			v := timeView(user, e)
+			v.Note = ""
+			return v, nil
 		})
 	add(t, "list_task_time_entries", reads, "Time logged on a task.",
 		func(ctx context.Context, c *call, ref TaskRef) (any, error) {

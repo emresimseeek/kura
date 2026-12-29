@@ -127,6 +127,7 @@ func (s *Service) NoteOnQuestion(ctx context.Context, a Actor, id, words string)
 			return err
 		}
 		x.Texts = append(x.Texts, qt)
+		x.AddedText = &qt
 		if err := s.record(ctx, q, a, Event{
 			WorkspaceID: p.WorkspaceID, ProjectID: &p.ID, IssueID: x.IssueID,
 			Kind: "question.noted", OldValue: optional(other), NewValue: &x.ID,

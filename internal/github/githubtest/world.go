@@ -405,16 +405,20 @@ type checkRun struct {
 }
 
 type workflowRun struct {
-	id         int64
-	workflowID int64
-	suiteID    int64
-	name       string
-	event      string
-	headBranch string
-	headSHA    string
-	status     string
-	conclusion string
-	url        string
+	id           int64
+	workflowID   int64
+	suiteID      int64
+	name         string
+	event        string
+	headBranch   string
+	headSHA      string
+	status       string
+	conclusion   string
+	url          string
+	runNumber    int64
+	runAttempt   int
+	createdAt    time.Time
+	runStartedAt time.Time
 }
 
 type tagObject struct {
@@ -962,6 +966,18 @@ func (r *Repo) AddCheckRun(suiteID int64, name, status, conclusion, rawURL strin
 	return id
 }
 
+// SetCheckSuiteApp changes the app slug reported for an existing check suite.
+func (r *Repo) SetCheckSuiteApp(suiteID int64, appSlug string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	for _, s := range r.checkSuites {
+		if s.id == suiteID {
+			s.appSlug = appSlug
+			return
+		}
+	}
+}
+
 // AddWorkflowRun adds a GitHub Actions workflow run linked to suiteID.
 func (r *Repo) AddWorkflowRun(suiteID int64, headSHA, status, conclusion string) int64 {
 	r.f.mu.Lock()
@@ -972,6 +988,74 @@ func (r *Repo) AddWorkflowRun(suiteID int64, headSHA, status, conclusion string)
 		status: status, conclusion: conclusion, url: fmt.Sprintf("%s/actions/runs/%d", github.RepoURL(r.name), id),
 	})
 	return id
+}
+
+// AddWorkflowRunFor adds a GitHub Actions workflow run with workflow identity,
+// event, branch, run number, attempt, and timestamps matching GitHub's REST API.
+func (r *Repo) AddWorkflowRunFor(suiteID, workflowID int64, name, event, headBranch, headSHA, status, conclusion string) int64 {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	id := r.f.id()
+	var runNumber int64
+	if workflowID > 0 {
+		for _, wr := range r.workflowRuns {
+			if wr.workflowID == workflowID {
+				runNumber++
+			}
+		}
+		runNumber++
+	}
+	now := r.f.tick()
+	started := now
+	if status == "queued" {
+		started = time.Time{}
+	}
+	if name == "" {
+		name = "CI"
+	}
+	r.workflowRuns = append(r.workflowRuns, &workflowRun{
+		id: id, workflowID: workflowID, suiteID: suiteID, name: name, event: event, headBranch: headBranch,
+		headSHA: headSHA, status: status, conclusion: conclusion,
+		url:          fmt.Sprintf("%s/actions/runs/%d", github.RepoURL(r.name), id),
+		runNumber:    runNumber,
+		runAttempt:   1,
+		createdAt:    now,
+		runStartedAt: started,
+	})
+	return id
+}
+
+// RerunWorkflowRun updates an existing workflow run in place as GitHub Actions
+// does on a re-run: keeping id, check_suite_id, run_number, and created_at while
+// incrementing run_attempt and advancing run_started_at.
+func (r *Repo) RerunWorkflowRun(runID int64, status, conclusion string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	for _, wr := range r.workflowRuns {
+		if wr.id == runID {
+			if wr.runAttempt < 1 {
+				wr.runAttempt = 1
+			}
+			wr.runAttempt++
+			wr.status = status
+			wr.conclusion = conclusion
+			wr.runStartedAt = r.f.tick()
+			return
+		}
+	}
+}
+
+// SetWorkflowRunTimes sets created_at and run_started_at for an existing workflow run.
+func (r *Repo) SetWorkflowRunTimes(runID int64, createdAt, runStartedAt time.Time) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	for _, wr := range r.workflowRuns {
+		if wr.id == runID {
+			wr.createdAt = createdAt
+			wr.runStartedAt = runStartedAt
+			return
+		}
+	}
 }
 
 // AddWorkflowJob adds a job with plain-text log content to runID.

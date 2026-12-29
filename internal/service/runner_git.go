@@ -2053,9 +2053,6 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		}
 		var failedSuites []failedSuite
 		var suppressedDefault []string
-		anyPending := false
-		anyFailed := false
-		anyInconclusive := false
 		seenErr := false
 		for _, suite := range suites {
 			if suite.HeadSHA != "" && suite.HeadSHA != pr.Head {
@@ -2065,18 +2062,9 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			if suite.LatestCheckRunsCount == 0 {
 				continue
 			}
-			if suite.Status != "completed" {
-				anyPending = true
+			if suite.Status != "completed" || !isFailureConclusion(suite.Conclusion) {
 				continue
 			}
-			if !isFailureConclusion(suite.Conclusion) {
-				// Completed suites such as cancelled or stale are neither green nor failed and never appear as running.
-				if !isGreenConclusion(suite.Conclusion) {
-					anyInconclusive = true
-				}
-				continue
-			}
-			anyFailed = true
 			if defaultOK && len(defaultFailed) > 0 {
 				sameNames, hasPROnly := s.partitionSuiteFailures(ctx, v, suite.ID, defaultFailed)
 				if len(sameNames) > 0 && !hasPROnly {
@@ -2107,6 +2095,14 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		if seenErr {
 			continue
 		}
+		hasAnyChecks, anyPending, anyFailed, anyInconclusive, _, runsErr := s.evaluatePullChecks(ctx, v.client, v.repo, pr.Head, suites, suitesOK, &accountMissing, &accountPermsURL)
+		if github.KindOf(runsErr) == github.Limited || github.KindOf(runsErr) == github.SignIn || github.KindOf(runsErr) == github.NoAccess {
+			return runsErr
+		}
+		if runsErr != nil {
+			s.Log.Warn("reading workflow runs for canceled check suite failed", "repo", v.repo.Name, "pr", c.Number, "err", runsErr)
+			suitesOK = false
+		}
 		slices.Sort(suppressedDefault)
 		defaultRedOnly := len(suppressedDefault) > 0 && len(failedSuites) == 0 && !anyPending && !hasConflict
 		behind := false
@@ -2118,10 +2114,6 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			}
 		}
 		nowMs := s.clock().UnixMilli()
-		hasAnyChecks, csPending, csFailed, csInconclusive := s.inspectPullChecks(ctx, v.client, v.repo.Name, pr.Head, suites, suitesOK)
-		anyPending = anyPending || csPending
-		anyFailed = anyFailed || csFailed
-		anyInconclusive = anyInconclusive || csInconclusive
 		ap, hasAP, apErr := s.syncAgentPullHead(ctx, v.repo.ID, c.Number, c.IssueID, c.Branch, pr.NodeID, pr.Head, nowMs)
 		if apErr != nil {
 			s.Log.Warn("syncing agent pull metadata failed", "repo", v.repo.Name, "pr", c.Number, "err", apErr)
@@ -2268,10 +2260,8 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 				if _, forward, rErr := s.nextReviewStatus(ctx, q, p, is); rErr != nil {
 					return rErr
 				} else if forward {
-					var already bool
-					if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM agent_pr_events
-						WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND event_key = 'review')`,
-						v.repo.ID, c.Number, pr.Head); err != nil {
+					already, err := reviewEventUsed(ctx, q, is.ID, v.repo.ID, c.Number, pr.Head, "review")
+					if err != nil {
 						return err
 					}
 					if !already && revErr == nil && rev.Verdict == "changes" {
@@ -2823,11 +2813,12 @@ func (s *Service) moveIssueToReviewOnce(ctx context.Context, q *store.Q, p Proje
 	if revErr == nil && rev.Verdict == "changes" && ((rev.HeadSHA != "" && rev.HeadSHA == headSHA) || (skipChangesReviewID != "" && rev.ID == skipChangesReviewID)) {
 		return nil
 	}
+	if already, err := reviewEventUsed(ctx, q, is.ID, repoID, prNumber, headSHA, "review"); err != nil || already {
+		return err
+	}
 	now := s.clock().UnixMilli()
-	n, err := q.ExecN(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, created_at)
-		VALUES (?, ?, ?, ?, 'review', 'review', ?) ON CONFLICT (repo_id, pr_number, head_sha, kind, event_key) DO NOTHING`,
-		is.ID, repoID, prNumber, headSHA, now)
-	if err != nil || n == 0 {
+	claimed, err := claimReviewEvent(ctx, q, is.ID, repoID, prNumber, headSHA, "review", now)
+	if err != nil || !claimed {
 		return err
 	}
 	a := systemActor
@@ -2836,6 +2827,16 @@ func (s *Service) moveIssueToReviewOnce(ctx context.Context, q *store.Q, p Proje
 		if _, ok := err.(*Error); ok {
 			return nil
 		}
+		return err
+	}
+	var jobID string
+	if err := q.Get(ctx, &jobID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND reason = ? AND created_at >= ? ORDER BY created_at DESC, id DESC LIMIT 1`,
+		is.ID, jobReasonReview, now); err == nil && jobID != "" {
+		if err := q.Exec(ctx, `UPDATE agent_pr_events SET job_id = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND event_key = 'review'`,
+			jobID, repoID, prNumber, headSHA); err != nil {
+			return err
+		}
+	} else if err != nil && !store.NotFound(err) {
 		return err
 	}
 	return nil

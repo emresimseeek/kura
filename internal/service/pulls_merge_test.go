@@ -1977,3 +1977,235 @@ func TestPreviousIssueActorNoteSkipsMerge(t *testing.T) {
 		}
 	})
 }
+
+func TestSupersededCancelledSuites(t *testing.T) {
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const otherSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	t0 := "2026-12-29T10:00:00Z"
+	t1 := "2026-12-29T10:01:00Z"
+	t2 := "2026-12-29T10:02:00Z"
+	t3 := "2026-12-29T10:03:00Z"
+
+	suite := func(id int64, appSlug, status, conclusion string) github.CheckSuite {
+		return github.CheckSuite{
+			ID:                   id,
+			HeadSHA:              sha,
+			Status:               status,
+			Conclusion:           conclusion,
+			LatestCheckRunsCount: 1,
+			App: &struct {
+				Slug string `json:"slug"`
+			}{Slug: appSlug},
+		}
+	}
+	run := func(id, wfID, suiteID int64, event, branch, headSHA, status, conclusion string, num int64, attempt int, created, started string) github.WorkflowRun {
+		return github.WorkflowRun{
+			ID:           id,
+			WorkflowID:   wfID,
+			Name:         "Guard",
+			Event:        event,
+			HeadBranch:   branch,
+			CheckSuiteID: suiteID,
+			HeadSHA:      headSHA,
+			Status:       status,
+			Conclusion:   conclusion,
+			RunNumber:    num,
+			RunAttempt:   attempt,
+			CreatedAt:    created,
+			RunStartedAt: started,
+		}
+	}
+
+	cases := []struct {
+		name   string
+		suites []github.CheckSuite
+		runs   []github.WorkflowRun
+		want   map[int64]bool
+	}{
+		{
+			name: "newer passing run of same workflow covers canceled suites",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "cancelled"),
+				suite(3, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "cancelled", 2, 1, t1, t1),
+				run(12, 42, 3, "pull_request", "feat", sha, "completed", "success", 3, 1, t2, t2),
+			},
+			want: map[int64]bool{1: true, 2: true},
+		},
+		{
+			name: "same-second timestamps fall back to run number",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 5, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 6, 1, t0, t0),
+			},
+			want: map[int64]bool{1: true},
+		},
+		{
+			name: "older passing run does not cover newer canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "success"),
+				suite(2, "github-actions", "completed", "cancelled"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "success", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "cancelled", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "rerun of older run canceled after passing run stays uncovered",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 2, t0, t3),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "different workflow id with same app and name never covers canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 99, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "missing workflow id never covers canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 0, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 0, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "different event never covers canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "push", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "different head branch never covers canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "push", "v2.5.8", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "push", "main", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "newer queued run with empty run_started_at prevents coverage",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+				suite(3, "github-actions", "queued", ""),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+				run(12, 42, 3, "pull_request", "feat", sha, "queued", "", 3, 1, t2, ""),
+			},
+		},
+		{
+			name: "newer failed run prevents coverage even with passing run between",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+				suite(3, "github-actions", "completed", "failure"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+				run(12, 42, 3, "pull_request", "feat", sha, "completed", "failure", 3, 1, t2, t2),
+			},
+		},
+		{
+			name: "non-actions canceled suite is never covered",
+			suites: []github.CheckSuite{
+				suite(1, "other-ci", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "green run on another commit never covers canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", otherSHA, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "green run whose check suite is empty or missing never covers canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				{
+					ID:                   2,
+					HeadSHA:              sha,
+					Status:               "completed",
+					Conclusion:           "success",
+					LatestCheckRunsCount: 0,
+					App: &struct {
+						Slug string `json:"slug"`
+					}{Slug: "github-actions"},
+				},
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "canceled suite whose workflow run is failing is never covered",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "failure", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := supersededCancelledSuites(sha, tc.suites, tc.runs)
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+			for id := range tc.want {
+				if !got[id] {
+					t.Fatalf("expected suite %d to be superseded, got %v", id, got)
+				}
+			}
+		})
+	}
+}

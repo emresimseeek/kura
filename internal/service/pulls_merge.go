@@ -180,16 +180,21 @@ type commitCI struct {
 	buildState      string
 }
 
-func (s *Service) inspectCommitCI(ctx context.Context, client *github.Client, repoName, headSHA string) commitCI {
+func (s *Service) inspectCommitCI(ctx context.Context, client *github.Client, repo gitRepo, headSHA string) commitCI {
 	ci := commitCI{suitesOK: true, statusOK: true, buildOK: true}
-	suites, err := client.CheckSuites(ctx, repoName, headSHA)
+	suites, err := client.CheckSuites(ctx, repo.Name, headSHA)
 	if err != nil {
 		ci.suitesOK = false
 	}
-	ci.hasAny, ci.anyPending, ci.anyFailed, ci.anyInconclusive, ci.statusOK = s.inspectPullChecksWithOK(ctx, client, repoName, headSHA, suites, ci.suitesOK)
+	var runsErr error
+	ci.hasAny, ci.anyPending, ci.anyFailed, ci.anyInconclusive, ci.statusOK, runsErr = s.evaluatePullChecks(ctx, client, repo, headSHA, suites, ci.suitesOK, nil, nil)
+	if runsErr != nil {
+		ci.suitesOK = false
+		ci.statusOK = false
+	}
 	buildPassed := false
 	if client.HasBuilds() {
-		builds, bErr := client.Builds(ctx, repoName, []string{headSHA})
+		builds, bErr := client.Builds(ctx, repo.Name, []string{headSHA})
 		if bErr != nil {
 			ci.buildOK = false
 		} else {
@@ -201,14 +206,194 @@ func (s *Service) inspectCommitCI(ctx context.Context, client *github.Client, re
 	return ci
 }
 
-func (s *Service) checkCommitCIGreen(ctx context.Context, client *github.Client, repoName, headSHA string) (hasAnyChecks, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK bool) {
-	ci := s.inspectCommitCI(ctx, client, repoName, headSHA)
+func (s *Service) checkCommitCIGreen(ctx context.Context, client *github.Client, repo gitRepo, headSHA string) (hasAnyChecks, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK bool) {
+	ci := s.inspectCommitCI(ctx, client, repo, headSHA)
 	return ci.hasAny, ci.anyPending, ci.anyFailed, ci.anyInconclusive, ci.isGreen, ci.suitesOK
 }
 
-func (s *Service) inspectPullChecksWithOK(ctx context.Context, client *github.Client, repoName, headSHA string, suites []github.CheckSuite, suitesOK bool) (hasAnyChecks, anyPending, anyFailed, anyInconclusive, statusOK bool) {
+func isCancelledConclusion(conclusion string) bool {
+	return strings.EqualFold(conclusion, "cancelled")
+}
+
+func isGitHubActionsSuite(suite github.CheckSuite) bool {
+	return suite.App != nil && strings.EqualFold(suite.App.Slug, "github-actions")
+}
+
+type workflowRunGroupKey struct {
+	workflowID int64
+	event      string
+	headBranch string
+}
+
+func effectiveWorkflowRunTime(wr github.WorkflowRun) (time.Time, bool) {
+	var best time.Time
+	var ok bool
+	for _, raw := range []string{wr.RunStartedAt, wr.CreatedAt} {
+		if raw == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			continue
+		}
+		if !ok || t.After(best) {
+			best = t
+			ok = true
+		}
+	}
+	return best, ok
+}
+
+func workflowRunAfter(a, b github.WorkflowRun) bool {
+	at, aOK := effectiveWorkflowRunTime(a)
+	bt, bOK := effectiveWorkflowRunTime(b)
+	if aOK && bOK && !at.Equal(bt) {
+		return at.After(bt)
+	}
+	if a.RunNumber > 0 && b.RunNumber > 0 && a.RunNumber != b.RunNumber {
+		return a.RunNumber > b.RunNumber
+	}
+	return a.ID > b.ID
+}
+
+// supersededCancelledSuites returns the GitHub Actions check suite IDs whose
+// canceled run(s) are covered by a newer completed green run of the same
+// workflow, event, and head branch on headSHA.
+func supersededCancelledSuites(headSHA string, suites []github.CheckSuite, runs []github.WorkflowRun) map[int64]bool {
+	if len(runs) == 0 {
+		return nil
+	}
+	suiteByID := make(map[int64]github.CheckSuite, len(suites))
+	for _, suite := range suites {
+		if suite.HeadSHA != "" && suite.HeadSHA != headSHA {
+			continue
+		}
+		suiteByID[suite.ID] = suite
+	}
+	bySuite := map[int64][]github.WorkflowRun{}
+	latestByGroup := map[workflowRunGroupKey]github.WorkflowRun{}
+	for _, wr := range runs {
+		if wr.HeadSHA != headSHA {
+			continue
+		}
+		if wr.CheckSuiteID > 0 {
+			bySuite[wr.CheckSuiteID] = append(bySuite[wr.CheckSuiteID], wr)
+		}
+		if wr.WorkflowID <= 0 {
+			continue
+		}
+		k := workflowRunGroupKey{workflowID: wr.WorkflowID, event: wr.Event, headBranch: wr.HeadBranch}
+		if prev, ok := latestByGroup[k]; !ok || workflowRunAfter(wr, prev) {
+			latestByGroup[k] = wr
+		}
+	}
+	var superseded map[int64]bool
+	for _, suite := range suites {
+		if suite.HeadSHA != "" && suite.HeadSHA != headSHA {
+			continue
+		}
+		if suite.LatestCheckRunsCount == 0 || suite.Status != "completed" || !isCancelledConclusion(suite.Conclusion) {
+			continue
+		}
+		if !isGitHubActionsSuite(suite) {
+			continue
+		}
+		suiteRuns := bySuite[suite.ID]
+		if len(suiteRuns) == 0 {
+			continue
+		}
+		covered := true
+		for _, wr := range suiteRuns {
+			if wr.WorkflowID <= 0 || wr.Status != "completed" || !isCancelledConclusion(wr.Conclusion) {
+				covered = false
+				break
+			}
+			k := workflowRunGroupKey{workflowID: wr.WorkflowID, event: wr.Event, headBranch: wr.HeadBranch}
+			latest, ok := latestByGroup[k]
+			if !ok || latest.ID == wr.ID || latest.CheckSuiteID == suite.ID || !workflowRunAfter(latest, wr) {
+				covered = false
+				break
+			}
+			if latest.Status != "completed" || !isGreenConclusion(latest.Conclusion) {
+				covered = false
+				break
+			}
+			latestSuite, ok := suiteByID[latest.CheckSuiteID]
+			if !ok || latestSuite.LatestCheckRunsCount == 0 || latestSuite.Status != "completed" || !isGreenConclusion(latestSuite.Conclusion) {
+				covered = false
+				break
+			}
+		}
+		if covered {
+			if superseded == nil {
+				superseded = map[int64]bool{}
+			}
+			superseded[suite.ID] = true
+		}
+	}
+	return superseded
+}
+
+func (s *Service) workflowRunsForCanceledSuites(ctx context.Context, repo gitRepo, headSHA string, accountMissing *[]string, accountPermsURL **string) ([]github.WorkflowRun, bool, error) {
+	if repo.AccountID == nil {
+		return nil, true, nil
+	}
+	if accountMissing != nil && len(filterMissingPerms(*accountMissing, map[string]string{"actions": "read"})) > 0 {
+		return nil, true, nil
+	}
+	ga, err := gitAccount(ctx, s.DB.Q(), *repo.AccountID)
+	if store.NotFound(err) {
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if ga.Kind != "app" || ga.InstallationID == nil || ga.State == "paused" {
+		return nil, true, nil
+	}
+	if accountMissing == nil && len(filterMissingPerms(ga.MissingPermissions, map[string]string{"actions": "read"})) > 0 {
+		return nil, true, nil
+	}
+	app, err := s.gitApp(ctx, ga.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	tok, tokErr := app.RepoToken(ctx, *ga.InstallationID, repo.ExternalID, map[string]string{"actions": "read"})
+	if tokErr != nil {
+		if kind := github.KindOf(tokErr); kind == github.Refused || kind == github.NoAccess {
+			if inst, instErr := app.Installation(ctx, *ga.InstallationID); instErr == nil && len(inst.Permissions) > 0 {
+				missing := github.MissingPermissions(inst.Permissions, github.Permissions)
+				if len(filterMissingPerms(missing, map[string]string{"actions": "read"})) > 0 {
+					u := new(firstNonEmpty(inst.URL, github.InstallationURL(inst.Account, *ga.InstallationID)))
+					_ = s.recordMissingPermissions(ctx, ga.ID, missing, u)
+					if accountMissing != nil {
+						*accountMissing = missing
+					}
+					if accountPermsURL != nil {
+						*accountPermsURL = u
+					}
+					return nil, true, nil
+				}
+			}
+		}
+		return nil, false, tokErr
+	}
+	actionsClient := s.github().Token(tok.Token)
+	runs, err := actionsClient.WorkflowRunsForSHA(ctx, repo.Name, headSHA)
+	if err != nil {
+		if kind := github.KindOf(err); kind == github.Refused || kind == github.NoAccess {
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+	return runs, true, nil
+}
+
+func (s *Service) evaluatePullChecks(ctx context.Context, client *github.Client, repo gitRepo, headSHA string, suites []github.CheckSuite, suitesOK bool, accountMissing *[]string, accountPermsURL **string) (hasAnyChecks, anyPending, anyFailed, anyInconclusive, statusOK bool, runsErr error) {
 	statusOK = true
 	nonEmptySuites := 0
+	nonCancelledInconclusive := false
+	var canceledActionsSuites []github.CheckSuite
 	for _, suite := range suites {
 		if suite.HeadSHA != "" && suite.HeadSHA != headSHA {
 			continue
@@ -224,35 +409,52 @@ func (s *Service) inspectPullChecksWithOK(ctx context.Context, client *github.Cl
 		if isFailureConclusion(suite.Conclusion) {
 			anyFailed = true
 		} else if !isGreenConclusion(suite.Conclusion) {
+			if isCancelledConclusion(suite.Conclusion) && isGitHubActionsSuite(suite) {
+				canceledActionsSuites = append(canceledActionsSuites, suite)
+			} else {
+				nonCancelledInconclusive = true
+				anyInconclusive = true
+			}
+		}
+	}
+	if len(canceledActionsSuites) > 0 {
+		if anyFailed || nonCancelledInconclusive {
 			anyInconclusive = true
+		} else {
+			runs, ok, err := s.workflowRunsForCanceledSuites(ctx, repo, headSHA, accountMissing, accountPermsURL)
+			if !ok || err != nil {
+				return true, anyPending, anyFailed, true, false, err
+			}
+			superseded := supersededCancelledSuites(headSHA, suites, runs)
+			for _, suite := range canceledActionsSuites {
+				if !superseded[suite.ID] {
+					anyInconclusive = true
+					break
+				}
+			}
 		}
 	}
 	if nonEmptySuites > 0 {
-		return true, anyPending, anyFailed, anyInconclusive, true
+		return true, anyPending, anyFailed, anyInconclusive, true, nil
 	}
 	if !suitesOK {
-		return false, false, false, false, true
+		return false, false, false, false, true, nil
 	}
-	cs, err := client.CommitStatus(ctx, repoName, headSHA)
+	cs, err := client.CommitStatus(ctx, repo.Name, headSHA)
 	if err != nil {
-		return false, false, false, true, false
+		return false, false, false, true, false, nil
 	}
 	if cs.TotalCount > 0 {
 		switch strings.ToLower(cs.State) {
 		case "success":
-			return true, false, false, false, true
+			return true, false, false, false, true, nil
 		case "failure", "error":
-			return true, false, true, false, true
+			return true, false, true, false, true, nil
 		default:
-			return true, true, false, false, true
+			return true, true, false, false, true, nil
 		}
 	}
-	return false, false, false, false, true
-}
-
-func (s *Service) inspectPullChecks(ctx context.Context, client *github.Client, repoName, headSHA string, suites []github.CheckSuite, suitesOK bool) (hasAnyChecks, anyPending, anyFailed, anyInconclusive bool) {
-	hasAnyChecks, anyPending, anyFailed, anyInconclusive, _ = s.inspectPullChecksWithOK(ctx, client, repoName, headSHA, suites, suitesOK)
-	return hasAnyChecks, anyPending, anyFailed, anyInconclusive
+	return false, false, false, false, true, nil
 }
 
 func (s *Service) promoteDraftIfReady(ctx context.Context, v *gitVisit, ap agentPullRow, pr *github.PullDetail, hasAnyChecks, isGreen, checksKnown, hasOpenQuestion bool, now int64) (noChecksExpired bool, err error) {
@@ -319,10 +521,11 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 	}
 	now := s.clock().UnixMilli()
 	eventKey := "requeue:" + headSHA
-	n, err := q.ExecN(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, created_at)
-		VALUES (?, ?, ?, ?, 'review', ?, ?) ON CONFLICT (repo_id, pr_number, head_sha, kind, event_key) DO NOTHING`,
-		is.ID, repoID, prNumber, headSHA, eventKey, now)
-	if err != nil || n == 0 {
+	if already, err := reviewEventUsed(ctx, q, is.ID, repoID, prNumber, headSHA, eventKey); err != nil || already {
+		return err
+	}
+	claimed, err := claimReviewEvent(ctx, q, is.ID, repoID, prNumber, headSHA, eventKey, now)
+	if err != nil || !claimed {
 		return err
 	}
 	reviewerMain, err := mainAgent(ctx, q, *p.AgentsReviewerID)
@@ -352,8 +555,7 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return err
 	}
 	if rounds >= p.AgentsReviewRounds {
-		detail := fmt.Sprintf("Review limit reached (%d/%d rounds); waiting for a person", rounds, p.AgentsReviewRounds)
-		return s.waitForReviewPerson(ctx, q, p, is, authorMain, detail)
+		return s.waitForReviewPerson(ctx, q, p, is, authorMain, reviewLimitMessage(rounds, p.AgentsReviewRounds))
 	}
 	var reviewer struct {
 		ID         string `db:"id"`
@@ -408,6 +610,10 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		if store.Conflict(err) {
 			return nil
 		}
+		return err
+	}
+	if err := q.Exec(ctx, `UPDATE agent_pr_events SET job_id = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND event_key = ?`,
+		jobID, repoID, prNumber, headSHA, eventKey); err != nil {
 		return err
 	}
 	if err := s.setIssueJobState(ctx, q, is.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet, agentWorking); err != nil {
@@ -1280,7 +1486,7 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 		}
 	}
 
-	hasAnyChecks, _, _, _, isGreen, suitesOK := s.checkCommitCIGreen(ctx, readClient, repo.Name, pr.Head)
+	hasAnyChecks, _, _, _, isGreen, suitesOK := s.checkCommitCIGreen(ctx, readClient, repo, pr.Head)
 	okValidForHead := ""
 	if isGreen && p.AgentsReviewerID != nil && *p.AgentsReviewerID != "" {
 		var latestRev struct {
