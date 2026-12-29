@@ -1094,3 +1094,100 @@ func TestReviewForeignBranchForkAndUnavailableCommit(t *testing.T) {
 		e.ok(e.RunnerEnd(ctx, f.ra, rjOther.ID, RunnerEndInput{Attempt: rjOther.Attempt, Outcome: "done"}))
 	})
 }
+
+func TestReviewChangesLeavesForeignBranchEmpty(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewRounds: ptr(int64(2)), AgentsFollow: ptr(followNever),
+		}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+
+		inProgress := e.p.status("In Progress")
+		reviewStatus := e.p.status("In Review")
+		is := e.issue("Foreign branch review", IssueInput{AssigneeID: &f.bot.UserID, StatusID: &inProgress})
+		authorJob := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, authorJob.ID, RunnerEndInput{Attempt: authorJob.Attempt, Outcome: "done"}))
+
+		const foreignBranch = "external-feature"
+		prNum := repo.Open(githubtest.Pull{
+			Branch: foreignBranch,
+			Title:  is.Key + " External branch change",
+		})
+		wantHead := repo.PullHead(prNum)
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+
+		gotHead, gotBranch, err := currentIssueHeadSHA(ctx, e.DB.Q(), is.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotHead != wantHead || gotBranch != foreignBranch {
+			t.Fatalf("expected linked PR head=%s branch=%s, got head=%s branch=%s", wantHead, foreignBranch, gotHead, gotBranch)
+		}
+		if ok, err := isValidIssueBranch(ctx, e.DB.Q(), is.ID, repoID, "main", foreignBranch); err != nil || ok {
+			t.Fatalf("expected foreign branch invalid before review, ok=%v err=%v", ok, err)
+		}
+
+		// ReviewIssue -> wakeAuthorForChanges insert path leaves branch empty.
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{
+			Verdict:  "changes",
+			Findings: []ReviewFinding{{Where: "app.go:1", Problem: "fix it"}},
+		}))(t)
+
+		var inserted struct {
+			ID      string `db:"id"`
+			State   string `db:"state"`
+			Reason  string `db:"reason"`
+			Branch  string `db:"branch"`
+			HeadSHA string `db:"head_sha"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &inserted, `SELECT id, state, reason, branch, head_sha FROM agent_jobs WHERE issue_id = ? AND id <> ?`, is.ID, authorJob.ID))
+		if inserted.State != jobQueued || inserted.Reason != jobReasonReviewChanges || inserted.Branch != "" || inserted.HeadSHA != wantHead {
+			t.Fatalf("expected queued review_changes job with empty branch and head %s, got %+v", wantHead, inserted)
+		}
+		if ok, err := isValidIssueBranch(ctx, e.DB.Q(), is.ID, repoID, "main", foreignBranch); err != nil || ok {
+			t.Fatalf("expected foreign branch invalid after ReviewIssue, ok=%v err=%v", ok, err)
+		}
+
+		// wakeProjectReviewLimitIssues -> wakeAuthorForChanges waiting-job update path also leaves branch empty.
+		e.sql(`UPDATE agent_jobs SET state = 'waiting', wait_cause = '' WHERE id = ?`, inserted.ID)
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{
+			Verdict:  "changes",
+			Findings: []ReviewFinding{{Where: "app.go:2", Problem: "fix again"}},
+		}))(t)
+		if got := deref(e.load(is.ID).AgentState); got != agentWaiting {
+			t.Fatalf("expected waiting state at review limit, got %q", got)
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewRounds: ptr(int64(3))}))(t)
+
+		var woken struct {
+			State   string `db:"state"`
+			Reason  string `db:"reason"`
+			Branch  string `db:"branch"`
+			HeadSHA string `db:"head_sha"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &woken, `SELECT state, reason, branch, head_sha FROM agent_jobs WHERE id = ?`, inserted.ID))
+		if woken.State != jobQueued || woken.Reason != jobReasonReviewChanges || woken.Branch != "" || woken.HeadSHA != wantHead {
+			t.Fatalf("expected woken waiting job with empty branch and head %s, got %+v", wantHead, woken)
+		}
+		if ok, err := isValidIssueBranch(ctx, e.DB.Q(), is.ID, repoID, "main", foreignBranch); err != nil || ok {
+			t.Fatalf("expected foreign branch invalid after wakeProjectReviewLimitIssues, ok=%v err=%v", ok, err)
+		}
+
+		fixJob := f.handoffOne("inst-1")
+		if fixJob.ID != inserted.ID || fixJob.Repo == nil || fixJob.Repo.Branch == foreignBranch || !strings.HasPrefix(fixJob.Repo.Branch, "kura/") {
+			t.Fatalf("expected handed-off review_changes job on Kura branch, got id=%s repo=%+v", fixJob.ID, fixJob.Repo)
+		}
+	})
+}

@@ -5,10 +5,10 @@ import (
 )
 
 type prepareUploadInput struct {
-	TaskID    string `json:"task_id,omitempty" jsonschema:"key/ID, or page_id; omit both for new text"`
+	TaskID    string `json:"task_id,omitempty" jsonschema:"key/ID, else page_id; neither: new text"`
 	PageID    string `json:"page_id,omitempty"`
-	Workspace string `json:"workspace,omitempty" jsonschema:"name/slug/ID; for new text or ambiguous key"`
-	Name      string `json:"name" jsonschema:"file name with extension"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"name/slug/ID; new text/ambiguous"`
+	Name      string `json:"name" jsonschema:"name with extension"`
 	Size      int64  `json:"size" jsonschema:"exact bytes"`
 }
 
@@ -20,7 +20,7 @@ type uploadTicket struct {
 }
 
 func (t *toolset) uploads() {
-	add(t, "prepare_upload", adds, "Get a one-use upload URL; POST bytes with curl, then use returned markdown.",
+	add(t, "prepare_upload", adds, "One-use upload URL; POST bytes with curl, use markdown.",
 		func(ctx context.Context, c *call, in prepareUploadInput) (any, error) {
 			if in.TaskID != "" && in.PageID != "" {
 				return nil, refuse("Give either task_id or page_id, not both")

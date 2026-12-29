@@ -602,7 +602,7 @@ func (s *Service) OpenQuestions(ctx context.Context, a Actor, issueRef string) (
 	if err != nil {
 		return nil, err
 	}
-	qs, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = ? AND state = 'open' ORDER BY CASE WHEN holds THEN 0 ELSE 1 END, id DESC`, is.ID, kindQuestion)
+	qs, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = ? AND state = 'open' AND `+nonPersonReportQuestionWhereSQL("questions")+` ORDER BY CASE WHEN holds THEN 0 ELSE 1 END, id DESC`, is.ID, kindQuestion)
 	if err != nil {
 		return nil, err
 	}
@@ -787,7 +787,7 @@ func (s *Service) TryMarkQuestionSeen(ctx context.Context, a Actor, x *Question)
 }
 
 func mayMarkQuestionSeen(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, x Question) (bool, error) {
-	if a.UserID == "" || a.outsideConfined() || x.State != "open" || (!hasExplicitReceivers(x) && x.SeenAt != nil) {
+	if a.UserID == "" || a.outsideConfined() || x.State != "open" || isPersonReportQuestion(x) || (!hasExplicitReceivers(x) && x.SeenAt != nil) {
 		return false, nil
 	}
 	if a.Kind == "human" {
@@ -821,7 +821,7 @@ func mayMarkQuestionSeen(ctx context.Context, q *store.Q, a Actor, p Project, is
 }
 
 func mayAnswerOrReply(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, x Question, toPerson bool) (bool, error) {
-	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) || a.outsideConfined() {
+	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) || a.outsideConfined() || isPersonReportQuestion(x) {
 		return false, nil
 	}
 	if hasExplicitReceivers(x) {
@@ -1027,6 +1027,9 @@ func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer strin
 	return s.endQuestion(ctx, a, id, func(q *store.Q, p Project, x *Question) error {
 		if a.Kind != "human" {
 			return fail(http.StatusForbidden, "forbidden", "Only people answer the questions of agents")
+		}
+		if isPersonReportQuestion(*x) {
+			return fail(http.StatusForbidden, "forbidden", "Only the report sender can answer this question")
 		}
 		reply, err := repliesForAsker(ctx, q, a, *x)
 		if err != nil {
@@ -1368,6 +1371,9 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 				}
 				return fail(http.StatusConflict, "wrong_state", "This is a plan. Approve it or send it back")
 			}
+			if isPersonReportQuestion(x) {
+				return fail(http.StatusForbidden, "forbidden", "Only the report sender can answer this question")
+			}
 			if err := x.stillOpen(); err != nil {
 				return err
 			}
@@ -1399,7 +1405,7 @@ func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, ques
 				return err
 			}
 			p, is = acc.Project, &loadedIssue
-			open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND state = 'open' ORDER BY id`, is.ID)
+			open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND state = 'open' AND `+nonPersonReportQuestionWhereSQL("questions")+` ORDER BY id`, is.ID)
 			if err != nil {
 				return err
 			}
@@ -2146,7 +2152,7 @@ func (is Issue) takenAt() int64 {
 // LastQuestion returns the open holding question of an issue if any, else the
 // newest open question, else the newest question overall (plans ignored).
 func (s *Service) LastQuestion(ctx context.Context, is Issue) (*Question, error) {
-	found, err := selectQuestions(ctx, s.DB.Q(), `WHERE issue_id = ? AND kind = 'question' ORDER BY CASE WHEN state = 'open' AND holds THEN 0 WHEN state = 'open' THEN 1 ELSE 2 END, id DESC LIMIT 1`, is.ID)
+	found, err := selectQuestions(ctx, s.DB.Q(), `WHERE issue_id = ? AND kind = 'question' AND `+nonPersonReportQuestionWhereSQL("questions")+` ORDER BY CASE WHEN state = 'open' AND holds THEN 0 WHEN state = 'open' THEN 1 ELSE 2 END, id DESC LIMIT 1`, is.ID)
 	if err != nil || len(found) == 0 {
 		return nil, err
 	}
