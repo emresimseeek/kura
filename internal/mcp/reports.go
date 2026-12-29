@@ -43,9 +43,18 @@ func (t *toolset) reportDecline() {
 	}
 	add(t, "decline_report", changes, "Decline the active job's report issue with a reason (assignee job only).",
 		func(ctx context.Context, c *call, arg in) (any, error) {
-			return c.s.DeclineReport(ctx, c.a, arg.TaskID, service.DeclineReportInput{
+			r, err := c.s.DeclineReport(ctx, c.a, arg.TaskID, service.DeclineReportInput{
 				Kind:   arg.Kind,
 				Reason: arg.Reason,
 			})
+			if err != nil {
+				return nil, err
+			}
+			return struct {
+				Key    string `json:"key"`
+				Status string `json:"status"`
+				Kind   string `json:"kind"`
+				PageID string `json:"page_id"`
+			}{Key: r.Key, Status: r.Status, Kind: r.Kind, PageID: r.PageID}, nil
 		})
 }

@@ -89,7 +89,7 @@ func reportSenderQuestionWhereSQL(qAlias string) string {
 }
 
 func nonPersonReportQuestionWhereSQL(qAlias string) string {
-	return `(` + qAlias + `.holds OR ` + qAlias + `.to_user IS NOT NULL OR ` + questionHasReceiversSQL(qAlias) + `)`
+	return `(` + qAlias + `.issue_id IS NULL OR ` + qAlias + `.kind <> 'question' OR ` + qAlias + `.holds OR ` + qAlias + `.for_person OR ` + qAlias + `.to_user IS NOT NULL OR ` + questionHasReceiversSQL(qAlias) + `)`
 }
 
 func issueReport(ctx context.Context, q *store.Q, issueID string) (*IssueReport, error) {

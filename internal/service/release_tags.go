@@ -1030,7 +1030,7 @@ func (s *Service) RequestReleaseTag(ctx context.Context, a Actor, releaseID stri
 		return ReleaseTag{}, s.asked(ctx, *repo.AccountID, err)
 	}
 
-	ci := s.inspectCommitCI(ctx, readClient, repo.Name, headSHA)
+	ci := s.inspectCommitCI(ctx, readClient, repo, headSHA)
 	switch {
 	case !ci.suitesOK || !ci.statusOK:
 		return ReleaseTag{}, fail(http.StatusConflict, "ci_unknown", fmt.Sprintf("CI status for %s (%s) could not be verified on GitHub. Retry shortly", defaultBranch, shortSHA(headSHA)))
@@ -1688,7 +1688,7 @@ func (s *Service) checkReleaseTagWait(ctx context.Context, rw releaseTagWaitRow,
 		return s.cancelReleaseTagWait(ctx, p, rw, "new_commit",
 			fmt.Sprintf("Default branch %s moved from %s to %s", rw.DefaultBranch, shortSHA(rw.CommitSHA), shortSHA(headSHA)), nowMs)
 	}
-	ci := s.inspectCommitCI(ctx, readClient, repo.Name, rw.CommitSHA)
+	ci := s.inspectCommitCI(ctx, readClient, repo, rw.CommitSHA)
 	if !ci.suitesOK || !ci.statusOK {
 		return handleUnchecked(fail(http.StatusConflict, "ci_unknown", "CI status could not be verified on GitHub"),
 			"github_unreachable", fmt.Sprintf("CI status on %s could not be verified within 24 hours", shortSHA(rw.CommitSHA)))
@@ -1955,7 +1955,7 @@ func (s *Service) checkAnnouncedReleaseTag(ctx context.Context, rt releaseTagRow
 		return s.cancelReleaseTag(ctx, p, rt, "new_commit",
 			fmt.Sprintf("Default branch %s moved from %s to %s", rt.DefaultBranch, shortSHA(rt.CommitSHA), shortSHA(headSHA)), nowMs)
 	}
-	hasAny, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK := s.checkCommitCIGreen(ctx, readClient, repo.Name, rt.CommitSHA)
+	hasAny, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK := s.checkCommitCIGreen(ctx, readClient, repo, rt.CommitSHA)
 	if !suitesOK {
 		return fail(http.StatusConflict, "ci_unknown", "CI status could not be verified on GitHub")
 	}
@@ -2192,7 +2192,7 @@ func (s *Service) executeReleaseTag(ctx context.Context, releaseID string, nowMs
 		return s.cancelReleaseTag(ctx, p, rt, "new_commit",
 			fmt.Sprintf("Default branch %s moved from %s to %s", rt.DefaultBranch, shortSHA(rt.CommitSHA), shortSHA(headSHA)), s.clock().UnixMilli())
 	}
-	hasAny, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK := s.checkCommitCIGreen(ctx, readClient, repo.Name, rt.CommitSHA)
+	hasAny, anyPending, anyFailed, anyInconclusive, isGreen, suitesOK := s.checkCommitCIGreen(ctx, readClient, repo, rt.CommitSHA)
 	if !suitesOK {
 		return handleUnreachable(fail(http.StatusConflict, "ci_unknown", "CI status could not be verified on GitHub"))
 	}

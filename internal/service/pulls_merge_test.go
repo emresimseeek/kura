@@ -1977,3 +1977,714 @@ func TestPreviousIssueActorNoteSkipsMerge(t *testing.T) {
 		}
 	})
 }
+
+func TestMergePullAllowsEarlierJobAndMergedPRCommits(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, runner, ra, lead, worker, accID, repoID, _, repo, _ := setupAutoMergeWorld(t, e)
+		baseRT := e.HTTP.Transport
+		var failPullStatus atomic.Int32
+		e.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if status := failPullStatus.Load(); status != 0 &&
+				req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/pulls/") && !strings.HasSuffix(req.URL.Path, "/commits") {
+				return &http.Response{
+					StatusCode: int(status),
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       http.NoBody,
+					Request:    req,
+				}, nil
+			}
+			return baseRT.RoundTrip(req)
+		})}
+		e.dropGitClient(accID)
+		reviewStatus := e.p.status("In Review")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights:     ptr(rightsFull),
+			AgentsMerge:      ptr(mergeTopAgent),
+			AgentsReviewerID: ptr(lead.AgentID),
+			AgentsFollow:     ptr(followNever),
+		}))(t)
+
+		readRepos := func() {
+			t.Helper()
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		approveAndGreen := func(issueID, head string) {
+			t.Helper()
+			must(e.UpdateIssue(ctx, e.owner, issueID, IssueInput{StatusID: &reviewStatus}))(t)
+			must(e.ReviewIssue(ctx, e.owner, issueID, ReviewInput{Verdict: "ok"}))(t)
+			passAutoMergeCI(t, e, repo, head)
+		}
+		mergeAsLead := func(issueID string) (MergePullResult, error) {
+			t.Helper()
+			mj := handoffOneJob(t, e, ra, "inst-1")
+			if mj.Reason != jobReasonMerge || mj.Agent.ID != lead.AgentID {
+				t.Fatalf("expected lead merge job, got agent=%s reason=%s", mj.Agent.ID, mj.Reason)
+			}
+			res, err := e.MergeIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mj.ID), issueID)
+			if err != nil {
+				e.ok(e.RunnerEnd(ctx, ra, mj.ID, RunnerEndInput{Attempt: mj.Attempt, Outcome: "done"}))
+			}
+			return res, err
+		}
+		refusedHeadOf := func(prNum int64) string {
+			t.Helper()
+			var got string
+			e.ok(e.DB.Q().Get(ctx, &got, `SELECT merge_refused_head FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, prNum))
+			return got
+		}
+
+		// 1. First job's push is refused (no PR call), second job pushes c2 and reports [c1, c2]; merge succeeds.
+		is1 := e.issue("Earlier job commit", IssueInput{AssigneeID: &worker.AgentID})
+		wj1 := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wj1.Repo.Branch, "main")
+		c1 := repo.Commit(wj1.Repo.Branch, "worker", "first job local commit")
+		e.ok(e.RunnerEnd(ctx, ra, wj1.ID, RunnerEndInput{Attempt: wj1.Attempt, Outcome: "stopped", Detail: "push refused"}))
+
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, repo_id, branch, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'retry', 'queued', 0, '', ?, ?, ?)`,
+			storeID(), worker.AgentID, is1.ID, e.p.ID, runner.ID, wj1.Program, wj1.Model, repoID, wj1.Repo.Branch, fake.Now().UnixMilli())
+		wj2 := handoffOneJob(t, e, ra, "inst-1")
+		c2 := repo.Commit(wj2.Repo.Branch, "worker", "second job commit")
+		pr1 := must(e.RunnerPullRequest(ctx, ra, wj2.ID, RunnerPullRequestInput{
+			Attempt: wj2.Attempt, Branch: wj2.Repo.Branch, Head: c2, Commits: []string{c1, c2}, Title: "Earlier job PR", Body: "Done",
+		}))(t)
+		repo.EditPull(pr1.Number, "Earlier job PR", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wj2.ID, RunnerEndInput{Attempt: wj2.Attempt, Outcome: "done", CommitsCount: ptr(int64(1))}))
+		approveAndGreen(is1.ID, c2)
+		if got := e.count(`SELECT COUNT(*) FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND issue_id = ? AND head_sha IN (?, ?)`, repoID, pr1.Number, is1.ID, c1, c2); got != 2 {
+			t.Fatalf("expected both c1 and c2 in agent_job_pushes, got %d", got)
+		}
+		sumWJ2 := must(e.JobSummary(ctx, e.owner, wj2.ID))(t)
+		if sumWJ2.Code == nil || sumWJ2.Code.Commits != 1 {
+			t.Fatalf("expected job summary to prefer reported commits_count=1 over 2 pushed rows, got %+v", sumWJ2.Code)
+		}
+		res1, err := mergeAsLead(is1.ID)
+		if err != nil {
+			t.Fatalf("expected merge with earlier job commit to succeed, got %v", err)
+		}
+		if res1.Number != pr1.Number || repo.MergedMethod(pr1.Number) == "" {
+			t.Fatalf("expected PR #%d merged, got res=%+v method=%q", pr1.Number, res1, repo.MergedMethod(pr1.Number))
+		}
+
+		// Outside commit on top of runner's commits is still refused and locks merge_refused_head.
+		isOut := e.issue("Outside commit", IssueInput{AssigneeID: &worker.AgentID})
+		wjOut := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjOut.Repo.Branch, "main")
+		repo.Commit(wjOut.Repo.Branch, "ada", "human outside commit")
+		tipOut := repo.Commit(wjOut.Repo.Branch, "worker", "runner tip")
+		prOut := must(e.RunnerPullRequest(ctx, ra, wjOut.ID, RunnerPullRequestInput{
+			Attempt: wjOut.Attempt, Branch: wjOut.Repo.Branch, Head: tipOut, Commits: []string{tipOut}, Title: "Outside PR", Body: "Done",
+		}))(t)
+		repo.EditPull(prOut.Number, "Outside PR", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjOut.ID, RunnerEndInput{Attempt: wjOut.Attempt, Outcome: "done"}))
+		approveAndGreen(isOut.ID, tipOut)
+		_, outErr := mergeAsLead(isOut.ID)
+		e.refused(outErr, "merge_refused")
+		if outErr.Error() != "" && !strings.Contains(outErr.Error(), mergeRefusedOutsideCommit) {
+			t.Fatalf("expected outside commit refusal, got %v", outErr)
+		}
+		if got := refusedHeadOf(prOut.Number); got != tipOut {
+			t.Fatalf("expected merge_refused_head=%s for outside commit, got %q", tipOut, got)
+		}
+
+		// 2. Branch started on PR #A before #A is squash-merged into main.
+		_ = e.issue("Base PR", IssueInput{AssigneeID: &worker.AgentID})
+		wjA := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjA.Repo.Branch, "main")
+		a1 := repo.Commit(wjA.Repo.Branch, "worker", "base earlier commit")
+		a2 := repo.Commit(wjA.Repo.Branch, "worker", "base second commit")
+		prA := must(e.RunnerPullRequest(ctx, ra, wjA.ID, RunnerPullRequestInput{
+			Attempt: wjA.Attempt, Branch: wjA.Repo.Branch, Head: a2, Commits: []string{a1, a2}, Title: "Base PR", Body: "Done",
+		}))(t)
+		repo.EditPull(prA.Number, "Base PR", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjA.ID, RunnerEndInput{Attempt: wjA.Attempt, Outcome: "done"}))
+		readRepos()
+
+		isB := e.issue("Child PR", IssueInput{AssigneeID: &worker.AgentID})
+		wjB := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjB.Repo.Branch, wjA.Repo.Branch)
+		b1 := repo.Commit(wjB.Repo.Branch, "worker", "child commit")
+		prB := must(e.RunnerPullRequest(ctx, ra, wjB.ID, RunnerPullRequestInput{
+			Attempt: wjB.Attempt, Branch: wjB.Repo.Branch, Head: b1, Commits: []string{b1}, Title: "Child PR", Body: "Done",
+		}))(t)
+		repo.EditPull(prB.Number, "Child PR", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjB.ID, RunnerEndInput{Attempt: wjB.Attempt, Outcome: "done"}))
+		approveAndGreen(isB.ID, b1)
+
+		// While PR #A is still open, merging PR #B is refused naming #A without locking out b1.
+		_, errOpen := mergeAsLead(isB.ID)
+		e.refused(errOpen, "merge_refused")
+		wantPRRef := "#" + strings.TrimSpace(formatBlockerPRNums([]int64{prA.Number})[1:])
+		if !strings.Contains(errOpen.Error(), wantPRRef) {
+			t.Fatalf("expected refusal naming %s, got %v", wantPRRef, errOpen)
+		}
+		if got := refusedHeadOf(prB.Number); got != "" {
+			t.Fatalf("expected merge_refused_head left empty while %s is open, got %q", wantPRRef, got)
+		}
+
+		// Outside commit combined with commits of open PR #A must report the outside commit, not mask it.
+		isOutOpen := e.issue("Outside over open base", IssueInput{AssigneeID: &worker.AgentID})
+		wjOutOpen := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjOutOpen.Repo.Branch, wjA.Repo.Branch)
+		repo.Commit(wjOutOpen.Repo.Branch, "ada", "foreign commit over open base")
+		tipOutOpen := repo.Commit(wjOutOpen.Repo.Branch, "worker", "runner tip over open base")
+		prOutOpen := must(e.RunnerPullRequest(ctx, ra, wjOutOpen.ID, RunnerPullRequestInput{
+			Attempt: wjOutOpen.Attempt, Branch: wjOutOpen.Repo.Branch, Head: tipOutOpen, Commits: []string{tipOutOpen}, Title: "Outside over open", Body: "Done",
+		}))(t)
+		repo.EditPull(prOutOpen.Number, "Outside over open", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjOutOpen.ID, RunnerEndInput{Attempt: wjOutOpen.Attempt, Outcome: "done"}))
+		approveAndGreen(isOutOpen.ID, tipOutOpen)
+		_, errOutOpen := mergeAsLead(isOutOpen.ID)
+		e.refused(errOutOpen, "merge_refused")
+		if !strings.Contains(errOutOpen.Error(), mergeRefusedOutsideCommit) {
+			t.Fatalf("expected outside commit refusal not masked by open PR, got %v", errOutOpen)
+		}
+		if got := refusedHeadOf(prOutOpen.Number); got != tipOutOpen {
+			t.Fatalf("expected merge_refused_head=%s, got %q", tipOutOpen, got)
+		}
+
+		// While PR #A is still open, ReadGitRepos must not queue a second merge job.
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isB.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected no second merge job while %s is still open, got %d", wantPRRef, n)
+		}
+
+		// After PR #A is squash-merged into main, ReadGitRepos queues the second merge job by itself
+		// and PR #B merges cleanly at the same head b1.
+		repo.Merge(prA.Number, "squash")
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isB.ID, jobReasonMerge); n != 2 {
+			t.Fatalf("expected ReadGitRepos to queue second merge job after %s landed, got %d", wantPRRef, n)
+		}
+		mjB2 := handoffOneJob(t, e, ra, "inst-1")
+		if mjB2.Reason != jobReasonMerge || mjB2.Agent.ID != lead.AgentID {
+			t.Fatalf("expected lead merge job after %s landed, got agent=%s reason=%s", wantPRRef, mjB2.Agent.ID, mjB2.Reason)
+		}
+		resB, errB := e.MergeIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjB2.ID), isB.ID)
+		if errB != nil {
+			t.Fatalf("expected PR #B to merge after squash merge of %s, got %v", wantPRRef, errB)
+		}
+		if resB.Number != prB.Number || repo.MergedMethod(prB.Number) == "" {
+			t.Fatalf("expected PR #B merged, got res=%+v method=%q", resB, repo.MergedMethod(prB.Number))
+		}
+
+		// Outside commit on top of merged PR #A is still refused.
+		isOutMerged := e.issue("Outside over merged base", IssueInput{AssigneeID: &worker.AgentID})
+		wjOutMerged := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjOutMerged.Repo.Branch, a2)
+		repo.Commit(wjOutMerged.Repo.Branch, "ada", "foreign commit over merged base")
+		tipOutMerged := repo.Commit(wjOutMerged.Repo.Branch, "worker", "runner tip over merged base")
+		prOutMerged := must(e.RunnerPullRequest(ctx, ra, wjOutMerged.ID, RunnerPullRequestInput{
+			Attempt: wjOutMerged.Attempt, Branch: wjOutMerged.Repo.Branch, Head: tipOutMerged, Commits: []string{tipOutMerged}, Title: "Outside over merged", Body: "Done",
+		}))(t)
+		repo.EditPull(prOutMerged.Number, "Outside over merged", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjOutMerged.ID, RunnerEndInput{Attempt: wjOutMerged.Attempt, Outcome: "done"}))
+		approveAndGreen(isOutMerged.ID, tipOutMerged)
+		_, errOutMerged := mergeAsLead(isOutMerged.ID)
+		e.refused(errOutMerged, "merge_refused")
+		if !strings.Contains(errOutMerged.Error(), mergeRefusedOutsideCommit) {
+			t.Fatalf("expected outside commit refusal over merged PR, got %v", errOutMerged)
+		}
+
+		// 3. PR merged into a non-default branch refuses naming it and stays un-woken until that branch lands in main.
+		repo.Branch("feat", "main")
+		prFeat := repo.Open(githubtest.Pull{Title: "Feature branch", Branch: "feat", Base: "main", Author: "ada"})
+		readRepos()
+		_ = e.issue("Merged into feat", IssueInput{AssigneeID: &worker.AgentID})
+		wjMid := handoffOneJob(t, e, ra, "inst-1")
+		e.sql(`UPDATE agent_jobs SET base_branch = 'feat' WHERE id = ?`, wjMid.ID)
+		repo.Branch(wjMid.Repo.Branch, "main")
+		mid1 := repo.Commit(wjMid.Repo.Branch, "worker", "mid commit")
+		prMid := must(e.RunnerPullRequest(ctx, ra, wjMid.ID, RunnerPullRequestInput{
+			Attempt: wjMid.Attempt, Branch: wjMid.Repo.Branch, Head: mid1, Commits: []string{mid1}, Title: "Mid PR", Body: "Done",
+		}))(t)
+		repo.EditPull(prMid.Number, "Mid PR", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjMid.ID, RunnerEndInput{Attempt: wjMid.Attempt, Outcome: "done"}))
+		repo.Merge(prMid.Number, "squash")
+		readRepos()
+
+		isAbove := e.issue("Above feat PR", IssueInput{AssigneeID: &worker.AgentID})
+		wjAbove := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjAbove.Repo.Branch, mid1)
+		above1 := repo.Commit(wjAbove.Repo.Branch, "worker", "above commit")
+		prAbove := must(e.RunnerPullRequest(ctx, ra, wjAbove.ID, RunnerPullRequestInput{
+			Attempt: wjAbove.Attempt, Branch: wjAbove.Repo.Branch, Head: above1, Commits: []string{above1}, Title: "Above PR", Body: "Done",
+		}))(t)
+		repo.EditPull(prAbove.Number, "Above PR", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjAbove.ID, RunnerEndInput{Attempt: wjAbove.Attempt, Outcome: "done"}))
+		approveAndGreen(isAbove.ID, above1)
+		_, errUnlanded := mergeAsLead(isAbove.ID)
+		e.refused(errUnlanded, "merge_refused")
+		midRef := formatBlockerPRNums([]int64{prMid.Number})
+		if !strings.Contains(errUnlanded.Error(), midRef) || !strings.Contains(errUnlanded.Error(), "not yet in main") {
+			t.Fatalf("expected unlanded refusal naming %s and main, got %v", midRef, errUnlanded)
+		}
+		if got := refusedHeadOf(prAbove.Number); got != "" {
+			t.Fatalf("expected merge_refused_head empty while %s is unlanded, got %q", midRef, got)
+		}
+		// While feat is still open, ReadGitRepos must not queue a second merge job.
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isAbove.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected no second merge job while feat is still open, got %d", n)
+		}
+		// Once feat merges into main, ReadGitRepos queues the second merge job and PR #Above merges cleanly at the same head.
+		repo.Merge(prFeat, "squash")
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isAbove.ID, jobReasonMerge); n != 2 {
+			t.Fatalf("expected ReadGitRepos to queue second merge job after feat landed, got %d", n)
+		}
+		mjAbove2 := handoffOneJob(t, e, ra, "inst-1")
+		if mjAbove2.Reason != jobReasonMerge || mjAbove2.Agent.ID != lead.AgentID {
+			t.Fatalf("expected lead merge job after feat landed, got agent=%s reason=%s", mjAbove2.Agent.ID, mjAbove2.Reason)
+		}
+		if _, err := e.MergeIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjAbove2.ID), isAbove.ID); err != nil {
+			t.Fatalf("expected PR #Above to merge once feat landed in main, got %v", err)
+		}
+
+		// Missing merged_at (NULL or 0) must be treated as not landed.
+		var origFeatMergedAt *int64
+		e.ok(e.DB.Q().Get(ctx, &origFeatMergedAt, `SELECT merged_at FROM git_changes WHERE repo_id = ? AND number = ?`, repoID, prFeat))
+		e.sql(`UPDATE git_changes SET merged_at = NULL WHERE repo_id = ? AND number = ?`, repoID, prFeat)
+		if landed, err := e.pullLandedInDefault(ctx, e.DB.Q(), repoID, prMid.Number, "main"); err != nil || landed {
+			t.Fatalf("expected pullLandedInDefault=false with NULL merged_at, got landed=%v err=%v", landed, err)
+		}
+		e.sql(`UPDATE git_changes SET merged_at = 0 WHERE repo_id = ? AND number = ?`, repoID, prFeat)
+		if landed, err := e.pullLandedInDefault(ctx, e.DB.Q(), repoID, prMid.Number, "main"); err != nil || landed {
+			t.Fatalf("expected pullLandedInDefault=false with 0 merged_at, got landed=%v err=%v", landed, err)
+		}
+		e.sql(`UPDATE git_changes SET merged_at = ? WHERE repo_id = ? AND number = ?`, origFeatMergedAt, repoID, prFeat)
+
+		// Opposite order: feat2 merges into main first, then prMid2 merges into feat2 afterwards.
+		// prMid2 never reached main, so a PR carrying its commits must be refused naming it with merge_refused_head empty.
+		repo.Branch("feat2", "main")
+		repo.Commit("feat2", "ada", "feat2 commit")
+		prFeat2 := repo.Open(githubtest.Pull{Title: "Feature branch 2", Branch: "feat2", Base: "main", Author: "ada"})
+		_ = e.issue("Merged into feat2 after main", IssueInput{AssigneeID: &worker.AgentID})
+		wjMid2 := handoffOneJob(t, e, ra, "inst-1")
+		e.sql(`UPDATE agent_jobs SET base_branch = 'feat2' WHERE id = ?`, wjMid2.ID)
+		repo.Branch(wjMid2.Repo.Branch, "main")
+		mid2 := repo.Commit(wjMid2.Repo.Branch, "worker", "mid2 commit")
+		prMid2 := must(e.RunnerPullRequest(ctx, ra, wjMid2.ID, RunnerPullRequestInput{
+			Attempt: wjMid2.Attempt, Branch: wjMid2.Repo.Branch, Head: mid2, Commits: []string{mid2}, Title: "Mid PR 2", Body: "Done",
+		}))(t)
+		repo.EditPull(prMid2.Number, "Mid PR 2", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjMid2.ID, RunnerEndInput{Attempt: wjMid2.Attempt, Outcome: "done"}))
+		readRepos()
+		repo.Merge(prFeat2, "squash")
+		repo.Merge(prMid2.Number, "squash")
+		readRepos()
+
+		isAfter := e.issue("After feat2 merged PR", IssueInput{AssigneeID: &worker.AgentID})
+		wjAfter := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjAfter.Repo.Branch, mid2)
+		after1 := repo.Commit(wjAfter.Repo.Branch, "worker", "after commit")
+		prAfter := must(e.RunnerPullRequest(ctx, ra, wjAfter.ID, RunnerPullRequestInput{
+			Attempt: wjAfter.Attempt, Branch: wjAfter.Repo.Branch, Head: after1, Commits: []string{after1}, Title: "After PR", Body: "Done",
+		}))(t)
+		repo.EditPull(prAfter.Number, "After PR", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjAfter.ID, RunnerEndInput{Attempt: wjAfter.Attempt, Outcome: "done"}))
+		approveAndGreen(isAfter.ID, after1)
+		_, errAfter := mergeAsLead(isAfter.ID)
+		e.refused(errAfter, "merge_refused")
+		mid2Ref := formatBlockerPRNums([]int64{prMid2.Number})
+		if !strings.Contains(errAfter.Error(), mid2Ref) || !strings.Contains(errAfter.Error(), "not yet in main") {
+			t.Fatalf("expected refusal naming %s and main when merged into feat2 after feat2 merged, got %v", mid2Ref, errAfter)
+		}
+		if got := refusedHeadOf(prAfter.Number); got != "" {
+			t.Fatalf("expected merge_refused_head empty for %s merged after feat2, got %q", mid2Ref, got)
+		}
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isAfter.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected no second merge job while %s never reached main, got %d", mid2Ref, n)
+		}
+
+		// 4. Closed-without-merging PR #C permanently refuses PR #D naming #C.
+		_ = e.issue("Closed base PR", IssueInput{AssigneeID: &worker.AgentID})
+		wjC := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjC.Repo.Branch, "main")
+		cBase := repo.Commit(wjC.Repo.Branch, "worker", "closed base commit")
+		prC := must(e.RunnerPullRequest(ctx, ra, wjC.ID, RunnerPullRequestInput{
+			Attempt: wjC.Attempt, Branch: wjC.Repo.Branch, Head: cBase, Commits: []string{cBase}, Title: "Closed base", Body: "Done",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, wjC.ID, RunnerEndInput{Attempt: wjC.Attempt, Outcome: "done"}))
+		repo.Close(prC.Number)
+		readRepos()
+
+		isD := e.issue("Child of closed PR", IssueInput{AssigneeID: &worker.AgentID})
+		wjD := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjD.Repo.Branch, cBase)
+		dTip := repo.Commit(wjD.Repo.Branch, "worker", "child of closed commit")
+		prD := must(e.RunnerPullRequest(ctx, ra, wjD.ID, RunnerPullRequestInput{
+			Attempt: wjD.Attempt, Branch: wjD.Repo.Branch, Head: dTip, Commits: []string{dTip}, Title: "Child of closed", Body: "Done",
+		}))(t)
+		repo.EditPull(prD.Number, "Child of closed", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjD.ID, RunnerEndInput{Attempt: wjD.Attempt, Outcome: "done"}))
+		approveAndGreen(isD.ID, dTip)
+		_, errClosed := mergeAsLead(isD.ID)
+		e.refused(errClosed, "merge_refused")
+		cRef := formatBlockerPRNums([]int64{prC.Number})
+		if !strings.Contains(errClosed.Error(), cRef) || !strings.Contains(errClosed.Error(), "closed without merging") {
+			t.Fatalf("expected closed refusal naming %s, got %v", cRef, errClosed)
+		}
+		if got := refusedHeadOf(prD.Number); got != dTip {
+			t.Fatalf("expected merge_refused_head=%s for closed base PR, got %q", dTip, got)
+		}
+
+		// 5. First top_agent wake failing with git_down still checks commits before consuming the second wake.
+		_ = e.issue("Wake outage base PR", IssueInput{AssigneeID: &worker.AgentID})
+		wjWB := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjWB.Repo.Branch, "main")
+		wb1 := repo.Commit(wjWB.Repo.Branch, "worker", "wake outage base commit")
+		prWB := must(e.RunnerPullRequest(ctx, ra, wjWB.ID, RunnerPullRequestInput{
+			Attempt: wjWB.Attempt, Branch: wjWB.Repo.Branch, Head: wb1, Commits: []string{wb1}, Title: "Wake base", Body: "Done",
+		}))(t)
+		repo.EditPull(prWB.Number, "Wake base", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjWB.ID, RunnerEndInput{Attempt: wjWB.Attempt, Outcome: "done"}))
+		readRepos()
+
+		isWC := e.issue("Wake outage child PR", IssueInput{AssigneeID: &worker.AgentID})
+		wjWC := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjWC.Repo.Branch, wjWB.Repo.Branch)
+		wc1 := repo.Commit(wjWC.Repo.Branch, "worker", "wake outage child commit")
+		prWC := must(e.RunnerPullRequest(ctx, ra, wjWC.ID, RunnerPullRequestInput{
+			Attempt: wjWC.Attempt, Branch: wjWC.Repo.Branch, Head: wc1, Commits: []string{wc1}, Title: "Wake child", Body: "Done",
+		}))(t)
+		repo.EditPull(prWC.Number, "Wake child", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjWC.ID, RunnerEndInput{Attempt: wjWC.Attempt, Outcome: "done"}))
+		approveAndGreen(isWC.ID, wc1)
+		mjWC1 := handoffOneJob(t, e, ra, "inst-1")
+		if mjWC1.Reason != jobReasonMerge || mjWC1.Agent.ID != lead.AgentID {
+			t.Fatalf("expected first merge job for wake outage child, got agent=%s reason=%s", mjWC1.Agent.ID, mjWC1.Reason)
+		}
+		failPullStatus.Store(http.StatusBadGateway)
+		_, outageErr := e.MergeIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjWC1.ID), isWC.ID)
+		failPullStatus.Store(0)
+		e.refused(outageErr, "git_down")
+		e.ok(e.RunnerEnd(ctx, ra, mjWC1.ID, RunnerEndInput{Attempt: mjWC1.Attempt, Outcome: "done"}))
+		var firstWake struct {
+			Attempts      int64  `db:"attempts"`
+			RefusedAt     *int64 `db:"refused_at"`
+			RefusedReason string `db:"refused_reason"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &firstWake, `SELECT attempts, refused_at, refused_reason FROM agent_merge_wakes WHERE job_id = ?`, mjWC1.ID))
+		if firstWake.Attempts != 1 || firstWake.RefusedAt == nil || strings.HasPrefix(firstWake.RefusedReason, mergeWakeWaitPRsPrefix) {
+			t.Fatalf("expected first wake refused with non-waiting git_down reason, got %+v", firstWake)
+		}
+		// While prWB is still open, the sweep must not spend the second wake.
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isWC.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected no second merge job after git_down while base PR is open, got %d", n)
+		}
+		// Once prWB lands in main, the sweep wakes the second merge job and merges prWC on the same head.
+		repo.Merge(prWB.Number, "squash")
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isWC.ID, jobReasonMerge); n != 2 {
+			t.Fatalf("expected ReadGitRepos to queue second merge job after base PR landed, got %d", n)
+		}
+		mjWC2 := handoffOneJob(t, e, ra, "inst-1")
+		if mjWC2.Reason != jobReasonMerge || mjWC2.Agent.ID != lead.AgentID {
+			t.Fatalf("expected lead second merge job after base PR landed, got agent=%s reason=%s", mjWC2.Agent.ID, mjWC2.Reason)
+		}
+		resWC, errWC := e.MergeIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjWC2.ID), isWC.ID)
+		if errWC != nil {
+			t.Fatalf("expected PR #%d to merge after git_down and base PR landing, got %v", prWC.Number, errWC)
+		}
+		if resWC.Number != prWC.Number || repo.MergedMethod(prWC.Number) == "" {
+			t.Fatalf("expected PR #%d merged, got res=%+v method=%q", prWC.Number, resWC, repo.MergedMethod(prWC.Number))
+		}
+
+		// 6. Auto mode records the temporary refusal once per head and reason (with manager notice)
+		// without locking merge_refused_head, then merges on the same head once the other PR lands.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsMerge: ptr(mergeAuto),
+		}))(t)
+		_ = e.issue("Auto base PR", IssueInput{AssigneeID: &worker.AgentID})
+		wjAB := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjAB.Repo.Branch, "main")
+		ab1 := repo.Commit(wjAB.Repo.Branch, "worker", "auto base commit")
+		prAB := must(e.RunnerPullRequest(ctx, ra, wjAB.ID, RunnerPullRequestInput{
+			Attempt: wjAB.Attempt, Branch: wjAB.Repo.Branch, Head: ab1, Commits: []string{ab1}, Title: "Auto base", Body: "Done",
+		}))(t)
+		repo.EditPull(prAB.Number, "Auto base", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjAB.ID, RunnerEndInput{Attempt: wjAB.Attempt, Outcome: "done"}))
+		readRepos()
+
+		isAC := e.issue("Auto child PR", IssueInput{AssigneeID: &worker.AgentID})
+		wjAC := handoffOneJob(t, e, ra, "inst-1")
+		repo.Branch(wjAC.Repo.Branch, wjAB.Repo.Branch)
+		ac1 := repo.Commit(wjAC.Repo.Branch, "worker", "auto child commit")
+		prAC := must(e.RunnerPullRequest(ctx, ra, wjAC.ID, RunnerPullRequestInput{
+			Attempt: wjAC.Attempt, Branch: wjAC.Repo.Branch, Head: ac1, Commits: []string{ac1}, Title: "Auto child", Body: "Done",
+		}))(t)
+		repo.EditPull(prAC.Number, "Auto child", "Done", false)
+		e.ok(e.RunnerEnd(ctx, ra, wjAC.ID, RunnerEndInput{Attempt: wjAC.Attempt, Outcome: "done"}))
+		must(e.UpdateIssue(ctx, e.owner, isAC.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.ReviewIssue(ctx, e.owner, isAC.ID, ReviewInput{Verdict: "ok"}))(t)
+		passAutoMergeCI(t, e, repo, ac1)
+
+		readRepos()
+		if repo.MergedMethod(prAC.Number) != "" {
+			t.Fatalf("expected auto child PR refused while %s is open", formatBlockerPRNums([]int64{prAB.Number}))
+		}
+		if got := refusedHeadOf(prAC.Number); got != "" {
+			t.Fatalf("expected merge_refused_head empty in auto mode while base PR is open, got %q", got)
+		}
+		abRef := formatBlockerPRNums([]int64{prAB.Number})
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isAC.ID); n != 1 {
+			t.Fatalf("expected 1 issue.merge_refused event in auto mode, got %d", n)
+		}
+		var autoReason string
+		e.ok(e.DB.Q().Get(ctx, &autoReason, `SELECT new_value FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isAC.ID))
+		if !strings.Contains(autoReason, abRef) {
+			t.Fatalf("expected auto mode refusal naming %s, got %q", abRef, autoReason)
+		}
+		// Repeated sweep with same head and reason must not emit a duplicate event.
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isAC.ID); n != 1 {
+			t.Fatalf("expected auto mode refusal deduplicated per head and reason, got %d", n)
+		}
+		// Once prAB lands in main, auto mode merges prAC on the same head ac1.
+		repo.Merge(prAB.Number, "squash")
+		readRepos()
+		if repo.MergedMethod(prAC.Number) == "" {
+			t.Fatalf("expected auto mode to merge PR #%d on same head after %s landed", prAC.Number, abRef)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.pull_merged' AND new_value = 'auto'`, isAC.ID); n != 1 {
+			t.Fatalf("expected issue.pull_merged event for auto mode, got %d", n)
+		}
+	})
+}
+
+func TestSupersededCancelledSuites(t *testing.T) {
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const otherSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	t0 := "2026-12-29T10:00:00Z"
+	t1 := "2026-12-29T10:01:00Z"
+	t2 := "2026-12-29T10:02:00Z"
+	t3 := "2026-12-29T10:03:00Z"
+
+	suite := func(id int64, appSlug, status, conclusion string) github.CheckSuite {
+		return github.CheckSuite{
+			ID:                   id,
+			HeadSHA:              sha,
+			Status:               status,
+			Conclusion:           conclusion,
+			LatestCheckRunsCount: 1,
+			App: &struct {
+				Slug string `json:"slug"`
+			}{Slug: appSlug},
+		}
+	}
+	run := func(id, wfID, suiteID int64, event, branch, headSHA, status, conclusion string, num int64, attempt int, created, started string) github.WorkflowRun {
+		return github.WorkflowRun{
+			ID:           id,
+			WorkflowID:   wfID,
+			Name:         "Guard",
+			Event:        event,
+			HeadBranch:   branch,
+			CheckSuiteID: suiteID,
+			HeadSHA:      headSHA,
+			Status:       status,
+			Conclusion:   conclusion,
+			RunNumber:    num,
+			RunAttempt:   attempt,
+			CreatedAt:    created,
+			RunStartedAt: started,
+		}
+	}
+
+	cases := []struct {
+		name   string
+		suites []github.CheckSuite
+		runs   []github.WorkflowRun
+		want   map[int64]bool
+	}{
+		{
+			name: "newer passing run of same workflow covers canceled suites",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "cancelled"),
+				suite(3, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "cancelled", 2, 1, t1, t1),
+				run(12, 42, 3, "pull_request", "feat", sha, "completed", "success", 3, 1, t2, t2),
+			},
+			want: map[int64]bool{1: true, 2: true},
+		},
+		{
+			name: "same-second timestamps fall back to run number",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 5, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 6, 1, t0, t0),
+			},
+			want: map[int64]bool{1: true},
+		},
+		{
+			name: "older passing run does not cover newer canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "success"),
+				suite(2, "github-actions", "completed", "cancelled"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "success", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "cancelled", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "rerun of older run canceled after passing run stays uncovered",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 2, t0, t3),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "different workflow id with same app and name never covers canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 99, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "missing workflow id never covers canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 0, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 0, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "different event never covers canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "push", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "different head branch never covers canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "push", "v2.5.8", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "push", "main", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "newer queued run with empty run_started_at prevents coverage",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+				suite(3, "github-actions", "queued", ""),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+				run(12, 42, 3, "pull_request", "feat", sha, "queued", "", 3, 1, t2, ""),
+			},
+		},
+		{
+			name: "newer failed run prevents coverage even with passing run between",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+				suite(3, "github-actions", "completed", "failure"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+				run(12, 42, 3, "pull_request", "feat", sha, "completed", "failure", 3, 1, t2, t2),
+			},
+		},
+		{
+			name: "non-actions canceled suite is never covered",
+			suites: []github.CheckSuite{
+				suite(1, "other-ci", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "green run on another commit never covers canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", otherSHA, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "green run whose check suite is empty or missing never covers canceled run",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				{
+					ID:                   2,
+					HeadSHA:              sha,
+					Status:               "completed",
+					Conclusion:           "success",
+					LatestCheckRunsCount: 0,
+					App: &struct {
+						Slug string `json:"slug"`
+					}{Slug: "github-actions"},
+				},
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "cancelled", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+		{
+			name: "canceled suite whose workflow run is failing is never covered",
+			suites: []github.CheckSuite{
+				suite(1, "github-actions", "completed", "cancelled"),
+				suite(2, "github-actions", "completed", "success"),
+			},
+			runs: []github.WorkflowRun{
+				run(10, 42, 1, "pull_request", "feat", sha, "completed", "failure", 1, 1, t0, t0),
+				run(11, 42, 2, "pull_request", "feat", sha, "completed", "success", 2, 1, t1, t1),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := supersededCancelledSuites(sha, tc.suites, tc.runs)
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+			for id := range tc.want {
+				if !got[id] {
+					t.Fatalf("expected suite %d to be superseded, got %v", id, got)
+				}
+			}
+		})
+	}
+}

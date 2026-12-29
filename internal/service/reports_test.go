@@ -1489,3 +1489,103 @@ func TestPersonReportSenderQuestionAndAgentCoexistence(t *testing.T) {
 		e.refused(skip(e.AskReportSender(ctx, e.owner, issueID, ReportQuestionInput{Body: "Done?"})), "wrong_state")
 	})
 }
+
+func TestPersonReportQuestionBoundaries(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		e.owner.IsAdmin = true
+
+		f := e.runnerSetup("box-person-bounds", worksForOwner)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+		must(e.SetSettings(ctx, e.owner, SettingsInput{ReportsProjectID: &e.p.ID}))(t)
+
+		asker := e.join("Mia Writer", "member")
+		sender := e.person("Sam Sender")
+		rep := must(e.CreateReport(ctx, sender, ReportInput{Kind: "broken", Title: "Merge moves issue"}))(t)
+		var issueID string
+		e.ok(e.DB.Q().Get(ctx, &issueID, `SELECT issue_id FROM reports WHERE owner_id = ? AND number = ?`, sender.UserID, rep.Number))
+		issueKey := e.load(issueID).Key
+
+		// Open person report question stays out of Conversations (others, you, all, finished, archived open).
+		pq := must(e.AskReportSender(ctx, asker, issueID, ReportQuestionInput{Body: "Which browser?"}))(t)
+		assertAbsentInConversations := func(phase string, tabs ...string) {
+			t.Helper()
+			for _, actor := range []Actor{asker, e.owner} {
+				for _, tab := range tabs {
+					if tab == ConversationTabAll && actor.UserID != e.owner.UserID {
+						continue
+					}
+					list := must(e.Conversations(ctx, actor, e.ws.ID, ConversationQuery{Tab: tab}))(t)
+					for _, item := range list.Items {
+						if item.ID == pq.ID {
+							t.Fatalf("%s: person report question %s appeared in Conversations(tab=%s) for %s", phase, pq.ID, tab, actor.Name)
+						}
+					}
+					if tab == ConversationTabOthers && list.Counts.Others != 0 {
+						t.Fatalf("%s: expected Conversations others count=0 for %s, got %d", phase, actor.Name, list.Counts.Others)
+					}
+				}
+			}
+		}
+		assertAbsentInConversations("open", ConversationTabYou, ConversationTabOthers, ConversationTabAll)
+
+		// Archived open person report question stays out of finished/all.
+		must(e.UpdateIssue(ctx, e.owner, issueID, IssueInput{Archived: ptr(true)}))(t)
+		assertAbsentInConversations("archived open", ConversationTabFinished, ConversationTabAll)
+		must(e.UpdateIssue(ctx, e.owner, issueID, IssueInput{Archived: ptr(false)}))(t)
+
+		// Merged pull request still moves a report issue with an open person report question,
+		// and finishing closes that question.
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+		pr := repo.Open(githubtest.Pull{Title: issueKey + " Fix merge move", Branch: "fix-report"})
+		repo.Merge(pr, "squash")
+		r.look()
+		if got := r.status(issueID); got != "Done" {
+			t.Fatalf("merged PR with open person report question left issue in %q, want Done", got)
+		}
+		var pqState string
+		e.ok(e.DB.Q().Get(ctx, &pqState, `SELECT state FROM questions WHERE id = ?`, pq.ID))
+		if pqState == "open" {
+			t.Fatalf("finishing issue via merged PR must close open person report question")
+		}
+		assertAbsentInConversations("finished", ConversationTabFinished, ConversationTabAll)
+
+		// A non-holding agent question whose asked person is deleted (for_person=TRUE, to_user=NULL)
+		// must remain visible in IssueDetail.Question, OpenQuestions, and LastQuestion.
+		gone := e.join("Gone Person", "member")
+		other := e.issue("Deleted receiver issue", IssueInput{})
+		askBot := must(e.CreateAgent(ctx, e.owner, e.ws.ID, "AskerBot"))(t)
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, askBot.User.ID, "member"))(t)
+		_, botTok, err := e.CreateAPIKey(ctx, e.owner, APIKeyInput{
+			UserID: askBot.User.ID, Name: "AskerBot Key", Scopes: []string{ScopeRead, ScopeWrite},
+		})
+		e.ok(err)
+		botActor := must(e.KeyActor(ctx, botTok, "mcp", "192.0.2.1"))(t)
+		namedQ := must(e.AskQuestion(ctx, botActor, other.ID, QuestionInput{
+			Body: "Should we keep the old alias?", ToUserID: gone.UserID,
+		}))(t)
+		e.sql(`DELETE FROM users WHERE id = ?`, gone.UserID)
+		var toUser *string
+		var forPerson bool
+		e.ok(e.DB.Q().Get(ctx, &toUser, `SELECT to_user FROM questions WHERE id = ?`, namedQ.ID))
+		e.ok(e.DB.Q().Get(ctx, &forPerson, `SELECT for_person FROM questions WHERE id = ?`, namedQ.ID))
+		if toUser != nil || !forPerson {
+			t.Fatalf("expected deleted receiver to leave to_user=NULL and for_person=TRUE, got to_user=%v for_person=%v", toUser, forPerson)
+		}
+		det := must(e.Issue(ctx, e.owner, other.ID))(t)
+		if det.Question == nil || det.Question.ID != namedQ.ID {
+			t.Fatalf("IssueDetail.Question dropped deleted-receiver question %s: got %+v", namedQ.ID, det.Question)
+		}
+		openQs := must(e.OpenQuestions(ctx, botActor, other.ID))(t)
+		if len(openQs) != 1 || openQs[0].ID != namedQ.ID {
+			t.Fatalf("OpenQuestions dropped deleted-receiver question %s: got %+v", namedQ.ID, openQs)
+		}
+		lastQ, err := e.LastQuestion(ctx, e.load(other.ID).Issue)
+		e.ok(err)
+		if lastQ == nil || lastQ.ID != namedQ.ID {
+			t.Fatalf("LastQuestion dropped deleted-receiver question %s: got %+v", namedQ.ID, lastQ)
+		}
+	})
+}

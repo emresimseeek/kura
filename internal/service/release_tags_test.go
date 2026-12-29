@@ -1105,3 +1105,80 @@ func (rt failGraphQLTransport) RoundTrip(req *http.Request) (*http.Response, err
 	}
 	return rt.base.RoundTrip(req)
 }
+
+func TestCancelledSuiteSupersededReleaseTag(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := newReleaseTagFixture(t, e, 30)
+		baseClient := e.HTTP
+
+		// 1. Canceled suite covered by newer passing run of same workflow announces tag.
+		hCov := f.repo.Commit("main", "ada", "Covered cancelled release")
+		s1 := f.repo.AddCheckSuite(hCov, "completed", "cancelled")
+		f.repo.AddCheckRun(s1, "CI", "completed", "cancelled", "")
+		f.repo.AddWorkflowRunFor(s1, 10, "CI", "push", "main", hCov, "completed", "cancelled")
+		s2 := f.repo.AddCheckSuite(hCov, "completed", "success")
+		f.repo.AddCheckRun(s2, "CI", "completed", "success", "")
+		f.repo.AddWorkflowRunFor(s2, 10, "CI", "push", "main", hCov, "completed", "success")
+		f.repo.Build(hCov, "SUCCESS")
+		relCov, _ := f.plannedDoneRelease(t, "v2.0.0")
+		gotCov := must(e.RequestReleaseTag(ctx, f.leadKey, relCov.ID, ReleaseTagInput{}))(t)
+		if gotCov.State != releaseTagAnnounced {
+			t.Fatalf("expected announced when canceled suite is superseded, got %+v", gotCov)
+		}
+		must(e.StopReleaseTag(ctx, e.owner, relCov.ID, StopReleaseTagInput{}))(t)
+
+		// 2. Canceled suite beside newer passing run of a DIFFERENT workflow is refused as ci_not_green.
+		hDiff := f.repo.Commit("main", "ada", "Different workflow release")
+		sd1 := f.repo.AddCheckSuite(hDiff, "completed", "cancelled")
+		f.repo.AddCheckRun(sd1, "CI", "completed", "cancelled", "")
+		f.repo.AddWorkflowRunFor(sd1, 10, "CI", "push", "main", hDiff, "completed", "cancelled")
+		sd2 := f.repo.AddCheckSuite(hDiff, "completed", "success")
+		f.repo.AddCheckRun(sd2, "CI", "completed", "success", "")
+		f.repo.AddWorkflowRunFor(sd2, 20, "CI", "push", "main", hDiff, "completed", "success")
+		f.repo.Build(hDiff, "SUCCESS")
+		relDiff, _ := f.plannedDoneRelease(t, "v2.0.1")
+		e.refused(skip(e.RequestReleaseTag(ctx, f.leadKey, relDiff.ID, ReleaseTagInput{})), "ci_not_green")
+
+		// 3. Covered canceled suite of workflow A while workflow B is still running waits instead of failing.
+		hWait := f.repo.Commit("main", "ada", "Covered plus pending release")
+		sw1 := f.repo.AddCheckSuite(hWait, "completed", "cancelled")
+		f.repo.AddCheckRun(sw1, "Guard", "completed", "cancelled", "")
+		f.repo.AddWorkflowRunFor(sw1, 10, "Guard", "push", "main", hWait, "completed", "cancelled")
+		sw2 := f.repo.AddCheckSuite(hWait, "completed", "success")
+		f.repo.AddCheckRun(sw2, "Guard", "completed", "success", "")
+		f.repo.AddWorkflowRunFor(sw2, 10, "Guard", "push", "main", hWait, "completed", "success")
+		sw3 := f.repo.AddCheckSuite(hWait, "in_progress", "")
+		f.repo.AddCheckRun(sw3, "CI", "in_progress", "", "")
+		f.repo.AddWorkflowRunFor(sw3, 20, "CI", "push", "main", hWait, "in_progress", "")
+		f.repo.Build(hWait, "PENDING")
+		relWait, _ := f.plannedDoneRelease(t, "v2.0.2")
+		gotWait := must(e.RequestReleaseTag(ctx, f.leadKey, relWait.ID, ReleaseTagInput{}))(t)
+		if gotWait.State != releaseTagWaitingCI {
+			t.Fatalf("expected waiting_ci when canceled suite is covered and another workflow runs, got %+v", gotWait)
+		}
+
+		// 4. Transient 500 on /actions/runs returns ci_unknown (not ci_not_green) and preserves waiting_ci during sweep.
+		e.HTTP = &http.Client{Transport: failingPathTransport{base: baseClient.Transport, substr: "/actions/runs", status: http.StatusInternalServerError}}
+		e.dropGitClient(f.accountID)
+		f.repo.SetCheckSuite(sw3, "completed", "success")
+		f.repo.Build(hWait, "SUCCESS")
+		f.fake.Pass(time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		stillWait := must(e.Release(ctx, e.owner, relWait.ID))(t)
+		if stillWait.Tag == nil || stillWait.Tag.State != releaseTagWaitingCI {
+			t.Fatalf("expected waiting_ci preserved on transient /actions/runs error, got %+v", stillWait.Tag)
+		}
+		e.refused(skip(e.RequestReleaseTag(ctx, f.leadKey, relWait.ID, ReleaseTagInput{})), "ci_unknown")
+		e.HTTP = baseClient
+		e.dropGitClient(f.accountID)
+
+		// 5. Once /actions/runs recovers, SweepReleases announces the tag.
+		f.fake.Pass(time.Minute)
+		e.ok(e.SweepReleases(ctx, f.fake.Now()))
+		announced := must(e.Release(ctx, e.owner, relWait.ID))(t)
+		if announced.Tag == nil || announced.Tag.State != releaseTagAnnounced {
+			t.Fatalf("expected announced once /actions/runs recovers, got %+v", announced.Tag)
+		}
+	})
+}

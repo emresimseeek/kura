@@ -35,7 +35,7 @@ Where things belong
 
 Work on a task
 1. Read get_task with include handover, comments, blockers, pages and code, and once per project get_project: for_agents, statuses, rules, open sprints, planned releases.
-2. Take it with claim_task before you start, or let that find the next one; it answers with all of get_task. Leave a task that somebody else has.
+2. Take it with claim_task before you start, or let that find the next one; it omits linked page text (use get_task include pages). Leave a task that somebody else has.
 3. Put the pull request on it with add_task_link. Comment what you did, how you checked it and what is open. When you stop earlier, leave a handover with update_task.
 4. Then set the review status if there is one. Set done only when nothing is left to do, merging included.
 5. Blocked by another task: create_task_relation blocked_by. A person has to decide: ask_question, then look at get_task later. Where get_task says that a plan is needed, hand it in the same way before you begin. Never set done to get rid of a task.

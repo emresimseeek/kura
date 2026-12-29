@@ -156,9 +156,9 @@ func TestDeclineAndAnswerReportTools(t *testing.T) {
 			t.Fatalf("answering person question by question_id failed: ok=%v text=%s", ok, text)
 		}
 
-		// Decline the report via decline_report.
+		// Decline the report via decline_report (without echoing the reason).
 		decText, ok := c.call("decline_report", map[string]any{"kind": "exists", "reason": "Already available in Display settings"})
-		if !ok || !strings.Contains(strings.ReplaceAll(decText, `\"`, `"`), `"status":"declined"`) || !strings.Contains(strings.ReplaceAll(decText, `\"`, `"`), `"kind":"exists"`) {
+		if !ok || !strings.Contains(strings.ReplaceAll(decText, `\"`, `"`), `"status":"declined"`) || !strings.Contains(strings.ReplaceAll(decText, `\"`, `"`), `"kind":"exists"`) || strings.Contains(decText, "Already available in Display settings") {
 			t.Fatalf("decline_report failed: ok=%v text=%s", ok, decText)
 		}
 		listText, ok := senderClient.call("report_to_kura", map[string]any{})
