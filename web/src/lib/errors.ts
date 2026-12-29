@@ -111,6 +111,7 @@ const texts: Record<
   oauth_failed: () => t("common.error.oauth_failed"),
   oauth_unreachable: () => t("common.error.oauth_unreachable"),
   busy: () => t("common.error.busy"),
+  database_unavailable: () => t("common.error.database_unavailable"),
   git_sign_in: () => t("git.error.sign_in"),
   git_no_access: () => t("git.error.no_access"),
   git_limited: () => t("git.error.limited"),

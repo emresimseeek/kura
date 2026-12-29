@@ -5,15 +5,21 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/emresimseeek/kura/internal/config"
 	"github.com/emresimseeek/kura/internal/github"
@@ -506,6 +512,123 @@ func TestSelfErrorsLogHandlerAndBackoff(t *testing.T) {
 		case <-e.selfErr.ch:
 		default:
 			t.Fatal("expected enqueue resumed after backoff")
+		}
+	})
+}
+
+func TestSelfErrorsSkipsUnreachableDB(t *testing.T) {
+	pgConnectErr := func(t *testing.T, setup func(*pgconn.Config, *<-chan struct{})) error {
+		t.Helper()
+		cfg, err := pgconn.ParseConfig("postgres://tester:wrong@db.test:5432/app?sslmode=disable")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var done <-chan struct{}
+		setup(cfg, &done)
+		_, err = pgconn.ConnectConfig(t.Context(), cfg)
+		if done != nil {
+			<-done
+		}
+		if err == nil {
+			t.Fatal("expected connect error")
+		}
+		return err
+	}
+	pgServerErr := func(t *testing.T, code, message string) error {
+		return pgConnectErr(t, func(cfg *pgconn.Config, done *<-chan struct{}) {
+			cfg.LookupFunc = func(context.Context, string) ([]string, error) { return []string{"127.0.0.1"}, nil }
+			cfg.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+				client, server := net.Pipe()
+				ch := make(chan struct{})
+				*done = ch
+				go func() {
+					defer close(ch)
+					defer server.Close()
+					var lenBuf [4]byte
+					if _, err := io.ReadFull(server, lenBuf[:]); err != nil {
+						return
+					}
+					if n := int(binary.BigEndian.Uint32(lenBuf[:])); n > 4 && n <= 16<<10 {
+						if _, err := io.ReadFull(server, make([]byte, n-4)); err != nil {
+							return
+						}
+					}
+					payload := []byte("SFATAL\x00C" + code + "\x00M" + message + "\x00\x00")
+					msg := make([]byte, 5+len(payload))
+					msg[0] = 'E'
+					binary.BigEndian.PutUint32(msg[1:5], uint32(4+len(payload)))
+					copy(msg[5:], payload)
+					_, _ = server.Write(msg)
+				}()
+				return client, nil
+			}
+		})
+	}
+
+	dnsErr := pgConnectErr(t, func(cfg *pgconn.Config, _ *<-chan struct{}) {
+		cfg.LookupFunc = func(context.Context, string) ([]string, error) {
+			return nil, &net.DNSError{Err: "no such host", Name: "db.test", Server: "127.0.0.11:53", IsNotFound: true}
+		}
+	})
+	dialErr := pgConnectErr(t, func(cfg *pgconn.Config, _ *<-chan struct{}) {
+		cfg.LookupFunc = func(context.Context, string) ([]string, error) { return []string{"127.0.0.1"}, nil }
+		cfg.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+		}
+	})
+	wrongPassword := pgServerErr(t, "28P01", "password authentication failed")
+	unknownDB := pgServerErr(t, "3D000", "database \"app\" does not exist")
+	otherHostDial := &url.Error{Op: "Get", URL: "https://hooks.example.test", Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}}
+
+	each(t, func(t *testing.T, e *env) {
+		now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		e.selfErr = newSelfErrors(e.Cfg)
+		setupReportsProjectForSelfErrors(t, e)
+		e.clock = func() time.Time { return now }
+
+		var buf bytes.Buffer
+		logger := slog.New(e.SelfErrorHandler(slog.NewTextHandler(&buf, nil)))
+
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"dns", dnsErr},
+			{"dial", dialErr},
+			{"wrapped dns", fmt.Errorf("connect to postgres: %w", dnsErr)},
+		} {
+			status, code, _ := StatusOf(tc.err)
+			if status != http.StatusServiceUnavailable || code != "database_unavailable" {
+				t.Fatalf("%s: StatusOf = (%d, %q), want (503, database_unavailable)", tc.name, status, code)
+			}
+			logger.Error("background work failed", "task", "watching", "err", tc.err)
+			logger.With("err", tc.err).Error("database unreachable")
+			select {
+			case got := <-e.selfErr.ch:
+				t.Fatalf("%s: unexpected enqueued event: %+v", tc.name, got)
+			default:
+			}
+		}
+
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"wrong password", wrongPassword},
+			{"unknown database", unknownDB},
+			{"other host dial", otherHostDial},
+		} {
+			status, code, _ := StatusOf(tc.err)
+			if status != http.StatusInternalServerError || code != "internal" {
+				t.Fatalf("%s: StatusOf = (%d, %q), want (500, internal)", tc.name, status, code)
+			}
+			logger.Error("request failed", "err", tc.err)
+			select {
+			case <-e.selfErr.ch:
+			default:
+				t.Fatalf("%s: expected event in self-error queue", tc.name)
+			}
 		}
 	})
 }

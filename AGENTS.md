@@ -58,7 +58,13 @@ longer true.
   `go run ./scripts/notices`. Ask first whether a new one is needed at all.
 - No secrets, private names, addresses, hosts or keys of somebody's board, in
   files, tests, pictures, commits or pull requests. Test data is made up.
-- What users notice gets a line in [CHANGELOG.md](CHANGELOG.md).
+- What users notice gets a small file in `changes/<short-name>.md` with a
+  section heading (`### When you update`, `### Added`, `### Changed`,
+  `### Fixed`, `### Removed`, or `### Security`) and its bullet text. Do not
+  edit [CHANGELOG.md](CHANGELOG.md) outside a release; `go test ./scripts/changelog`
+  validates `changes/`, and releases run `go run ./scripts/changelog release <version>`.
+  If an open branch still edits `CHANGELOG.md`, move its line into a new file
+  in `changes/` and restore `CHANGELOG.md` from `main`.
 - Commits and titles of pull requests follow Conventional Commits:
   `fix(wiki): keep manual links on save`. The text says what changed, why, how it
   was checked and what is still open.

@@ -20,12 +20,19 @@ type Problem struct {
 	// Missing says what a standard_unmet or done_unmet lacks.
 	Missing []service.StandardMissing `json:"missing,omitempty"`
 	// Conflict carries both texts when a brain undo finds a newer revision.
-	Conflict *service.BrainUndoConflict `json:"conflict,omitempty"`
+	Conflict   *service.BrainUndoConflict `json:"conflict,omitempty"`
+	retryAfter string
 }
 
 func (p *Problem) Error() string             { return p.Detail }
 func (p *Problem) GetStatus() int            { return p.Status }
 func (p *Problem) ContentType(string) string { return "application/problem+json" }
+func (p *Problem) GetHeaders() http.Header {
+	if p.retryAfter == "" {
+		return nil
+	}
+	return http.Header{"Retry-After": {p.retryAfter}}
+}
 
 // Decoding and validation errors come from huma, so its error shape and array
 // rules are replaced once for the whole program.
@@ -62,7 +69,10 @@ func init() {
 }
 
 // statusCanceled is not part of HTTP, but the usual number for this in logs.
-const statusCanceled = 499
+const (
+	statusCanceled     = 499
+	retryAfterDatabase = "2"
+)
 
 // failure turns a service error into an answer and logs unexpected ones.
 func (srv *Server) failure(err error) error {
@@ -74,14 +84,21 @@ func (srv *Server) failure(err error) error {
 		return &Problem{Status: statusCanceled, Code: "canceled", Detail: "The request was canceled"}
 	}
 	status, code, message := service.StatusOf(err)
-	if status >= 500 && code == "internal" {
+	p := &Problem{Status: status, Code: code, Detail: message, Missing: service.MissingOf(err), Conflict: service.ConflictOf(err)}
+	if code == "database_unavailable" {
+		srv.s.Log.Error("database unreachable", "err", err)
+		p.retryAfter = retryAfterDatabase
+	} else if status >= 500 && code == "internal" {
 		srv.s.Log.Error("request failed", "err", err)
 	}
-	return &Problem{status, code, message, service.MissingOf(err), service.ConflictOf(err)}
+	return p
 }
 
 func (srv *Server) writeFailure(w http.ResponseWriter, err error) {
 	p := srv.failure(err).(*Problem)
+	if p.retryAfter != "" {
+		w.Header().Set("Retry-After", p.retryAfter)
+	}
 	writeError(w, p.Status, p.Code, p.Detail)
 }
 

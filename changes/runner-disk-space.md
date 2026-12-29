@@ -1,0 +1,3 @@
+### Fixed
+
+- Runner working copies are now cloned with `--no-local` (keeping only their own branch objects plus the default and stacked base refs, with no hard links or `alternates`), cutting copy size roughly fourfold on active repositories. Runner disk usage now counts allocated blocks (`st_blocks * 512`, hard links once) on Unix, continues past unreadable entries while logging warnings, logs worktree/session removals and kept unpushed counts/bytes when over `disk_limit_gb`, shows the total kept copy count and size beneath the runner's **Work of the agents** bar, and lets daily `git gc --prune=2.weeks.ago` pack bare repositories even while jobs stay active on them (yielding whenever a fetch or git command holds the repository).

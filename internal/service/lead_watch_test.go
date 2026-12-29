@@ -771,6 +771,28 @@ func TestLeadWatchBlockerWait(t *testing.T) {
 			t.Fatalf("expected no lead_stuck message while holding question is open, got %d new", got-msgsBefore4)
 		}
 		must(e.AnswerQuestion(ctx, e.owner, q4.ID, "Go"))(t)
+		// Answering wakes blocked4 so the agent reads the answer immediately; once it acks and ends
+		// the turn, the follow-up resume job waits on blocker4 again and triggers lead_stuck.
+		polled4 := f.poll("inst-blk", nil, 4)
+		var rj4 *RunnerJob
+		for i := range polled4.Jobs {
+			if polled4.Jobs[i].Issue.ID == blocked4.ID {
+				rj4 = &polled4.Jobs[i]
+			}
+		}
+		if rj4 == nil {
+			t.Fatalf("expected answered job for %s handed out immediately, got %+v", blocked4.Key, polled4.Jobs)
+		}
+		for _, inp := range polled4.Inputs {
+			if inp.Job == rj4.ID && len(inp.Items) > 0 {
+				ids := make([]string, 0, len(inp.Items))
+				for _, it := range inp.Items {
+					ids = append(ids, it.ID)
+				}
+				e.ok(e.RunnerInputs(ctx, f.ra, rj4.ID, RunnerInputsAck{Attempt: &rj4.Attempt, Delivered: ids}))
+			}
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj4.ID, RunnerEndInput{Attempt: rj4.Attempt, Outcome: "done"}))
 		must(e.UpdateRunner(ctx, e.owner, leadPaired.Runner.ID, RunnerInput{QuietHours: &off}))(t)
 		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id IN (?, ?)`, q4Start.Add(15*time.Minute).UnixMilli(), f.runner.ID, leadPaired.Runner.ID)
 		e.ok(e.SweepLeadWatch(ctx, q4Start.Add(15*time.Minute)))

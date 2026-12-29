@@ -778,9 +778,8 @@ func (s *Service) checkBlockerWaitsForLeader(ctx context.Context, projectID, tea
 	f.add("st.category <> 'backlog'")
 	f.add("COALESCE(i.agent_state, '') NOT IN ('needs_approval', 'stopped', 'waiting')")
 	f.add("NOT j.ignores_blockers")
-	f.add("j.reason NOT IN (?, ?, ?, 'ci', 'conflict', ?)", jobReasonReview, jobReasonMerge, jobReasonReviewChanges, jobReasonPRComment)
-	f.add("NOT EXISTS (SELECT 1 FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.delivered_at IS NULL AND inp.kind IN (?, ?, 'ci', 'conflict', ?))",
-		jobReasonReview, jobReasonReviewChanges, jobReasonPRComment)
+	f.add("j.reason NOT IN (" + noBlockerWaitReasonsSQL + ")")
+	f.add("NOT EXISTS (SELECT 1 FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.delivered_at IS NULL AND inp.kind IN (" + noBlockerInputKindsSQL + "))")
 	f.add("NOT EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds)")
 	f.add(`NOT EXISTS (SELECT 1 FROM issue_types it WHERE it.id = i.type_id AND it.plan_first_at IS NOT NULL
 		AND it.plan_first_at <= COALESCE(i.claimed_at, 9223372036854775807)
