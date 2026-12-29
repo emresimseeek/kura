@@ -5765,6 +5765,7 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 					if err != nil {
 						return err
 					}
+					allowed = allowed || n.by.rule != nil && callerMain == agentID
 					if !allowed && !planEvent {
 						allowed, err = worksForAgent(ctx, q, n.by, agentID, proj.ID)
 						if err != nil {
@@ -6003,6 +6004,10 @@ func mayStartAgentSetup(ctx context.Context, q *store.Q, a Actor, projectID stri
 		return ok, err
 	}
 	callerMain, err := mainAgent(ctx, q, a.UserID)
+	if err == nil && a.rule != nil && callerMain != "" && callerMain == setup.AgentID {
+		// The rule of an agent may start the agent itself: it chose that when it wrote it.
+		return actorProjectLvl >= canWrite, nil
+	}
 	if err != nil || callerMain == "" || callerMain == setup.AgentID {
 		return false, err
 	}

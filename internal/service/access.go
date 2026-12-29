@@ -63,9 +63,23 @@ type Actor struct {
 	// forAgent is set where Kura acts because of what an agent did. What a plan or a stop
 	// keeps from the agent, Kura does not do in its place then.
 	forAgent bool
+	// rule is set where an automation acts with the rights of whoever wrote it.
+	rule *ruleRun
+	// led is the job that made Kura act, where Kura does something because of it.
+	led string
 }
 
+// leader is the job behind a change: the one that made it, or the one that led Kura to it.
+func (a Actor) leader() string { return firstNonEmpty(a.JobID, a.led) }
+
+// byProgram reports whether no person is at work: with an API key, or by an automation.
+// What a project asks of finished work holds for both.
+func (a Actor) byProgram() bool { return a.KeyID != "" || a.rule != nil }
+
 func (a Actor) allows(scope string) bool {
+	if a.rule != nil && scope == ScopeDelete {
+		return false
+	}
 	return a.KeyID == "" || slices.Contains(a.Scopes, scope)
 }
 
@@ -93,7 +107,7 @@ func (a Actor) Person() error {
 	if a.UserID == "" {
 		return errSignIn
 	}
-	if a.KeyID != "" {
+	if a.byProgram() {
 		return errSession
 	}
 	return nil
@@ -154,7 +168,7 @@ func (a Actor) permits(got, need level) error {
 	if got < need || !a.allows(scopeFor(need)) {
 		return errForbidden
 	}
-	if need == canManage && a.KeyID != "" {
+	if need == canManage && a.byProgram() {
 		return errSession
 	}
 	if need > canRead && a.paused && !a.handsOver {

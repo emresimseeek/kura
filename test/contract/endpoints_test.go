@@ -487,6 +487,15 @@ var endpoints = []endpoint{
 	{method: "PATCH", path: "/projects/{id}/planned-work/{work_id}", area: open, answer: "PlannedWork", flow: "TestRunnersAndBrain"},
 	{method: "DELETE", path: "/projects/{id}/planned-work/{work_id}", area: open, flow: "TestRunnersAndBrain"},
 
+	// Automations
+	{method: "GET", path: "/projects/{id}/automations", area: open, answer: "Automation[]", flow: "TestAutomations"},
+	{method: "POST", path: "/projects/{id}/automations", area: open, answer: "Automation", flow: "TestAutomations"},
+	{method: "GET", path: "/projects/{id}/automations/{automation_id}", area: open, answer: "Automation", flow: "TestAutomations"},
+	{method: "PATCH", path: "/projects/{id}/automations/{automation_id}", area: open, answer: "Automation", flow: "TestAutomations"},
+	{method: "DELETE", path: "/projects/{id}/automations/{automation_id}", area: open, flow: "TestAutomations"},
+	{method: "GET", path: "/projects/{id}/automations/{automation_id}/runs", area: open, answer: "AutomationRun[]", flow: "TestAutomations"},
+	{method: "POST", path: "/projects/{id}/automations/try", area: open, answer: "AutomationTrial", flow: "TestAutomations"},
+
 	// Documentation MCP servers
 	{method: "GET", path: "/me/mcp-servers", area: open, answer: "AgentMCPServer[]", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/me/mcp-servers", area: open, answer: "AgentMCPServer", flow: "TestRunnersAndBrain"},

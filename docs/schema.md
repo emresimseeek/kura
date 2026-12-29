@@ -110,6 +110,10 @@ came back in or from another workspace. With `dates` `on`, `dates_since` counts 
 | `custom_field_values` | (issue_id, field_id) PK, value (JSON) |
 | `saved_filters` | id, workspace_id, project_id (nullable), owner_id, name, query, is_shared, created_at, updated_at |
 | `pinned_filters` | (user_id, filter_id) PK, rank, created_at. The saved filters in the sidebar of a person, at most 8 in each workspace |
+| `automation_rules` | id, project_id, name, enabled, trigger_on, trigger_spec, condition_spec, actions_spec (JSON), after_rules, max_per_hour, runs_as (user whose rights it uses), key_id (the API key of the change, no foreign key), created_by, off_reason, failures, next_run_at, next_run_date, recurrence_day, scan_from (first due date not looked at yet), last_run_at, revision, created_at, updated_at |
+| `automation_runs` | id, rule_id, project_id, issue_id (null), cause (JSON), depth, state (`queued`, `done`, `skipped`, `failed`), attempts, run_at, reason, steps (JSON), created_at, finished_at |
+| `automation_starts` | run_id, issue_id (PK together), rule_id, depth, counted (for the most starts of a day), started_at. Where a run started an agent |
+| `automation_events` | event_id (PK, `events.id`), rule_id, rule_name. Which entries of the history a rule made; without foreign key to the rule, so that its name outlives it |
 
 - Without sprints, the backlog is every issue whose status category is `backlog`.
   With sprints on, it is every open issue that is not in the active sprint.
@@ -128,6 +132,9 @@ came back in or from another workspace. With `dates` `on`, `dates_since` counts 
   issue cannot point at another project's status.
 - Parent rules (a subtask needs a parent, an epic cannot have one, no cycles)
   are checked in the application inside the same transaction.
+- A change queues the runs of the rules that wait for it in its own transaction. A run does
+  all its actions and notes its end in one transaction too, so nothing is lost or done twice when
+  the server stops.
 - One active sprint per project, one open question and one open run per issue, enforced by partial unique indexes.
 
 ## Wiki

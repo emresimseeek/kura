@@ -31,6 +31,7 @@ import {
   Users,
   Webhook,
   Workflow,
+  Zap,
 } from "lucide-react";
 
 /** The settings menu. Every entry has a route in src/router.tsx. */
@@ -75,6 +76,11 @@ export const projectPages = [
     to: "/settings/w/$slug/p/$projectKey/transitions",
     label: "settings.page.transitions",
     icon: Workflow,
+  },
+  {
+    to: "/settings/w/$slug/p/$projectKey/automations",
+    label: "settings.page.automations",
+    icon: Zap,
   },
   {
     to: "/settings/w/$slug/p/$projectKey/fields",

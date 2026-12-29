@@ -130,6 +130,20 @@ export const keys = {
   search: (workspaceId: string, query: SearchQuery) => ["workspace", workspaceId, "search", query],
 
   project: (id: string) => ["project", id],
+  automations: (projectId: string) => ["project", projectId, "automations"],
+  automation: (projectId: string, automationId: string) => [
+    "project",
+    projectId,
+    "automations",
+    automationId,
+  ],
+  automationRuns: (projectId: string, automationId: string) => [
+    "project",
+    projectId,
+    "automations",
+    automationId,
+    "runs",
+  ],
   sprints: (projectId: string) => ["project", projectId, "sprints"],
   releases: (projectId: string) => ["project", projectId, "releases"],
   projectRepos: (projectId: string) => ["project", projectId, "repos"],

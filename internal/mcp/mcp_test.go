@@ -148,7 +148,8 @@ var extra = map[string]map[string]any{
 	"update_task_comment": {"body": "Changed"}, "update_task_link": {"title": "Changed"}, "update_project": {"description": "Changed"},
 	"move_task": {"after_task_id": ""}, "create_page": {"project": "NOVA"},
 	"update_tasks": {"priority": "high"}, "update_label": {"color": "red"}, "update_sprint": {"goal": "Changed"}, "save_release": {"name": "2.0"},
-	"save_filter": {"project": "NOVA", "name": "Mine"}, "save_page_template": {"project": "NOVA", "name": "Meeting"},
+	"save_filter":     {"project": "NOVA", "name": "Mine"},
+	"save_automation": {"rule": map[string]any{"name": "Bugs", "trigger": map[string]any{"on": "issue.created"}, "actions": []any{map[string]any{"do": "comment", "text": "Hello"}}}}, "save_page_template": {"project": "NOVA", "name": "Meeting"},
 	"watch": {"task_id": "NOVA-1"}, "restore_item": {"task_id": "NOVA-1"}, "prepare_upload": {"task_id": "NOVA-1"},
 	"mark_notifications_read": {"all": true},
 	// These take a question or a task, so the schema asks for neither.
@@ -276,12 +277,15 @@ func TestBatchLimit(t *testing.T) {
 }
 
 // Every agent pays for the definitions in every session.
-// Every session pays for these texts. The teamwork tools of 2.2 took the limit from 48,000 to 49,500, and question IDs/ask-back/standalone support took it to 50,300.
+// Every session pays for these texts. The teamwork tools of 2.2 took the limit from 48,000 to 49,500, and question IDs/ask-back/standalone support took it to 50,300. The two
+// tools for automations took it to 51,000: how a rule is written stands in an answer already, not here.
+const maxDefinitions = 51_000
+
 func TestDefinitionsStaySmall(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write", "delete"}})
 		size := len(must(json.Marshal(c.tools()))(t))
-		if t.Logf("%d bytes of tools, %d of instructions", size, len(instructions)); size > 50_300 || len(instructions) > 3_000 {
+		if t.Logf("%d bytes of tools, %d of instructions", size, len(instructions)); size > maxDefinitions || len(instructions) > 3_000 {
 			t.Error("the definitions have become too large. Make texts shorter or put tools together")
 		}
 	})

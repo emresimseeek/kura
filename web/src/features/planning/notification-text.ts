@@ -9,7 +9,7 @@ import type {
   VersionNotice,
 } from "@/api/types";
 import { agentLimitLabel, programDisplayName } from "@/features/agents/status";
-import { type MessageKey, t } from "@/i18n";
+import { type MessageKey, t, translateDetail } from "@/i18n";
 import { formatBytes, formatClockTime, formatCompact, formatDay, toDay } from "@/lib/format";
 
 const byKind: Record<string, MessageKey> = {
@@ -132,6 +132,7 @@ export function notificationTitle(item: Notification): string {
   if (kind === "backup.failed") return t("planning.inbox.backupFailed");
   if (kind === "backup.good") return t("planning.inbox.backupGood");
   if (kind === "version.security") return t("planning.inbox.versionSecurity");
+  if (!item.title && kind.startsWith("automation.")) return t("planning.inbox.automationTitle");
   const auto = Object.hasOwn(autoUpdateTitles, kind) ? autoUpdateTitles[kind] : undefined;
   if (auto) return t(auto as "planning.inbox.autoUpdateInstalled");
   const git = Object.hasOwn(gitTitles, kind) ? gitTitles[kind] : undefined;
@@ -300,6 +301,26 @@ export function notificationText({ event, note }: Notification): string {
   }
   if (event.kind === "agent.quiet" && event.issue_id === null && event.old_value) {
     return t("planning.inbox.quietMany", { count: Number(event.old_value) });
+  }
+  switch (event.kind) {
+    case "automation.created":
+      return t("planning.inbox.automationCreated", { name: event.new_value ?? "" });
+    case "automation.changed":
+      return t("planning.inbox.automationChanged", { name: event.new_value ?? "" });
+    case "automation.on":
+      return t("planning.inbox.automationOn", { name: event.new_value ?? "" });
+    case "automation.off":
+      return t("planning.inbox.automationOff", { name: event.new_value ?? "" });
+    case "automation.stopped":
+      return t("planning.inbox.automationStopped", {
+        name: event.old_value ?? "",
+        reason: translateDetail(event.new_value ?? "") ?? event.new_value ?? "",
+      });
+    case "automation.notice":
+      return t("planning.inbox.automationNotice", {
+        name: event.old_value ?? "",
+        text: event.new_value ?? "",
+      });
   }
   const key =
     (Object.hasOwn(byKind, event.kind) ? byKind[event.kind] : undefined) ??

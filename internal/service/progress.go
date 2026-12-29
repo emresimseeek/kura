@@ -124,7 +124,7 @@ func sendBack(ctx context.Context, q *store.Q, is *Issue, backlog string) (Stand
 // counts for old issues too, whatever AsksFrom and DatesFrom say. A subtask happens
 // within the dates of its parent. wasDone is for issues that were over before.
 func (r *rule) needsDates(ctx context.Context, q *store.Q, a Actor, is *Issue, category string, wasDone bool) (StandardGaps, error) {
-	if a.KeyID == "" || (category != inProgress && (category != "done" || wasDone)) {
+	if !a.byProgram() || (category != inProgress && (category != "done" || wasDone)) {
 		return nil, nil
 	}
 	var gaps StandardGaps
@@ -148,7 +148,7 @@ func (r *rule) needsDates(ctx context.Context, q *store.Q, a Actor, is *Issue, c
 
 // beginsUndated is needsDates for a stored issue in the status that it has.
 func beginsUndated(ctx context.Context, q *store.Q, a Actor, is *Issue) (StandardGaps, error) {
-	if a.KeyID == "" || (is.StartDate != nil && is.DueDate != nil) {
+	if !a.byProgram() || (is.StartDate != nil && is.DueDate != nil) {
 		return nil, nil
 	}
 	category, err := statusCategory(ctx, q, is.StatusID)

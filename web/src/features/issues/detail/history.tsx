@@ -1,4 +1,4 @@
-import { Settings2 } from "lucide-react";
+import { Settings2, Zap } from "lucide-react";
 import { useHistory } from "@/api/issues";
 import { useLabels } from "@/api/labels";
 import { useReleases, useSprints } from "@/api/planning";
@@ -42,7 +42,11 @@ export function History({ issue, project, lookup }: HistoryProps) {
           if (!text) return null;
           return (
             <li key={event.id} className="flex items-start gap-2">
-              {event.actor_id ? (
+              {event.automation ? (
+                <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
+                  <Zap aria-hidden="true" className="size-4" />
+                </span>
+              ) : event.actor_id ? (
                 <UserAvatar user={lookup.user(event.actor_id)} size="sm" decorative />
               ) : (
                 <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
@@ -298,6 +302,7 @@ function readJson(value: string): unknown {
 
 /** Says who did it, and how when it was not in the browser. */
 function actorName(event: HistoryEvent, person: (id: string) => string): string {
+  if (event.automation) return t("issues.history.automation", { name: event.automation });
   if (event.via === "system") return "Kura";
   const name = event.actor_id ? person(event.actor_id) : t("common.unknownUser");
   return event.via === "web" ? name : t(`issues.history.through.${event.via}`, { name });
