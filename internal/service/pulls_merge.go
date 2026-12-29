@@ -803,10 +803,32 @@ func (s *Service) recordMergeRefusalOnce(ctx context.Context, actor Actor, p Pro
 		if err := q.Lock(ctx, "issues", issueID); err != nil {
 			return err
 		}
-		n, err := q.ExecN(ctx, `UPDATE agent_pulls SET merge_refused_head = ?, merge_refused_reason = ?, merge_claimed_head = '', merge_claimed_at = NULL
-			WHERE repo_id = ? AND pr_number = ? AND merge_refused_head <> ?`,
-			headSHA, cut, repoID, prNumber, headSHA)
-		if err != nil || n == 0 {
+		var ap struct {
+			MergedByRule       string `db:"merged_by_rule"`
+			MergeRefusedHead   string `db:"merge_refused_head"`
+			MergeRefusedReason string `db:"merge_refused_reason"`
+		}
+		if err := q.Get(ctx, &ap, `SELECT merged_by_rule, merge_refused_head, merge_refused_reason FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, prNumber); store.NotFound(err) || (err == nil && ap.MergedByRule != "") {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		sameCurrent := ap.MergeRefusedHead == headSHA && ap.MergeRefusedReason == cut
+		if err := q.Exec(ctx, `UPDATE agent_pulls SET merge_refused_head = ?, merge_refused_reason = ?,
+			merge_claimed_head = CASE WHEN merge_claimed_head = ? THEN '' ELSE merge_claimed_head END,
+			merge_claimed_at = CASE WHEN merge_claimed_head = ? THEN NULL ELSE merge_claimed_at END
+			WHERE repo_id = ? AND pr_number = ? AND merged_by_rule = ''`,
+			headSHA, cut, headSHA, headSHA, repoID, prNumber); err != nil {
+			return err
+		}
+		if sameCurrent {
+			return nil
+		}
+		var seen bool
+		if err := q.Get(ctx, &seen, `SELECT EXISTS (SELECT 1 FROM events
+			WHERE issue_id = ? AND kind = 'issue.merge_refused' AND field = 'merge'
+				AND COALESCE(old_value, '') = ? AND COALESCE(new_value, '') = ?)`,
+			issueID, headSHA, cut); err != nil || seen {
 			return err
 		}
 		deferred := false
@@ -827,7 +849,7 @@ func (s *Service) recordMergeRefusalOnce(ctx context.Context, actor Actor, p Pro
 				}
 			}
 		}
-		e := issueEvent(p, issueID, "issue.merge_refused").changed("merge", nil, optional(cut))
+		e := issueEvent(p, issueID, "issue.merge_refused").changed("merge", optional(headSHA), optional(cut))
 		if !deferred {
 			managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
 			if err != nil {
@@ -1078,14 +1100,26 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 		}
 		var ap agentPullRow
 		if err := q.Get(ctx, &ap, `SELECT * FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repo.ID, pr.Number); store.NotFound(err) {
+			if rule == mergeTopAgent {
+				return fail(http.StatusConflict, "wrong_state", "No open pull request opened by Kura was found for this issue")
+			}
 			return nil
 		} else if err != nil {
 			return err
 		}
-		if ap.MergedByRule != "" || ap.MergeRefusedHead == pr.Head {
+		if ap.MergedByRule != "" {
+			if rule == mergeTopAgent {
+				return fail(http.StatusConflict, "wrong_state", "The pull request has already been merged")
+			}
+			return nil
+		}
+		if rule != mergeTopAgent && ap.MergeRefusedHead == pr.Head {
 			return nil
 		}
 		if ap.MergeClaimedHead == pr.Head && ap.MergeClaimedAt != nil && now-*ap.MergeClaimedAt < mergeClaimLease.Milliseconds() {
+			if rule == mergeTopAgent {
+				return fail(http.StatusConflict, "wrong_state", "The pull request merge is already in progress")
+			}
 			return nil
 		}
 		if err := q.Exec(ctx, `UPDATE agent_pulls SET merge_claimed_head = ?, merge_claimed_at = ? WHERE repo_id = ? AND pr_number = ?`,
@@ -1107,7 +1141,9 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	if err != nil {
 		if e, ok := err.(*Error); ok {
 			if e.Code == codeGitPermissions {
-				_ = s.recordMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, e.Message)
+				if recErr := s.recordMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, e.Message); recErr != nil {
+					releaseClaim()
+				}
 			} else {
 				releaseClaim()
 			}
@@ -1126,6 +1162,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	if !commitsOK {
 		if permanent {
 			if recErr := s.recordMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, commitReason); recErr != nil {
+				releaseClaim()
 				return MergePullResult{}, false, recErr
 			}
 		} else {
@@ -1151,6 +1188,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	if method == "" {
 		msg := "No allowed merge method (squash, merge, rebase) is enabled on the repository"
 		if recErr := s.recordMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, msg); recErr != nil {
+			releaseClaim()
 			return MergePullResult{}, false, recErr
 		}
 		return MergePullResult{}, false, fail(http.StatusConflict, "merge_refused", msg)
@@ -1165,7 +1203,9 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 		}
 		msg := "GitHub refused to merge the pull request: " + cutRunes(err.Error(), 220)
 		if kind == github.Refused || kind == github.NoAccess {
-			_ = s.recordMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, msg)
+			if recErr := s.recordMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, msg); recErr != nil {
+				releaseClaim()
+			}
 		} else {
 			releaseClaim()
 		}
@@ -1173,7 +1213,9 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	}
 	if !res.Merged {
 		msg := firstNonEmpty(res.Message, "GitHub did not merge the pull request")
-		_ = s.recordMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, msg)
+		if recErr := s.recordMergeRefusalOnce(ctx, actor, p, is.ID, repo.ID, pr.Number, pr.Head, msg); recErr != nil {
+			releaseClaim()
+		}
 		return MergePullResult{}, false, fail(http.StatusConflict, "merge_refused", msg)
 	}
 
@@ -1187,7 +1229,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 		if err := q.Lock(ctx, "issues", is.ID); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE agent_pulls SET merged_by_rule = ?, merge_claimed_head = '', merge_claimed_at = NULL WHERE repo_id = ? AND pr_number = ?`,
+		if err := q.Exec(ctx, `UPDATE agent_pulls SET merged_by_rule = ?, merge_claimed_head = '', merge_claimed_at = NULL, merge_refused_head = '', merge_refused_reason = '' WHERE repo_id = ? AND pr_number = ?`,
 			rule, repo.ID, pr.Number); err != nil {
 			return err
 		}
@@ -1837,7 +1879,7 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 		return MergePullResult{}, err
 	}
 	if !merged {
-		return MergePullResult{}, fail(http.StatusConflict, "wrong_state", "The pull request merge is already in progress or was refused")
+		return MergePullResult{}, fail(http.StatusConflict, "wrong_state", "The pull request merge is already in progress")
 	}
 	return res, nil
 }

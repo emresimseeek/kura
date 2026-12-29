@@ -2,8 +2,10 @@ package service
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -2728,4 +2730,294 @@ func TestSupersededCancelledSuites(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMergeRefusedRetryOnSameHead(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		_, _, ra, lead, worker, accID, repoID, _, repo, _ := setupAutoMergeWorld(t, e)
+		baseRT := e.HTTP.Transport
+
+		var (
+			failStatus atomic.Int32
+			failMsg    atomic.Value
+			mergeCalls atomic.Int64
+			gateMu     sync.Mutex
+			entered    chan struct{}
+			release    chan struct{}
+			enterOnce  sync.Once
+		)
+		failMsg.Store("")
+		closeOnce := func(ch chan struct{}) {
+			if ch == nil {
+				return
+			}
+			defer func() { _ = recover() }()
+			close(ch)
+		}
+		t.Cleanup(func() {
+			gateMu.Lock()
+			rel := release
+			gateMu.Unlock()
+			closeOnce(rel)
+		})
+
+		e.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodPut && strings.HasSuffix(req.URL.Path, "/merge") {
+				mergeCalls.Add(1)
+				gateMu.Lock()
+				ent, rel := entered, release
+				gateMu.Unlock()
+				if ent != nil && rel != nil {
+					enterOnce.Do(func() { close(ent) })
+					<-rel
+				}
+				if status := failStatus.Load(); status != 0 {
+					msg, _ := failMsg.Load().(string)
+					body := `{"message":"` + msg + `"}`
+					return &http.Response{
+						StatusCode: int(status),
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(body)),
+						Request:    req,
+					}, nil
+				}
+			}
+			return baseRT.RoundTrip(req)
+		})}
+		e.dropGitClient(accID)
+
+		reviewStatus := e.p.status("In Review")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights:     ptr(rightsFull),
+			AgentsMerge:      ptr(mergeTopAgent),
+			AgentsReviewerID: ptr(lead.AgentID),
+			AgentsFollow:     ptr(followNever),
+		}))(t)
+		readRepos := func() {
+			t.Helper()
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		openApprovedPR := func(title string) (IssueDetail, int64, string) {
+			t.Helper()
+			is := e.issue(title, IssueInput{AssigneeID: &worker.AgentID})
+			wj := handoffOneJob(t, e, ra, "inst-1")
+			repo.Branch(wj.Repo.Branch, "main")
+			head := repo.Commit(wj.Repo.Branch, "worker", title)
+			pr := must(e.RunnerPullRequest(ctx, ra, wj.ID, RunnerPullRequestInput{
+				Attempt: wj.Attempt, Branch: wj.Repo.Branch, Head: head, Commits: []string{head}, Title: title, Body: "Done",
+			}))(t)
+			repo.EditPull(pr.Number, title, "Done", false)
+			e.ok(e.RunnerEnd(ctx, ra, wj.ID, RunnerEndInput{Attempt: wj.Attempt, Outcome: "done"}))
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+			must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{Verdict: "ok"}))(t)
+			passAutoMergeCI(t, e, repo, head)
+			return is, pr.Number, head
+		}
+		pullState := func(prNum int64) (refusedHead, refusedReason, claimedHead string) {
+			t.Helper()
+			var row struct {
+				RefusedHead   string `db:"merge_refused_head"`
+				RefusedReason string `db:"merge_refused_reason"`
+				ClaimedHead   string `db:"merge_claimed_head"`
+			}
+			e.ok(e.DB.Q().Get(ctx, &row, `SELECT merge_refused_head, merge_refused_reason, merge_claimed_head FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, prNum))
+			return row.RefusedHead, row.RefusedReason, row.ClaimedHead
+		}
+
+		// 1. Refused twice with same reason, then different reason, then back to first reason, then fixed and merged on same head.
+		is1, pr1, head1 := openApprovedPR("Retry after refusal")
+		mj1 := handoffOneJob(t, e, ra, "inst-1")
+		if mj1.Reason != jobReasonMerge || mj1.Agent.ID != lead.AgentID {
+			t.Fatalf("expected lead merge job, got agent=%s reason=%s", mj1.Agent.ID, mj1.Reason)
+		}
+		leadActor := actorForJob(t, e, lead.AgentID, mj1.ID)
+
+		const reasonA = "Base branch requires linear history"
+		const reasonB = "Repository rule blocked merge"
+		failStatus.Store(http.StatusMethodNotAllowed)
+		failMsg.Store(reasonA)
+		_, err1 := e.MergeIssuePullRequest(ctx, leadActor, is1.ID)
+		e.refused(err1, "merge_refused")
+		if !strings.Contains(err1.Error(), reasonA) {
+			t.Fatalf("first refusal missing reason %q: %v", reasonA, err1)
+		}
+		if rh, rr, ch := pullState(pr1); rh != head1 || !strings.Contains(rr, reasonA) || ch != "" {
+			t.Fatalf("unexpected pull state after first refusal: refusedHead=%q reason=%q claimed=%q", rh, rr, ch)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, is1.ID); n != 1 {
+			t.Fatalf("expected 1 refusal event after first refusal, got %d", n)
+		}
+
+		// Without a lead call, ReadGitRepos does not queue another merge job for the refused head.
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, is1.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected no second automatic merge job for refused head, got %d", n)
+		}
+
+		// Calling again with the same cause still returns the current reason (not "already in progress or was refused"),
+		// clears merge_claimed_head, and does not emit a second manager notice.
+		_, err2 := e.MergeIssuePullRequest(ctx, leadActor, is1.ID)
+		e.refused(err2, "merge_refused")
+		if !strings.Contains(err2.Error(), reasonA) || strings.Contains(err2.Error(), "already in progress or was refused") {
+			t.Fatalf("second refusal must report current reason %q, got %v", reasonA, err2)
+		}
+		if rh, _, ch := pullState(pr1); rh != head1 || ch != "" {
+			t.Fatalf("expected merge_refused_head kept and merge_claimed_head cleared after second refusal, got refused=%q claimed=%q", rh, ch)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, is1.ID); n != 1 {
+			t.Fatalf("expected no duplicate refusal event for same head and reason, got %d", n)
+		}
+
+		// A different refusal reason on the same head returns and records the new reason once.
+		failStatus.Store(http.StatusForbidden)
+		failMsg.Store(reasonB)
+		_, err3 := e.MergeIssuePullRequest(ctx, leadActor, is1.ID)
+		e.refused(err3, "merge_refused")
+		if !strings.Contains(err3.Error(), reasonB) {
+			t.Fatalf("expected new reason %q, got %v", reasonB, err3)
+		}
+		if _, rr, ch := pullState(pr1); !strings.Contains(rr, reasonB) || ch != "" {
+			t.Fatalf("expected updated refusal reason %q and empty claim, got reason=%q claimed=%q", reasonB, rr, ch)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, is1.ID); n != 2 {
+			t.Fatalf("expected 2 refusal events for 2 distinct reasons on same head, got %d", n)
+		}
+		_, err4 := e.MergeIssuePullRequest(ctx, leadActor, is1.ID)
+		e.refused(err4, "merge_refused")
+		if !strings.Contains(err4.Error(), reasonB) {
+			t.Fatalf("expected repeated reason %q, got %v", reasonB, err4)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, is1.ID); n != 2 {
+			t.Fatalf("expected no duplicate event when repeating second reason, got %d", n)
+		}
+		failStatus.Store(http.StatusMethodNotAllowed)
+		failMsg.Store(reasonA)
+		_, err5 := e.MergeIssuePullRequest(ctx, leadActor, is1.ID)
+		e.refused(err5, "merge_refused")
+		if !strings.Contains(err5.Error(), reasonA) {
+			t.Fatalf("expected first reason %q again, got %v", reasonA, err5)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, is1.ID); n != 2 {
+			t.Fatalf("expected no duplicate event when returning to earlier reason on same head, got %d", n)
+		}
+
+		// Once the cause is gone, retrying on the exact same head still waits for the lead and then merges.
+		failStatus.Store(0)
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, is1.ID, jobReasonMerge); n != 1 {
+			t.Fatalf("expected refused head not to auto-wake even after cause cleared, got %d", n)
+		}
+		res1, errMerge := e.MergeIssuePullRequest(ctx, leadActor, is1.ID)
+		if errMerge != nil {
+			t.Fatalf("expected merge retry on same head to succeed once cause cleared, got %v", errMerge)
+		}
+		if res1.Number != pr1 || res1.SHA != head1 || repo.MergedMethod(pr1) == "" {
+			t.Fatalf("expected PR #%d merged at %s, got res=%+v method=%q", pr1, head1, res1, repo.MergedMethod(pr1))
+		}
+		if rh, rr, ch := pullState(pr1); rh != "" || rr != "" || ch != "" {
+			t.Fatalf("expected refusal and claim cleared after merge, got refusedHead=%q reason=%q claimed=%q", rh, rr, ch)
+		}
+
+		// 2. Pre-upgrade legacy event (old_value IS NULL) does not emit a duplicate notice when retried with the same reason.
+		isLegacy, prLegacy, headLegacy := openApprovedPR("Legacy refusal event")
+		mjLegacy := handoffOneJob(t, e, ra, "inst-1")
+		legacyActor := actorForJob(t, e, lead.AgentID, mjLegacy.ID)
+		failStatus.Store(http.StatusMethodNotAllowed)
+		failMsg.Store(reasonA)
+		e.refused(skip(e.MergeIssuePullRequest(ctx, legacyActor, isLegacy.ID)), "merge_refused")
+		e.sql(`UPDATE events SET old_value = NULL WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isLegacy.ID)
+		_, legacyErr2 := e.MergeIssuePullRequest(ctx, legacyActor, isLegacy.ID)
+		e.refused(legacyErr2, "merge_refused")
+		if !strings.Contains(legacyErr2.Error(), reasonA) {
+			t.Fatalf("expected legacy retry refusal reason %q, got %v", reasonA, legacyErr2)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isLegacy.ID); n != 1 {
+			t.Fatalf("expected no duplicate event for legacy NULL old_value refusal, got %d", n)
+		}
+		if _, _, ch := pullState(prLegacy); ch != "" {
+			t.Fatalf("expected claim cleared after legacy retry refusal on %s, got %q", headLegacy, ch)
+		}
+		e.ok(e.RunnerEnd(ctx, ra, mjLegacy.ID, RunnerEndInput{Attempt: mjLegacy.Attempt, Outcome: "done"}))
+
+		// 3. Two concurrent calls on a previously-refused head merge only once.
+		isRace, prRace, headRace := openApprovedPR("Concurrent retry merge")
+		mjRace := handoffOneJob(t, e, ra, "inst-1")
+		raceActor := actorForJob(t, e, lead.AgentID, mjRace.ID)
+		e.refused(skip(e.MergeIssuePullRequest(ctx, raceActor, isRace.ID)), "merge_refused")
+		failStatus.Store(0)
+
+		mergeCalls.Store(0)
+		entCh := make(chan struct{})
+		relCh := make(chan struct{})
+		gateMu.Lock()
+		entered = entCh
+		release = relCh
+		enterOnce = sync.Once{}
+		gateMu.Unlock()
+
+		type callOutcome struct {
+			res MergePullResult
+			err error
+		}
+		ch1 := make(chan callOutcome, 1)
+		go func() {
+			r, err := e.MergeIssuePullRequest(ctx, raceActor, isRace.ID)
+			ch1 <- callOutcome{res: r, err: err}
+		}()
+		<-entCh
+		if _, _, ch := pullState(prRace); ch != headRace {
+			closeOnce(relCh)
+			t.Fatalf("expected merge_claimed_head=%s while merge in flight, got %q", headRace, ch)
+		}
+		_, errConcurrent := e.MergeIssuePullRequest(ctx, raceActor, isRace.ID)
+		closeOnce(relCh)
+		out1 := <-ch1
+		gateMu.Lock()
+		entered = nil
+		release = nil
+		gateMu.Unlock()
+
+		e.refused(errConcurrent, "wrong_state")
+		if !strings.Contains(errConcurrent.Error(), "already in progress") || strings.Contains(errConcurrent.Error(), "or was refused") {
+			t.Fatalf("expected in-progress refusal for second concurrent call, got %v", errConcurrent)
+		}
+		if out1.err != nil {
+			t.Fatalf("expected first concurrent call to succeed, got %v", out1.err)
+		}
+		if out1.res.Number != prRace || out1.res.SHA != headRace || repo.MergedMethod(prRace) == "" {
+			t.Fatalf("expected PR #%d merged at %s, got res=%+v method=%q", prRace, headRace, out1.res, repo.MergedMethod(prRace))
+		}
+		if got := mergeCalls.Load(); got != 1 {
+			t.Fatalf("expected exactly 1 GitHub merge call across concurrent calls, got %d", got)
+		}
+		if rh, rr, ch := pullState(prRace); rh != "" || rr != "" || ch != "" {
+			t.Fatalf("expected refusal and claim cleared after concurrent merge, got refusedHead=%q reason=%q claimed=%q", rh, rr, ch)
+		}
+
+		// 4. Auto mode still does not retry a permanently refused head by itself after the cause clears.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMerge: ptr(mergeAuto)}))(t)
+		mergeCalls.Store(0)
+		failStatus.Store(http.StatusMethodNotAllowed)
+		failMsg.Store(reasonA)
+		isAuto, prAuto, headAuto := openApprovedPR("Auto refusal stays put")
+		if rh, _, _ := pullState(prAuto); rh != headAuto {
+			t.Fatalf("expected auto refusal to record merge_refused_head=%s, got %q", headAuto, rh)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isAuto.ID); n != 1 {
+			t.Fatalf("expected 1 auto refusal event, got %d", n)
+		}
+		if got := mergeCalls.Load(); got != 1 {
+			t.Fatalf("expected 1 merge call in auto mode before clearing cause, got %d", got)
+		}
+		failStatus.Store(0)
+		readRepos()
+		if repo.MergedMethod(prAuto) != "" || mergeCalls.Load() != 1 {
+			t.Fatalf("expected auto mode not to retry refused head %s, method=%q calls=%d", headAuto, repo.MergedMethod(prAuto), mergeCalls.Load())
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isAuto.ID); n != 1 {
+			t.Fatalf("expected no duplicate auto refusal event, got %d", n)
+		}
+	})
 }
