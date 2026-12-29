@@ -1536,6 +1536,12 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 				}
 				didContinue, sentNow, syncErr := j.syncTargetBetweenTurns(session, true)
 				if syncErr != nil {
+					if errors.Is(syncErr, repo.ErrConflicts) && j.conflictTurns < maxConflictTurns && j.sendConflictTurn(session, syncErr) {
+						stopQueuedTimer()
+						betweenTurns = false
+						turnCommitted = false
+						return
+					}
 					turnPushErr = syncErr
 					startFinish()
 					return
