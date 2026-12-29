@@ -5338,7 +5338,11 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 		if err != nil || !same {
 			return false, err
 		}
-		if exemptFromBlockerResume(ended) {
+		exempt, err := exemptFromBlockerResume(ctx, q, ended)
+		if err != nil {
+			return false, err
+		}
+		if exempt {
 			// Exempt jobs ignore blockers that already existed; only queue a hand-over resume
 			// if the issue was blocked after this job first started (or received an issue_blocked notice).
 			blockedDuring, err := jobBlockedDuring(ctx, q, ended)
@@ -5400,15 +5404,25 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 			return false, err
 		}
 		if same {
-			owesWork := true
-			if exemptFromBlockerResume(ended) {
+			exempt, err := exemptFromBlockerResume(ctx, q, ended)
+			if err != nil {
+				return false, err
+			}
+			owesWork := !exempt
+			if exempt {
 				owesWork, err = jobBlockedDuring(ctx, q, ended)
 				if err != nil {
 					return false, err
 				}
 			}
 			if owesWork {
-				reason = "resume"
+				_, ready, _, err := stackBlockerFor(ctx, q, *ended.IssueID)
+				if err != nil {
+					return false, err
+				}
+				if !ready {
+					reason = "resume"
+				}
 			}
 		}
 	}
@@ -6736,6 +6750,9 @@ var (
 	// messageNoBlockerReasons are message and reply reasons that do not wait for blockers
 	// while still keeping a ready blocker stack base.
 	messageNoBlockerReasons = []string{"agent_message", "message", "mentioned", "answered"}
+	// owingWorkInputKinds are input kinds that owe work on the issue when received by
+	// an agent_message job assigned to the current assignee (delivered ones included).
+	owingWorkInputKinds = []string{"assigned", "answered", "message", "mentioned"}
 
 	noBlockerWaitReasons = slices.Concat(noStackBaseReasons, messageNoBlockerReasons)
 	noBlockerInputKinds  = slices.Concat(noStackBaseInputKinds, messageNoBlockerReasons)
@@ -6745,10 +6762,22 @@ var (
 	noBlockerInputKindsSQL     = sqlStringLiterals(noBlockerInputKinds)
 	noStackBaseInputKindsSQL   = sqlStringLiterals(noStackBaseInputKinds)
 	messageNoBlockerReasonsSQL = sqlStringLiterals(messageNoBlockerReasons)
+	owingWorkInputKindsSQL     = sqlStringLiterals(owingWorkInputKinds)
 )
 
-func exemptFromBlockerResume(j AgentJob) bool {
-	return j.IgnoresBlockers || isNoStackBaseReason(j.Reason) || j.Reason == "agent_message"
+func exemptFromBlockerResume(ctx context.Context, q *store.Q, j AgentJob) (bool, error) {
+	if j.IgnoresBlockers || isNoStackBaseReason(j.Reason) {
+		return true, nil
+	}
+	if j.Reason != "agent_message" {
+		return false, nil
+	}
+	var owes bool
+	if err := q.Get(ctx, &owes, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs
+		WHERE job_id = ? AND kind IN (`+owingWorkInputKindsSQL+`))`, j.ID); err != nil {
+		return false, err
+	}
+	return !owes, nil
 }
 
 func jobBlockedDuring(ctx context.Context, q *store.Q, j AgentJob) (bool, error) {
