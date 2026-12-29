@@ -2260,6 +2260,11 @@ func (s *Service) stopLockedJob(ctx context.Context, q *store.Q, a Actor, p Proj
 	if err := s.endJobRow(ctx, q, a, j, jobStopped, "Stopped", true); err != nil {
 		return err
 	}
+	if j.Reason == jobReasonMerge && a.Kind == "human" {
+		if err := markMergeWakeStoppedByPerson(ctx, q, j.ID, s.clock().UnixMilli()); err != nil {
+			return err
+		}
+	}
 	s.wakeRunners(q, deref(j.RunnerID))
 	return nil
 }
@@ -6638,13 +6643,6 @@ func (s *Service) endJobRowKeep(ctx context.Context, q *store.Q, a Actor, j Agen
 	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = ?, detail = ?, wait_cause = ?, instance = ?, handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 		state, cutRunes(detail, 300), waitCause, keepInst, endedAt, j.ID); err != nil {
 		return err
-	}
-	if j.Reason == jobReasonMerge && state == jobStopped && a.Kind == "human" {
-		if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET stopped_by_person = TRUE, wake_due_at = NULL,
-			wake_kind = CASE WHEN wake_kind = 'release' THEN wake_kind ELSE '' END,
-			updated_at = ? WHERE job_id = ?`, s.clock().UnixMilli(), j.ID); err != nil {
-			return err
-		}
 	}
 	if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled, jobWaiting) {
 		if err := s.stopOpenJobBuilds(ctx, q, j, s.clock().UnixMilli()); err != nil {

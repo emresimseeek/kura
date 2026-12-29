@@ -145,6 +145,27 @@ func clearActiveMergeHold(ctx context.Context, q *store.Q, repoID string, prNumb
 		now, repoID, prNumber, headSHA)
 }
 
+func markMergeWakeStoppedByPerson(ctx context.Context, q *store.Q, jobID string, now int64) error {
+	return q.Exec(ctx, `UPDATE agent_merge_wakes SET stopped_by_person = TRUE, wake_due_at = NULL,
+		wake_kind = CASE WHEN wake_kind = 'release' THEN wake_kind ELSE '' END,
+		updated_at = ? WHERE job_id = ?`, now, jobID)
+}
+
+func markIssueMergeWakesStoppedByPerson(ctx context.Context, q *store.Q, issueID, agentID string, now int64) error {
+	if agentID == "" {
+		return nil
+	}
+	main, err := mainAgent(ctx, q, agentID)
+	if err != nil {
+		return err
+	}
+	return q.Exec(ctx, `UPDATE agent_merge_wakes SET stopped_by_person = TRUE, wake_due_at = NULL,
+		wake_kind = CASE WHEN wake_kind = 'release' THEN wake_kind ELSE '' END,
+		updated_at = ? WHERE job_id IN (SELECT id FROM agent_jobs
+			WHERE issue_id = ? AND agent_id = ? AND reason = ? AND state IN ('queued', 'running', 'waiting'))`,
+		now, issueID, main, jobReasonMerge)
+}
+
 func recordMergeFollowHold(ctx context.Context, q *store.Q, repoID string, prNumber int64, headSHA, issueID, actionID, actorID string, now int64) error {
 	return q.Exec(ctx, `INSERT INTO agent_merge_wakes (repo_id, pr_number, head_sha, issue_id, job_id, attempts, refused_reason, refused_at, hold_kind, hold_reason, held_by, held_at, follow_action_id, created_at, updated_at)
 		VALUES (?, ?, ?, ?, NULL, 1, '', NULL, 'follow', 'Waiting for update merge', ?, ?, ?, ?, ?)
@@ -588,7 +609,7 @@ func (s *Service) sweepOneMergeWake(ctx context.Context, repoID string, prNumber
 			}
 
 		case "reason":
-			if w.StoppedByPerson || w.AutoTries >= maxMergeAutoTries || w.RefusedAt != nil {
+			if w.StoppedByPerson || w.AutoTries >= maxMergeAutoTries {
 				if w.WakeDueAt != nil {
 					return q.Exec(ctx, `UPDATE agent_merge_wakes SET wake_due_at = NULL, updated_at = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
 						nowMs, w.RepoID, w.PRNumber, w.HeadSHA)
@@ -620,6 +641,7 @@ func (s *Service) sweepOneMergeWake(ctx context.Context, repoID string, prNumber
 			note := cutRunes("Hold reason timer elapsed: "+w.HoldReason, 300)
 			if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET
 				hold_kind = '', hold_reason = '', held_by = NULL, held_at = NULL,
+				refused_reason = '', refused_at = NULL,
 				wake_due_at = NULL, wake_kind = 'auto', wake_note = ?, updated_at = ?
 				WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
 				note, nowMs, w.RepoID, w.PRNumber, w.HeadSHA); err != nil {
@@ -2533,11 +2555,13 @@ func (s *Service) HoldIssuePullRequest(ctx context.Context, a Actor, ref string,
 		}
 		now := s.clock().UnixMilli()
 		var (
-			holdKind    string
-			waitRelID   *string
-			waitRelName string
-			nextWakeAt  *int64
-			msg         string
+			holdKind          string
+			waitRelID         *string
+			waitRelName       string
+			nextWakeAt        *int64
+			nextRefusedReason = wake.RefusedReason
+			nextRefusedAt     = wake.RefusedAt
+			msg               string
 		)
 		if waitRef != "" {
 			var rel struct {
@@ -2579,9 +2603,13 @@ func (s *Service) HoldIssuePullRequest(ctx context.Context, a Actor, ref string,
 			msg += "."
 		} else {
 			holdKind = "reason"
-			if !wake.StoppedByPerson && wake.AutoTries < maxMergeAutoTries && wake.RefusedAt == nil {
+			if !wake.StoppedByPerson && wake.AutoTries < maxMergeAutoTries {
 				due := now + mergeAutoRetryDelay(wake.AutoTries).Milliseconds()
 				nextWakeAt = &due
+				// Replace a passing refusal so the reason hold runs on its timer and
+				// counts against auto_tries instead of leaving the head stuck.
+				nextRefusedReason = ""
+				nextRefusedAt = nil
 				msg = fmt.Sprintf("Merge of PR #%d is held (%s); next automatic try is scheduled.", prNum, reason)
 			} else {
 				msg = fmt.Sprintf("Merge of PR #%d is held (%s); no automatic try is scheduled.", prNum, reason)
@@ -2590,9 +2618,10 @@ func (s *Service) HoldIssuePullRequest(ctx context.Context, a Actor, ref string,
 		if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET
 			hold_kind = ?, hold_reason = ?, wait_release_id = ?, wait_release_name = ?,
 			held_by = ?, held_at = ?, follow_action_id = NULL,
+			refused_reason = ?, refused_at = ?,
 			wake_due_at = ?, wake_kind = '', wake_note = '', updated_at = ?
 			WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
-			holdKind, reason, waitRelID, waitRelName, caller, now, nextWakeAt, now, repo.ID, prNum, headSHA); err != nil {
+			holdKind, reason, waitRelID, waitRelName, caller, now, nextRefusedReason, nextRefusedAt, nextWakeAt, now, repo.ID, prNum, headSHA); err != nil {
 			return err
 		}
 		if err := s.announce(ctx, q, a, issueEvent(p, is.ID, "issue.updated")); err != nil {
