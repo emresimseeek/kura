@@ -293,6 +293,11 @@ export function notificationText({ event, note }: Notification): string {
   if (event.kind === "repository.moved") {
     return t("planning.inbox.moved", { count: Number(event.new_value) });
   }
+  if (event.kind === "issue.merge_refused") {
+    return t(
+      event.field === "move" ? "planning.inbox.pullMoveRefused" : "planning.inbox.mergeRefused",
+    );
+  }
   if (event.kind === "agent.quiet" && event.issue_id === null && event.old_value) {
     return t("planning.inbox.quietMany", { count: Number(event.old_value) });
   }

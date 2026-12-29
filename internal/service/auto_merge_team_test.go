@@ -440,7 +440,13 @@ func TestMergedPullWaitsAndRefusalEvent(t *testing.T) {
 		}
 
 		// Refused merged move records issue.merge_refused (field=move) once with the reason.
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		e.sql(`UPDATE users SET email_verified_at = 1 WHERE id = ?`, e.owner.UserID)
+		must(e.SetNotificationSettings(ctx, e.owner, NotificationSettingsInput{Email: ptr(true)}))(t)
+		mia := e.join("Mia", "member")
 		isRef := e.issue("Refused move", IssueInput{StatusID: &inReview})
+		e.sql(`INSERT INTO watchers (id, user_id, issue_id, created_at) VALUES (?, ?, ?, ?)`, store.NewID(), mia.UserID, isRef.ID, store.Now())
+		beforeAssigned := must(e.Notifications(ctx, e.owner, NotificationQuery{Unread: true, Kind: []string{"assigned"}}))(t)
 		must(e.SetTransitions(ctx, e.owner, e.p.ID, []TransitionInput{
 			{FromStatusID: e.p.status("In Progress"), ToStatusID: doneStatus, MinRole: "admin"},
 		}))(t)
@@ -457,6 +463,47 @@ func TestMergedPullWaitsAndRefusalEvent(t *testing.T) {
 		}
 		if e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused' AND field = 'move'`, isRef.ID) != 1 {
 			t.Fatal("expected one issue.merge_refused event with field=move on the issue")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.merge_refused' AND ev.field = 'move' AND n.user_id = ?`, isRef.ID, e.owner.UserID); n != 1 {
+			t.Fatalf("expected 1 move merge_refused notification for manager, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.merge_refused' AND n.user_id = ?`, isRef.ID, mia.UserID); n != 0 {
+			t.Fatalf("expected 0 merge_refused notifications for non-manager watcher, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.merge_refused' AND n.mail_waits = TRUE`, isRef.ID); n != 0 {
+			t.Fatalf("expected move issue.merge_refused to send no mail, got mail_waits=true count=%d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notification_mails WHERE user_id = ? AND subject_id = ?`, e.owner.UserID, isRef.ID); n != 0 {
+			t.Fatalf("expected no notification_mails entry for move issue.merge_refused, got %d", n)
+		}
+		afterMove := must(e.Notifications(ctx, e.owner, NotificationQuery{Unread: true, Kind: []string{"assigned"}}))(t)
+		if len(afterMove.Items) != len(beforeAssigned.Items)+1 || afterMove.Items[0].Event.Kind != "issue.merge_refused" ||
+			afterMove.Items[0].Event.Field != "move" || deref(afterMove.Items[0].Event.IssueID) != isRef.ID {
+			t.Fatalf("expected new unread assigned move merge_refused item, before=%d after=%+v", len(beforeAssigned.Items), afterMove)
+		}
+		afterAll := must(e.Notifications(ctx, e.owner, NotificationQuery{Unread: true}))(t)
+		if afterAll.Unread != len(afterAll.Items) || afterAll.UnreadByWorkspace[e.ws.ID] != afterAll.Unread {
+			t.Fatalf("expected matching unread counts for manager inbox, got %+v", afterAll)
+		}
+		// Recording field=merge while field=move is unread keeps both entries in the inbox.
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			managers, err := projectManagers(ctx, q, e.p.WorkspaceID, e.p.ID)
+			if err != nil {
+				return err
+			}
+			ev := issueEvent(e.p.Project, isRef.ID, "issue.merge_refused").changed("merge", optional("deadbeef"), optional("Blocked by checks"))
+			ev.Tell = managers
+			return e.record(ctx, q, systemActor, ev)
+		}))
+		afterBoth := must(e.Notifications(ctx, e.owner, NotificationQuery{Unread: true, Kind: []string{"assigned"}}))(t)
+		if len(afterBoth.Items) != len(beforeAssigned.Items)+2 || afterBoth.Items[0].Event.Field != "merge" || afterBoth.Items[1].Event.Field != "move" {
+			t.Fatalf("expected distinct unread merge and move issue.merge_refused notifications, got %+v", afterBoth.Items)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.merge_refused' AND n.mail_waits = TRUE`, isRef.ID); n != 0 {
+			t.Fatalf("expected issue.merge_refused to send no mail, got mail_waits=true count=%d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notification_mails WHERE user_id = ? AND subject_id = ?`, e.owner.UserID, isRef.ID); n != 0 {
+			t.Fatalf("expected no notification_mails entry for issue.merge_refused, got %d", n)
 		}
 	})
 }

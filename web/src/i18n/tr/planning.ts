@@ -264,6 +264,8 @@ export const planning: Translation<typeof english> = {
   "inbox.quiet": "agent'ından ses çıkmıyor",
   "inbox.quietMany": "{count} sessiz issue",
   "inbox.unpushedAfterMerge": "birleştirme sonrası commit kaldı",
+  "inbox.mergeRefused": "otomatik merge etmedi",
+  "inbox.pullMoveRefused": "merge sonrasında issue'yu taşıyamadı",
   "inbox.asked": "bir soru sordu",
   "inbox.planned": "bir plan sundu",
   "inbox.questionTitle": "Soru",

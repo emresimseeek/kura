@@ -7,6 +7,7 @@ export interface ApiCall {
   query: Record<string, string>;
   body: unknown;
   signal?: AbortSignal;
+  keepalive?: boolean;
 }
 
 /** An answer: any JSON value, undefined for 204, undoable(...), or problem(...) for an error. */
@@ -55,6 +56,7 @@ export function mockApi(routes: Record<string, Answer>): ApiCall[] {
       query: Object.fromEntries(url.searchParams),
       body: typeof init.body === "string" ? JSON.parse(init.body) : init.body,
       signal: init.signal ?? undefined,
+      keepalive: init.keepalive,
     };
     calls.push(call);
     const name = `${call.method} ${call.path}`;

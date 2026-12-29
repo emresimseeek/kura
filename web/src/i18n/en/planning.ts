@@ -295,6 +295,8 @@ export const planning = {
     other: "{count} quiet issues",
   },
   "inbox.unpushedAfterMerge": "commits left after merge",
+  "inbox.mergeRefused": "did not merge automatically",
+  "inbox.pullMoveRefused": "could not move the issue after merging",
   "inbox.asked": "asked a question",
   "inbox.planned": "handed in a plan",
   "inbox.questionTitle": "Question",

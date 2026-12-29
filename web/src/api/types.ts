@@ -1555,6 +1555,7 @@ export interface IssueQuery {
   /** States or "none". */
   agent_state?: Negatable<AgentState | "none">[];
   updated_since?: number;
+  activity_since?: number;
   archived?: boolean;
   deleted?: boolean;
   sort?: IssueSort;
