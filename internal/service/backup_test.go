@@ -180,6 +180,7 @@ func (e *env) fill() {
 		{"lead_waiting_wakes", "project_id, leader_agent_id, last_woken_at, job_id", []any{e.p.ID, bot.UserID, now, job}},
 		{"lead_waiting_named", "project_id, leader_agent_id, issue_id, named_at", []any{e.p.ID, bot.UserID, first.ID, now}},
 		{"lead_stuck_events", "id, project_id, issue_id, leader_agent_id, stuck_agent_id, cause, cause_key, cause_job_id, cause_kind, detail, woken_at, job_id, passed_on_at, escalated_at, resolved_at, created_at", []any{store.NewID(), e.p.ID, first.ID, bot.UserID, bot.UserID, "job_failed", "job:" + job, job, "failed", odd, now, job, nil, nil, nil, now}},
+		{"default_branch_red_alerts", "project_id, repo_id, branch, commit_sha, state, failed_checks, leader_agent_id, job_id, input_id, woken_at, resolved_at, created_at, updated_at", []any{e.p.ID, repo, "main", "abc1234", "woken", `[{"name":"test","url":"https://github.com/nova-works/rocket/commit/abc1234"}]`, bot.UserID, job, "inp-1", now, nil, now, now}},
 		{"project_release_settings", "project_id, who, wait_minutes, updated_at", []any{e.p.ID, "top_agent", 15, now}},
 		{"release_ready_state", "release_id, project_id, dirty, is_ready, ready_seq, woken_seq, updated_at", []any{release.ID, e.p.ID, false, true, 1, 1, now}},
 		{"release_ready_wakes", "id, release_id, project_id, job_id, woken_at", []any{store.NewID(), release.ID, e.p.ID, job, now}},
