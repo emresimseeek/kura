@@ -441,6 +441,18 @@ func TestReviewRoundsCountOnlyChangesAndLimitMessage(t *testing.T) {
 			t.Fatalf("issue detail rounds mismatch after ok: %+v", d.Review)
 		}
 
+		// Without a PR or push (empty head_sha), bouncing back to In Review after ok must not loop forever.
+		for range 2 {
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &inProgress}))(t)
+			must(e.UpdateIssue(ctx, Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-empty-ok", Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = 'review'`, is.ID); n != 2 {
+			t.Fatalf("expected no extra review job after ok with empty head, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.review_needed'`, is.ID); n != 0 {
+			t.Fatalf("expected no review_needed event when skipping repeat ok without head, got %d", n)
+		}
+
 		// Record a second changes verdict; limit 3 must still not be reached and must wake author.
 		fake.Pass(time.Minute)
 		rev3 := must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{
@@ -482,7 +494,34 @@ func TestReviewRoundsCountOnlyChangesAndLimitMessage(t *testing.T) {
 			}
 		}
 
-		// afterStatusToReview refuses another review at 3/3 with the same message.
+		// Keep an unrelated waiting issue (open holding question) to confirm raising review rounds does not wake it.
+		holdIs := e.issue("Holding question", IssueInput{AssigneeID: &f.bot.UserID})
+		hj := f.handoffOne("inst-1")
+		must(e.AskQuestion(ctx, authorActor(hj.ID), holdIs.ID, QuestionInput{
+			Body: "Which option?", Options: []string{"A", "B"},
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, hj.ID, RunnerEndInput{Attempt: hj.Attempt, Outcome: "done"}))
+		if deref(e.load(holdIs.ID).AgentState) != agentWaiting {
+			t.Fatalf("expected holding question issue waiting, got %q", deref(e.load(holdIs.ID).AgentState))
+		}
+
+		// Case A way out: raising agents_review_rounds alone wakes the author with review_changes
+		// (without moving statuses by hand) and leaves unrelated waiting issues alone.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewRounds: ptr(int64(4))}))(t)
+		if got := deref(e.load(is.ID).AgentState); got != agentQueued {
+			t.Fatalf("expected raising review rounds to wake Case A issue to queued, got %q", got)
+		}
+		if got := deref(e.load(holdIs.ID).AgentState); got != agentWaiting {
+			t.Fatalf("raising review rounds must not wake unrelated waiting issue, got %q", got)
+		}
+		wokenAuthor := f.handoffOne("inst-1")
+		if wokenAuthor.Reason != jobReasonReviewChanges || wokenAuthor.Issue.ID != is.ID {
+			t.Fatalf("expected review_changes job for Case A after raising limit, got reason=%q issue=%s", wokenAuthor.Reason, wokenAuthor.Issue.ID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, wokenAuthor.ID, RunnerEndInput{Attempt: wokenAuthor.Attempt, Outcome: "done"}))
+
+		// afterStatusToReview refuses another review at 3/3 with the same message, and raising to 4 wakes review.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewRounds: ptr(int64(3))}))(t)
 		fake.Pass(time.Minute)
 		must(e.UpdateIssue(ctx, Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-lim", Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
 		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = 'review'`, is.ID); n != 3 {
@@ -491,14 +530,10 @@ func TestReviewRoundsCountOnlyChangesAndLimitMessage(t *testing.T) {
 		if got := latestNeedDetail(is.ID); got != wantLimitMsg {
 			t.Fatalf("expected afterStatusToReview limit message %q, got %q", wantLimitMsg, got)
 		}
-
-		// Ways out: raising agents_review_rounds lets afterStatusToReview start another review.
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewRounds: ptr(int64(4))}))(t)
-		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &inProgress}))(t)
-		must(e.UpdateIssue(ctx, Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-raised", Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
 		raisedRev := f.handoffOne("inst-1")
-		if raisedRev.Reason != jobReasonReview {
-			t.Fatalf("expected review job after raising limit, got %q", raisedRev.Reason)
+		if raisedRev.Reason != jobReasonReview || raisedRev.Issue.ID != is.ID {
+			t.Fatalf("expected review job for issue in review after raising limit, got reason=%q issue=%s", raisedRev.Reason, raisedRev.Issue.ID)
 		}
 		e.ok(e.RunnerEnd(ctx, f.ra, raisedRev.ID, RunnerEndInput{Attempt: raisedRev.Attempt, Outcome: "done"}))
 
@@ -609,13 +644,49 @@ func TestReviewRoundsCountOnlyChangesAndLimitMessage(t *testing.T) {
 			t.Fatalf("expected 3/3 waiting after third changes on PR, got %+v state=%q", revH5, deref(e.load(isPR.ID).AgentState))
 		}
 
-		// Verify requeueStaleReviewOnce itself enforces the limit and emits reviewLimitMessage.
+		// Case B1 way out: limit hit in moveIssueToReviewOnce/afterStatusToReview leaves event_key='review'
+		// with job_id IS NULL; raising agents_review_rounds alone queues the review for that head once.
+		fake.Pass(time.Minute)
+		h5b := pushHead(isPR.ID, pr.Number, wj.Repo.Branch, "Head 5b", "work.go", "c5b")
+		passCI(h5b)
+		if e.load(isPR.ID).StatusID != reviewStatus || deref(e.load(isPR.ID).AgentState) != agentWaiting {
+			t.Fatalf("expected moveIssueToReviewOnce to move to review and wait at 3/3, status=%s state=%q", e.load(isPR.ID).StatusID, deref(e.load(isPR.ID).AgentState))
+		}
+		if n := reviewJobCount(isPR.ID); n != 5 {
+			t.Fatalf("expected no review job for h5b at 3/3, got %d", n)
+		}
+		if got := latestNeedDetail(isPR.ID); got != wantLimitMsg {
+			t.Fatalf("expected afterStatusToReview limit message for h5b %q, got %q", wantLimitMsg, got)
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewRounds: ptr(int64(4))}))(t)
+		if deref(e.load(isPR.ID).AgentState) != agentQueued || reviewJobCount(isPR.ID) != 6 {
+			t.Fatalf("expected raising review rounds to queue h5b review once, state=%q jobs=%d", deref(e.load(isPR.ID).AgentState), reviewJobCount(isPR.ID))
+		}
+		rjH5b := f.handoffOne("inst-1")
+		if rjH5b.Reason != jobReasonReview {
+			t.Fatalf("expected review job for h5b after raising limit, got %q", rjH5b.Reason)
+		}
+		var h5bEventJob *string
+		e.ok(e.DB.Q().Get(ctx, &h5bEventJob, `SELECT job_id FROM agent_pr_events WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND event_key = 'review'`, repoID, pr.Number, h5b))
+		if deref(h5bEventJob) != rjH5b.ID {
+			t.Fatalf("expected h5b review event linked to job %s, got %q", rjH5b.ID, deref(h5bEventJob))
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjH5b.ID, RunnerEndInput{Attempt: rjH5b.Attempt, Outcome: "done"}))
+		must(e.UpdateIssue(ctx, e.owner, isPR.ID, IssueInput{StatusID: &inProgress}))(t)
+		passCI(h5b)
+		if n := reviewJobCount(isPR.ID); n != 6 {
+			t.Fatalf("expected polling green CI on h5b after limit raise not to queue duplicate review, got %d", n)
+		}
+
+		// Case B2 way out: requeueStaleReviewOnce hits 3/3 on h6 after stale ok on h5b;
+		// raising agents_review_rounds alone queues the review for h6 once.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewRounds: ptr(int64(3))}))(t)
 		must(e.UpdateIssue(ctx, e.owner, isPR.ID, IssueInput{StatusID: &reviewStatus}))(t)
 		must(e.ReviewIssue(ctx, e.owner, isPR.ID, ReviewInput{Verdict: "ok"}))(t)
 		fake.Pass(time.Minute)
 		h6 := pushHead(isPR.ID, pr.Number, wj.Repo.Branch, "Head 6", "work.go", "c6")
 		passCI(h6)
-		if n := reviewJobCount(isPR.ID); n != 5 {
+		if n := reviewJobCount(isPR.ID); n != 6 {
 			t.Fatalf("expected requeueStaleReviewOnce not to queue h6 at 3/3 changes, got %d", n)
 		}
 		if got := latestNeedDetail(isPR.ID); got != wantLimitMsg {
@@ -624,13 +695,169 @@ func TestReviewRoundsCountOnlyChangesAndLimitMessage(t *testing.T) {
 		if d := must(e.Issue(ctx, e.owner, isPR.ID))(t); d.Review == nil || d.Review.Rounds != 3 || d.Review.MaxRounds != 3 {
 			t.Fatalf("expected issue detail rounds=3 max=3 after ok at limit, got %+v", d.Review)
 		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewRounds: ptr(int64(4))}))(t)
+		if deref(e.load(isPR.ID).AgentState) != agentQueued || reviewJobCount(isPR.ID) != 7 {
+			t.Fatalf("expected raising review rounds to queue h6 review once, state=%q jobs=%d", deref(e.load(isPR.ID).AgentState), reviewJobCount(isPR.ID))
+		}
+		rjH6 := f.handoffOne("inst-1")
+		if rjH6.Reason != jobReasonReview {
+			t.Fatalf("expected review job for h6 after raising limit, got %q", rjH6.Reason)
+		}
+		var h6EventJob *string
+		e.ok(e.DB.Q().Get(ctx, &h6EventJob, `SELECT job_id FROM agent_pr_events WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND event_key = ?`, repoID, pr.Number, h6, "requeue:"+h6))
+		if deref(h6EventJob) != rjH6.ID {
+			t.Fatalf("expected h6 requeue event linked to job %s, got %q", rjH6.ID, deref(h6EventJob))
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjH6.ID, RunnerEndInput{Attempt: rjH6.Attempt, Outcome: "done"}))
+		passCI(h6)
+		if n := reviewJobCount(isPR.ID); n != 7 {
+			t.Fatalf("expected polling green CI on h6 after limit raise not to queue duplicate review, got %d", n)
+		}
 
-		// Ways out: retrying a waiting/failed/stopped/canceled job resets rounds via restarted_at.
+		// Refused stale-ok requeue (limit hit on h7) must not block green CI after reassign and retry.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewRounds: ptr(int64(3))}))(t)
+		must(e.ReviewIssue(ctx, e.owner, isPR.ID, ReviewInput{Verdict: "ok"}))(t)
+		fake.Pass(time.Minute)
+		h7 := pushHead(isPR.ID, pr.Number, wj.Repo.Branch, "Head 7", "work.go", "c7")
+		passCI(h7)
+		if n := reviewJobCount(isPR.ID); n != 7 {
+			t.Fatalf("expected requeueStaleReviewOnce not to queue h7 at 3/3 changes, got %d", n)
+		}
+		if got := latestNeedDetail(isPR.ID); got != wantLimitMsg {
+			t.Fatalf("expected requeueStaleReviewOnce limit message for h7 %q, got %q", wantLimitMsg, got)
+		}
+		var h7EventJob *string
+		e.ok(e.DB.Q().Get(ctx, &h7EventJob, `SELECT job_id FROM agent_pr_events WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND event_key = ?`, repoID, pr.Number, h7, "requeue:"+h7))
+		if h7EventJob != nil {
+			t.Fatalf("expected refused requeue:h7 to keep job_id NULL, got %q", *h7EventJob)
+		}
+		// Ways out: reassign, then retry a waiting job (resets rounds to 0).
+		fake.Pass(time.Minute)
+		must(e.UpdateIssue(ctx, e.owner, isPR.ID, IssueInput{AssigneeID: ptr("")}))(t)
+		must(e.UpdateIssue(ctx, e.owner, isPR.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		reassignPR := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, reassignPR.ID, RunnerEndInput{Attempt: reassignPR.Attempt, Outcome: "done"}))
 		e.sql(`UPDATE agent_jobs SET state = 'waiting' WHERE id = ?`, fixPR2.ID)
 		fake.Pass(time.Minute)
 		must(e.RetryJob(ctx, e.owner, fixPR2.ID))(t)
+		retriedPR := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, retriedPR.ID, RunnerEndInput{Attempt: retriedPR.Attempt, Outcome: "done"}))
 		if d := must(e.Issue(ctx, e.owner, isPR.ID))(t); d.Review == nil || d.Review.Rounds != 0 {
 			t.Fatalf("expected RetryJob to reset review rounds to 0, got %+v", d.Review)
+		}
+		// Back in In Progress with no new commit: green CI on h7 must move to In Review and start one review.
+		must(e.UpdateIssue(ctx, e.owner, isPR.ID, IssueInput{StatusID: &inProgress}))(t)
+		passCI(h7)
+		if e.load(isPR.ID).StatusID != reviewStatus || reviewJobCount(isPR.ID) != 8 {
+			t.Fatalf("expected green CI on h7 after reset to move to review and queue one job, status=%s jobs=%d", e.load(isPR.ID).StatusID, reviewJobCount(isPR.ID))
+		}
+		rjH7 := f.handoffOne("inst-1")
+		if rjH7.Reason != jobReasonReview {
+			t.Fatalf("expected review job for h7 after reset, got %q", rjH7.Reason)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjH7.ID, RunnerEndInput{Attempt: rjH7.Attempt, Outcome: "done"}))
+		must(e.UpdateIssue(ctx, e.owner, isPR.ID, IssueInput{StatusID: &inProgress}))(t)
+		passCI(h7)
+		if n := reviewJobCount(isPR.ID); n != 8 {
+			t.Fatalf("expected at most one review job for h7 after reset, got %d", n)
+		}
+	})
+}
+
+func TestReviewLimitRaiseResolvesLeadStuckAndResetsMoveEvent(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		lead := e.runnerAgent(e.owner, "Lead")
+		reviewer := e.runnerAgent(e.owner, "ReviewerBot")
+		must(e.SetAgentSetup(ctx, e.owner, lead.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, reviewer.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, lead.UserID, "member"))(t)
+		nowMs := fake.Now().UnixMilli()
+		e.sql(`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, parent_id, created_at, updated_at) VALUES (?, ?, ?, 'Lead', ?, NULL, ?, ?)`,
+			store.NewID(), e.p.ID, e.owner.UserID, lead.UserID, nowMs, nowMs)
+		e.sql(`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, parent_id, created_at, updated_at)
+			SELECT ?, ?, team_of, 'Worker', ?, id, ?, ? FROM team_nodes WHERE project_id = ? AND team_of = ? AND parent_id IS NULL`,
+			store.NewID(), e.p.ID, f.bot.UserID, nowMs, nowMs, e.p.ID, e.owner.UserID)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewerID: &reviewer.UserID, AgentsReviewRounds: ptr(int64(1)), AgentsFollow: ptr(followNever), AgentsLeadWatch: ptr(true),
+		}))(t)
+
+		// 1. Lead-deferred review_limit resolves when raising agents_review_rounds wakes the author.
+		inProgress := e.p.status("In Progress")
+		reviewStatus := e.p.status("In Review")
+		isLead := e.issue("Lead watched limit", IssueInput{AssigneeID: &f.bot.UserID, StatusID: &reviewStatus})
+		aj := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, aj.ID, RunnerEndInput{Attempt: aj.Attempt, Outcome: "done"}))
+		must(e.ReviewIssue(ctx, e.owner, isLead.ID, ReviewInput{
+			Verdict:  "changes",
+			Findings: []ReviewFinding{{Where: "a.go:1", Problem: "fix it"}},
+		}))(t)
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = 'review_limit' AND resolved_at IS NULL`, isLead.ID); n != 1 {
+			t.Fatalf("expected open review_limit lead_stuck_events row, got %d", n)
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewRounds: ptr(int64(2))}))(t)
+		if got := deref(e.load(isLead.ID).AgentState); got != agentQueued {
+			t.Fatalf("expected lead-watched Case A issue queued after raise, got %q", got)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = 'review_limit' AND resolved_at IS NULL`, isLead.ID); n != 0 {
+			t.Fatalf("expected review_limit lead_stuck_events row resolved after raise, got %d", n)
+		}
+		woken := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, woken.ID, RunnerEndInput{Attempt: woken.Attempt, Outcome: "done"}))
+
+		// 2. moveIssueToReviewOnce refused at limit (event_key='review', job_id NULL) also allows green CI after reset.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewRounds: ptr(int64(1)), AgentsLeadWatch: ptr(false)}))(t)
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+		passCI := func(sha string) {
+			t.Helper()
+			s := repo.AddCheckSuite(sha, "completed", "success")
+			repo.AddCheckRun(s, "ci", "completed", "success", "")
+			repo.Build(sha, "SUCCESS")
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		isPR := e.issue("Refused move reset", IssueInput{AssigneeID: &f.bot.UserID})
+		wj := f.handoffOne("inst-1")
+		repo.Branch(wj.Repo.Branch, "main")
+		h1 := repo.CommitWithFiles(wj.Repo.Branch, "bot", "Head 1", github.CommitFile{SHA: "m1", Filename: "m.go", Status: "modified", Additions: 1, Changes: 1, Patch: "@@ -1 +1 @@\n-a\n+b"})
+		pr := must(e.RunnerPullRequest(ctx, f.ra, wj.ID, RunnerPullRequestInput{
+			Attempt: wj.Attempt, Branch: wj.Repo.Branch, Head: h1, Title: isPR.Key + " Refused move reset", Body: "",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, wj.ID, RunnerEndInput{Attempt: wj.Attempt, Outcome: "done"}))
+		must(e.UpdateIssue(ctx, e.owner, isPR.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.ReviewIssue(ctx, e.owner, isPR.ID, ReviewInput{
+			Verdict:  "changes",
+			Findings: []ReviewFinding{{Where: "m.go:1", Problem: "fix it"}},
+		}))(t)
+		fake.Pass(time.Minute)
+		h2 := repo.CommitWithFiles(wj.Repo.Branch, "bot", "Head 2", github.CommitFile{SHA: "m2", Filename: "m.go", Status: "modified", Additions: 1, Changes: 1, Patch: "@@ -1 +1 @@\n-b\n+c"})
+		repo.SetPullHead(pr.Number, h2)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at)
+			VALUES (?, ?, ?, ?, ?, NULL, ?)`, isPR.ID, repoID, pr.Number, h2, f.bot.UserID, fake.Now().UnixMilli())
+		passCI(h2)
+		if e.load(isPR.ID).StatusID != reviewStatus || e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = 'review'`, isPR.ID) != 0 {
+			t.Fatalf("expected moveIssueToReviewOnce to move to review and stop at 1/1 without queuing")
+		}
+		fake.Pass(time.Minute)
+		e.sql(`UPDATE agent_jobs SET state = 'waiting' WHERE id = ?`, wj.ID)
+		must(e.RetryJob(ctx, e.owner, wj.ID))(t)
+		retried := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, retried.ID, RunnerEndInput{Attempt: retried.Attempt, Outcome: "done"}))
+		must(e.UpdateIssue(ctx, e.owner, isPR.ID, IssueInput{StatusID: &inProgress}))(t)
+		passCI(h2)
+		if e.load(isPR.ID).StatusID != reviewStatus || e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = 'review'`, isPR.ID) != 1 {
+			t.Fatalf("expected green CI on h2 after reset to queue one review job")
 		}
 	})
 }

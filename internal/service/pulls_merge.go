@@ -317,18 +317,13 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 	if err != nil || latest == nil || latest.Verdict != "ok" || latest.HeadSHA == headSHA || (okValidForHead != "" && latest.HeadSHA == okValidForHead) {
 		return err
 	}
-	var already bool
-	if err := q.Get(ctx, &already, `SELECT EXISTS (SELECT 1 FROM agent_pr_events
-		WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review')`,
-		repoID, prNumber, headSHA); err != nil || already {
-		return err
-	}
 	now := s.clock().UnixMilli()
 	eventKey := "requeue:" + headSHA
-	n, err := q.ExecN(ctx, `INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, created_at)
-		VALUES (?, ?, ?, ?, 'review', ?, ?) ON CONFLICT (repo_id, pr_number, head_sha, kind, event_key) DO NOTHING`,
-		is.ID, repoID, prNumber, headSHA, eventKey, now)
-	if err != nil || n == 0 {
+	if already, err := reviewEventUsed(ctx, q, is.ID, repoID, prNumber, headSHA, eventKey); err != nil || already {
+		return err
+	}
+	claimed, err := claimReviewEvent(ctx, q, is.ID, repoID, prNumber, headSHA, eventKey, now)
+	if err != nil || !claimed {
 		return err
 	}
 	reviewerMain, err := mainAgent(ctx, q, *p.AgentsReviewerID)
@@ -413,6 +408,10 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		if store.Conflict(err) {
 			return nil
 		}
+		return err
+	}
+	if err := q.Exec(ctx, `UPDATE agent_pr_events SET job_id = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND event_key = ?`,
+		jobID, repoID, prNumber, headSHA, eventKey); err != nil {
 		return err
 	}
 	if err := s.setIssueJobState(ctx, q, is.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet, agentWorking); err != nil {
