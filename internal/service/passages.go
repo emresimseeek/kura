@@ -368,6 +368,9 @@ func replaceSection(text, title string, in TextSection) (string, error) {
 
 // Section returns one section of the text of a page.
 func (p PageDetail) Section(heading string) (TextSection, error) {
+	if p.Kind == pageKindHTML {
+		return HTMLSection(p.Body, heading)
+	}
 	return readSection(p.Body, p.Title, heading)
 }
 
