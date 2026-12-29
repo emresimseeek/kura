@@ -102,7 +102,7 @@ func (n *notice) subject() string {
 // collect keeps an event for the webhooks until the request is done, so that
 // all of its changes are told together.
 func (s *Service) collect(ctx context.Context, q *store.Q, a Actor, e Event) error {
-	if g, ok := e.ruleSignal(a); ok {
+	if g, ok := e.ruleSignal(a.withRule(ctx)); ok {
 		if err := q.Collect(g, s.settle(ctx, q)); err != nil {
 			return err
 		}

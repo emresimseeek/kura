@@ -1163,21 +1163,28 @@ AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, ke
   matches, at most `max_per_hour` of them at once. Without one it has no issue, like
   `release.released`, and can only `create_issue` and `notify`.
 - **issue.overdue** comes shortly after midnight for issues whose due date has passed since
-  the rule was switched on. What was overdue before stays as it is.
+  the rule was switched on. What was overdue before stays as it is. Of more than `max_per_hour`
+  issues the rest waits for the next hours, and is left out when it is not overdue by then.
 - **Texts.** `{{key}}`, `{{date}}`, and in the title of a new issue `{{title}}`.
 - **Rights.** A rule acts for `runs_as`: the last one who changed what it does or switched it on.
   What they may do is asked at each run. A rule cannot delete, merge, release or change
   settings, and what the project asks for before an issue is done holds as for an API key.
   When they lose access, their account is disabled or the API key of the change is
-  revoked, the rule is switched off.
+  revoked, the rule is switched off. The key of a runner job ends with the job, so there
+  only the agent has to stay.
+- **Text from outside.** On an issue from GitHub, from an error report, or made by a job on
+  one, a rule reaches as far as a job there would: the issue, those above and below it and what
+  a person related to it. What it creates is marked in the same way. A run that is refused for this is `skipped`.
 - **All or nothing.** The actions of a run are one change: when one is refused, none is made,
   and the run is `failed` with the number of the action and the reason.
 - **Limits.** 50 rules in a project and 10 actions in a rule. More than `max_per_hour` runs (60 when
   not given, at most 500) or 5 failures in a row switch a rule off, and `off_reason` says why. A rule
-  starts an agent at most 10 times within a day.
+  starts an agent at most 10 times within a day. That includes the reviewer agent, when the rule of an
+  agent sets a review status; after the tenth, managers are asked for the review.
 - **Chains.** A change by a rule starts others only when they have `after_rules`. What an
   agent changes that a rule started does start rules. Both count: after 3 in a row the
-  chain ends.
+  chain ends. Only runner jobs are known by what started them. What a connected program changes, and
+  what GitHub reports (`pull.merged`, `pull.failed`), begins a new chain.
 - **Agents.** `start_agent` gives the issue to an agent and starts it, as an assignment by
   `runs_as` would: an approval that is needed stays needed. A comment or mention by a rule wakes no agent.
 - **Jobs on text from outside** can neither read nor write rules (403 `outside_scope`).

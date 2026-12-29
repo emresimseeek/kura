@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -47,7 +48,9 @@ func (e Event) ruleSignal(by Actor) (g ruleSignal, ok bool) {
 	}
 	g = ruleSignal{ProjectID: *e.ProjectID, IssueID: deref(e.IssueID), Field: e.Field, Old: deref(e.OldValue), New: deref(e.NewValue), EventID: e.ID, At: e.CreatedAt, by: by}
 	if e.BySystem {
+		// What led to it stays known, or a rule could start itself through what Kura adds.
 		g.by = systemActor
+		g.by.rule, g.by.led = by.rule, by.leader()
 	}
 	switch {
 	case e.Kind == "release.updated" && e.Field == "state" && deref(e.NewValue) == "released":
@@ -167,17 +170,18 @@ func (s *Service) matchRules(ctx context.Context, q *store.Q, signals []ruleSign
 				}
 			}
 			queued[[2]string{r.ID, g.IssueID}] = true
-			depth, ok := depths[g.by.JobID]
+			jobID := g.by.leader()
+			depth, ok := depths[jobID]
 			if g.by.rule != nil {
 				depth = g.by.rule.Depth
 			} else if !ok {
 				var err error
-				if depth, err = jobDepth(ctx, q, g.by.JobID, s.clock()); err != nil {
+				if depth, err = jobDepth(ctx, q, jobID, s.clock()); err != nil {
 					return err
 				}
-				depths[g.by.JobID] = depth
+				depths[jobID] = depth
 			}
-			if err := s.queueRun(ctx, q, r, g.IssueID, g.cause(), depth+1); err != nil {
+			if err := s.queueRun(ctx, q, r, g.IssueID, g.cause(), depth+1, s.clock()); err != nil {
 				return err
 			}
 		}
@@ -191,14 +195,14 @@ func jobDepth(ctx context.Context, q *store.Q, jobID string, now time.Time) (dep
 	if jobID == "" {
 		return 0, nil
 	}
-	err = q.Get(ctx, &depth, `SELECT COALESCE(MAX(r.depth), 0) FROM automation_runs r JOIN agent_jobs j ON j.issue_id = r.agent_issue_id
-		WHERE j.id = ? AND r.agent_issue_id IS NOT NULL AND r.finished_at >= ?`, jobID, now.Add(-24*time.Hour).UnixMilli())
+	err = q.Get(ctx, &depth, `SELECT COALESCE(MAX(b.depth), 0) FROM automation_starts b JOIN agent_jobs j ON j.issue_id = b.issue_id
+		WHERE j.id = ? AND b.started_at >= ?`, jobID, now.Add(-24*time.Hour).UnixMilli())
 	return depth, err
 }
 
-// queueRun adds a run, unless one for the same issue waits already: that one will see the
+// queueRun adds a run that begins at the given time, unless one for the same issue waits already: that one will see the
 // newest state too.
-func (s *Service) queueRun(ctx context.Context, q *store.Q, r automationRow, issueID string, cause ruleCause, depth int) error {
+func (s *Service) queueRun(ctx context.Context, q *store.Q, r automationRow, issueID string, cause ruleCause, depth int, at time.Time) error {
 	if q.Dialect == store.Postgres {
 		// Somebody can delete the rule after it was read. Their change goes on then, and the one
 		// that would have started the rule must not fail because of it.
@@ -221,7 +225,7 @@ func (s *Service) queueRun(ctx context.Context, q *store.Q, r automationRow, iss
 	}
 	q.AfterCommit(s.wakeRules)
 	return q.Insert(ctx, "automation_runs", "id, rule_id, project_id, issue_id, cause, depth, state, run_at, reason, created_at, finished_at",
-		store.NewID(), r.ID, r.ProjectID, optional(issueID), toJSON(cause), depth, state, now, reason, now, finished)
+		store.NewID(), r.ID, r.ProjectID, optional(issueID), toJSON(cause), depth, state, at.UnixMilli(), reason, now, finished)
 }
 
 func (s *Service) wakeRules() {
@@ -271,12 +275,13 @@ func (s *Service) QueueDueRules(ctx context.Context) error {
 		s.clock().UnixMilli()); err != nil {
 		return err
 	}
+	var failed []error // One that fails holds back no other.
 	for _, id := range due {
 		if err := s.DB.Tx(ctx, func(q *store.Q) error { return s.queueDueRule(ctx, q, id) }); err != nil {
-			return fmt.Errorf("automation %s: %w", id, err)
+			failed = append(failed, fmt.Errorf("automation %s: %w", id, err))
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // lockRule locks the project of a rule and then the rule, in the order of everybody who
@@ -347,7 +352,7 @@ func (s *Service) queueDueRule(ctx context.Context, q *store.Q, id string) error
 	cause := ruleCause{On: r.TriggerOn}
 	condition := r.condition()
 	if r.TriggerOn == onSchedule && len(condition) == 0 {
-		return s.queueRun(ctx, q, r, "", cause, 1)
+		return s.queueRun(ctx, q, r, "", cause, 1, now)
 	}
 	f, err := ParseIssueFilter(condition).where(ctx, q, a, []string{acc.Project.ID})
 	if err != nil {
@@ -361,13 +366,19 @@ func (s *Service) queueDueRule(ctx context.Context, q *store.Q, id string) error
 	if err := q.Get(ctx, &total, `SELECT COUNT(*)`+from, f.args...); err != nil {
 		return err
 	}
+	// A schedule finds what is left the next time. An issue becomes overdue once, so all of
+	// them are taken, and those beyond the limit wait for a later hour.
+	most := r.MaxPerHour
+	if r.TriggerOn == onIssueOverdue {
+		most = total
+	}
 	var ids []string
-	if err := q.Select(ctx, &ids, `SELECT i.id`+from+` ORDER BY i.rank, i.id LIMIT ?`, append(slices.Clone(f.args), r.MaxPerHour)...); err != nil {
+	if err := q.Select(ctx, &ids, `SELECT i.id`+from+` ORDER BY i.rank, i.id LIMIT ?`, append(slices.Clone(f.args), most)...); err != nil {
 		return err
 	}
 	cause.More = total - len(ids)
-	for _, issueID := range ids {
-		if err := s.queueRun(ctx, q, r, issueID, cause, 1); err != nil {
+	for i, issueID := range ids {
+		if err := s.queueRun(ctx, q, r, issueID, cause, 1, now.Add(time.Duration(i/r.MaxPerHour)*time.Hour)); err != nil {
 			return err
 		}
 	}

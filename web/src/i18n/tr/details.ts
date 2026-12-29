@@ -760,6 +760,7 @@ export const details: Record<string, string> = {
   "The owner of the agent has paused it": "Agent'ı sahibi duraklatmış",
   "The rule was switched off before it began": "Çalışma başlamadan otomasyon kapatıldı",
   "The issue does not match the condition": "Issue koşula uymuyor",
+  "The issue is not overdue any more": "Issue artık gecikmiş değil",
   "Rules and the agents they start followed each other {n} times. The chain ends here":
     "Otomasyonlar ve başlattıkları agent'lar {n} kez birbirini izledi. Zincir burada bitiyor",
   "Kura had a problem of its own": "Kura'nın kendi içinde bir sorun oldu",

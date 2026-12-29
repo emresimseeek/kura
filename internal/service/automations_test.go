@@ -98,6 +98,15 @@ func TestAutomationOfAKeyEndsWithTheKey(t *testing.T) {
 			t.Fatalf("it went on without the key: %+v", run)
 		}
 
+		// The key of a connected program is no different.
+		bot := e.agent(e.owner, "Program")
+		program := e.rule(bot, "By program", AutomationInput{Trigger: &AutomationTrigger{On: onIssueCreated}, Actions: does(AutomationAction{Do: doComment, Text: "x"})})
+		e.ok(e.RevokeAPIKey(ctx, e.owner, bot.KeyID))
+		e.issue("Three", IssueInput{})
+		if run := e.work(program); run.State != "skipped" {
+			t.Errorf("the rule of a program went on without its key: %+v", run)
+		}
+
 		// A job on words of a stranger cannot leave a rule behind that goes on after it.
 		confined := e.agent(e.owner, "Bot")
 		confined.JobOutside = true
@@ -164,6 +173,90 @@ func TestAutomationsDoNotRunInCircles(t *testing.T) {
 	})
 }
 
+// What Kura adds to a change of a rule by itself is the rule's as well.
+func TestAutomationDoesNotStartItselfThroughKura(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		loop := e.rule(e.owner, "Loop", AutomationInput{Trigger: &AutomationTrigger{On: onIssueChanged, Field: "start_date"},
+			Actions: does(AutomationAction{Do: doCreateIssue, Title: "Next", StatusID: "In Progress"})})
+		is := e.issue("One", IssueInput{})
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: ptr(e.p.status("In Progress"))}))(t)
+		e.work(loop)
+		if n := e.count(`SELECT COUNT(*) FROM issues`); n != 2 {
+			t.Errorf("%d issues: the start date of the new one started it again", n)
+		}
+
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{ParentDone: ptr(parentFinish)}))(t)
+		parent := e.issue("Parent", IssueInput{})
+		child := e.issue("Child", IssueInput{ParentID: &parent.ID, TypeID: ptr(e.p.kind("Subtask"))})
+		tell := e.rule(e.owner, "Tell", AutomationInput{Trigger: &AutomationTrigger{On: onIssueResolved}, Actions: does(AutomationAction{Do: doComment, Text: "Over"})})
+		finish := e.rule(e.owner, "Finish", AutomationInput{Trigger: &AutomationTrigger{On: onIssueChanged, Field: "priority"}, Actions: does(AutomationAction{Do: doSet, StatusID: "Done"})})
+		must(e.UpdateIssue(ctx, e.owner, child.ID, IssueInput{Priority: ptr("high")}))(t)
+		if run := e.work(finish); run.State != "done" || e.load(parent.ID).ResolvedAt == nil {
+			t.Fatalf("the parent is not finished: %+v", run)
+		}
+		if run := e.work(tell); run.ID != "" {
+			t.Errorf("the end of the parent started another rule: %+v", run)
+		}
+	})
+}
+
+// A rule on words of a stranger hands them on with their mark, and a stranger cannot
+// switch a rule off.
+func TestAutomationOnTextFromOutside(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		accepted := func() IssueDetail {
+			is := e.issue("Words of a stranger", IssueInput{})
+			e.sql(`INSERT INTO error_issues (issue_id, project_id, source_id, fingerprint, level, count, first_at, last_at) VALUES (?, ?, NULL, ?, 'error', 1, 1, 1)`, is.ID, e.p.ID, is.ID)
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Priority: ptr("high")}))(t)
+			return is
+		}
+		in := AutomationInput{Trigger: &AutomationTrigger{On: onIssueChanged, Field: "priority"},
+			Actions: does(AutomationAction{Do: doCreateIssue, Title: "Look at {{title}}", AssigneeID: f.bot.UserID})}
+		person := e.rule(e.owner, "Hand on", in)
+		accepted()
+		if run := e.work(person); run.State != "done" || !must(issueFromOutsideSource(ctx, e.DB.Q(), run.Steps[0].IssueID))(t) {
+			t.Errorf("the new issue lost the mark: %+v", run)
+		}
+		agent := e.rule(f.bot, "By itself", in)
+		for range ruleFailures {
+			accepted()
+			if run := e.work(agent); run.State != "skipped" {
+				t.Fatalf("an agent handed the words on with nobody asked: %+v", run)
+			}
+		}
+		if !must(e.Automation(ctx, e.owner, e.p.ID, agent.ID))(t).Enabled {
+			t.Error("issues of a stranger switched the rule off")
+		}
+	})
+}
+
+func TestReviewsThatAnAutomationStartsCount(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		reviewer := e.runnerAgent(e.owner, "ReviewerBot")
+		must(e.SetAgentSetup(ctx, e.owner, reviewer.UserID, AgentSetupInput{RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewerID: &reviewer.UserID}))(t)
+		r := e.rule(f.bot, "To review", AutomationInput{Trigger: &AutomationTrigger{On: onIssueChanged, Field: "priority"}, Actions: does(AutomationAction{Do: doSet, StatusID: "In Review"})})
+		for range ruleAgentsPerDay + 2 {
+			is := e.issue("Work", IssueInput{})
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Priority: ptr("high")}))(t)
+			if run := e.work(r); run.State != "done" || e.load(is.ID).StatusID != e.p.status("In Review") {
+				t.Fatalf("run: %+v", run)
+			}
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE reason = 'review'`); n != ruleAgentsPerDay {
+			t.Errorf("%d reviews within a day", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'issue.review_needed'`); n != 2 {
+			t.Errorf("a person was asked for %d of the other 2", n)
+		}
+	})
+}
+
 func TestAutomationStartsAnAgent(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
@@ -194,6 +287,8 @@ func TestAutomationStartsAnAgent(t *testing.T) {
 		if run := e.work(r); run.Depth != 2 || deref(run.IssueID) != found.ID {
 			t.Errorf("a change by the agent that a rule started: %+v", run)
 		}
+
+		kept := e.rule(key, "Kept", AutomationInput{Trigger: &AutomationTrigger{On: onIssueChanged, Field: "title"}, Actions: does(AutomationAction{Do: doComment, Text: "x"})})
 
 		// A comment of a rule wakes nobody: the starts would not be counted.
 		must(e.UpdateAutomation(ctx, e.owner, e.p.ID, r.ID, AutomationInput{Enabled: ptr(false)}))(t)
@@ -228,11 +323,18 @@ func TestAutomationStartsAnAgent(t *testing.T) {
 			e.issue("More", IssueInput{})
 			e.work(r)
 		}
-		if n := e.count(`SELECT COUNT(*) FROM automation_runs WHERE rule_id = ? AND agent_issue_id IS NOT NULL`, r.ID); n != ruleAgentsPerDay {
+		if n := e.count(`SELECT COUNT(*) FROM automation_starts WHERE rule_id = ?`, r.ID); n != ruleAgentsPerDay {
 			t.Errorf("%d starts within a day", n)
 		}
 		if got := must(e.Automation(ctx, e.owner, e.p.ID, r.ID))(t); got.Enabled {
 			t.Error("it goes on trying")
+		}
+
+		// The key of a job ends with the job. What the agent wrote with it stays.
+		e.ok(e.RevokeAPIKey(ctx, e.owner, key.KeyID))
+		must(e.UpdateIssue(ctx, e.owner, found.ID, IssueInput{Title: ptr("Found again")}))(t)
+		if run := e.work(kept); run.State != "done" {
+			t.Errorf("the rule ended with the job: %+v", run)
 		}
 	})
 }
@@ -270,6 +372,37 @@ func TestAutomationsByTheClock(t *testing.T) {
 		tick(time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC))
 		if run := e.work(daily); run.State != "done" || deref(run.IssueID) != today.ID {
 			t.Errorf("the daily run: %+v", run)
+		}
+	})
+}
+
+func TestAutomationTakesAllOverdueIssues(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		e.sql(`UPDATE users SET time_zone = 'UTC' WHERE id = ?`, e.owner.UserID)
+		for range 6 {
+			e.issue("Due", IssueInput{DueDate: ptr("2026-12-25")})
+		}
+		r := e.rule(e.owner, "Late", AutomationInput{Trigger: &AutomationTrigger{On: onIssueOverdue}, MaxPerHour: ptr(2), Actions: does(AutomationAction{Do: doSet, Priority: "high"})})
+		now = time.Date(2026, 12, 26, 0, 30, 0, 0, time.UTC)
+		for hour, want := range []int{2, 4, 5} {
+			e.ok(e.QueueDueRules(ctx))
+			e.ok(e.RunAutomations(ctx))
+			if n := e.count(`SELECT COUNT(*) FROM issues WHERE priority = 'high'`); n != want {
+				t.Fatalf("%d issues after %d hours, want %d", n, hour, want)
+			}
+			if hour == 1 {
+				// One of those that wait is finished meanwhile.
+				var id string
+				e.ok(e.DB.Q().Get(ctx, &id, `SELECT id FROM issues WHERE priority = 'none' ORDER BY id LIMIT 1`))
+				must(e.UpdateIssue(ctx, e.owner, id, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+			}
+			now = now.Add(time.Hour)
+		}
+		if !must(e.Automation(ctx, e.owner, e.p.ID, r.ID))(t).Enabled {
+			t.Error("many overdue issues switched it off")
 		}
 	})
 }

@@ -291,8 +291,11 @@ func (s *Service) readRule(ctx context.Context, q *store.Q, a Actor, p Project, 
 func (r *automationRow) takeOver(a Actor) {
 	r.RunsAs, r.KeyID = &a.UserID, optional(a.KeyID)
 	if a.Kind == "agent" {
-		// Its keys come and go with its jobs, so the agent itself is asked for at each run.
-		r.RunsAs, r.KeyID = optional(firstNonEmpty(a.AgentID, a.UserID)), nil
+		r.RunsAs = optional(firstNonEmpty(a.AgentID, a.UserID))
+	}
+	if a.JobID != "" {
+		// The key ends with the job, so the agent itself is asked for at each run.
+		r.KeyID = nil
 	}
 }
 

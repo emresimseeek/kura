@@ -233,7 +233,7 @@ func insertEvent(ctx context.Context, q *store.Q, a Actor, e Event) (Event, erro
 		e.ID, e.WorkspaceID, e.ProjectID, e.IssueID, e.PageID, e.ActorID, e.APIKeyID, e.JobID, e.Via, e.Kind, e.Field, e.OldValue, e.NewValue, e.ActionID, e.CreatedAt); err != nil {
 		return e, err
 	}
-	if a.rule == nil || a.rule.RuleID == "" {
+	if a = a.withRule(ctx); a.rule == nil || a.rule.RuleID == "" {
 		return e, nil
 	}
 	return e, q.Insert(ctx, "automation_events", "event_id, rule_id, rule_name", e.ID, a.rule.RuleID, a.rule.Name)

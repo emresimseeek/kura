@@ -2463,7 +2463,11 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		if err := s.childFinished(ctx, q, a, p, *is); err != nil {
 			return err
 		}
-		return s.notifyParentTeamAgent(ctx, q, p, *is, "child_done", "")
+		told, err := s.notifyParentTeamAgentSent(ctx, q, p, *is, "child_done", "")
+		if err != nil || !told {
+			return err
+		}
+		return s.ruleStarted(ctx, q, a.withRule(ctx), *is.ParentID, false)
 	}
 	return nil
 }

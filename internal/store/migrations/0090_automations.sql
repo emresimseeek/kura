@@ -53,8 +53,6 @@ CREATE TABLE automation_runs (
   -- Why it was skipped or failed, and JSON with what each action did.
   reason TEXT NOT NULL DEFAULT '',
   steps TEXT NOT NULL DEFAULT '[]',
-  -- The issue on which it started an agent. What that agent changes counts as one deeper.
-  agent_issue_id TEXT,
   created_at BIGINT NOT NULL,
   finished_at BIGINT
 );
@@ -62,10 +60,24 @@ CREATE INDEX automation_runs_queued ON automation_runs (run_at, id) WHERE state 
 CREATE INDEX automation_runs_rule ON automation_runs (rule_id, id);
 CREATE INDEX automation_runs_waiting ON automation_runs (rule_id, issue_id) WHERE state = 'queued';
 CREATE INDEX automation_runs_done ON automation_runs (rule_id, finished_at) WHERE state = 'done';
-CREATE INDEX automation_runs_starts ON automation_runs (rule_id, finished_at) WHERE agent_issue_id IS NOT NULL;
 CREATE INDEX automation_runs_issue ON automation_runs (issue_id);
 CREATE INDEX automation_runs_project ON automation_runs (project_id);
-CREATE INDEX automation_runs_agent ON automation_runs (agent_issue_id, finished_at) WHERE agent_issue_id IS NOT NULL;
+
+-- The issues on which a run started an agent. What that agent changes counts as one deeper
+-- than the run.
+CREATE TABLE automation_starts (
+  run_id TEXT NOT NULL REFERENCES automation_runs (id) ON DELETE CASCADE,
+  rule_id TEXT NOT NULL REFERENCES automation_rules (id) ON DELETE CASCADE,
+  issue_id TEXT NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
+  depth BIGINT NOT NULL,
+  -- Whether it counts for the most starts of a day. An agent that hears of finished work
+  -- below its issue has a limit of its own.
+  counted BOOLEAN NOT NULL,
+  started_at BIGINT NOT NULL,
+  PRIMARY KEY (run_id, issue_id)
+);
+CREATE INDEX automation_starts_rule ON automation_starts (rule_id, started_at) WHERE counted;
+CREATE INDEX automation_starts_issue ON automation_starts (issue_id, started_at);
 
 -- Which entries of the history a rule made. The name stays when the rule is gone.
 CREATE TABLE automation_events (

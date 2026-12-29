@@ -495,8 +495,20 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 	if rounds >= p.AgentsReviewRounds {
 		return s.waitForReviewPerson(ctx, q, p, is, authorMain, reviewLimitMessage(rounds, p.AgentsReviewRounds))
 	}
-	_, err = s.startAgentReview(ctx, q, p, is, reviewerMain, headSHA, branch, "The reviewer agent cannot start with current permissions; a manager needs to review it", "Ready for review")
-	return err
+	if spent, err := s.ruleStartsSpent(ctx, q, a); err != nil {
+		return err
+	} else if spent {
+		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
+		if err != nil {
+			return err
+		}
+		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, "An automation started agents too often today, so the reviewer agent does not start; a manager needs to review it")
+	}
+	jobID, err := s.startAgentReview(ctx, q, p, is, reviewerMain, headSHA, branch, "The reviewer agent cannot start with current permissions; a manager needs to review it", "Ready for review")
+	if err != nil || jobID == "" {
+		return err
+	}
+	return s.ruleStarted(ctx, q, a, is.ID, true)
 }
 
 func (s *Service) startAgentReview(ctx context.Context, q *store.Q, p Project, is Issue, reviewerMain, headSHA, branch, permMsg, humanMsg string) (string, error) {

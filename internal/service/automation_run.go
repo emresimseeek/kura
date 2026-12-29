@@ -22,6 +22,7 @@ const (
 
 // ruleRun is what an Actor carries while an automation acts.
 type ruleRun struct {
+	ID     string
 	RuleID string
 	Name   string
 	Depth  int
@@ -66,7 +67,6 @@ type automationRunRow struct {
 	RunAt      int64   `db:"run_at"`
 	Reason     string  `db:"reason"`
 	StepsRaw   string  `db:"steps"`
-	AgentIssue *string `db:"agent_issue_id"`
 	CreatedAt  int64   `db:"created_at"`
 	FinishedAt *int64  `db:"finished_at"`
 }
@@ -211,7 +211,8 @@ func (s *Service) RunAutomations(ctx context.Context) error {
 type ruleOutcome struct {
 	state, reason string
 	steps         []AutomationStep
-	agentIssue    string
+	// later is set for a run that has to wait.
+	later int64
 }
 
 // runAutomation does one run. All of its actions and the note that it is done are one
@@ -228,8 +229,9 @@ func (s *Service) runAutomation(ctx context.Context, id string) (err error) {
 	reason, again, held := failure.Error(), false, false
 	var e *Error
 	switch {
-	case errors.As(failure, &e) && oneOf(e.Code, "held", codeStopped):
-		// Somebody stopped the work on this issue. That is no fault of the rule.
+	case errors.As(failure, &e) && oneOf(e.Code, "held", codeStopped, "approval_needed", "outside_scope"):
+		// Somebody stopped the work on this issue, or a stranger wrote it. That is no fault of
+		// the rule, and strangers must not be able to switch it off.
 		held = true
 	case !errors.As(failure, &e) || e.Status >= 500:
 		// It is in the log. What it says is nothing for readers of the project.
@@ -307,8 +309,11 @@ func (s *Service) tryAutomation(ctx context.Context, id string) (err error) {
 		if err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE automation_runs SET state = ?, attempts = attempts + 1, finished_at = ?, reason = ?, steps = ?, agent_issue_id = ? WHERE id = ?`,
-			out.state, now, out.reason, toJSON(orEmpty(out.steps)), optional(out.agentIssue), id); err != nil {
+		if out.later != 0 {
+			return q.Exec(ctx, `UPDATE automation_runs SET run_at = ? WHERE id = ?`, out.later, id)
+		}
+		if err := q.Exec(ctx, `UPDATE automation_runs SET state = ?, attempts = attempts + 1, finished_at = ?, reason = ?, steps = ? WHERE id = ?`,
+			out.state, now, out.reason, toJSON(orEmpty(out.steps)), id); err != nil {
 			return err
 		}
 		if out.state != "done" {
@@ -325,10 +330,12 @@ func (s *Service) act(ctx context.Context, q *store.Q, r automationRow, run auto
 	if !r.Enabled {
 		return skip("The rule was switched off before it began")
 	}
-	a, acc, stop, err := s.ruleActor(ctx, q, r, &ruleRun{RuleID: r.ID, Name: r.Name, Depth: run.Depth})
+	a, acc, stop, err := s.ruleActor(ctx, q, r, &ruleRun{ID: run.ID, RuleID: r.ID, Name: r.Name, Depth: run.Depth})
 	if err != nil {
 		return ruleOutcome{}, err
 	}
+	// Kura itself does some of what follows from the actions, and that is the rule's too.
+	ctx = context.WithValue(ctx, ruleRunKey{}, a.rule)
 	off := func(reason string) (ruleOutcome, error) {
 		if err := s.stopRule(ctx, q, r, reason); err != nil {
 			return ruleOutcome{}, err
@@ -342,6 +349,11 @@ func (s *Service) act(ctx context.Context, q *store.Q, r automationRow, run auto
 		return skip(stop.reason)
 	}
 	now := s.clock()
+	zone, err := zoneOf(ctx, q, a)
+	if err != nil {
+		return ruleOutcome{}, err
+	}
+	overdue := fromJSON[ruleCause](run.CauseRaw).On == onIssueOverdue
 	issueID := deref(run.IssueID)
 	if issueID != "" {
 		match, err := s.ruleMatches(ctx, q, a, r.ProjectID, r.condition(), []string{issueID})
@@ -351,34 +363,41 @@ func (s *Service) act(ctx context.Context, q *store.Q, r automationRow, run auto
 		if len(match) == 0 {
 			return skip("The issue does not match the condition")
 		}
-		outside, err := fromOutside(ctx, q, issueID)
-		if err != nil {
-			return ruleOutcome{}, err
-		}
-		if !outside {
-			// Or a job that worked for one made it.
-			if err := q.Get(ctx, &outside, `SELECT from_outside_job FROM issues WHERE id = ?`, issueID); err != nil {
+		if overdue {
+			// The run can have waited for hours.
+			var still bool
+			if err := q.Get(ctx, &still, `SELECT EXISTS (SELECT 1 FROM issues WHERE id = ? AND resolved_at IS NULL AND due_date < ?)`, issueID, dayIn(now, zone)); err != nil {
 				return ruleOutcome{}, err
 			}
+			if !still {
+				return skip("The issue is not overdue any more")
+			}
+		}
+		outside, err := issueFromOutsideSource(ctx, q, issueID)
+		if err != nil {
+			return ruleOutcome{}, err
 		}
 		if outside {
 			// A stranger wrote the issue. The rule reaches as far from it as an agent would.
 			a.JobOutside, a.JobIssueID = true, issueID
 		}
 	}
-	var lately int
-	if err := q.Get(ctx, &lately, `SELECT COUNT(*) FROM automation_runs WHERE rule_id = ? AND state = 'done' AND finished_at > ? AND id <> ?`,
+	var lately struct {
+		Count int   `db:"count"`
+		First int64 `db:"first"`
+	}
+	if err := q.Get(ctx, &lately, `SELECT COUNT(*) AS count, COALESCE(MIN(finished_at), 0) AS first FROM automation_runs WHERE rule_id = ? AND state = 'done' AND finished_at > ? AND id <> ?`,
 		r.ID, now.Add(-time.Hour).UnixMilli(), run.ID); err != nil {
 		return ruleOutcome{}, err
 	}
-	if lately >= r.MaxPerHour {
+	if lately.Count >= r.MaxPerHour {
+		if overdue {
+			// Many issues became overdue at once, which is no circle.
+			return ruleOutcome{later: lately.First + time.Hour.Milliseconds()}, nil
+		}
 		return off(fmt.Sprintf("It ran more than %d times within an hour. Look whether it starts itself, or raise max_per_hour", r.MaxPerHour))
 	}
-	zone, err := zoneOf(ctx, q, a)
-	if err != nil {
-		return ruleOutcome{}, err
-	}
-	w := ruleWork{s: s, q: q, a: a, acc: acc, rule: r, runID: run.ID, issueID: issueID, now: now, zone: zone}
+	w := ruleWork{s: s, q: q, a: a, acc: acc, rule: r, issueID: issueID, now: now, zone: zone}
 	for i, action := range r.actions() {
 		step, err := w.do(ctx, action)
 		if err != nil {
@@ -387,24 +406,22 @@ func (s *Service) act(ctx context.Context, q *store.Q, r automationRow, run auto
 		step.Do = action.Do
 		w.steps = append(w.steps, step)
 	}
-	return ruleOutcome{state: "done", steps: w.steps, agentIssue: w.agentIssue}, nil
+	return ruleOutcome{state: "done", steps: w.steps}, nil
 }
 
 var errTooManyStarts = fail(429, "limit_reached", fmt.Sprintf("The rule started an agent %d times within a day, which is the most", ruleAgentsPerDay))
 
 // ruleWork is a run at work.
 type ruleWork struct {
-	s          *Service
-	q          *store.Q
-	a          Actor
-	acc        projectAccess
-	rule       automationRow
-	runID      string
-	issueID    string
-	now        time.Time
-	zone       string
-	steps      []AutomationStep
-	agentIssue string
+	s       *Service
+	q       *store.Q
+	a       Actor
+	acc     projectAccess
+	rule    automationRow
+	issueID string
+	now     time.Time
+	zone    string
+	steps   []AutomationStep
 }
 
 func (w *ruleWork) do(ctx context.Context, act AutomationAction) (AutomationStep, error) {
@@ -551,7 +568,9 @@ func (w *ruleWork) create(ctx context.Context, act AutomationAction) (Automation
 	}
 	note := "Created " + is.Key
 	if agent {
-		w.agentIssue = is.ID
+		if err := w.s.ruleStarted(ctx, w.q, w.a, is.ID, true); err != nil {
+			return AutomationStep{}, err
+		}
 		note += ". " + startNote(is)
 	}
 	return AutomationStep{Note: note, IssueID: is.ID}, nil
@@ -623,15 +642,43 @@ func (w *ruleWork) notify(ctx context.Context, act AutomationAction) (Automation
 // mayStart fails when the rule has started agents too often today. That counts as a
 // failure, so a rule that goes on like this is switched off.
 func (w *ruleWork) mayStart(ctx context.Context) error {
-	var n int
-	if err := w.q.Get(ctx, &n, `SELECT COUNT(*) FROM automation_runs WHERE rule_id = ? AND agent_issue_id IS NOT NULL AND finished_at > ?`,
-		w.rule.ID, w.now.Add(-24*time.Hour).UnixMilli()); err != nil {
+	if spent, err := w.s.ruleStartsSpent(ctx, w.q, w.a); err != nil || !spent {
 		return err
 	}
-	if n >= ruleAgentsPerDay {
-		return errTooManyStarts
+	return errTooManyStarts
+}
+
+// ruleStartsSpent reports whether a is a rule that has started as many agents today as it may.
+func (s *Service) ruleStartsSpent(ctx context.Context, q *store.Q, a Actor) (bool, error) {
+	if a.rule == nil {
+		return false, nil
 	}
-	return nil
+	var n int
+	err := q.Get(ctx, &n, `SELECT COUNT(*) FROM automation_starts WHERE rule_id = ? AND counted AND started_at > ?`,
+		a.rule.RuleID, s.clock().Add(-24*time.Hour).UnixMilli())
+	return n >= ruleAgentsPerDay, err
+}
+
+// ruleStarted notes that a rule started an agent on an issue. For everybody else it does
+// nothing.
+func (s *Service) ruleStarted(ctx context.Context, q *store.Q, a Actor, issueID string, counted bool) error {
+	if a.rule == nil {
+		return nil
+	}
+	return q.Exec(ctx, `INSERT INTO automation_starts (run_id, rule_id, issue_id, depth, counted, started_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (run_id, issue_id) DO UPDATE SET counted = automation_starts.counted OR excluded.counted`,
+		a.rule.ID, a.rule.RuleID, issueID, a.rule.Depth, counted, s.clock().UnixMilli())
+}
+
+// ruleRunKey holds the *ruleRun in the context while a rule acts.
+type ruleRunKey struct{}
+
+// withRule adds the rule at work to a, where Kura does what follows from its actions.
+func (a Actor) withRule(ctx context.Context) Actor {
+	if run, ok := ctx.Value(ruleRunKey{}).(*ruleRun); ok && a.rule == nil {
+		a.rule = run
+	}
+	return a
 }
 
 func startNote(is Issue) string {
@@ -702,6 +749,5 @@ func (w *ruleWork) startAgent(ctx context.Context, act AutomationAction) (Automa
 	if err != nil {
 		return AutomationStep{}, err
 	}
-	w.agentIssue = is.ID
-	return AutomationStep{Note: startNote(is)}, nil
+	return AutomationStep{Note: startNote(is)}, w.s.ruleStarted(ctx, w.q, w.a, is.ID, true)
 }

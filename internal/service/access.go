@@ -65,7 +65,12 @@ type Actor struct {
 	forAgent bool
 	// rule is set where an automation acts with the rights of whoever wrote it.
 	rule *ruleRun
+	// led is the job that made Kura act, where Kura does something because of it.
+	led string
 }
+
+// leader is the job behind a change: the one that made it, or the one that led Kura to it.
+func (a Actor) leader() string { return firstNonEmpty(a.JobID, a.led) }
 
 // byProgram reports whether no person is at work: with an API key, or by an automation.
 // What a project asks of finished work holds for both.
