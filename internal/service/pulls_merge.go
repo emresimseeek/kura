@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/github"
+	runnerrepo "github.com/emresimseeek/kura/internal/runner/repo"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -1136,7 +1137,22 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 		return MergePullResult{}, false, fail(http.StatusConflict, "merge_refused", msg)
 	}
 
-	res, err := writeClient.MergePull(ctx, repo.Name, pr.Number, github.MergePullInput{SHA: pr.Head, MergeMethod: method})
+	mergeIn := github.MergePullInput{SHA: pr.Head, MergeMethod: method}
+	if method == "squash" {
+		var coauthor string
+		if p.AgentsCoauthor {
+			prog, progErr := s.pullAuthorProgram(ctx, repo.ID, pr.Number, pr.Head, is.ID)
+			if progErr != nil {
+				releaseClaim()
+				return MergePullResult{}, false, progErr
+			}
+			coauthor = runnerrepo.ProgramCoauthor(prog)
+		}
+		commitTitle, commitMsg := buildSquashCommitMessage(pr.Number, pr.Title, pr.Text, s.Cfg.BaseURL, coauthor)
+		mergeIn.CommitTitle = &commitTitle
+		mergeIn.CommitMessage = &commitMsg
+	}
+	res, err := writeClient.MergePull(ctx, repo.Name, pr.Number, mergeIn)
 	if err != nil {
 		kind := github.KindOf(err)
 		if kind == github.Down || kind == github.Limited {
