@@ -373,14 +373,25 @@ func (s *Service) DuplicateGitIssue(ctx context.Context, a Actor, id string, in 
 			return err
 		}
 		urls, err := issueURLs(ctx, q, is.ID)
-		if err != nil || slices.ContainsFunc(urls, func(u IssueURL) bool { return u.URL == gi.URL }) {
+		if err != nil {
 			return err
 		}
-		u, err := newIssueURL(IssueURLInput{URL: gi.URL, Title: fmt.Sprintf("%s #%d", h.Repo, gi.Number)})
+		in := IssueURLInput{URL: gi.URL, Title: fmt.Sprintf("%s #%d", h.Repo, gi.Number)}
+		u, err := newIssueURL(in)
 		if err != nil {
 			return err
 		}
 		u.IssueID, u.CreatedBy = is.ID, &a.UserID
+		if matches := matchingIssueURLs(urls, u.URL, nil, nil); len(matches) > 0 {
+			if slices.ContainsFunc(matches, func(m IssueURL) bool { return m.Title != "" }) {
+				u.Title = ""
+			}
+			winner, changed, err := mergeAndSaveIssueURL(ctx, q, matches, in, u, nil)
+			if err != nil || !changed {
+				return err
+			}
+			return s.urlsChanged(ctx, q, a, acc.Project, &is, &winner.URL, &winner.URL)
+		}
 		if err := insertIssueURL(ctx, q, u); err != nil {
 			return err
 		}

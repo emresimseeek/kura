@@ -72,6 +72,8 @@ func TestIssueChanges(t *testing.T) {
 	same(t, "state of a pull request", []any{pull["state"], c.getIssue(t, str(issue, "id"))["pull_request_state"]}, []any{"open", "open"})
 	c.object(t, "PATCH", "/issue-urls/"+str(pull, "id"), obj{"state": "merged"}, "IssueUrl")
 	same(t, "pull_request_state", c.getIssue(t, str(issue, "id"))["pull_request_state"], "merged")
+	updated := c.object(t, "POST", path+"/urls", obj{"url": "https://www.code.example.com/pull/1/files/", "title": "Main PR"}, "IssueUrl")
+	same(t, "same pull request updated", []any{updated["id"], updated["title"], updated["state"], len(c.list(t, path+"/urls", "IssueUrl[]"))}, []any{pull["id"], "Main PR", "merged", 1})
 	c.send(t, "POST", path+"/urls", obj{"url": "javascript:alert(1)"}).refused(t, 422, "invalid")
 
 	// Broken requests.
