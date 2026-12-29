@@ -287,12 +287,14 @@ func (s *Service) normalizeFilterQuery(ctx context.Context, q *store.Q, a Actor,
 		out[choice.field] = joinFilterTerms(not, vals)
 	}
 
-	if out["updated_since"] != "" {
-		ms, err := parseFilterUpdatedSince(out["updated_since"])
-		if err != nil {
-			return nil, err
+	for _, field := range []string{"updated_since", "activity_since"} {
+		if out[field] != "" {
+			ms, err := parseFilterSince(field, out[field])
+			if err != nil {
+				return nil, err
+			}
+			out[field] = ms
 		}
-		out["updated_since"] = ms
 	}
 
 	if out["ready"] != "" {
@@ -663,7 +665,7 @@ func (s *Service) normalizeFilterQuery(ctx context.Context, q *store.Q, a Actor,
 	return out, nil
 }
 
-func parseFilterUpdatedSince(raw string) (string, error) {
+func parseFilterSince(field, raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if ms, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
 		if ms > 0 {
@@ -674,7 +676,7 @@ func parseFilterUpdatedSince(raw string) (string, error) {
 			return strconv.FormatInt(ms, 10), nil
 		}
 	}
-	return "", invalid("updated_since must be a time like 2026-01-31T14:00:00Z or positive Unix milliseconds")
+	return "", invalid(field + " must be a time like 2026-01-31T14:00:00Z or positive Unix milliseconds")
 }
 
 func (s *Service) resolveFilterParent(ctx context.Context, q *store.Q, a Actor, visible []string, ref string) (string, error) {
