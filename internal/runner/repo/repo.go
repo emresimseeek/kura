@@ -509,10 +509,12 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 		defer func() {
 			_, _, _ = m.gitRun(context.WithoutCancel(ctx), gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", "-d", tempRef)
 		}()
+		// Create a standalone copy over the regular git transport so only objects
+		// reachable from tempBranch are copied, with no hardlinks or alternates.
 		if _, _, err := m.gitRun(ctx, gitOpts{
 			allowFile: true,
 			emptyHome: m.emptyHome,
-		}, "clone", "--no-hardlinks", "--no-tags", "--no-recurse-submodules", "--single-branch", "--branch", tempBranch, "--", repoPath, wtPath); err != nil {
+		}, "clone", "--no-local", "--no-tags", "--no-recurse-submodules", "--single-branch", "--branch", tempBranch, "--upload-pack=git-upload-pack", "--", repoPath, wtPath); err != nil {
 			_ = removeTreeNoFollow(workRoot, wtKey)
 			return res, err
 		}

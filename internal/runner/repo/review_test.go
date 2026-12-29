@@ -109,6 +109,19 @@ func TestReviewPrepareExactCommitFromForeignBranch(t *testing.T) {
 	runPlainGit(t, wt, "commit", "-m", "advance main")
 	runPlainGit(t, wt, "push", bare, "HEAD:refs/heads/main")
 
+	// Add an unrelated branch to the runner's bare repo so a --no-hardlinks clone would copy it.
+	runPlainGit(t, wt, "checkout", "-b", "kura/other")
+	if err := os.WriteFile(filepath.Join(wt, "other.txt"), []byte("unrelated branch data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, wt, "add", "other.txt")
+	runPlainGit(t, wt, "commit", "-m", "other branch")
+	runPlainGit(t, wt, "push", bare, "HEAD:refs/heads/kura/other")
+	otherOID := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/kura/other"))
+	if _, _, err := m.FetchRemoteBranch(ctx, "acme/ext", srv.url("acme/ext"), "main", "kura/other", "OTHER", tok); err != nil {
+		t.Fatalf("fetch other branch: %v", err)
+	}
+
 	// Review commit is refused for writable prepares and branch requires commit.
 	if _, err := m.Prepare(ctx, PrepareRequest{
 		RepoName: "acme/ext", CloneURL: srv.url("acme/ext"), DefaultBranch: "main",
@@ -153,6 +166,12 @@ func TestReviewPrepareExactCommitFromForeignBranch(t *testing.T) {
 	}
 	if branches := strings.TrimSpace(runPlainGit(t, review.WorktreeDir, "branch", "--list")); !strings.Contains(branches, "main") || strings.Contains(branches, "kura-review-tmp-") {
 		t.Fatalf("unexpected branches in review worktree: %q", branches)
+	}
+	if _, err := os.Lstat(filepath.Join(review.WorktreeDir, ".git", "objects", "info", "alternates")); !os.IsNotExist(err) {
+		t.Fatalf("expected no alternates in review clone, err=%v", err)
+	}
+	if _, err := runPlainGitErr(review.WorktreeDir, "cat-file", "-e", otherOID); err == nil {
+		t.Fatalf("review clone copied unrelated branch commit %s", otherOID)
 	}
 	runnerBare := filepath.Join(m.ReposDir, "acme", "ext.git")
 	for _, forbiddenRef := range []string{"refs/heads/kura/kur-10", "refs/heads/automations"} {
