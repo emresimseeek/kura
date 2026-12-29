@@ -50,33 +50,53 @@ func loadBlockerPRs(ctx context.Context, q *store.Q, blockerID string) ([]blocke
 	return rows, err
 }
 
+// pullLandedSQL evaluates to true when the merged pull request gcAlias in repository grAlias
+// has reached the repository's tracked default branch within depth hops (matching pullLanded).
+func pullLandedSQL(gcAlias, grAlias string, depth int) string {
+	defBr := "COALESCE(NULLIF(" + grAlias + ".branch,'')," + grAlias + ".default_branch)"
+	atDefault := "(COALESCE(" + gcAlias + ".base,'')='' OR " + gcAlias + ".base=" + defBr + ")"
+	if depth <= 1 {
+		return atDefault
+	}
+	next := fmt.Sprintf("gp%d", depth)
+	pick := fmt.Sprintf("gl%d", depth)
+	return "(" + atDefault + " OR EXISTS(SELECT 1 FROM git_changes " + next +
+		" WHERE " + next + ".id=(SELECT " + pick + ".id FROM git_changes " + pick +
+		" WHERE " + pick + ".repo_id=" + gcAlias + ".repo_id" +
+		" AND " + pick + ".branch=" + gcAlias + ".base AND " + pick + ".number>0 AND NOT " + pick + ".fork" +
+		" ORDER BY " + pick + ".number DESC LIMIT 1)" +
+		" AND " + next + ".state='merged' AND " + pullLandedSQL(next, grAlias, depth-1) + "))"
+}
+
+// blockerPRsMergedSQL evaluates to true when the issue identified by issueIDExpr has at
+// least one linked pull request (via moving non-removed git_change_issues or non-removed
+// agent_pulls), none open/draft/unknown, and every merged pull request has reached its
+// repository's tracked default branch within maxStackDepth + 2 hops.
+// Closed-only or pull-request-less blockers evaluate to false.
+// Uses one MIN(CASE ...) pass over UNION ALL so pullLandedSQL is only parsed once per query.
+func blockerPRsMergedSQL(issueIDExpr string) string {
+	return `(COALESCE((SELECT MIN(CASE WHEN gc.state='merged' AND ` + pullLandedSQL("gc", "gr", maxStackDepth+2) +
+		` THEN 1 WHEN gc.state='closed' THEN NULL ELSE 0 END) FROM (` +
+		`SELECT ci.change_id AS id FROM git_change_issues ci WHERE ci.issue_id=` + issueIDExpr + ` AND ci.moves AND NOT ci.removed` +
+		` UNION ALL ` +
+		`SELECT gc2.id FROM agent_pulls ap JOIN git_changes gc2 ON gc2.repo_id=ap.repo_id AND gc2.number=ap.pr_number` +
+		` WHERE ap.issue_id=` + issueIDExpr + ` AND NOT EXISTS(SELECT 1 FROM git_change_issues ci2 WHERE ci2.change_id=gc2.id AND ci2.issue_id=` + issueIDExpr + ` AND ci2.removed)` +
+		`) lp JOIN git_changes gc ON gc.id=lp.id JOIN git_repos gr ON gr.id=gc.repo_id WHERE gc.number IS NOT NULL),0)=1)`
+}
+
+// holdingBlockerSQL evaluates to true when unresolved non-deleted blocker issueIDExpr still
+// holds (its pull requests are not all merged into their repositories' default branches).
+func holdingBlockerSQL(issueIDExpr string) string {
+	return "NOT " + blockerPRsMergedSQL(issueIDExpr)
+}
+
 // blockerPRsMerged reports whether blockerID has at least one pull request, none open or draft,
 // and every merged pull request has reached its repository's default branch. Pull requests closed
 // without merging count neither way; if only closed ones exist (or none), the blocker still holds.
 func blockerPRsMerged(ctx context.Context, q *store.Q, blockerID string) (bool, error) {
-	rows, err := loadBlockerPRs(ctx, q, blockerID)
-	if err != nil {
-		return false, err
-	}
-	merged := 0
-	for _, r := range rows {
-		switch r.State {
-		case github.Open, github.Draft:
-			return false, nil
-		case github.Closed:
-			continue
-		case github.Merged:
-			defBr := firstNonEmpty(r.RepoBranch, r.DefaultBranch)
-			landed, err := pullLanded(ctx, q, r.RepoID, r.PRNumber, defBr)
-			if err != nil || !landed {
-				return false, err
-			}
-			merged++
-		default:
-			return false, nil
-		}
-	}
-	return merged > 0, nil
+	var merged bool
+	err := q.Get(ctx, &merged, `SELECT EXISTS (SELECT 1 FROM issues b WHERE b.id = ? AND `+blockerPRsMergedSQL("b.id")+`)`, blockerID)
+	return merged, err
 }
 
 func formatBlockerPRNums(nums []int64) string {
@@ -127,30 +147,21 @@ type openBlockerInfo struct {
 }
 
 func openBlockersWithMeta(ctx context.Context, q *store.Q, issueID string, limit int) ([]openBlockerInfo, error) {
-	var raw []openBlockerInfo
-	if err := q.Select(ctx, &raw, `SELECT l.source_id AS id, p.key || '-' || b.number AS key, l.created_at AS link_created_at
+	query := `SELECT l.source_id AS id, p.key || '-' || b.number AS key, l.created_at AS link_created_at
 		FROM issue_links l
 		JOIN issues b ON b.id = l.source_id
 		JOIN projects p ON p.id = b.project_id
 		WHERE l.target_id = ? AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL
-		ORDER BY l.source_id`, issueID); err != nil {
-		return nil, err
+			AND ` + holdingBlockerSQL("b.id") + `
+		ORDER BY l.source_id`
+	args := []any{issueID}
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
 	}
 	var out []openBlockerInfo
-	for _, b := range raw {
-		merged, err := blockerPRsMerged(ctx, q, b.ID)
-		if err != nil {
-			return nil, err
-		}
-		if merged {
-			continue
-		}
-		out = append(out, b)
-		if limit > 0 && len(out) >= limit {
-			break
-		}
-	}
-	return out, nil
+	err := q.Select(ctx, &out, query, args...)
+	return out, err
 }
 
 func openBlockersFor(ctx context.Context, q *store.Q, issueID string, limit int) ([]string, error) {

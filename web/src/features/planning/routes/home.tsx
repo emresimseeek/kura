@@ -135,9 +135,12 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
                         item.key,
                         item.details
                           ? noticeText(item.details, item.event.kind)
-                          : [item.actor && personName(item.actor), notificationText(item)]
-                              .filter(Boolean)
-                              .join(" "),
+                          : item.event.kind === "automation.stopped" ||
+                              item.event.kind === "automation.notice"
+                            ? notificationText(item)
+                            : [item.actor && personName(item.actor), notificationText(item)]
+                                .filter(Boolean)
+                                .join(" "),
                       ]
                         .filter(Boolean)
                         .join(" · ")}

@@ -1,7 +1,7 @@
 import { useFindUser } from "@/api/members";
 import type { ActivityEntry, Priority } from "@/api/types";
 import { findAgentProgram } from "@/components/agent-programs";
-import { t } from "@/i18n";
+import { t, translateDetail } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { personName } from "@/lib/person";
 
@@ -125,7 +125,11 @@ export function useActivityText(workspaceId: string): (entry: Happened) => strin
 
   return (entry) => {
     const { event } = entry;
-    const actor = event.via === "system" ? "Kura" : person(event.actor_id);
+    const actor = event.automation
+      ? t("planning.activity.automation", { name: event.automation })
+      : event.via === "system"
+        ? "Kura"
+        : person(event.actor_id);
     const page = event.page_id !== null;
     const isPlan = event.old_value === "plan";
     switch (event.kind) {
@@ -260,6 +264,36 @@ export function useActivityText(workspaceId: string): (entry: Happened) => strin
       case "release.tag_run_failed":
         return t("planning.activity.releaseTagRunFailed", {
           tag: event.old_value ?? "",
+        });
+      case "automation.created":
+        return t("planning.activity.automationCreated", {
+          actor,
+          name: event.new_value ?? "",
+        });
+      case "automation.changed":
+        return t("planning.activity.automationChanged", {
+          actor,
+          name: event.new_value ?? "",
+        });
+      case "automation.on":
+        return t("planning.activity.automationOn", {
+          actor,
+          name: event.new_value ?? "",
+        });
+      case "automation.off":
+        return t("planning.activity.automationOff", {
+          actor,
+          name: event.new_value ?? "",
+        });
+      case "automation.stopped":
+        return t("planning.activity.automationStopped", {
+          name: event.old_value ?? "",
+          reason: translateDetail(event.new_value ?? "") ?? event.new_value ?? "",
+        });
+      case "automation.notice":
+        return t("planning.activity.automationNotice", {
+          name: event.old_value ?? "",
+          text: event.new_value ?? "",
         });
       case "agent.removed":
         return t("planning.activity.agentRemoved", { name: person(event.old_value) });

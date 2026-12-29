@@ -1955,7 +1955,7 @@ type unreadCount struct {
 // notificationEvents tells the events behind each kind of notification, as
 // notify sorts them.
 var notificationEvents = map[string]string{
-	"assigned":              "e.field = 'assignee_id' OR e.kind IN ('agent.approval_needed', 'agent.quiet', 'agent.asked', 'agent.passed_question', 'agent.passed_plan', 'agent.job_failed', 'agent.ci_exhausted', 'agent.unpushed_after_merge', 'agent.proposal_created', 'agent.brain_pending', 'issue.planned', 'issue.review_needed', 'issue.merge_refused', 'release.tag_announced', 'release.tag_stopped', 'release.tag_cancelled', 'release.tag_workflow_blocked', 'release.tag_run_failed', 'release.tag_refused')",
+	"assigned":              "e.field = 'assignee_id' OR e.kind IN ('agent.approval_needed', 'agent.quiet', 'agent.asked', 'agent.passed_question', 'agent.passed_plan', 'agent.job_failed', 'agent.ci_exhausted', 'agent.unpushed_after_merge', 'agent.proposal_created', 'agent.brain_pending', 'issue.planned', 'issue.review_needed', 'issue.merge_refused', 'release.tag_announced', 'release.tag_stopped', 'release.tag_cancelled', 'release.tag_workflow_blocked', 'release.tag_run_failed', 'release.tag_refused', 'automation.created', 'automation.changed', 'automation.on', 'automation.off', 'automation.stopped', 'automation.notice')",
 	"mentioned":             "e.kind = 'mentioned'",
 	"commented":             "e.kind = 'comment.created'",
 	"status":                "e.field = 'status_id' OR e.kind IN ('issue.children_done', 'repository.moved')",
@@ -1974,7 +1974,8 @@ var notificationEventKinds = strings.Join(slices.Sorted(maps.Keys(notificationEv
 const (
 	standaloneQuestionEventKinds = `'agent.asked', 'agent.answered', 'agent.passed_question', 'agent.withdrew', 'question.answered', 'question.corrected', 'question.asked_back', 'question.noted', 'question.closed'`
 	releaseTagEventKinds         = `'release.tag_announced', 'release.tag_stopped', 'release.tag_cancelled', 'release.tag_workflow_blocked', 'release.tag_run_failed', 'release.tag_refused'`
-	projectEventKinds            = `'repository.moved', 'agent.proposal_created', ` + releaseTagEventKinds
+	automationEventKinds         = `'automation.created', 'automation.changed', 'automation.on', 'automation.off', 'automation.stopped', 'automation.notice'`
+	projectEventKinds            = `'repository.moved', 'agent.proposal_created', ` + automationEventKinds + `, ` + releaseTagEventKinds
 	projectQuietMatch            = `(e.kind = 'agent.quiet' AND e.issue_id IS NULL)`
 	notificationProjectID        = `CASE WHEN e.kind IN (` + projectEventKinds + `) OR ` + projectQuietMatch + ` OR (e.issue_id IS NULL AND e.page_id IS NULL AND e.kind IN (` + standaloneQuestionEventKinds + `)) THEN e.project_id ELSE COALESCE(i.project_id, sp.project_id) END`
 

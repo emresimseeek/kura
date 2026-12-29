@@ -3,7 +3,9 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -244,6 +246,53 @@ func registerRunners(r *router) {
 	}) (service.RunnerGitTokenOutput, error) {
 		return r.s.RunnerGitToken(ctx, ra, in.ID, in.Body)
 	})
+	runnerRoute(r, http.MethodPost, "/runner/jobs/{id}/artifacts", "List CI artifacts for a job repository", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerArtifactsInput
+	}) (service.RunnerArtifactsOutput, error) {
+		return r.s.RunnerListArtifacts(ctx, ra, in.ID, in.Body)
+	})
+	raw(r, http.MethodPost, "/runner/jobs/{id}/artifacts/download", "Download a verified CI artifact archive for a job", func(w http.ResponseWriter, req *http.Request, _ service.Actor) error {
+		req.Body = http.MaxBytesReader(w, req.Body, maxJSON)
+		dec := json.NewDecoder(req.Body)
+		dec.DisallowUnknownFields()
+		var in service.RunnerArtifactsInput
+		if err := dec.Decode(&in); err != nil {
+			return &service.Error{Status: http.StatusUnprocessableEntity, Code: "invalid", Message: "Invalid JSON request body"}
+		}
+		dl, err := r.s.RunnerDownloadArtifact(req.Context(), RunnerOf(req.Context()), req.PathValue("id"), in)
+		if err != nil {
+			return err
+		}
+		defer dl.Close()
+		meta, err := json.Marshal(struct {
+			Repo      string                 `json:"repo"`
+			Tag       string                 `json:"tag,omitempty"`
+			CommitSHA string                 `json:"commit_sha,omitempty"`
+			Artifact  service.RunnerArtifact `json:"artifact"`
+			Size      int64                  `json:"size"`
+			Digest    string                 `json:"digest"`
+		}{
+			Repo:      dl.Repo,
+			Tag:       dl.Tag,
+			CommitSHA: dl.CommitSHA,
+			Artifact:  dl.Artifact,
+			Size:      dl.Size,
+			Digest:    dl.Digest,
+		})
+		if err != nil {
+			return err
+		}
+		h := w.Header()
+		h.Set("Content-Type", "application/zip")
+		h.Set("Content-Length", strconv.FormatInt(dl.Size, 10))
+		h.Set("Cache-Control", "no-store")
+		h.Set("X-Kura-Artifact-Digest", dl.Digest)
+		h.Set("X-Kura-Artifact-Meta", base64.RawURLEncoding.EncodeToString(meta))
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.Copy(w, dl)
+		return nil
+	})
 	runnerRoute(r, http.MethodPost, "/runner/jobs/{id}/pull-request", "Open or find the pull request for a job", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
 		IDPath
 		Body service.RunnerPullRequestInput
@@ -310,4 +359,5 @@ func registerRunners(r *router) {
 	})
 
 	registerTeam(r)
+	registerAutomations(r)
 }

@@ -141,6 +141,10 @@ func (e *env) fill() {
 		{"project_talks", "id, project_id, agent_id, session, runner_id, program, created_at, updated_at", []any{talk, e.p.ID, bot.UserID, "talk-sess-1", runner, "codex", now, now}},
 		{"agent_proposals", "id, project_id, proposed_by, role, program, model, effort, instructions, reason, state, decided_by, decided_at, node_id, agent_id, created_at", []any{store.NewID(), e.p.ID, bot.UserID, "QA", "codex", "gpt-5", "medium", odd, "Testing", "open", nil, nil, teamRoot, nil, now}},
 		{"planned_work", "id, project_id, template_id, title, description, agent_id, created_by, time_zone, run_time, recurrence, recurrence_day, next_run_date, next_run_at, last_issue_id, last_run_at, last_skipped_at, enabled, created_at, updated_at", []any{store.NewID(), e.p.ID, issueTpl, "Daily check", odd, bot.UserID, e.owner.UserID, "UTC", "09:00", "1d", 0, day(1), now + 86_400_000, first.ID, now, nil, true, now, now}},
+		{"automation_rules", "id, project_id, name, enabled, trigger_on, trigger_spec, condition_spec, actions_spec, after_rules, max_per_hour, runs_as, key_id, created_by, off_reason, failures, next_run_at, next_run_date, recurrence_day, scan_from, last_run_at, revision, created_at, updated_at",
+			[]any{"rule", e.p.ID, "Rule " + odd, true, "schedule", `{"on":"schedule","every":"1m"}`, `{"priority":"high"}`, `[{"do":"comment","text":"Hello"}]`, true, 60, bot.UserID, nil, e.owner.UserID, "Why", 2, now, day(1), 31, day(0), now, 3, now, now}},
+		{"automation_runs", "id, rule_id, project_id, issue_id, cause, depth, state, attempts, run_at, reason, steps, created_at, finished_at", []any{"run", "rule", e.p.ID, first.ID, `{"on":"schedule"}`, 2, "done", 1, now, odd, `[]`, now, now}},
+		{"automation_starts", "run_id, rule_id, issue_id, depth, counted, started_at", []any{"run", "rule", first.ID, 2, true, now}},
 		{"brain_pages", "id, agent_id, project_id, kind, title, body, revision, created_by, updated_by, created_at, updated_at, deleted_at", []any{brainCore, bot.UserID, e.p.ID, "core", "Core", odd, 2, e.owner.UserID, bot.UserID, now, now, nil}},
 		{"brain_pages", "id, agent_id, project_id, kind, title, body, revision, created_by, updated_by, created_at, updated_at, deleted_at", []any{brainNote, bot.UserID, nil, "note", "Note", odd, 1, bot.UserID, bot.UserID, now, now, nil}},
 		{"brain_pins", "id, agent_id, project_id, rule, pinned_by, created_at", []any{store.NewID(), bot.UserID, e.p.ID, odd, e.owner.UserID, now}},
@@ -195,6 +199,7 @@ func (e *env) fill() {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))
 		}
 	}
+	e.sql(`INSERT INTO automation_events (event_id, rule_id, rule_name) SELECT id, 'rule', 'Rule' FROM events WHERE issue_id = ? ORDER BY id LIMIT 1`, first.ID)
 	// These tables are older than the ones they point at.
 	e.sql(`UPDATE issue_urls SET change_id = ? WHERE issue_id = ?`, change, first.ID)
 	e.sql(`UPDATE issues SET repo_id = ?, created_by_job_id = ? WHERE id = ?`, repo, job, first.ID)

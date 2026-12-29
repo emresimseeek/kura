@@ -68,6 +68,7 @@ func runLeader(ctx context.Context, s *service.Service) {
 	var running sync.WaitGroup
 	running.Go(func() { deliver(ctx, s) })
 	running.Go(func() { upkeep(ctx, s) })
+	running.Go(func() { automate(ctx, s) })
 	running.Go(func() { guard(ctx, s) })
 	running.Go(func() { read(ctx, s) })
 	running.Go(func() { backfill(ctx, s) })
@@ -220,6 +221,22 @@ func upkeep(ctx context.Context, s *service.Service) {
 		select {
 		case <-ctx.Done():
 		case <-tick.C:
+		}
+	}
+}
+
+// automate does the runs of automations at once when a change starts one. It has a loop
+// of its own, so that slow mail servers and webhooks do not hold rules back.
+func automate(ctx context.Context, s *service.Service) {
+	tick := time.NewTicker(deliverEvery)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		try(ctx, s, "due automations", s.QueueDueRules)
+		try(ctx, s, "automations", s.RunAutomations)
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		case <-s.WakeRules:
 		}
 	}
 }

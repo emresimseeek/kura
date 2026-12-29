@@ -1,5 +1,44 @@
 [
   {
+    "version": "2.5.9",
+    "date": "2026-12-29",
+    "title": {
+      "en": "Smaller runner copies, CI artifacts, and clearer waits",
+      "tr": "Daha küçük runner kopyaları, CI dosyaları ve net bekleyişler"
+    },
+    "lines": {
+      "en": [
+        "Runner working copies are now about four times smaller on active repositories, disk usage counts actual space used and shows kept copies under Work of the agents, and daily cleanup runs while jobs stay active.",
+        "Runner jobs on a writable repository can now list and download GitHub Actions artifacts into their working copy without shell network access.",
+        "Issues stop showing as blocked once all of a blocker's pull requests are merged into the default branch, matching how runner jobs already work.",
+        "Messages, mentions, and answers to agents no longer wait for open blockers, and message_agent explains why a message waits and when the next one is allowed.",
+        "Jobs started from reports or outside sources can now message their owner's managing program on their own issue, framed as untrusted data and without reaching anything else.",
+        "Refused automated merges, outside commits on a pull request, and automated reviews that cannot start now notify the team lead first before falling back to project managers.",
+        "Calling merge_pull_request again on a previously refused commit re-checks it instead of getting stuck, and squash merges use the pull request title and cleaned description (adding Co-authored-by only when agents_coauthor is on).",
+        "Requesting changes on a pull request from a branch Kura did not create no longer breaks the follow-up job, and short PostgreSQL connection outages now retry briefly before returning 503 database_unavailable.",
+        "What's new now shows entries on untagged source builds and aligns entry headers with both edges at 1024×700."
+      ],
+      "tr": [
+        "Runner çalışma kopyaları etkin repolarda yaklaşık dört kat daha küçük; disk kullanımı gerçekten ayrılan alanı sayıp saklanan kopyaları Agent'ların işi altında gösteriyor ve günlük temizlik işler sürerken çalışabiliyor.",
+        "Yazılabilir bir repoda çalışan runner işleri artık shell'e ağ erişimi vermeden GitHub Actions çıktılarını çalışma kopyasına listeleyip indirebiliyor.",
+        "Bir engelleyicinin tüm pull request'leri varsayılan branch'e merge edildiğinde issue artık engelli görünmüyor; bu kural runner işlerindekiyle aynı.",
+        "Agent'lara giden mesaj, bahsetme ve cevaplar artık açık engelleyicileri beklemiyor; message_agent bir mesajın neden beklediğini ve bir sonrakine ne zaman izin verileceğini açıklıyor.",
+        "Bildirimlerden ya da dış kaynaklardan başlayan işler artık kendi issue'sunda sahibinin projeyi yöneten programına yazabiliyor; mesaj güvenilmez veri olarak işaretleniyor ve başka hiçbir şeye ulaşamıyor.",
+        "Reddedilen otomatik merge'ler, pull request'e dışarıdan gelen commit'ler ve başlayamayan otomatik review'lar proje yöneticilerinden önce ekip liderine bildiriliyor.",
+        "Daha önce reddedilmiş bir commit için merge_pull_request yeniden çağrıldığında takılmak yerine her şeyi baştan kontrol ediyor; squash merge'ler pull request başlığını ve temizlenmiş açıklamasını kullanıyor (Co-authored-by yalnız agents_coauthor açıksa ekleniyor).",
+        "Kura'nın oluşturmadığı bir branch'teki pull request'te değişiklik istemek artık sonraki işi bozmuyor; kısa PostgreSQL bağlantı kesintileri 503 database_unavailable dönmeden önce kısaca yeniden deneniyor.",
+        "Yenilikler sayfası artık etiketlenmemiş kaynak build'lerinde kayıtları gösteriyor ve 1024×700 genişliğinde başlıkları iki kenarla hizalıyor."
+      ]
+    },
+    "agents": [
+      "runner MCP adds ci_artifact for GitHub Actions artifacts",
+      "message_agent works on blocked issues, explains waits in note, and lets report jobs reach their owner's managing program (marked outside)",
+      "merge_pull_request re-checks previously refused commits",
+      "503 database_unavailable on brief DB outages",
+      "blocked clears once blocker PRs merge"
+    ]
+  },
+  {
     "version": "2.5.8",
     "date": "2026-12-29",
     "title": {
