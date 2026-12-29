@@ -1096,13 +1096,20 @@ func TestBlockedQueryHasAnIndex(t *testing.T) {
 			e.sql(`ANALYZE`)
 		}
 
-		// Issue list page query (blocked column).
-		pageQuery := `SELECT ` + issueColumns + ` FROM issues i JOIN projects p ON p.id = i.project_id
-			WHERE i.id IN (SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.project_id = ? AND i.deleted_at IS NULL ORDER BY p.rank, p.id, i.rank, i.id LIMIT 50 OFFSET 0)
-			ORDER BY p.rank, p.id, i.rank, i.id`
-		checkBlockedPlan(t, "list custom", explainPlan(t, e, pageQuery, e.p.ID))
+		// checkBlocked query for a list page of issues with unresolved blockers.
+		ids := make([]string, 50)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("bi%d", i+1)
+		}
+		cf := filter{args: []any{e.owner.UserID}}
+		cf.in("l.target_id", ids)
+		cf.add("l.kind = 'blocks' AND i.resolved_at IS NULL AND i.deleted_at IS NULL AND " + holdingBlockerSQL("i.id"))
+		cf.add(levelSQL + " > 0")
+		checkQuery := `SELECT DISTINCT l.target_id FROM issue_links l JOIN issues i ON i.id = l.source_id
+			JOIN projects p ON p.id = i.project_id ` + projectJoins + ` WHERE ` + cf.String()
+		checkBlockedPlan(t, "checkBlocked custom", explainPlan(t, e, checkQuery, cf.args...))
 		if e.DB.Dialect == store.Postgres {
-			checkBlockedPlan(t, "list generic", explainGenericPlan(t, e, pageQuery))
+			checkBlockedPlan(t, "checkBlocked generic", explainGenericPlan(t, e, checkQuery))
 		}
 
 		// Blocked=true / Blocked=false filter count queries.

@@ -53,19 +53,19 @@ func loadBlockerPRs(ctx context.Context, q *store.Q, blockerID string) ([]blocke
 // pullLandedSQL evaluates to true when the merged pull request gcAlias in repository grAlias
 // has reached the repository's tracked default branch within depth hops (matching pullLanded).
 func pullLandedSQL(gcAlias, grAlias string, depth int) string {
-	defBr := "COALESCE(NULLIF(" + grAlias + ".branch, ''), " + grAlias + ".default_branch)"
-	atDefault := "(COALESCE(" + gcAlias + ".base, '') = '' OR " + gcAlias + ".base = " + defBr + ")"
+	defBr := "COALESCE(NULLIF(" + grAlias + ".branch,'')," + grAlias + ".default_branch)"
+	atDefault := "(COALESCE(" + gcAlias + ".base,'')='' OR " + gcAlias + ".base=" + defBr + ")"
 	if depth <= 1 {
 		return atDefault
 	}
 	next := fmt.Sprintf("gp%d", depth)
 	pick := fmt.Sprintf("gl%d", depth)
-	return "(" + atDefault + " OR EXISTS (SELECT 1 FROM git_changes " + next +
-		" WHERE " + next + ".id = (SELECT " + pick + ".id FROM git_changes " + pick +
-		" WHERE " + pick + ".repo_id = " + gcAlias + ".repo_id" +
-		" AND " + pick + ".branch = " + gcAlias + ".base AND " + pick + ".number > 0 AND NOT " + pick + ".fork" +
+	return "(" + atDefault + " OR EXISTS(SELECT 1 FROM git_changes " + next +
+		" WHERE " + next + ".id=(SELECT " + pick + ".id FROM git_changes " + pick +
+		" WHERE " + pick + ".repo_id=" + gcAlias + ".repo_id" +
+		" AND " + pick + ".branch=" + gcAlias + ".base AND " + pick + ".number>0 AND NOT " + pick + ".fork" +
 		" ORDER BY " + pick + ".number DESC LIMIT 1)" +
-		" AND " + next + ".state = 'merged' AND " + pullLandedSQL(next, grAlias, depth-1) + "))"
+		" AND " + next + ".state='merged' AND " + pullLandedSQL(next, grAlias, depth-1) + "))"
 }
 
 // blockerPRsMergedSQL evaluates to true when the issue identified by issueIDExpr has at
@@ -73,18 +73,15 @@ func pullLandedSQL(gcAlias, grAlias string, depth int) string {
 // agent_pulls), none open/draft/unknown, and every merged pull request has reached its
 // repository's tracked default branch within maxStackDepth + 2 hops.
 // Closed-only or pull-request-less blockers evaluate to false.
+// Uses one MIN(CASE ...) pass over UNION ALL so pullLandedSQL is only parsed once per query.
 func blockerPRsMergedSQL(issueIDExpr string) string {
-	const (
-		fromChangeIssue = `FROM git_change_issues ci JOIN git_changes gc ON gc.id = ci.change_id`
-		fromAgentPull   = `FROM agent_pulls ap JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number`
-	)
-	ciMatch := "ci.issue_id = " + issueIDExpr + " AND ci.moves AND NOT ci.removed AND gc.number IS NOT NULL"
-	apMatch := "ap.issue_id = " + issueIDExpr + " AND NOT EXISTS (SELECT 1 FROM git_change_issues ci2 WHERE ci2.change_id = gc.id AND ci2.issue_id = " + issueIDExpr + " AND ci2.removed)"
-	unready := "(gc.state NOT IN ('merged', 'closed') OR (gc.state = 'merged' AND NOT " + pullLandedSQL("gc", "gr", maxStackDepth+2) + "))"
-	return `((EXISTS (SELECT 1 ` + fromChangeIssue + ` WHERE ` + ciMatch + ` AND gc.state = 'merged')` +
-		` OR EXISTS (SELECT 1 ` + fromAgentPull + ` WHERE ` + apMatch + ` AND gc.state = 'merged'))` +
-		` AND NOT EXISTS (SELECT 1 ` + fromChangeIssue + ` JOIN git_repos gr ON gr.id = gc.repo_id WHERE ` + ciMatch + ` AND ` + unready + `)` +
-		` AND NOT EXISTS (SELECT 1 ` + fromAgentPull + ` JOIN git_repos gr ON gr.id = gc.repo_id WHERE ` + apMatch + ` AND ` + unready + `))`
+	return `(COALESCE((SELECT MIN(CASE WHEN gc.state='merged' AND ` + pullLandedSQL("gc", "gr", maxStackDepth+2) +
+		` THEN 1 WHEN gc.state='closed' THEN NULL ELSE 0 END) FROM (` +
+		`SELECT ci.change_id AS id FROM git_change_issues ci WHERE ci.issue_id=` + issueIDExpr + ` AND ci.moves AND NOT ci.removed` +
+		` UNION ALL ` +
+		`SELECT gc2.id FROM agent_pulls ap JOIN git_changes gc2 ON gc2.repo_id=ap.repo_id AND gc2.number=ap.pr_number` +
+		` WHERE ap.issue_id=` + issueIDExpr + ` AND NOT EXISTS(SELECT 1 FROM git_change_issues ci2 WHERE ci2.change_id=gc2.id AND ci2.issue_id=` + issueIDExpr + ` AND ci2.removed)` +
+		`) lp JOIN git_changes gc ON gc.id=lp.id JOIN git_repos gr ON gr.id=gc.repo_id WHERE gc.number IS NOT NULL),0)=1)`
 }
 
 // holdingBlockerSQL evaluates to true when unresolved non-deleted blocker issueIDExpr still

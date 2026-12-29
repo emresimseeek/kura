@@ -174,7 +174,7 @@ func (is Issue) shown() Issue {
 	return is
 }
 
-var issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS key, i.type_id, ` + parentColumn + ` AS parent_id, i.status_id, i.sprint_id, i.repo_id, i.repo_none, i.plan_person, i.title,
+const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS key, i.type_id, ` + parentColumn + ` AS parent_id, i.status_id, i.sprint_id, i.repo_id, i.repo_none, i.plan_person, i.title,
 	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.agent_state_at, i.agent_seen_at, i.claimed_at, i.claimed_key_id, i.created_by_job_id,
 	EXISTS (SELECT 1 FROM statuses w WHERE w.id = i.status_id AND w.waits_for_person) AS status_waits,
 	CASE WHEN i.agent_state = 'waiting' THEN (SELECT x.kind FROM questions x WHERE x.issue_id = i.id AND x.state = 'open' AND x.holds) END AS open_question, i.rank, i.revision,
@@ -187,8 +187,9 @@ var issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS ke
 	(SELECT COUNT(*) FROM comments c WHERE c.issue_id = i.id AND c.body <> '') AS comment_count,
 	(SELECT COUNT(*) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_count,
 	(SELECT COUNT(c.resolved_at) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_done_count,
+	-- Candidate flag only: checkBlocked (in forCaller) applies holdingBlockerSQL and visibility.
 	EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
-		WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL AND ` + holdingBlockerSQL("b.id") + `) AS blocked`
+		WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL) AS blocked`
 
 // selectIssues runs rest after "FROM issues i JOIN projects p", for an answer. It does not
 // check access. Before an answer, forCaller has to look at the result.
