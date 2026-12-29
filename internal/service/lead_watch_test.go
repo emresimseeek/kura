@@ -1677,11 +1677,20 @@ func TestLeadWatchReviewUnavailable(t *testing.T) {
 		reviewNotifs := func(isID string) int {
 			return e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.review_needed' AND n.user_id = ?`, isID, e.owner.UserID)
 		}
+		leadWakes := func() int {
+			return e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck)
+		}
+		latestLeadBody := func() string {
+			t.Helper()
+			var body string
+			e.ok(e.DB.Q().Get(ctx, &body, `SELECT body FROM agent_job_inputs WHERE kind = ? ORDER BY created_at DESC, id DESC LIMIT 1`, jobReasonLeadStuck))
+			return body
+		}
 		var proj Project
 		e.ok(e.DB.Q().Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, e.p.ID))
 
 		// 1. Separate reviewer disabled (afterStatusToReview): history and ReviewNote kept,
-		// 0 manager notifications before escalation, lead woken once, manager notified after 2h.
+		// 0 manager notifications before escalation, lead woken once with restart hint, manager notified after 2h.
 		e.sql(`UPDATE users SET disabled_at = ? WHERE id = ?`, fake.Now().UnixMilli(), revBot.UserID)
 		isDis := e.issue("Disabled reviewer", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
 		moveToReview(isDis.ID)
@@ -1694,9 +1703,13 @@ func TestLeadWatchReviewUnavailable(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND cause_kind = 'disabled'`, isDis.ID, stuckCauseReviewUnavailable); n != 1 {
 			t.Fatalf("expected 1 review_unavailable disabled row, got %d", n)
 		}
+		wakesBefore := leadWakes()
 		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
-		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 1 {
-			t.Fatalf("expected 1 lead_stuck wake for disabled reviewer, got %d", n)
+		if leadWakes() != wakesBefore+1 {
+			t.Fatalf("expected 1 lead_stuck wake for disabled reviewer, got %d", leadWakes()-wakesBefore)
+		}
+		if body := latestLeadBody(); !strings.Contains(body, "out of review and back") {
+			t.Fatalf("expected lead message to explain moving out of review and back:\n%s", body)
 		}
 		fake.Pass(2 * time.Hour)
 		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
@@ -1704,14 +1717,115 @@ func TestLeadWatchReviewUnavailable(t *testing.T) {
 			t.Fatalf("expected manager notification after 2h escalation, got %d", reviewNotifs(isDis.ID))
 		}
 
-		// 2. Separate reviewer disabled resolves before sweep when re-enabled.
+		// 2. Separate reviewer re-enabled before sweep without starting a review:
+		// event stays open, lead is still woken, and managers are notified after 2h.
 		isDisFix := e.issue("Re-enabled reviewer", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
 		moveToReview(isDisFix.ID)
 		e.sql(`UPDATE users SET disabled_at = NULL WHERE id = ?`, revBot.UserID)
+		wakesBefore = leadWakes()
 		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
-		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL AND woken_at IS NULL`, isDisFix.ID, stuckCauseReviewUnavailable); n != 1 {
-			t.Fatalf("expected disabled review_unavailable resolved when reviewer re-enabled, got %d", n)
+		if leadWakes() != wakesBefore+1 {
+			t.Fatalf("expected lead woken after reviewer re-enabled with no review started, got %d", leadWakes()-wakesBefore)
 		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isDisFix.ID, stuckCauseReviewUnavailable); n != 1 {
+			t.Fatalf("expected disabled review_unavailable kept open when reviewer re-enabled without review job, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isDisFix.ID, jobReasonReview); n != 0 {
+			t.Fatalf("expected 0 review jobs started on re-enable, got %d", n)
+		}
+		if reviewNotifs(isDisFix.ID) != 0 {
+			t.Fatalf("expected 0 manager notifications before 2h, got %d", reviewNotifs(isDisFix.ID))
+		}
+		fake.Pass(2 * time.Hour)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND escalated_at IS NOT NULL AND resolved_at IS NULL`, isDisFix.ID, stuckCauseReviewUnavailable); n != 1 {
+			t.Fatalf("expected re-enabled review_unavailable escalated after 2h, got %d", n)
+		}
+		if reviewNotifs(isDisFix.ID) != 1 {
+			t.Fatalf("expected 1 manager notification after 2h when reviewer re-enabled without review, got %d", reviewNotifs(isDisFix.ID))
+		}
+
+		// 2b. Unwoken while the lead is paused, then reviewer enabled/resumed/replaced and lead resumed
+		// with no review started: lead is woken and managers are notified after 2h.
+		revBot2 := e.runnerAgent(e.owner, "ReplacementReviewer")
+		must(e.SetAgentSetup(ctx, e.owner, revBot2.UserID, AgentSetupInput{
+			RunnerID: &coderPaired.Runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		for _, tc := range []struct {
+			name    string
+			breakFn func()
+			fixFn   func()
+		}{
+			{
+				name: "disabled",
+				breakFn: func() {
+					e.sql(`UPDATE users SET disabled_at = ? WHERE id = ?`, fake.Now().UnixMilli(), revBot.UserID)
+				},
+				fixFn: func() {
+					e.sql(`UPDATE users SET disabled_at = NULL WHERE id = ?`, revBot.UserID)
+				},
+			},
+			{
+				name: "cannot_start paused",
+				breakFn: func() {
+					e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, fake.Now().UnixMilli(), revBot.UserID)
+				},
+				fixFn: func() {
+					e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, revBot.UserID)
+				},
+			},
+			{
+				name: "replaced reviewer",
+				breakFn: func() {
+					e.sql(`UPDATE users SET disabled_at = ? WHERE id = ?`, fake.Now().UnixMilli(), revBot.UserID)
+				},
+				fixFn: func() {
+					must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewerID: &revBot2.UserID}))(t)
+				},
+			},
+		} {
+			e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, fake.Now().UnixMilli(), f.bot.UserID)
+			tc.breakFn()
+			isWait := e.issue("Unwoken "+tc.name, IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+			moveToReview(isWait.ID)
+			wakesBefore = leadWakes()
+			e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+			if leadWakes() != wakesBefore {
+				t.Fatalf("%s: expected 0 wakes while lead paused, got %d", tc.name, leadWakes()-wakesBefore)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWait.ID, stuckCauseReviewUnavailable); n != 1 {
+				t.Fatalf("%s: expected 1 unwoken review_unavailable row, got %d", tc.name, n)
+			}
+			if reviewNotifs(isWait.ID) != 0 {
+				t.Fatalf("%s: expected 0 manager notifications while unwoken, got %d", tc.name, reviewNotifs(isWait.ID))
+			}
+			tc.fixFn()
+			e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, f.bot.UserID)
+			e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+			if leadWakes() != wakesBefore+1 {
+				t.Fatalf("%s: expected lead woken after fix and resume with no review started, got %d", tc.name, leadWakes()-wakesBefore)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWait.ID, stuckCauseReviewUnavailable); n != 1 {
+				t.Fatalf("%s: expected review_unavailable kept open after fix and resume, got %d", tc.name, n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isWait.ID, jobReasonReview); n != 0 {
+				t.Fatalf("%s: expected 0 review jobs started, got %d", tc.name, n)
+			}
+			if reviewNotifs(isWait.ID) != 0 {
+				t.Fatalf("%s: expected 0 manager notifications before 2h, got %d", tc.name, reviewNotifs(isWait.ID))
+			}
+			fake.Pass(2 * time.Hour)
+			e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+			if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND escalated_at IS NOT NULL AND resolved_at IS NULL`, isWait.ID, stuckCauseReviewUnavailable); n != 1 {
+				t.Fatalf("%s: expected review_unavailable escalated after 2h, got %d", tc.name, n)
+			}
+			if reviewNotifs(isWait.ID) != 1 {
+				t.Fatalf("%s: expected 1 manager notification after 2h, got %d", tc.name, reviewNotifs(isWait.ID))
+			}
+		}
+		e.sql(`UPDATE users SET disabled_at = NULL, agent_paused_at = NULL WHERE id = ?`, revBot.UserID)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewerID: &revBot.UserID}))(t)
+		e.ok(e.DB.Q().Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, e.p.ID))
 
 		// 3. Separate reviewer cannot start (paused): deferred to lead.
 		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, fake.Now().UnixMilli(), revBot.UserID)
@@ -1720,9 +1834,10 @@ func TestLeadWatchReviewUnavailable(t *testing.T) {
 		if reviewNotifs(isPaused.ID) != 0 {
 			t.Fatalf("expected 0 manager notifications for paused reviewer with lead, got %d", reviewNotifs(isPaused.ID))
 		}
+		wakesBefore = leadWakes()
 		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
-		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 2 {
-			t.Fatalf("expected 1 lead_stuck wake for paused reviewer (total 2), got %d", n)
+		if leadWakes() != wakesBefore+1 {
+			t.Fatalf("expected 1 lead_stuck wake for paused reviewer, got %d", leadWakes()-wakesBefore)
 		}
 		e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, revBot.UserID)
 
@@ -1750,13 +1865,13 @@ func TestLeadWatchReviewUnavailable(t *testing.T) {
 		if reviewNotifs(isReq.ID) != 0 {
 			t.Fatalf("expected 0 manager notifications for requeue authored with lead, got %d", reviewNotifs(isReq.ID))
 		}
+		wakesBefore = leadWakes()
 		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
-		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 3 {
-			t.Fatalf("expected 1 lead_stuck wake for requeue authored (total 3), got %d", n)
+		if leadWakes() != wakesBefore+1 {
+			t.Fatalf("expected 1 lead_stuck wake for requeue authored, got %d", leadWakes()-wakesBefore)
 		}
-		var reqBody string
-		e.ok(e.DB.Q().Get(ctx, &reqBody, `SELECT body FROM agent_job_inputs WHERE kind = ? ORDER BY created_at DESC, id DESC LIMIT 1`, jobReasonLeadStuck))
-		if !strings.Contains(reqBody, fmt.Sprintf("PR #%d", prReq.Number)) || !strings.Contains(reqBody, shortSHA(h2)) || !strings.Contains(reqBody, "authored") {
+		reqBody := latestLeadBody()
+		if !strings.Contains(reqBody, fmt.Sprintf("PR #%d", prReq.Number)) || !strings.Contains(reqBody, shortSHA(h2)) || !strings.Contains(reqBody, "authored") || !strings.Contains(reqBody, "out of review and back") {
 			t.Fatalf("unexpected review_unavailable requeue message:\n%s", reqBody)
 		}
 
@@ -1882,50 +1997,144 @@ func TestLeadWatchReviewUnavailable(t *testing.T) {
 		e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, f.bot.UserID)
 
 		// 9. Lead woken, then assignee changed to another agent:
-		// keep open and escalate after 2h while reviewer stays disabled; resolve silently if re-enabled.
-		isWokenOpen := e.issue("Review unavailable woken then reassigned open", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
-		moveToReview(isWokenOpen.ID)
-		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
-		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWokenOpen.ID, stuckCauseReviewUnavailable); n != 1 {
-			t.Fatalf("expected 1 woken review_unavailable row, got %d", n)
-		}
-		if reviewNotifs(isWokenOpen.ID) != 0 {
-			t.Fatalf("expected 0 manager notifications after waking lead, got %d", reviewNotifs(isWokenOpen.ID))
-		}
-		e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, otherCoder.UserID, isWokenOpen.ID)
-		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
-		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWokenOpen.ID, stuckCauseReviewUnavailable); n != 1 {
-			t.Fatalf("expected woken review_unavailable kept open after reassignment to another agent, got %d", n)
-		}
-		if reviewNotifs(isWokenOpen.ID) != 0 {
-			t.Fatalf("expected 0 manager notifications before 2h elapses, got %d", reviewNotifs(isWokenOpen.ID))
-		}
-		fake.Pass(2 * time.Hour)
-		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
-		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND escalated_at IS NOT NULL AND passed_on_at IS NULL`, isWokenOpen.ID, stuckCauseReviewUnavailable); n != 1 {
-			t.Fatalf("expected woken review_unavailable escalated after 2h despite reassignment to another agent, got %d", n)
-		}
-		if reviewNotifs(isWokenOpen.ID) != 1 {
-			t.Fatalf("expected 1 manager escalation notification after 2h, got %d", reviewNotifs(isWokenOpen.ID))
+		// keep open and escalate after 2h both while disabled and even after re-enabled with no review started.
+		for _, reenable := range []bool{false, true} {
+			label := "disabled"
+			if reenable {
+				label = "re-enabled without review"
+			}
+			e.sql(`UPDATE users SET disabled_at = ? WHERE id = ?`, fake.Now().UnixMilli(), revBot.UserID)
+			isWoken := e.issue("Review unavailable woken then reassigned "+label, IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+			moveToReview(isWoken.ID)
+			e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+			if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWoken.ID, stuckCauseReviewUnavailable); n != 1 {
+				t.Fatalf("%s: expected 1 woken review_unavailable row, got %d", label, n)
+			}
+			if reviewNotifs(isWoken.ID) != 0 {
+				t.Fatalf("%s: expected 0 manager notifications after waking lead, got %d", label, reviewNotifs(isWoken.ID))
+			}
+			e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, otherCoder.UserID, isWoken.ID)
+			if reenable {
+				e.sql(`UPDATE users SET disabled_at = NULL WHERE id = ?`, revBot.UserID)
+			}
+			e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+			if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWoken.ID, stuckCauseReviewUnavailable); n != 1 {
+				t.Fatalf("%s: expected woken review_unavailable kept open after reassignment to another agent, got %d", label, n)
+			}
+			if reviewNotifs(isWoken.ID) != 0 {
+				t.Fatalf("%s: expected 0 manager notifications before 2h elapses, got %d", label, reviewNotifs(isWoken.ID))
+			}
+			fake.Pass(2 * time.Hour)
+			e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+			if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND escalated_at IS NOT NULL AND passed_on_at IS NULL AND resolved_at IS NULL`, isWoken.ID, stuckCauseReviewUnavailable); n != 1 {
+				t.Fatalf("%s: expected woken review_unavailable escalated after 2h despite reassignment to another agent, got %d", label, n)
+			}
+			if reviewNotifs(isWoken.ID) != 1 {
+				t.Fatalf("%s: expected 1 manager escalation notification after 2h, got %d", label, reviewNotifs(isWoken.ID))
+			}
 		}
 
-		isWokenGone := e.issue("Review unavailable woken then reassigned fixed", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
-		moveToReview(isWokenGone.ID)
-		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
-		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND escalated_at IS NULL AND resolved_at IS NULL`, isWokenGone.ID, stuckCauseReviewUnavailable); n != 1 {
-			t.Fatalf("expected 1 woken review_unavailable row for cleared case, got %d", n)
+		// 10. Real ways to close review_unavailable, each with 0 manager notifications even after 2h:
+		// head moved, issue left review, ok verdict, changes verdict (ignoring an earlier same-ms changes verdict),
+		// ok verdict after reassignment, and review job queued.
+		openAndMoveToReviewWithPR := func(title string) (IssueDetail, int64, string) {
+			t.Helper()
+			is := e.issue(title, IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+			rj := handoffOneJob(t, e, coderRA, "inst-rev")
+			repo.Branch(rj.Repo.Branch, "main")
+			head := repo.Commit(rj.Repo.Branch, "bot", title)
+			pr := must(e.RunnerPullRequest(ctx, coderRA, rj.ID, RunnerPullRequestInput{
+				Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: head, Title: is.Key + " " + title, Body: "",
+			}))(t)
+			e.ok(e.ReadGitRepos(ctx))
+			must(e.UpdateIssue(ctx, actorForJob(t, e, coder.UserID, rj.ID), is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+			e.ok(e.RunnerEnd(ctx, coderRA, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+			return is, pr.Number, rj.Repo.Branch
 		}
-		e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, otherCoder.UserID, isWokenGone.ID)
+		assertClosedSilently := func(name, isID string) {
+			t.Helper()
+			e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+			fake.Pass(2 * time.Hour)
+			e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+			if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL AND escalated_at IS NULL`, isID, stuckCauseReviewUnavailable); n != 1 {
+				t.Fatalf("%s: expected review_unavailable resolved without escalation, got %d", name, n)
+			}
+			if reviewNotifs(isID) != 0 {
+				t.Fatalf("%s: expected 0 manager notifications, got %d", name, reviewNotifs(isID))
+			}
+		}
+
+		e.sql(`UPDATE users SET disabled_at = ? WHERE id = ?`, fake.Now().UnixMilli(), revBot.UserID)
+
+		// 10a. Head moves.
+		isHeadMoved, prHead, brHead := openAndMoveToReviewWithPR("Head moved closes review_unavailable")
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND cause_key LIKE 'pr:%' AND woken_at IS NOT NULL AND resolved_at IS NULL`, isHeadMoved.ID, stuckCauseReviewUnavailable); n != 1 {
+			t.Fatalf("head moved: expected 1 open PR-scoped review_unavailable row, got %d", n)
+		}
+		newHead := repo.Commit(brHead, "bot", "Moved head")
+		repo.SetPullHead(prHead, newHead)
+		e.sql(`UPDATE git_changes SET head = ? WHERE repo_id = ? AND number = ?`, newHead, repoID, prHead)
+		assertClosedSilently("head moved", isHeadMoved.ID)
+
+		// 10b. Issue leaves review.
+		isLeftReview := e.issue("Left review closes review_unavailable", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		moveToReview(isLeftReview.ID)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		must(e.UpdateIssue(ctx, e.owner, isLeftReview.ID, IssueInput{StatusID: &inProgress}))(t)
+		assertClosedSilently("left review", isLeftReview.ID)
+
+		// 10c. Verdict 'ok' given for the head.
+		isOK := e.issue("OK verdict closes review_unavailable", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		moveToReview(isOK.ID)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		must(e.ReviewIssue(ctx, e.owner, isOK.ID, ReviewInput{Verdict: "ok"}))(t)
+		assertClosedSilently("ok verdict", isOK.ID)
+
+		// 10d. Verdict 'changes' given for the head while still in review (earlier same-ms 'changes' must not close it).
+		isChg := e.issue("Changes verdict closes review_unavailable", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		e.sql(`INSERT INTO issue_reviews (id, issue_id, reviewer_id, author_id, head_sha, verdict, findings, created_at)
+			VALUES (?, ?, ?, ?, '', 'changes', '[]', ?)`, store.NewID(), isChg.ID, e.owner.UserID, coder.UserID, fake.Now().UnixMilli())
+		moveToReview(isChg.ID)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NOT NULL AND resolved_at IS NULL AND escalated_at IS NULL`, isChg.ID, stuckCauseReviewUnavailable); n != 1 {
+			t.Fatalf("changes verdict: expected earlier same-ms changes verdict not to close review_unavailable, got %d", n)
+		}
+		e.sql(`INSERT INTO issue_reviews (id, issue_id, reviewer_id, author_id, head_sha, verdict, findings, created_at)
+			VALUES (?, ?, ?, ?, '', 'changes', '[]', ?)`, store.NewID(), isChg.ID, e.owner.UserID, coder.UserID, fake.Now().UnixMilli())
+		assertClosedSilently("changes verdict", isChg.ID)
+
+		// 10e. Woken, reassigned to another agent, then verdict given for the head.
+		isReVerdict := e.issue("Reassigned verdict closes review_unavailable", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		moveToReview(isReVerdict.ID)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, otherCoder.UserID, isReVerdict.ID)
+		must(e.ReviewIssue(ctx, e.owner, isReVerdict.ID, ReviewInput{Verdict: "ok"}))(t)
+		assertClosedSilently("reassigned verdict", isReVerdict.ID)
+
+		// 10f. Review job queued (re-enable reviewer, move out of review and back).
+		isJobQueued := e.issue("Review job queued closes review_unavailable", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		moveToReview(isJobQueued.ID)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
 		e.sql(`UPDATE users SET disabled_at = NULL WHERE id = ?`, revBot.UserID)
-		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
-		fake.Pass(2 * time.Hour)
-		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
-		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL AND escalated_at IS NULL`, isWokenGone.ID, stuckCauseReviewUnavailable); n != 1 {
-			t.Fatalf("expected woken review_unavailable resolved when reviewer re-enabled after reassignment, got %d", n)
+		must(e.UpdateIssue(ctx, e.owner, isJobQueued.ID, IssueInput{StatusID: &inProgress}))(t)
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			cur, err := loadIssue(ctx, q, isJobQueued.ID)
+			if err != nil {
+				return err
+			}
+			before := cur
+			if err := q.Exec(ctx, `UPDATE issues SET status_id = ? WHERE id = ?`, reviewStatus, cur.ID); err != nil {
+				return err
+			}
+			cur.StatusID = reviewStatus
+			return e.afterStatusToReview(ctx, q, coderActor, proj, before, cur)
+		}))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ? AND state = 'queued'`, isJobQueued.ID, jobReasonReview); n != 1 {
+			t.Fatalf("review job queued: expected 1 queued review job, got %d", n)
 		}
-		if reviewNotifs(isWokenGone.ID) != 0 {
-			t.Fatalf("expected 0 manager notifications when reviewer re-enabled after wake, got %d", reviewNotifs(isWokenGone.ID))
-		}
+		assertClosedSilently("review job queued", isJobQueued.ID)
+
 		e.sql(`UPDATE users SET agent_paused_at = NULL, disabled_at = NULL WHERE id = ?`, f.bot.UserID)
 		e.sql(`UPDATE users SET disabled_at = NULL WHERE id = ?`, revBot.UserID)
 	})

@@ -767,40 +767,13 @@ func (s *Service) isPRStopCauseStillOpen(ctx context.Context, q *store.Q, ev lea
 		} else if err != nil && !store.NotFound(err) {
 			return false, err
 		}
-		reviewerMain, err := mainAgent(ctx, q, *p.AgentsReviewerID)
-		if err != nil || reviewerMain == "" {
+		var verdictSince bool
+		if err := q.Get(ctx, &verdictSince, `SELECT EXISTS (SELECT 1 FROM issue_reviews
+			WHERE issue_id = ? AND head_sha = ? AND (created_at > ? OR (created_at = ? AND id > ?)))`,
+			is.ID, headSHA, ev.CreatedAt, ev.CreatedAt, ev.ID); err != nil || verdictSince {
 			return false, err
 		}
-		switch ev.CauseKind {
-		case "disabled":
-			var disabledAt *int64
-			if err := q.Get(ctx, &disabledAt, `SELECT disabled_at FROM users WHERE id = ?`, reviewerMain); store.NotFound(err) {
-				return false, nil
-			} else if err != nil {
-				return false, err
-			}
-			return disabledAt != nil, nil
-		case "cannot_start":
-			var kind string
-			if err := q.Get(ctx, &kind, `SELECT kind FROM users WHERE id = ?`, reviewerMain); store.NotFound(err) {
-				return false, nil
-			} else if err != nil {
-				return false, err
-			}
-			if kind != "agent" {
-				return false, nil
-			}
-			_, ok, err := s.reviewerCanStart(ctx, q, p, reviewerMain)
-			return !ok, err
-		case "authored":
-			authorMain, worked, err := authorOfIssueWork(ctx, q, is, headSHA)
-			if err != nil {
-				return false, err
-			}
-			return reviewerMain == authorMain || slices.Contains(worked, reviewerMain), nil
-		default:
-			return true, nil
-		}
+		return true, nil
 	default:
 		return false, nil
 	}
@@ -1025,7 +998,7 @@ func formatLeadStuckMessage(issueKey string, ev leadStuckEvent) string {
 				b.WriteString(safeCodeBlock("text", ev.Detail))
 				b.WriteByte('\n')
 			}
-			fmt.Fprintf(&b, "What you can do: fix the reviewer setup if permitted, ask a manager to change the reviewer or review %s, or pass %s on to a person (ask_question on %s with to naming the owner or project manager, or assign it to a person). Nobody may review their own work. If it still stands still in 2 hours, project managers will be notified.", issueKey, issueKey, issueKey)
+			fmt.Fprintf(&b, "What you can do: fix the reviewer setup if permitted (then move %s out of review and back to start the review), ask a manager to change the reviewer or review %s, or pass %s on to a person (ask_question on %s with to naming the owner or project manager, or assign it to a person). Nobody may review their own work. If it still stands still in 2 hours, project managers will be notified.", issueKey, issueKey, issueKey, issueKey)
 		}
 		return b.String()
 	}
@@ -1446,8 +1419,8 @@ func (s *Service) sweepLeadStuck(ctx context.Context, now time.Time) error {
 			} else if err != nil {
 				return err
 			}
-			stillOpen, _, err := s.isStuckEventStillOpen(ctx, q, snap, p, is)
-			if err != nil || stillOpen {
+			stillOpen, _, causeStillOpen, err := s.checkStuckEvent(ctx, q, snap, p, is)
+			if err != nil || stillOpen || (isPRStopCause(snap.Cause) && causeStillOpen) {
 				return err
 			}
 			return q.Exec(ctx, `UPDATE lead_stuck_events SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL`, nowMs, snap.ID)
