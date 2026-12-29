@@ -245,8 +245,8 @@ func TestSecondRunnerLeavesLiveJobAlone(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(codexShare, "codex", "0.1.0")); !os.IsNotExist(err) {
 		t.Fatalf("expected unused codex 0.1.0 pruned")
 	}
-	if gc := readRepoGCStateLocked(rB.stateDir); gc["acme/share"] != 0 {
-		t.Fatalf("expected rB to skip GC on repo in use by rA, got %v", gc)
+	if gc := readRepoGCStateLocked(rB.stateDir); gc["acme/share"] != now.UnixMilli() {
+		t.Fatalf("expected rB to pack repo even while rA has an active job on it, got %v", gc)
 	}
 	busy := rB.builds.busyCopies()
 	foundLiveCopy := false
