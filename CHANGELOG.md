@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Changed
+
+- MCP write tools no longer echo back text that the caller just sent (comment bodies, agent messages, question/explanation/options/answer/plan texts, template bodies and guidance, proposal instructions and reasons, review findings, decline reasons, time entry notes, sprint goals, and project descriptions); they return IDs, ISO 8601 timestamps, and server-side state instead. `claim_task` now returns only the ID, title, and replacement info for linked wiki pages; pass `include: ["pages"]` to `get_task` to read page text.
+
 ## [2.5.7] - 2026-12-29
 
 **When you update:**
