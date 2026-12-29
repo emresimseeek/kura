@@ -64,21 +64,26 @@ func TestStandaloneAskBackSeenAndOpenQuestionsMCP(t *testing.T) {
 			t.Fatalf("get_task delivery leaked private wake field: %s", got)
 		}
 
-		// Bob asks back, Alice replies, Bob answers.
+		// Bob asks back, Alice replies, Bob answers; responses omit echoed texts.
 		ab, ok := cBob.call("answer_question", map[string]any{"question_id": qID, "answer": "Staging or prod?", "ask_back": true})
 		ab = unescape(ab)
-		if !ok || !strings.Contains(ab, `"waits_for_asker":true`) || !strings.Contains(ab, "Staging or prod?") {
+		if !ok || !strings.Contains(ab, `"waits_for_asker":true`) || strings.Contains(ab, "Staging or prod?") || strings.Contains(ab, "Which host?") || !strings.Contains(ab, `"texts":[{"id":"`) {
 			t.Fatalf("ask_back failed: ok=%v %s", ok, ab)
 		}
 		ar, ok := cAlice.call("answer_question", map[string]any{"question_id": qID, "answer": "Staging", "ask_back": true})
 		ar = unescape(ar)
-		if !ok || strings.Contains(ar, `"waits_for_asker":true`) || !strings.Contains(ar, "Staging") {
+		if !ok || strings.Contains(ar, `"waits_for_asker":true`) || strings.Contains(ar, "Staging") || strings.Contains(ar, "Which host?") || !strings.Contains(ar, `"texts":[{"id":"`) {
 			t.Fatalf("reply failed: ok=%v %s", ok, ar)
 		}
 		ans, ok := cBob.call("answer_question", map[string]any{"question_id": qID, "answer": "A"})
 		ans = unescape(ans)
-		if !ok || !strings.Contains(ans, `"state":"answered"`) || !strings.Contains(ans, `"answered_by":"BobBot`) {
+		if !ok || !strings.Contains(ans, `"state":"answered"`) || !strings.Contains(ans, `"answered_by":"BobBot`) || strings.Contains(ans, "Staging") || strings.Contains(ans, "Which host?") || strings.Contains(ans, `"texts"`) {
 			t.Fatalf("answer failed: ok=%v %s", ok, ans)
+		}
+		readBack, ok := cAlice.call("get_task", map[string]any{"question_id": qID})
+		readBack = unescape(readBack)
+		if !ok || !strings.Contains(readBack, "Staging or prod?") || !strings.Contains(readBack, "Staging") || !strings.Contains(readBack, `"answer":"A"`) {
+			t.Fatalf("get_task(question_id) missing stored texts: ok=%v %s", ok, readBack)
 		}
 
 		// Multiple open questions on one task appear in open_questions with their IDs.
@@ -190,10 +195,10 @@ func TestConnectedAgentMessagingAndAskMCP(t *testing.T) {
 		}
 		unescape := func(s string) string { return strings.ReplaceAll(s, `\"`, `"`) }
 
-		// First message_agent between two connected agents includes ISO 8601 delivery details.
+		// First message_agent between two connected agents includes ISO 8601 delivery details and omits body.
 		msgOut, ok := cAlice.call("message_agent", map[string]any{"to": "BobPeer", "task": "NOVA-1", "text": "Heads up"})
 		msgOut = unescape(msgOut)
-		if !ok || !strings.Contains(msgOut, `"queued":false`) || !strings.Contains(msgOut, `"state":"no_session"`) || !strings.Contains(msgOut, `"reason":"no_hook"`) || !strings.Contains(msgOut, `"program":"Claude Code"`) || !strings.Contains(msgOut, `"hook_supported":true`) || !strings.Contains(msgOut, `"last_used_at":"2026-12-27T11:57:00Z"`) {
+		if !ok || !strings.Contains(msgOut, `"queued":false`) || strings.Contains(msgOut, "Heads up") || !strings.Contains(msgOut, `"issue_id":"`) || !strings.Contains(msgOut, `"state":"no_session"`) || !strings.Contains(msgOut, `"reason":"no_hook"`) || !strings.Contains(msgOut, `"program":"Claude Code"`) || !strings.Contains(msgOut, `"hook_supported":true`) || !strings.Contains(msgOut, `"last_used_at":"2026-12-27T11:57:00Z"`) {
 			t.Fatalf("message_agent failed: ok=%v %s", ok, msgOut)
 		}
 

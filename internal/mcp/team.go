@@ -82,16 +82,27 @@ func (t *toolset) team() {
 			Text:  in.Text,
 			Waits: in.Waits,
 		})
-		if err != nil || res.Delivery == nil {
-			return res, err
+		if err != nil {
+			return nil, err
+		}
+		type messageComment struct {
+			ID        string `json:"id"`
+			IssueID   string `json:"issue_id,omitempty"`
+			CreatedAt string `json:"created_at"`
 		}
 		return struct {
-			Comment  service.Comment   `json:"comment"`
+			Comment  messageComment    `json:"comment"`
 			JobID    string            `json:"job_id,omitempty"`
 			Queued   bool              `json:"queued"`
 			Note     string            `json:"note,omitempty"`
 			Delivery *questionDelivery `json:"delivery,omitempty"`
-		}{Comment: res.Comment, JobID: res.JobID, Queued: res.Queued, Note: res.Note, Delivery: deliveryView(res.Delivery)}, nil
+		}{
+			Comment:  messageComment{ID: res.Comment.ID, IssueID: deref(res.Comment.IssueID), CreatedAt: at(res.Comment.CreatedAt)},
+			JobID:    res.JobID,
+			Queued:   res.Queued,
+			Note:     res.Note,
+			Delivery: deliveryView(res.Delivery),
+		}, nil
 	})
 	add(t, "propose_agent", adds, "Propose team agent (top agent, max 5 open).", func(ctx context.Context, c *call, in struct {
 		Project      string `json:"project" jsonschema:"ID/key/name"`
@@ -107,7 +118,7 @@ func (t *toolset) team() {
 		if err != nil {
 			return nil, err
 		}
-		return c.s.ProposeAgent(ctx, c.a, p.ID, service.AgentProposalInput{
+		prop, err := c.s.ProposeAgent(ctx, c.a, p.ID, service.AgentProposalInput{
 			Project:      in.Project,
 			Role:         in.Role,
 			Program:      in.Program,
@@ -116,5 +127,23 @@ func (t *toolset) team() {
 			Instructions: in.Instructions,
 			Reason:       in.Reason,
 		})
+		if err != nil {
+			return nil, err
+		}
+		return struct {
+			ID        string `json:"id"`
+			ProjectID string `json:"project_id"`
+			Role      string `json:"role"`
+			Program   string `json:"program"`
+			State     string `json:"state"`
+			CreatedAt string `json:"created_at"`
+		}{
+			ID:        prop.ID,
+			ProjectID: prop.ProjectID,
+			Role:      prop.Role,
+			Program:   prop.Program,
+			State:     prop.State,
+			CreatedAt: at(prop.CreatedAt),
+		}, nil
 	})
 }

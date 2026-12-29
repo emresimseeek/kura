@@ -277,6 +277,10 @@ type WorkflowRun struct {
 	Status       string `json:"status"`
 	Conclusion   string `json:"conclusion"`
 	URL          string `json:"html_url"`
+	RunNumber    int64  `json:"run_number"`
+	RunAttempt   int    `json:"run_attempt"`
+	CreatedAt    string `json:"created_at"`
+	RunStartedAt string `json:"run_started_at"`
 }
 
 // WorkflowJobStep is one step inside a GitHub Actions workflow job.

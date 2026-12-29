@@ -2053,9 +2053,6 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		}
 		var failedSuites []failedSuite
 		var suppressedDefault []string
-		anyPending := false
-		anyFailed := false
-		anyInconclusive := false
 		seenErr := false
 		for _, suite := range suites {
 			if suite.HeadSHA != "" && suite.HeadSHA != pr.Head {
@@ -2065,18 +2062,9 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			if suite.LatestCheckRunsCount == 0 {
 				continue
 			}
-			if suite.Status != "completed" {
-				anyPending = true
+			if suite.Status != "completed" || !isFailureConclusion(suite.Conclusion) {
 				continue
 			}
-			if !isFailureConclusion(suite.Conclusion) {
-				// Completed suites such as cancelled or stale are neither green nor failed and never appear as running.
-				if !isGreenConclusion(suite.Conclusion) {
-					anyInconclusive = true
-				}
-				continue
-			}
-			anyFailed = true
 			if defaultOK && len(defaultFailed) > 0 {
 				sameNames, hasPROnly := s.partitionSuiteFailures(ctx, v, suite.ID, defaultFailed)
 				if len(sameNames) > 0 && !hasPROnly {
@@ -2107,6 +2095,14 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		if seenErr {
 			continue
 		}
+		hasAnyChecks, anyPending, anyFailed, anyInconclusive, _, runsErr := s.evaluatePullChecks(ctx, v.client, v.repo, pr.Head, suites, suitesOK, &accountMissing, &accountPermsURL)
+		if github.KindOf(runsErr) == github.Limited || github.KindOf(runsErr) == github.SignIn || github.KindOf(runsErr) == github.NoAccess {
+			return runsErr
+		}
+		if runsErr != nil {
+			s.Log.Warn("reading workflow runs for canceled check suite failed", "repo", v.repo.Name, "pr", c.Number, "err", runsErr)
+			suitesOK = false
+		}
 		slices.Sort(suppressedDefault)
 		defaultRedOnly := len(suppressedDefault) > 0 && len(failedSuites) == 0 && !anyPending && !hasConflict
 		behind := false
@@ -2118,10 +2114,6 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			}
 		}
 		nowMs := s.clock().UnixMilli()
-		hasAnyChecks, csPending, csFailed, csInconclusive := s.inspectPullChecks(ctx, v.client, v.repo.Name, pr.Head, suites, suitesOK)
-		anyPending = anyPending || csPending
-		anyFailed = anyFailed || csFailed
-		anyInconclusive = anyInconclusive || csInconclusive
 		ap, hasAP, apErr := s.syncAgentPullHead(ctx, v.repo.ID, c.Number, c.IssueID, c.Branch, pr.NodeID, pr.Head, nowMs)
 		if apErr != nil {
 			s.Log.Warn("syncing agent pull metadata failed", "repo", v.repo.Name, "pr", c.Number, "err", apErr)
