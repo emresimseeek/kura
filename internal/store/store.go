@@ -8,6 +8,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -46,7 +47,14 @@ const (
 	pgMaxIdleConns           = 3
 	pgConnMaxIdleTime        = 15 * time.Minute
 	pgStatementCacheCapacity = 64
+	pgConnectLimit           = time.Second
 )
+
+var pgConnectDelays = []time.Duration{
+	100 * time.Millisecond,
+	200 * time.Millisecond,
+	400 * time.Millisecond,
+}
 
 func postgresConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	c, err := pgx.ParseConfig(databaseURL)
@@ -99,11 +107,46 @@ func maybeClosed(_ context.Context, p stdlib.ShouldPingParams) bool {
 type connector struct{ driver.Connector }
 
 func (c connector) Connect(ctx context.Context) (driver.Conn, error) {
-	opened, err := c.Connector.Connect(ctx)
+	opened, err := c.connect(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return conn{opened.(*stdlib.Conn)}, nil
+}
+
+// connect retries transient DNS and dial failures while opening a new
+// PostgreSQL connection. Nothing has been sent to the database yet.
+func (c connector) connect(ctx context.Context) (driver.Conn, error) {
+	start := time.Now()
+	for i := 0; ; i++ {
+		opened, err := c.Connector.Connect(ctx)
+		if err == nil {
+			return opened, nil
+		}
+		if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+		if i >= len(pgConnectDelays) || !Unreachable(err) {
+			return nil, err
+		}
+		delay := pgConnectDelays[i]
+		if pgConnectLimit-time.Since(start) < delay {
+			return nil, err
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		case <-timer.C:
+		}
+	}
 }
 
 type conn struct{ *stdlib.Conn }
@@ -400,6 +443,42 @@ func Broken(err error) bool {
 	var lite *sqlite.Error
 	// The low byte is the primary code, here SQLITE_CONSTRAINT.
 	return errors.As(err, &lite) && lite.Code()&0xff == 19
+}
+
+// Unreachable reports whether opening a PostgreSQL connection failed during DNS
+// lookup or dialing. Server errors (such as a wrong password or unknown
+// database), TLS failures, lost queries, and errors from other hosts return
+// false.
+func Unreachable(err error) bool {
+	var ce *pgconn.ConnectError
+	return errors.As(err, &ce) && isDialOrDNS(ce.Unwrap())
+}
+
+func isDialOrDNS(err error) bool {
+	for err != nil {
+		switch e := err.(type) {
+		case *net.DNSError:
+			return true
+		case *net.OpError:
+			return e.Op == "dial"
+		case interface{ Unwrap() []error }:
+			subs := e.Unwrap()
+			if len(subs) == 0 {
+				return false
+			}
+			for _, sub := range subs {
+				if !isDialOrDNS(sub) {
+					return false
+				}
+			}
+			return true
+		case interface{ Unwrap() error }:
+			err = e.Unwrap()
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func NewID() string { return uuid.Must(uuid.NewV7()).String() }

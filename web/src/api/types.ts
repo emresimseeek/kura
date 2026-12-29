@@ -84,6 +84,7 @@ export type ErrorCode =
   | "not_connected"
   | "reports_disabled"
   | "busy"
+  | "database_unavailable"
   | "network"
   | "bad_response"
   | "unknown";
