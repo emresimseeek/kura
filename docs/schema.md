@@ -182,7 +182,10 @@ Otherwise it waits for the text it was uploaded for, and is removed after 24 hou
 `events` is append-only and ordered. It feeds the activity list, notifications,
 burndown and velocity, so reports need no separate counters. A partial
 index holds the changes of `waits_for_person` by project, because the look for silent
-agents asks for the last ones again for every issue.
+agents asks for the last ones again for every issue. Migration `0070` adds
+`issues_project_updated (project_id, updated_at, id)` and the partial covering
+index `events_project_issue_created (project_id, created_at, issue_id) WHERE issue_id IS NOT NULL`
+for `activity_since` catch-up queries.
 
 ## Repositories
 

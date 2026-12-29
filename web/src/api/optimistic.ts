@@ -8,6 +8,7 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
+import { withKeepalive } from "./client";
 
 export type CachePatch = (queryClient: QueryClient) => void;
 
@@ -397,7 +398,7 @@ export function useOptimisticMutation<TInput, TData = unknown>(
   return useMutation<TData, Error, TInput, { queue: ScopeQueue; entry: PendingEntry }>({
     scope: { id: options.scope },
     meta: options.meta,
-    mutationFn: options.mutationFn,
+    mutationFn: (input) => withKeepalive(() => options.mutationFn(input)),
     onMutate: (input) => {
       const mode = options.fields ? "slots" : "snapshot";
       const queue = ensureQueue(queryClient, options.scope, mode, options.filters);

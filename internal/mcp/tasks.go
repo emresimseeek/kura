@@ -753,7 +753,8 @@ type listTasks struct {
 	Created    string         `json:"created_from,omitempty" jsonschema:"YYYY-MM-DD"`
 	DoneFrom   string         `json:"finished_from,omitempty"`
 	DoneTo     string         `json:"finished_to,omitempty"`
-	Updated    string         `json:"updated_since,omitempty" jsonschema:"e.g. 2026-01-31T14:00:00Z"`
+	Updated    string         `json:"updated_since,omitempty" jsonschema:"fields, RFC3339"`
+	Active     string         `json:"activity_since,omitempty" jsonschema:"edits/comments/messages/questions/handovers/reviews/links/files"`
 	Missing    bool           `json:"incomplete,omitempty" jsonschema:"missing required fields"`
 	Ready      bool           `json:"ready,omitempty" jsonschema:"claimable"`
 	Blocked    bool           `json:"blocked,omitempty" jsonschema:"open blocker"`
@@ -1118,6 +1119,11 @@ func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 			return nil, err
 		}
 	}
+	if in.Active != "" {
+		if f.ActivitySince, err = when("activity_since", in.Active); err != nil {
+			return nil, err
+		}
+	}
 	if not, refs, err := splitNeg("status", in.Status); err != nil {
 		return nil, err
 	} else if len(refs) > 0 {
@@ -1353,7 +1359,7 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 }
 
 func (t *toolset) tasks() {
-	addSchema(t, "list_tasks", reads, "Find tasks; list fields: string/array (! excludes). outline: key, title, status, assignee only.", listTasksSchema(),
+	addSchema(t, "list_tasks", reads, "Find tasks; lists: string/array (! excludes). outline: key,title,status,assignee.", listTasksSchema(),
 		func(ctx context.Context, c *call, in listTasks) (any, error) { return c.listTasks(ctx, in) })
 
 	type getTask struct {
