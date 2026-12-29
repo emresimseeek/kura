@@ -152,13 +152,13 @@ func TestBuildSquashCommitMessage(t *testing.T) {
 			"Section B",
 			"",
 			"---------",
-			"Co-authored-by: Helium <h@users.noreply.github.com>",
+			"Co-authored-by: Bot <bot@example.test>",
 			coauthor,
 			"> Signed-off-by: Alice <alice@example.test>",
 			"**Made-by:** Tool",
 			"Assisted-by: Helper",
 			"Reviewed-by: Checker",
-			"🤖 Generated with [Tool](https://example.test)",
+			"⚙️ Generated with [Tool](https://example.test)",
 			"```text",
 			"Co-authored-by: Example <example@example.test>",
 			"```",
@@ -273,9 +273,9 @@ func TestMergeCommitMessageSentToGitHub(t *testing.T) {
 			"- [x] Tests run",
 			"",
 			"![shot](https://img.example.test/screen.png)",
-			"Issue: [KUR-1](" + e.Cfg.BaseURL + "/i/issue-1)",
+			"Issue: [KEY-1](" + e.Cfg.BaseURL + "/i/issue-1)",
 			"---------",
-			"Co-authored-by: Helium <h@users.noreply.github.com>",
+			"Co-authored-by: Bot <bot@example.test>",
 		}, "\n")
 		mcNormal := mergePR("feat(merge): normal", rawNormal, "claude code", true, true, true, false)
 		if mcNormal.Method != "squash" || !mcNormal.HasTitle || !mcNormal.HasMessage {
