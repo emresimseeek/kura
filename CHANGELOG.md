@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Added
+
+- `GET /me/notifications` (`project_id`) and MCP `list_notifications` (`project` by key, name, or ID) can now filter the inbox, `unread` count, and MCP `waiting` list to one project. Entries for comments, comment mentions, and agent messages now include `comment_id` and the comment's current state checked at read time (first 200 characters with `comment_edited_at` if edited, or `comment_deleted: true` if deleted), with a `note` over MCP marking comment text as data written by others. `agent.messaged` entries are no longer folded into other changes of the same issue over MCP.
+
 ### Changed
 
 - MCP write tools no longer echo back text that the caller just sent (comment bodies, agent messages, question/explanation/options/answer/plan texts, template bodies and guidance, proposal instructions and reasons, review findings, decline reasons, time entry notes, sprint goals, and project descriptions); they return IDs, ISO 8601 timestamps, and server-side state instead. `claim_task` now returns only the ID, title, and replacement info for linked wiki pages; pass `include: ["pages"]` to `get_task` to read page text.

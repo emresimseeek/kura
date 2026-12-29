@@ -331,3 +331,120 @@ func TestMultiReceiverGetTaskKeepsDeliveryMCP(t *testing.T) {
 		assertDelivery(t, "asker get_task(task_id) after bob [1]", afterTask.Receivers[1])
 	})
 }
+
+func TestListNotificationsCommentsAndProjectFilterMCP(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		id := store.NewID()
+		if err := w.DB.Q().Insert(ctx, "users", "id, kind, email, name, created_at, updated_at", id, "human", "bob@example.com", "Bob", 1, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.DB.Q().Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at", w.ws, id, "member", 1); err != nil {
+			t.Fatal(err)
+		}
+		bob := service.Actor{UserID: id, Name: "Bob", Kind: "human", Via: "web"}
+
+		aliceBot := must(w.CreateAgent(ctx, w.owner, w.ws, "AliceNotif"))(t)
+		bobBot := must(w.CreateAgent(ctx, bob, w.ws, "BobNotif"))(t)
+		cAlice := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: aliceBot.User.ID, Scopes: []string{"read", "write"}})
+		cBob := connect(t, w.Service, bob, service.APIKeyInput{UserID: bobBot.User.ID, Scopes: []string{"read", "write"}})
+
+		projB := must(w.CreateProject(ctx, w.owner, w.ws, service.ProjectInput{Name: ptr("Beta App"), Key: ptr("BETA")}))(t)
+		secret := must(w.CreateProject(ctx, w.owner, w.ws, service.ProjectInput{Name: ptr("Secret App"), Key: ptr("SECR"), Visibility: ptr("private")}))(t)
+
+		// On NOVA-1: comment, then mention, then status change (folds with comment/mention), and an agent message (stays ungrouped).
+		must(w.AddComment(ctx, w.owner, "NOVA-1", "", "Initial comment on NOVA", ""))(t)
+		must(w.UpdateIssue(ctx, w.owner, "NOVA-1", service.IssueInput{AssigneeID: &bobBot.User.ID}))(t)
+		must(w.AddComment(ctx, w.owner, "NOVA-1", "", "Ping [@BobNotif](/u/"+bobBot.User.ID+")", ""))(t)
+		must(w.UpdateIssue(ctx, w.owner, "NOVA-1", service.IssueInput{Priority: ptr("high")}))(t)
+		msgRes, _ := callJSON(t, cAlice, "message_agent", map[string]any{
+			"to": "BobNotif", "task": "NOVA-1", "text": "Heads up from AliceNotif",
+		})
+		msgCommentID := msgRes["comment"].(map[string]any)["id"].(string)
+
+		// On BETA: comment + waiting question for Bob.
+		bIssue := must(w.CreateIssue(ctx, w.owner, projB.ID, service.IssueInput{Title: ptr("Beta work"), AssigneeID: &bobBot.User.ID}))(t)
+		bCM := must(w.AddComment(ctx, w.owner, bIssue.ID, "", "Beta comment body", ""))(t)
+		if txt, ok := cAlice.call("ask_question", map[string]any{"project": "BETA", "to": "Bob", "question": "Beta question?"}); !ok {
+			t.Fatalf("ask_question on BETA failed: %s", txt)
+		}
+		if txt, ok := cAlice.call("ask_question", map[string]any{"project": "NOVA", "to": "Bob", "question": "Nova question?"}); !ok {
+			t.Fatalf("ask_question on NOVA failed: %s", txt)
+		}
+
+		// Filter by project key, name, and ID.
+		for _, ref := range []string{"BETA", "Beta App", projB.ID} {
+			res, _ := callJSON(t, cBob, "list_notifications", map[string]any{"project": ref})
+			if int(res["unread"].(float64)) != 2 {
+				t.Fatalf("project=%q unread = %v, want 2: %+v", ref, res["unread"], res)
+			}
+			note, _ := res["note"].(string)
+			if !strings.Contains(note, "data") {
+				t.Fatalf("project=%q missing untrusted-text note: %+v", ref, res)
+			}
+			rows := res["notifications"].([]any)
+			if len(rows) != 1 {
+				t.Fatalf("project=%q rows = %d, want 1: %+v", ref, len(rows), rows)
+			}
+			row := rows[0].(map[string]any)
+			if row["comment_id"] != bCM.ID || row["text"] != "Beta comment body" {
+				t.Fatalf("project=%q unexpected comment row: %+v", ref, row)
+			}
+			waiting := res["waiting"].([]any)
+			if len(waiting) != 1 || waiting[0].(map[string]any)["project_id"] != projB.ID {
+				t.Fatalf("project=%q waiting not scoped to BETA: %+v", ref, waiting)
+			}
+		}
+
+		// Unreadable/unknown project is refused.
+		if txt, ok := cBob.call("list_notifications", map[string]any{"project": secret.Key}); ok || !strings.Contains(txt, "There is no project") {
+			t.Fatalf("private project was not refused: ok=%v %s", ok, txt)
+		}
+
+		// On NOVA: agent.messaged is separate from the folded group, and the folded group (head = priority change) keeps the newest comment's ID & text.
+		novaRes, _ := callJSON(t, cBob, "list_notifications", map[string]any{"project": "NOVA"})
+		novaRows := novaRes["notifications"].([]any)
+		var msgRow, groupRow map[string]any
+		for _, raw := range novaRows {
+			m := raw.(map[string]any)
+			if m["kind"] == "agent.messaged" {
+				msgRow = m
+			} else if m["key"] == "NOVA-1" {
+				groupRow = m
+			}
+		}
+		if msgRow == nil || msgRow["comment_id"] != msgCommentID || msgRow["text"] != "Heads up from AliceNotif" || msgRow["count"] != nil {
+			t.Fatalf("expected ungrouped agent.messaged with comment_id and text, got %+v (all=%+v)", msgRow, novaRows)
+		}
+		if groupRow == nil || groupRow["comment_id"] == "" || !strings.Contains(groupRow["text"].(string), "Ping") {
+			t.Fatalf("expected folded group to preserve comment_id and text, got %+v", groupRow)
+		}
+
+		// Edit and delete comments; inbox reflects current state.
+		must(w.UpdateComment(ctx, w.owner, bCM.ID, service.CommentInput{Body: ptr("Edited beta body")}))(t)
+		editedRes, _ := callJSON(t, cBob, "list_notifications", map[string]any{"project": "BETA"})
+		editedRow := editedRes["notifications"].([]any)[0].(map[string]any)
+		if editedRow["text"] != "Edited beta body" || editedRow["comment_edited_at"] == nil {
+			t.Fatalf("expected edited text and comment_edited_at, got %+v", editedRow)
+		}
+
+		must(0, w.DeleteComment(ctx, w.owner, bCM.ID))(t)
+		deletedRes, _ := callJSON(t, cBob, "list_notifications", map[string]any{"project": "BETA"})
+		deletedRow := deletedRes["notifications"].([]any)[0].(map[string]any)
+		if deletedRow["comment_id"] != bCM.ID || deletedRow["comment_deleted"] != true || deletedRow["text"] != nil {
+			t.Fatalf("expected deleted comment state with no text, got %+v", deletedRow)
+		}
+		if deletedRes["note"] != nil {
+			t.Fatalf("expected note omitted when no comment text is returned, got %+v", deletedRes["note"])
+		}
+
+		// Revoking access to BETA hides its notification and comment text at read time.
+		must(w.UpdateProject(ctx, w.owner, projB.ID, service.ProjectInput{Visibility: ptr("private")}))(t)
+		allAfter, _ := callJSON(t, cBob, "list_notifications", map[string]any{})
+		for _, raw := range allAfter["notifications"].([]any) {
+			if raw.(map[string]any)["project_id"] == projB.ID {
+				t.Fatalf("revoked project leaked into list_notifications: %+v", raw)
+			}
+		}
+	})
+}
