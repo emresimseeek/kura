@@ -215,13 +215,47 @@ something large that people notice as new. Pre-releases contain `-` (for example
    signature; finally it creates the GitHub release (with `--prerelease` for
    tags containing `-`).
 7. **Afterwards, pin migrations (in a pull request of its own).** If the
-   release added migrations, pin them in
-   `internal/store/testdata/released_migrations.txt` (see
-   `TestReleasedMigrations` in `internal/store/released_test.go`:
-   `cd internal/store/migrations && sha256sum <file>.sql >>../testdata/released_migrations.txt`,
-   or `shasum -a 256` on macOS). Then, after the tag exists, add the release's
-   entry to `releases` and its data to `TestUpgrade` in
-   `internal/store/released_test.go` with
+   release added migrations, `.github/workflows/release-dump.yml` (**Release
+   dump**) runs automatically when `vx.y.z` is pushed (skipping pre-releases
+   and tags with no unpinned migrations). It builds the released server from
+   the tag with `scripts/release-dump.sh` on SQLite and PostgreSQL, verifies
+   `TestReleasedMigrations` and `TestUpgrade` for that version, and uploads
+   artifact `release-dump-x.y.z` (kept for 30 days) holding
+   `x.y.z.sqlite.db.gz`, `x.y.z.postgres.jsonl.gz`, `added_migrations.txt`, and
+   `release.env` (all data is invented by `test/seed -small`). To rebuild an
+   expired artifact or dump an older tag, run **Release dump** manually via
+   `workflow_dispatch` with `tag: vx.y.z` (it runs even when
+   `added_migrations.txt` is empty).
+
+   Fetch the artifact into a temporary folder outside
+   `internal/store/testdata` so `added_migrations.txt` and `release.env` are
+   not committed:
+
+   - **In a Kura runner job:** call `ci_artifact` on the `runner` MCP server
+     with `tag: "vx.y.z"`, `workflow: ".github/workflows/release-dump.yml"`,
+     `name: "release-dump-x.y.z"`, and a relative `dest` (omit `name` first to
+     list artifacts). For a `workflow_dispatch` run, whose commit is the
+     default branch rather than the tag, pass `run_id` instead of `tag`.
+   - **By hand:** download `release-dump-x.y.z` from the workflow run in
+     GitHub Actions (or with `gh run download`).
+
+   Move `x.y.z.sqlite.db.gz` and `x.y.z.postgres.jsonl.gz` into
+   `internal/store/testdata/`, append `added_migrations.txt` to
+   `internal/store/testdata/released_migrations.txt` (if non-empty), add
+   `{"x.y.z", "<migration>"}` (using `migration=` from `release.env`) to
+   `releases` in `internal/store/released_test.go`, and delete the temporary
+   folder. Check the change with:
+
+   ```sh
+   go test -count=1 -v -run '^TestReleasedMigrations$' ./internal/store
+   go test -count=1 -v -run '^TestUpgrade$/^x\.y\.z$' ./internal/store
+   ```
+
+   (`TestUpgrade/x.y.z/postgres` skips without `KURA_TEST_POSTGRES_URL` and is
+   checked in CI.) To generate the files locally instead, pin the new
+   migrations in `internal/store/testdata/released_migrations.txt`
+   (`cd internal/store/migrations && sha256sum <file>.sql >>../testdata/released_migrations.txt`,
+   or `shasum -a 256` on macOS) and run
    `KURA_DUMP_POSTGRES_URL=<empty-database> scripts/release-dump.sh vx.y.z x.y.z`
    (the script builds from the tag via `git archive`).
 
