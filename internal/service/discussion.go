@@ -208,7 +208,16 @@ func (s *Service) commentSaved(ctx context.Context, q *store.Q, a Actor, c conta
 
 func (s *Service) AddComment(ctx context.Context, a Actor, issueID, pageID, markdown, parentID string) (Comment, error) {
 	var cm Comment
-	err := s.DB.Tx(ctx, func(q *store.Q) error {
+	err := s.DB.Tx(ctx, func(q *store.Q) (err error) {
+		cm, err = s.addComment(ctx, q, a, issueID, pageID, markdown, parentID)
+		return err
+	})
+	return cm, err
+}
+
+func (s *Service) addComment(ctx context.Context, q *store.Q, a Actor, issueID, pageID, markdown, parentID string) (Comment, error) {
+	var cm Comment
+	err := func() error {
 		c, err := s.target(ctx, q, a, issueID, pageID, canWrite)
 		if err != nil {
 			return err
@@ -248,7 +257,7 @@ func (s *Service) AddComment(ctx context.Context, a Actor, issueID, pageID, mark
 			}
 		}
 		return s.touched(ctx, q, a, c)
-	})
+	}()
 	return cm, err
 }
 

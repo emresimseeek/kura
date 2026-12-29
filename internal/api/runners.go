@@ -310,4 +310,5 @@ func registerRunners(r *router) {
 	})
 
 	registerTeam(r)
+	registerAutomations(r)
 }

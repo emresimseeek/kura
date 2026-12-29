@@ -49,6 +49,8 @@ type Service struct {
 	WakeCalls chan struct{}
 	// WakeGit receives one when a repository should be read soon.
 	WakeGit chan struct{}
+	// WakeRules receives one when runs of automations wait.
+	WakeRules chan struct{}
 
 	// clock tells the time where a day follows from it. Tests set it.
 	clock func() time.Time
@@ -106,7 +108,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 	return &Service{
 		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Archives: archives, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
-		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1),
+		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1), WakeRules: make(chan struct{}, 1),
 		clock: time.Now, diskSpace: blobs.Space, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), shortLinks: newLimiter(time.Hour), daily: newLimiter(24 * time.Hour), errorLimits: newLimiter(time.Minute), hashing: make(chan struct{}, 2),
 		importing: make(chan struct{}, 1), hashMemory: argonMemory, pollTimeout: runnerPollTimeout,
 		selfErr: newSelfErrors(cfg),

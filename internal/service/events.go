@@ -144,6 +144,7 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 		by := a
 		if e.BySystem {
 			by = systemActor
+			by.rule = a.rule
 		}
 		if e, err = insertEvent(ctx, q, by, e); err != nil {
 			return err
@@ -226,8 +227,14 @@ func insertEvent(ctx context.Context, q *store.Q, a Actor, e Event) (Event, erro
 	if about := subjectOf(ctx); about != nil {
 		about.note(true, e.WorkspaceID, deref(e.ProjectID), deref(e.IssueID), deref(e.PageID))
 	}
-	return e, q.Insert(ctx, "events", "id, workspace_id, project_id, issue_id, page_id, actor_id, api_key_id, job_id, via, kind, field, old_value, new_value, action_id, created_at",
-		e.ID, e.WorkspaceID, e.ProjectID, e.IssueID, e.PageID, e.ActorID, e.APIKeyID, e.JobID, e.Via, e.Kind, e.Field, e.OldValue, e.NewValue, e.ActionID, e.CreatedAt)
+	if err := q.Insert(ctx, "events", "id, workspace_id, project_id, issue_id, page_id, actor_id, api_key_id, job_id, via, kind, field, old_value, new_value, action_id, created_at",
+		e.ID, e.WorkspaceID, e.ProjectID, e.IssueID, e.PageID, e.ActorID, e.APIKeyID, e.JobID, e.Via, e.Kind, e.Field, e.OldValue, e.NewValue, e.ActionID, e.CreatedAt); err != nil {
+		return e, err
+	}
+	if a.rule == nil || a.rule.RuleID == "" {
+		return e, nil
+	}
+	return e, q.Insert(ctx, "automation_events", "event_id, rule_id, rule_name", e.ID, a.rule.RuleID, a.rule.Name)
 }
 
 // Notifications
@@ -310,6 +317,8 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
 	case e.Kind == "agent.unpushed_after_merge":
 		users = e.Tell
+	case strings.HasPrefix(e.Kind, "automation."):
+		users = e.Tell
 	case oneOf(e.Kind, "issue.children_done", "issue.planned", "issue.review_needed", "issue.merge_refused", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
 		users = e.Tell
 	case kind == "assigned":
@@ -338,7 +347,7 @@ func (e Event) notificationKind() string {
 		return e.Kind
 	case e.Kind == "mentioned":
 		return "mentioned"
-	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.unpushed_after_merge", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed", "issue.merge_refused", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
+	case strings.HasPrefix(e.Kind, "automation."), e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.unpushed_after_merge", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed", "issue.merge_refused", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
 		return "assigned"
 	case e.Kind == "comment.created":
 		return "commented"

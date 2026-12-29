@@ -1652,7 +1652,7 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 				is.ResolvedAt = in.TakesBack.ResolvedAt
 			}
 		}
-		if category == inProgress && !isNew && a.KeyID != "" && deref(in.DueDate) != "" {
+		if category == inProgress && !isNew && a.byProgram() && deref(in.DueDate) != "" {
 			if err := s.canBeKept(ctx, q, a, was, *in.DueDate); err != nil {
 				return err
 			}
