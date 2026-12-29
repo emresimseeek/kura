@@ -34,6 +34,10 @@ func notificationMailItem(notificationID string) string {
 	return "n:" + notificationID
 }
 
+func reportMailItem(noticeID string) string {
+	return "r:" + noticeID
+}
+
 // mailboxHub wakes long-polling waiters in memory when mailArrived fires after commit.
 type mailboxHub struct {
 	mu      sync.Mutex
@@ -450,6 +454,11 @@ func isMailboxItemStillWaiting(ctx context.Context, q *store.Q, item waitingQues
 }
 
 func isMailboxItemStillWaitingFor(ctx context.Context, q *store.Q, ownerID string, item waitingQuestion) (bool, error) {
+	if strings.HasPrefix(item.MailItem, "r:") {
+		var unread bool
+		err := q.Get(ctx, &unread, `SELECT EXISTS (SELECT 1 FROM system_notices WHERE id = ? AND kind LIKE 'report.%' AND read_at IS NULL)`, item.ID)
+		return unread, err
+	}
 	if strings.HasPrefix(item.MailItem, "n:") {
 		var unread bool
 		err := q.Get(ctx, &unread, `SELECT EXISTS (SELECT 1 FROM notifications WHERE id = ? AND read_at IS NULL)`, item.ID)

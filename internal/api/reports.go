@@ -13,4 +13,10 @@ func registerReports(r *router) {
 	route(r, "GET", "/reports", "List own reports", func(ctx context.Context, a service.Actor, _ *struct{}) ([]service.UserReport, error) {
 		return r.s.ListReports(ctx, a)
 	})
+	route(r, "POST", "/reports/{number}/answer", "Answer an open question on a report", func(ctx context.Context, a service.Actor, in *struct {
+		Number int64 `path:"number"`
+		Body   service.ReportAnswerInput
+	}) (service.UserReport, error) {
+		return r.s.AnswerReport(ctx, a, in.Number, in.Body.Answer)
+	})
 }

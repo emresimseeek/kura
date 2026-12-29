@@ -674,7 +674,7 @@ func (s *Service) changeReleaseIssues(ctx context.Context, q *store.Q, a Actor, 
 	var f filter
 	f.in("i.id", slices.Concat(add, remove))
 	if in.AddDone {
-		f.parts[0] = "(" + f.parts[0] + " OR (i.resolved_at IS NOT NULL AND i.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM issue_releases WHERE issue_id = i.id)))"
+		f.parts[0] = "(" + f.parts[0] + " OR (i.resolved_at IS NOT NULL AND i.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM issue_releases WHERE issue_id = i.id) AND NOT EXISTS (SELECT 1 FROM reports rp WHERE rp.issue_id = i.id AND rp.declined_at IS NOT NULL)))"
 	}
 	ids, err := lockIssues(ctx, q, p, f)
 	if err != nil {
@@ -867,7 +867,8 @@ func followReleases(ctx context.Context, q *store.Q, a Actor, events []Event) ([
 		return eachPart(ids, func(f filter) error {
 			return q.Exec(ctx, `INSERT INTO issue_releases (issue_id, release_id, kind, automatic)
 				SELECT i.issue_id, CAST(? AS TEXT), 'fixes', TRUE FROM (SELECT id AS issue_id, deleted_at FROM issues) i
-				WHERE `+f.String()+` AND i.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM issue_releases r WHERE r.issue_id = i.issue_id)`,
+				WHERE `+f.String()+` AND i.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM issue_releases r WHERE r.issue_id = i.issue_id)
+				AND NOT EXISTS (SELECT 1 FROM reports rp WHERE rp.issue_id = i.issue_id AND rp.declined_at IS NOT NULL)`,
 				append([]any{release}, f.args...)...)
 		})
 	}

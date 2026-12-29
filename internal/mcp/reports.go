@@ -8,12 +8,17 @@ import (
 
 func (t *toolset) reports() {
 	type in struct {
-		Kind  string `json:"kind,omitempty" jsonschema:"missing|broken"`
-		Title string `json:"title,omitempty"`
-		Body  string `json:"body,omitempty"`
+		Kind   string `json:"kind,omitempty" jsonschema:"missing|broken"`
+		Title  string `json:"title,omitempty"`
+		Body   string `json:"body,omitempty"`
+		Number int64  `json:"number,omitempty" jsonschema:"for answer"`
+		Answer string `json:"answer,omitempty"`
 	}
-	add(t, "report_to_kura", adds, "Report bug/wish, or omit kind to list yours.",
+	add(t, "report_to_kura", adds, "Report, list own (empty), or answer (number+answer).",
 		func(ctx context.Context, c *call, arg in) (any, error) {
+			if arg.Number > 0 || arg.Answer != "" {
+				return c.s.AnswerReport(ctx, c.a, arg.Number, arg.Answer)
+			}
 			if arg.Kind == "" && arg.Title == "" && arg.Body == "" {
 				items, err := c.s.ListReports(ctx, c.a)
 				if err != nil {
@@ -25,6 +30,21 @@ func (t *toolset) reports() {
 				Kind:  arg.Kind,
 				Title: arg.Title,
 				Body:  arg.Body,
+			})
+		})
+}
+
+func (t *toolset) reportDecline() {
+	type in struct {
+		TaskID string `json:"task_id,omitempty" jsonschema:"key/ID"`
+		Kind   string `json:"kind" jsonschema:"declined|exists"`
+		Reason string `json:"reason" jsonschema:"1-500 chars"`
+	}
+	add(t, "decline_report", changes, "Decline the active job's report issue with a reason (assignee job only).",
+		func(ctx context.Context, c *call, arg in) (any, error) {
+			return c.s.DeclineReport(ctx, c.a, arg.TaskID, service.DeclineReportInput{
+				Kind:   arg.Kind,
+				Reason: arg.Reason,
 			})
 		})
 }

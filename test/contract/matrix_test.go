@@ -555,6 +555,9 @@ var cases = map[string]func(x *env) request{
 		return request{path: "/reports", body: obj{"kind": "broken", "title": "Report"}}
 	},
 	"GET /reports": func(x *env) request { return get("/reports") },
+	"POST /reports/{number}/answer": func(x *env) request {
+		return request{path: "/reports/1/answer", body: obj{"answer": "Yes"}}
+	},
 
 	"GET /projects/{id}/issue-links": func(x *env) request {
 		x.by.object(x.t, "POST", x.issuePath()+"/links", obj{"kind": "blocks", "target": str(x.by.issue(x.t, x.proj, nil), "id")}, "IssueLink")
@@ -1169,7 +1172,7 @@ func TestUnknownIDs(t *testing.T) {
 			if e.key() == "GET /issues/{issue}" {
 				unknown = append(unknown, "ZZZZZ-999999")
 			}
-		case "n":
+		case "n", "number":
 			unknown = []string{"999999"}
 		}
 		// All parameters are unknown at first, then only the last one.

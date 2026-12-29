@@ -399,7 +399,11 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 				x.WaitFor = waitFor
 			}
 		}
-		if err := x.check(); err != nil {
+		isReport, err := isReportIssue(ctx, q, is.ID)
+		if err != nil {
+			return err
+		}
+		if err := x.checkWith(isReport || deref(x.ToUserID) != "" || len(x.Receivers) > 0); err != nil {
 			return err
 		}
 		if holds {
@@ -438,6 +442,11 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		}
 		if err := s.record(ctx, q, a, e); err != nil {
 			return err
+		}
+		if isReport && x.Kind == kindQuestion && x.Holds && x.ToUserID == nil && len(x.Receivers) == 0 {
+			if err := s.notifyReportQuestion(ctx, q, is.ID, x); err != nil {
+				return err
+			}
 		}
 		if err := s.syncQuestionTalkEntry(ctx, q, acc.Project, &is, x); err != nil {
 			return err

@@ -734,4 +734,6 @@ export const details: Record<string, string> = {
   "The path is too long": "Yol çok uzun",
   "Use a path of this Kura": "Bu Kura'ya ait bir yol kullan",
   "kind must be missing or broken": "kind, missing ya da broken olmalı",
+  "kind must be declined or exists": "kind, declined ya da exists olmalı",
+  "Report number must be positive": "Rapor numarası pozitif olmalı",
 };
