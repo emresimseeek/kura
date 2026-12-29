@@ -951,6 +951,46 @@ func messageLimitWaitHelp(cause string, sameOwner bool) string {
 	}
 }
 
+func messageWaitingJobNote(j AgentJob, sameOwner bool) string {
+	detail := ""
+	if sameOwner {
+		detail = strings.TrimRight(strings.Join(strings.Fields(j.Detail), " "), ".")
+	}
+	switch j.WaitCause {
+	case waitCauseRunnerDeleted:
+		if sameOwner {
+			return "Queued; the open job is waiting because the runner was deleted. Assign another runner to this agent in agent settings and retry the job."
+		}
+		return "Queued; the open job is waiting because the runner was deleted. Ask the agent's owner to assign another runner and retry the job."
+	case waitCauseRunnerGone:
+		if sameOwner {
+			return "Queued; the open job is waiting because the runner has not been seen for 24 hours. Start or reconnect the runner, or assign another runner and retry the job."
+		}
+		return "Queued; the open job is waiting because the runner has not been seen for 24 hours. Ask the agent's owner to reconnect it or assign another runner and retry the job."
+	case waitCausePermissions:
+		if sameOwner {
+			if detail != "" {
+				cause := strings.TrimSuffix(detail, ". Approve it in GitHub settings")
+				return fmt.Sprintf("Queued; the open job is waiting: %s. Approve the missing permissions in GitHub settings and retry the job.", cutRunes(cause, 200))
+			}
+			return "Queued; the open job is waiting because GitHub App permissions are missing. Approve the missing permissions in GitHub settings and retry the job."
+		}
+		return "Queued; the open job is waiting because GitHub App permissions are missing. Ask a project manager or GitHub App administrator to approve them and retry the job."
+	case waitCauseLeak:
+		if sameOwner {
+			if detail != "" {
+				return fmt.Sprintf("Queued; the open job is waiting: %s. Remove the secret or allow the path in project settings, then retry the job.", cutRunes(detail, 200))
+			}
+			return "Queued; the open job is waiting because a commit was blocked by the secret guard. Remove the secret or allow the path in project settings, then retry the job."
+		}
+		return "Queued; the open job is waiting because a commit was blocked by the secret guard. Ask the agent's owner or a project manager to resolve it, then retry the job."
+	case waitCauseRepo:
+		return "Queued; the open job is waiting because no repository is chosen for this issue. Choose a repository on the issue (or set no repository) and retry the job."
+	default:
+		return "Queued; the open job is waiting. Resolve what holds it or retry the job, or ask the agent's owner to check it."
+	}
+}
+
 func (s *Service) messageJobWaitNote(ctx context.Context, q *store.Q, p Project, j AgentJob, recvMain, callerOwner, waitDetail string, nowMs int64) (string, error) {
 	recvOwner, err := agentOwner(ctx, q, recvMain)
 	if err != nil {
@@ -958,7 +998,7 @@ func (s *Service) messageJobWaitNote(ctx context.Context, q *store.Q, p Project,
 	}
 	sameOwner := callerOwner != "" && callerOwner == recvOwner
 	if j.State == jobWaiting {
-		return "Queued; the open job is waiting. Resolve what holds it or retry the job, or ask the agent's owner to check it.", nil
+		return messageWaitingJobNote(j, sameOwner), nil
 	}
 	if j.State == jobRunning || (j.State == jobQueued && j.HandedAt != nil) {
 		if j.RunnerID != nil {

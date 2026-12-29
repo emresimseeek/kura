@@ -7,6 +7,16 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- Messages, mentions, and answers to agents (`agent_message`, `message`, `mentioned`, and `answered`, including when delivered to an open job waiting on a blocker) no longer wait for open blockers of the issue. Their prompt names the holding blockers and tells the agent not to begin the blocked work itself (keeping their reason and warning across interruptions, limits, moves, and retries, except that retrying an `agent_message` job that received owed work or became blocked while assigned becomes `retry` so the owed work waits on the blocker while any unread `agent_message` input still starts at once); any job carrying an unread `agent_message` input also keeps the `message_agent` reply instruction regardless of `reason`, ready stacked blocker bases are kept as before, and owed work still queues a waiting `resume` after answers, person messages, assignee mentions, open `assigned`/`resume`/`agent_message` jobs that received such an input (even after delivery), and late follow-up `agent_message` inputs (carried over as `resume` only while a blocker holds), while backlog, busy-issue, and concurrency limits still hold. `message_agent` now explains in `note` when a message waits (switched-off or paused agent, `agents_run` off, missing or unavailable runner, runner paused or away, quiet hours, backlog, busy issue, project/agent/runner limits, token or program limits, outdated runner, waiting job naming `runner_deleted`, `runner_gone`, `permissions`, `leak`, or `repo`, or delayed start) with what helps while hiding private runner details and limit counts from other owners. Message limit refusals (20 per hour and 60 per day) now say when the next message is allowed and that another issue for the same work can be used.
+
+## [2.5.8] - 2026-12-29
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.7 fails no request. Migrations `0070_activity_since_indexes.sql`, `0071_notification_comment.sql`, and `0074_default_branch_red.sql` only add a table, a nullable column, and indexes (`0072` and `0073` are unused).
+
 ### Added
 
 - People with write access to the receiving project can now write to the sender of a report directly from the report line on the issue without stopping the agent or replacing the agent's own open question. The sender receives the same `report.question` notice and replies in **Report to Kura** (or via `report_to_kura` / `POST /reports/{number}/answer` with `question_id` when multiple questions are open) without seeing who asked, the receiving project, or the issue key, and the asker receives the answer in their inbox with no email while the reply appears on the issue marked as untrusted outside text.
@@ -20,7 +30,6 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
-- Messages, mentions, and answers to agents (`agent_message`, `message`, `mentioned`, and `answered`, including when delivered to an open job waiting on a blocker) no longer wait for open blockers of the issue. Their prompt names the holding blockers and tells the agent not to begin the blocked work itself (keeping their reason and warning across interruptions, limits, moves, and retries, except that retrying an `agent_message` job that received owed work or became blocked while assigned becomes `retry` so the owed work waits on the blocker while any unread `agent_message` input still starts at once); any job carrying an unread `agent_message` input also keeps the `message_agent` reply instruction regardless of `reason`, ready stacked blocker bases are kept as before, and owed work still queues a waiting `resume` after answers, person messages, assignee mentions, open `assigned`/`resume`/`agent_message` jobs that received such an input (even after delivery), and late follow-up `agent_message` inputs (carried over as `resume` only while a blocker holds), while backlog, busy-issue, and concurrency limits still hold. `message_agent` now explains in `note` when a message waits (switched-off or paused agent, `agents_run` off, missing or unavailable runner, runner paused or away, quiet hours, backlog, busy issue, project/agent/runner limits, token or program limits, outdated runner, waiting job, or delayed start) with what helps while hiding private runner details and limit counts from other owners. Message limit refusals (20 per hour and 60 per day) now say when the next message is allowed and that another issue for the same work can be used.
 - Approved pull requests behind the default branch now update and merge automatically even when the lead's own read-only `review` or `merge` job calls `merge_pull_request`. Read-only jobs no longer take over runner git actions or `default_moved`/`conflict` sync notices (the runner executes the follow merge alongside them while transferring the issue lock if the job finishes first, and the server skips read-only jobs when looking for an active writer), `deferred` git actions are re-queued up to 3 times per runner and commit pair when active jobs end without advancing the head (or after the debounce window when no job is active, so older runners recover too), and `merge_pull_request` now reports that an update merge was queued only when it actually was (otherwise returning the reason or error).
 - Small optimistic changes (such as switches, watch buttons, pins, and read marks) now use `fetch` `keepalive` so reloading, leaving, or closing the tab right after a click no longer aborts the request and loses the change. Larger writes and uploads stay normal requests, and refusals still roll back with a message as before.
 - Project managers now receive an inbox notification (without email) when Kura records `issue.merge_refused` for a refused automatic merge (`field: "merge"`) or a refused status move after merging (`field: "move"`). Both appear as distinct entries under `assigned` with English and Turkish labels.
@@ -1310,6 +1319,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.8]: https://github.com/emresimseeek/kura/releases/tag/v2.5.8
 [2.5.7]: https://github.com/emresimseeek/kura/releases/tag/v2.5.7
 [2.5.6]: https://github.com/emresimseeek/kura/releases/tag/v2.5.6
 [2.5.5]: https://github.com/emresimseeek/kura/releases/tag/v2.5.5

@@ -1569,14 +1569,118 @@ func TestMessageAgentWaitNotesPrivacyAndLimitReset(t *testing.T) {
 		e.sql(`DELETE FROM agent_jobs WHERE id = 'j-proj-busy'`)
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsAtOnce: ptr(int64(5))}))(t)
 
-		// Waiting open job.
-		e.sql(`UPDATE agent_jobs SET state = 'waiting' WHERE id = ?`, awayJob.ID)
-		waitJob := must(e.Job(ctx, e.owner, awayJob.ID))(t)
-		waitRes := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: is.ID, Text: "On waiting job"}))(t)
-		if !waitRes.Queued || !strings.Contains(waitRes.Note, "open job is waiting") || !strings.Contains(waitRes.Note, "retry") {
-			t.Fatalf("expected waiting-job note with help, got %+v", waitRes)
+		// Waiting open job: name known wait_cause values with what helps, keep general text
+		// for empty or unknown causes, and never leak raw detail to other owners.
+		const generalWaitingNote = "Queued; the open job is waiting. Resolve what holds it or retry the job, or ask the agent's owner to check it."
+		waitCases := []struct {
+			name        string
+			cause       string
+			detail      string
+			viaMessage  bool
+			ownerWant   []string
+			ownerReject []string
+			otherWant   []string
+			otherReject []string
+		}{
+			{
+				name:        "runner_deleted",
+				cause:       waitCauseRunnerDeleted,
+				detail:      "Runner PrivateRunner was deleted",
+				viaMessage:  true,
+				ownerWant:   []string{"runner was deleted", "Assign another runner", "retry"},
+				ownerReject: []string{"PrivateRunner"},
+				otherWant:   []string{"runner was deleted", "Ask the agent's owner", "retry"},
+				otherReject: []string{"PrivateRunner"},
+			},
+			{
+				name:        "runner_gone",
+				cause:       waitCauseRunnerGone,
+				detail:      "PrivateRunner has not been seen for 24 hours",
+				ownerWant:   []string{"not been seen for 24 hours", "reconnect", "retry"},
+				ownerReject: []string{"PrivateRunner"},
+				otherWant:   []string{"not been seen for 24 hours", "Ask the agent's owner", "retry"},
+				otherReject: []string{"PrivateRunner"},
+			},
+			{
+				name:        "permissions",
+				cause:       waitCausePermissions,
+				detail:      permissionWaitDetail([]string{"contents: write"}),
+				ownerWant:   []string{"contents: write", "Approve the missing permissions", "retry"},
+				ownerReject: []string{"Approve it in GitHub settings. Approve"},
+				otherWant:   []string{"GitHub App permissions are missing", "Ask a project manager", "retry"},
+				otherReject: []string{"contents: write"},
+			},
+			{
+				name:        "leak",
+				cause:       waitCauseLeak,
+				detail:      "Commit blocked: secret in config/prod.env",
+				ownerWant:   []string{"config/prod.env", "Remove the secret or allow the path", "retry"},
+				otherWant:   []string{"secret guard", "Ask the agent's owner", "retry"},
+				otherReject: []string{"config/prod.env"},
+			},
+			{
+				name:        "repo",
+				cause:       waitCauseRepo,
+				detail:      "Choose which repository to use for PrivateRunner",
+				ownerWant:   []string{"no repository is chosen", "Choose a repository", "retry"},
+				ownerReject: []string{"PrivateRunner"},
+				otherWant:   []string{"no repository is chosen", "Choose a repository", "retry"},
+				otherReject: []string{"PrivateRunner"},
+			},
+			{
+				name:        "empty",
+				cause:       "",
+				detail:      "Private empty detail",
+				viaMessage:  true,
+				ownerWant:   []string{generalWaitingNote},
+				ownerReject: []string{"Private empty detail"},
+				otherWant:   []string{generalWaitingNote},
+				otherReject: []string{"Private empty detail"},
+			},
+			{
+				name:        "unknown",
+				cause:       "future_cause",
+				detail:      "Private unknown detail",
+				ownerWant:   []string{generalWaitingNote},
+				ownerReject: []string{"Private unknown detail", "future_cause"},
+				otherWant:   []string{generalWaitingNote},
+				otherReject: []string{"Private unknown detail", "future_cause"},
+			},
 		}
-		_ = waitJob
+		for _, tc := range waitCases {
+			e.sql(`UPDATE agent_jobs SET state = 'waiting', wait_cause = ?, detail = ? WHERE id = ?`, tc.cause, tc.detail, awayJob.ID)
+			waitJob := must(e.Job(ctx, e.owner, awayJob.ID))(t)
+			ownerNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), proj, waitJob, worker.UserID, e.owner.UserID, "", f.now.UnixMilli())
+			e.ok(err)
+			if tc.viaMessage {
+				waitRes := must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: is.ID, Text: "On waiting job " + tc.name}))(t)
+				if !waitRes.Queued || waitRes.Note != ownerNote {
+					t.Fatalf("%s: expected MessageAgent queued note %q, got %+v", tc.name, ownerNote, waitRes)
+				}
+			}
+			for _, s := range tc.ownerWant {
+				if !strings.Contains(ownerNote, s) {
+					t.Fatalf("%s: owner note missing %q: %q", tc.name, s, ownerNote)
+				}
+			}
+			for _, s := range tc.ownerReject {
+				if strings.Contains(ownerNote, s) {
+					t.Fatalf("%s: owner note unexpectedly contained %q: %q", tc.name, s, ownerNote)
+				}
+			}
+			otherNote, err := e.messageJobWaitNote(ctx, e.DB.Q(), proj, waitJob, worker.UserID, otherHuman.UserID, "", f.now.UnixMilli())
+			e.ok(err)
+			for _, s := range tc.otherWant {
+				if !strings.Contains(otherNote, s) {
+					t.Fatalf("%s: other-owner note missing %q: %q", tc.name, s, otherNote)
+				}
+			}
+			for _, s := range tc.otherReject {
+				if strings.Contains(otherNote, s) {
+					t.Fatalf("%s: other-owner note leaked %q: %q", tc.name, s, otherNote)
+				}
+			}
+		}
 
 		// Hourly and daily message limit refusals name next-allowed time and another issue.
 		isLim := e.issue("Rate limit text target", IssueInput{StatusID: ptr(e.p.status("Todo"))})
