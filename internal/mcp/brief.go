@@ -24,10 +24,13 @@ const (
 	minText = 80
 )
 
-// included is what claim_task adds. includable adds parts fetched only on request.
+// included is what get_task tests request together. claimIncluded is what
+// claim_task adds (linked page text comes only from get_task with include pages).
+// includable adds parts fetched only on request.
 var (
-	included   = []string{"handover", "comments", "blockers", "pages", "code"}
-	includable = []string{"handover", "handovers", "comments", "blockers", "pages", "code"}
+	included      = []string{"handover", "comments", "blockers", "pages", "code"}
+	claimIncluded = []string{"handover", "comments", "blockers", "code"}
+	includable    = []string{"handover", "handovers", "comments", "blockers", "pages", "code"}
 )
 
 type handover struct {
