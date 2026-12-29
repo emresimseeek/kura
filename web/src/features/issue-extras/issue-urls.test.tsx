@@ -70,3 +70,45 @@ it("hands the focus on when a pull request is taken off with the keyboard", asyn
   await press(9);
   await waitFor(() => expect(screen.getByRole("button", { name: "Add link" })).toHaveFocus());
 });
+
+it("omits state when adding an existing pull request URL without changing its state", async () => {
+  const calls = mockApi({
+    "GET /issues/issue-1": [],
+    "GET /issues/issue-1/urls": [
+      {
+        id: "u1",
+        issue_id: "issue-1",
+        kind: "pull_request",
+        url: "https://code.example.com/pull/7",
+        title: "Old title",
+        state: "merged",
+        created_by: null,
+        created_at: 1,
+      },
+    ],
+    "POST /issues/issue-1/urls": {
+      id: "u1",
+      issue_id: "issue-1",
+      kind: "pull_request",
+      url: "https://code.example.com/pull/7",
+      title: "New title",
+      state: "merged",
+      created_by: null,
+      created_at: 1,
+    },
+  });
+  renderWithClient(<Links />);
+  await screen.findByText("Old title");
+  await userEvent.click(screen.getByRole("button", { name: "Add link" }));
+  await userEvent.type(
+    screen.getByLabelText("Address"),
+    "https://www.code.example.com/pull/7/files/",
+  );
+  await userEvent.type(screen.getByLabelText("Title"), "New title{Enter}");
+  await waitFor(() => expect(calls.filter((call) => call.method === "POST")).toHaveLength(1));
+  expect(calls.find((call) => call.method === "POST")?.body).toEqual({
+    url: "https://www.code.example.com/pull/7/files/",
+    title: "New title",
+    kind: "pull_request",
+  });
+});
