@@ -87,7 +87,10 @@ func (s *Service) readChanges(ctx context.Context, v *gitVisit) (err error) {
 	if err := s.deleteEndedBranches(ctx, v); err != nil {
 		return err
 	}
-	return s.checkAgentPulls(ctx, v)
+	if err := s.checkAgentPulls(ctx, v); err != nil {
+		return err
+	}
+	return s.checkDefaultBranchCI(ctx, v)
 }
 
 // changeCode runs fn in a transaction that writes what was read. It has the workspace

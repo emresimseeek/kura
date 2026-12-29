@@ -126,10 +126,25 @@ type issueURLMerge struct {
 	changed bool
 }
 
+// mergeIssueURLAuthor preserves who added the address when collapsing rows.
+// A Kura-created linked row has created_by NULL and by_key FALSE, so any known
+// author is taken over with its by_key flag; a person wins over an API key.
+// An unlinked non-key row without an author (such as a deleted person) still
+// vouches over a key row.
+func mergeIssueURLAuthor(winner *IssueURL, other IssueURL) {
+	switch {
+	case other.CreatedBy != nil && (winner.CreatedBy == nil || winner.ByKey && !other.ByKey):
+		winner.ByKey, winner.CreatedBy = other.ByKey, other.CreatedBy
+	case winner.ByKey && !other.ByKey && other.ChangeID == nil:
+		winner.ByKey, winner.CreatedBy = false, other.CreatedBy
+	}
+}
+
 // mergeIssueURLGroup collapses duplicate rows that belong to the same address.
 // A row linked to git_changes wins over unlinked rows; otherwise the earliest
 // row (by ID) wins. Titles, pull_request kind, furthest PR state (when
-// unlinked), and human vouching (by_key=false) are preserved.
+// unlinked), and who added the address (preferring a person over an API key,
+// and any known author over none) are preserved.
 func mergeIssueURLGroup(urls []IssueURL) issueURLMerge {
 	winnerIdx := 0
 	for i, u := range urls {
@@ -155,9 +170,7 @@ func mergeIssueURLGroup(urls []IssueURL) issueURLMerge {
 				winner.State = other.State
 			}
 		}
-		if winner.ByKey && !other.ByKey {
-			winner.ByKey, winner.CreatedBy = false, other.CreatedBy
-		}
+		mergeIssueURLAuthor(&winner, other)
 		drop = append(drop, other.ID)
 	}
 	return issueURLMerge{
@@ -213,9 +226,7 @@ func mergeAndSaveIssueURL(ctx context.Context, q *store.Q, matches []IssueURL, i
 	if plan.winner.Kind == "pull_request" && in.State != nil && *in.State != "" {
 		plan.winner.State = in.State
 	}
-	if plan.winner.ByKey && !u.ByKey {
-		plan.winner.ByKey, plan.winner.CreatedBy = false, u.CreatedBy
-	}
+	mergeIssueURLAuthor(&plan.winner, u)
 	if !sameIssueURLRow(before, plan.winner) {
 		plan.changed = true
 	}

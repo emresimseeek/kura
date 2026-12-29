@@ -242,6 +242,7 @@ export const issues = {
   "needs.quiet": "{name} was last heard of {when}",
   "needs.next.retry": "Retry",
   "needs.next.lookAtPR": "Look at the pull request",
+  "needs.next.reviewLimit": "Review the issue and decide how to continue",
   "needs.open": "Open",
   "needs.empty": "Nothing waits for you",
   "needs.emptyDescription":

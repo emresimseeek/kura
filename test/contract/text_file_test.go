@@ -118,17 +118,25 @@ func TestTextFileTransfer(t *testing.T) {
 	key.object(t, "PATCH", "/issues/"+taskKey, obj{"file_id": taskUpdateID, "revision": task["revision"]}, "IssueDetail")
 	same(t, "updated task description", str(w.admin.getIssue(t, taskKey), "description"), "Updated task\n")
 
-	// HTML page outline works, section refuses naming source_offset, download returns raw source as attachment.
-	const htmlDoc = `<!doctype html><html><body><h1>Overview</h1><script>const x = "<h2>Fake</h2>";</script><h2>Details</h2></body></html>`
+	// HTML page outline and section reading work (duplicates refuse with addresses), section writes are refused, and download returns raw source as attachment.
+	const htmlDoc = `<!doctype html><html><body><h1>Overview</h1><script>const x = "<h2>Fake</h2>";</script><p>Top summary.</p><h2>Details</h2><p>First detail.</p><h2>Details</h2><p>Second detail.</p></body></html>`
 	htmlFileID := upload(w.ws, "dash.html", htmlDoc)
 	htmlPage := m.use(t, "create_page", obj{"project": projKey, "title": "Dash", "kind": "html", "file_id": htmlFileID})
 	htmlID := str(htmlPage, "id")
 	outline := m.use(t, "get_page", obj{"page_id": htmlID, "outline": true})
-	same(t, "html outline", outline["outline"], []any{"# Overview", "## Details"})
-	secErr := m.refused(t, "invalid", "get_page", obj{"page_id": htmlID, "section": "Overview"})
-	if !strings.Contains(secErr, "source_offset") {
-		t.Errorf("section error = %q, want source_offset", secErr)
+	same(t, "html outline", outline["outline"], []any{"# Overview", "## Details", "## Details"})
+	overview := m.use(t, "get_page", obj{"page_id": htmlID, "section": "# Overview"})
+	same(t, "html overview section", overview["section"], obj{"heading": "# Overview", "text": "Top summary.\nDetails\nFirst detail.\nDetails\nSecond detail."})
+	dupErr := m.refused(t, "invalid", "get_page", obj{"page_id": htmlID, "section": "## Details"})
+	for _, want := range []string{"2 sections", "at offset", "#details", "#details-1"} {
+		if !strings.Contains(dupErr, want) {
+			t.Errorf("duplicate HTML section error = %q, missing %q", dupErr, want)
+		}
 	}
+	second := m.use(t, "get_page", obj{"page_id": htmlID, "section": "#details-1"})
+	same(t, "html duplicate section by address", second["section"], obj{"heading": "#details-1", "text": "Second detail."})
+	m.refused(t, "invalid", "get_page", obj{"page_id": htmlID, "section": "Missing"})
+	m.refused(t, "invalid", "update_page", obj{"page_id": htmlID, "section": obj{"heading": "Overview", "text": "Nope"}})
 	htmlDL := m.use(t, "get_page", obj{"page_id": htmlID, "download": true})
 	hpResp, hpBytes := download(str(htmlDL, "download_url"))
 	same(t, "html download status", hpResp.StatusCode, 200)

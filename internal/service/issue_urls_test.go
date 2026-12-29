@@ -220,25 +220,141 @@ func TestDedupeIssueURLsAndShowURLCollapseExistingDuplicates(t *testing.T) {
 	})
 }
 
-func TestLinkAddressCollapsesCommitInPRAndDuplicateUnlinked(t *testing.T) {
+func TestIssueURLMergeKeepsAuthorWhenPRTitleDropsKey(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := store.Now()
+		bot := e.agent(e.owner, "Bot")
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+
+		type tc struct {
+			name       string
+			joinBy     string // "dedupe", "look", "add"
+			addPerson  bool
+			wantByKey  bool
+			wantAuthor string
+		}
+		cases := []tc{
+			{name: "dedupe keeps person over key", joinBy: "dedupe", addPerson: true, wantByKey: false, wantAuthor: e.owner.UserID},
+			{name: "dedupe keeps agent key", joinBy: "dedupe", addPerson: false, wantByKey: true, wantAuthor: bot.UserID},
+			{name: "look keeps person over key", joinBy: "look", addPerson: true, wantByKey: false, wantAuthor: e.owner.UserID},
+			{name: "look keeps agent key", joinBy: "look", addPerson: false, wantByKey: true, wantAuthor: bot.UserID},
+			{name: "add keeps person over key", joinBy: "add", addPerson: true, wantByKey: false, wantAuthor: e.owner.UserID},
+			{name: "add keeps agent key", joinBy: "add", addPerson: false, wantByKey: true, wantAuthor: bot.UserID},
+		}
+		for i, c := range cases {
+			is := e.issue(c.name, IssueInput{})
+			n := repo.Open(githubtest.Pull{Title: is.Key + " initial " + c.name, Branch: fmt.Sprintf("auth-%d", i)})
+			r.look()
+			chID := r.change(is.Key + " initial " + c.name)
+			urls := must(e.IssueURLs(ctx, e.owner, is.ID))(t)
+			if len(urls) != 1 || urls[0].CreatedBy != nil || urls[0].ByKey || deref(urls[0].ChangeID) != chID {
+				t.Fatalf("%s: expected Kura-created linked row, got %+v", c.name, urls)
+			}
+			linkedID := urls[0].ID
+
+			botURL := fmt.Sprintf("https://www.github.com/%s/pull/%d/files", repo.Name(), n)
+			personURL := fmt.Sprintf("https://github.com:443/%s/pull/%d/", repo.Name(), n)
+			switch c.joinBy {
+			case "dedupe", "look":
+				// Insert bot row earlier than person row so preference does not rely on order.
+				idBot := store.IDAt(now-500) + store.NewID()[13:]
+				e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', ?, TRUE, ?)`,
+					idBot, is.ID, botURL, bot.UserID, now-500)
+				if c.addPerson {
+					idPerson := store.IDAt(now) + store.NewID()[13:]
+					e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, '', 'open', ?, FALSE, ?)`,
+						idPerson, is.ID, personURL, e.owner.UserID, now)
+				}
+				if c.joinBy == "dedupe" {
+					e.ok(e.DedupeIssueURLs(ctx))
+				} else {
+					repo.EditPull(n, is.Key+" still named "+c.name, "", false)
+					r.look()
+				}
+			case "add":
+				must(e.AddIssueURL(ctx, bot, is.ID, IssueURLInput{URL: botURL}))(t)
+				if c.addPerson {
+					must(e.AddIssueURL(ctx, e.owner, is.ID, IssueURLInput{URL: personURL}))(t)
+				}
+			}
+
+			got := must(e.IssueURLs(ctx, e.owner, is.ID))(t)
+			if len(got) != 1 || got[0].ID != linkedID || deref(got[0].CreatedBy) != c.wantAuthor || got[0].ByKey != c.wantByKey {
+				t.Fatalf("%s: after join got %+v (want id=%s created_by=%s by_key=%v)", c.name, got, linkedID, c.wantAuthor, c.wantByKey)
+			}
+
+			// Dropping the issue key from the PR title must keep the link and entry.
+			repo.EditPull(n, "renamed without key "+c.name, "", false)
+			r.look()
+			d := r.load(is.ID)
+			if len(d.URLs) != 1 || d.URLs[0].ID != linkedID || deref(d.URLs[0].CreatedBy) != c.wantAuthor || d.URLs[0].ByKey != c.wantByKey {
+				t.Fatalf("%s: after title drop urls=%+v", c.name, d.URLs)
+			}
+			link, err := loadLink(ctx, e.DB.Q(), chID, is.ID)
+			if err != nil || link == nil || link.FoundIn != "address" || link.ByKey != c.wantByKey {
+				t.Fatalf("%s: after title drop link=%+v err=%v (want found_in=address by_key=%v)", c.name, link, err, c.wantByKey)
+			}
+		}
+	})
+}
+
+func TestLinkAddressKeepsCommitRowAndCollapsesDuplicatePRs(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		fake, app, repo := newLife()
 		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+
+		// PR already has duplicate unlinked spellings plus a commit URL pointing into that PR:
+		// the PR spellings collapse into one linked row, and the commit row stays intact.
 		is := e.issue("Commit in PR", IssueInput{})
 		n := repo.Open(githubtest.Pull{Title: "PR with commit", Branch: "cpr"})
 		repo.Merge(n, "merge")
 		sha := repo.BranchHead("main")
 		now := store.Now()
-		idPR := store.IDAt(now-500) + store.NewID()[13:]
+		idPR := store.IDAt(now-1000) + store.NewID()[13:]
+		idPRDup := store.IDAt(now-500) + store.NewID()[13:]
 		idCommit := store.IDAt(now) + store.NewID()[13:]
+		commitURL := fmt.Sprintf("https://github.com/%s/commit/%s", repo.Name(), sha[:10])
 		e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, 'PR note', 'open', ?, FALSE, ?)`,
-			idPR, is.ID, fmt.Sprintf("https://github.com/%s/pull/%d", repo.Name(), n), e.owner.UserID, now-500)
+			idPR, is.ID, fmt.Sprintf("https://github.com/%s/pull/%d", repo.Name(), n), e.owner.UserID, now-1000)
+		e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'pull_request', ?, 'Dup PR note', 'open', ?, TRUE, ?)`,
+			idPRDup, is.ID, fmt.Sprintf("https://www.github.com/%s/pull/%d/files/", repo.Name(), n), e.owner.UserID, now-500)
 		e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'link', ?, 'Commit note', NULL, ?, TRUE, ?)`,
-			idCommit, is.ID, fmt.Sprintf("https://github.com/%s/commit/%s", repo.Name(), sha[:10]), e.owner.UserID, now)
+			idCommit, is.ID, commitURL, e.owner.UserID, now)
 		r.look()
 		d := r.load(is.ID)
-		if len(d.URLs) != 1 || d.URLs[0].ID != idPR || d.URLs[0].Title != "PR with commit" || deref(d.URLs[0].State) != github.Merged {
-			t.Fatalf("expected single merged PR row, got urls=%+v code=%+v", d.URLs, d.Code)
+		if len(d.URLs) != 2 {
+			t.Fatalf("expected PR row and commit row, got urls=%+v code=%+v", d.URLs, d.Code)
+		}
+		var gotPR, gotCommit *IssueURL
+		for i := range d.URLs {
+			switch d.URLs[i].ID {
+			case idPR:
+				gotPR = &d.URLs[i]
+			case idCommit:
+				gotCommit = &d.URLs[i]
+			}
+		}
+		if gotPR == nil || gotPR.Title != "PR with commit" || deref(gotPR.State) != github.Merged || gotPR.ChangeID == nil || gotPR.ByKey {
+			t.Fatalf("unexpected PR row: %+v (all=%+v)", gotPR, d.URLs)
+		}
+		if gotCommit == nil || gotCommit.URL != commitURL || gotCommit.Kind != "link" || gotCommit.Title != "Commit note" || gotCommit.State != nil || gotCommit.ChangeID != nil {
+			t.Fatalf("commit row was altered or removed: %+v (all=%+v)", gotCommit, d.URLs)
+		}
+
+		// When the PR has no entry yet, a commit URL still becomes the PR entry.
+		isOnly := e.issue("Commit only", IssueInput{})
+		n2 := repo.Open(githubtest.Pull{Title: "PR via commit", Branch: "cpr2"})
+		repo.Merge(n2, "merge")
+		sha2 := repo.BranchHead("main")
+		idCommitOnly := store.IDAt(now+500) + store.NewID()[13:]
+		e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_by, by_key, created_at) VALUES (?, ?, 'link', ?, 'Commit note', NULL, ?, FALSE, ?)`,
+			idCommitOnly, isOnly.ID, fmt.Sprintf("https://github.com/%s/commit/%s", repo.Name(), sha2[:10]), e.owner.UserID, now+500)
+		r.look()
+		dOnly := r.load(isOnly.ID)
+		if len(dOnly.URLs) != 1 || dOnly.URLs[0].ID != idCommitOnly || dOnly.URLs[0].Kind != "pull_request" || dOnly.URLs[0].Title != "PR via commit" || deref(dOnly.URLs[0].State) != github.Merged || dOnly.URLs[0].ChangeID == nil {
+			t.Fatalf("expected commit row to become merged PR entry, got urls=%+v code=%+v", dOnly.URLs, dOnly.Code)
 		}
 	})
 }

@@ -613,18 +613,20 @@ func (s *Service) linkAddress(ctx context.Context, v *gitVisit, u codeAddress, c
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(urls, func(o IssueURL) bool { return o.ID == is.ID }) {
-			urls = append(urls, is)
-		}
 		if old == nil {
 			l := linkOf(nil, u.IssueID, c, "address", true, "", v.repo.branch(), since)
-			l.ByKey = !slices.ContainsFunc(urls, func(o IssueURL) bool { return !o.ByKey })
+			l.ByKey = is.ByKey && !slices.ContainsFunc(urls, func(o IssueURL) bool {
+				return !o.ByKey && (o.ChangeID == nil || o.CreatedBy != nil)
+			})
 			if err := l.save(ctx, q); err != nil {
 				return err
 			}
 			if c.Number != nil {
 				v.touchBlockerIssue(u.IssueID)
 			}
+		}
+		if len(urls) == 0 {
+			return showURL(ctx, q, u.IssueID, c, []IssueURL{is})
 		}
 		return showURL(ctx, q, u.IssueID, c, urls)
 	})
