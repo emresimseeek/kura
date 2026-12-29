@@ -784,7 +784,7 @@ in progress, counts as having worked on it. An agent cannot finish an issue that
 | POST `/issues/{issue}/links`, DELETE `/issue-links/{id}` | `{kind, target, close?}`, target an ID or key | IssueLink |
 | GET `/projects/{id}/issue-links` | | `{id, kind: "blocks"\|"relates"\|"duplicates", source_id, target_id}[]` |
 | GET `/issues/{issue}/handovers` | | Handover[], newest first |
-| GET, POST `/issues/{issue}/urls` | `{url, title?, kind?, state?}` | IssueUrl[] |
+| GET, POST `/issues/{issue}/urls` | `{url, title?, kind?, state?}` (POST updates and returns the existing entry if the issue already has the address, including another spelling such as `www.`, a trailing slash, or `/files`) | IssueUrl[] |
 | PATCH, DELETE `/issue-urls/{id}` | `{title, state}` | IssueUrl |
 | POST `/issues/{issue}/claim`, `/projects/{id}/claim` | `{due_date?}` or none | Claim |
 | POST `/issues/{issue}/agent/approve`, `/issues/{issue}/agent/resend`, `/issues/{issue}/agent/take-back` | | Issue |
@@ -2355,7 +2355,7 @@ follow the rules of this document and call the same services. `task_id` takes an
   `no_code` and `comes_with` (a release) where that is so.
   `ToolChange = {from: "github", number? | commit?, title, url, state, build?, build_url?, refused?, release?, tasks?: string[], hidden_tasks?,
   planned_for?: {[key]: release}}`. Titles are cut at 200 characters, and `build_url` is there when the build failed.
-- `add_task_link` answers `code: ToolChange` for a pull request or commit of a connected repository that Kura
+- `add_task_link` updates and returns the existing entry when the issue already has the address (including another spelling such as `www.`, a trailing slash, or `/files`). It answers `code: ToolChange` for a pull request or commit of a connected repository that Kura
   knows, and otherwise a `note` that it looks for it now, or that it cannot read the repository.
 - `publish_release` answers `on_github: false` and a `note` when the project follows releases of GitHub and
   this one was not seen there.
