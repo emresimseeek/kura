@@ -135,6 +135,7 @@ export const common = {
   "error.oauth_unreachable":
     "The sign-in server cannot be reached right now. You can sign in with your password.",
   "error.busy": "The server is busy. Try again in a moment.",
+  "error.database_unavailable": "The database cannot be reached right now. Try again in a moment.",
   "error.reports_disabled": "Reporting to Kura is not turned on right now.",
 
   "conflict.title": "Someone else changed this while you were writing",
