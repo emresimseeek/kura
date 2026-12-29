@@ -150,20 +150,69 @@ func TestReports(t *testing.T) {
 		t.Fatalf("sender search leaked report issue: %s", mustJSON(t, searchRes))
 	}
 	// Sender answers an open question on their own report without learning receiving metadata.
+	// Also verify a person can write to the sender alongside the agent's holding question.
 	bot := w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "ReportBot"}, "Member")
 	botID := str(bot, "user", "id")
 	botKey := w.admin.key(t, "report-bot-key", obj{"user_id": botID, "scopes": allScopes})
 	w.admin.must(t, "PUT", "/projects/"+recvID+"/members/"+botID, obj{"role": "member"})
 	w.admin.must(t, "PATCH", "/issues/"+createdID, obj{"assignee_id": botID})
-	botKey.object(t, "POST", "/issues/"+createdID+"/questions", obj{"body": "Which screen shows this?", "options": []string{"Home", "Search"}}, "Question")
+
+	plainIssue := w.admin.issue(t, recvProj, nil)
+	w.admin.send(t, "POST", "/issues/"+str(plainIssue, "id")+"/report/question", obj{"body": "Not a report"}).refused(t, 409, "wrong_state")
+	w.admin.send(t, "POST", "/issues/"+createdID+"/report/question", obj{"body": "   "}).refused(t, 422, "invalid")
+	botKey.send(t, "POST", "/issues/"+createdID+"/report/question", obj{"body": "From agent"}).refused(t, 403, "forbidden")
+	sender.send(t, "POST", "/issues/"+createdID+"/report/question", obj{"body": "From sender"}).refused(t, 404, "not_found")
+	personQ := w.admin.object(t, "POST", "/issues/"+createdID+"/report/question", obj{"body": "Which browser?"}, answerOf("POST /issues/{issue}/report/question"))
+	personQID := str(personQ, "id")
+	same(t, "personQ holds", personQ["holds"], false)
+	w.admin.send(t, "POST", "/questions/"+personQID+"/answer", obj{"answer": "Wrong"}).refused(t, 403, "forbidden")
+
+	detailWithQ := w.admin.object(t, "GET", "/issues/"+createdKey, nil, "IssueDetail")
+	if detailWithQ["question"] != nil {
+		t.Fatalf("person report question must not occupy IssueDetail.question: %#v", detailWithQ["question"])
+	}
+	repWithQ, _ := detailWithQ["report"].(obj)
+	if len(objects(repWithQ["open_questions"])) != 1 {
+		t.Fatalf("expected 1 open_question on IssueDetail.report, got %#v", repWithQ)
+	}
+
+	agentQ := botKey.object(t, "POST", "/issues/"+createdID+"/questions", obj{"body": "Which screen shows this?", "options": []string{"Home", "Search"}}, "Question")
+	agentQID := str(agentQ, "id")
+
+	bothReports := sender.list(t, "/reports", answerOf("GET /reports"))
+	var bothOpen []obj
+	for _, item := range bothReports {
+		if num(item, "number") == 1 {
+			bothOpen = objects(item["open_questions"])
+		}
+	}
+	if len(bothOpen) != 2 {
+		t.Fatalf("expected 2 open_questions on sender report R-1, got %#v", bothOpen)
+	}
+	bothJSON := mustJSON(t, bothOpen)
+	for _, secret := range []string{recvID, recvKey, recvName, createdID, createdKey, w.admin.id, w.ws} {
+		if strings.Contains(bothJSON, secret) {
+			t.Fatalf("open_questions leaked %q: %s", secret, bothJSON)
+		}
+	}
 
 	other.send(t, "POST", "/reports/1/answer", obj{"answer": "Own report without question"}).refused(t, 409, "wrong_state")
 	other.send(t, "POST", "/reports/2/answer", obj{"answer": "Not mine"}).refused(t, 404, "not_found")
 	sender.send(t, "POST", "/reports/1/answer", obj{"answer": ""}).refused(t, 422, "invalid")
+	sender.send(t, "POST", "/reports/1/answer", obj{"answer": "Ambiguous"}).refused(t, 409, "several_questions")
 	readOnly := sender.key(t, "sender-ro", obj{"scopes": []string{"read"}})
-	readOnly.send(t, "POST", "/reports/1/answer", obj{"answer": "No write"}).refused(t, 403, "forbidden")
-	answered := senderKey.object(t, "POST", "/reports/1/answer", obj{"answer": "Search screen"}, answerOf("POST /reports/{number}/answer"))
+	readOnly.send(t, "POST", "/reports/1/answer", obj{"answer": "No write", "question_id": personQID}).refused(t, 403, "forbidden")
+
+	ansPerson := senderKey.object(t, "POST", "/reports/1/answer", obj{"answer": "Firefox", "question_id": personQID}, answerOf("POST /reports/{number}/answer"))
+	same(t, "remaining open_questions count", len(objects(ansPerson["open_questions"])), 1)
+	adminInbox := w.admin.object(t, "GET", "/me/notifications", nil, answerOf("GET /me/notifications"))
+	if !strings.Contains(mustJSON(t, adminInbox), `"question.answered"`) || !strings.Contains(mustJSON(t, adminInbox), personQID) {
+		t.Fatalf("expected question.answered in asker inbox: %s", mustJSON(t, adminInbox))
+	}
+
+	answered := senderKey.object(t, "POST", "/reports/1/answer", obj{"answer": "Search screen", "question_id": agentQID}, answerOf("POST /reports/{number}/answer"))
 	same(t, "answered open_question cleared", answered["open_question"], "")
+	same(t, "answered open_questions empty", len(objects(answered["open_questions"])), 0)
 	ansJSON := mustJSON(t, answered)
 	for _, secret := range []string{recvID, recvKey, recvName, createdID, createdKey, w.ws} {
 		if strings.Contains(ansJSON, secret) {

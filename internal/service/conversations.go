@@ -52,6 +52,7 @@ type Conversation struct {
 	ToID       *string            `json:"to_id"`
 	ToIDs      []string           `json:"to_ids,omitempty"`
 	Text       string             `json:"text"`
+	Outside    bool               `json:"outside,omitempty"`
 	WaitsSince *int64             `json:"waits_since"`
 	LastAt     int64              `json:"last_at"`
 
@@ -843,6 +844,7 @@ func loadOthersQuestionRows(ctx context.Context, q *store.Q, sc convScope, youRo
 	f := filter{}
 	f.add("x.state = 'open' AND p.archived_at IS NULL")
 	f.add("i.id IS NULL OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL)")
+	f.add(nonPersonReportQuestionWhereSQL("x"))
 	f.in("COALESCE(x.project_id, i.project_id)", sc.visible)
 	if sc.confined {
 		if len(sc.allowedIssues) == 0 {
@@ -878,6 +880,7 @@ func buildFinishedQuestionBranch(sc convScope, extraWhere string, extraArgs []an
 	f := filter{}
 	f.add("x.state <> 'open'")
 	f.add("i.id IS NULL OR i.deleted_at IS NULL")
+	f.add(nonPersonReportQuestionWhereSQL("x"))
 	f.in("COALESCE(x.project_id, i.project_id)", sc.visible)
 	if sc.confined {
 		f.in("x.issue_id", sc.allowedIssues)
@@ -999,6 +1002,7 @@ func queryIssueFinishedQuestionBranches(ctx context.Context, q *store.Q, sc conv
 	for _, b := range branches {
 		f := filter{}
 		f.add("i.deleted_at IS NULL AND x.state <> 'open'")
+		f.add(nonPersonReportQuestionWhereSQL("x"))
 		f.in("i.project_id", sc.visible)
 		if sc.confined {
 			f.in("i.id", sc.allowedIssues)
@@ -1070,6 +1074,7 @@ func loadArchivedOpenQuestionRows(ctx context.Context, q *store.Q, sc convScope,
 	}
 	f.add("x.state = 'open'")
 	f.add("i.id IS NULL OR i.deleted_at IS NULL")
+	f.add(nonPersonReportQuestionWhereSQL("x"))
 	f.in("COALESCE(x.project_id, i.project_id)", projects)
 	if sc.confined {
 		if len(sc.allowedIssues) == 0 {
@@ -1411,17 +1416,25 @@ func hydrateConversations(ctx context.Context, q *store.Q, items []Conversation)
 	}
 	if len(commentIDs) > 0 {
 		var rows []struct {
-			ID   string `db:"id"`
-			Body string `db:"body"`
+			ID         string  `db:"id"`
+			AuthorID   *string `db:"author_id"`
+			Body       string  `db:"body"`
+			JobOutside bool    `db:"job_outside"`
 		}
-		if err := q.SelectIn(ctx, &rows, `SELECT id, body FROM comments WHERE id IN (?)`, commentIDs); err != nil {
+		if err := q.SelectIn(ctx, &rows, `SELECT c.id, c.author_id, c.body,
+			(COALESCE(j.outside_issue, FALSE) OR COALESCE(j.brain_outside, FALSE)) AS job_outside
+			FROM comments c
+			LEFT JOIN agent_jobs j ON j.id = c.job_id
+			WHERE c.id IN (?)`, commentIDs); err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
 			foundComments[r.ID] = true
 			text := plainConvText(r.Body, maxConversationText)
+			outside := r.JobOutside && !(r.AuthorID == nil && r.Body == "")
 			for _, idx := range idxByComment[r.ID] {
 				items[idx].Text = text
+				items[idx].Outside = outside
 			}
 		}
 	}
@@ -1501,6 +1514,9 @@ func (s *Service) ConversationMessages(ctx context.Context, a Actor, id, before 
 		out.Next = encodeConvCursor(convCursor{T: oldest.CreatedAt, K: 1, I: oldest.ID})
 	}
 	slices.Reverse(rows)
+	if err := attachCommentOutside(ctx, q, rows); err != nil {
+		return out, err
+	}
 	out.Items = orEmpty(rows)
 	out.Issue = ConversationIssue{ID: is.ID, Key: is.Key, Title: is.Title}
 	out.ProjectID = acc.Project.ID

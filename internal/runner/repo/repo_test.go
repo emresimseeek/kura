@@ -934,6 +934,186 @@ func TestPushRejectedReasonAndWorkflows(t *testing.T) {
 			t.Fatalf("expected remote reason in error, got %q", pe.Reason)
 		}
 	})
+
+	commitMainFile := func(t *testing.T, bare, rel, body, msg string) string {
+		t.Helper()
+		wt := t.TempDir()
+		runPlainGit(t, "", "clone", "--branch", "main", bare, wt)
+		runPlainGit(t, wt, "config", "user.name", "Maintainer")
+		runPlainGit(t, wt, "config", "user.email", "maintainer@example.test")
+		p := filepath.Join(wt, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runPlainGit(t, wt, "add", rel)
+		runPlainGit(t, wt, "commit", "-m", msg)
+		runPlainGit(t, bare, "fetch", wt, "HEAD:refs/heads/main")
+		return strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/main"))
+	}
+
+	t.Run("workflow_changed_only_on_main", func(t *testing.T) {
+		bare, _ := srv.createRepo(t, "acme/wf-main-only", "main")
+		hookPath := filepath.Join(bare, "hooks", "pre-receive")
+		hook := "#!/bin/sh\necho \"refusing to allow a GitHub App to create or update workflow release.yml\" >&2\nexit 1\n"
+		if err := os.WriteFile(hookPath, []byte(hook), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		m := newTestManager(t)
+		prep1, err := m.Prepare(ctx, PrepareRequest{
+			RepoName: "acme/wf-main-only", CloneURL: srv.url("acme/wf-main-only"),
+			DefaultBranch: "main", Branch: "kura/wfm-1", IssueKey: "WFM-1", ReadToken: tok,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(prep1.WorktreeDir, "feature.txt"), []byte("work\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.CommitTurn(ctx, CommitRequest{
+			RepoName: "acme/wf-main-only", DefaultBranch: "main", Branch: "kura/wfm-1", IssueKey: "WFM-1",
+			Message: "feature", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		newMain := commitMainFile(t, bare, ".github/workflows/release.yml", "name: release\n", "update release workflow")
+		// Simulate a later job where the remote branch does not exist, so BaseOID is newest main.
+		prep2, err := m.Prepare(ctx, PrepareRequest{
+			RepoName: "acme/wf-main-only", CloneURL: srv.url("acme/wf-main-only"),
+			DefaultBranch: "main", Branch: "kura/wfm-1", IssueKey: "WFM-1", ReadToken: tok,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prep2.BaseOID != newMain {
+			t.Fatalf("expected BaseOID=%s (newest main), got %s", newMain, prep2.BaseOID)
+		}
+		_, err = m.Push(ctx, PushRequest{
+			RepoName: "acme/wf-main-only", CloneURL: srv.url("acme/wf-main-only"),
+			DefaultBranch: "main", Branch: "kura/wfm-1", IssueKey: "WFM-1",
+			BaseOID: prep2.BaseOID, PushToken: tok,
+		})
+		var pe *PushRejectedError
+		if !errors.Is(err, ErrPushRejected) || !errors.As(err, &pe) {
+			t.Fatalf("expected PushRejectedError, got %v", err)
+		}
+		if len(pe.WorkflowFiles) != 0 {
+			t.Fatalf("workflow changed only on main must not be listed, got %v", pe.WorkflowFiles)
+		}
+	})
+
+	t.Run("workflow_changed_on_branch_and_main", func(t *testing.T) {
+		bare, _ := srv.createRepo(t, "acme/wf-both", "main")
+		hookPath := filepath.Join(bare, "hooks", "pre-receive")
+		hook := "#!/bin/sh\necho \"refusing to allow a GitHub App to create or update workflow\" >&2\nexit 1\n"
+		if err := os.WriteFile(hookPath, []byte(hook), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		m := newTestManager(t)
+		prep1, err := m.Prepare(ctx, PrepareRequest{
+			RepoName: "acme/wf-both", CloneURL: srv.url("acme/wf-both"),
+			DefaultBranch: "main", Branch: "kura/wfb-1", IssueKey: "WFB-1", ReadToken: tok,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wfPath := filepath.Join(prep1.WorktreeDir, ".github", "workflows", "ci.yml")
+		if err := os.MkdirAll(filepath.Dir(wfPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(wfPath, []byte("name: ci\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.CommitTurn(ctx, CommitRequest{
+			RepoName: "acme/wf-both", DefaultBranch: "main", Branch: "kura/wfb-1", IssueKey: "WFB-1",
+			Message: "add ci", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		commitMainFile(t, bare, ".github/workflows/release.yml", "name: release\n", "update release workflow")
+		prep2, err := m.Prepare(ctx, PrepareRequest{
+			RepoName: "acme/wf-both", CloneURL: srv.url("acme/wf-both"),
+			DefaultBranch: "main", Branch: "kura/wfb-1", IssueKey: "WFB-1", ReadToken: tok,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = m.Push(ctx, PushRequest{
+			RepoName: "acme/wf-both", CloneURL: srv.url("acme/wf-both"),
+			DefaultBranch: "main", Branch: "kura/wfb-1", IssueKey: "WFB-1",
+			BaseOID: prep2.BaseOID, PushToken: tok,
+		})
+		var pe *PushRejectedError
+		if !errors.Is(err, ErrPushRejected) || !errors.As(err, &pe) {
+			t.Fatalf("expected PushRejectedError, got %v", err)
+		}
+		if len(pe.WorkflowFiles) != 1 || pe.WorkflowFiles[0] != ".github/workflows/ci.yml" {
+			t.Fatalf("expected only branch workflow file, got %v", pe.WorkflowFiles)
+		}
+	})
+
+	t.Run("workflow_merged_from_main_on_existing_remote", func(t *testing.T) {
+		bare, _ := srv.createRepo(t, "acme/wf-merged-main", "main")
+		m := newTestManager(t)
+		prep, err := m.Prepare(ctx, PrepareRequest{
+			RepoName: "acme/wf-merged-main", CloneURL: srv.url("acme/wf-merged-main"),
+			DefaultBranch: "main", Branch: "kura/wfm-2", IssueKey: "WFM-2", ReadToken: tok,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "feature.txt"), []byte("v1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.CommitTurn(ctx, CommitRequest{
+			RepoName: "acme/wf-merged-main", DefaultBranch: "main", Branch: "kura/wfm-2", IssueKey: "WFM-2",
+			Message: "feature", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		firstPush, err := m.Push(ctx, PushRequest{
+			RepoName: "acme/wf-merged-main", CloneURL: srv.url("acme/wf-merged-main"),
+			DefaultBranch: "main", Branch: "kura/wfm-2", IssueKey: "WFM-2",
+			BaseOID: prep.BaseOID, PushToken: tok,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		newMain := commitMainFile(t, bare, ".github/workflows/release.yml", "name: release\n", "update release workflow")
+		hookPath := filepath.Join(bare, "hooks", "pre-receive")
+		hook := "#!/bin/sh\necho \"refusing to allow a GitHub App to create or update workflow release.yml\" >&2\nexit 1\n"
+		if err := os.WriteFile(hookPath, []byte(hook), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := m.FetchTargetAndBranchFor(ctx, "acme/wf-merged-main", srv.url("acme/wf-merged-main"), "main", "main", "kura/wfm-2", "", "WFM-2", nil, tok); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Integrate(ctx, IntegrateRequest{
+			RepoName: "acme/wf-merged-main", DefaultBranch: "main", Branch: "kura/wfm-2", IssueKey: "WFM-2",
+			TargetOID: newMain, CommitMessage: "wip", MergeMessage: "merge main",
+			AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_, err = m.Push(ctx, PushRequest{
+			RepoName: "acme/wf-merged-main", CloneURL: srv.url("acme/wf-merged-main"),
+			DefaultBranch: "main", Branch: "kura/wfm-2", IssueKey: "WFM-2",
+			BaseOID: prep.BaseOID, ExpectedRemoteOID: firstPush.RemoteOID, PushToken: tok,
+		})
+		var pe *PushRejectedError
+		if !errors.Is(err, ErrPushRejected) || !errors.As(err, &pe) {
+			t.Fatalf("expected PushRejectedError, got %v", err)
+		}
+		if len(pe.WorkflowFiles) != 0 {
+			t.Fatalf("workflow merged from main must not be listed, got %v", pe.WorkflowFiles)
+		}
+	})
 }
 
 func TestAdversarialSecurity(t *testing.T) {

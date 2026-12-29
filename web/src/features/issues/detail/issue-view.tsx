@@ -167,7 +167,7 @@ function Rest({
   return (
     <>
       <div data-print-block="" className="grid grid-cols-1 gap-3">
-        <ReportLine issue={issue} />
+        <ReportLine issue={issue} lookup={lookup} editable={editable} />
         <GitHubLine issue={issue} editable={editable} />
         <DescriptionField
           issue={issue}

@@ -11,6 +11,13 @@ for (const { name, tag, sizes } of forms) {
           if (response.status() >= 400) refused.push(`${response.status()} ${response.url()}`);
         });
         await look(page, path, sizes);
+        if (path.endsWith("/whats-new")) {
+          // Ensure CI checks the real list, not the empty state.
+          await expect(
+            page.getByRole("heading", { level: 3 }).first(),
+            "/whats-new shows release entries",
+          ).toBeVisible();
+        }
         expect(refused, `${path} asks for something that is refused`).toEqual([]);
       });
     }
