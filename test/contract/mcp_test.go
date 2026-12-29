@@ -238,6 +238,8 @@ func (w *world) everyTool(t *testing.T, way string) {
 	pull := id(objects(m.use(t, "get_task", obj{"task_id": ref})["urls"])[0])
 	m.use(t, "update_task_link", obj{"link_id": pull, "state": "merged"})
 	same(t, "pull_request_state", boss.getIssue(t, ref)["pull_request_state"], "merged")
+	again := m.use(t, "add_task_link", obj{"task_id": ref, "url": "https://www.code.example.com/pull/7/files/", "title": "Renamed PR"})
+	same(t, "same task link updated", []any{id(again), str(again, "title"), str(again, "state"), len(objects(m.use(t, "get_task", obj{"task_id": ref})["urls"]))}, []any{pull, "Renamed PR", "merged", 1})
 	m.use(t, "delete_task_link", obj{"link_id": pull})
 	label := "tool " + letters(6)
 	m.use(t, "create_label", obj{"name": label, "color": "teal"})

@@ -13,6 +13,7 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- Adding an address or pull request that an issue already has (including another spelling such as `www.`, a trailing slash, default port, or `/files`) now updates and returns that existing entry instead of creating a duplicate across MCP, REST, the web form, connected repositories, and import/export. Existing duplicate rows are joined in the background on startup without losing their title, furthest pull request state, or human vouching.
 - A canceled GitHub Actions check suite no longer holds back a pull request review, merge, or release tag when a newer run of the same workflow (matching `workflow_id`, `event`, and `head_branch` on the same commit) passed. Uncovered canceled runs, runs followed by a newer failed, running, or canceled run (including a re-run of an older run), other workflows, and non-Actions suites continue to hold back checks as before, and GitHub workflow runs are requested (using the app's existing `actions:read` permission) only when a canceled Actions suite is present.
 
 ## [2.5.7] - 2026-12-29

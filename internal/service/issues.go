@@ -2757,8 +2757,27 @@ func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in Issue
 			return err
 		}
 		u.IssueID = is.ID
-		if there, err := s.recognize(ctx, q, a, is, &u); err != nil || there {
+		repo, c, err := s.recognize(ctx, q, a, is, &u)
+		if err != nil {
 			return err
+		}
+		all, err := issueURLs(ctx, q, is.ID)
+		if err != nil {
+			return err
+		}
+		if matches := matchingIssueURLs(all, u.URL, repo, c); len(matches) > 0 {
+			winner, changed, err := mergeAndSaveIssueURL(ctx, q, matches, in, u, c)
+			if err != nil {
+				return err
+			}
+			u = winner
+			if !changed {
+				return nil
+			}
+			return s.urlsChanged(ctx, q, a, acc.Project, &is, &u.URL, &u.URL)
+		}
+		if c != nil {
+			u.show(*c)
 		}
 		if err := insertIssueURL(ctx, q, u); err != nil {
 			return err

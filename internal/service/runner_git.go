@@ -1511,8 +1511,19 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 						return err
 					}
 				}
-			} else if err := syncURLs(ctx, q, "id = ?", change.ID); err != nil {
-				return err
+			} else {
+				if !old.Removed {
+					urls, err := urlsOf(ctx, q, repo, issueID, change)
+					if err != nil {
+						return err
+					}
+					if err := showURL(ctx, q, issueID, change, urls); err != nil {
+						return err
+					}
+				}
+				if err := syncURLs(ctx, q, "id = ?", change.ID); err != nil {
+					return err
+				}
 			}
 		}
 		if err := recordAgentPull(ctx, q, target.RepoID, pr.Number, issueID, jobID, expectedBranch, pr.NodeID, pushedHead, openedByKura, now); err != nil {
