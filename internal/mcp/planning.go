@@ -99,7 +99,9 @@ func (t *toolset) planning() {
 			if err != nil {
 				return nil, err
 			}
-			return sprintView(s), nil
+			v := sprintView(s)
+			v.Goal = ""
+			return v, nil
 		})
 	type change struct {
 		sprintRef
@@ -117,7 +119,9 @@ func (t *toolset) planning() {
 			if s, err = c.s.UpdateSprint(ctx, c.a, s.ID, service.SprintInput{Name: in.Name, Goal: in.Goal, StartDate: in.StartDate, EndDate: in.EndDate}); err != nil {
 				return nil, err
 			}
-			return sprintView(s), nil
+			v := sprintView(s)
+			v.Goal = ""
+			return v, nil
 		})
 	type start struct {
 		sprintRef
