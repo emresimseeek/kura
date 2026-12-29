@@ -780,3 +780,340 @@ func TestActivitySinceHasAnIndex(t *testing.T) {
 		}
 	})
 }
+
+func TestBlockedFollowsMergedPRs(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := e.clock().UnixMilli()
+		otherProj := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Hidden"), Key: ptr("HID"), Visibility: ptr("private")}))(t)
+		limited := e.join("Lara Limited", "member", e.p.ID)
+		agent := e.agent(e.owner, "Bot")
+
+		// Two repositories: repo1 follows default_branch "main"; repo2 overrides branch to "release".
+		e.sql(`INSERT INTO git_repos (id, workspace_id, external_id, name, default_branch, branch, next_read_at, created_at) VALUES (?, ?, 1, 'org/one', 'main', NULL, 0, ?)`, "r1", e.ws.ID, now)
+		e.sql(`INSERT INTO git_repos (id, workspace_id, external_id, name, default_branch, branch, next_read_at, created_at) VALUES (?, ?, 2, 'org/two', 'main', 'release', 0, ?)`, "r2", e.ws.ID, now)
+
+		nextPR := int64(0)
+		addPR := func(repoID, branch, base, state string, fork bool) (string, int64) {
+			nextPR++
+			id := fmt.Sprintf("gc-%d", nextPR)
+			e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, branch, base, state, fork, changed_at, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				id, repoID, nextPR, "PR", fmt.Sprintf("https://example.test/%d", nextPR), branch, base, state, fork, now, now)
+			return id, nextPR
+		}
+		linkChange := func(changeID, issueID string, moves, removed bool) {
+			e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, removed, created_at)
+				VALUES (?, ?, 'hand', ?, ?, ?)`, changeID, issueID, moves, removed, now)
+		}
+		addAgentPull := func(repoID string, prNum int64, issueID, branch string) {
+			e.sql(`INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, created_at)
+				VALUES (?, ?, ?, ?, ?)`, repoID, prNum, issueID, branch, now)
+		}
+
+		// Each case creates an unresolved blocker and a target issue blocked by it, then asserts
+		// agreement across blockerPRsMerged, openBlockersWithMeta, Issue, Issues, Blocked filter, and Ready filter.
+		assertBlocked := func(name string, a Actor, target Issue, want bool) {
+			t.Helper()
+			if got := must(e.Issue(ctx, a, target.ID))(t).Blocked; got != want {
+				t.Errorf("%s: Issue.Blocked = %v, want %v", name, got, want)
+			}
+			list := must(e.Issues(ctx, a, e.ws.ID, IssueFilter{ProjectID: []string{e.p.ID}}))(t).Items
+			idx := slices.IndexFunc(list, func(it Issue) bool { return it.ID == target.ID })
+			if idx < 0 || list[idx].Blocked != want {
+				t.Errorf("%s: Issues item blocked = %v, want %v", name, idx >= 0 && list[idx].Blocked, want)
+			}
+			inTrue := slices.ContainsFunc(must(e.Issues(ctx, a, e.ws.ID, IssueFilter{ProjectID: []string{e.p.ID}, Blocked: "true"}))(t).Items, func(it Issue) bool { return it.ID == target.ID })
+			if inTrue != want {
+				t.Errorf("%s: Blocked=true contains=%v, want %v", name, inTrue, want)
+			}
+			inFalse := slices.ContainsFunc(must(e.Issues(ctx, a, e.ws.ID, IssueFilter{ProjectID: []string{e.p.ID}, Blocked: "false"}))(t).Items, func(it Issue) bool { return it.ID == target.ID })
+			if inFalse == want {
+				t.Errorf("%s: Blocked=false contains=%v, want %v", name, inFalse, !want)
+			}
+			inReady := slices.ContainsFunc(must(e.Issues(ctx, a, e.ws.ID, IssueFilter{ProjectID: []string{e.p.ID}, Ready: true}))(t).Items, func(it Issue) bool { return it.ID == target.ID })
+			if inReady == want {
+				t.Errorf("%s: Ready=true contains=%v, want %v", name, inReady, !want)
+			}
+		}
+
+		checkPair := func(name string, setup func(blocker Issue), wantBlocked bool) {
+			t.Helper()
+			blocker := e.issue("Blocker "+name, IssueInput{AssigneeID: &e.owner.UserID})
+			target := e.issue("Target "+name, IssueInput{})
+			must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", target.ID))(t)
+			if setup != nil {
+				setup(blocker.Issue)
+			}
+			merged, err := blockerPRsMerged(ctx, e.DB.Q(), blocker.ID)
+			e.ok(err)
+			if merged == wantBlocked {
+				t.Errorf("%s: blockerPRsMerged = %v, want %v", name, merged, !wantBlocked)
+			}
+			open, err := openBlockersWithMeta(ctx, e.DB.Q(), target.ID, 0)
+			e.ok(err)
+			if (len(open) > 0) != wantBlocked {
+				t.Errorf("%s: len(openBlockersWithMeta) = %d, want blocked=%v", name, len(open), wantBlocked)
+			}
+			assertBlocked(name, e.owner, target.Issue, wantBlocked)
+		}
+
+		checkPair("no PR", nil, true)
+		checkPair("closed PR only", func(b Issue) {
+			c, _ := addPR("r1", "f-closed", "main", "closed", false)
+			linkChange(c, b.ID, true, false)
+		}, true)
+		checkPair("open PR", func(b Issue) {
+			c, _ := addPR("r1", "f-open", "main", "open", false)
+			linkChange(c, b.ID, true, false)
+		}, true)
+		checkPair("draft PR", func(b Issue) {
+			c, _ := addPR("r1", "f-draft", "main", "draft", false)
+			linkChange(c, b.ID, true, false)
+		}, true)
+		checkPair("mention-only merged PR", func(b Issue) {
+			c, _ := addPR("r1", "f-mention", "main", "merged", false)
+			linkChange(c, b.ID, false, false)
+		}, true)
+		checkPair("removed moving merged PR", func(b Issue) {
+			c, _ := addPR("r1", "f-rem", "main", "merged", false)
+			linkChange(c, b.ID, true, true)
+		}, true)
+		checkPair("agent_pulls merged PR without git_change_issues", func(b Issue) {
+			_, n := addPR("r1", "f-ap", "main", "merged", false)
+			addAgentPull("r1", n, b.ID, "f-ap")
+		}, false)
+		checkPair("agent_pulls merged PR with non-moving git_change_issues", func(b Issue) {
+			c, n := addPR("r1", "f-ap-nm", "main", "merged", false)
+			addAgentPull("r1", n, b.ID, "f-ap-nm")
+			linkChange(c, b.ID, false, false)
+		}, false)
+		checkPair("agent_pulls merged PR marked removed", func(b Issue) {
+			c, n := addPR("r1", "f-ap-rem", "main", "merged", false)
+			addAgentPull("r1", n, b.ID, "f-ap-rem")
+			linkChange(c, b.ID, false, true)
+		}, true)
+		checkPair("merged into default branch", func(b Issue) {
+			c, _ := addPR("r1", "f-main", "main", "merged", false)
+			linkChange(c, b.ID, true, false)
+		}, false)
+		checkPair("merged with empty base", func(b Issue) {
+			c, _ := addPR("r1", "f-empty", "", "merged", false)
+			linkChange(c, b.ID, true, false)
+		}, false)
+		checkPair("merged into tracked repo branch override", func(b Issue) {
+			c, _ := addPR("r2", "f-rel", "release", "merged", false)
+			linkChange(c, b.ID, true, false)
+		}, false)
+		checkPair("merged into default_branch instead of tracked repo branch", func(b Issue) {
+			c, _ := addPR("r2", "f-wrong-base", "main", "merged", false)
+			linkChange(c, b.ID, true, false)
+		}, true)
+		checkPair("merged plus closed PR", func(b Issue) {
+			c1, _ := addPR("r1", "f-mc1", "main", "merged", false)
+			c2, _ := addPR("r1", "f-mc2", "main", "closed", false)
+			linkChange(c1, b.ID, true, false)
+			linkChange(c2, b.ID, true, false)
+		}, false)
+		checkPair("merged plus open PR in another repo", func(b Issue) {
+			c1, _ := addPR("r1", "f-mo1", "main", "merged", false)
+			c2, _ := addPR("r2", "f-mo2", "release", "open", false)
+			linkChange(c1, b.ID, true, false)
+			linkChange(c2, b.ID, true, false)
+		}, true)
+		checkPair("stacked merged onto open PR", func(b Issue) {
+			addPR("r1", "base-open", "main", "open", false)
+			c, _ := addPR("r1", "top-open", "base-open", "merged", false)
+			linkChange(c, b.ID, true, false)
+		}, true)
+		checkPair("stacked merged onto closed PR", func(b Issue) {
+			addPR("r1", "base-closed", "main", "closed", false)
+			c, _ := addPR("r1", "top-closed", "base-closed", "merged", false)
+			linkChange(c, b.ID, true, false)
+		}, true)
+		checkPair("stacked merged onto missing base PR", func(b Issue) {
+			c, _ := addPR("r1", "top-miss", "base-missing", "merged", false)
+			linkChange(c, b.ID, true, false)
+		}, true)
+		checkPair("stacked merged onto merged base ignoring newer fork PR", func(b Issue) {
+			addPR("r1", "base-merged", "main", "merged", false)
+			addPR("r1", "base-merged", "main", "open", true)
+			c, _ := addPR("r1", "top-merged", "base-merged", "merged", false)
+			linkChange(c, b.ID, true, false)
+		}, false)
+		checkPair("stacked merged onto merged base shadowed by newer open PR", func(b Issue) {
+			addPR("r1", "base-shadow", "main", "merged", false)
+			addPR("r1", "base-shadow", "main", "open", false)
+			c, _ := addPR("r1", "top-shadow", "base-shadow", "merged", false)
+			linkChange(c, b.ID, true, false)
+		}, true)
+		checkPair("stacked chain of 5 PRs reaches default branch", func(b Issue) {
+			addPR("r1", "d5-1", "main", "merged", false)
+			addPR("r1", "d5-2", "d5-1", "merged", false)
+			addPR("r1", "d5-3", "d5-2", "merged", false)
+			addPR("r1", "d5-4", "d5-3", "merged", false)
+			c, _ := addPR("r1", "d5-5", "d5-4", "merged", false)
+			linkChange(c, b.ID, true, false)
+		}, false)
+		checkPair("stacked chain of 6 PRs exceeds hop limit", func(b Issue) {
+			addPR("r1", "d6-1", "main", "merged", false)
+			addPR("r1", "d6-2", "d6-1", "merged", false)
+			addPR("r1", "d6-3", "d6-2", "merged", false)
+			addPR("r1", "d6-4", "d6-3", "merged", false)
+			addPR("r1", "d6-5", "d6-4", "merged", false)
+			c, _ := addPR("r1", "d6-6", "d6-5", "merged", false)
+			linkChange(c, b.ID, true, false)
+		}, true)
+		checkPair("cycle of merged PRs terminates as holding", func(b Issue) {
+			addPR("r1", "cyc-a", "cyc-b", "merged", false)
+			c, _ := addPR("r1", "cyc-b", "cyc-a", "merged", false)
+			linkChange(c, b.ID, true, false)
+		}, true)
+
+		// Unreadable holding blocker + readable merged blocker => blocked is false for limited reader, true for owner.
+		hiddenBlocker := must(e.CreateIssue(ctx, e.owner, otherProj.ID, IssueInput{Title: ptr("Hidden blocker")}))(t)
+		visMerged := e.issue("Visible merged blocker", IssueInput{AssigneeID: &e.owner.UserID})
+		cVis, _ := addPR("r1", "vis-merged", "main", "merged", false)
+		linkChange(cVis, visMerged.ID, true, false)
+		mixed := e.issue("Mixed blockers", IssueInput{})
+		must(e.LinkIssue(ctx, e.owner, hiddenBlocker.ID, "blocks", mixed.ID))(t)
+		must(e.LinkIssue(ctx, e.owner, visMerged.ID, "blocks", mixed.ID))(t)
+		assertBlocked("mixed owner", e.owner, mixed.Issue, true)
+		assertBlocked("mixed limited", limited, mixed.Issue, false)
+
+		// ClaimNext skips a PR-less blocker target and picks one once its blocker PR merges.
+		claimProj := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Claim"), Key: ptr("CLM")}))(t)
+		bClaim := must(e.CreateIssue(ctx, e.owner, claimProj.ID, IssueInput{Title: ptr("Claim blocker"), AssigneeID: &e.owner.UserID}))(t)
+		tClaim := must(e.CreateIssue(ctx, e.owner, claimProj.ID, IssueInput{Title: ptr("Claim target")}))(t)
+		must(e.LinkIssue(ctx, e.owner, bClaim.ID, "blocks", tClaim.ID))(t)
+		e.refused(skip(e.ClaimNext(ctx, agent, claimProj.ID, ClaimInput{})), "none_ready")
+		cClaim, _ := addPR("r1", "claim-pr", "main", "merged", false)
+		linkChange(cClaim, bClaim.ID, true, false)
+		claimed := must(e.ClaimNext(ctx, agent, claimProj.ID, ClaimInput{}))(t)
+		if claimed.Issue.ID != tClaim.ID {
+			t.Fatalf("ClaimNext picked %s, want %s", claimed.Issue.Key, tClaim.Key)
+		}
+	})
+}
+
+func checkBlockedPlan(t *testing.T, label, plan string) {
+	t.Helper()
+	t.Logf("%s plan:\n%s", label, plan)
+	for _, bad := range []string{
+		"Seq Scan on git_changes",
+		"Seq Scan on git_change_issues",
+		"Seq Scan on agent_pulls",
+		"SCAN gc", "SCAN gp", "SCAN gl", "SCAN ci", "SCAN ap", "SCAN b",
+	} {
+		if strings.Contains(plan, bad) {
+			t.Errorf("%s plan contains %q:\n%s", label, bad, plan)
+		}
+	}
+	if !strings.Contains(plan, "git_changes_branch") {
+		t.Errorf("%s plan does not use git_changes_branch:\n%s", label, plan)
+	}
+}
+
+func TestBlockedQueryHasAnIndex(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := e.clock().UnixMilli()
+		seed := e.issue("Seed", IssueInput{})
+		e.sql(`INSERT INTO git_repos (id, workspace_id, external_id, name, default_branch, next_read_at, created_at)
+			VALUES ('br1', ?, 99, 'org/bench', 'main', 0, ?)`, e.ws.ID, now)
+
+		if e.DB.Dialect == store.Postgres {
+			e.sql(`INSERT INTO issues (id, project_id, number, title, status_id, type_id, rank, created_at, updated_at)
+				SELECT 'bi' || n, project_id, 2000 + n, 'Issue', status_id, type_id, rank, created_at, updated_at
+				FROM generate_series(1, 500) n, issues WHERE id = ?`, seed.ID)
+			e.sql(`INSERT INTO issue_links (id, source_id, target_id, kind, created_at)
+				SELECT 'bl' || n, 'bi' || (n + 1), 'bi' || n, 'blocks', ?
+				FROM generate_series(1, 250) n`, now)
+			e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, branch, base, state, fork, changed_at, created_at)
+				SELECT 'bg' || n, 'br1', n, 'PR', 'https://example.test/' || n, 'br-' || n,
+					CASE WHEN n % 5 = 0 THEN 'br-' || (n - 1) ELSE 'main' END,
+					CASE WHEN n % 7 = 0 THEN 'open' WHEN n % 11 = 0 THEN 'closed' ELSE 'merged' END,
+					FALSE, ?, ?
+				FROM generate_series(1, 2000) n`, now, now)
+			e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, removed, created_at)
+				SELECT 'bg' || n, 'bi' || ((n - 1) % 500 + 1), 'hand', TRUE, FALSE, ?
+				FROM generate_series(1, 1000) n`, now)
+			e.sql(`INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, created_at)
+				SELECT 'br1', 1000 + n, 'bi' || ((n - 1) % 500 + 1), 'br-' || (1000 + n), ?
+				FROM generate_series(1, 500) n`, now)
+			e.sql(`VACUUM ANALYZE issues`)
+			e.sql(`VACUUM ANALYZE issue_links`)
+			e.sql(`VACUUM ANALYZE git_changes`)
+			e.sql(`VACUUM ANALYZE git_change_issues`)
+			e.sql(`VACUUM ANALYZE agent_pulls`)
+		} else {
+			e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+				for n := 1; n <= 300; n++ {
+					if err := q.Exec(ctx, `INSERT INTO issues (id, project_id, number, title, status_id, type_id, rank, created_at, updated_at)
+						SELECT ?, project_id, ?, 'Issue', status_id, type_id, rank, created_at, updated_at FROM issues WHERE id = ?`,
+						fmt.Sprintf("bi%d", n), 2000+n, seed.ID); err != nil {
+						return err
+					}
+				}
+				for n := 1; n <= 150; n++ {
+					if err := q.Exec(ctx, `INSERT INTO issue_links (id, source_id, target_id, kind, created_at) VALUES (?, ?, ?, 'blocks', ?)`,
+						fmt.Sprintf("bl%d", n), fmt.Sprintf("bi%d", n+1), fmt.Sprintf("bi%d", n), now); err != nil {
+						return err
+					}
+				}
+				for n := 1; n <= 1000; n++ {
+					base, state := "main", "merged"
+					if n%5 == 0 {
+						base = fmt.Sprintf("br-%d", n-1)
+					}
+					if n%7 == 0 {
+						state = "open"
+					} else if n%11 == 0 {
+						state = "closed"
+					}
+					if err := q.Exec(ctx, `INSERT INTO git_changes (id, repo_id, number, title, url, branch, base, state, fork, changed_at, created_at)
+						VALUES (?, 'br1', ?, 'PR', 'https://example.test/pr', ?, ?, ?, FALSE, ?, ?)`,
+						fmt.Sprintf("bg%d", n), n, fmt.Sprintf("br-%d", n), base, state, now, now); err != nil {
+						return err
+					}
+				}
+				for n := 1; n <= 600; n++ {
+					if err := q.Exec(ctx, `INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, removed, created_at)
+						VALUES (?, ?, 'hand', TRUE, FALSE, ?)`,
+						fmt.Sprintf("bg%d", n), fmt.Sprintf("bi%d", (n-1)%300+1), now); err != nil {
+						return err
+					}
+				}
+				for n := 1; n <= 300; n++ {
+					if err := q.Exec(ctx, `INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, created_at)
+						VALUES ('br1', ?, ?, ?, ?)`,
+						600+n, fmt.Sprintf("bi%d", (n-1)%300+1), fmt.Sprintf("br-%d", 600+n), now); err != nil {
+						return err
+					}
+				}
+				return nil
+			}))
+			e.sql(`ANALYZE`)
+		}
+
+		// Issue list page query (blocked column).
+		pageQuery := `SELECT ` + issueColumns + ` FROM issues i JOIN projects p ON p.id = i.project_id
+			WHERE i.id IN (SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.project_id = ? AND i.deleted_at IS NULL ORDER BY p.rank, p.id, i.rank, i.id LIMIT 50 OFFSET 0)
+			ORDER BY p.rank, p.id, i.rank, i.id`
+		checkBlockedPlan(t, "list custom", explainPlan(t, e, pageQuery, e.p.ID))
+		if e.DB.Dialect == store.Postgres {
+			checkBlockedPlan(t, "list generic", explainGenericPlan(t, e, pageQuery))
+		}
+
+		// Blocked=true / Blocked=false filter count queries.
+		for _, want := range []string{"true", "false"} {
+			f, err := (IssueFilter{ProjectID: []string{e.p.ID}, Blocked: want}).where(ctx, e.DB.Q(), e.owner, []string{e.p.ID})
+			e.ok(err)
+			q := `SELECT COUNT(*) FROM issues i JOIN projects p ON p.id = i.project_id WHERE ` + f.String()
+			checkBlockedPlan(t, "blocked="+want+" custom", explainPlan(t, e, q, f.args...))
+			if e.DB.Dialect == store.Postgres {
+				checkBlockedPlan(t, "blocked="+want+" generic", explainGenericPlan(t, e, q))
+			}
+		}
+	})
+}

@@ -834,8 +834,9 @@ Multi-value filters are comma separated.
 - `created_from` and `created_to`, `finished_from` and `finished_to` are days in the time zone of the caller, both included.
   The latter find only issues that are done.
 - `ready=true` finds what somebody can take now: category `todo` without `waits_for_person`, no assignee, not blocked, nothing
-  in `standard_missing` (a missing assignee does not count), not archived, and no epic. `blocked=true` finds issues that an open issue
-  blocks. As in `blocked` of an issue, one that the caller cannot read does not count. For an agent, an issue that somebody without
+  in `standard_missing` (a missing assignee does not count), not archived, and no epic. `blocked=true` finds issues with a holding blocker
+  (unresolved, without all linked pull requests merged into their repositories' default branches; blockers without a pull request or with only closed ones still hold).
+  As in `blocked` of an issue, one that the caller cannot read does not count. For an agent, an issue that somebody without
   write rights wrote at GitHub is not `ready`.
 - `q` matches words of the title and description, a key, or an exact issue number (`213`, `#213`).
   `key` takes up to 100 current or former keys and also finds archived issues; use it to draw mentions.
@@ -957,7 +958,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
 - `url` must be http or https. `state` is only for `pull_request` and is `open` unless given;
   `pull_request_state` is that of the pull request added last. `checklist_*` count the
   Markdown checkboxes in the description.
-- `relates` is one link in both directions. `blocked` means that an open issue blocks it.
+- `relates` is one link in both directions. `blocked` means an unresolved issue the caller can read blocks it without all of its linked pull requests (excluding removed or mention-only links) merged into their repositories' default branches (blockers without a pull request or with only closed ones still hold).
 - `issue-links` of a project are those between two of its issues that are not in the trash. The
   source blocks or duplicates the target.
 - `recurrence` is a number from 1 to 999 and a unit: `1d`, `2w`, `1m`, `1y`. Weeks may name days:

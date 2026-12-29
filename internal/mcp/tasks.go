@@ -757,7 +757,7 @@ type listTasks struct {
 	Active     string         `json:"activity_since,omitempty" jsonschema:"edits/comments/messages/questions/handovers/reviews/links/files"`
 	Missing    bool           `json:"incomplete,omitempty" jsonschema:"missing required fields"`
 	Ready      bool           `json:"ready,omitempty" jsonschema:"claimable"`
-	Blocked    bool           `json:"blocked,omitempty" jsonschema:"open blocker"`
+	Blocked    bool           `json:"blocked,omitempty" jsonschema:"holding blocker (unmerged PR or none)"`
 	Archived   bool           `json:"archived,omitempty" jsonschema:"only archived"`
 	Sort       string         `json:"sort,omitempty" jsonschema:"rank, created, updated, due, priority, title, number"`
 	Order      string         `json:"order,omitempty" jsonschema:"asc/desc"`
