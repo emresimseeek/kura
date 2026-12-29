@@ -754,12 +754,12 @@ type listTasks struct {
 	DoneFrom   string         `json:"finished_from,omitempty"`
 	DoneTo     string         `json:"finished_to,omitempty"`
 	Updated    string         `json:"updated_since,omitempty" jsonschema:"fields, RFC3339"`
-	Active     string         `json:"activity_since,omitempty" jsonschema:"edits/comments/messages/questions/handovers/reviews/links/files"`
+	Active     string         `json:"activity_since,omitempty" jsonschema:"edits, comments, reviews, links ..."`
 	Missing    bool           `json:"incomplete,omitempty" jsonschema:"missing required fields"`
 	Ready      bool           `json:"ready,omitempty" jsonschema:"claimable"`
 	Blocked    bool           `json:"blocked,omitempty" jsonschema:"holding blocker"`
 	Archived   bool           `json:"archived,omitempty" jsonschema:"only archived"`
-	Sort       string         `json:"sort,omitempty" jsonschema:"rank, created, updated, due, priority, title, number"`
+	Sort       string         `json:"sort,omitempty" jsonschema:"rank/created/updated/due/priority/title/number"`
 	Order      string         `json:"order,omitempty" jsonschema:"asc/desc"`
 	Outline    bool           `json:"outline,omitempty" jsonschema:"short form"`
 	Limit      int            `json:"limit,omitempty" jsonschema:"default 50, max 200"`
@@ -1366,7 +1366,7 @@ func (t *toolset) tasks() {
 		TaskID     string   `json:"task_id,omitempty" jsonschema:"key/ID"`
 		QuestionID string   `json:"question_id,omitempty" jsonschema:"standalone question ID"`
 		Workspace  string   `json:"workspace,omitempty"`
-		Include    []string `json:"include,omitempty" jsonschema:"handover (newest note), handovers (all), comments, blockers, pages, code (pull requests, commits, builds)"`
+		Include    []string `json:"include,omitempty" jsonschema:"handover (newest), handovers (all), comments, blockers, pages, code (pull requests, commits, builds)"`
 		Download   bool     `json:"download,omitempty" jsonschema:"description URL"`
 	}
 	get := func(ctx context.Context, c *call, in getTask) (any, error) {
@@ -1606,7 +1606,7 @@ func (t *toolset) tasks() {
 		URL   string  `json:"url" jsonschema:"http/https"`
 		Title string  `json:"title,omitempty"`
 		Kind  string  `json:"kind,omitempty" jsonschema:"link (default) or pull_request"`
-		State *string `json:"state,omitempty" jsonschema:"PR: open, draft, merged, closed"`
+		State *string `json:"state,omitempty" jsonschema:"PR: open/draft/merged/closed"`
 	}
 	add(t, "add_task_link", adds, "Attach URL to task (use kind pull_request for PRs). Connected repos match PRs/commits automatically.",
 		func(ctx context.Context, c *call, in addLink) (any, error) {
@@ -1623,7 +1623,7 @@ func (t *toolset) tasks() {
 	type editLink struct {
 		LinkID string  `json:"link_id" jsonschema:"from get_task urls"`
 		Title  *string `json:"title,omitempty"`
-		State  *string `json:"state,omitempty" jsonschema:"PR: open, draft, merged, closed"`
+		State  *string `json:"state,omitempty" jsonschema:"PR: open/draft/merged/closed"`
 	}
 	add(t, "update_task_link", changes, "Update link title or PR state.",
 		func(ctx context.Context, c *call, in editLink) (any, error) {
@@ -1749,7 +1749,7 @@ func (t *toolset) tasks() {
 
 	type relate struct {
 		TaskRef
-		Relation string `json:"relation" jsonschema:"blocks, blocked_by, relates, duplicates, duplicated_by, subtask (target becomes child)"`
+		Relation string `json:"relation" jsonschema:"blocks/blocked_by/relates/duplicates/duplicated_by/subtask (target becomes child)"`
 		Target   string `json:"target_task_id" jsonschema:"key/ID"`
 	}
 	add(t, "create_task_relation", changes, "Relate task_id <relation> target_task_id. duplicates finishes task_id; duplicated_by finishes target.",

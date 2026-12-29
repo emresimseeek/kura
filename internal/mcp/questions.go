@@ -487,7 +487,7 @@ func (t *toolset) asking() {
 		Workspace  string `json:"workspace,omitempty"`
 		Answer     string `json:"answer" jsonschema:"answer or follow-up"`
 		AskBack    bool   `json:"ask_back,omitempty" jsonschema:"ask back"`
-		Note       bool   `json:"note,omitempty" jsonschema:"only news for the other side, also after the answer; needs question_id"`
+		Note       bool   `json:"note,omitempty" jsonschema:"news for the other side, also after the answer; needs question_id"`
 		ToPerson   bool   `json:"to_person,omitempty" jsonschema:"pass on"`
 		To         string `json:"to,omitempty" jsonschema:"person if passing on"`
 	}

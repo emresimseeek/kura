@@ -415,7 +415,7 @@ func heldBackOn(ctx context.Context, q *store.Q, a Actor, ids []string) error {
 // for merged code goes on all the same. The code is not that of heldBack, because nobody
 // stopped a.
 func (is Issue) goesOn(ctx context.Context, q *store.Q, a Actor) error {
-	if deref(is.AgentState) != agentStopped || !a.forAgent && (a.UserID == "" || a.KeyID == "" && a.Kind != "agent") {
+	if deref(is.AgentState) != agentStopped || !a.forAgent && (a.UserID == "" || !a.byProgram() && a.Kind != "agent") {
 		return nil
 	}
 	if a.Kind == "agent" && !a.forAgent {

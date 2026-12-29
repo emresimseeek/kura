@@ -324,6 +324,8 @@ func (s *Service) CleanUp(ctx context.Context) error {
 			{`DELETE FROM jobs WHERE attempts >= ` + strconv.Itoa(maxAttempts) + ` AND run_at < ?`, ago(keepFinished)},
 			{`DELETE FROM notification_mails WHERE mail_at < ?`, ago(mailPause)},
 			{`DELETE FROM webhook_deliveries WHERE state <> 'pending' AND created_at < ?`, ago(keepFinished)},
+			{`DELETE FROM automation_runs WHERE state <> 'queued' AND created_at < ?`, ago(keepRuns)},
+			{`DELETE FROM automation_runs WHERE state = 'skipped' AND created_at < ?`, ago(keepSkippedRuns)},
 			{`DELETE FROM lead_stuck_events WHERE resolved_at IS NOT NULL AND resolved_at < ?`, ago(keepFinished)},
 			{`DELETE FROM release_ready_wakes WHERE woken_at < ?`, ago(keepFinished)},
 			{`DELETE FROM release_news_told WHERE scope_kind = 'key' AND told_at < ? AND NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.id = release_news_told.scope_id)`, ago(keepFinished)},

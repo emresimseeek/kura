@@ -505,8 +505,28 @@ func (s *Service) afterStatusToReview(ctx context.Context, q *store.Q, a Actor, 
 	if rounds >= p.AgentsReviewRounds {
 		return s.waitForReviewPerson(ctx, q, p, is, authorMain, reviewLimitMessage(rounds, p.AgentsReviewRounds))
 	}
-	_, err = s.startAgentReview(ctx, q, p, is, authorMain, reviewerMain, "", 0, headSHA, branch, "The reviewer agent cannot start with current permissions; a manager needs to review it", "Ready for review")
-	return err
+	if spent, err := s.ruleStartsSpent(ctx, q, a); err != nil {
+		return err
+	} else if agent, err := isAgent(ctx, q, &reviewerMain); err != nil {
+		return err
+	} else if spent && agent {
+		msg := "An automation started agents too often today, so the reviewer agent does not start; somebody has to start the review"
+		if deferred, err := s.deferReviewUnavailableToLead(ctx, q, p, is, authorMain, reviewerMain, "", 0, headSHA, "cannot_start", msg); err != nil {
+			return err
+		} else if deferred {
+			return s.recordReviewNeeded(ctx, q, p, is.ID, nil, msg)
+		}
+		managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
+		if err != nil {
+			return err
+		}
+		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, msg)
+	}
+	jobID, err := s.startAgentReview(ctx, q, p, is, authorMain, reviewerMain, "", 0, headSHA, branch, "The reviewer agent cannot start with current permissions; a manager needs to review it", "Ready for review")
+	if err != nil || jobID == "" {
+		return err
+	}
+	return s.ruleStarted(ctx, q, a, is.ID, true)
 }
 
 func (s *Service) startAgentReview(ctx context.Context, q *store.Q, p Project, is Issue, authorMain, reviewerMain, repoID string, prNumber int64, headSHA, branch, permMsg, humanMsg string) (string, error) {

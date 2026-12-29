@@ -103,6 +103,26 @@ export function useOpenNotification(): (item: Notification) => void {
       void navigate({ to: "/w/$slug/needs-you", params: { slug } });
       return;
     }
+    if (kind.startsWith("automation.") && !issue && !page && projectId) {
+      const openAutomations = (targetSlug: string, projectKey: string) =>
+        void navigate({
+          to: "/settings/w/$slug/p/$projectKey/automations",
+          params: { slug: targetSlug, projectKey },
+        });
+      const local = projects.find((project) => project.id === projectId);
+      if (local) {
+        openAutomations(here.slug, local.key);
+        return;
+      }
+      void atHand(queryClient, projectQuery(projectId)).then(
+        (project) => {
+          const place = workspaces.find((workspace) => workspace.id === project.workspace_id);
+          if (place) openAutomations(place.slug, project.key);
+        },
+        () => {},
+      );
+      return;
+    }
     if (issue && workspaceId === here.id) openIssue(issue);
     else if (issue) {
       // The workspace is known here. The link without one would load the issue and the frame twice.
