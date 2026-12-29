@@ -735,10 +735,10 @@ func TestActivitySinceHasAnIndex(t *testing.T) {
 		e.sql(`UPDATE events SET created_at = ?`, oldTime)
 		if e.DB.Dialect == store.Postgres {
 			e.sql(`INSERT INTO issues (id, project_id, number, title, status_id, type_id, rank, created_at, updated_at)
-				SELECT 'ai' || n, project_id, 1000 + n, 'Old', status_id, type_id, rank, ?, CASE WHEN n <= 2 THEN ? ELSE ? END
+				SELECT 'ai' || n, project_id, 1000 + n, 'Old', status_id, type_id, rank, CAST(? AS BIGINT), CASE WHEN n <= 2 THEN CAST(? AS BIGINT) ELSE CAST(? AS BIGINT) END
 				FROM generate_series(1, 2000) n, issues WHERE id = ?`, oldTime, cutoff, oldTime, seed.ID)
 			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, created_at)
-				SELECT 'ae' || n, ?, ?, 'ai' || ((n - 1) % 2000 + 1), 'web', 'comment.created', CASE WHEN n <= 2 THEN ? ELSE ? END
+				SELECT 'ae' || n, ?, ?, 'ai' || ((n - 1) % 2000 + 1), 'web', 'comment.created', CASE WHEN n <= 2 THEN CAST(? AS BIGINT) ELSE CAST(? AS BIGINT) END
 				FROM generate_series(1, 12500) n`, e.ws.ID, e.p.ID, cutoff, oldTime)
 			// Vacuum so PostgreSQL's visibility map reflects production index-only scans.
 			e.sql(`VACUUM ANALYZE issues`)

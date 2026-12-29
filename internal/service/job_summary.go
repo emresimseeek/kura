@@ -263,14 +263,13 @@ func (s *Service) buildJobSummary(ctx context.Context, q *store.Q, a Actor, j Ag
 		}
 	}
 
-	// Code stats: combine runner-reported counts with pushed commits in agent_job_pushes (covers old jobs).
-	var pushedCommits int64
-	if err := q.Get(ctx, &pushedCommits, `SELECT COUNT(*) FROM agent_job_pushes WHERE job_id = ?`, j.ID); err != nil {
-		return sum, err
-	}
-	commits := pushedCommits
-	if j.CommitsCount != nil && *j.CommitsCount > commits {
+	// Code stats: prefer runner-reported commits_count (agent_job_pushes can include
+	// carried commits from earlier jobs); fall back to agent_job_pushes for old jobs.
+	var commits int64
+	if j.CommitsCount != nil {
 		commits = *j.CommitsCount
+	} else if err := q.Get(ctx, &commits, `SELECT COUNT(*) FROM agent_job_pushes WHERE job_id = ?`, j.ID); err != nil {
+		return sum, err
 	}
 	hasFiles := j.FilesChanged != nil && (*j.FilesChanged > 0 || commits > 0)
 	hasLines := (j.LinesAdded != nil && *j.LinesAdded > 0) || (j.LinesRemoved != nil && *j.LinesRemoved > 0)

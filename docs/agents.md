@@ -548,12 +548,12 @@ description, take one of these instead:
 `get_page` with `outline` gives only the headings of a long page (including `h1` to `h6` on HTML pages, skipping comments, `script`, `style`, `noscript`, `textarea` and `template`), and with `section` only what stands
 below one of them. Name a heading by its text, or with its marks, such as `### Setup`, when the same text is
 a heading on two levels. Headings with the same text on one level are named by their address, `#setup` and
-`#setup-1`. The title is no section, and neither is a line in a code block or in HTML that looks like a heading.
+`#setup-1`. On Markdown pages the title is no section, and neither is a line in a code block or in HTML that looks like a heading; on HTML pages every heading in `outline` is a section and `section` returns its extracted readable text (tags, scripts, styles, comments and templates removed).
 A section in a folded part ends with that part, and one that begins before a folded part has all of it.
 When nothing or more than one place fits, the call is refused, says how many there are and which
-headings are near, and changes nothing.
+headings (and on HTML pages, byte offsets and addresses) are near, and changes nothing.
 
-For long Markdown pages (`kind: "markdown"`, `.md`, `.markdown` or `.txt`, limit 500,000 bytes UTF-8 without NUL, leading BOM dropped) or standalone HTML pages (`kind: "html"`, limit 2 MB), upload the file with `prepare_upload` first and pass its ID as `file_id` to `create_page` or `update_page`, so the text stays out of the conversation. The file is consumed when saved (and kept if the save fails, such as on a stale `revision`). Pass `download: true` to `get_page` to receive a one-use download link (Markdown for Markdown pages, source for HTML pages) instead of the text. For HTML pages, `get_page` and `list_page_versions` otherwise return the extracted text (tags, scripts and styles removed) and `source_total`; pass `source_offset` (and optional `source_limit`, default 20,000, max 50,000) to read raw HTML source in parts, while `section` refuses and names `source_offset`.
+For long Markdown pages (`kind: "markdown"`, `.md`, `.markdown` or `.txt`, limit 500,000 bytes UTF-8 without NUL, leading BOM dropped) or standalone HTML pages (`kind: "html"`, limit 2 MB), upload the file with `prepare_upload` first and pass its ID as `file_id` to `create_page` or `update_page`, so the text stays out of the conversation. The file is consumed when saved (and kept if the save fails, such as on a stale `revision`). Pass `download: true` to `get_page` to receive a one-use download link (Markdown for Markdown pages, source for HTML pages) instead of the text. For HTML pages, `get_page` and `list_page_versions` otherwise return the extracted text (tags, scripts and styles removed) and `source_total`; pass `source_offset` (and optional `source_limit`, default 20,000, max 50,000) to read raw HTML source in parts. Writing a section with `update_page` (`edits` or `section`) is only for Markdown pages; replace HTML pages with `body` or `file_id`.
 
 **Pages that hold, and pages that were replaced**
 
