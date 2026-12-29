@@ -310,7 +310,7 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
 	case e.Kind == "agent.unpushed_after_merge":
 		users = e.Tell
-	case oneOf(e.Kind, "issue.children_done", "issue.planned", "issue.review_needed", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
+	case oneOf(e.Kind, "issue.children_done", "issue.planned", "issue.review_needed", "issue.merge_refused", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
 		users = e.Tell
 	case kind == "assigned":
 		users = []string{*e.NewValue}
@@ -338,7 +338,7 @@ func (e Event) notificationKind() string {
 		return e.Kind
 	case e.Kind == "mentioned":
 		return "mentioned"
-	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.unpushed_after_merge", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
+	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.unpushed_after_merge", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed", "issue.merge_refused", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
 		return "assigned"
 	case e.Kind == "comment.created":
 		return "commented"
@@ -352,10 +352,10 @@ func (e Event) notificationKind() string {
 
 // topic is the same for changes that make an earlier notification of them out of
 // date: one person who changes the status, the assignee or the mentions in one
-// text again. Comments, approvals and reminders are news of their own.
+// text again. Comments, approvals, merge refusals and reminders are news of their own.
 func (e Event) topic() *string {
 	kind := e.notificationKind()
-	if isMailboxOnlyKind(e.Kind) || (kind != "mentioned" && e.Field == "") || kind == "due" {
+	if isMailboxOnlyKind(e.Kind) || e.Kind == "issue.merge_refused" || (kind != "mentioned" && e.Field == "") || kind == "due" {
 		return nil
 	}
 	return optional(kind + ":" + e.subject() + ":" + e.Ref + ":" + deref(e.ActorID))
