@@ -49,8 +49,9 @@ func mustLoad() []RawEntry {
 }
 
 var (
-	fromSource = regexp.MustCompile(`(-[0-9]+-g[0-9a-f]+)?(-dirty)?$`)
-	versionRe  = regexp.MustCompile(`^v?([0-9]{1,15}(?:\.[0-9]{1,15})*)(?:-([0-9a-z-]+(?:\.[0-9a-z-]+)*))?(?:\+([0-9a-z.-]+))?$`)
+	fromSource    = regexp.MustCompile(`(-[0-9]+-g[0-9a-f]+)?(-dirty)?$`)
+	pseudoVersion = regexp.MustCompile(`^v?0\.0\.0-[0-9]{14}-[0-9a-f]{12}(\+dirty)?$`)
+	versionRe     = regexp.MustCompile(`^v?([0-9]{1,15}(?:\.[0-9]{1,15})*)(?:-([0-9a-z-]+(?:\.[0-9a-z-]+)*))?(?:\+([0-9a-z.-]+))?$`)
 )
 
 type parsedVersion struct {
@@ -81,9 +82,13 @@ func parseVersion(name string) (parsedVersion, bool) {
 	return v, true
 }
 
-// IsVersion reports whether name is a released or pre-release version tag with a dot (e.g. 2.4.2).
+// IsVersion reports whether name is a released or pre-release version tag with a dot (e.g. 2.4.2),
+// excluding Go VCS pseudo-versions stamped on untagged builds.
 func IsVersion(name string) (string, bool) {
 	clean := fromSource.ReplaceAllString(strings.TrimSpace(name), "")
+	if pseudoVersion.MatchString(strings.ToLower(clean)) {
+		return "", false
+	}
 	numbers, _, _ := strings.Cut(clean, "-")
 	numbers, _, _ = strings.Cut(numbers, "+")
 	if !strings.Contains(numbers, ".") {
@@ -133,8 +138,8 @@ func All() []RawEntry {
 }
 
 // UpTo returns entries whose version is less than or equal to installedVersion, newest first.
-// When installedVersion is not a version tag (such as "dev" or "test"), all entries are returned
-// so local development builds can preview the screen.
+// When installedVersion is not a version tag (such as "dev", "test", or a Go VCS pseudo-version),
+// all entries are returned so local development and CI builds can preview the screen.
 func UpTo(installedVersion string) []RawEntry {
 	clean, ok := IsVersion(installedVersion)
 	if !ok {

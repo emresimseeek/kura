@@ -115,6 +115,9 @@ export function findOffEdges(): string[] {
       if (node.matches(".rich-text")) {
         // Lists, quotes and tables inside a text have edges of their own.
         into.push(...see(element, rect, "text", true));
+      } else if (node.matches("[data-list-item]")) {
+        // Text in a list hangs behind its marker, so wrapped lines start inside the edge.
+        into.push(...see(element, rect, name || "item", true));
       } else if (node.matches("[data-slot=calendar] table")) {
         // The numbers of a small month are centered in their columns.
         into.push(...see(element, rect, "month", false));
