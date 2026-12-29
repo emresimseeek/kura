@@ -177,6 +177,13 @@ func lacksNeutralBranch(name string) bool {
 	return ok && len(v.pre) == 0 && slices.Compare(v.numbers, []int64{2, 3}) < 0
 }
 
+// lacksReviewCommit tells whether a runner is a released version before 2.5.10, which
+// ignores review_head_sha and would check out the wrong branch for a pull request Kura did not create.
+func lacksReviewCommit(name string) bool {
+	v, ok := parseVersion(name)
+	return ok && len(v.pre) == 0 && slices.Compare(v.numbers, []int64{2, 5, 10}) < 0
+}
+
 // oldRunnerWait says why a job cannot run on a runner before 2.2, or nothing when it can.
 func oldRunnerWait(ctx context.Context, q *store.Q, p Project, j AgentJob) (string, error) {
 	readOnly, err := jobIsReadOnly(ctx, q, j)

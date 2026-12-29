@@ -562,3 +562,27 @@ func (m *Manager) lsRemoteHeads(ctx context.Context, syncDir string, u *url.URL,
 	}
 	return res, nil
 }
+
+func (m *Manager) lsRemoteRefs(ctx context.Context, syncDir string, u *url.URL, allowHTTP bool, token string, refs ...string) (map[string]string, error) {
+	args := append([]string{"ls-remote", "--", u.String()}, refs...)
+	out, _, err := m.gitRun(ctx, gitOpts{
+		gitDir:     syncDir,
+		allowHTTPS: true,
+		allowHTTP:  allowHTTP,
+		credURL:    u,
+		token:      token,
+		timeout:    networkGitTimeout,
+		emptyHome:  m.emptyHome,
+	}, args...)
+	if err != nil {
+		return nil, err
+	}
+	res := make(map[string]string, len(refs))
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && isHexOID(fields[0]) {
+			res[fields[1]] = fields[0]
+		}
+	}
+	return res, nil
+}

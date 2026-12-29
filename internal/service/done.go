@@ -88,7 +88,7 @@ func (s *Service) meetDone(ctx context.Context, q *store.Q, a Actor, p Project, 
 // none is no way around those here. What a person finished is free, and so are finished
 // work from an import and a duplicate, whose work goes on in another issue.
 func finishedGaps(ctx context.Context, q *store.Q, a Actor, p Project, before, is Issue) (StandardGaps, error) {
-	if a.KeyID == "" || is.ResolvedAt == nil || is.DeletedAt != nil {
+	if !a.byProgram() || is.ResolvedAt == nil || is.DeletedAt != nil {
 		return nil, nil
 	}
 	var by struct {
@@ -97,18 +97,20 @@ func finishedGaps(ctx context.Context, q *store.Q, a Actor, p Project, before, i
 		Key       string `db:"api_key_id"`
 		Via       string `db:"via"`
 		Duplicate bool   `db:"duplicate"`
+		Rule      bool   `db:"by_rule"`
 	}
 	err := q.Get(ctx, &by, `SELECT COALESCE(e.actor_id, '') AS id, COALESCE(u.kind, '') AS kind, COALESCE(e.api_key_id, '') AS api_key_id, e.via,
-			EXISTS (SELECT 1 FROM issue_links l WHERE l.source_id = e.issue_id AND l.resolved_at = ?) AS duplicate
+			EXISTS (SELECT 1 FROM issue_links l WHERE l.source_id = e.issue_id AND l.resolved_at = ?) AS duplicate,
+			EXISTS (SELECT 1 FROM automation_events ae WHERE ae.event_id = e.id) AS by_rule
 		FROM events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.issue_id = ? AND e.kind = 'issue.resolved' ORDER BY e.id DESC LIMIT 1`, before.ResolvedAt, is.ID)
 	if store.NotFound(err) {
 		return nil, nil
 	}
-	person := by.ID != "" && by.Kind != "agent" && by.Key == ""
+	person := by.ID != "" && by.Kind != "agent" && by.Key == "" && !by.Rule
 	if err != nil || person || by.Duplicate || by.Via == "import" {
 		return nil, err
 	}
-	return doneGaps(ctx, q, newRuleBook(q, false), Actor{UserID: by.ID, Kind: by.Kind, KeyID: a.KeyID}, p, before, is)
+	return doneGaps(ctx, q, newRuleBook(q, false), Actor{UserID: by.ID, Kind: by.Kind, KeyID: a.KeyID, rule: a.rule}, p, before, is)
 }
 
 // keepOriginals refuses to let a key delete issues in which the work of a duplicate goes
@@ -195,11 +197,12 @@ type heldType struct {
 // finishes issues when code is merged, and nobody looked at the type then.
 func typesOf(ctx context.Context, q *store.Q, a Actor, before, is Issue) ([]heldType, error) {
 	types := []heldType{{is.TypeID, is.ProjectID}}
-	if before.ID == "" || a.UserID != "" && a.KeyID == "" {
+	if before.ID == "" || a.UserID != "" && !a.byProgram() {
 		return types, nil
 	}
 	var old []heldType
-	if err := q.Select(ctx, &old, `SELECT t.id, t.project_id FROM issue_types t WHERE t.id IN (SELECT e.old_value FROM events e WHERE e.issue_id = ? AND e.field = 'type_id' AND e.api_key_id IS NOT NULL)
+	if err := q.Select(ctx, &old, `SELECT t.id, t.project_id FROM issue_types t WHERE t.id IN (SELECT e.old_value FROM events e WHERE e.issue_id = ? AND e.field = 'type_id' 
+			AND (e.api_key_id IS NOT NULL OR EXISTS (SELECT 1 FROM automation_events ae WHERE ae.event_id = e.id)))
 		OR t.id IN (SELECT k.type_id FROM issue_keys k WHERE k.issue_id = ?) ORDER BY t.id`, is.ID, is.ID); err != nil {
 		return nil, err
 	}
@@ -292,6 +295,10 @@ const (
 // merged or an issue is closed elsewhere; nobody here looked at it then, so work of an agent
 // waits.
 func otherGap(ctx context.Context, q *store.Q, a Actor, before, is Issue) (string, error) {
+	if a.rule != nil {
+		// Like Kura itself, a rule did not look at the work, whoever wrote it.
+		a.UserID = ""
+	}
 	if a.Kind != "agent" && a.UserID != "" {
 		return "", nil
 	}

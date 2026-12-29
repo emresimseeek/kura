@@ -330,6 +330,11 @@ func (w *world) everyTool(t *testing.T, way string) {
 	m.use(t, "save_filter", obj{"project": key, "name": "Low", "query": obj{"priority": "low"}})
 	same(t, "filters", pluck(objects(m.use(t, "list_filters", obj{"project": key})["filters"]), "name"), []string{"Low"})
 	same(t, "tasks of the filter", num(m.use(t, "list_tasks", obj{"filter": "Low"}), "total"), 2)
+	rule := obj{"name": "Low ones", "enabled": true, "trigger": obj{"on": "issue.changed", "field": "status_id", "to": []any{"Done"}}, "condition": obj{"label": label}, "actions": []any{obj{"do": "comment", "text": "{{key}} is done"}}}
+	same(t, "a trial of a rule", num(m.use(t, "save_automation", obj{"project": key, "rule": rule, "try": true}), "runs"), 0)
+	same(t, "condition of a rule", m.use(t, "save_automation", obj{"project": key, "rule": rule})["condition"], obj{"label_id": labelID})
+	same(t, "rules", pluck(objects(m.use(t, "list_automations", obj{"project": key})["automations"]), "name"), []string{"Low ones"})
+	m.refused(t, "invalid", "save_automation", obj{"project": key, "automation": "Low ones", "rule": obj{"colour": "red"}})
 	badKey := m.refused(t, "invalid", "save_filter", obj{"project": key, "name": "Bad", "query": obj{"bogus": "x"}})
 	for _, want := range []string{"label_id", "field.<id>", "aliases:", "label"} {
 		if !strings.Contains(badKey, want) {

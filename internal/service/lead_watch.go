@@ -1668,7 +1668,7 @@ func loadLeadWaitingItems(ctx context.Context, q *store.Q, p Project, leaderAgen
 		f.add("i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
 		f.add("st.category <> 'backlog'")
 		f.add("j.wait_cause = ''")
-		f.add("j.detail NOT IN (?, ?, ?, ?, ?, ?, ?, ?)", waitBlocker, waitBacklog, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner)
+		f.add("j.detail NOT IN (?, ?, ?, ?, ?, ?, ?, ?, ?)", waitBlocker, waitBacklog, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner)
 		f.add("COALESCE(i.agent_state, '') NOT IN ('needs_approval', 'stopped', 'waiting')")
 		f.add("NOT EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds)")
 		f.add("NOT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL)")

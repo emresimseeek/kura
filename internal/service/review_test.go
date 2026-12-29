@@ -862,6 +862,239 @@ func TestReviewLimitRaiseResolvesLeadStuckAndResetsMoveEvent(t *testing.T) {
 	})
 }
 
+func TestReviewForeignBranchForkAndUnavailableCommit(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+
+		reviewer := e.runnerAgent(e.owner, "ReviewerBot")
+		must(e.SetAgentSetup(ctx, e.owner, reviewer.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewerID: &reviewer.UserID, AgentsLeadWatch: ptr(false),
+		}))(t)
+
+		repoA := fake.NewRepo("nova-works/rocket", true)
+		repoB := fake.NewRepo("nova-works/other", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repoA, repoB)
+		accountID, repoAID, _ := e.connected(app, instID, repoA)
+		repoBID, prLinkBID := store.NewID(), store.NewID()
+		nowMs := fake.Now().UnixMilli()
+		e.sql(`INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at) VALUES (?, ?, ?, ?, ?, 'main', ?, ?)`,
+			repoBID, e.ws.ID, accountID, repoB.ID(), repoB.Name(), nowMs, nowMs)
+		e.sql(`INSERT INTO project_repos (id, project_id, repo_id, follows_releases, enabled_at, created_at) VALUES (?, ?, ?, FALSE, ?, ?)`,
+			prLinkBID, e.p.ID, repoBID, nowMs, nowMs)
+
+		pollAtVersion := func(ver string) RunnerPollOutput {
+			t.Helper()
+			return must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+				Instance: "inst-1", Version: ver, Platform: "darwin/arm64",
+				Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+				Free:     2,
+			}))(t)
+		}
+		reviewStatus := e.p.status("In Review")
+		finishAuthorAndMoveToReview := func(isID string) {
+			t.Helper()
+			aj := f.handoffOne("inst-1")
+			e.ok(e.RunnerEnd(ctx, f.ra, aj.ID, RunnerEndInput{Attempt: aj.Attempt, Outcome: "done"}))
+			must(e.UpdateIssue(ctx, Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: "k-move-" + isID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}, isID, IssueInput{StatusID: &reviewStatus}))(t)
+		}
+
+		// 1. Linked, open, non-fork PR on a branch Kura did not create.
+		isExt := e.issue("External branch PR", IssueInput{AssigneeID: &f.bot.UserID, RepoID: &repoAID})
+		prExt := repoA.Open(githubtest.Pull{
+			Title:  isExt.Key + " external branch change",
+			Branch: "automations",
+			Base:   "main",
+		})
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		var hExt string
+		e.ok(e.DB.Q().Get(ctx, &hExt, `SELECT head FROM git_changes WHERE repo_id = ? AND number = ?`, repoAID, prExt))
+		if hExt == "" {
+			t.Fatal("expected git_changes.head for external PR")
+		}
+		finishAuthorAndMoveToReview(isExt.ID)
+
+		var revJobExtID, queuedBranch string
+		e.ok(e.DB.Q().Get(ctx, &revJobExtID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND reason = ?`, isExt.ID, jobReasonReview))
+		e.ok(e.DB.Q().Get(ctx, &queuedBranch, `SELECT branch FROM agent_jobs WHERE id = ?`, revJobExtID))
+		if queuedBranch != "" {
+			t.Fatalf("expected queued review job branch='' before handoff, got %q", queuedBranch)
+		}
+
+		// Older runners wait instead of reviewing the wrong branch (2.5.10 is newer than 2.5.9).
+		if pOld := pollAtVersion("2.5.9"); len(pOld.Jobs) != 0 {
+			t.Fatalf("expected 2.5.9 runner not to receive foreign-branch review job, got %+v", pOld.Jobs)
+		}
+		if got := must(e.Job(ctx, e.owner, revJobExtID))(t); got.Detail != waitReviewCommitRunner {
+			t.Fatalf("expected waitReviewCommitRunner detail %q, got %q", waitReviewCommitRunner, got.Detail)
+		}
+
+		// 2.5.10 runner receives exact review commit and branch while keeping Kura branch and read-only rights.
+		pNew := pollAtVersion("2.5.10")
+		if len(pNew.Jobs) != 1 {
+			t.Fatalf("expected 1 review job on 2.5.10 runner, got %d", len(pNew.Jobs))
+		}
+		rjExt := pNew.Jobs[0]
+		if rjExt.Reason != jobReasonReview || !rjExt.Project.ReadOnly || rjExt.Project.Rights != rightsLocal {
+			t.Fatalf("unexpected review job flags: reason=%q read_only=%v rights=%q", rjExt.Reason, rjExt.Project.ReadOnly, rjExt.Project.Rights)
+		}
+		if rjExt.Repo == nil || rjExt.Repo.ReviewBranch != "automations" || rjExt.Repo.ReviewPRNumber != prExt || rjExt.Repo.ReviewHeadSHA != hExt {
+			t.Fatalf("unexpected review repo fields: %+v (want branch=automations pr=%d head=%s)", rjExt.Repo, prExt, hExt)
+		}
+		if rjExt.Repo.Branch == "automations" {
+			t.Fatalf("review job must keep Kura branch name, got %q", rjExt.Repo.Branch)
+		}
+		var jobBranch, jobHead, jobKeyID string
+		e.ok(e.DB.Q().Get(ctx, &jobBranch, `SELECT branch FROM agent_jobs WHERE id = ?`, rjExt.ID))
+		e.ok(e.DB.Q().Get(ctx, &jobHead, `SELECT head_sha FROM agent_jobs WHERE id = ?`, rjExt.ID))
+		e.ok(e.DB.Q().Get(ctx, &jobKeyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, rjExt.ID))
+		if jobBranch == "automations" || jobBranch != rjExt.Repo.Branch || jobHead != hExt {
+			t.Fatalf("expected agent_jobs branch=%q head_sha=%s, got branch=%q head_sha=%q", rjExt.Repo.Branch, hExt, jobBranch, jobHead)
+		}
+		if ok, err := isValidIssueBranch(ctx, e.DB.Q(), isExt.ID, repoAID, "main", "automations"); err != nil || ok {
+			t.Fatalf("external PR branch must not become a Kura-owned branch: ok=%v err=%v", ok, err)
+		}
+		e.refused(skip(e.RunnerGitToken(ctx, f.ra, rjExt.ID, RunnerGitTokenInput{Attempt: rjExt.Attempt, For: "push"})), "forbidden")
+		e.refused(skip(e.RunnerPullRequest(ctx, f.ra, rjExt.ID, RunnerPullRequestInput{Attempt: rjExt.Attempt, Branch: "automations", Head: hExt, Title: "no"})), "forbidden")
+
+		// When the runner cannot fetch that commit, no verdict can be given and the issue says why.
+		failDetail := "could not fetch review commit: commit " + hExt[:7] + " could not be fetched from nova-works/rocket"
+		e.ok(e.RunnerEnd(ctx, f.ra, rjExt.ID, RunnerEndInput{Attempt: rjExt.Attempt, Outcome: "failed", Detail: failDetail}))
+		revActor := Actor{UserID: reviewer.UserID, Kind: "agent", KeyID: jobKeyID, JobID: rjExt.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		e.refused(skip(e.ReviewIssue(ctx, revActor, isExt.ID, ReviewInput{Verdict: "ok"})), "forbidden")
+		if n := e.count(`SELECT COUNT(*) FROM issue_reviews WHERE issue_id = ?`, isExt.ID); n != 0 {
+			t.Fatalf("expected no verdict recorded when fetch failed, got %d", n)
+		}
+		if got := must(e.Job(ctx, e.owner, rjExt.ID))(t); got.Detail != failDetail {
+			t.Fatalf("expected failure detail %q on review job, got %q", failDetail, got.Detail)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.job_failed' AND new_value = ?`, isExt.ID, rjExt.ID); n != 1 {
+			t.Fatalf("expected 1 agent.job_failed event on issue, got %d", n)
+		}
+
+		// An "ok" verdict for an external branch in repoA is stored with exact head hExtOK.
+		isExtOK := e.issue("External branch PR ok", IssueInput{AssigneeID: &f.bot.UserID, RepoID: &repoAID})
+		prExtOK := repoA.Open(githubtest.Pull{
+			Title:  isExtOK.Key + " external branch approval",
+			Branch: "automations-ok",
+			Base:   "main",
+		})
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		var hExtOK string
+		e.ok(e.DB.Q().Get(ctx, &hExtOK, `SELECT head FROM git_changes WHERE repo_id = ? AND number = ?`, repoAID, prExtOK))
+		if hExtOK == "" {
+			t.Fatal("expected git_changes.head for external approval PR")
+		}
+		finishAuthorAndMoveToReview(isExtOK.ID)
+		pExtOK := pollAtVersion("2.5.10")
+		if len(pExtOK.Jobs) != 1 {
+			t.Fatalf("expected 1 review job for external approval PR, got %d", len(pExtOK.Jobs))
+		}
+		rjExtOK := pExtOK.Jobs[0]
+		if rjExtOK.Repo == nil || rjExtOK.Repo.ReviewBranch != "automations-ok" || rjExtOK.Repo.ReviewPRNumber != prExtOK || rjExtOK.Repo.ReviewHeadSHA != hExtOK {
+			t.Fatalf("unexpected review repo fields for external approval: %+v", rjExtOK.Repo)
+		}
+		var extOKKeyID string
+		e.ok(e.DB.Q().Get(ctx, &extOKKeyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, rjExtOK.ID))
+		extOKActor := Actor{UserID: reviewer.UserID, Kind: "agent", KeyID: extOKKeyID, JobID: rjExtOK.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		revExtOK := must(e.ReviewIssue(ctx, extOKActor, isExtOK.ID, ReviewInput{Verdict: "ok"}))(t)
+		if revExtOK.HeadSHA != hExtOK || revExtOK.Stale {
+			t.Fatalf("expected fresh ok review on %s, got %+v", hExtOK, revExtOK)
+		}
+		var storedExtOKHead string
+		e.ok(e.DB.Q().Get(ctx, &storedExtOKHead, `SELECT head_sha FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, isExtOK.ID))
+		if storedExtOKHead != hExtOK {
+			t.Fatalf("expected issue_reviews.head_sha=%s, got %q", hExtOK, storedExtOKHead)
+		}
+		if approved, err := hasApprovedReview(ctx, e.DB.Q(), isExtOK.ID, hExtOK, ""); err != nil || !approved {
+			t.Fatalf("expected hasApprovedReview true for %s, got approved=%v err=%v", hExtOK, approved, err)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjExtOK.ID, RunnerEndInput{Attempt: rjExtOK.Attempt, Outcome: "done"}))
+
+		// 2. Pull request from a fork stays excluded.
+		isFork := e.issue("Fork PR", IssueInput{AssigneeID: &f.bot.UserID, RepoID: &repoAID})
+		repoA.Open(githubtest.Pull{
+			Title:  isFork.Key + " fork change",
+			Branch: "ext-fork",
+			Base:   "main",
+			Fork:   true,
+		})
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		finishAuthorAndMoveToReview(isFork.ID)
+		pFork := pollAtVersion("2.5.10")
+		if len(pFork.Jobs) != 1 {
+			t.Fatalf("expected 1 review job for fork issue, got %d", len(pFork.Jobs))
+		}
+		rjFork := pFork.Jobs[0]
+		if rjFork.Repo == nil || rjFork.Repo.ReviewHeadSHA != "" || rjFork.Repo.ReviewBranch != "" || rjFork.Repo.ReviewPRNumber != 0 {
+			t.Fatalf("fork PR must not set review commit fields, got %+v", rjFork.Repo)
+		}
+		var forkHead string
+		e.ok(e.DB.Q().Get(ctx, &forkHead, `SELECT head_sha FROM agent_jobs WHERE id = ?`, rjFork.ID))
+		if forkHead != "" {
+			t.Fatalf("fork PR must not pin head_sha, got %q", forkHead)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjFork.ID, RunnerEndInput{Attempt: rjFork.Attempt, Outcome: "done"}))
+
+		// 3. Open non-fork PR in another repository does not attach to a review of repoA.
+		isOther := e.issue("Other repo PR", IssueInput{AssigneeID: &f.bot.UserID, RepoID: &repoAID})
+		prOtherB := repoB.Open(githubtest.Pull{
+			Title:  isOther.Key + " other repo change",
+			Branch: "automations-b",
+			Base:   "main",
+		})
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		var hOtherB string
+		e.ok(e.DB.Q().Get(ctx, &hOtherB, `SELECT head FROM git_changes WHERE repo_id = ? AND number = ?`, repoBID, prOtherB))
+		if hOtherB == "" {
+			t.Fatal("expected git_changes.head for other-repo PR")
+		}
+		finishAuthorAndMoveToReview(isOther.ID)
+		pOther := pollAtVersion("2.5.10")
+		if len(pOther.Jobs) != 1 {
+			t.Fatalf("expected 1 review job for other-repo issue, got %d", len(pOther.Jobs))
+		}
+		rjOther := pOther.Jobs[0]
+		if rjOther.Repo == nil || rjOther.Repo.Name != "nova-works/rocket" {
+			t.Fatalf("expected review job on repoA, got %+v", rjOther.Repo)
+		}
+		if rjOther.Repo.ReviewHeadSHA != "" || rjOther.Repo.ReviewBranch != "" || rjOther.Repo.ReviewPRNumber != 0 {
+			t.Fatalf("PR from another repo must not set review commit fields, got %+v", rjOther.Repo)
+		}
+		var otherHead, otherKeyID string
+		e.ok(e.DB.Q().Get(ctx, &otherHead, `SELECT head_sha FROM agent_jobs WHERE id = ?`, rjOther.ID))
+		e.ok(e.DB.Q().Get(ctx, &otherKeyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, rjOther.ID))
+		if otherHead != "" {
+			t.Fatalf("PR from another repo must not pin head_sha, got %q", otherHead)
+		}
+		otherActor := Actor{UserID: reviewer.UserID, Kind: "agent", KeyID: otherKeyID, JobID: rjOther.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		revOther := must(e.ReviewIssue(ctx, otherActor, isOther.ID, ReviewInput{Verdict: "ok"}))(t)
+		if revOther.HeadSHA == hOtherB || revOther.HeadSHA != "" || !revOther.Stale {
+			t.Fatalf("review job without pinned head must not store repoB head %s, got %+v", hOtherB, revOther)
+		}
+		var storedOtherHead string
+		e.ok(e.DB.Q().Get(ctx, &storedOtherHead, `SELECT head_sha FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, isOther.ID))
+		if storedOtherHead == hOtherB || storedOtherHead != "" {
+			t.Fatalf("expected issue_reviews.head_sha empty (not %s), got %q", hOtherB, storedOtherHead)
+		}
+		if approved, err := hasApprovedReview(ctx, e.DB.Q(), isOther.ID, hOtherB, ""); err != nil || approved {
+			t.Fatalf("expected hasApprovedReview false for repoB head %s, got approved=%v err=%v", hOtherB, approved, err)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjOther.ID, RunnerEndInput{Attempt: rjOther.Attempt, Outcome: "done"}))
+	})
+}
+
 func TestReviewChangesLeavesForeignBranchEmpty(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

@@ -755,4 +755,106 @@ export const details: Record<string, string> = {
   "workflow is not valid": "workflow geçerli değil",
   "artifact name is not valid": "artifact adı geçerli değil",
   "artifact name is required": "artifact adı gerekli",
+  "Whoever it acted for is gone. Somebody else can switch it on and lend it their rights":
+    "Adına çalıştığı kişi artık yok. Başka biri açarsa onun yetkileriyle çalışır",
+  "The API key with which it was written is not valid any more":
+    "Yazıldığı API key artık geçerli değil",
+  "The account of whoever it acted for is disabled": "Adına çalıştığı hesap kapatılmış",
+  "Whoever it acts for may not write in the project any more":
+    "Adına çalıştığı kişinin ya da agent'ın projede yazma yetkisi kalmamış",
+  "Its schedule has no next day": "Takviminde sonraki bir gün yok",
+  "Its condition does not work any more: {x}": "Koşulu artık çalışmıyor: {x}",
+  "It ran more than {n} times within an hour. Look whether it starts itself, or raise max_per_hour":
+    "Bir saat içinde {n} defadan fazla çalıştı. Kendini başlatıp başlatmadığına bak ya da sınırı yükselt",
+  "{n} runs in a row failed, the last one with: {x}":
+    "Art arda {n} çalışma başarısız oldu, sonuncusu: {x}",
+  "The owner of the agent has paused it": "Agent'ı sahibi duraklatmış",
+  "The rule was switched off before it began": "Çalışma başlamadan otomasyon kapatıldı",
+  "The issue does not match the condition": "Issue koşula uymuyor",
+  "The issue is not overdue any more": "Issue artık gecikmiş değil",
+  "The trigger of the rule was changed before it began":
+    "Başlamadan önce kuralın tetikleyicisi değişti",
+  "Rules and the agents they start followed each other {n} times. The chain ends here":
+    "Otomasyonlar ve başlattıkları agent'lar {n} kez birbirini izledi. Zincir burada bitiyor",
+  "Kura had a problem of its own": "Kura'nın kendi içinde bir sorun oldu",
+  "Action {n}: {x}": "{n}. işlem: {x}",
+  "The rule started an agent {n} times within a day, which is the most":
+    "Otomasyon bir günde {n} kez agent başlattı, en fazla bu kadar olabilir",
+  "Nothing to change": "Değişecek bir şey yok",
+  Changed: "Değiştirildi",
+  Commented: "Yorum yazıldı",
+  "Created {x}. {y}": "{x} oluşturuldu. {y}",
+  "Created {x}": "{x} oluşturuldu",
+  "Linked already": "Zaten bağlı",
+  Linked: "Bağlandı",
+  "Nobody to tell": "Haber verilecek kimse yok",
+  "Told {n}": "{n} kişiye haber verildi",
+  "The agent starts": "Agent başlıyor",
+  "The agent waits for the approval of its owner": "Agent, sahibinin onayını bekliyor",
+  "The agent is paused by its owner": "Agent'ı sahibi duraklatmış",
+  "The agent was woken too often here and does not start":
+    "Agent bu issue'da çok sık uyandırıldı, başlamıyor",
+  "The agent has it, but has no runner that starts it":
+    "Issue agent'ta, ama onu başlatacak bir runner yok",
+  "The issue is finished, so no agent starts": "Issue bitmiş, agent başlamıyor",
+  "No agent has the issue": "Issue bir agent'ta değil",
+  "Somebody stopped the agent on this issue, or has yet to approve it":
+    "Agent bu issue'da durdurulmuş ya da hâlâ onay bekliyor",
+  "The agent is at work on it already": "Agent zaten üzerinde çalışıyor",
+  "This is what the schedule would find now": "Takvimin şu an bulacağı issue'lar bunlar",
+  "These became overdue in the last days and are open now":
+    "Son günlerde tarihi geçen ve hâlâ açık olanlar bunlar",
+  "The history does not keep when checks of a pull request became red, so this cannot be counted. The rule itself is fine":
+    "Bir pull request'in check'lerinin ne zaman kırmızı olduğu geçmişte tutulmuyor, bu yüzden sayılamıyor. Otomasyonun kendisinde sorun yok",
+  "A project can have at most {n} automations. Change or delete one that is off":
+    "Bir projede en fazla {n} otomasyon olabilir. Kapalı olanlardan birini değiştir ya da sil",
+  "A rule has 1 to {n} actions": "Bir otomasyonda 1 ile {n} arasında işlem olur",
+  "max_per_hour is 1 to {n}": "Saatlik sınır 1 ile {n} arasında olmalı",
+  "{x} is no {y} of this project": "{x}, bu projede bir {y} değil",
+  "The condition is too long": "Koşul çok uzun",
+  "A rule starts at most one agent": "Bir otomasyon en fazla bir agent başlatır",
+  "every is a number and d, w, m or y, such as 1d, 2w or 1w:mon,thu":
+    "Tekrar, bir sayı ile d, w, m ya da y olmalı; örneğin 1d, 2w ya da 1w:mon,thu",
+  "There is no issue to act on: a schedule needs a condition that finds some, and a release has none. Use create_issue or notify":
+    "Üzerinde çalışılacak bir issue yok: takvim için issue bulan bir koşul gerekir, sürümün ise issue'su yoktur. Issue oluştur ya da haber ver",
+  "A release has no issue to which a condition could apply":
+    "Sürümün, koşulun uygulanacağı bir issue'su yok",
+  "There is no issue whose {{key}} or {{title}} could be filled in":
+    "{{key}} ya da {{title}} yerine yazılacak bir issue yok",
+  "{{title}} works in the title only. {{key}} shows the issue in a text":
+    "{{title}} yalnızca başlıkta çalışır. Metinde issue'yu {{key}} gösterir",
+  "set needs something to set": "Değiştirilecek en az bir alan seç",
+  "comment needs text": "Yorum için metin gerekli",
+  "create_issue needs a title": "Yeni issue için başlık gerekli",
+  "notify needs text and to": "Haber vermek için metin ve en az bir kişi gerekli",
+  "start_agent needs agent_id: an agent of the project, or assignee": "Başlatılacak agent'ı seç",
+  "Use start_agent to give the issue to an agent":
+    "Issue'yu bir agent'a vermek için agent başlatma işlemini kullan",
+  "A rule links issues of its own project only":
+    "Otomasyon yalnızca kendi projesindeki issue'ları bağlar",
+  "due_in_days is 0 to 3650": "Bitiş için gün sayısı 0 ile 3650 arasında olmalı",
+  "A trial needs the ID of a rule, or trigger and actions":
+    "Deneme için kayıtlı bir otomasyon ya da olay ile işlemler gerekli",
+  "A rule needs name, trigger and actions": "Otomasyon için ad, olay ve işlemler gerekli",
+  "{x} is no {y} of this project. There are: {z}": "{x}, bu projede bir {y} değil. Olanlar: {z}",
+  "Several have the name {x}. Give the ID of the {y}":
+    "{x} adında birden fazla var. {y} için ID ver",
+  "by is people or agents": "by, people ya da agents olmalı",
+  "by is for changes of issues and comments only":
+    "Kimin değiştirdiği yalnızca issue değişiklikleri ve yorumlar için seçilebilir",
+  "field, from and to are for issue.changed only":
+    "field, from ve to yalnızca issue.changed için kullanılır",
+  "every, time and date are for schedule only":
+    "every, time ve date yalnızca schedule için kullanılır",
+  "from and to need a field": "Eski ve yeni değer için bir alan seç",
+  "from and to have at most {n} values": "Eski ve yeni değerde en fazla {n} değer olabilir",
+  "The history does not compare values of {x}": "{x} alanının değerleri geçmişte karşılaştırılmaz",
+  "time must be like 09:00": "Saat 09:00 gibi olmalı",
+  "The condition does not know {x}. It takes the names of the issue list, such as status_id, category, type_id, priority, label_id, assignee_id or q":
+    "Koşul {x} adını tanımıyor. Issue listesindeki adlar kullanılır; örneğin status_id, category, type_id, priority, label_id, assignee_id ya da q",
+  "kind is blocks, blocked_by, relates, duplicates or duplicated_by":
+    "kind; blocks, blocked_by, relates, duplicates ya da duplicated_by olmalı",
+  "notify reaches at most {n}": "En fazla {n} kişiye haber verilebilir",
+  "{x} is no agent": "{x} bir agent değil",
+  "every has no next day": "Tekrarın sonraki bir günü yok",
 };

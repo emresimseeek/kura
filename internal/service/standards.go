@@ -773,7 +773,7 @@ func meetStandard(ctx context.Context, q *store.Q, a Actor, before Issue, is *Is
 		return err
 	}
 	is.StandardMissing = now.issue(is)
-	if len(is.StandardMissing) == 0 && (a.KeyID == "" || (is.StartDate != nil && is.DueDate != nil)) {
+	if len(is.StandardMissing) == 0 && (!a.byProgram() || (is.StartDate != nil && is.DueDate != nil)) {
 		return nil
 	}
 	category, err := statusCategory(ctx, q, is.StatusID)

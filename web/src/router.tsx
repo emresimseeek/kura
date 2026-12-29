@@ -82,6 +82,7 @@ import {
   ProfileScreenSkeleton,
   ProjectAccessScreenSkeleton,
   ProjectAgentsScreenSkeleton,
+  ProjectAutomationsScreenSkeleton,
   ProjectCodeScreenSkeleton,
   ProjectErrorSourcesScreenSkeleton,
   ProjectFieldsScreenSkeleton,
@@ -850,6 +851,15 @@ const projectTransitionsRoute = createRoute({
   ),
 });
 
+const projectAutomationsRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/automations",
+  ...screen(
+    ProjectAutomationsScreenSkeleton,
+    () => import("@/features/settings/routes/project-automations"),
+  ),
+});
+
 const projectFieldsRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/fields",
@@ -1034,6 +1044,7 @@ const routeTree = rootRoute.addChildren([
           projectAgentsRoute,
           projectWorkflowRoute,
           projectTransitionsRoute,
+          projectAutomationsRoute,
           projectFieldsRoute,
           projectStandardsRoute,
           projectIssueTemplatesRoute,

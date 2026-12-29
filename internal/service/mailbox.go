@@ -550,7 +550,7 @@ func isStandaloneQuestionEvent(e Event) bool {
 }
 
 func noMailEvent(e Event) bool {
-	return isStandaloneQuestionEvent(e) || isMailboxOnlyKind(e.Kind) || e.Field == "ask_back" || strings.HasPrefix(e.Kind, "agent.asked_back") || strings.HasPrefix(e.Kind, "release.tag_") || e.Kind == "agent.unpushed_after_merge" || e.Kind == "issue.merge_refused"
+	return isStandaloneQuestionEvent(e) || isMailboxOnlyKind(e.Kind) || e.Field == "ask_back" || strings.HasPrefix(e.Kind, "agent.asked_back") || strings.HasPrefix(e.Kind, "release.tag_") || strings.HasPrefix(e.Kind, "automation.") || e.Kind == "agent.unpushed_after_merge" || e.Kind == "issue.merge_refused"
 }
 
 func (s *Service) standaloneQuestionAudience(ctx context.Context, q *store.Q, questionID string) (map[string]bool, error) {

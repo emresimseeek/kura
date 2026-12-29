@@ -271,6 +271,7 @@ release `v1.4.0`, `to do` for the status `Todo`. An input may be called `project
 | Releases | `list_releases`, `get_release`, `save_release`, `publish_release` |
 | Wiki | `list_pages`, `get_page`, `create_page`, `update_page`, `move_page`, `list_page_versions`, `link_page_to_task`, `list_page_comments`, `create_page_comment` |
 | Finding | `search`, `list_filters`, `save_filter`, `list_activity`, `list_notifications`, `mark_notifications_read`, `list_conversations`, `watch`, `short_link`, `report_to_kura` |
+| Automations | `list_automations`, `save_automation` |
 | Files, trash, deleting | `get_file`, `prepare_upload`, `list_trash`, `restore_item`, `delete_item` |
 
 The tools follow the same permissions as the web app, and history shows that a
@@ -285,7 +286,7 @@ and [Review and merge tools](#review-and-merge-tools).
 - Tools whose name starts with `delete_` are only listed for keys with the
   `delete` scope. Tasks and pages go to the trash, where `restore_item` finds them;
   everything else is gone at once. `delete_item` deletes pages, sprints, releases, filters, page
-  templates, time entries and files.
+  templates, time entries, automations and files.
 - `update_project` changes the name, description, icon and `agents_lead_watch`, and `delete_label`
   removes a label from the whole workspace. Both need a key whose user manages the
   project or workspace. (`agents_release` and `agents_release_minutes` require a signed-in manager's browser session.)
@@ -772,6 +773,27 @@ review if there is one, and stop. People can go on without all this. They give a
 a key cannot.
 
 Kura holds back the status of a task. It cannot see whether a check really took place.
+
+### Let rules do what repeats
+
+An automation is a rule of one project: when something happens and the task matches a condition, Kura sets fields,
+comments, creates or links a task, tells somebody or starts an agent. Agents may write, try, change and switch on rules
+wherever they may write; no person has to approve them. `list_automations` shows the rules and says how one is written, and
+with a rule its last runs. `save_automation` with `try` tells what it would have done in the last 7 days.
+
+- Write a rule for what you or others do again and again in the same way, and look first whether there is one.
+- Try it, then switch it on with `enabled`. Read its runs later: each says what it did, or why it was skipped or failed.
+- A rule has the rights of whoever changed what it does or switched it on last. It cannot delete, merge, release or
+  change settings, and it does not get around what a project asks for before a task is done.
+- A rule may start an agent, also the one that wrote it, when its author may start that agent. Each rule starts at most 10 in
+  a day. Its comments and mentions wake nobody.
+- Rules do not start each other unless they have `after_rules`. What an agent does that a rule started does start rules, and
+  after 3 in a row the chain ends.
+- Kura switches a rule off after 5 failures in a row, after more runs in an hour than `max_per_hour`, or when whoever it acts
+  for lost access. `off_reason` says why and stands in their inbox. Repair the rule before you switch it on again.
+- A job on text from outside can neither read nor write rules.
+
+The complete list of triggers and actions is in [api.md](api.md#automations).
 
 ### A second reviewer
 

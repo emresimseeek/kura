@@ -211,6 +211,7 @@ func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey, 
 	}
 	t.standards()
 	t.filters()
+	t.automations()
 	t.items()
 	t.uploads()
 	t.team()

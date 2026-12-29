@@ -1658,13 +1658,14 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 				is.ResolvedAt = in.TakesBack.ResolvedAt
 			}
 		}
-		if category == inProgress && !isNew && a.KeyID != "" && deref(in.DueDate) != "" {
+		if category == inProgress && !isNew && a.byProgram() && deref(in.DueDate) != "" {
 			if err := s.canBeKept(ctx, q, a, was, *in.DueDate); err != nil {
 				return err
 			}
 		}
 		// Work that an agent starts is its own, so that others see who has it.
-		if category == inProgress && a.Kind == "agent" && a.Via != "import" && is.AssigneeID == nil && in.AssigneeID == nil {
+		// A rule of an agent does no work. It gives an issue to one only where starts are counted.
+		if category == inProgress && a.Kind == "agent" && a.rule == nil && a.Via != "import" && is.AssigneeID == nil && in.AssigneeID == nil {
 			is.AssigneeID = &a.UserID
 		}
 	}
@@ -2468,7 +2469,11 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		if err := s.childFinished(ctx, q, a, p, *is); err != nil {
 			return err
 		}
-		return s.notifyParentTeamAgent(ctx, q, p, *is, "child_done", "")
+		told, err := s.notifyParentTeamAgentSent(ctx, q, p, *is, "child_done", "")
+		if err != nil || !told {
+			return err
+		}
+		return s.ruleStarted(ctx, q, a.withRule(ctx), *is.ParentID, false)
 	}
 	return nil
 }
@@ -3332,7 +3337,7 @@ func (s *Service) agentWorked(ctx context.Context, q *store.Q, a Actor, is *Issu
 		}
 		return s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobCanceled, "The issue was resolved")
 	}
-	if a.Kind == "agent" && a.UserID == deref(is.AssigneeID) && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
+	if a.Kind == "agent" && a.rule == nil && a.UserID == deref(is.AssigneeID) && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
 		return agentAlive(ctx, q, a, is)
 	}
 	return nil

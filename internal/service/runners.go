@@ -821,10 +821,42 @@ type RunnerJobRepo struct {
 	DefaultBranch   string   `json:"default_branch"`
 	BaseBranch      string   `json:"base_branch,omitempty"`
 	Branch          string   `json:"branch"`
+	ReviewBranch    string   `json:"review_branch,omitempty"`
+	ReviewPRNumber  int64    `json:"review_pr_number,omitempty"`
+	ReviewHeadSHA   string   `json:"review_head_sha,omitempty"`
 	MergeDefault    bool     `json:"merge_default"`
 	Private         *bool    `json:"private,omitempty"`
 	ExpectNewBranch bool     `json:"expect_new_branch,omitempty"`
 	PushedHeadSHAs  []string `json:"pushed_head_shas,omitempty"`
+}
+
+type reviewPullTarget struct {
+	Number int64  `db:"number"`
+	Branch string `db:"branch"`
+	Head   string `db:"head"`
+}
+
+func reviewPullForRepo(ctx context.Context, q *store.Q, issueID, repoID string) (reviewPullTarget, bool, error) {
+	if issueID == "" || repoID == "" {
+		return reviewPullTarget{}, false, nil
+	}
+	var pr reviewPullTarget
+	err := q.Get(ctx, &pr, `SELECT gc.number, gc.branch, gc.head
+		FROM git_change_issues ci JOIN git_changes gc ON gc.id = ci.change_id
+		WHERE ci.issue_id = ? AND NOT ci.removed AND NOT gc.fork AND gc.state IN ('open', 'draft')
+		  AND gc.repo_id = ? AND gc.number IS NOT NULL AND gc.head IS NOT NULL AND gc.head <> ''
+		ORDER BY gc.changed_at DESC, gc.id DESC LIMIT 1`, issueID, repoID)
+	if store.NotFound(err) {
+		return reviewPullTarget{}, false, nil
+	}
+	if err != nil {
+		return reviewPullTarget{}, false, err
+	}
+	pr.Head = strings.ToLower(strings.TrimSpace(pr.Head))
+	if !github.CommitID.MatchString(pr.Head) {
+		return reviewPullTarget{}, false, nil
+	}
+	return pr, true, nil
 }
 
 type RunnerJob struct {
@@ -3684,8 +3716,8 @@ func (s *Service) reconcileJobWith(ctx context.Context, ra RunnerActor, seq int6
 					if inst == "" {
 						inst = callerInst
 					}
-					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, first_started_at = COALESCE(first_started_at, ?), instance = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-						now, now, inst, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner,
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, first_started_at = COALESCE(first_started_at, ?), instance = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+						now, now, inst, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
 						waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 						return err
 					}
@@ -4036,6 +4068,8 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			chosenBranch string
 			issueK       string
 			stackInfo    *stackBase
+			reviewPR     reviewPullTarget
+			hasReviewPR  bool
 		)
 		if !isTalk {
 			issueK = issueKey(p.Key, is.Number)
@@ -4093,6 +4127,34 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 					return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, p.ID, "job.changed", nil)
 				}
 				return nil
+			}
+			if repo != nil && j.Reason == jobReasonReview {
+				reviewPR, hasReviewPR, err = reviewPullForRepo(ctx, q, is.ID, chosenRepoID)
+				if err != nil {
+					return err
+				}
+				if hasReviewPR {
+					if reviewPR.Branch != chosenBranch && lacksReviewCommit(runnerObj.Version) {
+						if j.HandedAt != nil {
+							if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+								return err
+							}
+						}
+						if j.Detail != waitReviewCommitRunner || j.WaitCause != "" || j.HandedAt != nil || deref(j.RepoID) != chosenRepoID || j.Branch != chosenBranch {
+							if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ?, detail = ?, wait_cause = '', instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`,
+								optional(chosenRepoID), chosenBranch, waitReviewCommitRunner, j.ID); err != nil {
+								return err
+							}
+							return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, p.ID, "job.changed", nil)
+						}
+						return nil
+					}
+					repo.ReviewHeadSHA = reviewPR.Head
+					repo.ReviewPRNumber = reviewPR.Number
+					if reviewPR.Branch != "" && reviewPR.Branch != repo.DefaultBranch {
+						repo.ReviewBranch = reviewPR.Branch
+					}
+				}
 			}
 			if repo != nil && p.AgentsRights != rightsLocal && !readOnly {
 				if missing, _, err := s.repoMissingWritePerms(ctx, q, chosenRepoID, p.AgentsRights); err != nil {
@@ -4189,12 +4251,22 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		} else {
 			if j.Reason == jobReasonReview {
 				// Start each review round fresh and pin the commit being reviewed.
-				curHead, _, headErr := currentIssueHeadSHA(ctx, q, is.ID)
-				if headErr != nil {
-					return headErr
-				}
-				if curHead != "" {
-					headSHA = curHead
+				if hasReviewPR {
+					headSHA = reviewPR.Head
+				} else if repo != nil {
+					var pushHead string
+					if pushErr := q.Get(ctx, &pushHead, `SELECT head_sha FROM agent_job_pushes WHERE issue_id = ? AND repo_id = ? ORDER BY created_at DESC LIMIT 1`, is.ID, chosenRepoID); pushErr != nil && !store.NotFound(pushErr) {
+						return pushErr
+					}
+					headSHA = pushHead
+				} else {
+					curHead, _, headErr := currentIssueHeadSHA(ctx, q, is.ID)
+					if headErr != nil {
+						return headErr
+					}
+					if curHead != "" {
+						headSHA = curHead
+					}
 				}
 			} else if j.Reason == jobReasonMerge {
 				// Start each merge job fresh and keep the pinned PR head.
@@ -4269,11 +4341,11 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, instance = ?, handed_at = ?, handed_seq = ?,
 			brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
 			brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), wait_cause = '',
-			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
 			attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, firstNonEmpty(callerInst, runnerObj.Instance), now, seq,
 			brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
 			brainStats.NewSession, brainStats.Outside, outsideIssue,
-			waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner,
+			waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
 			waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 			if store.Conflict(err) {
 				// Another job on the same issue or talk won the unique index; roll back the minted key.
@@ -5765,6 +5837,7 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 					if err != nil {
 						return err
 					}
+					allowed = allowed || n.by.rule != nil && callerMain == agentID
 					if !allowed && !planEvent {
 						allowed, err = worksForAgent(ctx, q, n.by, agentID, proj.ID)
 						if err != nil {
@@ -6003,6 +6076,10 @@ func mayStartAgentSetup(ctx context.Context, q *store.Q, a Actor, projectID stri
 		return ok, err
 	}
 	callerMain, err := mainAgent(ctx, q, a.UserID)
+	if err == nil && a.rule != nil && callerMain != "" && callerMain == setup.AgentID {
+		// The rule of an agent may start the agent itself: it chose that when it wrote it.
+		return actorProjectLvl >= canWrite, nil
+	}
 	if err != nil || callerMain == "" || callerMain == setup.AgentID {
 		return false, err
 	}
@@ -6755,7 +6832,7 @@ func (s *Service) moveIssueJobs(ctx context.Context, q *store.Q, a Actor, to Pro
 }
 
 func isWaitDetailText(detail string) bool {
-	return oneOf(detail, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner)
+	return oneOf(detail, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner)
 }
 
 func sqlStringLiterals(items []string) string {
