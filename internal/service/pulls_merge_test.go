@@ -69,7 +69,12 @@ func TestAutoMergeDraftReadyAndRefusal(t *testing.T) {
 		e.connected(app, instID, repo)
 
 		// Repo with no checks: stays draft during grace, becomes ready after 2 minutes, never auto-merges.
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		e.sql(`UPDATE users SET email_verified_at = 1 WHERE id = ?`, e.owner.UserID)
+		must(e.SetNotificationSettings(ctx, e.owner, NotificationSettingsInput{Email: ptr(true)}))(t)
+		mia := e.join("Mia", "member")
 		isNoCI := e.issue("No CI", IssueInput{AssigneeID: &f.bot.UserID})
+		e.sql(`INSERT INTO watchers (id, user_id, issue_id, created_at) VALUES (?, ?, ?, ?)`, store.NewID(), mia.UserID, isNoCI.ID, store.Now())
 		rj1 := f.handoffOne("inst-1")
 		repo.Branch(rj1.Repo.Branch, "main")
 		head1 := repo.Commit(rj1.Repo.Branch, "bot", "No CI change")
@@ -96,6 +101,27 @@ func TestAutoMergeDraftReadyAndRefusal(t *testing.T) {
 		}
 		if e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isNoCI.ID) != 1 {
 			t.Fatal("expected one merge_refused event explaining no CI checks")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.merge_refused' AND ev.field = 'merge' AND n.user_id = ?`, isNoCI.ID, e.owner.UserID); n != 1 {
+			t.Fatalf("expected 1 merge_refused notification for manager, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.merge_refused' AND n.user_id = ?`, isNoCI.ID, mia.UserID); n != 0 {
+			t.Fatalf("expected 0 merge_refused notifications for non-manager watcher, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.merge_refused' AND n.mail_waits = TRUE`, isNoCI.ID); n != 0 {
+			t.Fatalf("expected issue.merge_refused to send no mail, got mail_waits=true count=%d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notification_mails WHERE user_id = ? AND subject_id = ?`, e.owner.UserID, isNoCI.ID); n != 0 {
+			t.Fatalf("expected no notification_mails entry for issue.merge_refused, got %d", n)
+		}
+		assignedNoCI := must(e.Notifications(ctx, e.owner, NotificationQuery{Unread: true, Kind: []string{"assigned"}}))(t)
+		if assignedNoCI.Unread != 1 || assignedNoCI.UnreadByWorkspace[e.ws.ID] != 1 || len(assignedNoCI.Items) != 1 ||
+			deref(assignedNoCI.Items[0].Event.IssueID) != isNoCI.ID || assignedNoCI.Items[0].Event.Kind != "issue.merge_refused" || assignedNoCI.Items[0].Event.Field != "merge" {
+			t.Fatalf("expected 1 unread assigned merge_refused notice for %s, got %+v", isNoCI.ID, assignedNoCI)
+		}
+		allNoCI := must(e.Notifications(ctx, e.owner, NotificationQuery{Unread: true}))(t)
+		if allNoCI.Unread != len(allNoCI.Items) || allNoCI.UnreadByWorkspace[e.ws.ID] != allNoCI.Unread {
+			t.Fatalf("expected matching unread counts for manager inbox, got %+v", allNoCI)
 		}
 
 		// New project with green CI and no reviewer set must not auto-merge.
@@ -2399,6 +2425,9 @@ func TestMergePullAllowsEarlierJobAndMergedPRCommits(t *testing.T) {
 
 		// 6. Auto mode records the temporary refusal once per head and reason (with manager notice)
 		// without locking merge_refused_head, then merges on the same head once the other PR lands.
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		e.sql(`UPDATE users SET email_verified_at = 1 WHERE id = ?`, e.owner.UserID)
+		must(e.SetNotificationSettings(ctx, e.owner, NotificationSettingsInput{Email: ptr(true)}))(t)
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
 			AgentsMerge: ptr(mergeAuto),
 		}))(t)
@@ -2446,6 +2475,15 @@ func TestMergePullAllowsEarlierJobAndMergedPRCommits(t *testing.T) {
 		readRepos()
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isAC.ID); n != 1 {
 			t.Fatalf("expected auto mode refusal deduplicated per head and reason, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.merge_refused' AND ev.field = 'merge' AND n.user_id = ?`, isAC.ID, e.owner.UserID); n != 1 {
+			t.Fatalf("expected 1 temporary merge_refused notification for manager, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.merge_refused' AND n.mail_waits = TRUE`, isAC.ID); n != 0 {
+			t.Fatalf("expected temporary issue.merge_refused to send no mail, got mail_waits=true count=%d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notification_mails WHERE user_id = ? AND subject_id = ?`, e.owner.UserID, isAC.ID); n != 0 {
+			t.Fatalf("expected no notification_mails entry for temporary issue.merge_refused, got %d", n)
 		}
 		// Once prAB lands in main, auto mode merges prAC on the same head ac1.
 		repo.Merge(prAB.Number, "squash")

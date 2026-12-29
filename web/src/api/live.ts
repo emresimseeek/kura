@@ -223,7 +223,7 @@ const hasEventKind = (kinds: Set<string>) =>
 
 const isDetail = (issue: Issue | IssueDetail): issue is IssueDetail => "links" in issue;
 
-const unreadPinKeys = ["archived", "deleted", "updated_since", "key"];
+const unreadPinKeys = ["archived", "deleted", "updated_since", "activity_since", "key"];
 
 function needsYouMayChange(
   queryClient: QueryClient,

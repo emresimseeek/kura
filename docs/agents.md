@@ -573,7 +573,7 @@ follows it any more. The new page has to be published and in the same workspace.
 People see a code block with the language `issues` in a page as a live list. `get_page` gives you its text, not the issues: call
 `list_tasks` with the same conditions, such as `category` or `assignee`, to see what is in it now. To keep a list in a page, write such a block
 instead of copying keys and statuses, which are soon out of date. Each line has a name and a value of the [issue list query](api.md#issues), so IDs and no
-names of people, statuses or labels. `key`, `updated_since`, `archived`, `deleted` and `offset` are not possible there. Nobody tells you
+names of people, statuses or labels. `key`, `updated_since`, `activity_since`, `archived`, `deleted` and `offset` are not possible there. Nobody tells you
 about a line that cannot be read: people see an error in place of the list.
 
 **Releases**
