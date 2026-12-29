@@ -1797,18 +1797,31 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 		if defaultHead, _, hErr := readClient.Head(ctx, repo.Name, repo.branch(), ""); hErr == nil && defaultHead != "" {
 			if behind, bOK, bErr := s.checkPullBehind(ctx, readClient, repo.Name, defaultHead, pr.Head); bErr == nil && bOK && behind {
 				var pushAgent string
-				_ = s.DB.Q().Get(ctx, &pushAgent, `SELECT COALESCE(agent_id, '') FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND head_sha = ? LIMIT 1`, repo.ID, pr.Number, pr.Head)
-				if pushAgent != "" {
-					_ = s.DB.Tx(ctx, func(q *store.Q) error {
-						if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
-							return err
-						}
-						if err := q.Lock(ctx, "issues", is.ID); err != nil {
-							return err
-						}
-						_, qErr := s.queueFollowAction(ctx, q, p, is, repo, pr.Number, pr.Branch, repo.branch(), pr.Head, defaultHead, pushAgent, "before_merge", true)
-						return qErr
-					})
+				if err := s.DB.Q().Get(ctx, &pushAgent, `SELECT COALESCE(agent_id, '') FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND issue_id = ? LIMIT 1`, repo.ID, pr.Number, pr.Head, is.ID); err != nil && !store.NotFound(err) {
+					return MergePullResult{}, err
+				}
+				if pushAgent == "" {
+					return MergePullResult{}, fail(http.StatusConflict, "wrong_state", "The pull request is behind the default branch; no update merge was queued: no agent is recorded for this head commit")
+				}
+				var (
+					queued bool
+					why    string
+				)
+				if qErr := s.DB.Tx(ctx, func(q *store.Q) error {
+					if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
+						return err
+					}
+					if err := q.Lock(ctx, "issues", is.ID); err != nil {
+						return err
+					}
+					var err error
+					queued, why, err = s.queueFollowActionWithReason(ctx, q, p, is, repo, pr.Number, pr.Branch, repo.branch(), pr.Head, defaultHead, pushAgent, "before_merge", true)
+					return err
+				}); qErr != nil {
+					return MergePullResult{}, qErr
+				}
+				if !queued {
+					return MergePullResult{}, fail(http.StatusConflict, "wrong_state", "The pull request is behind the default branch; no update merge was queued: "+why)
 				}
 				return MergePullResult{}, fail(http.StatusConflict, "wrong_state", "The pull request is behind the default branch; an update merge has been queued")
 			}

@@ -1891,8 +1891,7 @@ func (s *Service) recordOutsidePullCommitOnce(ctx context.Context, v *gitVisit, 
 			}
 		}
 		causeKey := fmt.Sprintf("pr:%s:%d:%s", v.repo.ID, c.Number, pr.Head)
-		_, err = s.deferStuckToLead(ctx, q, p, is, stuckAgentID, stuckCauseOutsideCommit, causeKey, "", "", msg)
-		return err
+		return s.deferOutsideCommitToLead(ctx, q, p, is, stuckAgentID, causeKey, msg)
 	})
 }
 
@@ -2209,10 +2208,20 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			var activeJob AgentJob
 			hasActiveJob := false
 			if (behind || hasConflict) && defaultHead != "" && pr.Base == v.repo.branch() {
-				if jErr := q.Get(ctx, &activeJob, jobSelect+`WHERE j.issue_id = ? AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL)) LIMIT 1`, is.ID); jErr == nil {
-					hasActiveJob = true
-				} else if !store.NotFound(jErr) {
+				var activeJobs []AgentJob
+				if jErr := q.Select(ctx, &activeJobs, jobSelect+`WHERE j.issue_id = ? AND j.reason NOT IN (?, ?) AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL)) ORDER BY j.id`, is.ID, jobReasonReview, jobReasonMerge); jErr != nil {
 					return jErr
+				}
+				for _, aj := range activeJobs {
+					ro, rErr := jobIsReadOnly(ctx, q, aj)
+					if rErr != nil {
+						return rErr
+					}
+					if !ro {
+						activeJob = aj
+						hasActiveJob = true
+						break
+					}
 				}
 			}
 			if hasActiveJob && (behind || hasConflict) {

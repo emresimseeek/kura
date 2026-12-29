@@ -53,6 +53,47 @@ export function setUnauthenticatedHandler(handler: () => void) {
   onUnauthenticated = handler;
 }
 
+const textEncoder = new TextEncoder();
+// Fetch caps all concurrent keepalive request bodies in a fetch group at 64 KiB, and browsers
+// also cap concurrent in-flight keepalive requests. Staying below both keeps small writes alive
+// across reload/navigation without letting large writes fail or starve switches.
+const maxKeepaliveBodyBytes = 16 * 1024;
+const maxKeepaliveInflightBytes = 60 * 1024;
+const maxKeepaliveInflightCount = 8;
+
+let keepaliveDepth = 0;
+let inflightKeepaliveBytes = 0;
+let inflightKeepaliveCount = 0;
+
+/**
+ * Marks small non-upload write requests started synchronously by fn with fetch keepalive so a
+ * reload, navigation, or closed tab right after a click does not abort them.
+ */
+export function withKeepalive<T>(fn: () => Promise<T>): Promise<T> {
+  keepaliveDepth += 1;
+  try {
+    return fn();
+  } finally {
+    keepaliveDepth -= 1;
+  }
+}
+
+function keepaliveBytes(method: string, init: RequestInit): number | null {
+  if (keepaliveDepth === 0) return null;
+  if (method === "GET" || method === "HEAD") return null;
+  if (init.keepalive !== undefined) return null;
+  let bytes = 0;
+  if (typeof init.body === "string") {
+    bytes = textEncoder.encode(init.body).byteLength;
+  } else if (init.body !== undefined && init.body !== null) {
+    return null;
+  }
+  if (bytes > maxKeepaliveBodyBytes) return null;
+  if (inflightKeepaliveCount >= maxKeepaliveInflightCount) return null;
+  if (inflightKeepaliveBytes + bytes > maxKeepaliveInflightBytes) return null;
+  return bytes;
+}
+
 async function requestWithHeaders<T>(
   method: string,
   path: string,
@@ -60,15 +101,31 @@ async function requestWithHeaders<T>(
   part?: Change,
 ): Promise<{ data: T; headers: Headers }> {
   const change = method === "GET" ? null : trackChange(path, part);
+  const reserved = keepaliveBytes(method, init);
+  const requestInit: RequestInit = {
+    ...init,
+    method,
+    credentials: "same-origin",
+    ...(reserved !== null && { keepalive: true }),
+  };
+  if (reserved !== null) {
+    inflightKeepaliveBytes += reserved;
+    inflightKeepaliveCount += 1;
+  }
   let response: Response;
   let text: string;
   try {
-    response = await fetch(base + path, { ...init, method, credentials: "same-origin" });
+    response = await fetch(base + path, requestInit);
     text = response.status === 204 ? "" : await response.text();
   } catch (error) {
     change?.failed(false);
     if (init.signal?.aborted) throw error;
     throw new ApiError(0, "network", "The server could not be reached");
+  } finally {
+    if (reserved !== null) {
+      inflightKeepaliveBytes -= reserved;
+      inflightKeepaliveCount -= 1;
+    }
   }
   if (response.ok) change?.saved(response.headers.get("Kura-Change"));
   else change?.failed(response.status < 500);

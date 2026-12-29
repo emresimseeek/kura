@@ -4857,6 +4857,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 					return err
 				}
 			}
+			if err := s.requeueDeferredGitActions(ctx, q, j, pushedHeadSHA); err != nil {
+				return err
+			}
 			stopped = true
 			return nil
 		}
@@ -4983,6 +4986,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := s.restoreWaitingIfHolding(ctx, q, j); err != nil {
 				return err
 			}
+			if err := s.requeueDeferredGitActions(ctx, q, j, pushedHeadSHA); err != nil {
+				return err
+			}
 			if j.IssueID != nil && j.TalkID == nil && j.Reason != jobReasonMerge {
 				if err := s.askGitRepoIfMergePending(ctx, q, j.ProjectID, *j.IssueID); err != nil {
 					return err
@@ -5058,6 +5064,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 					return err
 				}
 			}
+			if !branchMerged {
+				if err := s.requeueDeferredGitActions(ctx, q, j, pushedHeadSHA); err != nil {
+					return err
+				}
+			}
 			if j.IssueID != nil && j.TalkID == nil && !branchMerged && j.Reason != jobReasonMerge {
 				if err := s.askGitRepoIfMergePending(ctx, q, j.ProjectID, *j.IssueID); err != nil {
 					return err
@@ -5122,6 +5133,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			}
 			if branchMerged && keepReason != "" {
 				if err := s.followUpOrNoteWaiting(ctx, q, ra, j, detail, now, keepReason); err != nil {
+					return err
+				}
+			}
+			if !branchMerged {
+				if err := s.requeueDeferredGitActions(ctx, q, j, pushedHeadSHA); err != nil {
 					return err
 				}
 			}

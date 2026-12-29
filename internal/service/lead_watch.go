@@ -208,34 +208,76 @@ func leaderReadyNow(ctx context.Context, q *store.Q, p Project, setup AgentSetup
 	return true, nil
 }
 
+// isPRStopCause identifies the pull-request / review stop causes that track
+// PR/reviewer state directly rather than agent_state = 'waiting' or a failed job.
+func isPRStopCause(cause string) bool {
+	return oneOf(cause, stuckCauseMergeRefused, stuckCauseOutsideCommit, stuckCauseReviewUnavailable)
+}
+
+func assigneeMatchesStuck(ctx context.Context, q *store.Q, is Issue, stuckAgentID string) (matches bool, isHuman bool, err error) {
+	if is.AssigneeID == nil || *is.AssigneeID == "" {
+		return true, false, nil
+	}
+	var kind string
+	if err := q.Get(ctx, &kind, `SELECT kind FROM users WHERE id = ?`, *is.AssigneeID); err == nil && kind == "human" {
+		return false, true, nil
+	} else if err != nil && !store.NotFound(err) {
+		return false, false, err
+	}
+	if stuckAgentID != "" {
+		same, err := sameAgent(ctx, q, *is.AssigneeID, stuckAgentID)
+		if err != nil {
+			return false, false, err
+		}
+		if !same {
+			return false, false, nil
+		}
+	}
+	return true, false, nil
+}
+
+func eligibleLeaderForStuck(ctx context.Context, q *store.Q, p Project, is Issue, stuckAgentID string) (stuckMain, leader string, ok bool, err error) {
+	if !p.AgentsRun || p.ArchivedAt != nil || stuckAgentID == "" {
+		return "", "", false, nil
+	}
+	enabled, err := projectLeadWatchEnabled(ctx, q, p.ID)
+	if err != nil || !enabled {
+		return "", "", false, err
+	}
+	if is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil || deref(is.AgentState) == agentStopped {
+		return "", "", false, nil
+	}
+	if outside, err := fromOutside(ctx, q, is.ID); err != nil || outside {
+		return "", "", false, err
+	}
+	stuckMain, err = mainAgent(ctx, q, stuckAgentID)
+	if err != nil || stuckMain == "" {
+		return "", "", false, err
+	}
+	leader, err = directParentTeamAgent(ctx, q, p.ID, stuckMain)
+	if err != nil || leader == "" {
+		return "", "", false, err
+	}
+	if _, _, ok, err = leaderEligibleForSetup(ctx, q, p, leader); err != nil || !ok {
+		return "", "", false, err
+	}
+	return stuckMain, leader, true, nil
+}
+
 // deferStuckToLead holds back the immediate person notification for a stuck issue
 // when the project switch is on and an eligible direct parent agent exists above
 // stuckAgentID. Returns true when deferred (including when the same cause is still
 // awaiting the lead), and false when the person must be notified immediately.
 func (s *Service) deferStuckToLead(ctx context.Context, q *store.Q, p Project, is Issue, stuckAgentID, cause, causeKey, causeJobID, causeKind, detail string) (bool, error) {
-	if !p.AgentsRun || p.ArchivedAt != nil || stuckAgentID == "" {
-		return false, nil
-	}
-	enabled, err := projectLeadWatchEnabled(ctx, q, p.ID)
-	if err != nil || !enabled {
+	stuckMain, leader, ok, err := eligibleLeaderForStuck(ctx, q, p, is, stuckAgentID)
+	if err != nil || !ok {
 		return false, err
 	}
-	if is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil || deref(is.AgentState) == agentStopped {
-		return false, nil
-	}
-	if outside, err := fromOutside(ctx, q, is.ID); err != nil || outside {
-		return false, err
-	}
-	stuckMain, err := mainAgent(ctx, q, stuckAgentID)
-	if err != nil || stuckMain == "" {
-		return false, err
-	}
-	leader, err := directParentTeamAgent(ctx, q, p.ID, stuckMain)
-	if err != nil || leader == "" {
-		return false, err
-	}
-	if _, _, ok, err := leaderEligibleForSetup(ctx, q, p, leader); err != nil || !ok {
-		return false, err
+	if isPRStopCause(cause) {
+		matches, _, err := assigneeMatchesStuck(ctx, q, is, stuckMain)
+		if err != nil || !matches {
+			return false, err
+		}
 	}
 	now := s.clock().UnixMilli()
 	var existing leadStuckEvent
@@ -439,6 +481,35 @@ func (s *Service) deferReviewUnavailableToLead(ctx context.Context, q *store.Q, 
 	return s.deferStuckToLead(ctx, q, p, is, stuckAgentID, stuckCauseReviewUnavailable, causeKey, "", subCause, detail)
 }
 
+// deferOutsideCommitToLead defers an outside-commit stop to the author's lead
+// when eligible and assigned to that author (or unassigned). When an eligible
+// lead exists and lead_watch is on but deferral is declined (for example the
+// issue is assigned to a person or another agent, or the daily stuck cap was
+// reached), managers are notified via issue.review_needed so nothing is lost.
+// When there is no eligible lead, lead_watch is off, or the issue came from
+// outside, history-only behavior is preserved.
+func (s *Service) deferOutsideCommitToLead(ctx context.Context, q *store.Q, p Project, is Issue, stuckAgentID, causeKey, detail string) error {
+	deferred, err := s.deferStuckToLead(ctx, q, p, is, stuckAgentID, stuckCauseOutsideCommit, causeKey, "", "", detail)
+	if err != nil || deferred {
+		return err
+	}
+	_, _, ok, err := eligibleLeaderForStuck(ctx, q, p, is, stuckAgentID)
+	if err != nil || !ok {
+		return err
+	}
+	var existing leadStuckEvent
+	if err := q.Get(ctx, &existing, `SELECT * FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND cause_key = ?`, is.ID, stuckCauseOutsideCommit, causeKey); err == nil {
+		return nil
+	} else if !store.NotFound(err) {
+		return err
+	}
+	managers, err := projectManagers(ctx, q, p.WorkspaceID, p.ID)
+	if err != nil {
+		return err
+	}
+	return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, detail)
+}
+
 func reviewLimitCauseKey(ctx context.Context, q *store.Q, issueID string) (string, error) {
 	var revID string
 	err := q.Get(ctx, &revID, `SELECT id FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, issueID)
@@ -456,58 +527,66 @@ func reviewLimitCauseKey(ctx context.Context, q *store.Q, issueID string) (strin
 }
 
 func (s *Service) isStuckEventStillOpen(ctx context.Context, q *store.Q, ev leadStuckEvent, p Project, is Issue) (stillOpen bool, reassignedToHuman bool, err error) {
+	stillOpen, reassignedToHuman, _, err = s.checkStuckEvent(ctx, q, ev, p, is)
+	return stillOpen, reassignedToHuman, err
+}
+
+func (s *Service) checkStuckEvent(ctx context.Context, q *store.Q, ev leadStuckEvent, p Project, is Issue) (stillOpen bool, reassignedToHuman bool, causeStillOpen bool, err error) {
 	if p.ArchivedAt != nil || is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	if deref(is.AgentState) == agentStopped {
-		return false, false, nil
+		return false, false, false, nil
 	}
-	if is.AssigneeID != nil && *is.AssigneeID != "" {
-		var kind string
-		if err := q.Get(ctx, &kind, `SELECT kind FROM users WHERE id = ?`, *is.AssigneeID); err == nil && kind == "human" {
-			return false, true, nil
-		} else if err != nil && !store.NotFound(err) {
-			return false, false, err
+	matches, isHuman, err := assigneeMatchesStuck(ctx, q, is, deref(ev.StuckAgentID))
+	if err != nil {
+		return false, false, false, err
+	}
+	if isPRStopCause(ev.Cause) {
+		causeOpen, err := s.isPRStopCauseStillOpen(ctx, q, ev, p, is)
+		if err != nil {
+			return false, false, false, err
 		}
-		if ev.StuckAgentID != nil && *ev.StuckAgentID != "" {
-			same, err := sameAgent(ctx, q, *is.AssigneeID, *ev.StuckAgentID)
-			if err != nil {
-				return false, false, err
-			}
-			if !same {
-				return false, false, nil
-			}
+		if !causeOpen {
+			return false, false, false, nil
 		}
+		if !matches {
+			return false, isHuman, true, nil
+		}
+		return true, false, true, nil
+	}
+	if !matches {
+		return false, isHuman, false, nil
 	}
 	switch ev.Cause {
 	case stuckCauseReviewLimit:
 		if deref(is.AgentState) != agentWaiting {
-			return false, false, nil
+			return false, false, false, nil
 		}
 		key, err := reviewLimitCauseKey(ctx, q, is.ID)
 		if err != nil {
-			return false, false, err
+			return false, false, false, err
 		}
-		return key == ev.CauseKey, false, nil
+		return key == ev.CauseKey, false, false, nil
 	case stuckCauseCILimit:
 		if deref(is.AgentState) != agentWaiting {
-			return false, false, nil
+			return false, false, false, nil
 		}
 		if ev.CauseJobID == nil || *ev.CauseJobID == "" {
-			return true, false, nil
+			return true, false, false, nil
 		}
 		var state string
 		err := q.Get(ctx, &state, `SELECT state FROM agent_jobs WHERE id = ?`, *ev.CauseJobID)
 		if store.NotFound(err) {
-			return false, false, nil
+			return false, false, false, nil
 		}
 		if err != nil {
-			return false, false, err
+			return false, false, false, err
 		}
-		return state == jobWaiting, false, nil
+		return state == jobWaiting, false, false, nil
 	case stuckCauseJobFailed:
 		if ev.CauseJobID == nil || *ev.CauseJobID == "" {
-			return false, false, nil
+			return false, false, false, nil
 		}
 		var latest struct {
 			ID    string `db:"id"`
@@ -515,39 +594,39 @@ func (s *Service) isStuckEventStillOpen(ctx context.Context, q *store.Q, ev lead
 		}
 		err := q.Get(ctx, &latest, `SELECT id, state FROM agent_jobs WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID)
 		if store.NotFound(err) {
-			return false, false, nil
+			return false, false, false, nil
 		}
 		if err != nil {
-			return false, false, err
+			return false, false, false, err
 		}
-		return latest.ID == *ev.CauseJobID && latest.State == jobFailed, false, nil
+		return latest.ID == *ev.CauseJobID && latest.State == jobFailed, false, false, nil
 	case stuckCauseBlockerWait:
 		if !strings.HasPrefix(ev.CauseKey, "blocker:") {
-			return false, false, nil
+			return false, false, false, nil
 		}
 		blockerID := strings.TrimPrefix(ev.CauseKey, "blocker:")
 		var linked bool
 		if err := q.Get(ctx, &linked, `SELECT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
 			WHERE l.target_id = ? AND l.source_id = ? AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL)`,
 			is.ID, blockerID); err != nil || !linked {
-			return false, false, err
+			return false, false, false, err
 		}
 		merged, err := blockerPRsMerged(ctx, q, blockerID)
 		if err != nil || merged {
-			return false, false, err
+			return false, false, false, err
 		}
 		if ev.CauseJobID == nil || *ev.CauseJobID == "" {
-			return false, false, nil
+			return false, false, false, nil
 		}
 		var j AgentJob
 		if err := q.Get(ctx, &j, jobSelect+`WHERE j.id = ? AND j.issue_id = ? AND j.state = 'queued' AND j.handed_at IS NULL`,
 			*ev.CauseJobID, is.ID); store.NotFound(err) {
-			return false, false, nil
+			return false, false, false, nil
 		} else if err != nil {
-			return false, false, err
+			return false, false, false, err
 		}
 		if j.WaitCause != "" {
-			return false, false, nil
+			return false, false, false, nil
 		}
 		var held bool
 		if err := q.Get(ctx, &held, `SELECT EXISTS (SELECT 1 FROM statuses st WHERE st.id = ? AND st.category = 'backlog')
@@ -556,17 +635,24 @@ func (s *Service) isStuckEventStillOpen(ctx context.Context, q *store.Q, ev lead
 				AND it.plan_first_at <= COALESCE(?, 9223372036854775807)
 				AND NOT EXISTS (SELECT 1 FROM questions pq WHERE pq.issue_id = ? AND pq.kind = 'plan' AND pq.approved = TRUE))`,
 			is.StatusID, is.ID, is.TypeID, is.ClaimedAt, is.ID); err != nil || held {
-			return false, false, err
+			return false, false, false, err
 		}
 		wait, err := jobWaitReasonFor(ctx, q, j.ID, is.ID, is.StatusID, deref(j.AgentID), j.Reason, j.IgnoresBlockers)
 		if err != nil {
-			return false, false, err
+			return false, false, false, err
 		}
-		return wait == waitBlocker, false, nil
+		return wait == waitBlocker, false, false, nil
+	default:
+		return false, false, false, nil
+	}
+}
+
+func (s *Service) isPRStopCauseStillOpen(ctx context.Context, q *store.Q, ev leadStuckEvent, p Project, is Issue) (bool, error) {
+	switch ev.Cause {
 	case stuckCauseMergeRefused:
 		repoID, prNumber, headSHA, ok := parseStuckPRCauseKey(ev.CauseKey)
 		if !ok {
-			return false, false, nil
+			return false, nil
 		}
 		var gc struct {
 			State string  `db:"state"`
@@ -574,13 +660,13 @@ func (s *Service) isStuckEventStillOpen(ctx context.Context, q *store.Q, ev lead
 		}
 		err := q.Get(ctx, &gc, `SELECT state, head FROM git_changes WHERE repo_id = ? AND number = ?`, repoID, prNumber)
 		if store.NotFound(err) {
-			return false, false, nil
+			return false, nil
 		}
 		if err != nil {
-			return false, false, err
+			return false, err
 		}
 		if !oneOf(gc.State, github.Open, github.Draft) || deref(gc.Head) != headSHA {
-			return false, false, nil
+			return false, nil
 		}
 		var ap struct {
 			MergedByRule     string `db:"merged_by_rule"`
@@ -588,22 +674,22 @@ func (s *Service) isStuckEventStillOpen(ctx context.Context, q *store.Q, ev lead
 		}
 		err = q.Get(ctx, &ap, `SELECT merged_by_rule, merge_refused_head FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, prNumber)
 		if store.NotFound(err) {
-			return false, false, nil
+			return false, nil
 		}
 		if err != nil {
-			return false, false, err
+			return false, err
 		}
 		if ap.MergedByRule != "" {
-			return false, false, nil
+			return false, nil
 		}
 		if ev.CauseKind == "temporary" {
-			return true, false, nil
+			return true, nil
 		}
-		return ap.MergeRefusedHead == headSHA, false, nil
+		return ap.MergeRefusedHead == headSHA, nil
 	case stuckCauseOutsideCommit:
 		repoID, prNumber, headSHA, ok := parseStuckPRCauseKey(ev.CauseKey)
 		if !ok {
-			return false, false, nil
+			return false, nil
 		}
 		var gc struct {
 			State string  `db:"state"`
@@ -611,27 +697,27 @@ func (s *Service) isStuckEventStillOpen(ctx context.Context, q *store.Q, ev lead
 		}
 		err := q.Get(ctx, &gc, `SELECT state, head FROM git_changes WHERE repo_id = ? AND number = ?`, repoID, prNumber)
 		if store.NotFound(err) {
-			return false, false, nil
+			return false, nil
 		}
 		if err != nil {
-			return false, false, err
+			return false, err
 		}
 		if !oneOf(gc.State, github.Open, github.Draft) || deref(gc.Head) != headSHA {
-			return false, false, nil
+			return false, nil
 		}
 		var pushed bool
 		if err := q.Get(ctx, &pushed, `SELECT EXISTS (SELECT 1 FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?)`,
 			repoID, prNumber, headSHA); err != nil || pushed {
-			return false, false, err
+			return false, err
 		}
-		return true, false, nil
+		return true, nil
 	case stuckCauseReviewUnavailable:
 		curSt, err := loadStatus(ctx, q, p.ID, is.StatusID)
 		if err != nil {
-			return false, false, err
+			return false, err
 		}
 		if !isReviewStatus(curSt) || p.AgentsReviewerID == nil || *p.AgentsReviewerID == "" {
-			return false, false, nil
+			return false, nil
 		}
 		headSHA := ""
 		if repoID, prNumber, prHead, ok := parseStuckPRCauseKey(ev.CauseKey); ok {
@@ -641,35 +727,35 @@ func (s *Service) isStuckEventStillOpen(ctx context.Context, q *store.Q, ev lead
 			}
 			err := q.Get(ctx, &gc, `SELECT state, head FROM git_changes WHERE repo_id = ? AND number = ?`, repoID, prNumber)
 			if store.NotFound(err) {
-				return false, false, nil
+				return false, nil
 			}
 			if err != nil {
-				return false, false, err
+				return false, err
 			}
 			if !oneOf(gc.State, github.Open, github.Draft) || deref(gc.Head) != prHead {
-				return false, false, nil
+				return false, nil
 			}
 			headSHA = prHead
 		} else if h, ok := parseStuckHeadCauseKey(ev.CauseKey); ok {
 			curHead, _, err := currentIssueHeadSHA(ctx, q, is.ID)
 			if err != nil {
-				return false, false, err
+				return false, err
 			}
 			if curHead != h {
-				return false, false, nil
+				return false, nil
 			}
 			headSHA = h
 		} else {
-			return false, false, nil
+			return false, nil
 		}
 		var revStarted bool
 		if err := q.Get(ctx, &revStarted, `SELECT EXISTS (SELECT 1 FROM agent_jobs WHERE issue_id = ? AND reason = ? AND state IN ('queued', 'running'))`,
 			is.ID, jobReasonReview); err != nil || revStarted {
-			return false, false, err
+			return false, err
 		}
 		since, err := reviewResetAt(ctx, q, is.ID)
 		if err != nil {
-			return false, false, err
+			return false, err
 		}
 		var latest struct {
 			Verdict   string `db:"verdict"`
@@ -677,46 +763,46 @@ func (s *Service) isStuckEventStillOpen(ctx context.Context, q *store.Q, ev lead
 			CreatedAt int64  `db:"created_at"`
 		}
 		if err := q.Get(ctx, &latest, `SELECT verdict, head_sha, created_at FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID); err == nil && latest.Verdict == "ok" && latest.HeadSHA == headSHA && latest.CreatedAt >= since {
-			return false, false, nil
+			return false, nil
 		} else if err != nil && !store.NotFound(err) {
-			return false, false, err
+			return false, err
 		}
 		reviewerMain, err := mainAgent(ctx, q, *p.AgentsReviewerID)
 		if err != nil || reviewerMain == "" {
-			return false, false, err
+			return false, err
 		}
 		switch ev.CauseKind {
 		case "disabled":
 			var disabledAt *int64
 			if err := q.Get(ctx, &disabledAt, `SELECT disabled_at FROM users WHERE id = ?`, reviewerMain); store.NotFound(err) {
-				return false, false, nil
+				return false, nil
 			} else if err != nil {
-				return false, false, err
+				return false, err
 			}
-			return disabledAt != nil, false, nil
+			return disabledAt != nil, nil
 		case "cannot_start":
 			var kind string
 			if err := q.Get(ctx, &kind, `SELECT kind FROM users WHERE id = ?`, reviewerMain); store.NotFound(err) {
-				return false, false, nil
+				return false, nil
 			} else if err != nil {
-				return false, false, err
+				return false, err
 			}
 			if kind != "agent" {
-				return false, false, nil
+				return false, nil
 			}
 			_, ok, err := s.reviewerCanStart(ctx, q, p, reviewerMain)
-			return !ok, false, err
+			return !ok, err
 		case "authored":
 			authorMain, worked, err := authorOfIssueWork(ctx, q, is, headSHA)
 			if err != nil {
-				return false, false, err
+				return false, err
 			}
-			return reviewerMain == authorMain || slices.Contains(worked, reviewerMain), false, nil
+			return reviewerMain == authorMain || slices.Contains(worked, reviewerMain), nil
 		default:
-			return true, false, nil
+			return true, nil
 		}
 	default:
-		return false, false, nil
+		return false, nil
 	}
 }
 
@@ -726,8 +812,13 @@ func (s *Service) isStuckEventStillOpen(ctx context.Context, q *store.Q, ev lead
 // Caller must hold workspaces Share (and projects Share/Lock if applicable) and
 // must NOT hold issues, project_talks, runners, or agent_jobs locks.
 func (s *Service) wakeTeamLeader(ctx context.Context, q *store.Q, p Project, leaderAgentID string, setup AgentSetup, reason, body string, meta talkInputMeta, nowMs int64) (string, bool, error) {
+	jobID, _, woke, err := s.wakeTeamLeaderInput(ctx, q, p, leaderAgentID, setup, reason, body, meta, nowMs)
+	return jobID, woke, err
+}
+
+func (s *Service) wakeTeamLeaderInput(ctx context.Context, q *store.Q, p Project, leaderAgentID string, setup AgentSetup, reason, body string, meta talkInputMeta, nowMs int64) (string, string, bool, error) {
 	if setup.RunnerID == nil {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	var running []struct {
 		ID      string  `db:"id"`
@@ -741,132 +832,134 @@ func (s *Service) wakeTeamLeader(ctx context.Context, q *store.Q, p Project, lea
 			AND j.reason NOT IN (?, ?) AND NOT j.outside_issue
 			AND (j.issue_id IS NULL OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND COALESCE(i.agent_state, '') <> 'stopped'))
 		ORDER BY j.started_at DESC, j.id DESC LIMIT 1`, p.ID, leaderAgentID, jobReasonReview, jobReasonMerge); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	metaJSON := toJSON(meta)
 	if len(running) > 0 {
 		cand := running[0]
 		if cand.IssueID != nil {
 			if err := q.Lock(ctx, "issues", *cand.IssueID); err != nil {
-				return "", false, err
+				return "", "", false, err
 			}
 		} else if cand.TalkID != nil {
 			if err := q.Lock(ctx, "project_talks", *cand.TalkID); err != nil {
-				return "", false, err
+				return "", "", false, err
 			}
 		}
 		if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		if err := q.Lock(ctx, "agent_jobs", cand.ID); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		live, err := loadJob(ctx, q, cand.ID)
 		if err != nil && !store.NotFound(err) {
-			return "", false, err
+			return "", "", false, err
 		}
 		if err == nil && live.State == jobRunning && !oneOf(live.Reason, jobReasonReview, jobReasonMerge) && !live.OutsideIssue {
+			inputID := store.NewID()
 			if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, meta, created_at",
-				store.NewID(), live.ID, reason, body, metaJSON, nowMs); err != nil {
-				return "", false, err
+				inputID, live.ID, reason, body, metaJSON, nowMs); err != nil {
+				return "", "", false, err
 			}
 			if live.TalkID != nil {
 				if err := q.Exec(ctx, `UPDATE project_talks SET unread = TRUE, updated_at = CASE WHEN updated_at < ? THEN ? ELSE updated_at END WHERE id = ?`,
 					nowMs, nowMs, *live.TalkID); err != nil {
-					return "", false, err
+					return "", "", false, err
 				}
 				if err := s.publishTalkChanged(ctx, q, p.ID, *live.TalkID); err != nil {
-					return "", false, err
+					return "", "", false, err
 				}
 			}
 			if err := s.publishJobTarget(ctx, q, live.ID, live.IssueID, live.TalkID, p.ID, "job.changed", nil); err != nil {
-				return "", false, err
+				return "", "", false, err
 			}
 			s.wakeRunners(q, deref(live.RunnerID))
-			return live.ID, true, nil
+			return live.ID, inputID, true, nil
 		}
 	}
 
 	talkID, err := ensureTalkRow(ctx, q, p.ID, leaderAgentID, nowMs)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	if err := q.Lock(ctx, "project_talks", talkID); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	var open []AgentJob
 	if err := q.Select(ctx, &open, jobSelect+`WHERE j.talk_id = ? AND j.agent_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, talkID, leaderAgentID); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	var targetID string
 	if len(open) > 0 {
 		j := open[0]
 		if j.State == jobWaiting || j.OutsideIssue {
-			return "", false, nil
+			return "", "", false, nil
 		}
 		if j.RunnerID != nil {
 			if err := q.Share(ctx, "runners", *j.RunnerID); err != nil {
-				return "", false, err
+				return "", "", false, err
 			}
 		}
 		if err := q.Lock(ctx, "agent_jobs", j.ID); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		live, err := loadJob(ctx, q, j.ID)
 		if err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		if !oneOf(live.State, jobQueued, jobRunning) || live.OutsideIssue {
-			return "", false, nil
+			return "", "", false, nil
 		}
 		if live.State == jobQueued && live.HandedAt == nil && live.NotBefore != nil {
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET not_before = NULL WHERE id = ?`, live.ID); err != nil {
-				return "", false, err
+				return "", "", false, err
 			}
 		}
 		targetID = live.ID
 	} else {
 		var latestState string
 		if err := q.Get(ctx, &latestState, `SELECT state FROM agent_jobs WHERE talk_id = ? ORDER BY id DESC LIMIT 1`, talkID); err != nil && !store.NotFound(err) {
-			return "", false, err
+			return "", "", false, err
 		}
 		if latestState == jobStopped {
-			return "", false, nil
+			return "", "", false, nil
 		}
 		if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		newID := store.NewID()
 		if err := q.Insert(ctx, "agent_jobs",
 			"id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, created_at",
 			newID, leaderAgentID, nil, talkID, p.ID, setup.RunnerID, setup.Program, reason, jobQueued, 0, "", nowMs); err != nil {
 			if store.Conflict(err) {
-				return "", false, nil
+				return "", "", false, nil
 			}
-			return "", false, err
+			return "", "", false, err
 		}
 		if err := q.Exec(ctx, `UPDATE agent_job_inputs SET job_id = ? WHERE job_id IN (SELECT id FROM agent_jobs WHERE talk_id = ? AND id <> ?) AND delivered_at IS NULL`,
 			newID, talkID, newID); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		targetID = newID
 	}
+	inputID := store.NewID()
 	if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, meta, created_at",
-		store.NewID(), targetID, reason, body, metaJSON, nowMs); err != nil {
-		return "", false, err
+		inputID, targetID, reason, body, metaJSON, nowMs); err != nil {
+		return "", "", false, err
 	}
 	if err := q.Exec(ctx, `UPDATE project_talks SET unread = TRUE, updated_at = CASE WHEN updated_at < ? THEN ? ELSE updated_at END WHERE id = ?`,
 		nowMs, nowMs, talkID); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	if err := s.publishJobTarget(ctx, q, targetID, nil, &talkID, p.ID, "job.changed", nil); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	if err := s.publishTalkChanged(ctx, q, p.ID, talkID); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	s.wakeRunners(q, deref(setup.RunnerID))
-	return targetID, true, nil
+	return targetID, inputID, true, nil
 }
 
 func formatLeadStuckMessage(issueKey string, ev leadStuckEvent) string {
@@ -1253,13 +1346,16 @@ func (s *Service) sweepLeadStuck(ctx context.Context, now time.Time) error {
 			} else if err != nil {
 				return err
 			}
-			stillOpen, reassignedHuman, err := s.isStuckEventStillOpen(ctx, q, ev, p, is)
+			stillOpen, reassignedHuman, causeStillOpen, err := s.checkStuckEvent(ctx, q, ev, p, is)
 			if err != nil {
 				return err
 			}
 			if !stillOpen {
 				if reassignedHuman && ev.WokenAt != nil {
 					return s.escalateStuckEvent(ctx, q, ev, p, is, nowMs, true)
+				}
+				if ev.WokenAt == nil && isPRStopCause(ev.Cause) && causeStillOpen {
+					return s.escalateStuckEvent(ctx, q, ev, p, is, nowMs, false)
 				}
 				if ev.Cause == stuckCauseBlockerWait && ev.WokenAt == nil {
 					return q.Exec(ctx, `DELETE FROM lead_stuck_events WHERE id = ? AND woken_at IS NULL AND resolved_at IS NULL AND escalated_at IS NULL`, ev.ID)

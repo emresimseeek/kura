@@ -604,8 +604,8 @@ func waitingOnReviewLimit(ctx context.Context, q *store.Q, issueID string) (bool
 	}
 	var otherStuck bool
 	if err := q.Get(ctx, &otherStuck, `SELECT EXISTS (SELECT 1 FROM lead_stuck_events
-		WHERE issue_id = ? AND cause NOT IN (?, ?) AND resolved_at IS NULL)`,
-		issueID, stuckCauseReviewLimit, stuckCauseBlockerWait); err != nil || otherStuck {
+		WHERE issue_id = ? AND cause NOT IN (?, ?, ?, ?, ?) AND resolved_at IS NULL)`,
+		issueID, stuckCauseReviewLimit, stuckCauseBlockerWait, stuckCauseMergeRefused, stuckCauseOutsideCommit, stuckCauseReviewUnavailable); err != nil || otherStuck {
 		return false, err
 	}
 	var lastWaitID string
