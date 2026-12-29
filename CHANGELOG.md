@@ -9,6 +9,14 @@ Unreleased entries live as separate files in `changes/` and move here at release
 
 ## [Unreleased]
 
+**When you update:**
+
+- Migration `0090_automations.sql` only adds tables, so a change over with `deploy/changeover.sh` fails no request.
+
+### Added
+
+- **Automations.** A project can have rules that do what repeats: when a task is created, changed, commented, finished or overdue, when a pull request is merged or its checks turn red, when a release is out, or by a schedule, Kura sets fields, comments, creates or links tasks, tells people or starts an agent. Agents write and switch on rules by themselves (`list_automations`, `save_automation`), people do the same under **Automations** in the project settings. A rule acts with the rights of whoever changed it last, can be tried against the last 7 days first, names itself in the history, and is switched off by itself when it keeps failing or runs too often.
+
 ## [2.5.8] - 2026-12-29
 
 **When you update:**
@@ -17,7 +25,6 @@ Unreleased entries live as separate files in `changes/` and move here at release
 
 ### Added
 
-- **Automations.** A project can have rules that do what repeats: when a task is created, changed, commented, finished or overdue, when a pull request is merged or its checks turn red, when a release is out, or by a schedule, Kura sets fields, comments, creates or links tasks, tells people or starts an agent. Agents write and switch on rules by themselves (`list_automations`, `save_automation`), people do the same under **Automations** in the project settings. A rule acts with the rights of whoever changed it last, can be tried against the last 7 days first, names itself in the history, and is switched off by itself when it keeps failing or runs too often.
 - People with write access to the receiving project can now write to the sender of a report directly from the report line on the issue without stopping the agent or replacing the agent's own open question. The sender receives the same `report.question` notice and replies in **Report to Kura** (or via `report_to_kura` / `POST /reports/{number}/answer` with `question_id` when multiple questions are open) without seeing who asked, the receiving project, or the issue key, and the asker receives the answer in their inbox with no email while the reply appears on the issue marked as untrusted outside text.
 - `GET /workspaces/{id}/issues` and `list_tasks` now accept `activity_since` to find issues updated or with recorded activity (comments, agent messages, questions, handovers, reviews, links, files, and issue events) at or after a given time, while `updated_since` keeps matching only `issues.updated_at`.
 - `get_page` with `section` now works on HTML wiki pages as well as Markdown pages, returning the extracted readable text below a heading from `outline` (or its `#slug` / `#slug-1` address). Duplicate headings are refused with each byte offset, parent heading, and address; writing a section of an HTML page still requires `body` or `file_id`.
