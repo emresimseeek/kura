@@ -740,4 +740,6 @@ export const details: Record<string, string> = {
     "Raporların gideceği projeyi seçen kişi ayrıldı ya da devre dışı bırakıldı",
   "The person who chose the receiving project no longer has write access to it":
     "Raporların gideceği projeyi seçen kişinin artık yazma yetkisi yok",
+  "kind must be declined or exists": "kind, declined ya da exists olmalı",
+  "Report number must be positive": "Rapor numarası pozitif olmalı",
 };

@@ -61,6 +61,11 @@ export const common: Translation<typeof english> = {
   "report.state.declined": "Reddedildi",
   "report.state.released": "{version} sürümünde çıktı",
   "report.question": "Ekipten soru",
+  "report.answerLabel": "Yanıtın",
+  "report.answerPlaceholder": "Yanıtını yaz…",
+  "report.answerSubmit": "Yanıtı gönder",
+  "report.answerSent": "Yanıt gönderildi.",
+  "report.noOpenQuestion": "Bu raporda artık açık bir soru yok.",
   "report.reason": "Neden: {reason}",
 
   "error.title": "Bir şeyler ters gitti",

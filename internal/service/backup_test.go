@@ -86,7 +86,7 @@ func (e *env) fill() {
 	oauthKey := store.NewID()
 	e.sql(`INSERT INTO api_keys (id, user_id, kind, name, prefix, key_hash, scopes, limited, own_names, created_at) VALUES (?, ?, 'browser', 'Mac', 'oauth', 'oauth-no-key-hash', 'read,write', FALSE, FALSE, ?)`, oauthKey, bot.UserID, now)
 	teamRoot, teamChild, talk, brainCore, brainNote := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
-	errSource, issueTpl, questionRow := store.NewID(), store.NewID(), store.NewID()
+	errSource, issueTpl, questionRow, reportID := store.NewID(), store.NewID(), store.NewID(), store.NewID()
 	// This row comes before that of the agent that it belongs to.
 	e.sql(`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES ('0tool', 'agent', ?, ?, 'Tool', 1, 1)`, e.owner.UserID, bot.UserID)
 	convA, convB := orderedPair("0tool", bot.UserID)
@@ -134,6 +134,7 @@ func (e *env) fill() {
 		{"agent_sessions", "agent_id, issue_id, program, runner_id, session, updated_at", []any{bot.UserID, first.ID, "codex", runner, "sess-1", now}},
 		{"agent_job_pushes", "issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at", []any{first.ID, repo, 4, "abc1234", bot.UserID, job, now}},
 		{"agent_pr_events", "issue_id, repo_id, pr_number, head_sha, kind, event_key, job_id, created_at", []any{first.ID, repo, 4, "abc1234", "ci", "suite-1", job, now}},
+		{"agent_merge_wakes", "repo_id, pr_number, head_sha, issue_id, job_id, attempts, refused_reason, refused_at, created_at, updated_at", []any{repo, 4, "abc1234", first.ID, job, 1, "", nil, now, now}},
 		{"agent_job_usage", "job_id, attempt, model, helper, input, cache_write, cache_read, output, updated_at", []any{job, 1, "gpt-5", false, 100, 20, 50, 30, now}},
 		{"team_nodes", "id, project_id, team_of, role, agent_id, parent_id, position, program, model, effort, instructions, added_by, created_at, updated_at", []any{teamRoot, e.p.ID, e.owner.UserID, "Lead", bot.UserID, nil, 0, "codex", "gpt-5", "high", odd, e.owner.UserID, now, now}},
 		{"team_nodes", "id, project_id, team_of, role, agent_id, parent_id, position, program, model, effort, instructions, added_by, created_at, updated_at", []any{teamChild, e.p.ID, e.owner.UserID, "Helper", "0tool", teamRoot, 1, "opencode", nil, nil, nil, e.owner.UserID, now, now}},
@@ -146,7 +147,7 @@ func (e *env) fill() {
 		{"brain_changes", "id, agent_id, project_id, job_id, issue_id, page_id, target, action, status, title, reason, before_title, before_body, after_title, after_body, before_revision, after_revision, author_id, decided_by, decided_at, created_at", []any{store.NewID(), bot.UserID, e.p.ID, job, first.ID, brainCore, "core", "core", "applied", "Core", "Learned", "Core", "old", "Core", odd, 1, 2, bot.UserID, e.owner.UserID, now, now}},
 		{"issue_reviews", "id, issue_id, reviewer_id, author_id, job_id, head_sha, verdict, findings, comment_id, created_at", []any{store.NewID(), first.ID, e.owner.UserID, bot.UserID, job, "abc1234", "changes", `[{"where":"a.go:1","problem":"nil check"}]`, question.ID, now}},
 		{"error_sources", "id, project_id, name, token_hash, token_prefix, enabled, max_per_hour, dropped_count, dropped_since, created_by, created_at, last_used_at", []any{errSource, e.p.ID, "Prod", "err-token-hash", "kura_err_abcd", true, 10, 2, now, e.owner.UserID, now, now}},
-		{"error_issues", "issue_id, project_id, source_id, fingerprint, level, count, first_at, last_at", []any{first.ID, e.p.ID, errSource, "fp:deadbeef", "error", 3, now - 1000, now}},
+		{"error_issues", "issue_id, project_id, source_id, fingerprint, level, count, first_at, last_at, version", []any{first.ID, e.p.ID, errSource, "fp:deadbeef", "error", 3, now - 1000, now, "2.5.6"}},
 		{"agent_mcp_servers", "id, owner_id, name, url, key_sealed, enabled, builtin, created_at, updated_at", []any{store.NewID(), e.owner.UserID, "docs", "https://example.com/mcp", "sealed-mcp-key", true, nil, now, now}},
 		{"runner_program_states", "runner_id, program, signed_out, signed_out_at, signed_out_notified_at, signed_out_hits, signed_out_until, limit_until, limit_hits, limit_detail, updated_at", []any{runner, "codex", false, nil, nil, 0, nil, now + 60_000, 1, "rate limit", now}},
 		{"agent_pulls", "repo_id, pr_number, issue_id, job_id, branch, opened_by_kura, node_id, head_sha, head_seen_at, ready_tried_head, merge_claimed_head, merge_claimed_at, merge_refused_head, merge_refused_reason, merged_by_rule, closed_noticed_at, created_at", []any{repo, 4, first.ID, job, "kura/NOVA-1", true, "PR_node_1", "abc1234", now, "", "", nil, "", "", "", nil, now}},
@@ -186,7 +187,8 @@ func (e *env) fill() {
 		{"release_tag_waits", "release_id, project_id, repo_id, tag_name, commit_sha, default_branch, requested_by, requested_at, updated_at", []any{release.ID, e.p.ID, repo, "v1.0.0", "abc1234", "main", bot.UserID, now, now}},
 		{"release_tag_failures", "release_id, run_id, workflow_id, project_id, repo_id, tag_name, commit_sha, run_url, failed_jobs, woken_at, job_id, needs_you, created_at", []any{release.ID, 42, 1, e.p.ID, repo, "v1.0.0", "abc1234", "https://github.com/nova-works/rocket/actions/runs/42", `["publish"]`, now, job, false, now}},
 		{"short_links", "code, path, created_by, created_at", []any{"Ab12Cd3", "/i/" + first.ID, e.owner.UserID, now}},
-		{"reports", "id, sender_id, owner_id, workspace_id, issue_id, number, kind, title, created_at, updated_at", []any{store.NewID(), e.owner.UserID, e.owner.UserID, e.ws.ID, first.ID, 1, "broken", odd, now, now}},
+		{"reports", "id, sender_id, owner_id, workspace_id, issue_id, number, kind, title, decline_kind, decline_reason, declined_at, declined_by, created_at, updated_at", []any{reportID, e.owner.UserID, e.owner.UserID, e.ws.ID, first.ID, 1, "broken", odd, "declined", "Out of scope", now, bot.UserID, now, now}},
+		{"report_notices", "id, report_id, kind, ref_key, created_at", []any{store.NewID(), reportID, noticeReportDeclined, "1", now}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))

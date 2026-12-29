@@ -87,7 +87,7 @@ func (s *Service) lockJobRunners(ctx context.Context, q *store.Q, jobs []AgentJo
 	return nil
 }
 
-// cancelReassignedJobs ends waiting and queued, unhanded non-review jobs on is that
+// cancelReassignedJobs ends waiting and queued, unhanded non-review/non-merge jobs on is that
 // belonged to prevAssignee (the agent that actually lost the issue in this handover)
 // and no longer match is.AssigneeID. Closed talk waiters are notified after commit.
 func (s *Service) cancelReassignedJobs(ctx context.Context, q *store.Q, a Actor, is *Issue, prevAssignee *string) ([]string, error) {
@@ -95,7 +95,7 @@ func (s *Service) cancelReassignedJobs(ctx context.Context, q *store.Q, a Actor,
 		return nil, nil
 	}
 	var jobs []AgentJob
-	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ? AND ((j.state = 'queued' AND j.handed_at IS NULL) OR j.state = 'waiting') ORDER BY j.id`, is.ID, jobReasonReview); err != nil {
+	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason NOT IN (?, ?) AND ((j.state = 'queued' AND j.handed_at IS NULL) OR j.state = 'waiting') ORDER BY j.id`, is.ID, jobReasonReview, jobReasonMerge); err != nil {
 		return nil, err
 	}
 	var toCancel []AgentJob
@@ -139,7 +139,7 @@ func (s *Service) cancelReassignedJobs(ctx context.Context, q *store.Q, a Actor,
 		if err != nil {
 			return nil, err
 		}
-		if j.TalkID != nil || j.Reason == jobReasonReview || !((j.State == jobQueued && j.HandedAt == nil) || j.State == jobWaiting) {
+		if j.TalkID != nil || oneOf(j.Reason, jobReasonReview, jobReasonMerge) || !((j.State == jobQueued && j.HandedAt == nil) || j.State == jobWaiting) {
 			continue
 		}
 		wids, err := s.waitingTalkWaitersOfJobs(ctx, q, []string{j.ID})
@@ -157,7 +157,7 @@ func (s *Service) cancelReassignedJobs(ctx context.Context, q *store.Q, a Actor,
 }
 
 // stopReassignedIssueJobs stops open jobs of an issue for setAgentState. When the
-// issue is not resolved, review jobs and talks stay alive; talk waiters on stopped
+// issue is not resolved, review/merge jobs and talks stay alive; talk waiters on stopped
 // jobs receive no-answer notices after commit.
 func (s *Service) stopReassignedIssueJobs(ctx context.Context, q *store.Q, a Actor, is *Issue, jobState, detail string) error {
 	if is.ResolvedAt != nil {
@@ -167,7 +167,7 @@ func (s *Service) stopReassignedIssueJobs(ctx context.Context, q *store.Q, a Act
 		return jobState != jobStopped && isOwnActiveJob(a, j)
 	}
 	var jobs []AgentJob
-	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.state IN ('queued', 'running', 'waiting') AND j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ? ORDER BY j.id`, is.ID, jobReasonReview); err != nil {
+	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.state IN ('queued', 'running', 'waiting') AND j.issue_id = ? AND j.talk_id IS NULL AND j.reason NOT IN (?, ?) ORDER BY j.id`, is.ID, jobReasonReview, jobReasonMerge); err != nil {
 		return err
 	}
 	var stopIDs []string
@@ -187,7 +187,7 @@ func (s *Service) stopReassignedIssueJobs(ctx context.Context, q *store.Q, a Act
 	if err != nil {
 		return err
 	}
-	if err := s.stopJobsWhereSkip(ctx, q, a, jobState, detail, skip, `j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ?`, is.ID, jobReasonReview); err != nil {
+	if err := s.stopJobsWhereSkip(ctx, q, a, jobState, detail, skip, `j.issue_id = ? AND j.talk_id IS NULL AND j.reason NOT IN (?, ?)`, is.ID, jobReasonReview, jobReasonMerge); err != nil {
 		return err
 	}
 	s.deliverClosedTalkWaitersAfterCommit(ctx, q, waiterIDs)
@@ -320,7 +320,7 @@ func (s *Service) postUnreceivedInputsToIssue(ctx context.Context, q *store.Q, p
 // sweepHandoverInputsToJob moves unread movable inputs left on canceled or ended
 // non-review jobs of previous assignees to target before target starts running.
 func (s *Service) sweepHandoverInputsToJob(ctx context.Context, q *store.Q, p Project, is *Issue, target AgentJob) (bool, error) {
-	if target.TalkID != nil || target.IssueID == nil || target.AgentID == nil || target.Reason == jobReasonReview || is.AssigneeID == nil {
+	if target.TalkID != nil || target.IssueID == nil || target.AgentID == nil || oneOf(target.Reason, jobReasonReview, jobReasonMerge) || is.AssigneeID == nil {
 		return false, nil
 	}
 	same, err := sameAgent(ctx, q, *is.AssigneeID, *target.AgentID)
@@ -332,10 +332,10 @@ func (s *Service) sweepHandoverInputsToJob(ctx context.Context, q *store.Q, p Pr
 		AgentID string `db:"agent_id"`
 	}
 	if err := q.Select(ctx, &cands, `SELECT j.id, j.agent_id FROM agent_jobs j
-		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ? AND j.id <> ? AND j.agent_id IS NOT NULL
+		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason NOT IN (?, ?) AND j.id <> ? AND j.agent_id IS NOT NULL
 			AND j.state IN ('canceled', 'done', 'failed', 'stopped')
 			AND EXISTS (SELECT 1 FROM agent_job_inputs i WHERE i.job_id = j.id AND i.delivered_at IS NULL AND i.kind IN ('message', 'agent_message', 'pr_comment'))
-		ORDER BY j.id`, is.ID, jobReasonReview, target.ID); err != nil {
+		ORDER BY j.id`, is.ID, jobReasonReview, jobReasonMerge, target.ID); err != nil {
 		return false, err
 	}
 	var fromIDs []string
@@ -373,7 +373,7 @@ func (s *Service) moveReassignedInputs(ctx context.Context, q *store.Q, p Projec
 		return false, err
 	}
 	var targets []AgentJob
-	if err := q.Select(ctx, &targets, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.talk_id IS NULL AND j.reason <> ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, newMain, is.ID, jobReasonReview); err != nil {
+	if err := q.Select(ctx, &targets, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.talk_id IS NULL AND j.reason NOT IN (?, ?) AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, newMain, is.ID, jobReasonReview, jobReasonMerge); err != nil {
 		return false, err
 	}
 	if len(targets) == 0 {
@@ -434,7 +434,7 @@ func (s *Service) moveReassignedInputs(ctx context.Context, q *store.Q, p Projec
 // regardless of whether the job reason changed (resume, limit, retry, message).
 // Review jobs and jobs of agents that were never assigned the issue keep running.
 func (s *Service) cancelIfReassignedAtHandoff(ctx context.Context, q *store.Q, p Project, is Issue, j AgentJob) (bool, error) {
-	if j.TalkID != nil || j.IssueID == nil || j.AgentID == nil || j.Reason == jobReasonReview {
+	if j.TalkID != nil || j.IssueID == nil || j.AgentID == nil || oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
 		return false, nil
 	}
 	if is.AssigneeID != nil {

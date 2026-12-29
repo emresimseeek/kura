@@ -1853,7 +1853,7 @@ func claimDirectedWake(ctx context.Context, q *store.Q, userID, item, sessionID,
 }
 
 func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer *wakeWriter, holder *wakeHolder, openSessions []wakeOpenSession, repos wakeRepoSet, nowMs int64) (winner *wakeOpenSession, deferUntil int64, holderReminder bool) {
-	if c.projectID == "" {
+	if c.projectID == "" && !c.reportNotice {
 		return nil, 0, false
 	}
 	var tried []string
@@ -1980,9 +1980,12 @@ func (s *Service) pickWakeSession(c wakeCandidate, ms mailboxItemState, writer *
 			}
 			continue
 		}
-		if c.directed && wakeSessionEligible(*sess, target) && !sess.Busy && !sess.Paused && (bestAny == nil || s.wakeSessionBetter(*sess, *bestAny)) {
+		if (c.reportNotice || (c.directed && wakeSessionEligible(*sess, target))) && !sess.Busy && !sess.Paused && (bestAny == nil || s.wakeSessionBetter(*sess, *bestAny)) {
 			bestAny = sess
 		}
+	}
+	if c.reportNotice {
+		return bestAny, 0, false
 	}
 	if firstBusy && nowMs < busyDeadline {
 		return nil, busyDeadline, false
@@ -2023,6 +2026,7 @@ type wakeCandidate struct {
 	createdAt    int64
 	isNews       bool
 	directed     bool
+	reportNotice bool
 	lastAuthorID string
 }
 
@@ -2098,12 +2102,18 @@ func (s *Service) wakeCandidates(ctx context.Context, ownerID string, items []wa
 	q := s.DB.Q()
 	var questionIDs []string
 	var notifIDs []string
+	var reportNoticeIDs []string
 	for _, it := range items {
-		if strings.HasPrefix(it.MailItem, "n:") {
+		switch {
+		case strings.HasPrefix(it.MailItem, "r:"):
+			if it.Wake {
+				reportNoticeIDs = append(reportNoticeIDs, it.ID)
+			}
+		case strings.HasPrefix(it.MailItem, "n:"):
 			if it.Wake {
 				notifIDs = append(notifIDs, it.ID)
 			}
-		} else {
+		default:
 			questionIDs = append(questionIDs, it.ID)
 		}
 	}
@@ -2205,8 +2215,37 @@ func (s *Service) wakeCandidates(ctx context.Context, ownerID string, items []wa
 			}
 		}
 	}
+	reportByID := make(map[string]SystemNotice, len(reportNoticeIDs))
+	if len(reportNoticeIDs) > 0 {
+		var rRows []SystemNotice
+		if err := q.SelectIn(ctx, &rRows, `SELECT id, user_id, kind, details, read_at, created_at FROM system_notices WHERE id IN (?) AND kind LIKE 'report.%'`, uniqueNonEmpty(reportNoticeIDs)); err != nil {
+			return nil, nil, err
+		}
+		for _, rn := range rRows {
+			reportByID[rn.ID] = rn
+		}
+	}
 	candidates := make([]wakeCandidate, 0, len(items))
 	for _, it := range items {
+		if strings.HasPrefix(it.MailItem, "r:") {
+			rn, ok := reportByID[it.ID]
+			if !ok {
+				continue
+			}
+			candidates = append(candidates, wakeCandidate{
+				item: WakeItem{
+					ID:   it.ID,
+					Kind: rn.Kind,
+					Key:  it.Key,
+				},
+				waiting:      it,
+				mailItem:     it.MailItem,
+				createdAt:    rn.CreatedAt,
+				isNews:       true,
+				reportNotice: true,
+			})
+			continue
+		}
 		if strings.HasPrefix(it.MailItem, "n:") {
 			if !it.Wake {
 				continue
@@ -2519,7 +2558,7 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 		if c.createdAt < wa.CreatedAt {
 			continue
 		}
-		if c.projectID == "" || !w.reaches(c.projectID) {
+		if !c.reportNotice && (c.projectID == "" || !w.reaches(c.projectID)) {
 			continue
 		}
 		winner, deferUntil, _ := s.pickWakeSession(c, mbStates[c.mailItem], writerOf(c), holderOf(c), openSessions, reposByProject[c.projectID], nowMs)
@@ -2603,7 +2642,7 @@ func (s *Service) tryClaimWake(ctx context.Context, wa WakeActor, w *wakeWaiter,
 			if s.isStopping() {
 				return errWakeStopping
 			}
-			if c.projectID == "" {
+			if !c.reportNotice && c.projectID == "" {
 				continue
 			}
 			ms := txStates[c.mailItem]

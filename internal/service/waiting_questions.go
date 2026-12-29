@@ -581,7 +581,11 @@ func (s *Service) waitingQuestionsFor(ctx context.Context, a Actor) ([]waitingQu
 		visible = append(visible, ids...)
 	}
 	if len(visible) == 0 {
-		return nil, ownerID, nil
+		repItems, err := s.waitingReportNotices(ctx, q, a, ownerID)
+		if err != nil {
+			return nil, ownerID, err
+		}
+		return repItems, ownerID, nil
 	}
 	f := filter{args: []any{ownerID}}
 	f.in("i.project_id", visible)
@@ -639,7 +643,55 @@ func (s *Service) waitingQuestionsFor(ctx context.Context, a Actor) ([]waitingQu
 		return nil, ownerID, err
 	}
 	out = append(out, notifs...)
+	repItems, err := s.waitingReportNotices(ctx, q, a, ownerID)
+	if err != nil {
+		return nil, ownerID, err
+	}
+	out = append(out, repItems...)
 	return out, ownerID, nil
+}
+
+func (s *Service) waitingReportNotices(ctx context.Context, q *store.Q, a Actor, ownerID string) ([]waitingQuestion, error) {
+	if a.outsideConfined() {
+		return nil, nil
+	}
+	users := uniqueNonEmpty([]string{a.UserID, ownerID})
+	if len(users) == 0 {
+		return nil, nil
+	}
+	var rows []struct {
+		ID         string `db:"id"`
+		UserID     string `db:"user_id"`
+		Kind       string `db:"kind"`
+		DetailsRaw string `db:"details"`
+	}
+	if err := q.SelectIn(ctx, &rows, `SELECT id, user_id, kind, details FROM system_notices
+		WHERE read_at IS NULL AND kind LIKE 'report.%' AND user_id IN (?)
+		ORDER BY CASE WHEN user_id = ? THEN 0 ELSE 1 END, id DESC`, users, a.UserID); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(rows))
+	out := make([]waitingQuestion, 0, len(rows))
+	for _, r := range rows {
+		details := fromJSON[map[string]any](r.DetailsRaw)
+		key, _ := details["notice_id"].(string)
+		if key == "" {
+			key = r.ID
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		code, _ := details["code"].(string)
+		out = append(out, waitingQuestion{
+			ID:       r.ID,
+			Kind:     r.Kind,
+			Key:      firstNonEmpty(code, r.ID),
+			MailItem: reportMailItem(key),
+			Wake:     true,
+		})
+	}
+	return out, nil
 }
 
 func questionTextCounts(ctx context.Context, q *store.Q, ids []string) (map[string]int, error) {
@@ -865,6 +917,11 @@ func formatWaitingNotice(items []waitingQuestion) string {
 		{"commented", "comment", "comments"},
 		{"status", "status change", "status changes"},
 		{"due", "due reminder", "due reminders"},
+		{noticeReportTakenUp, "report update", "report updates"},
+		{noticeReportQuestion, "report question", "report questions"},
+		{noticeReportDeclined, "declined report", "declined reports"},
+		{noticeReportReopened, "reopened report", "reopened reports"},
+		{noticeReportReleased, "released report", "released reports"},
 	} {
 		if n := counts[spec.kind]; n > 0 {
 			inboxParts = append(inboxParts, pluralWord(n, spec.one, spec.many))

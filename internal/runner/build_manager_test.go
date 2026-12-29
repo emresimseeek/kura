@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -372,6 +373,14 @@ func TestBuildManagerSyncConflictAndCopyState(t *testing.T) {
 	bm := newTestBuildManager(t, 1)
 	bm.r.repo = rm
 	bm.client = &BuildWorkerClient{Socket: sock}
+	waitSeen := make(chan struct{})
+	var seenOnce bool
+	bm.onWaitChange = func(id, reason string) {
+		if id == "b-wait" && reason == buildproto.WaitCleaningDisk && !seenOnce {
+			seenOnce = true
+			close(waitSeen)
+		}
+	}
 	regCtx, regCancel := context.WithCancel(ctx)
 	defer regCancel()
 	reg := &buildJobReg{
@@ -454,4 +463,329 @@ func TestBuildManagerRegisterJobRequiresValidProjectID(t *testing.T) {
 	}, "KUR-1", t.TempDir(), nil); err == nil {
 		t.Fatal("expected registerJob error for invalid project id")
 	}
+}
+
+func TestBuildManagerWaitReasonInWaitQueueAndOutput(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	rm, err := repo.NewManager(filepath.Join(base, "repos"), filepath.Join(base, "work"), filepath.Join(base, "sync"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoName := "org/app"
+	repoPath := filepath.Join(rm.ReposDir, "org", "app.git")
+	if err := os.MkdirAll(repoPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "--bare", repoPath).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v: %s", err, out)
+	}
+	if err := os.MkdirAll(filepath.Join(rm.WorkDir, "KUR-W1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := rm.WriteBuildFile("KUR-W1", buildproto.FileEntry{Path: "a.txt", Mode: "100644"}, []byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+
+	sock := shortRunnerSock(t)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	sentWait := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		var req buildproto.WorkerMsg
+		if err := buildproto.ReadFrame(c, &req); err != nil {
+			return
+		}
+		for {
+			var m buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(c, &m); err != nil {
+				return
+			}
+			if m.Type == buildproto.MsgRunStart {
+				break
+			}
+		}
+		_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgStatus, ID: req.ID, WaitReason: buildproto.WaitCleaningDisk})
+		close(sentWait)
+		<-release
+		_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgStatus, ID: req.ID, WaitReason: ""})
+		_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgOutput, ID: req.ID, Data: []byte("done-line\n")})
+		_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgDone, ID: req.ID, ExitCode: 0})
+	}()
+
+	bm := newTestBuildManager(t, 1)
+	bm.r.repo = rm
+	bm.client = &BuildWorkerClient{Socket: sock}
+	waitSeen := make(chan struct{})
+	var seenOnce bool
+	bm.onWaitChange = func(id, reason string) {
+		if id == "b-wait" && reason == buildproto.WaitCleaningDisk && !seenOnce {
+			seenOnce = true
+			close(waitSeen)
+		}
+	}
+	regCtx, regCancel := context.WithCancel(ctx)
+	defer regCancel()
+	outPath := filepath.Join(base, "b-wait.log")
+	reg := &buildJobReg{
+		workKey: "KUR-W1",
+		job: Job{
+			ID:      "j-w",
+			Issue:   JobIssue{ID: "i-w", Key: "KUR-W1"},
+			Project: JobProject{ID: "proj-w", Key: "KUR"},
+			Repo:    &JobRepo{Name: repoName},
+		},
+		ctx:    regCtx,
+		cancel: regCancel,
+		builds: map[string]string{"b-wait": outPath},
+		items:  map[string]*buildQueueItem{},
+	}
+	it := &buildQueueItem{
+		id: "b-wait", reg: reg, command: "go test ./...", timeoutSec: 30, state: "running",
+		ready: make(chan struct{}), done: make(chan struct{}), outputPath: outPath,
+	}
+	reg.items["b-wait"] = it
+	bm.running["b-wait"] = it
+
+	// Before the log file exists, build_output reports wait_reason once received.
+	execDone := make(chan buildproto.JobRPCResponse, 1)
+	go func() {
+		resp := bm.execOnWorker(it)
+		bm.mu.Lock()
+		it.result = resp
+		bm.mu.Unlock()
+		it.closeDone()
+		execDone <- resp
+	}()
+	<-sentWait
+	<-waitSeen
+
+	q := bm.queueSnapshot()
+	if len(q.Queue) != 1 || q.Queue[0].WaitReason != buildproto.WaitCleaningDisk || !strings.Contains(q.Queue[0].Message, "cleaned its disk") {
+		t.Fatalf("expected build_queue to report cleaning_disk, got %+v", q.Queue)
+	}
+	outResp := bm.readOutput(reg, "b-wait", 1, 50)
+	if !outResp.OK || outResp.WaitReason != buildproto.WaitCleaningDisk || !strings.Contains(outResp.Message, "cleaned its disk") {
+		t.Fatalf("expected build_output to report cleaning_disk, got %+v", outResp)
+	}
+	waitResp := bm.waitForResult(reg, it, 1)
+	if !waitResp.OK || !waitResp.StillRunning || waitResp.WaitReason != buildproto.WaitCleaningDisk || !strings.Contains(waitResp.Message, "cleaned its disk") {
+		t.Fatalf("expected build_wait to report cleaning_disk, got %+v", waitResp)
+	}
+
+	close(release)
+	final := <-execDone
+	if !final.OK || final.State != "done" || final.WaitReason != "" {
+		t.Fatalf("expected build to finish cleanly, got %+v", final)
+	}
+	if qAfter := bm.queueSnapshot(); len(qAfter.Queue) != 0 {
+		t.Fatalf("expected empty queue after build done, got %+v", qAfter.Queue)
+	}
+
+	// Missing output file while still waiting also reports the wait reason.
+	itMiss := &buildQueueItem{id: "b-miss", reg: reg, state: "running", waitReason: buildproto.WaitCleaningDisk}
+	reg.builds["b-miss"] = filepath.Join(base, "missing.log")
+	reg.items["b-miss"] = itMiss
+	missResp := bm.readOutput(reg, "b-miss", 1, 50)
+	if !missResp.OK || missResp.WaitReason != buildproto.WaitCleaningDisk || !strings.Contains(missResp.Message, "cleaned its disk") {
+		t.Fatalf("expected missing-file build_output to report cleaning_disk, got %+v", missResp)
+	}
+}
+
+func TestEarlyReplySkipsStatusFrame(t *testing.T) {
+	cConn, sConn := net.Pipe()
+	defer cConn.Close()
+	go func() {
+		defer sConn.Close()
+		_ = buildproto.WriteFrame(sConn, buildproto.WorkerMsg{Type: buildproto.MsgStatus, ID: "r1", WaitReason: buildproto.WaitCleaningDisk})
+		_ = buildproto.WriteFrame(sConn, buildproto.WorkerMsg{Type: buildproto.MsgError, ID: "r1", Error: "not enough disk space"})
+	}()
+	var res workerRunResult
+	err := errors.New("broken pipe")
+	if earlyReply(cConn, &res, &err) {
+		t.Fatal("expected earlyReply false for MsgError")
+	}
+	if err.Error() != "not enough disk space" {
+		t.Fatalf("expected worker error preserved after MsgStatus, got %v", err)
+	}
+}
+
+func TestBuildManagerWaitReasonDuringLargeSync(t *testing.T) {
+	ctx := context.Background()
+	large := bytes.Repeat([]byte("sync-payload-line-0123456789ab\n"), 400_000) // ~12.4 MB
+
+	setup := func(t *testing.T) (*buildManager, *buildJobReg, *buildQueueItem, string) {
+		t.Helper()
+		base := t.TempDir()
+		rm, err := repo.NewManager(filepath.Join(base, "repos"), filepath.Join(base, "work"), filepath.Join(base, "sync"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		repoName := "org/app"
+		repoPath := filepath.Join(rm.ReposDir, "org", "app.git")
+		if err := os.MkdirAll(repoPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("git", "init", "--bare", repoPath).CombinedOutput(); err != nil {
+			t.Fatalf("git init --bare: %v: %s", err, out)
+		}
+		if err := os.MkdirAll(filepath.Join(rm.WorkDir, "KUR-BIG"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := rm.WriteBuildFile("KUR-BIG", buildproto.FileEntry{Path: "big.bin", Mode: "100644"}, large); err != nil {
+			t.Fatal(err)
+		}
+		sock := shortRunnerSock(t)
+		bm := newTestBuildManager(t, 1)
+		bm.r.repo = rm
+		bm.client = &BuildWorkerClient{Socket: sock}
+		regCtx, regCancel := context.WithCancel(ctx)
+		t.Cleanup(regCancel)
+		outPath := filepath.Join(base, "b-big.log")
+		reg := &buildJobReg{
+			workKey: "KUR-BIG",
+			job: Job{
+				ID:      "j-big",
+				Issue:   JobIssue{ID: "i-big", Key: "KUR-BIG"},
+				Project: JobProject{ID: "proj-big", Key: "KUR"},
+				Repo:    &JobRepo{Name: repoName},
+			},
+			ctx:    regCtx,
+			cancel: regCancel,
+			builds: map[string]string{"b-big": outPath},
+			items:  map[string]*buildQueueItem{},
+		}
+		it := &buildQueueItem{
+			id: "b-big", reg: reg, command: "go test ./...", timeoutSec: 30, state: "running",
+			ready: make(chan struct{}), done: make(chan struct{}), outputPath: outPath,
+		}
+		reg.items["b-big"] = it
+		bm.running["b-big"] = it
+		return bm, reg, it, sock
+	}
+
+	t.Run("waits_then_finishes", func(t *testing.T) {
+		bm, reg, it, sock := setup(t)
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		sentWait := make(chan struct{})
+		release := make(chan struct{})
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			var req buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(c, &req); err != nil {
+				return
+			}
+			// Send MsgStatus right after MsgRun and read nothing more until released.
+			_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgStatus, ID: req.ID, WaitReason: buildproto.WaitCleaningDisk})
+			close(sentWait)
+			<-release
+			_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgStatus, ID: req.ID, WaitReason: ""})
+			for {
+				var m buildproto.WorkerMsg
+				if err := buildproto.ReadFrame(c, &m); err != nil {
+					return
+				}
+				if m.Type == buildproto.MsgRunStart {
+					break
+				}
+			}
+			_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgOutput, ID: req.ID, Data: []byte("done-line\n")})
+			_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgDone, ID: req.ID, ExitCode: 0})
+		}()
+
+		waitSeen := make(chan struct{})
+		var seenOnce bool
+		bm.onWaitChange = func(id, reason string) {
+			if id == "b-big" && reason == buildproto.WaitCleaningDisk && !seenOnce {
+				seenOnce = true
+				close(waitSeen)
+			}
+		}
+		execDone := make(chan buildproto.JobRPCResponse, 1)
+		go func() {
+			resp := bm.execOnWorker(it)
+			bm.mu.Lock()
+			it.result = resp
+			bm.mu.Unlock()
+			it.closeDone()
+			execDone <- resp
+		}()
+		<-sentWait
+		<-waitSeen
+
+		q := bm.queueSnapshot()
+		if len(q.Queue) != 1 || q.Queue[0].WaitReason != buildproto.WaitCleaningDisk || !strings.Contains(q.Queue[0].Message, "cleaned its disk") {
+			t.Fatalf("expected build_queue to report cleaning_disk during large sync, got %+v", q.Queue)
+		}
+		outResp := bm.readOutput(reg, "b-big", 1, 50)
+		if !outResp.OK || outResp.WaitReason != buildproto.WaitCleaningDisk || !strings.Contains(outResp.Message, "cleaned its disk") {
+			t.Fatalf("expected build_output to report cleaning_disk during large sync, got %+v", outResp)
+		}
+		waitResp := bm.waitForResult(reg, it, 1)
+		if !waitResp.OK || !waitResp.StillRunning || waitResp.WaitReason != buildproto.WaitCleaningDisk || !strings.Contains(waitResp.Message, "cleaned its disk") {
+			t.Fatalf("expected build_wait to report cleaning_disk during large sync, got %+v", waitResp)
+		}
+
+		close(release)
+		final := <-execDone
+		if !final.OK || final.State != "done" || final.WaitReason != "" {
+			t.Fatalf("expected build to finish cleanly after large sync, got %+v", final)
+		}
+		if qAfter := bm.queueSnapshot(); len(qAfter.Queue) != 0 {
+			t.Fatalf("expected empty queue after build done, got %+v", qAfter.Queue)
+		}
+	})
+
+	t.Run("early_error_unblocks_sync", func(t *testing.T) {
+		bm, _, it, sock := setup(t)
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		waitSeen := make(chan struct{})
+		var seenOnce bool
+		bm.onWaitChange = func(id, reason string) {
+			if id == "b-big" && reason == buildproto.WaitCleaningDisk && !seenOnce {
+				seenOnce = true
+				close(waitSeen)
+			}
+		}
+		go func() {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			var req buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(c, &req); err != nil {
+				return
+			}
+			_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgStatus, ID: req.ID, WaitReason: buildproto.WaitCleaningDisk})
+			<-waitSeen
+			_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgError, ID: req.ID, Error: "not enough disk space"})
+		}()
+
+		resp := bm.execOnWorker(it)
+		if resp.OK || !strings.Contains(resp.Error, "not enough disk space") {
+			t.Fatalf("expected worker error preserved during blocked large sync, got %+v", resp)
+		}
+	})
 }

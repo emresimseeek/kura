@@ -207,6 +207,7 @@ func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey, 
 		t.brain()
 		t.review()
 		t.pulls()
+		t.reportDecline()
 	}
 	t.standards()
 	t.filters()

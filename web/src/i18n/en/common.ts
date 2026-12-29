@@ -58,6 +58,11 @@ export const common = {
   "report.state.declined": "Declined",
   "report.state.released": "Released in {version}",
   "report.question": "Question from the team",
+  "report.answerLabel": "Your answer",
+  "report.answerPlaceholder": "Write your answer…",
+  "report.answerSubmit": "Send answer",
+  "report.answerSent": "Answer sent.",
+  "report.noOpenQuestion": "This report no longer has an open question.",
   "report.reason": "Reason: {reason}",
 
   "error.title": "Something went wrong",

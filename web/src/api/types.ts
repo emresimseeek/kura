@@ -1087,6 +1087,7 @@ export interface IssueError {
   count: number;
   first_at: number;
   last_at: number;
+  version: string;
 }
 
 /**

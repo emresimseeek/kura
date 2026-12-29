@@ -19,3 +19,11 @@ export function useCreateKuraReport() {
     [keys.kuraReports],
   );
 }
+
+export function useAnswerKuraReport() {
+  return useAction(
+    ({ number, answer }: { number: number; answer: string }) =>
+      api.post<UserReport>(`/reports/${number}/answer`, { answer }),
+    [keys.kuraReports],
+  );
+}
