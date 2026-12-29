@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- Only reviews that ask for changes now count toward a project's `agents_review_rounds` limit (and toward `review.rounds` on an issue), so an `ok` verdict made stale by a newer commit no longer uses up a round. Green CI still queues at most one automated review per pull request head since the last job restart (a stale-`ok` re-queue refused at the limit does not block green CI after a reset, and direct moves back to review skip repeating after an `ok` verdict even without a pull request head), raising `agents_review_rounds` immediately continues waiting review-limit issues, and the review-limit message now names the ways out (raising review rounds in project settings, reassigning the issue, or retrying a waiting, failed, stopped, or canceled job), translated in Turkish on **Needs you**.
+
 **When you update:**
 
 - Take `deploy/autoupdate.sh` and, with blue-green (or if present), `deploy/changeover.sh` of this release from the repository or from the files of the release and replace the copies on your server with them once, so future signed releases can update them automatically.
@@ -25,7 +29,6 @@ number rises with every release, also for new features, and after 9 the middle o
 - A server kept for the browser or an open browser no longer holds back all builds when the builder disk is above its limit; that project's caches stay protected until the server or browser ends, and builds go on (its caches are cleaned once they end). While the builder holds a build back to clean its disk or remove an old build copy, `build_wait`, `build_queue`, and `build_output` now say why instead of showing only running.
 - An agent that takes an issue itself while it works in the project goes on at once, without starting a second run. Before, Kura asked a person for approval and ended its work.
 - An issue, team entry, planned work item, or release deleted mid-operation is now recognized as gone everywhere instead of failing with `"not found"`, so sweeps and notifications skip it and continue with the remaining items (for example, closing stuck lead-watch events and canceling release tag waits or announcements whose release no longer exists).
-- Only reviews that ask for changes now count toward a project's `agents_review_rounds` limit (and toward `review.rounds` on an issue), so an `ok` verdict made stale by a newer commit no longer uses up a round. Green CI still queues at most one automated review per pull request head since the last job restart (a stale-`ok` re-queue refused at the limit does not block green CI after a reset, and direct moves back to review skip repeating after an `ok` verdict even without a pull request head), raising `agents_review_rounds` immediately continues waiting review-limit issues, and the review-limit message now names the ways out (raising review rounds in project settings, reassigning the issue, or retrying a waiting, failed, stopped, or canceled job), translated in Turkish on **Needs you**.
 
 ## [2.5.6] - 2026-12-28
 
