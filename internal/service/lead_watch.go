@@ -367,10 +367,8 @@ func (s *Service) escalateStuckEvent(ctx context.Context, q *store.Q, ev leadStu
 			return err
 		}
 		var oldVal *string
-		if ev.CauseKind == "temporary" {
-			if _, _, head, ok := parseStuckPRCauseKey(ev.CauseKey); ok && head != "" {
-				oldVal = optional(head)
-			}
+		if _, _, head, ok := parseStuckPRCauseKey(ev.CauseKey); ok && head != "" {
+			oldVal = optional(head)
 		}
 		e := issueEvent(p, is.ID, "issue.merge_refused").changed("merge", oldVal, optional(ev.Detail))
 		e.Tell = managers

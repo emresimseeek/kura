@@ -1,0 +1,3 @@
+### Fixed
+
+- Calling `merge_pull_request` for a commit whose merge was refused before now re-checks everything from the start instead of answering `"already in progress or was refused"`, merging on the same commit once the cause is gone (and clearing the stored refusal) or returning the current reason while clearing the merge claim. Concurrent merge calls on the same commit still run only once (reporting `"already in progress"`), automatic merges and merge wakes still stay suppressed for a refused commit without a lead call, and managers receive no duplicate `issue.merge_refused` notice for the same commit and reason.
