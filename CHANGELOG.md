@@ -7,6 +7,10 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ## [Unreleased]
 
+### Fixed
+
+- A canceled GitHub Actions check suite no longer holds back a pull request review, merge, or release tag when a newer run of the same workflow (matching `workflow_id`, `event`, and `head_branch` on the same commit) passed. Uncovered canceled runs, runs followed by a newer failed, running, or canceled run (including a re-run of an older run), other workflows, and non-Actions suites continue to hold back checks as before, and GitHub workflow runs are requested (using the app's existing `actions:read` permission) only when a canceled Actions suite is present.
+
 ## [2.5.7] - 2026-12-29
 
 **When you update:**
