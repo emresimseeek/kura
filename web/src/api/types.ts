@@ -2944,6 +2944,19 @@ export interface AdminSettings {
 export type ReportKind = "missing" | "broken";
 export type ReportState = "received" | "in_progress" | "released" | "declined" | "done";
 
+export interface ReportQuestion {
+  id: string;
+  body: string;
+  created_at: number;
+}
+
+export interface IssueReportQuestion {
+  id: string;
+  asked_by: string | null;
+  body: string;
+  created_at: number;
+}
+
 export interface UserReport {
   number: number;
   code: string;
@@ -2953,6 +2966,7 @@ export interface UserReport {
   reason: string;
   version: string;
   open_question: string;
+  open_questions?: ReportQuestion[];
   created_at: number;
   updated_at: number;
 }
@@ -2969,6 +2983,7 @@ export interface IssueReport {
   sender_name: string;
   kind: ReportKind;
   created_at: number;
+  open_questions?: IssueReportQuestion[];
 }
 
 /** What a webhook can be about. */

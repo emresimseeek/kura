@@ -29,7 +29,7 @@ export default function WhatsNewRoute() {
     <>
       <TopBar title={t("common.nav.whatsNew")} />
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
-        <div className="max-w-3xl px-(--gutter) py-6">
+        <div className="px-(--gutter) py-6">
           {news.isPending && <NewsSkeleton rows={4} />}
           {news.isError && <ErrorState error={news.error} onRetry={() => void news.refetch()} />}
           {news.data && items.length === 0 && (

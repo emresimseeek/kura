@@ -771,6 +771,28 @@ func TestLeadWatchBlockerWait(t *testing.T) {
 			t.Fatalf("expected no lead_stuck message while holding question is open, got %d new", got-msgsBefore4)
 		}
 		must(e.AnswerQuestion(ctx, e.owner, q4.ID, "Go"))(t)
+		// Answering wakes blocked4 so the agent reads the answer immediately; once it acks and ends
+		// the turn, the follow-up resume job waits on blocker4 again and triggers lead_stuck.
+		polled4 := f.poll("inst-blk", nil, 4)
+		var rj4 *RunnerJob
+		for i := range polled4.Jobs {
+			if polled4.Jobs[i].Issue.ID == blocked4.ID {
+				rj4 = &polled4.Jobs[i]
+			}
+		}
+		if rj4 == nil {
+			t.Fatalf("expected answered job for %s handed out immediately, got %+v", blocked4.Key, polled4.Jobs)
+		}
+		for _, inp := range polled4.Inputs {
+			if inp.Job == rj4.ID && len(inp.Items) > 0 {
+				ids := make([]string, 0, len(inp.Items))
+				for _, it := range inp.Items {
+					ids = append(ids, it.ID)
+				}
+				e.ok(e.RunnerInputs(ctx, f.ra, rj4.ID, RunnerInputsAck{Attempt: &rj4.Attempt, Delivered: ids}))
+			}
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj4.ID, RunnerEndInput{Attempt: rj4.Attempt, Outcome: "done"}))
 		must(e.UpdateRunner(ctx, e.owner, leadPaired.Runner.ID, RunnerInput{QuietHours: &off}))(t)
 		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id IN (?, ?)`, q4Start.Add(15*time.Minute).UnixMilli(), f.runner.ID, leadPaired.Runner.ID)
 		e.ok(e.SweepLeadWatch(ctx, q4Start.Add(15*time.Minute)))
@@ -852,5 +874,174 @@ func TestLeaderReadyNowDeletedRunnerAndFaults(t *testing.T) {
 				t.Fatalf("expected database error from checkBlockerWaitsForLeader, got err=%v", err)
 			}
 		})
+	})
+}
+
+func TestSubIssueFailedJobReachesLeadOnce(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("SubFailBox", worksForMembers)
+		f.poll("inst-sub", nil, 1)
+
+		noSetupTop := e.runnerAgent(e.owner, "NoSetupTop")
+		topNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Top", AgentID: noSetupTop.UserID,
+		}))(t)
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID, ParentID: &topNode.ID,
+		}))(t)
+		coder := e.runnerAgent(e.owner, "SubCoder")
+		must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Coder", AgentID: coder.UserID, ParentID: &leadNode.ID,
+		}))(t)
+
+		refusedMsg := `Push rejected for workflow files (.github/workflows/release.yml): the GitHub App has no "Workflows" permission. A person decides about it; the commit is kept on the runner.`
+
+		// 1. Sub-issue under a human-assigned parent -> parent agent cannot be told, so lead is woken once.
+		humanParent := e.issue("Human parent", IssueInput{AssigneeID: &e.owner.UserID})
+		child1 := e.issue("Child under human", IssueInput{ParentID: &humanParent.ID, AssigneeID: &coder.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, child1.ID)
+		j1 := AgentJob{ID: store.NewID(), AgentID: &coder.UserID, IssueID: &child1.ID, ProjectID: e.p.ID}
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'failed', 1, ?, ?, ?)`, j1.ID, coder.UserID, child1.ID, e.p.ID, f.runner.ID, refusedMsg, f.now.UnixMilli(), f.now.UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.notifyFailedJob(ctx, q, j1, "failed", refusedMsg)
+		}))
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.job_failed'`, child1.ID); n != 0 {
+			t.Fatalf("expected agent.job_failed deferred for child1, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = 'child_failed'`); n != 0 {
+			t.Fatalf("expected no child_failed input for human parent, got %d", n)
+		}
+		var stuckDetail string
+		e.ok(e.DB.Q().Get(ctx, &stuckDetail, `SELECT detail FROM lead_stuck_events WHERE issue_id = ?`, child1.ID))
+		if !strings.Contains(stuckDetail, "kept on the runner") {
+			t.Fatalf("expected full refused push detail in lead_stuck_events, got %q", stuckDetail)
+		}
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 1 {
+			t.Fatalf("expected 1 lead_stuck wake for child1, got %d", n)
+		}
+
+		// 2. Sub-issue under a lead-assigned parent waiting for approval -> lead woken once via lead_stuck, not twice.
+		approvalParent := e.issue("Approval parent", IssueInput{AssigneeID: &f.bot.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, approvalParent.ID)
+		e.sql(`UPDATE issues SET agent_state = ? WHERE id = ?`, agentNeedsApproval, approvalParent.ID)
+		child2 := e.issue("Child under approval", IssueInput{ParentID: &approvalParent.ID, AssigneeID: &coder.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, child2.ID)
+		j2 := AgentJob{ID: store.NewID(), AgentID: &coder.UserID, IssueID: &child2.ID, ProjectID: e.p.ID}
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'failed', 1, ?, ?, ?)`, j2.ID, coder.UserID, child2.ID, e.p.ID, f.runner.ID, refusedMsg, f.now.UnixMilli(), f.now.UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.notifyFailedJob(ctx, q, j2, "failed", refusedMsg)
+		}))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = 'child_failed'`); n != 0 {
+			t.Fatalf("expected no child_failed input for needs_approval parent, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, child2.ID); n != 1 {
+			t.Fatalf("expected 1 lead_stuck_events row for child2, got %d", n)
+		}
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 2 {
+			t.Fatalf("expected 1 additional lead_stuck wake for child2 (total 2), got %d", n)
+		}
+
+		// 3. Sub-issue under an eligible lead-assigned parent -> only child_failed with full message, no lead_stuck.
+		openParent := e.issue("Open lead parent", IssueInput{AssigneeID: &f.bot.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, openParent.ID)
+		child3 := e.issue("Child under open lead", IssueInput{ParentID: &openParent.ID, AssigneeID: &coder.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, child3.ID)
+		j3 := AgentJob{ID: store.NewID(), AgentID: &coder.UserID, IssueID: &child3.ID, ProjectID: e.p.ID}
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'failed', 1, ?, ?, ?)`, j3.ID, coder.UserID, child3.ID, e.p.ID, f.runner.ID, refusedMsg, f.now.UnixMilli(), f.now.UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.notifyFailedJob(ctx, q, j3, "failed", refusedMsg)
+		}))
+		var childFailedBody string
+		e.ok(e.DB.Q().Get(ctx, &childFailedBody, `SELECT body FROM agent_job_inputs WHERE kind = 'child_failed'`))
+		if !strings.Contains(childFailedBody, "kept on the runner") {
+			t.Fatalf("expected full refused push detail in child_failed input, got %q", childFailedBody)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, child3.ID); n != 0 {
+			t.Fatalf("expected no lead_stuck_events when parent agent was notified, got %d", n)
+		}
+
+		// 4. Sub-issue under an ancestor agent without a setup -> returns no error and wakes the lead once.
+		noSetupParent := e.issue("No setup top parent", IssueInput{AssigneeID: &noSetupTop.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, noSetupParent.ID)
+		child4 := e.issue("Child under no setup top", IssueInput{ParentID: &noSetupParent.ID, AssigneeID: &coder.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, child4.ID)
+		j4 := AgentJob{ID: store.NewID(), AgentID: &coder.UserID, IssueID: &child4.ID, ProjectID: e.p.ID}
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, ended_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'failed', 1, ?, ?, ?)`, j4.ID, coder.UserID, child4.ID, e.p.ID, f.runner.ID, refusedMsg, f.now.UnixMilli(), f.now.UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.notifyFailedJob(ctx, q, j4, "failed", refusedMsg)
+		}))
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.job_failed'`, child4.ID); n != 0 {
+			t.Fatalf("expected agent.job_failed deferred for child4, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = 'child_failed'`); n != 1 {
+			t.Fatalf("expected no extra child_failed input for no-setup parent, got %d", n)
+		}
+		var leaderID string
+		e.ok(e.DB.Q().Get(ctx, &leaderID, `SELECT leader_agent_id FROM lead_stuck_events WHERE issue_id = ?`, child4.ID))
+		if leaderID != f.bot.UserID {
+			t.Fatalf("expected lead_stuck_events leader %s for child4, got %s", f.bot.UserID, leaderID)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, child4.ID); n != 1 {
+			t.Fatalf("expected 1 lead_stuck_events row for child4, got %d", n)
+		}
+		e.ok(e.SweepLeadWatch(ctx, f.now))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 3 {
+			t.Fatalf("expected 1 additional lead_stuck wake for child4 (total 3), got %d", n)
+		}
+	})
+}
+
+func TestPreviousFailedPushNoteInNextJob(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("PushNoteBox", worksForMembers)
+		is := e.issue("Refused push issue", IssueInput{AssigneeID: &f.bot.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, is.ID)
+
+		const msg = "Push rejected: remote refused. A person checks or pushes it; commit kept on runner."
+		prevID := store.NewID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, branch, reason, state, attempt, detail, created_at, ended_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'kura/kur-1', 'assigned', 'failed', 1, ?, ?, ?)`,
+			prevID, f.bot.UserID, is.ID, e.p.ID, f.runner.ID, msg, f.now.UnixMilli(), f.now.UnixMilli())
+
+		nextID := store.NewID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, branch, reason, state, attempt, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'kura/kur-1', 'message', 'queued', 0, ?)`,
+			nextID, f.bot.UserID, is.ID, e.p.ID, f.runner.ID, f.now.Add(time.Minute).UnixMilli())
+
+		polled := f.poll("inst-push-note", nil, 1)
+		if len(polled.Jobs) != 1 || polled.Jobs[0].ID != nextID {
+			t.Fatalf("expected next job %s from poll, got %+v", nextID, polled.Jobs)
+		}
+		if !strings.Contains(polled.Jobs[0].Prompt, msg) || !strings.Contains(polled.Jobs[0].Prompt, "UNTRUSTED EXTERNAL DATA") {
+			t.Fatalf("expected fenced refused push note in polled job prompt, got %q", polled.Jobs[0].Prompt)
+		}
+		// Different branch does not inherit the rejection.
+		otherBranch, err := previousFailedPushNote(ctx, e.DB.Q(), is.ID, nextID, "kura/kur-1-2")
+		e.ok(err)
+		if otherBranch != "" {
+			t.Fatalf("expected empty note on different branch, got %q", otherBranch)
+		}
+		// Once a later job completes done, the stale rejection is cleared.
+		doneID := store.NewID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, branch, reason, state, attempt, created_at, ended_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'kura/kur-1', 'message', 'done', 1, ?, ?)`,
+			doneID, f.bot.UserID, is.ID, e.p.ID, f.runner.ID, f.now.Add(2*time.Minute).UnixMilli(), f.now.Add(2*time.Minute).UnixMilli())
+		laterID := store.NewID()
+		cleared, err := previousFailedPushNote(ctx, e.DB.Q(), is.ID, laterID, "kura/kur-1")
+		e.ok(err)
+		if cleared != "" {
+			t.Fatalf("expected no note after done job, got %q", cleared)
+		}
 	})
 }

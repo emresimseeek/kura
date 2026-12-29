@@ -577,7 +577,7 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		}
 		d.Handover = &newest
 	}
-	questions, err := selectQuestions(ctx, q, `WHERE issue_id = ? ORDER BY CASE WHEN state = 'open' AND holds THEN 0 WHEN state = 'open' THEN 1 ELSE 2 END, id DESC LIMIT 1`, is.ID)
+	questions, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND `+nonPersonReportQuestionWhereSQL("questions")+` ORDER BY CASE WHEN state = 'open' AND holds THEN 0 WHEN state = 'open' THEN 1 ELSE 2 END, id DESC LIMIT 1`, is.ID)
 	if err != nil {
 		return d, err
 	}
@@ -2784,8 +2784,27 @@ func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in Issue
 			return err
 		}
 		u.IssueID = is.ID
-		if there, err := s.recognize(ctx, q, a, is, &u); err != nil || there {
+		repo, c, err := s.recognize(ctx, q, a, is, &u)
+		if err != nil {
 			return err
+		}
+		all, err := issueURLs(ctx, q, is.ID)
+		if err != nil {
+			return err
+		}
+		if matches := matchingIssueURLs(all, u.URL, repo, c); len(matches) > 0 {
+			winner, changed, err := mergeAndSaveIssueURL(ctx, q, matches, in, u, c)
+			if err != nil {
+				return err
+			}
+			u = winner
+			if !changed {
+				return nil
+			}
+			return s.urlsChanged(ctx, q, a, acc.Project, &is, &u.URL, &u.URL)
+		}
+		if c != nil {
+			u.show(*c)
 		}
 		if err := insertIssueURL(ctx, q, u); err != nil {
 			return err

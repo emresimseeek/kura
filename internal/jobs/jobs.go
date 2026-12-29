@@ -74,21 +74,33 @@ func runLeader(ctx context.Context, s *service.Service) {
 	running.Wait()
 }
 
-// backfill fills search_words from existing documents after an upgrade without
-// delaying server startup or the other loops.
+// backfill runs one-off data repairs (joining already-doubled issue_urls and
+// filling search_words from existing documents) after startup without delaying
+// the server or the other loops.
 func backfill(ctx context.Context, s *service.Service) {
 	tick := time.NewTicker(remindEvery)
 	defer tick.Stop()
+	urlsDone, wordsDone := false, false
 	for ctx.Err() == nil {
-		done := false
-		try(ctx, s, "search words", func(ctx context.Context) error {
-			if err := s.BackfillSearchWords(ctx); err != nil {
-				return err
-			}
-			done = true
-			return nil
-		})
-		if done {
+		if !urlsDone {
+			try(ctx, s, "issue urls", func(ctx context.Context) error {
+				if err := s.DedupeIssueURLs(ctx); err != nil {
+					return err
+				}
+				urlsDone = true
+				return nil
+			})
+		}
+		if !wordsDone {
+			try(ctx, s, "search words", func(ctx context.Context) error {
+				if err := s.BackfillSearchWords(ctx); err != nil {
+					return err
+				}
+				wordsDone = true
+				return nil
+			})
+		}
+		if urlsDone && wordsDone {
 			return
 		}
 		select {

@@ -239,15 +239,17 @@ type jobChoiceResult struct {
 	NotifyDetail  string
 }
 
-// limitReason is the reason of a job that waits for a limit. A review or merge stays
-// itself: it may only read, and that hangs on its reason. Blocker exemptions live on ignores_blockers.
-const limitReason = `CASE WHEN reason IN ('review', 'merge') THEN reason ELSE 'limit' END`
+// limitReason is the reason of a job that waits for a limit. Review and merge stay
+// themselves (they may only read), and issue message/reply jobs stay themselves so
+// their blocked-issue prompt warning survives limits and retries. Blocker exemptions
+// for PR/review follow-up reasons live on ignores_blockers.
+var limitReason = `CASE WHEN reason IN ('review', 'merge') OR (talk_id IS NULL AND reason IN (` + messageNoBlockerReasonsSQL + `)) THEN reason ELSE 'limit' END`
 
 // resumeReason is the same for a job that was interrupted or moved.
-const resumeReason = `CASE WHEN reason IN ('review', 'merge') THEN reason ELSE 'resume' END`
+var resumeReason = `CASE WHEN reason IN ('review', 'merge') OR (talk_id IS NULL AND reason IN (` + messageNoBlockerReasonsSQL + `)) THEN reason ELSE 'resume' END`
 
-// keepIgnoresBlockers preserves blocker exemptions across reason rewrites.
-const keepIgnoresBlockers = `(ignores_blockers OR reason IN ('review', 'merge', 'review_changes', 'ci', 'conflict', 'pr_comment'))`
+// keepIgnoresBlockers preserves blocker exemptions across reason rewrites for PR/review jobs.
+var keepIgnoresBlockers = `(ignores_blockers OR reason IN (` + noStackBaseReasonsSQL + `))`
 
 // chooseJobProgram decides with which program and model a job is handed out. A job keeps
 // the second choice once it has taken it, and leaves it only when that one is not

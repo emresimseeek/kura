@@ -1,5 +1,42 @@
 [
   {
+    "version": "2.5.8",
+    "date": "2026-12-29",
+    "title": {
+      "en": "Write to report senders, and smoother merges",
+      "tr": "Bildirim gönderenlere yaz, merge'ler daha akıcı"
+    },
+    "lines": {
+      "en": [
+        "People with write access can now write straight to the sender of a report from the issue, without stopping the agent or replacing its own question.",
+        "Switches, watch buttons, pins, and read marks stay saved when you reload or close the tab right after clicking.",
+        "Approved pull requests behind the default branch now update and merge on their own even while a read-only review or merge job runs, and they also accept commits from earlier jobs or already merged pull requests.",
+        "When checks fail on the default branch, the team lead hears about it once, and canceled checks no longer hold back work when a newer run of the same workflow passed.",
+        "Only reviews that ask for changes count toward the review limit, and a refused merge or move reaches project managers in the inbox.",
+        "A failed job on a sub-issue reaches the team lead when the parent's agent cannot be notified, and a push refused only for workflow files changed elsewhere merges the default branch and tries once more.",
+        "Adding a link or pull request that an issue already has updates it instead of adding a duplicate, and existing duplicates are joined on startup.",
+        "Agents can filter issues by recent activity and the inbox by project, see comment previews in the inbox, read one section of an HTML wiki page, and send smaller tool replies."
+      ],
+      "tr": [
+        "Yazma yetkisi olanlar, agent'ı durdurmadan ya da onun kendi sorusunun yerini almadan bildirim gönderene doğrudan issue'dan yazabiliyor.",
+        "Ayar düğmeleri, takip, sabitleme ve okundu işaretleri tıkladıktan hemen sonra sayfa yenilense ya da sekme kapansa da kayıtlı kalıyor.",
+        "Varsayılan branch'in gerisinde kalan onaylı pull request'ler, salt okunur bir review ya da merge işi çalışırken de güncellenip merge ediliyor; önceki işlerden veya merge edilmiş pull request'lerden gelen commit'ler de kabul ediliyor.",
+        "Varsayılan branch'te kontroller kırmızıya dönünce ekip lideri bir kez haber alıyor; aynı workflow'un daha yeni çalıştırması geçtiyse iptal edilen kontrol artık işi bekletmiyor.",
+        "Review limitine yalnız değişiklik isteyen review'lar sayılıyor; reddedilen merge ya da taşıma proje yöneticilerinin gelen kutusuna düşüyor.",
+        "Üst işin agent'ına ulaşılamıyorsa alt işteki başarısız iş ekip liderine ulaşıyor; yalnız başka yerde değişen workflow dosyaları yüzünden reddedilen push, varsayılan branch'i merge edip bir kez daha deniyor.",
+        "Bir issue'da zaten olan link ya da pull request yeniden eklendiğinde çift kayıt açmak yerine mevcut olanı güncelliyor; eski çiftler de açılışta birleştiriliyor.",
+        "Agent'lar issue'ları son etkinliğe ve gelen kutusunu projeye göre süzebiliyor, gelen kutusunda yorum önizlemesi görebiliyor, HTML wiki sayfalarının tek bir bölümünü okuyabiliyor ve daha kısa araç yanıtları alıyor."
+      ]
+    },
+    "agents": [
+      "list_tasks takes activity_since",
+      "list_notifications takes project and returns comment_id and excerpts",
+      "get_page section works on HTML pages",
+      "write tools omit echoed text; claim_task omits page text (use get_task include: [\"pages\"])",
+      "report_to_kura takes question_id when several questions are open"
+    ]
+  },
+  {
     "version": "2.5.7",
     "date": "2026-12-29",
     "title": {

@@ -271,4 +271,71 @@ describe("Report to Kura", () => {
     expect(row.queryByRole("alert")).toBeNull();
     expect(row.getByLabelText("Your answer")).toHaveValue("My answer updated");
   });
+
+  it("shows multiple open questions with separate drafts and sends question_id", async () => {
+    let reports: UserReport[] = [
+      {
+        number: 1,
+        code: "R-1",
+        kind: "broken",
+        title: "Export stalls",
+        state: "in_progress",
+        reason: "",
+        version: "",
+        open_question: "Agent question?",
+        open_questions: [
+          { id: "q-person", body: "Person question?", created_at: Date.UTC(2026, 0, 12, 10) },
+          { id: "q-agent", body: "Agent question?", created_at: Date.UTC(2026, 0, 12, 11) },
+        ],
+        created_at: Date.UTC(2026, 0, 12, 9),
+        updated_at: Date.UTC(2026, 0, 12, 11),
+      },
+    ];
+    const calls = mockApi({
+      "GET /instance": { ...instance, reports_enabled: true },
+      "GET /me": makeAccount(),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /reports": () => reports,
+      "POST /reports/1/answer": ({ body }: { body: { answer: string; question_id?: string } }) => {
+        const next = (reports[0]?.open_questions ?? []).filter((q) => q.id !== body.question_id);
+        const updated: UserReport = {
+          ...(reports[0] as UserReport),
+          open_questions: next,
+          open_question: next[0]?.body ?? "",
+        };
+        reports = [updated];
+        return updated;
+      },
+    });
+    const actor = userEvent.setup();
+    renderApp("/w/acme/inbox");
+
+    await actor.click(await screen.findByRole("button", { name: "Report to Kura" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Report to Kura" }));
+    const personCard = within(
+      (await dialog.findByText("Person question?")).closest(
+        "[data-report-question]",
+      ) as HTMLElement,
+    );
+    const agentCard = within(
+      dialog.getByText("Agent question?").closest("[data-report-question]") as HTMLElement,
+    );
+
+    await actor.type(personCard.getByLabelText("Your answer"), "Last week");
+    await actor.type(agentCard.getByLabelText("Your answer"), "CSV export");
+    await actor.click(personCard.getByRole("button", { name: "Send answer" }));
+
+    expect(await dialog.findByText("Answer sent.")).toBeInTheDocument();
+    expect(dialog.queryByText("Person question?")).toBeNull();
+    expect(agentCard.getByLabelText("Your answer")).toHaveValue("CSV export");
+    expect(calls).toContainEqual(
+      expect.objectContaining({
+        method: "POST",
+        path: "/reports/1/answer",
+        body: { answer: "Last week", question_id: "q-person" },
+      }),
+    );
+  });
 });

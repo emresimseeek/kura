@@ -66,7 +66,7 @@ func (c *call) sprintOf(ctx context.Context, ref sprintRef) (service.Sprint, err
 }
 
 func (t *toolset) planning() {
-	add(t, "list_sprints", reads, "Sprints of a project with dates, goal and progress.",
+	add(t, "list_sprints", reads, "Project sprints: dates, goal, progress.",
 		func(ctx context.Context, c *call, in inProject) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -110,7 +110,7 @@ func (t *toolset) planning() {
 		StartDate *string `json:"start_date,omitempty"`
 		EndDate   *string `json:"end_date,omitempty"`
 	}
-	add(t, "update_sprint", changes, "Change the name, goal or dates of a planned or active sprint.",
+	add(t, "update_sprint", changes, "Edit planned/active sprint name, goal, dates.",
 		func(ctx context.Context, c *call, in change) (any, error) {
 			s, err := c.sprintOf(ctx, in.sprintRef)
 			if err != nil {
@@ -128,7 +128,7 @@ func (t *toolset) planning() {
 		StartDate *string `json:"start_date,omitempty" jsonschema:"YYYY-MM-DD; default planned"`
 		EndDate   *string `json:"end_date,omitempty" jsonschema:"YYYY-MM-DD; default planned"`
 	}
-	add(t, "start_sprint", changes, "Start a planned sprint (one active per project).",
+	add(t, "start_sprint", changes, "Start planned sprint (one active/project).",
 		func(ctx context.Context, c *call, in start) (any, error) {
 			s, err := c.sprintOf(ctx, in.sprintRef)
 			if err != nil {
@@ -143,7 +143,7 @@ func (t *toolset) planning() {
 		sprintRef
 		MoveOpenTo string `json:"move_open_to,omitempty" jsonschema:"planned sprint; absent clears sprint"`
 	}
-	add(t, "close_sprint", changes, "Close active sprint and move unfinished tasks.",
+	add(t, "close_sprint", changes, "Close active sprint, move open tasks.",
 		func(ctx context.Context, c *call, in end) (any, error) {
 			s, err := c.sprintOf(ctx, in.sprintRef)
 			if err != nil {
@@ -164,7 +164,7 @@ func (t *toolset) planning() {
 		inProject
 		Sprint string `json:"sprint,omitempty" jsonschema:"name/ID/active"`
 	}
-	add(t, "get_sprint_report", reads, "With sprint: burndown. Without: velocity of last 10 closed sprints.",
+	add(t, "get_sprint_report", reads, "Sprint: burndown. None: velocity of last 10 closed.",
 		func(ctx context.Context, c *call, in report) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {

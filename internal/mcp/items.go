@@ -253,7 +253,7 @@ func (t *toolset) items() {
 		File   string `json:"file" jsonschema:"URL/ID"`
 		Offset int64  `json:"offset,omitempty" jsonschema:"next_offset"`
 	}
-	add(t, getFile, reads, "Read file (/api/v1/files/ID or ID): images <=2 MiB, text parts, or download_url.",
+	add(t, getFile, reads, "Read file (URL or ID): images <=2 MiB, text, download_url.",
 		func(ctx context.Context, c *call, in open) (any, error) { return c.file(ctx, in.File, in.Offset) })
 
 	add(t, "list_trash", reads, "Restorable tasks/pages, newest first (count=restored together).",
@@ -299,9 +299,9 @@ func (t *toolset) items() {
 
 	type remove struct {
 		Kind string `json:"kind" jsonschema:"page/sprint/release/filter/page_template/time_entry/file"`
-		ID   string `json:"id" jsonschema:"ID"`
+		ID   string `json:"id"`
 	}
-	add(t, "delete_item", deletes, "Delete item (if asked). Pages go to trash; others permanently (tasks stay).",
+	add(t, "delete_item", deletes, "Delete (if asked). Pages: trash; others: permanent (tasks stay).",
 		func(ctx context.Context, c *call, in remove) (any, error) {
 			fn := removals[in.Kind]
 			if fn == nil {
