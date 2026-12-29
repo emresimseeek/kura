@@ -409,6 +409,8 @@ type workflowRun struct {
 	workflowID   int64
 	suiteID      int64
 	name         string
+	path         string
+	pathSet      bool
 	event        string
 	headBranch   string
 	headSHA      string
@@ -419,6 +421,46 @@ type workflowRun struct {
 	runAttempt   int
 	createdAt    time.Time
 	runStartedAt time.Time
+	repoID       int64
+	headRepoID   int64
+	repoName     string
+	headRepoName string
+}
+
+type artifact struct {
+	id               int64
+	runID            int64
+	name             string
+	zip              []byte
+	sizeInBytes      int64
+	expired          bool
+	digest           string
+	noDigest         bool
+	downloadStatus   int
+	redirectLocation string
+	repoID           int64
+	headRepoID       int64
+	omitWorkflowRun  bool
+	createdAt        time.Time
+	expiresAt        time.Time
+}
+
+// ArtifactInput configures a GitHub Actions artifact added to a fake repository.
+type ArtifactInput struct {
+	RunID            int64
+	Name             string
+	Zip              []byte
+	SizeInBytes      int64
+	Expired          bool
+	Digest           string
+	NoDigest         bool
+	DownloadStatus   int
+	RedirectLocation string
+	RepoID           int64
+	HeadRepoID       int64
+	OmitWorkflowRun  bool
+	CreatedAt        time.Time
+	ExpiresAt        time.Time
 }
 
 type tagObject struct {
@@ -476,7 +518,9 @@ type Repo struct {
 	checkRuns         []*checkRun
 	workflowRuns      []*workflowRun
 	workflowJobs      []*workflowJob
+	artifacts         []*artifact
 	logRedirect       bool
+	artifactRedirect  bool
 	noSquash          bool
 	noMergeCommit     bool
 	noRebase          bool
@@ -1056,6 +1100,93 @@ func (r *Repo) SetWorkflowRunTimes(runID int64, createdAt, runStartedAt time.Tim
 			return
 		}
 	}
+}
+
+// SetWorkflowRunSource sets event, workflow path, and repository/head_repository
+// metadata for an existing workflow run. Passing an empty path clears path explicitly.
+func (r *Repo) SetWorkflowRunSource(runID int64, event, path string, repoID, headRepoID int64, repoName, headRepoName string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	for _, wr := range r.workflowRuns {
+		if wr.id == runID {
+			wr.event = event
+			wr.path = path
+			wr.pathSet = true
+			wr.repoID = repoID
+			wr.headRepoID = headRepoID
+			wr.repoName = repoName
+			wr.headRepoName = headRepoName
+			return
+		}
+	}
+}
+
+// SetArtifactRedirect makes artifact zip downloads answer with a 302 redirect
+// to /_artifacts/{id}?sig=fake-artifact-sig, which rejects Authorization headers.
+func (r *Repo) SetArtifactRedirect(on bool) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.artifactRedirect = on
+}
+
+// AddArtifact attaches a GitHub Actions artifact to runID using defaults matching
+// the repository and a computed sha256 digest of zipData.
+func (r *Repo) AddArtifact(runID int64, name string, zipData []byte, expired bool) int64 {
+	return r.AddArtifactWith(ArtifactInput{
+		RunID:   runID,
+		Name:    name,
+		Zip:     zipData,
+		Expired: expired,
+	})
+}
+
+// AddArtifactWith attaches a GitHub Actions artifact with customizable metadata
+// and fault injection options.
+func (r *Repo) AddArtifactWith(in ArtifactInput) int64 {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	id := r.f.id()
+	data := make([]byte, len(in.Zip))
+	copy(data, in.Zip)
+	size := in.SizeInBytes
+	if size == 0 {
+		size = int64(len(data))
+	}
+	digest := in.Digest
+	if digest == "" && !in.NoDigest {
+		sum := sha256.Sum256(data)
+		digest = "sha256:" + hex.EncodeToString(sum[:])
+	}
+	created := in.CreatedAt
+	if created.IsZero() {
+		created = r.f.now
+	}
+	expires := in.ExpiresAt
+	if expires.IsZero() {
+		if in.Expired {
+			expires = created.Add(-time.Hour)
+		} else {
+			expires = created.Add(90 * 24 * time.Hour)
+		}
+	}
+	r.artifacts = append(r.artifacts, &artifact{
+		id:               id,
+		runID:            in.RunID,
+		name:             in.Name,
+		zip:              data,
+		sizeInBytes:      size,
+		expired:          in.Expired,
+		digest:           digest,
+		noDigest:         in.NoDigest,
+		downloadStatus:   in.DownloadStatus,
+		redirectLocation: in.RedirectLocation,
+		repoID:           in.RepoID,
+		headRepoID:       in.HeadRepoID,
+		omitWorkflowRun:  in.OmitWorkflowRun,
+		createdAt:        created,
+		expiresAt:        expires,
+	})
+	return id
 }
 
 // AddWorkflowJob adds a job with plain-text log content to runID.

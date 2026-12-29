@@ -481,7 +481,7 @@ func TestBuildPlacesSharedAcrossTwoManagers(t *testing.T) {
 		return &buildJobReg{
 			workKey:   wk,
 			outputDir: t.TempDir(),
-			job:       Job{ID: id, Issue: JobIssue{ID: id, Key: wk}, Project: JobProject{ID: "proj-1", Key: "KUR"}, Repo: &JobRepo{Name: "org/app"}},
+			job:       Job{ID: id, Issue: JobIssue{ID: id, Key: wk}, Project: JobProject{ID: "proj-1", Key: "KUR", Build: true}, Repo: &JobRepo{Name: "org/app"}},
 			ctx:       ctx,
 			cancel:    cancel,
 			builds:    map[string]string{},
