@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/github/githubtest"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -1020,6 +1022,510 @@ func TestPreviousFailedPushNoteInNextJob(t *testing.T) {
 		e.ok(err)
 		if cleared != "" {
 			t.Fatalf("expected no note after done job, got %q", cleared)
+		}
+	})
+}
+
+func TestLeadWatchMergeRefused(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("MergeRefuseBox", worksForMembers)
+		e.clock = fake.Now
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID, Duty: dutyWorks,
+		}))(t)
+		coderCode := must(e.CreateRunnerCode(ctx, e.owner))(t)
+		coderPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: coderCode.Code, Name: "MergeCoderBox", Platform: "darwin/arm64", Version: "2.2.0"}, "192.0.2.2"))(t)
+		coderRA := must(e.RunnerActor(ctx, coderPaired.Token, "192.0.2.2"))(t)
+		coder := e.runnerAgent(e.owner, "MergeCoder")
+		must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{
+			RunnerID: &coderPaired.Runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Coder", AgentID: coder.UserID, ParentID: &leadNode.ID,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights: ptr(rightsFull),
+			AgentsMerge:  ptr(mergeAuto),
+		}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		repo.SetMergeMethods(false, true, true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+		var proj Project
+		e.ok(e.DB.Q().Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, e.p.ID))
+
+		openPR := func(title, assignee string, ra RunnerActor) (IssueDetail, int64, string, string) {
+			t.Helper()
+			is := e.issue(title, IssueInput{AssigneeID: &assignee})
+			rj := handoffOneJob(t, e, ra, "inst-merge")
+			repo.Branch(rj.Repo.Branch, "main")
+			head := repo.Commit(rj.Repo.Branch, "bot", title)
+			pr := must(e.RunnerPullRequest(ctx, ra, rj.ID, RunnerPullRequestInput{
+				Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: head, Title: is.Key + " " + title, Body: "",
+			}))(t)
+			e.ok(e.RunnerEnd(ctx, ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+			return is, pr.Number, rj.Repo.Branch, head
+		}
+		readRepos := func() {
+			t.Helper()
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		passCI := func(sha string) {
+			t.Helper()
+			suite := repo.AddCheckSuite(sha, "completed", "success")
+			repo.AddCheckRun(suite, "test", "completed", "success", "")
+			repo.Build(sha, "SUCCESS")
+		}
+
+		// 1. Auto-merge permanent refusal with eligible lead: history recorded immediately,
+		// lead woken once with PR, head, reason and next steps, escalated to managers after 2h.
+		isPerm, prPerm, _, headPerm := openPR("Permanent refusal", coder.UserID, coderRA)
+		fake.Pass(noChecksGrace + time.Second)
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isPerm.ID); n != 1 {
+			t.Fatalf("expected 1 issue.merge_refused in history, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND escalated_at IS NULL AND resolved_at IS NULL`, isPerm.ID, stuckCauseMergeRefused); n != 1 {
+			t.Fatalf("expected 1 open merge_refused lead_stuck_events row, got %d", n)
+		}
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		fake.Pass(time.Minute)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 1 {
+			t.Fatalf("expected exactly 1 lead_stuck wake for permanent merge refusal, got %d", n)
+		}
+		var body string
+		e.ok(e.DB.Q().Get(ctx, &body, `SELECT body FROM agent_job_inputs WHERE kind = ? ORDER BY created_at DESC, id DESC LIMIT 1`, jobReasonLeadStuck))
+		if !strings.Contains(body, fmt.Sprintf("PR #%d", prPerm)) || !strings.Contains(body, shortSHA(headPerm)) || !strings.Contains(body, "No CI checks") || !strings.Contains(body, "ask_question") {
+			t.Fatalf("unexpected merge_refused lead message:\n%s", body)
+		}
+		fake.Pass(2 * time.Hour)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND escalated_at IS NOT NULL`, isPerm.ID, stuckCauseMergeRefused); n != 1 {
+			t.Fatalf("expected merge_refused escalated after 2h, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isPerm.ID); n != 2 {
+			t.Fatalf("expected escalation issue.merge_refused event after 2h, got %d", n)
+		}
+
+		// 2. Temporary refusal wakes lead once per head, and resolves when head moves before escalation.
+		isTemp, prTemp, brTemp, headTemp := openPR("Temporary refusal", coder.UserID, coderRA)
+		tempReason := "Commits from open PR #99 must merge into main first"
+		e.ok(e.recordTemporaryMergeRefusalOnce(ctx, systemActor, proj, isTemp.ID, repoID, prTemp, headTemp, tempReason))
+		e.ok(e.recordTemporaryMergeRefusalOnce(ctx, systemActor, proj, isTemp.ID, repoID, prTemp, headTemp, tempReason))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND cause_kind = 'temporary'`, isTemp.ID, stuckCauseMergeRefused); n != 1 {
+			t.Fatalf("expected 1 temporary merge_refused row, got %d", n)
+		}
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 2 {
+			t.Fatalf("expected 1 lead_stuck wake for temporary refusal (total 2), got %d", n)
+		}
+		var tempBody string
+		e.ok(e.DB.Q().Get(ctx, &tempBody, `SELECT body FROM agent_job_inputs WHERE kind = ? ORDER BY created_at DESC, id DESC LIMIT 1`, jobReasonLeadStuck))
+		if !strings.Contains(tempBody, fmt.Sprintf("PR #%d", prTemp)) || !strings.Contains(tempBody, shortSHA(headTemp)) || !strings.Contains(tempBody, "PR #99") {
+			t.Fatalf("unexpected temporary merge_refused message:\n%s", tempBody)
+		}
+		headTemp2 := repo.Commit(brTemp, "bot", "New push")
+		repo.SetPullHead(prTemp, headTemp2)
+		readRepos()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL AND escalated_at IS NULL`, isTemp.ID, stuckCauseMergeRefused); n != 1 {
+			t.Fatalf("expected temporary merge_refused resolved when head moved, got %d", n)
+		}
+
+		// 3. Issue assigned to top lead itself (no parent): goes straight to managers, no lead_stuck_events.
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE agent_id = ? AND talk_id IS NOT NULL AND state IN ('queued', 'running')`, fake.Now().UnixMilli(), f.bot.UserID)
+		isLeadOwn, _, _, _ := openPR("Lead own PR", f.bot.UserID, f.ra)
+		fake.Pass(noChecksGrace + time.Second)
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isLeadOwn.ID); n != 1 {
+			t.Fatalf("expected issue.merge_refused for lead's own PR, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isLeadOwn.ID); n != 0 {
+			t.Fatalf("expected 0 lead_stuck_events for lead's own PR, got %d", n)
+		}
+
+		// 4. Outside issue stays with people (no lead_stuck_events).
+		isOutside, _, _, _ := openPR("Outside PR", coder.UserID, coderRA)
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, isOutside.ID)
+		fake.Pass(noChecksGrace + time.Second)
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isOutside.ID); n != 1 {
+			t.Fatalf("expected issue.merge_refused for outside issue, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isOutside.ID); n != 0 {
+			t.Fatalf("expected 0 lead_stuck_events for outside issue, got %d", n)
+		}
+
+		// 5. lead_watch off: goes straight to managers, no lead_stuck_events.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsLeadWatch: ptr(false)}))(t)
+		isOff, _, _, _ := openPR("Switch off PR", coder.UserID, coderRA)
+		fake.Pass(noChecksGrace + time.Second)
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isOff.ID); n != 1 {
+			t.Fatalf("expected issue.merge_refused with lead_watch off, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isOff.ID); n != 0 {
+			t.Fatalf("expected 0 lead_stuck_events with lead_watch off, got %d", n)
+		}
+
+		// 6. When the lead made the refused merge_pull_request call itself: no lead_stuck_events or wake.
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE agent_id = ? AND talk_id IS NOT NULL AND state IN ('queued', 'running')`, fake.Now().UnixMilli(), f.bot.UserID)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsLeadWatch: ptr(true),
+			AgentsMerge:     ptr(mergeTopAgent),
+		}))(t)
+		e.sql(`UPDATE projects SET agents_merge_reviewed = FALSE WHERE id = ?`, e.p.ID)
+		repo.SetMergeMethods(false, false, false)
+		isSelfCall, _, _, headSelf := openPR("Lead self-call refused", coder.UserID, coderRA)
+		e.sql(`INSERT INTO issue_reviews (id, issue_id, reviewer_id, author_id, head_sha, verdict, findings, created_at)
+			VALUES (?, ?, ?, ?, ?, 'ok', '[]', ?)`, store.NewID(), isSelfCall.ID, f.bot.UserID, coder.UserID, headSelf, fake.Now().UnixMilli())
+		passCI(headSelf)
+		readRepos()
+		mj := handoffOneJob(t, e, f.ra, "inst-lead")
+		if mj.Reason != jobReasonMerge {
+			t.Fatalf("expected merge job for lead, got %+v", mj)
+		}
+		_, callErr := e.MergeIssuePullRequest(ctx, actorForJob(t, e, f.bot.UserID, mj.ID), isSelfCall.ID)
+		e.refused(callErr, "merge_refused")
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.merge_refused'`, isSelfCall.ID); n != 1 {
+			t.Fatalf("expected 1 issue.merge_refused for lead's own refused call, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isSelfCall.ID); n != 0 {
+			t.Fatalf("expected 0 lead_stuck_events when lead made the refused call itself, got %d", n)
+		}
+	})
+}
+
+func TestLeadWatchOutsideCommit(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("OutsideCommitBox", worksForMembers)
+		e.clock = fake.Now
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID, Duty: dutyWorks,
+		}))(t)
+		coderCode := must(e.CreateRunnerCode(ctx, e.owner))(t)
+		coderPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: coderCode.Code, Name: "OutsideCoderBox", Platform: "darwin/arm64", Version: "2.2.0"}, "192.0.2.2"))(t)
+		coderRA := must(e.RunnerActor(ctx, coderPaired.Token, "192.0.2.2"))(t)
+		coder := e.runnerAgent(e.owner, "OutsideCoder")
+		must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{
+			RunnerID: &coderPaired.Runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Coder", AgentID: coder.UserID, ParentID: &leadNode.ID,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsFollow: ptr(followNever),
+		}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+		inProgress := e.p.status("In Progress")
+
+		openPR := func(title, assignee string, ra RunnerActor) (IssueDetail, int64, string) {
+			t.Helper()
+			is := e.issue(title, IssueInput{AssigneeID: &assignee, StatusID: &inProgress})
+			rj := handoffOneJob(t, e, ra, "inst-out")
+			repo.Branch(rj.Repo.Branch, "main")
+			h1 := repo.CommitWithFiles(rj.Repo.Branch, "bot", title, github.CommitFile{
+				SHA: "w-" + store.NewID()[:6], Filename: "work.go", Status: "modified", Additions: 1, Changes: 1, Patch: "@@ -1 +1 @@\n-a\n+b",
+			})
+			pr := must(e.RunnerPullRequest(ctx, ra, rj.ID, RunnerPullRequestInput{
+				Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: h1, Title: is.Key + " " + title, Body: "",
+			}))(t)
+			e.ok(e.RunnerEnd(ctx, ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+			return is, pr.Number, rj.Repo.Branch
+		}
+		readWithCI := func(sha string) {
+			t.Helper()
+			s := repo.AddCheckSuite(sha, "completed", "success")
+			repo.AddCheckRun(s, "ci", "completed", "success", "")
+			repo.Build(sha, "SUCCESS")
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+
+		// 1. With eligible lead: issue.pull_outside_commit has 0 notifications, lead gets 1 wake,
+		// escalated to managers via issue.review_needed after 2h.
+		isOut, prOut, brOut := openPR("Outside commit with lead", coder.UserID, coderRA)
+		hOut := repo.CommitWithFiles(brOut, "alice", "External edit", github.CommitFile{
+			SHA: "ext-1", Filename: "ext.go", Status: "added", Additions: 1, Changes: 1,
+		})
+		repo.SetPullHead(prOut, hOut)
+		readWithCI(hOut)
+		readWithCI(hOut)
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.pull_outside_commit'`, isOut.ID); n != 1 {
+			t.Fatalf("expected 1 issue.pull_outside_commit event, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.pull_outside_commit'`, isOut.ID); n != 0 {
+			t.Fatalf("expected 0 notifications on issue.pull_outside_commit, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.review_needed'`, isOut.ID); n != 0 {
+			t.Fatalf("expected 0 manager notifications before escalation, got %d", n)
+		}
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		fake.Pass(time.Minute)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 1 {
+			t.Fatalf("expected exactly 1 lead_stuck wake for outside commit, got %d", n)
+		}
+		var outBody string
+		e.ok(e.DB.Q().Get(ctx, &outBody, `SELECT body FROM agent_job_inputs WHERE kind = ? ORDER BY created_at DESC, id DESC LIMIT 1`, jobReasonLeadStuck))
+		if !strings.Contains(outBody, fmt.Sprintf("PR #%d", prOut)) || !strings.Contains(outBody, shortSHA(hOut)) || !strings.Contains(outBody, "cannot merge") {
+			t.Fatalf("unexpected outside_commit lead message:\n%s", outBody)
+		}
+		fake.Pass(2 * time.Hour)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.review_needed' AND n.user_id = ?`, isOut.ID, e.owner.UserID); n != 1 {
+			t.Fatalf("expected 1 manager escalation notification after 2h, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.pull_outside_commit'`, isOut.ID); n != 0 {
+			t.Fatalf("expected issue.pull_outside_commit to stay notification-free after escalation, got %d", n)
+		}
+
+		// 2. Resolved when PR moves to a runner-pushed head before sweep wakes the lead.
+		isRes, prRes, brRes := openPR("Resolved outside commit", coder.UserID, coderRA)
+		hOutRes := repo.CommitWithFiles(brRes, "alice", "External edit 2", github.CommitFile{
+			SHA: "ext-2", Filename: "ext2.go", Status: "added", Additions: 1, Changes: 1,
+		})
+		repo.SetPullHead(prRes, hOutRes)
+		readWithCI(hOutRes)
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND woken_at IS NULL AND resolved_at IS NULL`, isRes.ID, stuckCauseOutsideCommit); n != 1 {
+			t.Fatalf("expected 1 unwoken outside_commit row, got %d", n)
+		}
+		hFixed := repo.CommitWithFiles(brRes, "bot", "Runner fix", github.CommitFile{
+			SHA: "fix-2", Filename: "fix2.go", Status: "added", Additions: 1, Changes: 1,
+		})
+		repo.SetPullHead(prRes, hFixed)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			isRes.ID, repoID, prRes, hFixed, coder.UserID, fake.Now().UnixMilli())
+		readWithCI(hFixed)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL AND woken_at IS NULL`, isRes.ID, stuckCauseOutsideCommit); n != 1 {
+			t.Fatalf("expected outside_commit resolved before waking lead, got %d", n)
+		}
+
+		// 3. Without lead (lead's own PR): history only, 0 lead_stuck_events, 0 notifications.
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE agent_id = ? AND talk_id IS NOT NULL AND state IN ('queued', 'running')`, fake.Now().UnixMilli(), f.bot.UserID)
+		isNoLead, prNoLead, brNoLead := openPR("Outside commit no lead", f.bot.UserID, f.ra)
+		hNoLead := repo.CommitWithFiles(brNoLead, "alice", "External edit 3", github.CommitFile{
+			SHA: "ext-3", Filename: "ext3.go", Status: "added", Additions: 1, Changes: 1,
+		})
+		repo.SetPullHead(prNoLead, hNoLead)
+		readWithCI(hNoLead)
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.pull_outside_commit'`, isNoLead.ID); n != 1 {
+			t.Fatalf("expected 1 issue.pull_outside_commit without lead, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isNoLead.ID); n != 0 {
+			t.Fatalf("expected 0 lead_stuck_events without lead, got %d", n)
+		}
+
+		// 4. With lead_watch off: history only, 0 lead_stuck_events.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsLeadWatch: ptr(false)}))(t)
+		isOff, prOff, brOff := openPR("Outside commit switch off", coder.UserID, coderRA)
+		hOff := repo.CommitWithFiles(brOff, "alice", "External edit 4", github.CommitFile{
+			SHA: "ext-4", Filename: "ext4.go", Status: "added", Additions: 1, Changes: 1,
+		})
+		repo.SetPullHead(prOff, hOff)
+		readWithCI(hOff)
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.pull_outside_commit'`, isOff.ID); n != 1 {
+			t.Fatalf("expected 1 issue.pull_outside_commit with lead_watch off, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isOff.ID); n != 0 {
+			t.Fatalf("expected 0 lead_stuck_events with lead_watch off, got %d", n)
+		}
+	})
+}
+
+func TestLeadWatchReviewUnavailable(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("RevUnavailBox", worksForMembers)
+		e.clock = fake.Now
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", AgentID: f.bot.UserID,
+		}))(t)
+		coderCode := must(e.CreateRunnerCode(ctx, e.owner))(t)
+		coderPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: coderCode.Code, Name: "RevCoderBox", Platform: "darwin/arm64", Version: "2.2.0"}, "192.0.2.2"))(t)
+		coderRA := must(e.RunnerActor(ctx, coderPaired.Token, "192.0.2.2"))(t)
+		coder := e.runnerAgent(e.owner, "RevCoder")
+		must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{
+			RunnerID: &coderPaired.Runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Coder", AgentID: coder.UserID, ParentID: &leadNode.ID,
+		}))(t)
+		revBot := e.runnerAgent(e.owner, "SeparateReviewer")
+		must(e.SetAgentSetup(ctx, e.owner, revBot.UserID, AgentSetupInput{
+			RunnerID: &coderPaired.Runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewerID: &revBot.UserID, AgentsReviewRounds: ptr(int64(3)), AgentsFollow: ptr(followNever),
+		}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+		inProgress := e.p.status("In Progress")
+		reviewStatus := e.p.status("In Review")
+		moveToReview := func(isID string) {
+			t.Helper()
+			coderJob := handoffOneJob(t, e, coderRA, "inst-rev")
+			must(e.UpdateIssue(ctx, actorForJob(t, e, coder.UserID, coderJob.ID), isID, IssueInput{StatusID: &reviewStatus}))(t)
+			e.ok(e.RunnerEnd(ctx, coderRA, coderJob.ID, RunnerEndInput{Attempt: coderJob.Attempt, Outcome: "done"}))
+		}
+		reviewNotifs := func(isID string) int {
+			return e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.review_needed' AND n.user_id = ?`, isID, e.owner.UserID)
+		}
+		var proj Project
+		e.ok(e.DB.Q().Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, e.p.ID))
+
+		// 1. Separate reviewer disabled (afterStatusToReview): history and ReviewNote kept,
+		// 0 manager notifications before escalation, lead woken once, manager notified after 2h.
+		e.sql(`UPDATE users SET disabled_at = ? WHERE id = ?`, fake.Now().UnixMilli(), revBot.UserID)
+		isDis := e.issue("Disabled reviewer", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		moveToReview(isDis.ID)
+		if note := must(e.ReviewNote(ctx, isDis.ID))(t); !strings.Contains(note, "disabled") {
+			t.Fatalf("expected ReviewNote to show disabled reason, got %q", note)
+		}
+		if reviewNotifs(isDis.ID) != 0 {
+			t.Fatalf("expected 0 manager notifications while deferred to lead, got %d", reviewNotifs(isDis.ID))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND cause_kind = 'disabled'`, isDis.ID, stuckCauseReviewUnavailable); n != 1 {
+			t.Fatalf("expected 1 review_unavailable disabled row, got %d", n)
+		}
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 1 {
+			t.Fatalf("expected 1 lead_stuck wake for disabled reviewer, got %d", n)
+		}
+		fake.Pass(2 * time.Hour)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if reviewNotifs(isDis.ID) != 1 {
+			t.Fatalf("expected manager notification after 2h escalation, got %d", reviewNotifs(isDis.ID))
+		}
+
+		// 2. Separate reviewer disabled resolves before sweep when re-enabled.
+		isDisFix := e.issue("Re-enabled reviewer", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		moveToReview(isDisFix.ID)
+		e.sql(`UPDATE users SET disabled_at = NULL WHERE id = ?`, revBot.UserID)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND resolved_at IS NOT NULL AND woken_at IS NULL`, isDisFix.ID, stuckCauseReviewUnavailable); n != 1 {
+			t.Fatalf("expected disabled review_unavailable resolved when reviewer re-enabled, got %d", n)
+		}
+
+		// 3. Separate reviewer cannot start (paused): deferred to lead.
+		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, fake.Now().UnixMilli(), revBot.UserID)
+		isPaused := e.issue("Paused reviewer", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		moveToReview(isPaused.ID)
+		if reviewNotifs(isPaused.ID) != 0 {
+			t.Fatalf("expected 0 manager notifications for paused reviewer with lead, got %d", reviewNotifs(isPaused.ID))
+		}
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 2 {
+			t.Fatalf("expected 1 lead_stuck wake for paused reviewer (total 2), got %d", n)
+		}
+		e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, revBot.UserID)
+
+		// 4. Separate reviewer authored earlier commit (requeueStaleReviewOnce): deferred to lead with PR & head.
+		isReq := e.issue("Requeue authored", IssueInput{AssigneeID: &coder.UserID, StatusID: &reviewStatus})
+		rjReq := handoffOneJob(t, e, coderRA, "inst-rev")
+		repo.Branch(rjReq.Repo.Branch, "main")
+		h1 := repo.Commit(rjReq.Repo.Branch, "bot", "First")
+		prReq := must(e.RunnerPullRequest(ctx, coderRA, rjReq.ID, RunnerPullRequestInput{
+			Attempt: rjReq.Attempt, Branch: rjReq.Repo.Branch, Head: h1, Title: isReq.Key + " Req", Body: "",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, coderRA, rjReq.ID, RunnerEndInput{Attempt: rjReq.Attempt, Outcome: "done"}))
+		h2 := repo.Commit(rjReq.Repo.Branch, "bot", "Second")
+		repo.SetPullHead(prReq.Number, h2)
+		e.sql(`UPDATE git_changes SET head = ? WHERE repo_id = ? AND number = ?`, h2, repoID, prReq.Number)
+		e.sql(`UPDATE agent_job_pushes SET agent_id = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+			revBot.UserID, repoID, prReq.Number, h1)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			isReq.ID, repoID, prReq.Number, h2, coder.UserID, fake.Now().UnixMilli()+1000)
+		e.sql(`INSERT INTO issue_reviews (id, issue_id, reviewer_id, author_id, head_sha, verdict, findings, created_at)
+			VALUES ('rev-stale-1', ?, ?, ?, ?, 'ok', '[]', ?)`, isReq.ID, revBot.UserID, coder.UserID, h1, fake.Now().UnixMilli())
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.requeueStaleReviewOnce(ctx, q, proj, isReq.Issue, repoID, prReq.Number, h2, rjReq.Repo.Branch, "")
+		}))
+		if reviewNotifs(isReq.ID) != 0 {
+			t.Fatalf("expected 0 manager notifications for requeue authored with lead, got %d", reviewNotifs(isReq.ID))
+		}
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadStuck); n != 3 {
+			t.Fatalf("expected 1 lead_stuck wake for requeue authored (total 3), got %d", n)
+		}
+		var reqBody string
+		e.ok(e.DB.Q().Get(ctx, &reqBody, `SELECT body FROM agent_job_inputs WHERE kind = ? ORDER BY created_at DESC, id DESC LIMIT 1`, jobReasonLeadStuck))
+		if !strings.Contains(reqBody, fmt.Sprintf("PR #%d", prReq.Number)) || !strings.Contains(reqBody, shortSHA(h2)) || !strings.Contains(reqBody, "authored") {
+			t.Fatalf("unexpected review_unavailable requeue message:\n%s", reqBody)
+		}
+
+		// 5. Lead IS itself the reviewer that cannot start (cannot_start, authored, disabled):
+		// managers are notified AT ONCE with 0 lead_stuck_events rows.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewerID: &f.bot.UserID, AgentsReviewRounds: ptr(int64(3)),
+		}))(t)
+		e.ok(e.DB.Q().Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, e.p.ID))
+
+		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, fake.Now().UnixMilli(), f.bot.UserID)
+		isLeadPaused := e.issue("Lead reviewer paused", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		moveToReview(isLeadPaused.ID)
+		if reviewNotifs(isLeadPaused.ID) != 1 {
+			t.Fatalf("expected immediate manager notification when lead reviewer is paused, got %d", reviewNotifs(isLeadPaused.ID))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isLeadPaused.ID); n != 0 {
+			t.Fatalf("expected 0 lead_stuck_events when lead reviewer is paused, got %d", n)
+		}
+		e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, f.bot.UserID)
+
+		isLeadAuth := e.issue("Lead reviewer authored", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at) VALUES (?, ?, 77, '1111111111111111111111111111111111111111', ?, ?)`,
+			isLeadAuth.ID, repoID, f.bot.UserID, fake.Now().UnixMilli())
+		moveToReview(isLeadAuth.ID)
+		if reviewNotifs(isLeadAuth.ID) != 1 {
+			t.Fatalf("expected immediate manager notification when lead reviewer authored work, got %d", reviewNotifs(isLeadAuth.ID))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isLeadAuth.ID); n != 0 {
+			t.Fatalf("expected 0 lead_stuck_events when lead reviewer authored work, got %d", n)
+		}
+
+		e.sql(`UPDATE users SET disabled_at = ? WHERE id = ?`, fake.Now().UnixMilli(), f.bot.UserID)
+		isLeadDis := e.issue("Lead reviewer disabled", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		moveToReview(isLeadDis.ID)
+		if reviewNotifs(isLeadDis.ID) != 1 {
+			t.Fatalf("expected immediate manager notification when lead reviewer is disabled, got %d", reviewNotifs(isLeadDis.ID))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isLeadDis.ID); n != 0 {
+			t.Fatalf("expected 0 lead_stuck_events when lead reviewer is disabled, got %d", n)
+		}
+		e.sql(`UPDATE users SET disabled_at = NULL WHERE id = ?`, f.bot.UserID)
+
+		// 6. lead_watch off: manager notified at once, 0 lead_stuck_events.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewerID: &revBot.UserID, AgentsLeadWatch: ptr(false),
+		}))(t)
+		e.sql(`UPDATE users SET disabled_at = ? WHERE id = ?`, fake.Now().UnixMilli(), revBot.UserID)
+		isOff := e.issue("Switch off review unavailable", IssueInput{AssigneeID: &coder.UserID, StatusID: &inProgress})
+		moveToReview(isOff.ID)
+		if reviewNotifs(isOff.ID) != 1 {
+			t.Fatalf("expected immediate manager notification with lead_watch off, got %d", reviewNotifs(isOff.ID))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, isOff.ID); n != 0 {
+			t.Fatalf("expected 0 lead_stuck_events with lead_watch off, got %d", n)
 		}
 	})
 }
