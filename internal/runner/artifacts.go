@@ -1,0 +1,584 @@
+package runner
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/buildproto"
+)
+
+const (
+	maxArtifactArchiveBytes  int64 = 64 << 20
+	maxArtifactUnpackedBytes int64 = 256 << 20
+	maxArtifactFiles               = 1000
+	maxArtifactZipEntries          = 2000
+	maxReturnedArtifactFiles       = 200
+	artifactListTimeout            = 45 * time.Second
+	artifactDownloadTimeout        = 2 * time.Minute
+)
+
+// ListArtifacts calls POST /api/v1/runner/jobs/{id}/artifacts.
+func (c *Client) ListArtifacts(ctx context.Context, jobID string, req ArtifactsRequest) (ArtifactsResponse, error) {
+	var out ArtifactsResponse
+	err := c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/artifacts", true, artifactListTimeout, req, &out)
+	return out, err
+}
+
+// DownloadArtifact streams a verified zip archive from
+// POST /api/v1/runner/jobs/{id}/artifacts/download into dst, enforcing the
+// archive size cap and verifying SHA-256 against the server digest headers.
+func (c *Client) DownloadArtifact(ctx context.Context, jobID string, reqBody ArtifactsRequest, dst io.Writer) (ArtifactDownloadMeta, int64, string, error) {
+	var meta ArtifactDownloadMeta
+	if c.halted.Load() {
+		return meta, 0, "", errProxyBlocked
+	}
+	ctx, cancel := context.WithTimeout(ctx, artifactDownloadTimeout)
+	defer cancel()
+
+	target, err := c.endpoint("/jobs/" + url.PathEscape(jobID) + "/artifacts/download")
+	if err != nil {
+		return meta, 0, "", err
+	}
+	rawReq, err := json.Marshal(reqBody)
+	if err != nil {
+		return meta, 0, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(rawReq))
+	if err != nil {
+		return meta, 0, "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/zip, application/json")
+	if c.version != "" {
+		req.Header.Set("User-Agent", "kura-runner/"+c.version)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+
+	res, err := c.http.Do(req)
+	if err != nil {
+		return meta, 0, "", err
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode >= 300 && res.StatusCode < 400 {
+		return meta, 0, "", &APIError{Status: res.StatusCode, Code: "redirect", Detail: "unexpected redirect from server"}
+	}
+	if res.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes))
+		return meta, 0, "", c.apiError(res.StatusCode, raw)
+	}
+	if res.ContentLength > maxArtifactArchiveBytes {
+		return meta, 0, "", errors.New("artifact archive exceeds the size limit")
+	}
+	if rawMeta := strings.TrimSpace(res.Header.Get("X-Kura-Artifact-Meta")); rawMeta != "" {
+		decoded, err := base64.RawURLEncoding.DecodeString(rawMeta)
+		if err != nil {
+			return meta, 0, "", errors.New("invalid artifact metadata from server")
+		}
+		if err := json.Unmarshal(decoded, &meta); err != nil {
+			return meta, 0, "", errors.New("invalid artifact metadata from server")
+		}
+	}
+	headerDigest := strings.TrimSpace(res.Header.Get("X-Kura-Artifact-Digest"))
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(res.Body, maxArtifactArchiveBytes+1))
+	if err != nil {
+		return meta, 0, "", err
+	}
+	if n > maxArtifactArchiveBytes {
+		return meta, 0, "", errors.New("artifact archive exceeds the size limit")
+	}
+	gotHex := hex.EncodeToString(h.Sum(nil))
+	if err := compareSHA256Digest(headerDigest, gotHex); err != nil {
+		return meta, 0, "", err
+	}
+	if err := compareSHA256Digest(meta.Digest, gotHex); err != nil {
+		return meta, 0, "", err
+	}
+	if err := compareSHA256Digest(meta.Artifact.Digest, gotHex); err != nil {
+		return meta, 0, "", err
+	}
+	return meta, n, "sha256:" + gotHex, nil
+}
+
+func compareSHA256Digest(expected, actualHex string) error {
+	expected = strings.TrimSpace(expected)
+	if expected == "" {
+		return nil
+	}
+	algo, rest, ok := strings.Cut(expected, ":")
+	if !ok || !strings.EqualFold(algo, "sha256") || len(rest) != 64 {
+		return errors.New("unsupported or invalid artifact digest")
+	}
+	decoded, err := hex.DecodeString(rest)
+	if err != nil || len(decoded) != sha256.Size {
+		return errors.New("unsupported or invalid artifact digest")
+	}
+	want := strings.ToLower(rest)
+	got := strings.ToLower(strings.TrimSpace(actualHex))
+	if len(got) != len(want) || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+		return errors.New("artifact digest mismatch")
+	}
+	return nil
+}
+
+func (m *buildManager) artifactsEnabled(job Job) bool {
+	if m == nil || m.r == nil || m.r.repo == nil || m.r.client == nil {
+		return false
+	}
+	return job.Repo != nil && job.Reason != "review" && !job.Project.ReadOnly
+}
+
+func (m *buildManager) buildsEnabled(job Job) bool {
+	return m != nil && m.isReady() && job.Project.Build && job.Repo != nil && job.Reason != "review"
+}
+
+func protoArtifactRun(r ArtifactRun) buildproto.ArtifactRun {
+	return buildproto.ArtifactRun{
+		ID:           r.ID,
+		Name:         r.Name,
+		WorkflowPath: r.WorkflowPath,
+		Event:        r.Event,
+		HeadBranch:   r.HeadBranch,
+		HeadSHA:      r.HeadSHA,
+		Status:       r.Status,
+		Conclusion:   r.Conclusion,
+		RunNumber:    r.RunNumber,
+		RunAttempt:   r.RunAttempt,
+		CreatedAt:    r.CreatedAt,
+	}
+}
+
+func protoArtifactEntry(a ArtifactInfo) buildproto.ArtifactEntry {
+	return buildproto.ArtifactEntry{
+		ID:          a.ID,
+		Name:        a.Name,
+		SizeInBytes: a.SizeInBytes,
+		Expired:     a.Expired,
+		Digest:      a.Digest,
+		CreatedAt:   a.CreatedAt,
+		ExpiresAt:   a.ExpiresAt,
+		Run:         protoArtifactRun(a.Run),
+	}
+}
+
+func scrubArtifactErr(err error, reg *buildJobReg, c *Client) string {
+	msg := err.Error()
+	if reg != nil && reg.token != "" {
+		msg = strings.ReplaceAll(msg, reg.token, "[redacted]")
+	}
+	if c != nil && c.token != "" {
+		msg = strings.ReplaceAll(msg, c.token, "[redacted]")
+	}
+	return singleLine(msg, 400)
+}
+
+func (m *buildManager) artifactForJob(reg *buildJobReg, req buildproto.JobRPCRequest) buildproto.JobRPCResponse {
+	if !m.artifactsEnabled(reg.job) {
+		return buildproto.JobRPCResponse{OK: false, Error: "CI artifacts are not available for this job"}
+	}
+	tag := strings.TrimSpace(req.Tag)
+	if req.RunID < 0 {
+		return buildproto.JobRPCResponse{OK: false, Error: "run_id must be positive"}
+	}
+	if (tag == "") == (req.RunID == 0) {
+		return buildproto.JobRPCResponse{OK: false, Error: "give either tag or run_id, not both"}
+	}
+	name := strings.TrimSpace(req.ArtifactName)
+	apiReq := ArtifactsRequest{
+		Attempt:  reg.job.Attempt,
+		Repo:     strings.TrimSpace(req.Repo),
+		Tag:      tag,
+		RunID:    req.RunID,
+		Workflow: strings.TrimSpace(req.Workflow),
+		Name:     name,
+	}
+	if name == "" {
+		ctx, cancel := context.WithTimeout(reg.ctx, artifactListTimeout)
+		defer cancel()
+		res, err := m.r.client.ListArtifacts(ctx, reg.job.ID, apiReq)
+		if err != nil {
+			return buildproto.JobRPCResponse{OK: false, Error: scrubArtifactErr(err, reg, m.r.client)}
+		}
+		arts := make([]buildproto.ArtifactEntry, 0, len(res.Artifacts))
+		for _, a := range res.Artifacts {
+			arts = append(arts, protoArtifactEntry(a))
+		}
+		var unfinished []buildproto.ArtifactRun
+		for _, r := range res.UnfinishedRuns {
+			unfinished = append(unfinished, protoArtifactRun(r))
+		}
+		return buildproto.JobRPCResponse{
+			OK:             true,
+			Repo:           res.Repo,
+			Tag:            res.Tag,
+			CommitSHA:      res.CommitSHA,
+			Artifacts:      arts,
+			UnfinishedRuns: unfinished,
+			TruncatedRuns:  res.TruncatedRuns,
+			Message:        res.Message,
+		}
+	}
+
+	if _, err := normalizeDestPath(req.Dest); err != nil {
+		return buildproto.JobRPCResponse{OK: false, Error: err.Error()}
+	}
+	workDir, err := m.r.repo.WorktreePath(reg.workKey)
+	if err != nil {
+		return buildproto.JobRPCResponse{OK: false, Error: "working copy path is not available"}
+	}
+	tmp, err := os.CreateTemp(reg.jobDir, "artifact-*.zip")
+	if err != nil {
+		return buildproto.JobRPCResponse{OK: false, Error: "could not prepare temporary archive file"}
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	ctx, cancel := context.WithTimeout(reg.ctx, artifactDownloadTimeout)
+	defer cancel()
+	meta, _, gotDigest, err := m.r.client.DownloadArtifact(ctx, reg.job.ID, apiReq, tmp)
+	if closeErr := tmp.Close(); err == nil && closeErr != nil {
+		err = closeErr
+	}
+	if err != nil {
+		return buildproto.JobRPCResponse{OK: false, Error: scrubArtifactErr(err, reg, m.r.client)}
+	}
+	files, totalCount, totalBytes, err := unpackArtifactZip(workDir, tmpPath, req.Dest, req.Overwrite)
+	if err != nil {
+		return buildproto.JobRPCResponse{OK: false, Error: scrubArtifactErr(err, reg, m.r.client)}
+	}
+	truncated := false
+	shown := files
+	if len(shown) > maxReturnedArtifactFiles {
+		shown = shown[:maxReturnedArtifactFiles]
+		truncated = true
+	}
+	var artPtr *buildproto.ArtifactEntry
+	if meta.Artifact.Name != "" || meta.Artifact.ID != 0 {
+		e := protoArtifactEntry(meta.Artifact)
+		artPtr = &e
+	}
+	msg := fmt.Sprintf("unpacked %d file(s) (%d bytes) into the working copy", totalCount, totalBytes)
+	if truncated {
+		msg += fmt.Sprintf("; showing first %d file(s)", len(shown))
+	}
+	return buildproto.JobRPCResponse{
+		OK:             true,
+		Repo:           meta.Repo,
+		Tag:            meta.Tag,
+		CommitSHA:      meta.CommitSHA,
+		Digest:         gotDigest,
+		Artifact:       artPtr,
+		Files:          shown,
+		FilesTotal:     totalCount,
+		FilesTruncated: truncated,
+		TotalBytes:     totalBytes,
+		Message:        msg,
+	}
+}
+
+func hasWindowsDrive(s string) bool {
+	if len(s) < 2 || s[1] != ':' {
+		return false
+	}
+	c := s[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func normalizeDestPath(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "." || s == "./" {
+		return "", nil
+	}
+	if strings.ContainsRune(s, 0) || strings.ContainsRune(s, '\\') || strings.HasPrefix(s, "/") || hasWindowsDrive(s) {
+		return "", errors.New("dest must be a relative path inside the working copy")
+	}
+	s = strings.TrimSuffix(s, "/")
+	parts := strings.Split(s, "/")
+	clean := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." || strings.EqualFold(seg, ".git") {
+			return "", errors.New("dest must stay inside the working copy and outside .git")
+		}
+		clean = append(clean, seg)
+	}
+	if len(clean) == 0 {
+		return "", nil
+	}
+	rel := strings.Join(clean, "/")
+	if !filepath.IsLocal(filepath.FromSlash(rel)) {
+		return "", errors.New("dest must stay inside the working copy")
+	}
+	return rel, nil
+}
+
+func normalizeZipEntryPath(raw, destPrefix string, isDir bool) (string, bool, error) {
+	if raw == "" || strings.ContainsRune(raw, 0) || strings.ContainsRune(raw, '\\') || strings.HasPrefix(raw, "/") || hasWindowsDrive(raw) {
+		return "", false, errors.New("archive contains an invalid path")
+	}
+	trimmed := strings.TrimSuffix(raw, "/")
+	if trimmed == "" || trimmed == "." {
+		if isDir {
+			return "", true, nil
+		}
+		return "", false, errors.New("archive contains an invalid path")
+	}
+	parts := strings.Split(trimmed, "/")
+	clean := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" {
+			return "", false, errors.New("archive contains an invalid path")
+		}
+		if seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return "", false, errors.New("archive entry leaves the target folder")
+		}
+		if strings.EqualFold(seg, ".git") {
+			return "", false, errors.New("archive entry targets .git, which is not allowed")
+		}
+		clean = append(clean, seg)
+	}
+	if len(clean) == 0 {
+		if isDir {
+			return "", true, nil
+		}
+		return "", false, errors.New("archive contains an invalid path")
+	}
+	rel := strings.Join(clean, "/")
+	if destPrefix != "" {
+		rel = path.Join(destPrefix, rel)
+	}
+	if !filepath.IsLocal(filepath.FromSlash(rel)) {
+		return "", false, errors.New("archive entry leaves the target folder")
+	}
+	return rel, false, nil
+}
+
+func ensureNoSymlinkParents(root *os.Root, rel string) error {
+	dir := path.Dir(rel)
+	if dir == "." || dir == "" {
+		return nil
+	}
+	var cur string
+	for seg := range strings.SplitSeq(dir, "/") {
+		if cur == "" {
+			cur = seg
+		} else {
+			cur += "/" + seg
+		}
+		info, err := root.Lstat(filepath.FromSlash(cur))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("cannot inspect %s: %w", cur, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("path %s is a symlink, which is not allowed", cur)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("path %s exists and is not a directory", cur)
+		}
+	}
+	return nil
+}
+
+func unpackArtifactZip(workDir, zipPath, dest string, overwrite bool) ([]buildproto.UnpackedArtifactFile, int, int64, error) {
+	return unpackArtifactZipWithLimits(workDir, zipPath, dest, overwrite, maxArtifactUnpackedBytes, maxArtifactFiles, maxArtifactZipEntries)
+}
+
+func unpackArtifactZipWithLimits(workDir, zipPath, dest string, overwrite bool, maxUnpacked int64, maxFiles, maxEntries int) ([]buildproto.UnpackedArtifactFile, int, int64, error) {
+	destPrefix, err := normalizeDestPath(dest)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	info, err := os.Stat(zipPath)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if info.Size() > maxArtifactArchiveBytes {
+		return nil, 0, 0, errors.New("artifact archive exceeds the size limit")
+	}
+	root, err := os.OpenRoot(workDir)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer root.Close()
+
+	if destPrefix != "" {
+		if err := ensureNoSymlinkParents(root, destPrefix+"/x"); err != nil {
+			return nil, 0, 0, err
+		}
+	}
+
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return nil, 0, 0, errors.New("artifact archive is not a valid zip file")
+	}
+	defer zr.Close()
+
+	if len(zr.File) > maxEntries {
+		return nil, 0, 0, fmt.Errorf("archive contains too many entries (max %d)", maxEntries)
+	}
+
+	type plannedFile struct {
+		f    *zip.File
+		rel  string
+		size int64
+		perm os.FileMode
+	}
+	var (
+		plan       []plannedFile
+		seenFiles  = map[string]struct{}{}
+		seenDirs   = map[string]struct{}{}
+		totalBytes int64
+	)
+
+	// Pass 1: validate every entry, symlink/mode, path, conflict, count, and real
+	// uncompressed size before writing anything into the working copy.
+	for _, f := range zr.File {
+		mode := f.Mode()
+		if mode&os.ModeSymlink != 0 {
+			return nil, 0, 0, errors.New("archive contains a symlink, which is not allowed")
+		}
+		isDir := mode.IsDir() || strings.HasSuffix(f.Name, "/")
+		if !isDir && mode&fs.ModeType != 0 {
+			return nil, 0, 0, errors.New("archive contains a non-regular file, which is not allowed")
+		}
+		rel, skip, err := normalizeZipEntryPath(f.Name, destPrefix, isDir)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		if skip {
+			continue
+		}
+		if isDir {
+			if err := ensureNoSymlinkParents(root, rel+"/x"); err != nil {
+				return nil, 0, 0, err
+			}
+			continue
+		}
+		if len(plan) >= maxFiles {
+			return nil, 0, 0, fmt.Errorf("archive exceeds the file count limit (max %d)", maxFiles)
+		}
+		lower := strings.ToLower(rel)
+		if _, dup := seenFiles[lower]; dup {
+			return nil, 0, 0, fmt.Errorf("archive contains duplicate path %s", rel)
+		}
+		if _, isParent := seenDirs[lower]; isParent {
+			return nil, 0, 0, fmt.Errorf("archive path %s conflicts with a directory", rel)
+		}
+		if err := ensureNoSymlinkParents(root, rel); err != nil {
+			return nil, 0, 0, err
+		}
+		for dir := path.Dir(rel); dir != "." && dir != ""; dir = path.Dir(dir) {
+			dl := strings.ToLower(dir)
+			if _, isFile := seenFiles[dl]; isFile {
+				return nil, 0, 0, fmt.Errorf("archive directory %s conflicts with a file", dir)
+			}
+			seenDirs[dl] = struct{}{}
+		}
+		seenFiles[lower] = struct{}{}
+
+		st, stErr := root.Lstat(filepath.FromSlash(rel))
+		if stErr == nil {
+			if st.Mode()&os.ModeSymlink != 0 {
+				return nil, 0, 0, fmt.Errorf("refusing to overwrite symlink %s", rel)
+			}
+			if st.IsDir() {
+				return nil, 0, 0, fmt.Errorf("refusing to overwrite directory %s", rel)
+			}
+			if !overwrite {
+				return nil, 0, 0, fmt.Errorf("file %s already exists (pass overwrite: true to replace it)", rel)
+			}
+		} else if !errors.Is(stErr, os.ErrNotExist) {
+			return nil, 0, 0, fmt.Errorf("cannot inspect %s: %w", rel, stErr)
+		}
+
+		remaining := maxUnpacked - totalBytes
+		if f.UncompressedSize64 > uint64(maxUnpacked) || int64(f.UncompressedSize64) > remaining {
+			return nil, 0, 0, fmt.Errorf("archive exceeds the unpacked size limit (max %d bytes)", maxUnpacked)
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, 0, 0, fmt.Errorf("cannot read %s from archive", rel)
+		}
+		n, copyErr := io.Copy(io.Discard, io.LimitReader(rc, remaining+1))
+		_ = rc.Close()
+		if copyErr != nil {
+			return nil, 0, 0, fmt.Errorf("cannot read %s from archive", rel)
+		}
+		if n > remaining {
+			return nil, 0, 0, fmt.Errorf("archive exceeds the unpacked size limit (max %d bytes)", maxUnpacked)
+		}
+		totalBytes += n
+		perm := os.FileMode(0o644)
+		if mode&0o100 != 0 {
+			perm = 0o755
+		}
+		plan = append(plan, plannedFile{f: f, rel: rel, size: n, perm: perm})
+	}
+
+	// Pass 2: write every validated regular file byte-for-byte via os.Root.
+	out := make([]buildproto.UnpackedArtifactFile, 0, len(plan))
+	for _, item := range plan {
+		if dir := path.Dir(item.rel); dir != "." && dir != "" {
+			if err := root.MkdirAll(filepath.FromSlash(dir), 0o755); err != nil {
+				return nil, 0, 0, fmt.Errorf("cannot create directory %s: %w", dir, err)
+			}
+		}
+		flags := os.O_WRONLY | os.O_CREATE
+		if !overwrite {
+			flags |= os.O_EXCL
+		} else {
+			flags |= os.O_TRUNC
+		}
+		dst, err := root.OpenFile(filepath.FromSlash(item.rel), flags, item.perm)
+		if err != nil {
+			return nil, 0, 0, fmt.Errorf("cannot write %s: %w", item.rel, err)
+		}
+		rc, err := item.f.Open()
+		if err != nil {
+			_ = dst.Close()
+			return nil, 0, 0, fmt.Errorf("cannot read %s from archive", item.rel)
+		}
+		h := sha256.New()
+		n, copyErr := io.Copy(io.MultiWriter(dst, h), io.LimitReader(rc, item.size+1))
+		_ = rc.Close()
+		closeErr := dst.Close()
+		if copyErr != nil || n != item.size {
+			return nil, 0, 0, fmt.Errorf("cannot write %s completely", item.rel)
+		}
+		if closeErr != nil {
+			return nil, 0, 0, fmt.Errorf("cannot close %s: %w", item.rel, closeErr)
+		}
+		out = append(out, buildproto.UnpackedArtifactFile{
+			Path:   item.rel,
+			Size:   n,
+			SHA256: "sha256:" + hex.EncodeToString(h.Sum(nil)),
+		})
+	}
+	return out, len(out), totalBytes, nil
+}

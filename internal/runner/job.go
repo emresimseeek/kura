@@ -1033,6 +1033,8 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	}
 
 	var buildMCP *program.LocalMCPServer
+	buildsOn := j.runner.builds.buildsEnabled(j.job)
+	artifactsOn := j.runner.builds.artifactsEnabled(j.job)
 	buildReg, regErr := j.runner.builds.registerJob(j.ctx, j.job, j.worktreeKey(), jobDir, j.extendBuildDeadline)
 	if regErr != nil {
 		j.recordStep(StepStatus, "Build tool unavailable", j.redactor.Scrub(regErr.Error()), j.runner.now(), 0)
@@ -1043,6 +1045,12 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 			env := map[string]string{
 				"KURA_BUILD_JOB_SOCKET": buildReg.sockPath,
 				"KURA_BUILD_JOB_TOKEN":  buildReg.token,
+			}
+			if !buildsOn {
+				env["KURA_BUILD_DISABLE"] = "1"
+			}
+			if artifactsOn {
+				env["KURA_BUILD_ARTIFACTS"] = "1"
 			}
 			if j.runner.builds.browserEnabled(j.job) {
 				env["KURA_BUILD_BROWSER"] = "1"
@@ -1064,7 +1072,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		buildReadOnly = append(buildReadOnly, buildMCP.Command)
 	}
 
-	shellNotice := shellUnavailableNotice(j.job.Program, j.runner.hostnameBlocked.Load(), j.job.Repo != nil, buildMCP != nil, j.isReadOnly())
+	shellNotice := shellUnavailableNotice(j.job.Program, j.runner.hostnameBlocked.Load(), j.job.Repo != nil, buildMCP != nil && buildsOn, j.isReadOnly())
 	if shellNotice != "" {
 		prompt = shellNotice + prompt
 	}

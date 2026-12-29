@@ -1,0 +1,285 @@
+package service
+
+import (
+	"archive/zip"
+	"bytes"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/emresimseeek/kura/internal/github/githubtest"
+)
+
+func buildArtifactZip(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, data := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestRunnerArtifactsListDownloadAndSafety(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+
+		// Public repository followed by the job's own project, plus a second repo in the same project,
+		// a secret repo in another project, and an outside fork.
+		mainRepo := fake.NewRepo("nova-works/app", false)
+		toolsRepo := fake.NewRepo("nova-works/tools", false)
+		otherRepo := fake.NewRepo("other-org/secret", false)
+		forkRepo := fake.NewRepo("outsider/app", false)
+
+		app := fake.NewApp("nova-works")
+		instID := app.Install(mainRepo, toolsRepo, otherRepo)
+		accID, mainRepoID, _ := e.connected(app, instID, mainRepo)
+		e.connectRepoToProject(e.p.ID, accID, toolsRepo, e.clock().UnixMilli())
+		otherProj := e.project("Other", "OTH")
+		e.connectRepoToProject(otherProj.ID, accID, otherRepo, e.clock().UnixMilli())
+
+		// Redirect downloads through /_artifacts/{id}?sig=fake-artifact-sig
+		// (rejects forwarded Authorization or X-GitHub-Api-Version headers).
+		mainRepo.SetArtifactRedirect(true)
+
+		gzData := []byte{0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad, 0xbe, 0xef, 0x00, 0x7f}
+		zipBytes := buildArtifactZip(t, map[string][]byte{
+			"internal/store/testdata/2.5.7.sqlite.jsonl.gz": gzData,
+		})
+		toolsZip := buildArtifactZip(t, map[string][]byte{"tool.bin": {0x01, 0x02, 0x03}})
+
+		commitSHA := mainRepo.Commit("main", "alice", "Release 2.5.7")
+		mainRepo.Tag("v2.5.7", commitSHA)
+		toolsSHA := toolsRepo.Commit("main", "alice", "Tools v1")
+		toolsRepo.Tag("tools-v1", toolsSHA)
+		onlyForkSHA := mainRepo.Commit("main", "alice", "Only fork PR")
+		mainRepo.Tag("v-fork-only", onlyForkSHA)
+
+		// Allowed completed run (workflow_dispatch).
+		goodSuite := mainRepo.AddCheckSuite(commitSHA, "completed", "success")
+		goodRun := mainRepo.AddWorkflowRunFor(goodSuite, 10, "Release dump", "workflow_dispatch", "v2.5.7", commitSHA, "completed", "success")
+		mainRepo.SetWorkflowRunSource(goodRun, "workflow_dispatch", ".github/workflows/release-dump.yml", mainRepo.ID(), mainRepo.ID(), mainRepo.Name(), mainRepo.Name())
+		mainRepo.AddArtifact(goodRun, "upgrade-data", zipBytes, false)
+		mainRepo.AddArtifact(goodRun, "old-dump", zipBytes, true)
+
+		// Artifact with mismatched workflow_run.head_repository_id on an otherwise allowed run.
+		mainRepo.AddArtifactWith(githubtest.ArtifactInput{
+			RunID:      goodRun,
+			Name:       "spoofed-art",
+			Zip:        zipBytes,
+			HeadRepoID: forkRepo.ID(),
+		})
+		// Artifact without workflow_run metadata.
+		mainRepo.AddArtifactWith(githubtest.ArtifactInput{
+			RunID:           goodRun,
+			Name:            "no-meta-art",
+			Zip:             zipBytes,
+			OmitWorkflowRun: true,
+		})
+		// Artifact whose download returns 410 Gone.
+		mainRepo.AddArtifactWith(githubtest.ArtifactInput{
+			RunID:          goodRun,
+			Name:           "gone-410",
+			Zip:            zipBytes,
+			DownloadStatus: http.StatusGone,
+		})
+		// Artifact with mismatched digest.
+		mainRepo.AddArtifactWith(githubtest.ArtifactInput{
+			RunID:  goodRun,
+			Name:   "bad-digest",
+			Zip:    zipBytes,
+			Digest: "sha256:" + strings.Repeat("f", 64),
+		})
+		// Artifact exceeding archive size limit.
+		mainRepo.AddArtifactWith(githubtest.ArtifactInput{
+			RunID:       goodRun,
+			Name:        "huge-art",
+			Zip:         zipBytes,
+			SizeInBytes: MaxArtifactArchiveBytes + 1,
+		})
+		// Artifact redirecting to a disallowed host.
+		mainRepo.AddArtifactWith(githubtest.ArtifactInput{
+			RunID:            goodRun,
+			Name:             "evil-redirect",
+			Zip:              zipBytes,
+			RedirectLocation: "https://evil.example/payload?sig=secret-redir-val",
+		})
+
+		// Unfinished run on the same tag commit.
+		wipRun := mainRepo.AddWorkflowRunFor(goodSuite, 11, "CI", "push", "v2.5.7", commitSHA, "in_progress", "")
+		mainRepo.SetWorkflowRunSource(wipRun, "push", ".github/workflows/ci.yml", mainRepo.ID(), mainRepo.ID(), mainRepo.Name(), mainRepo.Name())
+
+		// Fork PR run with the same SHA.
+		forkPRRun := mainRepo.AddWorkflowRunFor(goodSuite, 12, "PR", "pull_request", "evil-branch", commitSHA, "completed", "success")
+		mainRepo.SetWorkflowRunSource(forkPRRun, "pull_request", ".github/workflows/release-dump.yml", mainRepo.ID(), forkRepo.ID(), mainRepo.Name(), forkRepo.Name())
+		mainRepo.AddArtifact(forkPRRun, "fork-only", zipBytes, false)
+
+		// Tag whose only workflow run is a fork PR with the same artifact name.
+		forkOnlySuite := mainRepo.AddCheckSuite(onlyForkSHA, "completed", "success")
+		forkOnlyRun := mainRepo.AddWorkflowRunFor(forkOnlySuite, 12, "PR", "pull_request", "evil-branch", onlyForkSHA, "completed", "success")
+		mainRepo.SetWorkflowRunSource(forkOnlyRun, "pull_request", ".github/workflows/release-dump.yml", mainRepo.ID(), forkRepo.ID(), mainRepo.Name(), forkRepo.Name())
+		mainRepo.AddArtifact(forkOnlyRun, "upgrade-data", zipBytes, false)
+
+		// push run whose head_repository is a fork.
+		forkHeadRun := mainRepo.AddWorkflowRunFor(goodSuite, 13, "Push", "push", "v2.5.7", commitSHA, "completed", "success")
+		mainRepo.SetWorkflowRunSource(forkHeadRun, "push", ".github/workflows/release-dump.yml", mainRepo.ID(), forkRepo.ID(), mainRepo.Name(), forkRepo.Name())
+		mainRepo.AddArtifact(forkHeadRun, "fork-head-only", zipBytes, false)
+
+		// pull_request_target run from the same repo (still disallowed event).
+		prtRun := mainRepo.AddWorkflowRunFor(goodSuite, 14, "PRT", "pull_request_target", "v2.5.7", commitSHA, "completed", "success")
+		mainRepo.SetWorkflowRunSource(prtRun, "pull_request_target", ".github/workflows/release-dump.yml", mainRepo.ID(), mainRepo.ID(), mainRepo.Name(), mainRepo.Name())
+		mainRepo.AddArtifact(prtRun, "prt-only", zipBytes, false)
+
+		// Run with empty workflow path.
+		noPathRun := mainRepo.AddWorkflowRunFor(goodSuite, 15, "NoPath", "push", "v2.5.7", commitSHA, "completed", "success")
+		mainRepo.SetWorkflowRunSource(noPathRun, "push", "", mainRepo.ID(), mainRepo.ID(), mainRepo.Name(), mainRepo.Name())
+
+		// Second repo artifact (allowed because toolsRepo is enabled on e.p.ID).
+		toolsSuite := toolsRepo.AddCheckSuite(toolsSHA, "completed", "success")
+		toolsRun := toolsRepo.AddWorkflowRunFor(toolsSuite, 20, "Tools", "push", "tools-v1", toolsSHA, "completed", "success")
+		toolsRepo.SetWorkflowRunSource(toolsRun, "push", ".github/workflows/tools.yml", toolsRepo.ID(), toolsRepo.ID(), toolsRepo.Name(), toolsRepo.Name())
+		toolsRepo.AddArtifact(toolsRun, "tools-bundle", toolsZip, false)
+
+		e.issue("Fetch upgrade data", IssueInput{AssigneeID: &f.bot.UserID, RepoID: &mainRepoID})
+		rj := f.handoffOne("inst-1")
+
+		// List by tag returns only safe artifacts (never fork, spoofed, or missing-meta artifacts)
+		// and reports the unfinished run alongside them.
+		listed := must(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{
+			Attempt: rj.Attempt, Tag: "v2.5.7",
+		}))(t)
+		if listed.Repo != mainRepo.Name() || listed.CommitSHA != commitSHA {
+			t.Fatalf("unexpected list header: %+v", listed)
+		}
+		if len(listed.UnfinishedRuns) != 1 || listed.UnfinishedRuns[0].ID != wipRun {
+			t.Fatalf("expected unfinished run %d, got %+v", wipRun, listed.UnfinishedRuns)
+		}
+		gotNames := map[string]bool{}
+		for _, a := range listed.Artifacts {
+			gotNames[a.Name] = true
+			if a.Name == "old-dump" && !a.Expired {
+				t.Fatalf("expected old-dump marked expired: %+v", a)
+			}
+			if a.Name == "upgrade-data" && (a.Expired || a.SizeInBytes != int64(len(zipBytes)) || a.Run.ID != goodRun) {
+				t.Fatalf("unexpected upgrade-data metadata: %+v", a)
+			}
+		}
+		for _, want := range []string{"upgrade-data", "old-dump"} {
+			if !gotNames[want] {
+				t.Fatalf("missing %q in %+v", want, listed.Artifacts)
+			}
+		}
+		for _, forbid := range []string{"spoofed-art", "no-meta-art", "fork-only", "fork-head-only", "prt-only"} {
+			if gotNames[forbid] {
+				t.Fatalf("disallowed artifact %q leaked into listing", forbid)
+			}
+		}
+
+		// Download by tag (through 302 redirect) returns exact bytes and verified digest.
+		dl := must(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{
+			Attempt: rj.Attempt, Tag: "v2.5.7", Name: "upgrade-data",
+		}))(t)
+		gotZip, err := io.ReadAll(dl)
+		_ = dl.Close()
+		if err != nil || !bytes.Equal(gotZip, zipBytes) || !strings.HasPrefix(dl.Digest, "sha256:") {
+			t.Fatalf("download mismatch: err=%v digest=%q equal=%v", err, dl.Digest, bytes.Equal(gotZip, zipBytes))
+		}
+
+		// Download from second repository followed by the same project succeeds.
+		dlTools := must(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{
+			Attempt: rj.Attempt, Repo: toolsRepo.Name(), Tag: "tools-v1", Name: "tools-bundle",
+		}))(t)
+		gotTools, err := io.ReadAll(dlTools)
+		_ = dlTools.Close()
+		if err != nil || !bytes.Equal(gotTools, toolsZip) {
+			t.Fatalf("tools download mismatch: err=%v equal=%v", err, bytes.Equal(gotTools, toolsZip))
+		}
+
+		// Validation refusals (neither / both tag & run_id).
+		e.refused(skip(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt})), "invalid")
+		e.refused(skip(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Tag: "v2.5.7", RunID: goodRun})), "invalid")
+		e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun})), "invalid")
+
+		// Another project's repository is unreachable (404), as is a fork or unknown repo.
+		e.refused(skip(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Repo: otherRepo.Name(), RunID: toolsRun})), "not_found")
+		e.refused(skip(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Repo: forkRepo.Name(), Tag: "v2.5.7"})), "not_found")
+
+		// Wrong attempt / wrong runner refused.
+		e.refused(skip(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt + 1, RunID: goodRun})), codeStopped)
+		otherRunner := RunnerActor{RunnerID: "other-runner", UserID: f.ra.UserID}
+		e.refused(skip(e.RunnerListArtifacts(ctx, otherRunner, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun})), codeStopped)
+
+		// Fork PR run, fork head_repository run, pull_request_target run, and empty-path run all refused.
+		e.refused(skip(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Tag: "v-fork-only"})), "not_found")
+		for _, badRun := range []int64{forkPRRun, forkHeadRun, prtRun, noPathRun} {
+			e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: badRun, Name: "upgrade-data"})), "forbidden")
+		}
+
+		// Spoofed / missing workflow_run artifact metadata refused.
+		for _, badArt := range []string{"spoofed-art", "no-meta-art"} {
+			e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun, Name: badArt})), "forbidden")
+		}
+
+		// Unfinished run returns 409 wrong_state clearly.
+		_, err = e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: wipRun})
+		e.refused(err, "wrong_state")
+		if !strings.Contains(err.Error(), "not finished") {
+			t.Fatalf("expected unfinished message, got %v", err)
+		}
+
+		// Expired artifact (flag and 410 response) returns 410 expired.
+		e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun, Name: "old-dump"})), "expired")
+		e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun, Name: "gone-410"})), "expired")
+
+		// Missing artifact returns 404 not_found.
+		e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun, Name: "does-not-exist"})), "not_found")
+
+		// Digest mismatch, oversized archive, and disallowed redirect refused without leaking URL.
+		e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun, Name: "bad-digest"})), "artifact_invalid")
+		e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun, Name: "huge-art"})), "too_large")
+		_, err = e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun, Name: "evil-redirect"})
+		e.refused(err, "artifact_invalid")
+		if strings.Contains(err.Error(), "evil.example") || strings.Contains(err.Error(), "secret-redir-val") {
+			t.Fatalf("error leaked redirect target: %v", err)
+		}
+
+		// Missing actions:read permission is refused cleanly with git_permissions.
+		app.SetPermissions(map[string]string{"metadata": "read", "contents": "write", "pull_requests": "write", "checks": "read", "statuses": "read", "issues": "read"})
+		e.refused(skip(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, RunID: goodRun})), codeGitPermissions)
+	})
+}
+
+func TestRunnerArtifactsRefusesReviewJob(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		repo := fake.NewRepo("nova-works/app", false)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		e.connected(app, instID, repo)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewerID: &f.bot.UserID}))(t)
+
+		is := e.issue("Review target", IssueInput{AssigneeID: &f.bot.UserID})
+		j1ID := f.jobID(is.ID)
+		e.sql(`UPDATE agent_jobs SET reason = ? WHERE id = ?`, jobReasonReview, j1ID)
+		rj := f.handoffOne("inst-rev")
+		e.refused(skip(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Tag: "v1.0.0"})), "forbidden")
+	})
+}

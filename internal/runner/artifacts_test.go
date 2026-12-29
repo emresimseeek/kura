@@ -1,0 +1,349 @@
+package runner
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/buildproto"
+	"github.com/emresimseeek/kura/internal/runner/repo"
+)
+
+type zipSpec struct {
+	name string
+	mode os.FileMode
+	body []byte
+}
+
+func writeZipFile(t *testing.T, dir string, entries []zipSpec) (string, []byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		hdr := &zip.FileHeader{
+			Name:   e.name,
+			Method: zip.Deflate,
+		}
+		if e.mode != 0 {
+			hdr.SetMode(e.mode)
+		}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatalf("create header %q: %v", e.name, err)
+		}
+		if len(e.body) > 0 {
+			if _, err := w.Write(e.body); err != nil {
+				t.Fatalf("write %q: %v", e.name, err)
+			}
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	p := filepath.Join(dir, "art.zip")
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	return p, raw, "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func TestUnpackArtifactZipSafetyAndBinaryFidelity(t *testing.T) {
+	t.Run("unpacks binary files byte-for-byte into root and dest and strips special permission bits", func(t *testing.T) {
+		workDir := t.TempDir()
+		zipDir := t.TempDir()
+		gzData := []byte{0x1f, 0x8b, 0x08, 0x00, 0x01, 0x02, 0x00, 0xff, 0xfe, 0x80}
+		scriptData := []byte("#!/bin/sh\necho hi\n")
+		zp, _, _ := writeZipFile(t, zipDir, []zipSpec{
+			{name: "dir/", mode: os.ModeDir | 0o755},
+			{name: "dir/data.sqlite.jsonl.gz", mode: 0o644, body: gzData},
+			{name: "run.sh", mode: os.ModeSetuid | 0o755, body: scriptData},
+		})
+		files, count, total, err := unpackArtifactZip(workDir, zp, "internal/store/testdata", false)
+		if err != nil {
+			t.Fatalf("unpackArtifactZip: %v", err)
+		}
+		if count != 2 || total != int64(len(gzData)+len(scriptData)) || len(files) != 2 {
+			t.Fatalf("unexpected unpack summary: count=%d total=%d files=%+v", count, total, files)
+		}
+		gotGZ, err := os.ReadFile(filepath.Join(workDir, "internal/store/testdata/dir/data.sqlite.jsonl.gz"))
+		if err != nil || !bytes.Equal(gotGZ, gzData) {
+			t.Fatalf("binary file mismatch: err=%v got=%x want=%x", err, gotGZ, gzData)
+		}
+		info, err := os.Stat(filepath.Join(workDir, "internal/store/testdata/run.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode()&os.ModeSetuid != 0 || info.Mode().Perm() != 0o755 {
+			t.Fatalf("expected suid stripped and 0755 kept, got %v", info.Mode())
+		}
+	})
+
+	t.Run("refuses traversal, .git, absolute paths, backslashes, symlinks, non-regular files, and duplicates", func(t *testing.T) {
+		badArchives := []struct {
+			name    string
+			entries []zipSpec
+		}{
+			{"parent escape", []zipSpec{{name: "../escape.txt", body: []byte("x")}}},
+			{"nested parent escape", []zipSpec{{name: "a/../../escape.txt", body: []byte("x")}}},
+			{"absolute path", []zipSpec{{name: "/etc/passwd", body: []byte("x")}}},
+			{"backslash", []zipSpec{{name: `a\b.txt`, body: []byte("x")}}},
+			{"drive letter", []zipSpec{{name: "C:/evil.txt", body: []byte("x")}}},
+			{"dot git", []zipSpec{{name: ".git/hooks/pre-commit", body: []byte("x")}}},
+			{"upper DOT GIT", []zipSpec{{name: ".GIT/config", body: []byte("x")}}},
+			{"nested git", []zipSpec{{name: "sub/.git/HEAD", body: []byte("x")}}},
+			{"symlink", []zipSpec{{name: "link", mode: os.ModeSymlink | 0o777, body: []byte("/etc/passwd")}}},
+			{"symlink slash", []zipSpec{{name: "link/", mode: os.ModeSymlink | 0o777}}},
+			{"fifo", []zipSpec{{name: "pipe", mode: os.ModeNamedPipe | 0o644}}},
+			{"duplicate", []zipSpec{{name: "a.txt", body: []byte("1")}, {name: "a.txt", body: []byte("2")}}},
+			{"case duplicate", []zipSpec{{name: "a.txt", body: []byte("1")}, {name: "A.txt", body: []byte("2")}}},
+		}
+		for _, tc := range badArchives {
+			t.Run(tc.name, func(t *testing.T) {
+				workDir := t.TempDir()
+				zp, _, _ := writeZipFile(t, t.TempDir(), tc.entries)
+				if _, _, _, err := unpackArtifactZip(workDir, zp, "", false); err == nil {
+					t.Fatalf("expected error for %s", tc.name)
+				}
+				entries, _ := os.ReadDir(workDir)
+				if len(entries) != 0 {
+					t.Fatalf("expected nothing written on refusal, got %v", entries)
+				}
+			})
+		}
+		for _, badDest := range []string{"../out", "/tmp", ".git", "a/.GIT/b", `a\b`} {
+			workDir := t.TempDir()
+			zp, _, _ := writeZipFile(t, t.TempDir(), []zipSpec{{name: "ok.txt", body: []byte("ok")}})
+			if _, _, _, err := unpackArtifactZip(workDir, zp, badDest, false); err == nil {
+				t.Fatalf("expected error for bad dest %q", badDest)
+			}
+		}
+	})
+
+	t.Run("refuses existing symlink parent or target even with overwrite", func(t *testing.T) {
+		outside := t.TempDir()
+		workDir := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(workDir, "linked")); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		zp, _, _ := writeZipFile(t, t.TempDir(), []zipSpec{{name: "linked/file.txt", body: []byte("bad")}})
+		if _, _, _, err := unpackArtifactZip(workDir, zp, "", true); err == nil {
+			t.Fatal("expected refusal for symlink parent directory")
+		}
+		if _, _, _, err := unpackArtifactZip(workDir, zp, "linked", true); err == nil {
+			t.Fatal("expected refusal for symlink dest")
+		}
+		if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+			t.Fatalf("symlink escaped to outside directory: %v", entries)
+		}
+
+		zp2, _, _ := writeZipFile(t, t.TempDir(), []zipSpec{{name: "filelink", body: []byte("bad")}})
+		targetFile := filepath.Join(outside, "victim.txt")
+		if err := os.WriteFile(targetFile, []byte("safe"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(targetFile, filepath.Join(workDir, "filelink")); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		if _, _, _, err := unpackArtifactZip(workDir, zp2, "", true); err == nil {
+			t.Fatal("expected refusal for symlink target file")
+		}
+		got, _ := os.ReadFile(targetFile)
+		if string(got) != "safe" {
+			t.Fatalf("victim file was overwritten: %q", got)
+		}
+	})
+
+	t.Run("refuses overwrite by default without leaving partial files and allows overwrite=true", func(t *testing.T) {
+		workDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(workDir, "keep.txt"), []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		zp, _, _ := writeZipFile(t, t.TempDir(), []zipSpec{
+			{name: "new.txt", body: []byte("fresh")},
+			{name: "keep.txt", body: []byte("new")},
+		})
+		if _, _, _, err := unpackArtifactZip(workDir, zp, "", false); err == nil {
+			t.Fatal("expected refusal when file exists and overwrite=false")
+		}
+		if _, err := os.Stat(filepath.Join(workDir, "new.txt")); !os.IsNotExist(err) {
+			t.Fatal("first file should not be written when later file conflicts")
+		}
+		got, _ := os.ReadFile(filepath.Join(workDir, "keep.txt"))
+		if string(got) != "old" {
+			t.Fatalf("existing file changed: %q", got)
+		}
+		if _, _, _, err := unpackArtifactZip(workDir, zp, "", true); err != nil {
+			t.Fatalf("overwrite=true failed: %v", err)
+		}
+		got, _ = os.ReadFile(filepath.Join(workDir, "keep.txt"))
+		if string(got) != "new" {
+			t.Fatalf("expected overwritten content, got %q", got)
+		}
+	})
+
+	t.Run("enforces unpacked byte limit and file count limit", func(t *testing.T) {
+		workDir := t.TempDir()
+		zp, _, _ := writeZipFile(t, t.TempDir(), []zipSpec{
+			{name: "a.bin", body: bytes.Repeat([]byte("A"), 600)},
+			{name: "b.bin", body: bytes.Repeat([]byte("B"), 600)},
+		})
+		if _, _, _, err := unpackArtifactZipWithLimits(workDir, zp, "", false, 1000, 10, 20); err == nil || !strings.Contains(err.Error(), "unpacked size") {
+			t.Fatalf("expected unpacked size limit error, got %v", err)
+		}
+		if _, _, _, err := unpackArtifactZipWithLimits(workDir, zp, "", false, 10000, 1, 20); err == nil || !strings.Contains(err.Error(), "file count") {
+			t.Fatalf("expected file count limit error, got %v", err)
+		}
+		if _, _, _, err := unpackArtifactZipWithLimits(workDir, zp, "", false, 10000, 10, 1); err == nil || !strings.Contains(err.Error(), "too many entries") {
+			t.Fatalf("expected entry limit error, got %v", err)
+		}
+	})
+}
+
+func TestArtifactClientAndBuildManagerWithoutBuildWorker(t *testing.T) {
+	runnerToken := "invented-runner-bearer"
+	gzBytes := []byte{0x1f, 0x8b, 0x08, 0x00, 0x11, 0x22, 0x33, 0x44}
+	_, zipRaw, wantDigest := writeZipFile(t, t.TempDir(), []zipSpec{
+		{name: "internal/store/testdata/2.5.7.sqlite.jsonl.gz", mode: 0o644, body: gzBytes},
+	})
+	var sendBadDigest bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+runnerToken {
+			http.Error(w, `{"code":"bad_key","detail":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/runner/jobs/job-1/artifacts":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(ArtifactsResponse{
+				Repo:      "acme/app",
+				Tag:       "v2.5.7",
+				CommitSHA: "abcdef1234567890",
+				Artifacts: []ArtifactInfo{{
+					ID: 9, Name: "upgrade-data", SizeInBytes: int64(len(zipRaw)), Digest: wantDigest,
+					Run: ArtifactRun{ID: 55, WorkflowPath: ".github/workflows/release-dump.yml", Event: "workflow_dispatch", Status: "completed", Conclusion: "success"},
+				}},
+			})
+		case "/api/v1/runner/jobs/job-1/artifacts/download":
+			digest := wantDigest
+			if sendBadDigest {
+				digest = "sha256:" + strings.Repeat("0", 64)
+			}
+			meta, _ := json.Marshal(ArtifactDownloadMeta{
+				Repo: "acme/app", Tag: "v2.5.7", CommitSHA: "abcdef1234567890",
+				Size: int64(len(zipRaw)), Digest: digest,
+				Artifact: ArtifactInfo{ID: 9, Name: "upgrade-data", SizeInBytes: int64(len(zipRaw)), Digest: digest},
+			})
+			w.Header().Set("Content-Type", "application/zip")
+			w.Header().Set("X-Kura-Artifact-Digest", digest)
+			w.Header().Set("X-Kura-Artifact-Meta", base64.RawURLEncoding.EncodeToString(meta))
+			_, _ = w.Write(zipRaw)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cli, err := NewClient(srv.URL, runnerToken, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseDir := t.TempDir()
+	mgr, err := repo.NewManager(filepath.Join(baseDir, "repos"), filepath.Join(baseDir, "wt"), filepath.Join(baseDir, "sync"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wtPath, err := mgr.WorktreePath("KUR-401")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wtPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{
+		log:      slog.New(slog.DiscardHandler),
+		stateDir: filepath.Join(baseDir, "state"),
+		client:   cli,
+		repo:     mgr,
+		opts:     Options{Now: time.Now},
+	}
+	bm := &buildManager{
+		r:             r,
+		log:           r.log,
+		ready:         false, // No build worker connected!
+		places:        0,
+		projectOrd:    map[string][]string{},
+		running:       map[string]*buildQueueItem{},
+		jobs:          map[string]*buildJobReg{},
+		copyState:     map[string]buildCopyState{},
+		knownProjects: map[string]string{},
+		reportWake:    make(chan struct{}, 1),
+	}
+
+	job := Job{
+		ID:      "job-1",
+		Attempt: 1,
+		Project: JobProject{ID: "proj-1", Key: "KUR", Build: false},
+		Repo:    &JobRepo{Name: "acme/app"},
+	}
+	if bm.buildsEnabled(job) || !bm.artifactsEnabled(job) {
+		t.Fatalf("expected buildsEnabled=false artifactsEnabled=true")
+	}
+	if bm.artifactsEnabled(Job{ID: "j2", Reason: "review", Repo: &JobRepo{Name: "acme/app"}}) {
+		t.Fatal("review job must not enable artifacts")
+	}
+
+	jobDir, err := os.MkdirTemp("/tmp", "ka-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(jobDir)
+	reg, err := bm.registerJob(context.Background(), job, "KUR-401", jobDir, nil)
+	if err != nil || reg == nil {
+		t.Fatalf("expected registerJob socket without build worker: reg=%v err=%v", reg, err)
+	}
+	defer bm.unregisterJob(reg)
+	if reg.copyLock != nil {
+		t.Fatal("artifact-only job must not acquire build copy lock")
+	}
+
+	// List
+	listResp := bm.handleJobRPC(reg, buildproto.JobRPCRequest{Method: "ci_artifact", Tag: "v2.5.7"})
+	if !listResp.OK || len(listResp.Artifacts) != 1 || listResp.Artifacts[0].Name != "upgrade-data" {
+		t.Fatalf("unexpected list response: %+v", listResp)
+	}
+
+	// Digest mismatch fails cleanly without writing files.
+	sendBadDigest = true
+	badResp := bm.handleJobRPC(reg, buildproto.JobRPCRequest{Method: "ci_artifact", Tag: "v2.5.7", ArtifactName: "upgrade-data"})
+	if badResp.OK || !strings.Contains(badResp.Error, "digest mismatch") {
+		t.Fatalf("expected digest mismatch error, got %+v", badResp)
+	}
+	if _, err := os.Stat(filepath.Join(wtPath, "internal/store/testdata/2.5.7.sqlite.jsonl.gz")); !os.IsNotExist(err) {
+		t.Fatal("file should not exist after digest mismatch")
+	}
+
+	// Download & unpack byte-for-byte
+	sendBadDigest = false
+	dlResp := bm.handleJobRPC(reg, buildproto.JobRPCRequest{Method: "ci_artifact", Tag: "v2.5.7", ArtifactName: "upgrade-data"})
+	if !dlResp.OK || dlResp.Digest != wantDigest || dlResp.FilesTotal != 1 || len(dlResp.Files) != 1 {
+		t.Fatalf("unexpected download response: %+v", dlResp)
+	}
+	gotGZ, err := os.ReadFile(filepath.Join(wtPath, "internal/store/testdata/2.5.7.sqlite.jsonl.gz"))
+	if err != nil || !bytes.Equal(gotGZ, gzBytes) {
+		t.Fatalf("unpacked binary mismatch: err=%v got=%x", err, gotGZ)
+	}
+}
