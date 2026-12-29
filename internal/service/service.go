@@ -73,6 +73,7 @@ type Service struct {
 	git             gitClients
 	oidc            oidcState
 	runners         runnerHub
+	selfErr         selfErrors
 	pollTimeout     time.Duration
 	wakePollTimeout time.Duration
 	stop            context.CancelFunc
@@ -108,7 +109,8 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1),
 		clock: time.Now, diskSpace: blobs.Space, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), shortLinks: newLimiter(time.Hour), daily: newLimiter(24 * time.Hour), errorLimits: newLimiter(time.Minute), hashing: make(chan struct{}, 2),
 		importing: make(chan struct{}, 1), hashMemory: argonMemory, pollTimeout: runnerPollTimeout,
-		stop: stop, stopped: stopped,
+		selfErr: newSelfErrors(cfg),
+		stop:    stop, stopped: stopped,
 	}, nil
 }
 
