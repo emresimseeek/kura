@@ -64,24 +64,31 @@ func (r *Runner) runGitAction(ctx context.Context, act GitAction) {
 		return
 	}
 
+	readOnlyJobID := ""
 	if rj := r.findActiveJobForIssue(act.IssueID, act.IssueKey); rj != nil {
-		rj.requestTargetSync(act.TargetBranch, act.TargetSHA)
-		report(GitActionResult{Status: "deferred", TargetOID: act.TargetSHA, Detail: "active job will merge between turns"})
-		return
+		if rj.isReadOnly() || rj.job.Reason == "merge" {
+			readOnlyJobID = rj.job.ID
+		} else if rj.job.Repo != nil {
+			rj.requestTargetSync(act.TargetBranch, act.TargetSHA)
+			report(GitActionResult{Status: "deferred", TargetOID: act.TargetSHA, Detail: "active job will merge between turns"})
+			return
+		}
 	}
 
 	issueLock := "issue:" + act.IssueID
 	if act.IssueID == "" {
 		issueLock = "key:" + act.IssueKey
 	}
-	if !r.tryReserveIssueOnly(issueLock, "git-action:"+act.ID) {
-		if rj := r.findActiveJobForIssue(act.IssueID, act.IssueKey); rj != nil {
+	if !r.tryReserveGitAction(issueLock, "git-action:"+act.ID, readOnlyJobID) {
+		if rj := r.findActiveJobForIssue(act.IssueID, act.IssueKey); rj != nil && !rj.isReadOnly() && rj.job.Reason != "merge" && rj.job.Repo != nil {
 			rj.requestTargetSync(act.TargetBranch, act.TargetSHA)
+			report(GitActionResult{Status: "deferred", TargetOID: act.TargetSHA, Detail: "active job will merge between turns"})
+			return
 		}
 		report(GitActionResult{Status: "deferred", TargetOID: act.TargetSHA, Detail: "issue is busy"})
 		return
 	}
-	defer r.releaseIssue(issueLock, "git-action:"+act.ID)
+	defer r.releaseGitAction(issueLock, "git-action:"+act.ID)
 
 	readTok, err := r.client.GitActionToken(ctx, act.ID, "read")
 	if err != nil {
@@ -137,6 +144,10 @@ func (r *Runner) tryReserveIssueOnly(issueKey, holder string) bool {
 		r.wtMu.Unlock()
 		return false
 	}
+	if cur, busy := r.inUseGitActions[issueKey]; busy && cur != holder {
+		r.wtMu.Unlock()
+		return false
+	}
 	if _, cleaning := r.cleaningIssues[issueKey]; cleaning {
 		r.wtMu.Unlock()
 		return false
@@ -155,8 +166,73 @@ func (r *Runner) tryReserveIssueOnly(issueKey, holder string) bool {
 	return true
 }
 
+func (r *Runner) tryReserveGitAction(issueKey, holder, readOnlyJobID string) bool {
+	r.wtMu.Lock()
+	if cur, busy := r.inUseGitActions[issueKey]; busy && cur != holder {
+		r.wtMu.Unlock()
+		return false
+	}
+	if _, cleaning := r.cleaningIssues[issueKey]; cleaning {
+		r.wtMu.Unlock()
+		return false
+	}
+	cur := r.inUseIssues[issueKey]
+	if cur != "" && cur != holder {
+		if readOnlyJobID != "" && cur == readOnlyJobID {
+			// FollowMerge never touches worktrees or refs/heads/<branch>, so it may run beside a read-only job.
+			r.inUseGitActions[issueKey] = holder
+			r.wtMu.Unlock()
+			return true
+		}
+		r.wtMu.Unlock()
+		return false
+	}
+	r.inUseIssues[issueKey] = holder
+	r.inUseGitActions[issueKey] = holder
+	r.wtMu.Unlock()
+
+	fl, ok, err := repo.AcquireOwnerLock(ownerTableLockPath(r.stateDir), issueLockPath(r.stateDir, issueKey), false)
+	if err != nil || !ok {
+		r.wtMu.Lock()
+		if r.inUseGitActions[issueKey] == holder {
+			delete(r.inUseGitActions, issueKey)
+		}
+		if r.inUseIssues[issueKey] == holder {
+			delete(r.inUseIssues, issueKey)
+		}
+		r.wtMu.Unlock()
+		return false
+	}
+	r.ownerMu.Lock()
+	r.ownedIssues[issueKey] = fl
+	r.ownerMu.Unlock()
+	return true
+}
+
+func (r *Runner) releaseGitAction(issueKey, holder string) {
+	var issueLock *repo.FileLock
+	r.wtMu.Lock()
+	if r.inUseGitActions[issueKey] == holder {
+		delete(r.inUseGitActions, issueKey)
+	}
+	releaseIssue := r.inUseIssues[issueKey] == holder
+	if releaseIssue {
+		delete(r.inUseIssues, issueKey)
+	}
+	r.wtMu.Unlock()
+	if releaseIssue {
+		r.ownerMu.Lock()
+		issueLock = r.ownedIssues[issueKey]
+		delete(r.ownedIssues, issueKey)
+		r.ownerMu.Unlock()
+		if issueLock != nil {
+			repo.ReleaseOwnerLock(ownerTableLockPath(r.stateDir), issueLock)
+		}
+	}
+}
+
 func (j *runningJob) requestTargetSync(targetBranch, targetSHA string) {
-	if j.job.Repo == nil || j.isReadOnly() {
+	if j.job.Repo == nil || j.isReadOnly() || j.job.Reason == "merge" {
 		return
 	}
 	j.stateMu.Lock()
