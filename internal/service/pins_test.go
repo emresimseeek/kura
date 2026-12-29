@@ -366,6 +366,11 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 			{"bad updated_since zero", "updated_since", "0", "positive Unix milliseconds"},
 			{"bad updated_since negative", "updated_since", "-5", "positive Unix milliseconds"},
 			{"bad updated_since pre-epoch", "updated_since", "1960-01-01T00:00:00Z", "positive Unix milliseconds"},
+			{"bad activity_since text", "activity_since", "not-a-time", "2026-01-31T14:00:00Z"},
+			{"bad activity_since date", "activity_since", "2026-01-31", "2026-01-31T14:00:00Z"},
+			{"bad activity_since zero", "activity_since", "0", "positive Unix milliseconds"},
+			{"bad activity_since negative", "activity_since", "-5", "positive Unix milliseconds"},
+			{"bad activity_since pre-epoch", "activity_since", "1960-01-01T00:00:00Z", "positive Unix milliseconds"},
 			{"bad ready", "ready", "yes", "ready is true or false"},
 			{"bad archived", "archived", "yes", "true, false"},
 			{"bad deleted", "deleted", "yes", "true, false"},
@@ -455,6 +460,27 @@ func TestSavedFilterValidationAndRefusals(t *testing.T) {
 			t.Errorf("updated_since issue list = %+v, want only %s", sinceList.Items, afterCutoff.ID)
 		}
 		e.ok(e.UnpinFilter(ctx, e.owner, sinceTime.ID))
+
+		// activity_since accepts RFC3339 or positive milliseconds, stores milliseconds, and includes comments.
+		actIssue := e.issue("CommentOnly", IssueInput{})
+		must(0, e.DB.Q().Exec(ctx, `UPDATE issues SET updated_at = ? WHERE project_id = ?`, 1769867999999, e.p.ID))(t)
+		must(0, e.DB.Q().Exec(ctx, `UPDATE issues SET updated_at = ? WHERE id = ?`, 1769868000000, afterCutoff.ID))(t)
+		must(0, e.DB.Q().Exec(ctx, `UPDATE events SET created_at = ? WHERE project_id = ?`, 1769867999999, e.p.ID))(t)
+		must(e.AddComment(ctx, e.owner, actIssue.ID, "", "Ping", ""))(t)
+		actFilter := e.filter("ActSince", map[string]string{"activity_since": cutoffTime}, FilterInput{ProjectID: &e.p.ID})
+		if actFilter.Query["activity_since"] != cutoffMS {
+			t.Errorf("activity_since from RFC3339 = %q, want %q", actFilter.Query["activity_since"], cutoffMS)
+		}
+		actMS := e.filter("ActSinceMS", map[string]string{"activity_since": cutoffMS}, FilterInput{ProjectID: &e.p.ID})
+		if actMS.Query["activity_since"] != cutoffMS {
+			t.Errorf("activity_since from ms = %q, want %q", actMS.Query["activity_since"], cutoffMS)
+		}
+		parsedAct := ParseIssueFilter(actFilter.Query)
+		parsedAct.ProjectID = []string{e.p.ID}
+		actList := must(e.Issues(ctx, e.owner, e.ws.ID, parsedAct))(t)
+		if actList.Total != 2 {
+			t.Errorf("activity_since issue list = %+v, want %s and %s", actList.Items, afterCutoff.ID, actIssue.ID)
+		}
 
 		// A filter stored earlier with a wrong key, bad value, or limit/offset still lists, counts, and accepts a rename.
 		e.issue("High", IssueInput{Priority: ptr("high")})

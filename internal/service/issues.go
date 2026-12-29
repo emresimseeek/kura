@@ -708,40 +708,41 @@ func (s *Service) issueLinks(ctx context.Context, q *store.Q, a Actor, issueID s
 // IssueFilter selects issues. Values within one field are alternatives, and
 // all fields must match. A leading ! turns the values of one field around.
 type IssueFilter struct {
-	ProjectID    []string `query:"project_id"`
-	Key          []string `query:"key" maxItems:"100" doc:"Current or former keys. Finds archived issues too"`
-	Q            string   `query:"q" doc:"Words from the title or description, or a key"`
-	StatusID     []string `query:"status_id" doc:"A leading ! excludes the values, here and in the other lists of values"`
-	Category     []string `query:"category" doc:"backlog, todo, in_progress or done"`
-	TypeID       []string `query:"type_id"`
-	Priority     []string `query:"priority" doc:"none, low, medium, high or urgent"`
-	AssigneeID   []string `query:"assignee_id" doc:"User IDs, none or me"`
-	LabelID      []string `query:"label_id"`
-	SprintID     []string `query:"sprint_id" doc:"Sprint IDs, none or active"`
-	ParentID     []string `query:"parent_id" doc:"Issue IDs or none"`
-	ReleaseID    []string `query:"release_id" doc:"Release IDs or none"`
-	DueFrom      string   `query:"due_from"`
-	DueTo        string   `query:"due_to"`
-	DueDate      string   `query:"due_date" enum:"none,any" doc:"Without or with a due date"`
-	StartFrom    string   `query:"start_from"`
-	StartTo      string   `query:"start_to"`
-	StartDate    string   `query:"start_date" enum:"none,any" doc:"Without or with a start date"`
-	Standard     string   `query:"standard" enum:"incomplete,complete"`
-	Ready        bool     `query:"ready" doc:"Only issues that somebody can take now: planned, not blocked, without an assignee, complete, no epic, and not in a status that waits for a person"`
-	Blocked      string   `query:"blocked" enum:"true,false" doc:"Whether an open issue that the caller can read blocks it"`
-	AgentState   []string `query:"agent_state" doc:"needs_approval, queued, working, not_started, quiet, waiting, stopped or none"`
-	UpdatedSince int64    `query:"updated_since"`
-	CreatedFrom  string   `query:"created_from" doc:"A day, in the time zone of the caller"`
-	CreatedTo    string   `query:"created_to" doc:"That day included"`
-	FinishedFrom string   `query:"finished_from"`
-	FinishedTo   string   `query:"finished_to"`
-	ReporterID   []string `query:"reporter_id" doc:"User IDs, none or me"`
-	Archived     bool     `query:"archived" doc:"Only archived issues"`
-	Deleted      bool     `query:"deleted" doc:"Only issues in the trash"`
-	Sort         string   `query:"sort" enum:"rank,created,updated,due,priority,title,number"`
-	Order        string   `query:"order" enum:"asc,desc"`
-	Limit        int      `query:"limit" minimum:"0" maximum:"5000" doc:"200 when not given"`
-	Offset       int      `query:"offset" minimum:"0"`
+	ProjectID     []string `query:"project_id"`
+	Key           []string `query:"key" maxItems:"100" doc:"Current or former keys. Finds archived issues too"`
+	Q             string   `query:"q" doc:"Words from the title or description, or a key"`
+	StatusID      []string `query:"status_id" doc:"A leading ! excludes the values, here and in the other lists of values"`
+	Category      []string `query:"category" doc:"backlog, todo, in_progress or done"`
+	TypeID        []string `query:"type_id"`
+	Priority      []string `query:"priority" doc:"none, low, medium, high or urgent"`
+	AssigneeID    []string `query:"assignee_id" doc:"User IDs, none or me"`
+	LabelID       []string `query:"label_id"`
+	SprintID      []string `query:"sprint_id" doc:"Sprint IDs, none or active"`
+	ParentID      []string `query:"parent_id" doc:"Issue IDs or none"`
+	ReleaseID     []string `query:"release_id" doc:"Release IDs or none"`
+	DueFrom       string   `query:"due_from"`
+	DueTo         string   `query:"due_to"`
+	DueDate       string   `query:"due_date" enum:"none,any" doc:"Without or with a due date"`
+	StartFrom     string   `query:"start_from"`
+	StartTo       string   `query:"start_to"`
+	StartDate     string   `query:"start_date" enum:"none,any" doc:"Without or with a start date"`
+	Standard      string   `query:"standard" enum:"incomplete,complete"`
+	Ready         bool     `query:"ready" doc:"Only issues that somebody can take now: planned, not blocked, without an assignee, complete, no epic, and not in a status that waits for a person"`
+	Blocked       string   `query:"blocked" enum:"true,false" doc:"Whether an open issue that the caller can read blocks it"`
+	AgentState    []string `query:"agent_state" doc:"needs_approval, queued, working, not_started, quiet, waiting, stopped or none"`
+	UpdatedSince  int64    `query:"updated_since" doc:"Issues whose own fields changed at or after this Unix ms time"`
+	ActivitySince int64    `query:"activity_since" doc:"Issues updated or with recorded activity (comments, agent messages, questions, handovers, reviews, links, files) at or after this Unix ms time"`
+	CreatedFrom   string   `query:"created_from" doc:"A day, in the time zone of the caller"`
+	CreatedTo     string   `query:"created_to" doc:"That day included"`
+	FinishedFrom  string   `query:"finished_from"`
+	FinishedTo    string   `query:"finished_to"`
+	ReporterID    []string `query:"reporter_id" doc:"User IDs, none or me"`
+	Archived      bool     `query:"archived" doc:"Only archived issues"`
+	Deleted       bool     `query:"deleted" doc:"Only issues in the trash"`
+	Sort          string   `query:"sort" enum:"rank,created,updated,due,priority,title,number"`
+	Order         string   `query:"order" enum:"asc,desc"`
+	Limit         int      `query:"limit" minimum:"0" maximum:"5000" doc:"200 when not given"`
+	Offset        int      `query:"offset" minimum:"0"`
 
 	// Fields holds the values of field.FIELD_ID by the ID, as they were sent,
 	// and the others those of field_from, field_to and field_empty.
@@ -956,7 +957,33 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 	if in.UpdatedSince > 0 {
 		f.add("i.updated_at >= ?", in.UpdatedSince)
 	}
+	f.activitySince(in.ActivitySince, in.ProjectID, visible)
 	return nil
+}
+
+// activitySince matches issues updated or with recorded issue events at or
+// after since. Driving from indexed project ranges on issues and events keeps
+// recent catch-up queries fast on large projects.
+func (f *filter) activitySince(since int64, projectIDs, visible []string) {
+	if since <= 0 {
+		return
+	}
+	if len(visible) == 0 {
+		f.add("1 = 0")
+		return
+	}
+	projects := visible
+	if len(projectIDs) > 0 && !strings.HasPrefix(projectIDs[0], "!") {
+		projects = projectIDs
+	}
+	var iss, ev filter
+	iss.in("i2.project_id", projects)
+	iss.add("i2.updated_at >= ?", since)
+	ev.in("ev.project_id", projects)
+	ev.add("ev.issue_id IS NOT NULL AND ev.created_at >= ?", since)
+	f.add("i.id IN (SELECT i2.id FROM issues i2 WHERE "+iss.String()+
+		" UNION SELECT ev.issue_id FROM events ev WHERE "+ev.String()+")",
+		slices.Concat(iss.args, ev.args)...)
 }
 
 // momentConditions adds the filters on days for what is stored as a moment. A day is the
@@ -2757,8 +2784,27 @@ func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in Issue
 			return err
 		}
 		u.IssueID = is.ID
-		if there, err := s.recognize(ctx, q, a, is, &u); err != nil || there {
+		repo, c, err := s.recognize(ctx, q, a, is, &u)
+		if err != nil {
 			return err
+		}
+		all, err := issueURLs(ctx, q, is.ID)
+		if err != nil {
+			return err
+		}
+		if matches := matchingIssueURLs(all, u.URL, repo, c); len(matches) > 0 {
+			winner, changed, err := mergeAndSaveIssueURL(ctx, q, matches, in, u, c)
+			if err != nil {
+				return err
+			}
+			u = winner
+			if !changed {
+				return nil
+			}
+			return s.urlsChanged(ctx, q, a, acc.Project, &is, &u.URL, &u.URL)
+		}
+		if c != nil {
+			u.show(*c)
 		}
 		if err := insertIssueURL(ctx, q, u); err != nil {
 			return err
