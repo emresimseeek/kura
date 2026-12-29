@@ -1028,8 +1028,10 @@ func (f *Fake) mergePull(r *http.Request, g *grant, repo *Repo, numStr string) a
 		return notFound
 	}
 	var in struct {
-		SHA         string `json:"sha"`
-		MergeMethod string `json:"merge_method"`
+		SHA           string  `json:"sha"`
+		MergeMethod   string  `json:"merge_method"`
+		CommitTitle   *string `json:"commit_title"`
+		CommitMessage *string `json:"commit_message"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		return refuse(http.StatusBadRequest, "Problems parsing JSON")
@@ -1061,7 +1063,14 @@ func (f *Fake) mergePull(r *http.Request, g *grant, repo *Repo, numStr string) a
 	if !allowed {
 		return refuse(http.StatusMethodNotAllowed, "Merge method is not allowed for this repository")
 	}
-	mergeCommit := repo.commit("Merge PR #"+strconv.FormatInt(p.number, 10), "kura", []string{repo.branches[p.base], p.head})
+	commitMsg := "Merge PR #" + strconv.FormatInt(p.number, 10)
+	if in.CommitTitle != nil {
+		commitMsg = *in.CommitTitle
+		if in.CommitMessage != nil && *in.CommitMessage != "" {
+			commitMsg += "\n\n" + *in.CommitMessage
+		}
+	}
+	mergeCommit := repo.commit(commitMsg, "kura", []string{repo.branches[p.base], p.head})
 	repo.branches[p.base] = mergeCommit.sha
 	now := f.tick()
 	p.state, p.merged, p.updated = github.Merged, now, now
@@ -1069,6 +1078,17 @@ func (f *Fake) mergePull(r *http.Request, g *grant, repo *Repo, numStr string) a
 		repo.mergedMethod = map[int64]string{}
 	}
 	repo.mergedMethod[p.number] = method
+	if repo.mergedCommit == nil {
+		repo.mergedCommit = map[int64]MergedCommit{}
+	}
+	mc := MergedCommit{Method: method, HasTitle: in.CommitTitle != nil, HasMessage: in.CommitMessage != nil}
+	if in.CommitTitle != nil {
+		mc.Title = *in.CommitTitle
+	}
+	if in.CommitMessage != nil {
+		mc.Message = *in.CommitMessage
+	}
+	repo.mergedCommit[p.number] = mc
 	repo.tellPull("closed", p)
 	return ok(map[string]any{"sha": mergeCommit.sha, "merged": true, "message": "Pull Request successfully merged"})
 }
