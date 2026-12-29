@@ -10,6 +10,7 @@ import { useWatch } from "./issues";
 import { keys } from "./keys";
 import { useUnreadCount } from "./notifications";
 import { inboxQuery, useInbox, useMarkRead } from "./planning";
+import { useUpdateProject } from "./projects";
 import { useRequireDates, useSwitchWorkspaceStandards } from "./standards";
 import type {
   ErrorSource,
@@ -344,4 +345,49 @@ it("shows refusal toasts for notification, dates, and workspace standards switch
   expect(queryClient.getQueryData<Workspace[]>(keys.workspaces)?.[0]?.standards_enabled).toBe(true);
   expect(toastError).toHaveBeenCalledTimes(3);
   expect(toastError).toHaveBeenCalledWith(t("common.error.forbidden"));
+});
+
+function KeepaliveButtons() {
+  const dates = useRequireDates("p-1");
+  const watch = useWatch("i-1");
+  const project = useUpdateProject("p-1");
+  return (
+    <div>
+      <button type="button" onClick={() => dates.mutate(true)}>
+        Require dates
+      </button>
+      <button type="button" onClick={() => watch.mutate(true)}>
+        Watch issue
+      </button>
+      <button type="button" onClick={() => project.mutate({ agent_text: "a".repeat(17 * 1024) })}>
+        Save long text
+      </button>
+    </div>
+  );
+}
+
+it("sends small optimistic writes with keepalive and leaves large writes as normal requests", async () => {
+  vi.useFakeTimers();
+  const calls = mockApi({
+    "PUT /projects/p-1/standards/dates": [],
+    "PUT /issues/i-1/watch": undefined,
+    "PATCH /projects/p-1": { id: "p-1", workspace_id: "w-1", types: [] },
+    "GET /projects/p-1": () => new Promise(() => {}),
+    "GET /projects/p-1/standards": () => new Promise(() => {}),
+  });
+
+  renderWithClient(<KeepaliveButtons />);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Require dates" }));
+    fireEvent.click(screen.getByRole("button", { name: "Watch issue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save long text" }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  const datesCall = calls.find((call) => call.path === "/projects/p-1/standards/dates");
+  const watchCall = calls.find((call) => call.path === "/issues/i-1/watch");
+  const longCall = calls.find((call) => call.method === "PATCH" && call.path === "/projects/p-1");
+  expect(datesCall?.keepalive).toBe(true);
+  expect(watchCall?.keepalive).toBe(true);
+  expect(longCall?.keepalive).toBeUndefined();
 });

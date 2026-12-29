@@ -23,8 +23,14 @@ test("Star on GitHub link is plain, hides across reloads, and returns from Prefe
       expect(linkBox.y).toBeGreaterThan(trashBefore.y);
     }
 
+    const hiddenStar = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname === "/api/v1/me",
+    );
     await page.getByRole("button", { name: "Hide Star on GitHub link" }).click();
     await expect(link).toHaveCount(0);
+    expect((await hiddenStar).ok()).toBe(true);
 
     const trashAfter = await trash.boundingBox();
     expect(trashAfter).not.toBeNull();
@@ -40,8 +46,14 @@ test("Star on GitHub link is plain, hides across reloads, and returns from Prefe
     await page.goto("/settings/preferences");
     const toggle = page.getByRole("switch", { name: /Show Star on GitHub link/ });
     await expect(toggle).not.toBeChecked();
+    const savedStar = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname === "/api/v1/me",
+    );
     await toggle.click();
     await expect(toggle).toBeChecked();
+    expect((await savedStar).ok()).toBe(true);
 
     await page.goto(`/w/${slug}`);
     await page.reload();
