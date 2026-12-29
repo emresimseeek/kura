@@ -560,6 +560,12 @@ export const agents = {
   "runners.cleanOffline": "Start this runner to clean its disk.",
   "runners.diskLowPause": "No new jobs start until there is room on the disk.",
   "runners.diskWork": "Work of the agents",
+  "runners.diskKept": {
+    one: "Kept {count} copy ({size}) — see Work not pushed below for why.",
+    other: "Kept {count} copies ({size}) — see Work not pushed below for why.",
+  },
+  "runners.diskKeptCapped":
+    "Kept at least {count} copies ({size}) — see Work not pushed below for why.",
   "runners.diskBuilds": "Builds",
   "runners.diskUsage": "{used} of {limit}",
   "runners.diskOverLimit": "(over limit)",
