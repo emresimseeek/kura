@@ -1094,6 +1094,11 @@ func (s *Service) wakeAuthorForChanges(ctx context.Context, q *store.Q, p Projec
 	if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
 		return err
 	}
+	if ok, err := isValidIssueBranch(ctx, q, is.ID, "", "", branch); err != nil {
+		return err
+	} else if !ok {
+		branch = ""
+	}
 	var open []AgentJob
 	if err := q.Select(ctx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, authorMain, is.ID); err != nil {
 		return err

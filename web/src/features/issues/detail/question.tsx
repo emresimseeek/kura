@@ -138,6 +138,19 @@ export interface QuestionPerspective {
   answerMode: "answer" | "reply";
 }
 
+/** Reports whether a question is a non-holding message from a person to a report sender. */
+function isPersonReportQuestion(question: Question): boolean {
+  return (
+    question.kind === "question" &&
+    question.issue_id !== null &&
+    !question.holds &&
+    !question.for_person &&
+    !question.to_user_id &&
+    questionReceivers(question).length === 0 &&
+    !question.receivers?.length
+  );
+}
+
 /** Derives what the signed-in person may see and do on a question across issues, chat, and Needs you. */
 export function useQuestionPerspective(
   question: Question,
@@ -201,8 +214,9 @@ export function useQuestionPerspective(
       return ownerOf(latest.author_id) !== askerOwner;
     })();
 
+    const reportSenderQ = isPersonReportQuestion(question);
     let canAnswer = false;
-    if (writable && question.state === "open" && question.kind === "question") {
+    if (!reportSenderQ && writable && question.state === "open" && question.kind === "question") {
       if (waitAll) canAnswer = myReceiver !== null && !myAnswered;
       else if (waitsForAsker) canAnswer = isOwnAgentToMe || isAskerSide;
       // On an issue everybody who can write may answer for wait_for "one", so an absence blocks nothing.
@@ -216,12 +230,14 @@ export function useQuestionPerspective(
     const canAskBack =
       canAnswer && !waitsForAsker && !multiAskerReply && Boolean(question.asked_by);
     const canAddNote =
+      !reportSenderQ &&
       writable &&
       question.kind === "question" &&
       question.state === "open" &&
       waitAll &&
       myAnswered;
     const canNoteEnded =
+      !reportSenderQ &&
       writable &&
       question.kind === "question" &&
       question.state !== "open" &&
@@ -242,7 +258,7 @@ export function useQuestionPerspective(
     const isAgent = (id: string | null | undefined) =>
       Boolean(id && (findUser(id)?.kind ?? byId.get(id)?.kind) === "agent");
     let canCorrect = false;
-    if (writable && question.kind === "question") {
+    if (!reportSenderQ && writable && question.kind === "question") {
       if (waitAll) {
         canCorrect =
           (question.state === "open" || question.state === "answered") &&
@@ -268,17 +284,19 @@ export function useQuestionPerspective(
       }
     }
 
-    const canMarkSeen = isMulti
-      ? writable &&
-        question.state === "open" &&
-        question.asked_by !== account.id &&
-        myReceiver !== null &&
-        myReceiver.seen_at === null
-      : writable &&
-        question.state === "open" &&
-        !question.seen_at &&
-        question.asked_by !== account.id &&
-        (waitsForAsker ? canAnswer : !toUser || toUser === account.id);
+    const canMarkSeen =
+      !reportSenderQ &&
+      (isMulti
+        ? writable &&
+          question.state === "open" &&
+          question.asked_by !== account.id &&
+          myReceiver !== null &&
+          myReceiver.seen_at === null
+        : writable &&
+          question.state === "open" &&
+          !question.seen_at &&
+          question.asked_by !== account.id &&
+          (waitsForAsker ? canAnswer : !toUser || toUser === account.id));
 
     return {
       meId: account.id,

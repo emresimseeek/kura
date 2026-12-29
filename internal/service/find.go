@@ -1925,6 +1925,7 @@ type Notification struct {
 	CommentBody     *string `db:"-" json:"comment_body,omitempty"`
 	CommentDeleted  bool    `db:"-" json:"comment_deleted,omitempty"`
 	CommentEditedAt *int64  `db:"-" json:"comment_edited_at,omitempty"`
+	CommentOutside  bool    `db:"-" json:"comment_outside,omitempty"`
 }
 
 type NotificationList struct {
@@ -2351,15 +2352,20 @@ func attachNotificationComments(ctx context.Context, q *store.Q, items []Notific
 		return nil
 	}
 	type cRow struct {
-		ID       string  `db:"id"`
-		IssueID  *string `db:"issue_id"`
-		PageID   *string `db:"page_id"`
-		AuthorID *string `db:"author_id"`
-		Body     string  `db:"body"`
-		EditedAt *int64  `db:"edited_at"`
+		ID         string  `db:"id"`
+		IssueID    *string `db:"issue_id"`
+		PageID     *string `db:"page_id"`
+		AuthorID   *string `db:"author_id"`
+		Body       string  `db:"body"`
+		EditedAt   *int64  `db:"edited_at"`
+		JobOutside bool    `db:"job_outside"`
 	}
 	var rows []cRow
-	if err := q.SelectIn(ctx, &rows, `SELECT id, issue_id, page_id, author_id, body, edited_at FROM comments WHERE id IN (?)`, uniqueNonEmpty(ids)); err != nil {
+	if err := q.SelectIn(ctx, &rows, `SELECT c.id, c.issue_id, c.page_id, c.author_id, c.body, c.edited_at,
+		(COALESCE(j.outside_issue, FALSE) OR COALESCE(j.brain_outside, FALSE)) AS job_outside
+		FROM comments c
+		LEFT JOIN agent_jobs j ON j.id = c.job_id
+		WHERE c.id IN (?)`, uniqueNonEmpty(ids)); err != nil {
 		return err
 	}
 	byID := make(map[string]cRow, len(rows))
@@ -2391,6 +2397,7 @@ func attachNotificationComments(ctx context.Context, q *store.Q, items []Notific
 		excerpt := notificationExcerpt(r.Body, maxNotificationCommentRunes)
 		items[i].CommentBody = &excerpt
 		items[i].CommentEditedAt = r.EditedAt
+		items[i].CommentOutside = r.JobOutside
 	}
 	return nil
 }

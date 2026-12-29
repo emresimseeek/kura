@@ -1143,3 +1143,34 @@ it("keeps a note draft visible on a withdrawn PastQuestion without offering to s
   expect(screen.getByRole("button", { name: "Discard draft" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Add as message" })).not.toBeInTheDocument();
 });
+
+it("offers no answer, ask-back, or note form on a person report question", async () => {
+  setLocale("en");
+  const reportQ = makeQuestion({
+    id: "q-person-report",
+    issue_id: "issue-1",
+    asked_by: mia.id,
+    body: "Which browser?",
+    options: [],
+    for_person: false,
+    to_user_id: null,
+    holds: false,
+    receivers: [],
+  });
+  mockApi({
+    "GET /me": makeAccount({ id: nora.id, name: nora.name }),
+    "GET /workspaces/ws-1/people": [...users.values()],
+    "GET /workspaces/ws-1/members": memberList,
+  });
+
+  renderWithClient(
+    <Suspense>
+      <OpenQuestion question={reportQ} lookup={lookup} writable />
+    </Suspense>,
+  );
+  await screen.findByText("Which browser?");
+  expect(screen.queryByLabelText("Your answer")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ask back" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Add as message" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send answer" })).not.toBeInTheDocument();
+});

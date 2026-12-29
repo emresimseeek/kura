@@ -75,6 +75,7 @@ type Comment struct {
 	AgentMessage bool    `db:"agent_message" json:"agent_message"`
 	ToAgentID    *string `db:"to_agent_id" json:"to_agent_id,omitempty"`
 	MessageWaits bool    `db:"message_waits" json:"message_waits,omitempty"`
+	Outside      bool    `db:"-" json:"outside,omitempty"`
 	Body         string  `db:"body" json:"body"`
 	ResolvedAt   *int64  `db:"resolved_at" json:"resolved_at"`
 	EditedAt     *int64  `db:"edited_at" json:"edited_at"`
@@ -132,6 +133,37 @@ func (s *Service) Comments(ctx context.Context, a Actor, issueID, pageID string)
 	return s.CommentsFiltered(ctx, a, issueID, pageID, CommentFilter{})
 }
 
+func attachCommentOutside(ctx context.Context, q *store.Q, items []Comment) error {
+	var ids []string
+	for _, cm := range items {
+		if cm.JobID != nil && *cm.JobID != "" && !cm.removed() {
+			ids = append(ids, *cm.JobID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var rows []struct {
+		ID      string `db:"id"`
+		Outside bool   `db:"outside"`
+	}
+	if err := q.SelectIn(ctx, &rows, `SELECT id, (COALESCE(outside_issue, FALSE) OR COALESCE(brain_outside, FALSE)) AS outside FROM agent_jobs WHERE id IN (?)`, uniqueNonEmpty(ids)); err != nil {
+		return err
+	}
+	byID := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		if r.Outside {
+			byID[r.ID] = true
+		}
+	}
+	for i := range items {
+		if items[i].JobID != nil && byID[*items[i].JobID] && !items[i].removed() {
+			items[i].Outside = true
+		}
+	}
+	return nil
+}
+
 // CommentsFiltered lists comments of an issue or a page ordered and filtered by in.
 func (s *Service) CommentsFiltered(ctx context.Context, a Actor, issueID, pageID string, in CommentFilter) ([]Comment, error) {
 	q := s.DB.Q()
@@ -146,8 +178,13 @@ func (s *Service) CommentsFiltered(ctx context.Context, a Actor, issueID, pageID
 	column, id := c.column()
 	f := commentWhere(column, id, in)
 	var out []Comment
-	err = q.Select(ctx, &out, "SELECT * FROM comments WHERE "+f.String()+" ORDER BY "+orderBy, f.args...)
-	return orEmpty(out), err
+	if err = q.Select(ctx, &out, "SELECT * FROM comments WHERE "+f.String()+" ORDER BY "+orderBy, f.args...); err != nil {
+		return nil, err
+	}
+	if err = attachCommentOutside(ctx, q, out); err != nil {
+		return nil, err
+	}
+	return orEmpty(out), nil
 }
 
 // CommentsPage lists one page of comments of an issue or a page, oldest first by default.
@@ -169,6 +206,9 @@ func (s *Service) CommentsPage(ctx context.Context, a Actor, issueID, pageID str
 	column, id := c.column()
 	f := commentWhere(column, id, in)
 	if err := q.Select(ctx, &out.Items, "SELECT * FROM comments WHERE "+f.String()+" ORDER BY "+orderBy+" LIMIT ? OFFSET ?", append(f.args, limit, offset)...); err != nil {
+		return out, err
+	}
+	if err := attachCommentOutside(ctx, q, out.Items); err != nil {
 		return out, err
 	}
 	out.Items = orEmpty(out.Items)

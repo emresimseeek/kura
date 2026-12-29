@@ -27,7 +27,7 @@ If the change calls for it:
       invalid input and denied access
 - [ ] A schema change is a new migration, not an edit to a released one
 - [ ] New interface texts exist in English and Turkish
-- [ ] A user-visible change is listed in [`CHANGELOG.md`](../CHANGELOG.md)
+- [ ] A user-visible change has a file in `changes/` (do not edit [`CHANGELOG.md`](../CHANGELOG.md) outside a release)
 - [ ] No private names, addresses, hosts or project names; test data is made up
 
 ## Notes for Reviewers

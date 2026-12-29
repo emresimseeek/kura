@@ -192,7 +192,7 @@ func oldRunnerWait(ctx context.Context, q *store.Q, p Project, j AgentJob) (stri
 	if j.BaseBranch != "" {
 		return waitOldRunner, nil
 	}
-	if skip, err := jobIgnoresBlockers(ctx, q, j.ID, j.Reason, j.IgnoresBlockers); err != nil || skip {
+	if skip, err := jobSkipsStackBase(ctx, q, j.ID, j.Reason, j.IgnoresBlockers); err != nil || skip {
 		return "", err
 	}
 	if base, _, _, err := stackBlockerFor(ctx, q, *j.IssueID); err != nil || base == nil {

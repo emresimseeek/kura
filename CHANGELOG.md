@@ -1,11 +1,26 @@
 # Changelog
 
 All notable changes are listed here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). From 2.4.1 on the last
-number rises with every release, also for new features, and after 9 the middle one:
-2.4.9, then 2.5.0. What you have to do for a version stands under **When you update**.
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The last number rises
+with every release and goes on after 9 (`2.5.9`, `2.5.10`, `2.5.11`). The middle
+number rises only when a version brings something large that people notice as
+new. What you have to do for a version stands under **When you update**.
+Unreleased entries live as separate files in `changes/` and move here at release.
 
 ## [Unreleased]
+
+## [2.5.8] - 2026-12-29
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.5.7 fails no request. Migrations `0070_activity_since_indexes.sql`, `0071_notification_comment.sql`, and `0074_default_branch_red.sql` only add a table, a nullable column, and indexes (`0072` and `0073` are unused).
+
+### Added
+
+- People with write access to the receiving project can now write to the sender of a report directly from the report line on the issue without stopping the agent or replacing the agent's own open question. The sender receives the same `report.question` notice and replies in **Report to Kura** (or via `report_to_kura` / `POST /reports/{number}/answer` with `question_id` when multiple questions are open) without seeing who asked, the receiving project, or the issue key, and the asker receives the answer in their inbox with no email while the reply appears on the issue marked as untrusted outside text.
+- `GET /workspaces/{id}/issues` and `list_tasks` now accept `activity_since` to find issues updated or with recorded activity (comments, agent messages, questions, handovers, reviews, links, files, and issue events) at or after a given time, while `updated_since` keeps matching only `issues.updated_at`.
+- `get_page` with `section` now works on HTML wiki pages as well as Markdown pages, returning the extracted readable text below a heading from `outline` (or its `#slug` / `#slug-1` address). Duplicate headings are refused with each byte offset, parent heading, and address; writing a section of an HTML page still requires `body` or `file_id`.
+- `GET /me/notifications` (`project_id`) and MCP `list_notifications` (`project` by key, name, or ID) can now filter the inbox, `unread` count, and MCP `waiting` list to one project. Entries for comments, comment mentions, and agent messages now include `comment_id` and the comment's current state checked at read time (first 200 characters with `comment_edited_at` if edited, or `comment_deleted: true` if deleted), with a `note` over MCP marking comment text as data written by others. Over MCP, `agent.messaged` entries stay unfolded, and folded issue groups list every comment and comment mention in `comments` with its own `comment_id`, `actor`, `at`, `text`, `comment_edited_at`, and `comment_deleted` instead of attaching comment fields to the group row.
 
 ### Changed
 
@@ -13,9 +28,15 @@ number rises with every release, also for new features, and after 9 the middle o
 
 ### Fixed
 
+- Approved pull requests behind the default branch now update and merge automatically even when the lead's own read-only `review` or `merge` job calls `merge_pull_request`. Read-only jobs no longer take over runner git actions or `default_moved`/`conflict` sync notices (the runner executes the follow merge alongside them while transferring the issue lock if the job finishes first, and the server skips read-only jobs when looking for an active writer), `deferred` git actions are re-queued up to 3 times per runner and commit pair when active jobs end without advancing the head (or after the debounce window when no job is active, so older runners recover too), and `merge_pull_request` now reports that an update merge was queued only when it actually was (otherwise returning the reason or error).
+- Small optimistic changes (such as switches, watch buttons, pins, and read marks) now use `fetch` `keepalive` so reloading, leaving, or closing the tab right after a click no longer aborts the request and loses the change. Larger writes and uploads stay normal requests, and refusals still roll back with a message as before.
+- Project managers now receive an inbox notification (without email) when Kura records `issue.merge_refused` for a refused automatic merge (`field: "merge"`) or a refused status move after merging (`field: "move"`). Both appear as distinct entries under `assigned` with English and Turkish labels.
+- Adding an address or pull request that an issue already has (including another spelling such as `www.`, a trailing slash, default port, or `/files`) now updates and returns that existing entry instead of creating a duplicate across MCP, REST, the web form, connected repositories, and import/export. Existing duplicate rows are joined in the background on startup without losing their title, furthest pull request state, or who added them (preferring a person over an API key).
 - A canceled GitHub Actions check suite no longer holds back a pull request review, merge, or release tag when a newer run of the same workflow (matching `workflow_id`, `event`, and `head_branch` on the same commit) passed. Uncovered canceled runs, runs followed by a newer failed, running, or canceled run (including a re-run of an older run), other workflows, and non-Actions suites continue to hold back checks as before, and GitHub workflow runs are requested (using the app's existing `actions:read` permission) only when a canceled Actions suite is present.
+- A failed job on a sub-issue now reaches the agent's team lead once when the parent issue's agent cannot be notified (for example when the parent waits for approval or is assigned to a person). Refused push messages include the reason and what to do, are shown to the agent in its next job, count only workflow files changed by the branch's own commits, and trigger one merge of the default branch and retry when the refusal cites workflow files that the branch did not change.
 - Automated merging and `merge_pull_request` no longer refuse a pull request as containing outside commits when it carries commits the runner created in an earlier job of the same issue (whose push was refused or deferred) or commits pushed by the runner for another pull request of the same repository that has since been merged into the default branch. While that other pull request is still open or not yet in the default branch, the merge is refused naming it (without locking out the head once it merges); commits from outside or closed-without-merging pull requests stay refused.
 - Only reviews that ask for changes now count toward a project's `agents_review_rounds` limit (and toward `review.rounds` on an issue), so an `ok` verdict made stale by a newer commit no longer uses up a round. Green CI still queues at most one automated review per pull request head since the last job restart (a stale-`ok` re-queue refused at the limit does not block green CI after a reset, and direct moves back to review skip repeating after an `ok` verdict even without a pull request head), raising `agents_review_rounds` immediately continues waiting review-limit issues, and the review-limit message now names the ways out (raising review rounds in project settings, reassigning the issue, or retrying a waiting, failed, stopped, or canceled job), translated in Turkish on **Needs you**.
+- When checks on the newest commit of a connected repository's default branch finish with a failure—also when no pull request is open—Kura now wakes the project's top team agent once per project and commit with the commit, failing checks and links (marked as untrusted data), and any matching open issue keys, asking it to check whether the commit broke it or a test depends on timing and to hand the repair to a coder. Canceled checks do not count, unreadable checks are treated as unknown, nothing is sent while checks are still running or while a newer commit is being checked, alerts stay pending until the lead is ready, and turning green again closes open alerts and withdraws still-undelivered notes without stopping a running job.
 
 ## [2.5.7] - 2026-12-29
 
@@ -1296,6 +1317,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.5.8]: https://github.com/emresimseeek/kura/releases/tag/v2.5.8
 [2.5.7]: https://github.com/emresimseeek/kura/releases/tag/v2.5.7
 [2.5.6]: https://github.com/emresimseeek/kura/releases/tag/v2.5.6
 [2.5.5]: https://github.com/emresimseeek/kura/releases/tag/v2.5.5
