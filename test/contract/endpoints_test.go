@@ -560,6 +560,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/reports", area: account, answer: "UserReport", keys: true, flow: "TestReports"},
 	{method: "GET", path: "/reports", area: account, answer: "UserReport[]", keys: true},
 	{method: "POST", path: "/reports/{number}/answer", area: account, answer: "UserReport", keys: true, flow: "TestReports"},
+	{method: "POST", path: "/issues/{issue}/report/question", area: project, level: write, answer: "Question", keys: true, flow: "TestReports"},
 }
 
 func findEndpoint(key string) *endpoint {

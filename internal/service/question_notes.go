@@ -33,6 +33,9 @@ func (s *Service) NoteOnQuestion(ctx context.Context, a Actor, id, words string)
 		if x.Kind == kindPlan {
 			return fail(http.StatusConflict, "wrong_state", "This is a plan. Comment on the issue instead")
 		}
+		if isPersonReportQuestion(x) {
+			return fail(http.StatusForbidden, "forbidden", "Only the report sender can answer this question")
+		}
 		if x.State == "withdrawn" {
 			return fail(http.StatusConflict, "wrong_state", "The question was taken back. Ask a new one")
 		}

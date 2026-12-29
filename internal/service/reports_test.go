@@ -648,15 +648,15 @@ func TestReportsLifecycleNoticesWakeAndAnswer(t *testing.T) {
 		}
 
 		// 3. Answer permissions and hostile reply handling.
-		e.refused(skip(e.AnswerReport(ctx, other, 1, "Spoof")), "not_found")
-		e.refused(skip(e.AnswerReport(ctx, senderRO, 1, "Read only")), "forbidden")
-		e.refused(skip(e.AnswerReport(ctx, jobKey, 1, "Confined")), "outside_scope")
+		e.refused(skip(e.AnswerReport(ctx, other, 1, "Spoof", "")), "not_found")
+		e.refused(skip(e.AnswerReport(ctx, senderRO, 1, "Read only", "")), "forbidden")
+		e.refused(skip(e.AnswerReport(ctx, jobKey, 1, "Confined", "")), "outside_scope")
 		hostileAns := fmt.Sprintf("Firefox [@Olga](/u/%s) [[Secret]]", e.owner.UserID)
-		answered := must(e.AnswerReport(ctx, sender, 1, hostileAns))(t)
+		answered := must(e.AnswerReport(ctx, sender, 1, hostileAns, ""))(t)
 		if answered.OpenQuestion != "" {
 			t.Fatalf("expected open_question cleared after answer, got %+v", answered)
 		}
-		e.refused(skip(e.AnswerReport(ctx, sender, 1, "Second answer")), "wrong_state")
+		e.refused(skip(e.AnswerReport(ctx, sender, 1, "Second answer", "")), "wrong_state")
 
 		// Check fenced comment and confined job input.
 		if n := e.count(`SELECT COUNT(*) FROM comments WHERE issue_id = ? AND imported_name = ? AND author_id IS NULL`, issueID, reportSenderName); n != 1 {
@@ -1144,7 +1144,7 @@ func TestReportsAnswerQueuesNewJobAfterEnd(t *testing.T) {
 		}
 
 		// Sender answers later: creates one queued 'answered' job with outside_issue=true and agent_state='queued'.
-		answered := must(e.AnswerReport(ctx, sender, 1, "The monthly view"))(t)
+		answered := must(e.AnswerReport(ctx, sender, 1, "The monthly view", ""))(t)
 		if answered.OpenQuestion != "" {
 			t.Fatalf("expected open_question cleared, got %+v", answered)
 		}
@@ -1241,7 +1241,7 @@ func TestReportsAnswerRespectsWakesOff(t *testing.T) {
 
 		// 1. Open job still running with wakes.answered=false: answer stored and question closed, no job input queued.
 		id1, num1, rj1 := askOnReport("Running case")
-		ans1 := must(e.AnswerReport(ctx, sender, num1, "Happens on reload"))(t)
+		ans1 := must(e.AnswerReport(ctx, sender, num1, "Happens on reload", ""))(t)
 		if ans1.OpenQuestion != "" {
 			t.Fatalf("R-1 expected open_question cleared, got %+v", ans1)
 		}
@@ -1259,7 +1259,7 @@ func TestReportsAnswerRespectsWakesOff(t *testing.T) {
 		// 2. No open job with wakes.answered=false: answer stored and question closed, no new job created.
 		id2, num2, rj2 := askOnReport("Ended case")
 		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
-		ans2 := must(e.AnswerReport(ctx, sender, num2, "Happens on save"))(t)
+		ans2 := must(e.AnswerReport(ctx, sender, num2, "Happens on save", ""))(t)
 		if ans2.OpenQuestion != "" {
 			t.Fatalf("R-2 expected open_question cleared, got %+v", ans2)
 		}
@@ -1275,5 +1275,217 @@ func TestReportsAnswerRespectsWakesOff(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = 'answered'`, id2); n != 0 {
 			t.Fatalf("R-2 expected 0 answered jobs, got %d", n)
 		}
+	})
+}
+
+func TestPersonReportSenderQuestionAndAgentCoexistence(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		e.owner.IsAdmin = true
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		e.sql(`UPDATE users SET email_verified_at = 1 WHERE id = ?`, e.owner.UserID)
+		must(e.SetNotificationSettings(ctx, e.owner, NotificationSettingsInput{Email: ptr(true)}))(t)
+
+		f := e.runnerSetup("box-person-q", worksForOwner)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+		must(e.SetSettings(ctx, e.owner, SettingsInput{ReportsProjectID: &e.p.ID}))(t)
+
+		member := e.join("Mia Writer", "member")
+		reader := e.join("Ray Reader", "viewer")
+		sender := e.person("Sam Sender")
+		senderWS := must(e.CreateWorkspace(ctx, sender, WorkspaceInput{Name: ptr("Sam Home")}))(t)
+		senderProg := must(e.CreateAgent(ctx, sender, senderWS.ID, "SamProg"))(t)
+		progKey, progTok, err := e.CreateAPIKey(ctx, sender, APIKeyInput{
+			UserID: senderProg.User.ID, Name: "Prog Key", Scopes: []string{ScopeRead, ScopeWrite},
+		})
+		e.ok(err)
+		progActor := must(e.KeyActor(ctx, progTok, "mcp", "192.0.2.1"))(t)
+		wk := must(e.CreateWakeKey(ctx, sender, progKey.ID))(t)
+		wa := must(e.WakeKeyActor(ctx, wk.Token, "192.0.2.1"))(t)
+
+		// Enable wake session for sender.
+		e.RecordCall(ctx, progActor, Call{Action: "list_notifications", Client: "test 1.0"})
+		pollWake := func() WakePollOutput {
+			t.Helper()
+			return must(e.PollWake(ctx, wa, WakePollInput{SessionID: "sess-pq", WaitSeconds: ptr(int64(0))}))(t)
+		}
+		resumeWake := func() {
+			t.Helper()
+			e.sql(`UPDATE wake_sessions SET last_woken_at = last_woken_at - 1000 WHERE connection_id = ? AND session_id = 'sess-pq'`, progKey.ID)
+			e.RecordCall(ctx, progActor, Call{Action: "list_notifications", Client: "test 1.0"})
+		}
+
+		// Refused on non-report issue, reader, agent, finished and archived report issues.
+		plain := e.issue("Not a report", IssueInput{})
+		e.refused(skip(e.AskReportSender(ctx, e.owner, plain.ID, ReportQuestionInput{Body: "Hello?"})), "wrong_state")
+
+		rep := must(e.CreateReport(ctx, sender, ReportInput{Kind: "broken", Title: "Slow export"}))(t)
+		var issueID string
+		e.ok(e.DB.Q().Get(ctx, &issueID, `SELECT issue_id FROM reports WHERE owner_id = ? AND number = ?`, sender.UserID, rep.Number))
+		e.refused(skip(e.AskReportSender(ctx, reader, issueID, ReportQuestionInput{Body: "Viewer?"})), "forbidden")
+		e.refused(skip(e.AskReportSender(ctx, f.bot, issueID, ReportQuestionInput{Body: "Agent?"})), "forbidden")
+		e.refused(skip(e.AskReportSender(ctx, sender, issueID, ReportQuestionInput{Body: "Sender?"})), "not_found")
+		e.refused(skip(e.AskReportSender(ctx, e.owner, issueID, ReportQuestionInput{Body: "   "})), "invalid")
+
+		// Grab the report job key (confined).
+		polled := f.poll("inst-pq", nil, 1)
+		if len(polled.Jobs) != 1 {
+			t.Fatalf("expected 1 job, got %d", len(polled.Jobs))
+		}
+		rj := polled.Jobs[0]
+		f.poll("inst-pq", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 0)
+		for _, ji := range polled.Inputs {
+			if ji.Job == rj.ID && len(ji.Items) > 0 {
+				ids := make([]string, len(ji.Items))
+				for i, it := range ji.Items {
+					ids[i] = it.ID
+				}
+				e.ok(e.RunnerInputs(ctx, f.ra, rj.ID, RunnerInputsAck{Attempt: &rj.Attempt, Delivered: ids}))
+			}
+		}
+		jobKey := must(e.KeyActor(ctx, rj.Key, "mcp", ""))(t)
+		e.refused(skip(e.AskReportSender(ctx, jobKey, issueID, ReportQuestionInput{Body: "Confined?"})), "outside_scope")
+
+		// Owner writes to the sender while the agent is running.
+		agentStateBefore := deref(e.load(issueID).AgentState)
+		personQ := must(e.AskReportSender(ctx, e.owner, issueID, ReportQuestionInput{Body: "Which date range was slow?"}))(t)
+		if personQ.Holds || personQ.ToUserID != nil || personQ.ForPerson {
+			t.Fatalf("expected non-holding report sender question, got %+v", personQ)
+		}
+		if got := deref(e.load(issueID).AgentState); got != agentStateBefore {
+			t.Fatalf("person question must not change agent_state: before=%q after=%q", agentStateBefore, got)
+		}
+		// Does not show up in NeedsYou, IssueDetail.Question, OpenQuestions, or LastQuestion.
+		needs := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t)
+		if len(needs.Questions) != 0 || len(needs.Items) != 0 {
+			t.Fatalf("person report question must not appear in NeedsYou: %+v", needs)
+		}
+		det := must(e.Issue(ctx, e.owner, issueID))(t)
+		if det.Question != nil {
+			t.Fatalf("person report question must not occupy IssueDetail.Question: %+v", det.Question)
+		}
+		if det.Report == nil || len(det.Report.OpenQuestions) != 1 || det.Report.OpenQuestions[0].ID != personQ.ID {
+			t.Fatalf("expected IssueDetail.Report.OpenQuestions to contain personQ, got %+v", det.Report)
+		}
+		if oq := must(e.OpenQuestions(ctx, jobKey, issueID))(t); len(oq) != 0 {
+			t.Fatalf("person report question must not appear in OpenQuestions: %+v", oq)
+		}
+		// Receiving-project members and agents cannot answer, note, or mark it seen.
+		e.refused(skip(e.AnswerQuestion(ctx, member, personQ.ID, "Wrong")), "forbidden")
+		e.refused(skip(e.AnswerQuestionByIDAsAgent(ctx, jobKey, personQ.ID, "Wrong", false, "")), "outside_scope")
+		e.refused(skip(e.AnswerQuestionByIDAsAgent(ctx, f.bot, personQ.ID, "Wrong", false, "")), "forbidden")
+		e.refused(skip(e.NoteOnQuestion(ctx, member, personQ.ID, "Note")), "forbidden")
+		seen := must(e.MarkQuestionSeen(ctx, member, personQ.ID))(t)
+		if seen.SeenAt != nil {
+			t.Fatalf("receiving-project member must not mark person report question seen: %+v", seen)
+		}
+		// Sender receives report.question notice with no asker/project/issue leak.
+		w1 := pollWake()
+		if len(w1.Items) != 1 || w1.Items[0].Kind != noticeReportQuestion || w1.Items[0].Key != "R-1" {
+			t.Fatalf("expected report.question wake for personQ, got %+v", w1)
+		}
+		var detailsRaw string
+		e.ok(e.DB.Q().Get(ctx, &detailsRaw, `SELECT details FROM system_notices WHERE user_id = ? AND kind = ?`, sender.UserID, noticeReportQuestion))
+		for _, secret := range []string{e.owner.UserID, "Olga", e.p.ID, e.p.Key, e.p.Name, det.Key, issueID} {
+			if strings.Contains(detailsRaw, secret) {
+				t.Fatalf("report.question notice leaked %q: %s", secret, detailsRaw)
+			}
+		}
+
+		// The agent can still ask its own holding question at the same time.
+		agentQ := must(e.AskQuestion(ctx, jobKey, issueID, QuestionInput{Body: "Did the download time out?"}))(t)
+		if !agentQ.Holds {
+			t.Fatalf("expected holding agent question, got %+v", agentQ)
+		}
+		if got := deref(e.load(issueID).AgentState); got != agentWaiting {
+			t.Fatalf("expected agent_state=waiting after agentQ, got %q", got)
+		}
+		resumeWake()
+		w2 := pollWake()
+		if len(w2.Items) != 1 || w2.Items[0].Kind != noticeReportQuestion {
+			t.Fatalf("expected second report.question wake for agentQ, got %+v", w2)
+		}
+
+		// Sender sees BOTH open questions with no internal metadata.
+		listed := must(e.ListReports(ctx, sender))(t)
+		if len(listed) != 1 || len(listed[0].OpenQuestions) != 2 {
+			t.Fatalf("expected 2 open questions on report, got %+v", listed)
+		}
+		if listed[0].OpenQuestion != agentQ.Body {
+			t.Fatalf("expected open_question to prefer holding agentQ, got %q", listed[0].OpenQuestion)
+		}
+		if listed[0].OpenQuestions[0].ID != personQ.ID || listed[0].OpenQuestions[1].ID != agentQ.ID {
+			t.Fatalf("unexpected open_questions order/ids: %+v", listed[0].OpenQuestions)
+		}
+		// Omitting question_id when 2 are open is refused with several_questions.
+		e.refused(skip(e.AnswerReport(ctx, sender, 1, "Ambiguous", "")), "several_questions")
+
+		// Answering the person's question notifies the person in the inbox (no email) and does NOT wake or un-wait the agent.
+		e.ok(e.SetWatching(ctx, e.owner, issueID, "", true))
+		mailsBefore := e.count(`SELECT COUNT(*) FROM notification_mails WHERE user_id = ?`, e.owner.UserID)
+		afterPersonAns := must(e.AnswerReport(ctx, sender, 1, "Last 90 days", personQ.ID))(t)
+		if len(afterPersonAns.OpenQuestions) != 1 || afterPersonAns.OpenQuestions[0].ID != agentQ.ID {
+			t.Fatalf("expected only agentQ left open after answering personQ, got %+v", afterPersonAns.OpenQuestions)
+		}
+		if got := deref(e.load(issueID).AgentState); got != agentWaiting {
+			t.Fatalf("answering personQ must leave agent_state=waiting, got %q", got)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = 'answered'`, rj.ID); n != 0 {
+			t.Fatalf("answering personQ must not feed agent job, got %d inputs", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM comments WHERE issue_id = ? AND imported_name = ? AND author_id IS NULL`, issueID, reportSenderName); n != 1 {
+			t.Fatalf("expected 1 fenced Report sender comment, got %d", n)
+		}
+		inbox := must(e.Notifications(ctx, e.owner, NotificationQuery{}))(t)
+		var qAnsCount, commentCount int
+		for _, it := range inbox.Items {
+			if it.Event.Kind == "question.answered" && deref(it.Event.NewValue) == personQ.ID {
+				qAnsCount++
+			}
+			if it.Event.Kind == "comment.created" && deref(it.Event.IssueID) == issueID {
+				commentCount++
+			}
+		}
+		if qAnsCount != 1 || commentCount != 0 {
+			t.Fatalf("expected 1 question.answered and 0 duplicate comment.created for asker, got qAns=%d comment=%d items=%+v", qAnsCount, commentCount, inbox.Items)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE n.user_id = ? AND ev.kind = 'question.answered' AND n.mail_waits = TRUE`, e.owner.UserID); n != 0 {
+			t.Fatalf("expected 0 mail_waits for question.answered, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notification_mails WHERE user_id = ?`, e.owner.UserID); n != mailsBefore {
+			t.Fatalf("question.answered must not queue notification_mails: before=%d after=%d", mailsBefore, n)
+		}
+
+		// Answering the agent's question wakes the agent as before and clears open_questions.
+		afterAgentAns := must(e.AnswerReport(ctx, sender, 1, "Yes, after 30s", agentQ.ID))(t)
+		if len(afterAgentAns.OpenQuestions) != 0 || afterAgentAns.OpenQuestion != "" {
+			t.Fatalf("expected all open questions cleared, got %+v", afterAgentAns)
+		}
+		if got := deref(e.load(issueID).AgentState); got != agentWorking {
+			t.Fatalf("answering agentQ should turn agent_state=working, got %q", got)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = 'answered'`, rj.ID); n != 1 {
+			t.Fatalf("expected 1 answered job input for agentQ, got %d", n)
+		}
+
+		// Withdraw works for asker and does not touch agent_state.
+		wQ := must(e.AskReportSender(ctx, member, issueID, ReportQuestionInput{Body: "Can you reproduce?"}))(t)
+		e.refused(skip(e.WithdrawQuestion(ctx, e.owner, wQ.ID)), "forbidden")
+		withdrawn := must(e.WithdrawQuestion(ctx, member, wQ.ID))(t)
+		if withdrawn.State != "withdrawn" {
+			t.Fatalf("expected withdrawn, got %+v", withdrawn)
+		}
+		if got := deref(e.load(issueID).AgentState); got != agentWorking {
+			t.Fatalf("withdrawing person question must not change agent_state, got %q", got)
+		}
+
+		// Refused on archived and finished report issues.
+		must(e.UpdateIssue(ctx, e.owner, issueID, IssueInput{Archived: ptr(true)}))(t)
+		e.refused(skip(e.AskReportSender(ctx, e.owner, issueID, ReportQuestionInput{Body: "Archived?"})), "wrong_state")
+		must(e.UpdateIssue(ctx, e.owner, issueID, IssueInput{Archived: ptr(false)}))(t)
+		done := e.p.status("Done")
+		must(e.UpdateIssue(ctx, e.owner, issueID, IssueInput{StatusID: &done}))(t)
+		e.refused(skip(e.AskReportSender(ctx, e.owner, issueID, ReportQuestionInput{Body: "Done?"})), "wrong_state")
 	})
 }

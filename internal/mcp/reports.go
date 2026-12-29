@@ -8,16 +8,17 @@ import (
 
 func (t *toolset) reports() {
 	type in struct {
-		Kind   string `json:"kind,omitempty" jsonschema:"missing|broken"`
-		Title  string `json:"title,omitempty"`
-		Body   string `json:"body,omitempty"`
-		Number int64  `json:"number,omitempty" jsonschema:"for answer"`
-		Answer string `json:"answer,omitempty"`
+		Kind       string `json:"kind,omitempty" jsonschema:"missing|broken"`
+		Title      string `json:"title,omitempty"`
+		Body       string `json:"body,omitempty"`
+		Number     int64  `json:"number,omitempty" jsonschema:"for answer"`
+		Answer     string `json:"answer,omitempty"`
+		QuestionID string `json:"question_id,omitempty"`
 	}
 	add(t, "report_to_kura", adds, "Report, list own (empty), or answer (number+answer).",
 		func(ctx context.Context, c *call, arg in) (any, error) {
 			if arg.Number > 0 || arg.Answer != "" {
-				return c.s.AnswerReport(ctx, c.a, arg.Number, arg.Answer)
+				return c.s.AnswerReport(ctx, c.a, arg.Number, arg.Answer, arg.QuestionID)
 			}
 			if arg.Kind == "" && arg.Title == "" && arg.Body == "" {
 				items, err := c.s.ListReports(ctx, c.a)

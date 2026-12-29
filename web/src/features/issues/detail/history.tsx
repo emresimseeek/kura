@@ -241,6 +241,8 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
       }
       case "agent.asked":
         return t(isPlan ? "issues.history.planned" : "issues.history.agentAsked", { actor });
+      case "report.question_asked":
+        return t("issues.history.reportQuestionAsked", { actor });
       case "agent.answered":
         if (event.old_value === "approved") return t("issues.history.planApproved", { actor });
         if (event.old_value === "sent_back") return t("issues.history.planSentBack", { actor });

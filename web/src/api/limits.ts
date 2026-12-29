@@ -27,6 +27,8 @@ export const limits = {
   handoverPart: 2_000,
   /** The answer to a question of an agent. */
   answer: 4_000,
+  /** A question sent to a report's sender. */
+  question: 1_000,
   /** The text of a project for its agents. */
   agentText: 4_000,
   bulkIssues: 500,

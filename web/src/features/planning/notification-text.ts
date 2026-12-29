@@ -282,6 +282,9 @@ export function notificationText({ event, note }: Notification): string {
   if (event.kind === "agent.answered" && event.field === "ask_back") {
     return t("planning.inbox.questionAskedBack");
   }
+  if (event.kind === "question.answered" && event.field === "report_sender") {
+    return t("planning.inbox.reportQuestionAnswered");
+  }
   if (event.kind === "agent.answered" || event.kind === "question.plan_decided") {
     const decision = event.old_value || event.new_value;
     if (decision === "approved") return t("planning.inbox.planApproved");

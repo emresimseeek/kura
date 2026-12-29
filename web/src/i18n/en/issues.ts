@@ -671,6 +671,7 @@ export const issues = {
   "history.programChangedSignedOut": "Switched from {from} to {to} because {from} is signed out",
   "history.programChanged": "Switched from {from} to {to}",
   "history.agentAsked": "{actor} asked a question",
+  "history.reportQuestionAsked": "{actor} wrote to the report sender",
   "history.agentAnswered": "{actor} answered the question of the agent",
   "history.agentWithdrew": "{actor} took the question back",
   "history.planned": "{actor} handed in a plan",
@@ -765,4 +766,13 @@ export const issues = {
   "report.by": "Reported by {name}",
   "report.kind.missing": "Missing",
   "report.kind.broken": "Broken",
+  "report.ask": "Write to sender",
+  "report.askLabel": "Message to the sender",
+  "report.askPlaceholder":
+    "Ask for details. The sender does not see your name, project, or issue key.",
+  "report.askHint": "Sent as a question to the reporter. Does not stop the agent.",
+  "report.askSubmit": "Send",
+  "report.askCancel": "Cancel",
+  "report.waiting": "Asked by {name} · Waiting for sender",
+  "report.withdraw": "Withdraw",
 } as const;
