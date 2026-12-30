@@ -5,7 +5,7 @@ import type { Member } from "@/api/types";
 import { makeUser } from "@/test/fixtures";
 import { mockApi } from "@/test/mock-api";
 import { renderWithClient } from "@/test/render";
-import { UserPicker } from "./user-picker";
+import { MultiUserPicker, UserPicker } from "./user-picker";
 
 const members: Member[] = [
   {
@@ -165,4 +165,76 @@ it("groups People, Agents, and Connected programs in order with own ones first",
   expect(text.indexOf("Claude Code · Nora Reed")).toBeLessThan(
     text.indexOf("Claude Code · Ada Stone"),
   );
+});
+
+it("supports extra special options in UserPicker and multi-selection with disabled filtering in MultiUserPicker", async () => {
+  const withDisabled: Member[] = [
+    ...members,
+    {
+      user: {
+        ...makeUser({ id: "u-disabled", name: "Former Member", disabled_at: 123 }),
+        paused_at: null,
+        programs: [],
+        suggested_name: null,
+      },
+      role: "member",
+      limited: false,
+      project_ids: [],
+      joined_at: 1,
+    },
+  ];
+  mockApi({
+    "GET /workspaces/ws/members": withDisabled,
+    "GET /workspaces/ws/people": withDisabled.map(({ user }) => ({
+      id: user.id,
+      kind: user.kind,
+      name: user.name,
+      owner_name: user.owner_name,
+      avatar_file_id: user.avatar_file_id,
+      program: user.program,
+      agent_type: user.agent_type,
+    })),
+  });
+  const onChange = vi.fn();
+  const onSelectExtra = vi.fn();
+  const onMultiChange = vi.fn();
+
+  renderWithClient(
+    <>
+      <UserPicker
+        workspaceId="ws"
+        value={null}
+        noneLabel="No change"
+        extraOptions={[{ value: "none", label: "Unassigned" }]}
+        extraValue="none"
+        onSelectExtra={onSelectExtra}
+        onChange={onChange}
+        filter={(user) => user.kind !== "agent"}
+        label="Set assignee"
+      />
+      <MultiUserPicker
+        workspaceId="ws"
+        values={["none"]}
+        noneValue="none"
+        noneLabel="Empty"
+        emptyLabel="Any"
+        onChange={onMultiChange}
+        label="From assignee"
+      />
+    </>,
+  );
+
+  const single = await screen.findByRole("button", { name: "Set assignee: Unassigned" });
+  await userEvent.click(single);
+  expect(await screen.findByRole("option", { name: "No change" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Unassigned" })).toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: /Former Member/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: /Claude Code/ })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("option", { name: "No change" }));
+  expect(onChange).toHaveBeenCalledWith(null);
+
+  await userEvent.click(screen.getByRole("button", { name: "From assignee: Empty" }));
+  expect(screen.queryByRole("option", { name: /Former Member/ })).not.toBeInTheDocument();
+  await userEvent.click(await screen.findByRole("option", { name: "Nora Reed" }));
+  expect(onMultiChange).toHaveBeenCalledWith(["none", "u1"]);
 });

@@ -15,6 +15,7 @@ const empty = "__empty__";
 interface ChoiceProps<Value extends string> {
   /** Read out by screen readers. Leave it out when a visible label belongs to the id. */
   label?: string;
+  describedBy?: string;
   value: Value;
   onChange: (value: Value) => void;
   options: readonly { value: Value; label: ReactNode; disabled?: boolean }[];
@@ -28,6 +29,7 @@ interface ChoiceProps<Value extends string> {
 /** A select for a short list of options. */
 export function Choice<Value extends string>({
   label,
+  describedBy,
   value,
   onChange,
   options,
@@ -47,6 +49,7 @@ export function Choice<Value extends string>({
         id={id}
         size={size}
         aria-label={label}
+        aria-describedby={describedBy}
         className={cn("min-w-0 max-w-full", className)}
       >
         <SelectValue />

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -86,9 +87,17 @@ func (t AutomationTrigger) starts(g ruleSignal) bool {
 	return hasOne(t.From, gone) && hasOne(t.To, came)
 }
 
-// valuesOf returns what a change took away and what it brought. Labels and releases are
-// sets, so those that stay count for neither.
+// valuesOf returns what a change took away and what it brought. Labels, releases and
+// multi-select custom fields are sets, so those that stay count for neither.
 func valuesOf(g ruleSignal) (gone, came []string) {
+	if strings.HasPrefix(g.Field, "field:") {
+		if oldList, okOld := customList(g.Old); okOld {
+			if newList, okNew := customList(g.New); okNew {
+				return diffSet(oldList, newList)
+			}
+		}
+		return customValue(g.Old), customValue(g.New)
+	}
 	if !oneOf(g.Field, "label_ids", "release_ids") {
 		value := func(v string) []string {
 			if v == "" || v == "null" || g.Field == "priority" && v == "none" {
@@ -101,7 +110,38 @@ func valuesOf(g ruleSignal) (gone, came []string) {
 	set := func(v string) []string {
 		return slices.DeleteFunc(strings.Split(v, ","), func(id string) bool { return id == "" })
 	}
-	old, now := set(g.Old), set(g.New)
+	return diffSet(set(g.Old), set(g.New))
+}
+
+func customList(v string) ([]string, bool) {
+	if v == "" || v == "null" {
+		return nil, true
+	}
+	if !strings.HasPrefix(v, "[") {
+		return nil, false
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(v), &list); err != nil {
+		return nil, false
+	}
+	return list, true
+}
+
+func customValue(v string) []string {
+	if v == "" || v == "null" {
+		return []string{"none"}
+	}
+	var s string
+	if json.Unmarshal([]byte(v), &s) == nil {
+		if s == "" {
+			return []string{"none"}
+		}
+		return []string{s}
+	}
+	return []string{v}
+}
+
+func diffSet(old, now []string) (gone, came []string) {
 	without := func(all, other []string) []string {
 		return slices.DeleteFunc(slices.Clone(all), func(id string) bool { return slices.Contains(other, id) })
 	}

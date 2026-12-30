@@ -79,14 +79,19 @@ export function RepeatPicker({
   value,
   onChange,
   trigger,
+  label = t("issues.field.repeat"),
+  hint,
+  allowStop = true,
 }: {
   value: string | null;
   onChange: (rule: string) => void;
   /** A button. It must accept a ref and click props. */
   trigger: ReactElement;
+  label?: string;
+  hint?: string;
+  allowStop?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const label = t("issues.field.repeat");
   const save = (rule: string) => {
     onChange(rule);
     setOpen(false);
@@ -95,13 +100,23 @@ export function RepeatPicker({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent align="start" className="w-80" aria-label={label}>
-        <RepeatForm value={value} onSave={save} />
+        <RepeatForm value={value} onSave={save} hint={hint} allowStop={allowStop} />
       </PopoverContent>
     </Popover>
   );
 }
 
-function RepeatForm({ value, onSave }: { value: string | null; onSave: (rule: string) => void }) {
+function RepeatForm({
+  value,
+  onSave,
+  hint = t("issues.repeat.hint"),
+  allowStop = true,
+}: {
+  value: string | null;
+  onSave: (rule: string) => void;
+  hint?: string;
+  allowStop?: boolean;
+}) {
   const current = readRule(value) ?? { count: 1, unit: "w", days: [] };
   const [count, setCount] = useState(String(current.count));
   const [unit, setUnit] = useState<Unit>(current.unit);
@@ -122,7 +137,7 @@ function RepeatForm({ value, onSave }: { value: string | null; onSave: (rule: st
 
   return (
     <form onSubmit={submit} className="grid gap-3">
-      <p className="text-muted-foreground">{t("issues.repeat.hint")}</p>
+      <p className="text-muted-foreground">{hint}</p>
       <div className="flex items-center gap-2">
         <Input
           className="w-16"
@@ -169,7 +184,7 @@ function RepeatForm({ value, onSave }: { value: string | null; onSave: (rule: st
         </ToggleGroup>
       )}
       <div className="flex justify-end gap-2">
-        {value && (
+        {allowStop && value && (
           <Button type="button" variant="ghost" onClick={() => onSave("")}>
             {t("issues.repeat.stop")}
           </Button>
