@@ -33,7 +33,7 @@ import { Switch } from "@/components/ui/switch";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t, translateDetail } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
-import { formatDateTime, formatRelative } from "@/lib/format";
+import { formatDateTime, formatDateTimeInZone, formatRelative } from "@/lib/format";
 import { personName } from "@/lib/person";
 import { type AutomationExampleId, resolveAutomationExamples } from "../automations/examples";
 import { RunsDialog } from "../automations/runs-dialog";
@@ -235,7 +235,7 @@ export default function ProjectAutomationsRoute() {
                   : rule.next_run_at
                     ? t("settings.automations.nextRun", {
                         // "Tomorrow" would be all that a relative time says about the day after it.
-                        when: formatDateTime(rule.next_run_at),
+                        when: formatDateTimeInZone(rule.next_run_at, rule.runs_as_time_zone),
                       })
                     : t("settings.automations.neverRun");
                 const ruleParams = {
@@ -305,7 +305,7 @@ export default function ProjectAutomationsRoute() {
                           rule.last_run_at
                             ? formatDateTime(rule.last_run_at)
                             : rule.next_run_at
-                              ? formatDateTime(rule.next_run_at)
+                              ? formatDateTimeInZone(rule.next_run_at, rule.runs_as_time_zone)
                               : undefined
                         }
                       >

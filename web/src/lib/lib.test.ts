@@ -2,6 +2,8 @@ import { setLocale } from "@/i18n";
 import {
   formatBytes,
   formatCompact,
+  formatDateTime,
+  formatDateTimeInZone,
   formatGroupedInt,
   formatRelative,
   parseDay,
@@ -29,6 +31,51 @@ describe("calendar dates", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("formatDateTimeInZone", () => {
+  afterEach(() => {
+    setLocale("en");
+    vi.restoreAllMocks();
+  });
+
+  function mockBrowserZone(zone: string) {
+    const Real = Intl.DateTimeFormat;
+    function FakeDateTimeFormat(
+      locales?: Intl.LocalesArgument,
+      options?: Intl.DateTimeFormatOptions,
+    ) {
+      return new Real(locales, options?.timeZone ? options : { ...options, timeZone: zone });
+    }
+    return vi
+      .spyOn(Intl, "DateTimeFormat")
+      .mockImplementation(FakeDateTimeFormat as unknown as typeof Intl.DateTimeFormat);
+  }
+
+  it("uses the target zone and names it when different from the browser zone", () => {
+    const ts = Date.UTC(2027, 0, 4, 6, 0);
+    mockBrowserZone("UTC");
+    expect(formatDateTimeInZone(ts, "Europe/Istanbul")).toBe(
+      "Jan 4, 2027, 9:00 AM (Europe/Istanbul)",
+    );
+    setLocale("tr");
+    expect(formatDateTimeInZone(ts, "Europe/Istanbul")).toBe("4 Oca 2027 09:00 (Europe/Istanbul)");
+  });
+
+  it("omits the zone name when it matches the browser zone, including aliases", () => {
+    const ts = Date.UTC(2027, 0, 4, 6, 0);
+    const spy = mockBrowserZone("Europe/Istanbul");
+    expect(formatDateTimeInZone(ts, "Europe/Istanbul")).toBe("Jan 4, 2027, 9:00 AM");
+    spy.mockRestore();
+    mockBrowserZone("UTC");
+    expect(formatDateTimeInZone(ts, "Etc/UTC")).toBe("Jan 4, 2027, 6:00 AM");
+  });
+
+  it("falls back to browser time without throwing or naming an unknown zone", () => {
+    const ts = Date.UTC(2027, 0, 4, 6, 0);
+    expect(formatDateTimeInZone(ts, "Mars/Olympus")).toBe(formatDateTime(ts));
+    expect(formatDateTimeInZone(ts, null)).toBe(formatDateTime(ts));
   });
 });
 
