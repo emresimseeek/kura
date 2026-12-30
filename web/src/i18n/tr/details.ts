@@ -100,6 +100,8 @@ export const details: Record<string, string> = {
   "Unknown field type": "Tanınmayan alan türü",
   "Select a runner agent": "Bir runner agent seç",
   "Unknown field {x}": "Tanınmayan alan: {x}",
+  "Unknown field {x}. Use field:ID or field:NAME, or one of {y}":
+    "Tanınmayan alan: {x}. field:ID ya da field:NAME veya şunlardan birini kullan: {y}",
   "Unknown first day of the week": "Haftanın ilk günü tanınmıyor",
   "Unknown kind of address": "Tanınmayan adres türü",
   "Unknown kind of link": "Tanınmayan bağlantı türü",
@@ -831,6 +833,7 @@ export const details: Record<string, string> = {
   "set needs something to set": "Değiştirilecek en az bir alan seç",
   "comment needs text": "Yorum için metin gerekli",
   "create_issue needs a title": "Yeni issue için başlık gerekli",
+  "link needs issue_id": "Bağlantı için issue_id gerekli",
   "notify needs text and to": "Bildirim için mesaj ve en az bir alıcı gerekli",
   "start_agent needs agent_id: an agent of the project, or assignee": "Başlatılacak agent'ı seç",
   "Use start_agent to give the issue to an agent":
