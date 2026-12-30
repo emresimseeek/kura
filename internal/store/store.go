@@ -182,6 +182,34 @@ func openSQLite(ctx context.Context, path string) (*DB, error) {
 	return &DB{x: x, Dialect: SQLite, Path: path, words: newWordIndex()}, nil
 }
 
+// OpenReadOnly opens an existing PostgreSQL database or SQLite file without
+// creating or modifying it.
+func OpenReadOnly(ctx context.Context, databaseURL, sqlitePath string) (*DB, error) {
+	if databaseURL != "" {
+		return Open(ctx, databaseURL, "")
+	}
+	if sqlitePath == "" {
+		return nil, errors.New("database URL or SQLite path is required")
+	}
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Set("_busy_timeout", "10000")
+	q.Set("_query_only", "1")
+	dsn := (&url.URL{Scheme: "file", Opaque: (&url.URL{Path: sqlitePath}).EscapedPath(), RawQuery: q.Encode()}).String()
+	connector, err := newSQLiteConnector(dsn, sqliteStatementCacheCapacity)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite read-only: %w", err)
+	}
+	x := sqlx.NewDb(sql.OpenDB(connector), "sqlite")
+	x.SetMaxOpenConns(4)
+	x.SetMaxIdleConns(4)
+	if err := x.PingContext(ctx); err != nil {
+		x.Close()
+		return nil, fmt.Errorf("open %s read-only: %w", sqlitePath, err)
+	}
+	return &DB{x: x, Dialect: SQLite, Path: sqlitePath, words: newWordIndex()}, nil
+}
+
 // private creates a missing database file that only its owner can read. SQLite
 // fills an empty file, and gives its other files the same permissions.
 func private(path string) error {
