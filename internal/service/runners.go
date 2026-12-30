@@ -862,6 +862,7 @@ func reviewPullForRepo(ctx context.Context, q *store.Q, issueID, repoID string) 
 type RunnerJob struct {
 	ID           string            `json:"id"`
 	Attempt      int64             `json:"attempt"`
+	NextSeq      int64             `json:"next_seq,omitempty"`
 	Reason       string            `json:"reason"`
 	Key          string            `json:"key"`
 	MCPURL       string            `json:"mcp_url"`
@@ -4399,11 +4400,16 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		if handoffInputs, err = undeliveredInputs(ctx, q, j.ID, j.IssueID, nil, nil, now); err != nil {
 			return err
 		}
+		var nextSeq int64
+		if err := q.Get(ctx, &nextSeq, `SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_job_steps WHERE job_id = ?`, j.ID); err != nil {
+			return err
+		}
 
 		if isTalk {
 			out = RunnerJob{
 				ID:           j.ID,
 				Attempt:      attempt,
+				NextSeq:      nextSeq,
 				Reason:       j.Reason,
 				Key:          keyToken,
 				MCPURL:       s.Cfg.BaseURL + "/mcp",
@@ -4488,6 +4494,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		out = RunnerJob{
 			ID:           j.ID,
 			Attempt:      attempt,
+			NextSeq:      nextSeq,
 			Reason:       j.Reason,
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
@@ -4777,13 +4784,19 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 			Title: title, Body: truncateUTF8(st.Body, maxJobStepBodyBytes), At: at, MS: max(st.MS, 0),
 		}
 	}
-	var stopped bool
+	var (
+		stopped         bool
+		droppedCount    int
+		firstDroppedSeq int64
+	)
 	var limitParent *struct {
 		proj   Project
 		issue  Issue
 		detail string
 	}
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		droppedCount = 0
+		firstDroppedSeq = 0
 		j, err := s.lockRunnerJob(ctx, q, ra, jobID, &in.Attempt, false)
 		if err != nil {
 			return err
@@ -4888,9 +4901,30 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 			if err != nil {
 				return err
 			}
-			if n > 0 && st.Seq > maxSeq {
-				maxSeq = st.Seq
+			if n > 0 {
+				if st.Seq > maxSeq {
+					maxSeq = st.Seq
+				}
+				continue
 			}
+			var existing JobStep
+			if err := q.Get(ctx, &existing, `SELECT job_id, seq, attempt, kind, title, body, at, ms FROM agent_job_steps WHERE job_id = ? AND seq = ?`, st.JobID, st.Seq); err != nil {
+				if store.NotFound(err) {
+					continue
+				}
+				return err
+			}
+			if existing.Attempt == st.Attempt &&
+				existing.Kind == st.Kind &&
+				existing.Title == st.Title &&
+				existing.Body == st.Body &&
+				existing.MS == st.MS {
+				continue
+			}
+			if droppedCount == 0 || st.Seq < firstDroppedSeq {
+				firstDroppedSeq = st.Seq
+			}
+			droppedCount++
 		}
 		if maxSeq >= 0 {
 			return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.steps", &maxSeq)
@@ -4899,6 +4933,9 @@ func (s *Service) RunnerSteps(ctx context.Context, ra RunnerActor, jobID string,
 	})
 	if err != nil {
 		return err
+	}
+	if droppedCount > 0 {
+		s.Log.Warn("dropped conflicting job steps", "job", jobID, "attempt", in.Attempt, "count", droppedCount, "first_seq", firstDroppedSeq)
 	}
 	if limitParent != nil {
 		_ = s.DB.Tx(ctx, func(q *store.Q) error {
