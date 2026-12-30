@@ -1119,3 +1119,280 @@ func TestClassifyRunnerJobDetail(t *testing.T) {
 		})
 	}
 }
+
+func TestClassifyRunnerGitActionDetail(t *testing.T) {
+	const leak = "private-customer-secret"
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"fixed unknown git action", "unknown git action", "unknown git action"},
+		{"fixed invalid read token", "invalid read token", "invalid read token"},
+		{"fixed push token callback", "push token callback is required", "push token callback is required"},
+		{"fixed merge-tree result", "unexpected merge-tree result", "unexpected merge-tree result"},
+		{"fixed merge commit id", "unexpected merge commit id", "unexpected merge commit id"},
+		{"fixed remote branch not found", "remote branch was not found", "remote branch was not found"},
+		{"fixed remote branch moved check", "remote branch moved since last check", "remote branch moved since last check"},
+		{"fixed remote branch moved push", "remote branch moved before push", "remote branch moved before push"},
+		{"fixed proxy blocked", "runner stopped sending requests after repeated 401/403 answers from something in front of Kura", "runner stopped sending requests after repeated 401/403 answers from something in front of Kura"},
+
+		{"git not found", `git not found: exec: "git": executable file not found in $PATH ` + leak, "git not found"},
+		{"git rev-parse failed", "git rev-parse: exit status 128: fatal: " + leak, "git rev-parse failed"},
+		{"git rev-parse timed out", "git rev-parse: context deadline exceeded", "git rev-parse timed out"},
+		{"git rev-parse canceled", "git rev-parse: context canceled", "git rev-parse canceled"},
+		{"git init failed", "git init: exit status 1: " + leak, "git init failed"},
+		{"git init timed out", "git init: context deadline exceeded", "git init timed out"},
+		{"git merge-base failed", "git merge-base: exit status 128: " + leak, "git merge-base failed"},
+		{"git merge-base canceled", "git merge-base: context canceled", "git merge-base canceled"},
+		{"git merge-tree failed", "git merge-tree: exit status 128: fatal: " + leak, "git merge-tree failed"},
+		{"git merge-tree fake timeout in stderr", "git merge-tree: exit status 128: context deadline exceeded " + leak, "git merge-tree failed"},
+		{"git merge-tree wrapped timeout", "git merge-tree: git merge-tree: context deadline exceeded: " + leak, "git merge-tree timed out"},
+		{"git merge-tree wrapped timeout bare", "git merge-tree: git merge-tree: context deadline exceeded:", "git merge-tree timed out"},
+		{"git merge-tree wrapped cancel", "git merge-tree: git merge-tree: context canceled: " + leak, "git merge-tree canceled"},
+		{"git merge-tree direct timeout", "git merge-tree: context deadline exceeded", "git merge-tree timed out"},
+		{"git merge-tree git not found", "git merge-tree: git not found: " + leak, "git not found"},
+		{"git commit-tree failed", "git commit-tree: exit status 128: " + leak, "git commit-tree failed"},
+		{"git commit-tree timed out", "git commit-tree: context deadline exceeded", "git commit-tree timed out"},
+		{"git fetch failed", "git fetch: exit status 128: fatal: bad object " + leak, "git fetch failed"},
+		{"git fetch fake timeout in stderr", "git fetch: exit status 128: context deadline exceeded", "git fetch failed"},
+		{"git fetch timed out", "git fetch: context deadline exceeded", "git fetch timed out"},
+		{"git fetch canceled", "git fetch: context canceled", "git fetch canceled"},
+		{"git push timed out", "git push: context deadline exceeded", "git push timed out"},
+		{"git push canceled", "git push: context canceled", "git push canceled"},
+		{"git push failed", "git push: exit status 1: " + leak, "git push failed"},
+		{"git unknown verb", "git " + leak + ": oops", ""},
+		{"git fetch without colon", "git fetch failed for " + leak, ""},
+
+		{"unexpected commit id", "unexpected commit id for refs/heads/" + leak, "unexpected commit id"},
+		{"default branch missing", `default branch "` + leak + `" not found on remote`, "default branch not found on remote"},
+		{"default branch missing unclosed", `default branch "` + leak + ` not found on remote`, ""},
+
+		{"repo remote unreachable", "remote unreachable: git ls-remote: exit status 128: " + leak, "remote unreachable"},
+		{"repo push rejected", "push rejected: git push: exit status 1: " + leak, "push rejected"},
+		{"repo tampered", "repository or worktree metadata was altered: " + leak, "repository or worktree metadata was altered"},
+		{"repo invalid name", "invalid repository or branch name: " + leak, "invalid repository or branch name"},
+		{"repo invalid url", "invalid clone URL: " + leak, "invalid clone URL"},
+		{"repo invalid token", "invalid git token", "invalid git token"},
+
+		{"server answered wrong_state", "server answered 409 wrong_state: The pull request moved since this action was queued", "server answered 409 wrong_state"},
+		{"server answered git_down", "server answered 502 git_down: GitHub did not answer " + leak, "server answered 502 git_down"},
+		{"server answered git_account_gone", "server answered 409 git_account_gone: " + leak, "server answered 409 git_account_gone"},
+		{"server answered git_missing", "server answered 409 git_missing: " + leak, "server answered 409 git_missing"},
+		{"server answered redirect", "server answered 302 redirect: unexpected redirect from server", "server answered 302 redirect"},
+		{"server answered unknown code", "server answered 500 " + leak + ": secret", "server answered 500"},
+		{"server answered status only", "server answered 503", "server answered 503"},
+		{"server answered bad status", "server answered 999 git_down: " + leak, ""},
+
+		{"proxy answered 403", "something in front of Kura answered 403, not Kura itself: a proxy, CDN or firewall may refuse the address of this machine", "something in front of Kura answered 403"},
+		{"proxy answered 502 with extra", "something in front of Kura answered 502, not Kura itself: " + leak, "something in front of Kura answered 502"},
+		{"proxy answered bare status", "something in front of Kura answered 401", "something in front of Kura answered 401"},
+		{"proxy answered bad status", "something in front of Kura answered 999, not Kura itself", ""},
+		{"proxy answered leading zero", "something in front of Kura answered 0403, not Kura itself", ""},
+		{"proxy answered extra without comma", "something in front of Kura answered 403 " + leak, ""},
+		{"proxy answered unexpected comma tail", "something in front of Kura answered 403, " + leak, ""},
+
+		{"invalid response from git-actions", "invalid response from /git-actions/act-" + leak + "/git: invalid character 'x' " + leak, "invalid response from server"},
+		{"invalid response other path", "invalid response from /jobs/" + leak + "/git: oops", ""},
+		{"server request timed out", `Post "https://` + leak + `/api/v1/runner/git-actions/1/git": context deadline exceeded`, "server request timed out"},
+		{"server request canceled", `Post "http://127.0.0.1:8080/api/v1/runner/git-actions/` + leak + `/git": context canceled`, "server request canceled"},
+		{"server request other error", `Post "https://` + leak + `/api/v1/runner/git-actions/1/git": connection refused`, ""},
+
+		{"unknown free text", "unexpected failure " + leak, ""},
+		{"empty", "   ", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyRunnerGitActionDetail(tc.raw)
+			if got != tc.want {
+				t.Fatalf("classifyRunnerGitActionDetail(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+			for _, bad := range []string{leak, "refs/heads/", "bad object", "invalid character", "127.0.0.1"} {
+				if strings.Contains(got, bad) {
+					t.Errorf("classifyRunnerGitActionDetail(%q) leaked %q in %q", tc.raw, bad, got)
+				}
+			}
+		})
+	}
+}
+
+func TestSelfErrorsRunnerGitActionRaces(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		e.Version = "2.6.0"
+		f := setupReportsProjectForSelfErrors(t, e)
+		f.now = now
+		e.clock = func() time.Time { return now }
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentApproval: ptr(false), AgentsFollow: ptr(followAlways)}))(t)
+
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		ghRepo := fake.NewRepo("nova-works/app", true)
+		ghApp := fake.NewApp("nova-works")
+		instID := ghApp.Install(ghRepo)
+		_, repoID, _ := e.connected(ghApp, instID, ghRepo)
+
+		formatTokenErr := func(t *testing.T, err error) string {
+			t.Helper()
+			if err == nil {
+				t.Fatal("expected RunnerGitActionToken refusal")
+			}
+			st, code, msg := StatusOf(err)
+			if st == 0 || code == "" {
+				t.Fatalf("unexpected error shape: st=%d code=%q err=%v", st, code, err)
+			}
+			return fmt.Sprintf("server answered %d %s: %s", st, code, msg)
+		}
+
+		// Create a queued issue, PR, and push record so RunnerGitActionToken exercises each refusal.
+		insertAction := func(issueID string, prNum int64, branch, expectedHead string) string {
+			t.Helper()
+			actID := store.NewID()
+			e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, state, not_before, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, 'follow', ?, 'main', ?, 'def5678', 'sent', ?, ?, ?)`,
+				actID, f.runner.ID, repoID, e.p.ID, issueID, f.bot.UserID, prNum, branch, expectedHead, now.UnixMilli(), now.UnixMilli(), now.UnixMilli())
+			return actID
+		}
+		insertPR := func(issueID string, prNum int64, branch, head, state string) {
+			t.Helper()
+			e.sql(`INSERT INTO git_changes (id, repo_id, number, state, title, url, branch, base, head, author, fork, created_at, changed_at)
+				VALUES (?, ?, ?, ?, 'Change', 'https://github.com/nova-works/app/pull/1', ?, 'main', ?, 'bot', FALSE, ?, ?)`,
+				store.NewID(), repoID, prNum, state, branch, head, now.UnixMilli(), now.UnixMilli())
+			e.sql(`INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, head_sha, created_at)
+				VALUES (?, ?, ?, ?, ?, ?)`,
+				repoID, prNum, issueID, branch, head, now.UnixMilli())
+		}
+		insertPush := func(issueID string, prNum int64, head string) {
+			t.Helper()
+			e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at)
+				VALUES (?, ?, ?, ?, ?, ?)`,
+				issueID, repoID, prNum, head, f.bot.UserID, now.UnixMilli())
+		}
+		assertActionFailed := func(t *testing.T, actID, wantDetail string) {
+			t.Helper()
+			var row struct {
+				State  string `db:"state"`
+				Detail string `db:"detail"`
+			}
+			e.ok(e.DB.Q().Get(ctx, &row, `SELECT state, detail FROM runner_git_actions WHERE id = ?`, actID))
+			if row.State != "failed" || row.Detail != wantDetail {
+				t.Fatalf("action %s = (%q, %q), want (\"failed\", %q)", actID, row.State, row.Detail, wantDetail)
+			}
+		}
+
+		// 1. Expected normal races produce no error issue, while the row stays failed with its stored detail.
+		// Case 1a: issue no longer open.
+		isClosed := e.issue("Resolved issue", IssueInput{AssigneeID: &f.bot.UserID})
+		brClosed := "kura/" + strings.ToLower(isClosed.Key)
+		insertPR(isClosed.ID, 10, brClosed, "aaa1111", "open")
+		insertPush(isClosed.ID, 10, "aaa1111")
+		actIssueClosed := insertAction(isClosed.ID, 10, brClosed, "aaa1111")
+		doneStatus := e.p.status("Done")
+		must(e.UpdateIssue(ctx, e.owner, isClosed.ID, IssueInput{StatusID: &doneStatus}))(t)
+		_, err := e.RunnerGitActionToken(ctx, f.ra, actIssueClosed, RunnerGitActionTokenInput{For: "read"})
+		detailIssueClosed := formatTokenErr(t, err)
+		if want := "server answered 409 wrong_state: The issue is not open for automated updates"; detailIssueClosed != want {
+			t.Fatalf("got %q, want %q", detailIssueClosed, want)
+		}
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, actIssueClosed, RunnerGitActionResultInput{Status: "failed", Detail: detailIssueClosed}))
+		assertActionFailed(t, actIssueClosed, detailIssueClosed)
+
+		// Case 1b: pull request closed.
+		isPRClosed := e.issue("PR closed", IssueInput{AssigneeID: &f.bot.UserID})
+		brPRClosed := "kura/" + strings.ToLower(isPRClosed.Key)
+		insertPR(isPRClosed.ID, 11, brPRClosed, "bbb2222", "closed")
+		insertPush(isPRClosed.ID, 11, "bbb2222")
+		actPRClosed := insertAction(isPRClosed.ID, 11, brPRClosed, "bbb2222")
+		_, err = e.RunnerGitActionToken(ctx, f.ra, actPRClosed, RunnerGitActionTokenInput{For: "read"})
+		detailPRClosed := formatTokenErr(t, err)
+		if want := "server answered 409 wrong_state: The pull request is closed or from a fork"; detailPRClosed != want {
+			t.Fatalf("got %q, want %q", detailPRClosed, want)
+		}
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, actPRClosed, RunnerGitActionResultInput{Status: "failed", Detail: detailPRClosed}))
+		assertActionFailed(t, actPRClosed, detailPRClosed)
+
+		// Case 1c: pull request moved since queued.
+		isPRMoved := e.issue("PR moved", IssueInput{AssigneeID: &f.bot.UserID})
+		brPRMoved := "kura/" + strings.ToLower(isPRMoved.Key)
+		insertPR(isPRMoved.ID, 12, brPRMoved, "ccc3333", "open")
+		insertPush(isPRMoved.ID, 12, "ccc0000")
+		actPRMoved := insertAction(isPRMoved.ID, 12, brPRMoved, "ccc0000")
+		_, err = e.RunnerGitActionToken(ctx, f.ra, actPRMoved, RunnerGitActionTokenInput{For: "read"})
+		detailPRMoved := formatTokenErr(t, err)
+		if want := "server answered 409 wrong_state: The pull request moved since this action was queued"; detailPRMoved != want {
+			t.Fatalf("got %q, want %q", detailPRMoved, want)
+		}
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, actPRMoved, RunnerGitActionResultInput{Status: "failed", Detail: detailPRMoved}))
+		assertActionFailed(t, actPRMoved, detailPRMoved)
+
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 0 {
+			t.Fatalf("expected 0 error issues for normal token races, got %d", n)
+		}
+
+		// 2. Non-race wrong_state refusals MUST still create an error issue.
+		// Case 2a: pull request head not pushed by an agent.
+		isNoPush := e.issue("Head not pushed", IssueInput{AssigneeID: &f.bot.UserID})
+		brNoPush := "kura/" + strings.ToLower(isNoPush.Key)
+		insertPR(isNoPush.ID, 13, brNoPush, "ddd4444", "open")
+		actNoPush := insertAction(isNoPush.ID, 13, brNoPush, "ddd4444")
+		_, err = e.RunnerGitActionToken(ctx, f.ra, actNoPush, RunnerGitActionTokenInput{For: "push"})
+		detailNoPush := formatTokenErr(t, err)
+		if want := "server answered 409 wrong_state: The pull request head was not pushed by an agent"; detailNoPush != want {
+			t.Fatalf("got %q, want %q", detailNoPush, want)
+		}
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, actNoPush, RunnerGitActionResultInput{Status: "failed", Detail: detailNoPush}))
+		assertActionFailed(t, actNoPush, detailNoPush)
+
+		// Case 2b: wrong branch (PR keeps issue branch, action asks for a different branch).
+		isBadBranch := e.issue("Wrong branch", IssueInput{AssigneeID: &f.bot.UserID})
+		brBadBranch := "kura/" + strings.ToLower(isBadBranch.Key)
+		insertPR(isBadBranch.ID, 14, brBadBranch, "eee5555", "open")
+		insertPush(isBadBranch.ID, 14, "eee5555")
+		actBadBranch := insertAction(isBadBranch.ID, 14, "kura/other-branch", "eee5555")
+		_, err = e.RunnerGitActionToken(ctx, f.ra, actBadBranch, RunnerGitActionTokenInput{For: "push"})
+		detailBadBranch := formatTokenErr(t, err)
+		if want := "server answered 409 wrong_state: The branch does not match the branch Kura keeps for this issue"; detailBadBranch != want {
+			t.Fatalf("got %q, want %q", detailBadBranch, want)
+		}
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, actBadBranch, RunnerGitActionResultInput{Status: "failed", Detail: detailBadBranch}))
+		assertActionFailed(t, actBadBranch, detailBadBranch)
+
+		// 3. Another server answered failure creates an error issue with its class in the title and no leaked detail.
+		actDown := insertAction(isBadBranch.ID, 15, "kura/other-branch", "fff6666")
+		detailDown := "server answered 502 git_down: GitHub did not answer private-secret-token"
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, actDown, RunnerGitActionResultInput{Status: "failed", Detail: detailDown}))
+		assertActionFailed(t, actDown, detailDown)
+
+		if n := e.count(`SELECT COUNT(*) FROM error_issues`); n != 2 {
+			t.Fatalf("expected 2 error issues (wrong_state + git_down), got %d", n)
+		}
+		var rows []struct {
+			Title string `db:"title"`
+			Desc  string `db:"description"`
+			Count int64  `db:"count"`
+		}
+		e.ok(e.DB.Q().Select(ctx, &rows, `SELECT i.title, i.description, ei.count FROM issues i JOIN error_issues ei ON ei.issue_id = i.id ORDER BY i.title`))
+		var sawWrongState, sawGitDown bool
+		for _, r := range rows {
+			txt := r.Title + "\n" + r.Desc
+			for _, bad := range []string{"private-secret-token", "not pushed by an agent", "does not match the branch"} {
+				if strings.Contains(txt, bad) {
+					t.Errorf("error issue leaked %q in:\n%s", bad, txt)
+				}
+			}
+			switch {
+			case strings.Contains(r.Title, "server answered 409 wrong_state") && r.Count == 2:
+				sawWrongState = true
+			case strings.Contains(r.Title, "server answered 502 git_down") && r.Count == 1:
+				sawGitDown = true
+			default:
+				t.Errorf("unexpected error issue row: %+v", r)
+			}
+		}
+		if !sawWrongState || !sawGitDown {
+			t.Fatalf("missing expected error issues: wrongState=%v gitDown=%v rows=%+v", sawWrongState, sawGitDown, rows)
+		}
+	})
+}
