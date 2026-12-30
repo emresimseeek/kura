@@ -1224,7 +1224,8 @@ Comment = {id, issue_id, page_id, parent_id, author_id, imported_name: string|nu
   automation?: string}  // in lists: the automation that wrote it
 File = {id, issue_id, page_id, uploaded_by, name, mime_type, size, created_at, url}
 Event = {id, workspace_id, project_id, issue_id, page_id, actor_id, via: "web"|"api"|"mcp"|"import"|"system", kind, field, old_value, new_value, created_at,
-  automation?: string}  // the automation that made the change; actor_id is whose rights it used
+  automation?: string,  // the automation that made the change; actor_id is whose rights it used
+  old_key?: string, new_key?: string}  // current key of the linked issue in old_value or new_value, when readable and not trashed
 ```
 
 Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
@@ -1294,7 +1295,11 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
   requests moved at once, `release.taken_over`, how many releases of GitHub from before the connection were taken
   over, and `issue.taken_over`, the same for its issues. They are in `/live`, and neither in the activity nor for webhooks. In `.updated`, `field` is the name used in the
   request (`archived_at` for archiving, `field:ID` for a custom field) and the values are IDs
-  or text as stored. Changed descriptions and bodies are named without values. `recurrence_day` is only there: the 31 of a monthly
+  or text as stored. For `field: "links"`, an added link stores the other issue ID in `new_value`,
+  while a removed link stores `<kind>:<issue ID>` in `old_value` from that issue's side
+  (`blocks`, `blocked_by`, `relates`, `duplicates`, or `duplicated_by`; older entries hold a plain
+  issue ID), and `GET /issues/{issue}/history` resolves readable, non-trashed keys in `old_key` and
+  `new_key` (omitted for hidden or trashed issues). Changed descriptions and bodies are named without values. `recurrence_day` is only there: the 31 of a monthly
   issue in a shorter month, which a move to another date takes away. In
   `comment.created`, `new_value` is the comment ID, and in `issue.reopened`, `old_value` is the `resolved_at` that the issue had,
   when one issue was changed.

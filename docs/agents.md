@@ -284,9 +284,14 @@ and [Review and merge tools](#review-and-merge-tools).
 - `get_task_by_ticket_id` and `update_task_due_date` are old names. They are no longer in the list, but still work:
   `get_task` takes a key too, and `update_task` sets a due date.
 - Tools whose name starts with `delete_` are only listed for keys with the
-  `delete` scope. Tasks and pages go to the trash, where `restore_item` finds them;
-  everything else is gone at once. `delete_item` deletes pages, sprints, releases, filters, page
-  templates, time entries, automations and files.
+  `delete` scope, except `delete_task_relation`, which is also listed for active
+  non-outside runner job keys with `write`. In a job it removes only relations
+  set by the job's own agent or an agent below it in the same team tree of the
+  job's project; relations set by a person, a program outside the team, or an
+  unknown creator stay refused for job keys. Tasks and pages go to the trash,
+  where `restore_item` finds them; everything else is gone at once. `delete_item`
+  deletes pages, sprints, releases, filters, page templates, time entries,
+  automations and files.
 - `update_project` changes the name, description, icon and `agents_lead_watch`, and `delete_label`
   removes a label from the whole workspace. Both need a key whose user manages the
   project or workspace. (`agents_release` and `agents_release_minutes` require a signed-in manager's browser session.)
@@ -1122,8 +1127,8 @@ Each project controls how far its runner agents may reach the internet with `age
 
 Each runner job runs with a temporary API key scoped to the job's one project:
 
-- **Allowed**: read and write issues, comments, links, wiki pages, and its own brain in that one project.
-- **Not allowed**: any other project, deleting anything (no `delete` scope), changing project or workspace settings, and managing members.
+- **Allowed**: read and write issues, comments, links, wiki pages, and its own brain in that one project, and remove relations (`delete_task_relation`) set by its own agent or an agent below it in the same team tree (not on jobs handling text from outside).
+- **Not allowed**: any other project, deleting anything else (no `delete` scope), changing project or workspace settings, and managing members.
 - **Creating issues**: at most `projects.agents_new_issues` issues per job (default 10, range 0..50; 0 disables creating issues) through `create_task` (sub-issues, template subtasks, and `plan` entries all count; further calls return 409 `limit_reached`).
 - **Issues found on the way (`agents_found`)**:
   - `backlog` (default): issues created without a parent chain to the job's own issue and without a status land in the first `backlog` status. The job key cannot move an issue it created itself out of `backlog` or assign it to an agent (403 `forbidden`), except sub-issues of its own issue and the top agent of the team in a talk.
