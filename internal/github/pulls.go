@@ -288,6 +288,7 @@ type WorkflowRun struct {
 	RunAttempt     int           `json:"run_attempt"`
 	CreatedAt      string        `json:"created_at"`
 	RunStartedAt   string        `json:"run_started_at"`
+	UpdatedAt      string        `json:"updated_at"`
 	Repository     *WorkflowRepo `json:"repository"`
 	HeadRepository *WorkflowRepo `json:"head_repository"`
 }
@@ -304,14 +305,18 @@ type WorkflowJobStep struct {
 
 // WorkflowJob is one job inside a GitHub Actions workflow run.
 type WorkflowJob struct {
-	ID         int64             `json:"id"`
-	RunID      int64             `json:"run_id"`
-	Name       string            `json:"name"`
-	HeadSHA    string            `json:"head_sha"`
-	Status     string            `json:"status"`
-	Conclusion string            `json:"conclusion"`
-	URL        string            `json:"html_url"`
-	Steps      []WorkflowJobStep `json:"steps"`
+	ID          int64             `json:"id"`
+	RunID       int64             `json:"run_id"`
+	RunAttempt  int               `json:"run_attempt"`
+	Name        string            `json:"name"`
+	HeadSHA     string            `json:"head_sha"`
+	Status      string            `json:"status"`
+	Conclusion  string            `json:"conclusion"`
+	URL         string            `json:"html_url"`
+	CreatedAt   string            `json:"created_at"`
+	StartedAt   string            `json:"started_at"`
+	CompletedAt string            `json:"completed_at"`
+	Steps       []WorkflowJobStep `json:"steps"`
 }
 
 // CheckSuites lists check suites for ref (a commit SHA, branch, or tag).
@@ -397,19 +402,27 @@ func allowedLogURL(u *url.URL) bool {
 
 // tailBuffer keeps only the last cap bytes written to it.
 type tailBuffer struct {
-	cap int
-	buf []byte
+	cap     int
+	buf     []byte
+	dropped bool
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
 	if t.cap <= 0 {
+		if len(p) > 0 {
+			t.dropped = true
+		}
 		return len(p), nil
 	}
 	if len(p) >= t.cap {
+		if len(t.buf) > 0 || len(p) > t.cap {
+			t.dropped = true
+		}
 		t.buf = append(t.buf[:0], p[len(p)-t.cap:]...)
 		return len(p), nil
 	}
 	if overflow := len(t.buf) + len(p) - t.cap; overflow > 0 {
+		t.dropped = true
 		copy(t.buf, t.buf[overflow:])
 		t.buf = t.buf[:len(t.buf)-overflow]
 	}
@@ -476,10 +489,18 @@ func (c *Client) fetchJobLog(ctx context.Context, repo string, jobID int64, read
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if e, ok := errors.AsType[*url.Error](err); ok {
-				err = e.Err
+			// Never surface redirect URLs, query parameters, or tokens from transport errors.
+			if sendToken {
+				if e, ok := errors.AsType[*url.Error](err); ok {
+					err = e.Err
+				}
+				msg := short(err.Error())
+				if token != "" {
+					msg = strings.ReplaceAll(msg, token, "[redacted]")
+				}
+				return down(msg)
 			}
-			return down(short(err.Error()))
+			return down("the log could not be fetched")
 		}
 		if sendToken && res.StatusCode >= 300 && res.StatusCode < 400 {
 			loc := res.Header.Get("Location")
@@ -494,7 +515,11 @@ func (c *Client) fetchJobLog(ctx context.Context, repo string, jobID int64, read
 		}
 		defer res.Body.Close()
 		if res.StatusCode < 200 || res.StatusCode > 299 {
-			err := failure(res.StatusCode, res.Header, res.Status, c.api.now())
+			msg := res.Status
+			if token != "" {
+				msg = strings.ReplaceAll(msg, token, "[redacted]")
+			}
+			err := failure(res.StatusCode, res.Header, msg, c.api.now())
 			if sendToken {
 				c.note(restLimit, res.Header, err)
 			}
