@@ -240,10 +240,11 @@ func (a API) call(ctx context.Context, method, target, token, etag string, in, o
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode > 299 {
 		var said struct {
-			Message string `json:"message"`
+			Message string          `json:"message"`
+			Errors  json.RawMessage `json:"errors"`
 		}
 		_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&said)
-		return res.Header, failure(res.StatusCode, res.Header, said.Message, a.now())
+		return res.Header, failure(res.StatusCode, res.Header, failureMessage(said.Message, said.Errors, token), a.now())
 	}
 	if res.StatusCode == http.StatusNoContent || out == nil {
 		return res.Header, nil
