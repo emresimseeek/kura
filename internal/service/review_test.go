@@ -1205,3 +1205,543 @@ func TestReviewChangesLeavesForeignBranchEmpty(t *testing.T) {
 		}
 	})
 }
+
+func TestOwedReviewStartsAfterOpenJob(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		reviewer := e.runnerAgent(e.owner, "ReviewerBot")
+		must(e.SetAgentSetup(ctx, e.owner, reviewer.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewerID: &reviewer.UserID, AgentsReviewRounds: ptr(int64(2)),
+		}))(t)
+
+		reviewStatus := e.p.status("In Review")
+		inProgress := e.p.status("In Progress")
+		coderActor := func(tag string) Actor {
+			return Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: tag, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		}
+		insertOpenJob := func(issueID, agentID, reason, state string) string {
+			id := store.NewID()
+			now := fake.Now().UnixMilli()
+			var started *int64
+			if state == jobRunning {
+				started = &now
+			}
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, started_at)
+				VALUES (?, ?, ?, ?, ?, 'codex', ?, ?, 0, '', ?, ?)`,
+				id, agentID, issueID, e.p.ID, f.runner.ID, reason, state, now, started)
+			return id
+		}
+		owedCount := func(issueID string) int {
+			return e.count(`SELECT COUNT(*) FROM agent_review_wakes WHERE issue_id = ?`, issueID)
+		}
+		reviewCount := func(issueID string) int {
+			return e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = 'review'`, issueID)
+		}
+
+		// 1. Open agent_message job (no PR): In Review records owed review and ReviewNote;
+		// done starts exactly one review.
+		is1 := e.issue("Message then review", IssueInput{AssigneeID: &f.bot.UserID})
+		aj1 := f.handoffOne("inst-1")
+		msg1 := insertOpenJob(is1.ID, reviewer.UserID, "agent_message", jobQueued)
+		must(e.UpdateIssue(ctx, coderActor("k-ow-1"), is1.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, aj1.ID, RunnerEndInput{Attempt: aj1.Attempt, Outcome: "done"}))
+		if reviewCount(is1.ID) != 0 || owedCount(is1.ID) != 1 {
+			t.Fatalf("case 1: expected 0 review jobs and 1 owed wake, got reviews=%d owed=%d", reviewCount(is1.ID), owedCount(is1.ID))
+		}
+		wantNote := "The reviewer already has an open job (agent_message) on this issue; the review starts automatically after it ends."
+		if note := must(e.ReviewNote(ctx, is1.ID))(t); note != wantNote {
+			t.Fatalf("case 1: ReviewNote = %q, want %q", note, wantNote)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id = ? AND ev.kind = 'issue.review_needed'`, is1.ID); n != 0 {
+			t.Fatalf("case 1: expected no manager notification while deferred, got %d", n)
+		}
+		rjMsg := f.handoffOne("inst-1")
+		if rjMsg.ID != msg1 {
+			t.Fatalf("case 1: expected message job %s, got %s", msg1, rjMsg.ID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMsg.ID, RunnerEndInput{Attempt: rjMsg.Attempt, Outcome: "done"}))
+		if reviewCount(is1.ID) != 1 || owedCount(is1.ID) != 0 {
+			t.Fatalf("case 1 after done: expected 1 review job and 0 owed wakes, got reviews=%d owed=%d", reviewCount(is1.ID), owedCount(is1.ID))
+		}
+		if note := must(e.ReviewNote(ctx, is1.ID))(t); note != "" {
+			t.Fatalf("case 1 after done: expected empty ReviewNote, got %q", note)
+		}
+		rev1 := f.handoffOne("inst-1")
+		if rev1.Reason != jobReasonReview || rev1.Issue.ID != is1.ID {
+			t.Fatalf("case 1: expected review job for %s, got %+v", is1.ID, rev1)
+		}
+		// Open review job still keeps a second one away.
+		must(e.UpdateIssue(ctx, e.owner, is1.ID, IssueInput{StatusID: &inProgress}))(t)
+		must(e.UpdateIssue(ctx, coderActor("k-ow-1b"), is1.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		if reviewCount(is1.ID) != 1 || owedCount(is1.ID) != 0 {
+			t.Fatalf("open review guard: expected 1 review and 0 owed wakes, got reviews=%d owed=%d", reviewCount(is1.ID), owedCount(is1.ID))
+		}
+		if note := must(e.ReviewNote(ctx, is1.ID))(t); note != "" {
+			t.Fatalf("open review guard: expected empty ReviewNote, got %q", note)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rev1.ID, RunnerEndInput{Attempt: rev1.Attempt, Outcome: "done"}))
+		if reviewCount(is1.ID) != 1 {
+			t.Fatalf("open review guard after end: expected still 1 review, got %d", reviewCount(is1.ID))
+		}
+
+		// 2. Follow-up job from unread message: review waits until follow-up job ends.
+		is2 := e.issue("Follow-up before review", IssueInput{AssigneeID: &f.bot.UserID})
+		aj2 := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, aj2.ID, RunnerEndInput{Attempt: aj2.Attempt, Outcome: "done"}))
+		msg2 := insertOpenJob(is2.ID, reviewer.UserID, "agent_message", jobQueued)
+		rjMsg2 := f.handoffOne("inst-1")
+		if rjMsg2.ID != msg2 {
+			t.Fatalf("case 2: expected message job %s, got %s", msg2, rjMsg2.ID)
+		}
+		must(e.UpdateIssue(ctx, coderActor("k-ow-2"), is2.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, created_at) VALUES (?, ?, 'agent_message', 'more context', ?)`,
+			store.NewID(), msg2, fake.Now().UnixMilli())
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMsg2.ID, RunnerEndInput{Attempt: rjMsg2.Attempt, Outcome: "done"}))
+		if reviewCount(is2.ID) != 0 || owedCount(is2.ID) != 1 {
+			t.Fatalf("case 2 after first end: expected 0 reviews and 1 owed wake, got reviews=%d owed=%d", reviewCount(is2.ID), owedCount(is2.ID))
+		}
+		follow2 := f.handoffOne("inst-1")
+		if follow2.Reason != "agent_message" || follow2.Issue.ID != is2.ID {
+			t.Fatalf("case 2: expected follow-up agent_message job, got reason=%q issue=%s", follow2.Reason, follow2.Issue.ID)
+		}
+		var inpID string
+		e.ok(e.DB.Q().Get(ctx, &inpID, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL`, follow2.ID))
+		e.ok(e.RunnerInputs(ctx, f.ra, follow2.ID, RunnerInputsAck{Attempt: &follow2.Attempt, Delivered: []string{inpID}}))
+		e.ok(e.RunnerEnd(ctx, f.ra, follow2.ID, RunnerEndInput{Attempt: follow2.Attempt, Outcome: "done"}))
+		if reviewCount(is2.ID) != 1 || owedCount(is2.ID) != 0 {
+			t.Fatalf("case 2 after follow-up end: expected 1 review and 0 owed wakes, got reviews=%d owed=%d", reviewCount(is2.ID), owedCount(is2.ID))
+		}
+		rev2 := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, rev2.ID, RunnerEndInput{Attempt: rev2.Attempt, Outcome: "done"}))
+
+		// 3. Other end outcomes: failed, time, stopped, StopAgentJob, and server-side cancel.
+		for _, tc := range []struct {
+			name   string
+			reason string
+			finish func(isID, jobID string, rj *RunnerJob)
+		}{
+			{
+				name: "failed", reason: "agent_message",
+				finish: func(_, _ string, rj *RunnerJob) {
+					e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "failed", Detail: "boom"}))
+				},
+			},
+			{
+				name: "time", reason: "agent_message",
+				finish: func(_, _ string, rj *RunnerJob) {
+					e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "time"}))
+				},
+			},
+			{
+				name: "stopped", reason: "agent_message",
+				finish: func(_, _ string, rj *RunnerJob) {
+					e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "stopped"}))
+				},
+			},
+			{
+				name: "stop_agent_job", reason: "agent_message",
+				finish: func(isID, jobID string, _ *RunnerJob) {
+					_, _, err := e.StopAgentJob(ctx, e.owner, isID, jobID)
+					e.ok(err)
+				},
+			},
+			{
+				name: "canceled", reason: "agent_message",
+				finish: func(_, jobID string, _ *RunnerJob) {
+					e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+						j, err := loadJob(ctx, q, jobID)
+						if err != nil {
+							return err
+						}
+						return e.endJobRow(ctx, q, systemActor, j, jobCanceled, "Canceled", true)
+					}))
+				},
+			},
+		} {
+			is := e.issue("End outcome "+tc.name, IssueInput{AssigneeID: &f.bot.UserID})
+			aj := f.handoffOne("inst-1")
+			e.ok(e.RunnerEnd(ctx, f.ra, aj.ID, RunnerEndInput{Attempt: aj.Attempt, Outcome: "done"}))
+			jid := insertOpenJob(is.ID, reviewer.UserID, tc.reason, jobQueued)
+			var rj *RunnerJob
+			if tc.name == "failed" || tc.name == "time" || tc.name == "stopped" {
+				handed := f.handoffOne("inst-1")
+				if handed.ID != jid {
+					t.Fatalf("%s: expected job %s, got %s", tc.name, jid, handed.ID)
+				}
+				rj = &handed
+			}
+			must(e.UpdateIssue(ctx, coderActor("k-ow-"+tc.name), is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+			if owedCount(is.ID) != 1 || reviewCount(is.ID) != 0 {
+				t.Fatalf("%s: expected owed wake before end", tc.name)
+			}
+			tc.finish(is.ID, jid, rj)
+			if reviewCount(is.ID) != 1 || owedCount(is.ID) != 0 {
+				t.Fatalf("%s: expected 1 review and 0 owed wakes after end, got reviews=%d owed=%d", tc.name, reviewCount(is.ID), owedCount(is.ID))
+			}
+			rv := f.handoffOne("inst-1")
+			if rv.Reason != jobReasonReview || rv.Issue.ID != is.ID {
+				t.Fatalf("%s: expected review job for %s, got reason=%q issue=%s", tc.name, is.ID, rv.Reason, rv.Issue.ID)
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, rv.ID, RunnerEndInput{Attempt: rv.Attempt, Outcome: "done"}))
+		}
+
+		// 4. Owed review falls away when leaving review, closing, stopping, changing reviewer,
+		// approving the current head, becoming an author, or disabling/pausing the reviewer.
+		dropCase := func(name string, setup func(isID, msgID string)) (string, string) {
+			is := e.issue("Drop "+name, IssueInput{AssigneeID: &f.bot.UserID})
+			aj := f.handoffOne("inst-1")
+			e.ok(e.RunnerEnd(ctx, f.ra, aj.ID, RunnerEndInput{Attempt: aj.Attempt, Outcome: "done"}))
+			msgID := insertOpenJob(is.ID, reviewer.UserID, "agent_message", jobQueued)
+			rj := f.handoffOne("inst-1")
+			must(e.UpdateIssue(ctx, coderActor("k-drop-"+name), is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+			if owedCount(is.ID) != 1 {
+				t.Fatalf("drop %s: expected owed wake", name)
+			}
+			setup(is.ID, msgID)
+			if rj.ID == msgID {
+				_ = e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"})
+			}
+			if reviewCount(is.ID) != 0 || owedCount(is.ID) != 0 {
+				t.Fatalf("drop %s: expected 0 reviews and 0 owed wakes, got reviews=%d owed=%d", name, reviewCount(is.ID), owedCount(is.ID))
+			}
+			if note := must(e.ReviewNote(ctx, is.ID))(t); note != "" && name != "authored" && name != "paused" {
+				t.Fatalf("drop %s: expected empty ReviewNote, got %q", name, note)
+			}
+			return is.ID, msgID
+		}
+
+		// Left review status.
+		dropCase("left_review", func(isID, _ string) {
+			must(e.UpdateIssue(ctx, e.owner, isID, IssueInput{StatusID: &inProgress}))(t)
+		})
+		// Resolved/closed.
+		doneStatus := e.p.status("Done")
+		dropCase("closed", func(isID, _ string) {
+			must(e.UpdateIssue(ctx, e.owner, isID, IssueInput{StatusID: &doneStatus}))(t)
+		})
+		// Stopped work on issue.
+		dropCase("stopped_issue", func(isID, _ string) {
+			must(e.StopAgent(ctx, e.owner, isID))(t)
+		})
+		// Valid ok verdict for current head.
+		dropCase("approved", func(isID, _ string) {
+			must(e.ReviewIssue(ctx, e.owner, isID, ReviewInput{Verdict: "ok"}))(t)
+		})
+		// Reviewer became an author before open job ended.
+		dropCase("authored", func(isID, _ string) {
+			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, actor_id, via, kind, field, old_value, new_value, created_at)
+				VALUES (?, ?, ?, ?, ?, 'mcp', 'issue.updated', 'status_id', ?, ?, ?)`,
+				store.NewID(), e.ws.ID, e.p.ID, isID, reviewer.UserID, e.p.status("Todo"), inProgress, fake.Now().UnixMilli())
+			e.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, reviewer.UserID, isID)
+		})
+		// Reviewer paused before open job ended.
+		dropCase("paused", func(_, _ string) {
+			e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, fake.Now().UnixMilli(), reviewer.UserID)
+		})
+		e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, reviewer.UserID)
+		// Reviewer changed before open job ended.
+		reviewer2 := e.runnerAgent(e.owner, "ReviewerTwo")
+		must(e.SetAgentSetup(ctx, e.owner, reviewer2.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		dropCase("reviewer_changed", func(_, _ string) {
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewerID: &reviewer2.UserID}))(t)
+		})
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewerID: &reviewer.UserID}))(t)
+
+		// 5. Current head at start, requeueStaleReviewOnce after changes, wakeProjectReviewLimitIssues,
+		// and skipping after a merged PR with no other open PR.
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+		passCI := func(sha string) {
+			sID := repo.AddCheckSuite(sha, "completed", "success")
+			repo.AddCheckRun(sID, "ci", "completed", "success", "")
+			repo.Build(sha, "SUCCESS")
+		}
+
+		// 5a. Head moves h1 -> h2 while message job is open: review pins h2.
+		isHead := e.issue("Head moves", IssueInput{AssigneeID: &f.bot.UserID})
+		ajHead := f.handoffOne("inst-1")
+		repo.Branch(ajHead.Repo.Branch, "main")
+		h1 := repo.Commit(ajHead.Repo.Branch, "bot", "v1")
+		prHead := must(e.RunnerPullRequest(ctx, f.ra, ajHead.ID, RunnerPullRequestInput{
+			Attempt: ajHead.Attempt, Branch: ajHead.Repo.Branch, Head: h1, Title: isHead.Key + " Head moves", Body: "Done",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, ajHead.ID, RunnerEndInput{Attempt: ajHead.Attempt, Outcome: "done"}))
+		msgHead := insertOpenJob(isHead.ID, reviewer.UserID, "agent_message", jobQueued)
+		rjMsgHead := f.handoffOne("inst-1")
+		must(e.UpdateIssue(ctx, coderActor("k-head"), isHead.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		h2 := repo.Commit(ajHead.Repo.Branch, "bot", "v2")
+		repo.SetPullHead(prHead.Number, h2)
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if reviewCount(isHead.ID) != 0 || owedCount(isHead.ID) != 1 {
+			t.Fatalf("case 5a before end: expected 0 reviews and 1 owed wake, got reviews=%d owed=%d", reviewCount(isHead.ID), owedCount(isHead.ID))
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMsgHead.ID, RunnerEndInput{Attempt: rjMsgHead.Attempt, Outcome: "done"}))
+		if rjMsgHead.ID != msgHead || reviewCount(isHead.ID) != 1 || owedCount(isHead.ID) != 0 {
+			t.Fatalf("case 5a after end: expected 1 review and 0 owed wakes, got reviews=%d owed=%d", reviewCount(isHead.ID), owedCount(isHead.ID))
+		}
+		var revHeadSHA string
+		e.ok(e.DB.Q().Get(ctx, &revHeadSHA, `SELECT head_sha FROM agent_jobs WHERE issue_id = ? AND reason = 'review'`, isHead.ID))
+		if revHeadSHA != h2 {
+			t.Fatalf("case 5a: expected review on current head %s, got %s", h2, revHeadSHA)
+		}
+		rvHead := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, rvHead.ID, RunnerEndInput{Attempt: rvHead.Attempt, Outcome: "done"}))
+
+		// 5b. After changes verdict on h2, new head h3 arrives while in In Review with open message job.
+		must(e.ReviewIssue(ctx, e.owner, isHead.ID, ReviewInput{
+			Verdict:  "changes",
+			Findings: []ReviewFinding{{Where: "a.go:1", Problem: "fix"}},
+		}))(t)
+		fixHead := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, fixHead.ID, RunnerEndInput{Attempt: fixHead.Attempt, Outcome: "done"}))
+		must(e.UpdateIssue(ctx, e.owner, isHead.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		msgRe := insertOpenJob(isHead.ID, reviewer.UserID, "agent_message", jobQueued)
+		rjMsgRe := f.handoffOne("inst-1")
+		h3 := repo.CommitWithFiles(ajHead.Repo.Branch, "bot", "v3", github.CommitFile{SHA: "c3", Filename: "work.go", Status: "modified", Additions: 1, Changes: 1, Patch: "@@ -1 +1 @@\n-a\n+b"})
+		repo.SetPullHead(prHead.Number, h3)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at)
+			VALUES (?, ?, ?, ?, ?, NULL, ?)`, isHead.ID, repoID, prHead.Number, h3, f.bot.UserID, fake.Now().UnixMilli())
+		passCI(h3)
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if reviewCount(isHead.ID) != 1 || owedCount(isHead.ID) != 1 {
+			t.Fatalf("case 5b before end: expected 1 total review and 1 owed wake, got reviews=%d owed=%d", reviewCount(isHead.ID), owedCount(isHead.ID))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_pr_events WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review'`, repoID, prHead.Number, h3); n != 0 {
+			t.Fatalf("case 5b: expected no claimed agent_pr_events before review starts, got %d", n)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMsgRe.ID, RunnerEndInput{Attempt: rjMsgRe.Attempt, Outcome: "done"}))
+		if rjMsgRe.ID != msgRe || reviewCount(isHead.ID) != 2 || owedCount(isHead.ID) != 0 {
+			t.Fatalf("case 5b after end: expected 2 total reviews and 0 owed wakes, got reviews=%d owed=%d", reviewCount(isHead.ID), owedCount(isHead.ID))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_pr_events WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND kind = 'review' AND job_id IS NOT NULL`, repoID, prHead.Number, h3); n != 1 {
+			t.Fatalf("case 5b: expected attached review event for h3, got %d", n)
+		}
+		rvH3 := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, rvH3.ID, RunnerEndInput{Attempt: rvH3.Attempt, Outcome: "done"}))
+
+		// 5c. PR merged while the review is owed (even with GitHub's whole-second merged_at
+		// truncated earlier in the same second as wake.created_at) with no other open PR
+		// skips starting the owed review.
+		fake.Pass(time.Second)
+		mergedSec := (fake.Now().UnixMilli() / 1000) * 1000
+		fake.Pass(500 * time.Millisecond)
+		msgMerge := insertOpenJob(isHead.ID, reviewer.UserID, jobReasonMerge, jobQueued)
+		e.sql(`UPDATE agent_jobs SET repo_id = ?, pr_number = ?, branch = ? WHERE id = ?`, repoID, prHead.Number, ajHead.Repo.Branch, msgMerge)
+		e.sql(`INSERT INTO agent_review_wakes (issue_id, project_id, reviewer_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+			isHead.ID, e.p.ID, reviewer.UserID, fake.Now().UnixMilli(), fake.Now().UnixMilli())
+		e.sql(`UPDATE git_changes SET state = 'merged', merged_at = ? WHERE repo_id = ? AND number = ?`, mergedSec, repoID, prHead.Number)
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.cancelQueuedJobsForMergedPull(ctx, q, repoID, isHead.ID, prHead.Number, ajHead.Repo.Branch)
+		}))
+		if e.count(`SELECT COUNT(*) FROM agent_jobs WHERE id = ? AND state = 'canceled'`, msgMerge) != 1 {
+			t.Fatal("case 5c: expected merge job canceled")
+		}
+		if reviewCount(isHead.ID) != 2 || owedCount(isHead.ID) != 0 {
+			t.Fatalf("case 5c: expected no new review after merge and 0 owed wakes, got reviews=%d owed=%d", reviewCount(isHead.ID), owedCount(isHead.ID))
+		}
+
+		// 5d. Older merged pull request with no open pull request does not suppress an owed review.
+		isOldPR := e.issue("Older merged PR", IssueInput{AssigneeID: &f.bot.UserID})
+		ajOldPR := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, ajOldPR.ID, RunnerEndInput{Attempt: ajOldPR.Attempt, Outcome: "done"}))
+		oldMergedAt := fake.Now().Add(-time.Minute).UnixMilli()
+		oldPRID := store.NewID()
+		e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, merged_at, changed_at, created_at)
+			VALUES (?, ?, 900, 'Old PR', 'https://github.com/nova-works/rocket/pull/900', 'bot', FALSE, FALSE, FALSE, 'feat-old', 'main', 'oldhead900', 'merged', ?, ?, ?)`,
+			oldPRID, repoID, oldMergedAt, oldMergedAt, oldMergedAt)
+		e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, removed, created_at)
+			VALUES (?, ?, 'title', TRUE, FALSE, ?)`, oldPRID, isOldPR.ID, oldMergedAt)
+		msgOldPR := insertOpenJob(isOldPR.ID, reviewer.UserID, "agent_message", jobQueued)
+		rjMsgOldPR := f.handoffOne("inst-1")
+		must(e.UpdateIssue(ctx, coderActor("k-old-pr"), isOldPR.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		if reviewCount(isOldPR.ID) != 0 || owedCount(isOldPR.ID) != 1 {
+			t.Fatalf("case 5d before end: expected 0 reviews and 1 owed wake, got reviews=%d owed=%d", reviewCount(isOldPR.ID), owedCount(isOldPR.ID))
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMsgOldPR.ID, RunnerEndInput{Attempt: rjMsgOldPR.Attempt, Outcome: "done"}))
+		if rjMsgOldPR.ID != msgOldPR || reviewCount(isOldPR.ID) != 1 || owedCount(isOldPR.ID) != 0 {
+			t.Fatalf("case 5d after end: expected 1 review and 0 owed wakes, got reviews=%d owed=%d", reviewCount(isOldPR.ID), owedCount(isOldPR.ID))
+		}
+		rvOldPR := f.handoffOne("inst-1")
+		if rvOldPR.Reason != jobReasonReview || rvOldPR.Issue.ID != isOldPR.ID {
+			t.Fatalf("case 5d: expected review job for %s, got reason=%q issue=%s", isOldPR.ID, rvOldPR.Reason, rvOldPR.Issue.ID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rvOldPR.ID, RunnerEndInput{Attempt: rvOldPR.Attempt, Outcome: "done"}))
+
+		// 5e. Linked merged commit (even timestamped after wake.created_at) with no open pull request
+		// does not suppress an owed review.
+		isCommit := e.issue("Linked merged commit", IssueInput{AssigneeID: &f.bot.UserID})
+		ajCommit := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, ajCommit.ID, RunnerEndInput{Attempt: ajCommit.Attempt, Outcome: "done"}))
+		msgCommit := insertOpenJob(isCommit.ID, reviewer.UserID, "agent_message", jobQueued)
+		rjMsgCommit := f.handoffOne("inst-1")
+		must(e.UpdateIssue(ctx, coderActor("k-commit"), isCommit.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		commitAt := fake.Now().UnixMilli()
+		commitID := store.NewID()
+		e.sql(`INSERT INTO git_changes (id, repo_id, sha, title, url, author, bot, outside, fork, branch, base, state, merged_at, changed_at, created_at)
+			VALUES (?, ?, 'deadbeefoldcommit', 'Mention commit', 'https://github.com/nova-works/rocket/commit/deadbeefoldcommit', 'bot', FALSE, FALSE, FALSE, '', '', 'merged', ?, ?, ?)`,
+			commitID, repoID, commitAt, commitAt, commitAt)
+		e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, removed, created_at)
+			VALUES (?, ?, 'text', FALSE, FALSE, ?)`, commitID, isCommit.ID, commitAt)
+		if reviewCount(isCommit.ID) != 0 || owedCount(isCommit.ID) != 1 {
+			t.Fatalf("case 5e before end: expected 0 reviews and 1 owed wake, got reviews=%d owed=%d", reviewCount(isCommit.ID), owedCount(isCommit.ID))
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMsgCommit.ID, RunnerEndInput{Attempt: rjMsgCommit.Attempt, Outcome: "done"}))
+		if rjMsgCommit.ID != msgCommit || reviewCount(isCommit.ID) != 1 || owedCount(isCommit.ID) != 0 {
+			t.Fatalf("case 5e after end: expected 1 review and 0 owed wakes, got reviews=%d owed=%d", reviewCount(isCommit.ID), owedCount(isCommit.ID))
+		}
+		rvCommit := f.handoffOne("inst-1")
+		if rvCommit.Reason != jobReasonReview || rvCommit.Issue.ID != isCommit.ID {
+			t.Fatalf("case 5e: expected review job for %s, got reason=%q issue=%s", isCommit.ID, rvCommit.Reason, rvCommit.Issue.ID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rvCommit.ID, RunnerEndInput{Attempt: rvCommit.Attempt, Outcome: "done"}))
+
+		// 6. wakeProjectReviewLimitIssues defers when reviewer has an open job and starts once it ends.
+		isLim := e.issue("Limit wake deferred", IssueInput{AssigneeID: &f.bot.UserID})
+		ajLim := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, ajLim.ID, RunnerEndInput{Attempt: ajLim.Attempt, Outcome: "done"}))
+		must(e.UpdateIssue(ctx, e.owner, isLim.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.ReviewIssue(ctx, e.owner, isLim.ID, ReviewInput{Verdict: "changes", Findings: []ReviewFinding{{Where: "x.go:1", Problem: "1"}}}))(t)
+		fixLim1 := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, fixLim1.ID, RunnerEndInput{Attempt: fixLim1.Attempt, Outcome: "done"}))
+		must(e.UpdateIssue(ctx, e.owner, isLim.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.ReviewIssue(ctx, e.owner, isLim.ID, ReviewInput{Verdict: "changes", Findings: []ReviewFinding{{Where: "x.go:2", Problem: "2"}}}))(t)
+		if deref(e.load(isLim.ID).AgentState) != agentWaiting {
+			t.Fatalf("case 6: expected waiting at review limit 2/2, got %q", deref(e.load(isLim.ID).AgentState))
+		}
+		must(e.UpdateIssue(ctx, e.owner, isLim.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		e.sql(`UPDATE issues SET agent_state = ? WHERE id = ?`, agentWaiting, isLim.ID)
+		msgLim := insertOpenJob(isLim.ID, reviewer.UserID, "agent_message", jobQueued)
+		rjMsgLim := f.handoffOne("inst-1")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewRounds: ptr(int64(3))}))(t)
+		if reviewCount(isLim.ID) != 0 || owedCount(isLim.ID) != 1 {
+			t.Fatalf("case 6 before end: expected 0 reviews and 1 owed wake, got reviews=%d owed=%d", reviewCount(isLim.ID), owedCount(isLim.ID))
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMsgLim.ID, RunnerEndInput{Attempt: rjMsgLim.Attempt, Outcome: "done"}))
+		if rjMsgLim.ID != msgLim || reviewCount(isLim.ID) != 1 || owedCount(isLim.ID) != 0 {
+			t.Fatalf("case 6 after end: expected 1 review and 0 owed wakes, got reviews=%d owed=%d", reviewCount(isLim.ID), owedCount(isLim.ID))
+		}
+		rvLim := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, rvLim.ID, RunnerEndInput{Attempt: rvLim.Attempt, Outcome: "done"}))
+
+		// 7. Automation rule limit is re-checked and recorded when the owed review starts.
+		projForRule := must(e.Project(ctx, e.owner, e.p.ID))(t).Project
+		e.sql(`INSERT INTO automation_rules (id, project_id, name, enabled, trigger_on, trigger_spec, actions_spec, max_per_hour, runs_as, created_at, updated_at)
+			VALUES ('r-owed', ?, 'Owed rule', TRUE, 'manual', '{}', '[]', 10, ?, ?, ?)`,
+			e.p.ID, e.owner.UserID, fake.Now().UnixMilli(), fake.Now().UnixMilli())
+		e.sql(`INSERT INTO automation_runs (id, rule_id, project_id, cause, depth, state, run_at, created_at)
+			VALUES ('run-owed-ok', 'r-owed', ?, '{}', 1, 'done', ?, ?)`,
+			e.p.ID, fake.Now().UnixMilli(), fake.Now().UnixMilli())
+		isRuleOK := e.issue("Rule owed review allowed", IssueInput{AssigneeID: &f.bot.UserID})
+		ajRuleOK := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, ajRuleOK.ID, RunnerEndInput{Attempt: ajRuleOK.Attempt, Outcome: "done"}))
+		msgRuleOK := insertOpenJob(isRuleOK.ID, reviewer.UserID, "agent_message", jobQueued)
+		rjMsgRuleOK := f.handoffOne("inst-1")
+		beforeRuleOK := e.load(isRuleOK.ID).Issue
+		curRuleOK := beforeRuleOK
+		curRuleOK.StatusID = reviewStatus
+		e.sql(`UPDATE issues SET status_id = ? WHERE id = ?`, reviewStatus, isRuleOK.ID)
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			ruleAct := systemActor
+			ruleAct.forAgent = true
+			ruleAct.rule = &ruleRun{ID: "run-owed-ok", RuleID: "r-owed", Depth: 1}
+			return e.afterStatusToReview(ctx, q, ruleAct, projForRule, beforeRuleOK, curRuleOK)
+		}))
+		if owedCount(isRuleOK.ID) != 1 || e.count(`SELECT COUNT(*) FROM automation_starts WHERE run_id = 'run-owed-ok'`) != 0 {
+			t.Fatal("case 7a: expected owed wake with no automation_starts yet")
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMsgRuleOK.ID, RunnerEndInput{Attempt: rjMsgRuleOK.Attempt, Outcome: "done"}))
+		if rjMsgRuleOK.ID != msgRuleOK || reviewCount(isRuleOK.ID) != 1 || owedCount(isRuleOK.ID) != 0 {
+			t.Fatalf("case 7a: expected 1 review and 0 owed wakes, got reviews=%d owed=%d", reviewCount(isRuleOK.ID), owedCount(isRuleOK.ID))
+		}
+		if e.count(`SELECT COUNT(*) FROM automation_starts WHERE run_id = 'run-owed-ok' AND issue_id = ? AND counted`, isRuleOK.ID) != 1 {
+			t.Fatal("case 7a: expected automation_starts recorded when owed review started")
+		}
+		rvRuleOK := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, rvRuleOK.ID, RunnerEndInput{Attempt: rvRuleOK.Attempt, Outcome: "done"}))
+
+		e.sql(`INSERT INTO automation_runs (id, rule_id, project_id, cause, depth, state, run_at, created_at)
+			VALUES ('run-owed-1', 'r-owed', ?, '{}', 1, 'done', ?, ?)`,
+			e.p.ID, fake.Now().UnixMilli(), fake.Now().UnixMilli())
+		isRule := e.issue("Rule owed review", IssueInput{AssigneeID: &f.bot.UserID})
+		ajRule := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, ajRule.ID, RunnerEndInput{Attempt: ajRule.Attempt, Outcome: "done"}))
+		msgRule := insertOpenJob(isRule.ID, reviewer.UserID, "agent_message", jobQueued)
+		rjMsgRule := f.handoffOne("inst-1")
+		beforeRule := e.load(isRule.ID).Issue
+		curRule := beforeRule
+		curRule.StatusID = reviewStatus
+		e.sql(`UPDATE issues SET status_id = ? WHERE id = ?`, reviewStatus, isRule.ID)
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			ruleAct := systemActor
+			ruleAct.forAgent = true
+			ruleAct.rule = &ruleRun{ID: "run-owed-1", RuleID: "r-owed", Depth: 1}
+			return e.afterStatusToReview(ctx, q, ruleAct, projForRule, beforeRule, curRule)
+		}))
+		if owedCount(isRule.ID) != 1 || e.count(`SELECT COUNT(*) FROM automation_starts WHERE run_id = 'run-owed-1'`) != 0 {
+			t.Fatal("case 7b: expected owed wake with no automation_starts yet")
+		}
+		// Exhaust the rule's daily agent start cap before the open message job ends.
+		for i := range ruleAgentsPerDay {
+			rid := store.NewID()
+			e.sql(`INSERT INTO automation_runs (id, rule_id, project_id, cause, depth, state, run_at, created_at)
+				VALUES (?, 'r-owed', ?, '{}', 1, 'done', ?, ?)`, rid, e.p.ID, fake.Now().UnixMilli(), fake.Now().UnixMilli())
+			e.sql(`INSERT INTO automation_starts (run_id, rule_id, issue_id, depth, counted, started_at)
+				VALUES (?, 'r-owed', ?, 1, TRUE, ?)`, rid, isRule.ID, fake.Now().UnixMilli()-int64(i))
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMsgRule.ID, RunnerEndInput{Attempt: rjMsgRule.Attempt, Outcome: "done"}))
+		if rjMsgRule.ID != msgRule || reviewCount(isRule.ID) != 0 || owedCount(isRule.ID) != 0 {
+			t.Fatalf("case 7b exhausted: expected 0 reviews and 0 owed wakes, got reviews=%d owed=%d", reviewCount(isRule.ID), owedCount(isRule.ID))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.review_needed' AND new_value LIKE 'An automation started agents too often%'`, isRule.ID); n != 1 {
+			t.Fatalf("case 7b exhausted: expected automation limit review_needed event, got %d", n)
+		}
+
+		// 8. Open merge job of the reviewer (top agent) defers review until the merge job ends.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights: ptr(rightsFull),
+			AgentsMerge:  ptr(mergeTopAgent),
+		}))(t)
+		nowMs := fake.Now().UnixMilli()
+		rootNode := store.NewID()
+		e.sql(`INSERT INTO team_nodes (id, project_id, team_of, role, agent_id, parent_id, position, created_at, updated_at)
+			VALUES (?, ?, ?, 'Lead', ?, NULL, 0, ?, ?)`, rootNode, e.p.ID, e.owner.UserID, reviewer.UserID, nowMs, nowMs)
+		isMerge := e.issue("Merge job then review", IssueInput{AssigneeID: &f.bot.UserID})
+		ajMerge := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, ajMerge.ID, RunnerEndInput{Attempt: ajMerge.Attempt, Outcome: "done"}))
+		mj := insertOpenJob(isMerge.ID, reviewer.UserID, jobReasonMerge, jobQueued)
+		rjMerge := f.handoffOne("inst-1")
+		if rjMerge.ID != mj || rjMerge.Reason != jobReasonMerge {
+			t.Fatalf("case 8: expected merge job %s, got id=%s reason=%q", mj, rjMerge.ID, rjMerge.Reason)
+		}
+		must(e.UpdateIssue(ctx, coderActor("k-ow-merge"), isMerge.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		if reviewCount(isMerge.ID) != 0 || owedCount(isMerge.ID) != 1 {
+			t.Fatalf("case 8 before end: expected 0 reviews and 1 owed wake, got reviews=%d owed=%d", reviewCount(isMerge.ID), owedCount(isMerge.ID))
+		}
+		wantMergeNote := "The reviewer already has an open job (merge) on this issue; the review starts automatically after it ends."
+		if note := must(e.ReviewNote(ctx, isMerge.ID))(t); note != wantMergeNote {
+			t.Fatalf("case 8: ReviewNote = %q, want %q", note, wantMergeNote)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMerge.ID, RunnerEndInput{Attempt: rjMerge.Attempt, Outcome: "done"}))
+		if reviewCount(isMerge.ID) != 1 || owedCount(isMerge.ID) != 0 {
+			t.Fatalf("case 8 after end: expected 1 review and 0 owed wakes, got reviews=%d owed=%d", reviewCount(isMerge.ID), owedCount(isMerge.ID))
+		}
+		rvMerge := f.handoffOne("inst-1")
+		if rvMerge.Reason != jobReasonReview || rvMerge.Issue.ID != isMerge.ID {
+			t.Fatalf("case 8: expected review job for %s, got reason=%q issue=%s", isMerge.ID, rvMerge.Reason, rvMerge.Issue.ID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rvMerge.ID, RunnerEndInput{Attempt: rvMerge.Attempt, Outcome: "done"}))
+	})
+}
