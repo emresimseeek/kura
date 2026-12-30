@@ -203,13 +203,33 @@ type activity struct {
 	Title  string `json:"title,omitempty"`
 }
 
+// parseLinkValue splits a removed link event value ("<kind>:<issueID>").
+func parseLinkValue(value string) (kind, id string, ok bool) {
+	kind, id, ok = strings.Cut(value, ":")
+	if !ok || id == "" {
+		return "", "", false
+	}
+	switch kind {
+	case "blocks", "blocked_by", "relates", "duplicates", "duplicated_by":
+		return kind, id, true
+	}
+	return "", "", false
+}
+
 // valueNames maps the IDs that history entries can hold to names. Sprints and
 // releases are only looked up for one project.
 func (c *call) valueNames(ctx context.Context, workspaceID string, events []service.Event, projects ...service.Project) (map[string]string, error) {
 	ids := make([]string, 0, len(events))
+	var linkIssueIDs []string
 	for _, e := range events {
 		if e.ActorID != nil {
 			ids = append(ids, *e.ActorID)
+		}
+		if e.Field == "links" {
+			if _, id, ok := parseLinkValue(deref(e.OldValue)); ok {
+				linkIssueIDs = append(linkIssueIDs, id)
+			}
+			continue
 		}
 		customField := strings.HasPrefix(e.Field, "field:")
 		userField := e.Field == "assignee_id" || e.Field == "reporter_id" || e.Field == "members" || e.Field == "sprints_auto_by" || strings.HasPrefix(e.Kind, "agent.")
@@ -235,6 +255,13 @@ func (c *call) valueNames(ctx context.Context, workspaceID string, events []serv
 	out := maps.Clone(people)
 	if out == nil {
 		out = map[string]string{}
+	}
+	if len(linkIssueIDs) > 0 {
+		keys, err := c.s.IssueKeys(ctx, c.a, linkIssueIDs)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(out, keys)
 	}
 	for _, p := range projects {
 		for _, s := range p.Statuses {
@@ -275,8 +302,19 @@ func activityView(names map[string]string, e service.Event) activity {
 	if e.Field == "archived_at" || e.Kind == "issue.reopened" {
 		e.OldValue, e.NewValue = isoValue(e.OldValue), isoValue(e.NewValue)
 	}
+	from, to := readable(names, e.OldValue), readable(names, e.NewValue)
+	if e.Field == "links" {
+		to = deref(e.NewValue)
+		if kind, id, ok := parseLinkValue(deref(e.OldValue)); ok {
+			if key := names[id]; key != "" {
+				from = kind + " " + key
+			} else {
+				from = kind
+			}
+		}
+	}
 	return activity{At: at(e.CreatedAt), ID: e.ID, Actor: names[deref(e.ActorID)], Via: e.Via, Kind: e.Kind, Field: e.Field,
-		From: readable(names, e.OldValue), To: readable(names, e.NewValue)}
+		From: from, To: to}
 }
 
 // readable replaces the known IDs in a value, which can be a list.

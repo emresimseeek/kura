@@ -1,5 +1,43 @@
 [
   {
+    "version": "2.6.2",
+    "date": "2026-12-30",
+    "title": {
+      "en": "CI run inspection, safer backup checks, and smoother merges",
+      "tr": "CI çalıştırma incelemesi, daha güvenli yedek kontrolleri ve daha akıcı merge'ler"
+    },
+    "lines": {
+      "en": [
+        "Runner jobs with a repository can now inspect GitHub Actions runs, job and step timestamps, and sanitized failure logs through ci_artifact (dropping non-failed jobs before failed steps or logs and keeping the end of cut logs).",
+        "Active runner job keys working without outside text can now remove relations set by their own agent or an agent below them in the team (delete_task_relation), and issue history shows the relation kind and readable keys for removed and earlier links.",
+        "Automatic update merges before merging now queue at most one approved pull request per repository and target branch at a time, starting with the oldest approval and skipping held pull requests.",
+        "The nightly backup check and kura backup --check now load PostgreSQL dumps into a temporary SQLite database in the data folder, report unchecked instead of good when space or time runs out, keep the last load-verified archive, clean crashed check folders on the next run in their own loop, and restore PostgreSQL schemas with capital letters.",
+        "Automatic updates no longer offer an already-running or older version on the System page or API, show when an update is running or being watched with automatic rollback, reflect finished reports right away, and reuse newer updater release checks.",
+        "Repository reading and concurrent pull request updates, merges, head syncs, and build reads now lock database rows in one consistent order to prevent PostgreSQL deadlocks.",
+        "Automations now show next runs and waiting run starts in the automation's own time zone, add a Queued filter, say \"automation\" in English server texts, show parent issue keys in the list, keep $ sequences verbatim, and translate missing fields, summaries, and \"By\" labels cleanly in English and Turkish.",
+        "Opening /settings/api-keys?of=<agent> now waits until owners finish loading or refreshing before allowing key creation, and shows an error with retry instead of falling back to You.",
+        "Fresh retries on leftover runner state now clear the saved session, and repeated job attempts keep every step (and load all pages past 200) once both server and runner are on 2.6.2 or newer."
+      ],
+      "tr": [
+        "Bir deposu olan runner işleri artık ci_artifact üzerinden GitHub Actions çalıştırmalarını, iş ve adım zamanlarını ve temizlenmiş hata günlüklerini inceleyebiliyor (başarısız olmayan işler önce çıkarılıyor ve kısaltılan günlüklerin sonu korunuyor).",
+        "Dış metin olmadan çalışan etkin runner iş anahtarları artık kendi agent'larının ya da ekipte altlarındaki agent'ların eklediği ilişkileri kaldırabiliyor (delete_task_relation); issue geçmişi de kaldırılan ve önceki bağlantıların türünü ve okunabilir anahtarlarını gösteriyor.",
+        "Merge öncesi otomatik güncelleme merge'leri artık depo ve hedef branch başına aynı anda en fazla bir onaylı pull request sıraya alıyor; en eski onaydan başlıyor ve bekletilen pull request'leri atlıyor.",
+        "Gece yedek kontrolü ve kura backup --check artık PostgreSQL dökümlerini veri klasöründeki geçici bir SQLite veritabanına yüklüyor; yer veya süre yetmediğinde good yerine unchecked bildiriyor, yüklemesi doğrulanmış son arşivi saklıyor, yarıda kalan kontrol klasörlerini sonraki çalışmada ayrı bir döngüde temizliyor ve büyük harfli PostgreSQL şemalarına geri yükleme yapıyor.",
+        "Otomatik güncellemeler Sistem sayfasında ve API'de artık çalışan ya da daha eski bir sürümü yüklemeye hazır göstermiyor, bir güncellemenin sürdüğünü veya otomatik geri alma ile izlendiğini gösteriyor, biten raporları hemen yansıtıyor ve güncelleyicinin daha yeni sürüm kontrollerini yeniden kullanıyor.",
+        "Depo okuma ve eşzamanlı pull request güncellemeleri, merge'ler, head eşitlemeleri ve build okumaları PostgreSQL kilitlenmelerini (deadlock) önlemek için veritabanı satırlarını artık tek ve tutarlı bir sırada kilitliyor.",
+        "Otomasyonlar artık bir sonraki çalışmayı ve bekleyen çalışma başlangıcını kendi saat diliminde gösteriyor, Sırada filtresini ekliyor, İngilizce sunucu metinlerinde \"automation\" diyor, listede üst issue anahtarlarını gösteriyor, $ dizilerini olduğu gibi koruyor ve eksik alanları, özetleri ve \"Yapan\" etiketini İngilizce ve Türkçede temiz çeviriyor.",
+        "/settings/api-keys?of=<agent> açıldığında anahtar oluşturmaya izin vermeden önce sahiplerin yüklenmesini veya yenilenmesini bekliyor; yükleme başarısız olursa Siz seçeneğine düşmek yerine yeniden deneme ile hata gösteriyor.",
+        "Kalan runner durumuyla başlayan temiz yeniden denemeler artık kayıtlı oturumu temizliyor; hem sunucu hem runner 2.6.2 veya daha yeniyse tekrarlanan iş denemeleri tüm adımları koruyor ve 200'ün üzerindeki tüm sayfaları yüklüyor."
+      ]
+    },
+    "agents": [
+      "ci_artifact inspects CI runs, steps, and sanitized failure logs (keeps log end)",
+      "Non-outside job keys can remove own/below team relations with delete_task_relation",
+      "Automatic before_merge updates queue one approved PR per branch at a time",
+      "Repeated job steps need server and runner 2.6.2+, fresh retries clear sessions"
+    ]
+  },
+  {
     "version": "2.6.1",
     "date": "2026-12-30",
     "title": {

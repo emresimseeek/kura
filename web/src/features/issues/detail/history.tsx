@@ -3,7 +3,13 @@ import { useHistory } from "@/api/issues";
 import { useLabels } from "@/api/labels";
 import { useReleases, useSprints } from "@/api/planning";
 import { useProjects } from "@/api/projects";
-import type { ErrorCode, HistoryEvent, IssueDetail, ProjectDetail } from "@/api/types";
+import type {
+  ErrorCode,
+  HistoryEvent,
+  IssueDetail,
+  IssueLinkKind,
+  ProjectDetail,
+} from "@/api/types";
 import { findAgentProgram } from "@/components/agent-programs";
 import { ErrorState } from "@/components/error-state";
 import { RelativeTime } from "@/components/relative-time";
@@ -79,6 +85,25 @@ export function History({ issue, project, lookup }: HistoryProps) {
       )}
     </div>
   );
+}
+
+const linkKinds: readonly IssueLinkKind[] = [
+  "blocks",
+  "blocked_by",
+  "relates",
+  "duplicates",
+  "duplicated_by",
+];
+
+function parseLinkValue(value: string): { kind?: IssueLinkKind; id: string } {
+  const sep = value.indexOf(":");
+  if (sep > 0) {
+    const kind = value.slice(0, sep);
+    if (linkKinds.includes(kind as IssueLinkKind)) {
+      return { kind: kind as IssueLinkKind, id: value.slice(sep + 1) };
+    }
+  }
+  return { id: value };
 }
 
 const nameOf = (items: { id: string; name: string }[] | undefined, id: string) =>
@@ -171,10 +196,23 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
         return t("issues.history.doneReason", { actor, reason: after ?? "" });
       case "archived_at":
         return t(after ? "issues.history.archived" : "issues.history.unarchived", { actor });
-      case "links":
-        return after
-          ? t("issues.history.linked", { actor, key: issueName(after) })
-          : t("issues.history.unlinked", { actor, key: issueName(before ?? "") });
+      case "links": {
+        if (after) {
+          return t("issues.history.linked", {
+            actor,
+            key: event.new_key || t("issues.history.otherIssue"),
+          });
+        }
+        const removed = parseLinkValue(before ?? "");
+        const key = event.old_key || t("issues.history.otherIssue");
+        return removed.kind
+          ? t("issues.history.unlinkedKind", {
+              actor,
+              kind: t(`issues.links.${removed.kind}`),
+              key,
+            })
+          : t("issues.history.unlinked", { actor, key });
+      }
       case "urls":
         if (before && after) return t("issues.history.urlChanged", { actor, url: after });
         return after
