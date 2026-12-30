@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -1345,4 +1346,636 @@ func mustRepoID(t *testing.T, e *env) string {
 	var id string
 	e.ok(e.DB.Q().Get(t.Context(), &id, `SELECT id FROM git_repos LIMIT 1`))
 	return id
+}
+
+func TestMergeWakeBehindMainUpdatesAndRespectsHolds(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, _, ra, lead, worker, accID, repoID, _, repo, _ := setupAutoMergeWorld(t, e)
+		reviewStatus := e.p.status("In Review")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights:     ptr(rightsFull),
+			AgentsMerge:      ptr(mergeTopAgent),
+			AgentsFollow:     ptr(followNeeded),
+			AgentsReviewerID: ptr(lead.AgentID),
+			AgentsLeadWatch:  ptr(false),
+		}))(t)
+
+		baseTransport := fake.Client().Transport
+		var compareCalls int
+		var failCompare bool
+		e.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.Contains(r.URL.Path, "/compare/") {
+				compareCalls++
+				if failCompare {
+					return &http.Response{
+						StatusCode: http.StatusInternalServerError,
+						Header:     make(http.Header),
+						Body:       http.NoBody,
+						Request:    r,
+					}, nil
+				}
+			}
+			return baseTransport.RoundTrip(r)
+		})}
+		e.dropGitClient(accID)
+
+		readRepos := func() {
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		passCI := func(head string) {
+			s := repo.AddCheckSuite(head, "completed", "success")
+			repo.AddCheckRun(s, "unit", "completed", "success", "https://github.com/check/"+head)
+			repo.Build(head, "SUCCESS")
+			readRepos()
+		}
+		openApprovedPR := func(title string) (IssueDetail, int64, string, string) {
+			t.Helper()
+			is := e.issue(title, IssueInput{AssigneeID: &worker.AgentID})
+			wj := handoffOneJob(t, e, ra, "inst-1")
+			if wj.Repo == nil || wj.Reason == jobReasonMerge || wj.Reason == jobReasonReview {
+				t.Fatalf("expected worker job for %s, got id=%s reason=%s", title, wj.ID, wj.Reason)
+			}
+			repo.Branch(wj.Repo.Branch, "main")
+			head := repo.CommitWithFiles(wj.Repo.Branch, "worker", title, github.CommitFile{
+				SHA: store.NewID(), Filename: title + ".go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package p",
+			})
+			pr := must(e.RunnerPullRequest(ctx, ra, wj.ID, RunnerPullRequestInput{
+				Attempt: wj.Attempt, Branch: wj.Repo.Branch, Head: head, Commits: []string{head}, Title: title, Body: "Done",
+			}))(t)
+			repo.EditPull(pr.Number, title, "Done", false)
+			e.ok(e.RunnerEnd(ctx, ra, wj.ID, RunnerEndInput{Attempt: wj.Attempt, Outcome: "done"}))
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+			must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{Verdict: "ok"}))(t)
+			return is, pr.Number, wj.Repo.Branch, head
+		}
+		followCount := func(prNum int64) int {
+			return e.count(`SELECT COUNT(*) FROM runner_git_actions WHERE repo_id = ? AND pr_number = ? AND kind = 'follow'`, repoID, prNum)
+		}
+		mergeJobCount := func(issueID string) int {
+			return e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, issueID, jobReasonMerge)
+		}
+
+		// 1. Behind main: queues one before_merge follow action (held_by NULL, job_id NULL) and zero merge jobs;
+		// second visit for the same head and main makes zero compare calls and queues no second update;
+		// merged new head with green CI queues one merge job and zero extra review jobs.
+		is1, pr1, br1, h1 := openApprovedPR("BehindBeforeWake")
+		main2 := repo.CommitWithFiles("main", "alice", "Move main 2", github.CommitFile{
+			SHA: "m2", Filename: "main2.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package p",
+		})
+		compareCalls = 0
+		passCI(h1)
+		if compareCalls != 1 || followCount(pr1) != 1 || mergeJobCount(is1.ID) != 0 {
+			t.Fatalf("behind PR: expected compare=1 follow=1 mergeJobs=0, got compare=%d follow=%d mergeJobs=%d", compareCalls, followCount(pr1), mergeJobCount(is1.ID))
+		}
+		var w1 struct {
+			JobID    *string `db:"job_id"`
+			HoldKind string  `db:"hold_kind"`
+			HeldBy   *string `db:"held_by"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &w1, `SELECT job_id, hold_kind, held_by FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, pr1, h1))
+		if w1.JobID != nil || w1.HoldKind != "follow" || w1.HeldBy != nil {
+			t.Fatalf("expected jobless follow hold without held_by, got %+v", w1)
+		}
+		var actReason string
+		e.ok(e.DB.Q().Get(ctx, &actReason, `SELECT reason FROM runner_git_actions WHERE repo_id = ? AND pr_number = ? AND kind = 'follow'`, repoID, pr1))
+		if actReason != "before_merge" {
+			t.Fatalf("expected follow reason before_merge, got %q", actReason)
+		}
+		if d := must(e.Issue(ctx, e.owner, is1.ID))(t); d.MergeHold == nil || d.MergeHold.Kind != "follow" || d.MergeHold.HeldBy != nil {
+			t.Fatalf("expected IssueDetail.merge_hold follow with nil held_by, got %+v", d.MergeHold)
+		}
+
+		// Second visit while held: zero compare calls, still one follow action and zero merge jobs.
+		compareCalls = 0
+		readRepos()
+		if compareCalls != 0 || followCount(pr1) != 1 || mergeJobCount(is1.ID) != 0 {
+			t.Fatalf("second visit on held follow: expected compare=0 follow=1 mergeJobs=0, got compare=%d follow=%d mergeJobs=%d", compareCalls, followCount(pr1), mergeJobCount(is1.ID))
+		}
+
+		// Complete update merge -> new head m2 turns green -> approval on h1 still counts -> 1 merge job, 0 extra reviews.
+		poll1 := must(e.PollRunner(ctx, ra, RunnerPollInput{Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64"}))(t)
+		if len(poll1.GitActions) != 1 || poll1.GitActions[0].ExpectedHead != h1 || poll1.GitActions[0].TargetSHA != main2 {
+			t.Fatalf("expected 1 follow action for (%s, %s), got %+v", h1, main2, poll1.GitActions)
+		}
+		m2 := repo.MergeBranch(br1, "main", "worker", "Merge main")
+		repo.SetPullHead(pr1, m2)
+		e.ok(e.RunnerGitActionResult(ctx, ra, poll1.GitActions[0].ID, RunnerGitActionResultInput{
+			Status: "merged", HeadOID: m2, TargetOID: main2,
+		}))
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		passCI(m2)
+		if mergeJobCount(is1.ID) != 1 {
+			t.Fatalf("expected 1 merge job on green updated head %s, got %d", m2, mergeJobCount(is1.ID))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, is1.ID, jobReasonReview); n != 0 {
+			t.Fatalf("expected no review job on clean follow merge, got %d", n)
+		}
+		mj1 := handoffOneJob(t, e, ra, "inst-1")
+		if mj1.Reason != jobReasonMerge || mj1.Issue.ID != is1.ID {
+			t.Fatalf("expected merge job for %s, got reason=%q issue=%+v", is1.Key, mj1.Reason, mj1.Issue)
+		}
+		e.ok(e.RunnerEnd(ctx, ra, mj1.ID, RunnerEndInput{Attempt: mj1.Attempt, Outcome: "done"}))
+		// Prevent old head/auto-retries from interfering with subsequent handoffOneJob calls.
+		e.sql(`UPDATE agent_merge_wakes SET stopped_by_person = TRUE WHERE issue_id = ?`, is1.ID)
+
+		// 2. Held PR (release hold) when main moves: neither compare, update, nor new merge job.
+		rel := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.7.0")}))(t)
+		isHeld, prHeld, _, hHeld := openApprovedPR("HeldReleaseNoUpdate")
+		passCI(hHeld)
+		mjHeld := handoffOneJob(t, e, ra, "inst-1")
+		must(e.HoldIssuePullRequest(ctx, actorForJob(t, e, lead.AgentID, mjHeld.ID), isHeld.ID, HoldMergeInput{WaitForRelease: rel.Name}))(t)
+		e.ok(e.RunnerEnd(ctx, ra, mjHeld.ID, RunnerEndInput{Attempt: mjHeld.Attempt, Outcome: "done"}))
+		repo.CommitWithFiles("main", "alice", "Move main 3", github.CommitFile{
+			SHA: "m3", Filename: "main3.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package p",
+		})
+		compareCalls = 0
+		readRepos()
+		if compareCalls != 0 || followCount(prHeld) != 0 || mergeJobCount(isHeld.ID) != 1 {
+			t.Fatalf("held PR: expected compare=0 follow=0 mergeJobs=1, got compare=%d follow=%d mergeJobs=%d", compareCalls, followCount(prHeld), mergeJobCount(isHeld.ID))
+		}
+		// Shipping the release on an eligible wake (auto_tries=0, no refusal, not stopped) queues an update merge first.
+		must(e.ShipRelease(ctx, e.owner, rel.ID, ""))(t)
+		readRepos()
+		if followCount(prHeld) != 1 || mergeJobCount(isHeld.ID) != 1 {
+			t.Fatalf("eligible release wake while behind: expected follow=1 mergeJobs=1, got follow=%d mergeJobs=%d", followCount(prHeld), mergeJobCount(isHeld.ID))
+		}
+		// Clear the queued follow action and hold so subsequent tests stay clean.
+		e.sql(`UPDATE runner_git_actions SET state = 'canceled', detail = 'test cleanup' WHERE repo_id = ? AND pr_number = ?`, repoID, prHeld)
+		e.sql(`UPDATE agent_merge_wakes SET hold_kind = '', follow_action_id = NULL, stopped_by_person = TRUE WHERE issue_id = ?`, isHeld.ID)
+
+		// 3. Release wakes with auto_tries exhausted, stopped_by_person, or refused_at set wake the lead directly (no update).
+		for _, tc := range []struct {
+			name string
+			sql  string
+		}{
+			{"exhausted", `UPDATE agent_merge_wakes SET auto_tries = 2 WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`},
+			{"stopped", `UPDATE agent_merge_wakes SET stopped_by_person = TRUE WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`},
+			{"refused", `UPDATE agent_merge_wakes SET refused_reason = 'temp', refused_at = 1 WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`},
+		} {
+			isT, prT, _, hT := openApprovedPR("RelDirect" + tc.name)
+			repo.CommitWithFiles("main", "alice", "Move main "+tc.name, github.CommitFile{
+				SHA: store.NewID(), Filename: "m_" + tc.name + ".go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package p",
+			})
+			e.sql(`INSERT INTO agent_merge_wakes (repo_id, pr_number, head_sha, issue_id, attempts, wake_kind, created_at, updated_at)
+				VALUES (?, ?, ?, ?, 1, 'release', ?, ?)`, repoID, prT, hT, isT.ID, fake.Now().UnixMilli(), fake.Now().UnixMilli())
+			e.sql(tc.sql, repoID, prT, hT)
+			compareCalls = 0
+			passCI(hT)
+			if compareCalls != 0 || followCount(prT) != 0 || mergeJobCount(isT.ID) != 1 {
+				t.Fatalf("release wake (%s): expected compare=0 follow=0 mergeJobs=1, got compare=%d follow=%d mergeJobs=%d", tc.name, compareCalls, followCount(prT), mergeJobCount(isT.ID))
+			}
+			mjT := handoffOneJob(t, e, ra, "inst-1")
+			e.ok(e.RunnerEnd(ctx, ra, mjT.ID, RunnerEndInput{Attempt: mjT.Attempt, Outcome: "done"}))
+			e.sql(`UPDATE agent_merge_wakes SET stopped_by_person = TRUE WHERE issue_id = ?`, isT.ID)
+		}
+
+		// 4. Failing GitHub comparison wakes the lead directly without queueing an update.
+		isFail, prFail, _, hFail := openApprovedPR("CompareFails")
+		failCompare = true
+		compareCalls = 0
+		passCI(hFail)
+		failCompare = false
+		if compareCalls != 1 || followCount(prFail) != 0 || mergeJobCount(isFail.ID) != 1 {
+			t.Fatalf("failing compare: expected compare=1 follow=0 mergeJobs=1, got compare=%d follow=%d mergeJobs=%d", compareCalls, followCount(prFail), mergeJobCount(isFail.ID))
+		}
+		mjFail := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mjFail.ID, RunnerEndInput{Attempt: mjFail.Attempt, Outcome: "done"}))
+		e.sql(`UPDATE agent_merge_wakes SET stopped_by_person = TRUE WHERE issue_id = ?`, isFail.ID)
+
+		// 5. Open lead job blocks queueing an update merge until the lead job ends.
+		isBusy, prBusy, _, hBusy := openApprovedPR("LeadBusyNoUpdate")
+		repo.CommitWithFiles("main", "alice", "Move main busy", github.CommitFile{
+			SHA: "mbusy", Filename: "mbusy.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package p",
+		})
+		must(e.PostTalkMessage(ctx, e.owner, e.p.ID, lead.AgentID, "Check busy"))(t)
+		leadTalk := handoffOneJob(t, e, ra, "inst-1")
+		leadIn := must(e.PollRunner(ctx, ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Running: []RunnerRunningRef{{Job: leadTalk.ID, Attempt: leadTalk.Attempt}},
+		}))(t)
+		for _, g := range leadIn.Inputs {
+			var ids []string
+			for _, it := range g.Items {
+				ids = append(ids, it.ID)
+			}
+			e.ok(e.RunnerInputs(ctx, ra, g.Job, RunnerInputsAck{Delivered: ids}))
+		}
+		// Tie the open lead job to isBusy so leadOpen triggers.
+		e.sql(`UPDATE agent_jobs SET talk_id = NULL, issue_id = ? WHERE id = ?`, isBusy.ID, leadTalk.ID)
+		passCI(hBusy)
+		if followCount(prBusy) != 0 || mergeJobCount(isBusy.ID) != 0 {
+			t.Fatalf("lead open job: expected follow=0 mergeJobs=0, got follow=%d mergeJobs=%d", followCount(prBusy), mergeJobCount(isBusy.ID))
+		}
+		e.ok(e.RunnerEnd(ctx, ra, leadTalk.ID, RunnerEndInput{Attempt: leadTalk.Attempt, Outcome: "done"}))
+		readRepos()
+		if followCount(prBusy) != 1 || mergeJobCount(isBusy.ID) != 0 {
+			t.Fatalf("after lead job ended: expected follow=1 mergeJobs=0, got follow=%d mergeJobs=%d", followCount(prBusy), mergeJobCount(isBusy.ID))
+		}
+		e.sql(`UPDATE runner_git_actions SET state = 'canceled', detail = 'test cleanup' WHERE repo_id = ? AND pr_number = ?`, repoID, prBusy)
+		e.sql(`UPDATE agent_merge_wakes SET hold_kind = '', follow_action_id = NULL, stopped_by_person = TRUE WHERE issue_id = ?`, isBusy.ID)
+
+		// 6. Unqueueable update (earlier follow for the same commits failed) wakes the lead directly.
+		isUnq, prUnq, brUnq, hUnq := openApprovedPR("UnqueueableFollow")
+		mainUnq := repo.CommitWithFiles("main", "alice", "Move main unq", github.CommitFile{
+			SHA: "munq", Filename: "munq.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package p",
+		})
+		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, reason, state, detail, not_before, created_at, updated_at)
+			VALUES (?, (SELECT id FROM runners LIMIT 1), ?, ?, ?, ?, ?, 'follow', ?, 'main', ?, ?, 'before_merge', 'failed', 'push rejected', 0, ?, ?)`,
+			store.NewID(), repoID, e.p.ID, isUnq.ID, worker.AgentID, prUnq, brUnq, hUnq, mainUnq, fake.Now().UnixMilli(), fake.Now().UnixMilli())
+		passCI(hUnq)
+		if followCount(prUnq) != 1 || mergeJobCount(isUnq.ID) != 1 {
+			t.Fatalf("unqueueable follow: expected no new follow (total 1) and mergeJobs=1, got follow=%d mergeJobs=%d", followCount(prUnq), mergeJobCount(isUnq.ID))
+		}
+		mjUnq := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mjUnq.ID, RunnerEndInput{Attempt: mjUnq.Attempt, Outcome: "done"}))
+		e.sql(`UPDATE agent_merge_wakes SET stopped_by_person = TRUE WHERE issue_id = ?`, isUnq.ID)
+
+		// 7. agents_follow = never: zero compare calls, zero updates, wakes the lead directly even when behind.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsFollow: ptr(followNever)}))(t)
+		isNever, prNever, _, hNever := openApprovedPR("FollowNeverWakesLead")
+		repo.CommitWithFiles("main", "alice", "Move main never", github.CommitFile{
+			SHA: "mnever", Filename: "mnever.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package p",
+		})
+		compareCalls = 0
+		passCI(hNever)
+		if compareCalls != 0 || followCount(prNever) != 0 || mergeJobCount(isNever.ID) != 1 {
+			t.Fatalf("agents_follow=never: expected compare=0 follow=0 mergeJobs=1, got compare=%d follow=%d mergeJobs=%d", compareCalls, followCount(prNever), mergeJobCount(isNever.ID))
+		}
+	})
+}
+
+func TestMergeWakeJoblessFollowRecoveryAndTraps(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, _, ra, lead, worker, accID, repoID, _, repo, _ := setupAutoMergeWorld(t, e)
+		reviewStatus := e.p.status("In Review")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights:     ptr(rightsFull),
+			AgentsMerge:      ptr(mergeTopAgent),
+			AgentsFollow:     ptr(followNeeded),
+			AgentsReviewerID: ptr(lead.AgentID),
+			AgentsLeadWatch:  ptr(false),
+		}))(t)
+
+		baseTransport := fake.Client().Transport
+		var compareCalls int
+		e.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.Contains(r.URL.Path, "/compare/") {
+				compareCalls++
+			}
+			return baseTransport.RoundTrip(r)
+		})}
+		e.dropGitClient(accID)
+
+		readRepos := func() {
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		passCI := func(head string) {
+			s := repo.AddCheckSuite(head, "completed", "success")
+			repo.AddCheckRun(s, "unit", "completed", "success", "https://github.com/check/"+head)
+			repo.Build(head, "SUCCESS")
+			readRepos()
+		}
+		openBehindApprovedPR := func(title string) (IssueDetail, int64, string, string, string) {
+			t.Helper()
+			is := e.issue(title, IssueInput{AssigneeID: &worker.AgentID})
+			wj := handoffOneJob(t, e, ra, "inst-1")
+			if wj.Repo == nil || wj.Reason == jobReasonMerge || wj.Reason == jobReasonReview {
+				t.Fatalf("expected worker job for %s, got id=%s reason=%s", title, wj.ID, wj.Reason)
+			}
+			repo.Branch(wj.Repo.Branch, "main")
+			h := repo.CommitWithFiles(wj.Repo.Branch, "worker", title, github.CommitFile{
+				SHA: store.NewID(), Filename: title + ".go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package p",
+			})
+			pr := must(e.RunnerPullRequest(ctx, ra, wj.ID, RunnerPullRequestInput{
+				Attempt: wj.Attempt, Branch: wj.Repo.Branch, Head: h, Commits: []string{h}, Title: title, Body: "Done",
+			}))(t)
+			repo.EditPull(pr.Number, title, "Done", false)
+			e.ok(e.RunnerEnd(ctx, ra, wj.ID, RunnerEndInput{Attempt: wj.Attempt, Outcome: "done"}))
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+			must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{Verdict: "ok"}))(t)
+			mainSHA := repo.CommitWithFiles("main", "alice", "Move main for "+title, github.CommitFile{
+				SHA: store.NewID(), Filename: "m_" + title + ".go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package p",
+			})
+			return is, pr.Number, wj.Repo.Branch, h, mainSHA
+		}
+		followCount := func(prNum int64) int {
+			return e.count(`SELECT COUNT(*) FROM runner_git_actions WHERE repo_id = ? AND pr_number = ? AND kind = 'follow'`, repoID, prNum)
+		}
+		mergeJobCount := func(issueID string) int {
+			return e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, issueID, jobReasonMerge)
+		}
+		pollFollowAction := func(issueID string) RunnerGitActionRef {
+			t.Helper()
+			p := must(e.PollRunner(ctx, ra, RunnerPollInput{Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64"}))(t)
+			for _, a := range p.GitActions {
+				if a.IssueID == issueID {
+					return a
+				}
+			}
+			t.Fatalf("expected follow action for issue %s, got %+v", issueID, p.GitActions)
+			return RunnerGitActionRef{}
+		}
+
+		// 1. Failed update merge queued without a lead job wakes the lead once with the failure note and bumps auto_tries=1.
+		isFail, prFail, _, hFail, mainFail := openBehindApprovedPR("JoblessFollowFailed")
+		passCI(hFail)
+		actFail := pollFollowAction(isFail.ID)
+		e.ok(e.RunnerGitActionResult(ctx, ra, actFail.ID, RunnerGitActionResultInput{
+			Status: "failed", TargetOID: mainFail, Detail: "push rejected",
+		}))
+		compareCalls = 0
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if compareCalls != 0 || followCount(prFail) != 1 || mergeJobCount(isFail.ID) != 1 {
+			t.Fatalf("failed jobless follow: expected compare=0 follow=1 mergeJobs=1, got compare=%d follow=%d mergeJobs=%d", compareCalls, followCount(prFail), mergeJobCount(isFail.ID))
+		}
+		mjFail := handoffOneJob(t, e, ra, "inst-1")
+		if !strings.Contains(mjFail.Prompt, "Update merge failed: push rejected") {
+			t.Fatalf("expected failure note in prompt, got %q", mjFail.Prompt)
+		}
+		var autoTries int64
+		e.ok(e.DB.Q().Get(ctx, &autoTries, `SELECT auto_tries FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prFail, hFail))
+		if autoTries != 1 {
+			t.Fatalf("expected auto_tries=1 after failed jobless follow, got %d", autoTries)
+		}
+		e.ok(e.RunnerEnd(ctx, ra, mjFail.ID, RunnerEndInput{Attempt: mjFail.Attempt, Outcome: "done"}))
+		e.sql(`UPDATE agent_merge_wakes SET stopped_by_person = TRUE WHERE issue_id = ?`, isFail.ID)
+
+		// 2. Trap 1 (up_to_date) and Trap 2 (auto) wake the lead directly without comparing or queueing another update.
+		for _, tc := range []struct {
+			kind      string
+			startTry  int64
+			expectTry int64
+		}{
+			{"up_to_date", 0, 0},
+			{"auto", 1, 2},
+		} {
+			isT, prT, _, hT, _ := openBehindApprovedPR("Trap_" + tc.kind)
+			e.sql(`INSERT INTO agent_merge_wakes (repo_id, pr_number, head_sha, issue_id, attempts, wake_kind, auto_tries, created_at, updated_at)
+				VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)`, repoID, prT, hT, isT.ID, tc.kind, tc.startTry, fake.Now().UnixMilli(), fake.Now().UnixMilli())
+			compareCalls = 0
+			passCI(hT)
+			if compareCalls != 0 || followCount(prT) != 0 || mergeJobCount(isT.ID) != 1 {
+				t.Fatalf("wake_kind=%s: expected compare=0 follow=0 mergeJobs=1, got compare=%d follow=%d mergeJobs=%d", tc.kind, compareCalls, followCount(prT), mergeJobCount(isT.ID))
+			}
+			var gotTries int64
+			e.ok(e.DB.Q().Get(ctx, &gotTries, `SELECT auto_tries FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prT, hT))
+			if gotTries != tc.expectTry {
+				t.Fatalf("wake_kind=%s: expected auto_tries=%d, got %d", tc.kind, tc.expectTry, gotTries)
+			}
+			mjT := handoffOneJob(t, e, ra, "inst-1")
+			e.ok(e.RunnerEnd(ctx, ra, mjT.ID, RunnerEndInput{Attempt: mjT.Attempt, Outcome: "done"}))
+			e.sql(`UPDATE agent_merge_wakes SET stopped_by_person = TRUE WHERE issue_id = ?`, isT.ID)
+		}
+
+		// 3. Trap 4: jobless follow hold cleared while head stays the same wakes the lead once (auto_tries stays 0).
+		for _, tc := range []struct {
+			name   string
+			mutate func(actionID string)
+		}{
+			{"action_gone", func(actionID string) {
+				e.sql(`DELETE FROM runner_git_actions WHERE id = ?`, actionID)
+			}},
+			{"covered_by_merge", func(actionID string) {
+				e.sql(`UPDATE runner_git_actions SET state = 'canceled', detail = 'covered by merge' WHERE id = ?`, actionID)
+			}},
+			{"retargeted", func(actionID string) {
+				e.sql(`UPDATE runner_git_actions SET state = 'canceled', detail = 'retargeted to default branch' WHERE id = ?`, actionID)
+			}},
+		} {
+			isT, prT, _, hT, _ := openBehindApprovedPR("Trap4_" + tc.name)
+			passCI(hT)
+			act := pollFollowAction(isT.ID)
+			tc.mutate(act.ID)
+			compareCalls = 0
+			e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+			readRepos()
+			if compareCalls != 0 || mergeJobCount(isT.ID) != 1 {
+				t.Fatalf("trap4 %s: expected compare=0 mergeJobs=1, got compare=%d mergeJobs=%d", tc.name, compareCalls, mergeJobCount(isT.ID))
+			}
+			var gotTries int64
+			e.ok(e.DB.Q().Get(ctx, &gotTries, `SELECT auto_tries FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prT, hT))
+			if gotTries != 0 {
+				t.Fatalf("trap4 %s: expected auto_tries=0, got %d", tc.name, gotTries)
+			}
+			mjT := handoffOneJob(t, e, ra, "inst-1")
+			e.ok(e.RunnerEnd(ctx, ra, mjT.ID, RunnerEndInput{Attempt: mjT.Attempt, Outcome: "done"}))
+			e.sql(`UPDATE agent_merge_wakes SET stopped_by_person = TRUE WHERE issue_id = ?`, isT.ID)
+		}
+
+		// 4. Trap 4: changes verdict clears the jobless follow row so "ok" again on the same head works
+		// (re-attaches if action is still active, or wakes the lead once if the action failed).
+		isChg, prChg, _, hChg, _ := openBehindApprovedPR("Trap4ChangesOk")
+		passCI(hChg)
+		actChg := pollFollowAction(isChg.ID)
+		must(e.ReviewIssue(ctx, e.owner, isChg.ID, ReviewInput{
+			Verdict: "changes", Findings: []ReviewFinding{{Where: "a.go:1", Problem: "nit"}},
+		}))(t)
+		if n := e.count(`SELECT COUNT(*) FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prChg, hChg); n != 0 {
+			t.Fatalf("expected jobless follow wake row deleted on changes verdict, got %d", n)
+		}
+		// Clear the worker's review_changes job so merge conditions pass when ok returns.
+		e.sql(`UPDATE agent_jobs SET state = 'canceled', ended_at = ? WHERE issue_id = ? AND reason = 'review_changes'`, fake.Now().UnixMilli(), isChg.ID)
+		e.sql(`UPDATE runner_git_actions SET state = 'failed', detail = 'push rejected' WHERE id = ?`, actChg.ID)
+		must(e.UpdateIssue(ctx, e.owner, isChg.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.ReviewIssue(ctx, e.owner, isChg.ID, ReviewInput{Verdict: "ok"}))(t)
+		readRepos()
+		if mergeJobCount(isChg.ID) != 1 {
+			t.Fatalf("expected 1 merge job after changes->ok on same head when follow failed, got %d", mergeJobCount(isChg.ID))
+		}
+		mjChg := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mjChg.ID, RunnerEndInput{Attempt: mjChg.Attempt, Outcome: "done"}))
+		e.sql(`UPDATE agent_merge_wakes SET stopped_by_person = TRUE WHERE issue_id = ?`, isChg.ID)
+
+		// 5. Conflict on an unchanged jobless head wakes nobody at once, then wakes the lead once after the 30-minute delay;
+		// done with a merged new head deletes the unwoken old-head row and leaves it quiet before CI passes on the new head.
+		isDone, prDone, _, hDone, mainDone := openBehindApprovedPR("Trap4DoneConflict")
+		passCI(hDone)
+		actDone := pollFollowAction(isDone.ID)
+		e.ok(e.RunnerGitActionResult(ctx, ra, actDone.ID, RunnerGitActionResultInput{
+			Status: "conflict", TargetOID: mainDone, ConflictFiles: []string{"a.go"},
+		}))
+		// Drain the author's conflict wake job (and ack its input) without pushing so the head remains hDone.
+		confJob := handoffOneJob(t, e, ra, "inst-1")
+		confIn := must(e.PollRunner(ctx, ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Running: []RunnerRunningRef{{Job: confJob.ID, Attempt: confJob.Attempt}},
+		}))(t)
+		for _, g := range confIn.Inputs {
+			var ids []string
+			for _, it := range g.Items {
+				ids = append(ids, it.ID)
+			}
+			e.ok(e.RunnerInputs(ctx, ra, g.Job, RunnerInputsAck{Delivered: ids}))
+		}
+		e.ok(e.RunnerEnd(ctx, ra, confJob.ID, RunnerEndInput{Attempt: confJob.Attempt, Outcome: "done"}))
+		compareCalls = 0
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if mergeJobCount(isDone.ID) != 0 {
+			t.Fatalf("expected no merge job immediately after conflict, got %d", mergeJobCount(isDone.ID))
+		}
+		var confWake struct {
+			HoldKind  string `db:"hold_kind"`
+			WakeDueAt *int64 `db:"wake_due_at"`
+			AutoTries int64  `db:"auto_tries"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &confWake, `SELECT hold_kind, wake_due_at, auto_tries FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prDone, hDone))
+		if confWake.HoldKind != "" || confWake.WakeDueAt == nil || confWake.AutoTries != 0 {
+			t.Fatalf("expected conflict retry scheduled without hold and auto_tries=0, got %+v", confWake)
+		}
+		keepRunnerOnline := func() {
+			e.sql(`UPDATE runners SET last_seen_at = ?`, fake.Now().UnixMilli())
+		}
+		fake.Pass(29 * time.Minute)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if mergeJobCount(isDone.ID) != 0 {
+			t.Fatalf("expected no merge job before 30m conflict delay elapsed, got %d", mergeJobCount(isDone.ID))
+		}
+		fake.Pass(time.Minute)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if compareCalls != 0 || followCount(prDone) != 1 || mergeJobCount(isDone.ID) != 1 {
+			t.Fatalf("after 30m conflict delay: expected compare=0 follow=1 mergeJobs=1, got compare=%d follow=%d mergeJobs=%d", compareCalls, followCount(prDone), mergeJobCount(isDone.ID))
+		}
+		e.ok(e.DB.Q().Get(ctx, &confWake, `SELECT hold_kind, wake_due_at, auto_tries FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prDone, hDone))
+		if confWake.AutoTries != 1 {
+			t.Fatalf("expected auto_tries=1 after conflict retry wake, got %d", confWake.AutoTries)
+		}
+		mjDone := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mjDone.ID, RunnerEndInput{Attempt: mjDone.Attempt, Outcome: "done"}))
+		e.sql(`UPDATE agent_merge_wakes SET stopped_by_person = TRUE WHERE issue_id = ?`, isDone.ID)
+
+		isMerged, prMerged, brMerged, hMerged, mainMerged := openBehindApprovedPR("Trap4DoneMerged")
+		passCI(hMerged)
+		actMerged := pollFollowAction(isMerged.ID)
+		mNew := repo.MergeBranch(brMerged, "main", "worker", "Merge main")
+		repo.SetPullHead(prMerged, mNew)
+		e.ok(e.RunnerGitActionResult(ctx, ra, actMerged.ID, RunnerGitActionResultInput{
+			Status: "merged", HeadOID: mNew, TargetOID: mainMerged,
+		}))
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if mergeJobCount(isMerged.ID) != 0 {
+			t.Fatalf("expected old head %s after merged follow not to wake lead before CI passes on %s, got %d merge jobs", hMerged, mNew, mergeJobCount(isMerged.ID))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prMerged, hMerged); n != 0 {
+			t.Fatalf("expected unwoken old-head wake row deleted after head moved to %s, got %d", mNew, n)
+		}
+
+		// 6. Canceled (deferred) jobless update that cannot be requeued waits 30 minutes, then wakes the lead once
+		// with the cancel note, auto_tries=1, and no extra update.
+		isDef, prDef, _, hDef, mainDef := openBehindApprovedPR("JoblessFollowDeferred")
+		passCI(hDef)
+		for i := range maxGitActionDefers {
+			if i > 0 {
+				fake.Pass(followDebounce)
+				keepRunnerOnline()
+			}
+			actDef := pollFollowAction(isDef.ID)
+			e.ok(e.RunnerGitActionResult(ctx, ra, actDef.ID, RunnerGitActionResultInput{
+				Status: "deferred", TargetOID: mainDef, Detail: "busy",
+			}))
+			e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		}
+		compareCalls = 0
+		readRepos()
+		if followCount(prDef) != maxGitActionDefers || mergeJobCount(isDef.ID) != 0 {
+			t.Fatalf("after final deferred update: expected follow=%d mergeJobs=0, got follow=%d mergeJobs=%d", maxGitActionDefers, followCount(prDef), mergeJobCount(isDef.ID))
+		}
+		var defWake struct {
+			HoldKind  string `db:"hold_kind"`
+			WakeDueAt *int64 `db:"wake_due_at"`
+			AutoTries int64  `db:"auto_tries"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &defWake, `SELECT hold_kind, wake_due_at, auto_tries FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prDef, hDef))
+		if defWake.HoldKind != "" || defWake.WakeDueAt == nil || defWake.AutoTries != 0 {
+			t.Fatalf("expected deferred retry timer without hold and auto_tries=0, got %+v", defWake)
+		}
+		fake.Pass(29 * time.Minute)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if mergeJobCount(isDef.ID) != 0 || followCount(prDef) != maxGitActionDefers {
+			t.Fatalf("before 30m deferred delay: expected mergeJobs=0 follow=%d, got mergeJobs=%d follow=%d", maxGitActionDefers, mergeJobCount(isDef.ID), followCount(prDef))
+		}
+		fake.Pass(time.Minute)
+		keepRunnerOnline()
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		readRepos()
+		if compareCalls != 0 || followCount(prDef) != maxGitActionDefers || mergeJobCount(isDef.ID) != 1 {
+			t.Fatalf("after 30m deferred delay: expected compare=0 follow=%d mergeJobs=1, got compare=%d follow=%d mergeJobs=%d", maxGitActionDefers, compareCalls, followCount(prDef), mergeJobCount(isDef.ID))
+		}
+		mjDef := handoffOneJob(t, e, ra, "inst-1")
+		if !strings.Contains(mjDef.Prompt, "Update merge was canceled: busy") {
+			t.Fatalf("expected cancel note in prompt, got %q", mjDef.Prompt)
+		}
+		e.ok(e.DB.Q().Get(ctx, &defWake, `SELECT hold_kind, wake_due_at, auto_tries FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prDef, hDef))
+		if defWake.AutoTries != 1 {
+			t.Fatalf("expected auto_tries=1 after deferred retry wake, got %d", defWake.AutoTries)
+		}
+		e.ok(e.RunnerEnd(ctx, ra, mjDef.ID, RunnerEndInput{Attempt: mjDef.Attempt, Outcome: "done"}))
+		e.sql(`UPDATE agent_merge_wakes SET stopped_by_person = TRUE WHERE issue_id = ?`, isDef.ID)
+
+		// 7. Clearing an unwoken row on close/reopen or agents_run off/on deletes it so the same green approved head proceeds again.
+		isCR, prCR, _, hCR, _ := openBehindApprovedPR("ClearOnCloseReopen")
+		passCI(hCR)
+		if n := e.count(`SELECT COUNT(*) FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND job_id IS NULL AND hold_kind = 'follow'`, repoID, prCR, hCR); n != 1 {
+			t.Fatalf("expected 1 unwoken follow wake row before close, got %d", n)
+		}
+		repo.Close(prCR)
+		readRepos()
+		if n := e.count(`SELECT COUNT(*) FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prCR, hCR); n != 0 {
+			t.Fatalf("expected unwoken follow wake row deleted on PR close, got %d", n)
+		}
+		// Simulate the queued follow failing while closed so reopening must wake the lead instead of stalling.
+		e.sql(`UPDATE runner_git_actions SET state = 'failed', detail = 'push rejected' WHERE repo_id = ? AND pr_number = ?`, repoID, prCR)
+		repo.Reopen(prCR)
+		readRepos()
+		if mergeJobCount(isCR.ID) != 1 {
+			t.Fatalf("expected 1 merge job after PR close/reopen on same head, got %d", mergeJobCount(isCR.ID))
+		}
+		mjCR := handoffOneJob(t, e, ra, "inst-1")
+		e.ok(e.RunnerEnd(ctx, ra, mjCR.ID, RunnerEndInput{Attempt: mjCR.Attempt, Outcome: "done"}))
+		e.sql(`UPDATE agent_merge_wakes SET stopped_by_person = TRUE WHERE issue_id = ?`, isCR.ID)
+
+		isRun, prRun, _, hRun, _ := openBehindApprovedPR("ClearOnAgentsRunToggle")
+		passCI(hRun)
+		if n := e.count(`SELECT COUNT(*) FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND job_id IS NULL AND hold_kind = 'follow'`, repoID, prRun, hRun); n != 1 {
+			t.Fatalf("expected 1 unwoken follow wake row before agents_run=false, got %d", n)
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRun: ptr(false)}))(t)
+		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+		if n := e.count(`SELECT COUNT(*) FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prRun, hRun); n != 0 {
+			t.Fatalf("expected unwoken follow wake row deleted when agents_run=false, got %d", n)
+		}
+		mainRun2 := repo.CommitWithFiles("main", "alice", "Move main after agents_run", github.CommitFile{
+			SHA: store.NewID(), Filename: "m_run2.go", Status: "added", Additions: 1, Changes: 1, Patch: "@@ -0,0 +1 @@\n+package p",
+		})
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRun: ptr(true)}))(t)
+		readRepos()
+		if mergeJobCount(isRun.ID) != 0 || followCount(prRun) != 1 {
+			t.Fatalf("after agents_run restored: expected mergeJobs=0 follow=1, got mergeJobs=%d follow=%d", mergeJobCount(isRun.ID), followCount(prRun))
+		}
+		var runWake struct {
+			HoldKind       string  `db:"hold_kind"`
+			FollowActionID *string `db:"follow_action_id"`
+		}
+		e.ok(e.DB.Q().Get(ctx, &runWake, `SELECT hold_kind, follow_action_id FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prRun, hRun))
+		if runWake.HoldKind != "follow" || runWake.FollowActionID == nil {
+			t.Fatalf("expected follow hold restored after agents_run=true, got %+v", runWake)
+		}
+		var targetSHA string
+		e.ok(e.DB.Q().Get(ctx, &targetSHA, `SELECT target_sha FROM runner_git_actions WHERE id = ?`, *runWake.FollowActionID))
+		if targetSHA != mainRun2 {
+			t.Fatalf("expected follow action retargeted to %s after agents_run=true, got %s", mainRun2, targetSHA)
+		}
+	})
 }
