@@ -82,6 +82,7 @@ import {
   ProfileScreenSkeleton,
   ProjectAccessScreenSkeleton,
   ProjectAgentsScreenSkeleton,
+  ProjectAutomationScreenSkeleton,
   ProjectAutomationsScreenSkeleton,
   ProjectCodeScreenSkeleton,
   ProjectErrorSourcesScreenSkeleton,
@@ -860,6 +861,25 @@ const projectAutomationsRoute = createRoute({
   ),
 });
 
+const projectAutomationNewRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/automations/new",
+  ...screen(
+    ProjectAutomationScreenSkeleton,
+    () => import("@/features/settings/routes/project-automation"),
+  ),
+});
+
+const projectAutomationRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/automations/$automationId",
+  validateSearch: (search): { tab?: string } => ({ tab: text(search.tab) }),
+  ...screen(
+    ProjectAutomationScreenSkeleton,
+    () => import("@/features/settings/routes/project-automation"),
+  ),
+});
+
 const projectFieldsRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/fields",
@@ -1045,6 +1065,8 @@ const routeTree = rootRoute.addChildren([
           projectWorkflowRoute,
           projectTransitionsRoute,
           projectAutomationsRoute,
+          projectAutomationNewRoute,
+          projectAutomationRoute,
           projectFieldsRoute,
           projectStandardsRoute,
           projectIssueTemplatesRoute,

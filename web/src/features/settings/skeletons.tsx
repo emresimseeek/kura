@@ -8,7 +8,7 @@ import { limits } from "@/api/limits";
 import { canManageProject, canWriteProject } from "@/api/projects";
 import type { ProjectDetail } from "@/api/types";
 import { canManageWorkspace, canWriteWorkspace, workspacesQuery } from "@/api/workspaces";
-import { Actions, Section } from "@/components/layout";
+import { Actions, Section, SplitPage } from "@/components/layout";
 import { SearchField } from "@/components/search-field";
 import {
   Allowed,
@@ -1241,6 +1241,35 @@ export function ProjectTransitionsScreenSkeleton() {
           ))}
         </TableBody>
       </Table>
+    </SettingsPage>
+  );
+}
+
+export function AutomationRuleSkeleton() {
+  return (
+    <SplitPage
+      side={
+        <Loading className="grid gap-4">
+          <Skeleton className="h-20 w-full rounded-lg" />
+          <Skeleton className="h-9 w-28 rounded-md" />
+        </Loading>
+      }
+    >
+      <Loading className="grid gap-5">
+        <FieldSkeleton label={t("settings.automations.name")} />
+        <Skeleton className="h-28 w-full rounded-lg" />
+        <Skeleton className="h-11 w-full rounded-lg" />
+        <Skeleton className="h-24 w-full rounded-lg" />
+        <Skeleton className="h-11 w-full rounded-lg" />
+      </Loading>
+    </SplitPage>
+  );
+}
+
+export function ProjectAutomationScreenSkeleton() {
+  return (
+    <SettingsPage raw back unplaced title={t("settings.page.automations")}>
+      <AutomationRuleSkeleton />
     </SettingsPage>
   );
 }

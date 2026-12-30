@@ -1,0 +1,376 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, it } from "vitest";
+import type { Automation, AutomationTrial } from "@/api/types";
+import {
+  instance,
+  makeAccount,
+  makeProject,
+  makeProjectDetail,
+  makeUser,
+  makeWorkspace,
+} from "@/test/fixtures";
+import { type ApiCall, mockApi, problem } from "@/test/mock-api";
+import { renderApp } from "@/test/render";
+
+const sampleRule: Automation = {
+  id: "rule-1",
+  project_id: "project-1",
+  name: "Triage urgent bugs",
+  enabled: true,
+  trigger: { on: "issue.created" },
+  condition: {},
+  actions: [
+    { do: "comment", text: "First comment" },
+    { do: "notify", to: ["managers"], text: "Second note" },
+  ],
+  after_rules: false,
+  max_per_hour: 60,
+  runs_as: "user-1",
+  created_by: "user-1",
+  off_reason: null,
+  failures: 0,
+  next_run_at: null,
+  last_run_at: Date.UTC(2026, 0, 15, 8, 30),
+  revision: 1,
+  created_at: Date.UTC(2026, 0, 15, 8),
+  updated_at: Date.UTC(2026, 0, 15, 8),
+};
+
+const latestRule: Automation = {
+  ...sampleRule,
+  name: "Triage urgent bugs (updated)",
+  enabled: false,
+  actions: [
+    { do: "comment", text: "Server comment" },
+    { do: "notify", to: ["managers"], text: "Server note" },
+  ],
+  max_per_hour: 120,
+  revision: 2,
+};
+
+function baseRoutes(
+  overrides: Record<string, unknown> = {},
+  access: "manage" | "write" | "read" = "manage",
+) {
+  return {
+    "GET /instance": instance,
+    "GET /me": makeAccount(),
+    "GET /me/notifications": { unread: 0, items: [] },
+    "GET /workspaces": [makeWorkspace()],
+    "GET /workspaces/workspace-1/projects": [makeProject({ access })],
+    "GET /projects/project-1": makeProjectDetail({ access }),
+    "GET /workspaces/workspace-1/labels": [],
+    "GET /workspaces/workspace-1/members": [{ user: makeUser(), role: "owner", joined_at: 1 }],
+    "GET /projects/project-1/sprints": [],
+    "GET /projects/project-1/releases": [],
+    "GET /projects/project-1/automations": [sampleRule],
+    "GET /projects/project-1/automations/rule-1": sampleRule,
+    "GET /projects/project-1/automations/rule-1/runs": [],
+    ...overrides,
+  };
+}
+
+it("shows a message when an automation does not exist", async () => {
+  mockApi(
+    baseRoutes({
+      "GET /projects/project-1/automations/missing": problem(404, "not_found", "Not found"),
+    }),
+  );
+  renderApp("/settings/w/acme/p/WEB/automations/missing");
+  expect(await screen.findByRole("heading", { name: "Automation not found" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Back to automations" })).toHaveAttribute(
+    "href",
+    "/settings/w/acme/p/WEB/automations",
+  );
+});
+
+it("navigates from the list to new and existing automation pages without a modal", async () => {
+  mockApi(baseRoutes());
+  const { router } = renderApp("/settings/w/acme/p/WEB/automations");
+  await screen.findByText("Triage urgent bugs");
+  await userEvent.click(screen.getByRole("link", { name: "Triage urgent bugs" }));
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations/rule-1"),
+  );
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("folds empty conditions, advanced settings, and actions, and opens them on server errors", async () => {
+  mockApi(
+    baseRoutes({
+      "PATCH /projects/project-1/automations/rule-1": problem(
+        422,
+        "invalid",
+        "Action 2: notify needs text and to",
+      ),
+    }),
+  );
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByLabelText("Name");
+
+  // Empty If, default Advanced, and both actions of a 2-action rule start folded.
+  expect(screen.queryByLabelText("Comment text")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Message")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Most runs per hour")).not.toBeInTheDocument();
+  expect(screen.queryByText("Optional. Leave empty to match every issue.")).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByLabelText("Message")).toBeInTheDocument();
+  expect(screen.getByText(/notify needs text and to/i)).toBeInTheDocument();
+});
+
+it("opens folded condition and advanced sections when the server reports an error in them", async () => {
+  mockApi(
+    baseRoutes({
+      "PATCH /projects/project-1/automations/rule-1": problem(
+        422,
+        "invalid",
+        'The condition does not know "bad"; max_per_hour is 1 to 500',
+      ),
+    }),
+  );
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByLabelText("Name");
+  expect(screen.queryByText("Optional. Leave empty to match every issue.")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Most runs per hour")).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(
+    await screen.findByText("Optional. Leave empty to match every issue."),
+  ).toBeInTheDocument();
+  expect(screen.getByLabelText("Most runs per hour")).toBeInTheDocument();
+});
+
+it("asks before leaving with unsaved changes and loses nothing on Escape or switching tabs", async () => {
+  mockApi(baseRoutes());
+  const { router } = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.clear(nameField);
+  await userEvent.type(nameField, "Edited title");
+
+  // Pressing Escape does nothing and keeps the typed text.
+  await userEvent.keyboard("{Escape}");
+  expect(nameField).toHaveValue("Edited title");
+
+  // Closing the tab warns through beforeunload.
+  const unload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(unload);
+  expect(unload.defaultPrevented).toBe(true);
+
+  // Switching to Runs tab stays on the same path and preserves edits.
+  await userEvent.click(screen.getByRole("tab", { name: "Runs" }));
+  await screen.findByText("No runs yet.");
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("tab", { name: "Edit" }));
+  expect(screen.getByLabelText("Name")).toHaveValue("Edited title");
+
+  // Leaving via Cancel asks first; Cancel in dialog keeps the user on the page.
+  await userEvent.click(screen.getAllByRole("button", { name: "Cancel" })[0] as HTMLElement);
+  const cancelDialog = await screen.findByRole("alertdialog", { name: "Leave without saving?" });
+  await userEvent.click(within(cancelDialog).getByRole("button", { name: "Cancel" }));
+  expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations/rule-1");
+  expect(screen.getByLabelText("Name")).toHaveValue("Edited title");
+
+  // Leaving via the breadcrumb Automations link also asks first; Leave exits.
+  await userEvent.click(
+    within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", {
+      name: "Automations",
+    }),
+  );
+  const backDialog = await screen.findByRole("alertdialog", { name: "Leave without saving?" });
+  await userEvent.click(within(backDialog).getByRole("button", { name: "Leave" }));
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations"),
+  );
+});
+
+it("asks before leaving through the settings menu with unsaved changes", async () => {
+  mockApi(baseRoutes());
+  const { router } = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.type(nameField, " draft");
+
+  await userEvent.click(screen.getByRole("link", { name: "Types and statuses" }));
+  const dialog = await screen.findByRole("alertdialog", { name: "Leave without saving?" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Leave" }));
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/workflow"),
+  );
+});
+
+it("creates a new automation at /new and navigates to its own address", async () => {
+  const created: Automation = { ...sampleRule, id: "rule-new", name: "Auto comment" };
+  mockApi(
+    baseRoutes({
+      "POST /projects/project-1/automations": created,
+      "GET /projects/project-1/automations/rule-new": created,
+      "GET /projects/project-1/automations/rule-new/runs": [],
+    }),
+  );
+  const { router } = renderApp("/settings/w/acme/p/WEB/automations/new");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.type(nameField, "Auto comment");
+  await userEvent.type(screen.getByLabelText("Comment text"), "Welcome!");
+  await userEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations/rule-new"),
+  );
+});
+
+it("handles stale conflicts by keeping the draft, comparing with latest, or reloading", async () => {
+  let patchCount = 0;
+  let currentServer = sampleRule;
+  const calls = mockApi({
+    ...baseRoutes(),
+    "GET /projects/project-1/automations/rule-1": () => currentServer,
+    "PATCH /projects/project-1/automations/rule-1": (req: ApiCall) => {
+      patchCount += 1;
+      if (patchCount === 1) {
+        currentServer = latestRule;
+        return problem(409, "stale", "Someone else changed this");
+      }
+      const body = req.body as { name: string; revision: number };
+      currentServer = { ...latestRule, name: body.name, revision: body.revision + 1 };
+      return currentServer;
+    },
+  });
+
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.clear(nameField);
+  await userEvent.type(nameField, "My local draft");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+  // Banner appears and typed draft stays untouched.
+  expect(
+    await screen.findByText(
+      "Someone else changed this automation. Reloading discards your unsaved edits.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.getByLabelText("Name")).toHaveValue("My local draft");
+
+  // 1) Compare with latest shows both draft and server values.
+  await userEvent.click(screen.getByRole("button", { name: "Compare with latest" }));
+  const compare = await screen.findByRole("dialog", { name: "Compare with latest" });
+  expect(within(compare).getByText("My local draft")).toBeInTheDocument();
+  expect(within(compare).getByText("Triage urgent bugs (updated)")).toBeInTheDocument();
+  await userEvent.click(
+    within(compare).getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement,
+  );
+
+  // 2) Keep my draft keeps local text and lets the next Save send latest revision (2).
+  await userEvent.click(screen.getByRole("button", { name: "Keep my draft" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByText(
+        "Someone else changed this automation. Reloading discards your unsaved edits.",
+      ),
+    ).not.toBeInTheDocument(),
+  );
+  expect(screen.getByLabelText("Name")).toHaveValue("My local draft");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(2));
+  expect(calls.filter((c) => c.method === "PATCH")[1]?.body).toMatchObject({
+    name: "My local draft",
+    revision: 2,
+  });
+});
+
+it("confirms before discarding edits and reloading the latest automation", async () => {
+  let currentServer = sampleRule;
+  mockApi({
+    ...baseRoutes(),
+    "GET /projects/project-1/automations/rule-1": () => currentServer,
+    "PATCH /projects/project-1/automations/rule-1": () => {
+      currentServer = latestRule;
+      return problem(409, "stale", "Someone else changed this");
+    },
+  });
+
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.clear(nameField);
+  await userEvent.type(nameField, "My local draft");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+  await screen.findByRole("button", { name: "Reload and discard" });
+  await userEvent.click(screen.getByRole("button", { name: "Reload and discard" }));
+  const confirm = await screen.findByRole("alertdialog", { name: "Discard your changes?" });
+  await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+  expect(screen.getByLabelText("Name")).toHaveValue("My local draft");
+
+  await userEvent.click(screen.getByRole("button", { name: "Reload and discard" }));
+  const confirmAgain = await screen.findByRole("alertdialog", { name: "Discard your changes?" });
+  await userEvent.click(within(confirmAgain).getByRole("button", { name: "Reload and discard" }));
+  await waitFor(() =>
+    expect(screen.getByLabelText("Name")).toHaveValue("Triage urgent bugs (updated)"),
+  );
+});
+
+it("keeps the draft when the automation was deleted during a conflict", async () => {
+  let deleted = false;
+  mockApi({
+    ...baseRoutes(),
+    "GET /projects/project-1/automations/rule-1": () =>
+      deleted ? problem(404, "not_found", "Not found") : sampleRule,
+    "PATCH /projects/project-1/automations/rule-1": () => {
+      deleted = true;
+      return problem(409, "stale", "Someone else changed this");
+    },
+  });
+
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.type(nameField, " draft");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(
+    await screen.findByText(
+      "This automation was deleted while you were editing. Your draft is still here.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.getByLabelText("Name")).toHaveValue("Triage urgent bugs draft");
+});
+
+it("shows trial results immediately on Try and switches to the Trial tab on narrow screens", async () => {
+  const trialAnswer: AutomationTrial = {
+    days: 7,
+    matched: 3,
+    runs: 1,
+    partly: false,
+    issues: [{ issue_id: "issue-1", key: "WEB-1", title: "Fix crash", at: Date.UTC(2026, 0, 15) }],
+  };
+  mockApi(baseRoutes({ "POST /projects/project-1/automations/try": trialAnswer }));
+
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByLabelText("Name");
+  const tryButtons = screen.getAllByRole("button", { name: "Try" });
+  await userEvent.click(tryButtons[0] as HTMLElement);
+  expect(await screen.findByText("Fix crash")).toBeInTheDocument();
+  expect(screen.getByText("Trial (last 7 days)")).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: /Trial/ })).toHaveAttribute("aria-selected", "true");
+});
+
+it("lets a reader open an automation and read all fields without edit controls", async () => {
+  mockApi(baseRoutes({}, "read"));
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByText("Only people who can write in this project can change automations.");
+  expect(within(screen.getByRole("main")).getByText("Triage urgent bugs")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Try" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Delete automation" })).not.toBeInTheDocument();
+
+  // Reader can expand folded actions and read their text.
+  await userEvent.click(screen.getByRole("button", { name: "Show action 1" }));
+  expect(screen.getByText("First comment")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Show action 2" }));
+  expect(screen.getByText("Second note")).toBeInTheDocument();
+});
+
+it("blocks readers from creating a new automation at /new", async () => {
+  mockApi(baseRoutes({}, "read"));
+  renderApp("/settings/w/acme/p/WEB/automations/new");
+  expect(await screen.findByText("Cannot create automation")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Back to automations" })).toBeInTheDocument();
+});

@@ -242,6 +242,12 @@ interface SplitPageProps extends ComponentProps<"div"> {
   side?: ReactNode;
   /** The side only helps beside the text, such as its outline, and is left out below that. */
   sideWhenWide?: boolean;
+  /** Classes for the side column wrapper, e.g. to hide it on narrow tabs without unmounting. */
+  sideClassName?: string;
+  /** Classes for the main content column wrapper. */
+  contentClassName?: string;
+  /** Ref for the scrolling container. */
+  scrollRef?: Ref<HTMLDivElement>;
 }
 
 /**
@@ -250,9 +256,18 @@ interface SplitPageProps extends ComponentProps<"div"> {
  *
  * Both are as wide as the area lets them be, and the facts take their share of a large window.
  */
-export function SplitPage({ head, side, sideWhenWide, children, ...props }: SplitPageProps) {
+export function SplitPage({
+  head,
+  side,
+  sideWhenWide,
+  sideClassName,
+  contentClassName,
+  scrollRef,
+  children,
+  ...props
+}: SplitPageProps) {
   return (
-    <ScrollArea>
+    <ScrollArea ref={scrollRef}>
       <div
         data-split-page=""
         className={cn(
@@ -276,8 +291,9 @@ export function SplitPage({ head, side, sideWhenWide, children, ...props }: Spli
             className={cn(
               // As high as the area less the gutter above and below. Facts that do not fit scroll,
               // with 12 px around them for what reaches over their edges and for the scroll bar.
-              "@4xl:sticky @4xl:top-5 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1 @4xl:-m-3 @4xl:max-h-[calc(100cqh-2.5rem)] @4xl:self-start @4xl:overflow-y-auto @4xl:overflow-x-hidden @4xl:overscroll-contain @4xl:p-3",
+              "min-w-0 @4xl:sticky @4xl:top-5 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1 @4xl:-m-3 @4xl:max-h-[calc(100cqh-2.5rem)] @4xl:self-start @4xl:overflow-y-auto @4xl:overflow-x-hidden @4xl:overscroll-contain @4xl:p-3",
               sideWhenWide && "@max-4xl:hidden",
+              sideClassName,
             )}
           >
             <div data-edges="">{side}</div>
@@ -285,7 +301,10 @@ export function SplitPage({ head, side, sideWhenWide, children, ...props }: Spli
         )}
         <div
           data-edges=""
-          className="grid min-w-0 grid-cols-1 content-start gap-8 @4xl:col-start-1"
+          className={cn(
+            "grid min-w-0 grid-cols-1 content-start gap-8 @4xl:col-start-1",
+            contentClassName,
+          )}
         >
           {children}
         </div>
