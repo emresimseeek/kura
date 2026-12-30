@@ -880,11 +880,12 @@ export const settings = {
 
   // Automations
   "automations.add": "New automation",
-  "automations.edit": "Edit automation",
   "automations.empty": "No automations yet",
   "automations.emptyHint":
     "Create an automation to run actions when issues change or on a schedule.",
   "automations.readOnly": "Only people who can write in this project can change automations.",
+  "automations.readOnlyUnsaved":
+    "Your unsaved changes are still shown below. You can no longer save changes to this automation.",
   "automations.deleteHint":
     "This automation and its run history are removed. Past issue changes stay.",
   "automations.enabled": "Enabled",

@@ -1,15 +1,22 @@
 import { AlertTriangle } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Automation, AutomationAction, AutomationInput } from "@/api/types";
-import { FormError } from "@/components/error-state";
+import { ErrorState, FormError } from "@/components/error-state";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DialogBody, DialogFooter } from "@/components/ui/dialog";
+import { SpinnerIcon } from "@/components/ui/spinner";
+import { splitNegation } from "@/features/issues/filter-values";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { Modal } from "../components/form";
-import { type AutomationLookup, summarizeAction, summarizeTrigger } from "./summary";
+import {
+  type AutomationLookup,
+  summarizeAction,
+  summarizeTrigger,
+  summarizeValue,
+} from "./summary";
 
 export interface ConflictState {
   latest: Automation | null;
@@ -70,27 +77,103 @@ export function ConflictBanner({
   );
 }
 
+function parseCommaList(raw: string): string[] {
+  return raw
+    .split(/(?<!\\),/)
+    .map((item) => item.replaceAll("\\,", ",").trim())
+    .filter(Boolean);
+}
+
+function conditionLabel(key: string): string {
+  switch (key) {
+    case "status_id":
+      return t("settings.automations.condition.status_id");
+    case "category":
+      return t("settings.automations.condition.category");
+    case "type_id":
+      return t("settings.automations.condition.type_id");
+    case "priority":
+      return t("settings.automations.condition.priority");
+    case "label_id":
+      return t("settings.automations.condition.label_id");
+    case "assignee_id":
+      return t("settings.automations.condition.assignee_id");
+    default:
+      return key;
+  }
+}
+
 function actionDetails(action: AutomationAction, lookup: AutomationLookup): string {
   const head = summarizeAction(action, lookup);
   switch (action.do) {
     case "comment":
     case "notify":
-      return action.text ? `${head}\n${action.text}` : head;
-    case "create_issue":
-      return action.description ? `${head}\n${action.description}` : head;
     case "start_agent":
       return action.text ? `${head}\n${action.text}` : head;
+    case "create_issue": {
+      const lines = [head];
+      if (action.status_id) {
+        lines.push(
+          `${t("settings.automations.field.status_id")}: ${summarizeValue("status_id", action.status_id, lookup)}`,
+        );
+      }
+      if (action.type_id) {
+        lines.push(
+          `${t("settings.automations.field.type_id")}: ${summarizeValue("type_id", action.type_id, lookup)}`,
+        );
+      }
+      if (action.priority) {
+        lines.push(
+          `${t("settings.automations.field.priority")}: ${summarizeValue("priority", action.priority, lookup)}`,
+        );
+      }
+      if (action.assignee_id) {
+        lines.push(
+          `${t("settings.automations.field.assignee_id")}: ${summarizeValue("assignee_id", action.assignee_id, lookup)}`,
+        );
+      }
+      if (action.sprint_id) {
+        lines.push(
+          `${t("settings.automations.field.sprint_id")}: ${summarizeValue("sprint_id", action.sprint_id, lookup)}`,
+        );
+      }
+      if (action.add_label_ids && action.add_label_ids.length > 0) {
+        lines.push(
+          `${t("settings.automations.set.addLabels")}: ${action.add_label_ids
+            .map((id) => summarizeValue("label_id", id, lookup))
+            .join(", ")}`,
+        );
+      }
+      if (action.due_in_days !== undefined) {
+        lines.push(`${t("settings.automations.set.dueInDays")}: ${action.due_in_days}`);
+      }
+      if (action.description) {
+        lines.push(action.description);
+      }
+      return lines.join("\n");
+    }
     default:
       return head;
   }
 }
 
-function conditionLines(condition: Record<string, string> | undefined): string {
+function conditionLines(
+  condition: Record<string, string> | undefined,
+  lookup: AutomationLookup,
+): string {
   const entries = Object.entries(condition ?? {}).filter(([, value]) => value !== "");
   if (entries.length === 0) return t("settings.automations.conditionNone");
   return entries
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, value]) => `${key}: ${value}`)
+    .map(([key, raw]) => {
+      const label = conditionLabel(key);
+      const { values, negated } = splitNegation(parseCommaList(raw));
+      if (values.length === 0) return `${label}: ${raw}`;
+      const formatted = values.map((v) => summarizeValue(key, v, lookup)).join(", ");
+      return negated
+        ? `${label}: ${t("settings.automations.condition.not")}: ${formatted}`
+        : `${label}: ${formatted}`;
+    })
     .join("\n");
 }
 
@@ -124,8 +207,8 @@ function compareRows(
   ]
     .filter(Boolean)
     .join(" · ");
-  const draftCond = conditionLines(draft.condition);
-  const latestCond = conditionLines(latest.condition);
+  const draftCond = conditionLines(draft.condition, lookup);
+  const latestCond = conditionLines(latest.condition, lookup);
   const draftActions =
     (draft.actions ?? []).map((act, i) => `${i + 1}. ${actionDetails(act, lookup)}`).join("\n\n") ||
     "—";
@@ -183,7 +266,11 @@ export function ConflictCompareDialog({
   onOpenChange,
   draft,
   latest,
+  loading = false,
+  error = null,
+  deleted = false,
   lookup,
+  onRetry,
   onKeep,
   onDiscard,
 }: {
@@ -191,7 +278,11 @@ export function ConflictCompareDialog({
   onOpenChange: (open: boolean) => void;
   draft: AutomationInput;
   latest: Automation | null;
+  loading?: boolean;
+  error?: unknown;
+  deleted?: boolean;
   lookup: AutomationLookup;
+  onRetry?: () => void;
   onKeep: () => void;
   onDiscard: () => void;
 }) {
@@ -205,46 +296,79 @@ export function ConflictCompareDialog({
       className="sm:max-w-3xl"
     >
       <DialogBody>
-        <div className="grid gap-3">
-          {rows.map((row) => {
-            const changed = row.draft !== row.latest;
-            return (
-              <div
-                key={row.key}
-                className={cn(
-                  "grid gap-2 rounded-lg border p-3",
-                  changed && "border-[var(--tag-amber)]/50 bg-[var(--tag-amber)]/5",
-                )}
-              >
-                <div className="flex items-center gap-2">
-                  <span className="font-medium text-xs">{row.label}</span>
-                  {changed && (
-                    <Badge variant="secondary">{t("settings.automations.changed")}</Badge>
+        {deleted ? (
+          <Alert className="border-[var(--tag-amber)]/50">
+            <AlertTriangle aria-hidden="true" className="text-[var(--tag-amber)]" />
+            <AlertDescription>{t("settings.automations.conflictDeleted")}</AlertDescription>
+          </Alert>
+        ) : latest ? (
+          <div className="grid gap-3">
+            {error != null && <FormError error={error} />}
+            {rows.map((row) => {
+              const changed = row.draft !== row.latest;
+              return (
+                <div
+                  key={row.key}
+                  className={cn(
+                    "grid gap-2 rounded-lg border p-3",
+                    changed && "border-[var(--tag-amber)]/50 bg-[var(--tag-amber)]/5",
                   )}
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-xs">{row.label}</span>
+                    {changed && (
+                      <Badge variant="secondary">{t("settings.automations.changed")}</Badge>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <CompareSide label={t("settings.automations.conflictDraft")}>
+                      {row.draft}
+                    </CompareSide>
+                    <CompareSide label={t("settings.automations.conflictLatest")}>
+                      {row.latest}
+                    </CompareSide>
+                  </div>
                 </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <CompareSide label={t("settings.automations.conflictDraft")}>
-                    {row.draft}
-                  </CompareSide>
-                  <CompareSide label={t("settings.automations.conflictLatest")}>
-                    {row.latest}
-                  </CompareSide>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        ) : loading ? (
+          <div
+            role="status"
+            className="flex items-center justify-center gap-2 py-8 text-muted-foreground text-sm"
+          >
+            <SpinnerIcon />
+            <span>{t("common.loading")}</span>
+          </div>
+        ) : error != null ? (
+          <ErrorState error={error} onRetry={onRetry} className="py-6" />
+        ) : null}
       </DialogBody>
       <DialogFooter className="flex-wrap">
         <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
           {t("common.close")}
         </Button>
-        <Button type="button" variant="outline" onClick={onKeep}>
-          {t("settings.automations.conflictKeep")}
-        </Button>
-        <Button type="button" variant="destructive" onClick={onDiscard}>
-          {t("settings.automations.reload")}
-        </Button>
+        {!deleted && (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              pending={loading}
+              disabled={!latest}
+              onClick={onKeep}
+            >
+              {t("settings.automations.conflictKeep")}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={!latest || loading}
+              onClick={onDiscard}
+            >
+              {t("settings.automations.reload")}
+            </Button>
+          </>
+        )}
       </DialogFooter>
     </Modal>
   );

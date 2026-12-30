@@ -1,8 +1,10 @@
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { Zap } from "lucide-react";
+import { useState } from "react";
 import { useAutomation } from "@/api/automations";
 import { ApiError } from "@/api/client";
 import { canWriteProject } from "@/api/projects";
+import type { Automation } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
@@ -68,6 +70,7 @@ export default function ProjectAutomationRoute() {
 
   return (
     <ExistingAutomation
+      key={automationId}
       automationId={automationId}
       readOnly={locked}
       initialTab={tab === "runs" ? "runs" : "edit"}
@@ -92,12 +95,19 @@ function ExistingAutomation({
 }) {
   const project = useProject();
   const query = useAutomation(project.id, automationId);
+  // Keep the last loaded rule once opened so a 403/404 cache clear never unmounts an active draft.
+  const [kept, setKept] = useState<Automation | undefined>(query.data);
+  if (query.data !== undefined && query.data !== kept) {
+    setKept(query.data);
+  }
+  const current = query.data ?? kept;
 
-  if (query.data !== undefined) {
+  if (current !== undefined) {
     return (
       <AutomationRulePage
-        key={query.data.id}
-        rule={query.data}
+        key={current.id}
+        rule={current}
+        remoteError={query.data === undefined && query.isError ? query.error : null}
         readOnly={readOnly}
         initialTab={initialTab}
       />

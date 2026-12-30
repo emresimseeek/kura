@@ -1,7 +1,13 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { createBrowserHistory } from "@tanstack/react-router";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { keys } from "@/api/keys";
+import { createQueryClient } from "@/api/query-client";
 import type { Automation, AutomationTrial } from "@/api/types";
+import { App } from "@/app";
+import { createAppRouter } from "@/router";
+import { watchSession } from "@/session";
 import {
   instance,
   makeAccount,
@@ -373,4 +379,439 @@ it("blocks readers from creating a new automation at /new", async () => {
   renderApp("/settings/w/acme/p/WEB/automations/new");
   expect(await screen.findByText("Cannot create automation")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Back to automations" })).toBeInTheDocument();
+});
+
+it("asks before leaving on browser Back with unsaved changes", async () => {
+  mockApi(baseRoutes());
+  // createMemoryHistory skips blockers on back(), so use browser history to exercise popstate.
+  const prevHref = window.location.href;
+  window.history.replaceState(null, "", "/settings/w/acme/p/WEB/automations");
+  vi.stubGlobal(
+    "WebSocket",
+    class {
+      close() {}
+    },
+  );
+  const history = createBrowserHistory();
+  const queryClient = createQueryClient();
+  queryClient.setDefaultOptions({ queries: { retry: false } });
+  const router = createAppRouter(queryClient, history);
+  watchSession(queryClient, router);
+  const view = render(<App router={router} queryClient={queryClient} />);
+  try {
+    await screen.findByText("Triage urgent bugs");
+    await userEvent.click(screen.getByRole("link", { name: "Triage urgent bugs" }));
+    const nameField = await screen.findByLabelText("Name");
+    await userEvent.type(nameField, " draft");
+
+    router.history.back();
+    const dialog = await screen.findByRole("alertdialog", { name: "Leave without saving?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations/rule-1");
+    expect(screen.getByLabelText("Name")).toHaveValue("Triage urgent bugs draft");
+
+    router.history.back();
+    const confirmLeave = await screen.findByRole("alertdialog", { name: "Leave without saving?" });
+    await userEvent.click(within(confirmLeave).getByRole("button", { name: "Leave" }));
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations"),
+    );
+  } finally {
+    view.unmount();
+    history.destroy();
+    window.history.replaceState(null, "", prevHref);
+  }
+});
+
+it("keeps the page and draft mounted if the automation is deleted and invalidated", async () => {
+  let deleted = false;
+  mockApi({
+    ...baseRoutes(),
+    "GET /projects/project-1/automations/rule-1": () =>
+      deleted ? problem(404, "not_found", "Not found") : sampleRule,
+  });
+
+  const { queryClient } = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.type(nameField, " kept draft");
+
+  deleted = true;
+  await act(async () => {
+    await queryClient.invalidateQueries({ queryKey: keys.project("project-1") });
+  });
+
+  expect(
+    await screen.findByText(
+      "This automation was deleted while you were editing. Your draft is still here.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.getByLabelText("Name")).toHaveValue("Triage urgent bugs kept draft");
+  expect(screen.queryByRole("heading", { name: "Automation not found" })).not.toBeInTheDocument();
+});
+
+it("keeps text typed while an update save is in flight and leaves it unsaved", async () => {
+  let resolveSave!: (value: Automation) => void;
+  let patchCount = 0;
+  const calls = mockApi({
+    ...baseRoutes(),
+    "PATCH /projects/project-1/automations/rule-1": (req: ApiCall) => {
+      patchCount += 1;
+      const body = req.body as { name: string; revision: number };
+      if (patchCount === 1) {
+        return new Promise<Automation>((resolve) => {
+          resolveSave = resolve;
+        });
+      }
+      return { ...sampleRule, name: body.name, revision: body.revision + 1 };
+    },
+  });
+
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.clear(nameField);
+  await userEvent.type(nameField, "First");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(1));
+
+  await userEvent.type(nameField, " plus");
+  await act(async () => {
+    resolveSave({ ...sampleRule, name: "First", revision: 2 });
+  });
+
+  expect(await screen.findByText("Automation saved")).toBeInTheDocument();
+  expect(screen.getByLabelText("Name")).toHaveValue("First plus");
+
+  const unload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(unload);
+  expect(unload.defaultPrevented).toBe(true);
+
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(2));
+  expect(calls.filter((c) => c.method === "PATCH")[1]?.body).toMatchObject({
+    name: "First plus",
+    revision: 2,
+  });
+});
+
+it("keeps text typed while creating a new automation and saves it as an update", async () => {
+  let resolveCreate!: (value: Automation) => void;
+  const calls = mockApi({
+    ...baseRoutes(),
+    "POST /projects/project-1/automations": () =>
+      new Promise<Automation>((resolve) => {
+        resolveCreate = resolve;
+      }),
+    "PATCH /projects/project-1/automations/rule-new": (req: ApiCall) => {
+      const body = req.body as { name: string; revision: number };
+      return { ...sampleRule, id: "rule-new", name: body.name, revision: body.revision + 1 };
+    },
+    "GET /projects/project-1/automations/rule-new": {
+      ...sampleRule,
+      id: "rule-new",
+      name: "Created later",
+      revision: 2,
+    },
+    "GET /projects/project-1/automations/rule-new/runs": [],
+  });
+
+  const { router } = renderApp("/settings/w/acme/p/WEB/automations/new");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.type(nameField, "Created");
+  await userEvent.type(screen.getByLabelText("Comment text"), "Hello");
+  await userEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(1));
+
+  await userEvent.type(nameField, " later");
+  await act(async () => {
+    resolveCreate({
+      ...sampleRule,
+      id: "rule-new",
+      name: "Created",
+      actions: [{ do: "comment", text: "Hello" }],
+      revision: 1,
+    });
+  });
+
+  expect(await screen.findByText("Automation created")).toBeInTheDocument();
+  expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations/new");
+  expect(screen.getByLabelText("Name")).toHaveValue("Created later");
+
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(1));
+  expect(calls.filter((c) => c.method === "PATCH")[0]?.body).toMatchObject({
+    name: "Created later",
+    revision: 1,
+  });
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations/rule-new"),
+  );
+});
+
+it("adopts newer server data when clean and keeps the draft when dirty", async () => {
+  let currentServer: Automation = sampleRule;
+  mockApi({
+    ...baseRoutes(),
+    "GET /projects/project-1/automations/rule-1": () => currentServer,
+  });
+
+  const { queryClient } = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  expect(await screen.findByLabelText("Name")).toHaveValue("Triage urgent bugs");
+
+  // While clean, both form fields and side-column facts adopt the newer server state.
+  currentServer = {
+    ...sampleRule,
+    name: "Server renamed",
+    failures: 2,
+    off_reason: "Stopped by limit",
+    revision: 2,
+  };
+  await act(async () => {
+    await queryClient.invalidateQueries({ queryKey: keys.automation("project-1", "rule-1") });
+  });
+  await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue("Server renamed"));
+  expect(screen.getByText("2 failures in a row")).toBeInTheDocument();
+  expect(screen.getByText("Stopped by limit")).toBeInTheDocument();
+
+  // While dirty, the draft stays intact while side-column facts still update.
+  await userEvent.type(screen.getByLabelText("Name"), " local");
+  currentServer = {
+    ...currentServer,
+    name: "Server third",
+    failures: 4,
+    off_reason: "Disabled after failures",
+    revision: 3,
+  };
+  await act(async () => {
+    await queryClient.invalidateQueries({ queryKey: keys.automation("project-1", "rule-1") });
+  });
+  await waitFor(() => expect(screen.getByText("4 failures in a row")).toBeInTheDocument());
+  expect(screen.getByText("Disabled after failures")).toBeInTheDocument();
+  expect(screen.getByLabelText("Name")).toHaveValue("Server renamed local");
+});
+
+it("remounts From and To text fields for custom field triggers on reload and discard", async () => {
+  const initialCustom: Automation = {
+    ...sampleRule,
+    trigger: { on: "issue.changed", field: "field:f1", from: ["alpha"], to: ["beta"] },
+    actions: [{ do: "comment", text: "Hello" }],
+  };
+  const updatedCustom: Automation = {
+    ...initialCustom,
+    trigger: { on: "issue.changed", field: "field:f1", from: ["server-a"], to: ["server-b"] },
+    revision: 2,
+  };
+  let currentServer = initialCustom;
+  mockApi({
+    ...baseRoutes(),
+    "GET /projects/project-1/automations": [initialCustom],
+    "GET /projects/project-1/automations/rule-1": () => currentServer,
+    "PATCH /projects/project-1/automations/rule-1": () => {
+      currentServer = updatedCustom;
+      return problem(409, "stale", "Someone else changed this");
+    },
+  });
+
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const fromField = await screen.findByLabelText("From");
+  const toField = screen.getByLabelText("To");
+  await userEvent.clear(fromField);
+  await userEvent.type(fromField, "discard-a");
+  await userEvent.clear(toField);
+  await userEvent.type(toField, "discard-b");
+
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByRole("button", { name: "Reload and discard" });
+  await userEvent.click(screen.getByRole("button", { name: "Reload and discard" }));
+  const confirm = await screen.findByRole("alertdialog", { name: "Discard your changes?" });
+  await userEvent.click(within(confirm).getByRole("button", { name: "Reload and discard" }));
+
+  await waitFor(() => expect(screen.getByLabelText("From")).toHaveValue("server-a"));
+  expect(screen.getByLabelText("To")).toHaveValue("server-b");
+});
+
+it("switches to Edit and reports validity when Create is clicked on Trial with an invalid field", async () => {
+  mockApi(baseRoutes());
+  renderApp("/settings/w/acme/p/WEB/automations/new");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.type(nameField, "Missing comment");
+
+  const form = document.getElementById("automation-rule-form") as HTMLFormElement;
+  const reportSpy = vi.spyOn(form, "reportValidity");
+
+  await userEvent.click(screen.getAllByRole("button", { name: "Try" })[0] as HTMLElement);
+  expect(screen.getByRole("tab", { name: /Trial/ })).toHaveAttribute("aria-selected", "true");
+
+  await userEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() =>
+    expect(screen.getByRole("tab", { name: "Edit" })).toHaveAttribute("aria-selected", "true"),
+  );
+  expect(reportSpy).toHaveBeenCalled();
+});
+
+it("compares create_issue status differences and shows condition names instead of raw IDs", async () => {
+  const detail = makeProjectDetail();
+  const statusA = detail.statuses[0];
+  const statusB = detail.statuses[1];
+  const baseCreate: Automation = {
+    ...sampleRule,
+    condition: { status_id: statusA?.id ?? "s1" },
+    actions: [{ do: "create_issue", title: "Follow up", status_id: statusA?.id ?? "s1" }],
+  };
+  const remoteCreate: Automation = {
+    ...baseCreate,
+    condition: { status_id: statusB?.id ?? "s2" },
+    actions: [{ do: "create_issue", title: "Follow up", status_id: statusB?.id ?? "s2" }],
+    revision: 2,
+  };
+  let currentServer = baseCreate;
+  mockApi({
+    ...baseRoutes({
+      "GET /projects/project-1": detail,
+      "GET /projects/project-1/automations": [baseCreate],
+      "GET /projects/project-1/automations/rule-1": () => currentServer,
+      "PATCH /projects/project-1/automations/rule-1": () => {
+        currentServer = remoteCreate;
+        return problem(409, "stale", "Someone else changed this");
+      },
+    }),
+  });
+
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByLabelText("Name");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByRole("button", { name: "Compare with latest" });
+  await userEvent.click(screen.getByRole("button", { name: "Compare with latest" }));
+
+  const compare = await screen.findByRole("dialog", { name: "Compare with latest" });
+  expect(within(compare).getAllByText("Changed")).toHaveLength(2);
+  expect(within(compare).getByText(`Status: ${statusA?.name}`)).toBeInTheDocument();
+  expect(within(compare).getByText(`Status: ${statusB?.name}`)).toBeInTheDocument();
+  expect(
+    within(compare).getByText(new RegExp(`Create "Follow up"[\\s\\S]*Status: ${statusA?.name}`)),
+  ).toBeInTheDocument();
+  expect(
+    within(compare).getByText(new RegExp(`Create "Follow up"[\\s\\S]*Status: ${statusB?.name}`)),
+  ).toBeInTheDocument();
+  expect(within(compare).queryByText(/status_id:/)).not.toBeInTheDocument();
+});
+
+it("shows loading, error retry, and deleted states inside the compare dialog", async () => {
+  let getCount = 0;
+  let releaseSecond!: () => void;
+  const secondGate = new Promise<void>((resolve) => {
+    releaseSecond = resolve;
+  });
+  mockApi({
+    ...baseRoutes(),
+    "GET /projects/project-1/automations/rule-1": async () => {
+      getCount += 1;
+      if (getCount === 1) return sampleRule;
+      if (getCount === 2) return problem(500, "internal", "Server error");
+      if (getCount === 3) {
+        await secondGate;
+        return problem(500, "internal", "Still down");
+      }
+      return problem(404, "not_found", "Not found");
+    },
+    "PATCH /projects/project-1/automations/rule-1": () =>
+      problem(409, "stale", "Someone else changed this"),
+  });
+
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByLabelText("Name");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText(/Server error|unexpected error/i);
+
+  await userEvent.click(screen.getByRole("button", { name: "Compare with latest" }));
+  const dialog = await screen.findByRole("dialog", { name: "Compare with latest" });
+  expect(await within(dialog).findByRole("status")).toBeInTheDocument();
+
+  releaseSecond();
+  expect(await within(dialog).findByRole("alert")).toBeInTheDocument();
+
+  await userEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+  expect(
+    await within(dialog).findByText(
+      "This automation was deleted while you were editing. Your draft is still here.",
+    ),
+  ).toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: "Keep my draft" })).not.toBeInTheDocument();
+  expect(
+    within(dialog).queryByRole("button", { name: "Reload and discard" }),
+  ).not.toBeInTheDocument();
+});
+
+it("keeps asking to leave and warns about unsaved changes when write access is revoked mid-edit", async () => {
+  let access: "manage" | "read" = "manage";
+  mockApi({
+    ...baseRoutes(),
+    "GET /workspaces/workspace-1/projects": () => [makeProject({ access })],
+    "GET /projects/project-1": () => makeProjectDetail({ access }),
+  });
+
+  const { router, queryClient } = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.type(nameField, " unsaved");
+
+  access = "read";
+  await act(async () => {
+    await queryClient.invalidateQueries({ queryKey: keys.project("project-1") });
+    await queryClient.invalidateQueries({ queryKey: keys.projects("workspace-1") });
+  });
+
+  expect(
+    await screen.findByText(
+      "Your unsaved changes are still shown below. You can no longer save changes to this automation.",
+    ),
+  ).toBeInTheDocument();
+  expect(
+    within(screen.getByRole("main")).getByText("Triage urgent bugs unsaved"),
+  ).toBeInTheDocument();
+
+  await userEvent.click(
+    within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", {
+      name: "Automations",
+    }),
+  );
+  const dialog = await screen.findByRole("alertdialog", { name: "Leave without saving?" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations/rule-1");
+});
+
+it("opens folded If on deleted custom field errors and folded start_agent actions when two agents start", async () => {
+  const customRule: Automation = {
+    ...sampleRule,
+    condition: { "field.f1": "old" },
+    actions: [
+      { do: "start_agent", agent_id: "assignee" },
+      { do: "start_agent", agent_id: "assignee" },
+    ],
+  };
+  let patchCount = 0;
+  mockApi({
+    ...baseRoutes({
+      "GET /projects/project-1/automations": [customRule],
+      "GET /projects/project-1/automations/rule-1": customRule,
+      "PATCH /projects/project-1/automations/rule-1": () => {
+        patchCount += 1;
+        return patchCount === 1
+          ? problem(422, "invalid", '"f1" is no custom field of this project')
+          : problem(422, "invalid", "A rule starts at most one agent");
+      },
+    }),
+  });
+
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByLabelText("Name");
+
+  // Fold If manually, then save -> deleted custom field error re-opens If.
+  await userEvent.click(screen.getByRole("button", { name: /If.*1 active/ }));
+  expect(screen.queryByText("field.f1: old")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("field.f1: old")).toBeInTheDocument();
+
+  // Both start_agent actions start folded; error opens both of them.
+  expect(screen.queryAllByLabelText("Agent")).toHaveLength(0);
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(screen.getAllByLabelText("Agent")).toHaveLength(2));
 });

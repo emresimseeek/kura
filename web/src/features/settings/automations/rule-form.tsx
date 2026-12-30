@@ -15,7 +15,16 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import {
   useCreateAutomation,
@@ -50,6 +59,7 @@ import { LabelBadge } from "@/components/label-badge";
 import { Column, ScrollArea, SplitPage, ViewLine } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { TextAreaField, TextField } from "@/components/text-field";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
@@ -396,11 +406,13 @@ function countConditions(
 }
 
 export function AutomationRulePage({
-  rule: initialRule,
+  rule: incomingRule,
+  remoteError = null,
   readOnly = false,
   initialTab = "edit",
 }: {
   rule: Automation | null;
+  remoteError?: unknown;
   readOnly?: boolean;
   initialTab?: AutomationTab;
 }) {
@@ -437,16 +449,17 @@ export function AutomationRulePage({
   );
 
   const nextUidRef = useRef(0);
-  const makeUid = () => {
+  const makeUid = useCallback(() => {
     nextUidRef.current += 1;
     return `act-${nextUidRef.current}`;
-  };
+  }, []);
 
-  const [rule, setRule] = useState<Automation | null>(initialRule);
-  const [baseRevision, setBaseRevision] = useState<number | undefined>(initialRule?.revision);
+  const [localRule, setLocalRule] = useState<Automation | null>(incomingRule);
+  const [baseRevision, setBaseRevision] = useState<number | undefined>(incomingRule?.revision);
+  const [draftEpoch, setDraftEpoch] = useState(0);
   const initialDraftRef = useRef<ReturnType<typeof draftFromRule> | null>(null);
   if (initialDraftRef.current === null) {
-    initialDraftRef.current = draftFromRule(initialRule, makeUid);
+    initialDraftRef.current = draftFromRule(incomingRule, makeUid);
   }
   const initialDraft = initialDraftRef.current;
 
@@ -462,8 +475,15 @@ export function AutomationRulePage({
   const [maxPerHour, setMaxPerHour] = useState(initialDraft.maxPerHour);
   const [baseline, setBaseline] = useState(() => snapshotState(initialDraft));
 
+  // Side-column facts always read from the newest known server version, even while editing.
+  const rule =
+    incomingRule &&
+    (!localRule || incomingRule.id !== localRule.id || incomingRule.revision >= localRule.revision)
+      ? incomingRule
+      : localRule;
+
   const [tab, setTabState] = useState<AutomationTab>(() =>
-    initialTab === "runs" && initialRule ? "runs" : "edit",
+    initialTab === "runs" && incomingRule ? "runs" : "edit",
   );
   const [ifOpen, setIfOpen] = useState(
     () => countConditions(initialDraft.knownCond, initialDraft.otherCond) > 0,
@@ -485,6 +505,11 @@ export function AutomationRulePage({
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const trialRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const pendingReportValidityRef = useRef(false);
+  const onNewRouteRef = useRef(incomingRule === null);
+  const savingRef = useRef(false);
+  const editVersionRef = useRef(0);
   const allowLeaveRef = useRef(false);
 
   const currentSnapshot = useMemo(
@@ -501,9 +526,20 @@ export function AutomationRulePage({
       }),
     [name, enabled, trigger, knownCond, otherCond, actions, afterRules, maxPerHour],
   );
-  const dirty = !readOnly && currentSnapshot !== baseline;
+  const currentSnapshotRef = useRef(currentSnapshot);
+  currentSnapshotRef.current = currentSnapshot;
+  // Keep dirty true even if readOnly flips on while the user has unsaved edits.
+  const dirty = currentSnapshot !== baseline;
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
+  const baselineRef = useRef(baseline);
+  baselineRef.current = baseline;
+  const localRuleRef = useRef(localRule);
+  localRuleRef.current = localRule;
+  const baseRevisionRef = useRef(baseRevision);
+  baseRevisionRef.current = baseRevision;
+  const conflictRef = useRef(conflict);
+  conflictRef.current = conflict;
 
   useUnsaved(dirty);
 
@@ -527,12 +563,85 @@ export function AutomationRulePage({
     return () => observer.disconnect();
   }, []);
 
+  // Report native validity only after switching back to Edit so the invalid field is visible.
+  useEffect(() => {
+    if (tab === "edit" && pendingReportValidityRef.current) {
+      pendingReportValidityRef.current = false;
+      formRef.current?.reportValidity();
+    }
+  }, [tab]);
+
+  const applyDraft = useCallback(
+    (
+      nextDraft: ReturnType<typeof draftFromRule>,
+      nextSnapshot: string,
+      options: { keepFolds: boolean },
+    ) => {
+      setName(nextDraft.name);
+      setEnabled(nextDraft.enabled);
+      setTrigger(nextDraft.trigger);
+      setKnownCond(nextDraft.knownCond);
+      setOtherCond(nextDraft.otherCond);
+      if (options.keepFolds) {
+        setActions((prev) =>
+          prev.length === nextDraft.actions.length
+            ? nextDraft.actions.map((entry, idx) => ({
+                uid: prev[idx]?.uid ?? entry.uid,
+                action: entry.action,
+              }))
+            : nextDraft.actions,
+        );
+        if (countConditions(nextDraft.knownCond, nextDraft.otherCond) > 0) setIfOpen(true);
+        if (nextDraft.afterRules || nextDraft.maxPerHour !== String(defaultMaxPerHour)) {
+          setAdvancedOpen(true);
+        }
+        if (nextDraft.actions.length === 1 && nextDraft.actions[0]) {
+          const singleUid = nextDraft.actions[0].uid;
+          setOpenActionIds((prev) => (prev.size === 0 ? new Set([singleUid]) : prev));
+        }
+      } else {
+        setActions(nextDraft.actions);
+        setIfOpen(countConditions(nextDraft.knownCond, nextDraft.otherCond) > 0);
+        setOpenActionIds(
+          nextDraft.actions.length === 1 && nextDraft.actions[0]
+            ? new Set([nextDraft.actions[0].uid])
+            : new Set(),
+        );
+        setAdvancedOpen(nextDraft.afterRules || nextDraft.maxPerHour !== String(defaultMaxPerHour));
+      }
+      setAfterRules(nextDraft.afterRules);
+      setMaxPerHour(nextDraft.maxPerHour);
+      setBaseline(nextSnapshot);
+      setDraftEpoch((n) => n + 1);
+    },
+    [],
+  );
+
+  // Adopt newer server data automatically when the form has no unsaved changes.
+  useEffect(() => {
+    if (!incomingRule || savingRef.current || dirtyRef.current || conflictRef.current) return;
+    const currentLocal = localRuleRef.current;
+    const currentBaseRev = baseRevisionRef.current ?? 0;
+    if (currentLocal && incomingRule.revision < currentBaseRev) return;
+    if (currentLocal && incomingRule === currentLocal) return;
+    const nextDraft = draftFromRule(incomingRule, makeUid);
+    const nextSnapshot = snapshotState(nextDraft);
+    const draftChanged = nextSnapshot !== baselineRef.current;
+    setLocalRule(incomingRule);
+    if (incomingRule.revision !== baseRevisionRef.current) {
+      setBaseRevision(incomingRule.revision);
+    }
+    if (draftChanged) {
+      applyDraft(nextDraft, nextSnapshot, { keepFolds: true });
+    }
+  }, [incomingRule, makeUid, applyDraft]);
+
   const isWide = () => (scrollRef.current?.clientWidth ?? 0) >= wideWidth;
 
   const setTab = (next: AutomationTab) => {
     const target: AutomationTab = next === "runs" && !rule ? "edit" : next;
     setTabState(target);
-    if (rule) {
+    if (rule && !onNewRouteRef.current) {
       void navigate({
         to: "/settings/w/$slug/p/$projectKey/automations/$automationId",
         params: { slug: workspace.slug, projectKey: project.key, automationId: rule.id },
@@ -646,19 +755,12 @@ export function AutomationRulePage({
       revision: revisionOverride ?? baseRevision,
     });
 
-  const applySavedRule = (saved: Automation) => {
+  const applySavedRule = (saved: Automation, options: { keepFolds: boolean }) => {
     const nextDraft = draftFromRule(saved, makeUid);
-    setRule(saved);
+    const nextSnapshot = snapshotState(nextDraft);
+    setLocalRule(saved);
     setBaseRevision(saved.revision);
-    setName(nextDraft.name);
-    setEnabled(nextDraft.enabled);
-    setTrigger(nextDraft.trigger);
-    setKnownCond(nextDraft.knownCond);
-    setOtherCond(nextDraft.otherCond);
-    setActions(nextDraft.actions);
-    setAfterRules(nextDraft.afterRules);
-    setMaxPerHour(nextDraft.maxPerHour);
-    setBaseline(snapshotState(nextDraft));
+    applyDraft(nextDraft, nextSnapshot, options);
     setConflict(null);
     return nextDraft;
   };
@@ -681,8 +783,30 @@ export function AutomationRulePage({
         targetId = `automation-action-${entry.uid}`;
       }
     }
+    if (/starts at most one agent/i.test(detail)) {
+      const agentIds = new Set(agents.map((a) => a.id));
+      const matching = actions.filter(
+        (entry) =>
+          entry.action.do === "start_agent" ||
+          (entry.action.do === "create_issue" &&
+            entry.action.assignee_id !== undefined &&
+            agentIds.has(entry.action.assignee_id)),
+      );
+      if (matching.length > 0) {
+        setOpenActionIds((prev) => {
+          const next = new Set(prev);
+          for (const entry of matching) next.add(entry.uid);
+          return next;
+        });
+        targetId ??= `automation-action-${matching[0]?.uid}`;
+      }
+    }
+    const hasCustomFieldCondition = otherCond.some(([k]) =>
+      /^(field|field_from|field_to|field_empty)\./.test(k),
+    );
     if (
       /condition|release has no issue/i.test(detail) ||
+      (hasCustomFieldCondition && /is no (custom )?field of this project/i.test(detail)) ||
       (trigger.on === "schedule" && /no issue to act on/i.test(detail))
     ) {
       setIfOpen(true);
@@ -726,25 +850,77 @@ export function AutomationRulePage({
     }
   };
 
+  const handleSaveClick = (event: MouseEvent<HTMLButtonElement>) => {
+    const form = formRef.current;
+    const formHidden = tab === "runs" || (tab === "trial" && !isWide());
+    if (formHidden && form && !form.checkValidity()) {
+      event.preventDefault();
+      pendingReportValidityRef.current = true;
+      setTabState("edit");
+      if (rule && !onNewRouteRef.current) {
+        void navigate({
+          to: "/settings/w/$slug/p/$projectKey/automations/$automationId",
+          params: { slug: workspace.slug, projectKey: project.key, automationId: rule.id },
+          search: {},
+          replace: true,
+        });
+      }
+    }
+  };
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (readOnly) return;
     setConflict(null);
+    const sentVersion = editVersionRef.current;
+    const sentSnapshot = currentSnapshotRef.current;
     const payload = buildPayload();
+    savingRef.current = true;
     try {
       if (rule) {
         const saved = await update.mutateAsync({ id: rule.id, input: payload });
-        applySavedRule(saved);
-        toast.success(t("settings.automations.saved"));
+        const changedWhileSaving =
+          editVersionRef.current !== sentVersion || currentSnapshotRef.current !== sentSnapshot;
+        if (changedWhileSaving) {
+          // Keep text typed while the save was in flight; only advance revision and baseline.
+          setLocalRule(saved);
+          setBaseRevision(saved.revision);
+          setBaseline(snapshotState(draftFromRule(saved, makeUid)));
+          setConflict(null);
+          toast.success(t("settings.automations.saved"));
+        } else {
+          applySavedRule(saved, { keepFolds: true });
+          toast.success(t("settings.automations.saved"));
+          if (onNewRouteRef.current) {
+            allowLeaveRef.current = true;
+            await navigate({
+              to: "/settings/w/$slug/p/$projectKey/automations/$automationId",
+              params: { slug: workspace.slug, projectKey: project.key, automationId: saved.id },
+              replace: true,
+            });
+          }
+        }
       } else {
         const created = await create.mutateAsync(payload);
-        allowLeaveRef.current = true;
-        toast.success(t("settings.automations.created"));
-        await navigate({
-          to: "/settings/w/$slug/p/$projectKey/automations/$automationId",
-          params: { slug: workspace.slug, projectKey: project.key, automationId: created.id },
-          replace: true,
-        });
+        const changedWhileSaving =
+          editVersionRef.current !== sentVersion || currentSnapshotRef.current !== sentSnapshot;
+        if (changedWhileSaving) {
+          // Stay mounted with the created rule as baseline so follow-up input is kept and saved as an update.
+          queryClient.setQueryData(keys.automation(project.id, created.id), created);
+          setLocalRule(created);
+          setBaseRevision(created.revision);
+          setBaseline(snapshotState(draftFromRule(created, makeUid)));
+          setConflict(null);
+          toast.success(t("settings.automations.created"));
+        } else {
+          allowLeaveRef.current = true;
+          toast.success(t("settings.automations.created"));
+          await navigate({
+            to: "/settings/w/$slug/p/$projectKey/automations/$automationId",
+            params: { slug: workspace.slug, projectKey: project.key, automationId: created.id },
+            replace: true,
+          });
+        }
       }
     } catch (err) {
       if (err instanceof ApiError && err.code === "stale") {
@@ -760,6 +936,8 @@ export function AutomationRulePage({
         return;
       }
       revealError(err, true);
+    } finally {
+      savingRef.current = false;
     }
   };
 
@@ -792,8 +970,9 @@ export function AutomationRulePage({
     const fresh = conflict?.latest ?? (await fetchLatest());
     if (!fresh) return;
     queryClient.setQueryData(keys.automation(project.id, fresh.id), fresh);
-    setRule(fresh);
+    setLocalRule(fresh);
     setBaseRevision(fresh.revision);
+    setBaseline(snapshotState(draftFromRule(fresh, makeUid)));
     setConflict(null);
     update.reset();
     toast.info(t("settings.automations.conflictKept"));
@@ -802,23 +981,19 @@ export function AutomationRulePage({
   const handleCompare = async () => {
     if (!conflict) return;
     setConflict({ ...conflict, comparing: true });
-    if (!conflict.latest) {
+    if (!conflict.latest && !conflict.loading) {
       await fetchLatest();
     }
   };
 
   const handleReloadConfirmed = async () => {
     const fresh = conflict?.latest ?? (await fetchLatest());
-    if (!fresh) return;
+    if (!fresh) {
+      setConfirmDiscard(false);
+      return;
+    }
     queryClient.setQueryData(keys.automation(project.id, fresh.id), fresh);
-    const nextDraft = applySavedRule(fresh);
-    setIfOpen(countConditions(nextDraft.knownCond, nextDraft.otherCond) > 0);
-    setOpenActionIds(
-      nextDraft.actions.length === 1 && nextDraft.actions[0]
-        ? new Set([nextDraft.actions[0].uid])
-        : new Set(),
-    );
-    setAdvancedOpen(nextDraft.afterRules || nextDraft.maxPerHour !== String(defaultMaxPerHour));
+    applySavedRule(fresh, { keepFolds: false });
     update.reset();
     setConfirmDiscard(false);
   };
@@ -974,6 +1149,8 @@ export function AutomationRulePage({
     </Link>
   );
 
+  const remotelyDeleted = remoteError instanceof ApiError && remoteError.code === "not_found";
+
   const pageTitle = rule ? rule.name : t("settings.automations.add");
 
   return (
@@ -1011,6 +1188,7 @@ export function AutomationRulePage({
               size="sm"
               pending={saving}
               disabled={!name.trim() || actions.length === 0}
+              onClick={handleSaveClick}
             >
               {rule ? t("settings.automations.save") : t("settings.automations.create")}
             </Button>
@@ -1207,8 +1385,12 @@ export function AutomationRulePage({
             }
           >
             <form
+              ref={formRef}
               id="automation-rule-form"
               onSubmit={(e) => void handleSubmit(e)}
+              onChangeCapture={() => {
+                editVersionRef.current += 1;
+              }}
               className="grid min-w-0 grid-cols-1 gap-5"
             >
               {readOnly && (
@@ -1217,6 +1399,28 @@ export function AutomationRulePage({
                     ? t("settings.automations.archived")
                     : t("settings.automations.readOnly")}
                 </p>
+              )}
+
+              {readOnly && dirty && (
+                <Alert className="border-[var(--tag-amber)]/50">
+                  <AlertTriangle aria-hidden="true" className="text-[var(--tag-amber)]" />
+                  <AlertDescription>{t("settings.automations.readOnlyUnsaved")}</AlertDescription>
+                </Alert>
+              )}
+
+              {remotelyDeleted && !conflict?.deleted && (
+                <Alert className="border-[var(--tag-amber)]/50">
+                  <AlertTriangle aria-hidden="true" className="text-[var(--tag-amber)]" />
+                  <AlertDescription>
+                    {dirty
+                      ? t("settings.automations.conflictDeleted")
+                      : t("settings.automations.goneHint")}
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {remoteError != null && !remotelyDeleted && !conflict && (
+                <FormError error={remoteError} />
               )}
 
               {conflict && (
@@ -1384,7 +1588,7 @@ export function AutomationRulePage({
                             ) : (
                               <>
                                 <ValuesField
-                                  key={`from:${trigger.field}`}
+                                  key={`from:${draftEpoch}:${trigger.field}`}
                                   label={t("settings.automations.from")}
                                   values={trigger.from ?? []}
                                   onChange={(from) =>
@@ -1395,7 +1599,7 @@ export function AutomationRulePage({
                                   }
                                 />
                                 <ValuesField
-                                  key={`to:${trigger.field}`}
+                                  key={`to:${draftEpoch}:${trigger.field}`}
                                   label={t("settings.automations.to")}
                                   values={trigger.to ?? []}
                                   onChange={(to) =>
@@ -1843,7 +2047,11 @@ export function AutomationRulePage({
         onOpenChange={(open) => setConflict((prev) => (prev ? { ...prev, comparing: open } : null))}
         draft={draftPayload}
         latest={conflict?.latest ?? null}
+        loading={Boolean(conflict?.loading)}
+        error={conflict?.error ?? null}
+        deleted={Boolean(conflict?.deleted)}
         lookup={lookup}
+        onRetry={() => void fetchLatest()}
         onKeep={() => void handleKeepDraft()}
         onDiscard={() => {
           setConflict((prev) => (prev ? { ...prev, comparing: false } : null));
