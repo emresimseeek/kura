@@ -20,6 +20,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -33,9 +34,10 @@ import {
   useUpdateAutomation,
 } from "@/api/automations";
 import { ApiError, api } from "@/api/client";
+import { useIssue } from "@/api/issues";
 import { keys } from "@/api/keys";
 import { useLabels } from "@/api/labels";
-import { useFindUser, useMembers } from "@/api/members";
+import { useFindUser, useMembers, useWorkspaceAgents } from "@/api/members";
 import { useReleases, useSprints } from "@/api/planning";
 import type {
   Automation,
@@ -46,8 +48,10 @@ import type {
   AutomationTrigger,
   AutomationTriggerBy,
   AutomationTriggerOn,
+  CustomField,
   IssueLinkKind,
   Label,
+  MemberUser,
   Priority,
 } from "@/api/types";
 import { Choice } from "@/components/choice";
@@ -76,10 +80,11 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { UserPicker } from "@/components/user-picker";
-import { IssuePicker } from "@/features/issues";
+import { MultiUserPicker, UserPicker } from "@/components/user-picker";
+import { type IssueChoice, IssuePicker } from "@/features/issues";
 import { RepeatPicker, repeatText } from "@/features/issues/detail/repeat";
 import {
+  agentStates,
   categories,
   priorities,
   splitNegation,
@@ -89,8 +94,8 @@ import { useProject, useWorkspace } from "@/features/shell";
 import { t, translateDetail } from "@/i18n";
 import { useUnsaved } from "@/lib/drafts";
 import { errorMessage, markErrorShown } from "@/lib/errors";
-import { formatDateTime, formatRelative } from "@/lib/format";
-import { personName } from "@/lib/person";
+import { formatDateTime, formatDay, formatNumber, formatRelative } from "@/lib/format";
+import { isProgramAgent, personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { CheckRow, SelectField, SwitchRow } from "../components/form";
 import { SettingsPage } from "../settings-page";
@@ -230,6 +235,188 @@ interface RemovedAction {
   entry: ActionEntry;
   index: number;
   wasOpen: boolean;
+}
+
+interface RemovedCondition {
+  key: string;
+  value: string;
+  index: number;
+}
+
+const hourOptions: readonly PickerOption[] = Array.from({ length: 24 }, (_, hour) => {
+  const value = String(hour).padStart(2, "0");
+  return { value, label: value };
+});
+
+const minuteOptions: readonly PickerOption[] = Array.from({ length: 60 }, (_, minute) => {
+  const value = String(minute).padStart(2, "0");
+  return { value, label: value };
+});
+
+const isoDayPattern = /^\d{4}-\d{2}-\d{2}$/;
+const plainDecimalPattern = /^-?\d+(?:[.,]\d+)?$/;
+const ambiguousThousandsPattern = /^-?[1-9]\d{0,2}[.,]\d{3}$/;
+const agentStateSet = new Set<string>(agentStates);
+
+type DecimalParseResult =
+  | { ok: true; value: string }
+  | { ok: false; reason: "invalid" | "ambiguous" };
+
+function parsePlainDecimal(raw: string): DecimalParseResult {
+  const trimmed = raw.trim();
+  if (!trimmed || !plainDecimalPattern.test(trimmed)) {
+    return { ok: false, reason: "invalid" };
+  }
+  if (ambiguousThousandsPattern.test(trimmed)) {
+    return { ok: false, reason: "ambiguous" };
+  }
+  const parsed = Number(trimmed.replace(",", "."));
+  if (!Number.isFinite(parsed)) {
+    return { ok: false, reason: "invalid" };
+  }
+  return { ok: true, value: String(parsed === 0 ? 0 : parsed) };
+}
+
+function mergePendingNumber(
+  values: readonly string[] | undefined,
+  draft: string,
+): string[] | undefined {
+  const base = values ? [...values] : [];
+  const trimmed = draft.trim();
+  if (!trimmed) return base.length > 0 ? base : undefined;
+  const parsed = parsePlainDecimal(trimmed);
+  if (parsed.ok && !base.includes(parsed.value)) base.push(parsed.value);
+  return base.length > 0 ? base : undefined;
+}
+
+function decimalErrorText(reason: "invalid" | "ambiguous"): string {
+  return t(
+    reason === "ambiguous"
+      ? "settings.automations.value.numberAmbiguous"
+      : "settings.automations.value.numberInvalid",
+  );
+}
+
+function describeStoredConditionKey(
+  key: string,
+  fields: readonly CustomField[],
+): {
+  label: string;
+  isUnknown: boolean;
+  prefix: "field" | "field_from" | "field_to" | "field_empty" | "standard" | "unknown";
+  customField?: CustomField;
+} {
+  const dot = key.indexOf(".");
+  if (dot > 0) {
+    const prefix = key.slice(0, dot);
+    const id = key.slice(dot + 1);
+    if (
+      prefix === "field" ||
+      prefix === "field_from" ||
+      prefix === "field_to" ||
+      prefix === "field_empty"
+    ) {
+      const customField = fields.find((f) => f.id === id);
+      if (customField) {
+        if (prefix === "field_from") {
+          const bound =
+            customField.type === "number" ? t("issues.filter.atLeast") : t("issues.filter.from");
+          return {
+            label: `${customField.name} (${bound})`,
+            isUnknown: false,
+            prefix,
+            customField,
+          };
+        }
+        if (prefix === "field_to") {
+          const bound =
+            customField.type === "number" ? t("issues.filter.atMost") : t("issues.filter.to");
+          return {
+            label: `${customField.name} (${bound})`,
+            isUnknown: false,
+            prefix,
+            customField,
+          };
+        }
+        return { label: customField.name, isUnknown: false, prefix, customField };
+      }
+      return { label: key, isUnknown: true, prefix };
+    }
+  }
+  switch (key) {
+    case "q":
+      return { label: t("common.search"), isUnknown: false, prefix: "standard" };
+    case "sprint_id":
+      return { label: t("issues.field.sprint"), isUnknown: false, prefix: "standard" };
+    case "release_id":
+      return { label: t("issues.field.releases"), isUnknown: false, prefix: "standard" };
+    case "reporter_id":
+      return { label: t("issues.field.reporter"), isUnknown: false, prefix: "standard" };
+    case "parent_id":
+      return { label: t("issues.field.parent"), isUnknown: false, prefix: "standard" };
+    case "due_from":
+      return {
+        label: `${t("issues.field.due")} (${t("issues.filter.from")})`,
+        isUnknown: false,
+        prefix: "standard",
+      };
+    case "due_to":
+      return {
+        label: `${t("issues.field.due")} (${t("issues.filter.to")})`,
+        isUnknown: false,
+        prefix: "standard",
+      };
+    case "due_date":
+      return { label: t("issues.field.due"), isUnknown: false, prefix: "standard" };
+    case "start_from":
+      return {
+        label: `${t("issues.field.start")} (${t("issues.filter.from")})`,
+        isUnknown: false,
+        prefix: "standard",
+      };
+    case "start_to":
+      return {
+        label: `${t("issues.field.start")} (${t("issues.filter.to")})`,
+        isUnknown: false,
+        prefix: "standard",
+      };
+    case "start_date":
+      return { label: t("issues.field.start"), isUnknown: false, prefix: "standard" };
+    case "created_from":
+      return {
+        label: `${t("issues.field.created")} (${t("issues.filter.from")})`,
+        isUnknown: false,
+        prefix: "standard",
+      };
+    case "created_to":
+      return {
+        label: `${t("issues.field.created")} (${t("issues.filter.to")})`,
+        isUnknown: false,
+        prefix: "standard",
+      };
+    case "finished_from":
+      return {
+        label: `${t("issues.filter.finished")} (${t("issues.filter.from")})`,
+        isUnknown: false,
+        prefix: "standard",
+      };
+    case "finished_to":
+      return {
+        label: `${t("issues.filter.finished")} (${t("issues.filter.to")})`,
+        isUnknown: false,
+        prefix: "standard",
+      };
+    case "ready":
+      return { label: t("issues.filter.start"), isUnknown: false, prefix: "standard" };
+    case "blocked":
+      return { label: t("issues.filter.start"), isUnknown: false, prefix: "standard" };
+    case "standard":
+      return { label: t("issues.filter.standard"), isUnknown: false, prefix: "standard" };
+    case "agent_state":
+      return { label: t("common.agent"), isUnknown: false, prefix: "standard" };
+    default:
+      return { label: key, isUnknown: true, prefix: "unknown" };
+  }
 }
 
 function makeActionEntry(uid: string, action: AutomationAction): ActionEntry {
@@ -523,6 +710,8 @@ function snapshotState(state: {
   actions: ActionEntry[];
   afterRules: boolean;
   maxPerHour: string;
+  fromNumberDraft?: string;
+  toNumberDraft?: string;
 }): string {
   const known: Record<string, string> = {};
   for (const key of editableConditionKeys) {
@@ -540,6 +729,8 @@ function snapshotState(state: {
     })),
     afterRules: state.afterRules,
     maxPerHour: state.maxPerHour,
+    ...(state.fromNumberDraft ? { fromNumberDraft: state.fromNumberDraft } : {}),
+    ...(state.toNumberDraft ? { toNumberDraft: state.toNumberDraft } : {}),
   });
 }
 
@@ -551,7 +742,8 @@ function trialSnapshotState(state: {
   actions: ActionEntry[];
   afterRules: boolean;
   maxPerHour: string;
-  timeBadInput: boolean;
+  fromNumberDraft?: string;
+  toNumberDraft?: string;
 }): string {
   const cleanTrigger = cleanTriggerValue(state.trigger);
   const condition =
@@ -569,7 +761,8 @@ function trialSnapshotState(state: {
     }),
     after_rules: Boolean(state.afterRules),
     max_per_hour: parsedMax !== null ? parsedMax : state.maxPerHour.trim(),
-    time_bad_input: state.timeBadInput,
+    ...(state.fromNumberDraft ? { fromNumberDraft: state.fromNumberDraft } : {}),
+    ...(state.toNumberDraft ? { toNumberDraft: state.toNumberDraft } : {}),
   });
 }
 
@@ -584,6 +777,8 @@ function errorElementId(key: string): string {
   if (key === "name") return "automation-name";
   if (key === "maxPerHour") return "automation-max-per-hour";
   if (key === "trigger.time") return "auto-schedule-time";
+  if (key === "trigger.from") return "auto-trigger-from";
+  if (key === "trigger.to") return "auto-trigger-to";
   if (key.startsWith("action.")) {
     const rest = key.slice("action.".length);
     const dot = rest.indexOf(".");
@@ -597,11 +792,13 @@ function validateDraft(state: {
   requireName: boolean;
   name: string;
   trigger: AutomationTrigger;
-  timeBadInput: boolean;
   hasIssue: boolean;
   actions: ActionEntry[];
   maxPerHour: string;
   agents: PickerUser[];
+  isNumberTrigger?: boolean;
+  fromNumberDraft?: string;
+  toNumberDraft?: string;
 }): ValidationResult {
   const errors: Record<string, string> = {};
   const openActionUids: string[] = [];
@@ -623,19 +820,39 @@ function validateDraft(state: {
     }
   }
 
-  if (
-    state.trigger.on === "schedule" &&
-    (state.timeBadInput ||
-      (state.trigger.time?.trim() && !timePattern.test(state.trigger.time.trim())))
-  ) {
-    setError("trigger.time", t("settings.automations.error.timeFormat"));
+  if (state.trigger.on === "schedule" && state.trigger.time?.trim()) {
+    if (!timePattern.test(state.trigger.time.trim())) {
+      setError("trigger.time", t("settings.automations.error.timeFormat"));
+    }
   }
 
   if (state.trigger.on === "issue.changed" && state.trigger.field) {
-    if ((state.trigger.from?.length ?? 0) > maxRuleValues) {
+    let fromCount = state.trigger.from?.length ?? 0;
+    let toCount = state.trigger.to?.length ?? 0;
+    if (state.isNumberTrigger) {
+      const fromDraft = state.fromNumberDraft?.trim() ?? "";
+      if (fromDraft) {
+        const parsed = parsePlainDecimal(fromDraft);
+        if (!parsed.ok) {
+          setError("trigger.from", decimalErrorText(parsed.reason));
+        } else if (!state.trigger.from?.includes(parsed.value)) {
+          fromCount += 1;
+        }
+      }
+      const toDraft = state.toNumberDraft?.trim() ?? "";
+      if (toDraft) {
+        const parsed = parsePlainDecimal(toDraft);
+        if (!parsed.ok) {
+          setError("trigger.to", decimalErrorText(parsed.reason));
+        } else if (!state.trigger.to?.includes(parsed.value)) {
+          toCount += 1;
+        }
+      }
+    }
+    if (fromCount > maxRuleValues) {
       setError("trigger.from", t("settings.automations.error.valuesLimit"));
     }
-    if ((state.trigger.to?.length ?? 0) > maxRuleValues) {
+    if (toCount > maxRuleValues) {
       setError("trigger.to", t("settings.automations.error.valuesLimit"));
     }
   }
@@ -892,11 +1109,32 @@ export function AutomationRulePage({
   const sprints = useSprints(project.id).data ?? [];
   const releases = useReleases(project.id).data ?? [];
   const members = membersQuery.data ?? [];
+  const workspaceAgents = useWorkspaceAgents(workspace.id).data;
   const findUser = useFindUser(workspace.id);
 
   const users = useMemo(() => members.map((m) => m.user), [members]);
+  const activeUsers = useMemo(() => users.filter((u) => u.disabled_at === null), [users]);
   const agents = useMemo(() => users.filter((u) => u.kind === "agent"), [users]);
-  const people = useMemo(() => users.filter((u) => u.kind !== "agent"), [users]);
+  const activeAgents = useMemo(() => activeUsers.filter((u) => u.kind === "agent"), [activeUsers]);
+  const noRunnerAgentIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const agent of agents) {
+      if (isProgramAgent(agent)) ids.add(agent.id);
+    }
+    for (const wsAgent of workspaceAgents ?? []) {
+      if (wsAgent.now.kind === "no_runner") ids.add(wsAgent.id);
+    }
+    return ids;
+  }, [agents, workspaceAgents]);
+
+  const [knownIssues, setKnownIssues] = useState<Record<string, IssueChoice>>({});
+  const rememberIssue = useCallback((choice: IssueChoice) => {
+    setKnownIssues((prev) => ({
+      ...prev,
+      [choice.id]: choice,
+      [choice.key]: choice,
+    }));
+  }, []);
 
   const lookup = useMemo<AutomationLookup>(
     () => ({
@@ -940,6 +1178,8 @@ export function AutomationRulePage({
   const [actions, setActions] = useState<ActionEntry[]>(initialDraft.actions);
   const [afterRules, setAfterRules] = useState(initialDraft.afterRules);
   const [maxPerHour, setMaxPerHour] = useState(initialDraft.maxPerHour);
+  const [fromNumberDraft, setFromNumberDraft] = useState("");
+  const [toNumberDraft, setToNumberDraft] = useState("");
   const [baseline, setBaseline] = useState(() => snapshotState(initialDraft));
 
   // Side-column facts always read from the newest known server version, even while editing.
@@ -992,8 +1232,8 @@ export function AutomationRulePage({
   const [trialResult, setTrialResult] = useState<AutomationTrial | null>(null);
   const [trialSnapshot, setTrialSnapshot] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [timeBadInput, setTimeBadInput] = useState(false);
   const [removedActions, setRemovedActions] = useState<RemovedAction[]>([]);
+  const [removedConditions, setRemovedConditions] = useState<RemovedCondition[]>([]);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -1001,11 +1241,32 @@ export function AutomationRulePage({
   const scrollRef = useRef<HTMLDivElement>(null);
   const trialRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
-  const timeInputRef = useRef<HTMLInputElement>(null);
+  const actionUndoRef = useRef<HTMLButtonElement>(null);
+  const conditionUndoRef = useRef<HTMLButtonElement>(null);
   const onNewRouteRef = useRef(incomingRule === null);
   const savingRef = useRef(false);
   const editVersionRef = useRef(0);
   const allowLeaveRef = useRef(false);
+
+  const isNumberTrigger = useMemo(() => {
+    if (trigger.on !== "issue.changed" || !trigger.field) return false;
+    if (trigger.field === "estimate") return true;
+    if (!trigger.field.startsWith("field:")) return false;
+    return project.fields.find((f) => `field:${f.id}` === trigger.field)?.type === "number";
+  }, [trigger.on, trigger.field, project.fields]);
+  const resolvedTrigger = useMemo<AutomationTrigger>(
+    () =>
+      isNumberTrigger
+        ? {
+            ...trigger,
+            from: mergePendingNumber(trigger.from, fromNumberDraft),
+            to: mergePendingNumber(trigger.to, toNumberDraft),
+          }
+        : trigger,
+    [isNumberTrigger, trigger, fromNumberDraft, toNumberDraft],
+  );
+  const activeFromNumberDraft = isNumberTrigger ? fromNumberDraft : "";
+  const activeToNumberDraft = isNumberTrigger ? toNumberDraft : "";
 
   const currentSnapshot = useMemo(
     () =>
@@ -1018,8 +1279,21 @@ export function AutomationRulePage({
         actions,
         afterRules,
         maxPerHour,
+        fromNumberDraft: activeFromNumberDraft,
+        toNumberDraft: activeToNumberDraft,
       }),
-    [name, enabled, trigger, knownCond, otherCond, actions, afterRules, maxPerHour],
+    [
+      name,
+      enabled,
+      trigger,
+      knownCond,
+      otherCond,
+      actions,
+      afterRules,
+      maxPerHour,
+      activeFromNumberDraft,
+      activeToNumberDraft,
+    ],
   );
   const currentSnapshotRef = useRef(currentSnapshot);
   currentSnapshotRef.current = currentSnapshot;
@@ -1096,7 +1370,9 @@ export function AutomationRulePage({
 
   const focusErrorField = useCallback((key: string) => {
     requestAnimationFrame(() => {
-      const target = document.getElementById(errorElementId(key));
+      const target =
+        document.getElementById(errorElementId(key)) ??
+        document.getElementById("automation-section-when");
       if (!target) return;
       target.scrollIntoView?.({ block: "nearest" });
       if (target instanceof HTMLElement) target.focus({ preventScroll: true });
@@ -1142,10 +1418,12 @@ export function AutomationRulePage({
       }
       setAfterRules(nextDraft.afterRules);
       setMaxPerHour(nextDraft.maxPerHour);
+      setFromNumberDraft("");
+      setToNumberDraft("");
       setBaseline(nextSnapshot);
       setFieldErrors({});
-      setTimeBadInput(false);
       setRemovedActions([]);
+      setRemovedConditions([]);
       setDraftEpoch((n) => n + 1);
     },
     [],
@@ -1214,10 +1492,6 @@ export function AutomationRulePage({
     () => releases.map((r) => ({ value: r.id, label: r.name })),
     [releases],
   );
-  const userOptions = useMemo<PickerOption[]>(
-    () => users.map((u) => ({ value: u.id, label: personName(u) })),
-    [users],
-  );
   const priorityOptions = useMemo<PickerOption[]>(
     () => priorities.map((p) => ({ value: p, label: t(`common.priority.${p}`) })),
     [],
@@ -1227,53 +1501,98 @@ export function AutomationRulePage({
     [],
   );
 
+  const userOptionsFor = (selected: readonly string[], emptyLabel: string): PickerOption[] => {
+    const selectedSet = new Set(selected);
+    const seen = new Set<string>();
+    const options: PickerOption[] = [];
+    for (const user of users) {
+      if (user.disabled_at !== null && !selectedSet.has(user.id)) continue;
+      seen.add(user.id);
+      const name = personName(user);
+      options.push({
+        value: user.id,
+        label:
+          user.disabled_at !== null ? t("settings.automations.agent.disabled", { name }) : name,
+      });
+    }
+    for (const id of selected) {
+      if (id === "me" || id === "none" || seen.has(id)) continue;
+      const found = findUser(id);
+      options.push({ value: id, label: found ? personName(found) : t("common.unknownUser") });
+    }
+    return [{ value: "none", label: emptyLabel }, ...options];
+  };
+
+  const withStoredValues = (
+    options: readonly PickerOption[],
+    selected: readonly string[],
+  ): PickerOption[] => {
+    const known = new Set(options.map((opt) => opt.value));
+    const extras = selected
+      .filter((value) => !known.has(value))
+      .map((value) => ({ value, label: value }));
+    return extras.length > 0 ? [...options, ...extras] : [...options];
+  };
+
   const conditionOptionsFor = (key: EditableConditionKey): PickerOption[] => {
+    const { values } = splitNegation(parseList(knownCond[key] ?? ""));
     switch (key) {
       case "status_id":
-        return statusOptions;
+        return withStoredValues(statusOptions, values);
       case "category":
-        return categoryOptions;
+        return withStoredValues(categoryOptions, values);
       case "type_id":
-        return typeOptions;
+        return withStoredValues(typeOptions, values);
       case "priority":
-        return priorityOptions;
+        return withStoredValues(priorityOptions, values);
       case "label_id":
-        return labelOptions;
+        return withStoredValues(labelOptions, values);
       case "assignee_id":
         return [
           { value: "me", label: t("settings.automations.condition.me") },
-          { value: "none", label: t("settings.automations.condition.unassigned") },
-          ...userOptions,
+          ...userOptionsFor(values, t("common.userPicker.unassigned")),
         ];
     }
   };
 
-  const triggerValueOptions = (field: string | undefined): PickerOption[] | null => {
+  const triggerValueOptions = (
+    field: string | undefined,
+    selected: readonly string[],
+  ): PickerOption[] | null => {
+    const emptyOpt = { value: "none", label: t("settings.automations.value.empty") };
     switch (field) {
       case "status_id":
-        return [
-          { value: "none", label: t("settings.automations.condition.none") },
-          ...statusOptions,
-        ];
+        return withStoredValues([emptyOpt, ...statusOptions], selected);
       case "type_id":
-        return [{ value: "none", label: t("settings.automations.condition.none") }, ...typeOptions];
+        return withStoredValues([emptyOpt, ...typeOptions], selected);
       case "priority":
-        return priorityOptions;
-      case "assignee_id":
-        return [
-          { value: "none", label: t("settings.automations.condition.unassigned") },
-          ...userOptions,
-        ];
+        return withStoredValues(priorityOptions, selected);
       case "sprint_id":
-        return [
-          { value: "none", label: t("settings.automations.condition.none") },
-          ...sprintOptions,
-        ];
+        return withStoredValues([emptyOpt, ...sprintOptions], selected);
       case "label_ids":
-        return labelOptions;
+        return withStoredValues(labelOptions, selected);
       case "release_ids":
-        return releaseOptions;
+        return withStoredValues(releaseOptions, selected);
       default:
+        if (field?.startsWith("field:")) {
+          const customField = project.fields.find((f) => `field:${f.id}` === field);
+          if (customField?.type === "select" || customField?.type === "multi_select") {
+            const visibleOptions = customField.options
+              .filter((opt) => !customField.hidden_options.includes(opt) || selected.includes(opt))
+              .map((opt) => ({ value: opt, label: opt }));
+            return withStoredValues([emptyOpt, ...visibleOptions], selected);
+          }
+          if (customField?.type === "checkbox") {
+            return withStoredValues(
+              [
+                emptyOpt,
+                { value: "true", label: t("issues.filter.checked") },
+                { value: "false", label: t("issues.filter.unchecked") },
+              ],
+              selected,
+            );
+          }
+        }
         return null;
     }
   };
@@ -1282,7 +1601,7 @@ export function AutomationRulePage({
     payloadFromState({
       name,
       enabled,
-      trigger,
+      trigger: resolvedTrigger,
       knownCond,
       otherCond,
       actions,
@@ -1291,6 +1610,46 @@ export function AutomationRulePage({
       includeRevision: rule !== null,
       revision: revisionOverride ?? baseRevision,
     });
+
+  const commitValidNumberDrafts = (): {
+    savedSnapshot: string;
+    trialSnapshot: string;
+  } | null => {
+    if (!isNumberTrigger) return null;
+    const fromParsed = fromNumberDraft.trim() ? parsePlainDecimal(fromNumberDraft) : null;
+    const toParsed = toNumberDraft.trim() ? parsePlainDecimal(toNumberDraft) : null;
+    const nextFromDraft = fromParsed?.ok ? "" : fromNumberDraft;
+    const nextToDraft = toParsed?.ok ? "" : toNumberDraft;
+    if (nextFromDraft === fromNumberDraft && nextToDraft === toNumberDraft) return null;
+    setTrigger(resolvedTrigger);
+    setFromNumberDraft(nextFromDraft);
+    setToNumberDraft(nextToDraft);
+    return {
+      savedSnapshot: snapshotState({
+        name,
+        enabled,
+        trigger: resolvedTrigger,
+        knownCond,
+        otherCond,
+        actions,
+        afterRules,
+        maxPerHour,
+        fromNumberDraft: nextFromDraft,
+        toNumberDraft: nextToDraft,
+      }),
+      trialSnapshot: trialSnapshotState({
+        enabled,
+        trigger: resolvedTrigger,
+        knownCond,
+        otherCond,
+        actions,
+        afterRules,
+        maxPerHour,
+        fromNumberDraft: nextFromDraft,
+        toNumberDraft: nextToDraft,
+      }),
+    };
+  };
 
   const applySavedRule = (saved: Automation, options: { keepFolds: boolean }) => {
     const nextDraft = draftFromRule(saved, makeUid);
@@ -1388,18 +1747,17 @@ export function AutomationRulePage({
   };
 
   const runValidation = (requireName: boolean): boolean => {
-    const isTimeBadInput = timeInputRef.current
-      ? Boolean(timeInputRef.current.validity?.badInput)
-      : timeBadInput;
     const result = validateDraft({
       requireName,
       name,
       trigger,
-      timeBadInput: isTimeBadInput,
       hasIssue,
       actions,
       maxPerHour,
       agents,
+      isNumberTrigger,
+      fromNumberDraft: activeFromNumberDraft,
+      toNumberDraft: activeToNumberDraft,
     });
     if (!result.firstKey) {
       setFieldErrors({});
@@ -1434,8 +1792,9 @@ export function AutomationRulePage({
     if (readOnly) return;
     if (!runValidation(true)) return;
     setConflict(null);
+    const committed = commitValidNumberDrafts();
     const sentVersion = editVersionRef.current;
-    const sentSnapshot = currentSnapshotRef.current;
+    const sentSnapshot = committed?.savedSnapshot ?? currentSnapshotRef.current;
     const payload = buildPayload();
     savingRef.current = true;
     try {
@@ -1506,7 +1865,8 @@ export function AutomationRulePage({
   const handleTry = async () => {
     if (readOnly) return;
     if (!runValidation(false)) return;
-    const sentTrialSnapshot = trialInputSnapshot;
+    const committed = commitValidNumberDrafts();
+    const sentTrialSnapshot = committed?.trialSnapshot ?? trialInputSnapshot;
     setTrialResult(null);
     setTrialSnapshot(null);
     if (!isWide()) {
@@ -1602,18 +1962,17 @@ export function AutomationRulePage({
     setFieldErrors((prev) => {
       const keysToCheck = Object.keys(prev);
       if (keysToCheck.length === 0) return prev;
-      const isTimeBadInput = timeInputRef.current
-        ? Boolean(timeInputRef.current.validity?.badInput)
-        : timeBadInput;
       const result = validateDraft({
         requireName: "name" in prev,
         name,
         trigger,
-        timeBadInput: isTimeBadInput,
         hasIssue,
         actions,
         maxPerHour,
         agents,
+        isNumberTrigger,
+        fromNumberDraft: activeFromNumberDraft,
+        toNumberDraft: activeToNumberDraft,
       });
       let changed = false;
       const next: Record<string, string> = {};
@@ -1628,7 +1987,17 @@ export function AutomationRulePage({
       }
       return changed ? next : prev;
     });
-  }, [name, trigger, timeBadInput, hasIssue, actions, maxPerHour, agents]);
+  }, [
+    name,
+    trigger,
+    hasIssue,
+    actions,
+    maxPerHour,
+    agents,
+    isNumberTrigger,
+    activeFromNumberDraft,
+    activeToNumberDraft,
+  ]);
 
   const effectiveCondition = useMemo(
     () => (isReleaseTrigger ? {} : buildCondition(knownCond, otherCond)),
@@ -1655,7 +2024,7 @@ export function AutomationRulePage({
       payloadFromState({
         name,
         enabled,
-        trigger,
+        trigger: resolvedTrigger,
         knownCond,
         otherCond,
         actions,
@@ -1667,7 +2036,7 @@ export function AutomationRulePage({
     [
       name,
       enabled,
-      trigger,
+      resolvedTrigger,
       knownCond,
       otherCond,
       actions,
@@ -1687,9 +2056,20 @@ export function AutomationRulePage({
         actions,
         afterRules,
         maxPerHour,
-        timeBadInput,
+        fromNumberDraft: activeFromNumberDraft,
+        toNumberDraft: activeToNumberDraft,
       }),
-    [enabled, trigger, knownCond, otherCond, actions, afterRules, maxPerHour, timeBadInput],
+    [
+      enabled,
+      trigger,
+      knownCond,
+      otherCond,
+      actions,
+      afterRules,
+      maxPerHour,
+      activeFromNumberDraft,
+      activeToNumberDraft,
+    ],
   );
   const trialOutdated =
     trialResult !== null && trialSnapshot !== null && trialInputSnapshot !== trialSnapshot;
@@ -1698,7 +2078,7 @@ export function AutomationRulePage({
     if (readOnly || !rule || rule.runs_as === account.id) return false;
     const turnedOn = enabled && !rule.enabled;
     const currentActing = canonicalJSON({
-      trigger: draftPayload.trigger ?? trigger,
+      trigger: draftPayload.trigger ?? resolvedTrigger,
       condition: draftPayload.condition ?? {},
       actions: draftPayload.actions ?? [],
       after_rules: Boolean(draftPayload.after_rules),
@@ -1712,7 +2092,7 @@ export function AutomationRulePage({
       max_per_hour: rule.max_per_hour,
     });
     return turnedOn || currentActing !== savedActing;
-  }, [readOnly, rule, account.id, enabled, draftPayload, trigger]);
+  }, [readOnly, rule, account.id, enabled, draftPayload, resolvedTrigger]);
 
   const fieldOptions = [
     { value: "", label: t("settings.automations.field.any") },
@@ -1723,8 +2103,21 @@ export function AutomationRulePage({
     ...project.fields.map((f) => ({ value: `field:${f.id}`, label: f.name })),
   ];
 
-  const isListTriggerField = trigger.field === "label_ids" || trigger.field === "release_ids";
-  const valueOpts = trigger.on === "issue.changed" ? triggerValueOptions(trigger.field) : null;
+  const activeCustomTriggerField = trigger.field?.startsWith("field:")
+    ? project.fields.find((f) => `field:${f.id}` === trigger.field)
+    : undefined;
+  const isListTriggerField =
+    trigger.field === "label_ids" ||
+    trigger.field === "release_ids" ||
+    activeCustomTriggerField?.type === "multi_select";
+  const selectedTriggerValues = useMemo(
+    () => [...(trigger.from ?? []), ...(trigger.to ?? [])],
+    [trigger.from, trigger.to],
+  );
+  const valueOpts =
+    trigger.on === "issue.changed"
+      ? triggerValueOptions(trigger.field, selectedTriggerValues)
+      : null;
 
   const syncActionsForIssueState = (nextHasIssue: boolean) => {
     if (nextHasIssue) return;
@@ -1752,15 +2145,61 @@ export function AutomationRulePage({
     }
   };
 
+  const removeOtherCondition = (key: string) => {
+    const index = otherCond.findIndex(([k]) => k === key);
+    if (index === -1) return;
+    const entry = otherCond[index] as [string, string];
+    setRemovedConditions((prev) => [...prev, { key: entry[0], value: entry[1], index }]);
+    applyConditionChange(
+      knownCond,
+      otherCond.filter(([k]) => k !== key),
+    );
+    requestAnimationFrame(() => {
+      conditionUndoRef.current?.focus({ preventScroll: true });
+    });
+  };
+
+  const undoRemoveCondition = () => {
+    const last = removedConditions.at(-1);
+    if (!last) return;
+    setRemovedConditions((prev) => prev.slice(0, -1));
+    if (otherCond.some(([k]) => k === last.key)) return;
+    const next = [...otherCond];
+    next.splice(Math.min(last.index, next.length), 0, [last.key, last.value]);
+    applyConditionChange(knownCond, next);
+    requestAnimationFrame(() => {
+      const target = document.getElementById(`automation-other-cond-${last.key}`);
+      target?.scrollIntoView?.({ block: "nearest" });
+      if (target instanceof HTMLElement) target.focus({ preventScroll: true });
+    });
+  };
+
   const moveAction = (index: number, delta: -1 | 1) => {
     clearTransientErrors();
     const next = [...actions];
     const target = index + delta;
     if (target < 0 || target >= next.length) return;
-    const item = next[index];
+    const item = next[index] as ActionEntry;
     next[index] = next[target] as ActionEntry;
-    next[target] = item as ActionEntry;
+    next[target] = item;
     setActions(next);
+    requestAnimationFrame(() => {
+      const preferred = delta === -1 ? "up" : "down";
+      const fallback = delta === -1 ? "down" : "up";
+      const preferredEl = document.getElementById(`automation-action-${item.uid}-${preferred}`);
+      if (preferredEl instanceof HTMLButtonElement && !preferredEl.disabled) {
+        preferredEl.focus({ preventScroll: true });
+        return;
+      }
+      const fallbackEl = document.getElementById(`automation-action-${item.uid}-${fallback}`);
+      if (fallbackEl instanceof HTMLButtonElement && !fallbackEl.disabled) {
+        fallbackEl.focus({ preventScroll: true });
+        return;
+      }
+      document
+        .getElementById(`automation-action-${item.uid}-toggle`)
+        ?.focus({ preventScroll: true });
+    });
   };
 
   const updateAction = (uid: string, nextAction: AutomationAction) => {
@@ -1812,6 +2251,9 @@ export function AutomationRulePage({
       next.delete(uid);
       return next;
     });
+    requestAnimationFrame(() => {
+      actionUndoRef.current?.focus({ preventScroll: true });
+    });
   };
 
   const undoRemoveAction = () => {
@@ -1830,6 +2272,11 @@ export function AutomationRulePage({
     if (last.wasOpen) {
       setOpenActionIds((prev) => new Set(prev).add(last.entry.uid));
     }
+    requestAnimationFrame(() => {
+      const target = document.getElementById(`automation-action-${last.entry.uid}-toggle`);
+      target?.scrollIntoView?.({ block: "nearest" });
+      if (target instanceof HTMLElement) target.focus({ preventScroll: true });
+    });
   };
 
   const addAction = () => {
@@ -1838,6 +2285,11 @@ export function AutomationRulePage({
     const entry = makeActionEntry(makeUid(), defaultAction(kind));
     setActions((prev) => [...prev, entry]);
     setOpenActionIds((prev) => new Set(prev).add(entry.uid));
+    requestAnimationFrame(() => {
+      const target = document.getElementById(`automation-action-${entry.uid}-kind`);
+      target?.scrollIntoView?.({ block: "nearest" });
+      if (target instanceof HTMLElement) target.focus({ preventScroll: true });
+    });
   };
 
   const toggleActionOpen = (uid: string, open: boolean) => {
@@ -1850,6 +2302,17 @@ export function AutomationRulePage({
   };
 
   const actor = rule?.runs_as ? findUser(rule.runs_as) : undefined;
+  const actorIsAccount = !rule || rule.runs_as === account.id || willTakeOver;
+  const scheduleTimeHint = actorIsAccount
+    ? account.time_zone
+      ? t("settings.automations.timeHintZone", {
+          name: personName(account),
+          zone: account.time_zone,
+        })
+      : t("settings.automations.timeHintPerson", { name: personName(account) })
+    : actor
+      ? t("settings.automations.timeHintPerson", { name: personName(actor) })
+      : t("settings.automations.timeHint");
   const actorText = rule
     ? rule.runs_as
       ? t("settings.automations.actsFor", {
@@ -1879,6 +2342,19 @@ export function AutomationRulePage({
   const remotelyDeleted = remoteError instanceof ApiError && remoteError.code === "not_found";
 
   const pageTitle = rule ? rule.name : t("settings.automations.add");
+  const activeFieldLabel = trigger.field
+    ? trigger.field.startsWith("field:")
+      ? (activeCustomTriggerField?.name ?? trigger.field)
+      : t(`settings.automations.field.${trigger.field}` as "settings.automations.field.status_id")
+    : t("settings.automations.field.any");
+
+  const validScheduleTime = trigger.time && timePattern.test(trigger.time) ? trigger.time : null;
+  const scheduleHour = validScheduleTime ? validScheduleTime.slice(0, 2) : trigger.time ? "" : "09";
+  const scheduleMinute = validScheduleTime
+    ? validScheduleTime.slice(3, 5)
+    : trigger.time
+      ? ""
+      : "00";
 
   return (
     <SettingsPage
@@ -2296,7 +2772,13 @@ export function AutomationRulePage({
               >
                 <h2 className="font-medium text-sm">{t("settings.automations.trigger")}</h2>
                 {readOnly ? (
-                  <ReadOnlyTrigger trigger={trigger} lookup={lookup} />
+                  <ReadOnlyTrigger
+                    trigger={trigger}
+                    lookup={lookup}
+                    fields={project.fields}
+                    workspaceId={workspace.id}
+                    knownIssues={knownIssues}
+                  />
                 ) : (
                   <>
                     <SelectField
@@ -2311,8 +2793,9 @@ export function AutomationRulePage({
                       onChange={(on) => {
                         const nextOn = on as AutomationTriggerOn;
                         clearTransientErrors();
-                        setTimeBadInput(false);
                         clearErrorKeys("trigger.time", "trigger.from", "trigger.to");
+                        setFromNumberDraft("");
+                        setToNumberDraft("");
                         setTrigger((prev) => ({
                           on: nextOn,
                           ...(nextOn === "schedule"
@@ -2349,6 +2832,8 @@ export function AutomationRulePage({
                           onChange={(field) => {
                             clearTransientErrors();
                             clearErrorKeys("trigger.from", "trigger.to");
+                            setFromNumberDraft("");
+                            setToNumberDraft("");
                             setTrigger({
                               ...trigger,
                               field: field || undefined,
@@ -2359,16 +2844,47 @@ export function AutomationRulePage({
                         />
                         {trigger.field && (
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            {incomparable.has(trigger.field) ? null : valueOpts ? (
+                            {incomparable.has(trigger.field) ? (
+                              <p className="text-muted-foreground text-xs sm:col-span-2">
+                                {t("settings.automations.incomparableHint", {
+                                  field: activeFieldLabel,
+                                })}
+                              </p>
+                            ) : (
                               <>
-                                <MultiValueField
+                                <TriggerValueField
+                                  key={`from:${draftEpoch}:${trigger.field}`}
+                                  id={isNumberTrigger ? "auto-trigger-from" : undefined}
                                   label={t(
                                     isListTriggerField
                                       ? "settings.automations.fromRemoved"
                                       : "settings.automations.from",
                                   )}
+                                  field={trigger.field}
+                                  customField={activeCustomTriggerField}
                                   options={valueOpts}
                                   values={trigger.from ?? []}
+                                  workspaceId={workspace.id}
+                                  projectId={project.id}
+                                  knownIssues={knownIssues}
+                                  onRememberIssue={rememberIssue}
+                                  numberDraft={fromNumberDraft}
+                                  numberError={fieldErrors["trigger.from"]}
+                                  onNumberDraftChange={(next) => {
+                                    setFromNumberDraft(next);
+                                    if (fieldErrors["trigger.from"]) clearErrorKeys("trigger.from");
+                                  }}
+                                  onNumberError={(msg) => {
+                                    setFieldErrors((prev) => {
+                                      if (!msg) {
+                                        if (!("trigger.from" in prev)) return prev;
+                                        const next = { ...prev };
+                                        delete next["trigger.from"];
+                                        return next;
+                                      }
+                                      return { ...prev, "trigger.from": msg };
+                                    });
+                                  }}
                                   onChange={(from) => {
                                     clearTransientErrors();
                                     clearErrorKeys("trigger.from");
@@ -2378,43 +2894,39 @@ export function AutomationRulePage({
                                     });
                                   }}
                                 />
-                                <MultiValueField
+                                <TriggerValueField
+                                  key={`to:${draftEpoch}:${trigger.field}`}
+                                  id={isNumberTrigger ? "auto-trigger-to" : undefined}
                                   label={t(
                                     isListTriggerField
                                       ? "settings.automations.toAdded"
                                       : "settings.automations.to",
                                   )}
+                                  field={trigger.field}
+                                  customField={activeCustomTriggerField}
                                   options={valueOpts}
                                   values={trigger.to ?? []}
-                                  onChange={(to) => {
-                                    clearTransientErrors();
-                                    clearErrorKeys("trigger.to");
-                                    setTrigger({
-                                      ...trigger,
-                                      to: to.length > 0 ? to : undefined,
+                                  workspaceId={workspace.id}
+                                  projectId={project.id}
+                                  knownIssues={knownIssues}
+                                  onRememberIssue={rememberIssue}
+                                  numberDraft={toNumberDraft}
+                                  numberError={fieldErrors["trigger.to"]}
+                                  onNumberDraftChange={(next) => {
+                                    setToNumberDraft(next);
+                                    if (fieldErrors["trigger.to"]) clearErrorKeys("trigger.to");
+                                  }}
+                                  onNumberError={(msg) => {
+                                    setFieldErrors((prev) => {
+                                      if (!msg) {
+                                        if (!("trigger.to" in prev)) return prev;
+                                        const next = { ...prev };
+                                        delete next["trigger.to"];
+                                        return next;
+                                      }
+                                      return { ...prev, "trigger.to": msg };
                                     });
                                   }}
-                                />
-                              </>
-                            ) : (
-                              <>
-                                <ValuesField
-                                  key={`from:${draftEpoch}:${trigger.field}`}
-                                  label={t("settings.automations.from")}
-                                  values={trigger.from ?? []}
-                                  onChange={(from) => {
-                                    clearTransientErrors();
-                                    clearErrorKeys("trigger.from");
-                                    setTrigger({
-                                      ...trigger,
-                                      from: from.length > 0 ? from : undefined,
-                                    });
-                                  }}
-                                />
-                                <ValuesField
-                                  key={`to:${draftEpoch}:${trigger.field}`}
-                                  label={t("settings.automations.to")}
-                                  values={trigger.to ?? []}
                                   onChange={(to) => {
                                     clearTransientErrors();
                                     clearErrorKeys("trigger.to");
@@ -2428,18 +2940,19 @@ export function AutomationRulePage({
                             )}
                           </div>
                         )}
-                        {(fieldErrors["trigger.from"] || fieldErrors["trigger.to"]) && (
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            {fieldErrors["trigger.from"] ? (
-                              <FieldError>{fieldErrors["trigger.from"]}</FieldError>
-                            ) : (
-                              <span />
-                            )}
-                            {fieldErrors["trigger.to"] && (
-                              <FieldError>{fieldErrors["trigger.to"]}</FieldError>
-                            )}
-                          </div>
-                        )}
+                        {!isNumberTrigger &&
+                          (fieldErrors["trigger.from"] || fieldErrors["trigger.to"]) && (
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {fieldErrors["trigger.from"] ? (
+                                <FieldError>{fieldErrors["trigger.from"]}</FieldError>
+                              ) : (
+                                <span />
+                              )}
+                              {fieldErrors["trigger.to"] && (
+                                <FieldError>{fieldErrors["trigger.to"]}</FieldError>
+                              )}
+                            </div>
+                          )}
                       </>
                     )}
 
@@ -2448,8 +2961,10 @@ export function AutomationRulePage({
                         <Field>
                           <FieldLabel>{t("settings.automations.every")}</FieldLabel>
                           <RepeatPicker
+                            label={t("settings.automations.every")}
+                            hint={t("settings.automations.repeat.scheduleHint")}
+                            allowStop={false}
                             value={trigger.every ?? null}
-                            // A schedule without a rhythm does not exist, so stopping goes back to the daily one.
                             onChange={(every) => {
                               clearTransientErrors();
                               setTrigger({ ...trigger, every: every || "1d" });
@@ -2469,36 +2984,64 @@ export function AutomationRulePage({
                             }
                           />
                         </Field>
-                        <Field data-invalid={Boolean(fieldErrors["trigger.time"])}>
-                          <FieldLabel htmlFor="auto-schedule-time">
+                        <Field
+                          aria-labelledby="auto-schedule-time-label"
+                          aria-describedby={
+                            fieldErrors["trigger.time"]
+                              ? "auto-schedule-time-description auto-schedule-time-error"
+                              : "auto-schedule-time-description"
+                          }
+                          data-invalid={Boolean(fieldErrors["trigger.time"])}
+                        >
+                          <FieldLabel id="auto-schedule-time-label" htmlFor="auto-schedule-time">
                             {t("settings.automations.time")}
                           </FieldLabel>
-                          <Input
-                            ref={timeInputRef}
-                            id="auto-schedule-time"
-                            type="time"
-                            aria-invalid={Boolean(fieldErrors["trigger.time"])}
-                            aria-describedby={
-                              fieldErrors["trigger.time"]
-                                ? "auto-schedule-time-description auto-schedule-time-error"
-                                : "auto-schedule-time-description"
-                            }
-                            value={trigger.time ?? ""}
-                            onInput={(e) => {
-                              const badInput = Boolean(e.currentTarget.validity?.badInput);
-                              setTimeBadInput(badInput);
-                              if (!badInput) clearErrorKeys("trigger.time");
-                            }}
-                            onChange={(e) => {
-                              const badInput = Boolean(e.currentTarget.validity?.badInput);
-                              setTimeBadInput(badInput);
-                              clearTransientErrors();
-                              if (!badInput) clearErrorKeys("trigger.time");
-                              setTrigger({ ...trigger, time: e.target.value || undefined });
-                            }}
-                          />
+                          <div className="flex items-center gap-1.5 text-foreground">
+                            <Choice
+                              id="auto-schedule-time"
+                              label={t("settings.automations.timeHour")}
+                              describedBy={
+                                fieldErrors["trigger.time"]
+                                  ? "auto-schedule-time-description auto-schedule-time-error"
+                                  : "auto-schedule-time-description"
+                              }
+                              value={scheduleHour}
+                              options={hourOptions}
+                              className="flex-1 tabular-nums"
+                              onChange={(nextHour) => {
+                                clearTransientErrors();
+                                clearErrorKeys("trigger.time");
+                                setTrigger({
+                                  ...trigger,
+                                  time: `${nextHour}:${scheduleMinute || "00"}`,
+                                });
+                              }}
+                            />
+                            <span aria-hidden="true" className="text-muted-foreground">
+                              :
+                            </span>
+                            <Choice
+                              label={t("settings.automations.timeMinute")}
+                              describedBy={
+                                fieldErrors["trigger.time"]
+                                  ? "auto-schedule-time-description auto-schedule-time-error"
+                                  : "auto-schedule-time-description"
+                              }
+                              value={scheduleMinute}
+                              options={minuteOptions}
+                              className="flex-1 tabular-nums"
+                              onChange={(nextMinute) => {
+                                clearTransientErrors();
+                                clearErrorKeys("trigger.time");
+                                setTrigger({
+                                  ...trigger,
+                                  time: `${scheduleHour || "09"}:${nextMinute}`,
+                                });
+                              }}
+                            />
+                          </div>
                           <FieldDescription id="auto-schedule-time-description">
-                            {t("settings.automations.timeHint")}
+                            {scheduleTimeHint}
                           </FieldDescription>
                           {fieldErrors["trigger.time"] && (
                             <FieldError id="auto-schedule-time-error">
@@ -2578,6 +3121,10 @@ export function AutomationRulePage({
                             knownCond={knownCond}
                             otherCond={otherCond}
                             optionsFor={conditionOptionsFor}
+                            fields={project.fields}
+                            lookup={lookup}
+                            workspaceId={workspace.id}
+                            knownIssues={knownIssues}
                           />
                         ) : (
                           <>
@@ -2626,28 +3173,73 @@ export function AutomationRulePage({
                                   {t("settings.automations.condition.otherHint")}
                                 </p>
                                 <ul className="grid gap-1">
-                                  {otherCond.map(([key, value]) => (
-                                    <li
-                                      key={key}
-                                      className="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-2.5 py-1.5 font-mono text-xs"
-                                    >
-                                      <span className="min-w-0 break-all">
-                                        {key}: {value}
-                                      </span>
-                                      <IconButton
-                                        label={t("settings.removeItem", { name: key })}
-                                        onClick={() =>
-                                          applyConditionChange(
-                                            knownCond,
-                                            otherCond.filter(([k]) => k !== key),
-                                          )
-                                        }
+                                  {otherCond.map(([key, value]) => {
+                                    const meta = describeStoredConditionKey(key, project.fields);
+                                    return (
+                                      <li
+                                        key={key}
+                                        id={`automation-other-cond-${key}`}
+                                        tabIndex={-1}
+                                        className="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-2.5 py-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                       >
-                                        <X aria-hidden="true" />
-                                      </IconButton>
-                                    </li>
-                                  ))}
+                                        <span
+                                          className={cn(
+                                            "min-w-0 break-words",
+                                            meta.isUnknown && "font-mono",
+                                          )}
+                                        >
+                                          <span className="font-medium">{meta.label}</span>
+                                          <StoredConditionValue
+                                            condKey={key}
+                                            raw={value}
+                                            fields={project.fields}
+                                            lookup={lookup}
+                                            workspaceId={workspace.id}
+                                            knownIssues={knownIssues}
+                                          />
+                                        </span>
+                                        <IconButton
+                                          label={t("settings.removeItem", { name: meta.label })}
+                                          onClick={() => removeOtherCondition(key)}
+                                        >
+                                          <X aria-hidden="true" />
+                                        </IconButton>
+                                      </li>
+                                    );
+                                  })}
                                 </ul>
+                              </div>
+                            )}
+                            {removedConditions.length > 0 && (
+                              <div
+                                role="status"
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm"
+                              >
+                                <span className="min-w-0 truncate text-muted-foreground">
+                                  {t("settings.automations.condition.removed", {
+                                    name: describeStoredConditionKey(
+                                      (removedConditions.at(-1) as RemovedCondition).key,
+                                      project.fields,
+                                    ).label,
+                                  })}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <Button
+                                    ref={conditionUndoRef}
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={undoRemoveCondition}
+                                  >
+                                    {t("settings.automations.undo")}
+                                  </Button>
+                                  <IconButton
+                                    label={t("common.close")}
+                                    onClick={() => setRemovedConditions([])}
+                                  >
+                                    <X aria-hidden="true" />
+                                  </IconButton>
+                                </div>
                               </div>
                             )}
                           </>
@@ -2668,6 +3260,14 @@ export function AutomationRulePage({
                     <span className="text-muted-foreground text-xs tabular-nums">
                       {actions.length}/{maxActions}
                     </span>
+                    {actions.length >= maxActions && (
+                      <span id="automation-actions-limit" className="text-muted-foreground text-xs">
+                        {t("settings.automations.actionsLimitReached", {
+                          count: actions.length,
+                          max: maxActions,
+                        })}
+                      </span>
+                    )}
                   </div>
                   {!readOnly && (
                     <Button
@@ -2675,6 +3275,9 @@ export function AutomationRulePage({
                       variant="outline"
                       size="sm"
                       disabled={actions.length >= maxActions}
+                      aria-describedby={
+                        actions.length >= maxActions ? "automation-actions-limit" : undefined
+                      }
                       onClick={addAction}
                     >
                       <Plus aria-hidden="true" className="bar-icon" />
@@ -2731,6 +3334,7 @@ export function AutomationRulePage({
                           <div className="flex min-h-10 items-center gap-1 px-2 py-1">
                             <CollapsibleTrigger asChild>
                               <button
+                                id={`automation-action-${entry.uid}-toggle`}
                                 type="button"
                                 aria-label={t(
                                   isOpen
@@ -2757,25 +3361,32 @@ export function AutomationRulePage({
                                 <span className="min-w-0 truncate">{summary}</span>
                               </button>
                             </CollapsibleTrigger>
-                            {!readOnly && (
+                            {!readOnly && actions.length > 1 && (
                               <div className="flex shrink-0 items-center gap-0.5">
                                 <IconButton
-                                  label={t("settings.automations.moveUp")}
+                                  id={`automation-action-${entry.uid}-up`}
+                                  label={t("settings.automations.moveActionUp", {
+                                    index: index + 1,
+                                  })}
                                   disabled={index === 0}
                                   onClick={() => moveAction(index, -1)}
                                 >
                                   <ArrowUp aria-hidden="true" />
                                 </IconButton>
                                 <IconButton
-                                  label={t("settings.automations.moveDown")}
+                                  id={`automation-action-${entry.uid}-down`}
+                                  label={t("settings.automations.moveActionDown", {
+                                    index: index + 1,
+                                  })}
                                   disabled={index === actions.length - 1}
                                   onClick={() => moveAction(index, 1)}
                                 >
                                   <ArrowDown aria-hidden="true" />
                                 </IconButton>
                                 <IconButton
-                                  label={t("settings.automations.removeAction")}
-                                  disabled={actions.length <= 1}
+                                  label={t("settings.automations.removeActionAt", {
+                                    index: index + 1,
+                                  })}
                                   onClick={() => removeAction(entry.uid)}
                                 >
                                   <Trash2 aria-hidden="true" />
@@ -2792,11 +3403,16 @@ export function AutomationRulePage({
                                   hasIssue={hasIssue}
                                   lookup={lookup}
                                   labels={labels}
+                                  workspaceId={workspace.id}
+                                  knownIssues={knownIssues}
                                 />
                               ) : (
                                 <>
                                   <Choice
-                                    label={t("settings.automations.actions")}
+                                    id={`automation-action-${entry.uid}-kind`}
+                                    label={t("settings.automations.actionType", {
+                                      n: index + 1,
+                                    })}
                                     className="w-full sm:max-w-60"
                                     value={entry.action.do}
                                     options={kindOptions}
@@ -2818,8 +3434,11 @@ export function AutomationRulePage({
                                     labelOptions={labelOptions}
                                     sprintOptions={sprintOptions}
                                     labels={labels}
-                                    agents={agents}
-                                    people={people}
+                                    agents={activeAgents}
+                                    allUsers={users}
+                                    noRunnerAgentIds={noRunnerAgentIds}
+                                    knownIssues={knownIssues}
+                                    onRememberIssue={rememberIssue}
                                   />
                                 </>
                               )}
@@ -2848,6 +3467,7 @@ export function AutomationRulePage({
                     </span>
                     <div className="flex shrink-0 items-center gap-1">
                       <Button
+                        ref={actionUndoRef}
                         type="button"
                         variant="outline"
                         size="sm"
@@ -3039,9 +3659,15 @@ function FactLine({ label, value }: { label: string; value: ReactNode }) {
 function ReadOnlyTrigger({
   trigger,
   lookup,
+  fields,
+  workspaceId,
+  knownIssues,
 }: {
   trigger: AutomationTrigger;
   lookup: AutomationLookup;
+  fields: readonly CustomField[];
+  workspaceId: string;
+  knownIssues: Record<string, IssueChoice>;
 }) {
   const byLabel =
     trigger.by === "people"
@@ -3049,11 +3675,38 @@ function ReadOnlyTrigger({
       : trigger.by === "agents"
         ? t("settings.automations.by.agents")
         : t("settings.automations.by.any");
+  const customField = trigger.field?.startsWith("field:")
+    ? fields.find((f) => `field:${f.id}` === trigger.field)
+    : undefined;
+  const isListField =
+    trigger.field === "label_ids" ||
+    trigger.field === "release_ids" ||
+    customField?.type === "multi_select";
   const fieldName = trigger.field
     ? trigger.field.startsWith("field:")
-      ? (lookup.fields?.find((f) => f.id === trigger.field?.slice(6))?.name ?? trigger.field)
+      ? (customField?.name ?? trigger.field)
       : t(`settings.automations.field.${trigger.field}` as "settings.automations.field.status_id")
     : t("settings.automations.field.any");
+  const renderTriggerValues = (values: readonly string[]) => {
+    const uniqueValues = [...new Set(values)];
+    return (
+      <span className="inline-flex flex-wrap gap-1">
+        {uniqueValues.map((raw, idx) => (
+          <span key={raw}>
+            {idx > 0 && ", "}
+            <TriggerSingleValueText
+              raw={raw}
+              field={trigger.field}
+              customField={customField}
+              lookup={lookup}
+              workspaceId={workspaceId}
+              knownIssues={knownIssues}
+            />
+          </span>
+        ))}
+      </span>
+    );
+  };
   return (
     <dl className="grid gap-2">
       <FactLine
@@ -3065,21 +3718,29 @@ function ReadOnlyTrigger({
       {trigger.on === "issue.changed" && (
         <>
           <FactLine label={t("settings.automations.field")} value={fieldName} />
-          {trigger.from && trigger.from.length > 0 && (
-            <FactLine
-              label={t("settings.automations.from")}
-              value={trigger.from
-                .map((v) => (trigger.field ? summarizeValue(trigger.field, v, lookup) : v))
-                .join(", ")}
-            />
-          )}
-          {trigger.to && trigger.to.length > 0 && (
-            <FactLine
-              label={t("settings.automations.to")}
-              value={trigger.to
-                .map((v) => (trigger.field ? summarizeValue(trigger.field, v, lookup) : v))
-                .join(", ")}
-            />
+          {trigger.field && incomparable.has(trigger.field) ? (
+            <p className="text-muted-foreground text-xs">
+              {t("settings.automations.incomparableHint", { field: fieldName })}
+            </p>
+          ) : (
+            <>
+              {trigger.from && trigger.from.length > 0 && (
+                <FactLine
+                  label={t(
+                    isListField ? "settings.automations.fromRemoved" : "settings.automations.from",
+                  )}
+                  value={renderTriggerValues(trigger.from)}
+                />
+              )}
+              {trigger.to && trigger.to.length > 0 && (
+                <FactLine
+                  label={t(
+                    isListField ? "settings.automations.toAdded" : "settings.automations.to",
+                  )}
+                  value={renderTriggerValues(trigger.to)}
+                />
+              )}
+            </>
           )}
         </>
       )}
@@ -3090,7 +3751,9 @@ function ReadOnlyTrigger({
             value={repeatText(trigger.every ?? null) ?? trigger.every ?? "1d"}
           />
           <FactLine label={t("settings.automations.time")} value={trigger.time ?? "09:00"} />
-          {trigger.date && <FactLine label={t("settings.automations.date")} value={trigger.date} />}
+          {trigger.date && (
+            <FactLine label={t("settings.automations.date")} value={formatDay(trigger.date)} />
+          )}
         </>
       )}
       {knowsAuthor.has(trigger.on) && (
@@ -3104,10 +3767,18 @@ function ReadOnlyCondition({
   knownCond,
   otherCond,
   optionsFor,
+  fields,
+  lookup,
+  workspaceId,
+  knownIssues,
 }: {
   knownCond: Partial<Record<EditableConditionKey, string>>;
   otherCond: [string, string][];
   optionsFor: (key: EditableConditionKey) => PickerOption[];
+  fields: readonly CustomField[];
+  lookup: AutomationLookup;
+  workspaceId: string;
+  knownIssues: Record<string, IssueChoice>;
 }) {
   const knownEntries = editableConditionKeys.filter((k) => Boolean(knownCond[k]));
   if (knownEntries.length === 0 && otherCond.length === 0) {
@@ -3128,17 +3799,43 @@ function ReadOnlyCondition({
             label={t(
               `settings.automations.condition.${key}` as "settings.automations.condition.status_id",
             )}
-            value={negated ? `${t("settings.automations.condition.not")}: ${text}` : text}
+            value={
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                {negated && (
+                  <Badge
+                    variant="outline"
+                    className="border-[var(--tag-amber)]/60 bg-[var(--tag-amber)]/10 text-foreground"
+                  >
+                    {t("settings.automations.condition.not")}
+                  </Badge>
+                )}
+                <span>{text}</span>
+              </span>
+            }
           />
         );
       })}
-      {otherCond.map(([key, value]) => (
-        <FactLine
-          key={key}
-          label={key}
-          value={<span className="font-mono text-xs">{value}</span>}
-        />
-      ))}
+      {otherCond.map(([key, value]) => {
+        const meta = describeStoredConditionKey(key, fields);
+        return (
+          <FactLine
+            key={key}
+            label={meta.label}
+            value={
+              <span className={cn(meta.isUnknown && "font-mono text-xs")}>
+                <StoredConditionValue
+                  condKey={key}
+                  raw={value}
+                  fields={fields}
+                  lookup={lookup}
+                  workspaceId={workspaceId}
+                  knownIssues={knownIssues}
+                />
+              </span>
+            }
+          />
+        );
+      })}
     </dl>
   );
 }
@@ -3148,11 +3845,15 @@ function ReadOnlyAction({
   hasIssue,
   lookup,
   labels,
+  workspaceId,
+  knownIssues,
 }: {
   action: AutomationAction;
   hasIssue: boolean;
   lookup: AutomationLookup;
   labels: Label[];
+  workspaceId: string;
+  knownIssues: Record<string, IssueChoice>;
 }) {
   const nameOf = (items: { id: string; name: string }[] | undefined, id: string) => {
     if (id === "none") return t("settings.automations.condition.none");
@@ -3292,7 +3993,16 @@ function ReadOnlyAction({
             label={t("settings.automations.link.kind")}
             value={t(`issues.links.${action.kind}`)}
           />
-          <FactLine label={t("settings.automations.link.issue")} value={action.issue_id} />
+          <FactLine
+            label={t("settings.automations.link.issue")}
+            value={
+              <IssueRefText
+                workspaceId={workspaceId}
+                issueRef={action.issue_id}
+                knownIssues={knownIssues}
+              />
+            }
+          />
         </>
       )}
       {action.do === "notify" && (
@@ -3368,7 +4078,10 @@ function ActionEditor({
   sprintOptions,
   labels,
   agents,
-  people,
+  allUsers,
+  noRunnerAgentIds,
+  knownIssues,
+  onRememberIssue,
 }: {
   uid: string;
   action: AutomationAction;
@@ -3383,8 +4096,11 @@ function ActionEditor({
   labelOptions: PickerOption[];
   sprintOptions: PickerOption[];
   labels: Label[];
-  agents: PickerUser[];
-  people: PickerUser[];
+  agents: MemberUser[];
+  allUsers: MemberUser[];
+  noRunnerAgentIds: Set<string>;
+  knownIssues: Record<string, IssueChoice>;
+  onRememberIssue: (choice: IssueChoice) => void;
 }) {
   const workspace = useWorkspace();
   const project = useProject();
@@ -3397,6 +4113,35 @@ function ActionEditor({
     : t("settings.automations.placeholdersHint", { vars: "{{date}}" });
   const fieldId = (suffix: string) => `automation-action-${uid}-${suffix}`;
   const fieldErr = (suffix: string) => errors[`action.${uid}.${suffix}`];
+  const agentOptions = useMemo(() => {
+    const options: PickerOption[] = [
+      { value: "assignee", label: t("settings.automations.agent.assignee") },
+    ];
+    const seen = new Set<string>(["assignee"]);
+    for (const agent of agents) {
+      seen.add(agent.id);
+      const name = personName(agent);
+      options.push({
+        value: agent.id,
+        label: noRunnerAgentIds.has(agent.id)
+          ? t("settings.automations.agent.noRunner", { name })
+          : name,
+      });
+    }
+    if (action.do === "start_agent" && action.agent_id && !seen.has(action.agent_id)) {
+      const stored =
+        allUsers.find((user) => user.id === action.agent_id) ?? findUser(action.agent_id);
+      const name = stored ? personName(stored) : t("common.unknownUser");
+      const label =
+        stored && "disabled_at" in stored && stored.disabled_at !== null
+          ? t("settings.automations.agent.disabled", { name })
+          : noRunnerAgentIds.has(action.agent_id)
+            ? t("settings.automations.agent.noRunner", { name })
+            : name;
+      options.push({ value: action.agent_id, label });
+    }
+    return options;
+  }, [agents, allUsers, action, findUser, noRunnerAgentIds]);
 
   switch (action.do) {
     case "set":
@@ -3433,19 +4178,28 @@ function ActionEditor({
             ]}
             onChange={(sprint_id) => onChange({ ...action, sprint_id: sprint_id || undefined })}
           />
-          <SelectField
-            label={t("settings.automations.field.assignee_id")}
-            value={action.assignee_id ?? ""}
-            // An agent gets an issue with the action that starts it.
-            options={[
-              { value: "", label: t("settings.automations.set.keep") },
-              { value: "none", label: t("settings.automations.condition.unassigned") },
-              ...people.map((u) => ({ value: u.id, label: personName(u) })),
-            ]}
-            onChange={(assignee_id) =>
-              onChange({ ...action, assignee_id: assignee_id || undefined })
-            }
-          />
+          <Field>
+            <FieldLabel htmlFor={fieldId("assignee_id")}>
+              {t("settings.automations.field.assignee_id")}
+            </FieldLabel>
+            <UserPicker
+              id={fieldId("assignee_id")}
+              workspaceId={workspace.id}
+              label={t("settings.automations.field.assignee_id")}
+              value={
+                action.assignee_id && action.assignee_id !== "none" ? action.assignee_id : null
+              }
+              noneLabel={t("settings.automations.set.keep")}
+              extraOptions={[{ value: "none", label: t("common.userPicker.unassigned") }]}
+              extraValue={action.assignee_id === "none" ? "none" : null}
+              onSelectExtra={() => onChange({ ...action, assignee_id: "none" })}
+              filter={(user) => user.kind !== "agent"}
+              onChange={(assignee_id) =>
+                onChange({ ...action, assignee_id: assignee_id ?? undefined })
+              }
+              className="w-full"
+            />
+          </Field>
           <TextField
             id={fieldId("due_in_days")}
             type="text"
@@ -3458,28 +4212,50 @@ function ActionEditor({
             value={dueText}
             onChange={(e) => onDueTextChange("set", e.target.value)}
           />
-          <MultiValueField
-            label={t("settings.automations.set.addLabels")}
-            options={labelOptions}
-            values={action.add_label_ids ?? []}
-            onChange={(add_label_ids) =>
-              onChange({
-                ...action,
-                add_label_ids: add_label_ids.length > 0 ? add_label_ids : undefined,
-              })
-            }
-          />
-          <MultiValueField
-            label={t("settings.automations.set.removeLabels")}
-            options={labelOptions}
-            values={action.remove_label_ids ?? []}
-            onChange={(remove_label_ids) =>
-              onChange({
-                ...action,
-                remove_label_ids: remove_label_ids.length > 0 ? remove_label_ids : undefined,
-              })
-            }
-          />
+          <div className="grid min-w-0 content-start gap-2">
+            <MultiValueField
+              label={t("settings.automations.set.addLabels")}
+              emptyLabel={t("settings.automations.set.labelsNone")}
+              options={labelOptions}
+              values={action.add_label_ids ?? []}
+              onChange={(add_label_ids) =>
+                onChange({
+                  ...action,
+                  add_label_ids: add_label_ids.length > 0 ? add_label_ids : undefined,
+                })
+              }
+            />
+            <LabelChips
+              ids={action.add_label_ids}
+              labels={labels}
+              onRemove={(id) => {
+                const next = action.add_label_ids?.filter((item) => item !== id) ?? [];
+                onChange({ ...action, add_label_ids: next.length > 0 ? next : undefined });
+              }}
+            />
+          </div>
+          <div className="grid min-w-0 content-start gap-2">
+            <MultiValueField
+              label={t("settings.automations.set.removeLabels")}
+              emptyLabel={t("settings.automations.set.labelsNone")}
+              options={labelOptions}
+              values={action.remove_label_ids ?? []}
+              onChange={(remove_label_ids) =>
+                onChange({
+                  ...action,
+                  remove_label_ids: remove_label_ids.length > 0 ? remove_label_ids : undefined,
+                })
+              }
+            />
+            <LabelChips
+              ids={action.remove_label_ids}
+              labels={labels}
+              onRemove={(id) => {
+                const next = action.remove_label_ids?.filter((item) => item !== id) ?? [];
+                onChange({ ...action, remove_label_ids: next.length > 0 ? next : undefined });
+              }}
+            />
+          </div>
         </div>
       );
     case "comment":
@@ -3557,8 +4333,11 @@ function ActionEditor({
               onChange={(sprint_id) => onChange({ ...action, sprint_id: sprint_id || undefined })}
             />
             <Field>
-              <FieldLabel>{t("settings.automations.field.assignee_id")}</FieldLabel>
+              <FieldLabel htmlFor={fieldId("assignee_id")}>
+                {t("settings.automations.field.assignee_id")}
+              </FieldLabel>
               <UserPicker
+                id={fieldId("assignee_id")}
                 workspaceId={workspace.id}
                 label={t("settings.automations.field.assignee_id")}
                 value={action.assignee_id ?? null}
@@ -3567,6 +4346,9 @@ function ActionEditor({
                 }
                 className="w-full"
               />
+              {action.assignee_id && noRunnerAgentIds.has(action.assignee_id) && (
+                <FieldDescription>{t("settings.automations.agent.noRunnerHint")}</FieldDescription>
+              )}
             </Field>
             <TextField
               id={fieldId("due_in_days")}
@@ -3581,36 +4363,28 @@ function ActionEditor({
               onChange={(e) => onDueTextChange("create_issue", e.target.value)}
             />
           </div>
-          <MultiValueField
-            label={t("settings.automations.set.addLabels")}
-            options={labelOptions}
-            values={action.add_label_ids ?? []}
-            onChange={(add_label_ids) =>
-              onChange({
-                ...action,
-                add_label_ids: add_label_ids.length > 0 ? add_label_ids : undefined,
-              })
-            }
-          />
-          {action.add_label_ids && action.add_label_ids.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {action.add_label_ids.map((id) => {
-                const found = labels.find((l) => l.id === id);
-                return found ? (
-                  <LabelBadge
-                    key={id}
-                    label={found}
-                    onRemove={() =>
-                      onChange({
-                        ...action,
-                        add_label_ids: action.add_label_ids?.filter((item) => item !== id),
-                      })
-                    }
-                  />
-                ) : null;
-              })}
-            </div>
-          )}
+          <div className="grid min-w-0 content-start gap-2">
+            <MultiValueField
+              label={t("settings.automations.set.addLabels")}
+              emptyLabel={t("settings.automations.create.labelsNone")}
+              options={labelOptions}
+              values={action.add_label_ids ?? []}
+              onChange={(add_label_ids) =>
+                onChange({
+                  ...action,
+                  add_label_ids: add_label_ids.length > 0 ? add_label_ids : undefined,
+                })
+              }
+            />
+            <LabelChips
+              ids={action.add_label_ids}
+              labels={labels}
+              onRemove={(id) => {
+                const next = action.add_label_ids?.filter((item) => item !== id) ?? [];
+                onChange({ ...action, add_label_ids: next.length > 0 ? next : undefined });
+              }}
+            />
+          </div>
         </div>
       );
     case "link":
@@ -3625,37 +4399,16 @@ function ActionEditor({
             }))}
             onChange={(kind) => onChange({ ...action, kind: kind as IssueLinkKind })}
           />
-          <Field data-invalid={Boolean(fieldErr("issue_id"))}>
-            <FieldLabel htmlFor={fieldId("issue_id")}>
-              {t("settings.automations.link.issue")}
-            </FieldLabel>
-            <div className="flex gap-2 text-foreground">
-              <Input
-                id={fieldId("issue_id")}
-                value={action.issue_id}
-                aria-invalid={Boolean(fieldErr("issue_id"))}
-                aria-describedby={fieldErr("issue_id") ? `${fieldId("issue_id")}-error` : undefined}
-                placeholder={`${project.key}-1`}
-                onChange={(e) => onChange({ ...action, issue_id: e.target.value })}
-                className="min-w-0 flex-1"
-              />
-              <IssuePicker
-                label={t("settings.automations.link.choose")}
-                query={{ project_id: [project.id] }}
-                onSelect={(chosen) => {
-                  if (chosen) onChange({ ...action, issue_id: chosen.key });
-                }}
-                trigger={
-                  <Button type="button" variant="outline" size="sm" className="shrink-0">
-                    {t("settings.automations.link.choose")}
-                  </Button>
-                }
-              />
-            </div>
-            {fieldErr("issue_id") && (
-              <FieldError id={`${fieldId("issue_id")}-error`}>{fieldErr("issue_id")}</FieldError>
-            )}
-          </Field>
+          <LinkIssueField
+            id={fieldId("issue_id")}
+            workspaceId={workspace.id}
+            projectId={project.id}
+            value={action.issue_id}
+            error={fieldErr("issue_id")}
+            knownIssues={knownIssues}
+            onRememberIssue={onRememberIssue}
+            onChange={(issue_id) => onChange({ ...action, issue_id })}
+          />
         </div>
       );
     case "notify": {
@@ -3700,8 +4453,9 @@ function ActionEditor({
                   key={item.value}
                   type="button"
                   size="sm"
+                  variant="outline"
                   aria-pressed={action.to.includes(item.value)}
-                  variant={action.to.includes(item.value) ? "default" : "outline"}
+                  className="font-normal aria-pressed:chosen"
                   onClick={() => toggleTo(item.value)}
                 >
                   {item.label}
@@ -3778,7 +4532,9 @@ function ActionEditor({
         </div>
       );
     }
-    case "start_agent":
+    case "start_agent": {
+      const selectedNoRunner =
+        action.agent_id !== "assignee" && noRunnerAgentIds.has(action.agent_id);
       return (
         <div className="grid gap-3">
           <Field data-invalid={Boolean(fieldErr("agent_id"))}>
@@ -3789,12 +4545,12 @@ function ActionEditor({
               id={fieldId("agent_id")}
               className="w-full"
               value={action.agent_id}
-              options={[
-                { value: "assignee", label: t("settings.automations.agent.assignee") },
-                ...agents.map((a) => ({ value: a.id, label: personName(a) })),
-              ]}
+              options={agentOptions}
               onChange={(agent_id) => onChange({ ...action, agent_id })}
             />
+            {selectedNoRunner && (
+              <FieldDescription>{t("settings.automations.agent.noRunnerHint")}</FieldDescription>
+            )}
             {fieldErr("agent_id") && (
               <FieldError id={`${fieldId("agent_id")}-error`}>{fieldErr("agent_id")}</FieldError>
             )}
@@ -3809,10 +4565,611 @@ function ActionEditor({
           />
         </div>
       );
+    }
   }
 }
 
-/** Values that no list offers, with commas between them. The text stays as it is typed. */
+function LabelChips({
+  ids,
+  labels,
+  onRemove,
+}: {
+  ids: readonly string[] | undefined;
+  labels: readonly Label[];
+  onRemove: (id: string) => void;
+}) {
+  if (!ids || ids.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {ids.map((id) => {
+        const found = labels.find((l) => l.id === id);
+        return found ? (
+          <LabelBadge key={id} label={found} onRemove={() => onRemove(id)} />
+        ) : (
+          <Badge key={id} variant="outline" className="max-w-40 gap-1 pr-1 font-normal">
+            <span className="truncate">{id}</span>
+            <button
+              type="button"
+              aria-label={t("settings.removeItem", { name: id })}
+              onClick={() => onRemove(id)}
+              className="rounded-sm p-0.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <X aria-hidden="true" className="size-3" />
+            </button>
+          </Badge>
+        );
+      })}
+    </div>
+  );
+}
+
+function useIssueRef(
+  workspaceId: string,
+  issueRef: string | undefined,
+  knownIssues: Record<string, IssueChoice>,
+) {
+  const cached = issueRef ? knownIssues[issueRef] : undefined;
+  const issue = useIssue(workspaceId, issueRef && !cached ? issueRef : undefined);
+  return cached ?? issue.data;
+}
+
+function IssueRefText({
+  workspaceId,
+  issueRef,
+  knownIssues,
+}: {
+  workspaceId: string;
+  issueRef: string;
+  knownIssues: Record<string, IssueChoice>;
+}) {
+  const found = useIssueRef(workspaceId, issueRef, knownIssues);
+  if (!found) return <span className="tabular-nums">{issueRef}</span>;
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{found.key}</span>
+      <span className="truncate">{found.title}</span>
+    </span>
+  );
+}
+
+function LinkIssueField({
+  id,
+  workspaceId,
+  projectId,
+  value,
+  error,
+  knownIssues,
+  onRememberIssue,
+  onChange,
+}: {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  value: string;
+  error?: string;
+  knownIssues: Record<string, IssueChoice>;
+  onRememberIssue: (choice: IssueChoice) => void;
+  onChange: (issueId: string) => void;
+}) {
+  const found = useIssueRef(workspaceId, value || undefined, knownIssues);
+  const labelText = found
+    ? `${found.key} ${found.title}`
+    : value || t("settings.automations.link.choose");
+
+  return (
+    <Field data-invalid={Boolean(error)}>
+      <FieldLabel htmlFor={id}>{t("settings.automations.link.issue")}</FieldLabel>
+      <div className="flex min-w-0 items-center gap-1.5 text-foreground">
+        <IssuePicker
+          label={t("settings.automations.link.choose")}
+          query={{ project_id: [projectId] }}
+          onSelect={(chosen) => {
+            if (!chosen) return;
+            onRememberIssue(chosen);
+            onChange(chosen.key);
+          }}
+          trigger={
+            <Button
+              id={id}
+              type="button"
+              variant="outline"
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? `${id}-error` : undefined}
+              aria-label={`${t("settings.automations.link.issue")}: ${labelText}`}
+              className={cn(
+                "min-w-0 flex-1 justify-between font-normal",
+                !value && "text-muted-foreground",
+              )}
+            >
+              {found ? (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+                    {found.key}
+                  </span>
+                  <span className="truncate">{found.title}</span>
+                </span>
+              ) : (
+                <span className="truncate">{value || t("settings.automations.link.choose")}</span>
+              )}
+              <ChevronsUpDown aria-hidden="true" className="size-3.5 shrink-0 opacity-60" />
+            </Button>
+          }
+        />
+        {value && (
+          <IconButton label={t("common.clear")} onClick={() => onChange("")}>
+            <X aria-hidden="true" />
+          </IconButton>
+        )}
+      </div>
+      {error && <FieldError id={`${id}-error`}>{error}</FieldError>}
+    </Field>
+  );
+}
+
+function TriggerValueField({
+  id,
+  label,
+  field,
+  customField,
+  options,
+  values,
+  workspaceId,
+  projectId,
+  knownIssues,
+  onRememberIssue,
+  numberDraft,
+  numberError,
+  onNumberDraftChange,
+  onNumberError,
+  onChange,
+}: {
+  id?: string;
+  label: string;
+  field: string;
+  customField?: CustomField;
+  options: PickerOption[] | null;
+  values: string[];
+  workspaceId: string;
+  projectId: string;
+  knownIssues: Record<string, IssueChoice>;
+  onRememberIssue: (choice: IssueChoice) => void;
+  numberDraft?: string;
+  numberError?: string;
+  onNumberDraftChange?: (next: string) => void;
+  onNumberError?: (error: string | null) => void;
+  onChange: (next: string[]) => void;
+}) {
+  const generatedId = useId();
+  if (options) {
+    return <MultiValueField label={label} options={options} values={values} onChange={onChange} />;
+  }
+  if (field === "assignee_id" || customField?.type === "user") {
+    return (
+      <Field>
+        <FieldLabel htmlFor={generatedId}>{label}</FieldLabel>
+        <MultiUserPicker
+          id={generatedId}
+          workspaceId={workspaceId}
+          label={label}
+          emptyLabel={t("settings.automations.condition.any")}
+          noneValue="none"
+          noneLabel={t("settings.automations.value.empty")}
+          values={values}
+          onChange={onChange}
+          className="w-full"
+        />
+      </Field>
+    );
+  }
+  if (field === "parent_id") {
+    return (
+      <IssueMultiField
+        label={label}
+        workspaceId={workspaceId}
+        projectId={projectId}
+        values={values}
+        knownIssues={knownIssues}
+        onRememberIssue={onRememberIssue}
+        onChange={onChange}
+      />
+    );
+  }
+  if (field === "start_date" || field === "due_date" || customField?.type === "date") {
+    return <DateMultiField label={label} values={values} onChange={onChange} />;
+  }
+  if (field === "estimate" || customField?.type === "number") {
+    return (
+      <NumberMultiField
+        id={id}
+        label={label}
+        values={values}
+        draft={numberDraft ?? ""}
+        error={numberError}
+        onDraftChange={onNumberDraftChange ?? (() => {})}
+        onError={onNumberError ?? (() => {})}
+        onChange={onChange}
+      />
+    );
+  }
+  return <ValuesField label={label} values={values} onChange={onChange} />;
+}
+
+function EmptyToggleButton({
+  pressed,
+  onToggle,
+  buttonRef,
+}: {
+  pressed: boolean;
+  onToggle: () => void;
+  buttonRef?: React.RefObject<HTMLButtonElement | null>;
+}) {
+  return (
+    <Button
+      ref={buttonRef}
+      type="button"
+      variant="outline"
+      aria-pressed={pressed}
+      onClick={onToggle}
+      className="shrink-0 font-normal aria-pressed:chosen"
+    >
+      {t("settings.automations.value.empty")}
+    </Button>
+  );
+}
+
+function ValueChips({
+  values,
+  renderLabel,
+  onRemove,
+  labelText,
+}: {
+  values: readonly string[];
+  renderLabel: (value: string) => ReactNode;
+  labelText: (value: string) => string;
+  onRemove: (value: string) => void;
+}) {
+  if (values.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5 text-foreground">
+      {values.map((value) => (
+        <Badge key={value} variant="outline" className="max-w-full gap-1 pr-1 font-normal">
+          <span className="truncate">{renderLabel(value)}</span>
+          <button
+            type="button"
+            aria-label={t("settings.removeItem", { name: labelText(value) })}
+            onClick={() => onRemove(value)}
+            className="rounded-sm p-0.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <X aria-hidden="true" className="size-3" />
+          </button>
+        </Badge>
+      ))}
+    </div>
+  );
+}
+
+function IssueValueChip({
+  workspaceId,
+  issueRef,
+  knownIssues,
+  onRemove,
+}: {
+  workspaceId: string;
+  issueRef: string;
+  knownIssues: Record<string, IssueChoice>;
+  onRemove: () => void;
+}) {
+  const found = useIssueRef(workspaceId, issueRef, knownIssues);
+  const removeName = found ? `${found.key} ${found.title}` : issueRef;
+  return (
+    <Badge variant="outline" className="max-w-full gap-1 pr-1 font-normal">
+      <span className="truncate">
+        {found ? (
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{found.key}</span>
+            <span className="truncate">{found.title}</span>
+          </span>
+        ) : (
+          <span className="tabular-nums">{issueRef}</span>
+        )}
+      </span>
+      <button
+        type="button"
+        aria-label={t("settings.removeItem", { name: removeName })}
+        onClick={onRemove}
+        className="rounded-sm p-0.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <X aria-hidden="true" className="size-3" />
+      </button>
+    </Badge>
+  );
+}
+
+function IssueMultiField({
+  label,
+  workspaceId,
+  projectId,
+  values,
+  knownIssues,
+  onRememberIssue,
+  onChange,
+}: {
+  label: string;
+  workspaceId: string;
+  projectId: string;
+  values: string[];
+  knownIssues: Record<string, IssueChoice>;
+  onRememberIssue: (choice: IssueChoice) => void;
+  onChange: (next: string[]) => void;
+}) {
+  const id = useId();
+  const emptyLabel = t("settings.automations.value.empty");
+  const excludeIds = values.filter((item) => item !== "none");
+  const toggle = (item: string) => {
+    onChange(
+      values.includes(item) ? values.filter((existing) => existing !== item) : [...values, item],
+    );
+  };
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <IssuePicker
+        label={label}
+        query={{ project_id: [projectId] }}
+        exclude={excludeIds}
+        noneLabel={emptyLabel}
+        onSelect={(chosen) => {
+          if (!chosen) {
+            if (!values.includes("none")) onChange([...values, "none"]);
+            return;
+          }
+          onRememberIssue(chosen);
+          if (!values.includes(chosen.id)) onChange([...values, chosen.id]);
+        }}
+        trigger={
+          <Button
+            id={id}
+            type="button"
+            variant="outline"
+            className="w-full justify-between font-normal text-muted-foreground"
+          >
+            <span className="truncate">{t("settings.automations.link.choose")}</span>
+            <ChevronsUpDown aria-hidden="true" className="size-3.5 shrink-0 opacity-60" />
+          </Button>
+        }
+      />
+      {values.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 text-foreground">
+          {values.map((item) =>
+            item === "none" ? (
+              <Badge key={item} variant="outline" className="max-w-full gap-1 pr-1 font-normal">
+                <span className="truncate">{emptyLabel}</span>
+                <button
+                  type="button"
+                  aria-label={t("settings.removeItem", { name: emptyLabel })}
+                  onClick={() => toggle(item)}
+                  className="rounded-sm p-0.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <X aria-hidden="true" className="size-3" />
+                </button>
+              </Badge>
+            ) : (
+              <IssueValueChip
+                key={item}
+                workspaceId={workspaceId}
+                issueRef={item}
+                knownIssues={knownIssues}
+                onRemove={() => toggle(item)}
+              />
+            ),
+          )}
+        </div>
+      )}
+    </Field>
+  );
+}
+
+function DateMultiField({
+  label,
+  values,
+  onChange,
+}: {
+  label: string;
+  values: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const id = useId();
+  const hasEmpty = values.includes("none");
+  const emptyLabel = t("settings.automations.value.empty");
+  const toggle = (item: string) => {
+    onChange(
+      values.includes(item) ? values.filter((existing) => existing !== item) : [...values, item],
+    );
+  };
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <div className="flex min-w-0 items-center gap-2">
+        <DatePicker
+          label={label}
+          value={null}
+          clearable={false}
+          onChange={(day) => {
+            if (day && !values.includes(day)) onChange([...values, day]);
+          }}
+          trigger={
+            <Button
+              id={id}
+              type="button"
+              variant="outline"
+              className="min-w-0 flex-1 justify-start font-normal text-muted-foreground"
+            >
+              <span className="truncate">{t("settings.automations.value.addDate")}</span>
+            </Button>
+          }
+        />
+        <EmptyToggleButton pressed={hasEmpty} onToggle={() => toggle("none")} />
+      </div>
+      <ValueChips
+        values={values}
+        renderLabel={(item) =>
+          item === "none" ? emptyLabel : isoDayPattern.test(item) ? formatDay(item) : item
+        }
+        labelText={(item) =>
+          item === "none" ? emptyLabel : isoDayPattern.test(item) ? formatDay(item) : item
+        }
+        onRemove={toggle}
+      />
+    </Field>
+  );
+}
+
+function NumberMultiField({
+  id: idProp,
+  label,
+  values,
+  draft,
+  error,
+  onDraftChange,
+  onError,
+  onChange,
+}: {
+  id?: string;
+  label: string;
+  values: string[];
+  draft: string;
+  error?: string;
+  onDraftChange: (next: string) => void;
+  onError: (error: string | null) => void;
+  onChange: (next: string[]) => void;
+}) {
+  const generatedId = useId();
+  const id = idProp ?? generatedId;
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const emptyButtonRef = useRef<HTMLButtonElement>(null);
+  const hasEmpty = values.includes("none");
+  const emptyLabel = t("settings.automations.value.empty");
+
+  const toggle = (item: string) => {
+    onChange(
+      values.includes(item) ? values.filter((existing) => existing !== item) : [...values, item],
+    );
+  };
+
+  const commitDraft = () => {
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      if (error) onError(null);
+      return;
+    }
+    const parsed = parsePlainDecimal(trimmed);
+    if (!parsed.ok) {
+      onError(decimalErrorText(parsed.reason));
+      return;
+    }
+    if (!values.includes(parsed.value) && values.length >= maxRuleValues) {
+      onError(t("settings.automations.error.valuesLimit"));
+      return;
+    }
+    onError(null);
+    onDraftChange("");
+    if (!values.includes(parsed.value)) onChange([...values, parsed.value]);
+  };
+
+  const toggleEmpty = () => {
+    const next = values.includes("none")
+      ? values.filter((existing) => existing !== "none")
+      : [...values, "none"];
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      onChange(next);
+      return;
+    }
+    const parsed = parsePlainDecimal(trimmed);
+    if (!parsed.ok) {
+      onError(decimalErrorText(parsed.reason));
+      onChange(next);
+      return;
+    }
+    const withPending = next.includes(parsed.value) ? next : [...next, parsed.value];
+    if (withPending.length > maxRuleValues) {
+      onError(t("settings.automations.error.valuesLimit"));
+      onChange(next);
+      return;
+    }
+    onError(null);
+    onDraftChange("");
+    onChange(withPending);
+  };
+
+  return (
+    <Field data-invalid={Boolean(error)}>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <div className="flex min-w-0 items-center gap-2 text-foreground">
+        <Input
+          id={id}
+          type="text"
+          inputMode="decimal"
+          autoComplete="off"
+          placeholder={t("settings.automations.value.numberPlaceholder")}
+          aria-invalid={Boolean(error)}
+          aria-describedby={error ? `${id}-error` : undefined}
+          className="min-w-0 flex-1 tabular-nums"
+          value={draft}
+          onChange={(e) => {
+            onDraftChange(e.target.value);
+          }}
+          onBlur={(e) => {
+            if (
+              e.relatedTarget === addButtonRef.current ||
+              e.relatedTarget === emptyButtonRef.current
+            ) {
+              return;
+            }
+            commitDraft();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitDraft();
+            }
+          }}
+        />
+        <Button
+          ref={addButtonRef}
+          type="button"
+          variant="outline"
+          onClick={commitDraft}
+          className="shrink-0"
+        >
+          {t("settings.automations.value.addNumber")}
+        </Button>
+        <EmptyToggleButton buttonRef={emptyButtonRef} pressed={hasEmpty} onToggle={toggleEmpty} />
+      </div>
+      {error && <FieldError id={`${id}-error`}>{error}</FieldError>}
+      <ValueChips
+        values={values}
+        renderLabel={(item) =>
+          item === "none"
+            ? emptyLabel
+            : Number.isFinite(Number(item))
+              ? formatNumber(Number(item))
+              : item
+        }
+        labelText={(item) =>
+          item === "none"
+            ? emptyLabel
+            : Number.isFinite(Number(item))
+              ? formatNumber(Number(item))
+              : item
+        }
+        onRemove={toggle}
+      />
+    </Field>
+  );
+}
+
+/** Values that no list offers, with commas between them and an explicit Empty toggle. */
 function ValuesField({
   label,
   values,
@@ -3822,19 +5179,246 @@ function ValuesField({
   values: string[];
   onChange: (next: string[]) => void;
 }) {
+  const id = useId();
+  const hasEmpty = values.includes("none");
   const [text, setText] = useState(() =>
-    values.map((value) => value.replaceAll(",", "\\,")).join(", "),
+    values
+      .filter((value) => value !== "none")
+      .map((value) => value.replaceAll(",", "\\,"))
+      .join(", "),
   );
+  const update = (nextText: string, includeEmpty: boolean) => {
+    const parsed = parseList(nextText).filter((item) => item !== "none");
+    onChange(includeEmpty ? ["none", ...parsed] : parsed);
+  };
   return (
-    <TextField
-      label={label}
-      description={t("settings.automations.valuesHint")}
-      value={text}
-      onChange={(e) => {
-        setText(e.target.value);
-        onChange(parseList(e.target.value));
-      }}
-    />
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <div className="flex min-w-0 items-center gap-2">
+        <Input
+          id={id}
+          className="min-w-0 flex-1"
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            update(e.target.value, hasEmpty);
+          }}
+        />
+        <EmptyToggleButton pressed={hasEmpty} onToggle={() => update(text, !hasEmpty)} />
+      </div>
+      <FieldDescription>{t("settings.automations.valuesHint")}</FieldDescription>
+    </Field>
+  );
+}
+
+function TriggerSingleValueText({
+  raw,
+  field,
+  customField,
+  lookup,
+  workspaceId,
+  knownIssues,
+}: {
+  raw: string;
+  field: string | undefined;
+  customField: CustomField | undefined;
+  lookup: AutomationLookup;
+  workspaceId: string;
+  knownIssues: Record<string, IssueChoice>;
+}) {
+  if (raw === "none") {
+    return (
+      <span>
+        {field === "priority" ? t("common.priority.none") : t("settings.automations.value.empty")}
+      </span>
+    );
+  }
+  if (field === "parent_id") {
+    return <IssueRefText workspaceId={workspaceId} issueRef={raw} knownIssues={knownIssues} />;
+  }
+  if (field === "start_date" || field === "due_date" || customField?.type === "date") {
+    return <span>{isoDayPattern.test(raw) ? formatDay(raw) : raw}</span>;
+  }
+  if (field === "estimate" || customField?.type === "number") {
+    return <span>{Number.isFinite(Number(raw)) ? formatNumber(Number(raw)) : raw}</span>;
+  }
+  if (customField?.type === "checkbox") {
+    return (
+      <span>
+        {raw === "true"
+          ? t("issues.filter.checked")
+          : raw === "false"
+            ? t("issues.filter.unchecked")
+            : raw}
+      </span>
+    );
+  }
+  if (customField?.type === "user") {
+    return <span>{summarizeValue("assignee_id", raw, lookup)}</span>;
+  }
+  return <span>{field ? summarizeValue(field, raw, lookup) : raw}</span>;
+}
+
+function StoredConditionValue({
+  condKey,
+  raw,
+  fields,
+  lookup,
+  workspaceId,
+  knownIssues,
+}: {
+  condKey: string;
+  raw: string;
+  fields: readonly CustomField[];
+  lookup: AutomationLookup;
+  workspaceId: string;
+  knownIssues: Record<string, IssueChoice>;
+}) {
+  if (condKey === "q") {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1">
+        <span className="text-muted-foreground">: </span>
+        <span>{raw}</span>
+      </span>
+    );
+  }
+  const meta = describeStoredConditionKey(condKey, fields);
+  const { values, negated } = splitNegation(parseList(raw));
+  const emptyText = t("settings.automations.value.empty");
+
+  const renderItem = (item: string) => {
+    if (meta.prefix === "field_empty") {
+      return (
+        <span>
+          {item === "true"
+            ? t("issues.filter.noValue")
+            : item === "false"
+              ? t("issues.filter.anyValue")
+              : item}
+        </span>
+      );
+    }
+    if (meta.prefix === "field_from" || meta.prefix === "field_to") {
+      if (meta.customField?.type === "date" && isoDayPattern.test(item)) {
+        return <span>{formatDay(item)}</span>;
+      }
+      if (meta.customField?.type === "number" && Number.isFinite(Number(item))) {
+        return <span>{formatNumber(Number(item))}</span>;
+      }
+      return <span>{item}</span>;
+    }
+    if (meta.prefix === "field") {
+      if (item === "none") return <span>{emptyText}</span>;
+      if (meta.customField?.type === "user") {
+        return <span>{summarizeValue("assignee_id", item, lookup)}</span>;
+      }
+      if (meta.customField?.type === "checkbox") {
+        return (
+          <span>
+            {item === "true"
+              ? t("issues.filter.checked")
+              : item === "false"
+                ? t("issues.filter.unchecked")
+                : item}
+          </span>
+        );
+      }
+      if (meta.customField?.type === "date" && isoDayPattern.test(item)) {
+        return <span>{formatDay(item)}</span>;
+      }
+      if (meta.customField?.type === "number" && Number.isFinite(Number(item))) {
+        return <span>{formatNumber(Number(item))}</span>;
+      }
+      return <span>{item}</span>;
+    }
+    switch (condKey) {
+      case "sprint_id":
+        if (item === "none") return <span>{t("issues.none.sprint")}</span>;
+        if (item === "active") return <span>{t("issues.filter.activeSprint")}</span>;
+        return <span>{summarizeValue("sprint_id", item, lookup)}</span>;
+      case "release_id":
+        if (item === "none") return <span>{t("issues.none.release")}</span>;
+        return <span>{summarizeValue("release_ids", item, lookup)}</span>;
+      case "reporter_id":
+        return <span>{summarizeValue("assignee_id", item, lookup)}</span>;
+      case "parent_id":
+        if (item === "none") return <span>{emptyText}</span>;
+        return <IssueRefText workspaceId={workspaceId} issueRef={item} knownIssues={knownIssues} />;
+      case "due_date":
+      case "start_date":
+        return (
+          <span>
+            {item === "none"
+              ? t("issues.filter.noValue")
+              : item === "any"
+                ? t("issues.filter.anyValue")
+                : item}
+          </span>
+        );
+      case "due_from":
+      case "due_to":
+      case "start_from":
+      case "start_to":
+      case "created_from":
+      case "created_to":
+      case "finished_from":
+      case "finished_to":
+        return <span>{isoDayPattern.test(item) ? formatDay(item) : item}</span>;
+      case "ready":
+        return <span>{item === "true" ? t("issues.filter.ready") : item}</span>;
+      case "blocked":
+        return (
+          <span>
+            {item === "true"
+              ? t("issues.filter.blocked")
+              : item === "false"
+                ? t("issues.filter.notBlocked")
+                : item}
+          </span>
+        );
+      case "standard":
+        return (
+          <span>
+            {item === "complete"
+              ? t("issues.filter.complete")
+              : item === "incomplete"
+                ? t("issues.filter.incomplete")
+                : item}
+          </span>
+        );
+      case "agent_state":
+        if (item === "none") return <span>{t("issues.filter.noAgent")}</span>;
+        if (item === "waiting") return <span>{t("issues.agent.waitingAny")}</span>;
+        if (agentStateSet.has(item)) {
+          return <span>{t(`issues.agent.${item}` as "issues.agent.queued")}</span>;
+        }
+        return <span>{item}</span>;
+      default:
+        return <span>{item}</span>;
+    }
+  };
+
+  const uniqueValues = [...new Set(values)];
+  if (uniqueValues.length === 0) return <span> {raw}</span>;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {negated ? (
+        <Badge
+          variant="outline"
+          className="ml-1 border-[var(--tag-amber)]/60 bg-[var(--tag-amber)]/10 text-foreground"
+        >
+          {t("settings.automations.condition.not")}
+        </Badge>
+      ) : (
+        <span className="text-muted-foreground">: </span>
+      )}
+      {uniqueValues.map((item, idx) => (
+        <span key={item} className="inline-flex items-center">
+          {idx > 0 && <span className="mr-1 text-muted-foreground">,</span>}
+          {renderItem(item)}
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -3843,19 +5427,28 @@ function MultiValueField({
   options,
   values,
   onChange,
-  aside,
+  emptyLabel = t("settings.automations.condition.any"),
+  triggerId,
+  triggerLabel,
+  hideLabel = false,
+  className,
 }: {
   label: string;
   options: PickerOption[];
   values: string[];
   onChange: (next: string[]) => void;
-  /** Stands at the end of the line of the label. */
-  aside?: ReactNode;
+  emptyLabel?: string;
+  triggerId?: string;
+  triggerLabel?: string;
+  hideLabel?: boolean;
+  className?: string;
 }) {
+  const generatedId = useId();
+  const id = triggerId ?? generatedId;
   const [open, setOpen] = useState(false);
   const display =
     values.length === 0
-      ? t("settings.automations.condition.any")
+      ? emptyLabel
       : values.map((v) => options.find((o) => o.value === v)?.label ?? v).join(", ");
 
   const toggle = (value: string) => {
@@ -3863,54 +5456,58 @@ function MultiValueField({
     onChange(exists ? values.filter((item) => item !== value) : [...values, value]);
   };
 
+  const button = (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          id={id}
+          type="button"
+          variant="outline"
+          aria-label={triggerLabel ?? `${label}: ${display}`}
+          className={cn(
+            "w-full justify-between font-normal",
+            values.length === 0 && "text-muted-foreground",
+            className,
+          )}
+        >
+          <span className="truncate">{display}</span>
+          <ChevronsUpDown aria-hidden="true" className="size-3.5 shrink-0 opacity-60" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-64 max-w-[calc(100vw-2rem)] p-0">
+        <Command>
+          <CommandInput placeholder={label} aria-label={label} />
+          <CommandList>
+            <CommandEmpty>{t("common.noResults")}</CommandEmpty>
+            <CommandGroup>
+              {options.map((opt) => {
+                const checked = values.includes(opt.value);
+                return (
+                  <CommandItem
+                    key={opt.value}
+                    value={`${opt.label} ${opt.value}`}
+                    onSelect={() => toggle(opt.value)}
+                  >
+                    <Check
+                      aria-hidden="true"
+                      className={cn("size-3.5 shrink-0", !checked && "opacity-0")}
+                    />
+                    <span className="truncate">{opt.label}</span>
+                  </CommandItem>
+                );
+              })}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
+
+  if (hideLabel) return button;
   return (
     <Field>
-      <div className="flex items-center justify-between gap-2">
-        <FieldLabel>{label}</FieldLabel>
-        {aside}
-      </div>
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="outline"
-            aria-label={`${label}: ${display}`}
-            className={cn(
-              "w-full justify-between font-normal",
-              values.length === 0 && "text-muted-foreground",
-            )}
-          >
-            <span className="truncate">{display}</span>
-            <ChevronsUpDown aria-hidden="true" className="size-3.5 shrink-0 opacity-60" />
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent align="start" className="w-64 max-w-[calc(100vw-2rem)] p-0">
-          <Command>
-            <CommandInput placeholder={label} aria-label={label} />
-            <CommandList>
-              <CommandEmpty>{t("common.noResults")}</CommandEmpty>
-              <CommandGroup>
-                {options.map((opt) => {
-                  const checked = values.includes(opt.value);
-                  return (
-                    <CommandItem
-                      key={opt.value}
-                      value={`${opt.label} ${opt.value}`}
-                      onSelect={() => toggle(opt.value)}
-                    >
-                      <Check
-                        aria-hidden="true"
-                        className={cn("size-3.5 shrink-0", !checked && "opacity-0")}
-                      />
-                      <span className="truncate">{opt.label}</span>
-                    </CommandItem>
-                  );
-                })}
-              </CommandGroup>
-            </CommandList>
-          </Command>
-        </PopoverContent>
-      </Popover>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      {button}
     </Field>
   );
 }
@@ -3928,29 +5525,51 @@ function ConditionField({
   negated: boolean;
   onChange: (nextValues: string[], nextNegated: boolean) => void;
 }) {
+  const triggerId = useId();
+  const display =
+    values.length === 0
+      ? t("settings.automations.condition.any")
+      : values.map((v) => options.find((o) => o.value === v)?.label ?? v).join(", ");
+  const opText =
+    values.length === 0
+      ? ""
+      : t(negated ? "issues.filter.isNot" : "issues.filter.is", { name: label });
+  const triggerLabel =
+    values.length === 0
+      ? `${label}: ${display}`
+      : `${opText.endsWith(":") ? opText : `${opText}:`} ${display}`;
+
   return (
-    <MultiValueField
-      label={label}
-      options={options}
-      values={values}
-      onChange={(nextValues) => onChange(nextValues, nextValues.length > 0 ? negated : false)}
-      aside={
-        values.length > 0 && (
-          <button
-            type="button"
-            aria-pressed={negated}
-            onClick={() => onChange(values, !negated)}
+    <Field>
+      <FieldLabel htmlFor={triggerId}>{label}</FieldLabel>
+      <div className="flex min-w-0 items-center gap-2">
+        <MultiValueField
+          label={label}
+          options={options}
+          values={values}
+          triggerId={triggerId}
+          triggerLabel={triggerLabel}
+          hideLabel
+          className="min-w-0 flex-1"
+          onChange={(nextValues) => onChange(nextValues, nextValues.length > 0 ? negated : false)}
+        />
+        {values.length > 0 && (
+          <Choice
+            label={t("settings.automations.condition.operator", { field: label })}
+            value={negated ? "not" : "is"}
+            options={[
+              { value: "is", label: t("settings.automations.condition.is") },
+              { value: "not", label: t("settings.automations.condition.not") },
+            ]}
+            onChange={(op) => onChange(values, op === "not")}
             className={cn(
-              "rounded px-1.5 text-xs leading-4 outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              negated
-                ? "bg-muted font-medium text-foreground"
-                : "text-muted-foreground hover:text-foreground",
+              "w-auto shrink-0",
+              negated &&
+                "border-[var(--tag-amber)]/60 bg-[var(--tag-amber)]/10 font-medium text-foreground",
             )}
-          >
-            {t("settings.automations.condition.not")}
-          </button>
-        )
-      }
-    />
+          />
+        )}
+      </div>
+    </Field>
   );
 }
