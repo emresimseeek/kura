@@ -864,6 +864,7 @@ const projectAutomationsRoute = createRoute({
 const projectAutomationNewRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/automations/new",
+  validateSearch: (search): { example?: string } => ({ example: text(search.example) }),
   ...screen(
     ProjectAutomationScreenSkeleton,
     () => import("@/features/settings/routes/project-automation"),

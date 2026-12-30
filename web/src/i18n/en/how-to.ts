@@ -216,4 +216,19 @@ export const howTo = {
   "webhooks.exampleNote": "Choosing an agent limits events to what wakes or stops that agent.",
   "webhooks.next":
     "Select Create webhook, save the signing secret in your receiver, and run Send test.",
+
+  "automations.title": "How automations work",
+  "automations.summary":
+    "Automations run actions when something changes in this project, when an issue becomes overdue, when a release is published, or on a schedule. Each automation acts for the person who created or last changed its behavior, and stops if it runs too often or fails repeatedly.",
+  "automations.step1":
+    "Select New automation and pick when it runs: an issue or pull request event, a published release, or a schedule.",
+  "automations.step2":
+    "Add optional conditions to narrow which issues match, then add one or more actions (set fields, comment, create an issue, link, notify, or start an agent).",
+  "automations.step3":
+    "Use Try to test against recent history without changing anything, save it, and switch it on when you are ready.",
+  "automations.example": "Urgent Bug -> Start agent",
+  "automations.exampleNote":
+    "One run applies all actions together in a single step, and a chain stops after 3 automations.",
+  "automations.next":
+    "Select New automation to add a rule, or open an existing automation to inspect its setup, runs, and trial.",
 } as const;
