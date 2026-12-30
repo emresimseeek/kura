@@ -3021,3 +3021,59 @@ func TestMergeRefusedRetryOnSameHead(t *testing.T) {
 		}
 	})
 }
+
+func TestEmptyDoneDetailSkipsReadOnlyLead(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		e.connected(app, instID, repo)
+
+		lead := e.runnerAgent(e.owner, "Lead")
+		must(e.SetAgentSetup(ctx, e.owner, lead.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, OwnPrograms: ptr(true), Enabled: true,
+		}))(t)
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, lead.UserID, "member"))(t)
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", Duty: dutyDivides, AgentID: lead.UserID,
+		}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Coder", Duty: dutyWorks, AgentID: f.bot.UserID, ParentID: &leadNode.ID,
+		}))(t)
+
+		// A coder's job without commits or a PR still gets emptyDoneDetailText.
+		is := e.issue("Read-only lead message", IssueInput{AssigneeID: &f.bot.UserID})
+		rjWorker := f.handoffOne("inst-1")
+		if rjWorker.Issue.ID != is.ID || rjWorker.Repo == nil || rjWorker.Project.ReadOnly {
+			t.Fatalf("expected writable worker job on %s with repo, got issue=%s repo=%v readOnly=%v",
+				is.ID, rjWorker.Issue.ID, rjWorker.Repo, rjWorker.Project.ReadOnly)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjWorker.ID, RunnerEndInput{Attempt: rjWorker.Attempt, Outcome: "done"}))
+		workerJob := must(e.Job(ctx, e.owner, rjWorker.ID))(t)
+		if workerJob.State != jobDone || workerJob.Detail != emptyDoneDetailText {
+			t.Fatalf("expected worker job done with %q, got state=%q detail=%q", emptyDoneDetailText, workerJob.State, workerJob.Detail)
+		}
+
+		// A read-only divides lead handling an agent_message job on the same issue does not.
+		prog := e.agent(e.owner, "OwnerProg")
+		msg := must(e.MessageAgent(ctx, prog, MessageAgentInput{To: lead.UserID, Task: is.ID, Text: "Please check status"}))(t)
+		if !msg.Queued || msg.JobID == "" {
+			t.Fatalf("expected queued agent_message job for lead, got %+v", msg)
+		}
+		rjLead := f.handoffOne("inst-1")
+		if rjLead.ID != msg.JobID || rjLead.Reason != "agent_message" || !rjLead.Project.ReadOnly || rjLead.Repo == nil {
+			t.Fatalf("expected read-only agent_message lead job %s with repo, got id=%s reason=%q readOnly=%v repo=%v",
+				msg.JobID, rjLead.ID, rjLead.Reason, rjLead.Project.ReadOnly, rjLead.Repo)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjLead.ID, RunnerEndInput{Attempt: rjLead.Attempt, Outcome: "done"}))
+		leadJob := must(e.Job(ctx, e.owner, rjLead.ID))(t)
+		if leadJob.State != jobDone || leadJob.Detail != "" {
+			t.Fatalf("expected read-only lead job done with empty detail, got state=%q detail=%q", leadJob.State, leadJob.Detail)
+		}
+	})
+}
