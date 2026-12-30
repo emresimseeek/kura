@@ -38,9 +38,9 @@ test-go:
 	@fail=0; $(MAKE) test-go-service || fail=1; $(MAKE) test-go-others || fail=1; exit $$fail
 
 # CI runs these at the same time, on a machine each. SKIP leaves tests out: with
-# '/^sqlite$$' those on SQLite.
+# '/^sqlite$$' those on SQLite. RUN takes only the tests whose names match.
 test-go-service:
-	$(GO_TEST) $(if $(SKIP),-skip '$(SKIP)') ./internal/service
+	$(GO_TEST) $(if $(RUN),-run '$(RUN)') $(if $(SKIP),-skip '$(SKIP)') ./internal/service
 
 test-go-others:
 	$(GO_TEST) $$(go list ./... | grep -v '/internal/service$$')
