@@ -79,6 +79,7 @@ export const details: Record<string, string> = {
   "File name": "Dosya adı",
   "Label name": "Label adı",
   "Project name": "Proje adı",
+  "Hold reason": "Bekletme nedeni",
   "Release name": "Release adı",
   "Sprint name": "Sprint adı",
   "Status name": "Durum adı",
@@ -902,6 +903,10 @@ export const details: Record<string, string> = {
     "Aynı çağrıda bitiş tarihi ver: bitmesi gereken gün ya da bugün",
   "Give start_date and due_date in the same call: the day the work began, the day it was due, or today":
     "Aynı çağrıda başlangıç tarihi ve bitiş tarihi ver: işin başladığı gün, bitmesi gereken gün ya da bugün",
+  "Hold until time is required": "Bekletme bitiş zamanı gerekli",
+  "Hold until must be an RFC 3339 timestamp": "Bekletme bitiş zamanı RFC 3339 biçiminde olmalı",
+  "Hold until must be in the future": "Bekletme bitiş zamanı gelecekte olmalı",
+  "Hold until can be at most 14 days ahead": "Bekletme bitiş zamanı en fazla 14 gün ileri olabilir",
 };
 
 /** Built-in field names used in standard_unmet messages (internal/service/standards.go). */

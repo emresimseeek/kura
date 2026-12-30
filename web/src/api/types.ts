@@ -2579,7 +2579,8 @@ export type AgentNeedKind =
   | "disk_low"
   | "unpushed"
   | "proposal"
-  | "brain_change";
+  | "brain_change"
+  | "team_idle";
 
 export interface AgentNeed {
   kind: AgentNeedKind;

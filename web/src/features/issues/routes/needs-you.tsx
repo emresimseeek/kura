@@ -670,6 +670,13 @@ function agentNeedText(item: AgentNeed): { title: string; subtitle: string } {
         title: t("issues.needs.agent.brain_change"),
         subtitle: item.title || t("issues.needs.agent.brain_change_sub"),
       };
+    case "team_idle":
+      return {
+        title: item.title
+          ? t("issues.needs.agent.team_idle", { project: item.title })
+          : t("issues.needs.agent.team_idle_fallback"),
+        subtitle: item.reason || t("issues.needs.agent.team_idle_sub"),
+      };
   }
 }
 

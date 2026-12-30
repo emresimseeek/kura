@@ -4633,7 +4633,7 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 			text = formatAgentMessageInput(authorName, r.Body, r.Outside, agentMessageMeta{FromIssue: issueK, Late: tm.Late})
 		case inputKindTalkNoAnswer:
 			text = r.Body
-		case "message_limit", jobReasonLeadWaiting, jobReasonLeadStuck:
+		case "message_limit", jobReasonLeadWaiting, jobReasonLeadStuck, jobReasonLeadTeamIdle:
 			text = r.Body
 		default:
 			text = inputText(r.Kind, issueK, r.Body, authorName)
@@ -5626,7 +5626,7 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 			mergeDefault = true
 		}
 	}
-	for _, want := range []string{"assigned", "answered", "message", jobReasonLeadStuck, jobReasonLeadWaiting, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, "agent_message", "review_changes", "review", "pr_comment", "conflict", "ci", "child_done", "child_question", "child_failed", "mentioned", "comment"} {
+	for _, want := range []string{"assigned", "answered", "message", jobReasonLeadStuck, jobReasonLeadWaiting, jobReasonLeadTeamIdle, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, "agent_message", "review_changes", "review", "pr_comment", "conflict", "ci", "child_done", "child_question", "child_failed", "mentioned", "comment"} {
 		if slices.ContainsFunc(inputs, func(in followUpInput) bool {
 			return in.Kind == want
 		}) {

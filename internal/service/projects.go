@@ -469,55 +469,63 @@ func (s *Service) Project(ctx context.Context, a Actor, id string) (ProjectDetai
 
 // ProjectInput creates or changes a project.
 type ProjectInput struct {
-	Name                 *string   `json:"name,omitempty"`
-	Key                  *string   `json:"key,omitempty"`
-	Description          *string   `json:"description,omitempty"`
-	Icon                 *string   `json:"icon,omitempty"`
-	Visibility           *string   `json:"visibility,omitempty" enum:"workspace,private,public"`
-	SprintsEnabled       *bool     `json:"sprints_enabled,omitempty"`
-	AgentApproval        *bool     `json:"agent_approval,omitempty"`
-	ReleaseAuto          *bool     `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
-	QuietMinutes         *int64    `json:"agent_quiet_minutes,omitempty" enum:"0,30,60,120,240" doc:"How long an agent may work without a sign of life. 0 is off"`
-	TakeBack             *bool     `json:"agent_take_back,omitempty" doc:"Takes an issue back from its agent after twice that time"`
-	AgentsRun            *bool     `json:"agents_run,omitempty" doc:"Lets paired runners execute jobs for this project"`
-	AgentsRights         *string   `json:"agents_rights,omitempty" enum:"local,pull_request,full" doc:"What a runner may do with git for this project"`
-	AgentsBuild          *bool     `json:"agents_build,omitempty" doc:"Allows runners to build and test in this project"`
-	AgentsBrowser        *bool     `json:"agents_browser,omitempty" doc:"Allows agents to inspect rendered screens in the builder headless browser"`
-	AgentsCoauthor       *bool     `json:"agents_coauthor,omitempty" doc:"Adds a Co-authored-by trailer with the job program to agent commits"`
-	BuildMinutes         *int64    `json:"build_minutes,omitempty" doc:"Time limit per build run in minutes (1 to 60, default 10)"`
-	BuildSetup           *string   `json:"build_setup,omitempty" doc:"Setup command run before the first build and when lock files change (up to 16 KB)"`
-	BuildNetList         *bool     `json:"build_net_list,omitempty" doc:"Restrict builds to the built-in package server list plus build_net_hosts"`
-	BuildNetHosts        *[]string `json:"build_net_hosts,omitempty" doc:"Custom host names added to the build network allowlist (at most 100, no scheme, optional :443 or :80)"`
-	AgentsInternet       *string   `json:"agents_internet,omitempty" enum:"off,docs,read,open" doc:"How far agents may reach the internet: off, docs (search and MCP docs, no page fetch), read (also page fetch), or open (also shell)"`
-	AgentsFound          *string   `json:"agents_found,omitempty" enum:"backlog,todo" doc:"Where bugs and unrelated issues created by an agent job land: backlog or todo"`
-	AgentsNewIssues      *int64    `json:"agents_new_issues,omitempty" doc:"Max new issues an agent job may create (0 to 50, default 10; 0 disables creating issues)"`
-	AgentsMerge          *string   `json:"agents_merge,omitempty" enum:"person,auto,top_agent" doc:"Who merges agent pull requests: person (default), auto, or top_agent. Only works when agents_rights is full"`
-	AgentsFollow         *string   `json:"agents_follow,omitempty" enum:"never,needed,always" doc:"When open agent pull requests follow the default branch: never, needed (red checks or before merge), or always"`
-	AgentsStack          *bool     `json:"agents_stack,omitempty" doc:"Allows blocked issues to start on top of a green open blocker pull request (up to 3 steps)"`
-	AgentsCIAttempts     *int64    `json:"agents_ci_attempts,omitempty" doc:"Max automatic CI and conflict wake attempts per issue (0 to 20, default 3)"`
-	AgentsAtOnce         *int64    `json:"agents_at_once,omitempty" doc:"Max issues running concurrently per person's team in this project (1 to 50, default 5)"`
-	AgentsAnswer         *string   `json:"agents_answer,omitempty" enum:"people,above" doc:"Who may answer questions: people or above"`
-	AgentsSide           *bool     `json:"agents_side,omitempty" doc:"Whether sibling agents with the same parent may message each other"`
-	AgentsPlans          *string   `json:"agents_plans,omitempty" enum:"people,above" doc:"Who may approve plans: people or above"`
-	AgentsLeadWatch      *bool     `json:"agents_lead_watch,omitempty" doc:"Whether the team agent above looks after waiting and stuck work before a person"`
-	AgentsRelease        *string   `json:"agents_release,omitempty" enum:"person,top_agent" doc:"Who brings out releases: person (default) or top_agent. Never with an API key"`
-	AgentsReleaseMinutes *int64    `json:"agents_release_minutes,omitempty" doc:"Minutes before creating an announced release tag (0 to 1440, default 30). Never with an API key"`
-	AgentsMonthTokens    *int64    `json:"agents_month_tokens,omitempty" doc:"Monthly token budget across all agents in the project (0 is unlimited, default 100,000,000)"`
-	AgentsReviewerID     *string   `json:"agents_reviewer_id,omitempty" doc:"User or agent that reviews finished agent work (empty clears it)"`
-	AgentsReviewRounds   *int64    `json:"agents_review_rounds,omitempty" doc:"Max automated review rounds before waiting for a person (1 to 10, default 3)"`
-	ParentDone           *string   `json:"parent_done,omitempty" enum:"off,tell,finish" doc:"What happens when the last open child of an issue is finished"`
-	ArchiveAfter         *int64    `json:"archive_after_days,omitempty" enum:"0,7,14,30,90" doc:"Archives issues this long after they were finished. 0 is off"`
-	SprintsAuto          *bool     `json:"sprints_auto,omitempty" doc:"The next sprint begins by itself on its first day, and the one before it is closed"`
-	Standards            *string   `json:"standards,omitempty" enum:"inherit,on,off"`
-	Archived             *bool     `json:"archived,omitempty"`
-	AgentText            *string   `json:"agent_text,omitempty" doc:"What agents have to know about the project. Never with an API key"`
-	AfterID              *string   `json:"after_id,omitempty"`
+	Name                 *string            `json:"name,omitempty"`
+	Key                  *string            `json:"key,omitempty"`
+	Description          *string            `json:"description,omitempty"`
+	Icon                 *string            `json:"icon,omitempty"`
+	Visibility           *string            `json:"visibility,omitempty" enum:"workspace,private,public"`
+	SprintsEnabled       *bool              `json:"sprints_enabled,omitempty"`
+	AgentApproval        *bool              `json:"agent_approval,omitempty"`
+	ReleaseAuto          *bool              `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
+	QuietMinutes         *int64             `json:"agent_quiet_minutes,omitempty" enum:"0,30,60,120,240" doc:"How long an agent may work without a sign of life. 0 is off"`
+	TakeBack             *bool              `json:"agent_take_back,omitempty" doc:"Takes an issue back from its agent after twice that time"`
+	AgentsRun            *bool              `json:"agents_run,omitempty" doc:"Lets paired runners execute jobs for this project"`
+	AgentsRights         *string            `json:"agents_rights,omitempty" enum:"local,pull_request,full" doc:"What a runner may do with git for this project"`
+	AgentsBuild          *bool              `json:"agents_build,omitempty" doc:"Allows runners to build and test in this project"`
+	AgentsBrowser        *bool              `json:"agents_browser,omitempty" doc:"Allows agents to inspect rendered screens in the builder headless browser"`
+	AgentsCoauthor       *bool              `json:"agents_coauthor,omitempty" doc:"Adds a Co-authored-by trailer with the job program to agent commits"`
+	BuildMinutes         *int64             `json:"build_minutes,omitempty" doc:"Time limit per build run in minutes (1 to 60, default 10)"`
+	BuildSetup           *string            `json:"build_setup,omitempty" doc:"Setup command run before the first build and when lock files change (up to 16 KB)"`
+	BuildNetList         *bool              `json:"build_net_list,omitempty" doc:"Restrict builds to the built-in package server list plus build_net_hosts"`
+	BuildNetHosts        *[]string          `json:"build_net_hosts,omitempty" doc:"Custom host names added to the build network allowlist (at most 100, no scheme, optional :443 or :80)"`
+	AgentsInternet       *string            `json:"agents_internet,omitempty" enum:"off,docs,read,open" doc:"How far agents may reach the internet: off, docs (search and MCP docs, no page fetch), read (also page fetch), or open (also shell)"`
+	AgentsFound          *string            `json:"agents_found,omitempty" enum:"backlog,todo" doc:"Where bugs and unrelated issues created by an agent job land: backlog or todo"`
+	AgentsNewIssues      *int64             `json:"agents_new_issues,omitempty" doc:"Max new issues an agent job may create (0 to 50, default 10; 0 disables creating issues)"`
+	AgentsMerge          *string            `json:"agents_merge,omitempty" enum:"person,auto,top_agent" doc:"Who merges agent pull requests: person (default), auto, or top_agent. Only works when agents_rights is full"`
+	AgentsFollow         *string            `json:"agents_follow,omitempty" enum:"never,needed,always" doc:"When open agent pull requests follow the default branch: never, needed (red checks or before merge), or always"`
+	AgentsStack          *bool              `json:"agents_stack,omitempty" doc:"Allows blocked issues to start on top of a green open blocker pull request (up to 3 steps)"`
+	AgentsCIAttempts     *int64             `json:"agents_ci_attempts,omitempty" doc:"Max automatic CI and conflict wake attempts per issue (0 to 20, default 3)"`
+	AgentsAtOnce         *int64             `json:"agents_at_once,omitempty" doc:"Max issues running concurrently per person's team in this project (1 to 50, default 5)"`
+	AgentsAnswer         *string            `json:"agents_answer,omitempty" enum:"people,above" doc:"Who may answer questions: people or above"`
+	AgentsSide           *bool              `json:"agents_side,omitempty" doc:"Whether sibling agents with the same parent may message each other"`
+	AgentsPlans          *string            `json:"agents_plans,omitempty" enum:"people,above" doc:"Who may approve plans: people or above"`
+	AgentsLeadWatch      *bool              `json:"agents_lead_watch,omitempty" doc:"Whether the team agent above looks after waiting and stuck work before a person"`
+	TeamIdleHold         *TeamIdleHoldInput `json:"team_idle_hold,omitempty" doc:"Silence idle-team alerts with reason and until (RFC 3339, max 14 days). Empty clears"`
+	AgentsRelease        *string            `json:"agents_release,omitempty" enum:"person,top_agent" doc:"Who brings out releases: person (default) or top_agent. Never with an API key"`
+	AgentsReleaseMinutes *int64             `json:"agents_release_minutes,omitempty" doc:"Minutes before creating an announced release tag (0 to 1440, default 30). Never with an API key"`
+	AgentsMonthTokens    *int64             `json:"agents_month_tokens,omitempty" doc:"Monthly token budget across all agents in the project (0 is unlimited, default 100,000,000)"`
+	AgentsReviewerID     *string            `json:"agents_reviewer_id,omitempty" doc:"User or agent that reviews finished agent work (empty clears it)"`
+	AgentsReviewRounds   *int64             `json:"agents_review_rounds,omitempty" doc:"Max automated review rounds before waiting for a person (1 to 10, default 3)"`
+	ParentDone           *string            `json:"parent_done,omitempty" enum:"off,tell,finish" doc:"What happens when the last open child of an issue is finished"`
+	ArchiveAfter         *int64             `json:"archive_after_days,omitempty" enum:"0,7,14,30,90" doc:"Archives issues this long after they were finished. 0 is off"`
+	SprintsAuto          *bool              `json:"sprints_auto,omitempty" doc:"The next sprint begins by itself on its first day, and the one before it is closed"`
+	Standards            *string            `json:"standards,omitempty" enum:"inherit,on,off"`
+	Archived             *bool              `json:"archived,omitempty"`
+	AgentText            *string            `json:"agent_text,omitempty" doc:"What agents have to know about the project. Never with an API key"`
+	AfterID              *string            `json:"after_id,omitempty"`
 }
 
-// onlyDetails reports whether in changes nothing but what describes a project
-// or the lead-watch switch, which a key with manage rights may do as well.
+// onlyDetails reports whether in changes nothing but what describes a project,
+// the lead-watch switch, or team_idle_hold, which a key with manage rights may do as well.
 func (in ProjectInput) onlyDetails() bool {
-	in.Name, in.Description, in.Icon, in.AgentsLeadWatch = nil, nil, nil, nil
+	in.Name, in.Description, in.Icon, in.AgentsLeadWatch, in.TeamIdleHold = nil, nil, nil, nil, nil
+	return in == ProjectInput{}
+}
+
+// onlyIdleHold reports whether in changes only team_idle_hold, which a team's
+// top agent may set from a job as well as project managers.
+func (in ProjectInput) onlyIdleHold() bool {
+	in.TeamIdleHold = nil
 	return in == ProjectInput{}
 }
 
@@ -995,15 +1003,28 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 			return err
 		}
 		need := canManage
-		if a.KeyID != "" && in.onlyDetails() {
+		if in.onlyIdleHold() || (a.KeyID != "" && in.onlyDetails()) {
 			need = canWrite
 		}
 		acc, err := s.anyProject(ctx, q, a, id, need)
 		if err != nil {
 			return err
 		}
-		if acc.Level < canManage {
+		if a.JobID != "" && !in.onlyIdleHold() {
 			return errForbidden
+		}
+		var holdAgentOwner string
+		var holdIsAgent bool
+		if in.onlyIdleHold() {
+			if holdAgentOwner, holdIsAgent, err = checkTeamIdleHoldAccess(ctx, q, a, id, acc.Level); err != nil {
+				return err
+			}
+		} else if acc.Level < canManage {
+			return errForbidden
+		} else if in.TeamIdleHold != nil {
+			if holdAgentOwner, holdIsAgent, err = checkTeamIdleHoldAccess(ctx, q, a, id, acc.Level); err != nil {
+				return err
+			}
 		}
 		p := acc.Project
 		if p.ArchivedAt != nil && (in.Archived == nil || *in.Archived) {
@@ -1085,8 +1106,22 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		if p.Rank != before.Rank {
 			events = append(events, e.changed("after_id", nil, optional(*in.AfterID)))
 		}
+		var holdOld, holdNew string
+		var holdChanged bool
+		if in.TeamIdleHold != nil {
+			holdOld, holdNew, holdChanged, err = s.applyTeamIdleHold(ctx, q, a, id, *in.TeamIdleHold, holdAgentOwner, holdIsAgent)
+			if err != nil {
+				return err
+			}
+			if holdChanged {
+				events = append(events, e.changed("team_idle_hold", optional(holdOld), optional(holdNew)))
+			}
+		}
 		if len(events) == 0 {
 			return nil
+		}
+		if in.onlyIdleHold() {
+			return s.record(ctx, q, a, events...)
 		}
 		saw, err := s.audience(ctx, q, p.WorkspaceID, id)
 		if err != nil {

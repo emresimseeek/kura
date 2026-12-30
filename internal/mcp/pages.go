@@ -443,7 +443,7 @@ func (t *toolset) pages() {
 		State    *string `json:"state,omitempty" jsonschema:"draft/published"`
 		Template *string `json:"template,omitempty" jsonschema:"name/ID"`
 	}
-	add(t, "create_page", adds, "Write lasting knowledge. Without state, pages lacking required template sections start as draft (missing lists them).",
+	add(t, "create_page", adds, "Write wiki page. Missing required template sections start as draft.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			if deref(in.ParentID) != "" && in.SpaceID == "" && in.Project == "" {
 				parent, err := c.s.Page(ctx, c.a, *in.ParentID)

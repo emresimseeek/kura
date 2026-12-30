@@ -1608,7 +1608,7 @@ func (t *toolset) tasks() {
 		Kind  string  `json:"kind,omitempty" jsonschema:"link (default) or pull_request"`
 		State *string `json:"state,omitempty" jsonschema:"PR: open/draft/merged/closed"`
 	}
-	add(t, "add_task_link", adds, "Attach URL to task (use kind pull_request for PRs). Connected repos match PRs/commits automatically.",
+	add(t, "add_task_link", adds, "Attach URL (kind pull_request for PRs). Connected repos sync automatically.",
 		func(ctx context.Context, c *call, in addLink) (any, error) {
 			d, _, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -1752,7 +1752,7 @@ func (t *toolset) tasks() {
 		Relation string `json:"relation" jsonschema:"blocks/blocked_by/relates/duplicates/duplicated_by/subtask (target becomes child)"`
 		Target   string `json:"target_task_id" jsonschema:"key/ID"`
 	}
-	add(t, "create_task_relation", changes, "Relate task_id <relation> target_task_id. duplicates finishes task_id; duplicated_by finishes target.",
+	add(t, "create_task_relation", changes, "Relate task_id to target. blocks/blocked_by: real dependency only (order=dates/rank). duplicates closes task_id; duplicated_by target.",
 		func(ctx context.Context, c *call, in relate) (any, error) {
 			d, p, err := c.task(ctx, in.TaskRef)
 			if err != nil {
