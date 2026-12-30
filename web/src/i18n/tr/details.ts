@@ -752,7 +752,12 @@ export const details: Record<string, string> = {
   "No next event: {x}": "Sonraki olay yok: {x}",
   "attempt must be positive": "attempt pozitif olmalı",
   "run_id must be positive": "run_id pozitif olmalı",
+  "job_id must be positive": "job_id pozitif olmalı",
+  "pull_request must be positive": "pull_request pozitif olmalı",
   "Give either tag or run_id, not both": "tag ya da run_id ver, ikisini birden değil",
+  "Give exactly one of pull_request, commit, or run_id":
+    "pull_request, commit ya da run_id değerlerinden tam olarak birini ver",
+  "commit must be a 7-40 character hex SHA": "commit 7-40 karakterlik onaltılık SHA olmalı",
   "repo is not valid": "repo geçerli değil",
   "tag is not valid": "tag geçerli değil",
   "workflow is not valid": "workflow geçerli değil",

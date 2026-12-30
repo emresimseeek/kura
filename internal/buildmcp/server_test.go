@@ -211,3 +211,94 @@ func TestBuildMCPArtifactTool(t *testing.T) {
 		t.Fatalf("unexpected download result: %s", rawDL)
 	}
 }
+
+func TestBuildMCPCIRunsReadOnlyAndCombined(t *testing.T) {
+	sockDir, err := os.MkdirTemp("/tmp", "km-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "ci.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var req buildproto.JobRPCRequest
+			if err := buildproto.ReadFrame(c, &req); err != nil {
+				c.Close()
+				continue
+			}
+			if req.Method == "ci_artifact" && req.Jobs && req.PullRequest == 190 && (req.JobID == 0 || req.JobID == 77) {
+				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{
+					OK:          true,
+					Repo:        "acme/app",
+					PullRequest: &buildproto.CIRunPullRequest{Number: 190, State: "draft", Draft: true, HeadSHA: strings.Repeat("a", 40)},
+					RunsTotal:   1,
+					Notice:      "untrusted",
+					Runs:        []buildproto.CIRun{{ID: 99, Name: "CI", Event: "pull_request", HeadSHA: strings.Repeat("a", 40), Status: "completed", Conclusion: "failure"}},
+				})
+			} else if req.Method == "ci_artifact" && !req.Jobs && req.Tag == "v2.6.0" {
+				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{
+					OK:   true,
+					Repo: "acme/app",
+					Tag:  req.Tag,
+				})
+			} else {
+				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{OK: false, Error: "unexpected request"})
+			}
+			c.Close()
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Read-only CI mode (review / divides jobs).
+	roSrv := NewServer("test", Client{Socket: sock, Token: "tok", CI: true, NoBuilds: true})
+	roST, roCT := sdk.NewInMemoryTransports()
+	go func() { _ = roSrv.Run(ctx, roST) }()
+	roCli := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil)
+	roSess, err := roCli.Connect(ctx, roCT, nil)
+	if err != nil {
+		t.Fatalf("connect ro: %v", err)
+	}
+	defer roSess.Close()
+	roTools, err := roSess.ListTools(ctx, nil)
+	if err != nil || len(roTools.Tools) != 1 || roTools.Tools[0].Name != "ci_artifact" || !roTools.Tools[0].Annotations.ReadOnlyHint {
+		t.Fatalf("expected single read-only ci_artifact tool, got %+v err=%v", roTools, err)
+	}
+	ciRes, err := roSess.CallTool(ctx, &sdk.CallToolParams{Name: "ci_artifact", Arguments: map[string]any{"pull_request": 190, "job_id": 77}})
+	if err != nil || ciRes.IsError {
+		t.Fatalf("read-only ci_artifact failed: %+v err=%v", ciRes, err)
+	}
+	rawCI, _ := json.Marshal(ciRes.StructuredContent)
+	if !strings.Contains(string(rawCI), `"draft":true`) || !strings.Contains(string(rawCI), `"runs_total":1`) {
+		t.Fatalf("unexpected CI result: %s", rawCI)
+	}
+
+	// Combined writable mode routes pull_request to CI runs and tag to artifacts.
+	rwSrv := NewServer("test", Client{Socket: sock, Token: "tok", Artifacts: true, CI: true, NoBuilds: true})
+	rwST, rwCT := sdk.NewInMemoryTransports()
+	go func() { _ = rwSrv.Run(ctx, rwST) }()
+	rwCli := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil)
+	rwSess, err := rwCli.Connect(ctx, rwCT, nil)
+	if err != nil {
+		t.Fatalf("connect rw: %v", err)
+	}
+	defer rwSess.Close()
+	rwCI, err := rwSess.CallTool(ctx, &sdk.CallToolParams{Name: "ci_artifact", Arguments: map[string]any{"pull_request": 190}})
+	if err != nil || rwCI.IsError {
+		t.Fatalf("combined CI call failed: %+v err=%v", rwCI, err)
+	}
+	rwArt, err := rwSess.CallTool(ctx, &sdk.CallToolParams{Name: "ci_artifact", Arguments: map[string]any{"tag": "v2.6.0"}})
+	if err != nil || rwArt.IsError {
+		t.Fatalf("combined artifact call failed: %+v err=%v", rwArt, err)
+	}
+}

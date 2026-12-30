@@ -472,16 +472,20 @@ type tagObject struct {
 }
 
 type workflowJob struct {
-	id         int64
-	runID      int64
-	name       string
-	headSHA    string
-	status     string
-	conclusion string
-	url        string
-	steps      []github.WorkflowJobStep
-	log        string
-	logStatus  int
+	id          int64
+	runID       int64
+	runAttempt  int
+	name        string
+	headSHA     string
+	status      string
+	conclusion  string
+	url         string
+	createdAt   time.Time
+	startedAt   time.Time
+	completedAt time.Time
+	steps       []github.WorkflowJobStep
+	log         string
+	logStatus   int
 }
 
 type release struct {
@@ -1224,6 +1228,20 @@ func (r *Repo) AddWorkflowJob(runID int64, name, status, conclusion, log string)
 		log: log,
 	})
 	return id
+}
+
+// SetWorkflowJobTimes sets created_at, started_at, and completed_at for jobID.
+func (r *Repo) SetWorkflowJobTimes(jobID int64, createdAt, startedAt, completedAt time.Time) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	for _, j := range r.workflowJobs {
+		if j.id == jobID {
+			j.createdAt = createdAt
+			j.startedAt = startedAt
+			j.completedAt = completedAt
+			return
+		}
+	}
 }
 
 // SetWorkflowJobSteps sets the step metadata returned for jobID.
