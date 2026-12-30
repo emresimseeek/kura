@@ -334,35 +334,69 @@ func loadIssueMergeHold(ctx context.Context, q *store.Q, issueID string) (*Issue
 func (s *Service) sweepAgentMergeWakes(ctx context.Context, now time.Time) error {
 	nowMs := now.UnixMilli()
 	type wakeSnap struct {
-		RepoID   string `db:"repo_id"`
-		PRNumber int64  `db:"pr_number"`
-		HeadSHA  string `db:"head_sha"`
-		IssueID  string `db:"issue_id"`
+		RepoID    string `db:"repo_id"`
+		PRNumber  int64  `db:"pr_number"`
+		HeadSHA   string `db:"head_sha"`
+		IssueID   string `db:"issue_id"`
+		UpdatedAt int64  `db:"updated_at"`
 	}
+	const where = `(w.hold_kind <> ''
+		OR w.wake_kind <> ''
+		OR (w.wake_due_at IS NOT NULL AND (
+			w.wake_due_at <= ?
+			OR ap.repo_id IS NULL OR ap.merged_by_rule <> '' OR ap.merge_refused_head = w.head_sha
+			OR gc.id IS NULL OR gc.state NOT IN ('open', 'draft') OR gc.head <> w.head_sha
+		))
+		OR (w.job_id IS NOT NULL AND w.refused_at IS NULL AND NOT w.stopped_by_person
+			AND w.auto_tries < ? AND w.wake_due_at IS NULL AND w.wake_kind = '' AND w.hold_kind = ''
+			AND j.state IN ('done', 'failed', 'stopped', 'canceled') AND j.ended_at IS NOT NULL
+			AND ap.merged_by_rule = '' AND ap.merge_refused_head <> w.head_sha
+			AND gc.state IN ('open', 'draft') AND gc.head = w.head_sha))`
 	var snaps []wakeSnap
-	if err := s.DB.Q().Select(ctx, &snaps, `SELECT w.repo_id, w.pr_number, w.head_sha, w.issue_id
-		FROM agent_merge_wakes w
-		LEFT JOIN agent_pulls ap ON ap.repo_id = w.repo_id AND ap.pr_number = w.pr_number
-		LEFT JOIN git_changes gc ON gc.repo_id = w.repo_id AND gc.number = w.pr_number
-		LEFT JOIN agent_jobs j ON j.id = w.job_id
-		WHERE w.hold_kind <> ''
-			OR w.wake_kind <> ''
-			OR (w.wake_due_at IS NOT NULL AND (
-				w.wake_due_at <= ?
-				OR ap.repo_id IS NULL OR ap.merged_by_rule <> '' OR ap.merge_refused_head = w.head_sha
-				OR gc.id IS NULL OR gc.state NOT IN ('open', 'draft') OR gc.head <> w.head_sha
-			))
-			OR (w.job_id IS NOT NULL AND w.refused_at IS NULL AND NOT w.stopped_by_person
-				AND w.auto_tries < ? AND w.wake_due_at IS NULL AND w.wake_kind = '' AND w.hold_kind = ''
-				AND j.state IN ('done', 'failed', 'stopped', 'canceled') AND j.ended_at IS NOT NULL
-				AND ap.merged_by_rule = '' AND ap.merge_refused_head <> w.head_sha
-				AND gc.state IN ('open', 'draft') AND gc.head = w.head_sha)
-		ORDER BY w.updated_at, w.repo_id, w.pr_number, w.head_sha
-		LIMIT ?`, nowMs, maxMergeAutoTries, maxLeadSweepBatch); err != nil || len(snaps) == 0 {
-		return err
+	var last wakeSnap
+	hasCursor := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var page []wakeSnap
+		var f filter
+		f.add(where, nowMs, maxMergeAutoTries)
+		if hasCursor {
+			f.add(`(w.updated_at > ?
+				OR (w.updated_at = ? AND w.repo_id > ?)
+				OR (w.updated_at = ? AND w.repo_id = ? AND w.pr_number > ?)
+				OR (w.updated_at = ? AND w.repo_id = ? AND w.pr_number = ? AND w.head_sha > ?))`,
+				last.UpdatedAt,
+				last.UpdatedAt, last.RepoID,
+				last.UpdatedAt, last.RepoID, last.PRNumber,
+				last.UpdatedAt, last.RepoID, last.PRNumber, last.HeadSHA)
+		}
+		if err := s.DB.Q().Select(ctx, &page, `SELECT w.repo_id, w.pr_number, w.head_sha, w.issue_id, w.updated_at
+			FROM agent_merge_wakes w
+			LEFT JOIN agent_pulls ap ON ap.repo_id = w.repo_id AND ap.pr_number = w.pr_number
+			LEFT JOIN git_changes gc ON gc.repo_id = w.repo_id AND gc.number = w.pr_number
+			LEFT JOIN agent_jobs j ON j.id = w.job_id
+			WHERE `+f.String()+`
+			ORDER BY w.updated_at, w.repo_id, w.pr_number, w.head_sha
+			LIMIT ?`, append(f.args, maxLeadSweepBatch)...); err != nil {
+			return err
+		}
+		snaps = append(snaps, page...)
+		if len(page) < maxLeadSweepBatch {
+			break
+		}
+		last = page[len(page)-1]
+		hasCursor = true
 	}
 	for _, snap := range snaps {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := s.sweepOneMergeWake(ctx, snap.RepoID, snap.PRNumber, snap.HeadSHA, snap.IssueID, nowMs); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			s.Log.Warn("merge wake sweep failed", "repo", snap.RepoID, "pr", snap.PRNumber, "err", err)
 		}
 	}
