@@ -120,6 +120,38 @@ describe("details of the server", () => {
     expect(translateDetail("1 box is still open. Something new")).toBeUndefined();
   });
 
+  it("translates no-next-event details in Turkish", () => {
+    setLocale("tr");
+    expect(
+      translateDetail("No next event: in progress, last job done (assigned), no open job"),
+    ).toBe("Sonraki olay yok: sürüyor, son job bitti (atama), açık job yok");
+    expect(
+      translateDetail(
+        "No next event: in review, pull request #60 open and green, no verdict, no review job",
+      ),
+    ).toBe(
+      "Sonraki olay yok: incelemede, pull request #60 açık ve yeşil, karar yok, review job'ı yok",
+    );
+    expect(
+      translateDetail("No next event: in review, no pull request, no verdict, no review job"),
+    ).toBe("Sonraki olay yok: incelemede, pull request yok, karar yok, review job'ı yok");
+    expect(
+      translateDetail(
+        "No next event: in review, pull request #61 open and green, verdict ok, merge wake has no hold and no due time, no merge job",
+      ),
+    ).toBe(
+      "Sonraki olay yok: incelemede, pull request #61 açık ve yeşil, karar: ok, merge uyandırmasında bekletme ve süre yok, merge job'ı yok",
+    );
+    expect(
+      translateDetail(
+        "No next event: in review, pull request #62 draft with no checks reported, verdict changes on older head, update merge ended in conflict, no merge job",
+      ),
+    ).toBe(
+      "Sonraki olay yok: incelemede, pull request #62 taslak, check bildirilmedi, eski commit'te karar: değişiklik istiyor, güncelleme merge'i conflict ile bitti, merge job'ı yok",
+    );
+    expect(translateDetail("No next event: in progress, something new")).toBeUndefined();
+  });
+
   it("name the field with a value of the wrong kind", () => {
     setLocale("tr");
     for (const [detail, text] of [

@@ -1446,7 +1446,7 @@ func computeNoNextSinceAt(
 	if evAt, ok := d.lastIssueEvents[row.ID]; ok {
 		bump(evAt)
 	}
-	if row.AgentStateAt != nil {
+	if row.AgentStateAt != nil && !oneOf(deref(row.AgentState), agentQuiet, agentNotStarted) {
 		bump(*row.AgentStateAt)
 	}
 	if lastJob != nil {
@@ -1694,19 +1694,23 @@ func (s *Service) sweepLeadNoNextEvents(ctx context.Context, now time.Time) erro
 			return err
 		}
 		var page []struct {
-			ID          string `db:"id"`
-			ProjectID   string `db:"project_id"`
-			IssueID     string `db:"issue_id"`
-			FoundAt     int64  `db:"found_at"`
-			SeenRounds  int64  `db:"seen_rounds"`
-			EscalatedAt *int64 `db:"escalated_at"`
+			ID          string  `db:"id"`
+			ProjectID   string  `db:"project_id"`
+			IssueID     string  `db:"issue_id"`
+			FoundAt     int64   `db:"found_at"`
+			SeenRounds  int64   `db:"seen_rounds"`
+			EscalatedAt *int64  `db:"escalated_at"`
+			WokenAt     *int64  `db:"woken_at"`
+			StepKind    string  `db:"step_kind"`
+			StepAgentID *string `db:"step_agent_id"`
+			Missing     string  `db:"missing"`
 		}
 		var f filter
 		f.add(`resolved_at IS NULL`)
 		if lastID != "" {
 			f.add(`id > ?`, lastID)
 		}
-		if err := s.DB.Q().Select(ctx, &page, `SELECT id, project_id, issue_id, found_at, seen_rounds, escalated_at FROM lead_no_next_events
+		if err := s.DB.Q().Select(ctx, &page, `SELECT id, project_id, issue_id, found_at, seen_rounds, escalated_at, woken_at, step_kind, step_agent_id, missing FROM lead_no_next_events
 			WHERE `+f.String()+` ORDER BY id LIMIT ?`, append(f.args, maxLeadSweepBatch)...); err != nil {
 			return err
 		}
@@ -1715,7 +1719,31 @@ func (s *Service) sweepLeadNoNextEvents(ctx context.Context, now time.Time) erro
 				return err
 			}
 			if found, ok := foundByIssue[open.IssueID]; ok && found.SinceAt <= open.FoundAt {
-				if open.SeenRounds < noNextMinRoundsToTell {
+				needStepUpdate := open.WokenAt == nil && open.EscalatedAt == nil &&
+					(open.StepKind != found.StepKind || deref(open.StepAgentID) != found.StepAgentID || open.Missing != found.Missing)
+				needRoundBump := open.SeenRounds < noNextMinRoundsToTell
+				if needStepUpdate && needRoundBump {
+					if err := s.DB.Q().Exec(ctx, `UPDATE lead_no_next_events
+						SET seen_rounds = CASE WHEN seen_rounds < ? THEN seen_rounds + 1 ELSE seen_rounds END,
+							step_kind = ?, step_agent_id = ?, missing = ?
+						WHERE id = ? AND resolved_at IS NULL AND woken_at IS NULL AND escalated_at IS NULL`,
+						noNextMinRoundsToTell, found.StepKind, optional(found.StepAgentID), found.Missing, open.ID); err != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						s.Log.Warn("lead watch no-next-event update failed", "event", open.ID, "err", err)
+					}
+				} else if needStepUpdate {
+					if err := s.DB.Q().Exec(ctx, `UPDATE lead_no_next_events
+						SET step_kind = ?, step_agent_id = ?, missing = ?
+						WHERE id = ? AND resolved_at IS NULL AND woken_at IS NULL AND escalated_at IS NULL`,
+						found.StepKind, optional(found.StepAgentID), found.Missing, open.ID); err != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						s.Log.Warn("lead watch no-next-event step update failed", "event", open.ID, "err", err)
+					}
+				} else if needRoundBump {
 					if err := s.DB.Q().Exec(ctx, `UPDATE lead_no_next_events SET seen_rounds = seen_rounds + 1 WHERE id = ? AND resolved_at IS NULL AND seen_rounds < ?`, open.ID, noNextMinRoundsToTell); err != nil {
 						if ctx.Err() != nil {
 							return ctx.Err()
@@ -1836,10 +1864,17 @@ type noNextBatchKey struct {
 	leaderAgentID string
 }
 
+type noNextEventRef struct {
+	id        string
+	projectID string
+	issueID   string
+}
+
 type noNextLeaderBatch struct {
 	project Project
 	leader  string
 	items   []noNextOpenRow
+	overdue []noNextEventRef
 	total   int
 }
 
@@ -1853,8 +1888,11 @@ func compareNoNextOrder(a, b noNextOpenRow) int {
 	return strings.Compare(a.ID, b.ID)
 }
 
-func (b *noNextLeaderBatch) add(row noNextOpenRow) {
+func (b *noNextLeaderBatch) add(row noNextOpenRow, overdue bool) {
 	b.total++
+	if overdue {
+		b.overdue = append(b.overdue, noNextEventRef{id: row.ID, projectID: row.ProjectID, issueID: row.IssueID})
+	}
 	b.items = append(b.items, row)
 	slices.SortFunc(b.items, compareNoNextOrder)
 	if len(b.items) > maxLeadWaitingList {
@@ -1902,7 +1940,7 @@ func (s *Service) notifyAndEscalateNoNextEvents(ctx context.Context, now time.Ti
 			// Already told the lead for this row: only check the 2-hour Needs you deadline.
 			if row.WokenAt != nil {
 				if nowMs >= *row.WokenAt+timeoutMs {
-					if err := s.escalateNoNextEvent(ctx, row.ID, row.ProjectID, row.IssueID, nowMs); err != nil {
+					if err := s.escalateNoNextEvent(ctx, row.ID, row.ProjectID, row.IssueID, nowMs, false); err != nil {
 						if ctx.Err() != nil {
 							return ctx.Err()
 						}
@@ -1960,7 +1998,7 @@ func (s *Service) notifyAndEscalateNoNextEvents(ctx context.Context, now time.Ti
 
 			// Accepted issues from outside go to Needs you directly and wake no lead.
 			if row.Outside {
-				if err := s.escalateNoNextEvent(ctx, row.ID, p.ID, row.IssueID, nowMs); err != nil {
+				if err := s.escalateNoNextEvent(ctx, row.ID, p.ID, row.IssueID, nowMs, true); err != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
@@ -1976,7 +2014,7 @@ func (s *Service) notifyAndEscalateNoNextEvents(ctx context.Context, now time.Ti
 			}
 			if prevWokenAt > 0 && row.SinceAt <= prevWokenAt && nowMs < prevWokenAt+capMs {
 				if nowMs >= prevWokenAt+timeoutMs {
-					if err := s.escalateNoNextEvent(ctx, row.ID, p.ID, row.IssueID, nowMs); err != nil {
+					if err := s.escalateNoNextEvent(ctx, row.ID, p.ID, row.IssueID, nowMs, true); err != nil {
 						if ctx.Err() != nil {
 							return ctx.Err()
 						}
@@ -1986,13 +2024,29 @@ func (s *Service) notifyAndEscalateNoNextEvents(ctx context.Context, now time.Ti
 				continue
 			}
 
+			overdue := nowMs >= row.FoundAt+timeoutMs
+			escalateIfOverdue := func(reason string) {
+				if !overdue {
+					return
+				}
+				if err := s.escalateNoNextEvent(ctx, row.ID, p.ID, row.IssueID, nowMs, true); err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					s.Log.Warn("lead watch no-next-event "+reason+" escalate failed", "event", row.ID, "err", err)
+				}
+			}
 			leader, _, _, eligible, ready, err := resolveNoNextLeader(ctx, q, p, is, row, nowMs)
 			if err != nil {
 				s.Log.Warn("lead watch no-next-event leader lookup failed", "event", row.ID, "err", err)
+				escalateIfOverdue("lookup")
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				continue
 			}
 			if !eligible {
-				if err := s.escalateNoNextEvent(ctx, row.ID, p.ID, row.IssueID, nowMs); err != nil {
+				if err := s.escalateNoNextEvent(ctx, row.ID, p.ID, row.IssueID, nowMs, true); err != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
@@ -2001,13 +2055,9 @@ func (s *Service) notifyAndEscalateNoNextEvents(ctx context.Context, now time.Ti
 				continue
 			}
 			if !ready {
-				if nowMs >= row.FoundAt+timeoutMs {
-					if err := s.escalateNoNextEvent(ctx, row.ID, p.ID, row.IssueID, nowMs); err != nil {
-						if ctx.Err() != nil {
-							return ctx.Err()
-						}
-						s.Log.Warn("lead watch no-next-event unready escalate failed", "event", row.ID, "err", err)
-					}
+				escalateIfOverdue("unready")
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
 				continue
 			}
@@ -2019,7 +2069,7 @@ func (s *Service) notifyAndEscalateNoNextEvents(ctx context.Context, now time.Ti
 				batches[key] = batch
 				batchOrder = append(batchOrder, key)
 			}
-			batch.add(row)
+			batch.add(row, overdue)
 		}
 		if len(page) < maxLeadSweepBatch {
 			break
@@ -2032,11 +2082,22 @@ func (s *Service) notifyAndEscalateNoNextEvents(ctx context.Context, now time.Ti
 			return err
 		}
 		batch := batches[key]
-		if err := s.sendNoNextLeaderBatch(ctx, batch, nowMs); err != nil && !errors.Is(err, errLeadNotWoken) {
+		wakeFailed, err := s.sendNoNextLeaderBatch(ctx, batch, nowMs)
+		if err != nil && !errors.Is(err, errLeadNotWoken) {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			s.Log.Warn("lead watch no-next-event wake failed", "project", key.projectID, "leader", key.leaderAgentID, "err", err)
+		}
+		if wakeFailed {
+			for _, ref := range batch.overdue {
+				if err := s.escalateNoNextEvent(ctx, ref.id, ref.projectID, ref.issueID, nowMs, true); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					s.Log.Warn("lead watch no-next-event wake-failed escalate failed", "event", ref.id, "err", err)
+				}
+			}
 		}
 	}
 	return nil
@@ -2112,36 +2173,46 @@ func resolveNoNextLeader(ctx context.Context, q *store.Q, p Project, is Issue, r
 	return target, s, ow, true, r, nil
 }
 
-func (s *Service) sendNoNextLeaderBatch(ctx context.Context, batch *noNextLeaderBatch, nowMs int64) error {
+func (s *Service) sendNoNextLeaderBatch(ctx context.Context, batch *noNextLeaderBatch, nowMs int64) (bool, error) {
 	if len(batch.items) == 0 {
-		return nil
+		return false, nil
 	}
 	capMs := leadStuckCapWindow.Milliseconds()
-	return s.DB.Tx(ctx, func(tx *store.Q) error {
+	wakeFailed := false
+	err := s.DB.Tx(ctx, func(tx *store.Q) error {
+		wakeFailed = false
 		if err := tx.Share(ctx, "workspaces", batch.project.WorkspaceID); err != nil {
+			wakeFailed = true
 			return err
 		}
 		if err := tx.Share(ctx, "projects", batch.project.ID); err != nil {
+			wakeFailed = true
 			return err
 		}
 		var liveP Project
 		if err := tx.Get(ctx, &liveP, `SELECT * FROM projects WHERE id = ?`, batch.project.ID); store.NotFound(err) {
+			wakeFailed = true
 			return errLeadNotWoken
 		} else if err != nil {
+			wakeFailed = true
 			return err
 		}
 		liveSetup, liveOwner, liveOK, err := leaderEligibleForSetup(ctx, tx, liveP, batch.leader)
 		if err != nil {
+			wakeFailed = true
 			return err
 		}
 		if !liveOK {
+			wakeFailed = true
 			return errLeadNotWoken
 		}
 		liveReady, err := leaderReadyNow(ctx, tx, liveP, liveSetup, liveOwner, batch.leader, nowMs)
 		if err != nil {
+			wakeFailed = true
 			return err
 		}
 		if !liveReady {
+			wakeFailed = true
 			return errLeadNotWoken
 		}
 
@@ -2151,6 +2222,7 @@ func (s *Service) sendNoNextLeaderBatch(ctx context.Context, batch *noNextLeader
 		for _, item := range batch.items {
 			var hasKnownStuck bool
 			if err := tx.Get(ctx, &hasKnownStuck, `SELECT EXISTS (SELECT 1 FROM lead_stuck_events WHERE issue_id = ? AND resolved_at IS NULL)`, item.IssueID); err != nil {
+				wakeFailed = true
 				return err
 			}
 			if hasKnownStuck {
@@ -2158,6 +2230,7 @@ func (s *Service) sendNoNextLeaderBatch(ctx context.Context, batch *noNextLeader
 			}
 			var prevWokenAt int64
 			if err := tx.Get(ctx, &prevWokenAt, `SELECT COALESCE(MAX(woken_at), 0) FROM lead_no_next_events WHERE issue_id = ? AND woken_at IS NOT NULL`, item.IssueID); err != nil {
+				wakeFailed = true
 				return err
 			}
 			if prevWokenAt > 0 && item.SinceAt <= prevWokenAt && nowMs < prevWokenAt+capMs {
@@ -2167,6 +2240,7 @@ func (s *Service) sendNoNextLeaderBatch(ctx context.Context, batch *noNextLeader
 				WHERE id = ? AND resolved_at IS NULL AND woken_at IS NULL AND escalated_at IS NULL`,
 				batch.leader, nowMs, item.ID)
 			if err != nil {
+				wakeFailed = true
 				return err
 			}
 			if n > 0 {
@@ -2184,24 +2258,31 @@ func (s *Service) sendNoNextLeaderBatch(ctx context.Context, batch *noNextLeader
 		}
 		jobID, woke, err := s.wakeTeamLeader(ctx, tx, liveP, batch.leader, liveSetup, jobReasonLeadStuck, body, meta, nowMs)
 		if err != nil {
+			wakeFailed = true
 			return err
 		}
 		if !woke {
+			wakeFailed = true
 			return errLeadNotWoken
 		}
 		for _, item := range claimed {
 			if err := tx.Exec(ctx, `UPDATE lead_no_next_events SET job_id = ? WHERE id = ?`, optional(jobID), item.ID); err != nil {
+				wakeFailed = true
 				return err
 			}
 		}
 		return nil
 	})
+	return wakeFailed && err != nil, err
 }
 
-func (s *Service) escalateNoNextEvent(ctx context.Context, id, projectID, issueID string, nowMs int64) error {
+func (s *Service) escalateNoNextEvent(ctx context.Context, id, projectID, issueID string, nowMs int64, requireUntold bool) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		n, err := q.ExecN(ctx, `UPDATE lead_no_next_events SET escalated_at = ?
-			WHERE id = ? AND resolved_at IS NULL AND escalated_at IS NULL`, nowMs, id)
+		query := `UPDATE lead_no_next_events SET escalated_at = ? WHERE id = ? AND resolved_at IS NULL AND escalated_at IS NULL`
+		if requireUntold {
+			query += ` AND woken_at IS NULL`
+		}
+		n, err := q.ExecN(ctx, query, nowMs, id)
 		if err != nil || n == 0 {
 			return err
 		}
@@ -2227,7 +2308,7 @@ func noNextHelpfulCall(row noNextOpenRow) string {
 	case noNextStepMerge:
 		return fmt.Sprintf(`get_task(task_id: %q, include: ["code"]) then merge_pull_request(task_id: %q)`, row.IssueKey, row.IssueKey)
 	case noNextStepReview:
-		return fmt.Sprintf(`get_task(task_id: %q, include: ["code"]) (a review job calls review_task)`, row.IssueKey)
+		return fmt.Sprintf(`get_task(task_id: %q, include: ["code"]) then move %s out of review and back with update_task_status`, row.IssueKey, row.IssueKey)
 	default:
 		return fmt.Sprintf(`get_task(task_id: %q, include: ["code", "comments", "blockers"]) then update_task_assignee or update_task_status`, row.IssueKey)
 	}
