@@ -4001,6 +4001,8 @@ export interface Automation {
   after_rules: boolean;
   max_per_hour: number;
   runs_as: string | null;
+  /** IANA time zone it runs in (for an agent, its owner's), or null without runs_as. */
+  runs_as_time_zone: string | null;
   created_by: string | null;
   off_reason: string | null;
   failures: number;

@@ -13,9 +13,10 @@ import (
 )
 
 // Which issues pull requests and commits belong to. gitchanges.go reads and stores
-// them, and calls linkChange in the transaction in which it stores something, so nothing
-// gets lost between the two. codeKeys finds the keys, gitmoves.go moves the issues, and
-// gitview.go has the answers.
+// them, and calls planChangeLinks before writing git_changes and applyChangeLinks
+// afterwards in the same transaction, so nothing gets lost between the two and lock order
+// is kept. codeKeys finds the keys, gitmoves.go moves the issues, and gitview.go has the
+// answers.
 
 // seenChange is a pull request or commit as it was just read, with what is not stored.
 type seenChange struct {
@@ -242,69 +243,110 @@ func (v *gitVisit) connection(projectID string) *ProjectRepo {
 	return nil
 }
 
-// linkChange finds the issues of a change and notes what it does to them. It is called
-// for everything that is new or changed, and again for what is known when the
-// connections of the repository are others than before. So it can come twice for the same.
-func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c seenChange) error {
-	type wish struct {
-		foundIn string
-		moves   bool
-	}
-	wanted, project := map[string]wish{}, map[string]string{}
-	// Whoever merges a pull request from outside accepts what it says then. Its author can
-	// go on writing in it, and nobody looks at that any more.
-	late := c.Outside && c.Was == github.Merged
-	var keys []foundKey
-	if !late || v.renewed {
-		keys = codeKeys(c.Title, c.Branch, c.Text)
-	}
-	named, err := issuesOfKeys(ctx, q, v.projectIDs(), keys)
-	if err != nil {
-		return err
-	}
-	for _, k := range keys {
-		if is, ok := named[k.Key]; ok {
-			// Two keys can mean one issue, a former one and that of today.
-			w, twice := wanted[is.ID]
-			if !twice {
-				w.foundIn = k.FoundIn
-			}
-			w.moves = w.moves || k.Moves
-			wanted[is.ID], project[is.ID] = w, is.ProjectID
+type changeWish struct {
+	foundIn string
+	moves   bool
+}
+
+type changeLinkPlan struct {
+	late        bool
+	wanted      map[string]changeWish
+	project     map[string]string
+	requested   map[string]string
+	locked      map[string]string
+	agentLinked map[string]bool
+}
+
+func changeIssueLinks(ctx context.Context, q *store.Q, v *gitVisit, changeID string, number *int64) (project map[string]string, agentLinked map[string]bool, err error) {
+	project = map[string]string{}
+	agentLinked = map[string]bool{}
+	if changeID != "" {
+		var linked []namedIssue
+		if err := q.Select(ctx, &linked, `SELECT i.id, i.project_id FROM git_change_issues ci JOIN issues i ON i.id = ci.issue_id WHERE ci.change_id = ?`, changeID); err != nil {
+			return nil, nil, err
+		}
+		for _, is := range linked {
+			project[is.ID] = is.ProjectID
 		}
 	}
-	for _, u := range v.addresses {
-		if v.repo.is(u.at, c.Change) {
-			project[u.IssueID] = u.ProjectID
-		}
-	}
-	var linked []namedIssue
-	if err := q.Select(ctx, &linked, `SELECT i.id, i.project_id FROM git_change_issues ci JOIN issues i ON i.id = ci.issue_id WHERE ci.change_id = ?`, c.ID); err != nil {
-		return err
-	}
-	for _, is := range linked {
-		project[is.ID] = is.ProjectID
-	}
-	agentLinked := map[string]bool{}
-	if c.Number != nil {
+	if number != nil {
 		var apIssues []namedIssue
-		if err := q.Select(ctx, &apIssues, `SELECT i.id, i.project_id FROM agent_pulls ap JOIN issues i ON i.id = ap.issue_id WHERE ap.repo_id = ? AND ap.pr_number = ?`, v.repo.ID, *c.Number); err != nil {
-			return err
+		if err := q.Select(ctx, &apIssues, `SELECT i.id, i.project_id FROM agent_pulls ap JOIN issues i ON i.id = ap.issue_id WHERE ap.repo_id = ? AND ap.pr_number = ?`, v.repo.ID, *number); err != nil {
+			return nil, nil, err
 		}
 		for _, is := range apIssues {
 			project[is.ID] = is.ProjectID
 			agentLinked[is.ID] = true
 		}
 	}
-	if len(project) == 0 {
+	return project, agentLinked, nil
+}
+
+// planChangeLinks finds the candidate issues of a change before git_changes is written,
+// so the caller can lock them first via lockNamed.
+func (s *Service) planChangeLinks(ctx context.Context, q *store.Q, v *gitVisit, c seenChange) (changeLinkPlan, error) {
+	// Whoever merges a pull request from outside accepts what it says then. Its author can
+	// go on writing in it, and nobody looks at that any more.
+	plan := changeLinkPlan{
+		late:    c.Outside && c.Was == github.Merged,
+		wanted:  map[string]changeWish{},
+		project: map[string]string{},
+	}
+	var keys []foundKey
+	if !plan.late || v.renewed {
+		keys = codeKeys(c.Title, c.Branch, c.Text)
+	}
+	named, err := issuesOfKeys(ctx, q, v.projectIDs(), keys)
+	if err != nil {
+		return plan, err
+	}
+	for _, k := range keys {
+		if is, ok := named[k.Key]; ok {
+			// Two keys can mean one issue, a former one and that of today.
+			w, twice := plan.wanted[is.ID]
+			if !twice {
+				w.foundIn = k.FoundIn
+			}
+			w.moves = w.moves || k.Moves
+			plan.wanted[is.ID], plan.project[is.ID] = w, is.ProjectID
+		}
+	}
+	for _, u := range v.addresses {
+		if v.repo.is(u.at, c.Change) {
+			plan.project[u.IssueID] = u.ProjectID
+		}
+	}
+	linked, agentLinked, err := changeIssueLinks(ctx, q, v, c.ID, c.Number)
+	if err != nil {
+		return plan, err
+	}
+	maps.Copy(plan.project, linked)
+	plan.agentLinked = agentLinked
+	return plan, nil
+}
+
+func (p changeLinkPlan) hasUnplannedLink(ctx context.Context, q *store.Q, v *gitVisit, changeID string, number *int64) (bool, error) {
+	linked, _, err := changeIssueLinks(ctx, q, v, changeID, number)
+	if err != nil {
+		return false, err
+	}
+	for id := range linked {
+		if _, ok := p.requested[id]; !ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// applyChangeLinks writes the issue links of a change after its issues have been locked
+// via lockNamed and git_changes has been stored. It never takes new issue locks.
+func (s *Service) applyChangeLinks(ctx context.Context, q *store.Q, v *gitVisit, c seenChange, plan changeLinkPlan) error {
+	if len(plan.locked) == 0 {
 		return nil
 	}
-	if project, err = lockNamed(ctx, q, v.repo.WorkspaceID, project); err != nil {
-		return err
-	}
-	for _, id := range slices.Sorted(maps.Keys(project)) {
+	for _, id := range slices.Sorted(maps.Keys(plan.locked)) {
 		// An issue that moved to a project without this repository keeps what it has.
-		pr := v.connection(project[id])
+		pr := v.connection(plan.locked[id])
 		if pr == nil {
 			continue
 		}
@@ -323,12 +365,12 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 		if err != nil {
 			return err
 		}
-		w, found := wanted[id]
+		w, found := plan.wanted[id]
 		named := found && w.moves
 		switch {
-		case !late:
+		case !plan.late:
 		case old != nil:
-			w, found = wish{old.FoundIn, old.Moves}, true
+			w, found = changeWish{old.FoundIn, old.Moves}, true
 		case *c.MergedAt >= since:
 			// A project that was connected after the merge has not seen it yet.
 			found = false
@@ -336,17 +378,17 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 		if !found && slices.ContainsFunc(urls, func(u IssueURL) bool {
 			return u.ChangeID == nil || u.CreatedBy != nil || old != nil && old.FoundIn == "address"
 		}) {
-			w, found = wish{"address", true}, true
+			w, found = changeWish{"address", true}, true
 		}
 		if !found && old != nil && old.FoundIn == "hand" {
-			w, found = wish{"hand", true}, true
+			w, found = changeWish{"hand", true}, true
 		}
-		if !found && agentLinked[id] {
+		if !found && plan.agentLinked[id] {
 			in := "branch"
 			if old != nil && old.FoundIn != "" {
 				in = old.FoundIn
 			}
-			w, found = wish{in, true}, true
+			w, found = changeWish{in, true}, true
 		}
 		if !found {
 			if old == nil {
@@ -367,7 +409,7 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 		case named:
 			// The code says it itself.
 			l.ByKey = false
-		case l.FoundIn == "address" && (!late || old == nil):
+		case l.FoundIn == "address" && (!plan.late || old == nil):
 			// The account of who added it can be gone.
 			l.ByKey = !slices.ContainsFunc(urls, func(u IssueURL) bool {
 				return !u.ByKey && (u.ChangeID == nil || u.CreatedBy != nil || old != nil && !old.ByKey)

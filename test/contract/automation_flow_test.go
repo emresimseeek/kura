@@ -26,6 +26,9 @@ func TestAutomations(t *testing.T) {
 		t.Errorf("a trial in an empty project: %v", trial)
 	}
 	made := w.admin.object(t, "POST", path, rule, "Automation")
+	if str(made, "runs_as_time_zone") == "" {
+		t.Errorf("missing runs_as_time_zone: %v", made)
+	}
 	one := path + "/" + str(made, "id")
 	chained := w.admin.object(t, "POST", path, obj{
 		"name": "After bugs", "enabled": true, "after_rules": true,
