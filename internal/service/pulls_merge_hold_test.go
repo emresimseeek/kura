@@ -1869,6 +1869,8 @@ func TestMergeWakeJoblessFollowRecoveryAndTraps(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, prMerged, hMerged); n != 0 {
 			t.Fatalf("expected unwoken old-head wake row deleted after head moved to %s, got %d", mNew, n)
 		}
+		// Prevent the pending update merge from holding the single before_merge line during subsequent subtests.
+		e.sql(`UPDATE issues SET agent_state = 'stopped' WHERE id = ?`, isMerged.ID)
 
 		// 6. Canceled (deferred) jobless update that cannot be requeued waits 30 minutes, then wakes the lead once
 		// with the cancel note, auto_tries=1, and no extra update.

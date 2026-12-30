@@ -1,9 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -1835,5 +1837,145 @@ func TestAgentSelfAssignWithActiveJob(t *testing.T) {
 		isEnded := e.issue("Ended job self-assign", IssueInput{})
 		must(e.UpdateIssue(ctx, jobKey, isEnded.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
 		checkNeedsApproval("ended job update", isEnded.ID)
+	})
+}
+
+func TestRepeatedJobStepsKeepSequenceAndWarnOnConflict(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("RepeatBox", worksForOwner)
+		is := e.issue("Repeated job", IssueInput{AssigneeID: &f.bot.UserID})
+		jID := f.jobID(is.ID)
+
+		var logs bytes.Buffer
+		prevLog := e.Log
+		e.Log = slog.New(slog.NewTextHandler(&logs, nil))
+		defer func() { e.Log = prevLog }()
+
+		p1 := f.poll("inst-A", nil, 1)
+		if len(p1.Jobs) != 1 || p1.Jobs[0].Attempt != 1 || p1.Jobs[0].NextSeq != 1 {
+			t.Fatalf("expected attempt 1 with next_seq 1, got %+v", p1.Jobs)
+		}
+		f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+
+		// Attempt 1 writes seq 1 (server fills At) and seq 2.
+		e.ok(e.RunnerSteps(ctx, f.ra, jID, RunnerStepsInput{Attempt: 1, Steps: []RunnerStepInput{
+			{Seq: 1, Kind: "text", Title: "First title", Body: "First body", At: 0},
+			{Seq: 2, Kind: "tool", Title: "Second title", Body: "Second body", At: f.now.UnixMilli() + 1, MS: 15},
+		}}))
+		// Repeating the same step with a different timestamp stays stored once and logs nothing.
+		e.ok(e.RunnerSteps(ctx, f.ra, jID, RunnerStepsInput{Attempt: 1, Steps: []RunnerStepInput{
+			{Seq: 1, Kind: "text", Title: "First title", Body: "First body", At: f.now.UnixMilli() + 999},
+		}}))
+		if logs.Len() != 0 {
+			t.Fatalf("expected no warning for idempotent repeat, got %q", logs.String())
+		}
+
+		// Re-queue after a limit wait and hand out attempt 2.
+		until := f.now.Add(30 * time.Minute).UnixMilli()
+		e.ok(e.RunnerEnd(ctx, f.ra, jID, RunnerEndInput{Attempt: 1, Outcome: "limit", Until: &until}))
+		f.now = f.now.Add(31 * time.Minute)
+		p2 := f.poll("inst-A", nil, 1)
+		if len(p2.Jobs) != 1 || p2.Jobs[0].Attempt != 2 || p2.Jobs[0].NextSeq != 3 {
+			t.Fatalf("expected attempt 2 with next_seq 3, got %+v", p2.Jobs)
+		}
+		f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 2}}, 0)
+
+		// Attempt 2 starts from the server's next_seq; both attempts remain visible in order.
+		next := p2.Jobs[0].NextSeq
+		e.ok(e.RunnerSteps(ctx, f.ra, jID, RunnerStepsInput{Attempt: 2, Steps: []RunnerStepInput{
+			{Seq: next, Kind: "text", Title: "Third title", Body: "Third body", At: f.now.UnixMilli()},
+			{Seq: next + 1, Kind: "text", Title: "Fourth title", Body: "Fourth body", At: f.now.UnixMilli() + 1},
+		}}))
+		steps := must(e.JobSteps(ctx, e.owner, jID, -1))(t)
+		if len(steps) != 4 {
+			t.Fatalf("expected 4 steps across both attempts, got %d: %+v", len(steps), steps)
+		}
+		want := []struct {
+			seq     int64
+			attempt int64
+			title   string
+		}{
+			{1, 1, "First title"},
+			{2, 1, "Second title"},
+			{3, 2, "Third title"},
+			{4, 2, "Fourth title"},
+		}
+		for i, w := range want {
+			if steps[i].Seq != w.seq || steps[i].Attempt != w.attempt || steps[i].Title != w.title {
+				t.Fatalf("step %d = %+v, want seq=%d attempt=%d title=%q", i, steps[i], w.seq, w.attempt, w.title)
+			}
+		}
+
+		// Two conflicts (sent out of order) plus one exact repeat emit one warning without title or body.
+		logs.Reset()
+		e.ok(e.RunnerSteps(ctx, f.ra, jID, RunnerStepsInput{Attempt: 2, Steps: []RunnerStepInput{
+			{Seq: 2, Kind: "tool", Title: "Secret title A", Body: "Secret body A", MS: 15},
+			{Seq: 1, Kind: "text", Title: "Secret title B", Body: "Secret body B"},
+			{Seq: 3, Kind: "text", Title: "Third title", Body: "Third body"},
+		}}))
+		gotLog := logs.String()
+		if n := strings.Count(gotLog, "level=WARN"); n != 1 {
+			t.Fatalf("expected 1 warning for conflicting batch, got %d: %q", n, gotLog)
+		}
+		for _, wantSub := range []string{"job=" + jID, "attempt=2", "count=2", "first_seq=1"} {
+			if !strings.Contains(gotLog, wantSub) {
+				t.Fatalf("warning missing %q: %q", wantSub, gotLog)
+			}
+		}
+		for _, secret := range []string{"Secret title", "Secret body", "First title", "First body", "Second title", "Second body", "Third title", "Third body"} {
+			if strings.Contains(gotLog, secret) {
+				t.Fatalf("warning leaked step content %q: %q", secret, gotLog)
+			}
+		}
+
+		// Same attempt with different content also warns.
+		logs.Reset()
+		e.ok(e.RunnerSteps(ctx, f.ra, jID, RunnerStepsInput{Attempt: 2, Steps: []RunnerStepInput{
+			{Seq: 3, Kind: "text", Title: "Changed third", Body: "Changed body"},
+		}}))
+		gotLog = logs.String()
+		if strings.Count(gotLog, "level=WARN") != 1 || !strings.Contains(gotLog, "count=1") || !strings.Contains(gotLog, "first_seq=3") {
+			t.Fatalf("expected 1 warning for same-attempt conflict, got %q", gotLog)
+		}
+		if strings.Contains(gotLog, "Changed third") || strings.Contains(gotLog, "Changed body") {
+			t.Fatalf("warning leaked step content: %q", gotLog)
+		}
+
+		// Different attempt with identical content still warns.
+		logs.Reset()
+		e.ok(e.RunnerSteps(ctx, f.ra, jID, RunnerStepsInput{Attempt: 2, Steps: []RunnerStepInput{
+			{Seq: 1, Kind: "text", Title: "First title", Body: "First body"},
+		}}))
+		gotLog = logs.String()
+		if strings.Count(gotLog, "level=WARN") != 1 || !strings.Contains(gotLog, "count=1") || !strings.Contains(gotLog, "first_seq=1") {
+			t.Fatalf("expected 1 warning for cross-attempt identical conflict, got %q", gotLog)
+		}
+
+		// Stored rows keep their original content.
+		stepsAfter := must(e.JobSteps(ctx, e.owner, jID, -1))(t)
+		if len(stepsAfter) != 4 || stepsAfter[0].Title != "First title" || stepsAfter[0].Attempt != 1 || stepsAfter[1].Title != "Second title" || stepsAfter[2].Title != "Third title" {
+			t.Fatalf("stored steps were modified on conflict: %+v", stepsAfter)
+		}
+
+		// A job with only seq 0 hands out next_seq 1 on retry.
+		e.ok(e.RunnerEnd(ctx, f.ra, jID, RunnerEndInput{Attempt: 2, Outcome: "done"}))
+		isZero := e.issue("Seq zero job", IssueInput{AssigneeID: &f.bot.UserID})
+		jZero := f.jobID(isZero.ID)
+		pZ1 := f.poll("inst-A", nil, 1)
+		if len(pZ1.Jobs) != 1 || pZ1.Jobs[0].ID != jZero || pZ1.Jobs[0].NextSeq != 1 {
+			t.Fatalf("expected seq-zero job handed out with next_seq 1, got %+v", pZ1.Jobs)
+		}
+		f.poll("inst-A", []RunnerRunningRef{{Job: jZero, Attempt: 1}}, 0)
+		e.ok(e.RunnerSteps(ctx, f.ra, jZero, RunnerStepsInput{Attempt: 1, Steps: []RunnerStepInput{
+			{Seq: 0, Kind: "text", Title: "Zero", Body: "Zero body"},
+		}}))
+		untilZero := f.now.Add(30 * time.Minute).UnixMilli()
+		e.ok(e.RunnerEnd(ctx, f.ra, jZero, RunnerEndInput{Attempt: 1, Outcome: "limit", Until: &untilZero}))
+		f.now = f.now.Add(31 * time.Minute)
+		pZ2 := f.poll("inst-A", nil, 1)
+		if len(pZ2.Jobs) != 1 || pZ2.Jobs[0].ID != jZero || pZ2.Jobs[0].Attempt != 2 || pZ2.Jobs[0].NextSeq != 1 {
+			t.Fatalf("expected seq-zero retry attempt 2 with next_seq 1, got %+v", pZ2.Jobs)
+		}
 	})
 }

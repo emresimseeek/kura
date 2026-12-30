@@ -1806,7 +1806,7 @@ func (t *toolset) tasks() {
 	type unrelate struct {
 		RelationID string `json:"relation_id" jsonschema:"from get_task_relations"`
 	}
-	add(t, "delete_task_relation", deletes, "Remove relation (for subtasks, clear parent via update_task).",
+	add(t, "delete_task_relation", changes, "Remove relation (for subtasks, clear parent via update_task).",
 		func(ctx context.Context, c *call, in unrelate) (any, error) {
 			return done, c.s.UnlinkIssues(ctx, c.a, in.RelationID)
 		})
