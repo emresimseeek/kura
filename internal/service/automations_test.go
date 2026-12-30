@@ -663,3 +663,80 @@ func TestAutomationRunsFilterInboxLinkAndReportComment(t *testing.T) {
 		}
 	})
 }
+
+func TestAutomationRunCauseNamesAutomation(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		member := e.join("Mia Member", "member")
+
+		ruleA := e.rule(member, "Rule A", AutomationInput{
+			Trigger: &AutomationTrigger{On: onIssueCreated},
+			Actions: does(AutomationAction{Do: doComment, Text: "Auto note"}),
+		})
+		ruleB := e.rule(e.owner, "Rule B", AutomationInput{
+			Trigger:    &AutomationTrigger{On: onCommentCreated},
+			AfterRules: ptr(true),
+			Actions:    does(AutomationAction{Do: doSet, Priority: "high"}),
+		})
+
+		// Automation A comments and starts B with after_rules: B names A rather than member.
+		is := e.issue("Start", IssueInput{})
+		runA := e.work(ruleA)
+		if runA.State != "done" || runA.Depth != 1 || deref(runA.ActorID) != e.owner.UserID || runA.Automation != "" {
+			t.Fatalf("direct runA should name no automation and keep actor owner: %+v", runA)
+		}
+		runB := e.work(ruleB)
+		if runB.State != "done" || runB.Depth != 2 || deref(runB.ActorID) != member.UserID || runB.Automation != "Rule A" {
+			t.Fatalf("chained runB should name Rule A: %+v", runB)
+		}
+
+		// Disable A so subsequent triggers are isolated.
+		must(e.UpdateAutomation(ctx, e.owner, e.p.ID, ruleA.ID, AutomationInput{Enabled: ptr(false)}))(t)
+
+		// Direct comment by a person names no automation.
+		must(e.AddComment(ctx, e.owner, is.ID, "", "Human note", ""))(t)
+		runBHuman := e.work(ruleB)
+		if runBHuman.State != "done" || runBHuman.Depth != 1 || deref(runBHuman.ActorID) != e.owner.UserID || runBHuman.Automation != "" {
+			t.Fatalf("human-triggered runB should name no automation: %+v", runBHuman)
+		}
+
+		// A BySystem change caused by an automation (start_date on entering In Progress) names that automation.
+		ruleC := e.rule(member, "Rule C", AutomationInput{
+			Trigger: &AutomationTrigger{On: onIssueChanged, Field: "priority"},
+			Actions: does(AutomationAction{Do: doCreateIssue, Title: "Begun", StatusID: "In Progress"}),
+		})
+		ruleD := e.rule(e.owner, "Rule D", AutomationInput{
+			Trigger:    &AutomationTrigger{On: onIssueChanged, Field: "start_date"},
+			AfterRules: ptr(true),
+			Actions:    does(AutomationAction{Do: doSet, Priority: "low"}),
+		})
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Priority: ptr("low")}))(t)
+		if runC := e.work(ruleC); runC.State != "done" {
+			t.Fatalf("runC: %+v", runC)
+		}
+		runD := e.work(ruleD)
+		if runD.State != "done" || runD.Depth != 2 || runD.ActorID != nil || runD.Automation != "Rule C" {
+			t.Fatalf("BySystem runD should name Rule C with nil actor: %+v", runD)
+		}
+		must(e.UpdateAutomation(ctx, e.owner, e.p.ID, ruleC.ID, AutomationInput{Enabled: ptr(false)}))(t)
+		must(e.UpdateAutomation(ctx, e.owner, e.p.ID, ruleD.ID, AutomationInput{Enabled: ptr(false)}))(t)
+
+		// An agent started by an automation comments at depth 2: B names no automation and keeps the agent.
+		starter := e.rule(e.owner, "Starter", AutomationInput{
+			Trigger: &AutomationTrigger{On: onIssueCreated},
+			Actions: does(AutomationAction{Do: doStartAgent, AgentID: f.bot.UserID}),
+		})
+		is2 := e.issue("For agent", IssueInput{})
+		if run := e.work(starter); run.State != "done" {
+			t.Fatalf("starter run: %+v", run)
+		}
+		agentKey := f.bot
+		agentKey.JobID = f.jobID(is2.ID)
+		must(e.AddComment(ctx, agentKey, is2.ID, "", "Agent note", ""))(t)
+		runBAgent := e.work(ruleB)
+		if runBAgent.State != "done" || runBAgent.Depth != 2 || deref(runBAgent.ActorID) != f.bot.UserID || runBAgent.Automation != "" || deref(runBAgent.IssueID) != is2.ID {
+			t.Fatalf("agent-triggered runB at depth 2 should keep agent and name no automation: %+v", runBAgent)
+		}
+	})
+}

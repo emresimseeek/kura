@@ -113,9 +113,10 @@ function runEventLabel(
 }
 
 function runCauseLabel(
-  run: Pick<AutomationRun, "on" | "actor_id">,
+  run: Pick<AutomationRun, "on" | "actor_id" | "automation">,
   people: Map<string, Parameters<typeof personName>[0]> | undefined,
 ): string | null {
+  if (run.automation) return run.automation;
   if (run.actor_id) {
     if (!people) return null;
     const found = people.get(run.actor_id);

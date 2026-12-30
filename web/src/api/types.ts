@@ -4037,6 +4037,8 @@ export interface AutomationRun {
   on: string;
   field?: string;
   actor_id: string | null;
+  /** The automation that made the change that started it; actor_id is whose rights it used. */
+  automation?: string;
   more?: number;
   depth: number;
   /** When a run begins that waits for a later hour. */

@@ -192,6 +192,44 @@ it("shows triggering event, field, and actor for each run", async () => {
   expect(screen.getByText("On a schedule")).toBeInTheDocument();
 });
 
+it("shows the causing automation instead of the person whose rights it used", async () => {
+  mockApi({
+    "GET /workspaces/workspace-1/people": [
+      makeUser({ id: "user-1", name: "Ben Carter" }),
+      makeUser({ id: "agent-1", name: "Coder Bot", kind: "agent" }),
+    ],
+    "GET /projects/project-1/automations/rule-1/runs": [
+      makeRun("r1", 2, {
+        on: "comment.created",
+        actor_id: "user-1",
+        automation: "Triage urgent bugs",
+      }),
+      makeRun("r2", 2, {
+        on: "issue.changed",
+        field: "start_date",
+        actor_id: null,
+        automation: "Triage urgent bugs",
+      }),
+      makeRun("r3", 2, {
+        on: "comment.created",
+        actor_id: "agent-1",
+      }),
+      makeRun("r4", 1, {
+        on: "comment.created",
+        actor_id: "user-1",
+      }),
+    ],
+  });
+  renderRunsDialogWithContext();
+
+  expect(await screen.findByText("Comment added · Triage urgent bugs")).toBeInTheDocument();
+  expect(screen.getByText("Issue changed (Start date) · Triage urgent bugs")).toBeInTheDocument();
+  expect(screen.getByText("Comment added · Coder Bot")).toBeInTheDocument();
+  expect(screen.getByText("Comment added · Ben Carter")).toBeInTheDocument();
+  expect(screen.getAllByText(/Ben Carter/)).toHaveLength(1);
+  expect(screen.queryByText(/Kura/)).toBeNull();
+});
+
 it("warns when work was given to an agent without a runner in English and Turkish", async () => {
   const noRunnerRuns: AutomationRun[] = [
     makeRun("r1", 1, {

@@ -38,22 +38,23 @@ type AutomationStep struct {
 
 // AutomationRun is one time that a rule was started.
 type AutomationRun struct {
-	ID        string           `json:"id"`
-	RuleID    string           `json:"automation_id"`
-	IssueID   *string          `json:"issue_id"`
-	IssueKey  string           `json:"issue_key,omitempty"`
-	Title     string           `json:"title,omitempty"`
-	State     string           `json:"state" enum:"queued,done,skipped,failed"`
-	Reason    string           `json:"reason" doc:"Why it was skipped or failed"`
-	Steps     []AutomationStep `json:"steps"`
-	On        string           `json:"on"`
-	Field     string           `json:"field,omitempty"`
-	ActorID   *string          `json:"actor_id" doc:"Who made the change that started it"`
-	More      int              `json:"more,omitempty" doc:"Issues that a schedule found beyond those it handles at once"`
-	Depth     int              `json:"depth" doc:"1, and one more for each rule that led to it"`
-	StartsAt  *int64           `json:"starts_at,omitempty" doc:"When a run begins that waits for a later hour"`
-	CreatedAt int64            `json:"created_at"`
-	EndedAt   *int64           `json:"ended_at"`
+	ID         string           `json:"id"`
+	RuleID     string           `json:"automation_id"`
+	IssueID    *string          `json:"issue_id"`
+	IssueKey   string           `json:"issue_key,omitempty"`
+	Title      string           `json:"title,omitempty"`
+	State      string           `json:"state" enum:"queued,done,skipped,failed"`
+	Reason     string           `json:"reason" doc:"Why it was skipped or failed"`
+	Steps      []AutomationStep `json:"steps"`
+	On         string           `json:"on"`
+	Field      string           `json:"field,omitempty"`
+	ActorID    *string          `json:"actor_id" doc:"Who made the change that started it"`
+	Automation string           `json:"automation,omitempty" doc:"The automation that made the change that started it. actor_id is whose rights it used"`
+	More       int              `json:"more,omitempty" doc:"Issues that a schedule found beyond those it handles at once"`
+	Depth      int              `json:"depth" doc:"1, and one more for each rule that led to it"`
+	StartsAt   *int64           `json:"starts_at,omitempty" doc:"When a run begins that waits for a later hour"`
+	CreatedAt  int64            `json:"created_at"`
+	EndedAt    *int64           `json:"ended_at"`
 }
 
 type automationRunRow struct {
@@ -105,11 +106,30 @@ func (s *Service) AutomationRuns(ctx context.Context, a Actor, projectID, ruleID
 		LEFT JOIN issues i ON i.id = r.issue_id AND i.project_id = r.project_id WHERE `+f.String()+` ORDER BY r.id DESC LIMIT ?`, append(f.args, min(limit, 200))...); err != nil {
 		return nil, err
 	}
+	causes := make([]ruleCause, len(rows))
+	eventIDs := make([]string, len(rows))
+	for i, r := range rows {
+		causes[i] = fromJSON[ruleCause](r.CauseRaw)
+		eventIDs[i] = causes[i].EventID
+	}
+	autoNames := map[string]string{}
+	if ids := uniqueNonEmpty(eventIDs); len(ids) > 0 {
+		var evRows []struct {
+			ID   string `db:"event_id"`
+			Name string `db:"rule_name"`
+		}
+		if err := q.SelectIn(ctx, &evRows, `SELECT event_id, rule_name FROM automation_events WHERE event_id IN (?)`, ids); err != nil {
+			return nil, err
+		}
+		for _, r := range evRows {
+			autoNames[r.ID] = r.Name
+		}
+	}
 	out := make([]AutomationRun, len(rows))
 	for i, r := range rows {
-		c := fromJSON[ruleCause](r.CauseRaw)
+		c := causes[i]
 		out[i] = AutomationRun{ID: r.ID, RuleID: r.RuleID, IssueID: r.IssueID, State: r.State, Reason: r.Reason, Steps: orEmpty(fromJSON[[]AutomationStep](r.StepsRaw)),
-			On: c.On, Field: c.Field, ActorID: optional(c.ActorID), More: c.More, Depth: r.Depth, CreatedAt: r.CreatedAt, EndedAt: r.FinishedAt}
+			On: c.On, Field: c.Field, ActorID: optional(c.ActorID), Automation: autoNames[c.EventID], More: c.More, Depth: r.Depth, CreatedAt: r.CreatedAt, EndedAt: r.FinishedAt}
 		if r.State == "queued" && r.RunAt > r.CreatedAt {
 			out[i].StartsAt = &r.RunAt
 		}
