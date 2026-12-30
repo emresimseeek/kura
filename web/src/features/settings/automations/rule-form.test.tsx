@@ -1,30 +1,21 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import type { Automation } from "@/api/types";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { loadLocale, setLocale } from "@/i18n";
-import { makeProjectDetail, makeWorkspace } from "@/test/fixtures";
+import {
+  instance,
+  makeAccount,
+  makeProject,
+  makeProjectDetail,
+  makeWorkspace,
+} from "@/test/fixtures";
 import { mockApi, problem } from "@/test/mock-api";
-import { renderWithClient } from "@/test/render";
-import { AutomationRuleForm } from "./rule-form";
+import { renderApp } from "@/test/render";
 
 afterEach(() => {
   setLocale("en");
 });
-
-vi.mock("@/features/shell", async (original) => ({
-  ...(await original<typeof import("@/features/shell")>()),
-  useProject: () => makeProjectDetail(),
-  useWorkspace: () => makeWorkspace(),
-}));
-
-const lists = {
-  "GET /workspaces/workspace-1/labels": [],
-  "GET /workspaces/workspace-1/members": [],
-  "GET /projects/project-1/sprints": [],
-  "GET /projects/project-1/releases": [],
-};
 
 const rule: Automation = {
   id: "rule-1",
@@ -47,20 +38,32 @@ const rule: Automation = {
   updated_at: 1,
 };
 
-const show = (given: Automation | null) =>
-  renderWithClient(
-    <Dialog open>
-      <DialogContent aria-describedby={undefined}>
-        <DialogTitle>Automation</DialogTitle>
-        <AutomationRuleForm rule={given} onDone={() => {}} onReplaceRule={() => {}} />
-      </DialogContent>
-    </Dialog>,
-  );
+function baseRoutes(locale: "en" | "tr" = "en") {
+  return {
+    "GET /instance": instance,
+    "GET /me": makeAccount({ locale }),
+    "GET /me/notifications": { unread: 0, items: [] },
+    "GET /workspaces": [makeWorkspace()],
+    "GET /workspaces/workspace-1/projects": [makeProject()],
+    "GET /projects/project-1": makeProjectDetail(),
+    "GET /workspaces/workspace-1/labels": [],
+    "GET /workspaces/workspace-1/members": [],
+    "GET /projects/project-1/sprints": [],
+    "GET /projects/project-1/releases": [],
+    "GET /projects/project-1/automations": [rule],
+    "GET /projects/project-1/automations/rule-1": rule,
+    "GET /projects/project-1/automations/rule-1/runs": [],
+  };
+}
 
 it("sends the values as they were typed", async () => {
-  const calls = mockApi({ ...lists, "PATCH /projects/project-1/automations/rule-1": rule });
-  show(rule);
-  await userEvent.type(screen.getByLabelText("To"), "Very big, 8");
+  const calls = mockApi({
+    ...baseRoutes(),
+    "PATCH /projects/project-1/automations/rule-1": { ...rule, revision: 2 },
+  });
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const toField = await screen.findByLabelText("To");
+  await userEvent.type(toField, "Very big, 8");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
   expect(calls.find((c) => c.method === "PATCH")?.body).toMatchObject({
@@ -70,11 +73,12 @@ it("sends the values as they were typed", async () => {
 
 it("says why a rule cannot be created", async () => {
   mockApi({
-    ...lists,
+    ...baseRoutes(),
     "POST /projects/project-1/automations": problem(409, "limit_reached", "At most 50 automations"),
   });
-  show(null);
-  await userEvent.type(screen.getByLabelText("Name"), "New");
+  renderApp("/settings/w/acme/p/WEB/automations/new");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.type(nameField, "New");
   await userEvent.type(screen.getByLabelText("Comment text"), "Hello");
   await userEvent.click(screen.getByRole("button", { name: "Create" }));
   expect(await screen.findByText(/at most 50/i)).toBeTruthy();
@@ -85,15 +89,16 @@ it("shows translated refusals once in Turkish without raw English", async () => 
   await loadLocale("tr");
   setLocale("tr");
   mockApi({
-    ...lists,
+    ...baseRoutes("tr"),
     "POST /projects/project-1/automations": problem(
       400,
       "invalid",
       "Action 1: There is no issue to act on: a schedule needs a condition that finds some, and a release has none. Use create_issue or notify",
     ),
   });
-  show(null);
-  await userEvent.type(screen.getByLabelText("Ad"), "Yeni");
+  renderApp("/settings/w/acme/p/WEB/automations/new");
+  const nameField = await screen.findByLabelText("Ad");
+  await userEvent.type(nameField, "Yeni");
   await userEvent.type(screen.getByLabelText("Yorum metni"), "Merhaba");
   await userEvent.click(screen.getByRole("button", { name: "Oluştur" }));
   const alert = await screen.findByRole("alert");
@@ -107,15 +112,16 @@ it("shows translated limit_reached refusal once in Turkish", async () => {
   await loadLocale("tr");
   setLocale("tr");
   mockApi({
-    ...lists,
+    ...baseRoutes("tr"),
     "POST /projects/project-1/automations": problem(
       409,
       "limit_reached",
       "A project can have at most 50 automations. Change or delete one that is off",
     ),
   });
-  show(null);
-  await userEvent.type(screen.getByLabelText("Ad"), "Yeni");
+  renderApp("/settings/w/acme/p/WEB/automations/new");
+  const nameField = await screen.findByLabelText("Ad");
+  await userEvent.type(nameField, "Yeni");
   await userEvent.type(screen.getByLabelText("Yorum metni"), "Merhaba");
   await userEvent.click(screen.getByRole("button", { name: "Oluştur" }));
   const alert = await screen.findByRole("alert");
@@ -129,11 +135,12 @@ it("shows archived refusal once in Turkish without raw English", async () => {
   await loadLocale("tr");
   setLocale("tr");
   mockApi({
-    ...lists,
+    ...baseRoutes("tr"),
     "POST /projects/project-1/automations": problem(409, "archived", "The project is archived"),
   });
-  show(null);
-  await userEvent.type(screen.getByLabelText("Ad"), "Yeni");
+  renderApp("/settings/w/acme/p/WEB/automations/new");
+  const nameField = await screen.findByLabelText("Ad");
+  await userEvent.type(nameField, "Yeni");
   await userEvent.type(screen.getByLabelText("Yorum metni"), "Merhaba");
   await userEvent.click(screen.getByRole("button", { name: "Oluştur" }));
   const alert = await screen.findByRole("alert");
@@ -145,15 +152,16 @@ it("falls back to raw English only when a refusal has no Turkish translation", a
   await loadLocale("tr");
   setLocale("tr");
   mockApi({
-    ...lists,
+    ...baseRoutes("tr"),
     "POST /projects/project-1/automations": problem(
       400,
       "invalid",
       "Some brand new server message",
     ),
   });
-  show(null);
-  await userEvent.type(screen.getByLabelText("Ad"), "Yeni");
+  renderApp("/settings/w/acme/p/WEB/automations/new");
+  const nameField = await screen.findByLabelText("Ad");
+  await userEvent.type(nameField, "Yeni");
   await userEvent.type(screen.getByLabelText("Yorum metni"), "Merhaba");
   await userEvent.click(screen.getByRole("button", { name: "Oluştur" }));
   const alert = await screen.findByRole("alert");
@@ -228,11 +236,12 @@ it.each([
     await loadLocale(locale);
     setLocale(locale);
     mockApi({
-      ...lists,
+      ...baseRoutes(locale),
       "POST /projects/project-1/automations": problem(status, code, detail),
     });
-    show(null);
-    await userEvent.type(screen.getByLabelText(nameLabel), "New");
+    renderApp("/settings/w/acme/p/WEB/automations/new");
+    const nameField = await screen.findByLabelText(nameLabel);
+    await userEvent.type(nameField, "New");
     await userEvent.type(screen.getByLabelText(textLabel), "Hello");
     await userEvent.click(screen.getByRole("button", { name: submitLabel }));
     const alert = await screen.findByRole("alert");
