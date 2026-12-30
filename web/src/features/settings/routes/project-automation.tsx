@@ -45,27 +45,14 @@ export default function ProjectAutomationRoute() {
   );
 
   if (!automationId) {
-    if (locked) {
-      return (
-        <SettingsPage
-          back
-          title={t("settings.automations.add")}
-          crumbs={[{ id: "automations", node: listLink }]}
-        >
-          <EmptyState
-            icon={Zap}
-            title={t("settings.automations.readOnlyTitle")}
-            description={
-              project.archived_at !== null
-                ? t("settings.automations.archived")
-                : t("settings.automations.readOnly")
-            }
-            action={backAction}
-          />
-        </SettingsPage>
-      );
-    }
-    return <AutomationRulePage key="new" rule={null} />;
+    return (
+      <NewAutomation
+        key={`new:${project.id}`}
+        readOnly={locked}
+        listLink={listLink}
+        backAction={backAction}
+      />
+    );
   }
 
   return (
@@ -77,6 +64,46 @@ export default function ProjectAutomationRoute() {
       listLink={listLink}
       backAction={backAction}
     />
+  );
+}
+
+function NewAutomation({
+  readOnly,
+  listLink,
+  backAction,
+}: {
+  readOnly: boolean;
+  listLink: React.ReactNode;
+  backAction: React.ReactNode;
+}) {
+  const project = useProject();
+  // Keep the form mounted once opened so losing write access or archiving never drops a draft.
+  const [formOpened, setFormOpened] = useState(!readOnly);
+  if (!readOnly && !formOpened) {
+    setFormOpened(true);
+  }
+
+  if (formOpened) {
+    return <AutomationRulePage rule={null} readOnly={readOnly} />;
+  }
+
+  return (
+    <SettingsPage
+      back
+      title={t("settings.automations.add")}
+      crumbs={[{ id: "automations", node: listLink }]}
+    >
+      <EmptyState
+        icon={Zap}
+        title={t("settings.automations.readOnlyTitle")}
+        description={
+          project.archived_at !== null
+            ? t("settings.automations.archived")
+            : t("settings.automations.readOnly")
+        }
+        action={backAction}
+      />
+    </SettingsPage>
   );
 }
 

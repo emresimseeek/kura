@@ -879,7 +879,7 @@ export const settings: Translation<typeof english> = {
     "Issue değiştiğinde veya zamanlamayla işlem çalıştırmak için otomasyon ekle.",
   "automations.readOnly": "Otomasyonları yalnızca bu projeye yazma yetkisi olanlar değiştirebilir.",
   "automations.readOnlyUnsaved":
-    "Kaydedilmemiş değişikliklerin hâlâ aşağıda görünüyor. Bu otomasyondaki değişiklikleri artık kaydedemezsin.",
+    "Kaydedilmemiş taslağın hâlâ aşağıda görünüyor. Artık kaydedemezsin.",
   "automations.deleteHint":
     "Bu otomasyon ve çalışma geçmişi silinir. Geçmiş issue değişiklikleri kalır.",
   "automations.enabled": "Etkin",

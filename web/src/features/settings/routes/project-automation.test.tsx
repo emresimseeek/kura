@@ -760,9 +760,7 @@ it("keeps asking to leave and warns about unsaved changes when write access is r
   });
 
   expect(
-    await screen.findByText(
-      "Your unsaved changes are still shown below. You can no longer save changes to this automation.",
-    ),
+    await screen.findByText("Your unsaved draft is still shown below. You can no longer save it."),
   ).toBeInTheDocument();
   expect(
     within(screen.getByRole("main")).getByText("Triage urgent bugs unsaved"),
@@ -814,4 +812,132 @@ it("opens folded If on deleted custom field errors and folded start_agent action
   expect(screen.queryAllByLabelText("Agent")).toHaveLength(0);
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(screen.getAllByLabelText("Agent")).toHaveLength(2));
+});
+
+it.each(["read", "archived"] as const)(
+  "keeps the /new draft, alert, and leave guard when project becomes %s mid-edit",
+  async (mode) => {
+    let access: "manage" | "read" = "manage";
+    let archivedAt: number | null = null;
+    mockApi({
+      ...baseRoutes(),
+      "GET /workspaces/workspace-1/projects": () => [
+        makeProject({ access, archived_at: archivedAt }),
+      ],
+      "GET /projects/project-1": () => makeProjectDetail({ access, archived_at: archivedAt }),
+    });
+
+    const { router, queryClient } = renderApp("/settings/w/acme/p/WEB/automations/new");
+    const nameField = await screen.findByLabelText("Name");
+    await userEvent.type(nameField, "New draft");
+    await userEvent.type(screen.getByLabelText("Comment text"), "Draft comment");
+
+    if (mode === "read") {
+      access = "read";
+    } else {
+      archivedAt = Date.UTC(2026, 0, 20);
+    }
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: keys.project("project-1") });
+      await queryClient.invalidateQueries({ queryKey: keys.projects("workspace-1") });
+    });
+
+    expect(
+      await screen.findByText(
+        "Your unsaved draft is still shown below. You can no longer save it.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        mode === "read"
+          ? "Only people who can write in this project can change automations."
+          : "This project is archived. Restore it to change automations.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Cannot create automation")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("main")).getByText("New draft")).toBeInTheDocument();
+    expect(within(screen.getByRole("main")).getByText("Draft comment")).toBeInTheDocument();
+
+    const unload = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+
+    await userEvent.click(
+      within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", {
+        name: "Automations",
+      }),
+    );
+    const dialog = await screen.findByRole("alertdialog", { name: "Leave without saving?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations/new");
+
+    if (mode === "archived") {
+      archivedAt = null;
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: keys.project("project-1") });
+        await queryClient.invalidateQueries({ queryKey: keys.projects("workspace-1") });
+      });
+      await waitFor(() =>
+        expect(
+          screen.queryByText("Your unsaved draft is still shown below. You can no longer save it."),
+        ).not.toBeInTheDocument(),
+      );
+      expect(screen.getByLabelText("Name")).toHaveValue("New draft");
+      expect(screen.getByLabelText("Comment text")).toHaveValue("Draft comment");
+    }
+  },
+);
+
+it("keeps follow-up edits after Create when write access is revoked on /new", async () => {
+  let resolveCreate!: (value: Automation) => void;
+  let access: "manage" | "read" = "manage";
+  const calls = mockApi({
+    ...baseRoutes(),
+    "GET /workspaces/workspace-1/projects": () => [makeProject({ access })],
+    "GET /projects/project-1": () => makeProjectDetail({ access }),
+    "POST /projects/project-1/automations": () =>
+      new Promise<Automation>((resolve) => {
+        resolveCreate = resolve;
+      }),
+  });
+
+  const { router, queryClient } = renderApp("/settings/w/acme/p/WEB/automations/new");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.type(nameField, "Created");
+  await userEvent.type(screen.getByLabelText("Comment text"), "Hello");
+  await userEvent.click(screen.getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(1));
+
+  await userEvent.type(nameField, " follow-up");
+  await act(async () => {
+    resolveCreate({
+      ...sampleRule,
+      id: "rule-new",
+      name: "Created",
+      actions: [{ do: "comment", text: "Hello" }],
+      revision: 1,
+    });
+  });
+
+  expect(await screen.findByText("Automation created")).toBeInTheDocument();
+  access = "read";
+  await act(async () => {
+    await queryClient.invalidateQueries({ queryKey: keys.project("project-1") });
+    await queryClient.invalidateQueries({ queryKey: keys.projects("workspace-1") });
+  });
+
+  expect(
+    await screen.findByText("Your unsaved draft is still shown below. You can no longer save it."),
+  ).toBeInTheDocument();
+  expect(within(screen.getByRole("main")).getByText("Created follow-up")).toBeInTheDocument();
+  expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations/new");
+
+  await userEvent.click(
+    within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", {
+      name: "Automations",
+    }),
+  );
+  const dialog = await screen.findByRole("alertdialog", { name: "Leave without saving?" });
+  await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations/new");
 });
