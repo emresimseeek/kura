@@ -1136,6 +1136,18 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 				return err
 			}
 		}
+		if deref(p.AgentsReviewerID) != deref(before.AgentsReviewerID) {
+			keep := ""
+			if p.AgentsReviewerID != nil && *p.AgentsReviewerID != "" {
+				var err error
+				if keep, err = mainAgent(ctx, q, *p.AgentsReviewerID); err != nil {
+					return err
+				}
+			}
+			if err := clearProjectReviewWakes(ctx, q, id, keep); err != nil {
+				return err
+			}
+		}
 		if p.AgentsReviewRounds > before.AgentsReviewRounds {
 			if err := s.wakeProjectReviewLimitIssues(ctx, q, p); err != nil {
 				return err
@@ -1155,6 +1167,9 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 			}
 		}
 		if before.ArchivedAt == nil && p.ArchivedAt != nil {
+			if err := clearProjectReviewWakes(ctx, q, id, ""); err != nil {
+				return err
+			}
 			if err := s.stopIssueTimers(ctx, q, a, "issue_id IN (SELECT id FROM issues WHERE project_id = ?)", id); err != nil {
 				return err
 			}
@@ -1162,6 +1177,9 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 				return err
 			}
 		} else if before.AgentsRun && !p.AgentsRun {
+			if err := clearProjectReviewWakes(ctx, q, id, ""); err != nil {
+				return err
+			}
 			if err := s.stopJobsOfProject(ctx, q, a, id, jobCanceled, "Automatic agent runs were turned off"); err != nil {
 				return err
 			}
