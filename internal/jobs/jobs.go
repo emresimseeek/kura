@@ -29,9 +29,9 @@ type jobsLock interface {
 }
 
 // Run does due work until ctx ends, and returns when nothing runs any more.
-// Mails and webhooks go out at once when something is queued. The upkeep has a
-// loop of its own, because a backup can take long, and so have repositories,
-// because the other side can be slow.
+// Mails and webhooks go out at once when something is queued. Cleaning and
+// backups have a loop of their own, because a backup check can take long, and
+// so have repositories, because the other side can be slow.
 //
 // Recording API key calls runs in every process because calls wait in memory.
 // On PostgreSQL the remaining loops run only in the process holding the
@@ -68,6 +68,7 @@ func runLeader(ctx context.Context, s *service.Service) {
 	var running sync.WaitGroup
 	running.Go(func() { deliver(ctx, s) })
 	running.Go(func() { upkeep(ctx, s) })
+	running.Go(func() { maintenance(ctx, s) })
 	running.Go(func() { automate(ctx, s) })
 	running.Go(func() { guard(ctx, s) })
 	running.Go(func() { read(ctx, s) })
@@ -197,11 +198,7 @@ func record(ctx context.Context, s *service.Service) {
 func upkeep(ctx context.Context, s *service.Service) {
 	tick := time.NewTicker(remindEvery)
 	defer tick.Stop()
-	var cleaned time.Time
 	for ctx.Err() == nil {
-		// The hour counts from the start of a round. Otherwise the work before the
-		// cleaning takes a moment of it, and the cleaning waits for one more round.
-		round := time.Now()
 		try(ctx, s, "agents", s.MarkIdleAgents)
 		try(ctx, s, "quiet agents", func(ctx context.Context) error { return s.MarkQuietAgents(ctx, time.Now()) })
 		try(ctx, s, "missing runners", func(ctx context.Context) error { return s.CheckMissingRunners(ctx, time.Now()) })
@@ -213,11 +210,22 @@ func upkeep(ctx context.Context, s *service.Service) {
 		try(ctx, s, "sprints", func(ctx context.Context) error { return s.StartSprints(ctx, time.Now()) })
 		try(ctx, s, "finished issues", func(ctx context.Context) error { return s.ArchiveFinished(ctx, time.Now()) })
 		try(ctx, s, "planned work", func(ctx context.Context) error { return s.RunPlannedWork(ctx, time.Now()) })
-		if round.Sub(cleaned) >= cleanEvery {
-			cleaned = round
-			try(ctx, s, "cleaning", s.CleanUp)
-			try(ctx, s, "backup", s.NightlyBackup)
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
 		}
+	}
+}
+
+// maintenance runs cleaning and nightly backups in order outside upkeep so a
+// long backup load never holds up reminders, lead watch, or planned work, and
+// cleaning never deletes a file blob while a backup reads it.
+func maintenance(ctx context.Context, s *service.Service) {
+	tick := time.NewTicker(cleanEvery)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		try(ctx, s, "cleaning", s.CleanUp)
+		try(ctx, s, "backup", s.NightlyBackup)
 		select {
 		case <-ctx.Done():
 		case <-tick.C:

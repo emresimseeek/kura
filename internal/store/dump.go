@@ -207,9 +207,44 @@ func dumpRows(ctx context.Context, q *Q, out *json.Encoder, name string, columns
 	return rows.Err()
 }
 
+// dumpReader remembers the first non-EOF read error from the underlying stream
+// so local I/O faults are not misreported as malformed dump content.
+type dumpReader struct {
+	r   io.Reader
+	err error
+}
+
+func (d *dumpReader) Read(p []byte) (int, error) {
+	n, err := d.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && d.err == nil {
+		d.err = err
+	}
+	return n, err
+}
+
+// dumpError marks faults in the dump itself, as opposed to local I/O or context errors.
+type dumpError struct{ err error }
+
+func (e dumpError) Error() string { return e.err.Error() }
+func (e dumpError) Unwrap() error { return e.err }
+
+func badDump(format string, args ...any) error {
+	return dumpError{fmt.Errorf(format, args...)}
+}
+
+// IsDumpError reports whether err is a fault in the dump content or constraints.
+func IsDumpError(err error) bool {
+	var d dumpError
+	return errors.As(err, &d)
+}
+
 // Load replaces all rows of a database whose tables have the version of the
 // dump. It loads everything or nothing. then runs in the same transaction.
 func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) error {
+	return db.load(ctx, r, nil, then)
+}
+
+func (db *DB) load(ctx context.Context, r io.Reader, requireTables []table, then func(q *Q) error) error {
 	version, err := db.Version(ctx)
 	if err != nil {
 		return err
@@ -218,7 +253,8 @@ func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) erro
 	if err != nil {
 		return err
 	}
-	in := json.NewDecoder(bufio.NewReaderSize(r, 1<<16))
+	src := &dumpReader{r: r}
+	in := json.NewDecoder(bufio.NewReaderSize(src, 1<<16))
 	in.UseNumber()
 	return db.Tx(ctx, func(q *Q) error {
 		checkReferences, err := q.deferReferences(ctx)
@@ -232,14 +268,21 @@ func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) erro
 			}
 		}
 		var l *loader
+		seen := make(map[string]bool, len(requireTables))
 		for {
 			var line json.RawMessage
 			err := in.Decode(&line)
 			if errors.Is(err, io.EOF) {
+				if src.err != nil {
+					return fmt.Errorf("read dump: %w", src.err)
+				}
 				break
 			}
 			if err != nil {
-				return fmt.Errorf("read dump: %w", err)
+				if src.err != nil {
+					return fmt.Errorf("read dump: %w", src.err)
+				}
+				return badDump("read dump: %w", err)
 			}
 			if bytes.HasPrefix(bytes.TrimSpace(line), []byte("{")) {
 				if err := l.finish(ctx); err != nil {
@@ -247,7 +290,16 @@ func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) erro
 				}
 				var head dumpTable
 				if err := json.Unmarshal(line, &head); err != nil {
-					return err
+					return badDump("read dump: %w", err)
+				}
+				if requireTables != nil {
+					if !slices.ContainsFunc(requireTables, func(t table) bool { return t.name == head.Table }) {
+						return badDump("unknown table %q in the dump", head.Table)
+					}
+					if seen[head.Table] {
+						return badDump("%s is twice in the dump", head.Table)
+					}
+					seen[head.Table] = true
 				}
 				if l, err = q.newLoader(ctx, tables, head); err != nil {
 					return err
@@ -255,7 +307,7 @@ func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) erro
 				continue
 			}
 			if l == nil {
-				return errors.New("this is not a dump")
+				return badDump("this is not a dump")
 			}
 			row, err := decodeRow(line)
 			if err != nil {
@@ -268,8 +320,13 @@ func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) erro
 		if err := l.finish(ctx); err != nil {
 			return err
 		}
+		for _, t := range requireTables {
+			if !seen[t.name] {
+				return badDump("the dump has no table %s", t.name)
+			}
+		}
 		if err := checkReferences(); err != nil {
-			return fmt.Errorf("the dump lacks rows that others refer to: %w", err)
+			return err
 		}
 		if err := then(q); err != nil {
 			return err
@@ -298,8 +355,17 @@ func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) erro
 // checks all references and puts the rules of the database back.
 func (q *Q) deferReferences(ctx context.Context) (func() error, error) {
 	if q.Dialect == SQLite {
-		// Ends with the transaction, and the commit checks.
-		return func() error { return nil }, q.Exec(ctx, "PRAGMA defer_foreign_keys = ON")
+		// Ends with the transaction; checking before commit names the tables.
+		return func() error {
+			var bad []string
+			if err := q.Select(ctx, &bad, `SELECT DISTINCT "table" FROM pragma_foreign_key_check() ORDER BY 1`); err != nil {
+				return err
+			}
+			if len(bad) > 0 {
+				return badDump("the dump lacks rows that others refer to: rows refer to missing ones in %s", strings.Join(bad, ", "))
+			}
+			return nil
+		}, q.Exec(ctx, "PRAGMA defer_foreign_keys = ON")
 	}
 	var strict []struct {
 		Table string `db:"tab"`
@@ -307,7 +373,7 @@ func (q *Q) deferReferences(ctx context.Context) (func() error, error) {
 	}
 	if err := q.Select(ctx, &strict, `SELECT quote_ident(t.relname) AS tab, quote_ident(c.conname) AS name
 		FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
-		WHERE c.contype = 'f' AND NOT c.condeferrable AND c.connamespace = current_schema()::regnamespace
+		WHERE c.contype = 'f' AND NOT c.condeferrable AND c.connamespace = quote_ident(current_schema())::regnamespace
 		ORDER BY 1, 2`); err != nil {
 		return nil, err
 	}
@@ -321,6 +387,9 @@ func (q *Q) deferReferences(ctx context.Context) (func() error, error) {
 	}
 	return func() error {
 		if err := q.Exec(ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
+			if ctx.Err() == nil && !IsDiskFull(err) && Broken(err) {
+				return badDump("the dump lacks rows that others refer to: %w", err)
+			}
 			return err
 		}
 		return alter("NOT DEFERRABLE")
@@ -332,14 +401,14 @@ func decodeRow(line json.RawMessage) ([]any, error) {
 	in.UseNumber()
 	var row []any
 	if err := in.Decode(&row); err != nil {
-		return nil, fmt.Errorf("read dump: %w", err)
+		return nil, badDump("read dump: %w", err)
 	}
 	for i, v := range row {
 		if v, ok := v.(json.Number); ok {
 			if n, err := v.Int64(); err == nil {
 				row[i] = n
 			} else if row[i], err = v.Float64(); err != nil {
-				return nil, fmt.Errorf("read dump: %w", err)
+				return nil, badDump("read dump: %w", err)
 			}
 		}
 	}
@@ -361,17 +430,22 @@ type loader struct {
 func (q *Q) newLoader(ctx context.Context, tables []table, head dumpTable) (*loader, error) {
 	i := slices.IndexFunc(tables, func(t table) bool { return t.name == head.Table })
 	if i < 0 {
-		return nil, fmt.Errorf("unknown table %q in the dump", head.Table)
+		return nil, badDump("unknown table %q in the dump", head.Table)
 	}
 	// Names become part of a statement, so only known ones are accepted.
 	known, err := q.columns(ctx, head.Table)
 	if err != nil {
 		return nil, err
 	}
+	seenCols := make(map[string]bool, len(head.Columns))
 	for _, c := range head.Columns {
 		if !slices.Contains(known, c) {
-			return nil, fmt.Errorf("unknown column %q of %s in the dump", c, head.Table)
+			return nil, badDump("unknown column %q of %s in the dump", c, head.Table)
 		}
+		if seenCols[c] {
+			return nil, badDump("duplicate column %q of %s in the dump", c, head.Table)
+		}
+		seenCols[c] = true
 	}
 	l := &loader{q: q, name: head.Table, columns: head.Columns, parent: -1, seen: map[string]bool{}, waiting: map[string][][]any{}}
 	if tables[i].parent != "" {
@@ -382,7 +456,7 @@ func (q *Q) newLoader(ctx context.Context, tables []table, head dumpTable) (*loa
 
 func (l *loader) add(ctx context.Context, row []any) error {
 	if len(row) != len(l.columns) {
-		return fmt.Errorf("a row of %s in the dump has %d values instead of %d", l.name, len(row), len(l.columns))
+		return badDump("a row of %s in the dump has %d values instead of %d", l.name, len(row), len(l.columns))
 	}
 	if l.parent < 0 {
 		return l.insert(ctx, row)
@@ -426,6 +500,9 @@ func (l *loader) flush(ctx context.Context) error {
 	err := l.q.Exec(ctx, "INSERT INTO "+l.name+" ("+strings.Join(l.columns, ", ")+") VALUES "+
 		strings.TrimSuffix(strings.Repeat(marks+", ", len(l.group)), ", "), args...)
 	if err != nil {
+		if ctx.Err() == nil && !IsDiskFull(err) && (Broken(err) || isSQLiteMismatch(err)) {
+			return badDump("load %s: %w", l.name, err)
+		}
 		return fmt.Errorf("load %s: %w", l.name, err)
 	}
 	l.group = l.group[:0]
@@ -437,7 +514,7 @@ func (l *loader) finish(ctx context.Context) error {
 		return nil
 	}
 	if len(l.waiting) > 0 {
-		return fmt.Errorf("the dump lacks rows of %s that others refer to", l.name)
+		return badDump("the dump lacks rows of %s that others refer to", l.name)
 	}
 	return l.flush(ctx)
 }
