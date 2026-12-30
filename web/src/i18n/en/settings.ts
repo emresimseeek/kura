@@ -574,7 +574,7 @@ export const settings = {
   "system.checkNot": "Could not be checked {time}: {error}",
   "system.checkLate": "No backup has been read back for more than 36 hours.",
   "system.skipped.load":
-    "Not checked: the dump of the database was read, but not loaded into a database",
+    "Not checked: the dump of the database was read, not loaded into a database (no room or no time, or checked by an older version)",
   "system.skipped.rows": "Not checked: the number of rows, which this backup does not tell",
   "system.jobs": "Jobs waiting, failed",
   "system.deliveries": "Webhook deliveries waiting, failed",
