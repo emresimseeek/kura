@@ -606,6 +606,9 @@ export const settings = {
   "autoUpdate.waitUntil": "{reason} (until {time})",
   "autoUpdate.badSignatureAlert": "Release signature check failed for {version} ({time}): {error}",
   "autoUpdate.action.install": "Ready to install {version}",
+  "autoUpdate.action.installing": "Update to {version} is running",
+  "autoUpdate.action.watching":
+    "{version} is running and being watched. Kura rolls back automatically if it is not healthy.",
   "autoUpdate.action.badSignature": "Rejected signature for {version}",
   "autoUpdate.action.nothing": "Up to date",
   "autoUpdate.reason.off": "Switched off",

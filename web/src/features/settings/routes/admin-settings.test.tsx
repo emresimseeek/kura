@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { keys } from "@/api/keys";
-import type { AdminSettings } from "@/api/types";
+import type { AdminSettings, AutoUpdateStatus, System } from "@/api/types";
 import { setLocale } from "@/i18n";
 import { instance, makeAccount, makeProject, makeWorkspace } from "@/test/fixtures";
 import { mockApi, problem } from "@/test/mock-api";
@@ -655,6 +655,211 @@ describe("AdminSettings job step retention", () => {
         ),
       ).toBeInTheDocument();
       expect(within(dialog).getByRole("button", { name: "Kaydet ve kısalt" })).toBeInTheDocument();
+    } finally {
+      setLocale("en");
+    }
+  });
+});
+
+function makeSystem(version: string, autoOverrides: Partial<AutoUpdateStatus> = {}): System {
+  return {
+    checked_at: Date.UTC(2026, 11, 30, 12, 0),
+    version,
+    go_version: "go1.27.5",
+    uptime_seconds: 3600,
+    memory_bytes: 64 * 1024 * 1024,
+    live_connections: 1,
+    database: {
+      ok: true,
+      engine: "sqlite",
+      version: "3.46.0",
+      migrations: 10,
+      size_bytes: 1024,
+      latency_ms: 1,
+    },
+    storage: {
+      ok: true,
+      backend: "disk",
+      bucket: "",
+      files_bytes: 0,
+      free_bytes: 10 * 1024 * 1024 * 1024,
+      last_backup_at: null,
+      backups: [],
+    },
+    jobs: { waiting: 0, failed: 0 },
+    webhooks: { waiting: 0, failed: 0 },
+    email: { configured: false },
+    sign_in: {
+      password: true,
+      google: false,
+      github: false,
+      oidc: false,
+      registration: "closed",
+    },
+    update: {
+      state: "current",
+      version: "",
+      url: "",
+      released_at: null,
+      security: false,
+      checked_at: Date.UTC(2026, 11, 30, 11, 55),
+    },
+    auto_update: {
+      mode: "minor",
+      wait_hours: 24,
+      quiet_start: "",
+      quiet_end: "",
+      quiet_tz: "UTC",
+      paused: false,
+      last_next_at: Date.UTC(2026, 11, 30, 11, 55),
+      last_action: "nothing",
+      last_reason: "up_to_date",
+      last_candidate: "",
+      wait_until: null,
+      approved_version: "",
+      install_now_version: "",
+      bad_signature: null,
+      reports: [],
+      ...autoOverrides,
+    },
+  };
+}
+
+describe("AdminSystem automatic updates", () => {
+  it("shows ready and Install now only for a newer candidate", async () => {
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/system": () =>
+        makeSystem("2.6.0", {
+          last_action: "install",
+          last_reason: "",
+          last_candidate: "2.6.1",
+        }),
+    });
+    renderApp("/settings/admin/system");
+
+    expect(await screen.findByText("Ready to install 2.6.1")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Install 2.6.1 now" })).toBeInTheDocument();
+  });
+
+  it("hides Install now when the candidate is not newer than the running version", async () => {
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/system": () =>
+        makeSystem("2.6.1", {
+          last_action: "wait",
+          last_reason: "failed_before",
+          last_candidate: "2.6.1",
+        }),
+    });
+    renderApp("/settings/admin/system");
+
+    expect(await screen.findByText("2.6.1 failed before")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Install 2.6.1 now" })).toBeNull();
+  });
+
+  it("shows Install now for a rolled-back newer candidate", async () => {
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/system": () =>
+        makeSystem("2.6.0", {
+          last_action: "wait",
+          last_reason: "rolled_back",
+          last_candidate: "2.6.1",
+        }),
+    });
+    renderApp("/settings/admin/system");
+
+    expect(await screen.findByText("2.6.1 was rolled back before")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Install 2.6.1 now" })).toBeInTheDocument();
+  });
+
+  it("shows running update without an Install now button", async () => {
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/system": () =>
+        makeSystem("2.6.0", {
+          last_action: "installing",
+          last_reason: "",
+          last_candidate: "2.6.1",
+        }),
+    });
+    renderApp("/settings/admin/system");
+
+    expect(await screen.findByText("Update to 2.6.1 is running")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Install .* now/ })).toBeNull();
+  });
+
+  it("shows watching status with automatic rollback note and no button", async () => {
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/system": () =>
+        makeSystem("2.6.1", {
+          last_action: "watching",
+          last_reason: "",
+          last_candidate: "2.6.1",
+        }),
+    });
+    renderApp("/settings/admin/system");
+
+    expect(
+      await screen.findByText(
+        "2.6.1 is running and being watched. Kura rolls back automatically if it is not healthy.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Install .* now/ })).toBeNull();
+  });
+
+  it("renders installing and watching statuses in Turkish", async () => {
+    setLocale("tr");
+    try {
+      let action: "installing" | "watching" = "installing";
+      mockApi({
+        "GET /instance": instance,
+        "GET /me": makeAccount({ is_admin: true, locale: "tr" }),
+        "GET /me/notifications": { unread: 0, items: [] },
+        "GET /workspaces": [makeWorkspace()],
+        "GET /workspaces/workspace-1/projects": [makeProject()],
+        "GET /admin/system": () =>
+          makeSystem(action === "watching" ? "2.6.1" : "2.6.0", {
+            last_action: action,
+            last_reason: "",
+            last_candidate: "2.6.1",
+          }),
+      });
+      const { queryClient } = renderApp("/settings/admin/system");
+
+      expect(await screen.findByText("2.6.1 güncellemesi sürüyor")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /şimdi kur/ })).toBeNull();
+
+      action = "watching";
+      await queryClient.refetchQueries({ queryKey: keys.adminSystem });
+      expect(
+        await screen.findByText(
+          "2.6.1 çalışıyor ve izleniyor. Sağlıklı kalmazsa Kura kendiliğinden önceki sürüme döner.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /şimdi kur/ })).toBeNull();
     } finally {
       setLocale("en");
     }
