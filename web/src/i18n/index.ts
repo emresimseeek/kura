@@ -137,11 +137,11 @@ function translateMissing(
         .split(", ")
         .map((name) => (fieldTexts && Object.hasOwn(fieldTexts, name) ? fieldTexts[name] : name))
         .join(", ");
-      translated.push(template.replace("{x}", fields));
+      translated.push(template.replace("{x}", () => fields));
     } else if (part.startsWith("Missing sections: ")) {
       const template = texts["Missing sections: {x}"];
       if (!template) return undefined;
-      translated.push(template.replace("{x}", part.slice("Missing sections: ".length)));
+      translated.push(template.replace("{x}", () => part.slice("Missing sections: ".length)));
     } else {
       const exact = Object.hasOwn(texts, part) ? texts[part] : undefined;
       if (!exact) return undefined;
