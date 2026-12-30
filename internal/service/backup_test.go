@@ -131,7 +131,7 @@ func (e *env) fill() {
 		{"agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at", []any{job, bot.UserID, first.ID, e.p.ID, runner, "codex", "assigned", "queued", 0, odd, now}},
 		{"agent_job_inputs", "id, job_id, kind, body, created_at", []any{store.NewID(), job, "message", odd, now}},
 		{"agent_job_steps", "job_id, seq, attempt, kind, title, body, at, ms", []any{job, 0, 1, "tool", "Read", odd, now, 12}},
-		{"agent_sessions", "agent_id, issue_id, program, runner_id, session, updated_at", []any{bot.UserID, first.ID, "codex", runner, "sess-1", now}},
+		{"agent_sessions", "agent_id, issue_id, program, runner_id, session, updated_at, outside", []any{bot.UserID, first.ID, "codex", runner, "sess-1", now, true}},
 		{"agent_job_pushes", "issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at", []any{first.ID, repo, 4, "abc1234", bot.UserID, job, now}},
 		{"agent_pr_events", "issue_id, repo_id, pr_number, head_sha, kind, event_key, job_id, created_at", []any{first.ID, repo, 4, "abc1234", "ci", "suite-1", job, now}},
 		{"agent_merge_wakes", "repo_id, pr_number, head_sha, issue_id, job_id, attempts, refused_reason, refused_at, created_at, updated_at", []any{repo, 4, "abc1234", first.ID, job, 1, "", nil, now, now}},
