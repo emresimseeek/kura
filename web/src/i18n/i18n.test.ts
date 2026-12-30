@@ -120,6 +120,63 @@ describe("details of the server", () => {
     expect(translateDetail("1 box is still open. Something new")).toBeUndefined();
   });
 
+  it("translate new and stored missing fields and sections refusals in Turkish", () => {
+    setLocale("tr");
+    const cases: [string, string][] = [
+      [
+        "Missing fields: assignee, priority, due date, start date, estimate, labels. Fill in what is missing on the issue",
+        "Eksik alanlar: atanan, öncelik, bitiş tarihi, başlangıç tarihi, tahmin, label'lar. Eksik olanları issue'da doldur",
+      ],
+      [
+        "Missing fields: Changed, due date. Fill in what is missing on the issue",
+        "Eksik alanlar: Changed, bitiş tarihi. Eksik olanları issue'da doldur",
+      ],
+      [
+        "Missing sections: Name, 1. Steps. Fill in what is missing on the issue",
+        "Eksik bölümler: Name, 1. Steps. Eksik olanları issue'da doldur",
+      ],
+      [
+        "Action 1: Missing sections: Steps. Missing fields: start date, due date. Fill in what is missing on the issue",
+        "1. işlem: Eksik bölümler: Steps. Eksik alanlar: başlangıç tarihi, bitiş tarihi. Eksik olanları issue'da doldur",
+      ],
+      [
+        "5 runs in a row failed (last: Action 1: Missing fields: due date. Fill in what is missing on the issue)",
+        "Üst üste 5 çalışma başarısız oldu (son: 1. işlem: Eksik alanlar: bitiş tarihi. Eksik olanları issue'da doldur)",
+      ],
+      [
+        "5 runs in a row failed (last: Action 1: Missing sections: Steps. Missing fields: start date, due date. Give start_date and due_date in the same call: the day the work began, the day it was due, or today)",
+        "Üst üste 5 çalışma başarısız oldu (son: 1. işlem: Eksik bölümler: Steps. Eksik alanlar: başlangıç tarihi, bitiş tarihi. Aynı çağrıda başlangıç tarihi ve bitiş tarihi ver: işin başladığı gün, bitmesi gereken gün ya da bugün)",
+      ],
+      [
+        "Action 1: Missing fields: due date. Give due_date in the same call: today plus an honest estimate",
+        "1. işlem: Eksik alanlar: bitiş tarihi. Aynı çağrıda bitiş tarihi ver: bugün artı gerçekçi bir tahmin",
+      ],
+      [
+        "Action 1: Missing fields: start date. Give start_date in the same call: the day the work began",
+        "1. işlem: Eksik alanlar: başlangıç tarihi. Aynı çağrıda başlangıç tarihi ver: işin başladığı gün",
+      ],
+      [
+        "Action 1: Missing fields: due date. Give due_date in the same call: the day it was due, or today",
+        "1. işlem: Eksik alanlar: bitiş tarihi. Aynı çağrıda bitiş tarihi ver: bitmesi gereken gün ya da bugün",
+      ],
+      ["Missing fields: priority", "Eksik alanlar: öncelik"],
+      ["Missing sections: Steps", "Eksik bölümler: Steps"],
+      [
+        "Missing sections: Steps. Missing fields: priority",
+        "Eksik bölümler: Steps. Eksik alanlar: öncelik",
+      ],
+    ];
+    for (const [detail, want] of cases) {
+      expect(translateDetail(detail)).toBe(want);
+    }
+    expect(
+      translateDetail("Missing sections: Steps. Give due_date in the same call: something new"),
+    ).toBeUndefined();
+    expect(
+      translateDetail("Missing fields: priority. Give due_date in the same call: something new"),
+    ).toBeUndefined();
+  });
+
   it("name the field with a value of the wrong kind", () => {
     setLocale("tr");
     for (const [detail, text] of [

@@ -891,4 +891,25 @@ export const details: Record<string, string> = {
   "Unknown action {x}. Use one of {y}": "Tanınmayan işlem: {x}. Şunlardan birini kullan: {y}",
   "Unknown priority {x}": "Tanınmayan öncelik: {x}",
   "Unknown run state {x}": "Tanınmayan çalışma durumu: {x}",
+  "Missing sections: {x}": "Eksik bölümler: {x}",
+  "Missing fields: {x}": "Eksik alanlar: {x}",
+  "Fill in what is missing on the issue": "Eksik olanları issue'da doldur",
+  "Give due_date in the same call: today plus an honest estimate":
+    "Aynı çağrıda bitiş tarihi ver: bugün artı gerçekçi bir tahmin",
+  "Give start_date in the same call: the day the work began":
+    "Aynı çağrıda başlangıç tarihi ver: işin başladığı gün",
+  "Give due_date in the same call: the day it was due, or today":
+    "Aynı çağrıda bitiş tarihi ver: bitmesi gereken gün ya da bugün",
+  "Give start_date and due_date in the same call: the day the work began, the day it was due, or today":
+    "Aynı çağrıda başlangıç tarihi ve bitiş tarihi ver: işin başladığı gün, bitmesi gereken gün ya da bugün",
+};
+
+/** Built-in field names used in standard_unmet messages (internal/service/standards.go). */
+export const standardFieldDetails: Record<string, string> = {
+  assignee: "atanan",
+  priority: "öncelik",
+  "due date": "bitiş tarihi",
+  "start date": "başlangıç tarihi",
+  estimate: "tahmin",
+  labels: "label'lar",
 };

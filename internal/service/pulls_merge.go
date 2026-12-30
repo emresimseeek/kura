@@ -843,15 +843,19 @@ func recordAgentPull(ctx context.Context, q *store.Q, repoID string, prNumber in
 	nextNode := firstNonEmpty(nodeID, row.NodeID)
 	nextHead := row.HeadSHA
 	nextSeen := row.HeadSeenAt
-	if headSHA != "" && headSHA != row.HeadSHA {
+	headChanged := headSHA != "" && headSHA != row.HeadSHA
+	if headChanged {
 		nextHead = headSHA
 		nextSeen = &now
-		if err := clearActiveMergeHoldsForPull(ctx, q, repoID, prNumber, headSHA, now); err != nil {
-			return err
-		}
 	}
-	return q.Exec(ctx, `UPDATE agent_pulls SET opened_by_kura = ?, node_id = ?, head_sha = ?, head_seen_at = ?, job_id = COALESCE(?, job_id) WHERE repo_id = ? AND pr_number = ?`,
-		nextOpened, nextNode, nextHead, nextSeen, optional(jobID), repoID, prNumber)
+	if err := q.Exec(ctx, `UPDATE agent_pulls SET opened_by_kura = ?, node_id = ?, head_sha = ?, head_seen_at = ?, job_id = COALESCE(?, job_id) WHERE repo_id = ? AND pr_number = ?`,
+		nextOpened, nextNode, nextHead, nextSeen, optional(jobID), repoID, prNumber); err != nil {
+		return err
+	}
+	if headChanged {
+		return clearActiveMergeHoldsForPull(ctx, q, repoID, prNumber, headSHA, now)
+	}
+	return nil
 }
 
 func (s *Service) mintRepoToken(ctx context.Context, repo gitRepo, perms map[string]string) (string, error) {
@@ -1245,11 +1249,11 @@ func (s *Service) promoteDraftIfReady(ctx context.Context, v *gitVisit, ap agent
 	pr.Draft = false
 	v.touchAll()
 	if err := s.changeCode(ctx, v, func(q *store.Q) error {
-		if err := q.Exec(ctx, `UPDATE agent_pulls SET ready_tried_head = ? WHERE repo_id = ? AND pr_number = ?`, pr.Head, v.repo.ID, pr.Number); err != nil {
+		if err := q.Exec(ctx, `UPDATE git_changes SET state = ?, changed_at = CASE WHEN changed_at < ? THEN ? ELSE changed_at END WHERE repo_id = ? AND number = ? AND state = ?`,
+			github.Open, now, now, v.repo.ID, pr.Number, github.Draft); err != nil {
 			return err
 		}
-		return q.Exec(ctx, `UPDATE git_changes SET state = ?, changed_at = CASE WHEN changed_at < ? THEN ? ELSE changed_at END WHERE repo_id = ? AND number = ? AND state = ?`,
-			github.Open, now, now, v.repo.ID, pr.Number, github.Draft)
+		return q.Exec(ctx, `UPDATE agent_pulls SET ready_tried_head = ? WHERE repo_id = ? AND pr_number = ?`, pr.Head, v.repo.ID, pr.Number)
 	}); err != nil {
 		return noChecksExpired, err
 	}
@@ -2056,6 +2060,26 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 		if err := q.Lock(ctx, "issues", is.ID); err != nil {
 			return err
 		}
+		var change Change
+		changeErr := q.Get(ctx, &change, `SELECT * FROM git_changes WHERE repo_id = ? AND number = ?`, repo.ID, pr.Number)
+		if changeErr != nil && !store.NotFound(changeErr) {
+			return changeErr
+		}
+		hasChange := changeErr == nil
+		var was string
+		if hasChange {
+			mergedChangeID = change.ID
+			was = change.State
+			change.State = github.Merged
+			change.MergedAt = &doneAt
+			if change.ChangedAt < doneAt {
+				change.ChangedAt = doneAt
+			}
+			if err := q.Exec(ctx, `UPDATE git_changes SET state = ?, merged_at = ?, changed_at = ? WHERE id = ?`,
+				change.State, change.MergedAt, change.ChangedAt, change.ID); err != nil {
+				return err
+			}
+		}
 		if err := q.Exec(ctx, `UPDATE agent_pulls SET merged_by_rule = ?, merge_claimed_head = '', merge_claimed_at = NULL, merge_refused_head = '', merge_refused_reason = '' WHERE repo_id = ? AND pr_number = ?`,
 			rule, repo.ID, pr.Number); err != nil {
 			return err
@@ -2067,19 +2091,7 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 		if err := s.record(ctx, q, actor, ev); err != nil {
 			return err
 		}
-		var change Change
-		if err := q.Get(ctx, &change, `SELECT * FROM git_changes WHERE repo_id = ? AND number = ?`, repo.ID, pr.Number); err == nil {
-			mergedChangeID = change.ID
-			was := change.State
-			change.State = github.Merged
-			change.MergedAt = &doneAt
-			if change.ChangedAt < doneAt {
-				change.ChangedAt = doneAt
-			}
-			if err := q.Exec(ctx, `UPDATE git_changes SET state = ?, merged_at = ?, changed_at = ? WHERE id = ?`,
-				change.State, change.MergedAt, change.ChangedAt, change.ID); err != nil {
-				return err
-			}
+		if hasChange {
 			prs, err := selectProjectRepos(ctx, q, `WHERE pr.project_id = ? AND pr.repo_id = ? AND pr.enabled`, p.ID, repo.ID)
 			if err != nil {
 				return err
@@ -2110,8 +2122,6 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 			if err := s.cancelQueuedJobsForMergedPull(ctx, q, repo.ID, is.ID, pr.Number, pr.Branch); err != nil {
 				return err
 			}
-		} else if !store.NotFound(err) {
-			return err
 		}
 		if err := forgetHead(ctx, q, repo.ID); err != nil {
 			return err
