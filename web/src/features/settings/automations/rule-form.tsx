@@ -88,7 +88,7 @@ import {
 import { useProject, useWorkspace } from "@/features/shell";
 import { t, translateDetail } from "@/i18n";
 import { useUnsaved } from "@/lib/drafts";
-import { errorMessage } from "@/lib/errors";
+import { errorMessage, markErrorShown } from "@/lib/errors";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
@@ -449,31 +449,23 @@ function cleanTriggerValue(trigger: AutomationTrigger): AutomationTrigger {
   return cleanTrigger;
 }
 
-function sortedRecord(record: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const key of Object.keys(record).sort()) {
-    const value = record[key];
-    if (value) out[key] = value;
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeValue);
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      if (record[key] !== undefined) {
+        out[key] = canonicalizeValue(record[key]);
+      }
+    }
+    return out;
   }
-  return out;
+  return value;
 }
 
-function canonicalActing(
-  trigger: AutomationTrigger,
-  condition: Record<string, string>,
-  actions: AutomationAction[],
-  afterRules: boolean,
-  maxPerHour: number | undefined,
-): string {
-  const sortedCond = sortedRecord(condition);
-  const hasIssue = triggerHasIssue(trigger.on, Object.keys(sortedCond).length);
-  return JSON.stringify({
-    trigger: cleanTriggerValue(trigger),
-    condition: sortedCond,
-    actions: actions.map((action) => cleanAction(action, hasIssue)),
-    afterRules: Boolean(afterRules),
-    maxPerHour: maxPerHour ?? null,
-  });
+function canonicalJSON(value: unknown): string {
+  return JSON.stringify(canonicalizeValue(value));
 }
 
 function payloadFromState(state: {
@@ -558,19 +550,25 @@ function trialSnapshotState(state: {
   actions: ActionEntry[];
   afterRules: boolean;
   maxPerHour: string;
+  timeBadInput: boolean;
 }): string {
+  const cleanTrigger = cleanTriggerValue(state.trigger);
   const condition =
-    state.trigger.on === "release.released" ? {} : buildCondition(state.knownCond, state.otherCond);
-  return JSON.stringify({
-    enabled: state.enabled,
-    trigger: state.trigger,
-    condition: sortedRecord(condition),
-    actions: state.actions.map((entry) => ({
-      action: entry.action,
-      dueText: activeDueText(entry),
-    })),
-    afterRules: state.afterRules,
-    maxPerHour: state.maxPerHour,
+    cleanTrigger.on === "release.released" ? {} : buildCondition(state.knownCond, state.otherCond);
+  const hasIssue = triggerHasIssue(cleanTrigger.on, Object.keys(condition).length);
+  const parsedMax = parseStrictInteger(state.maxPerHour);
+  return canonicalJSON({
+    enabled: Boolean(state.enabled),
+    trigger: cleanTrigger,
+    condition,
+    actions: state.actions.map((entry) => cleanAction(entry.action, hasIssue)),
+    rawInvalidDues: state.actions.map((entry) => {
+      const raw = activeDueText(entry).trim();
+      return raw !== "" && parseStrictInteger(raw) === null ? raw : "";
+    }),
+    after_rules: Boolean(state.afterRules),
+    max_per_hour: parsedMax !== null ? parsedMax : state.maxPerHour.trim(),
+    time_bad_input: state.timeBadInput,
   });
 }
 
@@ -598,6 +596,7 @@ function validateDraft(state: {
   requireName: boolean;
   name: string;
   trigger: AutomationTrigger;
+  timeBadInput: boolean;
   hasIssue: boolean;
   actions: ActionEntry[];
   maxPerHour: string;
@@ -618,15 +617,17 @@ function validateDraft(state: {
     const trimmedName = state.name.trim();
     if (!trimmedName) {
       setError("name", t("settings.automations.error.nameRequired"));
-    } else if (trimmedName.length > maxNameLength) {
+    } else if ([...trimmedName].length > maxNameLength) {
       setError("name", t("settings.automations.error.nameTooLong"));
     }
   }
 
-  if (state.trigger.on === "schedule" && state.trigger.time?.trim()) {
-    if (!timePattern.test(state.trigger.time.trim())) {
-      setError("trigger.time", t("settings.automations.error.timeFormat"));
-    }
+  if (
+    state.trigger.on === "schedule" &&
+    (state.timeBadInput ||
+      (state.trigger.time?.trim() && !timePattern.test(state.trigger.time.trim())))
+  ) {
+    setError("trigger.time", t("settings.automations.error.timeFormat"));
   }
 
   if (state.trigger.on === "issue.changed" && state.trigger.field) {
@@ -953,6 +954,7 @@ export function AutomationRulePage({
   const [trialResult, setTrialResult] = useState<AutomationTrial | null>(null);
   const [trialSnapshot, setTrialSnapshot] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [timeBadInput, setTimeBadInput] = useState(false);
   const [removedActions, setRemovedActions] = useState<RemovedAction[]>([]);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -961,6 +963,7 @@ export function AutomationRulePage({
   const scrollRef = useRef<HTMLDivElement>(null);
   const trialRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const timeInputRef = useRef<HTMLInputElement>(null);
   const onNewRouteRef = useRef(incomingRule === null);
   const savingRef = useRef(false);
   const editVersionRef = useRef(0);
@@ -1103,6 +1106,7 @@ export function AutomationRulePage({
       setMaxPerHour(nextDraft.maxPerHour);
       setBaseline(nextSnapshot);
       setFieldErrors({});
+      setTimeBadInput(false);
       setRemovedActions([]);
       setDraftEpoch((n) => n + 1);
     },
@@ -1200,7 +1204,7 @@ export function AutomationRulePage({
       case "assignee_id":
         return [
           { value: "me", label: t("settings.automations.condition.me") },
-          { value: "none", label: t("settings.automations.condition.none") },
+          { value: "none", label: t("settings.automations.condition.unassigned") },
           ...userOptions,
         ];
     }
@@ -1218,7 +1222,10 @@ export function AutomationRulePage({
       case "priority":
         return priorityOptions;
       case "assignee_id":
-        return [{ value: "none", label: t("settings.automations.condition.none") }, ...userOptions];
+        return [
+          { value: "none", label: t("settings.automations.condition.unassigned") },
+          ...userOptions,
+        ];
       case "sprint_id":
         return [
           { value: "none", label: t("settings.automations.condition.none") },
@@ -1343,10 +1350,14 @@ export function AutomationRulePage({
   };
 
   const runValidation = (requireName: boolean): boolean => {
+    const isTimeBadInput = timeInputRef.current
+      ? Boolean(timeInputRef.current.validity?.badInput)
+      : timeBadInput;
     const result = validateDraft({
       requireName,
       name,
       trigger,
+      timeBadInput: isTimeBadInput,
       hasIssue,
       actions,
       maxPerHour,
@@ -1468,7 +1479,7 @@ export function AutomationRulePage({
     try {
       const result = await trial.mutateAsync({
         ...(rule ? { automation_id: rule.id } : {}),
-        name: payload.name,
+        ...(payload.name ? { name: payload.name } : {}),
         enabled: payload.enabled,
         trigger: payload.trigger,
         condition: payload.condition,
@@ -1548,17 +1559,54 @@ export function AutomationRulePage({
   const hasIssue = triggerHasIssue(trigger.on, conditionCount);
   const showConditions = !isReleaseTrigger;
 
+  // Recompute existing inline errors whenever trigger, conditions, actions, or other inputs change.
+  useEffect(() => {
+    setFieldErrors((prev) => {
+      const keysToCheck = Object.keys(prev);
+      if (keysToCheck.length === 0) return prev;
+      const isTimeBadInput = timeInputRef.current
+        ? Boolean(timeInputRef.current.validity?.badInput)
+        : timeBadInput;
+      const result = validateDraft({
+        requireName: "name" in prev,
+        name,
+        trigger,
+        timeBadInput: isTimeBadInput,
+        hasIssue,
+        actions,
+        maxPerHour,
+        agents,
+      });
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const key of keysToCheck) {
+        const updated = result.errors[key];
+        if (updated === undefined) {
+          changed = true;
+        } else {
+          next[key] = updated;
+          if (updated !== prev[key]) changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [name, trigger, timeBadInput, hasIssue, actions, maxPerHour, agents]);
+
   const effectiveCondition = useMemo(
     () => (isReleaseTrigger ? {} : buildCondition(knownCond, otherCond)),
     [isReleaseTrigger, knownCond, otherCond],
+  );
+  const effectiveActions = useMemo(
+    () => actions.map((entry) => cleanAction(entry.action, hasIssue)),
+    [actions, hasIssue],
   );
   const previewRule = useMemo(
     () => ({
       trigger,
       condition: effectiveCondition,
-      actions: actions.map((entry) => entry.action),
+      actions: effectiveActions,
     }),
-    [trigger, effectiveCondition, actions],
+    [trigger, effectiveCondition, effectiveActions],
   );
   const previewText = useMemo(
     () => summarizeAutomation(previewRule, lookup),
@@ -1601,8 +1649,9 @@ export function AutomationRulePage({
         actions,
         afterRules,
         maxPerHour,
+        timeBadInput,
       }),
-    [enabled, trigger, knownCond, otherCond, actions, afterRules, maxPerHour],
+    [enabled, trigger, knownCond, otherCond, actions, afterRules, maxPerHour, timeBadInput],
   );
   const trialOutdated =
     trialResult !== null && trialSnapshot !== null && trialInputSnapshot !== trialSnapshot;
@@ -1610,20 +1659,20 @@ export function AutomationRulePage({
   const willTakeOver = useMemo(() => {
     if (readOnly || !rule || rule.runs_as === account.id) return false;
     const turnedOn = enabled && !rule.enabled;
-    const currentActing = canonicalActing(
-      draftPayload.trigger ?? trigger,
-      draftPayload.condition ?? {},
-      draftPayload.actions ?? [],
-      Boolean(draftPayload.after_rules),
-      draftPayload.max_per_hour,
-    );
-    const savedActing = canonicalActing(
-      rule.trigger,
-      rule.condition,
-      rule.actions,
-      rule.after_rules,
-      rule.max_per_hour,
-    );
+    const currentActing = canonicalJSON({
+      trigger: draftPayload.trigger ?? trigger,
+      condition: draftPayload.condition ?? {},
+      actions: draftPayload.actions ?? [],
+      after_rules: Boolean(draftPayload.after_rules),
+      max_per_hour: draftPayload.max_per_hour ?? null,
+    });
+    const savedActing = canonicalJSON({
+      trigger: rule.trigger,
+      condition: rule.condition,
+      actions: rule.actions,
+      after_rules: rule.after_rules,
+      max_per_hour: rule.max_per_hour,
+    });
     return turnedOn || currentActing !== savedActing;
   }, [readOnly, rule, account.id, enabled, draftPayload, trigger]);
 
@@ -1678,7 +1727,6 @@ export function AutomationRulePage({
 
   const updateAction = (uid: string, nextAction: AutomationAction) => {
     clearTransientErrors();
-    clearActionErrors(uid);
     setActions((prev) =>
       prev.map((item) => (item.uid === uid ? withActionDraft(item, nextAction) : item)),
     );
@@ -1694,7 +1742,7 @@ export function AutomationRulePage({
 
   const updateActionDueText = (uid: string, kind: "set" | "create_issue", raw: string) => {
     clearTransientErrors();
-    clearErrorKeys(`action.${uid}`, `action.${uid}.due_in_days`);
+    clearErrorKeys(`action.${uid}.due_in_days`);
     const parsed = raw.trim() === "" ? undefined : parseStrictInteger(raw);
     setActions((prev) =>
       prev.map((item) => {
@@ -2126,7 +2174,6 @@ export function AutomationRulePage({
                     <Textarea
                       id="automation-name"
                       rows={1}
-                      maxLength={maxNameLength}
                       aria-invalid={Boolean(fieldErrors.name)}
                       aria-describedby={fieldErrors.name ? "automation-name-error" : undefined}
                       placeholder={t("settings.automations.namePlaceholder")}
@@ -2213,6 +2260,7 @@ export function AutomationRulePage({
                       onChange={(on) => {
                         const nextOn = on as AutomationTriggerOn;
                         clearTransientErrors();
+                        setTimeBadInput(false);
                         clearErrorKeys("trigger.time", "trigger.from", "trigger.to");
                         setTrigger((prev) => ({
                           on: nextOn,
@@ -2376,6 +2424,7 @@ export function AutomationRulePage({
                             {t("settings.automations.time")}
                           </FieldLabel>
                           <Input
+                            ref={timeInputRef}
                             id="auto-schedule-time"
                             type="time"
                             aria-invalid={Boolean(fieldErrors["trigger.time"])}
@@ -2385,9 +2434,16 @@ export function AutomationRulePage({
                                 : "auto-schedule-time-description"
                             }
                             value={trigger.time ?? ""}
+                            onInput={(e) => {
+                              const badInput = Boolean(e.currentTarget.validity?.badInput);
+                              setTimeBadInput(badInput);
+                              if (!badInput) clearErrorKeys("trigger.time");
+                            }}
                             onChange={(e) => {
+                              const badInput = Boolean(e.currentTarget.validity?.badInput);
+                              setTimeBadInput(badInput);
                               clearTransientErrors();
-                              clearErrorKeys("trigger.time");
+                              if (!badInput) clearErrorKeys("trigger.time");
                               setTrigger({ ...trigger, time: e.target.value || undefined });
                             }}
                           />
@@ -2579,7 +2635,10 @@ export function AutomationRulePage({
                 <ol className="grid min-w-0 grid-cols-1 gap-2">
                   {actions.map((entry, index) => {
                     const isOpen = openActionIds.has(entry.uid);
-                    const summary = summarizeAction(entry.action, lookup);
+                    const summary = summarizeAction(
+                      effectiveActions[index] ?? entry.action,
+                      lookup,
+                    );
                     const actionError = fieldErrors[`action.${entry.uid}`];
                     const allowedKinds = hasIssue ? actionKinds : noIssueActionKinds;
                     const kindOptions: {
@@ -2680,6 +2739,7 @@ export function AutomationRulePage({
                               {readOnly ? (
                                 <ReadOnlyAction
                                   action={entry.action}
+                                  hasIssue={hasIssue}
                                   lookup={lookup}
                                   labels={labels}
                                 />
@@ -2728,7 +2788,10 @@ export function AutomationRulePage({
                     <span className="min-w-0 truncate text-muted-foreground">
                       {t("settings.automations.actionRemoved", {
                         name: summarizeAction(
-                          (removedActions.at(-1) as RemovedAction).entry.action,
+                          cleanAction(
+                            (removedActions.at(-1) as RemovedAction).entry.action,
+                            hasIssue,
+                          ),
                           lookup,
                         ),
                       })}
@@ -3032,10 +3095,12 @@ function ReadOnlyCondition({
 
 function ReadOnlyAction({
   action,
+  hasIssue,
   lookup,
   labels,
 }: {
   action: AutomationAction;
+  hasIssue: boolean;
   lookup: AutomationLookup;
   labels: Label[];
 }) {
@@ -3124,7 +3189,7 @@ function ReadOnlyAction({
               value={action.description}
             />
           )}
-          {action.child && (
+          {hasIssue && action.child && (
             <FactLine
               label={t("settings.automations.create.child")}
               value={t("settings.automations.on")}
@@ -3215,13 +3280,21 @@ function ReadOnlyAction({
   );
 }
 
-/** Shows the translated error and, when the server sent a distinct refusal detail, includes it. */
+/** Shows the error once in the user's language, falling back to the raw detail if untranslated. */
 function RefusalError({ error }: { error: unknown }) {
-  if (!(error instanceof ApiError) || !error.detail) {
+  useEffect(() => markErrorShown(error), [error]);
+  if (!(error instanceof ApiError) || !error.detail || error.missing.length > 0) {
     return <FormError error={error} />;
   }
   const message = errorMessage(error);
-  if (message.includes(error.detail)) return <FormError error={error} />;
+  const detail = translateDetail(error.detail);
+  if (detail) {
+    return message.includes(detail) ? (
+      <FormError error={error} />
+    ) : (
+      <FormError error={error} messages={{ [error.code]: detail }} />
+    );
+  }
   return (
     <div role="alert" className="grid gap-0.5 text-destructive text-sm">
       <p>{message}</p>
@@ -3316,7 +3389,7 @@ function ActionEditor({
             // An agent gets an issue with the action that starts it.
             options={[
               { value: "", label: t("settings.automations.set.keep") },
-              { value: "none", label: t("settings.automations.condition.none") },
+              { value: "none", label: t("settings.automations.condition.unassigned") },
               ...people.map((u) => ({ value: u.id, label: personName(u) })),
             ]}
             onChange={(assignee_id) =>
