@@ -83,6 +83,20 @@ describe("details of the server", () => {
     ).toBe(
       "Review sınırına ulaşıldı (3/3 değişiklik isteyen review); bir yönetici proje ayarlarında review turunu artırabilir ya da bir kişi issue'yu yeniden atayabilir veya bekleyen, fail olan, durdurulmuş ya da iptal edilmiş bir job'ı yeniden deneyebilir",
     );
+    expect(translateDetail("The title is too long")).toBe("Başlık çok uzun");
+    expect(translateDetail('"Severity" is no custom field of this project')).toBe(
+      '"Severity", bu projede bir özel alan değil',
+    );
+    expect(translateDetail('Unknown trigger "bogus". Use one of issue.created, schedule')).toBe(
+      'Tanınmayan tetikleyici: "bogus". Şunlardan birini kullan: issue.created, schedule',
+    );
+    expect(translateDetail('Unknown field "bogus". Use field:ID or one of title')).toBe(
+      'Tanınmayan alan: "bogus". field:ID ya da şunlardan birini kullan: title',
+    );
+    expect(translateDetail("3 runs in a row failed (last: boom)")).toBe(
+      "Üst üste 3 çalışma başarısız oldu (son: boom)",
+    );
+    expect(translateDetail("Notified 2")).toBe("2 kişiye bildirildi");
   });
 
   it("are translated when they give several reasons", () => {

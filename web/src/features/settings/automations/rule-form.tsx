@@ -343,7 +343,7 @@ export function AutomationRuleForm({
       case "assignee_id":
         return [
           { value: "me", label: t("settings.automations.condition.me") },
-          { value: "none", label: t("settings.automations.condition.none") },
+          { value: "none", label: t("settings.automations.condition.unassigned") },
           ...userOptions,
         ];
     }
@@ -361,7 +361,10 @@ export function AutomationRuleForm({
       case "priority":
         return priorityOptions;
       case "assignee_id":
-        return [{ value: "none", label: t("settings.automations.condition.none") }, ...userOptions];
+        return [
+          { value: "none", label: t("settings.automations.condition.unassigned") },
+          ...userOptions,
+        ];
       case "sprint_id":
         return [
           { value: "none", label: t("settings.automations.condition.none") },
@@ -932,17 +935,18 @@ export function AutomationRuleForm({
   );
 }
 
-/** Shows the translated error and, when the server sent a distinct refusal detail, includes it. */
+/** Shows the error once in the user's language, falling back to the raw detail if untranslated. */
 function RefusalError({ error }: { error: unknown }) {
   if (!(error instanceof ApiError) || !error.detail) {
     return <FormError error={error} />;
   }
   const message = errorMessage(error);
-  if (message.includes(error.detail)) return <FormError error={error} />;
+  const detail = translateDetail(error.detail);
+  if (detail && message.includes(detail)) return <FormError error={error} />;
   return (
     <div role="alert" className="grid gap-0.5 text-destructive text-sm">
       <p>{message}</p>
-      <p className="text-muted-foreground text-xs">{error.detail}</p>
+      <p className="text-muted-foreground text-xs">{detail ?? error.detail}</p>
     </div>
   );
 }
@@ -1013,7 +1017,7 @@ function ActionEditor({
             // An agent gets an issue with the action that starts it.
             options={[
               { value: "", label: t("settings.automations.set.keep") },
-              { value: "none", label: t("settings.automations.condition.none") },
+              { value: "none", label: t("settings.automations.condition.unassigned") },
               ...people.map((u) => ({ value: u.id, label: personName(u) })),
             ]}
             onChange={(assignee_id) =>
