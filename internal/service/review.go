@@ -782,11 +782,14 @@ func (s *Service) tryOwedReview(ctx context.Context, q *store.Q, issueID, endedA
 	if !isReviewStatus(curSt) {
 		return clearAgentReviewWake(ctx, q, issueID)
 	}
-	// If a pull request for this issue was just merged (before moveIssues resolves the issue)
-	// and no other open/draft pull request remains, do not start a review.
+	// If a pull request for this issue was merged while the review was owed
+	// (before moveIssues resolves the issue) and no other open/draft pull
+	// request remains, do not start a review.
+	// GitHub reports merged_at in whole seconds while created_at is in milliseconds.
+	mergedSince := (wake.CreatedAt / 1000) * 1000
 	var hasMergedPull bool
 	if err := q.Get(ctx, &hasMergedPull, `SELECT EXISTS (SELECT 1 FROM git_change_issues ci JOIN git_changes gc ON gc.id = ci.change_id
-		WHERE ci.issue_id = ? AND NOT ci.removed AND NOT gc.fork AND gc.state = 'merged')`, is.ID); err != nil {
+		WHERE ci.issue_id = ? AND NOT ci.removed AND NOT gc.fork AND gc.number IS NOT NULL AND gc.state = 'merged' AND gc.merged_at >= ?)`, is.ID, mergedSince); err != nil {
 		return err
 	}
 	if hasMergedPull {

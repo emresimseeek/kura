@@ -1518,12 +1518,17 @@ func TestOwedReviewStartsAfterOpenJob(t *testing.T) {
 		rvH3 := f.handoffOne("inst-1")
 		e.ok(e.RunnerEnd(ctx, f.ra, rvH3.ID, RunnerEndInput{Attempt: rvH3.Attempt, Outcome: "done"}))
 
-		// 5c. Merged PR with no other open PR skips starting the owed review.
+		// 5c. PR merged while the review is owed (even with GitHub's whole-second merged_at
+		// truncated earlier in the same second as wake.created_at) with no other open PR
+		// skips starting the owed review.
+		fake.Pass(time.Second)
+		mergedSec := (fake.Now().UnixMilli() / 1000) * 1000
+		fake.Pass(500 * time.Millisecond)
 		msgMerge := insertOpenJob(isHead.ID, reviewer.UserID, jobReasonMerge, jobQueued)
 		e.sql(`UPDATE agent_jobs SET repo_id = ?, pr_number = ?, branch = ? WHERE id = ?`, repoID, prHead.Number, ajHead.Repo.Branch, msgMerge)
 		e.sql(`INSERT INTO agent_review_wakes (issue_id, project_id, reviewer_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
 			isHead.ID, e.p.ID, reviewer.UserID, fake.Now().UnixMilli(), fake.Now().UnixMilli())
-		e.sql(`UPDATE git_changes SET state = 'merged' WHERE repo_id = ? AND number = ?`, repoID, prHead.Number)
+		e.sql(`UPDATE git_changes SET state = 'merged', merged_at = ? WHERE repo_id = ? AND number = ?`, mergedSec, repoID, prHead.Number)
 		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
 			return e.cancelQueuedJobsForMergedPull(ctx, q, repoID, isHead.ID, prHead.Number, ajHead.Repo.Branch)
 		}))
@@ -1533,6 +1538,61 @@ func TestOwedReviewStartsAfterOpenJob(t *testing.T) {
 		if reviewCount(isHead.ID) != 2 || owedCount(isHead.ID) != 0 {
 			t.Fatalf("case 5c: expected no new review after merge and 0 owed wakes, got reviews=%d owed=%d", reviewCount(isHead.ID), owedCount(isHead.ID))
 		}
+
+		// 5d. Older merged pull request with no open pull request does not suppress an owed review.
+		isOldPR := e.issue("Older merged PR", IssueInput{AssigneeID: &f.bot.UserID})
+		ajOldPR := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, ajOldPR.ID, RunnerEndInput{Attempt: ajOldPR.Attempt, Outcome: "done"}))
+		oldMergedAt := fake.Now().Add(-time.Minute).UnixMilli()
+		oldPRID := store.NewID()
+		e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, merged_at, changed_at, created_at)
+			VALUES (?, ?, 900, 'Old PR', 'https://github.com/nova-works/rocket/pull/900', 'bot', FALSE, FALSE, FALSE, 'feat-old', 'main', 'oldhead900', 'merged', ?, ?, ?)`,
+			oldPRID, repoID, oldMergedAt, oldMergedAt, oldMergedAt)
+		e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, removed, created_at)
+			VALUES (?, ?, 'title', TRUE, FALSE, ?)`, oldPRID, isOldPR.ID, oldMergedAt)
+		msgOldPR := insertOpenJob(isOldPR.ID, reviewer.UserID, "agent_message", jobQueued)
+		rjMsgOldPR := f.handoffOne("inst-1")
+		must(e.UpdateIssue(ctx, coderActor("k-old-pr"), isOldPR.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		if reviewCount(isOldPR.ID) != 0 || owedCount(isOldPR.ID) != 1 {
+			t.Fatalf("case 5d before end: expected 0 reviews and 1 owed wake, got reviews=%d owed=%d", reviewCount(isOldPR.ID), owedCount(isOldPR.ID))
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMsgOldPR.ID, RunnerEndInput{Attempt: rjMsgOldPR.Attempt, Outcome: "done"}))
+		if rjMsgOldPR.ID != msgOldPR || reviewCount(isOldPR.ID) != 1 || owedCount(isOldPR.ID) != 0 {
+			t.Fatalf("case 5d after end: expected 1 review and 0 owed wakes, got reviews=%d owed=%d", reviewCount(isOldPR.ID), owedCount(isOldPR.ID))
+		}
+		rvOldPR := f.handoffOne("inst-1")
+		if rvOldPR.Reason != jobReasonReview || rvOldPR.Issue.ID != isOldPR.ID {
+			t.Fatalf("case 5d: expected review job for %s, got reason=%q issue=%s", isOldPR.ID, rvOldPR.Reason, rvOldPR.Issue.ID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rvOldPR.ID, RunnerEndInput{Attempt: rvOldPR.Attempt, Outcome: "done"}))
+
+		// 5e. Linked merged commit (even timestamped after wake.created_at) with no open pull request
+		// does not suppress an owed review.
+		isCommit := e.issue("Linked merged commit", IssueInput{AssigneeID: &f.bot.UserID})
+		ajCommit := f.handoffOne("inst-1")
+		e.ok(e.RunnerEnd(ctx, f.ra, ajCommit.ID, RunnerEndInput{Attempt: ajCommit.Attempt, Outcome: "done"}))
+		msgCommit := insertOpenJob(isCommit.ID, reviewer.UserID, "agent_message", jobQueued)
+		rjMsgCommit := f.handoffOne("inst-1")
+		must(e.UpdateIssue(ctx, coderActor("k-commit"), isCommit.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		commitAt := fake.Now().UnixMilli()
+		commitID := store.NewID()
+		e.sql(`INSERT INTO git_changes (id, repo_id, sha, title, url, author, bot, outside, fork, branch, base, state, merged_at, changed_at, created_at)
+			VALUES (?, ?, 'deadbeefoldcommit', 'Mention commit', 'https://github.com/nova-works/rocket/commit/deadbeefoldcommit', 'bot', FALSE, FALSE, FALSE, '', '', 'merged', ?, ?, ?)`,
+			commitID, repoID, commitAt, commitAt, commitAt)
+		e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, removed, created_at)
+			VALUES (?, ?, 'text', FALSE, FALSE, ?)`, commitID, isCommit.ID, commitAt)
+		if reviewCount(isCommit.ID) != 0 || owedCount(isCommit.ID) != 1 {
+			t.Fatalf("case 5e before end: expected 0 reviews and 1 owed wake, got reviews=%d owed=%d", reviewCount(isCommit.ID), owedCount(isCommit.ID))
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMsgCommit.ID, RunnerEndInput{Attempt: rjMsgCommit.Attempt, Outcome: "done"}))
+		if rjMsgCommit.ID != msgCommit || reviewCount(isCommit.ID) != 1 || owedCount(isCommit.ID) != 0 {
+			t.Fatalf("case 5e after end: expected 1 review and 0 owed wakes, got reviews=%d owed=%d", reviewCount(isCommit.ID), owedCount(isCommit.ID))
+		}
+		rvCommit := f.handoffOne("inst-1")
+		if rvCommit.Reason != jobReasonReview || rvCommit.Issue.ID != isCommit.ID {
+			t.Fatalf("case 5e: expected review job for %s, got reason=%q issue=%s", isCommit.ID, rvCommit.Reason, rvCommit.Issue.ID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rvCommit.ID, RunnerEndInput{Attempt: rvCommit.Attempt, Outcome: "done"}))
 
 		// 6. wakeProjectReviewLimitIssues defers when reviewer has an open job and starts once it ends.
 		isLim := e.issue("Limit wake deferred", IssueInput{AssigneeID: &f.bot.UserID})
