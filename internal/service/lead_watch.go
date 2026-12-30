@@ -1282,13 +1282,41 @@ func (s *Service) checkBlockerWaitsForLeader(ctx context.Context, projectID, tea
 
 func (s *Service) sweepLeadStuck(ctx context.Context, now time.Time) error {
 	nowMs := now.UnixMilli()
-	var rows []leadStuckEvent
-	if err := s.DB.Q().Select(ctx, &rows, `SELECT * FROM lead_stuck_events
-		WHERE escalated_at IS NULL AND resolved_at IS NULL
-		ORDER BY created_at, id LIMIT ?`, maxLeadSweepBatch); err != nil {
-		return err
+	type stuckSnap struct {
+		ID        string `db:"id"`
+		ProjectID string `db:"project_id"`
+		CreatedAt int64  `db:"created_at"`
+	}
+	var rows []stuckSnap
+	var lastOpen stuckSnap
+	hasOpenCursor := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var page []stuckSnap
+		var f filter
+		f.add("escalated_at IS NULL AND resolved_at IS NULL")
+		if hasOpenCursor {
+			f.add("(created_at > ? OR (created_at = ? AND id > ?))",
+				lastOpen.CreatedAt, lastOpen.CreatedAt, lastOpen.ID)
+		}
+		if err := s.DB.Q().Select(ctx, &page, `SELECT id, project_id, created_at FROM lead_stuck_events
+			WHERE `+f.String()+`
+			ORDER BY created_at, id LIMIT ?`, append(f.args, maxLeadSweepBatch)...); err != nil {
+			return err
+		}
+		rows = append(rows, page...)
+		if len(page) < maxLeadSweepBatch {
+			break
+		}
+		lastOpen = page[len(page)-1]
+		hasOpenCursor = true
 	}
 	for _, snap := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err := s.DB.Tx(ctx, func(q *store.Q) error {
 			var p Project
 			if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, snap.ProjectID); store.NotFound(err) {
@@ -1393,6 +1421,9 @@ func (s *Service) sweepLeadStuck(ctx context.Context, now time.Time) error {
 			return nil
 		})
 		if err != nil && !errors.Is(err, errLeadNotWoken) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			s.Log.Warn("lead watch stuck sweep failed", "event", snap.ID, "err", err)
 		}
 	}
@@ -1400,12 +1431,35 @@ func (s *Service) sweepLeadStuck(ctx context.Context, now time.Time) error {
 	// Mark escalated events resolved once their cause is no longer active so stale
 	// details stop showing in Needs you and CleanUp can remove old rows.
 	var escalated []leadStuckEvent
-	if err := s.DB.Q().Select(ctx, &escalated, `SELECT * FROM lead_stuck_events
-		WHERE escalated_at IS NOT NULL AND resolved_at IS NULL
-		ORDER BY created_at, id LIMIT ?`, maxLeadSweepBatch); err != nil {
-		return err
+	var lastEsc leadStuckEvent
+	hasEscCursor := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var page []leadStuckEvent
+		var f filter
+		f.add("escalated_at IS NOT NULL AND resolved_at IS NULL")
+		if hasEscCursor {
+			f.add("(created_at > ? OR (created_at = ? AND id > ?))",
+				lastEsc.CreatedAt, lastEsc.CreatedAt, lastEsc.ID)
+		}
+		if err := s.DB.Q().Select(ctx, &page, `SELECT * FROM lead_stuck_events
+			WHERE `+f.String()+`
+			ORDER BY created_at, id LIMIT ?`, append(f.args, maxLeadSweepBatch)...); err != nil {
+			return err
+		}
+		escalated = append(escalated, page...)
+		if len(page) < maxLeadSweepBatch {
+			break
+		}
+		lastEsc = page[len(page)-1]
+		hasEscCursor = true
 	}
 	for _, snap := range escalated {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := s.DB.Tx(ctx, func(q *store.Q) error {
 			var p Project
 			if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, snap.ProjectID); store.NotFound(err) {
@@ -1425,6 +1479,9 @@ func (s *Service) sweepLeadStuck(ctx context.Context, now time.Time) error {
 			}
 			return q.Exec(ctx, `UPDATE lead_stuck_events SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL`, nowMs, snap.ID)
 		}); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			s.Log.Warn("lead watch escalated cleanup failed", "event", snap.ID, "err", err)
 		}
 	}
