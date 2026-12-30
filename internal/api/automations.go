@@ -44,9 +44,10 @@ func registerAutomations(r *router) {
 	})
 	route(r, "GET", "/projects/{id}/automations/{automation_id}/runs", "List the runs of an automation, newest first", func(ctx context.Context, a service.Actor, in *struct {
 		ProjectAutomationPath
+		State  string `query:"state" doc:"Optional filter: queued, done, skipped, failed"`
 		Before string `query:"before" doc:"The ID of the last item received"`
 		Limit  int    `query:"limit" minimum:"0" maximum:"200" doc:"50 when not given"`
 	}) ([]service.AutomationRun, error) {
-		return r.s.AutomationRuns(ctx, a, in.ID, in.AutomationID, in.Before, in.Limit)
+		return r.s.AutomationRuns(ctx, a, in.ID, in.AutomationID, in.State, in.Before, in.Limit)
 	})
 }

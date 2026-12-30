@@ -19,7 +19,7 @@ func (e *env) rule(a Actor, name string, in AutomationInput) Automation {
 func (e *env) work(r Automation) AutomationRun {
 	e.t.Helper()
 	e.ok(e.RunAutomations(e.t.Context()))
-	runs := must(e.AutomationRuns(e.t.Context(), e.owner, e.p.ID, r.ID, "", 0))(e.t)
+	runs := must(e.AutomationRuns(e.t.Context(), e.owner, e.p.ID, r.ID, "", "", 0))(e.t)
 	if len(runs) == 0 {
 		return AutomationRun{}
 	}
@@ -531,6 +531,135 @@ func TestAutomationsSideBySide(t *testing.T) {
 		}
 		if n := e.count(`SELECT COUNT(*) FROM automation_runs WHERE state = 'done'`); n == 0 {
 			t.Error("nothing ran")
+		}
+	})
+}
+
+func TestAutomationRunsFilterInboxLinkAndReportComment(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		member := e.join("Mia Member", "member")
+		lead := e.join("Lee Lead", "admin")
+		// Rule matches urgent issues, comments, and sends a project-level notice on release.
+		commentRule := e.rule(member, "Triage", AutomationInput{
+			Trigger:   &AutomationTrigger{On: onIssueCreated},
+			Condition: &map[string]string{"priority": "urgent"},
+			Actions:   does(AutomationAction{Do: doComment, Text: "Auto note"}),
+		})
+		low := e.issue("Low", IssueInput{Priority: ptr("low")})
+		if run := e.work(commentRule); run.State != "skipped" {
+			t.Fatalf("expected skipped run for %s, got %+v", low.Key, run)
+		}
+		// Place in a waiting status so the issue appears in Report.Groups.Review.
+		review := e.p.status("In Review")
+		e.sql(`UPDATE statuses SET waits_for_person = TRUE WHERE id = ?`, review)
+		urgent := e.issue("Urgent", IssueInput{Priority: ptr("urgent"), StatusID: &review})
+		if run := e.work(commentRule); run.State != "done" {
+			t.Fatalf("expected done run for %s, got %+v", urgent.Key, run)
+		}
+
+		// Produce a failed run by failing a standard check on done.
+		e.standards(true)
+		e.asks(e.p, DoneBoxes)
+		failRule := e.rule(member, "Closer", AutomationInput{
+			Trigger: &AutomationTrigger{On: onCommentCreated},
+			Actions: does(AutomationAction{Do: doSet, StatusID: "Done"}),
+		})
+		blocked := e.issue("Blocked", IssueInput{Description: ptr("- [ ] open")})
+		must(e.AddComment(ctx, e.owner, blocked.ID, "", "try close", ""))(t)
+		if run := e.work(failRule); run.State != "failed" {
+			t.Fatalf("expected failed run, got %+v", run)
+		}
+
+		// Verify state filtering on AutomationRuns.
+		doneRuns := must(e.AutomationRuns(ctx, e.owner, e.p.ID, commentRule.ID, "done", "", 0))(t)
+		skippedRuns := must(e.AutomationRuns(ctx, e.owner, e.p.ID, commentRule.ID, "skipped", "", 0))(t)
+		failedRuns := must(e.AutomationRuns(ctx, e.owner, e.p.ID, failRule.ID, "failed", "", 0))(t)
+		emptyFailed := must(e.AutomationRuns(ctx, e.owner, e.p.ID, commentRule.ID, "failed", "", 0))(t)
+		if len(doneRuns) != 1 || doneRuns[0].State != "done" {
+			t.Fatalf("doneRuns: %+v", doneRuns)
+		}
+		if len(skippedRuns) != 2 || skippedRuns[0].State != "skipped" || skippedRuns[1].State != "skipped" {
+			t.Fatalf("skippedRuns: %+v", skippedRuns)
+		}
+		if len(failedRuns) != 1 || failedRuns[0].State != "failed" {
+			t.Fatalf("failedRuns: %+v", failedRuns)
+		}
+		if len(emptyFailed) != 0 {
+			t.Fatalf("expected no failed runs for commentRule, got %+v", emptyFailed)
+		}
+		e.refused(skip(e.AutomationRuns(ctx, e.owner, e.p.ID, commentRule.ID, "bogus", "", 0)), "invalid")
+
+		// Trigger automation.changed, automation.off, automation.on, automation.stopped, and automation.notice.
+		must(e.UpdateAutomation(ctx, e.owner, e.p.ID, commentRule.ID, AutomationInput{Name: ptr("Triage 2")}))(t)
+		must(e.UpdateAutomation(ctx, e.owner, e.p.ID, commentRule.ID, AutomationInput{Enabled: ptr(false)}))(t)
+		must(e.UpdateAutomation(ctx, e.owner, e.p.ID, commentRule.ID, AutomationInput{Enabled: ptr(true)}))(t)
+		noticeRule := e.rule(member, "Release notice", AutomationInput{
+			Trigger: &AutomationTrigger{On: onReleaseReleased},
+			Actions: does(AutomationAction{Do: doNotify, To: []string{lead.UserID}, Text: "Shipped"}),
+		})
+		rel := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("1.0")}))(t)
+		must(e.UpdateRelease(ctx, e.owner, rel.ID, ReleaseInput{State: ptr("released")}))(t)
+		if run := e.work(noticeRule); run.State != "done" {
+			t.Fatalf("expected release notice done, got %+v", run)
+		}
+		// Trigger automation.stopped on failRule by disabling its actor.
+		must(e.UpdateMember(ctx, e.owner, e.ws.ID, member.UserID, MemberInput{Role: ptr("viewer")}))(t)
+		must(e.AddComment(ctx, e.owner, blocked.ID, "", "stop it", ""))(t)
+		e.work(failRule)
+
+		// lead gets automation.created (for all 3 rules) and automation.notice (for noticeRule).
+		leadNotifs := must(e.Notifications(ctx, lead, NotificationQuery{ProjectID: e.p.ID}))(t)
+		wantByKind := map[string]string{
+			"automation.created": commentRule.ID,
+			"automation.notice":  noticeRule.ID,
+		}
+		foundNotice := false
+		foundCreated := false
+		for _, n := range leadNotifs.Items {
+			if n.Event.Kind == "automation.created" && deref(n.AutomationID) == wantByKind["automation.created"] {
+				foundCreated = true
+			}
+			if n.Event.Kind == "automation.notice" && deref(n.AutomationID) == wantByKind["automation.notice"] {
+				foundNotice = true
+			}
+		}
+		if !foundCreated || !foundNotice {
+			t.Fatalf("lead notifications missing automation_id: created=%v notice=%v items=%+v", foundCreated, foundNotice, leadNotifs.Items)
+		}
+		// member gets automation.changed, automation.off, automation.on, and automation.stopped.
+		memberNotifs := must(e.Notifications(ctx, member, NotificationQuery{ProjectID: e.p.ID}))(t)
+		gotKinds := map[string]string{}
+		for _, n := range memberNotifs.Items {
+			if strings.HasPrefix(n.Event.Kind, "automation.") {
+				gotKinds[n.Event.Kind] = deref(n.AutomationID)
+			}
+		}
+		for kind, wantID := range map[string]string{
+			"automation.changed": commentRule.ID,
+			"automation.off":     commentRule.ID,
+			"automation.on":      commentRule.ID,
+			"automation.stopped": failRule.ID,
+		} {
+			if gotKinds[kind] != wantID {
+				t.Errorf("%s automation_id = %q, want %q", kind, gotKinds[kind], wantID)
+			}
+		}
+
+		// Report marks the last comment written by commentRule with comment.automation.
+		rep := must(e.Report(ctx, e.owner, e.ws.ID, ReportQuery{Since: e.clock().Add(-time.Hour).UnixMilli()}))(t)
+		if len(rep.Projects) == 0 || len(rep.Projects[0].Groups.Review) == 0 {
+			t.Fatalf("expected review item in report: %+v", rep.Projects)
+		}
+		item := rep.Projects[0].Groups.Review[0]
+		if item.Comment == nil || item.Comment.Automation != "Triage" {
+			t.Fatalf("expected automation comment on review item, got %+v", item.Comment)
+		}
+		// A later human comment clears comment.automation.
+		must(e.AddComment(ctx, e.owner, urgent.ID, "", "Human follow-up", ""))(t)
+		repAfter := must(e.Report(ctx, e.owner, e.ws.ID, ReportQuery{Since: e.clock().Add(-time.Hour).UnixMilli()}))(t)
+		if got := repAfter.Projects[0].Groups.Review[0].Comment; got == nil || got.Automation != "" {
+			t.Fatalf("expected empty automation on human comment, got %+v", got)
 		}
 	})
 }

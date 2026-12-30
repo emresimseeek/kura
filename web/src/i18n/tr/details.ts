@@ -882,4 +882,5 @@ export const details: Record<string, string> = {
     "Tanınmayan alan: {x}. field:ID ya da şunlardan birini kullan: {y}",
   "Unknown action {x}. Use one of {y}": "Tanınmayan işlem: {x}. Şunlardan birini kullan: {y}",
   "Unknown priority {x}": "Tanınmayan öncelik: {x}",
+  "Unknown run state {x}": "Tanınmayan çalışma durumu: {x}",
 };

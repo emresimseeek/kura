@@ -548,6 +548,8 @@ export interface ReportItem {
     text: string;
     created_at: number;
     github: boolean;
+    /** Name of the automation that wrote it. */
+    automation?: string;
   } | null;
   /** The title is from GitHub, so it can be by a stranger. */
   github: boolean;
@@ -2170,6 +2172,8 @@ export interface Notification {
   note?: string;
   /** Only in a reminder of an issue: what its status is now. */
   status_id?: string;
+  /** Only for an automation event: the ID of the automation. */
+  automation_id?: string;
 }
 
 /** One that is still to come. Exactly one of issue_id and page_id is set. */

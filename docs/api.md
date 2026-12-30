@@ -345,7 +345,7 @@ Report = {since: time, until: time, projects: {project_id: id, released: {id, na
   groups: {review: ReportItem[], stuck: ReportItem[], finished: ReportItem[], new: ReportItem[]},
   counts: {review: number, stuck: number, finished: number, new: number}}[], agents: AgentNeed[]}
 ReportItem = {id, key, title, status_id, assignee_id, reason: ""|"question"|"plan"|"not_started"|"quiet"|"stopped"|"approval"|"waiting"|"failed",
-  detail?: string, next_step?: string, by: id|null, at: time, comment: {author_id, imported_name: string|null, text: string, created_at, github: boolean}|null, github: boolean}
+  detail?: string, next_step?: string, by: id|null, at: time, comment: {author_id, imported_name: string|null, text: string, created_at, github: boolean, automation?: string}|null, github: boolean}
 NeedsYou = {total: number, items: {reason: "question"|"plan"|"approval"|"waiting"|"failed"|"not_started"|"quiet"|"status", since: time, wait_cause?: string, detail?: string, next_step?: string, issue: Issue, question: Question|null, talk_agent_id?: id}[],
   questions: (Question & {issue_key?: string, issue_title?: string})[], github: {project_id, issues: number, later: number}[], agents: AgentNeed[], releases: ReleaseNeed[]}
 ReleaseNeed = {kind: "announced"|"workflow_blocked"|"tag_failed", release_id: id, release_name: string, project_id, repo_name?: string, tag_name: string, commit_sha: string, tag_at?: time, can_tag_now?: boolean, run_url?: string, failed_jobs?: string[], detail?: string, since: time}
@@ -1132,7 +1132,7 @@ and switch on rules, agents too.
 | GET `/projects/{id}/automations/{automation_id}` | — | Automation |
 | PATCH `/projects/{id}/automations/{automation_id}` | any of them, and `revision?` | Automation |
 | DELETE `/projects/{id}/automations/{automation_id}` | — | 204. Keys need the scope `delete` |
-| GET `/projects/{id}/automations/{automation_id}/runs?before=&limit=` | — | AutomationRun[], newest first |
+| GET `/projects/{id}/automations/{automation_id}/runs?state=&before=&limit=` | — | AutomationRun[], newest first |
 | POST `/projects/{id}/automations/try` | the fields of a rule, or `{automation_id, ...}` | AutomationTrial. Changes nothing |
 
 ```ts
@@ -1696,7 +1696,7 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 | Method and path | Answer |
 |---|---|
 | GET `/workspaces/{id}/search?q=&project_id=&prefer_project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[], state?: "draft"\|"published", confirmed?: Confirmation, replaced_by?: Replacement}]` |
-| GET `/me/notifications?unread=&workspace_id=&project_id=&include_system=&kind=&before=&limit=` | `{unread, unread_by_workspace, unread_system, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?, note?, status_id?, question_id?: id, question_state?: string, question_body?: string, closed_reason?: string, approved?: boolean, comment_id?: id, comment_body?: string, comment_deleted?: boolean, comment_edited_at?: time, comment_outside?: boolean}]}` |
+| GET `/me/notifications?unread=&workspace_id=&project_id=&include_system=&kind=&before=&limit=` | `{unread, unread_by_workspace, unread_system, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?, note?, status_id?, question_id?: id, question_state?: string, question_body?: string, closed_reason?: string, approved?: boolean, comment_id?: id, comment_body?: string, comment_deleted?: boolean, comment_edited_at?: time, comment_outside?: boolean, automation_id?: id}]}` |
 | POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204. Agent keys with `write` scope may mark their own visible notifications only |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
 | GET `/me/reminders` | Reminder[], the next one first |

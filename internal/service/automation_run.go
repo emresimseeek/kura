@@ -73,7 +73,7 @@ type automationRunRow struct {
 }
 
 // AutomationRuns lists the runs of a rule, newest first.
-func (s *Service) AutomationRuns(ctx context.Context, a Actor, projectID, ruleID, before string, limit int) ([]AutomationRun, error) {
+func (s *Service) AutomationRuns(ctx context.Context, a Actor, projectID, ruleID, state, before string, limit int) ([]AutomationRun, error) {
 	q := s.DB.Q()
 	if _, err := s.ruleProject(ctx, q, a, projectID, canRead); err != nil {
 		return nil, err
@@ -86,6 +86,12 @@ func (s *Service) AutomationRuns(ctx context.Context, a Actor, projectID, ruleID
 	}
 	f := filter{}
 	f.add("r.rule_id = ?", ruleID)
+	if state != "" {
+		if !oneOf(state, "queued", "done", "skipped", "failed") {
+			return nil, invalid("Unknown run state " + QuoteName(state))
+		}
+		f.add("r.state = ?", state)
+	}
 	if before != "" {
 		f.add("r.id < ?", before)
 	}

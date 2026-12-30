@@ -1,5 +1,6 @@
 import type {
   ApiKeyCallFilter,
+  AutomationRunState,
   IssueQuery,
   NotificationQuery,
   ReportQuery,
@@ -137,12 +138,13 @@ export const keys = {
     "automations",
     automationId,
   ],
-  automationRuns: (projectId: string, automationId: string) => [
+  automationRuns: (projectId: string, automationId: string, state?: AutomationRunState) => [
     "project",
     projectId,
     "automations",
     automationId,
     "runs",
+    ...(state ? [state] : []),
   ],
   sprints: (projectId: string) => ["project", projectId, "sprints"],
   releases: (projectId: string) => ["project", projectId, "releases"],

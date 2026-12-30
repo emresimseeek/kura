@@ -66,7 +66,7 @@ func (t *toolset) automations() {
 			if err != nil {
 				return nil, err
 			}
-			runs, err := c.s.AutomationRuns(ctx, c.a, p.ID, r.ID, "", 20)
+			runs, err := c.s.AutomationRuns(ctx, c.a, p.ID, r.ID, "", "", 20)
 			return map[string]any{"automation": r, "runs": runs}, err
 		})
 

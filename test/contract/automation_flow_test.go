@@ -43,6 +43,23 @@ func TestAutomations(t *testing.T) {
 	if len(runs) != 1 || str(runs[0], "state") != "done" {
 		t.Fatalf("runs: %v", runs)
 	}
+	if done := w.admin.list(t, one+"/runs?state=done", "AutomationRun[]"); len(done) != 1 {
+		t.Errorf("runs?state=done: %v", done)
+	}
+	if failed := w.admin.list(t, one+"/runs?state=failed", "AutomationRun[]"); len(failed) != 0 {
+		t.Errorf("runs?state=failed: %v", failed)
+	}
+	w.admin.send(t, "GET", one+"/runs?state=bogus", nil).refused(t, 422, "invalid")
+	notifs := w.callers[owner].object(t, "GET", "/me/notifications?project_id="+str(p, "id"), nil, answerOf("GET /me/notifications"))
+	var foundCreated bool
+	for _, item := range objects(notifs["items"]) {
+		if str(item, "event", "kind") == "automation.created" && str(item, "automation_id") == str(made, "id") {
+			foundCreated = true
+		}
+	}
+	if !foundCreated {
+		t.Errorf("owner notifications missing automation_id for %s: %v", str(made, "id"), notifs["items"])
+	}
 	if got := w.admin.object(t, "GET", "/issues/"+str(is, "id"), nil, "IssueDetail"); str(got, "priority") != "urgent" {
 		t.Errorf("the priority is %v", got["priority"])
 	}

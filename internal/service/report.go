@@ -89,6 +89,8 @@ type ReportComment struct {
 	CreatedAt int64   `json:"created_at"`
 	// GitHub tells that the text is from there.
 	GitHub bool `json:"github"`
+	// Automation is the name of the rule that wrote it.
+	Automation string `json:"automation,omitempty"`
 }
 
 // reportRow is what decides where an issue stands in a report.
@@ -493,6 +495,7 @@ func addLastComments(ctx context.Context, q *store.Q, projects []ReportProject) 
 	}
 	f.in("c.issue_id", ids)
 	var rows []struct {
+		ID        string  `db:"id"`
 		IssueID   string  `db:"issue_id"`
 		AuthorID  *string `db:"author_id"`
 		Imported  *string `db:"imported_name"`
@@ -501,14 +504,32 @@ func addLastComments(ctx context.Context, q *store.Q, projects []ReportProject) 
 		GitHub    bool    `db:"github"`
 	}
 	// One that came late from GitHub is not the last one because of that.
-	if err := q.Select(ctx, &rows, `SELECT c.issue_id, c.author_id, c.imported_name, SUBSTR(c.body, 1, 2000) AS body, c.created_at,
+	if err := q.Select(ctx, &rows, `SELECT c.id, c.issue_id, c.author_id, c.imported_name, SUBSTR(c.body, 1, 2000) AS body, c.created_at,
 			EXISTS (SELECT 1 FROM git_comments gc WHERE gc.comment_id = c.id) AS github
 		FROM comments c WHERE `+f.String()+` AND NOT EXISTS (SELECT 1 FROM comments l WHERE l.issue_id = c.issue_id
 			AND (l.created_at > c.created_at OR (l.created_at = c.created_at AND l.id > c.id)))`, f.args...); err != nil {
 		return err
 	}
+	names := map[string]string{}
+	if len(rows) > 0 {
+		for chunk := range slices.Chunk(ids, 500) {
+			var autoRows []struct {
+				CommentID *string `db:"new_value"`
+				Name      string  `db:"rule_name"`
+			}
+			if err := q.SelectIn(ctx, &autoRows, `SELECT e.new_value, ae.rule_name FROM events e JOIN automation_events ae ON ae.event_id = e.id
+				WHERE e.issue_id IN (?) AND e.kind = 'comment.created'`, chunk); err != nil {
+				return err
+			}
+			for _, ar := range autoRows {
+				if ar.CommentID != nil {
+					names[*ar.CommentID] = ar.Name
+				}
+			}
+		}
+	}
 	for _, r := range rows {
-		items[r.IssueID].Comment = &ReportComment{AuthorID: r.AuthorID, Imported: r.Imported, Text: beginning(r.Body, reportWords), CreatedAt: r.CreatedAt, GitHub: r.GitHub}
+		items[r.IssueID].Comment = &ReportComment{AuthorID: r.AuthorID, Imported: r.Imported, Text: beginning(r.Body, reportWords), CreatedAt: r.CreatedAt, GitHub: r.GitHub, Automation: names[r.ID]}
 	}
 	return nil
 }
