@@ -506,6 +506,9 @@ export const details: Record<string, string> = {
   "At most 20 findings are allowed": "En fazla 20 bulgu eklenebilir",
   "At least one finding is required when requesting changes":
     "Değişiklik istendiğinde en az bir bulgu gerekli",
+  "Provide wait_for_release or hold_reason to hold the merge":
+    "Merge'i bekletmek için wait_for_release veya hold_reason verin",
+  "Release not found in this project": "Release bu projede bulunamadı",
   "for must be read or push": "for, read ya da push olmalı",
   "head must be a commit SHA": "head bir commit SHA olmalı",
   "at most 100 commits may be listed": "En fazla 100 commit listelenebilir",

@@ -567,8 +567,16 @@ func (s *Service) settleEntry(ctx context.Context, q *store.Q, p Project, id, sh
 	changed.addText(e, "notes", own.Notes, now.Notes)
 	changed.add(e, "state", own.State, now.State)
 	changed.add(e, "release_date", deref(own.ReleaseDate), deref(now.ReleaseDate))
-	return append(events, changed...), q.Exec(ctx, `UPDATE releases SET state = ?, release_date = ?, released_at = ?, notes = ?, notes_from = ? WHERE id = ?`,
-		now.State, now.ReleaseDate, now.ReleasedAt, now.Notes, now.NotesFrom, id)
+	if err := q.Exec(ctx, `UPDATE releases SET state = ?, release_date = ?, released_at = ?, notes = ?, notes_from = ? WHERE id = ?`,
+		now.State, now.ReleaseDate, now.ReleasedAt, now.Notes, now.NotesFrom, id); err != nil {
+		return nil, err
+	}
+	if shipping && own.State == "planned" && oneOf(now.State, "released", "archived") {
+		if err := s.releaseMergeHoldsForRelease(ctx, q, id, own.Name, now.State, s.clock().UnixMilli()); err != nil {
+			return nil, err
+		}
+	}
+	return append(events, changed...), nil
 }
 
 // joinSinceLast puts the issues into a release that nobody planned which were
