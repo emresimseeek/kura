@@ -1,3 +1,4 @@
+import { useQueries } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   AlertTriangle,
@@ -18,11 +19,12 @@ import { toast } from "sonner";
 import { useAccount } from "@/api/account";
 import { useAutomations, useDeleteAutomation, useUpdateAutomation } from "@/api/automations";
 import { ApiError } from "@/api/client";
+import { issueQuery } from "@/api/issues";
 import { useLabels } from "@/api/labels";
 import { useFindUser, useMembers } from "@/api/members";
 import { useReleases, useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
-import type { Automation } from "@/api/types";
+import type { Automation, IssueDetail } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { Actions } from "@/components/layout";
@@ -49,6 +51,30 @@ const exampleIcons: Record<AutomationExampleId, LucideIcon> = {
   "status-add-label": Tag,
 };
 
+function collectParentRefs(rules: Pick<Automation, "trigger" | "condition">[]): string[] {
+  const refs = new Set<string>();
+  const add = (raw: string) => {
+    if (raw && raw !== "none") refs.add(raw);
+  };
+  for (const rule of rules) {
+    if (rule.trigger.on === "issue.changed" && rule.trigger.field === "parent_id") {
+      for (const value of rule.trigger.from ?? []) add(value);
+      for (const value of rule.trigger.to ?? []) add(value);
+    }
+    const cond = rule.condition?.parent_id;
+    if (cond) {
+      const body = cond.startsWith("!") ? cond.slice(1) : cond;
+      for (const part of body.split(/(?<!\\),/)) {
+        add(part.replaceAll("\\,", ","));
+      }
+    }
+  }
+  return [...refs].sort();
+}
+
+const combineIssues = (results: { data?: { id: string; key: string } }[]) =>
+  results.flatMap((result) => (result.data ? [result.data] : []));
+
 export default function ProjectAutomationsRoute() {
   const account = useAccount();
   const project = useProject();
@@ -71,6 +97,20 @@ export default function ProjectAutomationsRoute() {
   const examplesHeadingId = useId();
   const examples = resolveAutomationExamples({ project, labels, members, meId: account.id });
 
+  const parentRefs = useMemo(() => collectParentRefs(automations.data ?? []), [automations.data]);
+  const parentQueries = useMemo(
+    () =>
+      parentRefs.map((ref) => ({
+        ...issueQuery(workspace.id, ref),
+        select: (issue: IssueDetail) => ({ id: ref, key: issue.key }),
+      })),
+    [workspace.id, parentRefs],
+  );
+  const parentIssues = useQueries({
+    queries: parentQueries,
+    combine: combineIssues,
+  });
+
   const lookup = useMemo(
     () => ({
       statuses: project.statuses,
@@ -80,8 +120,18 @@ export default function ProjectAutomationsRoute() {
       releases,
       fields: project.fields,
       users: members?.map((m) => m.user),
+      issues: parentIssues,
     }),
-    [project.statuses, project.types, project.fields, labels, sprints, releases, members],
+    [
+      project.statuses,
+      project.types,
+      project.fields,
+      labels,
+      sprints,
+      releases,
+      members,
+      parentIssues,
+    ],
   );
 
   const toggleEnabled = (rule: Automation, enabled: boolean) => {

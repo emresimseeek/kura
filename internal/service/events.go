@@ -13,8 +13,11 @@ import (
 )
 
 // Event is one entry of the history. For changes, Field names what changed and
-// the values are IDs or plain text as stored. comment.created carries the
-// comment ID in NewValue.
+// the values are IDs or plain text as stored. For field "links", an added link
+// stores the other issue ID in NewValue while a removed link stores
+// "<kind>:<issueID>" in OldValue from that issue's side (older entries hold a
+// plain issue ID); HistoryPage resolves readable, non-trashed keys in OldKey
+// and NewKey. comment.created carries the comment ID in NewValue.
 //
 // Kinds: {workspace,member,project,status,type,field,sprint,release,issue,page,
 // comment}.{created,updated,deleted}, issue.restored, page.restored,
@@ -50,6 +53,10 @@ type Event struct {
 
 	// Automation is the name of the rule that made the change, in answers that show the history.
 	Automation string `db:"-" json:"automation,omitempty" doc:"The automation that made the change. actor_id is whose rights it used"`
+	// OldKey and NewKey carry the current key of the linked issue in OldValue or
+	// NewValue on issue history entries for field "links", when readable and not trashed.
+	OldKey string `db:"-" json:"old_key,omitempty" doc:"Current key of the linked issue in old_value, when readable and not trashed"`
+	NewKey string `db:"-" json:"new_key,omitempty" doc:"Current key of the linked issue in new_value, when readable and not trashed"`
 	// Mentions are the users newly named in the text this event is about.
 	Mentions []string `db:"-" json:"-"`
 	// Quiet events notify nobody. They belong to a change of many issues, and
