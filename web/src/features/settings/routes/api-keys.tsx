@@ -52,7 +52,7 @@ export default function ApiKeysRoute() {
         </div>
       }
       actions={
-        <Button onClick={() => setCreating(true)}>
+        <Button disabled={ownersPending} onClick={() => setCreating(true)}>
           <Plus aria-hidden="true" className="bar-icon" />
           {t("settings.keys.create")}
         </Button>
