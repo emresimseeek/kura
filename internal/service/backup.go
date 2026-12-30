@@ -32,12 +32,13 @@ const (
 
 	backupHour = 3
 	// Archives that Kura names itself. Only nightly ones are ever deleted.
-	backupStart  = "kura-"
-	nightlyStart = backupStart + "nightly-"
-	manualStart  = backupStart + "backup-"
-	manualTime   = "2006-01-02-150405"
-	backupEnd    = ".tar.gz"
-	backupTemp   = ".kura-backup-"
+	backupStart     = "kura-"
+	nightlyStart    = backupStart + "nightly-"
+	manualStart     = backupStart + "backup-"
+	manualTime      = "2006-01-02-150405"
+	backupEnd       = ".tar.gz"
+	backupTemp      = ".kura-backup-"
+	backupCheckTemp = ".kura-backup-check-"
 
 	placeDisk = "disk"
 	placeS3   = "s3"
@@ -463,6 +464,10 @@ func (s *Service) loadDatabase(ctx context.Context, name string, m manifest, oth
 // is time and it is not there yet, reads it back, and removes the oldest ones.
 // Each place works on its own.
 func (s *Service) NightlyBackup(ctx context.Context) error {
+	if !s.backupMu.TryLock() {
+		return nil
+	}
+	defer s.backupMu.Unlock()
 	dir, now := s.Cfg.BackupDir, time.Now()
 	if dir == "" && s.Archives == nil || now.Hour() < backupHour {
 		return nil
@@ -499,7 +504,7 @@ func (s *Service) nightlyToDisk(ctx context.Context, dir, name string) (int64, e
 		s.logNightly("folder", dir, name, done)
 		made = true
 	}
-	good, err := s.checkNightly(ctx, placeDisk, name, made, func(context.Context) (io.ReadCloser, error) { return os.Open(target) })
+	good, err := s.checkNightly(ctx, placeDisk, name, made, func(context.Context) (io.ReadCloser, error) { return os.Open(target) }, nil)
 	if err != nil {
 		return at, err
 	}
@@ -543,7 +548,13 @@ func (s *Service) nightlyToS3(ctx context.Context, name string) (int64, error) {
 		s.logNightly("bucket", s.Cfg.BackupS3.Bucket, name, done)
 		at = store.Now()
 	}
-	good, err := s.checkNightly(ctx, placeS3, name, made, func(ctx context.Context) (io.ReadCloser, error) { return s.openInBucket(ctx, name) })
+	var reuse *checkState
+	if s.Cfg.BackupDir != "" {
+		if ds, err := s.checkState(ctx, placeDisk); err == nil {
+			reuse = &ds
+		}
+	}
+	good, err := s.checkNightly(ctx, placeS3, name, made, func(ctx context.Context) (io.ReadCloser, error) { return s.openInBucket(ctx, name) }, reuse)
 	if err != nil {
 		return at, err
 	}
