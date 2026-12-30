@@ -4265,6 +4265,10 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			brainStats JobBrainStats
 			headSHA    = j.HeadSHA
 		)
+		outsideIssue, err := jobIsOutsideIssue(ctx, q, j)
+		if err != nil {
+			return err
+		}
 		if isTalk {
 			if !chosen.Switched {
 				err = q.Get(ctx, &session, `SELECT session FROM project_talks WHERE id = ? AND runner_id = ? AND program = ?`, *j.TalkID, ra.RunnerID, chosenChoice.Program)
@@ -4312,18 +4316,26 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 					return err
 				}
 				// Decide session continuation: keep only for the same agent, issue, program and runner
-				// when updated within brainSessionMaxIdle.
+				// when updated within brainSessionMaxIdle, and never resume an outside session for a
+				// normal job so it starts fresh with the project's full values.
 				var sessRow struct {
 					RunnerID  *string `db:"runner_id"`
 					Session   string  `db:"session"`
 					UpdatedAt int64   `db:"updated_at"`
+					Outside   bool    `db:"outside"`
 				}
-				err = q.Get(ctx, &sessRow, `SELECT runner_id, session, updated_at FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`,
+				err = q.Get(ctx, &sessRow, `SELECT runner_id, session, updated_at, outside FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`,
 					*j.AgentID, is.ID, chosenChoice.Program)
 				if err == nil {
-					if deref(sessRow.RunnerID) == ra.RunnerID && sessRow.Session != "" && now-sessRow.UpdatedAt < brainSessionMaxIdle.Milliseconds() {
+					if deref(sessRow.RunnerID) == ra.RunnerID && sessRow.Session != "" && now-sessRow.UpdatedAt < brainSessionMaxIdle.Milliseconds() && (!sessRow.Outside || outsideIssue) {
 						session = sessRow.Session
 						newSession = false
+						if outsideIssue && !sessRow.Outside {
+							if err := q.Exec(ctx, `UPDATE agent_sessions SET outside = TRUE WHERE agent_id = ? AND issue_id = ? AND program = ?`,
+								*j.AgentID, is.ID, chosenChoice.Program); err != nil {
+								return err
+							}
+						}
 					}
 				} else if !store.NotFound(err) {
 					return err
@@ -4352,10 +4364,6 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			}
 		}
 		outside, err := jobHasOutside(ctx, q, j, p.WorkspaceID)
-		if err != nil {
-			return err
-		}
-		outsideIssue, err := jobIsOutsideIssue(ctx, q, j)
 		if err != nil {
 			return err
 		}
@@ -4724,9 +4732,10 @@ func (s *Service) RunnerSession(ctx context.Context, ra RunnerActor, jobID strin
 			return q.Exec(ctx, `UPDATE project_talks SET runner_id = ?, program = ?, session = ?, updated_at = ? WHERE id = ?`,
 				ra.RunnerID, prog, session, s.clock().UnixMilli(), *j.TalkID)
 		}
-		return q.Exec(ctx, `INSERT INTO agent_sessions (agent_id, issue_id, program, runner_id, session, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT (agent_id, issue_id, program) DO UPDATE SET runner_id = excluded.runner_id, session = excluded.session, updated_at = excluded.updated_at`,
-			*j.AgentID, *j.IssueID, prog, ra.RunnerID, session, s.clock().UnixMilli())
+		return q.Exec(ctx, `INSERT INTO agent_sessions (agent_id, issue_id, program, runner_id, session, updated_at, outside) VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (agent_id, issue_id, program) DO UPDATE SET runner_id = excluded.runner_id, session = excluded.session, updated_at = excluded.updated_at,
+				outside = (excluded.outside OR (agent_sessions.outside AND agent_sessions.session = excluded.session))`,
+			*j.AgentID, *j.IssueID, prog, ra.RunnerID, session, s.clock().UnixMilli(), j.OutsideIssue)
 	})
 	if err != nil {
 		return err
