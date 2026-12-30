@@ -1,5 +1,6 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { keys } from "@/api/keys";
 import type { AdminSettings } from "@/api/types";
 import { setLocale } from "@/i18n";
 import { instance, makeAccount, makeProject, makeWorkspace } from "@/test/fixtures";
@@ -350,6 +351,268 @@ describe("AdminSettings job step retention", () => {
     expect(await screen.findByText("Saved")).toBeInTheDocument();
     const patch = calls.find((c) => c.method === "PATCH" && c.path === "/admin/settings");
     expect(patch?.body).not.toHaveProperty("job_steps_days");
+  });
+
+  it("fetches the latest job_steps_days before deciding to ask and omits it on unrelated saves", async () => {
+    let getCount = 0;
+    let current = makeSettings({ job_steps_days: 30 });
+    const calls = mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/settings": () => {
+        getCount += 1;
+        if (getCount === 1) return current;
+        if (getCount === 2) {
+          current = { ...current, job_steps_days: 80 };
+          return current;
+        }
+        current = { ...current, job_steps_days: 90 };
+        return current;
+      },
+      "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
+        current = { ...current, ...body };
+        return current;
+      },
+    });
+    const actor = userEvent.setup();
+    const { queryClient } = renderApp("/settings/admin/settings");
+
+    const input = await screen.findByLabelText("Keep the steps of agent jobs (days)");
+    expect(input).toHaveValue(30);
+
+    // Background refetch updates the cache to 80 while the mounted form still shows 30.
+    await queryClient.refetchQueries({ queryKey: keys.adminSettings });
+    expect(getCount).toBe(2);
+    expect(input).toHaveValue(30);
+
+    // Typing 60 reads the server's 90 (not the mounted 30 or cached 80) and asks with 90.
+    await actor.clear(input);
+    await actor.type(input, "60");
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(getCount).toBe(3);
+    expect(within(dialog).getByText("Keep job steps for 60 days?")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        "This is lower than 90 days. Job steps and finished builds older than 60 days will be deleted and cannot be restored.",
+      ),
+    ).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(0);
+
+    // Canceling keeps the typed value and sends nothing.
+    await actor.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(input).toHaveValue(60);
+    expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(0);
+
+    // Confirming sends 60.
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+    const confirmDialog = await screen.findByRole("alertdialog");
+    await actor.click(within(confirmDialog).getByRole("button", { name: "Save and shorten" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    const patches = calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings");
+    expect(patches).toHaveLength(1);
+    expect(patches[0]?.body).toMatchObject({ job_steps_days: 60 });
+  });
+
+  it("omits job_steps_days on an unrelated save even after the server changed it", async () => {
+    let current = makeSettings({ job_steps_days: 30 });
+    const calls = mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/settings": () => current,
+      "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
+        current = { ...current, ...body };
+        return current;
+      },
+    });
+    const actor = userEvent.setup();
+    const { queryClient } = renderApp("/settings/admin/settings");
+
+    const nameInput = await screen.findByLabelText("Instance name");
+    const input = screen.getByLabelText("Keep the steps of agent jobs (days)");
+    expect(input).toHaveValue(30);
+
+    current = { ...current, job_steps_days: 90 };
+    await queryClient.refetchQueries({ queryKey: keys.adminSettings });
+    expect(input).toHaveValue(30);
+
+    await actor.type(nameInput, " HQ");
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(input).toHaveValue(90);
+
+    const patches = calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings");
+    expect(patches).toHaveLength(1);
+    expect(patches[0]?.body).toMatchObject({ name: "Kura HQ" });
+    expect(patches[0]?.body).not.toHaveProperty("job_steps_days");
+  });
+
+  it("shows the read error and saves nothing when checking current job_steps_days fails", async () => {
+    let failRead = false;
+    const calls = mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/settings": () => {
+        if (failRead) return problem(500, "unknown", "Settings unavailable");
+        return makeSettings({ job_steps_days: 30 });
+      },
+      "PATCH /admin/settings": () => makeSettings(),
+    });
+    const actor = userEvent.setup();
+    renderApp("/settings/admin/settings");
+
+    const input = await screen.findByLabelText("Keep the steps of agent jobs (days)");
+    failRead = true;
+    await actor.clear(input);
+    await actor.type(input, "60");
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+
+    expect(await screen.findByText("Settings unavailable")).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(input).toHaveValue(60);
+    expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(0);
+  });
+
+  it("updates untouched job_steps_days when turning reporting back on", async () => {
+    let current = makeSettings({
+      job_steps_days: 30,
+      reports_project_id: "p-write",
+      reports_enabled: false,
+      reports_reason: "The person who chose the receiving project left or was disabled",
+    });
+    const calls = mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [
+        makeProject({ id: "p-write", key: "KUR", name: "Kura", access: "manage" }),
+      ],
+      "GET /admin/settings": () => current,
+      "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
+        current = {
+          ...current,
+          ...body,
+          ...(body.reports_project_id
+            ? { reports_enabled: true, reports_reason: "", job_steps_days: 90 }
+            : {}),
+        };
+        return current;
+      },
+    });
+    const actor = userEvent.setup();
+    renderApp("/settings/admin/settings");
+
+    const input = await screen.findByLabelText("Keep the steps of agent jobs (days)");
+    expect(input).toHaveValue(30);
+    await actor.click(await screen.findByRole("button", { name: "Turn reporting back on" }));
+    expect(await screen.findByText("Reporting is back on.")).toBeInTheDocument();
+    expect(input).toHaveValue(90);
+
+    await actor.type(screen.getByLabelText("Instance name"), " HQ");
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    const patches = calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings");
+    expect(patches).toHaveLength(2);
+    expect(patches[1]?.body).not.toHaveProperty("job_steps_days");
+  });
+
+  it("ignores Escape while the confirmed save runs and shows Saved on success", async () => {
+    let current = makeSettings({ job_steps_days: 30 });
+    const deferred: { finish: ((value: AdminSettings) => void) | null } = { finish: null };
+    let patchStarted = false;
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/settings": () => current,
+      "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
+        patchStarted = true;
+        return new Promise<AdminSettings>((resolve) => {
+          deferred.finish = (value) => {
+            current = { ...value, ...body };
+            resolve(current);
+          };
+        });
+      },
+    });
+    const actor = userEvent.setup();
+    renderApp("/settings/admin/settings");
+
+    const input = await screen.findByLabelText("Keep the steps of agent jobs (days)");
+    await actor.clear(input);
+    await actor.type(input, "14");
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    await actor.click(within(dialog).getByRole("button", { name: "Save and shorten" }));
+    await waitFor(() => expect(patchStarted).toBe(true));
+
+    await actor.keyboard("{Escape}");
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+    deferred.finish?.(current);
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(input).toHaveValue(14);
+  });
+
+  it("ignores Escape while the confirmed save runs and shows the error inside the dialog on failure", async () => {
+    const current = makeSettings({ job_steps_days: 30 });
+    const deferred: { finish: (() => void) | null } = { finish: null };
+    let patchStarted = false;
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/settings": () => current,
+      "PATCH /admin/settings": () => {
+        patchStarted = true;
+        return new Promise<unknown>((resolve) => {
+          deferred.finish = () => resolve(problem(500, "unknown", "Database busy"));
+        });
+      },
+    });
+    const actor = userEvent.setup();
+    renderApp("/settings/admin/settings");
+
+    const input = await screen.findByLabelText("Keep the steps of agent jobs (days)");
+    await actor.clear(input);
+    await actor.type(input, "14");
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    await actor.click(within(dialog).getByRole("button", { name: "Save and shorten" }));
+    await waitFor(() => expect(patchStarted).toBe(true));
+
+    await actor.keyboard("{Escape}");
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+    deferred.finish?.();
+    expect(await within(dialog).findByText("Database busy")).toBeInTheDocument();
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(input).toHaveValue(14);
+
+    // Once the failed save finishes, Escape can close the dialog and clears the stale error.
+    await actor.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.queryByText("Database busy")).toBeNull();
   });
 
   it("renders the field, error, and confirmation dialog in Turkish", async () => {

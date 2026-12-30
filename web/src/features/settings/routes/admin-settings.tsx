@@ -1,6 +1,6 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { useAdminSettings, useSaveAdminSettings } from "@/api/admin";
+import { adminSettingsQuery, useAdminSettings, useSaveAdminSettings } from "@/api/admin";
 import { useInstance, useProviderText } from "@/api/instance";
 import { canWriteProject, projectsQuery } from "@/api/projects";
 import type { AdminSettings, WorkspaceCreation } from "@/api/types";
@@ -41,6 +41,7 @@ export default function AdminSettingsRoute() {
 }
 
 function Fields({ settings }: { settings: AdminSettings }) {
+  const queryClient = useQueryClient();
   const save = useSaveAdminSettings();
   const reenable = useSaveAdminSettings();
   const email = useInstance().data?.email ?? false;
@@ -53,12 +54,17 @@ function Fields({ settings }: { settings: AdminSettings }) {
   const [draft, setDraft] = useState(settings);
   const [jobStepsText, setJobStepsText] = useState(String(settings.job_steps_days));
   const [jobStepsError, setJobStepsError] = useState<string>();
-  const [confirmDays, setConfirmDays] = useState<number | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState<unknown>(null);
+  const [confirm, setConfirm] = useState<{ days: number; before: number } | null>(null);
   const jobStepsRef = useRef<HTMLInputElement>(null);
+  const jobStepsDirtyRef = useRef(false);
+  const savingConfirmRef = useRef(false);
   const confirmWait = useRef<((saved: boolean) => void) | null>(null);
   const change = (next: Partial<AdminSettings>) => {
     save.reset();
     reenable.reset();
+    setCheckError(null);
     setDraft({ ...draft, ...next });
   };
 
@@ -98,23 +104,28 @@ function Fields({ settings }: { settings: AdminSettings }) {
 
   const reenableReports = async () => {
     save.reset();
+    setCheckError(null);
     try {
       const saved = await reenable.mutateAsync({
         reports_project_id: base.reports_project_id,
       });
-      const nextReports = {
+      const nextFields = {
         reports_project_id: saved.reports_project_id,
         reports_enabled: saved.reports_enabled,
         reports_reason: saved.reports_reason,
+        job_steps_days: saved.job_steps_days,
       };
-      setBase((prev) => ({ ...prev, ...nextReports }));
-      setDraft((prev) => ({ ...prev, ...nextReports }));
+      setBase((prev) => ({ ...prev, ...nextFields }));
+      setDraft((prev) => ({ ...prev, ...nextFields }));
+      if (!jobStepsDirtyRef.current) {
+        setJobStepsText(String(saved.job_steps_days));
+      }
     } catch {
       // FormError shows the failure beside the button.
     }
   };
 
-  const persist = async (parsedDays: number) => {
+  const persist = async (parsedDays: number, sendJobSteps: boolean) => {
     const {
       reports_enabled: _enabled,
       reports_reason: _reason,
@@ -125,11 +136,12 @@ function Fields({ settings }: { settings: AdminSettings }) {
     const saved = await save.mutateAsync({
       ...rest,
       ...(reports_project_id !== base.reports_project_id ? { reports_project_id } : {}),
-      ...(parsedDays !== base.job_steps_days ? { job_steps_days: parsedDays } : {}),
+      ...(sendJobSteps ? { job_steps_days: parsedDays } : {}),
     });
     setBase(saved);
     setDraft(saved);
     setJobStepsText(String(saved.job_steps_days));
+    jobStepsDirtyRef.current = false;
     setJobStepsError(undefined);
     return saved;
   };
@@ -137,6 +149,7 @@ function Fields({ settings }: { settings: AdminSettings }) {
   const submit = async () => {
     reenable.reset();
     save.reset();
+    setCheckError(null);
     const parsedDays = parseJobStepsDays(jobStepsText);
     if (parsedDays === null) {
       setJobStepsError(t("settings.instance.jobStepsDaysInvalid"));
@@ -144,19 +157,40 @@ function Fields({ settings }: { settings: AdminSettings }) {
       return false;
     }
     setJobStepsError(undefined);
-    if (parsedDays < base.job_steps_days) {
-      return new Promise<boolean>((resolve) => {
-        confirmWait.current = resolve;
-        setConfirmDays(parsedDays);
-      });
+    if (parsedDays !== base.job_steps_days) {
+      setChecking(true);
+      let current: AdminSettings;
+      try {
+        current = await queryClient.fetchQuery({
+          ...adminSettingsQuery,
+          staleTime: 0,
+          retry: false,
+        });
+      } catch (failure) {
+        setCheckError(failure);
+        return false;
+      } finally {
+        setChecking(false);
+      }
+      if (parsedDays < current.job_steps_days) {
+        return new Promise<boolean>((resolve) => {
+          confirmWait.current = resolve;
+          setConfirm({ days: parsedDays, before: current.job_steps_days });
+        });
+      }
+      await persist(parsedDays, parsedDays !== current.job_steps_days);
+      return true;
     }
-    await persist(parsedDays);
+    await persist(parsedDays, false);
     return true;
   };
 
   const closeConfirm = (open: boolean) => {
     if (open) return;
-    setConfirmDays(null);
+    // Allow onDone to close after success (confirmWait.current is already null)
+    // even if its closure still sees save.isPending as true.
+    if (confirmWait.current && (savingConfirmRef.current || save.isPending)) return;
+    setConfirm(null);
     if (confirmWait.current) {
       save.reset();
       confirmWait.current(false);
@@ -165,10 +199,15 @@ function Fields({ settings }: { settings: AdminSettings }) {
   };
 
   const confirmShorten = async () => {
-    if (confirmDays === null) return;
-    await persist(confirmDays);
-    confirmWait.current?.(true);
-    confirmWait.current = null;
+    if (confirm === null) return;
+    savingConfirmRef.current = true;
+    try {
+      await persist(confirm.days, true);
+      confirmWait.current?.(true);
+      confirmWait.current = null;
+    } finally {
+      savingConfirmRef.current = false;
+    }
   };
 
   return (
@@ -178,9 +217,9 @@ function Fields({ settings }: { settings: AdminSettings }) {
         noValidate
         onSubmit={submit}
         submitLabel={t("settings.instance.save")}
-        pending={save.isPending}
+        pending={checking || save.isPending}
         disabled={reenable.isPending}
-        error={confirmDays === null ? save.error : null}
+        error={confirm === null ? (checkError ?? save.error) : null}
       >
         <FieldGroup>
           <TextField
@@ -258,7 +297,9 @@ function Fields({ settings }: { settings: AdminSettings }) {
             onChange={(event) => {
               save.reset();
               reenable.reset();
+              setCheckError(null);
               setJobStepsError(undefined);
+              jobStepsDirtyRef.current = event.target.value !== String(base.job_steps_days);
               setJobStepsText(event.target.value);
             }}
           />
@@ -284,7 +325,7 @@ function Fields({ settings }: { settings: AdminSettings }) {
                   variant="outline"
                   size="sm"
                   pending={reenable.isPending}
-                  disabled={save.isPending}
+                  disabled={checking || save.isPending}
                   onClick={() => void reenableReports()}
                 >
                   {t("settings.instance.reportsReenable")}
@@ -301,14 +342,14 @@ function Fields({ settings }: { settings: AdminSettings }) {
         </FieldGroup>
         {save.isSuccess && <p role="status">{t("settings.saved")}</p>}
       </Form>
-      {confirmDays !== null && (
+      {confirm !== null && (
         <ConfirmDialog
           open
           onOpenChange={closeConfirm}
-          title={t("settings.instance.jobStepsDaysConfirmTitle", { count: confirmDays })}
+          title={t("settings.instance.jobStepsDaysConfirmTitle", { count: confirm.days })}
           description={t("settings.instance.jobStepsDaysConfirmBody", {
-            before: base.job_steps_days,
-            count: confirmDays,
+            before: confirm.before,
+            count: confirm.days,
           })}
           confirmLabel={t("settings.instance.jobStepsDaysConfirm")}
           onConfirm={confirmShorten}
