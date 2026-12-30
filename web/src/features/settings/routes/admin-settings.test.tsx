@@ -1,8 +1,9 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { AdminSettings } from "@/api/types";
+import { setLocale } from "@/i18n";
 import { instance, makeAccount, makeProject, makeWorkspace } from "@/test/fixtures";
-import { mockApi } from "@/test/mock-api";
+import { mockApi, problem } from "@/test/mock-api";
 import { renderApp } from "@/test/render";
 
 function makeSettings(overrides: Partial<AdminSettings> = {}): AdminSettings {
@@ -16,6 +17,7 @@ function makeSettings(overrides: Partial<AdminSettings> = {}): AdminSettings {
     oidc: false,
     oidc_join: false,
     version_check: true,
+    job_steps_days: 30,
     auto_update_mode: "off",
     auto_update_wait_hours: 24,
     auto_update_quiet_start: "",
@@ -176,5 +178,222 @@ describe("AdminSettings receiving project", () => {
     const patches = calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings");
     expect(patches).toHaveLength(2);
     expect(patches[1]?.body).toEqual({ reports_project_id: "p-write" });
+  });
+});
+
+describe("AdminSettings job step retention", () => {
+  it("saves a higher value without asking and omits job_steps_days on unrelated saves", async () => {
+    let current = makeSettings({ job_steps_days: 30 });
+    const calls = mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/settings": () => current,
+      "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
+        current = { ...current, ...body };
+        return current;
+      },
+    });
+    const actor = userEvent.setup();
+    renderApp("/settings/admin/settings");
+
+    const input = await screen.findByLabelText("Keep the steps of agent jobs (days)");
+    expect(input).toHaveValue(30);
+    expect(
+      screen.getByText(
+        "Job steps and finished builds older than this are deleted and cannot be restored. 1 to 3650 days.",
+      ),
+    ).toBeInTheDocument();
+
+    // Unrelated saves omit job_steps_days.
+    await actor.type(screen.getByLabelText("Instance name"), " HQ");
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+
+    // Raising the value saves directly without confirmation.
+    await actor.clear(input);
+    await actor.type(input, "90");
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(input).toHaveValue(90);
+
+    // Another unrelated save does not re-send job_steps_days.
+    await actor.type(screen.getByLabelText("Instance name"), " 2");
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+
+    const patches = calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings");
+    expect(patches).toHaveLength(3);
+    expect(patches[0]?.body).not.toHaveProperty("job_steps_days");
+    expect(patches[1]?.body).toMatchObject({ job_steps_days: 90 });
+    expect(patches[2]?.body).not.toHaveProperty("job_steps_days");
+  });
+
+  it("asks before lowering, keeps input on cancel, saves on confirm, and shows save failures in the dialog", async () => {
+    let current = makeSettings({ job_steps_days: 30 });
+    let failNext = true;
+    const calls = mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/settings": () => current,
+      "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
+        if (failNext) {
+          failNext = false;
+          return problem(500, "unknown", "Database busy");
+        }
+        current = { ...current, ...body };
+        return current;
+      },
+    });
+    const actor = userEvent.setup();
+    renderApp("/settings/admin/settings");
+
+    const nameInput = await screen.findByLabelText("Instance name");
+    const input = screen.getByLabelText("Keep the steps of agent jobs (days)");
+    await actor.type(nameInput, " HQ");
+    await actor.clear(input);
+    await actor.type(input, "14");
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+
+    const firstDialog = await screen.findByRole("alertdialog");
+    expect(within(firstDialog).getByText("Keep job steps for 14 days?")).toBeInTheDocument();
+    expect(
+      within(firstDialog).getByText(
+        "This is lower than 30 days. Job steps and finished builds older than 14 days will be deleted and cannot be restored.",
+      ),
+    ).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(0);
+
+    // Canceling sends nothing and keeps the typed edits.
+    await actor.click(within(firstDialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(input).toHaveValue(14);
+    expect(nameInput).toHaveValue("Kura HQ");
+    expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(0);
+
+    // Confirming when the server fails keeps the dialog open with the error.
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+    const retryDialog = await screen.findByRole("alertdialog");
+    await actor.click(within(retryDialog).getByRole("button", { name: "Save and shorten" }));
+    expect(await within(retryDialog).findByText("Database busy")).toBeInTheDocument();
+    expect(input).toHaveValue(14);
+
+    // Canceling after a failure clears the stale error outside the dialog.
+    await actor.click(within(retryDialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText("Database busy")).toBeNull();
+    expect(input).toHaveValue(14);
+
+    // Confirming succeeds, closes the dialog, shows Saved, and updates the baseline.
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+    const finalDialog = await screen.findByRole("alertdialog");
+    await actor.click(within(finalDialog).getByRole("button", { name: "Save and shorten" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(input).toHaveValue(14);
+
+    // Lowering again compares against the new saved value (14), using singular day wording at 1.
+    await actor.clear(input);
+    await actor.type(input, "1");
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+    const oneDayDialog = await screen.findByRole("alertdialog");
+    expect(within(oneDayDialog).getByText("Keep job steps for 1 day?")).toBeInTheDocument();
+    expect(
+      within(oneDayDialog).getByText(
+        "This is lower than 14 days. Job steps and finished builds older than 1 day will be deleted and cannot be restored.",
+      ),
+    ).toBeInTheDocument();
+
+    const patches = calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings");
+    expect(patches).toHaveLength(2);
+    expect(patches[1]?.body).toMatchObject({ name: "Kura HQ", job_steps_days: 14 });
+  });
+
+  it("shows an error at the field and sends nothing for empty, decimal, or out-of-range values", async () => {
+    const calls = mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/settings": () => makeSettings({ job_steps_days: 30 }),
+      "PATCH /admin/settings": () => makeSettings(),
+    });
+    const actor = userEvent.setup();
+    renderApp("/settings/admin/settings");
+
+    const input = await screen.findByLabelText("Keep the steps of agent jobs (days)");
+    const saveButton = screen.getByRole("button", { name: "Save settings" });
+
+    for (const invalid of ["", "0", "3651", "1.5", "-5"]) {
+      await actor.clear(input);
+      if (invalid) await actor.type(input, invalid);
+      await actor.click(saveButton);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Enter a whole number from 1 to 3650.",
+      );
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(0);
+    }
+
+    // Returning to the saved value clears the error and does not send job_steps_days.
+    await actor.clear(input);
+    await actor.type(input, "30");
+    expect(input).toHaveAttribute("aria-invalid", "false");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await actor.click(saveButton);
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    const patch = calls.find((c) => c.method === "PATCH" && c.path === "/admin/settings");
+    expect(patch?.body).not.toHaveProperty("job_steps_days");
+  });
+
+  it("renders the field, error, and confirmation dialog in Turkish", async () => {
+    setLocale("tr");
+    try {
+      mockApi({
+        "GET /instance": instance,
+        "GET /me": makeAccount({ is_admin: true, locale: "tr" }),
+        "GET /me/notifications": { unread: 0, items: [] },
+        "GET /workspaces": [makeWorkspace()],
+        "GET /workspaces/workspace-1/projects": [makeProject()],
+        "GET /admin/settings": () => makeSettings({ job_steps_days: 30 }),
+        "PATCH /admin/settings": () => makeSettings(),
+      });
+      const actor = userEvent.setup();
+      renderApp("/settings/admin/settings");
+
+      const input = await screen.findByLabelText("Agent job adımlarını sakla (gün)");
+      expect(
+        screen.getByText(
+          "Bundan eski job adımları ve biten build'ler silinir ve geri alınamaz. 1 ile 3650 gün arası.",
+        ),
+      ).toBeInTheDocument();
+
+      await actor.clear(input);
+      await actor.type(input, "0");
+      await actor.click(screen.getByRole("button", { name: "Ayarları kaydet" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "1 ile 3650 arasında bir tam sayı gir.",
+      );
+
+      await actor.clear(input);
+      await actor.type(input, "7");
+      await actor.click(screen.getByRole("button", { name: "Ayarları kaydet" }));
+      const dialog = await screen.findByRole("alertdialog");
+      expect(within(dialog).getByText("Job adımları 7 gün saklansın mı?")).toBeInTheDocument();
+      expect(
+        within(dialog).getByText(
+          "Bu, önceki 30 günden daha düşük. 7 günden eski job adımları ve biten build'ler silinir ve geri alınamaz.",
+        ),
+      ).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Kaydet ve kısalt" })).toBeInTheDocument();
+    } finally {
+      setLocale("en");
+    }
   });
 });
