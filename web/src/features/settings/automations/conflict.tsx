@@ -192,6 +192,7 @@ function compareRows(
   draft: AutomationInput,
   latest: Automation,
   lookup: AutomationLookup,
+  draftMaxPerHour?: string,
 ): CompareRow[] {
   const draftTrigger = draft.trigger
     ? [
@@ -255,7 +256,12 @@ function compareRows(
     {
       key: "maxPerHour",
       label: t("settings.automations.maxPerHour"),
-      draft: String(draft.max_per_hour ?? 60),
+      draft:
+        draftMaxPerHour !== undefined
+          ? draftMaxPerHour
+          : draft.max_per_hour === undefined
+            ? ""
+            : String(draft.max_per_hour),
       latest: String(latest.max_per_hour),
     },
   ];
@@ -265,6 +271,7 @@ export function ConflictCompareDialog({
   open,
   onOpenChange,
   draft,
+  draftMaxPerHour,
   latest,
   loading = false,
   error = null,
@@ -277,6 +284,7 @@ export function ConflictCompareDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   draft: AutomationInput;
+  draftMaxPerHour?: string;
   latest: Automation | null;
   loading?: boolean;
   error?: unknown;
@@ -286,7 +294,7 @@ export function ConflictCompareDialog({
   onKeep: () => void;
   onDiscard: () => void;
 }) {
-  const rows = latest ? compareRows(draft, latest, lookup) : [];
+  const rows = latest ? compareRows(draft, latest, lookup, draftMaxPerHour) : [];
 
   return (
     <Modal

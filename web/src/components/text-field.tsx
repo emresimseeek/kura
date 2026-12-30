@@ -35,15 +35,26 @@ export function TextField({ label, description, error, id, className, ...input }
 export function TextAreaField({
   label,
   description,
+  error,
+  id,
   ...props
-}: ComponentProps<"textarea"> & { label: string; description?: ReactNode }) {
-  const id = useId();
-  const hint = `${id}-description`;
+}: ComponentProps<"textarea"> & { label: string; description?: ReactNode; error?: string }) {
+  const ownId = useId();
+  const inputId = id ?? ownId;
+  const hints = [description && `${inputId}-description`, error && `${inputId}-error`];
   return (
-    <Field>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <Textarea id={id} aria-describedby={description ? hint : undefined} {...props} />
-      {description && <FieldDescription id={hint}>{description}</FieldDescription>}
+    <Field data-invalid={Boolean(error)}>
+      <FieldLabel htmlFor={inputId}>{label}</FieldLabel>
+      <Textarea
+        id={inputId}
+        aria-invalid={Boolean(error)}
+        aria-describedby={hints.filter(Boolean).join(" ") || undefined}
+        {...props}
+      />
+      {description && (
+        <FieldDescription id={`${inputId}-description`}>{description}</FieldDescription>
+      )}
+      {error && <FieldError id={`${inputId}-error`}>{error}</FieldError>}
     </Field>
   );
 }
