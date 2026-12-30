@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -142,85 +143,170 @@ func (s *Service) readPulls(ctx context.Context, v *gitVisit) error {
 	return nil
 }
 
+var errRelock = errors.New("code change or its links changed while locking issues")
+
+const maxRelockAttempts = 8
+
+func applyPullBuild(c *Change, p github.Pull, known Change) {
+	switch {
+	case p.Build.State != "":
+		c.BuildState, c.BuildURL = &p.Build.State, optional(p.Build.URL)
+	case deref(known.Head) == p.Head:
+		c.BuildState, c.BuildURL = known.BuildState, known.BuildURL
+	}
+}
+
+func samePullChange(known, now Change, head string) bool {
+	return toJSON(known) == toJSON(now) && known.ChangedAt == now.ChangedAt && known.Branch == now.Branch && known.Base == now.Base &&
+		known.Outside == now.Outside && known.Fork == now.Fork && deref(known.Head) == head
+}
+
 // storePull saves a pull request and returns its ID, or nothing when it is not shown.
 func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id string, err error) {
-	now := seenChange{Text: p.Text, Change: Change{RepoID: v.repo.ID, Number: &p.Number, Title: gitLine(p.Title, 500), URL: p.URL, Author: gitLine(p.Author, 100), Bot: p.Bot,
+	base := seenChange{Text: p.Text, Change: Change{RepoID: v.repo.ID, Number: &p.Number, Title: gitLine(p.Title, 500), URL: p.URL, Author: gitLine(p.Author, 100), Bot: p.Bot,
 		Outside: p.Outside(), Fork: p.Fork, Branch: p.Branch, Base: p.Base, Head: optional(p.Head), State: p.State, ChangedAt: unixMilli(p.UpdatedAt), CreatedAt: unixMilli(p.CreatedAt)}}
 	if p.State == github.Merged {
-		now.MergedAt = new(unixMilli(p.MergedAt))
+		base.MergedAt = new(unixMilli(p.MergedAt))
 	}
 	var changedPRs []blockerPRChange
-	err = s.changeCode(ctx, v, func(q *store.Q) error {
-		var known Change
-		err := q.Get(ctx, &known, `SELECT * FROM git_changes WHERE repo_id = ? AND number = ?`, v.repo.ID, p.Number)
-		switch {
-		case store.NotFound(err):
-			if !isShown(p) {
-				return nil
-			}
-			now.ID = store.NewID()
-			if p.Build.State != "" {
-				now.BuildState, now.BuildURL = &p.Build.State, optional(p.Build.URL)
-			}
-			err = insertChange(ctx, q, now.Change)
-			if err == nil {
-				changedPRs = append(changedPRs, blockerPRChange{changeID: now.ID, number: p.Number, branch: p.Branch})
-			}
-		case err != nil:
-			return err
-		default:
-			id, now.ID, now.Was = known.ID, known.ID, known.State
-			if known.ChangedAt > now.ChangedAt {
-				// The other list was read a moment later.
-				return nil
-			}
+	var clearHead bool
+	for attempt := range maxRelockAttempts {
+		now := base
+		var localID string
+		var localChanged []blockerPRChange
+		var localClearHead bool
+		err = s.changeCode(ctx, v, func(q *store.Q) error {
+			var known Change
+			knownErr := q.Get(ctx, &known, `SELECT * FROM git_changes WHERE repo_id = ? AND number = ?`, v.repo.ID, p.Number)
 			switch {
-			case p.Build.State != "":
-				now.BuildState, now.BuildURL = &p.Build.State, optional(p.Build.URL)
-			case deref(known.Head) == p.Head:
-				now.BuildState, now.BuildURL = known.BuildState, known.BuildURL
-			}
-			if toJSON(known) == toJSON(now.Change) && known.ChangedAt == now.ChangedAt && known.Branch == now.Branch && known.Base == now.Base &&
-				known.Outside == now.Outside && known.Fork == now.Fork && deref(known.Head) == p.Head && !v.renewed {
-				return nil
-			}
-			err = q.Exec(ctx, `UPDATE git_changes SET title = ?, url = ?, author = ?, bot = ?, outside = ?, fork = ?, branch = ?, base = ?, head = ?, state = ?, build_state = ?, build_url = ?, merged_at = ?, changed_at = ? WHERE id = ?`,
-				now.Title, now.URL, now.Author, now.Bot, now.Outside, now.Fork, now.Branch, now.Base, now.Head, now.State, now.BuildState, now.BuildURL, now.MergedAt, now.ChangedAt, now.ID)
-			if err == nil && (known.State != now.State || known.Base != now.Base || known.Branch != now.Branch) {
-				changedPRs = append(changedPRs, blockerPRChange{changeID: now.ID, number: p.Number, branch: p.Branch})
-				if known.Branch != "" && known.Branch != p.Branch {
-					changedPRs = append(changedPRs, blockerPRChange{changeID: now.ID, number: p.Number, branch: known.Branch})
+			case store.NotFound(knownErr):
+				if !isShown(p) {
+					return nil
+				}
+				if p.Build.State != "" {
+					now.BuildState, now.BuildURL = &p.Build.State, optional(p.Build.URL)
+				}
+			case knownErr != nil:
+				return knownErr
+			default:
+				localID, now.ID, now.Was = known.ID, known.ID, known.State
+				if known.ChangedAt > now.ChangedAt {
+					// The other list was read a moment later.
+					return nil
+				}
+				applyPullBuild(&now.Change, p, known)
+				if samePullChange(known, now.Change, p.Head) && !v.renewed {
+					return nil
 				}
 			}
-		}
-		if err != nil {
-			return err
-		}
-		id = now.ID
-		v.touchAll()
-		if p.State == github.Closed || p.State == github.Merged {
-			if err := clearPullWorkPaths(ctx, q, v.repo.ID, now.ID, &p.Number); err != nil {
+			prevID, prevState := now.ID, now.Was
+			// Lock the projects and issues of the change before writing git_changes.
+			plan, err := s.planChangeLinks(ctx, q, v, now)
+			if err != nil {
 				return err
 			}
-		}
-		if err := s.linkChange(ctx, q, v, now); err != nil {
-			return err
-		}
-		if known.ID != "" {
-			if err := s.signalPull(ctx, q, known, now.Change); err != nil {
+			if len(plan.project) > 0 {
+				plan.requested = plan.project
+				if plan.locked, err = lockNamed(ctx, q, v.repo.WorkspaceID, plan.project); err != nil {
+					return err
+				}
+				// Read the known row again after the locks, so that a newer state is not overwritten.
+				var fresh Change
+				freshErr := q.Get(ctx, &fresh, `SELECT * FROM git_changes WHERE repo_id = ? AND number = ?`, v.repo.ID, p.Number)
+				switch {
+				case prevID == "" && freshErr == nil:
+					return errRelock
+				case prevID == "" && !store.NotFound(freshErr):
+					return freshErr
+				case prevID != "" && store.NotFound(freshErr):
+					return errRelock
+				case prevID != "" && freshErr != nil:
+					return freshErr
+				case prevID != "":
+					if fresh.ID != prevID || fresh.State != prevState {
+						return errRelock
+					}
+					known = fresh
+					if known.ChangedAt > now.ChangedAt {
+						return nil
+					}
+					now.BuildState, now.BuildURL = nil, nil
+					applyPullBuild(&now.Change, p, known)
+					if samePullChange(known, now.Change, p.Head) && !v.renewed {
+						return nil
+					}
+				}
+			}
+			if prevID == "" {
+				now.ID = store.NewID()
+				if err := insertChange(ctx, q, now.Change); err != nil {
+					return err
+				}
+				localChanged = append(localChanged, blockerPRChange{changeID: now.ID, number: p.Number, branch: p.Branch})
+			} else {
+				n, err := q.ExecN(ctx, `UPDATE git_changes SET title = ?, url = ?, author = ?, bot = ?, outside = ?, fork = ?, branch = ?, base = ?, head = ?, state = ?, build_state = ?, build_url = ?, merged_at = ?, changed_at = ? WHERE id = ? AND changed_at <= ?`,
+					now.Title, now.URL, now.Author, now.Bot, now.Outside, now.Fork, now.Branch, now.Base, now.Head, now.State, now.BuildState, now.BuildURL, now.MergedAt, now.ChangedAt, now.ID, now.ChangedAt)
+				if err != nil {
+					return err
+				}
+				if n == 0 {
+					// A newer row committed while waiting on git_changes.
+					return nil
+				}
+				if known.State != now.State || known.Base != now.Base || known.Branch != now.Branch {
+					localChanged = append(localChanged, blockerPRChange{changeID: now.ID, number: p.Number, branch: p.Branch})
+					if known.Branch != "" && known.Branch != p.Branch {
+						localChanged = append(localChanged, blockerPRChange{changeID: now.ID, number: p.Number, branch: known.Branch})
+					}
+				}
+			}
+			// If another writer linked a new issue before we locked git_changes, roll back
+			// and lock all of its issues before writing again.
+			unplanned, err := plan.hasUnplannedLink(ctx, q, v, now.ID, &p.Number)
+			if err != nil {
 				return err
 			}
-		}
-		if p.State != github.Merged || now.Was == github.Merged {
+			if unplanned {
+				return errRelock
+			}
+			localID = now.ID
+			if p.State == github.Closed || p.State == github.Merged {
+				if err := clearPullWorkPaths(ctx, q, v.repo.ID, now.ID, &p.Number); err != nil {
+					return err
+				}
+			}
+			if err := s.applyChangeLinks(ctx, q, v, now, plan); err != nil {
+				return err
+			}
+			if prevID != "" {
+				if err := s.signalPull(ctx, q, known, now.Change); err != nil {
+					return err
+				}
+			}
+			if p.State == github.Merged && now.Was != github.Merged {
+				// What is on the branch is counted anew, whatever GitHub says about its commit, and
+				// also when this round breaks off. This comes last, because those who have a project
+				// or an issue ask for a look.
+				localClearHead = true
+				if err := forgetHead(ctx, q, v.repo.ID); err != nil {
+					return err
+				}
+			}
+			v.touchAll()
 			return nil
+		})
+		if errors.Is(err, errRelock) && attempt < maxRelockAttempts-1 {
+			continue
 		}
-		// What is on the branch is counted anew, whatever GitHub says about its commit, and
-		// also when this round breaks off. This comes last, because those who have a project
-		// or an issue ask for a look.
-		v.etags.Head = ""
-		return forgetHead(ctx, q, v.repo.ID)
-	})
+		if err == nil {
+			id, changedPRs, clearHead = localID, localChanged, localClearHead
+		}
+		break
+	}
 	if err == nil {
+		if clearHead {
+			v.etags.Head = ""
+		}
 		v.linked[p.Number] = true
 		for _, ch := range changedPRs {
 			v.touchBlockerPR(ch.changeID, ch.number, ch.branch)
@@ -337,24 +423,69 @@ func (s *Service) storeRange(ctx context.Context, v *gitVisit, commits []github.
 
 func (s *Service) storeCommit(ctx context.Context, v *gitVisit, c github.Commit) (id string, err error) {
 	at := unixMilli(c.At)
-	now := seenChange{Text: c.Text, Change: Change{RepoID: v.repo.ID, SHA: &c.SHA, Title: gitLine(c.Title, 500), URL: c.URL, Author: gitLine(c.Author, 100), Bot: c.Bot,
+	base := seenChange{Text: c.Text, Change: Change{RepoID: v.repo.ID, SHA: &c.SHA, Title: gitLine(c.Title, 500), URL: c.URL, Author: gitLine(c.Author, 100), Bot: c.Bot,
 		State: github.Merged, MergedAt: &at, ChangedAt: at, CreatedAt: at}}
-	err = s.changeCode(ctx, v, func(q *store.Q) error {
-		var known Change
-		err := q.Get(ctx, &known, `SELECT * FROM git_changes WHERE repo_id = ? AND sha = ?`, v.repo.ID, c.SHA)
-		if store.NotFound(err) {
-			now.ID = store.NewID()
-			err = insertChange(ctx, q, now.Change)
-		} else if err == nil {
-			// A commit never changes.
-			now.Change, now.Was = known, known.State
+	for attempt := range maxRelockAttempts {
+		now := base
+		var localID string
+		err = s.changeCode(ctx, v, func(q *store.Q) error {
+			var known Change
+			knownErr := q.Get(ctx, &known, `SELECT * FROM git_changes WHERE repo_id = ? AND sha = ?`, v.repo.ID, c.SHA)
+			if knownErr == nil {
+				// A commit never changes.
+				now.Change, now.Was = known, known.State
+			} else if !store.NotFound(knownErr) {
+				return knownErr
+			}
+			prevID := now.ID
+			plan, err := s.planChangeLinks(ctx, q, v, now)
+			if err != nil {
+				return err
+			}
+			if len(plan.project) > 0 {
+				plan.requested = plan.project
+				if plan.locked, err = lockNamed(ctx, q, v.repo.WorkspaceID, plan.project); err != nil {
+					return err
+				}
+				var fresh Change
+				freshErr := q.Get(ctx, &fresh, `SELECT * FROM git_changes WHERE repo_id = ? AND sha = ?`, v.repo.ID, c.SHA)
+				switch {
+				case prevID == "" && freshErr == nil:
+					return errRelock
+				case prevID == "" && !store.NotFound(freshErr):
+					return freshErr
+				case prevID != "" && store.NotFound(freshErr):
+					return errRelock
+				case prevID != "" && freshErr != nil:
+					return freshErr
+				case prevID != "" && fresh.ID != prevID:
+					return errRelock
+				}
+			}
+			if prevID == "" {
+				now.ID = store.NewID()
+				if err := insertChange(ctx, q, now.Change); err != nil {
+					return err
+				}
+			}
+			unplanned, err := plan.hasUnplannedLink(ctx, q, v, now.ID, nil)
+			if err != nil {
+				return err
+			}
+			if unplanned {
+				return errRelock
+			}
+			localID = now.ID
+			return s.applyChangeLinks(ctx, q, v, now, plan)
+		})
+		if errors.Is(err, errRelock) && attempt < maxRelockAttempts-1 {
+			continue
 		}
-		if err != nil {
-			return err
+		if err == nil {
+			id = localID
 		}
-		id = now.ID
-		return s.linkChange(ctx, q, v, now)
-	})
+		break
+	}
 	return id, err
 }
 
@@ -643,6 +774,22 @@ func (s *Service) readBuilds(ctx context.Context, v *gitVisit) error {
 	if err != nil {
 		return err
 	}
+	tableOrder := func(table string) int {
+		switch table {
+		case "git_changes":
+			return 0
+		case "git_releases":
+			return 1
+		default:
+			return 2
+		}
+	}
+	slices.SortFunc(targets, func(a, b target) int {
+		if c := cmp.Compare(tableOrder(a.table), tableOrder(b.table)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.id, b.id)
+	})
 	return s.changeCode(ctx, v, func(q *store.Q) error {
 		for _, t := range targets {
 			now := builds[t.revision]
