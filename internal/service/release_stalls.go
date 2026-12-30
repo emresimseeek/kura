@@ -226,7 +226,7 @@ func (s *Service) sweepReleaseStalls(ctx context.Context, now time.Time) error {
 			}
 			if row.WokenAt != nil {
 				if nowMs >= *row.WokenAt+escalateMs {
-					if err := s.escalateReleaseStall(ctx, row.ID, row.ProjectID, nowMs); err != nil {
+					if err := s.escalateReleaseStall(ctx, row.ID, row.ProjectID, nowMs, false); err != nil {
 						if ctx.Err() != nil {
 							return ctx.Err()
 						}
@@ -244,16 +244,28 @@ func (s *Service) sweepReleaseStalls(ctx context.Context, now time.Time) error {
 				continue
 			}
 
+			overdue := nowMs >= dueAt+escalateMs
+			escalateIfOverdue := func(reason string) {
+				if !overdue {
+					return
+				}
+				if err := s.escalateReleaseStall(ctx, row.ID, row.ProjectID, nowMs, true); err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					s.Log.Warn("release stall "+reason+" escalate failed", "release", row.ReleaseID, "err", err)
+				}
+			}
+
 			// Enforce at most one stall message per release in 24 hours.
 			var prevWokenAt int64
 			if err := q.Get(ctx, &prevWokenAt, `SELECT COALESCE(MAX(woken_at), 0) FROM release_stalls WHERE release_id = ? AND woken_at IS NOT NULL`, row.ReleaseID); err != nil {
 				return err
 			}
 			if prevWokenAt > 0 && nowMs < prevWokenAt+cooldownMs {
-				if nowMs >= dueAt+escalateMs {
-					if err := s.escalateReleaseStall(ctx, row.ID, row.ProjectID, nowMs); err != nil {
-						s.Log.Warn("release stall cooldown escalate failed", "release", row.ReleaseID, "err", err)
-					}
+				escalateIfOverdue("cooldown")
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
 				continue
 			}
@@ -265,10 +277,9 @@ func (s *Service) sweepReleaseStalls(ctx context.Context, now time.Time) error {
 				return err
 			}
 			if recent >= maxReleaseReadyPerDay {
-				if nowMs >= dueAt+escalateMs {
-					if err := s.escalateReleaseStall(ctx, row.ID, row.ProjectID, nowMs); err != nil {
-						s.Log.Warn("release stall capped escalate failed", "release", row.ReleaseID, "err", err)
-					}
+				escalateIfOverdue("capped")
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
 				continue
 			}
@@ -281,29 +292,48 @@ func (s *Service) sweepReleaseStalls(ctx context.Context, now time.Time) error {
 			}
 			_, _, eligible, ready, err := findReleaseLeadTarget(ctx, q, p, nowMs)
 			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				s.Log.Warn("release stall lead lookup failed", "release", row.ReleaseID, "err", err)
+				escalateIfOverdue("lookup")
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				continue
 			}
 			if !eligible {
-				if err := s.escalateReleaseStall(ctx, row.ID, p.ID, nowMs); err != nil {
+				if err := s.escalateReleaseStall(ctx, row.ID, p.ID, nowMs, true); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
 					s.Log.Warn("release stall no-lead escalate failed", "release", row.ReleaseID, "err", err)
 				}
 				continue
 			}
 			if !ready {
-				if nowMs >= dueAt+escalateMs {
-					if err := s.escalateReleaseStall(ctx, row.ID, p.ID, nowMs); err != nil {
-						s.Log.Warn("release stall unready escalate failed", "release", row.ReleaseID, "err", err)
-					}
+				escalateIfOverdue("unready")
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
 				continue
 			}
 
-			if err := s.wakeReleaseStallLeader(ctx, p, row.ID, row.ReleaseID, row.Kind, nowMs); err != nil && !errors.Is(err, errLeadNotWoken) {
+			wakeFailed, err := s.wakeReleaseStallLeader(ctx, p, row.ID, row.ReleaseID, row.Kind, nowMs)
+			if err != nil && !errors.Is(err, errLeadNotWoken) {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
 				s.Log.Warn("release stall wake failed", "release", row.ReleaseID, "err", err)
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if wakeFailed {
+				escalateIfOverdue("wake-failed")
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
 		}
 		if len(rows) < maxReleaseSweepBatch {
@@ -314,7 +344,7 @@ func (s *Service) sweepReleaseStalls(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-func evaluateReleaseStall(ctx context.Context, q *store.Q, releaseID, ignoreReadyJobID string) (releaseStallEval, error) {
+func evaluateReleaseStall(ctx context.Context, q *store.Q, releaseID, ignoreJobID string) (releaseStallEval, error) {
 	var rel struct {
 		ID        string `db:"id"`
 		ProjectID string `db:"project_id"`
@@ -569,9 +599,9 @@ func evaluateReleaseStall(ctx context.Context, q *store.Q, releaseID, ignoreRead
 		if fromJSON[talkInputMeta](ri.Meta).ReleaseID != releaseID {
 			continue
 		}
-		// Ignore a ready input pulled into this stall reminder's own job so the reminder
-		// does not clear its own stall row before the 2-hour Needs you escalation.
-		if ri.Kind == jobReasonReleaseReady && ignoreReadyJobID != "" && ri.JobID == ignoreReadyJobID {
+		// Ignore ready and tag notices pulled into this stall reminder's own job so the
+		// reminder does not clear its own stall row before the 2-hour Needs you escalation.
+		if ignoreJobID != "" && ri.JobID == ignoreJobID {
 			continue
 		}
 		if oneOf(ri.JobState, jobQueued, jobRunning, jobWaiting) {
@@ -620,10 +650,12 @@ func findReleaseLeadTarget(ctx context.Context, q *store.Q, p Project, nowMs int
 	return targetID, targetSetup, eligible, false, nil
 }
 
-func (s *Service) wakeReleaseStallLeader(ctx context.Context, p Project, stallID, releaseID, expectedKind string, nowMs int64) error {
+func (s *Service) wakeReleaseStallLeader(ctx context.Context, p Project, stallID, releaseID, expectedKind string, nowMs int64) (bool, error) {
 	delayMs := releaseStallDelay.Milliseconds()
 	cooldownMs := releaseStallCooldown.Milliseconds()
-	return s.DB.Tx(ctx, func(tx *store.Q) error {
+	wakeFailed := true
+	err := s.DB.Tx(ctx, func(tx *store.Q) error {
+		wakeFailed = true
 		if err := tx.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
 			return err
 		}
@@ -635,6 +667,7 @@ func (s *Service) wakeReleaseStallLeader(ctx context.Context, p Project, stallID
 		}
 		var liveP Project
 		if err := tx.Get(ctx, &liveP, `SELECT * FROM projects WHERE id = ?`, p.ID); store.NotFound(err) {
+			wakeFailed = false
 			return errLeadNotWoken
 		} else if err != nil {
 			return err
@@ -650,19 +683,23 @@ func (s *Service) wakeReleaseStallLeader(ctx context.Context, p Project, stallID
 		}
 		if err := tx.Get(ctx, &row, `SELECT kind, since_at, found_at FROM release_stalls
 			WHERE id = ? AND resolved_at IS NULL AND woken_at IS NULL AND escalated_at IS NULL`, stallID); store.NotFound(err) {
+			wakeFailed = false
 			return errLeadNotWoken
 		} else if err != nil {
 			return err
 		}
 		if row.Kind != expectedKind || eval.kind != expectedKind {
+			wakeFailed = false
 			return errLeadNotWoken
 		}
 		if eval.kind == releaseStallBlockedOpen {
 			if nowMs < row.FoundAt+delayMs {
+				wakeFailed = false
 				return errLeadNotWoken
 			}
 			eval.sinceAt = row.SinceAt
 		} else if nowMs < eval.sinceAt+delayMs {
+			wakeFailed = false
 			return errLeadNotWoken
 		}
 		var prevWokenAt int64
@@ -716,6 +753,7 @@ func (s *Service) wakeReleaseStallLeader(ctx context.Context, p Project, stallID
 			return err
 		}
 		if n == 0 {
+			wakeFailed = false
 			return errLeadNotWoken
 		}
 		body := formatReleaseStallMessage(eval, canSee)
@@ -734,12 +772,17 @@ func (s *Service) wakeReleaseStallLeader(ctx context.Context, p Project, stallID
 		return tx.Exec(ctx, `UPDATE release_stalls SET job_id = ?, ready_wake_id = ? WHERE id = ?`,
 			optional(jobID), wakeID, stallID)
 	})
+	return wakeFailed && err != nil, err
 }
 
-func (s *Service) escalateReleaseStall(ctx context.Context, stallID, projectID string, nowMs int64) error {
+func (s *Service) escalateReleaseStall(ctx context.Context, stallID, projectID string, nowMs int64, requireUntold bool) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		n, err := q.ExecN(ctx, `UPDATE release_stalls SET escalated_at = ?
-			WHERE id = ? AND resolved_at IS NULL AND escalated_at IS NULL`, nowMs, stallID)
+		query := `UPDATE release_stalls SET escalated_at = ?
+			WHERE id = ? AND resolved_at IS NULL AND escalated_at IS NULL`
+		if requireUntold {
+			query += ` AND woken_at IS NULL`
+		}
+		n, err := q.ExecN(ctx, query, nowMs, stallID)
 		if err != nil || n == 0 {
 			return err
 		}

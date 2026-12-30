@@ -925,3 +925,133 @@ func TestReleaseStallMovedReadyInputAndOpenTagNotice(t *testing.T) {
 		}
 	})
 }
+
+func TestReleaseStallWaitingTalkJobEscalates(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := newReleaseTagFixture(t, e, 30)
+		e.ok(e.RunnerEnd(ctx, f.runner.ra, f.leadJob.ID, RunnerEndInput{Attempt: f.leadJob.Attempt, Outcome: "done"}))
+		base := f.fake.Now()
+		baseMs := base.UnixMilli()
+
+		isDone := e.issue("Done waiting talk", IssueInput{StatusID: ptr(e.p.status("Done"))})
+		isOpen := e.issue("Open waiting talk", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		isBlk := e.issue("Blocker waiting talk", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.LinkIssue(ctx, e.owner, isBlk.ID, "blocks", isOpen.ID))(t)
+		rel := must(e.CreateFilledRelease(ctx, e.owner, e.p.ID, NewReleaseInput{
+			ReleaseInput:       ReleaseInput{Name: ptr("8.0.0")},
+			ReleaseIssuesInput: ReleaseIssuesInput{Add: []string{isDone.ID, isOpen.ID}},
+		}))(t).Release
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id IN (?, ?, ?)`, isDone.ID, isOpen.ID, isBlk.ID)
+
+		// Put the lead's talk job in 'waiting' so leaderReadyNow is true while wakeTeamLeader refuses to wake.
+		var talkID string
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			var err error
+			talkID, err = ensureTalkRow(ctx, q, e.p.ID, f.runner.bot.UserID, baseMs)
+			return err
+		}))
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, talk_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, created_at)
+			VALUES ('j-talk-wait', ?, ?, ?, ?, 'codex', 'gpt-5', 'lead_waiting', 'waiting', 1, '', 'runner_missing', ?)`,
+			f.runner.bot.UserID, talkID, e.p.ID, f.runner.runner.ID, baseMs)
+
+		e.ok(e.SweepReleases(ctx, base))
+		atDue := base.Add(30 * time.Minute)
+		e.ok(e.SweepReleases(ctx, atDue))
+		if msgs := f.stallMessages(); len(msgs) != 0 {
+			t.Fatalf("expected no stall message while talk job is waiting, got %v", msgs)
+		}
+		if _, shown := f.stalledNeedFor(e.owner, rel.ID); shown {
+			t.Fatal("expected waiting-talk stall hidden from Needs you before 2h")
+		}
+
+		e.ok(e.SweepReleases(ctx, atDue.Add(2*time.Hour-time.Minute)))
+		if msgs := f.stallMessages(); len(msgs) != 0 {
+			t.Fatalf("expected no stall message 1m before 2h escalation, got %v", msgs)
+		}
+		if _, shown := f.stalledNeedFor(e.owner, rel.ID); shown {
+			t.Fatal("expected waiting-talk stall still hidden 1m before 2h deadline")
+		}
+
+		e.ok(e.SweepReleases(ctx, atDue.Add(2*time.Hour)))
+		if msgs := f.stallMessages(); len(msgs) != 0 {
+			t.Fatalf("expected still no stall message when talk job cannot be woken, got %v", msgs)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM release_stalls WHERE release_id = ? AND resolved_at IS NULL AND woken_at IS NULL AND escalated_at IS NOT NULL`, rel.ID); n != 1 {
+			t.Fatalf("expected untold escalated stall row after 2h, got %d", n)
+		}
+		if rn, shown := f.stalledNeedFor(e.owner, rel.ID); !shown || !strings.Contains(rn.Detail, isOpen.Key) || !strings.Contains(rn.Detail, isBlk.Key) {
+			t.Fatalf("expected waiting-talk stall in Needs you after 2h, shown=%v rn=%+v", shown, rn)
+		}
+	})
+}
+
+func TestReleaseStallReminderKeepsMovedTagNotice(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := newReleaseTagFixture(t, e, 30)
+		e.ok(e.RunnerEnd(ctx, f.runner.ra, f.leadJob.ID, RunnerEndInput{Attempt: f.leadJob.Attempt, Outcome: "done"}))
+		base := f.fake.Now()
+
+		rel, _ := f.plannedDoneRelease(t, "7.2.0")
+		e.ok(e.SweepReleases(ctx, base))
+		var jReady string
+		e.ok(e.DB.Q().Get(ctx, &jReady, `SELECT job_id FROM release_ready_wakes WHERE release_id = ?`, rel.ID))
+		// Mark the release_ready input delivered so only the undelivered release_tag notice moves into the reminder job.
+		e.sql(`UPDATE agent_job_inputs SET delivered_at = ? WHERE job_id = ? AND kind = ?`, base.Add(10*time.Minute).UnixMilli(), jReady, jobReasonReleaseReady)
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE id = ?`, base.Add(10*time.Minute).UnixMilli(), jReady)
+
+		cancelAt := base.Add(15 * time.Minute).UnixMilli()
+		head := f.repo.BranchHead("main")
+		e.sql(`INSERT INTO release_tags (release_id, project_id, repo_id, tag_name, commit_sha, default_branch, state, requested_by, requested_at, tag_at, ended_at, end_reason, lead_notice, lead_notice_at, updated_at)
+			SELECT ?, ?, id, 'v7.2.0', ?, 'main', 'cancelled', ?, ?, 0, ?, 'new_commit', 'Tag cancelled by new commit', ?, ? FROM git_repos LIMIT 1`,
+			rel.ID, e.p.ID, head, f.runner.bot.UserID, base.UnixMilli(), cancelAt, cancelAt, cancelAt)
+		e.ok(e.deliverReleaseLeadNotice(ctx, rel.ID, cancelAt))
+		var jTag string
+		e.ok(e.DB.Q().Get(ctx, &jTag, `SELECT job_id FROM agent_job_inputs WHERE kind = ? ORDER BY created_at DESC LIMIT 1`, jobReasonReleaseTag))
+		// End the tag notice job without delivering its input.
+		endTag := base.Add(20 * time.Minute)
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE id = ?`, endTag.UnixMilli(), jTag)
+
+		e.ok(e.SweepReleases(ctx, endTag.Add(29*time.Minute)))
+		if msgs := f.stallMessages(); len(msgs) != 0 {
+			t.Fatalf("expected no stall message 29m after tag notice job ended, got %v", msgs)
+		}
+
+		// At 30m after jTag ended, the reminder opens a new talk job and wakeTeamLeaderInput moves the undelivered tag notice into it.
+		atRemind := endTag.Add(30 * time.Minute)
+		e.ok(e.SweepReleases(ctx, atRemind))
+		if msgs := f.stallMessages(); len(msgs) != 1 || !strings.Contains(msgs[0], "7.2.0") {
+			t.Fatalf("expected 1 stall reminder at 30m, got %v", msgs)
+		}
+		var jRemind string
+		e.ok(e.DB.Q().Get(ctx, &jRemind, `SELECT job_id FROM release_stalls WHERE release_id = ? AND resolved_at IS NULL`, rel.ID))
+		if jRemind == jTag {
+			t.Fatalf("expected reminder job != jTag (%s)", jTag)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = ? AND delivered_at IS NULL`, jRemind, jobReasonReleaseTag); n != 1 {
+			t.Fatalf("expected undelivered release_tag notice moved into reminder job %s, got %d", jRemind, n)
+		}
+
+		// Next sweep while reminder job is still open must keep the stall row open.
+		e.ok(e.SweepReleases(ctx, atRemind.Add(5*time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM release_stalls WHERE release_id = ? AND resolved_at IS NULL`, rel.ID); n != 1 {
+			t.Fatalf("expected stall row kept open while reminder job holds moved tag notice, got %d", n)
+		}
+		if _, shown := f.stalledNeedFor(e.owner, rel.ID); shown {
+			t.Fatal("expected stall row hidden from Needs you before 2h")
+		}
+
+		e.ok(e.SweepReleases(ctx, atRemind.Add(2*time.Hour-time.Minute)))
+		if _, shown := f.stalledNeedFor(e.owner, rel.ID); shown {
+			t.Fatal("expected stall row still hidden 1m before 2h deadline")
+		}
+		e.ok(e.SweepReleases(ctx, atRemind.Add(2*time.Hour)))
+		if n := e.count(`SELECT COUNT(*) FROM release_stalls WHERE release_id = ? AND resolved_at IS NULL AND escalated_at IS NOT NULL`, rel.ID); n != 1 {
+			t.Fatalf("expected stall row still open and escalated after 2h, got %d", n)
+		}
+		if rn, shown := f.stalledNeedFor(e.owner, rel.ID); !shown || rn.Detail != "Ready with no tag requested" {
+			t.Fatalf("expected stalled release in Needs you 2h after reminder, shown=%v rn=%+v", shown, rn)
+		}
+	})
+}
