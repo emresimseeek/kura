@@ -68,13 +68,14 @@ func requestOf(ctx context.Context) requestInfo {
 // the caller that the HTTP layer authenticated.
 func Handler(s *service.Service, actor func(context.Context) service.Actor) http.Handler {
 	schemas := sdk.NewSchemaCache()
-	var once [2][2][2]sync.Once
-	var servers [2][2][2]*sdk.Server
+	var once [2][2][2][2]sync.Once
+	var servers [2][2][2][2]*sdk.Server
 	stream := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
 		a := requestOf(r.Context()).actor
-		delIdx, jobIdx, repIdx := 0, 0, 0
+		delIdx, jobIdx, unlinkIdx, repIdx := 0, 0, 0, 0
 		deletable := slices.Contains(a.Scopes, service.ScopeDelete)
 		jobKey := a.JobID != ""
+		unlinkable := deletable || (jobKey && !a.JobOutside && slices.Contains(a.Scopes, service.ScopeWrite))
 		reportsOn := !a.JobOutside && s.ReportsEnabled(r.Context())
 		if deletable {
 			delIdx = 1
@@ -82,11 +83,16 @@ func Handler(s *service.Service, actor func(context.Context) service.Actor) http
 		if jobKey {
 			jobIdx = 1
 		}
+		if unlinkable {
+			unlinkIdx = 1
+		}
 		if reportsOn {
 			repIdx = 1
 		}
-		once[delIdx][jobIdx][repIdx].Do(func() { servers[delIdx][jobIdx][repIdx] = newServer(s, schemas, deletable, jobKey, reportsOn) })
-		return servers[delIdx][jobIdx][repIdx]
+		once[delIdx][jobIdx][unlinkIdx][repIdx].Do(func() {
+			servers[delIdx][jobIdx][unlinkIdx][repIdx] = newServer(s, schemas, deletable, jobKey, unlinkable, reportsOn)
+		})
+		return servers[delIdx][jobIdx][unlinkIdx][repIdx]
 	}, &sdk.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true, PropagateRequestCancellation: true,
 		// A proxy on the same machine passes the public host name on. Rebinding
@@ -179,22 +185,24 @@ func limitBatch(body []byte) error {
 }
 
 type toolset struct {
-	server    *sdk.Server
-	s         *service.Service
-	deletable bool
+	server     *sdk.Server
+	s          *service.Service
+	deletable  bool
+	unlinkable bool
 	// kinds has all tools, also those that the key is not offered.
 	kinds map[string]kind
 	// inputs has the names of the inputs of each tool.
 	inputs map[string]map[string]bool
 }
 
-func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey, reportsOn bool) *sdk.Server {
+func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey, unlinkable, reportsOn bool) *sdk.Server {
 	t := &toolset{
-		server:    sdk.NewServer(&sdk.Implementation{Name: "kura", Version: s.Version}, &sdk.ServerOptions{Instructions: instructions, SchemaCache: schemas}),
-		s:         s,
-		deletable: deletable,
-		kinds:     map[string]kind{},
-		inputs:    map[string]map[string]bool{},
+		server:     sdk.NewServer(&sdk.Implementation{Name: "kura", Version: s.Version}, &sdk.ServerOptions{Instructions: instructions, SchemaCache: schemas}),
+		s:          s,
+		deletable:  deletable,
+		unlinkable: unlinkable,
+		kinds:      map[string]kind{},
+		inputs:     map[string]map[string]bool{},
 	}
 	t.server.AddReceivingMiddleware(oldNames, t.nearInputs, t.recorded, t.waitingQuestions)
 	t.directory()
@@ -235,7 +243,12 @@ const (
 	deletes
 )
 
-func (t *toolset) offers(k kind) bool {
+const toolUnlink = "delete_task_relation"
+
+func (t *toolset) offers(name string, k kind) bool {
+	if name == toolUnlink {
+		return t.unlinkable
+	}
 	return k != deletes || t.deletable
 }
 
@@ -249,7 +262,7 @@ func addSchema[In any](t *toolset, name string, k kind, description string, sche
 	t.kinds[name] = k
 	t.inputs[name] = map[string]bool{}
 	namesOf(reflect.TypeFor[In](), t.inputs[name])
-	if !t.offers(k) {
+	if !t.offers(name, k) {
 		return
 	}
 	hints := &sdk.ToolAnnotations{ReadOnlyHint: k == reads, OpenWorldHint: new(false)}
