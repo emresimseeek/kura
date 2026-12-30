@@ -403,6 +403,21 @@ func (m *Manager) noteWorktreeHead(wtKey, oid string) error {
 	return m.saveWorktreeMeta(wtKey, meta)
 }
 
+// NoteWorktreeBase records the new base commit when a branch without own commits moves forward.
+func (m *Manager) NoteWorktreeBase(wtKey, oid string) error {
+	if !isHexOID(oid) {
+		return nil
+	}
+	unlockWT := m.lockWorktree(wtKey)
+	defer unlockWT()
+	meta, ok, err := m.loadWorktreeMeta(wtKey)
+	if err != nil || !ok || meta.BaseOID == oid {
+		return err
+	}
+	meta.BaseOID = oid
+	return m.saveWorktreeMeta(wtKey, meta)
+}
+
 // worktreeHead returns the commit whose files the copy holds, or "" when it is not known.
 func (m *Manager) worktreeHead(ctx context.Context, repoPath, wtKey string) (string, error) {
 	meta, ok, err := m.loadWorktreeMeta(wtKey)
