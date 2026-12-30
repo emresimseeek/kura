@@ -1241,9 +1241,46 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 	if err != nil {
 		return err
 	}
-	var open int
-	if err := q.Get(ctx, &open, `SELECT COUNT(*) FROM agent_jobs WHERE agent_id = ? AND issue_id = ? AND state IN ('queued', 'running', 'waiting')`, reviewerMain, is.ID); err != nil || open > 0 {
-		return err
+	var openReason string
+	openErr := q.Get(ctx, &openReason, `SELECT reason FROM agent_jobs WHERE agent_id = ? AND issue_id = ? AND state IN ('queued', 'running', 'waiting') LIMIT 1`, reviewerMain, is.ID)
+	if openErr != nil && !store.NotFound(openErr) {
+		return openErr
+	}
+	if openErr == nil {
+		if openReason == jobReasonReview {
+			return clearAgentReviewWake(ctx, q, is.ID)
+		}
+		if oneOf(deref(is.AgentState), agentStopped, agentNeedsApproval) {
+			return nil
+		}
+		authorMain, worked, err := authorOfIssueWork(ctx, q, is, headSHA)
+		if err != nil {
+			return err
+		}
+		if reviewerMain == authorMain || slices.Contains(worked, reviewerMain) {
+			return nil
+		}
+		rounds, err := reviewRoundsSince(ctx, q, is.ID)
+		if err != nil || rounds >= p.AgentsReviewRounds {
+			return err
+		}
+		var reviewer struct {
+			ID         string `db:"id"`
+			Kind       string `db:"kind"`
+			DisabledAt *int64 `db:"disabled_at"`
+		}
+		if err := q.Get(ctx, &reviewer, `SELECT id, kind, disabled_at FROM users WHERE id = ?`, reviewerMain); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if reviewer.Kind != "agent" || reviewer.DisabledAt != nil {
+			return nil
+		}
+		if _, ok, err := s.reviewerCanStart(ctx, q, p, reviewerMain); err != nil || !ok {
+			return err
+		}
+		return s.deferAgentReview(ctx, q, p, is, reviewerMain, openReason, "")
 	}
 	claimed, err := claimReviewEvent(ctx, q, is.ID, repoID, prNumber, headSHA, eventKey, now)
 	if err != nil || !claimed {

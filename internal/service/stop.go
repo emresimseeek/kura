@@ -190,6 +190,9 @@ func (s *Service) stopWorkWithDetail(ctx context.Context, q *store.Q, a Actor, p
 	if err := dropWakes(ctx, q, is.ID); err != nil {
 		return err
 	}
+	if err := clearAgentReviewWake(ctx, q, is.ID); err != nil {
+		return err
+	}
 	// Comments and mentions are reasons to start as well.
 	if err := q.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state = 'pending' AND webhook_id IN (SELECT id FROM webhooks WHERE agent_id IN `+oneAgent+`)
 		AND event_id IN (SELECT id FROM events WHERE issue_id = ?)`, is.AssigneeID, is.ID); err != nil {
