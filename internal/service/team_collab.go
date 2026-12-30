@@ -1513,6 +1513,13 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			if nErr != nil {
 				return nErr
 			}
+			if senderConfined && !open[0].OutsideIssue && (open[0].State == jobRunning || (open[0].State == jobQueued && open[0].HandedAt != nil)) {
+				if note == "" {
+					note = "Queued; delivered when the running job ends because this message carries text from outside."
+				} else {
+					note += " Delivered when the running job ends because this message carries text from outside."
+				}
+			}
 			out.Note = note
 			return nil
 		}

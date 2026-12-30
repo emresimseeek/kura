@@ -4564,23 +4564,6 @@ func narrowOutsideJobProject(internet string, buildEnv map[string]string, buildN
 	return internet, nil, true, nil
 }
 
-// shouldHoldOutsideInputs reports whether a running job must leave outside_job inputs
-// undelivered because it may have been handed the project's full internet and build values.
-func shouldHoldOutsideInputs(ctx context.Context, q *store.Q, j AgentJob) (bool, error) {
-	if !j.OutsideIssue {
-		return true, nil
-	}
-	outsideSource, err := issueFromOutsideSource(ctx, q, *j.IssueID)
-	if err != nil || outsideSource {
-		return false, err
-	}
-	var deliveredOutside bool
-	if err := q.Get(ctx, &deliveredOutside, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NOT NULL AND outside_job)`, j.ID); err != nil {
-		return false, err
-	}
-	return !deliveredOutside, nil
-}
-
 func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *string, holds map[string]bool, runningJob *AgentJob, now int64) (*RunnerJobInputs, error) {
 	var rows []struct {
 		ID              string  `db:"id"`
@@ -4609,23 +4592,12 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 	var issueK string
 	var summary string
 	var summaryLoaded bool
-	var holdOutsideChecked, holdOutside bool
 	for _, r := range rows {
 		if holds[r.ID] {
 			continue
 		}
-		if runningJob != nil && r.OutsideJob && runningJob.IssueID != nil {
-			if !holdOutsideChecked {
-				var err error
-				holdOutside, err = shouldHoldOutsideInputs(ctx, q, *runningJob)
-				if err != nil {
-					return nil, err
-				}
-				holdOutsideChecked = true
-			}
-			if holdOutside {
-				continue
-			}
+		if runningJob != nil && r.OutsideJob && runningJob.IssueID != nil && !runningJob.OutsideIssue {
+			continue
 		}
 		if issueID != nil && issueK == "" {
 			if err := q.Get(ctx, &issueK, `SELECT p.key || '-' || i.number FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, *issueID); store.NotFound(err) {

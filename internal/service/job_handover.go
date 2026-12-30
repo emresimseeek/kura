@@ -415,8 +415,12 @@ func (s *Service) moveReassignedInputs(ctx context.Context, q *store.Q, p Projec
 		return false, err
 	}
 	if anyOutside || anyOutsideJob {
+		// Do not set outside_issue on a target already handed out or running:
+		// undeliveredInputs holds outside_job inputs on !outside_issue jobs so a
+		// job handed the full values never sees them, and the follow-up takes them over.
+		setOutside := anyOutsideJob && target.State != jobRunning && target.HandedAt == nil
 		if err := q.Exec(ctx, `UPDATE agent_jobs SET outside_issue = (outside_issue OR ?), brain_outside = (brain_outside OR ?) WHERE id = ?`,
-			anyOutsideJob, anyOutside || anyOutsideJob, target.ID); err != nil {
+			setOutside, anyOutside || anyOutsideJob, target.ID); err != nil {
 			return false, err
 		}
 	}
