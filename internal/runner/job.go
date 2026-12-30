@@ -325,6 +325,9 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 		st.MinimalEndTried = false
 		st.FinishedAt = 0
 	}
+	if job.NextSeq > st.NextSeq {
+		st.NextSeq = job.NextSeq
+	}
 	if job.Repo != nil {
 		if st.Branch != "" && st.Branch != job.Repo.Branch {
 			st.LastPushedOID = ""

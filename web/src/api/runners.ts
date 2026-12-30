@@ -115,6 +115,27 @@ export function patchJobInCache(queryClient: QueryClient, job: AgentJob) {
   }
 }
 
+const jobStepsPageSize = 200;
+
+async function fetchJobStepsAfter(
+  jobId: string,
+  after: number,
+  signal?: AbortSignal,
+): Promise<JobStep[]> {
+  const collected: JobStep[] = [];
+  let cursor = after;
+  for (;;) {
+    const page = await api.get<JobStep[]>(`/jobs/${jobId}/steps`, { after: cursor }, signal);
+    if (page.length === 0) break;
+    collected.push(...page);
+    if (page.length < jobStepsPageSize) break;
+    const next = maxStepSeq(page);
+    if (next <= cursor) break;
+    cursor = next;
+  }
+  return collected;
+}
+
 /** Fetches only steps newer than what is already cached for the job and merges them in place. */
 export async function fetchNewJobSteps(
   queryClient: QueryClient,
@@ -126,7 +147,7 @@ export async function fetchNewJobSteps(
   if (!existing) return;
   const after = maxStepSeq(existing);
   if (incomingSeq !== undefined && incomingSeq <= after) return;
-  const added = await api.get<JobStep[]>(`/jobs/${jobId}/steps`, { after });
+  const added = await fetchJobStepsAfter(jobId, after);
   if (added.length === 0) return;
   queryClient.setQueryData<JobStep[]>(key, (current) => mergeSteps(current ?? [], added));
 }
@@ -497,7 +518,7 @@ export function jobStepsQuery(jobId: string) {
     queryFn: async ({ client, signal }) => {
       const existing = client.getQueryData<JobStep[]>(keys.jobSteps(jobId)) ?? [];
       const after = maxStepSeq(existing);
-      const added = await api.get<JobStep[]>(`/jobs/${jobId}/steps`, { after }, signal);
+      const added = await fetchJobStepsAfter(jobId, after, signal);
       return mergeSteps(existing, added);
     },
   });
