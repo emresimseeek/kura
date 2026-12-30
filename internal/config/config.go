@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/mailer"
+	"github.com/emresimseeek/kura/internal/outbound"
 )
 
 type OAuthApp struct{ ClientID, ClientSecret string }
@@ -48,7 +49,10 @@ type Config struct {
 	TrustProxy bool
 	// AllowPrivateWebhooks permits webhook URLs on local networks.
 	AllowPrivateWebhooks bool
-	SecretKey            []byte
+	// ImportPrivateHosts lists exact host:port entries allowed for imports on
+	// private networks and plain http. Cloud metadata addresses stay refused.
+	ImportPrivateHosts []string
+	SecretKey          []byte
 	// BackupDir and BackupS3 each receive a backup every night, unless they are
 	// empty. The last BackupKeep of them are kept in each place.
 	BackupDir  string
@@ -89,6 +93,9 @@ func Load() (Config, error) {
 	}
 	if c.AllowPrivateWebhooks, err = flag("KURA_ALLOW_PRIVATE_WEBHOOKS"); err != nil {
 		return c, err
+	}
+	if c.ImportPrivateHosts, err = outbound.ParseHostList(env("KURA_IMPORT_PRIVATE_HOSTS", "")); err != nil {
+		return c, fmt.Errorf("KURA_IMPORT_PRIVATE_HOSTS: %w", err)
 	}
 	for name, app := range map[string]OAuthApp{"GOOGLE": c.Google, "GITHUB": c.GitHub} {
 		if (app.ClientID == "") != (app.ClientSecret == "") {
