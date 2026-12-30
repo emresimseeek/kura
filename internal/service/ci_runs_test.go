@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/github/githubtest"
@@ -585,4 +587,177 @@ func TestRunnerCIRunsScrubAndLongLineTruncation(t *testing.T) {
 			t.Fatalf("expected long-drop truncated=true and res.LogsTruncated=true (got=%v, overall=%v, len=%d):\n%s", gotLong.FailureLogTruncated, res.LogsTruncated, len(gotLong.FailureLog), gotLong.FailureLog)
 		}
 	})
+}
+
+func TestTrimCIRunsOutputPassingJobsBeforeFailedLogsAndTailKept(t *testing.T) {
+	makeFailedRun := func(id int64, failLog string) RunnerCIRun {
+		jobs := make([]RunnerCIRunJob, 40)
+		for ji := range jobs {
+			steps := []RunnerCIRunStep{
+				{Number: 1, Name: "Checkout repository and restore caches for build", Status: "completed", Conclusion: "success", StartedAt: "2026-12-30T10:00:00Z", CompletedAt: "2026-12-30T10:00:05Z"},
+				{Number: 2, Name: "Run verification suite step", Status: "completed", Conclusion: "success", StartedAt: "2026-12-30T10:00:05Z", CompletedAt: "2026-12-30T10:00:30Z"},
+			}
+			conclusion := "success"
+			logText := ""
+			if ji == 0 {
+				conclusion = "failure"
+				logText = failLog
+				steps = append(steps, RunnerCIRunStep{
+					Number: 3, Name: "Assert integration check", Status: "completed", Conclusion: "failure", StartedAt: "2026-12-30T10:00:30Z", CompletedAt: "2026-12-30T10:00:40Z",
+				})
+			}
+			jobs[ji] = RunnerCIRunJob{
+				ID:          id*100 + int64(ji+1),
+				Name:        fmt.Sprintf("check-matrix-job-%02d-linux-amd64", ji),
+				Status:      "completed",
+				Conclusion:  conclusion,
+				RunAttempt:  1,
+				CreatedAt:   "2026-12-30T10:00:00Z",
+				StartedAt:   "2026-12-30T10:00:02Z",
+				CompletedAt: "2026-12-30T10:00:40Z",
+				URL:         fmt.Sprintf("https://github.com/nova-works/app/actions/runs/%d/job/%d", id, id*100+int64(ji+1)),
+				Steps:       steps,
+				StepsTotal:  len(steps),
+				FailureLog:  logText,
+			}
+		}
+		return RunnerCIRun{
+			ID:           id,
+			Name:         fmt.Sprintf("CI-%d", id),
+			WorkflowPath: ".github/workflows/ci.yml",
+			Event:        "pull_request",
+			HeadSHA:      strings.Repeat("a", 40),
+			Status:       "completed",
+			Conclusion:   "failure",
+			Jobs:         jobs,
+			JobsTotal:    len(jobs),
+		}
+	}
+
+	log1 := wrapUntrustedCILog("=== Failed step: TestOne ===\n" + strings.Repeat("log line one detail\n", 390) + "FINAL_MARKER_ONE")
+	log2 := wrapUntrustedCILog("=== Failed step: TestTwo ===\n" + strings.Repeat("log line two detail\n", 390) + "FINAL_MARKER_TWO")
+	out := RunnerCIRunsOutput{
+		Repo:      "nova-works/app",
+		CommitSHA: strings.Repeat("a", 40),
+		Runs: []RunnerCIRun{
+			makeFailedRun(2000, log1),
+			makeFailedRun(1000, log2),
+		},
+		RunsTotal: 2,
+		Notice:    ciRunsNotice,
+	}
+
+	trimCIRunsOutput(&out, nil, maxCIRunsResponseBytes)
+
+	encoded, err := json.Marshal(out)
+	if err != nil || len(encoded) > maxCIRunsResponseBytes {
+		t.Fatalf("expected response <= %d bytes, got %d err=%v", maxCIRunsResponseBytes, len(encoded), err)
+	}
+	if len(out.Runs) != 2 {
+		t.Fatalf("expected both failed runs kept, got %d", len(out.Runs))
+	}
+	keptTotal := len(out.Runs[0].Jobs) + len(out.Runs[1].Jobs)
+	dropped := 80 - keptTotal
+	if dropped <= 0 {
+		t.Fatalf("expected some non-failed jobs dropped, got keptTotal=%d msg=%q", keptTotal, out.Message)
+	}
+	wantCount := fmt.Sprintf("%d non-failed jobs", dropped)
+	if dropped == 1 {
+		wantCount = "1 non-failed job"
+	}
+	if !strings.Contains(out.Message, wantCount) || strings.Contains(out.Message, fmt.Sprintf("%d passing job", dropped)) {
+		t.Fatalf("expected message to include %q and not report them as passing jobs, got %q", wantCount, out.Message)
+	}
+	if out.LogsTruncated {
+		t.Fatalf("expected failure logs untouched while non-failed jobs remained, got msg=%q", out.Message)
+	}
+	for i, want := range []struct {
+		id     int64
+		marker string
+		full   string
+	}{
+		{2000, "FINAL_MARKER_ONE", log1},
+		{1000, "FINAL_MARKER_TWO", log2},
+	} {
+		if len(out.Runs[i].Jobs) == 0 || out.Runs[i].Jobs[0].ID != want.id*100+1 {
+			t.Fatalf("run %d missing failed job: %+v", want.id, out.Runs[i].Jobs)
+		}
+		fj := out.Runs[i].Jobs[0]
+		if len(fj.Steps) != 1 || fj.Steps[0].Conclusion != "failure" {
+			t.Fatalf("run %d should keep its failed step while passing jobs are dropped, got %+v", want.id, fj.Steps)
+		}
+		if fj.FailureLogTruncated || fj.FailureLog != want.full || !strings.Contains(fj.FailureLog, want.marker) {
+			t.Fatalf("run %d failure log changed unexpectedly (trunc=%v)", want.id, fj.FailureLogTruncated)
+		}
+	}
+
+	// When logs still exceed the limit after all passing jobs are removed, keep the tail.
+	bigBody := "HEAD_MARKER_UNIQUE\n" + strings.Repeat("middle line café\n", 2100) + "TAIL_MARKER_UNIQUE"
+	bigLog := wrapUntrustedCILog(bigBody)
+	huge := RunnerCIRunsOutput{
+		Repo:      "nova-works/app",
+		CommitSHA: strings.Repeat("a", 40),
+		Runs:      []RunnerCIRun{makeFailedRun(3000, bigLog)},
+		RunsTotal: 1,
+		Notice:    ciRunsNotice,
+	}
+	trimCIRunsOutput(&huge, nil, maxCIRunsResponseBytes)
+
+	encodedHuge, err := json.Marshal(huge)
+	if err != nil || len(encodedHuge) > maxCIRunsResponseBytes {
+		t.Fatalf("expected huge response <= %d bytes, got %d err=%v", maxCIRunsResponseBytes, len(encodedHuge), err)
+	}
+	if len(huge.Runs) != 1 || len(huge.Runs[0].Jobs) != 1 {
+		t.Fatalf("expected all 39 non-failed jobs dropped before shrinking log, got %d jobs msg=%q", len(huge.Runs[0].Jobs), huge.Message)
+	}
+	if !strings.Contains(huge.Message, "39 non-failed jobs") || strings.Contains(huge.Message, "39 passing job") {
+		t.Fatalf("expected message to report 39 non-failed jobs cut, got %q", huge.Message)
+	}
+	gotLog := huge.Runs[0].Jobs[0].FailureLog
+	if !huge.LogsTruncated || !huge.Runs[0].Jobs[0].FailureLogTruncated || !utf8.ValidString(gotLog) {
+		t.Fatalf("expected valid truncated failure log, trunc=%v valid=%v", huge.LogsTruncated, utf8.ValidString(gotLog))
+	}
+	if strings.Contains(gotLog, "HEAD_MARKER_UNIQUE") || !strings.Contains(gotLog, "TAIL_MARKER_UNIQUE") {
+		t.Fatalf("expected log cut from the front keeping the tail, got len=%d", len(gotLog))
+	}
+	if !strings.Contains(gotLog, "... [cut to fit limit]\n") || !strings.Contains(gotLog, "</untrusted_ci_log_") {
+		t.Fatalf("expected cut prefix and intact untrusted closing marker, got %q", gotLog[:min(len(gotLog), 200)])
+	}
+
+	// Cancelled and in-progress jobs must not be reported as passing jobs.
+	mixedRun := makeFailedRun(4000, bigLog)
+	mixedRun.Status = "in_progress"
+	mixedRun.Conclusion = ""
+	for ji := 1; ji < len(mixedRun.Jobs); ji++ {
+		if ji <= 19 {
+			mixedRun.Jobs[ji].Status = "completed"
+			mixedRun.Jobs[ji].Conclusion = "cancelled"
+		} else {
+			mixedRun.Jobs[ji].Status = "in_progress"
+			mixedRun.Jobs[ji].Conclusion = ""
+			mixedRun.Jobs[ji].CompletedAt = ""
+			mixedRun.Jobs[ji].Steps[1].Status = "in_progress"
+			mixedRun.Jobs[ji].Steps[1].Conclusion = ""
+			mixedRun.Jobs[ji].Steps[1].CompletedAt = ""
+		}
+	}
+	mixed := RunnerCIRunsOutput{
+		Repo:      "nova-works/app",
+		CommitSHA: strings.Repeat("a", 40),
+		Runs:      []RunnerCIRun{mixedRun},
+		RunsTotal: 1,
+		Notice:    ciRunsNotice,
+	}
+	trimCIRunsOutput(&mixed, nil, maxCIRunsResponseBytes)
+
+	encodedMixed, err := json.Marshal(mixed)
+	if err != nil || len(encodedMixed) > maxCIRunsResponseBytes {
+		t.Fatalf("expected mixed response <= %d bytes, got %d err=%v", maxCIRunsResponseBytes, len(encodedMixed), err)
+	}
+	if len(mixed.Runs) != 1 || len(mixed.Runs[0].Jobs) != 1 || mixed.Runs[0].Jobs[0].ID != 4000*100+1 {
+		t.Fatalf("expected all 39 cancelled/in-progress jobs dropped, got %d jobs msg=%q", len(mixed.Runs[0].Jobs), mixed.Message)
+	}
+	if !strings.Contains(mixed.Message, "39 non-failed jobs") || strings.Contains(mixed.Message, "39 passing job") {
+		t.Fatalf("expected cancelled/in-progress jobs reported as 39 non-failed jobs, got %q", mixed.Message)
+	}
 }

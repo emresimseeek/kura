@@ -338,6 +338,11 @@ func (s *Service) queueFollowActionWithID(ctx context.Context, q *store.Q, p Pro
 	if err := q.Get(ctx, &inflightID, `SELECT id FROM runner_git_actions
 		WHERE repo_id = ? AND pr_number = ? AND kind = 'follow' AND state = 'sent' AND expected_head = ? AND target_sha = ? LIMIT 1`,
 		repo.ID, prNumber, expectedHead, targetSHA); err == nil {
+		if reason == "before_merge" {
+			if err := q.Exec(ctx, `UPDATE runner_git_actions SET reason = 'before_merge' WHERE id = ? AND reason <> 'before_merge'`, inflightID); err != nil {
+				return "", false, "", err
+			}
+		}
 		return inflightID, true, "", nil
 	} else if !store.NotFound(err) {
 		return "", false, "", err
@@ -443,6 +448,12 @@ func (s *Service) requeueDeferredGitAction(ctx context.Context, q *store.Q, act 
 	if act.Kind == "follow" && act.TargetBranch == repo.branch() {
 		if p.AgentsFollow == followNever {
 			return false, nil
+		}
+		if act.Reason == "before_merge" {
+			activePR, active, err := s.activeBeforeMergePull(ctx, q, act.RepoID, act.TargetBranch, nil, s.clock().UnixMilli())
+			if err != nil || (active && activePR != act.PRNumber) {
+				return false, err
+			}
 		}
 		queued, _, err := s.queueFollowActionWithReason(ctx, q, p, is, repo, act.PRNumber, act.Branch, act.TargetBranch, act.ExpectedHead, act.TargetSHA, *act.AgentID, act.Reason, immediate)
 		return queued, err
@@ -943,25 +954,36 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 			return nil
 
 		case "conflict":
-			if act.AgentID == nil || *act.AgentID == "" {
-				return nil
-			}
-			files := make([]string, 0, min(len(in.ConflictFiles), 40))
-			for _, f := range in.ConflictFiles {
-				cf, _ := line("File", cutRunes(f, 200), 0, 200)
-				if cf != "" {
-					files = append(files, cf)
+			if act.AgentID != nil && *act.AgentID != "" {
+				files := make([]string, 0, min(len(in.ConflictFiles), 40))
+				for _, f := range in.ConflictFiles {
+					cf, _ := line("File", cutRunes(f, 200), 0, 200)
+					if cf != "" {
+						files = append(files, cf)
+					}
+					if len(files) == 40 {
+						break
+					}
 				}
-				if len(files) == 40 {
-					break
+				msg := fmt.Sprintf("Merging %s into %s produced conflicts", act.TargetBranch, act.Branch)
+				if len(files) > 0 {
+					msg += " in: " + strings.Join(files, ", ")
+				}
+				msg += ". Resolve the conflicts carefully without losing the other changes."
+				if err := s.wakeAgentForPRIssue(ctx, q, p, is, act.RepoID, act.PRNumber, firstNonEmpty(headOID, act.ExpectedHead), act.Branch, *act.AgentID, "conflict", firstNonEmpty(targetOID, act.TargetSHA), msg, true); err != nil {
+					return err
 				}
 			}
-			msg := fmt.Sprintf("Merging %s into %s produced conflicts", act.TargetBranch, act.Branch)
-			if len(files) > 0 {
-				msg += " in: " + strings.Join(files, ", ")
+			if act.Reason == "before_merge" {
+				return s.askGitRepo(ctx, q, act.RepoID, false)
 			}
-			msg += ". Resolve the conflicts carefully without losing the other changes."
-			return s.wakeAgentForPRIssue(ctx, q, p, is, act.RepoID, act.PRNumber, firstNonEmpty(headOID, act.ExpectedHead), act.Branch, *act.AgentID, "conflict", firstNonEmpty(targetOID, act.TargetSHA), msg, true)
+			return nil
+
+		case "failed", "remote_moved", "missing":
+			if act.Reason == "before_merge" {
+				return s.askGitRepo(ctx, q, act.RepoID, false)
+			}
+			return nil
 
 		case "deferred":
 			var hasActiveJob bool
@@ -972,6 +994,8 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 			if !hasActiveJob {
 				requeueAct := act
 				requeueAfter = &requeueAct
+			} else if act.Reason == "before_merge" {
+				return s.askGitRepo(ctx, q, act.RepoID, false)
 			}
 			return nil
 		}
@@ -994,8 +1018,14 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 			if err := q.Lock(ctx, "issues", requeueAfter.IssueID); err != nil {
 				return err
 			}
-			_, err := s.requeueDeferredGitAction(ctx, q, *requeueAfter, false)
-			return err
+			queued, err := s.requeueDeferredGitAction(ctx, q, *requeueAfter, false)
+			if err != nil {
+				return err
+			}
+			if !queued && requeueAfter.Reason == "before_merge" {
+				return s.askGitRepo(ctx, q, requeueAfter.RepoID, false)
+			}
+			return nil
 		}); rErr != nil {
 			s.Log.Warn("requeuing deferred git action failed", "action", actionID, "err", rErr)
 		}

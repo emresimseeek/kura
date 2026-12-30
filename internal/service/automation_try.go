@@ -49,7 +49,7 @@ func (s *Service) TryAutomation(ctx context.Context, a Actor, projectID, ruleID 
 		}
 		r = stored
 	} else if in.Trigger == nil || in.Actions == nil {
-		return out, invalid("A trial needs the ID of a rule, or trigger and actions")
+		return out, invalid("A trial needs the ID of an automation, or trigger and actions")
 	}
 	scopes, err := s.readRule(ctx, q, a, acc.Project, &r, in)
 	if err != nil {
@@ -130,7 +130,7 @@ func (s *Service) pastSignals(ctx context.Context, q *store.Q, a Actor, r automa
 		return s.foundNow(ctx, q, a, r, now.UnixMilli(), "i.resolved_at IS NULL AND i.due_date >= ? AND i.due_date < ?",
 			[]any{now.In(location(zone)).AddDate(0, 0, -ruleTrialDays).Format(time.DateOnly), dayIn(now, zone)})
 	case onPullFailed:
-		out.Note = "The history does not keep when checks of a pull request became red, so this cannot be counted. The rule itself is fine"
+		out.Note = "The history does not keep when checks of a pull request became red, so this cannot be counted. The automation itself is fine"
 		return nil, nil
 	case onPullMerged:
 		var rows []struct {

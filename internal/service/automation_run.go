@@ -193,7 +193,7 @@ func (s *Service) ruleActor(ctx context.Context, q *store.Q, r automationRow, ru
 	return a, acc, stop, err
 }
 
-const ruleOffEarly = "The rule was switched off before it began"
+const ruleOffEarly = "The automation was switched off before it began"
 
 // dropRuns ends the runs of a rule that wait. The caller has locked the rule.
 func (s *Service) dropRuns(ctx context.Context, q *store.Q, ruleID, reason string) error {
@@ -454,7 +454,7 @@ func (s *Service) act(ctx context.Context, q *store.Q, r automationRow, run auto
 	return ruleOutcome{state: "done", steps: w.steps}, nil
 }
 
-var errTooManyStarts = fail(429, "limit_reached", fmt.Sprintf("The rule started an agent %d times within a day, which is the most", ruleAgentsPerDay))
+var errTooManyStarts = fail(429, "limit_reached", fmt.Sprintf("The automation started an agent %d times within a day, which is the most", ruleAgentsPerDay))
 
 // ruleWork is a run at work.
 type ruleWork struct {
@@ -631,7 +631,7 @@ func (w *ruleWork) link(ctx context.Context, act AutomationAction) (AutomationSt
 		return AutomationStep{}, err
 	}
 	if other.ProjectID != is.ProjectID {
-		return AutomationStep{}, invalid("A rule links issues of its own project only")
+		return AutomationStep{}, invalid("An automation links issues of its own project only")
 	}
 	_, err = w.s.link(ctx, w.q, w.a, is, acc, act.Kind, other.ID)
 	if e := (*Error)(nil); errors.As(err, &e) && e.Code == "exists" {
