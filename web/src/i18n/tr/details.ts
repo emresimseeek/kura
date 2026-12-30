@@ -100,6 +100,8 @@ export const details: Record<string, string> = {
   "Unknown field type": "Tanınmayan alan türü",
   "Select a runner agent": "Bir runner agent seç",
   "Unknown field {x}": "Tanınmayan alan: {x}",
+  "Unknown field {x}. Use field:ID or field:NAME, or one of {y}":
+    "Tanınmayan alan: {x}. field:ID ya da field:NAME veya şunlardan birini kullan: {y}",
   "Unknown first day of the week": "Haftanın ilk günü tanınmıyor",
   "Unknown kind of address": "Tanınmayan adres türü",
   "Unknown kind of link": "Tanınmayan bağlantı türü",

@@ -534,3 +534,53 @@ func TestAutomationsSideBySide(t *testing.T) {
 		}
 	})
 }
+
+func TestAutomationRefusalsKeepCaseAndFieldHint(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		field := must(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: ptr("Story Points"), Type: ptr("number")}))(t)
+		e.agent(e.owner, "Helper")
+		checkInvalid := func(in AutomationInput, want ...string) {
+			t.Helper()
+			in.Name = ptr("Check")
+			_, err := e.CreateAutomation(ctx, e.owner, e.p.ID, in)
+			e.refused(err, "invalid")
+			msg := err.Error()
+			for _, part := range want {
+				if !strings.Contains(msg, part) {
+					t.Errorf("got %q, want %q", msg, part)
+				}
+			}
+		}
+		comment := does(AutomationAction{Do: doComment, Text: "x"})
+		checkInvalid(AutomationInput{Trigger: &AutomationTrigger{On: onIssueChanged, Field: "bogus"}, Actions: comment},
+			"field:ID", "field:NAME")
+		checkInvalid(AutomationInput{Trigger: &AutomationTrigger{On: onIssueChanged, Field: "field:Nope"}, Actions: comment},
+			"There are: Story Points")
+		checkInvalid(AutomationInput{Trigger: &AutomationTrigger{On: onIssueChanged, Field: "status_id", To: []string{"Nonexistent"}}, Actions: comment},
+			"There are: Backlog, Done, In Progress, In Review, Todo")
+		_, err := e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name:    ptr("Bad person"),
+			Trigger: &AutomationTrigger{On: onIssueChanged, Field: "assignee_id", To: []string{"Nobody"}},
+			Actions: comment,
+		})
+		e.refused(err, "invalid")
+		wantAgent := "Helper · " + e.owner.Name
+		if msg := err.Error(); !strings.Contains(msg, wantAgent) || strings.Contains(msg, ", helper") {
+			t.Errorf("person refusal = %q, want %q without lowercased duplicate", msg, wantAgent)
+		}
+		byName := must(e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name:    ptr("By custom name"),
+			Trigger: &AutomationTrigger{On: onIssueChanged, Field: "field:story points"},
+			Actions: comment,
+		}))(t)
+		byID := must(e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name:    ptr("By custom ID"),
+			Trigger: &AutomationTrigger{On: onIssueChanged, Field: "field:" + field.ID},
+			Actions: comment,
+		}))(t)
+		if byName.Trigger.Field != "field:"+field.ID || byID.Trigger.Field != "field:"+field.ID {
+			t.Errorf("fields resolved to %q and %q, want field:%s", byName.Trigger.Field, byID.Trigger.Field, field.ID)
+		}
+	})
+}

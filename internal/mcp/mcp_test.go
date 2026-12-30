@@ -1243,3 +1243,68 @@ func TestStopAgentJobTool(t *testing.T) {
 		}
 	})
 }
+
+func TestAutomationsGuidanceAndRefusals(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		text, ok := c.call("list_automations", map[string]any{"project": "NOVA"})
+		if !ok {
+			t.Fatalf("list_automations failed: %s", text)
+		}
+		var content []struct {
+			Text string `json:"text"`
+		}
+		must(0, json.Unmarshal([]byte(text), &content))(t)
+		var listed struct {
+			How string `json:"how"`
+		}
+		must(0, json.Unmarshal([]byte(content[0].Text), &listed))(t)
+		for _, want := range []string{
+			"revision?",
+			"field:ID|NAME",
+			"blocks|blocked_by|relates|duplicates|duplicated_by",
+			"status_id", "category", "type_id", "priority", "label_id", "assignee_id",
+			"reporter_id", "sprint_id", "release_id", "parent_id", "blocked", "ready",
+			"standard", "agent_state", "due_date", "start_date", "due_from", "due_to",
+			"q", "field.<id>",
+		} {
+			if !strings.Contains(listed.How, want) {
+				t.Errorf("list_automations how missing %q: %s", want, listed.How)
+			}
+		}
+
+		refused := func(args map[string]any, want ...string) {
+			t.Helper()
+			got, ok := c.call("save_automation", args)
+			if ok {
+				t.Fatalf("save_automation(%v) succeeded: %s", args, got)
+			}
+			for _, part := range want {
+				if !strings.Contains(got, part) {
+					t.Errorf("save_automation(%v) = %s, want %q", args, got, part)
+				}
+			}
+		}
+		refused(map[string]any{"project": "NOVA", "try": true, "rule": map[string]any{}}, "invalid:", "list_automations")
+		refused(map[string]any{"project": "NOVA", "rule": map[string]any{"name": "Empty rule"}}, "invalid:", "list_automations")
+		refused(map[string]any{"project": "NOVA", "rule": map[string]any{
+			"name": "Empty set", "trigger": map[string]any{"on": "issue.created"}, "actions": []any{map[string]any{"do": "set"}},
+		}}, "invalid:", "list_automations")
+		refused(map[string]any{"project": "NOVA", "rule": map[string]any{
+			"name": "Bad field", "trigger": map[string]any{"on": "issue.changed", "field": "bogus"}, "actions": []any{map[string]any{"do": "comment", "text": "x"}},
+		}}, "invalid:", "field:ID", "field:NAME", "list_automations")
+		refused(map[string]any{"project": "NOVA", "rule": map[string]any{
+			"name": "Bad status", "trigger": map[string]any{"on": "issue.changed", "field": "status_id", "to": []any{"Nonexistent"}}, "actions": []any{map[string]any{"do": "comment", "text": "x"}},
+		}}, "invalid:", "In Progress", "Todo")
+
+		if got, ok := c.call("save_automation", map[string]any{"project": "NOVA", "rule": map[string]any{
+			"name": "Existing", "trigger": map[string]any{"on": "issue.created"}, "actions": []any{map[string]any{"do": "comment", "text": "hi"}},
+		}}); !ok {
+			t.Fatalf("create rule failed: %s", got)
+		}
+		got, ok := c.call("save_automation", map[string]any{"project": "NOVA", "automation": "Existing", "rule": map[string]any{"name": "Stale rename", "revision": 99}})
+		if ok || !strings.Contains(got, "stale:") || !strings.Contains(got, "list_automations") || strings.Contains(got, "new text") {
+			t.Errorf("stale refusal = (ok=%v) %s", ok, got)
+		}
+	})
+}
