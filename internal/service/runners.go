@@ -5085,6 +5085,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := s.followUpJob(ctx, q, ra, j, now); err != nil {
 				return err
 			}
+			if j.IssueID != nil && j.AgentID != nil && j.TalkID == nil {
+				if err := s.tryOwedReview(ctx, q, *j.IssueID, *j.AgentID); err != nil {
+					return err
+				}
+			}
 			if err := s.restoreWaitingIfHolding(ctx, q, j); err != nil {
 				return err
 			}
@@ -5204,6 +5209,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 					return err
 				}
 			}
+			if j.IssueID != nil && j.AgentID != nil && j.TalkID == nil {
+				if err := s.tryOwedReview(ctx, q, *j.IssueID, *j.AgentID); err != nil {
+					return err
+				}
+			}
 		case "stopped":
 			detail = firstNonEmpty(detail, "Stopped")
 			branchMerged := false
@@ -5255,6 +5265,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			}
 			if j.TalkID != nil {
 				if err := s.saveTalkJobAnswer(ctx, q, j, in.Attempt, jobStopped, detail, now); err != nil {
+					return err
+				}
+			}
+			if j.IssueID != nil && j.AgentID != nil && j.TalkID == nil {
+				if err := s.tryOwedReview(ctx, q, *j.IssueID, *j.AgentID); err != nil {
 					return err
 				}
 			}
@@ -6670,6 +6685,20 @@ func (s *Service) endJobRowKeep(ctx context.Context, q *store.Q, a Actor, j Agen
 		if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled, jobWaiting) {
 			if err := s.wakeProjectAtOnceJobs(ctx, q, j.ProjectID); err != nil {
 				return err
+			}
+		}
+		if oneOf(state, jobDone, jobFailed, jobStopped, jobCanceled) && j.AgentID != nil && j.TalkID == nil {
+			issueID, agentID := *j.IssueID, *j.AgentID
+			var owed bool
+			if err := q.Get(ctx, &owed, `SELECT EXISTS (SELECT 1 FROM agent_review_wakes WHERE issue_id = ? AND reviewer_id = ?)`, issueID, agentID); err != nil {
+				return err
+			}
+			if owed {
+				if err := q.BeforeCommit(func() error {
+					return s.tryOwedReview(ctx, q, issueID, agentID)
+				}); err != nil {
+					return err
+				}
 			}
 		}
 	}

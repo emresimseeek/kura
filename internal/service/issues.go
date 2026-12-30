@@ -2434,6 +2434,11 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		}
 		if fromSt, err := loadStatus(ctx, q, p.ID, before.StatusID); err == nil {
 			if toSt, err := loadStatus(ctx, q, p.ID, is.StatusID); err == nil {
+				if isReviewStatus(fromSt) && !isReviewStatus(toSt) {
+					if err := clearAgentReviewWake(ctx, q, is.ID); err != nil {
+						return err
+					}
+				}
 				if toSt.Category == "backlog" && fromSt.Category != "backlog" {
 					if err := s.notifyRunningJobsOfIssue(ctx, q, a, is.ID, inputKindIssueBacklog, 0); err != nil {
 						return err
@@ -3328,6 +3333,9 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 // the state.
 func (s *Service) agentWorked(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
 	if is.ResolvedAt != nil {
+		if err := clearAgentReviewWake(ctx, q, is.ID); err != nil {
+			return err
+		}
 		if err := s.setAgentState(ctx, q, a, is, ""); err != nil {
 			return err
 		}
