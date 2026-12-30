@@ -802,9 +802,10 @@ it("opens folded If on deleted custom field errors from the server", async () =>
 
   // Fold If manually, then save -> deleted custom field error re-opens If.
   await userEvent.click(screen.getByRole("button", { name: /If.*1 active/ }));
-  expect(screen.queryByText("field.f1: old")).not.toBeInTheDocument();
+  expect(screen.queryByText("field.f1")).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
-  expect(await screen.findByText("field.f1: old")).toBeInTheDocument();
+  const restored = await screen.findByText("field.f1");
+  expect(restored.closest("li")).toHaveTextContent("field.f1: old");
 });
 
 it("opens folded start_agent actions inline when two agents would start", async () => {
