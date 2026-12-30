@@ -1010,9 +1010,6 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		if err != nil {
 			return err
 		}
-		if a.JobID != "" && !in.onlyIdleHold() {
-			return errForbidden
-		}
 		var holdAgentOwner string
 		var holdIsAgent bool
 		if in.onlyIdleHold() {

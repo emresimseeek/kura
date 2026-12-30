@@ -104,6 +104,14 @@ func TestLeadTeamIdleStallRebuilt(t *testing.T) {
 		if len(msgs) != 1 {
 			t.Fatalf("expected 1 lead_team_idle message at 30m, got %d", len(msgs))
 		}
+		var idleJobID string
+		e.ok(e.DB.Q().Get(ctx, &idleJobID, `SELECT job_id FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadTeamIdle))
+		var idleJob AgentJob
+		e.ok(e.DB.Q().Get(ctx, &idleJob, jobSelect+`WHERE j.id = ?`, idleJobID))
+		idleJob.fill(f.now.UnixMilli())
+		if !strings.Contains(idleJob.TalkTitle, "Working agents idle") {
+			t.Fatalf("expected talk_title for lead_team_idle job, got %q", idleJob.TalkTitle)
+		}
 		msg := msgs[0]
 		for _, want := range []string{
 			"Coder-1", "Coder-2",
@@ -281,29 +289,37 @@ func TestLeadTeamIdleHoldAndBlockerChange(t *testing.T) {
 			return a
 		}
 
-		// Mint job key for coder1 (owned by workspace owner, so canManage, yet NOT top team lead).
+		// Give coder1 and f.bot project lead role so both truly have canManage.
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, coder1.UserID, "lead"))(t)
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, f.bot.UserID, "lead"))(t)
+
+		// Mint job key for coder1 (canManage, yet NOT top team lead).
 		e.sql(`INSERT INTO agent_jobs (id, agent_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, started_at)
 			VALUES ('job-coder-key', ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?, ?)`,
 			coder1.UserID, e.p.ID, f.runner.ID, base.UnixMilli(), base.UnixMilli())
 		coderKey := mintJobActor("job-coder-key", coder1.UserID, false)
 		e.refused(skip(e.UpdateProject(ctx, coderKey, e.p.ID, holdIn)), "forbidden")
+		e.refused(skip(e.UpdateProject(ctx, coderKey, e.p.ID, ProjectInput{
+			Description:  ptr("Nope"),
+			TeamIdleHold: holdIn.TeamIdleHold,
+		})), "forbidden")
 		e.sql(`DELETE FROM agent_jobs WHERE id = 'job-coder-key'`)
 
-		// Lead job key sets hold; combining with Name is still refused for job key (no manage rights for other fields).
+		// Lead job key with manage rights keeps its existing rights (e.g. changing description) and can set hold.
 		e.sql(`INSERT INTO agent_jobs (id, agent_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, started_at)
 			VALUES ('job-lead-key', ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?, ?)`,
 			f.bot.UserID, e.p.ID, f.runner.ID, base.UnixMilli(), base.UnixMilli())
 		leadKey := mintJobActor("job-lead-key", f.bot.UserID, false)
-		e.refused(skip(e.UpdateProject(ctx, leadKey, e.p.ID, ProjectInput{
-			Name:         ptr("Nope"),
-			TeamIdleHold: holdIn.TeamIdleHold,
-		})), "forbidden")
+		updated := must(e.UpdateProject(ctx, leadKey, e.p.ID, ProjectInput{Description: ptr("Updated by lead job")}))(t)
+		if updated.Description != "Updated by lead job" {
+			t.Fatalf("expected description updated by manager lead job key, got %q", updated.Description)
+		}
 		must(e.UpdateProject(ctx, leadKey, e.p.ID, holdIn))(t)
 		outsideLeadKey := mintJobActor("job-lead-key", f.bot.UserID, true)
 		e.refused(skip(e.UpdateProject(ctx, outsideLeadKey, e.p.ID, holdIn)), "outside_scope")
 		e.sql(`DELETE FROM agent_jobs WHERE id = 'job-lead-key'`)
 
-		// A member-owned top team lead (only canWrite) can also set and clear team_idle_hold from a job.
+		// A member-owned top team lead (only canWrite) can set and clear team_idle_hold alone, not other fields.
 		memberLead := e.runnerAgent(e.owner, "MemberLead")
 		e.sql(`UPDATE users SET owner_id = ? WHERE id = ?`, member.UserID, memberLead.UserID)
 		must(e.CreateTeamNode(ctx, member, e.p.ID, TeamNodeInput{
@@ -313,6 +329,11 @@ func TestLeadTeamIdleHoldAndBlockerChange(t *testing.T) {
 			VALUES ('job-mlead-key', ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?, ?)`,
 			memberLead.UserID, e.p.ID, f.runner.ID, base.UnixMilli(), base.UnixMilli())
 		mLeadKey := mintJobActor("job-mlead-key", memberLead.UserID, false)
+		e.refused(skip(e.UpdateProject(ctx, mLeadKey, e.p.ID, ProjectInput{
+			Name:         ptr("Nope"),
+			TeamIdleHold: holdIn.TeamIdleHold,
+		})), "forbidden")
+		e.refused(skip(e.UpdateProject(ctx, mLeadKey, e.p.ID, ProjectInput{Description: ptr("Nope")})), "forbidden")
 		must(e.UpdateProject(ctx, mLeadKey, e.p.ID, holdIn))(t)
 		must(e.UpdateProject(ctx, mLeadKey, e.p.ID, ProjectInput{TeamIdleHold: &TeamIdleHoldInput{}}))(t)
 		e.sql(`DELETE FROM agent_jobs WHERE id = 'job-mlead-key'`)
@@ -320,6 +341,7 @@ func TestLeadTeamIdleHoldAndBlockerChange(t *testing.T) {
 		// Setup stall: blockerA holds queued issue.
 		blockerA := e.issue("Blocker A", IssueInput{})
 		blockerB := e.issue("Blocker B", IssueInput{})
+		blockerC := e.issue("Blocker C", IssueInput{})
 		waiting := e.issue("Waiting", IssueInput{AssigneeID: &coder1.UserID})
 		must(e.LinkIssue(ctx, e.owner, blockerA.ID, "blocks", waiting.ID))(t)
 		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, waiting.ID)
@@ -359,6 +381,42 @@ func TestLeadTeamIdleHoldAndBlockerChange(t *testing.T) {
 		if len(msgs) != 2 || !strings.Contains(msgs[1], blockerB.Key) {
 			t.Fatalf("expected 2nd message for different blocker %s, got %d msgs: %v", blockerB.Key, len(msgs), msgs)
 		}
+
+		// Removing blockerB during cooldown (leaving only unassigned planned work) clears top blocker on Needs you
+		// while preserving last_blocker_id for cooldown comparisons.
+		e.sql(`DELETE FROM issue_links WHERE source_id = ? AND target_id = ?`, blockerB.ID, waiting.ID)
+		e.sql(`DELETE FROM agent_jobs WHERE id = 'job-w'`)
+		advance(8*time.Hour + 5*time.Minute)
+		needs := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t)
+		idx := slices.IndexFunc(needs.Agents, func(an AgentNeed) bool { return an.Kind == "team_idle" })
+		if idx < 0 {
+			t.Fatalf("expected team_idle in NeedsYou at 8h05m, got %+v", needs.Agents)
+		}
+		if needs.Agents[idx].IssueID != "" || needs.Agents[idx].IssueKey != "" {
+			t.Fatalf("expected empty issue_id/issue_key when blocker vanished during cooldown, got %+v", needs.Agents[idx])
+		}
+		var lastBlockerID string
+		e.ok(e.DB.Q().Get(ctx, &lastBlockerID, `SELECT last_blocker_id FROM lead_team_idle_state WHERE project_id = ? AND team_of = ?`, e.p.ID, e.owner.UserID))
+		if lastBlockerID != blockerB.ID {
+			t.Fatalf("expected last_blocker_id kept as %s, got %s", blockerB.ID, lastBlockerID)
+		}
+
+		// When the lead is paused and a new blockerC appears, Needs you reports blockerC while last_blocker_id stays blockerB.
+		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, f.now.UnixMilli(), f.bot.UserID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+			VALUES ('job-w2', ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, '', ?)`,
+			coder1.UserID, waiting.ID, e.p.ID, f.runner.ID, f.now.UnixMilli())
+		must(e.LinkIssue(ctx, e.owner, blockerC.ID, "blocks", waiting.ID))(t)
+		advance(8*time.Hour + 10*time.Minute)
+		needs = must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t)
+		idx = slices.IndexFunc(needs.Agents, func(an AgentNeed) bool { return an.Kind == "team_idle" })
+		if idx < 0 || needs.Agents[idx].IssueID != blockerC.ID || needs.Agents[idx].IssueKey != blockerC.Key || !strings.Contains(needs.Agents[idx].Reason, blockerC.Key) {
+			t.Fatalf("expected NeedsYou to report current blocker %s, got %+v", blockerC.Key, needs.Agents)
+		}
+		e.ok(e.DB.Q().Get(ctx, &lastBlockerID, `SELECT last_blocker_id FROM lead_team_idle_state WHERE project_id = ? AND team_of = ?`, e.p.ID, e.owner.UserID))
+		if lastBlockerID != blockerB.ID {
+			t.Fatalf("expected last_blocker_id kept as %s after unwoken blocker change, got %s", blockerB.ID, lastBlockerID)
+		}
 	})
 }
 
@@ -370,13 +428,20 @@ func TestLeadTeamIdleUnwokenLeadEscalates(t *testing.T) {
 		// Pause the lead so it cannot be woken.
 		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, base.UnixMilli(), f.bot.UserID)
 
-		e.issue("Planned unassigned", IssueInput{})
+		blockerA := e.issue("Unwoken blocker A", IssueInput{})
+		blockerB := e.issue("Unwoken blocker B", IssueInput{})
+		waiting := e.issue("Waiting", IssueInput{AssigneeID: &coder1.UserID})
+		must(e.LinkIssue(ctx, e.owner, blockerA.ID, "blocks", waiting.ID))(t)
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, waiting.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+			VALUES ('job-uw', ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, '', ?)`,
+			coder1.UserID, waiting.ID, e.p.ID, f.runner.ID, base.UnixMilli())
+
 		advance := func(d time.Duration) {
 			f.now = base.Add(d)
 			e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, f.now.UnixMilli(), f.runner.ID)
 			e.ok(e.SweepLeadWatch(ctx, f.now))
 		}
-		_ = coder1
 		advance(0)
 		advance(30 * time.Minute)
 		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadTeamIdle); n != 0 {
@@ -387,8 +452,180 @@ func TestLeadTeamIdleUnwokenLeadEscalates(t *testing.T) {
 			t.Fatalf("expected no NeedsYou before 2h since episode_at, got %+v", needs.Agents)
 		}
 		advance(2*time.Hour + 30*time.Minute)
+		needs := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t)
+		if !slices.ContainsFunc(needs.Agents, func(an AgentNeed) bool {
+			return an.Kind == "team_idle" && an.IssueID == blockerA.ID && an.IssueKey == blockerA.Key && strings.Contains(an.Reason, blockerA.Key)
+		}) {
+			t.Fatalf("expected unwoken paused lead stall to escalate to NeedsYou with %s at 2h30m, got %+v", blockerA.Key, needs.Agents)
+		}
+
+		// Blocker change while lead remains paused updates issue_id/issue_key in NeedsYou.
+		e.sql(`DELETE FROM issue_links WHERE source_id = ? AND target_id = ?`, blockerA.ID, waiting.ID)
+		must(e.LinkIssue(ctx, e.owner, blockerB.ID, "blocks", waiting.ID))(t)
+		advance(2*time.Hour + 35*time.Minute)
+		needs = must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t)
+		if !slices.ContainsFunc(needs.Agents, func(an AgentNeed) bool {
+			return an.Kind == "team_idle" && an.IssueID == blockerB.ID && an.IssueKey == blockerB.Key && strings.Contains(an.Reason, blockerB.Key)
+		}) {
+			t.Fatalf("expected NeedsYou to update to blocker %s while lead paused, got %+v", blockerB.Key, needs.Agents)
+		}
+	})
+}
+
+func TestLeadTeamIdleCooldownAndHoldEscalation(t *testing.T) {
+	t.Run("work_ran_briefly", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f, _, coder1, coder2 := setupTeamIdleFixture(t, e)
+			base := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
+			e.issue("Planned unassigned", IssueInput{})
+			workIs1 := e.issue("Short task 1", IssueInput{AssigneeID: &coder1.UserID})
+			workIs2 := e.issue("Short task 2", IssueInput{AssigneeID: &coder2.UserID})
+			e.sql(`DELETE FROM agent_jobs WHERE issue_id IN (?, ?)`, workIs1.ID, workIs2.ID)
+
+			advance := func(d time.Duration) {
+				f.now = base.Add(d)
+				e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, f.now.UnixMilli(), f.runner.ID)
+				e.ok(e.SweepLeadWatch(ctx, f.now))
+			}
+
+			advance(0)
+			advance(30 * time.Minute)
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadTeamIdle); n != 1 {
+				t.Fatalf("expected 1 message at 0:30, got %d", n)
+			}
+
+			// Both coders run briefly from 0:40 to 1:00, clearing episode_at/woken_at while keeping last_woken_at.
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, started_at)
+				VALUES ('job-c1', ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?, ?),
+				       ('job-c2', ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?, ?)`,
+				coder1.UserID, workIs1.ID, e.p.ID, f.runner.ID, base.Add(40*time.Minute).UnixMilli(), base.Add(40*time.Minute).UnixMilli(),
+				coder2.UserID, workIs2.ID, e.p.ID, f.runner.ID, base.Add(40*time.Minute).UnixMilli(), base.Add(40*time.Minute).UnixMilli())
+			advance(45 * time.Minute)
+			e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE id IN ('job-c1', 'job-c2')`, base.Add(60*time.Minute).UnixMilli())
+
+			// New stall starts at 1:30 inside the 4h cooldown (last_woken_at = 0:30).
+			advance(60 * time.Minute)
+			advance(90 * time.Minute)
+			advance(3*time.Hour + 30*time.Minute)
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadTeamIdle); n != 1 {
+				t.Fatalf("expected still 1 message during cooldown at 3:30, got %d", n)
+			}
+			if needs := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t); slices.ContainsFunc(needs.Agents, func(an AgentNeed) bool { return an.Kind == "team_idle" }) {
+				t.Fatalf("expected no NeedsYou before lead is told about new stall, got %+v", needs.Agents)
+			}
+
+			// At 4:30 cooldown ends -> 2nd message goes out; NeedsYou waits 2 more hours (6:30).
+			advance(4*time.Hour + 30*time.Minute)
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadTeamIdle); n != 2 {
+				t.Fatalf("expected 2nd message when cooldown ends at 4:30, got %d", n)
+			}
+			advance(6*time.Hour + 29*time.Minute)
+			if needs := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t); slices.ContainsFunc(needs.Agents, func(an AgentNeed) bool { return an.Kind == "team_idle" }) {
+				t.Fatalf("expected no NeedsYou at 6:29, got %+v", needs.Agents)
+			}
+			advance(6*time.Hour + 30*time.Minute)
+			if needs := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t); !slices.ContainsFunc(needs.Agents, func(an AgentNeed) bool { return an.Kind == "team_idle" }) {
+				t.Fatalf("expected NeedsYou at 6:30 (2h after 2nd message), got %+v", needs.Agents)
+			}
+		})
+	})
+
+	t.Run("short_hold", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f, _, _, _ := setupTeamIdleFixture(t, e)
+			base := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
+			e.issue("Planned unassigned", IssueInput{})
+
+			advance := func(d time.Duration) {
+				f.now = base.Add(d)
+				e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, f.now.UnixMilli(), f.runner.ID)
+				e.ok(e.SweepLeadWatch(ctx, f.now))
+			}
+
+			advance(0)
+			advance(30 * time.Minute)
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadTeamIdle); n != 1 {
+				t.Fatalf("expected 1 message at 0:30, got %d", n)
+			}
+
+			// Set a short hold from 0:45 until 1:15 (ends well inside the 4h cooldown).
+			f.now = base.Add(45 * time.Minute)
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+				TeamIdleHold: &TeamIdleHoldInput{
+					Reason: "Short pause",
+					Until:  base.Add(75 * time.Minute).Format(time.RFC3339),
+				},
+			}))(t)
+
+			// Hold expires at 1:15; at 3:15 (2h later) still in cooldown -> no message and no NeedsYou.
+			advance(75 * time.Minute)
+			advance(3*time.Hour + 15*time.Minute)
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadTeamIdle); n != 1 {
+				t.Fatalf("expected still 1 message during cooldown after short hold, got %d", n)
+			}
+			if needs := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t); slices.ContainsFunc(needs.Agents, func(an AgentNeed) bool { return an.Kind == "team_idle" }) {
+				t.Fatalf("expected no NeedsYou before lead is told after short hold, got %+v", needs.Agents)
+			}
+
+			// At 4:30 cooldown ends -> 2nd message sent; NeedsYou appears at 6:30.
+			advance(4*time.Hour + 30*time.Minute)
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadTeamIdle); n != 2 {
+				t.Fatalf("expected 2nd message at 4:30, got %d", n)
+			}
+			advance(6*time.Hour + 29*time.Minute)
+			if needs := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t); slices.ContainsFunc(needs.Agents, func(an AgentNeed) bool { return an.Kind == "team_idle" }) {
+				t.Fatalf("expected no NeedsYou at 6:29, got %+v", needs.Agents)
+			}
+			advance(6*time.Hour + 30*time.Minute)
+			if needs := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t); !slices.ContainsFunc(needs.Agents, func(an AgentNeed) bool { return an.Kind == "team_idle" }) {
+				t.Fatalf("expected NeedsYou at 6:30, got %+v", needs.Agents)
+			}
+		})
+	})
+}
+
+func TestLeadTeamIdlePartialWorkRestartsEscalation(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f, _, coder1, _ := setupTeamIdleFixture(t, e)
+		base := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
+		e.issue("Planned unassigned", IssueInput{})
+		workIs := e.issue("Picked up task", IssueInput{AssigneeID: &coder1.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, workIs.ID)
+
+		advance := func(d time.Duration) {
+			f.now = base.Add(d)
+			e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, f.now.UnixMilli(), f.runner.ID)
+			e.ok(e.SweepLeadWatch(ctx, f.now))
+		}
+
+		advance(0)
+		advance(30 * time.Minute)
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadTeamIdle); n != 1 {
+			t.Fatalf("expected 1 message at 0:30, got %d", n)
+		}
+
+		// Lead reacts: coder1 starts a job at 1:00 while coder2 stays idle.
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, started_at)
+			VALUES ('job-partial', ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, '', ?, ?)`,
+			coder1.UserID, workIs.ID, e.p.ID, f.runner.ID, base.Add(time.Hour).UnixMilli(), base.Add(time.Hour).UnixMilli())
+
+		// 2h after message (2:30) and 2:59 must NOT escalate because coder1 started at 1:00.
+		advance(2*time.Hour + 30*time.Minute)
+		if needs := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t); slices.ContainsFunc(needs.Agents, func(an AgentNeed) bool { return an.Kind == "team_idle" }) {
+			t.Fatalf("expected no NeedsYou at 2:30 after coder1 started at 1:00, got %+v", needs.Agents)
+		}
+		advance(2*time.Hour + 59*time.Minute)
+		if needs := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t); slices.ContainsFunc(needs.Agents, func(an AgentNeed) bool { return an.Kind == "team_idle" }) {
+			t.Fatalf("expected no NeedsYou at 2:59, got %+v", needs.Agents)
+		}
+
+		// 2h after coder1 started (3:00) escalates to NeedsYou.
+		advance(3 * time.Hour)
 		if needs := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t); !slices.ContainsFunc(needs.Agents, func(an AgentNeed) bool { return an.Kind == "team_idle" }) {
-			t.Fatalf("expected unwoken paused lead stall to escalate to NeedsYou at 2h30m, got %+v", needs.Agents)
+			t.Fatalf("expected NeedsYou at 3:00 (2h after coder1 started), got %+v", needs.Agents)
 		}
 	})
 }

@@ -39,6 +39,8 @@ type teamIdleStateRow struct {
 	LastWokenAt    *int64  `db:"last_woken_at"`
 	LastBlockerID  *string `db:"last_blocker_id"`
 	LastBlockerKey string  `db:"last_blocker_key"`
+	TopBlockerID   *string `db:"top_blocker_id"`
+	TopBlockerKey  string  `db:"top_blocker_key"`
 	JobID          *string `db:"job_id"`
 	InputID        *string `db:"input_id"`
 	EscalatedAt    *int64  `db:"escalated_at"`
@@ -51,7 +53,7 @@ type teamIdleStateRow struct {
 }
 
 const teamIdleStateSelect = `SELECT project_id, team_of, leader_agent_id, episode_at, woken_at, last_woken_at,
-	last_blocker_id, last_blocker_key, job_id, input_id, escalated_at, summary,
+	last_blocker_id, last_blocker_key, top_blocker_id, top_blocker_key, job_id, input_id, escalated_at, summary,
 	hold_reason, hold_until, hold_by, hold_at, updated_at
 	FROM lead_team_idle_state `
 
@@ -229,6 +231,8 @@ func (s *Service) applyTeamIdleHold(ctx context.Context, q *store.Q, a Actor, pr
 				leader_agent_id = excluded.leader_agent_id,
 				episode_at = NULL,
 				woken_at = NULL,
+				top_blocker_id = NULL,
+				top_blocker_key = '',
 				escalated_at = NULL,
 				job_id = NULL,
 				input_id = NULL,
@@ -251,7 +255,7 @@ func (s *Service) sweepLeadTeamIdle(ctx context.Context, now time.Time) error {
 	q := s.DB.Q()
 	// Clear open episodes and idle timers for projects that left scope (archived, agents off, or lead watch off).
 	if err := q.Exec(ctx, `UPDATE lead_team_idle_state
-		SET episode_at = NULL, woken_at = NULL, escalated_at = NULL, job_id = NULL, input_id = NULL, summary = '', updated_at = ?
+		SET episode_at = NULL, woken_at = NULL, top_blocker_id = NULL, top_blocker_key = '', escalated_at = NULL, job_id = NULL, input_id = NULL, summary = '', updated_at = ?
 		WHERE (episode_at IS NOT NULL OR woken_at IS NOT NULL OR escalated_at IS NOT NULL)
 			AND project_id IN (
 				SELECT p.id FROM projects p
@@ -276,7 +280,7 @@ func (s *Service) sweepLeadTeamIdle(ctx context.Context, now time.Time) error {
 	}
 	// Clean state for teams whose root node or children were removed.
 	if err := q.Exec(ctx, `UPDATE lead_team_idle_state
-		SET episode_at = NULL, woken_at = NULL, escalated_at = NULL, job_id = NULL, input_id = NULL, summary = '', updated_at = ?
+		SET episode_at = NULL, woken_at = NULL, top_blocker_id = NULL, top_blocker_key = '', escalated_at = NULL, job_id = NULL, input_id = NULL, summary = '', updated_at = ?
 		WHERE (episode_at IS NOT NULL OR woken_at IS NOT NULL OR escalated_at IS NOT NULL)
 			AND NOT EXISTS (
 				SELECT 1 FROM team_nodes n
@@ -374,6 +378,7 @@ func (s *Service) checkTeamIdle(ctx context.Context, projectID, teamOf, leaderAg
 	delayMs := leadTeamIdleDelay.Milliseconds()
 	seenAgent := make(map[string]bool, len(nodes))
 	readyMemberIDs := make([]string, 0, len(nodes))
+	workingAgentIDs := make([]string, 0, len(nodes))
 	var idleRows []teamStatusRow
 	keepTimer := make(map[string]bool, len(nodes))
 
@@ -384,6 +389,9 @@ func (s *Service) checkTeamIdle(ctx context.Context, projectID, teamOf, leaderAg
 		}
 		seenAgent[ch.AgentID] = true
 		ch.fill(nowMs)
+		if ch.EffectiveDuty == dutyWorks {
+			workingAgentIDs = append(workingAgentIDs, ch.AgentID)
+		}
 		setup, _, ready, err := readyTeamChildSetup(ctx, q, p, ch, nowMs)
 		if err != nil {
 			return err
@@ -439,7 +447,7 @@ func (s *Service) checkTeamIdle(ctx context.Context, projectID, teamOf, leaderAg
 
 	clearEpisode := func() error {
 		return q.Exec(ctx, `UPDATE lead_team_idle_state
-			SET episode_at = NULL, woken_at = NULL, escalated_at = NULL, job_id = NULL, input_id = NULL, summary = '', updated_at = ?
+			SET episode_at = NULL, woken_at = NULL, top_blocker_id = NULL, top_blocker_key = '', escalated_at = NULL, job_id = NULL, input_id = NULL, summary = '', updated_at = ?
 			WHERE project_id = ? AND team_of = ? AND (episode_at IS NOT NULL OR woken_at IS NOT NULL OR escalated_at IS NOT NULL)`,
 			nowMs, projectID, teamOf)
 	}
@@ -474,7 +482,7 @@ func (s *Service) checkTeamIdle(ctx context.Context, projectID, teamOf, leaderAg
 		}
 		if !liveP.AgentsRun || liveP.ArchivedAt != nil {
 			return tx.Exec(ctx, `UPDATE lead_team_idle_state
-				SET episode_at = NULL, woken_at = NULL, escalated_at = NULL, job_id = NULL, input_id = NULL, summary = '', updated_at = ?
+				SET episode_at = NULL, woken_at = NULL, top_blocker_id = NULL, top_blocker_key = '', escalated_at = NULL, job_id = NULL, input_id = NULL, summary = '', updated_at = ?
 				WHERE project_id = ? AND team_of = ? AND (episode_at IS NOT NULL OR woken_at IS NOT NULL OR escalated_at IS NOT NULL)`,
 				nowMs, projectID, teamOf)
 		}
@@ -526,8 +534,8 @@ func (s *Service) checkTeamIdle(ctx context.Context, projectID, teamOf, leaderAg
 					}
 					return tx.Exec(ctx, `INSERT INTO lead_team_idle_state (
 							project_id, team_of, leader_agent_id, episode_at, woken_at, last_woken_at,
-							last_blocker_id, last_blocker_key, job_id, input_id, escalated_at, summary, updated_at
-						) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+							last_blocker_id, last_blocker_key, top_blocker_id, top_blocker_key, job_id, input_id, escalated_at, summary, updated_at
+						) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 						ON CONFLICT (project_id, team_of) DO UPDATE SET
 							leader_agent_id = excluded.leader_agent_id,
 							episode_at = excluded.episode_at,
@@ -535,41 +543,65 @@ func (s *Service) checkTeamIdle(ctx context.Context, projectID, teamOf, leaderAg
 							last_woken_at = excluded.last_woken_at,
 							last_blocker_id = excluded.last_blocker_id,
 							last_blocker_key = excluded.last_blocker_key,
+							top_blocker_id = excluded.top_blocker_id,
+							top_blocker_key = excluded.top_blocker_key,
 							job_id = excluded.job_id,
 							input_id = excluded.input_id,
 							escalated_at = excluded.escalated_at,
 							summary = excluded.summary,
 							updated_at = excluded.updated_at`,
 						liveP.ID, teamOf, leaderAgentID, newEp, nowMs, nowMs,
-						optional(top.ID), top.Key, optional(jobID), optional(inputID), newEsc, summary, nowMs)
+						optional(top.ID), top.Key, optional(top.ID), top.Key, optional(jobID), optional(inputID), newEsc, summary, nowMs)
 				}
 			}
 		}
 
-		// Lead was either in cooldown or could not be woken; preserve episode tracking and escalate after 2 hours.
+		// Lead was either in cooldown or could not be woken; preserve episode tracking.
+		// Count from episode_at only when the lead cannot be woken; otherwise wait 2 hours
+		// after a message for this stall (restarted whenever a working team agent starts a job).
 		episodeAt := nowMs
 		if hasCur && cur.EpisodeAt != nil {
 			episodeAt = *cur.EpisodeAt
 		}
-		refAt := episodeAt
+		var refAt *int64
 		if hasCur && cur.WokenAt != nil {
-			refAt = *cur.WokenAt
+			w := *cur.WokenAt
+			refAt = &w
+		} else if !cooldownActive {
+			ep := episodeAt
+			refAt = &ep
+		}
+		if refAt != nil && len(workingAgentIDs) > 0 {
+			var wf filter
+			wf.add("project_id = ?", liveP.ID)
+			wf.in("agent_id", workingAgentIDs)
+			wf.add("started_at IS NOT NULL AND started_at <= ?", nowMs)
+			var latestStarted *int64
+			if err := tx.Get(ctx, &latestStarted, `SELECT MAX(started_at) FROM agent_jobs WHERE `+wf.String(), wf.args...); err != nil {
+				return err
+			}
+			if latestStarted != nil && *latestStarted > *refAt {
+				sAt := *latestStarted
+				refAt = &sAt
+			}
 		}
 		escalatedAt := cur.EscalatedAt
-		if escalatedAt == nil && nowMs >= refAt+leadStuckTimeout.Milliseconds() {
+		if escalatedAt == nil && refAt != nil && nowMs >= *refAt+leadStuckTimeout.Milliseconds() {
 			esc := nowMs
 			escalatedAt = &esc
 		}
 		return tx.Exec(ctx, `INSERT INTO lead_team_idle_state (
-				project_id, team_of, leader_agent_id, episode_at, escalated_at, summary, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?)
+				project_id, team_of, leader_agent_id, episode_at, top_blocker_id, top_blocker_key, escalated_at, summary, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (project_id, team_of) DO UPDATE SET
 				leader_agent_id = excluded.leader_agent_id,
 				episode_at = COALESCE(lead_team_idle_state.episode_at, excluded.episode_at),
+				top_blocker_id = excluded.top_blocker_id,
+				top_blocker_key = excluded.top_blocker_key,
 				escalated_at = COALESCE(lead_team_idle_state.escalated_at, excluded.escalated_at),
 				summary = excluded.summary,
 				updated_at = excluded.updated_at`,
-			liveP.ID, teamOf, leaderAgentID, episodeAt, escalatedAt, summary, nowMs)
+			liveP.ID, teamOf, leaderAgentID, episodeAt, optional(top.ID), top.Key, escalatedAt, summary, nowMs)
 	})
 }
 
@@ -1101,17 +1133,17 @@ func teamIdleNeeds(ctx context.Context, q *store.Q, a Actor, visible []string, o
 	f.add("(("+levelSQL+" = ?) OR (s.team_of = ? AND "+levelSQL+" > 1))", int(canManage), a.UserID)
 
 	var rows []struct {
-		ProjectID      string  `db:"project_id"`
-		ProjectKey     string  `db:"project_key"`
-		TeamOf         string  `db:"team_of"`
-		LeaderAgentID  string  `db:"leader_agent_id"`
-		LastBlockerID  *string `db:"last_blocker_id"`
-		LastBlockerKey string  `db:"last_blocker_key"`
-		Summary        string  `db:"summary"`
-		EscalatedAt    int64   `db:"escalated_at"`
+		ProjectID     string  `db:"project_id"`
+		ProjectKey    string  `db:"project_key"`
+		TeamOf        string  `db:"team_of"`
+		LeaderAgentID string  `db:"leader_agent_id"`
+		TopBlockerID  *string `db:"top_blocker_id"`
+		TopBlockerKey string  `db:"top_blocker_key"`
+		Summary       string  `db:"summary"`
+		EscalatedAt   int64   `db:"escalated_at"`
 	}
 	if err := q.Select(ctx, &rows, `SELECT s.project_id, p.key AS project_key, s.team_of, s.leader_agent_id,
-			s.last_blocker_id, s.last_blocker_key, s.summary, s.escalated_at
+			s.top_blocker_id, s.top_blocker_key, s.summary, s.escalated_at
 		FROM lead_team_idle_state s
 		JOIN projects p ON p.id = s.project_id `+projectJoins+`
 		LEFT JOIN project_lead_watch plw ON plw.project_id = p.id
@@ -1125,8 +1157,8 @@ func teamIdleNeeds(ctx context.Context, q *store.Q, a Actor, visible []string, o
 			ID:        r.ProjectID + ":" + r.TeamOf,
 			ProjectID: r.ProjectID,
 			AgentID:   r.LeaderAgentID,
-			IssueID:   deref(r.LastBlockerID),
-			IssueKey:  r.LastBlockerKey,
+			IssueID:   deref(r.TopBlockerID),
+			IssueKey:  r.TopBlockerKey,
 			Title:     r.ProjectKey,
 			Reason:    r.Summary,
 			NextStep:  "Remove order blockers, plan backlog work, or set team_idle_hold",

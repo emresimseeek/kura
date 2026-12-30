@@ -18,6 +18,8 @@ CREATE TABLE lead_team_idle_state (
   last_woken_at BIGINT,
   last_blocker_id TEXT,
   last_blocker_key TEXT NOT NULL DEFAULT '',
+  top_blocker_id TEXT,
+  top_blocker_key TEXT NOT NULL DEFAULT '',
   job_id TEXT REFERENCES agent_jobs (id) ON DELETE SET NULL,
   input_id TEXT,
   escalated_at BIGINT,
