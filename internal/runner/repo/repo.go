@@ -630,46 +630,62 @@ func (m *Manager) Prepare(ctx context.Context, req PrepareRequest) (PrepareResul
 			if defOID, ok, err := m.revParseCommit(ctx, repoPath, defaultRef); err == nil && ok && localOID != defOID {
 				if anc, err := m.isAncestor(ctx, repoPath, localOID, defOID); err == nil && anc {
 					res.FastForwardDefault = true
+				} else if err == nil && !req.ReadOnly && hasLocal && existingMeta.RemoteOID == "" && existingMeta.BaseOID != "" && localOID == existingMeta.BaseOID {
+					// Clean copy still at its recorded base with no remote (e.g. stacked blocker was squash-merged):
+					// move it to the new start instead of carrying the old base's commits forward.
+					if clean, cErr := m.worktreeCleanLocked(ctx, repoPath, wtKey, wtPath, localOID); cErr == nil && clean {
+						if err := removeTreeNoFollow(workRoot, wtKey); err != nil {
+							return res, err
+						}
+						if _, _, err := m.gitRun(ctx, gitOpts{gitDir: repoPath, emptyHome: m.emptyHome}, "update-ref", localBranchRef, defOID, localOID); err != nil {
+							return res, err
+						}
+						localOID = defOID
+						res.BaseOID = defOID
+						wtExists = false
+					}
 				}
 			}
 		}
-		writtenDefOID := m.refreshWorktreeDefaultRef(ctx, repoPath, wtKey, req.DefaultBranch, res.DefaultOID, prevDefaultOID)
-		writtenTargetOID := ""
-		if res.TargetBranch != "" && res.TargetBranch != req.DefaultBranch && res.TargetBranch != req.Branch {
-			prevTargetOID := writtenDefOID
-			if existingMeta.TargetBranch == res.TargetBranch && existingMeta.TargetOID != "" {
-				prevTargetOID = existingMeta.TargetOID
+		if wtExists {
+			writtenDefOID := m.refreshWorktreeDefaultRef(ctx, repoPath, wtKey, req.DefaultBranch, res.DefaultOID, prevDefaultOID)
+			writtenTargetOID := ""
+			if res.TargetBranch != "" && res.TargetBranch != req.DefaultBranch && res.TargetBranch != req.Branch {
+				prevTargetOID := writtenDefOID
+				if existingMeta.TargetBranch == res.TargetBranch && existingMeta.TargetOID != "" {
+					prevTargetOID = existingMeta.TargetOID
+				}
+				writtenTargetOID = m.refreshWorktreeDefaultRef(ctx, repoPath, wtKey, res.TargetBranch, res.TargetOID, prevTargetOID)
 			}
-			writtenTargetOID = m.refreshWorktreeDefaultRef(ctx, repoPath, wtKey, res.TargetBranch, res.TargetOID, prevTargetOID)
-		}
-		existingMeta.IssueKey = req.IssueKey
-		existingMeta.FormerKeys = slices.Clone(req.FormerKeys)
-		existingMeta.RepoID = repoID
-		existingMeta.RepoName = req.RepoName
-		existingMeta.DefaultBranch = req.DefaultBranch
-		if writtenDefOID != "" {
-			existingMeta.DefaultOID = writtenDefOID
-		}
-		if res.TargetBranch != "" && res.TargetBranch != req.DefaultBranch && res.TargetBranch != req.Branch {
-			existingMeta.TargetBranch = res.TargetBranch
-			if writtenTargetOID != "" {
-				existingMeta.TargetOID = writtenTargetOID
+			existingMeta.IssueKey = req.IssueKey
+			existingMeta.FormerKeys = slices.Clone(req.FormerKeys)
+			existingMeta.RepoID = repoID
+			existingMeta.RepoName = req.RepoName
+			existingMeta.DefaultBranch = req.DefaultBranch
+			if writtenDefOID != "" {
+				existingMeta.DefaultOID = writtenDefOID
 			}
-		} else {
-			existingMeta.TargetBranch = ""
-			existingMeta.TargetOID = ""
+			if res.TargetBranch != "" && res.TargetBranch != req.DefaultBranch && res.TargetBranch != req.Branch {
+				existingMeta.TargetBranch = res.TargetBranch
+				if writtenTargetOID != "" {
+					existingMeta.TargetOID = writtenTargetOID
+				}
+			} else {
+				existingMeta.TargetBranch = ""
+				existingMeta.TargetOID = ""
+			}
+			if existingMeta.BaseOID == "" {
+				existingMeta.BaseOID = res.BaseOID
+			}
+			if remoteOID != "" {
+				existingMeta.RemoteOID = remoteOID
+			}
+			if err := m.saveWorktreeMeta(wtKey, existingMeta); err != nil {
+				return res, err
+			}
+			res.Reused = true
+			return res, nil
 		}
-		if existingMeta.BaseOID == "" {
-			existingMeta.BaseOID = res.BaseOID
-		}
-		if remoteOID != "" {
-			existingMeta.RemoteOID = remoteOID
-		}
-		if err := m.saveWorktreeMeta(wtKey, existingMeta); err != nil {
-			return res, err
-		}
-		res.Reused = true
-		return res, nil
 	}
 
 	cloneTipOID := localOID
@@ -3390,6 +3406,41 @@ func (m *Manager) CheckUnpushed(ctx context.Context, repoName, issueKey, branch,
 // CheckUnpushedAt inspects work/<worktreeKey> accepting former project keys.
 func (m *Manager) CheckUnpushedAt(ctx context.Context, repoName, issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID string, formerKeys []string) (bool, string, error) {
 	return m.CheckUnpushedFor(ctx, repoName, "", issueKey, worktreeKey, branch, defaultBranch, baseOID, remoteOID, formerKeys)
+}
+
+func (m *Manager) worktreeCleanLocked(ctx context.Context, repoPath, wtKey, wtPath, headOID string) (bool, error) {
+	wtRoot, err := m.openWorktreeRoot(wtKey)
+	if err != nil {
+		return false, err
+	}
+	_ = wtRoot.Close()
+	headTree, err := m.revParseTree(ctx, repoPath, headOID)
+	if err != nil {
+		return false, err
+	}
+	idxFile, err := m.newTempIndex()
+	if err != nil {
+		return false, err
+	}
+	defer os.Remove(idxFile)
+	baseOpts := gitOpts{
+		gitDir:    repoPath,
+		workTree:  wtPath,
+		indexFile: idxFile,
+		dir:       wtPath,
+		emptyHome: m.emptyHome,
+	}
+	if _, _, err := m.gitRun(ctx, baseOpts, "read-tree", headOID); err != nil {
+		return false, err
+	}
+	if _, _, err := m.gitRun(ctx, baseOpts, "add", "--all", "--", "."); err != nil {
+		return false, err
+	}
+	treeOut, _, err := m.gitRun(ctx, baseOpts, "write-tree")
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(treeOut) == headTree, nil
 }
 
 // CheckUnpushedFor inspects work/<worktreeKey> accepting neutral or key-based issue branches.

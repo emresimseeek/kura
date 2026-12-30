@@ -1,8 +1,12 @@
 package github
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -131,6 +135,97 @@ func failure(status int, h http.Header, message string, now time.Time) *Error {
 		e.Kind = Down
 	}
 	return e
+}
+
+var (
+	errorURLRe    = regexp.MustCompile(`(?i)\b(?:https?|file|git|ssh)://[^\s"'<>()]*[^\s"'<>().,;:]`)
+	errorTokenRe  = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b`)
+	errorBearerRe = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}`)
+)
+
+type apiErrorItem struct {
+	Resource string `json:"resource"`
+	Field    string `json:"field"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+}
+
+func failureMessage(message string, rawErrors json.RawMessage, token string) string {
+	var details []string
+	add := func(s string) {
+		s = strings.Join(strings.Fields(s), " ")
+		if s == "" || len(details) >= 3 || slices.Contains(details, s) {
+			return
+		}
+		details = append(details, s)
+	}
+	if len(rawErrors) > 0 {
+		var items []apiErrorItem
+		if json.Unmarshal(rawErrors, &items) == nil {
+			for _, it := range items {
+				if msg := strings.TrimSpace(it.Message); msg != "" {
+					add(msg)
+					continue
+				}
+				target := strings.TrimSpace(it.Resource)
+				if field := strings.TrimSpace(it.Field); field != "" {
+					if target != "" {
+						target += "." + field
+					} else {
+						target = field
+					}
+				}
+				code := strings.TrimSpace(it.Code)
+				switch {
+				case target != "" && code != "":
+					add(target + " " + code)
+				case target != "":
+					add(target)
+				default:
+					add(code)
+				}
+			}
+		} else {
+			var texts []string
+			if json.Unmarshal(rawErrors, &texts) == nil {
+				for _, s := range texts {
+					add(s)
+				}
+			}
+		}
+	}
+	out := strings.Join(strings.Fields(message), " ")
+	if len(details) > 0 {
+		lowerOut := strings.ToLower(out)
+		var extra []string
+		for _, d := range details {
+			if out == "" || !strings.Contains(lowerOut, strings.ToLower(d)) {
+				extra = append(extra, d)
+			}
+		}
+		if len(extra) > 0 {
+			joined := strings.Join(extra, "; ")
+			if out == "" {
+				out = joined
+			} else {
+				out += ": " + joined
+			}
+		}
+	}
+	return scrubErrorText(out, token)
+}
+
+func scrubErrorText(s, token string) string {
+	if token != "" {
+		s = strings.ReplaceAll(s, token, "[redacted]")
+		if esc := url.QueryEscape(token); esc != token {
+			s = strings.ReplaceAll(s, esc, "[redacted]")
+		}
+	}
+	s = errorURLRe.ReplaceAllString(s, "[url]")
+	s = errorTokenRe.ReplaceAllString(s, "[redacted]")
+	s = errorBearerRe.ReplaceAllString(s, "Bearer [redacted]")
+	return s
 }
 
 // short keeps a message on one line and of a readable length.
