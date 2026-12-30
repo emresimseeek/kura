@@ -22,6 +22,10 @@ interface SettingsPageProps {
   fill?: boolean | "beside";
   /** What lies between the settings and this page, usually links. */
   crumbs?: { id: string; node: ReactNode }[];
+  /** Narrow, the last crumb takes the place of the title, which the content starts with. */
+  back?: boolean;
+  /** Renders children directly inside main, for screens that manage their own ScrollArea or SplitPage. */
+  raw?: boolean;
   /** For a page below another one whose name is not known yet. */
   unplaced?: boolean;
   children: ReactNode;
@@ -35,6 +39,8 @@ export function SettingsPage({
   howTo,
   fill,
   crumbs = [],
+  back = false,
+  raw = false,
   unplaced,
   children,
 }: SettingsPageProps) {
@@ -52,6 +58,7 @@ export function SettingsPage({
       <TopBar
         title={title}
         inProject={false}
+        back={back}
         unplaced={unplaced || (loading && slug !== undefined && !place)}
         crumbs={[
           { id: "settings", node: t("common.nav.settings") },
@@ -61,20 +68,24 @@ export function SettingsPage({
         howTo={howTo}
         actions={actions}
       />
-      <ScrollArea>
-        <Column
-          className={cn(
-            fill === true && "flex flex-col [@container(min-height:24rem)]:h-[100cqh]",
-            fill === "beside" &&
-              "flex flex-col [@container(min-height:32rem)_and_(min-width:36rem)]:h-[100cqh]",
-          )}
-        >
-          {description && (
-            <div className="shrink-0 text-muted-foreground empty:hidden">{description}</div>
-          )}
-          {children}
-        </Column>
-      </ScrollArea>
+      {raw ? (
+        children
+      ) : (
+        <ScrollArea>
+          <Column
+            className={cn(
+              fill === true && "flex flex-col [@container(min-height:24rem)]:h-[100cqh]",
+              fill === "beside" &&
+                "flex flex-col [@container(min-height:32rem)_and_(min-width:36rem)]:h-[100cqh]",
+            )}
+          >
+            {description && (
+              <div className="shrink-0 text-muted-foreground empty:hidden">{description}</div>
+            )}
+            {children}
+          </Column>
+        </ScrollArea>
+      )}
     </>
   );
 }

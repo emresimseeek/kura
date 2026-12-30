@@ -473,6 +473,26 @@ function actionText(action: AutomationAction, lookup: AutomationLookup): string 
   }
 }
 
+/** Formats a stored trigger/condition value using human names from lookup when known. */
+export function summarizeValue(field: string, raw: string, lookup: AutomationLookup): string {
+  return valueLabel(field, raw, lookup);
+}
+
+/** Turns a trigger into a short readable phrase. */
+export function summarizeTrigger(
+  trigger: AutomationTrigger,
+  lookup: AutomationLookup = {},
+): string {
+  const text = triggerText(trigger, lookup);
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** Turns one automation action into a short readable phrase. */
+export function summarizeAction(action: AutomationAction, lookup: AutomationLookup = {}): string {
+  const text = actionText(action, lookup);
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 /** Turns an automation rule into one short readable sentence. */
 export function summarizeAutomation(
   rule: Pick<Automation, "trigger" | "condition" | "actions">,

@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { AlertTriangle, History, Pencil, Plus, Trash2, Zap } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -13,15 +14,14 @@ import { IconButton } from "@/components/icon-button";
 import { Actions } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t, translateDetail } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { personName } from "@/lib/person";
-import { AutomationRuleForm } from "../automations/rule-form";
 import { RunsDialog } from "../automations/runs-dialog";
 import { summarizeAutomation } from "../automations/summary";
-import { Modal } from "../components/form";
 import { Loaded, Rows } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 import { RowsSkeleton } from "../skeletons";
@@ -40,7 +40,6 @@ export default function ProjectAutomationsRoute() {
   const members = useMembers(workspace.id).data;
   const findUser = useFindUser(workspace.id);
 
-  const [editing, setEditing] = useState<Automation | "new" | null>(null);
   const [runsOf, setRunsOf] = useState<Automation | null>(null);
   const [removing, setRemoving] = useState<Automation | null>(null);
 
@@ -79,9 +78,14 @@ export default function ProjectAutomationsRoute() {
       description={canWrite ? undefined : t("settings.automations.readOnly")}
       actions={
         !locked ? (
-          <Button size="sm" onClick={() => setEditing("new")}>
-            <Plus aria-hidden="true" className="bar-icon" />
-            {t("settings.automations.add")}
+          <Button size="sm" asChild>
+            <Link
+              to="/settings/w/$slug/p/$projectKey/automations/new"
+              params={{ slug: workspace.slug, projectKey: project.key }}
+            >
+              <Plus aria-hidden="true" className="bar-icon" />
+              {t("settings.automations.add")}
+            </Link>
           </Button>
         ) : undefined
       }
@@ -96,8 +100,13 @@ export default function ProjectAutomationsRoute() {
               title: t("settings.automations.empty"),
               description: t("settings.automations.emptyHint"),
               action: !locked ? (
-                <Button variant="outline" onClick={() => setEditing("new")}>
-                  {t("settings.automations.add")}
+                <Button variant="outline" asChild>
+                  <Link
+                    to="/settings/w/$slug/p/$projectKey/automations/new"
+                    params={{ slug: workspace.slug, projectKey: project.key }}
+                  >
+                    {t("settings.automations.add")}
+                  </Link>
                 </Button>
               ) : undefined,
             }}
@@ -119,12 +128,23 @@ export default function ProjectAutomationsRoute() {
                       when: formatDateTime(rule.next_run_at),
                     })
                   : t("settings.automations.neverRun");
+              const ruleParams = {
+                slug: workspace.slug,
+                projectKey: project.key,
+                automationId: rule.id,
+              };
 
               return (
                 <div className="flex min-w-0 flex-1 flex-wrap items-start gap-x-3 gap-y-2 py-2 sm:flex-nowrap sm:items-center">
                   <div className="grid min-w-0 flex-1 gap-0.5">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span className="min-w-0 truncate font-medium">{rule.name}</span>
+                      <Link
+                        to="/settings/w/$slug/p/$projectKey/automations/$automationId"
+                        params={ruleParams}
+                        className="min-w-0 truncate rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {rule.name}
+                      </Link>
                       {rule.failures > 0 && (
                         <span className="shrink-0 text-destructive text-xs tabular-nums">
                           {t("settings.automations.failures", { count: rule.failures })}
@@ -168,12 +188,22 @@ export default function ProjectAutomationsRoute() {
                     </IconButton>
                     {!locked && (
                       <>
-                        <IconButton
-                          label={t("settings.editItem", { name: rule.name })}
-                          onClick={() => setEditing(rule)}
-                        >
-                          <Pencil aria-hidden="true" />
-                        </IconButton>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button variant="ghost" size="icon-sm" asChild>
+                              <Link
+                                to="/settings/w/$slug/p/$projectKey/automations/$automationId"
+                                params={ruleParams}
+                                aria-label={t("settings.editItem", { name: rule.name })}
+                              >
+                                <Pencil aria-hidden="true" />
+                              </Link>
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {t("settings.editItem", { name: rule.name })}
+                          </TooltipContent>
+                        </Tooltip>
                         <IconButton
                           label={t("settings.deleteItem", { name: rule.name })}
                           onClick={() => setRemoving(rule)}
@@ -189,22 +219,6 @@ export default function ProjectAutomationsRoute() {
           </Rows>
         )}
       </Loaded>
-
-      <Modal
-        open={editing !== null}
-        onOpenChange={(open) => !open && setEditing(null)}
-        title={editing === "new" ? t("settings.automations.add") : t("settings.automations.edit")}
-        className="sm:max-w-2xl"
-      >
-        {editing && (
-          <AutomationRuleForm
-            key={editing === "new" ? "new" : `${editing.id}:${editing.revision}`}
-            rule={editing === "new" ? null : editing}
-            onDone={() => setEditing(null)}
-            onReplaceRule={(updated) => setEditing(updated)}
-          />
-        )}
-      </Modal>
 
       {runsOf && <RunsDialog automation={runsOf} onClose={() => setRunsOf(null)} />}
 
