@@ -1079,7 +1079,7 @@ func TestLeadNoNextEventsNotifyBatchCooldownAndCut(t *testing.T) {
 		body := msgs[0]
 		for _, want := range []string{
 			isWork.Key, "[In Progress]", "last job done (assigned), no open job", "update_task_assignee",
-			isRev.Key, "[In Review]", "pull request #60 open and green, no verdict, no review job", "review_task",
+			isRev.Key, "[In Review]", "pull request #60 open and green, no verdict, no review job", "update_task_status", "out of review and back",
 			isMerge.Key, "no merge job", "merge_pull_request",
 			"fault of Kura", "create_task",
 			base.UTC().Format("2006-01-02T15:04Z"),
@@ -1087,6 +1087,9 @@ func TestLeadNoNextEventsNotifyBatchCooldownAndCut(t *testing.T) {
 			if !strings.Contains(body, want) {
 				t.Fatalf("expected %q in lead message:\n%s", want, body)
 			}
+		}
+		if strings.Contains(body, "review_task") {
+			t.Fatalf("did not expect review_task in lead message:\n%s", body)
 		}
 
 		// The talk job started by the message itself is not a change on the issues;
@@ -1405,6 +1408,371 @@ func TestLeadNoNextEventsRoutingPausedTopOutsideAndFailedBlocker(t *testing.T) {
 		subMsgs := nf.leadNoNextMessages(subLead.UserID)
 		if len(subMsgs) != 1 || !strings.Contains(subMsgs[0], isNestedWork2.Key) || strings.Contains(subMsgs[0], isNestedMerge.Key) {
 			t.Fatalf("expected subLead woken for %s only, got %v", isNestedWork2.Key, subMsgs)
+		}
+	})
+}
+
+func TestLeadNoNextEventsWaitingTalkAndCutOverflow(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		nf := newNoNextFixture(t, e)
+		base := nf.now
+
+		// Lead has an open talk job in 'waiting': leaderReadyNow returns true,
+		// while wakeTeamLeaderInput returns woke=false. The find must escalate 2h after found_at.
+		talkID := store.NewID()
+		e.sql(`INSERT INTO project_talks (id, project_id, agent_id, session, runner_id, program, created_at, updated_at)
+			VALUES (?, ?, ?, 's-wait', ?, 'codex', ?, ?)`, talkID, e.p.ID, nf.lead.UserID, nf.runner.ID, nf.baseMs, nf.baseMs)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, talk_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, created_at)
+			VALUES ('j-talk-wait', ?, ?, ?, ?, 'codex', 'gpt-5', 'message', 'waiting', 1, 'runner gone', '', ?)`,
+			nf.lead.UserID, talkID, e.p.ID, nf.runner.ID, nf.baseMs)
+
+		isWaitTalk := nf.addIssue("Waiting talk stall", "In Progress", &nf.coder.UserID)
+
+		at30 := base.Add(30 * time.Minute)
+		nf.now = at30
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, at30))
+		if got := len(nf.leadNoNextMessages(nf.lead.UserID)); got != 0 {
+			t.Fatalf("expected lead with waiting talk not woken, got %d messages", got)
+		}
+		if _, shown := nf.needItemFor(isWaitTalk.ID); shown {
+			t.Fatal("expected waiting-talk stall hidden from Needs you before 2h")
+		}
+
+		atBefore2h := at30.Add(2*time.Hour - time.Minute)
+		nf.now = atBefore2h
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, atBefore2h))
+		if _, shown := nf.needItemFor(isWaitTalk.ID); shown {
+			t.Fatal("expected waiting-talk stall still hidden 1m before 2h")
+		}
+
+		at2h := at30.Add(2 * time.Hour)
+		nf.now = at2h
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, at2h))
+		if need, shown := nf.needItemFor(isWaitTalk.ID); !shown || need.Reason != "waiting" {
+			t.Fatalf("expected waiting-talk stall in Needs you after 2h, shown=%v need=%+v", shown, need)
+		}
+
+		// Rows cut from a message that was sent must NOT escalate even when found_at is 2h+ old.
+		projCut := e.project("CutOver", "COVR")
+		cutLead := e.runnerAgent(e.owner, "CutOverLead")
+		cutCoder := e.runnerAgent(e.owner, "CutOverCoder")
+		must(e.SetAgentSetup(ctx, e.owner, cutLead.UserID, AgentSetupInput{RunnerID: &nf.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, cutCoder.UserID, AgentSetupInput{RunnerID: &nf.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true}))(t)
+		cutLeadNode := must(e.CreateTeamNode(ctx, e.owner, projCut.ID, TeamNodeInput{Role: "Lead", AgentID: cutLead.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, projCut.ID, TeamNodeInput{Role: "Coder", AgentID: cutCoder.UserID, ParentID: &cutLeadNode.ID}))(t)
+		must(e.UpdateProject(ctx, e.owner, projCut.ID, ProjectInput{AgentsRun: ptr(true), AgentsLeadWatch: ptr(true)}))(t)
+
+		const cutTotal = maxLeadWaitingList + 2
+		for i := range cutTotal {
+			is := e.issueIn(projCut.ID, fmt.Sprintf("CutOver %02d", i))
+			e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, is.ID)
+			e.sql(`UPDATE issues SET status_id = ?, assignee_id = ?, agent_state = NULL, created_at = ?, updated_at = ? WHERE id = ?`,
+				projCut.status("In Progress"), cutCoder.UserID, base.UnixMilli(), base.UnixMilli(), is.ID)
+			e.sql(`INSERT INTO lead_no_next_events (id, project_id, issue_id, outside, missing, since_at, found_at, status_name, step_agent_id, step_kind, seen_rounds)
+				VALUES (?, ?, ?, FALSE, 'in progress, no open job', ?, ?, 'In Progress', ?, 'work', 1)`,
+				store.NewID(), projCut.ID, is.ID, base.UnixMilli(), base.UnixMilli(), cutCoder.UserID)
+		}
+		e.ok(e.SweepLeadWatch(ctx, at2h))
+		if got := len(nf.leadNoNextMessages(cutLead.UserID)); got != 1 {
+			t.Fatalf("expected 1 sent batch message for CutOver, got %d", got)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE project_id = ? AND woken_at IS NOT NULL`, projCut.ID); n != maxLeadWaitingList {
+			t.Fatalf("expected %d rows woken, got %d", maxLeadWaitingList, n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE project_id = ? AND woken_at IS NULL AND escalated_at IS NULL`, projCut.ID); n != 2 {
+			t.Fatalf("expected 2 cut rows kept unescalated after sent message, got %d", n)
+		}
+	})
+}
+
+func TestLeadNoNextEventsQuietAndNotStartedNoReset(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		nf := newNoNextFixture(t, e)
+		base := nf.now
+
+		// 1. MarkQuietAgents between message and escalation keeps one message and escalates on time.
+		isQuietMid := nf.addIssue("Quiet mid", "In Progress", &nf.coder.UserID)
+		e.sql(`UPDATE issues SET agent_state = 'working', agent_state_at = ?, agent_seen_at = ? WHERE id = ?`, nf.baseMs, nf.baseMs, isQuietMid.ID)
+		nf.addJob("j-qm", isQuietMid.ID, nf.coder.UserID, jobDone, "assigned", "", nil, ptr(nf.baseMs))
+
+		// 2. MarkQuietAgents after escalation keeps the entry in Needs you with its original since and text.
+		quietProj := e.project("QuietLater", "QLAT")
+		qLead := e.runnerAgent(e.owner, "QLatLead")
+		qCoder := e.runnerAgent(e.owner, "QLatCoder")
+		must(e.SetAgentSetup(ctx, e.owner, qLead.UserID, AgentSetupInput{RunnerID: &nf.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, qCoder.UserID, AgentSetupInput{RunnerID: &nf.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true}))(t)
+		qLeadNode := must(e.CreateTeamNode(ctx, e.owner, quietProj.ID, TeamNodeInput{Role: "Lead", AgentID: qLead.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, quietProj.ID, TeamNodeInput{Role: "Coder", AgentID: qCoder.UserID, ParentID: &qLeadNode.ID}))(t)
+		must(e.UpdateProject(ctx, e.owner, quietProj.ID, ProjectInput{AgentsRun: ptr(true), AgentsLeadWatch: ptr(true), QuietMinutes: ptr(int64(240))}))(t)
+		isQuietAfter := e.issueIn(quietProj.ID, "Quiet after")
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isQuietAfter.ID)
+		e.sql(`UPDATE issues SET status_id = ?, assignee_id = ?, agent_state = 'working', agent_state_at = ?, agent_seen_at = ?, created_at = ?, updated_at = ? WHERE id = ?`,
+			quietProj.status("In Progress"), qCoder.UserID, nf.baseMs, nf.baseMs, nf.baseMs, nf.baseMs, isQuietAfter.ID)
+		nf.addJob("j-qa", isQuietAfter.ID, qCoder.UserID, jobDone, "assigned", "", nil, ptr(nf.baseMs))
+		e.sql(`UPDATE agent_jobs SET project_id = ? WHERE id = 'j-qa'`, quietProj.ID)
+
+		at30 := base.Add(30 * time.Minute)
+		nf.now = at30
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, at30))
+
+		at60 := base.Add(60 * time.Minute)
+		nf.now = at60
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.MarkQuietAgents(ctx, at60))
+		if got := e.state(isQuietMid.ID); got != agentQuiet {
+			t.Fatalf("expected %s quiet after MarkQuietAgents, got %q", isQuietMid.ID, got)
+		}
+		at95 := base.Add(95 * time.Minute)
+		nf.now = at95
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, at95))
+		if got := len(nf.leadNoNextMessages(nf.lead.UserID)); got != 1 {
+			t.Fatalf("expected quiet mark not to trigger a second message, got %d", got)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ?`, isQuietMid.ID); n != 1 {
+			t.Fatalf("expected 1 no-next row for quiet mid issue, got %d", n)
+		}
+
+		at2h30 := at30.Add(2 * time.Hour)
+		nf.now = at2h30
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, at2h30))
+		for _, id := range []string{isQuietMid.ID, isQuietAfter.ID} {
+			need, shown := nf.needItemFor(id)
+			if !shown || need.Reason != "waiting" || need.Since != nf.baseMs || !strings.HasPrefix(need.Detail, "No next event: ") {
+				t.Fatalf("unexpected Needs you for %s at 2h30m: shown=%v need=%+v", id, shown, need)
+			}
+		}
+
+		at4h := base.Add(4 * time.Hour)
+		nf.now = at4h
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.MarkQuietAgents(ctx, at4h))
+		if got := e.state(isQuietAfter.ID); got != agentQuiet {
+			t.Fatalf("expected %s quiet at 4h, got %q", isQuietAfter.ID, got)
+		}
+		at4h35 := at4h.Add(35 * time.Minute)
+		nf.now = at4h35
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, at4h35))
+		if got := len(nf.leadNoNextMessages(qLead.UserID)); got != 1 {
+			t.Fatalf("expected quiet mark after escalation not to send a second message, got %d", got)
+		}
+		if need, shown := nf.needItemFor(isQuietAfter.ID); !shown || need.Reason != "waiting" || need.Since != nf.baseMs || !strings.HasPrefix(need.Detail, "No next event: ") {
+			t.Fatalf("expected quiet-after issue to keep Needs you entry, shown=%v need=%+v", shown, need)
+		}
+
+		// 3. MarkIdleAgents (not_started) uses store.Now(): verify before 30m, between message and escalation, and after escalation.
+		idleProj := e.project("IdleProj", "IDLE")
+		iLead := e.runnerAgent(e.owner, "IdleLead")
+		iCoder := e.runnerAgent(e.owner, "IdleCoder")
+		must(e.SetAgentSetup(ctx, e.owner, iLead.UserID, AgentSetupInput{RunnerID: &nf.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, iCoder.UserID, AgentSetupInput{RunnerID: &nf.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true}))(t)
+		iLeadNode := must(e.CreateTeamNode(ctx, e.owner, idleProj.ID, TeamNodeInput{Role: "Lead", AgentID: iLead.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, idleProj.ID, TeamNodeInput{Role: "Coder", AgentID: iCoder.UserID, ParentID: &iLeadNode.ID}))(t)
+		must(e.UpdateProject(ctx, e.owner, idleProj.ID, ProjectInput{AgentsRun: ptr(true), AgentsLeadWatch: ptr(true)}))(t)
+
+		wall := time.Now().UTC().Truncate(time.Second)
+		mkIdle := func(title string, baseAt time.Time, state string) IssueDetail {
+			nf.now = baseAt
+			is := e.issueIn(idleProj.ID, title)
+			e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, is.ID)
+			e.sql(`UPDATE issues SET status_id = ?, assignee_id = ?, agent_state = ?, agent_state_at = ?, created_at = ?, updated_at = ? WHERE id = ?`,
+				idleProj.status("In Progress"), iCoder.UserID, state, baseAt.UnixMilli(), baseAt.UnixMilli(), baseAt.UnixMilli(), is.ID)
+			e.sql(`UPDATE events SET created_at = ? WHERE issue_id = ?`, baseAt.UnixMilli(), is.ID)
+			return is
+		}
+
+		// 3a. Before 30m: MarkIdleAgents marks not_started around +15m, yet the 30m rule still fires at +30m.
+		base30 := wall.Add(-15 * time.Minute)
+		isIdle30 := mkIdle("Idle early", base30, agentQueued)
+		e.ok(e.MarkIdleAgents(ctx))
+		if got := e.state(isIdle30.ID); got != agentNotStarted {
+			t.Fatalf("expected %s not_started, got %q", isIdle30.ID, got)
+		}
+		nf.now = base30.Add(29 * time.Minute)
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, nf.now))
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ?`, isIdle30.ID); n != 0 {
+			t.Fatalf("expected no find at 29m for idle issue, got %d", n)
+		}
+		nf.now = base30.Add(30 * time.Minute)
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, nf.now))
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ? AND resolved_at IS NULL AND since_at = ?`, isIdle30.ID, base30.UnixMilli()); n != 1 {
+			t.Fatalf("expected find at 30m with original since_at=%d, got %d", base30.UnixMilli(), n)
+		}
+
+		// 3b. Between message and escalation: MarkIdleAgents keeps one message and escalates at baseMid + 2h30m.
+		baseMid := wall.Add(-time.Hour)
+		isIdleMid := mkIdle("Idle mid", baseMid, agentQueued)
+		nf.now = baseMid.Add(30 * time.Minute)
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, nf.now))
+		msgsBefore := len(nf.leadNoNextMessages(iLead.UserID))
+		e.ok(e.MarkIdleAgents(ctx))
+		if got := e.state(isIdleMid.ID); got != agentNotStarted {
+			t.Fatalf("expected %s not_started mid, got %q", isIdleMid.ID, got)
+		}
+		nf.now = wall.Add(35 * time.Minute)
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, nf.now))
+		if got := len(nf.leadNoNextMessages(iLead.UserID)); got != msgsBefore {
+			t.Fatalf("expected not_started mark mid-stall not to send another message, before=%d after=%d", msgsBefore, got)
+		}
+		nf.now = baseMid.Add(2*time.Hour + 30*time.Minute)
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, nf.now))
+		if need, shown := nf.needItemFor(isIdleMid.ID); !shown || need.Reason != "waiting" || need.Since != baseMid.UnixMilli() || !strings.HasPrefix(need.Detail, "No next event: ") {
+			t.Fatalf("expected idle-mid issue in Needs you at 2h30m, shown=%v need=%+v", shown, need)
+		}
+
+		// 3c. After escalation: MarkIdleAgents keeps the entry in Needs you with its original since and text.
+		baseAfter := wall.Add(-3 * time.Hour)
+		isIdleAfter := mkIdle("Idle after", baseAfter, agentWorking)
+		nf.now = baseAfter.Add(30 * time.Minute)
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, nf.now))
+		nf.now = baseAfter.Add(2*time.Hour + 30*time.Minute)
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, nf.now))
+		msgsAfterEsc := len(nf.leadNoNextMessages(iLead.UserID))
+		e.sql(`UPDATE issues SET agent_state = 'queued', agent_state_at = ? WHERE id = ?`, baseAfter.UnixMilli(), isIdleAfter.ID)
+		e.ok(e.MarkIdleAgents(ctx))
+		if got := e.state(isIdleAfter.ID); got != agentNotStarted {
+			t.Fatalf("expected %s not_started after escalation, got %q", isIdleAfter.ID, got)
+		}
+		nf.now = wall.Add(35 * time.Minute)
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, nf.now))
+		if got := len(nf.leadNoNextMessages(iLead.UserID)); got != msgsAfterEsc {
+			t.Fatalf("expected not_started mark after escalation not to send another message, before=%d after=%d", msgsAfterEsc, got)
+		}
+		if need, shown := nf.needItemFor(isIdleAfter.ID); !shown || need.Reason != "waiting" || need.Since != baseAfter.UnixMilli() || !strings.HasPrefix(need.Detail, "No next event: ") {
+			t.Fatalf("expected idle-after issue to keep Needs you entry, shown=%v need=%+v", shown, need)
+		}
+	})
+}
+
+func TestLeadNoNextEventsStaleOpenStepsSetWorkAndReport(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		nf := newNoNextFixture(t, e)
+		base := nf.now
+
+		// Nested team: lead -> subLead -> nestedCoder, with nestedCoder as project reviewer
+		// so review routes to subLead while merge routes to top lead.
+		_, subLead := nf.pairExtraRunner("StaleSubLead")
+		subNodeID := ""
+		e.ok(e.DB.Q().Get(ctx, &subNodeID, `SELECT id FROM team_nodes WHERE project_id = ? AND agent_id = ?`, e.p.ID, subLead.UserID))
+		nestedRunner, nestedCoder := nf.pairExtraRunner("StaleNested")
+		e.sql(`UPDATE team_nodes SET parent_id = ? WHERE project_id = ? AND agent_id = ?`, subNodeID, e.p.ID, nestedCoder.UserID)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, base.UnixMilli(), nestedRunner.ID)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewerID: &nestedCoder.UserID}))(t)
+
+		// Open pre-0095/changeover rows with empty step_kind and NULL step_agent_id.
+		isStaleMerge := nf.addIssue("Stale merge row", "In Review", &nestedCoder.UserID)
+		nf.addKuraPR(isStaleMerge.ID, 80, "h-sm-80", "passed")
+		nf.addReview(isStaleMerge.ID, "h-sm-80", "ok", nf.baseMs)
+		nf.addMergeWake(isStaleMerge.ID, 80, "h-sm-80", "", "", nil, "", 0, false, nil, "", "")
+		e.sql(`INSERT INTO lead_no_next_events (id, project_id, issue_id, outside, missing, since_at, found_at, status_name, step_agent_id, step_kind, seen_rounds)
+			VALUES ('lnn-stale-merge', ?, ?, FALSE, 'old text', ?, ?, 'In Review', NULL, '', 1)`,
+			e.p.ID, isStaleMerge.ID, nf.baseMs, base.Add(30*time.Minute).UnixMilli())
+
+		isStaleRev := nf.addIssue("Stale unassigned review row", "In Review", nil)
+		nf.addKuraPR(isStaleRev.ID, 81, "h-sr-81", "passed")
+		e.sql(`INSERT INTO lead_no_next_events (id, project_id, issue_id, outside, missing, since_at, found_at, status_name, step_agent_id, step_kind, seen_rounds)
+			VALUES ('lnn-stale-rev', ?, ?, FALSE, 'old text', ?, ?, 'In Review', NULL, '', 1)`,
+			e.p.ID, isStaleRev.ID, nf.baseMs, base.Add(30*time.Minute).UnixMilli())
+
+		// Escalated outside issue with agent_state NULL and non-waiting status for setWork and Report.
+		isEscalated := nf.addIssue("Escalated setWork and report", "In Progress", &nf.coder.UserID)
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, isEscalated.ID)
+
+		at30 := base.Add(30 * time.Minute)
+		nf.now = at30
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, at30))
+
+		// Merge row refreshed and routed to top lead with merge_pull_request call.
+		var mStepKind string
+		var mStepAgent *string
+		e.ok(e.DB.Q().Get(ctx, &mStepKind, `SELECT step_kind FROM lead_no_next_events WHERE id = 'lnn-stale-merge'`))
+		e.ok(e.DB.Q().Get(ctx, &mStepAgent, `SELECT step_agent_id FROM lead_no_next_events WHERE id = 'lnn-stale-merge'`))
+		if mStepKind != noNextStepMerge || mStepAgent != nil {
+			t.Fatalf("expected stale merge row updated to merge/nil, got %q/%v", mStepKind, mStepAgent)
+		}
+		topMsgs := nf.leadNoNextMessages(nf.lead.UserID)
+		if len(topMsgs) != 1 || !strings.Contains(topMsgs[0], isStaleMerge.Key) || !strings.Contains(topMsgs[0], "merge_pull_request") {
+			t.Fatalf("expected top lead woken for stale merge row, got %v", topMsgs)
+		}
+
+		// Unassigned review row refreshed and routed to reviewer's parent (subLead), NOT escalated as no-lead.
+		var rStepKind string
+		var rStepAgent *string
+		e.ok(e.DB.Q().Get(ctx, &rStepKind, `SELECT step_kind FROM lead_no_next_events WHERE id = 'lnn-stale-rev'`))
+		e.ok(e.DB.Q().Get(ctx, &rStepAgent, `SELECT step_agent_id FROM lead_no_next_events WHERE id = 'lnn-stale-rev'`))
+		if rStepKind != noNextStepReview || deref(rStepAgent) != nestedCoder.UserID {
+			t.Fatalf("expected stale review row updated to review/%s, got %q/%v", nestedCoder.UserID, rStepKind, rStepAgent)
+		}
+		if _, shown := nf.needItemFor(isStaleRev.ID); shown {
+			t.Fatal("expected stale unassigned review row routed to reviewer's parent, not escalated as no-lead")
+		}
+		subMsgs := nf.leadNoNextMessages(subLead.UserID)
+		if len(subMsgs) != 1 || !strings.Contains(subMsgs[0], isStaleRev.Key) || !strings.Contains(subMsgs[0], "update_task_status") || strings.Contains(subMsgs[0], isStaleMerge.Key) {
+			t.Fatalf("expected subLead woken for stale review row only, got %v", subMsgs)
+		}
+
+		// setWork marks the escalated agent_state=NULL issue as waits_for='waiting' and waits_for_you=true for owner.
+		gotOwner := must(e.Issue(ctx, e.owner, isEscalated.ID))(t)
+		if deref(gotOwner.WaitsFor) != "waiting" || gotOwner.WaitsSince == nil || *gotOwner.WaitsSince != nf.baseMs || !gotOwner.WaitsForYou {
+			t.Fatalf("expected owner Issue waits_for=waiting/since=%d/you=true, got waits_for=%v since=%v you=%v",
+				nf.baseMs, gotOwner.WaitsFor, gotOwner.WaitsSince, gotOwner.WaitsForYou)
+		}
+		gotAgent := must(e.Issue(ctx, nf.coder, isEscalated.ID))(t)
+		if deref(gotAgent.WaitsFor) != "waiting" || gotAgent.WaitsForYou {
+			t.Fatalf("expected agent Issue waits_for=waiting/you=false, got waits_for=%v you=%v",
+				gotAgent.WaitsFor, gotAgent.WaitsForYou)
+		}
+
+		// Report includes the escalated issue in Stuck as waiting with detail, next_step, and since_at.
+		rep := must(e.Report(ctx, e.owner, e.ws.ID, ReportQuery{Since: at30.UnixMilli()}))(t)
+		var found *ReportItem
+		for i := range rep.Projects {
+			if rep.Projects[i].ProjectID != e.p.ID {
+				continue
+			}
+			for j := range rep.Projects[i].Groups.Stuck {
+				if rep.Projects[i].Groups.Stuck[j].ID == isEscalated.ID {
+					found = &rep.Projects[i].Groups.Stuck[j]
+				}
+			}
+		}
+		if found == nil {
+			t.Fatalf("expected escalated issue %s in report Stuck group, got %+v", isEscalated.Key, rep.Projects)
+		}
+		if found.Reason != "waiting" || found.At != nf.baseMs || !strings.HasPrefix(found.Detail, "No next event: ") || found.NextStep != "Review the issue and decide how to continue" {
+			t.Fatalf("unexpected report stuck item: %+v", *found)
+		}
+
+		// Once given a next event and swept, it leaves Report Stuck.
+		nf.addJob("j-esc-recover", isEscalated.ID, nf.coder.UserID, jobRunning, "assigned", "", nil, nil)
+		nf.now = at30.Add(time.Minute)
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, nf.now))
+		repAfter := must(e.Report(ctx, e.owner, e.ws.ID, ReportQuery{Since: nf.now.UnixMilli()}))(t)
+		for i := range repAfter.Projects {
+			for _, it := range repAfter.Projects[i].Groups.Stuck {
+				if it.ID == isEscalated.ID {
+					t.Fatalf("expected recovered issue to leave report Stuck, got %+v", it)
+				}
+			}
 		}
 	})
 }

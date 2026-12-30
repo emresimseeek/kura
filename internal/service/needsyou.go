@@ -284,6 +284,34 @@ func questionNeeds(ctx context.Context, q *store.Q, userID string, visible []str
 	return out, total, nil
 }
 
+type noNextNeedInfo struct {
+	Detail string
+	Since  int64
+}
+
+func escalatedNoNextNeedDetails(ctx context.Context, q *store.Q, issueIDs []string) (map[string]noNextNeedInfo, error) {
+	out := make(map[string]noNextNeedInfo)
+	if len(issueIDs) == 0 {
+		return out, nil
+	}
+	var nnRows []struct {
+		IssueID string `db:"issue_id"`
+		Missing string `db:"missing"`
+		SinceAt int64  `db:"since_at"`
+	}
+	if err := q.SelectIn(ctx, &nnRows, `SELECT issue_id, missing, since_at FROM lead_no_next_events
+		WHERE issue_id IN (?) AND escalated_at IS NOT NULL AND resolved_at IS NULL
+		ORDER BY found_at DESC, id DESC`, issueIDs); err != nil {
+		return nil, err
+	}
+	for _, r := range nnRows {
+		if _, exists := out[r.IssueID]; !exists {
+			out[r.IssueID] = noNextNeedInfo{Detail: "No next event: " + r.Missing, Since: r.SinceAt}
+		}
+	}
+	return out, nil
+}
+
 func escalatedLeadNeedDetails(ctx context.Context, q *store.Q, issueIDs []string) (map[string]string, error) {
 	out := make(map[string]string)
 	if len(issueIDs) == 0 {
@@ -303,18 +331,13 @@ func escalatedLeadNeedDetails(ctx context.Context, q *store.Q, issueIDs []string
 			out[r.IssueID] = r.Detail
 		}
 	}
-	var nnRows []struct {
-		IssueID string `db:"issue_id"`
-		Missing string `db:"missing"`
-	}
-	if err := q.SelectIn(ctx, &nnRows, `SELECT issue_id, missing FROM lead_no_next_events
-		WHERE issue_id IN (?) AND escalated_at IS NOT NULL AND resolved_at IS NULL
-		ORDER BY found_at DESC, id DESC`, issueIDs); err != nil {
+	nnDetails, err := escalatedNoNextNeedDetails(ctx, q, issueIDs)
+	if err != nil {
 		return nil, err
 	}
-	for _, r := range nnRows {
-		if _, exists := out[r.IssueID]; !exists {
-			out[r.IssueID] = "No next event: " + r.Missing
+	for id, info := range nnDetails {
+		if _, exists := out[id]; !exists {
+			out[id] = info.Detail
 		}
 	}
 	return out, nil

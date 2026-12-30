@@ -278,12 +278,33 @@ func reportProjects(ctx context.Context, q *store.Q, workspaceID string, visible
 		if err != nil {
 			return nil, err
 		}
+		var noNextIDs []string
 		for i := range rows {
 			if jd, ok := jobDetails[rows[i].ID]; ok {
 				rows[i].JobReason = jd.Reason
 				rows[i].JobDetail = jd.Detail
 				rows[i].JobNextStep = jd.NextStep
 				rows[i].JobAt = jd.Since
+			}
+			if rows[i].ResolvedAt == nil && rows[i].ArchivedAt == nil && rows[i].JobReason != "waiting" {
+				noNextIDs = append(noNextIDs, rows[i].ID)
+			}
+		}
+		if len(noNextIDs) > 0 {
+			nnDetails, err := escalatedNoNextNeedDetails(ctx, q, noNextIDs)
+			if err != nil {
+				return nil, err
+			}
+			for i := range rows {
+				if rows[i].JobReason == "waiting" {
+					continue
+				}
+				if nn, ok := nnDetails[rows[i].ID]; ok {
+					rows[i].JobReason = "waiting"
+					rows[i].JobDetail = nn.Detail
+					rows[i].JobNextStep = "Review the issue and decide how to continue"
+					rows[i].JobAt = nn.Since
+				}
 			}
 		}
 	}
