@@ -208,6 +208,7 @@ type StopItem struct {
 type Job struct {
 	ID           string      `json:"id"`
 	Attempt      int         `json:"attempt"`
+	NextSeq      int64       `json:"next_seq,omitempty"`
 	Reason       string      `json:"reason"`
 	Key          string      `json:"key"`
 	MCPURL       string      `json:"mcp_url"`
