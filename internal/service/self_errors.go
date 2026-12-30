@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -743,6 +744,175 @@ func classifyRunnerRepoDetail(low string) (string, bool) {
 	}
 }
 
+var runnerProgramNames = []string{
+	"claude code",
+	"codex",
+	"antigravity",
+	"opencode",
+}
+
+var runnerServerErrorCodes = map[string]bool{
+	"agent_paused":         true,
+	"artifact_invalid":     true,
+	"bad_key":              true,
+	"branch_merged":        true,
+	"busy":                 true,
+	"canceled":             true,
+	"database_unavailable": true,
+	"expired":              true,
+	"forbidden":            true,
+	"git_down":             true,
+	"git_limited":          true,
+	"git_no_access":        true,
+	"git_permissions":      true,
+	"git_refused":          true,
+	"git_sign_in":          true,
+	"internal":             true,
+	"invalid":              true,
+	"job_running":          true,
+	"limit_reached":        true,
+	"no_space":             true,
+	"not_connected":        true,
+	"not_found":            true,
+	"not_ready":            true,
+	"rate_limited":         true,
+	"replaced":             true,
+	"repo_required":        true,
+	"stopped":              true,
+	"too_large":            true,
+	"unauthenticated":      true,
+	"wrong_state":          true,
+}
+
+func stripRunnerProgramPrefix(low string) (string, bool) {
+	for _, name := range runnerProgramNames {
+		if rest, ok := strings.CutPrefix(low, name+" "); ok {
+			return rest, true
+		}
+	}
+	return "", false
+}
+
+// isRunnerSessionFullDetail mirrors internal/runner/program.isSessionFullText
+// on lowercased failure detail text.
+func isRunnerSessionFullDetail(low string) bool {
+	switch {
+	case strings.Contains(low, "prompt is too long"),
+		strings.Contains(low, "prompt_too_long"),
+		strings.Contains(low, "context_length_exceeded"),
+		strings.Contains(low, "context_window_exceeded"),
+		strings.Contains(low, "context window exceeded"),
+		strings.Contains(low, "contextwindowexceeded"),
+		strings.Contains(low, "maximum context length"),
+		strings.Contains(low, "input is too long"),
+		strings.Contains(low, "input token count exceeds"),
+		strings.Contains(low, "exceeds the maximum number of tokens"),
+		strings.Contains(low, "exceeds the context window"):
+		return true
+	default:
+		return false
+	}
+}
+
+func parseExactInt(s string, minVal, maxVal int64, allowNeg bool) (int64, bool) {
+	if s == "" {
+		return 0, false
+	}
+	digits := s
+	if strings.HasPrefix(s, "-") {
+		if !allowNeg {
+			return 0, false
+		}
+		digits = s[1:]
+		if digits == "" {
+			return 0, false
+		}
+	}
+	for i := range len(digits) {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < minVal || n > maxVal || strconv.FormatInt(n, 10) != s {
+		return 0, false
+	}
+	return n, true
+}
+
+func classifyRunnerServerAnswer(low string) (string, bool) {
+	rest, ok := strings.CutPrefix(low, "server answered ")
+	if !ok {
+		return "", false
+	}
+	statusStr, tail, hasSpace := strings.Cut(rest, " ")
+	status, ok := parseExactInt(statusStr, 100, 599, false)
+	if !ok {
+		return "", false
+	}
+	fixed := "server answered " + strconv.FormatInt(status, 10)
+	if !hasSpace {
+		return fixed, true
+	}
+	code, _, _ := strings.Cut(tail, ":")
+	if code == "" || strings.ContainsAny(code, " \t") {
+		return "", false
+	}
+	if runnerServerErrorCodes[code] {
+		return fixed + " " + code, true
+	}
+	return fixed, true
+}
+
+func classifyRunnerProgramError(low string) (string, bool) {
+	if isRunnerSessionFullDetail(low) {
+		return "context window exceeded", true
+	}
+	if rest, ok := stripRunnerProgramPrefix(low); ok {
+		switch {
+		case strings.HasPrefix(rest, "initialize: "):
+			return "program initialize failed", true
+		case strings.HasPrefix(rest, "session/new: "):
+			return "program session start failed", true
+		case strings.HasPrefix(rest, "session/resume: "), strings.HasPrefix(rest, "session/load: "):
+			return "program session resume failed", true
+		case strings.HasPrefix(rest, "session/prompt: "):
+			return "program prompt failed", true
+		case strings.HasPrefix(rest, `rejected model "`):
+			return "program rejected model", true
+		case rest == "does not support resuming sessions":
+			return "program does not support resuming sessions", true
+		case strings.HasPrefix(rest, "does not support http mcp and "):
+			return "program does not support HTTP MCP", true
+		case rest == "session/new returned empty session id",
+			rest == "session/resume returned empty session id",
+			rest == "session/load returned empty session id":
+			return "program returned empty session id", true
+		}
+	}
+	if rest, ok := strings.CutPrefix(low, "rpc error "); ok {
+		code, _, hasColon := strings.Cut(rest, ":")
+		if !hasColon {
+			code = rest
+		}
+		if n, valid := parseExactInt(code, math.MinInt32, math.MaxInt32, true); valid {
+			return "program rpc error " + strconv.FormatInt(n, 10), true
+		}
+	}
+	if low == "program output line exceeds maximum length" || strings.HasPrefix(low, "program output line exceeds maximum length (") {
+		return "program output line too long", true
+	}
+	if code, ok := strings.CutPrefix(low, "exit status "); ok {
+		if _, valid := parseExactInt(code, 0, math.MaxInt32, false); valid {
+			return "program exited with an error", true
+		}
+	}
+	if sig, ok := strings.CutPrefix(low, "signal: "); ok && strings.TrimSpace(sig) != "" {
+		return "program exited with an error", true
+	}
+	return "", false
+}
+
 func classifyRunnerJobDetail(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -780,6 +950,12 @@ func classifyRunnerJobDetail(raw string) string {
 		return "program exited"
 	}
 	if cls, ok := classifyRunnerRepoDetail(low); ok {
+		return cls
+	}
+	if cls, ok := classifyRunnerServerAnswer(low); ok {
+		return cls
+	}
+	if cls, ok := classifyRunnerProgramError(low); ok {
 		return cls
 	}
 	return ""
