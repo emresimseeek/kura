@@ -66,6 +66,29 @@ export function formatDateTime(timestamp: number): string {
   });
 }
 
+/**
+ * Formats a date and time in an IANA time zone, naming the zone when it differs from the reader's
+ * browser zone. Falls back to the browser zone if the zone is missing or unknown to this browser.
+ */
+export function formatDateTimeInZone(timestamp: number, timeZone?: string | null): string {
+  if (!timeZone) return formatDateTime(timestamp);
+  const locale = getLocale();
+  try {
+    const format = new Intl.DateTimeFormat(locale, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone,
+    });
+    const text = format.format(timestamp);
+    const browserZone = new Intl.DateTimeFormat(locale).resolvedOptions().timeZone;
+    const targetZone = format.resolvedOptions().timeZone;
+    return targetZone !== browserZone ? `${text} (${timeZone})` : text;
+  } catch {
+    // The server can know a zone that this browser does not.
+    return formatDateTime(timestamp);
+  }
+}
+
 /** The day too, unless it is today, and the year unless it is this one. */
 function clockOptions(timestamp: number, now: number): Intl.DateTimeFormatOptions {
   const [date, today] = [new Date(timestamp), new Date(now)];
