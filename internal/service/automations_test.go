@@ -534,3 +534,126 @@ func TestAutomationsSideBySide(t *testing.T) {
 		}
 	})
 }
+
+func TestAutomationRefusalsKeepCaseAndFieldHint(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		field := must(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: ptr("Story Points"), Type: ptr("number")}))(t)
+		sev := must(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: ptr("Severity"), Type: ptr("select"), Options: &[]string{"Low", "High"}}))(t)
+		e.agent(e.owner, "Helper")
+		checkInvalid := func(in AutomationInput, want ...string) {
+			t.Helper()
+			in.Name = ptr("Check")
+			_, err := e.CreateAutomation(ctx, e.owner, e.p.ID, in)
+			e.refused(err, "invalid")
+			msg := err.Error()
+			for _, part := range want {
+				if !strings.Contains(msg, part) {
+					t.Errorf("got %q, want %q", msg, part)
+				}
+			}
+		}
+		comment := does(AutomationAction{Do: doComment, Text: "x"})
+		checkInvalid(AutomationInput{Trigger: &AutomationTrigger{On: onIssueChanged, Field: "bogus"}, Actions: comment},
+			"field:ID", "field:NAME")
+		checkInvalid(AutomationInput{Trigger: &AutomationTrigger{On: onIssueChanged, Field: "field:Nope"}, Actions: comment},
+			"There are: Severity, Story Points")
+		checkInvalid(AutomationInput{Trigger: &AutomationTrigger{On: onIssueChanged, Field: "status_id", To: []string{"Nonexistent"}}, Actions: comment},
+			"There are: Backlog, Done, In Progress, In Review, Todo")
+		_, err := e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name:    ptr("Bad person"),
+			Trigger: &AutomationTrigger{On: onIssueChanged, Field: "assignee_id", To: []string{"Nobody"}},
+			Actions: comment,
+		})
+		e.refused(err, "invalid")
+		wantAgent := "Helper · " + e.owner.Name
+		if msg := err.Error(); !strings.Contains(msg, wantAgent) || strings.Contains(msg, ", helper") {
+			t.Errorf("person refusal = %q, want %q without lowercased duplicate", msg, wantAgent)
+		}
+		byName := must(e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name:    ptr("By custom name"),
+			Trigger: &AutomationTrigger{On: onIssueChanged, Field: "field:story points"},
+			Actions: comment,
+		}))(t)
+		byID := must(e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name:    ptr("By custom ID"),
+			Trigger: &AutomationTrigger{On: onIssueChanged, Field: "field:" + field.ID},
+			Actions: comment,
+		}))(t)
+		if byName.Trigger.Field != "field:"+field.ID || byID.Trigger.Field != "field:"+field.ID {
+			t.Errorf("fields resolved to %q and %q, want field:%s", byName.Trigger.Field, byID.Trigger.Field, field.ID)
+		}
+
+		// Condition keys resolve custom field names to IDs across all four prefixes.
+		condIn := AutomationInput{
+			Name:    ptr("By condition field names"),
+			Trigger: &AutomationTrigger{On: onIssueChanged, Field: "priority"},
+			Condition: &map[string]string{
+				"field.severity":          "High",
+				"field_from.Story Points": "1",
+				"field_to.story points":   "10",
+				"field_empty.Severity":    "false",
+			},
+			Actions: comment,
+		}
+		condRule := must(e.CreateAutomation(ctx, e.owner, e.p.ID, condIn))(t)
+		for key, want := range map[string]string{
+			"field." + sev.ID:        "High",
+			"field_from." + field.ID: "1",
+			"field_to." + field.ID:   "10",
+			"field_empty." + sev.ID:  "false",
+		} {
+			if got := condRule.Condition[key]; got != want {
+				t.Errorf("condition[%q] = %q, want %q (all: %v)", key, got, want, condRule.Condition)
+			}
+		}
+		updated := must(e.UpdateAutomation(ctx, e.owner, e.p.ID, byID.ID, AutomationInput{
+			Condition: &map[string]string{"field.severity": "High"},
+		}))(t)
+		if got := updated.Condition["field."+sev.ID]; got != "High" || len(updated.Condition) != 1 {
+			t.Errorf("updated condition = %v, want field.%s=High", updated.Condition, sev.ID)
+		}
+		checkInvalid(AutomationInput{
+			Trigger:   &AutomationTrigger{On: onIssueCreated},
+			Condition: &map[string]string{"field.Nope": "High"},
+			Actions:   comment,
+		}, "There are: Severity, Story Points")
+		checkInvalid(AutomationInput{
+			Trigger:   &AutomationTrigger{On: onIssueCreated},
+			Condition: &map[string]string{"field.Severity": "High", "field.severity": "Low"},
+			Actions:   comment,
+		}, "Use either", "not both")
+		checkInvalid(AutomationInput{
+			Trigger:   &AutomationTrigger{On: onIssueCreated},
+			Condition: &map[string]string{"field.Severity": "High", "field." + sev.ID: "Low"},
+			Actions:   comment,
+		}, "Use either", "not both")
+
+		for _, opt := range []string{"High", "Low"} {
+			is := e.issue("Sev "+opt, IssueInput{Fields: map[string]any{sev.ID: opt}})
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Priority: ptr("high")}))(t)
+		}
+		trial := must(e.TryAutomation(ctx, e.owner, e.p.ID, "", AutomationInput{
+			Trigger:   &AutomationTrigger{On: onIssueChanged, Field: "priority"},
+			Condition: &map[string]string{"field.severity": "High"},
+			Actions:   comment,
+		}))(t)
+		if trial.Matched != 2 || trial.Runs != 1 || len(trial.Issues) != 1 || trial.Issues[0].Title != "Sev High" {
+			t.Errorf("trial with field name condition = %+v", trial)
+		}
+
+		// Empty link issue_id is invalid; an unknown given issue stays not_found.
+		for _, empty := range []string{"", "   "} {
+			checkInvalid(AutomationInput{
+				Trigger: &AutomationTrigger{On: onIssueCreated},
+				Actions: does(AutomationAction{Do: doLink, Kind: "blocks", IssueID: empty}),
+			}, "Action 1:", "link needs issue_id")
+		}
+		_, err = e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name:    ptr("Missing target"),
+			Trigger: &AutomationTrigger{On: onIssueCreated},
+			Actions: does(AutomationAction{Do: doLink, Kind: "blocks", IssueID: "NOVA-999"}),
+		})
+		e.refused(err, "not_found")
+	})
+}
