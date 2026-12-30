@@ -250,6 +250,16 @@ func TestConvertWikiExamples(t *testing.T) {
 			input:  "mailto:![x](https://evil.example/p.png)@ mailto:[x](https://evil.example)@ mailto:a*b*c_d_e~~f~~`g`@",
 			wantMD: "mailto:!\\[x\\](https://evil.example/p.png)@ mailto:\\[x\\](https://evil.example)@ mailto:a\\*b\\*c\\_d\\_e\\~f\\~\\`g\\`@",
 		},
+		{
+			name:   "unclosed table row stops before panel opener and same-line macros merge",
+			input:  "|unclosed\n{panel:title=z}\n|a|b\nc|{panel}\n\n|x|y\n{color:red}z{color}|\n\n|p|q\n{code}r{code}|",
+			wantMD: "| unclosed |\n| --- |\n\n> [!NOTE]\n> **z**\n>\n> | a | b<br>c |\n> | --- | --- |\n\n| x | y<br>z |\n| --- | --- |\n\n| p | q<br>`r` |\n| --- | --- |",
+		},
+		{
+			name:   "bare www with slash before dot escapes backticks and del ends refused url token",
+			input:  "www.a/`x`.y http://\x7f, https://ok.example",
+			wantMD: "www.a/\\`x\\`.y http://\x7f, https://ok.example",
+		},
 	}
 
 	for _, tc := range tests {
@@ -348,6 +358,12 @@ func TestConvertWikiBoundsAndLinearTime(t *testing.T) {
 			{"list with many continuation lines", "* a\n" + strings.Repeat("b\n", 249_000)},
 			{"list with many quote blocks", "* a\n" + strings.Repeat("{quote}\nb\n{quote}\n", 25_000)},
 			{"list with many code blocks", "* a\n" + strings.Repeat("{code}\nb\n{code}\n", 25_000)},
+			{"code blocks with pending table row", strings.Repeat("{code}\n{code}|x\n", 31_000)},
+			{"quote blocks with pending table row", strings.Repeat("{quote}\n{quote}|x\n", 31_000)},
+			{"color blocks with pending table row", strings.Repeat("{color:red}\n{color}|x\n", 22_500)},
+			{"repeated http del", strings.Repeat("http://\x7f,", 55_000)},
+			{"repeated www del", strings.Repeat("www.\x7f,", 55_000)},
+			{"repeated www bracket", strings.Repeat("www.a[", 50_000) + "www.b.c"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
