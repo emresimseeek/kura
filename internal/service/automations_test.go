@@ -952,6 +952,64 @@ func TestAutomationRefusalsKeepCaseAndFieldHint(t *testing.T) {
 	})
 }
 
+func TestAutomationRunsAsTimeZone(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		other := e.join("Deniz", "member")
+		e.sql(`UPDATE users SET time_zone = 'Europe/Istanbul' WHERE id = ?`, e.owner.UserID)
+		e.sql(`UPDATE users SET time_zone = 'America/New_York' WHERE id = ?`, other.UserID)
+		bot := e.agent(e.owner, "Bot")
+		e.sql(`UPDATE users SET time_zone = 'UTC' WHERE id = ?`, bot.UserID)
+
+		comment := does(AutomationAction{Do: doComment, Text: "Hello"})
+		own := e.rule(e.owner, "Own", AutomationInput{Trigger: &AutomationTrigger{On: onIssueCreated}, Actions: comment})
+		if deref(own.RunsAsTimeZone) != "Europe/Istanbul" {
+			t.Fatalf("create runs_as_time_zone = %v, want Europe/Istanbul", own.RunsAsTimeZone)
+		}
+
+		// Another reader sees the zone of whoever the rule acts for, not their own.
+		got := must(e.Automation(ctx, other, e.p.ID, own.ID))(t)
+		if deref(got.RunsAsTimeZone) != "Europe/Istanbul" {
+			t.Errorf("get as other runs_as_time_zone = %v, want Europe/Istanbul", got.RunsAsTimeZone)
+		}
+
+		// An agent inherits its owner's time zone, matching zoneOf.
+		byBot := e.rule(bot, "By bot", AutomationInput{Trigger: &AutomationTrigger{On: onIssueCreated}, Actions: comment})
+		if deref(byBot.RunsAsTimeZone) != "Europe/Istanbul" {
+			t.Errorf("agent rule runs_as_time_zone = %v, want Europe/Istanbul", byBot.RunsAsTimeZone)
+		}
+
+		// Rename without changing what it does keeps runs_as and its zone; unchanged update returns it too.
+		same := must(e.UpdateAutomation(ctx, other, e.p.ID, own.ID, AutomationInput{Name: ptr("Own")}))(t)
+		if deref(same.RunsAsTimeZone) != "Europe/Istanbul" {
+			t.Errorf("no-op update runs_as_time_zone = %v, want Europe/Istanbul", same.RunsAsTimeZone)
+		}
+		renamed := must(e.UpdateAutomation(ctx, other, e.p.ID, own.ID, AutomationInput{Name: ptr("Own renamed")}))(t)
+		if deref(renamed.RunsAsTimeZone) != "Europe/Istanbul" {
+			t.Errorf("rename runs_as_time_zone = %v, want Europe/Istanbul", renamed.RunsAsTimeZone)
+		}
+
+		// Changing what it does switches runs_as and runs_as_time_zone to the caller.
+		taken := must(e.UpdateAutomation(ctx, other, e.p.ID, own.ID, AutomationInput{Actions: does(AutomationAction{Do: doComment, Text: "Hi"})}))(t)
+		if deref(taken.RunsAsTimeZone) != "America/New_York" {
+			t.Errorf("takeover runs_as_time_zone = %v, want America/New_York", taken.RunsAsTimeZone)
+		}
+
+		// A rule with no runs_as returns null.
+		orphan := e.rule(e.owner, "Orphan", AutomationInput{Trigger: &AutomationTrigger{On: onIssueCreated}, Actions: comment})
+		e.sql(`UPDATE automation_rules SET runs_as = NULL WHERE id = ?`, orphan.ID)
+
+		list := must(e.Automations(ctx, e.owner, e.p.ID))(t)
+		zones := map[string]*string{}
+		for _, r := range list {
+			zones[r.ID] = r.RunsAsTimeZone
+		}
+		if deref(zones[own.ID]) != "America/New_York" || deref(zones[byBot.ID]) != "Europe/Istanbul" || zones[orphan.ID] != nil {
+			t.Errorf("list runs_as_time_zone = own:%v bot:%v orphan:%v", zones[own.ID], zones[byBot.ID], zones[orphan.ID])
+		}
+	})
+}
+
 func TestAutomationStandardRefusalSpeaksToPeople(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

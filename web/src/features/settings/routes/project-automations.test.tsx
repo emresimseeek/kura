@@ -1,8 +1,9 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { Automation } from "@/api/types";
-import { setLocale } from "@/i18n";
+import { loadLocale, setLocale } from "@/i18n";
+import { formatDateTime } from "@/lib/format";
 import {
   instance,
   makeAccount,
@@ -16,7 +17,21 @@ import { renderApp } from "@/test/render";
 
 afterEach(() => {
   setLocale("en");
+  vi.restoreAllMocks();
 });
+
+function mockBrowserZone(zone: string) {
+  const Real = Intl.DateTimeFormat;
+  function FakeDateTimeFormat(
+    locales?: Intl.LocalesArgument,
+    options?: Intl.DateTimeFormatOptions,
+  ) {
+    return new Real(locales, options?.timeZone ? options : { ...options, timeZone: zone });
+  }
+  return vi
+    .spyOn(Intl, "DateTimeFormat")
+    .mockImplementation(FakeDateTimeFormat as unknown as typeof Intl.DateTimeFormat);
+}
 
 const alice = makeUser({ id: "user-1", name: "Alice Chen" });
 const bob = makeUser({ id: "user-2", name: "Bob Ortiz" });
@@ -32,6 +47,7 @@ const ownOffRule: Automation = {
   after_rules: false,
   max_per_hour: 60,
   runs_as: alice.id,
+  runs_as_time_zone: null,
   created_by: alice.id,
   off_reason: null,
   failures: 0,
@@ -366,4 +382,75 @@ it("shows Turkish labels and takeover messages", async () => {
   expect(
     within(nobodyDialog).getByText("Etkinleştirmek otomasyonu Alice Chen adına çalıştırır."),
   ).toBeInTheDocument();
+});
+
+it("shows next run in the automation's time zone for own, other, and unknown zones", async () => {
+  const nextRunAt = Date.UTC(2027, 0, 4, 6, 0); // 09:00 Europe/Istanbul, 15:00 Asia/Tokyo
+  const istanbulRule: Automation = {
+    ...ownOffRule,
+    id: "rule-ist",
+    name: "Monday standup",
+    enabled: true,
+    trigger: { on: "schedule", every: "1w:mon", time: "09:00" },
+    runs_as: alice.id,
+    runs_as_time_zone: "Europe/Istanbul",
+    next_run_at: nextRunAt,
+  };
+  const tokyoRule: Automation = {
+    ...istanbulRule,
+    id: "rule-tyo",
+    name: "Tokyo sync",
+    runs_as: bob.id,
+    runs_as_time_zone: "Asia/Tokyo",
+  };
+  const unknownRule: Automation = {
+    ...istanbulRule,
+    id: "rule-unknown",
+    name: "Unknown zone rule",
+    runs_as: bob.id,
+    runs_as_time_zone: "Mars/Olympus",
+  };
+  mockBrowserZone("UTC");
+  mockApi(
+    baseRoutes({
+      rules: [istanbulRule, tokyoRule, unknownRule],
+      overrides: {
+        "GET /me": makeAccount({
+          id: alice.id,
+          name: alice.name,
+          time_zone: "Europe/Istanbul",
+        }),
+      },
+    }),
+  );
+  const first = renderApp("/settings/w/acme/p/WEB/automations");
+
+  const istLine = await screen.findByText(/Next run: Jan 4, 2027, 9:00 AM \(Europe\/Istanbul\)/);
+  expect(istLine).toHaveAttribute("title", "Jan 4, 2027, 9:00 AM (Europe/Istanbul)");
+  const tokyoLine = screen.getByText(/Next run: Jan 4, 2027, 3:00 PM \(Asia\/Tokyo\)/);
+  expect(tokyoLine).toHaveAttribute("title", "Jan 4, 2027, 3:00 PM (Asia/Tokyo)");
+  const fallbackText = formatDateTime(nextRunAt);
+  const unknownLine = screen.getByText(`Acts for Bob Ortiz · Next run: ${fallbackText}`);
+  expect(unknownLine).toHaveAttribute("title", fallbackText);
+  first.unmount();
+
+  await loadLocale("tr");
+  setLocale("tr");
+  mockApi(
+    baseRoutes({
+      locale: "tr",
+      rules: [istanbulRule],
+      overrides: {
+        "GET /me": makeAccount({
+          id: alice.id,
+          name: alice.name,
+          locale: "tr",
+          time_zone: "Europe/Istanbul",
+        }),
+      },
+    }),
+  );
+  renderApp("/settings/w/acme/p/WEB/automations");
+  const trLine = await screen.findByText(/Sonraki çalışma: 4 Oca 2027 09:00 \(Europe\/Istanbul\)/);
+  expect(trLine).toHaveAttribute("title", "4 Oca 2027 09:00 (Europe/Istanbul)");
 });
