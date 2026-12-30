@@ -95,6 +95,7 @@ import { cn } from "@/lib/utils";
 import { CheckRow, SelectField, SwitchRow } from "../components/form";
 import { SettingsPage } from "../settings-page";
 import { ConflictBanner, ConflictCompareDialog, type ConflictState } from "./conflict";
+import { activeExampleMissingBanner, type ResolvedAutomationExample } from "./examples";
 import { RunsList } from "./runs-list";
 import {
   type AutomationLookup,
@@ -829,20 +830,25 @@ function validateDraft(state: {
   return { errors, firstKey, openAdvanced, openActionUids };
 }
 
-function draftFromRule(rule: Automation | null, makeUid: () => string) {
-  const cond = splitConditions(rule?.condition ?? {});
+function draftFromRule(
+  rule: Automation | null,
+  makeUid: () => string,
+  example?: ResolvedAutomationExample["draft"],
+) {
+  const source = rule ?? example ?? null;
+  const cond = splitConditions(source?.condition ?? {});
   const actions: ActionEntry[] = (
-    rule?.actions.length ? rule.actions : [{ do: "comment", text: "" } as AutomationAction]
+    source?.actions.length ? source.actions : [{ do: "comment", text: "" } as AutomationAction]
   ).map((action) => makeActionEntry(makeUid(), action));
   return {
-    name: rule?.name ?? "",
-    enabled: rule?.enabled ?? false,
-    trigger: rule?.trigger ?? ({ on: "issue.created" } as AutomationTrigger),
+    name: source?.name ?? "",
+    enabled: source?.enabled ?? false,
+    trigger: source?.trigger ?? ({ on: "issue.created" } as AutomationTrigger),
     knownCond: cond.known,
     otherCond: cond.other,
     actions,
-    afterRules: rule?.after_rules ?? false,
-    maxPerHour: String(rule?.max_per_hour ?? defaultMaxPerHour),
+    afterRules: source?.after_rules ?? false,
+    maxPerHour: String(source?.max_per_hour ?? defaultMaxPerHour),
   };
 }
 
@@ -862,11 +868,13 @@ export function AutomationRulePage({
   remoteError = null,
   readOnly = false,
   initialTab = "edit",
+  initialExample,
 }: {
   rule: Automation | null;
   remoteError?: unknown;
   readOnly?: boolean;
   initialTab?: AutomationTab;
+  initialExample?: ResolvedAutomationExample;
 }) {
   const project = useProject();
   const workspace = useWorkspace();
@@ -878,10 +886,12 @@ export function AutomationRulePage({
   const remove = useDeleteAutomation(project.id);
   const trial = useTryAutomation(project.id);
 
-  const labels = useLabels(workspace.id).data ?? [];
+  const labelsQuery = useLabels(workspace.id);
+  const membersQuery = useMembers(workspace.id);
+  const labels = labelsQuery.data ?? [];
   const sprints = useSprints(project.id).data ?? [];
   const releases = useReleases(project.id).data ?? [];
-  const members = useMembers(workspace.id).data ?? [];
+  const members = membersQuery.data ?? [];
   const findUser = useFindUser(workspace.id);
 
   const users = useMemo(() => members.map((m) => m.user), [members]);
@@ -910,9 +920,13 @@ export function AutomationRulePage({
   const [localRule, setLocalRule] = useState<Automation | null>(incomingRule);
   const [baseRevision, setBaseRevision] = useState<number | undefined>(incomingRule?.revision);
   const [draftEpoch, setDraftEpoch] = useState(0);
+  // Capture the example snapshot once alongside initialDraftRef so later refetches do not hide warnings still matching the form.
+  const [initialExampleState] = useState<ResolvedAutomationExample | null>(
+    () => initialExample ?? null,
+  );
   const initialDraftRef = useRef<ReturnType<typeof draftFromRule> | null>(null);
   if (initialDraftRef.current === null) {
-    initialDraftRef.current = draftFromRule(incomingRule, makeUid);
+    initialDraftRef.current = draftFromRule(incomingRule, makeUid, initialExampleState?.draft);
   }
   const initialDraft = initialDraftRef.current;
 
@@ -934,6 +948,30 @@ export function AutomationRulePage({
     (!localRule || incomingRule.id !== localRule.id || incomingRule.revision >= localRule.revision)
       ? incomingRule
       : localRule;
+
+  const exampleMissingBanner = useMemo(() => {
+    if (rule || !initialExampleState) return null;
+    return activeExampleMissingBanner({
+      initial: initialExampleState,
+      trigger,
+      knownCond,
+      actions: actions.map((entry) => entry.action),
+      project,
+      labels: labelsQuery.data,
+      members: membersQuery.data,
+      meId: account.id,
+    });
+  }, [
+    rule,
+    initialExampleState,
+    trigger,
+    knownCond,
+    actions,
+    project,
+    labelsQuery.data,
+    membersQuery.data,
+    account.id,
+  ]);
 
   const [tab, setTabState] = useState<AutomationTab>(() =>
     initialTab === "runs" && incomingRule ? "runs" : "edit",
@@ -1884,6 +1922,12 @@ export function AutomationRulePage({
         ) : undefined
       }
     >
+      <h1
+        data-edges=""
+        className="shrink-0 break-words px-(--gutter) pt-3 pb-1 font-semibold text-lg @xl:hidden"
+      >
+        {pageTitle}
+      </h1>
       <Tabs
         value={tab}
         onValueChange={(value) => setTab(value as AutomationTab)}
@@ -2113,6 +2157,13 @@ export function AutomationRulePage({
                 <Alert className="border-[var(--tag-amber)]/50">
                   <AlertTriangle aria-hidden="true" className="text-[var(--tag-amber)]" />
                   <AlertDescription>{t("settings.automations.readOnlyUnsaved")}</AlertDescription>
+                </Alert>
+              )}
+
+              {!rule && exampleMissingBanner && (
+                <Alert className="border-[var(--tag-amber)]/50">
+                  <AlertTriangle aria-hidden="true" className="text-[var(--tag-amber)]" />
+                  <AlertDescription>{exampleMissingBanner}</AlertDescription>
                 </Alert>
               )}
 
