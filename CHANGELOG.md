@@ -9,6 +9,43 @@ Unreleased entries live as separate files in `changes/` and move here at release
 
 ## [Unreleased]
 
+## [2.6.2] - 2026-12-30
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.6.1 fails no request. There are no new migrations. Keeping steps across repeated job attempts requires both server and runner 2.6.2 or newer.
+
+### Added
+
+- Runner jobs with a repository (including review, merge, and divides-only jobs) can now inspect GitHub Actions workflow runs, job and step timestamps, and sanitized failure logs by pull request (including draft PRs), commit SHA, or run ID (with optional `workflow` and `job_id` filters) via `ci_artifact` on the runner MCP server, backed by `POST /runner/jobs/{id}/ci`. Responses keep failed entries first, stay within 32 KiB with truncation notes (dropping steps of passing jobs and passing runs before failed runs), treat GitHub text and logs as untrusted data, scrub tokens, signed URLs, private keys, and private addresses before cutting, bound log fetch time, report per-run job lookup errors in `jobs_error`, and restrict jobs handling text from outside to their own pull request.
+
+### Changed
+
+- Queue at most one automatic update merge before merging (`before_merge`) per repository and target branch at a time, picking the oldest-approved pull request and advancing when it merges or falls out (red check, conflict, `changes` verdict, hold, stop, refusal, close, or 60 minutes without progress). Held pull requests do not block the line, and explicit `merge_pull_request` calls may still update any pull request.
+
+### Fixed
+
+- `/settings/api-keys?of=<agent>` waits until agents finish loading or refreshing before allowing a key to be created, and shows an error with retry instead of falling back to You when members fail to load.
+- Failed automation runs now tell people to fill in missing fields or sections on the issue instead of asking for API field names "in the same call".
+- Turkish screens translate missing fields, missing sections, and built-in field names in automation runs, off reasons, and inbox alerts, including older stored runs.
+- Automation summaries omit "set" before label actions and named sprints (using "move to Sprint …"), use "issue key" naturally in Turkish titles, and label the trigger actor field "By" / "Yapan".
+- Show an automation's next run and a waiting run's start time in the time zone the automation runs in (naming that zone when it differs from the browser's), separate the waiting run's start time from its relative age, and add a Queued filter to automation runs.
+- Server messages for automations now say "automation" instead of "rule" in English (while Turkish keeps translating older stored runs).
+- The automations list shows the key of parent issues referenced in triggers and conditions (keeping "unknown" for missing or inaccessible issues).
+- Missing-field and missing-section messages keep `$` sequences such as `$$`, `$&`, and `$'` verbatim in custom field names and section headings.
+- Automatic updates no longer show an already-running or older version as ready to install on the System page or in the API, show when an update is running or being watched (with automatic rollback if unhealthy), reflect `installed`, `rolled-back`, and `failed` reports without waiting for the next check, and reuse the updater's newer successful release check for the version check time.
+- The nightly backup check and `kura backup --check` now load PostgreSQL dumps into a temporary SQLite database in the data folder to check tables, constraints, and references, naming the affected table when a reference is broken.
+- When disk space is too low or loading runs out of time, the backup check reports `unchecked` with `load` in `skipped` and the reason instead of `good`, notifies administrators, and does not repeat the load every hour for the same archive.
+- The same nightly archive on disk and in the backup bucket is compared by checksum and loaded only once, and cleaning old nightly backups keeps the last archive that was proven by loading (or the previous `last_good` archive until one is loaded).
+- Temporary folders from crashed backup checks are locked and cleaned up on the next check instead of waiting 24 hours, and cleaning and nightly backups run in their own background loop so a slow check does not delay reminders, lead watch, or planned work.
+- Restoring on PostgreSQL now works in schemas with capital letters.
+- In CI run responses over 32 KiB, non-failed jobs (such as passing, skipped, cancelled, or unfinished jobs) are now dropped and counted as non-failed jobs in `message` before failed steps are removed or failure logs are shrunk, and both the server and the runner cut oversized logs from the front so the end is kept.
+- Avoid PostgreSQL deadlocks (`SQLSTATE 40P01`) when reading repositories concurrently with pull request updates, draft promotions, merges, follow merges, head syncs, build status reads, and changed-path reads by locking `issues`, `git_changes`, `agent_pulls`, `agent_merge_wakes`, `work_paths`, and `git_repos` in one consistent order.
+- Active non-outside runner job keys are now offered `delete_task_relation` (as a change rather than a deletion, without granting the `delete` scope) and can remove relations set by their own agent or an agent below them in the same project team tree. Relations set by a person, a program outside the team, another agent outside or above the team, or an unknown creator remain refused with a message explaining who can remove them, and removing the last open blocker wakes waiting jobs immediately.
+- Removing a relation now records its kind from each issue's perspective alongside the other issue ID in history. Both MCP `list_task_activity` and the issue history API/screen (`GET /issues/{issue}/history` via `old_key` and `new_key`) resolve readable, non-trashed issue keys (including for earlier links and legacy plain-ID entries), while hidden or trashed issues stay unnamed.
+- Continue job step numbering from the server's `next_seq` when a repeated attempt starts without local state or with state behind the server, and load every page of steps in the job view beyond 200 so steps are no longer dropped silently or cut off. Requires both server and runner 2.6.2 or newer; conflicting dropped steps log a warning without titles or bodies.
+- Clear the saved session on the runner when it takes over leftover local state for a new attempt of the same job whose server-sent session is empty (for example after retrying a waiting job with `fresh`), while keeping the session when the same attempt is handed out again.
+
 ## [2.6.1] - 2026-12-30
 
 **When you update:**
@@ -1413,6 +1450,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.6.2]: https://github.com/emresimseeek/kura/releases/tag/v2.6.2
 [2.6.1]: https://github.com/emresimseeek/kura/releases/tag/v2.6.1
 [2.6.0]: https://github.com/emresimseeek/kura/releases/tag/v2.6.0
 [2.5.9]: https://github.com/emresimseeek/kura/releases/tag/v2.5.9
