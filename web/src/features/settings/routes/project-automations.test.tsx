@@ -112,7 +112,7 @@ it("renders each row with a named switch, a single menu, and a title link", asyn
 
   expect(screen.getByRole("switch", { name: "Enable Triage urgent bugs" })).toBeInTheDocument();
   expect(
-    screen.queryByRole("button", { name: "Runs of Triage urgent bugs" }),
+    screen.queryByRole("button", { name: "Runs · Triage urgent bugs" }),
   ).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Edit Triage urgent bugs" })).not.toBeInTheDocument();
   expect(
@@ -128,7 +128,7 @@ it("renders each row with a named switch, a single menu, and a title link", asyn
   // Runs opens the runs dialog.
   await userEvent.click(within(menu).getByRole("menuitem", { name: "Runs" }));
   expect(
-    await screen.findByRole("dialog", { name: "Runs of Triage urgent bugs" }),
+    await screen.findByRole("dialog", { name: "Runs · Triage urgent bugs" }),
   ).toBeInTheDocument();
   await userEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement);
 
