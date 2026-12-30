@@ -635,6 +635,7 @@ export const issues = {
     "{actor} added this to the release {added} and took it out of {removed}",
   "history.linked": "{actor} linked {key}",
   "history.unlinked": "{actor} removed the link to {key}",
+  "history.unlinkedKind": "{actor} removed the “{kind}” link to {key}",
   "history.urlAdded": "{actor} added the link {url}",
   "history.urlChanged": "{actor} changed the link {url}",
   "history.urlRemoved": "{actor} removed the link {url}",

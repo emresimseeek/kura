@@ -88,6 +88,13 @@ func TestIssueChanges(t *testing.T) {
 	}
 	same(t, "event of the title", []any{history[i]["kind"], history[i]["old_value"], history[i]["new_value"], history[i]["via"], history[i]["actor_id"]},
 		[]any{"issue.updated", "Plain", "Newer", "web", c.id})
+	addedLink := slices.IndexFunc(history, func(e obj) bool { return e["field"] == "links" && e["new_value"] == child["id"] })
+	removedLink := slices.IndexFunc(history, func(e obj) bool { return e["field"] == "links" && e["old_value"] == "blocks:"+str(child, "id") })
+	if addedLink < 0 || removedLink < 0 {
+		t.Fatalf("the history is missing link add/remove events: %+v", history)
+	}
+	same(t, "added link key", history[addedLink]["new_key"], child["key"])
+	same(t, "removed link key", history[removedLink]["old_key"], child["key"])
 	key := w.callers[hereKey]
 	key.must(t, "PATCH", path, obj{"priority": "low"})
 	same(t, "via of a key", c.list(t, path+"/history?limit=1", "Event[]")[0]["via"], "api")
