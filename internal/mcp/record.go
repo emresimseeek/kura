@@ -29,7 +29,7 @@ func (t *toolset) recorded(next sdk.MethodHandler) sdk.MethodHandler {
 		}
 		name := call.Params.Name
 		k, known := t.kinds[name]
-		if known && t.offers(k) {
+		if known && t.offers(name, k) {
 			// A program that only reads leaves nothing behind; one with a name still signs with it.
 			sign := t.s.SignExisting
 			if k != reads {
@@ -51,7 +51,7 @@ func (t *toolset) recorded(next sdk.MethodHandler) sdk.MethodHandler {
 				c.Action = "(unknown)"
 			}
 			c.Status = "not_found"
-		case err != nil && k == deletes && !t.offers(k):
+		case err != nil && !t.offers(name, k):
 			c.Status = "forbidden"
 		case err != nil:
 			c.Status = "invalid"
