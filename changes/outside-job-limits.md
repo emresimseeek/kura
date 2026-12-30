@@ -1,0 +1,3 @@
+### Changed
+
+- Jobs handling text from outside now receive narrowed project access at hand-over without changing project settings: internet access is capped at `docs` (`off` stays `off`), `build_env` variables are omitted, and builds, apps, and the browser use only the default `build_net_list` with no custom hosts. The prompt notes this so a build failing for a missing variable or blocked address is not treated as a code fault. Follow-up, message, and non-fresh retry jobs keep `outside_issue`, `outside_job` inputs arriving while a job runs with full values wait for the follow-up job, and runners before 2.2 wait on outside build jobs even when `build_net_list` is switched off.
