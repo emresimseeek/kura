@@ -11,6 +11,7 @@ import type {
   Automation,
   AutomationInput,
   AutomationRun,
+  AutomationRunState,
   AutomationTrial,
   AutomationTryInput,
 } from "./types";
@@ -85,13 +86,22 @@ export function useDeleteAutomation(projectId: string) {
   });
 }
 
-export function useAutomationRuns(projectId: string, automationId: string, enabled = true) {
+export function useAutomationRuns(
+  projectId: string,
+  automationId: string,
+  enabled = true,
+  state?: AutomationRunState,
+) {
   return useInfiniteQuery({
-    queryKey: keys.automationRuns(projectId, automationId),
+    queryKey: keys.automationRuns(projectId, automationId, state),
     queryFn: ({ pageParam, signal }) =>
       api.get<AutomationRun[]>(
         `/projects/${projectId}/automations/${automationId}/runs`,
-        { ...(pageParam ? { before: pageParam } : {}), limit: runsPage },
+        {
+          ...(pageParam ? { before: pageParam } : {}),
+          ...(state ? { state } : {}),
+          limit: runsPage,
+        },
         signal,
       ),
     initialPageParam: "",

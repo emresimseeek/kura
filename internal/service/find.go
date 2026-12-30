@@ -1926,6 +1926,7 @@ type Notification struct {
 	CommentDeleted  bool    `db:"-" json:"comment_deleted,omitempty"`
 	CommentEditedAt *int64  `db:"-" json:"comment_edited_at,omitempty"`
 	CommentOutside  bool    `db:"-" json:"comment_outside,omitempty"`
+	AutomationID    *string `db:"-" json:"automation_id,omitempty"`
 }
 
 type NotificationList struct {
@@ -2223,6 +2224,9 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	if err := attachNotificationComments(ctx, q, out.Items, commentRefs); err != nil {
 		return out, err
 	}
+	if err := attachNotificationAutomations(ctx, q, out.Items); err != nil {
+		return out, err
+	}
 	if len(in.Kind) > 0 {
 		if len(out.Items) > in.Limit {
 			out.More, out.Items = true, out.Items[:in.Limit]
@@ -2296,6 +2300,35 @@ func attachNotificationQuestions(ctx context.Context, q *store.Q, items []Notifi
 		items[i].QuestionID, items[i].QuestionState, items[i].QuestionBody = &id, &state, &body
 		items[i].ClosedReason = r.ClosedReason
 		items[i].Approved = r.Approved
+	}
+	return nil
+}
+
+func attachNotificationAutomations(ctx context.Context, q *store.Q, items []Notification) error {
+	var ids []string
+	for _, it := range items {
+		if strings.HasPrefix(it.Event.Kind, "automation.") && it.Event.ID != "" {
+			ids = append(ids, it.Event.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var rows []struct {
+		EventID string `db:"event_id"`
+		RuleID  string `db:"rule_id"`
+	}
+	if err := q.SelectIn(ctx, &rows, `SELECT event_id, rule_id FROM automation_events WHERE event_id IN (?)`, uniqueNonEmpty(ids)); err != nil {
+		return err
+	}
+	byID := make(map[string]string, len(rows))
+	for _, r := range rows {
+		byID[r.EventID] = r.RuleID
+	}
+	for i := range items {
+		if ruleID, ok := byID[items[i].Event.ID]; ok && strings.HasPrefix(items[i].Event.Kind, "automation.") {
+			items[i].AutomationID = optional(ruleID)
+		}
 	}
 	return nil
 }

@@ -1,5 +1,5 @@
 import { Link, useSearch } from "@tanstack/react-router";
-import { History } from "lucide-react";
+import { History, Zap } from "lucide-react";
 import type { ReactNode } from "react";
 import { type ReportPeriod, useReport } from "@/api/activity";
 import { useFindUser } from "@/api/members";
@@ -165,6 +165,9 @@ function saidBy(
   comment: NonNullable<ReportItem["comment"]>,
   findUser: ReturnType<typeof useFindUser>,
 ) {
+  if (comment.automation) {
+    return t("planning.activity.automation", { name: comment.automation });
+  }
   if (comment.author_id) {
     const found = findUser(comment.author_id);
     return found ? personName(found) : undefined;
@@ -225,6 +228,9 @@ function Row({ group, item }: { group: ReportGroup; item: ReportItem }) {
           )}
           {comment?.text && (
             <span className="truncate">
+              {comment.automation && (
+                <Zap aria-hidden="true" className="mr-1 inline size-3 shrink-0 align-[-2px]" />
+              )}
               {author
                 ? t("planning.report.said", { name: author, text: comment.text })
                 : comment.text}
