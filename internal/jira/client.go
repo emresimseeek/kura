@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -39,6 +40,8 @@ type Options struct {
 	Jitter func() float64
 	// MaxAnswerBytes overrides MaxJSONBytes when > 0.
 	MaxAnswerBytes int64
+	// MaxItems overrides MaxItems for page-collecting helpers when > 0.
+	MaxItems int
 	// MaxInlineWait overrides MaxInlineWait when > 0.
 	MaxInlineWait time.Duration
 }
@@ -58,6 +61,7 @@ type Client struct {
 	sleep          func(ctx context.Context, d time.Duration) error
 	jitter         func() float64
 	maxAnswerBytes int64
+	maxItems       int
 	maxInlineWait  time.Duration
 
 	calls          sync.Mutex
@@ -140,6 +144,10 @@ func New(opts Options) (*Client, error) {
 	if maxAnswer <= 0 {
 		maxAnswer = MaxJSONBytes
 	}
+	maxItems := opts.MaxItems
+	if maxItems <= 0 {
+		maxItems = MaxItems
+	}
 	maxInline := opts.MaxInlineWait
 	if maxInline <= 0 {
 		maxInline = MaxInlineWait
@@ -163,6 +171,7 @@ func New(opts Options) (*Client, error) {
 		sleep:          sleepFn,
 		jitter:         jitterFn,
 		maxAnswerBytes: maxAnswer,
+		maxItems:       maxItems,
 		maxInlineWait:  maxInline,
 	}, nil
 }
@@ -276,10 +285,12 @@ func quoteJQL(s string) string {
 
 var errBodyTooLarge = errors.New("response body too large")
 
-// limited fails only when more than left bytes are available.
+// limited fails only when more than left bytes are available and records read errors.
 type limited struct {
-	r    io.Reader
-	left int64
+	r       io.Reader
+	left    int64
+	read    int64
+	readErr error
 }
 
 func (l *limited) Read(p []byte) (int, error) {
@@ -288,6 +299,10 @@ func (l *limited) Read(p []byte) (int, error) {
 	}
 	n, err := l.r.Read(p[:min(int64(len(p)), l.left)])
 	l.left -= int64(n)
+	l.read += int64(n)
+	if err != nil && !errors.Is(err, io.EOF) {
+		l.readErr = err
+	}
 	if l.left <= 0 && (err == nil || errors.Is(err, io.EOF)) {
 		return n, errBodyTooLarge
 	}
@@ -414,11 +429,16 @@ func (c *cancelOnClose) Close() error {
 	return err
 }
 
-func (c *Client) doJSON(ctx context.Context, method, relPath string, in, out any, classify400 func(status int, body []byte) *Error) error {
+func (c *Client) doJSON(ctx context.Context, method, relPath string, in, out any) error {
+	_, err := c.doJSONSized(ctx, method, relPath, in, out)
+	return err
+}
+
+func (c *Client) doJSONSized(ctx context.Context, method, relPath string, in, out any) (int64, error) {
 	if method != http.MethodGet {
 		pathOnly, _, _ := strings.Cut(relPath, "?")
 		if method != http.MethodPost || !c.allowedPostPath(pathOnly) {
-			return &Error{Kind: ErrBadResponse, Message: "operation not allowed"}
+			return 0, &Error{Kind: ErrBadResponse, Message: "operation not allowed"}
 		}
 	}
 	var payload []byte
@@ -426,7 +446,7 @@ func (c *Client) doJSON(ctx context.Context, method, relPath string, in, out any
 		var err error
 		payload, err = json.Marshal(in)
 		if err != nil {
-			return &Error{Kind: ErrBadResponse, Message: "request could not be encoded"}
+			return 0, &Error{Kind: ErrBadResponse, Message: "request could not be encoded"}
 		}
 	}
 	target := c.baseURL + relPath
@@ -436,116 +456,93 @@ func (c *Client) doJSON(ctx context.Context, method, relPath string, in, out any
 
 	for attempt := 0; ; attempt++ {
 		if err := c.waitNearLimit(ctx); err != nil {
-			return err
+			return 0, err
 		}
 		res, err := c.doOnce(ctx, method, target, payload, RequestTimeout, "application/json")
 		if err != nil {
-			return err
+			return 0, err
 		}
 		c.noteNearLimit(res.Header)
 		if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
 			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
 			_ = res.Body.Close()
 			if err := c.handleRateWait(ctx, res.StatusCode, res.Header, attempt); err != nil {
-				return err
+				return 0, err
 			}
 			continue
 		}
 		if res.StatusCode >= 300 && res.StatusCode < 400 {
 			_ = res.Body.Close()
-			return &Error{Kind: ErrRedirect, Status: res.StatusCode, Message: "redirects are not followed"}
+			return 0, &Error{Kind: ErrRedirect, Status: res.StatusCode, Message: "redirects are not followed"}
 		}
 		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
 			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
 			_ = res.Body.Close()
-			return &Error{Kind: ErrAuth, Status: res.StatusCode, Message: "token was refused; provide a new token"}
+			return 0, &Error{Kind: ErrAuth, Status: res.StatusCode, Message: "token was refused; provide a new token"}
 		}
 		if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusGone {
 			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
 			_ = res.Body.Close()
-			return &Error{Kind: ErrNotFound, Status: res.StatusCode, Message: "resource not found"}
+			return 0, &Error{Kind: ErrNotFound, Status: res.StatusCode, Message: "resource not found"}
 		}
 		if res.StatusCode < 200 || res.StatusCode > 299 {
-			var snippet []byte
-			if res.StatusCode == http.StatusBadRequest && classify400 != nil {
-				snippet, _ = io.ReadAll(io.LimitReader(res.Body, 4<<10))
-			} else {
-				_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
-			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
 			_ = res.Body.Close()
-			if res.StatusCode == http.StatusBadRequest && classify400 != nil {
-				if ce := classify400(res.StatusCode, snippet); ce != nil {
-					return ce
-				}
-			}
-			return &Error{Kind: ErrBadResponse, Status: res.StatusCode, Message: "unexpected status from Jira"}
+			return 0, &Error{Kind: ErrBadResponse, Status: res.StatusCode, Message: "unexpected status from Jira"}
 		}
 		if out == nil || res.StatusCode == http.StatusNoContent {
 			_ = res.Body.Close()
-			return nil
+			return 0, nil
 		}
-		decErr := json.NewDecoder(&limited{r: res.Body, left: c.maxAnswerBytes + 1}).Decode(out)
+		lim := &limited{r: res.Body, left: c.maxAnswerBytes + 1}
+		decErr := json.NewDecoder(lim).Decode(out)
 		_ = res.Body.Close()
 		if decErr != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
 			if errors.Is(decErr, errBodyTooLarge) {
-				return &Error{Kind: ErrTooLarge, Status: res.StatusCode, Message: "response exceeded size limit"}
+				return lim.read, &Error{Kind: ErrTooLarge, Status: res.StatusCode, Message: "response exceeded size limit"}
 			}
-			return &Error{Kind: ErrBadResponse, Status: res.StatusCode, Message: "response could not be read"}
+			if ctx.Err() != nil {
+				return lim.read, ctx.Err()
+			}
+			if lim.readErr != nil {
+				if errors.Is(lim.readErr, context.DeadlineExceeded) {
+					return lim.read, &Error{Kind: ErrUnreachable, Status: res.StatusCode, Message: "request timed out"}
+				}
+				return lim.read, &Error{Kind: ErrUnreachable, Status: res.StatusCode, Message: "response connection lost"}
+			}
+			return lim.read, &Error{Kind: ErrBadResponse, Status: res.StatusCode, Message: "response could not be read"}
 		}
-		return nil
+		return lim.read, nil
 	}
 }
 
-func jiraErrorMentions(body []byte, needles ...string) bool {
-	var parsed struct {
-		ErrorMessages []string          `json:"errorMessages"`
-		Errors        map[string]string `json:"errors"`
-	}
-	if json.Unmarshal(body, &parsed) != nil {
-		return false
-	}
-	for _, msg := range parsed.ErrorMessages {
-		lower := strings.ToLower(msg)
-		for _, needle := range needles {
-			if strings.Contains(lower, needle) {
-				return true
-			}
-		}
-	}
-	for _, msg := range parsed.Errors {
-		lower := strings.ToLower(msg)
-		for _, needle := range needles {
-			if strings.Contains(lower, needle) {
-				return true
-			}
-		}
-	}
-	return false
+func isStatus400(err error) bool {
+	e, ok := errors.AsType[*Error](err)
+	return ok && e.Kind == ErrBadResponse && e.Status == http.StatusBadRequest
 }
 
 // ServerInfo reads GET /rest/api/{2,3}/serverInfo.
 func (c *Client) ServerInfo(ctx context.Context) (ServerInfo, error) {
 	var out ServerInfo
-	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/serverInfo", nil, &out, nil)
+	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/serverInfo", nil, &out)
 }
 
 // Myself reads GET /rest/api/{2,3}/myself to verify credentials.
 func (c *Client) Myself(ctx context.Context) (User, error) {
 	var out User
-	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/myself", nil, &out, nil)
+	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/myself", nil, &out)
 }
 
-// Projects lists projects visible to the token.
+// Projects lists projects visible to the token, bounded by MaxItems and MaxAnswerBytes.
 func (c *Client) Projects(ctx context.Context) ([]Project, error) {
 	if c.kind == KindServer {
 		var out []Project
-		err := c.doJSON(ctx, http.MethodGet, "/rest/api/2/project?expand=description,lead", nil, &out, nil)
+		err := c.doJSON(ctx, http.MethodGet, "/rest/api/2/project?expand=description,lead", nil, &out)
 		return out, err
 	}
 	var all []Project
+	seen := map[string]bool{}
+	var totalBytes int64
 	startAt := 0
 	for {
 		var page struct {
@@ -560,11 +557,33 @@ func (c *Client) Projects(ctx context.Context) ([]Project, error) {
 			"maxResults": {strconv.Itoa(DefaultPageSize)},
 			"expand":     {"description,lead,issueTypes"},
 		}
-		if err := c.doJSON(ctx, http.MethodGet, "/rest/api/3/project/search?"+q.Encode(), nil, &page, nil); err != nil {
+		n, err := c.doJSONSized(ctx, http.MethodGet, "/rest/api/3/project/search?"+q.Encode(), nil, &page)
+		if err != nil {
 			return nil, err
 		}
-		all = append(all, page.Values...)
-		if page.IsLast || len(page.Values) == 0 || (page.Total > 0 && startAt+len(page.Values) >= page.Total) {
+		totalBytes += n
+		if totalBytes > c.maxAnswerBytes {
+			return nil, &Error{Kind: ErrTooLarge, Message: "project list exceeded size limit"}
+		}
+		added := 0
+		for _, p := range page.Values {
+			id := p.ID
+			if id == "" {
+				id = p.Key
+			}
+			if id != "" && seen[id] {
+				continue
+			}
+			if len(all) >= c.maxItems {
+				return nil, &Error{Kind: ErrTooLarge, Message: "project list exceeded item limit"}
+			}
+			if id != "" {
+				seen[id] = true
+			}
+			all = append(all, p)
+			added++
+		}
+		if page.IsLast || len(page.Values) == 0 || added == 0 || (page.Total > 0 && startAt+len(page.Values) >= page.Total) {
 			return all, nil
 		}
 		startAt += len(page.Values)
@@ -578,13 +597,13 @@ func (c *Client) Project(ctx context.Context, keyOrID string) (Project, error) {
 		return Project{}, err
 	}
 	var out Project
-	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/project/"+seg+"?expand=description,lead,issueTypes", nil, &out, nil)
+	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/project/"+seg+"?expand=description,lead,issueTypes", nil, &out)
 }
 
 // Fields lists system and custom fields.
 func (c *Client) Fields(ctx context.Context) ([]Field, error) {
 	var out []Field
-	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/field", nil, &out, nil)
+	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/field", nil, &out)
 }
 
 // ProjectStatuses lists issue types and their valid statuses for one project.
@@ -594,7 +613,7 @@ func (c *Client) ProjectStatuses(ctx context.Context, keyOrID string) ([]IssueTy
 		return nil, err
 	}
 	var out []IssueTypeWithStatuses
-	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/project/"+seg+"/statuses", nil, &out, nil)
+	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/project/"+seg+"/statuses", nil, &out)
 }
 
 // IssueTypes lists issue types. On Cloud, passing projectID fetches project-scoped
@@ -605,22 +624,22 @@ func (c *Client) IssueTypes(ctx context.Context, projectID string) ([]IssueType,
 	if c.kind == KindCloud && projectID != "" {
 		rel = "/rest/api/3/issuetype/project?projectId=" + url.QueryEscape(projectID)
 	}
-	return out, c.doJSON(ctx, http.MethodGet, rel, nil, &out, nil)
+	return out, c.doJSON(ctx, http.MethodGet, rel, nil, &out)
 }
 
 // Priorities lists all issue priorities.
 func (c *Client) Priorities(ctx context.Context) ([]Priority, error) {
 	var out []Priority
-	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/priority", nil, &out, nil)
+	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/priority", nil, &out)
 }
 
 // Resolutions lists all issue resolutions.
 func (c *Client) Resolutions(ctx context.Context) ([]Resolution, error) {
 	var out []Resolution
-	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/resolution", nil, &out, nil)
+	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/resolution", nil, &out)
 }
 
-// Components lists all components for a project.
+// Components lists all components for a project, bounded by MaxItems and MaxAnswerBytes.
 func (c *Client) Components(ctx context.Context, keyOrID string) ([]Component, error) {
 	seg, err := pathSegment(keyOrID)
 	if err != nil {
@@ -628,9 +647,11 @@ func (c *Client) Components(ctx context.Context, keyOrID string) ([]Component, e
 	}
 	if c.kind == KindServer {
 		var out []Component
-		return out, c.doJSON(ctx, http.MethodGet, "/rest/api/2/project/"+seg+"/components", nil, &out, nil)
+		return out, c.doJSON(ctx, http.MethodGet, "/rest/api/2/project/"+seg+"/components", nil, &out)
 	}
 	var all []Component
+	seen := map[string]bool{}
+	var totalBytes int64
 	startAt := 0
 	for {
 		var page struct {
@@ -640,18 +661,40 @@ func (c *Client) Components(ctx context.Context, keyOrID string) ([]Component, e
 			Values  []Component `json:"values"`
 		}
 		q := url.Values{"startAt": {strconv.Itoa(startAt)}, "maxResults": {strconv.Itoa(DefaultPageSize)}}
-		if err := c.doJSON(ctx, http.MethodGet, "/rest/api/3/project/"+seg+"/component?"+q.Encode(), nil, &page, nil); err != nil {
+		n, err := c.doJSONSized(ctx, http.MethodGet, "/rest/api/3/project/"+seg+"/component?"+q.Encode(), nil, &page)
+		if err != nil {
 			return nil, err
 		}
-		all = append(all, page.Values...)
-		if page.IsLast || len(page.Values) == 0 || (page.Total > 0 && startAt+len(page.Values) >= page.Total) {
+		totalBytes += n
+		if totalBytes > c.maxAnswerBytes {
+			return nil, &Error{Kind: ErrTooLarge, Message: "component list exceeded size limit"}
+		}
+		added := 0
+		for _, comp := range page.Values {
+			id := comp.ID
+			if id == "" {
+				id = comp.Name
+			}
+			if id != "" && seen[id] {
+				continue
+			}
+			if len(all) >= c.maxItems {
+				return nil, &Error{Kind: ErrTooLarge, Message: "component list exceeded item limit"}
+			}
+			if id != "" {
+				seen[id] = true
+			}
+			all = append(all, comp)
+			added++
+		}
+		if page.IsLast || len(page.Values) == 0 || added == 0 || (page.Total > 0 && startAt+len(page.Values) >= page.Total) {
 			return all, nil
 		}
 		startAt += len(page.Values)
 	}
 }
 
-// Versions lists all versions (releases) for a project.
+// Versions lists all versions (releases) for a project, bounded by MaxItems and MaxAnswerBytes.
 func (c *Client) Versions(ctx context.Context, keyOrID string) ([]Version, error) {
 	seg, err := pathSegment(keyOrID)
 	if err != nil {
@@ -659,9 +702,11 @@ func (c *Client) Versions(ctx context.Context, keyOrID string) ([]Version, error
 	}
 	if c.kind == KindServer {
 		var out []Version
-		return out, c.doJSON(ctx, http.MethodGet, "/rest/api/2/project/"+seg+"/versions", nil, &out, nil)
+		return out, c.doJSON(ctx, http.MethodGet, "/rest/api/2/project/"+seg+"/versions", nil, &out)
 	}
 	var all []Version
+	seen := map[string]bool{}
+	var totalBytes int64
 	startAt := 0
 	for {
 		var page struct {
@@ -671,11 +716,33 @@ func (c *Client) Versions(ctx context.Context, keyOrID string) ([]Version, error
 			Values  []Version `json:"values"`
 		}
 		q := url.Values{"startAt": {strconv.Itoa(startAt)}, "maxResults": {strconv.Itoa(DefaultPageSize)}}
-		if err := c.doJSON(ctx, http.MethodGet, "/rest/api/3/project/"+seg+"/version?"+q.Encode(), nil, &page, nil); err != nil {
+		n, err := c.doJSONSized(ctx, http.MethodGet, "/rest/api/3/project/"+seg+"/version?"+q.Encode(), nil, &page)
+		if err != nil {
 			return nil, err
 		}
-		all = append(all, page.Values...)
-		if page.IsLast || len(page.Values) == 0 || (page.Total > 0 && startAt+len(page.Values) >= page.Total) {
+		totalBytes += n
+		if totalBytes > c.maxAnswerBytes {
+			return nil, &Error{Kind: ErrTooLarge, Message: "version list exceeded size limit"}
+		}
+		added := 0
+		for _, ver := range page.Values {
+			id := ver.ID
+			if id == "" {
+				id = ver.Name
+			}
+			if id != "" && seen[id] {
+				continue
+			}
+			if len(all) >= c.maxItems {
+				return nil, &Error{Kind: ErrTooLarge, Message: "version list exceeded item limit"}
+			}
+			if id != "" {
+				seen[id] = true
+			}
+			all = append(all, ver)
+			added++
+		}
+		if page.IsLast || len(page.Values) == 0 || added == 0 || (page.Total > 0 && startAt+len(page.Values) >= page.Total) {
 			return all, nil
 		}
 		startAt += len(page.Values)
@@ -688,7 +755,7 @@ func (c *Client) Sprint(ctx context.Context, id int64) (Sprint, error) {
 		return Sprint{}, &Error{Kind: ErrBadResponse, Message: "invalid sprint identifier"}
 	}
 	var out Sprint
-	if err := c.doJSON(ctx, http.MethodGet, "/rest/agile/1.0/sprint/"+strconv.FormatInt(id, 10), nil, &out, nil); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/rest/agile/1.0/sprint/"+strconv.FormatInt(id, 10), nil, &out); err != nil {
 		return Sprint{}, err
 	}
 	if out.BoardID == 0 && out.OriginBoardID != 0 {
@@ -710,7 +777,7 @@ func (c *Client) ApproximateCount(ctx context.Context, projectKey string) (int64
 		var out struct {
 			Count int64 `json:"count"`
 		}
-		err := c.doJSON(ctx, http.MethodPost, "/rest/api/3/search/approximate-count", map[string]any{"jql": jql}, &out, nil)
+		err := c.doJSON(ctx, http.MethodPost, "/rest/api/3/search/approximate-count", map[string]any{"jql": jql}, &out)
 		return out.Count, err
 	}
 	var out struct {
@@ -720,12 +787,14 @@ func (c *Client) ApproximateCount(ctx context.Context, projectKey string) (int64
 		"jql":        jql,
 		"maxResults": 0,
 		"fields":     []string{"id"},
-	}, &out, nil)
+	}, &out)
 	return out.Total, err
 }
 
 // SearchPage reads one page of issues. If the JSON response exceeds MaxJSONBytes,
-// it halves the page size down to 1 before returning ErrTooLarge.
+// it halves the page size down to 1. If a single issue still exceeds the limit,
+// it re-reads that position with only the key field and returns the issue key and
+// next cursor alongside ErrTooLarge so the caller can report it and continue.
 func (c *Client) SearchPage(ctx context.Context, req SearchRequest) (SearchPage, error) {
 	if req.JQL == "" && !projectKeyRe.MatchString(req.ProjectKey) {
 		return SearchPage{}, &Error{Kind: ErrBadResponse, Message: "invalid project key"}
@@ -767,21 +836,37 @@ func (c *Client) searchCloud(ctx context.Context, req SearchRequest, pageSize in
 			NextPageToken string                 `json:"nextPageToken"`
 			IsLast        bool                   `json:"isLast"`
 		}
-		var classify func(int, []byte) *Error
-		if req.Cursor.NextPageToken != "" {
-			classify = func(status int, b []byte) *Error {
-				if jiraErrorMentions(b, "next page token", "nextpagetoken") {
-					return &Error{Kind: ErrTokenExpired, Status: status, Message: "next page token expired or invalid"}
-				}
-				return nil
-			}
-		}
-		err := c.doJSON(ctx, http.MethodPost, "/rest/api/3/search/jql", body, &raw, classify)
-		if err != nil {
-			if KindOf(err) == ErrTooLarge && pageSize > 1 {
+		reqBody := body
+		tooLargeStub := false
+		err := c.doJSON(ctx, http.MethodPost, "/rest/api/3/search/jql", body, &raw)
+		if err != nil && KindOf(err) == ErrTooLarge {
+			if pageSize > 1 {
 				pageSize = max(pageSize/2, 1)
 				halved = pageSize
 				continue
+			}
+			// Re-read just this issue's key so the caller can report it and advance past it.
+			stubBody := maps.Clone(body)
+			stubBody["fields"] = []string{"key"}
+			delete(stubBody, "expand")
+			reqBody = stubBody
+			raw.Issues, raw.Names, raw.Schema, raw.NextPageToken, raw.IsLast = nil, nil, nil, "", false
+			stubErr := c.doJSON(ctx, http.MethodPost, "/rest/api/3/search/jql", stubBody, &raw)
+			if stubErr == nil {
+				tooLargeStub = true
+				err = nil
+			} else {
+				err = stubErr
+			}
+		}
+		if err != nil {
+			if req.Cursor.NextPageToken != "" && isStatus400(err) {
+				probe := maps.Clone(reqBody)
+				delete(probe, "nextPageToken")
+				if perr := c.doJSON(ctx, http.MethodPost, "/rest/api/3/search/jql", probe, nil); perr != nil {
+					return SearchPage{}, perr
+				}
+				return SearchPage{}, &Error{Kind: ErrTokenExpired, Status: http.StatusBadRequest, Message: "next page token expired or invalid"}
 			}
 			return SearchPage{}, err
 		}
@@ -790,14 +875,18 @@ func (c *Client) searchCloud(ctx context.Context, req SearchRequest, pageSize in
 		if !isLast {
 			next.NextPageToken = raw.NextPageToken
 		}
-		return SearchPage{
+		page := SearchPage{
 			Issues:   raw.Issues,
 			Names:    raw.Names,
 			Schema:   raw.Schema,
 			IsLast:   isLast,
 			Next:     next,
 			HalvedTo: halved,
-		}, nil
+		}
+		if tooLargeStub && len(raw.Issues) > 0 {
+			return page, &Error{Kind: ErrTooLarge, Status: http.StatusOK, Message: "issue exceeded size limit"}
+		}
+		return page, nil
 	}
 }
 
@@ -819,6 +908,7 @@ func (c *Client) searchServer(ctx context.Context, req SearchRequest, pageSize i
 	}
 
 	halved := 0
+	baseChecked := false
 	for ci, afterKey := range candidates {
 		if afterKey != "" && !issueKeyRe.MatchString(afterKey) {
 			return SearchPage{}, &Error{Kind: ErrBadResponse, Message: "invalid issue key cursor"}
@@ -858,25 +948,46 @@ func (c *Client) searchServer(ctx context.Context, req SearchRequest, pageSize i
 				Names           map[string]string      `json:"names"`
 				Schema          map[string]FieldSchema `json:"schema"`
 			}
-			var classify func(int, []byte) *Error
-			if useKeyCursor && afterKey != "" {
-				classify = func(status int, b []byte) *Error {
-					if jiraErrorMentions(b, "does not exist", "issue with key") {
-						return &Error{Kind: ErrInvalidKeyCursor, Status: status, Message: "issue key cursor is no longer valid"}
-					}
-					return nil
-				}
-			}
-			err := c.doJSON(ctx, http.MethodPost, "/rest/api/2/search", body, &raw, classify)
-			if err != nil {
-				if KindOf(err) == ErrTooLarge && curSize > 1 {
+			reqBody := body
+			tooLargeStub := false
+			err := c.doJSON(ctx, http.MethodPost, "/rest/api/2/search", body, &raw)
+			if err != nil && KindOf(err) == ErrTooLarge {
+				if curSize > 1 {
 					curSize = max(curSize/2, 1)
 					halved = curSize
 					continue
 				}
-				if KindOf(err) == ErrInvalidKeyCursor && ci < len(candidates)-1 {
-					stepBack = true
-					break
+				// Re-read just this issue's key so the caller can report it and advance past it.
+				stubBody := maps.Clone(body)
+				stubBody["fields"] = []string{"key"}
+				delete(stubBody, "expand")
+				reqBody = stubBody
+				raw.StartAt, raw.MaxResults, raw.Total, raw.MaxResultWindow = 0, 0, 0, 0
+				raw.Issues, raw.Names, raw.Schema = nil, nil, nil
+				stubErr := c.doJSON(ctx, http.MethodPost, "/rest/api/2/search", stubBody, &raw)
+				if stubErr == nil {
+					tooLargeStub = true
+					err = nil
+				} else {
+					err = stubErr
+				}
+			}
+			if err != nil {
+				if useKeyCursor && afterKey != "" && isStatus400(err) {
+					if !baseChecked {
+						probe := maps.Clone(reqBody)
+						probe["jql"] = "project = " + quoteJQL(req.ProjectKey) + " ORDER BY key ASC"
+						probe["startAt"] = 0
+						if perr := c.doJSON(ctx, http.MethodPost, "/rest/api/2/search", probe, nil); perr != nil {
+							return SearchPage{}, perr
+						}
+						baseChecked = true
+					}
+					if ci < len(candidates)-1 {
+						stepBack = true
+						break
+					}
+					return SearchPage{}, &Error{Kind: ErrInvalidKeyCursor, Status: http.StatusBadRequest, Message: "issue key cursor is no longer valid"}
 				}
 				return SearchPage{}, err
 			}
@@ -911,7 +1022,7 @@ func (c *Client) searchServer(ctx context.Context, req SearchRequest, pageSize i
 					next = Cursor{StartAt: startAt + rawCount}
 				}
 			}
-			return SearchPage{
+			page := SearchPage{
 				Issues:          issues,
 				Names:           raw.Names,
 				Schema:          raw.Schema,
@@ -920,7 +1031,11 @@ func (c *Client) searchServer(ctx context.Context, req SearchRequest, pageSize i
 				IsLast:          isLast,
 				Next:            next,
 				HalvedTo:        halved,
-			}, nil
+			}
+			if tooLargeStub && len(issues) > 0 {
+				return page, &Error{Kind: ErrTooLarge, Status: http.StatusOK, Message: "issue exceeded size limit"}
+			}
+			return page, nil
 		}
 		if stepBack {
 			continue
@@ -947,14 +1062,19 @@ func (c *Client) Issue(ctx context.Context, keyOrID string, fields, expand []str
 		rel += "?" + q.Encode()
 	}
 	var out Issue
-	return out, c.doJSON(ctx, http.MethodGet, rel, nil, &out, nil)
+	return out, c.doJSON(ctx, http.MethodGet, rel, nil, &out)
 }
 
 // Comments reads one page of comments for an issue.
 func (c *Client) Comments(ctx context.Context, keyOrID string, startAt, maxResults int) (CommentPage, error) {
+	page, _, err := c.commentsSized(ctx, keyOrID, startAt, maxResults)
+	return page, err
+}
+
+func (c *Client) commentsSized(ctx context.Context, keyOrID string, startAt, maxResults int) (CommentPage, int64, error) {
 	seg, err := pathSegment(keyOrID)
 	if err != nil {
-		return CommentPage{}, err
+		return CommentPage{}, 0, err
 	}
 	if maxResults <= 0 {
 		maxResults = DefaultPageSize
@@ -965,23 +1085,52 @@ func (c *Client) Comments(ctx context.Context, keyOrID string, startAt, maxResul
 		"orderBy":    {"created"},
 	}
 	var out CommentPage
-	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/issue/"+seg+"/comment?"+q.Encode(), nil, &out, nil)
+	n, err := c.doJSONSized(ctx, http.MethodGet, c.apiPrefix()+"/issue/"+seg+"/comment?"+q.Encode(), nil, &out)
+	return out, n, err
 }
 
-// RemainingComments returns all comments for an issue, starting from an embedded
-// page and fetching remaining pages only when embedded.Total exceeds len(embedded.Comments).
+// RemainingComments returns all comments for an issue. When embedded.Total exceeds
+// len(embedded.Comments) or embedded.StartAt is non-zero, it reads the full list
+// from offset 0 and drops repeated IDs, bounded by MaxItems and MaxAnswerBytes.
 func (c *Client) RemainingComments(ctx context.Context, keyOrID string, embedded CommentPage) ([]Comment, error) {
-	out := slices.Clone(embedded.Comments)
-	for len(out) < embedded.Total {
-		page, err := c.Comments(ctx, keyOrID, len(out), DefaultPageSize)
+	if embedded.StartAt == 0 && embedded.Total <= len(embedded.Comments) {
+		return slices.Clone(embedded.Comments), nil
+	}
+	var out []Comment
+	seen := map[string]bool{}
+	var totalBytes int64
+	startAt := 0
+	for {
+		page, n, err := c.commentsSized(ctx, keyOrID, startAt, DefaultPageSize)
 		if err != nil {
 			return nil, err
+		}
+		totalBytes += n
+		if totalBytes > c.maxAnswerBytes {
+			return nil, &Error{Kind: ErrTooLarge, Message: "comment list exceeded size limit"}
 		}
 		if len(page.Comments) == 0 {
 			break
 		}
-		out = append(out, page.Comments...)
-		if page.Total > 0 && len(out) >= page.Total {
+		added := 0
+		for _, cm := range page.Comments {
+			if cm.ID != "" && seen[cm.ID] {
+				continue
+			}
+			if len(out) >= c.maxItems {
+				return nil, &Error{Kind: ErrTooLarge, Message: "comment list exceeded item limit"}
+			}
+			if cm.ID != "" {
+				seen[cm.ID] = true
+			}
+			out = append(out, cm)
+			added++
+		}
+		if added == 0 {
+			break
+		}
+		startAt += len(page.Comments)
+		if page.Total > 0 && startAt >= page.Total {
 			break
 		}
 	}
@@ -990,9 +1139,14 @@ func (c *Client) RemainingComments(ctx context.Context, keyOrID string, embedded
 
 // Worklogs reads one page of work logs for an issue.
 func (c *Client) Worklogs(ctx context.Context, keyOrID string, startAt, maxResults int) (WorklogPage, error) {
+	page, _, err := c.worklogsSized(ctx, keyOrID, startAt, maxResults)
+	return page, err
+}
+
+func (c *Client) worklogsSized(ctx context.Context, keyOrID string, startAt, maxResults int) (WorklogPage, int64, error) {
 	seg, err := pathSegment(keyOrID)
 	if err != nil {
-		return WorklogPage{}, err
+		return WorklogPage{}, 0, err
 	}
 	if maxResults <= 0 {
 		maxResults = DefaultPageSize
@@ -1002,23 +1156,52 @@ func (c *Client) Worklogs(ctx context.Context, keyOrID string, startAt, maxResul
 		"maxResults": {strconv.Itoa(maxResults)},
 	}
 	var out WorklogPage
-	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/issue/"+seg+"/worklog?"+q.Encode(), nil, &out, nil)
+	n, err := c.doJSONSized(ctx, http.MethodGet, c.apiPrefix()+"/issue/"+seg+"/worklog?"+q.Encode(), nil, &out)
+	return out, n, err
 }
 
-// RemainingWorklogs returns all work logs for an issue, starting from an embedded
-// page and fetching remaining pages only when embedded.Total exceeds len(embedded.Worklogs).
+// RemainingWorklogs returns all work logs for an issue. When embedded.Total exceeds
+// len(embedded.Worklogs) or embedded.StartAt is non-zero, it reads the full list
+// from offset 0 and drops repeated IDs, bounded by MaxItems and MaxAnswerBytes.
 func (c *Client) RemainingWorklogs(ctx context.Context, keyOrID string, embedded WorklogPage) ([]Worklog, error) {
-	out := slices.Clone(embedded.Worklogs)
-	for len(out) < embedded.Total {
-		page, err := c.Worklogs(ctx, keyOrID, len(out), DefaultPageSize)
+	if embedded.StartAt == 0 && embedded.Total <= len(embedded.Worklogs) {
+		return slices.Clone(embedded.Worklogs), nil
+	}
+	var out []Worklog
+	seen := map[string]bool{}
+	var totalBytes int64
+	startAt := 0
+	for {
+		page, n, err := c.worklogsSized(ctx, keyOrID, startAt, DefaultPageSize)
 		if err != nil {
 			return nil, err
+		}
+		totalBytes += n
+		if totalBytes > c.maxAnswerBytes {
+			return nil, &Error{Kind: ErrTooLarge, Message: "worklog list exceeded size limit"}
 		}
 		if len(page.Worklogs) == 0 {
 			break
 		}
-		out = append(out, page.Worklogs...)
-		if page.Total > 0 && len(out) >= page.Total {
+		added := 0
+		for _, wl := range page.Worklogs {
+			if wl.ID != "" && seen[wl.ID] {
+				continue
+			}
+			if len(out) >= c.maxItems {
+				return nil, &Error{Kind: ErrTooLarge, Message: "worklog list exceeded item limit"}
+			}
+			if wl.ID != "" {
+				seen[wl.ID] = true
+			}
+			out = append(out, wl)
+			added++
+		}
+		if added == 0 {
+			break
+		}
+		startAt += len(page.Worklogs)
+		if page.Total > 0 && startAt >= page.Total {
 			break
 		}
 	}
@@ -1032,12 +1215,13 @@ func (c *Client) RemoteLinks(ctx context.Context, keyOrID string) ([]RemoteLink,
 		return nil, err
 	}
 	var out []RemoteLink
-	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/issue/"+seg+"/remotelink", nil, &out, nil)
+	return out, c.doJSON(ctx, http.MethodGet, c.apiPrefix()+"/issue/"+seg+"/remotelink", nil, &out)
 }
 
 // IssueChangelog reads change history for one issue. On Cloud it pages
 // GET /rest/api/3/issue/{key}/changelog; on self-hosted Jira it reads
-// GET /rest/api/2/issue/{key}?fields=key&expand=changelog.
+// GET /rest/api/2/issue/{key}?fields=key&expand=changelog and slices by startAt,
+// setting IsLast when all entries have been returned or startAt is past the end.
 func (c *Client) IssueChangelog(ctx context.Context, keyOrID string, startAt, maxResults int) (ChangelogPage, error) {
 	if c.kind == KindServer {
 		iss, err := c.Issue(ctx, keyOrID, []string{"key"}, []string{"changelog"})
@@ -1047,7 +1231,26 @@ func (c *Client) IssueChangelog(ctx context.Context, keyOrID string, startAt, ma
 		if iss.Changelog == nil {
 			return ChangelogPage{IsLast: true}, nil
 		}
-		return *iss.Changelog, nil
+		cl := *iss.Changelog
+		if startAt < 0 {
+			startAt = 0
+		}
+		if startAt >= len(cl.Histories) {
+			return ChangelogPage{
+				StartAt:    startAt,
+				MaxResults: cl.MaxResults,
+				Total:      cl.Total,
+				IsLast:     true,
+			}, nil
+		}
+		if startAt > 0 {
+			cl.Histories = cl.Histories[startAt:]
+		}
+		cl.StartAt = startAt
+		if cl.Total <= 0 || startAt+len(cl.Histories) >= cl.Total {
+			cl.IsLast = true
+		}
+		return cl, nil
 	}
 	seg, err := pathSegment(keyOrID)
 	if err != nil {
@@ -1061,7 +1264,7 @@ func (c *Client) IssueChangelog(ctx context.Context, keyOrID string, startAt, ma
 		"maxResults": {strconv.Itoa(maxResults)},
 	}
 	var out ChangelogPage
-	return out, c.doJSON(ctx, http.MethodGet, "/rest/api/3/issue/"+seg+"/changelog?"+q.Encode(), nil, &out, nil)
+	return out, c.doJSON(ctx, http.MethodGet, "/rest/api/3/issue/"+seg+"/changelog?"+q.Encode(), nil, &out)
 }
 
 // BulkChangelogs fetches changelogs for up to 1,000 issues via Cloud POST /rest/api/3/changelog/bulkfetch.
@@ -1082,13 +1285,13 @@ func (c *Client) BulkChangelogs(ctx context.Context, issueIDsOrKeys []string, ma
 		body["nextPageToken"] = nextPageToken
 	}
 	var out BulkChangelogPage
-	return out, c.doJSON(ctx, http.MethodPost, "/rest/api/3/changelog/bulkfetch", body, &out, nil)
+	return out, c.doJSON(ctx, http.MethodPost, "/rest/api/3/changelog/bulkfetch", body, &out)
 }
 
 // DownloadAttachment streams an attachment into dst up to maxBytes (no limit if maxBytes <= 0).
 // Cloud requests /rest/api/3/attachment/content/{id}?redirect=false.
 // Self-hosted requests att.Content only when scheme, host, port, and path prefix match the Jira base URL.
-// Redirects are never followed.
+// Redirects are never followed. Write errors from dst are returned directly rather than as ErrUnreachable.
 func (c *Client) DownloadAttachment(ctx context.Context, att Attachment, maxBytes int64, dst io.Writer) (int64, error) {
 	if maxBytes > 0 && att.Size > maxBytes {
 		return 0, &Error{Kind: ErrTooLarge, Message: "attachment exceeded size limit"}
@@ -1154,16 +1357,38 @@ func (c *Client) DownloadAttachment(ctx context.Context, att Attachment, maxByte
 		if maxBytes > 0 {
 			r = io.LimitReader(res.Body, maxBytes+1)
 		}
-		n, err := io.Copy(dst, r)
-		if err != nil {
-			if ctx.Err() != nil {
-				return n, ctx.Err()
+		buf := make([]byte, 32<<10)
+		var total int64
+		for {
+			nr, rerr := r.Read(buf)
+			if nr > 0 {
+				nw, werr := dst.Write(buf[:nr])
+				if nw > 0 {
+					total += int64(nw)
+				}
+				if werr != nil {
+					return total, werr
+				}
+				if nr != nw {
+					return total, io.ErrShortWrite
+				}
 			}
-			return n, &Error{Kind: ErrUnreachable, Message: "attachment download failed"}
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				if ctx.Err() != nil {
+					return total, ctx.Err()
+				}
+				if errors.Is(rerr, context.DeadlineExceeded) {
+					return total, &Error{Kind: ErrUnreachable, Status: res.StatusCode, Message: "attachment download timed out"}
+				}
+				return total, &Error{Kind: ErrUnreachable, Status: res.StatusCode, Message: "attachment download failed"}
+			}
 		}
-		if maxBytes > 0 && n > maxBytes {
-			return n, &Error{Kind: ErrTooLarge, Message: "attachment exceeded size limit"}
+		if maxBytes > 0 && total > maxBytes {
+			return total, &Error{Kind: ErrTooLarge, Message: "attachment exceeded size limit"}
 		}
-		return n, nil
+		return total, nil
 	}
 }

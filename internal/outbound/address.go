@@ -60,6 +60,7 @@ var blockedPrefixes = []netip.Prefix{
 var metadataPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("169.254.0.0/16"),
 	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("fd00:ec2::254/128"),  // AWS IMDS IPv6
 	netip.MustParsePrefix("168.63.129.16/32"),   // Azure host services
 	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata
 }
@@ -72,8 +73,8 @@ var (
 )
 
 // IsMetadataIP reports whether ip falls into cloud metadata ranges
-// (169.254.0.0/16, fe80::/10, 168.63.129.16, 100.100.100.200), including
-// IPv4-mapped, NAT64, and 6to4 encodings.
+// (169.254.0.0/16, fe80::/10, fd00:ec2::254, 168.63.129.16, 100.100.100.200),
+// including IPv4-mapped, NAT64, and 6to4 encodings.
 func IsMetadataIP(ip netip.Addr) bool {
 	if !ip.IsValid() {
 		return false
@@ -292,16 +293,16 @@ func (p Policy) CheckURL(raw string) error {
 	case u.Fragment != "" || strings.ContainsRune(raw, '#'):
 		return errors.New("URL must not contain a fragment")
 	}
+	if p.AllowPrivate {
+		return nil
+	}
 	host, port, _, ok := NormalizeHostPort(u)
 	if !ok {
 		return errors.New("invalid URL")
 	}
 	hostAllowed := p.AllowsPrivateHost(host, port)
-	if scheme == "http" && !p.AllowPrivate && !hostAllowed {
+	if scheme == "http" && !hostAllowed {
 		return errors.New("URL must use https")
-	}
-	if p.AllowPrivate {
-		return nil
 	}
 	// Names are checked when they are resolved for a request.
 	if ip, err := netip.ParseAddr(host); err == nil {
@@ -344,16 +345,181 @@ func Control(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
+func filterAddrs(addrs []netip.Addr, allowPrivateHost bool) ([]netip.Addr, error) {
+	if len(addrs) == 0 {
+		return nil, ErrBlockedAddress
+	}
+	checked := make([]netip.Addr, 0, len(addrs))
+	var blockedErr error
+	for _, a := range addrs {
+		if IsMetadataIP(a) {
+			blockedErr = ErrMetadataAddress
+			continue
+		}
+		if a.Zone() != "" {
+			if blockedErr == nil {
+				blockedErr = ErrBlockedAddress
+			}
+			continue
+		}
+		a = a.Unmap()
+		if err := checkAddr(a, allowPrivateHost); err != nil {
+			if errors.Is(err, ErrMetadataAddress) || blockedErr == nil {
+				blockedErr = err
+			}
+			continue
+		}
+		checked = append(checked, a)
+	}
+	if len(checked) == 0 {
+		return nil, blockedErr
+	}
+	return checked, nil
+}
+
+func partialDeadline(now, deadline time.Time, addrsRemaining int) (time.Time, error) {
+	if deadline.IsZero() {
+		return deadline, nil
+	}
+	timeRemaining := deadline.Sub(now)
+	if timeRemaining <= 0 {
+		return time.Time{}, context.DeadlineExceeded
+	}
+	return now.Add(timeRemaining / time.Duration(addrsRemaining)), nil
+}
+
+func dialSerial(ctx context.Context, deadline time.Time, network, port string, addrs []netip.Addr, dialOne func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	var firstErr error
+	for i, ip := range addrs {
+		if err := ctx.Err(); err != nil {
+			if firstErr != nil {
+				return nil, firstErr
+			}
+			return nil, err
+		}
+		dialCtx := ctx
+		var cancel context.CancelFunc
+		pd, err := partialDeadline(time.Now(), deadline, len(addrs)-i)
+		if err != nil {
+			if firstErr != nil {
+				return nil, firstErr
+			}
+			return nil, err
+		}
+		if !pd.IsZero() {
+			dialCtx, cancel = context.WithDeadline(ctx, pd)
+		}
+		conn, err := dialOne(dialCtx, network, net.JoinHostPort(ip.String(), port))
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
+			return conn, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return nil, firstErr
+}
+
+type dialResult struct {
+	conn    net.Conn
+	err     error
+	primary bool
+	done    bool
+}
+
+func dialAddrs(ctx context.Context, dialer *net.Dialer, network, port string, addrs []netip.Addr, dialOne func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	deadline := dialer.Deadline
+	if dialer.Timeout != 0 {
+		td := time.Now().Add(dialer.Timeout)
+		if deadline.IsZero() || td.Before(deadline) {
+			deadline = td
+		}
+	}
+	if ctxDeadline, ok := ctx.Deadline(); ok {
+		if deadline.IsZero() || ctxDeadline.Before(deadline) {
+			deadline = ctxDeadline
+		}
+	}
+	firstIs4 := addrs[0].Is4()
+	var primaries, fallbacks []netip.Addr
+	for _, a := range addrs {
+		if a.Is4() == firstIs4 {
+			primaries = append(primaries, a)
+		} else {
+			fallbacks = append(fallbacks, a)
+		}
+	}
+	if len(fallbacks) == 0 || dialer.FallbackDelay < 0 {
+		return dialSerial(ctx, deadline, network, port, addrs, dialOne)
+	}
+	fallbackDelay := dialer.FallbackDelay
+	if fallbackDelay == 0 {
+		fallbackDelay = 300 * time.Millisecond
+	}
+	returned := make(chan struct{})
+	defer close(returned)
+	results := make(chan dialResult)
+	pctx, pcancel := context.WithCancel(ctx)
+	defer pcancel()
+	startRacer := func(primary bool) {
+		list := primaries
+		if !primary {
+			list = fallbacks
+		}
+		c, err := dialSerial(pctx, deadline, network, port, list, dialOne)
+		select {
+		case results <- dialResult{conn: c, err: err, primary: primary}:
+		case <-returned:
+			if c != nil {
+				_ = c.Close()
+			}
+		}
+	}
+	go startRacer(true)
+	timer := time.NewTimer(fallbackDelay)
+	defer timer.Stop()
+	var primary, fallback dialResult
+	fallbackStarted := false
+	for {
+		select {
+		case <-timer.C:
+			if !fallbackStarted {
+				fallbackStarted = true
+				go startRacer(false)
+			}
+		case res := <-results:
+			if res.err == nil {
+				return res.conn, nil
+			}
+			if res.primary {
+				primary = res
+				primary.done = true
+			} else {
+				fallback = res
+				fallback.done = true
+			}
+			if primary.done && fallback.done {
+				return nil, primary.err
+			}
+			if res.primary && !fallbackStarted && timer.Stop() {
+				fallbackStarted = true
+				go startRacer(false)
+			}
+		}
+	}
+}
+
 // DialContext returns a dialer function enforcing p at resolution and connect time.
-// Resolved IPs are checked before dialing and dialed directly to prevent DNS rebinding.
+// When p.Resolver is nil it dials through net.Dialer with Control checks so
+// dual-stack fallback and timeouts match standard Go dialing; blocked addresses
+// among multiple results are skipped unless every address is blocked.
 func (p Policy) DialContext(dialer *net.Dialer) func(ctx context.Context, network, address string) (net.Conn, error) {
 	if p.AllowPrivate {
 		d := *dialer
 		return d.DialContext
-	}
-	resolver := p.Resolver
-	if resolver == nil {
-		resolver = net.DefaultResolver
 	}
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		rawHost, rawPort, err := net.SplitHostPort(address)
@@ -369,48 +535,43 @@ func (p Policy) DialContext(dialer *net.Dialer) func(ctx context.Context, networ
 			return nil, ErrBlockedAddress
 		}
 		allowedPrivate := p.AllowsPrivateHost(host, port)
-		var addrs []netip.Addr
-		if ip, err := netip.ParseAddr(host); err == nil {
-			addrs = []netip.Addr{ip}
-		} else if !allowedPrivate && isLocalhost(host) {
-			return nil, ErrBlockedAddress
-		} else {
-			addrs, err = resolver.LookupNetIP(ctx, "ip", host)
-			if err != nil {
-				return nil, err
-			}
-			if len(addrs) == 0 {
-				return nil, ErrBlockedAddress
-			}
-		}
-		checked := make([]netip.Addr, 0, len(addrs))
-		for _, a := range addrs {
-			if a.Zone() != "" {
-				return nil, ErrBlockedAddress
-			}
-			a = a.Unmap()
-			if err := checkAddr(a, allowedPrivate); err != nil {
-				return nil, err
-			}
-			checked = append(checked, a)
-		}
 		d := *dialer
 		d.Control = func(_, addr string, _ syscall.RawConn) error {
 			ap, err := netip.ParseAddrPort(addr)
 			if err != nil {
 				return ErrBlockedAddress
 			}
+			if IsMetadataIP(ap.Addr()) {
+				return ErrMetadataAddress
+			}
+			if ap.Addr().Zone() != "" {
+				return ErrBlockedAddress
+			}
 			return checkAddr(ap.Addr().Unmap(), allowedPrivate)
 		}
-		var lastErr error
-		for _, ip := range checked {
-			conn, err := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-			if err == nil {
-				return conn, nil
+		if ip, err := netip.ParseAddr(host); err == nil {
+			if err := checkAddr(ip, allowedPrivate); err != nil {
+				return nil, err
 			}
-			lastErr = err
+			return d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 		}
-		return nil, lastErr
+		if !allowedPrivate && isLocalhost(host) {
+			return nil, ErrBlockedAddress
+		}
+		if p.Resolver == nil {
+			return d.DialContext(ctx, network, net.JoinHostPort(host, port))
+		}
+		addrs, err := p.Resolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+		checked, err := filterAddrs(addrs, allowedPrivate)
+		if err != nil {
+			return nil, err
+		}
+		d.Timeout = 0
+		d.Deadline = time.Time{}
+		return dialAddrs(ctx, dialer, network, port, checked, d.DialContext)
 	}
 }
 

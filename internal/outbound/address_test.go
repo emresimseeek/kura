@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -33,6 +34,8 @@ func TestIsMetadataIP(t *testing.T) {
 		{"169.254.0.1", true},
 		{"fe80::1", true},
 		{"fe80::1%en0", true},
+		{"fd00:ec2::254", true},
+		{"fd00:ec2::254%eth0", true},
 		{"168.63.129.16", true},
 		{"100.100.100.200", true},
 		{"::ffff:169.254.169.254", true},
@@ -41,6 +44,7 @@ func TestIsMetadataIP(t *testing.T) {
 		{"64:ff9b::a83f:8110", true},
 		{"64:ff9b::6464:64c8", true},
 		{"2002:a9fe:a9fe::1", true},
+		{"fd00:ec2::253", false},
 		{"10.0.4.7", false},
 		{"127.0.0.1", false},
 		{"::1", false},
@@ -86,6 +90,8 @@ func TestParseHostList(t *testing.T) {
 		"100.100.100.200:80",
 		"[fe80::1]:80",
 		"[fe80::1%eth0]:80",
+		"[fd00:ec2::254]:80",
+		"[FD00:EC2::254]:80",
 		"[::ffff:169.254.169.254]:80",
 		"jira.example.internal:443?x=1",
 		"user@jira.example.internal:443",
@@ -142,8 +148,8 @@ func TestPolicyCheckURLAndDial(t *testing.T) {
 	}
 
 	// Metadata literal refused even if present directly in AllowedPrivateHosts.
-	withMeta := Policy{AllowedPrivateHosts: []string{"169.254.169.254:80", "100.100.100.200:80", "168.63.129.16:80", "[fe80::1]:80"}}
-	for _, raw := range []string{"http://169.254.169.254:80", "http://100.100.100.200:80", "http://168.63.129.16:80", "http://[fe80::1]:80"} {
+	withMeta := Policy{AllowedPrivateHosts: []string{"169.254.169.254:80", "100.100.100.200:80", "168.63.129.16:80", "[fe80::1]:80", "[fd00:ec2::254]:80"}}
+	for _, raw := range []string{"http://169.254.169.254:80", "http://100.100.100.200:80", "http://168.63.129.16:80", "http://[fe80::1]:80", "http://[fd00:ec2::254]:80"} {
 		if err := withMeta.CheckURL(raw); !errors.Is(err, ErrMetadataAddress) {
 			t.Errorf("%s err = %v, want ErrMetadataAddress", raw, err)
 		}
@@ -160,7 +166,7 @@ func TestPolicyCheckURLAndDial(t *testing.T) {
 	}
 
 	// Name resolving to metadata IP is refused even when listed in AllowedPrivateHosts.
-	for _, metaIP := range []string{"169.254.169.254", "168.63.129.16", "100.100.100.200", "fe80::1"} {
+	for _, metaIP := range []string{"169.254.169.254", "168.63.129.16", "100.100.100.200", "fe80::1", "fd00:ec2::254"} {
 		dialMeta := (Policy{
 			AllowedPrivateHosts: []string{"meta.internal:80"},
 			Resolver: stubResolver{addrs: map[string][]netip.Addr{
@@ -170,5 +176,102 @@ func TestPolicyCheckURLAndDial(t *testing.T) {
 		if _, err := dialMeta(context.Background(), "tcp", "meta.internal:80"); !errors.Is(err, ErrMetadataAddress) {
 			t.Errorf("metadata DNS %s err = %v, want ErrMetadataAddress", metaIP, err)
 		}
+	}
+
+	// Name resolving to both a metadata IP and an allowed private IP still reaches the allowed host.
+	dialMixed := (Policy{
+		AllowedPrivateHosts: []string{"mixed.internal:" + srvPort},
+		Resolver: stubResolver{addrs: map[string][]netip.Addr{
+			"mixed.internal": {netip.MustParseAddr("fd00:ec2::254"), netip.MustParseAddr("127.0.0.1")},
+		}},
+	}).DialContext(&net.Dialer{Timeout: 2 * time.Second})
+	conn, err := dialMixed(context.Background(), "tcp", "mixed.internal:"+srvPort)
+	if err != nil {
+		t.Fatalf("mixed metadata+allowed DNS dial failed: %v", err)
+	}
+	_ = conn.Close()
+}
+
+func TestDialFilterAndFallback(t *testing.T) {
+	// Blocked address alongside a public address is skipped rather than refusing the name.
+	checked, err := filterAddrs([]netip.Addr{
+		netip.MustParseAddr("10.0.0.5"),
+		netip.MustParseAddr("93.184.216.34"),
+	}, false)
+	if err != nil {
+		t.Fatalf("filterAddrs(blocked+public) failed: %v", err)
+	}
+	if len(checked) != 1 || checked[0].String() != "93.184.216.34" {
+		t.Fatalf("checked = %v, want [93.184.216.34]", checked)
+	}
+
+	// All blocked with one metadata returns ErrMetadataAddress (matching ErrBlockedAddress).
+	_, err = filterAddrs([]netip.Addr{
+		netip.MustParseAddr("10.0.0.5"),
+		netip.MustParseAddr("fd00:ec2::254"),
+	}, false)
+	if !errors.Is(err, ErrMetadataAddress) || !errors.Is(err, ErrBlockedAddress) {
+		t.Fatalf("filterAddrs(private+metadata) err = %v, want ErrMetadataAddress", err)
+	}
+
+	// Dead IPv6 + live IPv4 races families after FallbackDelay and cancels the dead dial.
+	var mu sync.Mutex
+	var dialed []string
+	deadDone := make(chan struct{})
+	clientConn, serverConn := net.Pipe()
+	defer serverConn.Close()
+	dialer := &net.Dialer{Timeout: 10 * time.Second, FallbackDelay: 20 * time.Millisecond}
+	start := time.Now()
+	conn, err := dialAddrs(context.Background(), dialer, "tcp", "443", []netip.Addr{
+		netip.MustParseAddr("2001:db8::1"),
+		netip.MustParseAddr("93.184.216.34"),
+	}, func(ctx context.Context, _, addr string) (net.Conn, error) {
+		mu.Lock()
+		dialed = append(dialed, addr)
+		mu.Unlock()
+		if strings.HasPrefix(addr, "[2001:db8::1]") {
+			<-ctx.Done()
+			close(deadDone)
+			return nil, ctx.Err()
+		}
+		return clientConn, nil
+	})
+	if err != nil {
+		t.Fatalf("dual-stack fallback failed: %v", err)
+	}
+	_ = conn.Close()
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("dual-stack fallback waited %v, expected fallback delay well under 10s", elapsed)
+	}
+	<-deadDone
+	mu.Lock()
+	gotDialed := append([]string(nil), dialed...)
+	mu.Unlock()
+	if len(gotDialed) != 2 {
+		t.Fatalf("dialed = %v, want both addresses", gotDialed)
+	}
+
+	// Same-family dead + live splits the dialer timeout so the live address still connects.
+	clientConn2, serverConn2 := net.Pipe()
+	defer serverConn2.Close()
+	dialerSame := &net.Dialer{Timeout: 400 * time.Millisecond}
+	var attempts []string
+	conn2, err := dialAddrs(context.Background(), dialerSame, "tcp", "443", []netip.Addr{
+		netip.MustParseAddr("93.184.216.33"),
+		netip.MustParseAddr("93.184.216.34"),
+	}, func(ctx context.Context, _, addr string) (net.Conn, error) {
+		attempts = append(attempts, addr)
+		if addr == "93.184.216.33:443" {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return clientConn2, nil
+	})
+	if err != nil {
+		t.Fatalf("same-family partial deadline failed: %v", err)
+	}
+	_ = conn2.Close()
+	if len(attempts) != 2 || attempts[1] != "93.184.216.34:443" {
+		t.Fatalf("attempts = %v, want fallback to 93.184.216.34:443", attempts)
 	}
 }

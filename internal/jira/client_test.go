@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -79,7 +80,7 @@ func TestAddressPolicyAndMetadata(t *testing.T) {
 
 	// Metadata addresses are refused even when listed in AllowedPrivateHosts,
 	// both as literals and via DNS.
-	for _, metaIP := range []string{"169.254.169.254", "168.63.129.16", "100.100.100.200", "fe80::1"} {
+	for _, metaIP := range []string{"169.254.169.254", "168.63.129.16", "100.100.100.200", "fe80::1", "fd00:ec2::254"} {
 		hp := net.JoinHostPort(metaIP, "80")
 		_, err := jira.New(jira.Options{
 			Kind:    jira.KindServer,
@@ -445,6 +446,120 @@ func TestServerKeyPaginationAndDeletedCursor(t *testing.T) {
 	}
 }
 
+func TestCursor400WithoutTextMatching(t *testing.T) {
+	ctx := context.Background()
+
+	// Multiple moved and deleted keys in a row (including Data Center's real moved-key
+	// message and a non-English message) step back to the last surviving key.
+	for _, tc := range []struct {
+		name     string
+		errMsg   string
+		mutate   func(*jiratest.Fake)
+		wantTail []string
+	}{
+		{
+			name: "moved and deleted run with real moved message",
+			mutate: func(f *jiratest.Fake) {
+				f.MoveIssue("OPS-4")
+				f.DeleteIssue("OPS-3")
+				f.MoveIssue("OPS-2")
+			},
+			wantTail: []string{"OPS-5", "OPS-6", "OPS-7"},
+		},
+		{
+			name:   "non-English cursor error",
+			errMsg: "Der Vorgang mit dem Schlüssel existiert nicht.",
+			mutate: func(f *jiratest.Fake) {
+				f.MoveIssue("OPS-4")
+			},
+			wantTail: []string{"OPS-5", "OPS-6", "OPS-7"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := jiratest.New(jira.KindServer)
+			fake.SetMaxResultWindow(10)
+			fake.SetPageSize(4)
+			fake.AddProject(jira.Project{ID: "1", Key: "OPS", Name: "Ops"})
+			for i := 1; i <= 7; i++ {
+				fake.AddIssue("OPS", jiratest.FakeIssue{
+					ID:     strconv.Itoa(i),
+					Key:    fmt.Sprintf("OPS-%d", i),
+					Fields: map[string]any{"summary": fmt.Sprintf("Item %d", i)},
+				})
+			}
+			if tc.errMsg != "" {
+				fake.SetKeyCursorError(tc.errMsg)
+			}
+			c, err := fake.JiraClient()
+			if err != nil {
+				t.Fatalf("JiraClient failed: %v", err)
+			}
+			page1, err := c.SearchPage(ctx, jira.SearchRequest{ProjectKey: "OPS", PageSize: 4})
+			if err != nil || page1.IsLast {
+				t.Fatalf("page1 = %+v, %v", page1, err)
+			}
+			tc.mutate(fake)
+			page2, err := c.SearchPage(ctx, jira.SearchRequest{ProjectKey: "OPS", PageSize: 4, Cursor: page1.Next})
+			if err != nil {
+				t.Fatalf("page2 failed: %v", err)
+			}
+			var tail []string
+			for _, iss := range page2.Issues {
+				tail = append(tail, iss.Key)
+			}
+			if !slices.Equal(tail, tc.wantTail) {
+				t.Fatalf("tail = %v, want %v", tail, tc.wantTail)
+			}
+		})
+	}
+
+	// If the Server query without the cursor also returns 400, report ErrBadResponse (not ErrInvalidKeyCursor).
+	fakeSrv := jiratest.New(jira.KindServer)
+	fakeSrv.AddProject(jira.Project{ID: "1", Key: "OPS", Name: "Ops"})
+	fakeSrv.AddIssue("OPS", jiratest.FakeIssue{ID: "1", Key: "OPS-1"})
+	cSrv, _ := fakeSrv.JiraClient()
+	fakeSrv.QueueFault(
+		jiratest.Fault{Status: http.StatusBadRequest, Body: `{"errorMessages":["Ungültige JQL"]}`},
+		jiratest.Fault{Status: http.StatusBadRequest, Body: `{"errorMessages":["Ungültige JQL"]}`},
+	)
+	_, err := cSrv.SearchPage(ctx, jira.SearchRequest{
+		ProjectKey: "OPS",
+		Cursor:     jira.Cursor{AfterKey: "OPS-1", PrevKeys: []string{"OPS-1"}},
+	})
+	if jira.KindOf(err) != jira.ErrBadResponse {
+		t.Fatalf("server bad query without cursor err = %v, want ErrBadResponse", err)
+	}
+
+	// Cloud 400 with nextPageToken and non-English text maps to ErrTokenExpired when base query succeeds.
+	fakeCloud := jiratest.New(jira.KindCloud)
+	fakeCloud.AddIssue("OPS", jiratest.FakeIssue{ID: "1", Key: "OPS-1"})
+	cCloud, _ := fakeCloud.JiraClient()
+	fakeCloud.QueueFault(jiratest.Fault{
+		Status: http.StatusBadRequest,
+		Body:   `{"errorMessages":["Sayfa belirteci geçersiz"]}`,
+	})
+	_, err = cCloud.SearchPage(ctx, jira.SearchRequest{
+		ProjectKey: "OPS",
+		Cursor:     jira.Cursor{NextPageToken: "expired-tok"},
+	})
+	if jira.KindOf(err) != jira.ErrTokenExpired {
+		t.Fatalf("cloud non-English token 400 err = %v, want ErrTokenExpired", err)
+	}
+
+	// If the Cloud query without nextPageToken also returns 400, report ErrBadResponse.
+	fakeCloud.QueueFault(
+		jiratest.Fault{Status: http.StatusBadRequest, Body: `{"errorMessages":["Bad JQL"]}`},
+		jiratest.Fault{Status: http.StatusBadRequest, Body: `{"errorMessages":["Bad JQL"]}`},
+	)
+	_, err = cCloud.SearchPage(ctx, jira.SearchRequest{
+		ProjectKey: "OPS",
+		Cursor:     jira.Cursor{NextPageToken: "some-tok"},
+	})
+	if jira.KindOf(err) != jira.ErrBadResponse {
+		t.Fatalf("cloud bad query without token err = %v, want ErrBadResponse", err)
+	}
+}
+
 func TestOversizedJSONPageHalving(t *testing.T) {
 	ctx := context.Background()
 	fake := jiratest.New(jira.KindCloud)
@@ -469,12 +584,364 @@ func TestOversizedJSONPageHalving(t *testing.T) {
 		t.Fatalf("len=%d HalvedTo=%d, want 1 and 1", len(page.Issues), page.HalvedTo)
 	}
 
-	// A single issue exceeding MaxAnswerBytes returns ErrTooLarge.
-	cTiny, _ := fake.JiraClient(func(opts *jira.Options) {
-		opts.MaxAnswerBytes = 200
+	// A single oversized issue returns its key and next cursor alongside ErrTooLarge
+	// so reading continues with the following issues, on both Cloud and Server.
+	for _, kind := range []jira.Kind{jira.KindCloud, jira.KindServer} {
+		t.Run(string(kind), func(t *testing.T) {
+			f := jiratest.New(kind)
+			f.AddProject(jira.Project{ID: "1", Key: "OPS", Name: "Ops"})
+			f.AddIssue("OPS", jiratest.FakeIssue{
+				ID:     "1",
+				Key:    "OPS-1",
+				Fields: map[string]any{"summary": strings.Repeat("x", 400)},
+			})
+			f.AddIssue("OPS", jiratest.FakeIssue{
+				ID:     "2",
+				Key:    "OPS-2",
+				Fields: map[string]any{"summary": "ok 2"},
+			})
+			f.AddIssue("OPS", jiratest.FakeIssue{
+				ID:     "3",
+				Key:    "OPS-3",
+				Fields: map[string]any{"summary": "ok 3"},
+			})
+			cl, err := f.JiraClient(func(opts *jira.Options) {
+				opts.MaxAnswerBytes = 320
+			})
+			if err != nil {
+				t.Fatalf("JiraClient failed: %v", err)
+			}
+			var skipped []string
+			var got []string
+			var cur jira.Cursor
+			for range 5 {
+				p, err := cl.SearchPage(ctx, jira.SearchRequest{ProjectKey: "OPS", PageSize: 4, Fields: []string{"summary"}, Cursor: cur})
+				if err != nil {
+					if jira.KindOf(err) != jira.ErrTooLarge {
+						t.Fatalf("unexpected error: %v", err)
+					}
+					if len(p.Issues) != 1 || p.Issues[0].Key == "" {
+						t.Fatalf("ErrTooLarge page = %+v, want issue key", p)
+					}
+					skipped = append(skipped, p.Issues[0].Key)
+				} else {
+					for _, iss := range p.Issues {
+						got = append(got, iss.Key)
+					}
+				}
+				if p.IsLast {
+					break
+				}
+				cur = p.Next
+			}
+			if !slices.Equal(skipped, []string{"OPS-1"}) || !slices.Equal(got, []string{"OPS-2", "OPS-3"}) {
+				t.Fatalf("skipped=%v got=%v, want [OPS-1] and [OPS-2 OPS-3]", skipped, got)
+			}
+		})
+	}
+}
+
+func TestIssueChangelog(t *testing.T) {
+	ctx := context.Background()
+
+	// Cloud pages /rest/api/3/issue/{key}/changelog until IsLast.
+	cloud := jiratest.New(jira.KindCloud)
+	cloud.SetPageSize(2)
+	var entries []jira.Changelog
+	for i := 1; i <= 5; i++ {
+		entries = append(entries, jira.Changelog{ID: fmt.Sprintf("c%d", i)})
+	}
+	cloud.AddIssue("OPS", jiratest.FakeIssue{ID: "1", Key: "OPS-1", Changelogs: entries})
+	cc, _ := cloud.JiraClient()
+	var gotCloud []string
+	startAt := 0
+	for range 5 {
+		page, err := cc.IssueChangelog(ctx, "OPS-1", startAt, 2)
+		if err != nil {
+			t.Fatalf("cloud IssueChangelog: %v", err)
+		}
+		for _, h := range page.Histories {
+			gotCloud = append(gotCloud, h.ID)
+		}
+		if page.IsLast {
+			break
+		}
+		startAt += len(page.Histories)
+	}
+	if !slices.Equal(gotCloud, []string{"c1", "c2", "c3", "c4", "c5"}) {
+		t.Fatalf("cloud changelog = %v", gotCloud)
+	}
+
+	// Server sets IsLast on full embedded history and handles startAt at or past end.
+	srv := jiratest.New(jira.KindServer)
+	srv.AddIssue("OPS", jiratest.FakeIssue{ID: "1", Key: "OPS-1", Changelogs: entries[:3]})
+	srv.AddIssue("OPS", jiratest.FakeIssue{ID: "2", Key: "OPS-2"})
+	sc, _ := srv.JiraClient()
+
+	full, err := sc.IssueChangelog(ctx, "OPS-1", 0, 2)
+	if err != nil || !full.IsLast || len(full.Histories) != 3 {
+		t.Fatalf("server full changelog = %+v, %v", full, err)
+	}
+	mid, err := sc.IssueChangelog(ctx, "OPS-1", 2, 2)
+	if err != nil || !mid.IsLast || len(mid.Histories) != 1 || mid.Histories[0].ID != "c3" || mid.StartAt != 2 {
+		t.Fatalf("server mid changelog = %+v, %v", mid, err)
+	}
+	past, err := sc.IssueChangelog(ctx, "OPS-1", 3, 2)
+	if err != nil || !past.IsLast || len(past.Histories) != 0 {
+		t.Fatalf("server past-end changelog = %+v, %v", past, err)
+	}
+	empty, err := sc.IssueChangelog(ctx, "OPS-2", 0, 2)
+	if err != nil || !empty.IsLast || len(empty.Histories) != 0 {
+		t.Fatalf("server empty changelog = %+v, %v", empty, err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func jsonResponse(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func TestRemainingCommentsAndWorklogsNewestAndDeleted(t *testing.T) {
+	ctx := context.Background()
+	fake := jiratest.New(jira.KindCloud)
+	fake.SetPageSize(2)
+	fake.AddIssue("OPS", jiratest.FakeIssue{
+		ID:       "1",
+		Key:      "OPS-1",
+		Comments: []jira.Comment{{ID: "c1"}, {ID: "c2"}, {ID: "c3"}},
+		Worklogs: []jira.Worklog{{ID: "w1"}, {ID: "w2"}, {ID: "w3"}},
 	})
-	if _, err := cTiny.SearchPage(ctx, jira.SearchRequest{ProjectKey: "OPS", PageSize: 4}); jira.KindOf(err) != jira.ErrTooLarge {
-		t.Fatalf("single oversized issue err = %v, want ErrTooLarge", err)
+	c, _ := fake.JiraClient()
+
+	// Embedded holds newest entries (StartAt != 0) and c1/w1 are deleted before reading the rest.
+	fake.DeleteComment("OPS-1", "c1")
+	gotC, err := c.RemainingComments(ctx, "OPS-1", jira.CommentPage{
+		StartAt: 2, Total: 3, Comments: []jira.Comment{{ID: "c3"}},
+	})
+	if err != nil {
+		t.Fatalf("RemainingComments: %v", err)
+	}
+	var cIDs []string
+	for _, cm := range gotC {
+		cIDs = append(cIDs, cm.ID)
+	}
+	if !slices.Equal(cIDs, []string{"c2", "c3"}) {
+		t.Fatalf("comments = %v, want [c2 c3]", cIDs)
+	}
+
+	fake.DeleteWorklog("OPS-1", "w1")
+	gotW, err := c.RemainingWorklogs(ctx, "OPS-1", jira.WorklogPage{
+		StartAt: 2, Total: 3, Worklogs: []jira.Worklog{{ID: "w3"}},
+	})
+	if err != nil {
+		t.Fatalf("RemainingWorklogs: %v", err)
+	}
+	var wIDs []string
+	for _, wl := range gotW {
+		wIDs = append(wIDs, wl.ID)
+	}
+	if !slices.Equal(wIDs, []string{"w2", "w3"}) {
+		t.Fatalf("worklogs = %v, want [w2 w3]", wIDs)
+	}
+
+	// Overlapping pages drop repeated IDs (e.g. an insertion shifted pagination offset).
+	overlap, err := jira.New(jira.Options{
+		Kind:    jira.KindCloud,
+		BaseURL: "https://team.example.atlassian.net",
+		Email:   "importer@example.com",
+		Token:   testToken("cloud"),
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Query().Get("startAt") == "0" {
+				return jsonResponse(http.StatusOK, `{"startAt":0,"maxResults":2,"total":3,"comments":[{"id":"c1"},{"id":"c2"}]}`), nil
+			}
+			return jsonResponse(http.StatusOK, `{"startAt":2,"maxResults":2,"total":3,"comments":[{"id":"c2"},{"id":"c3"}]}`), nil
+		})},
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	deduped, err := overlap.RemainingComments(ctx, "OPS-1", jira.CommentPage{
+		StartAt: 0, Total: 3, Comments: []jira.Comment{{ID: "c3"}},
+	})
+	if err != nil {
+		t.Fatalf("overlap RemainingComments: %v", err)
+	}
+	cIDs = nil
+	for _, cm := range deduped {
+		cIDs = append(cIDs, cm.ID)
+	}
+	if !slices.Equal(cIDs, []string{"c1", "c2", "c3"}) {
+		t.Fatalf("deduped comments = %v, want [c1 c2 c3]", cIDs)
+	}
+}
+
+func TestCollectionBoundsAndEndlessPages(t *testing.T) {
+	ctx := context.Background()
+	callers := []struct {
+		name string
+		run  func(*jira.Client) error
+	}{
+		{"Projects", func(c *jira.Client) error { _, err := c.Projects(ctx); return err }},
+		{"Components", func(c *jira.Client) error { _, err := c.Components(ctx, "OPS"); return err }},
+		{"Versions", func(c *jira.Client) error { _, err := c.Versions(ctx, "OPS"); return err }},
+		{"RemainingComments", func(c *jira.Client) error {
+			_, err := c.RemainingComments(ctx, "OPS-1", jira.CommentPage{Total: 100})
+			return err
+		}},
+		{"RemainingWorklogs", func(c *jira.Client) error {
+			_, err := c.RemainingWorklogs(ctx, "OPS-1", jira.WorklogPage{Total: 100})
+			return err
+		}},
+	}
+
+	makeEndless := func(unique bool, maxItems int, maxBytes int64) (*jira.Client, *atomic.Int32) {
+		var calls atomic.Int32
+		c, err := jira.New(jira.Options{
+			Kind:           jira.KindCloud,
+			BaseURL:        "https://team.example.atlassian.net",
+			Email:          "importer@example.com",
+			Token:          testToken("cloud"),
+			MaxItems:       maxItems,
+			MaxAnswerBytes: maxBytes,
+			HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				n := calls.Add(1)
+				id := "same"
+				if unique {
+					id = fmt.Sprintf("item-%d", n)
+				}
+				pad := ""
+				if maxBytes > 0 {
+					pad = strings.Repeat("p", 120)
+				}
+				switch {
+				case strings.Contains(r.URL.Path, "/comment"):
+					return jsonResponse(http.StatusOK, fmt.Sprintf(`{"startAt":0,"total":999999,"comments":[{"id":"%s","created":"%s"}]}`, id, pad)), nil
+				case strings.Contains(r.URL.Path, "/worklog"):
+					return jsonResponse(http.StatusOK, fmt.Sprintf(`{"startAt":0,"total":999999,"worklogs":[{"id":"%s","started":"%s"}]}`, id, pad)), nil
+				default:
+					return jsonResponse(http.StatusOK, fmt.Sprintf(`{"startAt":0,"total":999999,"isLast":false,"values":[{"id":"%s","key":"P%d","name":"%s"}]}`, id, n, pad)), nil
+				}
+			})},
+		})
+		if err != nil {
+			t.Fatalf("New failed: %v", err)
+		}
+		return c, &calls
+	}
+
+	for _, tc := range callers {
+		t.Run(tc.name+"/no_progress", func(t *testing.T) {
+			c, calls := makeEndless(false, 100, 0)
+			if err := tc.run(c); err != nil {
+				t.Fatalf("expected stop without error, got %v", err)
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("calls = %d, want 2", calls.Load())
+			}
+		})
+		t.Run(tc.name+"/max_items", func(t *testing.T) {
+			c, _ := makeEndless(true, 3, 0)
+			if err := tc.run(c); jira.KindOf(err) != jira.ErrTooLarge {
+				t.Fatalf("err = %v, want ErrTooLarge", err)
+			}
+		})
+		t.Run(tc.name+"/max_bytes", func(t *testing.T) {
+			c, _ := makeEndless(true, 100, 350)
+			if err := tc.run(c); jira.KindOf(err) != jira.ErrTooLarge {
+				t.Fatalf("err = %v, want ErrTooLarge", err)
+			}
+		})
+	}
+}
+
+type errBody struct {
+	prefix []byte
+	sent   bool
+	err    error
+}
+
+func (b *errBody) Read(p []byte) (int, error) {
+	if !b.sent {
+		b.sent = true
+		n := copy(p, b.prefix)
+		return n, nil
+	}
+	return 0, b.err
+}
+
+func (b *errBody) Close() error { return nil }
+
+type failWriter struct{ err error }
+
+func (w failWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestBodyReadAndWriteErrors(t *testing.T) {
+	ctx := context.Background()
+	fake := jiratest.New(jira.KindCloud)
+	fake.AddIssue("OPS", jiratest.FakeIssue{
+		ID:          "1",
+		Key:         "OPS-1",
+		Attachments: []jiratest.FakeAttachment{{Meta: jira.Attachment{ID: "55", Filename: "a.bin"}, Data: []byte("hello world")}},
+	})
+	c, _ := fake.JiraClient()
+
+	// Mid-body disconnect on JSON returns ErrUnreachable, not ErrBadResponse.
+	fake.QueueFault(jiratest.Fault{
+		Status:       http.StatusOK,
+		Body:         `{"displayName":"Imp`,
+		TruncateBody: true,
+	})
+	if _, err := c.Myself(ctx); jira.KindOf(err) != jira.ErrUnreachable {
+		t.Fatalf("truncated JSON err = %v, want ErrUnreachable", err)
+	}
+
+	// Complete but broken JSON remains ErrBadResponse.
+	fake.QueueFault(jiratest.Fault{Status: http.StatusOK, Body: `{broken`})
+	if _, err := c.Myself(ctx); jira.KindOf(err) != jira.ErrBadResponse {
+		t.Fatalf("broken JSON err = %v, want ErrBadResponse", err)
+	}
+
+	// Timeout while reading a JSON response body returns ErrUnreachable.
+	cTimeout, _ := jira.New(jira.Options{
+		Kind:    jira.KindCloud,
+		BaseURL: "https://team.example.atlassian.net",
+		Email:   "importer@example.com",
+		Token:   testToken("cloud"),
+		HTTP: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       &errBody{prefix: []byte(`{"displayName":"`), err: context.DeadlineExceeded},
+			}, nil
+		})},
+	})
+	if _, err := cTimeout.Myself(ctx); jira.KindOf(err) != jira.ErrUnreachable {
+		t.Fatalf("mid-body timeout err = %v, want ErrUnreachable", err)
+	}
+
+	// Mid-body disconnect while downloading an attachment returns ErrUnreachable.
+	var buf bytes.Buffer
+	fake.QueueFault(jiratest.Fault{
+		Status:       http.StatusOK,
+		Body:         "part",
+		TruncateBody: true,
+	})
+	if _, err := c.DownloadAttachment(ctx, jira.Attachment{ID: "55", Filename: "a.bin"}, 100, &buf); jira.KindOf(err) != jira.ErrUnreachable {
+		t.Fatalf("truncated attachment err = %v, want ErrUnreachable", err)
+	}
+
+	// A local writer failure is returned directly and not misclassified as ErrUnreachable.
+	errDiskFull := errors.New("disk full")
+	_, err := c.DownloadAttachment(ctx, jira.Attachment{ID: "55", Filename: "a.bin"}, 100, failWriter{err: errDiskFull})
+	if !errors.Is(err, errDiskFull) || jira.KindOf(err) != 0 {
+		t.Fatalf("writer error = %v (kind %v), want direct errDiskFull", err, jira.KindOf(err))
 	}
 }
 

@@ -36,13 +36,14 @@ type Call struct {
 // Fault injects a single HTTP error, redirect, broken JSON body, or dropped connection.
 type Fault struct {
 	// MatchPath, when non-empty, applies the fault only to requests whose Path matches.
-	MatchPath  string
-	Status     int
-	RetryAfter string
-	Location   string
-	Body       string
-	CloseConn  bool
-	NearLimit  bool
+	MatchPath    string
+	Status       int
+	RetryAfter   string
+	Location     string
+	Body         string
+	CloseConn    bool
+	TruncateBody bool
+	NearLimit    bool
 }
 
 // FakeAttachment holds metadata and content bytes for a fake attachment.
@@ -62,6 +63,7 @@ type FakeIssue struct {
 	Attachments []FakeAttachment
 	Changelogs  []jira.Changelog
 	Deleted     bool
+	Moved       bool
 }
 
 // Fake simulates Jira Cloud or self-hosted Jira in memory.
@@ -79,6 +81,7 @@ type Fake struct {
 	nearLimit       bool
 	expireTokens    bool
 	expiredTokens   map[string]bool
+	cursorErrMsg    string
 	nextTokenSeq    int
 	tokens          map[string]int
 	serverInfo      jira.ServerInfo
@@ -365,6 +368,55 @@ func (f *Fake) DeleteIssue(key string) {
 	}
 }
 
+// MoveIssue marks an issue moved so queries referencing `key > <key>` return
+// Jira Data Center's moved-key HTTP 400 message.
+func (f *Fake) MoveIssue(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, list := range f.issues {
+		for _, iss := range list {
+			if iss.Key == key {
+				iss.Moved = true
+				return
+			}
+		}
+	}
+}
+
+// SetKeyCursorError overrides the HTTP 400 error text returned for deleted or
+// moved keys (for example to simulate a non-English Jira instance).
+func (f *Fake) SetKeyCursorError(msg string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cursorErrMsg = msg
+}
+
+// DeleteComment removes a comment from an issue.
+func (f *Fake) DeleteComment(issueKey, commentID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	iss := f.findIssue(issueKey)
+	if iss == nil {
+		return
+	}
+	iss.Comments = slices.DeleteFunc(iss.Comments, func(c jira.Comment) bool {
+		return c.ID == commentID
+	})
+}
+
+// DeleteWorklog removes a work log from an issue.
+func (f *Fake) DeleteWorklog(issueKey, worklogID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	iss := f.findIssue(issueKey)
+	if iss == nil {
+		return
+	}
+	iss.Worklogs = slices.DeleteFunc(iss.Worklogs, func(w jira.Worklog) bool {
+		return w.ID == worklogID
+	})
+}
+
 // Client returns an in-memory *http.Client that fails requests to any other host.
 func (f *Fake) Client() *http.Client {
 	return &http.Client{Transport: wire{f: f}}
@@ -399,6 +451,26 @@ func (f *Fake) JiraClient(modify ...func(*jira.Options)) (*jira.Client, error) {
 
 type wire struct{ f *Fake }
 
+type truncatedBody struct {
+	data []byte
+	sent bool
+}
+
+func (t *truncatedBody) Read(p []byte) (int, error) {
+	if t.sent {
+		return 0, io.ErrUnexpectedEOF
+	}
+	n := copy(p, t.data)
+	t.data = t.data[n:]
+	if len(t.data) == 0 {
+		t.sent = true
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, nil
+}
+
+func (t *truncatedBody) Close() error { return nil }
+
 func (w wire) RoundTrip(r *http.Request) (*http.Response, error) {
 	base, err := url.Parse(w.f.BaseURL())
 	if err != nil {
@@ -412,17 +484,24 @@ func (w wire) RoundTrip(r *http.Request) (*http.Response, error) {
 		in.Body = http.NoBody
 	}
 	rec := httptest.NewRecorder()
-	if !w.f.serve(rec, in) {
+	var truncated bool
+	if !w.f.serve(rec, in, &truncated) {
 		return nil, errors.New("connection closed")
 	}
 	res := rec.Result()
 	res.Request = r
+	if truncated {
+		data, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		res.Body = &truncatedBody{data: data}
+	}
 	return res, nil
 }
 
 // ServeHTTP handles HTTP requests over a network listener.
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !f.serve(w, r) {
+	var truncated bool
+	if !f.serve(w, r, &truncated) || truncated {
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -450,7 +529,7 @@ func (f *Fake) popFaultLocked(path string) (Fault, bool) {
 	return Fault{}, false
 }
 
-func (f *Fake) serve(w http.ResponseWriter, r *http.Request) bool {
+func (f *Fake) serve(w http.ResponseWriter, r *http.Request, truncated *bool) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -479,9 +558,23 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) bool {
 		}
 		status := flt.Status
 		if status == 0 {
-			status = http.StatusInternalServerError
+			if flt.TruncateBody {
+				status = http.StatusOK
+			} else {
+				status = http.StatusInternalServerError
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if flt.TruncateBody {
+			w.Header().Set("Content-Length", strconv.Itoa(len(flt.Body)+128))
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, flt.Body)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			*truncated = true
+			return true
+		}
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, flt.Body)
 		return true
@@ -692,7 +785,7 @@ func issueNum(key string) int {
 func (f *Fake) liveIssues(projectKey string) []*FakeIssue {
 	var out []*FakeIssue
 	for _, iss := range f.issues[projectKey] {
-		if !iss.Deleted {
+		if !iss.Deleted && !iss.Moved {
 			out = append(out, iss)
 		}
 	}
@@ -709,7 +802,7 @@ func (f *Fake) liveIssues(projectKey string) []*FakeIssue {
 func (f *Fake) findIssue(keyOrID string) *FakeIssue {
 	for _, list := range f.issues {
 		for _, iss := range list {
-			if !iss.Deleted && (iss.Key == keyOrID || iss.ID == keyOrID) {
+			if !iss.Deleted && !iss.Moved && (iss.Key == keyOrID || iss.ID == keyOrID) {
 				return iss
 			}
 		}
@@ -717,35 +810,49 @@ func (f *Fake) findIssue(keyOrID string) *FakeIssue {
 	return nil
 }
 
-func (f *Fake) issueExistsEvenDeleted(key string) (exists bool, deleted bool) {
+func (f *Fake) issueState(key string) (exists, deleted, moved bool) {
 	for _, list := range f.issues {
 		for _, iss := range list {
 			if iss.Key == key {
-				return true, iss.Deleted
+				return true, iss.Deleted, iss.Moved
 			}
 		}
 	}
-	return false, false
+	return false, false, false
 }
 
-func (f *Fake) encodeIssue(iss *FakeIssue, includeChangelog bool) map[string]any {
-	fields := maps.Clone(iss.Fields)
-	if fields == nil {
-		fields = map[string]any{}
+func wantField(requested []string, name string) bool {
+	if len(requested) == 0 {
+		return true
 	}
-	if len(iss.Comments) > 0 {
+	for _, f := range requested {
+		if f == "*all" || f == "*navigable" || f == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *Fake) encodeIssue(iss *FakeIssue, requestedFields []string, includeChangelog bool) map[string]any {
+	fields := map[string]any{}
+	for k, v := range iss.Fields {
+		if wantField(requestedFields, k) {
+			fields[k] = v
+		}
+	}
+	if len(iss.Comments) > 0 && wantField(requestedFields, "comment") {
 		end := min(len(iss.Comments), f.embeddedLimit)
 		fields["comment"] = map[string]any{
 			"startAt": 0, "maxResults": f.embeddedLimit, "total": len(iss.Comments), "comments": iss.Comments[:end],
 		}
 	}
-	if len(iss.Worklogs) > 0 {
+	if len(iss.Worklogs) > 0 && wantField(requestedFields, "worklog") {
 		end := min(len(iss.Worklogs), f.embeddedLimit)
 		fields["worklog"] = map[string]any{
 			"startAt": 0, "maxResults": f.embeddedLimit, "total": len(iss.Worklogs), "worklogs": iss.Worklogs[:end],
 		}
 	}
-	if len(iss.Attachments) > 0 {
+	if len(iss.Attachments) > 0 && wantField(requestedFields, "attachment") {
 		metas := make([]jira.Attachment, len(iss.Attachments))
 		for i, a := range iss.Attachments {
 			metas[i] = a.Meta
@@ -784,10 +891,11 @@ func (f *Fake) serveApproxCount(w http.ResponseWriter, r *http.Request) {
 
 func (f *Fake) serveSearchCloud(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		JQL           string `json:"jql"`
-		MaxResults    int    `json:"maxResults"`
-		NextPageToken string `json:"nextPageToken"`
-		Expand        string `json:"expand"`
+		JQL           string   `json:"jql"`
+		MaxResults    int      `json:"maxResults"`
+		NextPageToken string   `json:"nextPageToken"`
+		Fields        []string `json:"fields"`
+		Expand        string   `json:"expand"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		f.writeJSON(w, http.StatusBadRequest, map[string]any{"errorMessages": []string{"invalid body"}})
@@ -819,7 +927,7 @@ func (f *Fake) serveSearchCloud(w http.ResponseWriter, r *http.Request) {
 	includeCL := strings.Contains(body.Expand, "changelog")
 	encoded := make([]map[string]any, 0, max(end-startAt, 0))
 	for _, iss := range list[startAt:end] {
-		encoded = append(encoded, f.encodeIssue(iss, includeCL))
+		encoded = append(encoded, f.encodeIssue(iss, body.Fields, includeCL))
 	}
 	isLast := end >= len(list)
 	resp := map[string]any{
@@ -840,6 +948,7 @@ func (f *Fake) serveSearchServer(w http.ResponseWriter, r *http.Request) {
 		JQL        string   `json:"jql"`
 		StartAt    int      `json:"startAt"`
 		MaxResults *int     `json:"maxResults"`
+		Fields     []string `json:"fields"`
 		Expand     []string `json:"expand"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -848,10 +957,18 @@ func (f *Fake) serveSearchServer(w http.ResponseWriter, r *http.Request) {
 	}
 	pk, afterKey := parseJQLProjectAndAfterKey(body.JQL)
 	if afterKey != "" {
-		exists, deleted := f.issueExistsEvenDeleted(afterKey)
-		if !exists || deleted {
+		exists, deleted, moved := f.issueState(afterKey)
+		if !exists || deleted || moved {
+			msg := f.cursorErrMsg
+			if msg == "" {
+				if moved {
+					msg = "Operator cannot be applied to moved issue key"
+				} else {
+					msg = fmt.Sprintf("An issue with key '%s' does not exist for the field 'key'.", afterKey)
+				}
+			}
 			f.writeJSON(w, http.StatusBadRequest, map[string]any{
-				"errorMessages": []string{fmt.Sprintf("An issue with key '%s' does not exist for the field 'key'.", afterKey)},
+				"errorMessages": []string{msg},
 			})
 			return
 		}
@@ -893,7 +1010,7 @@ func (f *Fake) serveSearchServer(w http.ResponseWriter, r *http.Request) {
 	encoded := make([]map[string]any, 0, max(end-body.StartAt, 0))
 	if body.StartAt < len(list) {
 		for _, iss := range list[body.StartAt:end] {
-			encoded = append(encoded, f.encodeIssue(iss, includeCL))
+			encoded = append(encoded, f.encodeIssue(iss, body.Fields, includeCL))
 		}
 	}
 	f.writeJSON(w, http.StatusOK, map[string]any{
@@ -954,7 +1071,11 @@ func (f *Fake) serveIssueSub(w http.ResponseWriter, r *http.Request, rest string
 	}
 	if len(parts) == 1 {
 		includeCL := strings.Contains(r.URL.Query().Get("expand"), "changelog")
-		f.writeJSON(w, http.StatusOK, f.encodeIssue(iss, includeCL))
+		var reqFields []string
+		if rawF := r.URL.Query().Get("fields"); rawF != "" {
+			reqFields = strings.Split(rawF, ",")
+		}
+		f.writeJSON(w, http.StatusOK, f.encodeIssue(iss, reqFields, includeCL))
 		return
 	}
 	startAt, _ := strconv.Atoi(r.URL.Query().Get("startAt"))
