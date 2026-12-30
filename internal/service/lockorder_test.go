@@ -322,6 +322,7 @@ func TestAgentPullWaitsForGitChanges(t *testing.T) {
 			Attempt: rj2.Attempt, Branch: rj2.Repo.Branch, Head: head2, Title: is2.Key + " Merge PR", Body: "",
 		}))(t)
 		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
+		repo.EditPull(pr2.Number, is2.Key+" Merge PR", "", false)
 		var p Project
 		var gr gitRepo
 		e.ok(e.DB.Q().Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, e.p.ID))
@@ -361,8 +362,8 @@ func TestReaderAuxiliaryLockOrder(t *testing.T) {
 		fake, app, repo := newLife()
 		r := e.follow(fake, app, repo, fake.Now(), "off")
 		repo.Branch("feat", "main")
-		prHead := repo.Commit("feat", "alice", "Add file")
 		prNum := repo.Open(githubtest.Pull{Title: "Add file", Branch: "feat"})
+		prHead := repo.PullHead(prNum)
 		repo.SetPullFiles(prNum, []github.PullFile{{Filename: "a.go"}})
 		r.look()
 		changeID := r.change("Add file")
