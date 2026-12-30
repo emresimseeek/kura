@@ -1,5 +1,43 @@
 [
   {
+    "version": "2.6.1",
+    "date": "2026-12-30",
+    "title": {
+      "en": "Automation editor page, safer outside jobs, and merge recovery",
+      "tr": "Otomasyon düzenleme sayfası, daha güvenli dış işler ve merge toparlama"
+    },
+    "lines": {
+      "en": [
+        "Project automations now have their own page with live preview, trial, runs, field pickers, inline checks, How it works help, starter examples, simpler phone rows, and confirmation before taking over someone else's rule.",
+        "Automation runs show what triggered them, link to the rule and from inbox notices, mark comments with the rule's name, and use clearer English and Turkish wording.",
+        "Approved pull requests held back by the team lead now come up again automatically (with wait_for_release and hold_reason), and behind pull requests update before waking the lead.",
+        "Moving an issue to review while the reviewer has another open job now starts the owed review once that job ends, and failed or timed-out jobs on blocked issues queue a waiting resume.",
+        "Jobs handling outside text now get narrowed internet (at most docs), no build_env, and default-only build network access, and later normal jobs start fresh instead of resuming outside sessions.",
+        "Projects set to docs internet now receive docs MCP and web search, and jobs without commits ahead of their base no longer open empty pull requests.",
+        "Administrators can now set job step retention (job_steps_days) in Settings, and backups where a page was replaced or a question came from chat can now be restored.",
+        "Open agent issues with no next event for 30 minutes are now recorded in lead_no_next_events (without waking anyone yet), and runner failures classify fixed reasons without leaking free text.",
+        "Merge wake and stuck-work sweeps now page past 200 rows, the PostgreSQL statement cache is raised to 512, and external PR reviews ask for runner 2.6.0 or newer."
+      ],
+      "tr": [
+        "Proje otomasyonlarının artık kendi sayfası var: canlı önizleme, deneme, çalıştırmalar, alan seçiciler, satır içi kontroller, nasıl çalışır yardımı, başlangıç örnekleri, telefonda daha sade satırlar ve başkasının kuralını devralmadan önce onay.",
+        "Otomasyon çalıştırmaları kendisini neyin tetiklediğini gösterir, kurala ve gelen kutusu bildirimlerinden doğrudan o sayfaya bağlanır, yorumları kuralın adıyla işaretler ve daha net Türkçe/İngilizce metinler kullanır.",
+        "Ekip liderinin beklettiği onaylı pull request'ler artık kendiliğinden yeniden gündeme gelir (wait_for_release ve hold_reason ile) ve geride kalan pull request'ler lideri uyandırmadan önce güncellenir.",
+        "Reviewer'ın issue üzerinde başka bir açık işi varken review'a taşıma artık o iş bitince bekleyen review'ı başlatır; engelli issue'larda başarısız olan ya da süre dolan işler bekleyen bir resume işi sıraya alır.",
+        "Dışarıdan gelen metinle çalışan işler artık daraltılmış internet (en fazla docs), build_env olmadan ve yalnız varsayılan build ağıyla çalışır; sonraki normal işler bu oturumları sürdürmek yerine temiz başlar.",
+        "docs internet düzeyindeki projeler artık dokümantasyon MCP'si ve web araması alır; temelinin önünde commit'i olmayan işler artık boş pull request açmaz.",
+        "Yöneticiler artık Ayarlar'dan iş adımı saklama süresini (job_steps_days) ayarlayabiliyor; bir sayfanın yenisiyle değiştirildiği ya da sohbetten soru sorulduğu yedekler artık geri yüklenebiliyor.",
+        "30 dakikadır sonraki olayı olmayan açık agent issue'ları artık lead_no_next_events tablosuna kaydediliyor (şimdilik kimseyi uyandırmadan); runner hataları serbest metin taşımadan sabit nedenlerle sınıflandırılıyor.",
+        "Merge uyandırma ve takılan iş taramaları artık 200 satırın ötesine geçiyor, PostgreSQL hazır sorgu önbelleği 512'ye yükseltildi ve dış branch review'ları 2.6.0 veya daha yeni runner istiyor."
+      ]
+    },
+    "agents": [
+      "merge_pull_request adds wait_for_release/hold_reason; behind approved PRs update first",
+      "Owed reviews start after open jobs; failed blocked jobs queue resume",
+      "Outside jobs cap net at docs, drop build_env; normal jobs start fresh",
+      "Automation MCP clarifies field keys and link refusals"
+    ]
+  },
+  {
     "version": "2.6.0",
     "date": "2026-12-29",
     "title": {
