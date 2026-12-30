@@ -173,17 +173,26 @@ func (s *Service) update(ctx context.Context, q *store.Q, set Settings) (Update,
 		return out, err
 	}
 	seen := fromJSON[versionSeen](raw)
+	autoRaw, err := setting(ctx, q, autoUpdateStateKey, "{}")
+	if err != nil {
+		return out, err
+	}
+	auto := fromJSON[autoUpdateState](autoRaw)
+	checked, newest, releasedAt, security := seen.Checked, seen.Newest, seen.ReleasedAt, seen.Security
+	if auto.LastCheckedAt > checked {
+		checked, newest, releasedAt, security = auto.LastCheckedAt, auto.CheckedNewest, auto.CheckedReleasedAt, auto.CheckedSecurity
+	}
 	out.State = "unknown"
-	if seen.Checked == 0 {
+	if checked == 0 {
 		return out, nil
 	}
-	out.CheckedAt = &seen.Checked
+	out.CheckedAt = &checked
 	switch {
-	case running.before(seen.Newest):
+	case running.before(newest):
 		// Known is known, however old the answer is.
-		out.State, out.Version, out.URL, out.ReleasedAt = "available", seen.Newest, versionURL(seen.Newest), &seen.ReleasedAt
-		out.Security = running.before(seen.Security)
-	case s.clock().UnixMilli()-seen.Checked <= versionPatience.Milliseconds():
+		out.State, out.Version, out.URL, out.ReleasedAt = "available", newest, versionURL(newest), &releasedAt
+		out.Security = running.before(security)
+	case s.clock().UnixMilli()-checked <= versionPatience.Milliseconds():
 		out.State = "current"
 	}
 	return out, nil
