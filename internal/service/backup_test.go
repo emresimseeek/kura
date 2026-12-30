@@ -75,6 +75,8 @@ func (e *env) fill() {
 	must(e.MovePage(ctx, e.owner, child.ID, MovePageInput{ParentID: &parent.ID}))(t)
 	must(e.UpdatePage(ctx, e.owner, child.ID, PageInput{Body: ptr("## Result\nDone\n"), Note: ptr("Result"), LabelIDs: &[]string{label.ID}}))(t)
 	e.ok(e.LinkPageIssue(ctx, e.owner, parent.ID, first.ID))
+	// Each of the two points to the other, so no order of the rows satisfies both.
+	e.sql("UPDATE pages SET replaced_by = ? WHERE id = ?", child.ID, parent.ID)
 	e.ok(e.DeleteIssue(ctx, e.owner, second.ID, false))
 	other := e.project("Other", "OTHER")
 	must(e.TransferIssue(ctx, e.owner, e.issue("Leaves", IssueInput{}).ID, TransferInput{ProjectID: other.ID}))(t)
@@ -206,6 +208,7 @@ func (e *env) fill() {
 	e.sql(`UPDATE issue_urls SET change_id = ? WHERE issue_id = ?`, change, first.ID)
 	e.sql(`UPDATE issues SET repo_id = ?, created_by_job_id = ? WHERE id = ?`, repo, job, first.ID)
 	e.sql(`UPDATE agent_jobs SET talk_id = ?, repo_id = ? WHERE id = ?`, talk, repo, job)
+	e.sql(`UPDATE questions SET asked_talk = ? WHERE id = ?`, talk, questionRow)
 }
 
 // tables returns the rows of each table, sorted.
@@ -282,6 +285,17 @@ func TestDumpAndLoad(t *testing.T) {
 				}
 				if err := db.Load(ctx, strings.NewReader(`{"table":"users","columns":["id) VALUES (1)--"]}`), then); err == nil {
 					t.Fatal("an unknown column was accepted")
+				}
+				// The chat that a question and a job refer to is missing.
+				head := `{"table":"project_talks"`
+				before, talks, ok := strings.Cut(raw.String(), head)
+				if !ok {
+					t.Fatal("the dump has no chats")
+				}
+				columns, rows, _ := strings.Cut(talks, "\n")
+				_, rest, _ := strings.Cut(rows, "\n{")
+				if err := db.Load(ctx, strings.NewReader(before+head+columns+"\n{"+rest), then); err == nil {
+					t.Fatal("a dump that lacks a row was loaded")
 				}
 				if n := len(tables(t, db)["users"]); n != 1 {
 					t.Fatalf("%d users after a refused dump", n-1)
