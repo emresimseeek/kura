@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/github/githubtest"
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 func TestMergeHoldReleaseLifecycle(t *testing.T) {
@@ -1044,6 +1046,135 @@ func TestMergeHoldIdleLeadNotice(t *testing.T) {
 		e.ok(e.SweepLeadWatch(ctx, fake.Now()))
 		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonLeadWaiting); n != 2 {
 			t.Fatalf("expected new head named once again, got %d messages", n)
+		}
+	})
+}
+
+func TestSweepAgentMergeWakesPast200ReleaseHolds(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		e.clock = fake.Now
+		repo := fake.NewRepo("nova-works/sweep", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRun:    ptr(true),
+			AgentsRights: ptr(rightsFull),
+			AgentsMerge:  ptr(mergeTopAgent),
+		}))(t)
+
+		rel := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.9.0")}))(t)
+		heldIssue := e.issue("Planned release holds", IssueInput{})
+		retryIssue := e.issue("Retry after ended merge job", IssueInput{})
+		dueIssue := e.issue("Due retry after holds", IssueInput{})
+
+		now := fake.Now()
+		nowMs := now.UnixMilli()
+		baseMs := now.Add(-2 * time.Hour).UnixMilli()
+		retryJobID := store.NewID()
+		const (
+			prRetry = int64(maxLeadSweepBatch + 1)
+			prDue   = int64(maxLeadSweepBatch + 2)
+		)
+		headRetry := fmt.Sprintf("head-%04d", prRetry)
+		headDue := fmt.Sprintf("head-%04d", prDue)
+
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			for i := int64(1); i <= maxLeadSweepBatch; i++ {
+				head := fmt.Sprintf("head-%04d", i)
+				branch := fmt.Sprintf("feat-%04d", i)
+				url := fmt.Sprintf("https://github.com/nova-works/sweep/pull/%d", i)
+				if err := q.Exec(ctx, `INSERT INTO git_changes (id, repo_id, number, title, url, branch, base, head, state, fork, changed_at, created_at)
+					VALUES (?, ?, ?, ?, ?, ?, 'main', ?, 'open', FALSE, ?, ?)`,
+					store.NewID(), repoID, i, fmt.Sprintf("Held PR %d", i), url, branch, head, baseMs, baseMs); err != nil {
+					return err
+				}
+				if err := q.Exec(ctx, `INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, head_sha, created_at)
+					VALUES (?, ?, ?, ?, ?, ?)`,
+					repoID, i, heldIssue.ID, branch, head, baseMs); err != nil {
+					return err
+				}
+				if err := q.Exec(ctx, `INSERT INTO agent_merge_wakes (repo_id, pr_number, head_sha, issue_id, hold_kind, hold_reason, wait_release_id, wait_release_name, created_at, updated_at)
+					VALUES (?, ?, ?, ?, 'release', 'wait for release', ?, ?, ?, ?)`,
+					repoID, i, head, heldIssue.ID, rel.ID, rel.Name, baseMs, baseMs); err != nil {
+					return err
+				}
+			}
+
+			// Row 201 shares updated_at with row 200 to cover keyset tie-breaking across pages.
+			if err := q.Exec(ctx, `INSERT INTO agent_jobs (id, issue_id, project_id, reason, state, attempt, created_at, ended_at)
+				VALUES (?, ?, ?, ?, 'failed', 1, ?, ?)`,
+				retryJobID, retryIssue.ID, e.p.ID, jobReasonMerge, nowMs-2*time.Hour.Milliseconds(), nowMs-time.Hour.Milliseconds()); err != nil {
+				return err
+			}
+			if err := q.Exec(ctx, `INSERT INTO git_changes (id, repo_id, number, title, url, branch, base, head, state, fork, changed_at, created_at)
+				VALUES (?, ?, ?, 'Retry PR', ?, 'feat-retry', 'main', ?, 'open', FALSE, ?, ?)`,
+				store.NewID(), repoID, prRetry, fmt.Sprintf("https://github.com/nova-works/sweep/pull/%d", prRetry), headRetry, baseMs, baseMs); err != nil {
+				return err
+			}
+			if err := q.Exec(ctx, `INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, head_sha, created_at)
+				VALUES (?, ?, ?, 'feat-retry', ?, ?)`,
+				repoID, prRetry, retryIssue.ID, headRetry, baseMs); err != nil {
+				return err
+			}
+			if err := q.Exec(ctx, `INSERT INTO agent_merge_wakes (repo_id, pr_number, head_sha, issue_id, job_id, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				repoID, prRetry, headRetry, retryIssue.ID, retryJobID, baseMs, baseMs); err != nil {
+				return err
+			}
+
+			// Row 202 has a strictly newer updated_at.
+			if err := q.Exec(ctx, `INSERT INTO git_changes (id, repo_id, number, title, url, branch, base, head, state, fork, changed_at, created_at)
+				VALUES (?, ?, ?, 'Due PR', ?, 'feat-due', 'main', ?, 'open', FALSE, ?, ?)`,
+				store.NewID(), repoID, prDue, fmt.Sprintf("https://github.com/nova-works/sweep/pull/%d", prDue), headDue, baseMs+1000, baseMs+1000); err != nil {
+				return err
+			}
+			if err := q.Exec(ctx, `INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, head_sha, created_at)
+				VALUES (?, ?, ?, 'feat-due', ?, ?)`,
+				repoID, prDue, dueIssue.ID, headDue, baseMs+1000); err != nil {
+				return err
+			}
+			if err := q.Exec(ctx, `INSERT INTO agent_merge_wakes (repo_id, pr_number, head_sha, issue_id, wake_due_at, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				repoID, prDue, headDue, dueIssue.ID, nowMs-1000, baseMs+1000, baseMs+1000); err != nil {
+				return err
+			}
+			return nil
+		}))
+		e.sql(`UPDATE git_repos SET asked_at = NULL WHERE id = ?`, repoID)
+
+		e.ok(e.sweepAgentMergeWakes(ctx, now))
+
+		if n := e.count(`SELECT COUNT(*) FROM agent_merge_wakes WHERE repo_id = ? AND pr_number <= ? AND hold_kind = 'release' AND updated_at = ?`,
+			repoID, maxLeadSweepBatch, baseMs); n != maxLeadSweepBatch {
+			t.Fatalf("expected all %d planned release holds to remain unchanged, got %d", maxLeadSweepBatch, n)
+		}
+		for _, tc := range []struct {
+			name string
+			pr   int64
+			head string
+		}{
+			{"ended merge job", prRetry, headRetry},
+			{"due retry", prDue, headDue},
+		} {
+			var row struct {
+				WakeKind  string `db:"wake_kind"`
+				WakeDueAt *int64 `db:"wake_due_at"`
+				UpdatedAt int64  `db:"updated_at"`
+			}
+			e.ok(e.DB.Q().Get(ctx, &row, `SELECT wake_kind, wake_due_at, updated_at FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+				repoID, tc.pr, tc.head))
+			if row.WakeKind != "auto" || row.WakeDueAt != nil || row.UpdatedAt != nowMs {
+				t.Fatalf("%s: expected wake_kind=auto wake_due_at=nil updated_at=%d, got %+v", tc.name, nowMs, row)
+			}
+		}
+		var askedAt *int64
+		e.ok(e.DB.Q().Get(ctx, &askedAt, `SELECT asked_at FROM git_repos WHERE id = ?`, repoID))
+		if askedAt == nil || *askedAt != nowMs {
+			t.Fatalf("expected git_repos.asked_at=%d after retry wake, got %v", nowMs, askedAt)
 		}
 	})
 }
