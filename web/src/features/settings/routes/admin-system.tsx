@@ -78,6 +78,7 @@ function Check({ place: { check, problem } }: { place: BackupPlace }) {
       check.state === "damaged" ? "settings.system.checkDamaged" : "settings.system.checkNot";
     return <p className={cn("wrap-anywhere", bad)}>{t(key, { time, error: check.error })}</p>;
   }
+  const notLoaded = check.skipped.includes("load");
   return (
     <>
       <p className={quiet}>
@@ -89,12 +90,14 @@ function Check({ place: { check, problem } }: { place: BackupPlace }) {
         })}
       </p>
       {check.skipped.map((what) => (
-        <p key={what} className={quiet}>
+        <p key={what} className={what === "load" ? bad : quiet}>
           {t(`settings.system.skipped.${what}`)}
         </p>
       ))}
       {/* Good, but long ago. */}
-      {problem === "unchecked" && <p className={bad}>{t("settings.system.checkLate")}</p>}
+      {problem === "unchecked" && !notLoaded && (
+        <p className={bad}>{t("settings.system.checkLate")}</p>
+      )}
     </>
   );
 }

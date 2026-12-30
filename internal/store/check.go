@@ -93,6 +93,48 @@ func CheckDump(r io.Reader, d Dialect, version string) (Contents, error) {
 	return out, nil
 }
 
+// CheckDumpInto loads a dump into a new temporary SQLite database at dbPath
+// migrated to version, verifies every table expected by engine at version is
+// present once, checks all references and constraints, and returns what it
+// holds. The caller owns deleting dbPath.
+func CheckDumpInto(ctx context.Context, r io.Reader, dbPath string, engine Dialect, version string) (Contents, error) {
+	out := Contents{Rows: map[string]int64{}, Files: map[string]bool{}}
+	tables, err := tablesUpTo(engine, version)
+	if err != nil {
+		return out, err
+	}
+	db, err := openTempSQLite(ctx, dbPath)
+	if err != nil {
+		return out, err
+	}
+	defer db.Close()
+	if err := db.MigrateTo(ctx, version); err != nil {
+		return out, err
+	}
+	err = db.load(ctx, r, tables, func(q *Q) error {
+		return readContents(ctx, q, tables, &out)
+	})
+	return out, err
+}
+
+func readContents(ctx context.Context, q *Q, tables []table, out *Contents) error {
+	for _, t := range tables {
+		var n int64
+		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM `+t.name); err != nil {
+			return err
+		}
+		out.Rows[t.name] = n
+	}
+	var hashes []string
+	if err := q.Select(ctx, &hashes, `SELECT DISTINCT sha256 FROM files`); err != nil {
+		return err
+	}
+	for _, sha := range hashes {
+		out.Files[sha] = true
+	}
+	return nil
+}
+
 // CheckFile runs the checks of SQLite on a copy of a database and tells what it
 // holds. It writes nothing. Nobody else may change the file meanwhile.
 func CheckFile(ctx context.Context, path, version string) (Contents, error) {
@@ -129,19 +171,8 @@ func CheckFile(ctx context.Context, path, version string) (Contents, error) {
 	if err != nil {
 		return out, err
 	}
-	for _, t := range tables {
-		var n int64
-		if err := db.Q().Get(ctx, &n, `SELECT COUNT(*) FROM `+t.name); err != nil {
-			return out, err
-		}
-		out.Rows[t.name] = n
-	}
-	var hashes []string
-	if err := db.Q().Select(ctx, &hashes, `SELECT DISTINCT sha256 FROM files`); err != nil {
+	if err := readContents(ctx, db.Q(), tables, &out); err != nil {
 		return out, err
-	}
-	for _, sha := range hashes {
-		out.Files[sha] = true
 	}
 	return out, nil
 }

@@ -1970,9 +1970,11 @@ Delivery = {id, webhook_id, event_id, kind, state, attempts, status_code, last_e
 ```
 
 `check` is what reading the last nightly backup back found. `issues` and `pages` count the rows of the
-database, with the trash. `skipped` names what was not checked: `load`, because a dump of PostgreSQL is
-read but not loaded into a database, and `rows`, when an archive does not say how many rows it has to
-have. `problem` is what administrators are told about; a backup is `late` after 36 hours.
+database, with the trash. `skipped` names what was not checked: `load`, when a dump of PostgreSQL was
+read but not loaded into a database (for lack of disk space or time, or in a check saved before dumps
+were loaded; such a check is `unchecked`, never silently `good`), and `rows`, when an archive does not
+say how many rows it has to have. `problem` is what administrators are told about; a backup is `late`
+after 36 hours.
 
 ### Webhooks
 

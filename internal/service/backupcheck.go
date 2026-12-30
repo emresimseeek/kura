@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -34,6 +35,12 @@ const (
 
 	// A storage that stops answering must not hold up the other work for ever.
 	checkLimit = 6 * time.Hour
+	// Separate limit for loading a dump into a temporary SQLite database.
+	defaultCheckLoadLimit = 30 * time.Minute
+	// Space kept free on the data volume while unpacking and loading a dump.
+	loadReserveBytes = 64 << 20
+	// Covers the moment between creating a check folder and taking its lock.
+	checkTempOrphanAge = 5 * time.Minute
 	// Backups are made every 24 hours.
 	backupPatience = 36 * time.Hour
 
@@ -61,10 +68,11 @@ type BackupCheck struct {
 	// into a database.
 	Skipped []string `json:"skipped" enum:"rows,load"`
 
-	// These are only for the command line.
-	Kura     string `json:"-"`
-	MadeAt   int64  `json:"-"`
-	OtherKey bool   `json:"-"`
+	// These are only for the command line and internal reuse.
+	Kura          string `json:"-"`
+	MadeAt        int64  `json:"-"`
+	OtherKey      bool   `json:"-"`
+	archiveSHA256 string
 }
 
 // checkState is stored in the settings, one for each place.
@@ -74,6 +82,13 @@ type checkState struct {
 	Name string `json:"name"`
 	// LastGood is the newest archive without a fault. It is never deleted.
 	LastGood string `json:"last_good,omitempty"`
+	// LastGoodLoaded is true once LastGood was proven by loading its database
+	// (or checking a SQLite file). False for records written before dumps were
+	// loaded.
+	LastGoodLoaded bool `json:"last_good_loaded,omitempty"`
+	// ArchiveSHA256 is the checksum of Archive, so the same archive on disk and
+	// in the bucket is loaded only once.
+	ArchiveSHA256 string `json:"archive_sha256,omitempty"`
 }
 
 // damage is a fault of the archive itself. Any other error only means that it
@@ -86,6 +101,7 @@ func damaged(format string, args ...any) error { return damage{fmt.Errorf(format
 
 // CheckBackup reads an archive to its end and tells whether it can be restored.
 func (s *Service) CheckBackup(ctx context.Context, source string) (BackupCheck, error) {
+	removeCheckLeftovers(s.Cfg.DataDir)
 	f, err := os.Open(source)
 	if err != nil {
 		return BackupCheck{}, err
@@ -100,6 +116,7 @@ func (s *Service) CheckBackupInS3(ctx context.Context, name string) (BackupCheck
 	if s.Archives == nil {
 		return BackupCheck{}, ErrNoBackupBucket
 	}
+	removeCheckLeftovers(s.Cfg.DataDir)
 	f, err := s.openInBucket(ctx, name)
 	if err != nil {
 		return BackupCheck{}, err
@@ -130,8 +147,8 @@ func (x *source) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// checkArchive reads an archive as a stream. Only a SQLite database needs room,
-// in the data folder.
+// checkArchive reads an archive as a stream and checks its database in a
+// locked temporary folder in the data folder.
 func (s *Service) checkArchive(ctx context.Context, name string, open func(ctx context.Context) (io.ReadCloser, error)) BackupCheck {
 	ctx, cancel := context.WithTimeout(ctx, checkLimit)
 	defer cancel()
@@ -143,7 +160,9 @@ func (s *Service) checkArchive(ctx context.Context, name string, open func(ctx c
 		}
 		defer f.Close()
 		in := &source{ctx: ctx, r: f}
-		err = s.readBack(ctx, in, &out)
+		sum := sha256.New()
+		hashed := io.TeeReader(in, sum)
+		err = s.readBack(ctx, in, hashed, sum, &out)
 		if in.err != nil {
 			return fmt.Errorf("the archive could not be read: %w", in.err)
 		}
@@ -159,8 +178,8 @@ func (s *Service) checkArchive(ctx context.Context, name string, open func(ctx c
 	return out
 }
 
-func (s *Service) readBack(ctx context.Context, in io.Reader, out *BackupCheck) error {
-	zipped, err := gzip.NewReader(in)
+func (s *Service) readBack(ctx context.Context, in *source, hashed io.Reader, archiveSum interface{ Sum([]byte) []byte }, out *BackupCheck) error {
+	zipped, err := gzip.NewReader(hashed)
 	if err != nil {
 		return damaged("this is not a Kura backup: %w", err)
 	}
@@ -185,12 +204,23 @@ func (s *Service) readBack(ctx context.Context, in io.Reader, out *BackupCheck) 
 
 	// The archive has the database first, but it is tested last: that can take
 	// long, and a storage does not wait for ever between two reads.
-	work, err := os.MkdirTemp(s.Cfg.DataDir, backupTemp)
+	work, err := os.MkdirTemp(s.Cfg.DataDir, backupCheckTemp)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(work)
-	var database string
+	lockFile, locked, err := tryLockFile(filepath.Join(work, "lock"), true)
+	if err != nil || !locked {
+		_ = os.RemoveAll(work)
+		if err != nil {
+			return err
+		}
+		return errors.New("could not lock the temporary check folder")
+	}
+	defer func() {
+		unlockFile(lockFile)
+		_ = os.RemoveAll(work)
+	}()
+	var database, dumpPath, skipLoadReason string
 	var held store.Contents
 	there, broken := map[string]bool{}, 0
 	for {
@@ -211,8 +241,18 @@ func (s *Service) readBack(ctx context.Context, in io.Reader, out *BackupCheck) 
 			}
 		case h.Name == dumpName:
 			database = dumpName
-			if held, err = store.CheckDump(t, engine, m.Migration); err != nil {
-				return damaged("the database in the archive is damaged: %w", err)
+			free, spaceErr := s.freeSpaceForCheck()
+			need := dumpNeedBytes(h.Size, true)
+			if spaceErr != nil || free < need {
+				skipLoadReason = spaceSkipReason(free, need, spaceErr)
+				if held, err = store.CheckDump(t, engine, m.Migration); err != nil {
+					return damaged("the database in the archive is damaged: %w", err)
+				}
+			} else {
+				dumpPath = filepath.Join(work, dumpName)
+				if err := writeFile(dumpPath, func(w io.Writer) error { return copyEntry(w, t) }); err != nil {
+					return err
+				}
 			}
 		case strings.HasPrefix(h.Name, filesPrefix):
 			sum := sha256.New()
@@ -231,11 +271,23 @@ func (s *Service) readBack(ctx context.Context, in io.Reader, out *BackupCheck) 
 	if _, err := io.Copy(io.Discard, zipped); err != nil {
 		return damaged("the archive is damaged: %w", err)
 	}
+	// Finish hashing the full raw archive stream (including any trailing bytes).
+	_, _ = io.Copy(io.Discard, hashed)
+	if in.err != nil {
+		return in.err
+	}
+	out.archiveSHA256 = hex.EncodeToString(archiveSum.Sum(nil))
+
 	switch database {
 	case "":
 		return damaged("the archive has no database")
 	case dumpName:
-		out.Skipped = append(out.Skipped, skippedLoad)
+		if dumpPath != "" {
+			held, skipLoadReason, err = s.checkDumpFile(ctx, dumpPath, filepath.Join(work, sqliteName), engine, m.Migration)
+			if err != nil {
+				return err
+			}
+		}
 		if m.Rows == nil {
 			out.Skipped = append(out.Skipped, skippedRows)
 		}
@@ -267,7 +319,142 @@ func (s *Service) readBack(ctx context.Context, in io.Reader, out *BackupCheck) 
 	case broken > 0:
 		return damaged("%d of the %d files in it are damaged", broken, out.Files)
 	}
+	if skipLoadReason != "" {
+		out.Skipped = slices.Insert(out.Skipped, 0, skippedLoad)
+		return errors.New(skipLoadReason)
+	}
 	return nil
+}
+
+func (s *Service) checkDumpFile(ctx context.Context, dumpPath, dbPath string, engine store.Dialect, version string) (held store.Contents, skipReason string, err error) {
+	info, err := os.Stat(dumpPath)
+	if err != nil {
+		return held, "", err
+	}
+	free, spaceErr := s.freeSpaceForCheck()
+	need := dumpNeedBytes(info.Size(), false)
+	if spaceErr != nil || free < need {
+		skipReason = spaceSkipReason(free, need, spaceErr)
+	} else {
+		limit := s.loadLimit()
+		loadCtx, cancel := context.WithTimeout(ctx, limit)
+		held, err = s.loadDumpForCheck(loadCtx, dumpPath, dbPath, engine, version)
+		cancel()
+		if err == nil {
+			return held, "", nil
+		}
+		if ctx.Err() != nil {
+			return held, "", ctx.Err()
+		}
+		if store.IsDumpError(err) {
+			return held, "", damaged("the database in the archive is damaged: %w", err)
+		}
+		switch {
+		case errors.Is(loadCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded):
+			skipReason = fmt.Sprintf("the dump was not loaded into a database: loading took longer than %s", limit)
+		case store.IsDiskFull(err):
+			skipReason = "the dump was not loaded into a database: not enough free disk space"
+		default:
+			skipReason = fmt.Sprintf("the dump was not loaded into a database: %v", err)
+		}
+	}
+	// Still validate the dump text so damage wins over an unchecked load.
+	f, openErr := os.Open(dumpPath)
+	if openErr != nil {
+		return held, skipReason, nil
+	}
+	defer f.Close()
+	held, checkErr := store.CheckDump(f, engine, version)
+	if checkErr != nil {
+		return held, "", damaged("the database in the archive is damaged: %w", checkErr)
+	}
+	return held, skipReason, nil
+}
+
+func (s *Service) loadDumpForCheck(ctx context.Context, dumpPath, dbPath string, engine store.Dialect, version string) (store.Contents, error) {
+	if s.checkDumpLoad != nil {
+		return s.checkDumpLoad(ctx, dumpPath, dbPath, engine, version)
+	}
+	f, err := os.Open(dumpPath)
+	if err != nil {
+		return store.Contents{}, err
+	}
+	defer f.Close()
+	return store.CheckDumpInto(ctx, f, dbPath, engine, version)
+}
+
+func (s *Service) freeSpaceForCheck() (uint64, error) {
+	if s.checkFreeSpace != nil {
+		return s.checkFreeSpace()
+	}
+	return 0, errors.New("free disk space check is not configured")
+}
+
+func (s *Service) loadLimit() time.Duration {
+	if s.checkLoadLimit > 0 {
+		return s.checkLoadLimit
+	}
+	return defaultCheckLoadLimit
+}
+
+func dumpNeedBytes(size int64, includeDump bool) uint64 {
+	if size < 0 {
+		size = 0
+	}
+	mult := uint64(2)
+	if includeDump {
+		mult = 3
+	}
+	s := uint64(size)
+	if s > (math.MaxUint64-loadReserveBytes)/mult {
+		return math.MaxUint64
+	}
+	return s*mult + loadReserveBytes
+}
+
+func spaceSkipReason(free, need uint64, err error) string {
+	if err != nil {
+		return fmt.Sprintf("the dump was not loaded into a database: could not check free disk space: %v", err)
+	}
+	return fmt.Sprintf("the dump was not loaded into a database: not enough free disk space (%s free, %s needed)", formatByteSize(free), formatByteSize(need))
+}
+
+func formatByteSize(n uint64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+// removeCheckLeftovers deletes temporary check folders left behind by a crash.
+// Folders still locked by a live check (including kura backup --check) are left alone.
+func removeCheckLeftovers(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), backupCheckTemp) || !e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		full := filepath.Join(dir, e.Name())
+		lockPath := filepath.Join(full, "lock")
+		f, locked, err := tryLockFile(lockPath, false)
+		if errors.Is(err, os.ErrNotExist) {
+			if info, statErr := e.Info(); statErr == nil && time.Since(info.ModTime()) > checkTempOrphanAge {
+				_ = os.RemoveAll(full)
+			}
+			continue
+		}
+		if err != nil || !locked {
+			continue
+		}
+		unlockFile(f)
+		_ = os.RemoveAll(full)
+	}
 }
 
 // copyEntry copies one entry of an archive. What fails on the side of the
@@ -293,28 +480,88 @@ func (s *Service) checkState(ctx context.Context, place string) (checkState, err
 	return state, nil
 }
 
-// checkNightly reads the backup of today back, once unless that did not work,
-// and returns the newest archive that is known to be good. made tells that the
-// archive is new. What is found goes to the settings, not to the caller: the
-// backup itself was made.
-func (s *Service) checkNightly(ctx context.Context, place, archive string, made bool, open func(ctx context.Context) (io.ReadCloser, error)) (string, error) {
+func wasLoaded(c BackupCheck) bool {
+	return c.State == checkGood && !slices.Contains(c.Skipped, skippedLoad)
+}
+
+func checkFinished(c BackupCheck) bool {
+	return c.State == checkDamaged ||
+		wasLoaded(c) ||
+		(c.State == checkUnchecked && slices.Contains(c.Skipped, skippedLoad))
+}
+
+func reusableCheck(c checkState, archive string) bool {
+	if c.Archive != archive || c.ArchiveSHA256 == "" {
+		return false
+	}
+	return c.State == checkDamaged || wasLoaded(c.BackupCheck)
+}
+
+func (s *Service) matchesArchive(ctx context.Context, open func(ctx context.Context) (io.ReadCloser, error), wantSHA string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, checkLimit)
+	defer cancel()
+	f, err := open(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	in := &source{ctx: ctx, r: f}
+	sum := sha256.New()
+	if _, err := io.Copy(sum, in); err != nil {
+		return false, fmt.Errorf("the archive could not be read: %w", in.err)
+	}
+	if in.err != nil {
+		return false, fmt.Errorf("the archive could not be read: %w", in.err)
+	}
+	return hex.EncodeToString(sum.Sum(nil)) == wantSHA, nil
+}
+
+// checkNightly reads the backup of today back, once unless it stopped for a
+// transient read error or was saved before dumps were loaded, and returns the
+// newest archive that is known to be good. made tells that the archive is new.
+// When reuse holds a completed check from disk for the same archive name and
+// its checksum matches, the result is taken over without loading again.
+func (s *Service) checkNightly(ctx context.Context, place, archive string, made bool, open func(ctx context.Context) (io.ReadCloser, error), reuse *checkState) (string, error) {
+	removeCheckLeftovers(s.Cfg.DataDir)
 	state, err := s.checkState(ctx, place)
 	if err != nil {
 		return "", err
 	}
-	if !made && state.Archive == archive && state.State != checkUnchecked {
+	if !made && state.Archive == archive && checkFinished(state.BackupCheck) {
 		return state.LastGood, nil
 	}
 	// Left behind by a crash.
 	removeLeftovers(s.Cfg.DataDir)
-	state.BackupCheck = s.checkArchive(ctx, archive, open)
+	var result BackupCheck
+	reused := false
+	if reuse != nil && reusableCheck(*reuse, archive) {
+		match, readErr := s.matchesArchive(ctx, open, reuse.ArchiveSHA256)
+		if readErr != nil {
+			if ctx.Err() != nil {
+				return state.LastGood, ctx.Err()
+			}
+			result = BackupCheck{Archive: archive, CheckedAt: store.Now(), State: checkUnchecked, Error: shorten(readErr.Error()), Skipped: []string{}}
+			reused = true
+		} else if match {
+			result = reuse.BackupCheck
+			result.CheckedAt = store.Now()
+			result.archiveSHA256 = reuse.ArchiveSHA256
+			reused = true
+		}
+	}
+	if !reused {
+		result = s.checkArchive(ctx, archive, open)
+	}
+	state.BackupCheck = result
+	state.ArchiveSHA256 = result.archiveSHA256
 	// An interrupted check is repeated after the next start.
 	if ctx.Err() != nil {
 		return state.LastGood, ctx.Err()
 	}
-	if state.State == checkGood {
+	if wasLoaded(state.BackupCheck) {
 		state.LastGood = archive
-		s.Log.Info("read the nightly backup back", "place", place, "name", archive, "issues", state.Issues, "pages", state.Pages, "files", state.Files)
+		state.LastGoodLoaded = true
+		s.Log.Info("read the nightly backup back", "place", place, "name", archive, "issues", state.Issues, "pages", state.Pages, "files", state.Files, "reused", reused)
 	} else {
 		s.Log.Warn("the nightly backup is not known to be good", "place", place, "name", archive, "state", state.State, "err", state.Error)
 	}
@@ -339,6 +586,8 @@ func trouble(b backupState, c checkState, now, started time.Time) (problem strin
 		return troubleLate, false
 	case c.State == checkDamaged || c.State == checkUnchecked:
 		return c.State, false
+	case c.State == checkGood && slices.Contains(c.Skipped, skippedLoad):
+		return checkUnchecked, false
 	case late(c.CheckedAt):
 		return checkUnchecked, false
 	}
@@ -448,6 +697,8 @@ func (p BackupPlace) reason() string {
 		return p.LastError
 	case p.Check != nil && p.Problem == p.Check.State:
 		return p.Check.Error
+	case p.Check != nil && p.Problem == checkUnchecked && slices.Contains(p.Check.Skipped, skippedLoad):
+		return "the dump was not loaded into a database"
 	}
 	return ""
 }

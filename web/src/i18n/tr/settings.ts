@@ -570,7 +570,8 @@ export const settings: Translation<typeof english> = {
   "system.checkDamaged": "{time} geri okundu, hatalı: {error}",
   "system.checkNot": "Kontrol edilemedi, {time}: {error}",
   "system.checkLate": "36 saatten uzun süredir hiçbir backup geri okunmadı.",
-  "system.skipped.load": "Kontrol edilmedi: database dump'ı okundu ama bir database'e yüklenmedi",
+  "system.skipped.load":
+    "Kontrol edilmedi: database dump'ı okundu ama bir database'e yüklenmedi (yer veya zaman kalmadı ya da eski bir sürüm kontrol etti)",
   "system.skipped.rows": "Kontrol edilmedi: satır sayıları, çünkü bu backup onları içermiyor",
   "system.jobs": "Bekleyen, başarısız iş",
   "system.deliveries": "Bekleyen, başarısız webhook teslimatı",
