@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { queryOptions, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
 import type {
@@ -30,7 +30,12 @@ export const useOverview = () => useGet<AdminOverview>(keys.adminOverview, "/adm
 export const useSystem = () => useGet<System>(keys.adminSystem, "/admin/system");
 export const useTestEmail = () => useAction(() => api.post("/admin/test-email"));
 
-export const useAdminSettings = () => useGet<AdminSettings>(keys.adminSettings, "/admin/settings");
+export const adminSettingsQuery = queryOptions({
+  queryKey: keys.adminSettings,
+  queryFn: ({ signal }) => api.get<AdminSettings>("/admin/settings", undefined, signal),
+});
+
+export const useAdminSettings = () => useQuery(adminSettingsQuery);
 
 export function useSaveAdminSettings() {
   return useAction(
