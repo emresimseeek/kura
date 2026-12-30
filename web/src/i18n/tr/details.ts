@@ -781,15 +781,22 @@ export const details: Record<string, string> = {
   "{n} runs in a row failed (last: {x})": "Üst üste {n} çalışma başarısız oldu (son: {x})",
   "The owner of the agent has paused it": "Agent'ı sahibi duraklatmış",
   "The rule was switched off before it began": "Çalışma başlamadan otomasyon kapatıldı",
+  "The automation was switched off before it began": "Çalışma başlamadan otomasyon kapatıldı",
   "The issue does not match the condition": "Issue koşula uymuyor",
   "The issue is not overdue any more": "Issue artık gecikmiş değil",
   "The trigger of the rule was changed before it began":
     "Başlamadan önce otomasyonun tetikleyicisi değişti",
+  "The trigger of the automation was changed before it began":
+    "Başlamadan önce otomasyonun tetikleyicisi değişti",
   "Rules and the agents they start followed each other {n} times. The chain ends here":
+    "Otomasyonlar ve başlattıkları agent'lar {n} kez birbirini izledi. Zincir burada bitiyor",
+  "Automations and the agents they start followed each other {n} times. The chain ends here":
     "Otomasyonlar ve başlattıkları agent'lar {n} kez birbirini izledi. Zincir burada bitiyor",
   "Kura had a problem of its own": "Kura'nın kendi içinde bir sorun oldu",
   "Action {n}: {x}": "{n}. işlem: {x}",
   "The rule started an agent {n} times within a day, which is the most":
+    "Otomasyon bir günde {n} kez agent başlattı, en fazla bu kadar olabilir",
+  "The automation started an agent {n} times within a day, which is the most":
     "Otomasyon bir günde {n} kez agent başlattı, en fazla bu kadar olabilir",
   "Nothing to change": "Değişecek bir şey yok",
   Changed: "Değiştirildi",
@@ -819,13 +826,17 @@ export const details: Record<string, string> = {
     "Son günlerde tarihi geçen ve hâlâ açık olanlar bunlar",
   "The history does not keep when checks of a pull request became red, so this cannot be counted. The rule itself is fine":
     "Bir pull request'in check'lerinin ne zaman kırmızı olduğu geçmişte tutulmuyor, bu yüzden sayılamıyor. Otomasyonun kendisinde sorun yok",
+  "The history does not keep when checks of a pull request became red, so this cannot be counted. The automation itself is fine":
+    "Bir pull request'in check'lerinin ne zaman kırmızı olduğu geçmişte tutulmuyor, bu yüzden sayılamıyor. Otomasyonun kendisinde sorun yok",
   "A project can have at most {n} automations. Change or delete one that is off":
     "Bir projede en fazla {n} otomasyon olabilir. Kapalı olanlardan birini değiştir ya da sil",
   "A rule has 1 to {n} actions": "Bir otomasyonda 1 ile {n} arasında işlem olur",
+  "An automation has 1 to {n} actions": "Bir otomasyonda 1 ile {n} arasında işlem olur",
   "max_per_hour is 1 to {n}": "Saatlik sınır 1 ile {n} arasında olmalı",
   "{x} is no {y} of this project": "{x}, bu projede bir {y} değil",
   "The condition is too long": "Koşul çok uzun",
   "A rule starts at most one agent": "Bir otomasyon en fazla bir agent başlatır",
+  "An automation starts at most one agent": "Bir otomasyon en fazla bir agent başlatır",
   "every is a number and d, w, m or y, such as 1d, 2w or 1w:mon,thu":
     "Tekrar, bir sayı ile d, w, m ya da y olmalı; örneğin 1d, 2w ya da 1w:mon,thu",
   "There is no issue to act on: a schedule needs a condition that finds some, and a release has none. Use create_issue or notify":
@@ -846,10 +857,15 @@ export const details: Record<string, string> = {
     "Issue'yu bir agent'a vermek için agent başlatma işlemini kullan",
   "A rule links issues of its own project only":
     "Otomasyon yalnızca kendi projesindeki issue'ları bağlar",
+  "An automation links issues of its own project only":
+    "Otomasyon yalnızca kendi projesindeki issue'ları bağlar",
   "due_in_days is 0 to 3650": "Bitiş için gün sayısı 0 ile 3650 arasında olmalı",
   "A trial needs the ID of a rule, or trigger and actions":
     "Deneme için kayıtlı bir otomasyon ya da olay ile işlemler gerekli",
+  "A trial needs the ID of an automation, or trigger and actions":
+    "Deneme için kayıtlı bir otomasyon ya da olay ile işlemler gerekli",
   "A rule needs name, trigger and actions": "Otomasyon için ad, olay ve işlemler gerekli",
+  "An automation needs name, trigger and actions": "Otomasyon için ad, olay ve işlemler gerekli",
   "{x} is no {y} of this project. There are: {z}": "{x}, bu projede bir {y} değil. Olanlar: {z}",
   "Several have the name {x}. Give the ID of the {y}":
     "{x} adında birden fazla var. {y} için ID ver",

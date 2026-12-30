@@ -7,6 +7,7 @@ import { formatDateTime } from "@/lib/format";
 import {
   instance,
   makeAccount,
+  makeDetail,
   makeProject,
   makeProjectDetail,
   makeUser,
@@ -453,4 +454,99 @@ it("shows next run in the automation's time zone for own, other, and unknown zon
   renderApp("/settings/w/acme/p/WEB/automations");
   const trLine = await screen.findByText(/Sonraki çalışma: 4 Oca 2027 09:00 \(Europe\/Istanbul\)/);
   expect(trLine).toHaveAttribute("title", "4 Oca 2027 09:00 (Europe/Istanbul)");
+});
+
+it("shows parent issue keys for triggers and conditions and keeps unknown for missing or forbidden parents", async () => {
+  const triggerAndCondRule: Automation = {
+    ...ownOffRule,
+    id: "rule-parent-known",
+    name: "Known parent",
+    trigger: {
+      on: "issue.changed",
+      field: "parent_id",
+      from: ["none"],
+      to: ["parent-1"],
+    },
+    condition: { parent_id: "parent-2" },
+  };
+  const missingAndForbiddenRule: Automation = {
+    ...ownOffRule,
+    id: "rule-parent-unknown",
+    name: "Unknown parent",
+    trigger: {
+      on: "issue.changed",
+      field: "parent_id",
+      to: ["parent-gone"],
+    },
+    condition: { parent_id: "!parent-1,parent-forbidden" },
+  };
+  const keyTriggerRule: Automation = {
+    ...ownOffRule,
+    id: "rule-parent-key",
+    name: "Key parent",
+    trigger: {
+      on: "issue.changed",
+      field: "parent_id",
+      to: ["WEB-30"],
+    },
+    condition: { parent_id: "none" },
+  };
+  const calls = mockApi(
+    baseRoutes({
+      rules: [triggerAndCondRule, missingAndForbiddenRule, keyTriggerRule],
+      overrides: {
+        "GET /issues/parent-1": makeDetail({ id: "parent-1", key: "WEB-10" }),
+        "GET /issues/parent-2": makeDetail({ id: "parent-2", key: "WEB-20" }),
+        "GET /issues/WEB-30": makeDetail({ id: "parent-3", key: "WEB-30" }),
+        "GET /issues/parent-gone": problem(404, "not_found", "Not found"),
+        "GET /issues/parent-forbidden": problem(403, "forbidden", "Forbidden"),
+      },
+    }),
+  );
+
+  const first = renderApp("/settings/w/acme/p/WEB/automations");
+
+  expect(
+    await screen.findByText(
+      "When Parent changes from Empty to WEB-10 (if Parent is WEB-20), comment",
+    ),
+  ).toBeInTheDocument();
+  expect(
+    await screen.findByText(
+      "When Parent becomes unknown (if Parent is not WEB-10 or unknown), comment",
+    ),
+  ).toBeInTheDocument();
+  expect(
+    await screen.findByText("When Parent becomes WEB-30 (if Parent is Empty), comment"),
+  ).toBeInTheDocument();
+
+  const issueCalls = calls.filter((call) => call.path.startsWith("/issues/"));
+  expect(issueCalls.map((call) => call.path).sort()).toEqual([
+    "/issues/WEB-30",
+    "/issues/parent-1",
+    "/issues/parent-2",
+    "/issues/parent-forbidden",
+    "/issues/parent-gone",
+  ]);
+  first.unmount();
+
+  await loadLocale("tr");
+  setLocale("tr");
+  mockApi(
+    baseRoutes({
+      locale: "tr",
+      rules: [missingAndForbiddenRule],
+      overrides: {
+        "GET /issues/parent-1": makeDetail({ id: "parent-1", key: "WEB-10" }),
+        "GET /issues/parent-gone": problem(404, "not_found", "Not found"),
+        "GET /issues/parent-forbidden": problem(403, "forbidden", "Forbidden"),
+      },
+    }),
+  );
+  renderApp("/settings/w/acme/p/WEB/automations");
+  expect(
+    await screen.findByText(
+      "Üst issue bilinmeyen olduğunda, eğer Üst issue değil: WEB-10 veya bilinmeyen → yorum ekle",
+    ),
+  ).toBeInTheDocument();
 });

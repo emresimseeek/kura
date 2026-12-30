@@ -272,7 +272,7 @@ func (in AutomationInput) apply(r *automationRow) (err error) {
 	}
 	if in.Actions != nil {
 		if len(*in.Actions) > maxRuleActions {
-			return invalid(fmt.Sprintf("A rule has 1 to %d actions", maxRuleActions))
+			return invalid(fmt.Sprintf("An automation has 1 to %d actions", maxRuleActions))
 		}
 		r.ActionsRaw = toJSON(*in.Actions)
 	}
@@ -333,7 +333,7 @@ func (s *Service) CreateAutomation(ctx context.Context, a Actor, projectID strin
 			return err
 		}
 		if in.Name == nil || in.Trigger == nil || in.Actions == nil {
-			return invalid("A rule needs name, trigger and actions")
+			return invalid("An automation needs name, trigger and actions")
 		}
 		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
 			return err
@@ -444,7 +444,7 @@ func (s *Service) UpdateAutomation(ctx context.Context, a Actor, projectID, id s
 		if !r.Enabled {
 			drop = ruleOffEarly
 		} else if r.TriggerRaw != before.TriggerRaw {
-			drop = "The trigger of the rule was changed before it began"
+			drop = "The trigger of the automation was changed before it began"
 		}
 		if drop != "" {
 			if err := s.dropRuns(ctx, q, id, drop); err != nil {
@@ -707,7 +707,7 @@ func (s *Service) checkRule(ctx context.Context, q *store.Q, a Actor, acc projec
 	}
 	actions := r.actions()
 	if len(actions) == 0 || len(actions) > maxRuleActions {
-		return invalid(fmt.Sprintf("A rule has 1 to %d actions", maxRuleActions))
+		return invalid(fmt.Sprintf("An automation has 1 to %d actions", maxRuleActions))
 	}
 	if t.On == onReleaseReleased && len(condition) > 0 {
 		return invalid("A release has no issue to which a condition could apply")
@@ -724,7 +724,7 @@ func (s *Service) checkRule(ctx context.Context, q *store.Q, a Actor, acc projec
 		}
 	}
 	if starts > 1 {
-		return invalid("A rule starts at most one agent")
+		return invalid("An automation starts at most one agent")
 	}
 	r.ActionsRaw = toJSON(actions)
 	return nil
@@ -926,7 +926,7 @@ func (s *Service) checkRuleAction(ctx context.Context, q *store.Q, a Actor, acc 
 			return false, err
 		}
 		if other.ProjectID != acc.Project.ID {
-			return false, invalid("A rule links issues of its own project only")
+			return false, invalid("An automation links issues of its own project only")
 		}
 		// The key is what people and agents can read, and an old one still finds the issue.
 		act.IssueID = other.Key
