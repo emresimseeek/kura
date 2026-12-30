@@ -1290,7 +1290,7 @@ export function ProjectAutomationsScreenSkeleton() {
         </Allowed>
       }
     >
-      <RowsSkeleton two rows={3} icons={writes ? 3 : 1} />
+      <RowsSkeleton two rows={3} icons={2} />
     </SettingsPage>
   );
 }
