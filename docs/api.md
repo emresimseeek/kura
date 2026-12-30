@@ -1157,7 +1157,7 @@ AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, ke
 
 - **Names.** Wherever an ID of a status, type, label, sprint, release, custom field, person
   or agent is asked for, its name works too. It is stored as the ID.
-- **Trigger.** `field` is a field of an issue or `field:ID` for a custom one, and any field when
+- **Trigger.** `field` is a field of an issue or `field:ID` (or `field:NAME`) for a custom one, and any field when
   absent: `title`, `description`, `type_id`, `status_id`, `priority`, `assignee_id`, `parent_id`, `sprint_id`,
   `estimate`, `start_date`, `due_date`, `label_ids`, `release_ids` or `links`. `from` and `to` are lists of values, of which one has to fit. For `label_ids` and
   `release_ids` they are what was taken away and what was added. `none` means empty. An

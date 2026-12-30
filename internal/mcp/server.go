@@ -282,7 +282,7 @@ func addSchema[In any](t *toolset, name string, k kind, description string, sche
 			if status >= http.StatusInternalServerError && (code == "internal" || code == "database_unavailable") {
 				t.s.Log.LogAttrs(ctx, slog.LevelError, "tool failed", slog.String("tool", name), slog.Any("err", err))
 			}
-			return nil, nil, fmt.Errorf("%s: %s", code, advise(a, code, message, k))
+			return nil, nil, fmt.Errorf("%s: %s", code, advise(a, name, code, message, k))
 		}
 		if v, ok := out.(shown); ok {
 			return &sdk.CallToolResult{Content: v.content}, v.about, nil
@@ -298,7 +298,7 @@ type shown struct {
 }
 
 // advise adds to a refusal what an agent can do next.
-func advise(a service.Actor, code, message string, k kind) string {
+func advise(a service.Actor, tool, code, message string, k kind) string {
 	next := ""
 	switch code {
 	case "forbidden":
@@ -314,6 +314,9 @@ func advise(a service.Actor, code, message string, k kind) string {
 		}
 	case "stale":
 		next = "Read it again, put your change into the new text and send its revision"
+		if tool == "save_automation" {
+			next = "Read it again with list_automations (pass automation), apply your change and send its revision"
+		}
 	case "held":
 		next = "Leave it to them and take another one: claim_task with project"
 	case "stopped":
