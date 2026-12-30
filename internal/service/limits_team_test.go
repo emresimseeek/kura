@@ -1407,3 +1407,62 @@ func derefInt(p *int64) int64 {
 	}
 	return *p
 }
+
+func TestRepeatedTalkJobUsesNewAttemptAnswer(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("RepeatTalkBox", worksForMembers)
+
+		must(e.PostTalkMessage(ctx, e.owner, e.p.ID, f.bot.UserID, "Summarize status"))(t)
+		p1 := f.poll("i-talk", nil, 1)
+		if len(p1.Jobs) != 1 || p1.Jobs[0].Attempt != 1 || p1.Jobs[0].NextSeq != 1 {
+			t.Fatalf("expected talk attempt 1 with next_seq 1, got %+v", p1.Jobs)
+		}
+		rj1 := p1.Jobs[0]
+		in := f.poll("i-talk", []RunnerRunningRef{{Job: rj1.ID, Attempt: rj1.Attempt}}, 0)
+		var ackIDs []string
+		for _, batch := range in.Inputs {
+			if batch.Job == rj1.ID {
+				for _, it := range batch.Items {
+					ackIDs = append(ackIDs, it.ID)
+				}
+			}
+		}
+		if len(ackIDs) > 0 {
+			e.ok(e.RunnerInputs(ctx, f.ra, rj1.ID, RunnerInputsAck{Attempt: &rj1.Attempt, Delivered: ackIDs}))
+		}
+		e.ok(e.RunnerSteps(ctx, f.ra, rj1.ID, RunnerStepsInput{
+			Attempt: rj1.Attempt,
+			Steps: []RunnerStepInput{
+				{Seq: rj1.NextSeq, Kind: "text", Body: "First attempt answer", At: f.now.UnixMilli()},
+			},
+		}))
+
+		until := f.now.Add(30 * time.Minute).UnixMilli()
+		e.ok(e.RunnerEnd(ctx, f.ra, rj1.ID, RunnerEndInput{Attempt: rj1.Attempt, Outcome: "limit", Until: &until}))
+		f.now = f.now.Add(31 * time.Minute)
+
+		p2 := f.poll("i-talk", nil, 1)
+		if len(p2.Jobs) != 1 || p2.Jobs[0].ID != rj1.ID || p2.Jobs[0].Attempt != 2 || p2.Jobs[0].NextSeq != 2 {
+			t.Fatalf("expected talk attempt 2 with next_seq 2, got %+v", p2.Jobs)
+		}
+		rj2 := p2.Jobs[0]
+		f.poll("i-talk", []RunnerRunningRef{{Job: rj2.ID, Attempt: rj2.Attempt}}, 0)
+		e.ok(e.RunnerSteps(ctx, f.ra, rj2.ID, RunnerStepsInput{
+			Attempt: rj2.Attempt,
+			Steps: []RunnerStepInput{
+				{Seq: rj2.NextSeq, Kind: "text", Body: "Second attempt answer", At: f.now.UnixMilli()},
+			},
+		}))
+		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
+
+		steps := must(e.JobSteps(ctx, e.owner, rj2.ID, -1))(t)
+		if len(steps) != 2 || steps[0].Attempt != 1 || steps[0].Seq != 1 || steps[1].Attempt != 2 || steps[1].Seq != 2 {
+			t.Fatalf("expected steps from both attempts, got %+v", steps)
+		}
+		msgs := must(e.TalkMessages(ctx, e.owner, e.p.ID, f.bot.UserID, "", 10))(t)
+		if len(msgs) != 2 || msgs[0].AuthorID != nil || msgs[0].Body != "Second attempt answer" {
+			t.Fatalf("expected attempt 2 answer newest, got %+v", msgs)
+		}
+	})
+}

@@ -398,3 +398,136 @@ func TestNewRunningJobSessionOnTakeover(t *testing.T) {
 		})
 	})
 }
+
+func TestNewRunningJobNextSeq(t *testing.T) {
+	newRunner := func(t *testing.T) (*Runner, *fakeProgram) {
+		t.Helper()
+		prog := &fakeProgram{name: program.Codex}
+		r, err := New(Options{
+			Dir:      t.TempDir(),
+			Config:   Config{ServerURL: "http://127.0.0.1:1", Token: "test-token", Name: "r"},
+			Now:      func() time.Time { return time.UnixMilli(12345) },
+			Programs: map[string]program.Program{program.Codex: prog},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, prog
+	}
+
+	makeJob := func(id string, attempt int, nextSeq int64) Job {
+		return Job{
+			ID:      id,
+			Attempt: attempt,
+			NextSeq: nextSeq,
+			Key:     "k",
+			Issue:   JobIssue{ID: "i1", Key: "KUR-1", Title: "NextSeq test"},
+			Project: JobProject{Key: "KUR"},
+			Program: program.Codex,
+		}
+	}
+
+	start := func(t *testing.T, r *Runner, prog *fakeProgram, job Job) *runningJob {
+		t.Helper()
+		rj, err := newRunningJob(r, job, prog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			rj.deadlineTimer.Stop()
+			rj.cancel()
+		})
+		return rj
+	}
+
+	t.Run("no_local_state_uses_server_next_seq", func(t *testing.T) {
+		r, prog := newRunner(t)
+		rj := start(t, r, prog, makeJob("job-no-state", 2, 225))
+		if rj.state.NextSeq != 225 {
+			t.Fatalf("got NextSeq=%d, want 225", rj.state.NextSeq)
+		}
+		disk, ok, err := loadJobState(r.stateDir, "job-no-state")
+		if err != nil || !ok || disk.NextSeq != 225 {
+			t.Fatalf("saved state ok=%v err=%v NextSeq=%d, want 225", ok, err, disk.NextSeq)
+		}
+		rj.recordStep(StepText, "t", "hello", time.UnixMilli(12345), 0)
+		if got := rj.spool.steps[0].Seq; got != 225 {
+			t.Fatalf("first recorded step seq=%d, want 225", got)
+		}
+	})
+
+	t.Run("local_state_behind_server_uses_server_and_keeps_spool_numbers", func(t *testing.T) {
+		r, prog := newRunner(t)
+		if err := saveJobState(r.stateDir, jobState{JobID: "job-behind", Attempt: 1, IssueKey: "KUR-1", NextSeq: 10}); err != nil {
+			t.Fatal(err)
+		}
+		spPath, err := jobSpoolPath(r.stateDir, "job-behind")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sp, _, err := newStepSpool(spPath, defaultSpoolBytes, defaultSpoolSteps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.Append(Step{Seq: 9, Kind: StepText, Title: "old", Body: "unsent", At: 1}); err != nil {
+			t.Fatal(err)
+		}
+
+		rj := start(t, r, prog, makeJob("job-behind", 2, 225))
+		if rj.state.NextSeq != 225 {
+			t.Fatalf("got NextSeq=%d, want 225", rj.state.NextSeq)
+		}
+		rj.recordStep(StepText, "new", "after takeover", time.UnixMilli(12345), 0)
+		if len(rj.spool.steps) != 2 || rj.spool.steps[0].Seq != 9 || rj.spool.steps[1].Seq != 225 {
+			t.Fatalf("spool steps = %+v, want seqs [9, 225]", rj.spool.steps)
+		}
+	})
+
+	t.Run("local_state_ahead_of_server_keeps_local", func(t *testing.T) {
+		r, prog := newRunner(t)
+		if err := saveJobState(r.stateDir, jobState{JobID: "job-ahead", Attempt: 2, IssueKey: "KUR-1", NextSeq: 300}); err != nil {
+			t.Fatal(err)
+		}
+		rj := start(t, r, prog, makeJob("job-ahead", 2, 225))
+		if rj.state.NextSeq != 300 {
+			t.Fatalf("got NextSeq=%d, want 300", rj.state.NextSeq)
+		}
+	})
+
+	t.Run("spool_ahead_of_server_and_local_wins", func(t *testing.T) {
+		r, prog := newRunner(t)
+		if err := saveJobState(r.stateDir, jobState{JobID: "job-spool", Attempt: 2, IssueKey: "KUR-1", NextSeq: 10}); err != nil {
+			t.Fatal(err)
+		}
+		spPath, err := jobSpoolPath(r.stateDir, "job-spool")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sp, _, err := newStepSpool(spPath, defaultSpoolBytes, defaultSpoolSteps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sp.Append(Step{Seq: 240, Kind: StepText, Title: "spool", Body: "later", At: 1}); err != nil {
+			t.Fatal(err)
+		}
+		rj := start(t, r, prog, makeJob("job-spool", 2, 225))
+		if rj.state.NextSeq != 241 {
+			t.Fatalf("got NextSeq=%d, want 241", rj.state.NextSeq)
+		}
+	})
+
+	t.Run("missing_server_next_seq_keeps_legacy_behavior", func(t *testing.T) {
+		r, prog := newRunner(t)
+		rjNoState := start(t, r, prog, makeJob("job-legacy-none", 1, 0))
+		if rjNoState.state.NextSeq != 1 {
+			t.Fatalf("got NextSeq=%d without local state, want 1", rjNoState.state.NextSeq)
+		}
+		if err := saveJobState(r.stateDir, jobState{JobID: "job-legacy-state", Attempt: 1, IssueKey: "KUR-1", NextSeq: 10}); err != nil {
+			t.Fatal(err)
+		}
+		rjWithState := start(t, r, prog, makeJob("job-legacy-state", 2, 0))
+		if rjWithState.state.NextSeq != 10 {
+			t.Fatalf("got NextSeq=%d with local state 10, want 10", rjWithState.state.NextSeq)
+		}
+	})
+}
