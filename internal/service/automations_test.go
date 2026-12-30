@@ -1,11 +1,14 @@
 package service
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 // rule makes an automation that is on.
@@ -1076,6 +1079,101 @@ func TestAutomationStandardRefusalSpeaksToPeople(t *testing.T) {
 		}
 		if stopped != wantOff {
 			t.Fatalf("automation.stopped = %q, want %q", stopped, wantOff)
+		}
+	})
+}
+
+func TestAutomationMessagesUseAutomation(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		checkErr := func(name string, err error, wantStatus int, wantCode, wantMsg string) {
+			t.Helper()
+			status, code, msg := StatusOf(err)
+			if status != wantStatus || code != wantCode || msg != wantMsg {
+				t.Errorf("%s: got (%d, %q, %q), want (%d, %q, %q)", name, status, code, msg, wantStatus, wantCode, wantMsg)
+			}
+		}
+
+		comment := does(AutomationAction{Do: doComment, Text: "Hi"})
+		_, err := e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{})
+		checkErr("missing fields", err, 422, "invalid", "An automation needs name, trigger and actions")
+
+		_, err = e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name: ptr("Empty"), Trigger: &AutomationTrigger{On: onIssueCreated}, Actions: does(),
+		})
+		checkErr("empty actions", err, 422, "invalid", fmt.Sprintf("An automation has 1 to %d actions", maxRuleActions))
+
+		tooMany := make([]AutomationAction, maxRuleActions+1)
+		for i := range tooMany {
+			tooMany[i] = AutomationAction{Do: doComment, Text: "Hi"}
+		}
+		_, err = e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name: ptr("Many"), Trigger: &AutomationTrigger{On: onIssueCreated}, Actions: &tooMany,
+		})
+		checkErr("too many actions", err, 422, "invalid", fmt.Sprintf("An automation has 1 to %d actions", maxRuleActions))
+
+		f := e.runnerSetup("MsgBot", worksForOwner)
+		_, err = e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name: ptr("Two agents"), Trigger: &AutomationTrigger{On: onIssueCreated},
+			Actions: does(
+				AutomationAction{Do: doStartAgent, AgentID: f.bot.UserID},
+				AutomationAction{Do: doStartAgent, AgentID: f.bot.UserID},
+			),
+		})
+		checkErr("two agents", err, 422, "invalid", "An automation starts at most one agent")
+
+		other := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Other"), Key: ptr("OTH")}))(t)
+		otherIssue := must(e.CreateIssue(ctx, e.owner, other.ID, IssueInput{Title: ptr("Other issue")}))(t)
+		_, err = e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name: ptr("Cross project"), Trigger: &AutomationTrigger{On: onIssueCreated},
+			Actions: does(AutomationAction{Do: doLink, Kind: "relates", IssueID: otherIssue.ID}),
+		})
+		checkErr("cross project link", err, 422, "invalid", "Action 1: An automation links issues of its own project only")
+
+		_, err = e.TryAutomation(ctx, e.owner, e.p.ID, "", AutomationInput{})
+		checkErr("empty trial", err, 422, "invalid", "A trial needs the ID of an automation, or trigger and actions")
+
+		trial := must(e.TryAutomation(ctx, e.owner, e.p.ID, "", AutomationInput{
+			Trigger: &AutomationTrigger{On: onPullFailed}, Actions: comment,
+		}))(t)
+		wantNote := "The history does not keep when checks of a pull request became red, so this cannot be counted. The automation itself is fine"
+		if trial.Note != wantNote {
+			t.Errorf("trial note = %q, want %q", trial.Note, wantNote)
+		}
+
+		wantDaily := fmt.Sprintf("The automation started an agent %d times within a day, which is the most", ruleAgentsPerDay)
+		checkErr("daily agent limit", errTooManyStarts, 429, "limit_reached", wantDaily)
+
+		is := e.issue("Queued", IssueInput{})
+		offRule := e.rule(e.owner, "Off early", AutomationInput{
+			Trigger: &AutomationTrigger{On: onCommentCreated}, Actions: comment,
+		})
+		must(e.AddComment(ctx, e.owner, is.ID, "", "Trigger off", ""))(t)
+		must(e.UpdateAutomation(ctx, e.owner, e.p.ID, offRule.ID, AutomationInput{Enabled: ptr(false)}))(t)
+		if runs := must(e.AutomationRuns(ctx, e.owner, e.p.ID, offRule.ID, "", "", 0))(t); len(runs) != 1 || runs[0].State != "skipped" || runs[0].Reason != "The automation was switched off before it began" {
+			t.Errorf("off early run = %+v", runs)
+		}
+
+		changedRule := e.rule(e.owner, "Trigger changed", AutomationInput{
+			Trigger: &AutomationTrigger{On: onCommentCreated}, Actions: comment,
+		})
+		must(e.AddComment(ctx, e.owner, is.ID, "", "Trigger change", ""))(t)
+		must(e.UpdateAutomation(ctx, e.owner, e.p.ID, changedRule.ID, AutomationInput{
+			Trigger: &AutomationTrigger{On: onIssueCreated},
+		}))(t)
+		if runs := must(e.AutomationRuns(ctx, e.owner, e.p.ID, changedRule.ID, "", "", 0))(t); len(runs) != 1 || runs[0].State != "skipped" || runs[0].Reason != "The trigger of the automation was changed before it began" {
+			t.Errorf("trigger changed run = %+v", runs)
+		}
+
+		chainRule := e.rule(e.owner, "Chain end", AutomationInput{
+			Trigger: &AutomationTrigger{On: onCommentCreated}, Actions: comment,
+		})
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.queueRun(ctx, q, automationRow{ID: chainRule.ID, ProjectID: e.p.ID}, is.ID, ruleCause{On: onCommentCreated}, maxRuleDepth+1, e.clock())
+		}))
+		wantChain := fmt.Sprintf("Automations and the agents they start followed each other %d times. The chain ends here", maxRuleDepth)
+		if runs := must(e.AutomationRuns(ctx, e.owner, e.p.ID, chainRule.ID, "", "", 0))(t); len(runs) != 1 || runs[0].State != "skipped" || runs[0].Reason != wantChain {
+			t.Errorf("chain end run = %+v", runs)
 		}
 	})
 }
