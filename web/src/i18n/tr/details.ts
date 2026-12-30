@@ -751,7 +751,12 @@ export const details: Record<string, string> = {
     "Review sınırına ulaşıldı ({x}/{y} değişiklik isteyen review); bir yönetici proje ayarlarında review turunu artırabilir ya da bir kişi issue'yu yeniden atayabilir veya bekleyen, fail olan, durdurulmuş ya da iptal edilmiş bir job'ı yeniden deneyebilir",
   "attempt must be positive": "attempt pozitif olmalı",
   "run_id must be positive": "run_id pozitif olmalı",
+  "job_id must be positive": "job_id pozitif olmalı",
+  "pull_request must be positive": "pull_request pozitif olmalı",
   "Give either tag or run_id, not both": "tag ya da run_id ver, ikisini birden değil",
+  "Give exactly one of pull_request, commit, or run_id":
+    "pull_request, commit ya da run_id değerlerinden tam olarak birini ver",
+  "commit must be a 7-40 character hex SHA": "commit 7-40 karakterlik onaltılık SHA olmalı",
   "repo is not valid": "repo geçerli değil",
   "tag is not valid": "tag geçerli değil",
   "workflow is not valid": "workflow geçerli değil",
@@ -886,4 +891,25 @@ export const details: Record<string, string> = {
   "Unknown action {x}. Use one of {y}": "Tanınmayan işlem: {x}. Şunlardan birini kullan: {y}",
   "Unknown priority {x}": "Tanınmayan öncelik: {x}",
   "Unknown run state {x}": "Tanınmayan çalışma durumu: {x}",
+  "Missing sections: {x}": "Eksik bölümler: {x}",
+  "Missing fields: {x}": "Eksik alanlar: {x}",
+  "Fill in what is missing on the issue": "Eksik olanları issue'da doldur",
+  "Give due_date in the same call: today plus an honest estimate":
+    "Aynı çağrıda bitiş tarihi ver: bugün artı gerçekçi bir tahmin",
+  "Give start_date in the same call: the day the work began":
+    "Aynı çağrıda başlangıç tarihi ver: işin başladığı gün",
+  "Give due_date in the same call: the day it was due, or today":
+    "Aynı çağrıda bitiş tarihi ver: bitmesi gereken gün ya da bugün",
+  "Give start_date and due_date in the same call: the day the work began, the day it was due, or today":
+    "Aynı çağrıda başlangıç tarihi ve bitiş tarihi ver: işin başladığı gün, bitmesi gereken gün ya da bugün",
+};
+
+/** Built-in field names used in standard_unmet messages (internal/service/standards.go). */
+export const standardFieldDetails: Record<string, string> = {
+  assignee: "atanan",
+  priority: "öncelik",
+  "due date": "bitiş tarihi",
+  "start date": "başlangıç tarihi",
+  estimate: "tahmin",
+  labels: "label'lar",
 };

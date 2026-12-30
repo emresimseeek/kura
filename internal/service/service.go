@@ -16,9 +16,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -56,6 +58,16 @@ type Service struct {
 	clock func() time.Time
 	// diskSpace reports free and total bytes of the local data volume. Tests set it.
 	diskSpace func() (free, total uint64, ok bool, err error)
+	// checkFreeSpace reports free bytes on the data volume before loading a backup dump. Tests set it.
+	checkFreeSpace func() (uint64, error)
+	// checkLoadLimit caps how long loading a backup dump may take. Tests set it.
+	checkLoadLimit time.Duration
+	// checkDumpLoad loads and validates a backup dump into a temporary SQLite file. Tests set it.
+	checkDumpLoad func(ctx context.Context, dumpPath, dbPath string, engine store.Dialect, version string) (store.Contents, error)
+	// checkOpenDump opens the temporary dump file during backup checks. Tests set it.
+	checkOpenDump func(path string, flag int, perm os.FileMode) (dumpTempFile, error)
+	// backupMu keeps NightlyBackup from running twice at once.
+	backupMu sync.Mutex
 	// beforeUnpushedDeliver runs inside notifyUnpushedAfterMerge before delivery. Tests set it.
 	beforeUnpushedDeliver func(q *store.Q) error
 	aead                  cipher.AEAD
@@ -109,7 +121,10 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Archives: archives, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
 		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1), WakeRules: make(chan struct{}, 1),
-		clock: time.Now, diskSpace: blobs.Space, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), shortLinks: newLimiter(time.Hour), daily: newLimiter(24 * time.Hour), errorLimits: newLimiter(time.Minute), hashing: make(chan struct{}, 2),
+		clock: time.Now, diskSpace: blobs.Space,
+		checkFreeSpace: func() (uint64, error) { free, _, err := files.FreeSpace(cfg.DataDir); return free, err },
+		checkLoadLimit: defaultCheckLoadLimit,
+		aead:           aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), shortLinks: newLimiter(time.Hour), daily: newLimiter(24 * time.Hour), errorLimits: newLimiter(time.Minute), hashing: make(chan struct{}, 2),
 		importing: make(chan struct{}, 1), hashMemory: argonMemory, pollTimeout: runnerPollTimeout,
 		selfErr: newSelfErrors(cfg),
 		stop:    stop, stopped: stopped,

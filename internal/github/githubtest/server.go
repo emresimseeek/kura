@@ -1004,6 +1004,18 @@ func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) an
 					"id": j.id, "run_id": j.runID, "name": j.name, "head_sha": j.headSHA,
 					"status": j.status, "conclusion": j.conclusion, "html_url": j.url,
 				}
+				if j.runAttempt > 0 {
+					entry["run_attempt"] = j.runAttempt
+				}
+				if !j.createdAt.IsZero() {
+					entry["created_at"] = moment(j.createdAt)
+				}
+				if !j.startedAt.IsZero() {
+					entry["started_at"] = moment(j.startedAt)
+				}
+				if !j.completedAt.IsZero() {
+					entry["completed_at"] = moment(j.completedAt)
+				}
 				if len(j.steps) > 0 {
 					entry["steps"] = j.steps
 				}

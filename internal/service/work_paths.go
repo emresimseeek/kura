@@ -580,12 +580,15 @@ func (s *Service) readPullPaths(ctx context.Context, v *gitVisit) error {
 		}
 		paths := normalizeWorkPaths(raw)
 		if err := s.changeCode(ctx, v, func(q *store.Q) error {
+			if err := q.Exec(ctx, `UPDATE git_changes SET paths_head = ? WHERE id = ?`, r.Head, r.ID); err != nil {
+				return err
+			}
 			for _, pr := range v.projects {
 				if err := replaceWorkPaths(ctx, q, pr.ProjectID, v.repo.ID, "pull", r.ID, paths, now); err != nil {
 					return err
 				}
 			}
-			return q.Exec(ctx, `UPDATE git_changes SET paths_head = ? WHERE id = ?`, r.Head, r.ID)
+			return nil
 		}); err != nil {
 			return err
 		}

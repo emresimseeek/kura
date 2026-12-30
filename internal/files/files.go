@@ -114,6 +114,10 @@ func (s *Store) Space() (free, total uint64, ok bool, err error) {
 	return free, total, err == nil, err
 }
 
+// FreeSpace reports the free and total bytes available to the current user on
+// the volume containing dir.
+func FreeSpace(dir string) (free, total uint64, err error) { return freeSpace(dir) }
+
 func (s *Store) save(ctx context.Context, r io.Reader, limit int64, want string, check func(size int64) error) (Blob, error) {
 	if limit < 0 {
 		return Blob{}, ErrTooLarge

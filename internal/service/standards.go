@@ -592,6 +592,13 @@ func unmet(gaps StandardGaps, about string) error {
 	return &Error{Status: 422, Code: "standard_unmet", Message: detail, Missing: gaps}
 }
 
+// unmetForAutomation refuses a change made by an automation in words for a person, not a caller.
+func unmetForAutomation(gaps StandardGaps) error {
+	e := unmet(gaps, "").(*Error)
+	e.Message += ". Fill in what is missing on the issue"
+	return e
+}
+
 // ruleBook finds the rules of issue types and page templates and reads each
 // only once.
 type ruleBook struct {
@@ -795,6 +802,9 @@ func meetStandard(ctx context.Context, q *store.Q, a Actor, before Issue, is *Is
 			}
 		}
 		if !was.covers(dates) {
+			if a.rule != nil {
+				return unmetForAutomation(is.StandardMissing.with(dates))
+			}
 			return giveDates(is.StandardMissing, dates, category)
 		}
 	}
@@ -819,6 +829,9 @@ func meetStandard(ctx context.Context, q *store.Q, a Actor, before Issue, is *Is
 		if old.issue(&before).covers(is.StandardMissing) {
 			return nil
 		}
+	}
+	if a.rule != nil {
+		return unmetForAutomation(is.StandardMissing)
 	}
 	return unmet(is.StandardMissing, "")
 }

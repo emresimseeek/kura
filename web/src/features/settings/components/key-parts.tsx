@@ -27,13 +27,32 @@ export interface KeyOwner
   workspaces: string[];
 }
 
-/** True until everyone in useKeyOwners is known. */
-export function useKeyOwnersPending(): boolean {
+export interface KeyOwnersState {
+  pending: boolean;
+  fetching: boolean;
+  isError: boolean;
+  error: unknown;
+  retry: () => void;
+}
+
+/** Loading and failure state of the queries behind useKeyOwners. */
+export function useKeyOwnersState(): KeyOwnersState {
   const workspaces = useWorkspaces();
   const members = useQueries({
     queries: (workspaces.data ?? []).map((item) => membersQuery(item.id)),
   });
-  return workspaces.isPending || members.some((query) => query.isPending);
+  const pending = workspaces.isPending || members.some((query) => query.isPending);
+  const fetching = workspaces.isFetching || members.some((query) => query.isFetching);
+  const failedMember = members.find((query) => query.isError);
+  const isError = workspaces.isError || failedMember !== undefined;
+  const error = workspaces.isError ? workspaces.error : failedMember?.error;
+  const retry = () => {
+    if (workspaces.isError) void workspaces.refetch();
+    for (const query of members) {
+      if (query.isError) void query.refetch();
+    }
+  };
+  return { pending, fetching, isError, error, retry };
 }
 
 /** Whose keys the signed-in person manages: their own and those of their agents. */

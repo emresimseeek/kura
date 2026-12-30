@@ -520,6 +520,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/runner/jobs/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain", noSuccess: true},
 	{method: "POST", path: "/runner/jobs/{id}/artifacts", area: open, answer: "{repo: string, tag?: string, commit_sha?: string, artifacts: value, unfinished_runs?: value, truncated_runs?: boolean, message?: string}", flow: "TestRunnersAndBrain", noSuccess: true},
 	{method: "POST", path: "/runner/jobs/{id}/artifacts/download", area: open, answer: "{}", flow: "TestRunnersAndBrain", noSuccess: true},
+	{method: "POST", path: "/runner/jobs/{id}/ci", area: open, answer: "{repo: string, pull_request?: value, commit_sha?: string, runs: value, runs_total: int, runs_truncated?: boolean, logs_truncated?: boolean, message?: string, notice: string}", flow: "TestRunnersAndBrain", noSuccess: true},
 	{method: "POST", path: "/runner/jobs/{id}/pull-request", area: open, answer: "{number: int, url: id}", flow: "TestRunnersAndBrain", noSuccess: true},
 	{method: "POST", path: "/runner/jobs/{id}/screenshot", area: open, answer: "{}", flow: "TestRunnersAndBrain"},
 	{method: "POST", path: "/runner/worktrees/{id}/git", area: open, answer: "{token: id, expires_at: time}", flow: "TestRunnersAndBrain", noSuccess: true},

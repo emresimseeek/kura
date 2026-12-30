@@ -296,13 +296,42 @@ func TestDumpAndLoad(t *testing.T) {
 				_, rest, _ := strings.Cut(rows, "\n{")
 				if err := db.Load(ctx, strings.NewReader(before+head+columns+"\n{"+rest), then); err == nil {
 					t.Fatal("a dump that lacks a row was loaded")
+				} else if !strings.Contains(err.Error(), "agent_jobs") && !strings.Contains(err.Error(), "questions") {
+					t.Fatalf("missing reference error does not name the table: %v", err)
 				}
 				if n := len(tables(t, db)["users"]); n != 1 {
 					t.Fatalf("%d users after a refused dump", n-1)
 				}
+				type fkConstraint struct {
+					Tab         string `db:"tab"`
+					Name        string `db:"name"`
+					Deferrable  bool   `db:"condeferrable"`
+					InitDefered bool   `db:"condeferred"`
+				}
+				var beforeFKs []fkConstraint
+				if d == store.Postgres {
+					if err := db.Q().Select(ctx, &beforeFKs, `SELECT t.relname AS tab, c.conname AS name, c.condeferrable, c.condeferred
+						FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+						WHERE c.contype = 'f' AND c.connamespace = quote_ident(current_schema())::regnamespace
+						ORDER BY 1, 2`); err != nil {
+						t.Fatal(err)
+					}
+				}
 				for range 2 { // The second one replaces the first.
 					if err := db.Load(ctx, bytes.NewReader(raw.Bytes()), then); err != nil {
 						t.Fatal(err)
+					}
+				}
+				if d == store.Postgres {
+					var afterFKs []fkConstraint
+					if err := db.Q().Select(ctx, &afterFKs, `SELECT t.relname AS tab, c.conname AS name, c.condeferrable, c.condeferred
+						FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+						WHERE c.contype = 'f' AND c.connamespace = quote_ident(current_schema())::regnamespace
+						ORDER BY 1, 2`); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(afterFKs, beforeFKs) {
+						t.Fatalf("foreign key deferrability changed after Load")
 					}
 				}
 				compare(t, tables(t, db), want)

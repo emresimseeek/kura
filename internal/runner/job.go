@@ -302,6 +302,7 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 			NextSeq:     1,
 		}
 	} else {
+		prevAttempt := st.Attempt
 		st.Attempt = job.Attempt
 		if st.IssueID == "" {
 			st.IssueID = job.Issue.ID
@@ -312,9 +313,10 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 		st.WorktreeKey = wtKey
 		if st.Session == "" && job.Session != "" {
 			st.Session = job.Session
-		} else if job.Session == "" && st.Attempt != job.Attempt {
+		} else if job.Session == "" && prevAttempt != job.Attempt {
 			// Server decided to start a fresh session on this new attempt.
 			st.Session = ""
+			st.SessionSynced = ""
 		}
 		if st.NextSeq <= 0 {
 			st.NextSeq = 1
@@ -1046,6 +1048,7 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	var buildMCP *program.LocalMCPServer
 	buildsOn := j.runner.builds.buildsEnabled(j.job)
 	artifactsOn := j.runner.builds.artifactsEnabled(j.job)
+	ciOn := j.runner.builds.ciRunsEnabled(j.job)
 	buildReg, regErr := j.runner.builds.registerJob(j.ctx, j.job, j.worktreeKey(), jobDir, j.extendBuildDeadline)
 	if regErr != nil {
 		j.recordStep(StepStatus, "Build tool unavailable", j.redactor.Scrub(regErr.Error()), j.runner.now(), 0)
@@ -1062,6 +1065,9 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 			}
 			if artifactsOn {
 				env["KURA_BUILD_ARTIFACTS"] = "1"
+			}
+			if ciOn {
+				env["KURA_BUILD_CI"] = "1"
 			}
 			if j.runner.builds.browserEnabled(j.job) {
 				env["KURA_BUILD_BROWSER"] = "1"

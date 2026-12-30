@@ -20,7 +20,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { openIssue } from "@/features/issues";
 import { useOptionalProject, WorkspaceContext } from "@/features/shell/scope";
 import { t, translateDetail } from "@/i18n";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatDateTimeInZone } from "@/lib/format";
 import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 
@@ -31,7 +31,7 @@ const stateMeta: Record<AutomationRunState, { icon: typeof Clock; className: str
   failed: { icon: AlertCircle, className: "text-destructive" },
 };
 
-const runFilters = ["all", "failed", "skipped", "done"] as const;
+const runFilters = ["all", "queued", "failed", "skipped", "done"] as const;
 type RunFilter = (typeof runFilters)[number];
 
 const knownActions = new Set(["set", "comment", "create_issue", "link", "notify", "start_agent"]);
@@ -132,7 +132,7 @@ export function RunsList({
   onOpenIssue,
   showAutomationLink = false,
 }: {
-  automation: Pick<Automation, "id" | "project_id">;
+  automation: Pick<Automation, "id" | "project_id" | "runs_as_time_zone">;
   onOpenIssue?: () => void;
   showAutomationLink?: boolean;
 }) {
@@ -166,9 +166,14 @@ export function RunsList({
           value={filter}
           onValueChange={(next) => setFilter(runFilters.find((item) => item === next) ?? filter)}
           aria-label={t("settings.automations.runsFilter")}
+          className="max-w-full"
         >
           {runFilters.map((item) => (
-            <ToggleGroupItem key={item} value={item}>
+            <ToggleGroupItem
+              key={item}
+              value={item}
+              className="text-xs group-data-[spacing=0]/toggle-group:px-1.5 sm:text-sm sm:group-data-[spacing=0]/toggle-group:px-2.5"
+            >
               {item === "all"
                 ? t("settings.automations.runsFilterAll")
                 : t(`settings.automations.runState.${item}`)}
@@ -230,7 +235,7 @@ export function RunsList({
                       <span>{run.title || run.issue_id}</span>
                     </button>
                   )}
-                  <span className="ml-auto flex shrink-0 items-center gap-2 text-muted-foreground text-xs tabular-nums">
+                  <span className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-muted-foreground text-xs tabular-nums">
                     {run.depth > 1 && run.depth <= maxChainDepth && (
                       <span title={t("settings.automations.run.depthHint", { max: maxChainDepth })}>
                         {t("settings.automations.run.depth", { depth: run.depth })}
@@ -239,15 +244,24 @@ export function RunsList({
                     {run.more !== undefined && run.more > 0 && (
                       <span>{t("settings.automations.run.more", { count: run.more })}</span>
                     )}
-                    {run.starts_at && (
-                      <span>
-                        {t("settings.automations.run.startsAt", {
-                          time: formatDateTime(run.starts_at),
-                        })}
+                    <span className="inline-flex max-w-full flex-wrap items-center justify-end gap-x-1.5">
+                      {run.starts_at && (
+                        <span>
+                          {t("settings.automations.run.startsAt", {
+                            time: formatDateTimeInZone(run.starts_at, automation.runs_as_time_zone),
+                          })}
+                        </span>
+                      )}
+                      <span className="whitespace-nowrap">
+                        {run.starts_at && (
+                          <span aria-hidden="true" className="mr-1.5">
+                            ·
+                          </span>
+                        )}
+                        <span title={formatDateTime(run.created_at)}>
+                          <RelativeTime value={run.created_at} />
+                        </span>
                       </span>
-                    )}
-                    <span title={formatDateTime(run.created_at)}>
-                      <RelativeTime value={run.created_at} />
                     </span>
                   </span>
                 </div>
