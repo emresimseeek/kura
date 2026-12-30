@@ -269,7 +269,7 @@ export function Modal({
 }
 
 interface FormProps {
-  /** Gets what the named fields show. Resolves when done. A failure stays on screen through error. */
+  /** Gets what the named fields show. Resolves when done; false keeps unsaved state. A failure stays on screen through error. */
   onSubmit: (shown: FormData) => Promise<unknown>;
   submitLabel: string;
   pending?: boolean;
@@ -279,6 +279,8 @@ interface FormProps {
   disabled?: boolean;
   /** For a form that stands on the page, not in a dialog. */
   inline?: boolean;
+  /** Skip browser validation so the form can show its own field errors. */
+  noValidate?: boolean;
   children: ReactNode;
 }
 
@@ -290,6 +292,7 @@ export function Form({
   messages,
   disabled,
   inline,
+  noValidate,
   children,
 }: FormProps) {
   const [changed, setChanged] = useState(false);
@@ -300,8 +303,8 @@ export function Form({
     const at = revision.current;
     // Stay marked unsaved until the save finishes, so a pending or refused save still asks.
     onSubmit(new FormData(event.currentTarget)).then(
-      () => {
-        if (revision.current === at) setChanged(false);
+      (result) => {
+        if (result !== false && revision.current === at) setChanged(false);
       },
       () => {
         // The failure is kept by the mutation and shown below.
@@ -316,6 +319,7 @@ export function Form({
   return (
     <form
       onSubmit={submit}
+      noValidate={noValidate}
       onChange={() => {
         revision.current += 1;
         setChanged(true);
