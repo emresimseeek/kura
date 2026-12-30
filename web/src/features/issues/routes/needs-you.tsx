@@ -695,7 +695,7 @@ function ReleaseNeedRow({ item }: { item: ReleaseNeed }) {
   } else if (item.kind === "workflow_blocked") {
     parts.push(t("issues.needs.release.workflow_blocked_sub"));
   } else if (item.kind === "stalled" && item.detail) {
-    parts.push(item.detail);
+    parts.push(translateDetail(item.detail) ?? item.detail);
   } else if (item.kind === "tag_failed" && item.failed_jobs?.length) {
     parts.push(item.failed_jobs.join(", "));
   }

@@ -35,13 +35,12 @@ type Texts = { [A in Area]: Translation<Messages[A]> };
 const load: Record<Locale, () => Promise<Texts>> = {
   en: () => import("./en").then((file) => file.en),
   tr: async () => {
-    const [{ tr }, { details, noNextDetails, standardFieldDetails }] = await Promise.all([
-      import("./tr"),
-      import("./tr/details"),
-    ]);
+    const [{ tr }, { details, noNextDetails, releaseStallDetails, standardFieldDetails }] =
+      await Promise.all([import("./tr"), import("./tr/details")]);
     serverTexts.tr = details;
     serverFieldTexts.tr = standardFieldDetails;
     noNextTexts.tr = noNextDetails;
+    releaseStallTexts.tr = releaseStallDetails;
     return tr;
   },
 };
@@ -50,6 +49,7 @@ const serverTexts: Partial<Record<Locale, Record<string, string>>> = {};
 /** Built-in field names used inside standard_unmet messages, in the other languages. */
 const serverFieldTexts: Partial<Record<Locale, Record<string, string>>> = {};
 const noNextTexts: Partial<Record<Locale, Record<string, string>>> = {};
+const releaseStallTexts: Partial<Record<Locale, Record<string, string>>> = {};
 const messages: Partial<Record<Locale, Texts>> = {};
 /** The last language that was loaded, for the time until another one is. */
 let loaded: Locale | undefined;
@@ -190,6 +190,71 @@ function translateNoNextParts(rest: string, texts: Record<string, string>): stri
   return translated.includes(undefined) ? undefined : translated.join(", ");
 }
 
+const releaseStallPrefix = "Open tasks waiting on outside blockers: ";
+const releaseStallEntry = /^([A-Za-z0-9_]+-\d+) \(blocked by ([^()]+)\)$/;
+const releaseStallKey = /^[A-Za-z0-9_]+-\d+$/;
+const releaseStallHidden = /^(\d+) hidden blockers?$/;
+const releaseStallMoreSuffix = /, and (\d+) more$/;
+const releaseStallAndMore = /^and (\d+) more$/;
+
+function translateReleaseStallDetail(
+  rest: string,
+  texts: Record<string, string>,
+): string | undefined {
+  let body = rest;
+  let outerMore: string | undefined;
+  const outerMatch = releaseStallMoreSuffix.exec(body);
+  if (outerMatch) {
+    outerMore = outerMatch[1];
+    body = body.slice(0, outerMatch.index);
+  }
+  if (!body.endsWith(")")) return undefined;
+  const rawEntries = body.split("), ");
+  const translatedEntries: string[] = [];
+  for (let i = 0; i < rawEntries.length; i++) {
+    const raw = rawEntries[i];
+    if (!raw) return undefined;
+    const entry = i < rawEntries.length - 1 ? `${raw})` : raw;
+    const match = releaseStallEntry.exec(entry);
+    if (!match?.[1] || !match[2]) return undefined;
+    const key = match[1];
+    const tokens = match[2].split(", ");
+    let innerMore: string | undefined;
+    const last = tokens[tokens.length - 1];
+    const moreMatch = last ? releaseStallAndMore.exec(last) : null;
+    if (moreMatch && tokens.length > 1) {
+      innerMore = moreMatch[1];
+      tokens.pop();
+    }
+    const translatedTokens: string[] = [];
+    for (const tok of tokens) {
+      if (releaseStallKey.test(tok)) {
+        translatedTokens.push(tok);
+        continue;
+      }
+      const hiddenMatch = releaseStallHidden.exec(tok);
+      if (hiddenMatch?.[1]) {
+        const tmpl = hiddenMatch[1] === "1" ? texts.hiddenOne : texts.hiddenMany;
+        if (!tmpl) return undefined;
+        translatedTokens.push(tmpl.replace("{x}", hiddenMatch[1]));
+        continue;
+      }
+      return undefined;
+    }
+    let blockerText = translatedTokens.join(", ");
+    if (innerMore && texts.more) {
+      blockerText = texts.more.replace("{x}", blockerText).replace("{y}", innerMore);
+    }
+    if (!texts.entry) return undefined;
+    translatedEntries.push(texts.entry.replace("{x}", key).replace("{y}", blockerText));
+  }
+  let joined = translatedEntries.join(", ");
+  if (outerMore && texts.more) {
+    joined = texts.more.replace("{x}", joined).replace("{y}", outerMore);
+  }
+  return texts.prefix ? texts.prefix.replace("{x}", joined) : undefined;
+}
+
 /**
  * A detail of the server in the current language, or undefined when it has no translation. "{x}"
  * in the list of a language stands for a name or value.
@@ -208,6 +273,12 @@ export function translateDetail(detail: string): string | undefined {
     if (!translatedRest) return undefined;
     const template = texts["No next event: {x}"];
     return template ? template.replace("{x}", translatedRest) : undefined;
+  }
+  if (detail.startsWith(releaseStallPrefix)) {
+    const stallTexts = releaseStallTexts[locale];
+    return stallTexts
+      ? translateReleaseStallDetail(detail.slice(releaseStallPrefix.length), stallTexts)
+      : undefined;
   }
   const matched = matchTable(detail, texts, (value) => translateDetail(value) ?? value);
   if (matched) return matched;

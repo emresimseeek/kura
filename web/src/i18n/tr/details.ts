@@ -198,6 +198,7 @@ export const details: Record<string, string> = {
 
   "An agent has no email address and cannot be an administrator":
     "Agent'ın e-posta adresi yoktur ve agent yönetici olamaz",
+  "Ready with no tag requested": "Tag istenmeden hazır",
   "The picture of someone else can only be removed": "Başkasının görseli yalnızca kaldırılabilir",
   "An agent has no password": "Agent'ın parolası yoktur",
   "An agent can be a member or a viewer": "Agent üye ya da izleyici olabilir",
@@ -979,4 +980,12 @@ export const noNextDetails: Record<string, string> = {
   "update merge start time passed": "güncelleme merge'inin başlangıç zamanı geçti",
   "update merge sent with no answer": "güncelleme merge'i gönderildi ama yanıt gelmedi",
   "talk waiter deadline passed": "konuşma bekleme süresi geçti",
+};
+
+export const releaseStallDetails: Record<string, string> = {
+  prefix: "Dış engelleyicileri bekleyen açık görevler: {x}",
+  entry: "{x} (engelleyen: {y})",
+  hiddenOne: "{x} gizli engelleyici",
+  hiddenMany: "{x} gizli engelleyici",
+  more: "{x} ve {y} tane daha",
 };

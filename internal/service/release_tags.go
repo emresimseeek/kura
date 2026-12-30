@@ -699,7 +699,7 @@ func (s *Service) checkReleaseReady(ctx context.Context, projectID, releaseID, r
 			return errLeadNotWoken
 		}
 		body := formatReleaseReadyMessage(liveP.Key, releaseName, done)
-		jobID, woke, err := s.wakeTeamLeader(ctx, q, liveP, targetID, targetSetup, jobReasonReleaseReady, body, talkInputMeta{}, nowMs)
+		jobID, woke, err := s.wakeTeamLeader(ctx, q, liveP, targetID, targetSetup, jobReasonReleaseReady, body, talkInputMeta{ReleaseID: releaseID}, nowMs)
 		if err != nil {
 			return err
 		}
@@ -1488,7 +1488,7 @@ func (s *Service) deliverReleaseLeadNotice(ctx context.Context, releaseID string
 		if err != nil || !ready {
 			return err
 		}
-		_, woke, err := s.wakeTeamLeader(ctx, q, p, *rt.RequestedBy, setup, jobReasonReleaseTag, rt.LeadNotice, talkInputMeta{}, nowMs)
+		_, woke, err := s.wakeTeamLeader(ctx, q, p, *rt.RequestedBy, setup, jobReasonReleaseTag, rt.LeadNotice, talkInputMeta{ReleaseID: releaseID}, nowMs)
 		if err != nil || !woke {
 			return err
 		}
@@ -2699,13 +2699,18 @@ func releaseNeeds(ctx context.Context, q *store.Q, a Actor, visible []string, no
 		ORDER BY rs.since_at, rs.release_id`, sf.args...); err != nil {
 		return nil, err
 	}
+	visSet := make(map[string]bool, len(visible))
+	for _, id := range visible {
+		visSet[id] = true
+	}
+	canSee := func(projID string) bool { return visSet[projID] }
 	for _, row := range stallRows {
 		out = append(out, ReleaseNeed{
 			Kind:        "stalled",
 			ReleaseID:   row.ReleaseID,
 			ReleaseName: row.ReleaseName,
 			ProjectID:   row.ProjectID,
-			Detail:      formatReleaseStallDetail(row.Kind, fromJSON[[]releaseStallIssue](row.OpenIssuesJSON)),
+			Detail:      formatReleaseStallDetail(row.Kind, fromJSON[[]releaseStallIssue](row.OpenIssuesJSON), canSee),
 			Since:       row.SinceAt,
 		})
 	}

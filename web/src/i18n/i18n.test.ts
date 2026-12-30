@@ -152,6 +152,27 @@ describe("details of the server", () => {
     expect(translateDetail("No next event: in progress, something new")).toBeUndefined();
   });
 
+  it("translates stalled release details in Turkish", () => {
+    setLocale("tr");
+    expect(translateDetail("Ready with no tag requested")).toBe("Tag istenmeden hazır");
+    expect(
+      translateDetail("Open tasks waiting on outside blockers: KUR-1 (blocked by KUR-2)"),
+    ).toBe("Dış engelleyicileri bekleyen açık görevler: KUR-1 (engelleyen: KUR-2)");
+    expect(
+      translateDetail(
+        "Open tasks waiting on outside blockers: KUR-1 (blocked by KUR-2, 2 hidden blockers, and 1 more), KUR-3 (blocked by 1 hidden blocker), and 4 more",
+      ),
+    ).toBe(
+      "Dış engelleyicileri bekleyen açık görevler: KUR-1 (engelleyen: KUR-2, 2 gizli engelleyici ve 1 tane daha), KUR-3 (engelleyen: 1 gizli engelleyici) ve 4 tane daha",
+    );
+    expect(
+      translateDetail("Open tasks waiting on outside blockers: KUR-1 (blocked by something new)"),
+    ).toBeUndefined();
+    expect(
+      translateDetail("Open tasks waiting on outside blockers: something new"),
+    ).toBeUndefined();
+  });
+
   it("translate new and stored missing fields and sections refusals in Turkish", () => {
     setLocale("tr");
     const cases: [string, string][] = [

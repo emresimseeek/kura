@@ -24,9 +24,14 @@ const (
 	maxReleaseStallBlockers = 5
 )
 
+type releaseStallBlocker struct {
+	Key       string `json:"key"`
+	ProjectID string `json:"project_id"`
+}
+
 type releaseStallIssue struct {
-	Key      string   `json:"key"`
-	Blockers []string `json:"blockers,omitempty"`
+	Key      string                `json:"key"`
+	Blockers []releaseStallBlocker `json:"blockers,omitempty"`
 }
 
 type releaseStallEval struct {
@@ -59,15 +64,16 @@ func (s *Service) sweepReleaseStalls(ctx context.Context, now time.Time) error {
 			f.add(`id > ?`, lastID)
 		}
 		var openRows []struct {
-			ID             string `db:"id"`
-			ProjectID      string `db:"project_id"`
-			ReleaseID      string `db:"release_id"`
-			Kind           string `db:"kind"`
-			OpenIssuesJSON string `db:"open_issues_json"`
-			WokenAt        *int64 `db:"woken_at"`
-			EscalatedAt    *int64 `db:"escalated_at"`
+			ID             string  `db:"id"`
+			ProjectID      string  `db:"project_id"`
+			ReleaseID      string  `db:"release_id"`
+			Kind           string  `db:"kind"`
+			OpenIssuesJSON string  `db:"open_issues_json"`
+			WokenAt        *int64  `db:"woken_at"`
+			JobID          *string `db:"job_id"`
+			EscalatedAt    *int64  `db:"escalated_at"`
 		}
-		if err := s.DB.Q().Select(ctx, &openRows, `SELECT id, project_id, release_id, kind, open_issues_json, woken_at, escalated_at
+		if err := s.DB.Q().Select(ctx, &openRows, `SELECT id, project_id, release_id, kind, open_issues_json, woken_at, job_id, escalated_at
 			FROM release_stalls WHERE `+f.String()+` ORDER BY id LIMIT ?`, append(f.args, maxReleaseSweepBatch)...); err != nil {
 			return err
 		}
@@ -78,12 +84,17 @@ func (s *Service) sweepReleaseStalls(ctx context.Context, now time.Time) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			eval, err := evaluateReleaseStall(ctx, s.DB.Q(), open.ReleaseID)
+			eval, err := evaluateReleaseStall(ctx, s.DB.Q(), open.ReleaseID, deref(open.JobID))
 			if err != nil {
 				s.Log.Warn("release stall re-check failed", "release", open.ReleaseID, "err", err)
 				continue
 			}
-			stillStalled := eval.kind == open.Kind && (open.WokenAt != nil || nowMs >= eval.sinceAt+delayMs)
+			stillStalled := false
+			if eval.kind == open.Kind {
+				if open.Kind == releaseStallBlockedOpen || open.WokenAt != nil || nowMs >= eval.sinceAt+delayMs {
+					stillStalled = true
+				}
+			}
 			if !stillStalled {
 				err := s.DB.Tx(ctx, func(q *store.Q) error {
 					n, err := q.ExecN(ctx, `UPDATE release_stalls SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL`, nowMs, open.ID)
@@ -151,18 +162,27 @@ func (s *Service) sweepReleaseStalls(ctx context.Context, now time.Time) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			eval, err := evaluateReleaseStall(ctx, s.DB.Q(), cand.ID)
+			eval, err := evaluateReleaseStall(ctx, s.DB.Q(), cand.ID, "")
 			if err != nil {
 				s.Log.Warn("release stall evaluation failed", "release", cand.ID, "err", err)
 				continue
 			}
-			if eval.kind == "" || nowMs < eval.sinceAt+delayMs {
+			if eval.kind == "" {
 				continue
+			}
+			// Case 1 measures 30 minutes from when the sweep first sees the stall, so
+			// entering the state without changing issue/link timestamps never fires early.
+			sinceAt := nowMs
+			if eval.kind == releaseStallReadyNoTag {
+				if nowMs < eval.sinceAt+delayMs {
+					continue
+				}
+				sinceAt = eval.sinceAt
 			}
 			if err := s.DB.Q().Exec(ctx, `INSERT INTO release_stalls (id, project_id, release_id, kind, open_issues_json, since_at, found_at)
 				VALUES (?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT (release_id) WHERE resolved_at IS NULL DO NOTHING`,
-				store.NewID(), eval.projectID, eval.releaseID, eval.kind, toJSON(orEmpty(eval.openIssues)), eval.sinceAt, nowMs); err != nil {
+				store.NewID(), eval.projectID, eval.releaseID, eval.kind, toJSON(orEmpty(eval.openIssues)), sinceAt, nowMs); err != nil {
 				s.Log.Warn("release stall insert failed", "release", cand.ID, "err", err)
 			}
 		}
@@ -216,13 +236,21 @@ func (s *Service) sweepReleaseStalls(ctx context.Context, now time.Time) error {
 				continue
 			}
 
+			dueAt := row.FoundAt
+			if row.Kind == releaseStallBlockedOpen {
+				dueAt += delayMs
+			}
+			if nowMs < dueAt {
+				continue
+			}
+
 			// Enforce at most one stall message per release in 24 hours.
 			var prevWokenAt int64
 			if err := q.Get(ctx, &prevWokenAt, `SELECT COALESCE(MAX(woken_at), 0) FROM release_stalls WHERE release_id = ? AND woken_at IS NOT NULL`, row.ReleaseID); err != nil {
 				return err
 			}
 			if prevWokenAt > 0 && nowMs < prevWokenAt+cooldownMs {
-				if nowMs >= row.FoundAt+escalateMs {
+				if nowMs >= dueAt+escalateMs {
 					if err := s.escalateReleaseStall(ctx, row.ID, row.ProjectID, nowMs); err != nil {
 						s.Log.Warn("release stall cooldown escalate failed", "release", row.ReleaseID, "err", err)
 					}
@@ -237,7 +265,7 @@ func (s *Service) sweepReleaseStalls(ctx context.Context, now time.Time) error {
 				return err
 			}
 			if recent >= maxReleaseReadyPerDay {
-				if nowMs >= row.FoundAt+escalateMs {
+				if nowMs >= dueAt+escalateMs {
 					if err := s.escalateReleaseStall(ctx, row.ID, row.ProjectID, nowMs); err != nil {
 						s.Log.Warn("release stall capped escalate failed", "release", row.ReleaseID, "err", err)
 					}
@@ -263,7 +291,7 @@ func (s *Service) sweepReleaseStalls(ctx context.Context, now time.Time) error {
 				continue
 			}
 			if !ready {
-				if nowMs >= row.FoundAt+escalateMs {
+				if nowMs >= dueAt+escalateMs {
 					if err := s.escalateReleaseStall(ctx, row.ID, p.ID, nowMs); err != nil {
 						s.Log.Warn("release stall unready escalate failed", "release", row.ReleaseID, "err", err)
 					}
@@ -286,15 +314,14 @@ func (s *Service) sweepReleaseStalls(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-func evaluateReleaseStall(ctx context.Context, q *store.Q, releaseID string) (releaseStallEval, error) {
+func evaluateReleaseStall(ctx context.Context, q *store.Q, releaseID, ignoreReadyJobID string) (releaseStallEval, error) {
 	var rel struct {
 		ID        string `db:"id"`
 		ProjectID string `db:"project_id"`
 		Name      string `db:"name"`
 		State     string `db:"state"`
-		CreatedAt int64  `db:"created_at"`
 	}
-	if err := q.Get(ctx, &rel, `SELECT id, project_id, name, state, created_at FROM releases WHERE id = ?`, releaseID); store.NotFound(err) || (err == nil && rel.State != "planned") {
+	if err := q.Get(ctx, &rel, `SELECT id, project_id, name, state FROM releases WHERE id = ?`, releaseID); store.NotFound(err) || (err == nil && rel.State != "planned") {
 		return releaseStallEval{}, nil
 	} else if err != nil {
 		return releaseStallEval{}, err
@@ -336,9 +363,8 @@ func evaluateReleaseStall(ctx context.Context, q *store.Q, releaseID string) (re
 		ID         string `db:"id"`
 		IssueKey   string `db:"issue_key"`
 		ResolvedAt *int64 `db:"resolved_at"`
-		CreatedAt  int64  `db:"created_at"`
 	}
-	if err := q.Select(ctx, &issues, `SELECT i.id, p.key || '-' || i.number AS issue_key, i.resolved_at, i.created_at
+	if err := q.Select(ctx, &issues, `SELECT i.id, p.key || '-' || i.number AS issue_key, i.resolved_at
 		FROM issue_releases ir
 		JOIN issues i ON i.id = ir.issue_id
 		JOIN projects p ON p.id = i.project_id
@@ -347,20 +373,17 @@ func evaluateReleaseStall(ctx context.Context, q *store.Q, releaseID string) (re
 		return releaseStallEval{}, err
 	}
 
-	allIDs := make([]string, 0, len(issues))
 	var openIDs []string
+	openSet := map[string]bool{}
 	openKeyByID := map[string]string{}
 	doneCount := 0
-	sinceAt := max(rel.CreatedAt, tagEndedAt)
 	for _, is := range issues {
-		allIDs = append(allIDs, is.ID)
 		if is.ResolvedAt != nil {
 			doneCount++
-			sinceAt = max(sinceAt, *is.ResolvedAt)
 		} else {
 			openIDs = append(openIDs, is.ID)
+			openSet[is.ID] = true
 			openKeyByID[is.ID] = is.IssueKey
-			sinceAt = max(sinceAt, is.CreatedAt)
 		}
 	}
 
@@ -373,8 +396,9 @@ func evaluateReleaseStall(ctx context.Context, q *store.Q, releaseID string) (re
 		doneCount:   doneCount,
 	}
 
-	// Case 1: at least one issue is done, and every open issue waits on an open holding
-	// blocker outside this release with no open job on those open issues.
+	// Case 1: at least one issue is done, no open job runs on the open issues, and every
+	// open issue ends at an open holding blocker outside this release (following holding
+	// blockers and open sub-issues inside the release, cycle-safe).
 	if len(openIDs) > 0 {
 		if doneCount == 0 {
 			return releaseStallEval{}, nil
@@ -387,15 +411,15 @@ func evaluateReleaseStall(ctx context.Context, q *store.Q, releaseID string) (re
 			return releaseStallEval{}, err
 		}
 		var blockerRows []struct {
-			TargetID      string `db:"target_id"`
-			BlockerKey    string `db:"blocker_key"`
-			LinkCreatedAt int64  `db:"link_created_at"`
+			TargetID         string `db:"target_id"`
+			BlockerID        string `db:"blocker_id"`
+			BlockerProjectID string `db:"blocker_project_id"`
+			BlockerKey       string `db:"blocker_key"`
 		}
 		var fBlk filter
 		fBlk.in("l.target_id", openIDs)
 		fBlk.add("l.kind = 'blocks' AND bi.resolved_at IS NULL AND bi.deleted_at IS NULL AND " + holdingBlockerSQL("bi.id"))
-		fBlk.add("NOT EXISTS (SELECT 1 FROM issue_releases bir WHERE bir.issue_id = bi.id AND bir.release_id = ? AND bir.kind = 'fixes')", releaseID)
-		if err := q.Select(ctx, &blockerRows, `SELECT l.target_id, bp.key || '-' || bi.number AS blocker_key, l.created_at AS link_created_at
+		if err := q.Select(ctx, &blockerRows, `SELECT l.target_id, bi.id AS blocker_id, bi.project_id AS blocker_project_id, bp.key || '-' || bi.number AS blocker_key
 			FROM issue_links l
 			JOIN issues bi ON bi.id = l.source_id
 			JOIN projects bp ON bp.id = bi.project_id
@@ -403,32 +427,82 @@ func evaluateReleaseStall(ctx context.Context, q *store.Q, releaseID string) (re
 			ORDER BY l.target_id, bp.key, bi.number, bi.id`, fBlk.args...); err != nil {
 			return releaseStallEval{}, err
 		}
-		blockersByTarget := make(map[string][]string, len(openIDs))
+		var childRows []struct {
+			ID       string `db:"id"`
+			ParentID string `db:"parent_id"`
+		}
+		var fChild filter
+		fChild.in("parent_id", openIDs)
+		fChild.add("resolved_at IS NULL AND deleted_at IS NULL")
+		if err := q.Select(ctx, &childRows, `SELECT id, parent_id FROM issues WHERE `+fChild.String(), fChild.args...); err != nil {
+			return releaseStallEval{}, err
+		}
+		outsideByIssue := make(map[string][]releaseStallBlocker, len(openIDs))
+		insideDeps := make(map[string][]string, len(openIDs))
+		hasOutsideChild := map[string]bool{}
 		for _, br := range blockerRows {
-			if !slices.Contains(blockersByTarget[br.TargetID], br.BlockerKey) {
-				blockersByTarget[br.TargetID] = append(blockersByTarget[br.TargetID], br.BlockerKey)
+			if openSet[br.BlockerID] {
+				if !slices.Contains(insideDeps[br.TargetID], br.BlockerID) {
+					insideDeps[br.TargetID] = append(insideDeps[br.TargetID], br.BlockerID)
+				}
+				continue
 			}
-			sinceAt = max(sinceAt, br.LinkCreatedAt)
+			outsideByIssue[br.TargetID] = append(outsideByIssue[br.TargetID], releaseStallBlocker{
+				Key:       br.BlockerKey,
+				ProjectID: br.BlockerProjectID,
+			})
+		}
+		for _, ch := range childRows {
+			if openSet[ch.ID] {
+				if !slices.Contains(insideDeps[ch.ParentID], ch.ID) {
+					insideDeps[ch.ParentID] = append(insideDeps[ch.ParentID], ch.ID)
+				}
+			} else {
+				hasOutsideChild[ch.ParentID] = true
+			}
 		}
 		items := make([]releaseStallIssue, 0, len(openIDs))
 		for _, id := range openIDs {
-			bs := blockersByTarget[id]
-			if len(bs) == 0 {
+			if hasOutsideChild[id] && len(outsideByIssue[id]) == 0 {
 				return releaseStallEval{}, nil
 			}
+			if len(outsideByIssue[id]) == 0 && len(insideDeps[id]) == 0 {
+				return releaseStallEval{}, nil
+			}
+			visited := map[string]bool{id: true}
+			queue := []string{id}
+			seenBlk := map[string]releaseStallBlocker{}
+			for len(queue) > 0 {
+				cur := queue[0]
+				queue = queue[1:]
+				for _, ob := range outsideByIssue[cur] {
+					seenBlk[ob.ProjectID+"\x00"+ob.Key] = ob
+				}
+				for _, dep := range insideDeps[cur] {
+					if !visited[dep] {
+						visited[dep] = true
+						queue = append(queue, dep)
+					}
+				}
+			}
+			if len(seenBlk) == 0 {
+				// Pure cycle inside the release (or no reachable outside blocker).
+				return releaseStallEval{}, nil
+			}
+			bs := make([]releaseStallBlocker, 0, len(seenBlk))
+			for _, ob := range seenBlk {
+				bs = append(bs, ob)
+			}
+			slices.SortFunc(bs, func(a, b releaseStallBlocker) int {
+				if a.Key != b.Key {
+					return strings.Compare(a.Key, b.Key)
+				}
+				return strings.Compare(a.ProjectID, b.ProjectID)
+			})
 			items = append(items, releaseStallIssue{Key: openKeyByID[id], Blockers: bs})
 		}
-		var lastJobEnded int64
-		var fEnd filter
-		fEnd.in("issue_id", allIDs)
-		fEnd.add("talk_id IS NULL AND ended_at IS NOT NULL")
-		if err := q.Get(ctx, &lastJobEnded, `SELECT COALESCE(MAX(ended_at), 0) FROM agent_jobs WHERE `+fEnd.String(), fEnd.args...); err != nil {
-			return releaseStallEval{}, err
-		}
-		sinceAt = max(sinceAt, lastJobEnded)
 		base.kind = releaseStallBlockedOpen
 		base.openIssues = items
-		base.sinceAt = sinceAt
 		return base, nil
 	}
 
@@ -472,6 +546,40 @@ func evaluateReleaseStall(ctx context.Context, q *store.Q, releaseID string) (re
 	endedAt := wake.WokenAt
 	if wake.JobEndedAt != nil {
 		endedAt = *wake.JobEndedAt
+	}
+	// Follow ready messages moved to newer talk jobs and tag cancel/refuse notices in other jobs.
+	sinceBound := min(wake.WokenAt, endedAt)
+	var relInputs []struct {
+		JobID      string `db:"job_id"`
+		Kind       string `db:"kind"`
+		JobState   string `db:"job_state"`
+		JobEndedAt *int64 `db:"job_ended_at"`
+		Meta       string `db:"meta"`
+	}
+	if err := q.Select(ctx, &relInputs, `SELECT inp.job_id, inp.kind, j.state AS job_state, j.ended_at AS job_ended_at, inp.meta
+		FROM agent_job_inputs inp
+		JOIN agent_jobs j ON j.id = inp.job_id
+		WHERE j.project_id = ? AND inp.kind IN (?, ?)
+			AND (j.state IN (?, ?, ?) OR (j.ended_at IS NOT NULL AND j.ended_at >= ?))`,
+		p.ID, jobReasonReleaseReady, jobReasonReleaseTag,
+		jobQueued, jobRunning, jobWaiting, sinceBound); err != nil {
+		return releaseStallEval{}, err
+	}
+	for _, ri := range relInputs {
+		if fromJSON[talkInputMeta](ri.Meta).ReleaseID != releaseID {
+			continue
+		}
+		// Ignore a ready input pulled into this stall reminder's own job so the reminder
+		// does not clear its own stall row before the 2-hour Needs you escalation.
+		if ri.Kind == jobReasonReleaseReady && ignoreReadyJobID != "" && ri.JobID == ignoreReadyJobID {
+			continue
+		}
+		if oneOf(ri.JobState, jobQueued, jobRunning, jobWaiting) {
+			return releaseStallEval{}, nil
+		}
+		if ri.JobEndedAt != nil {
+			endedAt = max(endedAt, *ri.JobEndedAt)
+		}
 	}
 	base.kind = releaseStallReadyNoTag
 	base.sinceAt = max(endedAt, tagEndedAt)
@@ -531,11 +639,30 @@ func (s *Service) wakeReleaseStallLeader(ctx context.Context, p Project, stallID
 		} else if err != nil {
 			return err
 		}
-		eval, err := evaluateReleaseStall(ctx, tx, releaseID)
+		eval, err := evaluateReleaseStall(ctx, tx, releaseID, "")
 		if err != nil {
 			return err
 		}
-		if eval.kind != expectedKind || nowMs < eval.sinceAt+delayMs {
+		var row struct {
+			Kind    string `db:"kind"`
+			SinceAt int64  `db:"since_at"`
+			FoundAt int64  `db:"found_at"`
+		}
+		if err := tx.Get(ctx, &row, `SELECT kind, since_at, found_at FROM release_stalls
+			WHERE id = ? AND resolved_at IS NULL AND woken_at IS NULL AND escalated_at IS NULL`, stallID); store.NotFound(err) {
+			return errLeadNotWoken
+		} else if err != nil {
+			return err
+		}
+		if row.Kind != expectedKind || eval.kind != expectedKind {
+			return errLeadNotWoken
+		}
+		if eval.kind == releaseStallBlockedOpen {
+			if nowMs < row.FoundAt+delayMs {
+				return errLeadNotWoken
+			}
+			eval.sinceAt = row.SinceAt
+		} else if nowMs < eval.sinceAt+delayMs {
 			return errLeadNotWoken
 		}
 		var prevWokenAt int64
@@ -560,6 +687,28 @@ func (s *Service) wakeReleaseStallLeader(ctx context.Context, p Project, stallID
 		if !eligible || !ready {
 			return errLeadNotWoken
 		}
+		_, owner, _, err := releaseLeadEligible(ctx, tx, liveP, targetID)
+		if err != nil {
+			return err
+		}
+		canSeeCache := map[string]bool{liveP.ID: true}
+		canSee := func(projID string) bool {
+			if projID == "" {
+				return false
+			}
+			if v, ok := canSeeCache[projID]; ok {
+				return v
+			}
+			agLvl, err := agentProjectLevel(ctx, tx, targetID, projID)
+			if err != nil || agLvl <= 0 {
+				canSeeCache[projID] = false
+				return false
+			}
+			owLvl, err := ownerProjectLevel(ctx, tx, projID, owner)
+			ok := err == nil && owLvl > 0
+			canSeeCache[projID] = ok
+			return ok
+		}
 		n, err := tx.ExecN(ctx, `UPDATE release_stalls SET leader_agent_id = ?, woken_at = ?, open_issues_json = ?
 			WHERE id = ? AND resolved_at IS NULL AND woken_at IS NULL AND escalated_at IS NULL`,
 			targetID, nowMs, toJSON(orEmpty(eval.openIssues)), stallID)
@@ -569,7 +718,7 @@ func (s *Service) wakeReleaseStallLeader(ctx context.Context, p Project, stallID
 		if n == 0 {
 			return errLeadNotWoken
 		}
-		body := formatReleaseStallMessage(eval)
+		body := formatReleaseStallMessage(eval, canSee)
 		jobID, woke, err := s.wakeTeamLeader(ctx, tx, liveP, targetID, targetSetup, jobReasonLeadStuck, body, talkInputMeta{}, nowMs)
 		if err != nil {
 			return err
@@ -611,7 +760,44 @@ func (s *Service) publishReleaseStallChange(ctx context.Context, q *store.Q, pro
 	s.publish(q, live.Message{Kind: "release.stalled", WorkspaceID: wsID, ProjectID: projectID}, audience)
 }
 
-func formatReleaseStallMessage(eval releaseStallEval) string {
+func filterReleaseStallBlockers(blockers []releaseStallBlocker, canSee func(projectID string) bool) (visible []string, hidden int) {
+	seen := map[string]bool{}
+	for _, bl := range blockers {
+		if bl.ProjectID != "" && canSee(bl.ProjectID) {
+			if !seen[bl.Key] {
+				seen[bl.Key] = true
+				visible = append(visible, bl.Key)
+			}
+			continue
+		}
+		hidden++
+	}
+	return visible, hidden
+}
+
+func formatReleaseStallBlockerList(blockers []releaseStallBlocker, canSee func(projectID string) bool) string {
+	visible, hidden := filterReleaseStallBlockers(blockers, canSee)
+	more := 0
+	if len(visible) > maxReleaseStallBlockers {
+		more = len(visible) - maxReleaseStallBlockers
+		visible = visible[:maxReleaseStallBlockers]
+	}
+	parts := slices.Clone(visible)
+	if hidden == 1 {
+		parts = append(parts, "1 hidden blocker")
+	} else if hidden > 1 {
+		parts = append(parts, fmt.Sprintf("%d hidden blockers", hidden))
+	}
+	if more > 0 {
+		if len(parts) == 0 {
+			return fmt.Sprintf("%d more", more)
+		}
+		return fmt.Sprintf("%s, and %d more", strings.Join(parts, ", "), more)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatReleaseStallMessage(eval releaseStallEval, canSee func(projectID string) bool) string {
 	since := time.UnixMilli(eval.sinceAt).UTC().Format("2006-01-02T15:04Z")
 	var b strings.Builder
 	if eval.kind == releaseStallBlockedOpen {
@@ -621,23 +807,29 @@ func formatReleaseStallMessage(eval releaseStallEval) string {
 		b.WriteByte('\n')
 		fmt.Fprintf(&b, "Open tasks and outside blockers (since %s):\n", since)
 		shown := min(len(eval.openIssues), maxReleaseStallIssues)
+		hasSameProjectBlocker := false
+		for _, it := range eval.openIssues {
+			for _, bl := range it.Blockers {
+				if bl.ProjectID == eval.projectID && canSee(bl.ProjectID) {
+					hasSameProjectBlocker = true
+					break
+				}
+			}
+			if hasSameProjectBlocker {
+				break
+			}
+		}
 		for _, it := range eval.openIssues[:shown] {
-			blockers := it.Blockers
-			more := 0
-			if len(blockers) > maxReleaseStallBlockers {
-				more = len(blockers) - maxReleaseStallBlockers
-				blockers = blockers[:maxReleaseStallBlockers]
-			}
-			if more > 0 {
-				fmt.Fprintf(&b, "- %s (blocked by %s, and %d more)\n", it.Key, strings.Join(blockers, ", "), more)
-			} else {
-				fmt.Fprintf(&b, "- %s (blocked by %s)\n", it.Key, strings.Join(blockers, ", "))
-			}
+			fmt.Fprintf(&b, "- %s (blocked by %s)\n", it.Key, formatReleaseStallBlockerList(it.Blockers, canSee))
 		}
 		if len(eval.openIssues) > shown {
 			fmt.Fprintf(&b, "and %d more\n", len(eval.openIssues)-shown)
 		}
-		b.WriteString("Ways out: close the open task (update_task_status), take it out of the release (save_release with remove_tasks), or bring the blocker into the release (save_release with add_tasks). If nothing moves for 2 hours, Needs you will show this release to a person.")
+		if hasSameProjectBlocker {
+			b.WriteString("Ways out: close the open task (update_task_status), take it out of the release (save_release with remove_tasks), or bring the same-project blocker into the release (save_release with add_tasks). If nothing moves for 2 hours, Needs you will show this release to a person.")
+		} else {
+			b.WriteString("Ways out: close the open task (update_task_status), or take it out of the release (save_release with remove_tasks). If nothing moves for 2 hours, Needs you will show this release to a person.")
+		}
 		return b.String()
 	}
 	fmt.Fprintf(&b, "Release ready without a tag: all %d tasks are done, the ready job ended, and 30 minutes later no tag has been requested (since %s).\n", eval.doneCount, since)
@@ -648,24 +840,14 @@ func formatReleaseStallMessage(eval releaseStallEval) string {
 	return b.String()
 }
 
-func formatReleaseStallDetail(kind string, items []releaseStallIssue) string {
+func formatReleaseStallDetail(kind string, items []releaseStallIssue, canSee func(projectID string) bool) string {
 	if kind == releaseStallReadyNoTag {
 		return "Ready with no tag requested"
 	}
 	shown := min(len(items), maxReleaseStallBlockers)
 	parts := make([]string, 0, shown)
 	for _, it := range items[:shown] {
-		blockers := it.Blockers
-		more := 0
-		if len(blockers) > maxReleaseStallBlockers {
-			more = len(blockers) - maxReleaseStallBlockers
-			blockers = blockers[:maxReleaseStallBlockers]
-		}
-		if more > 0 {
-			parts = append(parts, fmt.Sprintf("%s (blocked by %s, and %d more)", it.Key, strings.Join(blockers, ", "), more))
-		} else {
-			parts = append(parts, fmt.Sprintf("%s (blocked by %s)", it.Key, strings.Join(blockers, ", ")))
-		}
+		parts = append(parts, fmt.Sprintf("%s (blocked by %s)", it.Key, formatReleaseStallBlockerList(it.Blockers, canSee)))
 	}
 	if len(items) > shown {
 		return fmt.Sprintf("Open tasks waiting on outside blockers: %s, and %d more", strings.Join(parts, ", "), len(items)-shown)
