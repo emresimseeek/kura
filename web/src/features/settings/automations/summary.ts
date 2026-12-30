@@ -379,30 +379,31 @@ function recipientLabel(value: string, lookup: AutomationLookup): string {
 function actionText(action: AutomationAction, lookup: AutomationLookup): string {
   switch (action.do) {
     case "set": {
-      const fields: string[] = [];
+      const setFields: string[] = [];
+      const otherParts: string[] = [];
       if (action.status_id) {
-        fields.push(
+        setFields.push(
           t("settings.automations.summary.set.status_id", {
             value: valueLabel("status_id", action.status_id, lookup),
           }),
         );
       }
       if (action.type_id) {
-        fields.push(
+        setFields.push(
           t("settings.automations.summary.set.type_id", {
             value: valueLabel("type_id", action.type_id, lookup),
           }),
         );
       }
       if (action.priority) {
-        fields.push(
+        setFields.push(
           t("settings.automations.summary.set.priority", {
             value: valueLabel("priority", action.priority, lookup),
           }),
         );
       }
       if (action.assignee_id) {
-        fields.push(
+        setFields.push(
           t("settings.automations.summary.set.assignee_id", {
             value: valueLabel("assignee_id", action.assignee_id, lookup),
           }),
@@ -410,24 +411,26 @@ function actionText(action: AutomationAction, lookup: AutomationLookup): string 
       }
       if (action.sprint_id) {
         const value = valueLabel("sprint_id", action.sprint_id, lookup);
-        fields.push(
-          t(
-            /^sprint\b/i.test(value)
-              ? "settings.automations.summary.set.sprint_id_named"
-              : "settings.automations.summary.set.sprint_id",
-            { value },
-          ),
+        if (/^sprint\b/i.test(value)) {
+          otherParts.push(t("settings.automations.summary.set.sprint_id_named", { value }));
+        } else {
+          setFields.push(t("settings.automations.summary.set.sprint_id", { value }));
+        }
+      }
+      if (action.due_in_days !== undefined) {
+        setFields.push(
+          t("settings.automations.summary.set.due_in_days", { count: action.due_in_days }),
         );
       }
       if (action.add_label_ids && action.add_label_ids.length > 0) {
-        fields.push(
+        otherParts.push(
           t("settings.automations.summary.set.add_label_ids", {
             value: action.add_label_ids.map((id) => valueLabel("label_id", id, lookup)).join(", "),
           }),
         );
       }
       if (action.remove_label_ids && action.remove_label_ids.length > 0) {
-        fields.push(
+        otherParts.push(
           t("settings.automations.summary.set.remove_label_ids", {
             value: action.remove_label_ids
               .map((id) => valueLabel("label_id", id, lookup))
@@ -435,13 +438,15 @@ function actionText(action: AutomationAction, lookup: AutomationLookup): string 
           }),
         );
       }
-      if (action.due_in_days !== undefined) {
-        fields.push(
-          t("settings.automations.summary.set.due_in_days", { count: action.due_in_days }),
-        );
+      if (setFields.length === 0 && otherParts.length === 0) {
+        return t("settings.automations.action.set");
       }
-      if (fields.length === 0) return t("settings.automations.action.set");
-      return t("settings.automations.summary.action.set", { fields: fields.join(", ") });
+      const parts: string[] = [];
+      if (setFields.length > 0) {
+        parts.push(t("settings.automations.summary.action.set", { fields: setFields.join(", ") }));
+      }
+      parts.push(...otherParts);
+      return parts.join(", ");
     }
     case "comment":
       return t("settings.automations.summary.action.comment");

@@ -356,7 +356,81 @@ describe("summarizeAutomation", () => {
         lookup,
       ),
     ).toBe(
-      "When Labels adds urgent, set status to To Do, priority to High, sprint to Sprint 12, add label urgent, due in 2 days",
+      "When Labels adds urgent, set status to To Do, priority to High, due in 2 days, move to Sprint 12, add label urgent",
+    );
+  });
+
+  it("reads naturally for label-only, sprint, due-date, and mixed set actions in English", () => {
+    setLocale("en");
+    const cases: { actions: Parameters<typeof summarizeAutomation>[0]["actions"]; want: string }[] =
+      [
+        {
+          actions: [{ do: "set", add_label_ids: ["l_urg"] }],
+          want: "When an issue is created, add label urgent",
+        },
+        {
+          actions: [{ do: "set", remove_label_ids: ["l_urg"] }],
+          want: "When an issue is created, remove label urgent",
+        },
+        {
+          actions: [{ do: "set", add_label_ids: ["l_urg"], remove_label_ids: ["l_urg"] }],
+          want: "When an issue is created, add label urgent, remove label urgent",
+        },
+        {
+          actions: [{ do: "set", status_id: "s_review", add_label_ids: ["l_urg"] }],
+          want: "When an issue is created, set status to In Review, add label urgent",
+        },
+        {
+          actions: [
+            { do: "set", add_label_ids: ["l_urg"] },
+            { do: "set", status_id: "s_review" },
+          ],
+          want: "When an issue is created, add label urgent, set status to In Review",
+        },
+        {
+          actions: [
+            { do: "set", status_id: "s_review" },
+            { do: "set", add_label_ids: ["l_urg"] },
+          ],
+          want: "When an issue is created, set status to In Review, add label urgent",
+        },
+        {
+          actions: [{ do: "set", due_in_days: 2 }],
+          want: "When an issue is created, set due in 2 days",
+        },
+        {
+          actions: [{ do: "set", sprint_id: "sp_12" }],
+          want: "When an issue is created, move to Sprint 12",
+        },
+        {
+          actions: [{ do: "set", sprint_id: "sp_12", due_in_days: 2 }],
+          want: "When an issue is created, set due in 2 days, move to Sprint 12",
+        },
+      ];
+    for (const { actions, want } of cases) {
+      expect(
+        summarizeAutomation({ trigger: { on: "issue.created" }, condition: {}, actions }, lookup),
+      ).toBe(want);
+    }
+  });
+
+  it("formats Turkish issue key placeholders naturally in every position of a title", () => {
+    setLocale("tr");
+    expect(
+      summarizeAutomation(
+        {
+          trigger: { on: "issue.created" },
+          condition: {},
+          actions: [
+            { do: "create_issue", title: "{{key}} için takip" },
+            { do: "create_issue", title: "Follow-up for {{key}}: {{title}}" },
+            { do: "create_issue", title: "Customer note for {{key}}" },
+          ],
+        },
+        lookup,
+      ),
+    ).toBe(
+      'Issue oluşturulduğunda → "issue key için takip" oluştur, "Follow-up for issue key: issue başlığı" oluştur, "Customer note for issue key" oluştur',
     );
   });
 
@@ -376,7 +450,7 @@ describe("summarizeAutomation", () => {
         lookup,
       ),
     ).toBe(
-      "Durum To Do iken In Review olduğunda, eğer Öncelik = Acil ve Kategori değil: Tamamlandı ve Engelli → Helium-1 agent'ını başlat, Sprint 12 olsun, bitişi +2 gün yap, APP-1 ile bağla (İlgili)",
+      "Durum To Do iken In Review olduğunda, eğer Öncelik = Acil ve Kategori değil: Tamamlandı ve Engelli → Helium-1 agent'ını başlat, bitişi +2 gün yap, Sprint 12 olsun, APP-1 ile bağla (İlgili)",
     );
 
     expect(
