@@ -402,19 +402,27 @@ func allowedLogURL(u *url.URL) bool {
 
 // tailBuffer keeps only the last cap bytes written to it.
 type tailBuffer struct {
-	cap int
-	buf []byte
+	cap     int
+	buf     []byte
+	dropped bool
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
 	if t.cap <= 0 {
+		if len(p) > 0 {
+			t.dropped = true
+		}
 		return len(p), nil
 	}
 	if len(p) >= t.cap {
+		if len(t.buf) > 0 || len(p) > t.cap {
+			t.dropped = true
+		}
 		t.buf = append(t.buf[:0], p[len(p)-t.cap:]...)
 		return len(p), nil
 	}
 	if overflow := len(t.buf) + len(p) - t.cap; overflow > 0 {
+		t.dropped = true
 		copy(t.buf, t.buf[overflow:])
 		t.buf = t.buf[:len(t.buf)-overflow]
 	}

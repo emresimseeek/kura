@@ -1,8 +1,12 @@
 package service
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +58,7 @@ func TestRunnerCIRunsDraftPRCommitRunAndSafety(t *testing.T) {
 			"2026-12-30T10:00:40.000Z     lock_test.go:42: deadlock connecting to 10.20.30.40:5432 and db.internal",
 			"2026-12-30T10:00:40.000Z     leak token " + ghTok + " bearer eyJ" + strings.Repeat("Ab12", 6) + " url " + signedURL,
 			"2026-12-30T10:00:40.000Z     v6 [fd00::1234]:8080 and 192.168.1.9",
+			"2026-12-30T10:00:40.000Z     inet addr:192.168.1.5 host:10.20.30.40 ::ffff:10.0.0.5:5432 [::ffff:10.0.0.5]:80 addr:fe80::1%eth0 ::ffff:c0a8:0105 pub=::ffff:1.2.3.4:5432 pub4=8.8.8.8:53",
 			"2026-12-30T10:00:41.000Z FAIL",
 			"2026-12-30T10:00:41.000Z ##[error]Process completed with exit code 1.",
 			"2026-12-30T10:01:18.000Z cleanup done",
@@ -125,9 +130,14 @@ func TestRunnerCIRunsDraftPRCommitRunAndSafety(t *testing.T) {
 				t.Fatalf("failure_log missing %q:\n%s", want, gotFail.FailureLog)
 			}
 		}
-		for _, leakStr := range []string{ghTok, "secret-signature", "10.20.30.40", "192.168.1.9", "fd00::1234", "db.internal", "eyJAb12"} {
+		for _, leakStr := range []string{ghTok, "secret-signature", "10.20.30.40", "192.168.1.9", "192.168.1.5", "10.0.0.5", "fe80::1", "c0a8:0105", "fd00::1234", "db.internal", "eyJAb12"} {
 			if strings.Contains(gotFail.FailureLog, leakStr) {
 				t.Fatalf("failure_log leaked %q:\n%s", leakStr, gotFail.FailureLog)
+			}
+		}
+		for _, pub := range []string{"::ffff:1.2.3.4:5432", "8.8.8.8:53"} {
+			if !strings.Contains(gotFail.FailureLog, pub) {
+				t.Fatalf("expected public address %q preserved:\n%s", pub, gotFail.FailureLog)
 			}
 		}
 		if res.Notice == "" {
@@ -162,6 +172,7 @@ func TestRunnerCIRunsDraftPRCommitRunAndSafety(t *testing.T) {
 		e.refused(skip(e.RunnerCIRuns(ctx, f.ra, rj.ID, RunnerCIRunsInput{Attempt: rj.Attempt, PullRequest: prNum, RunID: runID})), "invalid")
 		e.refused(skip(e.RunnerCIRuns(ctx, f.ra, rj.ID, RunnerCIRunsInput{Attempt: rj.Attempt, Commit: "not-a-sha"})), "invalid")
 		e.refused(skip(e.RunnerCIRuns(ctx, f.ra, rj.ID, RunnerCIRunsInput{Attempt: rj.Attempt, PullRequest: -1})), "invalid")
+		e.refused(skip(e.RunnerCIRuns(ctx, f.ra, rj.ID, RunnerCIRunsInput{Attempt: rj.Attempt, RunID: runID, JobID: -1})), "invalid")
 		e.refused(skip(e.RunnerCIRuns(ctx, f.ra, rj.ID, RunnerCIRunsInput{Attempt: rj.Attempt + 1, RunID: runID})), codeStopped)
 		_ = is
 	})
@@ -330,6 +341,248 @@ func TestRunnerCIRunsCapsAndTruncation(t *testing.T) {
 		}
 		if res.Runs[6].Jobs[0].FailureLog != "" || !strings.Contains(res.Runs[6].Jobs[0].FailureLogError, "limit") {
 			t.Fatalf("expected 7th failed job log skipped with explanation, got %+v", res.Runs[6].Jobs[0])
+		}
+		if !strings.Contains(res.Runs[6].Jobs[0].FailureLogError, fmt.Sprintf("run_id=%d", res.Runs[6].ID)) ||
+			!strings.Contains(res.Runs[6].Jobs[0].FailureLogError, fmt.Sprintf("job_id=%d", res.Runs[6].Jobs[0].ID)) {
+			t.Fatalf("expected skipped log error to name run_id and job_id, got %q", res.Runs[6].Jobs[0].FailureLogError)
+		}
+		// Narrowing with run_id and job_id fetches the skipped failed job's log.
+		single := must(e.RunnerCIRuns(ctx, f.ra, rj.ID, RunnerCIRunsInput{
+			Attempt: rj.Attempt,
+			RunID:   res.Runs[6].ID,
+			JobID:   res.Runs[6].Jobs[0].ID,
+		}))(t)
+		if len(single.Runs) != 1 || len(single.Runs[0].Jobs) != 1 || !strings.Contains(single.Runs[0].Jobs[0].FailureLog, "TestCap5") {
+			t.Fatalf("expected narrowed job_id log fetched, got %+v", single.Runs)
+		}
+	})
+}
+
+func TestRunnerCIRunsLateFailureAndJobsError(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		baseRT := fake.Client().Transport
+		var failJobsRunID atomic.Int64
+		e.HTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if id := failJobsRunID.Load(); id > 0 && strings.Contains(req.URL.Path, fmt.Sprintf("/actions/runs/%d/jobs", id)) {
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Status:     "502 Bad Gateway",
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"message":"temporary error"}`)),
+					Request:    req,
+				}, nil
+			}
+			return baseRT.RoundTrip(req)
+		})}
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+
+		repo := fake.NewRepo("nova-works/app", false)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+
+		commitSHA := repo.Commit("main", "alice", "Many jobs")
+		suiteID := repo.AddCheckSuite(commitSHA, "completed", "failure")
+		t0 := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+
+		// Run 1: 45 jobs where job #44 fails and has 65 steps where step #64 fails.
+		run1 := repo.AddWorkflowRunFor(suiteID, 1, "Big", "push", "main", commitSHA, "completed", "failure")
+		repo.SetWorkflowRunTimes(run1, t0.Add(time.Minute), t0.Add(time.Minute))
+		var lateJobID int64
+		for i := range 45 {
+			conclusion := "success"
+			logText := "ok"
+			if i == 43 {
+				conclusion = "failure"
+				logText = "2026-12-30T09:05:01.000Z --- FAIL: TestLateJob (0.01s)\n2026-12-30T09:05:02.000Z FAIL\n"
+			}
+			jID := repo.AddWorkflowJob(run1, fmt.Sprintf("job-%02d", i), "completed", conclusion, logText)
+			repo.SetWorkflowJobTimes(jID, t0.Add(time.Duration(i)*time.Second), t0.Add(time.Duration(i)*time.Second), t0.Add(time.Duration(i+1)*time.Second))
+			if i == 43 {
+				lateJobID = jID
+				steps := make([]github.WorkflowJobStep, 65)
+				for si := range steps {
+					sc := "success"
+					st := t0.Add(time.Duration(si) * time.Second)
+					if si == 63 {
+						sc = "failure"
+						st = time.Date(2026, 12, 30, 9, 5, 0, 0, time.UTC)
+					}
+					steps[si] = github.WorkflowJobStep{
+						Number:      si + 1,
+						Name:        fmt.Sprintf("step-%02d", si),
+						Status:      "completed",
+						Conclusion:  sc,
+						StartedAt:   st.Format(time.RFC3339),
+						CompletedAt: st.Add(5 * time.Second).Format(time.RFC3339),
+					}
+				}
+				repo.SetWorkflowJobSteps(jID, steps)
+			}
+		}
+
+		// Run 2: temporary 502 error on /jobs should only populate JobsError, not fail the call.
+		run2 := repo.AddWorkflowRunFor(suiteID, 2, "Flaky", "push", "main", commitSHA, "completed", "success")
+		repo.SetWorkflowRunTimes(run2, t0.Add(2*time.Minute), t0.Add(2*time.Minute))
+		failJobsRunID.Store(run2)
+
+		e.issue("Late failure", IssueInput{AssigneeID: &f.bot.UserID, RepoID: &repoID})
+		rj := f.handoffOne("inst-late")
+
+		res := must(e.RunnerCIRuns(ctx, f.ra, rj.ID, RunnerCIRunsInput{Attempt: rj.Attempt, Commit: commitSHA}))(t)
+		if len(res.Runs) != 2 {
+			t.Fatalf("expected 2 runs, got %d", len(res.Runs))
+		}
+		if res.Runs[0].ID != run2 || res.Runs[0].JobsError == "" {
+			t.Fatalf("expected temporary /jobs error isolated in jobs_error, got %+v", res.Runs[0])
+		}
+		big := res.Runs[1]
+		if !big.JobsTruncated || big.JobsTotal != 45 || len(big.Jobs) != maxCIJobsPerRun {
+			t.Fatalf("expected jobs truncated 40/45, got truncated=%v total=%d len=%d", big.JobsTruncated, big.JobsTotal, len(big.Jobs))
+		}
+		var gotLate *RunnerCIRunJob
+		for i := range big.Jobs {
+			if big.Jobs[i].ID == lateJobID {
+				gotLate = &big.Jobs[i]
+				break
+			}
+		}
+		if gotLate == nil || !strings.Contains(gotLate.FailureLog, "TestLateJob") {
+			t.Fatalf("late failed job missing or lacks failure log: %+v", gotLate)
+		}
+		if !gotLate.StepsTruncated || gotLate.StepsTotal != 65 || len(gotLate.Steps) != maxCIStepsPerJob {
+			t.Fatalf("expected late job steps truncated 60/65, got %+v", gotLate)
+		}
+		foundLateStep := false
+		for _, st := range gotLate.Steps {
+			if st.Name == "step-63" && st.Conclusion == "failure" {
+				foundLateStep = true
+				break
+			}
+		}
+		if !foundLateStep {
+			t.Fatalf("late failed step-63 missing from steps: %+v", gotLate.Steps)
+		}
+		// Narrowing to job_id works across the multi-run response.
+		onlyLate := must(e.RunnerCIRuns(ctx, f.ra, rj.ID, RunnerCIRunsInput{Attempt: rj.Attempt, Commit: commitSHA, JobID: lateJobID}))(t)
+		if len(onlyLate.Runs) != 1 || onlyLate.Runs[0].ID != run1 || len(onlyLate.Runs[0].Jobs) != 1 || onlyLate.Runs[0].Jobs[0].ID != lateJobID {
+			t.Fatalf("unexpected job_id filter result: %+v", onlyLate.Runs)
+		}
+	})
+}
+
+func TestFetchCIFailureLogsTimeBudget(t *testing.T) {
+	runs := []RunnerCIRun{{
+		ID: 101,
+		Jobs: []RunnerCIRunJob{
+			{ID: 1, Name: "j1", Status: "completed", Conclusion: "failure"},
+			{ID: 2, Name: "j2", Status: "completed", Conclusion: "failure"},
+			{ID: 3, Name: "j3", Status: "completed", Conclusion: "failure"},
+		},
+	}}
+	refs := []ciFailedJobRef{
+		{runIdx: 0, jobIdx: 0, job: github.WorkflowJob{ID: 1}},
+		{runIdx: 0, jobIdx: 1, job: github.WorkflowJob{ID: 2}},
+		{runIdx: 0, jobIdx: 2, job: github.WorkflowJob{ID: 3}},
+	}
+	truncated := fetchCIFailureLogs(context.Background(), runs, refs, 30*time.Millisecond, 30*time.Millisecond, func(ctx context.Context, job github.WorkflowJob, _ int) (string, bool, error) {
+		if job.ID == 1 {
+			return "--- FAIL: TestFirst (0.01s)\nFAIL", false, nil
+		}
+		<-ctx.Done()
+		return "", false, ctx.Err()
+	})
+	if !truncated {
+		t.Fatal("expected logsTruncated=true when time budget expires")
+	}
+	if !strings.Contains(runs[0].Jobs[0].FailureLog, "TestFirst") {
+		t.Fatalf("expected first log preserved, got %+v", runs[0].Jobs[0])
+	}
+	if !strings.Contains(runs[0].Jobs[1].FailureLogError, "timed out") {
+		t.Fatalf("expected second job timed out error, got %+v", runs[0].Jobs[1])
+	}
+	if !strings.Contains(runs[0].Jobs[2].FailureLogError, "time budget") {
+		t.Fatalf("expected third job skipped for time budget, got %+v", runs[0].Jobs[2])
+	}
+}
+
+func TestRunnerCIRunsScrubAndLongLineTruncation(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+
+		repo := fake.NewRepo("nova-works/app", false)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+
+		commitSHA := repo.Commit("main", "alice", "Scrub across cut")
+		suiteID := repo.AddCheckSuite(commitSHA, "completed", "failure")
+		runID := repo.AddWorkflowRunFor(suiteID, 1, "CI", "push", "main", commitSHA, "completed", "failure")
+
+		// Job 1: without scrubbing first, the 5461-byte tail cut would land right inside ghs_ token.
+		ghTok := "gh" + "s_" + strings.Repeat("K8m2", 9)
+		signedURL := "https://blob.example.test/data?sig=secret-tail-sig"
+		keyLine := "MIIEowIBAAKCAQEAunterminatedkeybody0123456789"
+		perJob3 := maxCIRunTotalLogBytes / 3
+		tailLog := "prefix " + strings.Repeat("p", 30) + " " + ghTok + " " + signedURL + " " + strings.Repeat("t", perJob3-55)
+		repo.AddWorkflowJob(runID, "tail-cut", "completed", "failure", tailLog)
+
+		// Job 2: long line well under perJobBudget-128 causes stepWindow.render to drop it.
+		tStart := time.Date(2026, 12, 30, 11, 0, 0, 0, time.UTC)
+		longLog := strings.Join([]string{
+			"2026-12-30T11:00:01.000Z --- FAIL: TestLongCut (0.01s)",
+			"2026-12-30T11:00:02.000Z " + "-----BEGIN RSA " + "PRIVATE KEY-----",
+			"2026-12-30T11:00:02.100Z " + keyLine,
+		}, "\n")
+		// With 2 failed jobs, perJobBudget is maxCIFailureLogBytes (8192).
+		j2 := repo.AddWorkflowJob(runID, "key-and-long", "completed", "failure", longLog)
+		repo.SetWorkflowJobSteps(j2, []github.WorkflowJobStep{
+			{Number: 1, Name: "Test", Status: "completed", Conclusion: "failure", StartedAt: tStart.Format(time.RFC3339), CompletedAt: tStart.Add(30 * time.Second).Format(time.RFC3339)},
+		})
+
+		// Job 3: triggers long-line truncation (1000-byte line pushed past 16 KiB/3 = 5461 budget).
+		j3Log := "2026-12-30T11:00:01.000Z --- FAIL: TestDrop (0.01s)\n" +
+			"2026-12-30T11:00:05.000Z " + strings.Repeat("L", 5000) + "\n" +
+			"2026-12-30T11:00:10.000Z " + strings.Repeat("M", 600) + "\n"
+		j3 := repo.AddWorkflowJob(runID, "long-drop", "completed", "failure", j3Log)
+		repo.SetWorkflowJobSteps(j3, []github.WorkflowJobStep{
+			{Number: 1, Name: "Test", Status: "completed", Conclusion: "failure", StartedAt: tStart.Format(time.RFC3339), CompletedAt: tStart.Add(30 * time.Second).Format(time.RFC3339)},
+		})
+
+		e.issue("Scrub cut", IssueInput{AssigneeID: &f.bot.UserID, RepoID: &repoID})
+		rj := f.handoffOne("inst-scrub")
+
+		res := must(e.RunnerCIRuns(ctx, f.ra, rj.ID, RunnerCIRunsInput{Attempt: rj.Attempt, RunID: runID}))(t)
+		var gotTail, gotKey, gotLong *RunnerCIRunJob
+		for i := range res.Runs[0].Jobs {
+			jb := &res.Runs[0].Jobs[i]
+			switch jb.Name {
+			case "tail-cut":
+				gotTail = jb
+			case "key-and-long":
+				gotKey = jb
+			case "long-drop":
+				gotLong = jb
+			}
+		}
+		if gotTail == nil || gotKey == nil || gotLong == nil {
+			t.Fatalf("missing jobs: %+v", res.Runs[0].Jobs)
+		}
+		if !gotTail.FailureLogTruncated || strings.Contains(gotTail.FailureLog, "K8m2") || strings.Contains(gotTail.FailureLog, "secret-tail-sig") {
+			t.Fatalf("tail-cut failed check (trunc=%v):\n%s", gotTail.FailureLogTruncated, gotTail.FailureLog)
+		}
+		if strings.Contains(gotKey.FailureLog, keyLine) || !strings.Contains(gotKey.FailureLog, "[redacted]") {
+			t.Fatalf("key-and-long leaked private key or lost marker:\n%s", gotKey.FailureLog)
+		}
+		if !gotLong.FailureLogTruncated || !res.LogsTruncated {
+			t.Fatalf("expected long-drop truncated=true and res.LogsTruncated=true (got=%v, overall=%v, len=%d):\n%s", gotLong.FailureLogTruncated, res.LogsTruncated, len(gotLong.FailureLog), gotLong.FailureLog)
 		}
 	})
 }

@@ -235,7 +235,7 @@ func TestBuildMCPCIRunsReadOnlyAndCombined(t *testing.T) {
 				c.Close()
 				continue
 			}
-			if req.Method == "ci_artifact" && req.Jobs && req.PullRequest == 190 {
+			if req.Method == "ci_artifact" && req.Jobs && req.PullRequest == 190 && (req.JobID == 0 || req.JobID == 77) {
 				_ = buildproto.WriteFrame(c, buildproto.JobRPCResponse{
 					OK:          true,
 					Repo:        "acme/app",
@@ -274,7 +274,7 @@ func TestBuildMCPCIRunsReadOnlyAndCombined(t *testing.T) {
 	if err != nil || len(roTools.Tools) != 1 || roTools.Tools[0].Name != "ci_artifact" || !roTools.Tools[0].Annotations.ReadOnlyHint {
 		t.Fatalf("expected single read-only ci_artifact tool, got %+v err=%v", roTools, err)
 	}
-	ciRes, err := roSess.CallTool(ctx, &sdk.CallToolParams{Name: "ci_artifact", Arguments: map[string]any{"pull_request": 190}})
+	ciRes, err := roSess.CallTool(ctx, &sdk.CallToolParams{Name: "ci_artifact", Arguments: map[string]any{"pull_request": 190, "job_id": 77}})
 	if err != nil || ciRes.IsError {
 		t.Fatalf("read-only ci_artifact failed: %+v err=%v", ciRes, err)
 	}

@@ -240,6 +240,7 @@ func TestRunnersAndBrain(t *testing.T) {
 	rc.send(t, "POST", "/runner/jobs/"+jobID+"/artifacts/download", obj{"attempt": 1, "name": "data"}).refusedSomehow(t, 422)
 	rc.send(t, "POST", "/runner/jobs/"+jobID+"/ci", obj{"attempt": 1}).refusedSomehow(t, 422)
 	rc.send(t, "POST", "/runner/jobs/"+jobID+"/ci", obj{"attempt": 1, "pull_request": 1, "run_id": 2}).refusedSomehow(t, 422)
+	rc.send(t, "POST", "/runner/jobs/"+jobID+"/ci", obj{"attempt": 1, "run_id": 2, "job_id": -1}).refusedSomehow(t, 422)
 
 	// Builds reporting, listing, and ordering.
 	rc.object(t, "POST", "/runner/builds", obj{

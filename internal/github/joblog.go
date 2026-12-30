@@ -28,10 +28,63 @@ const (
 )
 
 var (
-	logANSIOSC = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
-	logANSICSI = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
-	logANSIEsc = regexp.MustCompile(`\x1b[@-Z\\-_]`)
+	logANSIOSC        = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	logANSICSI        = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	logANSIEsc        = regexp.MustCompile(`\x1b[@-Z\\-_]`)
+	privateKeyBeginRe = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+	privateKeyEndRe   = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 )
+
+type logScrubState struct {
+	scrub        func(string) string
+	inPrivateKey bool
+}
+
+func (st *logScrubState) scrubLine(body string) (string, bool) {
+	if st.scrub == nil {
+		return body, false
+	}
+	if !st.inPrivateKey && !strings.Contains(body, "PRIVATE KEY-----") {
+		return st.scrub(body), false
+	}
+	var out strings.Builder
+	rem := body
+	wrote := false
+	for {
+		if st.inPrivateKey {
+			endLoc := privateKeyEndRe.FindStringIndex(rem)
+			if endLoc == nil {
+				return out.String(), !wrote
+			}
+			st.inPrivateKey = false
+			rem = rem[endLoc[1]:]
+			if rem == "" {
+				return out.String(), !wrote
+			}
+			continue
+		}
+		beginLoc := privateKeyBeginRe.FindStringIndex(rem)
+		if beginLoc == nil {
+			if rem != "" {
+				out.WriteString(st.scrub(rem))
+				wrote = true
+			}
+			return out.String(), !wrote
+		}
+		if beginLoc[0] > 0 {
+			out.WriteString(st.scrub(rem[:beginLoc[0]]))
+		}
+		out.WriteString("[redacted]")
+		wrote = true
+		rem = rem[beginLoc[1]:]
+		endLoc := privateKeyEndRe.FindStringIndex(rem)
+		if endLoc == nil {
+			st.inPrivateKey = true
+			return out.String(), false
+		}
+		rem = rem[endLoc[1]:]
+	}
+}
 
 // cleanLogLine strips ANSI escape sequences, control characters, and bidi/format
 // characters from one line without trimming trailing meaning beyond CR/LF.
@@ -80,8 +133,9 @@ type stepWindow struct {
 }
 
 type indexedLine struct {
-	no   int
-	text string
+	no      int
+	text    string
+	clipped bool
 }
 
 func isFailureStepConclusion(c string) bool {
@@ -93,7 +147,7 @@ func isFailureStepConclusion(c string) bool {
 	}
 }
 
-func buildStepWindows(steps []WorkflowJobStep, totalBudget int) []*stepWindow {
+func buildStepWindows(steps []WorkflowJobStep, totalBudget int, scrub func(string) string) []*stepWindow {
 	type parsedStep struct {
 		step     WorkflowJobStep
 		start    time.Time
@@ -139,7 +193,12 @@ func buildStepWindows(steps []WorkflowJobStep, totalBudget int) []*stepWindow {
 				hasEnd = true
 			}
 		}
-		name := strings.Join(strings.Fields(cleanLogLine(p.step.Name)), " ")
+		name := cleanLogLine(p.step.Name)
+		if scrub != nil {
+			st := logScrubState{scrub: scrub}
+			name, _ = st.scrubLine(name)
+		}
+		name = strings.Join(strings.Fields(name), " ")
 		if name == "" {
 			name = "step " + strconv.Itoa(p.step.Number)
 		}
@@ -168,18 +227,19 @@ func (w *stepWindow) contains(ts time.Time) bool {
 	return true
 }
 
-func (w *stepWindow) addLine(clean string) {
+func (w *stepWindow) addLine(clean string, lineCut bool) {
 	w.matched = true
 	w.lineNo++
-	item := indexedLine{no: w.lineNo, text: clean}
+	item := indexedLine{no: w.lineNo, text: clean, clipped: lineCut}
 	body := stripTimestamp(clean)
 
 	// Maintain tail buffer bounded by tailCap.
 	lineCost := len(clean) + 1
 	if w.tailCap > 0 {
 		if lineCost >= w.tailCap {
-			w.tailLines = []indexedLine{{no: item.no, text: cutTailUTF8(clean, w.tailCap-1)}}
-			w.tailBytes = len(w.tailLines[0].text) + 1
+			clipped := cutTailUTF8(clean, w.tailCap-1)
+			w.tailLines = []indexedLine{{no: item.no, text: clipped, clipped: item.clipped || len(clipped) < len(clean)}}
+			w.tailBytes = len(clipped) + 1
 		} else {
 			w.tailLines = append(w.tailLines, item)
 			w.tailBytes += lineCost
@@ -220,7 +280,7 @@ func (w *stepWindow) appendErr(item indexedLine) {
 	if w.errBytes+cost > w.errCap {
 		if len(w.errLines) == 0 && w.errCap > 1 {
 			clipped := cutHeadUTF8(item.text, w.errCap-1)
-			w.errLines = append(w.errLines, indexedLine{no: item.no, text: clipped})
+			w.errLines = append(w.errLines, indexedLine{no: item.no, text: clipped, clipped: item.clipped || len(clipped) < len(item.text)})
 			w.errBytes += len(clipped) + 1
 			w.lastErrNo = item.no
 		}
@@ -232,18 +292,18 @@ func (w *stepWindow) appendErr(item indexedLine) {
 	w.lastErrNo = item.no
 }
 
-func (w *stepWindow) render(maxBytes int) string {
+func (w *stepWindow) render(maxBytes int) (string, bool) {
 	if maxBytes <= 0 || !w.matched {
-		return ""
+		return "", w.matched
 	}
 	header := fmt.Sprintf("=== Failed step: %s ===\n", w.name)
 	if len(header) >= maxBytes {
-		return cutHeadUTF8(header, maxBytes)
+		return cutHeadUTF8(header, maxBytes), true
 	}
 	budget := maxBytes - len(header)
 
 	// Merge error lines first, then non-overlapping tail lines until budget is full.
-	selected := make(map[int]string, len(w.errLines)+len(w.tailLines))
+	selected := make(map[int]indexedLine, len(w.errLines)+len(w.tailLines))
 	order := make([]int, 0, len(w.errLines)+len(w.tailLines))
 	used := 0
 	var errPart []indexedLine
@@ -252,12 +312,12 @@ func (w *stepWindow) render(maxBytes int) string {
 		if used+cost > budget {
 			if len(errPart) == 0 {
 				clipped := cutHeadUTF8(it.text, budget)
-				return header + clipped
+				return header + clipped, true
 			}
 			break
 		}
 		errPart = append(errPart, it)
-		selected[it.no] = it.text
+		selected[it.no] = it
 		order = append(order, it.no)
 		used += cost
 	}
@@ -272,11 +332,11 @@ func (w *stepWindow) render(maxBytes int) string {
 		cost := len(it.text) + 1
 		if used+cost > budget {
 			if len(errPart) == 0 && len(tailKeep) == 0 {
-				return header + cutTailUTF8(it.text, budget)
+				return header + cutTailUTF8(it.text, budget), true
 			}
 			break
 		}
-		selected[it.no] = it.text
+		selected[it.no] = it
 		tailKeep = append(tailKeep, it.no)
 		used += cost
 	}
@@ -284,7 +344,7 @@ func (w *stepWindow) render(maxBytes int) string {
 		order = append(order, tailKeep[i])
 	}
 	if len(order) == 0 {
-		return ""
+		return "", w.lineNo > 0
 	}
 
 	// Sort line numbers by insertion/merge (err lines are ascending, tailKeep reversed is ascending).
@@ -311,6 +371,8 @@ func (w *stepWindow) render(maxBytes int) string {
 	var b strings.Builder
 	b.WriteString(header)
 	prevNo := 0
+	emitted := 0
+	anyClipped := false
 	for i, no := range sorted {
 		if i > 0 {
 			if prevNo > 0 && no > prevNo+1 && b.Len()+4 <= maxBytes {
@@ -318,16 +380,20 @@ func (w *stepWindow) render(maxBytes int) string {
 			}
 		}
 		line := selected[no]
-		if b.Len()+len(line) > maxBytes {
+		if b.Len()+len(line.text) > maxBytes {
 			break
 		}
-		b.WriteString(line)
+		b.WriteString(line.text)
+		emitted++
+		if line.clipped {
+			anyClipped = true
+		}
 		if b.Len() < maxBytes && i < len(sorted)-1 {
 			b.WriteByte('\n')
 		}
 		prevNo = no
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return strings.TrimRight(b.String(), "\n"), anyClipped || emitted < w.lineNo
 }
 
 func parseLogTimestamp(raw string) (time.Time, bool) {
@@ -411,17 +477,25 @@ func cutTailUTF8(s string, maxBytes int) string {
 // each failed step's end. When no timestamped lines match a failed step, it
 // returns the sanitized tail of raw up to maxBytes.
 func ExtractFailureLog(raw string, steps []WorkflowJobStep, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	out, err := extractFailureLogStream(strings.NewReader(raw), steps, maxBytes)
-	if err != nil {
-		return ""
-	}
+	out, _ := ExtractFailureLogWithScrub(raw, steps, maxBytes, nil)
 	return out
 }
 
-func readBoundedLine(br *bufio.Reader, limit int) (string, bool, error) {
+// ExtractFailureLogWithScrub behaves like ExtractFailureLog while applying
+// scrub to each line (and masking multi-line private key blocks) before any
+// truncation or selection, and reports whether any log content was left out.
+func ExtractFailureLogWithScrub(raw string, steps []WorkflowJobStep, maxBytes int, scrub func(string) string) (string, bool) {
+	if maxBytes <= 0 {
+		return "", raw != ""
+	}
+	out, truncated, err := extractFailureLogStream(strings.NewReader(raw), steps, maxBytes, scrub)
+	if err != nil {
+		return "", false
+	}
+	return out, truncated
+}
+
+func readBoundedLine(br *bufio.Reader, limit int) (string, bool, bool, error) {
 	var buf []byte
 	for {
 		chunk, err := br.ReadSlice('\n')
@@ -431,10 +505,10 @@ func readBoundedLine(br *bufio.Reader, limit int) (string, bool, error) {
 				if remain > 0 {
 					buf = append(buf, chunk[:remain]...)
 				}
-				return string(buf), true, nil
+				return string(buf), true, true, nil
 			}
 			buf = append(buf, chunk...)
-			return string(buf), true, nil
+			return string(buf), true, false, nil
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
 			if len(buf)+len(chunk) >= limit {
@@ -442,59 +516,95 @@ func readBoundedLine(br *bufio.Reader, limit int) (string, bool, error) {
 				if remain > 0 {
 					buf = append(buf, chunk[:remain]...)
 				}
+				cut := len(buf)+len(chunk) > limit
 				// Drain the rest of the oversized line without keeping it in memory.
 				for errors.Is(err, bufio.ErrBufferFull) {
-					_, err = br.ReadSlice('\n')
+					var extra []byte
+					extra, err = br.ReadSlice('\n')
+					if len(extra) > 1 || (len(extra) == 1 && extra[0] != '\n') {
+						cut = true
+					}
 				}
-				return string(buf), true, nil
+				return string(buf), true, cut, nil
 			}
 			buf = append(buf, chunk...)
 			continue
 		}
 		if errors.Is(err, io.EOF) {
 			if len(buf)+len(chunk) == 0 {
-				return "", false, nil
+				return "", false, false, nil
 			}
 			if len(buf)+len(chunk) > limit {
 				remain := limit - len(buf)
 				if remain > 0 {
 					buf = append(buf, chunk[:remain]...)
 				}
-				return string(buf), true, nil
+				return string(buf), true, true, nil
 			}
 			buf = append(buf, chunk...)
-			return string(buf), true, nil
+			return string(buf), true, false, nil
 		}
-		return "", false, err
+		return "", false, false, err
 	}
 }
 
-func extractFailureLogStream(r io.Reader, steps []WorkflowJobStep, maxBytes int) (string, error) {
+func extractFailureLogStream(r io.Reader, steps []WorkflowJobStep, maxBytes int, scrub func(string) string) (string, bool, error) {
 	if maxBytes <= 0 {
-		return "", nil
+		return "", false, nil
 	}
 	tailCap := min(max(maxBytes*2, 1), maxTailFallback)
 	stepBudget := max(maxLogMemory-tailCap, 1)
-	windows := buildStepWindows(steps, stepBudget)
+	windows := buildStepWindows(steps, stepBudget, scrub)
 	tail := &tailBuffer{cap: tailCap}
+	scrubState := logScrubState{scrub: scrub}
 
 	br := bufio.NewReaderSize(r, maxLogLineBytes)
 	var active []*stepWindow
+	wroteTail := false
+	anyLineCut := false
 	for {
-		rawLine, ok, err := readBoundedLine(br, maxLogLineBytes)
+		rawLine, ok, lineCut, err := readBoundedLine(br, maxLogLineBytes)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if !ok {
 			break
 		}
-		// Keep a bounded raw tail fallback while scanning once.
-		_, _ = tail.Write([]byte(rawLine))
+		clean := cleanLogLine(rawLine)
+		var ts time.Time
+		var hasTS bool
+		if scrub != nil {
+			var tsPrefix, body string
+			if ts, hasTS = parseLogTimestamp(clean); hasTS {
+				sp := strings.IndexByte(clean, ' ')
+				tsPrefix = clean[:sp+1]
+				body = clean[sp+1:]
+			} else {
+				body = clean
+			}
+			var skip bool
+			body, skip = scrubState.scrubLine(body)
+			if skip {
+				continue
+			}
+			clean = tsPrefix + body
+			if wroteTail {
+				_, _ = tail.Write([]byte("\n"))
+			}
+			_, _ = tail.Write([]byte(clean))
+			wroteTail = true
+		} else {
+			// Keep a bounded raw tail fallback while scanning once.
+			_, _ = tail.Write([]byte(rawLine))
+			ts, hasTS = parseLogTimestamp(clean)
+		}
+		if lineCut {
+			anyLineCut = true
+		}
 		if len(windows) == 0 {
 			continue
 		}
-		clean := cleanLogLine(rawLine)
-		if ts, hasTS := parseLogTimestamp(clean); hasTS {
+		if hasTS {
 			active = active[:0]
 			for _, w := range windows {
 				if w.contains(ts) {
@@ -506,7 +616,7 @@ func extractFailureLogStream(r io.Reader, steps []WorkflowJobStep, maxBytes int)
 			active = active[:0]
 		}
 		for _, w := range active {
-			w.addLine(clean)
+			w.addLine(clean, lineCut)
 		}
 	}
 
@@ -517,7 +627,8 @@ func extractFailureLogStream(r io.Reader, steps []WorkflowJobStep, maxBytes int)
 		}
 	}
 	if len(matched) == 0 {
-		return cleanTailFallback(tail.buf, maxBytes), nil
+		out, truncated := cleanTailFallback(tail.buf, maxBytes)
+		return out, truncated || tail.dropped || anyLineCut, nil
 	}
 
 	sepBudget := max(len(matched)-1, 0) * 2
@@ -525,10 +636,14 @@ func extractFailureLogStream(r io.Reader, steps []WorkflowJobStep, maxBytes int)
 	parts := make([]string, len(matched))
 	remaining := len(matched)
 	leftover := avail
+	truncated := false
 	for i, w := range matched {
 		share := max(leftover/remaining, 1)
-		rendered := w.render(share)
+		rendered, stepCut := w.render(share)
 		parts[i] = rendered
+		if stepCut {
+			truncated = true
+		}
 		leftover -= len(rendered)
 		remaining--
 	}
@@ -544,12 +659,12 @@ func extractFailureLogStream(r io.Reader, steps []WorkflowJobStep, maxBytes int)
 	}
 	result := strings.TrimSpace(out.String())
 	if len(result) > maxBytes {
-		return cutHeadUTF8(result, maxBytes), nil
+		return cutHeadUTF8(result, maxBytes), true, nil
 	}
-	return result, nil
+	return result, truncated, nil
 }
 
-func cleanTailFallback(raw []byte, maxBytes int) string {
+func cleanTailFallback(raw []byte, maxBytes int) (string, bool) {
 	// Drop any leading partial UTF-8 bytes left by tailBuffer slicing.
 	raw = bytes.ToValidUTF8(raw, nil)
 	lines := strings.Split(string(raw), "\n")
@@ -561,21 +676,34 @@ func cleanTailFallback(raw []byte, maxBytes int) string {
 		b.WriteString(cleanLogLine(l))
 	}
 	cleaned := strings.TrimSpace(b.String())
-	return cutTailUTF8(cleaned, maxBytes)
+	if len(cleaned) > maxBytes {
+		return cutTailUTF8(cleaned, maxBytes), true
+	}
+	return cleaned, false
 }
 
 // JobFailureLog downloads a GitHub Actions job log in a single streaming pass,
 // keeping at most 512 KB in memory, and extracts the failed steps' error lines
 // and trailing context up to maxBytes.
 func (c *Client) JobFailureLog(ctx context.Context, repo string, jobID int64, steps []WorkflowJobStep, maxBytes int) (string, error) {
+	out, _, err := c.JobFailureLogWithScrub(ctx, repo, jobID, steps, maxBytes, nil)
+	return out, err
+}
+
+// JobFailureLogWithScrub downloads a GitHub Actions job log in a single
+// streaming pass, scrubs each line (including multi-line private key blocks)
+// before any truncation or selection, and reports whether any log content was
+// left out.
+func (c *Client) JobFailureLogWithScrub(ctx context.Context, repo string, jobID int64, steps []WorkflowJobStep, maxBytes int, scrub func(string) string) (string, bool, error) {
 	if maxBytes <= 0 {
-		return "", nil
+		return "", false, nil
 	}
 	var out string
+	var truncated bool
 	err := c.fetchJobLog(ctx, repo, jobID, func(r io.Reader) error {
 		var err error
-		out, err = extractFailureLogStream(r, steps, maxBytes)
+		out, truncated, err = extractFailureLogStream(r, steps, maxBytes, scrub)
 		return err
 	})
-	return out, err
+	return out, truncated, err
 }

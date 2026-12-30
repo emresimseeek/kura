@@ -613,6 +613,7 @@ type JobRPCRequest struct {
 	Overwrite      bool          `json:"overwrite,omitempty"`
 	PullRequest    int64         `json:"pull_request,omitempty"`
 	Commit         string        `json:"commit,omitempty"`
+	JobID          int64         `json:"job_id,omitempty"`
 	Jobs           bool          `json:"jobs,omitempty"`
 }
 

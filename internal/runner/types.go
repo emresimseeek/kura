@@ -424,6 +424,7 @@ type CIRunsRequest struct {
 	PullRequest int64  `json:"pull_request,omitempty"`
 	Commit      string `json:"commit,omitempty"`
 	RunID       int64  `json:"run_id,omitempty"`
+	JobID       int64  `json:"job_id,omitempty"`
 	Workflow    string `json:"workflow,omitempty"`
 }
 
