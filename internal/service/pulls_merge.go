@@ -3150,8 +3150,11 @@ func (s *Service) cancelQueuedJobsForMergedPulls(ctx context.Context, v *gitVisi
 }
 
 func (s *Service) emptyDoneDetail(ctx context.Context, q *store.Q, j AgentJob) (string, error) {
-	if j.IssueID == nil || j.RepoID == nil || oneOf(j.Reason, jobReasonReview, jobReasonMerge) || j.PRNumber != nil || j.HeadSHA != "" {
+	if j.IssueID == nil || j.RepoID == nil || j.PRNumber != nil || j.HeadSHA != "" {
 		return "", nil
+	}
+	if readOnly, err := jobIsReadOnly(ctx, q, j); err != nil || readOnly {
+		return "", err
 	}
 	var rights string
 	if err := q.Get(ctx, &rights, `SELECT agents_rights FROM projects WHERE id = ?`, j.ProjectID); store.NotFound(err) {
