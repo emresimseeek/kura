@@ -2473,6 +2473,7 @@ func (j *runningJob) integrateTargetResult(targetOID, label string, isRemoteJobB
 			_ = j.saveState()
 		} else if baseAdvanced {
 			_ = j.saveState()
+			_ = j.runner.repo.NoteWorktreeBase(wtKey, intRes.HeadOID)
 		}
 	}
 

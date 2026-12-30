@@ -1190,12 +1190,21 @@ func (s *Service) notifyUnpushedAfterMergeWith(ctx context.Context, j AgentJob, 
 	return errProjectMoved
 }
 
-func noOwnCommits(ctx context.Context, client *github.Client, repoName, base, head string) bool {
+func noOwnCommits(ctx context.Context, client *github.Client, repoName, base, head string) (bool, error) {
 	cmp, err := client.CompareCommits(ctx, repoName, base, head)
 	if err != nil {
-		return false
+		switch github.KindOf(err) {
+		case github.Limited, github.Down, github.SignIn, github.NoAccess:
+			return false, err
+		default:
+			return false, nil
+		}
 	}
-	return cmp.AheadBy == 0 && cmp.TotalCommits == 0
+	return cmp.AheadBy == 0 && cmp.TotalCommits == 0, nil
+}
+
+func isNoCommitsError(err error) bool {
+	return github.KindOf(err) == github.Refused && strings.Contains(strings.ToLower(err.Error()), "no commits between")
 }
 
 // RunnerPullRequest opens or finds the open pull request for a job's branch and
@@ -1337,7 +1346,9 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 	saveTitleHash := ""
 	saveBodyHash := ""
 	if pr == nil {
-		if noOwnCommits(ctx, client, target.RepoName, createBase, expectedBranch) {
+		if empty, cmpErr := noOwnCommits(ctx, client, target.RepoName, createBase, expectedBranch); cmpErr != nil {
+			return RunnerPullRequestOutput{}, s.asked(ctx, target.AccountID, cmpErr)
+		} else if empty {
 			return RunnerPullRequestOutput{}, nil
 		}
 		createBody := prBody
@@ -1351,12 +1362,25 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 			Base:  createBase,
 			Draft: true,
 		})
+		if isNoCommitsError(createErr) {
+			return RunnerPullRequestOutput{}, nil
+		}
 		if createErr != nil && createBase != target.DefaultBranch && !isDraftUnsupportedError(createErr) && github.KindOf(createErr) == github.Refused {
 			// The pull request below may be merged and its branch deleted since the job began.
 			if found, findErr := client.FindOpenPull(ctx, target.RepoName, expectedBranch, createBase); findErr != nil || found == nil {
+				oldBaseHead := prBaseHead
 				createBase, prBaseBranch, prBaseNumber, prBaseHead = target.DefaultBranch, "", nil, ""
-				if noOwnCommits(ctx, client, target.RepoName, createBase, expectedBranch) {
+				if empty, cmpErr := noOwnCommits(ctx, client, target.RepoName, createBase, expectedBranch); cmpErr != nil {
+					return RunnerPullRequestOutput{}, s.asked(ctx, target.AccountID, cmpErr)
+				} else if empty {
 					return RunnerPullRequestOutput{}, nil
+				}
+				if oldBaseHead != "" {
+					if empty, cmpErr := noOwnCommits(ctx, client, target.RepoName, oldBaseHead, expectedBranch); cmpErr != nil {
+						return RunnerPullRequestOutput{}, s.asked(ctx, target.AccountID, cmpErr)
+					} else if empty {
+						return RunnerPullRequestOutput{}, nil
+					}
 				}
 				prBody, waitingBody, createBody = ownBody, waitingText, ownBody
 				if hasOpenQ {
@@ -1365,6 +1389,9 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 				created, createErr = client.CreatePull(ctx, target.RepoName, github.CreatePullInput{
 					Title: title, Body: createBody, Head: expectedBranch, Base: createBase, Draft: true,
 				})
+				if isNoCommitsError(createErr) {
+					return RunnerPullRequestOutput{}, nil
+				}
 			}
 		}
 		if createErr != nil && isDraftUnsupportedError(createErr) {
