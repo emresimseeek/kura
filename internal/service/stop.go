@@ -77,6 +77,11 @@ func (s *Service) StopAgentJob(ctx context.Context, a Actor, ref, jobID string) 
 					return errForbidden
 				}
 			}
+			if a.Kind == "human" {
+				if err := markIssueMergeWakesStoppedByPerson(ctx, q, is.ID, deref(is.AssigneeID), s.clock().UnixMilli()); err != nil {
+					return err
+				}
+			}
 			if err := s.stopWork(ctx, q, a, acc.Project, &is, false); err != nil {
 				return err
 			}

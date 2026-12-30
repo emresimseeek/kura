@@ -15,17 +15,20 @@ import (
 )
 
 const (
-	jobReasonMerge        = "merge"
-	mergePerson           = "person"
-	mergeAuto             = "auto"
-	mergeTopAgent         = "top_agent"
-	noChecksGrace         = 2 * time.Minute
-	mergeClaimLease       = 2 * time.Minute
-	maxPullCommitsCheck   = 250
-	pullClosedDetail      = "The pull request was closed without merging"
-	pullMergedDetail      = "The pull request was merged"
-	emptyDoneDetailText   = "Done without changes to code"
-	agentsMergeRightsNote = "agents_merge only works when agents_rights is full; with other rights only a person merges pull requests"
+	jobReasonMerge            = "merge"
+	mergePerson               = "person"
+	mergeAuto                 = "auto"
+	mergeTopAgent             = "top_agent"
+	noChecksGrace             = 2 * time.Minute
+	mergeClaimLease           = 2 * time.Minute
+	mergeAutoRetryFirstDelay  = 30 * time.Minute
+	mergeAutoRetrySecondDelay = 2 * time.Hour
+	maxMergeAutoTries         = int64(2)
+	maxPullCommitsCheck       = 250
+	pullClosedDetail          = "The pull request was closed without merging"
+	pullMergedDetail          = "The pull request was merged"
+	emptyDoneDetailText       = "Done without changes to code"
+	agentsMergeRightsNote     = "agents_merge only works when agents_rights is full; with other rights only a person merges pull requests"
 )
 
 // MergePullResult is returned by merge_pull_request when a merge succeeds.
@@ -34,6 +37,655 @@ type MergePullResult struct {
 	SHA    string `json:"sha"`
 	Method string `json:"method"`
 	Rule   string `json:"rule"`
+}
+
+// HoldMergeInput holds back merging an approved pull request until a planned
+// release comes out or for a recorded reason.
+type HoldMergeInput struct {
+	WaitForRelease string `json:"wait_for_release,omitempty"`
+	HoldReason     string `json:"hold_reason,omitempty"`
+}
+
+// MergeHoldResult is returned by merge_pull_request when holding instead of merging.
+type MergeHoldResult struct {
+	Held            bool    `json:"held"`
+	Number          int64   `json:"number"`
+	HeadSHA         string  `json:"head_sha"`
+	Kind            string  `json:"kind" enum:"release,reason"`
+	WaitReleaseID   *string `json:"wait_release_id,omitempty"`
+	WaitReleaseName string  `json:"wait_release_name,omitempty"`
+	Reason          string  `json:"reason,omitempty"`
+	NextWakeAt      *int64  `json:"next_wake_at,omitempty"`
+	AutoTries       int64   `json:"auto_tries"`
+	MaxAutoTries    int64   `json:"max_auto_tries"`
+	Message         string  `json:"message"`
+}
+
+// IssueMergeHold describes why an approved pull request's merge is held back
+// or waiting for another automatic attempt.
+type IssueMergeHold struct {
+	PRNumber        int64   `json:"pr_number"`
+	HeadSHA         string  `json:"head_sha"`
+	Kind            string  `json:"kind" enum:"release,reason,follow,retry,exhausted,stopped"`
+	Reason          string  `json:"reason,omitempty"`
+	WaitReleaseID   *string `json:"wait_release_id,omitempty"`
+	WaitReleaseName string  `json:"wait_release_name,omitempty"`
+	HeldBy          *string `json:"held_by,omitempty"`
+	HeldAt          *int64  `json:"held_at,omitempty"`
+	NextWakeAt      *int64  `json:"next_wake_at,omitempty"`
+	AutoTries       int64   `json:"auto_tries"`
+	MaxAutoTries    int64   `json:"max_auto_tries"`
+}
+
+type mergeWakeRow struct {
+	RepoID          string  `db:"repo_id"`
+	PRNumber        int64   `db:"pr_number"`
+	HeadSHA         string  `db:"head_sha"`
+	IssueID         string  `db:"issue_id"`
+	JobID           *string `db:"job_id"`
+	Attempts        int64   `db:"attempts"`
+	RefusedReason   string  `db:"refused_reason"`
+	RefusedAt       *int64  `db:"refused_at"`
+	HoldKind        string  `db:"hold_kind"`
+	HoldReason      string  `db:"hold_reason"`
+	WaitReleaseID   *string `db:"wait_release_id"`
+	WaitReleaseName string  `db:"wait_release_name"`
+	HeldBy          *string `db:"held_by"`
+	HeldAt          *int64  `db:"held_at"`
+	FollowActionID  *string `db:"follow_action_id"`
+	AutoTries       int64   `db:"auto_tries"`
+	WakeDueAt       *int64  `db:"wake_due_at"`
+	WakeKind        string  `db:"wake_kind"`
+	WakeNote        string  `db:"wake_note"`
+	StoppedByPerson bool    `db:"stopped_by_person"`
+	NamedAt         *int64  `db:"named_at"`
+	CreatedAt       int64   `db:"created_at"`
+	UpdatedAt       int64   `db:"updated_at"`
+}
+
+func mergeAutoRetryDelay(autoTries int64) time.Duration {
+	if autoTries == 0 {
+		return mergeAutoRetryFirstDelay
+	}
+	return mergeAutoRetrySecondDelay
+}
+
+func clearActiveMergeHoldsForIssue(ctx context.Context, q *store.Q, issueID string, now int64) error {
+	return q.Exec(ctx, `UPDATE agent_merge_wakes SET
+		hold_kind = '', hold_reason = '', wait_release_id = NULL, wait_release_name = '',
+		held_by = NULL, held_at = NULL, follow_action_id = NULL,
+		wake_due_at = NULL, wake_kind = '', wake_note = '', updated_at = ?
+		WHERE issue_id = ? AND (hold_kind <> '' OR wake_due_at IS NOT NULL OR wake_kind <> '')`,
+		now, issueID)
+}
+
+func clearActiveMergeHoldsForPull(ctx context.Context, q *store.Q, repoID string, prNumber int64, exceptHead string, now int64) error {
+	if exceptHead != "" {
+		return q.Exec(ctx, `UPDATE agent_merge_wakes SET
+			hold_kind = '', hold_reason = '', wait_release_id = NULL, wait_release_name = '',
+			held_by = NULL, held_at = NULL, follow_action_id = NULL,
+			wake_due_at = NULL, wake_kind = '', wake_note = '', updated_at = ?
+			WHERE repo_id = ? AND pr_number = ? AND head_sha <> ? AND (hold_kind <> '' OR wake_due_at IS NOT NULL OR wake_kind <> '')`,
+			now, repoID, prNumber, exceptHead)
+	}
+	return q.Exec(ctx, `UPDATE agent_merge_wakes SET
+		hold_kind = '', hold_reason = '', wait_release_id = NULL, wait_release_name = '',
+		held_by = NULL, held_at = NULL, follow_action_id = NULL,
+		wake_due_at = NULL, wake_kind = '', wake_note = '', updated_at = ?
+		WHERE repo_id = ? AND pr_number = ? AND (hold_kind <> '' OR wake_due_at IS NOT NULL OR wake_kind <> '')`,
+		now, repoID, prNumber)
+}
+
+func clearActiveMergeHold(ctx context.Context, q *store.Q, repoID string, prNumber int64, headSHA string, now int64) error {
+	return q.Exec(ctx, `UPDATE agent_merge_wakes SET
+		hold_kind = '', hold_reason = '', wait_release_id = NULL, wait_release_name = '',
+		held_by = NULL, held_at = NULL, follow_action_id = NULL,
+		wake_due_at = NULL, wake_kind = '', wake_note = '', updated_at = ?
+		WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND (hold_kind <> '' OR wake_due_at IS NOT NULL OR wake_kind <> '')`,
+		now, repoID, prNumber, headSHA)
+}
+
+func markMergeWakeStoppedByPerson(ctx context.Context, q *store.Q, jobID string, now int64) error {
+	return q.Exec(ctx, `UPDATE agent_merge_wakes SET stopped_by_person = TRUE, wake_due_at = NULL,
+		wake_kind = CASE WHEN wake_kind = 'release' THEN wake_kind ELSE '' END,
+		updated_at = ? WHERE job_id = ?`, now, jobID)
+}
+
+func markIssueMergeWakesStoppedByPerson(ctx context.Context, q *store.Q, issueID, agentID string, now int64) error {
+	if agentID == "" {
+		return nil
+	}
+	main, err := mainAgent(ctx, q, agentID)
+	if err != nil {
+		return err
+	}
+	return q.Exec(ctx, `UPDATE agent_merge_wakes SET stopped_by_person = TRUE, wake_due_at = NULL,
+		wake_kind = CASE WHEN wake_kind = 'release' THEN wake_kind ELSE '' END,
+		updated_at = ? WHERE job_id IN (SELECT id FROM agent_jobs
+			WHERE issue_id = ? AND agent_id = ? AND reason = ? AND state IN ('queued', 'running', 'waiting'))`,
+		now, issueID, main, jobReasonMerge)
+}
+
+func recordMergeFollowHold(ctx context.Context, q *store.Q, repoID string, prNumber int64, headSHA, issueID, actionID, actorID string, now int64) error {
+	return q.Exec(ctx, `INSERT INTO agent_merge_wakes (repo_id, pr_number, head_sha, issue_id, job_id, attempts, refused_reason, refused_at, hold_kind, hold_reason, held_by, held_at, follow_action_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, NULL, 1, '', NULL, 'follow', 'Waiting for update merge', ?, ?, ?, ?, ?)
+		ON CONFLICT (repo_id, pr_number, head_sha) DO UPDATE SET
+			hold_kind = 'follow',
+			hold_reason = 'Waiting for update merge',
+			wait_release_id = NULL,
+			wait_release_name = '',
+			held_by = excluded.held_by,
+			held_at = excluded.held_at,
+			follow_action_id = excluded.follow_action_id,
+			wake_due_at = NULL,
+			wake_kind = '',
+			wake_note = '',
+			updated_at = excluded.updated_at`,
+		repoID, prNumber, headSHA, issueID, optional(actorID), now, optional(actionID), now, now)
+}
+
+func mergeHoldReleaseNote(name, outcome string) string {
+	clean := firstNonEmpty(strings.TrimSpace(name), "release")
+	switch outcome {
+	case "released":
+		return cutRunes(fmt.Sprintf("Release %s is out.", clean), 300)
+	case "archived":
+		return cutRunes(fmt.Sprintf("Release %s was archived; hold ended.", clean), 300)
+	case "deleted":
+		return cutRunes(fmt.Sprintf("Release %s was deleted; hold ended.", clean), 300)
+	default:
+		return cutRunes(fmt.Sprintf("Hold for release %s ended.", clean), 300)
+	}
+}
+
+func (s *Service) releaseMergeHoldsForRelease(ctx context.Context, q *store.Q, releaseID, releaseName, outcome string, now int64) error {
+	var rows []struct {
+		RepoID          string `db:"repo_id"`
+		PRNumber        int64  `db:"pr_number"`
+		HeadSHA         string `db:"head_sha"`
+		IssueID         string `db:"issue_id"`
+		WaitReleaseName string `db:"wait_release_name"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT repo_id, pr_number, head_sha, issue_id, wait_release_name
+		FROM agent_merge_wakes WHERE hold_kind = 'release' AND wait_release_id = ?`, releaseID); err != nil || len(rows) == 0 {
+		return err
+	}
+	asked := map[string]bool{}
+	for _, r := range rows {
+		name := firstNonEmpty(releaseName, r.WaitReleaseName)
+		note := mergeHoldReleaseNote(name, outcome)
+		var canWake bool
+		if err := q.Get(ctx, &canWake, `SELECT EXISTS (
+			SELECT 1 FROM agent_pulls ap
+			JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
+			JOIN issues i ON i.id = ap.issue_id
+			JOIN projects p ON p.id = i.project_id
+			WHERE ap.repo_id = ? AND ap.pr_number = ?
+				AND ap.merged_by_rule = '' AND ap.merge_refused_head <> ?
+				AND gc.state IN ('open', 'draft') AND NOT gc.fork AND gc.head = ?
+				AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL
+				AND p.archived_at IS NULL AND p.agents_run = TRUE AND p.agents_merge = ? AND p.agents_rights = ?
+				AND NOT EXISTS (
+					SELECT 1 FROM issue_reviews ir
+					WHERE ir.issue_id = i.id AND ir.id = (SELECT MAX(ir2.id) FROM issue_reviews ir2 WHERE ir2.issue_id = i.id)
+						AND ir.verdict = 'changes'
+				)
+		)`, r.RepoID, r.PRNumber, r.HeadSHA, r.HeadSHA, mergeTopAgent, rightsFull); err != nil {
+			return err
+		}
+		if !canWake {
+			if err := clearActiveMergeHold(ctx, q, r.RepoID, r.PRNumber, r.HeadSHA, now); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET
+			hold_kind = '', hold_reason = '', wait_release_id = NULL, wait_release_name = '',
+			held_by = NULL, held_at = NULL, follow_action_id = NULL,
+			wake_due_at = NULL, wake_kind = 'release', wake_note = ?, updated_at = ?
+			WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+			note, now, r.RepoID, r.PRNumber, r.HeadSHA); err != nil {
+			return err
+		}
+		if !asked[r.RepoID] {
+			asked[r.RepoID] = true
+			if err := s.askGitRepo(ctx, q, r.RepoID, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func loadIssueMergeHold(ctx context.Context, q *store.Q, issueID string) (*IssueMergeHold, error) {
+	var row struct {
+		PRNumber        int64   `db:"pr_number"`
+		HeadSHA         string  `db:"head_sha"`
+		JobID           *string `db:"job_id"`
+		HoldKind        string  `db:"hold_kind"`
+		HoldReason      string  `db:"hold_reason"`
+		WaitReleaseID   *string `db:"wait_release_id"`
+		WaitReleaseName string  `db:"wait_release_name"`
+		HeldBy          *string `db:"held_by"`
+		HeldAt          *int64  `db:"held_at"`
+		AutoTries       int64   `db:"auto_tries"`
+		WakeDueAt       *int64  `db:"wake_due_at"`
+		WakeKind        string  `db:"wake_kind"`
+		WakeNote        string  `db:"wake_note"`
+		StoppedByPerson bool    `db:"stopped_by_person"`
+		HasOpenMergeJob bool    `db:"has_open_merge_job"`
+	}
+	err := q.Get(ctx, &row, `SELECT w.pr_number, w.head_sha, w.job_id, w.hold_kind, w.hold_reason,
+		w.wait_release_id, COALESCE(NULLIF(r.name, ''), w.wait_release_name) AS wait_release_name,
+		w.held_by, w.held_at, w.auto_tries, w.wake_due_at, w.wake_kind, w.wake_note, w.stopped_by_person,
+		EXISTS (SELECT 1 FROM agent_jobs j
+			WHERE (j.id = w.job_id OR (j.issue_id = w.issue_id AND j.reason = ?))
+				AND j.state IN ('queued', 'running', 'waiting')) AS has_open_merge_job
+		FROM agent_merge_wakes w
+		JOIN agent_pulls ap ON ap.repo_id = w.repo_id AND ap.pr_number = w.pr_number
+		JOIN git_changes gc ON gc.repo_id = w.repo_id AND gc.number = w.pr_number
+		JOIN issues i ON i.id = w.issue_id
+		LEFT JOIN releases r ON r.id = w.wait_release_id
+		WHERE w.issue_id = ?
+			AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL
+			AND ap.merged_by_rule = '' AND ap.merge_refused_head <> w.head_sha
+			AND gc.state IN ('open', 'draft') AND NOT gc.fork AND gc.head = w.head_sha
+		ORDER BY gc.changed_at DESC, w.updated_at DESC LIMIT 1`, jobReasonMerge, issueID)
+	if store.NotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := &IssueMergeHold{
+		PRNumber:        row.PRNumber,
+		HeadSHA:         row.HeadSHA,
+		WaitReleaseID:   row.WaitReleaseID,
+		WaitReleaseName: row.WaitReleaseName,
+		HeldBy:          row.HeldBy,
+		HeldAt:          row.HeldAt,
+		NextWakeAt:      row.WakeDueAt,
+		AutoTries:       row.AutoTries,
+		MaxAutoTries:    maxMergeAutoTries,
+	}
+	switch {
+	case row.HoldKind != "":
+		out.Kind = row.HoldKind
+		out.Reason = row.HoldReason
+	case row.WakeKind != "" || row.WakeDueAt != nil:
+		out.Kind = "retry"
+		out.Reason = row.WakeNote
+	case row.StoppedByPerson && !row.HasOpenMergeJob:
+		out.Kind = "stopped"
+		out.Reason = row.WakeNote
+	case row.AutoTries >= maxMergeAutoTries && !row.HasOpenMergeJob:
+		out.Kind = "exhausted"
+		out.Reason = row.WakeNote
+	default:
+		return nil, nil
+	}
+	return out, nil
+}
+
+// sweepAgentMergeWakes resolves finished/archived/deleted release holds, tracks
+// ended follow actions, schedules bounded backoff retries (30m, then 2h) for
+// unreasoned ended merge jobs and reason-only holds, and clears holds whose PR
+// closed, merged, moved head, was permanently refused, or received "changes".
+func (s *Service) sweepAgentMergeWakes(ctx context.Context, now time.Time) error {
+	nowMs := now.UnixMilli()
+	type wakeSnap struct {
+		RepoID   string `db:"repo_id"`
+		PRNumber int64  `db:"pr_number"`
+		HeadSHA  string `db:"head_sha"`
+		IssueID  string `db:"issue_id"`
+	}
+	var snaps []wakeSnap
+	if err := s.DB.Q().Select(ctx, &snaps, `SELECT w.repo_id, w.pr_number, w.head_sha, w.issue_id
+		FROM agent_merge_wakes w
+		LEFT JOIN agent_pulls ap ON ap.repo_id = w.repo_id AND ap.pr_number = w.pr_number
+		LEFT JOIN git_changes gc ON gc.repo_id = w.repo_id AND gc.number = w.pr_number
+		LEFT JOIN agent_jobs j ON j.id = w.job_id
+		WHERE w.hold_kind <> ''
+			OR w.wake_kind <> ''
+			OR (w.wake_due_at IS NOT NULL AND (
+				w.wake_due_at <= ?
+				OR ap.repo_id IS NULL OR ap.merged_by_rule <> '' OR ap.merge_refused_head = w.head_sha
+				OR gc.id IS NULL OR gc.state NOT IN ('open', 'draft') OR gc.head <> w.head_sha
+			))
+			OR (w.job_id IS NOT NULL AND w.refused_at IS NULL AND NOT w.stopped_by_person
+				AND w.auto_tries < ? AND w.wake_due_at IS NULL AND w.wake_kind = '' AND w.hold_kind = ''
+				AND j.state IN ('done', 'failed', 'stopped', 'canceled') AND j.ended_at IS NOT NULL
+				AND ap.merged_by_rule = '' AND ap.merge_refused_head <> w.head_sha
+				AND gc.state IN ('open', 'draft') AND gc.head = w.head_sha)
+		ORDER BY w.updated_at, w.repo_id, w.pr_number, w.head_sha
+		LIMIT ?`, nowMs, maxMergeAutoTries, maxLeadSweepBatch); err != nil || len(snaps) == 0 {
+		return err
+	}
+	for _, snap := range snaps {
+		if err := s.sweepOneMergeWake(ctx, snap.RepoID, snap.PRNumber, snap.HeadSHA, snap.IssueID, nowMs); err != nil {
+			s.Log.Warn("merge wake sweep failed", "repo", snap.RepoID, "pr", snap.PRNumber, "err", err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) sweepOneMergeWake(ctx context.Context, repoID string, prNumber int64, headSHA, issueID string, nowMs int64) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		var wsID string
+		if err := q.Get(ctx, &wsID, `SELECT p.workspace_id FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, issueID); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if err := q.Share(ctx, "workspaces", wsID); err != nil {
+			return err
+		}
+		if err := q.Lock(ctx, "issues", issueID); err != nil {
+			return err
+		}
+		var w mergeWakeRow
+		if err := q.Get(ctx, &w, `SELECT * FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+			repoID, prNumber, headSHA); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		is, err := loadIssue(ctx, q, w.IssueID)
+		if store.NotFound(err) {
+			return clearActiveMergeHold(ctx, q, w.RepoID, w.PRNumber, w.HeadSHA, nowMs)
+		} else if err != nil {
+			return err
+		}
+		var p Project
+		if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, is.ProjectID); store.NotFound(err) {
+			return clearActiveMergeHold(ctx, q, w.RepoID, w.PRNumber, w.HeadSHA, nowMs)
+		} else if err != nil {
+			return err
+		}
+		clearAll := is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil ||
+			p.ArchivedAt != nil || !p.AgentsRun || p.AgentsMerge != mergeTopAgent || p.AgentsRights != rightsFull
+		if !clearAll {
+			var ap struct {
+				MergedByRule     string `db:"merged_by_rule"`
+				MergeRefusedHead string `db:"merge_refused_head"`
+			}
+			if err := q.Get(ctx, &ap, `SELECT merged_by_rule, merge_refused_head FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, w.RepoID, w.PRNumber); store.NotFound(err) {
+				clearAll = true
+			} else if err != nil {
+				return err
+			} else if ap.MergedByRule != "" || ap.MergeRefusedHead == w.HeadSHA {
+				clearAll = true
+			}
+		}
+		if !clearAll {
+			var gc struct {
+				State string  `db:"state"`
+				Head  *string `db:"head"`
+				Fork  bool    `db:"fork"`
+			}
+			if err := q.Get(ctx, &gc, `SELECT state, head, fork FROM git_changes WHERE repo_id = ? AND number = ?`, w.RepoID, w.PRNumber); store.NotFound(err) {
+				clearAll = true
+			} else if err != nil {
+				return err
+			} else if gc.Fork || !oneOf(gc.State, github.Open, github.Draft) || deref(gc.Head) != w.HeadSHA {
+				clearAll = true
+			}
+		}
+		if !clearAll {
+			var verdict string
+			if err := q.Get(ctx, &verdict, `SELECT verdict FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID); err == nil && verdict == "changes" {
+				clearAll = true
+			} else if err != nil && !store.NotFound(err) {
+				return err
+			}
+		}
+		if clearAll {
+			return clearActiveMergeHold(ctx, q, w.RepoID, w.PRNumber, w.HeadSHA, nowMs)
+		}
+
+		var openQ bool
+		if err := q.Get(ctx, &openQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open' AND holds)`, is.ID); err != nil {
+			return err
+		}
+
+		loadWakeJob := func() (state string, endedAt int64, ok bool, err error) {
+			if w.JobID == nil || *w.JobID == "" {
+				return "", 0, false, nil
+			}
+			var j struct {
+				State   string `db:"state"`
+				EndedAt *int64 `db:"ended_at"`
+			}
+			if err := q.Get(ctx, &j, `SELECT state, ended_at FROM agent_jobs WHERE id = ?`, *w.JobID); store.NotFound(err) {
+				return "", 0, false, nil
+			} else if err != nil {
+				return "", 0, false, err
+			}
+			if j.EndedAt != nil {
+				endedAt = *j.EndedAt
+			}
+			return j.State, endedAt, true, nil
+		}
+
+		switch w.HoldKind {
+		case "release":
+			var rel struct {
+				Name  string `db:"name"`
+				State string `db:"state"`
+			}
+			outcome := ""
+			name := w.WaitReleaseName
+			if w.WaitReleaseID == nil || *w.WaitReleaseID == "" {
+				outcome = "deleted"
+			} else if err := q.Get(ctx, &rel, `SELECT name, state FROM releases WHERE id = ?`, *w.WaitReleaseID); store.NotFound(err) {
+				outcome = "deleted"
+			} else if err != nil {
+				return err
+			} else if rel.State == "planned" {
+				return nil
+			} else {
+				outcome = rel.State
+				name = firstNonEmpty(rel.Name, name)
+			}
+			note := mergeHoldReleaseNote(name, outcome)
+			if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET
+				hold_kind = '', hold_reason = '', wait_release_id = NULL, wait_release_name = '',
+				held_by = NULL, held_at = NULL, follow_action_id = NULL,
+				wake_due_at = NULL, wake_kind = 'release', wake_note = ?, updated_at = ?
+				WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+				note, nowMs, w.RepoID, w.PRNumber, w.HeadSHA); err != nil {
+				return err
+			}
+			return s.askGitRepo(ctx, q, w.RepoID, false)
+
+		case "follow":
+			var activeID string
+			if err := q.Get(ctx, &activeID, `SELECT id FROM runner_git_actions
+				WHERE repo_id = ? AND pr_number = ? AND kind = 'follow' AND expected_head = ? AND state IN ('queued', 'sent')
+				ORDER BY created_at DESC, id DESC LIMIT 1`, w.RepoID, w.PRNumber, w.HeadSHA); err == nil && activeID != "" {
+				if activeID != deref(w.FollowActionID) {
+					return q.Exec(ctx, `UPDATE agent_merge_wakes SET follow_action_id = ?, updated_at = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+						activeID, nowMs, w.RepoID, w.PRNumber, w.HeadSHA)
+				}
+				return nil
+			} else if err != nil && !store.NotFound(err) {
+				return err
+			}
+			if w.FollowActionID == nil || *w.FollowActionID == "" {
+				return clearActiveMergeHold(ctx, q, w.RepoID, w.PRNumber, w.HeadSHA, nowMs)
+			}
+			var act struct {
+				State     string `db:"state"`
+				Detail    string `db:"detail"`
+				UpdatedAt int64  `db:"updated_at"`
+			}
+			if err := q.Get(ctx, &act, `SELECT state, detail, updated_at FROM runner_git_actions WHERE id = ?`, *w.FollowActionID); store.NotFound(err) {
+				return clearActiveMergeHold(ctx, q, w.RepoID, w.PRNumber, w.HeadSHA, nowMs)
+			} else if err != nil {
+				return err
+			}
+			switch act.State {
+			case "queued", "sent":
+				return nil
+			case "done":
+				if act.Detail == "up_to_date" && !w.StoppedByPerson && w.RefusedAt == nil {
+					if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET
+						hold_kind = '', hold_reason = '', held_by = NULL, held_at = NULL, follow_action_id = NULL,
+						wake_due_at = NULL, wake_kind = 'up_to_date', wake_note = 'Update merge confirmed the branch is already up to date.', updated_at = ?
+						WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+						nowMs, w.RepoID, w.PRNumber, w.HeadSHA); err != nil {
+						return err
+					}
+					return s.askGitRepo(ctx, q, w.RepoID, false)
+				}
+				return clearActiveMergeHold(ctx, q, w.RepoID, w.PRNumber, w.HeadSHA, nowMs)
+			case "failed":
+				if w.StoppedByPerson || w.AutoTries >= maxMergeAutoTries || w.RefusedAt != nil {
+					return clearActiveMergeHold(ctx, q, w.RepoID, w.PRNumber, w.HeadSHA, nowMs)
+				}
+				note := cutRunes("Update merge failed: "+firstNonEmpty(act.Detail, "failed"), 300)
+				if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET
+					hold_kind = '', hold_reason = '', held_by = NULL, held_at = NULL, follow_action_id = NULL,
+					wake_due_at = NULL, wake_kind = 'follow', wake_note = ?, updated_at = ?
+					WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+					note, nowMs, w.RepoID, w.PRNumber, w.HeadSHA); err != nil {
+					return err
+				}
+				return s.askGitRepo(ctx, q, w.RepoID, false)
+			case "canceled":
+				if oneOf(act.Detail, "covered by merge", "retargeted to default branch") {
+					return clearActiveMergeHold(ctx, q, w.RepoID, w.PRNumber, w.HeadSHA, nowMs)
+				}
+				if act.Detail == "already up to date" {
+					if !w.StoppedByPerson && w.RefusedAt == nil {
+						if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET
+							hold_kind = '', hold_reason = '', held_by = NULL, held_at = NULL, follow_action_id = NULL,
+							wake_due_at = NULL, wake_kind = 'up_to_date', wake_note = 'Update merge confirmed the branch is already up to date.', updated_at = ?
+							WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+							nowMs, w.RepoID, w.PRNumber, w.HeadSHA); err != nil {
+							return err
+						}
+						return s.askGitRepo(ctx, q, w.RepoID, false)
+					}
+					return clearActiveMergeHold(ctx, q, w.RepoID, w.PRNumber, w.HeadSHA, nowMs)
+				}
+				jState, jEndedAt, hasJob, err := loadWakeJob()
+				if err != nil {
+					return err
+				}
+				if hasJob && oneOf(jState, jobQueued, jobRunning, jobWaiting) {
+					return nil
+				}
+				var hasActiveWork bool
+				if err := q.Get(ctx, &hasActiveWork, `SELECT EXISTS (SELECT 1 FROM agent_jobs
+					WHERE issue_id = ? AND talk_id IS NULL AND reason NOT IN (?, ?)
+						AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)))`,
+					is.ID, jobReasonReview, jobReasonMerge); err != nil || hasActiveWork {
+					return err
+				}
+				if w.StoppedByPerson || w.AutoTries >= maxMergeAutoTries || w.RefusedAt != nil {
+					return clearActiveMergeHold(ctx, q, w.RepoID, w.PRNumber, w.HeadSHA, nowMs)
+				}
+				baseAt := max(act.UpdatedAt, jEndedAt)
+				due := baseAt + mergeAutoRetryDelay(w.AutoTries).Milliseconds()
+				note := cutRunes("Update merge was canceled: "+firstNonEmpty(act.Detail, "canceled"), 300)
+				if !openQ && nowMs >= due {
+					if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET
+						hold_kind = '', hold_reason = '', held_by = NULL, held_at = NULL, follow_action_id = NULL,
+						wake_due_at = NULL, wake_kind = 'follow', wake_note = ?, updated_at = ?
+						WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+						note, nowMs, w.RepoID, w.PRNumber, w.HeadSHA); err != nil {
+						return err
+					}
+					return s.askGitRepo(ctx, q, w.RepoID, false)
+				}
+				return q.Exec(ctx, `UPDATE agent_merge_wakes SET
+					hold_kind = '', hold_reason = '', held_by = NULL, held_at = NULL, follow_action_id = NULL,
+					wake_due_at = ?, wake_kind = '', wake_note = ?, updated_at = ?
+					WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+					due, note, nowMs, w.RepoID, w.PRNumber, w.HeadSHA)
+			default:
+				return clearActiveMergeHold(ctx, q, w.RepoID, w.PRNumber, w.HeadSHA, nowMs)
+			}
+
+		case "reason":
+			if w.StoppedByPerson || w.AutoTries >= maxMergeAutoTries {
+				if w.WakeDueAt != nil {
+					return q.Exec(ctx, `UPDATE agent_merge_wakes SET wake_due_at = NULL, updated_at = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+						nowMs, w.RepoID, w.PRNumber, w.HeadSHA)
+				}
+				return nil
+			}
+			if w.WakeDueAt == nil {
+				baseAt := w.UpdatedAt
+				if w.HeldAt != nil {
+					baseAt = *w.HeldAt
+				}
+				due := baseAt + mergeAutoRetryDelay(w.AutoTries).Milliseconds()
+				w.WakeDueAt = &due
+				if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET wake_due_at = ?, updated_at = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+					due, nowMs, w.RepoID, w.PRNumber, w.HeadSHA); err != nil {
+					return err
+				}
+			}
+			if openQ || nowMs < *w.WakeDueAt {
+				return nil
+			}
+			jState, _, hasJob, err := loadWakeJob()
+			if err != nil {
+				return err
+			}
+			if hasJob && oneOf(jState, jobQueued, jobRunning, jobWaiting) {
+				return nil
+			}
+			note := cutRunes("Hold reason timer elapsed: "+w.HoldReason, 300)
+			if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET
+				hold_kind = '', hold_reason = '', held_by = NULL, held_at = NULL,
+				refused_reason = '', refused_at = NULL,
+				wake_due_at = NULL, wake_kind = 'auto', wake_note = ?, updated_at = ?
+				WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+				note, nowMs, w.RepoID, w.PRNumber, w.HeadSHA); err != nil {
+				return err
+			}
+			return s.askGitRepo(ctx, q, w.RepoID, false)
+		}
+
+		// No active hold: schedule backoff for an unreasoned ended merge job, or fire a due timer.
+		if w.WakeKind == "" && w.WakeDueAt == nil && w.JobID != nil && w.RefusedAt == nil && !w.StoppedByPerson && w.AutoTries < maxMergeAutoTries && !openQ {
+			jState, jEndedAt, hasJob, err := loadWakeJob()
+			if err != nil {
+				return err
+			}
+			if hasJob && oneOf(jState, jobDone, jobFailed, jobStopped, jobCanceled) && jEndedAt > 0 {
+				due := jEndedAt + mergeAutoRetryDelay(w.AutoTries).Milliseconds()
+				w.WakeDueAt = &due
+				if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET
+					wake_due_at = ?,
+					wake_note = CASE WHEN wake_note = '' THEN 'Previous merge job ended without merging or holding.' ELSE wake_note END,
+					updated_at = ?
+					WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+					due, nowMs, w.RepoID, w.PRNumber, w.HeadSHA); err != nil {
+					return err
+				}
+			}
+		}
+		if w.WakeDueAt != nil && nowMs >= *w.WakeDueAt {
+			if w.StoppedByPerson || w.AutoTries >= maxMergeAutoTries || w.RefusedAt != nil {
+				return q.Exec(ctx, `UPDATE agent_merge_wakes SET wake_due_at = NULL, updated_at = ? WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+					nowMs, w.RepoID, w.PRNumber, w.HeadSHA)
+			}
+			if openQ {
+				return nil
+			}
+			if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET wake_due_at = NULL, wake_kind = 'auto', updated_at = ?
+				WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+				nowMs, w.RepoID, w.PRNumber, w.HeadSHA); err != nil {
+				return err
+			}
+			return s.askGitRepo(ctx, q, w.RepoID, false)
+		}
+		return nil
+	})
 }
 
 type agentPullRow struct {
@@ -101,6 +753,9 @@ func recordAgentPull(ctx context.Context, q *store.Q, repoID string, prNumber in
 	if headSHA != "" && headSHA != row.HeadSHA {
 		nextHead = headSHA
 		nextSeen = &now
+		if err := clearActiveMergeHoldsForPull(ctx, q, repoID, prNumber, headSHA, now); err != nil {
+			return err
+		}
 	}
 	return q.Exec(ctx, `UPDATE agent_pulls SET opened_by_kura = ?, node_id = ?, head_sha = ?, head_seen_at = ?, job_id = COALESCE(?, job_id) WHERE repo_id = ? AND pr_number = ?`,
 		nextOpened, nextNode, nextHead, nextSeen, optional(jobID), repoID, prNumber)
@@ -508,7 +1163,7 @@ func (s *Service) promoteDraftIfReady(ctx context.Context, v *gitVisit, ap agent
 	return noChecksExpired, nil
 }
 
-func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Project, is Issue, repoID string, prNumber int64, headSHA, branch, okValidForHead string) error {
+func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Project, is Issue, repoID string, prNumber int64, headSHA, branch, okValidForHead, skipChangesReviewID string) error {
 	if p.AgentsReviewerID == nil || *p.AgentsReviewerID == "" {
 		return nil
 	}
@@ -517,20 +1172,47 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return err
 	}
 	latest, err := s.latestIssueReview(ctx, q, p, is.ID)
-	if err != nil || latest == nil || latest.Verdict != "ok" || latest.HeadSHA == headSHA || (okValidForHead != "" && latest.HeadSHA == okValidForHead) {
+	if err != nil || latest == nil {
 		return err
 	}
+	switch latest.Verdict {
+	case "ok":
+		if latest.HeadSHA == headSHA || (okValidForHead != "" && latest.HeadSHA == okValidForHead) {
+			return nil
+		}
+	case "changes":
+		if latest.HeadSHA == headSHA || (skipChangesReviewID != "" && latest.ID == skipChangesReviewID) {
+			return nil
+		}
+	default:
+		return nil
+	}
 	now := s.clock().UnixMilli()
+	since, err := reviewResetAt(ctx, q, is.ID)
+	if err != nil {
+		return err
+	}
+	var startedForHead bool
+	if err := q.Get(ctx, &startedForHead, `SELECT EXISTS (SELECT 1 FROM agent_jobs j
+		WHERE j.issue_id = ? AND j.reason = ? AND j.head_sha = ? AND j.created_at >= ?
+			AND NOT EXISTS (SELECT 1 FROM issue_reviews ir WHERE ir.job_id = j.id AND ir.head_sha <> j.head_sha))`,
+		is.ID, jobReasonReview, headSHA, since); err != nil || startedForHead {
+		return err
+	}
 	eventKey := "requeue:" + headSHA
 	if already, err := reviewEventUsed(ctx, q, is.ID, repoID, prNumber, headSHA, eventKey); err != nil || already {
 		return err
 	}
-	claimed, err := claimReviewEvent(ctx, q, is.ID, repoID, prNumber, headSHA, eventKey, now)
-	if err != nil || !claimed {
-		return err
-	}
 	reviewerMain, err := mainAgent(ctx, q, *p.AgentsReviewerID)
 	if err != nil {
+		return err
+	}
+	var open int
+	if err := q.Get(ctx, &open, `SELECT COUNT(*) FROM agent_jobs WHERE agent_id = ? AND issue_id = ? AND state IN ('queued', 'running', 'waiting')`, reviewerMain, is.ID); err != nil || open > 0 {
+		return err
+	}
+	claimed, err := claimReviewEvent(ctx, q, is.ID, repoID, prNumber, headSHA, eventKey, now)
+	if err != nil || !claimed {
 		return err
 	}
 	authorMain, worked, err := authorOfIssueWork(ctx, q, is, headSHA)
@@ -608,10 +1290,6 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return s.notifyReviewNeeded(ctx, q, p, is.ID, managers, msg)
 	}
 	if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
-		return err
-	}
-	var open int
-	if err := q.Get(ctx, &open, `SELECT COUNT(*) FROM agent_jobs WHERE agent_id = ? AND issue_id = ? AND state IN ('queued', 'running', 'waiting')`, reviewerMain, is.ID); err != nil || open > 0 {
 		return err
 	}
 	jobID := store.NewID()
@@ -820,6 +1498,9 @@ func (s *Service) recordMergeRefusalOnce(ctx context.Context, actor Actor, p Pro
 			merge_claimed_at = CASE WHEN merge_claimed_head = ? THEN NULL ELSE merge_claimed_at END
 			WHERE repo_id = ? AND pr_number = ? AND merged_by_rule = ''`,
 			headSHA, cut, headSHA, headSHA, repoID, prNumber); err != nil {
+			return err
+		}
+		if err := clearActiveMergeHold(ctx, q, repoID, prNumber, headSHA, s.clock().UnixMilli()); err != nil {
 			return err
 		}
 		if sameCurrent {
@@ -1249,6 +1930,9 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 			rule, repo.ID, pr.Number); err != nil {
 			return err
 		}
+		if err := clearActiveMergeHoldsForPull(ctx, q, repo.ID, pr.Number, "", doneAt); err != nil {
+			return err
+		}
 		ev := issueEvent(p, is.ID, "issue.pull_merged").changed("merge", optional(pr.Head), optional(rule))
 		if err := s.record(ctx, q, actor, ev); err != nil {
 			return err
@@ -1551,25 +2235,36 @@ func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Proje
 	}
 	var checkedWaitPR bool
 	var preWake struct {
-		Attempts  int64  `db:"attempts"`
-		RefusedAt *int64 `db:"refused_at"`
+		Attempts        int64  `db:"attempts"`
+		RefusedAt       *int64 `db:"refused_at"`
+		HoldKind        string `db:"hold_kind"`
+		WakeKind        string `db:"wake_kind"`
+		AutoTries       int64  `db:"auto_tries"`
+		StoppedByPerson bool   `db:"stopped_by_person"`
 	}
-	if wErr := s.DB.Q().Get(ctx, &preWake, `SELECT attempts, refused_at FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+	if wErr := s.DB.Q().Get(ctx, &preWake, `SELECT attempts, refused_at, hold_kind, wake_kind, auto_tries, stopped_by_person FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
 		v.repo.ID, pr.Number, pr.Head); wErr == nil {
-		if preWake.Attempts != 1 || preWake.RefusedAt == nil {
+		if preWake.HoldKind != "" {
 			return nil
 		}
-		commitsOK, commitReason, permanent, err := s.checkPullCommitsFromRunner(ctx, v.client, v.repo.Name, v.repo.ID, v.repo.branch(), pr.Number, is.ID)
-		if err != nil {
-			return err
+		refusedWake := preWake.Attempts == 1 && preWake.RefusedAt != nil
+		pendingWake := mergeWakeKindEligible(preWake.WakeKind, preWake.AutoTries, preWake.StoppedByPerson)
+		if !refusedWake && !pendingWake {
+			return nil
 		}
-		if !commitsOK {
-			if permanent {
-				return s.recordMergeRefusalOnce(ctx, systemActor, p, is.ID, v.repo.ID, pr.Number, pr.Head, commitReason)
+		if preWake.RefusedAt != nil {
+			commitsOK, commitReason, permanent, err := s.checkPullCommitsFromRunner(ctx, v.client, v.repo.Name, v.repo.ID, v.repo.branch(), pr.Number, is.ID)
+			if err != nil {
+				return err
 			}
-			return nil
+			if !commitsOK {
+				if permanent {
+					return s.recordMergeRefusalOnce(ctx, systemActor, p, is.ID, v.repo.ID, pr.Number, pr.Head, commitReason)
+				}
+				return nil
+			}
+			checkedWaitPR = true
 		}
-		checkedWaitPR = true
 	} else if !store.NotFound(wErr) {
 		return wErr
 	}
@@ -1641,10 +2336,14 @@ func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Proje
 		now := s.clock().UnixMilli()
 		jobID := store.NewID()
 		var wake struct {
-			Attempts  int64  `db:"attempts"`
-			RefusedAt *int64 `db:"refused_at"`
+			Attempts        int64  `db:"attempts"`
+			RefusedAt       *int64 `db:"refused_at"`
+			HoldKind        string `db:"hold_kind"`
+			WakeKind        string `db:"wake_kind"`
+			AutoTries       int64  `db:"auto_tries"`
+			StoppedByPerson bool   `db:"stopped_by_person"`
 		}
-		wErr := q.Get(ctx, &wake, `SELECT attempts, refused_at FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+		wErr := q.Get(ctx, &wake, `SELECT attempts, refused_at, hold_kind, wake_kind, auto_tries, stopped_by_person FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
 			v.repo.ID, pr.Number, pr.Head)
 		if wErr != nil && !store.NotFound(wErr) {
 			return wErr
@@ -1656,13 +2355,28 @@ func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Proje
 			if err != nil || n == 0 {
 				return err
 			}
+		} else if wake.HoldKind != "" {
+			return nil
 		} else if wake.Attempts == 1 && wake.RefusedAt != nil {
 			if !checkedWaitPR {
 				return nil
 			}
-			n, err := q.ExecN(ctx, `UPDATE agent_merge_wakes SET attempts = 2, refused_reason = '', refused_at = NULL, updated_at = ?
-				WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND attempts = 1 AND refused_at IS NOT NULL`,
+			n, err := q.ExecN(ctx, `UPDATE agent_merge_wakes SET attempts = 2, refused_reason = '', refused_at = NULL,
+				wake_kind = '', wake_due_at = NULL, updated_at = ?
+				WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND attempts = 1 AND refused_at IS NOT NULL AND hold_kind = ''`,
 				now, v.repo.ID, pr.Number, pr.Head)
+			if err != nil || n == 0 {
+				return err
+			}
+		} else if mergeWakeKindEligible(wake.WakeKind, wake.AutoTries, wake.StoppedByPerson) {
+			nextAutoTries := wake.AutoTries
+			if wake.WakeKind == "auto" || wake.WakeKind == "follow" {
+				nextAutoTries++
+			}
+			n, err := q.ExecN(ctx, `UPDATE agent_merge_wakes SET auto_tries = ?, refused_reason = '', refused_at = NULL,
+				wake_kind = '', wake_due_at = NULL, updated_at = ?
+				WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND hold_kind = '' AND wake_kind = ? AND auto_tries = ?`,
+				nextAutoTries, now, v.repo.ID, pr.Number, pr.Head, wake.WakeKind, wake.AutoTries)
 			if err != nil || n == 0 {
 				return err
 			}
@@ -1705,6 +2419,232 @@ func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Proje
 	})
 }
 
+func mergeWakeKindEligible(wakeKind string, autoTries int64, stoppedByPerson bool) bool {
+	switch wakeKind {
+	case "release":
+		return true
+	case "up_to_date":
+		return !stoppedByPerson
+	case "auto", "follow":
+		return !stoppedByPerson && autoTries < maxMergeAutoTries
+	default:
+		return false
+	}
+}
+
+func (s *Service) checkTopAgentMergeCaller(ctx context.Context, q *store.Q, a Actor, ref string) (p Project, is Issue, repo gitRepo, prNum int64, caller string, err error) {
+	var acc projectAccess
+	is, acc, err = s.issue(ctx, q, a, ref, canWrite)
+	if err != nil {
+		return p, is, repo, 0, "", err
+	}
+	p = acc.Project
+	j, err := loadJob(ctx, q, a.JobID)
+	if store.NotFound(err) {
+		return p, is, repo, 0, "", errForbidden
+	}
+	if err != nil {
+		return p, is, repo, 0, "", err
+	}
+	active := j.State == jobRunning || (j.State == jobQueued && j.HandedAt != nil)
+	caller, err = mainAgent(ctx, q, a.UserID)
+	if err != nil {
+		return p, is, repo, 0, "", err
+	}
+	if !active || deref(j.KeyID) != a.KeyID || j.ProjectID != p.ID || deref(j.AgentID) != caller {
+		return p, is, repo, 0, "", errForbidden
+	}
+	top, err := isTopTeamAgent(ctx, q, p.ID, caller)
+	if err != nil {
+		return p, is, repo, 0, "", err
+	}
+	if !top {
+		return p, is, repo, 0, "", fail(http.StatusForbidden, "forbidden", "Only the top agent of the project team may call merge_pull_request")
+	}
+	if p.AgentsRights != rightsFull {
+		return p, is, repo, 0, "", fail(http.StatusForbidden, "forbidden", agentsMergeRightsNote)
+	}
+	if p.AgentsMerge != mergeTopAgent {
+		return p, is, repo, 0, "", fail(http.StatusForbidden, "forbidden", "This project does not allow the top agent to merge pull requests")
+	}
+	var ap agentPullRow
+	if err := q.Get(ctx, &ap, `SELECT ap.* FROM agent_pulls ap
+		JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
+		WHERE ap.issue_id = ? AND gc.state IN ('open', 'draft') AND NOT gc.fork
+		ORDER BY gc.changed_at DESC, gc.id DESC LIMIT 1`, is.ID); store.NotFound(err) {
+		return p, is, repo, 0, "", fail(http.StatusConflict, "wrong_state", "No open pull request opened by Kura was found for this issue")
+	} else if err != nil {
+		return p, is, repo, 0, "", err
+	}
+	if !ap.OpenedByKura {
+		return p, is, repo, 0, "", fail(http.StatusConflict, "wrong_state", "The pull request was not opened by Kura for this issue")
+	}
+	prNum = ap.PRNumber
+	if err := q.Get(ctx, &repo, `SELECT * FROM git_repos WHERE id = ?`, ap.RepoID); err != nil {
+		return p, is, repo, 0, "", orNotFound(err)
+	}
+	return p, is, repo, prNum, caller, nil
+}
+
+func (s *Service) checkTopAgentOwnsMerge(ctx context.Context, q *store.Q, is Issue, headSHA, caller string) error {
+	authorMain, worked, err := authorOfIssueWork(ctx, q, is, headSHA)
+	if err != nil {
+		return err
+	}
+	if caller == authorMain || slices.Contains(worked, caller) {
+		return fail(http.StatusForbidden, "forbidden", "The author agent cannot merge its own pull request")
+	}
+	if authorMain != "" {
+		callerOwner, err := agentOwner(ctx, q, caller)
+		if err != nil {
+			return err
+		}
+		authorOwner, err := agentOwner(ctx, q, authorMain)
+		if err != nil {
+			return err
+		}
+		if authorOwner != "" && authorOwner != callerOwner {
+			return fail(http.StatusForbidden, "forbidden", "Only the top agent of the author's team may merge this pull request")
+		}
+	}
+	return nil
+}
+
+// HoldIssuePullRequest records that the top team agent is holding back an
+// approved pull request for a planned release or a free-text reason.
+func (s *Service) HoldIssuePullRequest(ctx context.Context, a Actor, ref string, in HoldMergeInput) (MergeHoldResult, error) {
+	if a.KeyID == "" || a.JobID == "" {
+		return MergeHoldResult{}, errForbidden
+	}
+	waitRef := strings.TrimSpace(in.WaitForRelease)
+	reason, err := line("hold_reason", in.HoldReason, 0, 300)
+	if err != nil {
+		return MergeHoldResult{}, err
+	}
+	if waitRef == "" && reason == "" {
+		return MergeHoldResult{}, invalid("Provide wait_for_release or hold_reason to hold the merge")
+	}
+	var out MergeHoldResult
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		p, is, repo, prNum, caller, err := s.checkTopAgentMergeCaller(ctx, q, a, ref)
+		if err != nil {
+			return err
+		}
+		var gc struct {
+			State string  `db:"state"`
+			Head  *string `db:"head"`
+		}
+		if err := q.Get(ctx, &gc, `SELECT state, head FROM git_changes WHERE repo_id = ? AND number = ?`, repo.ID, prNum); store.NotFound(err) {
+			return fail(http.StatusConflict, "wrong_state", "No open pull request opened by Kura was found for this issue")
+		} else if err != nil {
+			return err
+		}
+		headSHA := deref(gc.Head)
+		if !oneOf(gc.State, github.Open, github.Draft) || headSHA == "" {
+			return fail(http.StatusConflict, "wrong_state", "No open pull request opened by Kura was found for this issue")
+		}
+		if err := s.checkTopAgentOwnsMerge(ctx, q, is, headSHA, caller); err != nil {
+			return err
+		}
+		var wake mergeWakeRow
+		if err := q.Get(ctx, &wake, `SELECT * FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+			repo.ID, prNum, headSHA); store.NotFound(err) {
+			return fail(http.StatusConflict, "wrong_state", "No merge wake exists for the current head commit; wait until Kura queues a merge job for it, or call merge_pull_request without wait_for_release or hold_reason to merge")
+		} else if err != nil {
+			return err
+		}
+		now := s.clock().UnixMilli()
+		var (
+			holdKind          string
+			waitRelID         *string
+			waitRelName       string
+			nextWakeAt        *int64
+			nextRefusedReason = wake.RefusedReason
+			nextRefusedAt     = wake.RefusedAt
+			msg               string
+		)
+		if waitRef != "" {
+			var rel struct {
+				ID    string `db:"id"`
+				Name  string `db:"name"`
+				State string `db:"state"`
+			}
+			err := q.Get(ctx, &rel, `SELECT id, name, state FROM releases WHERE project_id = ? AND (id = ? OR name = ?) ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END LIMIT 1`,
+				p.ID, waitRef, waitRef, waitRef)
+			if store.NotFound(err) {
+				matched, mErr := namedRelease(ctx, q, p.ID, waitRef)
+				if mErr != nil {
+					return mErr
+				}
+				if matched != "" {
+					err = q.Get(ctx, &rel, `SELECT id, name, state FROM releases WHERE project_id = ? AND id = ?`, p.ID, matched)
+				}
+			}
+			if store.NotFound(err) {
+				return invalid("Release not found in this project")
+			}
+			if err != nil {
+				return err
+			}
+			switch rel.State {
+			case "planned":
+			case "released":
+				return fail(http.StatusConflict, "wrong_state", fmt.Sprintf("Release %s is already out; call merge_pull_request without wait_for_release to merge", rel.Name))
+			default:
+				return fail(http.StatusConflict, "wrong_state", fmt.Sprintf("Release %s is archived; choose a planned release or call merge_pull_request without wait_for_release", rel.Name))
+			}
+			holdKind = "release"
+			waitRelID = &rel.ID
+			waitRelName = rel.Name
+			msg = fmt.Sprintf("Merge of PR #%d is held until release %s is out", prNum, rel.Name)
+			if reason != "" {
+				msg += " (" + reason + ")"
+			}
+			msg += "."
+		} else {
+			holdKind = "reason"
+			if !wake.StoppedByPerson && wake.AutoTries < maxMergeAutoTries {
+				due := now + mergeAutoRetryDelay(wake.AutoTries).Milliseconds()
+				nextWakeAt = &due
+				// Replace a passing refusal so the reason hold runs on its timer and
+				// counts against auto_tries instead of leaving the head stuck.
+				nextRefusedReason = ""
+				nextRefusedAt = nil
+				msg = fmt.Sprintf("Merge of PR #%d is held (%s); next automatic try is scheduled.", prNum, reason)
+			} else {
+				msg = fmt.Sprintf("Merge of PR #%d is held (%s); no automatic try is scheduled.", prNum, reason)
+			}
+		}
+		if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET
+			hold_kind = ?, hold_reason = ?, wait_release_id = ?, wait_release_name = ?,
+			held_by = ?, held_at = ?, follow_action_id = NULL,
+			refused_reason = ?, refused_at = ?,
+			wake_due_at = ?, wake_kind = '', wake_note = '', updated_at = ?
+			WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+			holdKind, reason, waitRelID, waitRelName, caller, now, nextRefusedReason, nextRefusedAt, nextWakeAt, now, repo.ID, prNum, headSHA); err != nil {
+			return err
+		}
+		if err := s.announce(ctx, q, a, issueEvent(p, is.ID, "issue.updated")); err != nil {
+			return err
+		}
+		out = MergeHoldResult{
+			Held:            true,
+			Number:          prNum,
+			HeadSHA:         headSHA,
+			Kind:            holdKind,
+			WaitReleaseID:   waitRelID,
+			WaitReleaseName: waitRelName,
+			Reason:          reason,
+			NextWakeAt:      nextWakeAt,
+			AutoTries:       wake.AutoTries,
+			MaxAutoTries:    maxMergeAutoTries,
+			Message:         msg,
+		}
+		return nil
+	})
+	return out, err
+}
+
 // MergeIssuePullRequest merges an issue's pull request on behalf of the project's
 // top team agent when agents_merge is top_agent and agents_rights is full.
 func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string) (MergePullResult, error) {
@@ -1720,57 +2660,8 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 	)
 	if err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var err error
-		var acc projectAccess
-		is, acc, err = s.issue(ctx, q, a, ref, canWrite)
-		if err != nil {
-			return err
-		}
-		p = acc.Project
-		j, err := loadJob(ctx, q, a.JobID)
-		if store.NotFound(err) {
-			return errForbidden
-		}
-		if err != nil {
-			return err
-		}
-		active := j.State == jobRunning || (j.State == jobQueued && j.HandedAt != nil)
-		caller, err = mainAgent(ctx, q, a.UserID)
-		if err != nil {
-			return err
-		}
-		if !active || deref(j.KeyID) != a.KeyID || j.ProjectID != p.ID || deref(j.AgentID) != caller {
-			return errForbidden
-		}
-		top, err := isTopTeamAgent(ctx, q, p.ID, caller)
-		if err != nil {
-			return err
-		}
-		if !top {
-			return fail(http.StatusForbidden, "forbidden", "Only the top agent of the project team may call merge_pull_request")
-		}
-		if p.AgentsRights != rightsFull {
-			return fail(http.StatusForbidden, "forbidden", agentsMergeRightsNote)
-		}
-		if p.AgentsMerge != mergeTopAgent {
-			return fail(http.StatusForbidden, "forbidden", "This project does not allow the top agent to merge pull requests")
-		}
-		var ap agentPullRow
-		if err := q.Get(ctx, &ap, `SELECT ap.* FROM agent_pulls ap
-			JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
-			WHERE ap.issue_id = ? AND gc.state IN ('open', 'draft') AND NOT gc.fork
-			ORDER BY gc.changed_at DESC, gc.id DESC LIMIT 1`, is.ID); store.NotFound(err) {
-			return fail(http.StatusConflict, "wrong_state", "No open pull request opened by Kura was found for this issue")
-		} else if err != nil {
-			return err
-		}
-		if !ap.OpenedByKura {
-			return fail(http.StatusConflict, "wrong_state", "The pull request was not opened by Kura for this issue")
-		}
-		prNum = ap.PRNumber
-		if err := q.Get(ctx, &repo, `SELECT * FROM git_repos WHERE id = ?`, ap.RepoID); err != nil {
-			return orNotFound(err)
-		}
-		return nil
+		p, is, repo, prNum, caller, err = s.checkTopAgentMergeCaller(ctx, q, a, ref)
+		return err
 	}); err != nil {
 		return MergePullResult{}, err
 	}
@@ -1799,25 +2690,8 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 		return MergePullResult{}, s.asked(ctx, *repo.AccountID, err)
 	}
 
-	authorMain, worked, err := authorOfIssueWork(ctx, s.DB.Q(), is, pr.Head)
-	if err != nil {
+	if err := s.checkTopAgentOwnsMerge(ctx, s.DB.Q(), is, pr.Head, caller); err != nil {
 		return MergePullResult{}, err
-	}
-	if caller == authorMain || slices.Contains(worked, caller) {
-		return MergePullResult{}, fail(http.StatusForbidden, "forbidden", "The author agent cannot merge its own pull request")
-	}
-	if authorMain != "" {
-		callerOwner, err := agentOwner(ctx, s.DB.Q(), caller)
-		if err != nil {
-			return MergePullResult{}, err
-		}
-		authorOwner, err := agentOwner(ctx, s.DB.Q(), authorMain)
-		if err != nil {
-			return MergePullResult{}, err
-		}
-		if authorOwner != "" && authorOwner != callerOwner {
-			return MergePullResult{}, fail(http.StatusForbidden, "forbidden", "Only the top agent of the author's team may merge this pull request")
-		}
 	}
 
 	hasAnyChecks, _, _, _, isGreen, suitesOK := s.checkCommitCIGreen(ctx, readClient, repo, pr.Head)
@@ -1862,8 +2736,9 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 					return MergePullResult{}, fail(http.StatusConflict, "wrong_state", "The pull request is behind the default branch; no update merge was queued: no agent is recorded for this head commit")
 				}
 				var (
-					queued bool
-					why    string
+					actionID string
+					queued   bool
+					why      string
 				)
 				if qErr := s.DB.Tx(ctx, func(q *store.Q) error {
 					if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
@@ -1873,8 +2748,11 @@ func (s *Service) MergeIssuePullRequest(ctx context.Context, a Actor, ref string
 						return err
 					}
 					var err error
-					queued, why, err = s.queueFollowActionWithReason(ctx, q, p, is, repo, pr.Number, pr.Branch, repo.branch(), pr.Head, defaultHead, pushAgent, "before_merge", true)
-					return err
+					actionID, queued, why, err = s.queueFollowActionWithID(ctx, q, p, is, repo, pr.Number, pr.Branch, repo.branch(), pr.Head, defaultHead, pushAgent, "before_merge", true)
+					if err != nil || !queued {
+						return err
+					}
+					return recordMergeFollowHold(ctx, q, repo.ID, pr.Number, pr.Head, is.ID, actionID, caller, s.clock().UnixMilli())
 				}); qErr != nil {
 					return MergePullResult{}, qErr
 				}
@@ -1947,6 +2825,9 @@ func (s *Service) handleAgentPullTransitions(ctx context.Context, v *gitVisit) e
 					n, err := q.ExecN(ctx, `UPDATE agent_pulls SET closed_noticed_at = ? WHERE repo_id = ? AND pr_number = ? AND closed_noticed_at IS NULL`,
 						now, r.RepoID, r.PRNumber)
 					if err != nil || n == 0 {
+						return err
+					}
+					if err := clearActiveMergeHoldsForPull(ctx, q, r.RepoID, r.PRNumber, "", now); err != nil {
 						return err
 					}
 					if is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil {

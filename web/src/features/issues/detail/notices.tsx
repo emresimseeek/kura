@@ -1,12 +1,12 @@
 import { Link } from "@tanstack/react-router";
-import { Archive, Bot, Trash2 } from "lucide-react";
+import { Archive, Bot, GitPullRequest, Trash2 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useAccount } from "@/api/account";
 import { useRestoreIssue, useUpdateIssue } from "@/api/issues";
 import { useMembers } from "@/api/members";
 import { canManageProject, canWriteProject } from "@/api/projects";
 import { useRetryJob } from "@/api/runners";
-import type { AgentState, IssueDetail, ProjectDetail } from "@/api/types";
+import type { AgentState, IssueDetail, IssueMergeHold, ProjectDetail } from "@/api/types";
 import { useMinute } from "@/components/relative-time";
 import { Blank, Line, Loading } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
@@ -138,6 +138,7 @@ export function Notices({ issue, project, lookup, complete }: NoticesProps) {
           <AgentNotice issue={issue} project={project} lookup={lookup} writable={writable} />
         )
       )}
+      {issue.merge_hold && <MergeHoldNotice hold={issue.merge_hold} lookup={lookup} />}
     </>
   );
 }
@@ -173,6 +174,97 @@ function AgentNoticeSkeleton({ state, writable }: { state: AgentState | null; wr
         </div>
       )}
     </Loading>
+  );
+}
+
+function MergeHoldNotice({ hold, lookup }: { hold: IssueMergeHold; lookup: Lookup }) {
+  useMinute();
+  const head = hold.head_sha.slice(0, 7);
+  const when = hold.next_wake_at != null ? formatRelative(hold.next_wake_at) : "";
+  const holder = hold.held_by ? lookup.user(hold.held_by) : null;
+  const heldLine =
+    (hold.kind === "release" || hold.kind === "reason") && holder && hold.held_at != null
+      ? t("agents.run.mergeHold.by", {
+          name: personName(holder),
+          when: formatRelative(hold.held_at),
+        })
+      : "";
+
+  let summary: string;
+  switch (hold.kind) {
+    case "release":
+      summary = hold.reason
+        ? t("agents.run.mergeHold.releaseReason", {
+            pr: hold.pr_number,
+            head,
+            release: hold.wait_release_name || "—",
+            reason: hold.reason,
+          })
+        : t("agents.run.mergeHold.release", {
+            pr: hold.pr_number,
+            head,
+            release: hold.wait_release_name || "—",
+          });
+      break;
+    case "reason":
+      summary = when
+        ? t("agents.run.mergeHold.reasonNext", {
+            pr: hold.pr_number,
+            head,
+            reason: hold.reason || "—",
+            when,
+          })
+        : t("agents.run.mergeHold.reason", {
+            pr: hold.pr_number,
+            head,
+            reason: hold.reason || "—",
+          });
+      break;
+    case "follow":
+      summary = t("agents.run.mergeHold.follow", { pr: hold.pr_number, head });
+      break;
+    case "retry":
+      if (when) {
+        summary = hold.reason
+          ? t("agents.run.mergeHold.retryWhenReason", {
+              pr: hold.pr_number,
+              head,
+              when,
+              reason: hold.reason,
+            })
+          : t("agents.run.mergeHold.retryWhen", { pr: hold.pr_number, head, when });
+      } else {
+        summary = hold.reason
+          ? t("agents.run.mergeHold.retryPendingReason", {
+              pr: hold.pr_number,
+              head,
+              reason: hold.reason,
+            })
+          : t("agents.run.mergeHold.retryPending", { pr: hold.pr_number, head });
+      }
+      break;
+    case "stopped":
+      summary = t("agents.run.mergeHold.stopped", { pr: hold.pr_number, head });
+      break;
+    default:
+      summary = t("agents.run.mergeHold.exhausted", {
+        pr: hold.pr_number,
+        head,
+        tries: hold.auto_tries,
+        max: hold.max_auto_tries,
+      });
+  }
+
+  return (
+    <Notice
+      icon={<GitPullRequest aria-hidden="true" />}
+      text={
+        <>
+          <p className="wrap-anywhere">{summary}</p>
+          {heldLine && <p className="text-muted-foreground text-xs wrap-anywhere">{heldLine}</p>}
+        </>
+      }
+    />
   );
 }
 

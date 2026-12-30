@@ -695,6 +695,25 @@ export const agents: Translation<typeof english> = {
   "project.stackHint":
     "Bloklanmış bir issue'nun yeşil ve açık blocker pull request'in üstünden başlamasını sağlar (en fazla 3 adım).",
   "run.defaultBranchRed": "Default branch kırmızı ({checks}); agent uyandırılmadan bekleniyor.",
+  "run.mergeHold.release":
+    "PR #{pr} ({head}) merge'i {release} release'i çıkana kadar bekletiliyor.",
+  "run.mergeHold.releaseReason":
+    "PR #{pr} ({head}) merge'i {release} release'i çıkana kadar bekletiliyor: {reason}",
+  "run.mergeHold.reason": "PR #{pr} ({head}) merge'i bekletiliyor: {reason}",
+  "run.mergeHold.reasonNext":
+    "PR #{pr} ({head}) merge'i bekletiliyor: {reason} (sonraki deneme {when}).",
+  "run.mergeHold.follow": "PR #{pr} ({head}) merge'i güncelleme merge'ini bekliyor.",
+  "run.mergeHold.retryWhen": "PR #{pr} ({head}) merge'i {when} tekrar denenecek.",
+  "run.mergeHold.retryWhenReason": "PR #{pr} ({head}) merge'i {when} tekrar denenecek ({reason}).",
+  "run.mergeHold.retryPending":
+    "PR #{pr} ({head}) merge'i, check'ler ve merge kuralları uygun olduğunda tekrar denenecek.",
+  "run.mergeHold.retryPendingReason":
+    "PR #{pr} ({head}) merge'i, check'ler ve merge kuralları uygun olduğunda tekrar denenecek ({reason}).",
+  "run.mergeHold.stopped":
+    "PR #{pr} ({head}) merge'i bir kişi tarafından durduruldu; otomatik deneme yapılmayacak.",
+  "run.mergeHold.exhausted":
+    "PR #{pr} ({head}) merge'i {tries}/{max} otomatik denemeden sonra durdu. Elle merge edin veya yeni bir commit gönderin.",
+  "run.mergeHold.by": "{name} tarafından {when} bekletildi",
   "run.pathOverlap": "Açık işlerde aynı file'lara dokunuluyor: {items}.",
   "project.internet": "Internet",
   "project.internet.off": "Kapalı",

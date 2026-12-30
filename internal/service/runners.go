@@ -2260,6 +2260,11 @@ func (s *Service) stopLockedJob(ctx context.Context, q *store.Q, a Actor, p Proj
 	if err := s.endJobRow(ctx, q, a, j, jobStopped, "Stopped", true); err != nil {
 		return err
 	}
+	if j.Reason == jobReasonMerge && a.Kind == "human" {
+		if err := markMergeWakeStoppedByPerson(ctx, q, j.ID, s.clock().UnixMilli()); err != nil {
+			return err
+		}
+	}
 	s.wakeRunners(q, deref(j.RunnerID))
 	return nil
 }
