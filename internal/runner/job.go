@@ -2457,10 +2457,21 @@ func (j *runningJob) integrateTargetResult(targetOID, label string, isRemoteJobB
 		if intRes.Merged {
 			recordMadeCommit(intRes.HeadOID)
 		}
+		baseAdvanced := false
+		if !isRemoteJobBranch && !intRes.Merged && intRes.Changed && intRes.HeadOID != "" {
+			j.stateMu.Lock()
+			if j.state.RemoteOID == "" && j.state.LastPushedOID == "" && !j.madeCommit && len(j.state.CreatedCommits) == 0 {
+				j.state.BaseOID = intRes.HeadOID
+				baseAdvanced = true
+			}
+			j.stateMu.Unlock()
+		}
 		if isRemoteJobBranch {
 			j.stateMu.Lock()
 			j.state.RemoteOID = targetOID
 			j.stateMu.Unlock()
+			_ = j.saveState()
+		} else if baseAdvanced {
 			_ = j.saveState()
 		}
 	}
@@ -3120,6 +3131,9 @@ func (j *runningJob) openPR(headOID string) error {
 	for {
 		pr, err := j.runner.client.PullRequest(j.ctx, j.job.ID, req)
 		if err == nil {
+			if pr.Number == 0 && pr.URL == "" {
+				return nil
+			}
 			j.stateMu.Lock()
 			changed := j.state.PRURL != pr.URL || j.state.PRNumber != pr.Number
 			j.state.PRURL = pr.URL

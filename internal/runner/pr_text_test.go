@@ -441,3 +441,132 @@ func TestWorkflowPushMessage(t *testing.T) {
 		t.Fatalf("message exceeded 300 runes: %d (%q)", len([]rune(msg)), msg)
 	}
 }
+
+func TestOpenPRSkipsZeroResponseAndFastForwardUpdatesBase(t *testing.T) {
+	t.Run("zero PR response leaves state untouched", func(t *testing.T) {
+		rj, fs := newTestRunningJob(t, "kura_secret_zero_pr")
+		base := fs.srv.Config.Handler
+		fs.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/pull-request") {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(PullRequestResponse{})
+				return
+			}
+			base.ServeHTTP(w, r)
+		})
+		rj.handleEvent(program.Event{
+			Kind: program.Text,
+			Body: "PR-Title: feat: empty\nPR-Body:\nNo commits here.\nEnd-PR",
+			At:   time.UnixMilli(1),
+		})
+		rj.state.CreatedCommits = []string{"deadbeef"}
+		if err := rj.openPR("deadbeef"); err != nil {
+			t.Fatalf("openPR: %v", err)
+		}
+		if rj.state.PRNumber != 0 || rj.state.PRURL != "" || rj.state.LastSentPRTitle != "" || rj.state.LastSentPRBody != "" {
+			t.Fatalf("unexpected PR state after zero response: %+v", rj.state)
+		}
+		if !slices.Equal(rj.state.CreatedCommits, []string{"deadbeef"}) {
+			t.Fatalf("expected CreatedCommits preserved, got %v", rj.state.CreatedCommits)
+		}
+	})
+
+	t.Run("fast-forward without own commits advances BaseOID", func(t *testing.T) {
+		dir := t.TempDir()
+		fs := newFakeServer(t, "kura_runner_ff_base")
+		cloneURL := startLocalGitRemote(t, fs.gitToken, "acme/ffbase")
+		gitCmd := func(work string, args ...string) string {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = work
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		authURL := strings.Replace(cloneURL, "http://", "http://x-access-token:"+fs.gitToken+"@", 1)
+		seed := t.TempDir()
+		gitCmd("", "clone", "--branch", "main", authURL, seed)
+		gitCmd(seed, "config", "user.name", "Author")
+		gitCmd(seed, "config", "user.email", "author@example.test")
+		if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("v1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gitCmd(seed, "add", "base.txt")
+		gitCmd(seed, "commit", "-m", "v1")
+		gitCmd(seed, "push", "origin", "HEAD:refs/heads/kura/kur-1")
+		lower1 := gitCmd(seed, "rev-parse", "HEAD")
+
+		r, err := New(Options{
+			Dir:            dir,
+			Config:         Config{ServerURL: fs.srv.URL, Token: fs.token, Name: "r"},
+			Programs:       map[string]program.Program{program.Codex: &fakeProgram{name: program.Codex}},
+			InitialBackoff: time.Millisecond,
+			MaxBackoff:     time.Millisecond,
+			TextFlushDelay: time.Hour,
+			Sleep:          func(context.Context, time.Duration) error { return nil },
+			Jitter:         func(d time.Duration) time.Duration { return d },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := Job{
+			ID:      "job-ff-base",
+			Attempt: 1,
+			Key:     "k",
+			Issue:   JobIssue{ID: "i2", Key: "KUR-2", Title: "Blocked"},
+			Project: JobProject{ID: "p1", Key: "KUR", Rights: RightsPullRequest},
+			Program: program.Codex,
+			Repo: &JobRepo{
+				Name: "acme/ffbase", CloneURL: cloneURL, DefaultBranch: "main",
+				BaseBranch: "kura/kur-1", Branch: "kura/kur-2",
+			},
+		}
+		rj, err := newRunningJob(r, job, &fakeProgram{name: program.Codex})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			rj.deadlineTimer.Stop()
+			rj.cancel()
+		})
+		if _, err := rj.prepareRepo(); err != nil {
+			t.Fatalf("first prepareRepo: %v", err)
+		}
+		if rj.state.BaseOID != lower1 {
+			t.Fatalf("expected initial BaseOID %s, got %s", lower1, rj.state.BaseOID)
+		}
+
+		// Advance the blocker branch while reusing the same job/worktree with no own commits.
+		if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("v2\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gitCmd(seed, "add", "base.txt")
+		gitCmd(seed, "commit", "-m", "v2")
+		gitCmd(seed, "push", "origin", "HEAD:refs/heads/kura/kur-1")
+		lower2 := gitCmd(seed, "rev-parse", "HEAD")
+
+		if _, err := rj.prepareRepo(); err != nil {
+			t.Fatalf("second prepareRepo: %v", err)
+		}
+		if rj.state.BaseOID != lower2 {
+			t.Fatalf("expected BaseOID to advance to %s on fast-forward, got %s", lower2, rj.state.BaseOID)
+		}
+		if err := rj.pushAndPR(true); err != nil {
+			t.Fatalf("pushAndPR: %v", err)
+		}
+		fs.mu.Lock()
+		prCount := len(fs.prs)
+		fs.mu.Unlock()
+		if prCount != 0 {
+			t.Fatalf("expected no PR request after fast-forward with no own commits, got %d", prCount)
+		}
+		if ls := gitCmd(seed, "ls-remote", "--heads", "origin", "kura/kur-2"); ls != "" {
+			t.Fatalf("expected kura/kur-2 not pushed, got %q", ls)
+		}
+		if !rj.doneWithoutCodeChanges() {
+			t.Fatal("expected doneWithoutCodeChanges() == true")
+		}
+	})
+}

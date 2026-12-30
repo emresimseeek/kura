@@ -1190,6 +1190,14 @@ func (s *Service) notifyUnpushedAfterMergeWith(ctx context.Context, j AgentJob, 
 	return errProjectMoved
 }
 
+func noOwnCommits(ctx context.Context, client *github.Client, repoName, base, head string) bool {
+	cmp, err := client.CompareCommits(ctx, repoName, base, head)
+	if err != nil {
+		return false
+	}
+	return cmp.AheadBy == 0 && cmp.TotalCommits == 0
+}
+
 // RunnerPullRequest opens or finds the open pull request for a job's branch and
 // links it to the issue. The server never merges pull requests.
 func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID string, in RunnerPullRequestInput) (RunnerPullRequestOutput, error) {
@@ -1297,7 +1305,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		return RunnerPullRequestOutput{}, errRunnerStopped
 	}
 
-	tok, err := s.mintScopedJobToken(ctx, ra, jobID, in.Attempt, target, map[string]string{"pull_requests": "write"})
+	tok, err := s.mintScopedJobToken(ctx, ra, jobID, in.Attempt, target, map[string]string{"pull_requests": "write", "contents": "read"})
 	if err != nil {
 		return RunnerPullRequestOutput{}, err
 	}
@@ -1329,6 +1337,9 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 	saveTitleHash := ""
 	saveBodyHash := ""
 	if pr == nil {
+		if noOwnCommits(ctx, client, target.RepoName, createBase, expectedBranch) {
+			return RunnerPullRequestOutput{}, nil
+		}
 		createBody := prBody
 		if hasOpenQ {
 			createBody = waitingBody
@@ -1344,6 +1355,9 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 			// The pull request below may be merged and its branch deleted since the job began.
 			if found, findErr := client.FindOpenPull(ctx, target.RepoName, expectedBranch, createBase); findErr != nil || found == nil {
 				createBase, prBaseBranch, prBaseNumber, prBaseHead = target.DefaultBranch, "", nil, ""
+				if noOwnCommits(ctx, client, target.RepoName, createBase, expectedBranch) {
+					return RunnerPullRequestOutput{}, nil
+				}
 				prBody, waitingBody, createBody = ownBody, waitingText, ownBody
 				if hasOpenQ {
 					createBody = waitingBody

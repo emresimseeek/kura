@@ -367,6 +367,110 @@ func TestPullRequestWhenTheBaseWasMergedAndDeleted(t *testing.T) {
 	})
 }
 
+func TestPullRequestSkippedWithoutOwnCommitsAndDetailedRefusal(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		var postPullCalls int
+		customRefuse := false
+		leakedTok := "ghp_" + "AbCdEf0123456789xyz"
+		wire := fake.Client().Transport
+		e.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pulls") {
+				postPullCalls++
+				if customRefuse {
+					body := `{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"Policy denied with ` + leakedTok + ` at https://private.example.invalid/repo"}]}`
+					return &http.Response{
+						StatusCode: http.StatusUnprocessableEntity,
+						Header:     http.Header{"Content-Type": {"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(body)),
+						Request:    r,
+					}, nil
+				}
+			}
+			return wire.RoundTrip(r)
+		})}
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsStack: ptr(true), AgentsRights: ptr(rightsPullRequest)}))(t)
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		_, repoID, _ := e.connected(app, app.Install(repo), repo)
+
+		is1 := e.issue("Lower", IssueInput{AssigneeID: &f.bot.UserID})
+		rj1 := f.handoffOne("inst-1")
+		repo.Branch(rj1.Repo.Branch, "main")
+		h1 := repo.Commit(rj1.Repo.Branch, "bot", "Lower")
+		pr1 := must(e.RunnerPullRequest(ctx, f.ra, rj1.ID, RunnerPullRequestInput{
+			Attempt: rj1.Attempt, Branch: rj1.Repo.Branch, Head: h1, Title: "Lower", Body: "Done",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rj1.ID, RunnerEndInput{Attempt: rj1.Attempt, Outcome: "done"}))
+		suite := repo.AddCheckSuite(h1, "completed", "success")
+		repo.AddCheckRun(suite, "ci", "completed", "success", "")
+		repo.Build(h1, "SUCCESS")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+
+		checkNoPR := func(title, baseRef string, before func(rj RunnerJob), wantPosts int) {
+			t.Helper()
+			is := e.issue(title, IssueInput{AssigneeID: &f.bot.UserID})
+			e.sql(`INSERT INTO issue_links (id, kind, source_id, target_id, created_at) VALUES (?, 'blocks', ?, ?, ?)`,
+				store.NewID(), is1.ID, is.ID, fake.Now().UnixMilli())
+			e.ok(e.refreshIssueWaitTx(ctx, is.ID))
+			rj := f.handoffOne("inst-1")
+			if rj.Repo.BaseBranch != rj1.Repo.Branch {
+				t.Fatalf("%s: expected base %q, got %q", title, rj1.Repo.Branch, rj.Repo.BaseBranch)
+			}
+			repo.Branch(rj.Repo.Branch, baseRef)
+			if before != nil {
+				before(rj)
+			}
+			postPullCalls = 0
+			pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+				Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: repo.BranchHead(rj.Repo.Branch), Title: title, Body: "Done",
+			}))(t)
+			if pr.Number != 0 || pr.URL != "" || postPullCalls != wantPosts {
+				t.Fatalf("%s: got pr=%+v posts=%d, want zero pr and %d posts", title, pr, postPullCalls, wantPosts)
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+			job := must(e.Job(ctx, e.owner, rj.ID))(t)
+			if job.State != jobDone || job.Detail != emptyDoneDetailText {
+				t.Fatalf("%s: got state=%q detail=%q, want done/%q", title, job.State, job.Detail, emptyDoneDetailText)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_pulls WHERE repo_id = ? AND issue_id = ?`, repoID, is.ID); n != 0 {
+				t.Fatalf("%s: expected no agent_pulls row, got %d", title, n)
+			}
+		}
+
+		// Branch at main (behind the open blocker PR): no PR opened against blocker or main.
+		checkNoPR("Behind blocker", "main", nil, 0)
+		// Branch identical to the open blocker PR: must not fall back and open blocker's commits on main.
+		checkNoPR("Same as blocker", rj1.Repo.Branch, nil, 0)
+		// Blocker merged and deleted while branch stayed at pre-merge main: fallback sees 0 commits ahead of main.
+		checkNoPR("Blocker gone behind main", "main", func(RunnerJob) {
+			repo.Merge(pr1.Number, "squash")
+			repo.DeleteBranch(rj1.Repo.Branch)
+		}, 1)
+
+		// Real refusal on a branch with its own commit still fails and includes scrubbed errors[].
+		isReal := e.issue("Real refusal", IssueInput{AssigneeID: &f.bot.UserID})
+		rjReal := f.handoffOne("inst-1")
+		repo.Branch(rjReal.Repo.Branch, "main")
+		hReal := repo.Commit(rjReal.Repo.Branch, "bot", "Real change")
+		customRefuse = true
+		_, err := e.RunnerPullRequest(ctx, f.ra, rjReal.ID, RunnerPullRequestInput{
+			Attempt: rjReal.Attempt, Branch: rjReal.Repo.Branch, Head: hReal, Title: isReal.Title, Body: "Done",
+		})
+		e.refused(err, "git_refused")
+		if !strings.Contains(err.Error(), "Validation Failed: Policy denied") {
+			t.Fatalf("expected detailed refusal reason, got %q", err.Error())
+		}
+		if strings.Contains(err.Error(), leakedTok) || strings.Contains(err.Error(), "private.example.invalid") {
+			t.Fatalf("refusal leaked secret or address: %q", err.Error())
+		}
+	})
+}
+
 func TestRunnerPullRequestKeepsRecordedBaseAndCrossRepoWait(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

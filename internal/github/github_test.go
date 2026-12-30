@@ -1,6 +1,7 @@
 package github_test
 
 import (
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -451,4 +452,67 @@ func TestMessages(t *testing.T) {
 	}
 	_, err := github.ParseMessage("push", []byte("{"))
 	kind(t, err, github.Refused)
+}
+
+func TestFailureMessageDetailsAndRedaction(t *testing.T) {
+	reqTok := "ghs_" + "requestTokValue12345"
+	otherTok := "ghp_" + "otherTokValue98765"
+	patTok := "github_pat_" + "0123456789abcdef012345"
+	cases := []struct {
+		name string
+		body string
+		want string
+		forb []string
+	}{
+		{
+			name: "object message",
+			body: `{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"No commits between main and feature"}]}`,
+			want: "Validation Failed: No commits between main and feature",
+		},
+		{
+			name: "field and code",
+			body: `{"message":"Validation Failed","errors":[{"resource":"PullRequest","field":"base","code":"invalid"}]}`,
+			want: "Validation Failed: PullRequest.base invalid",
+		},
+		{
+			name: "string array",
+			body: `{"message":"Validation Failed","errors":["branch missing","head empty"]}`,
+			want: "Validation Failed: branch missing; head empty",
+		},
+		{
+			name: "unexpected errors shape keeps message",
+			body: `{"errors":{"nested":true},"message":"Validation Failed"}`,
+			want: "Validation Failed",
+		},
+		{
+			name: "redacts tokens and urls",
+			body: `{"message":"Validation Failed","errors":[{"message":"Bad token ` + reqTok + ` ` + otherTok + ` ` + patTok + ` Bearer abcdef123456 at https://private.example.invalid/repo?k=1 and file:///etc/passwd"}]}`,
+			want: "Validation Failed: Bad token [redacted] [redacted] [redacted] Bearer [redacted] at [url] and [url]",
+			forb: []string{reqTok, otherTok, patTok, "abcdef123456", "private.example.invalid", "/etc/passwd"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			api := github.API{HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) *http.Response {
+				return &http.Response{
+					StatusCode: http.StatusUnprocessableEntity,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+					Request:    r,
+				}
+			})}}
+			_, err := api.Token(reqTok).CreatePull(t.Context(), "nova-works/rocket", github.CreatePullInput{
+				Title: "T", Head: "feat", Base: "main",
+			})
+			kind(t, err, github.Refused)
+			if !strings.HasSuffix(err.Error(), ": "+tc.want) {
+				t.Fatalf("got %q, want suffix %q", err.Error(), ": "+tc.want)
+			}
+			for _, bad := range tc.forb {
+				if strings.Contains(err.Error(), bad) {
+					t.Fatalf("error leaked %q: %q", bad, err.Error())
+				}
+			}
+		})
+	}
 }
