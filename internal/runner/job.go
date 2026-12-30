@@ -302,6 +302,7 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 			NextSeq:     1,
 		}
 	} else {
+		prevAttempt := st.Attempt
 		st.Attempt = job.Attempt
 		if st.IssueID == "" {
 			st.IssueID = job.Issue.ID
@@ -312,9 +313,10 @@ func newRunningJob(r *Runner, job Job, prog program.Program) (*runningJob, error
 		st.WorktreeKey = wtKey
 		if st.Session == "" && job.Session != "" {
 			st.Session = job.Session
-		} else if job.Session == "" && st.Attempt != job.Attempt {
+		} else if job.Session == "" && prevAttempt != job.Attempt {
 			// Server decided to start a fresh session on this new attempt.
 			st.Session = ""
+			st.SessionSynced = ""
 		}
 		if st.NextSeq <= 0 {
 			st.NextSeq = 1
