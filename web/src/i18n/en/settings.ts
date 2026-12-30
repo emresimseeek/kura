@@ -1036,7 +1036,7 @@ export const settings = {
     "Enter a plain number without a thousands separator (for example 1000 or 1.5).",
   "automations.incomparableHint":
     "Any change to {field} runs this automation. Previous values are not compared.",
-  "automations.by": "Changed by",
+  "automations.by": "By",
   "automations.by.any": "Anyone",
   "automations.by.people": "People",
   "automations.by.agents": "Agents",
@@ -1235,7 +1235,7 @@ export const settings = {
   "automations.summary.set.priority": "priority to {value}",
   "automations.summary.set.assignee_id": "assignee to {value}",
   "automations.summary.set.sprint_id": "sprint to {value}",
-  "automations.summary.set.sprint_id_named": "sprint to {value}",
+  "automations.summary.set.sprint_id_named": "move to {value}",
   "automations.summary.set.add_label_ids": "add label {value}",
   "automations.summary.set.remove_label_ids": "remove label {value}",
   "automations.summary.set.due_in_days": {

@@ -27,7 +27,7 @@ the version and system):
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
-tar -xzf kura_2.6.0_linux_amd64.tar.gz
+tar -xzf kura_2.6.1_linux_amd64.tar.gz
 ./kura serve
 ```
 
@@ -35,7 +35,7 @@ To verify `SHA256SUMS.sig` against the Ed25519 public key in
 `internal/update/keys.go` from a clone of the repository:
 
 ```sh
-go run ./internal/update/sign verify --compiled --version 2.6.0 \
+go run ./internal/update/sign verify --compiled --version 2.6.1 \
   --sums SHA256SUMS --sig SHA256SUMS.sig
 ```
 
@@ -44,7 +44,7 @@ Or with `openssl` (building the exact signed message that binds the version to
 before the 32-byte public key hex from `internal/update/keys.go`):
 
 ```sh
-version=2.6.0
+version=2.6.1
 pub_hex=PUBLIC_KEY_HEX_FROM_KEYS_GO
 size=$(wc -c < SHA256SUMS | tr -d ' ')
 {
@@ -620,7 +620,7 @@ volumes), setting `KURA_SECRET_KEY` to your existing key if you set one.
 Back up first, then run `changeover.sh` with the target version:
 
 ```sh
-./changeover.sh 2.6.0
+./changeover.sh 2.6.1
 ```
 
 The script works in this order:
@@ -689,7 +689,7 @@ in `COMPOSE_PROFILES`, the script keeps it up to date.
 Pass `--keep-old` when you want the option to switch back immediately:
 
 ```sh
-./changeover.sh --keep-old 2.6.0
+./changeover.sh --keep-old 2.6.1
 # If something looks wrong while kura-blue is still running:
 ./changeover.sh --rollback
 ```

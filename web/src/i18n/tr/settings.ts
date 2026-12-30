@@ -1017,7 +1017,7 @@ export const settings: Translation<typeof english> = {
     "Binlik ayırıcı olmadan düz bir sayı gir (örneğin 1000 veya 1,5).",
   "automations.incomparableHint":
     "{field} alanındaki her değişiklik bu otomasyonu çalıştırır. Önceki değerler karşılaştırılmaz.",
-  "automations.by": "Değiştiren",
+  "automations.by": "Yapan",
   "automations.by.any": "Herkes",
   "automations.by.people": "Kişiler",
   "automations.by.agents": "Agent'lar",
@@ -1203,7 +1203,7 @@ export const settings: Translation<typeof english> = {
   "automations.summary.fieldNotEmpty": "{field} boş değil",
   "automations.summary.range": "{field} {bound}",
   "automations.summary.today": "bugünün tarihi",
-  "automations.summary.issueKey": "issue key'i",
+  "automations.summary.issueKey": "issue key",
   "automations.summary.issueTitle": "issue başlığı",
   "automations.summary.action.set": "{fields}",
   "automations.summary.action.comment": "yorum ekle",

@@ -1,3 +1,0 @@
-### Changed
-
-- Queue a `before_merge` update merge instead of waking the top agent when an approved pull request is behind the default branch (`agents_follow` not `never`), and wake the lead once the updated head has green checks. Held pull requests are skipped without checking GitHub; `up_to_date`, `follow`, `auto`, refused, exhausted, or stopped rows, `agents_follow = never`, failed comparisons, and unqueueable updates wake the lead directly. Jobless update holds cleared on the same head recover instead of stalling: missing or canceled updates wake the lead once, unchanged `done` results (such as conflicts) schedule the usual retry delay, and clearing removes unwoken rows so reopened or re-enabled pull requests can proceed.
