@@ -563,6 +563,9 @@ func (c *call) repos(ctx context.Context, projectID string) ([]service.ProjectRe
 	}
 	out, err := c.s.ProjectRepos(ctx, c.a, projectID)
 	if err != nil {
+		if _, code, _ := service.StatusOf(err); code == "outside_scope" {
+			return nil, nil
+		}
 		return nil, err
 	}
 	if c.repoList == nil {

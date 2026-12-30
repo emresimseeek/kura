@@ -234,6 +234,9 @@ func (s *Service) ProjectUsage(ctx context.Context, a Actor, projectID string) (
 	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return UsageReport{}, err
 	}
+	if a.outsideConfined() {
+		return UsageReport{}, errOutsideScope
+	}
 	r, err := s.usage(ctx, q, a, []string{projectID})
 	r.Projects = nil
 	return r, err
@@ -244,6 +247,9 @@ func (s *Service) WorkspaceUsage(ctx context.Context, a Actor, workspaceID strin
 	q := s.DB.Q()
 	if _, err := s.membership(ctx, q, a, workspaceID); err != nil {
 		return UsageReport{}, err
+	}
+	if a.outsideConfined() {
+		return UsageReport{}, errOutsideScope
 	}
 	projects, err := s.visibleProjects(ctx, q, a, workspaceID)
 	if err != nil {

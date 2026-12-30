@@ -3124,6 +3124,9 @@ func (s *Service) AgentProposals(ctx context.Context, a Actor, projectID, state 
 	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return nil, err
 	}
+	if a.outsideConfined() {
+		return nil, errOutsideScope
+	}
 	owner := a.UserID
 	if a.Kind == "agent" {
 		var err error
@@ -3407,6 +3410,9 @@ func (s *Service) PlannedWorks(ctx context.Context, a Actor, projectID string) (
 	q := s.DB.Q()
 	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return nil, err
+	}
+	if a.outsideConfined() {
+		return nil, errOutsideScope
 	}
 	out := []PlannedWork{}
 	err := q.Select(ctx, &out, `SELECT `+plannedWorkCols+` FROM planned_work WHERE project_id = ? ORDER BY next_run_at ASC, id ASC`, projectID)
