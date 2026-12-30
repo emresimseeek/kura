@@ -26,6 +26,7 @@ const (
 // Project internet levels from the server contract.
 const (
 	InternetOff  = "off"
+	InternetDocs = "docs"
 	InternetRead = "read"
 	InternetOpen = "open"
 )
