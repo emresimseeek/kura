@@ -887,8 +887,12 @@ export const settings = {
   "automations.exampleMissing": "Missing: {items}",
   "automations.exampleMissingBanner":
     "This example is missing: {items}. Add it or adjust the fields before creating.",
-  "automations.missing.agent": "an agent",
-  "automations.missing.agentAccess": "an agent with write access here",
+  "automations.exampleAgentsOff": "Running agents is turned off in this project.",
+  "automations.exampleAgentsOffBanner":
+    "Running agents is turned off in this project. Turn it on in agent settings before switching this automation on.",
+  "automations.missing.agent": "a runner agent of yours",
+  "automations.missing.agentAccess": "write access here for your runner agent",
+  "automations.missing.agentRunner": "a runner attached to your agent",
   "automations.missing.bugType": "a Bug type",
   "automations.missing.label": "a label",
   "automations.missing.status": "a status",

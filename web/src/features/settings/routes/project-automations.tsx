@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import { toast } from "sonner";
+import { useAccount } from "@/api/account";
 import { useAutomations, useDeleteAutomation, useUpdateAutomation } from "@/api/automations";
 import { ApiError } from "@/api/client";
 import { useLabels } from "@/api/labels";
@@ -51,6 +52,7 @@ const exampleIcons: Record<AutomationExampleId, LucideIcon> = {
 export default function ProjectAutomationsRoute() {
   const project = useProject();
   const workspace = useWorkspace();
+  const account = useAccount();
   const canWrite = canWriteProject(project);
   const locked = !canWrite || project.archived_at !== null;
   const automations = useAutomations(project.id);
@@ -65,7 +67,7 @@ export default function ProjectAutomationsRoute() {
   const [runsOf, setRunsOf] = useState<Automation | null>(null);
   const [removing, setRemoving] = useState<Automation | null>(null);
   const examplesHeadingId = useId();
-  const examples = resolveAutomationExamples({ project, labels, members });
+  const examples = resolveAutomationExamples({ project, labels, members, meId: account.id });
 
   const lookup = useMemo(
     () => ({

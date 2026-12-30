@@ -1,6 +1,7 @@
 import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { Zap } from "lucide-react";
 import { useState } from "react";
+import { useAccount } from "@/api/account";
 import { useAutomation } from "@/api/automations";
 import { ApiError } from "@/api/client";
 import { useLabels } from "@/api/labels";
@@ -89,8 +90,17 @@ function NewAutomation({
 }) {
   const project = useProject();
   const workspace = useWorkspace();
+  const account = useAccount();
   const labelsQuery = useLabels(workspace.id);
   const membersQuery = useMembers(workspace.id);
+  const examplePending =
+    (exampleId === "urgent-bug-agent" && membersQuery.isPending) ||
+    (exampleId === "status-add-label" && labelsQuery.isPending);
+  // Latch once settled so mounting AutomationRulePage cannot cycle back to the skeleton on query errors.
+  const [exampleReady, setExampleReady] = useState(!examplePending);
+  if (!examplePending && !exampleReady) {
+    setExampleReady(true);
+  }
   // Keep the form mounted once opened so losing write access or archiving never drops a draft.
   const [formOpened, setFormOpened] = useState(!readOnly);
   if (!readOnly && !formOpened) {
@@ -98,10 +108,7 @@ function NewAutomation({
   }
 
   if (formOpened) {
-    const waiting =
-      (exampleId === "urgent-bug-agent" && membersQuery.isPending) ||
-      (exampleId === "status-add-label" && labelsQuery.isPending);
-    if (waiting) {
+    if (!exampleReady) {
       return (
         <SettingsPage
           raw
@@ -118,15 +125,11 @@ function NewAutomation({
           project,
           labels: labelsQuery.data,
           members: membersQuery.data,
+          meId: account.id,
         })
       : null;
     return (
-      <AutomationRulePage
-        rule={null}
-        readOnly={readOnly}
-        initialExample={resolved?.draft}
-        exampleMissingBanner={resolved?.missingBanner}
-      />
+      <AutomationRulePage rule={null} readOnly={readOnly} initialExample={resolved ?? undefined} />
     );
   }
 

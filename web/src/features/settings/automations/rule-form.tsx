@@ -95,7 +95,7 @@ import { cn } from "@/lib/utils";
 import { CheckRow, SelectField, SwitchRow } from "../components/form";
 import { SettingsPage } from "../settings-page";
 import { ConflictBanner, ConflictCompareDialog, type ConflictState } from "./conflict";
-import type { AutomationExampleDraft } from "./examples";
+import { activeExampleMissingBanner, type ResolvedAutomationExample } from "./examples";
 import { RunsList } from "./runs-list";
 import {
   type AutomationLookup,
@@ -832,7 +832,7 @@ function validateDraft(state: {
 function draftFromRule(
   rule: Automation | null,
   makeUid: () => string,
-  example?: AutomationExampleDraft,
+  example?: ResolvedAutomationExample["draft"],
 ) {
   const source = rule ?? example ?? null;
   const cond = splitConditions(source?.condition ?? {});
@@ -868,14 +868,12 @@ export function AutomationRulePage({
   readOnly = false,
   initialTab = "edit",
   initialExample,
-  exampleMissingBanner = null,
 }: {
   rule: Automation | null;
   remoteError?: unknown;
   readOnly?: boolean;
   initialTab?: AutomationTab;
-  initialExample?: AutomationExampleDraft;
-  exampleMissingBanner?: string | null;
+  initialExample?: ResolvedAutomationExample;
 }) {
   const project = useProject();
   const workspace = useWorkspace();
@@ -887,10 +885,12 @@ export function AutomationRulePage({
   const remove = useDeleteAutomation(project.id);
   const trial = useTryAutomation(project.id);
 
-  const labels = useLabels(workspace.id).data ?? [];
+  const labelsQuery = useLabels(workspace.id);
+  const membersQuery = useMembers(workspace.id);
+  const labels = labelsQuery.data ?? [];
   const sprints = useSprints(project.id).data ?? [];
   const releases = useReleases(project.id).data ?? [];
-  const members = useMembers(workspace.id).data ?? [];
+  const members = membersQuery.data ?? [];
   const findUser = useFindUser(workspace.id);
 
   const users = useMemo(() => members.map((m) => m.user), [members]);
@@ -919,9 +919,13 @@ export function AutomationRulePage({
   const [localRule, setLocalRule] = useState<Automation | null>(incomingRule);
   const [baseRevision, setBaseRevision] = useState<number | undefined>(incomingRule?.revision);
   const [draftEpoch, setDraftEpoch] = useState(0);
+  // Capture the example snapshot once alongside initialDraftRef so later refetches do not hide warnings still matching the form.
+  const [initialExampleState] = useState<ResolvedAutomationExample | null>(
+    () => initialExample ?? null,
+  );
   const initialDraftRef = useRef<ReturnType<typeof draftFromRule> | null>(null);
   if (initialDraftRef.current === null) {
-    initialDraftRef.current = draftFromRule(incomingRule, makeUid, initialExample);
+    initialDraftRef.current = draftFromRule(incomingRule, makeUid, initialExampleState?.draft);
   }
   const initialDraft = initialDraftRef.current;
 
@@ -943,6 +947,30 @@ export function AutomationRulePage({
     (!localRule || incomingRule.id !== localRule.id || incomingRule.revision >= localRule.revision)
       ? incomingRule
       : localRule;
+
+  const exampleMissingBanner = useMemo(() => {
+    if (rule || !initialExampleState) return null;
+    return activeExampleMissingBanner({
+      initial: initialExampleState,
+      trigger,
+      knownCond,
+      actions: actions.map((entry) => entry.action),
+      project,
+      labels: labelsQuery.data,
+      members: membersQuery.data,
+      meId: account.id,
+    });
+  }, [
+    rule,
+    initialExampleState,
+    trigger,
+    knownCond,
+    actions,
+    project,
+    labelsQuery.data,
+    membersQuery.data,
+    account.id,
+  ]);
 
   const [tab, setTabState] = useState<AutomationTab>(() =>
     initialTab === "runs" && incomingRule ? "runs" : "edit",

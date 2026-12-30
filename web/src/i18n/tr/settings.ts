@@ -881,8 +881,12 @@ export const settings: Translation<typeof english> = {
   "automations.exampleMissing": "Eksik: {items}",
   "automations.exampleMissingBanner":
     "Bu örnekte eksik: {items}. Oluşturmadan önce ekle ya da alanları düzenle.",
-  "automations.missing.agent": "bir agent",
-  "automations.missing.agentAccess": "burada yazma yetkisi olan bir agent",
+  "automations.exampleAgentsOff": "Bu projede agent çalıştırma kapalı.",
+  "automations.exampleAgentsOffBanner":
+    "Bu projede agent çalıştırma kapalı. Otomasyonu açmadan önce Agent ayarlarından etkinleştir.",
+  "automations.missing.agent": "kendi runner agent'ın",
+  "automations.missing.agentAccess": "runner agent'ın için burada yazma yetkisi",
+  "automations.missing.agentRunner": "agent'ına bağlı etkin bir runner",
   "automations.missing.bugType": "Bug türü",
   "automations.missing.label": "bir label",
   "automations.missing.status": "bir durum",
