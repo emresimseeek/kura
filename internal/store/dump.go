@@ -221,6 +221,10 @@ func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) erro
 	in := json.NewDecoder(bufio.NewReaderSize(r, 1<<16))
 	in.UseNumber()
 	return db.Tx(ctx, func(q *Q) error {
+		checkReferences, err := q.deferReferences(ctx)
+		if err != nil {
+			return err
+		}
 		// A server that was started once has left a few rows of its own.
 		for _, t := range slices.Backward(tables) {
 			if err := q.Exec(ctx, "DELETE FROM "+t.name); err != nil {
@@ -264,6 +268,9 @@ func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) erro
 		if err := l.finish(ctx); err != nil {
 			return err
 		}
+		if err := checkReferences(); err != nil {
+			return fmt.Errorf("the dump lacks rows that others refer to: %w", err)
+		}
 		if err := then(q); err != nil {
 			return err
 		}
@@ -283,6 +290,41 @@ func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) erro
 		}
 		return q.Exec(ctx, "ANALYZE "+strings.Join(names, ", "))
 	})
+}
+
+// deferReferences lets the rest of the transaction insert a row before the one it refers to.
+// The order of the tables is not enough: a column that a later migration added can point to
+// a table that is filled later, or to a later row of its own table. The function it returns
+// checks all references and puts the rules of the database back.
+func (q *Q) deferReferences(ctx context.Context) (func() error, error) {
+	if q.Dialect == SQLite {
+		// Ends with the transaction, and the commit checks.
+		return func() error { return nil }, q.Exec(ctx, "PRAGMA defer_foreign_keys = ON")
+	}
+	var strict []struct {
+		Table string `db:"tab"`
+		Name  string `db:"name"`
+	}
+	if err := q.Select(ctx, &strict, `SELECT quote_ident(t.relname) AS tab, quote_ident(c.conname) AS name
+		FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+		WHERE c.contype = 'f' AND NOT c.condeferrable AND c.connamespace = current_schema()::regnamespace
+		ORDER BY 1, 2`); err != nil {
+		return nil, err
+	}
+	alter := func(rule string) error {
+		for _, c := range strict {
+			if err := q.Exec(ctx, "ALTER TABLE "+c.Table+" ALTER CONSTRAINT "+c.Name+" "+rule); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return func() error {
+		if err := q.Exec(ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
+			return err
+		}
+		return alter("NOT DEFERRABLE")
+	}, alter("DEFERRABLE INITIALLY DEFERRED")
 }
 
 func decodeRow(line json.RawMessage) ([]any, error) {

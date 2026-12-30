@@ -75,6 +75,8 @@ func (e *env) fill() {
 	must(e.MovePage(ctx, e.owner, child.ID, MovePageInput{ParentID: &parent.ID}))(t)
 	must(e.UpdatePage(ctx, e.owner, child.ID, PageInput{Body: ptr("## Result\nDone\n"), Note: ptr("Result"), LabelIDs: &[]string{label.ID}}))(t)
 	e.ok(e.LinkPageIssue(ctx, e.owner, parent.ID, first.ID))
+	// Each of the two points to the other, so no order of the rows satisfies both.
+	e.sql("UPDATE pages SET replaced_by = ? WHERE id = ?", child.ID, parent.ID)
 	e.ok(e.DeleteIssue(ctx, e.owner, second.ID, false))
 	other := e.project("Other", "OTHER")
 	must(e.TransferIssue(ctx, e.owner, e.issue("Leaves", IssueInput{}).ID, TransferInput{ProjectID: other.ID}))(t)
@@ -206,6 +208,7 @@ func (e *env) fill() {
 	e.sql(`UPDATE issue_urls SET change_id = ? WHERE issue_id = ?`, change, first.ID)
 	e.sql(`UPDATE issues SET repo_id = ?, created_by_job_id = ? WHERE id = ?`, repo, job, first.ID)
 	e.sql(`UPDATE agent_jobs SET talk_id = ?, repo_id = ? WHERE id = ?`, talk, repo, job)
+	e.sql(`UPDATE questions SET asked_talk = ? WHERE id = ?`, talk, questionRow)
 }
 
 // tables returns the rows of each table, sorted.
