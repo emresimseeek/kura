@@ -235,6 +235,67 @@ func matchWorkflowFilter(runPath, filter string) bool {
 	return false
 }
 
+func (s *Service) loadProjectRepoTarget(ctx context.Context, q *store.Q, p Project, repoName, feature string) (jobGitTarget, error) {
+	var row struct {
+		RepoID         string  `db:"repo_id"`
+		WorkspaceID    string  `db:"workspace_id"`
+		ExternalID     int64   `db:"external_id"`
+		RepoName       string  `db:"repo_name"`
+		DefaultBranch  string  `db:"default_branch"`
+		Branch         *string `db:"branch"`
+		AccountID      *string `db:"account_id"`
+		AccountKind    *string `db:"account_kind"`
+		AccountState   *string `db:"account_state"`
+		InstallationID *int64  `db:"installation_id"`
+		MissingRaw     *string `db:"missing_permissions"`
+		PermissionsURL *string `db:"permissions_url"`
+	}
+	err := q.Get(ctx, &row, `SELECT gr.id AS repo_id, gr.workspace_id, gr.external_id, gr.name AS repo_name,
+		gr.default_branch, gr.branch, gr.account_id,
+		ga.kind AS account_kind, ga.state AS account_state, ga.installation_id,
+		ga.missing_permissions, ga.permissions_url
+		FROM project_repos pr
+		JOIN git_repos gr ON gr.id = pr.repo_id
+		LEFT JOIN git_accounts ga ON ga.id = gr.account_id
+		WHERE pr.project_id = ? AND pr.enabled AND (
+			LOWER(gr.name) = LOWER(?)
+			OR EXISTS (SELECT 1 FROM git_repo_names gn WHERE gn.repo_id = gr.id AND LOWER(gn.name) = LOWER(?))
+		)`, p.ID, repoName, repoName)
+	if store.NotFound(err) {
+		return jobGitTarget{}, fail(http.StatusNotFound, "not_found", "This project does not follow that repository")
+	}
+	if err != nil {
+		return jobGitTarget{}, err
+	}
+	if row.WorkspaceID != p.WorkspaceID {
+		return jobGitTarget{}, errForbidden
+	}
+	if row.AccountID == nil {
+		return jobGitTarget{}, errGitAccount
+	}
+	if deref(row.AccountKind) != "app" {
+		return jobGitTarget{}, fail(http.StatusConflict, "git_no_access", feature+" require a connected GitHub App")
+	}
+	if row.InstallationID == nil {
+		return jobGitTarget{}, fail(http.StatusConflict, "git_sign_in", "The GitHub App is not installed")
+	}
+	if deref(row.AccountState) == "paused" {
+		return jobGitTarget{}, fail(http.StatusConflict, "git_no_access", "The GitHub App installation is suspended")
+	}
+	return jobGitTarget{
+		RepoID:         row.RepoID,
+		ExternalID:     row.ExternalID,
+		RepoName:       row.RepoName,
+		DefaultBranch:  firstNonEmpty(deref(row.Branch), row.DefaultBranch),
+		AccountID:      *row.AccountID,
+		AccountKind:    deref(row.AccountKind),
+		AccountState:   deref(row.AccountState),
+		InstallationID: row.InstallationID,
+		MissingPerms:   fromJSON[[]string](deref(row.MissingRaw)),
+		PermissionsURL: row.PermissionsURL,
+	}, nil
+}
+
 func (s *Service) resolveJobArtifactRepo(ctx context.Context, ra RunnerActor, jobID string, attempt int64, repoName string) (jobGitTarget, error) {
 	var (
 		target  jobGitTarget
@@ -273,63 +334,9 @@ func (s *Service) resolveJobArtifactRepo(ctx context.Context, ra RunnerActor, jo
 				return err
 			}
 		} else {
-			var row struct {
-				RepoID         string  `db:"repo_id"`
-				WorkspaceID    string  `db:"workspace_id"`
-				ExternalID     int64   `db:"external_id"`
-				RepoName       string  `db:"repo_name"`
-				DefaultBranch  string  `db:"default_branch"`
-				Branch         *string `db:"branch"`
-				AccountID      *string `db:"account_id"`
-				AccountKind    *string `db:"account_kind"`
-				AccountState   *string `db:"account_state"`
-				InstallationID *int64  `db:"installation_id"`
-				MissingRaw     *string `db:"missing_permissions"`
-				PermissionsURL *string `db:"permissions_url"`
-			}
-			err = q.Get(ctx, &row, `SELECT gr.id AS repo_id, gr.workspace_id, gr.external_id, gr.name AS repo_name,
-				gr.default_branch, gr.branch, gr.account_id,
-				ga.kind AS account_kind, ga.state AS account_state, ga.installation_id,
-				ga.missing_permissions, ga.permissions_url
-				FROM project_repos pr
-				JOIN git_repos gr ON gr.id = pr.repo_id
-				LEFT JOIN git_accounts ga ON ga.id = gr.account_id
-				WHERE pr.project_id = ? AND pr.enabled AND (
-					LOWER(gr.name) = LOWER(?)
-					OR EXISTS (SELECT 1 FROM git_repo_names gn WHERE gn.repo_id = gr.id AND LOWER(gn.name) = LOWER(?))
-				)`, p.ID, repoName, repoName)
-			if store.NotFound(err) {
-				return fail(http.StatusNotFound, "not_found", "This project does not follow that repository")
-			}
+			target, err = s.loadProjectRepoTarget(ctx, q, p, repoName, "Artifacts")
 			if err != nil {
 				return err
-			}
-			if row.WorkspaceID != p.WorkspaceID {
-				return errForbidden
-			}
-			if row.AccountID == nil {
-				return errGitAccount
-			}
-			if deref(row.AccountKind) != "app" {
-				return fail(http.StatusConflict, "git_no_access", "Artifacts require a connected GitHub App")
-			}
-			if row.InstallationID == nil {
-				return fail(http.StatusConflict, "git_sign_in", "The GitHub App is not installed")
-			}
-			if deref(row.AccountState) == "paused" {
-				return fail(http.StatusConflict, "git_no_access", "The GitHub App installation is suspended")
-			}
-			target = jobGitTarget{
-				RepoID:         row.RepoID,
-				ExternalID:     row.ExternalID,
-				RepoName:       row.RepoName,
-				DefaultBranch:  firstNonEmpty(deref(row.Branch), row.DefaultBranch),
-				AccountID:      *row.AccountID,
-				AccountKind:    deref(row.AccountKind),
-				AccountState:   deref(row.AccountState),
-				InstallationID: row.InstallationID,
-				MissingPerms:   fromJSON[[]string](deref(row.MissingRaw)),
-				PermissionsURL: row.PermissionsURL,
 			}
 		}
 		if target.ExternalID <= 0 {

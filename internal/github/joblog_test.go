@@ -139,4 +139,75 @@ func TestExtractFailureLog_EdgeCases(t *testing.T) {
 			t.Fatalf("invalid huge log output: len=%d", len(got))
 		}
 	})
+
+	t.Run("scrubs token and private key across cuts", func(t *testing.T) {
+		token := "gh" + "s_" + strings.Repeat("Z9y8", 9)
+		signed := "https://blob.example.test/out?sig=supersecretvalue"
+		keyLine := "MIIEowIBAAKCAQEAsecretkeymaterial0123456789ABCDEF"
+		scrub := func(s string) string {
+			s = strings.ReplaceAll(s, token, "[redacted]")
+			if strings.Contains(s, "sig=supersecretvalue") {
+				s = strings.ReplaceAll(s, signed, "[redacted-url]")
+			}
+			return s
+		}
+		// Tail fallback cut lands after secret prefixes.
+		rawTail := "prefix " + token + " mid " + signed + " " + strings.Repeat("end-", 10)
+		gotTail, cut := ExtractFailureLogWithScrub(rawTail, nil, 48, scrub)
+		if !cut {
+			t.Fatalf("expected tail fallback truncated=true, got false")
+		}
+		for _, leaked := range []string{"Z9y8", "supersecretvalue"} {
+			if strings.Contains(gotTail, leaked) {
+				t.Fatalf("tail fallback leaked %q in %q", leaked, gotTail)
+			}
+		}
+
+		// Multi-line private key block whose END line is missing (or cut off).
+		steps := []WorkflowJobStep{
+			{Name: "Deploy", Status: "completed", Conclusion: "failure", Number: 1, StartedAt: "2026-12-25T10:00:00Z", CompletedAt: "2026-12-25T10:00:10Z"},
+		}
+		rawKey := strings.Join([]string{
+			"2026-12-25T10:00:01.000Z starting deploy",
+			"2026-12-25T10:00:02.000Z " + "-----BEGIN RSA " + "PRIVATE KEY-----",
+			"2026-12-25T10:00:02.100Z " + keyLine,
+			"2026-12-25T10:00:02.200Z --- FAIL: TestAfterKeyShouldBeHiddenWithoutEnd",
+		}, "\n")
+		gotKey, _ := ExtractFailureLogWithScrub(rawKey, steps, 1024, scrub)
+		if strings.Contains(gotKey, keyLine) || strings.Contains(gotKey, "BEGIN RSA PRIVATE KEY") {
+			t.Fatalf("private key leaked across missing END line:\n%s", gotKey)
+		}
+		if !strings.Contains(gotKey, "[redacted]") {
+			t.Fatalf("expected [redacted] marker for key block:\n%s", gotKey)
+		}
+	})
+
+	t.Run("reports truncation for long lines and omitted middle lines", func(t *testing.T) {
+		steps := []WorkflowJobStep{
+			{Name: "Test", Status: "completed", Conclusion: "failure", Number: 1, StartedAt: "2026-12-25T10:00:00Z", CompletedAt: "2026-12-25T10:00:30Z"},
+		}
+		// Short complete step is not truncated.
+		short := "2026-12-25T10:00:01.000Z --- FAIL: TestSmall (0.01s)\n2026-12-25T10:00:02.000Z FAIL\n"
+		if _, cut := ExtractFailureLogWithScrub(short, steps, 4096, nil); cut {
+			t.Fatal("complete short step must report truncated=false")
+		}
+		// Long line stops render well below maxBytes-128.
+		longLine := "2026-12-25T10:00:05.000Z " + strings.Repeat("a", 300)
+		rawLong := "2026-12-25T10:00:01.000Z --- FAIL: TestLong (0.01s)\n" + longLine + "\n" + "2026-12-25T10:00:10.000Z end line\n"
+		gotLong, cutLong := ExtractFailureLogWithScrub(rawLong, steps, 320, nil)
+		if !cutLong {
+			t.Fatalf("expected truncated=true when long line dropped (len=%d/320):\n%s", len(gotLong), gotLong)
+		}
+		// Lines omitted between error lines and end of step report truncated=true.
+		var mid strings.Builder
+		mid.WriteString("2026-12-25T10:00:01.000Z --- FAIL: TestMid (0.01s)\n")
+		for i := range 30 {
+			fmt.Fprintf(&mid, "2026-12-25T10:00:10.000Z middle line %02d\n", i)
+		}
+		mid.WriteString("2026-12-25T10:00:25.000Z done\n")
+		_, cutMid := ExtractFailureLogWithScrub(mid.String(), steps, 512, nil)
+		if !cutMid {
+			t.Fatal("expected truncated=true when middle lines omitted")
+		}
+	})
 }
