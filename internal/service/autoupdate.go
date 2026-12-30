@@ -60,7 +60,7 @@ type AutoUpdateStatus struct {
 	QuietTZ           string             `json:"quiet_tz"`
 	Paused            bool               `json:"paused"`
 	LastNextAt        *int64             `json:"last_next_at"`
-	LastAction        string             `json:"last_action"`
+	LastAction        string             `json:"last_action" enum:",nothing,wait,install,installing,watching,bad_signature"`
 	LastReason        string             `json:"last_reason"`
 	LastCandidate     string             `json:"last_candidate"`
 	WaitUntil         *int64             `json:"wait_until"`
@@ -93,6 +93,11 @@ type autoUpdateFailure struct {
 // autoUpdateState is persisted as JSON in settings under autoUpdateStateKey.
 type autoUpdateState struct {
 	LastNextAt        int64                        `json:"last_next_at,omitempty"`
+	LastDecisionAt    int64                        `json:"last_decision_at,omitempty"`
+	LastCheckedAt     int64                        `json:"last_checked_at,omitempty"`
+	CheckedNewest     string                       `json:"checked_newest,omitempty"`
+	CheckedReleasedAt int64                        `json:"checked_released_at,omitempty"`
+	CheckedSecurity   string                       `json:"checked_security,omitempty"`
 	LastAction        string                       `json:"last_action,omitempty"`
 	LastReason        string                       `json:"last_reason,omitempty"`
 	LastCandidate     string                       `json:"last_candidate,omitempty"`
@@ -489,6 +494,7 @@ func (s *Service) AutoUpdateNext(ctx context.Context, now time.Time, layout stri
 		}
 		if err := s.updateAutoUpdateState(ctx, func(_ *store.Q, cur *autoUpdateState) error {
 			cur.LastNextAt = now.UnixMilli()
+			cur.LastDecisionAt = now.UnixMilli()
 			cur.LastAction = dec.Action
 			cur.LastReason = dec.Reason
 			cur.LastCandidate = ""
@@ -502,7 +508,12 @@ func (s *Service) AutoUpdateNext(ctx context.Context, now time.Time, layout stri
 
 	var releases []github.Release
 	newETag := st.ETag
-	fetched, etag, fetchErr := s.github().PublicReleases(ctx, home, st.ETag)
+	sendETag := st.ETag
+	// Force one full fetch after upgrading from a state without release check summary fields.
+	if st.LastCheckedAt == 0 {
+		sendETag = ""
+	}
+	fetched, etag, fetchErr := s.github().PublicReleases(ctx, home, sendETag)
 	switch {
 	case ctx.Err() != nil:
 		return AutoUpdateDecision{}, ctx.Err()
@@ -552,22 +563,10 @@ func (s *Service) AutoUpdateNext(ctx context.Context, now time.Time, layout stri
 	}
 
 	cached := st.CachedReleases
+	var rSeen versionSeen
 	if fetchErr == nil {
-		cached = nil
-		for _, r := range releases {
-			if r.Draft || r.Prerelease {
-				continue
-			}
-			name, tagged := strings.CutPrefix(r.Tag, "v")
-			if !tagged || !isVersionTag(name) {
-				continue
-			}
-			v, ok := parseVersion(name)
-			if !ok || len(v.pre) > 0 {
-				continue
-			}
-			cached = append(cached, releaseBrief{Tag: r.Tag, PublishedAt: r.PublishedAt.UnixMilli()})
-		}
+		rSeen.readReleases(releases)
+		cached = rSeen.Candidates
 	}
 
 	var badSigNow bool
@@ -575,6 +574,15 @@ func (s *Service) AutoUpdateNext(ctx context.Context, now time.Time, layout stri
 		badSigNow = false
 		prevCandidate := cur.LastCandidate
 		cur.LastNextAt = now.UnixMilli()
+		cur.LastDecisionAt = now.UnixMilli()
+		if fetchErr == nil {
+			cur.LastCheckedAt = now.UnixMilli()
+			cur.CheckedNewest = rSeen.Newest
+			cur.CheckedReleasedAt = rSeen.ReleasedAt
+			cur.CheckedSecurity = rSeen.Security
+		} else if github.KindOf(fetchErr) == github.NotChanged && cur.LastCheckedAt > 0 {
+			cur.LastCheckedAt = now.UnixMilli()
+		}
 		cur.ETag = newETag
 		cur.CachedReleases = cached
 		cur.LastAction = dec.Action
@@ -914,6 +922,85 @@ func (s *Service) WatchAutoUpdate(ctx context.Context, now time.Time) error {
 	})
 }
 
+// resolveAutoUpdateStatus derives the visible auto-update state from the stored
+// state, the running version, and the newest report. started and installed
+// apply at or after LastNextAt; rolled-back and failed hold until a check
+// stores a decision (LastDecisionAt).
+func resolveAutoUpdateStatus(st autoUpdateState, rawVersion string, nowMilli int64) (action, reason, candidate string, waitUntil *int64) {
+	action, reason, candidate = st.LastAction, st.LastReason, st.LastCandidate
+	if st.WaitUntil > 0 {
+		v := st.WaitUntil
+		waitUntil = &v
+	}
+	running, hasRunning := runningReleaseVersion(rawVersion)
+	decisionAt := st.LastDecisionAt
+	if decisionAt == 0 {
+		decisionAt = st.LastNextAt
+	}
+
+	if len(st.Reports) > 0 {
+		rep := st.Reports[0]
+		repVer, hasRepVer := runningReleaseVersion(rep.Version)
+		switch rep.State {
+		case "started":
+			if rep.At >= st.LastNextAt && hasRunning && hasRepVer {
+				if cmp := running.Compare(repVer); cmp < 0 {
+					return "installing", "", repVer.String(), nil
+				} else if cmp == 0 {
+					return "watching", "", repVer.String(), nil
+				}
+			}
+		case "installed":
+			if rep.At >= st.LastNextAt {
+				cand, hasCand := runningReleaseVersion(candidate)
+				if candidate == "" || (hasCand && hasRepVer && cand.Compare(repVer) <= 0) {
+					return "nothing", "up_to_date", "", nil
+				}
+			}
+		case "rolled-back":
+			if rep.At >= decisionAt && hasRepVer && (!hasRunning || running.Compare(repVer) < 0) {
+				return "wait", "rolled_back", repVer.String(), nil
+			}
+		case "failed":
+			if rep.At >= decisionAt && hasRepVer {
+				var until *int64
+				if f, ok := st.Failures[repVer.String()]; ok && f.Count > 0 {
+					if retryAt, permanent := failureRetryAt(f); !permanent && nowMilli < retryAt {
+						until = &retryAt
+					}
+				}
+				return "wait", "failed_before", repVer.String(), until
+			}
+		}
+	}
+
+	if candidate != "" && hasRunning {
+		if cand, ok := runningReleaseVersion(candidate); ok && running.Compare(cand) >= 0 {
+			return "nothing", "up_to_date", "", nil
+		}
+	}
+	if action == "install" {
+		cand, ok := runningReleaseVersion(candidate)
+		if !hasRunning || !ok || running.Compare(cand) >= 0 {
+			return "nothing", "up_to_date", "", nil
+		}
+		candStr := cand.String()
+		if st.InstallNowVersion != candStr {
+			if slices.Contains(st.RolledBack, candStr) {
+				return "wait", "rolled_back", candStr, nil
+			}
+			if f, hasFail := st.Failures[candStr]; hasFail && f.Count > 0 {
+				if retryAt, permanent := failureRetryAt(f); permanent {
+					return "wait", "failed_before", candStr, nil
+				} else if nowMilli < retryAt {
+					return "wait", "failed_before", candStr, &retryAt
+				}
+			}
+		}
+	}
+	return action, reason, candidate, waitUntil
+}
+
 func (s *Service) autoUpdateStatus(ctx context.Context, q *store.Q) (AutoUpdateStatus, error) {
 	set, err := s.settings(ctx, q)
 	if err != nil {
@@ -924,6 +1011,7 @@ func (s *Service) autoUpdateStatus(ctx context.Context, q *store.Q) (AutoUpdateS
 		return AutoUpdateStatus{}, err
 	}
 	st := fromJSON[autoUpdateState](raw)
+	action, reason, candidate, waitUntil := resolveAutoUpdateStatus(st, s.Version, s.clock().UnixMilli())
 	out := AutoUpdateStatus{
 		Mode:              set.AutoUpdateMode,
 		WaitHours:         set.AutoUpdateWaitHours,
@@ -931,9 +1019,10 @@ func (s *Service) autoUpdateStatus(ctx context.Context, q *store.Q) (AutoUpdateS
 		QuietEnd:          set.AutoUpdateQuietEnd,
 		QuietTZ:           set.AutoUpdateQuietTZ,
 		Paused:            set.AutoUpdatePaused,
-		LastAction:        st.LastAction,
-		LastReason:        st.LastReason,
-		LastCandidate:     st.LastCandidate,
+		LastAction:        action,
+		LastReason:        reason,
+		LastCandidate:     candidate,
+		WaitUntil:         waitUntil,
 		ApprovedVersion:   st.ApprovedVersion,
 		InstallNowVersion: st.InstallNowVersion,
 		Reports:           orEmpty(st.Reports),
@@ -941,10 +1030,6 @@ func (s *Service) autoUpdateStatus(ctx context.Context, q *store.Q) (AutoUpdateS
 	if st.LastNextAt > 0 {
 		v := st.LastNextAt
 		out.LastNextAt = &v
-	}
-	if st.WaitUntil > 0 {
-		v := st.WaitUntil
-		out.WaitUntil = &v
 	}
 	if st.BadSigAt > 0 {
 		out.BadSignature = &AutoUpdateBadSig{Version: st.BadSigTold, Error: st.BadSigError, At: st.BadSigAt}
