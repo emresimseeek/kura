@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -28,13 +29,7 @@ func Main(m *testing.M) int {
 	if time.Local, err = time.LoadLocation(Zone); err != nil {
 		panic(err)
 	}
-	defer func() {
-		if template.name != "" {
-			if err := onServer(context.Background(), dropDatabase(template.name)); err != nil {
-				fmt.Fprintln(os.Stderr, "drop the template:", err)
-			}
-		}
-	}()
+	defer cleanupPostgres()
 	return m.Run()
 }
 
@@ -61,7 +56,7 @@ func Each(t *testing.T, fn func(t *testing.T, db *store.DB)) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				fn(t, postgres(t, name))
+				fn(t, checkoutPostgres(t, name))
 				return
 			}
 			raw, err := migratedFile()
@@ -199,12 +194,269 @@ func addressOf(name string) (string, error) {
 	return u.String(), nil
 }
 
-// onServer runs a statement outside of the databases of the tests.
-func onServer(ctx context.Context, statement string) error {
-	db, err := store.Open(ctx, serverAddress(), "")
-	if err != nil {
-		return err
+// pgEntry is a reusable migrated PostgreSQL database with a warm connection pool.
+type pgEntry struct {
+	name      string
+	db        *store.DB
+	schemaMD5 string
+}
+
+type pgState struct {
+	SchemaMD5  string `db:"schema_md5"`
+	HasTemp    bool   `db:"has_temp"`
+	HasLock    bool   `db:"has_lock"`
+	OtherConns int    `db:"other_conns"`
+}
+
+// schemaCheckSQL fingerprints the schema, schema_migrations, temp relations,
+// advisory locks, and other client backends in a single round-trip.
+const schemaCheckSQL = `SELECT
+	md5(
+		COALESCE((
+			SELECT string_agg(nspname::text, ',' ORDER BY nspname)
+			FROM pg_catalog.pg_namespace
+			WHERE nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%'
+		), '')
+		|| '|' ||
+		COALESCE((
+			SELECT string_agg(oid::text || ':' || relname::text || ':' || relkind::text || ':' || relnatts::text || ':' || relpersistence::text || ':' || relhasrules::text || ':' || relhastriggers::text || ':' || relrowsecurity::text, ',' ORDER BY oid)
+			FROM pg_catalog.pg_class
+			WHERE relnamespace = current_schema()::regnamespace
+		), '')
+		|| '|' ||
+		COALESCE((
+			SELECT string_agg(a.attrelid::text || ':' || a.attnum::text || ':' || a.attname::text || ':' || a.atttypid::text || ':' || a.attlen::text || ':' || a.attnotnull::text || ':' || a.atthasdef::text || ':' || a.attidentity::text || ':' || a.attgenerated::text || ':' || a.attisdropped::text, ',' ORDER BY a.attrelid, a.attnum)
+			FROM pg_catalog.pg_attribute a
+			JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+			WHERE c.relnamespace = current_schema()::regnamespace AND a.attnum > 0
+		), '')
+		|| '|' ||
+		COALESCE((
+			SELECT string_agg(oid::text || ':' || conrelid::text || ':' || conname::text || ':' || contype::text || ':' || convalidated::text, ',' ORDER BY oid)
+			FROM pg_catalog.pg_constraint
+			WHERE connamespace = current_schema()::regnamespace
+		), '')
+		|| '|' ||
+		COALESCE((
+			SELECT string_agg(i.indexrelid::text || ':' || i.indrelid::text || ':' || i.indisunique::text || ':' || i.indisprimary::text || ':' || i.indisvalid::text || ':' || i.indkey::text || ':' || COALESCE(pg_get_expr(i.indpred, i.indrelid), '') || ':' || COALESCE(pg_get_expr(i.indexprs, i.indrelid), ''), ',' ORDER BY i.indexrelid)
+			FROM pg_catalog.pg_index i
+			JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
+			WHERE c.relnamespace = current_schema()::regnamespace
+		), '')
+		|| '|' ||
+		COALESCE((
+			SELECT string_agg(t.oid::text || ':' || t.tgrelid::text || ':' || t.tgname::text || ':' || t.tgenabled::text, ',' ORDER BY t.oid)
+			FROM pg_catalog.pg_trigger t
+			JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+			WHERE c.relnamespace = current_schema()::regnamespace AND NOT t.tgisinternal
+		), '')
+		|| '|' ||
+		COALESCE((
+			SELECT COUNT(*)::text || ':' || COALESCE(string_agg(version::text, ',' ORDER BY version), '')
+			FROM schema_migrations
+		), '')
+	) AS schema_md5,
+	EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relpersistence = 't') AS has_temp,
+	EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())) AS has_lock,
+	(SELECT COUNT(*) FROM pg_catalog.pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend') AS other_conns`
+
+// resetTablesSQL truncates only tables that contain rows in a single constant
+// statement so pgx's statement cache is not polluted with per-test table subsets.
+const resetTablesSQL = `DO $$
+DECLARE
+	tbl text;
+	dirty text[] := ARRAY[]::text[];
+	has_row boolean;
+BEGIN
+	FOR tbl IN
+		SELECT tablename::text
+		FROM pg_catalog.pg_tables
+		WHERE schemaname = current_schema() AND tablename <> 'schema_migrations'
+		ORDER BY tablename
+	LOOP
+		EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I)', tbl) INTO has_row;
+		IF has_row THEN
+			dirty := array_append(dirty, tbl);
+		END IF;
+	END LOOP;
+	IF array_length(dirty, 1) > 0 THEN
+		EXECUTE 'TRUNCATE TABLE ' || (SELECT string_agg(quote_ident(t), ', ') FROM unnest(dirty) AS t) || ' CASCADE';
+	END IF;
+END $$`
+
+var (
+	admin struct {
+		mu   sync.Mutex
+		addr string
+		db   *store.DB
 	}
-	defer db.Close()
-	return db.Q().Exec(ctx, statement)
+	pgPool struct {
+		mu    sync.Mutex
+		addr  string
+		idle  []*pgEntry
+		total int
+	}
+)
+
+// pgPoolLimit caps reusable databases so pooled bursts stay comfortably below
+// PostgreSQL's default max_connections of 100 (pgMaxOpenConns is 10).
+func pgPoolLimit() int {
+	return min(max(runtime.GOMAXPROCS(0), 2), 6)
+}
+
+func checkoutPostgres(t *testing.T, from string) *store.DB {
+	t.Helper()
+	addr := serverAddress()
+	pgPool.mu.Lock()
+	if pgPool.addr != "" && pgPool.addr != addr {
+		pgPool.mu.Unlock()
+		return postgres(t, from)
+	}
+	if pgPool.addr == "" {
+		pgPool.addr = addr
+	}
+	if n := len(pgPool.idle); n > 0 {
+		entry := pgPool.idle[n-1]
+		pgPool.idle = pgPool.idle[:n-1]
+		pgPool.mu.Unlock()
+		t.Cleanup(func() { releasePostgres(t, entry) })
+		return entry.db
+	}
+	if pgPool.total >= pgPoolLimit() {
+		pgPool.mu.Unlock()
+		return postgres(t, from)
+	}
+	pgPool.total++
+	pgPool.mu.Unlock()
+
+	name := newName()
+	if err := onServer(t.Context(), "CREATE DATABASE "+name+" TEMPLATE "+from); err != nil {
+		pgPool.mu.Lock()
+		pgPool.total--
+		pgPool.mu.Unlock()
+		t.Fatal(err)
+	}
+	address, err := addressOf(name)
+	if err != nil {
+		discardRawPostgres(t, name, nil)
+		t.Fatal(err)
+	}
+	db, err := store.Open(t.Context(), address, "")
+	if err != nil {
+		discardRawPostgres(t, name, nil)
+		t.Fatal(err)
+	}
+	entry, err := inspectPostgres(t.Context(), name, db)
+	if err != nil {
+		discardRawPostgres(t, name, db)
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { releasePostgres(t, entry) })
+	return entry.db
+}
+
+func inspectPostgres(ctx context.Context, name string, db *store.DB) (*pgEntry, error) {
+	var st pgState
+	if err := db.Q().Get(ctx, &st, schemaCheckSQL); err != nil {
+		return nil, err
+	}
+	return &pgEntry{name: name, db: db, schemaMD5: st.SchemaMD5}, nil
+}
+
+func releasePostgres(t *testing.T, entry *pgEntry) {
+	if t.Failed() || entry.db.Stats().InUse > 0 || !resetPostgres(context.Background(), entry) {
+		discardRawPostgres(t, entry.name, entry.db)
+		return
+	}
+	pgPool.mu.Lock()
+	pgPool.idle = append(pgPool.idle, entry)
+	pgPool.mu.Unlock()
+}
+
+func resetPostgres(ctx context.Context, entry *pgEntry) bool {
+	var st pgState
+	if err := entry.db.Q().Get(ctx, &st, schemaCheckSQL); err != nil {
+		return false
+	}
+	after := entry.db.Stats()
+	if after.InUse > 0 || st.SchemaMD5 != entry.schemaMD5 || st.HasTemp || st.HasLock || st.OtherConns > max(after.OpenConnections-1, 0) {
+		return false
+	}
+	if err := entry.db.Q().Exec(ctx, resetTablesSQL); err != nil {
+		return false
+	}
+	if entry.db.Stats().InUse > 0 {
+		return false
+	}
+	entry.db.ResetSearchWords()
+	return true
+}
+
+func discardRawPostgres(t *testing.T, name string, db *store.DB) {
+	if db != nil {
+		db.Close()
+	}
+	err := onServer(context.Background(), dropDatabase(name))
+	pgPool.mu.Lock()
+	pgPool.total--
+	pgPool.mu.Unlock()
+	if err != nil {
+		t.Error(err)
+	}
+}
+
+func cleanupPostgres() {
+	pgPool.mu.Lock()
+	idle := pgPool.idle
+	pgPool.idle = nil
+	pgPool.total -= len(idle)
+	pgPool.addr = ""
+	pgPool.mu.Unlock()
+
+	for _, entry := range idle {
+		entry.db.Close()
+		if err := onServer(context.Background(), dropDatabase(entry.name)); err != nil {
+			fmt.Fprintln(os.Stderr, "drop test database:", err)
+		}
+	}
+	if template.name != "" {
+		if err := onServer(context.Background(), dropDatabase(template.name)); err != nil {
+			fmt.Fprintln(os.Stderr, "drop the template:", err)
+		}
+	}
+	admin.mu.Lock()
+	if admin.db != nil {
+		admin.db.Close()
+		admin.db = nil
+		admin.addr = ""
+	}
+	admin.mu.Unlock()
+}
+
+// onServer runs a statement outside of the databases of the tests, reusing a
+// single admin connection pool so CREATE/DROP DATABASE do not reopen one each time.
+func onServer(ctx context.Context, statement string) error {
+	addr := serverAddress()
+	admin.mu.Lock()
+	if admin.addr != "" && admin.addr != addr {
+		admin.mu.Unlock()
+		db, err := store.Open(ctx, addr, "")
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		return db.Q().Exec(ctx, statement)
+	}
+	if admin.db == nil {
+		db, err := store.Open(ctx, addr, "")
+		if err != nil {
+			admin.mu.Unlock()
+			return err
+		}
+		admin.db = db
+		admin.addr = addr
+	}
+	err := admin.db.Q().Exec(ctx, statement)
+	admin.mu.Unlock()
+	return err
 }
