@@ -1195,8 +1195,45 @@ func TestClassifyRunnerGitActionDetail(t *testing.T) {
 		{"invalid response from git-actions", "invalid response from /git-actions/act-" + leak + "/git: invalid character 'x' " + leak, "invalid response from server"},
 		{"invalid response other path", "invalid response from /jobs/" + leak + "/git: oops", ""},
 		{"server request timed out", `Post "https://` + leak + `/api/v1/runner/git-actions/1/git": context deadline exceeded`, "server request timed out"},
+		{"server request timed out client timeout", `Post "https://` + leak + `/api/v1/runner/git-actions/1/git": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`, "server request timed out"},
 		{"server request canceled", `Post "http://127.0.0.1:8080/api/v1/runner/git-actions/` + leak + `/git": context canceled`, "server request canceled"},
-		{"server request other error", `Post "https://` + leak + `/api/v1/runner/git-actions/1/git": connection refused`, ""},
+		{"server request connection refused", `Post "https://` + leak + `/api/v1/runner/git-actions/1/git": dial tcp 192.0.2.10:443: connect: connection refused`, "server request failed"},
+		{"server request connection reset", `Post "https://` + leak + `/api/v1/runner/git-actions/1/git": read tcp 10.0.0.5:43210->192.0.2.10:443: read: connection reset by peer`, "server request failed"},
+		{"server request eof", `Post "https://` + leak + `/api/v1/runner/git-actions/1/git": EOF`, "server request failed"},
+		{"server request dns failure", `Post "https://` + leak + `/api/v1/runner/git-actions/1/git": dial tcp: lookup example.invalid: no such host`, "server request failed"},
+		{"server request tls failure", `Post "https://` + leak + `/api/v1/runner/git-actions/1/git": tls: failed to verify certificate: ` + leak, "server request failed"},
+		{"server request malformed without separator", `Post "https://` + leak + `/api/v1/runner/git-actions/1/git"`, ""},
+		{"server request non-http scheme", `Post "httpd://` + leak + `/api/v1/runner/git-actions/1/git": connection refused`, ""},
+		{"server body read timed out", "context deadline exceeded", "server request timed out"},
+		{"server body read client timeout", "context deadline exceeded (Client.Timeout or context cancellation while reading body)", "server request timed out"},
+		{"server body read canceled", "context canceled", "server request canceled"},
+		{"server body read unexpected eof", "unexpected EOF", "server response truncated"},
+		{"server body read tcp reset", "read tcp 10.0.0.5:43210->192.0.2.10:443: read: connection reset by peer", "server response read failed"},
+		{"server body read tcp4 reset", "read tcp4 10.0.0.5:43210->192.0.2.10:443: connection reset by peer", "server response read failed"},
+		{"server body read tcp6 timeout", "read tcp6 [2001:db8::1]:43210->[2001:db8::2]:443: i/o timeout", "server request timed out"},
+		{"server body read tcp without separator", "read tcp " + leak, ""},
+
+		{"fs no space left", "mkdir /data/" + leak + "/sync/fetch-1: no space left on device", "no space left on device"},
+		{"fs disk quota exceeded", "write /data/" + leak + "/repos/app.git/.tmp-1: disk quota exceeded", "disk quota exceeded"},
+		{"fs permission denied", "openat /data/" + leak + "/repos/app.git/config: permission denied", "permission denied"},
+		{"fs read-only file system", "mkdir /data/" + leak + "/repos/org: read-only file system", "read-only file system"},
+		{"fs too many open files", "lstat /data/" + leak + "/repos/app.git: too many open files", "too many open files"},
+		{"fs too many open files in system", "open /data/" + leak + "/repos/app.git: too many open files in system", "too many open files in system"},
+		{"fs input/output error", "sync /data/" + leak + "/repos/app.git/.tmp-1: input/output error", "input/output error"},
+		{"fs operation not permitted", "chmod /data/" + leak + "/sync/fetch-1: operation not permitted", "operation not permitted"},
+		{"fs directory not empty", "rename /data/" + leak + "/sync/fetch-1 /data/" + leak + "/repos/app.git: directory not empty", "directory not empty"},
+		{"fs cross-device link", "rename /data/" + leak + "/sync/fetch-1 /data/" + leak + "/repos/app.git: invalid cross-device link", "invalid cross-device link"},
+		{"fs file exists", "openat /data/" + leak + "/repos/app.git/.tmp-1: file exists", "file exists"},
+		{"fs no such file", "open /data/" + leak + "/repos/app.git: no such file or directory", "no such file or directory"},
+		{"fs not a directory", "lstat /data/" + leak + "/repos/app.git/config: not a directory", "not a directory"},
+		{"fs is a directory", "openat /data/" + leak + "/repos/app.git/config: is a directory", "is a directory"},
+		{"fs file name too long", "mkdir /data/" + leak + "/repos/app.git: file name too long", "file name too long"},
+		{"fs bare error", "no space left on device", "no space left on device"},
+		{"fs suffix with trailing text", "mkdir /data/" + leak + "/sync/fetch-1: no space left on device extra", ""},
+		{"fs suffix without colon", "unexpected failure no space left on device", ""},
+		{"fs git prefix takes precedence", "git fetch: exit status 128: /data/" + leak + ": permission denied", "git fetch failed"},
+		{"fs repo prefix takes precedence", "remote unreachable: mkdir /data/" + leak + ": read-only file system", "remote unreachable"},
+		{"fs server request takes precedence", `Post "https://` + leak + `/api/v1/runner/git-actions/1/git": permission denied`, "server request failed"},
 
 		{"unknown free text", "unexpected failure " + leak, ""},
 		{"empty", "   ", ""},
@@ -1207,7 +1244,7 @@ func TestClassifyRunnerGitActionDetail(t *testing.T) {
 			if got != tc.want {
 				t.Fatalf("classifyRunnerGitActionDetail(%q) = %q, want %q", tc.raw, got, tc.want)
 			}
-			for _, bad := range []string{leak, "refs/heads/", "bad object", "invalid character", "127.0.0.1"} {
+			for _, bad := range []string{leak, "refs/heads/", "bad object", "invalid character", "127.0.0.1", "10.0.0.5", "192.0.2.10", "2001:db8::", "example.invalid", "/data/", "fetch-1", "app.git"} {
 				if strings.Contains(got, bad) {
 					t.Errorf("classifyRunnerGitActionDetail(%q) leaked %q in %q", tc.raw, bad, got)
 				}

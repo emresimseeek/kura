@@ -1093,6 +1093,74 @@ func classifyRunnerProxyAnswer(low string) (string, bool) {
 	return "something in front of Kura answered " + strconv.FormatInt(status, 10), true
 }
 
+func cutHTTPPostPrefix(low string) (string, bool) {
+	if rest, ok := strings.CutPrefix(low, `post "http://`); ok {
+		return rest, true
+	}
+	return strings.CutPrefix(low, `post "https://`)
+}
+
+func classifyRunnerGitActionRequestError(low string) (string, bool) {
+	if rest, ok := cutHTTPPostPrefix(low); ok {
+		_, tail, hasSep := strings.Cut(rest, `": `)
+		if !hasSep {
+			return "", false
+		}
+		if tail == "context deadline exceeded" || strings.HasPrefix(tail, "context deadline exceeded (") {
+			return "server request timed out", true
+		}
+		if tail == "context canceled" {
+			return "server request canceled", true
+		}
+		return "server request failed", true
+	}
+	if low == "context deadline exceeded" || strings.HasPrefix(low, "context deadline exceeded (") {
+		return "server request timed out", true
+	}
+	if low == "context canceled" {
+		return "server request canceled", true
+	}
+	if low == "unexpected eof" {
+		return "server response truncated", true
+	}
+	if strings.HasPrefix(low, "read tcp ") || strings.HasPrefix(low, "read tcp4 ") || strings.HasPrefix(low, "read tcp6 ") {
+		if _, _, ok := strings.Cut(low, ": "); ok {
+			if strings.HasSuffix(low, ": i/o timeout") {
+				return "server request timed out", true
+			}
+			return "server response read failed", true
+		}
+	}
+	return "", false
+}
+
+var runnerGitActionFSSuffixes = []string{
+	"no space left on device",
+	"disk quota exceeded",
+	"permission denied",
+	"read-only file system",
+	"too many open files",
+	"too many open files in system",
+	"input/output error",
+	"operation not permitted",
+	"directory not empty",
+	"invalid cross-device link",
+	"file exists",
+	"no such file or directory",
+	"not a directory",
+	"is a directory",
+	"file name too long",
+}
+
+func classifyRunnerGitActionFSError(low string) (string, bool) {
+	for _, suffix := range runnerGitActionFSSuffixes {
+		if low == suffix || strings.HasSuffix(low, ": "+suffix) {
+			return suffix, true
+		}
+	}
+	return "", false
+}
+
 func classifyRunnerGitActionDetail(raw string) string {
 	low := strings.ToLower(strings.TrimSpace(raw))
 	if low == "" {
@@ -1124,13 +1192,11 @@ func classifyRunnerGitActionDetail(raw string) string {
 			return "invalid response from server"
 		}
 	}
-	if strings.HasPrefix(low, `post "http`) {
-		switch {
-		case strings.HasSuffix(low, `": context deadline exceeded`):
-			return "server request timed out"
-		case strings.HasSuffix(low, `": context canceled`):
-			return "server request canceled"
-		}
+	if cls, ok := classifyRunnerGitActionRequestError(low); ok {
+		return cls
+	}
+	if cls, ok := classifyRunnerGitActionFSError(low); ok {
+		return cls
 	}
 	return ""
 }
