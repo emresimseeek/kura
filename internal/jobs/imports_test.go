@@ -26,6 +26,9 @@ func (s *scriptedImportSource) RunTurn(ctx context.Context, turn *service.Import
 func TestImportsLoopRunsWaitsStopsAndResumes(t *testing.T) {
 	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
 		t.Run(string(d), func(t *testing.T) {
+			if d == store.Postgres {
+				t.Skip("synctest cannot wrap network database sockets")
+			}
 			synctest.Test(t, func(t *testing.T) {
 				ctx := t.Context()
 				w := &world{t: t, year: 2028, log: &bytes.Buffer{}}
