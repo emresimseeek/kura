@@ -32,7 +32,10 @@ function Feed({ feed }: { feed: CalendarFeed }) {
   const create = useCreateCalendarFeed();
   const remove = useDeleteCalendarFeed();
   const [projectId, setProjectId] = useState(feed.project_id ?? "");
-  const [asking, setAsking] = useState<"replace" | "delete" | null>(null);
+  const [dialog, setDialog] = useState<{ open: boolean; kind: "replace" | "delete" }>({
+    open: false,
+    kind: "delete",
+  });
   const make = () => create.mutateAsync(projectId || undefined);
 
   return (
@@ -56,7 +59,9 @@ function Feed({ feed }: { feed: CalendarFeed }) {
         <Button
           pending={create.isPending}
           onClick={() =>
-            feed.active ? setAsking("replace") : create.mutate(projectId || undefined)
+            feed.active
+              ? setDialog({ open: true, kind: "replace" })
+              : create.mutate(projectId || undefined)
           }
         >
           {feed.active ? t("settings.calendar.replace") : t("settings.calendar.create")}
@@ -67,19 +72,21 @@ function Feed({ feed }: { feed: CalendarFeed }) {
           title={t("settings.calendar.delete")}
           description={t("settings.calendar.deleteHint")}
         >
-          <Button variant="outline" onClick={() => setAsking("delete")}>
+          <Button variant="outline" onClick={() => setDialog({ open: true, kind: "delete" })}>
             {t("settings.calendar.delete")}
           </Button>
         </Section>
       )}
       <ConfirmDialog
-        open={asking !== null}
-        onOpenChange={() => setAsking(null)}
-        title={t(`settings.calendar.${asking ?? "delete"}`)}
+        open={dialog.open}
+        onOpenChange={(open) => {
+          if (!open) setDialog((prev) => ({ ...prev, open: false }));
+        }}
+        title={t(`settings.calendar.${dialog.kind}`)}
         description={t("settings.calendar.replaceHint")}
-        confirmLabel={t(`settings.calendar.${asking ?? "delete"}`)}
+        confirmLabel={t(`settings.calendar.${dialog.kind}`)}
         onConfirm={async () => {
-          if (asking === "replace") return make();
+          if (dialog.kind === "replace") return make();
           await remove.mutateAsync();
           create.reset();
         }}
