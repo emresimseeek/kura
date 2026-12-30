@@ -641,8 +641,13 @@ func TestReviewChangesAndGitResultLockOrder(t *testing.T) {
 
 		is1, pr1, br1, h1 := f.openPR("LockPR1")
 		is2, pr2, br2, h2 := f.openPR("LockPR2")
+		is3, pr3, br3, h3 := f.openPR("LockPR3")
+		is4, pr4, br4, h4 := f.openPR("LockPR4")
+		f.readRepos() // Sync git_changes.state from draft to open so askGitRepoIfBeforeMerge matches.
 		f.approve(is1.ID)
 		f.approve(is2.ID)
+		f.approve(is3.ID)
+		f.approve(is4.ID)
 		main2 := f.moveMain("lock_main2")
 		_ = queueSent(is1.ID, pr1, br1, h1, main2)
 		act2ID := queueSent(is2.ID, pr2, br2, h2, main2)
@@ -704,10 +709,6 @@ func TestReviewChangesAndGitResultLockOrder(t *testing.T) {
 
 		// 3. Concurrent ReviewIssue("changes") and RunnerGitActionResult("merged") on two issues
 		// with the same runner and repository serialize on runners before git_repos without deadlocking.
-		is3, pr3, br3, h3 := f.openPR("LockPR3")
-		is4, pr4, br4, h4 := f.openPR("LockPR4")
-		f.approve(is3.ID)
-		f.approve(is4.ID)
 		main3 := f.moveMain("lock_main3")
 		_ = queueSent(is3.ID, pr3, br3, h3, main3)
 		act4ID := queueSent(is4.ID, pr4, br4, h4, main3)
