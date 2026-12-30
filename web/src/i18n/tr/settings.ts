@@ -631,6 +631,14 @@ export const settings: Translation<typeof english> = {
   "instance.versionCheck": "Günde bir kez yeni sürüm ara",
   "instance.versionCheckHint":
     "GitHub'dan release listesini ister. Bu sunucu hakkında hiçbir şey göndermez.",
+  "instance.jobStepsDays": "Agent job adımlarını sakla (gün)",
+  "instance.jobStepsDaysHint":
+    "Bundan eski job adımları ve biten build'ler silinir ve geri alınamaz. 1 ile 3650 gün arası.",
+  "instance.jobStepsDaysInvalid": "1 ile 3650 arasında bir tam sayı gir.",
+  "instance.jobStepsDaysConfirmTitle": "Job adımları {count} gün saklansın mı?",
+  "instance.jobStepsDaysConfirmBody":
+    "Bu, önceki {before} günden daha düşük. {count} günden eski job adımları ve biten build'ler silinir ve geri alınamaz.",
+  "instance.jobStepsDaysConfirm": "Kaydet ve kısalt",
   "instance.creation": "Kim workspace oluşturabilir",
   "instance.everyone": "Herkes",
   "instance.admins": "Yalnızca yöneticiler",

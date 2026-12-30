@@ -636,6 +636,20 @@ export const settings = {
   "instance.versionCheck": "Look for new versions once a day",
   "instance.versionCheckHint":
     "Asks GitHub for the list of releases. Sends nothing about this server.",
+  "instance.jobStepsDays": "Keep the steps of agent jobs (days)",
+  "instance.jobStepsDaysHint":
+    "Job steps and finished builds older than this are deleted and cannot be restored. 1 to 3650 days.",
+  "instance.jobStepsDaysInvalid": "Enter a whole number from 1 to 3650.",
+  "instance.jobStepsDaysConfirmTitle": {
+    one: "Keep job steps for {count} day?",
+    other: "Keep job steps for {count} days?",
+  },
+  "instance.jobStepsDaysConfirmBody": {
+    one: "This is lower than {before} days. Job steps and finished builds older than {count} day will be deleted and cannot be restored.",
+    other:
+      "This is lower than {before} days. Job steps and finished builds older than {count} days will be deleted and cannot be restored.",
+  },
+  "instance.jobStepsDaysConfirm": "Save and shorten",
   "instance.creation": "Who can create workspaces",
   "instance.everyone": "Everyone",
   "instance.admins": "Administrators only",
