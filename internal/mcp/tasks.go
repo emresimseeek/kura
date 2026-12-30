@@ -1439,7 +1439,7 @@ func (t *toolset) tasks() {
 		PageID    string `json:"page_id,omitempty" jsonschema:"source wiki page"`
 		Template  string `json:"template,omitempty" jsonschema:"template name/ID"`
 		taskFields
-		Plan []map[string]any `json:"plan,omitempty" jsonschema:"max 50 subtasks, all/none; task fields + ref, parent (default this), blocked_by"`
+		Plan []map[string]any `json:"plan,omitempty" jsonschema:"max 50 subtasks, all/none; task fields + ref, parent (ref/key/none; default this), blocked_by"`
 	}
 	add(t, "create_task", adds, "Create task (search first). Set dates/required fields. Without status: complete=planned, incomplete=backlog.",
 		func(ctx context.Context, c *call, in create) (any, error) {

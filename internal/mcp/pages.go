@@ -293,57 +293,76 @@ type onePage struct {
 	PageID string `json:"page_id"`
 }
 
-// walkWikiPages orders visible pages depth-first (keeping s.Pages sibling rank
-// order), optionally scoped to descendants of rootParent and depth levels.
-func walkWikiPages(pages []service.PageNode, rootParent string, maxDepth int) (shown []service.PageNode, deeper int, childCount map[string]int) {
-	visible := make(map[string]bool, len(pages))
+// walkWikiPages orders pages depth-first (keeping s.Pages sibling rank order),
+// optionally scoped to descendants of rootParent and depth levels. When
+// skipArchived is true, archived pages are traversed without being listed,
+// counted toward depth, or counted in childCount/effectiveParent.
+func walkWikiPages(pages []service.PageNode, rootParent string, maxDepth int, skipArchived bool) (shown []service.PageNode, deeper int, childCount map[string]int, effectiveParent map[string]string) {
+	hasNode := make(map[string]bool, len(pages))
 	children := make(map[string][]service.PageNode)
-	childCount = make(map[string]int, len(pages))
+	childCount = make(map[string]int)
+	effectiveParent = make(map[string]string, len(pages))
 	for _, p := range pages {
-		visible[p.ID] = true
+		hasNode[p.ID] = true
+		if parent := deref(p.ParentID); parent != "" {
+			children[parent] = append(children[parent], p)
+		}
 	}
 	var roots []service.PageNode
-	for _, p := range pages {
-		parent := deref(p.ParentID)
-		if rootParent != "" {
-			if parent == rootParent {
+	if rootParent != "" {
+		roots = children[rootParent]
+	} else {
+		for _, p := range pages {
+			if parent := deref(p.ParentID); parent == "" || !hasNode[parent] {
 				roots = append(roots, p)
 			}
-		} else if parent == "" || !visible[parent] {
-			roots = append(roots, p)
-		}
-		if parent != "" {
-			children[parent] = append(children[parent], p)
-			childCount[parent]++
 		}
 	}
 	seen := make(map[string]bool, len(pages))
-	var visit func(nodes []service.PageNode, level int)
-	visit = func(nodes []service.PageNode, level int) {
+	var visit func(nodes []service.PageNode, level int, ancestor string)
+	visit = func(nodes []service.PageNode, level int, ancestor string) {
 		for _, p := range nodes {
 			if seen[p.ID] {
 				continue
 			}
 			seen[p.ID] = true
+			if skipArchived && p.ArchivedAt != nil {
+				visit(children[p.ID], level, ancestor)
+				continue
+			}
+			if ancestor != "" {
+				childCount[ancestor]++
+				effectiveParent[p.ID] = ancestor
+			}
 			if maxDepth > 0 && level > maxDepth {
 				deeper++
 			} else {
 				shown = append(shown, p)
 			}
-			visit(children[p.ID], level+1)
+			visit(children[p.ID], level+1, p.ID)
 		}
 	}
-	visit(roots, 1)
-	return shown, deeper, childCount
+	visit(roots, 1, "")
+	return shown, deeper, childCount, effectiveParent
 }
 
-func pagesCut(offset, shown, total, deeper, depth int, parentID string, archived bool) string {
+func pagesCut(offset, shown, total, deeper, depth int, wiki inWiki, parentID string, archived bool) string {
+	var scope []string
+	if wiki.SpaceID != "" {
+		scope = append(scope, fmt.Sprintf("space_id %q", wiki.SpaceID))
+	}
+	if wiki.Project != "" {
+		scope = append(scope, fmt.Sprintf("project %q", wiki.Project))
+	}
+	if wiki.Workspace != "" {
+		scope = append(scope, fmt.Sprintf("workspace %q", wiki.Workspace))
+	}
+	if parentID != "" {
+		scope = append(scope, fmt.Sprintf("parent_page_id %q", parentID))
+	}
 	var parts []string
 	if cut := offsetCut("pages", offset, shown, total); cut != "" {
-		var keep []string
-		if parentID != "" {
-			keep = append(keep, fmt.Sprintf("parent_page_id %q", parentID))
-		}
+		keep := slices.Clone(scope)
 		if depth > 0 {
 			keep = append(keep, fmt.Sprintf("depth %d", depth))
 		}
@@ -362,11 +381,18 @@ func pagesCut(offset, shown, total, deeper, depth int, parentID string, archived
 		if deeper == 1 {
 			noun = "page"
 		}
+		msg := fmt.Sprintf("%d deeper %s left out by depth %d", deeper, noun, depth)
 		if len(parts) == 0 {
-			parts = append(parts, fmt.Sprintf("%d deeper %s left out by depth %d. Call again with parent_page_id for a branch or without depth for all levels", deeper, noun, depth))
-		} else {
-			parts = append(parts, fmt.Sprintf("%d deeper %s left out by depth %d", deeper, noun, depth))
+			msg += ". Call again with parent_page_id for a branch or without depth for all levels"
+			keep := slices.Clone(scope)
+			if archived {
+				keep = append(keep, "include_archived true")
+			}
+			if len(keep) > 0 {
+				msg += " (keep " + strings.Join(keep, ", ") + ")"
+			}
 		}
+		parts = append(parts, msg)
 	}
 	return strings.Join(parts, "; ")
 }
@@ -379,7 +405,7 @@ func (t *toolset) pages() {
 		Archived bool   `json:"include_archived,omitempty"`
 		pageArgs
 	}
-	add(t, "list_pages", reads, "Wiki tree (parent_page_id: branch, depth: levels). By words use search.",
+	add(t, "list_pages", reads, "Wiki tree; without space_id/project, all wikis. By words use search.",
 		func(ctx context.Context, c *call, in list) (any, error) {
 			if in.Depth < 0 {
 				return nil, refuse("depth must be 0 or greater")
@@ -426,21 +452,25 @@ func (t *toolset) pages() {
 				spaceIdx int
 				node     service.PageNode
 			}
+			fetchArchived := in.Archived || in.ParentID != ""
+			skipArchived := !in.Archived && in.ParentID != ""
 			var all []listedPage
 			deeper := 0
 			childCounts := make([]map[string]int, len(spaces))
+			effectiveParents := make([]map[string]string, len(spaces))
 			pagesCtx := ctx
 			if in.Project == "" && in.SpaceID == "" && in.ParentID == "" {
 				pagesCtx = service.WithoutSubject(ctx)
 			}
 			for i, sp := range spaces {
-				pages, err := c.s.Pages(pagesCtx, c.a, sp.ID, in.Archived)
+				pages, err := c.s.Pages(pagesCtx, c.a, sp.ID, fetchArchived)
 				if err != nil {
 					return nil, err
 				}
-				shown, d, counts := walkWikiPages(pages, in.ParentID, in.Depth)
+				shown, d, counts, parents := walkWikiPages(pages, in.ParentID, in.Depth, skipArchived)
 				deeper += d
 				childCounts[i] = counts
+				effectiveParents[i] = parents
 				for _, p := range shown {
 					all = append(all, listedPage{i, p})
 				}
@@ -453,7 +483,7 @@ func (t *toolset) pages() {
 			grouped := make([][]service.PageNode, len(spaces))
 			for _, item := range pageSlice {
 				grouped[item.spaceIdx] = append(grouped[item.spaceIdx], item.node)
-				if parent := deref(item.node.ParentID); parent != "" {
+				if parent := effectiveParents[item.spaceIdx][item.node.ID]; parent != "" {
 					if shownChildren[item.spaceIdx] == nil {
 						shownChildren[item.spaceIdx] = map[string]int{}
 					}
@@ -496,7 +526,7 @@ func (t *toolset) pages() {
 				out = append(out, w)
 			}
 			res := map[string]any{"wikis": out, "total": total}
-			if cut := pagesCut(offset, len(pageSlice), total, deeper, in.Depth, in.ParentID, in.Archived); cut != "" {
+			if cut := pagesCut(offset, len(pageSlice), total, deeper, in.Depth, in.inWiki, in.ParentID, in.Archived); cut != "" {
 				res["cut"] = cut
 			}
 			return res, nil
@@ -594,7 +624,7 @@ func (t *toolset) pages() {
 		State    *string `json:"state,omitempty" jsonschema:"draft/published"`
 		Template *string `json:"template,omitempty" jsonschema:"name/ID"`
 	}
-	add(t, "create_page", adds, "Write lasting knowledge; missing required sections start as draft.",
+	add(t, "create_page", adds, "Write lasting knowledge; without state, missing required template sections start as draft.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			if deref(in.ParentID) != "" && in.SpaceID == "" && in.Project == "" {
 				parent, err := c.s.Page(ctx, c.a, *in.ParentID)

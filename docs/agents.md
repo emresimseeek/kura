@@ -334,6 +334,9 @@ and [Review and merge tools](#review-and-merge-tools).
   `cut` saying when more items exist and which `offset`, `before` or `list_tasks` call reads the rest.
   `list_workspace_members` takes `limit` (default 50, max 200) and `offset`, and returns `total`.
   `list_pages` takes `limit` (default 50, max 200), `offset`, `parent_page_id` (one branch's descendants), and `depth` (levels from the root or `parent_page_id`), orders pages depth-first, omits empty wikis once any page matches (or with `offset`/`parent_page_id`), returns `total`, and adds `more_children` on any page whose direct children were left out.
+  With `parent_page_id` and without `include_archived`, `list_pages` walks through archived intermediate pages without listing them or counting them toward `depth`, so active descendants stay included with matching `total` and `more_children`.
+  For a reader without write access to the wiki, a published page below a draft is not reached under an ancestor above the draft and the draft is not revealed (it still appears at the top level of the full wiki list).
+  `cut` repeats the requested wiki scope (`space_id`, `project`, `workspace`), `parent_page_id`, `depth` (when paging), and `include_archived` so follow-up calls stay in the same view.
   `list_task_comments` and `list_page_comments` take `order` (`asc` default, `desc`) and `since` (ISO 8601 time, created at or after), and keep answers within about 12 KB by leaving out whole comments (the first comment always stays whole); follow `cut` with the same `order` and `since`.
 - `mark_notifications_read` (scope `write`, agents only) marks some (`ids`) or all (`all: true`) of the caller's own unread notifications as read.
   It never touches those of a person, another agent, or another program name under the same key.

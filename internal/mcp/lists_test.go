@@ -1183,13 +1183,23 @@ func TestListPagesPagingAndTree(t *testing.T) {
 			t.Fatalf("depth 2 cut = %q", cut)
 		}
 
-		// depth + limit combines both paging and depth omissions in cut.
+		// depth + limit combines both paging and depth omissions in cut, keeping wiki scope.
 		d1l2, _ := callJSON(t, c, "list_pages", map[string]any{"project": "NOVA", "depth": 1, "limit": 2})
 		if !slices.Equal(pageIDs(d1l2), []string{seedPage, root1}) || moreOf(d1l2, root1) != 2 {
 			t.Fatalf("depth 1 limit 2: %v", d1l2)
 		}
-		if cut, _ := d1l2["cut"].(string); !strings.Contains(cut, "offset 2") || !strings.Contains(cut, "depth 1") || !strings.Contains(cut, "4 deeper pages") {
+		if cut, _ := d1l2["cut"].(string); !strings.Contains(cut, "offset 2") || !strings.Contains(cut, `project "NOVA"`) || !strings.Contains(cut, "depth 1") || !strings.Contains(cut, "4 deeper pages") {
 			t.Fatalf("depth 1 limit 2 cut = %q", cut)
+		}
+
+		// space_id and workspace scopes are kept in cut as well.
+		spCutRes, _ := callJSON(t, c, "list_pages", map[string]any{"space_id": w.p.SpaceID, "limit": 1})
+		if cut, _ := spCutRes["cut"].(string); !strings.Contains(cut, fmt.Sprintf(`space_id %q`, w.p.SpaceID)) || !strings.Contains(cut, "offset 1") {
+			t.Fatalf("space_id limit 1 cut = %q", cut)
+		}
+		wsCutRes, _ := callJSON(t, c, "list_pages", map[string]any{"workspace": "Nova", "limit": 1})
+		if cut, _ := wsCutRes["cut"].(string); !strings.Contains(cut, `workspace "Nova"`) || !strings.Contains(cut, "offset 1") {
+			t.Fatalf("workspace limit 1 cut = %q", cut)
 		}
 
 		// limit cut mid-branch sets exact omitted direct-child counts.
@@ -1197,7 +1207,7 @@ func TestListPagesPagingAndTree(t *testing.T) {
 		if !slices.Equal(pageIDs(l4), []string{seedPage, root1, c1, g1}) || moreOf(l4, root1) != 1 || moreOf(l4, c1) != 1 {
 			t.Fatalf("limit 4: %v", l4)
 		}
-		if cut, _ := l4["cut"].(string); !strings.Contains(cut, "4 of 7 pages") || !strings.Contains(cut, "offset 4") {
+		if cut, _ := l4["cut"].(string); !strings.Contains(cut, "4 of 7 pages") || !strings.Contains(cut, "offset 4") || !strings.Contains(cut, `project "NOVA"`) {
 			t.Fatalf("limit 4 cut = %q", cut)
 		}
 
@@ -1210,7 +1220,7 @@ func TestListPagesPagingAndTree(t *testing.T) {
 		if !slices.Equal(pageIDs(branchD1), []string{c1, c2}) || moreOf(branchD1, c1) != 2 {
 			t.Fatalf("branch depth 1: %v", branchD1)
 		}
-		if cut, _ := branchD1["cut"].(string); !strings.Contains(cut, "2 deeper pages left out by depth 1") {
+		if cut, _ := branchD1["cut"].(string); !strings.Contains(cut, "2 deeper pages left out by depth 1") || !strings.Contains(cut, root1) {
 			t.Fatalf("branch depth 1 cut = %q", cut)
 		}
 		branchL2, _ := callJSON(t, c, "list_pages", map[string]any{"parent_page_id": root1, "limit": 2})
@@ -1236,8 +1246,51 @@ func TestListPagesPagingAndTree(t *testing.T) {
 			t.Fatalf("branch of archived parent: %v", othBranch)
 		}
 		othArch, _ := callJSON(t, c, "list_pages", map[string]any{"project": "OTH", "include_archived": true, "limit": 1})
-		if cut, _ := othArch["cut"].(string); !strings.Contains(cut, "include_archived true") {
+		if cut, _ := othArch["cut"].(string); !strings.Contains(cut, `project "OTH"`) || !strings.Contains(cut, "include_archived true") {
 			t.Fatalf("include_archived cut = %q", cut)
+		}
+		// Depth-only cut keeps both wiki scope and include_archived.
+		othArchD1, _ := callJSON(t, c, "list_pages", map[string]any{"project": "OTH", "depth": 1, "include_archived": true})
+		if cut, _ := othArchD1["cut"].(string); !strings.Contains(cut, "1 deeper page left out by depth 1") || !strings.Contains(cut, `project "OTH"`) || !strings.Contains(cut, "include_archived true") {
+			t.Fatalf("depth-only include_archived cut = %q", cut)
+		}
+
+		// Archived page in the middle of a branch: active descendants are still reached
+		// without listing the archived page, with depth, total, and more_children counted over them.
+		// Tree: midRoot -> midArch (archived) -> midLeaf -> midGrand; midRoot -> midAct -> midActArch (archived) -> midActLeaf.
+		midRoot := mkPage(other.SpaceID, "", "Mid Root")
+		midArch := mkPage(other.SpaceID, midRoot, "Mid Arch")
+		midLeaf := mkPage(other.SpaceID, midArch, "Mid Leaf")
+		midGrand := mkPage(other.SpaceID, midLeaf, "Mid Grand")
+		midAct := mkPage(other.SpaceID, midRoot, "Mid Active")
+		midActArch := mkPage(other.SpaceID, midAct, "Mid Active Arch")
+		midActLeaf := mkPage(other.SpaceID, midActArch, "Mid Active Leaf")
+		must(0, w.DB.Q().Exec(ctx, `UPDATE pages SET archived_at = 1 WHERE id IN (?, ?)`, midArch, midActArch))(t)
+		midFull, _ := callJSON(t, c, "list_pages", map[string]any{"parent_page_id": midRoot})
+		if !slices.Equal(pageIDs(midFull), []string{midLeaf, midGrand, midAct, midActLeaf}) || int(midFull["total"].(float64)) != 4 || midFull["cut"] != nil {
+			t.Fatalf("mid archived branch: ids=%v total=%v cut=%v", pageIDs(midFull), midFull["total"], midFull["cut"])
+		}
+		if moreOf(midFull, midLeaf) != 0 || moreOf(midFull, midAct) != 0 {
+			t.Fatalf("mid archived branch unexpected more_children: %v", midFull)
+		}
+		midD1, _ := callJSON(t, c, "list_pages", map[string]any{"parent_page_id": midRoot, "depth": 1})
+		if !slices.Equal(pageIDs(midD1), []string{midLeaf, midAct}) || int(midD1["total"].(float64)) != 2 || moreOf(midD1, midLeaf) != 1 || moreOf(midD1, midAct) != 1 {
+			t.Fatalf("mid archived branch depth 1: ids=%v total=%v res=%v", pageIDs(midD1), midD1["total"], midD1)
+		}
+		if cut, _ := midD1["cut"].(string); !strings.Contains(cut, "2 deeper pages left out by depth 1") || !strings.Contains(cut, midRoot) {
+			t.Fatalf("mid archived branch depth 1 cut = %q", cut)
+		}
+		midL3, _ := callJSON(t, c, "list_pages", map[string]any{"parent_page_id": midRoot, "limit": 3})
+		if !slices.Equal(pageIDs(midL3), []string{midLeaf, midGrand, midAct}) || moreOf(midL3, midLeaf) != 0 || moreOf(midL3, midAct) != 1 {
+			t.Fatalf("mid archived branch limit 3: ids=%v res=%v", pageIDs(midL3), midL3)
+		}
+		// With include_archived true, the archived pages count as normal levels and children.
+		midWithArch, _ := callJSON(t, c, "list_pages", map[string]any{"parent_page_id": midRoot, "include_archived": true, "depth": 1})
+		if !slices.Equal(pageIDs(midWithArch), []string{midArch, midAct}) || int(midWithArch["total"].(float64)) != 2 || moreOf(midWithArch, midArch) != 1 || moreOf(midWithArch, midAct) != 1 {
+			t.Fatalf("mid archived branch include_archived depth 1: ids=%v total=%v res=%v", pageIDs(midWithArch), midWithArch["total"], midWithArch)
+		}
+		if cut, _ := midWithArch["cut"].(string); !strings.Contains(cut, "4 deeper pages left out by depth 1") || !strings.Contains(cut, "include_archived true") {
+			t.Fatalf("mid archived branch include_archived depth 1 cut = %q", cut)
 		}
 
 		// Refusals: negative depth, mismatched wiki, and unreadable parent.
@@ -1246,8 +1299,8 @@ func TestListPagesPagingAndTree(t *testing.T) {
 		uses(t, limited)("list_pages", map[string]any{"parent_page_id": root1}, false, "not_found")
 
 		// Default 50 across multiple wikis: 50 exact has no cut, 51st triggers cut; empty wikis omitted.
-		// Already have 7 (NOVA) + 1 active (OTH) = 8 active pages; add 42 to shared wiki -> 50.
-		for i := range 42 {
+		// Already have 7 (NOVA) + 1 active (OTH archChild) + 5 active (OTH mid*) = 13 active pages; add 37 to shared wiki -> 50.
+		for i := range 37 {
 			mkPage(sharedSpace, "", fmt.Sprintf("Shared %02d", i))
 		}
 		emptyProj := must(w.CreateProject(ctx, w.owner, w.ws, service.ProjectInput{Name: ptr("Empty"), Key: ptr("EMP")}))(t)
@@ -1260,7 +1313,7 @@ func TestListPagesPagingAndTree(t *testing.T) {
 				t.Fatalf("empty wiki included alongside non-empty wikis: %v", all50["wikis"])
 			}
 		}
-		mkPage(sharedSpace, "", "Shared 42")
+		mkPage(sharedSpace, "", "Shared 37")
 		all51, _ := callJSON(t, c, "list_pages", map[string]any{})
 		if cut, _ := all51["cut"].(string); len(pageIDs(all51)) != 50 || int(all51["total"].(float64)) != 51 || !strings.Contains(cut, "50 of 51 pages") || !strings.Contains(cut, "offset 50") {
 			t.Fatalf("51 pages: len=%d total=%v cut=%q", len(pageIDs(all51)), all51["total"], cut)
@@ -1268,6 +1321,30 @@ func TestListPagesPagingAndTree(t *testing.T) {
 		allTail, _ := callJSON(t, c, "list_pages", map[string]any{"offset": 50})
 		if len(pageIDs(allTail)) != 1 || int(allTail["total"].(float64)) != 51 || allTail["cut"] != nil {
 			t.Fatalf("51 pages tail: len=%d total=%v cut=%v", len(pageIDs(allTail)), allTail["total"], allTail["cut"])
+		}
+
+		// A published page below a draft is not reached under an ancestor above the draft
+		// for a reader without write access, and the draft is not revealed.
+		draftProj := must(w.CreateProject(ctx, w.owner, w.ws, service.ProjectInput{Name: ptr("Drafts"), Key: ptr("DRF")}))(t)
+		dRoot := mkPage(draftProj.SpaceID, "", "Pub Root")
+		dMid := must(w.CreatePage(ctx, w.owner, draftProj.SpaceID, service.NewPageInput{Title: "Hidden Draft", ParentID: &dRoot, State: ptr("draft")}))(t).ID
+		dLeaf := mkPage(draftProj.SpaceID, dMid, "Pub Leaf")
+		viewerUser := must(w.AddUser(ctx, "Val Viewer", "val@example.com", "correct horse battery", false))(t)
+		must(0, w.DB.Q().Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role, limited, joined_at) VALUES (?, ?, 'member', TRUE, 1)`, w.ws, viewerUser.ID))(t)
+		must(w.SetProjectMember(ctx, w.owner, draftProj.ID, viewerUser.ID, "viewer"))(t)
+		viewer := connect(t, w.Service, service.Actor{UserID: viewerUser.ID, Name: viewerUser.Name, Kind: "human", Via: "web", SessionID: "val-sess"}, service.APIKeyInput{Scopes: []string{"read"}})
+		vBranch, _ := callJSON(t, viewer, "list_pages", map[string]any{"parent_page_id": dRoot})
+		if len(vBranch["wikis"].([]any)) != 0 || int(vBranch["total"].(float64)) != 0 || vBranch["cut"] != nil {
+			t.Fatalf("viewer branch above draft: %v", vBranch)
+		}
+		vFull, _ := callJSON(t, viewer, "list_pages", map[string]any{"project": "DRF"})
+		vFullIDs := pageIDs(vFull)
+		if len(vFullIDs) != 2 || !slices.Contains(vFullIDs, dRoot) || !slices.Contains(vFullIDs, dLeaf) || slices.Contains(vFullIDs, dMid) {
+			t.Fatalf("viewer full wiki with draft middle: %v", vFull)
+		}
+		oBranch, _ := callJSON(t, c, "list_pages", map[string]any{"parent_page_id": dRoot})
+		if !slices.Equal(pageIDs(oBranch), []string{dMid, dLeaf}) {
+			t.Fatalf("owner branch above draft: %v", oBranch)
 		}
 	})
 }
