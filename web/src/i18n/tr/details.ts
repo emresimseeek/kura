@@ -749,6 +749,7 @@ export const details: Record<string, string> = {
   "Report number must be positive": "Rapor numarası pozitif olmalı",
   "Review limit reached ({x}/{y} reviews requesting changes); a manager can raise review rounds in project settings, or a person can reassign the issue or retry a waiting, failed, stopped, or canceled job":
     "Review sınırına ulaşıldı ({x}/{y} değişiklik isteyen review); bir yönetici proje ayarlarında review turunu artırabilir ya da bir kişi issue'yu yeniden atayabilir veya bekleyen, fail olan, durdurulmuş ya da iptal edilmiş bir job'ı yeniden deneyebilir",
+  "No next event: {x}": "Sonraki olay yok: {x}",
   "attempt must be positive": "attempt pozitif olmalı",
   "run_id must be positive": "run_id pozitif olmalı",
   "Give either tag or run_id, not both": "tag ya da run_id ver, ikisini birden değil",

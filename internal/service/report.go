@@ -390,7 +390,7 @@ func reportRows(ctx context.Context, q *store.Q, projects []string, since int64,
 		f.in("i.id", allowedIDs)
 	}
 	f.add("i.deleted_at IS NULL")
-	f.add(`i.resolved_at >= ? OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND (st.waits_for_person OR i.agent_state IS NOT NULL OR x.id IS NOT NULL OR i.created_at >= ? OR `+jobWaitingSQL+` OR `+jobFailedSQL+`))`, since, since)
+	f.add(`i.resolved_at >= ? OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND (st.waits_for_person OR i.agent_state IS NOT NULL OR x.id IS NOT NULL OR i.created_at >= ? OR `+jobWaitingSQL+` OR `+jobFailedSQL+` OR `+leadNoNextEscalatedSQL+`))`, since, since)
 	var rows []reportRow
 	return rows, q.Select(ctx, &rows, `SELECT i.id, i.project_id, p.key || '-' || i.number AS issue_key, i.title, i.status_id, st.waits_for_person, i.assignee_id,
 			i.agent_state, i.agent_state_at, i.created_at, i.resolved_at, i.archived_at,

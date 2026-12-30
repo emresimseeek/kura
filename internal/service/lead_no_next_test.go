@@ -1026,3 +1026,385 @@ func TestFindNoNextEventsReadOnly(t *testing.T) {
 	}
 	t.Logf("total: %d finds at %s", len(finds), at.Format(time.RFC3339))
 }
+
+func (nf *noNextFixture) leadNoNextMessages(agentID string) []string {
+	nf.t.Helper()
+	var bodies []string
+	nf.ok(nf.DB.Q().Select(nf.t.Context(), &bodies, `SELECT inp.body
+		FROM agent_job_inputs inp
+		JOIN agent_jobs j ON j.id = inp.job_id
+		WHERE j.agent_id = ? AND inp.kind = ? AND inp.body LIKE 'Work with no next event%'
+		ORDER BY inp.created_at, inp.id`, agentID, jobReasonLeadStuck))
+	return bodies
+}
+
+func (nf *noNextFixture) needItemFor(issueID string) (Need, bool) {
+	nf.t.Helper()
+	ny := must(nf.NeedsYou(nf.t.Context(), nf.owner, nf.ws.ID))(nf.t)
+	for _, it := range ny.Items {
+		if it.Issue.ID == issueID {
+			return it, true
+		}
+	}
+	return Need{}, false
+}
+
+func TestLeadNoNextEventsNotifyBatchCooldownAndCut(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		nf := newNoNextFixture(t, e)
+		base := nf.now
+
+		// 1. Multiple finds in one round produce one message containing key, status,
+		// since timestamp, plain-word missing description, helpful call, and fault-of-Kura guidance.
+		isWork := nf.addIssue("Work stall", "In Progress", &nf.coder.UserID)
+		nf.addJob("j-work-done", isWork.ID, nf.coder.UserID, jobDone, "assigned", "", nil, ptr(nf.baseMs))
+
+		isRev := nf.addIssue("Review stall", "In Review", &nf.coder.UserID)
+		nf.addKuraPR(isRev.ID, 60, "h-rev-60", "passed")
+
+		isMerge := nf.addIssue("Merge stall", "In Review", &nf.coder.UserID)
+		nf.addKuraPR(isMerge.ID, 61, "h-mrg-61", "passed")
+		nf.addReview(isMerge.ID, "h-mrg-61", "ok", nf.baseMs)
+		nf.addMergeWake(isMerge.ID, 61, "h-mrg-61", "", "", nil, "", 0, false, nil, "", "")
+
+		at30 := base.Add(30 * time.Minute)
+		nf.now = at30
+		e.ok(e.SweepLeadWatch(ctx, at30))
+
+		msgs := nf.leadNoNextMessages(nf.lead.UserID)
+		if len(msgs) != 1 {
+			t.Fatalf("expected 1 batched message for 3 finds, got %d: %v", len(msgs), msgs)
+		}
+		body := msgs[0]
+		for _, want := range []string{
+			isWork.Key, "[In Progress]", "last job done (assigned), no open job", "update_task_assignee",
+			isRev.Key, "[In Review]", "pull request #60 open and green, no verdict, no review job", "review_task",
+			isMerge.Key, "no merge job", "merge_pull_request",
+			"fault of Kura", "create_task",
+			base.UTC().Format("2006-01-02T15:04Z"),
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("expected %q in lead message:\n%s", want, body)
+			}
+		}
+
+		// The talk job started by the message itself is not a change on the issues;
+		// another sweep within 24h sends no second message (even if the find closes and reopens unchanged).
+		at35 := base.Add(35 * time.Minute)
+		nf.now = at35
+		e.ok(e.SweepLeadWatch(ctx, at35))
+		if got := len(nf.leadNoNextMessages(nf.lead.UserID)); got != 1 {
+			t.Fatalf("expected still 1 message after repeat sweep, got %d", got)
+		}
+		e.sql(`UPDATE lead_no_next_events SET resolved_at = ? WHERE issue_id = ? AND resolved_at IS NULL`, at35.UnixMilli(), isWork.ID)
+		at40 := base.Add(40 * time.Minute)
+		nf.now = at40
+		e.ok(e.SweepLeadWatch(ctx, at40))
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ?`, isWork.ID); n != 2 {
+			t.Fatalf("expected reopened row after blip, got %d", n)
+		}
+		if got := len(nf.leadNoNextMessages(nf.lead.UserID)); got != 1 {
+			t.Fatalf("expected 24h per-issue cooldown to suppress second message after unchanged reopen, got %d", got)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ? AND resolved_at IS NULL AND woken_at IS NULL`, isWork.ID); n != 1 {
+			t.Fatalf("expected reopened row within cooldown to stay woken_at IS NULL, got %d", n)
+		}
+
+		// A meaningful change of the issue (status change) starts the count again once 30m pass.
+		e.sql(`UPDATE events SET created_at = ? WHERE issue_id = ?`, nf.baseMs, isRev.ID)
+		changeAt := base.Add(45 * time.Minute)
+		nf.now = changeAt
+		must(e.UpdateIssue(ctx, e.owner, isRev.ID, IssueInput{StatusID: ptr(e.p.status("In Progress"))}))(t)
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isRev.ID)
+		e.sql(`UPDATE events SET created_at = ? WHERE issue_id = ? AND created_at > ?`, changeAt.UnixMilli(), isRev.ID, nf.baseMs)
+		e.ok(e.SweepLeadWatch(ctx, changeAt.Add(time.Minute)))
+		at75 := changeAt.Add(30 * time.Minute)
+		nf.now = at75
+		e.ok(e.SweepLeadWatch(ctx, at75))
+		msgs = nf.leadNoNextMessages(nf.lead.UserID)
+		if len(msgs) != 2 || !strings.Contains(msgs[1], isRev.Key) || strings.Contains(msgs[1], isWork.Key) || strings.Contains(msgs[1], isMerge.Key) {
+			t.Fatalf("expected second message only for changed issue %s, got %v", isRev.Key, msgs)
+		}
+
+		// After 24h with no change, a reopened row may notify again.
+		e.sql(`UPDATE lead_no_next_events SET resolved_at = ? WHERE issue_id = ? AND resolved_at IS NULL`, at75.UnixMilli(), isWork.ID)
+		at25h := at30.Add(24 * time.Hour)
+		nf.now = at25h
+		e.ok(e.SweepLeadWatch(ctx, at25h))
+		msgs = nf.leadNoNextMessages(nf.lead.UserID)
+		if len(msgs) != 3 || !strings.Contains(msgs[2], isWork.Key) {
+			t.Fatalf("expected message for %s after 24h cooldown elapsed, got %v", isWork.Key, msgs)
+		}
+
+		// 2. Long list (> maxLeadWaitingList) is cut with "and N more"; cut items stay
+		// woken_at IS NULL and are named in the next round's message.
+		proj2 := e.project("CutProj", "CUT")
+		cutLead := e.runnerAgent(e.owner, "CutLead")
+		cutCoder := e.runnerAgent(e.owner, "CutCoder")
+		must(e.SetAgentSetup(ctx, e.owner, cutLead.UserID, AgentSetupInput{RunnerID: &nf.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, cutCoder.UserID, AgentSetupInput{RunnerID: &nf.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true}))(t)
+		cutLeadNode := must(e.CreateTeamNode(ctx, e.owner, proj2.ID, TeamNodeInput{Role: "Lead", AgentID: cutLead.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, proj2.ID, TeamNodeInput{Role: "Coder", AgentID: cutCoder.UserID, ParentID: &cutLeadNode.ID}))(t)
+		must(e.UpdateProject(ctx, e.owner, proj2.ID, ProjectInput{AgentsRun: ptr(true), AgentsLeadWatch: ptr(true)}))(t)
+
+		const extraTotal = maxLeadWaitingList + 2
+		for i := range extraTotal {
+			is := e.issueIn(proj2.ID, fmt.Sprintf("Cut %02d", i))
+			e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, is.ID)
+			e.sql(`UPDATE issues SET status_id = ?, assignee_id = ?, agent_state = NULL, created_at = ?, updated_at = ? WHERE id = ?`,
+				proj2.status("In Progress"), cutCoder.UserID, at25h.UnixMilli(), at25h.UnixMilli(), is.ID)
+		}
+
+		cutRound1 := at25h.Add(30 * time.Minute)
+		nf.now = cutRound1
+		e.ok(e.SweepLeadWatch(ctx, cutRound1))
+		cutMsgs := nf.leadNoNextMessages(cutLead.UserID)
+		if len(cutMsgs) != 1 || !strings.Contains(cutMsgs[0], "and 2 more") {
+			t.Fatalf("expected 1 cut message with 'and 2 more', got %v", cutMsgs)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE project_id = ? AND woken_at IS NOT NULL`, proj2.ID); n != maxLeadWaitingList {
+			t.Fatalf("expected %d rows marked told in round 1, got %d", maxLeadWaitingList, n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE project_id = ? AND woken_at IS NULL`, proj2.ID); n != 2 {
+			t.Fatalf("expected 2 cut rows left unclaimed, got %d", n)
+		}
+
+		cutRound2 := cutRound1.Add(time.Minute)
+		nf.now = cutRound2
+		e.ok(e.SweepLeadWatch(ctx, cutRound2))
+		cutMsgs = nf.leadNoNextMessages(cutLead.UserID)
+		if len(cutMsgs) != 2 || strings.Contains(cutMsgs[1], "and ") {
+			t.Fatalf("expected 2nd message with remaining 2 cut issues, got %v", cutMsgs)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE project_id = ? AND woken_at IS NULL`, proj2.ID); n != 0 {
+			t.Fatalf("expected all %d cut rows marked told after round 2, got %d untold", extraTotal, n)
+		}
+	})
+}
+
+func TestLeadNoNextEventsEscalationNoMailAndResolution(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		nf := newNoNextFixture(t, e)
+		base := nf.now
+
+		// Enable email on owner to verify Needs you escalation sends no email.
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		e.sql(`UPDATE users SET email_verified_at = 1 WHERE id = ?`, e.owner.UserID)
+		must(e.SetNotificationSettings(ctx, e.owner, NotificationSettingsInput{Email: ptr(true)}))(t)
+
+		isStall := nf.addIssue("Escalate me", "In Progress", &nf.coder.UserID)
+		isStop := nf.addIssue("Stop me", "In Progress", &nf.coder.UserID)
+		isDone := nf.addIssue("Finish me", "In Progress", &nf.coder.UserID)
+
+		// Known cause (lead_stuck_events) must not be reported twice by no-next-event.
+		isKnown := nf.addIssue("Known stuck", "In Progress", &nf.coder.UserID)
+		nf.addJob("j-known-fail", isKnown.ID, nf.coder.UserID, jobFailed, "assigned", "", nil, ptr(nf.baseMs))
+		e.sql(`INSERT INTO lead_stuck_events (id, project_id, issue_id, leader_agent_id, stuck_agent_id, cause, cause_key, cause_job_id, detail, created_at)
+			VALUES ('lse-nn', ?, ?, ?, ?, 'job_failed', 'k-nn', 'j-known-fail', 'err', ?)`, e.p.ID, isKnown.ID, nf.lead.UserID, nf.coder.UserID, nf.baseMs)
+
+		// At 30m: lead woken once for the 3 unknown stalls (not isKnown).
+		at30 := base.Add(30 * time.Minute)
+		nf.now = at30
+		e.ok(e.SweepLeadWatch(ctx, at30))
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ?`, isKnown.ID); n != 0 {
+			t.Fatalf("expected known stuck issue excluded from lead_no_next_events, got %d", n)
+		}
+		msgs := nf.leadNoNextMessages(nf.lead.UserID)
+		if len(msgs) != 1 || strings.Contains(msgs[0], isKnown.Key) {
+			t.Fatalf("expected 1 message without known stuck issue, got %v", msgs)
+		}
+		if _, shown := nf.needItemFor(isStall.ID); shown {
+			t.Fatal("expected stalled issue hidden from Needs you before 2h")
+		}
+
+		// At 2h29m after wake: still hidden.
+		atBefore2h := at30.Add(2*time.Hour - time.Minute)
+		nf.now = atBefore2h
+		e.ok(e.SweepLeadWatch(ctx, atBefore2h))
+		if _, shown := nf.needItemFor(isStall.ID); shown {
+			t.Fatal("expected stalled issue still hidden 1m before 2h deadline")
+		}
+
+		// Snapshot notification counts before the escalation sweep (creation emits assignment notices).
+		notifBefore := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id IN (?, ?, ?)`, isStall.ID, isStop.ID, isDone.ID)
+		mailBefore := e.count(`SELECT COUNT(*) FROM notification_mails WHERE subject_id IN (?, ?, ?)`, isStall.ID, isStop.ID, isDone.ID)
+
+		// At 2h after wake: shows in Needs you as waiting with no mail.
+		at2h := at30.Add(2 * time.Hour)
+		nf.now = at2h
+		e.ok(e.SweepLeadWatch(ctx, at2h))
+		for _, id := range []string{isStall.ID, isStop.ID, isDone.ID} {
+			need, shown := nf.needItemFor(id)
+			if !shown {
+				t.Fatalf("expected %s in Needs you after 2h", id)
+			}
+			if need.Reason != "waiting" || need.NextStep != "Review the issue and decide how to continue" || !strings.HasPrefix(need.Detail, "No next event: ") {
+				t.Fatalf("unexpected Needs you entry for %s: %+v", id, need)
+			}
+			if need.Since != nf.baseMs {
+				t.Fatalf("expected since=%d, got %d", nf.baseMs, need.Since)
+			}
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.issue_id IN (?, ?, ?)`, isStall.ID, isStop.ID, isDone.ID); n != notifBefore {
+			t.Fatalf("expected no new notifications for escalated no-next issues, before=%d after=%d", notifBefore, n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notification_mails WHERE subject_id IN (?, ?, ?)`, isStall.ID, isStop.ID, isDone.ID); n != mailBefore {
+			t.Fatalf("expected no new notification_mails for escalated no-next issues, before=%d after=%d", mailBefore, n)
+		}
+
+		// Stopping leaves Needs you immediately; finishing leaves Needs you immediately;
+		// adding a next event leaves Needs you on the next sweep.
+		e.sql(`UPDATE issues SET agent_state = 'stopped' WHERE id = ?`, isStop.ID)
+		if _, shown := nf.needItemFor(isStop.ID); shown {
+			t.Fatal("expected stopped issue to leave Needs you immediately")
+		}
+		must(e.UpdateIssue(ctx, e.owner, isDone.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		if _, shown := nf.needItemFor(isDone.ID); shown {
+			t.Fatal("expected resolved issue to leave Needs you immediately")
+		}
+		nf.addJob("j-next-event", isStall.ID, nf.coder.UserID, jobRunning, "assigned", "", nil, nil)
+		atNext := at2h.Add(time.Minute)
+		nf.now = atNext
+		e.ok(e.SweepLeadWatch(ctx, atNext))
+		if _, shown := nf.needItemFor(isStall.ID); shown {
+			t.Fatal("expected issue with a new next event to leave Needs you")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE resolved_at IS NULL`); n != 0 {
+			t.Fatalf("expected all no-next rows closed, got %d open", n)
+		}
+	})
+}
+
+func TestLeadNoNextEventsRoutingPausedTopOutsideAndFailedBlocker(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		nf := newNoNextFixture(t, e)
+		base := nf.now
+
+		// Add a nested team: lead -> subLead -> nestedCoder.
+		_, subLead := nf.pairExtraRunner("SubLead")
+		subNodeID := ""
+		e.ok(e.DB.Q().Get(ctx, &subNodeID, `SELECT id FROM team_nodes WHERE project_id = ? AND agent_id = ?`, e.p.ID, subLead.UserID))
+		nestedRunner, nestedCoder := nf.pairExtraRunner("NestedBox")
+		e.sql(`UPDATE team_nodes SET parent_id = ? WHERE project_id = ? AND agent_id = ?`, subNodeID, e.p.ID, nestedCoder.UserID)
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, base.UnixMilli(), nestedRunner.ID)
+
+		// 1. Issue of the top agent itself wakes the top agent.
+		isTop := nf.addIssue("Top agent issue", "In Progress", &nf.lead.UserID)
+
+		// 2. Work issue of nested coder wakes its direct parent (subLead), not top lead.
+		isNestedWork := nf.addIssue("Nested work", "In Progress", &nestedCoder.UserID)
+
+		// 3. Approved PR of nested coder needing merge wakes top lead, not subLead.
+		isNestedMerge := nf.addIssue("Nested merge", "In Review", &nestedCoder.UserID)
+		nf.addKuraPR(isNestedMerge.ID, 70, "h-nm-70", "passed")
+		nf.addReview(isNestedMerge.ID, "h-nm-70", "ok", nf.baseMs)
+		nf.addMergeWake(isNestedMerge.ID, 70, "h-nm-70", "", "", nil, "", 0, false, nil, "", "")
+
+		// 4. Accepted issue from outside wakes no lead and goes to Needs you directly.
+		isOutside := nf.addIssue("Outside stall", "In Progress", &nf.coder.UserID)
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, isOutside.ID)
+
+		// 5. Issue whose last job failed and whose blocker is done since stays excluded from
+		// lead_no_next_events (it is already surfaced by lead_stuck_events / Needs you as failed).
+		isFailedBlocked := nf.addIssue("Failed then blocker done", "In Progress", &nf.coder.UserID)
+		blocker := nf.addIssue("Done blocker", "In Progress", nil)
+		must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", isFailedBlocked.ID))(t)
+		nf.addJob("j-failed-blk", isFailedBlocked.ID, nf.coder.UserID, jobFailed, "assigned", "", nil, ptr(nf.baseMs))
+		must(e.UpdateIssue(ctx, e.owner, blocker.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+
+		// Pause subLead so isNestedWork cannot wake subLead right away.
+		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, base.UnixMilli(), subLead.UserID)
+
+		at30 := base.Add(30 * time.Minute)
+		nf.now = at30
+		e.ok(e.SweepLeadWatch(ctx, at30))
+
+		// Outside issue goes to Needs you immediately with no lead message.
+		if _, shown := nf.needItemFor(isOutside.ID); !shown {
+			t.Fatal("expected outside issue in Needs you immediately")
+		}
+		// Failed job after blocker finished is excluded from no-next-events and shown as failed in Needs you.
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ?`, isFailedBlocked.ID); n != 0 {
+			t.Fatalf("expected failed job with done blocker excluded from lead_no_next_events, got %d", n)
+		}
+		if need, shown := nf.needItemFor(isFailedBlocked.ID); !shown || need.Reason != "failed" {
+			t.Fatalf("expected failed job with done blocker in Needs you as failed, shown=%v need=%+v", shown, need)
+		}
+
+		// Top lead receives isTop and isNestedMerge in one message, and NOT isNestedWork or isOutside.
+		topMsgs := nf.leadNoNextMessages(nf.lead.UserID)
+		if len(topMsgs) != 1 {
+			t.Fatalf("expected 1 message to top lead, got %d: %v", len(topMsgs), topMsgs)
+		}
+		for _, want := range []string{isTop.Key, isNestedMerge.Key} {
+			if !strings.Contains(topMsgs[0], want) {
+				t.Fatalf("expected %s in top lead message:\n%s", want, topMsgs[0])
+			}
+		}
+		for _, forbid := range []string{isNestedWork.Key, isOutside.Key, isFailedBlocked.Key} {
+			if strings.Contains(topMsgs[0], forbid) {
+				t.Fatalf("did not expect %s in top lead message:\n%s", forbid, topMsgs[0])
+			}
+		}
+
+		// While subLead is paused, isNestedWork waits up to 2h before escalating to Needs you.
+		if got := len(nf.leadNoNextMessages(subLead.UserID)); got != 0 {
+			t.Fatalf("expected paused subLead not woken, got %d messages", got)
+		}
+		if _, shown := nf.needItemFor(isNestedWork.ID); shown {
+			t.Fatal("expected paused-lead issue hidden from Needs you before 2h")
+		}
+
+		at2h29 := at30.Add(2*time.Hour - time.Minute)
+		nf.now = at2h29
+		e.ok(e.SweepLeadWatch(ctx, at2h29))
+		if _, shown := nf.needItemFor(isNestedWork.ID); shown {
+			t.Fatal("expected paused-lead issue still hidden 1m before 2h")
+		}
+
+		at2h30 := at30.Add(2 * time.Hour)
+		nf.now = at2h30
+		e.ok(e.SweepLeadWatch(ctx, at2h30))
+		if need, shown := nf.needItemFor(isNestedWork.ID); !shown || need.Reason != "waiting" {
+			t.Fatalf("expected paused-lead issue in Needs you after 2h, shown=%v need=%+v", shown, need)
+		}
+
+		// No eligible lead (disabled lead setup) goes to Needs you directly without waking.
+		projNoLead := e.project("NoLeadProj", "NOL")
+		nlDeadLead := e.runnerAgent(e.owner, "DeadLead")
+		must(e.SetAgentSetup(ctx, e.owner, nlDeadLead.UserID, AgentSetupInput{RunnerID: &nf.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: false}))(t)
+		nlDeadNode := must(e.CreateTeamNode(ctx, e.owner, projNoLead.ID, TeamNodeInput{Role: "Lead", AgentID: nlDeadLead.UserID}))(t)
+		nlCoder := e.runnerAgent(e.owner, "NoLeadCoder")
+		must(e.SetAgentSetup(ctx, e.owner, nlCoder.UserID, AgentSetupInput{RunnerID: &nf.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, projNoLead.ID, TeamNodeInput{Role: "Coder", AgentID: nlCoder.UserID, ParentID: &nlDeadNode.ID}))(t)
+		must(e.UpdateProject(ctx, e.owner, projNoLead.ID, ProjectInput{AgentsRun: ptr(true), AgentsLeadWatch: ptr(true)}))(t)
+		isNoLead := e.issueIn(projNoLead.ID, "No lead stall")
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isNoLead.ID)
+		e.sql(`UPDATE issues SET status_id = ?, assignee_id = ?, agent_state = NULL, created_at = ?, updated_at = ? WHERE id = ?`,
+			projNoLead.status("In Progress"), nlCoder.UserID, at2h30.UnixMilli(), at2h30.UnixMilli(), isNoLead.ID)
+
+		atNoLead := at2h30.Add(30 * time.Minute)
+		nf.now = atNoLead
+		e.ok(e.SweepLeadWatch(ctx, atNoLead))
+		if _, shown := nf.needItemFor(isNoLead.ID); !shown {
+			t.Fatal("expected issue with disabled (ineligible) lead in Needs you immediately")
+		}
+		if got := len(nf.leadNoNextMessages(nlDeadLead.UserID)); got != 0 {
+			t.Fatalf("expected disabled lead not woken, got %d messages", got)
+		}
+
+		// Also verify unpaused subLead receives a message when unpaused before 2h.
+		isNestedWork2 := nf.addIssue("Nested work 2", "In Progress", &nestedCoder.UserID)
+		e.sql(`UPDATE issues SET created_at = ?, updated_at = ? WHERE id = ?`, at2h30.UnixMilli(), at2h30.UnixMilli(), isNestedWork2.ID)
+		e.sql(`UPDATE users SET agent_paused_at = NULL WHERE id = ?`, subLead.UserID)
+		nf.now = atNoLead
+		e.ok(e.SweepLeadWatch(ctx, atNoLead))
+		subMsgs := nf.leadNoNextMessages(subLead.UserID)
+		if len(subMsgs) != 1 || !strings.Contains(subMsgs[0], isNestedWork2.Key) || strings.Contains(subMsgs[0], isNestedMerge.Key) {
+			t.Fatalf("expected subLead woken for %s only, got %v", isNestedWork2.Key, subMsgs)
+		}
+	})
+}

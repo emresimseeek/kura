@@ -60,12 +60,13 @@ const jobWaitingSQL = `EXISTS (SELECT 1 FROM agent_jobs jw WHERE jw.issue_id = i
 const jobFailedSQL = `EXISTS (SELECT 1 FROM agent_jobs jf WHERE jf.issue_id = i.id AND jf.state = 'failed' AND NOT EXISTS (SELECT 1 FROM agent_jobs jf2 WHERE jf2.issue_id = i.id AND jf2.id > jf.id))`
 const leadHeldSQL = `EXISTS (SELECT 1 FROM lead_stuck_events lse WHERE lse.issue_id = i.id AND lse.cause NOT IN ('blocker_wait', 'merge_refused', 'outside_commit', 'review_unavailable') AND lse.escalated_at IS NULL AND lse.resolved_at IS NULL)`
 const leadEscalatedSQL = `EXISTS (SELECT 1 FROM lead_stuck_events lse WHERE lse.issue_id = i.id AND lse.escalated_at IS NOT NULL AND lse.resolved_at IS NULL AND lse.cause = 'review_limit' AND i.agent_state = 'waiting')`
+const leadNoNextEscalatedSQL = `EXISTS (SELECT 1 FROM lead_no_next_events lnn WHERE lnn.issue_id = i.id AND lnn.escalated_at IS NOT NULL AND lnn.resolved_at IS NULL AND COALESCE(i.agent_state, '') <> 'stopped')`
 
 // needReason is why an issue waits, null when it does not. An issue in a status
 // that waits for a person is not one whose agent has stopped: it did its part.
 const needReason = `CASE WHEN x.id IS NOT NULL THEN x.kind
 	WHEN i.agent_state = 'needs_approval' AND ag.owner_id = ? THEN 'approval'
-	WHEN NOT (` + leadHeldSQL + `) AND (` + jobWaitingSQL + ` OR ` + leadEscalatedSQL + `) THEN 'waiting'
+	WHEN NOT (` + leadHeldSQL + `) AND (` + jobWaitingSQL + ` OR ` + leadEscalatedSQL + ` OR ` + leadNoNextEscalatedSQL + `) THEN 'waiting'
 	WHEN NOT (` + leadHeldSQL + `) AND ` + jobFailedSQL + ` THEN 'failed'
 	WHEN NOT (` + leadHeldSQL + `) AND st.waits_for_person THEN 'status'
 	WHEN i.agent_state IN ('not_started', 'quiet') THEN i.agent_state END`
@@ -95,7 +96,7 @@ var needsCaller = `(` + levelSQL + ` > 1 AND CASE WHEN x.waits_for_asker THEN ` 
 // needSince is when an issue began to wait for its reason. It reads a part of a query
 // that is called needs.
 const needSince = `CASE WHEN asked_at IS NOT NULL THEN asked_at
-	WHEN reason = 'waiting' THEN COALESCE((SELECT MAX(COALESCE(jw.ended_at, jw.started_at, jw.created_at)) FROM agent_jobs jw WHERE jw.issue_id = needs.id AND (jw.state = 'waiting' OR (jw.state = 'queued' AND jw.wait_cause IN ('signed_out', 'program_missing', 'sandbox')))), agent_state_at, created_at)
+	WHEN reason = 'waiting' THEN COALESCE((SELECT MAX(COALESCE(jw.ended_at, jw.started_at, jw.created_at)) FROM agent_jobs jw WHERE jw.issue_id = needs.id AND (jw.state = 'waiting' OR (jw.state = 'queued' AND jw.wait_cause IN ('signed_out', 'program_missing', 'sandbox')))), (SELECT MAX(lnn.since_at) FROM lead_no_next_events lnn WHERE lnn.issue_id = needs.id AND lnn.escalated_at IS NOT NULL AND lnn.resolved_at IS NULL), agent_state_at, created_at)
 	WHEN reason = 'failed' THEN COALESCE((SELECT MAX(COALESCE(jf.ended_at, jf.created_at)) FROM agent_jobs jf WHERE jf.issue_id = needs.id AND jf.state = 'failed' AND NOT EXISTS (SELECT 1 FROM agent_jobs jf2 WHERE jf2.issue_id = needs.id AND jf2.id > jf.id)), agent_state_at, created_at)
 	WHEN reason = 'status' THEN COALESCE((SELECT MAX(ev.created_at) FROM events ev WHERE ev.issue_id = needs.id AND ev.field = 'status_id'), created_at)
 	ELSE COALESCE(agent_state_at, created_at) END`
@@ -148,7 +149,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 		f.in("i.id", cand)
 	}
 	f.add("p.archived_at IS NULL AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
-	f.add("i.agent_state IS NOT NULL OR st.waits_for_person OR " + jobWaitingSQL + " OR " + jobFailedSQL)
+	f.add("i.agent_state IS NOT NULL OR st.waits_for_person OR " + jobWaitingSQL + " OR " + jobFailedSQL + " OR " + leadNoNextEscalatedSQL)
 	f.add(needsCaller, a.UserID, a.UserID, a.UserID, a.UserID, a.UserID, a.UserID)
 	var all []Need
 	if err := q.Select(ctx, &all, `SELECT id, reason, `+needSince+` AS since
@@ -302,6 +303,20 @@ func escalatedLeadNeedDetails(ctx context.Context, q *store.Q, issueIDs []string
 			out[r.IssueID] = r.Detail
 		}
 	}
+	var nnRows []struct {
+		IssueID string `db:"issue_id"`
+		Missing string `db:"missing"`
+	}
+	if err := q.SelectIn(ctx, &nnRows, `SELECT issue_id, missing FROM lead_no_next_events
+		WHERE issue_id IN (?) AND escalated_at IS NOT NULL AND resolved_at IS NULL
+		ORDER BY found_at DESC, id DESC`, issueIDs); err != nil {
+		return nil, err
+	}
+	for _, r := range nnRows {
+		if _, exists := out[r.IssueID]; !exists {
+			out[r.IssueID] = "No next event: " + r.Missing
+		}
+	}
 	return out, nil
 }
 
@@ -335,9 +350,14 @@ func needsYouCandidates(ctx context.Context, q *store.Q, visible []string) ([]st
 			return nil, err
 		}
 	}
-	seen := make(map[string]bool, len(ids)+len(jobIssues)+len(waiting))
-	out := make([]string, 0, len(ids)+len(jobIssues)+len(waiting))
-	for _, group := range [][]string{ids, jobIssues, waiting} {
+	var noNextIssues []string
+	if err := q.SelectIn(ctx, &noNextIssues, `SELECT DISTINCT lnn.issue_id FROM lead_no_next_events lnn
+		WHERE lnn.project_id IN (?) AND lnn.escalated_at IS NOT NULL AND lnn.resolved_at IS NULL`, visible); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(ids)+len(jobIssues)+len(waiting)+len(noNextIssues))
+	out := make([]string, 0, len(ids)+len(jobIssues)+len(waiting)+len(noNextIssues))
+	for _, group := range [][]string{ids, jobIssues, waiting, noNextIssues} {
 		for _, id := range group {
 			if !seen[id] {
 				seen[id], out = true, append(out, id)
