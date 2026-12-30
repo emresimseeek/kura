@@ -20,6 +20,8 @@ const stateMeta: Record<AutomationRunState, { icon: typeof Clock; className: str
 };
 
 const knownActions = new Set(["set", "comment", "create_issue", "link", "notify", "start_agent"]);
+// Matches maxRuleDepth in internal/service/automations.go. Runs beyond this are skipped to stop chains.
+const maxChainDepth = 3;
 
 export function RunsDialog({
   automation,
@@ -83,7 +85,7 @@ export function RunsDialog({
                       </button>
                     )}
                     <span className="ml-auto flex shrink-0 items-center gap-2 text-muted-foreground text-xs tabular-nums">
-                      {run.depth > 1 && (
+                      {run.depth > 1 && run.depth <= maxChainDepth && (
                         <span>{t("settings.automations.run.depth", { depth: run.depth })}</span>
                       )}
                       {run.more !== undefined && run.more > 0 && (
