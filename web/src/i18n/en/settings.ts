@@ -574,7 +574,7 @@ export const settings = {
   "system.checkNot": "Could not be checked {time}: {error}",
   "system.checkLate": "No backup has been read back for more than 36 hours.",
   "system.skipped.load":
-    "Not checked: the dump of the database was read, but not loaded into a database",
+    "Not checked: the dump of the database was read, not loaded into a database (no room or no time, or checked by an older version)",
   "system.skipped.rows": "Not checked: the number of rows, which this backup does not tell",
   "system.jobs": "Jobs waiting, failed",
   "system.deliveries": "Webhook deliveries waiting, failed",
@@ -606,6 +606,9 @@ export const settings = {
   "autoUpdate.waitUntil": "{reason} (until {time})",
   "autoUpdate.badSignatureAlert": "Release signature check failed for {version} ({time}): {error}",
   "autoUpdate.action.install": "Ready to install {version}",
+  "autoUpdate.action.installing": "Update to {version} is running",
+  "autoUpdate.action.watching":
+    "{version} is running and being watched. Kura rolls back automatically if it is not healthy.",
   "autoUpdate.action.badSignature": "Rejected signature for {version}",
   "autoUpdate.action.nothing": "Up to date",
   "autoUpdate.reason.off": "Switched off",
@@ -1036,7 +1039,7 @@ export const settings = {
     "Enter a plain number without a thousands separator (for example 1000 or 1.5).",
   "automations.incomparableHint":
     "Any change to {field} runs this automation. Previous values are not compared.",
-  "automations.by": "Changed by",
+  "automations.by": "By",
   "automations.by.any": "Anyone",
   "automations.by.people": "People",
   "automations.by.agents": "Agents",
@@ -1235,7 +1238,7 @@ export const settings = {
   "automations.summary.set.priority": "priority to {value}",
   "automations.summary.set.assignee_id": "assignee to {value}",
   "automations.summary.set.sprint_id": "sprint to {value}",
-  "automations.summary.set.sprint_id_named": "sprint to {value}",
+  "automations.summary.set.sprint_id_named": "move to {value}",
   "automations.summary.set.add_label_ids": "add label {value}",
   "automations.summary.set.remove_label_ids": "remove label {value}",
   "automations.summary.set.due_in_days": {

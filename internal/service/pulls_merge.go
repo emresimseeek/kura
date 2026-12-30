@@ -844,15 +844,19 @@ func recordAgentPull(ctx context.Context, q *store.Q, repoID string, prNumber in
 	nextNode := firstNonEmpty(nodeID, row.NodeID)
 	nextHead := row.HeadSHA
 	nextSeen := row.HeadSeenAt
-	if headSHA != "" && headSHA != row.HeadSHA {
+	headChanged := headSHA != "" && headSHA != row.HeadSHA
+	if headChanged {
 		nextHead = headSHA
 		nextSeen = &now
-		if err := clearActiveMergeHoldsForPull(ctx, q, repoID, prNumber, headSHA, now); err != nil {
-			return err
-		}
 	}
-	return q.Exec(ctx, `UPDATE agent_pulls SET opened_by_kura = ?, node_id = ?, head_sha = ?, head_seen_at = ?, job_id = COALESCE(?, job_id) WHERE repo_id = ? AND pr_number = ?`,
-		nextOpened, nextNode, nextHead, nextSeen, optional(jobID), repoID, prNumber)
+	if err := q.Exec(ctx, `UPDATE agent_pulls SET opened_by_kura = ?, node_id = ?, head_sha = ?, head_seen_at = ?, job_id = COALESCE(?, job_id) WHERE repo_id = ? AND pr_number = ?`,
+		nextOpened, nextNode, nextHead, nextSeen, optional(jobID), repoID, prNumber); err != nil {
+		return err
+	}
+	if headChanged {
+		return clearActiveMergeHoldsForPull(ctx, q, repoID, prNumber, headSHA, now)
+	}
+	return nil
 }
 
 func (s *Service) mintRepoToken(ctx context.Context, repo gitRepo, perms map[string]string) (string, error) {

@@ -1,11 +1,14 @@
 package service
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 // rule makes an automation that is on.
@@ -949,5 +952,228 @@ func TestAutomationRefusalsKeepCaseAndFieldHint(t *testing.T) {
 			Actions: does(AutomationAction{Do: doLink, Kind: "blocks", IssueID: "NOVA-999"}),
 		})
 		e.refused(err, "not_found")
+	})
+}
+
+func TestAutomationRunsAsTimeZone(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		other := e.join("Deniz", "member")
+		e.sql(`UPDATE users SET time_zone = 'Europe/Istanbul' WHERE id = ?`, e.owner.UserID)
+		e.sql(`UPDATE users SET time_zone = 'America/New_York' WHERE id = ?`, other.UserID)
+		bot := e.agent(e.owner, "Bot")
+		e.sql(`UPDATE users SET time_zone = 'UTC' WHERE id = ?`, bot.UserID)
+
+		comment := does(AutomationAction{Do: doComment, Text: "Hello"})
+		own := e.rule(e.owner, "Own", AutomationInput{Trigger: &AutomationTrigger{On: onIssueCreated}, Actions: comment})
+		if deref(own.RunsAsTimeZone) != "Europe/Istanbul" {
+			t.Fatalf("create runs_as_time_zone = %v, want Europe/Istanbul", own.RunsAsTimeZone)
+		}
+
+		// Another reader sees the zone of whoever the rule acts for, not their own.
+		got := must(e.Automation(ctx, other, e.p.ID, own.ID))(t)
+		if deref(got.RunsAsTimeZone) != "Europe/Istanbul" {
+			t.Errorf("get as other runs_as_time_zone = %v, want Europe/Istanbul", got.RunsAsTimeZone)
+		}
+
+		// An agent inherits its owner's time zone, matching zoneOf.
+		byBot := e.rule(bot, "By bot", AutomationInput{Trigger: &AutomationTrigger{On: onIssueCreated}, Actions: comment})
+		if deref(byBot.RunsAsTimeZone) != "Europe/Istanbul" {
+			t.Errorf("agent rule runs_as_time_zone = %v, want Europe/Istanbul", byBot.RunsAsTimeZone)
+		}
+
+		// Rename without changing what it does keeps runs_as and its zone; unchanged update returns it too.
+		same := must(e.UpdateAutomation(ctx, other, e.p.ID, own.ID, AutomationInput{Name: ptr("Own")}))(t)
+		if deref(same.RunsAsTimeZone) != "Europe/Istanbul" {
+			t.Errorf("no-op update runs_as_time_zone = %v, want Europe/Istanbul", same.RunsAsTimeZone)
+		}
+		renamed := must(e.UpdateAutomation(ctx, other, e.p.ID, own.ID, AutomationInput{Name: ptr("Own renamed")}))(t)
+		if deref(renamed.RunsAsTimeZone) != "Europe/Istanbul" {
+			t.Errorf("rename runs_as_time_zone = %v, want Europe/Istanbul", renamed.RunsAsTimeZone)
+		}
+
+		// Changing what it does switches runs_as and runs_as_time_zone to the caller.
+		taken := must(e.UpdateAutomation(ctx, other, e.p.ID, own.ID, AutomationInput{Actions: does(AutomationAction{Do: doComment, Text: "Hi"})}))(t)
+		if deref(taken.RunsAsTimeZone) != "America/New_York" {
+			t.Errorf("takeover runs_as_time_zone = %v, want America/New_York", taken.RunsAsTimeZone)
+		}
+
+		// A rule with no runs_as returns null.
+		orphan := e.rule(e.owner, "Orphan", AutomationInput{Trigger: &AutomationTrigger{On: onIssueCreated}, Actions: comment})
+		e.sql(`UPDATE automation_rules SET runs_as = NULL WHERE id = ?`, orphan.ID)
+
+		list := must(e.Automations(ctx, e.owner, e.p.ID))(t)
+		zones := map[string]*string{}
+		for _, r := range list {
+			zones[r.ID] = r.RunsAsTimeZone
+		}
+		if deref(zones[own.ID]) != "America/New_York" || deref(zones[byBot.ID]) != "Europe/Istanbul" || zones[orphan.ID] != nil {
+			t.Errorf("list runs_as_time_zone = own:%v bot:%v orphan:%v", zones[own.ID], zones[byBot.ID], zones[orphan.ID])
+		}
+	})
+}
+
+func TestAutomationStandardRefusalSpeaksToPeople(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.at("2027-03-01T12:00:00Z")
+		e.standards(true)
+		task := e.p.kind("Task")
+		must(e.SetProjectStandard(ctx, e.owner, e.p.ID, task, StandardInput{
+			Body:     ptr("## Steps\nDescribe the work.\n"),
+			Sections: &[]SectionInput{{Heading: "Steps", Required: true}},
+			Fields:   &[]string{"priority"},
+		}))(t)
+		complete := e.issue("Ready", IssueInput{Description: ptr("## Steps\nDone carefully.\n"), Priority: ptr("high"), StatusID: ptr(e.p.status("Backlog"))})
+		dueOnly := e.issue("Due only", IssueInput{Description: ptr("## Steps\nDone carefully.\n"), Priority: ptr("high"), DueDate: ptr("2027-03-03")})
+		bare := e.issue("Bare", IssueInput{StatusID: ptr(e.p.status("Backlog"))})
+		e.aged()
+		must(e.RequireDates(ctx, e.owner, e.p.ID, true))(t)
+
+		check := func(name, status string, is IssueDetail, want string) {
+			t.Helper()
+			r := e.rule(e.owner, name, AutomationInput{
+				Trigger: &AutomationTrigger{On: onCommentCreated},
+				Actions: does(AutomationAction{Do: doSet, StatusID: status}),
+			})
+			must(e.AddComment(ctx, e.owner, is.ID, "", "Run", ""))(t)
+			run := e.work(r)
+			if run.State != "failed" || run.Reason != want {
+				t.Fatalf("%s: got (%s) %q, want (failed) %q", name, run.State, run.Reason, want)
+			}
+			if strings.Contains(run.Reason, "in the same call") || strings.Contains(run.Reason, "start_date") || strings.Contains(run.Reason, "due_date") {
+				t.Fatalf("%s: program wording leaked into %q", name, run.Reason)
+			}
+			must(e.UpdateAutomation(ctx, e.owner, e.p.ID, r.ID, AutomationInput{Enabled: ptr(false)}))(t)
+		}
+
+		// Begin of work (due date only) and end of work (both dates, and start date only).
+		check("Begin", "In Progress", complete, "Action 1: Missing fields: due date. Fill in what is missing on the issue")
+		check("Finish both", "Done", complete, "Action 1: Missing fields: start date, due date. Fill in what is missing on the issue")
+		check("Finish due only", "Done", dueOnly, "Action 1: Missing fields: start date. Fill in what is missing on the issue")
+		// Sections and fields together when leaving backlog, and with dates when finishing.
+		check("Leave backlog", "Todo", bare, "Action 1: Missing sections: Steps. Missing fields: priority. Fill in what is missing on the issue")
+		wantDone := "Action 1: Missing sections: Steps. Missing fields: priority, start date, due date. Fill in what is missing on the issue"
+		r := e.rule(e.owner, "Finish bare", AutomationInput{
+			Trigger: &AutomationTrigger{On: onCommentCreated},
+			Actions: does(AutomationAction{Do: doSet, StatusID: "Done"}),
+		})
+		for i := range ruleFailures {
+			must(e.AddComment(ctx, e.owner, bare.ID, "", "Again", ""))(t)
+			run := e.work(r)
+			if run.State != "failed" || run.Reason != wantDone {
+				t.Fatalf("run %d: got (%s) %q, want (failed) %q", i+1, run.State, run.Reason, wantDone)
+			}
+			if strings.Contains(run.Reason, "in the same call") || strings.Contains(run.Reason, "start_date") || strings.Contains(run.Reason, "due_date") {
+				t.Fatalf("run %d: program wording leaked into %q", i+1, run.Reason)
+			}
+		}
+		wantOff := "5 runs in a row failed (last: " + wantDone + ")"
+		got := must(e.Automation(ctx, e.owner, e.p.ID, r.ID))(t)
+		if got.Enabled || deref(got.OffReason) != wantOff {
+			t.Fatalf("off_reason = %q, want %q", deref(got.OffReason), wantOff)
+		}
+		var stopped string
+		if err := e.DB.Q().Get(ctx, &stopped, `SELECT new_value FROM events WHERE project_id = ? AND kind = 'automation.stopped' ORDER BY id DESC LIMIT 1`, e.p.ID); err != nil {
+			t.Fatal(err)
+		}
+		if stopped != wantOff {
+			t.Fatalf("automation.stopped = %q, want %q", stopped, wantOff)
+		}
+	})
+}
+
+func TestAutomationMessagesUseAutomation(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		checkErr := func(name string, err error, wantStatus int, wantCode, wantMsg string) {
+			t.Helper()
+			status, code, msg := StatusOf(err)
+			if status != wantStatus || code != wantCode || msg != wantMsg {
+				t.Errorf("%s: got (%d, %q, %q), want (%d, %q, %q)", name, status, code, msg, wantStatus, wantCode, wantMsg)
+			}
+		}
+
+		comment := does(AutomationAction{Do: doComment, Text: "Hi"})
+		_, err := e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{})
+		checkErr("missing fields", err, 422, "invalid", "An automation needs name, trigger and actions")
+
+		_, err = e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name: ptr("Empty"), Trigger: &AutomationTrigger{On: onIssueCreated}, Actions: does(),
+		})
+		checkErr("empty actions", err, 422, "invalid", fmt.Sprintf("An automation has 1 to %d actions", maxRuleActions))
+
+		tooMany := make([]AutomationAction, maxRuleActions+1)
+		for i := range tooMany {
+			tooMany[i] = AutomationAction{Do: doComment, Text: "Hi"}
+		}
+		_, err = e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name: ptr("Many"), Trigger: &AutomationTrigger{On: onIssueCreated}, Actions: &tooMany,
+		})
+		checkErr("too many actions", err, 422, "invalid", fmt.Sprintf("An automation has 1 to %d actions", maxRuleActions))
+
+		f := e.runnerSetup("MsgBot", worksForOwner)
+		_, err = e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name: ptr("Two agents"), Trigger: &AutomationTrigger{On: onIssueCreated},
+			Actions: does(
+				AutomationAction{Do: doStartAgent, AgentID: f.bot.UserID},
+				AutomationAction{Do: doStartAgent, AgentID: f.bot.UserID},
+			),
+		})
+		checkErr("two agents", err, 422, "invalid", "An automation starts at most one agent")
+
+		other := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Other"), Key: ptr("OTH")}))(t)
+		otherIssue := must(e.CreateIssue(ctx, e.owner, other.ID, IssueInput{Title: ptr("Other issue")}))(t)
+		_, err = e.CreateAutomation(ctx, e.owner, e.p.ID, AutomationInput{
+			Name: ptr("Cross project"), Trigger: &AutomationTrigger{On: onIssueCreated},
+			Actions: does(AutomationAction{Do: doLink, Kind: "relates", IssueID: otherIssue.ID}),
+		})
+		checkErr("cross project link", err, 422, "invalid", "Action 1: An automation links issues of its own project only")
+
+		_, err = e.TryAutomation(ctx, e.owner, e.p.ID, "", AutomationInput{})
+		checkErr("empty trial", err, 422, "invalid", "A trial needs the ID of an automation, or trigger and actions")
+
+		trial := must(e.TryAutomation(ctx, e.owner, e.p.ID, "", AutomationInput{
+			Trigger: &AutomationTrigger{On: onPullFailed}, Actions: comment,
+		}))(t)
+		wantNote := "The history does not keep when checks of a pull request became red, so this cannot be counted. The automation itself is fine"
+		if trial.Note != wantNote {
+			t.Errorf("trial note = %q, want %q", trial.Note, wantNote)
+		}
+
+		wantDaily := fmt.Sprintf("The automation started an agent %d times within a day, which is the most", ruleAgentsPerDay)
+		checkErr("daily agent limit", errTooManyStarts, 429, "limit_reached", wantDaily)
+
+		is := e.issue("Queued", IssueInput{})
+		offRule := e.rule(e.owner, "Off early", AutomationInput{
+			Trigger: &AutomationTrigger{On: onCommentCreated}, Actions: comment,
+		})
+		must(e.AddComment(ctx, e.owner, is.ID, "", "Trigger off", ""))(t)
+		must(e.UpdateAutomation(ctx, e.owner, e.p.ID, offRule.ID, AutomationInput{Enabled: ptr(false)}))(t)
+		if runs := must(e.AutomationRuns(ctx, e.owner, e.p.ID, offRule.ID, "", "", 0))(t); len(runs) != 1 || runs[0].State != "skipped" || runs[0].Reason != "The automation was switched off before it began" {
+			t.Errorf("off early run = %+v", runs)
+		}
+
+		changedRule := e.rule(e.owner, "Trigger changed", AutomationInput{
+			Trigger: &AutomationTrigger{On: onCommentCreated}, Actions: comment,
+		})
+		must(e.AddComment(ctx, e.owner, is.ID, "", "Trigger change", ""))(t)
+		must(e.UpdateAutomation(ctx, e.owner, e.p.ID, changedRule.ID, AutomationInput{
+			Trigger: &AutomationTrigger{On: onIssueCreated},
+		}))(t)
+		if runs := must(e.AutomationRuns(ctx, e.owner, e.p.ID, changedRule.ID, "", "", 0))(t); len(runs) != 1 || runs[0].State != "skipped" || runs[0].Reason != "The trigger of the automation was changed before it began" {
+			t.Errorf("trigger changed run = %+v", runs)
+		}
+
+		chainRule := e.rule(e.owner, "Chain end", AutomationInput{
+			Trigger: &AutomationTrigger{On: onCommentCreated}, Actions: comment,
+		})
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.queueRun(ctx, q, automationRow{ID: chainRule.ID, ProjectID: e.p.ID}, is.ID, ruleCause{On: onCommentCreated}, maxRuleDepth+1, e.clock())
+		}))
+		wantChain := fmt.Sprintf("Automations and the agents they start followed each other %d times. The chain ends here", maxRuleDepth)
+		if runs := must(e.AutomationRuns(ctx, e.owner, e.p.ID, chainRule.ID, "", "", 0))(t); len(runs) != 1 || runs[0].State != "skipped" || runs[0].Reason != wantChain {
+			t.Errorf("chain end run = %+v", runs)
+		}
 	})
 }

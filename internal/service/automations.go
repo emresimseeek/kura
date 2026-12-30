@@ -110,19 +110,20 @@ type Automation struct {
 	Enabled   bool              `json:"enabled"`
 	Trigger   AutomationTrigger `json:"trigger"`
 	// Condition is a query of the issue list. The issue has to match it when the rule runs.
-	Condition  map[string]string  `json:"condition" doc:"Names and values of the issue list query. The issue has to match when the rule runs"`
-	Actions    []AutomationAction `json:"actions"`
-	AfterRules bool               `json:"after_rules" doc:"Whether changes by other rules start it too"`
-	MaxPerHour int                `json:"max_per_hour" doc:"More runs within an hour switch the rule off"`
-	RunsAs     *string            `json:"runs_as" doc:"Whose rights it uses: the last one who changed what it does"`
-	CreatedBy  *string            `json:"created_by"`
-	OffReason  *string            `json:"off_reason" doc:"Why Kura switched it off"`
-	Failures   int                `json:"failures" doc:"Failed runs in a row. 5 switch it off"`
-	NextRunAt  *int64             `json:"next_run_at"`
-	LastRunAt  *int64             `json:"last_run_at"`
-	Revision   int64              `json:"revision"`
-	CreatedAt  int64              `json:"created_at"`
-	UpdatedAt  int64              `json:"updated_at"`
+	Condition      map[string]string  `json:"condition" doc:"Names and values of the issue list query. The issue has to match when the rule runs"`
+	Actions        []AutomationAction `json:"actions"`
+	AfterRules     bool               `json:"after_rules" doc:"Whether changes by other rules start it too"`
+	MaxPerHour     int                `json:"max_per_hour" doc:"More runs within an hour switch the rule off"`
+	RunsAs         *string            `json:"runs_as" doc:"Whose rights it uses: the last one who changed what it does"`
+	RunsAsTimeZone *string            `json:"runs_as_time_zone" doc:"IANA time zone it runs in (for an agent, its owner's), or null without runs_as"`
+	CreatedBy      *string            `json:"created_by"`
+	OffReason      *string            `json:"off_reason" doc:"Why Kura switched it off"`
+	Failures       int                `json:"failures" doc:"Failed runs in a row. 5 switch it off"`
+	NextRunAt      *int64             `json:"next_run_at"`
+	LastRunAt      *int64             `json:"last_run_at"`
+	Revision       int64              `json:"revision"`
+	CreatedAt      int64              `json:"created_at"`
+	UpdatedAt      int64              `json:"updated_at"`
 }
 
 // AutomationInput makes or changes a rule. Absent fields stay as they are.
@@ -199,18 +200,39 @@ func loadRule(ctx context.Context, q *store.Q, projectID, id string) (automation
 	return r, orNotFound(err)
 }
 
+func automationView(ctx context.Context, q *store.Q, r automationRow) (Automation, error) {
+	out := r.view()
+	if r.RunsAs == nil {
+		return out, nil
+	}
+	zone, err := zoneOf(ctx, q, Actor{UserID: *r.RunsAs})
+	if err != nil {
+		return Automation{}, err
+	}
+	out.RunsAsTimeZone = optional(zone)
+	return out, nil
+}
+
 func (s *Service) Automations(ctx context.Context, a Actor, projectID string) ([]Automation, error) {
 	q := s.DB.Q()
 	if _, err := s.ruleProject(ctx, q, a, projectID, canRead); err != nil {
 		return nil, err
 	}
-	var rows []automationRow
-	if err := q.Select(ctx, &rows, `SELECT * FROM automation_rules WHERE project_id = ? ORDER BY id`, projectID); err != nil {
+	var rows []struct {
+		automationRow
+		RunsAsTimeZone *string `db:"runs_as_time_zone"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT r.*, NULLIF(COALESCE(ro.time_zone, ru.time_zone), '') AS runs_as_time_zone
+		FROM automation_rules r
+		LEFT JOIN users ru ON ru.id = r.runs_as
+		LEFT JOIN users ro ON ro.id = ru.owner_id
+		WHERE r.project_id = ? ORDER BY r.id`, projectID); err != nil {
 		return nil, err
 	}
 	out := make([]Automation, len(rows))
 	for i, r := range rows {
 		out[i] = r.view()
+		out[i].RunsAsTimeZone = r.RunsAsTimeZone
 	}
 	return out, nil
 }
@@ -221,7 +243,10 @@ func (s *Service) Automation(ctx context.Context, a Actor, projectID, id string)
 		return Automation{}, err
 	}
 	r, err := loadRule(ctx, q, projectID, id)
-	return r.view(), err
+	if err != nil {
+		return Automation{}, err
+	}
+	return automationView(ctx, q, r)
 }
 
 // apply writes in to r.
@@ -247,7 +272,7 @@ func (in AutomationInput) apply(r *automationRow) (err error) {
 	}
 	if in.Actions != nil {
 		if len(*in.Actions) > maxRuleActions {
-			return invalid(fmt.Sprintf("A rule has 1 to %d actions", maxRuleActions))
+			return invalid(fmt.Sprintf("An automation has 1 to %d actions", maxRuleActions))
 		}
 		r.ActionsRaw = toJSON(*in.Actions)
 	}
@@ -308,7 +333,7 @@ func (s *Service) CreateAutomation(ctx context.Context, a Actor, projectID strin
 			return err
 		}
 		if in.Name == nil || in.Trigger == nil || in.Actions == nil {
-			return invalid("A rule needs name, trigger and actions")
+			return invalid("An automation needs name, trigger and actions")
 		}
 		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
 			return err
@@ -340,7 +365,10 @@ func (s *Service) CreateAutomation(ctx context.Context, a Actor, projectID strin
 			r.RunsAs, r.KeyID, r.CreatedBy, 0, r.NextRunAt, r.NextRunDate, r.RecurrenceDay, r.ScanFrom, r.Revision, now, now); err != nil {
 			return err
 		}
-		out = r.view()
+		out, err = automationView(ctx, q, r)
+		if err != nil {
+			return err
+		}
 		managers, err := projectManagers(ctx, q, acc.Project.WorkspaceID, projectID)
 		if err != nil {
 			return err
@@ -401,8 +429,8 @@ func (s *Service) UpdateAutomation(ctx context.Context, a Actor, projectID, id s
 			}
 		}
 		if reflect.DeepEqual(before, r) {
-			out = r.view()
-			return nil
+			out, err = automationView(ctx, q, r)
+			return err
 		}
 		r.Revision, r.UpdatedAt = r.Revision+1, s.clock().UnixMilli()
 		if err := q.Exec(ctx, `UPDATE automation_rules SET name = ?, enabled = ?, trigger_on = ?, trigger_spec = ?, condition_spec = ?, actions_spec = ?, after_rules = ?, max_per_hour = ?,
@@ -416,14 +444,17 @@ func (s *Service) UpdateAutomation(ctx context.Context, a Actor, projectID, id s
 		if !r.Enabled {
 			drop = ruleOffEarly
 		} else if r.TriggerRaw != before.TriggerRaw {
-			drop = "The trigger of the rule was changed before it began"
+			drop = "The trigger of the automation was changed before it began"
 		}
 		if drop != "" {
 			if err := s.dropRuns(ctx, q, id, drop); err != nil {
 				return err
 			}
 		}
-		out = r.view()
+		out, err = automationView(ctx, q, r)
+		if err != nil {
+			return err
+		}
 		// Whoever the rule acted for hears that somebody else changed or stopped it.
 		e := projectEvent(acc.Project, "automation.changed").changed("", nil, &r.Name)
 		if r.Enabled != before.Enabled {
@@ -676,7 +707,7 @@ func (s *Service) checkRule(ctx context.Context, q *store.Q, a Actor, acc projec
 	}
 	actions := r.actions()
 	if len(actions) == 0 || len(actions) > maxRuleActions {
-		return invalid(fmt.Sprintf("A rule has 1 to %d actions", maxRuleActions))
+		return invalid(fmt.Sprintf("An automation has 1 to %d actions", maxRuleActions))
 	}
 	if t.On == onReleaseReleased && len(condition) > 0 {
 		return invalid("A release has no issue to which a condition could apply")
@@ -693,7 +724,7 @@ func (s *Service) checkRule(ctx context.Context, q *store.Q, a Actor, acc projec
 		}
 	}
 	if starts > 1 {
-		return invalid("A rule starts at most one agent")
+		return invalid("An automation starts at most one agent")
 	}
 	r.ActionsRaw = toJSON(actions)
 	return nil
@@ -895,7 +926,7 @@ func (s *Service) checkRuleAction(ctx context.Context, q *store.Q, a Actor, acc 
 			return false, err
 		}
 		if other.ProjectID != acc.Project.ID {
-			return false, invalid("A rule links issues of its own project only")
+			return false, invalid("An automation links issues of its own project only")
 		}
 		// The key is what people and agents can read, and an old one still finds the issue.
 		act.IssueID = other.Key

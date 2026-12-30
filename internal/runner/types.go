@@ -417,6 +417,91 @@ type ArtifactDownloadMeta struct {
 	Digest    string       `json:"digest"`
 }
 
+// CIRunsRequest is sent to POST /api/v1/runner/jobs/{id}/ci.
+type CIRunsRequest struct {
+	Attempt     int    `json:"attempt"`
+	Repo        string `json:"repo,omitempty"`
+	PullRequest int64  `json:"pull_request,omitempty"`
+	Commit      string `json:"commit,omitempty"`
+	RunID       int64  `json:"run_id,omitempty"`
+	JobID       int64  `json:"job_id,omitempty"`
+	Workflow    string `json:"workflow,omitempty"`
+}
+
+// CIRunPullRequest summarizes the pull request whose head commit was queried.
+type CIRunPullRequest struct {
+	Number  int64  `json:"number"`
+	State   string `json:"state"`
+	Draft   bool   `json:"draft,omitempty"`
+	HeadSHA string `json:"head_sha"`
+	Branch  string `json:"branch,omitempty"`
+	Base    string `json:"base,omitempty"`
+}
+
+// CIRunStep describes one step inside a CI workflow job.
+type CIRunStep struct {
+	Number      int    `json:"number"`
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+	Conclusion  string `json:"conclusion,omitempty"`
+	StartedAt   string `json:"started_at,omitempty"`
+	CompletedAt string `json:"completed_at,omitempty"`
+}
+
+// CIRunJob describes one job inside a CI workflow run.
+type CIRunJob struct {
+	ID                  int64       `json:"id"`
+	Name                string      `json:"name"`
+	Status              string      `json:"status"`
+	Conclusion          string      `json:"conclusion,omitempty"`
+	RunAttempt          int         `json:"run_attempt,omitempty"`
+	CreatedAt           string      `json:"created_at,omitempty"`
+	StartedAt           string      `json:"started_at,omitempty"`
+	CompletedAt         string      `json:"completed_at,omitempty"`
+	URL                 string      `json:"url,omitempty"`
+	Steps               []CIRunStep `json:"steps"`
+	StepsTotal          int         `json:"steps_total"`
+	StepsTruncated      bool        `json:"steps_truncated,omitempty"`
+	FailureLog          string      `json:"failure_log,omitempty"`
+	FailureLogTruncated bool        `json:"failure_log_truncated,omitempty"`
+	FailureLogError     string      `json:"failure_log_error,omitempty"`
+}
+
+// CIRun summarizes one CI workflow run and its latest jobs.
+type CIRun struct {
+	ID            int64      `json:"id"`
+	Name          string     `json:"name"`
+	WorkflowPath  string     `json:"workflow_path,omitempty"`
+	Event         string     `json:"event"`
+	HeadBranch    string     `json:"head_branch,omitempty"`
+	HeadSHA       string     `json:"head_sha"`
+	Status        string     `json:"status"`
+	Conclusion    string     `json:"conclusion,omitempty"`
+	RunNumber     int64      `json:"run_number,omitempty"`
+	RunAttempt    int        `json:"run_attempt,omitempty"`
+	CreatedAt     string     `json:"created_at,omitempty"`
+	RunStartedAt  string     `json:"run_started_at,omitempty"`
+	UpdatedAt     string     `json:"updated_at,omitempty"`
+	URL           string     `json:"url,omitempty"`
+	Jobs          []CIRunJob `json:"jobs"`
+	JobsTotal     int        `json:"jobs_total"`
+	JobsTruncated bool       `json:"jobs_truncated,omitempty"`
+	JobsError     string     `json:"jobs_error,omitempty"`
+}
+
+// CIRunsResponse is returned by POST /api/v1/runner/jobs/{id}/ci.
+type CIRunsResponse struct {
+	Repo          string            `json:"repo"`
+	PullRequest   *CIRunPullRequest `json:"pull_request,omitempty"`
+	CommitSHA     string            `json:"commit_sha,omitempty"`
+	Runs          []CIRun           `json:"runs"`
+	RunsTotal     int               `json:"runs_total"`
+	RunsTruncated bool              `json:"runs_truncated,omitempty"`
+	LogsTruncated bool              `json:"logs_truncated,omitempty"`
+	Message       string            `json:"message,omitempty"`
+	Notice        string            `json:"notice"`
+}
+
 // PullRequestRequest is sent to POST /api/v1/runner/jobs/{id}/pull-request.
 type PullRequestRequest struct {
 	Attempt  int      `json:"attempt"`

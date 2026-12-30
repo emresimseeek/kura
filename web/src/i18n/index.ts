@@ -35,13 +35,19 @@ type Texts = { [A in Area]: Translation<Messages[A]> };
 const load: Record<Locale, () => Promise<Texts>> = {
   en: () => import("./en").then((file) => file.en),
   tr: async () => {
-    const [{ tr }, { details }] = await Promise.all([import("./tr"), import("./tr/details")]);
+    const [{ tr }, { details, standardFieldDetails }] = await Promise.all([
+      import("./tr"),
+      import("./tr/details"),
+    ]);
     serverTexts.tr = details;
+    serverFieldTexts.tr = standardFieldDetails;
     return tr;
   },
 };
 /** What the server says in English, in the other languages. */
 const serverTexts: Partial<Record<Locale, Record<string, string>>> = {};
+/** Built-in field names used inside standard_unmet messages, in the other languages. */
+const serverFieldTexts: Partial<Record<Locale, Record<string, string>>> = {};
 const messages: Partial<Record<Locale, Texts>> = {};
 /** The last language that was loaded, for the time until another one is. */
 let loaded: Locale | undefined;
@@ -109,6 +115,42 @@ function translateFields(detail: string): string | undefined {
   return found.size > 0 ? [...found.values()].join("; ") : undefined;
 }
 
+/** Starts what a standard_unmet refusal says about missing sections or fields. */
+const missingStart = /^Missing (?:sections|fields): /;
+const missingSplit =
+  /\. (?=Missing (?:sections|fields): |Fill in what is missing on the issue$|Give (?:start_date|due_date)(?: and due_date)? in the same call: )/;
+
+/** Translates standard_unmet refusals (new and stored), mapping only built-in field names. */
+function translateMissing(
+  detail: string,
+  texts: Record<string, string>,
+  fieldTexts: Record<string, string> | undefined,
+): string | undefined {
+  const parts = detail.split(missingSplit);
+  const translated: string[] = [];
+  for (const part of parts) {
+    if (part.startsWith("Missing fields: ")) {
+      const template = texts["Missing fields: {x}"];
+      if (!template) return undefined;
+      const fields = part
+        .slice("Missing fields: ".length)
+        .split(", ")
+        .map((name) => (fieldTexts && Object.hasOwn(fieldTexts, name) ? fieldTexts[name] : name))
+        .join(", ");
+      translated.push(template.replace("{x}", () => fields));
+    } else if (part.startsWith("Missing sections: ")) {
+      const template = texts["Missing sections: {x}"];
+      if (!template) return undefined;
+      translated.push(template.replace("{x}", () => part.slice("Missing sections: ".length)));
+    } else {
+      const exact = Object.hasOwn(texts, part) ? texts[part] : undefined;
+      if (!exact) return undefined;
+      translated.push(exact);
+    }
+  }
+  return translated.join(". ");
+}
+
 /**
  * A detail of the server in the current language, or undefined when it has no translation. "{x}"
  * in the list of a language stands for a name or value.
@@ -119,6 +161,7 @@ export function translateDetail(detail: string): string | undefined {
   if (locale === "en") return detail;
   if (!texts) return undefined;
   if (located.test(detail)) return translateFields(detail);
+  if (missingStart.test(detail)) return translateMissing(detail, texts, serverFieldTexts[locale]);
   const exact = Object.hasOwn(texts, detail) ? texts[detail] : undefined;
   if (exact) return exact;
   // The longest pattern says the most: "Unknown field {x}" comes before "Unknown {x}".

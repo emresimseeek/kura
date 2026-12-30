@@ -216,8 +216,9 @@ rules of `Normalize`. Matches are parts of a text and never markup.
      `lockOrder` and `issueToChange` take it before the issue.
   3. Issues, several by ID, then releases. In the wiki the space, then the page.
      The row of an issue in `git_issues` comes after the issue (`gitIssueToChange`).
-     After issues, `git_changes` (several by ID) comes before `agent_pulls`, and
-     before `work_paths` and `git_repos` (`forgetHead`).
+     After issues, `git_changes` (several by ID) comes before `agent_pulls`,
+     `agent_pulls` before `agent_merge_wakes`, and `git_changes` before
+     `work_paths` and `git_repos` (`forgetHead`).
   4. Accounts of people.
 - Manual ordering uses a `rank` string (a fractional index), so a move updates
   one row.

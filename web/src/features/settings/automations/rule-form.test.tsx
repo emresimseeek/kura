@@ -1,8 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { Automation, AutomationTrial } from "@/api/types";
 import { loadLocale, setLocale } from "@/i18n";
+import { formatDateTime } from "@/lib/format";
 import {
   instance,
   makeAccount,
@@ -16,7 +17,21 @@ import { renderApp } from "@/test/render";
 
 afterEach(() => {
   setLocale("en");
+  vi.restoreAllMocks();
 });
+
+function mockBrowserZone(zone: string) {
+  const Real = Intl.DateTimeFormat;
+  function FakeDateTimeFormat(
+    locales?: Intl.LocalesArgument,
+    options?: Intl.DateTimeFormatOptions,
+  ) {
+    return new Real(locales, options?.timeZone ? options : { ...options, timeZone: zone });
+  }
+  return vi
+    .spyOn(Intl, "DateTimeFormat")
+    .mockImplementation(FakeDateTimeFormat as unknown as typeof Intl.DateTimeFormat);
+}
 
 const rule: Automation = {
   id: "rule-1",
@@ -29,6 +44,7 @@ const rule: Automation = {
   after_rules: false,
   max_per_hour: 60,
   runs_as: "user-1",
+  runs_as_time_zone: null,
   created_by: "user-1",
   off_reason: null,
   failures: 0,
@@ -638,8 +654,8 @@ it("keeps a trial fresh after Save when the server returns keys in a different o
   renderApp("/settings/w/acme/p/WEB/automations/rule-1");
   await screen.findByLabelText("Message");
 
-  // Trigger with "Changed by" set first, plus Notify and Create issue with padded title/numbers.
-  await userEvent.click(screen.getByLabelText("Changed by"));
+  // Trigger with "By" set first, plus Notify and Create issue with padded title/numbers.
+  await userEvent.click(screen.getByLabelText("By"));
   await userEvent.click(await screen.findByRole("option", { name: "People" }));
   await userEvent.click(screen.getByRole("button", { name: "Add action" }));
   await userEvent.click(screen.getByRole("combobox", { name: "Action 2 type" }));
@@ -1161,11 +1177,86 @@ it("uses 24-hour time selectors with actor time zone and schedule repeat copy wi
   expect(screen.queryByRole("button", { name: "Stop repeating" })).not.toBeInTheDocument();
   view.unmount();
 
-  // Another user's rule without takeover does not show the viewer's own time zone.
-  currentRule = { ...schedRule, runs_as: "user-2" };
+  // Another user's rule without takeover shows that user's zone, not the viewer's own.
+  currentRule = { ...schedRule, runs_as: "user-2", runs_as_time_zone: "Asia/Tokyo" };
+  const otherView = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  expect(
+    await screen.findByText("In Bob's time zone (Asia/Tokyo; default 09:00)."),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/Europe\/Istanbul/)).not.toBeInTheDocument();
+  otherView.unmount();
+
+  // When the other user's zone is unknown, only their name is shown.
+  currentRule = { ...schedRule, runs_as: "user-2", runs_as_time_zone: null };
   renderApp("/settings/w/acme/p/WEB/automations/rule-1");
   expect(await screen.findByText("In Bob's time zone (default 09:00).")).toBeInTheDocument();
   expect(screen.queryByText(/Europe\/Istanbul/)).not.toBeInTheDocument();
+});
+
+it("shows next run in the automation's time zone even when the viewer's browser differs or edits are pending", async () => {
+  mockBrowserZone("UTC");
+  const bob = makeUser({ id: "user-2", name: "Bob" });
+  const nextRunAt = Date.UTC(2027, 0, 4, 6, 0); // 09:00 Europe/Istanbul, 15:00 Asia/Tokyo
+  let currentRule: Automation = {
+    ...rule,
+    trigger: { on: "schedule", every: "1w:mon", time: "09:00" },
+    runs_as: "user-1",
+    runs_as_time_zone: "Europe/Istanbul",
+    next_run_at: nextRunAt,
+    actions: [{ do: "create_issue", title: "Weekly check" }],
+  };
+  mockApi({
+    ...baseRoutes({
+      "GET /me": makeAccount({ id: "user-1", name: "Mira Stone", time_zone: "Europe/Istanbul" }),
+      "GET /workspaces/workspace-1/members": [
+        {
+          user: {
+            ...makeUser({ id: "user-1" }),
+            paused_at: null,
+            programs: [],
+            suggested_name: null,
+          },
+          role: "owner",
+          limited: false,
+          project_ids: [],
+          joined_at: 1,
+        },
+        {
+          user: { ...bob, paused_at: null, programs: [], suggested_name: null },
+          role: "admin",
+          limited: false,
+          project_ids: [],
+          joined_at: 1,
+        },
+      ],
+      "GET /workspaces/workspace-1/people": [makeUser({ id: "user-1" }), bob],
+      "GET /projects/project-1/automations": () => [currentRule],
+      "GET /projects/project-1/automations/rule-1": () => currentRule,
+    }),
+  });
+
+  const first = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const ownNext = await screen.findByText("Next run: Jan 4, 2027, 9:00 AM (Europe/Istanbul)");
+  expect(ownNext).toHaveAttribute("title", "Jan 4, 2027, 9:00 AM (Europe/Istanbul)");
+  first.unmount();
+
+  currentRule = { ...currentRule, runs_as: "user-2", runs_as_time_zone: "Asia/Tokyo" };
+  const second = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const bobNext = await screen.findByText("Next run: Jan 4, 2027, 3:00 PM (Asia/Tokyo)");
+  expect(bobNext).toHaveAttribute("title", "Jan 4, 2027, 3:00 PM (Asia/Tokyo)");
+  // Editing the rule shifts the schedule hint to the caller's zone, while next_run_at keeps the stored schedule's zone.
+  await userEvent.type(screen.getByLabelText("Title"), " updated");
+  expect(
+    screen.getByText("In Mira Stone's time zone (Europe/Istanbul; default 09:00)."),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Next run: Jan 4, 2027, 3:00 PM (Asia/Tokyo)")).toBeInTheDocument();
+  second.unmount();
+
+  currentRule = { ...currentRule, runs_as_time_zone: "Mars/Olympus" };
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const fallbackText = formatDateTime(nextRunAt);
+  const unknownNext = await screen.findByText(`Next run: ${fallbackText}`);
+  expect(unknownNext).toHaveAttribute("title", fallbackText);
 });
 
 it("picks a linked issue by title and lets the user clear it", async () => {

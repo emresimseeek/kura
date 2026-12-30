@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -175,6 +177,46 @@ func openSQLite(ctx context.Context, path string) (*DB, error) {
 	x := sqlx.NewDb(sql.OpenDB(connector), "sqlite")
 	x.SetMaxOpenConns(4)
 	x.SetMaxIdleConns(4) // A new connection reads the whole schema first.
+	if err := x.PingContext(ctx); err != nil {
+		x.Close()
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return &DB{x: x, Dialect: SQLite, Path: path, words: newWordIndex()}, nil
+}
+
+// tempStoreDirMu guards SQLite's process-global sqlite3_temp_directory setting
+// while CheckDumpInto runs so concurrent checks never clobber or delete it.
+var tempStoreDirMu sync.Mutex
+
+func setTempStoreDir(ctx context.Context, db *DB, dir string) error {
+	escaped := strings.ReplaceAll(dir, "'", "''")
+	return db.Q().Exec(ctx, "PRAGMA temp_store_directory = '"+escaped+"'")
+}
+
+// openTempSQLite opens a single-connection throwaway SQLite database used for
+// checking a backup dump. It uses a rollback journal (not WAL) to avoid
+// doubling disk usage during a single bulk transaction, keeps temporary tables
+// on disk (directed into the check folder by the caller), and skips fsync
+// because the file is deleted right after the check.
+func openTempSQLite(ctx context.Context, path string) (*DB, error) {
+	if err := private(path); err != nil {
+		return nil, err
+	}
+	q := url.Values{}
+	q.Set("_txlock", "immediate")
+	q.Set("_journal_mode", "DELETE")
+	q.Set("_synchronous", "OFF")
+	q.Set("_foreign_keys", "on")
+	q.Add("_pragma", "cache_size(-8000)")
+	q.Add("_pragma", "temp_store(FILE)")
+	dsn := (&url.URL{Scheme: "file", Opaque: (&url.URL{Path: path}).EscapedPath(), RawQuery: q.Encode()}).String()
+	connector, err := newSQLiteConnector(dsn, sqliteStatementCacheCapacity)
+	if err != nil {
+		return nil, fmt.Errorf("open temp sqlite: %w", err)
+	}
+	x := sqlx.NewDb(sql.OpenDB(connector), "sqlite")
+	x.SetMaxOpenConns(1)
+	x.SetMaxIdleConns(1)
 	if err := x.PingContext(ctx); err != nil {
 		x.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
@@ -476,6 +518,22 @@ func Broken(err error) bool {
 	var lite *sqlite.Error
 	// The low byte is the primary code, here SQLITE_CONSTRAINT.
 	return errors.As(err, &lite) && lite.Code()&0xff == 19
+}
+
+func isSQLiteMismatch(err error) bool {
+	var lite *sqlite.Error
+	// SQLITE_MISMATCH (20): wrong type for e.g. an INTEGER PRIMARY KEY column.
+	return errors.As(err, &lite) && lite.Code()&0xff == 20
+}
+
+// IsDiskFull reports whether err indicates the local disk ran out of space.
+func IsDiskFull(err error) bool {
+	if errors.Is(err, syscall.ENOSPC) {
+		return true
+	}
+	var lite *sqlite.Error
+	// SQLITE_FULL (13).
+	return errors.As(err, &lite) && lite.Code()&0xff == 13
 }
 
 // Unreachable reports whether opening a PostgreSQL connection failed during DNS

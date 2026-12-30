@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -37,28 +38,35 @@ func CheckDump(r io.Reader, d Dialect, version string) (Contents, error) {
 	if err != nil {
 		return out, err
 	}
-	in := json.NewDecoder(bufio.NewReaderSize(r, 1<<16))
+	src := &dumpReader{r: r}
+	in := json.NewDecoder(bufio.NewReaderSize(src, 1<<16))
 	var head *dumpTable
 	hash := -1
 	for {
 		var line json.RawMessage
 		err := in.Decode(&line)
 		if errors.Is(err, io.EOF) {
+			if src.err != nil {
+				return out, fmt.Errorf("read dump: %w", src.err)
+			}
 			break
 		}
 		if err != nil {
-			return out, fmt.Errorf("read dump: %w", err)
+			if src.err != nil {
+				return out, fmt.Errorf("read dump: %w", src.err)
+			}
+			return out, badDump("read dump: %w", err)
 		}
 		if line[0] == '{' {
 			head = &dumpTable{}
 			if err := json.Unmarshal(line, head); err != nil {
-				return out, fmt.Errorf("read dump: %w", err)
+				return out, badDump("read dump: %w", err)
 			}
 			if !slices.ContainsFunc(tables, func(t table) bool { return t.name == head.Table }) {
-				return out, fmt.Errorf("unknown table %q in the dump", head.Table)
+				return out, badDump("unknown table %q in the dump", head.Table)
 			}
 			if _, twice := out.Rows[head.Table]; twice {
-				return out, fmt.Errorf("%s is twice in the dump", head.Table)
+				return out, badDump("%s is twice in the dump", head.Table)
 			}
 			out.Rows[head.Table], hash = 0, -1
 			if head.Table == "files" {
@@ -67,30 +75,85 @@ func CheckDump(r io.Reader, d Dialect, version string) (Contents, error) {
 			continue
 		}
 		if head == nil {
-			return out, errors.New("this is not a dump")
+			return out, badDump("this is not a dump")
 		}
 		var row []json.RawMessage
 		if err := json.Unmarshal(line, &row); err != nil {
-			return out, fmt.Errorf("read dump: %w", err)
+			return out, badDump("read dump: %w", err)
 		}
 		if len(row) != len(head.Columns) {
-			return out, fmt.Errorf("a row of %s in the dump has %d values instead of %d", head.Table, len(row), len(head.Columns))
+			return out, badDump("a row of %s in the dump has %d values instead of %d", head.Table, len(row), len(head.Columns))
 		}
 		out.Rows[head.Table]++
 		if hash >= 0 {
 			var sha string
 			if err := json.Unmarshal(row[hash], &sha); err != nil {
-				return out, fmt.Errorf("read dump: %w", err)
+				return out, badDump("read dump: %w", err)
 			}
 			out.Files[sha] = true
 		}
 	}
 	for _, t := range tables {
 		if _, there := out.Rows[t.name]; !there {
-			return out, fmt.Errorf("the dump has no table %s", t.name)
+			return out, badDump("the dump has no table %s", t.name)
 		}
 	}
 	return out, nil
+}
+
+// CheckDumpInto loads a dump into a new temporary SQLite database at dbPath
+// migrated to version, verifies every table expected by engine at version is
+// present once, checks all references and constraints, and returns what it
+// holds. The caller owns deleting dbPath.
+func CheckDumpInto(ctx context.Context, r io.Reader, dbPath string, engine Dialect, version string) (Contents, error) {
+	out := Contents{Rows: map[string]int64{}, Files: map[string]bool{}}
+	tables, err := tablesUpTo(engine, version)
+	if err != nil {
+		return out, err
+	}
+	absDir, err := filepath.Abs(filepath.Dir(dbPath))
+	if err != nil {
+		return out, err
+	}
+	tempStoreDirMu.Lock()
+	defer tempStoreDirMu.Unlock()
+	db, err := openTempSQLite(ctx, dbPath)
+	if err != nil {
+		return out, err
+	}
+	defer db.Close()
+	if err := setTempStoreDir(ctx, db, absDir); err != nil {
+		return out, err
+	}
+	defer func() {
+		// Revert before db.Close() so no later SQLite connection targets a deleted check folder.
+		_ = db.Q().Exec(context.WithoutCancel(ctx), `PRAGMA temp_store_directory = ''`)
+	}()
+	if err := db.MigrateTo(ctx, version); err != nil {
+		return out, err
+	}
+	err = db.load(ctx, r, tables, func(q *Q) error {
+		return readContents(ctx, q, tables, &out)
+	})
+	return out, err
+}
+
+func readContents(ctx context.Context, q *Q, tables []table, out *Contents) error {
+	for _, t := range tables {
+		var n int64
+		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM `+t.name); err != nil {
+			return err
+		}
+		out.Rows[t.name] = n
+	}
+	var hashes []string
+	if err := q.Select(ctx, &hashes, `SELECT DISTINCT sha256 FROM files`); err != nil {
+		return err
+	}
+	for _, sha := range hashes {
+		out.Files[sha] = true
+	}
+	return nil
 }
 
 // CheckFile runs the checks of SQLite on a copy of a database and tells what it
@@ -129,19 +192,8 @@ func CheckFile(ctx context.Context, path, version string) (Contents, error) {
 	if err != nil {
 		return out, err
 	}
-	for _, t := range tables {
-		var n int64
-		if err := db.Q().Get(ctx, &n, `SELECT COUNT(*) FROM `+t.name); err != nil {
-			return out, err
-		}
-		out.Rows[t.name] = n
-	}
-	var hashes []string
-	if err := db.Q().Select(ctx, &hashes, `SELECT DISTINCT sha256 FROM files`); err != nil {
+	if err := readContents(ctx, db.Q(), tables, &out); err != nil {
 		return out, err
-	}
-	for _, sha := range hashes {
-		out.Files[sha] = true
 	}
 	return out, nil
 }

@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/buildproto"
 )
@@ -32,8 +33,17 @@ const (
 	maxReturnedArtifacts           = 200
 	maxReturnedArtifactFiles       = 200
 	artifactListTimeout            = 45 * time.Second
+	ciRunsTimeout                  = 60 * time.Second
+	maxCIRunsResponseBytes         = 32 * 1024
 	artifactDownloadTimeout        = 2 * time.Minute
 )
+
+// ListCIRuns calls POST /api/v1/runner/jobs/{id}/ci.
+func (c *Client) ListCIRuns(ctx context.Context, jobID string, req CIRunsRequest) (CIRunsResponse, error) {
+	var out CIRunsResponse
+	err := c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/ci", true, ciRunsTimeout, req, &out)
+	return out, err
+}
 
 // ListArtifacts calls POST /api/v1/runner/jobs/{id}/artifacts.
 func (c *Client) ListArtifacts(ctx context.Context, jobID string, req ArtifactsRequest) (ArtifactsResponse, error) {
@@ -147,6 +157,10 @@ func (m *buildManager) artifactsEnabled(job Job) bool {
 	return job.Repo != nil && job.Reason != "review" && !job.Project.ReadOnly
 }
 
+func (m *buildManager) ciRunsEnabled(job Job) bool {
+	return m != nil && m.r != nil && m.r.client != nil && job.Repo != nil
+}
+
 func (m *buildManager) buildsEnabled(job Job) bool {
 	return m != nil && m.isReady() && job.Project.Build && job.Repo != nil && job.Reason != "review"
 }
@@ -251,18 +265,420 @@ func scrubArtifactErr(err error, reg *buildJobReg, c *Client) string {
 	return singleLine(msg, 400)
 }
 
+func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
+	var pr *buildproto.CIRunPullRequest
+	if res.PullRequest != nil {
+		pr = &buildproto.CIRunPullRequest{
+			Number:  res.PullRequest.Number,
+			State:   res.PullRequest.State,
+			Draft:   res.PullRequest.Draft,
+			HeadSHA: res.PullRequest.HeadSHA,
+			Branch:  res.PullRequest.Branch,
+			Base:    res.PullRequest.Base,
+		}
+	}
+	runs := make([]buildproto.CIRun, 0, len(res.Runs))
+	for _, r := range res.Runs {
+		jobs := make([]buildproto.CIRunJob, 0, len(r.Jobs))
+		for _, j := range r.Jobs {
+			steps := make([]buildproto.CIRunStep, 0, len(j.Steps))
+			for _, st := range j.Steps {
+				steps = append(steps, buildproto.CIRunStep{
+					Number:      st.Number,
+					Name:        st.Name,
+					Status:      st.Status,
+					Conclusion:  st.Conclusion,
+					StartedAt:   st.StartedAt,
+					CompletedAt: st.CompletedAt,
+				})
+			}
+			jobs = append(jobs, buildproto.CIRunJob{
+				ID:                  j.ID,
+				Name:                j.Name,
+				Status:              j.Status,
+				Conclusion:          j.Conclusion,
+				RunAttempt:          j.RunAttempt,
+				CreatedAt:           j.CreatedAt,
+				StartedAt:           j.StartedAt,
+				CompletedAt:         j.CompletedAt,
+				URL:                 j.URL,
+				Steps:               steps,
+				StepsTotal:          j.StepsTotal,
+				StepsTruncated:      j.StepsTruncated,
+				FailureLog:          j.FailureLog,
+				FailureLogTruncated: j.FailureLogTruncated,
+				FailureLogError:     j.FailureLogError,
+			})
+		}
+		runs = append(runs, buildproto.CIRun{
+			ID:            r.ID,
+			Name:          r.Name,
+			WorkflowPath:  r.WorkflowPath,
+			Event:         r.Event,
+			HeadBranch:    r.HeadBranch,
+			HeadSHA:       r.HeadSHA,
+			Status:        r.Status,
+			Conclusion:    r.Conclusion,
+			RunNumber:     r.RunNumber,
+			RunAttempt:    r.RunAttempt,
+			CreatedAt:     r.CreatedAt,
+			RunStartedAt:  r.RunStartedAt,
+			UpdatedAt:     r.UpdatedAt,
+			URL:           r.URL,
+			Jobs:          jobs,
+			JobsTotal:     r.JobsTotal,
+			JobsTruncated: r.JobsTruncated,
+			JobsError:     r.JobsError,
+		})
+	}
+	resp := buildproto.JobRPCResponse{
+		OK:            true,
+		Repo:          res.Repo,
+		PullRequest:   pr,
+		CommitSHA:     res.CommitSHA,
+		Runs:          runs,
+		RunsTotal:     res.RunsTotal,
+		RunsTruncated: res.RunsTruncated,
+		LogsTruncated: res.LogsTruncated,
+		Message:       res.Message,
+		Notice:        res.Notice,
+	}
+	maxSize := min(maxCIRunsResponseBytes, maxOutputFrameBytes)
+	fits := func() bool {
+		b, err := json.Marshal(resp)
+		return err == nil && len(b) <= maxSize
+	}
+	var (
+		cutGreenSteps       bool
+		cutGreenRuns        bool
+		cutFailedOtherSteps bool
+		cutNonFailedJobs    int
+		cutFailedSteps      bool
+		cutLogs             bool
+		cutFailedRuns       bool
+		cutFailedJobs       bool
+	)
+	appendNote := func() {
+		var parts []string
+		if res.Message != "" {
+			parts = append(parts, res.Message)
+		}
+		var trimmed []string
+		if cutGreenSteps {
+			trimmed = append(trimmed, "steps of passing jobs")
+		}
+		if cutGreenRuns {
+			trimmed = append(trimmed, "passing runs")
+		}
+		if cutFailedOtherSteps && !cutFailedSteps {
+			trimmed = append(trimmed, "non-failed steps of failed jobs")
+		}
+		if cutNonFailedJobs == 1 {
+			trimmed = append(trimmed, "1 non-failed job")
+		} else if cutNonFailedJobs > 1 {
+			trimmed = append(trimmed, fmt.Sprintf("%d non-failed jobs", cutNonFailedJobs))
+		}
+		if cutFailedSteps {
+			trimmed = append(trimmed, "steps of failed jobs")
+		}
+		if cutLogs {
+			trimmed = append(trimmed, "parts of failure logs")
+		}
+		if cutFailedRuns {
+			trimmed = append(trimmed, "older failed runs")
+		}
+		if cutFailedJobs {
+			trimmed = append(trimmed, "some failed jobs")
+		}
+		if len(trimmed) > 0 {
+			parts = append(parts, "response cut "+strings.Join(trimmed, ", ")+" to fit limit; narrow with run_id, workflow, or job_id")
+		}
+		resp.Message = strings.Join(parts, "; ")
+	}
+	isFailureConclusion := func(c string) bool {
+		switch strings.ToLower(c) {
+		case "failure", "timed_out", "action_required", "startup_failure":
+			return true
+		default:
+			return false
+		}
+	}
+	isFailedJob := func(j buildproto.CIRunJob) bool {
+		return j.Status == "completed" && isFailureConclusion(j.Conclusion)
+	}
+	runHasFailedJob := func(r buildproto.CIRun) bool {
+		for _, j := range r.Jobs {
+			if isFailedJob(j) {
+				return true
+			}
+		}
+		return r.Status == "completed" && isFailureConclusion(r.Conclusion)
+	}
+	cutTailUTF8 := func(s string, maxBytes int) string {
+		if maxBytes <= 0 || len(s) <= maxBytes {
+			return s
+		}
+		start := len(s) - maxBytes
+		for start < len(s) && !utf8.RuneStart(s[start]) {
+			start++
+		}
+		return s[start:]
+	}
+	shrinkLog := func(wrapped string) (string, bool) {
+		const (
+			prefix     = "... [cut to fit limit]\n"
+			markerOnly = "... [cut to fit limit]"
+		)
+		if openStart := strings.Index(wrapped, "\n<untrusted_ci_log_"); openStart >= 0 {
+			if openRel := strings.IndexByte(wrapped[openStart+1:], '\n'); openRel >= 0 {
+				tagLine := wrapped[openStart+1 : openStart+1+openRel]
+				if strings.HasPrefix(tagLine, "<") && strings.HasSuffix(tagLine, ">") {
+					closeMarker := "\n</" + tagLine[1:] + "\n"
+					start := openStart + 1 + openRel + 1
+					if closeRel := strings.Index(wrapped[start:], closeMarker); closeRel >= 0 {
+						end := start + closeRel
+						body := wrapped[start:end]
+						if len(body) <= len(prefix) {
+							return "", true
+						}
+						keep := max(len(body)/2-len(prefix), 0)
+						nextBody := markerOnly
+						if keep > 0 {
+							if tail := cutTailUTF8(body, keep); tail != "" {
+								nextBody = prefix + tail
+							}
+						}
+						return wrapped[:start] + nextBody + wrapped[end:], true
+					}
+				}
+			}
+		}
+		if len(wrapped) <= len(prefix) {
+			return "", true
+		}
+		keep := max(len(wrapped)/2-len(prefix), 0)
+		if keep > 0 {
+			if tail := cutTailUTF8(wrapped, keep); tail != "" {
+				return prefix + tail, true
+			}
+		}
+		return markerOnly, true
+	}
+	// Shrink progressively so the response stays concise and always fits maxSize:
+	// 1. Steps of passing jobs (oldest run first), keeping job times and as many steps as fit.
+	for !fits() {
+		changed := false
+		for ri := len(resp.Runs) - 1; ri >= 0 && !changed; ri-- {
+			for ji := len(resp.Runs[ri].Jobs) - 1; ji >= 0; ji-- {
+				j := &resp.Runs[ri].Jobs[ji]
+				if !isFailedJob(*j) && len(j.Steps) > 0 {
+					j.Steps = []buildproto.CIRunStep{}
+					j.StepsTruncated = true
+					cutGreenSteps = true
+					changed = true
+					break
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+		appendNote()
+	}
+	// 2. Passing runs (oldest first), preserving failed runs and keeping at least one run.
+	for !fits() && len(resp.Runs) > 1 {
+		idx := -1
+		for ri := len(resp.Runs) - 1; ri >= 0; ri-- {
+			if !runHasFailedJob(resp.Runs[ri]) {
+				idx = ri
+				break
+			}
+		}
+		if idx < 0 {
+			break
+		}
+		resp.Runs = append(resp.Runs[:idx], resp.Runs[idx+1:]...)
+		resp.RunsTruncated = true
+		cutGreenRuns = true
+		appendNote()
+	}
+	// 3. Non-failed steps inside failed jobs, keeping failed steps.
+	for !fits() {
+		changed := false
+		for ri := len(resp.Runs) - 1; ri >= 0 && !changed; ri-- {
+			for ji := len(resp.Runs[ri].Jobs) - 1; ji >= 0; ji-- {
+				j := &resp.Runs[ri].Jobs[ji]
+				if len(j.Steps) == 0 {
+					continue
+				}
+				var kept []buildproto.CIRunStep
+				for _, st := range j.Steps {
+					if st.Status == "completed" && isFailureConclusion(st.Conclusion) {
+						kept = append(kept, st)
+					}
+				}
+				if len(kept) < len(j.Steps) {
+					if kept == nil {
+						kept = []buildproto.CIRunStep{}
+					}
+					j.Steps = kept
+					j.StepsTruncated = true
+					cutFailedOtherSteps = true
+					changed = true
+					break
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+		appendNote()
+	}
+	// 4. Non-failed jobs inside remaining runs (oldest run first) before cutting failed steps or logs.
+	for !fits() {
+		changed := false
+		for ri := len(resp.Runs) - 1; ri >= 0 && !changed; ri-- {
+			jobs := resp.Runs[ri].Jobs
+			for ji := len(jobs) - 1; ji >= 0; ji-- {
+				if !isFailedJob(jobs[ji]) {
+					resp.Runs[ri].Jobs = append(jobs[:ji], jobs[ji+1:]...)
+					resp.Runs[ri].JobsTruncated = true
+					cutNonFailedJobs++
+					changed = true
+					break
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+		appendNote()
+	}
+	// 5. Remaining steps of failed jobs.
+	for !fits() {
+		changed := false
+		for ri := len(resp.Runs) - 1; ri >= 0 && !changed; ri-- {
+			for ji := len(resp.Runs[ri].Jobs) - 1; ji >= 0; ji-- {
+				j := &resp.Runs[ri].Jobs[ji]
+				if len(j.Steps) > 0 {
+					j.Steps = []buildproto.CIRunStep{}
+					j.StepsTruncated = true
+					cutFailedSteps = true
+					changed = true
+					break
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+		appendNote()
+	}
+	// 6. Shrink largest failure logs first from the front (keeping the end) while preserving untrusted data markers intact.
+	for !fits() {
+		bestR, bestJ, bestLen := -1, -1, 0
+		for ri := range resp.Runs {
+			for ji := range resp.Runs[ri].Jobs {
+				if n := len(resp.Runs[ri].Jobs[ji].FailureLog); n > bestLen {
+					bestR, bestJ, bestLen = ri, ji, n
+				}
+			}
+		}
+		if bestR < 0 || bestLen == 0 {
+			break
+		}
+		j := &resp.Runs[bestR].Jobs[bestJ]
+		next, changed := shrinkLog(j.FailureLog)
+		if !changed {
+			break
+		}
+		j.FailureLog = next
+		j.FailureLogTruncated = true
+		resp.LogsTruncated = true
+		cutLogs = true
+		appendNote()
+	}
+	// 7. Oldest failed runs last (only when more than one run remains).
+	for !fits() && len(resp.Runs) > 1 {
+		resp.Runs = resp.Runs[:len(resp.Runs)-1]
+		resp.RunsTruncated = true
+		cutFailedRuns = true
+		appendNote()
+	}
+	// 8. Last resort: drop trailing jobs from the remaining run.
+	for !fits() && len(resp.Runs) > 0 && len(resp.Runs[0].Jobs) > 0 {
+		resp.Runs[0].Jobs = resp.Runs[0].Jobs[:len(resp.Runs[0].Jobs)-1]
+		resp.Runs[0].JobsTruncated = true
+		cutFailedJobs = true
+		appendNote()
+	}
+	return resp
+}
+
+func (m *buildManager) ciRunsForJob(reg *buildJobReg, req buildproto.JobRPCRequest) buildproto.JobRPCResponse {
+	if !m.ciRunsEnabled(reg.job) {
+		return buildproto.JobRPCResponse{OK: false, Error: "CI run inspection is not available for this job"}
+	}
+	if strings.TrimSpace(req.Tag) != "" || strings.TrimSpace(req.ArtifactName) != "" || strings.TrimSpace(req.Dest) != "" || req.Overwrite {
+		return buildproto.JobRPCResponse{OK: false, Error: "pull_request, commit, or jobs cannot be combined with tag, name, dest, or overwrite"}
+	}
+	commit := strings.ToLower(strings.TrimSpace(req.Commit))
+	if req.PullRequest < 0 {
+		return buildproto.JobRPCResponse{OK: false, Error: "pull_request must be positive"}
+	}
+	if req.RunID < 0 {
+		return buildproto.JobRPCResponse{OK: false, Error: "run_id must be positive"}
+	}
+	if req.JobID < 0 {
+		return buildproto.JobRPCResponse{OK: false, Error: "job_id must be positive"}
+	}
+	count := 0
+	if req.PullRequest > 0 {
+		count++
+	}
+	if commit != "" {
+		count++
+	}
+	if req.RunID > 0 {
+		count++
+	}
+	if count != 1 {
+		return buildproto.JobRPCResponse{OK: false, Error: "give exactly one of pull_request, commit, or run_id"}
+	}
+	ctx, cancel := context.WithTimeout(reg.ctx, ciRunsTimeout)
+	defer cancel()
+	res, err := m.r.client.ListCIRuns(ctx, reg.job.ID, CIRunsRequest{
+		Attempt:     reg.job.Attempt,
+		Repo:        strings.TrimSpace(req.Repo),
+		PullRequest: req.PullRequest,
+		Commit:      commit,
+		RunID:       req.RunID,
+		JobID:       req.JobID,
+		Workflow:    strings.TrimSpace(req.Workflow),
+	})
+	if err != nil {
+		return buildproto.JobRPCResponse{OK: false, Error: scrubArtifactErr(err, reg, m.r.client)}
+	}
+	return formatCIRunsResponse(res)
+}
+
 func (m *buildManager) artifactForJob(reg *buildJobReg, req buildproto.JobRPCRequest) buildproto.JobRPCResponse {
+	tag := strings.TrimSpace(req.Tag)
+	name := strings.TrimSpace(req.ArtifactName)
+	wantCI := req.Jobs || req.PullRequest != 0 || strings.TrimSpace(req.Commit) != "" || req.JobID != 0 ||
+		(!m.artifactsEnabled(reg.job) && m.ciRunsEnabled(reg.job) && tag == "" && name == "")
+	if wantCI {
+		return m.ciRunsForJob(reg, req)
+	}
 	if !m.artifactsEnabled(reg.job) {
 		return buildproto.JobRPCResponse{OK: false, Error: "CI artifacts are not available for this job"}
 	}
-	tag := strings.TrimSpace(req.Tag)
 	if req.RunID < 0 {
 		return buildproto.JobRPCResponse{OK: false, Error: "run_id must be positive"}
 	}
 	if (tag == "") == (req.RunID == 0) {
 		return buildproto.JobRPCResponse{OK: false, Error: "give either tag or run_id, not both"}
 	}
-	name := strings.TrimSpace(req.ArtifactName)
 	apiReq := ArtifactsRequest{
 		Attempt:  reg.job.Attempt,
 		Repo:     strings.TrimSpace(req.Repo),

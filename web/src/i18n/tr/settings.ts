@@ -570,7 +570,8 @@ export const settings: Translation<typeof english> = {
   "system.checkDamaged": "{time} geri okundu, hatalı: {error}",
   "system.checkNot": "Kontrol edilemedi, {time}: {error}",
   "system.checkLate": "36 saatten uzun süredir hiçbir backup geri okunmadı.",
-  "system.skipped.load": "Kontrol edilmedi: database dump'ı okundu ama bir database'e yüklenmedi",
+  "system.skipped.load":
+    "Kontrol edilmedi: database dump'ı okundu ama bir database'e yüklenmedi (yer veya zaman kalmadı ya da eski bir sürüm kontrol etti)",
   "system.skipped.rows": "Kontrol edilmedi: satır sayıları, çünkü bu backup onları içermiyor",
   "system.jobs": "Bekleyen, başarısız iş",
   "system.deliveries": "Bekleyen, başarısız webhook teslimatı",
@@ -601,6 +602,9 @@ export const settings: Translation<typeof english> = {
   "autoUpdate.waitUntil": "{reason} ({time} zamanına kadar)",
   "autoUpdate.badSignatureAlert": "{version} için imza kontrolü başarısız ({time}): {error}",
   "autoUpdate.action.install": "{version} kurulmaya hazır",
+  "autoUpdate.action.installing": "{version} güncellemesi sürüyor",
+  "autoUpdate.action.watching":
+    "{version} çalışıyor ve izleniyor. Sağlıklı kalmazsa Kura kendiliğinden önceki sürüme döner.",
   "autoUpdate.action.badSignature": "{version} imzası reddedildi",
   "autoUpdate.action.nothing": "Güncel",
   "autoUpdate.reason.off": "Kapalı",
@@ -1016,7 +1020,7 @@ export const settings: Translation<typeof english> = {
     "Binlik ayırıcı olmadan düz bir sayı gir (örneğin 1000 veya 1,5).",
   "automations.incomparableHint":
     "{field} alanındaki her değişiklik bu otomasyonu çalıştırır. Önceki değerler karşılaştırılmaz.",
-  "automations.by": "Değiştiren",
+  "automations.by": "Yapan",
   "automations.by.any": "Herkes",
   "automations.by.people": "Kişiler",
   "automations.by.agents": "Agent'lar",
@@ -1202,7 +1206,7 @@ export const settings: Translation<typeof english> = {
   "automations.summary.fieldNotEmpty": "{field} boş değil",
   "automations.summary.range": "{field} {bound}",
   "automations.summary.today": "bugünün tarihi",
-  "automations.summary.issueKey": "issue key'i",
+  "automations.summary.issueKey": "issue key",
   "automations.summary.issueTitle": "issue başlığı",
   "automations.summary.action.set": "{fields}",
   "automations.summary.action.comment": "yorum ekle",
