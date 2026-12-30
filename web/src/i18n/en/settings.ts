@@ -1046,7 +1046,7 @@ export const settings = {
   "automations.summary.condIs": "{field} is {value}",
   "automations.summary.condIsNot": "{field} is not {value}",
   "automations.summary.customField": "custom field",
-  "automations.summary.notReady": "not ready to start",
+  "automations.summary.unknown": "unknown",
   "automations.summary.noDueDate": "no due date",
   "automations.summary.hasDueDate": "has a due date",
   "automations.summary.noStartDate": "no start date",

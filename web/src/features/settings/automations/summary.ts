@@ -26,6 +26,7 @@ export interface AutomationLookup {
   releases?: Pick<Release, "id" | "name">[];
   fields?: (Pick<CustomField, "id" | "name"> & { type?: CustomField["type"] })[];
   users?: Pick<Person, "id" | "name" | "kind" | "owner_name">[];
+  issues?: { id: string; key: string }[];
 }
 
 const knownPriorities = new Set<string>(["none", "low", "medium", "high", "urgent"]);
@@ -65,7 +66,9 @@ const linkKinds = new Set<string>([
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 
 function byName(items: { id: string; name: string }[] | undefined, value: string): string {
-  return items?.find((item) => item.id === value)?.name ?? value;
+  return (
+    items?.find((item) => item.id === value)?.name ?? t("settings.automations.summary.unknown")
+  );
 }
 
 function customField(id: string, lookup: AutomationLookup) {
@@ -86,7 +89,7 @@ function userText(users: AutomationLookup["users"], value: string, field: string
     );
   }
   const found = users?.find((u) => u.id === value);
-  return found ? personName(found) : value;
+  return found ? personName(found) : t("common.unknownUser");
 }
 
 function fieldLabel(field: string, lookup: AutomationLookup): string {
@@ -115,6 +118,23 @@ function fieldLabel(field: string, lookup: AutomationLookup): string {
 }
 
 function valueLabel(field: string, raw: string, lookup: AutomationLookup): string {
+  const isCustomCondition = field.startsWith("field.");
+  const isCustomTrigger = field.startsWith("field:");
+  if (isCustomCondition || isCustomTrigger) {
+    if (isCustomTrigger && raw === "none") {
+      return t("settings.automations.condition.none");
+    }
+    const meta = customField(field.slice(6), lookup);
+    if (meta?.type === "checkbox") {
+      if (raw === "true") return t("issues.filter.checked");
+      if (raw === "false") return t("issues.filter.unchecked");
+    }
+    if (meta?.type === "user") {
+      if (isCustomCondition && raw === "none") return raw;
+      return userText(lookup.users, raw, field);
+    }
+    return raw;
+  }
   if (raw === "none") {
     if (field === "agent_state") return t("issues.filter.noAgent");
     return t(
@@ -123,11 +143,12 @@ function valueLabel(field: string, raw: string, lookup: AutomationLookup): strin
         : "settings.automations.condition.none",
     );
   }
-  if (field.startsWith("field.") && customField(field.slice(6), lookup)?.type === "checkbox") {
-    if (raw === "true") return t("issues.filter.checked");
-    if (raw === "false") return t("issues.filter.unchecked");
-  }
   switch (field) {
+    case "parent_id":
+      return (
+        lookup.issues?.find((item) => item.id === raw)?.key ??
+        t("settings.automations.summary.unknown")
+      );
     case "status_id":
       return byName(lookup.statuses, raw);
     case "type_id":
@@ -244,17 +265,22 @@ function humanizePlaceholders(text: string): string {
     .replaceAll("{{title}}", t("settings.automations.summary.issueTitle"));
 }
 
-function conditionPart(key: string, raw: string, lookup: AutomationLookup): string {
+function conditionPart(key: string, raw: string, lookup: AutomationLookup): string | null {
+  if (key === "q") {
+    return t("settings.automations.summary.condIs", {
+      field: t("settings.automations.condition.q"),
+      value: raw,
+    });
+  }
+  if (key === "ready") {
+    return raw === "true" ? t("issues.filter.ready") : null;
+  }
   const negated = raw.startsWith("!");
   const body = negated ? raw.slice(1) : raw;
 
   if (key === "blocked") {
     const yes = negated ? body === "false" : body === "true";
     return t(yes ? "issues.filter.blocked" : "issues.filter.notBlocked");
-  }
-  if (key === "ready") {
-    const yes = negated ? body === "false" : body === "true";
-    return t(yes ? "issues.filter.ready" : "settings.automations.summary.notReady");
   }
   if (key === "due_date" && (body === "none" || body === "any")) {
     const empty = negated ? body === "any" : body === "none";
@@ -337,7 +363,8 @@ function conditionText(condition: Record<string, string>, lookup: AutomationLook
   const parts: string[] = [];
   for (const [key, raw] of Object.entries(condition)) {
     if (!raw) continue;
-    parts.push(conditionPart(key, raw, lookup));
+    const part = conditionPart(key, raw, lookup);
+    if (part) parts.push(part);
   }
   return parts.join(t("settings.automations.summary.and"));
 }

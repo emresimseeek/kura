@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { type FormEvent, type ReactNode, useMemo, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
 import {
   automationQuery,
   useCreateAutomation,
@@ -66,7 +66,7 @@ import {
 } from "@/features/issues/filter-values";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t, translateDetail } from "@/i18n";
-import { errorMessage } from "@/lib/errors";
+import { errorMessage, markErrorShown } from "@/lib/errors";
 import { formatDateTime } from "@/lib/format";
 import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
@@ -937,16 +937,23 @@ export function AutomationRuleForm({
 
 /** Shows the error once in the user's language, falling back to the raw detail if untranslated. */
 function RefusalError({ error }: { error: unknown }) {
-  if (!(error instanceof ApiError) || !error.detail) {
+  useEffect(() => markErrorShown(error), [error]);
+  if (!(error instanceof ApiError) || !error.detail || error.missing.length > 0) {
     return <FormError error={error} />;
   }
   const message = errorMessage(error);
   const detail = translateDetail(error.detail);
-  if (detail && message.includes(detail)) return <FormError error={error} />;
+  if (detail) {
+    return message.includes(detail) ? (
+      <FormError error={error} />
+    ) : (
+      <FormError error={error} messages={{ [error.code]: detail }} />
+    );
+  }
   return (
     <div role="alert" className="grid gap-0.5 text-destructive text-sm">
       <p>{message}</p>
-      <p className="text-muted-foreground text-xs">{detail ?? error.detail}</p>
+      <p className="text-muted-foreground text-xs">{error.detail}</p>
     </div>
   );
 }

@@ -97,6 +97,15 @@ describe("details of the server", () => {
       "Üst üste 3 çalışma başarısız oldu (son: boom)",
     );
     expect(translateDetail("Notified 2")).toBe("2 kişiye bildirildi");
+    expect(translateDetail("Action 1: Not found, or you do not have access to it")).toBe(
+      "1. işlem: Bulunamadı ya da erişim yetkin yok",
+    );
+    expect(translateDetail("Action 2: You are not allowed to start this agent")).toBe(
+      "2. işlem: Bu agent'ı başlatma yetkin yok",
+    );
+    expect(translateDetail("Action 3: You do not have permission to do this")).toBe(
+      "3. işlem: Bunu yapmak için yetkin yok",
+    );
   });
 
   it("are translated when they give several reasons", () => {

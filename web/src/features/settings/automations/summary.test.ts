@@ -15,11 +15,14 @@ const lookup = {
     { id: "f_sev", name: "Severity", type: "select" as const },
     { id: "f_pts", name: "Points", type: "number" as const },
     { id: "f_flag", name: "Reviewed", type: "checkbox" as const },
+    { id: "f_owner", name: "Owner", type: "user" as const },
+    { id: "f_note", name: "Note", type: "text" as const },
   ],
   users: [
     { id: "u_helium", name: "Helium-1", kind: "agent" as const, owner_name: null },
     { id: "u_ada", name: "Ada", kind: "human" as const, owner_name: null },
   ],
+  issues: [{ id: "i_parent", key: "APP-42" }],
 };
 
 describe("summarizeAutomation", () => {
@@ -135,8 +138,201 @@ describe("summarizeAutomation", () => {
         lookup,
       ),
     ).toBe(
-      "When an issue is created by people (if Category is not Done and Blocked and not ready to start and Search is crash and Sprint is Active sprint and Release is v2.6.0 and Reporter is Ada and Assignee is Unassigned and no due date and Due date from 2026-01-01 and Standard is Incomplete and Agent state is Waiting for an answer), link APP-1 (Relates to)",
+      "When an issue is created by people (if Category is not Done and Blocked and Search is crash and Sprint is Active sprint and Release is v2.6.0 and Reporter is Ada and Assignee is Unassigned and no due date and Due date from 2026-01-01 and Standard is Incomplete and Agent state is Waiting for an answer), link APP-1 (Relates to)",
     );
+
+    expect(
+      summarizeAutomation(
+        {
+          trigger: { on: "issue.created" },
+          condition: { ready: "true" },
+          actions: [{ do: "comment", text: "Go" }],
+        },
+        lookup,
+      ),
+    ).toBe("When an issue is created (if Ready to start), comment");
+
+    expect(
+      summarizeAutomation(
+        {
+          trigger: { on: "issue.created" },
+          condition: { ready: "false" },
+          actions: [{ do: "comment", text: "Go" }],
+        },
+        lookup,
+      ),
+    ).toBe("When an issue is created, comment");
+  });
+
+  it("shows search text q literally without splitting commas or negating", () => {
+    setLocale("en");
+    expect(
+      summarizeAutomation(
+        {
+          trigger: { on: "issue.created" },
+          condition: { q: "crash, login" },
+          actions: [{ do: "comment", text: "Check" }],
+        },
+        lookup,
+      ),
+    ).toBe("When an issue is created (if Search is crash, login), comment");
+
+    expect(
+      summarizeAutomation(
+        {
+          trigger: { on: "issue.created" },
+          condition: { q: "!important" },
+          actions: [{ do: "comment", text: "Check" }],
+        },
+        lookup,
+      ),
+    ).toBe("When an issue is created (if Search is !important), comment");
+  });
+
+  it("formats parent_id conditions and triggers without leaking IDs", () => {
+    setLocale("en");
+    expect(
+      summarizeAutomation(
+        {
+          trigger: { on: "issue.changed", field: "parent_id", from: ["none"], to: ["i_parent"] },
+          condition: { parent_id: "i_parent" },
+          actions: [{ do: "comment", text: "Check" }],
+        },
+        lookup,
+      ),
+    ).toBe("When Parent changes from Empty to APP-42 (if Parent is APP-42), comment");
+
+    expect(
+      summarizeAutomation(
+        {
+          trigger: { on: "issue.created" },
+          condition: { parent_id: "none" },
+          actions: [{ do: "comment", text: "Check" }],
+        },
+        lookup,
+      ),
+    ).toBe("When an issue is created (if Parent is Empty), comment");
+
+    expect(
+      summarizeAutomation(
+        {
+          trigger: { on: "issue.created" },
+          condition: { parent_id: "!i_parent" },
+          actions: [{ do: "comment", text: "Check" }],
+        },
+        lookup,
+      ),
+    ).toBe("When an issue is created (if Parent is not APP-42), comment");
+
+    expect(
+      summarizeAutomation(
+        {
+          trigger: { on: "issue.changed", field: "parent_id", to: ["01a2-missing-parent"] },
+          condition: { parent_id: "!01a2-missing-parent" },
+          actions: [{ do: "comment", text: "Check" }],
+        },
+        {},
+      ),
+    ).toBe("When Parent becomes unknown (if Parent is not unknown), comment");
+  });
+
+  it("formats user and checkbox custom fields in both conditions and triggers", () => {
+    setLocale("en");
+    expect(
+      summarizeAutomation(
+        {
+          trigger: { on: "issue.changed", field: "field:f_flag", from: ["false"], to: ["true"] },
+          condition: {
+            "field.f_flag": "false",
+            "field.f_owner": "me",
+            "field.f_note": "none",
+          },
+          actions: [{ do: "comment", text: "Check" }],
+        },
+        lookup,
+      ),
+    ).toBe(
+      "When Reviewed changes from Not checked to Checked (if Reviewed is Not checked and Owner is Whoever it acts for and Note is none), comment",
+    );
+
+    expect(
+      summarizeAutomation(
+        {
+          trigger: { on: "issue.changed", field: "field:f_owner", from: ["none"], to: ["u_ada"] },
+          condition: { "field.f_owner": "none" },
+          actions: [{ do: "comment", text: "Check" }],
+        },
+        lookup,
+      ),
+    ).toBe("When Owner changes from Empty to Ada (if Owner is none), comment");
+
+    setLocale("tr");
+    expect(
+      summarizeAutomation(
+        {
+          trigger: { on: "issue.changed", field: "field:f_flag", from: ["none"], to: ["true"] },
+          condition: { "field.f_owner": "u_ada" },
+          actions: [{ do: "comment", text: "Kontrol" }],
+        },
+        lookup,
+      ),
+    ).toBe("Reviewed Boş iken İşaretli olduğunda, eğer Owner = Ada → yorum ekle");
+  });
+
+  it("uses neutral fallbacks instead of raw IDs when the lookup is empty", () => {
+    setLocale("en");
+    const summary = summarizeAutomation(
+      {
+        trigger: {
+          on: "issue.changed",
+          field: "status_id",
+          from: ["s_missing"],
+          to: ["s_other"],
+        },
+        condition: {
+          type_id: "t_missing",
+          label_id: "l_missing",
+          sprint_id: "sp_missing",
+          release_id: "rel_missing",
+          parent_id: "i_missing",
+          assignee_id: "u_missing",
+          reporter_id: "r_missing",
+          "field.f_missing": "x",
+        },
+        actions: [
+          {
+            do: "set",
+            status_id: "s_set",
+            type_id: "t_set",
+            sprint_id: "sp_set",
+            assignee_id: "u_set",
+            add_label_ids: ["l_add"],
+            remove_label_ids: ["l_rem"],
+          },
+          { do: "notify", to: ["u_notify"], text: "Hi" },
+          { do: "start_agent", agent_id: "u_agent" },
+        ],
+      },
+      {},
+    );
+    expect(summary).toBe(
+      "When Status changes from unknown to unknown (if Type is unknown and Label is unknown and Sprint is unknown and Release is unknown and Parent is unknown and Assignee is Deleted user and Reporter is Deleted user and custom field is x), set status to unknown, type to unknown, assignee to Deleted user, sprint to unknown, add label unknown, remove label unknown, notify Deleted user, start Deleted user",
+    );
+    expect(summary).not.toMatch(/_missing|_set|_add|_rem|_notify|_agent|s_other/);
+  });
+
+  it("uses consistent Turkish wording for issue reporter in condition and notify", () => {
+    setLocale("tr");
+    expect(
+      summarizeAutomation(
+        {
+          trigger: { on: "issue.created" },
+          condition: { reporter_id: "u_ada" },
+          actions: [{ do: "notify", to: ["reporter"], text: "Merhaba" }],
+        },
+        lookup,
+      ),
+    ).toBe("Issue oluşturulduğunda, eğer Açan = Ada → bildir: Açan");
   });
 
   it("formats list trigger fields and set action details", () => {

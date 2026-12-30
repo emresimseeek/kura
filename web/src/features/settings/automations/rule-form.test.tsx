@@ -160,3 +160,82 @@ it("falls back to raw English only when a refusal has no Turkish translation", a
   expect(alert.textContent).toContain("Girdiğin bir değer geçerli değil.");
   expect(alert.textContent).toContain("Some brand new server message");
 });
+
+it.each([
+  {
+    locale: "en",
+    code: "not_found",
+    status: 404,
+    detail: "Action 1: Not found, or you do not have access to it",
+    expected: "Action 1: Not found, or you do not have access to it",
+    nameLabel: "Name",
+    textLabel: "Comment text",
+    submitLabel: "Create",
+  },
+  {
+    locale: "tr",
+    code: "not_found",
+    status: 404,
+    detail: "Action 1: Not found, or you do not have access to it",
+    expected: "1. işlem: Bulunamadı ya da erişim yetkin yok",
+    nameLabel: "Ad",
+    textLabel: "Yorum metni",
+    submitLabel: "Oluştur",
+  },
+  {
+    locale: "en",
+    code: "forbidden",
+    status: 403,
+    detail: "Action 1: You are not allowed to start this agent",
+    expected: "Action 1: You are not allowed to start this agent",
+    nameLabel: "Name",
+    textLabel: "Comment text",
+    submitLabel: "Create",
+  },
+  {
+    locale: "tr",
+    code: "forbidden",
+    status: 403,
+    detail: "Action 1: You are not allowed to start this agent",
+    expected: "1. işlem: Bu agent'ı başlatma yetkin yok",
+    nameLabel: "Ad",
+    textLabel: "Yorum metni",
+    submitLabel: "Oluştur",
+  },
+  {
+    locale: "en",
+    code: "forbidden",
+    status: 403,
+    detail: "Action 2: You do not have permission to do this",
+    expected: "Action 2: You do not have permission to do this",
+    nameLabel: "Name",
+    textLabel: "Comment text",
+    submitLabel: "Create",
+  },
+  {
+    locale: "tr",
+    code: "forbidden",
+    status: 403,
+    detail: "Action 2: You do not have permission to do this",
+    expected: "2. işlem: Bunu yapmak için yetkin yok",
+    nameLabel: "Ad",
+    textLabel: "Yorum metni",
+    submitLabel: "Oluştur",
+  },
+] as const)(
+  "shows $code refusal with action prefix once in $locale",
+  async ({ locale, code, status, detail, expected, nameLabel, textLabel, submitLabel }) => {
+    await loadLocale(locale);
+    setLocale(locale);
+    mockApi({
+      ...lists,
+      "POST /projects/project-1/automations": problem(status, code, detail),
+    });
+    show(null);
+    await userEvent.type(screen.getByLabelText(nameLabel), "New");
+    await userEvent.type(screen.getByLabelText(textLabel), "Hello");
+    await userEvent.click(screen.getByRole("button", { name: submitLabel }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(expected);
+  },
+);
