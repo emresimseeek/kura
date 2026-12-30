@@ -79,8 +79,10 @@ jobs:
           retention-days: 1
 
   # Neither this job nor the next builds the web app: web/dist/.gitkeep stands in for it.
-  # internal/service is half of the work, so each database gets a machine for it. Together the
-  # three run every test: the first has no address of PostgreSQL, the second skips what the first did.
+  # internal/service is half of the work, so each database gets a machine for it, and PostgreSQL
+  # two: on a slow machine one needed more than the 10 minutes that Go gives a package. Together
+  # the four run every test: the first has no address of PostgreSQL, the next two skip what it did
+  # and share the rest by the first letter of the name.
   go:
     name: go (${{ matrix.part }})
     runs-on: ubuntu-26.04
@@ -91,8 +93,11 @@ jobs:
         include:
           - part: service, sqlite
             tests: make test-go-service
-          - part: service, postgres
-            tests: make test-go-service SKIP='/^sqlite$$'
+          - part: service, postgres 1
+            tests: make test-go-service RUN='^Test[^O-Z]' SKIP='/^sqlite$$'
+            server: postgres://postgres@localhost:5432/postgres?sslmode=disable
+          - part: service, postgres 2
+            tests: make test-go-service RUN='^Test[O-Z]' SKIP='/^sqlite$$'
             server: postgres://postgres@localhost:5432/postgres?sslmode=disable
           - part: others
             tests: make test-go-others
