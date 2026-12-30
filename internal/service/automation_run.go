@@ -275,7 +275,7 @@ func (s *Service) runAutomation(ctx context.Context, id string) (err error) {
 			return err
 		}
 		if r.Enabled && r.Failures >= ruleFailures {
-			return s.stopRule(ctx, q, r, fmt.Sprintf("%d runs in a row failed, the last one with: %s", ruleFailures, cutRunes(reason, 300)))
+			return s.stopRule(ctx, q, r, fmt.Sprintf("%d runs in a row failed (last: %s)", ruleFailures, cutRunes(reason, 300)))
 		}
 		return nil
 	})
@@ -414,7 +414,7 @@ func (s *Service) act(ctx context.Context, q *store.Q, r automationRow, run auto
 			// Many issues became overdue at once, which is no circle.
 			return ruleOutcome{later: lately.First + time.Hour.Milliseconds()}, nil
 		}
-		return off(fmt.Sprintf("It ran more than %d times within an hour. Look whether it starts itself, or raise max_per_hour", r.MaxPerHour))
+		return off(fmt.Sprintf("It ran more than %d times within an hour. Look whether it starts itself, or raise the hourly limit", r.MaxPerHour))
 	}
 	w := ruleWork{s: s, q: q, a: a, acc: acc, rule: r, issueID: issueID, now: now, zone: zone}
 	for i, action := range r.actions() {
@@ -648,14 +648,14 @@ func (w *ruleWork) notify(ctx context.Context, act AutomationAction) (Automation
 	slices.Sort(to)
 	to = slices.DeleteFunc(slices.Compact(to), func(id string) bool { return id == "" })
 	if len(to) == 0 {
-		return AutomationStep{Note: "Nobody to tell"}, nil
+		return AutomationStep{Note: "Nobody to notify"}, nil
 	}
 	e = e.changed("", &w.rule.Name, new(cutRunes(text, 500)))
 	e.Ref, e.Tell = w.rule.ID, to
 	// Kura tells it, so that also whoever the rule acts for hears of it.
 	by := systemActor
 	by.rule = w.a.rule
-	return AutomationStep{Note: fmt.Sprintf("Told %d", len(to))}, w.s.record(ctx, w.q, by, e)
+	return AutomationStep{Note: fmt.Sprintf("Notified %d", len(to))}, w.s.record(ctx, w.q, by, e)
 }
 
 // mayStart fails when the rule has started agents too often today. That counts as a

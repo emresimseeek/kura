@@ -295,13 +295,21 @@ func TestHandoverMovesUnreadMessagesAndPreservesMarks(t *testing.T) {
 		})
 	})
 
-	t.Run("confines already-running job of new agent when moving outside_job message", func(t *testing.T) {
+	t.Run("holds moved outside_job message until running job of new agent ends", func(t *testing.T) {
 		each(t, func(t *testing.T, e *env) {
 			ctx := t.Context()
 			f := e.runnerSetup("Box", worksForMembers)
 			bot2 := e.runnerAgent(e.owner, "Bot2")
 			must(e.SetAgentSetup(ctx, e.owner, bot2.UserID, AgentSetupInput{
 				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+			}))(t)
+			wantHosts := []string{"mirror.example.org"}
+			must(e.SetProjectEnv(ctx, e.owner, e.p.ID, "APP_ENV", ProjectEnvInput{Value: "test"}))(t)
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+				AgentsInternet: ptr(internetOpen),
+				AgentsBuild:    ptr(true),
+				BuildNetList:   ptr(false),
+				BuildNetHosts:  &wantHosts,
 			}))(t)
 
 			is := e.issue("Running target", IssueInput{StatusID: ptr(e.p.status("Todo"))})
@@ -322,12 +330,39 @@ func TestHandoverMovesUnreadMessagesAndPreservesMarks(t *testing.T) {
 				BrainOutside bool `db:"brain_outside"`
 			}
 			e.ok(e.DB.Q().Get(ctx, &flags, `SELECT outside_issue, brain_outside FROM agent_jobs WHERE id = ?`, runJobID))
-			if !flags.OutsideIssue || !flags.BrainOutside {
-				t.Fatalf("expected running target job confined after move, got %+v", flags)
+			if flags.OutsideIssue || !flags.BrainOutside {
+				t.Fatalf("expected running target to keep outside_issue=false and set brain_outside=true, got %+v", flags)
 			}
 			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE id = ? AND job_id = ? AND outside AND outside_job`, inID, runJobID); n != 1 {
 				t.Fatalf("expected confined input moved to running job, got %d", n)
 			}
+
+			// Polling while the full-value job runs delivers assigned, not the moved outside_job message.
+			pRun := f.poll("inst-move-run", []RunnerRunningRef{{Job: runJobID, Attempt: 1}}, 1)
+			if len(pRun.Inputs) != 1 || len(pRun.Inputs[0].Items) != 1 || pRun.Inputs[0].Items[0].ID == inID || pRun.Inputs[0].Items[0].Kind != "assigned" {
+				t.Fatalf("expected only assigned input delivered while running, got %+v", pRun.Inputs)
+			}
+			e.ok(e.RunnerInputs(ctx, f.ra, runJobID, RunnerInputsAck{Attempt: ptr(int64(1)), Delivered: []string{pRun.Inputs[0].Items[0].ID}}))
+			var deliveredAt *int64
+			e.ok(e.DB.Q().Get(ctx, &deliveredAt, `SELECT delivered_at FROM agent_job_inputs WHERE id = ?`, inID))
+			if deliveredAt != nil {
+				t.Fatal("expected moved outside_job input to remain undelivered while running")
+			}
+
+			// Ending the running job hands the moved input to a narrow follow-up job.
+			e.ok(e.RunnerEnd(ctx, f.ra, runJobID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
+			pAfter := f.poll("inst-move-run", nil, 1)
+			if len(pAfter.Jobs) != 1 || pAfter.Jobs[0].Issue.ID != is.ID {
+				t.Fatalf("expected follow-up job for %s, got %+v", is.ID, pAfter.Jobs)
+			}
+			rj := pAfter.Jobs[0]
+			if !rj.Issue.Outside || rj.Project.Internet != internetDocs || len(rj.Project.BuildEnv) != 0 || !rj.Project.BuildNetList || len(rj.Project.BuildNetHosts) != 0 {
+				t.Fatalf("expected narrow follow-up job, got outside=%v project=%+v", rj.Issue.Outside, rj.Project)
+			}
+			if len(pAfter.Inputs) != 1 || len(pAfter.Inputs[0].Items) != 1 || pAfter.Inputs[0].Items[0].ID != inID {
+				t.Fatalf("expected moved outside_job input delivered to follow-up job, got %+v", pAfter.Inputs)
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
 		})
 	})
 }
