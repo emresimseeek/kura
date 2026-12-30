@@ -11,7 +11,7 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(Main(m)) }
 
-func newTestEntry(t *testing.T) *pgEntry {
+func newTestEntry(t *testing.T) (*pgEntry, *store.DB) {
 	t.Helper()
 	serverOrSkip(t)
 	tmpl, err := migratedTemplate()
@@ -46,7 +46,7 @@ func newTestEntry(t *testing.T) *pgEntry {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return entry
+	return entry, db
 }
 
 func schemaVersions(t *testing.T, db *store.DB) []string {
@@ -59,11 +59,11 @@ func schemaVersions(t *testing.T, db *store.DB) []string {
 }
 
 func TestResetPostgresClearsData(t *testing.T) {
-	entry := newTestEntry(t)
+	entry, db := newTestEntry(t)
 	ctx := t.Context()
-	q := entry.db.Q()
+	q := db.Q()
 
-	versionsBefore := schemaVersions(t, entry.db)
+	versionsBefore := schemaVersions(t, db)
 	if err := q.Insert(ctx, "workspaces", "id, slug, name, created_at, updated_at", "w1", "ws", "Workspace", 1, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -76,15 +76,15 @@ func TestResetPostgresClearsData(t *testing.T) {
 	if err := q.AddSearchWords(ctx, []string{"lantern"}); err != nil {
 		t.Fatal(err)
 	}
-	snap, err := entry.db.SyncSearchWords(ctx)
+	snap, err := db.SyncSearchWords(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Count() == 0 || !entry.db.KnownSearchWord("lantern") {
+	if snap.Count() == 0 || !db.KnownSearchWord("lantern") {
 		t.Fatalf("search word snapshot not populated: count=%d", snap.Count())
 	}
 
-	reason, err := resetPostgres(ctx, entry)
+	reason, err := resetPostgres(ctx, entry, db)
 	if err != nil {
 		t.Fatalf("resetPostgres error: %v", err)
 	}
@@ -101,13 +101,13 @@ func TestResetPostgresClearsData(t *testing.T) {
 			t.Errorf("%s has %d rows after reset, want 0", table, count)
 		}
 	}
-	if got := schemaVersions(t, entry.db); !slices.Equal(got, versionsBefore) {
+	if got := schemaVersions(t, db); !slices.Equal(got, versionsBefore) {
 		t.Errorf("schema_migrations changed: got %d entries, want %d", len(got), len(versionsBefore))
 	}
-	if entry.db.KnownSearchWord("lantern") {
+	if db.KnownSearchWord("lantern") {
 		t.Error("search word snapshot still contains word after reset")
 	}
-	snap, err = entry.db.SyncSearchWords(ctx)
+	snap, err = db.SyncSearchWords(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestResetPostgresClearsData(t *testing.T) {
 	}
 
 	// Resetting an already empty database should also succeed without discarding.
-	reason, err = resetPostgres(ctx, entry)
+	reason, err = resetPostgres(ctx, entry, db)
 	if err != nil {
 		t.Fatalf("second resetPostgres error: %v", err)
 	}
@@ -129,11 +129,11 @@ func TestResetPostgresRefusesDirtyState(t *testing.T) {
 	ctx := t.Context()
 
 	t.Run("renamed table", func(t *testing.T) {
-		entry := newTestEntry(t)
-		if err := entry.db.Q().Exec(ctx, "ALTER TABLE runner_program_states RENAME TO runner_program_states_gone"); err != nil {
+		entry, db := newTestEntry(t)
+		if err := db.Q().Exec(ctx, "ALTER TABLE runner_program_states RENAME TO runner_program_states_gone"); err != nil {
 			t.Fatal(err)
 		}
-		reason, err := resetPostgres(ctx, entry)
+		reason, err := resetPostgres(ctx, entry, db)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -143,11 +143,11 @@ func TestResetPostgresRefusesDirtyState(t *testing.T) {
 	})
 
 	t.Run("added column", func(t *testing.T) {
-		entry := newTestEntry(t)
-		if err := entry.db.Q().Exec(ctx, "ALTER TABLE settings ADD COLUMN extra_test_col TEXT"); err != nil {
+		entry, db := newTestEntry(t)
+		if err := db.Q().Exec(ctx, "ALTER TABLE settings ADD COLUMN extra_test_col TEXT"); err != nil {
 			t.Fatal(err)
 		}
-		reason, err := resetPostgres(ctx, entry)
+		reason, err := resetPostgres(ctx, entry, db)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -157,11 +157,11 @@ func TestResetPostgresRefusesDirtyState(t *testing.T) {
 	})
 
 	t.Run("session advisory lock", func(t *testing.T) {
-		entry := newTestEntry(t)
-		if err := entry.db.Q().Exec(ctx, "SELECT pg_advisory_lock(42424242)"); err != nil {
+		entry, db := newTestEntry(t)
+		if err := db.Q().Exec(ctx, "SELECT pg_advisory_lock(42424242)"); err != nil {
 			t.Fatal(err)
 		}
-		reason, err := resetPostgres(ctx, entry)
+		reason, err := resetPostgres(ctx, entry, db)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -171,7 +171,7 @@ func TestResetPostgresRefusesDirtyState(t *testing.T) {
 	})
 
 	t.Run("foreign connection", func(t *testing.T) {
-		entry := newTestEntry(t)
+		entry, db := newTestEntry(t)
 		addr, err := addressOf(entry.name)
 		if err != nil {
 			t.Fatal(err)
@@ -182,7 +182,7 @@ func TestResetPostgresRefusesDirtyState(t *testing.T) {
 		}
 		t.Cleanup(func() { other.Close() })
 
-		reason, err := resetPostgres(ctx, entry)
+		reason, err := resetPostgres(ctx, entry, db)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -192,14 +192,14 @@ func TestResetPostgresRefusesDirtyState(t *testing.T) {
 	})
 
 	t.Run("column statistics", func(t *testing.T) {
-		entry := newTestEntry(t)
-		if err := entry.db.Q().Insert(ctx, "settings", "key, value", "k", "v"); err != nil {
+		entry, db := newTestEntry(t)
+		if err := db.Q().Insert(ctx, "settings", "key, value", "k", "v"); err != nil {
 			t.Fatal(err)
 		}
-		if err := entry.db.Q().Exec(ctx, "ANALYZE settings"); err != nil {
+		if err := db.Q().Exec(ctx, "ANALYZE settings"); err != nil {
 			t.Fatal(err)
 		}
-		reason, err := resetPostgres(ctx, entry)
+		reason, err := resetPostgres(ctx, entry, db)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -209,9 +209,9 @@ func TestResetPostgresRefusesDirtyState(t *testing.T) {
 	})
 
 	t.Run("closed database", func(t *testing.T) {
-		entry := newTestEntry(t)
-		entry.db.Close()
-		reason, err := resetPostgres(ctx, entry)
+		entry, db := newTestEntry(t)
+		db.Close()
+		reason, err := resetPostgres(ctx, entry, db)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -246,8 +246,11 @@ func TestPostgresPoolReusesDatabase(t *testing.T) {
 		if err := secondDB.Q().Get(t.Context(), &secondName, "SELECT current_database()"); err != nil {
 			t.Fatal(err)
 		}
-		if secondDB != firstDB || secondName != firstName {
-			t.Fatalf("got database %q (%p), want reused %q (%p)", secondName, secondDB, firstName, firstDB)
+		if secondName != firstName {
+			t.Fatalf("got database %q, want reused %q", secondName, firstName)
+		}
+		if secondDB == firstDB {
+			t.Fatalf("got reused *store.DB (%p), want fresh pool closed per test", secondDB)
 		}
 		var count int
 		if err := secondDB.Q().Get(t.Context(), &count, "SELECT COUNT(*) FROM settings"); err != nil {

@@ -195,10 +195,11 @@ func addressOf(name string) (string, error) {
 	return u.String(), nil
 }
 
-// pgEntry is a reusable migrated PostgreSQL database with a warm connection pool.
+// pgEntry is a reusable migrated PostgreSQL database on the server. Each test
+// opens and closes its own *store.DB pool so no database/sql goroutines outlive
+// the test (for example inside testing/synctest).
 type pgEntry struct {
 	name      string
-	db        *store.DB
 	schemaMD5 string
 }
 
@@ -288,19 +289,12 @@ BEGIN
 	END IF;
 END $$`
 
-var (
-	admin struct {
-		mu   sync.Mutex
-		addr string
-		db   *store.DB
-	}
-	pgPool struct {
-		mu    sync.Mutex
-		addr  string
-		idle  []*pgEntry
-		total int
-	}
-)
+var pgPool struct {
+	mu    sync.Mutex
+	addr  string
+	idle  []*pgEntry
+	total int
+}
 
 // pgPoolLimit caps reusable databases so pooled bursts stay comfortably below
 // PostgreSQL's default max_connections of 100 (pgMaxOpenConns is 10).
@@ -323,8 +317,7 @@ func checkoutPostgres(t *testing.T, from string) *store.DB {
 		entry := pgPool.idle[n-1]
 		pgPool.idle = pgPool.idle[:n-1]
 		pgPool.mu.Unlock()
-		t.Cleanup(func() { releasePostgres(t, entry) })
-		return entry.db
+		return openPooledPostgres(t, entry)
 	}
 	if pgPool.total >= pgPoolLimit() {
 		pgPool.mu.Unlock()
@@ -355,8 +348,24 @@ func checkoutPostgres(t *testing.T, from string) *store.DB {
 		discardRawPostgres(t, name, db)
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { releasePostgres(t, entry) })
-	return entry.db
+	t.Cleanup(func() { releasePostgres(t, entry, db) })
+	return db
+}
+
+func openPooledPostgres(t *testing.T, entry *pgEntry) *store.DB {
+	t.Helper()
+	address, err := addressOf(entry.name)
+	if err != nil {
+		discardRawPostgres(t, entry.name, nil)
+		t.Fatal(err)
+	}
+	db, err := store.Open(t.Context(), address, "")
+	if err != nil {
+		discardRawPostgres(t, entry.name, nil)
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { releasePostgres(t, entry, db) })
+	return db
 }
 
 func inspectPostgres(ctx context.Context, name string, db *store.DB) (*pgEntry, error) {
@@ -364,29 +373,34 @@ func inspectPostgres(ctx context.Context, name string, db *store.DB) (*pgEntry, 
 	if err := db.Q().Get(ctx, &st, schemaCheckSQL); err != nil {
 		return nil, err
 	}
-	return &pgEntry{name: name, db: db, schemaMD5: st.SchemaMD5}, nil
+	return &pgEntry{name: name, schemaMD5: st.SchemaMD5}, nil
 }
 
-func releasePostgres(t *testing.T, entry *pgEntry) {
+func releasePostgres(t *testing.T, entry *pgEntry, db *store.DB) {
 	if t.Failed() {
 		t.Log("discard postgres test database: test failed")
-		discardRawPostgres(t, entry.name, entry.db)
+		discardRawPostgres(t, entry.name, db)
 		return
 	}
-	if inUse := entry.db.Stats().InUse; inUse > 0 {
+	if inUse := db.Stats().InUse; inUse > 0 {
 		t.Logf("discard postgres test database: %d connections still in use", inUse)
-		discardRawPostgres(t, entry.name, entry.db)
+		discardRawPostgres(t, entry.name, db)
 		return
 	}
-	reason, err := resetPostgres(context.Background(), entry)
+	reason, err := resetPostgres(context.Background(), entry, db)
 	if err != nil {
 		t.Error(err)
-		discardRawPostgres(t, entry.name, entry.db)
+		discardRawPostgres(t, entry.name, db)
 		return
 	}
 	if reason != "" {
 		t.Logf("discard postgres test database: %s", reason)
-		discardRawPostgres(t, entry.name, entry.db)
+		discardRawPostgres(t, entry.name, db)
+		return
+	}
+	if err := db.Close(); err != nil {
+		t.Error(err)
+		discardRawPostgres(t, entry.name, nil)
 		return
 	}
 	pgPool.mu.Lock()
@@ -397,30 +411,30 @@ func releasePostgres(t *testing.T, entry *pgEntry) {
 // resetPostgres checks whether entry can be reused and clears its data.
 // It returns a non-empty reason for an ordinary discard, or a non-nil err for
 // an unexpected SQL error.
-func resetPostgres(ctx context.Context, entry *pgEntry) (reason string, err error) {
-	if entry.db.Closed() {
+func resetPostgres(ctx context.Context, entry *pgEntry, db *store.DB) (reason string, err error) {
+	if db.Closed() {
 		return "database was closed", nil
 	}
 	var st pgState
-	if err := entry.db.Q().Get(ctx, &st, schemaCheckSQL); err != nil {
-		if entry.db.Closed() {
+	if err := db.Q().Get(ctx, &st, schemaCheckSQL); err != nil {
+		if db.Closed() {
 			return "database was closed", nil
 		}
 		return "", fmt.Errorf("check postgres test database: %w", err)
 	}
-	if reason := discardReason(st, entry.schemaMD5, entry.db.Stats()); reason != "" {
+	if reason := discardReason(st, entry.schemaMD5, db.Stats()); reason != "" {
 		return reason, nil
 	}
-	if err := entry.db.Q().Exec(ctx, resetTablesSQL); err != nil {
-		if entry.db.Closed() {
+	if err := db.Q().Exec(ctx, resetTablesSQL); err != nil {
+		if db.Closed() {
 			return "database was closed", nil
 		}
 		return "", fmt.Errorf("reset postgres test database: %w", err)
 	}
-	if inUse := entry.db.Stats().InUse; inUse > 0 {
+	if inUse := db.Stats().InUse; inUse > 0 {
 		return fmt.Sprintf("%d connections still in use after reset", inUse), nil
 	}
-	entry.db.ResetSearchWords()
+	db.ResetSearchWords()
 	return "", nil
 }
 
@@ -469,7 +483,6 @@ func cleanupPostgres() {
 	pgPool.mu.Unlock()
 
 	for _, entry := range idle {
-		entry.db.Close()
 		if err := onServer(context.Background(), dropDatabase(entry.name)); err != nil {
 			fmt.Fprintln(os.Stderr, "drop test database:", err)
 		}
@@ -479,39 +492,16 @@ func cleanupPostgres() {
 			fmt.Fprintln(os.Stderr, "drop the template:", err)
 		}
 	}
-	admin.mu.Lock()
-	if admin.db != nil {
-		admin.db.Close()
-		admin.db = nil
-		admin.addr = ""
-	}
-	admin.mu.Unlock()
 }
 
-// onServer runs a statement outside of the databases of the tests, reusing a
-// single admin connection pool so CREATE/DROP DATABASE do not reopen one each time.
+// onServer runs a statement outside of the databases of the tests. Each call
+// opens and closes its own pool so no database/sql goroutines outlive a test
+// running inside testing/synctest.
 func onServer(ctx context.Context, statement string) error {
-	addr := serverAddress()
-	admin.mu.Lock()
-	if admin.addr != "" && admin.addr != addr {
-		admin.mu.Unlock()
-		db, err := store.Open(ctx, addr, "")
-		if err != nil {
-			return err
-		}
-		defer db.Close()
-		return db.Q().Exec(ctx, statement)
+	db, err := store.Open(ctx, serverAddress(), "")
+	if err != nil {
+		return err
 	}
-	if admin.db == nil {
-		db, err := store.Open(ctx, addr, "")
-		if err != nil {
-			admin.mu.Unlock()
-			return err
-		}
-		admin.db = db
-		admin.addr = addr
-	}
-	err := admin.db.Q().Exec(ctx, statement)
-	admin.mu.Unlock()
-	return err
+	defer db.Close()
+	return db.Q().Exec(ctx, statement)
 }
