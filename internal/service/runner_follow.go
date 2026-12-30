@@ -261,42 +261,48 @@ func (s *Service) queueFollowAction(ctx context.Context, q *store.Q, p Project, 
 
 // queueFollowActionWithReason matches queueFollowAction and reports why nothing was queued.
 func (s *Service) queueFollowActionWithReason(ctx context.Context, q *store.Q, p Project, is Issue, repo gitRepo, prNumber int64, branch, targetBranch, expectedHead, targetSHA, agentID, reason string, immediate bool) (bool, string, error) {
+	_, queued, why, err := s.queueFollowActionWithID(ctx, q, p, is, repo, prNumber, branch, targetBranch, expectedHead, targetSHA, agentID, reason, immediate)
+	return queued, why, err
+}
+
+// queueFollowActionWithID matches queueFollowActionWithReason and returns the active action ID when queued.
+func (s *Service) queueFollowActionWithID(ctx context.Context, q *store.Q, p Project, is Issue, repo gitRepo, prNumber int64, branch, targetBranch, expectedHead, targetSHA, agentID, reason string, immediate bool) (string, bool, string, error) {
 	if !p.AgentsRun || p.ArchivedAt != nil || p.AgentsRights == rightsLocal {
-		return false, "automated git updates are disabled for this project", nil
+		return "", false, "automated git updates are disabled for this project", nil
 	}
 	if is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil || oneOf(deref(is.AgentState), agentStopped, agentNeedsApproval) {
-		return false, "the issue is closed, archived, stopped, or waiting for approval", nil
+		return "", false, "the issue is closed, archived, stopped, or waiting for approval", nil
 	}
 	if expectedHead == "" || targetSHA == "" || agentID == "" {
-		return false, "no agent is recorded for this head commit", nil
+		return "", false, "no agent is recorded for this head commit", nil
 	}
 	// Never follow on a branch whose head was pushed by a person after the agent.
 	var pushed bool
 	if err := q.Get(ctx, &pushed, `SELECT EXISTS (SELECT 1 FROM agent_job_pushes
 		WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND issue_id = ? AND agent_id = ?)`,
 		repo.ID, prNumber, expectedHead, is.ID, agentID); err != nil {
-		return false, "", err
+		return "", false, "", err
 	}
 	if !pushed {
-		return false, "this head commit was not pushed by the agent", nil
+		return "", false, "this head commit was not pushed by the agent", nil
 	}
 	setup, agName, ok, err := gitActionAgent(ctx, q, p.ID, agentID)
 	if err != nil {
-		return false, "", err
+		return "", false, "", err
 	}
 	if !ok {
-		return false, "the agent's runner is unavailable or cannot update this pull request", nil
+		return "", false, "the agent's runner is unavailable or cannot update this pull request", nil
 	}
 	// What failed for these commits fails again: the agent hears of its red checks instead.
 	if n, err := gitActionFailed(ctx, q, *setup.RunnerID, repo.ID, prNumber, "follow", expectedHead, targetSHA); err != nil {
-		return false, "", err
+		return "", false, "", err
 	} else if n > 0 {
-		return false, "a previous update merge for these commits failed; update the branch manually or push a new commit", nil
+		return "", false, "a previous update merge for these commits failed; update the branch manually or push a new commit", nil
 	}
 	if n, err := gitActionDefers(ctx, q, *setup.RunnerID, repo.ID, prNumber, "follow", expectedHead, targetSHA); err != nil {
-		return false, "", err
+		return "", false, "", err
 	} else if n >= maxGitActionDefers {
-		return false, "the update merge was deferred too many times for these commits; wait for active work to finish or update the branch manually", nil
+		return "", false, "the update merge was deferred too many times for these commits; wait for active work to finish or update the branch manually", nil
 	}
 	authorName := firstNonEmpty(strings.TrimSpace(setup.GitName), agName)
 	authorEmail := strings.TrimSpace(setup.GitEmail)
@@ -313,18 +319,17 @@ func (s *Service) queueFollowActionWithReason(ctx context.Context, q *store.Q, p
 	}
 
 	if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
-		return false, "", err
+		return "", false, "", err
 	}
 
 	// Do not duplicate an in-flight action for the same head and target.
-	var inflight bool
-	if err := q.Get(ctx, &inflight, `SELECT EXISTS (SELECT 1 FROM runner_git_actions
-		WHERE repo_id = ? AND pr_number = ? AND kind = 'follow' AND state = 'sent' AND expected_head = ? AND target_sha = ?)`,
-		repo.ID, prNumber, expectedHead, targetSHA); err != nil {
-		return false, "", err
-	}
-	if inflight {
-		return true, "", nil
+	var inflightID string
+	if err := q.Get(ctx, &inflightID, `SELECT id FROM runner_git_actions
+		WHERE repo_id = ? AND pr_number = ? AND kind = 'follow' AND state = 'sent' AND expected_head = ? AND target_sha = ? LIMIT 1`,
+		repo.ID, prNumber, expectedHead, targetSHA); err == nil {
+		return inflightID, true, "", nil
+	} else if !store.NotFound(err) {
+		return "", false, "", err
 	}
 
 	var queued gitActionRow
@@ -344,15 +349,15 @@ func (s *Service) queueFollowActionWithReason(ctx context.Context, q *store.Q, p
 		if err := q.Exec(ctx, `UPDATE runner_git_actions SET target_branch = ?, expected_head = ?, target_sha = ?, reason = ?,
 			author_name = ?, author_email = ?, not_before = ?, updated_at = ? WHERE id = ?`,
 			targetBranch, expectedHead, targetSHA, reason, authorName, authorEmail, nextNB, now, queued.ID); err != nil {
-			return false, "", err
+			return "", false, "", err
 		}
 		if immediate {
 			s.wakeRunners(q, queued.RunnerID)
 		}
-		return true, "", nil
+		return queued.ID, true, "", nil
 	}
 	if !store.NotFound(err) {
-		return false, "", err
+		return "", false, "", err
 	}
 
 	id := store.NewID()
@@ -360,20 +365,20 @@ func (s *Service) queueFollowActionWithReason(ctx context.Context, q *store.Q, p
 		"id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, reason, author_name, author_email, state, detail, not_before, created_at, updated_at",
 		id, *setup.RunnerID, repo.ID, p.ID, is.ID, agentID, prNumber, "follow", branch, targetBranch, expectedHead, targetSHA, reason, authorName, authorEmail, "queued", "", notBefore, now, now); err != nil {
 		if store.Conflict(err) {
-			var same bool
-			if sErr := q.Get(ctx, &same, `SELECT EXISTS (SELECT 1 FROM runner_git_actions
-				WHERE repo_id = ? AND pr_number = ? AND kind = 'follow' AND state = 'queued' AND expected_head = ? AND target_sha = ?)`,
-				repo.ID, prNumber, expectedHead, targetSHA); sErr == nil && same {
-				return true, "", nil
+			var sameID string
+			if sErr := q.Get(ctx, &sameID, `SELECT id FROM runner_git_actions
+				WHERE repo_id = ? AND pr_number = ? AND kind = 'follow' AND state = 'queued' AND expected_head = ? AND target_sha = ? LIMIT 1`,
+				repo.ID, prNumber, expectedHead, targetSHA); sErr == nil {
+				return sameID, true, "", nil
 			}
-			return false, "another update merge is already queued for this pull request", nil
+			return "", false, "another update merge is already queued for this pull request", nil
 		}
-		return false, "", err
+		return "", false, "", err
 	}
 	if immediate {
 		s.wakeRunners(q, *setup.RunnerID)
 	}
-	return true, "", nil
+	return id, true, "", nil
 }
 
 func (s *Service) requeueDeferredGitAction(ctx context.Context, q *store.Q, act gitActionRow, immediate bool) (bool, error) {

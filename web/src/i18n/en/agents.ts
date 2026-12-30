@@ -686,6 +686,23 @@ export const agents = {
   "project.stackHint":
     "Lets a blocked issue start on top of a green open blocker pull request (up to 3 steps).",
   "run.defaultBranchRed": "Default branch is red ({checks}); waiting before waking the agent.",
+  "run.mergeHold.release": "Merge of PR #{pr} ({head}) is held until release {release} is out.",
+  "run.mergeHold.releaseReason":
+    "Merge of PR #{pr} ({head}) is held until release {release} is out: {reason}",
+  "run.mergeHold.reason": "Merge of PR #{pr} ({head}) is held: {reason}",
+  "run.mergeHold.reasonNext": "Merge of PR #{pr} ({head}) is held: {reason} (next try {when}).",
+  "run.mergeHold.follow": "Merge of PR #{pr} ({head}) is waiting for an update merge.",
+  "run.mergeHold.retryWhen": "Merge of PR #{pr} ({head}) will try again {when}.",
+  "run.mergeHold.retryWhenReason": "Merge of PR #{pr} ({head}) will try again {when} ({reason}).",
+  "run.mergeHold.retryPending":
+    "Merge of PR #{pr} ({head}) is waiting to try again once checks and merge rules allow.",
+  "run.mergeHold.retryPendingReason":
+    "Merge of PR #{pr} ({head}) is waiting to try again once checks and merge rules allow ({reason}).",
+  "run.mergeHold.stopped":
+    "Merge of PR #{pr} ({head}) was stopped by a person; no automatic try will run.",
+  "run.mergeHold.exhausted":
+    "Merge of PR #{pr} ({head}) stopped after {tries}/{max} automatic tries. Merge manually or push a new commit.",
+  "run.mergeHold.by": "Held by {name} {when}",
   "run.pathOverlap": "Same files touched in open work: {items}.",
   "project.internet": "Internet",
   "project.internet.off": "Off",

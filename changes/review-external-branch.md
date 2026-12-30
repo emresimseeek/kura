@@ -1,3 +1,0 @@
-### Fixed
-
-- Review jobs for a linked, open or draft, non-fork pull request in the same repository (including branches Kura did not create) now fetch and check out that pull request's exact `head_sha` as detached `HEAD` without granting push access or changing branch ownership, wait for a runner on Kura 2.5.10 or newer when the branch is not Kura's own, fail without starting the reviewer or recording a verdict (reporting why on the issue) when that commit cannot be fetched, and keep a verdict without a head commit when a review job ran without one so it cannot approve an unreviewed pull request. Pull requests from forks stay excluded as before.

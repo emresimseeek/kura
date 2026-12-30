@@ -345,9 +345,15 @@ func (s *Service) changeRelease(ctx context.Context, a Actor, id string, change 
 		if err != nil {
 			return err
 		}
+		beforeState := r.State
 		events, err := change(q, p, &r)
 		if err != nil {
 			return err
+		}
+		if beforeState == "planned" && oneOf(r.State, "released", "archived") {
+			if err := s.releaseMergeHoldsForRelease(ctx, q, r.ID, r.Name, r.State, s.clock().UnixMilli()); err != nil {
+				return err
+			}
 		}
 		if err := s.record(ctx, q, a, events...); err != nil {
 			return err
@@ -375,6 +381,9 @@ func (s *Service) DeleteRelease(ctx context.Context, a Actor, id string) error {
 			return err
 		}
 		if err := heldBackOn(ctx, q, a, ids); err != nil {
+			return err
+		}
+		if err := s.releaseMergeHoldsForRelease(ctx, q, r.ID, r.Name, "deleted", s.clock().UnixMilli()); err != nil {
 			return err
 		}
 		if err := q.Exec(ctx, `DELETE FROM releases WHERE id = ?`, id); err != nil {
@@ -513,6 +522,11 @@ func (s *Service) PublishRelease(ctx context.Context, a Actor, projectID string,
 		released, err := saveRelease(ctx, q, a, p, &r, ReleaseInput{Notes: in.Notes, ReleaseDate: in.ReleaseDate, State: new("released")})
 		if err != nil {
 			return err
+		}
+		if r.State == "released" {
+			if err := s.releaseMergeHoldsForRelease(ctx, q, r.ID, r.Name, "released", s.clock().UnixMilli()); err != nil {
+				return err
+			}
 		}
 		if err := s.record(ctx, q, a, slices.Concat(events, added, moved, released)...); err != nil {
 			return err
