@@ -387,7 +387,9 @@ it("shows four examples on the empty list and opens each prefilled and turned of
       check: () => {
         const form = document.getElementById("automation-rule-form") as HTMLElement;
         expect(within(form).getByLabelText("Title")).toHaveValue("Weekly review ({{date}})");
-        expect(within(form).getByLabelText("Time")).toHaveValue("09:00");
+        const timeGroup = within(form).getByRole("group", { name: "Time" });
+        expect(within(timeGroup).getByRole("combobox", { name: "Hour" })).toHaveTextContent("09");
+        expect(within(timeGroup).getByRole("combobox", { name: "Minute" })).toHaveTextContent("00");
         expect(within(form).getByText(/Every week/)).toBeInTheDocument();
       },
     },
