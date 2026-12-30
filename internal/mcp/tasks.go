@@ -1439,7 +1439,7 @@ func (t *toolset) tasks() {
 		PageID    string `json:"page_id,omitempty" jsonschema:"source wiki page"`
 		Template  string `json:"template,omitempty" jsonschema:"template name/ID"`
 		taskFields
-		Plan []map[string]any `json:"plan,omitempty" jsonschema:"up to 50 subtasks below this, all or none; fields except project plus ref, parent (ref/key/none; default this), blocked_by (refs/keys)"`
+		Plan []map[string]any `json:"plan,omitempty" jsonschema:"max 50 subtasks, all/none; task fields + ref, parent (default this), blocked_by"`
 	}
 	add(t, "create_task", adds, "Create task (search first). Set dates/required fields. Without status: complete=planned, incomplete=backlog.",
 		func(ctx context.Context, c *call, in create) (any, error) {
@@ -1608,7 +1608,7 @@ func (t *toolset) tasks() {
 		Kind  string  `json:"kind,omitempty" jsonschema:"link (default) or pull_request"`
 		State *string `json:"state,omitempty" jsonschema:"PR: open/draft/merged/closed"`
 	}
-	add(t, "add_task_link", adds, "Attach URL to task (use kind pull_request for PRs). Connected repos match PRs/commits automatically.",
+	add(t, "add_task_link", adds, "Attach URL (kind pull_request for PRs). Connected repos match automatically.",
 		func(ctx context.Context, c *call, in addLink) (any, error) {
 			d, _, err := c.task(ctx, in.TaskRef)
 			if err != nil {

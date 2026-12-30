@@ -1042,3 +1042,232 @@ func TestListNotificationsUnreadReleaseAndPaging(t *testing.T) {
 		}
 	})
 }
+
+func TestListWorkspaceMembersPaging(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read"}})
+		// Olga is member 1; add 49 more to hit the exact default limit of 50.
+		for i := range 49 {
+			must(w.CreateAgent(ctx, w.owner, w.ws, fmt.Sprintf("Bot %02d", i)))(t)
+		}
+		res50, _ := callJSON(t, c, "list_workspace_members", map[string]any{})
+		if len(res50["members"].([]any)) != 50 || int(res50["total"].(float64)) != 50 || res50["cut"] != nil {
+			t.Fatalf("50 members: len=%d total=%v cut=%v", len(res50["members"].([]any)), res50["total"], res50["cut"])
+		}
+		// 51st member triggers cut with offset 50.
+		must(w.CreateAgent(ctx, w.owner, w.ws, "Bot 50"))(t)
+		resCut, _ := callJSON(t, c, "list_workspace_members", map[string]any{})
+		cut, _ := resCut["cut"].(string)
+		if len(resCut["members"].([]any)) != 50 || int(resCut["total"].(float64)) != 51 || !strings.Contains(cut, "50 of 51 members") || !strings.Contains(cut, "offset 50") {
+			t.Fatalf("51 members: len=%d total=%v cut=%q", len(resCut["members"].([]any)), resCut["total"], cut)
+		}
+		// Tail page has no cut.
+		resTail, _ := callJSON(t, c, "list_workspace_members", map[string]any{"offset": 50})
+		if len(resTail["members"].([]any)) != 1 || int(resTail["total"].(float64)) != 51 || resTail["cut"] != nil {
+			t.Fatalf("members tail: len=%d total=%v cut=%v", len(resTail["members"].([]any)), resTail["total"], resTail["cut"])
+		}
+		// Explicit limit/offset in the middle reports from/next offset.
+		resMid, _ := callJSON(t, c, "list_workspace_members", map[string]any{"limit": 2, "offset": 1})
+		midCut, _ := resMid["cut"].(string)
+		if len(resMid["members"].([]any)) != 2 || int(resMid["total"].(float64)) != 51 || !strings.Contains(midCut, "2 of 51 members (from 1)") || !strings.Contains(midCut, "offset 3") {
+			t.Fatalf("members mid: len=%d total=%v cut=%q", len(resMid["members"].([]any)), resMid["total"], midCut)
+		}
+		// Clamped/out-of-range paging bounds.
+		resNeg, _ := callJSON(t, c, "list_workspace_members", map[string]any{"limit": -5, "offset": -2})
+		if len(resNeg["members"].([]any)) != 50 || int(resNeg["total"].(float64)) != 51 {
+			t.Fatalf("members negative bounds: len=%d total=%v", len(resNeg["members"].([]any)), resNeg["total"])
+		}
+		resClamp, _ := callJSON(t, c, "list_workspace_members", map[string]any{"limit": 500})
+		if len(resClamp["members"].([]any)) != 51 || resClamp["cut"] != nil {
+			t.Fatalf("members limit 500: len=%d cut=%v", len(resClamp["members"].([]any)), resClamp["cut"])
+		}
+		resPast, _ := callJSON(t, c, "list_workspace_members", map[string]any{"offset": 100})
+		if len(resPast["members"].([]any)) != 0 || int(resPast["total"].(float64)) != 51 || resPast["cut"] != nil {
+			t.Fatalf("members past end: len=%d total=%v cut=%v", len(resPast["members"].([]any)), resPast["total"], resPast["cut"])
+		}
+		// A limited workspace member only sees and counts colleagues of its own projects.
+		other := must(w.CreateProject(ctx, w.owner, w.ws, service.ProjectInput{Name: ptr("Other"), Key: ptr("OTH")}))(t)
+		must(0, w.DB.Q().Exec(ctx, `UPDATE workspace_members SET limited = TRUE WHERE workspace_id = ? AND user_id IN (SELECT id FROM users WHERE kind = 'agent')`, w.ws))(t)
+		linUser := must(w.AddUser(ctx, "Lin Limited", "lin@example.com", "correct horse battery", false))(t)
+		must(0, w.DB.Q().Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role, limited, joined_at) VALUES (?, ?, 'member', TRUE, 1)`, w.ws, linUser.ID))(t)
+		must(w.SetProjectMember(ctx, w.owner, other.ID, linUser.ID, "member"))(t)
+		linActor := service.Actor{UserID: linUser.ID, Name: linUser.Name, Kind: "human", Via: "web", SessionID: "lin-sess"}
+		limited := connect(t, w.Service, linActor, service.APIKeyInput{Scopes: []string{"read"}})
+		resLim, _ := callJSON(t, limited, "list_workspace_members", map[string]any{})
+		if got := int(resLim["total"].(float64)); got != len(resLim["members"].([]any)) || got != 2 {
+			t.Fatalf("limited members leaked hidden count: total=%d len=%d", got, len(resLim["members"].([]any)))
+		}
+	})
+}
+
+func TestListPagesPagingAndTree(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		use := uses(t, c)
+		other := must(w.CreateProject(ctx, w.owner, w.ws, service.ProjectInput{Name: ptr("Other"), Key: ptr("OTH")}))(t)
+		limited := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read"}, ProjectIDs: []string{other.ID}})
+		var sharedSpace string
+		for _, sp := range must(w.Spaces(ctx, w.owner, w.ws))(t) {
+			if sp.ProjectID == nil {
+				sharedSpace = sp.ID
+			}
+		}
+		mkPage := func(spaceID, parentID, title string) string {
+			var p *string
+			if parentID != "" {
+				p = &parentID
+			}
+			return must(w.CreatePage(ctx, w.owner, spaceID, service.NewPageInput{Title: title, ParentID: p}))(t).ID
+		}
+		pageIDs := func(res map[string]any) []string {
+			var out []string
+			for _, rawWiki := range res["wikis"].([]any) {
+				for _, rawPage := range rawWiki.(map[string]any)["pages"].([]any) {
+					out = append(out, rawPage.(map[string]any)["id"].(string))
+				}
+			}
+			return out
+		}
+		moreOf := func(res map[string]any, id string) int {
+			for _, rawWiki := range res["wikis"].([]any) {
+				for _, rawPage := range rawWiki.(map[string]any)["pages"].([]any) {
+					m := rawPage.(map[string]any)
+					if m["id"] == id {
+						if v, ok := m["more_children"].(float64); ok {
+							return int(v)
+						}
+						return 0
+					}
+				}
+			}
+			t.Fatalf("page %s not found in %v", id, res)
+			return 0
+		}
+
+		// Tree in NOVA (after the seed "Page"): seedPage, root1 -> (c1 -> (g1, g2), c2), root2.
+		seedPage := w.args["page_id"].(string)
+		root1 := mkPage(w.p.SpaceID, "", "Root 1")
+		c1 := mkPage(w.p.SpaceID, root1, "Child 1")
+		g1 := mkPage(w.p.SpaceID, c1, "Grand 1")
+		g2 := mkPage(w.p.SpaceID, c1, "Grand 2")
+		c2 := mkPage(w.p.SpaceID, root1, "Child 2")
+		root2 := mkPage(w.p.SpaceID, "", "Root 2")
+
+		// Full tree is depth-first without cut or more_children.
+		full, _ := callJSON(t, c, "list_pages", map[string]any{"project": "NOVA"})
+		wantFull := []string{seedPage, root1, c1, g1, g2, c2, root2}
+		if !slices.Equal(pageIDs(full), wantFull) || int(full["total"].(float64)) != 7 || full["cut"] != nil {
+			t.Fatalf("full tree: ids=%v total=%v cut=%v", pageIDs(full), full["total"], full["cut"])
+		}
+		if moreOf(full, root1) != 0 || moreOf(full, c1) != 0 {
+			t.Fatalf("full tree unexpectedly set more_children: %v", full)
+		}
+
+		// depth: 1 returns roots, reports more_children and deeper count in cut.
+		d1, _ := callJSON(t, c, "list_pages", map[string]any{"project": "NOVA", "depth": 1})
+		if !slices.Equal(pageIDs(d1), []string{seedPage, root1, root2}) || int(d1["total"].(float64)) != 3 || moreOf(d1, seedPage) != 0 || moreOf(d1, root1) != 2 || moreOf(d1, root2) != 0 {
+			t.Fatalf("depth 1: %v", d1)
+		}
+		if cut, _ := d1["cut"].(string); !strings.Contains(cut, "4 deeper pages left out by depth 1") || !strings.Contains(cut, "parent_page_id") {
+			t.Fatalf("depth 1 cut = %q", cut)
+		}
+
+		// depth: 2 keeps root1 complete and marks c1 with its 2 omitted grandchildren.
+		d2, _ := callJSON(t, c, "list_pages", map[string]any{"project": "NOVA", "depth": 2})
+		if !slices.Equal(pageIDs(d2), []string{seedPage, root1, c1, c2, root2}) || moreOf(d2, root1) != 0 || moreOf(d2, c1) != 2 {
+			t.Fatalf("depth 2: %v", d2)
+		}
+		if cut, _ := d2["cut"].(string); !strings.Contains(cut, "2 deeper pages left out by depth 2") {
+			t.Fatalf("depth 2 cut = %q", cut)
+		}
+
+		// depth + limit combines both paging and depth omissions in cut.
+		d1l2, _ := callJSON(t, c, "list_pages", map[string]any{"project": "NOVA", "depth": 1, "limit": 2})
+		if !slices.Equal(pageIDs(d1l2), []string{seedPage, root1}) || moreOf(d1l2, root1) != 2 {
+			t.Fatalf("depth 1 limit 2: %v", d1l2)
+		}
+		if cut, _ := d1l2["cut"].(string); !strings.Contains(cut, "offset 2") || !strings.Contains(cut, "depth 1") || !strings.Contains(cut, "4 deeper pages") {
+			t.Fatalf("depth 1 limit 2 cut = %q", cut)
+		}
+
+		// limit cut mid-branch sets exact omitted direct-child counts.
+		l4, _ := callJSON(t, c, "list_pages", map[string]any{"project": "NOVA", "limit": 4})
+		if !slices.Equal(pageIDs(l4), []string{seedPage, root1, c1, g1}) || moreOf(l4, root1) != 1 || moreOf(l4, c1) != 1 {
+			t.Fatalf("limit 4: %v", l4)
+		}
+		if cut, _ := l4["cut"].(string); !strings.Contains(cut, "4 of 7 pages") || !strings.Contains(cut, "offset 4") {
+			t.Fatalf("limit 4 cut = %q", cut)
+		}
+
+		// Branch with parent_page_id (with and without depth/limit) and leaf branch.
+		branch, _ := callJSON(t, c, "list_pages", map[string]any{"parent_page_id": root1})
+		if !slices.Equal(pageIDs(branch), []string{c1, g1, g2, c2}) || int(branch["total"].(float64)) != 4 || branch["cut"] != nil {
+			t.Fatalf("branch: %v", branch)
+		}
+		branchD1, _ := callJSON(t, c, "list_pages", map[string]any{"parent_page_id": root1, "depth": 1})
+		if !slices.Equal(pageIDs(branchD1), []string{c1, c2}) || moreOf(branchD1, c1) != 2 {
+			t.Fatalf("branch depth 1: %v", branchD1)
+		}
+		if cut, _ := branchD1["cut"].(string); !strings.Contains(cut, "2 deeper pages left out by depth 1") {
+			t.Fatalf("branch depth 1 cut = %q", cut)
+		}
+		branchL2, _ := callJSON(t, c, "list_pages", map[string]any{"parent_page_id": root1, "limit": 2})
+		if cut, _ := branchL2["cut"].(string); !strings.Contains(cut, "offset 2") || !strings.Contains(cut, root1) {
+			t.Fatalf("branch limit 2 cut = %q", cut)
+		}
+		leaf, _ := callJSON(t, c, "list_pages", map[string]any{"parent_page_id": root2})
+		if len(leaf["wikis"].([]any)) != 0 || int(leaf["total"].(float64)) != 0 || leaf["cut"] != nil {
+			t.Fatalf("leaf branch: %v", leaf)
+		}
+
+		// Archived parent: active child becomes a root when archived pages are omitted,
+		// and parent_page_id still lists its active child.
+		archParent := mkPage(other.SpaceID, "", "Arch Parent")
+		archChild := mkPage(other.SpaceID, archParent, "Active Child")
+		must(0, w.DB.Q().Exec(ctx, `UPDATE pages SET archived_at = 1 WHERE id = ?`, archParent))(t)
+		othRes, _ := callJSON(t, c, "list_pages", map[string]any{"project": "OTH"})
+		if !slices.Equal(pageIDs(othRes), []string{archChild}) {
+			t.Fatalf("active child of archived parent: %v", othRes)
+		}
+		othBranch, _ := callJSON(t, c, "list_pages", map[string]any{"parent_page_id": archParent})
+		if !slices.Equal(pageIDs(othBranch), []string{archChild}) {
+			t.Fatalf("branch of archived parent: %v", othBranch)
+		}
+		othArch, _ := callJSON(t, c, "list_pages", map[string]any{"project": "OTH", "include_archived": true, "limit": 1})
+		if cut, _ := othArch["cut"].(string); !strings.Contains(cut, "include_archived true") {
+			t.Fatalf("include_archived cut = %q", cut)
+		}
+
+		// Refusals: negative depth, mismatched wiki, and unreadable parent.
+		use("list_pages", map[string]any{"project": "NOVA", "depth": -1}, false, "depth")
+		use("list_pages", map[string]any{"project": "OTH", "parent_page_id": root1}, false, "not in this wiki")
+		uses(t, limited)("list_pages", map[string]any{"parent_page_id": root1}, false, "not_found")
+
+		// Default 50 across multiple wikis: 50 exact has no cut, 51st triggers cut; empty wikis omitted.
+		// Already have 7 (NOVA) + 1 active (OTH) = 8 active pages; add 42 to shared wiki -> 50.
+		for i := range 42 {
+			mkPage(sharedSpace, "", fmt.Sprintf("Shared %02d", i))
+		}
+		emptyProj := must(w.CreateProject(ctx, w.owner, w.ws, service.ProjectInput{Name: ptr("Empty"), Key: ptr("EMP")}))(t)
+		all50, _ := callJSON(t, c, "list_pages", map[string]any{})
+		if len(pageIDs(all50)) != 50 || int(all50["total"].(float64)) != 50 || all50["cut"] != nil {
+			t.Fatalf("50 pages across wikis: len=%d total=%v cut=%v", len(pageIDs(all50)), all50["total"], all50["cut"])
+		}
+		for _, rw := range all50["wikis"].([]any) {
+			if rw.(map[string]any)["space_id"] == emptyProj.SpaceID {
+				t.Fatalf("empty wiki included alongside non-empty wikis: %v", all50["wikis"])
+			}
+		}
+		mkPage(sharedSpace, "", "Shared 42")
+		all51, _ := callJSON(t, c, "list_pages", map[string]any{})
+		if cut, _ := all51["cut"].(string); len(pageIDs(all51)) != 50 || int(all51["total"].(float64)) != 51 || !strings.Contains(cut, "50 of 51 pages") || !strings.Contains(cut, "offset 50") {
+			t.Fatalf("51 pages: len=%d total=%v cut=%q", len(pageIDs(all51)), all51["total"], cut)
+		}
+		allTail, _ := callJSON(t, c, "list_pages", map[string]any{"offset": 50})
+		if len(pageIDs(allTail)) != 1 || int(allTail["total"].(float64)) != 51 || allTail["cut"] != nil {
+			t.Fatalf("51 pages tail: len=%d total=%v cut=%v", len(pageIDs(allTail)), allTail["total"], allTail["cut"])
+		}
+	})
+}
