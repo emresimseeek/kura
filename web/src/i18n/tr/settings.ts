@@ -968,6 +968,8 @@ export const settings: Translation<typeof english> = {
   "automations.value.addNumber": "Ekle",
   "automations.value.numberPlaceholder": "örn. 5",
   "automations.value.numberInvalid": "Geçerli bir sayı gir.",
+  "automations.value.numberAmbiguous":
+    "Binlik ayırıcı olmadan düz bir sayı gir (örneğin 1000 veya 1,5).",
   "automations.incomparableHint":
     "{field} alanındaki her değişiklik bu otomasyonu çalıştırır. Önceki değerler karşılaştırılmaz.",
   "automations.by": "Değiştiren",

@@ -253,7 +253,48 @@ const minuteOptions: readonly PickerOption[] = Array.from({ length: 60 }, (_, mi
 });
 
 const isoDayPattern = /^\d{4}-\d{2}-\d{2}$/;
+const plainDecimalPattern = /^-?\d+(?:[.,]\d+)?$/;
+const ambiguousThousandsPattern = /^-?[1-9]\d{0,2}[.,]\d{3}$/;
 const agentStateSet = new Set<string>(agentStates);
+
+type DecimalParseResult =
+  | { ok: true; value: string }
+  | { ok: false; reason: "invalid" | "ambiguous" };
+
+function parsePlainDecimal(raw: string): DecimalParseResult {
+  const trimmed = raw.trim();
+  if (!trimmed || !plainDecimalPattern.test(trimmed)) {
+    return { ok: false, reason: "invalid" };
+  }
+  if (ambiguousThousandsPattern.test(trimmed)) {
+    return { ok: false, reason: "ambiguous" };
+  }
+  const parsed = Number(trimmed.replace(",", "."));
+  if (!Number.isFinite(parsed)) {
+    return { ok: false, reason: "invalid" };
+  }
+  return { ok: true, value: String(parsed === 0 ? 0 : parsed) };
+}
+
+function mergePendingNumber(
+  values: readonly string[] | undefined,
+  draft: string,
+): string[] | undefined {
+  const base = values ? [...values] : [];
+  const trimmed = draft.trim();
+  if (!trimmed) return base.length > 0 ? base : undefined;
+  const parsed = parsePlainDecimal(trimmed);
+  if (parsed.ok && !base.includes(parsed.value)) base.push(parsed.value);
+  return base.length > 0 ? base : undefined;
+}
+
+function decimalErrorText(reason: "invalid" | "ambiguous"): string {
+  return t(
+    reason === "ambiguous"
+      ? "settings.automations.value.numberAmbiguous"
+      : "settings.automations.value.numberInvalid",
+  );
+}
 
 function describeStoredConditionKey(
   key: string,
@@ -676,6 +717,8 @@ function snapshotState(state: {
   actions: ActionEntry[];
   afterRules: boolean;
   maxPerHour: string;
+  fromNumberDraft?: string;
+  toNumberDraft?: string;
 }): string {
   const known: Record<string, string> = {};
   for (const key of editableConditionKeys) {
@@ -693,6 +736,8 @@ function snapshotState(state: {
     })),
     afterRules: state.afterRules,
     maxPerHour: state.maxPerHour,
+    ...(state.fromNumberDraft ? { fromNumberDraft: state.fromNumberDraft } : {}),
+    ...(state.toNumberDraft ? { toNumberDraft: state.toNumberDraft } : {}),
   });
 }
 
@@ -704,6 +749,8 @@ function trialSnapshotState(state: {
   actions: ActionEntry[];
   afterRules: boolean;
   maxPerHour: string;
+  fromNumberDraft?: string;
+  toNumberDraft?: string;
 }): string {
   const condition =
     state.trigger.on === "release.released" ? {} : buildCondition(state.knownCond, state.otherCond);
@@ -717,6 +764,8 @@ function trialSnapshotState(state: {
     })),
     afterRules: state.afterRules,
     maxPerHour: state.maxPerHour,
+    ...(state.fromNumberDraft ? { fromNumberDraft: state.fromNumberDraft } : {}),
+    ...(state.toNumberDraft ? { toNumberDraft: state.toNumberDraft } : {}),
   });
 }
 
@@ -731,6 +780,8 @@ function errorElementId(key: string): string {
   if (key === "name") return "automation-name";
   if (key === "maxPerHour") return "automation-max-per-hour";
   if (key === "trigger.time") return "auto-schedule-time";
+  if (key === "trigger.from") return "auto-trigger-from";
+  if (key === "trigger.to") return "auto-trigger-to";
   if (key.startsWith("action.")) {
     const rest = key.slice("action.".length);
     const dot = rest.indexOf(".");
@@ -748,6 +799,9 @@ function validateDraft(state: {
   actions: ActionEntry[];
   maxPerHour: string;
   agents: PickerUser[];
+  isNumberTrigger?: boolean;
+  fromNumberDraft?: string;
+  toNumberDraft?: string;
 }): ValidationResult {
   const errors: Record<string, string> = {};
   const openActionUids: string[] = [];
@@ -776,10 +830,32 @@ function validateDraft(state: {
   }
 
   if (state.trigger.on === "issue.changed" && state.trigger.field) {
-    if ((state.trigger.from?.length ?? 0) > maxRuleValues) {
+    let fromCount = state.trigger.from?.length ?? 0;
+    let toCount = state.trigger.to?.length ?? 0;
+    if (state.isNumberTrigger) {
+      const fromDraft = state.fromNumberDraft?.trim() ?? "";
+      if (fromDraft) {
+        const parsed = parsePlainDecimal(fromDraft);
+        if (!parsed.ok) {
+          setError("trigger.from", decimalErrorText(parsed.reason));
+        } else if (!state.trigger.from?.includes(parsed.value)) {
+          fromCount += 1;
+        }
+      }
+      const toDraft = state.toNumberDraft?.trim() ?? "";
+      if (toDraft) {
+        const parsed = parsePlainDecimal(toDraft);
+        if (!parsed.ok) {
+          setError("trigger.to", decimalErrorText(parsed.reason));
+        } else if (!state.trigger.to?.includes(parsed.value)) {
+          toCount += 1;
+        }
+      }
+    }
+    if (fromCount > maxRuleValues) {
       setError("trigger.from", t("settings.automations.error.valuesLimit"));
     }
-    if ((state.trigger.to?.length ?? 0) > maxRuleValues) {
+    if (toCount > maxRuleValues) {
       setError("trigger.to", t("settings.automations.error.valuesLimit"));
     }
   }
@@ -1092,6 +1168,8 @@ export function AutomationRulePage({
   const [actions, setActions] = useState<ActionEntry[]>(initialDraft.actions);
   const [afterRules, setAfterRules] = useState(initialDraft.afterRules);
   const [maxPerHour, setMaxPerHour] = useState(initialDraft.maxPerHour);
+  const [fromNumberDraft, setFromNumberDraft] = useState("");
+  const [toNumberDraft, setToNumberDraft] = useState("");
   const [baseline, setBaseline] = useState(() => snapshotState(initialDraft));
 
   // Side-column facts always read from the newest known server version, even while editing.
@@ -1136,6 +1214,26 @@ export function AutomationRulePage({
   const editVersionRef = useRef(0);
   const allowLeaveRef = useRef(false);
 
+  const isNumberTrigger = useMemo(() => {
+    if (trigger.on !== "issue.changed" || !trigger.field) return false;
+    if (trigger.field === "estimate") return true;
+    if (!trigger.field.startsWith("field:")) return false;
+    return project.fields.find((f) => `field:${f.id}` === trigger.field)?.type === "number";
+  }, [trigger.on, trigger.field, project.fields]);
+  const resolvedTrigger = useMemo<AutomationTrigger>(
+    () =>
+      isNumberTrigger
+        ? {
+            ...trigger,
+            from: mergePendingNumber(trigger.from, fromNumberDraft),
+            to: mergePendingNumber(trigger.to, toNumberDraft),
+          }
+        : trigger,
+    [isNumberTrigger, trigger, fromNumberDraft, toNumberDraft],
+  );
+  const activeFromNumberDraft = isNumberTrigger ? fromNumberDraft : "";
+  const activeToNumberDraft = isNumberTrigger ? toNumberDraft : "";
+
   const currentSnapshot = useMemo(
     () =>
       snapshotState({
@@ -1147,8 +1245,21 @@ export function AutomationRulePage({
         actions,
         afterRules,
         maxPerHour,
+        fromNumberDraft: activeFromNumberDraft,
+        toNumberDraft: activeToNumberDraft,
       }),
-    [name, enabled, trigger, knownCond, otherCond, actions, afterRules, maxPerHour],
+    [
+      name,
+      enabled,
+      trigger,
+      knownCond,
+      otherCond,
+      actions,
+      afterRules,
+      maxPerHour,
+      activeFromNumberDraft,
+      activeToNumberDraft,
+    ],
   );
   const currentSnapshotRef = useRef(currentSnapshot);
   currentSnapshotRef.current = currentSnapshot;
@@ -1225,7 +1336,9 @@ export function AutomationRulePage({
 
   const focusErrorField = useCallback((key: string) => {
     requestAnimationFrame(() => {
-      const target = document.getElementById(errorElementId(key));
+      const target =
+        document.getElementById(errorElementId(key)) ??
+        document.getElementById("automation-section-when");
       if (!target) return;
       target.scrollIntoView?.({ block: "nearest" });
       if (target instanceof HTMLElement) target.focus({ preventScroll: true });
@@ -1271,6 +1384,8 @@ export function AutomationRulePage({
       }
       setAfterRules(nextDraft.afterRules);
       setMaxPerHour(nextDraft.maxPerHour);
+      setFromNumberDraft("");
+      setToNumberDraft("");
       setBaseline(nextSnapshot);
       setFieldErrors({});
       setRemovedActions([]);
@@ -1452,7 +1567,7 @@ export function AutomationRulePage({
     payloadFromState({
       name,
       enabled,
-      trigger,
+      trigger: resolvedTrigger,
       knownCond,
       otherCond,
       actions,
@@ -1461,6 +1576,46 @@ export function AutomationRulePage({
       includeRevision: rule !== null,
       revision: revisionOverride ?? baseRevision,
     });
+
+  const commitValidNumberDrafts = (): {
+    savedSnapshot: string;
+    trialSnapshot: string;
+  } | null => {
+    if (!isNumberTrigger) return null;
+    const fromParsed = fromNumberDraft.trim() ? parsePlainDecimal(fromNumberDraft) : null;
+    const toParsed = toNumberDraft.trim() ? parsePlainDecimal(toNumberDraft) : null;
+    const nextFromDraft = fromParsed?.ok ? "" : fromNumberDraft;
+    const nextToDraft = toParsed?.ok ? "" : toNumberDraft;
+    if (nextFromDraft === fromNumberDraft && nextToDraft === toNumberDraft) return null;
+    setTrigger(resolvedTrigger);
+    setFromNumberDraft(nextFromDraft);
+    setToNumberDraft(nextToDraft);
+    return {
+      savedSnapshot: snapshotState({
+        name,
+        enabled,
+        trigger: resolvedTrigger,
+        knownCond,
+        otherCond,
+        actions,
+        afterRules,
+        maxPerHour,
+        fromNumberDraft: nextFromDraft,
+        toNumberDraft: nextToDraft,
+      }),
+      trialSnapshot: trialSnapshotState({
+        enabled,
+        trigger: resolvedTrigger,
+        knownCond,
+        otherCond,
+        actions,
+        afterRules,
+        maxPerHour,
+        fromNumberDraft: nextFromDraft,
+        toNumberDraft: nextToDraft,
+      }),
+    };
+  };
 
   const applySavedRule = (saved: Automation, options: { keepFolds: boolean }) => {
     const nextDraft = draftFromRule(saved, makeUid);
@@ -1566,6 +1721,9 @@ export function AutomationRulePage({
       actions,
       maxPerHour,
       agents,
+      isNumberTrigger,
+      fromNumberDraft: activeFromNumberDraft,
+      toNumberDraft: activeToNumberDraft,
     });
     if (!result.firstKey) {
       setFieldErrors({});
@@ -1600,8 +1758,9 @@ export function AutomationRulePage({
     if (readOnly) return;
     if (!runValidation(true)) return;
     setConflict(null);
+    const committed = commitValidNumberDrafts();
     const sentVersion = editVersionRef.current;
-    const sentSnapshot = currentSnapshotRef.current;
+    const sentSnapshot = committed?.savedSnapshot ?? currentSnapshotRef.current;
     const payload = buildPayload();
     savingRef.current = true;
     try {
@@ -1672,7 +1831,8 @@ export function AutomationRulePage({
   const handleTry = async () => {
     if (readOnly) return;
     if (!runValidation(false)) return;
-    const sentTrialSnapshot = trialInputSnapshot;
+    const committed = commitValidNumberDrafts();
+    const sentTrialSnapshot = committed?.trialSnapshot ?? trialInputSnapshot;
     setTrialResult(null);
     setTrialSnapshot(null);
     if (!isWide()) {
@@ -1784,7 +1944,7 @@ export function AutomationRulePage({
       payloadFromState({
         name,
         enabled,
-        trigger,
+        trigger: resolvedTrigger,
         knownCond,
         otherCond,
         actions,
@@ -1796,7 +1956,7 @@ export function AutomationRulePage({
     [
       name,
       enabled,
-      trigger,
+      resolvedTrigger,
       knownCond,
       otherCond,
       actions,
@@ -1816,8 +1976,20 @@ export function AutomationRulePage({
         actions,
         afterRules,
         maxPerHour,
+        fromNumberDraft: activeFromNumberDraft,
+        toNumberDraft: activeToNumberDraft,
       }),
-    [enabled, trigger, knownCond, otherCond, actions, afterRules, maxPerHour],
+    [
+      enabled,
+      trigger,
+      knownCond,
+      otherCond,
+      actions,
+      afterRules,
+      maxPerHour,
+      activeFromNumberDraft,
+      activeToNumberDraft,
+    ],
   );
   const trialOutdated =
     trialResult !== null && trialSnapshot !== null && trialInputSnapshot !== trialSnapshot;
@@ -1826,7 +1998,7 @@ export function AutomationRulePage({
     if (readOnly || !rule || rule.runs_as === account.id) return false;
     const turnedOn = enabled && !rule.enabled;
     const currentActing = canonicalActing(
-      draftPayload.trigger ?? trigger,
+      draftPayload.trigger ?? resolvedTrigger,
       draftPayload.condition ?? {},
       draftPayload.actions ?? [],
       Boolean(draftPayload.after_rules),
@@ -1840,7 +2012,7 @@ export function AutomationRulePage({
       rule.max_per_hour,
     );
     return turnedOn || currentActing !== savedActing;
-  }, [readOnly, rule, account.id, enabled, draftPayload, trigger]);
+  }, [readOnly, rule, account.id, enabled, draftPayload, resolvedTrigger]);
 
   const fieldOptions = [
     { value: "", label: t("settings.automations.field.any") },
@@ -1851,14 +2023,17 @@ export function AutomationRulePage({
     ...project.fields.map((f) => ({ value: `field:${f.id}`, label: f.name })),
   ];
 
-  const isListTriggerField = trigger.field === "label_ids" || trigger.field === "release_ids";
+  const activeCustomTriggerField = trigger.field?.startsWith("field:")
+    ? project.fields.find((f) => `field:${f.id}` === trigger.field)
+    : undefined;
+  const isListTriggerField =
+    trigger.field === "label_ids" ||
+    trigger.field === "release_ids" ||
+    activeCustomTriggerField?.type === "multi_select";
   const selectedTriggerValues = useMemo(
     () => [...(trigger.from ?? []), ...(trigger.to ?? [])],
     [trigger.from, trigger.to],
   );
-  const activeCustomTriggerField = trigger.field?.startsWith("field:")
-    ? project.fields.find((f) => `field:${f.id}` === trigger.field)
-    : undefined;
   const valueOpts =
     trigger.on === "issue.changed"
       ? triggerValueOptions(trigger.field, selectedTriggerValues)
@@ -2528,6 +2703,8 @@ export function AutomationRulePage({
                         const nextOn = on as AutomationTriggerOn;
                         clearTransientErrors();
                         clearErrorKeys("trigger.time", "trigger.from", "trigger.to");
+                        setFromNumberDraft("");
+                        setToNumberDraft("");
                         setTrigger((prev) => ({
                           on: nextOn,
                           ...(nextOn === "schedule"
@@ -2565,6 +2742,8 @@ export function AutomationRulePage({
                           onChange={(field) => {
                             clearTransientErrors();
                             clearErrorKeys("trigger.from", "trigger.to");
+                            setFromNumberDraft("");
+                            setToNumberDraft("");
                             setTrigger({
                               ...trigger,
                               field: field || undefined,
@@ -2585,6 +2764,7 @@ export function AutomationRulePage({
                               <>
                                 <TriggerValueField
                                   key={`from:${draftEpoch}:${trigger.field}`}
+                                  id={isNumberTrigger ? "auto-trigger-from" : undefined}
                                   label={t(
                                     isListTriggerField
                                       ? "settings.automations.fromRemoved"
@@ -2598,6 +2778,23 @@ export function AutomationRulePage({
                                   projectId={project.id}
                                   knownIssues={knownIssues}
                                   onRememberIssue={rememberIssue}
+                                  numberDraft={fromNumberDraft}
+                                  numberError={fieldErrors["trigger.from"]}
+                                  onNumberDraftChange={(next) => {
+                                    setFromNumberDraft(next);
+                                    if (fieldErrors["trigger.from"]) clearErrorKeys("trigger.from");
+                                  }}
+                                  onNumberError={(msg) => {
+                                    setFieldErrors((prev) => {
+                                      if (!msg) {
+                                        if (!("trigger.from" in prev)) return prev;
+                                        const next = { ...prev };
+                                        delete next["trigger.from"];
+                                        return next;
+                                      }
+                                      return { ...prev, "trigger.from": msg };
+                                    });
+                                  }}
                                   onChange={(from) => {
                                     clearTransientErrors();
                                     clearErrorKeys("trigger.from");
@@ -2609,6 +2806,7 @@ export function AutomationRulePage({
                                 />
                                 <TriggerValueField
                                   key={`to:${draftEpoch}:${trigger.field}`}
+                                  id={isNumberTrigger ? "auto-trigger-to" : undefined}
                                   label={t(
                                     isListTriggerField
                                       ? "settings.automations.toAdded"
@@ -2622,6 +2820,23 @@ export function AutomationRulePage({
                                   projectId={project.id}
                                   knownIssues={knownIssues}
                                   onRememberIssue={rememberIssue}
+                                  numberDraft={toNumberDraft}
+                                  numberError={fieldErrors["trigger.to"]}
+                                  onNumberDraftChange={(next) => {
+                                    setToNumberDraft(next);
+                                    if (fieldErrors["trigger.to"]) clearErrorKeys("trigger.to");
+                                  }}
+                                  onNumberError={(msg) => {
+                                    setFieldErrors((prev) => {
+                                      if (!msg) {
+                                        if (!("trigger.to" in prev)) return prev;
+                                        const next = { ...prev };
+                                        delete next["trigger.to"];
+                                        return next;
+                                      }
+                                      return { ...prev, "trigger.to": msg };
+                                    });
+                                  }}
                                   onChange={(to) => {
                                     clearTransientErrors();
                                     clearErrorKeys("trigger.to");
@@ -2635,18 +2850,19 @@ export function AutomationRulePage({
                             )}
                           </div>
                         )}
-                        {(fieldErrors["trigger.from"] || fieldErrors["trigger.to"]) && (
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            {fieldErrors["trigger.from"] ? (
-                              <FieldError>{fieldErrors["trigger.from"]}</FieldError>
-                            ) : (
-                              <span />
-                            )}
-                            {fieldErrors["trigger.to"] && (
-                              <FieldError>{fieldErrors["trigger.to"]}</FieldError>
-                            )}
-                          </div>
-                        )}
+                        {!isNumberTrigger &&
+                          (fieldErrors["trigger.from"] || fieldErrors["trigger.to"]) && (
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {fieldErrors["trigger.from"] ? (
+                                <FieldError>{fieldErrors["trigger.from"]}</FieldError>
+                              ) : (
+                                <span />
+                              )}
+                              {fieldErrors["trigger.to"] && (
+                                <FieldError>{fieldErrors["trigger.to"]}</FieldError>
+                              )}
+                            </div>
+                          )}
                       </>
                     )}
 
@@ -2678,21 +2894,27 @@ export function AutomationRulePage({
                             }
                           />
                         </Field>
-                        <Field data-invalid={Boolean(fieldErrors["trigger.time"])}>
-                          <FieldLabel htmlFor="auto-schedule-time">
+                        <Field
+                          aria-labelledby="auto-schedule-time-label"
+                          aria-describedby={
+                            fieldErrors["trigger.time"]
+                              ? "auto-schedule-time-description auto-schedule-time-error"
+                              : "auto-schedule-time-description"
+                          }
+                          data-invalid={Boolean(fieldErrors["trigger.time"])}
+                        >
+                          <FieldLabel id="auto-schedule-time-label" htmlFor="auto-schedule-time">
                             {t("settings.automations.time")}
                           </FieldLabel>
-                          <div
-                            className="flex items-center gap-1.5 text-foreground"
-                            aria-describedby={
-                              fieldErrors["trigger.time"]
-                                ? "auto-schedule-time-description auto-schedule-time-error"
-                                : "auto-schedule-time-description"
-                            }
-                          >
+                          <div className="flex items-center gap-1.5 text-foreground">
                             <Choice
                               id="auto-schedule-time"
                               label={t("settings.automations.timeHour")}
+                              describedBy={
+                                fieldErrors["trigger.time"]
+                                  ? "auto-schedule-time-description auto-schedule-time-error"
+                                  : "auto-schedule-time-description"
+                              }
                               value={scheduleHour}
                               options={hourOptions}
                               className="flex-1 tabular-nums"
@@ -2710,6 +2932,11 @@ export function AutomationRulePage({
                             </span>
                             <Choice
                               label={t("settings.automations.timeMinute")}
+                              describedBy={
+                                fieldErrors["trigger.time"]
+                                  ? "auto-schedule-time-description auto-schedule-time-error"
+                                  : "auto-schedule-time-description"
+                              }
                               value={scheduleMinute}
                               options={minuteOptions}
                               className="flex-1 tabular-nums"
@@ -3354,6 +3581,10 @@ function ReadOnlyTrigger({
   const customField = trigger.field?.startsWith("field:")
     ? fields.find((f) => `field:${f.id}` === trigger.field)
     : undefined;
+  const isListField =
+    trigger.field === "label_ids" ||
+    trigger.field === "release_ids" ||
+    customField?.type === "multi_select";
   const fieldName = trigger.field
     ? trigger.field.startsWith("field:")
       ? (customField?.name ?? trigger.field)
@@ -3398,13 +3629,17 @@ function ReadOnlyTrigger({
             <>
               {trigger.from && trigger.from.length > 0 && (
                 <FactLine
-                  label={t("settings.automations.from")}
+                  label={t(
+                    isListField ? "settings.automations.fromRemoved" : "settings.automations.from",
+                  )}
                   value={renderTriggerValues(trigger.from)}
                 />
               )}
               {trigger.to && trigger.to.length > 0 && (
                 <FactLine
-                  label={t("settings.automations.to")}
+                  label={t(
+                    isListField ? "settings.automations.toAdded" : "settings.automations.to",
+                  )}
                   value={renderTriggerValues(trigger.to)}
                 />
               )}
@@ -4261,6 +4496,16 @@ function LabelChips({
   );
 }
 
+function useIssueRef(
+  workspaceId: string,
+  issueRef: string | undefined,
+  knownIssues: Record<string, IssueChoice>,
+) {
+  const cached = issueRef ? knownIssues[issueRef] : undefined;
+  const issue = useIssue(workspaceId, issueRef && !cached ? issueRef : undefined);
+  return cached ?? issue.data;
+}
+
 function IssueRefText({
   workspaceId,
   issueRef,
@@ -4270,9 +4515,7 @@ function IssueRefText({
   issueRef: string;
   knownIssues: Record<string, IssueChoice>;
 }) {
-  const cached = knownIssues[issueRef];
-  const issue = useIssue(workspaceId, cached ? undefined : issueRef);
-  const found = cached ?? issue.data;
+  const found = useIssueRef(workspaceId, issueRef, knownIssues);
   if (!found) return <span className="tabular-nums">{issueRef}</span>;
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -4301,9 +4544,7 @@ function LinkIssueField({
   onRememberIssue: (choice: IssueChoice) => void;
   onChange: (issueId: string) => void;
 }) {
-  const cached = value ? knownIssues[value] : undefined;
-  const issue = useIssue(workspaceId, value && !cached ? value : undefined);
-  const found = cached ?? issue.data;
+  const found = useIssueRef(workspaceId, value || undefined, knownIssues);
   const labelText = found
     ? `${found.key} ${found.title}`
     : value || t("settings.automations.link.choose");
@@ -4359,6 +4600,7 @@ function LinkIssueField({
 }
 
 function TriggerValueField({
+  id,
   label,
   field,
   customField,
@@ -4368,8 +4610,13 @@ function TriggerValueField({
   projectId,
   knownIssues,
   onRememberIssue,
+  numberDraft,
+  numberError,
+  onNumberDraftChange,
+  onNumberError,
   onChange,
 }: {
+  id?: string;
   label: string;
   field: string;
   customField?: CustomField;
@@ -4379,18 +4626,22 @@ function TriggerValueField({
   projectId: string;
   knownIssues: Record<string, IssueChoice>;
   onRememberIssue: (choice: IssueChoice) => void;
+  numberDraft?: string;
+  numberError?: string;
+  onNumberDraftChange?: (next: string) => void;
+  onNumberError?: (error: string | null) => void;
   onChange: (next: string[]) => void;
 }) {
+  const generatedId = useId();
   if (options) {
     return <MultiValueField label={label} options={options} values={values} onChange={onChange} />;
   }
   if (field === "assignee_id" || customField?.type === "user") {
-    const id = `trigger-user-${field}`;
     return (
       <Field>
-        <FieldLabel htmlFor={id}>{label}</FieldLabel>
+        <FieldLabel htmlFor={generatedId}>{label}</FieldLabel>
         <MultiUserPicker
-          id={id}
+          id={generatedId}
           workspaceId={workspaceId}
           label={label}
           emptyLabel={t("settings.automations.condition.any")}
@@ -4420,14 +4671,34 @@ function TriggerValueField({
     return <DateMultiField label={label} values={values} onChange={onChange} />;
   }
   if (field === "estimate" || customField?.type === "number") {
-    return <NumberMultiField label={label} values={values} onChange={onChange} />;
+    return (
+      <NumberMultiField
+        id={id}
+        label={label}
+        values={values}
+        draft={numberDraft ?? ""}
+        error={numberError}
+        onDraftChange={onNumberDraftChange ?? (() => {})}
+        onError={onNumberError ?? (() => {})}
+        onChange={onChange}
+      />
+    );
   }
   return <ValuesField label={label} values={values} onChange={onChange} />;
 }
 
-function EmptyToggleButton({ pressed, onToggle }: { pressed: boolean; onToggle: () => void }) {
+function EmptyToggleButton({
+  pressed,
+  onToggle,
+  buttonRef,
+}: {
+  pressed: boolean;
+  onToggle: () => void;
+  buttonRef?: React.RefObject<HTMLButtonElement | null>;
+}) {
   return (
     <Button
+      ref={buttonRef}
       type="button"
       variant="outline"
       aria-pressed={pressed}
@@ -4452,7 +4723,7 @@ function ValueChips({
 }) {
   if (values.length === 0) return null;
   return (
-    <div className="flex flex-wrap gap-1.5">
+    <div className="flex flex-wrap gap-1.5 text-foreground">
       {values.map((value) => (
         <Badge key={value} variant="outline" className="max-w-full gap-1 pr-1 font-normal">
           <span className="truncate">{renderLabel(value)}</span>
@@ -4467,6 +4738,43 @@ function ValueChips({
         </Badge>
       ))}
     </div>
+  );
+}
+
+function IssueValueChip({
+  workspaceId,
+  issueRef,
+  knownIssues,
+  onRemove,
+}: {
+  workspaceId: string;
+  issueRef: string;
+  knownIssues: Record<string, IssueChoice>;
+  onRemove: () => void;
+}) {
+  const found = useIssueRef(workspaceId, issueRef, knownIssues);
+  const removeName = found ? `${found.key} ${found.title}` : issueRef;
+  return (
+    <Badge variant="outline" className="max-w-full gap-1 pr-1 font-normal">
+      <span className="truncate">
+        {found ? (
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{found.key}</span>
+            <span className="truncate">{found.title}</span>
+          </span>
+        ) : (
+          <span className="tabular-nums">{issueRef}</span>
+        )}
+      </span>
+      <button
+        type="button"
+        aria-label={t("settings.removeItem", { name: removeName })}
+        onClick={onRemove}
+        className="rounded-sm p-0.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <X aria-hidden="true" className="size-3" />
+      </button>
+    </Badge>
   );
 }
 
@@ -4523,18 +4831,33 @@ function IssueMultiField({
           </Button>
         }
       />
-      <ValueChips
-        values={values}
-        renderLabel={(item) =>
-          item === "none" ? (
-            emptyLabel
-          ) : (
-            <IssueRefText workspaceId={workspaceId} issueRef={item} knownIssues={knownIssues} />
-          )
-        }
-        labelText={(item) => (item === "none" ? emptyLabel : (knownIssues[item]?.key ?? item))}
-        onRemove={toggle}
-      />
+      {values.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 text-foreground">
+          {values.map((item) =>
+            item === "none" ? (
+              <Badge key={item} variant="outline" className="max-w-full gap-1 pr-1 font-normal">
+                <span className="truncate">{emptyLabel}</span>
+                <button
+                  type="button"
+                  aria-label={t("settings.removeItem", { name: emptyLabel })}
+                  onClick={() => toggle(item)}
+                  className="rounded-sm p-0.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <X aria-hidden="true" className="size-3" />
+                </button>
+              </Badge>
+            ) : (
+              <IssueValueChip
+                key={item}
+                workspaceId={workspaceId}
+                issueRef={item}
+                knownIssues={knownIssues}
+                onRemove={() => toggle(item)}
+              />
+            ),
+          )}
+        </div>
+      )}
     </Field>
   );
 }
@@ -4595,17 +4918,28 @@ function DateMultiField({
 }
 
 function NumberMultiField({
+  id: idProp,
   label,
   values,
+  draft,
+  error,
+  onDraftChange,
+  onError,
   onChange,
 }: {
+  id?: string;
   label: string;
   values: string[];
+  draft: string;
+  error?: string;
+  onDraftChange: (next: string) => void;
+  onError: (error: string | null) => void;
   onChange: (next: string[]) => void;
 }) {
-  const id = useId();
-  const [draft, setDraft] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const generatedId = useId();
+  const id = idProp ?? generatedId;
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const emptyButtonRef = useRef<HTMLButtonElement>(null);
   const hasEmpty = values.includes("none");
   const emptyLabel = t("settings.automations.value.empty");
 
@@ -4615,18 +4949,50 @@ function NumberMultiField({
     );
   };
 
-  const addNumber = () => {
-    const trimmed = draft.trim().replace(",", ".");
-    if (!trimmed) return;
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) {
-      setError(t("settings.automations.value.numberInvalid"));
+  const commitDraft = () => {
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      if (error) onError(null);
       return;
     }
-    const normalized = String(parsed);
-    setError(null);
-    setDraft("");
-    if (!values.includes(normalized)) onChange([...values, normalized]);
+    const parsed = parsePlainDecimal(trimmed);
+    if (!parsed.ok) {
+      onError(decimalErrorText(parsed.reason));
+      return;
+    }
+    if (!values.includes(parsed.value) && values.length >= maxRuleValues) {
+      onError(t("settings.automations.error.valuesLimit"));
+      return;
+    }
+    onError(null);
+    onDraftChange("");
+    if (!values.includes(parsed.value)) onChange([...values, parsed.value]);
+  };
+
+  const toggleEmpty = () => {
+    const next = values.includes("none")
+      ? values.filter((existing) => existing !== "none")
+      : [...values, "none"];
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      onChange(next);
+      return;
+    }
+    const parsed = parsePlainDecimal(trimmed);
+    if (!parsed.ok) {
+      onError(decimalErrorText(parsed.reason));
+      onChange(next);
+      return;
+    }
+    const withPending = next.includes(parsed.value) ? next : [...next, parsed.value];
+    if (withPending.length > maxRuleValues) {
+      onError(t("settings.automations.error.valuesLimit"));
+      onChange(next);
+      return;
+    }
+    onError(null);
+    onDraftChange("");
+    onChange(withPending);
   };
 
   return (
@@ -4644,20 +5010,34 @@ function NumberMultiField({
           className="min-w-0 flex-1 tabular-nums"
           value={draft}
           onChange={(e) => {
-            setDraft(e.target.value);
-            if (error) setError(null);
+            onDraftChange(e.target.value);
+          }}
+          onBlur={(e) => {
+            if (
+              e.relatedTarget === addButtonRef.current ||
+              e.relatedTarget === emptyButtonRef.current
+            ) {
+              return;
+            }
+            commitDraft();
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
-              addNumber();
+              commitDraft();
             }
           }}
         />
-        <Button type="button" variant="outline" onClick={addNumber} className="shrink-0">
+        <Button
+          ref={addButtonRef}
+          type="button"
+          variant="outline"
+          onClick={commitDraft}
+          className="shrink-0"
+        >
           {t("settings.automations.value.addNumber")}
         </Button>
-        <EmptyToggleButton pressed={hasEmpty} onToggle={() => toggle("none")} />
+        <EmptyToggleButton buttonRef={emptyButtonRef} pressed={hasEmpty} onToggle={toggleEmpty} />
       </div>
       {error && <FieldError id={`${id}-error`}>{error}</FieldError>}
       <ValueChips
@@ -4787,6 +5167,14 @@ function StoredConditionValue({
   workspaceId: string;
   knownIssues: Record<string, IssueChoice>;
 }) {
+  if (condKey === "q") {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1">
+        <span className="text-muted-foreground">: </span>
+        <span>{raw}</span>
+      </span>
+    );
+  }
   const meta = describeStoredConditionKey(condKey, fields);
   const { values, negated } = splitNegation(parseList(raw));
   const emptyText = t("settings.automations.value.empty");

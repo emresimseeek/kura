@@ -982,6 +982,8 @@ export const settings = {
   "automations.value.addNumber": "Add",
   "automations.value.numberPlaceholder": "e.g. 5",
   "automations.value.numberInvalid": "Enter a valid number.",
+  "automations.value.numberAmbiguous":
+    "Enter a plain number without a thousands separator (for example 1000 or 1.5).",
   "automations.incomparableHint":
     "Any change to {field} runs this automation. Previous values are not compared.",
   "automations.by": "Changed by",

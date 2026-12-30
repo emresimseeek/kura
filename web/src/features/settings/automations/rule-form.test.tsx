@@ -908,11 +908,14 @@ it("uses 24-hour time selectors with actor time zone and schedule repeat copy wi
   });
 
   const view = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
-  await screen.findByRole("combobox", { name: "Hour" });
+  const hourSelect = await screen.findByRole("combobox", { name: "Hour" });
+  const minuteSelect = screen.getByRole("combobox", { name: "Minute" });
+  const timeGroup = screen.getByRole("group", { name: "Time" });
   expect(document.querySelector('input[type="time"]')).toBeNull();
-  expect(
-    screen.getByText("In Mira Stone's time zone (Europe/Istanbul; default 09:00)."),
-  ).toBeInTheDocument();
+  const timeHint = screen.getByText("In Mira Stone's time zone (Europe/Istanbul; default 09:00).");
+  expect(timeGroup).toHaveAttribute("aria-describedby", timeHint.id);
+  expect(hourSelect).toHaveAttribute("aria-describedby", timeHint.id);
+  expect(minuteSelect).toHaveAttribute("aria-describedby", timeHint.id);
 
   // RepeatPicker shows schedule wording without issue copy or Stop repeating.
   await userEvent.click(screen.getByRole("button", { name: /Every week/ }));
@@ -956,4 +959,280 @@ it("picks a linked issue by title and lets the user clear it", async () => {
 
   await userEvent.click(screen.getByRole("button", { name: "Clear" }));
   expect(screen.getByRole("button", { name: "Issue: Choose issue" })).toBeInTheDocument();
+});
+
+it("labels multi-select custom field trigger From/To as Removed/Added in edit and read-only views", async () => {
+  const project = makeProjectDetail({
+    fields: [
+      {
+        id: "cf-tags",
+        project_id: "project-1",
+        name: "Tags",
+        type: "multi_select",
+        options: ["Low", "Critical"],
+        hidden_options: [],
+        default_value: null,
+        required: false,
+        rank: "a",
+      },
+    ],
+  });
+  const multiRule: Automation = {
+    ...rule,
+    trigger: { on: "issue.changed", field: "field:cf-tags", from: ["Low"], to: ["Critical"] },
+  };
+  mockApi({
+    ...baseRoutes({
+      "GET /projects/project-1": project,
+      "GET /projects/project-1/automations": [multiRule],
+      "GET /projects/project-1/automations/rule-1": multiRule,
+    }),
+  });
+
+  const view = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  expect(await screen.findByLabelText("Removed")).toBeInTheDocument();
+  expect(screen.getByLabelText("Added")).toBeInTheDocument();
+  view.unmount();
+
+  mockApi({
+    ...baseRoutes({
+      "GET /projects/project-1": makeProjectDetail({ ...project, archived_at: 1 }),
+      "GET /projects/project-1/automations": [multiRule],
+      "GET /projects/project-1/automations/rule-1": multiRule,
+    }),
+  });
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  expect(await screen.findByText("Removed")).toBeInTheDocument();
+  expect(screen.getByText("Added")).toBeInTheDocument();
+});
+
+it("commits pending trigger numbers on direct Save, marks them dirty, and rejects ambiguous or non-decimal values", async () => {
+  const project = makeProjectDetail({
+    fields: [
+      {
+        id: "cf-score",
+        project_id: "project-1",
+        name: "Score",
+        type: "number",
+        options: [],
+        hidden_options: [],
+        default_value: null,
+        required: false,
+        rank: "a",
+      },
+    ],
+  });
+  const numRule: Automation = {
+    ...rule,
+    trigger: { on: "issue.changed", field: "field:cf-score" },
+  };
+  const calls = mockApi({
+    ...baseRoutes({
+      "GET /projects/project-1": project,
+      "GET /projects/project-1/automations": [numRule],
+      "GET /projects/project-1/automations/rule-1": numRule,
+      "PATCH /projects/project-1/automations/rule-1": {
+        ...numRule,
+        trigger: { on: "issue.changed", field: "field:cf-score", to: ["5"] },
+        revision: 2,
+      },
+      "POST /projects/project-1/automations/try": trialAnswer,
+    }),
+  });
+
+  const view = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const toInput = await screen.findByLabelText("To");
+
+  // Typing a valid number without Enter/Add marks the form dirty before blur or leaving.
+  await userEvent.type(toInput, "5");
+  const unload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(unload);
+  expect(unload.defaultPrevented).toBe(true);
+
+  await userEvent.click(
+    within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", {
+      name: "Automations",
+    }),
+  );
+  const leaveDialog = await screen.findByRole("alertdialog", { name: "Leave without saving?" });
+  await userEvent.click(within(leaveDialog).getByRole("button", { name: "Cancel" }));
+
+  // Typing another number and clicking Save directly includes it without pressing Enter or Add.
+  await userEvent.type(toInput, "7");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+  expect(calls.find((c) => c.method === "PATCH")?.body).toMatchObject({
+    trigger: { field: "field:cf-score", to: ["5", "7"] },
+  });
+
+  // Invalid and ambiguous values show inline errors and stop Save and Try.
+  const activeTo = screen.getByLabelText("To");
+  for (const [bad, expected] of [
+    ["0x10", "Enter a valid number."],
+    ["1e5", "Enter a valid number."],
+    ["1,000.5", "Enter a valid number."],
+    ["1,000", "Enter a plain number without a thousands separator (for example 1000 or 1.5)."],
+  ] as const) {
+    const beforePatch = calls.filter((c) => c.method === "PATCH").length;
+    const beforeTry = calls.filter((c) => c.path.endsWith("/try")).length;
+    await userEvent.clear(activeTo);
+    await userEvent.type(activeTo, bad);
+    await userEvent.click(screen.getAllByRole("button", { name: "Try" })[0] as HTMLElement);
+    expect(await screen.findByText(expected)).toBeInTheDocument();
+    expect(activeTo).toHaveAttribute("aria-invalid", "true");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(beforePatch);
+    expect(calls.filter((c) => c.path.endsWith("/try"))).toHaveLength(beforeTry);
+  }
+  view.unmount();
+
+  // Turkish locale also refuses ambiguous 1.500 instead of converting it to 1.5.
+  try {
+    setLocale("tr");
+    mockApi({
+      ...baseRoutes({
+        "GET /me": makeAccount({ locale: "tr" }),
+        "GET /projects/project-1": project,
+        "GET /projects/project-1/automations": [numRule],
+        "GET /projects/project-1/automations/rule-1": numRule,
+      }),
+    });
+    renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+    const trTo = await screen.findByLabelText("Yeni değer");
+    await userEvent.type(trTo, "1.500");
+    await userEvent.click(screen.getByRole("button", { name: "Kaydet" }));
+    expect(
+      await screen.findByText("Binlik ayırıcı olmadan düz bir sayı gir (örneğin 1000 veya 1,5)."),
+    ).toBeInTheDocument();
+  } finally {
+    setLocale("en");
+  }
+});
+
+it("gives From and To user pickers unique ids and saves chosen person and Empty", async () => {
+  const mira = makeUser({ id: "user-1", name: "Mira Stone" });
+  const bob = makeUser({ id: "user-2", name: "Bob Jones" });
+  const members = [mira, bob].map((user) => ({
+    user: { ...user, paused_at: null, programs: [], suggested_name: null },
+    role: "member" as const,
+    limited: false,
+    project_ids: [],
+    joined_at: 1,
+  }));
+  const assigneeRule: Automation = {
+    ...rule,
+    trigger: { on: "issue.changed", field: "assignee_id" },
+  };
+  const calls = mockApi({
+    ...baseRoutes({
+      "GET /workspaces/workspace-1/members": members,
+      "GET /workspaces/workspace-1/people": [mira, bob],
+      "GET /projects/project-1/automations": [assigneeRule],
+      "GET /projects/project-1/automations/rule-1": assigneeRule,
+      "PATCH /projects/project-1/automations/rule-1": { ...assigneeRule, revision: 2 },
+    }),
+  });
+
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const fromBtn = await screen.findByLabelText("From");
+  const toBtn = screen.getByLabelText("To");
+  expect(fromBtn).not.toBe(toBtn);
+  expect(fromBtn.id).not.toBe(toBtn.id);
+
+  // Clicking label "From" focuses From; clicking label "To" focuses To.
+  await userEvent.click(fromBtn);
+  await userEvent.click(await screen.findByRole("option", { name: /Bob Jones/ }));
+  await userEvent.keyboard("{Escape}");
+
+  await userEvent.click(screen.getByText("To", { selector: "label" }));
+  await userEvent.click(await screen.findByRole("option", { name: "Empty" }));
+  await userEvent.keyboard("{Escape}");
+
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+  expect(calls.find((c) => c.method === "PATCH")?.body).toMatchObject({
+    trigger: { field: "assignee_id", from: ["user-2"], to: ["none"] },
+  });
+});
+
+it("saves chosen date and Empty from trigger date pickers", async () => {
+  const dateRule: Automation = {
+    ...rule,
+    trigger: { on: "issue.changed", field: "due_date" },
+  };
+  const calls = mockApi({
+    ...baseRoutes({
+      "GET /me": makeAccount({ time_zone: "UTC" }),
+      "GET /projects/project-1/automations": [dateRule],
+      "GET /projects/project-1/automations/rule-1": dateRule,
+      "PATCH /projects/project-1/automations/rule-1": { ...dateRule, revision: 2 },
+    }),
+  });
+
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const fromBtn = await screen.findByLabelText("From");
+  await userEvent.click(fromBtn);
+  await userEvent.click(await screen.findByText("Today"));
+  await userEvent.click(screen.getAllByRole("button", { name: "Empty" })[1] as HTMLElement);
+
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+  const body = calls.find((c) => c.method === "PATCH")?.body as {
+    trigger: { field: string; from?: string[]; to?: string[] };
+  };
+  expect(body.trigger.field).toBe("due_date");
+  expect(body.trigger.from).toHaveLength(1);
+  expect(body.trigger.from?.[0]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  expect(body.trigger.to).toEqual(["none"]);
+});
+
+it("uses the loaded parent issue key and title in the trigger chip remove button", async () => {
+  const parentId = "01a2c400-0000-7000-8000-000000000001";
+  const parentRule: Automation = {
+    ...rule,
+    trigger: { on: "issue.changed", field: "parent_id", from: [parentId] },
+  };
+  mockApi({
+    ...baseRoutes({
+      [`GET /issues/${parentId}`]: { id: parentId, key: "WEB-7", title: "Parent epic" },
+      "GET /projects/project-1/automations": [parentRule],
+      "GET /projects/project-1/automations/rule-1": parentRule,
+    }),
+  });
+
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  expect(
+    await screen.findByRole("button", { name: "Remove WEB-7 Parent epic" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: `Remove ${parentId}` })).not.toBeInTheDocument();
+});
+
+it("shows stored q conditions verbatim with ! and commas in edit and read-only views", async () => {
+  const searchRule: Automation = {
+    ...rule,
+    trigger: { on: "issue.created" },
+    condition: { q: "!crash, a, a" },
+  };
+  mockApi({
+    ...baseRoutes({
+      "GET /projects/project-1/automations": [searchRule],
+      "GET /projects/project-1/automations/rule-1": searchRule,
+    }),
+  });
+
+  const view = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  expect(await screen.findByText("!crash, a, a")).toBeInTheDocument();
+  expect(screen.queryByText("Is not")).not.toBeInTheDocument();
+  view.unmount();
+
+  mockApi({
+    ...baseRoutes({
+      "GET /projects/project-1": makeProjectDetail({ archived_at: 1 }),
+      "GET /projects/project-1/automations": [searchRule],
+      "GET /projects/project-1/automations/rule-1": searchRule,
+    }),
+  });
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  expect(await screen.findByText("!crash, a, a")).toBeInTheDocument();
+  expect(screen.queryByText("Is not")).not.toBeInTheDocument();
 });

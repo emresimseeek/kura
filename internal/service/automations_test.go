@@ -534,3 +534,91 @@ func TestAutomationsSideBySide(t *testing.T) {
 		}
 	})
 }
+
+func TestAutomationCustomFieldTriggerValues(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		makeField := func(name, kind string, options ...string) string {
+			in := FieldInput{Name: &name, Type: &kind}
+			if len(options) > 0 {
+				in.Options = &options
+			}
+			return must(e.CreateField(ctx, e.owner, e.p.ID, in))(t).ID
+		}
+		tags := makeField("Tags", "multi_select", "Low", "Critical", "R&D", `say "hi"`)
+		team := makeField("Team", "select", "R&D", `say "hi"`, "a<b>c")
+		note := makeField("Note", "text")
+		docs := makeField("Docs", "url")
+
+		watch := func(name, fieldID string, from, to []string) Automation {
+			return e.rule(e.owner, name, AutomationInput{
+				Trigger: &AutomationTrigger{On: onIssueChanged, Field: "field:" + fieldID, From: from, To: to},
+				Actions: does(AutomationAction{Do: doComment, Text: name}),
+			})
+		}
+		rMultiAddLow := watch("multi-add-low", tags, []string{"none"}, []string{"Low"})
+		rMultiStayLow := watch("multi-to-low", tags, nil, []string{"Low"})
+		rMultiAddCrit := watch("multi-to-crit", tags, nil, []string{"Critical"})
+		rMultiRmLow := watch("multi-rm-low", tags, []string{"Low"}, nil)
+		rMultiClearCrit := watch("multi-clear-crit", tags, []string{"Critical"}, []string{"none"})
+		rMultiAmp := watch("multi-amp", tags, nil, []string{"R&D"})
+		rMultiQuote := watch("multi-quote", tags, nil, []string{`say "hi"`})
+		rSelectAmp := watch("select-amp", team, nil, []string{"R&D"})
+		rSelectQuote := watch("select-quote", team, nil, []string{`say "hi"`})
+		rSelectAngle := watch("select-angle", team, nil, []string{"a<b>c"})
+		rText := watch("text-special", note, nil, []string{`R&D "core"`})
+		rURL := watch("url-amp", docs, nil, []string{"https://example.com/?a=1&b=2"})
+
+		is := e.issue("Custom values", IssueInput{})
+		set := func(fieldID string, value any) {
+			t.Helper()
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Fields: map[string]any{fieldID: value}}))(t)
+			e.ok(e.RunAutomations(ctx))
+		}
+		runs := func(r Automation) int {
+			return e.count(`SELECT COUNT(*) FROM automation_runs WHERE rule_id = ?`, r.ID)
+		}
+
+		set(tags, []any{"Low"})
+		set(tags, []any{"Low", "Critical"})
+		set(tags, []any{"Critical"})
+		set(tags, []any{})
+		set(tags, []any{"R&D", `say "hi"`})
+
+		set(team, "R&D")
+		set(team, `say "hi"`)
+		set(team, "a<b>c")
+		set(note, `R&D "core"`)
+		set(docs, "https://example.com/?a=1&b=2")
+
+		for _, tc := range []struct {
+			name string
+			rule Automation
+			want int
+		}{
+			{"multi add from empty", rMultiAddLow, 1},
+			{"multi to low ignores unchanged low", rMultiStayLow, 1},
+			{"multi to critical ignores unchanged critical", rMultiAddCrit, 1},
+			{"multi from low matches removal", rMultiRmLow, 1},
+			{"multi clear to none", rMultiClearCrit, 1},
+			{"multi option with ampersand", rMultiAmp, 1},
+			{"multi option with quote", rMultiQuote, 1},
+			{"select option with ampersand", rSelectAmp, 1},
+			{"select option with quote", rSelectQuote, 1},
+			{"select option with angle brackets", rSelectAngle, 1},
+			{"text with ampersand and quote", rText, 1},
+			{"url with ampersand", rURL, 1},
+		} {
+			if got := runs(tc.rule); got != tc.want {
+				t.Errorf("%s: got %d runs, want %d", tc.name, got, tc.want)
+			}
+		}
+
+		for _, r := range []Automation{rMultiAddCrit, rSelectAmp, rSelectQuote} {
+			got := must(e.TryAutomation(ctx, e.owner, e.p.ID, r.ID, AutomationInput{}))(t)
+			if got.Runs != 1 {
+				t.Errorf("trial %s: got %d runs, want 1", r.Name, got.Runs)
+			}
+		}
+	})
+}
