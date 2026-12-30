@@ -1019,3 +1019,103 @@ func TestSelfErrorsPanicStacksAndEnvPath(t *testing.T) {
 		}
 	})
 }
+
+func TestClassifyRunnerJobDetail(t *testing.T) {
+	const leak = "private-customer-secret"
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"initialize", "antigravity initialize: " + leak, "program initialize failed"},
+		{"initialize opencode", "opencode initialize: " + leak, "program initialize failed"},
+		{"initialize claude code", "Claude Code initialize: " + leak, "program initialize failed"},
+		{"initialize codex", "codex initialize: " + leak, "program initialize failed"},
+		{"unknown program initialize", "custom initialize: " + leak, ""},
+		{"prefixed program initialize", "my antigravity initialize: " + leak, ""},
+		{"suffix program initialize", "antigravityx initialize: " + leak, ""},
+
+		{"session new", "antigravity session/new: " + leak, "program session start failed"},
+		{"session resume", "opencode session/resume: " + leak, "program session resume failed"},
+		{"session load", "antigravity session/load: " + leak, "program session resume failed"},
+		{"unknown program session new", "other session/new: " + leak, ""},
+
+		{"session prompt", "antigravity session/prompt: " + leak, "program prompt failed"},
+		{"session prompt wraps rpc", "opencode session/prompt: rpc error -32603: " + leak, "program prompt failed"},
+		{"session prompt context full wins", "antigravity session/prompt: rpc error -32603: prompt is too long: " + leak, "context window exceeded"},
+
+		{"rejected model", `antigravity rejected model "private-model-id": ` + leak, "program rejected model"},
+		{"rejected model unquoted", "antigravity rejected model " + leak, ""},
+
+		{"no resume support", "opencode does not support resuming sessions", "program does not support resuming sessions"},
+		{"unknown program no resume", "other does not support resuming sessions", ""},
+
+		{"no http mcp", "antigravity does not support HTTP MCP and " + leak, "program does not support HTTP MCP"},
+		{"unknown program no http mcp", "other does not support HTTP MCP and " + leak, ""},
+
+		{"empty session id new", "antigravity session/new returned empty session id", "program returned empty session id"},
+		{"empty session id resume", "opencode session/resume returned empty session id", "program returned empty session id"},
+		{"empty session id load", "antigravity session/load returned empty session id", "program returned empty session id"},
+		{"empty session id unknown method", "antigravity session/" + leak + " returned empty session id", ""},
+
+		{"line too long exact", "program output line exceeds maximum length", "program output line too long"},
+		{"line too long limit", "program output line exceeds maximum length (limit 16777216 bytes) " + leak, "program output line too long"},
+
+		{"rpc error negative", "rpc error -32603: " + leak, "program rpc error -32603"},
+		{"rpc error positive", "rpc error 429: " + leak, "program rpc error 429"},
+		{"rpc error empty detail", "rpc error -32000:", "program rpc error -32000"},
+		{"rpc error bare code", "rpc error -32601", "program rpc error -32601"},
+		{"rpc error context full wins", "rpc error -32603: context_length_exceeded " + leak, "context window exceeded"},
+		{"rpc error non-numeric", "rpc error " + leak + ": oops", ""},
+		{"rpc error overflow", "rpc error 99999999999999999999: " + leak, ""},
+		{"rpc error plus sign", "rpc error +42: " + leak, ""},
+		{"rpc error leading zero", "rpc error 007: " + leak, ""},
+
+		{"session full prompt_too_long", "error: prompt_too_long " + leak, "context window exceeded"},
+		{"session full context_window_exceeded", "context_window_exceeded: " + leak, "context window exceeded"},
+		{"session full context window exceeded", "context window exceeded " + leak, "context window exceeded"},
+		{"session full contextwindowexceeded", "ContextWindowExceeded " + leak, "context window exceeded"},
+		{"session full max context", "This model's maximum context length is 128000 tokens. " + leak, "context window exceeded"},
+		{"session full input too long", "input is too long for model " + leak, "context window exceeded"},
+		{"session full input token count", "input token count exceeds limit " + leak, "context window exceeded"},
+		{"session full max tokens", "exceeds the maximum number of tokens " + leak, "context window exceeded"},
+		{"session full exceeds window", "exceeds the context window " + leak, "context window exceeded"},
+
+		{"exit status 1", "exit status 1", "program exited with an error"},
+		{"exit status 137", "exit status 137", "program exited with an error"},
+		{"exit status negative", "exit status -1", ""},
+		{"exit status trailing text", "exit status 1 " + leak, ""},
+		{"signal killed", "signal: killed", "program exited with an error"},
+		{"signal custom", "signal: " + leak, "program exited with an error"},
+		{"signal empty", "signal:", ""},
+
+		{"server answered known code with detail", "server answered 422 git_refused: GitHub refused the pull request: Validation Failed " + leak, "server answered 422 git_refused"},
+		{"server answered known code bare", "server answered 409 replaced", "server answered 409 replaced"},
+		{"server answered status only", "server answered 500", "server answered 500"},
+		{"server answered unknown code with detail", "server answered 422 " + leak + ": secret body", "server answered 422"},
+		{"server answered unknown code bare", "server answered 422 " + leak, "server answered 422"},
+		{"server answered bad status", "server answered 999 git_refused: " + leak, ""},
+		{"server answered extra words no colon", "server answered 502 " + leak + " extra", ""},
+		{"server answered missing code", "server answered 422 : " + leak, ""},
+		{"server answered space in code", "server answered 422 bad code: " + leak, ""},
+		{"server answered beats session full", "server answered 422 git_refused: context_length_exceeded " + leak, "server answered 422 git_refused"},
+		{"repo detail beats session full", "push rejected: prompt is too long " + leak, "push rejected"},
+		{"setup detail beats session full", "cannot create job directory: context_length_exceeded " + leak, "cannot create job directory"},
+
+		{"unknown free text", "unexpected failure " + leak, ""},
+		{"empty", "   ", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyRunnerJobDetail(tc.raw)
+			if got != tc.want {
+				t.Fatalf("classifyRunnerJobDetail(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+			for _, bad := range []string{leak, "private-model-id", "Validation Failed", "GitHub refused", "16777216"} {
+				if strings.Contains(got, bad) {
+					t.Errorf("classifyRunnerJobDetail(%q) leaked %q in %q", tc.raw, bad, got)
+				}
+			}
+		})
+	}
+}
