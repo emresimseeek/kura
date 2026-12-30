@@ -87,11 +87,13 @@ type noNextIssueRow struct {
 	AgentsRights      string  `db:"agents_rights"`
 	AgentsReviewerID  *string `db:"agents_reviewer_id"`
 	AgentsMonthTokens int64   `db:"agents_month_tokens"`
+	AgentsAtOnce      int64   `db:"agents_at_once"`
 }
 
 type noNextUserRow struct {
 	ID        string  `db:"id"`
 	Kind      string  `db:"kind"`
+	OwnerID   *string `db:"owner_id"`
 	ProgramOf *string `db:"program_of"`
 	Disabled  *int64  `db:"disabled_at"`
 	PausedAt  *int64  `db:"agent_paused_at"`
@@ -150,7 +152,6 @@ type noNextPRRow struct {
 	State            string  `db:"state"`
 	HeadSHA          string  `db:"head_sha"`
 	BuildState       *string `db:"build_state"`
-	ChangedAt        int64   `db:"changed_at"`
 	HeadSeenAt       *int64  `db:"head_seen_at"`
 	MergeClaimedHead string  `db:"merge_claimed_head"`
 	MergeClaimedAt   *int64  `db:"merge_claimed_at"`
@@ -257,35 +258,41 @@ type noNextModelKey struct {
 	Model    string
 }
 
+type noNextProjOwnerKey struct {
+	ProjectID string
+	OwnerID   string
+}
+
 type noNextPageData struct {
-	users           map[string]noNextUserRow
-	teamMembers     map[string]map[string]bool // projectID -> mainAgentID -> true
-	topTeamAgents   map[string][]string        // projectID -> root mainAgentIDs
-	setups          map[string]noNextSetupRow
-	teamModels      map[string]string // projectID + ":" + mainAgentID -> override model
-	runners         map[string]noNextRunnerRow
-	runnerActive    map[string]int64
-	agentActive     map[string]int64
-	tokenLimited    map[string]bool
-	programStates   map[noNextProgKey]noNextProgramStateRow
-	modelLimits     map[noNextModelKey]noNextModelLimitRow
-	openJobs        map[string][]noNextJobRow
-	lastJobs        map[string]noNextJobRow
-	prs             map[string][]noNextPRRow
-	followedMerges  map[noNextPRRef]map[string]string
-	mergeWakes      map[noNextPRKey]noNextMergeWakeRow
-	reviewWakes     map[string]noNextReviewWakeRow
-	latestReviews   map[string]noNextReviewRow
-	activeActions   map[string][]noNextGitActionRow
-	lastActions     map[string]noNextGitActionRow
-	lastIssueEvents map[string]int64
-	openQuestions   map[string]bool
-	openBlockers    map[string]bool
-	openSubIssues   map[string]bool
-	openStuck       map[string]bool
-	resolvedStuck   map[string]int64
-	answeredQs      map[string]int64
-	talkWaiters     map[string][]noNextTalkWaiterRow
+	users              map[string]noNextUserRow
+	teamMembers        map[string]map[string]bool // projectID -> mainAgentID -> true
+	topTeamAgents      map[string][]string        // projectID -> root mainAgentIDs
+	setups             map[string]noNextSetupRow
+	teamModels         map[string]string // projectID + ":" + mainAgentID -> override model
+	runners            map[string]noNextRunnerRow
+	runnerActive       map[string]int64
+	agentActive        map[string]int64
+	projectOwnerIssues map[noNextProjOwnerKey]map[string]bool
+	tokenLimited       map[string]bool
+	programStates      map[noNextProgKey]noNextProgramStateRow
+	modelLimits        map[noNextModelKey]noNextModelLimitRow
+	openJobs           map[string][]noNextJobRow
+	lastJobs           map[string]noNextJobRow
+	prs                map[string][]noNextPRRow
+	followedMerges     map[noNextPRRef]map[string]string
+	mergeWakes         map[noNextPRKey]noNextMergeWakeRow
+	reviewWakes        map[string]noNextReviewWakeRow
+	latestReviews      map[string]noNextReviewRow
+	activeActions      map[string][]noNextGitActionRow
+	lastActions        map[string]noNextGitActionRow
+	lastIssueEvents    map[string]int64
+	openQuestions      map[string]bool
+	openBlockers       map[string]bool
+	openSubIssues      map[string]bool
+	openStuck          map[string]bool
+	resolvedStuck      map[string]int64
+	answeredQs         map[string]int64
+	talkWaiters        map[string][]noNextTalkWaiterRow
 }
 
 type noNextEvalResult int
@@ -335,7 +342,7 @@ func findNoNextEventState(ctx context.Context, db *store.DB, now time.Time) (noN
 					i.status_id, st.name AS status_name, st.category AS status_category, st.slug AS status_slug, st.waits_for_person,
 					i.assignee_id, i.agent_state, i.agent_state_at, i.created_at,
 					NOT (`+notOutside+`) AS outside,
-					p.agents_merge, p.agents_rights, p.agents_reviewer_id, p.agents_month_tokens
+					p.agents_merge, p.agents_rights, p.agents_reviewer_id, p.agents_month_tokens, p.agents_at_once
 				FROM issues i
 				JOIN projects p ON p.id = i.project_id
 				JOIN statuses st ON st.id = i.status_id
@@ -371,34 +378,35 @@ func findNoNextEventState(ctx context.Context, db *store.DB, now time.Time) (noN
 
 func loadNoNextPageData(ctx context.Context, q *store.Q, page []noNextIssueRow, nowMs int64) (*noNextPageData, error) {
 	d := &noNextPageData{
-		users:           map[string]noNextUserRow{},
-		teamMembers:     map[string]map[string]bool{},
-		topTeamAgents:   map[string][]string{},
-		setups:          map[string]noNextSetupRow{},
-		teamModels:      map[string]string{},
-		runners:         map[string]noNextRunnerRow{},
-		runnerActive:    map[string]int64{},
-		agentActive:     map[string]int64{},
-		tokenLimited:    map[string]bool{},
-		programStates:   map[noNextProgKey]noNextProgramStateRow{},
-		modelLimits:     map[noNextModelKey]noNextModelLimitRow{},
-		openJobs:        map[string][]noNextJobRow{},
-		lastJobs:        map[string]noNextJobRow{},
-		prs:             map[string][]noNextPRRow{},
-		followedMerges:  map[noNextPRRef]map[string]string{},
-		mergeWakes:      map[noNextPRKey]noNextMergeWakeRow{},
-		reviewWakes:     map[string]noNextReviewWakeRow{},
-		latestReviews:   map[string]noNextReviewRow{},
-		activeActions:   map[string][]noNextGitActionRow{},
-		lastActions:     map[string]noNextGitActionRow{},
-		lastIssueEvents: map[string]int64{},
-		openQuestions:   map[string]bool{},
-		openBlockers:    map[string]bool{},
-		openSubIssues:   map[string]bool{},
-		openStuck:       map[string]bool{},
-		resolvedStuck:   map[string]int64{},
-		answeredQs:      map[string]int64{},
-		talkWaiters:     map[string][]noNextTalkWaiterRow{},
+		users:              map[string]noNextUserRow{},
+		teamMembers:        map[string]map[string]bool{},
+		topTeamAgents:      map[string][]string{},
+		setups:             map[string]noNextSetupRow{},
+		teamModels:         map[string]string{},
+		runners:            map[string]noNextRunnerRow{},
+		runnerActive:       map[string]int64{},
+		agentActive:        map[string]int64{},
+		projectOwnerIssues: map[noNextProjOwnerKey]map[string]bool{},
+		tokenLimited:       map[string]bool{},
+		programStates:      map[noNextProgKey]noNextProgramStateRow{},
+		modelLimits:        map[noNextModelKey]noNextModelLimitRow{},
+		openJobs:           map[string][]noNextJobRow{},
+		lastJobs:           map[string]noNextJobRow{},
+		prs:                map[string][]noNextPRRow{},
+		followedMerges:     map[noNextPRRef]map[string]string{},
+		mergeWakes:         map[noNextPRKey]noNextMergeWakeRow{},
+		reviewWakes:        map[string]noNextReviewWakeRow{},
+		latestReviews:      map[string]noNextReviewRow{},
+		activeActions:      map[string][]noNextGitActionRow{},
+		lastActions:        map[string]noNextGitActionRow{},
+		lastIssueEvents:    map[string]int64{},
+		openQuestions:      map[string]bool{},
+		openBlockers:       map[string]bool{},
+		openSubIssues:      map[string]bool{},
+		openStuck:          map[string]bool{},
+		resolvedStuck:      map[string]int64{},
+		answeredQs:         map[string]int64{},
+		talkWaiters:        map[string][]noNextTalkWaiterRow{},
 	}
 	issueIDs := make([]string, 0, len(page))
 	issueByID := make(map[string]noNextIssueRow, len(page))
@@ -461,7 +469,7 @@ func loadNoNextPageData(ctx context.Context, q *store.Q, page []noNextIssueRow, 
 	}
 	if len(userIDs) > 0 {
 		var uRows []noNextUserRow
-		if err := q.SelectIn(ctx, &uRows, `SELECT id, kind, program_of, disabled_at, agent_paused_at FROM users WHERE id IN (?)`, userIDs); err != nil {
+		if err := q.SelectIn(ctx, &uRows, `SELECT id, kind, owner_id, program_of, disabled_at, agent_paused_at FROM users WHERE id IN (?)`, userIDs); err != nil {
 			return nil, err
 		}
 		var parentIDs []string
@@ -474,7 +482,7 @@ func loadNoNextPageData(ctx context.Context, q *store.Q, page []noNextIssueRow, 
 		}
 		if len(parentIDs) > 0 {
 			var pRows []noNextUserRow
-			if err := q.SelectIn(ctx, &pRows, `SELECT id, kind, program_of, disabled_at, agent_paused_at FROM users WHERE id IN (?)`, parentIDs); err != nil {
+			if err := q.SelectIn(ctx, &pRows, `SELECT id, kind, owner_id, program_of, disabled_at, agent_paused_at FROM users WHERE id IN (?)`, parentIDs); err != nil {
 				return nil, err
 			}
 			for _, u := range pRows {
@@ -554,7 +562,7 @@ func loadNoNextPageData(ctx context.Context, q *store.Q, page []noNextIssueRow, 
 	// Open and draft non-fork pull requests opened by Kura for issues in this page.
 	var prRows []noNextPRRow
 	if err := q.SelectIn(ctx, &prRows, `SELECT ci.issue_id, gc.repo_id, gc.number AS pr_number, gc.state, COALESCE(gc.head, '') AS head_sha,
-			gc.build_state, gc.changed_at, ap.head_seen_at,
+			gc.build_state, ap.head_seen_at,
 			ap.merge_claimed_head, ap.merge_claimed_at, ap.merge_refused_head,
 			ap.base_pr_number, bg.state AS base_pr_state
 		FROM git_change_issues ci
@@ -758,6 +766,32 @@ func loadNoNextPageData(ctx context.Context, q *store.Q, page []noNextIssueRow, 
 		}
 	}
 
+	// Active issues per (project, owner) for projects.agents_at_once (matching projectAgentsAtOnceWait).
+	var poRows []struct {
+		ProjectID string `db:"project_id"`
+		OwnerID   string `db:"owner_id"`
+		IssueID   string `db:"issue_id"`
+	}
+	if err := q.SelectIn(ctx, &poRows, `SELECT DISTINCT j.project_id, COALESCE(u.owner_id, m.owner_id) AS owner_id, j.issue_id
+		FROM agent_jobs j
+		JOIN users u ON u.id = j.agent_id
+		LEFT JOIN users m ON m.id = u.program_of
+		WHERE j.project_id IN (?) AND j.issue_id IS NOT NULL
+			AND COALESCE(u.owner_id, m.owner_id) IS NOT NULL
+			AND (j.state = 'running' OR (j.state = 'queued' AND j.handed_at IS NOT NULL))`, projectIDs); err != nil {
+		return nil, err
+	}
+	for _, po := range poRows {
+		if po.OwnerID == "" {
+			continue
+		}
+		k := noNextProjOwnerKey{po.ProjectID, po.OwnerID}
+		if d.projectOwnerIssues[k] == nil {
+			d.projectOwnerIssues[k] = map[string]bool{}
+		}
+		d.projectOwnerIssues[k][po.IssueID] = true
+	}
+
 	// Check Kura day/month token limits for queued jobs waiting on them (even when not_before is NULL).
 	for _, j := range openJobs {
 		if j.State != jobQueued || j.HandedAt != nil || j.AgentID == nil || !oneOf(j.WaitCause, waitCauseDayLimit, waitCauseMonthLimit) {
@@ -884,6 +918,25 @@ func (d *noNextPageData) mainAgentID(userID string) string {
 	return userID
 }
 
+func (d *noNextPageData) agentOwnerID(agentID string) string {
+	if agentID == "" {
+		return ""
+	}
+	u, ok := d.users[agentID]
+	if !ok || u.Kind != "agent" {
+		return ""
+	}
+	if u.OwnerID != nil && *u.OwnerID != "" {
+		return *u.OwnerID
+	}
+	if u.ProgramOf != nil && *u.ProgramOf != "" {
+		if m, ok := d.users[*u.ProgramOf]; ok && m.OwnerID != nil {
+			return *m.OwnerID
+		}
+	}
+	return ""
+}
+
 func (d *noNextPageData) hasTeamRunner(projectID, userID string, requireEnabled bool) bool {
 	if userID == "" {
 		return false
@@ -970,7 +1023,7 @@ func (d *noNextPageData) isReviewOKForPR(latestRev *noNextReviewRow, pr *noNextP
 	return reviewHeadCoversPR(latestRev.HeadSHA, pr.HeadSHA, d.followedMerges[noNextPRRef{pr.IssueID, pr.RepoID, pr.PRNumber}])
 }
 
-func (d *noNextPageData) isJobNextEvent(projectID string, j noNextJobRow, nowMs, overdueCutoff int64) bool {
+func (d *noNextPageData) isJobNextEvent(projectID string, agentsAtOnce int64, j noNextJobRow, nowMs, overdueCutoff int64) bool {
 	switch j.State {
 	case jobRunning, jobWaiting:
 		return true
@@ -1026,6 +1079,18 @@ func (d *noNextPageData) isJobNextEvent(projectID string, j noNextJobRow, nowMs,
 			mid := d.mainAgentID(*j.AgentID)
 			if s, ok := d.setups[mid]; ok && s.AtOnce > 0 && d.agentActive[mid] >= s.AtOnce {
 				waitingForSlot = true
+			}
+			if agentsAtOnce > 0 {
+				if ownerID := d.agentOwnerID(*j.AgentID); ownerID != "" {
+					activeIssues := d.projectOwnerIssues[noNextProjOwnerKey{projectID, ownerID}]
+					cnt := int64(len(activeIssues))
+					if activeIssues[j.IssueID] {
+						cnt--
+					}
+					if cnt >= agentsAtOnce {
+						waitingForSlot = true
+					}
+				}
 			}
 		}
 		if j.NotBefore != nil {
@@ -1106,7 +1171,7 @@ func evaluateNoNextIssue(row noNextIssueRow, d *noNextPageData, nowMs, overdueCu
 
 	// 1. Issue-level next events.
 	for _, j := range d.openJobs[row.ID] {
-		if d.isJobNextEvent(row.ProjectID, j, nowMs, overdueCutoff) {
+		if d.isJobNextEvent(row.ProjectID, row.AgentsAtOnce, j, nowMs, overdueCutoff) {
 			return NoNextEventFind{}, 0, noNextCovered
 		}
 	}
@@ -1387,11 +1452,8 @@ func computeNoNextSinceAt(
 			}
 		}
 	}
-	if pr != nil {
-		bump(pr.ChangedAt)
-		if pr.HeadSeenAt != nil {
-			bump(*pr.HeadSeenAt)
-		}
+	if pr != nil && pr.HeadSeenAt != nil {
+		bump(*pr.HeadSeenAt)
 	}
 	if mw != nil {
 		overdueWake := false

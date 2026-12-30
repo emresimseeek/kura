@@ -340,6 +340,21 @@ func TestLeadNoNextEventsDetectedAndExclusions(t *testing.T) {
 			t.Fatalf("expected still 5 log lines after description edit, got %d", got)
 		}
 
+		// Updating only git_changes.changed_at (comment, label, or title edit on the PR)
+		// keeps the same open row and since_at with no new log line.
+		e.sql(`UPDATE git_changes SET changed_at = ? WHERE repo_id = ? AND number = 1`,
+			base.Add(38*time.Minute).UnixMilli(), nf.repoID)
+		e.ok(e.SweepLeadWatch(ctx, base.Add(38*time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ? AND resolved_at IS NULL AND since_at = ?`, heldPR.ID, nf.baseMs); n != 1 {
+			t.Fatalf("expected PR changed_at update to keep 1 open find with same since_at, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ?`, heldPR.ID); n != 1 {
+			t.Fatalf("expected no duplicate row for heldPR after PR changed_at update, got %d", n)
+		}
+		if got := strings.Count(logs.String(), "lead watch found issue with no next event"); got != 5 {
+			t.Fatalf("expected still 5 log lines after PR changed_at update, got %d", got)
+		}
+
 		// Giving heldPR a next event closes its find; a job that starts and ends between sweeps
 		// closes skippedRev's old find and opens a new one 30m after the job ends.
 		nf.addJob("job-recover", heldPR.ID, nf.lead.UserID, jobRunning, jobReasonMerge, "", nil, nil)
@@ -413,7 +428,7 @@ func TestLeadNoNextEventsEachNextEventStaysSilent(t *testing.T) {
 		// 3. Open holding question.
 		isQ := nf.addIssue("Question", "In Progress", &nf.coder.UserID)
 		e.sql(`INSERT INTO questions (id, issue_id, project_id, kind, asked_by, body, options, state, holds, created_at)
-			VALUES ('q-nn', ?, NULL, 'question', ?, 'Which?', '["a","b"]', 'open', TRUE, ?)`, isQ.ID, nf.coder.UserID, nf.baseMs)
+			VALUES ('q-nn', ?, NULL, 'question', ?, 'Which option', '["a","b"]', 'open', TRUE, ?)`, isQ.ID, nf.coder.UserID, nf.baseMs)
 
 		// 4. Open holding plan.
 		isPlan := nf.addIssue("Plan", "In Progress", &nf.coder.UserID)
@@ -846,6 +861,45 @@ func TestLeadNoNextEventsEachNextEventStaysSilent(t *testing.T) {
 			VALUES ('act-sent', ?, ?, ?, ?, ?, 52, 'follow', 'kura/pr-52', 'main', 'h-sent', 'main-3', 'before_merge', 'sent', '', ?, ?, ?)`,
 			nf.runner.ID, nf.repoID, e.p.ID, isSentAct.ID, nf.coder.UserID, nf.baseMs, nf.baseMs, at.Add(-29*time.Minute).UnixMilli())
 
+		// 32. Project agents_at_once=1 keeps a queued job with passed not_before silent while another
+		// agent of the same owner runs on another issue of the project (even when runner and agent have free slots).
+		projLimProj := e.project("ProjLimit", "PLIM")
+		must(e.UpdateProject(ctx, e.owner, projLimProj.ID, ProjectInput{
+			AgentsRun:       ptr(true),
+			AgentsLeadWatch: ptr(true),
+			AgentsAtOnce:    ptr(int64(1)),
+		}))(t)
+		plCode := must(e.CreateRunnerCode(ctx, e.owner))(t)
+		plPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: plCode.Code, Name: "ProjLimBox", Platform: "darwin/arm64", Version: "2.2.0"}, "192.0.2.3"))(t)
+		e.sql(`UPDATE runners SET last_seen_at = ?, max_jobs = 4 WHERE id = ?`, at.UnixMilli(), plPaired.Runner.ID)
+		plRunBot := e.runnerAgent(e.owner, "ProjLimRunBot")
+		plWaitBot := e.runnerAgent(e.owner, "ProjLimWaitBot")
+		var plParentID *string
+		for _, bot := range []Actor{plRunBot, plWaitBot} {
+			must(e.SetAgentSetup(ctx, e.owner, bot.UserID, AgentSetupInput{
+				RunnerID: &plPaired.Runner.ID, Program: "codex", Model: "gpt-5", WorksFor: worksForMembers, Enabled: true,
+			}))(t)
+			e.sql(`UPDATE agent_setups SET at_once = 2 WHERE agent_id = ?`, bot.UserID)
+			node := must(e.CreateTeamNode(ctx, e.owner, projLimProj.ID, TeamNodeInput{Role: "Coder", AgentID: bot.UserID, ParentID: plParentID}))(t)
+			if plParentID == nil {
+				plParentID = &node.ID
+			}
+		}
+		isProjLimActive := e.issueIn(projLimProj.ID, "Project limit active")
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isProjLimActive.ID)
+		e.sql(`UPDATE issues SET status_id = ?, assignee_id = ?, agent_state = NULL, created_at = ?, updated_at = ? WHERE id = ?`,
+			projLimProj.status("In Progress"), plRunBot.UserID, nf.baseMs, nf.baseMs, isProjLimActive.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at, started_at)
+			VALUES ('j-projlim-run', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'running', 1, '', '', NULL, ?, ?)`,
+			plRunBot.UserID, isProjLimActive.ID, projLimProj.ID, plPaired.Runner.ID, nf.baseMs, nf.baseMs)
+		isProjLimWait := e.issueIn(projLimProj.ID, "Project limit queued")
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isProjLimWait.ID)
+		e.sql(`UPDATE issues SET status_id = ?, assignee_id = ?, agent_state = NULL, created_at = ?, updated_at = ? WHERE id = ?`,
+			projLimProj.status("In Progress"), plWaitBot.UserID, nf.baseMs, nf.baseMs, isProjLimWait.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at)
+			VALUES ('j-projlim-q', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'queued', 0, '', '', ?, ?)`,
+			plWaitBot.UserID, isProjLimWait.ID, projLimProj.ID, plPaired.Runner.ID, at.Add(-2*time.Hour).UnixMilli(), nf.baseMs)
+
 		finds, err := FindNoNextEvents(ctx, e.DB, at)
 		e.ok(err)
 		byKey := make(map[string]NoNextEventFind, len(finds))
@@ -871,6 +925,22 @@ func TestLeadNoNextEventsEachNextEventStaysSilent(t *testing.T) {
 		}
 		if fl := byKey[isLeadFollow.Key]; !strings.Contains(fl.Missing, "no merge job") || strings.Contains(fl.Missing, "no review job") {
 			t.Fatalf("unexpected lead followed-update find: %+v", fl)
+		}
+
+		// Once the other issue's running job ends, the same queued job with passed not_before is found.
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE id = 'j-projlim-run'`, at.UnixMilli())
+		e.sql(`UPDATE issues SET status_id = ?, resolved_at = ? WHERE id = ?`, projLimProj.status("Done"), at.UnixMilli(), isProjLimActive.ID)
+		afterFinds, err := FindNoNextEvents(ctx, e.DB, at)
+		e.ok(err)
+		afterFound := false
+		for _, f := range afterFinds {
+			if f.IssueKey == isProjLimWait.Key {
+				afterFound = true
+				break
+			}
+		}
+		if !afterFound {
+			t.Fatalf("expected %s to be found after project agents_at_once slot freed, got %+v", isProjLimWait.Key, afterFinds)
 		}
 	})
 }
