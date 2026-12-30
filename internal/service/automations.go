@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -46,7 +47,7 @@ const (
 var ruleTriggers = []string{onIssueCreated, onIssueChanged, onIssueResolved, onIssueReopened, onCommentCreated, onIssueOverdue,
 	onPullMerged, onPullFailed, onReleaseReleased, onSchedule}
 
-// ruleFields are the fields of issue.changed. Custom fields are named field:ID.
+// ruleFields are the fields of issue.changed. Custom fields are named field:ID or field:NAME.
 var ruleFields = []string{"title", "description", "type_id", "status_id", "priority", "assignee_id", "parent_id", "sprint_id", "estimate",
 	"start_date", "due_date", "label_ids", "release_ids", "links"}
 
@@ -65,7 +66,7 @@ var ruleActions = []string{doSet, doComment, doCreateIssue, doLink, doNotify, do
 // AutomationTrigger says when a rule is looked at.
 type AutomationTrigger struct {
 	On    string   `json:"on" enum:"issue.created,issue.changed,issue.resolved,issue.reopened,comment.created,issue.overdue,pull.merged,pull.failed,release.released,schedule"`
-	Field string   `json:"field,omitempty" doc:"For issue.changed: title, description, type_id, status_id, priority, assignee_id, parent_id, sprint_id, estimate, start_date, due_date, label_ids, release_ids, links or field:ID. Any field when absent"`
+	Field string   `json:"field,omitempty" doc:"For issue.changed: title, description, type_id, status_id, priority, assignee_id, parent_id, sprint_id, estimate, start_date, due_date, label_ids, release_ids, links, field:ID or field:NAME. Any field when absent"`
 	From  []string `json:"from,omitempty" doc:"For issue.changed: one of these was the value before, or was taken away from labels and releases. none means empty"`
 	To    []string `json:"to,omitempty" doc:"For issue.changed: one of these is the value now, or was added to labels and releases. none means empty"`
 	By    string   `json:"by,omitempty" enum:"people,agents" doc:"Only changes by people, or only those by agents"`
@@ -482,9 +483,10 @@ func withOwner(ctx context.Context, q *store.Q, userID string) ([]string, error)
 
 // ruleScope holds what a rule of a project may name, by ID and by name.
 type ruleScope struct {
-	what  string
-	ids   map[string]bool
-	names map[string][]string
+	what   string
+	ids    map[string]bool
+	names  map[string][]string
+	labels []string
 }
 
 func (c ruleScope) check(values ...string) error {
@@ -509,7 +511,7 @@ func (c ruleScope) id(v string, words ...string) (string, error) {
 	}
 	switch len(found) {
 	case 0:
-		known := slices.Sorted(maps.Keys(c.names))
+		known := c.labels
 		more := ""
 		if len(known) > 20 {
 			known, more = known[:20], " and more"
@@ -557,19 +559,30 @@ func (s *Service) ruleScopes(ctx context.Context, q *store.Q, p Project) (ruleSc
 		if err := q.Select(ctx, &rows, look[1], look[2]); err != nil {
 			return nil, err
 		}
-		c := ruleScope{look[0], map[string]bool{}, map[string][]string{}}
+		c := ruleScope{look[0], map[string]bool{}, map[string][]string{}, nil}
+		seen := map[string]bool{}
 		for _, r := range rows {
 			if name == "person" && !people[r.ID] {
 				continue
 			}
-			key := strings.ToLower(strings.TrimSpace(r.Name))
+			label := strings.TrimSpace(r.Name)
+			key := strings.ToLower(label)
 			c.ids[r.ID], c.names[key] = true, append(c.names[key], r.ID)
 			if r.Owner != "" {
 				// "Helper · Ada" tells two agents with one name apart.
-				full := NormalizePersonRef(r.Name + " · " + r.Owner)
+				display := label + " · " + strings.TrimSpace(r.Owner)
+				full := NormalizePersonRef(display)
 				c.names[full] = append(c.names[full], r.ID)
+				label = display
+			}
+			if label != "" && !seen[label] {
+				seen[label] = true
+				c.labels = append(c.labels, label)
 			}
 		}
+		slices.SortFunc(c.labels, func(a, b string) int {
+			return cmp.Or(cmp.Compare(strings.ToLower(a), strings.ToLower(b)), cmp.Compare(a, b))
+		})
 		out[name] = c
 	}
 	return out, nil
@@ -625,6 +638,27 @@ func (r *automationRow) named(scopes ruleScopes) (err error) {
 		}
 	}
 	r.ActionsRaw = toJSON(actions)
+
+	if condition := r.condition(); len(condition) > 0 {
+		resolved := make(map[string]string, len(condition))
+		seen := make(map[string]string, len(condition))
+		for _, k := range slices.Sorted(maps.Keys(condition)) {
+			key := k
+			if prefix, name, custom := strings.Cut(k, "."); custom && oneOf(prefix, "field", "field_from", "field_to", "field_empty") {
+				id, err := scopes["field"].id(name)
+				if err != nil {
+					return err
+				}
+				key = prefix + "." + id
+			}
+			if prev, dup := seen[key]; dup {
+				return invalid("Use either " + QuoteName(prev) + " or " + QuoteName(k) + ", not both")
+			}
+			seen[key] = k
+			resolved[key] = condition[k]
+		}
+		r.ConditionRaw = toJSON(resolved)
+	}
 	return nil
 }
 
@@ -698,7 +732,7 @@ func (t AutomationTrigger) check(scopes ruleScopes) error {
 				return err
 			}
 		case t.Field != "" && !slices.Contains(ruleFields, t.Field):
-			return invalid("Unknown field " + QuoteName(t.Field) + ". Use field:ID or one of " + strings.Join(ruleFields, ", "))
+			return invalid("Unknown field " + QuoteName(t.Field) + ". Use field:ID or field:NAME, or one of " + strings.Join(ruleFields, ", "))
 		}
 		if t.Field == "" && len(t.From)+len(t.To) > 0 {
 			return invalid("from and to need a field")
@@ -852,6 +886,9 @@ func (s *Service) checkRuleAction(ctx context.Context, q *store.Q, a Actor, acc 
 	case doLink:
 		if !oneOf(act.Kind, "blocks", "blocked_by", "relates", "duplicates", "duplicated_by") {
 			return false, invalid("kind is blocks, blocked_by, relates, duplicates or duplicated_by")
+		}
+		if strings.TrimSpace(act.IssueID) == "" {
+			return false, invalid("link needs issue_id")
 		}
 		other, _, err := s.issue(ctx, q, a, act.IssueID, canRead)
 		if err != nil {
