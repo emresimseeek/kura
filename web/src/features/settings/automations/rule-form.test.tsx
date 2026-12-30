@@ -1,8 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import type { Automation, AutomationTrial } from "@/api/types";
-import { setLocale } from "@/i18n";
+import { loadLocale, setLocale } from "@/i18n";
 import {
   instance,
   makeAccount,
@@ -13,6 +13,10 @@ import {
 } from "@/test/fixtures";
 import { mockApi, problem } from "@/test/mock-api";
 import { renderApp } from "@/test/render";
+
+afterEach(() => {
+  setLocale("en");
+});
 
 const rule: Automation = {
   id: "rule-1",
@@ -35,10 +39,10 @@ const rule: Automation = {
   updated_at: 1,
 };
 
-function baseRoutes(overrides: Record<string, unknown> = {}) {
+function baseRoutes(overrides: Record<string, unknown> = {}, locale: "en" | "tr" = "en") {
   return {
     "GET /instance": instance,
-    "GET /me": makeAccount(),
+    "GET /me": makeAccount({ locale }),
     "GET /me/notifications": { unread: 0, items: [] },
     "GET /workspaces": [makeWorkspace()],
     "GET /workspaces/workspace-1/projects": [makeProject()],
@@ -106,7 +110,12 @@ it("validates max per hour inline in the active language for both Try and Save w
   const form = document.getElementById("automation-rule-form") as HTMLFormElement;
   expect(form).toHaveAttribute("novalidate");
 
-  await userEvent.click(screen.getByRole("button", { name: /Advanced/ }));
+  await userEvent.click(
+    within(document.getElementById("automation-section-advanced") as HTMLElement).getByRole(
+      "button",
+      { name: /Advanced/ },
+    ),
+  );
   const limitField = screen.getByLabelText("Most runs per hour");
 
   for (const bad of ["999", "0", "-5", "12.5", ""]) {
@@ -136,28 +145,22 @@ it("validates max per hour inline in the active language for both Try and Save w
 });
 
 it("shows validation errors in Turkish and opens Advanced when folded", async () => {
+  await loadLocale("tr");
   setLocale("tr");
-  try {
-    const calls = mockApi({
-      ...baseRoutes(),
-      "GET /me": makeAccount({ locale: "tr" }),
-    });
-    renderApp("/settings/w/acme/p/WEB/automations/rule-1");
-    await screen.findByLabelText("Ad");
-    await userEvent.click(screen.getByRole("button", { name: /Gelişmiş/ }));
-    const limitField = screen.getByLabelText("Saatlik en fazla çalışma");
-    await userEvent.clear(limitField);
-    await userEvent.type(limitField, "999");
-    await userEvent.click(screen.getByRole("button", { name: /Gelişmiş/ }));
-    expect(screen.queryByLabelText("Saatlik en fazla çalışma")).not.toBeInTheDocument();
+  const calls = mockApi(baseRoutes({}, "tr"));
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByLabelText("Ad");
+  await userEvent.click(screen.getByRole("button", { name: /Gelişmiş/ }));
+  const limitField = screen.getByLabelText("Saatlik en fazla çalışma");
+  await userEvent.clear(limitField);
+  await userEvent.type(limitField, "999");
+  await userEvent.click(screen.getByRole("button", { name: /Gelişmiş/ }));
+  expect(screen.queryByLabelText("Saatlik en fazla çalışma")).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Kaydet" }));
-    expect(await screen.findByText("1 ile 500 arasında bir tam sayı gir.")).toBeInTheDocument();
-    expect(screen.getByLabelText("Saatlik en fazla çalışma")).toHaveValue("999");
-    expect(calls.some((c) => c.method === "PATCH")).toBe(false);
-  } finally {
-    setLocale("en");
-  }
+  await userEvent.click(screen.getByRole("button", { name: "Kaydet" }));
+  expect(await screen.findByText("1 ile 500 arasında bir tam sayı gir.")).toBeInTheDocument();
+  expect(screen.getByLabelText("Saatlik en fazla çalışma")).toHaveValue("999");
+  expect(calls.some((c) => c.method === "PATCH")).toBe(false);
 });
 
 it("requires Name on Save but lets Try run without Name", async () => {
@@ -179,6 +182,8 @@ it("requires Name on Save but lets Try run without Name", async () => {
   await waitFor(() =>
     expect(calls.some((c) => c.path === "/projects/project-1/automations/try")).toBe(true),
   );
+  const tryCall = calls.find((c) => c.path === "/projects/project-1/automations/try");
+  expect(tryCall?.body).not.toHaveProperty("name");
 });
 
 it("restricts published release triggers to compatible actions, recipients, placeholders, and hides If", async () => {
@@ -241,12 +246,12 @@ it("keeps non-empty incompatible actions and restores conditions when switching 
     condition: { priority: "high" },
     actions: [{ do: "comment", text: "Keep my comment" }],
   };
-  mockApi({
-    ...baseRoutes({
+  mockApi(
+    baseRoutes({
       "GET /projects/project-1/automations": [condRule],
       "GET /projects/project-1/automations/rule-1": condRule,
     }),
-  });
+  );
   renderApp("/settings/w/acme/p/WEB/automations/rule-1");
   await screen.findByLabelText("Comment text");
 
@@ -269,6 +274,111 @@ it("keeps non-empty incompatible actions and restores conditions when switching 
   await userEvent.click(await screen.findByRole("option", { name: "Issue created" }));
   expect(await screen.findByRole("button", { name: /If.*1 active/ })).toBeInTheDocument();
   expect(screen.getByLabelText("Comment text")).toHaveValue("Keep my comment");
+  await waitFor(() =>
+    expect(
+      screen.queryByText("A published release has no issue. Choose Create issue or Notify."),
+    ).not.toBeInTheDocument(),
+  );
+});
+
+it("clears placeholder, recipient, schedule, and single-agent errors when their cause is removed", async () => {
+  // 1) Release placeholder and recipient errors clear when switching back to Issue created.
+  const multiRule: Automation = {
+    ...rule,
+    trigger: { on: "release.released" },
+    condition: {},
+    actions: [
+      { do: "create_issue", title: "Shipped {{key}}" },
+      { do: "notify", to: ["assignee"], text: "Done" },
+    ],
+  };
+  mockApi(
+    baseRoutes({
+      "GET /projects/project-1/automations": [multiRule],
+      "GET /projects/project-1/automations/rule-1": multiRule,
+    }),
+  );
+  const firstView = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByLabelText("Name");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(
+    await screen.findByText("There is no issue here for {{key}} or {{title}}."),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText("A published release has no assignee or reporter. Remove them."),
+  ).toBeInTheDocument();
+
+  await userEvent.click(screen.getByLabelText("Event"));
+  await userEvent.click(await screen.findByRole("option", { name: "Issue created" }));
+  await waitFor(() => {
+    expect(
+      screen.queryByText("There is no issue here for {{key}} or {{title}}."),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("A published release has no assignee or reporter. Remove them."),
+    ).not.toBeInTheDocument();
+  });
+  firstView.unmount();
+
+  // 2) Conditionless schedule action error clears once a condition is added.
+  const scheduleRule: Automation = {
+    ...rule,
+    trigger: { on: "schedule", every: "1d", time: "09:00" },
+    condition: {},
+    actions: [{ do: "comment", text: "Reminder" }],
+  };
+  mockApi(
+    baseRoutes({
+      "GET /projects/project-1/automations": [scheduleRule],
+      "GET /projects/project-1/automations/rule-1": scheduleRule,
+    }),
+  );
+  const secondView = renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByLabelText("Comment text");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(
+    await screen.findByText(
+      "This action needs an issue. Choose Create issue or Notify, or add a condition under If.",
+    ),
+  ).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: /^If/ }));
+  await userEvent.click(screen.getByRole("button", { name: /Priority: Any/ }));
+  await userEvent.click(await screen.findByRole("option", { name: "High" }));
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(
+      screen.queryByText(
+        "This action needs an issue. Choose Create issue or Notify, or add a condition under If.",
+      ),
+    ).not.toBeInTheDocument(),
+  );
+  secondView.unmount();
+
+  // 3) Single-agent error clears from the remaining action when one is removed.
+  const twoAgents: Automation = {
+    ...rule,
+    trigger: { on: "issue.created" },
+    actions: [
+      { do: "start_agent", agent_id: "assignee" },
+      { do: "start_agent", agent_id: "assignee" },
+    ],
+  };
+  mockApi(
+    baseRoutes({
+      "GET /projects/project-1/automations": [twoAgents],
+      "GET /projects/project-1/automations/rule-1": twoAgents,
+    }),
+  );
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByLabelText("Name");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findAllByText("An automation starts at most one agent.")).toHaveLength(2);
+
+  await userEvent.click(screen.getByRole("button", { name: "Remove action 2" }));
+  await waitFor(() =>
+    expect(screen.queryByText("An automation starts at most one agent.")).not.toBeInTheDocument(),
+  );
 });
 
 it("validates conditionless schedule actions and recipients, and unlocks them once a condition is added", async () => {
@@ -278,12 +388,12 @@ it("validates conditionless schedule actions and recipients, and unlocks them on
     condition: { priority: "high" },
     actions: [{ do: "notify", to: ["assignee"], text: "Check due work" }],
   };
-  mockApi({
-    ...baseRoutes({
+  mockApi(
+    baseRoutes({
       "GET /projects/project-1/automations": [scheduleNotifyRule],
       "GET /projects/project-1/automations/rule-1": scheduleNotifyRule,
     }),
-  });
+  );
   renderApp("/settings/w/acme/p/WEB/automations/rule-1");
   await screen.findByLabelText("Message");
 
@@ -305,19 +415,54 @@ it("validates conditionless schedule actions and recipients, and unlocks them on
   ).toBeInTheDocument();
 });
 
+it("omits Create as sub-issue from the preview and action summary when the trigger has no issue", async () => {
+  const childRule: Automation = {
+    ...rule,
+    trigger: { on: "issue.created" },
+    actions: [{ do: "create_issue", title: "Follow up", child: true }],
+  };
+  mockApi(
+    baseRoutes({
+      "GET /projects/project-1/automations": [childRule],
+      "GET /projects/project-1/automations/rule-1": childRule,
+    }),
+  );
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByLabelText("Title");
+
+  expect(
+    screen.getByText('When an issue is created, create sub-issue "Follow up"'),
+  ).toBeInTheDocument();
+  expect(screen.getByText('Create sub-issue "Follow up"')).toBeInTheDocument();
+
+  await userEvent.click(screen.getByLabelText("Event"));
+  await userEvent.click(await screen.findByRole("option", { name: "Release published" }));
+
+  expect(screen.queryByLabelText("Create as sub-issue")).not.toBeInTheDocument();
+  expect(screen.queryByText(/sub-issue/i)).not.toBeInTheDocument();
+  expect(screen.getByText('When a release is published, create "Follow up"')).toBeInTheDocument();
+  expect(screen.getByText('Create "Follow up"')).toBeInTheDocument();
+
+  // Switching back preserves the checked option and restores the sub-issue wording.
+  await userEvent.click(screen.getByLabelText("Event"));
+  await userEvent.click(await screen.findByRole("option", { name: "Issue created" }));
+  expect(screen.getByLabelText("Create as sub-issue")).toBeChecked();
+  expect(screen.getByText('Create sub-issue "Follow up"')).toBeInTheDocument();
+});
+
 it("shows due in days hint and enforces 0 to 3650 integer limits on Try and Save", async () => {
   const setRule: Automation = {
     ...rule,
     trigger: { on: "issue.created" },
     actions: [{ do: "set" }],
   };
-  const calls = mockApi({
-    ...baseRoutes({
+  const calls = mockApi(
+    baseRoutes({
       "GET /projects/project-1/automations": [setRule],
       "GET /projects/project-1/automations/rule-1": setRule,
       "PATCH /projects/project-1/automations/rule-1": { ...setRule, revision: 2 },
     }),
-  });
+  );
   renderApp("/settings/w/acme/p/WEB/automations/rule-1");
   const dueField = await screen.findByLabelText("Due in (days)");
   expect(screen.getByText("Days after the run (0 to 3650).")).toBeInTheDocument();
@@ -350,12 +495,12 @@ it("requires at least one notify recipient and uses Deleted user for unknown rec
     trigger: { on: "issue.created" },
     actions: [{ do: "notify", to: ["managers", "missing-user-id"], text: "Heads up" }],
   };
-  const calls = mockApi({
-    ...baseRoutes({
+  const calls = mockApi(
+    baseRoutes({
       "GET /projects/project-1/automations": [notifyRule],
       "GET /projects/project-1/automations/rule-1": notifyRule,
     }),
-  });
+  );
   renderApp("/settings/w/acme/p/WEB/automations/rule-1");
   await screen.findByLabelText("Message");
 
@@ -384,12 +529,12 @@ it("keeps typed values when switching action kind and back, and restores removed
       { do: "comment", text: "Second note" },
     ],
   };
-  mockApi({
-    ...baseRoutes({
+  mockApi(
+    baseRoutes({
       "GET /projects/project-1/automations": [twoActions],
       "GET /projects/project-1/automations/rule-1": twoActions,
     }),
-  });
+  );
   renderApp("/settings/w/acme/p/WEB/automations/rule-1");
   await userEvent.click(await screen.findByRole("button", { name: "Show action 1" }));
   await userEvent.type(screen.getByLabelText("Title"), "Follow up bug");
@@ -422,15 +567,15 @@ it("keeps typed values when switching action kind and back, and restores removed
 
 it("marks the last trial outdated after edits, lets the user run it again, and clears stale trial errors", async () => {
   let tryCount = 0;
-  mockApi({
-    ...baseRoutes({
+  mockApi(
+    baseRoutes({
       "POST /projects/project-1/automations/try": () => {
         tryCount += 1;
         if (tryCount === 2) return problem(422, "invalid", "Action 1: comment needs text");
         return { ...trialAnswer, runs: tryCount };
       },
     }),
-  });
+  );
   renderApp("/settings/w/acme/p/WEB/automations/rule-1");
   const commentField = await screen.findByLabelText("Comment text");
 
@@ -457,7 +602,65 @@ it("marks the last trial outdated after edits, lets the user run it again, and c
   await waitFor(() => expect(screen.queryByText(/comment needs text/i)).not.toBeInTheDocument());
 
   await userEvent.click(screen.getAllByRole("button", { name: "Try" })[0] as HTMLElement);
-  expect(await screen.findByText("2 matched, 3 would run")).toBeInTheDocument();
+  expect(await screen.findByText("2 triggered, 3 would run")).toBeInTheDocument();
+  expect(
+    screen.queryByText("Outdated — automation changed since last trial"),
+  ).not.toBeInTheDocument();
+});
+
+it("keeps a trial fresh after Save when the server returns keys in a different order or trims values", async () => {
+  const initialRule: Automation = {
+    ...rule,
+    trigger: { on: "issue.created" },
+    actions: [{ do: "notify", to: ["managers"], text: "Hello" }],
+  };
+  mockApi(
+    baseRoutes({
+      "GET /projects/project-1/automations": [initialRule],
+      "GET /projects/project-1/automations/rule-1": initialRule,
+      "POST /projects/project-1/automations/try": trialAnswer,
+      "PATCH /projects/project-1/automations/rule-1": {
+        ...initialRule,
+        trigger: { by: "people", on: "issue.created" } as Automation["trigger"],
+        actions: [
+          { do: "notify", text: "Hello", to: ["managers"] } as Automation["actions"][number],
+          {
+            do: "create_issue",
+            due_in_days: 5,
+            title: "Follow up",
+          } as Automation["actions"][number],
+        ],
+        max_per_hour: 60,
+        revision: 2,
+      },
+    }),
+  );
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByLabelText("Message");
+
+  // Trigger with "Changed by" set first, plus Notify and Create issue with padded title/numbers.
+  await userEvent.click(screen.getByLabelText("Changed by"));
+  await userEvent.click(await screen.findByRole("option", { name: "People" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add action" }));
+  await userEvent.click(screen.getByRole("combobox", { name: "Action 2 type" }));
+  await userEvent.click(await screen.findByRole("option", { name: "Create issue" }));
+  await userEvent.type(screen.getByLabelText("Title"), "  Follow up  ");
+  await userEvent.type(screen.getByLabelText("Due in (days)"), "05");
+  await userEvent.click(
+    within(document.getElementById("automation-section-advanced") as HTMLElement).getByRole(
+      "button",
+      { name: /Advanced/ },
+    ),
+  );
+  const limitField = screen.getByLabelText("Most runs per hour");
+  await userEvent.clear(limitField);
+  await userEvent.type(limitField, " 60");
+
+  await userEvent.click(screen.getAllByRole("button", { name: "Try" })[0] as HTMLElement);
+  expect(await screen.findByText("Crash on save")).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Automation saved")).toBeInTheDocument();
   expect(
     screen.queryByText("Outdated — automation changed since last trial"),
   ).not.toBeInTheDocument();
@@ -471,8 +674,8 @@ it("warns before saving when an edit or enabling switches who the automation act
     runs_as: "user-2",
   };
   const mira = makeUser({ id: "user-1", name: "Mira Stone" });
-  mockApi({
-    ...baseRoutes({
+  mockApi(
+    baseRoutes({
       "GET /workspaces/workspace-1/members": [
         { user: mira, role: "owner", joined_at: 1 },
         { user: bob, role: "admin", joined_at: 1 },
@@ -481,7 +684,7 @@ it("warns before saving when an edit or enabling switches who the automation act
       "GET /projects/project-1/automations": [otherRule],
       "GET /projects/project-1/automations/rule-1": otherRule,
     }),
-  });
+  );
   renderApp("/settings/w/acme/p/WEB/automations/rule-1");
   const nameField = await screen.findByLabelText("Name");
   await screen.findByText("Acts for Bob");
@@ -509,14 +712,48 @@ it("warns before saving when an edit or enabling switches who the automation act
   ).toBeInTheDocument();
 });
 
+it("warns on rename when cleaning the stored rule will change what the server keeps", async () => {
+  const bob = makeUser({ id: "user-2", name: "Bob" });
+  const mira = makeUser({ id: "user-1", name: "Mira Stone" });
+  const rawRule: Automation = {
+    ...rule,
+    enabled: false,
+    runs_as: "user-2",
+    trigger: { on: "issue.created" },
+    actions: [
+      {
+        do: "create_issue",
+        title: "  Spaced title  ",
+      },
+    ],
+  };
+  mockApi(
+    baseRoutes({
+      "GET /workspaces/workspace-1/members": [
+        { user: mira, role: "owner", joined_at: 1 },
+        { user: bob, role: "admin", joined_at: 1 },
+      ],
+      "GET /workspaces/workspace-1/people": [mira, bob],
+      "GET /projects/project-1/automations": [rawRule],
+      "GET /projects/project-1/automations/rule-1": rawRule,
+    }),
+  );
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const nameField = await screen.findByLabelText("Name");
+  await userEvent.type(nameField, " renamed");
+  expect(
+    screen.getByText("Saving these changes switches this automation from Bob to Mira Stone."),
+  ).toBeInTheDocument();
+});
+
 it("warns when taking over an automation that currently has no actor", async () => {
   const orphanRule: Automation = { ...rule, runs_as: null };
-  mockApi({
-    ...baseRoutes({
+  mockApi(
+    baseRoutes({
       "GET /projects/project-1/automations": [orphanRule],
       "GET /projects/project-1/automations/rule-1": orphanRule,
     }),
-  });
+  );
   renderApp("/settings/w/acme/p/WEB/automations/rule-1");
   await userEvent.type(await screen.findByLabelText("Comment text"), "!");
   expect(
@@ -1236,3 +1473,199 @@ it("shows stored q conditions verbatim with ! and commas in edit and read-only v
   expect(await screen.findByText("!crash, a, a")).toBeInTheDocument();
   expect(screen.queryByText("Is not")).not.toBeInTheDocument();
 });
+
+it("keeps pasted names over 80 characters and counts characters by code point", async () => {
+  const calls = mockApi(
+    baseRoutes({
+      "PATCH /projects/project-1/automations/rule-1": { ...rule, revision: 2 },
+    }),
+  );
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  const nameField = await screen.findByLabelText("Name");
+  expect(nameField).not.toHaveAttribute("maxlength");
+
+  const tooLong = "a".repeat(81);
+  await userEvent.clear(nameField);
+  await userEvent.paste(tooLong);
+  expect(nameField).toHaveValue(tooLong);
+
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Name must be at most 80 characters.")).toBeInTheDocument();
+  expect(calls.some((c) => c.method === "PATCH")).toBe(false);
+
+  const eightyEmoji = "🚀".repeat(80);
+  await userEvent.clear(nameField);
+  await userEvent.paste(eightyEmoji);
+  expect(nameField).toHaveValue(eightyEmoji);
+  await waitFor(() =>
+    expect(screen.queryByText("Name must be at most 80 characters.")).not.toBeInTheDocument(),
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+  expect(calls.find((c) => c.method === "PATCH")?.body).toMatchObject({ name: eightyEmoji });
+});
+
+it("shows translated refusals once in Turkish without raw English", async () => {
+  await loadLocale("tr");
+  setLocale("tr");
+  mockApi({
+    ...baseRoutes({}, "tr"),
+    "POST /projects/project-1/automations": problem(
+      400,
+      "invalid",
+      "Action 1: There is no issue to act on: a schedule needs a condition that finds some, and a release has none. Use create_issue or notify",
+    ),
+  });
+  renderApp("/settings/w/acme/p/WEB/automations/new");
+  const nameField = await screen.findByLabelText("Ad");
+  await userEvent.type(nameField, "Yeni");
+  await userEvent.type(screen.getByLabelText("Yorum metni"), "Merhaba");
+  await userEvent.click(screen.getByRole("button", { name: "Oluştur" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe(
+    "Girdiklerini kontrol et: 1. işlem: Üzerinde çalışılacak issue yok: zamanlama için bir koşul gerekir, release'in ise issue'su yoktur. Issue oluştur ya da bildir",
+  );
+  expect(alert.textContent).not.toContain("There is no issue");
+});
+
+it("shows translated limit_reached refusal once in Turkish", async () => {
+  await loadLocale("tr");
+  setLocale("tr");
+  mockApi({
+    ...baseRoutes({}, "tr"),
+    "POST /projects/project-1/automations": problem(
+      409,
+      "limit_reached",
+      "A project can have at most 50 automations. Change or delete one that is off",
+    ),
+  });
+  renderApp("/settings/w/acme/p/WEB/automations/new");
+  const nameField = await screen.findByLabelText("Ad");
+  await userEvent.type(nameField, "Yeni");
+  await userEvent.type(screen.getByLabelText("Yorum metni"), "Merhaba");
+  await userEvent.click(screen.getByRole("button", { name: "Oluştur" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe(
+    "Bir projede en fazla 50 otomasyon olabilir. Kapalı olanlardan birini değiştir ya da sil",
+  );
+  expect(alert.textContent).not.toContain("A project can have");
+});
+
+it("shows archived refusal once in Turkish without raw English", async () => {
+  await loadLocale("tr");
+  setLocale("tr");
+  mockApi({
+    ...baseRoutes({}, "tr"),
+    "POST /projects/project-1/automations": problem(409, "archived", "The project is archived"),
+  });
+  renderApp("/settings/w/acme/p/WEB/automations/new");
+  const nameField = await screen.findByLabelText("Ad");
+  await userEvent.type(nameField, "Yeni");
+  await userEvent.type(screen.getByLabelText("Yorum metni"), "Merhaba");
+  await userEvent.click(screen.getByRole("button", { name: "Oluştur" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe("Proje arşivlenmiş. Değiştirmek için arşivden çıkar.");
+  expect(alert.textContent).not.toContain("The project is archived");
+});
+
+it("falls back to raw English only when a refusal has no Turkish translation", async () => {
+  await loadLocale("tr");
+  setLocale("tr");
+  mockApi({
+    ...baseRoutes({}, "tr"),
+    "POST /projects/project-1/automations": problem(
+      400,
+      "invalid",
+      "Some brand new server message",
+    ),
+  });
+  renderApp("/settings/w/acme/p/WEB/automations/new");
+  const nameField = await screen.findByLabelText("Ad");
+  await userEvent.type(nameField, "Yeni");
+  await userEvent.type(screen.getByLabelText("Yorum metni"), "Merhaba");
+  await userEvent.click(screen.getByRole("button", { name: "Oluştur" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Girdiğin bir değer geçerli değil.");
+  expect(alert.textContent).toContain("Some brand new server message");
+});
+
+it.each([
+  {
+    locale: "en",
+    code: "not_found",
+    status: 404,
+    detail: "Action 1: Not found, or you do not have access to it",
+    expected: "Action 1: Not found, or you do not have access to it",
+    nameLabel: "Name",
+    textLabel: "Comment text",
+    submitLabel: "Create",
+  },
+  {
+    locale: "tr",
+    code: "not_found",
+    status: 404,
+    detail: "Action 1: Not found, or you do not have access to it",
+    expected: "1. işlem: Bulunamadı ya da erişim yetkin yok",
+    nameLabel: "Ad",
+    textLabel: "Yorum metni",
+    submitLabel: "Oluştur",
+  },
+  {
+    locale: "en",
+    code: "forbidden",
+    status: 403,
+    detail: "Action 1: You are not allowed to start this agent",
+    expected: "Action 1: You are not allowed to start this agent",
+    nameLabel: "Name",
+    textLabel: "Comment text",
+    submitLabel: "Create",
+  },
+  {
+    locale: "tr",
+    code: "forbidden",
+    status: 403,
+    detail: "Action 1: You are not allowed to start this agent",
+    expected: "1. işlem: Bu agent'ı başlatma yetkin yok",
+    nameLabel: "Ad",
+    textLabel: "Yorum metni",
+    submitLabel: "Oluştur",
+  },
+  {
+    locale: "en",
+    code: "forbidden",
+    status: 403,
+    detail: "Action 2: You do not have permission to do this",
+    expected: "Action 2: You do not have permission to do this",
+    nameLabel: "Name",
+    textLabel: "Comment text",
+    submitLabel: "Create",
+  },
+  {
+    locale: "tr",
+    code: "forbidden",
+    status: 403,
+    detail: "Action 2: You do not have permission to do this",
+    expected: "2. işlem: Bunu yapmak için yetkin yok",
+    nameLabel: "Ad",
+    textLabel: "Yorum metni",
+    submitLabel: "Oluştur",
+  },
+] as const)(
+  "shows $code refusal with action prefix once in $locale",
+  async ({ locale, code, status, detail, expected, nameLabel, textLabel, submitLabel }) => {
+    await loadLocale(locale);
+    setLocale(locale);
+    mockApi({
+      ...baseRoutes({}, locale),
+      "POST /projects/project-1/automations": problem(status, code, detail),
+    });
+    renderApp("/settings/w/acme/p/WEB/automations/new");
+    const nameField = await screen.findByLabelText(nameLabel);
+    await userEvent.type(nameField, "New");
+    await userEvent.type(screen.getByLabelText(textLabel), "Hello");
+    await userEvent.click(screen.getByRole("button", { name: submitLabel }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(expected);
+  },
+);

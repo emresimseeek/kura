@@ -731,6 +731,7 @@ func composeJobPrompt(ctx context.Context, q *store.Q, j AgentJob, is Issue, p P
 	}
 	if outsideConfined && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
 		taskB.WriteString("\nWhen you need help outside this repository or another issue you cannot reach, use message_agent on this issue to tell your owner's connected program that manages this project; it sees the message marked as data from a job with outside text.")
+		taskB.WriteString("\nBecause this job deals with text from outside, build variables and extra build network addresses are omitted and internet access is at most documentation; a build failing for a missing variable or blocked address is not a fault in the code.")
 	}
 	if !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
 		if blockedLine, bErr := blockedMessagePromptLine(ctx, q, j, is.ID); bErr != nil {
