@@ -1324,6 +1324,20 @@ func TestMessagesBypassBlockersAndPreserveResume(t *testing.T) {
 				must(e.MessageAgent(ctx, topKey, MessageAgentInput{To: worker.UserID, Task: isCase.ID, Text: "Still there?"}))(t)
 			}
 			e.ok(e.RunnerEnd(ctx, f.ra, rjOpenMsg.ID, RunnerEndInput{Attempt: rjOpenMsg.Attempt, Outcome: "failed", Detail: "boom"}))
+			if !tc.unreadMsg {
+				// Failing a blocked job that owes work now queues a waiting resume job automatically;
+				// cancel it here to exercise RetryJob's fallback on the failed agent_message row.
+				var autoResume struct {
+					ID     string `db:"id"`
+					Reason string `db:"reason"`
+					Detail string `db:"detail"`
+				}
+				e.ok(e.DB.Q().Get(ctx, &autoResume, `SELECT id, reason, detail FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, isCase.ID))
+				if autoResume.Reason != "resume" || autoResume.Detail != waitBlocker {
+					t.Fatalf("%s: expected auto-queued resume waiting on blocker after failure, got %+v", tc.name, autoResume)
+				}
+				e.sql(`UPDATE agent_jobs SET state = 'canceled' WHERE id = ?`, autoResume.ID)
+			}
 			retried := must(e.RetryJob(ctx, e.owner, rjOpenMsg.ID))(t)
 			e.ok(e.DB.Q().Get(ctx, &ignores, `SELECT ignores_blockers FROM agent_jobs WHERE id = ?`, retried.ID))
 			if retried.Reason != "retry" || ignores {
