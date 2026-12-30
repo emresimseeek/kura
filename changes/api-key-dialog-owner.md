@@ -1,3 +1,3 @@
 ### Fixed
 
-- Opening the Create API key dialog right after visiting `/settings/api-keys?of=<agent>` waits until agents finish loading, so the dialog no longer defaults to You instead of the chosen agent.
+- `/settings/api-keys?of=<agent>` waits until agents finish loading or refreshing before allowing a key to be created, and shows an error with retry instead of falling back to You when members fail to load.
