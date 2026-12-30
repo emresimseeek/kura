@@ -638,8 +638,8 @@ it("keeps a trial fresh after Save when the server returns keys in a different o
   renderApp("/settings/w/acme/p/WEB/automations/rule-1");
   await screen.findByLabelText("Message");
 
-  // Trigger with "Changed by" set first, plus Notify and Create issue with padded title/numbers.
-  await userEvent.click(screen.getByLabelText("Changed by"));
+  // Trigger with "By" set first, plus Notify and Create issue with padded title/numbers.
+  await userEvent.click(screen.getByLabelText("By"));
   await userEvent.click(await screen.findByRole("option", { name: "People" }));
   await userEvent.click(screen.getByRole("button", { name: "Add action" }));
   await userEvent.click(screen.getByRole("combobox", { name: "Action 2 type" }));
