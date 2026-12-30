@@ -222,4 +222,19 @@ export const howTo: Translation<typeof english> = {
     "Bir agent seçildiğinde yalnızca o agent'ı uyandıran veya durduran olaylar gönderilir.",
   "webhooks.next":
     "Webhook oluştur seçeneğine tıkla, imza gizli anahtarını alıcı servisinde sakla ve Test gönder çalıştır.",
+
+  "automations.title": "Otomasyonlar nasıl çalışır",
+  "automations.summary":
+    "Otomasyonlar bu projede bir değişiklik olduğunda, bir issue geciktiğinde, bir release yayımlandığında veya zamanlamayla işlem çalıştırır. Her otomasyon, onu oluşturan ya da davranışını en son değiştiren kişi adına çalışır; çok sık çalışırsa veya üst üste hata verirse durur.",
+  "automations.step1":
+    "Yeni otomasyon seçeneğine tıkla ve ne zaman çalışacağını seç: bir issue ya da pull request olayı, yayımlanan bir release veya bir zamanlama.",
+  "automations.step2":
+    "Hangi issue'ların eşleşeceğini daraltmak için isteğe bağlı koşullar ekle, ardından bir veya daha fazla işlem seç (alanları değiştir, yorum ekle, issue oluştur, bağla, bildir veya agent başlat).",
+  "automations.step3":
+    "Hiçbir şeyi değiştirmeden son geçmiş üzerinde denemek için Dene seçeneğini kullan, kaydet ve hazır olduğunda etkinleştir.",
+  "automations.example": "Acil Bug -> Agent başlat",
+  "automations.exampleNote":
+    "Tek bir çalışma tüm işlemleri tek adımda uygular ve bir zincir 3 otomasyondan sonra durur.",
+  "automations.next":
+    "Yeni bir otomasyon eklemek için Yeni otomasyon seçeneğine tıkla veya mevcut bir otomasyonu açıp ayarlarını, çalışmalarını ve denemesini incele.",
 };
