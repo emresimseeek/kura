@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -161,4 +162,239 @@ func TestJobStateClone(t *testing.T) {
 	if empty.PendingEnd.Usage == nil || empty.CreatedCommits != nil || empty.PendingEnd.Until != nil {
 		t.Fatalf("nil vs empty distinction not preserved: %+v %+v", empty, empty.PendingEnd)
 	}
+}
+
+func TestNewRunningJobSessionOnTakeover(t *testing.T) {
+	newRunner := func(t *testing.T, serverURL string) (*Runner, *fakeProgram) {
+		t.Helper()
+		prog := &fakeProgram{name: program.Codex}
+		r, err := New(Options{
+			Dir:      t.TempDir(),
+			Config:   Config{ServerURL: serverURL, Token: "test-token", Name: "r"},
+			Now:      func() time.Time { return time.UnixMilli(12345) },
+			Programs: map[string]program.Program{program.Codex: prog},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, prog
+	}
+
+	newSessionServer := func(t *testing.T) (*httptest.Server, *sync.Mutex, *[]SessionRequest) {
+		t.Helper()
+		var mu sync.Mutex
+		var got []SessionRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/session") {
+				var req SessionRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+					mu.Lock()
+					got = append(got, req)
+					mu.Unlock()
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("{}"))
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &mu, &got
+	}
+
+	takeover := func(t *testing.T, r *Runner, prog *fakeProgram, saved jobState, job Job) *runningJob {
+		t.Helper()
+		if err := saveJobState(r.stateDir, saved); err != nil {
+			t.Fatal(err)
+		}
+		rj, err := newRunningJob(r, job, prog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			rj.deadlineTimer.Stop()
+			rj.cancel()
+		})
+		return rj
+	}
+
+	baseJob := func(id string, attempt int, session string) Job {
+		return Job{
+			ID:      id,
+			Attempt: attempt,
+			Key:     "k",
+			Session: session,
+			Issue:   JobIssue{ID: "i1", Key: "KUR-1", Title: "Session takeover"},
+			Project: JobProject{Key: "KUR"},
+			Program: program.Codex,
+		}
+	}
+
+	t.Run("new_attempt_empty_session_clears_session_and_synced", func(t *testing.T) {
+		srv, mu, sent := newSessionServer(t)
+		r, prog := newRunner(t, srv.URL)
+		rj := takeover(t, r, prog, jobState{
+			JobID:         "job-new-empty-synced",
+			Attempt:       1,
+			IssueID:       "i1",
+			IssueKey:      "KUR-1",
+			Session:       "old-sess",
+			SessionSynced: "old-sess",
+			NextSeq:       1,
+		}, baseJob("job-new-empty-synced", 2, ""))
+
+		if rj.state.Attempt != 2 || rj.state.Session != "" || rj.state.SessionSynced != "" {
+			t.Fatalf("got state attempt=%d session=%q synced=%q, want 2, empty, empty",
+				rj.state.Attempt, rj.state.Session, rj.state.SessionSynced)
+		}
+		disk, ok, err := loadJobState(r.stateDir, "job-new-empty-synced")
+		if err != nil || !ok {
+			t.Fatalf("loadJobState: ok=%v err=%v", ok, err)
+		}
+		if disk.Attempt != 2 || disk.Session != "" || disk.SessionSynced != "" {
+			t.Fatalf("got disk state attempt=%d session=%q synced=%q, want 2, empty, empty",
+				disk.Attempt, disk.Session, disk.SessionSynced)
+		}
+
+		// Clearing SessionSynced ensures the new attempt reports even if it gets the same session ID.
+		rj.setSession("old-sess")
+		if err := rj.flushOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		got := append([]SessionRequest(nil), (*sent)...)
+		mu.Unlock()
+		if len(got) != 1 || got[0].Attempt != 2 || got[0].Session != "old-sess" {
+			t.Fatalf("sent sessions = %+v, want [{Attempt:2 Session:old-sess}]", got)
+		}
+	})
+
+	t.Run("new_attempt_empty_session_clears_unsynced_session", func(t *testing.T) {
+		srv, _, _ := newSessionServer(t)
+		r, prog := newRunner(t, srv.URL)
+		rj := takeover(t, r, prog, jobState{
+			JobID:    "job-new-empty-unsynced",
+			Attempt:  1,
+			IssueID:  "i1",
+			IssueKey: "KUR-1",
+			Session:  "old-unsynced",
+			NextSeq:  1,
+		}, baseJob("job-new-empty-unsynced", 2, ""))
+
+		if rj.state.Attempt != 2 || rj.state.Session != "" || rj.state.SessionSynced != "" {
+			t.Fatalf("got state attempt=%d session=%q synced=%q, want 2, empty, empty",
+				rj.state.Attempt, rj.state.Session, rj.state.SessionSynced)
+		}
+		disk, ok, err := loadJobState(r.stateDir, "job-new-empty-unsynced")
+		if err != nil || !ok {
+			t.Fatalf("loadJobState: ok=%v err=%v", ok, err)
+		}
+		if disk.Attempt != 2 || disk.Session != "" || disk.SessionSynced != "" {
+			t.Fatalf("got disk state attempt=%d session=%q synced=%q, want 2, empty, empty",
+				disk.Attempt, disk.Session, disk.SessionSynced)
+		}
+	})
+
+	t.Run("new_attempt_with_session", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			savedSess  string
+			savedSync  string
+			jobSess    string
+			wantSess   string
+			wantSynced string
+		}{
+			{
+				name:       "keeps_synced_session",
+				savedSess:  "sess-1",
+				savedSync:  "sess-1",
+				jobSess:    "sess-1",
+				wantSess:   "sess-1",
+				wantSynced: "sess-1",
+			},
+			{
+				name:       "keeps_unsynced_session",
+				savedSess:  "sess-unsynced",
+				savedSync:  "",
+				jobSess:    "sess-unsynced",
+				wantSess:   "sess-unsynced",
+				wantSynced: "",
+			},
+			{
+				name:       "takes_server_session_when_local_empty",
+				savedSess:  "",
+				savedSync:  "",
+				jobSess:    "sess-2",
+				wantSess:   "sess-2",
+				wantSynced: "",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv, _, _ := newSessionServer(t)
+				r, prog := newRunner(t, srv.URL)
+				jobID := "job-new-sess-" + tc.name
+				rj := takeover(t, r, prog, jobState{
+					JobID:         jobID,
+					Attempt:       1,
+					IssueID:       "i1",
+					IssueKey:      "KUR-1",
+					Session:       tc.savedSess,
+					SessionSynced: tc.savedSync,
+					NextSeq:       1,
+				}, baseJob(jobID, 2, tc.jobSess))
+
+				if rj.state.Attempt != 2 || rj.state.Session != tc.wantSess || rj.state.SessionSynced != tc.wantSynced {
+					t.Fatalf("got state attempt=%d session=%q synced=%q, want 2, %q, %q",
+						rj.state.Attempt, rj.state.Session, rj.state.SessionSynced, tc.wantSess, tc.wantSynced)
+				}
+			})
+		}
+	})
+
+	t.Run("same_attempt_empty_session_keeps_session", func(t *testing.T) {
+		t.Run("already_synced", func(t *testing.T) {
+			srv, _, _ := newSessionServer(t)
+			r, prog := newRunner(t, srv.URL)
+			rj := takeover(t, r, prog, jobState{
+				JobID:         "job-same-synced",
+				Attempt:       1,
+				IssueID:       "i1",
+				IssueKey:      "KUR-1",
+				Session:       "sess-1",
+				SessionSynced: "sess-1",
+				NextSeq:       1,
+			}, baseJob("job-same-synced", 1, ""))
+
+			if rj.state.Attempt != 1 || rj.state.Session != "sess-1" || rj.state.SessionSynced != "sess-1" {
+				t.Fatalf("got state attempt=%d session=%q synced=%q, want 1, sess-1, sess-1",
+					rj.state.Attempt, rj.state.Session, rj.state.SessionSynced)
+			}
+		})
+
+		t.Run("not_yet_synced", func(t *testing.T) {
+			srv, mu, sent := newSessionServer(t)
+			r, prog := newRunner(t, srv.URL)
+			rj := takeover(t, r, prog, jobState{
+				JobID:    "job-same-unsynced",
+				Attempt:  1,
+				IssueID:  "i1",
+				IssueKey: "KUR-1",
+				Session:  "sess-1",
+				NextSeq:  1,
+			}, baseJob("job-same-unsynced", 1, ""))
+
+			if rj.state.Attempt != 1 || rj.state.Session != "sess-1" || rj.state.SessionSynced != "" {
+				t.Fatalf("got state attempt=%d session=%q synced=%q, want 1, sess-1, empty",
+					rj.state.Attempt, rj.state.Session, rj.state.SessionSynced)
+			}
+			if err := rj.flushOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			got := append([]SessionRequest(nil), (*sent)...)
+			mu.Unlock()
+			if len(got) != 1 || got[0].Attempt != 1 || got[0].Session != "sess-1" {
+				t.Fatalf("sent sessions = %+v, want [{Attempt:1 Session:sess-1}]", got)
+			}
+		})
+	})
 }
