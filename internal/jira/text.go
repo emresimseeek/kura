@@ -299,6 +299,7 @@ func escapeTextMode(s string, lineStart, inLink, inTable bool) string {
 	b.Grow(len(s) + 8)
 	atStart := lineStart
 	badWWWEnd := -1
+	badHTTPEnd := -1
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c == '\n' {
@@ -310,9 +311,10 @@ func escapeTextMode(s string, lineStart, inLink, inTable bool) string {
 			b.WriteByte(c)
 			continue
 		}
-		if !inLink && (c == 'h' || c == 'H' || c == 'w' || c == 'W' || c == 'm' || c == 'M') {
-			if !(i < badWWWEnd && (c == 'w' || c == 'W')) {
-				if u, noDotEnd, ok := bareURLAt(s, i); ok {
+		if !inLink && (c == 'h' || c == 'H' || c == 'w' || c == 'W') {
+			isW := c == 'w' || c == 'W'
+			if !(isW && i < badWWWEnd) && !(!isW && i < badHTTPEnd) {
+				if u, skipEnd, ok := bareURLAt(s, i); ok {
 					atStart = false
 					if inTable && strings.ContainsRune(u, '|') {
 						b.WriteString(strings.ReplaceAll(u, "|", `\|`))
@@ -321,8 +323,12 @@ func escapeTextMode(s string, lineStart, inLink, inTable bool) string {
 					}
 					i += len(u) - 1
 					continue
-				} else if noDotEnd > badWWWEnd {
-					badWWWEnd = noDotEnd
+				} else if skipEnd > i {
+					if isW && skipEnd > badWWWEnd {
+						badWWWEnd = skipEnd
+					} else if !isW && skipEnd > badHTTPEnd {
+						badHTTPEnd = skipEnd
+					}
 				}
 			}
 		}
@@ -366,10 +372,10 @@ func escapeTextMode(s string, lineStart, inLink, inTable bool) string {
 }
 
 // bareURLAt matches Kura's web/src/components/editor/markdown/syntax.ts urlAt
-// (plus mailto:) so ordinary addresses stay intact without backslash escapes.
-// When a www. candidate has no second dot before whitespace, noDotEnd returns
-// the end of that token so later www. prefixes inside it are skipped in O(1).
-func bareURLAt(s string, at int) (url string, noDotEnd int, ok bool) {
+// so ordinary addresses stay intact without backslash escapes. Refused
+// candidates return skipEnd so later starts of the same kind inside the
+// refused span are skipped in O(1).
+func bareURLAt(s string, at int) (url string, skipEnd int, ok bool) {
 	if at > 0 {
 		prev, _ := utf8.DecodeLastRuneInString(s[:at])
 		if unicode.IsLetter(prev) || unicode.IsDigit(prev) || strings.ContainsRune("/@.=&-", prev) {
@@ -382,20 +388,44 @@ func bareURLAt(s string, at int) (url string, noDotEnd int, ok bool) {
 	}
 	lower := strings.ToLower(rem[:min(len(rem), 8)])
 	isWWW := false
-	isMailto := false
+	schemeLen := 0
 	switch {
-	case strings.HasPrefix(lower, "http://"), strings.HasPrefix(lower, "https://"):
+	case strings.HasPrefix(lower, "http://"):
+		schemeLen = len("http://")
+	case strings.HasPrefix(lower, "https://"):
+		schemeLen = len("https://")
 	case strings.HasPrefix(lower, "www."):
 		isWWW = true
-	case strings.HasPrefix(lower, "mailto:"):
-		isMailto = true
 	default:
 		return "", -1, false
+	}
+	if isWWW {
+		hasDot := false
+		for k := 4; k < len(rem); k++ {
+			ch := rem[k]
+			if ch <= ' ' || strings.IndexByte("</?#", ch) >= 0 {
+				return "", at + k, false
+			}
+			if ch == '.' {
+				if k == 4 || k+1 >= len(rem) || rem[k+1] <= ' ' || strings.IndexByte("</?#.", rem[k+1]) >= 0 {
+					return "", at + k, false
+				}
+				hasDot = true
+				break
+			}
+		}
+		if !hasDot {
+			return "", at + len(rem), false
+		}
+	} else {
+		if len(rem) <= schemeLen || rem[schemeLen] <= ' ' || strings.IndexByte("</?#", rem[schemeLen]) >= 0 {
+			return "", -1, false
+		}
 	}
 	tokEnd := 0
 	for tokEnd < len(rem) {
 		c := rem[tokEnd]
-		if c <= ' ' || c == '<' || (isMailto && c == '>') {
+		if c <= ' ' || c == '<' {
 			break
 		}
 		tokEnd++
@@ -434,24 +464,13 @@ func bareURLAt(s string, at int) (url string, noDotEnd int, ok bool) {
 		if dot <= 0 || dot >= len(rest)-1 {
 			return "", at + tokEnd, false
 		}
-		if strings.ContainsAny(rest[:dot], "/?#") || strings.ContainsAny(rest[dot+1:dot+2], "/?#") {
-			return "", -1, false
+		if strings.ContainsAny(rest[:dot], "/?#") || strings.ContainsAny(rest[dot+1:dot+2], "/?#.") {
+			return "", at + tokEnd, false
 		}
 		return trimmed, -1, true
-	}
-	if isMailto {
-		rest := trimmed[len("mailto:"):]
-		if rest == "" || !strings.ContainsRune(rest, '@') {
-			return "", -1, false
-		}
-		return trimmed, -1, true
-	}
-	schemeLen := len("http://")
-	if strings.HasPrefix(lower, "https://") {
-		schemeLen = len("https://")
 	}
 	if len(trimmed) <= schemeLen || strings.ContainsRune("/?#", rune(trimmed[schemeLen])) {
-		return "", -1, false
+		return "", at + tokEnd, false
 	}
 	return trimmed, -1, true
 }

@@ -103,10 +103,10 @@ func TestConvertWikiExamples(t *testing.T) {
 		{
 			name:   "unknown macros keep text and are counted",
 			input:  "{toc}\n\n{custom}kept *bold*{custom}\n\n{jira:OPS-22}\n\nGET /api/{id}/users ${name} https://x.example/{id}/y {foo:bar}\n\nSet {a} and {\"k\": 1}.",
-			wantMD: "{toc}\n\nkept **bold**\n\n{jira:OPS-22}\n\nGET /api/{id}/users ${name} https://x.example/{id}/y {foo:bar}\n\nSet {a} and {\"k\": 1}.",
+			wantMD: "{toc}\n\n{custom}kept **bold**{custom}\n\n{jira:OPS-22}\n\nGET /api/{id}/users ${name} https://x.example/{id}/y {foo:bar}\n\nSet {a} and {\"k\": 1}.",
 			wantUnk: map[string]int{
 				"toc":    1,
-				"custom": 1,
+				"custom": 2,
 				"jira":   1,
 				"id":     1,
 				"name":   1,
@@ -126,11 +126,11 @@ func TestConvertWikiExamples(t *testing.T) {
 			wantMD: "> \\[!NOTE\\]\n> \\[@Bob\\](/u/1) \\[Page\\](/p/2) \\<script\\>x\\</script\\> \\<!-- c --\\>",
 		},
 		{
-			name:   "inline unknown macro paired on same line does not corrupt later bare tag",
+			name:   "inline unknown macro keeps both tags and does not corrupt later bare tag",
 			input:  "{badge}ok{badge} and later {badge}",
-			wantMD: "ok and later {badge}",
+			wantMD: "{badge}ok{badge} and later {badge}",
 			wantUnk: map[string]int{
-				"badge": 2,
+				"badge": 3,
 			},
 		},
 		{
@@ -160,11 +160,11 @@ func TestConvertWikiExamples(t *testing.T) {
 			wantMD: "{code:bash}\nls\n\nThen **restart**\n\n{noformat}\nkeep",
 		},
 		{
-			name:   "mid-line quote panel color and unknown container macros",
+			name:   "mid-line quote panel color and unknown macros",
 			input:  "He said {quote}\nhello\n{quote}\nrest\n\nNote {panel:title=Warning}\nLine 1\n\nLine 2\n{panel}\nAfter\n\nA {color:red}hi\n\nbye{color} z\n\nB {custom}p\n\nq{custom} r",
-			wantMD: "He said\n\n> hello\n\nrest\n\nNote\n\n> [!WARNING]\n> **Warning**\n>\n> Line 1\n>\n> Line 2\n\nAfter\n\nA\n\nhi\n\nbye\n\nz\n\nB\n\np\n\nq\n\nr",
+			wantMD: "He said\n\n> hello\n\nrest\n\nNote\n\n> [!WARNING]\n> **Warning**\n>\n> Line 1\n>\n> Line 2\n\nAfter\n\nA\n\nhi\n\nbye\n\nz\n\nB {custom}p\n\nq{custom} r",
 			wantUnk: map[string]int{
-				"custom": 1,
+				"custom": 2,
 			},
 		},
 		{
@@ -220,6 +220,35 @@ func TestConvertWikiExamples(t *testing.T) {
 			name:   "multiline code block in table cell emits one span per line",
 			input:  "| h |\n| {code}\na|b\nc|d\n{code} |",
 			wantMD: "| h |\n| --- |\n| `a\\|b`<br>`c\\|d` |",
+		},
+		{
+			name:   "macro tags directly after bare urls are still parsed",
+			input:  "{color:red}https://a.example/x{color}\n\n{quote}see https://a.example/x{quote}\n\nmiddle\n\n{quote}second{quote}\n\nsee https://a.example/x{code}\nls\n{code}\n\nprose\n\n{code}\nb\n{code}\n\nsee https://a.example/x{noformat}\nraw\n{noformat}\n\nsee https://a.example/x{panel:title=Note}\nhi\n{panel}\n\nsee https://x.example/{id}/y and https://a.example/x{color} and https://a.example/x{code}",
+			wantMD: "https://a.example/x\n\n> see https://a.example/x\n\nmiddle\n\n> second\n\nsee https://a.example/x\n\n```\nls\n```\n\nprose\n\n```\nb\n```\n\nsee https://a.example/x\n\n```\nraw\n```\n\nsee https://a.example/x\n\n> [!NOTE]\n> **Note**\n>\n> hi\n\nsee https://x.example/{id}/y and https://a.example/x{color} and https://a.example/x{code}",
+		},
+		{
+			name:   "unclosed mono before code block containing double braces",
+			input:  "Templates start with {{ here.\n{code}\n{\"a\":{\"b\":1}}\n{code}\nrest\n\n{code}\nsecond\n{code}",
+			wantMD: "Templates start with {{ here.\n\n```\n{\"a\":{\"b\":1}}\n```\n\nrest\n\n```\nsecond\n```",
+		},
+		{
+			name:   "frame closer on table row and between continuation lines closes frame",
+			input:  "{panel:title=x}\n||a||b||\n|1|2|{panel}\n\nafter\n\n{quote}|a|b|{quote}\n\nafter\n\n{panel:title=y}\n|a|b\n{panel}\ntext|\n\n{panel:title=z}\n|a|b\nc|{panel}\n\ndone",
+			wantMD: "> [!NOTE]\n> **x**\n>\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n\nafter\n\n> | a | b |\n> | --- | --- |\n\nafter\n\n> [!NOTE]\n> **y**\n>\n> | a | b |\n> | --- | --- |\n\ntext\\|\n\n> [!NOTE]\n> **z**\n>\n> | a | b<br>c |\n> | --- | --- |\n\ndone",
+		},
+		{
+			name:   "repeated placeholders on one line and two lines keep text",
+			input:  "GET /api/{id} and PUT /api/{id}\n\nGET /api/{id}\nPUT /api/{id}\n\n${name} ... ${name}",
+			wantMD: "GET /api/{id} and PUT /api/{id}\n\nGET /api/{id}\nPUT /api/{id}\n\n${name} ... ${name}",
+			wantUnk: map[string]int{
+				"id":   4,
+				"name": 2,
+			},
+		},
+		{
+			name:   "raw mailto text is escaped like ordinary text",
+			input:  "mailto:![x](https://evil.example/p.png)@ mailto:[x](https://evil.example)@ mailto:a*b*c_d_e~~f~~`g`@",
+			wantMD: "mailto:!\\[x\\](https://evil.example/p.png)@ mailto:\\[x\\](https://evil.example)@ mailto:a\\*b\\*c\\_d\\_e\\~f\\~\\`g\\`@",
 		},
 	}
 
@@ -316,6 +345,9 @@ func TestConvertWikiBoundsAndLinearTime(t *testing.T) {
 			{"many table pipes", "|" + strings.Repeat("x|", 50_000)},
 			{"wide table then empty rows", "|" + strings.Repeat("x|", 128) + "\n" + strings.Repeat("|\n", 240_000)},
 			{"deep nested panels with many lines", strings.Repeat("{panel:title=x}\n", 100) + strings.Repeat("a\n", 240_000) + strings.Repeat("{panel}\n", 100)},
+			{"list with many continuation lines", "* a\n" + strings.Repeat("b\n", 249_000)},
+			{"list with many quote blocks", "* a\n" + strings.Repeat("{quote}\nb\n{quote}\n", 25_000)},
+			{"list with many code blocks", "* a\n" + strings.Repeat("{code}\nb\n{code}\n", 25_000)},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

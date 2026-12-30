@@ -27,7 +27,7 @@ func ConvertWiki(src string) TextResult {
 	src = strings.ReplaceAll(src, "\r", "\n")
 
 	lineStarts, lineEnds := computeLineBounds(src)
-	macros, monoClose := pairMacroTags(src, lineStarts)
+	macros, monoClose := pairMacroTags(src, lineStarts, lineEnds)
 	w := wikiParser{
 		src:            src,
 		c:              &c,
@@ -52,7 +52,6 @@ const (
 	frameQuote
 	framePanel
 	frameColor
-	frameUnknown
 )
 
 type wikiListLevel struct {
@@ -147,7 +146,7 @@ func (f *wikiFrame) appendToLastListItem(s string, indent string, p *wikiParser)
 		return
 	}
 	indented := prefixLines(s, indent, indent, "")
-	f.listLines[len(f.listLines)-1] += "\n" + indented
+	f.listLines = append(f.listLines, indented)
 	p.addBytes(len(indented) + 1 + p.quoteDepth*2*(1+strings.Count(indented, "\n")))
 }
 
@@ -259,15 +258,26 @@ func computeLineBounds(src string) (starts, ends []int) {
 	return starts, ends
 }
 
-// pairMacroTags pairs {code}, {noformat}, {quote}, {panel}, {color}, and
-// unknown macros by position in a single O(n) pass, and indexes closed {{...}}
-// spans so neither the block nor inline parser rescans the input.
-func pairMacroTags(src string, lineStarts []int) (map[int]wikiMacroMatch, map[int]int) {
+func isWikiBlockOrColorMacro(name string) bool {
+	switch name {
+	case "code", "noformat", "quote", "panel", "color":
+		return true
+	default:
+		return false
+	}
+}
+
+// pairMacroTags pairs {code}, {noformat}, {quote}, {panel}, and {color} by
+// position in a single O(n) pass, keeps unknown macros unpaired so repeated
+// placeholders never lose text, and indexes single-line {{...}} spans so
+// neither the block nor inline parser rescans the input.
+func pairMacroTags(src string, lineStarts, lineEnds []int) (map[int]wikiMacroMatch, map[int]int) {
 	matches := map[int]wikiMacroMatch{}
 	monoClose := map[int]int{}
 	openStacks := map[string][]int{}
 	noRawClose := map[string]bool{}
-	lastMono := strings.LastIndex(src, "}}")
+	checkedMonoLine := -1
+	lineLastMono := -1
 	curLine := 0
 
 	for i := 0; i < len(src); {
@@ -279,8 +289,17 @@ func pairMacroTags(src string, lineStarts []int) (map[int]wikiMacroMatch, map[in
 			continue
 		}
 		if src[i] == '{' && i+1 < len(src) && src[i+1] == '{' {
-			if i < lastMono {
-				if idx := strings.Index(src[i+2:], "}}"); idx >= 0 {
+			lineEnd := lineEnds[curLine]
+			if checkedMonoLine != curLine {
+				checkedMonoLine = curLine
+				if idx := strings.LastIndex(src[i+2:lineEnd], "}}"); idx >= 0 {
+					lineLastMono = i + 2 + idx
+				} else {
+					lineLastMono = -1
+				}
+			}
+			if i < lineLastMono {
+				if idx := strings.Index(src[i+2:lineEnd], "}}"); idx >= 0 {
 					end := i + 2 + idx + 2
 					monoClose[i] = end
 					i = end
@@ -290,15 +309,24 @@ func pairMacroTags(src string, lineStarts []int) (map[int]wikiMacroMatch, map[in
 			i += 2
 			continue
 		}
-		if (src[i] == 'h' || src[i] == 'H' || src[i] == 'w' || src[i] == 'W' || src[i] == 'm' || src[i] == 'M') && isBareURLStart(src, i) {
+		if (src[i] == 'h' || src[i] == 'H' || src[i] == 'w' || src[i] == 'W') && isBareURLStart(src, i) {
 			j := i
 			for j < len(src) {
 				c := src[j]
 				if c <= ' ' || c == '<' || c == '>' || c == '[' || c == ']' || c == '|' || c == '"' || c == '\'' || c == '\\' {
 					break
 				}
-				if c == '{' && j+1 < len(src) && src[j+1] == '{' {
-					break
+				if c == '{' {
+					if j+1 < len(src) && src[j+1] == '{' {
+						break
+					}
+					if tag, end, ok := parseMacroAt(src, j); ok {
+						if isWikiBlockOrColorMacro(tag.name) {
+							break
+						}
+						j = end
+						continue
+					}
 				}
 				j++
 			}
@@ -362,7 +390,7 @@ func pairMacroTags(src string, lineStarts []int) (map[int]wikiMacroMatch, map[in
 				i = end
 				continue
 			}
-			if tag.name == "anchor" {
+			if !isWikiBlockOrColorMacro(tag.name) {
 				matches[i] = wikiMacroMatch{
 					tag:        tag,
 					openStart:  i,
@@ -430,14 +458,22 @@ func (p *wikiParser) parse() string {
 		}
 		trimmed := strings.TrimSpace(line)
 
-		// Table rows starting with '|' keep multi-line raw {code}/{noformat} blocks
-		// and continue until a closing unescaped '|' before a blank line or next row.
+		// Table rows starting with '|' keep multi-line raw {code}/{noformat} blocks,
+		// stop before an active closer of an open frame, and continue until a
+		// closing unescaped '|' before a blank line, next row, or frame closer.
 		if strings.HasPrefix(strings.TrimLeft(line, " \t"), "|") {
-			rowSrc, rowOff, endLine := p.collectTableRow(i, line, off)
+			rowSrc, rowOff, endLine, closerPos := p.collectTableRow(i, line, off)
 			f := p.top()
 			f.flushPara(p)
 			f.flushList()
 			p.addTableRow(f, rowSrc, rowOff)
+			if closerPos >= 0 {
+				pendingText = p.src[closerPos:p.lineEnds[endLine]]
+				pendingOff = closerPos
+				hasPending = true
+				i = endLine
+				continue
+			}
 			i = endLine + 1
 			continue
 		}
@@ -607,8 +643,7 @@ func (p *wikiParser) openContainer(m wikiMacroMatch) {
 	case "color":
 		frame = wikiFrame{kind: frameColor, name: "color", closePos: m.closeStart}
 	default:
-		p.c.addUnknown(m.tag.name)
-		frame = wikiFrame{kind: frameUnknown, name: m.tag.name, closePos: m.closeStart}
+		return
 	}
 
 	parent := p.top()
@@ -661,8 +696,8 @@ func (p *wikiParser) popAndAttach() wikiFrame {
 		parent := p.top()
 		if frame.inListItem && len(parent.listLines) > 0 {
 			indented := prefixLines(rendered, frame.listIndent, frame.listIndent, "")
-			parent.listLines[len(parent.listLines)-1] += "\n" + indented
-			p.addBytes(len(frame.listIndent) * (1 + strings.Count(rendered, "\n")))
+			parent.listLines = append(parent.listLines, indented)
+			p.addBytes(1 + len(frame.listIndent)*(1+strings.Count(rendered, "\n")))
 		} else {
 			parent.appendRenderedBlock(rendered)
 		}
@@ -670,15 +705,18 @@ func (p *wikiParser) popAndAttach() wikiFrame {
 	return frame
 }
 
-func (p *wikiParser) collectTableRow(startLine int, firstLine string, firstOff int) (rowSrc string, rowOff int, endLine int) {
+func (p *wikiParser) collectTableRow(startLine int, firstLine string, firstOff int) (rowSrc string, rowOff int, endLine int, closerPos int) {
 	lead := len(firstLine) - len(strings.TrimLeft(firstLine, " \t"))
 	rowOff = firstOff + lead
 	endLine = startLine
-	curEnd := p.scanTableLineEnd(startLine, firstOff+lead, p.lineEnds[startLine], &endLine)
-	if endsWithUnescapedPipe(p.src[rowOff:curEnd]) {
-		return p.src[rowOff:curEnd], rowOff, endLine
+	curEnd, closerPos := p.scanTableLineEndOrCloser(startLine, firstOff+lead, p.lineEnds[startLine], &endLine)
+	if closerPos >= 0 {
+		return p.src[rowOff:closerPos], rowOff, endLine, closerPos
 	}
-	// Look ahead for a closing '|' before a blank line or next row starting with '|'.
+	if endsWithUnescapedPipe(p.src[rowOff:curEnd]) {
+		return p.src[rowOff:curEnd], rowOff, endLine, -1
+	}
+	// Look ahead for a closing '|' before a blank line, next row, or frame closer.
 	scanLine := endLine + 1
 	for scanLine < len(p.lineStarts) {
 		ls := p.lineStarts[scanLine]
@@ -691,18 +729,25 @@ func (p *wikiParser) collectTableRow(startLine int, firstLine string, firstOff i
 			break
 		}
 		nextEndLine := scanLine
-		nextEnd := p.scanTableLineEnd(scanLine, ls, le, &nextEndLine)
+		nextEnd, nextCloser := p.scanTableLineEndOrCloser(scanLine, ls, le, &nextEndLine)
+		if nextCloser >= 0 {
+			if endsWithUnescapedPipe(p.src[ls:nextEnd]) {
+				return p.src[rowOff:nextEnd], rowOff, nextEndLine, nextCloser
+			}
+			break
+		}
 		if endsWithUnescapedPipe(p.src[ls:nextEnd]) {
-			return p.src[rowOff:nextEnd], rowOff, nextEndLine
+			return p.src[rowOff:nextEnd], rowOff, nextEndLine, -1
 		}
 		scanLine = nextEndLine + 1
 	}
-	return p.src[rowOff:curEnd], rowOff, endLine
+	return p.src[rowOff:curEnd], rowOff, endLine, -1
 }
 
-// scanTableLineEnd advances past any paired raw {code}/{noformat} block that
-// opens on the current line and closes on a later line.
-func (p *wikiParser) scanTableLineEnd(lineIdx, startOff, endOff int, outEndLine *int) int {
+// scanTableLineEndOrCloser advances past any paired raw {code}/{noformat} block
+// that opens on the current line and closes on a later line, stopping early at
+// an active or depth-skipped closer of an open outer frame.
+func (p *wikiParser) scanTableLineEndOrCloser(lineIdx, startOff, endOff int, outEndLine *int) (end int, closerPos int) {
 	pos := startOff
 	curLine := lineIdx
 	for pos < endOff {
@@ -713,7 +758,7 @@ func (p *wikiParser) scanTableLineEnd(lineIdx, startOff, endOff int, outEndLine 
 		if p.src[pos] == '{' && pos+1 < endOff && p.src[pos+1] == '{' {
 			if end, ok := p.monoClose[pos]; ok {
 				if end > endOff {
-					return endOff
+					return endOff, -1
 				}
 				pos = end
 				continue
@@ -722,6 +767,9 @@ func (p *wikiParser) scanTableLineEnd(lineIdx, startOff, endOff int, outEndLine 
 			continue
 		}
 		if p.src[pos] == '{' {
+			if p.activeClosePos[pos] > 0 || p.skippedClosers[pos] {
+				return pos, pos
+			}
 			if m, ok := p.macros[pos]; ok && m.closeStart >= 0 && m.closeLine > curLine &&
 				(m.tag.name == "code" || m.tag.name == "noformat") {
 				curLine = m.closeLine
@@ -733,7 +781,7 @@ func (p *wikiParser) scanTableLineEnd(lineIdx, startOff, endOff int, outEndLine 
 		}
 		pos++
 	}
-	return endOff
+	return endOff, -1
 }
 
 func endsWithUnescapedPipe(s string) bool {
@@ -1426,15 +1474,6 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 				default:
 					flushPlain()
 					p.c.addUnknown(m.tag.name)
-					if hasPair {
-						relCloseStart := m.closeStart - baseOff
-						relCloseEnd := m.closeEnd - baseOff
-						inner := p.parseInlineDepth(s[relOpenEnd:relCloseStart], m.openEnd, inTable, atLineStart, depth+1)
-						pieces = append(pieces, wikiPiece{kind: wpRaw, text: inner})
-						atLineStart = strings.HasSuffix(inner, "\n")
-						i = relCloseEnd
-						continue
-					}
 					addText(s[i:relOpenEnd], false)
 					i = relOpenEnd
 					continue
@@ -1476,7 +1515,7 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 		}
 
 		// Bare URLs (avoid mangling underscores/hyphens/pluses or {id} path templates inside URLs).
-		if (c == 'h' || c == 'H' || c == 'w' || c == 'W' || c == 'm' || c == 'M') && isBareURLStart(s, i) {
+		if (c == 'h' || c == 'H' || c == 'w' || c == 'W') && isBareURLStart(s, i) {
 			if urlStr, end, ok := p.scanBareURL(s, i, baseOff); ok {
 				flushPlain()
 				p.c.scanBrowseURL(urlStr)
@@ -1863,7 +1902,7 @@ func isBareURLStart(s string, at int) bool {
 	}
 	lower := strings.ToLower(rem[:min(len(rem), 10)])
 	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") ||
-		strings.HasPrefix(lower, "www.") || strings.HasPrefix(lower, "mailto:")
+		strings.HasPrefix(lower, "www.")
 }
 
 func (p *wikiParser) scanBareURL(s string, at, baseOff int) (string, int, bool) {
@@ -1877,7 +1916,7 @@ func (p *wikiParser) scanBareURL(s string, at, baseOff int) (string, int, bool) 
 			if i+1 < len(s) && s[i+1] == '{' {
 				break
 			}
-			if m, ok := p.macros[baseOff+i]; ok && m.closeStart >= 0 {
+			if m, ok := p.macros[baseOff+i]; ok && (m.closeStart >= 0 || m.isCloser || isWikiBlockOrColorMacro(m.tag.name)) {
 				break
 			}
 		}

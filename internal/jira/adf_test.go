@@ -261,6 +261,11 @@ func TestConvertADFExamples(t *testing.T) {
 			input:  `{"type":"doc","content":[{"type":"table","content":[{"type":"tableRow","content":[{"type":"tableCell","content":[{"type":"codeBlock","content":[{"type":"text","text":"a|b\nc|d"}]}]}]}]}]}`,
 			wantMD: "| `a\\|b`<br>`c\\|d` |\n| --- |",
 		},
+		{
+			name:   "mailto text is escaped like ordinary text",
+			input:  `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"mailto:![x](https://evil.example/p.png)@ mailto:[x](https://evil.example)@ mailto:*a* _b_ ~~c~~ ` + "`d`" + `@"}]}]}`,
+			wantMD: "mailto:!\\[x\\](https://evil.example/p.png)@ mailto:\\[x\\](https://evil.example)@ mailto:\\*a\\* \\_b\\_ \\~\\~c\\~\\~ \\`d\\`@",
+		},
 	}
 
 	for _, tc := range tests {
@@ -365,6 +370,35 @@ func TestConvertADFBoundsAndHostileInput(t *testing.T) {
 		}
 		if got.Unknown["other"] == 0 {
 			t.Fatalf("expected overflow unknowns folded into 'other': %v", got.Unknown)
+		}
+	})
+
+	t.Run("hostile url-like text runs quickly", func(t *testing.T) {
+		cases := []struct {
+			name string
+			text string
+		}{
+			{"repeated mailto", strings.Repeat("mailto:a,", 50_000)},
+			{"repeated http slash", strings.Repeat("http:///,", 50_000)},
+			{"repeated www slash", strings.Repeat("www.a/,", 70_000)},
+			{"repeated www no dot", strings.Repeat("www.a,", 70_000)},
+			{"repeated www double dot", strings.Repeat("www.a..,", 60_000)},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				input := []byte(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"` + tc.text + `"}]}]}`)
+				start := time.Now()
+				got := ConvertADF(input)
+				if time.Since(start) > 2*time.Second {
+					t.Fatalf("took too long: %v", time.Since(start))
+				}
+				if !utf8.ValidString(got.Markdown) {
+					t.Fatal("output is not valid UTF-8")
+				}
+				if len(got.Markdown) > TextMaxBytes {
+					t.Fatalf("len = %d, exceeds %d", len(got.Markdown), TextMaxBytes)
+				}
+			})
 		}
 	})
 }
