@@ -79,13 +79,16 @@ func TestJobUnlinkRelations(t *testing.T) {
 		aliasLink := must(e.LinkIssue(ctx, aliasActor, a.ID, "duplicates", b.ID))(t)
 		e.ok(e.UnlinkIssues(ctx, coderKey, aliasLink.ID))
 
-		// Verify history of both issues for duplicates/duplicated_by removal.
+		// Verify history of both issues for duplicates/duplicated_by removal (and keys for added/removed links).
 		srcHist := must(e.History(ctx, e.owner, a.ID, "", "", 10))(t)
 		dstHist := must(e.History(ctx, e.owner, b.ID, "", "", 10))(t)
-		if srcHist[0].Field != "links" || deref(srcHist[0].OldValue) != "duplicates:"+b.ID || srcHist[0].NewValue != nil || deref(srcHist[0].ActorID) != coderKey.UserID {
+		if srcHist[0].Field != "links" || deref(srcHist[0].OldValue) != "duplicates:"+b.ID || srcHist[0].OldKey != b.Key || srcHist[0].NewValue != nil || srcHist[0].NewKey != "" || deref(srcHist[0].ActorID) != coderKey.UserID {
 			t.Errorf("source duplicates unlink history = %+v", srcHist[0])
 		}
-		if dstHist[0].Field != "links" || deref(dstHist[0].OldValue) != "duplicated_by:"+a.ID || dstHist[0].NewValue != nil || deref(dstHist[0].ActorID) != coderKey.UserID {
+		if srcHist[1].Field != "links" || deref(srcHist[1].NewValue) != b.ID || srcHist[1].NewKey != b.Key {
+			t.Errorf("source duplicates add history = %+v", srcHist[1])
+		}
+		if dstHist[0].Field != "links" || deref(dstHist[0].OldValue) != "duplicated_by:"+a.ID || dstHist[0].OldKey != a.Key || dstHist[0].NewValue != nil || dstHist[0].NewKey != "" || deref(dstHist[0].ActorID) != coderKey.UserID {
 			t.Errorf("target duplicated_by unlink history = %+v", dstHist[0])
 		}
 
@@ -108,10 +111,10 @@ func TestJobUnlinkRelations(t *testing.T) {
 		// Verify history of both issues for blocks/blocked_by removal.
 		blkHist := must(e.History(ctx, e.owner, c.ID, "", "", 10))(t)
 		tgtHist := must(e.History(ctx, e.owner, peerIssue.ID, "", "", 10))(t)
-		if blkHist[0].Field != "links" || deref(blkHist[0].OldValue) != "blocks:"+peerIssue.ID || blkHist[0].NewValue != nil || deref(blkHist[0].ActorID) != leadKey.UserID {
+		if blkHist[0].Field != "links" || deref(blkHist[0].OldValue) != "blocks:"+peerIssue.ID || blkHist[0].OldKey != peerIssue.Key || blkHist[0].NewValue != nil || deref(blkHist[0].ActorID) != leadKey.UserID {
 			t.Errorf("source blocks unlink history = %+v", blkHist[0])
 		}
-		if tgtHist[0].Field != "links" || deref(tgtHist[0].OldValue) != "blocked_by:"+c.ID || tgtHist[0].NewValue != nil || deref(tgtHist[0].ActorID) != leadKey.UserID {
+		if tgtHist[0].Field != "links" || deref(tgtHist[0].OldValue) != "blocked_by:"+c.ID || tgtHist[0].OldKey != c.Key || tgtHist[0].NewValue != nil || deref(tgtHist[0].ActorID) != leadKey.UserID {
 			t.Errorf("target blocked_by unlink history = %+v", tgtHist[0])
 		}
 
@@ -187,5 +190,54 @@ func TestJobUnlinkRelations(t *testing.T) {
 		dupLink := must(e.CloseDuplicate(ctx, coderKey, dupIssue.ID, "duplicates", a.ID))(t)
 		e.refused(e.UnlinkIssues(ctx, coderKey, dupLink.ID), "wrong_state")
 		assertKept(dupLink.ID)
+
+		// HistoryPage resolves legacy plain-ID removals and omits keys of hidden or trashed issues.
+		legacyIssue := e.issue("Legacy", IssueInput{})
+		trashedIssue := e.issue("Trashed", IssueInput{})
+		e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, actor_id, via, kind, field, old_value, new_value, created_at)
+			VALUES (?, ?, ?, ?, ?, 'web', 'issue.updated', 'links', ?, NULL, 100)`,
+			store.NewID(), e.ws.ID, e.p.ID, coderIssue.ID, e.owner.UserID, legacyIssue.ID)
+		crossOwnerLink := must(e.LinkIssue(ctx, e.owner, coderIssue.ID, "duplicates", hiddenIssue.ID))(t)
+		e.ok(e.UnlinkIssues(ctx, e.owner, crossOwnerLink.ID))
+		trashedLink := must(e.LinkIssue(ctx, e.owner, coderIssue.ID, "relates", trashedIssue.ID))(t)
+		e.ok(e.UnlinkIssues(ctx, e.owner, trashedLink.ID))
+		e.ok(e.DeleteIssue(ctx, e.owner, trashedIssue.ID, false))
+		coderHist := must(e.History(ctx, coderKey, coderIssue.ID, "", "", 50))(t)
+		var sawLegacy, sawHiddenAdd, sawHiddenDel, sawTrashedAdd, sawTrashedDel bool
+		for _, ev := range coderHist {
+			if ev.Field != "links" {
+				continue
+			}
+			switch {
+			case deref(ev.OldValue) == legacyIssue.ID:
+				sawLegacy = true
+				if ev.OldKey != legacyIssue.Key {
+					t.Errorf("legacy unlink OldKey = %q, want %q", ev.OldKey, legacyIssue.Key)
+				}
+			case deref(ev.NewValue) == hiddenIssue.ID:
+				sawHiddenAdd = true
+				if ev.NewKey != "" {
+					t.Errorf("hidden add NewKey = %q, want empty", ev.NewKey)
+				}
+			case deref(ev.OldValue) == "duplicates:"+hiddenIssue.ID:
+				sawHiddenDel = true
+				if ev.OldKey != "" {
+					t.Errorf("hidden unlink OldKey = %q, want empty", ev.OldKey)
+				}
+			case deref(ev.NewValue) == trashedIssue.ID:
+				sawTrashedAdd = true
+				if ev.NewKey != "" {
+					t.Errorf("trashed add NewKey = %q, want empty", ev.NewKey)
+				}
+			case deref(ev.OldValue) == "relates:"+trashedIssue.ID:
+				sawTrashedDel = true
+				if ev.OldKey != "" {
+					t.Errorf("trashed unlink OldKey = %q, want empty", ev.OldKey)
+				}
+			}
+		}
+		if !sawLegacy || !sawHiddenAdd || !sawHiddenDel || !sawTrashedAdd || !sawTrashedDel {
+			t.Errorf("missing expected history events: legacy=%v hiddenAdd=%v hiddenDel=%v trashedAdd=%v trashedDel=%v", sawLegacy, sawHiddenAdd, sawHiddenDel, sawTrashedAdd, sawTrashedDel)
+		}
 	})
 }

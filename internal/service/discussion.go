@@ -827,7 +827,76 @@ func (s *Service) HistoryPage(ctx context.Context, a Actor, issueID, pageID, bef
 	for i := range out {
 		shown[i] = &out[i]
 	}
-	return orEmpty(out), more, nameRules(ctx, q, shown)
+	if err := nameRules(ctx, q, shown); err != nil {
+		return nil, false, err
+	}
+	return orEmpty(out), more, s.nameLinkIssues(ctx, a, shown)
+}
+
+// parseLinkValue splits a removed link event value ("<kind>:<issueID>").
+func parseLinkValue(value string) (kind, id string, ok bool) {
+	kind, id, ok = strings.Cut(value, ":")
+	if !ok || id == "" {
+		return "", "", false
+	}
+	switch kind {
+	case "blocks", "blocked_by", "relates", "duplicates", "duplicated_by":
+		return kind, id, true
+	}
+	return "", "", false
+}
+
+// linkIssueID extracts the other issue's ID from a links event value, accepting
+// both "<kind>:<issueID>" (removed links) and plain issue IDs (added or legacy links).
+func linkIssueID(value *string) string {
+	v := deref(value)
+	if v == "" {
+		return ""
+	}
+	if _, id, ok := parseLinkValue(v); ok {
+		return id
+	}
+	if strings.Contains(v, ":") {
+		return ""
+	}
+	return v
+}
+
+// nameLinkIssues resolves the current key of each readable, non-trashed issue
+// referenced by a links history event. Hidden and trashed issues stay unnamed.
+func (s *Service) nameLinkIssues(ctx context.Context, a Actor, events []*Event) error {
+	var ids []string
+	add := func(id string) {
+		if id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	for _, e := range events {
+		if e.Field != "links" {
+			continue
+		}
+		add(linkIssueID(e.OldValue))
+		add(linkIssueID(e.NewValue))
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	keys, err := s.IssueKeys(ctx, a, ids)
+	if err != nil {
+		return err
+	}
+	for _, e := range events {
+		if e.Field != "links" {
+			continue
+		}
+		if id := linkIssueID(e.OldValue); id != "" {
+			e.OldKey = keys[id]
+		}
+		if id := linkIssueID(e.NewValue); id != "" {
+			e.NewKey = keys[id]
+		}
+	}
+	return nil
 }
 
 // SetWatching subscribes the caller to an issue or page, or ends that.

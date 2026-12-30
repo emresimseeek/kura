@@ -197,9 +197,14 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
       case "archived_at":
         return t(after ? "issues.history.archived" : "issues.history.unarchived", { actor });
       case "links": {
-        if (after) return t("issues.history.linked", { actor, key: issueName(after) });
+        if (after) {
+          return t("issues.history.linked", {
+            actor,
+            key: event.new_key || t("issues.history.otherIssue"),
+          });
+        }
         const removed = parseLinkValue(before ?? "");
-        const key = issueName(removed.id);
+        const key = event.old_key || t("issues.history.otherIssue");
         return removed.kind
           ? t("issues.history.unlinkedKind", {
               actor,
