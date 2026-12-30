@@ -256,7 +256,7 @@ func (s *Service) queueRun(ctx context.Context, q *store.Q, r automationRow, iss
 	now := s.clock().UnixMilli()
 	state, reason, finished := "queued", "", (*int64)(nil)
 	if depth > maxRuleDepth {
-		state, reason, finished = "skipped", fmt.Sprintf("Rules and the agents they start followed each other %d times. The chain ends here", maxRuleDepth), &now
+		state, reason, finished = "skipped", fmt.Sprintf("Automations and the agents they start followed each other %d times. The chain ends here", maxRuleDepth), &now
 	} else if issueID != "" {
 		var waits bool
 		if err := q.Get(ctx, &waits, `SELECT EXISTS (SELECT 1 FROM automation_runs WHERE rule_id = ? AND issue_id = ? AND state = 'queued')`, r.ID, issueID); err != nil || waits {
