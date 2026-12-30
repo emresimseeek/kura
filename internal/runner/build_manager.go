@@ -705,7 +705,8 @@ func (m *buildManager) cancelAll() {
 func (m *buildManager) registerJob(ctx context.Context, job Job, workKey, jobDir string, pauseCB func(delta time.Duration)) (*buildJobReg, error) {
 	buildsOn := m.buildsEnabled(job)
 	artifactsOn := m.artifactsEnabled(job)
-	if !buildsOn && !artifactsOn {
+	ciOn := m.ciRunsEnabled(job)
+	if !buildsOn && !artifactsOn && !ciOn {
 		return nil, nil
 	}
 	if buildsOn {

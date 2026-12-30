@@ -469,3 +469,133 @@ func TestArtifactListCappedToFitFrame(t *testing.T) {
 		t.Fatalf("response frame exceeds limit: len=%d err=%v", len(encoded), err)
 	}
 }
+
+func TestRunnerCIRunsReviewAndFrameCap(t *testing.T) {
+	var gotReq CIRunsRequest
+	var bigResp CIRunsResponse
+	bigResp = CIRunsResponse{
+		Repo:        "acme/app",
+		CommitSHA:   strings.Repeat("a", 40),
+		PullRequest: &CIRunPullRequest{Number: 190, State: "draft", Draft: true, HeadSHA: strings.Repeat("a", 40)},
+		RunsTotal:   3,
+		Notice:      "untrusted",
+		Runs:        make([]CIRun, 3),
+	}
+	for ri := range bigResp.Runs {
+		jobs := make([]CIRunJob, 10)
+		for ji := range jobs {
+			steps := make([]CIRunStep, 40)
+			for si := range steps {
+				steps[si] = CIRunStep{
+					Number:      si + 1,
+					Name:        strings.Repeat("step-", 30),
+					Status:      "completed",
+					Conclusion:  "success",
+					StartedAt:   "2026-12-30T10:00:00Z",
+					CompletedAt: "2026-12-30T10:00:10Z",
+				}
+			}
+			jobs[ji] = CIRunJob{
+				ID:          int64(ri*100 + ji + 1),
+				Name:        "job",
+				Status:      "completed",
+				Conclusion:  "success",
+				CreatedAt:   "2026-12-30T10:00:00Z",
+				StartedAt:   "2026-12-30T10:00:05Z",
+				CompletedAt: "2026-12-30T10:01:00Z",
+				Steps:       steps,
+				StepsTotal:  len(steps),
+			}
+		}
+		jobs[0].Conclusion = "failure"
+		jobs[0].FailureLog = strings.Repeat("FAIL TestX\n", 900)
+		bigResp.Runs[ri] = CIRun{
+			ID:         int64(1000 - ri),
+			Name:       "CI",
+			Event:      "pull_request",
+			HeadSHA:    strings.Repeat("a", 40),
+			Status:     "completed",
+			Conclusion: "failure",
+			Jobs:       jobs,
+			JobsTotal:  len(jobs),
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/runner/jobs/job-rev/ci" {
+			if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(bigResp)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	cli, err := NewClient(srv.URL, "runner-tok", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{log: slog.New(slog.DiscardHandler), client: cli, opts: Options{Now: time.Now}}
+	bm := &buildManager{
+		r:             r,
+		log:           r.log,
+		ready:         false,
+		projectOrd:    map[string][]string{},
+		running:       map[string]*buildQueueItem{},
+		jobs:          map[string]*buildJobReg{},
+		copyState:     map[string]buildCopyState{},
+		knownProjects: map[string]string{},
+		reportWake:    make(chan struct{}, 1),
+	}
+
+	revJob := Job{ID: "job-rev", Attempt: 2, Reason: "review", Repo: &JobRepo{Name: "acme/app"}}
+	if bm.artifactsEnabled(revJob) {
+		t.Fatal("review job must not enable artifacts")
+	}
+	if !bm.ciRunsEnabled(revJob) {
+		t.Fatal("review job with repo must enable CI run inspection")
+	}
+	if bm.ciRunsEnabled(Job{ID: "job-talk", Reason: "talk"}) {
+		t.Fatal("job without repo must not enable CI run inspection")
+	}
+
+	jobDir, err := os.MkdirTemp("/tmp", "kci-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(jobDir)
+	reg, err := bm.registerJob(context.Background(), revJob, "KUR-470", jobDir, nil)
+	if err != nil || reg == nil {
+		t.Fatalf("expected review job socket for CI runs: reg=%v err=%v", reg, err)
+	}
+	defer bm.unregisterJob(reg)
+
+	// Artifacts remain refused on review jobs.
+	artResp := bm.handleJobRPC(reg, buildproto.JobRPCRequest{Method: "ci_artifact", Tag: "v2.6.0"})
+	if artResp.OK {
+		t.Fatalf("review job must refuse artifact listing: %+v", artResp)
+	}
+
+	// Combining CI selector with artifact fields is refused.
+	mixResp := bm.handleJobRPC(reg, buildproto.JobRPCRequest{Method: "ci_artifact", PullRequest: 190, ArtifactName: "dump"})
+	if mixResp.OK {
+		t.Fatalf("expected mixed CI+artifact request refused: %+v", mixResp)
+	}
+
+	// Pull request lookup succeeds and shrinks oversized payload below MaxFrameBytes.
+	resp := bm.handleJobRPC(reg, buildproto.JobRPCRequest{Method: "ci_artifact", PullRequest: 190})
+	if !resp.OK || gotReq.Attempt != 2 || gotReq.PullRequest != 190 {
+		t.Fatalf("unexpected CI response/request: resp=%+v req=%+v", resp, gotReq)
+	}
+	if !resp.RunsTruncated || !strings.Contains(resp.Message, "run_id") {
+		t.Fatalf("expected truncated runs and guidance message, got truncated=%v msg=%q", resp.RunsTruncated, resp.Message)
+	}
+	encoded, err := json.Marshal(resp)
+	if err != nil || len(encoded) > buildproto.MaxFrameBytes {
+		t.Fatalf("CI response frame exceeds limit: len=%d err=%v", len(encoded), err)
+	}
+}

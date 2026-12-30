@@ -252,6 +252,12 @@ func registerRunners(r *router) {
 	}) (service.RunnerArtifactsOutput, error) {
 		return r.s.RunnerListArtifacts(ctx, ra, in.ID, in.Body)
 	})
+	runnerRoute(r, http.MethodPost, "/runner/jobs/{id}/ci", "Read CI workflow runs, jobs, steps, and failure logs for a job repository", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerCIRunsInput
+	}) (service.RunnerCIRunsOutput, error) {
+		return r.s.RunnerCIRuns(ctx, ra, in.ID, in.Body)
+	})
 	raw(r, http.MethodPost, "/runner/jobs/{id}/artifacts/download", "Download a verified CI artifact archive for a job", func(w http.ResponseWriter, req *http.Request, _ service.Actor) error {
 		req.Body = http.MaxBytesReader(w, req.Body, maxJSON)
 		dec := json.NewDecoder(req.Body)
