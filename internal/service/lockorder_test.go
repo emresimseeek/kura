@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -347,6 +348,194 @@ func TestAgentPullWaitsForGitChanges(t *testing.T) {
 		e.ok(e.DB.Q().Get(ctx, &mergedRule, `SELECT merged_by_rule FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, pr2.Number))
 		if state2 != github.Merged || mergedRule != mergeAuto {
 			t.Fatalf("after merge: state=%q merged_by_rule=%q, want merged and %q", state2, mergedRule, mergeAuto)
+		}
+
+		// 4. recordAgentPull (via syncAgentPullHead) updates agent_pulls before clearing agent_merge_wakes.
+		is3 := e.issue("Hold PR", IssueInput{AssigneeID: &f.bot.UserID})
+		rj3 := f.handoffOne("inst-1")
+		repo.Branch(rj3.Repo.Branch, "main")
+		head3a := repo.Commit(rj3.Repo.Branch, "bot", "Hold change")
+		pr3 := must(e.RunnerPullRequest(ctx, f.ra, rj3.ID, RunnerPullRequestInput{
+			Attempt: rj3.Attempt, Branch: rj3.Repo.Branch, Head: head3a, Title: is3.Key + " Hold PR", Body: "",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rj3.ID, RunnerEndInput{Attempt: rj3.Attempt, Outcome: "done"}))
+		now3 := fake.Now().UnixMilli()
+		e.sql(`INSERT INTO agent_merge_wakes (repo_id, pr_number, head_sha, issue_id, attempts, hold_kind, hold_reason, created_at, updated_at)
+			VALUES (?, ?, ?, ?, 1, 'reason', 'wait', ?, ?)`, repoID, pr3.Number, head3a, is3.ID, now3, now3)
+		head3b := repo.Commit(rj3.Repo.Branch, "bot", "New head")
+		repo.SetPullHead(pr3.Number, head3b)
+		result4 := make(chan error, 1)
+		r.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			if err := q.Exec(ctx, `SELECT 1 FROM agent_pulls WHERE repo_id = ? AND pr_number = ? FOR NO KEY UPDATE`, repoID, pr3.Number); err != nil {
+				return err
+			}
+			go func() {
+				_, _, err := e.syncAgentPullHead(ctx, repoID, pr3.Number, is3.ID, rj3.Repo.Branch, repo.PullNodeID(pr3.Number), head3b, now3)
+				result4 <- err
+			}()
+			if err := e.someoneWaits(ctx, result4); err != nil {
+				return err
+			}
+			return q.Exec(ctx, `UPDATE agent_merge_wakes SET hold_reason = 'updated' WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, pr3.Number, head3a)
+		}))
+		if err := <-result4; err != nil {
+			t.Fatalf("syncAgentPullHead: %v", err)
+		}
+		var apHead3 string
+		e.ok(e.DB.Q().Get(ctx, &apHead3, `SELECT head_sha FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, pr3.Number))
+		if apHead3 != head3b {
+			t.Fatalf("after syncAgentPullHead: agent_pulls.head_sha=%q, want %q", apHead3, head3b)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`, repoID, pr3.Number, head3a); n != 0 {
+			t.Fatalf("expected active merge hold on old head to be cleared, got %d row(s)", n)
+		}
+	})
+}
+
+// storePull and storeCommit retry with errRelock when another transaction inserts the
+// git_changes row or links another issue while the reader waits for the first issue lock.
+func TestReaderRelock(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.Postgres {
+			t.Skip("SQLite has one writer at a time")
+		}
+		ctx := t.Context()
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+		is1 := e.issue("One", IssueInput{})
+		lockIssue1 := func(q *store.Q) error {
+			if err := q.Share(ctx, "workspaces", e.ws.ID); err != nil {
+				return err
+			}
+			return q.Lock(ctx, "issues", is1.ID)
+		}
+
+		// 1. storePull sees a new pull request and waits while another tx inserts the row and link.
+		n1 := repo.Open(githubtest.Pull{Title: is1.Key + " New race", Branch: "new-race"})
+		head1 := repo.PullHead(n1)
+		insertedID1 := store.NewID()
+		at1 := fake.Now().Add(-time.Minute).UnixMilli()
+		r.meanwhile(lockIssue1, func(q *store.Q) error {
+			if err := q.Insert(ctx, "git_changes",
+				"id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, changed_at, created_at",
+				insertedID1, r.id, n1, is1.Key+" Concurrent PR", fmt.Sprintf("https://github.com/nova-works/rocket/pull/%d", n1),
+				"alice", false, false, false, "new-race", "main", head1, github.Open, at1, at1); err != nil {
+				return err
+			}
+			return q.Insert(ctx, "git_change_issues",
+				"change_id, issue_id, found_in, moves, created_at, by_key",
+				insertedID1, is1.ID, "hand", true, at1, false)
+		})
+		if n := e.count(`SELECT COUNT(*) FROM git_changes WHERE repo_id = ? AND number = ?`, r.id, n1); n != 1 {
+			t.Fatalf("expected 1 git_changes row for PR #%d, got %d", n1, n)
+		}
+		var gotID1 string
+		e.ok(e.DB.Q().Get(ctx, &gotID1, `SELECT id FROM git_changes WHERE repo_id = ? AND number = ?`, r.id, n1))
+		if gotID1 != insertedID1 {
+			t.Fatalf("git_changes id = %q, want concurrent row %q", gotID1, insertedID1)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM git_change_issues WHERE change_id = ? AND issue_id = ?`, insertedID1, is1.ID); n != 1 {
+			t.Fatalf("expected link on concurrent PR row, got %d", n)
+		}
+
+		// 2a. storePull on a known unlinked PR retries when another tx links a second issue in git_change_issues.
+		is2 := e.issue("Unrelated hand", IssueInput{})
+		n2 := repo.Open(githubtest.Pull{Title: "Unlinked PR", Branch: "unlinked-pr"})
+		r.look()
+		changeID2 := r.change("Unlinked PR")
+		fake.Pass(time.Minute)
+		repo.EditPull(n2, is1.Key+" Named now", "", false)
+		r.meanwhile(lockIssue1, func(q *store.Q) error {
+			return q.Insert(ctx, "git_change_issues",
+				"change_id, issue_id, found_in, moves, created_at, by_key",
+				changeID2, is2.ID, "hand", true, fake.Now().UnixMilli(), false)
+		})
+		if n := e.count(`SELECT COUNT(*) FROM git_change_issues WHERE change_id = ? AND issue_id = ?`, changeID2, is1.ID); n != 1 {
+			t.Fatalf("expected PR #%d linked to named issue, got %d", n2, n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM git_change_issues WHERE change_id = ? AND issue_id = ?`, changeID2, is2.ID); n != 1 {
+			t.Fatalf("expected PR #%d to keep unrelated hand link, got %d", n2, n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM issue_urls WHERE issue_id = ? AND change_id = ?`, is2.ID, changeID2); n != 1 {
+			t.Fatalf("expected retry to apply links and create issue_urls row for unrelated issue, got %d", n)
+		}
+
+		// 2b. storePull on a known unlinked PR retries when another tx links a second issue in agent_pulls.
+		is3 := e.issue("Unrelated agent pull", IssueInput{})
+		n3 := repo.Open(githubtest.Pull{Title: "Unlinked agent PR", Branch: "unlinked-agent-pr"})
+		r.look()
+		changeID3 := r.change("Unlinked agent PR")
+		fake.Pass(time.Minute)
+		repo.EditPull(n3, is1.Key+" Agent named", "", false)
+		r.meanwhile(lockIssue1, func(q *store.Q) error {
+			return q.Insert(ctx, "agent_pulls",
+				"repo_id, pr_number, issue_id, branch, opened_by_kura, created_at",
+				r.id, n3, is3.ID, "unlinked-agent-pr", true, fake.Now().UnixMilli())
+		})
+		if n := e.count(`SELECT COUNT(*) FROM git_change_issues WHERE change_id = ? AND issue_id = ?`, changeID3, is1.ID); n != 1 {
+			t.Fatalf("expected PR #%d linked to named issue, got %d", n3, n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM git_change_issues WHERE change_id = ? AND issue_id = ?`, changeID3, is3.ID); n != 1 {
+			t.Fatalf("expected retry to link PR #%d to agent_pulls issue, got %d", n3, n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM issue_urls WHERE issue_id = ? AND change_id = ?`, is3.ID, changeID3); n != 1 {
+			t.Fatalf("expected retry to create issue_urls row for agent_pulls issue, got %d", n)
+		}
+
+		// 3. storeCommit sees a new commit and waits while another tx inserts the row and link.
+		sha1 := repo.Commit("main", "ada", is1.Key+" Commit race")
+		fake.Pass(gitSettles)
+		insertedCommitID := store.NewID()
+		atC1 := fake.Now().Add(-time.Minute).UnixMilli()
+		r.meanwhile(lockIssue1, func(q *store.Q) error {
+			if err := q.Insert(ctx, "git_changes",
+				"id, repo_id, sha, title, url, author, bot, outside, fork, branch, base, state, merged_at, changed_at, created_at",
+				insertedCommitID, r.id, sha1, is1.Key+" Concurrent commit", "https://github.com/nova-works/rocket/commit/"+sha1,
+				"ada", false, false, false, "", "", github.Merged, atC1, atC1, atC1); err != nil {
+				return err
+			}
+			return q.Insert(ctx, "git_change_issues",
+				"change_id, issue_id, found_in, moves, created_at, by_key",
+				insertedCommitID, is1.ID, "hand", true, atC1, false)
+		})
+		if n := e.count(`SELECT COUNT(*) FROM git_changes WHERE repo_id = ? AND sha = ?`, r.id, sha1); n != 1 {
+			t.Fatalf("expected 1 git_changes row for commit %s, got %d", sha1, n)
+		}
+		var gotCommitID string
+		e.ok(e.DB.Q().Get(ctx, &gotCommitID, `SELECT id FROM git_changes WHERE repo_id = ? AND sha = ?`, r.id, sha1))
+		if gotCommitID != insertedCommitID {
+			t.Fatalf("git_changes id = %q, want concurrent commit row %q", gotCommitID, insertedCommitID)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM git_change_issues WHERE change_id = ? AND issue_id = ?`, insertedCommitID, is1.ID); n != 1 {
+			t.Fatalf("expected link on concurrent commit row, got %d", n)
+		}
+
+		// 4. storeCommit on a known commit (renewed round) retries when another tx links a second issue.
+		fake2, app2, repo2 := newLife()
+		r2 := e.follow(fake2, app2, repo2, fake2.Now(), "off").moving()
+		is4 := e.issue("Commit one", IssueInput{})
+		is5 := e.issue("Commit hand", IssueInput{})
+		sha2 := repo2.Commit("main", "ada", is4.Key+" Known commit")
+		fake2.Pass(gitSettles)
+		r2.look()
+		commitID2 := r2.change(is4.Key + " Known commit")
+		e.sql(`UPDATE git_repos SET etags = '{}' WHERE id = ?`, r2.id)
+		r2.meanwhile(func(q *store.Q) error {
+			if err := q.Share(ctx, "workspaces", e.ws.ID); err != nil {
+				return err
+			}
+			return q.Lock(ctx, "issues", is4.ID)
+		}, func(q *store.Q) error {
+			// Insert moves=false so retry normalizing the hand link proves applyChangeLinks ran for is5.
+			return q.Insert(ctx, "git_change_issues",
+				"change_id, issue_id, found_in, moves, created_at, by_key",
+				commitID2, is5.ID, "hand", false, fake2.Now().UnixMilli(), false)
+		})
+		if n := e.count(`SELECT COUNT(*) FROM git_change_issues WHERE change_id = ? AND issue_id = ?`, commitID2, is4.ID); n != 1 {
+			t.Fatalf("expected commit %s linked to named issue, got %d", sha2, n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM git_change_issues WHERE change_id = ? AND issue_id = ? AND moves = TRUE`, commitID2, is5.ID); n != 1 {
+			t.Fatalf("expected retry to keep and normalize hand link on commit %s, got %d", sha2, n)
 		}
 	})
 }
