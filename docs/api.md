@@ -1961,7 +1961,7 @@ System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_co
   update: {state: "off"|"unknown"|"current"|"available", version, url: string, released_at, security: boolean, checked_at: number|null},
   auto_update: AutoUpdateStatus}
 AutoUpdateStatus = {mode: "off"|"minor"|"major", wait_hours: int, quiet_start: string, quiet_end: string, quiet_tz: string, paused: boolean,
-  last_next_at: number|null, last_action: string, last_reason: string, last_candidate: string, wait_until: number|null,
+  last_next_at: number|null, last_action: ""|"nothing"|"wait"|"install"|"installing"|"watching"|"bad_signature", last_reason: string, last_candidate: string, wait_until: number|null,
   approved_version: string, install_now_version: string, bad_signature: AutoUpdateBadSig|null, reports: AutoUpdateReport[]}
 AutoUpdateBadSig = {version: string, error: string, at: number}
 AutoUpdateReport = {state: "started"|"installed"|"rolled-back"|"failed", version: string, detail: string, at: number}
@@ -1977,6 +1977,16 @@ read but not loaded into a database (for lack of disk space or time, or in a che
 were loaded; such a check is `unchecked`, never silently `good`), and `rows`, when an archive does not
 say how many rows it has to have. `problem` is what administrators are told about; a backup is `late`
 after 36 hours.
+
+`last_action` in `AutoUpdateStatus` reflects the running version and the latest report: a candidate
+that is not newer than the running version is never returned as `install` (it becomes `nothing` with
+`last_reason: "up_to_date"`). A `started` or `installed` report recorded at or after `last_next_at`
+overrides the stored decision (`started` returns `installing` before the switch and `watching` once
+that version runs; `installed` returns `nothing` with `last_reason: "up_to_date"`). A `rolled-back`
+or `failed` report holds until a later check stores a decision (`rolled-back` returns `wait` with
+`last_reason: "rolled_back"`; `failed` returns `wait` with `last_reason: "failed_before"`, with
+`wait_until` while retrying), and a failed check does not clear it. A version requested with Install
+now can show as `install` again once a check stores that decision.
 
 ### Webhooks
 
