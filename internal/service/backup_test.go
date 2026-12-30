@@ -144,6 +144,7 @@ func (e *env) fill() {
 		{"automation_rules", "id, project_id, name, enabled, trigger_on, trigger_spec, condition_spec, actions_spec, after_rules, max_per_hour, runs_as, key_id, created_by, off_reason, failures, next_run_at, next_run_date, recurrence_day, scan_from, last_run_at, revision, created_at, updated_at",
 			[]any{"rule", e.p.ID, "Rule " + odd, true, "schedule", `{"on":"schedule","every":"1m"}`, `{"priority":"high"}`, `[{"do":"comment","text":"Hello"}]`, true, 60, bot.UserID, nil, e.owner.UserID, "Why", 2, now, day(1), 31, day(0), now, 3, now, now}},
 		{"automation_runs", "id, rule_id, project_id, issue_id, cause, depth, state, attempts, run_at, reason, steps, created_at, finished_at", []any{"run", "rule", e.p.ID, first.ID, `{"on":"schedule"}`, 2, "done", 1, now, odd, `[]`, now, now}},
+		{"agent_review_wakes", "issue_id, project_id, reviewer_id, rule_run_id, created_at, updated_at", []any{first.ID, e.p.ID, bot.UserID, "run", now, now}},
 		{"automation_starts", "run_id, rule_id, issue_id, depth, counted, started_at", []any{"run", "rule", first.ID, 2, true, now}},
 		{"brain_pages", "id, agent_id, project_id, kind, title, body, revision, created_by, updated_by, created_at, updated_at, deleted_at", []any{brainCore, bot.UserID, e.p.ID, "core", "Core", odd, 2, e.owner.UserID, bot.UserID, now, now, nil}},
 		{"brain_pages", "id, agent_id, project_id, kind, title, body, revision, created_by, updated_by, created_at, updated_at, deleted_at", []any{brainNote, bot.UserID, nil, "note", "Note", odd, 1, bot.UserID, bot.UserID, now, now, nil}},

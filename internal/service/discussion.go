@@ -1861,6 +1861,9 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 	if err != nil {
 		return err
 	}
+	if err := clearAgentReviewWake(ctx, q, is.ID); err != nil {
+		return err
+	}
 	// The history and the search entries follow the issue. Otherwise they would
 	// be shown to, and deleted with, the old project.
 	for _, table := range []string{"events", "search_documents", "agent_conversations"} {
