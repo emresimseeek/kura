@@ -27,6 +27,10 @@ export function codeMessage(code: ErrorCode, detail = ""): string {
       const known = translateDetail(detail);
       return known ? t("common.error.invalid", { detail: known }) : t("common.error.invalidInput");
     }
+    case "limit_reached": {
+      const known = detail ? translateDetail(detail) : undefined;
+      return known ?? t("common.error.limit_reached");
+    }
     case "mail_failed":
       // Only administrators see this, and need what the mail server said.
       return t("common.error.mail_failed", { detail });
@@ -52,7 +56,10 @@ export function errorMessage(error: unknown, messages: ErrorMessages = {}): stri
 }
 
 const texts: Record<
-  Exclude<ErrorCode, "internal" | "bad_response" | "invalid" | "mail_failed" | "unknown">,
+  Exclude<
+    ErrorCode,
+    "internal" | "bad_response" | "invalid" | "limit_reached" | "mail_failed" | "unknown"
+  >,
   () => string
 > = {
   network: () => t("common.error.network"),
@@ -94,7 +101,6 @@ const texts: Record<
   job_running: () => t("common.error.job_running"),
   agent_paused: () => t("common.error.agent_paused"),
   pinned: () => t("common.error.pinned"),
-  limit_reached: () => t("common.error.limit_reached"),
   last_owner: () => t("common.error.last_owner"),
   last_admin: () => t("common.error.last_admin"),
   last_sign_in: () => t("common.error.last_sign_in"),
