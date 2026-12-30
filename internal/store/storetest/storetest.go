@@ -3,12 +3,10 @@ package storetest
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -30,7 +28,13 @@ func Main(m *testing.M) int {
 	if time.Local, err = time.LoadLocation(Zone); err != nil {
 		panic(err)
 	}
-	defer cleanupPostgres()
+	defer func() {
+		if template.name != "" {
+			if err := onServer(context.Background(), dropDatabase(template.name)); err != nil {
+				fmt.Fprintln(os.Stderr, "drop the template:", err)
+			}
+		}
+	}()
 	return m.Run()
 }
 
@@ -57,7 +61,7 @@ func Each(t *testing.T, fn func(t *testing.T, db *store.DB)) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				fn(t, checkoutPostgres(t, name))
+				fn(t, postgres(t, name))
 				return
 			}
 			raw, err := migratedFile()
@@ -195,308 +199,7 @@ func addressOf(name string) (string, error) {
 	return u.String(), nil
 }
 
-// pgEntry is a reusable migrated PostgreSQL database on the server. Each test
-// opens and closes its own *store.DB pool so no database/sql goroutines outlive
-// the test (for example inside testing/synctest).
-type pgEntry struct {
-	name      string
-	schemaMD5 string
-}
-
-type pgState struct {
-	SchemaMD5  string `db:"schema_md5"`
-	HasTemp    bool   `db:"has_temp"`
-	HasLock    bool   `db:"has_lock"`
-	HasStat    bool   `db:"has_stat"`
-	OtherConns int    `db:"other_conns"`
-}
-
-// schemaCheckSQL fingerprints the schema, schema_migrations, temp relations,
-// advisory locks, column statistics, and other client backends in a single round-trip.
-// It uses pg_stats instead of pg_statistic so non-superuser test roles can read it.
-const schemaCheckSQL = `SELECT
-	md5(
-		COALESCE((
-			SELECT string_agg(nspname::text, ',' ORDER BY nspname)
-			FROM pg_catalog.pg_namespace
-			WHERE nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%'
-		), '')
-		|| '|' ||
-		COALESCE((
-			SELECT string_agg(oid::text || ':' || relname::text || ':' || relkind::text || ':' || relnatts::text || ':' || relpersistence::text || ':' || relhasrules::text || ':' || relhastriggers::text || ':' || relrowsecurity::text, ',' ORDER BY oid)
-			FROM pg_catalog.pg_class
-			WHERE relnamespace = current_schema()::regnamespace
-		), '')
-		|| '|' ||
-		COALESCE((
-			SELECT string_agg(a.attrelid::text || ':' || a.attnum::text || ':' || a.attname::text || ':' || a.atttypid::text || ':' || a.attlen::text || ':' || a.attnotnull::text || ':' || a.atthasdef::text || ':' || a.attidentity::text || ':' || a.attgenerated::text || ':' || a.attisdropped::text, ',' ORDER BY a.attrelid, a.attnum)
-			FROM pg_catalog.pg_attribute a
-			JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
-			WHERE c.relnamespace = current_schema()::regnamespace AND a.attnum > 0
-		), '')
-		|| '|' ||
-		COALESCE((
-			SELECT string_agg(oid::text || ':' || conrelid::text || ':' || conname::text || ':' || contype::text || ':' || convalidated::text, ',' ORDER BY oid)
-			FROM pg_catalog.pg_constraint
-			WHERE connamespace = current_schema()::regnamespace
-		), '')
-		|| '|' ||
-		COALESCE((
-			SELECT string_agg(i.indexrelid::text || ':' || i.indrelid::text || ':' || i.indisunique::text || ':' || i.indisprimary::text || ':' || i.indisvalid::text || ':' || i.indkey::text || ':' || COALESCE(pg_get_expr(i.indpred, i.indrelid), '') || ':' || COALESCE(pg_get_expr(i.indexprs, i.indrelid), ''), ',' ORDER BY i.indexrelid)
-			FROM pg_catalog.pg_index i
-			JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
-			WHERE c.relnamespace = current_schema()::regnamespace
-		), '')
-		|| '|' ||
-		COALESCE((
-			SELECT string_agg(t.oid::text || ':' || t.tgrelid::text || ':' || t.tgname::text || ':' || t.tgenabled::text, ',' ORDER BY t.oid)
-			FROM pg_catalog.pg_trigger t
-			JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
-			WHERE c.relnamespace = current_schema()::regnamespace AND NOT t.tgisinternal
-		), '')
-		|| '|' ||
-		COALESCE((
-			SELECT COUNT(*)::text || ':' || COALESCE(string_agg(version::text, ',' ORDER BY version), '')
-			FROM schema_migrations
-		), '')
-	) AS schema_md5,
-	EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relpersistence = 't') AS has_temp,
-	EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())) AS has_lock,
-	EXISTS (SELECT 1 FROM pg_catalog.pg_stats WHERE schemaname = current_schema()) AS has_stat,
-	(SELECT COUNT(*) FROM pg_catalog.pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend') AS other_conns`
-
-// resetTablesSQL truncates only tables that contain rows in a single constant
-// statement so pgx's statement cache is not polluted with per-test table subsets.
-const resetTablesSQL = `DO $$
-DECLARE
-	tbl text;
-	dirty text[] := ARRAY[]::text[];
-	has_row boolean;
-BEGIN
-	FOR tbl IN
-		SELECT tablename::text
-		FROM pg_catalog.pg_tables
-		WHERE schemaname = current_schema() AND tablename <> 'schema_migrations'
-		ORDER BY tablename
-	LOOP
-		EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I)', tbl) INTO has_row;
-		IF has_row THEN
-			dirty := array_append(dirty, tbl);
-		END IF;
-	END LOOP;
-	IF array_length(dirty, 1) > 0 THEN
-		EXECUTE 'TRUNCATE TABLE ' || (SELECT string_agg(quote_ident(t), ', ') FROM unnest(dirty) AS t) || ' CASCADE';
-	END IF;
-END $$`
-
-var pgPool struct {
-	mu    sync.Mutex
-	addr  string
-	idle  []*pgEntry
-	total int
-}
-
-// pgPoolLimit caps reusable databases so pooled bursts stay comfortably below
-// PostgreSQL's default max_connections of 100 (pgMaxOpenConns is 10).
-func pgPoolLimit() int {
-	return min(max(runtime.GOMAXPROCS(0), 2), 6)
-}
-
-func checkoutPostgres(t *testing.T, from string) *store.DB {
-	t.Helper()
-	addr := serverAddress()
-	pgPool.mu.Lock()
-	if pgPool.addr != "" && pgPool.addr != addr {
-		pgPool.mu.Unlock()
-		return postgres(t, from)
-	}
-	if pgPool.addr == "" {
-		pgPool.addr = addr
-	}
-	if n := len(pgPool.idle); n > 0 {
-		entry := pgPool.idle[n-1]
-		pgPool.idle = pgPool.idle[:n-1]
-		pgPool.mu.Unlock()
-		return openPooledPostgres(t, entry)
-	}
-	if pgPool.total >= pgPoolLimit() {
-		pgPool.mu.Unlock()
-		return postgres(t, from)
-	}
-	pgPool.total++
-	pgPool.mu.Unlock()
-
-	name := newName()
-	if err := onServer(t.Context(), "CREATE DATABASE "+name+" TEMPLATE "+from); err != nil {
-		pgPool.mu.Lock()
-		pgPool.total--
-		pgPool.mu.Unlock()
-		t.Fatal(err)
-	}
-	address, err := addressOf(name)
-	if err != nil {
-		discardRawPostgres(t, name, nil)
-		t.Fatal(err)
-	}
-	db, err := store.Open(t.Context(), address, "")
-	if err != nil {
-		discardRawPostgres(t, name, nil)
-		t.Fatal(err)
-	}
-	entry, err := inspectPostgres(t.Context(), name, db)
-	if err != nil {
-		discardRawPostgres(t, name, db)
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { releasePostgres(t, entry, db) })
-	return db
-}
-
-func openPooledPostgres(t *testing.T, entry *pgEntry) *store.DB {
-	t.Helper()
-	address, err := addressOf(entry.name)
-	if err != nil {
-		discardRawPostgres(t, entry.name, nil)
-		t.Fatal(err)
-	}
-	db, err := store.Open(t.Context(), address, "")
-	if err != nil {
-		discardRawPostgres(t, entry.name, nil)
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { releasePostgres(t, entry, db) })
-	return db
-}
-
-func inspectPostgres(ctx context.Context, name string, db *store.DB) (*pgEntry, error) {
-	var st pgState
-	if err := db.Q().Get(ctx, &st, schemaCheckSQL); err != nil {
-		return nil, err
-	}
-	return &pgEntry{name: name, schemaMD5: st.SchemaMD5}, nil
-}
-
-func releasePostgres(t *testing.T, entry *pgEntry, db *store.DB) {
-	if t.Failed() {
-		t.Log("discard postgres test database: test failed")
-		discardRawPostgres(t, entry.name, db)
-		return
-	}
-	if inUse := db.Stats().InUse; inUse > 0 {
-		t.Logf("discard postgres test database: %d connections still in use", inUse)
-		discardRawPostgres(t, entry.name, db)
-		return
-	}
-	reason, err := resetPostgres(context.Background(), entry, db)
-	if err != nil {
-		t.Error(err)
-		discardRawPostgres(t, entry.name, db)
-		return
-	}
-	if reason != "" {
-		t.Logf("discard postgres test database: %s", reason)
-		discardRawPostgres(t, entry.name, db)
-		return
-	}
-	if err := db.Close(); err != nil {
-		t.Error(err)
-		discardRawPostgres(t, entry.name, nil)
-		return
-	}
-	pgPool.mu.Lock()
-	pgPool.idle = append(pgPool.idle, entry)
-	pgPool.mu.Unlock()
-}
-
-// resetPostgres checks whether entry can be reused and clears its data.
-// It returns a non-empty reason for an ordinary discard, or a non-nil err for
-// an unexpected SQL error.
-func resetPostgres(ctx context.Context, entry *pgEntry, db *store.DB) (reason string, err error) {
-	if db.Closed() {
-		return "database was closed", nil
-	}
-	var st pgState
-	if err := db.Q().Get(ctx, &st, schemaCheckSQL); err != nil {
-		if db.Closed() {
-			return "database was closed", nil
-		}
-		return "", fmt.Errorf("check postgres test database: %w", err)
-	}
-	if reason := discardReason(st, entry.schemaMD5, db.Stats()); reason != "" {
-		return reason, nil
-	}
-	if err := db.Q().Exec(ctx, resetTablesSQL); err != nil {
-		if db.Closed() {
-			return "database was closed", nil
-		}
-		return "", fmt.Errorf("reset postgres test database: %w", err)
-	}
-	if inUse := db.Stats().InUse; inUse > 0 {
-		return fmt.Sprintf("%d connections still in use after reset", inUse), nil
-	}
-	db.ResetSearchWords()
-	return "", nil
-}
-
-func discardReason(st pgState, wantSchema string, stats sql.DBStats) string {
-	switch {
-	case stats.InUse > 0:
-		return fmt.Sprintf("%d connections still in use", stats.InUse)
-	case st.SchemaMD5 != wantSchema:
-		return "schema changed"
-	case st.HasTemp:
-		return "temporary table present"
-	case st.HasLock:
-		return "advisory lock held"
-	case st.HasStat:
-		return "column statistics present"
-	case st.OtherConns > max(stats.OpenConnections-1, 0):
-		n := st.OtherConns - max(stats.OpenConnections-1, 0)
-		if n == 1 {
-			return "1 foreign connection open"
-		}
-		return fmt.Sprintf("%d foreign connections open", n)
-	default:
-		return ""
-	}
-}
-
-func discardRawPostgres(t *testing.T, name string, db *store.DB) {
-	if db != nil {
-		db.Close()
-	}
-	err := onServer(context.Background(), dropDatabase(name))
-	pgPool.mu.Lock()
-	pgPool.total--
-	pgPool.mu.Unlock()
-	if err != nil {
-		t.Error(err)
-	}
-}
-
-func cleanupPostgres() {
-	pgPool.mu.Lock()
-	idle := pgPool.idle
-	pgPool.idle = nil
-	pgPool.total -= len(idle)
-	pgPool.addr = ""
-	pgPool.mu.Unlock()
-
-	for _, entry := range idle {
-		if err := onServer(context.Background(), dropDatabase(entry.name)); err != nil {
-			fmt.Fprintln(os.Stderr, "drop test database:", err)
-		}
-	}
-	if template.name != "" {
-		if err := onServer(context.Background(), dropDatabase(template.name)); err != nil {
-			fmt.Fprintln(os.Stderr, "drop the template:", err)
-		}
-	}
-}
-
-// onServer runs a statement outside of the databases of the tests. Each call
-// opens and closes its own pool so no database/sql goroutines outlive a test
-// running inside testing/synctest.
+// onServer runs a statement outside of the databases of the tests.
 func onServer(ctx context.Context, statement string) error {
 	db, err := store.Open(ctx, serverAddress(), "")
 	if err != nil {
