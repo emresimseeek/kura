@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -183,10 +184,20 @@ func openSQLite(ctx context.Context, path string) (*DB, error) {
 	return &DB{x: x, Dialect: SQLite, Path: path, words: newWordIndex()}, nil
 }
 
+// tempStoreDirMu guards SQLite's process-global sqlite3_temp_directory setting
+// while CheckDumpInto runs so concurrent checks never clobber or delete it.
+var tempStoreDirMu sync.Mutex
+
+func setTempStoreDir(ctx context.Context, db *DB, dir string) error {
+	escaped := strings.ReplaceAll(dir, "'", "''")
+	return db.Q().Exec(ctx, "PRAGMA temp_store_directory = '"+escaped+"'")
+}
+
 // openTempSQLite opens a single-connection throwaway SQLite database used for
 // checking a backup dump. It uses a rollback journal (not WAL) to avoid
 // doubling disk usage during a single bulk transaction, keeps temporary tables
-// on disk, and skips fsync because the file is deleted right after the check.
+// on disk (directed into the check folder by the caller), and skips fsync
+// because the file is deleted right after the check.
 func openTempSQLite(ctx context.Context, path string) (*DB, error) {
 	if err := private(path); err != nil {
 		return nil, err

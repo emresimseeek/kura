@@ -317,8 +317,8 @@ What else to know:
 - A backup also needs temporary room next to its target for a copy of the
   database and the new archive. A backup that goes only to a bucket needs room
   in the data folder for the copy of the database. Reading a backup back needs
-  room in the data folder too (for PostgreSQL, for the unpacked dump and a
-  temporary SQLite database, plus 64 MiB free).
+  room in the data folder too (for PostgreSQL, for the unpacked dump, a
+  temporary SQLite database, and its temporary files, plus 64 MiB free).
 - Uploads are limited to `KURA_MAX_UPLOAD_MB` each.
 - The container writes only to `/data`, so it also runs with a read-only root
   filesystem (`read_only: true` in Compose).

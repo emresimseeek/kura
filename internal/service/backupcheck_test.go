@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -239,7 +240,159 @@ func TestBackupCheckNoRoomOrTime(t *testing.T) {
 		if state.State != checkGood || len(state.Skipped) != 0 || !state.LastGoodLoaded || good != archive2 {
 			t.Fatalf("legacy recheck = %+v, good = %q", state, good)
 		}
+
+		// Real loader stopped by a very short checkLoadLimit: unchecked, not damaged, folder deleted.
+		e.checkLoadLimit = time.Nanosecond
+		e.checkDumpLoad = nil
+		c := must(e.CheckBackup(ctx, target2))(t)
+		if c.State != checkUnchecked || !slices.Equal(c.Skipped, []string{skippedLoad}) || !strings.Contains(c.Error, "took longer than") || !c.loadTimedOut {
+			t.Fatalf("real loader timeout = %+v", c)
+		}
+		if left, _ := filepath.Glob(filepath.Join(e.Cfg.DataDir, backupCheckTemp+"*")); len(left) > 0 {
+			t.Fatalf("real loader timeout left %v behind", left)
+		}
+		e.checkLoadLimit = defaultCheckLoadLimit
+
+		// Disk full during load: unchecked with skipped load, no hourly retry.
+		archive3 := "kura-nightly-2027-01-01.tar.gz"
+		target3 := filepath.Join(e.Cfg.BackupDir, archive3)
+		makeDumpArchive(t, e, target3, nil)
+		open3 := func(context.Context) (io.ReadCloser, error) { return os.Open(target3) }
+		loads = 0
+		e.checkDumpLoad = func(context.Context, string, string, store.Dialect, string) (store.Contents, error) {
+			loads++
+			return store.Contents{}, syscall.ENOSPC
+		}
+		must(e.checkNightly(ctx, placeDisk, archive3, true, open3, nil))(t)
+		state = must(e.checkState(ctx, placeDisk))(t)
+		if state.State != checkUnchecked || !slices.Equal(state.Skipped, []string{skippedLoad}) || !strings.Contains(state.Error, "not enough free disk space") || state.LoadTimedOut || loads != 1 {
+			t.Fatalf("load ENOSPC state = %+v, loads = %d", state, loads)
+		}
+		beforeAt = state.CheckedAt
+		must(e.checkNightly(ctx, placeDisk, archive3, false, open3, nil))(t)
+		if after := must(e.checkState(ctx, placeDisk))(t); after.CheckedAt != beforeAt || loads != 1 {
+			t.Fatalf("load ENOSPC should not retry: before=%d after=%d loads=%d", beforeAt, after.CheckedAt, loads)
+		}
+
+		// Local os.Open failure before secondary CheckDump: unchecked, never damaged "has 0 rows".
+		e.checkDumpLoad = func(_ context.Context, dumpPath, _ string, _ store.Dialect, _ string) (store.Contents, error) {
+			_ = os.Remove(dumpPath)
+			return store.Contents{}, errors.New("temp db error")
+		}
+		if c := must(e.CheckBackup(ctx, target3))(t); c.State != checkUnchecked || !slices.Equal(c.Skipped, []string{skippedLoad}) || !strings.Contains(c.Error, "temp db error") {
+			t.Fatalf("missing dump on second read = %+v", c)
+		}
+
+		// Local I/O error during secondary CheckDump: unchecked, never damaged.
+		e.checkDumpLoad = func(context.Context, string, string, store.Dialect, string) (store.Contents, error) {
+			return store.Contents{}, errors.New("temp db error")
+		}
+		e.checkOpenDump = func(path string, flag int, perm os.FileMode) (dumpTempFile, error) {
+			f, err := os.OpenFile(path, flag, perm)
+			if err != nil {
+				return nil, err
+			}
+			if flag == os.O_RDONLY {
+				return &failAfterReadFile{File: f, limit: 20, err: syscall.EIO}, nil
+			}
+			return f, nil
+		}
+		if c := must(e.CheckBackup(ctx, target3))(t); c.State != checkUnchecked || !slices.Equal(c.Skipped, []string{skippedLoad}) || !strings.Contains(c.Error, "temp db error") {
+			t.Fatalf("I/O error on second read = %+v", c)
+		}
+
+		// Disk full mid-unpack on a valid archive: unchecked with skipped load, no hourly retry, folder cleaned.
+		e.checkDumpLoad = nil
+		e.checkOpenDump = func(path string, flag int, perm os.FileMode) (dumpTempFile, error) {
+			f, err := os.OpenFile(path, flag, perm)
+			if err != nil {
+				return nil, err
+			}
+			return &failAfterWriteFile{File: f, limit: 150, err: syscall.ENOSPC}, nil
+		}
+		archive4 := "kura-nightly-2027-01-02.tar.gz"
+		target4 := filepath.Join(e.Cfg.BackupDir, archive4)
+		makeDumpArchive(t, e, target4, nil)
+		open4 := func(context.Context) (io.ReadCloser, error) { return os.Open(target4) }
+		must(e.checkNightly(ctx, placeDisk, archive4, true, open4, nil))(t)
+		state = must(e.checkState(ctx, placeDisk))(t)
+		if state.State != checkUnchecked || !slices.Equal(state.Skipped, []string{skippedLoad}) || !strings.Contains(state.Error, "not enough free disk space") || state.LoadTimedOut {
+			t.Fatalf("unpack ENOSPC state = %+v", state)
+		}
+		beforeAt = state.CheckedAt
+		must(e.checkNightly(ctx, placeDisk, archive4, false, open4, nil))(t)
+		if after := must(e.checkState(ctx, placeDisk))(t); after.CheckedAt != beforeAt {
+			t.Fatalf("unpack ENOSPC should not retry: before=%d after=%d", beforeAt, after.CheckedAt)
+		}
+		if left, _ := filepath.Glob(filepath.Join(e.Cfg.DataDir, backupCheckTemp+"*")); len(left) > 0 {
+			t.Fatalf("unpack ENOSPC left %v behind", left)
+		}
+
+		// Disk full mid-unpack on a damaged archive (fault after split point) still reports damaged.
+		badAfterSplit := filepath.Join(e.Cfg.BackupDir, "bad-after-split.tar.gz")
+		makeDumpArchive(t, e, badAfterSplit, func(dump string) string {
+			i := strings.LastIndex(dump, `{"table":"`)
+			return dump[:i] + `{"table":"unknown_tail","columns":["id"]}` + "\n"
+		})
+		if c := must(e.CheckBackup(ctx, badAfterSplit))(t); c.State != checkDamaged {
+			t.Fatalf("unpack ENOSPC on damaged archive = %+v, want damaged", c)
+		}
+		// Valid dump with corrupted archive trailer still reports damaged after ENOSPC mid-unpack.
+		raw4 := must(os.ReadFile(target4))(t)
+		raw4[len(raw4)-8] ^= 1
+		badTrailer := filepath.Join(e.Cfg.BackupDir, "bad-trailer.tar.gz")
+		e.ok(os.WriteFile(badTrailer, raw4, 0o600))
+		if c := must(e.CheckBackup(ctx, badTrailer))(t); c.State != checkDamaged {
+			t.Fatalf("unpack ENOSPC on bad trailer = %+v, want damaged", c)
+		}
+		e.checkOpenDump = nil
 	})
+}
+
+type failAfterWriteFile struct {
+	*os.File
+	limit   int
+	written int
+	err     error
+}
+
+func (f *failAfterWriteFile) Write(p []byte) (int, error) {
+	if f.written >= f.limit {
+		return 0, f.err
+	}
+	if len(p) > f.limit-f.written {
+		n, err := f.File.Write(p[:f.limit-f.written])
+		f.written += n
+		if err != nil {
+			return n, err
+		}
+		return n, f.err
+	}
+	n, err := f.File.Write(p)
+	f.written += n
+	return n, err
+}
+
+type failAfterReadFile struct {
+	*os.File
+	limit int
+	read  int
+	err   error
+}
+
+func (f *failAfterReadFile) Read(p []byte) (int, error) {
+	if f.read >= f.limit {
+		return 0, f.err
+	}
+	if len(p) > f.limit-f.read {
+		p = p[:f.limit-f.read]
+	}
+	n, err := f.File.Read(p)
+	f.read += n
+	if f.read >= f.limit && err == nil {
+		return n, f.err
+	}
+	return n, err
 }
 
 func TestBackupCheckLastGoodAndReuse(t *testing.T) {
@@ -315,16 +468,62 @@ func TestBackupCheckLastGoodAndReuse(t *testing.T) {
 			t.Fatalf("s3 reuse damaged = %+v, kept=%q, loads before=%d after=%d", s3Bad, s3BadKept, loadsBefore, loads)
 		}
 
-		// Unchecked result on disk is not reused for S3.
+		// Unchecked result on disk due to missing room is not reused for S3.
 		e.ok(saveSetting(ctx, e.DB.Q(), "backup_check_disk", toJSON(checkState{
 			Name: e.Cfg.BackupDir, ArchiveSHA256: diskState.ArchiveSHA256,
 			BackupCheck: BackupCheck{Archive: provenArchive, CheckedAt: store.Now(), State: checkUnchecked, Skipped: []string{skippedLoad}},
 		})))
-		diskUnchecked := must(e.checkState(ctx, placeDisk))(t)
+		diskNoRoom := must(e.checkState(ctx, placeDisk))(t)
 		loadsBefore = loads
-		must(e.checkNightly(ctx, placeS3, provenArchive, true, openGood, &diskUnchecked))(t)
+		must(e.checkNightly(ctx, placeS3, provenArchive, true, openGood, &diskNoRoom))(t)
 		if loads != loadsBefore+1 {
-			t.Fatalf("s3 should not reuse unchecked disk result: loads before=%d after=%d", loadsBefore, loads)
+			t.Fatalf("s3 should not reuse no-room disk result: loads before=%d after=%d", loadsBefore, loads)
+		}
+
+		// Timed-out result on disk IS reused for S3 when the checksum matches (one load a night).
+		e.checkDumpLoad = func(context.Context, string, string, store.Dialect, string) (store.Contents, error) {
+			loads++
+			return store.Contents{}, context.DeadlineExceeded
+		}
+		timeoutArchive := "kura-nightly-2026-12-31.tar.gz"
+		timeoutPath := filepath.Join(e.Cfg.BackupDir, timeoutArchive)
+		makeDumpArchive(t, e, timeoutPath, nil)
+		openTimeout := func(context.Context) (io.ReadCloser, error) { return os.Open(timeoutPath) }
+		loadsBefore = loads
+		must(e.checkNightly(ctx, placeDisk, timeoutArchive, true, openTimeout, nil))(t)
+		diskTimeout := must(e.checkState(ctx, placeDisk))(t)
+		if diskTimeout.State != checkUnchecked || !diskTimeout.LoadTimedOut || loads != loadsBefore+1 {
+			t.Fatalf("disk timeout = %+v, loads before=%d after=%d", diskTimeout, loadsBefore, loads)
+		}
+		s3TimeoutKept := must(e.checkNightly(ctx, placeS3, timeoutArchive, true, openTimeout, &diskTimeout))(t)
+		s3Timeout := must(e.checkState(ctx, placeS3))(t)
+		if s3Timeout.State != checkUnchecked || !s3Timeout.LoadTimedOut || !slices.Equal(s3Timeout.Skipped, []string{skippedLoad}) || s3TimeoutKept != provenArchive || loads != loadsBefore+1 {
+			t.Fatalf("s3 reuse timeout = %+v, kept=%q, loads before=%d after=%d", s3Timeout, s3TimeoutKept, loadsBefore, loads)
+		}
+		e.checkDumpLoad = realLoad
+
+		// Case 1: pre-upgrade good-with-skipped-load pointing last_good at A; recheck finds A damaged -> clears last_good.
+		e.ok(saveSetting(ctx, e.DB.Q(), "backup_check_disk", toJSON(checkState{
+			Name: e.Cfg.BackupDir, LastGood: nextArchive, LastGoodLoaded: false,
+			BackupCheck: BackupCheck{Archive: nextArchive, CheckedAt: store.Now(), State: checkGood, Skipped: []string{skippedLoad}},
+		})))
+		if kept := must(e.checkNightly(ctx, placeDisk, nextArchive, false, openNext, nil))(t); kept != "" {
+			t.Fatalf("legacy last_good damaged: kept = %q, want empty", kept)
+		}
+		if st := must(e.checkState(ctx, placeDisk))(t); st.LastGood != "" || st.LastGoodLoaded {
+			t.Fatalf("legacy last_good damaged state = %+v, want cleared", st)
+		}
+
+		// Case 2: proven archive A replaced under the same name with damaged bytes -> clears last_good and last_good_loaded.
+		e.ok(saveSetting(ctx, e.DB.Q(), "backup_check_disk", toJSON(checkState{
+			Name: e.Cfg.BackupDir, LastGood: nextArchive, LastGoodLoaded: true,
+			BackupCheck: BackupCheck{Archive: nextArchive, CheckedAt: store.Now(), State: checkGood},
+		})))
+		if kept := must(e.checkNightly(ctx, placeDisk, nextArchive, true, openNext, nil))(t); kept != "" {
+			t.Fatalf("replaced proven last_good damaged: kept = %q, want empty", kept)
+		}
+		if st := must(e.checkState(ctx, placeDisk))(t); st.LastGood != "" || st.LastGoodLoaded {
+			t.Fatalf("replaced proven last_good damaged state = %+v, want cleared", st)
 		}
 	})
 }

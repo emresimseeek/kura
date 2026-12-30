@@ -207,6 +207,21 @@ func dumpRows(ctx context.Context, q *Q, out *json.Encoder, name string, columns
 	return rows.Err()
 }
 
+// dumpReader remembers the first non-EOF read error from the underlying stream
+// so local I/O faults are not misreported as malformed dump content.
+type dumpReader struct {
+	r   io.Reader
+	err error
+}
+
+func (d *dumpReader) Read(p []byte) (int, error) {
+	n, err := d.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && d.err == nil {
+		d.err = err
+	}
+	return n, err
+}
+
 // dumpError marks faults in the dump itself, as opposed to local I/O or context errors.
 type dumpError struct{ err error }
 
@@ -238,7 +253,8 @@ func (db *DB) load(ctx context.Context, r io.Reader, requireTables []table, then
 	if err != nil {
 		return err
 	}
-	in := json.NewDecoder(bufio.NewReaderSize(r, 1<<16))
+	src := &dumpReader{r: r}
+	in := json.NewDecoder(bufio.NewReaderSize(src, 1<<16))
 	in.UseNumber()
 	return db.Tx(ctx, func(q *Q) error {
 		checkReferences, err := q.deferReferences(ctx)
@@ -257,9 +273,15 @@ func (db *DB) load(ctx context.Context, r io.Reader, requireTables []table, then
 			var line json.RawMessage
 			err := in.Decode(&line)
 			if errors.Is(err, io.EOF) {
+				if src.err != nil {
+					return fmt.Errorf("read dump: %w", src.err)
+				}
 				break
 			}
 			if err != nil {
+				if src.err != nil {
+					return fmt.Errorf("read dump: %w", src.err)
+				}
 				return badDump("read dump: %w", err)
 			}
 			if bytes.HasPrefix(bytes.TrimSpace(line), []byte("{")) {
@@ -304,10 +326,7 @@ func (db *DB) load(ctx context.Context, r io.Reader, requireTables []table, then
 			}
 		}
 		if err := checkReferences(); err != nil {
-			if ctx.Err() != nil || IsDiskFull(err) {
-				return err
-			}
-			return badDump("the dump lacks rows that others refer to: %w", err)
+			return err
 		}
 		if err := then(q); err != nil {
 			return err
@@ -343,7 +362,7 @@ func (q *Q) deferReferences(ctx context.Context) (func() error, error) {
 				return err
 			}
 			if len(bad) > 0 {
-				return fmt.Errorf("rows refer to missing ones in %s", strings.Join(bad, ", "))
+				return badDump("the dump lacks rows that others refer to: rows refer to missing ones in %s", strings.Join(bad, ", "))
 			}
 			return nil
 		}, q.Exec(ctx, "PRAGMA defer_foreign_keys = ON")
@@ -368,6 +387,9 @@ func (q *Q) deferReferences(ctx context.Context) (func() error, error) {
 	}
 	return func() error {
 		if err := q.Exec(ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
+			if ctx.Err() == nil && !IsDiskFull(err) && Broken(err) {
+				return badDump("the dump lacks rows that others refer to: %w", err)
+			}
 			return err
 		}
 		return alter("NOT DEFERRABLE")

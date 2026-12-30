@@ -2,6 +2,7 @@ package service
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -73,6 +74,7 @@ type BackupCheck struct {
 	MadeAt        int64  `json:"-"`
 	OtherKey      bool   `json:"-"`
 	archiveSHA256 string
+	loadTimedOut  bool
 }
 
 // checkState is stored in the settings, one for each place.
@@ -89,7 +91,26 @@ type checkState struct {
 	// ArchiveSHA256 is the checksum of Archive, so the same archive on disk and
 	// in the bucket is loaded only once.
 	ArchiveSHA256 string `json:"archive_sha256,omitempty"`
+	// LoadTimedOut is true when loading Archive really ran and hit checkLoadLimit,
+	// so the same archive in the bucket is not loaded a second time.
+	LoadTimedOut bool `json:"load_timed_out,omitempty"`
 }
+
+type dumpTempFile interface {
+	io.Reader
+	io.Writer
+	io.Seeker
+	io.Closer
+}
+
+type dumpCheckResult struct {
+	held       store.Contents
+	hasHeld    bool
+	skipReason string
+	timedOut   bool
+}
+
+const diskFullSkipReason = "the dump was not loaded into a database: not enough free disk space"
 
 // damage is a fault of the archive itself. Any other error only means that it
 // could not be checked.
@@ -220,8 +241,8 @@ func (s *Service) readBack(ctx context.Context, in *source, hashed io.Reader, ar
 		unlockFile(lockFile)
 		_ = os.RemoveAll(work)
 	}()
-	var database, dumpPath, skipLoadReason string
-	var held store.Contents
+	var database, dumpPath string
+	var dumpRes dumpCheckResult
 	there, broken := map[string]bool{}, 0
 	for {
 		h, err := t.Next()
@@ -244,14 +265,21 @@ func (s *Service) readBack(ctx context.Context, in *source, hashed io.Reader, ar
 			free, spaceErr := s.freeSpaceForCheck()
 			need := dumpNeedBytes(h.Size, true)
 			if spaceErr != nil || free < need {
-				skipLoadReason = spaceSkipReason(free, need, spaceErr)
-				if held, err = store.CheckDump(t, engine, m.Migration); err != nil {
+				dumpRes = dumpCheckResult{skipReason: spaceSkipReason(free, need, spaceErr)}
+				held, err := store.CheckDump(t, engine, m.Migration)
+				if err != nil {
 					return damaged("the database in the archive is damaged: %w", err)
 				}
+				dumpRes.held, dumpRes.hasHeld = held, true
 			} else {
-				dumpPath = filepath.Join(work, dumpName)
-				if err := writeFile(dumpPath, func(w io.Writer) error { return copyEntry(w, t) }); err != nil {
+				candidate := filepath.Join(work, dumpName)
+				var unpacked bool
+				dumpRes, unpacked, err = s.unpackDump(t, candidate, engine, m.Migration)
+				if err != nil {
 					return err
+				}
+				if unpacked {
+					dumpPath = candidate
 				}
 			}
 		case strings.HasPrefix(h.Name, filesPrefix):
@@ -278,19 +306,32 @@ func (s *Service) readBack(ctx context.Context, in *source, hashed io.Reader, ar
 	}
 	out.archiveSHA256 = hex.EncodeToString(archiveSum.Sum(nil))
 
+	var held store.Contents
 	switch database {
 	case "":
 		return damaged("the archive has no database")
 	case dumpName:
 		if dumpPath != "" {
-			held, skipLoadReason, err = s.checkDumpFile(ctx, dumpPath, filepath.Join(work, sqliteName), engine, m.Migration)
+			dumpRes, err = s.checkDumpFile(ctx, dumpPath, filepath.Join(work, sqliteName), engine, m.Migration)
 			if err != nil {
 				return err
 			}
 		}
+		out.loadTimedOut = dumpRes.timedOut
 		if m.Rows == nil {
 			out.Skipped = append(out.Skipped, skippedRows)
 		}
+		if !dumpRes.hasHeld {
+			if broken > 0 {
+				return damaged("%d of the %d files in it are damaged", broken, out.Files)
+			}
+			out.Skipped = slices.Insert(out.Skipped, 0, skippedLoad)
+			if dumpRes.skipReason == "" {
+				dumpRes.skipReason = "the dump was not loaded into a database"
+			}
+			return errors.New(dumpRes.skipReason)
+		}
+		held = dumpRes.held
 	default:
 		if held, err = store.CheckFile(ctx, database, m.Migration); err != nil {
 			if ctx.Err() != nil {
@@ -319,56 +360,170 @@ func (s *Service) readBack(ctx context.Context, in *source, hashed io.Reader, ar
 	case broken > 0:
 		return damaged("%d of the %d files in it are damaged", broken, out.Files)
 	}
-	if skipLoadReason != "" {
+	if dumpRes.skipReason != "" {
 		out.Skipped = slices.Insert(out.Skipped, 0, skippedLoad)
-		return errors.New(skipLoadReason)
+		return errors.New(dumpRes.skipReason)
 	}
 	return nil
 }
 
-func (s *Service) checkDumpFile(ctx context.Context, dumpPath, dbPath string, engine store.Dialect, version string) (held store.Contents, skipReason string, err error) {
-	info, err := os.Stat(dumpPath)
+func (s *Service) openDumpTemp(path string, flag int, perm os.FileMode) (dumpTempFile, error) {
+	if s.checkOpenDump != nil {
+		return s.checkOpenDump(path, flag, perm)
+	}
+	return os.OpenFile(path, flag, perm)
+}
+
+// unpackDump writes the dump entry to dumpPath. If the disk runs full partway
+// through, it checks the full dump stream by chaining the partial file, any
+// unwritten chunk, and the remainder of t, then removes dumpPath so the rest
+// of the archive can still be checked without retrying the unpack every hour.
+func (s *Service) unpackDump(t io.Reader, dumpPath string, engine store.Dialect, version string) (dumpCheckResult, bool, error) {
+	f, err := s.openDumpTemp(dumpPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return held, "", err
+		if store.IsDiskFull(err) {
+			held, checkErr := store.CheckDump(t, engine, version)
+			if checkErr != nil {
+				return dumpCheckResult{}, false, damaged("the database in the archive is damaged: %w", checkErr)
+			}
+			return dumpCheckResult{held: held, hasHeld: true, skipReason: diskFullSkipReason}, false, nil
+		}
+		return dumpCheckResult{}, false, err
 	}
-	free, spaceErr := s.freeSpaceForCheck()
-	need := dumpNeedBytes(info.Size(), false)
-	if spaceErr != nil || free < need {
-		skipReason = spaceSkipReason(free, need, spaceErr)
-	} else {
-		limit := s.loadLimit()
-		loadCtx, cancel := context.WithTimeout(ctx, limit)
-		held, err = s.loadDumpForCheck(loadCtx, dumpPath, dbPath, engine, version)
-		cancel()
-		if err == nil {
-			return held, "", nil
+	in := &source{ctx: context.Background(), r: t}
+	buf := make([]byte, 32<<10)
+	for {
+		nr, rerr := in.Read(buf)
+		if nr > 0 {
+			nw, werr := f.Write(buf[:nr])
+			if werr != nil {
+				if !store.IsDiskFull(werr) {
+					_ = f.Close()
+					_ = os.Remove(dumpPath)
+					return dumpCheckResult{}, false, werr
+				}
+				if rerr != nil && !errors.Is(rerr, io.EOF) {
+					_ = f.Close()
+					_ = os.Remove(dumpPath)
+					return dumpCheckResult{}, false, damaged("the archive is damaged: %w", rerr)
+				}
+				res, err := checkPartialDump(f, dumpPath, buf[nw:nr], t, engine, version)
+				return res, false, err
+			}
 		}
-		if ctx.Err() != nil {
-			return held, "", ctx.Err()
+		if errors.Is(rerr, io.EOF) {
+			break
 		}
-		if store.IsDumpError(err) {
-			return held, "", damaged("the database in the archive is damaged: %w", err)
-		}
-		switch {
-		case errors.Is(loadCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded):
-			skipReason = fmt.Sprintf("the dump was not loaded into a database: loading took longer than %s", limit)
-		case store.IsDiskFull(err):
-			skipReason = "the dump was not loaded into a database: not enough free disk space"
-		default:
-			skipReason = fmt.Sprintf("the dump was not loaded into a database: %v", err)
+		if rerr != nil {
+			_ = f.Close()
+			_ = os.Remove(dumpPath)
+			return dumpCheckResult{}, false, damaged("the archive is damaged: %w", rerr)
 		}
 	}
-	// Still validate the dump text so damage wins over an unchecked load.
-	f, openErr := os.Open(dumpPath)
-	if openErr != nil {
-		return held, skipReason, nil
+	if err := f.Close(); err != nil {
+		if store.IsDiskFull(err) {
+			res, checkErr := s.checkUnpackedDumpText(dumpPath, engine, version)
+			_ = os.Remove(dumpPath)
+			return res, false, checkErr
+		}
+		_ = os.Remove(dumpPath)
+		return dumpCheckResult{}, false, err
+	}
+	return dumpCheckResult{}, true, nil
+}
+
+func checkPartialDump(f dumpTempFile, dumpPath string, unwritten []byte, rest io.Reader, engine store.Dialect, version string) (dumpCheckResult, error) {
+	if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+		_ = f.Close()
+		_ = os.Remove(dumpPath)
+		if err := copyEntry(io.Discard, rest); err != nil {
+			return dumpCheckResult{}, err
+		}
+		return dumpCheckResult{skipReason: diskFullSkipReason}, nil
+	}
+	local := &source{ctx: context.Background(), r: f}
+	held, checkErr := store.CheckDump(io.MultiReader(local, bytes.NewReader(unwritten), rest), engine, version)
+	_ = f.Close()
+	_ = os.Remove(dumpPath)
+	if checkErr != nil {
+		if local.err != nil {
+			if err := copyEntry(io.Discard, rest); err != nil {
+				return dumpCheckResult{}, err
+			}
+			return dumpCheckResult{skipReason: diskFullSkipReason}, nil
+		}
+		return dumpCheckResult{}, damaged("the database in the archive is damaged: %w", checkErr)
+	}
+	return dumpCheckResult{held: held, hasHeld: true, skipReason: diskFullSkipReason}, nil
+}
+
+func (s *Service) checkUnpackedDumpText(dumpPath string, engine store.Dialect, version string) (dumpCheckResult, error) {
+	res := dumpCheckResult{skipReason: diskFullSkipReason}
+	f, err := s.openDumpTemp(dumpPath, os.O_RDONLY, 0)
+	if err != nil {
+		return res, nil
 	}
 	defer f.Close()
 	held, checkErr := store.CheckDump(f, engine, version)
 	if checkErr != nil {
-		return held, "", damaged("the database in the archive is damaged: %w", checkErr)
+		if store.IsDumpError(checkErr) {
+			return dumpCheckResult{}, damaged("the database in the archive is damaged: %w", checkErr)
+		}
+		return res, nil
 	}
-	return held, skipReason, nil
+	res.held, res.hasHeld = held, true
+	return res, nil
+}
+
+func (s *Service) checkDumpFile(ctx context.Context, dumpPath, dbPath string, engine store.Dialect, version string) (dumpCheckResult, error) {
+	info, err := os.Stat(dumpPath)
+	if err != nil {
+		return dumpCheckResult{skipReason: fmt.Sprintf("the dump was not loaded into a database: %v", err)}, nil
+	}
+	var res dumpCheckResult
+	free, spaceErr := s.freeSpaceForCheck()
+	need := dumpNeedBytes(info.Size(), false)
+	if spaceErr != nil || free < need {
+		res.skipReason = spaceSkipReason(free, need, spaceErr)
+	} else {
+		limit := s.loadLimit()
+		loadCtx, cancel := context.WithTimeout(ctx, limit)
+		held, loadErr := s.loadDumpForCheck(loadCtx, dumpPath, dbPath, engine, version)
+		cancel()
+		if loadErr == nil {
+			return dumpCheckResult{held: held, hasHeld: true}, nil
+		}
+		if ctx.Err() != nil {
+			return dumpCheckResult{}, ctx.Err()
+		}
+		if store.IsDumpError(loadErr) {
+			return dumpCheckResult{}, damaged("the database in the archive is damaged: %w", loadErr)
+		}
+		switch {
+		case errors.Is(loadCtx.Err(), context.DeadlineExceeded) || errors.Is(loadErr, context.DeadlineExceeded):
+			res.skipReason = fmt.Sprintf("the dump was not loaded into a database: loading took longer than %s", limit)
+			res.timedOut = true
+		case store.IsDiskFull(loadErr):
+			res.skipReason = diskFullSkipReason
+		default:
+			res.skipReason = fmt.Sprintf("the dump was not loaded into a database: %v", loadErr)
+		}
+	}
+	// Still validate the dump text so damage wins over an unchecked load.
+	f, openErr := s.openDumpTemp(dumpPath, os.O_RDONLY, 0)
+	if openErr != nil {
+		return res, nil
+	}
+	defer f.Close()
+	held, checkErr := store.CheckDump(f, engine, version)
+	if checkErr != nil {
+		if store.IsDumpError(checkErr) {
+			return dumpCheckResult{}, damaged("the database in the archive is damaged: %w", checkErr)
+		}
+		return res, nil
+	}
+	res.held, res.hasHeld = held, true
+	return res, nil
 }
 
 func (s *Service) loadDumpForCheck(ctx context.Context, dumpPath, dbPath string, engine store.Dialect, version string) (store.Contents, error) {
@@ -494,7 +649,7 @@ func reusableCheck(c checkState, archive string) bool {
 	if c.Archive != archive || c.ArchiveSHA256 == "" {
 		return false
 	}
-	return c.State == checkDamaged || wasLoaded(c.BackupCheck)
+	return c.State == checkDamaged || wasLoaded(c.BackupCheck) || c.LoadTimedOut
 }
 
 func (s *Service) matchesArchive(ctx context.Context, open func(ctx context.Context) (io.ReadCloser, error), wantSHA string) (bool, error) {
@@ -546,6 +701,7 @@ func (s *Service) checkNightly(ctx context.Context, place, archive string, made 
 			result = reuse.BackupCheck
 			result.CheckedAt = store.Now()
 			result.archiveSHA256 = reuse.ArchiveSHA256
+			result.loadTimedOut = reuse.LoadTimedOut
 			reused = true
 		}
 	}
@@ -554,6 +710,7 @@ func (s *Service) checkNightly(ctx context.Context, place, archive string, made 
 	}
 	state.BackupCheck = result
 	state.ArchiveSHA256 = result.archiveSHA256
+	state.LoadTimedOut = result.loadTimedOut
 	// An interrupted check is repeated after the next start.
 	if ctx.Err() != nil {
 		return state.LastGood, ctx.Err()
@@ -563,6 +720,10 @@ func (s *Service) checkNightly(ctx context.Context, place, archive string, made 
 		state.LastGoodLoaded = true
 		s.Log.Info("read the nightly backup back", "place", place, "name", archive, "issues", state.Issues, "pages", state.Pages, "files", state.Files, "reused", reused)
 	} else {
+		if state.State == checkDamaged && state.LastGood == archive {
+			state.LastGood = ""
+			state.LastGoodLoaded = false
+		}
 		s.Log.Warn("the nightly backup is not known to be good", "place", place, "name", archive, "state", state.State, "err", state.Error)
 	}
 	return state.LastGood, saveSetting(ctx, s.DB.Q(), "backup_check_"+place, toJSON(state))

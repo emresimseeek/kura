@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -63,6 +64,8 @@ type Service struct {
 	checkLoadLimit time.Duration
 	// checkDumpLoad loads and validates a backup dump into a temporary SQLite file. Tests set it.
 	checkDumpLoad func(ctx context.Context, dumpPath, dbPath string, engine store.Dialect, version string) (store.Contents, error)
+	// checkOpenDump opens the temporary dump file during backup checks. Tests set it.
+	checkOpenDump func(path string, flag int, perm os.FileMode) (dumpTempFile, error)
 	// backupMu keeps NightlyBackup from running twice at once.
 	backupMu sync.Mutex
 	// beforeUnpushedDeliver runs inside notifyUnpushedAfterMerge before delivery. Tests set it.
