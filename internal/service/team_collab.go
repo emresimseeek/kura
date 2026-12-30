@@ -1513,6 +1513,13 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			if nErr != nil {
 				return nErr
 			}
+			if senderConfined && !open[0].OutsideIssue && (open[0].State == jobRunning || (open[0].State == jobQueued && open[0].HandedAt != nil)) {
+				if note == "" {
+					note = "Queued; delivered when the running job ends because this message carries text from outside."
+				} else {
+					note += " Delivered when the running job ends because this message carries text from outside."
+				}
+			}
 			out.Note = note
 			return nil
 		}
@@ -1566,8 +1573,8 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 		if err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, started_by, created_at",
-			jobID, recvMain, is.ID, acc.Project.ID, setup.RunnerID, setup.Program, "agent_message", jobQueued, 0, waitDetail, callerMain, now); err != nil {
+		if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, started_by, outside_issue, created_at",
+			jobID, recvMain, is.ID, acc.Project.ID, setup.RunnerID, setup.Program, "agent_message", jobQueued, 0, waitDetail, callerMain, senderConfined, now); err != nil {
 			if store.Conflict(err) {
 				out.Note = "Comment saved; another job opened simultaneously"
 				var raceOpen []AgentJob

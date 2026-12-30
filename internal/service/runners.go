@@ -1729,8 +1729,15 @@ func (s *Service) MessageJob(ctx context.Context, a Actor, id string, body strin
 					return fail(http.StatusConflict, "wrong_state", "Another job is already open for this talk")
 				}
 				newID := store.NewID()
-				if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, created_at",
-					newID, *j.AgentID, nil, talkID, acc.Project.ID, setup.RunnerID, setup.Program, "message", jobQueued, 0, "", now); err != nil {
+				nextOutside := j.OutsideIssue
+				if !nextOutside {
+					nextOutside, err = hasUndeliveredOutsideJobInput(ctx, q, j.ID)
+					if err != nil {
+						return err
+					}
+				}
+				if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, outside_issue, created_at",
+					newID, *j.AgentID, nil, talkID, acc.Project.ID, setup.RunnerID, setup.Program, "message", jobQueued, 0, "", nextOutside, now); err != nil {
 					return orConflict(err, "Another job is already open for this talk")
 				}
 				if target, err = loadJob(ctx, q, newID); err != nil {
@@ -1753,8 +1760,15 @@ func (s *Service) MessageJob(ctx context.Context, a Actor, id string, body strin
 				if err != nil {
 					return err
 				}
-				if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at, restarted_at",
-					newID, *j.AgentID, is.ID, is.ProjectID, setup.RunnerID, setup.Program, "message", jobQueued, 0, waitDetail, now, now); err != nil {
+				nextOutside := j.OutsideIssue
+				if !nextOutside {
+					nextOutside, err = hasUndeliveredOutsideJobInput(ctx, q, j.ID)
+					if err != nil {
+						return err
+					}
+				}
+				if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, outside_issue, created_at, restarted_at",
+					newID, *j.AgentID, is.ID, is.ProjectID, setup.RunnerID, setup.Program, "message", jobQueued, 0, waitDetail, nextOutside, now, now); err != nil {
 					return orConflict(err, "Another job is already open for this agent on this issue")
 				}
 				if target, err = loadJob(ctx, q, newID); err != nil {
@@ -2044,6 +2058,19 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 			}
 		}
 		nextIgnoresBlockers := talkID == "" && (j.IgnoresBlockers || isNoStackBaseReason(j.Reason))
+		nextOutside, err := hasUndeliveredOutsideJobInput(ctx, q, j.ID)
+		if err != nil {
+			return err
+		}
+		if !in.Fresh {
+			nextOutside = nextOutside || j.OutsideIssue
+		} else if talkID == "" {
+			if srcOutside, sErr := issueFromOutsideSource(ctx, q, is.ID); sErr != nil {
+				return sErr
+			} else if srcOutside {
+				nextOutside = true
+			}
+		}
 		if j.State == jobWaiting {
 			targetID = j.ID
 			if talkID == "" {
@@ -2064,16 +2091,16 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 				}
 			}
 			if in.Fresh && talkID == "" {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, ignores_blockers = ?, runner_id = ?, program = ?, detail = ?,
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, ignores_blockers = ?, outside_issue = ?, runner_id = ?, program = ?, detail = ?,
 					branch = ?, head_sha = '', pushed_head_sha = '', pr_number = NULL, merge_default = FALSE,
 					instance = ?, handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, first_started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
-					nextReason, nextIgnoresBlockers, setup.RunnerID, setup.Program, waitDetail, nextBranch, keepInst, now, j.ID); err != nil {
+					nextReason, nextIgnoresBlockers, nextOutside, setup.RunnerID, setup.Program, waitDetail, nextBranch, keepInst, now, j.ID); err != nil {
 					return err
 				}
 			} else {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, ignores_blockers = ?, runner_id = ?, program = ?, detail = ?,
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, ignores_blockers = ?, outside_issue = ?, runner_id = ?, program = ?, detail = ?,
 					instance = ?, handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, first_started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
-					nextReason, nextIgnoresBlockers, setup.RunnerID, setup.Program, waitDetail, keepInst, now, j.ID); err != nil {
+					nextReason, nextIgnoresBlockers, nextOutside, setup.RunnerID, setup.Program, waitDetail, keepInst, now, j.ID); err != nil {
 					return err
 				}
 			}
@@ -2087,8 +2114,8 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 					return fail(http.StatusConflict, "wrong_state", "Another job is already open for this talk")
 				}
 				targetID = store.NewID()
-				if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, created_at",
-					targetID, *j.AgentID, nil, talkID, acc.Project.ID, setup.RunnerID, setup.Program, "retry", jobQueued, 0, "", now); err != nil {
+				if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, outside_issue, created_at",
+					targetID, *j.AgentID, nil, talkID, acc.Project.ID, setup.RunnerID, setup.Program, "retry", jobQueued, 0, "", nextOutside, now); err != nil {
 					return orConflict(err, "Another job is already open for this talk")
 				}
 			} else {
@@ -2108,8 +2135,8 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 				if err != nil {
 					return err
 				}
-				if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, branch, created_at, restarted_at",
-					targetID, *j.AgentID, is.ID, is.ProjectID, setup.RunnerID, setup.Program, nextReason, nextIgnoresBlockers, jobQueued, 0, waitDetail, nextBranch, now, now); err != nil {
+				if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, branch, outside_issue, created_at, restarted_at",
+					targetID, *j.AgentID, is.ID, is.ProjectID, setup.RunnerID, setup.Program, nextReason, nextIgnoresBlockers, jobQueued, 0, waitDetail, nextBranch, nextOutside, now, now); err != nil {
 					return orConflict(err, "Another job is already open for this agent on this issue")
 				}
 			}
@@ -3740,7 +3767,7 @@ func (s *Service) reconcileJobWith(ctx context.Context, ra RunnerActor, seq int6
 					}
 				}
 				stillRunning = true
-				inputs, err = undeliveredInputs(ctx, q, j.ID, j.IssueID, holds, now)
+				inputs, err = undeliveredInputs(ctx, q, j.ID, j.IssueID, holds, &j, now)
 				return err
 			}
 			switch j.State {
@@ -4328,17 +4355,9 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 		if err != nil {
 			return err
 		}
-		outsideIssue := false
-		if j.IssueID != nil {
-			outsideIssue, err = issueFromOutsideSource(ctx, q, *j.IssueID)
-			if err != nil {
-				return err
-			}
-		}
-		if !outsideIssue {
-			if err := q.Get(ctx, &outsideIssue, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND outside_job)`, j.ID); err != nil {
-				return err
-			}
+		outsideIssue, err := jobIsOutsideIssue(ctx, q, j)
+		if err != nil {
+			return err
 		}
 		brainStats.NewSession = newSession
 		brainStats.Outside = outside
@@ -4369,7 +4388,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				return err
 			}
 		}
-		if handoffInputs, err = undeliveredInputs(ctx, q, j.ID, j.IssueID, nil, now); err != nil {
+		if handoffInputs, err = undeliveredInputs(ctx, q, j.ID, j.IssueID, nil, nil, now); err != nil {
 			return err
 		}
 
@@ -4402,13 +4421,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				repo.MergeDefault = false
 			}
 		}
-		var mcpServers []RunnerMCPServer
-		if p.AgentsInternet != internetOff {
-			mcpServers, err = s.handoffMCPServers(ctx, q, ra.UserID)
-			if err != nil {
-				return err
-			}
-		}
+		internet := p.AgentsInternet
 		var buildEnv map[string]string
 		var buildSetup string
 		var buildNetList bool
@@ -4417,7 +4430,19 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			buildSetup = p.BuildSetup
 			buildNetList = p.BuildNetList
 			buildNetHosts = fromJSON[[]string](p.BuildNetHostsRaw)
-			buildEnv, err = handoffProjectEnv(ctx, q, p.ID)
+			if !outsideIssue {
+				buildEnv, err = handoffProjectEnv(ctx, q, p.ID)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if outsideIssue {
+			internet, buildEnv, buildNetList, buildNetHosts = narrowOutsideJobProject(internet, buildEnv, buildNetList, buildNetHosts)
+		}
+		var mcpServers []RunnerMCPServer
+		if internet != internetOff {
+			mcpServers, err = s.handoffMCPServers(ctx, q, ra.UserID)
 			if err != nil {
 				return err
 			}
@@ -4459,7 +4484,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: jobTitle, Description: jobDesc, Outside: outsideIssue, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, ReadOnly: readOnly, Build: p.AgentsBuild, Browser: p.AgentsBuild && p.AgentsBrowser && !readOnly, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, BuildNetList: buildNetList, BuildNetHosts: buildNetHosts, Internet: p.AgentsInternet, LeakAllow: leakAllows},
+			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, ReadOnly: readOnly, Build: p.AgentsBuild, Browser: p.AgentsBuild && p.AgentsBrowser && !readOnly, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, BuildNetList: buildNetList, BuildNetHosts: buildNetHosts, Internet: internet, LeakAllow: leakAllows},
 			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: gitEmail},
 			Program:      chosenChoice.Program,
 			Model:        chosenChoice.Model,
@@ -4508,7 +4533,38 @@ func (s *Service) revokeJobKey(ctx context.Context, q *store.Q, _ Actor, keyID s
 	return q.Exec(ctx, `UPDATE api_keys SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?`, s.clock().UnixMilli(), keyID)
 }
 
-func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *string, holds map[string]bool, now int64) (*RunnerJobInputs, error) {
+func hasUndeliveredOutsideJobInput(ctx context.Context, q *store.Q, jobID string) (bool, error) {
+	var outside bool
+	err := q.Get(ctx, &outside, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND outside_job)`, jobID)
+	return outside, err
+}
+
+func jobIsOutsideIssue(ctx context.Context, q *store.Q, j AgentJob) (bool, error) {
+	if j.OutsideIssue {
+		return true, nil
+	}
+	if j.IssueID != nil {
+		outside, err := issueFromOutsideSource(ctx, q, *j.IssueID)
+		if err != nil || outside {
+			return outside, err
+		}
+	}
+	return hasUndeliveredOutsideJobInput(ctx, q, j.ID)
+}
+
+// narrowOutsideJobProject narrows internet, build variables, and build network
+// settings for a job handling text from outside without changing stored project settings.
+func narrowOutsideJobProject(internet string, buildEnv map[string]string, buildNetList bool, buildNetHosts []string) (string, map[string]string, bool, []string) {
+	switch internet {
+	case internetDocs, internetRead, internetOpen:
+		internet = internetDocs
+	default:
+		internet = internetOff
+	}
+	return internet, nil, true, nil
+}
+
+func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *string, holds map[string]bool, runningJob *AgentJob, now int64) (*RunnerJobInputs, error) {
 	var rows []struct {
 		ID              string  `db:"id"`
 		Kind            string  `db:"kind"`
@@ -4517,10 +4573,11 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 		AuthorName      string  `db:"author_name"`
 		AuthorOwnerName *string `db:"author_owner_name"`
 		Outside         bool    `db:"outside"`
+		OutsideJob      bool    `db:"outside_job"`
 		MetaRaw         string  `db:"meta"`
 	}
 	if err := q.Select(ctx, &rows, `SELECT inp.id, inp.kind, inp.body, COALESCE(u.kind, '') AS author_kind, COALESCE(u.name, '') AS author_name,
-		CASE WHEN u.kind = 'agent' THEN ow.name END AS author_owner_name, inp.outside, inp.meta
+		CASE WHEN u.kind = 'agent' THEN ow.name END AS author_owner_name, inp.outside, inp.outside_job, inp.meta
 		FROM agent_job_inputs inp
 		LEFT JOIN users u ON u.id = inp.author_id
 		LEFT JOIN users m ON m.id = u.program_of
@@ -4537,6 +4594,9 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 	var summaryLoaded bool
 	for _, r := range rows {
 		if holds[r.ID] {
+			continue
+		}
+		if runningJob != nil && r.OutsideJob && runningJob.IssueID != nil && !runningJob.OutsideIssue {
 			continue
 		}
 		if issueID != nil && issueK == "" {
@@ -5406,11 +5466,13 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 // followUpJobWith is followUpJob that says whether a job took the inputs over. With detachedFromMerged the
 // next job starts without the merged branch, and forcedReason is its reason.
 func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActor, ended AgentJob, now int64, detachedFromMerged bool, forcedReason string) (bool, error) {
-	var inputs []struct {
-		ID   string `db:"id"`
-		Kind string `db:"kind"`
+	type followUpInput struct {
+		ID         string `db:"id"`
+		Kind       string `db:"kind"`
+		OutsideJob bool   `db:"outside_job"`
 	}
-	if err := q.Select(ctx, &inputs, `SELECT id, kind FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL ORDER BY id`, ended.ID); err != nil {
+	var inputs []followUpInput
+	if err := q.Select(ctx, &inputs, `SELECT id, kind, outside_job FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL ORDER BY id`, ended.ID); err != nil {
 		return false, err
 	}
 	if ended.AgentID == nil {
@@ -5468,8 +5530,8 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 		if err != nil || waitDetail != waitBlocker {
 			return false, err
 		}
-		if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, merge_default, created_at",
-			nextID, *ended.AgentID, ended.IssueID, nil, ended.ProjectID, setup.RunnerID, setup.Program, "resume", jobQueued, 0, waitDetail, ended.RepoID, ended.Branch, false, now); err != nil {
+		if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, merge_default, outside_issue, created_at",
+			nextID, *ended.AgentID, ended.IssueID, nil, ended.ProjectID, setup.RunnerID, setup.Program, "resume", jobQueued, 0, waitDetail, ended.RepoID, ended.Branch, false, ended.OutsideIssue, now); err != nil {
 			if store.Conflict(err) {
 				return false, nil
 			}
@@ -5488,10 +5550,7 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 		}
 	}
 	for _, want := range []string{"assigned", "answered", "message", jobReasonLeadStuck, jobReasonLeadWaiting, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, "agent_message", "review_changes", "review", "pr_comment", "conflict", "ci", "child_done", "child_question", "child_failed", "mentioned", "comment"} {
-		if slices.ContainsFunc(inputs, func(in struct {
-			ID   string `db:"id"`
-			Kind string `db:"kind"`
-		}) bool {
+		if slices.ContainsFunc(inputs, func(in followUpInput) bool {
 			return in.Kind == want
 		}) {
 			reason = want
@@ -5537,11 +5596,11 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 		}
 	}
 	nextIgnoresBlockers := isNoStackBaseReason(reason)
-	hasNoBlockerInput := slices.ContainsFunc(inputs, func(in struct {
-		ID   string `db:"id"`
-		Kind string `db:"kind"`
-	}) bool {
+	hasNoBlockerInput := slices.ContainsFunc(inputs, func(in followUpInput) bool {
 		return slices.Contains(noBlockerInputKinds, in.Kind)
+	})
+	nextOutside := ended.OutsideIssue || slices.ContainsFunc(inputs, func(in followUpInput) bool {
+		return in.OutsideJob
 	})
 	nextID := store.NewID()
 	var waitDetail string
@@ -5582,8 +5641,8 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 	if detachedFromMerged && ended.Reason != jobReasonReview {
 		notBefore = nil
 	}
-	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, repo_id, branch, merge_default, not_before, created_at, restarted_at",
-		nextID, *ended.AgentID, ended.IssueID, ended.TalkID, ended.ProjectID, setup.RunnerID, setup.Program, reason, nextIgnoresBlockers, jobQueued, 0, waitDetail, ended.RepoID, nextBranch, mergeDefault, notBefore, now, restartedAt); err != nil {
+	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, repo_id, branch, merge_default, outside_issue, not_before, created_at, restarted_at",
+		nextID, *ended.AgentID, ended.IssueID, ended.TalkID, ended.ProjectID, setup.RunnerID, setup.Program, reason, nextIgnoresBlockers, jobQueued, 0, waitDetail, ended.RepoID, nextBranch, mergeDefault, nextOutside, notBefore, now, restartedAt); err != nil {
 		if store.Conflict(err) {
 			return false, nil
 		}

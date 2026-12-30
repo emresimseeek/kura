@@ -192,8 +192,19 @@ func oldRunnerWait(ctx context.Context, q *store.Q, p Project, j AgentJob) (stri
 	if err != nil || readOnly {
 		return "", err
 	}
-	if p.AgentsBuild && p.BuildNetList {
-		return waitOldRunner, nil
+	if p.AgentsBuild {
+		if p.BuildNetList {
+			return waitOldRunner, nil
+		}
+		if j.IssueID != nil {
+			outside, err := jobIsOutsideIssue(ctx, q, j)
+			if err != nil {
+				return "", err
+			}
+			if outside {
+				return waitOldRunner, nil
+			}
+		}
 	}
 	if j.IssueID == nil {
 		return "", nil
