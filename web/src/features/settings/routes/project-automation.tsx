@@ -3,6 +3,8 @@ import { Zap } from "lucide-react";
 import { useState } from "react";
 import { useAutomation } from "@/api/automations";
 import { ApiError } from "@/api/client";
+import { useLabels } from "@/api/labels";
+import { useMembers } from "@/api/members";
 import { canWriteProject } from "@/api/projects";
 import type { Automation } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
@@ -10,6 +12,11 @@ import { ErrorState } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import {
+  type AutomationExampleId,
+  isAutomationExampleId,
+  resolveAutomationExample,
+} from "../automations/examples";
 import { AutomationRulePage } from "../automations/rule-form";
 import { SettingsPage } from "../settings-page";
 import { AutomationRuleSkeleton } from "../skeletons";
@@ -17,11 +24,12 @@ import { AutomationRuleSkeleton } from "../skeletons";
 /** Creates a new automation or opens an existing one (read-only when the viewer cannot write). */
 export default function ProjectAutomationRoute() {
   const { automationId } = useParams({ strict: false });
-  const { tab } = useSearch({ strict: false });
+  const { tab, example } = useSearch({ strict: false });
   const project = useProject();
   const workspace = useWorkspace();
   const canWrite = canWriteProject(project);
   const locked = !canWrite || project.archived_at !== null;
+  const exampleId = isAutomationExampleId(example) ? example : undefined;
 
   const listLink = (
     <Link
@@ -47,7 +55,8 @@ export default function ProjectAutomationRoute() {
   if (!automationId) {
     return (
       <NewAutomation
-        key={`new:${project.id}`}
+        key={`new:${project.id}:${exampleId ?? ""}`}
+        exampleId={exampleId}
         readOnly={locked}
         listLink={listLink}
         backAction={backAction}
@@ -68,15 +77,20 @@ export default function ProjectAutomationRoute() {
 }
 
 function NewAutomation({
+  exampleId,
   readOnly,
   listLink,
   backAction,
 }: {
+  exampleId?: AutomationExampleId;
   readOnly: boolean;
   listLink: React.ReactNode;
   backAction: React.ReactNode;
 }) {
   const project = useProject();
+  const workspace = useWorkspace();
+  const labelsQuery = useLabels(workspace.id);
+  const membersQuery = useMembers(workspace.id);
   // Keep the form mounted once opened so losing write access or archiving never drops a draft.
   const [formOpened, setFormOpened] = useState(!readOnly);
   if (!readOnly && !formOpened) {
@@ -84,7 +98,36 @@ function NewAutomation({
   }
 
   if (formOpened) {
-    return <AutomationRulePage rule={null} readOnly={readOnly} />;
+    const waiting =
+      (exampleId === "urgent-bug-agent" && membersQuery.isPending) ||
+      (exampleId === "status-add-label" && labelsQuery.isPending);
+    if (waiting) {
+      return (
+        <SettingsPage
+          raw
+          back
+          title={t("settings.automations.add")}
+          crumbs={[{ id: "automations", node: listLink }]}
+        >
+          <AutomationRuleSkeleton />
+        </SettingsPage>
+      );
+    }
+    const resolved = exampleId
+      ? resolveAutomationExample(exampleId, {
+          project,
+          labels: labelsQuery.data,
+          members: membersQuery.data,
+        })
+      : null;
+    return (
+      <AutomationRulePage
+        rule={null}
+        readOnly={readOnly}
+        initialExample={resolved?.draft}
+        exampleMissingBanner={resolved?.missingBanner}
+      />
+    );
   }
 
   return (

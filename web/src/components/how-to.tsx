@@ -36,6 +36,7 @@ export const howToTopics = [
   "releasesSettings",
   "releases",
   "webhooks",
+  "automations",
 ] as const;
 
 export type HowToTopic = (typeof howToTopics)[number];

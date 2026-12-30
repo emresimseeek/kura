@@ -95,6 +95,7 @@ import { cn } from "@/lib/utils";
 import { CheckRow, SelectField, SwitchRow } from "../components/form";
 import { SettingsPage } from "../settings-page";
 import { ConflictBanner, ConflictCompareDialog, type ConflictState } from "./conflict";
+import type { AutomationExampleDraft } from "./examples";
 import { RunsList } from "./runs-list";
 import {
   type AutomationLookup,
@@ -828,20 +829,25 @@ function validateDraft(state: {
   return { errors, firstKey, openAdvanced, openActionUids };
 }
 
-function draftFromRule(rule: Automation | null, makeUid: () => string) {
-  const cond = splitConditions(rule?.condition ?? {});
+function draftFromRule(
+  rule: Automation | null,
+  makeUid: () => string,
+  example?: AutomationExampleDraft,
+) {
+  const source = rule ?? example ?? null;
+  const cond = splitConditions(source?.condition ?? {});
   const actions: ActionEntry[] = (
-    rule?.actions.length ? rule.actions : [{ do: "comment", text: "" } as AutomationAction]
+    source?.actions.length ? source.actions : [{ do: "comment", text: "" } as AutomationAction]
   ).map((action) => makeActionEntry(makeUid(), action));
   return {
-    name: rule?.name ?? "",
-    enabled: rule?.enabled ?? false,
-    trigger: rule?.trigger ?? ({ on: "issue.created" } as AutomationTrigger),
+    name: source?.name ?? "",
+    enabled: source?.enabled ?? false,
+    trigger: source?.trigger ?? ({ on: "issue.created" } as AutomationTrigger),
     knownCond: cond.known,
     otherCond: cond.other,
     actions,
-    afterRules: rule?.after_rules ?? false,
-    maxPerHour: String(rule?.max_per_hour ?? defaultMaxPerHour),
+    afterRules: source?.after_rules ?? false,
+    maxPerHour: String(source?.max_per_hour ?? defaultMaxPerHour),
   };
 }
 
@@ -861,11 +867,15 @@ export function AutomationRulePage({
   remoteError = null,
   readOnly = false,
   initialTab = "edit",
+  initialExample,
+  exampleMissingBanner = null,
 }: {
   rule: Automation | null;
   remoteError?: unknown;
   readOnly?: boolean;
   initialTab?: AutomationTab;
+  initialExample?: AutomationExampleDraft;
+  exampleMissingBanner?: string | null;
 }) {
   const project = useProject();
   const workspace = useWorkspace();
@@ -911,7 +921,7 @@ export function AutomationRulePage({
   const [draftEpoch, setDraftEpoch] = useState(0);
   const initialDraftRef = useRef<ReturnType<typeof draftFromRule> | null>(null);
   if (initialDraftRef.current === null) {
-    initialDraftRef.current = draftFromRule(incomingRule, makeUid);
+    initialDraftRef.current = draftFromRule(incomingRule, makeUid, initialExample);
   }
   const initialDraft = initialDraftRef.current;
 
@@ -1836,6 +1846,12 @@ export function AutomationRulePage({
         ) : undefined
       }
     >
+      <h1
+        data-edges=""
+        className="shrink-0 break-words px-(--gutter) pt-3 pb-1 font-semibold text-lg @xl:hidden"
+      >
+        {pageTitle}
+      </h1>
       <Tabs
         value={tab}
         onValueChange={(value) => setTab(value as AutomationTab)}
@@ -2065,6 +2081,13 @@ export function AutomationRulePage({
                 <Alert className="border-[var(--tag-amber)]/50">
                   <AlertTriangle aria-hidden="true" className="text-[var(--tag-amber)]" />
                   <AlertDescription>{t("settings.automations.readOnlyUnsaved")}</AlertDescription>
+                </Alert>
+              )}
+
+              {!rule && exampleMissingBanner && (
+                <Alert className="border-[var(--tag-amber)]/50">
+                  <AlertTriangle aria-hidden="true" className="text-[var(--tag-amber)]" />
+                  <AlertDescription>{exampleMissingBanner}</AlertDescription>
                 </Alert>
               )}
 

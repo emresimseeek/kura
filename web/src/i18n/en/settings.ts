@@ -883,6 +883,33 @@ export const settings = {
   "automations.empty": "No automations yet",
   "automations.emptyHint":
     "Create an automation to run actions when issues change or on a schedule.",
+  "automations.examplesTitle": "Start from an example",
+  "automations.exampleMissing": "Missing: {items}",
+  "automations.exampleMissingBanner":
+    "This example is missing: {items}. Add it or adjust the fields before creating.",
+  "automations.missing.agent": "an agent",
+  "automations.missing.agentAccess": "an agent with write access here",
+  "automations.missing.bugType": "a Bug type",
+  "automations.missing.label": "a label",
+  "automations.missing.status": "a status",
+  "automations.example.urgent-bug-agent.title": "Start an agent on urgent bugs",
+  "automations.example.urgent-bug-agent.description":
+    "When an issue is created with priority Urgent and type Bug, start an agent on it.",
+  "automations.example.urgent-bug-agent.name": "Start agent on urgent bugs",
+  "automations.example.overdue-notify-managers.title": "Tell managers about overdue issues",
+  "automations.example.overdue-notify-managers.description":
+    "When an issue passes its due date, notify the project managers.",
+  "automations.example.overdue-notify-managers.name": "Notify managers of overdue issues",
+  "automations.example.overdue-notify-managers.text": "{key} is overdue.",
+  "automations.example.weekly-issue.title": "Create an issue every week",
+  "automations.example.weekly-issue.description":
+    "Every Monday at 09:00, create a weekly review issue with today's date.",
+  "automations.example.weekly-issue.name": "Create a weekly issue",
+  "automations.example.weekly-issue.issueTitle": "Weekly review ({date})",
+  "automations.example.status-add-label.title": "Add a label when status changes",
+  "automations.example.status-add-label.description":
+    "When an issue moves to another status, add a label automatically.",
+  "automations.example.status-add-label.name": "Add label when status changes",
   "automations.readOnly": "Only people who can write in this project can change automations.",
   "automations.readOnlyUnsaved":
     "Your unsaved draft is still shown below. You can no longer save it.",

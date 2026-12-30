@@ -877,6 +877,33 @@ export const settings: Translation<typeof english> = {
   "automations.empty": "Henüz otomasyon yok",
   "automations.emptyHint":
     "Issue değiştiğinde veya zamanlamayla işlem çalıştırmak için otomasyon ekle.",
+  "automations.examplesTitle": "Bir örnekle başla",
+  "automations.exampleMissing": "Eksik: {items}",
+  "automations.exampleMissingBanner":
+    "Bu örnekte eksik: {items}. Oluşturmadan önce ekle ya da alanları düzenle.",
+  "automations.missing.agent": "bir agent",
+  "automations.missing.agentAccess": "burada yazma yetkisi olan bir agent",
+  "automations.missing.bugType": "Bug türü",
+  "automations.missing.label": "bir label",
+  "automations.missing.status": "bir durum",
+  "automations.example.urgent-bug-agent.title": "Acil bug'larda agent başlat",
+  "automations.example.urgent-bug-agent.description":
+    "Önceliği Acil ve türü Bug olan bir issue oluşturulduğunda bir agent başlat.",
+  "automations.example.urgent-bug-agent.name": "Acil bug'larda agent başlat",
+  "automations.example.overdue-notify-managers.title": "Geciken issue'ları yöneticilere bildir",
+  "automations.example.overdue-notify-managers.description":
+    "Bir issue bitiş tarihini geçtiğinde proje yöneticilerine bildirim gönder.",
+  "automations.example.overdue-notify-managers.name": "Geciken issue'ları yöneticilere bildir",
+  "automations.example.overdue-notify-managers.text": "{key} gecikti.",
+  "automations.example.weekly-issue.title": "Her hafta bir issue oluştur",
+  "automations.example.weekly-issue.description":
+    "Her pazartesi saat 09:00'da bugünün tarihini içeren haftalık değerlendirme issue'su oluştur.",
+  "automations.example.weekly-issue.name": "Haftalık issue oluştur",
+  "automations.example.weekly-issue.issueTitle": "Haftalık değerlendirme ({date})",
+  "automations.example.status-add-label.title": "Durum değiştiğinde label ekle",
+  "automations.example.status-add-label.description":
+    "Bir issue başka bir duruma geçtiğinde kendiliğinden bir label ekle.",
+  "automations.example.status-add-label.name": "Durum değiştiğinde label ekle",
   "automations.readOnly": "Otomasyonları yalnızca bu projeye yazma yetkisi olanlar değiştirebilir.",
   "automations.readOnlyUnsaved":
     "Kaydedilmemiş taslağın hâlâ aşağıda görünüyor. Artık kaydedemezsin.",
