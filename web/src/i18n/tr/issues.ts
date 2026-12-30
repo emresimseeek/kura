@@ -206,6 +206,7 @@ export const issues: Translation<typeof english> = {
   "needs.release.workflow_blocked": "{tag} tag'ini bir kişi koymalı",
   "needs.release.workflow_blocked_sub": "Commit workflow dosyalarını değiştiriyor",
   "needs.release.tag_failed": "{tag} tag workflow'u başarısız oldu",
+  "needs.release.stalled": "{name} release'i durdu",
   "needs.release.openRun": "Run",
   "needs.agent.signed_out": "{runner} üzerinde {program} çıkış yapmış",
   "needs.agent.signed_out_sub": "Yeniden sign in yap",

@@ -1,0 +1,473 @@
+package service
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+func (f *releaseTagFixture) stallMessages() []string {
+	f.e.t.Helper()
+	var bodies []string
+	f.e.ok(f.e.DB.Q().Select(f.e.t.Context(), &bodies, `SELECT inp.body
+		FROM agent_job_inputs inp
+		JOIN agent_jobs j ON j.id = inp.job_id
+		WHERE j.agent_id = ? AND inp.kind = ? AND (inp.body LIKE 'Release stalled:%' OR inp.body LIKE 'Release ready without a tag:%')
+		ORDER BY inp.created_at, inp.id`, f.runner.bot.UserID, jobReasonLeadStuck))
+	return bodies
+}
+
+func (f *releaseTagFixture) stalledNeedFor(a Actor, releaseID string) (ReleaseNeed, bool) {
+	f.e.t.Helper()
+	ny := must(f.e.NeedsYou(f.e.t.Context(), a, f.e.ws.ID))(f.e.t)
+	for _, rn := range ny.Releases {
+		if rn.ReleaseID == releaseID && rn.Kind == "stalled" {
+			return rn, true
+		}
+	}
+	return ReleaseNeed{}, false
+}
+
+func (f *releaseTagFixture) stampIssueAt(id string, atMs int64, resolved bool) {
+	f.e.t.Helper()
+	if resolved {
+		f.e.sql(`UPDATE issues SET created_at = ?, updated_at = ?, resolved_at = ? WHERE id = ?`, atMs, atMs, atMs, id)
+	} else {
+		f.e.sql(`UPDATE issues SET created_at = ?, updated_at = ?, resolved_at = NULL WHERE id = ?`, atMs, atMs, id)
+	}
+}
+
+func TestReleaseStall261Scenario(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := newReleaseTagFixture(t, e, 30)
+		e.ok(e.RunnerEnd(ctx, f.runner.ra, f.leadJob.ID, RunnerEndInput{Attempt: f.leadJob.Attempt, Outcome: "done"}))
+		base := f.fake.Now()
+		baseMs := base.UnixMilli()
+
+		// Enable email on owner to verify Needs you escalation sends no mail.
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		e.sql(`UPDATE users SET email_verified_at = 1 WHERE id = ?`, e.owner.UserID)
+		must(e.SetNotificationSettings(ctx, e.owner, NotificationSettingsInput{Email: ptr(true)}))(t)
+		viewer := e.join("ReleaseViewer", "viewer")
+
+		// Rebuild 2.6.1: version/merge issue done, replaced open issue blocked by an issue in 2.6.2,
+		// and no open job on the open issue.
+		isDone := e.issue("Version commit merged", IssueInput{StatusID: ptr(e.p.status("Done"))})
+		isReplaced := e.issue("Replaced task", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		isBlocker := e.issue("Future blocker", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.LinkIssue(ctx, e.owner, isBlocker.ID, "blocks", isReplaced.ID))(t)
+
+		rel261 := must(e.CreateFilledRelease(ctx, e.owner, e.p.ID, NewReleaseInput{
+			ReleaseInput:       ReleaseInput{Name: ptr("2.6.1")},
+			ReleaseIssuesInput: ReleaseIssuesInput{Add: []string{isDone.ID, isReplaced.ID}},
+		}))(t).Release
+		must(e.CreateFilledRelease(ctx, e.owner, e.p.ID, NewReleaseInput{
+			ReleaseInput:       ReleaseInput{Name: ptr("2.6.2")},
+			ReleaseIssuesInput: ReleaseIssuesInput{Add: []string{isBlocker.ID}},
+		}))(t)
+
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id IN (?, ?, ?)`, isDone.ID, isReplaced.ID, isBlocker.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, created_at, started_at, ended_at)
+			VALUES ('j-261-merge', ?, ?, ?, ?, 'codex', 'gpt-5', 'merge', 'done', 1, '', '', ?, ?, ?)`,
+			f.runner.bot.UserID, isDone.ID, e.p.ID, f.runner.runner.ID, baseMs, baseMs, baseMs)
+		f.stampIssueAt(isDone.ID, baseMs, true)
+		f.stampIssueAt(isReplaced.ID, baseMs, false)
+		f.stampIssueAt(isBlocker.ID, baseMs, false)
+		e.sql(`UPDATE releases SET created_at = ? WHERE id = ?`, baseMs, rel261.ID)
+		e.sql(`UPDATE issue_links SET created_at = ? WHERE source_id = ? AND target_id = ?`, baseMs, isBlocker.ID, isReplaced.ID)
+
+		// At 29m: silent.
+		e.ok(e.SweepReleases(ctx, base.Add(29*time.Minute)))
+		if msgs := f.stallMessages(); len(msgs) != 0 {
+			t.Fatalf("expected no stall message at 29m, got %v", msgs)
+		}
+
+		// At 30m: lead receives one message naming release, open issue, outside blocker, and ways out.
+		at30 := base.Add(30 * time.Minute)
+		e.ok(e.SweepReleases(ctx, at30))
+		msgs := f.stallMessages()
+		if len(msgs) != 1 {
+			t.Fatalf("expected 1 stall message at 30m, got %d: %v", len(msgs), msgs)
+		}
+		for _, want := range []string{
+			"2.6.1", isReplaced.Key, isBlocker.Key,
+			"update_task_status", "remove_tasks", "add_tasks",
+			"Needs you",
+		} {
+			if !strings.Contains(msgs[0], want) {
+				t.Fatalf("expected %q in stall message:\n%s", want, msgs[0])
+			}
+		}
+		if _, shown := f.stalledNeedFor(e.owner, rel261.ID); shown {
+			t.Fatal("expected stalled release hidden from Needs you before 2h")
+		}
+
+		// Repeat sweep within 24h sends no second message.
+		e.ok(e.SweepReleases(ctx, base.Add(35*time.Minute)))
+		if msgs := f.stallMessages(); len(msgs) != 1 {
+			t.Fatalf("expected still 1 stall message within 24h, got %d", len(msgs))
+		}
+
+		// 1m before 2h escalation: still hidden.
+		e.ok(e.SweepReleases(ctx, at30.Add(2*time.Hour-time.Minute)))
+		if _, shown := f.stalledNeedFor(e.owner, rel261.ID); shown {
+			t.Fatal("expected stalled release still hidden 1m before 2h deadline")
+		}
+
+		mailWaitBefore := e.count(`SELECT COUNT(*) FROM notifications WHERE mail_waits = TRUE`)
+		mailBefore := e.count(`SELECT COUNT(*) FROM notification_mails`)
+
+		// At 2h after lead was told: visible in Needs you with no mail; hidden from viewer.
+		atEsc := at30.Add(2 * time.Hour)
+		e.ok(e.SweepReleases(ctx, atEsc))
+		rn, shown := f.stalledNeedFor(e.owner, rel261.ID)
+		if !shown {
+			t.Fatal("expected stalled release in Needs you after 2h")
+		}
+		if rn.ReleaseName != "2.6.1" || rn.Since != baseMs || !strings.Contains(rn.Detail, isReplaced.Key) || !strings.Contains(rn.Detail, isBlocker.Key) {
+			t.Fatalf("unexpected stalled release need: %+v", rn)
+		}
+		if _, viewerShown := f.stalledNeedFor(viewer, rel261.ID); viewerShown {
+			t.Fatal("expected viewer not to see stalled release in Needs you")
+		}
+		if got := e.count(`SELECT COUNT(*) FROM notifications WHERE mail_waits = TRUE`); got != mailWaitBefore {
+			t.Fatalf("expected no waiting mail for escalated release stall, before=%d after=%d", mailWaitBefore, got)
+		}
+		if got := e.count(`SELECT COUNT(*) FROM notification_mails`); got != mailBefore {
+			t.Fatalf("expected no notification_mails for escalated release stall, before=%d after=%d", mailBefore, got)
+		}
+
+		// Removing the blocked issue clears Needs you on the next sweep and wakes the normal ready notice.
+		must(e.SetReleaseIssues(ctx, e.owner, rel261.ID, ReleaseIssuesInput{Remove: []string{isReplaced.ID}}))(t)
+		e.ok(e.SweepReleases(ctx, atEsc.Add(time.Minute)))
+		if _, shown := f.stalledNeedFor(e.owner, rel261.ID); shown {
+			t.Fatal("expected stalled release to leave Needs you after removing blocked issue")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM release_stalls WHERE release_id = ? AND resolved_at IS NULL`, rel261.ID); n != 0 {
+			t.Fatalf("expected open stall row closed, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, jobReasonReleaseReady); n != 1 {
+			t.Fatalf("expected normal ready message once blocked issue was removed, got %d", n)
+		}
+	})
+}
+
+func TestReleaseStallReadyUnrequestedCooldownCapsAndEscalation(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := newReleaseTagFixture(t, e, 30)
+		e.ok(e.RunnerEnd(ctx, f.runner.ra, f.leadJob.ID, RunnerEndInput{Attempt: f.leadJob.Attempt, Outcome: "done"}))
+		base := f.fake.Now()
+		baseMs := base.UnixMilli()
+
+		rel, _ := f.plannedDoneRelease(t, "1.0.0")
+		e.sql(`UPDATE releases SET created_at = ? WHERE id = ?`, baseMs, rel.ID)
+
+		// Initial ready wake creates a talk job.
+		e.ok(e.SweepReleases(ctx, base))
+		if n := e.count(`SELECT COUNT(*) FROM release_ready_wakes WHERE release_id = ?`, rel.ID); n != 1 {
+			t.Fatalf("expected 1 initial ready wake, got %d", n)
+		}
+		var wakeJobID string
+		e.ok(e.DB.Q().Get(ctx, &wakeJobID, `SELECT job_id FROM release_ready_wakes WHERE release_id = ?`, rel.ID))
+
+		// While the ready wake job is still open: silent even after 60m.
+		e.ok(e.SweepReleases(ctx, base.Add(60*time.Minute)))
+		if msgs := f.stallMessages(); len(msgs) != 0 {
+			t.Fatalf("expected no stall message while ready job is open, got %v", msgs)
+		}
+
+		// End the ready wake job at +60m.
+		endAt := base.Add(60 * time.Minute)
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE id = ?`, endAt.UnixMilli(), wakeJobID)
+
+		// At +89m (29m after end): still silent.
+		e.ok(e.SweepReleases(ctx, endAt.Add(29*time.Minute)))
+		if msgs := f.stallMessages(); len(msgs) != 0 {
+			t.Fatalf("expected no stall message 29m after ready job ended, got %v", msgs)
+		}
+
+		// At +90m (30m after end): reminder sent with publish_release and tag: true, counted in release_ready_wakes.
+		atRemind := endAt.Add(30 * time.Minute)
+		e.ok(e.SweepReleases(ctx, atRemind))
+		msgs := f.stallMessages()
+		if len(msgs) != 1 {
+			t.Fatalf("expected 1 ready-unrequested stall message, got %d: %v", len(msgs), msgs)
+		}
+		for _, want := range []string{"1.0.0", "publish_release", "tag: true"} {
+			if !strings.Contains(msgs[0], want) {
+				t.Fatalf("expected %q in ready stall message:\n%s", want, msgs[0])
+			}
+		}
+		if n := e.count(`SELECT COUNT(*) FROM release_ready_wakes WHERE release_id = ?`, rel.ID); n != 2 {
+			t.Fatalf("expected stall wake counted in release_ready_wakes (2), got %d", n)
+		}
+
+		// Close and reopen the stall row within 24h -> 24h cooldown suppresses a second stall message.
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE state IN ('queued', 'running', 'waiting')`, atRemind.Add(5*time.Minute).UnixMilli())
+		e.ok(e.SweepReleases(ctx, atRemind.Add(35*time.Minute)))
+		if msgs := f.stallMessages(); len(msgs) != 1 {
+			t.Fatalf("expected still 1 stall message within 24h while row stays open, got %d", len(msgs))
+		}
+		e.sql(`UPDATE release_stalls SET resolved_at = ? WHERE release_id = ? AND resolved_at IS NULL`, atRemind.Add(40*time.Minute).UnixMilli(), rel.ID)
+		e.ok(e.SweepReleases(ctx, atRemind.Add(45*time.Minute)))
+		if msgs := f.stallMessages(); len(msgs) != 1 {
+			t.Fatalf("expected 24h per-release cooldown to block second stall message, got %d", len(msgs))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM release_stalls WHERE release_id = ? AND resolved_at IS NULL AND woken_at IS NULL`, rel.ID); n != 1 {
+			t.Fatalf("expected reopened stall row to remain unwoken during cooldown, got %d", n)
+		}
+
+		// After 24h passes, a reopened stall row may send a second message (total wakes = 3, still <= maxReleaseReadyPerDay).
+		at24h := atRemind.Add(releaseStallCooldown)
+		e.ok(e.SweepReleases(ctx, at24h))
+		if msgs := f.stallMessages(); len(msgs) != 2 {
+			t.Fatalf("expected 2nd stall message after 24h cooldown, got %d", len(msgs))
+		}
+		if n := e.count(`SELECT COUNT(*) FROM release_ready_wakes WHERE release_id = ?`, rel.ID); n != 3 {
+			t.Fatalf("expected 3 total release_ready_wakes, got %d", n)
+		}
+
+		// maxReleaseReadyPerDay holds: a release already at 3 wakes in 24h gets no stall message,
+		// and escalates to Needs you after 2h.
+		relCap, _ := f.plannedDoneRelease(t, "1.1.0")
+		e.sql(`UPDATE releases SET created_at = ? WHERE id = ?`, at24h.UnixMilli(), relCap.ID)
+		e.sql(`UPDATE release_ready_state SET dirty = FALSE, is_ready = TRUE, ready_seq = 1, woken_seq = 1, updated_at = ? WHERE release_id = ?`, at24h.UnixMilli(), relCap.ID)
+		for i := range maxReleaseReadyPerDay {
+			jID := store.NewID()
+			wAt := at24h.Add(time.Duration(i) * time.Minute).UnixMilli()
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, created_at, started_at, ended_at)
+				VALUES (?, ?, ?, ?, 'codex', 'gpt-5', 'release_ready', 'done', 1, '', '', ?, ?, ?)`,
+				jID, f.runner.bot.UserID, e.p.ID, f.runner.runner.ID, wAt, wAt, wAt)
+			e.sql(`INSERT INTO release_ready_wakes (id, release_id, project_id, job_id, woken_at) VALUES (?, ?, ?, ?, ?)`,
+				store.NewID(), relCap.ID, e.p.ID, jID, wAt)
+		}
+		capCheck := at24h.Add(40 * time.Minute)
+		e.ok(e.SweepReleases(ctx, capCheck))
+		if msgs := f.stallMessages(); len(msgs) != 2 {
+			t.Fatalf("expected capped release not to send a 4th wake, got %d messages", len(msgs))
+		}
+		if _, shown := f.stalledNeedFor(e.owner, relCap.ID); shown {
+			t.Fatal("expected capped release hidden from Needs you before 2h")
+		}
+		e.ok(e.SweepReleases(ctx, capCheck.Add(2*time.Hour)))
+		if rn, shown := f.stalledNeedFor(e.owner, relCap.ID); !shown || rn.Detail != "Ready with no tag requested" {
+			t.Fatalf("expected capped release in Needs you after 2h, shown=%v rn=%+v", shown, rn)
+		}
+
+		// CleanUp removes old resolved rows and preserves open rows.
+		oldAt := time.Now().Add(-keepFinished - time.Hour).UnixMilli()
+		e.sql(`UPDATE release_stalls SET resolved_at = ? WHERE release_id = ? AND resolved_at IS NOT NULL`, oldAt, rel.ID)
+		e.ok(e.CleanUp(ctx))
+		if n := e.count(`SELECT COUNT(*) FROM release_stalls WHERE release_id = ? AND resolved_at IS NOT NULL`, rel.ID); n != 0 {
+			t.Fatalf("expected old resolved release_stalls cleaned up, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM release_stalls WHERE release_id = ? AND resolved_at IS NULL`, relCap.ID); n != 1 {
+			t.Fatalf("expected open release_stalls preserved, got %d", n)
+		}
+	})
+}
+
+func TestReleaseStallCase1ToCase2SharesCooldownAndSilentCases(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := newReleaseTagFixture(t, e, 30)
+		e.ok(e.RunnerEnd(ctx, f.runner.ra, f.leadJob.ID, RunnerEndInput{Attempt: f.leadJob.Attempt, Outcome: "done"}))
+		base := f.fake.Now()
+		baseMs := base.UnixMilli()
+		head := f.repo.BranchHead("main")
+		f.markHeadGreen(head)
+
+		makeBlockedRelease := func(name string) (Release, Issue, Issue) {
+			doneIs := e.issue("Done "+name, IssueInput{StatusID: ptr(e.p.status("Done"))})
+			openIs := e.issue("Open "+name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			blkIs := e.issue("Blk "+name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			must(e.LinkIssue(ctx, e.owner, blkIs.ID, "blocks", openIs.ID))(t)
+			rel := must(e.CreateFilledRelease(ctx, e.owner, e.p.ID, NewReleaseInput{
+				ReleaseInput:       ReleaseInput{Name: ptr(name)},
+				ReleaseIssuesInput: ReleaseIssuesInput{Add: []string{doneIs.ID, openIs.ID}},
+			}))(t).Release
+			e.sql(`DELETE FROM agent_jobs WHERE issue_id IN (?, ?, ?)`, doneIs.ID, openIs.ID, blkIs.ID)
+			f.stampIssueAt(doneIs.ID, baseMs, true)
+			f.stampIssueAt(openIs.ID, baseMs, false)
+			f.stampIssueAt(blkIs.ID, baseMs, false)
+			e.sql(`UPDATE releases SET created_at = ? WHERE id = ?`, baseMs, rel.ID)
+			e.sql(`UPDATE issue_links SET created_at = ? WHERE source_id = ? AND target_id = ?`, baseMs, blkIs.ID, openIs.ID)
+			return rel, openIs.Issue, blkIs.Issue
+		}
+
+		// 1. Case 1 fires -> blocked issue removed -> normal ready wake runs -> ready job ends ->
+		// Case 2 opens row within 24h but does NOT send a second stall message.
+		relShared, openShared, _ := makeBlockedRelease("2.0.0")
+
+		// 2. Open job on the blocked open issue keeps Case 1 silent (use a separate worker agent
+		// so wakeTeamLeader does not deliver the lead's stall messages into j-open-blk).
+		worker := e.runnerAgent(e.owner, "StallWorker")
+		relOpenJob, openWithJob, _ := makeBlockedRelease("2.0.1")
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, created_at)
+			VALUES ('j-open-blk', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'running', 1, '', '', ?)`,
+			worker.UserID, openWithJob.ID, e.p.ID, f.runner.runner.ID, baseMs)
+
+		// 3. Only inside blocker (no outside blocker) stays silent.
+		doneIn := e.issue("Done in", IssueInput{StatusID: ptr(e.p.status("Done"))})
+		openIn := e.issue("Open in", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		blkIn := e.issue("Blk in", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.LinkIssue(ctx, e.owner, blkIn.ID, "blocks", openIn.ID))(t)
+		relInside := must(e.CreateFilledRelease(ctx, e.owner, e.p.ID, NewReleaseInput{
+			ReleaseInput:       ReleaseInput{Name: ptr("2.0.2")},
+			ReleaseIssuesInput: ReleaseIssuesInput{Add: []string{doneIn.ID, openIn.ID, blkIn.ID}},
+		}))(t).Release
+		f.stampIssueAt(doneIn.ID, baseMs, true)
+		f.stampIssueAt(openIn.ID, baseMs, false)
+		f.stampIssueAt(blkIn.ID, baseMs, false)
+		e.sql(`UPDATE releases SET created_at = ? WHERE id = ?`, baseMs, relInside.ID)
+
+		// 4. Zero done issues (all blocked outside) stays silent.
+		openOnly := e.issue("Open only", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		blkOnly := e.issue("Blk only", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.LinkIssue(ctx, e.owner, blkOnly.ID, "blocks", openOnly.ID))(t)
+		relZeroDone := must(e.CreateFilledRelease(ctx, e.owner, e.p.ID, NewReleaseInput{
+			ReleaseInput:       ReleaseInput{Name: ptr("2.0.3")},
+			ReleaseIssuesInput: ReleaseIssuesInput{Add: []string{openOnly.ID}},
+		}))(t).Release
+		f.stampIssueAt(openOnly.ID, baseMs, false)
+		f.stampIssueAt(blkOnly.ID, baseMs, false)
+		e.sql(`UPDATE releases SET created_at = ? WHERE id = ?`, baseMs, relZeroDone.ID)
+
+		// 5. Announced tag stays silent (commit moved to waitHead with pending CI so checkAnnouncedReleaseTag keeps it announced).
+		waitHead := f.repo.Commit("main", "ada", "Pending CI")
+		waitSuite := f.repo.AddCheckSuite(waitHead, "in_progress", "")
+		f.repo.AddCheckRun(waitSuite, "ci", "in_progress", "", "")
+		relAnn, _ := f.plannedDoneRelease(t, "v2.1.0")
+		e.sql(`UPDATE releases SET created_at = ? WHERE id = ?`, baseMs, relAnn.ID)
+		e.sql(`INSERT INTO release_tags (release_id, project_id, repo_id, tag_name, commit_sha, default_branch, state, requested_by, requested_at, tag_at, updated_at)
+			SELECT ?, ?, id, 'v2.1.0', ?, 'main', 'announced', ?, ?, ?, ? FROM git_repos LIMIT 1`,
+			relAnn.ID, e.p.ID, waitHead, f.runner.bot.UserID, baseMs, base.Add(4*time.Hour).UnixMilli(), baseMs)
+
+		// 6. Waiting for CI stays silent (pending check suite keeps sweepReleaseWaits waiting).
+		relWait, _ := f.plannedDoneRelease(t, "v2.2.0")
+		e.sql(`UPDATE releases SET created_at = ? WHERE id = ?`, baseMs, relWait.ID)
+		e.sql(`INSERT INTO release_tag_waits (release_id, project_id, repo_id, tag_name, commit_sha, default_branch, requested_by, requested_at, updated_at)
+			SELECT ?, ?, id, 'v2.2.0', ?, 'main', ?, ?, ? FROM git_repos LIMIT 1`,
+			relWait.ID, e.p.ID, waitHead, f.runner.bot.UserID, baseMs, baseMs)
+
+		// 7. Stopped by a person stays silent (even with ready_seq == woken_seq and ended job).
+		relStop, _ := f.plannedDoneRelease(t, "2.3.0")
+		e.sql(`UPDATE releases SET created_at = ? WHERE id = ?`, baseMs, relStop.ID)
+		e.sql(`UPDATE release_ready_state SET dirty = FALSE, is_ready = TRUE, ready_seq = 1, woken_seq = 1, updated_at = ? WHERE release_id = ?`, baseMs, relStop.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, created_at, started_at, ended_at)
+			VALUES ('j-stop-wake', ?, ?, ?, 'codex', 'gpt-5', 'release_ready', 'done', 1, '', '', ?, ?, ?)`,
+			f.runner.bot.UserID, e.p.ID, f.runner.runner.ID, baseMs, baseMs, baseMs)
+		e.sql(`INSERT INTO release_ready_wakes (id, release_id, project_id, job_id, woken_at) VALUES (?, ?, ?, 'j-stop-wake', ?)`,
+			store.NewID(), relStop.ID, e.p.ID, baseMs)
+		e.sql(`INSERT INTO release_tags (release_id, project_id, repo_id, tag_name, commit_sha, default_branch, state, requested_by, requested_at, tag_at, ended_by, ended_at, end_reason, updated_at)
+			SELECT ?, ?, id, 'v2.3.0', ?, 'main', 'stopped', ?, ?, 0, ?, ?, 'stopped', ? FROM git_repos LIMIT 1`,
+			relStop.ID, e.p.ID, head, f.runner.bot.UserID, baseMs, e.owner.UserID, baseMs, baseMs)
+
+		// 7b. Ready release where the lead was never woken (woken_seq < ready_seq) stays silent.
+		relUnwoken, _ := f.plannedDoneRelease(t, "2.3.1")
+		e.sql(`UPDATE releases SET created_at = ? WHERE id = ?`, baseMs, relUnwoken.ID)
+		e.sql(`UPDATE release_ready_state SET dirty = FALSE, is_ready = TRUE, ready_seq = 1, woken_seq = 0, updated_at = ? WHERE release_id = ?`, baseMs, relUnwoken.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, created_at, started_at, ended_at)
+			VALUES ('j-unwoken-prev', ?, ?, ?, 'codex', 'gpt-5', 'release_ready', 'done', 1, '', '', ?, ?, ?)`,
+			f.runner.bot.UserID, e.p.ID, f.runner.runner.ID, baseMs, baseMs, baseMs)
+		e.sql(`INSERT INTO release_ready_wakes (id, release_id, project_id, job_id, woken_at) VALUES (?, ?, ?, 'j-unwoken-prev', ?)`,
+			store.NewID(), relUnwoken.ID, e.p.ID, baseMs)
+
+		// 8. Empty release stays silent.
+		relEmpty := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.4.0")}))(t)
+		e.sql(`UPDATE releases SET created_at = ? WHERE id = ?`, baseMs, relEmpty.ID)
+
+		// Run sweepReleaseStalls first so relUnwoken is checked while woken_seq is still 0.
+		at35 := base.Add(35 * time.Minute)
+		e.ok(e.sweepReleaseStalls(ctx, at35))
+		for _, silentRel := range []string{relOpenJob.ID, relInside.ID, relZeroDone.ID, relAnn.ID, relWait.ID, relStop.ID, relUnwoken.ID, relEmpty.ID} {
+			if n := e.count(`SELECT COUNT(*) FROM release_stalls WHERE release_id = ?`, silentRel); n != 0 {
+				t.Fatalf("expected silent release %s to have no stall row, got %d", silentRel, n)
+			}
+		}
+		msgs := f.stallMessages()
+		if len(msgs) != 1 || !strings.Contains(msgs[0], "2.0.0") {
+			t.Fatalf("expected only relShared (2.0.0) stall message, got %v", msgs)
+		}
+
+		// Also run full SweepReleases and verify relAnn stayed announced and relWait stayed waiting_ci.
+		e.ok(e.SweepReleases(ctx, at35))
+		if got := must(e.Release(ctx, e.owner, relAnn.ID))(t).Tag; got == nil || got.State != releaseTagAnnounced {
+			t.Fatalf("expected relAnn to stay announced, got %+v", got)
+		}
+		if got := must(e.Release(ctx, e.owner, relWait.ID))(t).Tag; got == nil || got.State != releaseTagWaitingCI {
+			t.Fatalf("expected relWait to stay waiting_ci, got %+v", got)
+		}
+		// Archive relUnwoken after asserting it stayed silent so the Case 1->Case 2 step below isolates relShared.
+		e.sql(`UPDATE releases SET state = 'archived' WHERE id = ?`, relUnwoken.ID)
+		// Transition relShared from Case 1 to Case 2 inside 24h: no second stall message.
+		must(e.SetReleaseIssues(ctx, e.owner, relShared.ID, ReleaseIssuesInput{Remove: []string{openShared.ID}}))(t)
+		e.ok(e.SweepReleases(ctx, at35.Add(time.Minute)))
+		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE id IN (SELECT job_id FROM release_ready_wakes WHERE release_id = ?) AND state IN ('queued', 'running', 'waiting')`,
+			at35.Add(2*time.Minute).UnixMilli(), relShared.ID)
+		e.ok(e.SweepReleases(ctx, at35.Add(35*time.Minute)))
+		if msgs := f.stallMessages(); len(msgs) != 1 {
+			t.Fatalf("expected Case 1->Case 2 transition within 24h not to send second stall message, got %d: %v", len(msgs), msgs)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM release_stalls WHERE release_id = ? AND kind = ? AND resolved_at IS NULL`, relShared.ID, releaseStallReadyNoTag); n != 1 {
+			t.Fatalf("expected open ready_unrequested row for relShared, got %d", n)
+		}
+
+		// 9. Paused lead waits 2h before escalating to Needs you.
+		relPaused, _, _ := makeBlockedRelease("2.5.0")
+		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, at35.UnixMilli(), f.runner.bot.UserID)
+		pAt := at35.Add(40 * time.Minute)
+		e.ok(e.SweepReleases(ctx, pAt))
+		if _, shown := f.stalledNeedFor(e.owner, relPaused.ID); shown {
+			t.Fatal("expected paused-lead stall hidden before 2h")
+		}
+		e.ok(e.SweepReleases(ctx, pAt.Add(2*time.Hour)))
+		if _, shown := f.stalledNeedFor(e.owner, relPaused.ID); !shown {
+			t.Fatal("expected paused-lead stall in Needs you after 2h")
+		}
+
+		// 10. agents_run = false and agents_release = person stay silent (and hide previously escalated rows).
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRun: ptr(false)}))(t)
+		if _, shown := f.stalledNeedFor(e.owner, relPaused.ID); shown {
+			t.Fatal("expected Needs you entry hidden when agents_run is off")
+		}
+		relNoRun, _, _ := makeBlockedRelease("2.6.0")
+		e.ok(e.SweepReleases(ctx, pAt.Add(3*time.Hour)))
+		if n := e.count(`SELECT COUNT(*) FROM release_stalls WHERE release_id = ?`, relNoRun.ID); n != 0 {
+			t.Fatalf("expected no stall row when agents_run is off, got %d", n)
+		}
+
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRun: ptr(true), AgentsRelease: ptr(releaseWhoPerson)}))(t)
+		relPerson, _, _ := makeBlockedRelease("2.7.0")
+		e.ok(e.SweepReleases(ctx, pAt.Add(4*time.Hour)))
+		if n := e.count(`SELECT COUNT(*) FROM release_stalls WHERE release_id = ?`, relPerson.ID); n != 0 {
+			t.Fatalf("expected no stall row when agents_release is person, got %d", n)
+		}
+
+		// 11. No eligible lead escalates immediately to Needs you.
+		projNoLead := e.project("NoLeadRel", "NLR")
+		must(e.UpdateProject(ctx, e.owner, projNoLead.ID, ProjectInput{AgentsRun: ptr(true), AgentsRelease: ptr(releaseWhoTopAgent)}))(t)
+		nlDone := e.issueIn(projNoLead.ID, "Done no lead")
+		nlOpen := e.issueIn(projNoLead.ID, "Open no lead")
+		nlBlk := e.issueIn(projNoLead.ID, "Blk no lead")
+		must(e.UpdateIssue(ctx, e.owner, nlDone.ID, IssueInput{StatusID: ptr(projNoLead.status("Done"))}))(t)
+		must(e.LinkIssue(ctx, e.owner, nlBlk.ID, "blocks", nlOpen.ID))(t)
+		relNoLead := must(e.CreateFilledRelease(ctx, e.owner, projNoLead.ID, NewReleaseInput{
+			ReleaseInput:       ReleaseInput{Name: ptr("1.0.0")},
+			ReleaseIssuesInput: ReleaseIssuesInput{Add: []string{nlDone.ID, nlOpen.ID}},
+		}))(t).Release
+		f.stampIssueAt(nlDone.ID, baseMs, true)
+		f.stampIssueAt(nlOpen.ID, baseMs, false)
+		f.stampIssueAt(nlBlk.ID, baseMs, false)
+		e.sql(`UPDATE releases SET created_at = ? WHERE id = ?`, baseMs, relNoLead.ID)
+		e.sql(`UPDATE issue_links SET created_at = ? WHERE source_id = ? AND target_id = ?`, baseMs, nlBlk.ID, nlOpen.ID)
+		e.ok(e.SweepReleases(ctx, base.Add(30*time.Minute)))
+		if _, shown := f.stalledNeedFor(e.owner, relNoLead.ID); !shown {
+			t.Fatal("expected stall with no eligible lead in Needs you immediately")
+		}
+	})
+}
