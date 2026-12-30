@@ -877,8 +877,19 @@ func TestRunnerMCPServerValidationAndRedaction(t *testing.T) {
 			t.Fatalf("expected %+v rejected", bad)
 		}
 	}
-	if got := normalizeJobInternet(""); got != InternetOff {
-		t.Fatalf("empty internet must fail closed to off, got %q", got)
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{InternetOff, InternetOff},
+		{InternetDocs, InternetDocs},
+		{InternetRead, InternetRead},
+		{InternetOpen, InternetOpen},
+		{"", InternetOff},
+		{"unknown", InternetOff},
+	} {
+		if got := normalizeJobInternet(tc.in); got != tc.want {
+			t.Fatalf("normalizeJobInternet(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 	red := newRedactor("runner_tok_12345", "kura_job_12345")
 	red.Add("ctx7_key_12345")
