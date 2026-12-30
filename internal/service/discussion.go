@@ -981,13 +981,33 @@ func (s *Service) DeleteLabel(ctx context.Context, a Actor, id string) error {
 
 // Issue links
 
+// inverseLinkKind returns how kind reads from the target issue's side.
+func inverseLinkKind(kind string) string {
+	switch kind {
+	case "blocks":
+		return "blocked_by"
+	case "duplicates":
+		return "duplicated_by"
+	default:
+		return kind
+	}
+}
+
 // recordLink writes the change into the history of both issues, which can
-// belong to different projects.
-func (s *Service) recordLink(ctx context.Context, q *store.Q, a Actor, one, two Event, added bool) error {
-	for _, side := range [][2]Event{{one, two}, {two, one}} {
-		e := side[0].changed("links", nil, side[1].IssueID)
+// belong to different projects. When removing a link, old_value carries
+// "<kind>:<otherIssueID>" from each side's perspective so the relation can be set again.
+func (s *Service) recordLink(ctx context.Context, q *store.Q, a Actor, one, two Event, kind string, added bool) error {
+	for _, side := range []struct {
+		self, other Event
+		kind        string
+	}{
+		{one, two, kind},
+		{two, one, inverseLinkKind(kind)},
+	} {
+		e := side.self.changed("links", nil, side.other.IssueID)
 		if !added {
-			e = side[0].changed("links", side[1].IssueID, nil)
+			val := side.kind + ":" + deref(side.other.IssueID)
+			e = side.self.changed("links", &val, nil)
 		}
 		if err := s.record(ctx, q, a, e); err != nil {
 			return err
@@ -1089,20 +1109,102 @@ func (s *Service) link(ctx context.Context, q *store.Q, a Actor, is Issue, acc p
 			}
 		}
 	}
-	return id, s.recordLink(ctx, q, a, issueEvent(acc.Project, is.ID, "issue.updated"), issueEvent(otherAcc.Project, other.ID, "issue.updated"), true)
+	return id, s.recordLink(ctx, q, a, issueEvent(acc.Project, is.ID, "issue.updated"), issueEvent(otherAcc.Project, other.ID, "issue.updated"), kind, true)
+}
+
+// mayUnlink checks whether a may remove a relation created by createdBy.
+// Non-job callers and automation rules keep the delete scope rule. Active
+// non-outside runner jobs may remove relations set by their own agent (any
+// program name) or by an agent below them in the same team tree of the job's project.
+func (s *Service) mayUnlink(ctx context.Context, q *store.Q, a Actor, createdBy *string) error {
+	if a.allows(ScopeDelete) {
+		return nil
+	}
+	if a.JobID == "" {
+		return a.mayDelete()
+	}
+	if a.outsideConfined() {
+		return fail(http.StatusForbidden, "outside_scope",
+			"This job works on text from outside and may not remove relations. Ask a person or a key with the delete scope to remove it")
+	}
+	if a.Kind != "agent" || !a.allows(ScopeWrite) {
+		return a.mayDelete()
+	}
+	active, err := callerHasActiveJobInProject(ctx, q, a, a.JobProjectID)
+	if err != nil {
+		return err
+	}
+	if !active {
+		return a.mayDelete()
+	}
+	creatorID := deref(createdBy)
+	if creatorID == "" {
+		return fail(http.StatusForbidden, "forbidden",
+			"Nobody known set this relation, so a job key cannot remove it. Ask a person or a key with the delete scope to remove it")
+	}
+	var creatorKind string
+	if err := q.Get(ctx, &creatorKind, `SELECT kind FROM users WHERE id = ?`, creatorID); store.NotFound(err) {
+		return fail(http.StatusForbidden, "forbidden",
+			"Nobody known set this relation, so a job key cannot remove it. Ask a person or a key with the delete scope to remove it")
+	} else if err != nil {
+		return err
+	}
+	if creatorKind != "agent" {
+		return fail(http.StatusForbidden, "forbidden",
+			"A person set this relation, so a job key cannot remove it. Ask a person or a key with the delete scope to remove it")
+	}
+	callerMain, err := mainAgent(ctx, q, a.UserID)
+	if err != nil {
+		return err
+	}
+	creatorMain, err := mainAgent(ctx, q, creatorID)
+	if err != nil {
+		return err
+	}
+	if callerMain == creatorMain {
+		return nil
+	}
+	var main struct {
+		AgentType *string `db:"agent_type"`
+		OwnerID   *string `db:"owner_id"`
+	}
+	if err := q.Get(ctx, &main, `SELECT agent_type, owner_id FROM users WHERE id = ?`, creatorMain); store.NotFound(err) {
+		return fail(http.StatusForbidden, "forbidden",
+			"Nobody known set this relation, so a job key cannot remove it. Ask a person or a key with the delete scope to remove it")
+	} else if err != nil {
+		return err
+	}
+	if deref(main.AgentType) == agentProgram {
+		return fail(http.StatusForbidden, "forbidden",
+			"A program outside the team set this relation, so a job key cannot remove it. Ask a person or a key with the delete scope to remove it")
+	}
+	callerOwner, err := agentOwner(ctx, q, callerMain)
+	if err != nil {
+		return err
+	}
+	if callerOwner != "" && callerOwner == deref(main.OwnerID) {
+		if below, err := isTeamAncestor(ctx, q, a.JobProjectID, callerMain, creatorMain); err != nil {
+			return err
+		} else if below {
+			return nil
+		}
+	}
+	return fail(http.StatusForbidden, "forbidden",
+		"Another agent outside or above your team set this relation, so a job key cannot remove it. Ask that agent, an agent above it, a person, or a key with the delete scope to remove it")
 }
 
 // UnlinkIssues removes a link. Writing to either of the two issues is enough.
 func (s *Service) UnlinkIssues(ctx context.Context, a Actor, linkID string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		var ends struct {
-			Source string `db:"source_id"`
-			Target string `db:"target_id"`
-			Kind   string `db:"kind"`
+			Source    string  `db:"source_id"`
+			Target    string  `db:"target_id"`
+			Kind      string  `db:"kind"`
+			CreatedBy *string `db:"created_by"`
 			// Resolved is when the source was finished as a duplicate of the target.
 			Resolved *int64 `db:"resolved_at"`
 		}
-		if err := q.Get(ctx, &ends, `SELECT source_id, target_id, kind, resolved_at FROM issue_links WHERE id = ?`, linkID); err != nil {
+		if err := q.Get(ctx, &ends, `SELECT source_id, target_id, kind, created_by, resolved_at FROM issue_links WHERE id = ?`, linkID); err != nil {
 			return orNotFound(err)
 		}
 		source, sourceAcc, err := s.issue(ctx, q, a, ends.Source, canRead)
@@ -1126,7 +1228,7 @@ func (s *Service) UnlinkIssues(ctx context.Context, a Actor, linkID string) erro
 				return err
 			}
 		}
-		if err := a.mayDelete(); err != nil {
+		if err := s.mayUnlink(ctx, q, a, ends.CreatedBy); err != nil {
 			return err
 		}
 		if a.KeyID != "" && ends.Resolved != nil && source.ResolvedAt != nil && *ends.Resolved == *source.ResolvedAt {
@@ -1141,7 +1243,7 @@ func (s *Service) UnlinkIssues(ctx context.Context, a Actor, linkID string) erro
 				return err
 			}
 		}
-		if err := s.recordLink(ctx, q, a, issueEvent(sourceAcc.Project, source.ID, "issue.updated"), issueEvent(targetAcc.Project, target.ID, "issue.updated"), false); err != nil {
+		if err := s.recordLink(ctx, q, a, issueEvent(sourceAcc.Project, source.ID, "issue.updated"), issueEvent(targetAcc.Project, target.ID, "issue.updated"), ends.Kind, false); err != nil {
 			return err
 		}
 		return s.agentWorked(ctx, q, a, mine)
