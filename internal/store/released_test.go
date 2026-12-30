@@ -6,10 +6,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -258,15 +267,23 @@ func openLists(t *testing.T, db *store.DB, rows map[string]int64) {
 	}
 }
 
-// readWhole are the tables that Kura reads with SELECT *. A program refuses a
-// column that it does not know, and during an update the last release still
-// works on the new tables.
+// readWhole are the tables that the last pinned release reads with SELECT *
+// (including alias.*). A program refuses a column that it does not know, and
+// during an update the last release still works on the new tables.
 var readWhole = []string{
-	"agent_mcp_servers", "agent_pulls", "api_keys", "audit_log", "comments", "custom_fields", "events", "files",
+	"agent_mcp_servers", "agent_pulls", "api_key_calls", "api_keys", "audit_log", "automation_rules", "automation_runs",
+	"comments", "custom_fields", "default_branch_red_alerts", "events", "files",
 	"git_change_issues", "git_changes", "git_comments", "git_issues", "git_releases", "git_repos", "invitations",
-	"issue_standards", "issue_templates", "issue_types", "issue_urls", "labels", "pages", "projects", "releases", "runner_git_actions",
-	"saved_filters", "sessions", "spaces", "sprints", "status_transitions", "statuses", "system_notices", "time_entries",
-	"users", "webhook_deliveries", "webhooks", "workspaces",
+	"issue_standards", "issue_templates", "issue_types", "issue_urls", "labels", "lead_stuck_events", "pages", "projects",
+	"releases", "runner_git_actions", "saved_filters", "sessions", "spaces", "sprints", "status_transitions", "statuses",
+	"system_notices", "time_entries", "users", "webhook_deliveries", "webhooks", "workspaces",
+}
+
+// readWholeNext are tables that the current code reads with SELECT * and that
+// changed since the last pinned release (or did not exist in it yet). The test
+// asks to move each entry into readWhole once that release is pinned.
+var readWholeNext = map[string]bool{
+	"agent_merge_wakes": true,
 }
 
 func TestLastReleaseCanReadNewTables(t *testing.T) {
@@ -315,6 +332,153 @@ func TestLastReleaseCanReadNewTables(t *testing.T) {
 						name, last, before[name], after[name])
 				}
 			}
+			if d == store.SQLite {
+				checkReadWhole(t, last, before, after)
+			}
 		})
 	}
+}
+
+var (
+	selectStarRe  = regexp.MustCompile(`(?i)\bSELECT\s+(?:DISTINCT\s+)?\*\s+FROM\s+([a-z_][a-z0-9_]*)`)
+	selectAliasRe = regexp.MustCompile(`(?i)\bSELECT\s+(?:DISTINCT\s+)?([a-z_][a-z0-9_]*)\.\*`)
+)
+
+func checkReadWhole(t *testing.T, last string, before, after map[string]string) {
+	t.Helper()
+	listed := make(map[string]bool, len(readWhole))
+	for _, name := range readWhole {
+		listed[name] = true
+	}
+	found := findReadWholeTables(t, after)
+	for _, name := range slices.Sorted(maps.Keys(found)) {
+		if listed[name] || readWholeNext[name] {
+			continue
+		}
+		t.Errorf("%s is read with SELECT * (%s) and is missing from readWhole (or readWholeNext if the last release does not read it whole and it changed since %s)", name, found[name], last)
+	}
+	for _, name := range slices.Sorted(maps.Keys(readWholeNext)) {
+		if _, ok := found[name]; !ok {
+			t.Errorf("%s is in readWholeNext but no longer read with SELECT *; remove it from readWholeNext", name)
+		} else if before[name] != "" && before[name] == after[name] {
+			t.Errorf("%s is in readWholeNext and did not change since %s; move it into readWhole", name, last)
+		}
+	}
+}
+
+// findReadWholeTables scans non-test Go files under cmd and internal for
+// SELECT * FROM <table> and inline SELECT alias.* ... FROM/JOIN <table> alias.
+// Queries whose FROM clause lives in a separate constant are not followed.
+func findReadWholeTables(t *testing.T, tables map[string]string) map[string]string {
+	t.Helper()
+	root := filepath.Join("..", "..")
+	fset := token.NewFileSet()
+	found := map[string]string{}
+	aliasRes := map[string]*regexp.Regexp{}
+	aliasRe := func(alias string) *regexp.Regexp {
+		if re, ok := aliasRes[alias]; ok {
+			return re
+		}
+		re := regexp.MustCompile(`\b(?:(?i:FROM|JOIN))\s+([a-z_][a-z0-9_]*)\s+(?:(?i:AS)\s+)?` + regexp.QuoteMeta(alias) + `\b`)
+		aliasRes[alias] = re
+		return re
+	}
+	for _, dir := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if d.Name() == "testdata" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			file, err := parser.ParseFile(fset, path, nil, 0)
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			record := func(table string, pos token.Pos) {
+				table = strings.ToLower(table)
+				if tables[table] == "" {
+					return
+				}
+				if _, ok := found[table]; !ok {
+					found[table] = fmt.Sprintf("%s:%d", rel, fset.Position(pos).Line)
+				}
+			}
+			scan := func(s string, pos token.Pos) {
+				for _, m := range selectStarRe.FindAllStringSubmatch(s, -1) {
+					record(m[1], pos)
+				}
+				for _, idx := range selectAliasRe.FindAllStringSubmatchIndex(s, -1) {
+					alias := s[idx[2]:idx[3]]
+					if m := aliasRe(alias).FindStringSubmatch(s[idx[1]:]); m != nil {
+						record(m[1], pos)
+					}
+				}
+			}
+			var walk func(n ast.Node) bool
+			walk = func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.BinaryExpr:
+					if x.Op == token.ADD && hasStringLit(x) {
+						var b strings.Builder
+						var extras []ast.Expr
+						var flatten func(e ast.Expr)
+						flatten = func(e ast.Expr) {
+							if bin, ok := e.(*ast.BinaryExpr); ok && bin.Op == token.ADD {
+								flatten(bin.X)
+								flatten(bin.Y)
+								return
+							}
+							if lit, ok := e.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+								if s, err := strconv.Unquote(lit.Value); err == nil {
+									b.WriteString(s)
+									return
+								}
+							}
+							b.WriteByte(' ')
+							extras = append(extras, e)
+						}
+						flatten(x)
+						scan(b.String(), x.Pos())
+						for _, e := range extras {
+							ast.Inspect(e, walk)
+						}
+						return false
+					}
+				case *ast.BasicLit:
+					if x.Kind == token.STRING {
+						if s, err := strconv.Unquote(x.Value); err == nil {
+							scan(s, x.Pos())
+						}
+					}
+				}
+				return true
+			}
+			ast.Inspect(file, walk)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return found
+}
+
+func hasStringLit(e ast.Expr) bool {
+	if bin, ok := e.(*ast.BinaryExpr); ok && bin.Op == token.ADD {
+		return hasStringLit(bin.X) || hasStringLit(bin.Y)
+	}
+	lit, ok := e.(*ast.BasicLit)
+	return ok && lit.Kind == token.STRING
 }
