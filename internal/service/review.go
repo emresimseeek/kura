@@ -1301,6 +1301,10 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 		revID := store.NewID()
 		var commentID *string
 		if in.Verdict == "changes" {
+			// Lock the issue before wakeAuthorForChanges takes runners, even when the status stays unchanged.
+			if err := q.Lock(ctx, "issues", is.ID); err != nil {
+				return err
+			}
 			cmID := store.NewID()
 			body := reviewFindingsComment(cleanFindings)
 			if err := q.Insert(ctx, "comments", "id, issue_id, author_id, job_id, body, created_at", cmID, is.ID, reviewerID, jobID, body, now); err != nil {
@@ -1365,9 +1369,6 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 			if err := clearActiveMergeHoldsForIssue(ctx, q, is.ID, now); err != nil {
 				return err
 			}
-			if err := s.askGitRepoIfBeforeMerge(ctx, q, is.ID); err != nil {
-				return err
-			}
 			if rounds >= p.AgentsReviewRounds {
 				if err := s.waitForReviewPerson(ctx, q, p, is, authorMain, reviewLimitMessage(rounds, p.AgentsReviewRounds)); err != nil {
 					return err
@@ -1376,6 +1377,9 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 				if err := s.wakeAuthorForChanges(ctx, q, p, is, authorMain, branch, headSHA, now); err != nil {
 					return err
 				}
+			}
+			if err := s.askGitRepoIfBeforeMerge(ctx, q, is.ID); err != nil {
+				return err
 			}
 		} else if in.Verdict == "ok" {
 			if headSHA == curHead {
