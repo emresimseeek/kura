@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -637,6 +638,27 @@ func (r *automationRow) named(scopes ruleScopes) (err error) {
 		}
 	}
 	r.ActionsRaw = toJSON(actions)
+
+	if condition := r.condition(); len(condition) > 0 {
+		resolved := make(map[string]string, len(condition))
+		seen := make(map[string]string, len(condition))
+		for _, k := range slices.Sorted(maps.Keys(condition)) {
+			key := k
+			if prefix, name, custom := strings.Cut(k, "."); custom && oneOf(prefix, "field", "field_from", "field_to", "field_empty") {
+				id, err := scopes["field"].id(name)
+				if err != nil {
+					return err
+				}
+				key = prefix + "." + id
+			}
+			if prev, dup := seen[key]; dup {
+				return invalid("Use either " + QuoteName(prev) + " or " + QuoteName(k) + ", not both")
+			}
+			seen[key] = k
+			resolved[key] = condition[k]
+		}
+		r.ConditionRaw = toJSON(resolved)
+	}
 	return nil
 }
 
@@ -864,6 +886,9 @@ func (s *Service) checkRuleAction(ctx context.Context, q *store.Q, a Actor, acc 
 	case doLink:
 		if !oneOf(act.Kind, "blocks", "blocked_by", "relates", "duplicates", "duplicated_by") {
 			return false, invalid("kind is blocks, blocked_by, relates, duplicates or duplicated_by")
+		}
+		if strings.TrimSpace(act.IssueID) == "" {
+			return false, invalid("link needs issue_id")
 		}
 		other, _, err := s.issue(ctx, q, a, act.IssueID, canRead)
 		if err != nil {

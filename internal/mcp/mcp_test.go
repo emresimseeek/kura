@@ -1266,12 +1266,15 @@ func TestAutomationsGuidanceAndRefusals(t *testing.T) {
 			"status_id", "category", "type_id", "priority", "label_id", "assignee_id",
 			"reporter_id", "sprint_id", "release_id", "parent_id", "blocked", "ready",
 			"standard", "agent_state", "due_date", "start_date", "due_from", "due_to",
-			"q", "field.<id>",
+			"q", "field.ID|NAME", "field_from.ID|NAME", "field_to.ID|NAME", "field_empty.ID|NAME",
 		} {
 			if !strings.Contains(listed.How, want) {
 				t.Errorf("list_automations how missing %q: %s", want, listed.How)
 			}
 		}
+
+		sevName, sevType, sevOpts := "Severity", "select", []string{"Low", "High"}
+		sev := must(w.CreateField(t.Context(), w.owner, w.p.ID, service.FieldInput{Name: &sevName, Type: &sevType, Options: &sevOpts}))(t)
 
 		refused := func(args map[string]any, want ...string) {
 			t.Helper()
@@ -1291,11 +1294,47 @@ func TestAutomationsGuidanceAndRefusals(t *testing.T) {
 			"name": "Empty set", "trigger": map[string]any{"on": "issue.created"}, "actions": []any{map[string]any{"do": "set"}},
 		}}, "invalid:", "list_automations")
 		refused(map[string]any{"project": "NOVA", "rule": map[string]any{
+			"name": "Link without issue", "trigger": map[string]any{"on": "issue.created"}, "actions": []any{map[string]any{"do": "link", "kind": "blocks"}},
+		}}, "invalid:", "link needs issue_id", "list_automations")
+		refused(map[string]any{"project": "NOVA", "rule": map[string]any{
+			"name": "Link missing issue", "trigger": map[string]any{"on": "issue.created"}, "actions": []any{map[string]any{"do": "link", "kind": "blocks", "issue_id": "NOVA-999"}},
+		}}, "not_found:")
+		refused(map[string]any{"project": "NOVA", "rule": map[string]any{
+			"name": "Duplicate field condition", "trigger": map[string]any{"on": "issue.created"},
+			"condition": map[string]any{"field.Severity": "High", "field.severity": "Low"},
+			"actions":   []any{map[string]any{"do": "comment", "text": "x"}},
+		}}, "invalid:", "Use either", "list_automations")
+		refused(map[string]any{"project": "NOVA", "rule": map[string]any{
 			"name": "Bad field", "trigger": map[string]any{"on": "issue.changed", "field": "bogus"}, "actions": []any{map[string]any{"do": "comment", "text": "x"}},
 		}}, "invalid:", "field:ID", "field:NAME", "list_automations")
 		refused(map[string]any{"project": "NOVA", "rule": map[string]any{
 			"name": "Bad status", "trigger": map[string]any{"on": "issue.changed", "field": "status_id", "to": []any{"Nonexistent"}}, "actions": []any{map[string]any{"do": "comment", "text": "x"}},
 		}}, "invalid:", "In Progress", "Todo")
+
+		byFieldCond := map[string]any{
+			"name":      "By field condition",
+			"trigger":   map[string]any{"on": "issue.created"},
+			"condition": map[string]any{"field.Severity": "High"},
+			"actions":   []any{map[string]any{"do": "comment", "text": "hi"}},
+		}
+		if got, ok := c.call("save_automation", map[string]any{"project": "NOVA", "try": true, "rule": byFieldCond}); !ok {
+			t.Fatalf("try rule with field name condition failed: %s", got)
+		}
+		if got, ok := c.call("save_automation", map[string]any{"project": "NOVA", "rule": byFieldCond}); !ok {
+			t.Fatalf("create rule with field name condition failed: %s", got)
+		} else {
+			var res []struct {
+				Text string `json:"text"`
+			}
+			must(0, json.Unmarshal([]byte(got), &res))(t)
+			var created struct {
+				Condition map[string]string `json:"condition"`
+			}
+			must(0, json.Unmarshal([]byte(res[0].Text), &created))(t)
+			if created.Condition["field."+sev.ID] != "High" || len(created.Condition) != 1 {
+				t.Errorf("created rule condition = %v, want field.%s=High", created.Condition, sev.ID)
+			}
+		}
 
 		if got, ok := c.call("save_automation", map[string]any{"project": "NOVA", "rule": map[string]any{
 			"name": "Existing", "trigger": map[string]any{"on": "issue.created"}, "actions": []any{map[string]any{"do": "comment", "text": "hi"}},

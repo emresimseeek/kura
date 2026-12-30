@@ -828,6 +828,7 @@ export const details: Record<string, string> = {
   "set needs something to set": "Değiştirilecek en az bir alan seç",
   "comment needs text": "Yorum için metin gerekli",
   "create_issue needs a title": "Yeni issue için başlık gerekli",
+  "link needs issue_id": "Bağlantı için issue_id gerekli",
   "notify needs text and to": "Haber vermek için metin ve en az bir kişi gerekli",
   "start_agent needs agent_id: an agent of the project, or assignee": "Başlatılacak agent'ı seç",
   "Use start_agent to give the issue to an agent":
