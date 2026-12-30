@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -49,7 +50,7 @@ func ConvertADF(raw []byte) TextResult {
 		c.scanIssueKeys(s)
 		out = escapeText(s, true)
 	case jObject:
-		out = r.renderBlockNode(root, false, 0)
+		out = r.renderBlockNode(root, false, 0, "")
 	default:
 		c.addUnknown("invalid_adf")
 		s := sanitizeUTF8(string(data))
@@ -91,6 +92,7 @@ func (r *adfRenderer) renderBlocks(nodes []jsonVal, inTable bool, depth int) str
 		return ""
 	}
 	var parts []string
+	prevListMarker := ""
 	for _, node := range nodes {
 		if r.wTruncated {
 			break
@@ -98,9 +100,10 @@ func (r *adfRenderer) renderBlocks(nodes []jsonVal, inTable bool, depth int) str
 		if node.kind != jObject {
 			continue
 		}
-		part := r.renderBlockNode(node, inTable, depth+1)
+		part, listMarker := r.renderBlockNodeWithMarker(node, inTable, depth+1, prevListMarker)
 		if part != "" {
 			parts = append(parts, part)
+			prevListMarker = listMarker
 		}
 	}
 	sep := "\n\n"
@@ -110,9 +113,14 @@ func (r *adfRenderer) renderBlocks(nodes []jsonVal, inTable bool, depth int) str
 	return strings.Join(parts, sep)
 }
 
-func (r *adfRenderer) renderBlockNode(node jsonVal, inTable bool, depth int) string {
+func (r *adfRenderer) renderBlockNode(node jsonVal, inTable bool, depth int, avoidListMarker string) string {
+	s, _ := r.renderBlockNodeWithMarker(node, inTable, depth, avoidListMarker)
+	return s
+}
+
+func (r *adfRenderer) renderBlockNodeWithMarker(node jsonVal, inTable bool, depth int, avoidListMarker string) (string, string) {
 	if !r.enter(depth) {
-		return ""
+		return "", ""
 	}
 	typ := node.str("type")
 	attrs := node.objVal("attrs")
@@ -123,13 +131,13 @@ func (r *adfRenderer) renderBlockNode(node jsonVal, inTable bool, depth int) str
 
 	switch typ {
 	case "doc", "layoutSection", "layoutColumn", "syncBlock", "bodiedSyncBlock":
-		return r.renderBlocks(content, inTable, depth)
+		return r.renderBlocks(content, inTable, depth), ""
 	case "paragraph":
 		s := r.renderInlines(content, inTable, depth, true)
 		if !inTable {
 			s = strings.TrimLeft(s, " \t")
 		}
-		return s
+		return s, ""
 	case "heading":
 		level := attrs.intDefault("level", 1)
 		level = min(6, max(1, level))
@@ -137,37 +145,46 @@ func (r *adfRenderer) renderBlockNode(node jsonVal, inTable bool, depth int) str
 		inner = strings.ReplaceAll(inner, "\n", " ")
 		inner = strings.TrimSpace(inner)
 		if inner == "" {
-			return ""
+			return "", ""
 		}
 		if inTable {
-			return "**" + inner + "**"
+			return "**" + inner + "**", ""
 		}
+		inner = escapeTrailingHeadingHashes(inner)
 		r.addBytes(level + 1)
-		return strings.Repeat("#", level) + " " + inner
+		return strings.Repeat("#", level) + " " + inner, ""
 	case "blockquote":
 		body := r.renderBlocks(content, inTable, depth)
 		if body == "" {
-			return ""
+			return "", ""
 		}
 		if inTable {
-			return body
+			return body, ""
 		}
-		return prefixLines(body, "> ", "> ", ">")
+		if len(body) > TextMaxBytes {
+			body, _ = truncateUTF8(body, TextMaxBytes)
+			r.wTruncated = true
+		}
+		return prefixLines(body, "> ", "> ", ">"), ""
 	case "panel":
 		kind := calloutKind(attrs.str("panelType"))
 		body := r.renderBlocks(content, inTable, depth)
 		if inTable {
 			label := "**" + strings.ToUpper(kind[:1]) + strings.ToLower(kind[1:]) + ":**"
 			if body == "" {
-				return label
+				return label, ""
 			}
-			return label + " " + body
+			return label + " " + body, ""
 		}
 		head := "> [!" + kind + "]"
 		if body == "" {
-			return head
+			return head, ""
 		}
-		return head + "\n" + prefixLines(body, "> ", "> ", ">")
+		if len(body) > TextMaxBytes {
+			body, _ = truncateUTF8(body, TextMaxBytes)
+			r.wTruncated = true
+		}
+		return head + "\n" + prefixLines(body, "> ", "> ", ">"), ""
 	case "expand", "nestedExpand":
 		title := strings.TrimSpace(strings.ReplaceAll(attrs.str("title"), "\n", " "))
 		body := r.renderBlocks(content, inTable, depth)
@@ -183,48 +200,49 @@ func (r *adfRenderer) renderBlockNode(node jsonVal, inTable bool, depth int) str
 		if inTable {
 			sep = "<br>"
 		}
-		return strings.Join(parts, sep)
+		return strings.Join(parts, sep), ""
 	case "bulletList":
-		return r.renderList(content, false, 1, inTable, depth)
+		marker := pickListMarker(false, avoidListMarker)
+		return r.renderList(content, false, 1, marker, inTable, depth), marker
 	case "orderedList":
 		start := attrs.intDefault("order", 1)
 		if start < 1 {
 			start = 1
 		}
-		return r.renderList(content, true, start, inTable, depth)
+		marker := pickListMarker(true, avoidListMarker)
+		return r.renderList(content, true, start, marker, inTable, depth), marker
 	case "listItem":
-		return r.renderBlocks(content, inTable, depth)
+		return r.renderBlocks(content, inTable, depth), ""
 	case "taskList":
-		return r.renderTaskList(content, inTable, depth)
+		marker := pickListMarker(false, avoidListMarker)
+		return r.renderTaskList(content, marker, inTable, depth), marker
 	case "taskItem":
-		return r.renderTaskItem(attrs, content, false, inTable, depth)
+		return r.renderTaskItem(attrs, content, false, "-", inTable, depth), ""
 	case "blockTaskItem":
-		return r.renderTaskItem(attrs, content, true, inTable, depth)
+		return r.renderTaskItem(attrs, content, true, "-", inTable, depth), ""
 	case "decisionList":
-		return r.renderDecisionList(content, inTable, depth)
+		marker := pickListMarker(false, avoidListMarker)
+		return r.renderDecisionList(content, marker, inTable, depth), marker
 	case "decisionItem":
-		return r.renderDecisionItem(attrs, content, inTable, depth)
+		return r.renderDecisionItem(attrs, content, "-", inTable, depth), ""
 	case "codeBlock":
-		body := extractPlainText(content)
+		body := r.extractCodeText(content, depth+1)
 		if inTable {
-			s := inlineCodeSpan(body, true)
+			s := inlineCodeSpanLines(body)
 			r.addBytes(len(s))
-			return s
+			return s, ""
 		}
 		s := fencedCodeBlock(attrs.str("language"), body)
 		r.addBytes(len(s))
-		return s
+		return s, ""
 	case "rule":
-		if inTable {
-			return "---"
-		}
-		return "---"
+		return "---", ""
 	case "table":
-		return r.renderTable(content, inTable, depth)
+		return r.renderTable(content, inTable, depth), ""
 	case "tableRow", "tableHeader", "tableCell":
-		return r.renderBlocks(content, inTable, depth)
+		return r.renderBlocks(content, inTable, depth), ""
 	case "mediaSingle":
-		return r.renderMediaSingle(content, inTable, depth)
+		return r.renderMediaSingle(content, inTable, depth), ""
 	case "mediaGroup":
 		var parts []string
 		for _, child := range content {
@@ -232,6 +250,13 @@ func (r *adfRenderer) renderBlockNode(node jsonVal, inTable bool, depth int) str
 				break
 			}
 			if child.kind != jObject {
+				continue
+			}
+			if child.str("type") != "media" {
+				r.c.addUnknown(child.str("type"))
+				if s := r.renderUnknownNode(child, inTable, depth+1); s != "" {
+					parts = append(parts, s)
+				}
 				continue
 			}
 			if s := r.renderMedia(child, false, inTable); s != "" {
@@ -242,31 +267,31 @@ func (r *adfRenderer) renderBlockNode(node jsonVal, inTable bool, depth int) str
 		if inTable {
 			sep = "<br>"
 		}
-		return strings.Join(parts, sep)
+		return strings.Join(parts, sep), ""
 	case "media":
-		return r.renderMedia(node, false, inTable)
+		return r.renderMedia(node, false, inTable), ""
 	case "caption":
 		text := r.renderInlines(content, inTable, depth, false)
 		if text == "" {
-			return ""
+			return "", ""
 		}
-		return wrapEmphasis(text, "*", "*")
+		return wrapEmphasis(text, "*", "*"), ""
 	case "inlineCard", "blockCard", "embedCard":
-		return r.renderCard(attrs, inTable)
+		return r.renderCard(typ, attrs, inTable), ""
 	case "extension":
-		return r.renderExtension(attrs, nil, inTable, depth)
+		return r.renderExtension(attrs, nil, inTable, depth), ""
 	case "bodiedExtension":
-		return r.renderExtension(attrs, content, inTable, depth)
+		return r.renderExtension(attrs, content, inTable, depth), ""
 	case "inlineExtension":
-		return r.renderExtension(attrs, nil, inTable, depth)
+		return r.renderExtension(attrs, nil, inTable, depth), ""
 	case "text", "hardBreak", "mention", "emoji", "date", "status", "mediaInline", "placeholder":
-		return r.renderInlineNode(node, inTable, depth, !inTable)
+		return r.renderInlineNode(node, inTable, depth, !inTable), ""
 	case "":
 		r.c.addUnknown("(missing)")
-		return r.renderUnknownNode(node, inTable, depth)
+		return r.renderUnknownNode(node, inTable, depth), ""
 	default:
 		r.c.addUnknown(typ)
-		return r.renderUnknownNode(node, inTable, depth)
+		return r.renderUnknownNode(node, inTable, depth), ""
 	}
 }
 
@@ -299,7 +324,7 @@ func (r *adfRenderer) renderUnknownNode(node jsonVal, inTable bool, depth int) s
 	return ""
 }
 
-func (r *adfRenderer) renderList(items []jsonVal, ordered bool, start int, inTable bool, depth int) string {
+func (r *adfRenderer) renderList(items []jsonVal, ordered bool, start int, listDelim string, inTable bool, depth int) string {
 	if !r.enter(depth) {
 		return ""
 	}
@@ -312,20 +337,22 @@ func (r *adfRenderer) renderList(items []jsonVal, ordered bool, start int, inTab
 		if item.kind != jObject {
 			continue
 		}
-		itemType := item.str("type")
-		if itemType != "listItem" {
+		var body string
+		if itemType := item.str("type"); itemType != "listItem" {
 			r.c.addUnknown(itemType)
+			body = r.renderUnknownNode(item, inTable, depth+1)
+		} else {
+			body = r.renderBlocks(item.arrVal("content"), inTable, depth+1)
 		}
-		body := r.renderBlocks(item.arrVal("content"), inTable, depth+1)
 		if body == "" {
 			if ordered {
 				num++
 			}
 			continue
 		}
-		marker := "- "
+		marker := listDelim + " "
 		if ordered {
-			marker = strconv.Itoa(num) + ". "
+			marker = strconv.Itoa(num) + listDelim + " "
 			num++
 		}
 		if inTable {
@@ -342,7 +369,7 @@ func (r *adfRenderer) renderList(items []jsonVal, ordered bool, start int, inTab
 	return strings.Join(out, sep)
 }
 
-func (r *adfRenderer) renderTaskList(items []jsonVal, inTable bool, depth int) string {
+func (r *adfRenderer) renderTaskList(items []jsonVal, listDelim string, inTable bool, depth int) string {
 	if !r.enter(depth) {
 		return ""
 	}
@@ -358,11 +385,11 @@ func (r *adfRenderer) renderTaskList(items []jsonVal, inTable bool, depth int) s
 		var line string
 		switch typ {
 		case "taskItem":
-			line = r.renderTaskItem(item.objVal("attrs"), item.arrVal("content"), false, inTable, depth+1)
+			line = r.renderTaskItem(item.objVal("attrs"), item.arrVal("content"), false, listDelim, inTable, depth+1)
 		case "blockTaskItem":
-			line = r.renderTaskItem(item.objVal("attrs"), item.arrVal("content"), true, inTable, depth+1)
+			line = r.renderTaskItem(item.objVal("attrs"), item.arrVal("content"), true, listDelim, inTable, depth+1)
 		case "taskList":
-			nested := r.renderTaskList(item.arrVal("content"), inTable, depth+1)
+			nested := r.renderTaskList(item.arrVal("content"), "-", inTable, depth+1)
 			if nested != "" && !inTable {
 				line = prefixLines(nested, "  ", "  ", "")
 			} else {
@@ -370,7 +397,13 @@ func (r *adfRenderer) renderTaskList(items []jsonVal, inTable bool, depth int) s
 			}
 		default:
 			r.c.addUnknown(typ)
-			line = r.renderUnknownNode(item, inTable, depth+1)
+			if body := r.renderUnknownNode(item, inTable, depth+1); body != "" {
+				if inTable {
+					line = listDelim + " " + body
+				} else {
+					line = prefixLines(body, listDelim+" ", "  ", "")
+				}
+			}
 		}
 		if line != "" {
 			out = append(out, line)
@@ -383,16 +416,16 @@ func (r *adfRenderer) renderTaskList(items []jsonVal, inTable bool, depth int) s
 	return strings.Join(out, sep)
 }
 
-func (r *adfRenderer) renderTaskItem(attrs jsonVal, content []jsonVal, block bool, inTable bool, depth int) string {
-	box := "- [ ] "
+func (r *adfRenderer) renderTaskItem(attrs jsonVal, content []jsonVal, block bool, listDelim string, inTable bool, depth int) string {
+	box := listDelim + " [ ] "
 	if strings.EqualFold(attrs.str("state"), "DONE") {
-		box = "- [x] "
+		box = listDelim + " [x] "
 	}
 	var body string
 	if block {
 		body = r.renderBlocks(content, inTable, depth)
 	} else {
-		body = r.renderInlines(content, inTable, depth, false)
+		body = r.renderInlines(content, inTable, depth, !inTable)
 	}
 	if inTable {
 		return box + body
@@ -400,7 +433,7 @@ func (r *adfRenderer) renderTaskItem(attrs jsonVal, content []jsonVal, block boo
 	return prefixLines(body, box, "  ", "")
 }
 
-func (r *adfRenderer) renderDecisionList(items []jsonVal, inTable bool, depth int) string {
+func (r *adfRenderer) renderDecisionList(items []jsonVal, listDelim string, inTable bool, depth int) string {
 	if !r.enter(depth) {
 		return ""
 	}
@@ -415,11 +448,11 @@ func (r *adfRenderer) renderDecisionList(items []jsonVal, inTable bool, depth in
 		if typ := item.str("type"); typ != "decisionItem" {
 			r.c.addUnknown(typ)
 			if s := r.renderUnknownNode(item, inTable, depth+1); s != "" {
-				out = append(out, "- "+s)
+				out = append(out, listDelim+" "+s)
 			}
 			continue
 		}
-		if s := r.renderDecisionItem(item.objVal("attrs"), item.arrVal("content"), inTable, depth+1); s != "" {
+		if s := r.renderDecisionItem(item.objVal("attrs"), item.arrVal("content"), listDelim, inTable, depth+1); s != "" {
 			out = append(out, s)
 		}
 	}
@@ -430,7 +463,7 @@ func (r *adfRenderer) renderDecisionList(items []jsonVal, inTable bool, depth in
 	return strings.Join(out, sep)
 }
 
-func (r *adfRenderer) renderDecisionItem(attrs jsonVal, content []jsonVal, inTable bool, depth int) string {
+func (r *adfRenderer) renderDecisionItem(attrs jsonVal, content []jsonVal, listDelim string, inTable bool, depth int) string {
 	state := strings.TrimSpace(attrs.str("state"))
 	label := "**Decision:**"
 	if state != "" && !strings.EqualFold(state, "DECIDED") {
@@ -438,12 +471,12 @@ func (r *adfRenderer) renderDecisionItem(attrs jsonVal, content []jsonVal, inTab
 	}
 	body := r.renderInlines(content, inTable, depth, false)
 	if body == "" {
-		return "- " + label
+		return listDelim + " " + label
 	}
 	if inTable {
-		return "- " + label + " " + body
+		return listDelim + " " + label + " " + body
 	}
-	return prefixLines(label+" "+body, "- ", "  ", "")
+	return prefixLines(label+" "+body, listDelim+" ", "  ", "")
 }
 
 func (r *adfRenderer) renderMediaSingle(content []jsonVal, inTable bool, depth int) string {
@@ -493,8 +526,12 @@ func (r *adfRenderer) renderMedia(node jsonVal, inline bool, inTable bool) strin
 		href, ok := safeHref(rawURL)
 		if !ok {
 			if alt != "" {
+				if inTable {
+					return escapeTableText(alt)
+				}
 				return escapeText(alt, false)
 			}
+			r.c.addUnknown("media:" + mediaType)
 			return ""
 		}
 		r.c.addFile(TextFileRef{
@@ -506,12 +543,12 @@ func (r *adfRenderer) renderMedia(node jsonVal, inline bool, inTable bool) strin
 		})
 		r.c.scanBrowseURL(rawURL)
 		if mediaType == "external" {
-			label := strings.ReplaceAll(escapeText(alt, false), "\n", " ")
+			label := strings.ReplaceAll(escapeLabel(alt), "\n", " ")
 			s := "![" + label + "](" + href + ")"
 			r.addBytes(len(s))
 			return s
 		}
-		s, _ := formatLink(escapeText(alt, false), rawURL, "")
+		s, _ := formatLink(escapeLabel(alt), rawURL, "", inTable)
 		r.addBytes(len(s))
 		return s
 	}
@@ -537,7 +574,7 @@ func (r *adfRenderer) renderMedia(node jsonVal, inline bool, inTable bool) strin
 	return s
 }
 
-func (r *adfRenderer) renderCard(attrs jsonVal, inTable bool) string {
+func (r *adfRenderer) renderCard(cardType string, attrs jsonVal, inTable bool) string {
 	rawURL := strings.TrimSpace(attrs.str("url"))
 	label := ""
 	if data := attrs.objVal("data"); data.kind == jObject {
@@ -548,7 +585,7 @@ func (r *adfRenderer) renderCard(attrs jsonVal, inTable bool) string {
 	}
 	if rawURL != "" {
 		r.c.scanBrowseURL(rawURL)
-		if s, ok := formatLink(escapeText(label, false), rawURL, ""); ok {
+		if s, ok := formatLink(escapeLabel(label), rawURL, "", inTable); ok {
 			if inTable {
 				s = strings.ReplaceAll(s, "\n", " ")
 			}
@@ -563,6 +600,7 @@ func (r *adfRenderer) renderCard(attrs jsonVal, inTable bool) string {
 		}
 		return escapeText(label, false)
 	}
+	r.c.addUnknown(cardType)
 	return ""
 }
 
@@ -583,6 +621,11 @@ func (r *adfRenderer) renderExtension(attrs jsonVal, content []jsonVal, inTable 
 		r.addBytes(len(s))
 		return s
 	}
+	if key := strings.TrimSpace(attrs.str("extensionKey")); key != "" {
+		r.c.addUnknown("extension:" + key)
+	} else {
+		r.c.addUnknown("extension")
+	}
 	return ""
 }
 
@@ -594,15 +637,35 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 		// Nested tables cannot be represented cleanly in GFM; emit rows sequentially.
 		var lines []string
 		for _, row := range rowNodes {
+			if r.wTruncated {
+				break
+			}
 			if row.kind != jObject {
+				continue
+			}
+			if typ := row.str("type"); typ != "tableRow" {
+				r.c.addUnknown(typ)
+				if s := r.renderUnknownNode(row, true, depth+1); s != "" {
+					lines = append(lines, s)
+				}
 				continue
 			}
 			var cells []string
 			for _, cell := range row.arrVal("content") {
+				if r.wTruncated {
+					break
+				}
 				if cell.kind != jObject {
 					continue
 				}
-				if s := r.renderBlocks(cell.arrVal("content"), true, depth+1); s != "" {
+				var s string
+				if ctyp := cell.str("type"); ctyp != "tableHeader" && ctyp != "tableCell" {
+					r.c.addUnknown(ctyp)
+					s = r.renderUnknownNode(cell, true, depth+1)
+				} else {
+					s = r.renderBlocks(cell.arrVal("content"), true, depth+1)
+				}
+				if s != "" {
 					cells = append(cells, s)
 				}
 			}
@@ -615,6 +678,8 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 
 	var rows [][]string
 	var spanLeft [maxTableCols]int
+	tableCols := 0
+	tableBytes := 0
 	for _, rowNode := range rowNodes {
 		if r.wTruncated {
 			break
@@ -624,6 +689,16 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 		}
 		if typ := rowNode.str("type"); typ != "tableRow" {
 			r.c.addUnknown(typ)
+			if s := r.renderUnknownNode(rowNode, true, depth+1); s != "" {
+				s = strings.ReplaceAll(s, "\n", "<br>")
+				rows = append(rows, []string{s})
+				tableCols = max(tableCols, 1)
+				tableBytes += max(len(s)+5, tableCols*3+2)
+				if r.outBytes+tableBytes >= TextMaxBytes {
+					r.wTruncated = true
+					break
+				}
+			}
 			continue
 		}
 		var row []string
@@ -642,15 +717,17 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 			if cellNode.kind != jObject {
 				continue
 			}
-			typ := cellNode.str("type")
-			if typ != "tableHeader" && typ != "tableCell" {
-				r.c.addUnknown(typ)
-			}
 			flushSpans()
 			cellAttrs := cellNode.objVal("attrs")
 			colspan := min(maxTableCols, max(1, cellAttrs.intDefault("colspan", 1)))
 			rowspan := min(maxTableRowspan, max(1, cellAttrs.intDefault("rowspan", 1)))
-			cellText := r.renderBlocks(cellNode.arrVal("content"), true, depth+1)
+			var cellText string
+			if typ := cellNode.str("type"); typ != "tableHeader" && typ != "tableCell" {
+				r.c.addUnknown(typ)
+				cellText = r.renderUnknownNode(cellNode, true, depth+1)
+			} else {
+				cellText = r.renderBlocks(cellNode.arrVal("content"), true, depth+1)
+			}
 			cellText = strings.ReplaceAll(cellText, "\n", "<br>")
 			if col >= maxTableCols {
 				if cellText != "" {
@@ -678,8 +755,26 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 		}
 		flushSpans()
 		rows = append(rows, row)
+		rowBytes := 2
+		for _, cell := range row {
+			rowBytes += len(cell) + 3
+		}
+		if len(row) > tableCols {
+			tableBytes += (len(row) - tableCols) * 3 * len(rows)
+			tableCols = len(row)
+		}
+		tableBytes += max(rowBytes, tableCols*3+2)
+		if r.outBytes+tableBytes >= TextMaxBytes {
+			r.wTruncated = true
+			break
+		}
 	}
-	return formatTable(rows)
+	budget := max(0, TextMaxBytes-r.outBytes)
+	table, trunc := formatTable(rows, budget)
+	if trunc {
+		r.wTruncated = true
+	}
+	return table
 }
 
 type adfMarks struct {
@@ -744,12 +839,59 @@ func (r *adfRenderer) checkBlockMarks(nodes []jsonVal) {
 	}
 }
 
+type adfInlinePiece struct {
+	text         string
+	isPlain      bool
+	isLink       bool
+	openEmph     bool
+	closeEmph    bool
+	coreFirst    rune
+	coreLast     rune
+	hasCoreRunes bool
+}
+
 func (r *adfRenderer) renderInlines(nodes []jsonVal, inTable bool, depth int, lineStart bool) string {
 	if !r.enter(depth) {
 		return ""
 	}
-	var b strings.Builder
+	var out []byte
+	var prev adfInlinePiece
+	hasPrev := false
+	prevPlainStart := 0
 	atLineStart := lineStart
+	var cachedMarks adfMarks
+	hasCached := false
+
+	appendPiece := func(pc adfInlinePiece) {
+		if pc.text == "" {
+			return
+		}
+		// Prevent "Look!" + link from becoming "![...](...)".
+		if hasPrev && prev.isPlain && pc.isLink && strings.HasSuffix(prev.text, "!") {
+			escaped := escapeTrailingBang(string(out[prevPlainStart:]))
+			out = append(out[:prevPlainStart], escaped...)
+			prev.text = escaped
+		}
+		// Prevent "foo" + "**(bar)**" from failing CommonMark left-flanking rules.
+		if hasPrev && prev.isPlain && pc.openEmph && pc.hasCoreRunes && !isEmphWordRune(pc.coreFirst) {
+			if lastRune, size := utf8.DecodeLastRune(out[prevPlainStart:]); size > 0 && isEmphWordRune(lastRune) {
+				if !trailingPlainIsURL(string(out[prevPlainStart:])) {
+					ent := "&#" + strconv.Itoa(int(lastRune)) + ";"
+					cut := len(out) - size
+					out = append(out[:cut], ent...)
+					prev.text = string(out[prevPlainStart:])
+				}
+			}
+		}
+		if pc.isPlain {
+			prevPlainStart = len(out)
+		}
+		out = append(out, pc.text...)
+		prev = pc
+		hasPrev = true
+		atLineStart = strings.HasSuffix(pc.text, "\n")
+	}
+
 	i := 0
 	for i < len(nodes) {
 		if r.wTruncated {
@@ -762,13 +904,21 @@ func (r *adfRenderer) renderInlines(nodes []jsonVal, inTable bool, depth int, li
 		}
 		typ := node.str("type")
 		if typ == "text" {
-			marks := r.parseMarks(node.arrVal("marks"))
+			var marks adfMarks
+			if hasCached {
+				marks = cachedMarks
+				hasCached = false
+			} else {
+				marks = r.parseMarks(node.arrVal("marks"))
+			}
 			var combined strings.Builder
 			combined.WriteString(node.str("text"))
 			j := i + 1
 			for j < len(nodes) && nodes[j].kind == jObject && nodes[j].str("type") == "text" {
 				nextMarks := r.parseMarks(nodes[j].arrVal("marks"))
 				if !nextMarks.equal(marks) {
+					cachedMarks = nextMarks
+					hasCached = true
 					break
 				}
 				combined.WriteString(nodes[j].str("text"))
@@ -776,38 +926,85 @@ func (r *adfRenderer) renderInlines(nodes []jsonVal, inTable bool, depth int, li
 			}
 			i = j
 			raw := strings.ReplaceAll(strings.ReplaceAll(combined.String(), "\r\n", "\n"), "\r", "\n")
-			piece := r.formatTextRun(raw, marks, inTable, atLineStart && !marks.code && !marks.hasLink)
-			b.WriteString(piece)
-			if piece != "" {
-				atLineStart = strings.HasSuffix(piece, "\n")
-			}
+			encodeFirst := hasPrev && prev.closeEmph && prev.hasCoreRunes && !isEmphWordRune(prev.coreLast) &&
+				!marks.code && !marks.hasLink && !marks.underline && !marks.strong && !marks.em && !marks.strike
+			pc := r.formatTextRun(raw, marks, inTable, atLineStart && !marks.code && !marks.hasLink, encodeFirst)
+			appendPiece(pc)
 			continue
 		}
 		piece := r.renderInlineNode(node, inTable, depth+1, atLineStart)
-		b.WriteString(piece)
-		if piece != "" {
-			atLineStart = strings.HasSuffix(piece, "\n")
-		}
+		isLink := (typ == "inlineCard" || typ == "blockCard" || typ == "embedCard") && strings.HasPrefix(piece, "[")
+		appendPiece(adfInlinePiece{text: piece, isLink: isLink})
 		i++
 	}
-	return b.String()
+	return string(out)
 }
 
-func (r *adfRenderer) formatTextRun(raw string, m adfMarks, inTable bool, lineStart bool) string {
+func trailingPlainIsURL(s string) bool {
+	if s == "" {
+		return false
+	}
+	start := strings.LastIndexAny(s, " \t\n") + 1
+	tok := s[start:]
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		if c == 'h' || c == 'H' || c == 'w' || c == 'W' || c == 'm' || c == 'M' {
+			if u, _, ok := bareURLAt(tok, i); ok && i+len(u) == len(tok) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (r *adfRenderer) formatTextRun(raw string, m adfMarks, inTable bool, lineStart bool, encodeFirstAfterEmph bool) adfInlinePiece {
 	if raw == "" {
-		return ""
+		return adfInlinePiece{}
 	}
 	if !m.code {
 		r.c.scanIssueKeys(raw)
 	}
 	var out string
+	pc := adfInlinePiece{}
 	if m.code {
 		out = inlineCodeSpan(raw, inTable)
 	} else {
+		prefix := ""
+		rest := raw
+		if encodeFirstAfterEmph {
+			if firstRune, size := utf8.DecodeRuneInString(raw); size > 0 && isEmphWordRune(firstRune) {
+				if u, _, ok := bareURLAt(raw, 0); ok {
+					if linked, okLink := formatLink(escapeLabel(u), u, "", inTable); okLink {
+						prefix = linked
+						rest = raw[len(u):]
+						lineStart = false
+					}
+				} else {
+					prefix = "&#" + strconv.Itoa(int(firstRune)) + ";"
+					rest = raw[size:]
+					lineStart = false
+				}
+			}
+		}
 		if inTable {
-			out = escapeTableText(raw)
+			out = prefix + escapeTableText(rest)
 		} else {
-			out = escapeText(raw, lineStart)
+			out = prefix + escapeText(rest, lineStart)
+		}
+		hasEmph := m.strong || m.em || m.strike
+		trimmed := strings.TrimSpace(out)
+		if hasEmph && trimmed != "" {
+			firstRune, _ := utf8.DecodeRuneInString(trimmed)
+			lastRune, _ := utf8.DecodeLastRuneInString(trimmed)
+			pc.coreFirst = firstRune
+			pc.coreLast = lastRune
+			pc.hasCoreRunes = true
+			leadTrimmed := len(out) - len(strings.TrimLeftFunc(out, unicode.IsSpace))
+			trailTrimmed := len(out) - len(strings.TrimRightFunc(out, unicode.IsSpace))
+			if !m.underline && !m.hasLink {
+				pc.openEmph = leadTrimmed == 0
+				pc.closeEmph = trailTrimmed == 0
+			}
 		}
 		if m.strong {
 			out = wrapEmphasis(out, "**", "**")
@@ -821,14 +1018,19 @@ func (r *adfRenderer) formatTextRun(raw string, m adfMarks, inTable bool, lineSt
 		if m.underline {
 			out = wrapEmphasis(out, "<u>", "</u>")
 		}
-	}
-	if m.hasLink {
-		if linked, ok := formatLink(out, m.linkHref, m.linkTitle); ok {
-			out = linked
+		if !hasEmph && !m.underline && !m.hasLink {
+			pc.isPlain = true
 		}
 	}
+	if m.hasLink {
+		if linked, ok := formatLink(out, m.linkHref, m.linkTitle, inTable); ok {
+			out = linked
+			pc.isLink = true
+		}
+	}
+	pc.text = out
 	r.addBytes(len(out))
-	return out
+	return pc
 }
 
 func (r *adfRenderer) renderInlineNode(node jsonVal, inTable bool, depth int, lineStart bool) string {
@@ -841,7 +1043,7 @@ func (r *adfRenderer) renderInlineNode(node jsonVal, inTable bool, depth int, li
 	case "text":
 		marks := r.parseMarks(node.arrVal("marks"))
 		raw := strings.ReplaceAll(strings.ReplaceAll(node.str("text"), "\r\n", "\n"), "\r", "\n")
-		return r.formatTextRun(raw, marks, inTable, lineStart && !marks.code && !marks.hasLink)
+		return r.formatTextRun(raw, marks, inTable, lineStart && !marks.code && !marks.hasLink, false).text
 	case "hardBreak":
 		if inTable {
 			return "<br>"
@@ -896,7 +1098,7 @@ func (r *adfRenderer) renderInlineNode(node jsonVal, inTable bool, depth int, li
 	case "mediaInline":
 		return r.renderMedia(node, true, inTable)
 	case "inlineCard", "blockCard", "embedCard":
-		return r.renderCard(attrs, inTable)
+		return r.renderCard(typ, attrs, inTable)
 	case "placeholder":
 		text := attrs.str("text")
 		r.c.scanIssueKeys(text)
@@ -913,7 +1115,7 @@ func (r *adfRenderer) renderInlineNode(node jsonVal, inTable bool, depth int, li
 	case "bodiedExtension":
 		return r.renderExtension(attrs, node.arrVal("content"), inTable, depth)
 	default:
-		return r.renderBlockNode(node, inTable, depth)
+		return r.renderBlockNode(node, inTable, depth, "")
 	}
 }
 
@@ -934,24 +1136,42 @@ func formatADFDate(ts string) string {
 	return time.UnixMilli(ms).UTC().Format("2006-01-02")
 }
 
-func extractPlainText(nodes []jsonVal) string {
+func (r *adfRenderer) extractCodeText(nodes []jsonVal, depth int) string {
 	var b strings.Builder
+	r.writeCodeText(&b, nodes, depth)
+	return b.String()
+}
+
+func (r *adfRenderer) writeCodeText(b *strings.Builder, nodes []jsonVal, depth int) {
+	if depth >= TextMaxDepth {
+		r.c.markDepthExceeded()
+		return
+	}
 	for _, n := range nodes {
+		if r.wTruncated || b.Len() >= TextMaxBytes {
+			r.wTruncated = true
+			return
+		}
 		if n.kind != jObject {
 			continue
 		}
-		switch n.str("type") {
+		typ := n.str("type")
+		switch typ {
 		case "text":
 			b.WriteString(n.str("text"))
 		case "hardBreak":
 			b.WriteByte('\n')
 		default:
+			r.c.addUnknown(typ)
 			if t := n.str("text"); t != "" {
+				b.WriteString(t)
+			} else if sub := n.arrVal("content"); len(sub) > 0 {
+				r.writeCodeText(b, sub, depth+1)
+			} else if t := n.objVal("attrs").str("text"); t != "" {
 				b.WriteString(t)
 			}
 		}
 	}
-	return b.String()
 }
 
 // --- Bounded iterative JSON parser ---

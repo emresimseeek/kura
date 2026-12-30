@@ -187,6 +187,80 @@ func TestConvertADFExamples(t *testing.T) {
 			input:  `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"\uD83D\uDE80 \uD800"}]}]}`,
 			wantMD: "🚀 \uFFFD",
 		},
+		{
+			name:   "bare urls stay unescaped outside link labels",
+			input:  `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"See https://example.com/my_page?a=1&b=2 and https://example.com/a*b~c"}]},{"type":"expand","attrs":{"title":"Ref https://example.com/e_x?a=1&b=2"},"content":[{"type":"paragraph","content":[{"type":"placeholder","attrs":{"text":"https://example.com/p_x?a=1&b=2"}},{"type":"text","text":" "},{"type":"inlineCard","attrs":{"data":{"name":"https://example.com/c_x?a=1&b=2"}}},{"type":"text","text":" "},{"type":"inlineExtension","attrs":{"extensionType":"t","extensionKey":"k","text":"https://example.com/x_y?a=1&b=2"}}]}]},{"type":"weirdLeaf","text":"https://example.com/u_x?a=1&b=2"},{"type":"table","content":[{"type":"tableRow","content":[{"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"https://example.com/t_x?a=1|b=2&c=3"}]}]}]}]}]}`,
+			wantMD: "See https://example.com/my_page?a=1&b=2 and https://example.com/a*b~c\n\n**Ref https://example.com/e_x?a=1&b=2**\n\nhttps://example.com/p_x?a=1&b=2 https://example.com/c_x?a=1&b=2 https://example.com/x_y?a=1&b=2\n\nhttps://example.com/u_x?a=1&b=2\n\n| https://example.com/t_x?a=1\\|b=2&c=3 |\n| --- |",
+			wantUnk: map[string]int{
+				"weirdLeaf": 1,
+			},
+		},
+		{
+			name:   "pipes in link url and title are safe inside tables",
+			input:  `{"type":"doc","content":[{"type":"table","content":[{"type":"tableRow","content":[{"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"Go","marks":[{"type":"link","attrs":{"href":"https://x.example/?q=a|b","title":"a|b"}}]}]}]},{"type":"tableCell","content":[{"type":"inlineCard","attrs":{"url":"https://x.example/?c=1|2"}}]},{"type":"tableCell","content":[{"type":"media","attrs":{"type":"external","url":"https://x.example/p.png?q=a|b","alt":"pic"}}]}]}]}]}`,
+			wantMD: "| [Go](https://x.example/?q=a%7Cb \"a\\|b\") | [https://x.example/?c=1\\|2](https://x.example/?c=1%7C2) | ![pic](https://x.example/p.png?q=a%7Cb) |\n| --- | --- | --- |",
+			wantFiles: []TextFileRef{
+				{Name: "pic", URL: "https://x.example/p.png?q=a%7Cb", External: true},
+			},
+		},
+		{
+			name:   "taskItem escapes line-start syntax after checkbox",
+			input:  `{"type":"doc","content":[{"type":"taskList","content":[{"type":"taskItem","attrs":{"state":"TODO"},"content":[{"type":"text","text":"# foo"}]},{"type":"taskItem","attrs":{"state":"DONE"},"content":[{"type":"text","text":"1. foo"}]}]}]}`,
+			wantMD: "- [ ] \\# foo\n- [x] 1\\. foo",
+		},
+		{
+			name:   "emphasis next to punctuation uses entity boundary",
+			input:  `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Key:","marks":[{"type":"strong"}]},{"type":"text","text":"value"}]},{"type":"paragraph","content":[{"type":"text","text":"foo"},{"type":"text","text":"(bar)","marks":[{"type":"strong"}]}]},{"type":"paragraph","content":[{"type":"text","text":"Key:","marks":[{"type":"em"}]},{"type":"text","text":"value"}]},{"type":"paragraph","content":[{"type":"text","text":"foo"},{"type":"text","text":"(bar)","marks":[{"type":"em"}]}]},{"type":"paragraph","content":[{"type":"text","text":"Key:","marks":[{"type":"strike"}]},{"type":"text","text":"value"}]},{"type":"paragraph","content":[{"type":"text","text":"foo"},{"type":"text","text":"(bar)","marks":[{"type":"strike"}]}]}]}`,
+			wantMD: "**Key:**&#118;alue\n\nfo&#111;**(bar)**\n\n*Key:*&#118;alue\n\nfo&#111;*(bar)*\n\n~~Key:~~&#118;alue\n\nfo&#111;~~(bar)~~",
+		},
+		{
+			name:   "trailing bang before link and trailing hashes in heading are escaped",
+			input:  `{"type":"doc","content":[{"type":"heading","attrs":{"level":1},"content":[{"type":"text","text":"Issue #"}]},{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"C#"}]},{"type":"paragraph","content":[{"type":"text","text":"Look!"},{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"https://example.com"}}]}]},{"type":"paragraph","content":[{"type":"text","text":"Look!"},{"type":"inlineCard","attrs":{"url":"https://example.com"}}]}]}`,
+			wantMD: "# Issue \\#\n\n## C#\n\nLook\\![x](https://example.com)\n\nLook\\![https://example.com](https://example.com)",
+		},
+		{
+			name:   "unknown children inside table list mediaGroup and codeBlock keep text",
+			input:  `{"type":"doc","content":[{"type":"table","content":[{"type":"tableRow","content":[{"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"H"}]}]}]},{"type":"weirdRow","text":"rowText"}]},{"type":"bulletList","content":[{"type":"weirdItem","text":"itemText"},{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"ok"}]}]}]},{"type":"mediaGroup","content":[{"type":"weirdMedia","text":"mediaText"}]},{"type":"codeBlock","attrs":{"language":"txt"},"content":[{"type":"text","text":"a\n"},{"type":"weirdCode","content":[{"type":"text","text":"b"}]}]}]}`,
+			wantMD: "| H |\n| --- |\n| rowText |\n\n- itemText\n- ok\n\nmediaText\n\n```txt\na\nb\n```",
+			wantUnk: map[string]int{
+				"weirdRow":   1,
+				"weirdItem":  1,
+				"weirdMedia": 1,
+				"weirdCode":  1,
+			},
+		},
+		{
+			name:   "empty extensions bad cards and unsafe external media are counted",
+			input:  `{"type":"doc","content":[{"type":"extension","attrs":{"extensionKey":"myMacro"}},{"type":"bodiedExtension","attrs":{}},{"type":"paragraph","content":[{"type":"inlineExtension","attrs":{"extensionKey":"inl"}},{"type":"inlineCard","attrs":{"url":"javascript:alert(1)"}}]},{"type":"blockCard","attrs":{}},{"type":"embedCard","attrs":{"url":"ftp://example.com/x"}},{"type":"media","attrs":{"type":"external","url":"javascript:alert(1)"}}]}`,
+			wantMD: "",
+			wantUnk: map[string]int{
+				"extension:myMacro": 1,
+				"extension":         1,
+				"extension:inl":     1,
+				"inlineCard":        1,
+				"blockCard":         1,
+				"embedCard":         1,
+				"media:external":    1,
+			},
+		},
+		{
+			name:   "unknown mark counted once when previous text had different marks",
+			input:  `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a","marks":[{"type":"strong"}]},{"type":"text","text":"b","marks":[{"type":"em"},{"type":"sparkle"}]}]}]}`,
+			wantMD: "**a***b*",
+			wantUnk: map[string]int{
+				"mark:sparkle": 1,
+			},
+		},
+		{
+			name:   "adjacent lists switch markers so Kura keeps them separate",
+			input:  `{"type":"doc","content":[{"type":"orderedList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]}]},{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}]},{"type":"orderedList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"c"}]}]}]},{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"x"}]}]}]},{"type":"taskList","content":[{"type":"taskItem","attrs":{"state":"TODO"},"content":[{"type":"text","text":"t"}]}]}]}`,
+			wantMD: "1. a\n2. b\n\n1) c\n\n- x\n\n* [ ] t",
+		},
+		{
+			name:   "codeBlock in table cell emits one code span per line",
+			input:  `{"type":"doc","content":[{"type":"table","content":[{"type":"tableRow","content":[{"type":"tableCell","content":[{"type":"codeBlock","content":[{"type":"text","text":"a|b\nc|d"}]}]}]}]}]}`,
+			wantMD: "| `a\\|b`<br>`c\\|d` |\n| --- |",
+		},
 	}
 
 	for _, tc := range tests {

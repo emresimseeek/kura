@@ -270,14 +270,35 @@ func truncateUTF8(s string, maxBytes int) (string, bool) {
 }
 
 // escapeText escapes ordinary text so it cannot become Markdown syntax, HTML,
-// a link, a mention, or a callout by accident.
+// a link, a mention, or a callout by accident. Bare addresses are left
+// unescaped outside link labels to match Kura's urlAt autolink rule.
 func escapeText(s string, lineStart bool) string {
+	return escapeTextMode(s, lineStart, false, false)
+}
+
+// escapeLabel escapes text placed inside a Markdown link label or image alt.
+func escapeLabel(s string) string {
+	return escapeTextMode(s, false, true, false)
+}
+
+// escapeTableText escapes ordinary text inside a Markdown table cell and turns
+// newlines into <br>.
+func escapeTableText(s string) string {
+	escaped := escapeTextMode(s, false, false, true)
+	if !strings.ContainsRune(escaped, '\n') {
+		return escaped
+	}
+	return strings.ReplaceAll(escaped, "\n", "<br>")
+}
+
+func escapeTextMode(s string, lineStart, inLink, inTable bool) string {
 	if s == "" {
 		return ""
 	}
 	var b strings.Builder
 	b.Grow(len(s) + 8)
 	atStart := lineStart
+	badWWWEnd := -1
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c == '\n' {
@@ -288,6 +309,22 @@ func escapeText(s string, lineStart bool) string {
 		if atStart && (c == ' ' || c == '\t') {
 			b.WriteByte(c)
 			continue
+		}
+		if !inLink && (c == 'h' || c == 'H' || c == 'w' || c == 'W' || c == 'm' || c == 'M') {
+			if !(i < badWWWEnd && (c == 'w' || c == 'W')) {
+				if u, noDotEnd, ok := bareURLAt(s, i); ok {
+					atStart = false
+					if inTable && strings.ContainsRune(u, '|') {
+						b.WriteString(strings.ReplaceAll(u, "|", `\|`))
+					} else {
+						b.WriteString(u)
+					}
+					i += len(u) - 1
+					continue
+				} else if noDotEnd > badWWWEnd {
+					badWWWEnd = noDotEnd
+				}
+			}
 		}
 		if atStart {
 			atStart = false
@@ -328,14 +365,165 @@ func escapeText(s string, lineStart bool) string {
 	return b.String()
 }
 
-// escapeTableText escapes ordinary text inside a Markdown table cell and turns
-// newlines into <br>.
-func escapeTableText(s string) string {
-	if !strings.ContainsRune(s, '\n') {
-		return escapeText(s, false)
+// bareURLAt matches Kura's web/src/components/editor/markdown/syntax.ts urlAt
+// (plus mailto:) so ordinary addresses stay intact without backslash escapes.
+// When a www. candidate has no second dot before whitespace, noDotEnd returns
+// the end of that token so later www. prefixes inside it are skipped in O(1).
+func bareURLAt(s string, at int) (url string, noDotEnd int, ok bool) {
+	if at > 0 {
+		prev, _ := utf8.DecodeLastRuneInString(s[:at])
+		if unicode.IsLetter(prev) || unicode.IsDigit(prev) || strings.ContainsRune("/@.=&-", prev) {
+			return "", -1, false
+		}
 	}
-	escaped := escapeText(s, false)
-	return strings.ReplaceAll(escaped, "\n", "<br>")
+	rem := s[at:]
+	if len(rem) < 8 {
+		return "", -1, false
+	}
+	lower := strings.ToLower(rem[:min(len(rem), 8)])
+	isWWW := false
+	isMailto := false
+	switch {
+	case strings.HasPrefix(lower, "http://"), strings.HasPrefix(lower, "https://"):
+	case strings.HasPrefix(lower, "www."):
+		isWWW = true
+	case strings.HasPrefix(lower, "mailto:"):
+		isMailto = true
+	default:
+		return "", -1, false
+	}
+	tokEnd := 0
+	for tokEnd < len(rem) {
+		c := rem[tokEnd]
+		if c <= ' ' || c == '<' || (isMailto && c == '>') {
+			break
+		}
+		tokEnd++
+	}
+	found := rem[:tokEnd]
+	unmatched := 0
+	for k := 0; k < len(found); k++ {
+		if found[k] == '(' {
+			unmatched--
+		} else if found[k] == ')' {
+			unmatched++
+		}
+	}
+	end := len(found)
+	for end > 0 {
+		last := found[end-1]
+		if last == ')' && unmatched > 0 {
+			unmatched--
+			end--
+		} else if strings.IndexByte("?!.,:*_~'\"", last) >= 0 {
+			end--
+		} else if last == ';' {
+			entStart := trailingEntityStart(found[:end])
+			if entStart < 0 {
+				break
+			}
+			end = entStart
+		} else {
+			break
+		}
+	}
+	trimmed := found[:end]
+	if isWWW {
+		rest := trimmed[4:]
+		dot := strings.IndexByte(rest, '.')
+		if dot <= 0 || dot >= len(rest)-1 {
+			return "", at + tokEnd, false
+		}
+		if strings.ContainsAny(rest[:dot], "/?#") || strings.ContainsAny(rest[dot+1:dot+2], "/?#") {
+			return "", -1, false
+		}
+		return trimmed, -1, true
+	}
+	if isMailto {
+		rest := trimmed[len("mailto:"):]
+		if rest == "" || !strings.ContainsRune(rest, '@') {
+			return "", -1, false
+		}
+		return trimmed, -1, true
+	}
+	schemeLen := len("http://")
+	if strings.HasPrefix(lower, "https://") {
+		schemeLen = len("https://")
+	}
+	if len(trimmed) <= schemeLen || strings.ContainsRune("/?#", rune(trimmed[schemeLen])) {
+		return "", -1, false
+	}
+	return trimmed, -1, true
+}
+
+func trailingEntityStart(s string) int {
+	if !strings.HasSuffix(s, ";") {
+		return -1
+	}
+	limit := max(0, len(s)-34)
+	for i := len(s) - 2; i >= limit; i-- {
+		c := s[i]
+		if c == '&' {
+			if i+1 < len(s)-1 && ((s[i+1] >= 'A' && s[i+1] <= 'Z') || (s[i+1] >= 'a' && s[i+1] <= 'z')) {
+				return i
+			}
+			return -1
+		}
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return -1
+		}
+	}
+	return -1
+}
+
+// escapeTrailingBang escapes an unescaped trailing '!' so a link placed right
+// after it cannot turn into an image.
+func escapeTrailingBang(s string) string {
+	if !strings.HasSuffix(s, "!") {
+		return s
+	}
+	bs := 0
+	for i := len(s) - 2; i >= 0 && s[i] == '\\'; i-- {
+		bs++
+	}
+	if bs%2 == 1 {
+		return s
+	}
+	return s[:len(s)-1] + `\!`
+}
+
+// escapeTrailingHeadingHashes escapes closing '#' signs separated by whitespace
+// so Kura does not drop them as ATX heading decoration.
+func escapeTrailingHeadingHashes(s string) string {
+	end := len(s)
+	i := end
+	for i > 0 && s[i-1] == '#' {
+		i--
+	}
+	if i == end {
+		return s
+	}
+	if i == 0 || s[i-1] == ' ' || s[i-1] == '\t' {
+		return s[:i] + "\\" + s[i:]
+	}
+	return s
+}
+
+func isEmphWordRune(r rune) bool {
+	return !unicode.IsPunct(r) && !unicode.IsSymbol(r) && !unicode.IsSpace(r)
+}
+
+func pickListMarker(ordered bool, avoid string) string {
+	if ordered {
+		if avoid == "." {
+			return ")"
+		}
+		return "."
+	}
+	if avoid == "-" {
+		return "*"
+	}
+	return "-"
 }
 
 // inlineCodeSpan wraps literal text in a backtick span safe for Markdown (and
@@ -354,6 +542,26 @@ func inlineCodeSpan(s string, inTable bool) string {
 		return fence + " " + s + " " + fence
 	}
 	return fence + s + fence
+}
+
+// inlineCodeSpanLines keeps line breaks readable inside a Markdown table cell by
+// wrapping each line in its own code span joined with <br>.
+func inlineCodeSpanLines(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.TrimSuffix(s, "\n")
+	if !strings.ContainsRune(s, '\n') {
+		return inlineCodeSpan(s, true)
+	}
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if line == "" {
+			lines[i] = ""
+			continue
+		}
+		lines[i] = inlineCodeSpan(line, true)
+	}
+	return strings.Join(lines, "<br>")
 }
 
 // fencedCodeBlock wraps literal code in a backtick fence longer than any run
@@ -456,6 +664,8 @@ func safeHref(raw string) (string, bool) {
 			b.WriteString("%22")
 		case '\'':
 			b.WriteString("%27")
+		case '|':
+			b.WriteString("%7C")
 		default:
 			b.WriteByte(c)
 		}
@@ -463,19 +673,22 @@ func safeHref(raw string) (string, bool) {
 	return b.String(), true
 }
 
-func formatLink(labelMD, rawURL, title string) (string, bool) {
+func formatLink(labelMD, rawURL, title string, inTable bool) (string, bool) {
 	href, ok := safeHref(rawURL)
 	if !ok {
 		return "", false
 	}
 	if labelMD == "" {
-		labelMD = escapeText(strings.TrimSpace(rawURL), false)
+		labelMD = escapeLabel(strings.TrimSpace(rawURL))
 	}
 	labelMD = strings.ReplaceAll(labelMD, "\n", " ")
 	title = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(title, "\r", " "), "\n", " "))
 	if title != "" {
 		title = strings.ReplaceAll(title, `\`, `\\`)
 		title = strings.ReplaceAll(title, `"`, `\"`)
+		if inTable {
+			title = strings.ReplaceAll(title, "|", `\|`)
+		}
 		return "[" + labelMD + "](" + href + ` "` + title + `")`, true
 	}
 	return "[" + labelMD + "](" + href + ")", true
@@ -546,9 +759,9 @@ func calloutKind(panelType string) string {
 	}
 }
 
-func formatTable(rows [][]string) string {
+func formatTable(rows [][]string, maxBytes int) (string, bool) {
 	if len(rows) == 0 {
-		return ""
+		return "", false
 	}
 	cols := 0
 	for _, row := range rows {
@@ -557,10 +770,13 @@ func formatTable(rows [][]string) string {
 		}
 	}
 	if cols == 0 {
-		return ""
+		return "", false
 	}
 	if cols > maxTableCols {
 		cols = maxTableCols
+	}
+	if maxBytes <= 0 {
+		return "", true
 	}
 	var b strings.Builder
 	writeRow := func(row []string) {
@@ -579,11 +795,19 @@ func formatTable(rows [][]string) string {
 	for range cols {
 		b.WriteString(" --- |")
 	}
+	truncated := false
 	for _, row := range rows[1:] {
+		if b.Len() >= maxBytes {
+			truncated = true
+			break
+		}
 		b.WriteByte('\n')
 		writeRow(row)
 	}
-	return b.String()
+	if b.Len() > maxBytes {
+		truncated = true
+	}
+	return b.String(), truncated
 }
 
 func finalizeResult(md string, c *textCollector) TextResult {

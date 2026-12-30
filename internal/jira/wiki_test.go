@@ -102,12 +102,15 @@ func TestConvertWikiExamples(t *testing.T) {
 		},
 		{
 			name:   "unknown macros keep text and are counted",
-			input:  "{toc}\n\n{custom}kept *bold*{custom}\n\n{jira:OPS-22}\n\nSet {a} and {\"k\": 1}.",
-			wantMD: "kept **bold**\n\nOPS-22\n\nSet {a} and {\"k\": 1}.",
+			input:  "{toc}\n\n{custom}kept *bold*{custom}\n\n{jira:OPS-22}\n\nGET /api/{id}/users ${name} https://x.example/{id}/y {foo:bar}\n\nSet {a} and {\"k\": 1}.",
+			wantMD: "{toc}\n\nkept **bold**\n\n{jira:OPS-22}\n\nGET /api/{id}/users ${name} https://x.example/{id}/y {foo:bar}\n\nSet {a} and {\"k\": 1}.",
 			wantUnk: map[string]int{
 				"toc":    1,
 				"custom": 1,
 				"jira":   1,
+				"id":     1,
+				"name":   1,
+				"foo":    1,
 			},
 			wantKeys: []string{"OPS-22"},
 		},
@@ -125,7 +128,7 @@ func TestConvertWikiExamples(t *testing.T) {
 		{
 			name:   "inline unknown macro paired on same line does not corrupt later bare tag",
 			input:  "{badge}ok{badge} and later {badge}",
-			wantMD: "ok and later",
+			wantMD: "ok and later {badge}",
 			wantUnk: map[string]int{
 				"badge": 2,
 			},
@@ -140,6 +143,83 @@ func TestConvertWikiExamples(t *testing.T) {
 			input:    "OPS-1 *OPS_CORE-12* {{OPS-2}} OPS-3-rc",
 			wantMD:   "OPS-1 **OPS\\_CORE-12** `OPS-2` OPS-3-rc",
 			wantKeys: []string{"OPS-1", "OPS_CORE-12"},
+		},
+		{
+			name:   "mid-line code and noformat blocks and unclosed openers",
+			input:  "Run this: {code:bash}\nls\n{code}\n\nThen *restart*",
+			wantMD: "Run this:\n\n```bash\nls\n```\n\nThen **restart**",
+		},
+		{
+			name:   "mid-line code in list heading bq and table cell",
+			input:  "# Step {code}\nls\n{code}\n# Next\n\nh2. x {code}\n# comment\n{code}\n\nbq. x {code}\na\n{code}\n\n| a | hi {code}\n# comment\n{code} |",
+			wantMD: "1. Step\n   ```\n   ls\n   ```\n2. Next\n\n## x\n\n```\n# comment\n```\n\n> x\n\n```\na\n```\n\n| a | hi `# comment` |\n| --- | --- |",
+		},
+		{
+			name:   "unclosed code and noformat stay literal text",
+			input:  "{code:bash}\nls\n\nThen *restart*\n\n{noformat}\nkeep",
+			wantMD: "{code:bash}\nls\n\nThen **restart**\n\n{noformat}\nkeep",
+		},
+		{
+			name:   "mid-line quote panel color and unknown container macros",
+			input:  "He said {quote}\nhello\n{quote}\nrest\n\nNote {panel:title=Warning}\nLine 1\n\nLine 2\n{panel}\nAfter\n\nA {color:red}hi\n\nbye{color} z\n\nB {custom}p\n\nq{custom} r",
+			wantMD: "He said\n\n> hello\n\nrest\n\nNote\n\n> [!WARNING]\n> **Warning**\n>\n> Line 1\n>\n> Line 2\n\nAfter\n\nA\n\nhi\n\nbye\n\nz\n\nB\n\np\n\nq\n\nr",
+			wantUnk: map[string]int{
+				"custom": 1,
+			},
+		},
+		{
+			name:   "emphasis nesting in both orders around underscore",
+			input:  "_*bold italic*_ _+u+_ _-s-_ _??c??_ *a*_b_ *_both_*",
+			wantMD: "***bold italic*** *<u>u</u>* *~~s~~* **c** **a***b* ***both***",
+		},
+		{
+			name:   "wiki panel title keeps bare url unescaped and link tip pipe escaped in table",
+			input:  "{panel:title=See https://example.com/a_b?x=1&y=2}\nbody\n{panel}\n\n| [a|https://x.example/?q=a|tip1|tip2] | ok |",
+			wantMD: "> [!NOTE]\n> **See https://example.com/a_b?x=1&y=2**\n>\n> body\n\n| [a](https://x.example/?q=a \"tip1\\|tip2\") | ok |\n| --- | --- |",
+		},
+		{
+			name:   "table row unclosed bang bracket and mono do not swallow separators",
+			input:  "|a != b|yes|\n|!important|x|\n|arr[0|x|\n|{{unclosed|x|\n|a != b.c |!x|",
+			wantMD: "| a != b | yes |\n| --- | --- |\n| !important | x |\n| arr\\[0 | x |\n| {{unclosed | x |\n| a != b.c | !x |",
+		},
+		{
+			name:   "multi-line table cells join with br and unterminated row stays separate",
+			input:  "|Steps|* one\n* two|\n|a\nb|c|\n\n|x|y\nPlain paragraph",
+			wantMD: "| Steps | \\* one<br>\\* two |\n| --- | --- |\n| a<br>b | c |\n\n| x | y |\n| --- | --- |\n\nPlain paragraph",
+		},
+		{
+			name:   "list continuation lines code and quote stay in item",
+			input:  "# one\nmore\n# two\n\n# step\n{code}\nx\n{code}\n# next\n\n# first\n{quote}\nquoted\n{quote}\n# second",
+			wantMD: "1. one\n   more\n2. two\n\n1) step\n   ```\n   x\n   ```\n2) next\n\n1. first\n   > quoted\n2. second",
+		},
+		{
+			name:   "list items escape line-start syntax",
+			input:  "* # foo\n* 1. foo\n* + foo\n* ----\n* - - -",
+			wantMD: "- \\# foo\n- 1\\. foo\n- \\+ foo\n- \\----\n- \\- - -",
+		},
+		{
+			name:   "trailing bang before wiki link and trailing heading hashes escaped",
+			input:  "h1. Issue #\n\nh2. Issue ###\n\nLook![x|https://example.com]",
+			wantMD: "# Issue \\#\n\n## Issue \\###\n\nLook\\![x](https://example.com)",
+		},
+		{
+			name:   "lone quote or panel at line start counted once",
+			input:  "{quote}\nhello\n\n{panel}\nworld",
+			wantMD: "{quote}\nhello\n\n{panel}\nworld",
+			wantUnk: map[string]int{
+				"quote": 1,
+				"panel": 1,
+			},
+		},
+		{
+			name:   "adjacent lists switch markers",
+			input:  "# a\n# b\n\n# c\n\n* x\n\n* y",
+			wantMD: "1. a\n2. b\n\n1) c\n\n- x\n\n* y",
+		},
+		{
+			name:   "multiline code block in table cell emits one span per line",
+			input:  "| h |\n| {code}\na|b\nc|d\n{code} |",
+			wantMD: "| h |\n| --- |\n| `a\\|b`<br>`c\\|d` |",
 		},
 	}
 
@@ -203,6 +283,15 @@ func TestConvertWikiBoundsAndLinearTime(t *testing.T) {
 	})
 
 	t.Run("hostile repeated tokens run quickly", func(t *testing.T) {
+		var distinctUnknown strings.Builder
+		for i := range 80_000 {
+			distinctUnknown.WriteByte('{')
+			distinctUnknown.WriteByte(byte('a' + (i/17576)%26))
+			distinctUnknown.WriteByte(byte('a' + (i/676)%26))
+			distinctUnknown.WriteByte(byte('a' + (i/26)%26))
+			distinctUnknown.WriteByte(byte('a' + i%26))
+			distinctUnknown.WriteByte('}')
+		}
 		cases := []struct {
 			name string
 			in   string
@@ -213,7 +302,20 @@ func TestConvertWikiBoundsAndLinearTime(t *testing.T) {
 			{"unclosed brackets", strings.Repeat("[x", 50_000)},
 			{"unclosed bangs", strings.Repeat("!x", 50_000)},
 			{"unclosed emphasis", strings.Repeat("*a _b -c ", 20_000)},
+			{"closed bold emphasis", strings.Repeat("*a* ", 125_000)},
+			{"closed italic emphasis", strings.Repeat("_a_ ", 125_000)},
+			{"closed strike emphasis", strings.Repeat("-a- ", 125_000)},
+			{"closed underline emphasis", strings.Repeat("+a+ ", 125_000)},
+			{"closed cite emphasis", strings.Repeat("??a?? ", 80_000)},
+			{"closed sup emphasis", strings.Repeat("^a^ ", 125_000)},
+			{"closed sub emphasis", strings.Repeat("~a~ ", 125_000)},
+			{"deeply nested emphasis", strings.Repeat("*_", 10_000) + "a" + strings.Repeat("_*", 10_000)},
+			{"many parameterized unknown openers", strings.Repeat("{ab:x}", 80_000) + "\n{ab}"},
+			{"many parameterized color openers", strings.Repeat("{color:a}", 55_000) + "\n{color}"},
+			{"many distinct unclosed unknown macros", distinctUnknown.String()},
 			{"many table pipes", "|" + strings.Repeat("x|", 50_000)},
+			{"wide table then empty rows", "|" + strings.Repeat("x|", 128) + "\n" + strings.Repeat("|\n", 240_000)},
+			{"deep nested panels with many lines", strings.Repeat("{panel:title=x}\n", 100) + strings.Repeat("a\n", 240_000) + strings.Repeat("{panel}\n", 100)},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
