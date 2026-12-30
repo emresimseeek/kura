@@ -327,6 +327,7 @@ func (s *Service) CleanUp(ctx context.Context) error {
 			{`DELETE FROM automation_runs WHERE state <> 'queued' AND created_at < ?`, ago(keepRuns)},
 			{`DELETE FROM automation_runs WHERE state = 'skipped' AND created_at < ?`, ago(keepSkippedRuns)},
 			{`DELETE FROM lead_stuck_events WHERE resolved_at IS NOT NULL AND resolved_at < ?`, ago(keepFinished)},
+			{`DELETE FROM lead_no_next_events WHERE resolved_at IS NOT NULL AND resolved_at < ?`, ago(keepFinished)},
 			{`DELETE FROM release_ready_wakes WHERE woken_at < ?`, ago(keepFinished)},
 			{`DELETE FROM release_news_told WHERE scope_kind = 'key' AND told_at < ? AND NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.id = release_news_told.scope_id)`, ago(keepFinished)},
 			{`DELETE FROM mailbox_items WHERE item LIKE 'wake_lost:%' AND woken_at < ? AND NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.id = SUBSTR(mailbox_items.item, 11))`, ago(keepFinished)},
