@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { type FormEvent, type ReactNode, useMemo, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useMemo, useState } from "react";
 import {
   automationQuery,
   useCreateAutomation,
@@ -66,7 +66,7 @@ import {
 } from "@/features/issues/filter-values";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t, translateDetail } from "@/i18n";
-import { errorMessage } from "@/lib/errors";
+import { errorMessage, markErrorShown } from "@/lib/errors";
 import { formatDateTime } from "@/lib/format";
 import { personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
@@ -343,7 +343,7 @@ export function AutomationRuleForm({
       case "assignee_id":
         return [
           { value: "me", label: t("settings.automations.condition.me") },
-          { value: "none", label: t("settings.automations.condition.none") },
+          { value: "none", label: t("settings.automations.condition.unassigned") },
           ...userOptions,
         ];
     }
@@ -361,7 +361,10 @@ export function AutomationRuleForm({
       case "priority":
         return priorityOptions;
       case "assignee_id":
-        return [{ value: "none", label: t("settings.automations.condition.none") }, ...userOptions];
+        return [
+          { value: "none", label: t("settings.automations.condition.unassigned") },
+          ...userOptions,
+        ];
       case "sprint_id":
         return [
           { value: "none", label: t("settings.automations.condition.none") },
@@ -932,13 +935,21 @@ export function AutomationRuleForm({
   );
 }
 
-/** Shows the translated error and, when the server sent a distinct refusal detail, includes it. */
+/** Shows the error once in the user's language, falling back to the raw detail if untranslated. */
 function RefusalError({ error }: { error: unknown }) {
-  if (!(error instanceof ApiError) || !error.detail) {
+  useEffect(() => markErrorShown(error), [error]);
+  if (!(error instanceof ApiError) || !error.detail || error.missing.length > 0) {
     return <FormError error={error} />;
   }
   const message = errorMessage(error);
-  if (message.includes(error.detail)) return <FormError error={error} />;
+  const detail = translateDetail(error.detail);
+  if (detail) {
+    return message.includes(detail) ? (
+      <FormError error={error} />
+    ) : (
+      <FormError error={error} messages={{ [error.code]: detail }} />
+    );
+  }
   return (
     <div role="alert" className="grid gap-0.5 text-destructive text-sm">
       <p>{message}</p>
@@ -1013,7 +1024,7 @@ function ActionEditor({
             // An agent gets an issue with the action that starts it.
             options={[
               { value: "", label: t("settings.automations.set.keep") },
-              { value: "none", label: t("settings.automations.condition.none") },
+              { value: "none", label: t("settings.automations.condition.unassigned") },
               ...people.map((u) => ({ value: u.id, label: personName(u) })),
             ]}
             onChange={(assignee_id) =>
