@@ -248,4 +248,157 @@ describe("runner notices in Inbox and Home", () => {
       ).toBe(true),
     );
   });
+
+  it("opens the specific automation page from automation inbox notifications", async () => {
+    const user = userEvent.setup();
+    const stopped: Notification = {
+      id: "n-auto-1",
+      event: {
+        id: "e-auto-1",
+        workspace_id: "workspace-1",
+        project_id: "project-1",
+        issue_id: null,
+        page_id: null,
+        actor_id: null,
+        via: "system",
+        kind: "automation.stopped",
+        field: "",
+        old_value: "Triage",
+        new_value: "5 runs in a row failed (last: boom)",
+        created_at: now,
+      },
+      actor: null,
+      title: "Web",
+      key: "WEB",
+      read_at: null,
+      created_at: now,
+      automation_id: "rule-1",
+    };
+    const otherWorkspaceChanged: Notification = {
+      id: "n-auto-2",
+      event: {
+        id: "e-auto-2",
+        workspace_id: "workspace-2",
+        project_id: "project-2",
+        issue_id: null,
+        page_id: null,
+        actor_id: null,
+        via: "web",
+        kind: "automation.changed",
+        field: "",
+        old_value: null,
+        new_value: "Nightly",
+        created_at: now,
+      },
+      actor: null,
+      title: "Ops",
+      key: "OPS",
+      read_at: null,
+      created_at: now,
+      automation_id: "rule-2",
+    };
+    const legacyStopped: Notification = {
+      ...stopped,
+      id: "n-auto-3",
+      event: { ...stopped.event, id: "e-auto-3", old_value: "Legacy" },
+      automation_id: undefined,
+    };
+
+    const ruleBase = {
+      enabled: false,
+      trigger: { on: "issue.created" },
+      condition: {},
+      actions: [{ do: "comment", text: "Hi" }],
+      after_rules: false,
+      max_per_hour: 60,
+      runs_as: "user-1",
+      created_by: "user-1",
+      off_reason: null,
+      failures: 0,
+      next_run_at: null,
+      last_run_at: null,
+      revision: 1,
+      created_at: now,
+      updated_at: now,
+    };
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: false, locale: "en" }),
+      "GET /workspaces": [
+        makeWorkspace(),
+        makeWorkspace({ id: "workspace-2", slug: "ops", name: "Ops" }),
+      ],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /workspaces/workspace-1/members": [],
+      "GET /workspaces/workspace-1/people": [],
+      "GET /workspaces/workspace-1/labels": [],
+      "GET /workspaces/workspace-2/projects": [
+        makeProject({ id: "project-2", workspace_id: "workspace-2", key: "OPS", name: "Ops" }),
+      ],
+      "GET /workspaces/workspace-2/members": [],
+      "GET /workspaces/workspace-2/people": [],
+      "GET /workspaces/workspace-2/labels": [],
+      "GET /projects/project-1": makeProjectDetail(),
+      "GET /projects/project-1/sprints": [],
+      "GET /projects/project-1/releases": [],
+      "GET /projects/project-1/automations": [
+        { ...ruleBase, id: "rule-1", project_id: "project-1", name: "Triage" },
+      ],
+      "GET /projects/project-1/automations/rule-1": {
+        ...ruleBase,
+        id: "rule-1",
+        project_id: "project-1",
+        name: "Triage",
+      },
+      "GET /projects/project-1/automations/rule-1/runs": [],
+      "GET /projects/project-2": makeProjectDetail({
+        id: "project-2",
+        workspace_id: "workspace-2",
+        key: "OPS",
+        name: "Ops",
+      }),
+      "GET /projects/project-2/sprints": [],
+      "GET /projects/project-2/releases": [],
+      "GET /projects/project-2/automations": [
+        { ...ruleBase, id: "rule-2", project_id: "project-2", name: "Nightly" },
+      ],
+      "GET /projects/project-2/automations/rule-2": {
+        ...ruleBase,
+        id: "rule-2",
+        project_id: "project-2",
+        name: "Nightly",
+      },
+      "GET /projects/project-2/automations/rule-2/runs": [],
+      "GET /me/notifications": {
+        unread: 3,
+        unread_system: 0,
+        items: [stopped, otherWorkspaceChanged, legacyStopped],
+      },
+      "POST /me/notifications/read": undefined,
+    });
+
+    const first = renderApp("/w/acme/inbox");
+    await user.click(await screen.findByRole("button", { name: /"Triage" stopped/ }));
+    await waitFor(() =>
+      expect(first.router.state.location.pathname).toBe(
+        "/settings/w/acme/p/WEB/automations/rule-1",
+      ),
+    );
+    first.unmount();
+
+    const second = renderApp("/w/acme/inbox");
+    await user.click(await screen.findByRole("button", { name: /changed automation "Nightly"/ }));
+    await waitFor(() =>
+      expect(second.router.state.location.pathname).toBe(
+        "/settings/w/ops/p/OPS/automations/rule-2",
+      ),
+    );
+    second.unmount();
+
+    const third = renderApp("/w/acme/inbox");
+    await user.click(await screen.findByRole("button", { name: /"Legacy" stopped/ }));
+    await waitFor(() =>
+      expect(third.router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations"),
+    );
+  });
 });

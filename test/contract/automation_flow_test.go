@@ -27,6 +27,12 @@ func TestAutomations(t *testing.T) {
 	}
 	made := w.admin.object(t, "POST", path, rule, "Automation")
 	one := path + "/" + str(made, "id")
+	chained := w.admin.object(t, "POST", path, obj{
+		"name": "After bugs", "enabled": true, "after_rules": true,
+		"trigger": obj{"on": "comment.created"},
+		"actions": []any{obj{"do": "set", "due_in_days": 2}},
+	}, "Automation")
+	two := path + "/" + str(chained, "id")
 	w.admin.list(t, path, "Automation[]")
 	w.callers[outsider].send(t, "GET", one+"/runs", nil).refused(t, 404, "not_found")
 	w.callers[outsider].send(t, "PATCH", one, obj{"enabled": false}).refused(t, 404, "not_found")
@@ -42,6 +48,36 @@ func TestAutomations(t *testing.T) {
 	}
 	if len(runs) != 1 || str(runs[0], "state") != "done" {
 		t.Fatalf("runs: %v", runs)
+	}
+	if _, has := runs[0]["automation"]; has {
+		t.Errorf("direct run should not name an automation: %v", runs[0])
+	}
+	var runsB []obj
+	for end := time.Now().Add(20 * time.Second); ; {
+		if runsB = w.admin.list(t, two+"/runs", "AutomationRun[]"); len(runsB) > 0 && str(runsB[0], "state") != "queued" || time.Now().After(end) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(runsB) != 1 || str(runsB[0], "state") != "done" || str(runsB[0], "automation") != "Bugs first" {
+		t.Fatalf("chained runs: %v", runsB)
+	}
+	if done := w.admin.list(t, one+"/runs?state=done", "AutomationRun[]"); len(done) != 1 {
+		t.Errorf("runs?state=done: %v", done)
+	}
+	if failed := w.admin.list(t, one+"/runs?state=failed", "AutomationRun[]"); len(failed) != 0 {
+		t.Errorf("runs?state=failed: %v", failed)
+	}
+	w.admin.send(t, "GET", one+"/runs?state=bogus", nil).refused(t, 422, "invalid")
+	notifs := w.callers[owner].object(t, "GET", "/me/notifications?project_id="+str(p, "id"), nil, answerOf("GET /me/notifications"))
+	var foundCreated bool
+	for _, item := range objects(notifs["items"]) {
+		if str(item, "event", "kind") == "automation.created" && str(item, "automation_id") == str(made, "id") {
+			foundCreated = true
+		}
+	}
+	if !foundCreated {
+		t.Errorf("owner notifications missing automation_id for %s: %v", str(made, "id"), notifs["items"])
 	}
 	if got := w.admin.object(t, "GET", "/issues/"+str(is, "id"), nil, "IssueDetail"); str(got, "priority") != "urgent" {
 		t.Errorf("the priority is %v", got["priority"])

@@ -11,7 +11,7 @@ import { NotFound } from "./not-found";
 import { PendingScreen } from "./pending";
 
 export const WorkspaceContext = createContext<Workspace | null>(null);
-const ProjectContext = createContext<ProjectDetail | null>(null);
+export const ProjectContext = createContext<ProjectDetail | null>(null);
 
 /** The slug of the workspace that was open last. */
 export const lastWorkspace = persisted("workspace", "");
