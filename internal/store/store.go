@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,8 +39,9 @@ type DB struct {
 	pgConfig *pgx.ConnConfig
 	Dialect  Dialect
 	// Path is the database file, empty for PostgreSQL.
-	Path  string
-	words *wordIndex
+	Path   string
+	words  *wordIndex
+	closed atomic.Bool
 }
 
 // pgStatementCacheCapacity keeps pgx's default of 512: service flows exceed
@@ -192,7 +194,11 @@ func private(path string) error {
 	return f.Close()
 }
 
-func (db *DB) Close() error                   { return db.x.Close() }
+func (db *DB) Close() error {
+	db.closed.Store(true)
+	return db.x.Close()
+}
+func (db *DB) Closed() bool                   { return db.closed.Load() }
 func (db *DB) Ping(ctx context.Context) error { return db.x.PingContext(ctx) }
 func (db *DB) Stats() sql.DBStats             { return db.x.Stats() }
 

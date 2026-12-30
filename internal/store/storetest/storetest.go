@@ -3,6 +3,7 @@ package storetest
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/url"
 	"os"
@@ -205,11 +206,13 @@ type pgState struct {
 	SchemaMD5  string `db:"schema_md5"`
 	HasTemp    bool   `db:"has_temp"`
 	HasLock    bool   `db:"has_lock"`
+	HasStat    bool   `db:"has_stat"`
 	OtherConns int    `db:"other_conns"`
 }
 
 // schemaCheckSQL fingerprints the schema, schema_migrations, temp relations,
-// advisory locks, and other client backends in a single round-trip.
+// advisory locks, column statistics, and other client backends in a single round-trip.
+// It uses pg_stats instead of pg_statistic so non-superuser test roles can read it.
 const schemaCheckSQL = `SELECT
 	md5(
 		COALESCE((
@@ -258,6 +261,7 @@ const schemaCheckSQL = `SELECT
 	) AS schema_md5,
 	EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relpersistence = 't') AS has_temp,
 	EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())) AS has_lock,
+	EXISTS (SELECT 1 FROM pg_catalog.pg_stats WHERE schemaname = current_schema()) AS has_stat,
 	(SELECT COUNT(*) FROM pg_catalog.pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend') AS other_conns`
 
 // resetTablesSQL truncates only tables that contain rows in a single constant
@@ -364,7 +368,24 @@ func inspectPostgres(ctx context.Context, name string, db *store.DB) (*pgEntry, 
 }
 
 func releasePostgres(t *testing.T, entry *pgEntry) {
-	if t.Failed() || entry.db.Stats().InUse > 0 || !resetPostgres(context.Background(), entry) {
+	if t.Failed() {
+		t.Log("discard postgres test database: test failed")
+		discardRawPostgres(t, entry.name, entry.db)
+		return
+	}
+	if inUse := entry.db.Stats().InUse; inUse > 0 {
+		t.Logf("discard postgres test database: %d connections still in use", inUse)
+		discardRawPostgres(t, entry.name, entry.db)
+		return
+	}
+	reason, err := resetPostgres(context.Background(), entry)
+	if err != nil {
+		t.Error(err)
+		discardRawPostgres(t, entry.name, entry.db)
+		return
+	}
+	if reason != "" {
+		t.Logf("discard postgres test database: %s", reason)
 		discardRawPostgres(t, entry.name, entry.db)
 		return
 	}
@@ -373,23 +394,57 @@ func releasePostgres(t *testing.T, entry *pgEntry) {
 	pgPool.mu.Unlock()
 }
 
-func resetPostgres(ctx context.Context, entry *pgEntry) bool {
+// resetPostgres checks whether entry can be reused and clears its data.
+// It returns a non-empty reason for an ordinary discard, or a non-nil err for
+// an unexpected SQL error.
+func resetPostgres(ctx context.Context, entry *pgEntry) (reason string, err error) {
+	if entry.db.Closed() {
+		return "database was closed", nil
+	}
 	var st pgState
 	if err := entry.db.Q().Get(ctx, &st, schemaCheckSQL); err != nil {
-		return false
+		if entry.db.Closed() {
+			return "database was closed", nil
+		}
+		return "", fmt.Errorf("check postgres test database: %w", err)
 	}
-	after := entry.db.Stats()
-	if after.InUse > 0 || st.SchemaMD5 != entry.schemaMD5 || st.HasTemp || st.HasLock || st.OtherConns > max(after.OpenConnections-1, 0) {
-		return false
+	if reason := discardReason(st, entry.schemaMD5, entry.db.Stats()); reason != "" {
+		return reason, nil
 	}
 	if err := entry.db.Q().Exec(ctx, resetTablesSQL); err != nil {
-		return false
+		if entry.db.Closed() {
+			return "database was closed", nil
+		}
+		return "", fmt.Errorf("reset postgres test database: %w", err)
 	}
-	if entry.db.Stats().InUse > 0 {
-		return false
+	if inUse := entry.db.Stats().InUse; inUse > 0 {
+		return fmt.Sprintf("%d connections still in use after reset", inUse), nil
 	}
 	entry.db.ResetSearchWords()
-	return true
+	return "", nil
+}
+
+func discardReason(st pgState, wantSchema string, stats sql.DBStats) string {
+	switch {
+	case stats.InUse > 0:
+		return fmt.Sprintf("%d connections still in use", stats.InUse)
+	case st.SchemaMD5 != wantSchema:
+		return "schema changed"
+	case st.HasTemp:
+		return "temporary table present"
+	case st.HasLock:
+		return "advisory lock held"
+	case st.HasStat:
+		return "column statistics present"
+	case st.OtherConns > max(stats.OpenConnections-1, 0):
+		n := st.OtherConns - max(stats.OpenConnections-1, 0)
+		if n == 1 {
+			return "1 foreign connection open"
+		}
+		return fmt.Sprintf("%d foreign connections open", n)
+	default:
+		return ""
+	}
 }
 
 func discardRawPostgres(t *testing.T, name string, db *store.DB) {
