@@ -2897,6 +2897,15 @@ export interface System {
 
 export type AutoUpdateMode = "off" | "minor" | "major";
 
+export type AutoUpdateAction =
+  | ""
+  | "nothing"
+  | "wait"
+  | "install"
+  | "installing"
+  | "watching"
+  | "bad_signature";
+
 export interface AutoUpdateReport {
   state: "started" | "installed" | "rolled-back" | "failed";
   version: string;
@@ -2918,7 +2927,7 @@ export interface AutoUpdateStatus {
   quiet_tz: string;
   paused: boolean;
   last_next_at: number | null;
-  last_action: string;
+  last_action: AutoUpdateAction;
   last_reason: string;
   last_candidate: string;
   wait_until: number | null;

@@ -601,6 +601,9 @@ export const settings: Translation<typeof english> = {
   "autoUpdate.waitUntil": "{reason} ({time} zamanına kadar)",
   "autoUpdate.badSignatureAlert": "{version} için imza kontrolü başarısız ({time}): {error}",
   "autoUpdate.action.install": "{version} kurulmaya hazır",
+  "autoUpdate.action.installing": "{version} güncellemesi sürüyor",
+  "autoUpdate.action.watching":
+    "{version} çalışıyor ve izleniyor. Sağlıklı kalmazsa Kura kendiliğinden önceki sürüme döner.",
   "autoUpdate.action.badSignature": "{version} imzası reddedildi",
   "autoUpdate.action.nothing": "Güncel",
   "autoUpdate.reason.off": "Kapalı",

@@ -123,10 +123,35 @@ function versionPrefix(version: string): { major: string; minor: string } {
   return match ? { major: match[1] ?? "x", minor: match[2] ?? "x" } : { major: "x", minor: "x" };
 }
 
+function parseRelease(raw: string): [number, number, number] | null {
+  const cleaned = raw
+    .trim()
+    .replace(/(-[0-9]+-g[0-9a-f]+)?(-dirty)?$/, "")
+    .replace(/^v/, "");
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(cleaned);
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+function isNewerRelease(candidate: string, running: string): boolean {
+  const c = parseRelease(candidate);
+  const r = parseRelease(running);
+  if (!c || !r) return false;
+  for (let i = 0; i < 3; i++) {
+    if (c[i] !== r[i]) return (c[i] ?? 0) > (r[i] ?? 0);
+  }
+  return false;
+}
+
 function autoUpdateReasonText(auto: AutoUpdateStatus): string {
   if (!auto.last_action) return t("settings.autoUpdate.neverChecked");
   if (auto.last_action === "install") {
     return t("settings.autoUpdate.action.install", { version: auto.last_candidate });
+  }
+  if (auto.last_action === "installing") {
+    return t("settings.autoUpdate.action.installing", { version: auto.last_candidate });
+  }
+  if (auto.last_action === "watching") {
+    return t("settings.autoUpdate.action.watching", { version: auto.last_candidate });
   }
   if (auto.last_action === "bad_signature") {
     return t("settings.autoUpdate.action.badSignature", { version: auto.last_candidate });
@@ -172,11 +197,15 @@ function AutoUpdateSection({ system }: { system: System }) {
   });
 
   const canAllow =
+    auto.last_action === "wait" &&
     auto.last_reason === "needs_approval" &&
     Boolean(auto.last_candidate) &&
+    isNewerRelease(auto.last_candidate, system.version) &&
     auto.approved_version !== auto.last_candidate;
   const installCandidate =
+    (auto.last_action === "install" || auto.last_action === "wait") &&
     auto.last_candidate &&
+    isNewerRelease(auto.last_candidate, system.version) &&
     auto.last_reason !== "needs_approval" &&
     auto.last_reason !== "out_of_range" &&
     auto.last_reason !== "changeover_not_allowed" &&
