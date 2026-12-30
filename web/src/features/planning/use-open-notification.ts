@@ -105,10 +105,15 @@ export function useOpenNotification(): (item: Notification) => void {
     }
     if (kind.startsWith("automation.") && !issue && !page && projectId) {
       const openAutomations = (targetSlug: string, projectKey: string) =>
-        void navigate({
-          to: "/settings/w/$slug/p/$projectKey/automations",
-          params: { slug: targetSlug, projectKey },
-        });
+        item.automation_id
+          ? void navigate({
+              to: "/settings/w/$slug/p/$projectKey/automations/$automationId",
+              params: { slug: targetSlug, projectKey, automationId: item.automation_id },
+            })
+          : void navigate({
+              to: "/settings/w/$slug/p/$projectKey/automations",
+              params: { slug: targetSlug, projectKey },
+            });
       const local = projects.find((project) => project.id === projectId);
       if (local) {
         openAutomations(here.slug, local.key);

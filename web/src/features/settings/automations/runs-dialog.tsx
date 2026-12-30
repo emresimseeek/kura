@@ -20,7 +20,7 @@ export function RunsDialog({
       className="sm:max-w-2xl"
     >
       <DialogBody>
-        <RunsList automation={automation} onOpenIssue={onClose} />
+        <RunsList automation={automation} onOpenIssue={onClose} showAutomationLink />
       </DialogBody>
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>
