@@ -23,6 +23,7 @@ const (
 	mergeClaimLease           = 2 * time.Minute
 	mergeAutoRetryFirstDelay  = 30 * time.Minute
 	mergeAutoRetrySecondDelay = 2 * time.Hour
+	beforeMergeLineTimeout    = 60 * time.Minute
 	maxMergeAutoTries         = int64(2)
 	maxPullCommitsCheck       = 250
 	pullClosedDetail          = "The pull request was closed without merging"
@@ -2138,7 +2139,214 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 	return MergePullResult{Number: pr.Number, SHA: pr.Head, Method: method, Rule: rule}, true, nil
 }
 
-func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, is Issue, pr github.PullDetail, defaultHead, agentID string, hasAnyChecks, isGreen, checksKnown, noChecksExpired bool, okValidForHead string) error {
+type beforeMergeLiveState struct {
+	head        string
+	base        string
+	state       string
+	draft       bool
+	fork        bool
+	hasConflict bool
+	redCheck    bool
+	okChecked   bool
+	approved    bool
+}
+
+func (s *Service) askGitRepoIfBeforeMerge(ctx context.Context, q *store.Q, issueID string) error {
+	var repoIDs []string
+	if err := q.Select(ctx, &repoIDs, `SELECT DISTINCT a.repo_id
+		FROM runner_git_actions a
+		JOIN git_changes gc ON gc.repo_id = a.repo_id AND gc.number = a.pr_number
+		WHERE a.issue_id = ? AND a.kind = 'follow' AND a.reason = 'before_merge'
+			AND a.state IN ('queued', 'sent', 'done') AND gc.state = 'open'`, issueID); err != nil {
+		return err
+	}
+	for _, repoID := range repoIDs {
+		if err := s.askGitRepo(ctx, q, repoID, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// activeBeforeMergePull returns the open approved pull request currently holding
+// the single automatic before_merge update slot for (repoID, targetBranch), or
+// ok=false if none is active (including after fall-out or 60 minutes without progress).
+func (s *Service) activeBeforeMergePull(ctx context.Context, q *store.Q, repoID, targetBranch string, liveStates map[int64]beforeMergeLiveState, now int64) (int64, bool, error) {
+	if repoID == "" || targetBranch == "" {
+		return 0, false, nil
+	}
+	cutoff := now - beforeMergeLineTimeout.Milliseconds()
+	type row struct {
+		PRNumber            int64   `db:"pr_number"`
+		IssueID             string  `db:"issue_id"`
+		ExpectedHead        string  `db:"expected_head"`
+		State               string  `db:"state"`
+		Detail              string  `db:"detail"`
+		CreatedAt           int64   `db:"created_at"`
+		UpdatedAt           int64   `db:"updated_at"`
+		PRHead              string  `db:"pr_head"`
+		BuildState          string  `db:"build_state"`
+		ResolvedAt          *int64  `db:"resolved_at"`
+		ArchivedAt          *int64  `db:"archived_at"`
+		DeletedAt           *int64  `db:"deleted_at"`
+		AgentState          string  `db:"agent_state"`
+		ProjectArchivedAt   *int64  `db:"project_archived_at"`
+		AgentsRun           bool    `db:"agents_run"`
+		AgentsMerge         string  `db:"agents_merge"`
+		AgentsRights        string  `db:"agents_rights"`
+		AgentsReviewerID    *string `db:"agents_reviewer_id"`
+		AgentsMergeReviewed bool    `db:"agents_merge_reviewed"`
+		MergedByRule        string  `db:"merged_by_rule"`
+		MergeRefusedHead    string  `db:"merge_refused_head"`
+		BasePRNumber        *int64  `db:"base_pr_number"`
+		HoldKind            string  `db:"hold_kind"`
+		StoppedByPerson     bool    `db:"stopped_by_person"`
+		AutoTries           int64   `db:"auto_tries"`
+		RefusedAt           *int64  `db:"refused_at"`
+		FirstMergeJobAt     *int64  `db:"first_merge_job_at"`
+		HasOpenMergeJob     bool    `db:"has_open_merge_job"`
+		HasOpenQuestion     bool    `db:"has_open_question"`
+		HasConflictEvent    bool    `db:"has_conflict_event"`
+		HasMergedFollow     bool    `db:"has_merged_follow"`
+		LatestVerdict       string  `db:"latest_verdict"`
+		LatestReviewHead    string  `db:"latest_review_head"`
+	}
+	var rows []row
+	if err := q.Select(ctx, &rows, `SELECT a.pr_number, a.issue_id, a.expected_head, a.state, a.detail, a.created_at, a.updated_at,
+			COALESCE(gc.head, '') AS pr_head, COALESCE(gc.build_state, '') AS build_state,
+			i.resolved_at, i.archived_at, i.deleted_at, COALESCE(i.agent_state, '') AS agent_state,
+			p.archived_at AS project_archived_at, p.agents_run, p.agents_merge, p.agents_rights,
+			p.agents_reviewer_id, p.agents_merge_reviewed,
+			COALESCE(ap.merged_by_rule, '') AS merged_by_rule,
+			COALESCE(ap.merge_refused_head, '') AS merge_refused_head,
+			ap.base_pr_number,
+			COALESCE(w.hold_kind, '') AS hold_kind,
+			COALESCE(w.stopped_by_person, FALSE) AS stopped_by_person,
+			COALESCE(w.auto_tries, 0) AS auto_tries,
+			w.refused_at,
+			(SELECT MIN(j.created_at) FROM agent_jobs j
+				WHERE j.issue_id = a.issue_id AND j.repo_id = a.repo_id AND j.pr_number = a.pr_number
+					AND j.reason = ? AND j.head_sha = COALESCE(gc.head, '')) AS first_merge_job_at,
+			EXISTS (SELECT 1 FROM agent_jobs j
+				WHERE j.issue_id = a.issue_id AND j.repo_id = a.repo_id AND j.pr_number = a.pr_number
+					AND j.reason = ? AND j.head_sha = COALESCE(gc.head, '')
+					AND j.state IN ('queued', 'running', 'waiting')) AS has_open_merge_job,
+			EXISTS (SELECT 1 FROM questions q
+				WHERE q.issue_id = a.issue_id AND q.state = 'open' AND q.holds) AS has_open_question,
+			EXISTS (SELECT 1 FROM agent_pr_events e
+				WHERE e.repo_id = a.repo_id AND e.pr_number = a.pr_number
+					AND e.head_sha = COALESCE(gc.head, '') AND e.kind = 'conflict') AS has_conflict_event,
+			EXISTS (SELECT 1 FROM events e
+				WHERE e.issue_id = a.issue_id AND e.kind = 'issue.pull_followed' AND e.field = 'head'
+					AND e.old_value = a.expected_head) AS has_merged_follow,
+			COALESCE((SELECT ir.verdict FROM issue_reviews ir
+				WHERE ir.issue_id = a.issue_id ORDER BY ir.id DESC LIMIT 1), '') AS latest_verdict,
+			COALESCE((SELECT ir.head_sha FROM issue_reviews ir
+				WHERE ir.issue_id = a.issue_id ORDER BY ir.id DESC LIMIT 1), '') AS latest_review_head
+		FROM runner_git_actions a
+		JOIN git_changes gc ON gc.repo_id = a.repo_id AND gc.number = a.pr_number
+		JOIN issues i ON i.id = a.issue_id
+		JOIN projects p ON p.id = i.project_id
+		LEFT JOIN agent_pulls ap ON ap.repo_id = a.repo_id AND ap.pr_number = a.pr_number
+		LEFT JOIN agent_merge_wakes w ON w.repo_id = a.repo_id AND w.pr_number = a.pr_number AND w.head_sha = COALESCE(gc.head, '')
+		WHERE a.repo_id = ? AND a.target_branch = ? AND a.kind = 'follow' AND a.reason = 'before_merge'
+			AND gc.state = 'open' AND NOT gc.fork AND gc.base = ?
+			AND NOT EXISTS (
+				SELECT 1 FROM runner_git_actions a2
+				WHERE a2.repo_id = a.repo_id AND a2.pr_number = a.pr_number
+					AND a2.kind = 'follow' AND a2.reason = 'before_merge'
+					AND (a2.created_at > a.created_at OR (a2.created_at = a.created_at AND a2.id > a.id))
+			)
+			AND (
+				(a.state IN ('queued', 'sent') AND a.created_at > ?)
+				OR (a.state = 'done' AND (
+					a.updated_at > ?
+					OR EXISTS (
+						SELECT 1 FROM agent_jobs j
+						WHERE j.issue_id = a.issue_id AND j.repo_id = a.repo_id AND j.pr_number = a.pr_number
+							AND j.reason = ? AND j.head_sha = COALESCE(gc.head, '') AND j.created_at > ?
+					)
+				))
+			)
+		ORDER BY a.created_at, a.id`,
+		jobReasonMerge, jobReasonMerge, repoID, targetBranch, targetBranch, cutoff, cutoff, jobReasonMerge, cutoff); err != nil {
+		return 0, false, err
+	}
+	for _, r := range rows {
+		head := r.PRHead
+		live, hasLive := liveStates[r.PRNumber]
+		if hasLive {
+			if live.fork || live.state != github.Open || live.draft || live.base != targetBranch || live.hasConflict || live.redCheck {
+				continue
+			}
+			if live.head != "" {
+				head = live.head
+			}
+		}
+		if head == "" {
+			continue
+		}
+		if r.State == "done" {
+			if r.Detail != "up_to_date" && (r.ExpectedHead == head || !r.HasMergedFollow) {
+				continue
+			}
+			progressAt := r.UpdatedAt
+			if r.FirstMergeJobAt != nil && *r.FirstMergeJobAt > progressAt {
+				progressAt = *r.FirstMergeJobAt
+			}
+			if progressAt <= cutoff {
+				continue
+			}
+		} else {
+			if r.ExpectedHead != head || r.CreatedAt <= cutoff {
+				continue
+			}
+		}
+		if r.ResolvedAt != nil || r.ArchivedAt != nil || r.DeletedAt != nil || oneOf(r.AgentState, agentStopped, agentNeedsApproval) {
+			continue
+		}
+		if r.ProjectArchivedAt != nil || !r.AgentsRun || r.AgentsRights != rightsFull || r.AgentsMerge == mergePerson {
+			continue
+		}
+		if r.MergedByRule != "" || (r.MergeRefusedHead != "" && r.MergeRefusedHead == head) || r.BasePRNumber != nil {
+			continue
+		}
+		if r.HoldKind != "" && r.HoldKind != "follow" {
+			continue
+		}
+		if r.StoppedByPerson || r.RefusedAt != nil || (r.AutoTries >= maxMergeAutoTries && !r.HasOpenMergeJob) {
+			continue
+		}
+		if r.HasOpenQuestion || r.HasConflictEvent || r.BuildState == "failed" {
+			continue
+		}
+		if r.LatestVerdict == "changes" {
+			continue
+		}
+		if (r.AgentsMergeReviewed || deref(r.AgentsReviewerID) != "") && r.LatestVerdict != "ok" {
+			continue
+		}
+		if r.LatestVerdict == "ok" && r.LatestReviewHead != "" && r.LatestReviewHead != head {
+			if hasLive && live.okChecked {
+				if !live.approved {
+					continue
+				}
+			} else {
+				followedFrom, err := loadFollowedMerges(ctx, q, r.IssueID, repoID, r.PRNumber)
+				if err != nil {
+					return 0, false, err
+				}
+				if !reviewHeadCoversPR(r.LatestReviewHead, head, followedFrom) {
+					continue
+				}
+			}
+		}
+		return r.PRNumber, true, nil
+	}
+	return 0, false, nil
+}
+
+func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, is Issue, pr github.PullDetail, defaultHead, agentID string, hasAnyChecks, isGreen, checksKnown, noChecksExpired bool, okValidForHead string, liveStates map[int64]beforeMergeLiveState) error {
 	if p.AgentsMerge != mergeAuto || p.AgentsRights != rightsFull {
 		return nil
 	}
@@ -2155,11 +2363,15 @@ func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, 
 	if p.AgentsFollow != followNever && defaultHead != "" && pr.Base == v.repo.branch() {
 		if behind, bOK, bErr := s.checkPullBehind(ctx, v.client, v.repo.Name, defaultHead, pr.Head); bErr == nil && bOK && behind {
 			var refuseOutside bool
-			_ = s.DB.Tx(ctx, func(q *store.Q) error {
+			err := s.DB.Tx(ctx, func(q *store.Q) error {
 				if err := q.Share(ctx, "workspaces", p.WorkspaceID); err != nil {
 					return err
 				}
 				if err := q.Lock(ctx, "issues", is.ID); err != nil {
+					return err
+				}
+				activePR, active, err := s.activeBeforeMergePull(ctx, q, v.repo.ID, v.repo.branch(), liveStates, s.clock().UnixMilli())
+				if err != nil || (active && activePR != pr.Number) {
 					return err
 				}
 				queued, qErr := s.queueFollowAction(ctx, q, p, is, v.repo, pr.Number, pr.Branch, v.repo.branch(), pr.Head, defaultHead, agentID, "before_merge", true)
@@ -2180,6 +2392,9 @@ func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, 
 				}
 				return nil
 			})
+			if err != nil {
+				return err
+			}
 			if refuseOutside {
 				return s.recordMergeRefusalOnce(ctx, systemActor, p, is.ID, v.repo.ID, pr.Number, pr.Head, mergeRefusedOutsideCommit)
 			}
@@ -2358,7 +2573,7 @@ func (s *Service) askGitRepoIfMergePending(ctx context.Context, q *store.Q, proj
 	return nil
 }
 
-func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Project, is Issue, pr github.PullDetail, defaultHead string, hasAnyChecks, isGreen, checksKnown bool, okValidForHead string) error {
+func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Project, is Issue, pr github.PullDetail, defaultHead string, hasAnyChecks, isGreen, checksKnown bool, okValidForHead string, liveStates map[int64]beforeMergeLiveState) error {
 	if p.AgentsMerge != mergeTopAgent || p.AgentsRights != rightsFull || !p.AgentsRun || p.ArchivedAt != nil {
 		return nil
 	}
@@ -2499,6 +2714,10 @@ func (s *Service) tryTopAgentMergeWake(ctx context.Context, v *gitVisit, p Proje
 		}
 		if behind && liveP.AgentsFollow != followNever && defaultHead != "" && pr.Base == v.repo.branch() &&
 			(store.NotFound(wErr) || (wake.HoldKind == "" && shouldFollowBeforeMergeWake(true, wake.WakeKind, wake.AutoTries, wake.RefusedAt, wake.StoppedByPerson))) {
+			activePR, active, err := s.activeBeforeMergePull(ctx, q, v.repo.ID, v.repo.branch(), liveStates, now)
+			if err != nil || (active && activePR != pr.Number) {
+				return err
+			}
 			var pushAgent string
 			if err := q.Get(ctx, &pushAgent, `SELECT COALESCE(agent_id, '') FROM agent_job_pushes WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND issue_id = ? LIMIT 1`,
 				v.repo.ID, pr.Number, pr.Head, liveIs.ID); err != nil && !store.NotFound(err) {
@@ -2798,6 +3017,9 @@ func (s *Service) HoldIssuePullRequest(ctx context.Context, a Actor, ref string,
 			return err
 		}
 		if err := s.announce(ctx, q, a, issueEvent(p, is.ID, "issue.updated")); err != nil {
+			return err
+		}
+		if err := s.askGitRepoIfBeforeMerge(ctx, q, is.ID); err != nil {
 			return err
 		}
 		out = MergeHoldResult{
