@@ -316,8 +316,9 @@ What else to know:
   a full one.
 - A backup also needs temporary room next to its target for a copy of the
   database and the new archive. A backup that goes only to a bucket needs room
-  in the data folder for the copy of the database. Reading a SQLite backup back
-  needs that room in the data folder too.
+  in the data folder for the copy of the database. Reading a backup back needs
+  room in the data folder too (for PostgreSQL, for the unpacked dump, a
+  temporary SQLite database, and its temporary files, plus 64 MiB free).
 - Uploads are limited to `KURA_MAX_UPLOAD_MB` each.
 - The container writes only to `/data`, so it also runs with a read-only root
   filesystem (`read_only: true` in Compose).
@@ -374,19 +375,41 @@ bucket, and shows the result under Settings, Administration, System:
 - every file that the database lists is there and unchanged,
 - SQLite: the database opens, passes the integrity check of SQLite, and no row
   refers to a missing one,
-- PostgreSQL: the dump is complete, and each table has as many rows as the
-  database counted when the dump was made. The dump is **not** loaded into a
-  database; only a restore shows that.
+- PostgreSQL: the dump is complete, each table has as many rows as the
+  database counted when the dump was made, and the dump is loaded into a
+  temporary SQLite database in the data folder (migrated to the version in the
+  archive) to verify tables, constraints, and references. The temporary folder
+  is locked while in use and deleted afterwards, also after a crash.
 
-A check reads the archive as a stream and needs little memory. For a backup in a
-bucket it downloads the whole archive once a night.
+SQLite cannot check rules that exist only on PostgreSQL:
+
+- strict column types (`BIGINT`, `DOUBLE PRECISION`, `BOOLEAN`) versus SQLite
+  dynamic typing, integers outside the 64-bit signed range, and NUL bytes or
+  invalid UTF-8 in `TEXT`,
+- bytewise `COLLATE "C"` ordering,
+- generated columns and PostgreSQL indexes (`search_documents.tsv`, GIN
+  indexes, the `search_words.seq` identity sequence, and `ANALYZE`),
+- rules or constraints that differ from SQLite's schema.
+
+Only a restore into PostgreSQL proves those.
+
+A check reads the archive as a stream and verifies the database last, after the
+download has ended. For a PostgreSQL dump it temporarily needs room in the data
+folder for the unpacked dump and the temporary SQLite database (plus 64 MiB
+free). When there is not enough room or loading takes longer than 30 minutes,
+the check reports `unchecked` with `load` in `skipped` and the reason, never
+`good` silently, and does not retry that load every hour for the same archive.
+For a backup in a bucket it downloads the whole archive once a night; when the
+same archive (compared by its SHA-256 checksum) already finished checking on
+disk, it is not loaded a second time.
 
 When a backup failed, has a fault, could not be checked or is older than 36
 hours, every administrator gets one notice in the inbox, and by email when
 [email](#email) is set up and their address is confirmed. A second one follows
 when the backups are good again. Such problems never delete your last good
-backup: the newest archive without a fault stays, whatever `KURA_BACKUP_KEEP`
-says.
+backup: the newest archive that was proven by loading its database stays,
+whatever `KURA_BACKUP_KEEP` says (or the previous `last_good` archive until a
+newer one has been loaded).
 
 Check any archive by hand, with the same settings as the server. The command ends
 with an error when something is wrong:
