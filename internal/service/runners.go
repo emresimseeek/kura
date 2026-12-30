@@ -5189,7 +5189,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				detail = firstNonEmpty(detail, pullMergedDetail)
 			}
 			rawFailureDetail := detail
-			if keepReason == "" {
+			if branchMerged && keepReason == "" {
 				detail, err = withWaitingInputsDetail(ctx, q, j.ID, detail)
 				if err != nil {
 					return err
@@ -5223,6 +5223,25 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				nextState, detail, now, j.ID); err != nil {
 				return err
 			}
+			resumeQueued := false
+			if !branchMerged {
+				resumeQueued, err = s.followUpBlockedJob(ctx, q, ra, j, now)
+				if err != nil {
+					return err
+				}
+				if !resumeQueued {
+					withNote, wErr := withWaitingInputsDetail(ctx, q, j.ID, rawFailureDetail)
+					if wErr != nil {
+						return wErr
+					}
+					if withNote != rawFailureDetail {
+						detail = withNote
+						if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = ? WHERE id = ?`, detail, j.ID); err != nil {
+							return err
+						}
+					}
+				}
+			}
 			if err := s.restoreWaitingIfHolding(ctx, q, j); err != nil {
 				return err
 			}
@@ -5251,7 +5270,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 					return err
 				}
 			}
-			if j.IssueID != nil && !branchMerged {
+			if j.IssueID != nil && !branchMerged && !resumeQueued {
 				skipFailedNotify := false
 				if hasPostMergeReport && in.UnpushedAfterMerge {
 					if _, closed, bErr := branchPRState(ctx, q, deref(j.RepoID), *j.IssueID, j.Branch); bErr == nil && !closed {
@@ -5463,14 +5482,97 @@ func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, e
 	return err
 }
 
+type followUpInput struct {
+	ID         string `db:"id"`
+	Kind       string `db:"kind"`
+	OutsideJob bool   `db:"outside_job"`
+}
+
+func (s *Service) followUpBlockedJob(ctx context.Context, q *store.Q, ra RunnerActor, ended AgentJob, now int64) (bool, error) {
+	if ended.AgentID == nil || ended.IssueID == nil || ended.TalkID != nil {
+		return false, nil
+	}
+	var inputs []followUpInput
+	if err := q.Select(ctx, &inputs, `SELECT id, kind, outside_job FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL ORDER BY id`, ended.ID); err != nil {
+		return false, err
+	}
+	// The job has ended; check access as non-active so resolved issues do not spawn follow-up jobs.
+	ended.State, ended.HandedAt = jobDone, nil
+	allowed, setup, is, _, _, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, ended)
+	if err != nil || !allowed {
+		return false, err
+	}
+	return s.followUpBlockedResume(ctx, q, ended, is, setup, inputs, now)
+}
+
+func (s *Service) followUpBlockedResume(ctx context.Context, q *store.Q, ended AgentJob, is Issue, setup AgentSetup, inputs []followUpInput, now int64) (bool, error) {
+	if ended.IssueID == nil || ended.TalkID != nil || is.AssigneeID == nil {
+		return false, nil
+	}
+	same, err := sameAgent(ctx, q, *is.AssigneeID, *ended.AgentID)
+	if err != nil || !same {
+		return false, err
+	}
+	exempt, err := exemptFromBlockerResume(ctx, q, ended)
+	if err != nil {
+		return false, err
+	}
+	if exempt {
+		// Exempt jobs ignore blockers that already existed; only queue a hand-over resume
+		// if the issue was blocked after this job first started (or received an issue_blocked notice).
+		blockedDuring, err := jobBlockedDuring(ctx, q, ended)
+		if err != nil {
+			return false, err
+		}
+		if !blockedDuring {
+			return false, nil
+		}
+	}
+	if slices.ContainsFunc(inputs, func(in followUpInput) bool {
+		return slices.Contains(noBlockerInputKinds, in.Kind)
+	}) {
+		// Moving a no-blocker input onto a resume job would immediately clear waitBlocker.
+		return false, nil
+	}
+	nextID := store.NewID()
+	waitDetail, err := jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "", *ended.AgentID, "resume", false)
+	if err != nil || waitDetail != waitBlocker {
+		return false, err
+	}
+	nextOutside := ended.OutsideIssue || slices.ContainsFunc(inputs, func(in followUpInput) bool {
+		return in.OutsideJob
+	})
+	var notBefore *int64
+	if len(inputs) > 0 {
+		var readyNow bool
+		if err := q.Get(ctx, &readyNow, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND (available_at IS NULL OR available_at <= ?))`, ended.ID, now); err != nil {
+			return false, err
+		}
+		if !readyNow {
+			_ = q.Get(ctx, &notBefore, `SELECT MIN(available_at) FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND available_at > ?`, ended.ID, now)
+		}
+	}
+	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, merge_default, outside_issue, not_before, created_at",
+		nextID, *ended.AgentID, ended.IssueID, nil, ended.ProjectID, setup.RunnerID, setup.Program, "resume", jobQueued, 0, waitDetail, ended.RepoID, ended.Branch, false, nextOutside, notBefore, now); err != nil {
+		if store.Conflict(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if len(inputs) > 0 {
+		if err := q.Exec(ctx, `UPDATE agent_job_inputs SET job_id = ? WHERE job_id = ? AND delivered_at IS NULL`, nextID, ended.ID); err != nil {
+			return false, err
+		}
+	}
+	if err := s.setIssueJobState(ctx, q, *ended.IssueID, agentQueued, agentWorking); err != nil {
+		return false, err
+	}
+	return true, s.publishJobTarget(ctx, q, nextID, ended.IssueID, nil, ended.ProjectID, "job.changed", nil)
+}
+
 // followUpJobWith is followUpJob that says whether a job took the inputs over. With detachedFromMerged the
 // next job starts without the merged branch, and forcedReason is its reason.
 func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActor, ended AgentJob, now int64, detachedFromMerged bool, forcedReason string) (bool, error) {
-	type followUpInput struct {
-		ID         string `db:"id"`
-		Kind       string `db:"kind"`
-		OutsideJob bool   `db:"outside_job"`
-	}
 	var inputs []followUpInput
 	if err := q.Select(ctx, &inputs, `SELECT id, kind, outside_job FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL ORDER BY id`, ended.ID); err != nil {
 		return false, err
@@ -5503,44 +5605,10 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 		}
 	}
 	if len(inputs) == 0 {
-		if detachedFromMerged || ended.IssueID == nil || ended.TalkID != nil || is.AssigneeID == nil {
+		if detachedFromMerged {
 			return false, nil
 		}
-		same, err := sameAgent(ctx, q, *is.AssigneeID, *ended.AgentID)
-		if err != nil || !same {
-			return false, err
-		}
-		exempt, err := exemptFromBlockerResume(ctx, q, ended)
-		if err != nil {
-			return false, err
-		}
-		if exempt {
-			// Exempt jobs ignore blockers that already existed; only queue a hand-over resume
-			// if the issue was blocked after this job first started (or received an issue_blocked notice).
-			blockedDuring, err := jobBlockedDuring(ctx, q, ended)
-			if err != nil {
-				return false, err
-			}
-			if !blockedDuring {
-				return false, nil
-			}
-		}
-		nextID := store.NewID()
-		waitDetail, err := jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "", *ended.AgentID, "resume", false)
-		if err != nil || waitDetail != waitBlocker {
-			return false, err
-		}
-		if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, merge_default, outside_issue, created_at",
-			nextID, *ended.AgentID, ended.IssueID, nil, ended.ProjectID, setup.RunnerID, setup.Program, "resume", jobQueued, 0, waitDetail, ended.RepoID, ended.Branch, false, ended.OutsideIssue, now); err != nil {
-			if store.Conflict(err) {
-				return false, nil
-			}
-			return false, err
-		}
-		if err := s.setIssueJobState(ctx, q, *ended.IssueID, agentQueued, agentWorking); err != nil {
-			return false, err
-		}
-		return true, s.publishJobTarget(ctx, q, nextID, ended.IssueID, nil, ended.ProjectID, "job.changed", nil)
+		return s.followUpBlockedResume(ctx, q, ended, is, setup, nil, now)
 	}
 	reason := inputs[0].Kind
 	mergeDefault := false
