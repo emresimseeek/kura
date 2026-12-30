@@ -1959,7 +1959,7 @@ System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_co
   update: {state: "off"|"unknown"|"current"|"available", version, url: string, released_at, security: boolean, checked_at: number|null},
   auto_update: AutoUpdateStatus}
 AutoUpdateStatus = {mode: "off"|"minor"|"major", wait_hours: int, quiet_start: string, quiet_end: string, quiet_tz: string, paused: boolean,
-  last_next_at: number|null, last_action: string, last_reason: string, last_candidate: string, wait_until: number|null,
+  last_next_at: number|null, last_action: ""|"nothing"|"wait"|"install"|"installing"|"watching"|"bad_signature", last_reason: string, last_candidate: string, wait_until: number|null,
   approved_version: string, install_now_version: string, bad_signature: AutoUpdateBadSig|null, reports: AutoUpdateReport[]}
 AutoUpdateBadSig = {version: string, error: string, at: number}
 AutoUpdateReport = {state: "started"|"installed"|"rolled-back"|"failed", version: string, detail: string, at: number}
@@ -1973,6 +1973,13 @@ Delivery = {id, webhook_id, event_id, kind, state, attempts, status_code, last_e
 database, with the trash. `skipped` names what was not checked: `load`, because a dump of PostgreSQL is
 read but not loaded into a database, and `rows`, when an archive does not say how many rows it has to
 have. `problem` is what administrators are told about; a backup is `late` after 36 hours.
+
+`last_action` in `AutoUpdateStatus` reflects the running version and any report recorded at or after
+`last_next_at`: a candidate that is not newer than the running version is never returned as `install`
+(it becomes `nothing` with `last_reason: "up_to_date"`), `started` returns `installing` before the
+switch and `watching` once that version runs, `installed` returns `nothing` with
+`last_reason: "up_to_date"`, `rolled-back` returns `wait` with `last_reason: "rolled_back"`, and
+`failed` returns `wait` with `last_reason: "failed_before"` (with `wait_until` while retrying).
 
 ### Webhooks
 

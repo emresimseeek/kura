@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/update"
 )
 
@@ -575,5 +576,407 @@ func TestAutoUpdateNextReportsAndOverdue(t *testing.T) {
 		}
 		qEnd = "17:00"
 		must(e.SetSettings(ctx, e.owner, SettingsInput{AutoUpdateQuietStart: &qStart, AutoUpdateQuietEnd: &qEnd}))(t)
+	})
+}
+
+type trackingReleaseTransport struct {
+	fakeReleaseTransport
+	down         bool
+	lastIfNone   string
+	releaseCalls int
+}
+
+func (f *trackingReleaseTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == "api.github.com" {
+		f.releaseCalls++
+		f.lastIfNone = r.Header.Get("If-None-Match")
+		if f.down {
+			return &http.Response{
+				StatusCode: http.StatusBadGateway,
+				Body:       io.NopCloser(strings.NewReader("down")),
+				Header:     http.Header{},
+				Request:    r,
+			}, nil
+		}
+	}
+	return f.fakeReleaseTransport.RoundTrip(r)
+}
+
+func TestAutoUpdateStatusStates(t *testing.T) {
+	base := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC).UnixMilli()
+	retryAt := base + int64(time.Hour/time.Millisecond)
+
+	cases := []struct {
+		name          string
+		st            autoUpdateState
+		running       string
+		now           int64
+		wantAction    string
+		wantReason    string
+		wantCandidate string
+		wantUntil     *int64
+	}{
+		{
+			name: "ready to install newer candidate",
+			st: autoUpdateState{
+				LastNextAt:    base,
+				LastAction:    "install",
+				LastCandidate: "2.6.1",
+			},
+			running:       "2.6.0",
+			now:           base + 1000,
+			wantAction:    "install",
+			wantCandidate: "2.6.1",
+		},
+		{
+			name: "candidate equal to running without started report is up to date",
+			st: autoUpdateState{
+				LastNextAt:    base,
+				LastAction:    "install",
+				LastCandidate: "2.6.1",
+			},
+			running:    "2.6.1",
+			now:        base + 1000,
+			wantAction: "nothing",
+			wantReason: "up_to_date",
+		},
+		{
+			name: "candidate older than running is up to date",
+			st: autoUpdateState{
+				LastNextAt:    base,
+				LastAction:    "install",
+				LastCandidate: "2.6.1",
+			},
+			running:    "2.6.2",
+			now:        base + 1000,
+			wantAction: "nothing",
+			wantReason: "up_to_date",
+		},
+		{
+			name: "started before switch shows installing",
+			st: autoUpdateState{
+				LastNextAt:    base,
+				LastAction:    "install",
+				LastCandidate: "2.6.1",
+				Reports:       []AutoUpdateReport{{State: "started", Version: "2.6.1", At: base + 1000}},
+			},
+			running:       "2.6.0",
+			now:           base + 2000,
+			wantAction:    "installing",
+			wantCandidate: "2.6.1",
+		},
+		{
+			name: "started at same millisecond as last check shows installing",
+			st: autoUpdateState{
+				LastNextAt:    base,
+				LastAction:    "install",
+				LastCandidate: "2.6.1",
+				Reports:       []AutoUpdateReport{{State: "started", Version: "2.6.1", At: base}},
+			},
+			running:       "2.6.0",
+			now:           base,
+			wantAction:    "installing",
+			wantCandidate: "2.6.1",
+		},
+		{
+			name: "switched to target version before installed shows watching",
+			st: autoUpdateState{
+				LastNextAt:    base,
+				LastAction:    "install",
+				LastCandidate: "2.6.1",
+				Reports:       []AutoUpdateReport{{State: "started", Version: "2.6.1", At: base + 1000}},
+			},
+			running:       "2.6.1",
+			now:           base + 2000,
+			wantAction:    "watching",
+			wantCandidate: "2.6.1",
+		},
+		{
+			name: "old started before last_next_at does not hold page in installing",
+			st: autoUpdateState{
+				LastNextAt:    base + 5000,
+				LastAction:    "install",
+				LastCandidate: "2.6.1",
+				Reports:       []AutoUpdateReport{{State: "started", Version: "2.6.1", At: base + 1000}},
+			},
+			running:       "2.6.0",
+			now:           base + 6000,
+			wantAction:    "install",
+			wantCandidate: "2.6.1",
+		},
+		{
+			name: "old started before last_next_at does not hold page in watching",
+			st: autoUpdateState{
+				LastNextAt: base + 5000,
+				LastAction: "nothing",
+				LastReason: "up_to_date",
+				Reports:    []AutoUpdateReport{{State: "started", Version: "2.6.1", At: base + 1000}},
+			},
+			running:    "2.6.1",
+			now:        base + 6000,
+			wantAction: "nothing",
+			wantReason: "up_to_date",
+		},
+		{
+			name: "installed report clears ready state while last_next_at stays old",
+			st: autoUpdateState{
+				LastNextAt:    base,
+				LastAction:    "install",
+				LastCandidate: "2.6.1",
+				Reports:       []AutoUpdateReport{{State: "installed", Version: "2.6.1", At: base + 1800_000}},
+			},
+			running:    "2.6.1",
+			now:        base + 3600_000,
+			wantAction: "nothing",
+			wantReason: "up_to_date",
+		},
+		{
+			name: "rolled-back report shows rolled_back immediately",
+			st: autoUpdateState{
+				LastNextAt:    base,
+				LastAction:    "install",
+				LastCandidate: "2.6.1",
+				Reports:       []AutoUpdateReport{{State: "rolled-back", Version: "2.6.1", At: base + 5000}},
+			},
+			running:       "2.6.0",
+			now:           base + 6000,
+			wantAction:    "wait",
+			wantReason:    "rolled_back",
+			wantCandidate: "2.6.1",
+		},
+		{
+			name: "rolled-back report for already running version is up to date",
+			st: autoUpdateState{
+				LastNextAt:    base,
+				LastAction:    "install",
+				LastCandidate: "2.6.1",
+				Reports:       []AutoUpdateReport{{State: "rolled-back", Version: "2.6.1", At: base + 5000}},
+			},
+			running:    "2.6.1",
+			now:        base + 6000,
+			wantAction: "nothing",
+			wantReason: "up_to_date",
+		},
+		{
+			name: "failed report shows failed_before with active retry deadline",
+			st: autoUpdateState{
+				LastNextAt:    base,
+				LastAction:    "install",
+				LastCandidate: "2.6.1",
+				Failures:      map[string]autoUpdateFailure{"2.6.1": {Count: 1, LastAt: base}},
+				Reports:       []AutoUpdateReport{{State: "failed", Version: "2.6.1", At: base}},
+			},
+			running:       "2.6.0",
+			now:           base + 1000,
+			wantAction:    "wait",
+			wantReason:    "failed_before",
+			wantCandidate: "2.6.1",
+			wantUntil:     &retryAt,
+		},
+		{
+			name: "failed report omits expired retry deadline",
+			st: autoUpdateState{
+				LastNextAt:    base,
+				LastAction:    "install",
+				LastCandidate: "2.6.1",
+				Failures:      map[string]autoUpdateFailure{"2.6.1": {Count: 1, LastAt: base}},
+				Reports:       []AutoUpdateReport{{State: "failed", Version: "2.6.1", At: base}},
+			},
+			running:       "2.6.0",
+			now:           retryAt + 1000,
+			wantAction:    "wait",
+			wantReason:    "failed_before",
+			wantCandidate: "2.6.1",
+		},
+		{
+			name: "failed report after fourth attempt has no deadline",
+			st: autoUpdateState{
+				LastNextAt:    base,
+				LastAction:    "install",
+				LastCandidate: "2.6.1",
+				Failures:      map[string]autoUpdateFailure{"2.6.1": {Count: 4, LastAt: base}},
+				Reports:       []AutoUpdateReport{{State: "failed", Version: "2.6.1", At: base}},
+			},
+			running:       "2.6.0",
+			now:           base + 1000,
+			wantAction:    "wait",
+			wantReason:    "failed_before",
+			wantCandidate: "2.6.1",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			action, reason, candidate, until := resolveAutoUpdateStatus(tc.st, tc.running, tc.now)
+			if action != tc.wantAction || reason != tc.wantReason || candidate != tc.wantCandidate {
+				t.Fatalf("got (%q, %q, %q), want (%q, %q, %q)", action, reason, candidate, tc.wantAction, tc.wantReason, tc.wantCandidate)
+			}
+			gotUntil := deref64(until)
+			wantUntil := deref64(tc.wantUntil)
+			if gotUntil != wantUntil {
+				t.Fatalf("wait_until = %d, want %d", gotUntil, wantUntil)
+			}
+		})
+	}
+}
+
+func TestSystemAutoUpdateFlowAndReleaseCheckTime(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+		e.Version = "2.6.0"
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		e.owner.IsAdmin = true
+
+		// Simulate CheckVersion having checked 20 hours ago when 2.6.0 was newest.
+		oldCheck := now.Add(-20 * time.Hour).UnixMilli()
+		e.ok(saveSetting(ctx, e.DB.Q(), "version_seen", toJSON(versionSeen{
+			Tried:   oldCheck,
+			Checked: oldCheck,
+			Newest:  "2.6.0",
+		})))
+
+		pubAt := now.Add(-30 * time.Hour)
+		ft := &trackingReleaseTransport{
+			fakeReleaseTransport: fakeReleaseTransport{
+				releases: []github.Release{{Tag: "v2.6.1", PublishedAt: pubAt, Notes: "### Security\n\n- Fix"}},
+				assets:   signTestAssets(priv, "2.6.1", testManifest("2.6.1", false, "2.4.0")),
+			},
+		}
+		e.HTTP = &http.Client{Transport: ft}
+		opts := update.Options{
+			PublicKeys: []string{hex.EncodeToString(pub)},
+			HTTPClient: e.HTTP,
+		}
+
+		// Mode off, paused, and failed GitHub calls must not advance System.Update.CheckedAt.
+		if _, err := e.AutoUpdateNext(ctx, now, "auto", opts); err != nil {
+			t.Fatalf("off next: %v", err)
+		}
+		sys := must(e.System(ctx, e.owner))(t)
+		if deref64(sys.Update.CheckedAt) != oldCheck {
+			t.Fatalf("off next changed update checked_at: %v", sys.Update.CheckedAt)
+		}
+
+		mode := "minor"
+		paused := true
+		waitHours := 24
+		must(e.SetSettings(ctx, e.owner, SettingsInput{
+			AutoUpdateMode:      &mode,
+			AutoUpdatePaused:    &paused,
+			AutoUpdateWaitHours: &waitHours,
+		}))(t)
+		if _, err := e.AutoUpdateNext(ctx, now.Add(time.Minute), "auto", opts); err != nil {
+			t.Fatalf("paused next: %v", err)
+		}
+		sys = must(e.System(ctx, e.owner))(t)
+		if deref64(sys.Update.CheckedAt) != oldCheck {
+			t.Fatalf("paused next changed update checked_at: %v", sys.Update.CheckedAt)
+		}
+
+		paused = false
+		must(e.SetSettings(ctx, e.owner, SettingsInput{AutoUpdatePaused: &paused}))(t)
+		ft.down = true
+		if _, err := e.AutoUpdateNext(ctx, now.Add(2*time.Minute), "auto", opts); err == nil {
+			t.Fatal("expected error when GitHub is down")
+		}
+		sys = must(e.System(ctx, e.owner))(t)
+		if deref64(sys.Update.CheckedAt) != oldCheck {
+			t.Fatalf("failed next changed update checked_at: %v", sys.Update.CheckedAt)
+		}
+
+		// Seed a legacy ETag without LastCheckedAt; next must omit If-None-Match once.
+		e.ok(e.updateAutoUpdateState(ctx, func(_ *store.Q, cur *autoUpdateState) error {
+			cur.ETag = `"legacy-etag"`
+			return nil
+		}))
+
+		// A successful fetch populates System.Update (including security) and returns install.
+		ft.down = false
+		t1 := now.Add(3 * time.Minute)
+		now = t1
+		dec, err := e.AutoUpdateNext(ctx, t1, "auto", opts)
+		if err != nil || dec.Action != "install" || dec.Version != "2.6.1" {
+			t.Fatalf("next = %+v (err=%v)", dec, err)
+		}
+		if ft.lastIfNone != "" {
+			t.Fatalf("expected empty If-None-Match on upgrade without LastCheckedAt, got %q", ft.lastIfNone)
+		}
+		sys = must(e.System(ctx, e.owner))(t)
+		if sys.Update.State != "available" || sys.Update.Version != "2.6.1" || !sys.Update.Security || deref64(sys.Update.CheckedAt) != t1.UnixMilli() {
+			t.Fatalf("update after 200 = %+v", sys.Update)
+		}
+		if sys.AutoUpdate.LastAction != "install" || sys.AutoUpdate.LastCandidate != "2.6.1" {
+			t.Fatalf("auto_update ready = %+v", sys.AutoUpdate)
+		}
+
+		// 304 Not Modified advances CheckedAt and keeps version and security metadata.
+		t2 := now.Add(5 * time.Minute)
+		now = t2
+		dec, err = e.AutoUpdateNext(ctx, t2, "auto", opts)
+		if err != nil || dec.Action != "install" || dec.Version != "2.6.1" {
+			t.Fatalf("304 next = %+v (err=%v)", dec, err)
+		}
+		if ft.lastIfNone == "" {
+			t.Fatal("expected If-None-Match on subsequent check")
+		}
+		sys = must(e.System(ctx, e.owner))(t)
+		if sys.Update.State != "available" || sys.Update.Version != "2.6.1" || !sys.Update.Security || deref64(sys.Update.CheckedAt) != t2.UnixMilli() {
+			t.Fatalf("update after 304 = %+v", sys.Update)
+		}
+
+		// Started before switch -> installing.
+		t3 := now.Add(time.Minute)
+		now = t3
+		e.ok(e.RecordAutoUpdateReport(ctx, t3, "started", "2.6.1", ""))
+		sys = must(e.System(ctx, e.owner))(t)
+		if sys.AutoUpdate.LastAction != "installing" || sys.AutoUpdate.LastCandidate != "2.6.1" {
+			t.Fatalf("auto_update installing = %+v", sys.AutoUpdate)
+		}
+
+		// Switched to 2.6.1 before installed -> watching (and Update is now current).
+		e.Version = "2.6.1"
+		sys = must(e.System(ctx, e.owner))(t)
+		if sys.AutoUpdate.LastAction != "watching" || sys.AutoUpdate.LastCandidate != "2.6.1" {
+			t.Fatalf("auto_update watching = %+v", sys.AutoUpdate)
+		}
+		if sys.Update.State != "current" || deref64(sys.Update.CheckedAt) != t2.UnixMilli() {
+			t.Fatalf("update after switch = %+v", sys.Update)
+		}
+
+		// Installed -> up to date even though last_next_at is still older.
+		t4 := now.Add(30 * time.Minute)
+		now = t4
+		e.ok(e.RecordAutoUpdateReport(ctx, t4, "installed", "2.6.1", ""))
+		sys = must(e.System(ctx, e.owner))(t)
+		if sys.AutoUpdate.LastAction != "nothing" || sys.AutoUpdate.LastReason != "up_to_date" || sys.AutoUpdate.LastCandidate != "" {
+			t.Fatalf("auto_update installed = %+v", sys.AutoUpdate)
+		}
+
+		// Rolled back for a newer release shows rolled_back immediately.
+		e.Version = "2.6.0"
+		t5 := now.Add(time.Minute)
+		now = t5
+		e.ok(e.RecordAutoUpdateReport(ctx, t5, "rolled-back", "2.6.1", "unhealthy"))
+		sys = must(e.System(ctx, e.owner))(t)
+		if sys.AutoUpdate.LastAction != "wait" || sys.AutoUpdate.LastReason != "rolled_back" || sys.AutoUpdate.LastCandidate != "2.6.1" {
+			t.Fatalf("auto_update rolled-back = %+v", sys.AutoUpdate)
+		}
+
+		// Failed shows failed_before with retry time from failureRetryAt.
+		t6 := now.Add(time.Minute)
+		now = t6
+		e.ok(e.RecordAutoUpdateReport(ctx, t6, "failed", "2.6.2", "backup failed"))
+		sys = must(e.System(ctx, e.owner))(t)
+		wantRetry := t6.Add(time.Hour).UnixMilli()
+		if sys.AutoUpdate.LastAction != "wait" || sys.AutoUpdate.LastReason != "failed_before" || sys.AutoUpdate.LastCandidate != "2.6.2" || deref64(sys.AutoUpdate.WaitUntil) != wantRetry {
+			t.Fatalf("auto_update failed = %+v, want wait_until=%d", sys.AutoUpdate, wantRetry)
+		}
 	})
 }
