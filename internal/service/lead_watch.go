@@ -1034,7 +1034,10 @@ func (s *Service) SweepLeadWatch(ctx context.Context, now time.Time) error {
 	if err := s.sweepLeadStuck(ctx, now); err != nil {
 		return err
 	}
-	return s.sweepLeadWaiting(ctx, now)
+	if err := s.sweepLeadWaiting(ctx, now); err != nil {
+		return err
+	}
+	return s.sweepLeadNoNextEvents(ctx, now)
 }
 
 func (s *Service) sweepLeadBlockerWaits(ctx context.Context, now time.Time) error {
