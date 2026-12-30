@@ -361,7 +361,9 @@ it("lets a reader open an automation and read all fields without edit controls",
   mockApi(baseRoutes({}, "read"));
   renderApp("/settings/w/acme/p/WEB/automations/rule-1");
   await screen.findByText("Only people who can write in this project can change automations.");
-  expect(within(screen.getByRole("main")).getByText("Triage urgent bugs")).toBeInTheDocument();
+  expect(
+    within(screen.getByRole("main")).getByRole("heading", { level: 1, name: "Triage urgent bugs" }),
+  ).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Try" })).not.toBeInTheDocument();
