@@ -867,7 +867,7 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 			if err != nil {
 				return err
 			}
-			if !isSelfErr {
+			if !isSelfErr && !isExpectedRunnerGitActionRefusal(rawDetail) {
 				var rv string
 				_ = q.Get(ctx, &rv, `SELECT version FROM runners WHERE id = ?`, ra.RunnerID)
 				failedReport = &SelfError{
