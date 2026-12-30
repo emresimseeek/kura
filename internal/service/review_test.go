@@ -863,6 +863,20 @@ func TestReviewLimitRaiseResolvesLeadStuckAndResetsMoveEvent(t *testing.T) {
 }
 
 func TestReviewForeignBranchForkAndUnavailableCommit(t *testing.T) {
+	for _, v := range []string{"2.5.9", "2.5.10"} {
+		if !lacksReviewCommit(v) {
+			t.Fatalf("expected version %q to lack review commit support", v)
+		}
+	}
+	for _, v := range []string{"2.6.0", "v2.6.0", "2.6", "2.6.1", "2.6.0-rc.1", "dev"} {
+		if lacksReviewCommit(v) {
+			t.Fatalf("expected version %q to support review commits", v)
+		}
+	}
+	if !strings.Contains(waitReviewCommitRunner, "Kura 2.6.0 or newer") {
+		t.Fatalf("expected waitReviewCommitRunner to name Kura 2.6.0 or newer, got %q", waitReviewCommitRunner)
+	}
+
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		fake := githubtest.New()
@@ -929,7 +943,7 @@ func TestReviewForeignBranchForkAndUnavailableCommit(t *testing.T) {
 			t.Fatalf("expected queued review job branch='' before handoff, got %q", queuedBranch)
 		}
 
-		// Older runners wait instead of reviewing the wrong branch (2.5.10 is newer than 2.5.9).
+		// Older runners wait instead of reviewing the wrong branch (2.5.9 is older than 2.6.0).
 		if pOld := pollAtVersion("2.5.9"); len(pOld.Jobs) != 0 {
 			t.Fatalf("expected 2.5.9 runner not to receive foreign-branch review job, got %+v", pOld.Jobs)
 		}
@@ -937,10 +951,10 @@ func TestReviewForeignBranchForkAndUnavailableCommit(t *testing.T) {
 			t.Fatalf("expected waitReviewCommitRunner detail %q, got %q", waitReviewCommitRunner, got.Detail)
 		}
 
-		// 2.5.10 runner receives exact review commit and branch while keeping Kura branch and read-only rights.
-		pNew := pollAtVersion("2.5.10")
+		// 2.6.0 runner receives exact review commit and branch while keeping Kura branch and read-only rights.
+		pNew := pollAtVersion("2.6.0")
 		if len(pNew.Jobs) != 1 {
-			t.Fatalf("expected 1 review job on 2.5.10 runner, got %d", len(pNew.Jobs))
+			t.Fatalf("expected 1 review job on 2.6.0 runner, got %d", len(pNew.Jobs))
 		}
 		rjExt := pNew.Jobs[0]
 		if rjExt.Reason != jobReasonReview || !rjExt.Project.ReadOnly || rjExt.Project.Rights != rightsLocal {
@@ -995,7 +1009,7 @@ func TestReviewForeignBranchForkAndUnavailableCommit(t *testing.T) {
 			t.Fatal("expected git_changes.head for external approval PR")
 		}
 		finishAuthorAndMoveToReview(isExtOK.ID)
-		pExtOK := pollAtVersion("2.5.10")
+		pExtOK := pollAtVersion("2.6.0")
 		if len(pExtOK.Jobs) != 1 {
 			t.Fatalf("expected 1 review job for external approval PR, got %d", len(pExtOK.Jobs))
 		}
@@ -1031,7 +1045,7 @@ func TestReviewForeignBranchForkAndUnavailableCommit(t *testing.T) {
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)
 		e.ok(e.ReadGitRepos(ctx))
 		finishAuthorAndMoveToReview(isFork.ID)
-		pFork := pollAtVersion("2.5.10")
+		pFork := pollAtVersion("2.6.0")
 		if len(pFork.Jobs) != 1 {
 			t.Fatalf("expected 1 review job for fork issue, got %d", len(pFork.Jobs))
 		}
@@ -1061,7 +1075,7 @@ func TestReviewForeignBranchForkAndUnavailableCommit(t *testing.T) {
 			t.Fatal("expected git_changes.head for other-repo PR")
 		}
 		finishAuthorAndMoveToReview(isOther.ID)
-		pOther := pollAtVersion("2.5.10")
+		pOther := pollAtVersion("2.6.0")
 		if len(pOther.Jobs) != 1 {
 			t.Fatalf("expected 1 review job for other-repo issue, got %d", len(pOther.Jobs))
 		}
