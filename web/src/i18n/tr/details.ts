@@ -762,18 +762,21 @@ export const details: Record<string, string> = {
   "The account of whoever it acted for is disabled": "Adına çalıştığı hesap kapatılmış",
   "Whoever it acts for may not write in the project any more":
     "Adına çalıştığı kişinin ya da agent'ın projede yazma yetkisi kalmamış",
-  "Its schedule has no next day": "Takviminde sonraki bir gün yok",
+  "Its schedule has no next day": "Zamanlamasında sonraki bir gün yok",
   "Its condition does not work any more: {x}": "Koşulu artık çalışmıyor: {x}",
   "It ran more than {n} times within an hour. Look whether it starts itself, or raise max_per_hour":
     "Bir saat içinde {n} defadan fazla çalıştı. Kendini başlatıp başlatmadığına bak ya da sınırı yükselt",
+  "It ran more than {n} times within an hour. Look whether it starts itself, or raise the hourly limit":
+    "Bir saat içinde {n} defadan fazla çalıştı. Kendini başlatıp başlatmadığına bak ya da sınırı yükselt",
   "{n} runs in a row failed, the last one with: {x}":
-    "Art arda {n} çalışma başarısız oldu, sonuncusu: {x}",
+    "Üst üste {n} çalışma başarısız oldu (son: {x})",
+  "{n} runs in a row failed (last: {x})": "Üst üste {n} çalışma başarısız oldu (son: {x})",
   "The owner of the agent has paused it": "Agent'ı sahibi duraklatmış",
   "The rule was switched off before it began": "Çalışma başlamadan otomasyon kapatıldı",
   "The issue does not match the condition": "Issue koşula uymuyor",
   "The issue is not overdue any more": "Issue artık gecikmiş değil",
   "The trigger of the rule was changed before it began":
-    "Başlamadan önce kuralın tetikleyicisi değişti",
+    "Başlamadan önce otomasyonun tetikleyicisi değişti",
   "Rules and the agents they start followed each other {n} times. The chain ends here":
     "Otomasyonlar ve başlattıkları agent'lar {n} kez birbirini izledi. Zincir burada bitiyor",
   "Kura had a problem of its own": "Kura'nın kendi içinde bir sorun oldu",
@@ -787,8 +790,10 @@ export const details: Record<string, string> = {
   "Created {x}": "{x} oluşturuldu",
   "Linked already": "Zaten bağlı",
   Linked: "Bağlandı",
-  "Nobody to tell": "Haber verilecek kimse yok",
-  "Told {n}": "{n} kişiye haber verildi",
+  "Nobody to tell": "Bildirim gönderilecek kimse yok",
+  "Nobody to notify": "Bildirim gönderilecek kimse yok",
+  "Told {n}": "{n} kişiye bildirildi",
+  "Notified {n}": "{n} kişiye bildirildi",
   "The agent starts": "Agent başlıyor",
   "The agent waits for the approval of its owner": "Agent, sahibinin onayını bekliyor",
   "The agent is paused by its owner": "Agent'ı sahibi duraklatmış",
@@ -801,7 +806,7 @@ export const details: Record<string, string> = {
   "Somebody stopped the agent on this issue, or has yet to approve it":
     "Agent bu issue'da durdurulmuş ya da hâlâ onay bekliyor",
   "The agent is at work on it already": "Agent zaten üzerinde çalışıyor",
-  "This is what the schedule would find now": "Takvimin şu an bulacağı issue'lar bunlar",
+  "This is what the schedule would find now": "Zamanlamanın şu an bulacağı issue'lar bunlar",
   "These became overdue in the last days and are open now":
     "Son günlerde tarihi geçen ve hâlâ açık olanlar bunlar",
   "The history does not keep when checks of a pull request became red, so this cannot be counted. The rule itself is fine":
@@ -816,9 +821,9 @@ export const details: Record<string, string> = {
   "every is a number and d, w, m or y, such as 1d, 2w or 1w:mon,thu":
     "Tekrar, bir sayı ile d, w, m ya da y olmalı; örneğin 1d, 2w ya da 1w:mon,thu",
   "There is no issue to act on: a schedule needs a condition that finds some, and a release has none. Use create_issue or notify":
-    "Üzerinde çalışılacak bir issue yok: takvim için issue bulan bir koşul gerekir, sürümün ise issue'su yoktur. Issue oluştur ya da haber ver",
+    "Üzerinde çalışılacak issue yok: zamanlama için bir koşul gerekir, release'in ise issue'su yoktur. Issue oluştur ya da bildir",
   "A release has no issue to which a condition could apply":
-    "Sürümün, koşulun uygulanacağı bir issue'su yok",
+    "Release'in koşul uygulanacak bir issue'su yok",
   "There is no issue whose {{key}} or {{title}} could be filled in":
     "{{key}} ya da {{title}} yerine yazılacak bir issue yok",
   "{{title}} works in the title only. {{key}} shows the issue in a text":
@@ -826,7 +831,7 @@ export const details: Record<string, string> = {
   "set needs something to set": "Değiştirilecek en az bir alan seç",
   "comment needs text": "Yorum için metin gerekli",
   "create_issue needs a title": "Yeni issue için başlık gerekli",
-  "notify needs text and to": "Haber vermek için metin ve en az bir kişi gerekli",
+  "notify needs text and to": "Bildirim için mesaj ve en az bir alıcı gerekli",
   "start_agent needs agent_id: an agent of the project, or assignee": "Başlatılacak agent'ı seç",
   "Use start_agent to give the issue to an agent":
     "Issue'yu bir agent'a vermek için agent başlatma işlemini kullan",
@@ -854,7 +859,27 @@ export const details: Record<string, string> = {
     "Koşul {x} adını tanımıyor. Issue listesindeki adlar kullanılır; örneğin status_id, category, type_id, priority, label_id, assignee_id ya da q",
   "kind is blocks, blocked_by, relates, duplicates or duplicated_by":
     "kind; blocks, blocked_by, relates, duplicates ya da duplicated_by olmalı",
-  "notify reaches at most {n}": "En fazla {n} kişiye haber verilebilir",
+  "notify reaches at most {n}": "En fazla {n} kişiye bildirilebilir",
   "{x} is no agent": "{x} bir agent değil",
   "every has no next day": "Tekrarın sonraki bir günü yok",
+  "The project is archived": "Proje arşivlenmiş",
+  "Not found, or you do not have access to it": "Bulunamadı ya da erişim yetkin yok",
+  "You are not allowed to start this agent": "Bu agent'ı başlatma yetkin yok",
+  "You do not have permission to do this": "Bunu yapmak için yetkin yok",
+  "The title": "Başlık",
+  "The description": "Açıklama",
+  "The text": "Metin",
+  status: "durum",
+  type: "tür",
+  sprint: "sprint",
+  release: "release",
+  label: "label",
+  "custom field": "özel alan",
+  "person or agent": "kişi veya agent",
+  "Unknown trigger {x}. Use one of {y}":
+    "Tanınmayan tetikleyici: {x}. Şunlardan birini kullan: {y}",
+  "Unknown field {x}. Use field:ID or one of {y}":
+    "Tanınmayan alan: {x}. field:ID ya da şunlardan birini kullan: {y}",
+  "Unknown action {x}. Use one of {y}": "Tanınmayan işlem: {x}. Şunlardan birini kullan: {y}",
+  "Unknown priority {x}": "Tanınmayan öncelik: {x}",
 };

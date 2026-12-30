@@ -2950,6 +2950,8 @@ export interface AdminSettings {
   oidc_join: boolean;
   /** Look for new versions once a day. */
   version_check: boolean;
+  /** Days to keep runner job step logs and finished builds. */
+  job_steps_days: number;
   auto_update_mode: AutoUpdateMode;
   auto_update_wait_hours: number;
   auto_update_quiet_start: string;

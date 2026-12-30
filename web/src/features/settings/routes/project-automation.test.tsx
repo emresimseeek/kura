@@ -571,7 +571,7 @@ it("adopts newer server data when clean and keeps the draft when dirty", async (
     await queryClient.invalidateQueries({ queryKey: keys.automation("project-1", "rule-1") });
   });
   await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue("Server renamed"));
-  expect(screen.getByText("2 failures in a row")).toBeInTheDocument();
+  expect(screen.getByText("2 failed runs in a row")).toBeInTheDocument();
   expect(screen.getByText("Stopped by limit")).toBeInTheDocument();
 
   // While dirty, the draft stays intact while side-column facts still update.
@@ -586,7 +586,7 @@ it("adopts newer server data when clean and keeps the draft when dirty", async (
   await act(async () => {
     await queryClient.invalidateQueries({ queryKey: keys.automation("project-1", "rule-1") });
   });
-  await waitFor(() => expect(screen.getByText("4 failures in a row")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("4 failed runs in a row")).toBeInTheDocument());
   expect(screen.getByText("Disabled after failures")).toBeInTheDocument();
   expect(screen.getByLabelText("Name")).toHaveValue("Server renamed local");
 });
