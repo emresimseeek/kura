@@ -670,7 +670,7 @@ func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int)
 		cutGreenSteps       bool
 		cutGreenRuns        bool
 		cutFailedOtherSteps bool
-		cutGreenJobs        int
+		cutNonFailedJobs    int
 		cutFailedSteps      bool
 		cutLogs             bool
 		cutFailedRuns       bool
@@ -688,10 +688,10 @@ func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int)
 		if cutFailedOtherSteps && !cutFailedSteps {
 			trimmed = append(trimmed, "non-failed steps of failed jobs")
 		}
-		if cutGreenJobs == 1 {
-			trimmed = append(trimmed, "1 passing job")
-		} else if cutGreenJobs > 1 {
-			trimmed = append(trimmed, fmt.Sprintf("%d passing jobs", cutGreenJobs))
+		if cutNonFailedJobs == 1 {
+			trimmed = append(trimmed, "1 non-failed job")
+		} else if cutNonFailedJobs > 1 {
+			trimmed = append(trimmed, fmt.Sprintf("%d non-failed jobs", cutNonFailedJobs))
 		}
 		if cutFailedSteps {
 			trimmed = append(trimmed, "steps of failed jobs")
@@ -793,7 +793,7 @@ func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int)
 				if !isFailedRunnerCIJob(jobs[ji]) {
 					out.Runs[ri].Jobs = append(jobs[:ji], jobs[ji+1:]...)
 					out.Runs[ri].JobsTruncated = true
-					cutGreenJobs++
+					cutNonFailedJobs++
 					changed = true
 					break
 				}

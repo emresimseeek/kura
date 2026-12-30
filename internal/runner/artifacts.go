@@ -352,7 +352,7 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 		cutGreenSteps       bool
 		cutGreenRuns        bool
 		cutFailedOtherSteps bool
-		cutGreenJobs        int
+		cutNonFailedJobs    int
 		cutFailedSteps      bool
 		cutLogs             bool
 		cutFailedRuns       bool
@@ -373,10 +373,10 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 		if cutFailedOtherSteps && !cutFailedSteps {
 			trimmed = append(trimmed, "non-failed steps of failed jobs")
 		}
-		if cutGreenJobs == 1 {
-			trimmed = append(trimmed, "1 passing job")
-		} else if cutGreenJobs > 1 {
-			trimmed = append(trimmed, fmt.Sprintf("%d passing jobs", cutGreenJobs))
+		if cutNonFailedJobs == 1 {
+			trimmed = append(trimmed, "1 non-failed job")
+		} else if cutNonFailedJobs > 1 {
+			trimmed = append(trimmed, fmt.Sprintf("%d non-failed jobs", cutNonFailedJobs))
 		}
 		if cutFailedSteps {
 			trimmed = append(trimmed, "steps of failed jobs")
@@ -534,7 +534,7 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 		}
 		appendNote()
 	}
-	// 4. Passing jobs inside remaining runs (oldest run first) before cutting failed steps or logs.
+	// 4. Non-failed jobs inside remaining runs (oldest run first) before cutting failed steps or logs.
 	for !fits() {
 		changed := false
 		for ri := len(resp.Runs) - 1; ri >= 0 && !changed; ri-- {
@@ -543,7 +543,7 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 				if !isFailedJob(jobs[ji]) {
 					resp.Runs[ri].Jobs = append(jobs[:ji], jobs[ji+1:]...)
 					resp.Runs[ri].JobsTruncated = true
-					cutGreenJobs++
+					cutNonFailedJobs++
 					changed = true
 					break
 				}

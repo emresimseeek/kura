@@ -659,17 +659,17 @@ func TestTrimCIRunsOutputPassingJobsBeforeFailedLogsAndTailKept(t *testing.T) {
 	keptTotal := len(out.Runs[0].Jobs) + len(out.Runs[1].Jobs)
 	dropped := 80 - keptTotal
 	if dropped <= 0 {
-		t.Fatalf("expected some passing jobs dropped, got keptTotal=%d msg=%q", keptTotal, out.Message)
+		t.Fatalf("expected some non-failed jobs dropped, got keptTotal=%d msg=%q", keptTotal, out.Message)
 	}
-	wantCount := fmt.Sprintf("%d passing jobs", dropped)
+	wantCount := fmt.Sprintf("%d non-failed jobs", dropped)
 	if dropped == 1 {
-		wantCount = "1 passing job"
+		wantCount = "1 non-failed job"
 	}
-	if !strings.Contains(out.Message, wantCount) {
-		t.Fatalf("expected message to include %q, got %q", wantCount, out.Message)
+	if !strings.Contains(out.Message, wantCount) || strings.Contains(out.Message, fmt.Sprintf("%d passing job", dropped)) {
+		t.Fatalf("expected message to include %q and not report them as passing jobs, got %q", wantCount, out.Message)
 	}
 	if out.LogsTruncated {
-		t.Fatalf("expected failure logs untouched while passing jobs remained, got msg=%q", out.Message)
+		t.Fatalf("expected failure logs untouched while non-failed jobs remained, got msg=%q", out.Message)
 	}
 	for i, want := range []struct {
 		id     int64
@@ -708,10 +708,10 @@ func TestTrimCIRunsOutputPassingJobsBeforeFailedLogsAndTailKept(t *testing.T) {
 		t.Fatalf("expected huge response <= %d bytes, got %d err=%v", maxCIRunsResponseBytes, len(encodedHuge), err)
 	}
 	if len(huge.Runs) != 1 || len(huge.Runs[0].Jobs) != 1 {
-		t.Fatalf("expected all 39 passing jobs dropped before shrinking log, got %d jobs msg=%q", len(huge.Runs[0].Jobs), huge.Message)
+		t.Fatalf("expected all 39 non-failed jobs dropped before shrinking log, got %d jobs msg=%q", len(huge.Runs[0].Jobs), huge.Message)
 	}
-	if !strings.Contains(huge.Message, "39 passing jobs") {
-		t.Fatalf("expected message to report 39 passing jobs cut, got %q", huge.Message)
+	if !strings.Contains(huge.Message, "39 non-failed jobs") || strings.Contains(huge.Message, "39 passing job") {
+		t.Fatalf("expected message to report 39 non-failed jobs cut, got %q", huge.Message)
 	}
 	gotLog := huge.Runs[0].Jobs[0].FailureLog
 	if !huge.LogsTruncated || !huge.Runs[0].Jobs[0].FailureLogTruncated || !utf8.ValidString(gotLog) {
@@ -722,5 +722,42 @@ func TestTrimCIRunsOutputPassingJobsBeforeFailedLogsAndTailKept(t *testing.T) {
 	}
 	if !strings.Contains(gotLog, "... [cut to fit limit]\n") || !strings.Contains(gotLog, "</untrusted_ci_log_") {
 		t.Fatalf("expected cut prefix and intact untrusted closing marker, got %q", gotLog[:min(len(gotLog), 200)])
+	}
+
+	// Cancelled and in-progress jobs must not be reported as passing jobs.
+	mixedRun := makeFailedRun(4000, bigLog)
+	mixedRun.Status = "in_progress"
+	mixedRun.Conclusion = ""
+	for ji := 1; ji < len(mixedRun.Jobs); ji++ {
+		if ji <= 19 {
+			mixedRun.Jobs[ji].Status = "completed"
+			mixedRun.Jobs[ji].Conclusion = "cancelled"
+		} else {
+			mixedRun.Jobs[ji].Status = "in_progress"
+			mixedRun.Jobs[ji].Conclusion = ""
+			mixedRun.Jobs[ji].CompletedAt = ""
+			mixedRun.Jobs[ji].Steps[1].Status = "in_progress"
+			mixedRun.Jobs[ji].Steps[1].Conclusion = ""
+			mixedRun.Jobs[ji].Steps[1].CompletedAt = ""
+		}
+	}
+	mixed := RunnerCIRunsOutput{
+		Repo:      "nova-works/app",
+		CommitSHA: strings.Repeat("a", 40),
+		Runs:      []RunnerCIRun{mixedRun},
+		RunsTotal: 1,
+		Notice:    ciRunsNotice,
+	}
+	trimCIRunsOutput(&mixed, nil, maxCIRunsResponseBytes)
+
+	encodedMixed, err := json.Marshal(mixed)
+	if err != nil || len(encodedMixed) > maxCIRunsResponseBytes {
+		t.Fatalf("expected mixed response <= %d bytes, got %d err=%v", maxCIRunsResponseBytes, len(encodedMixed), err)
+	}
+	if len(mixed.Runs) != 1 || len(mixed.Runs[0].Jobs) != 1 || mixed.Runs[0].Jobs[0].ID != 4000*100+1 {
+		t.Fatalf("expected all 39 cancelled/in-progress jobs dropped, got %d jobs msg=%q", len(mixed.Runs[0].Jobs), mixed.Message)
+	}
+	if !strings.Contains(mixed.Message, "39 non-failed jobs") || strings.Contains(mixed.Message, "39 passing job") {
+		t.Fatalf("expected cancelled/in-progress jobs reported as 39 non-failed jobs, got %q", mixed.Message)
 	}
 }
