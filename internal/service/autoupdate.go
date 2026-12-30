@@ -93,6 +93,7 @@ type autoUpdateFailure struct {
 // autoUpdateState is persisted as JSON in settings under autoUpdateStateKey.
 type autoUpdateState struct {
 	LastNextAt        int64                        `json:"last_next_at,omitempty"`
+	LastDecisionAt    int64                        `json:"last_decision_at,omitempty"`
 	LastCheckedAt     int64                        `json:"last_checked_at,omitempty"`
 	CheckedNewest     string                       `json:"checked_newest,omitempty"`
 	CheckedReleasedAt int64                        `json:"checked_released_at,omitempty"`
@@ -493,6 +494,7 @@ func (s *Service) AutoUpdateNext(ctx context.Context, now time.Time, layout stri
 		}
 		if err := s.updateAutoUpdateState(ctx, func(_ *store.Q, cur *autoUpdateState) error {
 			cur.LastNextAt = now.UnixMilli()
+			cur.LastDecisionAt = now.UnixMilli()
 			cur.LastAction = dec.Action
 			cur.LastReason = dec.Reason
 			cur.LastCandidate = ""
@@ -572,6 +574,7 @@ func (s *Service) AutoUpdateNext(ctx context.Context, now time.Time, layout stri
 		badSigNow = false
 		prevCandidate := cur.LastCandidate
 		cur.LastNextAt = now.UnixMilli()
+		cur.LastDecisionAt = now.UnixMilli()
 		if fetchErr == nil {
 			cur.LastCheckedAt = now.UnixMilli()
 			cur.CheckedNewest = rSeen.Newest
@@ -920,7 +923,9 @@ func (s *Service) WatchAutoUpdate(ctx context.Context, now time.Time) error {
 }
 
 // resolveAutoUpdateStatus derives the visible auto-update state from the stored
-// state, the running version, and the newest report recorded at or after LastNextAt.
+// state, the running version, and the newest report. started and installed
+// apply at or after LastNextAt; rolled-back and failed hold until a check
+// stores a decision (LastDecisionAt).
 func resolveAutoUpdateStatus(st autoUpdateState, rawVersion string, nowMilli int64) (action, reason, candidate string, waitUntil *int64) {
 	action, reason, candidate = st.LastAction, st.LastReason, st.LastCandidate
 	if st.WaitUntil > 0 {
@@ -928,13 +933,17 @@ func resolveAutoUpdateStatus(st autoUpdateState, rawVersion string, nowMilli int
 		waitUntil = &v
 	}
 	running, hasRunning := runningReleaseVersion(rawVersion)
+	decisionAt := st.LastDecisionAt
+	if decisionAt == 0 {
+		decisionAt = st.LastNextAt
+	}
 
-	if len(st.Reports) > 0 && st.Reports[0].At >= st.LastNextAt {
+	if len(st.Reports) > 0 {
 		rep := st.Reports[0]
 		repVer, hasRepVer := runningReleaseVersion(rep.Version)
 		switch rep.State {
 		case "started":
-			if hasRunning && hasRepVer {
+			if rep.At >= st.LastNextAt && hasRunning && hasRepVer {
 				if cmp := running.Compare(repVer); cmp < 0 {
 					return "installing", "", repVer.String(), nil
 				} else if cmp == 0 {
@@ -942,16 +951,18 @@ func resolveAutoUpdateStatus(st autoUpdateState, rawVersion string, nowMilli int
 				}
 			}
 		case "installed":
-			cand, hasCand := runningReleaseVersion(candidate)
-			if candidate == "" || (hasCand && hasRepVer && cand.Compare(repVer) <= 0) {
-				return "nothing", "up_to_date", "", nil
+			if rep.At >= st.LastNextAt {
+				cand, hasCand := runningReleaseVersion(candidate)
+				if candidate == "" || (hasCand && hasRepVer && cand.Compare(repVer) <= 0) {
+					return "nothing", "up_to_date", "", nil
+				}
 			}
 		case "rolled-back":
-			if hasRepVer && (!hasRunning || running.Compare(repVer) < 0) {
+			if rep.At >= decisionAt && hasRepVer && (!hasRunning || running.Compare(repVer) < 0) {
 				return "wait", "rolled_back", repVer.String(), nil
 			}
 		case "failed":
-			if hasRepVer {
+			if rep.At >= decisionAt && hasRepVer {
 				var until *int64
 				if f, ok := st.Failures[repVer.String()]; ok && f.Count > 0 {
 					if retryAt, permanent := failureRetryAt(f); !permanent && nowMilli < retryAt {
@@ -972,6 +983,19 @@ func resolveAutoUpdateStatus(st autoUpdateState, rawVersion string, nowMilli int
 		cand, ok := runningReleaseVersion(candidate)
 		if !hasRunning || !ok || running.Compare(cand) >= 0 {
 			return "nothing", "up_to_date", "", nil
+		}
+		candStr := cand.String()
+		if st.InstallNowVersion != candStr {
+			if slices.Contains(st.RolledBack, candStr) {
+				return "wait", "rolled_back", candStr, nil
+			}
+			if f, hasFail := st.Failures[candStr]; hasFail && f.Count > 0 {
+				if retryAt, permanent := failureRetryAt(f); permanent {
+					return "wait", "failed_before", candStr, nil
+				} else if nowMilli < retryAt {
+					return "wait", "failed_before", candStr, &retryAt
+				}
+			}
 		}
 	}
 	return action, reason, candidate, waitUntil
