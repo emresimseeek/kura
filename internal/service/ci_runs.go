@@ -630,27 +630,35 @@ func untrustedLogBodyRange(wrapped string) (start, end int, ok bool) {
 }
 
 func shrinkCIRunFailureLog(wrapped string) (string, bool) {
-	const suffix = "\n... [cut to fit limit]"
+	const (
+		prefix     = "... [cut to fit limit]\n"
+		markerOnly = "... [cut to fit limit]"
+	)
 	if start, end, ok := untrustedLogBodyRange(wrapped); ok {
 		body := wrapped[start:end]
-		if len(body) <= len(suffix) {
+		if len(body) <= len(prefix) {
 			return "", true
 		}
 		newTotal := len(body) / 2
-		keep := max(newTotal-len(suffix), 0)
-		var nextBody string
+		keep := max(newTotal-len(prefix), 0)
+		nextBody := markerOnly
 		if keep > 0 {
-			nextBody = cutCILogTailUTF8(body, keep) + suffix
-		} else {
-			nextBody = "... [cut to fit limit]"
+			if tail := cutCILogTailUTF8(body, keep); tail != "" {
+				nextBody = prefix + tail
+			}
 		}
 		return wrapped[:start] + nextBody + wrapped[end:], true
 	}
-	if len(wrapped) <= len(suffix) {
+	if len(wrapped) <= len(prefix) {
 		return "", true
 	}
-	keep := max(len(wrapped)/2-len(suffix), 0)
-	return cutCILogTailUTF8(wrapped, keep) + suffix, true
+	keep := max(len(wrapped)/2-len(prefix), 0)
+	if keep > 0 {
+		if tail := cutCILogTailUTF8(wrapped, keep); tail != "" {
+			return prefix + tail, true
+		}
+	}
+	return markerOnly, true
 }
 
 func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int) {
@@ -659,13 +667,14 @@ func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int)
 		return err == nil && len(b) <= maxBytes
 	}
 	var (
-		cutGreenSteps  bool
-		cutGreenRuns   bool
-		cutFailedSteps bool
-		cutLogs        bool
-		cutGreenJobs   bool
-		cutFailedRuns  bool
-		cutFailedJobs  bool
+		cutGreenSteps       bool
+		cutGreenRuns        bool
+		cutFailedOtherSteps bool
+		cutGreenJobs        int
+		cutFailedSteps      bool
+		cutLogs             bool
+		cutFailedRuns       bool
+		cutFailedJobs       bool
 	)
 	updateMsg := func() {
 		parts := slices.Clone(baseNotes)
@@ -676,14 +685,19 @@ func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int)
 		if cutGreenRuns {
 			trimmed = append(trimmed, "passing runs")
 		}
+		if cutFailedOtherSteps && !cutFailedSteps {
+			trimmed = append(trimmed, "non-failed steps of failed jobs")
+		}
+		if cutGreenJobs == 1 {
+			trimmed = append(trimmed, "1 passing job")
+		} else if cutGreenJobs > 1 {
+			trimmed = append(trimmed, fmt.Sprintf("%d passing jobs", cutGreenJobs))
+		}
 		if cutFailedSteps {
 			trimmed = append(trimmed, "steps of failed jobs")
 		}
 		if cutLogs {
 			trimmed = append(trimmed, "parts of failure logs")
-		}
-		if cutGreenJobs {
-			trimmed = append(trimmed, "some passing jobs")
 		}
 		if cutFailedRuns {
 			trimmed = append(trimmed, "older failed runs")
@@ -737,7 +751,7 @@ func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int)
 		updateMsg()
 	}
 
-	// 3. Drop non-failed steps from failed jobs, then remaining steps from failed jobs.
+	// 3. Drop non-failed steps from failed jobs, keeping failed steps.
 	for !fits() {
 		changed := false
 		for ri := len(out.Runs) - 1; ri >= 0 && !changed; ri-- {
@@ -758,7 +772,7 @@ func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int)
 					}
 					j.Steps = kept
 					j.StepsTruncated = true
-					cutFailedSteps = true
+					cutFailedOtherSteps = true
 					changed = true
 					break
 				}
@@ -769,6 +783,29 @@ func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int)
 		}
 		updateMsg()
 	}
+
+	// 4. Drop non-failed jobs from remaining runs (oldest run first) before cutting failed steps or logs.
+	for !fits() {
+		changed := false
+		for ri := len(out.Runs) - 1; ri >= 0 && !changed; ri-- {
+			jobs := out.Runs[ri].Jobs
+			for ji := len(jobs) - 1; ji >= 0; ji-- {
+				if !isFailedRunnerCIJob(jobs[ji]) {
+					out.Runs[ri].Jobs = append(jobs[:ji], jobs[ji+1:]...)
+					out.Runs[ri].JobsTruncated = true
+					cutGreenJobs++
+					changed = true
+					break
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+		updateMsg()
+	}
+
+	// 5. Drop remaining steps from failed jobs.
 	for !fits() {
 		changed := false
 		for ri := len(out.Runs) - 1; ri >= 0 && !changed; ri-- {
@@ -789,7 +826,7 @@ func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int)
 		updateMsg()
 	}
 
-	// 4. Shrink the largest failure log first while keeping untrusted data tags intact.
+	// 6. Shrink the largest failure log first from the front (keeping the end) and preserving untrusted data tags.
 	for !fits() {
 		bestR, bestJ, bestLen := -1, -1, 0
 		for ri := range out.Runs {
@@ -814,28 +851,7 @@ func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int)
 		updateMsg()
 	}
 
-	// 5. Drop non-failed jobs from remaining runs (oldest run first).
-	for !fits() {
-		changed := false
-		for ri := len(out.Runs) - 1; ri >= 0 && !changed; ri-- {
-			jobs := out.Runs[ri].Jobs
-			for ji := len(jobs) - 1; ji >= 0; ji-- {
-				if !isFailedRunnerCIJob(jobs[ji]) {
-					out.Runs[ri].Jobs = append(jobs[:ji], jobs[ji+1:]...)
-					out.Runs[ri].JobsTruncated = true
-					cutGreenJobs = true
-					changed = true
-					break
-				}
-			}
-		}
-		if !changed {
-			break
-		}
-		updateMsg()
-	}
-
-	// 6. Drop oldest failed runs only when more than one run remains.
+	// 7. Drop oldest failed runs only when more than one run remains.
 	for !fits() && len(out.Runs) > 1 {
 		out.Runs = out.Runs[:len(out.Runs)-1]
 		out.RunsTruncated = true
@@ -843,7 +859,7 @@ func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int)
 		updateMsg()
 	}
 
-	// 7. Last resort: drop trailing jobs from the remaining run.
+	// 8. Last resort: drop trailing jobs from the remaining run.
 	for !fits() && len(out.Runs) > 0 && len(out.Runs[0].Jobs) > 0 {
 		out.Runs[0].Jobs = out.Runs[0].Jobs[:len(out.Runs[0].Jobs)-1]
 		out.Runs[0].JobsTruncated = true

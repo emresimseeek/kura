@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/buildproto"
 )
@@ -348,13 +349,14 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 		return err == nil && len(b) <= maxSize
 	}
 	var (
-		cutGreenSteps  bool
-		cutGreenRuns   bool
-		cutFailedSteps bool
-		cutLogs        bool
-		cutGreenJobs   bool
-		cutFailedRuns  bool
-		cutFailedJobs  bool
+		cutGreenSteps       bool
+		cutGreenRuns        bool
+		cutFailedOtherSteps bool
+		cutGreenJobs        int
+		cutFailedSteps      bool
+		cutLogs             bool
+		cutFailedRuns       bool
+		cutFailedJobs       bool
 	)
 	appendNote := func() {
 		var parts []string
@@ -368,14 +370,19 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 		if cutGreenRuns {
 			trimmed = append(trimmed, "passing runs")
 		}
+		if cutFailedOtherSteps && !cutFailedSteps {
+			trimmed = append(trimmed, "non-failed steps of failed jobs")
+		}
+		if cutGreenJobs == 1 {
+			trimmed = append(trimmed, "1 passing job")
+		} else if cutGreenJobs > 1 {
+			trimmed = append(trimmed, fmt.Sprintf("%d passing jobs", cutGreenJobs))
+		}
 		if cutFailedSteps {
 			trimmed = append(trimmed, "steps of failed jobs")
 		}
 		if cutLogs {
 			trimmed = append(trimmed, "parts of failure logs")
-		}
-		if cutGreenJobs {
-			trimmed = append(trimmed, "some passing jobs")
 		}
 		if cutFailedRuns {
 			trimmed = append(trimmed, "older failed runs")
@@ -407,8 +414,21 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 		}
 		return r.Status == "completed" && isFailureConclusion(r.Conclusion)
 	}
+	cutTailUTF8 := func(s string, maxBytes int) string {
+		if maxBytes <= 0 || len(s) <= maxBytes {
+			return s
+		}
+		start := len(s) - maxBytes
+		for start < len(s) && !utf8.RuneStart(s[start]) {
+			start++
+		}
+		return s[start:]
+	}
 	shrinkLog := func(wrapped string) (string, bool) {
-		const suffix = "\n... [cut to fit limit]"
+		const (
+			prefix     = "... [cut to fit limit]\n"
+			markerOnly = "... [cut to fit limit]"
+		)
 		if openStart := strings.Index(wrapped, "\n<untrusted_ci_log_"); openStart >= 0 {
 			if openRel := strings.IndexByte(wrapped[openStart+1:], '\n'); openRel >= 0 {
 				tagLine := wrapped[openStart+1 : openStart+1+openRel]
@@ -418,24 +438,31 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 					if closeRel := strings.Index(wrapped[start:], closeMarker); closeRel >= 0 {
 						end := start + closeRel
 						body := wrapped[start:end]
-						if len(body) <= len(suffix) {
+						if len(body) <= len(prefix) {
 							return "", true
 						}
-						keep := max(len(body)/2-len(suffix), 0)
-						nextBody := "... [cut to fit limit]"
+						keep := max(len(body)/2-len(prefix), 0)
+						nextBody := markerOnly
 						if keep > 0 {
-							nextBody = cutBytesUTF8(body, keep) + suffix
+							if tail := cutTailUTF8(body, keep); tail != "" {
+								nextBody = prefix + tail
+							}
 						}
 						return wrapped[:start] + nextBody + wrapped[end:], true
 					}
 				}
 			}
 		}
-		if len(wrapped) <= len(suffix) {
+		if len(wrapped) <= len(prefix) {
 			return "", true
 		}
-		keep := max(len(wrapped)/2-len(suffix), 0)
-		return cutBytesUTF8(wrapped, keep) + suffix, true
+		keep := max(len(wrapped)/2-len(prefix), 0)
+		if keep > 0 {
+			if tail := cutTailUTF8(wrapped, keep); tail != "" {
+				return prefix + tail, true
+			}
+		}
+		return markerOnly, true
 	}
 	// Shrink progressively so the response stays concise and always fits maxSize:
 	// 1. Steps of passing jobs (oldest run first), keeping job times and as many steps as fit.
@@ -475,7 +502,7 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 		cutGreenRuns = true
 		appendNote()
 	}
-	// 3. Passing steps inside failed jobs, then remaining steps of failed jobs.
+	// 3. Non-failed steps inside failed jobs, keeping failed steps.
 	for !fits() {
 		changed := false
 		for ri := len(resp.Runs) - 1; ri >= 0 && !changed; ri-- {
@@ -496,7 +523,7 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 					}
 					j.Steps = kept
 					j.StepsTruncated = true
-					cutFailedSteps = true
+					cutFailedOtherSteps = true
 					changed = true
 					break
 				}
@@ -507,6 +534,27 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 		}
 		appendNote()
 	}
+	// 4. Passing jobs inside remaining runs (oldest run first) before cutting failed steps or logs.
+	for !fits() {
+		changed := false
+		for ri := len(resp.Runs) - 1; ri >= 0 && !changed; ri-- {
+			jobs := resp.Runs[ri].Jobs
+			for ji := len(jobs) - 1; ji >= 0; ji-- {
+				if !isFailedJob(jobs[ji]) {
+					resp.Runs[ri].Jobs = append(jobs[:ji], jobs[ji+1:]...)
+					resp.Runs[ri].JobsTruncated = true
+					cutGreenJobs++
+					changed = true
+					break
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+		appendNote()
+	}
+	// 5. Remaining steps of failed jobs.
 	for !fits() {
 		changed := false
 		for ri := len(resp.Runs) - 1; ri >= 0 && !changed; ri-- {
@@ -526,7 +574,7 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 		}
 		appendNote()
 	}
-	// 4. Shrink largest failure logs first while keeping untrusted data markers intact.
+	// 6. Shrink largest failure logs first from the front (keeping the end) while preserving untrusted data markers intact.
 	for !fits() {
 		bestR, bestJ, bestLen := -1, -1, 0
 		for ri := range resp.Runs {
@@ -550,34 +598,14 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 		cutLogs = true
 		appendNote()
 	}
-	// 5. Passing jobs inside remaining runs (oldest run first).
-	for !fits() {
-		changed := false
-		for ri := len(resp.Runs) - 1; ri >= 0 && !changed; ri-- {
-			jobs := resp.Runs[ri].Jobs
-			for ji := len(jobs) - 1; ji >= 0; ji-- {
-				if !isFailedJob(jobs[ji]) {
-					resp.Runs[ri].Jobs = append(jobs[:ji], jobs[ji+1:]...)
-					resp.Runs[ri].JobsTruncated = true
-					cutGreenJobs = true
-					changed = true
-					break
-				}
-			}
-		}
-		if !changed {
-			break
-		}
-		appendNote()
-	}
-	// 6. Oldest failed runs last (only when more than one run remains).
+	// 7. Oldest failed runs last (only when more than one run remains).
 	for !fits() && len(resp.Runs) > 1 {
 		resp.Runs = resp.Runs[:len(resp.Runs)-1]
 		resp.RunsTruncated = true
 		cutFailedRuns = true
 		appendNote()
 	}
-	// 7. Last resort: drop trailing jobs from the remaining run.
+	// 8. Last resort: drop trailing jobs from the remaining run.
 	for !fits() && len(resp.Runs) > 0 && len(resp.Runs[0].Jobs) > 0 {
 		resp.Runs[0].Jobs = resp.Runs[0].Jobs[:len(resp.Runs[0].Jobs)-1]
 		resp.Runs[0].JobsTruncated = true
