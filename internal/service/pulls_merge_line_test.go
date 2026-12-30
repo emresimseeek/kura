@@ -243,6 +243,116 @@ func TestBeforeMergeLineOrderingAndSingleActive(t *testing.T) {
 	})
 }
 
+func TestBeforeMergeLineCoveredUpdateHoldsSlot(t *testing.T) {
+	t.Run("covered_by_merge", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f := setupBeforeMergeLine(t, e, mergeAuto)
+			is1, pr1, br1, h1 := f.openPR("CovPR1")
+			is2, pr2, _, h2 := f.openPR("CovPR2")
+			f.approve(is1.ID)
+			f.approve(is2.ID)
+
+			f.moveMain("cov_main2")
+			f.passCI(h1)
+			f.passCI(h2)
+			f.readRepos()
+			if f.followCount(pr1) != 1 || f.followCount(pr2) != 0 {
+				t.Fatalf("expected pr1=1 pr2=0, got pr1=%d pr2=%d", f.followCount(pr1), f.followCount(pr2))
+			}
+
+			// First action becomes sent; main moves again and auto mode queues a second action.
+			act1 := f.pollFollowAction(is1.ID)
+			main3 := f.moveMain("cov_main3")
+			f.readRepos()
+			if f.followCount(pr1) != 2 || f.followCount(pr2) != 0 {
+				t.Fatalf("expected pr1=2 pr2=0 after main moved, got pr1=%d pr2=%d", f.followCount(pr1), f.followCount(pr2))
+			}
+			var act2ID string
+			e.ok(e.DB.Q().Get(ctx, &act2ID, `SELECT id FROM runner_git_actions WHERE repo_id = ? AND pr_number = ? AND id <> ?`, f.repoID, pr1, act1.ID))
+
+			// First action merges main3 directly and cancels act2 as "covered by merge".
+			m1 := f.repo.MergeBranch(br1, "main", "worker", "Merge cov_main3")
+			f.repo.SetPullHead(pr1, m1)
+			e.ok(e.RunnerGitActionResult(ctx, f.ra, act1.ID, RunnerGitActionResultInput{
+				Status: "merged", HeadOID: m1, TargetOID: main3,
+			}))
+			var act2State, act2Detail string
+			e.ok(e.DB.Q().Get(ctx, &act2State, `SELECT state FROM runner_git_actions WHERE id = ?`, act2ID))
+			e.ok(e.DB.Q().Get(ctx, &act2Detail, `SELECT detail FROM runner_git_actions WHERE id = ?`, act2ID))
+			if act2State != "canceled" || act2Detail != "covered by merge" {
+				t.Fatalf("expected act2 canceled/covered by merge, got %q/%q", act2State, act2Detail)
+			}
+
+			// PR1 must keep holding the line while CI on m1 is pending.
+			f.readRepos()
+			if f.followCount(pr2) != 0 {
+				t.Fatalf("expected PR #%d to wait while PR #%d CI is pending after covered update, got %d", pr2, pr1, f.followCount(pr2))
+			}
+
+			// Once m1 is green and merges, PR2 advances.
+			f.passCI(m1)
+			f.readRepos()
+			if f.repo.MergedMethod(pr1) == "" {
+				t.Fatalf("expected PR #%d to auto-merge once %s is green", pr1, m1)
+			}
+			f.readRepos()
+			if f.followCount(pr2) != 1 {
+				t.Fatalf("expected PR #%d to advance after PR #%d merged, got %d", pr2, pr1, f.followCount(pr2))
+			}
+		})
+	})
+
+	t.Run("already_up_to_date", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			f := setupBeforeMergeLine(t, e, mergeAuto)
+			is1, pr1, _, h1 := f.openPR("UtdPR1")
+			is2, pr2, _, h2 := f.openPR("UtdPR2")
+			f.approve(is1.ID)
+			f.approve(is2.ID)
+
+			f.moveMain("utd_main2")
+			f.passCI(h1)
+			f.passCI(h2)
+			f.readRepos()
+			if f.followCount(pr1) != 1 || f.followCount(pr2) != 0 {
+				t.Fatalf("expected pr1=1 pr2=0, got pr1=%d pr2=%d", f.followCount(pr1), f.followCount(pr2))
+			}
+
+			// First action becomes sent; main moves again and auto mode queues a second action.
+			act1 := f.pollFollowAction(is1.ID)
+			main3 := f.moveMain("utd_main3")
+			f.readRepos()
+			if f.followCount(pr1) != 2 || f.followCount(pr2) != 0 {
+				t.Fatalf("expected pr1=2 pr2=0 after main moved, got pr1=%d pr2=%d", f.followCount(pr1), f.followCount(pr2))
+			}
+			var act2ID string
+			e.ok(e.DB.Q().Get(ctx, &act2ID, `SELECT id FROM runner_git_actions WHERE repo_id = ? AND pr_number = ? AND id <> ?`, f.repoID, pr1, act1.ID))
+
+			// First action reports up_to_date for main3 and cancels act2 as "already up to date".
+			e.ok(e.RunnerGitActionResult(ctx, f.ra, act1.ID, RunnerGitActionResultInput{
+				Status: "up_to_date", TargetOID: main3,
+			}))
+			var act2State, act2Detail string
+			e.ok(e.DB.Q().Get(ctx, &act2State, `SELECT state FROM runner_git_actions WHERE id = ?`, act2ID))
+			e.ok(e.DB.Q().Get(ctx, &act2Detail, `SELECT detail FROM runner_git_actions WHERE id = ?`, act2ID))
+			if act2State != "canceled" || act2Detail != "already up to date" {
+				t.Fatalf("expected act2 canceled/already up to date, got %q/%q", act2State, act2Detail)
+			}
+
+			activePR, active, err := e.activeBeforeMergePull(ctx, e.DB.Q(), f.repoID, "main", nil, f.fake.Now().UnixMilli())
+			if err != nil || !active || activePR != pr1 {
+				t.Fatalf("activeBeforeMergePull = (%d, %v, %v), want (%d, true, nil)", activePR, active, err, pr1)
+			}
+			f.readRepos()
+			if f.followCount(pr2) != 0 {
+				t.Fatalf("expected PR #%d to keep waiting after PR #%d up_to_date covered act2, got %d", pr2, pr1, f.followCount(pr2))
+			}
+		})
+	})
+}
+
 func TestBeforeMergeLineFalloutsAndBypass(t *testing.T) {
 	t.Run("red_check", func(t *testing.T) {
 		each(t, func(t *testing.T, e *env) {
