@@ -761,8 +761,10 @@ var runnerServerErrorCodes = map[string]bool{
 	"database_unavailable": true,
 	"expired":              true,
 	"forbidden":            true,
+	"git_account_gone":     true,
 	"git_down":             true,
 	"git_limited":          true,
+	"git_missing":          true,
 	"git_no_access":        true,
 	"git_permissions":      true,
 	"git_refused":          true,
@@ -776,6 +778,7 @@ var runnerServerErrorCodes = map[string]bool{
 	"not_found":            true,
 	"not_ready":            true,
 	"rate_limited":         true,
+	"redirect":             true,
 	"replaced":             true,
 	"repo_required":        true,
 	"stopped":              true,
@@ -1000,6 +1003,16 @@ func classifyRunnerWorktreeDetail(raw string) string {
 	return ""
 }
 
+var runnerGitActionExpectedRefusals = map[string]bool{
+	"server answered 409 wrong_state: the issue is not open for automated updates":         true,
+	"server answered 409 wrong_state: the pull request is closed or from a fork":           true,
+	"server answered 409 wrong_state: the pull request moved since this action was queued": true,
+}
+
+func isExpectedRunnerGitActionRefusal(raw string) bool {
+	return runnerGitActionExpectedRefusals[strings.ToLower(strings.TrimSpace(raw))]
+}
+
 var runnerGitActionFixedDetails = map[string]string{
 	"unknown git action":                   "unknown git action",
 	"invalid read token":                   "invalid read token",
@@ -1009,6 +1022,143 @@ var runnerGitActionFixedDetails = map[string]string{
 	"remote branch was not found":          "remote branch was not found",
 	"remote branch moved since last check": "remote branch moved since last check",
 	"remote branch moved before push":      "remote branch moved before push",
+	"runner stopped sending requests after repeated 401/403 answers from something in front of kura": "runner stopped sending requests after repeated 401/403 answers from something in front of Kura",
+}
+
+var runnerGitActionVerbs = []string{
+	"rev-parse",
+	"init",
+	"merge-base",
+	"merge-tree",
+	"commit-tree",
+	"fetch",
+	"push",
+}
+
+func classifyRunnerGitVerb(low string) (string, bool) {
+	if strings.HasPrefix(low, "git not found:") {
+		return "git not found", true
+	}
+	rest, ok := strings.CutPrefix(low, "git ")
+	if !ok {
+		return "", false
+	}
+	for _, verb := range runnerGitActionVerbs {
+		after, ok := strings.CutPrefix(rest, verb+":")
+		if !ok {
+			continue
+		}
+		after = strings.TrimSpace(after)
+		if verb == "merge-tree" {
+			if strings.HasPrefix(after, "git not found:") {
+				return "git not found", true
+			}
+			if after == "context deadline exceeded" ||
+				after == "git merge-tree: context deadline exceeded" ||
+				strings.HasPrefix(after, "git merge-tree: context deadline exceeded:") {
+				return "git merge-tree timed out", true
+			}
+			if after == "context canceled" ||
+				after == "git merge-tree: context canceled" ||
+				strings.HasPrefix(after, "git merge-tree: context canceled:") {
+				return "git merge-tree canceled", true
+			}
+			return "git merge-tree failed", true
+		}
+		switch after {
+		case "context deadline exceeded":
+			return "git " + verb + " timed out", true
+		case "context canceled":
+			return "git " + verb + " canceled", true
+		default:
+			return "git " + verb + " failed", true
+		}
+	}
+	return "", false
+}
+
+func classifyRunnerProxyAnswer(low string) (string, bool) {
+	rest, ok := strings.CutPrefix(low, "something in front of kura answered ")
+	if !ok {
+		return "", false
+	}
+	statusStr, tail, hasComma := strings.Cut(rest, ",")
+	if hasComma && !strings.HasPrefix(tail, " not kura itself") {
+		return "", false
+	}
+	status, ok := parseExactInt(statusStr, 100, 599, false)
+	if !ok {
+		return "", false
+	}
+	return "something in front of Kura answered " + strconv.FormatInt(status, 10), true
+}
+
+func cutHTTPPostPrefix(low string) (string, bool) {
+	if rest, ok := strings.CutPrefix(low, `post "http://`); ok {
+		return rest, true
+	}
+	return strings.CutPrefix(low, `post "https://`)
+}
+
+func classifyRunnerGitActionRequestError(low string) (string, bool) {
+	if rest, ok := cutHTTPPostPrefix(low); ok {
+		_, tail, hasSep := strings.Cut(rest, `": `)
+		if !hasSep {
+			return "", false
+		}
+		if tail == "context deadline exceeded" || strings.HasPrefix(tail, "context deadline exceeded (") {
+			return "server request timed out", true
+		}
+		if tail == "context canceled" {
+			return "server request canceled", true
+		}
+		return "server request failed", true
+	}
+	if low == "context deadline exceeded" || strings.HasPrefix(low, "context deadline exceeded (") {
+		return "server request timed out", true
+	}
+	if low == "context canceled" {
+		return "server request canceled", true
+	}
+	if low == "unexpected eof" {
+		return "server response truncated", true
+	}
+	if strings.HasPrefix(low, "read tcp ") || strings.HasPrefix(low, "read tcp4 ") || strings.HasPrefix(low, "read tcp6 ") {
+		if _, _, ok := strings.Cut(low, ": "); ok {
+			if strings.HasSuffix(low, ": i/o timeout") {
+				return "server request timed out", true
+			}
+			return "server response read failed", true
+		}
+	}
+	return "", false
+}
+
+var runnerGitActionFSSuffixes = []string{
+	"no space left on device",
+	"disk quota exceeded",
+	"permission denied",
+	"read-only file system",
+	"too many open files",
+	"too many open files in system",
+	"input/output error",
+	"operation not permitted",
+	"directory not empty",
+	"invalid cross-device link",
+	"file exists",
+	"no such file or directory",
+	"not a directory",
+	"is a directory",
+	"file name too long",
+}
+
+func classifyRunnerGitActionFSError(low string) (string, bool) {
+	for _, suffix := range runnerGitActionFSSuffixes {
+		if low == suffix || strings.HasSuffix(low, ": "+suffix) {
+			return suffix, true
+		}
+	}
+	return "", false
 }
 
 func classifyRunnerGitActionDetail(raw string) string {
@@ -1019,10 +1169,33 @@ func classifyRunnerGitActionDetail(raw string) string {
 	if fixed, ok := runnerGitActionFixedDetails[low]; ok {
 		return fixed
 	}
-	if strings.HasPrefix(low, "git merge-tree:") {
-		return "git merge-tree failed"
+	if cls, ok := classifyRunnerGitVerb(low); ok {
+		return cls
+	}
+	if strings.HasPrefix(low, "unexpected commit id for ") {
+		return "unexpected commit id"
+	}
+	if strings.HasPrefix(low, `default branch "`) && strings.HasSuffix(low, `" not found on remote`) {
+		return "default branch not found on remote"
 	}
 	if cls, ok := classifyRunnerRepoDetail(low); ok {
+		return cls
+	}
+	if cls, ok := classifyRunnerServerAnswer(low); ok {
+		return cls
+	}
+	if cls, ok := classifyRunnerProxyAnswer(low); ok {
+		return cls
+	}
+	if rest, ok := strings.CutPrefix(low, "invalid response from /git-actions/"); ok {
+		if _, _, ok := strings.Cut(rest, "/git: "); ok {
+			return "invalid response from server"
+		}
+	}
+	if cls, ok := classifyRunnerGitActionRequestError(low); ok {
+		return cls
+	}
+	if cls, ok := classifyRunnerGitActionFSError(low); ok {
 		return cls
 	}
 	return ""
