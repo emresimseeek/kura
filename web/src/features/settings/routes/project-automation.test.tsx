@@ -629,23 +629,27 @@ it("remounts From and To text fields for custom field triggers on reload and dis
   expect(screen.getByLabelText("To")).toHaveValue("server-b");
 });
 
-it("switches to Edit and reports validity when Create is clicked on Trial with an invalid field", async () => {
+it("switches to Edit and shows an inline error when Create is clicked on Trial with an invalid field", async () => {
   mockApi(baseRoutes());
   renderApp("/settings/w/acme/p/WEB/automations/new");
   const nameField = await screen.findByLabelText("Name");
   await userEvent.type(nameField, "Missing comment");
-
-  const form = document.getElementById("automation-rule-form") as HTMLFormElement;
-  const reportSpy = vi.spyOn(form, "reportValidity");
+  await userEvent.type(screen.getByLabelText("Comment text"), "Temporary");
 
   await userEvent.click(screen.getAllByRole("button", { name: "Try" })[0] as HTMLElement);
+  expect(screen.getByRole("tab", { name: /Trial/ })).toHaveAttribute("aria-selected", "true");
+
+  await userEvent.click(screen.getByRole("tab", { name: "Edit" }));
+  await userEvent.clear(screen.getByLabelText("Comment text"));
+  await userEvent.click(screen.getByRole("tab", { name: /Trial/ }));
   expect(screen.getByRole("tab", { name: /Trial/ })).toHaveAttribute("aria-selected", "true");
 
   await userEvent.click(screen.getByRole("button", { name: "Create" }));
   await waitFor(() =>
     expect(screen.getByRole("tab", { name: "Edit" })).toHaveAttribute("aria-selected", "true"),
   );
-  expect(reportSpy).toHaveBeenCalled();
+  expect(await screen.findByText("Enter comment text.")).toBeInTheDocument();
+  expect(screen.getByLabelText("Comment text")).toHaveAttribute("aria-invalid", "true");
 });
 
 it("compares create_issue status differences and shows condition names instead of raw IDs", async () => {
@@ -776,26 +780,18 @@ it("keeps asking to leave and warns about unsaved changes when write access is r
   expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations/rule-1");
 });
 
-it("opens folded If on deleted custom field errors and folded start_agent actions when two agents start", async () => {
+it("opens folded If on deleted custom field errors from the server", async () => {
   const customRule: Automation = {
     ...sampleRule,
     condition: { "field.f1": "old" },
-    actions: [
-      { do: "start_agent", agent_id: "assignee" },
-      { do: "start_agent", agent_id: "assignee" },
-    ],
+    actions: [{ do: "comment", text: "Hello" }],
   };
-  let patchCount = 0;
   mockApi({
     ...baseRoutes({
       "GET /projects/project-1/automations": [customRule],
       "GET /projects/project-1/automations/rule-1": customRule,
-      "PATCH /projects/project-1/automations/rule-1": () => {
-        patchCount += 1;
-        return patchCount === 1
-          ? problem(422, "invalid", '"f1" is no custom field of this project')
-          : problem(422, "invalid", "A rule starts at most one agent");
-      },
+      "PATCH /projects/project-1/automations/rule-1": () =>
+        problem(422, "invalid", '"f1" is no custom field of this project'),
     }),
   });
 
@@ -807,11 +803,32 @@ it("opens folded If on deleted custom field errors and folded start_agent action
   expect(screen.queryByText("field.f1: old")).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("field.f1: old")).toBeInTheDocument();
+});
 
-  // Both start_agent actions start folded; error opens both of them.
+it("opens folded start_agent actions inline when two agents would start", async () => {
+  const twoAgentsRule: Automation = {
+    ...sampleRule,
+    actions: [
+      { do: "start_agent", agent_id: "assignee" },
+      { do: "start_agent", agent_id: "assignee" },
+    ],
+  };
+  const calls = mockApi({
+    ...baseRoutes({
+      "GET /projects/project-1/automations": [twoAgentsRule],
+      "GET /projects/project-1/automations/rule-1": twoAgentsRule,
+    }),
+  });
+
+  renderApp("/settings/w/acme/p/WEB/automations/rule-1");
+  await screen.findByLabelText("Name");
+
+  // Both start_agent actions start folded; inline validation opens both of them without calling PATCH.
   expect(screen.queryAllByLabelText("Agent")).toHaveLength(0);
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(screen.getAllByLabelText("Agent")).toHaveLength(2));
+  expect(screen.getAllByText("An automation starts at most one agent.")).toHaveLength(2);
+  expect(calls.some((c) => c.method === "PATCH")).toBe(false);
 });
 
 it.each(["read", "archived"] as const)(

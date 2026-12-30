@@ -1024,6 +1024,45 @@ export const settings = {
   "automations.condition.otherHint": "Added via API or MCP. Kept unless removed.",
   "automations.noIssueHint":
     "Without a condition under If, this has no issue and can only Create issue or Notify.",
+  "automations.noIssueReleaseHint":
+    "A published release has no issue; only Create issue and Notify work.",
+  "automations.noIssueReleaseCondIgnored":
+    "Conditions are not used for a published release and will not be saved.",
+  "automations.takeoverSave": "Saving these changes switches this automation from {old} to {you}.",
+  "automations.takeoverSaveNobody": "Saving these changes makes this automation act for {you}.",
+  "automations.trialOutdated": "Outdated — automation changed since last trial",
+  "automations.runAgain": "Run again",
+  "automations.actionRemoved": "Action removed: {name}",
+  "automations.undo": "Undo",
+  "automations.unavailableAction": "{action} (needs an issue)",
+  "automations.error.nameRequired": "Enter a name.",
+  "automations.error.nameTooLong": "Name must be at most 80 characters.",
+  "automations.error.maxPerHour": "Enter a whole number from 1 to 500.",
+  "automations.error.dueInDays": "Enter a whole number from 0 to 3650.",
+  "automations.error.timeFormat": "Enter a time like 09:00.",
+  "automations.error.valuesLimit": "Enter at most 50 values.",
+  "automations.error.actionNeedsIssueSchedule":
+    "This action needs an issue. Choose Create issue or Notify, or add a condition under If.",
+  "automations.error.actionNeedsIssueRelease":
+    "A published release has no issue. Choose Create issue or Notify.",
+  "automations.error.setEmpty": "Choose at least one field to change.",
+  "automations.error.commentRequired": "Enter comment text.",
+  "automations.error.titleRequired": "Enter a title.",
+  "automations.error.messageRequired": "Enter a message.",
+  "automations.error.textTooLong": "Text is too long.",
+  "automations.error.noIssuePlaceholder": "There is no issue here for {key} or {title}.",
+  "automations.error.titlePlaceholderOnly":
+    "{title} works in the title only. Use {key} for the issue.",
+  "automations.error.linkIssueRequired": "Choose an issue to link.",
+  "automations.error.notifyRecipientsRequired": "Choose at least one recipient.",
+  "automations.error.notifyRecipientsLimit": "Choose at most 50 recipients.",
+  "automations.error.notifyIssueRecipientSchedule":
+    "Assignee and reporter need an issue. Remove them or add a condition under If.",
+  "automations.error.notifyIssueRecipientRelease":
+    "A published release has no assignee or reporter. Remove them.",
+  "automations.error.agentRequired": "Choose an agent.",
+  "automations.error.oneAgentOnly": "An automation starts at most one agent.",
+  "automations.error.releaseCondition": "A published release has no issue for conditions.",
   "automations.actions": "Then",
   "automations.addAction": "Add action",
   "automations.moveUp": "Move up",
@@ -1038,6 +1077,7 @@ export const settings = {
   "automations.set.keep": "No change",
   "automations.create.default": "Default",
   "automations.set.dueInDays": "Due in (days)",
+  "automations.set.dueInDaysHint": "Days after the run (0 to 3650).",
   "automations.set.addLabels": "Add labels",
   "automations.set.removeLabels": "Remove labels",
   "automations.comment.text": "Comment text",

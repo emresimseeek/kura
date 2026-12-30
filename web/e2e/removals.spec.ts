@@ -172,17 +172,19 @@ test("replaces the address of the calendar feed", async ({ api, browser }) => {
   expect((await page.request.get(first)).headers()["content-type"]).toContain("text/calendar");
 
   await page.getByRole("button", { name: "Replace address" }).click();
-  await page
-    .getByRole("alertdialog", { name: "Replace address" })
-    .getByRole("button", { name: "Replace address" })
-    .click();
+  const replace = page.getByRole("alertdialog", { name: "Replace address" });
+  await replace.getByRole("button", { name: "Replace address" }).click();
+  await expect(replace).toHaveCount(0);
   await expect(address).not.toHaveValue(first);
   expect((await page.request.get(first)).status()).toBe(404);
   const second = await address.inputValue();
   expect((await page.request.get(second)).status()).toBe(200);
 
   await page.getByRole("button", { name: "Delete feed" }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Delete feed" }).click();
+  await page
+    .getByRole("alertdialog", { name: "Delete feed" })
+    .getByRole("button", { name: "Delete feed" })
+    .click();
   await expect(page.getByRole("button", { name: "Create feed address" })).toBeVisible();
   expect((await page.request.get(second)).status()).toBe(404);
   await page.context().close();
