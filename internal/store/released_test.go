@@ -93,6 +93,7 @@ var releases = []struct{ version, migration string }{
 	{"2.5.8", "0074_default_branch_red"},
 	{"2.5.9", "0076_lead_stuck_causes"},
 	{"2.6.0", "0090_automations"},
+	{"2.6.1", "0094_lead_no_next_events"},
 }
 
 // TestUpgrade brings a filled server of each release to the present version. No
@@ -271,7 +272,7 @@ func openLists(t *testing.T, db *store.DB, rows map[string]int64) {
 // (including alias.*). A program refuses a column that it does not know, and
 // during an update the last release still works on the new tables.
 var readWhole = []string{
-	"agent_mcp_servers", "agent_pulls", "api_key_calls", "api_keys", "audit_log", "automation_rules", "automation_runs",
+	"agent_mcp_servers", "agent_merge_wakes", "agent_pulls", "api_key_calls", "api_keys", "audit_log", "automation_rules", "automation_runs",
 	"comments", "custom_fields", "default_branch_red_alerts", "events", "files",
 	"git_change_issues", "git_changes", "git_comments", "git_issues", "git_releases", "git_repos", "invitations",
 	"issue_standards", "issue_templates", "issue_types", "issue_urls", "labels", "lead_stuck_events", "pages", "projects",
@@ -284,9 +285,7 @@ var readWhole = []string{
 // them after the last pinned release. Once that migration is pinned
 // (last >= migration), the test asks to move the entry into readWhole even if
 // a later migration altered the table again.
-var readWholeNext = map[string]string{
-	"agent_merge_wakes": "0091_agent_merge_holds",
-}
+var readWholeNext = map[string]string{}
 
 func TestLastReleaseCanReadNewTables(t *testing.T) {
 	list, err := os.ReadFile("testdata/released_migrations.txt")
