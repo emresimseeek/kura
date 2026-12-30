@@ -317,6 +317,8 @@ func ValidateServerURL(raw string) (string, error) {
 
 func normalizeJobInternet(v string) string {
 	switch v {
+	case InternetDocs:
+		return InternetDocs
 	case InternetRead:
 		return InternetRead
 	case InternetOpen:
