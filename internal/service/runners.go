@@ -73,6 +73,10 @@ const (
 )
 
 const (
+	inputKindSelfAssigned = "self_assigned"
+)
+
+const (
 	worksForOwner    = "owner"
 	worksForManagers = "managers"
 	worksForMembers  = "members"
@@ -5003,6 +5007,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		endedAt         int64
 		postMergeJob    *AgentJob
 		failedReport    *SelfError
+		heldFollowUp    *heldIssuesFollowUp
 	)
 	hasPostMergeReport := in.UnpushedCommits != nil && *in.UnpushedCommits > 0 && len(unpushedFiles) > 0
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
@@ -5191,6 +5196,10 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := s.followUpJob(ctx, q, ra, j, now); err != nil {
 				return err
 			}
+			heldFollowUp, err = s.collectHeldIssues(ctx, q, j)
+			if err != nil {
+				return err
+			}
 			if j.IssueID != nil && j.AgentID != nil && j.TalkID == nil {
 				if err := s.tryOwedReview(ctx, q, *j.IssueID, *j.AgentID); err != nil {
 					return err
@@ -5287,6 +5296,10 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 						}
 					}
 				}
+			}
+			heldFollowUp, err = s.collectHeldIssues(ctx, q, j)
+			if err != nil {
+				return err
 			}
 			if err := s.restoreWaitingIfHolding(ctx, q, j); err != nil {
 				return err
@@ -5456,6 +5469,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 	if failedReport != nil {
 		s.recordSelfErrorSafely(ctx, *failedReport)
 	}
+	if heldFollowUp != nil && len(heldFollowUp.issueIDs) > 0 {
+		s.followUpHeldIssues(ctx, *heldFollowUp)
+	}
 	if stopped {
 		return errRunnerStopped
 	}
@@ -5526,6 +5542,226 @@ func (s *Service) followUpOrNoteWaiting(ctx context.Context, q *store.Q, ra Runn
 func (s *Service) followUpJob(ctx context.Context, q *store.Q, ra RunnerActor, ended AgentJob, now int64) error {
 	_, err := s.followUpJobWith(ctx, q, ra, ended, now, false, "")
 	return err
+}
+
+type heldIssuesFollowUp struct {
+	agentID   string
+	projectID string
+	keyID     string
+	issueIDs  []string
+}
+
+func jobWorkedOutside(ctx context.Context, q *store.Q, j AgentJob) (bool, error) {
+	if j.OutsideIssue {
+		return true, nil
+	}
+	if j.IssueID != nil {
+		outside, err := issueFromOutsideSource(ctx, q, *j.IssueID)
+		if err != nil || outside {
+			return outside, err
+		}
+	}
+	var deliveredOutside bool
+	err := q.Get(ctx, &deliveredOutside, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NOT NULL AND outside_job)`, j.ID)
+	return deliveredOutside, err
+}
+
+func (s *Service) collectHeldIssues(ctx context.Context, q *store.Q, j AgentJob) (*heldIssuesFollowUp, error) {
+	if j.AgentID == nil || *j.AgentID == "" || j.KeyID == nil || *j.KeyID == "" {
+		return nil, nil
+	}
+	outside, err := jobWorkedOutside(ctx, q, j)
+	if err != nil || outside {
+		return nil, err
+	}
+	var ids []string
+	if j.IssueID != nil {
+		err = q.Select(ctx, &ids, `SELECT id FROM issues
+			WHERE claimed_key_id = ? AND id <> ? AND project_id = ?
+				AND resolved_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL
+			ORDER BY id`, *j.KeyID, *j.IssueID, j.ProjectID)
+	} else {
+		err = q.Select(ctx, &ids, `SELECT id FROM issues
+			WHERE claimed_key_id = ? AND project_id = ?
+				AND resolved_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL
+			ORDER BY id`, *j.KeyID, j.ProjectID)
+	}
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	return &heldIssuesFollowUp{
+		agentID:   *j.AgentID,
+		projectID: j.ProjectID,
+		keyID:     *j.KeyID,
+		issueIDs:  ids,
+	}, nil
+}
+
+// followUpHeldIssues queues one job for each open issue that an ended job held
+// beside its own via claimed_key_id. Each issue runs in its own transaction after
+// the ending job commits so global lock order (workspaces -> issues -> runners -> agent_jobs)
+// holds even when two jobs mutually held each other's issues.
+func (s *Service) followUpHeldIssues(ctx context.Context, fu heldIssuesFollowUp) {
+	for _, issueID := range fu.issueIDs {
+		if err := s.followUpHeldIssue(ctx, fu, issueID); err != nil {
+			s.Log.Warn("failed to queue job for held issue", "issue", issueID, "agent", fu.agentID, "err", err)
+		}
+	}
+}
+
+func (s *Service) followUpHeldIssue(ctx context.Context, fu heldIssuesFollowUp, issueID string) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		var wsID string
+		if err := q.Get(ctx, &wsID, `SELECT workspace_id FROM projects WHERE id = ?`, fu.projectID); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if err := q.Share(ctx, "workspaces", wsID); err != nil {
+			return err
+		}
+		if err := q.Lock(ctx, "issues", issueID); err != nil {
+			return err
+		}
+		is, err := loadIssue(ctx, q, issueID)
+		if store.NotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if is.ProjectID != fu.projectID || is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil {
+			return nil
+		}
+		if deref(is.ClaimedKeyID) != fu.keyID || is.AssigneeID == nil {
+			return nil
+		}
+		if oneOf(deref(is.AgentState), agentStopped, agentNeedsApproval, agentWaiting) {
+			return nil
+		}
+		same, err := sameAgent(ctx, q, *is.AssigneeID, fu.agentID)
+		if err != nil || !same {
+			return err
+		}
+		var p Project
+		if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, is.ProjectID); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if p.ArchivedAt != nil || !p.AgentsRun {
+			return nil
+		}
+		curSt, err := loadStatus(ctx, q, p.ID, is.StatusID)
+		if err != nil {
+			return err
+		}
+		if curSt.Category == "backlog" || isReviewStatus(curSt) {
+			return nil
+		}
+		if openHolding, err := hasOpenHoldingQuestion(ctx, q, is.ID, false); err != nil || openHolding {
+			return err
+		}
+		if outside, err := fromOutside(ctx, q, is.ID); err != nil || outside {
+			return err
+		}
+		var hasOpenJob bool
+		if err := q.Get(ctx, &hasOpenJob, `SELECT EXISTS (SELECT 1 FROM agent_jobs WHERE issue_id = ? AND state IN ('queued', 'running', 'waiting'))`, is.ID); err != nil || hasOpenJob {
+			return err
+		}
+		setup, err := loadSetup(ctx, q, fu.agentID)
+		if store.NotFound(err) || (err == nil && (!setup.Enabled || setup.RunnerID == nil)) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if paused, err := isPaused(ctx, q, fu.agentID); err != nil || paused {
+			return err
+		}
+		if err := q.Share(ctx, "runners", *setup.RunnerID); err != nil {
+			return err
+		}
+		var ag struct {
+			OwnerID     string `db:"owner_id"`
+			PausedAt    *int64 `db:"agent_paused_at"`
+			DisabledAt  *int64 `db:"disabled_at"`
+			OwnerDisAt  *int64 `db:"owner_disabled_at"`
+			RunnerOwner string `db:"runner_owner"`
+		}
+		err = q.Get(ctx, &ag, `SELECT COALESCE(u.owner_id, '') AS owner_id, u.agent_paused_at, u.disabled_at,
+			o.disabled_at AS owner_disabled_at, r.user_id AS runner_owner
+			FROM users u JOIN users o ON o.id = u.owner_id JOIN runners r ON r.id = ?
+			WHERE u.id = ? AND u.kind = 'agent'`, *setup.RunnerID, fu.agentID)
+		if store.NotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if ag.DisabledAt != nil || ag.OwnerDisAt != nil || ag.PausedAt != nil || ag.OwnerID != ag.RunnerOwner {
+			return nil
+		}
+		if lvl, err := agentProjectLevel(ctx, q, fu.agentID, p.ID); err != nil || lvl < canWrite {
+			return err
+		}
+		// Keep the project's agent_approval rule if approval was turned on while the job ran.
+		if ok, err := approved(ctx, q, fu.agentID, ag.OwnerID, Event{IssueID: &is.ID, ProjectID: &p.ID}); err != nil {
+			return err
+		} else if !ok {
+			return s.askApproval(ctx, q, Actor{UserID: fu.agentID, Kind: "agent", Via: "mcp"}, p, &is)
+		}
+		// No circles: an issue gets such a job once until somebody else changes or writes on it.
+		var lastInpID string
+		err = q.Get(ctx, &lastInpID, `SELECT inp.id FROM agent_job_inputs inp
+			JOIN agent_jobs j ON j.id = inp.job_id
+			WHERE j.issue_id = ? AND j.agent_id = ? AND inp.kind = ?
+			ORDER BY inp.id DESC LIMIT 1`, is.ID, fu.agentID, inputKindSelfAssigned)
+		if err == nil {
+			var changedByOther bool
+			err = q.Get(ctx, &changedByOther, `SELECT
+				EXISTS (SELECT 1 FROM events e
+					WHERE e.issue_id = ? AND e.id > ? AND e.via <> 'system'
+						AND e.actor_id IS NOT NULL AND e.actor_id NOT IN `+oneAgent+`)
+				OR EXISTS (SELECT 1 FROM comments c
+					WHERE c.issue_id = ? AND c.id > ?
+						AND c.author_id IS NOT NULL AND c.author_id NOT IN `+oneAgent+`)`,
+				is.ID, lastInpID, fu.agentID,
+				is.ID, lastInpID, fu.agentID)
+			if err != nil || !changedByOther {
+				return err
+			}
+		} else if !store.NotFound(err) {
+			return err
+		}
+		now := s.clock().UnixMilli()
+		nextID := store.NewID()
+		waitDetail, err := jobWaitReasonFor(ctx, q, nextID, is.ID, is.StatusID, fu.agentID, "assigned", false)
+		if err != nil {
+			return err
+		}
+		if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, started_by, outside_issue, created_at",
+			nextID, fu.agentID, is.ID, p.ID, setup.RunnerID, setup.Program, "assigned", jobQueued, 0, waitDetail, fu.agentID, false, now); err != nil {
+			if store.Conflict(err) {
+				return nil
+			}
+			return err
+		}
+		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, created_at",
+			store.NewID(), nextID, inputKindSelfAssigned, now); err != nil {
+			return err
+		}
+		if err := s.setIssueJobState(ctx, q, is.ID, agentQueued, agentWorking, agentNotStarted, agentQuiet); err != nil {
+			return err
+		}
+		if err := s.publishJob(ctx, q, nextID, is.ID, p.ID, "job.changed", nil); err != nil {
+			return err
+		}
+		if waitDetail == "" {
+			s.wakeRunners(q, deref(setup.RunnerID))
+		}
+		return nil
+	})
 }
 
 type followUpInput struct {
@@ -5670,6 +5906,9 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 			reason = want
 			break
 		}
+	}
+	if reason == inputKindSelfAssigned {
+		reason = "assigned"
 	}
 	nextBranch := ended.Branch
 	if detachedFromMerged {
@@ -7557,6 +7796,8 @@ func inputText(kind, issueKey, body, authorName string) string {
 		return fmt.Sprintf("You were mentioned on %s. Read it with your Kura tools.", issueKey)
 	case "assigned":
 		return fmt.Sprintf("You were assigned to %s. Read it with your Kura tools.", issueKey)
+	case inputKindSelfAssigned:
+		return fmt.Sprintf("You gave yourself %s from an earlier job and it is still open. Read it with your Kura tools.", issueKey)
 	case "resume":
 		return fmt.Sprintf("Resume work on %s. Read it with your Kura tools.", issueKey)
 	case "retry":
