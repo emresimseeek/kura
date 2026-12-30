@@ -620,6 +620,7 @@ it("hides examples for read-only viewers and when automations already exist", as
     after_rules: false,
     max_per_hour: 60,
     runs_as: "user-1",
+    runs_as_time_zone: null,
     created_by: "user-1",
     off_reason: null,
     failures: 0,

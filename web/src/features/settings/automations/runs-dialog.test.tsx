@@ -9,12 +9,13 @@ import {
 } from "@tanstack/react-router";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createQueryClient } from "@/api/query-client";
 import type { Automation, AutomationRun } from "@/api/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ProjectContext, WorkspaceContext } from "@/features/shell/scope";
 import { loadLocale, setLocale } from "@/i18n";
+import { formatDateTime } from "@/lib/format";
 import { makeProjectDetail, makeUser, makeWorkspace } from "@/test/fixtures";
 import { type ApiCall, mockApi } from "@/test/mock-api";
 import { renderWithClient } from "@/test/render";
@@ -22,7 +23,21 @@ import { RunsDialog } from "./runs-dialog";
 
 afterEach(() => {
   setLocale("en");
+  vi.restoreAllMocks();
 });
+
+function mockBrowserZone(zone: string) {
+  const Real = Intl.DateTimeFormat;
+  function FakeDateTimeFormat(
+    locales?: Intl.LocalesArgument,
+    options?: Intl.DateTimeFormatOptions,
+  ) {
+    return new Real(locales, options?.timeZone ? options : { ...options, timeZone: zone });
+  }
+  return vi
+    .spyOn(Intl, "DateTimeFormat")
+    .mockImplementation(FakeDateTimeFormat as unknown as typeof Intl.DateTimeFormat);
+}
 
 const automation: Automation = {
   id: "rule-1",
@@ -35,6 +50,7 @@ const automation: Automation = {
   after_rules: true,
   max_per_hour: 60,
   runs_as: "user-1",
+  runs_as_time_zone: null,
   created_by: "user-1",
   off_reason: null,
   failures: 0,
@@ -62,7 +78,7 @@ function makeRun(id: string, depth: number, overrides: Partial<AutomationRun> = 
   };
 }
 
-function renderRunsDialogWithContext(onClose = () => {}) {
+function renderRunsDialogWithContext(onClose = () => {}, ruleOverride: Automation = automation) {
   const queryClient = createQueryClient();
   queryClient.setDefaultOptions({ queries: { retry: false } });
   const workspace = makeWorkspace();
@@ -88,7 +104,7 @@ function renderRunsDialogWithContext(onClose = () => {}) {
     component: () => (
       <WorkspaceContext value={workspace}>
         <ProjectContext value={project}>
-          <RunsDialog automation={automation} onClose={onClose} />
+          <RunsDialog automation={ruleOverride} onClose={onClose} />
         </ProjectContext>
       </WorkspaceContext>
     ),
@@ -297,4 +313,71 @@ it("filters runs on the server and links failed runs to the automation page", as
     expect(router.state.location.pathname).toBe("/settings/w/acme/p/WEB/automations/rule-1"),
   );
   expect(closed).toBe(true);
+});
+
+it("filters queued runs in English and Turkish and formats starts_at in the automation zone with a separator", async () => {
+  const user = userEvent.setup();
+  const startsAt = Date.UTC(2027, 0, 4, 6, 0); // 09:00 Europe/Istanbul, 06:00 UTC
+  const queuedRun = makeRun("rq", 1, {
+    state: "queued",
+    on: "issue.overdue",
+    more: 3,
+    starts_at: startsAt,
+    created_at: Date.now() - 2 * 60_000,
+    ended_at: null,
+  });
+  const calls = mockApi({
+    "GET /workspaces/workspace-1/people": [],
+    "GET /projects/project-1/automations/rule-1/runs": ({ query }: ApiCall) =>
+      query.state === "queued" || !query.state ? [queuedRun] : [],
+  });
+  mockBrowserZone("UTC");
+  const first = renderRunsDialogWithContext(undefined, {
+    ...automation,
+    runs_as_time_zone: "Europe/Istanbul",
+  });
+
+  const startsText = await screen.findByText("starts Jan 4, 2027, 9:00 AM (Europe/Istanbul)");
+  expect(startsText.parentElement?.textContent).toBe(
+    "starts Jan 4, 2027, 9:00 AM (Europe/Istanbul)·2 minutes ago",
+  );
+  await user.click(screen.getByRole("radio", { name: "Queued" }));
+  await waitFor(() =>
+    expect(calls.some((c) => c.path.endsWith("/runs") && c.query.state === "queued")).toBe(true),
+  );
+  first.unmount();
+
+  // Turkish queued filter and start time.
+  await loadLocale("tr");
+  setLocale("tr");
+  const trCalls = mockApi({
+    "GET /workspaces/workspace-1/people": [],
+    "GET /projects/project-1/automations/rule-1/runs": [queuedRun],
+  });
+  const second = renderRunsDialogWithContext(undefined, {
+    ...automation,
+    runs_as_time_zone: "Europe/Istanbul",
+  });
+  const trStarts = await screen.findByText("4 Oca 2027 09:00 (Europe/Istanbul) başlar");
+  expect(trStarts.parentElement?.textContent).toBe(
+    "4 Oca 2027 09:00 (Europe/Istanbul) başlar·2 dakika önce",
+  );
+  await user.click(screen.getByRole("radio", { name: "Sırada" }));
+  await waitFor(() =>
+    expect(trCalls.some((c) => c.path.endsWith("/runs") && c.query.state === "queued")).toBe(true),
+  );
+  second.unmount();
+
+  // Unknown zone falls back to browser time without throwing or naming the unknown zone.
+  setLocale("en");
+  mockApi({
+    "GET /workspaces/workspace-1/people": [],
+    "GET /projects/project-1/automations/rule-1/runs": [queuedRun],
+  });
+  renderRunsDialogWithContext(undefined, {
+    ...automation,
+    runs_as_time_zone: "Mars/Olympus",
+  });
+  const fallback = formatDateTime(startsAt);
+  expect(await screen.findByText(`starts ${fallback}`)).toBeInTheDocument();
 });
