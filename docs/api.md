@@ -1137,7 +1137,7 @@ and switch on rules, agents too.
 
 ```ts
 Automation = {id, project_id, name, enabled, trigger: AutomationTrigger, condition: {[name]: string}, actions: AutomationAction[], after_rules: boolean, max_per_hour: int,
-  runs_as: id|null, created_by: id|null, off_reason: string|null, failures: int, next_run_at: time|null, last_run_at: time|null, revision, created_at, updated_at}
+  runs_as: id|null, runs_as_time_zone: string|null, created_by: id|null, off_reason: string|null, failures: int, next_run_at: time|null, last_run_at: time|null, revision, created_at, updated_at}
 AutomationTrigger = {on: "issue.created"|"issue.changed"|"issue.resolved"|"issue.reopened"|"comment.created"|"issue.overdue"|"pull.merged"|"pull.failed"|"release.released"|"schedule",
   field?: string, from?: string[], to?: string[],   // issue.changed only
   by?: "people"|"agents",   // issue.created, changed, resolved, reopened and comment.created only
@@ -1174,6 +1174,8 @@ AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, ke
   another trigger ends the runs that wait.
 - **Texts.** `{{key}}`, `{{date}}`, and in the title of a new issue `{{title}}`.
 - **Rights.** A rule acts for `runs_as`: the last one who changed what it does or switched it on.
+  `runs_as_time_zone` gives only the IANA time zone it runs in (for an agent, its owner's), or
+  `null` without `runs_as`.
   What they may do is asked at each run. A rule cannot delete, merge, release or change
   settings, and what the project asks for before an issue is done holds as for an API key.
   When they lose access, their account is disabled or the API key of the change is

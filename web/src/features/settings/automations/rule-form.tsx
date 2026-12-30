@@ -94,7 +94,13 @@ import { useProject, useWorkspace } from "@/features/shell";
 import { t, translateDetail } from "@/i18n";
 import { useUnsaved } from "@/lib/drafts";
 import { errorMessage, markErrorShown } from "@/lib/errors";
-import { formatDateTime, formatDay, formatNumber, formatRelative } from "@/lib/format";
+import {
+  formatDateTime,
+  formatDateTimeInZone,
+  formatDay,
+  formatNumber,
+  formatRelative,
+} from "@/lib/format";
 import { isProgramAgent, personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import { CheckRow, SelectField, SwitchRow } from "../components/form";
@@ -2303,16 +2309,16 @@ export function AutomationRulePage({
 
   const actor = rule?.runs_as ? findUser(rule.runs_as) : undefined;
   const actorIsAccount = !rule || rule.runs_as === account.id || willTakeOver;
-  const scheduleTimeHint = actorIsAccount
-    ? account.time_zone
+  const actorForHint = actorIsAccount ? account : actor;
+  const actorTimeZone = actorIsAccount ? account.time_zone : rule?.runs_as_time_zone;
+  const scheduleTimeHint = actorForHint
+    ? actorTimeZone
       ? t("settings.automations.timeHintZone", {
-          name: personName(account),
-          zone: account.time_zone,
+          name: personName(actorForHint),
+          zone: actorTimeZone,
         })
-      : t("settings.automations.timeHintPerson", { name: personName(account) })
-    : actor
-      ? t("settings.automations.timeHintPerson", { name: personName(actor) })
-      : t("settings.automations.timeHint");
+      : t("settings.automations.timeHintPerson", { name: personName(actorForHint) })
+    : t("settings.automations.timeHint");
   const actorText = rule
     ? rule.runs_as
       ? t("settings.automations.actsFor", {
@@ -2324,7 +2330,9 @@ export function AutomationRulePage({
     ? rule.last_run_at
       ? t("settings.automations.lastRun", { when: formatRelative(rule.last_run_at) })
       : rule.next_run_at
-        ? t("settings.automations.nextRun", { when: formatDateTime(rule.next_run_at) })
+        ? t("settings.automations.nextRun", {
+            when: formatDateTimeInZone(rule.next_run_at, rule.runs_as_time_zone),
+          })
         : t("settings.automations.neverRun")
     : null;
 
@@ -2576,7 +2584,7 @@ export function AutomationRulePage({
                         rule.last_run_at
                           ? formatDateTime(rule.last_run_at)
                           : rule.next_run_at
-                            ? formatDateTime(rule.next_run_at)
+                            ? formatDateTimeInZone(rule.next_run_at, rule.runs_as_time_zone)
                             : undefined
                       }
                     >
