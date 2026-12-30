@@ -2395,3 +2395,57 @@ func TestLeadWatchNewCausesDoNotBlockReviewRoundsOrNeedsYou(t *testing.T) {
 		}
 	})
 }
+
+func TestSweepLeadStuckPast200Rows(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		lead := e.runnerAgent(e.owner, "SweepLead")
+		coder := e.runnerAgent(e.owner, "SweepCoder")
+		doneStatus := e.p.status("Done")
+		waiting := e.issue("Still waiting at CI limit", IssueInput{AssigneeID: &coder.UserID})
+		e.sql(`UPDATE issues SET agent_state = ? WHERE id = ?`, agentWaiting, waiting.ID)
+		resolved := e.issue("Already resolved", IssueInput{AssigneeID: &coder.UserID})
+		must(e.UpdateIssue(ctx, e.owner, resolved.ID, IssueInput{StatusID: &doneStatus}))(t)
+
+		now := e.clock()
+		nowMs := now.UnixMilli()
+		baseMs := now.Add(-10 * time.Minute).UnixMilli()
+
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			for i := 1; i <= maxLeadSweepBatch; i++ {
+				if err := q.Exec(ctx, `INSERT INTO lead_stuck_events (id, project_id, issue_id, leader_agent_id, stuck_agent_id, cause, cause_key, detail, woken_at, escalated_at, created_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, NULL, ?)`,
+					fmt.Sprintf("ev-open-%03d", i), e.p.ID, waiting.ID, lead.UserID, coder.UserID, stuckCauseCILimit, fmt.Sprintf("ci:%d", i), nowMs, baseMs); err != nil {
+					return err
+				}
+				if err := q.Exec(ctx, `INSERT INTO lead_stuck_events (id, project_id, issue_id, leader_agent_id, stuck_agent_id, cause, cause_key, detail, woken_at, escalated_at, created_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`,
+					fmt.Sprintf("ev-esc-%03d", i), e.p.ID, waiting.ID, lead.UserID, coder.UserID, stuckCauseCILimit, fmt.Sprintf("ci-esc:%d", i), baseMs, baseMs, baseMs); err != nil {
+					return err
+				}
+			}
+			// Both trailing events share created_at with row 200 to cover keyset tie-breaking.
+			if err := q.Exec(ctx, `INSERT INTO lead_stuck_events (id, project_id, issue_id, leader_agent_id, stuck_agent_id, cause, cause_key, detail, woken_at, escalated_at, created_at)
+				VALUES ('ev-open-201', ?, ?, ?, ?, ?, 'ci:201', 'resolved', ?, NULL, ?)`,
+				e.p.ID, resolved.ID, lead.UserID, coder.UserID, stuckCauseCILimit, nowMs, baseMs); err != nil {
+				return err
+			}
+			return q.Exec(ctx, `INSERT INTO lead_stuck_events (id, project_id, issue_id, leader_agent_id, stuck_agent_id, cause, cause_key, detail, woken_at, escalated_at, created_at)
+				VALUES ('ev-esc-201', ?, ?, ?, ?, ?, 'ci-esc:201', 'resolved', ?, ?, ?)`,
+				e.p.ID, resolved.ID, lead.UserID, coder.UserID, stuckCauseCILimit, baseMs, baseMs, baseMs)
+		}))
+
+		e.ok(e.sweepLeadStuck(ctx, now))
+
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND resolved_at IS NULL`, waiting.ID); n != 2*maxLeadSweepBatch {
+			t.Fatalf("expected all %d active stuck events to stay unresolved, got %d", 2*maxLeadSweepBatch, n)
+		}
+		for _, id := range []string{"ev-open-201", "ev-esc-201"} {
+			var resolvedAt *int64
+			e.ok(e.DB.Q().Get(ctx, &resolvedAt, `SELECT resolved_at FROM lead_stuck_events WHERE id = ?`, id))
+			if resolvedAt == nil || *resolvedAt != nowMs {
+				t.Fatalf("expected %s to be resolved at %d, got %v", id, nowMs, resolvedAt)
+			}
+		}
+	})
+}
