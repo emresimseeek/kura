@@ -1702,6 +1702,9 @@ export interface HistoryEvent {
   created_at: number;
   /** Name of the automation that made the change; actor_id is whose rights it used. */
   automation?: string;
+  /** Current key of the linked issue in old_value or new_value, when readable and not trashed. */
+  old_key?: string;
+  new_key?: string;
 }
 
 // Planning

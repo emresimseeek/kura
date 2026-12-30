@@ -596,6 +596,7 @@ export const issues: Translation<typeof english> = {
     "{actor} release'leri değiştirdi. Eklenen: {added}. Çıkarılan: {removed}",
   "history.linked": "{actor} issue bağladı: {key}",
   "history.unlinked": "{actor} bağlantıyı kaldırdı: {key}",
+  "history.unlinkedKind": "{actor} “{kind}” bağlantısını kaldırdı: {key}",
   "history.urlAdded": "{actor} bağlantı ekledi: {url}",
   "history.urlChanged": "{actor} bağlantıyı değiştirdi: {url}",
   "history.urlRemoved": "{actor} bağlantıyı kaldırdı: {url}",

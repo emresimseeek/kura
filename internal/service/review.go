@@ -1365,6 +1365,9 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 			if err := clearActiveMergeHoldsForIssue(ctx, q, is.ID, now); err != nil {
 				return err
 			}
+			if err := s.askGitRepoIfBeforeMerge(ctx, q, is.ID); err != nil {
+				return err
+			}
 			if rounds >= p.AgentsReviewRounds {
 				if err := s.waitForReviewPerson(ctx, q, p, is, authorMain, reviewLimitMessage(rounds, p.AgentsReviewRounds)); err != nil {
 					return err

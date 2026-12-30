@@ -1636,6 +1636,7 @@ type agentPullCandidate struct {
 	Head          string `db:"head"`
 	Branch        string `db:"branch"`
 	Base          string `db:"base"`
+	PRCreatedAt   int64  `db:"pr_created_at"`
 	IssueID       string `db:"issue_id"`
 	ProjectID     string `db:"project_id"`
 	AgentID       string `db:"agent_id"`
@@ -1960,6 +1961,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 	}
 	var candidates []agentPullCandidate
 	if err := s.DB.Q().Select(ctx, &candidates, `SELECT gc.id AS change_id, gc.number, gc.head, gc.branch, gc.base,
+		gc.created_at AS pr_created_at,
 		last_push.issue_id, i.project_id, last_push.agent_id, p.agents_follow,
 		last_push.head_sha AS last_agent_head
 		FROM git_changes gc
@@ -1996,6 +1998,23 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 	}
 	defaultHead, defaultFailed, defaultOK := s.defaultBranchChecks(ctx, v, v.repo.branch())
 
+	type mergeEvalItem struct {
+		c              agentPullCandidate
+		p              Project
+		is             Issue
+		pr             github.PullDetail
+		hasAnyChecks   bool
+		isGreen        bool
+		checksKnown    bool
+		noChecksEx     bool
+		okValidForHead string
+		approvedAt     int64
+		approvedID     string
+		hasApproval    bool
+	}
+	liveStates := make(map[int64]beforeMergeLiveState, len(candidates))
+	var mergeEval []mergeEvalItem
+
 	for _, c := range candidates {
 		pr, err := v.client.Pull(ctx, v.repo.Name, c.Number)
 		if github.KindOf(err) == github.Gone {
@@ -2008,7 +2027,17 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			s.Log.Warn("reading pull request for CI check failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 			continue
 		}
-		if pr.Fork || !oneOf(pr.State, github.Open, github.Draft) || pr.Head != c.Head {
+		if pr.Fork || !oneOf(pr.State, github.Open, github.Draft) {
+			liveStates[c.Number] = beforeMergeLiveState{
+				head:  pr.Head,
+				base:  pr.Base,
+				state: pr.State,
+				draft: pr.Draft,
+				fork:  pr.Fork,
+			}
+			continue
+		}
+		if pr.Head != c.Head {
 			continue
 		}
 		outsideCleanMerge := false
@@ -2166,6 +2195,15 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			s.Log.Warn("reading workflow runs for canceled check suite failed", "repo", v.repo.Name, "pr", c.Number, "err", runsErr)
 			suitesOK = false
 		}
+		liveStates[c.Number] = beforeMergeLiveState{
+			head:        pr.Head,
+			base:        pr.Base,
+			state:       pr.State,
+			draft:       pr.Draft,
+			fork:        pr.Fork,
+			hasConflict: hasConflict,
+			redCheck:    anyFailed,
+		}
 		slices.Sort(suppressedDefault)
 		defaultRedOnly := len(suppressedDefault) > 0 && len(failedSuites) == 0 && !anyPending && !hasConflict
 		behind := false
@@ -2219,6 +2257,11 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			}
 			if !pushed && !outsideCleanMerge && !worktreePushed {
 				return nil
+			}
+			if deref(liveChange.BuildState) == "failed" {
+				ls := liveStates[c.Number]
+				ls.redCheck = true
+				liveStates[c.Number] = ls
 			}
 			isGreen := suitesOK && hasAnyChecks && deref(liveChange.BuildState) == "passed" && !anyFailed && !anyPending && !anyInconclusive && !hasConflict
 
@@ -2380,6 +2423,10 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 			if promErr != nil {
 				s.Log.Warn("promoting draft pull request failed", "repo", v.repo.Name, "pr", c.Number, "err", promErr)
 			}
+			ls := liveStates[c.Number]
+			ls.state = pr.State
+			ls.draft = pr.Draft
+			liveStates[c.Number] = ls
 		}
 		okValidForHead := ""
 		okCheckBlocked := false
@@ -2451,11 +2498,92 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		if okCheckBlocked {
 			continue
 		}
-		if err := s.tryAutoMergePull(ctx, v, mergeProj, mergeIssue, pr, defaultHead, c.AgentID, hasAnyChecks, mergeGreen, suitesOK, noChecksEx, okValidForHead); err != nil {
-			s.Log.Warn("auto-merging pull request failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+		if mergeGreen && okReviewHead != "" {
+			ls := liveStates[c.Number]
+			ls.okChecked = true
+			ls.approved = okValidForHead == okReviewHead
+			liveStates[c.Number] = ls
 		}
-		if err := s.tryTopAgentMergeWake(ctx, v, mergeProj, mergeIssue, pr, defaultHead, hasAnyChecks, mergeGreen, suitesOK, okValidForHead); err != nil {
-			s.Log.Warn("waking top agent to merge pull request failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
+		mergeEval = append(mergeEval, mergeEvalItem{
+			c:              c,
+			p:              mergeProj,
+			is:             mergeIssue,
+			pr:             pr,
+			hasAnyChecks:   hasAnyChecks,
+			isGreen:        mergeGreen,
+			checksKnown:    suitesOK,
+			noChecksEx:     noChecksEx,
+			okValidForHead: okValidForHead,
+		})
+	}
+	if len(mergeEval) > 1 {
+		issueIDs := make([]string, len(mergeEval))
+		for i := range mergeEval {
+			issueIDs[i] = mergeEval[i].is.ID
+		}
+		type revRow struct {
+			ID        string `db:"id"`
+			IssueID   string `db:"issue_id"`
+			Verdict   string `db:"verdict"`
+			CreatedAt int64  `db:"created_at"`
+		}
+		var revs []revRow
+		if err := s.DB.Q().SelectIn(ctx, &revs, `SELECT ir.id, ir.issue_id, ir.verdict, ir.created_at
+			FROM issue_reviews ir
+			WHERE ir.issue_id IN (?) AND ir.id = (
+				SELECT MAX(ir2.id) FROM issue_reviews ir2 WHERE ir2.issue_id = ir.issue_id
+			)`, issueIDs); err != nil {
+			return err
+		}
+		byIssue := make(map[string]revRow, len(revs))
+		for _, r := range revs {
+			byIssue[r.IssueID] = r
+		}
+		for i := range mergeEval {
+			if r, ok := byIssue[mergeEval[i].is.ID]; ok && r.Verdict == "ok" {
+				mergeEval[i].approvedAt = r.CreatedAt
+				mergeEval[i].approvedID = r.ID
+				mergeEval[i].hasApproval = true
+			}
+		}
+		slices.SortFunc(mergeEval, func(a, b mergeEvalItem) int {
+			aAt, bAt := a.c.PRCreatedAt, b.c.PRCreatedAt
+			if a.hasApproval {
+				aAt = a.approvedAt
+			}
+			if b.hasApproval {
+				bAt = b.approvedAt
+			}
+			if aAt != bAt {
+				if aAt < bAt {
+					return -1
+				}
+				return 1
+			}
+			if a.hasApproval != b.hasApproval {
+				if a.hasApproval {
+					return -1
+				}
+				return 1
+			}
+			if a.approvedID != b.approvedID {
+				return strings.Compare(a.approvedID, b.approvedID)
+			}
+			if a.pr.Number < b.pr.Number {
+				return -1
+			}
+			if a.pr.Number > b.pr.Number {
+				return 1
+			}
+			return 0
+		})
+	}
+	for _, item := range mergeEval {
+		if err := s.tryAutoMergePull(ctx, v, item.p, item.is, item.pr, defaultHead, item.c.AgentID, item.hasAnyChecks, item.isGreen, item.checksKnown, item.noChecksEx, item.okValidForHead, liveStates); err != nil {
+			s.Log.Warn("auto-merging pull request failed", "repo", v.repo.Name, "pr", item.c.Number, "err", err)
+		}
+		if err := s.tryTopAgentMergeWake(ctx, v, item.p, item.is, item.pr, defaultHead, item.hasAnyChecks, item.isGreen, item.checksKnown, item.okValidForHead, liveStates); err != nil {
+			s.Log.Warn("waking top agent to merge pull request failed", "repo", v.repo.Name, "pr", item.c.Number, "err", err)
 		}
 	}
 	return nil
