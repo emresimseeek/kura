@@ -591,6 +591,168 @@ func TestReaderAuxiliaryLockOrder(t *testing.T) {
 	})
 }
 
+// ReviewIssue with verdict "changes" takes runners before updating git_repos, matching
+// RunnerGitActionResult (issues -> runners -> git_repos), so concurrent verdicts and git
+// results on two issues with the same runner and repository cannot deadlock.
+func TestReviewChangesAndGitResultLockOrder(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.Postgres {
+			t.Skip("SQLite has one writer at a time")
+		}
+		ctx := t.Context()
+		f := setupBeforeMergeLine(t, e, mergeAuto)
+		var p Project
+		var gr gitRepo
+		e.ok(e.DB.Q().Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, e.p.ID))
+		e.ok(e.DB.Q().Get(ctx, &gr, `SELECT * FROM git_repos WHERE id = ?`, f.repoID))
+
+		queueSent := func(isID string, prNum int64, branch, head, targetSHA string) string {
+			t.Helper()
+			isRow := e.load(isID).Issue
+			var actID string
+			e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+				id, queued, why, err := e.queueFollowActionWithID(ctx, q, p, isRow, gr, prNum, branch, "main", head, targetSHA, f.worker.AgentID, "before_merge", true)
+				if err != nil {
+					return err
+				}
+				if !queued {
+					return errors.New("expected follow action queued: " + why)
+				}
+				actID = id
+				return nil
+			}))
+			return actID
+		}
+		waitTwo := func(results ...<-chan error) error {
+			for {
+				var n int
+				if err := e.DB.Q().Get(ctx, &n, `SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`); err != nil || n >= 2 {
+					return err
+				}
+				for _, ch := range results {
+					select {
+					case err := <-ch:
+						return errors.Join(errors.New("returned before both waited"), err)
+					default:
+					}
+				}
+			}
+		}
+
+		is1, pr1, br1, h1 := f.openPR("LockPR1")
+		is2, pr2, br2, h2 := f.openPR("LockPR2")
+		f.approve(is1.ID)
+		f.approve(is2.ID)
+		main2 := f.moveMain("lock_main2")
+		_ = queueSent(is1.ID, pr1, br1, h1, main2)
+		act2ID := queueSent(is2.ID, pr2, br2, h2, main2)
+		e.sql(`UPDATE runner_git_actions SET state = 'sent' WHERE id = ?`, act2ID)
+
+		// 1. ReviewIssue("changes") waits on runners without holding git_repos.
+		e.sql(`UPDATE git_repos SET asked_at = NULL WHERE id = ?`, f.repoID)
+		res1 := make(chan error, 1)
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			if err := q.Lock(ctx, "runners", f.ra.RunnerID); err != nil {
+				return err
+			}
+			go func() {
+				_, err := e.ReviewIssue(ctx, e.owner, is1.ID, ReviewInput{
+					Verdict: "changes", Findings: []ReviewFinding{{Where: "a.go:1", Problem: "fix"}},
+				})
+				res1 <- err
+			}()
+			if err := e.someoneWaits(ctx, res1); err != nil {
+				return err
+			}
+			return q.Exec(ctx, `SELECT 1 FROM git_repos WHERE id = ? FOR UPDATE NOWAIT`, f.repoID)
+		}))
+		if err := <-res1; err != nil {
+			t.Fatalf("ReviewIssue(changes): %v", err)
+		}
+		if asked := e.count(`SELECT COUNT(*) FROM git_repos WHERE id = ? AND asked_at IS NOT NULL`, f.repoID); asked != 1 {
+			t.Fatalf("expected git_repos.asked_at set after ReviewIssue(changes), got %d", asked)
+		}
+		if jobs := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ? AND state = 'queued'`, is1.ID, jobReasonReviewChanges); jobs != 1 {
+			t.Fatalf("expected review_changes job queued for is1, got %d", jobs)
+		}
+
+		// 2. RunnerGitActionResult("merged") waits on runners without holding git_repos.
+		m2 := f.repo.MergeBranch(br2, "main", "worker", "Merge lock_main2")
+		f.repo.SetPullHead(pr2, m2)
+		e.sql(`UPDATE git_repos SET asked_at = NULL WHERE id = ?`, f.repoID)
+		res2 := make(chan error, 1)
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			if err := q.Lock(ctx, "runners", f.ra.RunnerID); err != nil {
+				return err
+			}
+			go func() {
+				res2 <- e.RunnerGitActionResult(ctx, f.ra, act2ID, RunnerGitActionResultInput{
+					Status: "merged", HeadOID: m2, TargetOID: main2,
+				})
+			}()
+			if err := e.someoneWaits(ctx, res2); err != nil {
+				return err
+			}
+			return q.Exec(ctx, `SELECT 1 FROM git_repos WHERE id = ? FOR UPDATE NOWAIT`, f.repoID)
+		}))
+		if err := <-res2; err != nil {
+			t.Fatalf("RunnerGitActionResult(merged): %v", err)
+		}
+		if asked := e.count(`SELECT COUNT(*) FROM git_repos WHERE id = ? AND asked_at IS NOT NULL`, f.repoID); asked != 1 {
+			t.Fatalf("expected git_repos.asked_at set after RunnerGitActionResult, got %d", asked)
+		}
+
+		// 3. Concurrent ReviewIssue("changes") and RunnerGitActionResult("merged") on two issues
+		// with the same runner and repository serialize on runners before git_repos without deadlocking.
+		is3, pr3, br3, h3 := f.openPR("LockPR3")
+		is4, pr4, br4, h4 := f.openPR("LockPR4")
+		f.approve(is3.ID)
+		f.approve(is4.ID)
+		main3 := f.moveMain("lock_main3")
+		_ = queueSent(is3.ID, pr3, br3, h3, main3)
+		act4ID := queueSent(is4.ID, pr4, br4, h4, main3)
+		e.sql(`UPDATE runner_git_actions SET state = 'sent' WHERE id = ?`, act4ID)
+		m4 := f.repo.MergeBranch(br4, "main", "worker", "Merge lock_main3")
+		f.repo.SetPullHead(pr4, m4)
+
+		res3, res4 := make(chan error, 1), make(chan error, 1)
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			if err := q.Lock(ctx, "git_repos", f.repoID); err != nil {
+				return err
+			}
+			go func() {
+				_, err := e.ReviewIssue(ctx, e.owner, is3.ID, ReviewInput{
+					Verdict: "changes", Findings: []ReviewFinding{{Where: "b.go:2", Problem: "fix"}},
+				})
+				res3 <- err
+			}()
+			if err := e.someoneWaits(ctx, res3); err != nil {
+				return err
+			}
+			go func() {
+				res4 <- e.RunnerGitActionResult(ctx, f.ra, act4ID, RunnerGitActionResultInput{
+					Status: "merged", HeadOID: m4, TargetOID: main3,
+				})
+			}()
+			return waitTwo(res3, res4)
+		}))
+		if err := <-res3; err != nil {
+			t.Fatalf("concurrent ReviewIssue(changes): %v", err)
+		}
+		if err := <-res4; err != nil {
+			t.Fatalf("concurrent RunnerGitActionResult(merged): %v", err)
+		}
+		if jobs := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ? AND state = 'queued'`, is3.ID, jobReasonReviewChanges); jobs != 1 {
+			t.Fatalf("expected review_changes job queued for is3, got %d", jobs)
+		}
+		var pr4Head string
+		e.ok(e.DB.Q().Get(ctx, &pr4Head, `SELECT head FROM git_changes WHERE repo_id = ? AND number = ?`, f.repoID, pr4))
+		if pr4Head != m4 {
+			t.Fatalf("pr4 head = %q, want %q", pr4Head, m4)
+		}
+	})
+}
+
 // someoneWaits returns when another transaction waits for a lock in the database of
 // this test. It fails when the one that gives result ends without having waited.
 func (e *env) someoneWaits(ctx context.Context, result <-chan error) error {
