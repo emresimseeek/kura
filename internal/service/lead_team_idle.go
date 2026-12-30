@@ -50,6 +50,11 @@ type teamIdleStateRow struct {
 	UpdatedAt      int64   `db:"updated_at"`
 }
 
+const teamIdleStateSelect = `SELECT project_id, team_of, leader_agent_id, episode_at, woken_at, last_woken_at,
+	last_blocker_id, last_blocker_key, job_id, input_id, escalated_at, summary,
+	hold_reason, hold_until, hold_by, hold_at, updated_at
+	FROM lead_team_idle_state `
+
 type teamIdleBlocker struct {
 	ID         string
 	Key        string
@@ -190,7 +195,7 @@ func (s *Service) applyTeamIdleHold(ctx context.Context, q *store.Q, a Actor, pr
 	}
 	for _, tgt := range targets {
 		var cur teamIdleStateRow
-		err := q.Get(ctx, &cur, `SELECT * FROM lead_team_idle_state WHERE project_id = ? AND team_of = ?`, projectID, tgt.teamOf)
+		err := q.Get(ctx, &cur, teamIdleStateSelect+`WHERE project_id = ? AND team_of = ?`, projectID, tgt.teamOf)
 		if err != nil && !store.NotFound(err) {
 			return "", "", false, err
 		}
@@ -478,7 +483,7 @@ func (s *Service) checkTeamIdle(ctx context.Context, projectID, teamOf, leaderAg
 			return err
 		}
 		var cur teamIdleStateRow
-		err = tx.Get(ctx, &cur, `SELECT * FROM lead_team_idle_state WHERE project_id = ? AND team_of = ?`, projectID, teamOf)
+		err = tx.Get(ctx, &cur, teamIdleStateSelect+`WHERE project_id = ? AND team_of = ?`, projectID, teamOf)
 		hasCur := err == nil
 		if err != nil && !store.NotFound(err) {
 			return err
