@@ -903,12 +903,12 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 				act.IssueID, act.RepoID, act.PRNumber, headOID, act.AgentID, now); err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_pulls SET head_sha = ?, head_seen_at = ?, default_red_checks = '', default_red_head = '', default_red_base = ''
-				WHERE repo_id = ? AND pr_number = ?`, headOID, now, act.RepoID, act.PRNumber); err != nil {
-				return err
-			}
 			if err := q.Exec(ctx, `UPDATE git_changes SET head = ?, changed_at = CASE WHEN changed_at < ? THEN ? ELSE changed_at END
 				WHERE repo_id = ? AND number = ?`, headOID, now, now, act.RepoID, act.PRNumber); err != nil {
+				return err
+			}
+			if err := q.Exec(ctx, `UPDATE agent_pulls SET head_sha = ?, head_seen_at = ?, default_red_checks = '', default_red_head = '', default_red_base = ''
+				WHERE repo_id = ? AND pr_number = ?`, headOID, now, act.RepoID, act.PRNumber); err != nil {
 				return err
 			}
 			if err := q.Exec(ctx, `UPDATE runner_git_actions SET state = 'canceled', detail = 'covered by merge', updated_at = ?

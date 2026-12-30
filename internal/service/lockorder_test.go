@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/github/githubtest"
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -149,6 +152,251 @@ func TestMessageWaitsForTheIssue(t *testing.T) {
 		}
 		if err := <-result; err != nil || !r.row(n).Look {
 			t.Errorf("the message: %v", err)
+		}
+	})
+}
+
+// The reader waits for the issue without holding git_changes, so another writer that
+// locked the issue first can update the same pull request row without deadlocking.
+func TestReaderWaitsForTheIssue(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.Postgres {
+			t.Skip("SQLite has one writer at a time")
+		}
+		ctx := t.Context()
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+		is := e.issue("One", IssueInput{})
+
+		n := repo.Open(githubtest.Pull{Title: is.Key + " Lists", Branch: "lists"})
+		r.look()
+		changeID := r.change(is.Key + " Lists")
+		fake.Pass(time.Minute)
+		repo.Merge(n, "squash")
+		r.meanwhile(func(q *store.Q) error {
+			if err := q.Share(ctx, "workspaces", e.ws.ID); err != nil {
+				return err
+			}
+			return q.Lock(ctx, "issues", is.ID)
+		}, func(q *store.Q) error {
+			return q.Exec(ctx, `UPDATE git_changes SET head = ? WHERE id = ?`, strings.Repeat("b", 40), changeID)
+		})
+		var state string
+		r.ok(r.DB.Q().Get(ctx, &state, `SELECT state FROM git_changes WHERE id = ?`, changeID))
+		if state != github.Merged {
+			t.Fatalf("merged pull request state is %q, want %q", state, github.Merged)
+		}
+
+		// A newer row written while the reader waits for the issue is not overwritten.
+		n2 := repo.Open(githubtest.Pull{Title: is.Key + " More", Branch: "more"})
+		r.look()
+		changeID2 := r.change(is.Key + " More")
+		fake.Pass(time.Minute)
+		repo.EditPull(n2, is.Key+" From GitHub", "", false)
+		newerAt := fake.Now().Add(time.Minute).UnixMilli()
+		r.meanwhile(func(q *store.Q) error {
+			if err := q.Share(ctx, "workspaces", e.ws.ID); err != nil {
+				return err
+			}
+			return q.Lock(ctx, "issues", is.ID)
+		}, func(q *store.Q) error {
+			return q.Exec(ctx, `UPDATE git_changes SET title = ?, changed_at = ? WHERE id = ?`, "Newer title", newerAt, changeID2)
+		})
+		var title string
+		r.ok(r.DB.Q().Get(ctx, &title, `SELECT title FROM git_changes WHERE id = ?`, changeID2))
+		if title != "Newer title" {
+			t.Fatalf("newer title was overwritten: got %q, want %q", title, "Newer title")
+		}
+	})
+}
+
+// Draft promotion, follow merge results, and pull request merges all update git_changes
+// before agent_pulls so concurrent writers never wait in a circle on those two tables.
+func TestAgentPullWaitsForGitChanges(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.Postgres {
+			t.Skip("SQLite has one writer at a time")
+		}
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsRights: ptr(rightsFull),
+			AgentsMerge:  ptr(mergeAuto),
+			AgentsFollow: ptr(followNeeded),
+		}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		repo.SetMergeMethods(false, true, true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+		r := &reading{env: e, fake: fake, app: app, repo: repo, id: repoID}
+
+		waitOnChange := func(label string, prNum int64, run func() error, during func(q *store.Q) error) {
+			t.Helper()
+			result := make(chan error, 1)
+			r.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+				if err := q.Exec(ctx, `SELECT 1 FROM git_changes WHERE repo_id = ? AND number = ? FOR NO KEY UPDATE`, repoID, prNum); err != nil {
+					return err
+				}
+				go func() { result <- run() }()
+				if err := e.someoneWaits(ctx, result); err != nil {
+					return err
+				}
+				return during(q)
+			}))
+			if err := <-result; err != nil {
+				t.Fatalf("%s: %v", label, err)
+			}
+		}
+		touchAgentPull := func(prNum int64) func(q *store.Q) error {
+			return func(q *store.Q) error {
+				return q.Exec(ctx, `UPDATE agent_pulls SET merge_claimed_head = '' WHERE repo_id = ? AND pr_number = ?`, repoID, prNum)
+			}
+		}
+
+		// 1. promoteDraftIfReady updates git_changes before agent_pulls.
+		is1 := e.issue("Draft PR", IssueInput{AssigneeID: &f.bot.UserID})
+		rj1 := f.handoffOne("inst-1")
+		repo.Branch(rj1.Repo.Branch, "main")
+		head1 := repo.Commit(rj1.Repo.Branch, "bot", "Draft change")
+		pr1 := must(e.RunnerPullRequest(ctx, f.ra, rj1.ID, RunnerPullRequestInput{
+			Attempt: rj1.Attempt, Branch: rj1.Repo.Branch, Head: head1, Title: is1.Key + " Draft PR", Body: "",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rj1.ID, RunnerEndInput{Attempt: rj1.Attempt, Outcome: "done"}))
+		r.look()
+		fake.Pass(noChecksGrace + time.Second)
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		waitOnChange("promoteDraftIfReady", pr1.Number, func() error {
+			return e.ReadGitRepos(ctx)
+		}, func(q *store.Q) error {
+			if repo.IsPullDraft(pr1.Number) {
+				return errors.New("reader did not wait inside promoteDraftIfReady after marking PR ready")
+			}
+			return touchAgentPull(pr1.Number)(q)
+		})
+		if n := e.count(`SELECT COUNT(*) FROM git_repos WHERE failures > 0`); n != 0 {
+			t.Fatal("the round failed")
+		}
+		var state1, readyHead string
+		e.ok(e.DB.Q().Get(ctx, &state1, `SELECT state FROM git_changes WHERE repo_id = ? AND number = ?`, repoID, pr1.Number))
+		e.ok(e.DB.Q().Get(ctx, &readyHead, `SELECT ready_tried_head FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, pr1.Number))
+		if state1 != github.Open || readyHead != head1 {
+			t.Fatalf("after promote: state=%q ready_tried_head=%q, want open and %q", state1, readyHead, head1)
+		}
+
+		// 2. RunnerGitActionResult updates git_changes before agent_pulls.
+		main2 := repo.Commit("main", "alice", "Move main")
+		suite1 := repo.AddCheckSuite(head1, "completed", "failure")
+		repo.AddCheckRun(suite1, "unit", "completed", "failure", "https://github.com/check/1")
+		r.look()
+		fake.Pass(followDebounce + time.Second)
+		polled := f.poll("inst-1", nil, 1)
+		if len(polled.GitActions) != 1 {
+			t.Fatalf("expected 1 queued follow action, got %+v", polled.GitActions)
+		}
+		act := polled.GitActions[0]
+		mergedHead := repo.Commit(rj1.Repo.Branch, "bot", "Merge main")
+		repo.SetPullHead(pr1.Number, mergedHead)
+		waitOnChange("RunnerGitActionResult", pr1.Number, func() error {
+			return e.RunnerGitActionResult(ctx, f.ra, act.ID, RunnerGitActionResultInput{
+				Status: "merged", HeadOID: mergedHead, TargetOID: main2,
+			})
+		}, touchAgentPull(pr1.Number))
+		var gcHead, apHead string
+		e.ok(e.DB.Q().Get(ctx, &gcHead, `SELECT head FROM git_changes WHERE repo_id = ? AND number = ?`, repoID, pr1.Number))
+		e.ok(e.DB.Q().Get(ctx, &apHead, `SELECT head_sha FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, pr1.Number))
+		if gcHead != mergedHead || apHead != mergedHead {
+			t.Fatalf("after follow merge: git_changes.head=%q agent_pulls.head_sha=%q, want %q", gcHead, apHead, mergedHead)
+		}
+
+		// 3. claimAndMergePull updates git_changes before agent_pulls.
+		is2 := e.issue("Merge PR", IssueInput{AssigneeID: &f.bot.UserID})
+		rj2 := f.handoffOne("inst-1")
+		repo.Branch(rj2.Repo.Branch, "main")
+		head2 := repo.Commit(rj2.Repo.Branch, "bot", "Merge change")
+		pr2 := must(e.RunnerPullRequest(ctx, f.ra, rj2.ID, RunnerPullRequestInput{
+			Attempt: rj2.Attempt, Branch: rj2.Repo.Branch, Head: head2, Title: is2.Key + " Merge PR", Body: "",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
+		var p Project
+		var gr gitRepo
+		e.ok(e.DB.Q().Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, e.p.ID))
+		is2Row, err := loadIssue(ctx, e.DB.Q(), is2.ID)
+		e.ok(err)
+		e.ok(e.DB.Q().Get(ctx, &gr, `SELECT * FROM git_repos WHERE id = ?`, repoID))
+		pd := github.PullDetail{
+			Number: pr2.Number, Head: head2, Branch: rj2.Repo.Branch, Base: "main",
+			Title: is2.Key + " Merge PR", State: github.Open, NodeID: repo.PullNodeID(pr2.Number),
+		}
+		waitOnChange("claimAndMergePull", pr2.Number, func() error {
+			_, _, err := e.claimAndMergePull(ctx, systemActor, mergeAuto, p, is2Row, gr, pd)
+			return err
+		}, func(q *store.Q) error {
+			if repo.MergedMethod(pr2.Number) == "" {
+				return errors.New("claimAndMergePull did not wait after merging on GitHub")
+			}
+			return touchAgentPull(pr2.Number)(q)
+		})
+		var state2, mergedRule string
+		e.ok(e.DB.Q().Get(ctx, &state2, `SELECT state FROM git_changes WHERE repo_id = ? AND number = ?`, repoID, pr2.Number))
+		e.ok(e.DB.Q().Get(ctx, &mergedRule, `SELECT merged_by_rule FROM agent_pulls WHERE repo_id = ? AND pr_number = ?`, repoID, pr2.Number))
+		if state2 != github.Merged || mergedRule != mergeAuto {
+			t.Fatalf("after merge: state=%q merged_by_rule=%q, want merged and %q", state2, mergedRule, mergeAuto)
+		}
+	})
+}
+
+// readPullPaths locks git_changes before work_paths, and readBuilds locks git_changes
+// before git_repos.
+func TestReaderAuxiliaryLockOrder(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.Postgres {
+			t.Skip("SQLite has one writer at a time")
+		}
+		ctx := t.Context()
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off")
+		repo.Branch("feat", "main")
+		prHead := repo.Commit("feat", "alice", "Add file")
+		prNum := repo.Open(githubtest.Pull{Title: "Add file", Branch: "feat"})
+		repo.SetPullFiles(prNum, []github.PullFile{{Filename: "a.go"}})
+		r.look()
+		changeID := r.change("Add file")
+
+		// readPullPaths updates git_changes before replacing work_paths.
+		e.sql(`UPDATE git_changes SET paths_head = '' WHERE id = ?`, changeID)
+		e.sql(`INSERT INTO work_paths (id, project_id, repo_id, source_kind, source_id, path, updated_at) VALUES (?, ?, ?, 'pull', ?, 'old.go', 1)`,
+			store.NewID(), e.p.ID, r.id, changeID)
+		r.meanwhile(func(q *store.Q) error {
+			return q.Exec(ctx, `SELECT 1 FROM git_changes WHERE id = ? FOR NO KEY UPDATE`, changeID)
+		}, func(q *store.Q) error {
+			return q.Exec(ctx, `DELETE FROM work_paths WHERE project_id = ? AND source_kind = 'pull' AND source_id = ?`, e.p.ID, changeID)
+		})
+		if n := e.count(`SELECT COUNT(*) FROM work_paths WHERE source_kind = 'pull' AND source_id = ? AND path = 'old.go'`, changeID); n != 0 {
+			t.Fatalf("stale path remained: %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM work_paths WHERE source_kind = 'pull' AND source_id = ? AND path = 'a.go'`, changeID); n != 1 {
+			t.Fatalf("expected pull path a.go once, got %d", n)
+		}
+
+		// readBuilds updates git_changes before git_repos.
+		mainHead := repo.BranchHead("main")
+		repo.Build(mainHead, "SUCCESS")
+		repo.Build(prHead, "SUCCESS")
+		r.meanwhile(func(q *store.Q) error {
+			return q.Exec(ctx, `SELECT 1 FROM git_changes WHERE id = ? FOR NO KEY UPDATE`, changeID)
+		}, func(q *store.Q) error {
+			return q.Lock(ctx, "git_repos", r.id)
+		})
+		var repoBuild, changeBuild string
+		e.ok(e.DB.Q().Get(ctx, &repoBuild, `SELECT COALESCE(build_state, '') FROM git_repos WHERE id = ?`, r.id))
+		e.ok(e.DB.Q().Get(ctx, &changeBuild, `SELECT COALESCE(build_state, '') FROM git_changes WHERE id = ?`, changeID))
+		if repoBuild != "passed" || changeBuild != "passed" {
+			t.Fatalf("build states: repo=%q change=%q, want passed", repoBuild, changeBuild)
 		}
 	})
 }
