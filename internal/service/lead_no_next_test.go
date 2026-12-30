@@ -88,6 +88,10 @@ func (nf *noNextFixture) addIssue(title, statusName string, assignee *string) Is
 }
 
 func (nf *noNextFixture) addKuraPR(issueID string, prNum int64, head, buildState string) {
+	nf.addKuraPRState(issueID, prNum, "open", head, buildState)
+}
+
+func (nf *noNextFixture) addKuraPRState(issueID string, prNum int64, state, head, buildState string) {
 	nf.t.Helper()
 	chID := store.NewID()
 	var build any
@@ -95,12 +99,22 @@ func (nf *noNextFixture) addKuraPR(issueID string, prNum int64, head, buildState
 		build = buildState
 	}
 	nf.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, build_state, changed_at, created_at)
-		VALUES (?, ?, ?, 'Sensitive PR title', 'https://github.com/nova-works/net/pull/1', 'kura', TRUE, FALSE, FALSE, ?, 'main', ?, 'open', ?, ?, ?)`,
-		chID, nf.repoID, prNum, fmt.Sprintf("kura/pr-%d", prNum), head, build, nf.baseMs, nf.baseMs)
+		VALUES (?, ?, ?, 'Sensitive PR title', 'https://github.com/nova-works/net/pull/1', 'kura', TRUE, FALSE, FALSE, ?, 'main', ?, ?, ?, ?, ?)`,
+		chID, nf.repoID, prNum, fmt.Sprintf("kura/pr-%d", prNum), head, state, build, nf.baseMs, nf.baseMs)
 	nf.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, created_at)
 		VALUES (?, ?, 'hand', TRUE, ?)`, chID, issueID, nf.baseMs)
 	nf.sql(`INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, opened_by_kura, head_sha, head_seen_at, created_at)
 		VALUES (?, ?, ?, ?, TRUE, ?, ?, ?)`, nf.repoID, prNum, issueID, fmt.Sprintf("kura/pr-%d", prNum), head, nf.baseMs, nf.baseMs)
+}
+
+func (nf *noNextFixture) addFollowedUpdate(issueID string, prNum int64, oldHead, newHead string) {
+	nf.t.Helper()
+	nf.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, old_value, new_value, created_at)
+		VALUES (?, ?, ?, ?, 'system', 'issue.pull_followed', 'head', ?, ?, ?)`,
+		store.NewID(), nf.ws.ID, nf.p.ID, issueID, oldHead, newHead, nf.baseMs)
+	nf.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at)
+		VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+		issueID, nf.repoID, prNum, newHead, nf.coder.UserID, nf.baseMs)
 }
 
 func (nf *noNextFixture) addReview(issueID, head, verdict string, at int64) {
@@ -311,11 +325,48 @@ func TestLeadNoNextEventsDetectedAndExclusions(t *testing.T) {
 			t.Fatalf("expected still 5 log lines after second sweep, got %d", got)
 		}
 
-		// Giving heldPR a next event closes its find; stalling again creates a new find.
+		// Editing the description of a found issue keeps the same open row and since_at (no new find or log).
+		nf.now = base.Add(36 * time.Minute)
+		must(e.UpdateIssue(ctx, e.owner, heldPR.ID, IssueInput{Description: ptr("Edited description")}))(t)
+		nf.now = base
+		e.ok(e.SweepLeadWatch(ctx, base.Add(37*time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ? AND resolved_at IS NULL AND since_at = ?`, heldPR.ID, nf.baseMs); n != 1 {
+			t.Fatalf("expected description edit to keep 1 open find with same since_at, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ?`, heldPR.ID); n != 1 {
+			t.Fatalf("expected no duplicate row for heldPR after description edit, got %d", n)
+		}
+		if got := strings.Count(logs.String(), "lead watch found issue with no next event"); got != 5 {
+			t.Fatalf("expected still 5 log lines after description edit, got %d", got)
+		}
+
+		// Giving heldPR a next event closes its find; a job that starts and ends between sweeps
+		// closes skippedRev's old find and opens a new one 30m after the job ends.
 		nf.addJob("job-recover", heldPR.ID, nf.lead.UserID, jobRunning, jobReasonMerge, "", nil, nil)
+		jobEnd := base.Add(39 * time.Minute).UnixMilli()
+		nf.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at, started_at, ended_at)
+			VALUES ('job-between', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'done', 1, '', '', NULL, ?, ?, ?)`,
+			nf.coder.UserID, skippedRev.ID, e.p.ID, nf.runner.ID, base.Add(38*time.Minute).UnixMilli(), base.Add(38*time.Minute).UnixMilli(), jobEnd)
 		e.ok(e.SweepLeadWatch(ctx, base.Add(40*time.Minute)))
 		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ? AND resolved_at IS NOT NULL`, heldPR.ID); n != 1 {
 			t.Fatalf("expected heldPR find to be closed after open job appeared, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ? AND resolved_at IS NOT NULL`, skippedRev.ID); n != 1 {
+			t.Fatalf("expected skippedRev find closed after job started and ended between sweeps, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ? AND resolved_at IS NULL`, skippedRev.ID); n != 0 {
+			t.Fatalf("expected no open find for skippedRev right after job ended, got %d", n)
+		}
+		e.ok(e.SweepLeadWatch(ctx, base.Add(68*time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ? AND resolved_at IS NULL`, skippedRev.ID); n != 0 {
+			t.Fatalf("expected no new find for skippedRev 29m after job ended, got %d", n)
+		}
+		e.ok(e.SweepLeadWatch(ctx, base.Add(69*time.Minute)))
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ?`, skippedRev.ID); n != 2 {
+			t.Fatalf("expected 2 total finds for skippedRev 30m after job ended, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ? AND resolved_at IS NULL AND since_at = ?`, skippedRev.ID, jobEnd); n != 1 {
+			t.Fatalf("expected new open find for skippedRev with since_at=%d, got %d", jobEnd, n)
 		}
 
 		e.sql(`UPDATE agent_jobs SET state = 'done', ended_at = ? WHERE id = 'job-recover'`, base.Add(45*time.Minute).UnixMilli())
@@ -591,23 +642,235 @@ func TestLeadNoNextEventsEachNextEventStaysSilent(t *testing.T) {
 			VALUES ('j-unrep', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'queued', 0, '', '', NULL, ?)`,
 			nf.coder.UserID, isUnreportedAway.ID, e.p.ID, unrepRunner.ID, nf.baseMs)
 
-		isOverdueJob := nf.addIssue("Overdue job", "In Progress", &nf.coder.UserID)
-		nf.addJob("j-overdue", isOverdueJob.ID, nf.coder.UserID, jobQueued, "assigned", "", ptr(at.Add(-30*time.Minute).UnixMilli()), nil)
+		overdueRunner, overdueBot := nf.pairExtraRunner("OverdueBox")
+		e.sql(`UPDATE runners SET last_seen_at = ?, max_jobs = 2 WHERE id = ?`, at.UnixMilli(), overdueRunner.ID)
+		isOverdueJob := nf.addIssue("Overdue job", "In Progress", &overdueBot.UserID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at)
+			VALUES ('j-overdue', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'queued', 0, '', '', ?, ?)`,
+			overdueBot.UserID, isOverdueJob.ID, e.p.ID, overdueRunner.ID, at.Add(-30*time.Minute).UnixMilli(), nf.baseMs)
+
+		// 25. Queued job with passed not_before waits silently while agent is at at_once=1 (other issue or talk),
+		// and when the runner is full (max_jobs=1). Found when no other job holds the slot.
+		busyRunner, busyBot := nf.pairExtraRunner("BusyBox")
+		e.sql(`UPDATE runners SET last_seen_at = ?, max_jobs = 2 WHERE id = ?`, at.UnixMilli(), busyRunner.ID)
+		e.sql(`UPDATE agent_setups SET at_once = 1 WHERE agent_id = ?`, busyBot.UserID)
+		isBusyActive := nf.addIssue("Busy active", "In Progress", &busyBot.UserID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at, started_at)
+			VALUES ('j-busy-run', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'running', 1, '', '', NULL, ?, ?)`,
+			busyBot.UserID, isBusyActive.ID, e.p.ID, busyRunner.ID, nf.baseMs, nf.baseMs)
+		isBusyQueued := nf.addIssue("Busy queued past due", "In Progress", &busyBot.UserID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at)
+			VALUES ('j-busy-q', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'queued', 0, '', '', ?, ?)`,
+			busyBot.UserID, isBusyQueued.ID, e.p.ID, busyRunner.ID, at.Add(-2*time.Hour).UnixMilli(), nf.baseMs)
+
+		fullRunner, fullBot := nf.pairExtraRunner("FullBox")
+		_, fullOther := nf.pairExtraRunner("FullOther")
+		e.sql(`UPDATE agent_setups SET runner_id = ? WHERE agent_id = ?`, fullRunner.ID, fullOther.UserID)
+		e.sql(`UPDATE runners SET last_seen_at = ?, max_jobs = 1 WHERE id = ?`, at.UnixMilli(), fullRunner.ID)
+		fullTalkID := store.NewID()
+		e.sql(`INSERT INTO project_talks (id, project_id, agent_id, session, runner_id, program, created_at, updated_at)
+			VALUES (?, ?, ?, 's-full', ?, 'codex', ?, ?)`, fullTalkID, e.p.ID, fullOther.UserID, fullRunner.ID, nf.baseMs, nf.baseMs)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, talk_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at, started_at)
+			VALUES ('j-full-talk', ?, ?, ?, ?, 'codex', 'gpt-5', 'message', 'running', 1, '', '', NULL, ?, ?)`,
+			fullOther.UserID, fullTalkID, e.p.ID, fullRunner.ID, nf.baseMs, nf.baseMs)
+		isFullQueued := nf.addIssue("Runner full queued", "In Progress", &fullBot.UserID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at)
+			VALUES ('j-full-q', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'queued', 0, '', '', ?, ?)`,
+			fullBot.UserID, isFullQueued.ID, e.p.ID, fullRunner.ID, at.Add(-2*time.Hour).UnixMilli(), nf.baseMs)
+
+		freeRunner, freeBot := nf.pairExtraRunner("FreeBox")
+		e.sql(`UPDATE runners SET last_seen_at = ?, max_jobs = 2 WHERE id = ?`, at.UnixMilli(), freeRunner.ID)
+		e.sql(`UPDATE agent_setups SET at_once = 1 WHERE agent_id = ?`, freeBot.UserID)
+		isFreeOverdue := nf.addIssue("Free past due", "In Progress", &freeBot.UserID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at)
+			VALUES ('j-free-q', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'queued', 0, '', '', ?, ?)`,
+			freeBot.UserID, isFreeOverdue.ID, e.p.ID, freeRunner.ID, at.Add(-2*time.Hour).UnixMilli(), nf.baseMs)
+
+		// 26. Queued jobs waiting on Kura day_limit and month_limit with not_before NULL stay silent while reached,
+		// and a day_limit job whose limit is no longer reached is found.
+		dayRunner, dayBot := nf.pairExtraRunner("DayLimBox")
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, at.UnixMilli(), dayRunner.ID)
+		e.sql(`UPDATE agent_setups SET max_day_tokens = 100 WHERE agent_id = ?`, dayBot.UserID)
+		isDaySpent := nf.addIssue("Day spent", "Done", &dayBot.UserID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, tokens_used, created_at, started_at, ended_at)
+			VALUES ('j-day-spent', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'done', 1, '', '', 100, ?, ?, ?)`,
+			dayBot.UserID, isDaySpent.ID, e.p.ID, dayRunner.ID, at.UnixMilli(), at.UnixMilli(), at.UnixMilli())
+		isDayWait := nf.addIssue("Day limit wait", "In Progress", &dayBot.UserID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at)
+			VALUES ('j-day-wait', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'queued', 0, '', ?, NULL, ?)`,
+			dayBot.UserID, isDayWait.ID, e.p.ID, dayRunner.ID, waitCauseDayLimit, nf.baseMs)
+
+		dayClearRunner, dayClearBot := nf.pairExtraRunner("DayClrBox")
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, at.UnixMilli(), dayClearRunner.ID)
+		e.sql(`UPDATE agent_setups SET max_day_tokens = 100 WHERE agent_id = ?`, dayClearBot.UserID)
+		isDayClear := nf.addIssue("Day limit cleared", "In Progress", &dayClearBot.UserID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at)
+			VALUES ('j-day-clr', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'queued', 0, '', ?, NULL, ?)`,
+			dayClearBot.UserID, isDayClear.ID, e.p.ID, dayClearRunner.ID, waitCauseDayLimit, nf.baseMs)
+
+		monthProj := e.project("MonthLimProj", "MLIM")
+		monthRunner, monthBot := nf.pairExtraRunner("MonLimBox")
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, at.UnixMilli(), monthRunner.ID)
+		must(e.CreateTeamNode(ctx, e.owner, monthProj.ID, TeamNodeInput{Role: "Coder", AgentID: monthBot.UserID}))(t)
+		must(e.UpdateProject(ctx, e.owner, monthProj.ID, ProjectInput{
+			AgentsRun:         ptr(true),
+			AgentsLeadWatch:   ptr(true),
+			AgentsMonthTokens: ptr(int64(200)),
+		}))(t)
+		isMonthSpent := e.issueIn(monthProj.ID, "Month spent")
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isMonthSpent.ID)
+		e.sql(`UPDATE issues SET status_id = ?, assignee_id = ?, agent_state = NULL, created_at = ?, updated_at = ?, resolved_at = ? WHERE id = ?`,
+			monthProj.status("Done"), monthBot.UserID, nf.baseMs, nf.baseMs, nf.baseMs, isMonthSpent.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, tokens_used, created_at, started_at, ended_at)
+			VALUES ('j-mon-spent', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'done', 1, '', '', 200, ?, ?, ?)`,
+			monthBot.UserID, isMonthSpent.ID, monthProj.ID, monthRunner.ID, at.UnixMilli(), at.UnixMilli(), at.UnixMilli())
+		isMonthWait := e.issueIn(monthProj.ID, "Month limit wait")
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isMonthWait.ID)
+		e.sql(`UPDATE issues SET status_id = ?, assignee_id = ?, agent_state = NULL, created_at = ?, updated_at = ? WHERE id = ?`,
+			monthProj.status("In Progress"), monthBot.UserID, nf.baseMs, nf.baseMs, isMonthWait.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at)
+			VALUES ('j-mon-wait', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'queued', 0, '', ?, NULL, ?)`,
+			monthBot.UserID, isMonthWait.ID, monthProj.ID, monthRunner.ID, waitCauseMonthLimit, nf.baseMs)
+
+		// 27. Draft pull requests: running checks stay silent; green checks without review are found with number, head, and draft state.
+		isDraftRun := nf.addIssue("Draft running", "In Review", &nf.coder.UserID)
+		nf.addKuraPRState(isDraftRun.ID, 40, "draft", "h-draft-run", "running")
+		isDraftGreen := nf.addIssue("Draft green", "In Review", nil)
+		nf.addKuraPRState(isDraftGreen.ID, 41, "draft", "h-draft-green", "passed")
+
+		// 28. Followed update preserves approval: silent when a person merges; found with "no merge job" (not "no review job") when lead merges.
+		isPerFollow := e.issueIn(personProj.ID, "Person merges followed")
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isPerFollow.ID)
+		e.sql(`UPDATE issues SET status_id = ?, assignee_id = ?, agent_state = NULL, created_at = ?, updated_at = ? WHERE id = ?`,
+			personProj.status("In Review"), pCoder.UserID, nf.baseMs, nf.baseMs, isPerFollow.ID)
+		chPF := store.NewID()
+		e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, build_state, changed_at, created_at)
+			VALUES (?, ?, 25, 'PR', 'https://github.com/nova-works/per/pull/25', 'kura', TRUE, FALSE, FALSE, 'kura/per-25', 'main', 'hp-fol-2', 'open', 'passed', ?, ?)`,
+			chPF, pRepoID, nf.baseMs, nf.baseMs)
+		e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, created_at) VALUES (?, ?, 'hand', TRUE, ?)`, chPF, isPerFollow.ID, nf.baseMs)
+		e.sql(`INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, opened_by_kura, head_sha, head_seen_at, created_at)
+			VALUES (?, 25, ?, 'kura/per-25', TRUE, 'hp-fol-2', ?, ?)`, pRepoID, isPerFollow.ID, nf.baseMs, nf.baseMs)
+		e.sql(`INSERT INTO issue_reviews (id, issue_id, reviewer_id, author_id, head_sha, verdict, findings, created_at)
+			VALUES (?, ?, ?, ?, 'hp-fol-1', 'ok', '[]', ?)`, store.NewID(), isPerFollow.ID, e.owner.UserID, pCoder.UserID, nf.baseMs)
+		e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, old_value, new_value, created_at)
+			VALUES (?, ?, ?, ?, 'system', 'issue.pull_followed', 'head', 'hp-fol-1', 'hp-fol-2', ?)`,
+			store.NewID(), e.ws.ID, personProj.ID, isPerFollow.ID, nf.baseMs)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at)
+			VALUES (?, ?, 25, 'hp-fol-2', ?, NULL, ?)`, isPerFollow.ID, pRepoID, pCoder.UserID, nf.baseMs)
+
+		isLeadFollow := nf.addIssue("Lead merges followed", "In Review", &nf.coder.UserID)
+		nf.addKuraPR(isLeadFollow.ID, 42, "h-lf-2", "passed")
+		nf.addReview(isLeadFollow.ID, "h-lf-1", "ok", nf.baseMs)
+		nf.addFollowedUpdate(isLeadFollow.ID, 42, "h-lf-1", "h-lf-2")
+
+		// 29. Scope for merges: unassigned or no-runner agent with unapproved PR In Progress stays silent; approved is found.
+		noRunPRBot := e.agent(e.owner, "NoRunnerPRBot")
+		isNoRunUnapp := nf.addIssue("No runner unapproved", "In Progress", &noRunPRBot.UserID)
+		nf.addKuraPR(isNoRunUnapp.ID, 43, "h-nr-u", "passed")
+		isUnassUnapp := nf.addIssue("Unassigned unapproved", "In Progress", nil)
+		nf.addKuraPR(isUnassUnapp.ID, 44, "h-un-u", "passed")
+		isNoRunApp := nf.addIssue("No runner approved", "In Progress", &noRunPRBot.UserID)
+		nf.addKuraPR(isNoRunApp.ID, 45, "h-nr-a", "passed")
+		nf.addReview(isNoRunApp.ID, "h-nr-a", "ok", nf.baseMs)
+		isUnassApp := nf.addIssue("Unassigned approved", "In Progress", nil)
+		nf.addKuraPR(isUnassApp.ID, 46, "h-un-a", "passed")
+		nf.addReview(isUnassApp.ID, "h-un-a", "ok", nf.baseMs)
+
+		// 30. Custom waits_for_person review status: found when agent reviewer owes a review on a green PR; silent when a person reviews.
+		codeCheckID := store.NewID()
+		e.sql(`INSERT INTO statuses (id, project_id, name, slug, category, waits_for_person, rank)
+			VALUES (?, ?, 'Code check', 'code-check', 'in_progress', TRUE, 'y')`, codeCheckID, e.p.ID)
+		isCodeCheckAgent := nf.addIssue("Code check agent", "In Progress", &nf.coder.UserID)
+		e.sql(`UPDATE issues SET status_id = ? WHERE id = ?`, codeCheckID, isCodeCheckAgent.ID)
+		nf.addKuraPR(isCodeCheckAgent.ID, 47, "h-cc-ag", "passed")
+
+		perCheckID := store.NewID()
+		e.sql(`INSERT INTO statuses (id, project_id, name, slug, category, waits_for_person, rank)
+			VALUES (?, ?, 'Code check', 'code-check', 'in_progress', TRUE, 'y')`, perCheckID, personProj.ID)
+		isCodeCheckPerson := e.issueIn(personProj.ID, "Code check person")
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isCodeCheckPerson.ID)
+		e.sql(`UPDATE issues SET status_id = ?, assignee_id = ?, agent_state = NULL, created_at = ?, updated_at = ? WHERE id = ?`,
+			perCheckID, pCoder.UserID, nf.baseMs, nf.baseMs, isCodeCheckPerson.ID)
+		chCCP := store.NewID()
+		e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, build_state, changed_at, created_at)
+			VALUES (?, ?, 26, 'PR', 'https://github.com/nova-works/per/pull/26', 'kura', TRUE, FALSE, FALSE, 'kura/per-26', 'main', 'hp-cc', 'open', 'passed', ?, ?)`,
+			chCCP, pRepoID, nf.baseMs, nf.baseMs)
+		e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, created_at) VALUES (?, ?, 'hand', TRUE, ?)`, chCCP, isCodeCheckPerson.ID, nf.baseMs)
+		e.sql(`INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, opened_by_kura, head_sha, head_seen_at, created_at)
+			VALUES (?, 26, ?, 'kura/per-26', TRUE, 'hp-cc', ?, ?)`, pRepoID, isCodeCheckPerson.ID, nf.baseMs, nf.baseMs)
+
+		// 31. Additional next events: paused agent (and unpaused reviewer/lead still owing a step),
+		// queued wait_causes (signed_out, program_missing, sandbox), notified signed-out program state,
+		// runner_git_action_holds, active retarget action, and non-overdue sent update.
+		_, pausedAgent := nf.pairExtraRunner("PausedAg")
+		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, nf.baseMs, pausedAgent.UserID)
+		nf.addIssue("Paused agent no PR", "In Progress", &pausedAgent.UserID)
+		isPausedAgRev := nf.addIssue("Paused agent needs review", "In Review", &pausedAgent.UserID)
+		nf.addKuraPR(isPausedAgRev.ID, 48, "h-pa-rev", "passed")
+		isPausedAgMerge := nf.addIssue("Paused agent needs merge", "In Review", &pausedAgent.UserID)
+		nf.addKuraPR(isPausedAgMerge.ID, 49, "h-pa-mrg", "passed")
+		nf.addReview(isPausedAgMerge.ID, "h-pa-mrg", "ok", nf.baseMs)
+
+		for i, cause := range []string{waitCauseSignedOut, waitCauseProgramMissing, waitCauseSandbox} {
+			isWC := nf.addIssue("Wait cause "+cause, "In Progress", &nf.coder.UserID)
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at)
+				VALUES (?, ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'queued', 0, '', ?, NULL, ?)`,
+				fmt.Sprintf("j-wc-%d", i), nf.coder.UserID, isWC.ID, e.p.ID, nf.runner.ID, cause, nf.baseMs)
+		}
+
+		soRunner, soBot := nf.pairExtraRunner("SignOutBox")
+		e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, at.UnixMilli(), soRunner.ID)
+		e.sql(`INSERT INTO runner_program_states (runner_id, program, signed_out, signed_out_notified_at, limit_hits, limit_detail, updated_at)
+			VALUES (?, 'codex', TRUE, ?, 0, '', ?)`, soRunner.ID, nf.baseMs, nf.baseMs)
+		isSONotified := nf.addIssue("Signed out notified", "In Progress", &soBot.UserID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, model, reason, state, attempt, detail, wait_cause, not_before, created_at)
+			VALUES ('j-so-not', ?, ?, ?, ?, 'codex', 'gpt-5', 'assigned', 'queued', 0, '', '', NULL, ?)`,
+			soBot.UserID, isSONotified.ID, e.p.ID, soRunner.ID, nf.baseMs)
+
+		isHeldAct := nf.addIssue("Held git action", "In Review", &nf.coder.UserID)
+		nf.addKuraPR(isHeldAct.ID, 50, "h-act-held", "passed")
+		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, reason, state, detail, not_before, created_at, updated_at)
+			VALUES ('act-held', ?, ?, ?, ?, ?, 50, 'follow', 'kura/pr-50', 'main', 'h-act-held', 'main-3', 'before_merge', 'queued', '', ?, ?, ?)`,
+			nf.runner.ID, nf.repoID, e.p.ID, isHeldAct.ID, nf.coder.UserID, nf.baseMs, nf.baseMs, nf.baseMs)
+		e.sql(`INSERT INTO runner_git_action_holds (action_id, held_at) VALUES ('act-held', ?)`, nf.baseMs)
+
+		isRetarget := nf.addIssue("Retarget action", "In Review", &nf.coder.UserID)
+		nf.addKuraPR(isRetarget.ID, 51, "h-retarget", "passed")
+		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, reason, state, detail, not_before, created_at, updated_at)
+			VALUES ('act-retgt', ?, ?, ?, ?, ?, 51, 'retarget', 'kura/pr-51', 'main', 'h-retarget', 'main-3', 'retarget', 'queued', '', ?, ?, ?)`,
+			nf.runner.ID, nf.repoID, e.p.ID, isRetarget.ID, nf.coder.UserID, at.Add(time.Minute).UnixMilli(), nf.baseMs, nf.baseMs)
+
+		isSentAct := nf.addIssue("Sent update fresh", "In Review", &nf.coder.UserID)
+		nf.addKuraPR(isSentAct.ID, 52, "h-sent", "passed")
+		e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, reason, state, detail, not_before, created_at, updated_at)
+			VALUES ('act-sent', ?, ?, ?, ?, ?, 52, 'follow', 'kura/pr-52', 'main', 'h-sent', 'main-3', 'before_merge', 'sent', '', ?, ?, ?)`,
+			nf.runner.ID, nf.repoID, e.p.ID, isSentAct.ID, nf.coder.UserID, nf.baseMs, nf.baseMs, at.Add(-29*time.Minute).UnixMilli())
 
 		finds, err := FindNoNextEvents(ctx, e.DB, at)
 		e.ok(err)
+		byKey := make(map[string]NoNextEventFind, len(finds))
 		gotKeys := make([]string, 0, len(finds))
 		for _, f := range finds {
 			gotKeys = append(gotKeys, f.IssueKey)
+			byKey[f.IssueKey] = f
 		}
 		slices.Sort(gotKeys)
 		wantKeys := []string{
 			isExpiredRel.Key, isExpiredReason.Key, isExpiredDue.Key, isExpiredNamed.Key,
 			isParentBacklogSub.Key, isUnreportedAway.Key, isOverdueJob.Key,
+			isFreeOverdue.Key, isDayClear.Key, isDraftGreen.Key, isLeadFollow.Key,
+			isNoRunApp.Key, isUnassApp.Key, isCodeCheckAgent.Key,
+			isPausedAgRev.Key, isPausedAgMerge.Key,
 		}
 		slices.Sort(wantKeys)
 		if !slices.Equal(gotKeys, wantKeys) {
 			t.Fatalf("unexpected finds:\n got: %v\nwant: %v\ndetails: %+v", gotKeys, wantKeys, finds)
+		}
+		if fg := byKey[isDraftGreen.Key]; fg.PRNumber != 41 || fg.PRHeadSHA != "h-draft-green" || fg.PRBuildState != "passed" || !strings.Contains(fg.Missing, "draft") {
+			t.Fatalf("unexpected draft green find: %+v", fg)
+		}
+		if fl := byKey[isLeadFollow.Key]; !strings.Contains(fl.Missing, "no merge job") || strings.Contains(fl.Missing, "no review job") {
+			t.Fatalf("unexpected lead followed-update find: %+v", fl)
 		}
 	})
 }
