@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,25 +31,76 @@ type wsPair struct {
 	backend net.Conn
 }
 
+type proxyTargetKey struct{}
+
+type requestKind int
+
+const (
+	reqOther requestKind = iota
+	reqRunnerPoll
+	reqWakePoll
+)
+
+func classifyRequest(r *http.Request) requestKind {
+	if r.Method != http.MethodPost {
+		return reqOther
+	}
+	switch r.URL.Path {
+	case "/api/v1/runner/poll":
+		return reqRunnerPoll
+	case "/api/v1/wake/poll":
+		return reqWakePoll
+	default:
+		return reqOther
+	}
+}
+
+type backendFlight struct {
+	other      int
+	otherPaths map[string]int
+	runnerPoll int
+	wakePoll   int
+}
+
+func (f *backendFlight) describe() string {
+	keys := make([]string, 0, len(f.otherPaths))
+	for k := range f.otherPaths {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s: %d", k, f.otherPaths[k]))
+	}
+	if len(parts) == 0 {
+		return fmt.Sprintf("other=%d, runner_poll=%d, wake_poll=%d", f.other, f.runnerPoll, f.wakePoll)
+	}
+	return fmt.Sprintf("other=%d (%s), runner_poll=%d, wake_poll=%d", f.other, strings.Join(parts, ", "), f.runnerPoll, f.wakePoll)
+}
+
 // switchingProxy mimics Caddy's blue-green reload behavior: new requests go to
 // the active backend, open streaming WebSockets are closed immediately on
 // switch so browsers reconnect and refetch, and in-flight HTTP requests (such
 // as writes and long polls) continue on the old backend until they finish.
 type switchingProxy struct {
-	srv    *httptest.Server
-	active atomic.Pointer[url.URL]
+	srv *httptest.Server
 
-	mu       sync.Mutex
-	hits     map[string]int
-	wsConns  map[*wsPair]struct{}
-	proxyErr []string
+	mu          sync.Mutex
+	active      *url.URL
+	hits        map[string]int
+	flight      map[string]*backendFlight
+	drainNotify chan struct{}
+	wsConns     map[*wsPair]struct{}
+	proxyErr    []string
 }
 
 func newSwitchingProxy(t *testing.T) *switchingProxy {
 	t.Helper()
 	p := &switchingProxy{
-		hits:    map[string]int{},
-		wsConns: map[*wsPair]struct{}{},
+		hits:        map[string]int{},
+		flight:      map[string]*backendFlight{},
+		drainNotify: make(chan struct{}, 1),
+		wsConns:     map[*wsPair]struct{}{},
 	}
 	transport := &http.Transport{
 		DisableCompression: true,
@@ -57,16 +109,13 @@ func newSwitchingProxy(t *testing.T) *switchingProxy {
 	rp := &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			target := p.active.Load()
+			target := pr.In.Context().Value(proxyTargetKey{}).(*url.URL)
 			pr.SetURL(target)
 			pr.Out.Host = pr.In.Host
 			// Keep the caller's X-Forwarded-For so rate limits see each test client separately.
 			if xff := pr.In.Header.Values("X-Forwarded-For"); len(xff) > 0 {
 				pr.Out.Header["X-Forwarded-For"] = append([]string(nil), xff...)
 			}
-			p.mu.Lock()
-			p.hits[target.String()]++
-			p.mu.Unlock()
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			p.mu.Lock()
@@ -80,7 +129,9 @@ func newSwitchingProxy(t *testing.T) *switchingProxy {
 			p.proxyWS(w, r)
 			return
 		}
-		rp.ServeHTTP(w, r)
+		target, kind, label := p.begin(r)
+		defer p.end(target.String(), kind, label)
+		rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), proxyTargetKey{}, target)))
 	}))
 	t.Cleanup(func() {
 		p.closeAllWS()
@@ -90,23 +141,125 @@ func newSwitchingProxy(t *testing.T) *switchingProxy {
 	return p
 }
 
+// begin picks the active backend and counts the request under the same lock
+// that setActive holds when switching backends.
+func (p *switchingProxy) begin(r *http.Request) (*url.URL, requestKind, string) {
+	kind := classifyRequest(r)
+	label := r.Method + " " + r.URL.Path
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	target := p.active
+	key := target.String()
+	p.hits[key]++
+	f := p.flight[key]
+	if f == nil {
+		f = &backendFlight{otherPaths: map[string]int{}}
+		p.flight[key] = f
+	}
+	switch kind {
+	case reqRunnerPoll:
+		f.runnerPoll++
+	case reqWakePoll:
+		f.wakePoll++
+	default:
+		f.other++
+		f.otherPaths[label]++
+	}
+	return target, kind, label
+}
+
+func (p *switchingProxy) end(rawURL string, kind requestKind, label string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	f := p.flight[rawURL]
+	switch kind {
+	case reqRunnerPoll:
+		f.runnerPoll--
+	case reqWakePoll:
+		f.wakePoll--
+	default:
+		f.other--
+		if f.otherPaths[label] <= 1 {
+			delete(f.otherPaths, label)
+		} else {
+			f.otherPaths[label]--
+		}
+	}
+	select {
+	case p.drainNotify <- struct{}{}:
+	default:
+	}
+}
+
+// waitDrained waits until no ordinary HTTP request remains in flight to rawURL
+// and confirms the expected long polls are still held there. WebSockets are
+// closed by setActive (and dropped immediately if the active backend changed
+// while dialing), so they need not hold up the wait.
+func (p *switchingProxy) waitDrained(t *testing.T, rawURL string, wantRunnerPolls, wantWakePolls int) {
+	t.Helper()
+	ctx := t.Context()
+	for {
+		p.mu.Lock()
+		if p.active != nil && p.active.String() == rawURL {
+			p.mu.Unlock()
+			t.Fatalf("cannot wait for %s to drain while it is still active", rawURL)
+		}
+		f := p.flight[rawURL]
+		var other, runnerPolls, wakePolls int
+		desc := "other=0, runner_poll=0, wake_poll=0"
+		if f != nil {
+			other, runnerPolls, wakePolls = f.other, f.runnerPoll, f.wakePoll
+			desc = f.describe()
+		}
+		p.mu.Unlock()
+
+		if runnerPolls != wantRunnerPolls || wakePolls != wantWakePolls {
+			t.Fatalf("unexpected held polls on %s before stop (want runner=%d wake=%d): %s",
+				rawURL, wantRunnerPolls, wantWakePolls, desc)
+		}
+		if other == 0 {
+			return
+		}
+		select {
+		case <-p.drainNotify:
+		case <-ctx.Done():
+			t.Fatalf("requests still in flight to %s before stop: %s", rawURL, desc)
+		}
+	}
+}
+
 func (p *switchingProxy) setActive(rawURL string) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		panic(err)
 	}
-	p.active.Store(u)
-	p.closeAllWS()
+	p.mu.Lock()
+	p.active = u
+	pairs := p.takeWSLocked()
+	p.mu.Unlock()
+	closeWSPairs(pairs)
 }
 
 func (p *switchingProxy) closeAllWS() {
 	p.mu.Lock()
+	pairs := p.takeWSLocked()
+	p.mu.Unlock()
+	closeWSPairs(pairs)
+}
+
+func (p *switchingProxy) takeWSLocked() []*wsPair {
 	pairs := make([]*wsPair, 0, len(p.wsConns))
 	for pair := range p.wsConns {
 		pairs = append(pairs, pair)
 	}
 	clear(p.wsConns)
-	p.mu.Unlock()
+	return pairs
+}
+
+func closeWSPairs(pairs []*wsPair) {
 	for _, pair := range pairs {
 		_ = pair.client.Close()
 		_ = pair.backend.Close()
@@ -126,8 +279,8 @@ func (p *switchingProxy) errors() []string {
 }
 
 func (p *switchingProxy) proxyWS(w http.ResponseWriter, r *http.Request) {
-	target := p.active.Load()
 	p.mu.Lock()
+	target := p.active
 	p.hits[target.String()]++
 	p.mu.Unlock()
 
@@ -153,7 +306,7 @@ func (p *switchingProxy) proxyWS(w http.ResponseWriter, r *http.Request) {
 	pair := &wsPair{client: clientConn, backend: backendConn}
 	p.mu.Lock()
 	// Close immediately if the active backend changed while dialing.
-	if p.active.Load().String() != target.String() {
+	if p.active.String() != target.String() {
 		p.mu.Unlock()
 		_ = clientConn.Close()
 		_ = backendConn.Close()
@@ -749,6 +902,7 @@ func TestChangeoverOnPostgres(t *testing.T) {
 	// Switch forward to sB again and stop sA.
 	proxy.setActive(sB.url)
 	wsClient.waitClosed(t, "final switch to sB")
+	proxy.waitDrained(t, sA.url, 1, 1)
 	sA.stop()
 
 	// Both long polls held open on sA must return 200 empty cleanly on shutdown.

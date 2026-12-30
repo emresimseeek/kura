@@ -2454,7 +2454,7 @@ func (s *Service) checkAgentPulls(ctx context.Context, v *gitVisit) error {
 		if err := s.tryAutoMergePull(ctx, v, mergeProj, mergeIssue, pr, defaultHead, c.AgentID, hasAnyChecks, mergeGreen, suitesOK, noChecksEx, okValidForHead); err != nil {
 			s.Log.Warn("auto-merging pull request failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 		}
-		if err := s.tryTopAgentMergeWake(ctx, v, mergeProj, mergeIssue, pr, hasAnyChecks, mergeGreen, suitesOK, okValidForHead); err != nil {
+		if err := s.tryTopAgentMergeWake(ctx, v, mergeProj, mergeIssue, pr, defaultHead, hasAnyChecks, mergeGreen, suitesOK, okValidForHead); err != nil {
 			s.Log.Warn("waking top agent to merge pull request failed", "repo", v.repo.Name, "pr", c.Number, "err", err)
 		}
 	}
