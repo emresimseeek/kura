@@ -279,11 +279,13 @@ var readWhole = []string{
 	"system_notices", "time_entries", "users", "webhook_deliveries", "webhooks", "workspaces",
 }
 
-// readWholeNext are tables that the current code reads with SELECT * and that
-// changed since the last pinned release (or did not exist in it yet). The test
-// asks to move each entry into readWhole once that release is pinned.
-var readWholeNext = map[string]bool{
-	"agent_merge_wakes": true,
+// readWholeNext maps tables that the current code reads with SELECT * (or
+// alias.* / table.*) to the migration (without .sql) that changed or added
+// them after the last pinned release. Once that migration is pinned
+// (last >= migration), the test asks to move the entry into readWhole even if
+// a later migration altered the table again.
+var readWholeNext = map[string]string{
+	"agent_merge_wakes": "0091_agent_merge_holds",
 }
 
 func TestLastReleaseCanReadNewTables(t *testing.T) {
@@ -340,8 +342,10 @@ func TestLastReleaseCanReadNewTables(t *testing.T) {
 }
 
 var (
-	selectStarRe  = regexp.MustCompile(`(?i)\bSELECT\s+(?:DISTINCT\s+)?\*\s+FROM\s+([a-z_][a-z0-9_]*)`)
-	selectAliasRe = regexp.MustCompile(`(?i)\bSELECT\s+(?:DISTINCT\s+)?([a-z_][a-z0-9_]*)\.\*`)
+	selectStarRe = regexp.MustCompile(`(?i)\bSELECT\s+(?:DISTINCT\s+)?\*\s+FROM\s+([a-z_][a-z0-9_]*)`)
+	selectKwRe   = regexp.MustCompile(`(?i)\bSELECT\b`)
+	qualStarRe   = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\.\*`)
+	fromEndWords = []string{"WHERE", "GROUP", "ORDER", "LIMIT", "HAVING", "UNION", "EXCEPT", "INTERSECT", "WINDOW"}
 )
 
 func checkReadWhole(t *testing.T, last string, before, after map[string]string) {
@@ -352,14 +356,17 @@ func checkReadWhole(t *testing.T, last string, before, after map[string]string) 
 	}
 	found := findReadWholeTables(t, after)
 	for _, name := range slices.Sorted(maps.Keys(found)) {
-		if listed[name] || readWholeNext[name] {
+		if listed[name] || readWholeNext[name] != "" {
 			continue
 		}
 		t.Errorf("%s is read with SELECT * (%s) and is missing from readWhole (or readWholeNext if the last release does not read it whole and it changed since %s)", name, found[name], last)
 	}
 	for _, name := range slices.Sorted(maps.Keys(readWholeNext)) {
+		since := readWholeNext[name]
 		if _, ok := found[name]; !ok {
 			t.Errorf("%s is in readWholeNext but no longer read with SELECT *; remove it from readWholeNext", name)
+		} else if last >= since {
+			t.Errorf("%s is in readWholeNext for %s, which is already pinned (last is %s); move it into readWhole", name, since, last)
 		} else if before[name] != "" && before[name] == after[name] {
 			t.Errorf("%s is in readWholeNext and did not change since %s; move it into readWhole", name, last)
 		}
@@ -367,7 +374,7 @@ func checkReadWhole(t *testing.T, last string, before, after map[string]string) 
 }
 
 // findReadWholeTables scans non-test Go files under cmd and internal for
-// SELECT * FROM <table> and inline SELECT alias.* ... FROM/JOIN <table> alias.
+// SELECT * FROM <table> and inline SELECT ... alias.* / table.* ... FROM/JOIN.
 // Queries whose FROM clause lives in a separate constant are not followed.
 func findReadWholeTables(t *testing.T, tables map[string]string) map[string]string {
 	t.Helper()
@@ -375,13 +382,23 @@ func findReadWholeTables(t *testing.T, tables map[string]string) map[string]stri
 	fset := token.NewFileSet()
 	found := map[string]string{}
 	aliasRes := map[string]*regexp.Regexp{}
-	aliasRe := func(alias string) *regexp.Regexp {
-		if re, ok := aliasRes[alias]; ok {
-			return re
+	tableRes := map[string]*regexp.Regexp{}
+	resolveQual := func(from, qual string) string {
+		key := strings.ToLower(qual)
+		re, ok := aliasRes[key]
+		if !ok {
+			q := regexp.QuoteMeta(key)
+			re = regexp.MustCompile(`(?i)\b(?:FROM|JOIN)\s+([a-z_][a-z0-9_]*)\s+(?:AS\s+)?` + q + `\b`)
+			aliasRes[key] = re
+			tableRes[key] = regexp.MustCompile(`(?i)\b(?:FROM|JOIN)\s+(` + q + `)\b`)
 		}
-		re := regexp.MustCompile(`\b(?:(?i:FROM|JOIN))\s+([a-z_][a-z0-9_]*)\s+(?:(?i:AS)\s+)?` + regexp.QuoteMeta(alias) + `\b`)
-		aliasRes[alias] = re
-		return re
+		if m := re.FindStringSubmatch(from); m != nil {
+			return m[1]
+		}
+		if m := tableRes[key].FindStringSubmatch(from); m != nil {
+			return m[1]
+		}
+		return ""
 	}
 	for _, dir := range []string{"cmd", "internal"} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
@@ -419,10 +436,15 @@ func findReadWholeTables(t *testing.T, tables map[string]string) map[string]stri
 				for _, m := range selectStarRe.FindAllStringSubmatch(s, -1) {
 					record(m[1], pos)
 				}
-				for _, idx := range selectAliasRe.FindAllStringSubmatchIndex(s, -1) {
-					alias := s[idx[2]:idx[3]]
-					if m := aliasRe(alias).FindStringSubmatch(s[idx[1]:]); m != nil {
-						record(m[1], pos)
+				for _, idx := range selectKwRe.FindAllStringIndex(s, -1) {
+					cols, from, ok := splitSelect(s, idx[1])
+					if !ok {
+						continue
+					}
+					for _, m := range qualStarRe.FindAllStringSubmatch(cols, -1) {
+						if table := resolveQual(from, m[1]); table != "" {
+							record(table, pos)
+						}
 					}
 				}
 			}
@@ -473,6 +495,97 @@ func findReadWholeTables(t *testing.T, tables map[string]string) map[string]stri
 		}
 	}
 	return found
+}
+
+func splitSelect(s string, start int) (cols, from string, ok bool) {
+	depth := 0
+	inFrom := false
+	var colsBuf, fromBuf strings.Builder
+	write := func(b byte) {
+		if inFrom {
+			fromBuf.WriteByte(b)
+		} else {
+			colsBuf.WriteByte(b)
+		}
+	}
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if c == '\'' {
+			if depth == 0 {
+				write(' ')
+			}
+			for i++; i < len(s); i++ {
+				if s[i] == '\'' {
+					if i+1 < len(s) && s[i+1] == '\'' {
+						i++
+						continue
+					}
+					break
+				}
+			}
+			continue
+		}
+		switch c {
+		case '(':
+			if depth == 0 {
+				write(' ')
+			}
+			depth++
+			continue
+		case ')':
+			if depth == 0 {
+				return colsBuf.String(), fromBuf.String(), inFrom
+			}
+			depth--
+			continue
+		case ';':
+			if depth == 0 {
+				return colsBuf.String(), fromBuf.String(), inFrom
+			}
+		}
+		if depth != 0 {
+			continue
+		}
+		if !inFrom {
+			if matchesWord(s, i, "FROM") {
+				inFrom = true
+				fromBuf.WriteString("FROM")
+				i += len("FROM") - 1
+				continue
+			}
+			colsBuf.WriteByte(c)
+			continue
+		}
+		if matchesAnyWord(s, i, fromEndWords) {
+			break
+		}
+		fromBuf.WriteByte(c)
+	}
+	return colsBuf.String(), fromBuf.String(), inFrom
+}
+
+func isSQLIdent(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func matchesWord(s string, i int, word string) bool {
+	end := i + len(word)
+	if end > len(s) || !strings.EqualFold(s[i:end], word) {
+		return false
+	}
+	if i > 0 && (isSQLIdent(s[i-1]) || s[i-1] == '.') {
+		return false
+	}
+	return end == len(s) || !isSQLIdent(s[end])
+}
+
+func matchesAnyWord(s string, i int, words []string) bool {
+	for _, w := range words {
+		if matchesWord(s, i, w) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasStringLit(e ast.Expr) bool {
