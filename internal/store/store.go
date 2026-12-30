@@ -42,11 +42,14 @@ type DB struct {
 	words *wordIndex
 }
 
+// pgStatementCacheCapacity keeps pgx's default of 512: service flows exceed
+// 64 (and often 256) distinct queries per connection; 64 thrashes and forces
+// Deallocate+Prepare round-trips.
 const (
 	pgMaxOpenConns           = 10
 	pgMaxIdleConns           = 3
 	pgConnMaxIdleTime        = 15 * time.Minute
-	pgStatementCacheCapacity = 64
+	pgStatementCacheCapacity = 512
 	pgConnectLimit           = time.Second
 )
 
