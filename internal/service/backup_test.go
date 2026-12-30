@@ -286,6 +286,17 @@ func TestDumpAndLoad(t *testing.T) {
 				if err := db.Load(ctx, strings.NewReader(`{"table":"users","columns":["id) VALUES (1)--"]}`), then); err == nil {
 					t.Fatal("an unknown column was accepted")
 				}
+				// The chat that a question and a job refer to is missing.
+				head := `{"table":"project_talks"`
+				before, talks, ok := strings.Cut(raw.String(), head)
+				if !ok {
+					t.Fatal("the dump has no chats")
+				}
+				columns, rows, _ := strings.Cut(talks, "\n")
+				_, rest, _ := strings.Cut(rows, "\n{")
+				if err := db.Load(ctx, strings.NewReader(before+head+columns+"\n{"+rest), then); err == nil {
+					t.Fatal("a dump that lacks a row was loaded")
+				}
 				if n := len(tables(t, db)["users"]); n != 1 {
 					t.Fatalf("%d users after a refused dump", n-1)
 				}
