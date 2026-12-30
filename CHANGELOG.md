@@ -9,6 +9,58 @@ Unreleased entries live as separate files in `changes/` and move here at release
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-30
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.6.0 fails no request. Four migrations are new: `0091_agent_merge_holds.sql` adds columns and indexes on `agent_merge_wakes`, `0092_agent_review_wakes.sql` adds `agent_review_wakes`, `0093_agent_session_outside.sql` adds `outside` on `agent_sessions` (defaulting existing saved sessions to `true` so later normal jobs start fresh rather than resuming uncertain pre-update sessions), and `0094_lead_no_next_events.sql` adds `lead_no_next_events`.
+
+### Added
+
+- Added "How it works" help to project automations and four starter examples on the empty list (start an agent on urgent bugs, notify managers about overdue issues, create an issue every week, and add a label when status changes). Each example opens the new automation page prefilled and turned off, and notes when your own runner agent (or an attached runner, write access, or running agents in the project), a label, Bug type, or status is missing.
+- Record open agent issues that have had no next event for 30 minutes in `lead_no_next_events` during lead-watch sweeps, logging one warning per new find (without waking anyone or showing them in the interface yet).
+
+### Changed
+
+- Creating, editing, and viewing a project automation now opens its own page under the automations settings address, with a live preview, trial, and runs beside the form on wide screens and tabs on narrow screens. Empty conditions, advanced settings, and individual actions fold cleanly and open automatically on errors. Leaving with unsaved changes asks first, and conflicting edits keep your draft with options to keep it, compare with the latest saved version, or discard it and reload.
+- In automation rules, trigger `From` and `To` fields now use field-specific pickers (options, people, issues, dates, numbers, and an explicit `Empty` choice instead of typing `none`), `Title`, `Description`, and `Links` explain that any change triggers the rule, and `Link issue` shows the issue title with a clear button.
+- Multi-select custom fields now label trigger `From`/`To` as `Removed`/`Added` and match added or removed options (and custom fields decode JSON-escaped values such as `&`, `<`, `>`, and quotes so saved triggers actually fire).
+- Number trigger inputs keep pending typed values dirty, commit valid values on blur, `Save`, and `Try`, and reject non-decimal or ambiguous thousands-separator numbers (such as `1,000` or `1.500`) inline instead of converting them.
+- Extra stored conditions now display human-readable field names and resolved values (including custom fields, sprints, releases, people, and parent issues), show search text (`q`) verbatim, and offer Undo after removal.
+- Label pickers in `Set fields` now show `No change` (and `None` in `Create issue`) with matching removable label badges; condition match operators clearly distinguish `Is` and `Is not` for both sight and screen readers.
+- Automation actions now label every control with its position, use a user picker for `Set fields` assignee (with `No change` and `Unassigned`), filter disabled users from lists, mark agents without a runner, show a limit notice at 10 actions, hide disabled reorder/remove buttons on a single action, and move focus to newly added or reordered actions.
+- Scheduled automations now use 24-hour hour and minute selectors grouped under `Time` with the actor's time zone name when known (linked for screen readers on both the group and selects), and the repeat picker shows automation wording without `Stop repeating`.
+- In the project automations list, each row now keeps only the switch (labeled with the automation name for screen readers) and a menu for Runs, Edit, and Delete, giving descriptions full width on phones and keeping Delete separated from Edit.
+- Switching on a disabled automation that acts for someone else (or for nobody) now asks for confirmation first and says it will act for you.
+- Automation runs now show which event (and changed field) triggered each run and who or what caused it, can be filtered by failed, skipped, or done, show an amber warning when work went to an agent with no runner, explain chain depth on hover, and link failed runs directly to the automation's page.
+- Clicking an automation notification in the inbox now opens that automation directly.
+- Activity summaries now mark comments written by an automation with its name and icon.
+- Jobs handling text from outside now receive narrowed project access at hand-over without changing project settings: internet access is capped at `docs` (`off` stays `off`), `build_env` variables are omitted, and builds, apps, and the browser use only the default `build_net_list` with no custom hosts. The prompt notes this so a build failing for a missing variable or blocked address is not treated as a code fault. Follow-up, message, and non-fresh retry jobs keep outside-job limits; outside inputs arriving while a job runs with full values wait for the follow-up job; and runners before 2.2 wait on outside build jobs even when `build_net_list` is switched off.
+- A separate later job on a normal issue starts a fresh session with the project's full values instead of resuming a session that handled text from outside or was saved before this update. Outside jobs and follow-ups continuing an outside job still resume their session with narrowed values, and normal sessions continue to resume as before.
+- Raise the PostgreSQL prepared-statement cache from 64 to 512 statements per connection to avoid evicting and re-preparing repeated queries.
+- When an approved pull request is behind the default branch (and `agents_follow` is not `never`), Kura now queues an update merge before waking the top team agent, and wakes the lead once the updated head has green checks. Held pull requests are skipped without checking GitHub; up-to-date, follow, auto, refused, exhausted, or stopped holds, projects with `agents_follow` set to `never`, failed or empty comparisons, and unqueueable updates wake the lead directly. Update holds cleared on the same commit recover instead of stalling: missing or canceled updates wake the lead once, unchanged results (such as conflicts) schedule the usual retry delay, and clearing removes unwoken holds so reopened or re-enabled pull requests can proceed.
+
+### Fixed
+
+- The automation form now validates fields inline in the chosen language for both Try and Save without silently clamping values, requires at least one notification recipient, and adds a hint and limits for days until due.
+- Triggers without an issue hide conditions on published releases and offer only compatible actions, recipients, sub-issue options, and placeholders.
+- Switching an action's kind and back keeps what was typed, removed actions can be undone, editing after a trial marks the last trial outdated with a button to run it again, and the page warns before saving when an edit or enabling switches who the automation acts for (never on a rename alone).
+- Clarify MCP automation guidance and refusals: align `field:ID` and `field:NAME` wording between `list_automations` and validation errors, resolve custom field names in automation condition keys (`field.`, `field_from.`, `field_to.`, `field_empty.`) and refuse duplicate targets, include `link` kinds, common condition keys, and `revision?` in `how`, refuse `link` actions without `issue_id` as `invalid`, point missing-part and stale-revision refusals from `save_automation` to `list_automations`, and keep original capitalization in suggested status, custom-field, and person names.
+- Use consistent English and Turkish wording across automations, show readable summaries with custom field names and condition labels instead of IDs or raw keys, and display translated refusals once without duplicating English details.
+- When a job fails or hits its time limit on an unmerged branch while its issue has a holding blocker, Kura now queues a waiting `resume` job (moving undelivered inputs that wait on blockers to it and suppressing job-failed, stuck, and child-failed notices), while keeping the ended job marked `failed` with its original text. Stopped or canceled jobs, and failures with undelivered inputs that ignore blockers (such as messages, mentions, answers, reviews, CI, or conflicts), keep their existing behavior.
+- Add the "Keep the steps of agent jobs (days)" setting (`job_steps_days`, 1 to 3650) under **Settings → Administration → Settings**, sending it only when changed and asking for confirmation before lowering it because older job steps and finished builds are deleted permanently.
+- Approved pull requests held back by the top team agent now come up again automatically: `merge_pull_request` accepts `wait_for_release` (a planned release of the same project) and `hold_reason` to record a hold instead of merging, queues a new merge job when that release ships, is archived, or is deleted (without counting toward the retry limit and waiting until checks are green), retries unreasoned ended merge jobs, reason-only holds, and failed or canceled update merges at most twice per head (after 30 minutes and 2 more hours, skipping retries when a person stopped the job or a holding question is open), shows the hold on the issue, notifies an idle team's top agent once per head, and starts one review after green CI when a new commit arrives while an issue is already in review after a `changes` verdict.
+- Avoid opening a pull request or failing a job when no changes were made and the branch has no commits ahead of its base (including when stacked on an open blocker pull request), and include GitHub `errors[]` reasons in refusal messages with tokens and URLs redacted.
+- Moving an issue to review while the reviewer agent already has another open job on the issue (such as a message or merge job) now notes the owed review and automatically starts one review job for the current head after that job (and any follow-up job of the same agent) ends, however it ends.
+- Omit "Done without changes to code" on read-only team lead jobs that finish without commits or a pull request.
+- A backup can be restored when a page is replaced by a newer page, or when a question was asked from a chat. Before, `kura restore` stopped with a foreign key error. Archives that exist already can be restored with this version.
+- Ask for runner Kura 2.6.0 or newer (instead of 2.5.10, which was never released) when holding a review job for a pull request on a branch Kura did not create.
+- Pass the `docs` internet level through the runner to the program adapter so projects set to `docs` receive documentation MCP servers and web search instead of falling back to `off`.
+- Classify runner program, context-window, exit, and `server answered` failure reasons in self-error reports using fixed texts (plus HTTP status and allowlisted error code, or numeric RPC code only), making the reason visible without passing on free text.
+- Classify runner git follow action failure details (`server answered`, proxy answers, `git` step failures and timeouts, `git not found`, missing default branch, invalid commit ID, invalid or failed server requests, response read errors, and file system errors) using fixed texts without passing on branch names, paths, addresses, or git output, making future failure reasons visible in self-error reports.
+- Stop reporting normal git-action races (issue no longer open, pull request closed or from a fork, or pull request moved since the action was queued) as self-error issues while still marking those git actions `failed` with their stored detail.
+- Merge wake and stuck-work sweeps now page through all matching rows (200 per page) and stop when the context ends, so 200 or more unchanged holds or stuck events no longer keep later retries and resolutions from running.
+
 ## [2.6.0] - 2026-12-29
 
 **When you update:**
@@ -1361,6 +1413,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.6.1]: https://github.com/emresimseeek/kura/releases/tag/v2.6.1
 [2.6.0]: https://github.com/emresimseeek/kura/releases/tag/v2.6.0
 [2.5.9]: https://github.com/emresimseeek/kura/releases/tag/v2.5.9
 [2.5.8]: https://github.com/emresimseeek/kura/releases/tag/v2.5.8

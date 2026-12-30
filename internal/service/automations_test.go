@@ -951,3 +951,73 @@ func TestAutomationRefusalsKeepCaseAndFieldHint(t *testing.T) {
 		e.refused(err, "not_found")
 	})
 }
+
+func TestAutomationStandardRefusalSpeaksToPeople(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.at("2027-03-01T12:00:00Z")
+		e.standards(true)
+		task := e.p.kind("Task")
+		must(e.SetProjectStandard(ctx, e.owner, e.p.ID, task, StandardInput{
+			Body:     ptr("## Steps\nDescribe the work.\n"),
+			Sections: &[]SectionInput{{Heading: "Steps", Required: true}},
+			Fields:   &[]string{"priority"},
+		}))(t)
+		complete := e.issue("Ready", IssueInput{Description: ptr("## Steps\nDone carefully.\n"), Priority: ptr("high"), StatusID: ptr(e.p.status("Backlog"))})
+		dueOnly := e.issue("Due only", IssueInput{Description: ptr("## Steps\nDone carefully.\n"), Priority: ptr("high"), DueDate: ptr("2027-03-03")})
+		bare := e.issue("Bare", IssueInput{StatusID: ptr(e.p.status("Backlog"))})
+		e.aged()
+		must(e.RequireDates(ctx, e.owner, e.p.ID, true))(t)
+
+		check := func(name, status string, is IssueDetail, want string) {
+			t.Helper()
+			r := e.rule(e.owner, name, AutomationInput{
+				Trigger: &AutomationTrigger{On: onCommentCreated},
+				Actions: does(AutomationAction{Do: doSet, StatusID: status}),
+			})
+			must(e.AddComment(ctx, e.owner, is.ID, "", "Run", ""))(t)
+			run := e.work(r)
+			if run.State != "failed" || run.Reason != want {
+				t.Fatalf("%s: got (%s) %q, want (failed) %q", name, run.State, run.Reason, want)
+			}
+			if strings.Contains(run.Reason, "in the same call") || strings.Contains(run.Reason, "start_date") || strings.Contains(run.Reason, "due_date") {
+				t.Fatalf("%s: program wording leaked into %q", name, run.Reason)
+			}
+			must(e.UpdateAutomation(ctx, e.owner, e.p.ID, r.ID, AutomationInput{Enabled: ptr(false)}))(t)
+		}
+
+		// Begin of work (due date only) and end of work (both dates, and start date only).
+		check("Begin", "In Progress", complete, "Action 1: Missing fields: due date. Fill in what is missing on the issue")
+		check("Finish both", "Done", complete, "Action 1: Missing fields: start date, due date. Fill in what is missing on the issue")
+		check("Finish due only", "Done", dueOnly, "Action 1: Missing fields: start date. Fill in what is missing on the issue")
+		// Sections and fields together when leaving backlog, and with dates when finishing.
+		check("Leave backlog", "Todo", bare, "Action 1: Missing sections: Steps. Missing fields: priority. Fill in what is missing on the issue")
+		wantDone := "Action 1: Missing sections: Steps. Missing fields: priority, start date, due date. Fill in what is missing on the issue"
+		r := e.rule(e.owner, "Finish bare", AutomationInput{
+			Trigger: &AutomationTrigger{On: onCommentCreated},
+			Actions: does(AutomationAction{Do: doSet, StatusID: "Done"}),
+		})
+		for i := range ruleFailures {
+			must(e.AddComment(ctx, e.owner, bare.ID, "", "Again", ""))(t)
+			run := e.work(r)
+			if run.State != "failed" || run.Reason != wantDone {
+				t.Fatalf("run %d: got (%s) %q, want (failed) %q", i+1, run.State, run.Reason, wantDone)
+			}
+			if strings.Contains(run.Reason, "in the same call") || strings.Contains(run.Reason, "start_date") || strings.Contains(run.Reason, "due_date") {
+				t.Fatalf("run %d: program wording leaked into %q", i+1, run.Reason)
+			}
+		}
+		wantOff := "5 runs in a row failed (last: " + wantDone + ")"
+		got := must(e.Automation(ctx, e.owner, e.p.ID, r.ID))(t)
+		if got.Enabled || deref(got.OffReason) != wantOff {
+			t.Fatalf("off_reason = %q, want %q", deref(got.OffReason), wantOff)
+		}
+		var stopped string
+		if err := e.DB.Q().Get(ctx, &stopped, `SELECT new_value FROM events WHERE project_id = ? AND kind = 'automation.stopped' ORDER BY id DESC LIMIT 1`, e.p.ID); err != nil {
+			t.Fatal(err)
+		}
+		if stopped != wantOff {
+			t.Fatalf("automation.stopped = %q, want %q", stopped, wantOff)
+		}
+	})
+}
