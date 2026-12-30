@@ -110,45 +110,59 @@ func mergeAutoRetryDelay(autoTries int64) time.Duration {
 	return mergeAutoRetrySecondDelay
 }
 
+const (
+	mergeWakeActiveSQL  = `(hold_kind <> '' OR wake_due_at IS NOT NULL OR wake_kind <> '')`
+	mergeWakeUnwokenSQL = `job_id IS NULL AND refused_at IS NULL AND NOT stopped_by_person AND auto_tries = 0 AND ` + mergeWakeActiveSQL
+)
+
 func clearActiveMergeHoldsForIssue(ctx context.Context, q *store.Q, issueID string, now int64) error {
-	// Drop jobless rows so a later "ok" on the same head can wake or update instead of hitting an empty wake row.
-	if err := q.Exec(ctx, `DELETE FROM agent_merge_wakes
-		WHERE issue_id = ? AND job_id IS NULL AND refused_at IS NULL
-			AND NOT stopped_by_person AND auto_tries = 0
-			AND (hold_kind <> '' OR wake_due_at IS NOT NULL OR wake_kind <> '')`, issueID); err != nil {
+	// Drop unwoken rows so a later eligible event on the same head can wake or update instead of hitting an empty wake row.
+	if err := q.Exec(ctx, `DELETE FROM agent_merge_wakes WHERE issue_id = ? AND `+mergeWakeUnwokenSQL, issueID); err != nil {
 		return err
 	}
 	return q.Exec(ctx, `UPDATE agent_merge_wakes SET
 		hold_kind = '', hold_reason = '', wait_release_id = NULL, wait_release_name = '',
 		held_by = NULL, held_at = NULL, follow_action_id = NULL,
 		wake_due_at = NULL, wake_kind = '', wake_note = '', updated_at = ?
-		WHERE issue_id = ? AND (hold_kind <> '' OR wake_due_at IS NOT NULL OR wake_kind <> '')`,
+		WHERE issue_id = ? AND `+mergeWakeActiveSQL,
 		now, issueID)
 }
 
 func clearActiveMergeHoldsForPull(ctx context.Context, q *store.Q, repoID string, prNumber int64, exceptHead string, now int64) error {
 	if exceptHead != "" {
+		if err := q.Exec(ctx, `DELETE FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha <> ? AND `+mergeWakeUnwokenSQL,
+			repoID, prNumber, exceptHead); err != nil {
+			return err
+		}
 		return q.Exec(ctx, `UPDATE agent_merge_wakes SET
 			hold_kind = '', hold_reason = '', wait_release_id = NULL, wait_release_name = '',
 			held_by = NULL, held_at = NULL, follow_action_id = NULL,
 			wake_due_at = NULL, wake_kind = '', wake_note = '', updated_at = ?
-			WHERE repo_id = ? AND pr_number = ? AND head_sha <> ? AND (hold_kind <> '' OR wake_due_at IS NOT NULL OR wake_kind <> '')`,
+			WHERE repo_id = ? AND pr_number = ? AND head_sha <> ? AND `+mergeWakeActiveSQL,
 			now, repoID, prNumber, exceptHead)
+	}
+	if err := q.Exec(ctx, `DELETE FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND `+mergeWakeUnwokenSQL,
+		repoID, prNumber); err != nil {
+		return err
 	}
 	return q.Exec(ctx, `UPDATE agent_merge_wakes SET
 		hold_kind = '', hold_reason = '', wait_release_id = NULL, wait_release_name = '',
 		held_by = NULL, held_at = NULL, follow_action_id = NULL,
 		wake_due_at = NULL, wake_kind = '', wake_note = '', updated_at = ?
-		WHERE repo_id = ? AND pr_number = ? AND (hold_kind <> '' OR wake_due_at IS NOT NULL OR wake_kind <> '')`,
+		WHERE repo_id = ? AND pr_number = ? AND `+mergeWakeActiveSQL,
 		now, repoID, prNumber)
 }
 
 func clearActiveMergeHold(ctx context.Context, q *store.Q, repoID string, prNumber int64, headSHA string, now int64) error {
+	if err := q.Exec(ctx, `DELETE FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND `+mergeWakeUnwokenSQL,
+		repoID, prNumber, headSHA); err != nil {
+		return err
+	}
 	return q.Exec(ctx, `UPDATE agent_merge_wakes SET
 		hold_kind = '', hold_reason = '', wait_release_id = NULL, wait_release_name = '',
 		held_by = NULL, held_at = NULL, follow_action_id = NULL,
 		wake_due_at = NULL, wake_kind = '', wake_note = '', updated_at = ?
-		WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND (hold_kind <> '' OR wake_due_at IS NOT NULL OR wake_kind <> '')`,
+		WHERE repo_id = ? AND pr_number = ? AND head_sha = ? AND `+mergeWakeActiveSQL,
 		now, repoID, prNumber, headSHA)
 }
 
@@ -472,22 +486,15 @@ func (s *Service) sweepOneMergeWake(ctx context.Context, repoID string, prNumber
 				clearAll = true
 			}
 		}
-		clearedByChanges := false
 		if !clearAll {
 			var verdict string
 			if err := q.Get(ctx, &verdict, `SELECT verdict FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID); err == nil && verdict == "changes" {
 				clearAll = true
-				clearedByChanges = true
 			} else if err != nil && !store.NotFound(err) {
 				return err
 			}
 		}
 		if clearAll {
-			if clearedByChanges && w.JobID == nil && w.RefusedAt == nil && !w.StoppedByPerson && w.AutoTries == 0 &&
-				(w.HoldKind != "" || w.WakeDueAt != nil || w.WakeKind != "") {
-				return q.Exec(ctx, `DELETE FROM agent_merge_wakes WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
-					w.RepoID, w.PRNumber, w.HeadSHA)
-			}
 			return clearActiveMergeHold(ctx, q, w.RepoID, w.PRNumber, w.HeadSHA, nowMs)
 		}
 
@@ -598,6 +605,31 @@ func (s *Service) sweepOneMergeWake(ctx context.Context, repoID string, prNumber
 						return err
 					}
 					return s.askGitRepo(ctx, q, w.RepoID, false)
+				}
+				// Reached only when the PR head is still w.HeadSHA (a merged new head hit clearAll above).
+				// A jobless row has no ended merge job to trigger the fallback retry timer, so schedule it here.
+				if w.JobID == nil && !w.StoppedByPerson && w.AutoTries < maxMergeAutoTries && w.RefusedAt == nil {
+					baseAt := act.UpdatedAt
+					if baseAt <= 0 {
+						baseAt = nowMs
+					}
+					due := baseAt + mergeAutoRetryDelay(w.AutoTries).Milliseconds()
+					note := cutRunes("Update merge ended without changing the head: "+firstNonEmpty(act.Detail, "done"), 300)
+					if !openQ && nowMs >= due {
+						if err := q.Exec(ctx, `UPDATE agent_merge_wakes SET
+							hold_kind = '', hold_reason = '', held_by = NULL, held_at = NULL, follow_action_id = NULL,
+							wake_due_at = NULL, wake_kind = 'follow', wake_note = ?, updated_at = ?
+							WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+							note, nowMs, w.RepoID, w.PRNumber, w.HeadSHA); err != nil {
+							return err
+						}
+						return s.askGitRepo(ctx, q, w.RepoID, false)
+					}
+					return q.Exec(ctx, `UPDATE agent_merge_wakes SET
+						hold_kind = '', hold_reason = '', held_by = NULL, held_at = NULL, follow_action_id = NULL,
+						wake_due_at = ?, wake_kind = '', wake_note = ?, updated_at = ?
+						WHERE repo_id = ? AND pr_number = ? AND head_sha = ?`,
+						due, note, nowMs, w.RepoID, w.PRNumber, w.HeadSHA)
 				}
 				return clearActiveMergeHold(ctx, q, w.RepoID, w.PRNumber, w.HeadSHA, nowMs)
 			case "failed":
