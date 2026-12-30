@@ -596,3 +596,200 @@ func TestOutsideJobLimits(t *testing.T) {
 		e.ok(e.RunnerEnd(ctx, f.ra, pOld.Jobs[0].ID, RunnerEndInput{Attempt: pOld.Jobs[0].Attempt, Outcome: "done"}))
 	})
 }
+
+func TestOutsideSessionNotResumedByNormalJob(t *testing.T) {
+	const outsideLimitLine = "Because this job deals with text from outside, build variables and extra build network addresses are omitted and internet access is at most documentation; a build failing for a missing variable or blocked address is not a fault in the code."
+
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForMembers)
+		wantHosts := []string{"mirror.example.org"}
+		const wantSetup = "echo setup"
+		must(e.SetProjectEnv(ctx, e.owner, e.p.ID, "APP_ENV", ProjectEnvInput{Value: "test"}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsInternet: ptr(internetOpen),
+			AgentsBuild:    ptr(true),
+			BuildSetup:     ptr(wantSetup),
+			BuildNetList:   ptr(false),
+			BuildNetHosts:  &wantHosts,
+		}))(t)
+
+		assertFull := func(t *testing.T, rj RunnerJob) {
+			t.Helper()
+			if rj.Issue.Outside {
+				t.Fatalf("expected normal job outside=false, got true for %s", rj.ID)
+			}
+			if rj.Project.Internet != internetOpen || rj.Project.BuildEnv["APP_ENV"] != "test" || rj.Project.BuildNetList || !slices.Equal(rj.Project.BuildNetHosts, wantHosts) {
+				t.Fatalf("expected full project values, got internet=%q env=%+v list=%v hosts=%v",
+					rj.Project.Internet, rj.Project.BuildEnv, rj.Project.BuildNetList, rj.Project.BuildNetHosts)
+			}
+			if strings.Contains(rj.Prompt, outsideLimitLine) {
+				t.Fatalf("normal job prompt unexpectedly contains outside limit sentence:\n%s", rj.Prompt)
+			}
+		}
+		assertNarrow := func(t *testing.T, rj RunnerJob) {
+			t.Helper()
+			if !rj.Issue.Outside {
+				t.Fatalf("expected outside job outside=true, got false for %s", rj.ID)
+			}
+			if rj.Project.Internet != internetDocs || len(rj.Project.BuildEnv) != 0 || !rj.Project.BuildNetList || len(rj.Project.BuildNetHosts) != 0 {
+				t.Fatalf("expected narrow project values, got internet=%q env=%+v list=%v hosts=%v",
+					rj.Project.Internet, rj.Project.BuildEnv, rj.Project.BuildNetList, rj.Project.BuildNetHosts)
+			}
+			if !strings.Contains(rj.Prompt, outsideLimitLine) {
+				t.Fatalf("outside job prompt missing limit sentence:\n%s", rj.Prompt)
+			}
+		}
+		queueJob := func(issueID, reason string, outside bool) string {
+			id := store.NewID()
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, outside_issue, created_at)
+				VALUES (?, ?, ?, ?, ?, 'codex', ?, TRUE, 'queued', 0, '', ?, ?)`,
+				id, f.bot.UserID, issueID, e.p.ID, f.runner.ID, reason, outside, e.clock().UnixMilli())
+			return id
+		}
+
+		handoffAndAck := func() RunnerJob {
+			t.Helper()
+			p := f.poll("inst-1", nil, 2)
+			if len(p.Jobs) != 1 {
+				t.Fatalf("expected 1 handed job, got %d (%+v)", len(p.Jobs), p.Jobs)
+			}
+			rj := p.Jobs[0]
+			f.poll("inst-1", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 1)
+			var ids []string
+			for _, inp := range p.Inputs {
+				if inp.Job == rj.ID {
+					for _, it := range inp.Items {
+						ids = append(ids, it.ID)
+					}
+				}
+			}
+			if len(ids) > 0 {
+				e.ok(e.RunnerInputs(ctx, f.ra, rj.ID, RunnerInputsAck{Attempt: &rj.Attempt, Delivered: ids}))
+			}
+			return rj
+		}
+
+		// 1. Outside job ends cleanly with no follow-up; later ci job starts fresh with full values.
+		// Then the new normal session saved by ci is resumed by a later review_changes job.
+		is1 := e.issue("Outside then CI", IssueInput{AssigneeID: &f.bot.UserID})
+		j1ID := f.jobID(is1.ID)
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, outside, outside_job, created_at)
+			VALUES (?, ?, 'agent_message', 'ext msg', TRUE, TRUE, ?)`, store.NewID(), j1ID, e.clock().UnixMilli())
+		rj1 := handoffAndAck()
+		if rj1.ID != j1ID || rj1.Session != "" {
+			t.Fatalf("expected fresh outside job %s, got id=%s session=%q", j1ID, rj1.ID, rj1.Session)
+		}
+		assertNarrow(t, rj1)
+		e.ok(e.RunnerSession(ctx, f.ra, rj1.ID, RunnerSessionInput{Attempt: rj1.Attempt, Session: "sess-outside"}))
+		e.ok(e.RunnerEnd(ctx, f.ra, rj1.ID, RunnerEndInput{Attempt: rj1.Attempt, Outcome: "done"}))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND state IN ('queued', 'running', 'waiting')`, is1.ID); n != 0 {
+			t.Fatalf("expected no follow-up job after clean outside job end, got %d", n)
+		}
+
+		ciID := queueJob(is1.ID, "ci", false)
+		rjCI := handoffAndAck()
+		if rjCI.ID != ciID || rjCI.Session != "" {
+			t.Fatalf("expected fresh session for ci job %s after outside job, got id=%s session=%q", ciID, rjCI.ID, rjCI.Session)
+		}
+		if got := must(e.Job(ctx, e.owner, rjCI.ID))(t); !got.Brain.NewSession {
+			t.Fatalf("expected brain.new_session=true for fresh ci job, got %+v", got.Brain)
+		}
+		assertFull(t, rjCI)
+		// Re-reporting the same outside session ID from a non-outside job must not clear outside.
+		e.ok(e.RunnerSession(ctx, f.ra, rjCI.ID, RunnerSessionInput{Attempt: rjCI.Attempt, Session: "sess-outside"}))
+		var stillOutside bool
+		e.ok(e.DB.Q().Get(ctx, &stillOutside, `SELECT outside FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = 'codex'`, f.bot.UserID, is1.ID))
+		if !stillOutside {
+			t.Fatal("expected re-reporting same outside session ID to keep outside=true")
+		}
+		// Saving a brand-new session from the clean ci job clears outside so the next normal job resumes it.
+		e.ok(e.RunnerSession(ctx, f.ra, rjCI.ID, RunnerSessionInput{Attempt: rjCI.Attempt, Session: "sess-ci"}))
+		e.ok(e.RunnerEnd(ctx, f.ra, rjCI.ID, RunnerEndInput{Attempt: rjCI.Attempt, Outcome: "done"}))
+
+		revID := queueJob(is1.ID, jobReasonReviewChanges, false)
+		rjRev := f.handoffOne("inst-1")
+		if rjRev.ID != revID || rjRev.Session != "sess-ci" {
+			t.Fatalf("expected review_changes job %s to resume normal sess-ci, got id=%s session=%q", revID, rjRev.ID, rjRev.Session)
+		}
+		if got := must(e.Job(ctx, e.owner, rjRev.ID))(t); got.Brain.NewSession {
+			t.Fatalf("expected brain.new_session=false for resumed normal session, got %+v", got.Brain)
+		}
+		assertFull(t, rjRev)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjRev.ID, RunnerEndInput{Attempt: rjRev.Attempt, Outcome: "done"}))
+
+		// 2. Normal session resumed by a separate outside job marks the session outside at handoff
+		// (even without a RunnerSession call), so a later review_changes job starts fresh with full values,
+		// while another outside job may still resume it with narrow values.
+		is2 := e.issue("Normal then outside then normal", IssueInput{AssigneeID: &f.bot.UserID})
+		rjNorm := f.handoffOne("inst-1")
+		if rjNorm.Issue.ID != is2.ID {
+			t.Fatalf("expected normal job on %s, got %s", is2.ID, rjNorm.Issue.ID)
+		}
+		assertFull(t, rjNorm)
+		e.ok(e.RunnerSession(ctx, f.ra, rjNorm.ID, RunnerSessionInput{Attempt: rjNorm.Attempt, Session: "sess-norm"}))
+		e.ok(e.RunnerEnd(ctx, f.ra, rjNorm.ID, RunnerEndInput{Attempt: rjNorm.Attempt, Outcome: "done"}))
+
+		// Normal follow-up resumes sess-norm with full values.
+		must(e.MessageJob(ctx, e.owner, rjNorm.ID, "normal follow-up"))(t)
+		rjNorm2 := handoffAndAck()
+		if rjNorm2.Session != "sess-norm" {
+			t.Fatalf("expected normal job to resume sess-norm, got %q", rjNorm2.Session)
+		}
+		assertFull(t, rjNorm2)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjNorm2.ID, RunnerEndInput{Attempt: rjNorm2.Attempt, Outcome: "done"}))
+
+		// Separate outside job resumes sess-norm with narrow values and marks it outside immediately.
+		outLaterID := queueJob(is2.ID, "agent_message", true)
+		rjOutLater := handoffAndAck()
+		if rjOutLater.ID != outLaterID || rjOutLater.Session != "sess-norm" {
+			t.Fatalf("expected outside job %s to resume sess-norm, got id=%s session=%q", outLaterID, rjOutLater.ID, rjOutLater.Session)
+		}
+		assertNarrow(t, rjOutLater)
+		var markedOutside bool
+		e.ok(e.DB.Q().Get(ctx, &markedOutside, `SELECT outside FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = 'codex'`, f.bot.UserID, is2.ID))
+		if !markedOutside {
+			t.Fatal("expected resuming a clean session in an outside job to mark outside=true at handoff")
+		}
+		// An outside follow-up continues sess-norm with narrow values.
+		f.poll("inst-1", []RunnerRunningRef{{Job: rjOutLater.ID, Attempt: rjOutLater.Attempt}}, 1)
+		must(e.MessageJob(ctx, e.owner, rjOutLater.ID, "continue outside"))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjOutLater.ID, RunnerEndInput{Attempt: rjOutLater.Attempt, Outcome: "done"}))
+		rjOutFollow := handoffAndAck()
+		if rjOutFollow.Session != "sess-norm" {
+			t.Fatalf("expected outside follow-up to continue sess-norm, got %q", rjOutFollow.Session)
+		}
+		assertNarrow(t, rjOutFollow)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjOutFollow.ID, RunnerEndInput{Attempt: rjOutFollow.Attempt, Outcome: "done"}))
+
+		// Separate later normal review_changes job starts fresh with full values.
+		rev2ID := queueJob(is2.ID, jobReasonReviewChanges, false)
+		rjRev2 := f.handoffOne("inst-1")
+		if rjRev2.ID != rev2ID || rjRev2.Session != "" {
+			t.Fatalf("expected fresh session for review_changes %s after outside session, got id=%s session=%q", rev2ID, rjRev2.ID, rjRev2.Session)
+		}
+		assertFull(t, rjRev2)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjRev2.ID, RunnerEndInput{Attempt: rjRev2.Attempt, Outcome: "done"}))
+
+		// 3. Session saved before migration 0093 (column defaults to TRUE) is not resumed by a normal job,
+		// and may still be resumed by an outside job.
+		is3 := e.issue("Pre-update session", IssueInput{AssigneeID: &f.bot.UserID})
+		j3Norm := f.jobID(is3.ID)
+		e.sql(`INSERT INTO agent_sessions (agent_id, issue_id, program, runner_id, session, updated_at)
+			VALUES (?, ?, 'codex', ?, 'sess-pre-update', ?)`, f.bot.UserID, is3.ID, f.runner.ID, e.clock().UnixMilli())
+		rjPreNorm := f.handoffOne("inst-1")
+		if rjPreNorm.ID != j3Norm || rjPreNorm.Session != "" {
+			t.Fatalf("expected normal job %s to start fresh for pre-update session, got id=%s session=%q", j3Norm, rjPreNorm.ID, rjPreNorm.Session)
+		}
+		assertFull(t, rjPreNorm)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjPreNorm.ID, RunnerEndInput{Attempt: rjPreNorm.Attempt, Outcome: "done"}))
+
+		j3Out := queueJob(is3.ID, "agent_message", true)
+		rjPreOut := f.handoffOne("inst-1")
+		if rjPreOut.ID != j3Out || rjPreOut.Session != "sess-pre-update" {
+			t.Fatalf("expected outside job %s to resume pre-update session, got id=%s session=%q", j3Out, rjPreOut.ID, rjPreOut.Session)
+		}
+		assertNarrow(t, rjPreOut)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjPreOut.ID, RunnerEndInput{Attempt: rjPreOut.Attempt, Outcome: "done"}))
+	})
+}
