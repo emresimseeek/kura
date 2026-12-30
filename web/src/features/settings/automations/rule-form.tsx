@@ -2340,7 +2340,6 @@ export function AutomationRulePage({
                         {t("settings.automations.noIssueHint")}
                       </p>
                     )}
-
                     {trigger.on === "issue.changed" && (
                       <>
                         <SelectField
