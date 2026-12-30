@@ -524,6 +524,62 @@ func TestImportTurnsOneAtATimeAndRestart(t *testing.T) {
 		if maxActive.Load() != 1 {
 			t.Fatalf("expected max concurrency 1, got %d", maxActive.Load())
 		}
+
+		// Shutdown during a turn must still persist stop (e.g. auth_failed) and wait (Retry-After).
+		must(e.StopImport(ctx, e.owner, impShut.ID))(t)
+		var shutOutcome atomic.Int32
+		shutEntered := make(chan struct{})
+		e.RegisterImportSource(&fakeImportSource{
+			kind: "turn_shut_src",
+			run: func(ctx context.Context, turn *ImportTurn) ImportTurnResult {
+				close(shutEntered)
+				<-ctx.Done()
+				if shutOutcome.Load() == 1 {
+					return ImportTurnResult{Outcome: ImportOutcomeStop, StopReason: ImportStopAuthFailed}
+				}
+				return ImportTurnResult{Outcome: ImportOutcomeWait, RetryAfter: 10 * time.Minute}
+			},
+		})
+		shutConn := e.importConn(e.owner, "turn_shut_src", "tok")
+
+		shutOutcome.Store(1)
+		impStopShut := e.startImport(e.owner, shutConn.ID, "STOPSHUT", ImportModeImport, nil)
+		shutCtx, cancelShut := context.WithCancel(ctx)
+		go func() {
+			_, err := e.RunNextImport(shutCtx)
+			done <- err
+		}()
+		<-shutEntered
+		cancelShut()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		gotStopShut := must(e.ImportRun(ctx, e.owner, impStopShut.ID))(t)
+		if gotStopShut.State != ImportStateStopped || gotStopShut.StopReason != ImportStopAuthFailed {
+			t.Fatalf("shutdown dropped auth_failed stop: %+v", gotStopShut)
+		}
+		if must(e.RunNextImport(ctx))(t) {
+			t.Fatal("auth_failed import saved during shutdown was retried automatically")
+		}
+
+		shutEntered = make(chan struct{})
+		shutOutcome.Store(2)
+		impWaitShut := e.startImport(e.owner, shutConn.ID, "WAITSHUT", ImportModeImport, nil)
+		waitCtx, cancelWait := context.WithCancel(ctx)
+		go func() {
+			_, err := e.RunNextImport(waitCtx)
+			done <- err
+		}()
+		<-shutEntered
+		cancelWait()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		gotWaitShut := must(e.ImportRun(ctx, e.owner, impWaitShut.ID))(t)
+		wantWait := clock().Add(10 * time.Minute).UnixMilli()
+		if gotWaitShut.State != ImportStateWaiting || gotWaitShut.WaitUntil == nil || *gotWaitShut.WaitUntil != wantWait {
+			t.Fatalf("shutdown dropped wait_until (want %d): %+v", wantWait, gotWaitShut)
+		}
 	})
 }
 
@@ -616,16 +672,20 @@ func TestImportRightsAndOutsideScope(t *testing.T) {
 		bot := e.agent(e.owner, "Bot")
 		e.sql(`UPDATE workspace_members SET role = 'member' WHERE workspace_id = ? AND user_id = ?`, e.ws.ID, bot.UserID)
 
-		// Outside-confined job key is refused on every mutating import method.
+		// Outside-confined job key is refused on every import method (read and write).
 		outsideKey := e.key(e.owner, bot.UserID, []string{"read", "write", "delete"})
 		outsideKey.JobID, outsideKey.JobProjectID, outsideKey.JobIssueID, outsideKey.JobOutside = store.NewID(), e.p.ID, e.issue("Out", IssueInput{}).ID, true
 		e.refused(skip(e.CreateImportConnection(ctx, outsideKey, e.ws.ID, ImportConnectionInput{Kind: "rights_src", Address: "https://example.com", Token: "tok"})), "outside_scope")
 
 		conn := e.importConn(member, "rights_src", "tok")
 		imp := e.startImport(member, conn.ID, "MEM", ImportModeImport, nil)
+		e.refused(skip(e.ImportConnection(ctx, outsideKey, conn.ID)), "outside_scope")
 		e.refused(skip(e.SetImportConnectionToken(ctx, outsideKey, conn.ID, "new-tok")), "outside_scope")
 		e.refused(e.DeleteImportConnection(ctx, outsideKey, conn.ID), "outside_scope")
 		e.refused(skip(e.CreateImport(ctx, outsideKey, CreateImportInput{ConnectionID: conn.ID, SourceKey: "X"})), "outside_scope")
+		e.refused(skip(e.ImportRun(ctx, outsideKey, imp.ID)), "outside_scope")
+		e.refused(skip(e.ImportRuns(ctx, outsideKey, e.ws.ID)), "outside_scope")
+		e.refused(skip(e.ImportNotes(ctx, outsideKey, imp.ID, "", 10, "")), "outside_scope")
 		e.refused(skip(e.StopImport(ctx, outsideKey, imp.ID)), "outside_scope")
 		e.refused(skip(e.ResumeImport(ctx, outsideKey, imp.ID)), "outside_scope")
 		e.refused(e.DeleteImport(ctx, outsideKey, imp.ID), "outside_scope")
@@ -638,7 +698,7 @@ func TestImportRightsAndOutsideScope(t *testing.T) {
 		e.refused(skip(e.ImportRun(ctx, otherMember, imp.ID)), "not_found")
 		e.refused(skip(e.StopImport(ctx, otherMember, imp.ID)), "not_found")
 		e.refused(skip(e.CreateImport(ctx, otherMember, CreateImportInput{ConnectionID: conn.ID, SourceKey: "STEAL"})), "not_found")
-		// Manager can see member's import.
+		// Manager in a browser session can see member's import.
 		_ = must(e.ImportRun(ctx, e.owner, imp.ID))(t)
 
 		// Delete requires delete scope.
@@ -650,8 +710,26 @@ func TestImportRightsAndOutsideScope(t *testing.T) {
 		falseVal := false
 		e.refused(skip(e.CreateImport(ctx, member, CreateImportInput{ConnectionID: conn.ID, SourceKey: "TRUST", Outside: &falseVal})), "forbidden")
 		ownerConn := e.importConn(e.owner, "rights_src", "tok")
-		ownerKey := e.key(e.owner, "", []string{"read", "write"})
+		ownerImp := e.startImport(e.owner, ownerConn.ID, "OWN", ImportModeImport, nil)
+		ownerKey := e.key(e.owner, "", []string{"read", "write", "delete"})
 		e.refused(skip(e.CreateImport(ctx, ownerKey, CreateImportInput{ConnectionID: ownerConn.ID, SourceKey: "TRUST", Outside: &falseVal})), "session_required")
+
+		// A personal API key of a workspace owner cannot see or control another member's imports or connections.
+		e.refused(skip(e.ImportConnection(ctx, ownerKey, conn.ID)), "not_found")
+		e.refused(skip(e.SetImportConnectionToken(ctx, ownerKey, conn.ID, "hijack")), "not_found")
+		e.refused(e.DeleteImportConnection(ctx, ownerKey, conn.ID), "not_found")
+		e.refused(skip(e.CreateImport(ctx, ownerKey, CreateImportInput{ConnectionID: conn.ID, SourceKey: "HIJACK"})), "not_found")
+		e.refused(skip(e.ImportRun(ctx, ownerKey, imp.ID)), "not_found")
+		e.refused(skip(e.ImportNotes(ctx, ownerKey, imp.ID, "", 10, "")), "not_found")
+		e.refused(skip(e.StopImport(ctx, ownerKey, imp.ID)), "not_found")
+		e.refused(skip(e.ResumeImport(ctx, ownerKey, imp.ID)), "not_found")
+		e.refused(e.DeleteImport(ctx, ownerKey, imp.ID), "not_found")
+		ownerKeyRuns := must(e.ImportRuns(ctx, ownerKey, e.ws.ID))(t)
+		if len(ownerKeyRuns) != 1 || ownerKeyRuns[0].ID != ownerImp.ID {
+			t.Fatalf("owner API key saw unexpected imports: %+v", ownerKeyRuns)
+		}
+		_ = must(e.ImportConnection(ctx, ownerKey, ownerConn.ID))(t)
+		e.ok(e.DeleteImport(ctx, e.owner, ownerImp.ID))
 		e.ok(e.DeleteImport(ctx, e.owner, imp.ID))
 
 		checkStops := func(name string, starter Actor, setup func(impID string)) {
@@ -728,6 +806,78 @@ func TestImportRightsAndOutsideScope(t *testing.T) {
 			t.Fatalf("expected stopped/access_lost for demoted outside=false starter, got %+v", got)
 		}
 
+		// Project-level rights and workspace moves stop the import once project_id is set.
+		projMember := e.join("Proj Mem", "member")
+		priv := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Private"), Key: ptr("PRV"), Visibility: ptr("private")}))(t)
+		must(e.SetProjectMember(ctx, e.owner, priv.ID, projMember.UserID, "member"))(t)
+		checkStops("downgraded to project viewer", projMember, func(impID string) {
+			e.sql(`UPDATE imports SET project_id = ? WHERE id = ?`, priv.ID, impID)
+			e.sql(`UPDATE project_members SET role = 'viewer' WHERE project_id = ? AND user_id = ?`, priv.ID, projMember.UserID)
+		})
+		must(e.SetProjectMember(ctx, e.owner, priv.ID, projMember.UserID, "member"))(t)
+		checkStops("removed from private project", projMember, func(impID string) {
+			e.sql(`UPDATE imports SET project_id = ? WHERE id = ?`, priv.ID, impID)
+			e.sql(`DELETE FROM project_members WHERE project_id = ? AND user_id = ?`, priv.ID, projMember.UserID)
+		})
+		away := must(e.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("Away"), Slug: ptr("away-imp")}))(t)
+		moved := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("Moved"), Key: ptr("MVD")}))(t)
+		checkStops("project moved to another workspace", e.owner, func(impID string) {
+			e.sql(`UPDATE imports SET project_id = ? WHERE id = ?`, moved.ID, impID)
+			must(e.MoveProject(ctx, e.owner, moved.ID, MoveProjectInput{WorkspaceID: away.ID}))(t)
+		})
+
+		// Project moved or access lost mid-turn (between starter check and turn.Tx) stops cleanly and writes nothing.
+		midMoved := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{Name: ptr("MidMoved"), Key: ptr("MMV")}))(t)
+		var midMode string
+		midTxErr := make(chan error, 1)
+		e.RegisterImportSource(&fakeImportSource{
+			kind: "mid_rights_src",
+			run: func(ctx context.Context, turn *ImportTurn) ImportTurnResult {
+				switch midMode {
+				case "move":
+					must(e.MoveProject(ctx, e.owner, midMoved.ID, MoveProjectInput{WorkspaceID: away.ID}))(t)
+				case "viewer":
+					e.sql(`UPDATE project_members SET role = 'viewer' WHERE project_id = ? AND user_id = ?`, priv.ID, projMember.UserID)
+				}
+				err := turn.Tx(ctx, func(q *store.Q, st *ImportTurnState) error {
+					_, err := st.PutRecord(ctx, ImportRecordInput{Kind: "item", ExternalID: "BAD-" + midMode, LocalID: "nope"})
+					return err
+				})
+				midTxErr <- err
+				return ImportTurnResult{Outcome: ImportOutcomeDone}
+			},
+		})
+		midMode = "move"
+		midMoveConn := e.importConn(e.owner, "mid_rights_src", "tok")
+		midMoveImp := e.startImport(e.owner, midMoveConn.ID, "MMV", ImportModeImport, nil)
+		e.sql(`UPDATE imports SET project_id = ? WHERE id = ?`, midMoved.ID, midMoveImp.ID)
+		must(e.RunNextImport(ctx))(t)
+		if err := <-midTxErr; !errors.Is(err, ErrImportStopped) {
+			t.Fatalf("expected ErrImportStopped on mid-turn move, got %v", err)
+		}
+		if got := must(e.ImportRun(ctx, e.owner, midMoveImp.ID))(t); got.State != ImportStateStopped || got.StopReason != ImportStopAccessLost {
+			t.Fatalf("expected stopped/access_lost on mid-turn move, got %+v", got)
+		}
+		if e.count(`SELECT COUNT(*) FROM import_records WHERE external_id = 'BAD-move'`) != 0 {
+			t.Fatal("record written after mid-turn project move")
+		}
+
+		midMode = "viewer"
+		must(e.SetProjectMember(ctx, e.owner, priv.ID, projMember.UserID, "member"))(t)
+		midViewConn := e.importConn(projMember, "mid_rights_src", "tok")
+		midViewImp := e.startImport(projMember, midViewConn.ID, "PRV", ImportModeImport, nil)
+		e.sql(`UPDATE imports SET project_id = ? WHERE id = ?`, priv.ID, midViewImp.ID)
+		must(e.RunNextImport(ctx))(t)
+		if err := <-midTxErr; !errors.Is(err, ErrImportStopped) {
+			t.Fatalf("expected ErrImportStopped on mid-turn viewer downgrade, got %v", err)
+		}
+		if got := must(e.ImportRun(ctx, e.owner, midViewImp.ID))(t); got.State != ImportStateStopped || got.StopReason != ImportStopAccessLost {
+			t.Fatalf("expected stopped/access_lost on mid-turn viewer downgrade, got %+v", got)
+		}
+		if e.count(`SELECT COUNT(*) FROM import_records WHERE external_id = 'BAD-viewer'`) != 0 {
+			t.Fatal("record written after mid-turn project viewer downgrade")
+		}
+
 		// Unregistered source stops cleanly with source_missing.
 		e.sql(`UPDATE imports SET source = 'missing_src', state = 'running', stop_reason = '' WHERE id = ?`, trustImp.ID)
 		e.sql(`UPDATE imports SET started_by = ? WHERE id = ?`, e.owner.UserID, trustImp.ID)
@@ -744,7 +894,7 @@ func TestImportTokenEncryptionExpiryAndNoLeak(t *testing.T) {
 		ctx := t.Context()
 		clock, advance := newImportClock(time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC))
 		e.clock = clock
-		const secret = "tok_never_leak_9f8e7d6c5b4a"
+		const secret = `tok_<>&"\9f8e7d6c5b4a`
 
 		var logBuf bytes.Buffer
 		oldLog := e.Log
@@ -756,8 +906,11 @@ func TestImportTokenEncryptionExpiryAndNoLeak(t *testing.T) {
 			run: func(ctx context.Context, turn *ImportTurn) ImportTurnResult {
 				_ = turn.Tx(ctx, func(q *store.Q, st *ImportTurnState) error {
 					st.SetProjectID(e.p.ID)
-					_, _ = st.PutRecord(ctx, ImportRecordInput{Kind: "item", ExternalID: turn.Import.SourceKey, LocalID: "l", Data: map[string]any{"leak": secret}})
-					_, _ = st.AddNote(ctx, "warn", "ext-"+secret, "saw "+secret, map[string]any{"t": secret})
+					st.SetSourceName("Project " + secret)
+					_ = st.SetPlace(map[string]any{"cursor": "at-" + secret, "key-" + secret: "val"})
+					st.SetCounts(map[string]ImportCount{"items-" + secret: {Done: 1, Total: 2}})
+					_, _ = st.PutRecord(ctx, ImportRecordInput{Kind: "item", ExternalID: turn.Import.SourceKey + "-" + secret, LocalID: "l", Data: map[string]any{"leak": secret, "k-" + secret: 1}})
+					_, _ = st.AddNote(ctx, "warn-"+secret, "ext-"+secret, "saw "+secret, map[string]any{"t": secret, "mk-" + secret: "v"})
 					return nil
 				})
 				if turn.Import.Mode == ImportModeDryRun {
@@ -811,11 +964,38 @@ func TestImportTokenEncryptionExpiryAndNoLeak(t *testing.T) {
 		}
 		e.refused(skip(e.ResumeImport(ctx, e.owner, stopImp.ID)), "import_token_missing")
 
-		// 5. Replacing token and deleting the remaining stopped import deletes token at once (all remaining real imports are done).
+		// 5. Replacing token after an old finished real import keeps the new token across deletes and dry runs.
 		must(e.SetImportConnectionToken(ctx, e.owner, conn.ID, secret))(t)
 		e.ok(e.DeleteImport(ctx, e.owner, stopImp.ID))
+		afterDeleteStopped := must(e.ImportConnection(ctx, e.owner, conn.ID))(t)
+		if !afterDeleteStopped.HasToken || afterDeleteStopped.TokenExpiresAt == nil {
+			t.Fatalf("new token deleted when deleting old stopped import: %+v", afterDeleteStopped)
+		}
+		// Deleting an old dry run while an old finished real import remains must also keep the new token.
+		e.ok(e.DeleteImport(ctx, e.owner, dry.ID))
+		afterDeleteDry := must(e.ImportConnection(ctx, e.owner, conn.ID))(t)
+		if !afterDeleteDry.HasToken || afterDeleteDry.TokenExpiresAt == nil {
+			t.Fatalf("new token deleted when deleting old dry run: %+v", afterDeleteDry)
+		}
+		// Running a new dry run to done after setting a new token must keep the new token so a second real run starts.
+		dry2 := e.startImport(e.owner, conn.ID, "DRY2", ImportModeDryRun, nil)
+		must(e.RunNextImport(ctx))(t)
+		afterDry2 := must(e.ImportConnection(ctx, e.owner, conn.ID))(t)
+		if !afterDry2.HasToken || afterDry2.TokenExpiresAt == nil {
+			t.Fatalf("new token deleted when dry run finished alongside old real import: %+v", afterDry2)
+		}
+		// A second real import runs with the new token and deletes it at once when done.
+		secondReal := e.startImport(e.owner, conn.ID, "OK2", ImportModeImport, nil)
+		must(e.RunNextImport(ctx))(t)
 		if must(e.ImportConnection(ctx, e.owner, conn.ID))(t).HasToken {
-			t.Fatal("expected token deleted immediately once only done imports remained")
+			t.Fatal("expected token deleted immediately after real import finished with current token")
+		}
+		// Deleting an old finished real import after setting yet another token must not delete the new token.
+		must(e.SetImportConnectionToken(ctx, e.owner, conn.ID, secret))(t)
+		e.ok(e.DeleteImport(ctx, e.owner, doneImp.ID))
+		afterDeleteOldReal := must(e.ImportConnection(ctx, e.owner, conn.ID))(t)
+		if !afterDeleteOldReal.HasToken || afterDeleteOldReal.TokenExpiresAt == nil {
+			t.Fatalf("new token deleted when deleting old finished real import: %+v", afterDeleteOldReal)
 		}
 
 		// 6. Unused connection token expires after 7 days.
@@ -826,35 +1006,299 @@ func TestImportTokenEncryptionExpiryAndNoLeak(t *testing.T) {
 			t.Fatal("unused connection token was not deleted after 7 days")
 		}
 
-		// 7. Token never appears in JSON answers, events, audit log, notes, import rows, or logs.
+		// 7. Token never appears (raw or JSON-escaped) in JSON answers, events, audit log, notes, import rows, records, or logs.
+		variants := importTokenVariants(secret)
 		checkNoSecret := func(label string, v any) {
 			t.Helper()
 			raw, _ := json.Marshal(v)
-			if strings.Contains(string(raw), secret) {
-				t.Fatalf("secret leaked in %s: %s", label, raw)
+			s := string(raw)
+			for _, variant := range variants {
+				if strings.Contains(s, variant) {
+					t.Fatalf("secret leaked in %s: %s", label, s)
+				}
+			}
+		}
+		checkNoSecretText := func(label, s string) {
+			t.Helper()
+			for _, variant := range variants {
+				if strings.Contains(s, variant) {
+					t.Fatalf("secret leaked in %s: %s", label, s)
+				}
 			}
 		}
 		checkNoSecret("conn", afterDry)
-		checkNoSecret("dry", must(e.ImportRun(ctx, e.owner, dry.ID))(t))
-		checkNoSecret("done", must(e.ImportRun(ctx, e.owner, doneImp.ID))(t))
-		checkNoSecret("notes", must(e.ImportNotes(ctx, e.owner, doneImp.ID, "", 50, ""))(t))
+		checkNoSecret("dry2", must(e.ImportRun(ctx, e.owner, dry2.ID))(t))
+		checkNoSecret("secondReal", must(e.ImportRun(ctx, e.owner, secondReal.ID))(t))
+		checkNoSecret("notes", must(e.ImportNotes(ctx, e.owner, secondReal.ID, "", 50, ""))(t))
 		var auditText []string
 		e.ok(e.DB.Q().Select(ctx, &auditText, `SELECT action || ' ' || details FROM audit_log`))
-		if strings.Contains(strings.Join(auditText, "\n"), secret) {
-			t.Fatal("secret leaked in audit_log")
-		}
+		checkNoSecretText("audit_log", strings.Join(auditText, "\n"))
 		var eventText []string
 		e.ok(e.DB.Q().Select(ctx, &eventText, `SELECT kind || ' ' || COALESCE(old_value, '') || ' ' || COALESCE(new_value, '') FROM events`))
-		if strings.Contains(strings.Join(eventText, "\n"), secret) {
-			t.Fatal("secret leaked in events")
+		checkNoSecretText("events", strings.Join(eventText, "\n"))
+		var impText []string
+		e.ok(e.DB.Q().Select(ctx, &impText, `SELECT source_name || ' ' || place || ' ' || counts || ' ' || note_counts || ' ' || stop_reason FROM imports`))
+		checkNoSecretText("imports", strings.Join(impText, "\n"))
+		var recText []string
+		e.ok(e.DB.Q().Select(ctx, &recText, `SELECT external_id || ' ' || data FROM import_records`))
+		checkNoSecretText("import_records", strings.Join(recText, "\n"))
+		var noteText []string
+		e.ok(e.DB.Q().Select(ctx, &noteText, `SELECT reason || ' ' || external_id || ' ' || detail || ' ' || data FROM import_notes`))
+		checkNoSecretText("import_notes", strings.Join(noteText, "\n"))
+		checkNoSecretText("logs", logBuf.String())
+	})
+}
+
+func TestImportSitesKeepSameExternalIDSeparate(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.RegisterImportSource(&fakeImportSource{
+			kind: "site_src",
+			run: func(ctx context.Context, turn *ImportTurn) ImportTurnResult {
+				err := turn.Tx(ctx, func(q *store.Q, st *ImportTurnState) error {
+					st.SetProjectID(e.p.ID)
+					switch turn.Import.SourceKey {
+					case "A":
+						created, err := st.PutRecord(ctx, ImportRecordInput{Kind: "item", ExternalID: "10500", LocalID: "loc-a"})
+						if err != nil || !created {
+							return errors.New("expected site A item 10500 created")
+						}
+						created, err = st.PutRecord(ctx, ImportRecordInput{Kind: "link", ExternalID: "20000", State: ImportRecordWaiting})
+						if err != nil || !created {
+							return errors.New("expected site A waiting link 20000 created")
+						}
+					case "B":
+						created, err := st.PutRecord(ctx, ImportRecordInput{Kind: "item", ExternalID: "10500", LocalID: "loc-b"})
+						if err != nil || !created {
+							return errors.New("expected site B item 10500 created separately")
+						}
+						rec, found, err := st.LookupRecord(ctx, e.p.ID, "item", "10500")
+						if err != nil || !found || deref(rec.LocalID) != "loc-b" {
+							return errors.New("expected site B lookup to return loc-b")
+						}
+						resolved, err := st.ResolveRecord(ctx, e.p.ID, "link", "20000", "loc-wrong", nil)
+						if err != nil || resolved {
+							return errors.New("site B must not resolve site A waiting link")
+						}
+					case "A2":
+						created, err := st.PutRecord(ctx, ImportRecordInput{Kind: "item", ExternalID: "10500", LocalID: "loc-dup"})
+						if err != nil || created {
+							return errors.New("expected normalized site A address to match existing record")
+						}
+						rec, found, err := st.LookupRecord(ctx, e.p.ID, "item", "10500")
+						if err != nil || !found || deref(rec.LocalID) != "loc-a" {
+							return errors.New("expected site A2 lookup to return loc-a")
+						}
+						resolved, err := st.ResolveRecord(ctx, e.p.ID, "link", "20000", "loc-link-a", nil)
+						if err != nil || !resolved {
+							return errors.New("expected normalized site A2 to resolve site A waiting link")
+						}
+					}
+					return nil
+				})
+				if err != nil {
+					return ImportTurnResult{Outcome: ImportOutcomeFail, Err: err}
+				}
+				return ImportTurnResult{Outcome: ImportOutcomeDone}
+			},
+		})
+
+		connA := must(e.CreateImportConnection(ctx, e.owner, e.ws.ID, ImportConnectionInput{
+			Kind: "site_src", Address: "https://SITE-A.EXAMPLE.COM:443/jira/", Token: "tok-a",
+		}))(t)
+		connB := must(e.CreateImportConnection(ctx, e.owner, e.ws.ID, ImportConnectionInput{
+			Kind: "site_src", Address: "https://site-b.example.com/jira", Token: "tok-b",
+		}))(t)
+		connA2 := must(e.CreateImportConnection(ctx, e.owner, e.ws.ID, ImportConnectionInput{
+			Kind: "site_src", Address: "https://site-a.example.com/jira", Token: "tok-a2",
+		}))(t)
+
+		impA := e.startImport(e.owner, connA.ID, "A", ImportModeImport, nil)
+		impB := e.startImport(e.owner, connB.ID, "B", ImportModeImport, nil)
+		impA2 := e.startImport(e.owner, connA2.ID, "A2", ImportModeImport, nil)
+		if impA.SourceSite != "https://site-a.example.com/jira" || impA2.SourceSite != impA.SourceSite || impB.SourceSite != "https://site-b.example.com/jira" {
+			t.Fatalf("unexpected normalized source_site: A=%q B=%q A2=%q", impA.SourceSite, impB.SourceSite, impA2.SourceSite)
 		}
-		var recData []string
-		e.ok(e.DB.Q().Select(ctx, &recData, `SELECT data FROM import_records`))
-		if strings.Contains(strings.Join(recData, "\n"), secret) {
-			t.Fatal("secret leaked in import_records")
+		e.ok(e.RunImports(ctx))
+		for _, id := range []string{impA.ID, impB.ID, impA2.ID} {
+			if got := must(e.ImportRun(ctx, e.owner, id))(t); got.State != ImportStateDone {
+				t.Fatalf("expected import %s done, got %+v", id, got)
+			}
 		}
-		if strings.Contains(logBuf.String(), secret) {
-			t.Fatalf("secret leaked in logs: %s", logBuf.String())
+		if n := e.count(`SELECT COUNT(*) FROM import_records WHERE project_id = ? AND source = 'site_src'`, e.p.ID); n != 3 {
+			t.Fatalf("expected 3 records across sites, got %d", n)
+		}
+		var resolvedLocal *string
+		e.ok(e.DB.Q().Get(ctx, &resolvedLocal, `SELECT local_id FROM import_records WHERE project_id = ? AND source = 'site_src' AND site = ? AND kind = 'link' AND external_id = '20000'`, e.p.ID, impA.SourceSite))
+		if deref(resolvedLocal) != "loc-link-a" {
+			t.Fatalf("expected link 20000 resolved to loc-link-a, got %v", resolvedLocal)
+		}
+	})
+}
+
+func TestImportStopInClaimGapNoError(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		var ranKeys []string
+		e.RegisterImportSource(&fakeImportSource{
+			kind: "gap_src",
+			run: func(ctx context.Context, turn *ImportTurn) ImportTurnResult {
+				ranKeys = append(ranKeys, turn.Import.SourceKey)
+				return ImportTurnResult{Outcome: ImportOutcomeDone}
+			},
+		})
+		conn := e.importConn(e.owner, "gap_src", "tok")
+		for _, stage := range []string{"taken", "actor", "connection"} {
+			t.Run(stage, func(t *testing.T) {
+				ranKeys = nil
+				impA := e.startImport(e.owner, conn.ID, "A-"+stage, ImportModeImport, nil)
+				impB := e.startImport(e.owner, conn.ID, "B-"+stage, ImportModeImport, nil)
+				e.onImportStep = func(step, id string) {
+					if step == stage && id == impA.ID {
+						must(e.StopImport(ctx, e.owner, impA.ID))(t)
+					}
+				}
+				defer func() { e.onImportStep = nil }()
+				if err := e.RunImports(ctx); err != nil {
+					t.Fatalf("stage %s: unexpected error from RunImports: %v", stage, err)
+				}
+				gotA := must(e.ImportRun(ctx, e.owner, impA.ID))(t)
+				gotB := must(e.ImportRun(ctx, e.owner, impB.ID))(t)
+				if gotA.State != ImportStateStopped || gotA.StopReason != ImportStopUser {
+					t.Fatalf("stage %s: expected A stopped/user, got %+v", stage, gotA)
+				}
+				if gotB.State != ImportStateDone || len(ranKeys) != 1 || ranKeys[0] != "B-"+stage {
+					t.Fatalf("stage %s: expected only B to run and finish, got state=%s ran=%v", stage, gotB.State, ranKeys)
+				}
+			})
+		}
+	})
+}
+
+func TestImportTurnLimitExpiresCleanly(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		var (
+			step   int
+			bRuns  int
+			txErrs []error
+		)
+		e.RegisterImportSource(&fakeImportSource{
+			kind: "limit_src",
+			run: func(ctx context.Context, turn *ImportTurn) ImportTurnResult {
+				if turn.Import.SourceKey == "B" {
+					bRuns++
+					return ImportTurnResult{Outcome: ImportOutcomeContinue}
+				}
+				step++
+				switch step {
+				case 1:
+					err := turn.Tx(ctx, func(q *store.Q, st *ImportTurnState) error {
+						st.SetProjectID(e.p.ID)
+						if _, err := st.PutRecord(ctx, ImportRecordInput{Kind: "item", ExternalID: "A-1", LocalID: "loc-1"}); err != nil {
+							return err
+						}
+						return st.SetPlace(map[string]any{"cursor": "step-1"})
+					})
+					if err != nil {
+						return ImportTurnResult{Outcome: ImportOutcomeFail, Err: err}
+					}
+					return ImportTurnResult{Outcome: ImportOutcomeContinue}
+				case 2:
+					// (a) Turn expires while the source waits.
+					<-ctx.Done()
+					return ImportTurnResult{Outcome: ImportOutcomeFail, Err: ctx.Err()}
+				case 3:
+					// (b) Turn expires inside ImportTurn.Tx.
+					err := turn.Tx(ctx, func(q *store.Q, st *ImportTurnState) error {
+						if _, err := st.PutRecord(ctx, ImportRecordInput{Kind: "item", ExternalID: "A-TX-ROLLBACK", LocalID: "nope"}); err != nil {
+							return err
+						}
+						if _, err := st.AddNote(ctx, "tx_note", "A-TX", "should rollback", nil); err != nil {
+							return err
+						}
+						if err := st.SetPlace(map[string]any{"cursor": "uncommitted"}); err != nil {
+							return err
+						}
+						<-ctx.Done()
+						_, qErr := st.PutRecord(ctx, ImportRecordInput{Kind: "item", ExternalID: "A-AFTER-DEADLINE", LocalID: "nope2"})
+						txErrs = append(txErrs, qErr)
+						if qErr != nil {
+							return qErr
+						}
+						return ctx.Err()
+					})
+					return ImportTurnResult{Outcome: ImportOutcomeFail, Err: err}
+				default:
+					err := turn.Tx(ctx, func(q *store.Q, st *ImportTurnState) error {
+						dup, err := st.PutRecord(ctx, ImportRecordInput{Kind: "item", ExternalID: "A-1", LocalID: "loc-dup"})
+						if err != nil || dup {
+							return errors.New("expected A-1 preserved without copy")
+						}
+						created, err := st.PutRecord(ctx, ImportRecordInput{Kind: "item", ExternalID: "A-2", LocalID: "loc-2"})
+						if err != nil || !created {
+							return errors.New("expected A-2 created")
+						}
+						return st.SetPlace(map[string]any{"cursor": "done"})
+					})
+					if err != nil {
+						return ImportTurnResult{Outcome: ImportOutcomeFail, Err: err}
+					}
+					return ImportTurnResult{Outcome: ImportOutcomeDone}
+				}
+			},
+		})
+
+		conn := e.importConn(e.owner, "limit_src", "tok")
+		impA := e.startImport(e.owner, conn.ID, "A", ImportModeImport, nil)
+		impB := e.startImport(e.owner, conn.ID, "B", ImportModeImport, nil)
+
+		// Turn 1 of A and B run with a generous limit.
+		e.importTurnTime = 5 * time.Second
+		e.ok(e.RunImports(ctx))
+		if bRuns != 1 || string(must(e.ImportRun(ctx, e.owner, impA.ID))(t).Place) != `{"cursor":"step-1"}` {
+			t.Fatalf("unexpected state after turn 1: bRuns=%d", bRuns)
+		}
+
+		// Case (a): short turn expires while A waits; A stays running and B still gets its turn.
+		e.importTurnTime = 150 * time.Millisecond
+		e.ok(e.RunImports(ctx))
+		gotA := must(e.ImportRun(ctx, e.owner, impA.ID))(t)
+		if gotA.State != ImportStateRunning || string(gotA.Place) != `{"cursor":"step-1"}` {
+			t.Fatalf("case (a): expected running at step-1, got %+v", gotA)
+		}
+		if bRuns != 2 {
+			t.Fatalf("case (a): expected B to get its turn, bRuns=%d", bRuns)
+		}
+
+		// Case (b): short turn expires inside ImportTurn.Tx; nothing uncommitted survives, A stays running, and B gets its turn.
+		e.ok(e.RunImports(ctx))
+		if len(txErrs) != 1 || txErrs[0] == nil {
+			t.Fatalf("case (b): expected post-deadline query error, got %v", txErrs)
+		}
+		t.Logf("post-deadline query error: %v", txErrs[0])
+		gotA = must(e.ImportRun(ctx, e.owner, impA.ID))(t)
+		if gotA.State != ImportStateRunning || string(gotA.Place) != `{"cursor":"step-1"}` || len(gotA.NoteCounts) != 0 {
+			t.Fatalf("case (b): expected running at step-1 with no notes, got %+v", gotA)
+		}
+		if e.count(`SELECT COUNT(*) FROM import_records WHERE project_id = ? AND external_id IN ('A-TX-ROLLBACK', 'A-AFTER-DEADLINE')`, e.p.ID) != 0 ||
+			e.count(`SELECT COUNT(*) FROM import_notes WHERE import_id = ?`, impA.ID) != 0 {
+			t.Fatal("case (b): uncommitted record or note survived expired turn")
+		}
+		if bRuns != 3 {
+			t.Fatalf("case (b): expected B to get its turn, bRuns=%d", bRuns)
+		}
+
+		// Next turn resumes cleanly from step-1 without duplicates.
+		e.importTurnTime = 5 * time.Second
+		must(e.StopImport(ctx, e.owner, impB.ID))(t)
+		must(e.RunNextImport(ctx))(t)
+		gotA = must(e.ImportRun(ctx, e.owner, impA.ID))(t)
+		if gotA.State != ImportStateDone || string(gotA.Place) != `{"cursor":"done"}` {
+			t.Fatalf("expected A done after resume, got %+v", gotA)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM import_records WHERE project_id = ? AND source = 'limit_src'`, e.p.ID); n != 2 {
+			t.Fatalf("expected 2 records (A-1, A-2), got %d", n)
 		}
 	})
 }

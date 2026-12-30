@@ -12,6 +12,8 @@ CREATE TABLE import_connections (
   token TEXT,
   -- Set when the token is at rest (unused, stopped, failed, or dry-run only).
   token_expires_at BIGINT,
+  -- Monotonic counter incremented on each token set so old finished imports never delete a newer token.
+  token_version BIGINT NOT NULL DEFAULT 0,
   created_by TEXT REFERENCES users (id) ON DELETE SET NULL,
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL
@@ -27,6 +29,8 @@ CREATE TABLE imports (
   -- Null before the target project exists (such as during a dry run) or after it is deleted.
   project_id TEXT REFERENCES projects (id) ON DELETE SET NULL,
   source TEXT NOT NULL CHECK (source <> ''),
+  -- Normalized site identity (scheme, lower host, non-default port, path) so sites of the same kind stay separate.
+  source_site TEXT NOT NULL CHECK (source_site <> ''),
   source_key TEXT NOT NULL,
   source_name TEXT NOT NULL DEFAULT '',
   target_key TEXT NOT NULL DEFAULT '',
@@ -57,6 +61,8 @@ CREATE TABLE imports (
   -- API key used when started by key (no FK so deleting the key stops the import).
   started_key_id TEXT,
   started_via TEXT NOT NULL DEFAULT 'web' CHECK (started_via IN ('web', 'api', 'mcp')),
+  -- Connection token_version used by the turn that finished this import.
+  token_version BIGINT,
   finished_at BIGINT,
   last_turn_at BIGINT,
   created_at BIGINT NOT NULL,
@@ -71,6 +77,8 @@ CREATE TABLE import_records (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
   source TEXT NOT NULL CHECK (source <> ''),
+  -- Normalized site identity matching imports.source_site so IDs from different sites never collide.
+  site TEXT NOT NULL CHECK (site <> ''),
   kind TEXT NOT NULL CHECK (kind <> ''),
   external_id TEXT NOT NULL,
   -- Local ID in Kura; null while waiting (for example a link to another project) or skipped.
@@ -79,9 +87,9 @@ CREATE TABLE import_records (
   data TEXT NOT NULL DEFAULT '{}',
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL,
-  UNIQUE (project_id, source, kind, external_id)
+  UNIQUE (project_id, source, site, kind, external_id)
 );
-CREATE INDEX import_records_waiting ON import_records (source, kind, external_id) WHERE state = 'waiting';
+CREATE INDEX import_records_waiting ON import_records (source, site, kind, external_id) WHERE state = 'waiting';
 CREATE INDEX import_records_local ON import_records (project_id, kind, local_id) WHERE local_id IS NOT NULL;
 
 CREATE TABLE import_notes (

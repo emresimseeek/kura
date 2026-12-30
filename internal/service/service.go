@@ -93,12 +93,14 @@ type Service struct {
 	pollTimeout     time.Duration
 	wakePollTimeout time.Duration
 	importTurnTime  time.Duration
-	importMu        sync.RWMutex
-	importSources   map[string]ImportSource
-	activeImports   map[string]context.CancelFunc
-	stop            context.CancelFunc
-	stopped         context.Context
-	ready           atomic.Bool
+	// onImportStep runs at named stages inside runNextImport. Tests set it.
+	onImportStep  func(step, id string)
+	importMu      sync.RWMutex
+	importSources map[string]ImportSource
+	activeImports map[string]context.CancelFunc
+	stop          context.CancelFunc
+	stopped       context.Context
+	ready         atomic.Bool
 }
 
 func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Service, error) {

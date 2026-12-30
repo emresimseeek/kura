@@ -1,16 +1,20 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
@@ -110,6 +114,7 @@ type ImportConnection struct {
 	Account        string  `db:"account" json:"account"`
 	HasToken       bool    `db:"-" json:"has_token"`
 	TokenExpiresAt *int64  `db:"token_expires_at" json:"token_expires_at"`
+	TokenVersion   int64   `db:"token_version" json:"-"`
 	CreatedBy      *string `db:"created_by" json:"created_by"`
 	CreatedAt      int64   `db:"created_at" json:"created_at"`
 	UpdatedAt      int64   `db:"updated_at" json:"updated_at"`
@@ -124,6 +129,7 @@ type importConnectionRow struct {
 	Account        string  `db:"account"`
 	Token          *string `db:"token"`
 	TokenExpiresAt *int64  `db:"token_expires_at"`
+	TokenVersion   int64   `db:"token_version"`
 	CreatedBy      *string `db:"created_by"`
 	CreatedAt      int64   `db:"created_at"`
 	UpdatedAt      int64   `db:"updated_at"`
@@ -132,7 +138,7 @@ type importConnectionRow struct {
 func (r importConnectionRow) view() ImportConnection {
 	return ImportConnection{
 		ID: r.ID, WorkspaceID: r.WorkspaceID, Kind: r.Kind, Address: r.Address, Account: r.Account,
-		HasToken: r.Token != nil && *r.Token != "", TokenExpiresAt: r.TokenExpiresAt,
+		HasToken: r.Token != nil && *r.Token != "", TokenExpiresAt: r.TokenExpiresAt, TokenVersion: r.TokenVersion,
 		CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, token: r.Token,
 	}
 }
@@ -152,6 +158,7 @@ type Import struct {
 	ConnectionID *string                `json:"connection_id"`
 	ProjectID    *string                `json:"project_id"`
 	Source       string                 `json:"source"`
+	SourceSite   string                 `json:"source_site"`
 	SourceKey    string                 `json:"source_key"`
 	SourceName   string                 `json:"source_name"`
 	TargetKey    string                 `json:"target_key"`
@@ -179,6 +186,7 @@ type importRow struct {
 	ConnectionID  *string `db:"connection_id"`
 	ProjectID     *string `db:"project_id"`
 	Source        string  `db:"source"`
+	SourceSite    string  `db:"source_site"`
 	SourceKey     string  `db:"source_key"`
 	SourceName    string  `db:"source_name"`
 	TargetKey     string  `db:"target_key"`
@@ -197,6 +205,7 @@ type importRow struct {
 	StartedBy     *string `db:"started_by"`
 	StartedKeyID  *string `db:"started_key_id"`
 	StartedVia    string  `db:"started_via"`
+	TokenVersion  *int64  `db:"token_version"`
 	FinishedAt    *int64  `db:"finished_at"`
 	LastTurnAt    *int64  `db:"last_turn_at"`
 	CreatedAt     int64   `db:"created_at"`
@@ -222,7 +231,7 @@ func (r importRow) view() Import {
 	}
 	return Import{
 		ID: r.ID, WorkspaceID: r.WorkspaceID, ConnectionID: r.ConnectionID, ProjectID: r.ProjectID,
-		Source: r.Source, SourceKey: r.SourceKey, SourceName: r.SourceName, TargetKey: r.TargetKey,
+		Source: r.Source, SourceSite: r.SourceSite, SourceKey: r.SourceKey, SourceName: r.SourceName, TargetKey: r.TargetKey,
 		Mode: r.Mode, State: r.State, Mapping: mapping, Place: place,
 		Counts: counts, NoteCounts: noteCounts, WaitUntil: r.WaitUntil,
 		ProgressAt: r.ProgressAt, StopReason: r.StopReason, Outside: r.Outside,
@@ -248,6 +257,7 @@ type ImportRecord struct {
 	ID         string          `json:"id"`
 	ProjectID  string          `json:"project_id"`
 	Source     string          `json:"source"`
+	Site       string          `json:"site"`
 	Kind       string          `json:"kind"`
 	ExternalID string          `json:"external_id"`
 	LocalID    *string         `json:"local_id"`
@@ -261,6 +271,7 @@ type importRecordRow struct {
 	ID         string  `db:"id"`
 	ProjectID  string  `db:"project_id"`
 	Source     string  `db:"source"`
+	Site       string  `db:"site"`
 	Kind       string  `db:"kind"`
 	ExternalID string  `db:"external_id"`
 	LocalID    *string `db:"local_id"`
@@ -276,7 +287,7 @@ func (r importRecordRow) view() ImportRecord {
 		data = json.RawMessage(`{}`)
 	}
 	return ImportRecord{
-		ID: r.ID, ProjectID: r.ProjectID, Source: r.Source, Kind: r.Kind,
+		ID: r.ID, ProjectID: r.ProjectID, Source: r.Source, Site: r.Site, Kind: r.Kind,
 		ExternalID: r.ExternalID, LocalID: r.LocalID, State: r.State,
 		Data: data, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
@@ -325,11 +336,11 @@ func (r importNoteRow) view() ImportNote {
 }
 
 const (
-	importConnectionColumns = `id, workspace_id, kind, address, account, token, token_expires_at, created_by, created_at, updated_at`
-	importColumns           = `id, workspace_id, connection_id, project_id, source, source_key, source_name, target_key, mode, state,
+	importConnectionColumns = `id, workspace_id, kind, address, account, token, token_expires_at, token_version, created_by, created_at, updated_at`
+	importColumns           = `id, workspace_id, connection_id, project_id, source, source_site, source_key, source_name, target_key, mode, state,
 		mapping, place, counts, note_counts, wait_until, locked_until, turn_id, progress_at, stop_reason, outside,
-		started_by, started_key_id, started_via, finished_at, last_turn_at, created_at, updated_at`
-	importRecordColumns = `id, project_id, source, kind, external_id, local_id, state, data, created_at, updated_at`
+		started_by, started_key_id, started_via, token_version, finished_at, last_turn_at, created_at, updated_at`
+	importRecordColumns = `id, project_id, source, site, kind, external_id, local_id, state, data, created_at, updated_at`
 	importNoteColumns   = `id, import_id, reason, external_id, detail, data, created_at`
 )
 
@@ -400,7 +411,97 @@ func redactImportToken(text, token string) string {
 	if token == "" || text == "" {
 		return text
 	}
-	return strings.ReplaceAll(text, token, "[redacted]")
+	out := text
+	for _, variant := range importTokenVariants(token) {
+		out = strings.ReplaceAll(out, variant, "[redacted]")
+	}
+	return out
+}
+
+func importTokenVariants(token string) []string {
+	variants := []string{token}
+	for _, escapeHTML := range []bool{true, false} {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(escapeHTML)
+		if err := enc.Encode(token); err != nil {
+			continue
+		}
+		s := strings.TrimSuffix(buf.String(), "\n")
+		if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+			inner := s[1 : len(s)-1]
+			if inner != "" && !slices.Contains(variants, inner) {
+				variants = append(variants, inner)
+			}
+		}
+	}
+	return variants
+}
+
+func redactImportJSON(v any, token string) (string, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	if token == "" {
+		return string(raw), nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var decoded any
+	if err := dec.Decode(&decoded); err != nil {
+		return redactImportToken(string(raw), token), nil
+	}
+	clean, err := json.Marshal(redactImportAny(decoded, token))
+	if err != nil {
+		return "", err
+	}
+	return string(clean), nil
+}
+
+func redactImportAny(v any, token string) any {
+	switch x := v.(type) {
+	case string:
+		return redactImportToken(x, token)
+	case []any:
+		for i, item := range x {
+			x[i] = redactImportAny(item, token)
+		}
+		return x
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[redactImportToken(k, token)] = redactImportAny(val, token)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func normalizeImportSite(address string) string {
+	u, err := url.Parse(address)
+	if err != nil {
+		return strings.TrimRight(strings.TrimSpace(address), "/")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	hostname := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	host := hostname
+	if port != "" {
+		host = net.JoinHostPort(hostname, port)
+	} else if strings.Contains(hostname, ":") {
+		host = "[" + hostname + "]"
+	}
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	site := scheme + "://" + host + path
+	if u.RawQuery != "" {
+		site += "?" + u.RawQuery
+	}
+	return site
 }
 
 func cleanImportReason(reason, token string) string {
@@ -456,7 +557,7 @@ func normalizeImportVia(via string) string {
 }
 
 func canControlImport(role string, a Actor, ownerID *string) bool {
-	return workspaceLevel(role) == canManage || (ownerID != nil && *ownerID == a.UserID)
+	return (workspaceLevel(role) == canManage && a.Person() == nil) || (ownerID != nil && *ownerID == a.UserID)
 }
 
 func loadImportConnection(ctx context.Context, q *store.Q, id string) (importConnectionRow, error) {
@@ -476,30 +577,34 @@ func loadImportRow(ctx context.Context, q *store.Q, id string) (importRow, error
 }
 
 // syncImportConnectionToken keeps import_connections.token_expires_at in line with its imports:
-// active imports clear the expiry countdown, all-done real imports delete the token at once,
-// and idle connections (stopped, failed, dry-run only, or unused) keep it for 7 days.
+// active imports clear the expiry countdown, all-done imports delete the token at once once a real
+// import finished with the current token_version, and idle connections keep it for 7 days.
 // Callers must hold the lock on import_connections.
 func syncImportConnectionToken(ctx context.Context, q *store.Q, connID string, now int64) error {
 	if connID == "" {
 		return nil
 	}
+	var tokenVersion int64
+	if err := q.Get(ctx, &tokenVersion, `SELECT token_version FROM import_connections WHERE id = ?`, connID); err != nil {
+		return orNotFound(err)
+	}
 	var counts struct {
-		Active     int64 `db:"active"`
-		RealImport int64 `db:"real_import"`
-		NotDone    int64 `db:"not_done"`
+		Active          int64 `db:"active"`
+		RealDoneCurrent int64 `db:"real_done_current"`
+		NotDone         int64 `db:"not_done"`
 	}
 	if err := q.Get(ctx, &counts, `SELECT
 		COUNT(CASE WHEN state IN ('running', 'waiting') THEN 1 END) AS active,
-		COUNT(CASE WHEN mode = 'import' THEN 1 END) AS real_import,
+		COUNT(CASE WHEN mode = 'import' AND state = 'done' AND token_version = ? THEN 1 END) AS real_done_current,
 		COUNT(CASE WHEN state <> 'done' THEN 1 END) AS not_done
-		FROM imports WHERE connection_id = ?`, connID); err != nil {
+		FROM imports WHERE connection_id = ?`, tokenVersion, connID); err != nil {
 		return err
 	}
 	switch {
 	case counts.Active > 0:
 		return q.Exec(ctx, `UPDATE import_connections SET token_expires_at = NULL, updated_at = ?
 			WHERE id = ? AND token_expires_at IS NOT NULL`, now, connID)
-	case counts.RealImport > 0 && counts.NotDone == 0:
+	case counts.RealDoneCurrent > 0 && counts.NotDone == 0:
 		return q.Exec(ctx, `UPDATE import_connections SET token = NULL, token_expires_at = NULL, updated_at = ?
 			WHERE id = ? AND (token IS NOT NULL OR token_expires_at IS NOT NULL)`, now, connID)
 	default:
@@ -592,8 +697,8 @@ func (s *Service) CreateImportConnection(ctx context.Context, a Actor, workspace
 		id, now := store.NewID(), s.clock().UnixMilli()
 		expiresAt := now + importTokenIdleTTL.Milliseconds()
 		sealed := s.sealImportToken(id, token)
-		if err := q.Insert(ctx, "import_connections", "id, workspace_id, kind, address, account, token, token_expires_at, created_by, created_at, updated_at",
-			id, workspaceID, kind, address, account, sealed, expiresAt, optional(a.UserID), now, now); err != nil {
+		if err := q.Insert(ctx, "import_connections", "id, workspace_id, kind, address, account, token, token_expires_at, token_version, created_by, created_at, updated_at",
+			id, workspaceID, kind, address, account, sealed, expiresAt, 1, optional(a.UserID), now, now); err != nil {
 			return err
 		}
 		if err := s.audit(ctx, q, a, "import_connection.created", "import_connection", id,
@@ -612,6 +717,9 @@ func (s *Service) CreateImportConnection(ctx context.Context, a Actor, workspace
 
 // ImportConnection returns one import connection without its token.
 func (s *Service) ImportConnection(ctx context.Context, a Actor, id string) (ImportConnection, error) {
+	if a.outsideConfined() {
+		return ImportConnection{}, errOutsideScope
+	}
 	conn, _, err := s.checkImportConnectionAccess(ctx, s.DB.Q(), a, id)
 	if err != nil {
 		return ImportConnection{}, err
@@ -650,7 +758,7 @@ func (s *Service) SetImportConnectionToken(ctx context.Context, a Actor, id, raw
 		if active == 0 {
 			expiresAt = new(now + importTokenIdleTTL.Milliseconds())
 		}
-		if err := q.Exec(ctx, `UPDATE import_connections SET token = ?, token_expires_at = ?, updated_at = ? WHERE id = ?`, sealed, expiresAt, now, id); err != nil {
+		if err := q.Exec(ctx, `UPDATE import_connections SET token = ?, token_expires_at = ?, token_version = token_version + 1, updated_at = ? WHERE id = ?`, sealed, expiresAt, now, id); err != nil {
 			return err
 		}
 		if err := s.audit(ctx, q, a, "import_connection.token_updated", "import_connection", id,
@@ -814,9 +922,10 @@ func (s *Service) CreateImport(ctx context.Context, a Actor, in CreateImportInpu
 			return errImportTokenMissing
 		}
 		id := store.NewID()
+		sourceSite := normalizeImportSite(conn.Address)
 		if err := q.Insert(ctx, "imports",
-			"id, workspace_id, connection_id, source, source_key, source_name, target_key, mode, state, mapping, place, counts, note_counts, progress_at, outside, started_by, started_key_id, started_via, created_at, updated_at",
-			id, conn.WorkspaceID, conn.ID, conn.Kind, sourceKey, sourceName, targetKey, mode, ImportStateRunning, mapping, "{}", "{}", "{}", now, outside, optional(a.UserID), optional(a.KeyID), normalizeImportVia(a.Via), now, now); err != nil {
+			"id, workspace_id, connection_id, source, source_site, source_key, source_name, target_key, mode, state, mapping, place, counts, note_counts, progress_at, outside, started_by, started_key_id, started_via, created_at, updated_at",
+			id, conn.WorkspaceID, conn.ID, conn.Kind, sourceSite, sourceKey, sourceName, targetKey, mode, ImportStateRunning, mapping, "{}", "{}", "{}", now, outside, optional(a.UserID), optional(a.KeyID), normalizeImportVia(a.Via), now, now); err != nil {
 			return err
 		}
 		if err := q.Exec(ctx, `UPDATE import_connections SET token_expires_at = NULL, updated_at = ? WHERE id = ?`, now, conn.ID); err != nil {
@@ -842,6 +951,9 @@ func (s *Service) CreateImport(ctx context.Context, a Actor, in CreateImportInpu
 
 // ImportRun returns one import if the caller started it or manages its workspace.
 func (s *Service) ImportRun(ctx context.Context, a Actor, id string) (Import, error) {
+	if a.outsideConfined() {
+		return Import{}, errOutsideScope
+	}
 	row, _, err := s.checkImportAccess(ctx, s.DB.Q(), a, id)
 	if err != nil {
 		return Import{}, err
@@ -851,13 +963,16 @@ func (s *Service) ImportRun(ctx context.Context, a Actor, id string) (Import, er
 
 // ImportRuns lists imports in a workspace visible to the caller.
 func (s *Service) ImportRuns(ctx context.Context, a Actor, workspaceID string) ([]Import, error) {
+	if a.outsideConfined() {
+		return nil, errOutsideScope
+	}
 	q := s.DB.Q()
 	role, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite)
 	if err != nil {
 		return nil, err
 	}
 	var rows []importRow
-	if workspaceLevel(role) == canManage {
+	if workspaceLevel(role) == canManage && a.Person() == nil {
 		err = q.Select(ctx, &rows, `SELECT `+importColumns+` FROM imports WHERE workspace_id = ? ORDER BY id DESC`, workspaceID)
 	} else {
 		err = q.Select(ctx, &rows, `SELECT `+importColumns+` FROM imports WHERE workspace_id = ? AND started_by = ? ORDER BY id DESC`, workspaceID, a.UserID)
@@ -874,6 +989,9 @@ func (s *Service) ImportRuns(ctx context.Context, a Actor, workspaceID string) (
 
 // ImportNotes lists report notes for an import, optionally filtered by reason.
 func (s *Service) ImportNotes(ctx context.Context, a Actor, importID, reason string, limit int, before string) ([]ImportNote, error) {
+	if a.outsideConfined() {
+		return nil, errOutsideScope
+	}
 	q := s.DB.Q()
 	if _, _, err := s.checkImportAccess(ctx, q, a, importID); err != nil {
 		return nil, err
@@ -1011,7 +1129,7 @@ func (s *Service) ResumeImport(ctx context.Context, a Actor, id string) (Import,
 		}
 		if err := q.Exec(ctx, `UPDATE imports
 			SET state = ?, stop_reason = '', wait_until = NULL, locked_until = NULL, turn_id = NULL,
-			    finished_at = NULL, progress_at = ?, started_by = ?, started_key_id = ?, started_via = ?, updated_at = ?
+			    token_version = NULL, finished_at = NULL, progress_at = ?, started_by = ?, started_key_id = ?, started_via = ?, updated_at = ?
 			WHERE id = ?`, ImportStateRunning, now, optional(a.UserID), optional(a.KeyID), normalizeImportVia(a.Via), now, id); err != nil {
 			return err
 		}
@@ -1091,6 +1209,7 @@ type ImportTurn struct {
 
 	turnID       string
 	madeProgress bool
+	accessLost   atomic.Bool
 }
 
 // Clock returns the service clock (fakeable in tests).
@@ -1117,6 +1236,20 @@ func (t *ImportTurn) Tx(ctx context.Context, fn func(q *store.Q, state *ImportTu
 		}
 		if row.State != ImportStateRunning || deref(row.TurnID) != t.turnID {
 			return ErrImportStopped
+		}
+		if row.ProjectID != nil && *row.ProjectID != "" {
+			acc, err := t.Service.project(ctx, q, t.Actor, *row.ProjectID, canWrite)
+			if e := (*Error)(nil); errors.As(err, &e) && e.Status < http.StatusInternalServerError {
+				t.accessLost.Store(true)
+				return ErrImportStopped
+			}
+			if err != nil {
+				return err
+			}
+			if acc.Project.WorkspaceID != row.WorkspaceID {
+				t.accessLost.Store(true)
+				return ErrImportStopped
+			}
 		}
 		counts := fromJSON[map[string]ImportCount](row.CountsRaw)
 		if counts == nil {
@@ -1201,25 +1334,26 @@ func (s *ImportTurnState) SetProjectID(id string) {
 }
 
 func (s *ImportTurnState) SetSourceName(name string) {
-	s.sourceName = name
+	s.sourceName = redactImportToken(name, s.turn.Token)
 	s.dirty = true
 }
 
 func (s *ImportTurnState) SetPlace(v any) error {
-	raw, err := json.Marshal(v)
+	raw, err := redactImportJSON(v, s.turn.Token)
 	if err != nil {
 		return err
 	}
-	s.placeRaw = string(raw)
+	s.placeRaw = raw
 	s.dirty = true
 	return nil
 }
 
 func (s *ImportTurnState) SetCounts(counts map[string]ImportCount) {
-	if counts == nil {
-		counts = map[string]ImportCount{}
+	clean := make(map[string]ImportCount, len(counts))
+	for k, v := range counts {
+		clean[redactImportToken(k, s.turn.Token)] = v
 	}
-	s.counts = maps.Clone(counts)
+	s.counts = clean
 	s.dirty = true
 }
 
@@ -1232,8 +1366,8 @@ func (s *ImportTurnState) MarkProgress() {
 func (s *ImportTurnState) LookupRecord(ctx context.Context, projectID, kind, externalID string) (ImportRecord, bool, error) {
 	var row importRecordRow
 	err := s.q.Get(ctx, &row, `SELECT `+importRecordColumns+` FROM import_records
-		WHERE project_id = ? AND source = ? AND kind = ? AND external_id = ?`,
-		projectID, s.turn.Import.Source, kind, externalID)
+		WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND external_id = ?`,
+		projectID, s.turn.Import.Source, s.turn.Import.SourceSite, kind, redactImportToken(externalID, s.turn.Token))
 	if store.NotFound(err) {
 		return ImportRecord{}, false, nil
 	}
@@ -1243,7 +1377,7 @@ func (s *ImportTurnState) LookupRecord(ctx context.Context, projectID, kind, ext
 	return row.view(), true, nil
 }
 
-// PutRecord inserts a new import_records row if (project_id, source, kind, external_id) does not exist yet.
+// PutRecord inserts a new import_records row if (project_id, source, site, kind, external_id) does not exist yet.
 // Inserting a new row automatically counts as progress for the 24-hour stall check.
 func (s *ImportTurnState) PutRecord(ctx context.Context, in ImportRecordInput) (bool, error) {
 	projectID := firstNonEmpty(in.ProjectID, s.ProjectID())
@@ -1259,17 +1393,17 @@ func (s *ImportTurnState) PutRecord(ctx context.Context, in ImportRecordInput) (
 	}
 	data := "{}"
 	if in.Data != nil {
-		raw, err := json.Marshal(in.Data)
+		raw, err := redactImportJSON(in.Data, s.turn.Token)
 		if err != nil {
 			return false, err
 		}
-		data = redactImportToken(string(raw), s.turn.Token)
+		data = raw
 	}
 	now := s.turn.Service.clock().UnixMilli()
-	n, err := s.q.ExecN(ctx, `INSERT INTO import_records (id, project_id, source, kind, external_id, local_id, state, data, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (project_id, source, kind, external_id) DO NOTHING`,
-		store.NewID(), projectID, s.turn.Import.Source, in.Kind, in.ExternalID, optional(in.LocalID), state, data, now, now)
+	n, err := s.q.ExecN(ctx, `INSERT INTO import_records (id, project_id, source, site, kind, external_id, local_id, state, data, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (project_id, source, site, kind, external_id) DO NOTHING`,
+		store.NewID(), projectID, s.turn.Import.Source, s.turn.Import.SourceSite, in.Kind, redactImportToken(in.ExternalID, s.turn.Token), optional(in.LocalID), state, data, now, now)
 	if err != nil {
 		return false, err
 	}
@@ -1286,17 +1420,17 @@ func (s *ImportTurnState) ResolveRecord(ctx context.Context, projectID, kind, ex
 	projectID = firstNonEmpty(projectID, s.ProjectID())
 	dataJSON := "{}"
 	if data != nil {
-		raw, err := json.Marshal(data)
+		raw, err := redactImportJSON(data, s.turn.Token)
 		if err != nil {
 			return false, err
 		}
-		dataJSON = redactImportToken(string(raw), s.turn.Token)
+		dataJSON = raw
 	}
 	now := s.turn.Service.clock().UnixMilli()
 	n, err := s.q.ExecN(ctx, `UPDATE import_records
 		SET local_id = ?, state = ?, data = ?, updated_at = ?
-		WHERE project_id = ? AND source = ? AND kind = ? AND external_id = ? AND state = ?`,
-		optional(localID), ImportRecordDone, dataJSON, now, projectID, s.turn.Import.Source, kind, externalID, ImportRecordWaiting)
+		WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND external_id = ? AND state = ?`,
+		optional(localID), ImportRecordDone, dataJSON, now, projectID, s.turn.Import.Source, s.turn.Import.SourceSite, kind, redactImportToken(externalID, s.turn.Token), ImportRecordWaiting)
 	if err != nil {
 		return false, err
 	}
@@ -1320,11 +1454,11 @@ func (s *ImportTurnState) AddNote(ctx context.Context, reason, externalID, detai
 	}
 	dataJSON := "{}"
 	if data != nil {
-		raw, err := json.Marshal(data)
+		raw, err := redactImportJSON(data, s.turn.Token)
 		if err != nil {
 			return false, err
 		}
-		dataJSON = redactImportToken(string(raw), s.turn.Token)
+		dataJSON = raw
 	}
 	now := s.turn.Service.clock().UnixMilli()
 	if err := s.q.Insert(ctx, "import_notes", "id, import_id, reason, external_id, detail, data, created_at",
@@ -1563,6 +1697,18 @@ func (s *Service) importStarterActor(ctx context.Context, q *store.Q, row import
 		}
 		return Actor{}, false, err
 	}
+	if row.ProjectID != nil && *row.ProjectID != "" {
+		acc, err := s.project(ctx, q, a, *row.ProjectID, canWrite)
+		if e := (*Error)(nil); errors.As(err, &e) && e.Status < http.StatusInternalServerError {
+			return Actor{}, false, nil
+		}
+		if err != nil {
+			return Actor{}, false, err
+		}
+		if acc.Project.WorkspaceID != row.WorkspaceID {
+			return Actor{}, false, nil
+		}
+	}
 	a.Via = "import"
 	return a, true, nil
 }
@@ -1571,6 +1717,9 @@ func (s *Service) runNextImport(ctx context.Context, skip map[string]bool) (stri
 	row, ok, err := s.takeImport(ctx, skip)
 	if err != nil || !ok {
 		return "", false, err
+	}
+	if s.onImportStep != nil {
+		s.onImportStep("taken", row.ID)
 	}
 	turnID := deref(row.TurnID)
 	turnDuration := s.importTurnTime
@@ -1584,34 +1733,63 @@ func (s *Service) runNextImport(ctx context.Context, skip map[string]bool) (stri
 		cancel()
 	}()
 
-	// Close the race where StopImport/DeleteImport ran between takeImport commit and registerActiveImport.
-	if cur, err := loadImportRow(timed, s.DB.Q(), row.ID); err != nil || cur.State != ImportStateRunning || deref(cur.TurnID) != turnID {
-		cancel()
-	}
-
 	saving := context.WithoutCancel(ctx)
 	stopTurn := func(reason string) (string, bool, error) {
 		return row.ID, true, s.finishImportTurn(saving, row.ID, turnID, false, false,
-			ImportTurnResult{Outcome: ImportOutcomeStop, StopReason: reason}, "")
+			ImportTurnResult{Outcome: ImportOutcomeStop, StopReason: reason}, "", 0)
 	}
 	releaseTurn := func() (string, bool, error) {
 		return row.ID, true, s.finishImportTurn(saving, row.ID, turnID, true, false,
-			ImportTurnResult{Outcome: ImportOutcomeContinue}, "")
+			ImportTurnResult{Outcome: ImportOutcomeContinue}, "", 0)
+	}
+	turnStillActive := func() (bool, error) {
+		cur, err := loadImportRow(saving, s.DB.Q(), row.ID)
+		if errors.Is(err, errNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return cur.State == ImportStateRunning && deref(cur.TurnID) == turnID, nil
 	}
 
-	actor, allowed, err := s.importStarterActor(timed, s.DB.Q(), row)
+	// Close the race where StopImport/DeleteImport ran between takeImport commit and registerActiveImport.
+	active, err := turnStillActive()
 	if err != nil {
 		if ctx.Err() != nil {
 			return releaseTurn()
 		}
 		return row.ID, true, errors.Join(err, s.finishImportTurn(saving, row.ID, turnID, true, false,
-			ImportTurnResult{Outcome: ImportOutcomeContinue}, ""))
+			ImportTurnResult{Outcome: ImportOutcomeContinue}, "", 0))
+	}
+	if !active {
+		return row.ID, true, nil
+	}
+
+	if s.onImportStep != nil {
+		s.onImportStep("actor", row.ID)
+	}
+	actor, allowed, err := s.importStarterActor(timed, s.DB.Q(), row)
+	if err != nil {
+		if ctx.Err() != nil {
+			return releaseTurn()
+		}
+		if timed.Err() != nil {
+			if active, checkErr := turnStillActive(); checkErr == nil && !active {
+				return row.ID, true, nil
+			}
+		}
+		return row.ID, true, errors.Join(err, s.finishImportTurn(saving, row.ID, turnID, true, false,
+			ImportTurnResult{Outcome: ImportOutcomeContinue}, "", 0))
 	}
 	if !allowed {
 		return stopTurn(ImportStopAccessLost)
 	}
 	if row.ConnectionID == nil {
 		return stopTurn(ImportStopConnectionDeleted)
+	}
+	if s.onImportStep != nil {
+		s.onImportStep("connection", row.ID)
 	}
 	connRow, err := loadImportConnection(timed, s.DB.Q(), *row.ConnectionID)
 	if errors.Is(err, errNotFound) {
@@ -1621,8 +1799,13 @@ func (s *Service) runNextImport(ctx context.Context, skip map[string]bool) (stri
 		if ctx.Err() != nil {
 			return releaseTurn()
 		}
+		if timed.Err() != nil {
+			if active, checkErr := turnStillActive(); checkErr == nil && !active {
+				return row.ID, true, nil
+			}
+		}
 		return row.ID, true, errors.Join(err, s.finishImportTurn(saving, row.ID, turnID, true, false,
-			ImportTurnResult{Outcome: ImportOutcomeContinue}, ""))
+			ImportTurnResult{Outcome: ImportOutcomeContinue}, "", 0))
 	}
 	nowMs := s.clock().UnixMilli()
 	if connRow.Token == nil || *connRow.Token == "" {
@@ -1642,6 +1825,7 @@ func (s *Service) runNextImport(ctx context.Context, skip map[string]bool) (stri
 		return stopTurn(ImportStopSourceMissing)
 	}
 
+	connTokenVersion := connRow.TokenVersion
 	turn := &ImportTurn{
 		Service:    s,
 		Import:     row.view(),
@@ -1654,18 +1838,31 @@ func (s *Service) runNextImport(ctx context.Context, skip map[string]bool) (stri
 
 	res := callImportSource(timed, src, turn)
 	turn.Token = ""
+	if turn.accessLost.Load() {
+		res = ImportTurnResult{Outcome: ImportOutcomeStop, StopReason: ImportStopAccessLost}
+	}
 
 	shuttingDown := ctx.Err() != nil
 	turnExpired := !shuttingDown && timed.Err() != nil
-	if res.Err != nil && !shuttingDown && !errors.Is(res.Err, ErrImportStopped) {
+	if res.Err != nil && !(shuttingDown && importTurnUnfinished(res, true)) && !errors.Is(res.Err, ErrImportStopped) {
 		s.Log.Warn("import turn returned error", "import_id", row.ID, "source", row.Source,
 			"outcome", res.Outcome, "reason", cleanImportReason(res.StopReason, token),
 			"err", redactImportToken(res.Err.Error(), token))
 	}
-	if err := s.finishImportTurn(saving, row.ID, turnID, shuttingDown, turnExpired, res, token); err != nil {
+	if err := s.finishImportTurn(saving, row.ID, turnID, shuttingDown, turnExpired, res, token, connTokenVersion); err != nil {
 		return row.ID, true, err
 	}
 	return row.ID, true, nil
+}
+
+func importTurnUnfinished(res ImportTurnResult, shuttingDown bool) bool {
+	if res.Outcome == "" || res.Outcome == ImportOutcomeContinue {
+		return true
+	}
+	if res.Outcome != ImportOutcomeFail {
+		return false
+	}
+	return errors.Is(res.Err, context.DeadlineExceeded) || (shuttingDown && errors.Is(res.Err, context.Canceled))
 }
 
 func callImportSource(ctx context.Context, src ImportSource, turn *ImportTurn) (res ImportTurnResult) {
@@ -1681,7 +1878,7 @@ func callImportSource(ctx context.Context, src ImportSource, turn *ImportTurn) (
 	return src.RunTurn(ctx, turn)
 }
 
-func (s *Service) finishImportTurn(ctx context.Context, id, turnID string, shuttingDown, turnExpired bool, res ImportTurnResult, token string) error {
+func (s *Service) finishImportTurn(ctx context.Context, id, turnID string, shuttingDown, turnExpired bool, res ImportTurnResult, token string, connTokenVersion int64) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		row, err := loadImportRow(ctx, q, id)
 		if errors.Is(err, errNotFound) {
@@ -1699,30 +1896,37 @@ func (s *Service) finishImportTurn(ctx context.Context, id, turnID string, shutt
 			return err
 		}
 		row, err = loadImportRow(ctx, q, id)
-		if errors.Is(err, errNotFound) || row.State != ImportStateRunning || deref(row.TurnID) != turnID {
+		if errors.Is(err, errNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if row.State != ImportStateRunning || deref(row.TurnID) != turnID {
 			return nil
 		}
 		now := s.clock()
 		nowMs := now.UnixMilli()
-		if shuttingDown {
+		unfinished := importTurnUnfinished(res, shuttingDown)
+		if shuttingDown && unfinished {
 			return q.Exec(ctx, `UPDATE imports SET locked_until = NULL, turn_id = NULL, updated_at = ? WHERE id = ? AND turn_id = ?`,
 				nowMs, id, turnID)
 		}
 		outcome := res.Outcome
-		if turnExpired && (outcome == "" || outcome == ImportOutcomeContinue || (outcome == ImportOutcomeFail && errors.Is(res.Err, context.DeadlineExceeded))) {
+		if turnExpired && unfinished {
 			outcome = ImportOutcomeContinue
 		}
 		stalled := nowMs-row.ProgressAt >= importNoProgressTimeout.Milliseconds()
 		switch outcome {
 		case ImportOutcomeContinue:
 			if stalled {
-				return s.endImportRow(ctx, q, row, ImportStateStopped, ImportStopNoProgress, nil, nowMs)
+				return s.endImportRow(ctx, q, row, ImportStateStopped, ImportStopNoProgress, nil, nil, nowMs)
 			}
 			return q.Exec(ctx, `UPDATE imports SET state = ?, wait_until = NULL, locked_until = NULL, turn_id = NULL, updated_at = ? WHERE id = ? AND turn_id = ?`,
 				ImportStateRunning, nowMs, id, turnID)
 		case ImportOutcomeWait:
 			if stalled {
-				return s.endImportRow(ctx, q, row, ImportStateStopped, ImportStopNoProgress, nil, nowMs)
+				return s.endImportRow(ctx, q, row, ImportStateStopped, ImportStopNoProgress, nil, nil, nowMs)
 			}
 			until := res.WaitUntil
 			if until.IsZero() {
@@ -1738,19 +1942,19 @@ func (s *Service) finishImportTurn(ctx context.Context, id, turnID string, shutt
 			return q.Exec(ctx, `UPDATE imports SET state = ?, wait_until = ?, locked_until = NULL, turn_id = NULL, updated_at = ? WHERE id = ? AND turn_id = ?`,
 				ImportStateWaiting, until.UnixMilli(), nowMs, id, turnID)
 		case ImportOutcomeStop:
-			return s.endImportRow(ctx, q, row, ImportStateStopped, cleanImportReason(res.StopReason, token), nil, nowMs)
+			return s.endImportRow(ctx, q, row, ImportStateStopped, cleanImportReason(res.StopReason, token), nil, nil, nowMs)
 		case ImportOutcomeDone:
-			return s.endImportRow(ctx, q, row, ImportStateDone, "", &nowMs, nowMs)
+			return s.endImportRow(ctx, q, row, ImportStateDone, "", &nowMs, &connTokenVersion, nowMs)
 		default:
-			return s.endImportRow(ctx, q, row, ImportStateFailed, cleanImportReason(res.StopReason, token), &nowMs, nowMs)
+			return s.endImportRow(ctx, q, row, ImportStateFailed, cleanImportReason(res.StopReason, token), &nowMs, nil, nowMs)
 		}
 	})
 }
 
-func (s *Service) endImportRow(ctx context.Context, q *store.Q, row importRow, state, reason string, finishedAt *int64, nowMs int64) error {
+func (s *Service) endImportRow(ctx context.Context, q *store.Q, row importRow, state, reason string, finishedAt, tokenVersion *int64, nowMs int64) error {
 	if err := q.Exec(ctx, `UPDATE imports
-		SET state = ?, stop_reason = ?, wait_until = NULL, locked_until = NULL, turn_id = NULL, finished_at = ?, updated_at = ?
-		WHERE id = ?`, state, reason, finishedAt, nowMs, row.ID); err != nil {
+		SET state = ?, stop_reason = ?, wait_until = NULL, locked_until = NULL, turn_id = NULL, finished_at = ?, token_version = ?, updated_at = ?
+		WHERE id = ?`, state, reason, finishedAt, tokenVersion, nowMs, row.ID); err != nil {
 		return err
 	}
 	if row.ConnectionID != nil {
