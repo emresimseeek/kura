@@ -934,6 +934,11 @@ export const settings = {
   "automations.deleteHint":
     "This automation and its run history are removed. Past issue changes stay.",
   "automations.enabled": "Enabled",
+  "automations.enable": "Enable",
+  "automations.enableItem": "Enable {name}",
+  "automations.enableTitle": "Enable {name}?",
+  "automations.takeoverSwitch": "Enabling switches this automation from {old} to {you}.",
+  "automations.takeoverSwitchNobody": "Enabling makes this automation act for {you}.",
   "automations.actsFor": "Acts for {name}",
   "automations.actsForNobody": "No user to act for",
   "automations.lastRun": "Last run: {when}",

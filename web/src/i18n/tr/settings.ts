@@ -922,6 +922,11 @@ export const settings: Translation<typeof english> = {
   "automations.deleteHint":
     "Bu otomasyon ve çalışma geçmişi silinir. Geçmiş issue değişiklikleri kalır.",
   "automations.enabled": "Etkin",
+  "automations.enable": "Etkinleştir",
+  "automations.enableItem": "Etkinleştir: {name}",
+  "automations.enableTitle": "{name} etkinleştirilsin mi?",
+  "automations.takeoverSwitch": "Etkinleştirmek otomasyonu {old} yerine {you} adına geçirir.",
+  "automations.takeoverSwitchNobody": "Etkinleştirmek otomasyonu {you} adına çalıştırır.",
   "automations.actsFor": "{name} adına çalışır",
   "automations.actsForNobody": "Adına çalışacağı kişi yok",
   "automations.lastRun": "Son çalışma: {when}",

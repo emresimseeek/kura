@@ -13,7 +13,7 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useAccount } from "@/api/account";
 import { useAutomations, useDeleteAutomation, useUpdateAutomation } from "@/api/automations";
@@ -25,11 +25,11 @@ import { canWriteProject } from "@/api/projects";
 import type { Automation } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
-import { IconButton } from "@/components/icon-button";
 import { Actions } from "@/components/layout";
+import { RowMenu } from "@/components/row-menu";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t, translateDetail } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
@@ -50,9 +50,9 @@ const exampleIcons: Record<AutomationExampleId, LucideIcon> = {
 };
 
 export default function ProjectAutomationsRoute() {
+  const account = useAccount();
   const project = useProject();
   const workspace = useWorkspace();
-  const account = useAccount();
   const canWrite = canWriteProject(project);
   const locked = !canWrite || project.archived_at !== null;
   const automations = useAutomations(project.id);
@@ -65,7 +65,9 @@ export default function ProjectAutomationsRoute() {
   const findUser = useFindUser(workspace.id);
 
   const [runsOf, setRunsOf] = useState<Automation | null>(null);
+  const [enabling, setEnabling] = useState<Automation | null>(null);
   const [removing, setRemoving] = useState<Automation | null>(null);
+  const enablingBusyRef = useRef(false);
   const examplesHeadingId = useId();
   const examples = resolveAutomationExamples({ project, labels, members, meId: account.id });
 
@@ -83,6 +85,11 @@ export default function ProjectAutomationsRoute() {
   );
 
   const toggleEnabled = (rule: Automation, enabled: boolean) => {
+    // Turning on someone else's rule transfers runs_as to the caller on the server; confirm first.
+    if (enabled && rule.runs_as !== account.id) {
+      setEnabling(rule);
+      return;
+    }
     update.mutate(
       { id: rule.id, input: { enabled, revision: rule.revision } },
       {
@@ -97,6 +104,17 @@ export default function ProjectAutomationsRoute() {
       },
     );
   };
+
+  const enablingActor = enabling?.runs_as ? findUser(enabling.runs_as) : undefined;
+  const enablingDescription = enabling
+    ? enabling.runs_as
+      ? t("settings.automations.takeoverSwitch", {
+          old: enablingActor ? personName(enablingActor) : t("common.unknownUser"),
+          you: account.name,
+        })
+      : t("settings.automations.takeoverSwitchNobody", { you: account.name })
+    : "";
+  const pendingId = update.isPending ? update.variables?.id : undefined;
 
   return (
     <SettingsPage
@@ -117,7 +135,7 @@ export default function ProjectAutomationsRoute() {
         ) : undefined
       }
     >
-      <Loaded query={automations} skeleton={<RowsSkeleton two rows={3} icons={3} />}>
+      <Loaded query={automations} skeleton={<RowsSkeleton two rows={3} icons={2} />}>
         {(items) => {
           if (items.length === 0) {
             return (
@@ -227,22 +245,57 @@ export default function ProjectAutomationsRoute() {
                 };
 
                 return (
-                  <div className="flex min-w-0 flex-1 flex-wrap items-start gap-x-3 gap-y-2 py-2 sm:flex-nowrap sm:items-center">
-                    <div className="grid min-w-0 flex-1 gap-0.5">
-                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <Link
-                          to="/settings/w/$slug/p/$projectKey/automations/$automationId"
-                          params={ruleParams}
-                          className="min-w-0 truncate rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          {rule.name}
-                        </Link>
-                        {rule.failures > 0 && (
-                          <span className="shrink-0 text-destructive text-xs tabular-nums">
-                            {t("settings.automations.failures", { count: rule.failures })}
-                          </span>
+                  <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 py-2 @xl:items-center @xl:gap-y-0.5">
+                    <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 @xl:min-h-0">
+                      <Link
+                        to="/settings/w/$slug/p/$projectKey/automations/$automationId"
+                        params={ruleParams}
+                        className="min-w-0 break-words rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {rule.name}
+                      </Link>
+                      {rule.failures > 0 && (
+                        <span className="shrink-0 text-destructive text-xs tabular-nums">
+                          {t("settings.automations.failures", { count: rule.failures })}
+                        </span>
+                      )}
+                    </div>
+                    <Actions className="shrink-0 gap-3 text-muted-foreground @xl:row-span-2 @xl:self-center">
+                      <Switch
+                        checked={rule.enabled}
+                        disabled={locked || pendingId === rule.id}
+                        aria-label={t("settings.automations.enableItem", { name: rule.name })}
+                        onCheckedChange={(enabled) => toggleEnabled(rule, enabled)}
+                      />
+                      <RowMenu label={t("common.actionsFor", { name: rule.name })}>
+                        <DropdownMenuItem onSelect={() => setRunsOf(rule)}>
+                          <History aria-hidden="true" />
+                          {t("settings.automations.runs")}
+                        </DropdownMenuItem>
+                        {!locked && (
+                          <>
+                            <DropdownMenuItem asChild>
+                              <Link
+                                to="/settings/w/$slug/p/$projectKey/automations/$automationId"
+                                params={ruleParams}
+                              >
+                                <Pencil aria-hidden="true" />
+                                {t("common.edit")}
+                              </Link>
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              variant="destructive"
+                              onSelect={() => setRemoving(rule)}
+                            >
+                              <Trash2 aria-hidden="true" />
+                              {t("common.delete")}
+                            </DropdownMenuItem>
+                          </>
                         )}
-                      </div>
+                      </RowMenu>
+                    </Actions>
+                    <div className="col-span-2 grid min-w-0 gap-0.5 @xl:col-span-1 @xl:col-start-1">
                       <p className="break-words text-muted-foreground text-xs">
                         {summarizeAutomation(rule, lookup)}
                       </p>
@@ -265,46 +318,6 @@ export default function ProjectAutomationsRoute() {
                         </p>
                       )}
                     </div>
-                    <Actions className="shrink-0">
-                      <Switch
-                        checked={rule.enabled}
-                        disabled={locked}
-                        aria-label={t("settings.automations.enabled")}
-                        onCheckedChange={(enabled) => toggleEnabled(rule, enabled)}
-                      />
-                      <IconButton
-                        label={t("settings.automations.runsTitle", { name: rule.name })}
-                        onClick={() => setRunsOf(rule)}
-                      >
-                        <History aria-hidden="true" />
-                      </IconButton>
-                      {!locked && (
-                        <>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button variant="ghost" size="icon-sm" asChild>
-                                <Link
-                                  to="/settings/w/$slug/p/$projectKey/automations/$automationId"
-                                  params={ruleParams}
-                                  aria-label={t("settings.editItem", { name: rule.name })}
-                                >
-                                  <Pencil aria-hidden="true" />
-                                </Link>
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {t("settings.editItem", { name: rule.name })}
-                            </TooltipContent>
-                          </Tooltip>
-                          <IconButton
-                            label={t("settings.deleteItem", { name: rule.name })}
-                            onClick={() => setRemoving(rule)}
-                          >
-                            <Trash2 aria-hidden="true" />
-                          </IconButton>
-                        </>
-                      )}
-                    </Actions>
                   </div>
                 );
               }}
@@ -314,6 +327,37 @@ export default function ProjectAutomationsRoute() {
       </Loaded>
 
       {runsOf && <RunsDialog automation={runsOf} onClose={() => setRunsOf(null)} />}
+
+      <ConfirmDialog
+        open={enabling !== null}
+        onOpenChange={(open) => {
+          if (!open && enablingBusyRef.current) return;
+          if (!open) setEnabling(null);
+        }}
+        title={t("settings.automations.enableTitle", { name: enabling?.name ?? "" })}
+        description={enablingDescription}
+        confirmLabel={t("settings.automations.enable")}
+        destructive={false}
+        onConfirm={async () => {
+          if (!enabling) return;
+          enablingBusyRef.current = true;
+          try {
+            await update.mutateAsync({
+              id: enabling.id,
+              input: { enabled: true, revision: enabling.revision },
+            });
+          } catch (err) {
+            if (err instanceof ApiError && err.code === "stale") {
+              toast.error(t("settings.automations.conflict"));
+              void automations.refetch();
+              return;
+            }
+            throw err;
+          } finally {
+            enablingBusyRef.current = false;
+          }
+        }}
+      />
 
       <ConfirmDialog
         open={removing !== null}
