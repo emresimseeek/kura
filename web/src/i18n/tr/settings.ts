@@ -987,6 +987,47 @@ export const settings: Translation<typeof english> = {
   "automations.condition.otherHint": "Kaldırılmadıkça olduğu gibi korunur.",
   "automations.noIssueHint":
     "Koşul olmadan bu tetikleyicinin issue'su yoktur; yalnızca issue oluşturabilir veya bildirim gönderebilir.",
+  "automations.noIssueReleaseHint":
+    "Yayımlanan release'in issue'su yoktur; yalnızca Issue oluştur ve Bildir kullanılabilir.",
+  "automations.noIssueReleaseCondIgnored":
+    "Yayımlanan release için koşullar kullanılmaz ve kaydedilmez.",
+  "automations.takeoverSave":
+    "Bu değişiklikleri kaydetmek otomasyonu {old} yerine {you} adına geçirir.",
+  "automations.takeoverSaveNobody":
+    "Bu değişiklikleri kaydetmek otomasyonu {you} adına çalıştırır.",
+  "automations.trialOutdated": "Güncel değil — son denemeden sonra otomasyon değişti",
+  "automations.runAgain": "Tekrar dene",
+  "automations.actionRemoved": "İşlem kaldırıldı: {name}",
+  "automations.undo": "Geri al",
+  "automations.unavailableAction": "{action} (issue gerekir)",
+  "automations.error.nameRequired": "Bir ad gir.",
+  "automations.error.nameTooLong": "Ad en fazla 80 karakter olabilir.",
+  "automations.error.maxPerHour": "1 ile 500 arasında bir tam sayı gir.",
+  "automations.error.dueInDays": "0 ile 3650 arasında bir tam sayı gir.",
+  "automations.error.timeFormat": "09:00 gibi bir saat gir.",
+  "automations.error.valuesLimit": "En fazla 50 değer gir.",
+  "automations.error.actionNeedsIssueSchedule":
+    "Bu işlem için bir issue gerekir. Issue oluştur ya da Bildir seç veya Eğer altına bir koşul ekle.",
+  "automations.error.actionNeedsIssueRelease":
+    "Yayımlanan release'in issue'su yoktur. Issue oluştur ya da Bildir seç.",
+  "automations.error.setEmpty": "Değiştirilecek en az bir alan seç.",
+  "automations.error.commentRequired": "Yorum metni gir.",
+  "automations.error.titleRequired": "Bir başlık gir.",
+  "automations.error.messageRequired": "Bir mesaj gir.",
+  "automations.error.textTooLong": "Metin çok uzun.",
+  "automations.error.noIssuePlaceholder": "Burada {key} veya {title} için bir issue yok.",
+  "automations.error.titlePlaceholderOnly":
+    "{title} yalnızca başlıkta çalışır. Issue için {key} kullan.",
+  "automations.error.linkIssueRequired": "Bağlanacak bir issue seç.",
+  "automations.error.notifyRecipientsRequired": "En az bir alıcı seç.",
+  "automations.error.notifyRecipientsLimit": "En fazla 50 alıcı seç.",
+  "automations.error.notifyIssueRecipientSchedule":
+    "Atanan ve bildiren için bir issue gerekir. Kaldır veya Eğer altına bir koşul ekle.",
+  "automations.error.notifyIssueRecipientRelease":
+    "Yayımlanan release'de atanan veya bildiren yoktur. Kaldır.",
+  "automations.error.agentRequired": "Bir agent seç.",
+  "automations.error.oneAgentOnly": "Bir otomasyon en fazla bir agent başlatır.",
+  "automations.error.releaseCondition": "Yayımlanan release'in koşul uygulanacak bir issue'su yok.",
   "automations.actions": "İşlemler",
   "automations.addAction": "İşlem ekle",
   "automations.moveUp": "Yukarı taşı",
@@ -1001,6 +1042,7 @@ export const settings: Translation<typeof english> = {
   "automations.set.keep": "Değiştirme",
   "automations.create.default": "Varsayılan",
   "automations.set.dueInDays": "Bitiş (gün sonra)",
+  "automations.set.dueInDaysHint": "Çalışma gününden sonra (0 ile 3650 arası).",
   "automations.set.addLabels": "Label ekle",
   "automations.set.removeLabels": "Label kaldır",
   "automations.comment.text": "Yorum metni",
