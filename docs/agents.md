@@ -566,7 +566,7 @@ A section in a folded part ends with that part, and one that begins before a fol
 When nothing or more than one place fits, the call is refused, says how many there are and which
 headings (and on HTML pages, byte offsets and addresses) are near, and changes nothing.
 
-For long Markdown pages (`kind: "markdown"`, `.md`, `.markdown` or `.txt`, limit 500,000 bytes UTF-8 without NUL, leading BOM dropped) or standalone HTML pages (`kind: "html"`, limit 2 MB), upload the file with `prepare_upload` first and pass its ID as `file_id` to `create_page` or `update_page`, so the text stays out of the conversation. The file is consumed when saved (and kept if the save fails, such as on a stale `revision`). Pass `download: true` to `get_page` to receive a one-use download link (Markdown for Markdown pages, source for HTML pages) instead of the text. For HTML pages, `get_page` and `list_page_versions` otherwise return the extracted text (tags, scripts and styles removed) and `source_total`; pass `source_offset` (and optional `source_limit`, default 20,000, max 50,000) to read raw HTML source in parts. Writing a section with `update_page` (`edits` or `section`) is only for Markdown pages; replace HTML pages with `body` or `file_id`.
+For long Markdown pages (`kind: "markdown"`, `.md`, `.markdown` or `.txt`, limit 500,000 bytes UTF-8 without NUL, leading BOM dropped) or standalone HTML pages (`kind: "html"`, limit 2 MB), upload the file with `prepare_upload` first and pass its ID as `file_id` to `create_page` or `update_page`, so the text stays out of the conversation. The file is consumed when saved (and kept if the save fails, such as on a stale `revision`); a file that is attached already stays for a key without `delete`. Pass `download: true` to `get_page` to receive a one-use download link (Markdown for Markdown pages, source for HTML pages) instead of the text. For HTML pages, `get_page` and `list_page_versions` otherwise return the extracted text (tags, scripts and styles removed) and `source_total`; pass `source_offset` (and optional `source_limit`, default 20,000, max 50,000) to read raw HTML source in parts. Writing a section with `update_page` (`edits` or `section`) is only for Markdown pages; replace HTML pages with `body` or `file_id`.
 
 **Pages that hold, and pages that were replaced**
 
@@ -584,9 +584,10 @@ follows it any more. The new page has to be published and in the same workspace.
 **Pages that everybody can read**
 
 `get_page` answers with `public` when people without an account can read the page: the whole wiki is public, this page is, or a
-page above it is public with its sub-pages. Then whatever you write there is out at once, and so is a page that you create or move
-below a page that is public with its sub-pages. Write nothing there that is not meant for everybody. Only a signed-in person turns
-these switches.
+page above it is public with its sub-pages. Then whatever you write there is out at once, and so is a page that you create below a
+page that is public with its sub-pages. Write nothing there that is not meant for everybody. Only a signed-in person turns these
+switches, and only a signed-in person moves an existing page to where it becomes readable without an account: `move_page` answers
+`session_required`, so ask a person to move it.
 
 **Lists of issues in pages**
 
