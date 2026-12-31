@@ -1102,6 +1102,7 @@ Runs of programs connected over MCP have `usage: null` and are not counted in re
 |---|---|---|
 | PUT `/usage` (deprecated; removed in 3.0) | `{session, runs: {id, lines: UsageLine[]}[]}` | `{saved: 0, refused: []}` |
 | GET `/projects/{id}/usage` | | UsageReport |
+| GET `/projects/{id}/usage/pulls?since=&until=` | | PullUsageReport |
 | GET `/workspaces/{id}/usage` | | UsageReport |
 
 ```ts
@@ -1109,7 +1110,18 @@ UsageLine = {model: string, helper: boolean, input: number, cache_write: number,
 UsageReport = {runs: number, weeks: {start: date, runs: number, input: number, cache_write: number, cache_read: number, output: number}[],
   models: UsageShare[], agents: UsageShare[], epics?: UsageShare[], projects?: UsageShare[]}
 UsageShare = {id: string|null, name, runs: number, input: number, cache_write: number, cache_read: number, output: number}
+PullUsageReport = {since: time, until: time, valid_from: date, valid_from_version: string, older_jobs: int, merged_pulls: int,
+  pulls: PullUsageModel[], standalone: PullUsageModel[], other_issues: PullUsageModel[]}
+PullUsageModel = {model: string, jobs: int, input: number, cache_write: number, cache_read: number, output: number, per_pull?: PullUsagePerPull, kinds: PullUsageKind[]}
+PullUsageKind = {kind: "build"|"review"|"review_changes"|"conflict"|"ci"|"merge"|"messages"|"lead_watch"|"other", jobs: int, input: number, cache_write: number, cache_read: number, output: number, per_pull?: PullUsagePerPull}
+PullUsagePerPull = {jobs: number, input: number, cache_write: number, cache_read: number, output: number}
 ```
+
+- `GET /projects/{id}/usage/pulls` breaks runner tokens in a project down by merged pull requests, model, and kind of job (`build`, `review`, `review_changes`, `conflict`, `ci`, `merge`, `messages`, `lead_watch`, `other`). Rewritten reasons (`resume`, `limit`, `retry`) recover their original kind where the database still keeps it: for `ignores_blockers` jobs with `pr_number`, the earliest matching `agent_pr_events` row (`ci`, `conflict`, `pr_comment`, falling back to the first `agent_job_inputs` row for those kinds); for `ignores_blockers` jobs without `pr_number`, carried `agent_job_inputs` rows (`input.created_at <= job.created_at`) in follow-up priority order (`review_changes`, `pr_comment` → `messages`, `conflict`, `ci`), and when none match, `other` for retried jobs (`reason = 'retry'` or `restarted_at` set) or `review_changes` otherwise; for standalone jobs, the first `agent_job_inputs` row (`lead_waiting`/`lead_stuck`/`lead_team_idle` → `lead_watch`, `message`/`talk_answer`/`talk_no_answer` → `messages`); and for other issue jobs, `self_assigned` first input → `build`. Everything that stays unknown, plus unrecognized reasons such as `release_ready`/`release_tag`, counts under `other` (never silently `build`). Different models are never added into one sum; each model has its own entry and `per_pull` averages (`jobs` rounded to 2 decimals, tokens rounded to the nearest integer).
+- `since` (inclusive) and `until` (exclusive) are Unix ms timestamps; when omitted, `until` defaults to now and `since` to 7 days before `until`. Negative values, `since >= until`, and periods longer than 366 days return 422 `invalid`.
+- Job start time is `COALESCE(first_started_at, started_at, created_at)` so limits and interruptions keep a job at its original start time for pull-request matching, period filtering, and `older_jobs`. `pulls` counts merged pull requests (`git_changes.state = 'merged'`, `merged_at` in `[since, until)`, linked via `agent_pulls` or moving non-removed `git_change_issues` to non-trashed project issues) that have at least one matched runner job with rows in `agent_job_usage`, together with all matched jobs on those issues (including jobs started before `since`). Jobs with `pr_number` match that pull request; jobs without `pr_number` match the earliest merged pull request on the issue whose `merged_at` (with 999 ms grace for whole-second GitHub timestamps) is at or after the job start. Human-only merged pull requests without runner usage are excluded.
+- `standalone` holds jobs with no pull request (`talk_id IS NOT NULL` or `issue_id IS NULL`) started in `[since, until)`, such as lead chat and lead watch, never divided by `merged_pulls`. Talk jobs are visible only to the owner of the agent and to the agent itself. `other_issues` holds issue jobs started in `[since, until)` that did not match a merged pull request in the period (including jobs begun after the merge).
+- `valid_from` (`2026-12-28`) and `valid_from_version` (`2.5.4`) mark when runners stopped double-counting resumed chats; `older_jobs` counts how many jobs in the answer started before `valid_from`. Confined outside jobs receive 403 `outside_scope`.
 
 - The four numbers are tokens and exclude each other: new `input`, what was written to the cache (`cache_write`), what was read
   from it (`cache_read`), and `output` with what the model thought. `helper` marks what helpers of the agent used. `tokens` of a run is

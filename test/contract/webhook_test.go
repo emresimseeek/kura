@@ -312,3 +312,15 @@ func TestTokensOfRun(t *testing.T) {
 	wrong["session"] = strings.Repeat("a", 70_000)
 	agent.send(t, "PUT", "/usage", wrong).refused(t, 413, "too_large")
 }
+
+func TestPullUsageReport(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	person := w.callers[member]
+	path := "/projects/" + str(w.proj, "id") + "/usage/pulls"
+	person.send(t, "GET", path+"?since=2000&until=1000", nil).refused(t, 422, "invalid")
+	person.send(t, "GET", path+"?since=-1", nil).refused(t, 422, "invalid")
+	body := person.send(t, "GET", path, nil).want(t, 200).decode(t, "PullUsageReport").(obj)
+	same(t, "valid_from_version", body["valid_from_version"], "2.5.4")
+	same(t, "valid_from", body["valid_from"], "2026-12-28")
+}

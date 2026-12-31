@@ -109,7 +109,7 @@ func (t *toolset) releases() {
 		inProject
 		State string `json:"state,omitempty" jsonschema:"planned/released/archived"`
 	}
-	add(t, "list_releases", reads, "Project releases with state, date, tag and progress.",
+	add(t, "list_releases", reads, "Project releases and progress.",
 		func(ctx context.Context, c *call, in list) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -270,7 +270,7 @@ func (t *toolset) releases() {
 		Tag        bool   `json:"tag,omitempty" jsonschema:"tag via GitHub App"`
 		Repo       string `json:"repo,omitempty" jsonschema:"repo if multiple"`
 	}
-	add(t, "publish_release", changes, "Publish a shipped release, or tag a planned one with tag: true.",
+	add(t, "publish_release", changes, "Publish release, or tag planned (tag: true).",
 		func(ctx context.Context, c *call, in publish) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
