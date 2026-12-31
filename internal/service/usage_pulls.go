@@ -48,6 +48,14 @@ var usageKindOrder = []string{
 	usageKindOther,
 }
 
+// followUpNoStackBaseOrder matches followUpJobWith (runners.go) for rewritten ignores_blockers reasons.
+var followUpNoStackBaseOrder = []string{
+	jobReasonReviewChanges,
+	jobReasonPRComment,
+	"conflict",
+	"ci",
+}
+
 func usageKindRank(kind string) int {
 	if i := slices.Index(usageKindOrder, kind); i >= 0 {
 		return i
@@ -59,7 +67,7 @@ func isRewrittenJobReason(reason string) bool {
 	return reason == "resume" || reason == "limit" || reason == "retry"
 }
 
-func usageJobKind(reason string, standalone, ignoresBlockers, hasPRNumber bool, firstPREvent, firstInputKind string) string {
+func usageJobKind(reason string, standalone, ignoresBlockers, hasPRNumber, restarted bool, firstPREvent, firstInputKind string) string {
 	switch reason {
 	case jobReasonReview:
 		return usageKindReview
@@ -71,7 +79,7 @@ func usageJobKind(reason string, standalone, ignoresBlockers, hasPRNumber bool, 
 		return usageKindCI
 	case jobReasonMerge:
 		return usageKindMerge
-	case jobReasonLeadWaiting, jobReasonLeadStuck:
+	case jobReasonLeadWaiting, jobReasonLeadStuck, jobReasonLeadTeamIdle:
 		return usageKindLeadWatch
 	case "agent_message", "message", "answered", "mentioned", "comment", jobReasonPRComment,
 		"child_done", "child_question", "child_failed", inputKindTalkAgentAnswer, inputKindTalkNoAnswer:
@@ -81,7 +89,7 @@ func usageJobKind(reason string, standalone, ignoresBlockers, hasPRNumber bool, 
 	case "resume", "limit", "retry":
 		if standalone {
 			switch firstInputKind {
-			case jobReasonLeadWaiting, jobReasonLeadStuck:
+			case jobReasonLeadWaiting, jobReasonLeadStuck, jobReasonLeadTeamIdle:
 				return usageKindLeadWatch
 			case "message", inputKindTalkAgentAnswer, inputKindTalkNoAnswer:
 				return usageKindMessages
@@ -107,6 +115,22 @@ func usageJobKind(reason string, standalone, ignoresBlockers, hasPRNumber bool, 
 				case "conflict":
 					return usageKindConflict
 				}
+				return usageKindOther
+			}
+			// Without pr_number, carried inputs (created_at <= job.created_at) recover follow-up and
+			// retried jobs in followUpJobWith order. Without one, retried jobs (reason retry or
+			// restarted_at set) cannot be told apart from retried ci, conflict, or pr_comment jobs.
+			switch firstInputKind {
+			case jobReasonReviewChanges:
+				return usageKindReviewChanges
+			case jobReasonPRComment:
+				return usageKindMessages
+			case "conflict":
+				return usageKindConflict
+			case "ci":
+				return usageKindCI
+			}
+			if reason == "retry" || restarted {
 				return usageKindOther
 			}
 			return usageKindReviewChanges
@@ -180,6 +204,8 @@ type pullUsageJob struct {
 	PRNumber        *int64  `db:"pr_number"`
 	Reason          string  `db:"reason"`
 	IgnoresBlockers bool    `db:"ignores_blockers"`
+	CreatedAt       int64   `db:"created_at"`
+	RestartedAt     *int64  `db:"restarted_at"`
 	StartedAt       int64   `db:"started_at"`
 	FirstPREvent    string  `db:"-"`
 	FirstInputKind  string  `db:"-"`
@@ -280,7 +306,7 @@ func (s *Service) ProjectPullUsage(ctx context.Context, a Actor, projectID strin
 		f.add("j.issue_id IS NOT NULL OR EXISTS (SELECT 1 FROM users t WHERE t.id = j.agent_id AND t.owner_id = ?)", a.UserID)
 	}
 
-	const jobCols = `j.id, j.issue_id, j.talk_id, j.repo_id, j.pr_number, j.reason, j.ignores_blockers, COALESCE(j.first_started_at, j.started_at, j.created_at) AS started_at`
+	const jobCols = `j.id, j.issue_id, j.talk_id, j.repo_id, j.pr_number, j.reason, j.ignores_blockers, j.created_at, j.restarted_at, COALESCE(j.first_started_at, j.started_at, j.created_at) AS started_at`
 	var periodJobs []pullUsageJob
 	if err := q.Select(ctx, &periodJobs, `SELECT `+jobCols+`
 		FROM agent_jobs j
@@ -345,6 +371,7 @@ func loadRecoveredJobHints(ctx context.Context, q *store.Q, jobs []pullUsageJob)
 	var prEventIssueIDs []string
 	seenPRIssue := map[string]bool{}
 	prEventJobs := map[string]pullUsageJob{}
+	carriedInputJobs := map[string]pullUsageJob{}
 	var inputJobIDs []string
 	for _, j := range jobs {
 		if !isRewrittenJobReason(j.Reason) {
@@ -363,9 +390,10 @@ func loadRecoveredJobHints(ctx context.Context, q *store.Q, jobs []pullUsageJob)
 			}
 			continue
 		}
-		if !j.IgnoresBlockers {
-			inputJobIDs = append(inputJobIDs, j.ID)
+		if j.IgnoresBlockers {
+			carriedInputJobs[j.ID] = j
 		}
+		inputJobIDs = append(inputJobIDs, j.ID)
 	}
 
 	firstPREvent := map[string]string{}
@@ -429,7 +457,12 @@ func loadRecoveredJobHints(ctx context.Context, q *store.Q, jobs []pullUsageJob)
 			kind      string
 			createdAt int64
 		}
+		type carriedInputBest struct {
+			kind string
+			rank int
+		}
 		best := map[string]jobInputBest{}
+		carriedBest := map[string]carriedInputBest{}
 		for chunk := range slices.Chunk(inputJobIDs, usageIDChunkSize) {
 			var rows []jobInputRow
 			if err := q.SelectIn(ctx, &rows, `SELECT inp.id, inp.job_id, inp.kind, inp.created_at
@@ -438,6 +471,20 @@ func loadRecoveredJobHints(ctx context.Context, q *store.Q, jobs []pullUsageJob)
 				return err
 			}
 			for _, row := range rows {
+				if cj, ok := carriedInputJobs[row.JobID]; ok {
+					if row.CreatedAt > cj.CreatedAt {
+						continue
+					}
+					rank := slices.Index(followUpNoStackBaseOrder, row.Kind)
+					if rank < 0 {
+						continue
+					}
+					prev, exists := carriedBest[row.JobID]
+					if !exists || rank < prev.rank {
+						carriedBest[row.JobID] = carriedInputBest{kind: row.Kind, rank: rank}
+					}
+					continue
+				}
 				prev, exists := best[row.JobID]
 				if !exists || row.CreatedAt < prev.createdAt || (row.CreatedAt == prev.createdAt && row.ID < prev.id) {
 					best[row.JobID] = jobInputBest{id: row.ID, kind: row.Kind, createdAt: row.CreatedAt}
@@ -445,6 +492,9 @@ func loadRecoveredJobHints(ctx context.Context, q *store.Q, jobs []pullUsageJob)
 			}
 		}
 		for jobID, b := range best {
+			firstInput[jobID] = b.kind
+		}
+		for jobID, b := range carriedBest {
 			firstInput[jobID] = b.kind
 		}
 	}
@@ -643,7 +693,7 @@ func buildPullUsage(since, until, validFromMs int64, periodPRs, allIssuePRs []pu
 		}
 		inWindow := j.StartedAt >= since && j.StartedAt < until
 		standalone := j.TalkID != nil || j.IssueID == nil
-		kind := usageJobKind(j.Reason, standalone, j.IgnoresBlockers, j.PRNumber != nil, j.FirstPREvent, j.FirstInputKind)
+		kind := usageJobKind(j.Reason, standalone, j.IgnoresBlockers, j.PRNumber != nil, j.RestartedAt != nil, j.FirstPREvent, j.FirstInputKind)
 		if standalone {
 			if !inWindow {
 				continue

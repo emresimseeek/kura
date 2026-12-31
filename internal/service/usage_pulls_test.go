@@ -14,6 +14,7 @@ func TestUsageJobKind(t *testing.T) {
 		standalone      bool
 		ignoresBlockers bool
 		hasPRNumber     bool
+		restarted       bool
 		firstPREvent    string
 		firstInputKind  string
 		want            string
@@ -36,6 +37,7 @@ func TestUsageJobKind(t *testing.T) {
 		{name: "child_failed", reason: "child_failed", want: usageKindMessages},
 		{name: "lead_waiting", reason: "lead_waiting", standalone: true, want: usageKindLeadWatch},
 		{name: "lead_stuck", reason: "lead_stuck", standalone: true, want: usageKindLeadWatch},
+		{name: "lead_team_idle", reason: "lead_team_idle", standalone: true, want: usageKindLeadWatch},
 		{name: "talk message", reason: "message", standalone: true, want: usageKindMessages},
 		{name: "talk answer", reason: "talk_answer", standalone: true, want: usageKindMessages},
 		{name: "talk no answer", reason: "talk_no_answer", standalone: true, want: usageKindMessages},
@@ -48,7 +50,14 @@ func TestUsageJobKind(t *testing.T) {
 		{name: "retried pr_comment event", reason: "retry", ignoresBlockers: true, hasPRNumber: true, firstPREvent: "pr_comment", want: usageKindMessages},
 		{name: "limited pr_comment input fallback", reason: "limit", ignoresBlockers: true, hasPRNumber: true, firstInputKind: "pr_comment", want: usageKindMessages},
 		{name: "limited pr job without hint", reason: "limit", ignoresBlockers: true, hasPRNumber: true, want: usageKindOther},
-		{name: "resumed review_changes", reason: "resume", ignoresBlockers: true, firstInputKind: "pr_comment", want: usageKindReviewChanges},
+		{name: "resumed review_changes", reason: "resume", ignoresBlockers: true, want: usageKindReviewChanges},
+		{name: "resumed review_changes with carried input", reason: "resume", ignoresBlockers: true, firstInputKind: "review_changes", want: usageKindReviewChanges},
+		{name: "limited follow-up ci without pr_number", reason: "limit", ignoresBlockers: true, firstInputKind: "ci", want: usageKindCI},
+		{name: "resumed follow-up conflict without pr_number", reason: "resume", ignoresBlockers: true, firstInputKind: "conflict", want: usageKindConflict},
+		{name: "limited follow-up pr_comment without pr_number", reason: "limit", ignoresBlockers: true, firstInputKind: "pr_comment", want: usageKindMessages},
+		{name: "retried ci without pr_number or carried input", reason: "retry", ignoresBlockers: true, restarted: true, want: usageKindOther},
+		{name: "limited retried ci without pr_number or carried input", reason: "limit", ignoresBlockers: true, restarted: true, want: usageKindOther},
+		{name: "retried ci without pr_number with carried ci input", reason: "retry", ignoresBlockers: true, restarted: true, firstInputKind: "ci", want: usageKindCI},
 		{name: "limited self_assigned", reason: "limit", firstInputKind: "self_assigned", want: usageKindBuild},
 		{name: "resume unknown issue", reason: "resume", want: usageKindOther},
 		{name: "limit unknown issue", reason: "limit", want: usageKindOther},
@@ -57,13 +66,15 @@ func TestUsageJobKind(t *testing.T) {
 		// Rewritten talk reasons recover from the first agent_job_inputs row.
 		{name: "limited lead_waiting talk", reason: "limit", standalone: true, firstInputKind: "lead_waiting", want: usageKindLeadWatch},
 		{name: "resumed lead_stuck talk", reason: "resume", standalone: true, firstInputKind: "lead_stuck", want: usageKindLeadWatch},
+		{name: "limited lead_team_idle talk", reason: "limit", standalone: true, firstInputKind: "lead_team_idle", want: usageKindLeadWatch},
+		{name: "resumed lead_team_idle talk", reason: "resume", standalone: true, firstInputKind: "lead_team_idle", want: usageKindLeadWatch},
 		{name: "resumed message talk", reason: "resume", standalone: true, firstInputKind: "message", want: usageKindMessages},
 		{name: "limited talk_answer", reason: "limit", standalone: true, firstInputKind: "talk_answer", want: usageKindMessages},
 		{name: "retried talk release_ready", reason: "retry", standalone: true, firstInputKind: "release_ready", want: usageKindOther},
 		{name: "retried talk without input", reason: "retry", standalone: true, want: usageKindOther},
 	}
 	for _, tc := range cases {
-		if got := usageJobKind(tc.reason, tc.standalone, tc.ignoresBlockers, tc.hasPRNumber, tc.firstPREvent, tc.firstInputKind); got != tc.want {
+		if got := usageJobKind(tc.reason, tc.standalone, tc.ignoresBlockers, tc.hasPRNumber, tc.restarted, tc.firstPREvent, tc.firstInputKind); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -387,6 +398,27 @@ func TestProjectPullUsageRecoveredAndResumed(t *testing.T) {
 		selfJob := insertJob(worker.UserID, &is1.ID, nil, nil, "limit", false, nil, base.Add(1*time.Hour+50*time.Minute).UnixMilli(), "helium", 600)
 		insertInput(selfJob, inputKindSelfAssigned, base.Add(1*time.Hour+50*time.Minute).UnixMilli())
 
+		// 6b. Retried ci jobs without pr_number (and no carried input) keep restarted_at even after a
+		// later limit and must count as other, not review_changes.
+		retryCIAt := base.Add(1*time.Hour + 52*time.Minute).UnixMilli()
+		retryCIJob := insertJob(worker.UserID, &is1.ID, nil, nil, "retry", true, nil, retryCIAt, "helium", 110)
+		e.sql(`UPDATE agent_jobs SET restarted_at = ? WHERE id = ?`, retryCIAt, retryCIJob)
+		limitRetryCIAt := base.Add(1*time.Hour + 54*time.Minute).UnixMilli()
+		limitRetryCIJob := insertJob(worker.UserID, &is1.ID, nil, nil, "limit", true, nil, limitRetryCIAt, "helium", 120)
+		e.sql(`UPDATE agent_jobs SET restarted_at = ? WHERE id = ?`, limitRetryCIAt, limitRetryCIJob)
+
+		// 6c. Follow-up ci and conflict jobs without pr_number recover from carried inputs
+		// (created_at <= job.created_at) in followUpJobWith order, ignoring later inputs.
+		fuCIAt := base.Add(1*time.Hour + 56*time.Minute).UnixMilli()
+		fuCIJob := insertJob(worker.UserID, &is1.ID, nil, nil, "limit", true, nil, fuCIAt, "helium", 130)
+		insertInput(fuCIJob, "ci", fuCIAt)
+		insertInput(fuCIJob, "pr_comment", fuCIAt+5*time.Minute.Milliseconds())
+		fuConfAt := base.Add(1*time.Hour + 58*time.Minute).UnixMilli()
+		fuConfJob := insertJob(worker.UserID, &is1.ID, nil, nil, "resume", true, nil, fuConfAt, "helium", 140)
+		insertInput(fuConfJob, "ci", fuConfAt-10*time.Second.Milliseconds())
+		insertInput(fuConfJob, "conflict", fuConfAt-5*time.Second.Milliseconds())
+		insertInput(fuConfJob, "pr_comment", fuConfAt+5*time.Minute.Milliseconds())
+
 		// 7. Review job started before the merge, interrupted and resumed after the merge (first_started_at < merged_at < started_at).
 		is2 := e.issue("Resumed after merge", IssueInput{})
 		pr2Merged := base.Add(4 * time.Hour).UnixMilli()
@@ -408,6 +440,11 @@ func TestProjectPullUsageRecoveredAndResumed(t *testing.T) {
 		insertInput(lwJob, "message", base.Add(2*time.Hour+5*time.Minute).UnixMilli())
 		lsJob := insertJob(lead.UserID, nil, &leadTalk, nil, "resume", false, nil, base.Add(2*time.Hour+10*time.Minute).UnixMilli(), "opus", 60)
 		insertInput(lsJob, "lead_stuck", base.Add(2*time.Hour+10*time.Minute).UnixMilli())
+		insertJob(lead.UserID, nil, &leadTalk, nil, "lead_team_idle", false, nil, base.Add(2*time.Hour+12*time.Minute).UnixMilli(), "opus", 10)
+		ltiLim := insertJob(lead.UserID, nil, &leadTalk, nil, "limit", false, nil, base.Add(2*time.Hour+14*time.Minute).UnixMilli(), "opus", 20)
+		insertInput(ltiLim, "lead_team_idle", base.Add(2*time.Hour+14*time.Minute).UnixMilli())
+		ltiRes := insertJob(lead.UserID, nil, &leadTalk, nil, "resume", false, nil, base.Add(2*time.Hour+16*time.Minute).UnixMilli(), "opus", 30)
+		insertInput(ltiRes, "lead_team_idle", base.Add(2*time.Hour+16*time.Minute).UnixMilli())
 		insertJob(lead.UserID, nil, &leadTalk, nil, "retry", false, nil, base.Add(2*time.Hour+20*time.Minute).UnixMilli(), "opus", 70)
 		// Started inside period, resumed after until -> still in standalone.
 		inPeriodFirst := base.Add(22 * time.Hour).UnixMilli()
@@ -445,10 +482,10 @@ func TestProjectPullUsageRecoveredAndResumed(t *testing.T) {
 		wantHelium := map[string]int64{
 			usageKindBuild:         600,
 			usageKindReviewChanges: 300,
-			usageKindConflict:      200,
-			usageKindCI:            100,
+			usageKindConflict:      340,
+			usageKindCI:            230,
 			usageKindMessages:      400,
-			usageKindOther:         500,
+			usageKindOther:         730,
 		}
 		gotHelium := kindInputs(r.Pulls, "helium")
 		for k, w := range wantHelium {
@@ -463,7 +500,7 @@ func TestProjectPullUsageRecoveredAndResumed(t *testing.T) {
 		}
 
 		wantStandalone := map[string]int64{
-			usageKindLeadWatch: 110,
+			usageKindLeadWatch: 170,
 			usageKindMessages:  80,
 			usageKindOther:     70,
 		}
