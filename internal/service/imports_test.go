@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emresimseeek/kura/internal/jira"
+	"github.com/emresimseeek/kura/internal/jira/jiratest"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -681,10 +683,13 @@ func TestImportRightsAndOutsideScope(t *testing.T) {
 		imp := e.startImport(member, conn.ID, "MEM", ImportModeImport, nil)
 		e.refused(skip(e.ImportConnection(ctx, outsideKey, conn.ID)), "outside_scope")
 		e.refused(skip(e.SetImportConnectionToken(ctx, outsideKey, conn.ID, "new-tok")), "outside_scope")
+		e.refused(skip(e.UpdateImportConnectionToken(ctx, outsideKey, conn.ID, "new-tok")), "outside_scope")
 		e.refused(e.DeleteImportConnection(ctx, outsideKey, conn.ID), "outside_scope")
 		e.refused(skip(e.CreateImport(ctx, outsideKey, CreateImportInput{ConnectionID: conn.ID, SourceKey: "X"})), "outside_scope")
 		e.refused(skip(e.ImportRun(ctx, outsideKey, imp.ID)), "outside_scope")
 		e.refused(skip(e.ImportRuns(ctx, outsideKey, e.ws.ID)), "outside_scope")
+		e.refused(skip(e.ImportRunViews(ctx, outsideKey, e.ws.ID)), "outside_scope")
+		e.refused(skip(e.ImportConnectionViews(ctx, outsideKey, e.ws.ID)), "outside_scope")
 		e.refused(skip(e.ImportNotes(ctx, outsideKey, imp.ID, "", 10, "")), "outside_scope")
 		e.refused(skip(e.StopImport(ctx, outsideKey, imp.ID)), "outside_scope")
 		e.refused(skip(e.ResumeImport(ctx, outsideKey, imp.ID)), "outside_scope")
@@ -692,9 +697,12 @@ func TestImportRightsAndOutsideScope(t *testing.T) {
 
 		// Viewer, limited, stranger, and non-owner non-manager access checks.
 		e.refused(skip(e.CreateImportConnection(ctx, viewer, e.ws.ID, ImportConnectionInput{Kind: "rights_src", Address: "https://example.com", Token: "tok"})), "forbidden")
+		e.refused(skip(e.ImportConnectionViews(ctx, viewer, e.ws.ID)), "forbidden")
+		e.refused(skip(e.ImportRunViews(ctx, viewer, e.ws.ID)), "forbidden")
 		e.refused(skip(e.CreateImportConnection(ctx, limited, e.ws.ID, ImportConnectionInput{Kind: "rights_src", Address: "https://example.com", Token: "tok"})), "forbidden")
 		e.refused(skip(e.CreateImportConnection(ctx, stranger, e.ws.ID, ImportConnectionInput{Kind: "rights_src", Address: "https://example.com", Token: "tok"})), "not_found")
 		e.refused(skip(e.ImportConnection(ctx, otherMember, conn.ID)), "not_found")
+		e.refused(skip(e.UpdateImportConnectionToken(ctx, otherMember, conn.ID, "hijack")), "not_found")
 		e.refused(skip(e.ImportRun(ctx, otherMember, imp.ID)), "not_found")
 		e.refused(skip(e.StopImport(ctx, otherMember, imp.ID)), "not_found")
 		e.refused(skip(e.CreateImport(ctx, otherMember, CreateImportInput{ConnectionID: conn.ID, SourceKey: "STEAL"})), "not_found")
@@ -728,6 +736,118 @@ func TestImportRightsAndOutsideScope(t *testing.T) {
 		if len(ownerKeyRuns) != 1 || ownerKeyRuns[0].ID != ownerImp.ID {
 			t.Fatalf("owner API key saw unexpected imports: %+v", ownerKeyRuns)
 		}
+		// List views: member sees only own, browser manager sees all, manager API key sees only own.
+		memConns := must(e.ImportConnectionViews(ctx, member, e.ws.ID))(t)
+		if len(memConns) != 1 || memConns[0].ID != conn.ID {
+			t.Fatalf("member saw unexpected connections: %+v", memConns)
+		}
+		memRuns := must(e.ImportRunViews(ctx, member, e.ws.ID))(t)
+		if len(memRuns) != 1 || memRuns[0].ID != imp.ID {
+			t.Fatalf("member saw unexpected import views: %+v", memRuns)
+		}
+		if otherConns := must(e.ImportConnectionViews(ctx, otherMember, e.ws.ID))(t); len(otherConns) != 0 {
+			t.Fatalf("other member saw connections: %+v", otherConns)
+		}
+		if otherRuns := must(e.ImportRunViews(ctx, otherMember, e.ws.ID))(t); len(otherRuns) != 0 {
+			t.Fatalf("other member saw runs: %+v", otherRuns)
+		}
+		ownerConns := must(e.ImportConnectionViews(ctx, e.owner, e.ws.ID))(t)
+		if len(ownerConns) != 2 {
+			t.Fatalf("browser manager expected 2 connections, got %+v", ownerConns)
+		}
+		ownerRunViews := must(e.ImportRunViews(ctx, e.owner, e.ws.ID))(t)
+		if len(ownerRunViews) != 2 {
+			t.Fatalf("browser manager expected 2 import views, got %+v", ownerRunViews)
+		}
+		ownerKeyConns := must(e.ImportConnectionViews(ctx, ownerKey, e.ws.ID))(t)
+		if len(ownerKeyConns) != 1 || ownerKeyConns[0].ID != ownerConn.ID {
+			t.Fatalf("owner API key saw unexpected connections: %+v", ownerKeyConns)
+		}
+		ownerKeyRunViews := must(e.ImportRunViews(ctx, ownerKey, e.ws.ID))(t)
+		if len(ownerKeyRunViews) != 1 || ownerKeyRunViews[0].ID != ownerImp.ID {
+			t.Fatalf("owner API key saw unexpected import views: %+v", ownerKeyRunViews)
+		}
+		e.refused(skip(e.UpdateImportConnectionToken(ctx, ownerKey, conn.ID, "hijack")), "not_found")
+		// Rejected new token and blocked address leave the old token untouched.
+		fakeJira := jiratest.New(jira.KindCloud)
+		fakeJira.SetBaseURL("https://jira-tok.example.com")
+		fakeJira.SetAuth("mira@example.com", "good-token-1")
+		e.jiraHTTP = fakeJira.Client()
+		jiraConn := must(e.ConnectImport(ctx, member, e.ws.ID, ImportConnectionInput{
+			Kind: ImportSourceJiraCloud, Address: fakeJira.BaseURL(), Account: "mira@example.com", Token: "good-token-1",
+		}))(t)
+		var oldSealed string
+		var oldVer int64
+		e.ok(e.DB.Q().Get(ctx, &oldSealed, `SELECT token FROM import_connections WHERE id = ?`, jiraConn.ID))
+		e.ok(e.DB.Q().Get(ctx, &oldVer, `SELECT token_version FROM import_connections WHERE id = ?`, jiraConn.ID))
+		e.refused(skip(e.UpdateImportConnectionToken(ctx, member, jiraConn.ID, "bad-token")), "invalid")
+		var curSealed string
+		var curVer int64
+		e.ok(e.DB.Q().Get(ctx, &curSealed, `SELECT token FROM import_connections WHERE id = ?`, jiraConn.ID))
+		e.ok(e.DB.Q().Get(ctx, &curVer, `SELECT token_version FROM import_connections WHERE id = ?`, jiraConn.ID))
+		if curSealed != oldSealed || curVer != oldVer {
+			t.Fatalf("rejected token mutated stored token: ver %d -> %d", oldVer, curVer)
+		}
+		e.sql(`UPDATE import_connections SET address = 'http://10.0.0.9:8080' WHERE id = ?`, jiraConn.ID)
+		_, blockErr := e.UpdateImportConnectionToken(ctx, member, jiraConn.ID, "good-token-1")
+		e.refused(blockErr, "invalid")
+		if !strings.Contains(blockErr.Error(), "KURA_IMPORT_PRIVATE_HOSTS") {
+			t.Fatalf("expected KURA_IMPORT_PRIVATE_HOSTS in blocked error, got %v", blockErr)
+		}
+		e.ok(e.DB.Q().Get(ctx, &curSealed, `SELECT token FROM import_connections WHERE id = ?`, jiraConn.ID))
+		e.ok(e.DB.Q().Get(ctx, &curVer, `SELECT token_version FROM import_connections WHERE id = ?`, jiraConn.ID))
+		if curSealed != oldSealed || curVer != oldVer {
+			t.Fatalf("blocked address mutated stored token: ver %d -> %d", oldVer, curVer)
+		}
+		e.sql(`UPDATE import_connections SET address = ? WHERE id = ?`, fakeJira.BaseURL(), jiraConn.ID)
+		// Mapping rights for credit_others and outside.
+		fakeJira.AddProject(jira.Project{ID: "p-1", Key: "MAPR", Name: "Map Rights"})
+		tTask := jira.IssueType{ID: "t1", Name: "Task"}
+		stTodo := jira.Status{ID: "s1", Name: "To Do", StatusCategory: jira.StatusCategory{Key: "new"}}
+		fakeJira.SetIssueTypes("MAPR", []jira.IssueType{tTask})
+		fakeJira.SetStatuses("MAPR", []jira.IssueTypeWithStatuses{{ID: "t1", Name: "Task", Statuses: []jira.Status{stTodo}}})
+		fakeJira.AddIssue("MAPR", jiratest.FakeIssue{
+			ID: "1", Key: "MAPR-1",
+			Fields: map[string]any{"summary": "One", "issuetype": tTask, "status": stTodo},
+		})
+		dryRun := must(e.StartImportCheck(ctx, member, jiraConn.ID, ImportCheckInput{SourceKey: "MAPR"}))(t)
+		for range 5 {
+			if !must(e.RunNextImport(ctx))(t) {
+				break
+			}
+		}
+		trueVal := true
+		e.refused(skip(e.UpdateImportMapping(ctx, member, dryRun.ID, JiraMappingInput{CreditOthers: &trueVal})), "forbidden")
+		e.refused(skip(e.UpdateImportMapping(ctx, member, dryRun.ID, JiraMappingInput{Outside: &falseVal})), "forbidden")
+		e.refused(skip(e.UpdateImportMapping(ctx, ownerKey, dryRun.ID, JiraMappingInput{CreditOthers: &trueVal})), "not_found")
+		// Owner API key gets session_required on its own dry run.
+		ownerJiraConn := must(e.ConnectImport(ctx, e.owner, e.ws.ID, ImportConnectionInput{
+			Kind: ImportSourceJiraCloud, Address: fakeJira.BaseURL(), Account: "mira@example.com", Token: "good-token-1",
+		}))(t)
+		ownerDryRun := must(e.StartImportCheck(ctx, e.owner, ownerJiraConn.ID, ImportCheckInput{SourceKey: "MAPR"}))(t)
+		for range 5 {
+			if !must(e.RunNextImport(ctx))(t) {
+				break
+			}
+		}
+		e.refused(skip(e.UpdateImportMapping(ctx, ownerKey, ownerDryRun.ID, JiraMappingInput{CreditOthers: &trueVal})), "session_required")
+		e.refused(skip(e.UpdateImportMapping(ctx, ownerKey, ownerDryRun.ID, JiraMappingInput{Outside: &falseVal})), "session_required")
+		// Browser manager can save credit_others and outside, and list view omits dry_run.
+		saved := must(e.UpdateImportMapping(ctx, e.owner, dryRun.ID, JiraMappingInput{CreditOthers: &trueVal, Outside: &falseVal}))(t)
+		if !saved.Mapping.CreditOthers || saved.Outside {
+			t.Fatalf("expected credit_others=true and outside=false saved, got mapping=%+v outside=%v", saved.Mapping, saved.Outside)
+		}
+		views := must(e.ImportRunViews(ctx, member, e.ws.ID))(t)
+		for _, v := range views {
+			if v.ID == dryRun.ID && v.DryRun != nil {
+				t.Fatalf("expected DryRun omitted in ImportRunViews for %s", v.ID)
+			}
+		}
+		e.jiraHTTP = nil
+		e.ok(e.DeleteImport(ctx, e.owner, ownerDryRun.ID))
+		e.ok(e.DeleteImportConnection(ctx, e.owner, ownerJiraConn.ID))
+		e.ok(e.DeleteImport(ctx, e.owner, dryRun.ID))
+		e.ok(e.DeleteImportConnection(ctx, e.owner, jiraConn.ID))
 		_ = must(e.ImportConnection(ctx, ownerKey, ownerConn.ID))(t)
 		e.ok(e.DeleteImport(ctx, e.owner, ownerImp.ID))
 		e.ok(e.DeleteImport(ctx, e.owner, imp.ID))

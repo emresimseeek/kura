@@ -14,11 +14,28 @@ type importNotesQuery struct {
 }
 
 func registerImports(r *router) {
+	route(r, "GET", "/workspaces/{id}/import-connections", "List external import connections", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.ImportConnection, error) {
+		return r.s.ImportConnectionViews(ctx, a, in.ID)
+	})
 	route(r, "POST", "/workspaces/{id}/import-connections", "Connect an external import source", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
 		Body service.ImportConnectionInput
 	}) (service.ImportConnection, error) {
 		return r.s.ConnectImport(ctx, a, in.ID, in.Body)
+	})
+	route(r, "GET", "/import-connections/{id}", "Get an import connection without its token", func(ctx context.Context, a service.Actor, in *IDPath) (service.ImportConnection, error) {
+		return r.s.ImportConnection(ctx, a, in.ID)
+	})
+	route(r, "PUT", "/import-connections/{id}/token", "Replace the token of an import connection", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body struct {
+			Token string `json:"token"`
+		}
+	}) (service.ImportConnection, error) {
+		return r.s.UpdateImportConnectionToken(ctx, a, in.ID, in.Body.Token)
+	})
+	action(r, "DELETE", "/import-connections/{id}", "Delete an import connection and its token", func(ctx context.Context, a service.Actor, in *IDPath) error {
+		return r.s.DeleteImportConnection(ctx, a, in.ID)
 	})
 	route(r, "GET", "/import-connections/{id}/projects", "List projects from an import source", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.ImportSourceProject, error) {
 		return r.s.ImportSourceProjects(ctx, a, in.ID)
@@ -28,6 +45,9 @@ func registerImports(r *router) {
 		Body service.ImportCheckInput
 	}) (service.ImportRun, error) {
 		return r.s.StartImportCheck(ctx, a, in.ID, in.Body)
+	})
+	route(r, "GET", "/workspaces/{id}/imports", "List import runs and dry runs in a workspace", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.ImportRun, error) {
+		return r.s.ImportRunViews(ctx, a, in.ID)
 	})
 	route(r, "GET", "/imports/{id}", "Get an import run or dry-run result", func(ctx context.Context, a service.Actor, in *IDPath) (service.ImportRun, error) {
 		return r.s.ImportRunView(ctx, a, in.ID)

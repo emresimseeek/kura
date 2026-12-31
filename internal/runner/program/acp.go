@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -450,6 +451,7 @@ func startACP(ctx context.Context, spec Spec, cfg acpConfig) (Session, error) {
 		turnChanged:  make(chan struct{}, 1),
 		toolNames:    make(map[string]string),
 		toolStarts:   make(map[string]time.Time),
+		toolCalls:    make(map[string]acpToolCall),
 		usageByModel: make(map[usageKey]Usage),
 	}
 	s.rpc = newRPCClient(proc.Stdin, true, s.onNotify, s.onRequest)
@@ -509,6 +511,7 @@ type acpSession struct {
 	readErr            error
 	toolNames          map[string]string
 	toolStarts         map[string]time.Time
+	toolCalls          map[string]acpToolCall
 
 	waitOnce sync.Once
 	result   Result
@@ -1109,7 +1112,9 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 			ToolCallID    string          `json:"toolCallId"`
 			Title         string          `json:"title"`
 			Name          string          `json:"name"`
+			Kind          string          `json:"kind"`
 			Status        string          `json:"status"`
+			Locations     []acpLocation   `json:"locations"`
 			Content       json.RawMessage `json:"content"`
 			RawInput      json.RawMessage `json:"rawInput"`
 			RawOutput     json.RawMessage `json:"rawOutput"`
@@ -1151,6 +1156,17 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 		if u.ToolCallID != "" {
 			s.toolNames[u.ToolCallID] = title
 			s.toolStarts[u.ToolCallID] = now
+			if s.toolCalls == nil {
+				s.toolCalls = make(map[string]acpToolCall)
+			}
+			s.toolCalls[u.ToolCallID] = acpToolCall{
+				ToolCallID: u.ToolCallID,
+				Title:      u.Title,
+				Name:       u.Name,
+				Kind:       u.Kind,
+				Locations:  slices.Clone(u.Locations),
+				RawInput:   slices.Clone(u.RawInput),
+			}
 		}
 		s.mu.Unlock()
 		s.events.emit(Event{
@@ -1162,6 +1178,21 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 		})
 	case "tool_call_update":
 		if u.Status != "completed" && u.Status != "failed" {
+			if u.ToolCallID != "" {
+				s.mu.Lock()
+				if s.toolCalls == nil {
+					s.toolCalls = make(map[string]acpToolCall)
+				}
+				s.toolCalls[u.ToolCallID] = mergeACPToolCall(s.toolCalls[u.ToolCallID], acpToolCall{
+					ToolCallID: u.ToolCallID,
+					Title:      u.Title,
+					Name:       u.Name,
+					Kind:       u.Kind,
+					Locations:  slices.Clone(u.Locations),
+					RawInput:   slices.Clone(u.RawInput),
+				})
+				s.mu.Unlock()
+			}
 			return
 		}
 		var title string
@@ -1174,6 +1205,7 @@ func (s *acpSession) onNotify(method string, params json.RawMessage) {
 				delete(s.toolStarts, u.ToolCallID)
 			}
 			delete(s.toolNames, u.ToolCallID)
+			delete(s.toolCalls, u.ToolCallID)
 		}
 		s.mu.Unlock()
 		if title == "" {
@@ -1228,19 +1260,49 @@ type acpPermissionOption struct {
 	Kind     string `json:"kind"`
 }
 
+type acpLocation = struct {
+	Path string `json:"path"`
+}
+
 type acpToolCall struct {
-	Title     string `json:"title"`
-	Name      string `json:"name"`
-	Kind      string `json:"kind"`
-	Locations []struct {
-		Path string `json:"path"`
-	} `json:"locations"`
-	RawInput json.RawMessage `json:"rawInput"`
+	ToolCallID string          `json:"toolCallId"`
+	Title      string          `json:"title"`
+	Name       string          `json:"name"`
+	Kind       string          `json:"kind"`
+	Locations  []acpLocation   `json:"locations"`
+	RawInput   json.RawMessage `json:"rawInput"`
+}
+
+func mergeACPToolCall(base, update acpToolCall) acpToolCall {
+	out := base
+	if update.ToolCallID != "" {
+		out.ToolCallID = update.ToolCallID
+	}
+	if update.Title != "" {
+		out.Title = update.Title
+	}
+	if update.Name != "" {
+		out.Name = update.Name
+	}
+	if update.Kind != "" {
+		out.Kind = update.Kind
+	}
+	if len(update.Locations) > 0 {
+		out.Locations = slices.Clone(update.Locations)
+	}
+	if len(update.RawInput) > 0 && string(update.RawInput) != "null" {
+		out.RawInput = slices.Clone(update.RawInput)
+	}
+	return out
 }
 
 func (s *acpSession) onRequest(id json.RawMessage, method string, params json.RawMessage) {
 	if method != "session/request_permission" {
 		_ = s.rpc.replyError(id, -32601, "unsupported in headless runner")
+		return
+	}
+	if s.stopping.Load() {
+		_ = s.rpc.reply(id, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
 		return
 	}
 	var req struct {
@@ -1253,8 +1315,23 @@ func (s *acpSession) onRequest(id json.RawMessage, method string, params json.Ra
 	}
 	s.mu.Lock()
 	extMCP := s.allowedExtMCP
+	tc := req.ToolCall
+	if tc.ToolCallID != "" {
+		if base, ok := s.toolCalls[tc.ToolCallID]; ok {
+			tc = mergeACPToolCall(base, tc)
+		}
+	}
 	s.mu.Unlock()
-	allow := allowACPPermission(s.workDir, s.internet, extMCP, req.ToolCall)
+	allow := allowACPPermission(s.workDir, s.internet, extMCP, tc)
+	if !allow {
+		s.events.emit(Event{
+			Kind:   Notice,
+			Title:  PermissionRefusedTitle,
+			Body:   redactSecrets(sanitizeLine(permissionRefusalSummary(tc), defaultTitleBytes), s.secrets),
+			At:     time.Now(),
+			Failed: true,
+		})
+	}
 	if optID, ok := pickPermissionOption(req.Options, allow); ok {
 		_ = s.rpc.reply(id, map[string]any{
 			"outcome": map[string]any{
@@ -1265,6 +1342,54 @@ func (s *acpSession) onRequest(id json.RawMessage, method string, params json.Ra
 		return
 	}
 	_ = s.rpc.reply(id, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
+}
+
+func permissionRefusalSummary(tc acpToolCall) string {
+	label := tc.Name
+	if label == "" {
+		label = tc.Title
+	}
+	if label == "" {
+		label = tc.Kind
+	}
+	if label == "" {
+		label = "tool"
+	}
+	paths := acpToolPaths(tc, nil)
+	if len(paths) > 0 {
+		return label + ": " + paths[0]
+	}
+	return label
+}
+
+func acpToolPaths(tc acpToolCall, raw map[string]any) []string {
+	if raw == nil && len(tc.RawInput) > 0 {
+		_ = json.Unmarshal(tc.RawInput, &raw)
+	}
+	paths := make([]string, 0, len(tc.Locations)+2)
+	for _, loc := range tc.Locations {
+		if loc.Path != "" {
+			paths = append(paths, loc.Path)
+		}
+	}
+	for k, val := range raw {
+		if !isACPPathKey(k) {
+			continue
+		}
+		if v, ok := val.(string); ok && v != "" {
+			paths = append(paths, v)
+		}
+	}
+	return paths
+}
+
+func isACPPathKey(key string) bool {
+	switch strings.ToLower(key) {
+	case "path", "file_path", "filepath", "oldpath", "newpath", "target", "cwd", "workdir":
+		return true
+	default:
+		return false
+	}
 }
 
 func pickPermissionOption(opts []acpPermissionOption, allow bool) (string, bool) {
@@ -1282,8 +1407,6 @@ func pickPermissionOption(opts []acpPermissionOption, allow bool) (string, bool)
 	return "", false
 }
 
-var acpPathKeys = []string{"path", "file_path", "filePath", "oldPath", "newPath", "target", "cwd", "workdir"}
-
 // allowACPPermission enforces worktree, internet, and MCP tool rules without asking a person.
 // It fails closed on unknown kinds, missing paths for file operations, and symlink escapes.
 func allowACPPermission(workDir, internet string, extMCP map[string]bool, tc acpToolCall) bool {
@@ -1291,17 +1414,7 @@ func allowACPPermission(workDir, internet string, extMCP map[string]bool, tc acp
 	if len(tc.RawInput) > 0 {
 		_ = json.Unmarshal(tc.RawInput, &raw)
 	}
-	paths := make([]string, 0, len(tc.Locations)+2)
-	for _, loc := range tc.Locations {
-		if loc.Path != "" {
-			paths = append(paths, loc.Path)
-		}
-	}
-	for _, key := range acpPathKeys {
-		if v, ok := raw[key].(string); ok && v != "" {
-			paths = append(paths, v)
-		}
-	}
+	paths := acpToolPaths(tc, raw)
 	if isAllowedMCPTool(tc, len(paths) > 0, acpMCPServerName) {
 		return true
 	}
@@ -1402,10 +1515,18 @@ func resolveCanonicalDir(dir string) string {
 }
 
 func isInsideWorkDir(workDir, target string) bool {
-	if workDir == "" || target == "" {
+	if workDir == "" || target == "" || strings.ContainsRune(target, '\x00') {
 		return false
 	}
 	p := target
+	if len(p) >= 5 && strings.EqualFold(p[:5], "file:") {
+		u, err := url.Parse(p)
+		if err != nil || !strings.EqualFold(u.Scheme, "file") || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" ||
+			(u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || u.Path == "" {
+			return false
+		}
+		p = u.Path
+	}
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(workDir, p)
 	}

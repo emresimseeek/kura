@@ -17,7 +17,10 @@ export const screens = [
     "board list backlog calendar timeline sprints releases reports wiki from-github board?issue=APP-2",
   ),
   ...under("/settings", "profile preferences notifications security calendar api-keys"),
-  ...under(settings, "general members agents labels standards templates github transfer"),
+  ...under(
+    settings,
+    "general members agents labels standards templates github transfer transfer/jira",
+  ),
   ...under(
     `${settings}/p/APP`,
     "general access agents workflow transitions fields standards issue-templates sprints releases code automations automations/new",
@@ -34,4 +37,6 @@ export const guestScreens = [
   "/verify-email?token=none",
   "/invite/none",
   "/public/none",
+  "/public/spaces/none",
+  "/public/none/releases",
 ];

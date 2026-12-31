@@ -443,7 +443,7 @@ func (j *runningJob) reportChangedPaths() {
 	}
 	j.stateMu.Lock()
 	baseOID := j.state.BaseOID
-	commits := int64(len(j.state.CreatedCommits))
+	commits := j.agentCommitCountLocked()
 	j.stateMu.Unlock()
 	ctx, cancel := context.WithTimeout(j.ctx, 5*time.Second)
 	defer cancel()

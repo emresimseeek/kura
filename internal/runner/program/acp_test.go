@@ -990,3 +990,127 @@ func TestACPToolInputCompactedAndRedacted(t *testing.T) {
 		t.Fatalf("unexpected redacted ACP tool input: %q", got[0].Body)
 	}
 }
+
+func TestACPPermissionPathCaseFileURIAndToolCallUpdate(t *testing.T) {
+	if !platformSupported {
+		t.Skip(ErrUnsupported.Error())
+	}
+	withoutWallIfUnavailable(t)
+	root := t.TempDir()
+	outside := t.TempDir()
+	canon := resolveCanonicalDir(root)
+	insideFile := filepath.Join(canon, "web", "src", "features", "agents", "run-view.tsx")
+	outsideFile := filepath.Join(resolveCanonicalDir(outside), "secret.txt")
+
+	// Capital "Path" (Antigravity read_file/edit_file/write_file) is allowed inside workDir
+	// and refused outside workDir, including on search/execute and mixed path keys.
+	if !allowACPPermission(canon, InternetOff, nil, acpToolCall{
+		Kind:     "read",
+		Name:     "read_file",
+		RawInput: json.RawMessage(`{"Path":` + mustJSON(insideFile) + `}`),
+	}) {
+		t.Fatal("read_file with capital Path inside workDir must be allowed")
+	}
+	for _, tc := range []acpToolCall{
+		{Kind: "read", Name: "read_file", RawInput: json.RawMessage(`{"Path":` + mustJSON(outsideFile) + `}`)},
+		{Kind: "search", Name: "grep", RawInput: json.RawMessage(`{"Path":` + mustJSON(outsideFile) + `}`)},
+		{Kind: "execute", Name: "shell", RawInput: json.RawMessage(`{"Path":` + mustJSON(outsideFile) + `}`)},
+		{Kind: "read", Name: "read_file", RawInput: json.RawMessage(`{"path":` + mustJSON(insideFile) + `,"Path":` + mustJSON(outsideFile) + `}`)},
+	} {
+		if allowACPPermission(canon, InternetOff, nil, tc) {
+			t.Fatalf("outside capital Path must be refused: %+v", tc)
+		}
+	}
+
+	// file:// URIs are parsed strictly: inside workDir allowed; outside, remote host, query/fragment, or opaque refused.
+	if !allowACPPermission(canon, InternetOff, nil, acpToolCall{
+		Kind:     "read",
+		Name:     "read_file",
+		RawInput: json.RawMessage(`{"Path":` + mustJSON("file://"+insideFile) + `}`),
+	}) {
+		t.Fatal("file:// URI inside workDir must be allowed")
+	}
+	for _, bad := range []string{
+		"file:///etc/passwd",
+		"file://" + outsideFile,
+		"file://evil.example" + insideFile,
+		"file://" + insideFile + "?x=1",
+		"file://" + insideFile + "#frag",
+		"file:relative/path",
+		"file://" + canon + "/%2e%2e/etc/passwd",
+	} {
+		if allowACPPermission(canon, InternetOff, nil, acpToolCall{
+			Kind:     "read",
+			Name:     "read_file",
+			RawInput: json.RawMessage(`{"Path":` + mustJSON(bad) + `}`),
+		}) {
+			t.Fatalf("bad or outside file:// URI must be refused: %q", bad)
+		}
+	}
+
+	// onRequest merges omitted fields from prior tool_call notification (ToolCallUpdate),
+	// emits a redacted Permission refused notice on denial, and replies cancelled when stopping.
+	secret := "kura_secret_perm_notice_99"
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	defer pw.Close()
+	s := &acpSession{
+		workDir:    canon,
+		internet:   InternetOff,
+		secrets:    []string{secret},
+		events:     newEventStream(8),
+		toolNames:  make(map[string]string),
+		toolStarts: make(map[string]time.Time),
+		toolCalls:  make(map[string]acpToolCall),
+	}
+	s.rpc = newRPCClient(pw, true, s.onNotify, s.onRequest)
+	readReply := func() string {
+		t.Helper()
+		br := bufio.NewReader(pr)
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read reply: %v", err)
+		}
+		return line
+	}
+
+	// 1. tool_call supplies kind/rawInput inside workDir; request_permission omits them -> allow_once.
+	s.onNotify("session/update", []byte(`{"update":{"sessionUpdate":"tool_call","toolCallId":"tc-in","name":"read_file","kind":"read","rawInput":{"Path":`+mustJSON(insideFile)+`}}}`))
+	s.onRequest(json.RawMessage(`1`), "session/request_permission", []byte(`{"toolCall":{"toolCallId":"tc-in"},"options":[{"optionId":"a1","kind":"allow_once"},{"optionId":"d1","kind":"reject_once"}]}`))
+	if rep := readReply(); !strings.Contains(rep, `"optionId":"a1"`) {
+		t.Fatalf("expected allow_once from merged ToolCallUpdate, got %s", rep)
+	}
+
+	// 2. Updated outside rawInput overrides cached inside rawInput -> reject_once + redacted notice.
+	s.onRequest(json.RawMessage(`2`), "session/request_permission", []byte(`{"toolCall":{"toolCallId":"tc-in","rawInput":{"Path":`+mustJSON(outsideFile+"-"+secret)+`}},"options":[{"optionId":"a1","kind":"allow_once"},{"optionId":"d1","kind":"reject_once"}]}`))
+	if rep := readReply(); !strings.Contains(rep, `"optionId":"d1"`) {
+		t.Fatalf("expected reject_once for overridden outside path, got %s", rep)
+	}
+
+	// 3. Stopping short-circuits to cancelled without emitting a refusal notice.
+	s.stopping.Store(true)
+	s.onRequest(json.RawMessage(`3`), "session/request_permission", []byte(`{"toolCall":{"toolCallId":"tc-in","rawInput":{"Path":`+mustJSON(outsideFile)+`}},"options":[{"optionId":"a1","kind":"allow_once"},{"optionId":"d1","kind":"reject_once"}]}`))
+	if rep := readReply(); !strings.Contains(rep, `"outcome":"cancelled"`) {
+		t.Fatalf("expected cancelled when stopping, got %s", rep)
+	}
+
+	s.events.close()
+	var notices []Event
+	for ev := range s.events.events() {
+		if ev.Kind == Notice {
+			notices = append(notices, ev)
+		}
+	}
+	if len(notices) != 1 || notices[0].Title != PermissionRefusedTitle || !notices[0].Failed ||
+		strings.Contains(notices[0].Body, secret) || !strings.Contains(notices[0].Body, "[redacted]") {
+		t.Fatalf("expected 1 redacted Permission refused notice, got %+v", notices)
+	}
+}
+
+func mustJSON(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

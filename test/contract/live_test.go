@@ -141,7 +141,7 @@ func TestLiveReachesOnlyPeopleWithAccess(t *testing.T) {
 			t.Error("somebody else heard of a notification")
 		}
 	}
-	page := str(w.callers[outsider].object(t, "POST", "/workspaces/"+w.ws2+"/projects", obj{"name": "Else", "key": letters(5)}, "ProjectDetail"), "id")
+	page := str(w.callers[outsider].object(t, "POST", "/workspaces/"+w.ws2+"/projects", obj{"name": "Else", "key": newKey()}, "ProjectDetail"), "id")
 	for _, m := range stranger.until(t, "news of the own workspace", func(m obj) bool { return m["project_id"] == page }) {
 		if m["workspace_id"] == w.ws {
 			t.Errorf("another workspace heard %v", m)
@@ -235,6 +235,14 @@ func TestPublicReleaseNotes(t *testing.T) {
 	w.callers[agentKey].send(t, "PATCH", "/projects/"+pid, obj{"public_release_notes": true}).refused(t, 403, "forbidden")
 	ownerKey := w.admin.key(t, "rel-notes-owner", obj{"scopes": allScopes})
 	ownerKey.send(t, "PATCH", "/projects/"+pid, obj{"public_release_notes": true}).refused(t, 403, "session_required")
+
+	// The preview answers while the switch is off, to a signed-in manager only.
+	preview := "/projects/" + pid + "/public-releases-preview"
+	w.admin.object(t, "GET", preview+"?limit=1", nil, answerOf("GET /projects/{id}/public-releases-preview"))
+	w.admin.send(t, "GET", preview+"?limit=many", nil).refused(t, 422, "invalid")
+	ownerKey.send(t, "GET", preview, nil).refused(t, 403, "session_required")
+	nobody.send(t, "GET", preview, nil).refused(t, 401, "unauthenticated")
+	nobody.send(t, "GET", path, nil).refused(t, 404, "not_found")
 
 	// Signed-in manager enables public release notes.
 	w.admin.must(t, "PATCH", "/projects/"+pid, obj{"public_release_notes": true})
@@ -382,8 +390,17 @@ func TestPublicWiki(t *testing.T) {
 	same(t, "html x-robots-tag", htmlResp.header.Get("X-Robots-Tag"), "noindex")
 	nobody.send(t, "GET", treePath+"/"+str(htmlPage, "id")+"/markdown", nil).refused(t, 404, "not_found")
 
+	// The preview has what visitors get now, and keeps it when the switch is off.
+	preview := "/spaces/" + spaceID + "/public-preview"
+	same(t, "preview tree", w.admin.object(t, "GET", preview, nil, answerOf("GET /spaces/{id}/public-preview")), tree)
+	same(t, "preview page", w.admin.object(t, "GET", preview+"/pages/"+str(pubPage, "id"), nil, answerOf("GET /spaces/{id}/public-preview/pages/{page}")), detail)
+
 	// Turning it off takes effect immediately.
 	w.admin.must(t, "PATCH", "/spaces/"+spaceID, obj{"public_wiki": false})
+	same(t, "preview of a wiki that is off", w.admin.object(t, "GET", preview+"/pages/"+str(pubPage, "id"), nil, answerOf("GET /spaces/{id}/public-preview/pages/{page}")), detail)
+	w.admin.send(t, "GET", preview+"/pages/"+str(draft, "id"), nil).refused(t, 404, "not_found")
+	ownerKey.send(t, "GET", preview, nil).refused(t, 403, "session_required")
+	nobody.send(t, "GET", preview, nil).refused(t, 401, "unauthenticated")
 	nobody.send(t, "GET", treePath, nil).refused(t, 404, "not_found")
 	nobody.send(t, "GET", treePath+"/"+str(pubPage, "id"), nil).refused(t, 404, "not_found")
 	nobody.send(t, "GET", treePath+"/"+str(pubPage, "id")+"/markdown", nil).refused(t, 404, "not_found")

@@ -1,9 +1,18 @@
-import { useQuery } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions, useQuery } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
-import type { PublicIssue, PublicIssueDetail, PublicIssueList, PublicProject } from "./types";
+import type {
+  PublicIssue,
+  PublicIssueDetail,
+  PublicIssueList,
+  PublicPageTree,
+  PublicProject,
+  PublicReleaseDetail,
+  PublicReleaseList,
+  PublicWikiPage,
+} from "./types";
 
-// These work without a session.
+// These work without a session, apart from the previews below.
 
 export function usePublicProject(id: string) {
   return useQuery({
@@ -46,5 +55,68 @@ export function usePublicIssue(projectId: string, ref: string) {
         signal,
       ),
     enabled: ref !== "",
+  });
+}
+
+// The wiki and the release notes come from two places: the public routes that a visitor asks, and
+// for a manager the preview routes, which answer the same while the switch is still off. A preview
+// is asked anew each time, so that it shows what was just changed.
+
+const fresh = (preview: boolean) => (preview ? { staleTime: 0 } : {});
+
+export function publicPagesQuery(spaceId: string, preview: boolean) {
+  return queryOptions({
+    queryKey: keys.publicPages(spaceId, preview),
+    queryFn: ({ signal }) =>
+      api.get<PublicPageTree>(
+        preview ? `/spaces/${spaceId}/public-preview` : `/public/spaces/${spaceId}/pages`,
+        undefined,
+        signal,
+      ),
+    ...fresh(preview),
+  });
+}
+
+export function publicPageQuery(spaceId: string, pageId: string, preview: boolean) {
+  const tree = preview ? `/spaces/${spaceId}/public-preview` : `/public/spaces/${spaceId}`;
+  return queryOptions({
+    queryKey: keys.publicPage(spaceId, pageId, preview),
+    queryFn: ({ signal }) => api.get<PublicWikiPage>(`${tree}/pages/${pageId}`, undefined, signal),
+    ...fresh(preview),
+  });
+}
+
+/** How many versions a list of release notes asks for at once. */
+export const releasesAtOnce = 20;
+
+export function publicReleasesQuery(projectId: string, preview: boolean) {
+  return infiniteQueryOptions({
+    queryKey: keys.publicReleases(projectId, preview),
+    queryFn: ({ pageParam, signal }) =>
+      api.get<PublicReleaseList>(
+        preview
+          ? `/projects/${projectId}/public-releases-preview`
+          : `/public/projects/${projectId}/releases`,
+        { limit: releasesAtOnce, offset: pageParam },
+        signal,
+      ),
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const read = pages.reduce((sum, page) => sum + page.items.length, 0);
+      return last.items.length > 0 && read < last.total ? read : undefined;
+    },
+    ...fresh(preview),
+  });
+}
+
+export function publicReleaseQuery(projectId: string, releaseId: string) {
+  return queryOptions({
+    queryKey: keys.publicRelease(projectId, releaseId),
+    queryFn: ({ signal }) =>
+      api.get<PublicReleaseDetail>(
+        `/public/projects/${projectId}/releases/${releaseId}`,
+        undefined,
+        signal,
+      ),
   });
 }

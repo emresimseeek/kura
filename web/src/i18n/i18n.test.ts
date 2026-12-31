@@ -356,4 +356,53 @@ describe("details of the server", () => {
     expect(missing).toEqual([]);
     expect(count).toBeGreaterThan(100);
   });
+
+  it("translates all Jira dry-run and report details into Turkish", () => {
+    setLocale("tr");
+    const missing: string[] = [];
+    let count = 0;
+    const files = [
+      "../../../internal/service/jira_import.go",
+      "../../../internal/service/jira_run.go",
+    ];
+    for (const key of files) {
+      const source = sources[key] ?? "";
+      for (const [, expr = ""] of source.matchAll(
+        /(?:addLeft|addDiff)\([^,]+,\s*[^,]+,\s*((?:"[^"\n]*"|`[^`\n]*`)(?:[^)\n]*)?)\)/g,
+      )) {
+        const detail = expr
+          .replace(
+            /"([^"]*)"|`([^`]*)`|[^"`]+/g,
+            (_, dq?: string, bt?: string) => dq ?? bt ?? "Xyz",
+          )
+          .replace(/\\"/g, '"');
+        count++;
+        if (translateDetail(detail) === undefined) missing.push(detail);
+      }
+      for (const [, expr = ""] of source.matchAll(/Detail:\s*((?:"[^"\n]*"|`[^`\n]*`)[^\n]*)/g)) {
+        const trimmed = expr
+          .trim()
+          .replace(/[}),;\s]+$/, "")
+          .trim();
+        if (trimmed.startsWith("fmt.Sprintf(")) {
+          const fmtStr = /^fmt\.Sprintf\("((?:\\.|[^"])*)"/.exec(trimmed)?.[1];
+          if (!fmtStr) continue;
+          const detail = fmtStr.replace(/\\"/g, '"').replace(/%[qsvdx]/g, "Xyz");
+          count++;
+          if (translateDetail(detail) === undefined) missing.push(detail);
+          continue;
+        }
+        const detail = trimmed
+          .replace(
+            /"((?:\\.|[^"])*)"|`([^`]*)`|[^"`]+/g,
+            (_, dq?: string, bt?: string) => dq ?? bt ?? "Xyz",
+          )
+          .replace(/\\"/g, '"');
+        count++;
+        if (translateDetail(detail) === undefined) missing.push(detail);
+      }
+    }
+    expect(missing).toEqual([]);
+    expect(count).toBeGreaterThan(60);
+  });
 });
