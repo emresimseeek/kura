@@ -1818,11 +1818,7 @@ func (p *wikiParser) parseWikiLink(s string, at int, inTable bool) (string, int,
 		if strings.HasPrefix(target, "^") {
 			name := strings.TrimSpace(target[1:])
 			p.c.addFile(TextFileRef{Name: name, Inline: true})
-			display := alias
-			if display == "" {
-				display = name
-			}
-			return `\[` + escapeText(display, false) + `\]`, end + 1, true
+			return filePlaceholder(firstNonEmptyStr(alias, name), name, false), end + 1, true
 		}
 		if strings.HasPrefix(target, "~") {
 			rawUser := strings.TrimSpace(target[1:])
@@ -1929,11 +1925,7 @@ func (p *wikiParser) parseWikiImage(s string, at int) (string, int, bool) {
 		return "", 0, false
 	}
 	p.c.addFile(TextFileRef{Name: name, Inline: true})
-	display := alt
-	if display == "" {
-		display = name
-	}
-	return `\[` + escapeText(display, false) + `\]`, end + 1, true
+	return filePlaceholder(firstNonEmptyStr(alt, name), name, true), end + 1, true
 }
 
 func looksLikeFilename(s string) bool {

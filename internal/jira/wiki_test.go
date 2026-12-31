@@ -1,7 +1,9 @@
 package jira
 
 import (
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,7 +47,7 @@ func TestConvertWikiExamples(t *testing.T) {
 		{
 			name:   "table with header links images mono and exclamation",
 			input:  "|| Col A || Col B ||\n| [Docs|https://example.com/a|Tip] | {{x|y}} |\n| Wow! | !shot.png|alt=Shot! |",
-			wantMD: "| Col A | Col B |\n| --- | --- |\n| [Docs](https://example.com/a \"Tip\") | `x\\|y` |\n| Wow! | \\[Shot\\] |",
+			wantMD: "| Col A | Col B |\n| --- | --- |\n| [Docs](https://example.com/a \"Tip\") | `x\\|y` |\n| Wow! | ![Shot](jira-file:73686f742e706e67) |",
 			wantFiles: []TextFileRef{
 				{Name: "shot.png", Inline: true},
 			},
@@ -434,4 +436,28 @@ func TestConvertWikiCutClosesCodeSpan(t *testing.T) {
 	if len(got.Markdown) > TextMaxBytes || !mdtext.EndsWithCodeSpan(got.Markdown) {
 		t.Fatalf("cut left the code open: len %d, end %q", len(got.Markdown), got.Markdown[len(got.Markdown)-30:])
 	}
+}
+
+// A link with a text of its own keeps the text and the name of its file.
+func TestConvertWikiLabelledFileLinks(t *testing.T) {
+	got := ConvertWiki("Look![Contract|^a.pdf] !b.png|alt=Login! [other.txt|^a.pdf]\n|[x|y|^a.pdf]|[^a.pdf]|\n\n[x\\|y|^a.pdf]").Markdown
+	var found []string
+	plain := MapFileLinks(got, func(image bool, label, target string) string {
+		found = append(found, fmt.Sprintf("%v %s %s", image, label, target))
+		return "<" + label + ">"
+	})
+	want := []string{"false Contract a.pdf", "true Login b.png", "false other.txt a.pdf"}
+	if len(found) < len(want) || !slices.Equal(found[:len(want)], want) {
+		t.Fatalf("links of %q: %q, want %q first", got, found, want)
+	}
+	if !strings.HasPrefix(plain, `Look\!<Contract> <Login> <other.txt>`) {
+		t.Fatalf("text around the links: %q", plain)
+	}
+	// An escaped "!" in front of a link is text, not the sign of a picture.
+	MapFileLinks(`Look\!`+FileLink(false, "x", "f"), func(image bool, _, _ string) string {
+		if image {
+			t.Error("an escaped ! made a picture")
+		}
+		return ""
+	})
 }
