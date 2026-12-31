@@ -19,6 +19,7 @@ const (
 	guardEvery   = time.Hour
 	// Which repository is due stands in the database. This only finds out.
 	readEvery      = 10 * time.Second
+	importEvery    = 10 * time.Second
 	watchEvery     = time.Hour
 	lockRetryEvery = 2 * time.Second
 )
@@ -72,6 +73,7 @@ func runLeader(ctx context.Context, s *service.Service) {
 	running.Go(func() { automate(ctx, s) })
 	running.Go(func() { guard(ctx, s) })
 	running.Go(func() { read(ctx, s) })
+	running.Go(func() { runImports(ctx, s) })
 	running.Go(func() { backfill(ctx, s) })
 	running.Wait()
 }
@@ -284,6 +286,20 @@ func read(ctx context.Context, s *service.Service) {
 		case <-ctx.Done():
 		case <-tick.C:
 		case <-s.WakeGit:
+		}
+	}
+}
+
+// runImports sweeps stalled imports and expired tokens, then gives due imports turns.
+func runImports(ctx context.Context, s *service.Service) {
+	tick := time.NewTicker(importEvery)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		try(ctx, s, "imports", s.RunImports)
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		case <-s.WakeImports:
 		}
 	}
 }
