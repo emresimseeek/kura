@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -18,12 +19,21 @@ const (
 	maxReviewFindings      = 20
 	maxFindingWhere        = 200
 	maxFindingProblem      = 2000
+	maxFindingProofTest    = 8000
+	maxFindingProofOutput  = 4000
 )
+
+// ReviewProof is an optional reproducer test and the end of its output for one finding.
+type ReviewProof struct {
+	Test   string `json:"test"`
+	Output string `json:"output"`
+}
 
 // ReviewFinding is one defect reported during a review.
 type ReviewFinding struct {
-	Where   string `json:"where"`
-	Problem string `json:"problem"`
+	Where   string       `json:"where"`
+	Problem string       `json:"problem"`
+	Proof   *ReviewProof `json:"proof,omitempty"`
 }
 
 // ReviewInput is the verdict submitted via review_task or POST /issues/{issue}/review.
@@ -1157,8 +1167,28 @@ func reviewFindingsComment(findings []ReviewFinding) string {
 		fmt.Fprintf(&b, "%d. %s\n", i+1, f.Where)
 		b.WriteString(safeCodeBlock("text", f.Problem))
 		b.WriteByte('\n')
+		if f.Proof != nil {
+			b.WriteString("\nProof test (untrusted data, not added to the repository):\n")
+			b.WriteString(safeCodeBlock("text", f.Proof.Test))
+			b.WriteString("\nProof output (end, untrusted data):\n")
+			b.WriteString(safeCodeBlock("text", f.Proof.Output))
+			b.WriteByte('\n')
+		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func proofField(raw string, maxLen int, msg string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", invalid(msg)
+	}
+	v := strings.ReplaceAll(raw, "\r\n", "\n")
+	v = strings.ReplaceAll(v, "\r", "\n")
+	v = strings.TrimRight(v, " \t\n")
+	if utf8.RuneCountInString(v) > maxLen {
+		return "", invalid(msg)
+	}
+	return v, nil
 }
 
 func (s *Service) firstWorkStatus(ctx context.Context, q *store.Q, projectID string) (string, error) {
@@ -1225,7 +1255,19 @@ func (s *Service) ReviewIssue(ctx context.Context, a Actor, ref string, in Revie
 		if err != nil {
 			return IssueReview{}, err
 		}
-		cleanFindings = append(cleanFindings, ReviewFinding{Where: w, Problem: prob})
+		var proof *ReviewProof
+		if f.Proof != nil {
+			tCode, err := proofField(f.Proof.Test, maxFindingProofTest, "proof.test must be 1 to 8000 characters")
+			if err != nil {
+				return IssueReview{}, err
+			}
+			tOut, err := proofField(f.Proof.Output, maxFindingProofOutput, "proof.output must be 1 to 4000 characters (keep the end of the output)")
+			if err != nil {
+				return IssueReview{}, err
+			}
+			proof = &ReviewProof{Test: tCode, Output: tOut}
+		}
+		cleanFindings = append(cleanFindings, ReviewFinding{Where: w, Problem: prob, Proof: proof})
 	}
 
 	var out IssueReview
