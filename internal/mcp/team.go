@@ -111,6 +111,8 @@ func (t *toolset) team() {
 		Program      string `json:"program" jsonschema:"claude code|codex|antigravity|opencode"`
 		Model        string `json:"model,omitempty"`
 		Effort       string `json:"effort,omitempty"`
+		RepairModel  string `json:"repair_model,omitempty" jsonschema:"conflict/ci"`
+		RepairEffort string `json:"repair_effort,omitempty" jsonschema:"conflict/ci"`
 		Instructions string `json:"instructions,omitempty" jsonschema:"max 20000 chars"`
 		Reason       string `json:"reason,omitempty"`
 	}) (any, error) {
@@ -124,6 +126,8 @@ func (t *toolset) team() {
 			Program:      in.Program,
 			Model:        in.Model,
 			Effort:       in.Effort,
+			RepairModel:  in.RepairModel,
+			RepairEffort: in.RepairEffort,
 			Instructions: in.Instructions,
 			Reason:       in.Reason,
 		})
