@@ -764,6 +764,24 @@ var cases = map[string]func(x *env) request{
 		return request{path: space + "/import", body: upload{name: "docs.zip", mimeType: "application/zip", content: out.Bytes(), fields: map[string]string{"new_page": "Docs"}},
 			watch: space + "/pages"}
 	},
+	"POST /workspaces/{id}/import-connections": func(x *env) request {
+		return request{path: x.wsPath() + "/import-connections", body: obj{"kind": "jira_cloud", "address": "http://127.0.0.1:8080", "account": "a@example.com", "token": "tok"}}
+	},
+	"GET /import-connections/{id}/projects": func(x *env) request {
+		return get("/import-connections/" + unknownID + "/projects")
+	},
+	"POST /import-connections/{id}/check": func(x *env) request {
+		return request{path: "/import-connections/" + unknownID + "/check", body: obj{"source_key": "OPS"}}
+	},
+	"GET /imports/{id}": func(x *env) request {
+		return get("/imports/" + unknownID)
+	},
+	"PATCH /imports/{id}/mapping": func(x *env) request {
+		return request{path: "/imports/" + unknownID + "/mapping", body: obj{"target_key": "OPS"}}
+	},
+	"GET /imports/{id}/notes": func(x *env) request {
+		return get("/imports/" + unknownID + "/notes")
+	},
 
 	"GET /admin/overview": func(x *env) request { return get("/admin/overview") },
 	"GET /admin/users":    func(x *env) request { return get("/admin/users") },
