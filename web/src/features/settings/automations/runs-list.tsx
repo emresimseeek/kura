@@ -44,6 +44,7 @@ const knownTriggers = new Set([
   "issue.overdue",
   "pull.merged",
   "pull.failed",
+  "pull.opened",
   "release.released",
   "schedule",
 ]);
@@ -123,7 +124,9 @@ function runCauseLabel(
     return found ? personName(found) : t("common.unknownUser");
   }
   if (run.on === "schedule") return null;
-  if (run.on === "pull.merged" || run.on === "pull.failed") return "GitHub";
+  if (run.on === "pull.merged" || run.on === "pull.failed" || run.on === "pull.opened") {
+    return "GitHub";
+  }
   return "Kura";
 }
 

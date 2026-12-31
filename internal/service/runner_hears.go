@@ -573,8 +573,8 @@ func (s *Service) CheckMissingRunners(ctx context.Context, now time.Time) error 
 		WHERE r.missing_notified_at IS NULL
 			AND COALESCE(r.last_seen_at, r.created_at) <= ?
 			AND EXISTS (SELECT 1 FROM agent_jobs j WHERE j.runner_id = r.id
-				AND (j.state = 'running' OR (j.state = 'queued' AND j.detail NOT IN (?, ?))))
-		ORDER BY r.id`, before, waitBlocker, waitBacklog); err != nil {
+				AND (j.state = 'running' OR (j.state = 'queued' AND j.detail NOT IN (?, ?, ?))))
+		ORDER BY r.id`, before, waitBlocker, waitBlockerDone, waitBacklog); err != nil {
 		return err
 	}
 	for _, id := range ids {
@@ -593,8 +593,8 @@ func (s *Service) CheckMissingRunners(ctx context.Context, now time.Time) error 
 			}
 			err := q.Get(ctx, &r, `SELECT r.id, r.user_id, r.name, r.last_seen_at, r.created_at, r.missing_notified_at,
 				(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id
-					AND (j.state = 'running' OR (j.state = 'queued' AND j.detail NOT IN (?, ?)))) AS open_jobs
-				FROM runners r WHERE r.id = ?`, waitBlocker, waitBacklog, id)
+					AND (j.state = 'running' OR (j.state = 'queued' AND j.detail NOT IN (?, ?, ?)))) AS open_jobs
+				FROM runners r WHERE r.id = ?`, waitBlocker, waitBlockerDone, waitBacklog, id)
 			if store.NotFound(err) {
 				return nil
 			}
@@ -828,8 +828,8 @@ func agentNeeds(ctx context.Context, q *store.Q, a Actor, visible []string, only
 		}
 		if err := q.Select(ctx, &runners, `SELECT r.id, r.name, r.disk_low, r.unpushed_worktrees, r.last_seen_at, r.created_at,
 			(SELECT COUNT(*) FROM agent_jobs j WHERE j.runner_id = r.id
-				AND (j.state = 'running' OR (j.state = 'queued' AND j.detail NOT IN (?, ?)))) AS open_jobs
-			FROM runners r WHERE r.user_id = ? ORDER BY LOWER(r.name), r.id`, waitBlocker, waitBacklog, a.UserID); err != nil {
+				AND (j.state = 'running' OR (j.state = 'queued' AND j.detail NOT IN (?, ?, ?)))) AS open_jobs
+			FROM runners r WHERE r.user_id = ? ORDER BY LOWER(r.name), r.id`, waitBlocker, waitBlockerDone, waitBacklog, a.UserID); err != nil {
 			return nil, err
 		}
 		awayBefore := now - runnerMissingAfter.Milliseconds()

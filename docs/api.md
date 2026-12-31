@@ -223,8 +223,10 @@ WakeKeyCreated = {id, connection_id, prefix, token, created_at}
   earliest. Opened while signed in, the start path links the
   provider. An invitation counts only when its token was sent as `invite` and the
   provider's verified email is the invited one. With `oidc_join`, somebody new with a verified email gets an account
-  through `oidc` without an invitation, and no workspace. An account that has the email already is never linked by it: that is
-  `not_linked`, as without an account. A provider that is switched off is `not_found`.
+  through `oidc` without an invitation, and no workspace. With `google_domains` set, somebody new signing in through
+  `google` gets an account without an invitation and without a workspace when the verified Google ID token carries a
+  matching `hd` claim and `email_verified` is `true` (never by email suffix or a request parameter). An account that
+  has the email already is never linked by it: that is `not_linked`, as without an account. A provider that is switched off is `not_found`.
 - Email: opening a mailed link (verification or password reset) or signing in through a
   provider with the same verified address verifies it. An invitation link does not,
   because the person who invites sees it too. A mailed password reset that verifies an
@@ -488,7 +490,7 @@ about itself, so it proves nothing and gives no right.
 | POST `/projects/{id}/fields`, PATCH, DELETE `/fields/{id}` | `{name, type, options, hidden_options, default_value, required, after_id}` | CustomField |
 
 ```ts
-Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
+Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto, public_release_notes: boolean,
   agent_quiet_minutes, agent_take_back, agents_run: boolean, agents_rights: "local"|"pull_request"|"full", agents_build: boolean, agents_browser: boolean, agents_coauthor: boolean, build_minutes: int, build_setup: string, build_net_list: boolean, agents_internet: "off"|"docs"|"read"|"open", agents_found: "backlog"|"todo", agents_new_issues: int, agents_merge: "person"|"auto"|"top_agent", agents_follow: "never"|"needed"|"always", agents_stack: boolean, agents_ci_attempts: number, agents_month_tokens: int, agents_at_once: int, agents_answer: "people"|"above", agents_plans: "people"|"above", agents_side: boolean, agents_lead_watch: boolean, agents_release: "person"|"top_agent", agents_release_minutes: int, agents_reviewer_id: id|null, agents_review_rounds: int, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   finished_recently: number, next_due_date, statuses: Status[], types: IssueType[]}
 ProjectDetail = Project & {agent_text, agents_month_tokens_used: int, agents_merge_note?: string, build_no_worker: boolean, build_net_hosts: string[], transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
@@ -513,6 +515,7 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   repository stay behind, and rules that count from a day count from now. The caller is the lead. A copy of a private
   project is private, and one of a public project is not public. What the request says itself wins. Nothing connects
   the two after that. Not with an API key (403 `session_required`).
+- `public_release_notes` (default `false`, also after an update) lets visitors read released versions' notes without sign-in at `/public/projects/{id}/releases`. Only a signed-in person who manages the project may change it (agents and API keys are refused). It is not copied by `copy_from` and not carried by project export or import.
 - `agents_stack` (default `false`; managers with a browser session only) allows a blocked issue to start on top of a single open blocker whose pull request has green checks (at most 3 steps). Lower PR moves trigger `follow`, merges (including squash/rebase) trigger `retarget` using `--merge-base` and switch the GitHub PR base to the default branch, closes stop the upper job, and no stacked PR can merge before the one below it.
 - `agents_follow` controls when open agent pull requests merge the moved default branch (existing projects `never`, new projects `needed`, or `always`; managers with a browser session only). `needed` merges when PR checks are red (excluding checks also red on the default branch head) or right before an auto or top-agent merge. `POST /runner/git-actions/{id}/git` mints a scoped single-repo token and `POST /runner/git-actions/{id}/result` reports `merged`, `up_to_date`, `conflict`, `remote_moved`, `missing`, `deferred`, or `failed`. Read-only jobs (`review`, `merge`, or divides-only lead jobs) do not take over `follow` actions or `default_moved`/`conflict` inputs; when an action is answered `deferred`, the server re-queues it (once active jobs on the issue end without advancing the head, or after the debounce window when none is active), up to 3 deferred retries per runner and commit pair. `IssueDetail.default_red_checks` names failing checks currently also red on the default branch head.
 - `POST /runner/jobs/{id}/paths` accepts `{attempt, paths, commits_count?, files_changed?, lines_added?, lines_removed?}` (at most 500 git-derived non-generated paths relative to the merge base, renames as both names). `IssueDetail.path_overlaps` lists overlapping open jobs or pull requests in the same project.
@@ -1150,9 +1153,10 @@ and switch on rules, agents too.
 ```ts
 Automation = {id, project_id, name, enabled, trigger: AutomationTrigger, condition: {[name]: string}, actions: AutomationAction[], after_rules: boolean, max_per_hour: int,
   runs_as: id|null, runs_as_time_zone: string|null, created_by: id|null, off_reason: string|null, failures: int, next_run_at: time|null, last_run_at: time|null, revision, created_at, updated_at}
-AutomationTrigger = {on: "issue.created"|"issue.changed"|"issue.resolved"|"issue.reopened"|"comment.created"|"issue.overdue"|"pull.merged"|"pull.failed"|"release.released"|"schedule",
+AutomationTrigger = {on: "issue.created"|"issue.changed"|"issue.resolved"|"issue.reopened"|"comment.created"|"issue.overdue"|"pull.merged"|"pull.failed"|"pull.opened"|"release.released"|"schedule",
   field?: string, from?: string[], to?: string[],   // issue.changed only
   by?: "people"|"agents",   // issue.created, changed, resolved, reopened and comment.created only
+  author?: string,   // pull.opened only: GitHub login, or name[bot] for a bot account (such as dependabot[bot])
   every?: string, time?: string, date?: date}   // schedule only: 1d, 2w, 1m or 1w:mon,thu; HH:MM; the first day
 AutomationAction = {do: "set"|"comment"|"create_issue"|"link"|"notify"|"start_agent",
   status_id?: id, type_id?: id, priority?: "none"|"low"|"medium"|"high"|"urgent", assignee_id?: string, sprint_id?: string, add_label_ids?: id[], due_in_days?: int,   // set and create_issue
@@ -1178,7 +1182,24 @@ AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, ke
   project or shape the list. `me` is whoever the rule acts for. It is judged when the run
   begins, a moment after the change. A `schedule` with a condition acts on each issue that
   matches, at most `max_per_hour` of them at once. Without one it has no issue, like
-  `release.released`, and can only `create_issue` and `notify`.
+  `release.released` and `pull.opened`, and can only `create_issue` and `notify`.
+- **pull.opened** fires once per same-repository pull request opened after the repository was
+  connected, when its changed files are first read from GitHub (re-reads, edits, rebases, and
+  reopens do not fire it again). Forks, outside pull requests, and pull requests tracked in
+  `agent_pulls` (opened for Kura agent jobs) never match. `author` matches the GitHub account
+  case-insensitively: a value ending in `[bot]` (such as `dependabot[bot]`) matches only a
+  `Bot` account, and any other value matches only a non-`Bot` account. It takes no condition
+  and has no issue (`create_issue` and `notify` only). `create_issue` appends the pull request
+  link, author, any `.github/workflows/` paths touched (or a truncation warning if over 500
+  files), and the scrubbed, link-neutralized title, branch, base, workflow file names, and
+  description inside a randomized untrusted data block so pull request text cannot mention
+  people or link pages and files; `notify` cuts the rule text first so the link and workflow
+  warning always stay. Created issues are marked `from_outside_job`, so runner jobs started
+  on them stay confined (an agent-owned rule cannot assign such a new issue directly to an
+  agent; a person must own/enable the rule for that). When a run meets the hourly limit, a
+  paused agent owner, an archived project, or the daily limit of agent starts, it waits in
+  `queued` state instead of being skipped or switching the rule off. No extra GitHub App
+  permission is needed.
 - **issue.overdue** comes shortly after midnight for issues whose due date has passed since
   the rule was switched on. What was overdue before stays as it is. Of more than `max_per_hour`
   issues the rest waits for the next hours, and is left out when it is not overdue by then.
@@ -1206,7 +1227,7 @@ AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, ke
 - **Chains.** A change by a rule starts others only when they have `after_rules`. What an
   agent changes that a rule started does start rules. Both count: after 3 in a row the
   chain ends. Only runner jobs are known by what started them. What a connected program changes, and
-  what GitHub reports (`pull.merged`, `pull.failed`), begins a new chain.
+  what GitHub reports (`pull.merged`, `pull.failed`, `pull.opened`), begins a new chain.
 - **Agents.** `start_agent` gives the issue to an agent and starts it, as an assignment by
   `runs_as` would: an approval that is needed stays needed. A comment or mention by a rule wakes no agent.
 - **Jobs on text from outside** can neither read nor write rules (403 `outside_scope`).
@@ -1855,11 +1876,16 @@ the client tries again after its longest delay.
 | GET `/public/projects/{id}` | PublicProject, no session |
 | GET `/public/projects/{id}/issues?limit=&offset=` | `{items: PublicIssue[], total}`, no session |
 | GET `/public/projects/{id}/issues/{issue}` | PublicIssue & `{description}`, no session |
+| GET `/public/projects/{id}/releases?limit=&offset=` | `{project: PublicReleaseProject, items: PublicRelease[], total}`, no session |
+| GET `/public/projects/{id}/releases/{release}` | PublicRelease & `{project: PublicReleaseProject}`, no session |
+| GET `/public/projects/{id}/releases/{release}/markdown` | `text/markdown; charset=utf-8`, no session |
 
 ```ts
 PublicProject = {id, key, name, description, icon, statuses: Status[], types: IssueType[], labels: Label[]}
 PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: "none"|"low"|"medium"|"high"|"urgent", start_date, due_date,
   label_ids: string[], child_count, child_done_count, created_at, updated_at, resolved_at}
+PublicReleaseProject = {id, key, name, icon}
+PublicRelease = {id, name, release_date, released_at, notes, markdown_url: string}
 WikiImport = {pages: {path: string, parent: string|null, title, icon, state: "draft"|"published", archived: boolean, page_id: id|null}[], files: int, page_id: id|null,
   missing: {path: string, target: string}[], missing_count: int, left_out: {path: string, reason: "unused"|"hidden"|"too_large"|"not_text"|"name"|"encoding"|"deep"|"twice"|"link"|"encrypted"|"broken"}[], left_out_count: int, wiki_links: int, settings: int, confirmed: int}
 ImportConnection = {id, workspace_id: id, kind: string, address: string, account: string, has_token: boolean, token_expires_at: time|null, created_by: id|null, created_at, updated_at}
@@ -1892,6 +1918,7 @@ ImportRun = {id, workspace_id: id, connection_id: id|null, project_id: id|null, 
 - `POST /import-connections/{id}/check` queues a background dry run (`mode: "dry_run"`) that reads Jira with the same reading and mapping code as an import and writes only its own result (`imports` and capped `import_notes`). Restricted issues (those with a security level) are counted and their keys stand only in `import_notes`; their titles, texts, files and people are never stored or returned. Comments and work logs with `visibility`, and files referenced only by them, are left out. A visible filename proves a file is visible only when it is unique on the issue or the visible reference matches by attachment ID; when names collide and a restricted reference matches only by name, or when a restricted media reference is unmatched (Jira Cloud ADF media IDs are Media Services UUIDs rather than numeric attachment IDs), matching or unreferenced files not proven visible are left out and reported as `unmatched_restricted_files` and `restricted_file_unmatched`. `counts.file_bytes` counts only kept files within `max_upload_bytes` and is what `no_space` compares against. Initial mapping choices that Jira does not know or that have the wrong field kind are dropped and reported as `mapping_invalid` refusals; explicit empty `points_field` or `start_date_field` values are preserved. If no issue type maps to `standard`, the dry run reports `no_standard_type` and sets `ready_to_start: false`.
 - In `dry_run.people`, Kura proposes an account only when the account is active, a member of the workspace, has a verified email address matching an unmasked Jira email, and either a workspace manager started the check in the browser or the email matches the caller's own account. Masked emails are never guessed back. Email addresses are returned only to callers who may see workspace email addresses, and are cleared from the database when the connection token is deleted or expires.
 - `PATCH /imports/{id}/mapping` edits `target_key`, issue type levels, status categories, priorities, `points_field`, `start_date_field`, `people` and `include_history` on a completed or stopped dry run without calling Jira again, and recomputes dependent fields, counts, `left_out`, `warnings` and `refused`. Invalid choices are refused with the reason and next step (422 `invalid`, 409 `exists` for a taken key, 409 `needed` when no issue type would remain `standard`, 403 `forbidden` for matching other users outside a browser manager session).
+- Public release notes require `public_release_notes: true` on a non-archived project (independent of `visibility`). When switched off, archived, or missing, all three routes answer the same 404 `not_found` without the project name. Only `released` versions appear (newest first; `limit` defaults to 50 and is at most 200, `offset` defaults to 0); `planned` and `archived` versions answer 404. The list of issues in a release is never returned, and unedited Kura-generated draft notes (`notes_from: "draft"`) are returned empty. The JSON `notes` and the Markdown endpoint pass through the same visitor filter: HTML comments are removed, links, images, mentions, reference definitions and usages, HTML tags, short links, bare Kura URLs/paths, query-only `?issue=` links, and bare keys of non-public issues, pages or files become a sign-in placeholder without title, status, or file name (a list item that begins with a non-public issue key or link becomes only the placeholder), and user mentions `[@Name](/u/id)` keep `@Name` without the link or ID. Responses carry `Cache-Control: no-store` and `X-Robots-Tag: noindex` (as does the link card for `/public/{id}/releases` and `/public/{id}/releases/{release}`), and public release-note routes are limited to 120 requests per minute per client address (IPv6 `/64`).
 - Public answers never contain people, comments, history, time, custom fields, links, files,
   agents or wiki pages, nor archived and trashed issues. Comments in HTML are left out of descriptions,
   because nobody sees them while reading. `labels` has only labels used in the
@@ -1991,7 +2018,7 @@ Only administrators, only with a browser session.
 | PUT, DELETE `/admin/workspaces/{id}/members/{user_id}` | `{role}`; Member. PUT also adds someone |
 | GET `/admin/audit?before=&limit=&action=&actor_id=&target_type=&target_id=` | `[{id, actor_id, actor_name, action, target_type, target_id, target_name, details, ip, created_at}]` |
 | GET `/admin/system` | see below |
-| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"\|"minor"\|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean, reports_project_id: string, reports_enabled: boolean, reports_reason: string}` |
+| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, google_domains: string[], github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"\|"minor"\|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean, reports_project_id: string, reports_enabled: boolean, reports_reason: string}` |
 | GET `/admin/settings/providers` | AuthProvider[] |
 | PUT `/admin/settings/providers/{provider}` | AuthProviderInput; answers AuthProvider |
 | DELETE `/admin/settings/providers/{provider}` | 204 |
@@ -2005,7 +2032,7 @@ Only administrators, only with a browser session.
 
 ```ts
 AdminUser = User & {last_seen_at, has_password, two_factor, providers: string[], email_verified: boolean}
-AuthProvider = {provider: "google"|"github"|"oidc", source: "none"|"env"|"db", configured: boolean, enabled: boolean, client_id: string, has_secret: boolean, redirect_url: string, issuer: string, name: string, trust_email: boolean, join: boolean}
+AuthProvider = {provider: "google"|"github"|"oidc", source: "none"|"env"|"db", configured: boolean, enabled: boolean, client_id: string, has_secret: boolean, redirect_url: string, issuer: string, name: string, trust_email: boolean, join: boolean, allowed_domains: string[]}
 AuthProviderInput = {client_id, client_secret?, issuer?, name?, trust_email?: boolean, enabled?: boolean}
 System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_connections,
   database: {ok, engine, version, migrations, size_bytes, latency_ms},
@@ -2128,7 +2155,11 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
 - `google` and `github` can be on only when they are configured (either by environment variables or
   through `/admin/settings/providers/{provider}`), and `providers` in `/instance`
   has only those that are on. The same holds for `oidc` and `oidc_join`, which lets new people join
-  through it. `require_email_verification` needs email. `name` is shown in the
+  through it, and for `google_domains` (at most 100 ASCII domain names, empty by default; also editable
+  when Google is configured by environment variables), which lets Google Workspace accounts whose
+  verified ID token has a matching `hd` claim and `email_verified: true` join without an invitation and
+  without a workspace. Existing accounts are never linked by email. Removing `google` through
+  `/admin/settings/providers/google` clears `google_domains`. `require_email_verification` needs email. `name` is shown in the
   page title and in mails, "Kura" when empty. With `workspace_creation: "admins"`, others get 403.
 - `/admin/settings/providers` manages `google`, `github` and `oidc` for signed-in administrators
   only (agents, API keys and connected programs get 403 `session_required`). Environment variables
