@@ -1252,10 +1252,14 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		workspaceID    string
 		agentID        *string
 		stopped        bool
+		writesOutside  bool
 	)
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		j, err := s.lockRunnerJob(ctx, q, ra, jobID, &in.Attempt, false)
 		if err != nil {
+			return err
+		}
+		if writesOutside, err = jobIsOutsideIssue(ctx, q, j); err != nil {
 			return err
 		}
 		allowed, _, is, p, _, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, j)
@@ -1572,6 +1576,14 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		if saveTitleHash != "" {
 			if err := q.Exec(ctx, `UPDATE agent_pulls SET kura_title_hash = ? WHERE repo_id = ? AND pr_number = ?`,
 				saveTitleHash, target.RepoID, pr.Number); err != nil {
+				return err
+			}
+		}
+		// The mark stays with who wrote the title, not with who pushed last. A confined job also
+		// wrote one that is found to be its own, as after a call that was repeated.
+		if wrote := saveTitleHash != ""; wrote || writesOutside && hashPRText(pr.Title) == hashPRText(title) {
+			if err := q.Exec(ctx, `UPDATE agent_pulls SET title_outside = ? WHERE repo_id = ? AND pr_number = ?`,
+				writesOutside, target.RepoID, pr.Number); err != nil {
 				return err
 			}
 		}

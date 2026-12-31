@@ -86,8 +86,7 @@ func checkOutsideLink(ctx context.Context, q *store.Q, a Actor, issueID string, 
 	return err
 }
 
-// markPullTitles says which titles are those of pull requests that a job with outside text
-// made or pushed to last, which writes them.
+// markPullTitles says which titles of pull requests a job on text from outside wrote.
 func markPullTitles(ctx context.Context, q *store.Q, urls []IssueURL, code []IssueCode) error {
 	var ids []string
 	for _, u := range urls {
@@ -103,8 +102,7 @@ func markPullTitles(ctx context.Context, q *store.Q, urls []IssueURL, code []Iss
 	var marked []string
 	if err := q.SelectIn(ctx, &marked, `SELECT c.id FROM git_changes c
 		JOIN agent_pulls ap ON ap.repo_id = c.repo_id AND ap.pr_number = c.number
-		JOIN agent_jobs j ON j.id = ap.job_id
-		WHERE c.id IN (?) AND (j.outside_issue OR j.brain_outside)`, ids); err != nil {
+		WHERE c.id IN (?) AND ap.title_outside`, ids); err != nil {
 		return err
 	}
 	for i := range urls {

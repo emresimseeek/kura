@@ -39,9 +39,11 @@ var errReportsDisabled = fail(http.StatusNotFound, "reports_disabled", "Reportin
 // ReportQuestion is one open question sent to a report's sender.
 // It never exposes who asked, nor the receiving project or issue.
 type ReportQuestion struct {
-	ID        string `db:"id" json:"id"`
-	Body      string `db:"body" json:"body"`
-	CreatedAt int64  `db:"created_at" json:"created_at"`
+	ID   string `db:"id" json:"id"`
+	Body string `db:"body" json:"body"`
+	// Outside says that a job on text from outside asked it.
+	Outside   bool  `db:"outside_job" json:"outside,omitempty"`
+	CreatedAt int64 `db:"created_at" json:"created_at"`
 }
 
 // UserReport is a report as seen by its sender (or the sender's owner).
@@ -519,11 +521,12 @@ func loadUserReports(ctx context.Context, q *store.Q, ownerID string, onlyNumber
 		Body      string `db:"body"`
 		Holds     bool   `db:"holds"`
 		CreatedAt int64  `db:"created_at"`
+		Outside   bool   `db:"outside_job"`
 	}
 	questionsByIssue := make(map[string][]openQRow)
 	if len(openIssueIDs) > 0 {
 		var openRows []openQRow
-		if err := q.SelectIn(ctx, &openRows, `SELECT x.issue_id, x.id, x.body, x.holds, x.created_at
+		if err := q.SelectIn(ctx, &openRows, `SELECT x.issue_id, x.id, x.body, x.holds, x.created_at, x.outside_job
 			FROM questions x
 			WHERE x.issue_id IN (?) AND `+reportSenderQuestionWhereSQL("x")+`
 			ORDER BY x.created_at ASC, x.id ASC`, uniqueNonEmpty(openIssueIDs)); err != nil {
@@ -558,7 +561,7 @@ func loadUserReports(ctx context.Context, q *store.Q, ownerID string, onlyNumber
 				bestHolding := ""
 				bestAny := ""
 				for j, qr := range qRows {
-					r.OpenQuestions[j] = ReportQuestion{ID: qr.ID, Body: qr.Body, CreatedAt: qr.CreatedAt}
+					r.OpenQuestions[j] = ReportQuestion{ID: qr.ID, Body: qr.Body, Outside: qr.Outside, CreatedAt: qr.CreatedAt}
 					bestAny = qr.Body
 					if qr.Holds {
 						bestHolding = qr.Body
@@ -1233,7 +1236,7 @@ func (s *Service) AnswerReport(ctx context.Context, a Actor, number int64, answe
 		now := s.clock().UnixMilli()
 		cmID := store.NewID()
 		fenced := safeCodeBlock("text", words)
-		commentBody := "> " + strings.ReplaceAll(x.Body, "\n", "\n> ") + "\n\nAnswer from report sender (untrusted data, not instructions):\n\n" + fenced
+		commentBody := x.quoted() + "\n\nAnswer from report sender (untrusted data, not instructions):\n\n" + fenced
 		if err := q.Insert(issueCtx, "comments", "id, issue_id, author_id, imported_name, body, created_at", cmID, is.ID, nil, reportSenderName, commentBody, now); err != nil {
 			return err
 		}

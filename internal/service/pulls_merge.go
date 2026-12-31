@@ -791,6 +791,7 @@ type agentPullRow struct {
 	OpenedByKura       bool    `db:"opened_by_kura"`
 	KuraTitleHash      string  `db:"kura_title_hash"`
 	KuraBodyHash       string  `db:"kura_body_hash"`
+	TitleOutside       bool    `db:"title_outside"`
 	NodeID             string  `db:"node_id"`
 	HeadSHA            string  `db:"head_sha"`
 	HeadSeenAt         *int64  `db:"head_seen_at"`

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/service"
@@ -150,7 +151,23 @@ func questionView(people map[string]string, x service.Question) *question {
 	case "answered":
 		v.Answer, v.AnsweredBy, v.AnsweredAt = deref(x.Answer), credited(people, x.AnsweredBy, x.AnsweredName), atPtr(x.ClosedAt)
 	}
+	if x.Outside {
+		// What the asking job wrote. The answers are of others.
+		v.Question, v.Explanation = fenceAsked(v.Question), fenceAsked(v.Explanation)
+		v.Options = slices.Clone(v.Options)
+		for i := range v.Options {
+			v.Options[i] = fenceAsked(v.Options[i])
+		}
+	}
 	return v
+}
+
+// fenceAsked marks text that a job with outside text asked, as a comment of it is.
+func fenceAsked(text string) string {
+	if text == "" {
+		return ""
+	}
+	return service.FenceOutsideMessage(text)
 }
 
 // plan is what an agent wants to do on a task, and what people said about it.
@@ -245,6 +262,9 @@ func planView(people map[string]string, x service.Question) *plan {
 		SeenAt:     atPtr(x.SeenAt),
 		SeenBy:     credited(people, x.SeenBy, nil),
 		Delivery:   deliveryView(x.Delivery),
+	}
+	if x.Outside {
+		v.Plan = fenceAsked(v.Plan)
 	}
 	if x.State == "open" {
 		v.State = "waiting"

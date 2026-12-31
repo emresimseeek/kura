@@ -78,7 +78,7 @@ func (e Event) ruleSignal(by Actor) (g ruleSignal, ok bool) {
 	}
 	g = ruleSignal{ProjectID: *e.ProjectID, IssueID: deref(e.IssueID), Field: e.Field, Old: deref(e.OldValue), New: deref(e.NewValue), EventID: e.ID, At: e.CreatedAt, by: by}
 	// A rule that follows a confined rule stays confined, also on the same issue.
-	g.confined = by.outsideConfined() && (by.rule != nil || by.JobIssueID != g.IssueID)
+	g.confined = by.ledOutside || by.outsideConfined() && (by.rule != nil || by.JobIssueID != g.IssueID)
 	if e.BySystem {
 		// What led to it stays known, or a rule could start itself through what Kura adds.
 		g.by = systemActor

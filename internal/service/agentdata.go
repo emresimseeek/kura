@@ -201,12 +201,14 @@ type Question struct {
 	CreatedAt     int64              `db:"created_at" json:"created_at"`
 	ClosedAt      *int64             `db:"closed_at" json:"closed_at"`
 	Texts         []QuestionText     `db:"-" json:"texts"`
+	// Outside says that a job on text from outside asked it. Agents are shown it as data.
+	Outside bool `db:"outside_job" json:"outside,omitempty"`
 	// AddedText is the follow-up or note appended by this write, if any.
 	AddedText *QuestionText     `db:"-" json:"-"`
 	Delivery  *QuestionDelivery `db:"-" json:"delivery,omitempty"`
 }
 
-const questionColumns = "id, issue_id, project_id, kind, asked_by, imported_name, body, explanation, options, state, answer, approved, answered_by, answered_name, comment_id, for_person, passed_on_by, to_user, wait_for, holds, waits_for_asker, seen_at, seen_by, closed_reason, asked_talk, created_at, closed_at"
+const questionColumns = "id, issue_id, project_id, kind, asked_by, imported_name, body, explanation, options, state, answer, approved, answered_by, answered_name, comment_id, for_person, passed_on_by, to_user, wait_for, holds, waits_for_asker, seen_at, seen_by, closed_reason, asked_talk, created_at, closed_at, outside_job"
 
 var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
@@ -264,7 +266,7 @@ func insertQuestion(ctx context.Context, q *store.Q, x Question) error {
 	}
 	return q.Insert(ctx, "questions", questionColumns, x.ID, x.IssueID, x.ProjectID, x.Kind, x.AskedBy, x.Imported, x.Body, x.Explanation, x.OptionsRaw, x.State,
 		x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ForPerson, x.PassedOnBy, x.ToUserID, waitFor,
-		x.Holds, x.WaitsForAsker, x.SeenAt, x.SeenBy, x.ClosedReason, x.AskedTalk, x.CreatedAt, x.ClosedAt)
+		x.Holds, x.WaitsForAsker, x.SeenAt, x.SeenBy, x.ClosedReason, x.AskedTalk, x.CreatedAt, x.ClosedAt, x.Outside)
 }
 
 func insertQuestionReceiver(ctx context.Context, q *store.Q, r QuestionReceiver) error {

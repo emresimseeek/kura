@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"slices"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -18,12 +19,16 @@ func (t *toolset) reports() {
 	add(t, "report_to_kura", adds, "Report, list own (empty), or answer (number+answer).",
 		func(ctx context.Context, c *call, arg in) (any, error) {
 			if arg.Number > 0 || arg.Answer != "" {
-				return c.s.AnswerReport(ctx, c.a, arg.Number, arg.Answer, arg.QuestionID)
+				report, err := c.s.AnswerReport(ctx, c.a, arg.Number, arg.Answer, arg.QuestionID)
+				return fencedReport(report), err
 			}
 			if arg.Kind == "" && arg.Title == "" && arg.Body == "" {
 				items, err := c.s.ListReports(ctx, c.a)
 				if err != nil {
 					return nil, err
+				}
+				for i := range items {
+					items[i] = fencedReport(items[i])
 				}
 				return map[string]any{"reports": items}, nil
 			}
@@ -57,4 +62,20 @@ func (t *toolset) reportDecline() {
 				PageID string `json:"page_id"`
 			}{Key: r.Key, Status: r.Status, Kind: r.Kind, PageID: r.PageID}, nil
 		})
+}
+
+// fencedReport marks the open questions of a report that a job with outside text asked.
+func fencedReport(r service.UserReport) service.UserReport {
+	r.OpenQuestions = slices.Clone(r.OpenQuestions)
+	for i, q := range r.OpenQuestions {
+		if !q.Outside {
+			continue
+		}
+		fenced := service.FenceOutsideMessage(q.Body)
+		if r.OpenQuestion == q.Body {
+			r.OpenQuestion = fenced
+		}
+		r.OpenQuestions[i].Body = fenced
+	}
+	return r
 }

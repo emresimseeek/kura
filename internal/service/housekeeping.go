@@ -57,6 +57,7 @@ func (s *Service) childFinished(ctx context.Context, q *store.Q, a Actor, p Proj
 	by := systemActor
 	by.forAgent = a.forAgent || a.Kind == "agent"
 	by.led = a.leader()
+	by.ledOutside = a.ledOutside || a.outsideConfined() && (a.rule != nil || a.JobIssueID != parent.ID)
 	if by.Zone, err = zoneOf(ctx, q, a); err != nil {
 		return err
 	}

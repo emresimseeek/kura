@@ -1675,6 +1675,13 @@ func (s *Service) notifyParentTeamAgentSent(ctx context.Context, q *store.Q, p P
 		body = childKey + " (" + cutRunes(detail, cut) + ")"
 	}
 	now := s.clock().UnixMilli()
+	// Whoever is woken for a question of a confined job is woken by its words.
+	var asked bool
+	if kind == "child_question" {
+		if err := q.Get(ctx, &asked, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open' AND holds AND outside_job)`, child.ID); err != nil {
+			return false, err
+		}
+	}
 	if kind == "child_done" {
 		var childJobs []AgentJob
 		if err := q.Select(ctx, &childJobs, jobSelect+`WHERE j.issue_id = ? ORDER BY j.id DESC LIMIT 1`, child.ID); err != nil {
@@ -1705,7 +1712,7 @@ func (s *Service) notifyParentTeamAgentSent(ctx context.Context, q *store.Q, p P
 		return false, err
 	}
 	if len(open) > 0 {
-		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, created_at", store.NewID(), open[0].ID, kind, body, now); err != nil {
+		if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, outside, outside_job, created_at", store.NewID(), open[0].ID, kind, body, asked, asked, now); err != nil {
 			return false, err
 		}
 		if err := s.publishJobTarget(ctx, q, open[0].ID, open[0].IssueID, open[0].TalkID, p.ID, "job.changed", nil); err != nil {
@@ -1721,14 +1728,14 @@ func (s *Service) notifyParentTeamAgentSent(ctx context.Context, q *store.Q, p P
 	if err != nil {
 		return false, err
 	}
-	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at",
-		jobID, parentAgent, parent.ID, p.ID, setup.RunnerID, setup.Program, kind, jobQueued, 0, waitDetail, now); err != nil {
+	if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, outside_issue, created_at",
+		jobID, parentAgent, parent.ID, p.ID, setup.RunnerID, setup.Program, kind, jobQueued, 0, waitDetail, asked, now); err != nil {
 		if store.Conflict(err) {
 			return false, nil
 		}
 		return false, err
 	}
-	if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, created_at", store.NewID(), jobID, kind, body, now); err != nil {
+	if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, outside, outside_job, created_at", store.NewID(), jobID, kind, body, asked, asked, now); err != nil {
 		return false, err
 	}
 	if err := s.publishJobTarget(ctx, q, jobID, &parent.ID, nil, p.ID, "job.changed", nil); err != nil {

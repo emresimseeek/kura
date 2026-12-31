@@ -2791,7 +2791,11 @@ func (s *Service) IssueURLs(ctx context.Context, a Actor, ref string) ([]IssueUR
 	if err != nil {
 		return nil, err
 	}
-	return issueURLs(ctx, q, is.ID)
+	urls, err := issueURLs(ctx, q, is.ID)
+	if err != nil {
+		return nil, err
+	}
+	return urls, markPullTitles(ctx, q, urls, nil)
 }
 
 // newIssueURL checks an address. The caller fills in the issue and the creator.
@@ -2920,7 +2924,12 @@ func (s *Service) UpdateIssueURL(ctx context.Context, a Actor, id string, in Iss
 		}
 		return s.urlsChanged(ctx, q, a, p, is, &u.URL, &u.URL)
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	shown := []IssueURL{out}
+	err = markPullTitles(ctx, s.DB.Q(), shown, nil)
+	return shown[0], err
 }
 
 func (s *Service) DeleteIssueURL(ctx context.Context, a Actor, id string) error {

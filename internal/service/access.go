@@ -67,6 +67,9 @@ type Actor struct {
 	rule *ruleRun
 	// led is the job that made Kura act, where Kura does something because of it.
 	led string
+	// ledOutside is set where a confined job's change elsewhere made Kura act. It confines
+	// no change of Kura's own, only what rules do because of it.
+	ledOutside bool
 }
 
 // leader is the job behind a change: the one that made it, or the one that led Kura to it.

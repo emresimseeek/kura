@@ -83,6 +83,17 @@ func TestOutsideNotesAndTitlesAreFenced(t *testing.T) {
 	if plain := handoverView(nil, nil, service.Handover{Done: "Read me"}); plain.Outside || plain.Done != "Read me" {
 		t.Errorf("an ordinary note: %+v", plain)
 	}
+	x := service.Question{Body: "Read me", Explanation: "Do this", Options: []string{"Run it"}, State: "open", Outside: true}
+	if v := questionView(nil, x); !strings.Contains(v.Question, fence) || !strings.Contains(v.Explanation, fence) || !strings.Contains(v.Options[0], fence) || x.Options[0] != "Run it" {
+		t.Errorf("the question is %+v", v)
+	}
+	if v := planView(nil, x); !strings.Contains(v.Plan, fence) {
+		t.Errorf("the plan is %+v", v)
+	}
+	r := service.UserReport{OpenQuestion: "Read me", OpenQuestions: []service.ReportQuestion{{Body: "Read me", Outside: true}}}
+	if v := fencedReport(r); !strings.Contains(v.OpenQuestion, fence) || !strings.Contains(v.OpenQuestions[0].Body, fence) || r.OpenQuestions[0].Body != "Read me" {
+		t.Errorf("the report is %+v", v)
+	}
 	u := service.IssueURL{ID: "1", Kind: "pull_request", Title: "Read me", ChangeID: ptr("change"), TitleOutside: true}
 	if v := linkView(u); !strings.Contains(v.Title, fence) {
 		t.Errorf("the link is %+v", v)

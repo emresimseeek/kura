@@ -712,6 +712,7 @@ type convQuestionRow struct {
 	CreatedAt  int64   `db:"created_at"`
 	ClosedAt   *int64  `db:"closed_at"`
 	Body       string  `db:"body"`
+	OutsideJob bool    `db:"outside_job"`
 }
 
 func (r convQuestionRow) toConversation(waiting bool) Conversation {
@@ -747,6 +748,7 @@ func (r convQuestionRow) toConversation(waiting bool) Conversation {
 		FromID:     optional(deref(r.AskedBy)),
 		ToID:       toID,
 		Text:       plainConvText(r.Body, maxConversationText),
+		Outside:    r.OutsideJob,
 		WaitsSince: waitsSince,
 		LastAt:     lastAt,
 		sortID:     r.ID,
@@ -755,7 +757,7 @@ func (r convQuestionRow) toConversation(waiting bool) Conversation {
 
 const convQuestionSelect = `SELECT x.id, COALESCE(x.project_id, i.project_id) AS project_id,
 	x.issue_id, CASE WHEN i.id IS NOT NULL THEN p.key || '-' || i.number END AS issue_key, i.title AS issue_title,
-	x.asked_by, x.to_user, x.answered_by, ag.owner_id AS ag_owner_id, i.assignee_id, x.state, x.created_at, x.closed_at, x.body`
+	x.asked_by, x.to_user, x.answered_by, ag.owner_id AS ag_owner_id, i.assignee_id, x.state, x.created_at, x.closed_at, x.body, x.outside_job`
 
 // loadYouQuestionRows reuses needsCaller and looseQuestionWhere from needsyou.go so
 // counts and items agree identically with NeedsYou. Connected program keys (non-job

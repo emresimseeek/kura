@@ -1275,6 +1275,16 @@ export const noNextDetails: Record<string, string> = {
   "update merge start time passed": "güncelleme merge'inin başlangıç zamanı geçti",
   "update merge sent with no answer": "güncelleme merge'i gönderildi ama yanıt gelmedi",
   "talk waiter deadline passed": "konuşma bekleme süresi geçti",
+  "This job works on text from outside. It cannot change the title, description, text or URL fields or link titles of an issue that is not from outside itself, because such a change cannot be marked. Write it in a comment or a handover note instead.":
+    "Bu job dışarıdan gelen metinle çalışıyor. Kendisi dışarıdan gelmeyen bir issue'nun başlığını, açıklamasını, metin ya da URL alanlarını ve link başlıklarını değiştiremez, çünkü böyle bir değişiklik işaretlenemez. Bunun yerine yorum ya da handover notu yaz",
+  "This job works on text from outside and cannot change the text of a wiki page. Write what should change as a comment on the page or on your issue.":
+    "Bu job dışarıdan gelen metinle çalışıyor ve bir wiki sayfasının metnini değiştiremez. Neyin değişmesi gerektiğini sayfaya ya da kendi issue'na yorum olarak yaz",
+  "This job works on text from outside and cannot add files or time notes to a page, or to an issue that is not from outside itself. Write it in a comment or a handover note instead.":
+    "Bu job dışarıdan gelen metinle çalışıyor; sayfaya ya da kendisi dışarıdan gelmeyen bir issue'ya dosya veya süre notu ekleyemez. Bunun yerine yorum ya da handover notu yaz",
+  "This job works on text from outside and adds to an issue that is not from outside itself only the address of the pull request of its own issue, without a title. Write other addresses in a comment or a handover note.":
+    "Bu job dışarıdan gelen metinle çalışıyor; kendisi dışarıdan gelmeyen bir issue'ya yalnızca kendi issue'sunun pull request adresini, başlıksız ekler. Diğer adresleri yoruma ya da handover notuna yaz",
+  "This job works on text from outside and changes only comments that already carry that mark. Add a new comment instead.":
+    "Bu job dışarıdan gelen metinle çalışıyor ve yalnızca bu işareti zaten taşıyan yorumları değiştirir. Bunun yerine yeni bir yorum ekle",
 };
 
 export const releaseStallDetails: Record<string, string> = {
