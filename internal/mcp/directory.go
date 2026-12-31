@@ -278,8 +278,12 @@ func (t *toolset) directory() {
 			spaces, err := c.workspaceViews(ctx)
 			return map[string]any{"workspaces": spaces}, err
 		})
-	add(t, "list_workspace_members", reads, "People and agents with owner, programs, last use, reach.",
-		func(ctx context.Context, c *call, in inWorkspace) (any, error) {
+	type membersArgs struct {
+		inWorkspace
+		pageArgs
+	}
+	add(t, "list_workspace_members", reads, "Members with owner, programs, last use, reach.",
+		func(ctx context.Context, c *call, in membersArgs) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
 				return nil, err
@@ -288,6 +292,10 @@ func (t *toolset) directory() {
 			if err != nil {
 				return nil, err
 			}
+			limit, offset := pageWindow(in.Limit, in.Offset)
+			total := len(members)
+			start := min(offset, total)
+			end := min(start+limit, total)
 			type conn struct {
 				Program    string `json:"program,omitempty"`
 				Name       string `json:"name,omitempty"`
@@ -304,8 +312,8 @@ func (t *toolset) directory() {
 				Connections []conn                `json:"connections,omitempty"`
 				Runner      *service.MemberRunner `json:"runner,omitempty"`
 			}
-			out := []member{}
-			for _, m := range members {
+			out := make([]member, 0, end-start)
+			for _, m := range members[start:end] {
 				owner := ""
 				if m.User.Kind == "agent" {
 					owner = deref(m.User.OwnerName)
@@ -316,7 +324,11 @@ func (t *toolset) directory() {
 				}
 				out = append(out, member{m.User.ID, m.User.Name, m.User.Kind, owner, deref(m.User.Email), m.Role, conns, m.Runner})
 			}
-			return map[string]any{"members": out}, nil
+			res := map[string]any{"members": out, "total": total}
+			if cut := offsetCut("members", offset, len(out), total); cut != "" {
+				res["cut"] = cut
+			}
+			return res, nil
 		})
 
 	type list struct {
