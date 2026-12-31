@@ -5920,7 +5920,7 @@ func (s *Service) followUpBlockedResume(ctx context.Context, q *store.Q, ended A
 		if err != nil || !ready || base == nil {
 			return false, err
 		}
-		hasPR, err := hasIssuePullRequest(ctx, q, ended)
+		hasPR, err := hasIssuePullRequest(ctx, q, ended, base)
 		if err != nil || hasPR {
 			return false, err
 		}
@@ -6043,12 +6043,20 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 				}
 			}
 			if owesWork {
-				_, ready, _, err := stackBlockerFor(ctx, q, *ended.IssueID)
+				base, ready, _, err := stackBlockerFor(ctx, q, *ended.IssueID)
 				if err != nil {
 					return false, err
 				}
 				if !ready {
 					reason = "resume"
+				} else if base != nil {
+					hasPR, err := hasIssuePullRequest(ctx, q, ended, base)
+					if err != nil {
+						return false, err
+					}
+					if !hasPR {
+						reason = "resume"
+					}
 				}
 			}
 		}
@@ -7495,20 +7503,30 @@ func jobSkipsStackBase(ctx context.Context, q *store.Q, jobID, reason string, ig
 	return hasUndeliveredInputKind(ctx, q, jobID, noStackBaseInputKindsSQL)
 }
 
-func hasIssuePullRequest(ctx context.Context, q *store.Q, ended AgentJob) (bool, error) {
-	if ended.PRNumber != nil {
+func hasIssuePullRequest(ctx context.Context, q *store.Q, ended AgentJob, base *stackBase) (bool, error) {
+	if ended.PRNumber != nil && (base == nil || ended.RepoID == nil || *ended.RepoID != base.RepoID || *ended.PRNumber != base.PRNumber) {
 		return true, nil
 	}
 	if ended.IssueID == nil {
 		return false, nil
 	}
+	baseExclude := ""
+	args := []any{*ended.IssueID}
+	if base != nil {
+		baseExclude = ` AND NOT (gc.repo_id = ? AND gc.number = ?)`
+		args = append(args, base.RepoID, base.PRNumber)
+	}
+	args = append(args, *ended.IssueID, *ended.IssueID)
+	if base != nil {
+		args = append(args, base.RepoID, base.PRNumber)
+	}
 	var has bool
 	err := q.Get(ctx, &has, `SELECT EXISTS (SELECT 1 FROM git_change_issues ci JOIN git_changes gc ON gc.id = ci.change_id
-		WHERE ci.issue_id = ? AND NOT ci.removed AND gc.number IS NOT NULL AND gc.state IN ('open', 'draft', 'merged'))
+		WHERE ci.issue_id = ? AND ci.moves AND NOT ci.removed AND gc.number IS NOT NULL AND gc.state IN ('open', 'draft', 'merged')`+baseExclude+`)
 		OR EXISTS (SELECT 1 FROM agent_pulls ap JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
 		WHERE ap.issue_id = ? AND gc.state IN ('open', 'draft', 'merged')
-			AND NOT EXISTS (SELECT 1 FROM git_change_issues ci WHERE ci.change_id = gc.id AND ci.issue_id = ? AND ci.removed))`,
-		*ended.IssueID, *ended.IssueID, *ended.IssueID)
+			AND NOT EXISTS (SELECT 1 FROM git_change_issues ci WHERE ci.change_id = gc.id AND ci.issue_id = ? AND ci.removed)`+baseExclude+`)`,
+		args...)
 	return has, err
 }
 
