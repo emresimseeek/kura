@@ -144,6 +144,25 @@ func (f *Fake) Limit(d time.Duration) {
 	f.limitedUntil = f.now.Add(d)
 }
 
+// WithoutFaults runs fn while bypassing queued HTTP faults and rate limits, so
+// test invariants can inspect GitHub state without consuming faults meant for
+// the server under test.
+func (f *Fake) WithoutFaults(fn func()) {
+	f.mu.Lock()
+	faults := f.faults
+	limited := f.limitedUntil
+	f.faults = nil
+	f.limitedUntil = time.Time{}
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		f.faults = faults
+		f.limitedUntil = limited
+		f.mu.Unlock()
+	}()
+	fn()
+}
+
 // Calls returns what was asked for since the last time, such as "GET /user" and
 // "Compare" for a query. An answer that nothing changed has " 304" behind it.
 func (f *Fake) Calls() []string {
