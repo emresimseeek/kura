@@ -24,7 +24,7 @@ func TestProjectSettings(t *testing.T) {
 
 	c.send(t, "PATCH", path, obj{"key": str(w.other, "key")}).refused(t, 409, "exists")
 	c.send(t, "PATCH", path, obj{"key": "1A"}).refused(t, 422, "invalid")
-	key := letters(6)
+	key := newKey()
 	same(t, "key", c.object(t, "PATCH", path, obj{"key": strings.ToLower(key)}, "ProjectDetail")["key"], key)
 	same(t, "key of an issue", issues.getIssue(t, str(issue, "key"))["key"], key+"-1")
 
@@ -82,8 +82,8 @@ func TestWorkspaceMembers(t *testing.T) {
 	boss.send(t, "DELETE", path+"/members/"+boss.id, nil).refused(t, 409, "last_owner")
 	boss.send(t, "POST", "/me/delete", obj{"password": password}).refused(t, 409, "last_owner")
 
-	p := boss.object(t, "POST", path+"/projects", obj{"name": "Alpha", "key": letters(5)}, "ProjectDetail")
-	hidden := boss.object(t, "POST", path+"/projects", obj{"name": "Beta", "key": letters(5)}, "ProjectDetail")
+	p := boss.object(t, "POST", path+"/projects", obj{"name": "Alpha", "key": newKey()}, "ProjectDetail")
+	hidden := boss.object(t, "POST", path+"/projects", obj{"name": "Beta", "key": newKey()}, "ProjectDetail")
 	c := w.srv.client("guest")
 	c.email = w.newEmail()
 	invitation := boss.object(t, "POST", path+"/invitations", obj{"email": c.email, "role": "member", "project_ids": []any{p["id"]}}, "Invitation & {url}")
@@ -311,7 +311,7 @@ func TestExportAndImport(t *testing.T) {
 		return by.send(t, "POST", "/workspaces/"+w.ws+"/import", upload{name: name, mimeType: "application/octet-stream", content: raw, fields: fields})
 	}
 	importing(c, "p.json", doc.body, nil).refused(t, 409, "exists")
-	key := letters(6)
+	key := newKey()
 	out := importing(c, "p.json", doc.body, map[string]string{"key": key}).want(t, 200).decode(t, shape).(obj)
 	same(t, "created", num(out, "created"), 2)
 	twin := c.getIssue(t, key+"-2")
@@ -325,7 +325,7 @@ func TestExportAndImport(t *testing.T) {
 	same(t, "pages", pluck(c.list(t, "/spaces/"+str(again, "space_id")+"/pages", "PageNode[]"), "title"), []string{"Handbook", "Below"})
 
 	// Limited people cannot make projects, and nonsense is not a project.
-	importing(w.callers[limitedThere], "p.json", doc.body, map[string]string{"key": letters(6)}).refused(t, 403, "forbidden")
+	importing(w.callers[limitedThere], "p.json", doc.body, map[string]string{"key": newKey()}).refused(t, 403, "forbidden")
 	importing(c, "p.json", []byte(`{"format": "else"}`), nil).refused(t, 422, "invalid")
 
 	csv := c.send(t, "GET", path+"/export?format=csv", nil).want(t, 200)
@@ -433,7 +433,7 @@ func TestKeysOfTwoWorkspaces(t *testing.T) {
 	t.Parallel()
 	w := getWorld(t)
 	c := w.admin
-	key := letters(6)
+	key := newKey()
 	ids := map[string]string{}
 	for _, ws := range []string{w.ws, w.ws2} {
 		p := c.object(t, "POST", "/workspaces/"+ws+"/projects", obj{"name": "Twin", "key": key}, "ProjectDetail")
