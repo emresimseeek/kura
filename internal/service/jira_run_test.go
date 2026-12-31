@@ -628,7 +628,7 @@ func TestJiraImportStopAfterEveryPhaseAndResume(t *testing.T) {
 					}
 				}
 
-				wantPhases := []string{jiraRunPhaseProject, jiraRunPhaseSchema, jiraRunPhaseIssues, jiraRunPhaseLinks, jiraRunPhaseOrder}
+				wantPhases := []string{jiraRunPhaseProject, jiraRunPhaseSchema, jiraRunPhaseIssues, jiraRunPhaseLinks, jiraRunPhaseFiles, jiraRunPhaseOrder, jiraRunPhaseHistory}
 				if !slices.Equal(stopOrder, wantPhases) {
 					t.Fatalf("stopped phases got %v, want %v", stopOrder, wantPhases)
 				}

@@ -36,6 +36,7 @@ const (
 	ImportStopUser              = "user"
 	ImportStopNoProgress        = "no_progress"
 	ImportStopAuthFailed        = "auth_failed"
+	ImportStopNoSpace           = "no_space"
 	ImportStopNoAccess          = "no_access"
 	ImportStopAccessLost        = "access_lost"
 	ImportStopTokenMissing      = "token_missing"
@@ -1226,9 +1227,25 @@ type ImportTurn struct {
 	// Actor holds the verified starter rights for this turn, with Via set to "import".
 	Actor Actor
 
-	turnID       string
+	turnID string
+	// running ends with the server and with a stop of the import, not with the turn.
+	running      context.Context
 	madeProgress bool
 	accessLost   atomic.Bool
+}
+
+// holdLease is for a step that may outlast the turn. It returns the context for
+// it and keeps the import locked for d, so that no other turn starts meanwhile.
+func (t *ImportTurn) holdLease(d time.Duration) (context.Context, error) {
+	err := t.Service.DB.Tx(t.running, func(q *store.Q) error {
+		n, err := q.ExecN(t.running, `UPDATE imports SET locked_until = ? WHERE id = ? AND turn_id = ? AND state = ?`,
+			t.Service.clock().Add(d).UnixMilli(), t.Import.ID, t.turnID, ImportStateRunning)
+		if err == nil && n == 0 {
+			return ErrImportStopped
+		}
+		return err
+	})
+	return t.running, err
 }
 
 // Clock returns the service clock (fakeable in tests).
@@ -1781,11 +1798,14 @@ func (s *Service) runNextImport(ctx context.Context, skip map[string]bool) (stri
 	if turnDuration <= 0 {
 		turnDuration = importTurnDuration
 	}
-	timed, cancel := context.WithTimeout(ctx, turnDuration)
-	s.registerActiveImport(row.ID, cancel)
+	// A stop ends running and with it the turn; the end of the turn leaves running alone.
+	running, stopRunning := context.WithCancel(ctx)
+	timed, cancel := context.WithTimeout(running, turnDuration)
+	s.registerActiveImport(row.ID, stopRunning)
 	defer func() {
 		s.unregisterActiveImport(row.ID)
 		cancel()
+		stopRunning()
 	}()
 
 	saving := context.WithoutCancel(ctx)
@@ -1888,6 +1908,7 @@ func (s *Service) runNextImport(ctx context.Context, skip map[string]bool) (stri
 		Token:      token,
 		Actor:      actor,
 		turnID:     turnID,
+		running:    running,
 	}
 	turn.Connection.token = nil
 

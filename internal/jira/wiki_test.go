@@ -1,11 +1,15 @@
 package jira
 
 import (
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/emresimseeek/kura/internal/mdtext"
 )
 
 func TestConvertWikiExamples(t *testing.T) {
@@ -43,7 +47,7 @@ func TestConvertWikiExamples(t *testing.T) {
 		{
 			name:   "table with header links images mono and exclamation",
 			input:  "|| Col A || Col B ||\n| [Docs|https://example.com/a|Tip] | {{x|y}} |\n| Wow! | !shot.png|alt=Shot! |",
-			wantMD: "| Col A | Col B |\n| --- | --- |\n| [Docs](https://example.com/a \"Tip\") | `x\\|y` |\n| Wow! | \\[Shot\\] |",
+			wantMD: "| Col A | Col B |\n| --- | --- |\n| [Docs](https://example.com/a \"Tip\") | `x\\|y` |\n| Wow! | ![Shot](jira-file:73686f742e706e67) |",
 			wantFiles: []TextFileRef{
 				{Name: "shot.png", Inline: true},
 			},
@@ -403,5 +407,58 @@ func FuzzConvertWiki(f *testing.F) {
 		if len(res.Unknown) > maxUnknownKinds+1 {
 			t.Fatalf("unknown map exceeded bound: %d", len(res.Unknown))
 		}
+	})
+}
+
+func TestConvertWikiKeepsCodeSpansApart(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"monospace spans that touch", "{{x}}{{`<img src=x>`}}", "`x` `` `<img src=x>` ``"},
+		{"code macro after monospace", "{{a}}{code}b{code}{noformat}c{noformat}", "`a` `b` `c`"},
+		{"span that ends a color", "{color:red}{{a}}{color}{{b}}", "`a` `b`"},
+		{"markers that leave nothing", "{{a}}^{{b}}^", "`a` `b`"},
+		{"empty code", "a {code}{code}{noformat}{noformat} b", "a  b"},
+		{"empty code in a table", "|{code}{code}|x|", "|  | x |\n| --- | --- |"},
+		{"empty code before a link", "Look!{code}{code}[x|https://example.com]", "Look\\![x](https://example.com)"},
+	}
+	for _, tc := range cases {
+		if got := ConvertWiki(tc.in).Markdown; got != tc.want {
+			t.Errorf("%s: ConvertWiki(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestConvertWikiCutClosesCodeSpan(t *testing.T) {
+	// The escapes double the text, so that the limit falls into the code.
+	body := strings.Repeat("<", TextMaxBytes/2-10) + "{{" + strings.Repeat("<", 100) + "}}"
+	// Inside a macro the body is cut before the whole text is.
+	for _, in := range []string{body, "{panel}\n" + body + "\n{panel}", "{quote}\n" + body + "\n{quote}", "{color:red}\n" + body + "\n{color}"} {
+		got := ConvertWiki(in)
+		if !got.Truncated || len(got.Markdown) > TextMaxBytes || !mdtext.EndsWithCodeSpan(got.Markdown) {
+			t.Fatalf("%.10q: truncated %v, len %d, end %q", in, got.Truncated, len(got.Markdown), got.Markdown[len(got.Markdown)-30:])
+		}
+	}
+}
+
+// A link with a text of its own keeps the text and the name of its file.
+func TestConvertWikiLabelledFileLinks(t *testing.T) {
+	got := ConvertWiki("Look![Contract|^a.pdf] !b.png|alt=Login! [other.txt|^a.pdf]\n|[x|y|^a.pdf]|[^a.pdf]|\n\n[x\\|y|^a.pdf]").Markdown
+	var found []string
+	plain := MapFileLinks(got, func(image bool, label, target string) string {
+		found = append(found, fmt.Sprintf("%v %s %s", image, label, target))
+		return "<" + label + ">"
+	})
+	want := []string{"false Contract a.pdf", "true Login b.png", "false other.txt a.pdf"}
+	if len(found) < len(want) || !slices.Equal(found[:len(want)], want) {
+		t.Fatalf("links of %q: %q, want %q first", got, found, want)
+	}
+	if !strings.HasPrefix(plain, `Look\!<Contract> <Login> <other.txt>`) {
+		t.Fatalf("text around the links: %q", plain)
+	}
+	// An escaped "!" in front of a link is text, not the sign of a picture.
+	MapFileLinks(`Look\!`+FileLink(false, "x", "f"), func(image bool, _, _ string) string {
+		if image {
+			t.Error("an escaped ! made a picture")
+		}
+		return ""
 	})
 }

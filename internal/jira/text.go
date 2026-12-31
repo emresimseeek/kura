@@ -1,6 +1,7 @@
 package jira
 
 import (
+	"encoding/hex"
 	"regexp"
 	"strings"
 	"unicode"
@@ -323,11 +324,85 @@ func formatTable(rows [][]string, maxBytes int) (string, bool) {
 	return mdtext.FormatTable(rows, maxBytes)
 }
 
+// truncateInner keeps a body that goes into a quote, panel or frame from growing
+// with every level. It stays over the limit, so that finalizeResult still sees
+// the cut and closes what it leaves open, once for all levels.
+func truncateInner(s string) string {
+	s, _ = truncateUTF8(s, TextMaxBytes+utf8.UTFMax)
+	return s
+}
+
+// separateCodeSpan returns what goes between prev and next so that the
+// backticks of two code spans do not merge. Escaped text never starts with a
+// backtick, so one there opens a span.
+func separateCodeSpan(prevEndsCode bool, next string) string {
+	if prevEndsCode && strings.HasPrefix(next, "`") {
+		return " "
+	}
+	return ""
+}
+
+// A link or picture to an attached file that has a text of its own keeps both
+// until the import knows where the file is: [text](jira-file:<hex of the target>).
+// The converters write the file name as target. A file named in the text of its
+// link needs no target beside it and stands as \[name\].
+const fileLinkScheme = "jira-file:"
+
+var fileLinkRe = regexp.MustCompile(`(!?)\[((?:\\.|[^\\\[\]\n])*)\]\(` + fileLinkScheme + `([0-9a-f]+)\)`)
+
+func filePlaceholder(label, name string, image bool) string {
+	if name == "" || label == "" || label == name {
+		return `\[` + escapeText(firstNonEmptyStr(label, name), false) + `\]`
+	}
+	return FileLink(image, escapeLabel(label), name)
+}
+
+// FileLink writes a link to a file that MapFileLinks finds again. label is
+// Markdown already.
+func FileLink(image bool, label, target string) string {
+	s := "[" + label + "](" + fileLinkScheme + hex.EncodeToString([]byte(target)) + ")"
+	if image {
+		return "!" + s
+	}
+	return s
+}
+
+// MapFileLinks replaces every link that FileLink wrote with what fn returns.
+func MapFileLinks(md string, fn func(image bool, label, target string) string) string {
+	if !strings.Contains(md, fileLinkScheme) {
+		return md
+	}
+	var b strings.Builder
+	end := 0
+	for _, m := range fileLinkRe.FindAllStringSubmatchIndex(md, -1) {
+		start, image := m[0], m[3] > m[2]
+		// An escaped "!" is text before a link, not the sign of a picture.
+		if image && (start-len(strings.TrimRight(md[:start], `\`)))%2 == 1 {
+			start, image = start+1, false
+		}
+		target, err := hex.DecodeString(md[m[6]:m[7]])
+		if err != nil {
+			continue
+		}
+		b.WriteString(md[end:start])
+		b.WriteString(fn(image, md[m[4]:m[5]], string(target)))
+		end = m[1]
+	}
+	b.WriteString(md[end:])
+	return b.String()
+}
+
+// PlainFileLinks keeps only the text of the links that FileLink wrote, for
+// places where no link to the file is made.
+func PlainFileLinks(md string) string {
+	return MapFileLinks(md, func(_ bool, label, _ string) string { return `\[` + label + `\]` })
+}
+
 func finalizeResult(md string, c *textCollector) TextResult {
 	md = sanitizeUTF8(md)
 	md = strings.Trim(md, "\n")
 	if len(md) > TextMaxBytes {
-		md, _ = truncateUTF8(md, TextMaxBytes)
+		md, _ = mdtext.TruncateMarkdown(md, TextMaxBytes)
 		c.truncated = true
 	}
 	return TextResult{

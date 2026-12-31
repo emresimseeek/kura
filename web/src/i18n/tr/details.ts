@@ -1174,6 +1174,22 @@ export const details: Record<string, string> = {
     "Ek dosya indirme bu import adımına dahil değil",
   "Files used only by restricted comments or work logs were left out":
     "Yalnızca kısıtlı yorum veya süre kayıtlarında kullanılan dosyalar dışarıda bırakıldı",
+  "Files not proven visible on issues with unmatched or colliding-name restricted media references were left out":
+    "Eşleşmeyen veya adı çakışan kısıtlı medya referansı olan issue'larda görünürlüğü kanıtlanamayan dosyalar dışarıda bırakıldı",
+  "Files exceeding KURA_MAX_UPLOAD_MB were left out; names and sizes are in import notes":
+    "KURA_MAX_UPLOAD_MB sınırını aşan dosyalar dışarıda bırakıldı; ad ve boyutları import notlarında",
+  "Files no longer available in Jira were left out; names and sizes are in import notes":
+    "Jira'da artık bulunmayan dosyalar dışarıda bırakıldı; ad ve boyutları import notlarında",
+  "Files with disallowed addresses, redirects, or refused downloads were left out; names and sizes are in import notes":
+    "İzin verilmeyen adresi, redirect'i olan veya indirmesi reddedilen dosyalar dışarıda bırakıldı; ad ve boyutları import notlarında",
+  "Files that failed to download after retries were left out; names and sizes are in import notes":
+    "Tekrar denemelere rağmen indirilemeyen dosyalar dışarıda bırakıldı; ad ve boyutları import notlarında",
+  "History entries exceeding the upload limit were left out":
+    "Yükleme sınırını aşan geçmiş kayıtları dışarıda bırakıldı",
+  "History items that could name a left-out issue, comment, work log or file were not saved":
+    "Dışarıda bırakılan bir issue, yorum, iş kaydı veya dosyanın adını verebilecek geçmiş kayıtları kaydedilmedi",
+  "Jira no longer returns the change history of these issues (deleted, moved or not visible); their keys are in the import notes":
+    "Jira bu issue'ların değişiklik geçmişini artık vermiyor (silinmiş, taşınmış veya görünmüyor); key'leri import notlarında",
   "Priorities merged into {a}: {b}": "{a} olarak birleştirilen öncelikler: {b}",
   'Jira link type "{x}" became relates': '"{x}" Jira link türü relates oldu',
 };

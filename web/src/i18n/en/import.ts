@@ -279,6 +279,8 @@ export const imports = {
   "jira.report.row.labels": "Labels",
   "jira.report.row.releases": "Releases",
   "jira.report.row.sprints": "Sprints",
+  "jira.report.row.files": "Files",
+  "jira.report.row.history": "History changes",
   "jira.report.differences": "Differences and notes",
   "jira.report.noDifferences": "All counts match with no differences.",
   "jira.report.restrictedKeys": {
@@ -449,6 +451,19 @@ export const imports = {
   "jira.report.diff.files_pending": "Attachment downloads are not included in this import step.",
   "jira.report.diff.restricted_files":
     "Files used only by restricted comments or work logs were left out.",
+  "jira.report.diff.unmatched_restricted_files":
+    "Files that could not be proven visible were left out for safety.",
+  "jira.report.diff.file_too_large": "Files over the upload limit of this server were left out.",
+  "jira.report.diff.file_missing": "Files that Jira no longer has were left out.",
+  "jira.report.diff.file_refused":
+    "Files with a refused address, a redirect or a refused download were left out.",
+  "jira.report.diff.file_failed":
+    "Files that failed to download after several tries were left out.",
+  "jira.report.diff.history_line_too_large": "History entries over the upload limit were left out.",
+  "jira.report.diff.history_items_left_out":
+    "Changes in the history that could name something left out were not saved.",
+  "jira.report.diff.history_missing":
+    "Jira no longer returns the change history of these issues; their keys are in the import notes.",
   "jira.report.diff.priority_merged": "Priorities merged into {priority}: {names}",
   "jira.report.diff.relates_link_type": 'Jira link type "{name}" became relates.',
 } as const;

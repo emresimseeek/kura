@@ -92,7 +92,7 @@ func (f *wikiFrame) flushPara(p *wikiParser) {
 	raw := strings.Join(f.para, "\n")
 	off := f.paraOffset
 	f.para = f.para[:0]
-	rendered := p.parseInlineDepth(raw, off, false, true, 0)
+	rendered, _ := p.parseInlineDepth(raw, off, false, true, 0)
 	rendered = strings.Trim(rendered, " \t")
 	if rendered != "" {
 		if d := len(rendered) - len(raw); d > 0 {
@@ -170,7 +170,7 @@ func (f *wikiFrame) render(p *wikiParser) string {
 	f.flushAll(p)
 	body := strings.Join(f.blocks, "\n\n")
 	if len(body) > TextMaxBytes {
-		body, _ = truncateUTF8(body, TextMaxBytes)
+		body = truncateInner(body)
 		p.truncated = true
 	}
 	switch f.kind {
@@ -194,7 +194,7 @@ func (f *wikiFrame) render(p *wikiParser) string {
 			return head
 		}
 		if len(body) > TextMaxBytes {
-			body, _ = truncateUTF8(body, TextMaxBytes)
+			body = truncateInner(body)
 			p.truncated = true
 		}
 		return head + "\n" + prefixLines(body, "> ", "> ", ">")
@@ -819,7 +819,8 @@ func (p *wikiParser) addTableRow(f *wikiFrame, rowSrc string, rowOff int) {
 	row := make([]string, len(cells))
 	rowBytes := 2
 	for i, cell := range cells {
-		rendered := strings.TrimSpace(p.parseInlineDepth(cell.text, cell.offset, true, false, 0))
+		rendered, _ := p.parseInlineDepth(cell.text, cell.offset, true, false, 0)
+		rendered = strings.TrimSpace(rendered)
 		row[i] = rendered
 		rowBytes += len(rendered) + 3
 	}
@@ -851,8 +852,8 @@ func (p *wikiParser) processNormalLine(line string, off int) {
 	// Heading: h1. through h6. followed by whitespace (or end of line).
 	if level, body, bodyRel, ok := parseWikiHeading(line); ok {
 		f.flushAll(p)
-		inner := strings.ReplaceAll(p.parseInlineDepth(body, off+bodyRel, false, false, 0), "\n", " ")
-		inner = strings.TrimSpace(inner)
+		inner, _ := p.parseInlineDepth(body, off+bodyRel, false, false, 0)
+		inner = strings.TrimSpace(strings.ReplaceAll(inner, "\n", " "))
 		if inner != "" {
 			inner = escapeTrailingHeadingHashes(inner)
 			f.addBlock(strings.Repeat("#", level)+" "+inner, p)
@@ -863,7 +864,8 @@ func (p *wikiParser) processNormalLine(line string, off int) {
 	// Single-paragraph blockquote: bq. text
 	if body, bodyRel, ok := parseWikiBQ(line); ok {
 		f.flushAll(p)
-		inner := strings.TrimRight(p.parseInlineDepth(body, off+bodyRel, false, true, 0), " \t")
+		inner, _ := p.parseInlineDepth(body, off+bodyRel, false, true, 0)
+		inner = strings.TrimRight(inner, " \t")
 		if inner != "" {
 			f.addBlock(prefixLines(inner, "> ", "> ", ">"), p)
 		}
@@ -880,7 +882,7 @@ func (p *wikiParser) processNormalLine(line string, off int) {
 
 	// Continuation line directly below a list item stays in that item until a blank line.
 	if f.hasOpenList() {
-		cont := p.parseInlineDepth(line, off, false, true, 0)
+		cont, _ := p.parseInlineDepth(line, off, false, true, 0)
 		cont = strings.TrimRight(cont, " \t")
 		f.appendToLastListItem(cont, f.listContentIndent(), p)
 		return
@@ -952,7 +954,7 @@ func (p *wikiParser) addListItem(f *wikiFrame, markers, body string, bodyOff int
 		indentCols += f.list[i].width
 	}
 	indent := strings.Repeat(" ", indentCols)
-	rendered := p.parseInlineDepth(body, bodyOff, false, true, 0)
+	rendered, _ := p.parseInlineDepth(body, bodyOff, false, true, 0)
 	rendered = strings.TrimRight(rendered, " \t")
 	line := prefixLines(rendered, indent+marker, indent+strings.Repeat(" ", len(marker)), "")
 	f.listLines = append(f.listLines, line)
@@ -1321,18 +1323,21 @@ type wikiPiece struct {
 	kind   wikiPieceKind
 	opens  bool
 	closes bool
+	// endsCode says that the text ends with a code span.
+	endsCode bool
 }
 
-func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart bool, depth int) string {
+// parseInlineDepth also reports whether the Markdown ends with a code span.
+func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart bool, depth int) (string, bool) {
 	if s == "" {
-		return ""
+		return "", false
 	}
 	if depth >= TextMaxDepth {
 		p.c.markDepthExceeded()
 		if inTable {
-			return escapeTableText(s)
+			return escapeTableText(s), false
 		}
-		return escapeText(s, lineStart)
+		return escapeText(s, lineStart), false
 	}
 
 	var pieces []wikiPiece
@@ -1425,7 +1430,7 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 				if relEnd > i+4-1 && relEnd <= len(s) {
 					flushPlain(i)
 					code := inlineCodeSpan(s[i+2:relEnd-2], inTable)
-					pieces = append(pieces, wikiPiece{kind: wpRaw, text: code})
+					pieces = append(pieces, wikiPiece{kind: wpRaw, text: code, endsCode: true})
 					atLineStart = false
 					i = relEnd
 					continue
@@ -1468,8 +1473,11 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 						} else {
 							code = inlineCodeSpan(body, false)
 						}
-						pieces = append(pieces, wikiPiece{kind: wpRaw, text: code})
-						atLineStart = false
+						// An empty piece would hide a "!" from a link that follows.
+						if code != "" {
+							pieces = append(pieces, wikiPiece{kind: wpRaw, text: code, endsCode: true})
+							atLineStart = false
+						}
 						i = relCloseEnd
 						continue
 					}
@@ -1481,9 +1489,11 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 					if hasPair {
 						relCloseStart := m.closeStart - baseOff
 						relCloseEnd := m.closeEnd - baseOff
-						inner := p.parseInlineDepth(s[relOpenEnd:relCloseStart], m.openEnd, inTable, atLineStart, depth+1)
-						pieces = append(pieces, wikiPiece{kind: wpRaw, text: inner})
-						atLineStart = strings.HasSuffix(inner, "\n")
+						inner, innerEndsCode := p.parseInlineDepth(s[relOpenEnd:relCloseStart], m.openEnd, inTable, atLineStart, depth+1)
+						if inner != "" {
+							pieces = append(pieces, wikiPiece{kind: wpRaw, text: inner, endsCode: innerEndsCode})
+							atLineStart = strings.HasSuffix(inner, "\n")
+						}
 						i = relCloseEnd
 						continue
 					}
@@ -1639,7 +1649,7 @@ func wikiDelimSlot(delim string) int {
 // resolveWikiEmphasis pairs emphasis delimiters in O(n) using an index-backed
 // doubly-linked list of active delimiters and bottom stops, avoiding both
 // slice shifting and nested string re-copying.
-func resolveWikiEmphasis(pieces []wikiPiece) string {
+func resolveWikiEmphasis(pieces []wikiPiece) (string, bool) {
 	n := len(pieces)
 	prevDelim := make([]int, n)
 	nextDelim := make([]int, n)
@@ -1705,14 +1715,21 @@ func resolveWikiEmphasis(pieces []wikiPiece) string {
 	}
 	var out strings.Builder
 	out.Grow(estBytes)
+	endsCode := false
 	for i := range n {
+		text := pieces[i].text
 		if pieces[i].kind == wpDelim {
-			out.WriteString(escapeText(pieces[i].text, false))
-		} else {
-			out.WriteString(pieces[i].text)
+			text = escapeText(text, false)
 		}
+		// Superscript and subscript markers leave nothing between their neighbors.
+		if text == "" {
+			continue
+		}
+		out.WriteString(separateCodeSpan(endsCode, text))
+		out.WriteString(text)
+		endsCode = pieces[i].endsCode
 	}
-	return out.String()
+	return out.String(), endsCode
 }
 
 func wikiEmphTags(delim string) (open, close string) {
@@ -1804,11 +1821,7 @@ func (p *wikiParser) parseWikiLink(s string, at int, inTable bool) (string, int,
 		if strings.HasPrefix(target, "^") {
 			name := strings.TrimSpace(target[1:])
 			p.c.addFile(TextFileRef{Name: name, Inline: true})
-			display := alias
-			if display == "" {
-				display = name
-			}
-			return `\[` + escapeText(display, false) + `\]`, end + 1, true
+			return filePlaceholder(firstNonEmptyStr(alias, name), name, false), end + 1, true
 		}
 		if strings.HasPrefix(target, "~") {
 			rawUser := strings.TrimSpace(target[1:])
@@ -1915,11 +1928,7 @@ func (p *wikiParser) parseWikiImage(s string, at int) (string, int, bool) {
 		return "", 0, false
 	}
 	p.c.addFile(TextFileRef{Name: name, Inline: true})
-	display := alt
-	if display == "" {
-		display = name
-	}
-	return `\[` + escapeText(display, false) + `\]`, end + 1, true
+	return filePlaceholder(firstNonEmptyStr(alt, name), name, true), end + 1, true
 }
 
 func looksLikeFilename(s string) bool {
