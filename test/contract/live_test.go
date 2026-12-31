@@ -439,7 +439,7 @@ func TestPublicPage(t *testing.T) {
 	nobody.object(t, "GET", treePath+"/"+str(sub, "id"), nil, answerOf("GET /public/spaces/{id}/pages/{page}"))
 	nobody.send(t, "GET", treePath+"/"+str(above, "id"), nil).refused(t, 404, "not_found")
 	author.object(t, "GET", "/pages/"+str(sub, "id"), nil, "Page")
-	author.object(t, "GET", "/spaces/"+spaceID+"/pages", nil, "PageNode[]")
+	author.list(t, "/spaces/"+spaceID+"/pages", "PageNode[]")
 	preview := "/spaces/" + spaceID + "/public-preview?with_page=" + str(page, "id") + "&with_children=true"
 	same(t, "preview tree", w.admin.object(t, "GET", preview, nil, answerOf("GET /spaces/{id}/public-preview")), tree)
 
