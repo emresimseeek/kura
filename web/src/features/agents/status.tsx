@@ -5,6 +5,7 @@ import { formatElapsed } from "@/features/issues/duration";
 import { t } from "@/i18n";
 import { formatClockTime, formatCompact } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { formatEffortLabel } from "./run-steps";
 
 export type LiveTone = "running" | "waiting" | "idle" | "error";
 
@@ -81,6 +82,24 @@ export function ProgramTile({
 
 export function programDisplayName(program: string | null | undefined): string {
   return findAgentProgram(program)?.label ?? program ?? t("common.agent");
+}
+
+export function jobChoiceText(
+  job: Pick<AgentJob, "program" | "model" | "effort" | "choice_reason" | "fallback_reason">,
+): string {
+  let why = "";
+  if (job.fallback_reason === "limit") why = t("agents.run.choice.limit");
+  else if (job.fallback_reason === "signed_out") why = t("agents.run.choice.signedOut");
+  else if (job.choice_reason === "repair") why = t("agents.run.choice.repair");
+  else if (job.choice_reason === "repair_after_fail") why = t("agents.run.choice.repairAfterFail");
+  return [
+    job.program ? programDisplayName(job.program) : "",
+    job.model || "",
+    job.effort ? formatEffortLabel(job.effort) : "",
+    why,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export function jobStateTone(state: AgentJob["state"], runnerAway?: boolean): LiveTone {
