@@ -627,6 +627,10 @@ export const settings: Translation<typeof english> = {
   "instance.nameHint": "Sayfa başlığında ve e-postalarda görünür. Boşsa Kura.",
   "instance.openSignUp": "Herkes hesap oluşturabilir",
   "instance.google": "Google ile giriş",
+  "instance.googleDomains": "Yeni hesaplar için izinli alan adları",
+  "instance.googleDomainsHint":
+    "Her satıra bir alan adı. Barındırılan alan adı (hd) eşleşen ve e-postası doğrulanmış Google Workspace hesapları davet olmadan, workspace olmadan hesap açabilir. Boş bırakılırsa davet olmadan kimse katılamaz. Mevcut hesaplar e-postayla asla bağlanmaz.",
+  "instance.googleDomainsSave": "Alan adlarını kaydet",
   "instance.github": "GitHub ile giriş",
   "instance.oidc": "{name} ile giriş",
   "instance.oidcUnnamed": "Single sign-on",

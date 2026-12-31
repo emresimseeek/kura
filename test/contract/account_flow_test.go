@@ -329,7 +329,7 @@ func TestOAuthRedirect(t *testing.T) {
 	out := c.object(t, "GET", "/instance", nil, answerOf("GET /instance"))
 	sameSet(t, "providers", texts(out["providers"]), []string{"google", "github"})
 	for provider, host := range map[string]string{"google": "accounts.google.com", "github": "github.com"} {
-		r := c.send(t, "GET", "/auth/oauth/"+provider+"?invite=made-up", nil)
+		r := c.send(t, "GET", "/auth/oauth/"+provider+"?invite=made-up&hd=ignored.example", nil)
 		if r.status < 301 || r.status > 303 && r.status != 307 {
 			t.Errorf("%s: want a redirect, got %s", r.sent, r)
 			continue
@@ -342,6 +342,14 @@ func TestOAuthRedirect(t *testing.T) {
 		same(t, provider+" redirect", []string{to.Scheme, to.Host, to.Query().Get("client_id"), to.Query().Get("redirect_uri")}, want)
 		if to.Query().Get("state") == "" {
 			t.Errorf("%s: the redirect has no state", provider)
+		}
+		if provider == "google" {
+			if to.Query().Get("nonce") == "" {
+				t.Error("google redirect has no nonce")
+			}
+			if to.Query().Has("hd") {
+				t.Errorf("google redirect forwarded hd query parameter: %s", to.RawQuery)
+			}
 		}
 	}
 	// The browser would show an answer as a page, so a failure leads back too.
@@ -386,9 +394,17 @@ func TestAuthProviderSetup(t *testing.T) {
 	same(t, "github source", str(list[1], "source"), "none")
 	same(t, "oidc source", str(list[2], "source"), "none")
 
-	// Env provider cannot be edited or removed.
+	// Env provider cannot be edited or removed, but allowed Google domains remain editable.
 	admin.send(t, "PUT", "/admin/settings/providers/google", obj{"client_id": "x", "client_secret": "y"}).refused(t, 409, "managed_by_env")
 	admin.send(t, "DELETE", "/admin/settings/providers/google", nil).refused(t, 409, "managed_by_env")
+	sameSet(t, "default google allowed_domains", texts(list[0]["allowed_domains"]), nil)
+	admin.send(t, "PATCH", "/admin/settings", obj{"google_domains": []string{"https://acme.example"}}).refused(t, 422, "invalid")
+	updatedSet := admin.object(t, "PATCH", "/admin/settings", obj{"google_domains": []string{"ACME.EXAMPLE"}}, settings)
+	sameSet(t, "saved google_domains", texts(updatedSet["google_domains"]), []string{"acme.example"})
+	list = admin.list(t, "/admin/settings/providers", authProvider+"[]")
+	sameSet(t, "provider allowed_domains", texts(list[0]["allowed_domains"]), []string{"acme.example"})
+	clearedSet := admin.object(t, "PATCH", "/admin/settings", obj{"google_domains": []string{}}, settings)
+	sameSet(t, "cleared google_domains", texts(clearedSet["google_domains"]), nil)
 
 	// Configure GitHub over the API and verify redirect works immediately without restart.
 	secret := "contract-github-secret-123"

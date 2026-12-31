@@ -631,6 +631,10 @@ export const settings = {
   "instance.nameHint": "Shown in the page title and in mails. Kura when empty.",
   "instance.openSignUp": "Anyone can create an account",
   "instance.google": "Sign in with Google",
+  "instance.googleDomains": "Allowed domains for new accounts",
+  "instance.googleDomainsHint":
+    "One domain per line. People with a verified Google Workspace account whose hosted domain (hd) matches get an account without an invitation and without a workspace. Empty lets nobody new join without an invitation. Existing accounts are never linked by email.",
+  "instance.googleDomainsSave": "Save domains",
   "instance.github": "Sign in with GitHub",
   "instance.oidc": "Sign in with {name}",
   "instance.oidcUnnamed": "Single sign-on",

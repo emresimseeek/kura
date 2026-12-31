@@ -29,6 +29,10 @@ export const details: Record<string, string> = {
     "Önce sunucuda KURA_OIDC_ISSUER ve client ayarlarını yap",
   "Configure OpenID Connect first before turning it on":
     "Açmadan önce OpenID Connect ayarlarını yap",
+  "Configure Google first before allowing domains":
+    "Alan adlarına izin vermeden önce Google ayarlarını yap",
+  "Enter valid domain names without http:// or @": "http:// veya @ olmadan geçerli alan adları gir",
+  "At most 100 Google domains can be allowed": "En fazla 100 Google alan adına izin verilebilir",
   "Configure {x} first before turning it on": "Açmadan önce {x} ayarlarını yap",
   "{x} must not contain control characters": "{x} kontrol karakteri içeremez",
   "This address is not allowed": "Bu adrese izin verilmiyor",

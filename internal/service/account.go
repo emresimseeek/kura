@@ -10,25 +10,26 @@ import (
 
 // Settings are what administrators change while the server runs.
 type Settings struct {
-	Name                     string `json:"name"`
-	Registration             string `json:"registration" enum:"closed,open"`
-	Google                   bool   `json:"google"`
-	GitHub                   bool   `json:"github"`
-	WorkspaceCreation        string `json:"workspace_creation" enum:"everyone,admins"`
-	RequireEmailVerification bool   `json:"require_email_verification"`
-	OIDC                     bool   `json:"oidc"`
-	OIDCJoin                 bool   `json:"oidc_join" doc:"New people may join through the OpenID Connect server"`
-	VersionCheck             bool   `json:"version_check"`
-	JobStepsDays             int    `json:"job_steps_days" doc:"Days to keep runner job step logs"`
-	AutoUpdateMode           string `json:"auto_update_mode" enum:"off,minor,major"`
-	AutoUpdateWaitHours      int    `json:"auto_update_wait_hours"`
-	AutoUpdateQuietStart     string `json:"auto_update_quiet_start"`
-	AutoUpdateQuietEnd       string `json:"auto_update_quiet_end"`
-	AutoUpdateQuietTZ        string `json:"auto_update_quiet_tz"`
-	AutoUpdatePaused         bool   `json:"auto_update_paused"`
-	ReportsProjectID         string `json:"reports_project_id"`
-	ReportsEnabled           bool   `json:"reports_enabled"`
-	ReportsReason            string `json:"reports_reason"`
+	Name                     string   `json:"name"`
+	Registration             string   `json:"registration" enum:"closed,open"`
+	Google                   bool     `json:"google"`
+	GoogleDomains            []string `json:"google_domains" doc:"Google Workspace domains allowed to join without an invitation"`
+	GitHub                   bool     `json:"github"`
+	WorkspaceCreation        string   `json:"workspace_creation" enum:"everyone,admins"`
+	RequireEmailVerification bool     `json:"require_email_verification"`
+	OIDC                     bool     `json:"oidc"`
+	OIDCJoin                 bool     `json:"oidc_join" doc:"New people may join through the OpenID Connect server"`
+	VersionCheck             bool     `json:"version_check"`
+	JobStepsDays             int      `json:"job_steps_days" doc:"Days to keep runner job step logs"`
+	AutoUpdateMode           string   `json:"auto_update_mode" enum:"off,minor,major"`
+	AutoUpdateWaitHours      int      `json:"auto_update_wait_hours"`
+	AutoUpdateQuietStart     string   `json:"auto_update_quiet_start"`
+	AutoUpdateQuietEnd       string   `json:"auto_update_quiet_end"`
+	AutoUpdateQuietTZ        string   `json:"auto_update_quiet_tz"`
+	AutoUpdatePaused         bool     `json:"auto_update_paused"`
+	ReportsProjectID         string   `json:"reports_project_id"`
+	ReportsEnabled           bool     `json:"reports_enabled"`
+	ReportsReason            string   `json:"reports_reason"`
 }
 
 // title is the name of the installation in mails.
@@ -62,10 +63,15 @@ func (s *Service) settings(ctx context.Context, q *store.Q) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
+	googleDomains := []string{}
+	if sso.google.configured {
+		googleDomains = parseGoogleDomains(v[settingAuthGoogleDomains])
+	}
 	return Settings{
 		Name:                     v["name"],
 		Registration:             firstNonEmpty(v["registration"], "closed"),
 		Google:                   sso.google.configured && v[googleProvider] != "false",
+		GoogleDomains:            googleDomains,
 		GitHub:                   sso.github.configured && v[githubProvider] != "false",
 		WorkspaceCreation:        firstNonEmpty(v["workspace_creation"], "everyone"),
 		RequireEmailVerification: v["require_email_verification"] == "true",

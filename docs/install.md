@@ -951,6 +951,15 @@ administrator can still switch each provider on or off there.
 4. Enter the client ID and client secret under Settings, Administration,
    Settings (or set `KURA_GOOGLE_CLIENT_ID` and `KURA_GOOGLE_CLIENT_SECRET` and
    restart).
+5. Optionally list Google Workspace domains under **Allowed domains for new
+   accounts** (empty by default; also editable when Google is configured by
+   environment variables). Anyone signing in with a verified Google Workspace
+   account whose verified ID token carries a matching `hd` claim gets an account
+   without an invitation and without a workspace. Kura verifies the ID token's
+   signature, issuer, audience (against the active client ID), expiry and nonce,
+   and checks `hd` and `email_verified` — never the end of the email address
+   and never a request parameter. Personal accounts without `hd` and existing
+   accounts with the same email address are not let in or linked by it.
 
 ### GitHub sign-in
 
@@ -1027,6 +1036,25 @@ an address there changes nothing here.
   "Forgot your password?" or a link from an administrator. The links stay, and count again when the same
   server is back.
 - With another issuer nobody is linked any more. Existing links stay only until a person links to the new server; after that they must link once more if you switch back. People sign in with their password and link again.
+
+### SAML and LDAP
+
+Kura does not implement SAML, LDAP, or SCIM directly. Teams that authenticate
+with SAML or LDAP can place [Keycloak](https://www.keycloak.org/) or
+[Authentik](https://goauthentik.io/) in front of Kura as an identity broker that
+speaks OpenID Connect to Kura:
+
+1. Connect your SAML identity provider or LDAP directory inside Keycloak (as an
+   Identity Provider or User Federation) or Authentik (as a SAML/LDAP source).
+2. Create a confidential OpenID Connect client in Keycloak or Authentik with
+   the authorization code flow, asymmetric signing (for example RS256), and the
+   redirect URI `https://kura.example.com/api/v1/auth/oauth/oidc/callback`.
+3. Configure that issuer, client ID and client secret in Kura under Settings,
+   Administration, Settings (or with the `KURA_OIDC_*` environment variables).
+
+Roles, groups and deactivation still follow the rules above: Kura reads only
+the user's identity and does not sync directory memberships or disable accounts
+automatically.
 
 ## Following GitHub repositories
 
@@ -1170,6 +1198,6 @@ address. It is built from `KURA_BASE_URL`.
 ## Limits
 
 - One server per database, so no high availability.
-- Sign-in with a password, Google, GitHub or one OpenID Connect server; no SAML, LDAP or SCIM.
+- Sign-in with a password, Google, GitHub or one OpenID Connect server; no built-in SAML, LDAP or SCIM (connect SAML or LDAP via Keycloak or Authentik, see [SAML and LDAP](#saml-and-ldap)).
 - No plugins, and GitHub is the only ready-made integration; there are webhooks and an API.
 - No mobile app, and no editing of one page by several people at the same time.
