@@ -2436,7 +2436,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.
 - `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`, `created_from`, `finished_from`,
-  `finished_to` (days, included), `reporter`, `release`, `agent_state`, `updated_since` (issue fields/URLs only), `activity_since` (also comments, agent messages, questions, handovers, reviews, links, files, and recorded issue events), `outline` (boolean: return only `key`, `title`, `status`, `assignee`, and `assignee_id` only when names collide) and `filter`, a saved filter whose values hold where the call has none.
+  `finished_to` (days, included), `reporter`, `release`, `agent_state`, `updated_since` (issue fields/URLs only), `activity_since` (also comments, agent messages, questions, handovers, reviews, links, files, and recorded issue events), `outline` (boolean: return only `key`, `title`, `status`, `assignee`, and `assignee_id` only when names collide) and `filter`, a saved filter whose values hold where the call has none (refused with `outside_scope` for jobs on text from outside).
   Its list fields (`status`, `category`, `type`, `priority`, `assignee`, `reporter`, `label`, `sprint`, `release`, `parent`, `agent_state`) accept a string or
   an array of strings; a leading `!` on the first value excludes all listed values, matching the API's issue list. `custom_fields` (with `project`) maps a
   field name or ID to a value, an array (leading `!` excludes), `null` (empty), or `{from?, to?, empty?}`.
