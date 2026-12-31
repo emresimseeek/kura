@@ -28,8 +28,8 @@ const (
 // and a report that comes after an outage still counts.
 const resolvedReportGrace = runnerMissingAfter
 
-// unreportedMessageMaxAge is how long after its job ended the sweep still takes up a
-// message of a resolved issue that no runner reported. A report that has not come within a day will not come,
+// unreportedMessageMaxAge is how long after its job ended, or its issue was resolved if
+// that was later, the sweep still takes up a message that no runner reported. A report that has not come within a day will not come,
 // and what lay unread for longer, such as from before an upgrade, is history: telling the
 // sender now would only start jobs.
 const unreportedMessageMaxAge = 24 * time.Hour
@@ -649,6 +649,10 @@ func (s *Service) claimUnreportedResolvedMessages(ctx context.Context, now time.
 		ProjectID string  `db:"project_id"`
 		RunnerID  *string `db:"runner_id"`
 	}
+	// What was sent on a job that ended long before the resolve is news to its sender only
+	// now, so the day counts from whichever came later. What lay on resolved issues before
+	// an upgrade was marked handled by the migration.
+	oldest := s.clock().Add(-unreportedMessageMaxAge).UnixMilli()
 	// Each half of the UNION has its partial index. CROSS JOIN makes SQLite start there;
 	// PostgreSQL chooses by cost.
 	if err := s.DB.Q().Select(ctx, &cands, `SELECT j.id, j.issue_id, j.project_id, j.runner_id
@@ -661,10 +665,10 @@ func (s *Service) claimUnreportedResolvedMessages(ctx context.Context, now time.
 			AND j.state IN ('canceled', 'done', 'failed', 'stopped')
 			AND j.talk_id IS NULL
 			AND (iss.resolved_at IS NOT NULL OR (j.state = 'canceled' AND j.detail = ?))
-			AND j.ended_at >= ?
+			AND (j.ended_at >= ? OR iss.resolved_at >= ?)
 			AND (r.id IS NULL OR j.ended_at <= ?)
 		ORDER BY j.id LIMIT ?`, jobCanceledResolvedDetail,
-		s.clock().Add(-unreportedMessageMaxAge).UnixMilli(), now.Add(-resolvedReportGrace).UnixMilli(), maxUndeliveredSweepBatch); err != nil {
+		oldest, oldest, now.Add(-resolvedReportGrace).UnixMilli(), maxUndeliveredSweepBatch); err != nil {
 		return err
 	}
 	var firstErr error

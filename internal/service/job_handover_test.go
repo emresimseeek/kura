@@ -2254,6 +2254,56 @@ func TestResolvedIssueUndeliveredAgentMessages(t *testing.T) {
 		})
 	})
 
+	t.Run("a sent message is reported when the issue is resolved days after its job ended", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			tf := newTalkTeam(t, e)
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsSide: ptr(true)}))(t)
+			mia := e.join("Mia", "member")
+			done, todo := e.p.status("Done"), e.p.status("Todo")
+			must(e.UpdateIssue(ctx, e.owner, tf.issue2.ID, IssueInput{AssigneeID: &tf.w2.UserID}))(t)
+			j2, w2Key := tf.startJob(t, tf.f.jobID(tf.issue2.ID))
+
+			// A message that a poll gave to the runner of w1's job.
+			sent := func(title string) (string, RunnerJob, []RunnerJobInputs) {
+				is := e.issue(title, IssueInput{StatusID: &todo, AssigneeID: &tf.w1.UserID})
+				j, _ := tf.startJob(t, tf.f.jobID(is.ID))
+				must(e.MessageAgent(ctx, w2Key, MessageAgentInput{To: tf.w1.UserID, Task: is.ID, Text: title}))(t)
+				return is.ID, j, tf.pollRunning(t, 4).Inputs
+			}
+			unread, unreadJob, _ := sent("Stopped before acknowledging")
+			must(e.StopJob(ctx, e.owner, unreadJob.ID))(t)
+			read, readJob, inputs := sent("Stopped after acknowledging")
+			tf.ackInputs(t, inputs)
+			must(e.StopJob(ctx, e.owner, readJob.ID))(t)
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentApproval: ptr(true)}))(t)
+			held, _, _ := sent("Handed to an agent that needs approval")
+			must(e.UpdateIssue(ctx, mia, held, IssueInput{AssigneeID: &tf.w3.UserID}))(t)
+
+			tf.f.now = tf.f.now.Add(unreportedMessageMaxAge + time.Hour)
+			want := map[string]int{unread: 1, read: 0, held: 1}
+			e.ok(e.SweepUndeliveredAgentMessages(ctx, e.clock()))
+			for issueID := range want {
+				if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered'`, issueID); n != 0 {
+					t.Fatalf("expected no notice while the issue is open, got %d", n)
+				}
+			}
+			for issueID := range want {
+				must(e.UpdateIssue(ctx, e.owner, issueID, IssueInput{StatusID: &done}))(t)
+			}
+			e.ok(e.SweepUndeliveredAgentMessages(ctx, e.clock()))
+			e.ok(e.SweepUndeliveredAgentMessages(ctx, e.clock()))
+			for issueID, n := range want {
+				if got := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered' AND field = 'issue_resolved'`, issueID); got != n {
+					t.Fatalf("expected %d issue_resolved notices, got %d (unread %s, read %s, held %s)", n, got, unread, read, held)
+				}
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = ?`, j2.ID, inputKindMessageUndelivered); n != 2 {
+				t.Fatalf("expected 2 notices on the sender's job, got %d", n)
+			}
+		})
+	})
+
 	t.Run("a message that the handover and the resolved sweep both see is reported once", func(t *testing.T) {
 		each(t, func(t *testing.T, e *env) {
 			ctx := t.Context()
