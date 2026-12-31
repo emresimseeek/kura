@@ -113,7 +113,7 @@ func (e *ReadError) Unwrap() error { return e.err }
 
 // ReaderOptions configures a shared read-only HTTP client.
 type ReaderOptions struct {
-	// Product names the remote service in error messages (for example "Jira" or "Confluence").
+	// Product names the remote service in error messages (for example "Jira").
 	Product  string
 	BaseURL  string
 	AuthMode AuthMode
