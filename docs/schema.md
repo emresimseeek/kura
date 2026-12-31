@@ -409,7 +409,7 @@ Added in `0018_runners.sql`:
 
 ## Imports
 
-Added in `0097_imports.sql` (add-only). Shared by Jira, Confluence, and other external import sources.
+Added in `0097_imports.sql` (add-only). Used by the import from Jira; other external sources can share it.
 
 | Table | Purpose |
 |---|---|
