@@ -665,10 +665,11 @@ func (w *world) step(ctx context.Context, idx int, ev Event) (Record, error) {
 		rec.Result, rec.Detail = w.doJobEnd(ctx, idx, ev)
 	case EventCommit:
 		rec.Result, rec.Detail, err = w.doCommit(ctx, idx, ev)
-	case EventChecksGreen:
-		rec.Result, rec.Detail = w.doChecks(ev, true)
-	case EventChecksRed:
-		rec.Result, rec.Detail = w.doChecks(ev, false)
+	case EventChecksGreen, EventChecksRed:
+		rec.Result, rec.Detail = w.doChecks(ev, ev.Kind == EventChecksGreen)
+		if rec.Result == "ok" {
+			err = w.checkWebhook(ctx)
+		}
 	case EventVerdict:
 		rec.Result, rec.Detail = w.doVerdict(ctx, idx, ev)
 	case EventMerge:
@@ -1259,7 +1260,12 @@ func (w *world) reportCI(ctx context.Context) error {
 	if !reported {
 		return nil
 	}
-	// The webhook of the result makes Kura read the repository.
+	return w.checkWebhook(ctx)
+}
+
+// checkWebhook is what GitHub's message about a check result does: Kura reads the
+// repository. A read that fails is GitHub being down, which the run plays on purpose.
+func (w *world) checkWebhook(ctx context.Context) error {
 	_, _, err := w.doReadGit(ctx, true)
 	return err
 }
