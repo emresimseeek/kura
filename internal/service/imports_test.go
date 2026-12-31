@@ -1498,7 +1498,9 @@ func TestImportOfAnAgentUnderEveryName(t *testing.T) {
 		agent := e.agent(e.owner, "Agent").UserID
 		token, _ := e.newKey(agent)
 		overAPI := must(e.KeyActor(ctx, token, "api", ""))(t)
-		program := e.as(token, "codex-mcp-client")
+		// The first program works under the agent's own name, the second gets one of its own.
+		_ = e.as(token, "codex-mcp-client")
+		program := e.as(token, "opencode")
 		if program.UserID == overAPI.UserID {
 			t.Fatal("the program has no name of its own")
 		}
