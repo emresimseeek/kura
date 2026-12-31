@@ -62,6 +62,7 @@ const (
 
 const (
 	waitBlocker          = "Waiting for open blocker"
+	waitBlockerDone      = "Waiting for blocker to finish"
 	waitBacklog          = "Waiting in backlog"
 	waitIssueBusy        = "Waiting for another job on this issue"
 	waitCausePermissions = "permissions"
@@ -441,6 +442,8 @@ type AgentJob struct {
 	FallbackFrom    string  `db:"fallback_from" json:"-"`
 	FallbackContext string  `db:"fallback_context" json:"-"`
 	ChoiceReason    string  `db:"choice_reason" json:"choice_reason,omitempty"`
+	RepairCause     string  `db:"repair_cause" json:"-"`
+	RepairHeadSHA   string  `db:"repair_head_sha" json:"-"`
 	Reason          string  `db:"reason" json:"reason"`
 	State           string  `db:"state" json:"state" enum:"queued,running,waiting,done,failed,stopped,canceled"`
 	Attempt         int64   `db:"attempt" json:"attempt"`
@@ -512,7 +515,7 @@ const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id,
 	COALESCE(NULLIF(j.model, ''), (SELECT u.model FROM agent_job_usage u WHERE u.job_id = j.id AND u.helper = FALSE AND u.model <> '' ORDER BY u.attempt DESC, (u.input + u.cache_write + u.cache_read + u.output) DESC, u.updated_at DESC, u.model ASC LIMIT 1), '') AS model,
 	j.model AS requested_model,
 	CASE WHEN j.attempt > 0 OR j.fallback_reason <> '' THEN j.effort ELSE COALESCE((SELECT tn.effort FROM team_nodes tn WHERE tn.project_id = j.project_id AND tn.agent_id = j.agent_id), (SELECT s.effort FROM agent_setups s WHERE s.agent_id = j.agent_id), '') END AS effort,
-	j.fallback_reason, j.fallback_from, j.fallback_context, j.choice_reason,
+	j.fallback_reason, j.fallback_from, j.fallback_context, j.choice_reason, j.repair_cause, j.repair_head_sha,
 	j.reason, j.state,
 	j.attempt, j.interrupts, j.detail, j.key_id, j.instance, j.handed_at, j.handed_seq, j.not_before, j.created_at, j.started_at, j.ended_at,
 	j.tokens_used, j.cache_read_tokens,
@@ -1475,7 +1478,7 @@ func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentI
 					return err
 				}
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = '', detail = ?,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = CASE WHEN attempt > 0 THEN choice_reason ELSE '' END, detail = ?,
 				move_to_runner_id = NULL, move_to_program = '', instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`, newRunner, program, waitDetail, j.ID); err != nil {
 				return err
 			}
@@ -1490,7 +1493,7 @@ func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentI
 			continue
 		}
 		if j.State == jobQueued && j.HandedAt == nil {
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = '', move_to_runner_id = NULL, move_to_program = '' WHERE id = ?`, newRunner, program, j.ID); err != nil {
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = CASE WHEN attempt > 0 THEN choice_reason ELSE '' END, move_to_runner_id = NULL, move_to_program = '' WHERE id = ?`, newRunner, program, j.ID); err != nil {
 				return err
 			}
 			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
@@ -1566,7 +1569,7 @@ func (s *Service) finishMoveJobToTarget(ctx context.Context, q *store.Q, j Agent
 	if err != nil {
 		return err
 	}
-	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', ignores_blockers = `+keepIgnoresBlockers+`, reason = `+resumeReason+`, runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = '',
+	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', ignores_blockers = `+keepIgnoresBlockers+`, reason = `+resumeReason+`, runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = CASE WHEN attempt > 0 THEN choice_reason ELSE '' END,
 		move_to_runner_id = NULL, move_to_program = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`,
 		newRunner, newProgram, detail, j.ID); err != nil {
 		return err
@@ -1810,7 +1813,7 @@ func (s *Service) MessageJob(ctx context.Context, a Actor, id string, body strin
 		if err := s.publishJobTarget(ctx, q, target.ID, target.IssueID, target.TalkID, target.ProjectID, "job.changed", nil); err != nil {
 			return err
 		}
-		if talkID == "" && target.State == jobQueued && target.HandedAt == nil && target.Detail == waitBlocker {
+		if talkID == "" && target.State == jobQueued && target.HandedAt == nil && isBlockerWaitDetail(target.Detail) {
 			if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
 				return err
 			}
@@ -3489,7 +3492,7 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 						OR NOT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
 							WHERE l.target_id = j.issue_id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL
 								AND `+holdingBlockerSQL("b.id")+`)
-						OR EXISTS (SELECT 1 FROM projects sp WHERE sp.id = j.project_id AND sp.agents_stack))
+						OR (j.detail <> ? AND EXISTS (SELECT 1 FROM projects sp WHERE sp.id = j.project_id AND sp.agents_stack)))
 					AND NOT EXISTS (SELECT 1 FROM agent_jobs o
 						WHERE o.issue_id = j.issue_id AND o.id <> j.id
 							AND (o.state = 'running' OR (o.state = 'queued' AND o.handed_at IS NOT NULL)
@@ -3512,7 +3515,7 @@ func (s *Service) pollStepWith(ctx context.Context, ra RunnerActor, seq int64, r
 					THEN 0 ELSE 1 END,
 				CASE WHEN j.issue_id IS NULL THEN 0 ELSE `+urgency+` END DESC,
 				COALESCE(i.rank, ''),
-				j.created_at, j.id`, ra.RunnerID, now); err != nil {
+				j.created_at, j.id`, ra.RunnerID, now, waitBlockerDone); err != nil {
 			return out, 0, false, err
 		}
 		for _, jobID := range candidates {
@@ -3769,8 +3772,8 @@ func (s *Service) reconcileJobWith(ctx context.Context, ra RunnerActor, seq int6
 					if inst == "" {
 						inst = callerInst
 					}
-					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, first_started_at = COALESCE(first_started_at, ?), instance = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-						now, now, inst, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, first_started_at = COALESCE(first_started_at, ?), instance = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+						now, now, inst, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
 						waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 						return err
 					}
@@ -4051,6 +4054,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 					return err
 				}
 			}
+			setupProgram := setup.Program
 			if err := applyTeamNodeOverrides(ctx, q, p.ID, *j.AgentID, &setup); err != nil {
 				return err
 			}
@@ -4134,10 +4138,20 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			fallbackReason := chosen.FallbackReason
 			fallbackFrom := chosen.FallbackFrom
 			var choiceReason string
+			repairCause := j.RepairCause
+			repairHead := j.RepairHeadSHA
 			if fallbackReason == "" && !chosen.Switched {
-				chosenChoice, choiceReason, err = applyRepairChoice(ctx, q, runnerObj, setup, j, chosenChoice, now)
+				chosenChoice, choiceReason, repairCause, repairHead, err = applyRepairChoice(ctx, q, runnerObj, setup, setupProgram, j, chosenChoice, now)
 				if err != nil {
 					return err
+				}
+			} else if j.Attempt > 0 {
+				choiceReason = j.ChoiceReason
+				if repairCause == "" && oneOf(j.Reason, "conflict", "ci") {
+					repairCause = j.Reason
+				}
+				if repairHead == "" {
+					repairHead = j.HeadSHA
 				}
 			}
 			var agentActive int64
@@ -4386,11 +4400,11 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 						return err
 					}
 				} else {
-					modelChanged, mErr := repairModelChangedForSession(ctx, q, *j.AgentID, is.ID, j.ID, chosenChoice.Program, chosenChoice.Model, choiceReason)
+					needFreshSession, mErr := repairNeedsFreshSession(ctx, q, *j.AgentID, is.ID, j, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, choiceReason)
 					if mErr != nil {
 						return mErr
 					}
-					if modelChanged {
+					if needFreshSession {
 						if err := q.Exec(ctx, `DELETE FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`, *j.AgentID, is.ID, chosenChoice.Program); err != nil {
 							return err
 						}
@@ -4456,14 +4470,14 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			brainStats.NewSession = newSession
 			brainStats.Outside = outside
 
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, choice_reason = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, instance = ?, handed_at = ?, handed_seq = ?,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, choice_reason = ?, repair_cause = ?, repair_head_sha = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, instance = ?, handed_at = ?, handed_seq = ?,
 				brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
 				brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), wait_cause = '',
-				detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-				attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, choiceReason, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, firstNonEmpty(callerInst, runnerObj.Instance), now, seq,
+				detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+				attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, choiceReason, repairCause, repairHead, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, firstNonEmpty(callerInst, runnerObj.Instance), now, seq,
 				brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
 				brainStats.NewSession, brainStats.Outside, outsideIssue,
-				waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
+				waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
 				waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 				if store.Conflict(err) {
 					// Another job on the same issue or talk won the unique index; roll back the minted key.
@@ -5202,7 +5216,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		if j.State == jobDone || (j.State == jobFailed && oneOf(in.Outcome, "failed", "time")) ||
 			(j.State == jobWaiting && in.Outcome == "waiting") ||
 			(j.State == jobQueued && j.HandedAt == nil && in.Outcome == "signed_out" && (j.WaitCause == waitCauseSignedOut || j.FallbackReason == "signed_out")) ||
-			(j.State == jobQueued && j.HandedAt == nil && in.Outcome == "limit" && (j.WaitCause == waitCauseLimit || j.FallbackReason == "limit")) {
+			(j.State == jobQueued && j.HandedAt == nil && in.Outcome == "limit" && (j.WaitCause == waitCauseLimit || j.FallbackReason == "limit" || j.ChoiceReason == choiceReasonRepair)) {
 			if eligibleUnpushedJob && oneOf(j.State, jobDone, jobFailed) {
 				if err := saveJobUnpushedReport(ctx, q, j.ID, *in.UnpushedCommits, unpushedFiles, unpushedMore); err != nil {
 					return err
@@ -5957,8 +5971,19 @@ func (s *Service) followUpBlockedResume(ctx context.Context, q *store.Q, ended A
 	}
 	nextID := store.NewID()
 	waitDetail, err := jobWaitReasonFor(ctx, q, nextID, *ended.IssueID, "", *ended.AgentID, "resume", false)
-	if err != nil || waitDetail != waitBlocker {
+	if err != nil {
 		return false, err
+	}
+	if waitDetail != waitBlocker {
+		base, ready, _, err := stackBlockerFor(ctx, q, *ended.IssueID)
+		if err != nil || !ready || base == nil {
+			return false, err
+		}
+		hasPR, err := hasIssuePullRequest(ctx, q, ended, base)
+		if err != nil || hasPR {
+			return false, err
+		}
+		waitDetail = waitBlockerDone
 	}
 	nextOutside := ended.OutsideIssue || slices.ContainsFunc(inputs, func(in followUpInput) bool {
 		return in.OutsideJob
@@ -6077,12 +6102,20 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 				}
 			}
 			if owesWork {
-				_, ready, _, err := stackBlockerFor(ctx, q, *ended.IssueID)
+				base, ready, _, err := stackBlockerFor(ctx, q, *ended.IssueID)
 				if err != nil {
 					return false, err
 				}
 				if !ready {
 					reason = "resume"
+				} else if base != nil {
+					hasPR, err := hasIssuePullRequest(ctx, q, ended, base)
+					if err != nil {
+						return false, err
+					}
+					if !hasPR {
+						reason = "resume"
+					}
 				}
 			}
 		}
@@ -6471,7 +6504,7 @@ func (s *Service) queueRunnerJobs(ctx context.Context, q *store.Q, notices []*no
 				if err := s.publishJob(ctx, q, open[0].ID, is.ID, proj.ID, "job.changed", nil); err != nil {
 					return err
 				}
-				if isNoBlockerWaitReason(reason) && open[0].State == jobQueued && open[0].HandedAt == nil && open[0].Detail == waitBlocker {
+				if isNoBlockerWaitReason(reason) && open[0].State == jobQueued && open[0].HandedAt == nil && isBlockerWaitDetail(open[0].Detail) {
 					if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
 						return err
 					}
@@ -7409,8 +7442,12 @@ func (s *Service) moveIssueJobs(ctx context.Context, q *store.Q, a Actor, to Pro
 	return nil
 }
 
+func isBlockerWaitDetail(detail string) bool {
+	return oneOf(detail, waitBlocker, waitBlockerDone)
+}
+
 func isWaitDetailText(detail string) bool {
-	return oneOf(detail, waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner)
+	return oneOf(detail, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner)
 }
 
 func sqlStringLiterals(items []string) string {
@@ -7525,6 +7562,33 @@ func jobSkipsStackBase(ctx context.Context, q *store.Q, jobID, reason string, ig
 	return hasUndeliveredInputKind(ctx, q, jobID, noStackBaseInputKindsSQL)
 }
 
+func hasIssuePullRequest(ctx context.Context, q *store.Q, ended AgentJob, base *stackBase) (bool, error) {
+	if ended.PRNumber != nil && (base == nil || ended.RepoID == nil || *ended.RepoID != base.RepoID || *ended.PRNumber != base.PRNumber) {
+		return true, nil
+	}
+	if ended.IssueID == nil {
+		return false, nil
+	}
+	baseExclude := ""
+	args := []any{*ended.IssueID}
+	if base != nil {
+		baseExclude = ` AND NOT (gc.repo_id = ? AND gc.number = ?)`
+		args = append(args, base.RepoID, base.PRNumber)
+	}
+	args = append(args, *ended.IssueID, *ended.IssueID)
+	if base != nil {
+		args = append(args, base.RepoID, base.PRNumber)
+	}
+	var has bool
+	err := q.Get(ctx, &has, `SELECT EXISTS (SELECT 1 FROM git_change_issues ci JOIN git_changes gc ON gc.id = ci.change_id
+		WHERE ci.issue_id = ? AND ci.moves AND NOT ci.removed AND gc.number IS NOT NULL AND gc.state IN ('open', 'draft', 'merged')`+baseExclude+`)
+		OR EXISTS (SELECT 1 FROM agent_pulls ap JOIN git_changes gc ON gc.repo_id = ap.repo_id AND gc.number = ap.pr_number
+		WHERE ap.issue_id = ? AND gc.state IN ('open', 'draft', 'merged')
+			AND NOT EXISTS (SELECT 1 FROM git_change_issues ci WHERE ci.change_id = gc.id AND ci.issue_id = ? AND ci.removed)`+baseExclude+`)`,
+		args...)
+	return has, err
+}
+
 // jobWaitReasonFor returns why a queued job for issueID must wait, or "" if it may start.
 func jobWaitReasonFor(ctx context.Context, q *store.Q, jobID, issueID, statusID, agentID, reason string, ignoresBlockers bool) (string, error) {
 	skipBlockers, err := jobIgnoresBlockers(ctx, q, jobID, reason, ignoresBlockers)
@@ -7532,12 +7596,28 @@ func jobWaitReasonFor(ctx context.Context, q *store.Q, jobID, issueID, statusID,
 		return "", err
 	}
 	if !skipBlockers {
-		_, ready, waitText, err := stackBlockerFor(ctx, q, issueID)
-		if err != nil {
-			return "", err
+		var waitsDone bool
+		if jobID != "" {
+			if err := q.Get(ctx, &waitsDone, `SELECT EXISTS (SELECT 1 FROM agent_jobs WHERE id = ? AND detail = ?)`, jobID, waitBlockerDone); err != nil {
+				return "", err
+			}
 		}
-		if !ready {
-			return waitText, nil
+		if waitsDone {
+			blockers, err := openBlockersFor(ctx, q, issueID, 1)
+			if err != nil {
+				return "", err
+			}
+			if len(blockers) > 0 {
+				return waitBlockerDone, nil
+			}
+		} else {
+			_, ready, waitText, err := stackBlockerFor(ctx, q, issueID)
+			if err != nil {
+				return "", err
+			}
+			if !ready {
+				return waitText, nil
+			}
 		}
 	}
 	if statusID == "" {

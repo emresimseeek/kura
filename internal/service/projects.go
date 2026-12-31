@@ -26,6 +26,8 @@ type Project struct {
 	AgentApproval   bool   `db:"agent_approval" json:"agent_approval"`
 	// ReleaseAuto lets finished issues join the next planned release.
 	ReleaseAuto bool `db:"release_auto" json:"release_auto"`
+	// PublicReleaseNotes lets visitors read released versions' notes without sign-in.
+	PublicReleaseNotes bool `db:"-" json:"public_release_notes" doc:"Whether released versions' notes can be read without sign-in. Off by default; only a signed-in person who manages the project changes it"`
 	// AgentQuietMinutes is how long an agent may work without a sign of life, 0 for ever.
 	AgentQuietMinutes int64 `db:"agent_quiet_minutes" json:"agent_quiet_minutes"`
 	// AgentTakeBack frees an issue after twice that time.
@@ -224,6 +226,9 @@ func (s *Service) loadProjects(ctx context.Context, q *store.Q, a Actor, f filte
 		return nil, err
 	}
 	if err := fillProjectReleaseSettings(ctx, q, at, ids); err != nil {
+		return nil, err
+	}
+	if err := fillProjectPublicReleaseNotes(ctx, q, at, ids); err != nil {
 		return nil, err
 	}
 	if withCounts {
@@ -477,6 +482,7 @@ type ProjectInput struct {
 	SprintsEnabled       *bool              `json:"sprints_enabled,omitempty"`
 	AgentApproval        *bool              `json:"agent_approval,omitempty"`
 	ReleaseAuto          *bool              `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
+	PublicReleaseNotes   *bool              `json:"public_release_notes,omitempty" doc:"Makes the notes of released versions readable without sign-in. Only a signed-in person who manages the project changes it"`
 	QuietMinutes         *int64             `json:"agent_quiet_minutes,omitempty" enum:"0,30,60,120,240" doc:"How long an agent may work without a sign of life. 0 is off"`
 	TakeBack             *bool              `json:"agent_take_back,omitempty" doc:"Takes an issue back from its agent after twice that time"`
 	AgentsRun            *bool              `json:"agents_run,omitempty" doc:"Lets paired runners execute jobs for this project"`
@@ -574,6 +580,9 @@ func (in ProjectInput) apply(p *Project) (err error) {
 	}
 	if in.ReleaseAuto != nil {
 		p.ReleaseAuto = *in.ReleaseAuto
+	}
+	if in.PublicReleaseNotes != nil {
+		p.PublicReleaseNotes = *in.PublicReleaseNotes
 	}
 	if in.QuietMinutes != nil {
 		if !slices.Contains(agentQuietTimes, *in.QuietMinutes) {
@@ -848,6 +857,14 @@ func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string
 				return err
 			}
 		}
+		if in.PublicReleaseNotes != nil {
+			if err := a.Person(); err != nil {
+				return err
+			}
+			if a.Kind != "human" {
+				return errForbidden
+			}
+		}
 		if in.AgentText != nil {
 			// Agents follow this text, so none of them may write it.
 			if err := a.Person(); err != nil {
@@ -885,6 +902,14 @@ func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string
 		}
 		if p.AgentsRelease != releaseWhoPerson || p.AgentsReleaseMinutes != defaultReleaseWaitMinutes {
 			if err := setProjectReleaseSettings(ctx, q, p.ID, p.AgentsRelease, p.AgentsReleaseMinutes, now); err != nil {
+				return err
+			}
+		}
+		if p.PublicReleaseNotes {
+			if err := setProjectPublicReleaseNotes(ctx, q, p.ID, true, now); err != nil {
+				return err
+			}
+			if err := s.audit(ctx, q, a, "project.public_release_notes", "project", p.ID, map[string]any{"from": false, "to": true}); err != nil {
 				return err
 			}
 		}
@@ -1030,6 +1055,14 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		if err := in.apply(&p); err != nil {
 			return err
 		}
+		if in.PublicReleaseNotes != nil {
+			if err := a.Person(); err != nil {
+				return err
+			}
+			if a.Kind != "human" {
+				return errForbidden
+			}
+		}
 		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil || in.AgentsInternet != nil || in.AgentsNewIssues != nil || in.AgentsMerge != nil || in.AgentsCoauthor != nil || in.AgentsAnswer != nil || in.AgentsSide != nil || in.AgentsPlans != nil || in.AgentsRelease != nil || in.AgentsReleaseMinutes != nil || in.AgentsBrowser != nil || in.BuildMinutes != nil || in.BuildSetup != nil || in.BuildNetList != nil || in.BuildNetHosts != nil {
 			if err := a.Person(); err != nil {
 				return err
@@ -1063,6 +1096,7 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		events.add(e, "sprints_enabled", strconv.FormatBool(before.SprintsEnabled), strconv.FormatBool(p.SprintsEnabled))
 		events.add(e, "agent_approval", strconv.FormatBool(before.AgentApproval), strconv.FormatBool(p.AgentApproval))
 		events.add(e, "release_auto", strconv.FormatBool(before.ReleaseAuto), strconv.FormatBool(p.ReleaseAuto))
+		events.add(e, "public_release_notes", strconv.FormatBool(before.PublicReleaseNotes), strconv.FormatBool(p.PublicReleaseNotes))
 		events.addText(e, "agent_text", before.AgentText, p.AgentText)
 		events.add(e, "agent_quiet_minutes", strconv.FormatInt(before.AgentQuietMinutes, 10), strconv.FormatInt(p.AgentQuietMinutes, 10))
 		events.add(e, "agent_take_back", strconv.FormatBool(before.AgentTakeBack), strconv.FormatBool(p.AgentTakeBack))
@@ -1156,6 +1190,14 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 				if err := s.cancelProjectReleaseTags(ctx, q, p, "setting_off", "Release tagging by the top agent was switched off", s.clock().UnixMilli()); err != nil {
 					return err
 				}
+			}
+		}
+		if p.PublicReleaseNotes != before.PublicReleaseNotes {
+			if err := setProjectPublicReleaseNotes(ctx, q, id, p.PublicReleaseNotes, now); err != nil {
+				return err
+			}
+			if err := s.audit(ctx, q, a, "project.public_release_notes", "project", id, map[string]any{"from": before.PublicReleaseNotes, "to": p.PublicReleaseNotes}); err != nil {
+				return err
 			}
 		}
 		if p.AgentsMonthTokens != before.AgentsMonthTokens && (p.AgentsMonthTokens == 0 || (before.AgentsMonthTokens > 0 && p.AgentsMonthTokens > before.AgentsMonthTokens)) {

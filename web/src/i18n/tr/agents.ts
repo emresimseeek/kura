@@ -96,6 +96,7 @@ export const agents: Translation<typeof english> = {
   "live.finished": "Agent bitirdi.",
 
   "proposal.title": "Önerilen agent: {role}",
+  "proposal.repair": "Conflict/CI için: {choice}",
   "proposal.accept": "Kabul et",
   "proposal.refuse": "Reddet",
   "proposal.acceptTitle": "{role} önerisini kabul et",

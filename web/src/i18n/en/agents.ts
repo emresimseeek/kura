@@ -93,6 +93,7 @@ export const agents = {
   "live.finished": "Agent finished.",
 
   "proposal.title": "Proposed agent: {role}",
+  "proposal.repair": "For conflicts/CI: {choice}",
   "proposal.accept": "Accept",
   "proposal.refuse": "Refuse",
   "proposal.acceptTitle": "Accept {role}",

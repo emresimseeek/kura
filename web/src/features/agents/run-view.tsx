@@ -48,7 +48,6 @@ import {
 import {
   type DisplayEntry,
   foldPrepRows,
-  formatEffortLabel,
   formatToolCall,
   pairSteps,
   parseJsonValue,
@@ -56,6 +55,7 @@ import {
   toolKind,
 } from "./run-steps";
 import {
+  jobChoiceText,
   jobReasonLabel,
   jobStateLabel,
   jobStateTone,
@@ -333,13 +333,7 @@ export function RunView({
     buildsRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
 
-  const modelEffort = [
-    activeJob.program ? programDisplayName(activeJob.program) : "",
-    activeJob.model,
-    activeJob.effort ? formatEffortLabel(activeJob.effort) : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const modelEffort = jobChoiceText(activeJob);
 
   const handleSend = async () => {
     const sent = draft;

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"runtime"
 	"slices"
@@ -564,29 +565,42 @@ func (s *Service) AdminSettings(ctx context.Context, a Actor) (Settings, error) 
 }
 
 type SettingsInput struct {
-	Name                     *string `json:"name,omitempty"`
-	Registration             *string `json:"registration,omitempty" enum:"closed,open"`
-	Google                   *bool   `json:"google,omitempty"`
-	GitHub                   *bool   `json:"github,omitempty"`
-	WorkspaceCreation        *string `json:"workspace_creation,omitempty" enum:"everyone,admins"`
-	RequireEmailVerification *bool   `json:"require_email_verification,omitempty"`
-	OIDC                     *bool   `json:"oidc,omitempty"`
-	OIDCJoin                 *bool   `json:"oidc_join,omitempty"`
-	VersionCheck             *bool   `json:"version_check,omitempty"`
-	JobStepsDays             *int    `json:"job_steps_days,omitempty" minimum:"1" maximum:"3650"`
-	AutoUpdateMode           *string `json:"auto_update_mode,omitempty" enum:"off,minor,major"`
-	AutoUpdateWaitHours      *int    `json:"auto_update_wait_hours,omitempty" minimum:"0" maximum:"720"`
-	AutoUpdateQuietStart     *string `json:"auto_update_quiet_start,omitempty"`
-	AutoUpdateQuietEnd       *string `json:"auto_update_quiet_end,omitempty"`
-	AutoUpdateQuietTZ        *string `json:"auto_update_quiet_tz,omitempty"`
-	AutoUpdatePaused         *bool   `json:"auto_update_paused,omitempty"`
-	ReportsProjectID         *string `json:"reports_project_id,omitempty"`
+	Name                     *string   `json:"name,omitempty"`
+	Registration             *string   `json:"registration,omitempty" enum:"closed,open"`
+	Google                   *bool     `json:"google,omitempty"`
+	GoogleDomains            *[]string `json:"google_domains,omitempty" doc:"Google Workspace domains allowed to join without an invitation"`
+	GitHub                   *bool     `json:"github,omitempty"`
+	WorkspaceCreation        *string   `json:"workspace_creation,omitempty" enum:"everyone,admins"`
+	RequireEmailVerification *bool     `json:"require_email_verification,omitempty"`
+	OIDC                     *bool     `json:"oidc,omitempty"`
+	OIDCJoin                 *bool     `json:"oidc_join,omitempty"`
+	VersionCheck             *bool     `json:"version_check,omitempty"`
+	JobStepsDays             *int      `json:"job_steps_days,omitempty" minimum:"1" maximum:"3650"`
+	AutoUpdateMode           *string   `json:"auto_update_mode,omitempty" enum:"off,minor,major"`
+	AutoUpdateWaitHours      *int      `json:"auto_update_wait_hours,omitempty" minimum:"0" maximum:"720"`
+	AutoUpdateQuietStart     *string   `json:"auto_update_quiet_start,omitempty"`
+	AutoUpdateQuietEnd       *string   `json:"auto_update_quiet_end,omitempty"`
+	AutoUpdateQuietTZ        *string   `json:"auto_update_quiet_tz,omitempty"`
+	AutoUpdatePaused         *bool     `json:"auto_update_paused,omitempty"`
+	ReportsProjectID         *string   `json:"reports_project_id,omitempty"`
 }
 
 func (s *Service) SetSettings(ctx context.Context, a Actor, in SettingsInput) (Settings, error) {
+	var googleDomains []string
+	if in.GoogleDomains != nil {
+		var err error
+		if googleDomains, err = normalizeGoogleDomains(*in.GoogleDomains); err != nil {
+			return Settings{}, err
+		}
+	}
 	var out Settings
 	for range 5 {
 		err := s.adminTx(ctx, a, func(q *store.Q) error {
+			if in.GoogleDomains != nil {
+				if err := q.LockAuthProviders(ctx); err != nil {
+					return err
+				}
+			}
 			values := map[string]any{}
 			if in.Name != nil {
 				name, err := line("Name", *in.Name, 0, 80)
@@ -631,6 +645,12 @@ func (s *Service) SetSettings(ctx context.Context, a Actor, in SettingsInput) (S
 				if p.configured {
 					values[p.key] = *p.value
 				}
+			}
+			if in.GoogleDomains != nil {
+				if len(googleDomains) > 0 && !sso.google.configured {
+					return invalid("Configure Google first before allowing domains")
+				}
+				values[settingAuthGoogleDomains] = toJSON(googleDomains)
 			}
 			if in.RequireEmailVerification != nil {
 				if *in.RequireEmailVerification && s.Cfg.SMTPURL == "" {
@@ -741,7 +761,12 @@ func (s *Service) SetSettings(ctx context.Context, a Actor, in SettingsInput) (S
 				}
 			}
 			if len(values) > 0 {
-				if err := s.audit(ctx, q, a, "settings.updated", "settings", "", values); err != nil {
+				auditValues := maps.Clone(values)
+				if in.GoogleDomains != nil {
+					auditValues["google_domains"] = googleDomains
+					delete(auditValues, settingAuthGoogleDomains)
+				}
+				if err := s.audit(ctx, q, a, "settings.updated", "settings", "", auditValues); err != nil {
 					return err
 				}
 			}

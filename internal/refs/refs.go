@@ -114,6 +114,12 @@ var spanRe = regexp.MustCompile("\x00([0-9]+)\x00")
 // OutsideCode changes a text with fn, which gets it in pieces without code blocks. A code span
 // in them is a sign that fn can move or drop, but not look into. Code stays as it is.
 func OutsideCode(md string, fn func(text string) string) string {
+	return OutsideCodeWithSpans(md, func(text string, _ []string) string { return fn(text) })
+}
+
+// OutsideCodeWithSpans is OutsideCode, also giving fn the literal code spans
+// that correspond to the \x00n\x00 signs in text.
+func OutsideCodeWithSpans(md string, fn func(text string, spans []string) string) string {
 	return eachBlock(md, func(line string) string { return line }, func(text string) string {
 		var out strings.Builder
 		var spans []string
@@ -123,7 +129,7 @@ func OutsideCode(md string, fn func(text string) string) string {
 			spans = append(spans, text[from:to])
 			start = to
 		})
-		return spanRe.ReplaceAllStringFunc(fn(out.String()+text[start:]), func(sign string) string {
+		return spanRe.ReplaceAllStringFunc(fn(out.String()+text[start:], spans), func(sign string) string {
 			if n, err := strconv.Atoi(sign[1 : len(sign)-1]); err == nil && n < len(spans) {
 				return spans[n]
 			}
