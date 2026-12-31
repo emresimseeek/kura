@@ -1742,6 +1742,9 @@ func jiraTurnError(err error) ImportTurnResult {
 	if errors.Is(err, ErrImportStopped) {
 		return ImportTurnResult{Outcome: ImportOutcomeContinue}
 	}
+	if isImportDiskFull(err) {
+		return ImportTurnResult{Outcome: ImportOutcomeStop, StopReason: ImportStopNoSpace, Err: err}
+	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return ImportTurnResult{Outcome: ImportOutcomeContinue, Err: err}
 	}

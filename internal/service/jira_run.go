@@ -27,7 +27,9 @@ const (
 	jiraRunPhaseSchema  = "schema"
 	jiraRunPhaseIssues  = "issues"
 	jiraRunPhaseLinks   = "links"
+	jiraRunPhaseFiles   = "files"
 	jiraRunPhaseOrder   = "order"
+	jiraRunPhaseHistory = "history"
 	jiraRunPhaseReport  = "report"
 
 	jiraRecordProject = "project"
@@ -43,6 +45,9 @@ const (
 	jiraRecordWorklog = "worklog"
 	jiraRecordParent  = "parent"
 	jiraRecordLink    = "link"
+	jiraRecordFile    = "file"
+	jiraRecordHistory = "history"
+	jiraRecordPage    = "page"
 
 	jiraReservedKeyRes     = "kura:reserved:resolution"
 	jiraReservedKeyComp    = "kura:reserved:components"
@@ -105,65 +110,76 @@ type JiraImportReport struct {
 }
 
 type jiraRunCounts struct {
-	JiraIssues         int64 `json:"jira_issues"`
-	IssuesImported     int64 `json:"issues_imported"`
-	ExistingIssues     int64 `json:"existing_issues"`
-	DeletedHere        int64 `json:"deleted_here"`
-	ChangedSince       int64 `json:"changed_since"`
-	RestrictedIssues   int64 `json:"restricted_issues"`
-	TooLargeIssues     int64 `json:"too_large_issues"`
-	MissingIssues      int64 `json:"missing_issues"`
-	RenumberedIssues   int64 `json:"renumbered_issues"`
-	JiraComments       int64 `json:"jira_comments"`
-	CommentsImported   int64 `json:"comments_imported"`
-	InternalComments   int64 `json:"internal_comments"`
-	RestrictedComments int64 `json:"restricted_comments"`
-	JiraWorklogs       int64 `json:"jira_worklogs"`
-	WorklogsImported   int64 `json:"worklogs_imported"`
-	RestrictedWorklogs int64 `json:"restricted_worklogs"`
-	BadWorklogs        int64 `json:"bad_worklogs"`
-	JiraLinks          int64 `json:"jira_links"`
-	LinksCreated       int64 `json:"links_created"`
-	LinksExisting      int64 `json:"links_existing"`
-	CrossLinksWaiting  int64 `json:"cross_links_waiting"`
-	CrossLinksResolved int64 `json:"cross_links_resolved"`
-	IncomingCrossDone  int64 `json:"incoming_cross_done"`
-	PriorCrossLinks    int64 `json:"prior_cross_links,omitempty"`
-	LinksLeftOut       int64 `json:"links_left_out"`
-	EpicAsRelates      int64 `json:"epic_as_relates"`
-	SubtasksPromoted   int64 `json:"subtasks_promoted"`
-	ParentsLeftOut     int64 `json:"parents_left_out"`
-	JiraRemoteLinks    int64 `json:"jira_remote_links"`
-	RemoteLinksCreated int64 `json:"remote_links_created"`
-	DroppedRemoteLinks int64 `json:"dropped_remote_links"`
-	StatusesCreated    int64 `json:"statuses_created"`
-	StatusesExisting   int64 `json:"statuses_existing"`
-	TypesCreated       int64 `json:"types_created"`
-	TypesExisting      int64 `json:"types_existing"`
-	FieldsCreated      int64 `json:"fields_created"`
-	FieldsExisting     int64 `json:"fields_existing"`
-	LabelsCreated      int64 `json:"labels_created"`
-	LabelsReused       int64 `json:"labels_reused"`
-	LabelsTooLong      int64 `json:"labels_too_long"`
-	ReleasesCreated    int64 `json:"releases_created"`
-	ReleasesExisting   int64 `json:"releases_existing"`
-	SprintsCreated     int64 `json:"sprints_created"`
-	SprintsExisting    int64 `json:"sprints_existing"`
-	DemotedSprints     int64 `json:"demoted_sprints"`
-	EarlierSprints     int64 `json:"earlier_sprints"`
-	DroppedResDates    int64 `json:"dropped_res_dates"`
-	FieldOverflows     int64 `json:"field_overflows"`
-	InvalidEstimates   int64 `json:"invalid_estimates"`
-	StartAfterDue      int64 `json:"start_after_due"`
-	TitlesTooLong      int64 `json:"titles_too_long"`
-	TextTruncated      int64 `json:"text_truncated"`
-	TextDepthExceeded  int64 `json:"text_depth_exceeded"`
-	AssigneesAsText    int64 `json:"assignees_as_text"`
-	Watchers           int64 `json:"watchers"`
-	Votes              int64 `json:"votes"`
-	RestrictedFiles    int64 `json:"restricted_files"`
-	UnmatchedResFiles  int64 `json:"unmatched_res_files"`
-	SkippedFiles       int64 `json:"skipped_files"`
+	JiraIssues          int64 `json:"jira_issues"`
+	IssuesImported      int64 `json:"issues_imported"`
+	ExistingIssues      int64 `json:"existing_issues"`
+	DeletedHere         int64 `json:"deleted_here"`
+	ChangedSince        int64 `json:"changed_since"`
+	RestrictedIssues    int64 `json:"restricted_issues"`
+	TooLargeIssues      int64 `json:"too_large_issues"`
+	MissingIssues       int64 `json:"missing_issues"`
+	RenumberedIssues    int64 `json:"renumbered_issues"`
+	JiraComments        int64 `json:"jira_comments"`
+	CommentsImported    int64 `json:"comments_imported"`
+	InternalComments    int64 `json:"internal_comments"`
+	RestrictedComments  int64 `json:"restricted_comments"`
+	JiraWorklogs        int64 `json:"jira_worklogs"`
+	WorklogsImported    int64 `json:"worklogs_imported"`
+	RestrictedWorklogs  int64 `json:"restricted_worklogs"`
+	BadWorklogs         int64 `json:"bad_worklogs"`
+	JiraLinks           int64 `json:"jira_links"`
+	LinksCreated        int64 `json:"links_created"`
+	LinksExisting       int64 `json:"links_existing"`
+	CrossLinksWaiting   int64 `json:"cross_links_waiting"`
+	CrossLinksResolved  int64 `json:"cross_links_resolved"`
+	IncomingCrossDone   int64 `json:"incoming_cross_done"`
+	PriorCrossLinks     int64 `json:"prior_cross_links,omitempty"`
+	LinksLeftOut        int64 `json:"links_left_out"`
+	EpicAsRelates       int64 `json:"epic_as_relates"`
+	SubtasksPromoted    int64 `json:"subtasks_promoted"`
+	ParentsLeftOut      int64 `json:"parents_left_out"`
+	JiraRemoteLinks     int64 `json:"jira_remote_links"`
+	RemoteLinksCreated  int64 `json:"remote_links_created"`
+	DroppedRemoteLinks  int64 `json:"dropped_remote_links"`
+	StatusesCreated     int64 `json:"statuses_created"`
+	StatusesExisting    int64 `json:"statuses_existing"`
+	TypesCreated        int64 `json:"types_created"`
+	TypesExisting       int64 `json:"types_existing"`
+	FieldsCreated       int64 `json:"fields_created"`
+	FieldsExisting      int64 `json:"fields_existing"`
+	LabelsCreated       int64 `json:"labels_created"`
+	LabelsReused        int64 `json:"labels_reused"`
+	LabelsTooLong       int64 `json:"labels_too_long"`
+	ReleasesCreated     int64 `json:"releases_created"`
+	ReleasesExisting    int64 `json:"releases_existing"`
+	SprintsCreated      int64 `json:"sprints_created"`
+	SprintsExisting     int64 `json:"sprints_existing"`
+	DemotedSprints      int64 `json:"demoted_sprints"`
+	EarlierSprints      int64 `json:"earlier_sprints"`
+	DroppedResDates     int64 `json:"dropped_res_dates"`
+	FieldOverflows      int64 `json:"field_overflows"`
+	InvalidEstimates    int64 `json:"invalid_estimates"`
+	StartAfterDue       int64 `json:"start_after_due"`
+	TitlesTooLong       int64 `json:"titles_too_long"`
+	TextTruncated       int64 `json:"text_truncated"`
+	TextDepthExceeded   int64 `json:"text_depth_exceeded"`
+	AssigneesAsText     int64 `json:"assignees_as_text"`
+	Watchers            int64 `json:"watchers"`
+	Votes               int64 `json:"votes"`
+	JiraFiles           int64 `json:"jira_files"`
+	FilesImported       int64 `json:"files_imported"`
+	FilesExisting       int64 `json:"files_existing"`
+	FilesTooLarge       int64 `json:"files_too_large"`
+	FilesMissing        int64 `json:"files_missing"`
+	FilesRefused        int64 `json:"files_refused"`
+	FilesFailed         int64 `json:"files_failed"`
+	RestrictedFiles     int64 `json:"restricted_files"`
+	UnmatchedResFiles   int64 `json:"unmatched_res_files"`
+	SkippedFiles        int64 `json:"skipped_files"`
+	HistoryChanges      int64 `json:"history_changes"`
+	HistoryParts        int64 `json:"history_parts"`
+	HistoryLinesSkipped int64 `json:"history_lines_skipped,omitempty"`
+	HistorySkipped      bool  `json:"history_skipped,omitempty"`
 }
 
 type jiraRunState struct {
@@ -201,10 +217,14 @@ type jiraRunState struct {
 	LimitItemsNoted  bool                         `json:"limit_items_noted,omitempty"`
 	LinksStep        string                       `json:"links_step,omitempty"`
 	LinksCursor      string                       `json:"links_cursor,omitempty"`
+	FilesCursor      string                       `json:"files_cursor,omitempty"`
 	OrderStep        string                       `json:"order_step,omitempty"`
 	OrderCursor      string                       `json:"order_cursor,omitempty"`
 	OrderRankOffset  int                          `json:"order_rank_offset,omitempty"`
 	OrderLastRank    string                       `json:"order_last_rank,omitempty"`
+	HistoryCursor    string                       `json:"history_cursor,omitempty"`
+	HistoryPart      int                          `json:"history_part,omitempty"`
+	HistoryPageID    string                       `json:"history_page_id,omitempty"`
 	TokenRestarts    int                          `json:"token_restarts"`
 	Vouched          bool                         `json:"vouched"`
 	Withheld         bool                         `json:"withheld"`
@@ -713,8 +733,24 @@ func (j *jiraImportSource) runImportTurn(ctx context.Context, client *jira.Clien
 			return ImportTurnResult{Outcome: ImportOutcomeContinue}
 		}
 	}
+	if st.Phase == jiraRunPhaseFiles {
+		if res := j.runImportFilesPhase(ctx, client, turn, &st, stepHook); res.Outcome != ImportOutcomeContinue {
+			return res
+		}
+		if ctx.Err() != nil {
+			return ImportTurnResult{Outcome: ImportOutcomeContinue}
+		}
+	}
 	if st.Phase == jiraRunPhaseOrder {
 		if res := j.runImportOrderPhase(ctx, turn, &st, stepHook); res.Outcome != ImportOutcomeContinue {
+			return res
+		}
+		if ctx.Err() != nil {
+			return ImportTurnResult{Outcome: ImportOutcomeContinue}
+		}
+	}
+	if st.Phase == jiraRunPhaseHistory {
+		if res := j.runImportHistoryPhase(ctx, client, turn, &st, stored, stepHook); res.Outcome != ImportOutcomeContinue {
 			return res
 		}
 		if ctx.Err() != nil {
@@ -764,7 +800,6 @@ func (j *jiraImportSource) runImportProjectPhase(ctx context.Context, client *ji
 	if stored.DryRun != nil {
 		st.Counts.Watchers = stored.DryRun.Counts.Watchers
 		st.Counts.Votes = stored.DryRun.Counts.Votes
-		st.Counts.RestrictedFiles = stored.DryRun.Counts.RestrictedFiles
 	}
 
 	err = turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
@@ -793,9 +828,6 @@ func (j *jiraImportSource) runImportProjectPhase(ctx context.Context, client *ji
 		}
 
 		// New private project.
-		if stored.DryRun != nil {
-			st.Counts.SkippedFiles = stored.DryRun.Counts.Files
-		}
 		targetKey := strings.ToUpper(strings.TrimSpace(firstNonEmpty(stored.Mapping.TargetKey, turn.Import.TargetKey)))
 		if !jira.ValidProjectKey(targetKey) {
 			return invalid("The key must be 2 to 10 letters and digits and start with a letter")
@@ -2135,10 +2167,12 @@ func (j *jiraImportSource) importOneIssue(
 			}
 		}
 
+		var visFileRefs, resFileRefs []jira.TextFileRef
 		var descParts []string
 		descTruncated := false
 		if raw, ok := iss.Fields["description"]; ok {
 			res := jira.ExtractRawText(j.kind, raw)
+			visFileRefs = append(visFileRefs, res.Files...)
 			if res.Truncated {
 				descTruncated = true
 			}
@@ -2151,6 +2185,7 @@ func (j *jiraImportSource) importOneIssue(
 		}
 		if raw, ok := iss.Fields["environment"]; ok {
 			res := jira.ExtractRawText(j.kind, raw)
+			visFileRefs = append(visFileRefs, res.Files...)
 			if res.Truncated {
 				descTruncated = true
 			}
@@ -2187,6 +2222,7 @@ func (j *jiraImportSource) importOneIssue(
 			if empty {
 				continue
 			}
+			visFileRefs = append(visFileRefs, textRes.Files...)
 			if textRes.Truncated {
 				descTruncated = true
 			}
@@ -2593,8 +2629,14 @@ func (j *jiraImportSource) importOneIssue(
 		for idx, cm := range comments {
 			if cm.Visibility != nil {
 				st.Counts.RestrictedComments++
+				if len(cm.Body) > 0 {
+					res := jira.ExtractRawText(j.kind, cm.Body)
+					resFileRefs = append(resFileRefs, res.Files...)
+				}
 				continue
 			}
+			res := jira.ExtractRawText(j.kind, cm.Body)
+			visFileRefs = append(visFileRefs, res.Files...)
 			st.Counts.JiraComments++
 			cmExtID := firstNonEmpty(cm.ID, issueExtID+":c:"+strconv.Itoa(idx))
 			if _, exists, err := ts.LookupRecord(ctx, projectID, jiraRecordComment, cmExtID); err != nil {
@@ -2602,7 +2644,6 @@ func (j *jiraImportSource) importOneIssue(
 			} else if exists {
 				continue
 			}
-			res := jira.ExtractRawText(j.kind, cm.Body)
 			cmBody := res.Markdown
 			if cm.JSDPublic != nil && !*cm.JSDPublic {
 				cmBody = jiraInternalCommentPrefix + cmBody
@@ -2645,7 +2686,16 @@ func (j *jiraImportSource) importOneIssue(
 		for idx, wl := range worklogs {
 			if wl.Visibility != nil {
 				st.Counts.RestrictedWorklogs++
+				if len(wl.Comment) > 0 {
+					res := jira.ExtractRawText(j.kind, wl.Comment)
+					resFileRefs = append(resFileRefs, res.Files...)
+				}
 				continue
+			}
+			var wlRes jira.TextResult
+			if len(wl.Comment) > 0 {
+				wlRes = jira.ExtractRawText(j.kind, wl.Comment)
+				visFileRefs = append(visFileRefs, wlRes.Files...)
 			}
 			st.Counts.JiraWorklogs++
 			if wl.TimeSpentSeconds <= 0 || wl.TimeSpentSeconds > jira.MaxWorklogSeconds {
@@ -2663,7 +2713,7 @@ func (j *jiraImportSource) importOneIssue(
 			}
 			wlNote := ""
 			if len(wl.Comment) > 0 {
-				wlNote = jira.ExtractRawText(j.kind, wl.Comment).Markdown
+				wlNote = wlRes.Markdown
 				if len(wlNote) > jiraMaxTimeNoteBytes {
 					wlNote = truncateUTF8String(wlNote, jiraMaxTimeNoteBytes)
 				}
@@ -2755,6 +2805,61 @@ func (j *jiraImportSource) importOneIssue(
 			}
 		}
 
+		// Attachments (leave out any file used only by a restricted comment/worklog;
+		// queue kept attachments for streamed download in jiraRunPhaseFiles).
+		var atts []jira.Attachment
+		decodeField(iss.Fields, "attachment", &atts)
+		keptAtts, droppedAtts, unmatchedDropped := jira.FindRestrictedOnlyAttachments(atts, visFileRefs, resFileRefs)
+		st.Counts.RestrictedFiles += int64(len(droppedAtts))
+		st.Counts.UnmatchedResFiles += int64(unmatchedDropped)
+		if unmatchedDropped > 0 {
+			detail := "Left out " + strconv.Itoa(unmatchedDropped) + " file(s) not proven visible because a restricted text referenced an unmatched or colliding-name attachment"
+			if _, err := ts.AddNote(ctx, "restricted_file_unmatched", iss.Key, detail, map[string]any{"count": unmatchedDropped}); err != nil {
+				return err
+			}
+		}
+		if len(keptAtts) > 0 {
+			attNameCount := make(map[string]int, len(atts))
+			for _, att := range atts {
+				if lower := strings.ToLower(strings.TrimSpace(att.Filename)); lower != "" {
+					attNameCount[lower]++
+				}
+			}
+			for idx, att := range keptAtts {
+				attID := strings.TrimSpace(string(att.ID))
+				attExtID := firstNonEmpty(attID, issueExtID+":a:"+strconv.Itoa(idx))
+				akPtr, anPtr := jiraCreditUser(att.Author)
+				contentURL := ""
+				if j.kind == jira.KindServer {
+					contentURL = att.Content
+				}
+				lowerName := strings.ToLower(strings.TrimSpace(att.Filename))
+				inserted, err := ts.PutRecord(ctx, ImportRecordInput{
+					ProjectID: projectID, Kind: jiraRecordFile, ExternalID: attExtID, State: ImportRecordWaiting,
+					Data: jiraFileRecordData{
+						IssueID:      issueID,
+						IssueKey:     iss.Key,
+						AttachmentID: attID,
+						Filename:     att.Filename,
+						Size:         att.Size,
+						MimeType:     att.MimeType,
+						Content:      contentURL,
+						Created:      att.Created,
+						AuthorKey:    deref(akPtr),
+						AuthorName:   deref(anPtr),
+						NameUnique:   lowerName != "" && attNameCount[lowerName] == 1,
+						RunID:        turn.Import.ID,
+					},
+				})
+				if err != nil {
+					return err
+				}
+				if inserted {
+					st.Counts.JiraFiles++
+				}
+			}
+		}
+
 		// Search index + quiet issue.created event (no notification, webhook, automation, or agent).
 		if err := indexIssue(ctx, q, proj, Issue{ID: issueID, Title: title, Description: description}); err != nil {
 			return err
@@ -2802,7 +2907,7 @@ func (j *jiraImportSource) importOneIssue(
 		st.SeenInPage[issueExtID] = true
 
 		st.Counts.IssuesImported++
-		totalItems := st.Counts.CommentsImported + st.Counts.WorklogsImported + st.Counts.JiraLinks + st.Counts.RemoteLinksCreated
+		totalItems := st.Counts.CommentsImported + st.Counts.WorklogsImported + st.Counts.JiraLinks + st.Counts.RemoteLinksCreated + st.Counts.JiraFiles
 		if totalItems > maxItems {
 			st.LimitItemsHit = true
 			if !st.LimitItemsNoted {
@@ -3788,7 +3893,7 @@ func (j *jiraImportSource) runImportLinksPhase(ctx context.Context, turn *Import
 					}
 				}
 				if len(waitingOther) < batchSize {
-					st.Phase = jiraRunPhaseOrder
+					st.Phase = jiraRunPhaseFiles
 					st.LinksStep = ""
 					st.LinksCursor = ""
 				}
@@ -4085,7 +4190,7 @@ func (j *jiraImportSource) runImportOrderPhase(ctx context.Context, turn *Import
 				if err := markProject(ctx, q, projectID); err != nil {
 					return err
 				}
-				st.Phase = jiraRunPhaseReport
+				st.Phase = jiraRunPhaseHistory
 				st.OrderStep = ""
 				st.OrderCursor = ""
 			}
@@ -4107,6 +4212,9 @@ func (j *jiraImportSource) runImportReportPhase(ctx context.Context, turn *Impor
 		if err != nil {
 			return err
 		}
+		if _, err := updateMovedFromJiraPage(ctx, q, ts, turn, st, rep, stored.Mapping.IncludeHistory, turn.Clock().UnixMilli()); err != nil {
+			return err
+		}
 		rep.State = ImportStateDone
 		stored.Report = &rep
 		if err := ts.SetMapping(stored); err != nil {
@@ -4115,7 +4223,7 @@ func (j *jiraImportSource) runImportReportPhase(ctx context.Context, turn *Impor
 		if err := ts.SetPlace(map[string]any{}); err != nil {
 			return err
 		}
-		ts.SetCounts(map[string]ImportCount{"issues": {Done: st.Counts.JiraIssues, Total: max(st.ApproxTotal, st.Counts.JiraIssues)}})
+		ts.SetCounts(jiraFileProgressCounts(st))
 		ts.MarkProgress()
 		return nil
 	})
@@ -4161,6 +4269,14 @@ func buildJiraImportReport(ctx context.Context, q *store.Q, imp Import, st *jira
 	worklogTotal := c.JiraWorklogs + c.RestrictedWorklogs
 	worklogSkipped := c.RestrictedWorklogs + c.BadWorklogs
 	linksTotal := c.JiraLinks + c.PriorCrossLinks
+	fileTotal := c.JiraFiles + c.RestrictedFiles
+	fileSkipped := c.RestrictedFiles + c.FilesTooLarge + c.FilesMissing + c.FilesRefused + c.FilesFailed
+	historyDetail := ""
+	if c.HistorySkipped {
+		historyDetail = "Change history was switched off"
+	} else if c.HistoryParts > 0 {
+		historyDetail = fmt.Sprintf("Saved in %d compressed part(s) on the wiki page %q", c.HistoryParts, jiraMovedFromJiraTitle)
+	}
 
 	rows := []JiraReportRow{
 		{
@@ -4187,6 +4303,18 @@ func buildJiraImportReport(ctx context.Context, q *store.Q, imp Import, st *jira
 			Kind: "remote_links", JiraCount: c.JiraRemoteLinks, ImportedCount: c.RemoteLinksCreated,
 			SkippedCount: c.DroppedRemoteLinks,
 			Difference:   c.JiraRemoteLinks - c.RemoteLinksCreated,
+		},
+		{
+			Kind: "files", JiraCount: fileTotal, ImportedCount: c.FilesImported,
+			ExistingCount: c.FilesExisting, SkippedCount: fileSkipped,
+			Difference: fileTotal - c.FilesImported - c.FilesExisting,
+		},
+		{
+			Kind: "history", JiraCount: c.HistoryChanges,
+			ImportedCount: c.HistoryChanges - c.HistoryLinesSkipped,
+			SkippedCount:  c.HistoryLinesSkipped,
+			Difference:    c.HistoryLinesSkipped,
+			Detail:        historyDetail,
 		},
 		{
 			Kind: "statuses", JiraCount: c.StatusesCreated + c.StatusesExisting,
@@ -4263,10 +4391,13 @@ func buildJiraImportReport(ctx context.Context, q *store.Q, imp Import, st *jira
 	if !st.HasAnyRank {
 		addDiff("no_rank_field", 1, "No Jira rank values were found; backlog order follows issue number")
 	}
-	if c.SkippedFiles > 0 {
-		addDiff("files_pending", c.SkippedFiles, "Attachment downloads are not included in this import step")
-	}
 	addDiff("restricted_files", c.RestrictedFiles, "Files used only by restricted comments or work logs were left out")
+	addDiff("unmatched_restricted_files", c.UnmatchedResFiles, "Files not proven visible on issues with unmatched or colliding-name restricted media references were left out")
+	addDiff("file_too_large", c.FilesTooLarge, "Files exceeding KURA_MAX_UPLOAD_MB were left out; names and sizes are in import notes")
+	addDiff("file_missing", c.FilesMissing, "Files no longer available in Jira were left out; names and sizes are in import notes")
+	addDiff("file_refused", c.FilesRefused, "Files with disallowed addresses, redirects, or refused downloads were left out; names and sizes are in import notes")
+	addDiff("file_failed", c.FilesFailed, "Files that failed to download after retries were left out; names and sizes are in import notes")
+	addDiff("history_line_too_large", c.HistoryLinesSkipped, "History entries exceeding the upload limit were left out")
 
 	var priorityMerges []jira.PriorityMerge
 	if dryRun != nil && len(dryRun.PriorityMerges) > 0 {

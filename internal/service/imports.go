@@ -36,6 +36,7 @@ const (
 	ImportStopUser              = "user"
 	ImportStopNoProgress        = "no_progress"
 	ImportStopAuthFailed        = "auth_failed"
+	ImportStopNoSpace           = "no_space"
 	ImportStopNoAccess          = "no_access"
 	ImportStopAccessLost        = "access_lost"
 	ImportStopTokenMissing      = "token_missing"
