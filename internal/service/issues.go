@@ -3144,7 +3144,7 @@ func (s *Service) setAgentState(ctx context.Context, q *store.Q, a Actor, is *Is
 				return err
 			}
 		}
-		jobState, detail := jobCanceled, "Agent no longer holds this issue"
+		jobState, detail := jobCanceled, jobCanceledNoHolderDetail
 		if state == agentStopped {
 			jobState, detail = jobStopped, "Stopped"
 		} else if state == agentNeedsApproval {

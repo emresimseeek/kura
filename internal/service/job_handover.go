@@ -7,26 +7,41 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
 
 const (
 	jobCanceledReassignedDetail = "Given to somebody else"
+	jobCanceledNoHolderDetail   = "Agent no longer holds this issue"
 	inputKindMessageUndelivered = "message_undelivered"
+	undeliveredNoticeTimeout    = 30 * time.Second
+	maxUndeliveredSweepBatch    = 200
 )
 
 var errRetryUndelivered = errors.New("retry undelivered agent message notice")
 
 type undeliveredAgentMsg struct {
-	InputID     string
-	IssueID     string
-	OldAgentID  string
-	NewAgentID  string
-	SenderID    string
-	FromIssueID string
-	FromIssue   string
-	Reason      string
+	InputID     string  `db:"input_id"`
+	IssueID     string  `db:"issue_id"`
+	OldAgentID  *string `db:"old_agent_id"`
+	NewAgentID  *string `db:"new_agent_id"`
+	SenderID    string  `db:"sender_id"`
+	FromIssueID string  `db:"from_issue_id"`
+	FromIssue   string  `db:"from_issue"`
+	Reason      string  `db:"reason"`
+}
+
+func mergeUniqueIDs(a, b []string) []string {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(a)+len(b))
+	out = append(out, a...)
+	out = append(out, b...)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // movableHandoverInputKinds lists unread agent_job_inputs kinds transferred to the
@@ -177,19 +192,34 @@ func (s *Service) cancelReassignedJobs(ctx context.Context, q *store.Q, a Actor,
 
 // stopReassignedIssueJobs stops open jobs of an issue for setAgentState. When the
 // issue is not resolved, review/merge jobs and talks stay alive; talk waiters on stopped
-// jobs receive no-answer notices after commit.
+// jobs receive no-answer notices after commit, and unsent unread agent_message inputs on
+// jobs canceled with jobCanceledNoHolderDetail are claimed for sender notice.
 func (s *Service) stopReassignedIssueJobs(ctx context.Context, q *store.Q, a Actor, is *Issue, jobState, detail string) error {
-	if is.ResolvedAt != nil {
+	return s.stopIssueJobsWithNotice(ctx, q, a, is, "", jobState, detail)
+}
+
+func (s *Service) stopIssueJobsWithNotice(ctx context.Context, q *store.Q, a Actor, is *Issue, onlyAgentID, jobState, detail string) error {
+	if onlyAgentID == "" && is.ResolvedAt != nil {
 		return s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobState, detail)
 	}
 	skip := func(j AgentJob) bool {
 		return jobState != jobStopped && isOwnActiveJob(a, j)
 	}
+	where := `j.issue_id = ? AND j.talk_id IS NULL AND j.reason NOT IN (?, ?)`
+	args := []any{is.ID, jobReasonReview, jobReasonMerge}
+	if onlyAgentID != "" {
+		main, err := mainAgent(ctx, q, onlyAgentID)
+		if err != nil {
+			return err
+		}
+		where += ` AND j.agent_id = ?`
+		args = append(args, main)
+	}
 	var jobs []AgentJob
-	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.state IN ('queued', 'running', 'waiting') AND j.issue_id = ? AND j.talk_id IS NULL AND j.reason NOT IN (?, ?) ORDER BY j.id`, is.ID, jobReasonReview, jobReasonMerge); err != nil {
+	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.state IN ('queued', 'running', 'waiting') AND `+where+` ORDER BY j.id`, args...); err != nil {
 		return err
 	}
-	var stopIDs []string
+	var stopIDs, activeIDs, inactiveIDs []string
 	for _, j := range jobs {
 		if j.State == jobWaiting && jobState == jobWaiting {
 			continue
@@ -198,6 +228,11 @@ func (s *Service) stopReassignedIssueJobs(ctx context.Context, q *store.Q, a Act
 			continue
 		}
 		stopIDs = append(stopIDs, j.ID)
+		if j.State == jobRunning || (j.State == jobQueued && j.HandedAt != nil) {
+			activeIDs = append(activeIDs, j.ID)
+		} else {
+			inactiveIDs = append(inactiveIDs, j.ID)
+		}
 	}
 	if len(stopIDs) == 0 {
 		return nil
@@ -206,70 +241,87 @@ func (s *Service) stopReassignedIssueJobs(ctx context.Context, q *store.Q, a Act
 	if err != nil {
 		return err
 	}
-	if err := s.stopJobsWhereSkip(ctx, q, a, jobState, detail, skip, `j.issue_id = ? AND j.talk_id IS NULL AND j.reason NOT IN (?, ?)`, is.ID, jobReasonReview, jobReasonMerge); err != nil {
+	if err := s.stopJobsWhereSkip(ctx, q, a, jobState, detail, skip, where, args...); err != nil {
 		return err
+	}
+	if is.ResolvedAt == nil && jobState == jobCanceled && detail == jobCanceledNoHolderDetail {
+		inactiveNotices, err := s.claimUndeliveredAgentMessages(ctx, q, *is, inactiveIDs, false)
+		if err != nil {
+			return err
+		}
+		activeNotices, err := s.claimUndeliveredAgentMessages(ctx, q, *is, activeIDs, true)
+		if err != nil {
+			return err
+		}
+		s.deliverUndeliveredAgentMessagesAfterCommit(ctx, q, append(inactiveNotices, activeNotices...))
 	}
 	s.deliverClosedTalkWaitersAfterCommit(ctx, q, waiterIDs)
 	return nil
 }
 
 // handoverAndAssign cancels waiting jobs of prevAssignee, runs assignAgent, moves unread
-// messages to the new agent's open non-review/non-merge job, posts unread messages from
-// people and pull-request comments onto the issue when handing over to a person or nobody,
-// and notifies the sender when an unread agent_message cannot be delivered to any job.
+// messages (including those held on earlier assignees' ended jobs) to the new agent's
+// open non-review/non-merge job, posts unread messages from people and pull-request
+// comments onto the issue when handing over to a person or nobody, and notifies the
+// sender when an unread agent_message cannot be delivered to any job.
 func (s *Service) handoverAndAssign(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, prevAssignee *string) error {
-	if is.AssigneeID == nil || is.ResolvedAt != nil {
+	handoverToNonAgent := func() error {
 		if is.ResolvedAt == nil {
 			canceledIDs, err := s.cancelReassignedJobs(ctx, q, a, is, prevAssignee)
 			if err != nil {
 				return err
 			}
-			if len(canceledIDs) > 0 {
-				if err := s.postUnreceivedInputsToIssue(ctx, q, p, *is, canceledIDs); err != nil {
+			earlierIDs, err := earlierHandoverJobIDs(ctx, q, is.ID, nil, "")
+			if err != nil {
+				return err
+			}
+			fromIDs := mergeUniqueIDs(canceledIDs, earlierIDs)
+			if len(fromIDs) > 0 {
+				if err := s.postUnreceivedInputsToIssue(ctx, q, p, *is, fromIDs); err != nil {
 					return err
 				}
-				notices, err := s.claimUndeliveredAgentMessages(ctx, q, p, *is, canceledIDs)
+				notices, err := s.claimUndeliveredAgentMessages(ctx, q, *is, fromIDs, false)
 				if err != nil {
 					return err
 				}
 				s.deliverUndeliveredAgentMessagesAfterCommit(ctx, q, notices)
 			}
 		}
-		return s.assignAgent(ctx, q, a, p, is)
+		hadState := deref(is.AgentState) != ""
+		if err := s.assignAgent(ctx, q, a, p, is); err != nil {
+			return err
+		}
+		if is.ResolvedAt == nil && !hadState && prevAssignee != nil && *prevAssignee != "" {
+			return s.stopIssueJobsWithNotice(ctx, q, a, is, *prevAssignee, jobCanceled, jobCanceledNoHolderDetail)
+		}
+		return nil
+	}
+	if is.AssigneeID == nil || is.ResolvedAt != nil {
+		return handoverToNonAgent()
 	}
 	var kind string
 	if err := q.Get(ctx, &kind, `SELECT kind FROM users WHERE id = ?`, *is.AssigneeID); err != nil {
 		return err
 	}
 	if kind != "agent" {
-		canceledIDs, err := s.cancelReassignedJobs(ctx, q, a, is, prevAssignee)
-		if err != nil {
-			return err
-		}
-		if len(canceledIDs) > 0 {
-			if err := s.postUnreceivedInputsToIssue(ctx, q, p, *is, canceledIDs); err != nil {
-				return err
-			}
-			notices, err := s.claimUndeliveredAgentMessages(ctx, q, p, *is, canceledIDs)
-			if err != nil {
-				return err
-			}
-			s.deliverUndeliveredAgentMessagesAfterCommit(ctx, q, notices)
-		}
-		return s.assignAgent(ctx, q, a, p, is)
+		return handoverToNonAgent()
 	}
 	canceledIDs, err := s.cancelReassignedJobs(ctx, q, a, is, prevAssignee)
 	if err != nil {
 		return err
 	}
+	earlierIDs, err := earlierHandoverJobIDs(ctx, q, is.ID, is.AssigneeID, "")
+	if err != nil {
+		return err
+	}
+	fromIDs := mergeUniqueIDs(canceledIDs, earlierIDs)
 	if err := s.assignAgent(ctx, q, a, p, is); err != nil {
 		return err
 	}
-	if len(canceledIDs) == 0 || oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
+	if len(fromIDs) == 0 || oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
 		return nil
 	}
 	issueCopy := *is
-	fromIDs := slices.Clone(canceledIDs)
 	return q.BeforeCommit(func() error {
 		moved, err := s.moveReassignedInputs(ctx, q, p, &issueCopy, fromIDs)
 		if err != nil || moved {
@@ -285,13 +337,82 @@ func (s *Service) handoverAndAssign(ctx context.Context, q *store.Q, a Actor, p 
 		if curIssue.ResolvedAt != nil || oneOf(deref(curIssue.AgentState), agentNeedsApproval, agentStopped) {
 			return nil
 		}
-		notices, err := s.claimUndeliveredAgentMessages(ctx, q, p, curIssue, fromIDs)
+		notices, err := s.claimUndeliveredAgentMessages(ctx, q, curIssue, fromIDs, false)
 		if err != nil {
 			return err
 		}
 		s.deliverUndeliveredAgentMessagesAfterCommit(ctx, q, notices)
 		return nil
 	})
+}
+
+// handleEarlierHandoverAfterStart runs in BeforeCommit after ApproveAgent or ResendAgent
+// so unread inputs left on earlier assignees' ended jobs either move to the newly queued
+// job or notify the sender if no job started (for example with wakes.assigned off).
+func (s *Service) handleEarlierHandoverAfterStart(ctx context.Context, q *store.Q, p Project, is Issue) error {
+	return q.BeforeCommit(func() error {
+		curIssue, err := loadIssue(ctx, q, is.ID)
+		if store.NotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if curIssue.ResolvedAt != nil || curIssue.AssigneeID == nil || oneOf(deref(curIssue.AgentState), agentNeedsApproval, agentStopped) {
+			return nil
+		}
+		fromIDs, err := earlierHandoverJobIDs(ctx, q, curIssue.ID, curIssue.AssigneeID, "")
+		if err != nil || len(fromIDs) == 0 {
+			return err
+		}
+		moved, err := s.moveReassignedInputs(ctx, q, p, &curIssue, fromIDs)
+		if err != nil || moved {
+			return err
+		}
+		notices, err := s.claimUndeliveredAgentMessages(ctx, q, curIssue, fromIDs, false)
+		if err != nil {
+			return err
+		}
+		s.deliverUndeliveredAgentMessagesAfterCommit(ctx, q, notices)
+		return nil
+	})
+}
+
+// deliverIfLostByHandover handles unread inputs on an ended or canceled non-review/non-merge
+// job whose agent is no longer the issue's assignee (without depending on jobAccessOK).
+func (s *Service) deliverIfLostByHandover(ctx context.Context, q *store.Q, ended AgentJob, allowNoHolder bool) (bool, error) {
+	if ended.AgentID == nil || ended.IssueID == nil || ended.TalkID != nil || oneOf(ended.Reason, jobReasonReview, jobReasonMerge) {
+		return false, nil
+	}
+	is, err := loadIssue(ctx, q, *ended.IssueID)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	if err != nil || is.DeletedAt != nil || is.ResolvedAt != nil {
+		return false, err
+	}
+	isCurrentAssignee := false
+	if is.AssigneeID != nil {
+		if isCurrentAssignee, err = sameAgent(ctx, q, *is.AssigneeID, *ended.AgentID); err != nil {
+			return false, err
+		}
+	}
+	if isCurrentAssignee {
+		return false, nil
+	}
+	if !allowNoHolder {
+		lost, err := lostIssueByHandover(ctx, q, is.ID, *ended.AgentID, ended.ID)
+		if err != nil || !lost {
+			return false, err
+		}
+	}
+	var p Project
+	if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, is.ProjectID); store.NotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return true, s.deliverUnreceivedInputsAfterHandover(ctx, q, p, is, []string{ended.ID})
 }
 
 func (s *Service) deliverUnreceivedInputsAfterHandover(ctx context.Context, q *store.Q, p Project, is Issue, fromJobIDs []string) error {
@@ -308,7 +429,7 @@ func (s *Service) deliverUnreceivedInputsAfterHandover(ctx context.Context, q *s
 			if err != nil || moved || oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
 				return err
 			}
-			notices, err := s.claimUndeliveredAgentMessages(ctx, q, p, is, fromJobIDs)
+			notices, err := s.claimUndeliveredAgentMessages(ctx, q, is, fromJobIDs, false)
 			if err != nil {
 				return err
 			}
@@ -319,7 +440,7 @@ func (s *Service) deliverUnreceivedInputsAfterHandover(ctx context.Context, q *s
 	if err := s.postUnreceivedInputsToIssue(ctx, q, p, is, fromJobIDs); err != nil {
 		return err
 	}
-	notices, err := s.claimUndeliveredAgentMessages(ctx, q, p, is, fromJobIDs)
+	notices, err := s.claimUndeliveredAgentMessages(ctx, q, is, fromJobIDs, false)
 	if err != nil {
 		return err
 	}
@@ -359,14 +480,19 @@ func (s *Service) resolveUndeliveredReason(ctx context.Context, q *store.Q, is I
 
 // claimUndeliveredAgentMessages atomically marks unread agent_message inputs on fromJobIDs
 // as handled so they are neither delivered later to another job nor reported twice, and
-// returns notices for non-talk senders whose message could not be moved.
-func (s *Service) claimUndeliveredAgentMessages(ctx context.Context, q *store.Q, p Project, is Issue, fromJobIDs []string) ([]undeliveredAgentMsg, error) {
+// persists owed notices in undelivered_agent_message_notices within the same transaction.
+// When skipSent is true, inputs already returned to a runner (sent_at IS NOT NULL) are left
+// for its acknowledgement or /end report.
+func (s *Service) claimUndeliveredAgentMessages(ctx context.Context, q *store.Q, is Issue, fromJobIDs []string, skipSent bool) ([]string, error) {
 	if len(fromJobIDs) == 0 {
 		return nil, nil
 	}
 	var f filter
 	f.in("i.job_id", fromJobIDs)
 	f.add("i.delivered_at IS NULL")
+	if skipSent {
+		f.add("i.sent_at IS NULL")
+	}
 	f.add("i.kind = 'agent_message'")
 	var rows []struct {
 		ID         string  `db:"id"`
@@ -384,7 +510,7 @@ func (s *Service) claimUndeliveredAgentMessages(ctx context.Context, q *store.Q,
 		return nil, err
 	}
 	now := s.clock().UnixMilli()
-	var notices []undeliveredAgentMsg
+	var inputIDs []string
 	for _, r := range rows {
 		n, err := q.ExecN(ctx, `UPDATE agent_job_inputs SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL`, now, r.ID)
 		if err != nil {
@@ -404,38 +530,49 @@ func (s *Service) claimUndeliveredAgentMessages(ctx context.Context, q *store.Q,
 		if hasTalkWaiter || r.AuthorID == nil || *r.AuthorID == "" {
 			continue
 		}
-		notices = append(notices, undeliveredAgentMsg{
-			InputID:     r.ID,
-			IssueID:     is.ID,
-			OldAgentID:  r.OldAgentID,
-			NewAgentID:  newAgentID,
-			SenderID:    *r.AuthorID,
-			FromIssueID: meta.FromIssueID,
-			FromIssue:   meta.FromIssue,
-			Reason:      reason,
-		})
+		if err := q.Exec(ctx, `INSERT INTO undelivered_agent_message_notices (input_id, issue_id, old_agent_id, new_agent_id, sender_id, from_issue_id, from_issue, reason, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (input_id) DO NOTHING`,
+			r.ID, is.ID, optional(r.OldAgentID), optional(newAgentID), *r.AuthorID, meta.FromIssueID, meta.FromIssue, reason, now); err != nil {
+			return nil, err
+		}
+		inputIDs = append(inputIDs, r.ID)
 	}
-	return notices, nil
+	return inputIDs, nil
 }
 
-func (s *Service) deliverUndeliveredAgentMessagesAfterCommit(ctx context.Context, q *store.Q, notices []undeliveredAgentMsg) {
-	if len(notices) == 0 {
+func (s *Service) deliverUndeliveredAgentMessagesAfterCommit(ctx context.Context, q *store.Q, inputIDs []string) {
+	if len(inputIDs) == 0 {
 		return
 	}
-	items := slices.Clone(notices)
+	ids := slices.Clone(inputIDs)
+	baseCtx := context.WithoutCancel(ctx)
 	q.AfterCommit(func() {
-		if err := s.deliverUndeliveredAgentMessages(ctx, items); err != nil {
+		dCtx, cancel := context.WithTimeout(baseCtx, undeliveredNoticeTimeout)
+		defer cancel()
+		if err := s.deliverUndeliveredAgentMessages(dCtx, ids); err != nil {
 			s.Log.Warn("failed to deliver undelivered agent message notice", "err", err)
 		}
 	})
 }
 
-func (s *Service) deliverUndeliveredAgentMessages(ctx context.Context, notices []undeliveredAgentMsg) error {
+// SweepUndeliveredAgentMessages delivers any owed undelivered agent_message notices left
+// unsent after a disconnect, crash, or transient database error, each exactly once.
+func (s *Service) SweepUndeliveredAgentMessages(ctx context.Context, now time.Time) error {
+	_ = now
+	var ids []string
+	if err := s.DB.Q().Select(ctx, &ids, `SELECT input_id FROM undelivered_agent_message_notices
+		WHERE delivered_at IS NULL ORDER BY created_at, input_id LIMIT ?`, maxUndeliveredSweepBatch); err != nil || len(ids) == 0 {
+		return err
+	}
+	return s.deliverUndeliveredAgentMessages(ctx, ids)
+}
+
+func (s *Service) deliverUndeliveredAgentMessages(ctx context.Context, inputIDs []string) error {
 	var firstErr error
-	for _, n := range notices {
-		err := s.deliverOneUndeliveredAgentMessage(ctx, n)
+	for _, id := range inputIDs {
+		err := s.deliverOneUndeliveredAgentMessage(ctx, id)
 		if errors.Is(err, errRetryUndelivered) {
-			err = s.deliverOneUndeliveredAgentMessage(ctx, n)
+			err = s.deliverOneUndeliveredAgentMessage(ctx, id)
 		}
 		if err != nil && firstErr == nil {
 			firstErr = err
@@ -508,8 +645,20 @@ func resolveSenderIssueID(ctx context.Context, q *store.Q, workspaceID, targetIs
 	return targetIssueID
 }
 
-func (s *Service) deliverOneUndeliveredAgentMessage(ctx context.Context, n undeliveredAgentMsg) error {
+func (s *Service) deliverOneUndeliveredAgentMessage(ctx context.Context, inputID string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
+		var n undeliveredAgentMsg
+		if err := q.Get(ctx, &n, `SELECT input_id, issue_id, old_agent_id, new_agent_id, sender_id, from_issue_id, from_issue, reason
+			FROM undelivered_agent_message_notices WHERE input_id = ? AND delivered_at IS NULL`, inputID); store.NotFound(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		now := s.clock().UnixMilli()
+		claimNotice := func() (bool, error) {
+			updated, err := q.ExecN(ctx, `UPDATE undelivered_agent_message_notices SET delivered_at = ? WHERE input_id = ? AND delivered_at IS NULL`, now, n.InputID)
+			return updated > 0, err
+		}
 		var sender struct {
 			ID         string `db:"id"`
 			Kind       string `db:"kind"`
@@ -517,12 +666,14 @@ func (s *Service) deliverOneUndeliveredAgentMessage(ctx context.Context, n undel
 			DisabledAt *int64 `db:"disabled_at"`
 		}
 		if err := q.Get(ctx, &sender, `SELECT id, kind, agent_type, disabled_at FROM users WHERE id = ?`, n.SenderID); store.NotFound(err) {
-			return nil
+			_, cErr := claimNotice()
+			return cErr
 		} else if err != nil {
 			return err
 		}
 		if sender.Kind != "agent" || sender.DisabledAt != nil {
-			return nil
+			_, cErr := claimNotice()
+			return cErr
 		}
 		senderMain, err := mainAgent(ctx, q, sender.ID)
 		if err != nil {
@@ -530,29 +681,31 @@ func (s *Service) deliverOneUndeliveredAgentMessage(ctx context.Context, n undel
 		}
 		is, err := loadIssue(ctx, q, n.IssueID)
 		if store.NotFound(err) {
-			return nil
+			_, cErr := claimNotice()
+			return cErr
 		}
 		if err != nil {
 			return err
 		}
 		var p Project
 		if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, is.ProjectID); store.NotFound(err) {
-			return nil
+			_, cErr := claimNotice()
+			return cErr
 		} else if err != nil {
 			return err
 		}
 		if lvl, err := agentProjectLevel(ctx, q, senderMain, p.ID); err != nil {
 			return err
 		} else if lvl < canRead {
-			return nil
+			_, cErr := claimNotice()
+			return cErr
 		}
 		issueKey := fmt.Sprintf("%s-%d", p.Key, is.Number)
-		body := formatUndeliveredAgentMessage(issueKey, loadDisplayName(ctx, q, n.OldAgentID), loadDisplayName(ctx, q, n.NewAgentID), n.Reason)
+		body := formatUndeliveredAgentMessage(issueKey, loadDisplayName(ctx, q, deref(n.OldAgentID)), loadDisplayName(ctx, q, deref(n.NewAgentID)), n.Reason)
 		groupKey := "undelivered:" + n.InputID
-		now := s.clock().UnixMilli()
 
 		recordNotice := func(tellSender bool) error {
-			ev := issueEvent(p, is.ID, "agent.message_undelivered").changed(n.Reason, optional(n.OldAgentID), optional(senderMain))
+			ev := issueEvent(p, is.ID, "agent.message_undelivered").changed(n.Reason, n.OldAgentID, optional(senderMain))
 			ev.Ref = n.InputID
 			if tellSender {
 				ev.Tell = []string{senderMain}
@@ -563,6 +716,10 @@ func (s *Service) deliverOneUndeliveredAgentMessage(ctx context.Context, n undel
 		}
 
 		if sender.AgentType == agentProgram {
+			ok, err := claimNotice()
+			if err != nil || !ok {
+				return err
+			}
 			return recordNotice(true)
 		}
 
@@ -582,7 +739,7 @@ func (s *Service) deliverOneUndeliveredAgentMessage(ctx context.Context, n undel
 				var senderProj Project
 				if err := q.Get(ctx, &senderProj, `SELECT * FROM projects WHERE id = ?`, senderIssue.ProjectID); err != nil && !store.NotFound(err) {
 					return err
-				} else if err == nil {
+				} else if err == nil && senderProj.WorkspaceID == p.WorkspaceID {
 					var open []AgentJob
 					if err := q.Select(ctx, &open, jobSelect+`WHERE j.agent_id = ? AND j.issue_id = ? AND j.talk_id IS NULL AND j.state IN ('queued', 'running', 'waiting') LIMIT 1`, senderMain, senderIssue.ID); err != nil {
 						return err
@@ -600,6 +757,10 @@ func (s *Service) deliverOneUndeliveredAgentMessage(ctx context.Context, n undel
 							return err
 						}
 						if err == nil && oneOf(target.State, jobQueued, jobRunning, jobWaiting) {
+							ok, err := claimNotice()
+							if err != nil || !ok {
+								return err
+							}
 							if err := q.Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, group_key, created_at",
 								store.NewID(), target.ID, inputKindMessageUndelivered, body, groupKey, now); err != nil {
 								return err
@@ -654,6 +815,10 @@ func (s *Service) deliverOneUndeliveredAgentMessage(ctx context.Context, n undel
 								if err != nil {
 									return err
 								}
+								ok, err := claimNotice()
+								if err != nil || !ok {
+									return err
+								}
 								if err := q.Insert(ctx, "agent_jobs",
 									"id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, outside_issue, created_at",
 									jobID, senderMain, senderIssue.ID, senderProj.ID, setup.RunnerID, setup.Program, inputKindMessageUndelivered, jobQueued, 0, waitDetail, senderOutside, now); err != nil {
@@ -680,6 +845,10 @@ func (s *Service) deliverOneUndeliveredAgentMessage(ctx context.Context, n undel
 			}
 		}
 
+		ok, err := claimNotice()
+		if err != nil || !ok {
+			return err
+		}
 		return recordNotice(true)
 	})
 }
@@ -738,6 +907,48 @@ func (s *Service) postUnreceivedInputsToIssue(ctx context.Context, q *store.Q, p
 	return nil
 }
 
+// earlierHandoverJobIDs returns canceled or ended non-review/non-merge jobs of earlier
+// assignees of issueID that still hold unread movable inputs.
+func earlierHandoverJobIDs(ctx context.Context, q *store.Q, issueID string, excludeAgentID *string, excludeJobID string) ([]string, error) {
+	query := `SELECT j.id, j.agent_id FROM agent_jobs j
+		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason NOT IN (?, ?) AND j.agent_id IS NOT NULL
+			AND j.state IN ('canceled', 'done', 'failed', 'stopped')
+			AND EXISTS (SELECT 1 FROM agent_job_inputs i WHERE i.job_id = j.id AND i.delivered_at IS NULL AND i.kind IN ('message', 'agent_message', 'pr_comment'))`
+	args := []any{issueID, jobReasonReview, jobReasonMerge}
+	if excludeJobID != "" {
+		query += ` AND j.id <> ?`
+		args = append(args, excludeJobID)
+	}
+	query += ` ORDER BY j.id`
+	var cands []struct {
+		ID      string `db:"id"`
+		AgentID string `db:"agent_id"`
+	}
+	if err := q.Select(ctx, &cands, query, args...); err != nil {
+		return nil, err
+	}
+	var fromIDs []string
+	for _, c := range cands {
+		if excludeAgentID != nil && *excludeAgentID != "" {
+			isTarget, err := sameAgent(ctx, q, c.AgentID, *excludeAgentID)
+			if err != nil {
+				return nil, err
+			}
+			if isTarget {
+				continue
+			}
+		}
+		lost, err := lostIssueByHandover(ctx, q, issueID, c.AgentID, c.ID)
+		if err != nil {
+			return nil, err
+		}
+		if lost {
+			fromIDs = append(fromIDs, c.ID)
+		}
+	}
+	return fromIDs, nil
+}
+
 // sweepHandoverInputsToJob moves unread movable inputs left on canceled or ended
 // non-review jobs of previous assignees to target before target starts running.
 func (s *Service) sweepHandoverInputsToJob(ctx context.Context, q *store.Q, p Project, is *Issue, target AgentJob) (bool, error) {
@@ -748,36 +959,9 @@ func (s *Service) sweepHandoverInputsToJob(ctx context.Context, q *store.Q, p Pr
 	if err != nil || !same {
 		return false, err
 	}
-	var cands []struct {
-		ID      string `db:"id"`
-		AgentID string `db:"agent_id"`
-	}
-	if err := q.Select(ctx, &cands, `SELECT j.id, j.agent_id FROM agent_jobs j
-		WHERE j.issue_id = ? AND j.talk_id IS NULL AND j.reason NOT IN (?, ?) AND j.id <> ? AND j.agent_id IS NOT NULL
-			AND j.state IN ('canceled', 'done', 'failed', 'stopped')
-			AND EXISTS (SELECT 1 FROM agent_job_inputs i WHERE i.job_id = j.id AND i.delivered_at IS NULL AND i.kind IN ('message', 'agent_message', 'pr_comment'))
-		ORDER BY j.id`, is.ID, jobReasonReview, jobReasonMerge, target.ID); err != nil {
+	fromIDs, err := earlierHandoverJobIDs(ctx, q, is.ID, target.AgentID, target.ID)
+	if err != nil || len(fromIDs) == 0 {
 		return false, err
-	}
-	var fromIDs []string
-	for _, c := range cands {
-		isTarget, err := sameAgent(ctx, q, c.AgentID, *target.AgentID)
-		if err != nil {
-			return false, err
-		}
-		if isTarget {
-			continue
-		}
-		lost, err := lostIssueByHandover(ctx, q, is.ID, c.AgentID, c.ID)
-		if err != nil {
-			return false, err
-		}
-		if lost {
-			fromIDs = append(fromIDs, c.ID)
-		}
-	}
-	if len(fromIDs) == 0 {
-		return false, nil
 	}
 	return s.moveReassignedInputs(ctx, q, p, is, fromIDs)
 }

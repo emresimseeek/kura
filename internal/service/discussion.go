@@ -2184,6 +2184,9 @@ func (s *Service) startAgent(ctx context.Context, a Actor, ref string, check fun
 		if err := s.agentWorked(ctx, q, a, &is); err != nil {
 			return err
 		}
+		if err := s.handleEarlierHandoverAfterStart(ctx, q, acc.Project, is); err != nil {
+			return err
+		}
 		is, err = s.shownIssue(ctx, q, a, is.ID)
 		return err
 	})
