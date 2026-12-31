@@ -724,6 +724,11 @@ func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, b
 	now := s.clock().UnixMilli()
 	p.UpdatedBy, p.UpdatedAt = optional(a.UserID), now
 	changed := p.Title != before.Title || p.Body != before.Body
+	// Words of a confined job cannot be marked on a page. Ticking boxes says nothing new.
+	ticked := p.Kind != pageKindHTML && p.Title == before.Title && refs.OnlyBoxesDiffer(before.Body, p.Body)
+	if a.outsideConfined() && (note != "" || changed && !ticked) {
+		return false, errOutsidePageWrite
+	}
 	if changed {
 		p.Revision++
 		// A previously approved skill stays approved only when edited by a human member

@@ -552,4 +552,7 @@ type IssueCode struct {
 	Refused   *string `db:"refused" json:"refused" doc:"Why the change could not move the issue"`
 	URLID     *string `db:"url_id" json:"url_id" doc:"The entry in urls that is about the same"`
 	ReleaseID *string `db:"release_id" json:"release_id" doc:"The first release of the project that came out with it, without pre-releases"`
+	// TitleOutside says that the title is shown as data, as a comment of a job on text from
+	// outside is.
+	TitleOutside bool `db:"-" json:"title_outside,omitempty"`
 }

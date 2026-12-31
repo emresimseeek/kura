@@ -187,7 +187,11 @@ func (s *Service) PrepareUpload(ctx context.Context, a Actor, issueID, pageID, w
 	q := s.DB.Q()
 	switch {
 	case issueID != "" || pageID != "":
-		if _, err := s.target(ctx, q, a, issueID, pageID, canWrite); err != nil {
+		c, err := s.target(ctx, q, a, issueID, pageID, canWrite)
+		if err != nil {
+			return UploadTicket{}, err
+		}
+		if err := checkOutsideAttach(ctx, q, a, c); err != nil {
 			return UploadTicket{}, err
 		}
 	default:

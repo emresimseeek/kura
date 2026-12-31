@@ -18,7 +18,8 @@ type HandoverInput struct {
 func addHandover(ctx context.Context, q *store.Q, a Actor, p Project, issueID string, in HandoverInput) (Event, error) {
 	h := Handover{ID: store.NewID(), IssueID: issueID, AuthorID: &a.UserID,
 		Done: cleanAgentText(a, in.Done), NotDone: cleanAgentText(a, in.NotDone),
-		Location: cleanAgentText(a, in.Location), WatchOut: cleanAgentText(a, in.WatchOut), CreatedAt: store.Now()}
+		Location: cleanAgentText(a, in.Location), WatchOut: cleanAgentText(a, in.WatchOut), CreatedAt: store.Now(),
+		Outside: a.outsideConfined()}
 	if err := h.check(); err != nil {
 		return Event{}, err
 	}
@@ -35,6 +36,23 @@ func (s *Service) Handovers(ctx context.Context, a Actor, ref string) ([]Handove
 	out := []Handover{}
 	err = q.Select(ctx, &out, `SELECT `+handoverColumns+` FROM handovers WHERE issue_id = ? ORDER BY id DESC`, is.ID)
 	return out, err
+}
+
+// handsOverFromOutside reports whether the note that a job of the agent on the issue starts
+// with was written by a confined job of somebody else. Its receiver is confined as one that
+// is handed a comment of such a job. An agent's own note confines no more than its own
+// comment does, which never comes back to it.
+func handsOverFromOutside(ctx context.Context, q *store.Q, issueID, agentID string) (bool, error) {
+	var h Handover
+	err := q.Get(ctx, &h, `SELECT `+handoverColumns+` FROM handovers WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, issueID)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	if err != nil || !h.Outside {
+		return false, err
+	}
+	same, err := sameAgent(ctx, q, deref(h.AuthorID), agentID)
+	return !same, err
 }
 
 // Around returns how the texts around an issue begin, by ID: the descriptions

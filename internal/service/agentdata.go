@@ -65,9 +65,12 @@ type Handover struct {
 	Location  string `db:"location" json:"location"`
 	WatchOut  string `db:"watch_out" json:"watch_out"`
 	CreatedAt int64  `db:"created_at" json:"created_at"`
+	// Outside says that a job on text from outside wrote it. It is shown as data, and another
+	// agent that is handed it is confined, as one that is handed a comment of such a job.
+	Outside bool `db:"outside_job" json:"outside,omitempty"`
 }
 
-const handoverColumns = "id, issue_id, author_id, imported_name, done, not_done, location, watch_out, created_at"
+const handoverColumns = "id, issue_id, author_id, imported_name, done, not_done, location, watch_out, created_at, outside_job"
 
 // check trims the parts. At least one has to say something.
 func (h *Handover) check() (err error) {
@@ -86,7 +89,7 @@ func (h *Handover) check() (err error) {
 }
 
 func insertHandover(ctx context.Context, q *store.Q, h Handover) error {
-	return q.Insert(ctx, "handovers", handoverColumns, h.ID, h.IssueID, h.AuthorID, h.Imported, h.Done, h.NotDone, h.Location, h.WatchOut, h.CreatedAt)
+	return q.Insert(ctx, "handovers", handoverColumns, h.ID, h.IssueID, h.AuthorID, h.Imported, h.Done, h.NotDone, h.Location, h.WatchOut, h.CreatedAt, h.Outside)
 }
 
 // What an agent can put before a person.

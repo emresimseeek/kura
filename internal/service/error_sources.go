@@ -739,8 +739,8 @@ func (s *Service) ReceiveError(ctx context.Context, token, ip string, raw []byte
 	return out, err
 }
 
-// AcceptOutsideIssue clears the outside mark on an issue so agents may work on it.
-// Only a signed-in person may accept an outside issue.
+// AcceptOutsideIssue clears the outside marks on an issue: the one of a stranger's text,
+// and the one of an issue that a job on such a text made. Only a signed-in person may.
 func (s *Service) AcceptOutsideIssue(ctx context.Context, a Actor, ref string) (IssueDetail, error) {
 	if err := a.Person(); err != nil {
 		return IssueDetail{}, err
@@ -753,14 +753,14 @@ func (s *Service) AcceptOutsideIssue(ctx context.Context, a Actor, ref string) (
 		}
 		issueID = is.ID
 		var outside bool
-		if err := q.Get(ctx, &outside, `SELECT outside FROM issues WHERE id = ?`, is.ID); err != nil {
+		if err := q.Get(ctx, &outside, `SELECT outside OR from_outside_job FROM issues WHERE id = ?`, is.ID); err != nil {
 			return err
 		}
 		if !outside {
 			return nil
 		}
 		now := s.clock().UnixMilli()
-		if err := q.Exec(ctx, `UPDATE issues SET outside = FALSE, updated_at = ? WHERE id = ?`, now, is.ID); err != nil {
+		if err := q.Exec(ctx, `UPDATE issues SET outside = FALSE, from_outside_job = FALSE, updated_at = ? WHERE id = ?`, now, is.ID); err != nil {
 			return err
 		}
 		return s.record(ctx, q, a, issueEvent(acc.Project, is.ID, "issue.updated").changed("outside", new("true"), new("false")))

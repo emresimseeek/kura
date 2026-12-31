@@ -73,6 +73,22 @@ func TestLinkFromGitHub(t *testing.T) {
 	}
 }
 
+// What a job with outside text wrote is data in the answers too.
+func TestOutsideNotesAndTitlesAreFenced(t *testing.T) {
+	const fence = "UNTRUSTED EXTERNAL DATA"
+	note := handoverView(nil, nil, service.Handover{Done: "Read me", Outside: true})
+	if !note.Outside || !strings.Contains(note.Done, fence) || note.NotDone != "" {
+		t.Errorf("the note is %+v", note)
+	}
+	if plain := handoverView(nil, nil, service.Handover{Done: "Read me"}); plain.Outside || plain.Done != "Read me" {
+		t.Errorf("an ordinary note: %+v", plain)
+	}
+	u := service.IssueURL{ID: "1", Kind: "pull_request", Title: "Read me", ChangeID: ptr("change"), TitleOutside: true}
+	if v := linkView(u); !strings.Contains(v.Title, fence) {
+		t.Errorf("the link is %+v", v)
+	}
+}
+
 // Nobody waits for a look that does not come.
 func TestSaysWhetherGitHubIsRead(t *testing.T) {
 	repo := func(state string, account *string) []service.ProjectRepo {
