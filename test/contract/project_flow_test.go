@@ -189,8 +189,14 @@ func TestWiki(t *testing.T) {
 		t.Error("a viewer sees a draft in the tree")
 	}
 	search := answerOf("GET /workspaces/{id}/search")
-	same(t, "a draft in the search of a viewer", len(view.list(t, "/workspaces/"+w.ws+"/search?q="+q(str(draft, "title")), search)), 0)
-	same(t, "a draft in the search of its author", len(c.list(t, "/workspaces/"+w.ws+"/search?q="+q(str(draft, "title")), search)), 1)
+	// Other tests leave pages here that share a word with the title, so look for this one.
+	searchPath := "/workspaces/" + w.ws + "/search?q=" + q(str(draft, "title"))
+	if find(view.list(t, searchPath, search), "id", str(draft, "id")) != nil {
+		t.Error("a viewer finds a draft in the search")
+	}
+	if find(c.list(t, searchPath, search), "id", str(draft, "id")) == nil {
+		t.Error("the author does not find the draft in the search")
+	}
 	c.must(t, "PATCH", draftPath, obj{"state": "published"})
 	view.object(t, "GET", draftPath, nil, "Page")
 

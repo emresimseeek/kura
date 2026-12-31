@@ -163,6 +163,7 @@ const projectSwitchFields = [
   "agent_approval",
   "agent_take_back",
   "release_auto",
+  "public_release_notes",
   "agents_run",
   "agents_stack",
   "agents_side",

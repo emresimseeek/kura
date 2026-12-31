@@ -2041,6 +2041,8 @@ export interface Space {
   workspace_id: string;
   project_id: string | null;
   name: string;
+  /** Anyone can read its published pages without signing in. */
+  public_wiki: boolean;
 }
 
 export type PageState = "draft" | "published";
@@ -2809,6 +2811,80 @@ export interface PublicIssueDetail extends PublicIssue {
 export interface PublicIssueList {
   items: PublicIssue[];
   total: number;
+}
+
+export interface PublicSpace {
+  id: string;
+  name: string;
+}
+
+export interface PublicPageNode {
+  id: string;
+  space_id: string;
+  parent_id: string | null;
+  title: string;
+  icon: string;
+  kind: PageKind;
+  rank: string;
+  updated_at: number;
+}
+
+export interface PublicPageTree {
+  space: PublicSpace;
+  items: PublicPageNode[];
+}
+
+export interface PublicFile {
+  id: string;
+  name: string;
+  mime_type: string;
+  size: number;
+  url: string;
+}
+
+/** A wiki page as a visitor gets it. */
+export interface PublicWikiPage {
+  space: PublicSpace;
+  id: string;
+  space_id: string;
+  parent_id: string | null;
+  title: string;
+  icon: string;
+  kind: PageKind;
+  body: string;
+  author_name: string;
+  updated_at: number;
+  files: PublicFile[];
+  /** Empty for an HTML page. */
+  markdown_url: string;
+  /** Empty for a Markdown page. */
+  html_url: string;
+}
+
+export interface PublicReleaseProject {
+  id: string;
+  key: string;
+  name: string;
+  icon: string;
+}
+
+export interface PublicRelease {
+  id: string;
+  name: string;
+  release_date: string | null;
+  released_at: number | null;
+  notes: string;
+  markdown_url: string;
+}
+
+export interface PublicReleaseList {
+  project: PublicReleaseProject;
+  items: PublicRelease[];
+  total: number;
+}
+
+export interface PublicReleaseDetail extends PublicRelease {
+  project: PublicReleaseProject;
 }
 
 // Administration

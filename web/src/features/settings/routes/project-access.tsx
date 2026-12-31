@@ -8,6 +8,7 @@ import { IconButton } from "@/components/icon-button";
 import { Actions, Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
+import { ProjectPublicSection } from "@/features/public/settings-section";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { isProgramAgent, isRunnerAgent, personName } from "@/lib/person";
@@ -67,6 +68,7 @@ export default function ProjectAccessRoute() {
           />
         )}
       </div>
+      {manage && project.archived_at === null && <ProjectPublicSection project={project} />}
       <Section title={t("settings.access.members")} actions={add}>
         {known.isPending ? (
           <MembersOfProjectSkeleton />

@@ -9,7 +9,68 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/emresimseeek/kura/internal/live"
 )
+
+// Members see on a wiki that everybody can read it, so a change of the switch
+// reaches those who read the wiki, and nobody else.
+func TestPublicWikiSwitchTellsWhoReadsTheWiki(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		project := e.space(e.p.ID)
+		var shared string
+		e.ok(e.DB.Q().Get(ctx, &shared, `SELECT id FROM spaces WHERE workspace_id = ? AND project_id IS NULL`, e.ws.ID))
+		member := e.join("Mia Member", "member")
+		guest := e.join("Gus Guest", "member", e.p.ID) // Limited to the project.
+		outsider := e.person("Oscar Outsider")
+
+		subs := []*live.Subscriber{}
+		for _, a := range []Actor{member, guest, outsider} {
+			sub := e.Live.Subscribe(a.UserID, 0)
+			defer e.Live.Unsubscribe(sub)
+			subs = append(subs, sub)
+		}
+		// told gives how many messages of a change to the wiki of a project, or of
+		// the workspace with "", each of the three got. They are sent on commit.
+		told := func(projectID string) (counts [3]int) {
+			t.Helper()
+			for i, sub := range subs {
+				for len(sub.C) > 0 {
+					m := <-sub.C
+					if m.Kind != "space.updated" {
+						continue
+					}
+					if m.ProjectID != projectID || m.WorkspaceID != e.ws.ID {
+						t.Errorf("message about another wiki: %+v", m)
+					}
+					counts[i]++
+				}
+			}
+			return counts
+		}
+		set := func(space string, on bool) {
+			t.Helper()
+			must(e.UpdateSpace(ctx, e.owner, space, SpaceInput{PublicWiki: ptr(on)}))(t)
+		}
+
+		for _, on := range []bool{true, false} {
+			set(project, on)
+			if got := told(e.p.ID); got != [3]int{1, 1, 0} {
+				t.Errorf("project wiki %v: member, guest, outsider got %v", on, got)
+			}
+			set(shared, on)
+			if got := told(""); got != [3]int{1, 0, 0} {
+				t.Errorf("workspace wiki %v: member, guest, outsider got %v", on, got)
+			}
+		}
+		// Nothing changes, so there is nothing to tell.
+		set(project, false)
+		if got := told(e.p.ID); got != [3]int{} {
+			t.Errorf("unchanged: %v", got)
+		}
+	})
+}
 
 func TestPublicWikiSwitchAccessAndExportImport(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {

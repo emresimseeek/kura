@@ -48,6 +48,7 @@ import {
 import { NewPageDialog } from "./new-page-dialog";
 import { PageActions } from "./page-actions";
 import { PageIcon } from "./page-icon";
+import { PublicMark } from "./public-mark";
 import { TreeRowsSkeleton } from "./skeletons";
 import { usePageLink, useWiki } from "./space";
 import { ancestors, buildTree, expandedPages, isWithin, type TreeNode } from "./tree-data";
@@ -194,6 +195,7 @@ export function PageTree({ currentId }: { currentId?: string }) {
     <div className="flex min-h-0 flex-1 flex-col">
       <div data-edges="" className={treeHeadClass}>
         <h2 className="min-w-0 flex-1 truncate font-medium">{t("wiki.tree.title")}</h2>
+        <PublicMark />
         {wiki.canWrite && (
           <IconButton edge="end" label={t("wiki.page.new")} onClick={() => setCreating(true)}>
             <Plus aria-hidden="true" />
