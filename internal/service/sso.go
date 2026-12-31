@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -28,17 +29,19 @@ const (
 	sourceEnv  = "env"
 	sourceDB   = "db"
 
-	settingAuthGoogleConfig = "auth_google_config"
-	settingAuthGoogleSecret = "auth_google_secret"
-	settingAuthGitHubConfig = "auth_github_config"
-	settingAuthGitHubSecret = "auth_github_secret"
-	settingAuthOIDCConfig   = "auth_oidc_config"
-	settingAuthOIDCSecret   = "auth_oidc_secret"
+	settingAuthGoogleConfig  = "auth_google_config"
+	settingAuthGoogleSecret  = "auth_google_secret"
+	settingAuthGoogleDomains = "auth_google_domains"
+	settingAuthGitHubConfig  = "auth_github_config"
+	settingAuthGitHubSecret  = "auth_github_secret"
+	settingAuthOIDCConfig    = "auth_oidc_config"
+	settingAuthOIDCSecret    = "auth_oidc_secret"
 
 	maxOIDCIssuerLen        = 500
 	maxOAuthClientIDLen     = 500
 	maxOAuthClientSecretLen = 2000
 	maxOIDCNameLen          = 40
+	maxGoogleDomains        = 100
 )
 
 type storedOAuthConfig struct {
@@ -84,17 +87,18 @@ type resolvedSSO struct {
 // AuthProvider describes one sign-in provider configuration for administrators.
 // Client secrets are never returned.
 type AuthProvider struct {
-	Provider    string `json:"provider" enum:"google,github,oidc"`
-	Source      string `json:"source" enum:"none,env,db"`
-	Configured  bool   `json:"configured"`
-	Enabled     bool   `json:"enabled"`
-	ClientID    string `json:"client_id"`
-	HasSecret   bool   `json:"has_secret"`
-	RedirectURL string `json:"redirect_url"`
-	Issuer      string `json:"issuer"`
-	Name        string `json:"name"`
-	TrustEmail  bool   `json:"trust_email"`
-	Join        bool   `json:"join"`
+	Provider       string   `json:"provider" enum:"google,github,oidc"`
+	Source         string   `json:"source" enum:"none,env,db"`
+	Configured     bool     `json:"configured"`
+	Enabled        bool     `json:"enabled"`
+	ClientID       string   `json:"client_id"`
+	HasSecret      bool     `json:"has_secret"`
+	RedirectURL    string   `json:"redirect_url"`
+	Issuer         string   `json:"issuer"`
+	Name           string   `json:"name"`
+	TrustEmail     bool     `json:"trust_email"`
+	Join           bool     `json:"join"`
+	AllowedDomains []string `json:"allowed_domains"`
 }
 
 // AuthProviderInput updates one database-stored sign-in provider configuration.
@@ -112,7 +116,7 @@ type AuthProviderInput struct {
 var (
 	allSSOSettingKeys = []string{
 		googleProvider, githubProvider, ownProvider, "oidc_join",
-		settingAuthGoogleConfig, settingAuthGoogleSecret,
+		settingAuthGoogleConfig, settingAuthGoogleSecret, settingAuthGoogleDomains,
 		settingAuthGitHubConfig, settingAuthGitHubSecret,
 		settingAuthOIDCConfig, settingAuthOIDCSecret,
 	}
@@ -307,7 +311,7 @@ func (s *Service) activeOIDC(ctx context.Context, q *store.Q) (resolvedOIDC, err
 }
 
 func (s *Service) authProviderView(name string, sso resolvedSSO, v map[string]string) AuthProvider {
-	out := AuthProvider{Provider: name, RedirectURL: s.callbackURL(name)}
+	out := AuthProvider{Provider: name, RedirectURL: s.callbackURL(name), AllowedDomains: []string{}}
 	switch name {
 	case googleProvider:
 		p := sso.google
@@ -316,6 +320,9 @@ func (s *Service) authProviderView(name string, sso resolvedSSO, v map[string]st
 		out.Enabled = p.configured && v[googleProvider] != "false"
 		out.ClientID = p.ClientID
 		out.HasSecret = p.configured && p.ClientSecret != ""
+		if p.configured {
+			out.AllowedDomains = parseGoogleDomains(v[settingAuthGoogleDomains])
+		}
 	case githubProvider:
 		p := sso.github
 		out.Source = p.source
@@ -456,6 +463,9 @@ func (s *Service) SaveAuthProvider(ctx context.Context, a Actor, name string, in
 	}
 
 	keys := []string{name, cfgKey, secretKey}
+	if name == googleProvider {
+		keys = append(keys, settingAuthGoogleDomains)
+	}
 	if name == ownProvider {
 		keys = append(keys, "oidc_join")
 	}
@@ -672,6 +682,9 @@ func (s *Service) DeleteAuthProvider(ctx context.Context, a Actor, name string) 
 			hasStored = curSSO.oidc.hasStoredConfig
 		}
 		delKeys := []string{cfgKey, secretKey, name}
+		if name == googleProvider {
+			delKeys = append(delKeys, settingAuthGoogleDomains)
+		}
 		if name == ownProvider {
 			delKeys = append(delKeys, "oidc_join")
 		}
@@ -695,6 +708,94 @@ func (s *Service) DeleteAuthProvider(ctx context.Context, a Actor, name string) 
 		}
 		return nil
 	})
+}
+
+func lowerDomainClaim(raw string) string {
+	if raw == "" || !isASCII(raw) || strings.TrimSpace(raw) != raw {
+		return ""
+	}
+	return strings.ToLower(raw)
+}
+
+func normalizeGoogleDomain(raw string) (string, error) {
+	bad := invalid("Enter valid domain names without http:// or @")
+	d := strings.TrimSpace(raw)
+	if d == "" || len(d) > 253 || !isASCII(d) {
+		return "", bad
+	}
+	d = strings.ToLower(d)
+	if strings.ContainsAny(d, ":/\\?#@ \t\r\n*") || strings.HasPrefix(d, ".") || strings.HasSuffix(d, ".") {
+		return "", bad
+	}
+	if _, err := netip.ParseAddr(d); err == nil {
+		return "", bad
+	}
+	labels := strings.Split(d, ".")
+	if len(labels) < 2 {
+		return "", bad
+	}
+	for _, lbl := range labels {
+		if len(lbl) == 0 || len(lbl) > 63 {
+			return "", bad
+		}
+		for i := range len(lbl) {
+			c := lbl[i]
+			alnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+			if (i == 0 || i == len(lbl)-1) && !alnum {
+				return "", bad
+			}
+			if !alnum && c != '-' {
+				return "", bad
+			}
+		}
+	}
+	return d, nil
+}
+
+func normalizeGoogleDomains(raw []string) ([]string, error) {
+	if len(raw) > maxGoogleDomains {
+		return nil, invalid("At most 100 Google domains can be allowed")
+	}
+	if len(raw) == 0 {
+		return []string{}, nil
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		d, err := normalizeGoogleDomain(item)
+		if err != nil {
+			return nil, err
+		}
+		if seen[d] {
+			continue
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func parseGoogleDomains(raw string) []string {
+	if raw == "" {
+		return []string{}
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return []string{}
+	}
+	seen := make(map[string]bool, len(list))
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		d, err := normalizeGoogleDomain(item)
+		if err != nil || seen[d] {
+			continue
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (s *Service) loadDBSSOForScrub(ctx context.Context) (secrets, urls []string) {

@@ -53,6 +53,9 @@ const (
 	jiraMaxTimeNoteBytes      = 5000
 	jiraMaxReportKeys         = 1000
 	jiraMaxParentDepth        = 100
+	jiraMaxCreditNameRunes    = 80
+	jiraRunBatchSize          = 200
+	jiraKeyLookupChunk        = 500
 )
 
 // JiraStartInput starts a real Jira import from a finished dry run or reruns a finished import.
@@ -125,6 +128,7 @@ type jiraRunCounts struct {
 	CrossLinksWaiting  int64 `json:"cross_links_waiting"`
 	CrossLinksResolved int64 `json:"cross_links_resolved"`
 	IncomingCrossDone  int64 `json:"incoming_cross_done"`
+	PriorCrossLinks    int64 `json:"prior_cross_links,omitempty"`
 	LinksLeftOut       int64 `json:"links_left_out"`
 	EpicAsRelates      int64 `json:"epic_as_relates"`
 	SubtasksPromoted   int64 `json:"subtasks_promoted"`
@@ -184,6 +188,7 @@ type jiraRunState struct {
 	TypeLevels       map[string]string            `json:"type_levels,omitempty"`
 	PriorityMap      map[string]string            `json:"priority_map,omitempty"`
 	FieldLocalIDs    map[string]string            `json:"field_local_ids,omitempty"`
+	FieldTypes       map[string]string            `json:"field_types,omitempty"`
 	ReleaseLocalIDs  map[string]string            `json:"release_local_ids,omitempty"`
 	SprintLocalIDs   map[string]string            `json:"sprint_local_ids,omitempty"`
 	SprintMeta       map[string]jira.MappedSprint `json:"sprint_meta,omitempty"`
@@ -192,6 +197,14 @@ type jiraRunState struct {
 	HasAnyRank       bool                         `json:"has_any_rank"`
 	LimitIssuesHit   bool                         `json:"limit_issues_hit"`
 	LimitItemsHit    bool                         `json:"limit_items_hit"`
+	LimitIssuesNoted bool                         `json:"limit_issues_noted,omitempty"`
+	LimitItemsNoted  bool                         `json:"limit_items_noted,omitempty"`
+	LinksStep        string                       `json:"links_step,omitempty"`
+	LinksCursor      string                       `json:"links_cursor,omitempty"`
+	OrderStep        string                       `json:"order_step,omitempty"`
+	OrderCursor      string                       `json:"order_cursor,omitempty"`
+	OrderRankOffset  int                          `json:"order_rank_offset,omitempty"`
+	OrderLastRank    string                       `json:"order_last_rank,omitempty"`
 	TokenRestarts    int                          `json:"token_restarts"`
 	Vouched          bool                         `json:"vouched"`
 	Withheld         bool                         `json:"withheld"`
@@ -210,6 +223,7 @@ func newJiraRunState() jiraRunState {
 		TypeLevels:       map[string]string{},
 		PriorityMap:      map[string]string{},
 		FieldLocalIDs:    map[string]string{},
+		FieldTypes:       map[string]string{},
 		ReleaseLocalIDs:  map[string]string{},
 		SprintLocalIDs:   map[string]string{},
 		SprintMeta:       map[string]jira.MappedSprint{},
@@ -244,6 +258,9 @@ func ensureRunMaps(st *jiraRunState) {
 	if st.FieldLocalIDs == nil {
 		st.FieldLocalIDs = map[string]string{}
 	}
+	if st.FieldTypes == nil {
+		st.FieldTypes = map[string]string{}
+	}
 	if st.ReleaseLocalIDs == nil {
 		st.ReleaseLocalIDs = map[string]string{}
 	}
@@ -265,15 +282,63 @@ func ensureRunMaps(st *jiraRunState) {
 }
 
 type jiraIssueRecordData struct {
-	Key        string `json:"key"`
-	Number     int64  `json:"number"`
-	KuraNumber int64  `json:"kura_number"`
-	KuraKey    string `json:"kura_key"`
-	Rank       string `json:"rank,omitempty"`
-	UpdatedRaw string `json:"updated,omitempty"`
-	UpdatedMs  int64  `json:"updated_ms,omitempty"`
-	RunID      string `json:"run_id"`
-	Reason     string `json:"reason,omitempty"`
+	Key          string `json:"key"`
+	Number       int64  `json:"number"`
+	KuraNumber   int64  `json:"kura_number"`
+	KuraKey      string `json:"kura_key"`
+	Rank         string `json:"rank,omitempty"`
+	UpdatedRaw   string `json:"updated,omitempty"`
+	UpdatedMs    int64  `json:"updated_ms,omitempty"`
+	RunID        string `json:"run_id"`
+	CheckedRunID string `json:"checked_run_id,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+func jiraIssueCheckedThisRun(d jiraIssueRecordData, runID string) bool {
+	return d.RunID == runID || d.CheckedRunID == runID
+}
+
+func (s *Service) jiraImportLimits() (maxIssues, maxItems int64) {
+	maxIssues = s.maxImportIssues
+	if maxIssues <= 0 {
+		maxIssues = jiraMaxIssuesLimit
+	}
+	maxItems = s.maxImportItems
+	if maxItems <= 0 {
+		maxItems = jiraMaxItemsLimit
+	}
+	return maxIssues, maxItems
+}
+
+func (s *Service) jiraImportBatchSize() int {
+	if s.importBatchSize > 0 {
+		return s.importBatchSize
+	}
+	return jiraRunBatchSize
+}
+
+func updateImportRecordState(ctx context.Context, q *store.Q, projectID, source, site, kind, extID, localID, state string, data any, nowMs int64) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return q.Exec(ctx, `UPDATE import_records SET local_id = ?, state = ?, data = ?, updated_at = ?
+		WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND external_id = ?`,
+		optional(localID), state, string(raw), nowMs, projectID, source, site, kind, extID)
+}
+
+func updateImportRecordLocal(ctx context.Context, q *store.Q, projectID, source, site, kind, extID, localID string, nowMs int64) error {
+	return q.Exec(ctx, `UPDATE import_records SET local_id = ?, state = ?, updated_at = ?
+		WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND external_id = ?`,
+		optional(localID), ImportRecordDone, nowMs, projectID, source, site, kind, extID)
+}
+
+func updateImportRecordDataByID(ctx context.Context, q *store.Q, id string, data any, nowMs int64) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return q.Exec(ctx, `UPDATE import_records SET data = ?, updated_at = ? WHERE id = ?`, string(raw), nowMs, id)
 }
 
 type jiraParentRecordData struct {
@@ -641,19 +706,17 @@ func (j *jiraImportSource) runImportTurn(ctx context.Context, client *jira.Clien
 		}
 	}
 	if st.Phase == jiraRunPhaseLinks {
-		if res := j.runImportLinksPhase(ctx, turn, &st, stored); res.Outcome != ImportOutcomeContinue {
+		if res := j.runImportLinksPhase(ctx, turn, &st, stepHook); res.Outcome != ImportOutcomeContinue {
 			return res
 		}
-		stepHook(jiraRunPhaseLinks)
 		if ctx.Err() != nil {
 			return ImportTurnResult{Outcome: ImportOutcomeContinue}
 		}
 	}
 	if st.Phase == jiraRunPhaseOrder {
-		if res := j.runImportOrderPhase(ctx, turn, &st); res.Outcome != ImportOutcomeContinue {
+		if res := j.runImportOrderPhase(ctx, turn, &st, stepHook); res.Outcome != ImportOutcomeContinue {
 			return res
 		}
-		stepHook(jiraRunPhaseOrder)
 		if ctx.Err() != nil {
 			return ImportTurnResult{Outcome: ImportOutcomeContinue}
 		}
@@ -678,6 +741,14 @@ func (j *jiraImportSource) runImportProjectPhase(ctx context.Context, client *ji
 	approx, err := client.ApproximateCount(ctx, key)
 	if err != nil {
 		return jiraTurnError(err)
+	}
+	jiraMaxNum, err := client.MaxIssueNumber(ctx, key)
+	if err != nil {
+		return jiraTurnError(err)
+	}
+	maxNum := jiraMaxNum
+	if stored.DryRun != nil && stored.DryRun.Counts.MaxIssueNumber > maxNum {
+		maxNum = stored.DryRun.Counts.MaxIssueNumber
 	}
 	mp := jira.MapProjectSummary(projMeta)
 	if mp.SourceKey == "" {
@@ -709,8 +780,8 @@ func (j *jiraImportSource) runImportProjectPhase(ctx context.Context, client *ji
 			}
 			st.SecondRun = true
 			st.Phase = jiraRunPhaseSchema
-			if stored.DryRun != nil && stored.DryRun.Counts.MaxIssueNumber > 0 && stored.DryRun.Counts.MaxIssueNumber < math.MaxInt32 {
-				if err := raiseNextIssueNumber(ctx, q, projectID, stored.DryRun.Counts.MaxIssueNumber+1); err != nil {
+			if maxNum > 0 && maxNum < math.MaxInt32 {
+				if err := raiseNextIssueNumber(ctx, q, projectID, maxNum+1); err != nil {
 					return err
 				}
 			}
@@ -730,13 +801,11 @@ func (j *jiraImportSource) runImportProjectPhase(ctx context.Context, client *ji
 			return invalid("The key must be 2 to 10 letters and digits and start with a letter")
 		}
 		now := turn.Clock().UnixMilli()
-		var maxNum int64
-		if stored.DryRun != nil {
-			maxNum = stored.DryRun.Counts.MaxIssueNumber
-		}
-		nextNum, err := nextIssueNumberFrom(maxNum + 1)
-		if err != nil {
-			nextNum = 1
+		nextNum := int64(1)
+		if maxNum > 0 && maxNum < math.MaxInt32 {
+			if n, err := nextIssueNumberFrom(maxNum + 1); err == nil {
+				nextNum = n
+			}
 		}
 		proj := Project{
 			ID:                   store.NewID(),
@@ -1011,16 +1080,24 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 				lastStatusRank = es.Rank
 			}
 		}
+		nowMs := turn.Clock().UnixMilli()
 		for _, ms := range mappedStatuses {
 			rec, found, err := ts.LookupRecord(ctx, projectID, jiraRecordStatus, ms.ID)
 			if err != nil {
 				return err
 			}
 			if found && rec.LocalID != nil && *rec.LocalID != "" {
-				st.StatusLocalIDs[ms.ID] = *rec.LocalID
-				st.StatusCats[ms.ID] = ms.Category
-				st.Counts.StatusesExisting++
-				continue
+				var realCat string
+				err := q.Get(ctx, &realCat, `SELECT category FROM statuses WHERE id = ? AND project_id = ?`, *rec.LocalID, projectID)
+				if err == nil {
+					st.StatusLocalIDs[ms.ID] = *rec.LocalID
+					st.StatusCats[ms.ID] = realCat
+					st.Counts.StatusesExisting++
+					continue
+				}
+				if !store.NotFound(err) {
+					return err
+				}
 			}
 			// On a second run, skip synthetic added statuses if the project already has open and done statuses.
 			if ms.Added && st.SecondRun {
@@ -1041,7 +1118,11 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 			if err := q.Insert(ctx, "statuses", statusColumns, status.ID, status.ProjectID, status.Name, status.Slug, status.Category, status.Color, status.Icon, false, rank); err != nil {
 				return err
 			}
-			if _, err := ts.PutRecord(ctx, ImportRecordInput{ProjectID: projectID, Kind: jiraRecordStatus, ExternalID: ms.ID, LocalID: status.ID}); err != nil {
+			if found {
+				if err := updateImportRecordLocal(ctx, q, projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordStatus, ms.ID, status.ID, nowMs); err != nil {
+					return err
+				}
+			} else if _, err := ts.PutRecord(ctx, ImportRecordInput{ProjectID: projectID, Kind: jiraRecordStatus, ExternalID: ms.ID, LocalID: status.ID}); err != nil {
 				return err
 			}
 			st.StatusLocalIDs[ms.ID] = status.ID
@@ -1128,10 +1209,17 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 				return err
 			}
 			if found && rec.LocalID != nil && *rec.LocalID != "" {
-				st.TypeLocalIDs[mt.ID] = *rec.LocalID
-				st.TypeLevels[mt.ID] = mt.Level
-				st.Counts.TypesExisting++
-				continue
+				var realLevel string
+				err := q.Get(ctx, &realLevel, `SELECT level FROM issue_types WHERE id = ? AND project_id = ?`, *rec.LocalID, projectID)
+				if err == nil {
+					st.TypeLocalIDs[mt.ID] = *rec.LocalID
+					st.TypeLevels[mt.ID] = realLevel
+					st.Counts.TypesExisting++
+					continue
+				}
+				if !store.NotFound(err) {
+					return err
+				}
 			}
 			name, _ := jira.UniqueName(mt.KuraName, mt.ID, jira.MaxTypeNameRunes, takenTypeNames)
 			rank, err := nextImportRank("", lastTypeRank)
@@ -1146,7 +1234,11 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 			if err := q.Insert(ctx, "issue_types", typeColumns, t.ID, projectID, t.Name, t.Icon, t.Level, nil, rank); err != nil {
 				return err
 			}
-			if _, err := ts.PutRecord(ctx, ImportRecordInput{ProjectID: projectID, Kind: jiraRecordType, ExternalID: mt.ID, LocalID: t.ID}); err != nil {
+			if found {
+				if err := updateImportRecordLocal(ctx, q, projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordType, mt.ID, t.ID, nowMs); err != nil {
+					return err
+				}
+			} else if _, err := ts.PutRecord(ctx, ImportRecordInput{ProjectID: projectID, Kind: jiraRecordType, ExternalID: mt.ID, LocalID: t.ID}); err != nil {
 				return err
 			}
 			st.TypeLocalIDs[mt.ID] = t.ID
@@ -1166,22 +1258,22 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 				if cf.Mode == jira.FieldModeUnsupported {
 					continue
 				}
-				if _, err := ensureJiraCustomField(ctx, q, ts, projectID, st, cf.ID, cf.KuraName, cf.KuraType); err != nil {
+				if _, _, err := ensureJiraCustomField(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, cf.ID, cf.KuraName, cf.KuraType, nowMs); err != nil {
 					return err
 				}
 			}
 			if stored.DryRun.HasResolution {
-				if _, err := ensureJiraCustomField(ctx, q, ts, projectID, st, jiraReservedKeyRes, jira.ReservedResFld, "select"); err != nil {
+				if _, _, err := ensureJiraCustomField(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, jiraReservedKeyRes, jira.ReservedResFld, "select", nowMs); err != nil {
 					return err
 				}
 			}
 			if stored.DryRun.HasComponents {
-				if _, err := ensureJiraCustomField(ctx, q, ts, projectID, st, jiraReservedKeyComp, jira.ReservedCompFld, "multi_select"); err != nil {
+				if _, _, err := ensureJiraCustomField(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, jiraReservedKeyComp, jira.ReservedCompFld, "multi_select", nowMs); err != nil {
 					return err
 				}
 			}
 			if stored.DryRun.HasOrigEst {
-				if _, err := ensureJiraCustomField(ctx, q, ts, projectID, st, jiraReservedKeyOrigEst, jira.ReservedOrigEstFld, "number"); err != nil {
+				if _, _, err := ensureJiraCustomField(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, jiraReservedKeyOrigEst, jira.ReservedOrigEstFld, "number", nowMs); err != nil {
 					return err
 				}
 			}
@@ -1220,9 +1312,16 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 				return err
 			}
 			if found && rec.LocalID != nil && *rec.LocalID != "" {
-				st.ReleaseLocalIDs[rel.ID] = *rec.LocalID
-				st.Counts.ReleasesExisting++
-				continue
+				var existsID string
+				err := q.Get(ctx, &existsID, `SELECT id FROM releases WHERE id = ? AND project_id = ?`, *rec.LocalID, projectID)
+				if err == nil {
+					st.ReleaseLocalIDs[rel.ID] = *rec.LocalID
+					st.Counts.ReleasesExisting++
+					continue
+				}
+				if !store.NotFound(err) {
+					return err
+				}
 			}
 			name, _ := jira.UniqueName(rel.Name, rel.ID, jira.MaxReleaseNameRunes, takenRelNames)
 			rank, err := nextImportRank("", lastRelRank)
@@ -1241,10 +1340,14 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 				}
 			}
 			if err := q.Insert(ctx, "releases", "id, project_id, name, notes, state, release_date, released_at, rank, created_at",
-				r.ID, projectID, r.Name, r.Notes, r.State, r.ReleaseDate, r.ReleasedAt, rank, turn.Clock().UnixMilli()); err != nil {
+				r.ID, projectID, r.Name, r.Notes, r.State, r.ReleaseDate, r.ReleasedAt, rank, nowMs); err != nil {
 				return err
 			}
-			if _, err := ts.PutRecord(ctx, ImportRecordInput{ProjectID: projectID, Kind: jiraRecordRelease, ExternalID: rel.ID, LocalID: r.ID}); err != nil {
+			if found {
+				if err := updateImportRecordLocal(ctx, q, projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordRelease, rel.ID, r.ID, nowMs); err != nil {
+					return err
+				}
+			} else if _, err := ts.PutRecord(ctx, ImportRecordInput{ProjectID: projectID, Kind: jiraRecordRelease, ExternalID: rel.ID, LocalID: r.ID}); err != nil {
 				return err
 			}
 			st.ReleaseLocalIDs[rel.ID] = r.ID
@@ -1254,7 +1357,7 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 		// 5. Known sprints from dry run (newly discovered sprints are created during the issues phase).
 		if stored.DryRun != nil && len(stored.DryRun.Sprints) > 0 {
 			for _, sp := range stored.DryRun.Sprints {
-				if _, err := ensureJiraSprint(ctx, q, ts, projectID, st, sp, turn.Clock().UnixMilli()); err != nil {
+				if _, err := ensureJiraSprint(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, sp, nowMs); err != nil {
 					return err
 				}
 			}
@@ -1307,25 +1410,44 @@ func typeIconForLevel(level string) string {
 	}
 }
 
-func ensureJiraCustomField(ctx context.Context, q *store.Q, ts *ImportTurnState, projectID string, st *jiraRunState, extID, preferredName, kuraType string) (string, error) {
+func ensureJiraCustomField(ctx context.Context, q *store.Q, ts *ImportTurnState, source, site, projectID string, st *jiraRunState, extID, preferredName, kuraType string, nowMs int64) (string, string, error) {
 	if existing := st.FieldLocalIDs[extID]; existing != "" {
-		return existing, nil
+		if realType := st.FieldTypes[extID]; realType != "" {
+			return existing, realType, nil
+		}
+		var realType string
+		if err := q.Get(ctx, &realType, `SELECT type FROM custom_fields WHERE id = ? AND project_id = ?`, existing, projectID); err == nil {
+			st.FieldTypes[extID] = realType
+			return existing, realType, nil
+		} else if !store.NotFound(err) {
+			return "", "", err
+		}
+		delete(st.FieldLocalIDs, extID)
+		delete(st.FieldTypes, extID)
 	}
 	rec, found, err := ts.LookupRecord(ctx, projectID, jiraRecordField, extID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if found && rec.LocalID != nil && *rec.LocalID != "" {
-		st.FieldLocalIDs[extID] = *rec.LocalID
-		st.Counts.FieldsExisting++
-		return *rec.LocalID, nil
+		var realType string
+		err := q.Get(ctx, &realType, `SELECT type FROM custom_fields WHERE id = ? AND project_id = ?`, *rec.LocalID, projectID)
+		if err == nil {
+			st.FieldLocalIDs[extID] = *rec.LocalID
+			st.FieldTypes[extID] = realType
+			st.Counts.FieldsExisting++
+			return *rec.LocalID, realType, nil
+		}
+		if !store.NotFound(err) {
+			return "", "", err
+		}
 	}
 	var existing []struct {
 		Name string `db:"name"`
 		Rank string `db:"rank"`
 	}
 	if err := q.Select(ctx, &existing, `SELECT name, rank FROM custom_fields WHERE project_id = ?`, projectID); err != nil {
-		return "", err
+		return "", "", err
 	}
 	taken := make(map[string]bool, len(existing))
 	lastRank := ""
@@ -1338,22 +1460,27 @@ func ensureJiraCustomField(ctx context.Context, q *store.Q, ts *ImportTurnState,
 	name, _ := jira.UniqueName(preferredName, extID, jira.MaxFieldNameRunes, taken)
 	rank, err := nextImportRank("", lastRank)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	id := store.NewID()
 	if err := q.Insert(ctx, "custom_fields", "id, project_id, name, type, options, hidden_options, default_value, required, rank",
 		id, projectID, name, kuraType, "[]", "[]", nil, false, rank); err != nil {
-		return "", err
+		return "", "", err
 	}
-	if _, err := ts.PutRecord(ctx, ImportRecordInput{ProjectID: projectID, Kind: jiraRecordField, ExternalID: extID, LocalID: id}); err != nil {
-		return "", err
+	if found {
+		if err := updateImportRecordLocal(ctx, q, projectID, source, site, jiraRecordField, extID, id, nowMs); err != nil {
+			return "", "", err
+		}
+	} else if _, err := ts.PutRecord(ctx, ImportRecordInput{ProjectID: projectID, Kind: jiraRecordField, ExternalID: extID, LocalID: id}); err != nil {
+		return "", "", err
 	}
 	st.FieldLocalIDs[extID] = id
+	st.FieldTypes[extID] = kuraType
 	st.Counts.FieldsCreated++
-	return id, nil
+	return id, kuraType, nil
 }
 
-func ensureJiraSprint(ctx context.Context, q *store.Q, ts *ImportTurnState, projectID string, st *jiraRunState, sp jira.MappedSprint, nowMs int64) (string, error) {
+func ensureJiraSprint(ctx context.Context, q *store.Q, ts *ImportTurnState, source, site, projectID string, st *jiraRunState, sp jira.MappedSprint, nowMs int64) (string, error) {
 	sidKey := strconv.FormatInt(sp.ID, 10)
 	st.SprintMeta[sidKey] = sp
 	if existing := st.SprintLocalIDs[sidKey]; existing != "" {
@@ -1364,9 +1491,16 @@ func ensureJiraSprint(ctx context.Context, q *store.Q, ts *ImportTurnState, proj
 		return "", err
 	}
 	if found && rec.LocalID != nil && *rec.LocalID != "" {
-		st.SprintLocalIDs[sidKey] = *rec.LocalID
-		st.Counts.SprintsExisting++
-		return *rec.LocalID, nil
+		var existsID string
+		err := q.Get(ctx, &existsID, `SELECT id FROM sprints WHERE id = ? AND project_id = ?`, *rec.LocalID, projectID)
+		if err == nil {
+			st.SprintLocalIDs[sidKey] = *rec.LocalID
+			st.Counts.SprintsExisting++
+			return *rec.LocalID, nil
+		}
+		if !store.NotFound(err) {
+			return "", err
+		}
 	}
 	state := sp.State
 	if state == "active" {
@@ -1444,7 +1578,11 @@ func ensureJiraSprint(ctx context.Context, q *store.Q, ts *ImportTurnState, proj
 	if err := q.Exec(ctx, `UPDATE projects SET sprints_enabled = TRUE WHERE id = ? AND NOT sprints_enabled`, projectID); err != nil {
 		return "", err
 	}
-	if _, err := ts.PutRecord(ctx, ImportRecordInput{ProjectID: projectID, Kind: jiraRecordSprint, ExternalID: sidKey, LocalID: sprint.ID}); err != nil {
+	if found {
+		if err := updateImportRecordLocal(ctx, q, projectID, source, site, jiraRecordSprint, sidKey, sprint.ID, nowMs); err != nil {
+			return "", err
+		}
+	} else if _, err := ts.PutRecord(ctx, ImportRecordInput{ProjectID: projectID, Kind: jiraRecordSprint, ExternalID: sidKey, LocalID: sprint.ID}); err != nil {
 		return "", err
 	}
 	st.SprintLocalIDs[sidKey] = sprint.ID
@@ -1505,7 +1643,7 @@ func (j *jiraImportSource) runImportIssuesPhase(ctx context.Context, client *jir
 					if !found {
 						if _, err := ts.PutRecord(ctx, ImportRecordInput{
 							Kind: jiraRecordIssue, ExternalID: stubExtID, State: ImportRecordSkipped,
-							Data: jiraIssueRecordData{Key: stubKey, Reason: "too_large"},
+							Data: jiraIssueRecordData{Key: stubKey, Reason: "too_large", RunID: turn.Import.ID, CheckedRunID: turn.Import.ID},
 						}); err != nil {
 							return err
 						}
@@ -1515,7 +1653,22 @@ func (j *jiraImportSource) runImportIssuesPhase(ctx context.Context, client *jir
 							return err
 						}
 					} else if rec.State == ImportRecordSkipped {
-						// Already skipped on an earlier cursor pass.
+						var recData jiraIssueRecordData
+						_ = json.Unmarshal(rec.Data, &recData)
+						if !jiraIssueCheckedThisRun(recData, turn.Import.ID) && !st.SeenInPage[stubExtID] {
+							st.SeenInPage[stubExtID] = true
+							recData.Key = stubKey
+							recData.Reason = "too_large"
+							recData.CheckedRunID = turn.Import.ID
+							if err := updateImportRecordDataByID(ctx, q, rec.ID, recData, turn.Clock().UnixMilli()); err != nil {
+								return err
+							}
+							st.Counts.JiraIssues++
+							st.Counts.TooLargeIssues++
+							if _, err := ts.AddNote(ctx, "issue_too_large", stubKey, "Issue exceeded the 32 MiB JSON limit and was left out", nil); err != nil {
+								return err
+							}
+						}
 					}
 					ts.SetCounts(map[string]ImportCount{"issues": {Done: st.Counts.JiraIssues, Total: max(st.ApproxTotal, st.Counts.JiraIssues)}})
 					ts.MarkProgress()
@@ -1542,6 +1695,9 @@ func (j *jiraImportSource) runImportIssuesPhase(ctx context.Context, client *jir
 			}
 			if res := j.importOneIssue(ctx, client, turn, st, stored, fieldByID, iss); res.Outcome != ImportOutcomeContinue {
 				return res
+			}
+			if turn.Service.onImportStep != nil {
+				turn.Service.onImportStep("jira:issue", turn.Import.ID)
 			}
 			if st.LimitIssuesHit || st.LimitItemsHit {
 				break
@@ -1600,64 +1756,104 @@ func (j *jiraImportSource) importOneIssue(
 		return jiraTurnError(err)
 	}
 
+	wasSkipped := false
 	if found {
-		if existingRec.State == ImportRecordSkipped {
-			return ImportTurnResult{Outcome: ImportOutcomeContinue}
-		}
-		var updatedRaw string
-		decodeField(iss.Fields, "updated", &updatedRaw)
-		updatedMs, _ := jira.ParseJiraTime(updatedRaw)
 		var recData jiraIssueRecordData
 		_ = json.Unmarshal(existingRec.Data, &recData)
-		if err := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
-			// Skip if this issue was written in the current run or already seen on this page (resume after mid-page stop).
-			if recData.RunID == turn.Import.ID || st.SeenInPage[issueExtID] {
-				return nil
+		if existingRec.State == ImportRecordSkipped {
+			if jiraIssueCheckedThisRun(recData, turn.Import.ID) || st.SeenInPage[issueExtID] {
+				return ImportTurnResult{Outcome: ImportOutcomeContinue}
 			}
-			st.SeenInPage[issueExtID] = true
-			st.Counts.JiraIssues++
-			var deletedAt *int64
-			err := q.Get(ctx, &deletedAt, `SELECT deleted_at FROM issues WHERE id = ?`, deref(existingRec.LocalID))
-			if store.NotFound(err) || deletedAt != nil {
-				st.Counts.DeletedHere++
-				if _, err := ts.AddNote(ctx, "issue_deleted_here", iss.Key, "Issue was deleted in Kura and was not recreated", nil); err != nil {
+			wasSkipped = true
+		} else {
+			var updatedRaw string
+			decodeField(iss.Fields, "updated", &updatedRaw)
+			updatedMs, _ := jira.ParseJiraTime(updatedRaw)
+			if err := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
+				// Skip if this issue was already written or evaluated in this run (resume after mid-page stop or token restart).
+				if jiraIssueCheckedThisRun(recData, turn.Import.ID) || st.SeenInPage[issueExtID] {
+					return nil
+				}
+				st.SeenInPage[issueExtID] = true
+				recData.CheckedRunID = turn.Import.ID
+				if err := updateImportRecordDataByID(ctx, q, existingRec.ID, recData, turn.Clock().UnixMilli()); err != nil {
 					return err
 				}
-			} else if err != nil {
-				return err
-			} else {
-				st.Counts.ExistingIssues++
-			}
-			if updatedMs > 0 && recData.UpdatedMs > 0 && updatedMs > recData.UpdatedMs {
-				st.Counts.ChangedSince++
-				if _, err := ts.AddNote(ctx, "issue_changed_since", iss.Key, "Issue changed in Jira after it was imported; Kura copy was left unchanged", nil); err != nil {
+				st.Counts.JiraIssues++
+				var deletedAt *int64
+				err := q.Get(ctx, &deletedAt, `SELECT deleted_at FROM issues WHERE id = ?`, deref(existingRec.LocalID))
+				if store.NotFound(err) || deletedAt != nil {
+					st.Counts.DeletedHere++
+					if _, err := ts.AddNote(ctx, "issue_deleted_here", iss.Key, "Issue was deleted in Kura and was not recreated", nil); err != nil {
+						return err
+					}
+				} else if err != nil {
 					return err
+				} else {
+					st.Counts.ExistingIssues++
 				}
+				if updatedMs > 0 && recData.UpdatedMs > 0 && updatedMs > recData.UpdatedMs {
+					st.Counts.ChangedSince++
+					if _, err := ts.AddNote(ctx, "issue_changed_since", iss.Key, "Issue changed in Jira after it was imported; Kura copy was left unchanged", nil); err != nil {
+						return err
+					}
+				}
+				return ts.SetPlace(st)
+			}); err != nil {
+				return jiraTurnError(err)
 			}
-			return ts.SetPlace(st)
-		}); err != nil {
-			return jiraTurnError(err)
+			return ImportTurnResult{Outcome: ImportOutcomeContinue}
 		}
-		return ImportTurnResult{Outcome: ImportOutcomeContinue}
 	}
 
-	if st.Counts.JiraIssues >= jiraMaxIssuesLimit {
+	maxIssues, maxItems := turn.Service.jiraImportLimits()
+	if st.Counts.JiraIssues >= maxIssues {
 		st.LimitIssuesHit = true
+		if !st.LimitIssuesNoted {
+			if err := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
+				if st.LimitIssuesNoted {
+					return nil
+				}
+				st.LimitIssuesNoted = true
+				if _, err := ts.AddNote(ctx, "issues_limit", turn.Import.SourceKey, "Import stopped at the "+strconv.FormatInt(maxIssues, 10)+" issue limit; remaining issues were left out", nil); err != nil {
+					return err
+				}
+				return ts.SetPlace(st)
+			}); err != nil {
+				return jiraTurnError(err)
+			}
+		}
 		return ImportTurnResult{Outcome: ImportOutcomeContinue}
 	}
 
 	// Restricted issue: never read or store title, text, comments, worklogs, files, links, or people.
 	if jira.IsRestrictedIssue(iss.Fields) {
 		if err := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
-			inserted, err := ts.PutRecord(ctx, ImportRecordInput{
-				ProjectID: projectID, Kind: jiraRecordIssue, ExternalID: issueExtID, State: ImportRecordSkipped,
-				Data: jiraIssueRecordData{Key: iss.Key, Reason: "restricted"},
-			})
-			if err != nil {
-				return err
-			}
-			if !inserted {
-				return nil
+			if wasSkipped {
+				var recData jiraIssueRecordData
+				_ = json.Unmarshal(existingRec.Data, &recData)
+				if jiraIssueCheckedThisRun(recData, turn.Import.ID) || st.SeenInPage[issueExtID] {
+					return nil
+				}
+				st.SeenInPage[issueExtID] = true
+				recData.Key = iss.Key
+				recData.Reason = "restricted"
+				recData.CheckedRunID = turn.Import.ID
+				if err := updateImportRecordDataByID(ctx, q, existingRec.ID, recData, turn.Clock().UnixMilli()); err != nil {
+					return err
+				}
+			} else {
+				inserted, err := ts.PutRecord(ctx, ImportRecordInput{
+					ProjectID: projectID, Kind: jiraRecordIssue, ExternalID: issueExtID, State: ImportRecordSkipped,
+					Data: jiraIssueRecordData{Key: iss.Key, Reason: "restricted", RunID: turn.Import.ID, CheckedRunID: turn.Import.ID},
+				})
+				if err != nil {
+					return err
+				}
+				if !inserted {
+					return nil
+				}
+				st.SeenInPage[issueExtID] = true
 			}
 			st.Counts.JiraIssues++
 			st.Counts.RestrictedIssues++
@@ -1676,13 +1872,13 @@ func (j *jiraImportSource) importOneIssue(
 	decodeField(iss.Fields, "comment", &commentPage)
 	comments, err := client.RemainingComments(ctx, iss.Key, commentPage)
 	if err != nil {
-		return j.handleSkippedIssueFetch(ctx, turn, st, projectID, issueExtID, iss.Key, err, "comment list")
+		return j.handleSkippedIssueFetch(ctx, turn, st, projectID, issueExtID, iss.Key, err, "comment list", wasSkipped, existingRec)
 	}
 	var worklogPage jira.WorklogPage
 	decodeField(iss.Fields, "worklog", &worklogPage)
 	worklogs, err := client.RemainingWorklogs(ctx, iss.Key, worklogPage)
 	if err != nil {
-		return j.handleSkippedIssueFetch(ctx, turn, st, projectID, issueExtID, iss.Key, err, "work log list")
+		return j.handleSkippedIssueFetch(ctx, turn, st, projectID, issueExtID, iss.Key, err, "work log list", wasSkipped, existingRec)
 	}
 	remoteLinks, err := client.RemoteLinks(ctx, iss.Key)
 	if err != nil && jira.KindOf(err) != jira.ErrNotFound {
@@ -1727,11 +1923,14 @@ func (j *jiraImportSource) importOneIssue(
 		if err := lockProject(ctx, q, projectID); err != nil {
 			return err
 		}
-		if _, exists, err := ts.LookupRecord(ctx, projectID, jiraRecordIssue, issueExtID); err != nil {
+		curRec, exists, err := ts.LookupRecord(ctx, projectID, jiraRecordIssue, issueExtID)
+		if err != nil {
 			return err
-		} else if exists {
+		}
+		if exists && curRec.State == ImportRecordDone {
 			return nil
 		}
+		wasSkippedInDB := exists && curRec.State == ImportRecordSkipped
 
 		var proj Project
 		if err := q.Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, projectID); err != nil {
@@ -1764,7 +1963,7 @@ func (j *jiraImportSource) importOneIssue(
 			}
 		}
 		for _, ms := range fetchedSprints {
-			if _, err := ensureJiraSprint(ctx, q, ts, projectID, st, ms, nowMs); err != nil {
+			if _, err := ensureJiraSprint(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, ms, nowMs); err != nil {
 				return err
 			}
 		}
@@ -2002,7 +2201,7 @@ func (j *jiraImportSource) importOneIssue(
 				}
 				continue
 			}
-			localFID, err := ensureJiraCustomField(ctx, q, ts, projectID, st, fid, f.Name, kuraType)
+			localFID, actualType, err := ensureJiraCustomField(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, fid, f.Name, kuraType, nowMs)
 			if err != nil {
 				return err
 			}
@@ -2010,8 +2209,15 @@ func (j *jiraImportSource) importOneIssue(
 			if !ok {
 				continue
 			}
-			if kuraType == "select" || kuraType == "multi_select" {
-				val, err = mergeFieldOptions(ctx, q, ts, localFID, kuraType, opts, iss.Key)
+			val, ok = adaptJiraFieldValue(actualType, kuraType, val)
+			if !ok {
+				if _, err := ts.AddNote(ctx, "field_type_changed", iss.Key, "Custom field "+f.Name+" has type "+actualType+" in Kura; value was skipped", nil); err != nil {
+					return err
+				}
+				continue
+			}
+			if actualType == "select" || actualType == "multi_select" {
+				val, err = mergeFieldOptions(ctx, q, ts, localFID, actualType, fieldValueOptions(val), iss.Key)
 				if err != nil {
 					return err
 				}
@@ -2032,12 +2238,20 @@ func (j *jiraImportSource) importOneIssue(
 			st.Counts.DroppedResDates++
 		}
 		if resName != "" {
-			localFID, err := ensureJiraCustomField(ctx, q, ts, projectID, st, jiraReservedKeyRes, jira.ReservedResFld, "select")
+			localFID, actualType, err := ensureJiraCustomField(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, jiraReservedKeyRes, jira.ReservedResFld, "select", nowMs)
 			if err != nil {
 				return err
 			}
-			if val, err := mergeFieldOptions(ctx, q, ts, localFID, "select", []string{resName}, iss.Key); err != nil {
-				return err
+			if val, ok := adaptJiraFieldValue(actualType, "select", resName); !ok {
+				if _, err := ts.AddNote(ctx, "field_type_changed", iss.Key, "Field "+jira.ReservedResFld+" has type "+actualType+" in Kura; value was skipped", nil); err != nil {
+					return err
+				}
+			} else if actualType == "select" || actualType == "multi_select" {
+				if val, err = mergeFieldOptions(ctx, q, ts, localFID, actualType, fieldValueOptions(val), iss.Key); err != nil {
+					return err
+				} else if !isEmptyValue(val) {
+					fieldVals = append(fieldVals, pendingFieldVal{fieldID: localFID, val: val})
+				}
 			} else if !isEmptyValue(val) {
 				fieldVals = append(fieldVals, pendingFieldVal{fieldID: localFID, val: val})
 			}
@@ -2053,12 +2267,20 @@ func (j *jiraImportSource) importOneIssue(
 				}
 			}
 			if len(names) > 0 {
-				localFID, err := ensureJiraCustomField(ctx, q, ts, projectID, st, jiraReservedKeyComp, jira.ReservedCompFld, "multi_select")
+				localFID, actualType, err := ensureJiraCustomField(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, jiraReservedKeyComp, jira.ReservedCompFld, "multi_select", nowMs)
 				if err != nil {
 					return err
 				}
-				if val, err := mergeFieldOptions(ctx, q, ts, localFID, "multi_select", names, iss.Key); err != nil {
-					return err
+				if val, ok := adaptJiraFieldValue(actualType, "multi_select", names); !ok {
+					if _, err := ts.AddNote(ctx, "field_type_changed", iss.Key, "Field "+jira.ReservedCompFld+" has type "+actualType+" in Kura; value was skipped", nil); err != nil {
+						return err
+					}
+				} else if actualType == "select" || actualType == "multi_select" {
+					if val, err = mergeFieldOptions(ctx, q, ts, localFID, actualType, fieldValueOptions(val), iss.Key); err != nil {
+						return err
+					} else if !isEmptyValue(val) {
+						fieldVals = append(fieldVals, pendingFieldVal{fieldID: localFID, val: val})
+					}
 				} else if !isEmptyValue(val) {
 					fieldVals = append(fieldVals, pendingFieldVal{fieldID: localFID, val: val})
 				}
@@ -2076,11 +2298,23 @@ func (j *jiraImportSource) importOneIssue(
 			origSec = tt.OriginalEstimateSeconds
 		}
 		if origSec > 0 {
-			localFID, err := ensureJiraCustomField(ctx, q, ts, projectID, st, jiraReservedKeyOrigEst, jira.ReservedOrigEstFld, "number")
+			localFID, actualType, err := ensureJiraCustomField(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, jiraReservedKeyOrigEst, jira.ReservedOrigEstFld, "number", nowMs)
 			if err != nil {
 				return err
 			}
-			fieldVals = append(fieldVals, pendingFieldVal{fieldID: localFID, val: float64(origSec) / 3600.0})
+			if val, ok := adaptJiraFieldValue(actualType, "number", float64(origSec)/3600.0); !ok {
+				if _, err := ts.AddNote(ctx, "field_type_changed", iss.Key, "Field "+jira.ReservedOrigEstFld+" has type "+actualType+" in Kura; value was skipped", nil); err != nil {
+					return err
+				}
+			} else if actualType == "select" || actualType == "multi_select" {
+				if val, err = mergeFieldOptions(ctx, q, ts, localFID, actualType, fieldValueOptions(val), iss.Key); err != nil {
+					return err
+				} else if !isEmptyValue(val) {
+					fieldVals = append(fieldVals, pendingFieldVal{fieldID: localFID, val: val})
+				}
+			} else {
+				fieldVals = append(fieldVals, pendingFieldVal{fieldID: localFID, val: val})
+			}
 		}
 
 		// Dates.
@@ -2161,12 +2395,7 @@ func (j *jiraImportSource) importOneIssue(
 		var reporter, assignee *jira.User
 		decodeField(iss.Fields, "reporter", &reporter)
 		decodeField(iss.Fields, "assignee", &assignee)
-		var repKeyPtr, repNamePtr *string
-		if reporter != nil {
-			rk := jira.JiraUserKey(reporter)
-			rn := strings.TrimSpace(firstNonEmpty(reporter.DisplayName, reporter.Name, rk))
-			repKeyPtr, repNamePtr = optional(rk), optional(rn)
-		}
+		repKeyPtr, repNamePtr := jiraCreditUser(reporter)
 		reporterID, importedName, err := credit.resolve(repKeyPtr, repNamePtr)
 		if err != nil {
 			return err
@@ -2185,12 +2414,25 @@ func (j *jiraImportSource) importOneIssue(
 				if len(clamped) > jira.MaxFieldTextBytes {
 					clamped = truncateUTF8String(clamped, jira.MaxFieldTextBytes)
 				}
-				localFID, err := ensureJiraCustomField(ctx, q, ts, projectID, st, jiraReservedKeyAssig, jira.ReservedAssigneeFld, "text")
+				localFID, actualType, err := ensureJiraCustomField(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, jiraReservedKeyAssig, jira.ReservedAssigneeFld, "text", nowMs)
 				if err != nil {
 					return err
 				}
-				fieldVals = append(fieldVals, pendingFieldVal{fieldID: localFID, val: clamped})
-				st.Counts.AssigneesAsText++
+				if val, ok := adaptJiraFieldValue(actualType, "text", clamped); !ok {
+					if _, err := ts.AddNote(ctx, "field_type_changed", iss.Key, "Field "+jira.ReservedAssigneeFld+" has type "+actualType+" in Kura; value was skipped", nil); err != nil {
+						return err
+					}
+				} else if actualType == "select" || actualType == "multi_select" {
+					if val, err = mergeFieldOptions(ctx, q, ts, localFID, actualType, fieldValueOptions(val), iss.Key); err != nil {
+						return err
+					} else if !isEmptyValue(val) {
+						fieldVals = append(fieldVals, pendingFieldVal{fieldID: localFID, val: val})
+						st.Counts.AssigneesAsText++
+					}
+				} else {
+					fieldVals = append(fieldVals, pendingFieldVal{fieldID: localFID, val: val})
+					st.Counts.AssigneesAsText++
+				}
 			}
 		}
 
@@ -2301,7 +2543,7 @@ func (j *jiraImportSource) importOneIssue(
 				}
 				relID := st.ReleaseLocalIDs[v.ID]
 				if relID == "" {
-					relID, err = ensureJiraRelease(ctx, q, ts, projectID, st, jira.MapVersion(v), nowMs)
+					relID, err = ensureJiraRelease(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, jira.MapVersion(v), nowMs)
 					if err != nil {
 						return err
 					}
@@ -2315,7 +2557,9 @@ func (j *jiraImportSource) importOneIssue(
 		// Custom field values.
 		for _, pv := range fieldVals {
 			var cf CustomField
-			if err := q.Get(ctx, &cf, `SELECT * FROM custom_fields WHERE id = ?`, pv.fieldID); err != nil {
+			if err := q.Get(ctx, &cf, `SELECT * FROM custom_fields WHERE id = ? AND project_id = ?`, pv.fieldID, projectID); store.NotFound(err) {
+				continue
+			} else if err != nil {
 				return err
 			}
 			cf.decode()
@@ -2324,7 +2568,7 @@ func (j *jiraImportSource) importOneIssue(
 			}
 		}
 
-		// Remote (web) links.
+		// Remote (web) links (Jira does not say who added them, so created_by stays empty).
 		for _, rl := range remoteLinks {
 			st.Counts.JiraRemoteLinks++
 			if ok, _ := jira.MapRemoteLink(rl); !ok {
@@ -2335,7 +2579,7 @@ func (j *jiraImportSource) importOneIssue(
 				continue
 			}
 			uTitle, _ := jira.ClampRunes(rl.Object.Title, jira.MaxIssueTitleRunes)
-			if _, _, err := insertImportIssueURL(ctx, q, issueID, IssueURL{URL: rl.Object.URL, Title: uTitle, Kind: "link", CreatedAt: createdAt}, reporterID); err != nil {
+			if _, _, err := insertImportIssueURL(ctx, q, issueID, IssueURL{URL: rl.Object.URL, Title: uTitle, Kind: "link", CreatedAt: createdAt}, nil); err != nil {
 				st.Counts.DroppedRemoteLinks++
 				if _, err := ts.AddNote(ctx, "remote_link_dropped", iss.Key, "Web link could not be saved", nil); err != nil {
 					return err
@@ -2368,12 +2612,7 @@ func (j *jiraImportSource) importOneIssue(
 				cmBody = truncateUTF8String(cmBody, jira.MaxTextBytes)
 				st.Counts.TextTruncated++
 			}
-			var ckPtr, cnPtr *string
-			if cm.Author != nil {
-				ck := jira.JiraUserKey(cm.Author)
-				cn := strings.TrimSpace(firstNonEmpty(cm.Author.DisplayName, cm.Author.Name, ck))
-				ckPtr, cnPtr = optional(ck), optional(cn)
-			}
+			ckPtr, cnPtr := jiraCreditUser(cm.Author)
 			authorID, impName, err := credit.resolve(ckPtr, cnPtr)
 			if err != nil {
 				return err
@@ -2429,12 +2668,7 @@ func (j *jiraImportSource) importOneIssue(
 					wlNote = truncateUTF8String(wlNote, jiraMaxTimeNoteBytes)
 				}
 			}
-			var wkPtr, wnPtr *string
-			if wl.Author != nil {
-				wk := jira.JiraUserKey(wl.Author)
-				wn := strings.TrimSpace(firstNonEmpty(wl.Author.DisplayName, wl.Author.Name, wk))
-				wkPtr, wnPtr = optional(wk), optional(wn)
-			}
+			wkPtr, wnPtr := jiraCreditUser(wl.Author)
 			userID, impName, err := credit.resolve(wkPtr, wnPtr)
 			if err != nil {
 				return err
@@ -2476,7 +2710,7 @@ func (j *jiraImportSource) importOneIssue(
 			if _, err := ts.PutRecord(ctx, ImportRecordInput{
 				ProjectID: projectID, Kind: jiraRecordParent, ExternalID: issueExtID, State: ImportRecordWaiting,
 				Data: jiraParentRecordData{
-					ChildID: issueID, ChildKey: upperKey, ChildTypeID: typeID, ParentKey: parentKey, IsSubtask: it.Subtask,
+					ChildID: issueID, ChildKey: upperKey, ChildTypeID: typeID, ParentKey: parentKey, IsSubtask: typeLevel == jira.TypeLevelSubtask,
 				},
 			}); err != nil {
 				return err
@@ -2505,8 +2739,6 @@ func (j *jiraImportSource) importOneIssue(
 						Kind:         mapped.Kind,
 						OriginalName: mapped.OriginalName,
 						CrossProject: mapped.CrossProject,
-						AuthorKey:    deref(repKeyPtr),
-						AuthorName:   deref(repNamePtr),
 						CreatedAt:    createdAt,
 						RunID:        turn.Import.ID,
 					},
@@ -2542,27 +2774,43 @@ func (j *jiraImportSource) importOneIssue(
 			st.Withheld = true
 		}
 
-		// Primary issue records.
-		if _, err := ts.PutRecord(ctx, ImportRecordInput{
-			ProjectID: projectID, Kind: jiraRecordIssue, ExternalID: issueExtID, LocalID: issueID, State: ImportRecordDone,
-			Data: jiraIssueRecordData{
-				Key: iss.Key, Number: jiraNum, KuraNumber: assignedNum, KuraKey: kuraKey,
-				Rank: jiraRank, UpdatedRaw: updatedRaw, UpdatedMs: updatedAt, RunID: turn.Import.ID,
-			},
+		// Primary issue records (update skipped record from an earlier run if it became readable).
+		issueData := jiraIssueRecordData{
+			Key: iss.Key, Number: jiraNum, KuraNumber: assignedNum, KuraKey: kuraKey,
+			Rank: jiraRank, UpdatedRaw: updatedRaw, UpdatedMs: updatedAt, RunID: turn.Import.ID, CheckedRunID: turn.Import.ID,
+		}
+		if wasSkippedInDB {
+			if err := updateImportRecordState(ctx, q, projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordIssue, issueExtID, issueID, ImportRecordDone, issueData, nowMs); err != nil {
+				return err
+			}
+			ts.MarkProgress()
+		} else if _, err := ts.PutRecord(ctx, ImportRecordInput{
+			ProjectID: projectID, Kind: jiraRecordIssue, ExternalID: issueExtID, LocalID: issueID, State: ImportRecordDone, Data: issueData,
 		}); err != nil {
 			return err
 		}
-		if _, err := ts.PutRecord(ctx, ImportRecordInput{
-			ProjectID: projectID, Kind: jiraRecordByKey, ExternalID: upperKey, LocalID: issueID, State: ImportRecordDone,
-			Data: jiraIssueRecordData{Key: iss.Key, Number: jiraNum, KuraNumber: assignedNum, KuraKey: kuraKey, RunID: turn.Import.ID},
+		byKeyData := jiraIssueRecordData{Key: iss.Key, Number: jiraNum, KuraNumber: assignedNum, KuraKey: kuraKey, RunID: turn.Import.ID, CheckedRunID: turn.Import.ID}
+		if inserted, err := ts.PutRecord(ctx, ImportRecordInput{
+			ProjectID: projectID, Kind: jiraRecordByKey, ExternalID: upperKey, LocalID: issueID, State: ImportRecordDone, Data: byKeyData,
 		}); err != nil {
 			return err
+		} else if !inserted {
+			if err := updateImportRecordState(ctx, q, projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordByKey, upperKey, issueID, ImportRecordDone, byKeyData, nowMs); err != nil {
+				return err
+			}
 		}
+		st.SeenInPage[issueExtID] = true
 
 		st.Counts.IssuesImported++
 		totalItems := st.Counts.CommentsImported + st.Counts.WorklogsImported + st.Counts.JiraLinks + st.Counts.RemoteLinksCreated
-		if totalItems > jiraMaxItemsLimit {
+		if totalItems > maxItems {
 			st.LimitItemsHit = true
+			if !st.LimitItemsNoted {
+				st.LimitItemsNoted = true
+				if _, err := ts.AddNote(ctx, "items_limit", turn.Import.SourceKey, "Import stopped at the "+strconv.FormatInt(maxItems, 10)+" item limit; remaining issues were left out", nil); err != nil {
+					return err
+				}
+			}
 		}
 		ts.SetCounts(map[string]ImportCount{"issues": {Done: st.Counts.JiraIssues, Total: max(st.ApproxTotal, st.Counts.JiraIssues)}})
 		return ts.SetPlace(st)
@@ -2573,51 +2821,77 @@ func (j *jiraImportSource) importOneIssue(
 	return ImportTurnResult{Outcome: ImportOutcomeContinue}
 }
 
-func (j *jiraImportSource) handleSkippedIssueFetch(ctx context.Context, turn *ImportTurn, st *jiraRunState, projectID, issueExtID, issKey string, err error, what string) ImportTurnResult {
+func (j *jiraImportSource) handleSkippedIssueFetch(ctx context.Context, turn *ImportTurn, st *jiraRunState, projectID, issueExtID, issKey string, err error, what string, wasSkipped bool, existingRec ImportRecord) ImportTurnResult {
+	recordSkip := func(reason, noteReason, detail string) ImportTurnResult {
+		txErr := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
+			if wasSkipped {
+				var recData jiraIssueRecordData
+				_ = json.Unmarshal(existingRec.Data, &recData)
+				if jiraIssueCheckedThisRun(recData, turn.Import.ID) || st.SeenInPage[issueExtID] {
+					return nil
+				}
+				recData.Key = issKey
+				recData.Reason = reason
+				recData.CheckedRunID = turn.Import.ID
+				if err := updateImportRecordDataByID(ctx, q, existingRec.ID, recData, turn.Clock().UnixMilli()); err != nil {
+					return err
+				}
+			} else {
+				inserted, err := ts.PutRecord(ctx, ImportRecordInput{
+					ProjectID: projectID, Kind: jiraRecordIssue, ExternalID: issueExtID, State: ImportRecordSkipped,
+					Data: jiraIssueRecordData{Key: issKey, Reason: reason, RunID: turn.Import.ID, CheckedRunID: turn.Import.ID},
+				})
+				if err != nil || !inserted {
+					return err
+				}
+			}
+			st.SeenInPage[issueExtID] = true
+			st.Counts.JiraIssues++
+			if reason == "too_large" {
+				st.Counts.TooLargeIssues++
+			} else {
+				st.Counts.MissingIssues++
+			}
+			if _, err := ts.AddNote(ctx, noteReason, issKey, detail, nil); err != nil {
+				return err
+			}
+			return ts.SetPlace(st)
+		})
+		if txErr != nil {
+			return jiraTurnError(txErr)
+		}
+		return ImportTurnResult{Outcome: ImportOutcomeContinue}
+	}
 	switch jira.KindOf(err) {
 	case jira.ErrTooLarge:
-		txErr := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
-			inserted, err := ts.PutRecord(ctx, ImportRecordInput{
-				ProjectID: projectID, Kind: jiraRecordIssue, ExternalID: issueExtID, State: ImportRecordSkipped,
-				Data: jiraIssueRecordData{Key: issKey, Reason: "too_large"},
-			})
-			if err != nil || !inserted {
-				return err
-			}
-			st.Counts.JiraIssues++
-			st.Counts.TooLargeIssues++
-			if _, err := ts.AddNote(ctx, "issue_too_large", issKey, "Issue "+what+" exceeded size or item limit and was left out", nil); err != nil {
-				return err
-			}
-			return ts.SetPlace(st)
-		})
-		if txErr != nil {
-			return jiraTurnError(txErr)
-		}
-		return ImportTurnResult{Outcome: ImportOutcomeContinue}
+		return recordSkip("too_large", "issue_too_large", "Issue "+what+" exceeded size or item limit and was left out")
 	case jira.ErrNotFound:
-		txErr := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
-			inserted, err := ts.PutRecord(ctx, ImportRecordInput{
-				ProjectID: projectID, Kind: jiraRecordIssue, ExternalID: issueExtID, State: ImportRecordSkipped,
-				Data: jiraIssueRecordData{Key: issKey, Reason: "missing"},
-			})
-			if err != nil || !inserted {
-				return err
-			}
-			st.Counts.JiraIssues++
-			st.Counts.MissingIssues++
-			if _, err := ts.AddNote(ctx, "issue_missing", issKey, "Issue was deleted or moved during the import and was left out", nil); err != nil {
-				return err
-			}
-			return ts.SetPlace(st)
-		})
-		if txErr != nil {
-			return jiraTurnError(txErr)
-		}
-		return ImportTurnResult{Outcome: ImportOutcomeContinue}
+		return recordSkip("missing", "issue_missing", "Issue was deleted or moved during the import and was left out")
 	default:
 		return jiraTurnError(err)
 	}
+}
+
+func jiraClampCreditName(raw string) string {
+	clean := strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsControl(r), r == '\u2028', r == '\u2029':
+			return ' '
+		case r >= '\u202a' && r <= '\u202e', r >= '\u2066' && r <= '\u2069':
+			return -1
+		}
+		return r
+	}, raw)
+	clean, _ = jira.ClampRunes(strings.TrimSpace(clean), jiraMaxCreditNameRunes)
+	return strings.TrimSpace(clean)
+}
+
+func jiraCreditUser(u *jira.User) (keyPtr, namePtr *string) {
+	if u == nil {
+		return nil, nil
+	}
+	k := jira.JiraUserKey(u)
+	return optional(k), optional(jiraClampCreditName(firstNonEmpty(u.DisplayName, u.Name, k)))
 }
 
 func buildJiraCredit(ctx context.Context, q *store.Q, workspaceID string, actor Actor, managed bool, stored jiraStoredMapping) (importCredit, map[string]string, error) {
@@ -2639,22 +2913,23 @@ func buildJiraCredit(ctx context.Context, q *store.Q, workspaceID string, actor 
 	}
 	for jiraKey, choice := range stored.Mapping.People {
 		dp := dryByKey[jiraKey]
+		display := jiraClampCreditName(dp.DisplayName)
 		uid := strings.TrimSpace(choice.UserID)
 		if uid == "" {
-			credit.allow(jiraKey, "", dp.DisplayName)
+			credit.allow(jiraKey, "", display)
 			continue
 		}
 		m, ok := byID[uid]
 		if !ok || m.DisabledAt != nil || m.Kind != "human" {
-			credit.allow(jiraKey, "", dp.DisplayName)
+			credit.allow(jiraKey, "", display)
 			continue
 		}
 		// Automatic email proposals require a verified address matching the member's current email.
 		if dp.ProposedUserID == uid && dp.MatchReason != "manual" && (m.VerifiedAt == nil || (dp.Email != "" && !strings.EqualFold(deref(m.Email), dp.Email))) {
-			credit.allow(jiraKey, "", dp.DisplayName)
+			credit.allow(jiraKey, "", display)
 			continue
 		}
-		credit.allow(jiraKey, uid, dp.DisplayName)
+		credit.allow(jiraKey, uid, display)
 		if managed || uid == actor.UserID {
 			peopleMap[jiraKey] = uid
 		}
@@ -2741,9 +3016,101 @@ func jiraCustomFieldValue(kuraType string, textRes jira.TextResult, opts []strin
 	}
 }
 
+func adaptJiraFieldValue(actualType, expectedType string, val any) (any, bool) {
+	if actualType == expectedType {
+		return val, true
+	}
+	asString := func(v any) (string, bool) {
+		switch x := v.(type) {
+		case string:
+			return strings.TrimSpace(x), strings.TrimSpace(x) != ""
+		case []string:
+			return strings.Join(x, ", "), len(x) > 0
+		case float64:
+			return strconv.FormatFloat(x, 'f', -1, 64), true
+		default:
+			return "", false
+		}
+	}
+	switch actualType {
+	case "text":
+		s, ok := asString(val)
+		if !ok {
+			return nil, false
+		}
+		if len(s) > jira.MaxFieldTextBytes {
+			s = truncateUTF8String(s, jira.MaxFieldTextBytes)
+		}
+		return s, true
+	case "select":
+		if list, ok := val.([]string); ok && len(list) > 0 {
+			return list[0], true
+		}
+		s, ok := asString(val)
+		return s, ok
+	case "multi_select":
+		if list, ok := val.([]string); ok && len(list) > 0 {
+			return list, true
+		}
+		s, ok := asString(val)
+		if !ok {
+			return nil, false
+		}
+		return []string{s}, true
+	case "number":
+		switch x := val.(type) {
+		case float64:
+			return x, true
+		case string:
+			v, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+				return nil, false
+			}
+			return v, true
+		default:
+			return nil, false
+		}
+	case "date":
+		s, ok := val.(string)
+		if !ok {
+			return nil, false
+		}
+		return jira.ParseJiraDate(s)
+	case "url":
+		s, ok := val.(string)
+		if !ok {
+			return nil, false
+		}
+		s = strings.TrimSpace(s)
+		u, err := url.Parse(s)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(s) > jira.MaxURLBytes {
+			return nil, false
+		}
+		return s, true
+	default:
+		return nil, false
+	}
+}
+
+func fieldValueOptions(val any) []string {
+	switch x := val.(type) {
+	case []string:
+		return x
+	case string:
+		if strings.TrimSpace(x) == "" {
+			return nil
+		}
+		return []string{x}
+	default:
+		return nil
+	}
+}
+
 func mergeFieldOptions(ctx context.Context, q *store.Q, ts *ImportTurnState, fieldID, kuraType string, rawOpts []string, issKey string) (any, error) {
 	var cf CustomField
-	if err := q.Get(ctx, &cf, `SELECT * FROM custom_fields WHERE id = ?`, fieldID); err != nil {
+	if err := q.Get(ctx, &cf, `SELECT * FROM custom_fields WHERE id = ?`, fieldID); store.NotFound(err) {
+		return nil, nil
+	} else if err != nil {
 		return nil, err
 	}
 	cf.decode()
@@ -2806,7 +3173,7 @@ func recordLabelOnce(ctx context.Context, q *store.Q, ts *ImportTurnState, proje
 	return labelID, inserted
 }
 
-func ensureJiraRelease(ctx context.Context, q *store.Q, ts *ImportTurnState, projectID string, st *jiraRunState, rel jira.MappedRelease, nowMs int64) (string, error) {
+func ensureJiraRelease(ctx context.Context, q *store.Q, ts *ImportTurnState, source, site, projectID string, st *jiraRunState, rel jira.MappedRelease, nowMs int64) (string, error) {
 	if existing := st.ReleaseLocalIDs[rel.ID]; existing != "" {
 		return existing, nil
 	}
@@ -2815,9 +3182,16 @@ func ensureJiraRelease(ctx context.Context, q *store.Q, ts *ImportTurnState, pro
 		return "", err
 	}
 	if found && rec.LocalID != nil && *rec.LocalID != "" {
-		st.ReleaseLocalIDs[rel.ID] = *rec.LocalID
-		st.Counts.ReleasesExisting++
-		return *rec.LocalID, nil
+		var existsID string
+		err := q.Get(ctx, &existsID, `SELECT id FROM releases WHERE id = ? AND project_id = ?`, *rec.LocalID, projectID)
+		if err == nil {
+			st.ReleaseLocalIDs[rel.ID] = *rec.LocalID
+			st.Counts.ReleasesExisting++
+			return *rec.LocalID, nil
+		}
+		if !store.NotFound(err) {
+			return "", err
+		}
 	}
 	var existing []struct {
 		Name string `db:"name"`
@@ -2853,7 +3227,11 @@ func ensureJiraRelease(ctx context.Context, q *store.Q, ts *ImportTurnState, pro
 		r.ID, projectID, r.Name, r.Notes, r.State, r.ReleaseDate, r.ReleasedAt, rank, nowMs); err != nil {
 		return "", err
 	}
-	if _, err := ts.PutRecord(ctx, ImportRecordInput{ProjectID: projectID, Kind: jiraRecordRelease, ExternalID: rel.ID, LocalID: r.ID}); err != nil {
+	if found {
+		if err := updateImportRecordLocal(ctx, q, projectID, source, site, jiraRecordRelease, rel.ID, r.ID, nowMs); err != nil {
+			return "", err
+		}
+	} else if _, err := ts.PutRecord(ctx, ImportRecordInput{ProjectID: projectID, Kind: jiraRecordRelease, ExternalID: rel.ID, LocalID: r.ID}); err != nil {
 		return "", err
 	}
 	st.ReleaseLocalIDs[rel.ID] = r.ID
@@ -2861,291 +3239,568 @@ func ensureJiraRelease(ctx context.Context, q *store.Q, ts *ImportTurnState, pro
 	return r.ID, nil
 }
 
-func (j *jiraImportSource) runImportLinksPhase(ctx context.Context, turn *ImportTurn, st *jiraRunState, stored jiraStoredMapping) ImportTurnResult {
+type wsKeyRef struct {
+	ProjectID string `db:"project_id"`
+	Key       string `db:"external_id"`
+	LocalID   string `db:"local_id"`
+}
+
+func loadProjectKeysByExternal(ctx context.Context, q *store.Q, projectID, source, site string, keys []string) (map[string]wsKeyRef, error) {
+	out := make(map[string]wsKeyRef, len(keys))
+	for i := 0; i < len(keys); i += jiraKeyLookupChunk {
+		chunk := keys[i:min(i+jiraKeyLookupChunk, len(keys))]
+		if len(chunk) == 0 {
+			continue
+		}
+		var rows []wsKeyRef
+		var args []any
+		args = append(args, projectID, source, site, jiraRecordByKey, ImportRecordDone)
+		for _, k := range chunk {
+			args = append(args, k)
+		}
+		if err := q.Select(ctx, &rows, `SELECT project_id, external_id, local_id FROM import_records
+			WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND state = ? AND local_id IS NOT NULL
+			AND external_id IN (`+placeholders(len(chunk))+`)`, args...); err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out[strings.ToUpper(r.Key)] = r
+		}
+	}
+	return out, nil
+}
+
+func loadOtherReadableKeys(ctx context.Context, q *store.Q, workspaceID, excludeProjectID, source, site string, keys []string, checkReadable func(string) bool) (map[string]wsKeyRef, error) {
+	out := map[string]wsKeyRef{}
+	for i := 0; i < len(keys); i += jiraKeyLookupChunk {
+		chunk := keys[i:min(i+jiraKeyLookupChunk, len(keys))]
+		if len(chunk) == 0 {
+			continue
+		}
+		var rows []wsKeyRef
+		var args []any
+		args = append(args, workspaceID, excludeProjectID, source, site, jiraRecordByKey, ImportRecordDone)
+		for _, k := range chunk {
+			args = append(args, k)
+		}
+		if err := q.Select(ctx, &rows, `SELECT r.project_id, r.external_id, r.local_id
+			FROM import_records r
+			JOIN projects p ON p.id = r.project_id
+			WHERE p.workspace_id = ? AND r.project_id <> ? AND r.source = ? AND r.site = ? AND r.kind = ? AND r.state = ? AND r.local_id IS NOT NULL
+			AND r.external_id IN (`+placeholders(len(chunk))+`)
+			ORDER BY r.project_id, r.id`, args...); err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			uk := strings.ToUpper(r.Key)
+			if _, exists := out[uk]; exists {
+				continue
+			}
+			if !checkReadable(r.ProjectID) {
+				continue
+			}
+			out[uk] = r
+		}
+	}
+	return out, nil
+}
+
+func placeholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
+}
+
+func (j *jiraImportSource) runImportLinksPhase(ctx context.Context, turn *ImportTurn, st *jiraRunState, stepHook func(string)) ImportTurnResult {
 	projectID := deref(turn.Import.ProjectID)
-	err := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
-		if err := lockProject(ctx, q, projectID); err != nil {
-			return err
-		}
+	batchSize := turn.Service.jiraImportBatchSize()
+	if st.LinksStep == "" {
+		st.LinksStep = "parents"
+		st.LinksCursor = ""
 		st.Counts.CrossLinksWaiting = 0
+	}
 
-		// Resolve waiting parents in this project.
-		var waitingParents []importRecordRow
-		if err := q.Select(ctx, &waitingParents, `SELECT `+importRecordColumns+` FROM import_records
-			WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND state = ? ORDER BY id`,
-			projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordParent, ImportRecordWaiting); err != nil {
-			return err
-		}
-		for _, rec := range waitingParents {
-			var data jiraParentRecordData
-			_ = json.Unmarshal([]byte(rec.DataRaw), &data)
-			var parentLocalID string
-			err := q.Get(ctx, &parentLocalID, `SELECT local_id FROM import_records
-				WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND external_id = ? AND state = ?`,
-				projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordByKey, data.ParentKey, ImportRecordDone)
-			if store.NotFound(err) || parentLocalID == "" {
-				if data.IsSubtask {
-					if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, parent_id = NULL WHERE id = ?`, st.DefaultTypeID, data.ChildID); err != nil {
-						return err
-					}
-					st.Counts.SubtasksPromoted++
-					if _, err := ts.AddNote(ctx, "subtask_promoted", data.ChildKey, "Subtask parent "+data.ParentKey+" was left out; promoted to standard type", nil); err != nil {
-						return err
-					}
-				} else {
-					st.Counts.ParentsLeftOut++
-					if _, err := ts.AddNote(ctx, "parent_left_out", data.ChildKey, "Parent "+data.ParentKey+" was left out", nil); err != nil {
-						return err
-					}
-				}
-				if err := skipWaitingRecord(ctx, q, rec.ID, turn.Clock().UnixMilli()); err != nil {
-					return err
-				}
-				continue
-			}
-			if err != nil {
+	for ctx.Err() == nil && st.Phase == jiraRunPhaseLinks {
+		err := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
+			if err := lockProject(ctx, q, projectID); err != nil {
 				return err
 			}
-			// Verify child and parent still exist and check hierarchy level / cycles.
-			var childLevel, parentLevel string
-			if err := q.Get(ctx, &childLevel, `SELECT t.level FROM issues i JOIN issue_types t ON t.id = i.type_id WHERE i.id = ? AND i.deleted_at IS NULL`, data.ChildID); store.NotFound(err) {
-				if err := skipWaitingRecord(ctx, q, rec.ID, turn.Clock().UnixMilli()); err != nil {
+			nowMs := turn.Clock().UnixMilli()
+
+			switch st.LinksStep {
+			case "parents":
+				var waitingParents []importRecordRow
+				if err := q.Select(ctx, &waitingParents, `SELECT `+importRecordColumns+` FROM import_records
+					WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND state = ? AND id > ?
+					ORDER BY id LIMIT ?`,
+					projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordParent, ImportRecordWaiting, st.LinksCursor, batchSize); err != nil {
 					return err
 				}
-				continue
-			} else if err != nil {
-				return err
-			}
-			if err := q.Get(ctx, &parentLevel, `SELECT t.level FROM issues i JOIN issue_types t ON t.id = i.type_id WHERE i.id = ? AND i.deleted_at IS NULL`, parentLocalID); store.NotFound(err) {
-				if data.IsSubtask {
-					if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, parent_id = NULL WHERE id = ?`, st.DefaultTypeID, data.ChildID); err != nil {
+				for _, rec := range waitingParents {
+					st.LinksCursor = rec.ID
+					var data jiraParentRecordData
+					_ = json.Unmarshal([]byte(rec.DataRaw), &data)
+
+					// Verify child exists and read its real Kura type level.
+					var childLevel string
+					if err := q.Get(ctx, &childLevel, `SELECT t.level FROM issues i JOIN issue_types t ON t.id = i.type_id WHERE i.id = ? AND i.deleted_at IS NULL`, data.ChildID); store.NotFound(err) {
+						if err := skipWaitingRecord(ctx, q, rec.ID, nowMs); err != nil {
+							return err
+						}
+						continue
+					} else if err != nil {
 						return err
 					}
-					st.Counts.SubtasksPromoted++
-				} else {
-					st.Counts.ParentsLeftOut++
-				}
-				if err := skipWaitingRecord(ctx, q, rec.ID, turn.Clock().UnixMilli()); err != nil {
-					return err
-				}
-				continue
-			} else if err != nil {
-				return err
-			}
-			if childLevel == jira.TypeLevelEpic && parentLevel == jira.TypeLevelEpic {
-				if _, _, err := insertJiraIssueLink(ctx, q, data.ChildID, parentLocalID, jira.LinkKindRelates, nil, turn.Clock().UnixMilli()); err != nil {
-					return err
-				}
-				st.Counts.EpicAsRelates++
-				if _, err := ts.AddNote(ctx, "epic_as_relates", data.ChildKey, "Epic parent link to "+data.ParentKey+" became a relates link", nil); err != nil {
-					return err
-				}
-				if _, err := ts.ResolveRecord(ctx, projectID, jiraRecordParent, rec.ExternalID, parentLocalID, data); err != nil {
-					return err
-				}
-				continue
-			}
-			cycle, err := wouldCreateParentCycle(ctx, q, data.ChildID, parentLocalID)
-			if err != nil {
-				return err
-			}
-			if cycle || data.ChildID == parentLocalID {
-				if _, err := ts.AddNote(ctx, "parent_left_out", data.ChildKey, "Parent link to "+data.ParentKey+" would form a cycle and was left out", nil); err != nil {
-					return err
-				}
-				if err := skipWaitingRecord(ctx, q, rec.ID, turn.Clock().UnixMilli()); err != nil {
-					return err
-				}
-				continue
-			}
-			if err := q.Exec(ctx, `UPDATE issues SET parent_id = ? WHERE id = ?`, parentLocalID, data.ChildID); err != nil {
-				return err
-			}
-			if _, err := ts.ResolveRecord(ctx, projectID, jiraRecordParent, rec.ExternalID, parentLocalID, data); err != nil {
-				return err
-			}
-		}
 
-		// Resolve waiting links in THIS project AND cross-project waiting links in other projects of the same workspace/source/site.
-		var waitingLinks []importRecordRow
-		if err := q.Select(ctx, &waitingLinks, `SELECT r.id, r.project_id, r.source, r.site, r.kind, r.external_id, r.local_id, r.state, r.data, r.created_at, r.updated_at
-			FROM import_records r
-			JOIN projects p ON p.id = r.project_id
-			WHERE p.workspace_id = ? AND r.source = ? AND r.site = ? AND r.kind = ? AND r.state = ?
-			ORDER BY CASE WHEN r.project_id = ? THEN 0 ELSE 1 END, r.project_id, r.id`,
-			turn.Import.WorkspaceID, turn.Import.Source, turn.Import.SourceSite, jiraRecordLink, ImportRecordWaiting, projectID); err != nil {
-			return err
-		}
-
-		// Build a map of Jira keys imported into this workspace from the same source and site.
-		type wsKeyRef struct {
-			ProjectID string `db:"project_id"`
-			Key       string `db:"external_id"`
-			LocalID   string `db:"local_id"`
-		}
-		var wsKeyRows []wsKeyRef
-		if err := q.Select(ctx, &wsKeyRows, `SELECT r.project_id, r.external_id, r.local_id
-			FROM import_records r
-			JOIN projects p ON p.id = r.project_id
-			WHERE p.workspace_id = ? AND r.source = ? AND r.site = ? AND r.kind = ? AND r.state = ? AND r.local_id IS NOT NULL`,
-			turn.Import.WorkspaceID, turn.Import.Source, turn.Import.SourceSite, jiraRecordByKey, ImportRecordDone); err != nil {
-			return err
-		}
-		wsKeys := make(map[string]wsKeyRef, len(wsKeyRows))
-		for _, r := range wsKeyRows {
-			wsKeys[strings.ToUpper(r.Key)] = r
-		}
-
-		role, err := turn.Service.workspaceRole(ctx, q, turn.Actor, turn.Import.WorkspaceID, canWrite)
-		if err != nil {
-			return err
-		}
-		managed := workspaceLevel(role) == canManage && turn.Actor.Person() == nil
-		credit, _, err := buildJiraCredit(ctx, q, turn.Import.WorkspaceID, turn.Actor, managed, stored)
-		if err != nil {
-			return err
-		}
-
-		lockedProjects := map[string]bool{projectID: true}
-		canReadCache := map[string]bool{projectID: true}
-		checkReadable := func(pid string) bool {
-			if ok, seen := canReadCache[pid]; seen {
-				return ok
-			}
-			_, err := turn.Service.project(ctx, q, turn.Actor, pid, canRead)
-			ok := err == nil
-			canReadCache[pid] = ok
-			return ok
-		}
-
-		for _, rec := range waitingLinks {
-			var data jiraLinkRecordData
-			_ = json.Unmarshal([]byte(rec.DataRaw), &data)
-			fromOtherProject := rec.ProjectID != projectID
-
-			srcRef, srcOK := wsKeys[strings.ToUpper(data.SourceKey)]
-			dstRef, dstOK := wsKeys[strings.ToUpper(data.TargetKey)]
-
-			// Cross-project waiting records from another project only matter if they involve this project.
-			if fromOtherProject && srcRef.ProjectID != projectID && dstRef.ProjectID != projectID {
-				continue
-			}
-
-			if srcOK && dstOK {
-				// Respect read access on both projects before creating or resolving cross-project links.
-				if !checkReadable(srcRef.ProjectID) || !checkReadable(dstRef.ProjectID) {
-					continue
-				}
-				if srcRef.LocalID == dstRef.LocalID {
-					if err := skipWaitingRecord(ctx, q, rec.ID, turn.Clock().UnixMilli()); err != nil {
+					var parentLocalID string
+					err := q.Get(ctx, &parentLocalID, `SELECT local_id FROM import_records
+						WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND external_id = ? AND state = ?`,
+						projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordByKey, data.ParentKey, ImportRecordDone)
+					if store.NotFound(err) || parentLocalID == "" {
+						if childLevel == jira.TypeLevelSubtask {
+							if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, parent_id = NULL WHERE id = ?`, st.DefaultTypeID, data.ChildID); err != nil {
+								return err
+							}
+							st.Counts.SubtasksPromoted++
+							if _, err := ts.AddNote(ctx, "subtask_promoted", data.ChildKey, "Subtask parent "+data.ParentKey+" was left out; promoted to standard type", nil); err != nil {
+								return err
+							}
+						} else {
+							st.Counts.ParentsLeftOut++
+							if _, err := ts.AddNote(ctx, "parent_left_out", data.ChildKey, "Parent "+data.ParentKey+" was left out", nil); err != nil {
+								return err
+							}
+						}
+						if err := skipWaitingRecord(ctx, q, rec.ID, nowMs); err != nil {
+							return err
+						}
+						continue
+					}
+					if err != nil {
 						return err
 					}
-					continue
-				}
-				// Verify neither issue is in trash or permanently deleted.
-				var alive int
-				if err := q.Get(ctx, &alive, `SELECT COUNT(*) FROM issues WHERE id IN (?, ?) AND deleted_at IS NULL`, srcRef.LocalID, dstRef.LocalID); err != nil {
-					return err
-				}
-				if alive < 2 {
-					if err := skipWaitingRecord(ctx, q, rec.ID, turn.Clock().UnixMilli()); err != nil {
+
+					var parentLevel string
+					if err := q.Get(ctx, &parentLevel, `SELECT t.level FROM issues i JOIN issue_types t ON t.id = i.type_id WHERE i.id = ? AND i.deleted_at IS NULL`, parentLocalID); store.NotFound(err) {
+						if childLevel == jira.TypeLevelSubtask {
+							if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, parent_id = NULL WHERE id = ?`, st.DefaultTypeID, data.ChildID); err != nil {
+								return err
+							}
+							st.Counts.SubtasksPromoted++
+							if _, err := ts.AddNote(ctx, "subtask_promoted", data.ChildKey, "Subtask parent "+data.ParentKey+" is in the trash; promoted to standard type", nil); err != nil {
+								return err
+							}
+						} else {
+							st.Counts.ParentsLeftOut++
+							if _, err := ts.AddNote(ctx, "parent_left_out", data.ChildKey, "Parent "+data.ParentKey+" is in the trash and was left out", nil); err != nil {
+								return err
+							}
+						}
+						if err := skipWaitingRecord(ctx, q, rec.ID, nowMs); err != nil {
+							return err
+						}
+						continue
+					} else if err != nil {
 						return err
 					}
-					if !fromOtherProject {
+
+					// checkParent rule: an epic may never have a parent (convert to relates link).
+					if childLevel == jira.TypeLevelEpic {
+						if _, _, err := insertJiraIssueLink(ctx, q, data.ChildID, parentLocalID, jira.LinkKindRelates, nil, nowMs); err != nil {
+							return err
+						}
+						st.Counts.EpicAsRelates++
+						if _, err := ts.AddNote(ctx, "epic_as_relates", data.ChildKey, "Epic parent link to "+data.ParentKey+" became a relates link", nil); err != nil {
+							return err
+						}
+						if _, err := ts.ResolveRecord(ctx, projectID, jiraRecordParent, rec.ExternalID, parentLocalID, data); err != nil {
+							return err
+						}
+						continue
+					}
+
+					// checkParent rule: a subtask may never be a parent.
+					if parentLevel == jira.TypeLevelSubtask {
+						if childLevel == jira.TypeLevelSubtask {
+							if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, parent_id = NULL WHERE id = ?`, st.DefaultTypeID, data.ChildID); err != nil {
+								return err
+							}
+							st.Counts.SubtasksPromoted++
+							if _, err := ts.AddNote(ctx, "subtask_promoted", data.ChildKey, "Subtask parent "+data.ParentKey+" is a subtask; promoted to standard type", nil); err != nil {
+								return err
+							}
+						} else {
+							st.Counts.ParentsLeftOut++
+							if _, err := ts.AddNote(ctx, "parent_left_out", data.ChildKey, "Parent link to "+data.ParentKey+" was left out because a subtask cannot be a parent", nil); err != nil {
+								return err
+							}
+						}
+						if err := skipWaitingRecord(ctx, q, rec.ID, nowMs); err != nil {
+							return err
+						}
+						continue
+					}
+
+					cycle, err := wouldCreateParentCycle(ctx, q, data.ChildID, parentLocalID)
+					if err != nil {
+						return err
+					}
+					if cycle || data.ChildID == parentLocalID {
+						if childLevel == jira.TypeLevelSubtask {
+							if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, parent_id = NULL WHERE id = ?`, st.DefaultTypeID, data.ChildID); err != nil {
+								return err
+							}
+							st.Counts.SubtasksPromoted++
+							if _, err := ts.AddNote(ctx, "subtask_promoted", data.ChildKey, "Subtask parent "+data.ParentKey+" would form a cycle; promoted to standard type", nil); err != nil {
+								return err
+							}
+						} else {
+							st.Counts.ParentsLeftOut++
+							if _, err := ts.AddNote(ctx, "parent_left_out", data.ChildKey, "Parent link to "+data.ParentKey+" would form a cycle and was left out", nil); err != nil {
+								return err
+							}
+						}
+						if err := skipWaitingRecord(ctx, q, rec.ID, nowMs); err != nil {
+							return err
+						}
+						continue
+					}
+
+					// checkParent rule: an issue with children cannot be a subtask.
+					if childLevel == jira.TypeLevelSubtask {
+						var childCount int
+						if err := q.Get(ctx, &childCount, `SELECT COUNT(*) FROM issues WHERE parent_id = ? AND deleted_at IS NULL`, data.ChildID); err != nil {
+							return err
+						}
+						if childCount > 0 {
+							if err := q.Exec(ctx, `UPDATE issues SET type_id = ? WHERE id = ?`, st.DefaultTypeID, data.ChildID); err != nil {
+								return err
+							}
+							st.Counts.SubtasksPromoted++
+							if _, err := ts.AddNote(ctx, "subtask_promoted", data.ChildKey, "Subtask has child issues and was promoted to standard type", nil); err != nil {
+								return err
+							}
+						}
+					}
+
+					if err := q.Exec(ctx, `UPDATE issues SET parent_id = ? WHERE id = ?`, parentLocalID, data.ChildID); err != nil {
+						return err
+					}
+					if _, err := ts.ResolveRecord(ctx, projectID, jiraRecordParent, rec.ExternalID, parentLocalID, data); err != nil {
+						return err
+					}
+				}
+				if len(waitingParents) < batchSize {
+					st.LinksStep = "subtasks"
+					st.LinksCursor = ""
+				}
+
+			case "subtasks":
+				// Promote any issue created in this run whose real Kura type is subtask and has no parent or has children.
+				var rows []importRecordRow
+				if err := q.Select(ctx, &rows, `SELECT `+importRecordColumns+` FROM import_records
+					WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND state = ? AND local_id IS NOT NULL AND id > ?
+					ORDER BY id LIMIT ?`,
+					projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordIssue, ImportRecordDone, st.LinksCursor, batchSize); err != nil {
+					return err
+				}
+				for _, rec := range rows {
+					st.LinksCursor = rec.ID
+					var data jiraIssueRecordData
+					_ = json.Unmarshal([]byte(rec.DataRaw), &data)
+					if data.RunID != turn.Import.ID || deref(rec.LocalID) == "" {
+						continue
+					}
+					var iss struct {
+						ParentID *string `db:"parent_id"`
+						Level    string  `db:"level"`
+						Children int     `db:"children"`
+					}
+					err := q.Get(ctx, &iss, `SELECT i.parent_id, t.level,
+						(SELECT COUNT(*) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS children
+						FROM issues i JOIN issue_types t ON t.id = i.type_id
+						WHERE i.id = ? AND i.deleted_at IS NULL`, deref(rec.LocalID))
+					if store.NotFound(err) {
+						continue
+					}
+					if err != nil {
+						return err
+					}
+					if iss.Level == jira.TypeLevelSubtask && (iss.ParentID == nil || iss.Children > 0) {
+						if err := q.Exec(ctx, `UPDATE issues SET type_id = ? WHERE id = ?`, st.DefaultTypeID, deref(rec.LocalID)); err != nil {
+							return err
+						}
+						st.Counts.SubtasksPromoted++
+						reason := "Subtask has no parent and was promoted to standard type"
+						if iss.Children > 0 {
+							reason = "Subtask has child issues and was promoted to standard type"
+						}
+						if _, err := ts.AddNote(ctx, "subtask_promoted", strings.ToUpper(data.Key), reason, nil); err != nil {
+							return err
+						}
+					}
+				}
+				if len(rows) < batchSize {
+					st.LinksStep = "links_own"
+					st.LinksCursor = ""
+				}
+
+			case "links_own":
+				var waitingLinks []importRecordRow
+				if err := q.Select(ctx, &waitingLinks, `SELECT `+importRecordColumns+` FROM import_records
+					WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND state = ? AND id > ?
+					ORDER BY id LIMIT ?`,
+					projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordLink, ImportRecordWaiting, st.LinksCursor, batchSize); err != nil {
+					return err
+				}
+				if len(waitingLinks) > 0 {
+					keySet := map[string]bool{}
+					parsed := make([]jiraLinkRecordData, len(waitingLinks))
+					for i, rec := range waitingLinks {
+						_ = json.Unmarshal([]byte(rec.DataRaw), &parsed[i])
+						keySet[strings.ToUpper(parsed[i].SourceKey)] = true
+						keySet[strings.ToUpper(parsed[i].TargetKey)] = true
+					}
+					allKeys := slices.Sorted(maps.Keys(keySet))
+					ownKeys, err := loadProjectKeysByExternal(ctx, q, projectID, turn.Import.Source, turn.Import.SourceSite, allKeys)
+					if err != nil {
+						return err
+					}
+					canReadCache := map[string]bool{projectID: true}
+					checkReadable := func(pid string) bool {
+						if ok, seen := canReadCache[pid]; seen {
+							return ok
+						}
+						_, err := turn.Service.project(ctx, q, turn.Actor, pid, canRead)
+						ok := err == nil
+						canReadCache[pid] = ok
+						return ok
+					}
+					otherKeys, err := loadOtherReadableKeys(ctx, q, turn.Import.WorkspaceID, projectID, turn.Import.Source, turn.Import.SourceSite, allKeys, checkReadable)
+					if err != nil {
+						return err
+					}
+
+					for i, rec := range waitingLinks {
+						st.LinksCursor = rec.ID
+						data := parsed[i]
+						if data.RunID != turn.Import.ID {
+							st.Counts.PriorCrossLinks++
+						}
+						srcKey := strings.ToUpper(data.SourceKey)
+						dstKey := strings.ToUpper(data.TargetKey)
+						// Prefer this project's own records; only cross-project links may resolve against another readable project.
+						srcRef, srcOK := ownKeys[srcKey]
+						if !srcOK && data.CrossProject {
+							srcRef, srcOK = otherKeys[srcKey]
+						}
+						dstRef, dstOK := ownKeys[dstKey]
+						if !dstOK && data.CrossProject {
+							dstRef, dstOK = otherKeys[dstKey]
+						}
+
+						if srcOK && dstOK {
+							if srcRef.LocalID == dstRef.LocalID {
+								if err := skipWaitingRecord(ctx, q, rec.ID, nowMs); err != nil {
+									return err
+								}
+								continue
+							}
+							var alive int
+							if err := q.Get(ctx, &alive, `SELECT COUNT(*) FROM issues WHERE id IN (?, ?) AND deleted_at IS NULL`, srcRef.LocalID, dstRef.LocalID); err != nil {
+								return err
+							}
+							if alive < 2 {
+								if err := skipWaitingRecord(ctx, q, rec.ID, nowMs); err != nil {
+									return err
+								}
+								st.Counts.LinksLeftOut++
+								continue
+							}
+							linkID, created, err := insertJiraIssueLink(ctx, q, srcRef.LocalID, dstRef.LocalID, data.Kind, nil, data.CreatedAt)
+							if err != nil {
+								return err
+							}
+							if data.PlaceholderURLID != "" {
+								if err := q.Exec(ctx, `DELETE FROM issue_urls WHERE id = ? AND issue_id = ?`, data.PlaceholderURLID, data.LocalIssueID); err != nil {
+									return err
+								}
+								data.PlaceholderURLID = ""
+							}
+							if _, err := ts.ResolveRecord(ctx, rec.ProjectID, jiraRecordLink, rec.ExternalID, linkID, data); err != nil {
+								return err
+							}
+							if data.CrossProject {
+								if created {
+									st.Counts.CrossLinksResolved++
+								} else {
+									st.Counts.LinksExisting++
+								}
+							} else if created {
+								st.Counts.LinksCreated++
+							} else {
+								st.Counts.LinksExisting++
+							}
+							continue
+						}
+
+						if data.CrossProject {
+							// Leave waiting with a Jira /browse/ placeholder until the other project arrives (or becomes readable).
+							otherKey := data.TargetKey
+							if strings.EqualFold(otherKey, data.LocalKey) {
+								otherKey = data.SourceKey
+							}
+							if data.PlaceholderURLID == "" && data.LocalIssueID != "" {
+								browseURL := strings.TrimRight(turn.Connection.Address, "/") + "/browse/" + otherKey
+								title := otherKey
+								if data.OriginalName != "" {
+									title = data.OriginalName + " " + otherKey
+								}
+								title, _ = jira.ClampRunes(title, jira.MaxIssueTitleRunes)
+								u, merged, err := insertImportIssueURL(ctx, q, data.LocalIssueID, IssueURL{URL: browseURL, Title: title, Kind: "link", CreatedAt: data.CreatedAt}, nil)
+								if err == nil && !merged {
+									data.PlaceholderURLID = u.ID
+									if err := updateImportRecordDataByID(ctx, q, rec.ID, data, nowMs); err != nil {
+										return err
+									}
+								}
+							}
+							st.Counts.CrossLinksWaiting++
+							if _, err := ts.AddNote(ctx, "cross_project_link_waiting", otherKey, "Cross-project link from "+data.LocalKey+" to "+otherKey+" waits for the other Jira project to be imported", nil); err != nil {
+								return err
+							}
+							continue
+						}
+
 						st.Counts.LinksLeftOut++
-					}
-					continue
-				}
-				var by *string
-				if data.AuthorKey != "" {
-					by, _, _ = credit.resolve(optional(data.AuthorKey), optional(data.AuthorName))
-				}
-				linkID, created, err := insertJiraIssueLink(ctx, q, srcRef.LocalID, dstRef.LocalID, data.Kind, by, data.CreatedAt)
-				if err != nil {
-					return err
-				}
-				if data.PlaceholderURLID != "" {
-					// Lock owning project once before deleting its placeholder URL.
-					if !lockedProjects[rec.ProjectID] {
-						if err := lockProject(ctx, q, rec.ProjectID); err != nil {
+						if _, err := ts.AddNote(ctx, "link_left_out", data.LocalKey, "Link between "+data.SourceKey+" and "+data.TargetKey+" was left out because the other issue was not imported", nil); err != nil {
 							return err
 						}
-						lockedProjects[rec.ProjectID] = true
+						if err := skipWaitingRecord(ctx, q, rec.ID, nowMs); err != nil {
+							return err
+						}
 					}
-					if err := q.Exec(ctx, `DELETE FROM issue_urls WHERE id = ? AND issue_id = ?`, data.PlaceholderURLID, data.LocalIssueID); err != nil {
+				}
+				if len(waitingLinks) < batchSize {
+					st.LinksStep = "links_other"
+					st.LinksCursor = ""
+				}
+
+			case "links_other":
+				var waitingOther []importRecordRow
+				if err := q.Select(ctx, &waitingOther, `SELECT r.id, r.project_id, r.source, r.site, r.kind, r.external_id, r.local_id, r.state, r.data, r.created_at, r.updated_at
+					FROM import_records r
+					JOIN projects p ON p.id = r.project_id
+					WHERE p.workspace_id = ? AND r.project_id <> ? AND r.source = ? AND r.site = ? AND r.kind = ? AND r.state = ? AND r.id > ?
+					ORDER BY r.id LIMIT ?`,
+					turn.Import.WorkspaceID, projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordLink, ImportRecordWaiting, st.LinksCursor, batchSize); err != nil {
+					return err
+				}
+				if len(waitingOther) > 0 {
+					canReadCache := map[string]bool{projectID: true}
+					checkReadable := func(pid string) bool {
+						if ok, seen := canReadCache[pid]; seen {
+							return ok
+						}
+						_, err := turn.Service.project(ctx, q, turn.Actor, pid, canRead)
+						ok := err == nil
+						canReadCache[pid] = ok
+						return ok
+					}
+					keySet := map[string]bool{}
+					parsed := make([]jiraLinkRecordData, len(waitingOther))
+					for i, rec := range waitingOther {
+						_ = json.Unmarshal([]byte(rec.DataRaw), &parsed[i])
+						if !checkReadable(rec.ProjectID) {
+							continue
+						}
+						if !strings.EqualFold(parsed[i].SourceKey, parsed[i].LocalKey) {
+							keySet[strings.ToUpper(parsed[i].SourceKey)] = true
+						}
+						if !strings.EqualFold(parsed[i].TargetKey, parsed[i].LocalKey) {
+							keySet[strings.ToUpper(parsed[i].TargetKey)] = true
+						}
+					}
+					ownKeys, err := loadProjectKeysByExternal(ctx, q, projectID, turn.Import.Source, turn.Import.SourceSite, slices.Sorted(maps.Keys(keySet)))
+					if err != nil {
 						return err
 					}
-					data.PlaceholderURLID = ""
-				}
-				if _, err := ts.ResolveRecord(ctx, rec.ProjectID, jiraRecordLink, rec.ExternalID, linkID, data); err != nil {
-					return err
-				}
-				if fromOtherProject {
-					if created {
-						st.Counts.IncomingCrossDone++
-					}
-				} else if data.CrossProject {
-					if created {
-						st.Counts.CrossLinksResolved++
-					} else {
-						st.Counts.LinksExisting++
-					}
-				} else if created {
-					st.Counts.LinksCreated++
-				} else {
-					st.Counts.LinksExisting++
-				}
-				continue
-			}
-
-			// Not both sides available.
-			if fromOtherProject {
-				continue
-			}
-			if data.CrossProject {
-				// Leave waiting and attach a Jira /browse/ address placeholder once until the other project arrives.
-				otherKey := data.TargetKey
-				if strings.EqualFold(otherKey, data.LocalKey) {
-					otherKey = data.SourceKey
-				}
-				if data.PlaceholderURLID == "" && data.LocalIssueID != "" {
-					browseURL := strings.TrimRight(turn.Connection.Address, "/") + "/browse/" + otherKey
-					title := otherKey
-					if data.OriginalName != "" {
-						title = data.OriginalName + " " + otherKey
-					}
-					title, _ = jira.ClampRunes(title, jira.MaxIssueTitleRunes)
-					u, merged, err := insertImportIssueURL(ctx, q, data.LocalIssueID, IssueURL{URL: browseURL, Title: title, Kind: "link", CreatedAt: data.CreatedAt}, nil)
-					if err == nil && !merged {
-						data.PlaceholderURLID = u.ID
-						if err := q.Exec(ctx, `UPDATE import_records SET data = ?, updated_at = ? WHERE id = ?`, toJSON(data), turn.Clock().UnixMilli(), rec.ID); err != nil {
+					lockedProjects := map[string]bool{projectID: true}
+					for i, rec := range waitingOther {
+						st.LinksCursor = rec.ID
+						if !checkReadable(rec.ProjectID) {
+							continue
+						}
+						data := parsed[i]
+						var srcRef, dstRef wsKeyRef
+						var srcOK, dstOK bool
+						if strings.EqualFold(data.SourceKey, data.LocalKey) {
+							srcRef = wsKeyRef{ProjectID: rec.ProjectID, Key: data.LocalKey, LocalID: data.LocalIssueID}
+							srcOK = srcRef.LocalID != ""
+							dstRef, dstOK = ownKeys[strings.ToUpper(data.TargetKey)]
+						} else {
+							dstRef = wsKeyRef{ProjectID: rec.ProjectID, Key: data.LocalKey, LocalID: data.LocalIssueID}
+							dstOK = dstRef.LocalID != ""
+							srcRef, srcOK = ownKeys[strings.ToUpper(data.SourceKey)]
+						}
+						if !srcOK || !dstOK {
+							continue
+						}
+						if srcRef.LocalID == dstRef.LocalID {
+							if err := skipWaitingRecord(ctx, q, rec.ID, nowMs); err != nil {
+								return err
+							}
+							continue
+						}
+						var alive int
+						if err := q.Get(ctx, &alive, `SELECT COUNT(*) FROM issues WHERE id IN (?, ?) AND deleted_at IS NULL`, srcRef.LocalID, dstRef.LocalID); err != nil {
 							return err
+						}
+						if alive < 2 {
+							if err := skipWaitingRecord(ctx, q, rec.ID, nowMs); err != nil {
+								return err
+							}
+							continue
+						}
+						linkID, created, err := insertJiraIssueLink(ctx, q, srcRef.LocalID, dstRef.LocalID, data.Kind, nil, data.CreatedAt)
+						if err != nil {
+							return err
+						}
+						if data.PlaceholderURLID != "" {
+							if !lockedProjects[rec.ProjectID] {
+								if err := lockProject(ctx, q, rec.ProjectID); err != nil {
+									return err
+								}
+								lockedProjects[rec.ProjectID] = true
+							}
+							if err := q.Exec(ctx, `DELETE FROM issue_urls WHERE id = ? AND issue_id = ?`, data.PlaceholderURLID, data.LocalIssueID); err != nil {
+								return err
+							}
+							data.PlaceholderURLID = ""
+						}
+						if _, err := ts.ResolveRecord(ctx, rec.ProjectID, jiraRecordLink, rec.ExternalID, linkID, data); err != nil {
+							return err
+						}
+						if created {
+							st.Counts.IncomingCrossDone++
 						}
 					}
 				}
-				st.Counts.CrossLinksWaiting++
-				if _, err := ts.AddNote(ctx, "cross_project_link_waiting", otherKey, "Cross-project link from "+data.LocalKey+" to "+otherKey+" waits for the other Jira project to be imported", nil); err != nil {
-					return err
+				if len(waitingOther) < batchSize {
+					st.Phase = jiraRunPhaseOrder
+					st.LinksStep = ""
+					st.LinksCursor = ""
 				}
-				continue
 			}
 
-			// Same-project link pointing to a restricted, too-large, or deleted issue.
-			st.Counts.LinksLeftOut++
-			if _, err := ts.AddNote(ctx, "link_left_out", data.LocalKey, "Link between "+data.SourceKey+" and "+data.TargetKey+" was left out because the other issue was not imported", nil); err != nil {
-				return err
-			}
-			if err := skipWaitingRecord(ctx, q, rec.ID, turn.Clock().UnixMilli()); err != nil {
-				return err
-			}
+			ts.MarkProgress()
+			return ts.SetPlace(st)
+		})
+		if err != nil {
+			return jiraTurnError(err)
 		}
-
-		st.Phase = jiraRunPhaseOrder
-		ts.MarkProgress()
-		return ts.SetPlace(st)
-	})
-	if err != nil {
-		return jiraTurnError(err)
+		stepHook(jiraRunPhaseLinks)
 	}
 	return ImportTurnResult{Outcome: ImportOutcomeContinue}
 }
@@ -3200,164 +3855,248 @@ func insertJiraIssueLink(ctx context.Context, q *store.Q, srcID, dstID, kind str
 	return id, true, nil
 }
 
-func (j *jiraImportSource) runImportOrderPhase(ctx context.Context, turn *ImportTurn, st *jiraRunState) ImportTurnResult {
+func (j *jiraImportSource) runImportOrderPhase(ctx context.Context, turn *ImportTurn, st *jiraRunState, stepHook func(string)) ImportTurnResult {
 	projectID := deref(turn.Import.ProjectID)
-	err := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
-		if err := lockProject(ctx, q, projectID); err != nil {
-			return err
-		}
-		st.Counts.CrossLinksWaiting = 0
-		var proj Project
-		if err := q.Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, projectID); err != nil {
-			return err
-		}
+	batchSize := turn.Service.jiraImportBatchSize()
+	rewriter := compileJiraKeyRewriter(turn.Import.SourceSite, turn.Import.SourceKey)
+	if st.OrderStep == "" {
+		st.OrderStep = "rewrite"
+		st.OrderCursor = ""
+		st.OrderRankOffset = 0
+	}
 
-		// Load all imported issue records for key rewriting and backlog ordering.
-		var rows []importRecordRow
-		if err := q.Select(ctx, &rows, `SELECT `+importRecordColumns+` FROM import_records
-			WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND state = ? AND local_id IS NOT NULL`,
-			projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordIssue, ImportRecordDone); err != nil {
-			return err
-		}
+	for ctx.Err() == nil && st.Phase == jiraRunPhaseOrder {
+		err := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
+			if err := lockProject(ctx, q, projectID); err != nil {
+				return err
+			}
+			var proj Project
+			if err := q.Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, projectID); err != nil {
+				return err
+			}
 
-		keyByNum := make(map[int64]string, len(rows))
-		type rankItem struct {
-			issueID string
-			rank    string
-			num     int64
-		}
-		var thisRun []rankItem
-		thisRunIDs := map[string]bool{}
-		for _, r := range rows {
-			var d jiraIssueRecordData
-			_ = json.Unmarshal([]byte(r.DataRaw), &d)
-			localID := deref(r.LocalID)
-			if localID == "" {
-				continue
-			}
-			if d.Number > 0 && d.KuraKey != "" {
-				keyByNum[d.Number] = d.KuraKey
-			}
-			if d.RunID == turn.Import.ID {
-				thisRun = append(thisRun, rankItem{issueID: localID, rank: d.Rank, num: d.Number})
-				thisRunIDs[localID] = true
-			}
-		}
-
-		// 1. Rewrite Jira keys (including renamed project keys and renumbered issues) and /browse/KEY-N URLs
-		// ONLY in descriptions and comments created by THIS run.
-		if len(keyByNum) > 0 && len(thisRunIDs) > 0 {
-			resolveNum := func(n int64) (string, bool) {
-				k, ok := keyByNum[n]
-				return k, ok
-			}
-			for _, item := range thisRun {
-				var iss struct {
-					Title       string `db:"title"`
-					Description string `db:"description"`
-					DeletedAt   *int64 `db:"deleted_at"`
-				}
-				if err := q.Get(ctx, &iss, `SELECT title, description, deleted_at FROM issues WHERE id = ?`, item.issueID); store.NotFound(err) || iss.DeletedAt != nil {
-					continue
-				} else if err != nil {
+			switch st.OrderStep {
+			case "rewrite":
+				var rows []importRecordRow
+				if err := q.Select(ctx, &rows, `SELECT `+importRecordColumns+` FROM import_records
+					WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND state = ? AND local_id IS NOT NULL AND id > ?
+					ORDER BY id LIMIT ?`,
+					projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordIssue, ImportRecordDone, st.OrderCursor, batchSize); err != nil {
 					return err
 				}
-				rewritten := rewriteJiraBrowseAndKeys(iss.Description, turn.Import.SourceSite, turn.Import.SourceKey, resolveNum)
-				if len(rewritten) > jira.MaxTextBytes {
-					rewritten = truncateUTF8String(rewritten, jira.MaxTextBytes)
-				}
-				if rewritten != iss.Description {
-					checks, checked := refs.Checklist(rewritten)
-					if err := q.Exec(ctx, `UPDATE issues SET description = ?, checklist_total = ?, checklist_done = ? WHERE id = ?`, rewritten, checks, checked, item.issueID); err != nil {
-						return err
-					}
-					if err := indexIssue(ctx, q, proj, Issue{ID: item.issueID, Title: iss.Title, Description: rewritten}); err != nil {
-						return err
-					}
-				}
-				var cms []struct {
+				type commentRow struct {
 					ID   string `db:"id"`
 					Body string `db:"body"`
 				}
-				if err := q.Select(ctx, &cms, `SELECT id, body FROM comments WHERE issue_id = ?`, item.issueID); err != nil {
-					return err
+				type loadedItem struct {
+					issueID     string
+					title       string
+					description string
+					comments    []commentRow
 				}
-				for _, cm := range cms {
-					nextBody := rewriteJiraBrowseAndKeys(cm.Body, turn.Import.SourceSite, turn.Import.SourceKey, resolveNum)
-					if len(nextBody) > jira.MaxTextBytes {
-						nextBody = truncateUTF8String(nextBody, jira.MaxTextBytes)
+				var items []loadedItem
+				refNums := map[int64]bool{}
+				for _, r := range rows {
+					st.OrderCursor = r.ID
+					var d jiraIssueRecordData
+					_ = json.Unmarshal([]byte(r.DataRaw), &d)
+					if d.RunID != turn.Import.ID {
+						continue
 					}
-					if nextBody != cm.Body {
-						if err := q.Exec(ctx, `UPDATE comments SET body = ? WHERE id = ?`, nextBody, cm.ID); err != nil {
+					localID := deref(r.LocalID)
+					if localID == "" {
+						continue
+					}
+					var iss struct {
+						Title       string `db:"title"`
+						Description string `db:"description"`
+						DeletedAt   *int64 `db:"deleted_at"`
+					}
+					if err := q.Get(ctx, &iss, `SELECT title, description, deleted_at FROM issues WHERE id = ?`, localID); store.NotFound(err) || iss.DeletedAt != nil {
+						continue
+					} else if err != nil {
+						return err
+					}
+					var cms []commentRow
+					if err := q.Select(ctx, &cms, `SELECT id, body FROM comments WHERE issue_id = ?`, localID); err != nil {
+						return err
+					}
+					for _, n := range rewriter.referencedNumbers(iss.Description) {
+						refNums[n] = true
+					}
+					for _, cm := range cms {
+						for _, n := range rewriter.referencedNumbers(cm.Body) {
+							refNums[n] = true
+						}
+					}
+					items = append(items, loadedItem{issueID: localID, title: iss.Title, description: iss.Description, comments: cms})
+				}
+				if len(items) > 0 && len(refNums) > 0 {
+					upperSrc := strings.ToUpper(turn.Import.SourceKey)
+					extKeys := make([]string, 0, len(refNums))
+					for n := range refNums {
+						extKeys = append(extKeys, upperSrc+"-"+strconv.FormatInt(n, 10))
+					}
+					slices.Sort(extKeys)
+					keyByNum := map[int64]string{}
+					for i := 0; i < len(extKeys); i += jiraKeyLookupChunk {
+						chunk := extKeys[i:min(i+jiraKeyLookupChunk, len(extKeys))]
+						args := make([]any, 0, 5+len(chunk))
+						args = append(args, projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordByKey, ImportRecordDone)
+						for _, k := range chunk {
+							args = append(args, k)
+						}
+						var keyRows []struct {
+							DataRaw string `db:"data"`
+						}
+						if err := q.Select(ctx, &keyRows, `SELECT data FROM import_records
+							WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND state = ?
+							AND external_id IN (`+placeholders(len(chunk))+`)`, args...); err != nil {
 							return err
 						}
-						if err := indexComment(ctx, q, proj.WorkspaceID, projectID, &item.issueID, nil, cm.ID, nextBody); err != nil {
-							return err
+						for _, kr := range keyRows {
+							var d jiraIssueRecordData
+							_ = json.Unmarshal([]byte(kr.DataRaw), &d)
+							if d.Number > 0 && d.KuraKey != "" {
+								keyByNum[d.Number] = d.KuraKey
+							}
+						}
+					}
+					if len(keyByNum) > 0 {
+						resolveNum := func(n int64) (string, bool) {
+							k, ok := keyByNum[n]
+							return k, ok
+						}
+						for _, item := range items {
+							rewritten := rewriter.rewrite(item.description, resolveNum)
+							if len(rewritten) > jira.MaxTextBytes {
+								rewritten = truncateUTF8String(rewritten, jira.MaxTextBytes)
+							}
+							if rewritten != item.description {
+								checks, checked := refs.Checklist(rewritten)
+								if err := q.Exec(ctx, `UPDATE issues SET description = ?, checklist_total = ?, checklist_done = ? WHERE id = ?`, rewritten, checks, checked, item.issueID); err != nil {
+									return err
+								}
+								if err := indexIssue(ctx, q, proj, Issue{ID: item.issueID, Title: item.title, Description: rewritten}); err != nil {
+									return err
+								}
+							}
+							for _, cm := range item.comments {
+								nextBody := rewriter.rewrite(cm.Body, resolveNum)
+								if len(nextBody) > jira.MaxTextBytes {
+									nextBody = truncateUTF8String(nextBody, jira.MaxTextBytes)
+								}
+								if nextBody != cm.Body {
+									if err := q.Exec(ctx, `UPDATE comments SET body = ? WHERE id = ?`, nextBody, cm.ID); err != nil {
+										return err
+									}
+									if err := indexComment(ctx, q, proj.WorkspaceID, projectID, &item.issueID, nil, cm.ID, nextBody); err != nil {
+										return err
+									}
+								}
+							}
 						}
 					}
 				}
-			}
-		}
+				if len(rows) < batchSize {
+					st.OrderStep = "rank"
+					st.OrderCursor = ""
+					st.OrderRankOffset = 0
+					st.OrderLastRank = ""
+				}
 
-		// 2. Order backlog using Jira rank (or issue number when no rank exists).
-		// On a second run, leave existing issues where they are and append new ones after MAX(rank).
-		if len(thisRun) > 0 {
-			lastRank := ""
-			var existing []struct {
-				ID   string `db:"id"`
-				Rank string `db:"rank"`
-			}
-			if err := q.Select(ctx, &existing, `SELECT id, rank FROM issues WHERE project_id = ?`, projectID); err != nil {
-				return err
-			}
-			for _, ex := range existing {
-				if !thisRunIDs[ex.ID] && ex.Rank > lastRank {
-					lastRank = ex.Rank
+			case "rank":
+				var rows []struct {
+					LocalID string `db:"local_id"`
+					DataRaw string `db:"data"`
 				}
-			}
-			slices.SortFunc(thisRun, func(a, b rankItem) int {
-				if st.HasAnyRank {
-					aEmpty, bEmpty := a.rank == "", b.rank == ""
-					if aEmpty != bEmpty {
-						if aEmpty {
-							return 1
-						}
-						return -1
-					}
-					if !aEmpty {
-						if c := cmp.Compare(a.rank, b.rank); c != 0 {
-							return c
-						}
-					}
-				}
-				if c := cmp.Compare(a.num, b.num); c != 0 {
-					return c
-				}
-				return cmp.Compare(a.issueID, b.issueID)
-			})
-			for _, item := range thisRun {
-				rank, err := store.RankBetween(lastRank, "")
-				if err != nil {
+				if err := q.Select(ctx, &rows, `SELECT local_id, data FROM import_records
+					WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND state = ? AND local_id IS NOT NULL`,
+					projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordIssue, ImportRecordDone); err != nil {
 					return err
 				}
-				lastRank = rank
-				if err := q.Exec(ctx, `UPDATE issues SET rank = ? WHERE id = ?`, rank, item.issueID); err != nil {
+				type rankItem struct {
+					issueID string
+					rank    string
+					num     int64
+				}
+				var thisRun []rankItem
+				thisRunIDs := map[string]bool{}
+				for _, r := range rows {
+					var d jiraIssueRecordData
+					_ = json.Unmarshal([]byte(r.DataRaw), &d)
+					if d.RunID == turn.Import.ID && r.LocalID != "" {
+						thisRun = append(thisRun, rankItem{issueID: r.LocalID, rank: d.Rank, num: d.Number})
+						thisRunIDs[r.LocalID] = true
+					}
+				}
+				if st.OrderRankOffset == 0 && st.OrderLastRank == "" && st.SecondRun {
+					var existing []struct {
+						ID   string `db:"id"`
+						Rank string `db:"rank"`
+					}
+					if err := q.Select(ctx, &existing, `SELECT id, rank FROM issues WHERE project_id = ?`, projectID); err != nil {
+						return err
+					}
+					for _, ex := range existing {
+						if !thisRunIDs[ex.ID] && ex.Rank > st.OrderLastRank {
+							st.OrderLastRank = ex.Rank
+						}
+					}
+				}
+				slices.SortFunc(thisRun, func(a, b rankItem) int {
+					if st.HasAnyRank {
+						aEmpty, bEmpty := a.rank == "", b.rank == ""
+						if aEmpty != bEmpty {
+							if aEmpty {
+								return 1
+							}
+							return -1
+						}
+						if !aEmpty {
+							if c := cmp.Compare(a.rank, b.rank); c != 0 {
+								return c
+							}
+						}
+					}
+					if c := cmp.Compare(a.num, b.num); c != 0 {
+						return c
+					}
+					return cmp.Compare(a.issueID, b.issueID)
+				})
+				end := min(st.OrderRankOffset+batchSize, len(thisRun))
+				for i := st.OrderRankOffset; i < end; i++ {
+					rank, err := store.RankBetween(st.OrderLastRank, "")
+					if err != nil {
+						return err
+					}
+					st.OrderLastRank = rank
+					if err := q.Exec(ctx, `UPDATE issues SET rank = ? WHERE id = ?`, rank, thisRun[i].issueID); err != nil {
+						return err
+					}
+				}
+				st.OrderRankOffset = end
+				if st.OrderRankOffset >= len(thisRun) {
+					st.OrderStep = "mark"
+					st.OrderRankOffset = 0
+				}
+
+			case "mark":
+				if err := markProject(ctx, q, projectID); err != nil {
 					return err
 				}
+				st.Phase = jiraRunPhaseReport
+				st.OrderStep = ""
+				st.OrderCursor = ""
 			}
-		}
 
-		// 3. Mark incomplete issues against workspace standards (without refusing anything).
-		if err := markProject(ctx, q, projectID); err != nil {
-			return err
+			ts.MarkProgress()
+			return ts.SetPlace(st)
+		})
+		if err != nil {
+			return jiraTurnError(err)
 		}
-
-		st.Phase = jiraRunPhaseReport
-		ts.MarkProgress()
-		return ts.SetPlace(st)
-	})
-	if err != nil {
-		return jiraTurnError(err)
+		stepHook(jiraRunPhaseOrder)
 	}
 	return ImportTurnResult{Outcome: ImportOutcomeContinue}
 }
@@ -3376,7 +4115,7 @@ func (j *jiraImportSource) runImportReportPhase(ctx context.Context, turn *Impor
 		if err := ts.SetPlace(map[string]any{}); err != nil {
 			return err
 		}
-		ts.SetCounts(map[string]ImportCount{"issues": {Done: st.Counts.JiraIssues, Total: st.Counts.JiraIssues}})
+		ts.SetCounts(map[string]ImportCount{"issues": {Done: st.Counts.JiraIssues, Total: max(st.ApproxTotal, st.Counts.JiraIssues)}})
 		ts.MarkProgress()
 		return nil
 	})
@@ -3411,17 +4150,23 @@ func buildJiraImportReport(ctx context.Context, q *store.Q, imp Import, st *jira
 		}
 	}
 
-	issueSkipped := c.RestrictedIssues + c.TooLargeIssues + c.MissingIssues
+	var limitLeftOut int64
+	if st.LimitIssuesHit || st.LimitItemsHit {
+		limitLeftOut = max(st.ApproxTotal-c.JiraIssues, 0)
+	}
+	jiraIssuesTotal := c.JiraIssues + limitLeftOut
+	issueSkipped := c.RestrictedIssues + c.TooLargeIssues + c.MissingIssues + limitLeftOut
 	issueExisting := c.ExistingIssues + c.DeletedHere
 	commentTotal := c.JiraComments + c.RestrictedComments
 	worklogTotal := c.JiraWorklogs + c.RestrictedWorklogs
 	worklogSkipped := c.RestrictedWorklogs + c.BadWorklogs
+	linksTotal := c.JiraLinks + c.PriorCrossLinks
 
 	rows := []JiraReportRow{
 		{
-			Kind: "issues", JiraCount: c.JiraIssues, ImportedCount: c.IssuesImported,
+			Kind: "issues", JiraCount: jiraIssuesTotal, ImportedCount: c.IssuesImported,
 			ExistingCount: issueExisting, SkippedCount: issueSkipped,
-			Difference: c.JiraIssues - c.IssuesImported - issueExisting,
+			Difference: jiraIssuesTotal - c.IssuesImported - issueExisting,
 		},
 		{
 			Kind: "comments", JiraCount: commentTotal, ImportedCount: c.CommentsImported,
@@ -3434,9 +4179,9 @@ func buildJiraImportReport(ctx context.Context, q *store.Q, imp Import, st *jira
 			Difference:   worklogTotal - c.WorklogsImported,
 		},
 		{
-			Kind: "links", JiraCount: c.JiraLinks, ImportedCount: c.LinksCreated + c.CrossLinksResolved,
+			Kind: "links", JiraCount: linksTotal, ImportedCount: c.LinksCreated + c.CrossLinksResolved,
 			ExistingCount: c.LinksExisting, SkippedCount: c.LinksLeftOut + c.CrossLinksWaiting,
-			Difference: c.JiraLinks - c.LinksCreated - c.LinksExisting - c.CrossLinksResolved,
+			Difference: linksTotal - c.LinksCreated - c.LinksExisting - c.CrossLinksResolved,
 		},
 		{
 			Kind: "remote_links", JiraCount: c.JiraRemoteLinks, ImportedCount: c.RemoteLinksCreated,
@@ -3479,6 +4224,12 @@ func buildJiraImportReport(ctx context.Context, q *store.Q, imp Import, st *jira
 	addDiff("restricted_issues", c.RestrictedIssues, "Issues with a security level were left out; keys are listed in restricted_issue_keys")
 	addDiff("too_large_issues", c.TooLargeIssues, "Issues exceeding size or item limits were left out")
 	addDiff("missing_issues", c.MissingIssues, "Issues deleted or moved during the import were left out")
+	if st.LimitIssuesHit {
+		diffs = append(diffs, JiraReportDiff{Kind: "issues_limit", Count: limitLeftOut, Detail: "Import stopped at the 100,000 issue limit; remaining issues were left out"})
+	}
+	if st.LimitItemsHit {
+		diffs = append(diffs, JiraReportDiff{Kind: "items_limit", Count: limitLeftOut, Detail: "Import stopped at the 1,000,000 item limit; remaining issues were left out"})
+	}
 	addDiff("deleted_here", c.DeletedHere, "Previously imported issues deleted in Kura were not recreated")
 	addDiff("issue_changed_since", c.ChangedSince, "Previously imported issues changed in Jira after the earlier run; Kura copies stayed unchanged")
 	addDiff("issue_renumbered", c.RenumberedIssues, "Issues whose Jira number was already taken in Kura received the next free number")
@@ -3570,46 +4321,77 @@ func (c jiraRunCounts) WithheldSafe(withheld bool) bool { return withheld }
 
 // --- Jira key & /browse/ URL rewriting ---
 
-var jiraMarkdownLinkRe = regexp.MustCompile(`\[([^\]]*)\]\(([^)\s]+)\)`)
+var (
+	jiraMarkdownLinkRe = regexp.MustCompile(`\[([^\]]*)\]\(([^)\s]+)\)`)
+	jiraURLRe          = regexp.MustCompile(`(?i)\b(?:https?://|www\.)(?:[^\s<>\[\]()]|\([^\s<>\[\]()]*\))*`)
+)
 
-// rewriteJiraBrowseAndKeys replaces Jira /browse/<SRC>-<N> links from sourceSite
-// and plain <SRC>-<N> references with the Kura issue key returned by resolve.
-func rewriteJiraBrowseAndKeys(text, sourceSite, sourceKey string, resolve func(num int64) (string, bool)) string {
-	if text == "" || sourceKey == "" || (!strings.ContainsRune(text, '-') && !strings.Contains(strings.ToLower(text), "/browse/")) {
-		return text
-	}
-	sitePrefix := strings.TrimRight(sourceSite, "/")
+type jiraKeyRewriter struct {
+	sitePrefix   string
+	upperSrc     string
+	keyRe        *regexp.Regexp
+	browsePathRe *regexp.Regexp
+	bareBrowseRe *regexp.Regexp
+}
+
+func compileJiraKeyRewriter(sourceSite, sourceKey string) *jiraKeyRewriter {
 	upperSrc := strings.ToUpper(sourceKey)
+	if upperSrc == "" {
+		return nil
+	}
 	// Jira ADF/wiki text escaping turns "_" into "\_" in ordinary prose.
 	escapedSrc := strings.ReplaceAll(regexp.QuoteMeta(upperSrc), "_", `\\?_`)
-	keyRe := regexp.MustCompile(`(?i)` + escapedSrc + `-([1-9][0-9]*)`)
-	browsePathRe := regexp.MustCompile(`(?i)^/browse/` + regexp.QuoteMeta(upperSrc) + `-([1-9][0-9]*)(?:[?#].*)?$`)
-	bareBrowseRe := regexp.MustCompile(`(?i)(?:https?://[^\s<>\[\]()]*)?/browse/` + regexp.QuoteMeta(upperSrc) + `-([1-9][0-9]*)(?:$|[?#][^\s<>\[\]()]*)`)
+	return &jiraKeyRewriter{
+		sitePrefix:   strings.TrimRight(sourceSite, "/"),
+		upperSrc:     upperSrc,
+		keyRe:        regexp.MustCompile(`(?i)` + escapedSrc + `-([1-9][0-9]*)`),
+		browsePathRe: regexp.MustCompile(`(?i)^/browse/` + regexp.QuoteMeta(upperSrc) + `-([1-9][0-9]*)(?:[?#].*)?$`),
+		bareBrowseRe: regexp.MustCompile(`(?i)(?:https?://[^\s<>\[\]()]*)?/browse/` + regexp.QuoteMeta(upperSrc) + `-([1-9][0-9]*)(?:$|[?#][^\s<>\[\]()]*)`),
+	}
+}
 
-	matchSiteBrowse := func(rawURL string) (int64, bool) {
-		trimmed := strings.TrimSpace(rawURL)
-		if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
-			m := browsePathRe.FindStringSubmatch(trimmed)
-			if m == nil {
-				return 0, false
-			}
-			n, err := strconv.ParseInt(m[1], 10, 64)
-			return n, err == nil
-		}
-		if sitePrefix == "" {
-			return 0, false
-		}
-		norm := normalizeImportSite(trimmed)
-		if !strings.HasPrefix(norm, sitePrefix+"/browse/") {
-			return 0, false
-		}
-		rest := strings.TrimPrefix(norm, sitePrefix)
-		m := browsePathRe.FindStringSubmatch(rest)
+func (rw *jiraKeyRewriter) matchSiteBrowse(rawURL string) (int64, bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
+		m := rw.browsePathRe.FindStringSubmatch(trimmed)
 		if m == nil {
 			return 0, false
 		}
 		n, err := strconv.ParseInt(m[1], 10, 64)
 		return n, err == nil
+	}
+	if rw.sitePrefix == "" {
+		return 0, false
+	}
+	norm := normalizeImportSite(trimmed)
+	if !strings.HasPrefix(norm, rw.sitePrefix+"/browse/") {
+		return 0, false
+	}
+	rest := strings.TrimPrefix(norm, rw.sitePrefix)
+	m := rw.browsePathRe.FindStringSubmatch(rest)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	return n, err == nil
+}
+
+func (rw *jiraKeyRewriter) referencedNumbers(text string) []int64 {
+	if rw == nil || text == "" || (!strings.ContainsRune(text, '-') && !strings.Contains(strings.ToLower(text), "/browse/")) {
+		return nil
+	}
+	var nums []int64
+	for _, m := range rw.keyRe.FindAllStringSubmatch(text, -1) {
+		if n, err := strconv.ParseInt(m[1], 10, 64); err == nil && n > 0 {
+			nums = append(nums, n)
+		}
+	}
+	return nums
+}
+
+func (rw *jiraKeyRewriter) rewrite(text string, resolve func(num int64) (string, bool)) string {
+	if rw == nil || text == "" || (!strings.ContainsRune(text, '-') && !strings.Contains(strings.ToLower(text), "/browse/")) {
+		return text
 	}
 
 	// Step 1: Markdown links pointing to /browse/<SRC>-<N>.
@@ -3619,7 +4401,7 @@ func rewriteJiraBrowseAndKeys(text, sourceSite, sourceKey string, resolve func(n
 			return whole
 		}
 		label, target := m[1], m[2]
-		num, ok := matchSiteBrowse(target)
+		num, ok := rw.matchSiteBrowse(target)
 		if !ok {
 			return whole
 		}
@@ -3628,7 +4410,7 @@ func rewriteJiraBrowseAndKeys(text, sourceSite, sourceKey string, resolve func(n
 			return whole
 		}
 		unescaped := strings.ReplaceAll(label, `\_`, `_`)
-		origKey := upperSrc + "-" + strconv.FormatInt(num, 10)
+		origKey := rw.upperSrc + "-" + strconv.FormatInt(num, 10)
 		if label == target || unescaped == target || strings.EqualFold(unescaped, origKey) || strings.TrimSpace(label) == "" {
 			return kuraKey
 		}
@@ -3637,19 +4419,18 @@ func rewriteJiraBrowseAndKeys(text, sourceSite, sourceKey string, resolve func(n
 
 	// Step 2: Bare URLs pointing to /browse/<SRC>-<N>, leaving other URLs untouched;
 	// Step 3: Plain <SRC>-<N> keys outside URLs, respecting word boundaries.
-	urlRe := regexp.MustCompile(`(?i)\b(?:https?://|www\.)(?:[^\s<>\[\]()]|\([^\s<>\[\]()]*\))*`)
 	var b strings.Builder
 	b.Grow(len(out))
 	pos := 0
-	for _, loc := range urlRe.FindAllStringIndex(out, -1) {
+	for _, loc := range jiraURLRe.FindAllStringIndex(out, -1) {
 		if loc[0] > pos {
-			b.WriteString(rewritePlainJiraKeys(out[pos:loc[0]], keyRe, resolve))
+			b.WriteString(rewritePlainJiraKeys(out[pos:loc[0]], rw.keyRe, resolve))
 		}
 		u := out[loc[0]:loc[1]]
 		core := strings.TrimRight(u, ".,;:!?")
 		trail := u[len(core):]
-		if bareBrowseRe.MatchString(core) {
-			if num, ok := matchSiteBrowse(core); ok {
+		if rw.bareBrowseRe.MatchString(core) {
+			if num, ok := rw.matchSiteBrowse(core); ok {
 				if kuraKey, ok := resolve(num); ok {
 					b.WriteString(kuraKey)
 					b.WriteString(trail)
@@ -3662,9 +4443,15 @@ func rewriteJiraBrowseAndKeys(text, sourceSite, sourceKey string, resolve func(n
 		pos = loc[1]
 	}
 	if pos < len(out) {
-		b.WriteString(rewritePlainJiraKeys(out[pos:], keyRe, resolve))
+		b.WriteString(rewritePlainJiraKeys(out[pos:], rw.keyRe, resolve))
 	}
 	return b.String()
+}
+
+// rewriteJiraBrowseAndKeys replaces Jira /browse/<SRC>-<N> links from sourceSite
+// and plain <SRC>-<N> references with the Kura issue key returned by resolve.
+func rewriteJiraBrowseAndKeys(text, sourceSite, sourceKey string, resolve func(num int64) (string, bool)) string {
+	return compileJiraKeyRewriter(sourceSite, sourceKey).rewrite(text, resolve)
 }
 
 func rewritePlainJiraKeys(s string, keyRe *regexp.Regexp, resolve func(num int64) (string, bool)) string {

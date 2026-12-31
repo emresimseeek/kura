@@ -48,6 +48,8 @@ func TestAuthProvidersConfiguredFromScreen(t *testing.T) {
 		oidcSrv := newSignInServer(t, e.clock)
 		oidcSrv.about["token_endpoint_auth_methods_supported"] = []string{"client_secret_post"}
 		oidcSrv.person = person("olga", "olga-owner@example.com", true)
+		googleSrv := newGoogleTestServer(t, e.clock, googleID)
+		googleSrv.claims = map[string]any{"sub": "g-1", "email": "olga-owner@example.com", "email_verified": true, "name": "Olga"}
 
 		var tokenSeen map[string]string
 		e.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
@@ -90,12 +92,12 @@ func TestAuthProvidersConfiguredFromScreen(t *testing.T) {
 			w := httptest.NewRecorder()
 			var body any
 			switch r.URL.Host + r.URL.Path {
+			case "www.googleapis.com/oauth2/v3/certs":
+				return googleSrv.RoundTrip(r)
 			case "oauth2.googleapis.com/token":
-				_ = r.ParseForm()
-				tokenSeen = map[string]string{"google_id": r.PostFormValue("client_id"), "google_secret": r.PostFormValue("client_secret")}
-				body = map[string]any{"access_token": "gt"}
-			case "openidconnect.googleapis.com/v1/userinfo":
-				body = map[string]any{"sub": "g-1", "email": "olga-owner@example.com", "email_verified": true, "name": "Olga"}
+				res, err := googleSrv.RoundTrip(r)
+				tokenSeen = map[string]string{"google_id": googleSrv.lastID, "google_secret": googleSrv.lastSecret}
+				return res, err
 			case "github.com/login/oauth/access_token":
 				_ = r.ParseForm()
 				tokenSeen = map[string]string{"github_id": r.PostFormValue("client_id"), "github_secret": r.PostFormValue("client_secret")}
@@ -158,6 +160,9 @@ func TestAuthProvidersConfiguredFromScreen(t *testing.T) {
 			redirect, cookie, err := e.StartOAuth(ctx, admin, p, "")
 			e.ok(err)
 			u := must(url.Parse(redirect))(t)
+			if p == "google" {
+				googleSrv.set(func() { googleSrv.codes["code"] = u.Query().Get("nonce") })
+			}
 			if _, err := e.FinishOAuth(ctx, admin, p, u.Query().Get("state"), "code", cookie, ""); err != nil {
 				t.Fatalf("%s link failed: %v", p, err)
 			}
@@ -167,6 +172,9 @@ func TestAuthProvidersConfiguredFromScreen(t *testing.T) {
 			redirect, cookie, err = e.StartOAuth(ctx, Actor{}, p, "")
 			e.ok(err)
 			u = must(url.Parse(redirect))(t)
+			if p == "google" {
+				googleSrv.set(func() { googleSrv.codes["code"] = u.Query().Get("nonce") })
+			}
 			session := must(e.FinishOAuth(ctx, Actor{}, p, u.Query().Get("state"), "code", cookie, ""))(t)
 			if session == "" {
 				t.Fatalf("%s sign-in returned empty session", p)

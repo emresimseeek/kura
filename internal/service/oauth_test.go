@@ -24,7 +24,7 @@ func eachProvider(t *testing.T, fn func(t *testing.T, e *providerEnv)) {
 	for _, name := range []string{"google", "github"} {
 		t.Run(name, func(t *testing.T) {
 			each(t, func(t *testing.T, base *env) {
-				e := &providerEnv{env: base, provider: name}
+				e := &providerEnv{env: base, provider: name, google: newGoogleTestServer(t, base.clock, "id")}
 				app := config.OAuthApp{ClientID: "id", ClientSecret: "secret"}
 				e.Cfg.Google, e.Cfg.GitHub = app, app
 				e.HTTP = &http.Client{Transport: roundTrip(e.answer)}
@@ -38,20 +38,26 @@ type providerEnv struct {
 	*env
 	provider string
 	who      visitor
+	google   *googleTestServer
 	// meanwhile happens while Kura asks the provider.
 	meanwhile func()
 }
 
 func (e *providerEnv) answer(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == "www.googleapis.com" || r.URL.Host == "oauth2.googleapis.com" {
+		e.google.set(func() {
+			e.google.onToken = e.meanwhile
+			e.google.claims = map[string]any{"sub": fmt.Sprint(e.who.id), "email": e.who.email, "email_verified": true, "name": "Person"}
+		})
+		return e.google.RoundTrip(r)
+	}
 	var body any
 	switch r.URL.Host + r.URL.Path {
-	case "oauth2.googleapis.com/token", "github.com/login/oauth/access_token":
+	case "github.com/login/oauth/access_token":
 		if e.meanwhile != nil {
 			e.meanwhile()
 		}
 		body = map[string]any{"access_token": "t"}
-	case "openidconnect.googleapis.com/v1/userinfo":
-		body = map[string]any{"sub": fmt.Sprint(e.who.id), "email": e.who.email, "email_verified": true, "name": "Person"}
 	case "api.github.com/user":
 		body = map[string]any{"id": e.who.id, "login": "person"}
 	case "api.github.com/user/emails":
@@ -69,6 +75,9 @@ func (e *providerEnv) signIn(ctx context.Context, a Actor, invite string) (strin
 	redirect, cookie, err := e.StartOAuth(ctx, a, e.provider, invite)
 	e.ok(err)
 	u := must(url.Parse(redirect))(e.t)
+	if e.provider == "google" {
+		e.google.set(func() { e.google.codes["code"] = u.Query().Get("nonce") })
+	}
 	return e.FinishOAuth(ctx, a, e.provider, u.Query().Get("state"), "code", cookie, "")
 }
 
@@ -76,7 +85,7 @@ func (e *providerEnv) signIn(ctx context.Context, a Actor, invite string) (strin
 // password, must not find an account linked that was on its way at that moment.
 func TestLinkAfterTheSession(t *testing.T) {
 	each(t, func(t *testing.T, base *env) {
-		e := &providerEnv{env: base, provider: "google"}
+		e := &providerEnv{env: base, provider: "google", google: newGoogleTestServer(t, base.clock, "id")}
 		app := config.OAuthApp{ClientID: "id", ClientSecret: "secret"}
 		e.Cfg.Google = app
 		e.HTTP = &http.Client{Transport: roundTrip(e.answer)}
