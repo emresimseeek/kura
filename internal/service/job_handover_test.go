@@ -1745,6 +1745,11 @@ func TestResolvedIssueUndeliveredAgentMessages(t *testing.T) {
 			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE id IN (?, ?) AND delivered_at IS NULL`, m1HandID, m2HandID); n != 2 {
 				t.Fatalf("handed-out resolve: expected both inputs awaiting runner report, got %d unread", n)
 			}
+			// Call in the runner's real send order: RunnerSession, RunnerInputs, RunnerEnd.
+			e.ok(e.RunnerSession(ctx, tf.f.ra, jHand.ID, RunnerSessionInput{Attempt: jHand.Attempt, Session: "sess-late-hand"}))
+			if n := e.count(`SELECT COUNT(*) FROM agent_sessions WHERE issue_id = ? AND session = 'sess-late-hand'`, tf.issue3.ID); n != 0 {
+				t.Fatalf("handed-out resolve: expected late session update discarded, got %d rows", n)
+			}
 			e.ok(e.RunnerInputs(ctx, tf.f.ra, jHand.ID, RunnerInputsAck{Attempt: &jHand.Attempt, Delivered: []string{m1HandID}}))
 			if err := e.RunnerEnd(ctx, tf.f.ra, jHand.ID, RunnerEndInput{Attempt: jHand.Attempt, Outcome: "stopped"}); err != errRunnerStopped {
 				t.Fatalf("handed-out resolve: expected errRunnerStopped, got %v", err)
@@ -1808,8 +1813,45 @@ func TestResolvedIssueUndeliveredAgentMessages(t *testing.T) {
 			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered' AND field = 'issue_resolved'`, isDel.ID); n != 1 {
 				t.Fatalf("deleted runner sweep: expected 1 issue_resolved event, got %d", n)
 			}
-			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = ?`, j2.ID, inputKindMessageUndelivered); n != 4 {
-				t.Fatalf("expected 4 undelivered notices on sender job, got %d", n)
+			// 4. Job resolves its own issue with an unread message, person stops the job, and no RunnerEnd arrives.
+			isSelfStop := e.issue("Self resolve then stopped", IssueInput{StatusID: &todo, AssigneeID: &tf.w1.UserID})
+			jSelfStop, w1SelfStopKey := tf.startJob(t, tf.f.jobID(isSelfStop.ID))
+			must(e.MessageAgent(ctx, w2Key, MessageAgentInput{To: tf.w1.UserID, Task: isSelfStop.ID, Text: "Unread before stop"}))(t)
+			var mSelfStopID string
+			e.ok(e.DB.Q().Get(ctx, &mSelfStopID, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message' ORDER BY id DESC LIMIT 1`, jSelfStop.ID))
+			must(e.UpdateIssue(ctx, w1SelfStopKey, isSelfStop.ID, IssueInput{StatusID: &done}))(t)
+			stoppedSelf := must(e.StopJob(ctx, e.owner, jSelfStop.ID))(t)
+			if stoppedSelf.State != jobStopped {
+				t.Fatalf("self-resolve stop: expected stopped, got state=%s detail=%q", stoppedSelf.State, stoppedSelf.Detail)
+			}
+			e.ok(e.RunnerSession(ctx, tf.f.ra, jSelfStop.ID, RunnerSessionInput{Attempt: jSelfStop.Attempt, Session: "sess-late-stopped"}))
+			if n := e.count(`SELECT COUNT(*) FROM agent_sessions WHERE issue_id = ? AND session = 'sess-late-stopped'`, isSelfStop.ID); n != 0 {
+				t.Fatalf("self-resolve stop: expected late session update discarded, got %d rows", n)
+			}
+			e.ok(e.SweepResolvedUndeliveredAgentMessages(ctx, tf.f.now.Add(runnerMissingAfter-time.Second)))
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE id = ? AND delivered_at IS NULL`, mSelfStopID); n != 1 {
+				t.Fatalf("self-resolve stop before grace: expected input still unread, got %d", n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered'`, isSelfStop.ID); n != 0 {
+				t.Fatalf("self-resolve stop before grace: expected 0 events, got %d", n)
+			}
+			e.ok(e.SweepResolvedUndeliveredAgentMessages(ctx, tf.f.now.Add(runnerMissingAfter+time.Second)))
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE id = ? AND delivered_at IS NOT NULL`, mSelfStopID); n != 1 {
+				t.Fatalf("self-resolve stop after grace: expected mSelfStop marked delivered")
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = ? AND group_key = ?`, j2.ID, inputKindMessageUndelivered, "undelivered:"+mSelfStopID); n != 1 {
+				t.Fatalf("self-resolve stop after grace: expected 1 notice for mSelfStop, got %d", n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered' AND field = 'issue_resolved'`, isSelfStop.ID); n != 1 {
+				t.Fatalf("self-resolve stop after grace: expected 1 issue_resolved event, got %d", n)
+			}
+			// Repeating the sweep sends no duplicate notice.
+			e.ok(e.SweepResolvedUndeliveredAgentMessages(ctx, tf.f.now.Add(runnerMissingAfter+2*time.Second)))
+			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered'`, isSelfStop.ID); n != 1 {
+				t.Fatalf("self-resolve stop repeat sweep: expected 1 event, got %d", n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = ?`, j2.ID, inputKindMessageUndelivered); n != 5 {
+				t.Fatalf("expected 5 undelivered notices on sender job, got %d", n)
 			}
 		})
 	})

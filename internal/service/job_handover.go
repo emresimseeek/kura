@@ -521,9 +521,9 @@ func (s *Service) stopResolvedIssueJobs(ctx context.Context, q *store.Q, a Actor
 }
 
 // SweepResolvedUndeliveredAgentMessages claims unread agent_message inputs left on
-// jobs canceled because their issue was resolved whose runner never reported end
-// within runnerMissingAfter (or whose runner no longer exists), and delivers their
-// issue_resolved notices.
+// ended jobs of resolved issues (or jobs canceled because their issue was resolved)
+// whose runner never reported end within runnerMissingAfter (or whose runner no
+// longer exists), and delivers their issue_resolved notices.
 func (s *Service) SweepResolvedUndeliveredAgentMessages(ctx context.Context, now time.Time) error {
 	nowMs := now.UnixMilli()
 	var cands []struct {
@@ -537,8 +537,11 @@ func (s *Service) SweepResolvedUndeliveredAgentMessages(ctx context.Context, now
 	if err := s.DB.Q().Select(ctx, &cands, `SELECT j.id, j.issue_id, j.project_id, j.runner_id, j.ended_at,
 		CASE WHEN r.id IS NULL THEN FALSE ELSE TRUE END AS runner_exists
 		FROM agent_jobs j
+		JOIN issues iss ON iss.id = j.issue_id
 		LEFT JOIN runners r ON r.id = j.runner_id
-		WHERE j.state = 'canceled' AND j.detail = ? AND j.talk_id IS NULL AND j.issue_id IS NOT NULL
+		WHERE j.state IN ('canceled', 'done', 'failed', 'stopped')
+			AND j.talk_id IS NULL AND j.issue_id IS NOT NULL
+			AND (iss.resolved_at IS NOT NULL OR (j.state = 'canceled' AND j.detail = ?))
 			AND EXISTS (SELECT 1 FROM agent_job_inputs i WHERE i.job_id = j.id AND i.delivered_at IS NULL AND i.kind = 'agent_message')
 		ORDER BY j.id`, jobCanceledResolvedDetail); err != nil {
 		return err
@@ -576,7 +579,7 @@ func (s *Service) SweepResolvedUndeliveredAgentMessages(ctx context.Context, now
 			if err != nil {
 				return err
 			}
-			if j.State != jobCanceled || j.Detail != jobCanceledResolvedDetail || j.TalkID != nil || j.IssueID == nil {
+			if !oneOf(j.State, jobCanceled, jobDone, jobFailed, jobStopped) || j.TalkID != nil || j.IssueID == nil {
 				return nil
 			}
 			var runnerExists bool
@@ -588,7 +591,10 @@ func (s *Service) SweepResolvedUndeliveredAgentMessages(ctx context.Context, now
 			if runnerExists && j.EndedAt != nil && nowMs-*j.EndedAt < graceMs {
 				return nil
 			}
-			return s.claimCanceledResolvedJobMessages(ctx, q, j)
+			if j.State == jobCanceled && j.Detail == jobCanceledResolvedDetail {
+				return s.claimCanceledResolvedJobMessages(ctx, q, j)
+			}
+			return s.claimIfIssueResolved(ctx, q, j)
 		}); err != nil {
 			return err
 		}

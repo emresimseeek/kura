@@ -4834,9 +4834,17 @@ func (s *Service) RunnerSession(ctx context.Context, ra RunnerActor, jobID strin
 	}
 	var stopped bool
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
-		j, err := s.lockRunnerJob(ctx, q, ra, jobID, &in.Attempt, false)
+		j, err := s.lockRunnerJob(ctx, q, ra, jobID, &in.Attempt, true)
 		if err != nil {
 			return err
+		}
+		// Accept (and discard) a late session update for a job canceled because its issue
+		// was resolved (or stopped on a resolved issue) so runners that call SetSession
+		// before AckInputs still send pending input acknowledgements.
+		if lateOK, err := s.allowLateResolvedInputAck(ctx, q, j); err != nil {
+			return err
+		} else if lateOK {
+			return nil
 		}
 		if j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil) {
 			return errRunnerStopped
