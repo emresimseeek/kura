@@ -253,16 +253,16 @@ func registerTransfer(r *router) {
 	})
 
 	route(r, "GET", "/public/projects/{id}", "Get a public project", func(ctx context.Context, _ service.Actor, in *IDPath) (service.PublicProject, error) {
-		return r.s.PublicProject(ctx, in.ID)
+		return r.s.PublicProject(ctx, exchangeOf(ctx).ip, in.ID)
 	})
 	route(r, "GET", "/public/projects/{id}/issues", "List public issues", func(ctx context.Context, _ service.Actor, in *publicIssuesInput) (service.PublicIssueList, error) {
-		return r.s.PublicIssues(ctx, in.ID, in.Limit, in.Offset)
+		return r.s.PublicIssues(ctx, exchangeOf(ctx).ip, in.ID, in.Limit, in.Offset)
 	})
 	route(r, "GET", "/public/projects/{id}/issues/{issue}", "Get a public issue", func(ctx context.Context, _ service.Actor, in *struct {
 		IDPath
 		Issue string `path:"issue"`
 	}) (service.PublicIssueDetail, error) {
-		return r.s.PublicIssue(ctx, in.ID, in.Issue)
+		return r.s.PublicIssue(ctx, exchangeOf(ctx).ip, in.ID, in.Issue)
 	})
 	route(r, "GET", "/projects/{id}/public-releases-preview", "Preview public release notes", func(ctx context.Context, a service.Actor, in *publicIssuesInput) (service.PublicReleaseList, error) {
 		return r.s.PreviewPublicReleases(ctx, a, in.ID, in.Limit, in.Offset)

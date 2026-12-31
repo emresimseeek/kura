@@ -201,6 +201,14 @@ func TestPublicProject(t *testing.T) {
 	for _, id := range []string{str(archived, "id"), str(trashed, "id"), str(author.issue(t, w.proj, nil), "id")} {
 		nobody.send(t, "GET", path+"/issues/"+id, nil).refused(t, 404, "not_found")
 	}
+	// One address reads as often as any other public route allows, and is told to wait then.
+	eager := w.srv.client("eager visitor")
+	for range 120 {
+		eager.send(t, "GET", path, nil).want(t, 200)
+	}
+	for _, below := range []string{"", "/issues", "/issues/" + str(first, "id")} {
+		eager.send(t, "GET", path+below, nil).refused(t, 429, "rate_limited")
+	}
 	// Everything but the public page still needs an account with access.
 	nobody.send(t, "GET", "/projects/"+str(p, "id"), nil).refused(t, 401, "unauthenticated")
 	w.callers[outsider].send(t, "GET", "/projects/"+str(p, "id"), nil).refused(t, 404, "not_found")

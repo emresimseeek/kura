@@ -120,7 +120,7 @@ func TestPublicIssuesSayNothingOfAgents(t *testing.T) {
 		must(e.UpdateRun(ctx, bot, is.ID, RunInput{Line: ptr("Reading the rules")}))(t)
 		e.ask(bot, is.ID)
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{Visibility: ptr("public")}))(t)
-		got := toJSON(must(e.PublicIssues(ctx, e.p.ID, 0, 0))(t)) + toJSON(must(e.PublicIssue(ctx, e.p.ID, is.ID))(t))
+		got := toJSON(must(e.PublicIssues(ctx, "198.51.100.1", e.p.ID, 0, 0))(t)) + toJSON(must(e.PublicIssue(ctx, "198.51.100.1", e.p.ID, is.ID))(t))
 		for _, name := range []string{"run_", "waits_", "epic_id", "agent_", "Reading the rules"} {
 			if strings.Contains(got, name) {
 				t.Errorf("visitors can read %s", name)
