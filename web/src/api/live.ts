@@ -133,6 +133,7 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
     case "release.tag_workflow_blocked":
     case "release.tag_refused":
     case "release.tag_run_failed":
+    case "release.stalled":
       return [
         ...(project ? [keys.releases(project), keys.project(project)] : []),
         keys.needsYou(workspace),

@@ -198,6 +198,7 @@ export const details: Record<string, string> = {
 
   "An agent has no email address and cannot be an administrator":
     "Agent'ın e-posta adresi yoktur ve agent yönetici olamaz",
+  "Ready with no tag requested": "Tag istenmeden hazır",
   "The picture of someone else can only be removed": "Başkasının görseli yalnızca kaldırılabilir",
   "An agent has no password": "Agent'ın parolası yoktur",
   "An agent can be a member or a viewer": "Agent üye ya da izleyici olabilir",
@@ -919,6 +920,22 @@ export const details: Record<string, string> = {
     "Aynı çağrıda bitiş tarihi ver: bitmesi gereken gün ya da bugün",
   "Give start_date and due_date in the same call: the day the work began, the day it was due, or today":
     "Aynı çağrıda başlangıç tarihi ve bitiş tarihi ver: işin başladığı gün, bitmesi gereken gün ya da bugün",
+  "Import source": "İçe aktarma kaynağı",
+  "Import address": "İçe aktarma adresi",
+  "Import account": "İçe aktarma hesabı",
+  "Import token": "İçe aktarma token'ı",
+  "Source key": "Kaynak anahtarı",
+  "Source name": "Kaynak adı",
+  "Target key": "Hedef anahtar",
+  "Unknown import source": "Tanınmayan içe aktarma kaynağı",
+  "Import address must use http or https": "İçe aktarma adresi http veya https kullanmalı",
+  "Import address must have a host": "İçe aktarma adresinde sunucu adı olmalı",
+  "Import address must not contain a user name or password":
+    "İçe aktarma adresi kullanıcı adı ya da parola içermemeli",
+  "Import address must not contain a fragment": "İçe aktarma adresi # bölümü içermemeli",
+  "Unknown import mode": "Tanınmayan içe aktarma modu",
+  "Mapping is too large": "Eşleştirme çok büyük",
+  "Mapping must be a JSON object": "Eşleştirme bir JSON nesnesi olmalı",
 };
 
 /** Built-in field names used in standard_unmet messages (internal/service/standards.go). */
@@ -1000,4 +1017,12 @@ export const noNextDetails: Record<string, string> = {
   "update merge start time passed": "güncelleme merge'inin başlangıç zamanı geçti",
   "update merge sent with no answer": "güncelleme merge'i gönderildi ama yanıt gelmedi",
   "talk waiter deadline passed": "konuşma bekleme süresi geçti",
+};
+
+export const releaseStallDetails: Record<string, string> = {
+  prefix: "Dış engelleyicileri bekleyen açık görevler: {x}",
+  entry: "{x} (engelleyen: {y})",
+  hiddenOne: "{x} gizli engelleyici",
+  hiddenMany: "{x} gizli engelleyici",
+  more: "{x} ve {y} tane daha",
 };

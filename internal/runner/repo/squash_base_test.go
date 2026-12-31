@@ -515,8 +515,8 @@ func TestSquashMergeBaseRuleAndSafetyNet(t *testing.T) {
 		}
 		repoPath, _ := m.repoPath("acme/sq-crisscross")
 		branchHead := strings.TrimSpace(runPlainGit(t, repoPath, "rev-parse", "refs/heads/kura/kur-2"))
-		if n, err := m.naturalMergeBaseCount(ctx, repoPath, branchHead, s1); err != nil || n != 2 {
-			t.Fatalf("expected 2 natural merge bases in test fixture, got %d err=%v", n, err)
+		if bases := strings.Fields(runPlainGit(t, repoPath, "merge-base", "--all", branchHead, s1)); len(bases) != 2 {
+			t.Fatalf("expected 2 natural merge bases in test fixture, got %v", bases)
 		}
 		intRes, err := m.Integrate(ctx, IntegrateRequest{
 			RepoName: "acme/sq-crisscross", DefaultBranch: "main", Branch: "kura/kur-2",
@@ -638,6 +638,169 @@ func TestSquashMergeBaseRuleAndSafetyNet(t *testing.T) {
 		gotTree := strings.TrimSpace(runPlainGit(t, repoPath, "rev-parse", intRes.HeadOID+"^{tree}"))
 		if gotTree != wantTree {
 			t.Fatalf("tree = %s, want %s", gotTree, wantTree)
+		}
+	})
+
+	t.Run("branch merged newer main between H and S rejected without undoing revert or deletion", func(t *testing.T) {
+		t.Parallel()
+		srv, bare, seed, tok := setupRepoForSquashTest(t, "acme/sq-newer-main")
+		m := newTestManager(t)
+
+		// M0 on main: x.txt = old.
+		m0 := writeCommitPush(t, seed, bare, "main", "x.txt", "old\n", "m0 x old")
+
+		// PR #1 branches from M0, does not touch x.txt, and ends at H1.
+		runPlainGit(t, seed, "checkout", "-b", "kura/pr-1", m0)
+		h1 := writeCommitPush(t, seed, bare, "kura/pr-1", "a.txt", "alpha\n", "pr1 a")
+
+		// Branch B starts from H1 and adds b.txt.
+		runPlainGit(t, seed, "checkout", "-b", "kura/kur-2", h1)
+		writeCommitPush(t, seed, bare, "kura/kur-2", "b.txt", "branch\n", "branch b")
+
+		// M1 on main updates x.txt to new and adds added.txt.
+		runPlainGit(t, seed, "checkout", "main")
+		writeCommitPush(t, seed, bare, "main", "x.txt", "new\n", "m1 x new")
+		m1 := writeCommitPush(t, seed, bare, "main", "added.txt", "added\n", "m1 add file")
+
+		// Branch B merges M1 after picking up H1 (so natural merge base N = M1 is newer than H1).
+		runPlainGit(t, seed, "checkout", "kura/kur-2")
+		runPlainGit(t, seed, "merge", "--no-ff", m1, "-m", "branch merges m1")
+		branchHead := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
+		runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/kura/kur-2")
+
+		// PR #1 is squashed onto main with an adjustment on a.txt so the normal merge conflicts on a.txt.
+		runPlainGit(t, seed, "checkout", "main")
+		runPlainGit(t, seed, "merge", "--squash", "kura/pr-1")
+		if err := os.WriteFile(filepath.Join(seed, "a.txt"), []byte("alpha squashed\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runPlainGit(t, seed, "add", "a.txt")
+		runPlainGit(t, seed, "commit", "-m", "squash pr1")
+		s1 := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
+
+		// M2 on main reverts x.txt back to old and deletes added.txt.
+		if err := os.WriteFile(filepath.Join(seed, "x.txt"), []byte("old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runPlainGit(t, seed, "add", "x.txt")
+		runPlainGit(t, seed, "rm", "added.txt")
+		runPlainGit(t, seed, "commit", "-m", "m2 revert x and delete added")
+		m2 := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
+		runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+
+		prep, err := m.Prepare(ctx, PrepareRequest{
+			RepoName: "acme/sq-newer-main", CloneURL: srv.url("acme/sq-newer-main"),
+			DefaultBranch: "main", Branch: "kura/kur-2", IssueKey: "KUR-2", ReadToken: tok,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		repoPath, _ := m.repoPath("acme/sq-newer-main")
+		if bases := strings.Fields(runPlainGit(t, repoPath, "merge-base", "--all", branchHead, m2)); len(bases) != 1 || bases[0] != m1 {
+			t.Fatalf("expected single natural merge base %s, got %v", m1, bases)
+		}
+		intRes, err := m.Integrate(ctx, IntegrateRequest{
+			RepoName: "acme/sq-newer-main", DefaultBranch: "main", Branch: "kura/kur-2",
+			IssueKey: "KUR-2", TargetOID: m2, MergeMessage: "merge main",
+			SquashBases: []SquashBase{{PRNumber: 1, HeadSHA: h1, SquashSHA: s1}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !intRes.Conflicts || intRes.MergeBaseOID != "" {
+			t.Fatalf("expected conflict without squash base when branch merged newer main, got %+v", intRes)
+		}
+		gotX, err := os.ReadFile(filepath.Join(prep.WorktreeDir, "x.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(gotX) != "old\n" {
+			t.Fatalf("x.txt = %q, want %q (main revert must not be undone)", string(gotX), "old\n")
+		}
+		if _, err := os.Stat(filepath.Join(prep.WorktreeDir, "added.txt")); !os.IsNotExist(err) {
+			t.Fatalf("added.txt should stay deleted, stat err=%v", err)
+		}
+	})
+
+	t.Run("squash base still used when H itself contains newer main", func(t *testing.T) {
+		t.Parallel()
+		srv, bare, seed, tok := setupRepoForSquashTest(t, "acme/sq-h-contains-main")
+		m := newTestManager(t)
+
+		// M0 on main: x.txt = old.
+		m0 := writeCommitPush(t, seed, bare, "main", "x.txt", "old\n", "m0 x old")
+
+		// PR #1 branches from M0 and changes a.txt.
+		runPlainGit(t, seed, "checkout", "-b", "kura/pr-1", m0)
+		writeCommitPush(t, seed, bare, "kura/pr-1", "a.txt", "alpha\n", "pr1 a")
+
+		// M1 on main updates x.txt to new and adds added.txt.
+		runPlainGit(t, seed, "checkout", "main")
+		writeCommitPush(t, seed, bare, "main", "x.txt", "new\n", "m1 x new")
+		m1 := writeCommitPush(t, seed, bare, "main", "added.txt", "added\n", "m1 add file")
+
+		// PR #1 merges M1 before ending at H1 (so N = M1 is an ancestor of H1).
+		runPlainGit(t, seed, "checkout", "kura/pr-1")
+		runPlainGit(t, seed, "merge", "--no-ff", m1, "-m", "pr1 merges m1")
+		h1 := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
+		runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/kura/pr-1")
+
+		// Branch B starts from H1 and adds b.txt.
+		runPlainGit(t, seed, "checkout", "-b", "kura/kur-2", h1)
+		writeCommitPush(t, seed, bare, "kura/kur-2", "b.txt", "branch\n", "branch b")
+
+		// PR #1 is squashed onto main with an adjustment on a.txt.
+		runPlainGit(t, seed, "checkout", "main")
+		runPlainGit(t, seed, "merge", "--squash", "kura/pr-1")
+		if err := os.WriteFile(filepath.Join(seed, "a.txt"), []byte("alpha squashed\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runPlainGit(t, seed, "add", "a.txt")
+		runPlainGit(t, seed, "commit", "-m", "squash pr1")
+		s1 := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
+
+		// M2 on main reverts x.txt back to old and deletes added.txt.
+		if err := os.WriteFile(filepath.Join(seed, "x.txt"), []byte("old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runPlainGit(t, seed, "add", "x.txt")
+		runPlainGit(t, seed, "rm", "added.txt")
+		runPlainGit(t, seed, "commit", "-m", "m2 revert x and delete added")
+		m2 := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
+		runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+
+		prep, err := m.Prepare(ctx, PrepareRequest{
+			RepoName: "acme/sq-h-contains-main", CloneURL: srv.url("acme/sq-h-contains-main"),
+			DefaultBranch: "main", Branch: "kura/kur-2", IssueKey: "KUR-2", ReadToken: tok,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		repoPath, _ := m.repoPath("acme/sq-h-contains-main")
+		branchHead := strings.TrimSpace(runPlainGit(t, repoPath, "rev-parse", "refs/heads/kura/kur-2"))
+		if bases := strings.Fields(runPlainGit(t, repoPath, "merge-base", "--all", branchHead, m2)); len(bases) != 1 || bases[0] != m1 {
+			t.Fatalf("expected single natural merge base %s, got %v", m1, bases)
+		}
+		intRes, err := m.Integrate(ctx, IntegrateRequest{
+			RepoName: "acme/sq-h-contains-main", DefaultBranch: "main", Branch: "kura/kur-2",
+			IssueKey: "KUR-2", TargetOID: m2, MergeMessage: "merge main",
+			SquashBases: []SquashBase{{PRNumber: 1, HeadSHA: h1, SquashSHA: s1}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !intRes.Merged || intRes.Conflicts || intRes.MergeBaseOID != h1 || intRes.MergeBasePR != 1 {
+			t.Fatalf("expected clean merge using H1 (%s), got %+v", h1, intRes)
+		}
+		gotX, err := os.ReadFile(filepath.Join(prep.WorktreeDir, "x.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(gotX) != "old\n" {
+			t.Fatalf("x.txt = %q, want %q", string(gotX), "old\n")
+		}
+		if _, err := os.Stat(filepath.Join(prep.WorktreeDir, "added.txt")); !os.IsNotExist(err) {
+			t.Fatalf("added.txt should stay deleted, stat err=%v", err)
 		}
 	})
 }

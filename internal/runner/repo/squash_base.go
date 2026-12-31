@@ -41,7 +41,7 @@ func (m *Manager) gitSupportsMergeBase(ctx context.Context) (bool, error) {
 	return checkGitVersionMin(out, 2, 40) == nil, nil
 }
 
-func (m *Manager) naturalMergeBaseCount(ctx context.Context, repoPath, a, b string) (int, error) {
+func (m *Manager) singleNaturalMergeBase(ctx context.Context, repoPath, a, b string) (string, bool, error) {
 	out, _, err := m.gitRun(ctx, gitOpts{
 		gitDir:    repoPath,
 		emptyHome: m.emptyHome,
@@ -49,17 +49,21 @@ func (m *Manager) naturalMergeBaseCount(ctx context.Context, repoPath, a, b stri
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() == 1 {
-			return 0, nil
+			return "", false, nil
 		}
-		return 0, err
+		return "", false, err
 	}
-	count := 0
+	var bases []string
 	for _, line := range strings.Split(out, "\n") {
-		if strings.TrimSpace(line) != "" {
-			count++
+		oid := strings.ToLower(strings.TrimSpace(line))
+		if oid != "" {
+			bases = append(bases, oid)
 		}
 	}
-	return count, nil
+	if len(bases) != 1 || !isHexOID(bases[0]) {
+		return "", false, nil
+	}
+	return bases[0], true, nil
 }
 
 func (m *Manager) commitParentCount(ctx context.Context, repoPath, oid string) (int, error) {
@@ -86,8 +90,8 @@ func (m *Manager) commitParentCount(ctx context.Context, repoPath, oid string) (
 //  3. S is in targetOID and not yet in branchOID.
 //  4. When several fit, choose the one whose head contains all the others;
 //     when none does, return false.
-//  5. branchOID and targetOID have exactly one natural merge base, and git
-//     supports --merge-base (2.40+).
+//  5. branchOID and targetOID have exactly one natural merge base N, N is an
+//     ancestor of (or equal to) H, and git supports --merge-base (2.40+).
 //
 // In doubt it returns false so the caller merges as usual.
 func (m *Manager) selectSquashMergeBase(ctx context.Context, repoPath, branchOID, targetOID string, candidates []SquashBase) (SquashBase, bool, error) {
@@ -98,8 +102,8 @@ func (m *Manager) selectSquashMergeBase(ctx context.Context, repoPath, branchOID
 	if err != nil || !supports {
 		return SquashBase{}, false, err
 	}
-	baseCount, err := m.naturalMergeBaseCount(ctx, repoPath, branchOID, targetOID)
-	if err != nil || baseCount != 1 {
+	naturalBaseOID, ok, err := m.singleNaturalMergeBase(ctx, repoPath, branchOID, targetOID)
+	if err != nil || !ok {
 		return SquashBase{}, false, err
 	}
 
@@ -121,6 +125,10 @@ func (m *Manager) selectSquashMergeBase(ctx context.Context, repoPath, branchOID
 		}
 		parents, err := m.commitParentCount(ctx, repoPath, squashOID)
 		if err != nil || parents != 1 {
+			continue
+		}
+		coversNatural, err := m.isAncestor(ctx, repoPath, naturalBaseOID, headOID)
+		if err != nil || !coversNatural {
 			continue
 		}
 		held, err := m.isAncestor(ctx, repoPath, headOID, branchOID)

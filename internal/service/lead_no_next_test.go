@@ -2160,3 +2160,27 @@ func TestLeadNoNextEventsBeforeMergeLine(t *testing.T) {
 		}
 	})
 }
+
+func containsIssueKey(text, key string) bool {
+	if key == "" {
+		return false
+	}
+	isKeyChar := func(b byte) bool {
+		return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '-'
+	}
+	for off := 0; off < len(text); {
+		idx := strings.Index(text[off:], key)
+		if idx < 0 {
+			return false
+		}
+		start := off + idx
+		end := start + len(key)
+		leftOK := start == 0 || !isKeyChar(text[start-1])
+		rightOK := end == len(text) || !isKeyChar(text[end])
+		if leftOK && rightOK {
+			return true
+		}
+		off = start + 1
+	}
+	return false
+}

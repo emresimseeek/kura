@@ -3532,7 +3532,7 @@ func (s *Service) handleAgentPullTransitions(ctx context.Context, v *gitVisit) e
 }
 
 var keepOnPullMergeInputKinds = []string{
-	"assigned", "answered", "message", "agent_message", "mentioned", "comment",
+	"assigned", inputKindSelfAssigned, "answered", "message", "agent_message", "mentioned", "comment",
 	"child_done", "child_question", "child_failed",
 	inputKindTalkAgentAnswer, inputKindTalkNoAnswer,
 }
@@ -3552,6 +3552,9 @@ func unreadNonPullInputReason(ctx context.Context, q *store.Q, jobID string) (st
 	}
 	for _, want := range keepOnPullMergeInputKinds {
 		if slices.Contains(kinds, want) {
+			if want == inputKindSelfAssigned {
+				return "assigned", nil
+			}
 			return want, nil
 		}
 	}
