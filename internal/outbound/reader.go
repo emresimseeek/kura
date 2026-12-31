@@ -128,10 +128,6 @@ type ReaderOptions struct {
 	// HTTP overrides the transport client in tests.
 	// Redirects, cookies, and client-level timeouts are always disabled.
 	HTTP *http.Client
-	// RedirectHTTP overrides the transport client used when following a single
-	// redirect in DownloadWithOneRedirect (tests only). The strict public-only
-	// HTTPS URL check still runs, and redirects, cookies, and timeouts are disabled.
-	RedirectHTTP *http.Client
 	// Now, Sleep, and Jitter replace clock, backoff sleep, and 0.7..1.3 jitter in tests.
 	Now    func() time.Time
 	Sleep  func(ctx context.Context, d time.Duration) error
@@ -164,8 +160,6 @@ type Reader struct {
 	authHeader       string
 	allowedPostPaths []string
 	http             *http.Client
-	strictPolicy     Policy
-	redirectHTTP     *http.Client
 	now              func() time.Time
 	sleep            func(ctx context.Context, d time.Duration) error
 	jitter           func() float64
@@ -234,17 +228,6 @@ func NewReader(opts ReaderOptions) (*Reader, error) {
 	} else {
 		hc = opts.Policy.NewClient(0)
 	}
-	strictPolicy := Policy{Resolver: opts.Policy.Resolver}
-	var redirectHC *http.Client
-	if opts.RedirectHTTP != nil {
-		copied := *opts.RedirectHTTP
-		copied.Jar = nil
-		copied.Timeout = 0
-		copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		redirectHC = &copied
-	} else {
-		redirectHC = strictPolicy.NewClient(0)
-	}
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -288,8 +271,6 @@ func NewReader(opts ReaderOptions) (*Reader, error) {
 		authHeader:       authHeader,
 		allowedPostPaths: slices.Clone(opts.AllowedPostPaths),
 		http:             hc,
-		strictPolicy:     strictPolicy,
-		redirectHTTP:     redirectHC,
 		now:              nowFn,
 		sleep:            sleepFn,
 		jitter:           jitterFn,
@@ -574,108 +555,32 @@ func (r *Reader) doOnce(ctx context.Context, method, target string, body []byte,
 	return res, nil
 }
 
-func blockedRedirectError() *ReadError {
-	return &ReadError{
-		Kind:    ReadErrBlocked,
-		Message: "attachment redirect target is not allowed; only public https addresses are permitted",
-		err:     ErrBlockedAddress,
-	}
-}
-
-func (r *Reader) checkRedirectTarget(raw string) error {
-	if raw == "" || HasControl(raw) {
-		return blockedRedirectError()
-	}
-	u, err := url.Parse(raw)
-	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.ContainsRune(raw, '#') {
-		return blockedRedirectError()
-	}
-	if err := r.strictPolicy.CheckURL(raw); err != nil {
-		return blockedRedirectError()
-	}
-	return nil
-}
-
-func (r *Reader) doOnceRedirect(ctx, parentCtx context.Context, target string, timeout time.Duration) (*http.Response, error) {
-	if err := r.checkRedirectTarget(target); err != nil {
-		return nil, err
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
-	if err != nil {
-		cancel()
-		return nil, &ReadError{Kind: ReadErrBadResponse, Message: "invalid attachment redirect request"}
-	}
-	req.Header.Set("User-Agent", "Kura")
-	res, err := r.redirectHTTP.Do(req)
-	if err != nil {
-		cancel()
-		if parentCtx.Err() != nil {
-			return nil, parentCtx.Err()
-		}
-		if errors.Is(err, ErrBlockedAddress) {
-			return nil, blockedRedirectError()
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, &ReadError{Kind: ReadErrUnreachable, Message: "attachment download timed out"}
-		}
-		return nil, &ReadError{Kind: ReadErrUnreachable, Message: "attachment download failed"}
-	}
-	res.Body = &cancelOnClose{ReadCloser: res.Body, cancel: cancel}
-	return res, nil
-}
-
 func (r *Reader) doWithRetry(ctx context.Context, method, target string, payload []byte, timeout time.Duration, accept, notFoundMsg string) (*http.Response, error) {
-	return r.doWithRetryOpts(ctx, ctx, func(reqCtx context.Context) (*http.Response, error) {
-		return r.doOnce(reqCtx, method, target, payload, timeout, accept)
-	}, false, true, notFoundMsg, "token was refused; provide a new token")
-}
-
-func (r *Reader) doWithRetryOpts(ctx, parentCtx context.Context, doReq func(context.Context) (*http.Response, error), allowRedirect, trackNearLimit bool, notFoundMsg, authMsg string) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
-		if trackNearLimit {
-			if err := r.waitNearLimit(ctx); err != nil {
-				if parentCtx.Err() != nil {
-					return nil, parentCtx.Err()
-				}
-				if errors.Is(err, context.DeadlineExceeded) {
-					return nil, &ReadError{Kind: ReadErrUnreachable, Message: "request timed out"}
-				}
-				return nil, err
-			}
+		if err := r.waitNearLimit(ctx); err != nil {
+			return nil, err
 		}
-		res, err := doReq(ctx)
+		res, err := r.doOnce(ctx, method, target, payload, timeout, accept)
 		if err != nil {
 			return nil, err
 		}
-		if trackNearLimit {
-			r.noteNearLimit(res.Header)
-		}
+		r.noteNearLimit(res.Header)
 		if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
 			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
 			_ = res.Body.Close()
 			if err := r.handleRateWait(ctx, res.StatusCode, res.Header, attempt); err != nil {
-				if parentCtx.Err() != nil {
-					return nil, parentCtx.Err()
-				}
-				if errors.Is(err, context.DeadlineExceeded) {
-					return nil, &ReadError{Kind: ReadErrUnreachable, Message: "request timed out"}
-				}
 				return nil, err
 			}
 			continue
 		}
 		if res.StatusCode >= 300 && res.StatusCode < 400 {
-			if allowRedirect {
-				return res, nil
-			}
 			_ = res.Body.Close()
 			return nil, &ReadError{Kind: ReadErrRedirect, Status: res.StatusCode, Message: "redirects are not followed"}
 		}
 		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
 			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
 			_ = res.Body.Close()
-			return nil, &ReadError{Kind: ReadErrAuth, Status: res.StatusCode, Message: authMsg}
+			return nil, &ReadError{Kind: ReadErrAuth, Status: res.StatusCode, Message: "token was refused; provide a new token"}
 		}
 		if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusGone {
 			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
@@ -758,49 +663,6 @@ func (r *Reader) Download(ctx context.Context, target string, maxBytes int64, ds
 	res, err := r.doWithRetry(ctx, http.MethodGet, target, nil, DefaultFileTimeout, "", "attachment not found")
 	if err != nil {
 		return 0, err
-	}
-	return streamBody(ctx, res, maxBytes, dst)
-}
-
-// DownloadWithOneRedirect streams target into dst up to maxBytes, allowing at
-// most one redirect on the initial response. The redirect target must use https
-// and resolve to a public non-metadata address checked at connection time
-// (AllowedPrivateHosts never applies), is requested without Authorization,
-// cookies, or Referer, and its URL never appears in any error.
-func (r *Reader) DownloadWithOneRedirect(ctx context.Context, target string, maxBytes int64, dst io.Writer) (int64, error) {
-	if _, ok := r.SameOriginAndPrefix(target); !ok {
-		return 0, BlockedReadError(r.product)
-	}
-
-	r.calls.Lock()
-	defer r.calls.Unlock()
-
-	dlCtx, cancel := context.WithTimeout(ctx, DefaultFileTimeout)
-	defer cancel()
-
-	res, err := r.doWithRetryOpts(dlCtx, ctx, func(reqCtx context.Context) (*http.Response, error) {
-		return r.doOnce(reqCtx, http.MethodGet, target, nil, DefaultFileTimeout, "")
-	}, true, true, "attachment not found", "token was refused; provide a new token")
-	if err != nil {
-		return 0, err
-	}
-	if res.StatusCode >= 300 && res.StatusCode < 400 {
-		loc := strings.TrimSpace(res.Header.Get("Location"))
-		status := res.StatusCode
-		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
-		_ = res.Body.Close()
-		if loc == "" {
-			return 0, &ReadError{Kind: ReadErrRedirect, Status: status, Message: "redirect response had no target"}
-		}
-		if err := r.checkRedirectTarget(loc); err != nil {
-			return 0, err
-		}
-		res, err = r.doWithRetryOpts(dlCtx, ctx, func(reqCtx context.Context) (*http.Response, error) {
-			return r.doOnceRedirect(reqCtx, ctx, loc, DefaultFileTimeout)
-		}, false, false, "attachment not found", "attachment download was refused")
-		if err != nil {
-			return 0, err
-		}
 	}
 	return streamBody(ctx, res, maxBytes, dst)
 }
