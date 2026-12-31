@@ -30,6 +30,8 @@ func TestCheckURL(t *testing.T) {
 		{"https://example.org/hook?a=1", false, true},
 		{"http://example.org/hook", false, false},
 		{"http://localhost:8080/hook", true, true},
+		{"http://[fe80::1%25eth0]:8080/hook", true, true},
+		{"http://[fe80::1%25eth0]:8080/hook", false, false},
 		{"https://user:pass@example.org", false, false},
 		{"https://user@example.org", true, false},
 		{"https://example.org/#x", false, false},
