@@ -174,6 +174,7 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 			delete(list, key)
 			return true
 		})
+		r.dropOwnHome(ctx, rec.IssueID)
 		r.refreshDiskUsed(true)
 		report(true, "Worktree removed")
 

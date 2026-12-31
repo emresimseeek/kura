@@ -1112,11 +1112,17 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 		prompt = shellNotice + prompt
 	}
 
+	if err := j.runner.prepareOwnHome(j.job); err != nil {
+		endReq.Detail = "cannot create the home of the job: " + j.redactor.Scrub(err.Error())
+		j.recordStep(StepError, "Job setup failed", endReq.Detail, j.runner.now(), 0)
+		return endReq, false
+	}
+
 	spec := program.Spec{
 		Dir:            workDir,
 		JobDir:         jobDir,
 		RunnerDir:      j.runner.opts.Dir,
-		ProjectID:      program.SessionProjectID(j.job.Project.ID, j.job.Project.Key),
+		ProjectID:      homeID(j.job),
 		ReadOnlyFiles:  buildReadOnly,
 		ReadWriteFiles: buildReadWrite,
 		Model:          j.job.Model,
@@ -3663,7 +3669,7 @@ func (j *runningJob) flushOnce(ctx context.Context) error {
 }
 
 func (j *runningJob) touchSessionDir() {
-	projID := program.SessionProjectID(j.job.Project.ID, j.job.Project.Key)
+	projID := homeID(j.job)
 	if projID == "" {
 		return
 	}
@@ -3693,7 +3699,7 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 		IssueKey:      j.job.Issue.Key,
 		FormerKeys:    slices.Clone(j.job.Issue.FormerKeys),
 		WorktreeKey:   wtKey,
-		ProjectID:     program.SessionProjectID(j.job.Project.ID, j.job.Project.Key),
+		ProjectID:     homeID(j.job),
 		RepoID:        repo.RepoIdentity(j.job.Repo.GitHubID, j.job.Repo.Name),
 		RepoName:      j.job.Repo.Name,
 		Branch:        j.job.Repo.Branch,
@@ -3705,7 +3711,7 @@ func (j *runningJob) updateWorktreeRecord(finished bool) {
 		Review:        j.isReadOnly(),
 	}
 	if j.state.Session != "" {
-		rec.Transcripts = []transcriptRef{{Program: j.job.Program, SessionID: j.state.Session}}
+		rec.Transcripts = []transcriptRef{{Program: j.job.Program, SessionID: j.state.Session, Home: homeID(j.job)}}
 	}
 	if finished {
 		rec.FinishedAt = j.runner.now().UnixMilli()

@@ -291,7 +291,7 @@ func (m *buildManager) busyCopies() []buildproto.BuildCopyRef {
 	}
 	seen := map[buildproto.BuildCopyRef]bool{}
 	add := func(reg *buildJobReg) {
-		pid, wk := reg.job.Project.ID, reg.workKey
+		pid, wk := buildHomeID(reg.job), reg.workKey
 		if buildproto.ValidateProjectID(pid) == nil && buildproto.ValidateWorkKey(wk) == nil {
 			seen[buildproto.BuildCopyRef{ProjectID: pid, WorkKey: wk}] = true
 		}
@@ -537,11 +537,12 @@ func (m *buildManager) reconcileCopies(ctx context.Context) {
 	if m == nil || m.client == nil || m.r == nil || m.r.repo == nil {
 		return
 	}
-	copies, err := m.client.ListCopies(ctx)
+	copies, homes, err := m.client.List(ctx)
 	if err != nil {
 		m.log.Warn("could not list build copies for reconcile", "err", err)
 		return
 	}
+	defer m.reconcileHomes(ctx, homes)
 	existing := map[string]bool{}
 	if entries, readErr := os.ReadDir(m.r.repo.WorkDir); readErr == nil {
 		for _, e := range entries {
@@ -710,7 +711,7 @@ func (m *buildManager) registerJob(ctx context.Context, job Job, workKey, jobDir
 		return nil, nil
 	}
 	if buildsOn {
-		if err := buildproto.ValidateProjectID(job.Project.ID); err != nil {
+		if err := buildproto.ValidateProjectID(buildHomeID(job)); err != nil {
 			return nil, err
 		}
 	}
@@ -719,12 +720,12 @@ func (m *buildManager) registerJob(ctx context.Context, job Job, workKey, jobDir
 		copyOwnerFile string
 	)
 	if buildsOn && m.r != nil && m.r.stateDir != "" && buildproto.ValidateWorkKey(workKey) == nil {
-		fl, err := m.lockCopy(ctx, job.Project.ID, workKey)
+		fl, err := m.lockCopy(ctx, buildHomeID(job), workKey)
 		if err != nil {
 			return nil, err
 		}
 		copyLock = fl
-		if p, err := writeCopyOwner(m.r.stateDir, job.Project.ID, workKey); err != nil {
+		if p, err := writeCopyOwner(m.r.stateDir, buildHomeID(job), workKey); err != nil {
 			repo.ReleaseOwnerLock(ownerTableLockPath(m.r.stateDir), copyLock)
 			return nil, err
 		} else {
@@ -1516,7 +1517,7 @@ func (m *buildManager) dropCopyState(workKey string) {
 }
 
 func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCResponse {
-	projectID := it.reg.job.Project.ID
+	projectID := buildHomeID(it.reg.job)
 	if err := buildproto.ValidateProjectID(projectID); err != nil {
 		return m.finishItem(it, "failed", nil, 0, false, err.Error(), nil, nil)
 	}
