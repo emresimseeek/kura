@@ -156,8 +156,7 @@ func runCLI(ctx context.Context, o options, out io.Writer) error {
 			if o.outPath != "" {
 				_ = SaveScenario(o.outPath, res.Scenario)
 			}
-			fmt.Fprintf(out, "replay: go run ./test/sim -seed %d -steps %d -issues %d -workers %d\n",
-				res.Scenario.Config.Seed, res.Scenario.Config.Steps, res.Scenario.Config.Issues, res.Scenario.Config.Workers)
+			fmt.Fprintf(out, "replay: %s\n", replayCommand(res.Scenario.Config))
 			return fmt.Errorf("seed %d failed: %w", seed, res.Violation)
 		}
 	}
@@ -169,6 +168,11 @@ func runCLI(ctx context.Context, o options, out io.Writer) error {
 	fmt.Fprintf(out, "ok runs=%d seeds=%d..%d events=%d merges=%d elapsed=%s events_per_min=%.0f\n",
 		runs, o.seed, o.seed+int64(runs)-1, totalEvents, totalMerges, elapsed.Round(time.Millisecond), epm)
 	return nil
+}
+
+func replayCommand(cfg Config) string {
+	return fmt.Sprintf("go run ./test/sim -seed %d -steps %d -issues %d -workers %d -merge %s -follow %s",
+		cfg.Seed, cfg.Steps, cfg.Issues, cfg.Workers, cfg.MergeMode, cfg.FollowMode)
 }
 
 func printRun(out io.Writer, res RunResult, dump, verbose bool) {

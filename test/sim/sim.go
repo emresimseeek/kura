@@ -28,6 +28,55 @@ const simReleaseName = "v1.0.0"
 // determinism hooks are process-global.
 var simMu sync.Mutex
 
+var (
+	templateMu    sync.Mutex
+	templateBytes []byte
+	templateAtMS  int64
+)
+
+func openMigratedSimDB(ctx context.Context, dir string, atMS int64) (*store.DB, error) {
+	templateMu.Lock()
+	raw := templateBytes
+	cachedAt := templateAtMS
+	templateMu.Unlock()
+
+	if len(raw) == 0 || cachedAt != atMS {
+		tmp, err := os.MkdirTemp("", "kura-sim-tpl-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(tmp)
+		tdb, err := store.Open(ctx, "", tmp)
+		if err != nil {
+			return nil, err
+		}
+		if err := tdb.Migrate(ctx); err != nil {
+			_ = tdb.Close()
+			return nil, err
+		}
+		if err := tdb.Q().Exec(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+			_ = tdb.Close()
+			return nil, err
+		}
+		if err := tdb.Close(); err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(tmp + "/kura.db")
+		if err != nil {
+			return nil, err
+		}
+		templateMu.Lock()
+		templateBytes = data
+		templateAtMS = atMS
+		raw = data
+		templateMu.Unlock()
+	}
+	if err := os.WriteFile(dir+"/kura.db", raw, 0o600); err != nil {
+		return nil, err
+	}
+	return store.Open(ctx, "", dir)
+}
+
 // RunResult captures everything produced by one simulation run.
 type RunResult struct {
 	Scenario     Scenario      `json:"scenario"`
@@ -94,6 +143,7 @@ type world struct {
 	prByIssue map[string]*simPR
 
 	mainRev       int
+	mainRevBySHA  map[string]int
 	commitSeq     int
 	releaseDone   bool
 	merges        int
@@ -190,14 +240,8 @@ func newWorld(ctx context.Context, cfg Config) (*world, error) {
 		undoAll()
 		return nil, err
 	}
-	db, err := store.Open(ctx, "", dir)
+	db, err := openMigratedSimDB(ctx, dir, fake.Now().UnixMilli())
 	if err != nil {
-		os.RemoveAll(dir)
-		undoAll()
-		return nil, err
-	}
-	if err := db.Migrate(ctx); err != nil {
-		db.Close()
 		os.RemoveAll(dir)
 		undoAll()
 		return nil, err
@@ -229,6 +273,7 @@ func newWorld(ctx context.Context, cfg Config) (*world, error) {
 		svc:           svc,
 		fake:          fake,
 		prByIssue:     map[string]*simPR{},
+		mainRevBySHA:  map[string]int{},
 		instanceName:  "sim-runner-1",
 		restoreChecks: restores,
 	}
@@ -312,6 +357,7 @@ func (w *world) bootstrap(ctx context.Context) error {
 	accountID := parsedInstall.Query().Get("state")
 
 	w.repo = w.fake.NewRepo("sim-works/app", true)
+	w.mainRevBySHA[w.repo.BranchHead("main")] = 0
 	w.app = app
 	w.instID = app.Install(w.repo)
 	if _, err := w.svc.GitAppInstalled(ctx, w.owner, accountID, w.instID); err != nil {
@@ -471,7 +517,7 @@ func (w *world) step(ctx context.Context, idx int, ev Event) (Record, error) {
 		rec.Result, rec.Detail, err = w.doReadGit(ctx, true)
 	case EventTimePasses:
 		w.fake.Pass(time.Duration(max(ev.Minutes, 1)) * time.Minute)
-		rec.Result, rec.Detail, err = w.doReadGit(ctx, false)
+		rec.Result, rec.Detail, err = w.doTimePasses(ctx)
 	default:
 		return rec, fmt.Errorf("unknown event kind %q", ev.Kind)
 	}
@@ -553,9 +599,30 @@ func (w *world) doJobTake(ctx context.Context) (string, string, error) {
 			Delivered: ids,
 		})
 	}
+	var extras []string
+	if len(out.Inputs) > 0 {
+		extras = append(extras, fmt.Sprintf("inputs=%d", len(out.Inputs)))
+	}
+	if len(out.Stop) > 0 {
+		extras = append(extras, fmt.Sprintf("stop=%d", len(out.Stop)))
+	}
+	if len(out.GitActions) > 0 {
+		outcomes := make([]string, 0, len(out.GitActions))
+		for _, act := range out.GitActions {
+			outcomes = append(outcomes, w.doGitAction(ctx, act))
+		}
+		extras = append(extras, "git="+strings.Join(outcomes, ","))
+	}
+	if len(out.WorktreeActions) > 0 {
+		outcomes := make([]string, 0, len(out.WorktreeActions))
+		for _, act := range out.WorktreeActions {
+			outcomes = append(outcomes, w.doWorktreeAction(ctx, act))
+		}
+		extras = append(extras, "wt="+strings.Join(outcomes, ","))
+	}
 	if len(out.Jobs) == 0 {
-		if len(out.Inputs) > 0 || len(out.Stop) > 0 {
-			return "ok", fmt.Sprintf("inputs=%d stop=%d", len(out.Inputs), len(out.Stop)), nil
+		if len(extras) > 0 {
+			return "ok", strings.Join(extras, " "), nil
 		}
 		return "skipped:no_job", "", nil
 	}
@@ -565,7 +632,97 @@ func (w *world) doJobTake(ctx context.Context) (string, string, error) {
 	slices.SortFunc(w.running, func(a, b service.RunnerJob) int {
 		return strings.Compare(a.ID, b.ID)
 	})
-	return "ok", fmt.Sprintf("job=%s reason=%s issue=%s", out.Jobs[0].ID, out.Jobs[0].Reason, out.Jobs[0].Issue.Key), nil
+	detail := fmt.Sprintf("job=%s reason=%s issue=%s", out.Jobs[0].ID, out.Jobs[0].Reason, out.Jobs[0].Issue.Key)
+	if len(extras) > 0 {
+		detail += " " + strings.Join(extras, " ")
+	}
+	return "ok", detail, nil
+}
+
+func (w *world) doGitAction(ctx context.Context, act service.RunnerGitActionRef) string {
+	pr := w.prByIssue[act.IssueID]
+	curHead := ""
+	if act.Branch != "" {
+		curHead = w.repo.BranchHead(act.Branch)
+	}
+	var in service.RunnerGitActionResultInput
+	switch {
+	case pr == nil || w.repo.MergedMethod(pr.number) != "" || curHead == "":
+		in = service.RunnerGitActionResultInput{Status: "missing", Detail: "branch or pull request missing"}
+	case act.ExpectedHead != "" && curHead != act.ExpectedHead:
+		in = service.RunnerGitActionResultInput{Status: "remote_moved", HeadOID: curHead, Detail: "remote branch moved"}
+	default:
+		target := act.TargetSHA
+		if target == "" {
+			target = act.TargetBranch
+		}
+		if target == "" {
+			in = service.RunnerGitActionResultInput{Status: "failed", Detail: "missing target"}
+			break
+		}
+		cmp, err := w.ghClient.CompareCommits(ctx, w.repo.Name(), target, curHead)
+		if err != nil {
+			in = service.RunnerGitActionResultInput{Status: "failed", Detail: err.Error()}
+			break
+		}
+		if cmp.BehindBy == 0 {
+			in = service.RunnerGitActionResultInput{
+				Status:    "up_to_date",
+				HeadOID:   curHead,
+				TargetOID: act.TargetSHA,
+			}
+			break
+		}
+		author := act.AuthorName
+		if author == "" {
+			author = "worker"
+		}
+		sha := w.repo.MergeBranch(act.Branch, target, author, fmt.Sprintf("Merge %s into %s", act.TargetBranch, act.Branch))
+		pr.cleanMergeOf[sha] = curHead
+		if act.TargetBranch == "main" {
+			if rev, ok := w.mainRevBySHA[act.TargetSHA]; ok && rev > pr.mergedMainRev {
+				pr.mergedMainRev = rev
+			} else if act.TargetSHA == w.repo.BranchHead("main") {
+				pr.mergedMainRev = max(pr.mergedMainRev, w.mainRev)
+			}
+		}
+		pr.headSHA = sha
+		w.repo.SetPullHead(pr.number, sha)
+		in = service.RunnerGitActionResultInput{
+			Status:    "merged",
+			HeadOID:   sha,
+			TargetOID: act.TargetSHA,
+		}
+	}
+	if err := w.svc.RunnerGitActionResult(ctx, w.runner, act.ID, in); err != nil {
+		eRes, _ := resultOf(err)
+		return fmt.Sprintf("%s:%s(%s)", act.Kind, in.Status, eRes)
+	}
+	return fmt.Sprintf("%s:%s", act.Kind, in.Status)
+}
+
+func (w *world) doWorktreeAction(ctx context.Context, act service.RunnerWorktreeActionRef) string {
+	in := service.RunnerWorktreeActionResultInput{OK: true}
+	if act.Action == "push" {
+		if act.Branch == "" {
+			in.OK = false
+			in.Detail = "missing branch"
+		} else if head := w.repo.BranchHead(act.Branch); head != "" {
+			in.HeadSHA = head
+		} else {
+			in.OK = false
+			in.Detail = "branch not found"
+		}
+	}
+	status := "ok"
+	if !in.OK {
+		status = "failed"
+	}
+	if err := w.svc.RunnerWorktreeActionResult(ctx, w.runner, act.ID, in); err != nil {
+		eRes, _ := resultOf(err)
+		return fmt.Sprintf("%s:%s(%s)", act.Action, status, eRes)
+	}
+	return fmt.Sprintf("%s:%s", act.Action, status)
 }
 
 func (w *world) doJobEnd(ctx context.Context, idx int, ev Event) (string, string) {
@@ -643,9 +800,19 @@ func (w *world) doJobEnd(ctx context.Context, idx int, ev Event) (string, string
 			})
 			w.repo.SetPullHead(pr.number, head)
 			pr.headSHA = head
-			jobID := j.ID
-			if err := w.recordPush(ctx, pr.issueID, pr.number, head, j.Agent.ID, &jobID); err != nil {
-				return resultOf(err)
+			_, err := w.svc.RunnerPullRequest(ctx, w.runner, j.ID, service.RunnerPullRequestInput{
+				Attempt: j.Attempt,
+				Branch:  pr.branch,
+				Head:    head,
+				Title:   fmt.Sprintf("%s simulated change", pr.issueKey),
+				Body:    fmt.Sprintf("Follow-up pushed in simulation step %d.", idx),
+			})
+			if err != nil {
+				res, det := resultOf(err)
+				if res == "err:stopped" {
+					w.removeRunning(j.ID)
+				}
+				return res, detail + " pr:" + det
 			}
 			detail += fmt.Sprintf(" push=#%d", pr.number)
 		}
@@ -678,6 +845,7 @@ func (w *world) doCommit(ctx context.Context, idx int, ev Event) (string, string
 			Changes:   1,
 			Patch:     fmt.Sprintf("@@ -0,0 +1 @@\n+// main %d", w.mainRev),
 		})
+		w.mainRevBySHA[sha] = w.mainRev
 		return "ok", fmt.Sprintf("main=%s", sha[:12]), nil
 	}
 	open := w.openPRs()
@@ -789,8 +957,15 @@ func (w *world) doMerge(ctx context.Context, ev Event) (string, string) {
 	}
 	out, err := w.svc.MergeIssuePullRequest(ctx, actor, j.Issue.ID)
 	if err == nil {
+		det := fmt.Sprintf("issue=%s pr=#%d", j.Issue.Key, out.Number)
+		// Like a real lead agent, finish the merge job after merging the pull request.
+		endErr := w.svc.RunnerEnd(ctx, w.runner, j.ID, service.RunnerEndInput{Attempt: j.Attempt, Outcome: "done"})
 		w.removeRunning(j.ID)
-		return "ok", fmt.Sprintf("issue=%s pr=#%d", j.Issue.Key, out.Number)
+		if endErr != nil {
+			eRes, eDet := resultOf(endErr)
+			det += fmt.Sprintf(" end:%s(%s)", eRes, eDet)
+		}
+		return "ok", det
 	}
 	res, det := resultOf(err)
 	return res, fmt.Sprintf("issue=%s %s", j.Issue.Key, det)
@@ -828,6 +1003,57 @@ func (w *world) doRelease(ctx context.Context) (string, string) {
 		w.releaseDone = true
 	}
 	return resultOf(err)
+}
+
+func (w *world) doTimePasses(ctx context.Context) (string, string, error) {
+	now := w.fake.Now()
+	var errs []string
+	firstRes := ""
+	recordErr := func(name string, err error) {
+		if err == nil {
+			return
+		}
+		res, det := resultOf(err)
+		if firstRes == "" {
+			firstRes = res
+		}
+		if det != "" {
+			errs = append(errs, fmt.Sprintf("%s:%s(%s)", name, res, det))
+		} else {
+			errs = append(errs, fmt.Sprintf("%s:%s", name, res))
+		}
+	}
+	// Match internal/jobs upkeep order, then automate order, using simulated time.
+	tasks := []struct {
+		name string
+		fn   func(context.Context) error
+	}{
+		{"agents", w.svc.MarkIdleAgents},
+		{"quiet_agents", func(ctx context.Context) error { return w.svc.MarkQuietAgents(ctx, now) }},
+		{"missing_runners", func(ctx context.Context) error { return w.svc.CheckMissingRunners(ctx, now) }},
+		{"talk_waiters", func(ctx context.Context) error { return w.svc.SweepTalkWaiters(ctx, now) }},
+		{"lead_watch", func(ctx context.Context) error { return w.svc.SweepLeadWatch(ctx, now) }},
+		{"releases", func(ctx context.Context) error { return w.svc.SweepReleases(ctx, now) }},
+		{"due_automations", w.svc.QueueDueRules},
+		{"automations", w.svc.RunAutomations},
+	}
+	for _, t := range tasks {
+		if err := ctx.Err(); err != nil {
+			return "", "", err
+		}
+		recordErr(t.name, t.fn(ctx))
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+	// Run ReadGitRepos after upkeep so wakes queued by SweepLeadWatch and SweepReleases are picked up immediately.
+	if err := w.svc.ReadGitRepos(ctx); err != nil {
+		recordErr("read_git", err)
+	}
+	if len(errs) > 0 {
+		return firstRes, strings.Join(errs, "; "), nil
+	}
+	return "ok", "", nil
 }
 
 func (w *world) doReadGit(ctx context.Context, force bool) (string, string, error) {

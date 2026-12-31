@@ -48,15 +48,17 @@ func normalizeConfig(cfg Config) Config {
 	if cfg.Steps <= 0 {
 		cfg.Steps = 100
 	}
+	mergePick := rng.IntN(10)
+	followPick := rng.IntN(10)
 	if cfg.MergeMode == "" {
-		if rng.IntN(10) < 7 {
+		if mergePick < 7 {
 			cfg.MergeMode = "top_agent"
 		} else {
 			cfg.MergeMode = "auto"
 		}
 	}
 	if cfg.FollowMode == "" {
-		if rng.IntN(10) < 6 {
+		if followPick < 6 {
 			cfg.FollowMode = "never"
 		} else {
 			cfg.FollowMode = "always"
