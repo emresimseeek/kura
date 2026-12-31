@@ -1,5 +1,41 @@
 [
   {
+    "version": "2.7.1",
+    "date": "2026-12-31",
+    "title": {
+      "en": "Single public wiki pages, and runners that push through Kura",
+      "tr": "Tek tek açılan wiki sayfaları ve Kura üzerinden push yapan runner'lar"
+    },
+    "lines": {
+      "en": [
+        "A single wiki page can be opened to readers without an account, with or without its sub-pages: Public page in the menu of the page. The switch for a whole wiki stays.",
+        "Runners no longer get a token that can write to a repository. They push to Kura, which passes on only the branch of that job. Update every runner to 2.7.1: until then jobs that may push wait and say so.",
+        "Jobs that work on text from outside have a home, session folder and build home of their own, and what they write stays marked as outside text.",
+        "Pages, release notes and boards without sign-in have firmer limits, so that long texts and many requests slow down nobody else. Short links name nothing that the visitor cannot read.",
+        "Changing something else on a wiki page that is an approved skill, such as its files or its place, ends the approval, unless a member of the workspace does it.",
+        "Changing the title of an issue right after saving its description no longer shows a conflict with your own change.",
+        "A comment that no agent read before its issue was finished no longer goes unnoticed: its author finds a note in the inbox.",
+        "A review that ends without a verdict is started once more, and then somebody hears of it."
+      ],
+      "tr": [
+        "Tek bir wiki sayfası, alt sayfalarıyla veya onlarsız, hesabı olmayan okuyuculara açılabiliyor: sayfanın menüsünde Herkese açık sayfa. Bütün wiki için olan ayar duruyor.",
+        "Runner'lar artık repository'ye yazabilen bir token almıyor. Kura'ya push yapıyorlar, Kura da yalnızca o işin branch'ini iletiyor. Her runner'ı 2.7.1'e güncelle: o zamana kadar push yapabilecek işler bekliyor ve nedenini yazıyor.",
+        "Dışarıdan gelen metinle çalışan işlerin kendi home'u, session klasörü ve build home'u var; yazdıkları da dış metin olarak işaretli kalıyor.",
+        "Oturum açmadan okunan sayfaların, sürüm notlarının ve board'ların sınırları sıkılaştı: uzun metinler ve çok sayıda istek başkasını yavaşlatmıyor. Kısa linkler, ziyaretçinin okuyamadığı hiçbir şeyin adını vermiyor.",
+        "Onaylı bir skill olan wiki sayfasında dosya veya yer gibi başka bir şeyi değiştirmek onayı bitiriyor; workspace üyesi bir kişi yaparsa onay kalıyor.",
+        "Açıklamayı kaydettikten hemen sonra issue'nun başlığını değiştirmek artık kendi değişikliğinle çakışma göstermiyor.",
+        "Issue'su bitmeden hiçbir agent'ın okumadığı bir yorum artık gözden kaçmıyor: yazan kişi gelen kutusunda bir not buluyor.",
+        "Karar vermeden biten bir review bir kez daha başlatılıyor, sonra birine haber veriliyor."
+      ]
+    },
+    "agents": [
+      "runners push through Kura: only the branch of the job",
+      "text of confined jobs is fenced (questions, plans, handovers, titles)",
+      "agents cannot move a page to a public place",
+      "confined jobs do not run with OpenCode"
+    ]
+  },
+  {
     "version": "2.7.0",
     "date": "2026-12-31",
     "title": {
