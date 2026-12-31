@@ -16,9 +16,11 @@ never switches one on.
 
 To end it, switch **This page** off in the same place. It takes effect at once.
 
-- With **Sub-pages too**, a page that is added or moved below it later is public at once, also when an
-  agent does it. The dialog to move a page says so when the new place is public, and dragging a page
-  there in the list asks first.
+- With **Sub-pages too**, a page that is added or moved below it later is public at once. An agent or
+  an API key can add a new page there, but cannot move an existing page to where people without an
+  account read it, whether below such a page or into a public wiki: a signed-in person does that. The
+  dialog to move a page says so when the new place is public, and dragging a page there in the list
+  asks first. The audit log keeps who made pages public by a move.
 - A draft can be switched on. It is read once it is published. A draft or archived page between the
   switched page and a sub-page does not hide that sub-page, and is not read itself.
 - Putting a page into the trash ends its switch, so that restoring it does not publish it again.

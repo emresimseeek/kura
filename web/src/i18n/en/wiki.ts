@@ -239,12 +239,12 @@ export const wiki = {
   "public.page.switch": "This page",
   "public.page.children": "Sub-pages too",
   "public.page.childrenHint": {
-    one: "{count} page in all. Pages added or moved below it later are public too, also when an agent does it.",
+    one: "{count} page in all. Pages added or moved below it later are public too. Agents can add pages there, but not move existing ones in.",
     other:
-      "{count} pages in all. Pages added or moved below it later are public too, also when an agent does it.",
+      "{count} pages in all. Pages added or moved below it later are public too. Agents can add pages there, but not move existing ones in.",
   },
   "public.page.childrenLater":
-    "Pages added or moved below it later are public too, also when an agent does it.",
+    "Pages added or moved below it later are public too. Agents can add pages there, but not move existing ones in.",
   "public.page.draft": "This page is a draft. It becomes readable once it is published.",
   "public.page.archived":
     "This page is archived. Nobody can read it without an account until it is unarchived.",

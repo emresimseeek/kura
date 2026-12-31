@@ -58,6 +58,10 @@ func (srv *Server) writeOAuthError(w http.ResponseWriter, err error) {
 		writeJSON(w, status, oe)
 		return
 	}
+	if errors.Is(err, context.Canceled) {
+		writeJSON(w, statusCanceled, service.OAuthError{Code: "invalid_request", Description: "The request was canceled"})
+		return
+	}
 	srv.s.Log.Error("oauth request failed", "err", err)
 	writeJSON(w, http.StatusInternalServerError, service.OAuthError{
 		Code:        "server_error",
