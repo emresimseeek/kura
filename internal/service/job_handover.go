@@ -19,8 +19,8 @@ const (
 	undeliveredNoticeTimeout    = 30 * time.Second
 	// A handover leaves the issue open and the sender may have to send the message again,
 	// so what was sent to the canceled job is settled soon after a runner would have answered.
-	undeliveredSentGrace = 2 * time.Minute
-	maxUndeliveredSweepBatch    = 200
+	undeliveredSentGrace     = 2 * time.Minute
+	maxUndeliveredSweepBatch = 200
 )
 
 // resolvedReportGrace is how long a runner has to report on a job of a resolved issue.
