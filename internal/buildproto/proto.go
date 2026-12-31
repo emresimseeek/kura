@@ -376,19 +376,20 @@ type WorkerMsg struct {
 	CleanAll         bool           `json:"clean_all,omitempty"` // also what is below the limits
 
 	// Run / Cancel / Remove request fields.
-	ID         string            `json:"id,omitempty"`
-	ProjectID  string            `json:"project_id,omitempty"`
-	WorkKey    string            `json:"work_key,omitempty"`
-	Command    string            `json:"command,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	TimeoutSec int               `json:"timeout_sec,omitempty"`
-	SetupCmd   string            `json:"setup_cmd,omitempty"`
-	RunSetup   bool              `json:"run_setup,omitempty"`
-	FullSync   bool              `json:"full_sync,omitempty"`
-	ProxyURL   string            `json:"proxy_url,omitempty"`
-	Deleted    []string          `json:"deleted,omitempty"`
-	Copies     []BuildCopyRef    `json:"copies,omitempty"`
-	Manifest   []FileManifest    `json:"manifest,omitempty"`
+	ID          string            `json:"id,omitempty"`
+	ProjectID   string            `json:"project_id,omitempty"`
+	WorkKey     string            `json:"work_key,omitempty"`
+	Command     string            `json:"command,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	TimeoutSec  int               `json:"timeout_sec,omitempty"`
+	SetupCmd    string            `json:"setup_cmd,omitempty"`
+	RunSetup    bool              `json:"run_setup,omitempty"`
+	FullSync    bool              `json:"full_sync,omitempty"`
+	IsolateCopy bool              `json:"isolate_copy,omitempty"`
+	ProxyURL    string            `json:"proxy_url,omitempty"`
+	Deleted     []string          `json:"deleted,omitempty"`
+	Copies      []BuildCopyRef    `json:"copies,omitempty"`
+	Manifest    []FileManifest    `json:"manifest,omitempty"`
 
 	// Streaming file/output chunks.
 	File *FileEntry `json:"file,omitempty"`

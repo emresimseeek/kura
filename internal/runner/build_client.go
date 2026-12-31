@@ -224,23 +224,25 @@ func (c *BuildWorkerClient) Cancel(ctx context.Context, runID string) error {
 }
 
 type workerRunParams struct {
-	ID         string
-	ProjectID  string
-	WorkKey    string
-	RepoName   string
-	Command    string
-	Env        map[string]string
-	TimeoutSec int
-	SetupCmd   string
-	RunSetup   bool
-	FullSync   bool
-	ProxyURL   string
-	Limits     WorkerLimits
-	ToSend     []syncFileRef
-	Deleted    []string
-	PreEntries map[string]repo.TreeEntry
-	OnOutput   func([]byte)
-	OnWait     func(string)
+	ID           string
+	ProjectID    string
+	WorkKey      string
+	RepoName     string
+	Command      string
+	Env          map[string]string
+	TimeoutSec   int
+	SetupCmd     string
+	RunSetup     bool
+	FullSync     bool
+	IsolateCopy  bool
+	SkipSyncBack bool
+	ProxyURL     string
+	Limits       WorkerLimits
+	ToSend       []syncFileRef
+	Deleted      []string
+	PreEntries   map[string]repo.TreeEntry
+	OnOutput     func([]byte)
+	OnWait       func(string)
 }
 
 type syncFileRef struct {
@@ -313,6 +315,7 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 		SetupCmd:         p.SetupCmd,
 		RunSetup:         p.RunSetup,
 		FullSync:         p.FullSync,
+		IsolateCopy:      p.IsolateCopy,
 		ProxyURL:         p.ProxyURL,
 		BuildDiskLimitGB: p.Limits.BuildDiskLimitGB,
 		BuildCopyHours:   p.Limits.BuildCopyHours,
@@ -639,7 +642,7 @@ func (c *BuildWorkerClient) RunBuild(ctx context.Context, rm *repo.Manager, p wo
 	backFiles := out.backFiles
 	backDel := out.backDel
 
-	if !res.Canceled && (len(backFiles) > 0 || len(backDel) > 0) {
+	if !res.Canceled && !p.SkipSyncBack && (len(backFiles) > 0 || len(backDel) > 0) {
 		paths := make([]string, 0, len(backFiles)+len(backDel))
 		for _, f := range backFiles {
 			paths = append(paths, f.entry.Path)

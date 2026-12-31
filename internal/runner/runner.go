@@ -3184,9 +3184,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 		removed, freed, reason, err := removeRec(rec)
 		if removed {
 			r.removeTranscripts(rec)
-			if !rec.isReview() {
-				r.builds.removeWorkCopy(ctx, key)
-			}
+			r.builds.removeWorkCopy(ctx, key)
 			deleteRecord(key)
 			removedKeys[key] = true
 			pass1Removed++
@@ -3197,7 +3195,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			continue
 		}
 		if reason != "" {
-			if !rec.isReview() && !r.builds.hasJobOrBuild(key) && rec.FinishedAt <= copyCutoff {
+			if !r.builds.hasJobOrBuild(key) && rec.FinishedAt <= copyCutoff {
 				r.builds.removeWorkCopy(ctx, key)
 			}
 			var size int64
@@ -3256,9 +3254,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			removed, freed, reason, rmErr := removeRec(rec)
 			if removed {
 				r.removeTranscripts(rec)
-				if !rec.isReview() {
-					r.builds.removeWorkCopy(ctx, key)
-				}
+				r.builds.removeWorkCopy(ctx, key)
 				deleteRecord(key)
 				pass2Removed++
 				pass2Freed += freed
@@ -3271,7 +3267,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 				continue
 			}
 			if reason != "" {
-				if !rec.isReview() && !r.builds.hasJobOrBuild(key) {
+				if !r.builds.hasJobOrBuild(key) {
 					r.builds.removeWorkCopy(ctx, key)
 				}
 				var szBytes int64
