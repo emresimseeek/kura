@@ -9,6 +9,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { withKeepalive } from "./client";
+import { keepMarks, patchQueryData } from "./query-client";
 
 export type CachePatch = (queryClient: QueryClient) => void;
 
@@ -226,7 +227,7 @@ function applyOps(queryClient: QueryClient, ops: readonly SlotOp[], targetHash?:
       if (targetHash && hashKey(queryKey) !== targetHash) continue;
       if (op.match && !op.match(data, queryKey)) continue;
       const next = op.write(data, op.value, queryKey);
-      if (next !== data) queryClient.setQueryData(queryKey, next);
+      if (next !== data) patchQueryData(queryClient, queryKey, next);
     }
   }
 }
@@ -237,7 +238,7 @@ function restoreBaseSlots(queryClient: QueryClient, queue: ScopeQueue) {
     if (data === undefined) continue;
     if (slotState.match && !slotState.match(data, slotState.queryKey)) continue;
     const next = slotState.write(data, slotState.value, slotState.queryKey);
-    if (next !== data) queryClient.setQueryData(slotState.queryKey, next);
+    if (next !== data) patchQueryData(queryClient, slotState.queryKey, next);
   }
 }
 
@@ -263,7 +264,7 @@ function replayPending(queryClient: QueryClient, queue: ScopeQueue) {
         return;
       }
       for (const { queryKey, data } of queue.base.values()) {
-        queryClient.setQueryData(queryKey, data);
+        patchQueryData(queryClient, queryKey, data);
       }
       for (const entry of queue.pending) {
         entry.apply?.(queryClient);
@@ -409,6 +410,7 @@ export function useOptimisticMutation<TInput, TData = unknown>(
         const optimistic = ops.length > 0;
         const entry: PendingEntry = { ops: optimistic ? ops : undefined, optimistic };
         if (optimistic) {
+          keepMarks(queryClient.getQueryCache());
           for (const filter of queue.filters) {
             void queryClient.cancelQueries(filter);
           }
@@ -429,6 +431,7 @@ export function useOptimisticMutation<TInput, TData = unknown>(
       const apply = options.patch(input);
       const entry: PendingEntry = { apply, optimistic: apply !== undefined };
       if (apply) {
+        keepMarks(queryClient.getQueryCache());
         for (const filter of queue.filters) {
           void queryClient.cancelQueries(filter);
         }
@@ -464,7 +467,7 @@ export function useOptimisticMutation<TInput, TData = unknown>(
             return;
           }
           for (const { queryKey, data: baseData } of queue.base.values()) {
-            queryClient.setQueryData(queryKey, baseData);
+            patchQueryData(queryClient, queryKey, baseData);
           }
           if (options.applyAnswer) options.applyAnswer(queryClient, data, input);
           else entry.apply?.(queryClient);

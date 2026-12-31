@@ -2,6 +2,7 @@ import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/r
 import { api } from "./client";
 import { keys } from "./keys";
 import { pickDefined, useOptimisticMutation } from "./optimistic";
+import { patchQueryData } from "./query-client";
 import type {
   CodeChange,
   ConnectRepo,
@@ -142,7 +143,7 @@ export function useUpdateRepo(projectId: string) {
       draft.setItem<ProjectRepo>(keys.projectRepos(projectId), id, switches);
     },
     applyAnswer: (queryClient, saved) => {
-      queryClient.setQueryData<ProjectRepo[]>(keys.projectRepos(projectId), (repos) =>
+      patchQueryData<ProjectRepo[]>(queryClient, keys.projectRepos(projectId), (repos) =>
         repos?.map((repo) => (repo.id === saved.id ? saved : repo)),
       );
     },
