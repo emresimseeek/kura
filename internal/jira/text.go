@@ -175,7 +175,10 @@ func (c *textCollector) scanBrowseURL(rawURL string) {
 // scanIssueKeys extracts candidate Jira issue keys outside URLs, while still
 // capturing keys embedded in /browse/KEY-123 URLs.
 func (c *textCollector) scanIssueKeys(text string) {
-	if !strings.ContainsRune(text, '-') && !strings.Contains(strings.ToLower(text), "/browse/") {
+	if strings.IndexByte(text, '-') < 0 && strings.IndexByte(text, '/') < 0 {
+		return
+	}
+	if strings.IndexByte(text, '-') < 0 && !strings.Contains(strings.ToLower(text), "/browse/") {
 		return
 	}
 	pos := 0
@@ -291,9 +294,37 @@ func escapeTableText(s string) string {
 	return strings.ReplaceAll(escaped, "\n", "<br>")
 }
 
+func needsEscapeText(s string, lineStart, inLink bool) bool {
+	atStart := lineStart
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\n' {
+			atStart = true
+			continue
+		}
+		if atStart && (c == ' ' || c == '\t') {
+			continue
+		}
+		if !inLink && (c == 'h' || c == 'H' || c == 'w' || c == 'W') {
+			return true
+		}
+		if atStart {
+			atStart = false
+			if c == '#' || c == '-' || c == '+' || c == '=' || (c >= '0' && c <= '9') {
+				return true
+			}
+		}
+		switch c {
+		case '\\', '*', '_', '`', '~', '[', ']', '<', '>', '|', '&':
+			return true
+		}
+	}
+	return false
+}
+
 func escapeTextMode(s string, lineStart, inLink, inTable bool) string {
-	if s == "" {
-		return ""
+	if s == "" || !needsEscapeText(s, lineStart, inLink) {
+		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s) + 8)

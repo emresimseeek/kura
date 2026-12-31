@@ -89,6 +89,17 @@ func setWork(ctx context.Context, q *store.Q, a Actor, issues []Issue) error {
 			ids = append(ids, id)
 		}
 	}
+	var noNextIssues []string
+	if err := q.SelectIn(ctx, &noNextIssues, `SELECT DISTINCT lnn.issue_id FROM lead_no_next_events lnn
+		WHERE lnn.issue_id IN (?) AND lnn.escalated_at IS NOT NULL AND lnn.resolved_at IS NULL`, openIDs); err != nil {
+		return err
+	}
+	for _, id := range noNextIssues {
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
 	if len(ids) == 0 {
 		return nil
 	}
