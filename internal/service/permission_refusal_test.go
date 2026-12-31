@@ -177,8 +177,8 @@ func TestPermissionRefusedDoneRetryAndLeadStop(t *testing.T) {
 			{
 				name: "question",
 				leave: func(j RunnerJob) RunnerEndInput {
-					e.sql(`INSERT INTO questions (id, issue_id, project_id, kind, asked_by, body, options, state, holds, created_at) VALUES (?, ?, NULL, 'question', ?, 'Allow?', '["yes"]', 'open', TRUE, ?)`,
-						store.NewID(), j.Issue.ID, coder.UserID, f.now.UnixMilli())
+					e.sql(`INSERT INTO questions (id, issue_id, project_id, kind, asked_by, body, options, state, holds, created_at) VALUES (?, ?, NULL, 'question', ?, ?, '["yes"]', 'open', TRUE, ?)`,
+						store.NewID(), j.Issue.ID, coder.UserID, "Allow?", f.now.UnixMilli())
 					return RunnerEndInput{Attempt: j.Attempt, Outcome: "done", Detail: refusal}
 				},
 			},
