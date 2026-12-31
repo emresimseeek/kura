@@ -95,6 +95,7 @@ type Service struct {
 	importTurnTime  time.Duration
 	// onImportStep runs at named stages inside runNextImport. Tests set it.
 	onImportStep  func(step, id string)
+	jiraHTTP      *http.Client
 	importMu      sync.RWMutex
 	importSources map[string]ImportSource
 	activeImports map[string]context.CancelFunc
@@ -125,7 +126,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		}
 	}
 	stopped, stop := context.WithCancel(context.Background())
-	return &Service{
+	s := &Service{
 		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Archives: archives, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
 		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1), WakeRules: make(chan struct{}, 1), WakeImports: make(chan struct{}, 1),
@@ -136,7 +137,9 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		importing: make(chan struct{}, 1), hashMemory: argonMemory, pollTimeout: runnerPollTimeout,
 		selfErr: newSelfErrors(cfg),
 		stop:    stop, stopped: stopped,
-	}, nil
+	}
+	s.registerJiraSources()
+	return s, nil
 }
 
 // Shutdown signals waiting polls to answer empty at once without taking work.
