@@ -646,7 +646,7 @@ func moveFromJira(m *jiraMove) {
 		"history": {3, 3},
 	})
 	// Six items of the history of the first issue and one of the fourth could name what was left out.
-	if report.SecondRun || !slices.Equal(report.RestrictedIssueKeys, []string{"OPS-3"}) || differences["parent_left_out"] != 1 ||
+	if report.SecondRun || !slices.Equal(report.RestrictedIssueKeys, []string{"OPS-3"}) || differences["subtasks_promoted"] != 1 || differences["parent_left_out"] != 0 ||
 		differences["history_items_left_out"] != 7 {
 		t.Errorf("the report is %+v", report)
 	}
@@ -747,7 +747,8 @@ func moveFromJira(m *jiraMove) {
 	for _, id := range []string{conn.ID, agents} {
 		m.do("DELETE", "/import-connections/"+id, nil, nil)
 	}
-	if m.count(`SELECT COUNT(*) FROM import_connections`) != 0 {
+	// The one connection left is the one that every test world begins with.
+	if m.count(`SELECT COUNT(*) FROM import_connections WHERE id <> ?`, w.ids["import-connections"]) != 0 {
 		t.Error("a connection, and with it a token, stayed")
 	}
 	shown, history = m.shown(project, []string{"OPS-1", "OPS-2", "OPS-4", "OPS-5", "OPS-6"})
