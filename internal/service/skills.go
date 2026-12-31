@@ -53,6 +53,11 @@ func endSkillApprovals(ctx context.Context, q *store.Q, a Actor, workspaceID str
 	if keeps, err := keepsSkillApproval(ctx, q, a, workspaceID); err != nil || keeps {
 		return err
 	}
+	return dropSkillApprovals(ctx, q, pageIDs...)
+}
+
+// dropSkillApprovals takes the approval from the skills among the pages, whoever made the change.
+func dropSkillApprovals(ctx context.Context, q *store.Q, pageIDs ...string) error {
 	var f filter
 	f.in("id", pageIDs)
 	return q.Exec(ctx, `UPDATE pages SET skill_approved_revision = NULL WHERE skill_line IS NOT NULL AND `+f.String(), f.args...)

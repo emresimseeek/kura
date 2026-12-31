@@ -606,7 +606,7 @@ func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in Ne
 			return err
 		}
 		if loaded != nil {
-			if err := consumeTextFile(ctx, q, a, sp.WorkspaceID, "", "", *loaded, p.Kind == pageKindMarkdown); err != nil {
+			if _, err := consumeTextFile(ctx, q, a, sp.WorkspaceID, "", "", *loaded, p.Kind == pageKindMarkdown); err != nil {
 				return err
 			}
 		}
@@ -828,8 +828,9 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 		if err := in.apply(&p); err != nil {
 			return err
 		}
+		var detached bool
 		if loaded != nil {
-			if err := consumeTextFile(ctx, q, a, sp.WorkspaceID, id, "", *loaded, p.Kind == pageKindMarkdown); err != nil {
+			if detached, err = consumeTextFile(ctx, q, a, sp.WorkspaceID, id, "", *loaded, p.Kind == pageKindMarkdown); err != nil {
 				return err
 			}
 		}
@@ -870,8 +871,9 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 			}
 		}
 		// The pages that agents are sent to or away from differently than before.
+		var withdrawn bool
 		var redirected []string
-		if p.State != before.State {
+		if p.State != before.State || detached {
 			redirected = append(redirected, id)
 		}
 		if in.ReplacedBy != nil {
@@ -881,6 +883,7 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 			}
 			if replaced {
 				redirected = append(redirected, id)
+				withdrawn = *in.ReplacedBy != ""
 				// Without the ID, because not everybody who reads this can read the other page.
 				was, is := "", ""
 				if p.ReplacedByID != nil {
@@ -907,7 +910,8 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 			}
 		}
 		if len(events) == 0 && note == "" && p.Body == before.Body {
-			return nil
+			// A file of the page that was read into it is gone all the same.
+			return endSkillApprovals(ctx, q, a, sp.WorkspaceID, redirected...)
 		}
 		if p.State == "draft" && before.State != "draft" {
 			// Told now, because readers are no longer part of the audience afterwards.
@@ -936,6 +940,13 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 		// After savePage, which writes the approval that the page had.
 		if err := endSkillApprovals(ctx, q, a, sp.WorkspaceID, redirected...); err != nil {
 			return err
+		}
+		// Whoever says that another page holds now withdraws this one. It does not come back by
+		// itself when that other page is gone.
+		if withdrawn {
+			if err := dropSkillApprovals(ctx, q, id); err != nil {
+				return err
+			}
 		}
 		if p.Body != before.Body {
 			e := pageEvent(sp, id, "page.updated").changed("body", nil, nil)

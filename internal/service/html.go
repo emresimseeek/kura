@@ -724,27 +724,27 @@ func checkTextFileSource(ctx context.Context, q *store.Q, a Actor, f File, works
 // consumeTextFile re-checks the uploaded file inside the write transaction
 // and deletes the staging file row so it does not stay listed as an attachment.
 // A file that is attached already stays for a key that may not delete.
-func consumeTextFile(ctx context.Context, q *store.Q, a Actor, workspaceID, pageID, issueID string, loaded loadedTextFile, markdown bool) error {
+func consumeTextFile(ctx context.Context, q *store.Q, a Actor, workspaceID, pageID, issueID string, loaded loadedTextFile, markdown bool) (detached bool, err error) {
 	if err := q.Lock(ctx, "files", loaded.id); err != nil {
-		return err
+		return false, err
 	}
 	var f File
 	if err := q.Get(ctx, &f, `SELECT * FROM files WHERE id = ?`, loaded.id); err != nil {
-		return orNotFound(err)
+		return false, orNotFound(err)
 	}
 	if f.SHA256 != loaded.sha256 {
-		return errStale
+		return false, errStale
 	}
 	if err := checkTextFileSource(ctx, q, a, f, workspaceID, pageID, issueID); err != nil {
-		return err
+		return false, err
 	}
 	if err := checkTextFileKind(f, markdown); err != nil {
-		return err
+		return false, err
 	}
 	if (f.PageID != nil || f.IssueID != nil) && a.mayDelete() != nil {
-		return nil
+		return false, nil
 	}
-	return q.Exec(ctx, `DELETE FROM files WHERE id = ?`, f.ID)
+	return f.PageID != nil || f.IssueID != nil, q.Exec(ctx, `DELETE FROM files WHERE id = ?`, f.ID)
 }
 
 // HTMLPage returns the raw HTML document of an HTML page after checking the

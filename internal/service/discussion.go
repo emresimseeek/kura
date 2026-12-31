@@ -685,7 +685,12 @@ func (s *Service) claimFor(ctx context.Context, q *store.Q, a Actor, workspaceID
 	var f filter
 	f.add("workspace_id = ? AND uploaded_by IN "+oneAgent+" AND issue_id IS NULL AND page_id IS NULL AND template_id IS NULL AND standard_id IS NULL", workspaceID, a.UserID)
 	f.in("id", ids)
-	return q.Exec(ctx, `UPDATE files SET `+column+` = ? WHERE `+f.String(), append([]any{id}, f.args...)...)
+	n, err := q.ExecN(ctx, `UPDATE files SET `+column+` = ? WHERE `+f.String(), append([]any{id}, f.args...)...)
+	if err != nil || n == 0 || column != "page_id" {
+		return err
+	}
+	// A comment or a text brought the page a file, as an attachment would.
+	return endSkillApprovals(ctx, q, a, workspaceID, id)
 }
 
 // file loads a file and checks access to it. c is empty for files that belong
