@@ -21,28 +21,12 @@ type healthBucket struct {
 	errors int64
 }
 
-// countsAgainstVersion says which answers above 500 are faults of the server. The
-// update script goes back to the old version when too many requests fail, so only
-// what a version of the server can get wrong itself counts. Every answer of 500
-// counts (an unexpected error or a panic); every code of service.Error above 500
-// stands here.
-var countsAgainstVersion = map[string]bool{
-	"database_unavailable": true,  // The server does not reach its database.
-	"not_ready":            false, // Said while the server starts or stops.
-	"busy":                 false, // No free short link code was drawn.
-	"git_down":             false, // GitHub did not answer.
-	"git_limited":          false, // GitHub asks for a pause.
-	"artifact_invalid":     false, // GitHub refused the artifact.
-	"import_unreachable":   false, // The source of an import did not answer.
-	"import_bad_response":  false, // The source of an import answered something else.
-	"oauth_failed":         false, // The sign-in provider did not accept.
-	"oauth_unreachable":    false, // The sign-in provider did not answer.
-	"mail_failed":          false, // The mail server did not take the message.
-	"no_space":             false, // The disk has no room for the file of this request.
-}
-
 // healthCounter tracks how many requests were answered and how many failed by a
-// fault of the server over the last 10 minutes in fixed O(1) memory.
+// fault of the server over the last 10 minutes in fixed O(1) memory. The update
+// script goes back to the old version when too many fail, so only an answer of 500
+// counts, which is an unexpected error or a panic. The codes above 500 are given on
+// purpose: another server did not answer, the disk has no room, or the server starts,
+// stops or waits for its database, which the script sees by asking whether it is ready.
 type healthCounter struct {
 	mu      sync.Mutex
 	now     func() time.Time
@@ -64,14 +48,6 @@ func (c *healthCounter) record(status int) {
 	if status == http.StatusInternalServerError {
 		b.errors++
 	}
-}
-
-// fault counts an error of the server whose answer is not a 500. record counts
-// the request itself.
-func (c *healthCounter) fault() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.current().errors++
 }
 
 // current is the bucket of now. The caller holds the lock.

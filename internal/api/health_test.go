@@ -1,7 +1,11 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/emresimseeek/kura/internal/service"
 )
 
 func TestAutoupdateHealthEndpointAndWindow(t *testing.T) {
@@ -114,16 +120,44 @@ func TestHealthCountsOnlyFaultsOfTheServer(t *testing.T) {
 			w.t.Fatalf("errors %d of %d, want none of 3", errs, total)
 		}
 
-		// A panic and a database that cannot be reached are faults of the server.
-		broken := w.logged(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("made up") }))
-		broken.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(w.t.Context(), http.MethodGet, "http://kura.test"+prefix+"/me", nil))
-		if errs, _ := w.health.snapshot(); errs != 1 {
-			w.t.Fatalf("after a panic: %d errors", errs)
+		// Somebody who leaves in the middle of a request.
+		srv := httptest.NewServer(w.Server)
+		defer srv.Close()
+		mia := w.session("Mia")
+		for _, path := range []string{prefix + "/auth/login", prefix + "/issues/" + w.ids["issues"] + "/files?name=a.txt", "/oauth/token"} {
+			conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: kura.test\r\nCookie: %s\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"email\":", path, mia["Cookie"])
+			if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+				w.t.Fatal(err)
+			}
+			answer, _ := io.ReadAll(conn)
+			_ = conn.Close()
+			if len(answer) == 0 || strings.Contains(string(answer), " 500 ") {
+				w.t.Errorf("%s with half a body: %.120q", path, answer)
+			}
 		}
+		gone, leave := context.WithCancel(w.t.Context())
+		leave()
+		r := httptest.NewRequestWithContext(gone, http.MethodPost, "http://kura.test/oauth/revoke", strings.NewReader("token="+service.OAuthAccessPrefix+"x"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w.ServeHTTP(httptest.NewRecorder(), r)
+		if errs, _ := w.health.snapshot(); errs != 0 {
+			w.t.Fatalf("after clients that left: %d errors", errs)
+		}
+
+		// A panic is a fault of the server. A database that cannot be reached shows in ready.
 		_, unreachable := pgx.Connect(w.t.Context(), "postgres://kura@127.0.0.1:1/kura?sslmode=disable")
-		w.writeFailure(httptest.NewRecorder(), unreachable)
-		if errs, _ := w.health.snapshot(); errs != 2 {
-			w.t.Fatalf("after a database that is not there: %d errors", errs)
+		for _, h := range []http.HandlerFunc{
+			func(rw http.ResponseWriter, _ *http.Request) { w.writeFailure(rw, unreachable) },
+			func(http.ResponseWriter, *http.Request) { panic("made up") },
+		} {
+			w.logged(h).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(w.t.Context(), http.MethodGet, "http://kura.test"+prefix+"/me", nil))
+		}
+		if errs, _ := w.health.snapshot(); errs != 1 {
+			w.t.Fatalf("after a database that is not there and a panic: %d errors", errs)
 		}
 	})
 }
