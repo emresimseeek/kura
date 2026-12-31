@@ -676,6 +676,9 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 		return strings.Join(lines, "<br>")
 	}
 
+	// Leaves add their bytes while a cell is rendered. The table's own size
+	// replaces them, so that no cell counts twice against TextMaxBytes.
+	beforeTable := r.outBytes
 	var rows [][]string
 	var spanLeft [maxTableCols]int
 	tableCols := 0
@@ -694,8 +697,9 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 				rows = append(rows, []string{s})
 				tableCols = max(tableCols, 1)
 				tableBytes += max(len(s)+5, tableCols*3+2)
-				if r.outBytes+tableBytes >= TextMaxBytes {
-					r.wTruncated = true
+				r.outBytes = beforeTable
+				r.addBytes(tableBytes)
+				if r.wTruncated {
 					break
 				}
 			}
@@ -722,6 +726,7 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 			colspan := min(maxTableCols, max(1, cellAttrs.intDefault("colspan", 1)))
 			rowspan := min(maxTableRowspan, max(1, cellAttrs.intDefault("rowspan", 1)))
 			var cellText string
+			cellStart := r.outBytes
 			if typ := cellNode.str("type"); typ != "tableHeader" && typ != "tableCell" {
 				r.c.addUnknown(typ)
 				cellText = r.renderUnknownNode(cellNode, true, depth+1)
@@ -729,6 +734,7 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 				cellText = r.renderBlocks(cellNode.arrVal("content"), true, depth+1)
 			}
 			cellText = strings.ReplaceAll(cellText, "\n", "<br>")
+			r.outBytes = cellStart + len(cellText) + 3
 			if col >= maxTableCols {
 				if cellText != "" {
 					last := len(row) - 1
@@ -764,16 +770,18 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 			tableCols = len(row)
 		}
 		tableBytes += max(rowBytes, tableCols*3+2)
-		if r.outBytes+tableBytes >= TextMaxBytes {
-			r.wTruncated = true
+		r.outBytes = beforeTable
+		r.addBytes(tableBytes)
+		if r.wTruncated {
 			break
 		}
 	}
-	budget := max(0, TextMaxBytes-r.outBytes)
-	table, trunc := formatTable(rows, budget)
+	table, trunc := formatTable(rows, TextMaxBytes-beforeTable)
 	if trunc {
 		r.wTruncated = true
 	}
+	r.outBytes = beforeTable
+	r.addBytes(len(table))
 	return table
 }
 

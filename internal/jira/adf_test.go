@@ -430,3 +430,42 @@ func FuzzConvertADF(f *testing.F) {
 		}
 	})
 }
+
+func TestConvertADFLargeTable(t *testing.T) {
+	table := func(cell string, rows int) []byte {
+		row := `{"type":"tableRow","content":[{"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"` + cell + `"}]}]}]}`
+		return []byte(`{"type":"doc","content":[{"type":"table","content":[` + strings.Repeat(row+",", rows-1) + row +
+			`]},{"type":"paragraph","content":[{"type":"text","text":"after"}]}]}`)
+	}
+
+	t.Run("a table over half the limit is whole", func(t *testing.T) {
+		got := ConvertADF(table(strings.Repeat("x", 1000), 300))
+		if got.Truncated {
+			t.Fatal("expected Truncated = false")
+		}
+		if n := strings.Count(got.Markdown, strings.Repeat("x", 1000)); n != 300 {
+			t.Fatalf("rows = %d, want 300", n)
+		}
+		if !strings.HasSuffix(got.Markdown, "\n\nafter") {
+			t.Fatal("the text after the table is lost")
+		}
+	})
+
+	t.Run("a table over the limit keeps its start and says so", func(t *testing.T) {
+		// Every "*" is escaped, so a row is 2000 bytes of Markdown.
+		got := ConvertADF(table(strings.Repeat("*", 1000), 300))
+		if !got.Truncated || len(got.Markdown) > TextMaxBytes {
+			t.Fatalf("truncated = %v, len = %d", got.Truncated, len(got.Markdown))
+		}
+		if n := strings.Count(got.Markdown, strings.Repeat(`\*`, 1000)); n < 240 {
+			t.Fatalf("whole rows = %d, want at least 240", n)
+		}
+	})
+
+	t.Run("one cell over the limit does not take the table with it", func(t *testing.T) {
+		got := ConvertADF(table(strings.Repeat("*", 260_000), 1))
+		if !got.Truncated || !strings.HasPrefix(got.Markdown, `| \*\*`) || len(got.Markdown) < TextMaxBytes-10 {
+			t.Fatalf("truncated = %v, len = %d", got.Truncated, len(got.Markdown))
+		}
+	})
+}
