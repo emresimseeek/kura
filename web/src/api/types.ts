@@ -1056,9 +1056,15 @@ export interface IssueMergeHold {
   max_auto_tries: number;
 }
 
+export interface ReviewProof {
+  test: string;
+  output: string;
+}
+
 export interface ReviewFinding {
   where: string;
   problem: string;
+  proof?: ReviewProof;
 }
 
 export interface IssueReview {

@@ -162,7 +162,7 @@ func (m *buildManager) ciRunsEnabled(job Job) bool {
 }
 
 func (m *buildManager) buildsEnabled(job Job) bool {
-	return m != nil && m.isReady() && job.Project.Build && job.Repo != nil && job.Reason != "review"
+	return m != nil && m.isReady() && job.Project.Build && job.Repo != nil && (!job.Project.ReadOnly || job.Reason == "review")
 }
 
 func protoArtifactRun(r ArtifactRun) buildproto.ArtifactRun {

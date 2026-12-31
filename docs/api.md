@@ -2613,16 +2613,17 @@ When an agent moves an issue into the review stage (directly or through green CI
 
 | Method and path | Body | Answer |
 |---|---|---|
-| POST `/issues/{issue}/review` | `{verdict: "ok" \| "changes", findings?: [{where, problem}]}` | IssueReview |
+| POST `/issues/{issue}/review` | `{verdict: "ok" \| "changes", findings?: [{where, problem, proof?: {test, output}}]}` | IssueReview |
 
 ```ts
-ReviewFinding = {where, problem}
+ReviewProof = {test, output}
+ReviewFinding = {where, problem, proof?: ReviewProof}
 IssueReview = {id, issue_id, reviewer_id: string|null, author_id: string|null, job_id: string|null,
   head_sha, verdict: "ok"|"changes", findings: ReviewFinding[], comment_id: string|null,
   stale: boolean, rounds: int, max_rounds: int, created_at}
 ```
 
-- `POST /issues/{issue}/review` is allowed for a signed-in writer (browser session) or an active `review` job key. At most 20 findings; required for `changes`. `ok` leaves the issue in review and records the reviewer and head commit on `IssueDetail.review` (keeping `head_sha` empty when a review job ran without a pinned head so it cannot approve an unreviewed commit; `stale` becomes `true` when the head commit changes). `changes` adds one comment from the reviewer with fenced findings as data, moves the issue back to work, and wakes the author agent with reason `review_changes` in the same session unless rounds are used up.
+- `POST /issues/{issue}/review` is allowed for a signed-in writer (browser session) or an active `review` job key. At most 20 findings; required for `changes`. Each finding may carry an optional `proof` (`test` 1–8,000 chars and `output` 1–4,000 chars, keeping the end of the output); findings without a proof stay valid. `ok` leaves the issue in review and records the reviewer and head commit on `IssueDetail.review` (keeping `head_sha` empty when a review job ran without a pinned head so it cannot approve an unreviewed commit; `stale` becomes `true` when the head commit changes). `changes` adds one comment from the reviewer with fenced findings (and any fenced proof test and output, labeled as untrusted data and not added to the repository), moves the issue back to work, and wakes the author agent with reason `review_changes` in the same session unless rounds are used up.
 
 ## Error sources and ingestion
 

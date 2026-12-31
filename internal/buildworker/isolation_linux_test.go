@@ -153,6 +153,11 @@ func makeOutsideTmpWorkDir(t *testing.T) string {
 	// Keep the build volume outside /tmp so Landlock's /tmp grant never covers projects/.
 	d, err := os.MkdirTemp("/var/tmp", "kura-bw-test-*")
 	if err != nil {
+		if tmp := os.TempDir(); !isSameOrParent("/tmp", tmp) {
+			d, err = os.MkdirTemp(tmp, "kura-bw-test-*")
+		}
+	}
+	if err != nil {
 		t.Fatalf("create work dir outside /tmp: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(d) })
@@ -235,7 +240,11 @@ func TestLandlockProjectIsolationAndSocketPeerCred(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()
-	<-ready
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("worker exited before ready: %v", err)
+	}
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -375,6 +384,119 @@ echo all-isolated
 			t.Fatalf("localhost TCP failed: %+v out=%q", netResp, netOut)
 		}
 		<-accepted
+	}
+
+	cancel()
+	<-done
+}
+
+func TestLandlockIsolateCopyBlocksSiblingBuildAndTemp(t *testing.T) {
+	requireLandlock(t)
+	base := makeOutsideTmpWorkDir(t)
+	workDir := filepath.Join(base, "work")
+	sock := shortSockPath(t)
+	ready := make(chan struct{})
+	w, err := New(Options{
+		Dir:          workDir,
+		Socket:       sock,
+		DiskInterval: time.Hour,
+		Ready:        ready,
+		Statfs:       func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("worker exited before ready: %v", err)
+	}
+
+	// Author creates a build copy and shared cache file.
+	respA, outA := runWorkerBuild(t, sock, buildproto.WorkerMsg{
+		Type:       buildproto.MsgRun,
+		Protocol:   buildproto.ProtocolVersion,
+		ID:         "author-run",
+		ProjectID:  "proj-a",
+		WorkKey:    "KUR-1",
+		Command:    `echo author-secret > secret.txt && mkdir -p "$GOCACHE" && echo shared > "$GOCACHE/item"`,
+		TimeoutSec: 30,
+		FullSync:   true,
+	})
+	if respA.Type != buildproto.MsgDone || respA.ExitCode != 0 {
+		t.Fatalf("author-run failed: %+v out=%q", respA, outA)
+	}
+	projA := filepath.Join(workDir, "projects", "proj-a")
+	otherTmpDir := filepath.Join(projA, "tmp", "run-other")
+	if err := os.MkdirAll(otherTmpDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherTmpDir, "other.txt"), []byte("other-tmp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Isolated review build can use its own copy, its own tmpdir, and shared caches,
+	// cannot read/write the author's copy or sibling tmpdir, and sends no sync-back frames.
+	conn := dialWorker(t, sock)
+	defer conn.Close()
+	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+		Type:        buildproto.MsgRun,
+		Protocol:    buildproto.ProtocolVersion,
+		ID:          "review-run",
+		ProjectID:   "proj-a",
+		WorkKey:     "KUR-1-review",
+		Command:     fmt.Sprintf(`echo rev > rev.txt && echo tmp > "$TMPDIR/t.txt" && cat "$GOCACHE/item" && (cat ../KUR-1/secret.txt && echo BAD_READ_AUTHOR || true) && (echo evil > ../KUR-1/pwn.txt && echo BAD_WRITE_AUTHOR || true) && (ls .. && echo BAD_LIST_BUILDS || true) && (cat %q && echo BAD_READ_TMP || true)`, filepath.Join(otherTmpDir, "other.txt")),
+		TimeoutSec:  30,
+		FullSync:    true,
+		IsolateCopy: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: "review-run"}); err != nil {
+		t.Fatal(err)
+	}
+	var (
+		revOut  strings.Builder
+		sawSync bool
+		revDone buildproto.WorkerMsg
+	)
+	for {
+		var m buildproto.WorkerMsg
+		if err := buildproto.ReadFrame(conn, &m); err != nil {
+			t.Fatalf("read review-run: %v", err)
+		}
+		if m.Type == buildproto.MsgOutput {
+			revOut.Write(m.Data)
+		}
+		if m.Type == buildproto.MsgSyncStart || m.Type == buildproto.MsgFileStart {
+			sawSync = true
+		}
+		if m.Type == buildproto.MsgDone || m.Type == buildproto.MsgError {
+			revDone = m
+			break
+		}
+	}
+	outStr := revOut.String()
+	if revDone.Type != buildproto.MsgDone || revDone.ExitCode != 0 {
+		t.Fatalf("review-run failed: %+v out=%q", revDone, outStr)
+	}
+	if !strings.Contains(outStr, "shared") {
+		t.Fatalf("expected shared cache readable in isolated review build, got %q", outStr)
+	}
+	for _, forbid := range []string{"author-secret", "BAD_READ_AUTHOR", "BAD_WRITE_AUTHOR", "BAD_LIST_BUILDS", "other-tmp", "BAD_READ_TMP"} {
+		if strings.Contains(outStr, forbid) {
+			t.Fatalf("isolated review build leaked or escaped (%s): %q", forbid, outStr)
+		}
+	}
+	if sawSync {
+		t.Fatal("expected isolated review build to skip sync-back frames")
+	}
+	if pathExists(filepath.Join(projA, "builds", "KUR-1", "pwn.txt")) {
+		t.Fatal("review build wrote into author build copy")
 	}
 
 	cancel()

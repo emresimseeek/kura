@@ -1155,6 +1155,9 @@ func (m *buildManager) runBuildForJob(reg *buildJobReg, command string, timeoutM
 		return buildproto.JobRPCResponse{OK: false, Error: "command must be 1 to 16384 bytes"}
 	}
 	if !m.buildsEnabled(reg.job) {
+		if reg.job.Reason == "review" {
+			return buildproto.JobRPCResponse{OK: false, Error: "no builder is available right now; continue the review by reading"}
+		}
 		return buildproto.JobRPCResponse{OK: false, Error: "this runner has no build place; push and let CI check"}
 	}
 	projMin := reg.job.Project.BuildMinutes
@@ -1172,6 +1175,19 @@ func (m *buildManager) runBuildForJob(reg *buildJobReg, command string, timeoutM
 	if len(m.waiting) >= buildproto.MaxQueueWaiting {
 		m.mu.Unlock()
 		return buildproto.JobRPCResponse{OK: false, Error: "build queue is full (max 20 waiting)"}
+	}
+	if reg.job.Reason == "review" {
+		const maxWaitingReviews = buildproto.MaxQueueWaiting / 2
+		reviewWaiting := 0
+		for _, w := range m.waiting {
+			if w.reg.job.Reason == "review" {
+				reviewWaiting++
+			}
+		}
+		if reviewWaiting >= maxWaitingReviews || len(m.waiting) >= buildproto.MaxQueueWaiting-1 {
+			m.mu.Unlock()
+			return buildproto.JobRPCResponse{OK: false, Error: "build queue is busy with code builds; continue the review by reading"}
+		}
 	}
 	m.seqCounter++
 	id := fmt.Sprintf("b-%d-%d", now.UnixMilli(), m.seqCounter)
@@ -1359,14 +1375,32 @@ func (m *buildManager) releaseCanceledItemLocked(it *buildQueueItem, reason stri
 	}
 }
 
-// sortWaitingLocked orders within each project by order_builds task IDs (then age)
-// while preserving cross-project slots strictly by age (transitive merge).
+// sortWaitingLocked puts non-review builds ahead of review builds, ordering within
+// each project by order_builds task IDs (then age) while preserving cross-project
+// slots strictly by age (transitive merge).
 func (m *buildManager) sortWaitingLocked() {
 	if len(m.waiting) <= 1 {
 		return
 	}
-	byAge := make([]*buildQueueItem, len(m.waiting))
-	copy(byAge, m.waiting)
+	var coders, reviews []*buildQueueItem
+	for _, it := range m.waiting {
+		if it.reg.job.Reason == "review" {
+			reviews = append(reviews, it)
+		} else {
+			coders = append(coders, it)
+		}
+	}
+	m.sortWaitingGroupLocked(coders)
+	m.sortWaitingGroupLocked(reviews)
+	m.waiting = append(append(m.waiting[:0], coders...), reviews...)
+}
+
+func (m *buildManager) sortWaitingGroupLocked(group []*buildQueueItem) {
+	if len(group) <= 1 {
+		return
+	}
+	byAge := make([]*buildQueueItem, len(group))
+	copy(byAge, group)
 	sort.Slice(byAge, func(i, j int) bool {
 		if byAge[i].queuedAt != byAge[j].queuedAt {
 			return byAge[i].queuedAt < byAge[j].queuedAt
@@ -1410,7 +1444,7 @@ func (m *buildManager) sortWaitingLocked() {
 	for i, slot := range byAge {
 		pk := slot.reg.job.Project.Key
 		idx := cursors[pk]
-		m.waiting[i] = byProj[pk][idx]
+		group[i] = byProj[pk][idx]
 		cursors[pk] = idx + 1
 	}
 }
@@ -1616,24 +1650,27 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 	defer setWait("")
 
 	limits := m.workerLimits()
+	isReview := it.reg.job.Reason == "review"
 	wRes, err := m.client.RunBuild(runCtx, m.r.repo, workerRunParams{
-		ID:         it.id,
-		ProjectID:  projectID,
-		WorkKey:    workKey,
-		RepoName:   repoName,
-		Command:    it.command,
-		Env:        proj.BuildEnv,
-		TimeoutSec: it.timeoutSec,
-		SetupCmd:   setupCmd,
-		RunSetup:   runSetup,
-		FullSync:   full,
-		ProxyURL:   proxyURL,
-		Limits:     limits,
-		ToSend:     toSend,
-		Deleted:    deleted,
-		PreEntries: entries,
-		OnOutput:   onOut,
-		OnWait:     setWait,
+		ID:           it.id,
+		ProjectID:    projectID,
+		WorkKey:      workKey,
+		RepoName:     repoName,
+		Command:      it.command,
+		Env:          proj.BuildEnv,
+		TimeoutSec:   it.timeoutSec,
+		SetupCmd:     setupCmd,
+		RunSetup:     runSetup,
+		FullSync:     full,
+		IsolateCopy:  isReview,
+		SkipSyncBack: isReview,
+		ProxyURL:     proxyURL,
+		Limits:       limits,
+		ToSend:       toSend,
+		Deleted:      deleted,
+		PreEntries:   entries,
+		OnOutput:     onOut,
+		OnWait:       setWait,
 	})
 	if err == nil && wRes.NeedFull {
 		m.dropCopyState(workKey)
@@ -1643,23 +1680,25 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 		toSend, deleted, full = diffSnapshots(entries, nil, true)
 		runSetup = setupCmd != ""
 		wRes, err = m.client.RunBuild(runCtx, m.r.repo, workerRunParams{
-			ID:         it.id,
-			ProjectID:  projectID,
-			WorkKey:    workKey,
-			RepoName:   repoName,
-			Command:    it.command,
-			Env:        proj.BuildEnv,
-			TimeoutSec: it.timeoutSec,
-			SetupCmd:   setupCmd,
-			RunSetup:   runSetup,
-			FullSync:   full,
-			ProxyURL:   proxyURL,
-			Limits:     limits,
-			ToSend:     toSend,
-			Deleted:    deleted,
-			PreEntries: entries,
-			OnOutput:   onOut,
-			OnWait:     setWait,
+			ID:           it.id,
+			ProjectID:    projectID,
+			WorkKey:      workKey,
+			RepoName:     repoName,
+			Command:      it.command,
+			Env:          proj.BuildEnv,
+			TimeoutSec:   it.timeoutSec,
+			SetupCmd:     setupCmd,
+			RunSetup:     runSetup,
+			FullSync:     full,
+			IsolateCopy:  isReview,
+			SkipSyncBack: isReview,
+			ProxyURL:     proxyURL,
+			Limits:       limits,
+			ToSend:       toSend,
+			Deleted:      deleted,
+			PreEntries:   entries,
+			OnOutput:     onOut,
+			OnWait:       setWait,
 		})
 		if err == nil && wRes.NeedFull {
 			for _, h := range releaseProxy() {
