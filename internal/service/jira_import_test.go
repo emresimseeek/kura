@@ -394,14 +394,17 @@ func TestJiraDryRunCloudMappingRestrictedAndZeroSideEffects(t *testing.T) {
 		if dr.Counts.Worklogs != 2 || dr.Counts.RestrictedWorklogs != 1 {
 			t.Fatalf("unexpected worklog counts: %+v", dr.Counts)
 		}
-		if dr.Counts.Links != 2 || dr.Counts.CrossProjectLinks != 1 || dr.RelatesLinks["Cloners"] != 1 {
+		if dr.Counts.Links != 1 || dr.Counts.CrossProjectLinks != 1 || dr.RelatesLinks["Cloners"] != 1 {
 			t.Fatalf("unexpected link counts: %+v relates=%+v", dr.Counts, dr.RelatesLinks)
+		}
+		if !slices.ContainsFunc(dr.LeftOut, func(it JiraDryRunItem) bool { return it.Kind == "links_to_left_out_issues" && it.Count == 1 }) {
+			t.Fatalf("expected links_to_left_out_issues=1 in left_out: %+v", dr.LeftOut)
 		}
 		if dr.Counts.RemoteLinks != 1 || dr.Counts.DroppedRemoteLinks != 1 {
 			t.Fatalf("unexpected remote link counts: %+v", dr.Counts)
 		}
-		// Only shared.png (400) and huge.bin (2048) kept; secret-only-file.pdf (300) dropped!
-		if dr.Counts.Files != 2 || dr.Counts.RestrictedFiles != 1 || dr.Counts.OversizedFiles != 1 || dr.Counts.FileBytes != 2448 {
+		// Only shared.png (400) counts in FileBytes; huge.bin (2048) is oversized and secret-only-file.pdf (300) is dropped!
+		if dr.Counts.Files != 2 || dr.Counts.RestrictedFiles != 1 || dr.Counts.OversizedFiles != 1 || dr.Counts.FileBytes != 400 {
 			t.Fatalf("unexpected file counts: %+v", dr.Counts)
 		}
 		if dr.Counts.EpicAsRelates != 1 || dr.Counts.SubtasksPromoted != 1 {
@@ -430,9 +433,9 @@ func TestJiraDryRunCloudMappingRestrictedAndZeroSideEffects(t *testing.T) {
 		if len(dr.PriorityMerges) != 3 {
 			t.Fatalf("expected 3 priority merges, got %+v", dr.PriorityMerges)
 		}
-		// Disk space refusal marks ReadyToStart=false.
-		if dr.ReadyToStart {
-			t.Fatal("expected ready_to_start=false when file_bytes > disk_free_bytes")
+		// 400 kept bytes fits inside 500 free bytes (huge.bin is oversized and excluded from no_space).
+		if !dr.ReadyToStart {
+			t.Fatalf("expected ready_to_start=true when kept file_bytes (400) <= disk_free_bytes (500), refused=%+v", dr.Refused)
 		}
 		// People matching rules.
 		pByKey := map[string]JiraDryRunPerson{}
@@ -638,9 +641,10 @@ func TestJiraDryRunMappingEditsAndValidation(t *testing.T) {
 		fake.AddField(jira.Field{ID: "cf_date", Name: "Begin", Custom: true, Schema: jira.FieldSchema{Type: "date", Custom: jira.CustomSchemaDatePicker}})
 		fake.AddField(jira.Field{ID: "cf_txt", Name: "Notes", Custom: true, Schema: jira.FieldSchema{Type: "string", Custom: jira.CustomSchemaText}})
 		tTask := jira.IssueType{ID: "t1", Name: "Task"}
+		tStory := jira.IssueType{ID: "t2", Name: "Story"}
 		stOpen := jira.Status{ID: "s1", Name: "Open", StatusCategory: jira.StatusCategory{Key: "new"}}
 		stDone := jira.Status{ID: "s2", Name: "Done", StatusCategory: jira.StatusCategory{Key: "done"}}
-		fake.SetIssueTypes("NOVA", []jira.IssueType{tTask})
+		fake.SetIssueTypes("NOVA", []jira.IssueType{tTask, tStory})
 		fake.SetStatuses("NOVA", []jira.IssueTypeWithStatuses{{ID: "t1", Name: "Task", Statuses: []jira.Status{stOpen, stDone}}})
 		fake.SetPriorities([]jira.Priority{{ID: "p1", Name: "High"}, {ID: "p2", Name: "Low"}})
 		fake.AddIssue("NOVA", jiratest.FakeIssue{
@@ -673,6 +677,7 @@ func TestJiraDryRunMappingEditsAndValidation(t *testing.T) {
 		e.refused(skip(e.UpdateImportMapping(ctx, e.owner, run.ID, JiraMappingInput{TargetKey: strPtr("NOVA")})), "exists")
 		e.refused(skip(e.UpdateImportMapping(ctx, e.owner, run.ID, JiraMappingInput{Types: map[string]string{"unknown": "epic"}})), "invalid")
 		e.refused(skip(e.UpdateImportMapping(ctx, e.owner, run.ID, JiraMappingInput{Types: map[string]string{"t1": "bogus"}})), "invalid")
+		e.refused(skip(e.UpdateImportMapping(ctx, e.owner, run.ID, JiraMappingInput{Types: map[string]string{"t1": jira.TypeLevelEpic, "t2": jira.TypeLevelSubtask}})), "needed")
 		e.refused(skip(e.UpdateImportMapping(ctx, e.owner, run.ID, JiraMappingInput{Statuses: map[string]string{"unknown": "done"}})), "invalid")
 		e.refused(skip(e.UpdateImportMapping(ctx, e.owner, run.ID, JiraMappingInput{Statuses: map[string]string{"s1": "bogus"}})), "invalid")
 		e.refused(skip(e.UpdateImportMapping(ctx, e.owner, run.ID, JiraMappingInput{Priorities: map[string]string{"Unknown": "high"}})), "invalid")
@@ -814,6 +819,7 @@ func (rt *expireOnceRT) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestJiraDryRunExpiredPageTokenRestartsCleanly(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
+		e.Cfg.MaxUploadBytes = 100
 		fake := newCloudFake()
 		fake.SetPageSize(1)
 		rt := &expireOnceRT{base: fake.Client().Transport}
@@ -823,14 +829,24 @@ func TestJiraDryRunExpiredPageTokenRestartsCleanly(t *testing.T) {
 		stOpen := jira.Status{ID: "s1", Name: "Open", StatusCategory: jira.StatusCategory{Key: "new"}}
 		fake.SetIssueTypes("PAG", []jira.IssueType{tTask})
 		fake.SetStatuses("PAG", []jira.IssueTypeWithStatuses{{ID: "t1", Name: "Task", Statuses: []jira.Status{stOpen}}})
-		fake.AddIssue("PAG", jiratest.FakeIssue{ID: "5001", Key: "PAG-1", Fields: map[string]any{"summary": "One"}})
-		fake.AddIssue("PAG", jiratest.FakeIssue{ID: "5002", Key: "PAG-2", Fields: map[string]any{"summary": "Two"}})
+		fake.AddIssue("PAG", jiratest.FakeIssue{
+			ID: "5001", Key: "PAG-1",
+			Fields: map[string]any{"summary": "Restricted", "security": map[string]any{"id": "1", "name": "Private"}},
+		})
+		fake.AddIssue("PAG", jiratest.FakeIssue{
+			ID: "5002", Key: "PAG-2",
+			Fields: map[string]any{"summary": "Two"},
+			Attachments: []jiratest.FakeAttachment{
+				{Meta: jira.Attachment{ID: "a1", Filename: "big.bin", Size: 500}, Data: []byte("x")},
+			},
+		})
+		fake.AddIssue("PAG", jiratest.FakeIssue{ID: "5003", Key: "PAG-3", Fields: map[string]any{"summary": "Three"}})
 
 		conn := must(e.ConnectImport(ctx, e.owner, e.ws.ID, ImportConnectionInput{
 			Kind: ImportSourceJiraCloud, Address: fake.BaseURL(), Account: fake.Email(), Token: fake.Token(),
 		}))(t)
 		run := must(e.StartImportCheck(ctx, e.owner, conn.ID, ImportCheckInput{SourceKey: "PAG"}))(t)
-		for range 3 {
+		for range 5 {
 			if !must(e.RunNextImport(ctx))(t) {
 				break
 			}
@@ -839,8 +855,607 @@ func TestJiraDryRunExpiredPageTokenRestartsCleanly(t *testing.T) {
 			t.Fatal("expected expired page token fault to trigger")
 		}
 		got := must(e.ImportRunView(ctx, e.owner, run.ID))(t)
-		if got.State != ImportStateDone || got.DryRun.Counts.Issues != 2 {
-			t.Fatalf("expected 2 issues without duplicates after token restart, got state=%s dr=%+v", got.State, got.DryRun)
+		if got.State != ImportStateDone || got.DryRun.Counts.Issues != 3 {
+			t.Fatalf("expected 3 issues without duplicates after token restart, got state=%s dr=%+v", got.State, got.DryRun)
+		}
+		if got.NoteCounts["restricted_issue"] != 1 || got.NoteCounts["file_too_large"] != 1 {
+			t.Fatalf("expected note_counts without duplicates, got %+v", got.NoteCounts)
+		}
+		notes := must(e.ImportNotes(ctx, e.owner, run.ID, "", 100, ""))(t)
+		if len(notes) != 2 {
+			t.Fatalf("expected 2 import_notes rows without duplicates, got %+v", notes)
+		}
+		bigRefusals := 0
+		for _, r := range got.DryRun.Refused {
+			if r.Code == "file_too_large" {
+				bigRefusals++
+			}
+		}
+		if bigRefusals != 1 {
+			t.Fatalf("expected 1 file_too_large refusal, got %d in %+v", bigRefusals, got.DryRun.Refused)
 		}
 	})
 }
+
+type issueFaultRT struct {
+	base    http.RoundTripper
+	handler func(req *http.Request) *http.Response
+}
+
+func (rt *issueFaultRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	if resp := rt.handler(req); resp != nil {
+		return resp, nil
+	}
+	return rt.base.RoundTrip(req)
+}
+
+func fakeJSONResp(req *http.Request, status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}
+}
+
+func TestJiraDryRunMappingRecomputeAndPeopleRestore(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		alice := e.join("Alice", "member")
+		e.sql(`UPDATE users SET email = 'alice@example.com', email_verified_at = 100 WHERE id = ?`, alice.UserID)
+		bob := e.join("Bob", "member")
+		e.sql(`UPDATE users SET email = 'bob@example.com', email_verified_at = 100 WHERE id = ?`, bob.UserID)
+
+		fake := newCloudFake()
+		e.jiraHTTP = fake.Client()
+		fake.AddProject(jira.Project{ID: "600", Key: "MAP", Name: "Mapping Recompute"})
+		fake.AddField(jira.Field{ID: "cf_pts1", Name: "Story Points", Custom: true, Schema: jira.FieldSchema{Type: "number", Custom: jira.CustomSchemaFloat}})
+		fake.AddField(jira.Field{ID: "cf_pts2", Name: "Alt Points", Custom: true, Schema: jira.FieldSchema{Type: "number", Custom: jira.CustomSchemaFloat}})
+		fake.AddField(jira.Field{ID: "cf_sd1", Name: "Start date", Custom: true, Schema: jira.FieldSchema{Type: "date", Custom: jira.CustomSchemaDatePicker}})
+		fake.AddField(jira.Field{ID: "cf_sd2", Name: "Alt Start", Custom: true, Schema: jira.FieldSchema{Type: "date", Custom: jira.CustomSchemaDatePicker}})
+
+		tEpic := jira.IssueType{ID: "t_epic", Name: "Epic", HierarchyLevel: 1}
+		tTask := jira.IssueType{ID: "t_task", Name: "Task", HierarchyLevel: 0}
+		stDone := jira.Status{ID: "s_done", Name: "Shipped", StatusCategory: jira.StatusCategory{Key: "done"}}
+		stOpen := jira.Status{ID: "s_open", Name: "Open", StatusCategory: jira.StatusCategory{Key: "new"}}
+		fake.SetIssueTypes("MAP", []jira.IssueType{tEpic, tTask})
+		fake.SetStatuses("MAP", []jira.IssueTypeWithStatuses{{ID: "t_task", Name: "Task", Statuses: []jira.Status{stOpen, stDone}}})
+
+		fake.AddIssue("MAP", jiratest.FakeIssue{
+			ID: "6001", Key: "MAP-1",
+			Fields: map[string]any{
+				"summary":        "Root epic",
+				"issuetype":      tEpic,
+				"status":         stDone,
+				"resolutiondate": "2026-03-01T10:00:00Z",
+				"duedate":        "2026-05-01",
+				"cf_pts1":        -3,
+				"cf_pts2":        1_500_000,
+				"cf_sd1":         "2026-05-10",
+				"cf_sd2":         "2026-04-01",
+				"reporter":       jira.User{AccountID: "u-alice", DisplayName: "Alice J", EmailAddress: strPtr("alice@example.com")},
+				"assignee":       jira.User{AccountID: "u-masked", DisplayName: "Masked J", EmailAddress: strPtr("m***@example.com")},
+			},
+		})
+		fake.AddIssue("MAP", jiratest.FakeIssue{
+			ID: "6002", Key: "MAP-2",
+			Fields: map[string]any{
+				"summary":   "Child epic",
+				"issuetype": tEpic,
+				"status":    stOpen,
+				"parent":    map[string]any{"key": "MAP-1"},
+			},
+		})
+
+		conn := must(e.ConnectImport(ctx, e.owner, e.ws.ID, ImportConnectionInput{
+			Kind: ImportSourceJiraCloud, Address: fake.BaseURL(), Account: fake.Email(), Token: fake.Token(),
+		}))(t)
+		// Initial status override s_done -> in_progress must affect resolution_date_not_done right away (#3).
+		run := must(e.StartImportCheck(ctx, e.owner, conn.ID, ImportCheckInput{
+			SourceKey: "MAP",
+			Mapping: &JiraMappingInput{
+				Statuses: map[string]string{"s_done": jira.StatusCategoryInProgress},
+			},
+		}))(t)
+		if !must(e.RunNextImport(ctx))(t) {
+			t.Fatal("expected dry run turn")
+		}
+		got := must(e.ImportRunView(ctx, e.owner, run.ID))(t)
+		dr := got.DryRun
+		hasCF := func(d *JiraDryRun, id string) bool {
+			return slices.ContainsFunc(d.CustomFields, func(cf jira.MappedCustomField) bool { return cf.ID == id })
+		}
+		leftOutCount := func(d *JiraDryRun, kind string) int64 {
+			for _, it := range d.LeftOut {
+				if it.Kind == kind {
+					return it.Count
+				}
+			}
+			return 0
+		}
+		hasWarn := func(d *JiraDryRun, kind string) bool {
+			return slices.ContainsFunc(d.Warnings, func(it JiraDryRunItem) bool { return it.Kind == kind })
+		}
+		hasRefusal := func(d *JiraDryRun, code string) bool {
+			return slices.ContainsFunc(d.Refused, func(r JiraDryRunRefusal) bool { return r.Code == code })
+		}
+		person := func(d *JiraDryRun, jk string) JiraDryRunPerson {
+			for _, p := range d.People {
+				if p.JiraKey == jk {
+					return p
+				}
+			}
+			t.Fatalf("missing person %s", jk)
+			return JiraDryRunPerson{}
+		}
+
+		// Initial state: cf_pts1 & cf_sd1 selected (excluded from custom_fields), cf_pts2 & cf_sd2 present.
+		if hasCF(dr, "cf_pts1") || !hasCF(dr, "cf_pts2") || hasCF(dr, "cf_sd1") || !hasCF(dr, "cf_sd2") || dr.Counts.CustomFields != 2 {
+			t.Fatalf("unexpected initial custom fields: count=%d fields=%+v", dr.Counts.CustomFields, dr.CustomFields)
+		}
+		if dr.Counts.InvalidEstimates != 1 || dr.Counts.StartAfterDue != 1 || !hasRefusal(dr, "estimate_out_of_range") || !hasRefusal(dr, "start_after_due") {
+			t.Fatalf("expected invalid estimate & start_after_due initially: counts=%+v refused=%+v", dr.Counts, dr.Refused)
+		}
+		if leftOutCount(dr, "resolution_date_not_done") != 1 || dr.Counts.EpicAsRelates != 1 || !hasWarn(dr, "epic_above_epic") {
+			t.Fatalf("expected initial resolution_date_not_done=1 and epic_as_relates=1: counts=%+v left_out=%+v warnings=%+v", dr.Counts, dr.LeftOut, dr.Warnings)
+		}
+
+		// Switch points to cf_pts2, start to cf_sd2; flip s_done -> done and t_epic -> standard; map Alice->Bob & Masked->Bob.
+		u1 := must(e.UpdateImportMapping(ctx, e.owner, run.ID, JiraMappingInput{
+			PointsField:    strPtr("cf_pts2"),
+			StartDateField: strPtr("cf_sd2"),
+			Statuses:       map[string]string{"s_done": jira.StatusCategoryDone},
+			Types:          map[string]string{"t_epic": jira.TypeLevelStandard},
+			People: map[string]JiraPersonChoice{
+				"u-alice":  {UserID: bob.UserID},
+				"u-masked": {UserID: bob.UserID},
+			},
+		}))(t)
+		d1 := u1.DryRun
+		if !hasCF(d1, "cf_pts1") || hasCF(d1, "cf_pts2") || !hasCF(d1, "cf_sd1") || hasCF(d1, "cf_sd2") || d1.Counts.CustomFields != 2 {
+			t.Fatalf("custom_fields did not swap cleanly: count=%d fields=%+v", d1.Counts.CustomFields, d1.CustomFields)
+		}
+		if d1.Counts.InvalidEstimates != 1 || d1.Counts.StartAfterDue != 0 || !hasRefusal(d1, "estimate_out_of_range") || hasRefusal(d1, "start_after_due") {
+			t.Fatalf("expected estimate violation on cf_pts2 and no start violation on cf_sd2: counts=%+v refused=%+v", d1.Counts, d1.Refused)
+		}
+		if leftOutCount(d1, "resolution_date_not_done") != 0 || d1.Counts.EpicAsRelates != 0 || hasWarn(d1, "epic_above_epic") {
+			t.Fatalf("expected resolution_date_not_done=0 and epic_as_relates=0: counts=%+v left_out=%+v warnings=%+v", d1.Counts, d1.LeftOut, d1.Warnings)
+		}
+		pa := person(d1, "u-alice")
+		if pa.ProposedUserID != alice.UserID || pa.ProposedUserName != "Alice" || pa.UserID != bob.UserID || pa.MatchReason != "manual" {
+			t.Fatalf("manual person edit corrupted proposal: %+v", pa)
+		}
+
+		// Clear both fields to empty, restore epic, clear Alice->"" and Masked->"".
+		u2 := must(e.UpdateImportMapping(ctx, e.owner, run.ID, JiraMappingInput{
+			PointsField:    strPtr(""),
+			StartDateField: strPtr(""),
+			Types:          map[string]string{"t_epic": jira.TypeLevelEpic},
+			People: map[string]JiraPersonChoice{
+				"u-alice":  {UserID: ""},
+				"u-masked": {UserID: ""},
+			},
+		}))(t)
+		d2 := u2.DryRun
+		if !hasCF(d2, "cf_pts1") || !hasCF(d2, "cf_pts2") || !hasCF(d2, "cf_sd1") || !hasCF(d2, "cf_sd2") || d2.Counts.CustomFields != 4 {
+			t.Fatalf("clearing fields should restore all 4 as custom fields: count=%d fields=%+v", d2.Counts.CustomFields, d2.CustomFields)
+		}
+		if d2.Counts.InvalidEstimates != 0 || d2.Counts.StartAfterDue != 0 || hasRefusal(d2, "estimate_out_of_range") || hasRefusal(d2, "start_after_due") {
+			t.Fatalf("clearing fields should clear value violations: counts=%+v refused=%+v", d2.Counts, d2.Refused)
+		}
+		if d2.Counts.EpicAsRelates != 1 || !hasWarn(d2, "epic_above_epic") {
+			t.Fatalf("restoring epic should restore epic_as_relates=1: counts=%+v warnings=%+v", d2.Counts, d2.Warnings)
+		}
+		if pa2 := person(d2, "u-alice"); pa2.MatchReason != "unmatched" || pa2.ProposedUserID != alice.UserID || pa2.ProposedUserName != "Alice" {
+			t.Fatalf("clearing proposed person should show unmatched: %+v", pa2)
+		}
+		if pm2 := person(d2, "u-masked"); pm2.MatchReason != "email_masked" || pm2.ProposedUserID != "" {
+			t.Fatalf("clearing masked person should restore email_masked: %+v", pm2)
+		}
+
+		// Restore Alice back to proposed account A and restore cf_pts1.
+		u3 := must(e.UpdateImportMapping(ctx, e.owner, run.ID, JiraMappingInput{
+			PointsField: strPtr("cf_pts1"),
+			People: map[string]JiraPersonChoice{
+				"u-alice": {UserID: alice.UserID},
+			},
+		}))(t)
+		if pa3 := person(u3.DryRun, "u-alice"); pa3.MatchReason != "email_match" || pa3.ProposedUserName != "Alice" {
+			t.Fatalf("restoring proposed person should restore email_match: %+v", pa3)
+		}
+		if hasCF(u3.DryRun, "cf_pts1") || u3.DryRun.Counts.CustomFields != 3 {
+			t.Fatalf("restoring cf_pts1 should hide it again: count=%d fields=%+v", u3.DryRun.Counts.CustomFields, u3.DryRun.CustomFields)
+		}
+	})
+}
+
+func TestJiraDryRunInitialMappingAndNoStandardType(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := newCloudFake()
+		e.jiraHTTP = fake.Client()
+		fake.AddProject(jira.Project{ID: "700", Key: "INI", Name: "Initial Check"})
+		fake.AddField(jira.Field{ID: "cf_sd", Name: "Start date", Custom: true, Schema: jira.FieldSchema{Type: "date", Custom: jira.CustomSchemaDatePicker}})
+		fake.AddField(jira.Field{ID: "cf_txt", Name: "Note", Custom: true, Schema: jira.FieldSchema{Type: "string", Custom: jira.CustomSchemaText}})
+		tEpic := jira.IssueType{ID: "t_epic", Name: "Epic", HierarchyLevel: 1}
+		tSub := jira.IssueType{ID: "t_sub", Name: "Sub-task", Subtask: true, HierarchyLevel: -1}
+		stOpen := jira.Status{ID: "s1", Name: "Open", StatusCategory: jira.StatusCategory{Key: "new"}}
+		fake.SetIssueTypes("INI", []jira.IssueType{tEpic, tSub})
+		fake.SetStatuses("INI", []jira.IssueTypeWithStatuses{{ID: "t_epic", Name: "Epic", Statuses: []jira.Status{stOpen}}})
+		fake.SetPriorities([]jira.Priority{{ID: "p1", Name: "High"}})
+		fake.AddIssue("INI", jiratest.FakeIssue{
+			ID: "7001", Key: "INI-1",
+			Fields: map[string]any{"summary": "Only epic", "issuetype": tEpic, "status": stOpen, "cf_sd": "2026-04-01"},
+		})
+
+		conn := must(e.ConnectImport(ctx, e.owner, e.ws.ID, ImportConnectionInput{
+			Kind: ImportSourceJiraCloud, Address: fake.BaseURL(), Account: fake.Email(), Token: fake.Token(),
+		}))(t)
+		run := must(e.StartImportCheck(ctx, e.owner, conn.ID, ImportCheckInput{
+			SourceKey: "INI",
+			Mapping: &JiraMappingInput{
+				Types:          map[string]string{"bad-type": jira.TypeLevelEpic},
+				Statuses:       map[string]string{"bad-status": jira.StatusCategoryDone},
+				Priorities:     map[string]string{"BadPri": jira.PriorityHigh},
+				PointsField:    strPtr("cf_txt"),
+				StartDateField: strPtr(""), // explicit empty must NOT be replaced by cf_sd proposal
+				People:         map[string]JiraPersonChoice{"bad-user": {UserID: ""}},
+			},
+		}))(t)
+		if !must(e.RunNextImport(ctx))(t) {
+			t.Fatal("expected dry run turn")
+		}
+		got := must(e.ImportRunView(ctx, e.owner, run.ID))(t)
+		dr := got.DryRun
+		if dr.ReadyToStart {
+			t.Fatalf("expected ready_to_start=false for mapping_invalid and no_standard_type: %+v", dr.Refused)
+		}
+		if got.Mapping.StartDateField != "" || dr.SpecialFields.StartDateFieldID != "" {
+			t.Fatalf("explicit empty start_date_field was overwritten: mapping=%q special=%q", got.Mapping.StartDateField, dr.SpecialFields.StartDateFieldID)
+		}
+		if _, leaked := got.Mapping.Types["bad-type"]; leaked {
+			t.Fatalf("unknown type key stayed in mapping: %+v", got.Mapping.Types)
+		}
+		if _, leaked := got.Mapping.Statuses["bad-status"]; leaked {
+			t.Fatalf("unknown status key stayed in mapping: %+v", got.Mapping.Statuses)
+		}
+		if _, leaked := got.Mapping.Priorities["BadPri"]; leaked {
+			t.Fatalf("unknown priority key stayed in mapping: %+v", got.Mapping.Priorities)
+		}
+		if _, leaked := got.Mapping.People["bad-user"]; leaked {
+			t.Fatalf("unknown person key stayed in mapping: %+v", got.Mapping.People)
+		}
+		targets := map[string]bool{}
+		hasNoStandard := false
+		for _, r := range dr.Refused {
+			if r.Code == "mapping_invalid" {
+				targets[r.Target] = true
+			}
+			if r.Code == "no_standard_type" {
+				hasNoStandard = true
+			}
+		}
+		for _, want := range []string{"types.bad-type", "statuses.bad-status", "priorities.BadPri", "points_field", "people.bad-user"} {
+			if !targets[want] {
+				t.Fatalf("missing mapping_invalid refusal for %q in %+v", want, dr.Refused)
+			}
+		}
+		if targets["start_date_field"] {
+			t.Fatalf("explicit empty start_date_field should not be refused: %+v", dr.Refused)
+		}
+		if !hasNoStandard {
+			t.Fatalf("expected no_standard_type refusal when proposal has only epic/subtask: %+v", dr.Refused)
+		}
+
+		// Clearing every flagged section and making t_epic standard makes the run ready.
+		fixed := must(e.UpdateImportMapping(ctx, e.owner, run.ID, JiraMappingInput{
+			Types:       map[string]string{"t_epic": jira.TypeLevelStandard},
+			Statuses:    map[string]string{},
+			Priorities:  map[string]string{},
+			PointsField: strPtr(""),
+			People:      map[string]JiraPersonChoice{},
+		}))(t)
+		if !fixed.DryRun.ReadyToStart || len(fixed.DryRun.Refused) != 0 {
+			t.Fatalf("expected ready with no refusals after fixing choices, got ready=%v refused=%+v", fixed.DryRun.ReadyToStart, fixed.DryRun.Refused)
+		}
+	})
+}
+
+func TestJiraDryRunLimitsLinksParentsAndEmails(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		clock, advance := newImportClock(time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
+		e.clock = clock
+		e.Cfg.MaxUploadBytes = 1000
+		var free uint64 = 300
+		e.diskSpace = func() (uint64, uint64, bool, error) { return free, 10_000, true, nil }
+
+		alice := e.join("Alice", "member")
+		e.sql(`UPDATE users SET email = 'alice@example.com', email_verified_at = 100 WHERE id = ?`, alice.UserID)
+
+		fake := newCloudFake()
+		fake.SetPageSize(1)
+		rt := &issueFaultRT{
+			base: fake.Client().Transport,
+			handler: func(req *http.Request) *http.Response {
+				switch req.URL.Path {
+				case "/rest/api/3/issue/LIM-1/comment":
+					return fakeJSONResp(req, http.StatusNotFound, `{"errorMessages":["gone"]}`)
+				case "/rest/api/3/issue/LIM-2/comment":
+					return fakeJSONResp(req, http.StatusOK, `{"startAt":0,"maxResults":50,"total":50000,"comments":[{"id":"c1"}]}`+strings.Repeat(" ", 0))
+				case "/rest/api/3/issue/LIM-3/worklog":
+					return fakeJSONResp(req, http.StatusNotFound, `{"errorMessages":["gone"]}`)
+				case "/rest/api/3/issue/LIM-4/worklog":
+					return fakeJSONResp(req, http.StatusOK, `{"startAt":0,"maxResults":50,"total":100000,"worklogs":[{"id":"w1"}]}`)
+				}
+				return nil
+			},
+		}
+		e.jiraHTTP = &http.Client{Transport: rt}
+
+		fake.AddProject(jira.Project{
+			ID: "800", Key: "LIM", Name: "Limits Project",
+			Lead: &jira.User{AccountID: "lead", DisplayName: "Lead", EmailAddress: strPtr("projlead@example.com")},
+		})
+		fake.SetComponents("LIM", []jira.Component{{
+			ID: "c1", Name: "Core",
+			Lead: &jira.User{AccountID: "cl", DisplayName: "Comp Lead", EmailAddress: strPtr("complead@example.com")},
+		}})
+		fake.AddField(jira.Field{ID: "cf_sel", Name: "Long Opts", Custom: true, Schema: jira.FieldSchema{Type: "option", Custom: jira.CustomSchemaSelect}})
+
+		prefix40 := strings.Repeat("T", jira.MaxTypeNameRunes)
+		t1 := jira.IssueType{ID: "t1", Name: prefix40 + " Alpha"}
+		t2 := jira.IssueType{ID: "t2", Name: prefix40 + " Beta"}
+		st1 := jira.Status{ID: "s1", Name: prefix40 + " One", StatusCategory: jira.StatusCategory{Key: "new"}}
+		st2 := jira.Status{ID: "s2", Name: prefix40 + " Two", StatusCategory: jira.StatusCategory{Key: "done"}}
+		fake.SetIssueTypes("LIM", []jira.IssueType{t1, t2})
+		fake.SetStatuses("LIM", []jira.IssueTypeWithStatuses{{ID: "t1", Name: "T", Statuses: []jira.Status{st1, st2}}})
+		prefix80 := strings.Repeat("R", jira.MaxReleaseNameRunes)
+		fake.SetVersions("LIM", []jira.Version{{ID: "v1", Name: prefix80 + " A"}, {ID: "v2", Name: prefix80 + " B"}})
+
+		// Trigger RemainingComments / RemainingWorklogs for LIM-1..LIM-4 by setting Total > len(embedded).
+		fake.AddIssue("LIM", jiratest.FakeIssue{
+			ID: "8001", Key: "LIM-1",
+			Fields: map[string]any{"summary": "Missing comments", "comment": jira.CommentPage{Total: 2}},
+		})
+		fake.AddIssue("LIM", jiratest.FakeIssue{
+			ID: "8002", Key: "LIM-2",
+			Fields: map[string]any{"summary": "Huge comments", "comment": jira.CommentPage{Total: 2}},
+		})
+		fake.AddIssue("LIM", jiratest.FakeIssue{
+			ID: "8003", Key: "LIM-3",
+			Fields: map[string]any{"summary": "Missing worklogs", "worklog": jira.WorklogPage{Total: 2}},
+		})
+		fake.AddIssue("LIM", jiratest.FakeIssue{
+			ID: "8004", Key: "LIM-4",
+			Fields: map[string]any{"summary": "Huge worklogs", "worklog": jira.WorklogPage{Total: 2}},
+		})
+		// LIM-5: normal issue referencing LIM-1 (missing), LIM-2 (too large), external parent, colliding labels, long option,
+		// unmatched restricted media UUID, and kept+oversized files triggering no_space (400 > 300).
+		fake.AddIssue("LIM", jiratest.FakeIssue{
+			ID: "8005", Key: "LIM-5",
+			Fields: map[string]any{
+				"summary":     "Survivor",
+				"issuetype":   t1,
+				"status":      st1,
+				"parent":      map[string]any{"key": "EXT-1"},
+				"labels":      []string{"Ops", "ops", strings.Repeat("L", 85)},
+				"cf_sel":      map[string]any{"value": strings.Repeat("O", 105)},
+				"reporter":    jira.User{AccountID: "u-only1", DisplayName: "Only1", EmailAddress: strPtr("only1@example.com")},
+				"assignee":    jira.User{AccountID: "u-alice", DisplayName: "Alice", EmailAddress: strPtr("alice@example.com")},
+				"description": adfDoc(adfMedia("uuid-vis", "vis.png")),
+				"issuelinks": []jira.IssueLink{
+					{ID: "l1", Type: jira.IssueLinkType{Name: "Blocks", Outward: "blocks", Inward: "is blocked by"}, OutwardIssue: &jira.LinkedIssue{Key: "LIM-1"}},
+					{ID: "l2", Type: jira.IssueLinkType{Name: "Blocks", Outward: "blocks", Inward: "is blocked by"}, OutwardIssue: &jira.LinkedIssue{Key: "LIM-2"}},
+				},
+			},
+			Comments: []jira.Comment{{
+				ID:         "cm-res",
+				Visibility: &jira.Visibility{Type: "role", Value: "Admins"},
+				Body:       adfDoc(map[string]any{"type": "mediaSingle", "content": []map[string]any{{"type": "media", "attrs": map[string]any{"id": "de020006-11ee-4c15-bb4e-b3ca56f1019a", "type": "file"}}}}),
+			}},
+			Attachments: []jiratest.FakeAttachment{
+				{Meta: jira.Attachment{ID: "a1", Filename: "vis.png", Size: 400}, Data: []byte("v")},
+				{Meta: jira.Attachment{ID: "a3", Filename: "secret-unmatched.pdf", Size: 100}, Data: []byte("s")},
+			},
+		})
+		// LIM-6: appears on a later page with Alice (so resume restores Alice's email) and an oversized file.
+		fake.AddIssue("LIM", jiratest.FakeIssue{
+			ID: "8006", Key: "LIM-6",
+			Fields: map[string]any{
+				"summary":  "After resume",
+				"reporter": jira.User{AccountID: "u-alice", DisplayName: "Alice", EmailAddress: strPtr("alice@example.com")},
+			},
+			Attachments: []jiratest.FakeAttachment{
+				{Meta: jira.Attachment{ID: "a2", Filename: "huge.bin", Size: 2048}, Data: []byte("h")},
+			},
+		})
+
+		conn := must(e.ConnectImport(ctx, e.owner, e.ws.ID, ImportConnectionInput{
+			Kind: ImportSourceJiraCloud, Address: fake.BaseURL(), Account: fake.Email(), Token: fake.Token(),
+		}))(t)
+		run := must(e.StartImportCheck(ctx, e.owner, conn.ID, ImportCheckInput{SourceKey: "LIM"}))(t)
+
+		// Use a tiny streaming body generator for LIM-2 comments and LIM-4 worklogs exceeding 32 MiB without allocating 32 MiB.
+		bigBody := func(prefix, suffix string, pad int) io.ReadCloser {
+			return &repeatingReader{prefix: prefix, pad: pad, suffix: suffix}
+		}
+		rt.handler = func(req *http.Request) *http.Response {
+			switch req.URL.Path {
+			case "/rest/api/3/issue/LIM-1/comment", "/rest/api/3/issue/LIM-3/worklog":
+				return fakeJSONResp(req, http.StatusNotFound, `{"errorMessages":["gone"]}`)
+			case "/rest/api/3/issue/LIM-2/comment":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       bigBody(`{"comments":[{"id":"c1","body":"`, `"}]}`, jira.MaxJSONBytes+1024),
+					Request:    req,
+				}
+			case "/rest/api/3/issue/LIM-4/worklog":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       bigBody(`{"worklogs":[{"id":"w1","comment":"`, `"}]}`, jira.MaxJSONBytes+1024),
+					Request:    req,
+				}
+			}
+			return nil
+		}
+
+		// Run Turn 1 using a custom hook to stop right after LIM-5 is processed (before LIM-6 is read).
+		stopOnLim6 := false
+		var placeAfterStop string
+		origRT := rt.handler
+		rt.handler = func(req *http.Request) *http.Response {
+			if stopOnLim6 && req.URL.Path == "/rest/api/3/search/jql" {
+				stopOnLim6 = false
+				return fakeJSONResp(req, http.StatusUnauthorized, `{}`)
+			}
+			if req.URL.Path == "/rest/api/3/issue/LIM-5/remotelink" {
+				stopOnLim6 = true
+			}
+			return origRT(req)
+		}
+		if !must(e.RunNextImport(ctx))(t) {
+			t.Fatal("expected dry run turn 1")
+		}
+		stopped := must(e.ImportRunView(ctx, e.owner, run.ID))(t)
+		if stopped.State != ImportStateStopped || stopped.StopReason != ImportStopAuthFailed {
+			t.Fatalf("expected stopped/auth_failed after LIM-5, got %s/%s", stopped.State, stopped.StopReason)
+		}
+		if err := e.DB.Q().Get(ctx, &placeAfterStop, `SELECT place FROM imports WHERE id = ?`, run.ID); err != nil {
+			t.Fatal(err)
+		}
+		// Finding #12: neither project lead nor component lead email may appear in raw place column.
+		for _, leaked := range []string{"projlead@example.com", "complead@example.com"} {
+			if strings.Contains(placeAfterStop, leaked) {
+				t.Fatalf("lead email %q leaked into raw place column", leaked)
+			}
+		}
+
+		// Expire token and verify person email is wiped AND email_state reset to missing (#13).
+		advance(importTokenIdleTTL + time.Minute)
+		e.ok(e.SweepImports(ctx))
+		var placeAfterExp string
+		if err := e.DB.Q().Get(ctx, &placeAfterExp, `SELECT place FROM imports WHERE id = ?`, run.ID); err != nil {
+			t.Fatal(err)
+		}
+		for _, leaked := range []string{"alice@example.com", "only1@example.com", `"email_state":"present"`} {
+			if strings.Contains(placeAfterExp, leaked) {
+				t.Fatalf("raw place kept %q after token expiry: %s", leaked, placeAfterExp)
+			}
+		}
+
+		// Set new token, resume, and finish reading LIM-6 (which restores Alice's email & proposal).
+		rt.handler = origRT
+		must(e.SetImportConnectionToken(ctx, e.owner, conn.ID, fake.Token()))(t)
+		must(e.ResumeImport(ctx, e.owner, run.ID))(t)
+		if !must(e.RunNextImport(ctx))(t) {
+			t.Fatal("expected dry run turn 2")
+		}
+		got := must(e.ImportRunView(ctx, e.owner, run.ID))(t)
+		if got.State != ImportStateDone || got.DryRun == nil {
+			t.Fatalf("expected done dry run, got state=%s stop=%s", got.State, got.StopReason)
+		}
+		dr := got.DryRun
+
+		// Finding #13 verification.
+		pByKey := map[string]JiraDryRunPerson{}
+		for _, p := range dr.People {
+			pByKey[p.JiraKey] = p
+		}
+		if pByKey["u-alice"].Email != "alice@example.com" || pByKey["u-alice"].ProposedUserID != alice.UserID || pByKey["u-alice"].MatchReason != "email_match" {
+			t.Fatalf("expected Alice email/proposal restored after resume: %+v", pByKey["u-alice"])
+		}
+		if pByKey["u-only1"].EmailState != jira.EmailStateMissing || pByKey["u-only1"].MatchReason != "email_missing" {
+			t.Fatalf("expected page-1-only user to report email_missing (not not_member): %+v", pByKey["u-only1"])
+		}
+
+		// Finding #15 & #11 verification.
+		if dr.Counts.TooLargeIssues != 2 || dr.Counts.Links != 0 {
+			t.Fatalf("expected too_large=2 and links=0 (dropped links to missing/too-large), got %+v", dr.Counts)
+		}
+		leftOut := map[string]int64{}
+		for _, it := range dr.LeftOut {
+			leftOut[it.Kind] = it.Count
+		}
+		if leftOut["missing_issues"] != 2 || leftOut["links_to_left_out_issues"] != 2 || leftOut["parent_left_out"] != 1 || leftOut["unmatched_restricted_files"] != 1 {
+			t.Fatalf("unexpected left_out counts: %+v", leftOut)
+		}
+
+		// Finding #7 verification: unmatched restricted media ref drops secret-unmatched.pdf without naming it.
+		rawRun, _ := json.Marshal(got)
+		notes := must(e.ImportNotes(ctx, e.owner, run.ID, "", 100, ""))(t)
+		rawNotes, _ := json.Marshal(notes)
+		if strings.Contains(string(rawRun)+string(rawNotes), "secret-unmatched.pdf") {
+			t.Fatal("unmatched restricted file name leaked into run or notes")
+		}
+		if got.NoteCounts["issue_missing"] != 2 || got.NoteCounts["issue_too_large"] != 2 || got.NoteCounts["restricted_file_unmatched"] != 1 {
+			t.Fatalf("unexpected note_counts: %+v", got.NoteCounts)
+		}
+
+		// Finding #16 verification: 400 kept bytes > 300 free bytes triggers no_space.
+		if dr.Counts.FileBytes != 400 || dr.ReadyToStart {
+			t.Fatalf("expected file_bytes=400 and ready_to_start=false (400 > 300), got bytes=%d ready=%v", dr.Counts.FileBytes, dr.ReadyToStart)
+		}
+		hasRef := func(code string) bool {
+			return slices.ContainsFunc(dr.Refused, func(r JiraDryRunRefusal) bool { return r.Code == code })
+		}
+		if !hasRef("no_space") || !hasRef("label_too_long") || !hasRef("option_too_long") {
+			t.Fatalf("expected no_space, label_too_long, option_too_long refusals, got %+v", dr.Refused)
+		}
+
+		// Finding #17 verification: case-deduped labels + unique truncated names.
+		if dr.Counts.Labels != 2 {
+			t.Fatalf("expected 2 labels after case dedup (ops + long), got %d: %+v", dr.Counts.Labels, dr.Labels)
+		}
+		if !slices.ContainsFunc(dr.Warnings, func(w JiraDryRunItem) bool { return w.Kind == "label_case_merged" && w.Count == 1 }) {
+			t.Fatalf("expected label_case_merged=1 warning, got %+v", dr.Warnings)
+		}
+		if dr.Types[0].KuraName == dr.Types[1].KuraName {
+			t.Fatalf("expected unique type names after clamping: %+v", dr.Types)
+		}
+		nonAdded := []jira.MappedStatus{}
+		for _, s := range dr.Statuses {
+			if !s.Added {
+				nonAdded = append(nonAdded, s)
+			}
+		}
+		if len(nonAdded) != 2 || nonAdded[0].KuraName == nonAdded[1].KuraName {
+			t.Fatalf("expected unique status names after clamping: %+v", nonAdded)
+		}
+		if dr.Releases[0].Name == dr.Releases[1].Name {
+			t.Fatalf("expected unique release names after clamping: %+v", dr.Releases)
+		}
+	})
+}
+
+type repeatingReader struct {
+	prefix string
+	pad    int
+	suffix string
+	pos    int
+}
+
+func (r *repeatingReader) Read(p []byte) (int, error) {
+	total := len(r.prefix) + r.pad + len(r.suffix)
+	if r.pos >= total {
+		return 0, io.EOF
+	}
+	n := 0
+	for n < len(p) && r.pos < total {
+		switch {
+		case r.pos < len(r.prefix):
+			p[n] = r.prefix[r.pos]
+		case r.pos < len(r.prefix)+r.pad:
+			p[n] = 'a'
+		default:
+			p[n] = r.suffix[r.pos-len(r.prefix)-r.pad]
+		}
+		r.pos++
+		n++
+	}
+	return n, nil
+}
+
+func (r *repeatingReader) Close() error { return nil }

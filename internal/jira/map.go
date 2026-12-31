@@ -23,6 +23,7 @@ const (
 	MaxOptionRunes      = 100
 	MaxSelectOptions    = 500
 	MaxIssueTitleRunes  = 300
+	MaxLabelNameRunes   = 80
 	MaxReleaseNameRunes = 80
 	MaxSprintNameRunes  = 80
 	MaxFieldTextBytes   = 5_000
@@ -622,9 +623,20 @@ func ResolveActiveSprints(sprints []MappedSprint) (out []MappedSprint, demotedID
 	return out, demotedIDs
 }
 
+func sprintChoiceRank(sp MappedSprint) int {
+	switch sp.JiraState {
+	case "active":
+		return 2
+	case "closed":
+		return 0
+	default:
+		return 1 // future / planned
+	}
+}
+
 // ChooseIssueSprint picks an issue's active sprint (if any, preferring the one
-// started last) or otherwise its last sprint. Earlier sprint IDs are returned
-// for reporting.
+// started last), otherwise a future sprint, otherwise the last closed sprint.
+// Earlier sprint IDs are returned for reporting.
 func ChooseIssueSprint(sprintIDs []int64, sprintByID map[int64]MappedSprint) (chosen int64, earlier []int64) {
 	var known []MappedSprint
 	seen := map[int64]bool{}
@@ -642,17 +654,16 @@ func ChooseIssueSprint(sprintIDs []int64, sprintByID map[int64]MappedSprint) (ch
 	}
 	best := known[0]
 	for _, sp := range known[1:] {
-		bestActive := best.JiraState == "active"
-		spActive := sp.JiraState == "active"
+		rSp, rBest := sprintChoiceRank(sp), sprintChoiceRank(best)
 		switch {
-		case spActive && !bestActive:
+		case rSp > rBest:
 			best = sp
-		case spActive && bestActive:
+		case rSp == rBest && rSp == 2:
 			a, b := sprintStartOrderKey(sp), sprintStartOrderKey(best)
 			if a > b || (a == b && sp.ID > best.ID) {
 				best = sp
 			}
-		case !spActive && !bestActive:
+		case rSp == rBest:
 			a, b := sprintEndOrderKey(sp), sprintEndOrderKey(best)
 			if a > b || (a == b && sp.ID > best.ID) {
 				best = sp
@@ -798,7 +809,10 @@ func MapIssueLink(issueKey string, link IssueLink) (MappedLink, bool) {
 	if source == "" || target == "" || source == target {
 		return MappedLink{}, false
 	}
-	kind := classifyLinkKind(link.Type)
+	kind, swap := classifyLinkKind(link.Type)
+	if swap {
+		source, target = target, source
+	}
 	srcProj, _ := ProjectKeyOfIssue(source)
 	tgtProj, _ := ProjectKeyOfIssue(target)
 	return MappedLink{
@@ -810,16 +824,40 @@ func MapIssueLink(issueKey string, link IssueLink) (MappedLink, bool) {
 	}, true
 }
 
-func classifyLinkKind(lt IssueLinkType) string {
-	for _, s := range []string{lt.Name, lt.Outward, lt.Inward} {
-		switch strings.ToLower(strings.TrimSpace(s)) {
-		case "block", "blocks", "is blocked by":
-			return LinkKindBlocks
-		case "duplicate", "duplicates", "duplicated by", "is duplicated by":
-			return LinkKindDuplicates
-		}
+func classifyLinkKind(lt IssueLinkType) (kind string, swap bool) {
+	// Check outward first: passive outward labels mean Jira's outward edge points
+	// from target to source (e.g. "A is blocked by B" => B blocks A).
+	switch strings.ToLower(strings.TrimSpace(lt.Outward)) {
+	case "block", "blocks":
+		return LinkKindBlocks, false
+	case "is blocked by", "blocked by":
+		return LinkKindBlocks, true
+	case "duplicate", "duplicates":
+		return LinkKindDuplicates, false
+	case "is duplicated by", "duplicated by":
+		return LinkKindDuplicates, true
 	}
-	return LinkKindRelates
+	switch strings.ToLower(strings.TrimSpace(lt.Inward)) {
+	case "is blocked by", "blocked by":
+		return LinkKindBlocks, false
+	case "block", "blocks":
+		return LinkKindBlocks, true
+	case "is duplicated by", "duplicated by":
+		return LinkKindDuplicates, false
+	case "duplicate", "duplicates":
+		return LinkKindDuplicates, true
+	}
+	switch strings.ToLower(strings.TrimSpace(lt.Name)) {
+	case "block", "blocks":
+		return LinkKindBlocks, false
+	case "is blocked by", "blocked by":
+		return LinkKindBlocks, true
+	case "duplicate", "duplicates":
+		return LinkKindDuplicates, false
+	case "is duplicated by", "duplicated by":
+		return LinkKindDuplicates, true
+	}
+	return LinkKindRelates, false
 }
 
 // MapRemoteLink validates a Jira web link for Kura (http and https only).
@@ -1113,39 +1151,128 @@ func ExtractCustomFieldValue(kind Kind, f Field, mode string, raw json.RawMessag
 // FindRestrictedOnlyAttachments splits an issue's attachments into kept and
 // dropped. An attachment referenced by a restricted comment/worklog and NOT
 // referenced by any visible text (description, custom field, visible comment,
-// or visible worklog) is dropped. Unreferenced attachments are kept.
-func FindRestrictedOnlyAttachments(attachments []Attachment, visibleRefs, restrictedRefs []TextFileRef) (kept, dropped []Attachment) {
+// or visible worklog) is dropped. When a reference ID matches an attachment ID,
+// the ID decides and its filename is ignored so colliding names cannot expose
+// a restricted file.
+//
+// In Jira Cloud REST API v3, ADF media attrs.id is an Atlassian Media Services
+// UUID rather than the numeric attachment ID from fields.attachment, and no
+// metadata field maps between them. Any unmatched restricted file reference is
+// treated as unsafe: unreferenced attachments on that issue are dropped and
+// counted in unmatchedDropped.
+func FindRestrictedOnlyAttachments(attachments []Attachment, visibleRefs, restrictedRefs []TextFileRef) (kept, dropped []Attachment, unmatchedDropped int) {
 	if len(attachments) == 0 {
-		return nil, nil
+		return nil, nil, 0
 	}
-	visIDs, visNames := fileRefSets(visibleRefs)
-	resIDs, resNames := fileRefSets(restrictedRefs)
+	attByID := make(map[string]bool, len(attachments))
+	attCountByName := make(map[string]int, len(attachments))
+	for _, att := range attachments {
+		if id := strings.TrimSpace(string(att.ID)); id != "" {
+			attByID[id] = true
+		}
+		if name := strings.ToLower(strings.TrimSpace(att.Filename)); name != "" {
+			attCountByName[name]++
+		}
+	}
+	visIDs, visNames, _ := resolveFileRefs(visibleRefs, attByID, attCountByName)
+	resIDs, resNames, resUnmatched := resolveFileRefs(restrictedRefs, attByID, attCountByName)
 	for _, att := range attachments {
 		id := strings.TrimSpace(string(att.ID))
 		name := strings.ToLower(strings.TrimSpace(att.Filename))
-		inRes := (id != "" && resIDs[id]) || (name != "" && resNames[name])
-		inVis := (id != "" && visIDs[id]) || (name != "" && visNames[name])
-		if inRes && !inVis {
+		resByID := id != "" && resIDs[id]
+		resByName := name != "" && resNames[name]
+		visByID := id != "" && visIDs[id]
+		visByName := name != "" && visNames[name]
+		inVis := visByID || (visByName && (!resByID || attCountByName[name] == 1))
+		inRes := resByID || resByName
+		switch {
+		case inRes && !inVis:
 			dropped = append(dropped, att)
-		} else {
+		case resUnmatched && !visByID && !visByName:
+			dropped = append(dropped, att)
+			unmatchedDropped++
+		default:
 			kept = append(kept, att)
 		}
 	}
-	return kept, dropped
+	return kept, dropped, unmatchedDropped
 }
 
-func fileRefSets(refs []TextFileRef) (ids, names map[string]bool) {
-	ids = map[string]bool{}
-	names = map[string]bool{}
+func resolveFileRefs(refs []TextFileRef, attByID map[string]bool, attCountByName map[string]int) (matchedIDs, matchedNames map[string]bool, hasUnmatched bool) {
+	matchedIDs = map[string]bool{}
+	matchedNames = map[string]bool{}
 	for _, ref := range refs {
-		if id := strings.TrimSpace(ref.ID); id != "" {
-			ids[id] = true
+		if ref.External {
+			continue
 		}
-		if name := strings.ToLower(strings.TrimSpace(ref.Name)); name != "" {
-			names[name] = true
+		id := strings.TrimSpace(ref.ID)
+		if id != "" && attByID[id] {
+			matchedIDs[id] = true
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(ref.Name))
+		if name != "" && attCountByName[name] > 0 {
+			matchedNames[name] = true
+			continue
+		}
+		if id != "" || name != "" {
+			hasUnmatched = true
 		}
 	}
-	return ids, names
+	return matchedIDs, matchedNames, hasUnmatched
+}
+
+// UniqueName clamps base to maxRunes and appends " (2)", " (3)", ... until the
+// lower-cased result is not in taken, then records it in taken.
+func UniqueName(base, fallback string, maxRunes int, taken map[string]bool) (string, bool) {
+	clamped, trunc := ClampRunes(base, maxRunes)
+	if clamped == "" {
+		clamped, _ = ClampRunes(fallback, maxRunes)
+	}
+	cand := clamped
+	for n := 2; taken[strings.ToLower(cand)]; n++ {
+		suffix := " (" + strconv.Itoa(n) + ")"
+		prefix, _ := ClampRunes(clamped, maxRunes-utf8.RuneCountInString(suffix))
+		cand = prefix + suffix
+	}
+	taken[strings.ToLower(cand)] = true
+	return cand, trunc
+}
+
+// UniqueTypeNames assigns collision-free Kura issue type names (max 40 runes).
+func UniqueTypeNames(types []MappedIssueType) []MappedIssueType {
+	out := slices.Clone(types)
+	taken := map[string]bool{}
+	for i := range out {
+		var trunc bool
+		out[i].KuraName, trunc = UniqueName(out[i].Name, out[i].ID, MaxTypeNameRunes, taken)
+		out[i].Truncated = out[i].Truncated || trunc
+	}
+	return out
+}
+
+// UniqueStatusNames assigns collision-free Kura status names (max 40 runes).
+func UniqueStatusNames(statuses []MappedStatus) []MappedStatus {
+	out := slices.Clone(statuses)
+	taken := map[string]bool{}
+	for i := range out {
+		var trunc bool
+		out[i].KuraName, trunc = UniqueName(out[i].Name, out[i].ID, MaxStatusNameRunes, taken)
+		out[i].NameTruncated = out[i].NameTruncated || trunc
+	}
+	return out
+}
+
+// UniqueReleaseNames assigns collision-free Kura release names (max 80 runes).
+func UniqueReleaseNames(releases []MappedRelease) []MappedRelease {
+	out := slices.Clone(releases)
+	taken := map[string]bool{}
+	for i := range out {
+		var trunc bool
+		out[i].Name, trunc = UniqueName(out[i].Name, out[i].ID, MaxReleaseNameRunes, taken)
+		out[i].Truncated = out[i].Truncated || trunc
+	}
+	return out
 }
 
 // UniqueFieldNames assigns collision-free Kura field names (max 60 runes)
@@ -1162,18 +1289,7 @@ func UniqueFieldNames(fields []MappedCustomField, reserved ...string) []MappedCu
 		if out[i].Mode == FieldModeUnsupported {
 			continue
 		}
-		base, _ := ClampRunes(out[i].Name, MaxFieldNameRunes)
-		if base == "" {
-			base = out[i].ID
-		}
-		cand := base
-		for n := 2; taken[strings.ToLower(cand)]; n++ {
-			suffix := " (" + strconv.Itoa(n) + ")"
-			trimmed, _ := ClampRunes(base, MaxFieldNameRunes-utf8.RuneCountInString(suffix))
-			cand = trimmed + suffix
-		}
-		taken[strings.ToLower(cand)] = true
-		out[i].KuraName = cand
+		out[i].KuraName, _ = UniqueName(out[i].Name, out[i].ID, MaxFieldNameRunes, taken)
 	}
 	return out
 }

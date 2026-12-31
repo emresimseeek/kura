@@ -232,6 +232,15 @@ func TestMapSprintsAndChoice(t *testing.T) {
 	if chosen != 2 || !slices.Equal(earlier, []int64{1}) {
 		t.Fatalf("expected latest closed s2 chosen, got %d earlier=%v", chosen, earlier)
 	}
+	// Undated future sprint beats every closed sprint; active still beats future.
+	chosen, earlier = ChooseIssueSprint([]int64{1, 2, 5}, byID)
+	if chosen != 5 || len(earlier) != 2 {
+		t.Fatalf("expected undated future s5 over closed sprints, got %d earlier=%v", chosen, earlier)
+	}
+	chosen, earlier = ChooseIssueSprint([]int64{5, 4}, byID)
+	if chosen != 4 || !slices.Equal(earlier, []int64{5}) {
+		t.Fatalf("expected active s4 over future s5, got %d earlier=%v", chosen, earlier)
+	}
 }
 
 func TestMapCustomFieldKindsAndSpecialFields(t *testing.T) {
@@ -323,6 +332,25 @@ func TestMapIssueLinkAndRemoteLink(t *testing.T) {
 	if !ok || rel.Kind != LinkKindRelates || rel.OriginalName != "Cloners" {
 		t.Fatalf("unexpected relates fallback: %+v ok=%v", rel, ok)
 	}
+	// Passive outward labels invert source and target from both ends.
+	revBlk := IssueLinkType{Name: "Blockers", Outward: "is blocked by", Inward: "blocks"}
+	rb1, ok := MapIssueLink("OPS-2", IssueLink{Type: revBlk, OutwardIssue: &LinkedIssue{Key: "OPS-1"}})
+	if !ok || rb1.Kind != LinkKindBlocks || rb1.SourceKey != "OPS-1" || rb1.TargetKey != "OPS-2" {
+		t.Fatalf("reversed outward blocks link wrong: %+v ok=%v", rb1, ok)
+	}
+	rb2, ok := MapIssueLink("OPS-1", IssueLink{Type: revBlk, InwardIssue: &LinkedIssue{Key: "OPS-2"}})
+	if !ok || rb2.Kind != LinkKindBlocks || rb2.SourceKey != "OPS-1" || rb2.TargetKey != "OPS-2" {
+		t.Fatalf("reversed inward blocks link wrong: %+v ok=%v", rb2, ok)
+	}
+	revDup := IssueLinkType{Name: "Dup", Outward: "is duplicated by", Inward: "duplicates"}
+	rd1, ok := MapIssueLink("OPS-2", IssueLink{Type: revDup, OutwardIssue: &LinkedIssue{Key: "OPS-1"}})
+	if !ok || rd1.Kind != LinkKindDuplicates || rd1.SourceKey != "OPS-1" || rd1.TargetKey != "OPS-2" {
+		t.Fatalf("reversed outward duplicates link wrong: %+v ok=%v", rd1, ok)
+	}
+	rd2, ok := MapIssueLink("OPS-1", IssueLink{Type: revDup, InwardIssue: &LinkedIssue{Key: "OPS-2"}})
+	if !ok || rd2.Kind != LinkKindDuplicates || rd2.SourceKey != "OPS-1" || rd2.TargetKey != "OPS-2" {
+		t.Fatalf("reversed inward duplicates link wrong: %+v ok=%v", rd2, ok)
+	}
 
 	if ok, _ := MapRemoteLink(RemoteLink{Object: RemoteObject{URL: "https://example.com/doc"}}); !ok {
 		t.Fatal("https remote link should be allowed")
@@ -380,12 +408,68 @@ func TestRestrictedIssueAndAttachments(t *testing.T) {
 	}
 	vis := []TextFileRef{{ID: "2", Name: "shared.png"}}
 	res := []TextFileRef{{ID: "1", Name: "secret-only.pdf"}, {ID: "2", Name: "shared.png"}}
-	kept, dropped := FindRestrictedOnlyAttachments(atts, vis, res)
-	if len(dropped) != 1 || dropped[0].ID != "1" {
-		t.Fatalf("expected only attachment 1 dropped, got %+v", dropped)
+	kept, dropped, unmatched := FindRestrictedOnlyAttachments(atts, vis, res)
+	if len(dropped) != 1 || dropped[0].ID != "1" || unmatched != 0 {
+		t.Fatalf("expected only attachment 1 dropped (unmatched=0), got dropped=%+v unmatched=%d", dropped, unmatched)
 	}
 	if len(kept) != 2 || kept[0].ID != "2" || kept[1].ID != "3" {
 		t.Fatalf("expected attachments 2 and 3 kept, got %+v", kept)
+	}
+
+	// Colliding filenames: matched attachment IDs decide over names.
+	colliding := []Attachment{
+		{ID: "5", Filename: "image.png", Size: 100},
+		{ID: "6", Filename: "image.png", Size: 200},
+	}
+	kept, dropped, unmatched = FindRestrictedOnlyAttachments(
+		colliding,
+		[]TextFileRef{{ID: "6", Name: "image.png"}},
+		[]TextFileRef{{ID: "5", Name: "image.png"}},
+	)
+	if len(dropped) != 1 || dropped[0].ID != "5" || len(kept) != 1 || kept[0].ID != "6" || unmatched != 0 {
+		t.Fatalf("colliding ID match failed: kept=%+v dropped=%+v unmatched=%d", kept, dropped, unmatched)
+	}
+	// Restricted ID match against ambiguous visible name-only match drops the restricted file.
+	kept, dropped, unmatched = FindRestrictedOnlyAttachments(
+		colliding,
+		[]TextFileRef{{ID: "uuid-vis", Name: "image.png"}},
+		[]TextFileRef{{ID: "5", Name: "image.png"}},
+	)
+	if len(dropped) != 1 || dropped[0].ID != "5" || len(kept) != 1 || kept[0].ID != "6" || unmatched != 0 {
+		t.Fatalf("ambiguous visible name should not keep restricted ID 5: kept=%+v dropped=%+v unmatched=%d", kept, dropped, unmatched)
+	}
+	// Restricted ID match against unique visible name match (Cloud alt + UUID) keeps the shared file.
+	unique := []Attachment{{ID: "5", Filename: "shared.png", Size: 100}}
+	kept, dropped, unmatched = FindRestrictedOnlyAttachments(
+		unique,
+		[]TextFileRef{{ID: "uuid-vis", Name: "shared.png"}},
+		[]TextFileRef{{ID: "5", Name: "shared.png"}},
+	)
+	if len(kept) != 1 || len(dropped) != 0 || unmatched != 0 {
+		t.Fatalf("unique visible name should keep shared file: kept=%+v dropped=%+v unmatched=%d", kept, dropped, unmatched)
+	}
+
+	// Unmatched restricted media ref (e.g. Cloud media UUID with no alt) drops unreferenced files.
+	mixed := []Attachment{
+		{ID: "10", Filename: "secret.pdf", Size: 300},
+		{ID: "11", Filename: "visible.png", Size: 200},
+	}
+	kept, dropped, unmatched = FindRestrictedOnlyAttachments(
+		mixed,
+		[]TextFileRef{{ID: "uuid-vis", Name: "visible.png"}, {ID: "ext", URL: "https://example.com/a.png", External: true}},
+		[]TextFileRef{{ID: "de020006-11ee-4c15-bb4e-b3ca56f1019a", Name: "de020006-11ee-4c15-bb4e-b3ca56f1019a"}},
+	)
+	if len(kept) != 1 || kept[0].ID != "11" || len(dropped) != 1 || dropped[0].ID != "10" || unmatched != 1 {
+		t.Fatalf("unmatched restricted ref should drop unreferenced file: kept=%+v dropped=%+v unmatched=%d", kept, dropped, unmatched)
+	}
+	// External restricted refs never trigger unmatched dropping.
+	kept, dropped, unmatched = FindRestrictedOnlyAttachments(
+		mixed,
+		nil,
+		[]TextFileRef{{URL: "https://example.com/x.png", External: true}},
+	)
+	if len(kept) != 2 || len(dropped) != 0 || unmatched != 0 {
+		t.Fatalf("external restricted ref should be ignored: kept=%+v dropped=%+v unmatched=%d", kept, dropped, unmatched)
 	}
 }
 
@@ -399,5 +483,29 @@ func TestUniqueFieldNames(t *testing.T) {
 	out := UniqueFieldNames(fields, ReservedCompFld, ReservedResFld)
 	if out[0].KuraName != "Components (2)" || out[1].KuraName != "Team" || out[2].KuraName != "Team (2)" || out[3].KuraName != "" {
 		t.Fatalf("unexpected unique field names: %+v", out)
+	}
+
+	prefix40 := strings.Repeat("T", MaxTypeNameRunes)
+	types := UniqueTypeNames([]MappedIssueType{
+		{ID: "1", Name: prefix40 + " Alpha"},
+		{ID: "2", Name: prefix40 + " Beta"},
+	})
+	if types[0].KuraName == types[1].KuraName || !types[0].Truncated || !types[1].Truncated || len([]rune(types[1].KuraName)) > MaxTypeNameRunes {
+		t.Fatalf("type names did not stay unique/clamped: %+v", types)
+	}
+	statuses := UniqueStatusNames([]MappedStatus{
+		{ID: "1", Name: prefix40 + " One"},
+		{ID: "2", Name: prefix40 + " Two"},
+	})
+	if statuses[0].KuraName == statuses[1].KuraName || !statuses[0].NameTruncated || !statuses[1].NameTruncated || len([]rune(statuses[1].KuraName)) > MaxStatusNameRunes {
+		t.Fatalf("status names did not stay unique/clamped: %+v", statuses)
+	}
+	prefix80 := strings.Repeat("R", MaxReleaseNameRunes)
+	releases := UniqueReleaseNames([]MappedRelease{
+		MapVersion(Version{ID: "1", Name: prefix80 + " A"}),
+		MapVersion(Version{ID: "2", Name: prefix80 + " B"}),
+	})
+	if releases[0].Name == releases[1].Name || !releases[0].Truncated || !releases[1].Truncated || len([]rune(releases[1].Name)) > MaxReleaseNameRunes {
+		t.Fatalf("release names did not stay unique/clamped: %+v", releases)
 	}
 }

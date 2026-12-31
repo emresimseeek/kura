@@ -1516,6 +1516,16 @@ func (s *ImportTurnState) AddNote(ctx context.Context, reason, externalID, detai
 	return true, nil
 }
 
+// ResetNotes clears all stored report notes and note counts for this import run.
+func (s *ImportTurnState) ResetNotes(ctx context.Context) error {
+	if err := s.q.Exec(ctx, `DELETE FROM import_notes WHERE import_id = ?`, s.turn.Import.ID); err != nil {
+		return err
+	}
+	s.noteCounts = map[string]int64{}
+	s.dirty = true
+	return nil
+}
+
 // RunImports sweeps stalled imports and expired tokens, then gives each eligible import at most one turn.
 func (s *Service) RunImports(ctx context.Context) error {
 	if err := s.SweepImports(ctx); err != nil {

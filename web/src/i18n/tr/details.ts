@@ -957,6 +957,8 @@ export const details: Record<string, string> = {
     "Bilinmeyen Jira issue türü {x}. Ön kontrolde dönen tür ID'lerinden birini kullan",
   "Unknown issue type level {x}. Valid: epic, standard, subtask":
     "Bilinmeyen issue türü seviyesi {x}. Geçerli değerler: epic, standard, subtask",
+  'A project needs at least one standard issue type. Set at least one type in types to "standard"':
+    'Bir projede en az bir standart issue türü gerekir. types içinde en az bir türü "standard" yap',
   "Unknown Jira status {x}. Use one of the status IDs returned by the dry run":
     "Bilinmeyen Jira durumu {x}. Ön kontrolde dönen durum ID'lerinden birini kullan",
   "Unknown status category {x}. Valid: backlog, todo, in_progress, done":

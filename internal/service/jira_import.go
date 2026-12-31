@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/jira"
 	"github.com/emresimseeek/kura/internal/outbound"
@@ -147,6 +149,8 @@ type JiraDryRunCounts struct {
 	CustomFields       int64 `json:"custom_fields"`
 	UnsupportedFields  int64 `json:"unsupported_fields"`
 	FieldOverflows     int64 `json:"field_overflows"`
+	InvalidEstimates   int64 `json:"invalid_estimates"`
+	StartAfterDue      int64 `json:"start_after_due"`
 	MaxIssueNumber     int64 `json:"max_issue_number"`
 }
 
@@ -250,9 +254,49 @@ type ImportRun struct {
 	UpdatedAt    int64                  `json:"updated_at"`
 }
 
+type jiraDryRunFieldFact struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	SchemaType       string `json:"schema_type"`
+	SchemaCustom     string `json:"schema_custom,omitempty"`
+	KuraType         string `json:"kura_type,omitempty"`
+	Mode             string `json:"mode"`
+	IssueCount       int64  `json:"issue_count"`
+	OverflowCount    int64  `json:"overflow_count,omitempty"`
+	OptionCount      int    `json:"option_count,omitempty"`
+	TooManyOptions   bool   `json:"too_many_options,omitempty"`
+	TruncatedOptions int    `json:"truncated_options,omitempty"`
+}
+
+type jiraPointsFieldFact struct {
+	OutOfRange int64 `json:"out_of_range"`
+}
+
+type jiraStartDateFieldFact struct {
+	AfterDue int64 `json:"after_due"`
+}
+
+type jiraDryRunFacts struct {
+	AllFields        []jiraDryRunFieldFact             `json:"all_fields,omitempty"`
+	EpicParentPairs  map[string]int64                  `json:"epic_parent_pairs,omitempty"`
+	ResDatesByStatus map[string]int64                  `json:"res_dates_by_status,omitempty"`
+	PointsStats      map[string]jiraPointsFieldFact    `json:"points_stats,omitempty"`
+	StartDateStats   map[string]jiraStartDateFieldFact `json:"start_date_stats,omitempty"`
+	CompTooManyOpts  bool                              `json:"comp_too_many_opts,omitempty"`
+	CompOptCount     int                               `json:"comp_opt_count,omitempty"`
+	CompTruncOpts    int                               `json:"comp_trunc_opts,omitempty"`
+	ResTooManyOpts   bool                              `json:"res_too_many_opts,omitempty"`
+	ResOptCount      int                               `json:"res_opt_count,omitempty"`
+	ResTruncOpts     int                               `json:"res_trunc_opts,omitempty"`
+	ProposedReasons  map[string]string                 `json:"proposed_reasons,omitempty"`
+}
+
 type jiraStoredMapping struct {
-	Mapping JiraMapping `json:"mapping"`
-	DryRun  *JiraDryRun `json:"dry_run,omitempty"`
+	Mapping                JiraMapping      `json:"mapping"`
+	DryRun                 *JiraDryRun      `json:"dry_run,omitempty"`
+	Facts                  *jiraDryRunFacts `json:"facts,omitempty"`
+	PointsFieldExplicit    bool             `json:"points_field_explicit,omitempty"`
+	StartDateFieldExplicit bool             `json:"start_date_field_explicit,omitempty"`
 }
 
 func defaultJiraMapping() JiraMapping {
@@ -609,6 +653,22 @@ func validateJiraMappingInput(ctx context.Context, q *store.Q, a Actor, workspac
 			}
 			out.Types[typeID] = lvl
 		}
+		if dryRun != nil {
+			hasStandard := false
+			for _, t := range dryRun.Types {
+				lvl := t.Level
+				if override, ok := out.Types[t.ID]; ok {
+					lvl = override
+				}
+				if lvl == jira.TypeLevelStandard {
+					hasStandard = true
+					break
+				}
+			}
+			if !hasStandard {
+				return out, fail(http.StatusConflict, "needed", `A project needs at least one standard issue type. Set at least one type in types to "standard"`)
+			}
+		}
 	}
 
 	if len(in.Statuses) > 0 {
@@ -802,7 +862,12 @@ func (s *Service) StartImportCheck(ctx context.Context, a Actor, connectionID st
 			targetKey = mapping.TargetKey
 		}
 	}
-	rawMapping, err := json.Marshal(jiraStoredMapping{Mapping: mapping})
+	stored := jiraStoredMapping{Mapping: mapping}
+	if in.Mapping != nil {
+		stored.PointsFieldExplicit = in.Mapping.PointsField != nil
+		stored.StartDateFieldExplicit = in.Mapping.StartDateField != nil
+	}
+	rawMapping, err := json.Marshal(stored)
 	if err != nil {
 		return ImportRun{}, err
 	}
@@ -857,6 +922,11 @@ func (s *Service) UpdateImportMapping(ctx context.Context, a Actor, id string, i
 		if err := q.Share(ctx, "workspaces", row.WorkspaceID); err != nil {
 			return err
 		}
+		if row.ConnectionID != nil {
+			if err := q.Lock(ctx, "import_connections", *row.ConnectionID); err != nil {
+				return err
+			}
+		}
 		if err := q.Lock(ctx, "imports", id); err != nil {
 			return err
 		}
@@ -882,15 +952,14 @@ func (s *Service) UpdateImportMapping(ctx context.Context, a Actor, id string, i
 		if err != nil {
 			return err
 		}
-		members, err := loadWorkspaceMembersForImport(ctx, q, row.WorkspaceID)
-		if err != nil {
-			return err
+		clearResolvedMappingRefusals(stored.DryRun, in)
+		recomputeJiraDryRun(stored.DryRun, next, stored.Facts, row.SourceKey, taken)
+		if in.PointsField != nil {
+			stored.PointsFieldExplicit = true
 		}
-		memberNames := make(map[string]string, len(members))
-		for _, m := range members {
-			memberNames[m.ID] = m.Name
+		if in.StartDateField != nil {
+			stored.StartDateFieldExplicit = true
 		}
-		applyMappingToDryRun(stored.DryRun, next, row.SourceKey, taken, memberNames)
 		stored.Mapping = next
 		rawMapping := toJSON(stored)
 		targetKey := firstNonEmpty(next.TargetKey, stored.DryRun.SuggestedKey)
@@ -913,13 +982,58 @@ func (s *Service) UpdateImportMapping(ctx context.Context, a Actor, id string, i
 	return out, err
 }
 
-func applyMappingToDryRun(d *JiraDryRun, m JiraMapping, sourceKey string, taken map[string]bool, memberNames map[string]string) {
+func hasStandardJiraType(types []jira.MappedIssueType) bool {
+	for _, t := range types {
+		if t.Level == jira.TypeLevelStandard {
+			return true
+		}
+	}
+	return false
+}
+
+func deriveMatchReason(userID, proposedUserID, proposedReason string) string {
+	if userID == proposedUserID {
+		if proposedReason != "" {
+			return proposedReason
+		}
+		return "email_missing"
+	}
+	if userID == "" {
+		return "unmatched"
+	}
+	return "manual"
+}
+
+func clearResolvedMappingRefusals(d *JiraDryRun, in JiraMappingInput) {
+	d.Refused = slices.DeleteFunc(d.Refused, func(r JiraDryRunRefusal) bool {
+		if r.Code != "mapping_invalid" {
+			return false
+		}
+		switch {
+		case in.Types != nil && strings.HasPrefix(r.Target, "types."):
+			return true
+		case in.Statuses != nil && strings.HasPrefix(r.Target, "statuses."):
+			return true
+		case in.Priorities != nil && strings.HasPrefix(r.Target, "priorities."):
+			return true
+		case in.PointsField != nil && r.Target == "points_field":
+			return true
+		case in.StartDateField != nil && r.Target == "start_date_field":
+			return true
+		case in.People != nil && strings.HasPrefix(r.Target, "people."):
+			return true
+		}
+		return false
+	})
+}
+
+func recomputeJiraDryRun(d *JiraDryRun, m JiraMapping, facts *jiraDryRunFacts, sourceKey string, taken map[string]bool) {
 	// Re-evaluate key validity and refusals.
 	checkKey := firstNonEmpty(m.TargetKey, sourceKey)
 	proposed, valid, issue := jira.ProposeKey(checkKey, d.Project.Name, func(k string) bool { return taken[k] })
 	d.KeyValid, d.KeyIssue, d.SuggestedKey = valid, issue, proposed
 	d.Refused = slices.DeleteFunc(d.Refused, func(r JiraDryRunRefusal) bool {
-		return r.Code == "key_invalid" || r.Code == "key_taken"
+		return r.Code == "key_invalid" || r.Code == "key_taken" || r.Code == "no_standard_type"
 	})
 	if !valid {
 		if issue == jira.KeyIssueInvalid {
@@ -939,15 +1053,26 @@ func applyMappingToDryRun(d *JiraDryRun, m JiraMapping, sourceKey string, taken 
 		}
 	}
 
-	// Apply issue type level overrides.
+	// Apply issue type level overrides and verify at least one standard type exists.
+	levelByTypeID := make(map[string]string, len(d.Types))
 	for i := range d.Types {
 		if lvl, ok := m.Types[d.Types[i].ID]; ok {
 			d.Types[i].Level = lvl
 		}
+		levelByTypeID[d.Types[i].ID] = d.Types[i].Level
+	}
+	standardOK := hasStandardJiraType(d.Types)
+	if !standardOK {
+		d.Refused = append(d.Refused, JiraDryRunRefusal{
+			Code:   "no_standard_type",
+			Target: d.Project.SourceKey,
+			Detail: `A project needs at least one standard issue type. Set at least one issue type to "standard" with PATCH /imports/{id}/mapping`,
+		})
 	}
 
 	// Apply status category overrides and recompute added open/done statuses.
 	var baseStatuses []jira.MappedStatus
+	catByStatusID := make(map[string]string, len(d.Statuses))
 	for _, st := range d.Statuses {
 		if st.Added {
 			continue
@@ -955,6 +1080,7 @@ func applyMappingToDryRun(d *JiraDryRun, m JiraMapping, sourceKey string, taken 
 		if cat, ok := m.Statuses[st.ID]; ok {
 			st.Category = cat
 		}
+		catByStatusID[st.ID] = st.Category
 		baseStatuses = append(baseStatuses, st)
 	}
 	d.Statuses, d.AddedStatuses = jira.EnsureOpenAndDoneStatuses(baseStatuses)
@@ -971,28 +1097,219 @@ func applyMappingToDryRun(d *JiraDryRun, m JiraMapping, sourceKey string, taken 
 	d.SpecialFields.PointsFieldID = m.PointsField
 	d.SpecialFields.StartDateFieldID = m.StartDateField
 
-	// Apply people choices.
+	if facts != nil {
+		// Recompute custom fields and their counts, overflows, left-out items, warnings, and option refusals.
+		var mappedFields []jira.MappedCustomField
+		var customCount, unsupportedCount, overflowCount int64
+		truncByField := map[string]int{}
+		for _, ff := range facts.AllFields {
+			if ff.ID == m.PointsField || ff.ID == m.StartDateField {
+				continue
+			}
+			mf := jira.MappedCustomField{
+				ID:             ff.ID,
+				Name:           ff.Name,
+				SchemaType:     ff.SchemaType,
+				SchemaCustom:   ff.SchemaCustom,
+				KuraType:       ff.KuraType,
+				Mode:           ff.Mode,
+				IssueCount:     ff.IssueCount,
+				OverflowCount:  ff.OverflowCount,
+				OptionCount:    ff.OptionCount,
+				TooManyOptions: ff.TooManyOptions,
+			}
+			mappedFields = append(mappedFields, mf)
+			if ff.Mode == jira.FieldModeUnsupported {
+				unsupportedCount++
+			} else {
+				customCount++
+			}
+			overflowCount += ff.OverflowCount
+			if ff.TruncatedOptions > 0 {
+				truncByField[ff.ID] = ff.TruncatedOptions
+			}
+		}
+		mappedFields = jira.UniqueFieldNames(mappedFields,
+			jira.ReservedResFld, jira.ReservedCompFld, jira.ReservedOrigEstFld, jira.ReservedAssigneeFld)
+		slices.SortFunc(mappedFields, func(a, b jira.MappedCustomField) int {
+			if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.ID, b.ID)
+		})
+		d.CustomFields = mappedFields
+		d.Counts.CustomFields = customCount
+		d.Counts.UnsupportedFields = unsupportedCount
+		d.Counts.FieldOverflows = overflowCount
+
+		// Recompute epic-above-epic count from stored (childTypeID, parentTypeID) pairs.
+		var epicAsRelates int64
+		for pair, n := range facts.EpicParentPairs {
+			childTID, parentTID, ok := strings.Cut(pair, "\x00")
+			if !ok {
+				continue
+			}
+			if levelByTypeID[childTID] == jira.TypeLevelEpic && levelByTypeID[parentTID] == jira.TypeLevelEpic {
+				epicAsRelates += n
+			}
+		}
+		d.Counts.EpicAsRelates = epicAsRelates
+
+		// Recompute dropped resolution dates from effective status categories.
+		var droppedResDates int64
+		for sid, n := range facts.ResDatesByStatus {
+			if catByStatusID[sid] != jira.StatusCategoryDone {
+				droppedResDates += n
+			}
+		}
+
+		// Recompute chosen points and start date value violations.
+		d.Counts.InvalidEstimates = 0
+		if m.PointsField != "" {
+			d.Counts.InvalidEstimates = facts.PointsStats[m.PointsField].OutOfRange
+		}
+		d.Counts.StartAfterDue = 0
+		if m.StartDateField != "" {
+			d.Counts.StartAfterDue = facts.StartDateStats[m.StartDateField].AfterDue
+		}
+
+		// Rebuild mapping-dependent left_out entries.
+		d.LeftOut = slices.DeleteFunc(d.LeftOut, func(it JiraDryRunItem) bool {
+			return it.Kind == "resolution_date_not_done" || it.Kind == "unsupported_custom_field"
+		})
+		if droppedResDates > 0 {
+			d.LeftOut = append(d.LeftOut, JiraDryRunItem{
+				Kind:   "resolution_date_not_done",
+				Count:  droppedResDates,
+				Detail: "Finish dates on issues not in a done status are left out",
+			})
+		}
+		for _, mf := range mappedFields {
+			if mf.Mode == jira.FieldModeUnsupported {
+				d.LeftOut = append(d.LeftOut, JiraDryRunItem{
+					Kind:   "unsupported_custom_field",
+					Count:  mf.IssueCount,
+					Detail: "Custom field " + mf.Name + " (" + firstNonEmpty(mf.SchemaCustom, mf.SchemaType) + ") is not imported",
+				})
+			}
+		}
+
+		// Rebuild mapping-dependent warnings.
+		d.Warnings = slices.DeleteFunc(d.Warnings, func(it JiraDryRunItem) bool {
+			return it.Kind == "epic_above_epic" || it.Kind == "field_text_overflow"
+		})
+		if d.Counts.EpicAsRelates > 0 {
+			d.Warnings = append(d.Warnings, JiraDryRunItem{
+				Kind:   "epic_above_epic",
+				Count:  d.Counts.EpicAsRelates,
+				Detail: "Epic-to-epic parent links become relates links",
+			})
+		}
+		if d.Counts.FieldOverflows > 0 {
+			d.Warnings = append(d.Warnings, JiraDryRunItem{
+				Kind:   "field_text_overflow",
+				Count:  d.Counts.FieldOverflows,
+				Detail: "Custom field texts over 5,000 bytes move to a section at the end of the description",
+			})
+		}
+
+		// Rebuild mapping-dependent non-blocking refusals.
+		d.Refused = slices.DeleteFunc(d.Refused, func(r JiraDryRunRefusal) bool {
+			return r.Code == "field_too_many_options" || r.Code == "option_too_long" ||
+				r.Code == "estimate_out_of_range" || r.Code == "start_after_due"
+		})
+		for _, mf := range mappedFields {
+			if mf.TooManyOptions {
+				d.Refused = append(d.Refused, JiraDryRunRefusal{
+					Code:       "field_too_many_options",
+					Target:     mf.Name,
+					Detail:     "Field has more than 500 select options; extra options will be left out",
+					LimitBytes: jira.MaxSelectOptions,
+				})
+			}
+			if n := truncByField[mf.ID]; n > 0 {
+				d.Refused = append(d.Refused, JiraDryRunRefusal{
+					Code:       "option_too_long",
+					Target:     mf.Name,
+					Detail:     strconv.Itoa(n) + " option(s) exceed 100 characters and will be shortened",
+					SizeBytes:  int64(n),
+					LimitBytes: jira.MaxOptionRunes,
+				})
+			}
+		}
+		if facts.CompTooManyOpts {
+			d.Refused = append(d.Refused, JiraDryRunRefusal{
+				Code:       "field_too_many_options",
+				Target:     jira.ReservedCompFld,
+				Detail:     "Components has more than 500 values; extra options will be left out",
+				SizeBytes:  int64(facts.CompOptCount),
+				LimitBytes: jira.MaxSelectOptions,
+			})
+		}
+		if facts.CompTruncOpts > 0 {
+			d.Refused = append(d.Refused, JiraDryRunRefusal{
+				Code:       "option_too_long",
+				Target:     jira.ReservedCompFld,
+				Detail:     strconv.Itoa(facts.CompTruncOpts) + " option(s) exceed 100 characters and will be shortened",
+				SizeBytes:  int64(facts.CompTruncOpts),
+				LimitBytes: jira.MaxOptionRunes,
+			})
+		}
+		if facts.ResTooManyOpts {
+			d.Refused = append(d.Refused, JiraDryRunRefusal{
+				Code:       "field_too_many_options",
+				Target:     jira.ReservedResFld,
+				Detail:     "Resolution has more than 500 values; extra options will be left out",
+				SizeBytes:  int64(facts.ResOptCount),
+				LimitBytes: jira.MaxSelectOptions,
+			})
+		}
+		if facts.ResTruncOpts > 0 {
+			d.Refused = append(d.Refused, JiraDryRunRefusal{
+				Code:       "option_too_long",
+				Target:     jira.ReservedResFld,
+				Detail:     strconv.Itoa(facts.ResTruncOpts) + " option(s) exceed 100 characters and will be shortened",
+				SizeBytes:  int64(facts.ResTruncOpts),
+				LimitBytes: jira.MaxOptionRunes,
+			})
+		}
+		if d.Counts.InvalidEstimates > 0 {
+			d.Refused = append(d.Refused, JiraDryRunRefusal{
+				Code:       "estimate_out_of_range",
+				Target:     m.PointsField,
+				Detail:     strconv.FormatInt(d.Counts.InvalidEstimates, 10) + " issue(s) have a points value below 0 or above 1,000,000",
+				SizeBytes:  d.Counts.InvalidEstimates,
+				LimitBytes: 1_000_000,
+			})
+		}
+		if d.Counts.StartAfterDue > 0 {
+			d.Refused = append(d.Refused, JiraDryRunRefusal{
+				Code:      "start_after_due",
+				Target:    m.StartDateField,
+				Detail:    strconv.FormatInt(d.Counts.StartAfterDue, 10) + " issue(s) have a start date after the due date",
+				SizeBytes: d.Counts.StartAfterDue,
+			})
+		}
+	}
+
+	// Apply people choices without mutating proposed_user_id, proposed_user_name,
+	// or the original proposal reason.
 	for i := range d.People {
 		p := &d.People[i]
 		if choice, ok := m.People[p.JiraKey]; ok {
 			p.UserID = choice.UserID
 			p.AddToProject = choice.AddToProject
-			if choice.UserID != p.ProposedUserID {
-				if choice.UserID == "" {
-					p.MatchReason = "unmatched"
-				} else {
-					p.MatchReason = "manual"
-				}
-			}
-			if choice.UserID != "" && memberNames[choice.UserID] != "" && p.MatchReason == "manual" {
-				p.ProposedUserName = memberNames[choice.UserID]
-			}
 		}
+		origReason := ""
+		if facts != nil {
+			origReason = facts.ProposedReasons[p.JiraKey]
+		}
+		p.MatchReason = deriveMatchReason(p.UserID, p.ProposedUserID, origReason)
 	}
 
-	hardBlocked := !d.KeyValid
+	hardBlocked := !d.KeyValid || !standardOK
 	for _, r := range d.Refused {
-		if r.Code == "issues_limit" || r.Code == "items_limit" || r.Code == "no_space" {
+		if r.Code == "issues_limit" || r.Code == "items_limit" || r.Code == "no_space" || r.Code == "mapping_invalid" {
 			hardBlocked = true
 		}
 	}
@@ -1002,14 +1319,26 @@ func applyMappingToDryRun(d *JiraDryRun, m JiraMapping, sourceKey string, taken 
 
 // clearConnectionDryRunEmails wipes stored email addresses from Jira dry runs
 // attached to connID whenever the connection's token is deleted or expires.
+// Callers must hold the lock on import_connections for connID.
 func clearConnectionDryRunEmails(ctx context.Context, q *store.Q, connID string) error {
+	var ids []string
+	if err := q.Select(ctx, &ids, `SELECT id FROM imports
+		WHERE connection_id = ? AND mode = ? AND source IN (?, ?) ORDER BY id`,
+		connID, ImportModeDryRun, ImportSourceJiraCloud, ImportSourceJiraServer); err != nil {
+		return err
+	}
+	for _, impID := range ids {
+		if err := q.Lock(ctx, "imports", impID); err != nil {
+			return err
+		}
+	}
 	var rows []struct {
 		ID         string `db:"id"`
 		MappingRaw string `db:"mapping"`
 		PlaceRaw   string `db:"place"`
 	}
 	if err := q.Select(ctx, &rows, `SELECT id, mapping, place FROM imports
-		WHERE connection_id = ? AND mode = ? AND source IN (?, ?)`,
+		WHERE connection_id = ? AND mode = ? AND source IN (?, ?) ORDER BY id`,
 		connID, ImportModeDryRun, ImportSourceJiraCloud, ImportSourceJiraServer); err != nil {
 		return err
 	}
@@ -1039,9 +1368,16 @@ func clearConnectionDryRunEmails(ctx context.Context, q *store.Q, connID string)
 					st.Project.Lead.EmailAddress = nil
 					placeChanged = true
 				}
+				for i := range st.Components {
+					if st.Components[i].Lead != nil && st.Components[i].Lead.EmailAddress != nil {
+						st.Components[i].Lead.EmailAddress = nil
+						placeChanged = true
+					}
+				}
 				for k, p := range st.People {
-					if p.Email != "" {
+					if p.Email != "" || p.EmailState == jira.EmailStatePresent {
 						p.Email = ""
+						p.EmailState = jira.EmailStateMissing
 						st.People[k] = p
 						placeChanged = true
 					}
@@ -1080,78 +1416,95 @@ type jiraScanPerson struct {
 }
 
 type jiraScanField struct {
-	IssueCount     int64    `json:"issue_count"`
-	OverflowCount  int64    `json:"overflow_count"`
-	Options        []string `json:"options,omitempty"`
-	TooManyOptions bool     `json:"too_many_options,omitempty"`
+	IssueCount       int64    `json:"issue_count"`
+	OverflowCount    int64    `json:"overflow_count"`
+	Options          []string `json:"options,omitempty"`
+	TooManyOptions   bool     `json:"too_many_options,omitempty"`
+	TruncatedOptions int      `json:"truncated_options,omitempty"`
 }
 
 type jiraScanState struct {
-	Phase             string                    `json:"phase"`
-	Cursor            jira.Cursor               `json:"cursor"`
-	PageSize          int                       `json:"page_size"`
-	ApproxTotal       int64                     `json:"approx_total"`
-	Project           jira.Project              `json:"project"`
-	Fields            []jira.Field              `json:"fields"`
-	Special           jira.SpecialFields        `json:"special"`
-	IssueTypes        []jira.IssueType          `json:"issue_types"`
-	Statuses          []jira.Status             `json:"statuses"`
-	Priorities        []jira.Priority           `json:"priorities"`
-	Resolutions       []jira.Resolution         `json:"resolutions"`
-	Components        []jira.Component          `json:"components"`
-	Versions          []jira.Version            `json:"versions"`
-	Sprints           map[int64]jira.Sprint     `json:"sprints"`
-	PendingSprintIDs  []int64                   `json:"pending_sprint_ids"`
-	MissingSprintIDs  []int64                   `json:"missing_sprint_ids"`
-	SeenLinkIDs       map[string]bool           `json:"seen_link_ids"`
-	SeenLinkPairs     map[string]bool           `json:"seen_link_pairs"`
-	RelatesLinks      map[string]int64          `json:"relates_links"`
-	LabelsSeen        map[string]bool           `json:"labels_seen"`
-	ResolutionOpts    map[string]bool           `json:"resolution_opts"`
-	ComponentOpts     map[string]bool           `json:"component_opts"`
-	FieldStats        map[string]*jiraScanField `json:"field_stats"`
-	People            map[string]jiraScanPerson `json:"people"`
-	KeyTypeIDs        map[string]string         `json:"key_type_ids"`
-	RestrictedKeys    map[string]bool           `json:"restricted_keys"`
-	EpicLinkTargets   map[string]bool           `json:"epic_link_targets"`
-	SubtaskParents    map[string]string         `json:"subtask_parents"`
-	EpicParents       map[string]string         `json:"epic_parents"`
-	IssueSprintIDs    [][]int64                 `json:"issue_sprint_ids"`
-	UnknownNodes      map[string]int64          `json:"unknown_nodes"`
-	TextTruncated     int64                     `json:"text_truncated"`
-	TextDepthExceeded int64                     `json:"text_depth_exceeded"`
-	TitlesTooLong     int64                     `json:"titles_too_long"`
-	BadWorklogs       int64                     `json:"bad_worklogs"`
-	DroppedResDates   int64                     `json:"dropped_res_dates"`
-	HasOrigEst        bool                      `json:"has_orig_est"`
-	RemainingEstCount int64                     `json:"remaining_est_count"`
-	CompLeadOrDesc    int64                     `json:"comp_lead_or_desc"`
-	HasRankValue      bool                      `json:"has_rank_value"`
-	LimitIssuesHit    bool                      `json:"limit_issues_hit"`
-	LimitItemsHit     bool                      `json:"limit_items_hit"`
-	TokenRestarts     int                       `json:"token_restarts"`
-	Counts            JiraDryRunCounts          `json:"counts"`
+	Phase                    string                            `json:"phase"`
+	Cursor                   jira.Cursor                       `json:"cursor"`
+	PageSize                 int                               `json:"page_size"`
+	ApproxTotal              int64                             `json:"approx_total"`
+	Project                  jira.Project                      `json:"project"`
+	Fields                   []jira.Field                      `json:"fields"`
+	Special                  jira.SpecialFields                `json:"special"`
+	IssueTypes               []jira.IssueType                  `json:"issue_types"`
+	Statuses                 []jira.Status                     `json:"statuses"`
+	Priorities               []jira.Priority                   `json:"priorities"`
+	Resolutions              []jira.Resolution                 `json:"resolutions"`
+	Components               []jira.Component                  `json:"components"`
+	Versions                 []jira.Version                    `json:"versions"`
+	Sprints                  map[int64]jira.Sprint             `json:"sprints"`
+	PendingSprintIDs         []int64                           `json:"pending_sprint_ids"`
+	MissingSprintIDs         []int64                           `json:"missing_sprint_ids"`
+	SeenLinkIDs              map[string]bool                   `json:"seen_link_ids"`
+	SeenLinkPairs            map[string]bool                   `json:"seen_link_pairs"`
+	RelatesLinks             map[string]int64                  `json:"relates_links"`
+	LinksToKey               map[string]int64                  `json:"links_to_key"`
+	RelatesToKey             map[string]map[string]int64       `json:"relates_to_key"`
+	LabelsSeen               map[string]bool                   `json:"labels_seen"`
+	ResolutionOpts           map[string]bool                   `json:"resolution_opts"`
+	ComponentOpts            map[string]bool                   `json:"component_opts"`
+	FieldStats               map[string]*jiraScanField         `json:"field_stats"`
+	PointsStats              map[string]jiraPointsFieldFact    `json:"points_stats"`
+	StartDateStats           map[string]jiraStartDateFieldFact `json:"start_date_stats"`
+	People                   map[string]jiraScanPerson         `json:"people"`
+	KeyTypeIDs               map[string]string                 `json:"key_type_ids"`
+	IncludedKeys             map[string]bool                   `json:"included_keys"`
+	RestrictedKeys           map[string]bool                   `json:"restricted_keys"`
+	TooLargeKeys             map[string]bool                   `json:"too_large_keys"`
+	MissingKeys              map[string]bool                   `json:"missing_keys"`
+	EpicLinkTargets          map[string]bool                   `json:"epic_link_targets"`
+	SubtaskParents           map[string]string                 `json:"subtask_parents"`
+	EpicParents              map[string]string                 `json:"epic_parents"`
+	IssueSprintIDs           [][]int64                         `json:"issue_sprint_ids"`
+	UnknownNodes             map[string]int64                  `json:"unknown_nodes"`
+	ResDatesByStatus         map[string]int64                  `json:"res_dates_by_status"`
+	UnmatchedRestrictedFiles int64                             `json:"unmatched_restricted_files"`
+	TextTruncated            int64                             `json:"text_truncated"`
+	TextDepthExceeded        int64                             `json:"text_depth_exceeded"`
+	TitlesTooLong            int64                             `json:"titles_too_long"`
+	BadWorklogs              int64                             `json:"bad_worklogs"`
+	HasOrigEst               bool                              `json:"has_orig_est"`
+	RemainingEstCount        int64                             `json:"remaining_est_count"`
+	CompLeadOrDesc           int64                             `json:"comp_lead_or_desc"`
+	HasRankValue             bool                              `json:"has_rank_value"`
+	LimitIssuesHit           bool                              `json:"limit_issues_hit"`
+	LimitItemsHit            bool                              `json:"limit_items_hit"`
+	TokenRestarts            int                               `json:"token_restarts"`
+	Counts                   JiraDryRunCounts                  `json:"counts"`
 }
 
 func newJiraScanState() jiraScanState {
 	return jiraScanState{
-		Phase:           jiraPhaseMetadata,
-		PageSize:        jira.DefaultPageSize,
-		Sprints:         map[int64]jira.Sprint{},
-		SeenLinkIDs:     map[string]bool{},
-		SeenLinkPairs:   map[string]bool{},
-		RelatesLinks:    map[string]int64{},
-		LabelsSeen:      map[string]bool{},
-		ResolutionOpts:  map[string]bool{},
-		ComponentOpts:   map[string]bool{},
-		FieldStats:      map[string]*jiraScanField{},
-		People:          map[string]jiraScanPerson{},
-		KeyTypeIDs:      map[string]string{},
-		RestrictedKeys:  map[string]bool{},
-		EpicLinkTargets: map[string]bool{},
-		SubtaskParents:  map[string]string{},
-		EpicParents:     map[string]string{},
-		UnknownNodes:    map[string]int64{},
+		Phase:            jiraPhaseMetadata,
+		PageSize:         jira.DefaultPageSize,
+		Sprints:          map[int64]jira.Sprint{},
+		SeenLinkIDs:      map[string]bool{},
+		SeenLinkPairs:    map[string]bool{},
+		RelatesLinks:     map[string]int64{},
+		LinksToKey:       map[string]int64{},
+		RelatesToKey:     map[string]map[string]int64{},
+		LabelsSeen:       map[string]bool{},
+		ResolutionOpts:   map[string]bool{},
+		ComponentOpts:    map[string]bool{},
+		FieldStats:       map[string]*jiraScanField{},
+		PointsStats:      map[string]jiraPointsFieldFact{},
+		StartDateStats:   map[string]jiraStartDateFieldFact{},
+		People:           map[string]jiraScanPerson{},
+		KeyTypeIDs:       map[string]string{},
+		IncludedKeys:     map[string]bool{},
+		RestrictedKeys:   map[string]bool{},
+		TooLargeKeys:     map[string]bool{},
+		MissingKeys:      map[string]bool{},
+		EpicLinkTargets:  map[string]bool{},
+		SubtaskParents:   map[string]string{},
+		EpicParents:      map[string]string{},
+		UnknownNodes:     map[string]int64{},
+		ResDatesByStatus: map[string]int64{},
 	}
 }
 
@@ -1171,6 +1524,12 @@ func ensureScanMaps(st *jiraScanState) {
 	if st.RelatesLinks == nil {
 		st.RelatesLinks = map[string]int64{}
 	}
+	if st.LinksToKey == nil {
+		st.LinksToKey = map[string]int64{}
+	}
+	if st.RelatesToKey == nil {
+		st.RelatesToKey = map[string]map[string]int64{}
+	}
 	if st.LabelsSeen == nil {
 		st.LabelsSeen = map[string]bool{}
 	}
@@ -1183,14 +1542,29 @@ func ensureScanMaps(st *jiraScanState) {
 	if st.FieldStats == nil {
 		st.FieldStats = map[string]*jiraScanField{}
 	}
+	if st.PointsStats == nil {
+		st.PointsStats = map[string]jiraPointsFieldFact{}
+	}
+	if st.StartDateStats == nil {
+		st.StartDateStats = map[string]jiraStartDateFieldFact{}
+	}
 	if st.People == nil {
 		st.People = map[string]jiraScanPerson{}
 	}
 	if st.KeyTypeIDs == nil {
 		st.KeyTypeIDs = map[string]string{}
 	}
+	if st.IncludedKeys == nil {
+		st.IncludedKeys = map[string]bool{}
+	}
 	if st.RestrictedKeys == nil {
 		st.RestrictedKeys = map[string]bool{}
+	}
+	if st.TooLargeKeys == nil {
+		st.TooLargeKeys = map[string]bool{}
+	}
+	if st.MissingKeys == nil {
+		st.MissingKeys = map[string]bool{}
 	}
 	if st.EpicLinkTargets == nil {
 		st.EpicLinkTargets = map[string]bool{}
@@ -1203,6 +1577,9 @@ func ensureScanMaps(st *jiraScanState) {
 	}
 	if st.UnknownNodes == nil {
 		st.UnknownNodes = map[string]int64{}
+	}
+	if st.ResDatesByStatus == nil {
+		st.ResDatesByStatus = map[string]int64{}
 	}
 }
 
@@ -1228,7 +1605,7 @@ func (j *jiraImportSource) RunTurn(ctx context.Context, turn *ImportTurn) Import
 	stored := decodeJiraStored(turn.Import.Mapping)
 
 	if st.Phase == jiraPhaseMetadata {
-		res := j.runMetadataPhase(ctx, client, turn, &st, stored.Mapping)
+		res := j.runMetadataPhase(ctx, client, turn, &st)
 		if res.Outcome != ImportOutcomeContinue {
 			return res
 		}
@@ -1248,7 +1625,7 @@ func (j *jiraImportSource) RunTurn(ctx context.Context, turn *ImportTurn) Import
 	}
 
 	if st.Phase == jiraPhaseFinalize {
-		return j.runFinalizePhase(ctx, client, turn, &st, stored.Mapping)
+		return j.runFinalizePhase(ctx, client, turn, &st, stored)
 	}
 	return ImportTurnResult{Outcome: ImportOutcomeContinue}
 }
@@ -1274,7 +1651,7 @@ func jiraTurnError(err error) ImportTurnResult {
 	}
 }
 
-func (j *jiraImportSource) runMetadataPhase(ctx context.Context, client *jira.Client, turn *ImportTurn, st *jiraScanState, m JiraMapping) ImportTurnResult {
+func (j *jiraImportSource) runMetadataPhase(ctx context.Context, client *jira.Client, turn *ImportTurn, st *jiraScanState) ImportTurnResult {
 	key := turn.Import.SourceKey
 	proj, err := client.Project(ctx, key)
 	if err != nil {
@@ -1317,17 +1694,17 @@ func (j *jiraImportSource) runMetadataPhase(ctx context.Context, client *jira.Cl
 		return jiraTurnError(err)
 	}
 
+	// Never keep component lead email addresses in scan state.
+	for i := range components {
+		if components[i].Lead != nil {
+			components[i].Lead.EmailAddress = nil
+		}
+	}
 	st.Project = proj
 	st.Fields = fields
 	st.Special = jira.FindSpecialFields(fields)
 	jira.SortFieldCandidates(st.Special.PointsCandidates)
 	jira.SortFieldCandidates(st.Special.StartDateCandidates)
-	if m.PointsField != "" && slices.ContainsFunc(st.Special.PointsCandidates, func(c jira.FieldCandidate) bool { return c.ID == m.PointsField }) {
-		st.Special.PointsFieldID = m.PointsField
-	}
-	if m.StartDateField != "" && slices.ContainsFunc(st.Special.StartDateCandidates, func(c jira.FieldCandidate) bool { return c.ID == m.StartDateField }) {
-		st.Special.StartDateFieldID = m.StartDateField
-	}
 	st.IssueTypes = mergeIssueTypes(proj.IssueTypes, issueTypes)
 	seenStatus := map[string]bool{}
 	st.Statuses = nil
@@ -1405,11 +1782,6 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 		fieldByID[f.ID] = f
 	}
 	reqFields := j.searchFieldList(st)
-	statusCats := make(map[string]string, len(st.Statuses))
-	for _, s := range st.Statuses {
-		cat, _ := jira.MapStatusCategory(s)
-		statusCats[s.ID] = cat
-	}
 	seenType := make(map[string]bool, len(st.IssueTypes))
 	for _, it := range st.IssueTypes {
 		seenType[it.ID] = true
@@ -1437,11 +1809,14 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 		if err != nil {
 			kind := jira.KindOf(err)
 			if kind == jira.ErrTokenExpired && st.TokenRestarts < 2 {
-				// Cloud nextPageToken expired: restart from scratch so counts stay exact.
+				// Cloud nextPageToken expired: restart from scratch and drop prior notes so counts stay exact.
 				restarts := st.TokenRestarts + 1
 				*st = newJiraScanState()
 				st.TokenRestarts = restarts
 				txErr := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
+					if err := ts.ResetNotes(ctx); err != nil {
+						return err
+					}
 					ts.MarkProgress()
 					return ts.SetPlace(st)
 				})
@@ -1454,6 +1829,7 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 				stubKey := page.Issues[0].Key
 				st.Counts.TooLargeIssues++
 				st.Counts.Issues++
+				st.TooLargeKeys[strings.ToUpper(stubKey)] = true
 				if num, ok := jira.ParseIssueNumber(stubKey); ok && num > st.Counts.MaxIssueNumber {
 					st.Counts.MaxIssueNumber = num
 				}
@@ -1485,6 +1861,15 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 		}
 
 		var restrictedKeysThisPage []string
+		var tooLargeThisPage []struct {
+			key    string
+			detail string
+		}
+		var missingKeysThisPage []string
+		var unmatchedFilesThisPage []struct {
+			key   string
+			count int
+		}
 		var oversizedFilesThisPage []struct {
 			key  string
 			name string
@@ -1500,16 +1885,68 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 				break
 			}
 			st.Counts.Issues++
+			upperKey := strings.ToUpper(iss.Key)
 			if num, ok := jira.ParseIssueNumber(iss.Key); ok && num > st.Counts.MaxIssueNumber {
 				st.Counts.MaxIssueNumber = num
 			}
 			if jira.IsRestrictedIssue(iss.Fields) {
 				// Never read or record title, text, comments, worklogs, files, links, or people.
 				st.Counts.RestrictedIssues++
-				st.RestrictedKeys[strings.ToUpper(iss.Key)] = true
+				st.RestrictedKeys[upperKey] = true
 				restrictedKeysThisPage = append(restrictedKeysThisPage, iss.Key)
 				continue
 			}
+
+			// Fetch variable-size child lists before mutating scan state so a skipped
+			// issue (too large or deleted/moved) never leaves partial counts behind.
+			var commentPage jira.CommentPage
+			decodeField(iss.Fields, "comment", &commentPage)
+			comments, err := client.RemainingComments(ctx, iss.Key, commentPage)
+			if err != nil {
+				switch jira.KindOf(err) {
+				case jira.ErrTooLarge:
+					st.Counts.TooLargeIssues++
+					st.TooLargeKeys[upperKey] = true
+					tooLargeThisPage = append(tooLargeThisPage, struct {
+						key    string
+						detail string
+					}{key: iss.Key, detail: "Issue comment list exceeded size or item limit and was left out"})
+					continue
+				case jira.ErrNotFound:
+					st.MissingKeys[upperKey] = true
+					missingKeysThisPage = append(missingKeysThisPage, iss.Key)
+					continue
+				default:
+					return jiraTurnError(err)
+				}
+			}
+			var worklogPage jira.WorklogPage
+			decodeField(iss.Fields, "worklog", &worklogPage)
+			worklogs, err := client.RemainingWorklogs(ctx, iss.Key, worklogPage)
+			if err != nil {
+				switch jira.KindOf(err) {
+				case jira.ErrTooLarge:
+					st.Counts.TooLargeIssues++
+					st.TooLargeKeys[upperKey] = true
+					tooLargeThisPage = append(tooLargeThisPage, struct {
+						key    string
+						detail string
+					}{key: iss.Key, detail: "Issue work log list exceeded size or item limit and was left out"})
+					continue
+				case jira.ErrNotFound:
+					st.MissingKeys[upperKey] = true
+					missingKeysThisPage = append(missingKeysThisPage, iss.Key)
+					continue
+				default:
+					return jiraTurnError(err)
+				}
+			}
+			remoteLinks, err := client.RemoteLinks(ctx, iss.Key)
+			if err != nil && jira.KindOf(err) != jira.ErrNotFound {
+				return jiraTurnError(err)
+			}
+
+			st.IncludedKeys[upperKey] = true
 
 			var visFileRefs, resFileRefs []jira.TextFileRef
 			recordText := func(res jira.TextResult) {
@@ -1539,7 +1976,7 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 
 			var it jira.IssueType
 			if decodeField(iss.Fields, "issuetype", &it) && it.ID != "" {
-				st.KeyTypeIDs[strings.ToUpper(iss.Key)] = it.ID
+				st.KeyTypeIDs[upperKey] = it.ID
 				if !seenType[it.ID] {
 					seenType[it.ID] = true
 					st.IssueTypes = append(st.IssueTypes, it)
@@ -1547,16 +1984,10 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 			}
 
 			var status jira.Status
-			statusCat := jira.StatusCategoryTodo
 			if decodeField(iss.Fields, "status", &status) && status.ID != "" {
 				if !seenStatus[status.ID] {
 					seenStatus[status.ID] = true
 					st.Statuses = append(st.Statuses, status)
-				}
-				var ok bool
-				if statusCat, ok = statusCats[status.ID]; !ok {
-					statusCat, _ = jira.MapStatusCategory(status)
-					statusCats[status.ID] = statusCat
 				}
 			}
 
@@ -1570,14 +2001,18 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 			var resDate string
 			decodeField(iss.Fields, "resolution", &resObj)
 			decodeField(iss.Fields, "resolutiondate", &resDate)
-			if resName, _, dropped := jira.MapResolution(resObj.Name, resDate, statusCat); resName != "" || dropped {
+			if resName, _, hasResDate := jira.MapResolution(resObj.Name, resDate, jira.StatusCategoryTodo); resName != "" || hasResDate {
 				if resName != "" {
 					st.ResolutionOpts[resName] = true
 				}
-				if dropped {
-					st.DroppedResDates++
+				if hasResDate {
+					st.ResDatesByStatus[status.ID]++
 				}
 			}
+
+			var dueRaw string
+			decodeField(iss.Fields, "duedate", &dueRaw)
+			dueDate, hasDue := jira.ParseJiraDate(dueRaw)
 
 			var comps []jira.Component
 			if decodeField(iss.Fields, "components", &comps) {
@@ -1721,11 +2156,34 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 				if kuraType == "select" || kuraType == "multi_select" {
 					for _, o := range opts {
 						if !slices.Contains(fs.Options, o) {
+							if utf8.RuneCountInString(o) > jira.MaxOptionRunes {
+								fs.TruncatedOptions++
+							}
 							if len(fs.Options) < jira.MaxSelectOptions {
 								fs.Options = append(fs.Options, o)
 							} else {
 								fs.TooManyOptions = true
 							}
+						}
+					}
+				}
+				if jira.IsNumericField(f) {
+					var n json.Number
+					if json.Unmarshal(raw, &n) == nil {
+						if v, err := n.Float64(); err == nil && (math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1e6) {
+							pf := st.PointsStats[fid]
+							pf.OutOfRange++
+							st.PointsStats[fid] = pf
+						}
+					}
+				}
+				if hasDue && jira.IsDateField(f) {
+					var s string
+					if json.Unmarshal(raw, &s) == nil {
+						if sd, ok := jira.ParseJiraDate(s); ok && sd > dueDate {
+							sf := st.StartDateStats[fid]
+							sf.AfterDue++
+							st.StartDateStats[fid] = sf
 						}
 					}
 				}
@@ -1768,6 +2226,18 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 					st.Counts.Links++
 					if mapped.CrossProject {
 						st.Counts.CrossProjectLinks++
+					} else {
+						otherKey := mapped.TargetKey
+						if otherKey == upperKey {
+							otherKey = mapped.SourceKey
+						}
+						st.LinksToKey[otherKey]++
+						if mapped.Kind == jira.LinkKindRelates && mapped.OriginalName != "" {
+							if st.RelatesToKey[otherKey] == nil {
+								st.RelatesToKey[otherKey] = map[string]int64{}
+							}
+							st.RelatesToKey[otherKey][mapped.OriginalName]++
+						}
 					}
 					if mapped.Kind == jira.LinkKindRelates && mapped.OriginalName != "" {
 						st.RelatesLinks[mapped.OriginalName]++
@@ -1775,13 +2245,7 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 				}
 			}
 
-			// Comments (fetch remaining when embedded page is incomplete).
-			var commentPage jira.CommentPage
-			decodeField(iss.Fields, "comment", &commentPage)
-			comments, err := client.RemainingComments(ctx, iss.Key, commentPage)
-			if err != nil {
-				return jiraTurnError(err)
-			}
+			// Comments (already fetched before mutating scan state).
 			for _, cm := range comments {
 				if cm.Visibility != nil {
 					st.Counts.RestrictedComments++
@@ -1803,13 +2267,7 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 				}
 			}
 
-			// Work logs (fetch remaining when embedded page is incomplete).
-			var worklogPage jira.WorklogPage
-			decodeField(iss.Fields, "worklog", &worklogPage)
-			worklogs, err := client.RemainingWorklogs(ctx, iss.Key, worklogPage)
-			if err != nil {
-				return jiraTurnError(err)
-			}
+			// Work logs (already fetched before mutating scan state).
 			for _, wl := range worklogs {
 				if wl.Visibility != nil {
 					st.Counts.RestrictedWorklogs++
@@ -1832,11 +2290,7 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 				}
 			}
 
-			// Remote links (web links).
-			remoteLinks, err := client.RemoteLinks(ctx, iss.Key)
-			if err != nil && jira.KindOf(err) != jira.ErrNotFound {
-				return jiraTurnError(err)
-			}
+			// Remote links (already fetched before mutating scan state).
 			for _, rl := range remoteLinks {
 				if ok, _ := jira.MapRemoteLink(rl); ok {
 					st.Counts.RemoteLinks++
@@ -1846,16 +2300,21 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 				}
 			}
 
-			// Attachments (leave out any file used only by a restricted comment/worklog).
+			// Attachments (leave out any file used only by a restricted comment/worklog,
+			// and unreferenced files on issues with unmatched restricted media refs).
 			var atts []jira.Attachment
 			decodeField(iss.Fields, "attachment", &atts)
-			kept, dropped := jira.FindRestrictedOnlyAttachments(atts, visFileRefs, resFileRefs)
+			kept, dropped, unmatchedDropped := jira.FindRestrictedOnlyAttachments(atts, visFileRefs, resFileRefs)
 			st.Counts.RestrictedFiles += int64(len(dropped))
+			st.UnmatchedRestrictedFiles += int64(unmatchedDropped)
+			if unmatchedDropped > 0 {
+				unmatchedFilesThisPage = append(unmatchedFilesThisPage, struct {
+					key   string
+					count int
+				}{key: iss.Key, count: unmatchedDropped})
+			}
 			for _, att := range kept {
 				st.Counts.Files++
-				if att.Size > 0 {
-					st.Counts.FileBytes += att.Size
-				}
 				if turn.Service.Cfg.MaxUploadBytes > 0 && att.Size > turn.Service.Cfg.MaxUploadBytes {
 					st.Counts.OversizedFiles++
 					oversizedFilesThisPage = append(oversizedFilesThisPage, struct {
@@ -1863,6 +2322,10 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 						name string
 						size int64
 					}{key: iss.Key, name: att.Filename, size: att.Size})
+					continue
+				}
+				if att.Size > 0 {
+					st.Counts.FileBytes += att.Size
 				}
 			}
 
@@ -1884,6 +2347,22 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 		txErr := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
 			for _, rk := range restrictedKeysThisPage {
 				if _, err := ts.AddNote(ctx, "restricted_issue", rk, "Restricted issue left out", nil); err != nil {
+					return err
+				}
+			}
+			for _, tl := range tooLargeThisPage {
+				if _, err := ts.AddNote(ctx, "issue_too_large", tl.key, tl.detail, nil); err != nil {
+					return err
+				}
+			}
+			for _, mk := range missingKeysThisPage {
+				if _, err := ts.AddNote(ctx, "issue_missing", mk, "Issue was deleted or moved during the dry run and was left out", nil); err != nil {
+					return err
+				}
+			}
+			for _, uf := range unmatchedFilesThisPage {
+				detail := "Left out " + strconv.Itoa(uf.count) + " unreferenced file(s) because a restricted text referenced an unmatched attachment"
+				if _, err := ts.AddNote(ctx, "restricted_file_unmatched", uf.key, detail, map[string]any{"count": uf.count}); err != nil {
 					return err
 				}
 			}
@@ -1919,7 +2398,7 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 	return ImportTurnResult{Outcome: ImportOutcomeContinue}
 }
 
-func (j *jiraImportSource) runFinalizePhase(ctx context.Context, client *jira.Client, turn *ImportTurn, st *jiraScanState, chosen JiraMapping) ImportTurnResult {
+func (j *jiraImportSource) runFinalizePhase(ctx context.Context, client *jira.Client, turn *ImportTurn, st *jiraScanState, storedIn jiraStoredMapping) ImportTurnResult {
 	// Fetch any sprints that were only given as IDs.
 	for len(st.PendingSprintIDs) > 0 {
 		if ctx.Err() != nil {
@@ -1983,9 +2462,19 @@ func (j *jiraImportSource) runFinalizePhase(ctx context.Context, client *jira.Cl
 			return err
 		}
 
-		dryRun, nextMapping := buildJiraDryRun(j.kind, turn.Import.SourceKey, turn.Import.TargetKey, st, chosen, taken, existingLabelNames, members, turn.Actor.UserID, managed, turn.Service.Cfg.MaxUploadBytes, diskFree, fileNotes)
+		dryRun, nextMapping, facts := buildJiraDryRun(
+			j.kind, turn.Import.SourceKey, turn.Import.TargetKey, st,
+			storedIn.Mapping, storedIn.PointsFieldExplicit, storedIn.StartDateFieldExplicit,
+			taken, existingLabelNames, members, turn.Actor.UserID, managed, turn.Service.Cfg.MaxUploadBytes, diskFree, fileNotes,
+		)
 		targetKey = firstNonEmpty(nextMapping.TargetKey, dryRun.SuggestedKey)
-		stored = jiraStoredMapping{Mapping: nextMapping, DryRun: &dryRun}
+		stored = jiraStoredMapping{
+			Mapping:                nextMapping,
+			DryRun:                 &dryRun,
+			Facts:                  &facts,
+			PointsFieldExplicit:    storedIn.PointsFieldExplicit,
+			StartDateFieldExplicit: storedIn.StartDateFieldExplicit,
+		}
 
 		ts.SetTargetKey(targetKey)
 		if err := ts.SetMapping(stored); err != nil {
@@ -2009,6 +2498,7 @@ func buildJiraDryRun(
 	sourceKey, explicitTargetKey string,
 	st *jiraScanState,
 	chosen JiraMapping,
+	pointsExplicit, startDateExplicit bool,
 	taken map[string]bool,
 	existingLabels []string,
 	members []wsMemberRow,
@@ -2020,7 +2510,7 @@ func buildJiraDryRun(
 		ExternalID string `db:"external_id"`
 		DataRaw    string `db:"data"`
 	},
-) (JiraDryRun, JiraMapping) {
+) (JiraDryRun, JiraMapping, jiraDryRunFacts) {
 	mp := jira.MapProjectSummary(st.Project)
 	if mp.SourceKey == "" {
 		mp.SourceKey = sourceKey
@@ -2028,15 +2518,13 @@ func buildJiraDryRun(
 
 	next := JiraMapping{
 		TargetKey:      firstNonEmpty(chosen.TargetKey, explicitTargetKey),
-		Types:          maps.Clone(chosen.Types),
-		Statuses:       maps.Clone(chosen.Statuses),
-		Priorities:     maps.Clone(chosen.Priorities),
-		PointsField:    st.Special.PointsFieldID,
-		StartDateField: st.Special.StartDateFieldID,
-		People:         maps.Clone(chosen.People),
+		Types:          map[string]string{},
+		Statuses:       map[string]string{},
+		Priorities:     map[string]string{},
+		People:         map[string]JiraPersonChoice{},
 		IncludeHistory: chosen.IncludeHistory,
 	}
-	normalizeJiraMapping(&next)
+	var mappingInvalid []JiraDryRunRefusal
 
 	// Issue types (Cloud: hierarchyLevel >= 1; Server: types targeted by epic links).
 	epicTypeIDs := map[string]bool{}
@@ -2047,25 +2535,37 @@ func buildJiraDryRun(
 			}
 		}
 	}
-	mappedTypes := make([]jira.MappedIssueType, 0, len(st.IssueTypes))
-	levelByTypeID := map[string]string{}
+	validTypeIDs := make(map[string]bool, len(st.IssueTypes))
 	for _, it := range st.IssueTypes {
-		kuraName, trunc := jira.ClampRunes(it.Name, jira.MaxTypeNameRunes)
+		validTypeIDs[it.ID] = true
+	}
+	for _, id := range slices.Sorted(maps.Keys(chosen.Types)) {
+		if !validTypeIDs[id] {
+			mappingInvalid = append(mappingInvalid, JiraDryRunRefusal{
+				Code:   "mapping_invalid",
+				Target: "types." + id,
+				Detail: "Unknown Jira issue type " + QuoteName(id) + ". Use one of the type IDs returned by the dry run",
+			})
+			continue
+		}
+		if jira.ValidTypeLevel(chosen.Types[id]) {
+			next.Types[id] = chosen.Types[id]
+		}
+	}
+	mappedTypes := make([]jira.MappedIssueType, 0, len(st.IssueTypes))
+	for _, it := range st.IssueTypes {
 		level := jira.MapIssueTypeLevel(kind, it, epicTypeIDs)
-		if override, ok := next.Types[it.ID]; ok && jira.ValidTypeLevel(override) {
+		if override, ok := next.Types[it.ID]; ok {
 			level = override
 		} else {
 			next.Types[it.ID] = level
 		}
-		levelByTypeID[it.ID] = level
 		mappedTypes = append(mappedTypes, jira.MappedIssueType{
 			ID:             it.ID,
 			Name:           it.Name,
-			KuraName:       kuraName,
 			Subtask:        it.Subtask,
 			HierarchyLevel: it.HierarchyLevel,
 			Level:          level,
-			Truncated:      trunc,
 		})
 	}
 	slices.SortFunc(mappedTypes, func(a, b jira.MappedIssueType) int {
@@ -2074,41 +2574,93 @@ func buildJiraDryRun(
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
+	mappedTypes = jira.UniqueTypeNames(mappedTypes)
 
-	// Count subtasks whose parent is restricted/left out and epic-above-epic links.
+	// Left-out issue keys (restricted, too large, deleted/moved).
+	leftOutKeys := make(map[string]bool, len(st.RestrictedKeys)+len(st.TooLargeKeys)+len(st.MissingKeys))
+	for k := range st.RestrictedKeys {
+		leftOutKeys[k] = true
+	}
+	for k := range st.TooLargeKeys {
+		leftOutKeys[k] = true
+	}
+	for k := range st.MissingKeys {
+		leftOutKeys[k] = true
+	}
+
+	// Exclude same-project links to left-out issues.
 	counts := st.Counts
-	for childKey, parentKey := range st.SubtaskParents {
-		if st.RestrictedKeys[parentKey] || st.KeyTypeIDs[parentKey] == "" {
-			counts.SubtasksPromoted++
-			_ = childKey
+	relatesLinks := maps.Clone(st.RelatesLinks)
+	if relatesLinks == nil {
+		relatesLinks = map[string]int64{}
+	}
+	var droppedLinks int64
+	for k := range leftOutKeys {
+		droppedLinks += st.LinksToKey[k]
+		for origName, n := range st.RelatesToKey[k] {
+			relatesLinks[origName] -= n
+			if relatesLinks[origName] <= 0 {
+				delete(relatesLinks, origName)
+			}
 		}
 	}
+	counts.Links = max(0, counts.Links-droppedLinks)
+
+	// Check parents and epics for all issues against left-out or external keys.
+	isLeftOutParent := func(pk string) bool {
+		return leftOutKeys[pk] || !st.IncludedKeys[pk]
+	}
+	for _, parentKey := range st.SubtaskParents {
+		if isLeftOutParent(parentKey) {
+			counts.SubtasksPromoted++
+		}
+	}
+	var droppedParents int64
+	epicParentPairs := map[string]int64{}
 	for childKey, parentKey := range st.EpicParents {
-		childLvl := levelByTypeID[st.KeyTypeIDs[childKey]]
-		parentLvl := levelByTypeID[st.KeyTypeIDs[parentKey]]
-		if childLvl == jira.TypeLevelEpic && parentLvl == jira.TypeLevelEpic {
-			counts.EpicAsRelates++
+		if isLeftOutParent(parentKey) {
+			droppedParents++
+			continue
+		}
+		childTID := st.KeyTypeIDs[childKey]
+		parentTID := st.KeyTypeIDs[parentKey]
+		if childTID != "" && parentTID != "" {
+			epicParentPairs[childTID+"\x00"+parentTID]++
 		}
 	}
 
 	// Statuses.
+	validStatusIDs := make(map[string]bool, len(st.Statuses))
+	for _, s := range st.Statuses {
+		validStatusIDs[s.ID] = true
+	}
+	for _, id := range slices.Sorted(maps.Keys(chosen.Statuses)) {
+		if !validStatusIDs[id] {
+			mappingInvalid = append(mappingInvalid, JiraDryRunRefusal{
+				Code:   "mapping_invalid",
+				Target: "statuses." + id,
+				Detail: "Unknown Jira status " + QuoteName(id) + ". Use one of the status IDs returned by the dry run",
+			})
+			continue
+		}
+		if jira.ValidStatusCategory(chosen.Statuses[id]) {
+			next.Statuses[id] = chosen.Statuses[id]
+		}
+	}
 	var baseStatuses []jira.MappedStatus
 	for _, s := range st.Statuses {
-		kuraName, trunc := jira.ClampRunes(s.Name, jira.MaxStatusNameRunes)
 		cat, known := jira.MapStatusCategory(s)
-		if override, ok := next.Statuses[s.ID]; ok && jira.ValidStatusCategory(override) {
+		if override, ok := next.Statuses[s.ID]; ok {
 			cat = override
 		} else {
 			next.Statuses[s.ID] = cat
 		}
 		baseStatuses = append(baseStatuses, jira.MappedStatus{
-			ID:            s.ID,
-			Name:          s.Name,
-			KuraName:      kuraName,
-			JiraCategory:  s.StatusCategory.Key,
-			Category:      cat,
-			UnknownCat:    !known,
-			NameTruncated: trunc,
+			ID:           s.ID,
+			Name:         s.Name,
+			JiraCategory: s.StatusCategory.Key,
+			Category:     cat,
+			UnknownCat:   !known,
 		})
 	}
 	slices.SortFunc(baseStatuses, func(a, b jira.MappedStatus) int {
@@ -2117,13 +2669,30 @@ func buildJiraDryRun(
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
-	mappedStatuses, addedStatuses := jira.EnsureOpenAndDoneStatuses(baseStatuses)
+	baseStatuses = jira.UniqueStatusNames(baseStatuses)
 
 	// Priorities.
+	validPriNames := make(map[string]bool, len(st.Priorities))
+	for _, p := range st.Priorities {
+		validPriNames[p.Name] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(chosen.Priorities)) {
+		if !validPriNames[name] {
+			mappingInvalid = append(mappingInvalid, JiraDryRunRefusal{
+				Code:   "mapping_invalid",
+				Target: "priorities." + name,
+				Detail: "Unknown Jira priority " + QuoteName(name) + ". Use one of the priority names returned by the dry run",
+			})
+			continue
+		}
+		if jira.ValidPriority(chosen.Priorities[name]) {
+			next.Priorities[name] = chosen.Priorities[name]
+		}
+	}
 	mappedPriorities := make([]jira.MappedPriority, 0, len(st.Priorities))
 	for _, p := range st.Priorities {
 		kuraPri, known := jira.MapPriority(p.Name)
-		if override, ok := next.Priorities[p.Name]; ok && jira.ValidPriority(override) {
+		if override, ok := next.Priorities[p.Name]; ok {
 			kuraPri = override
 		} else {
 			next.Priorities[p.Name] = kuraPri
@@ -2135,28 +2704,103 @@ func buildJiraDryRun(
 			Known:    known,
 		})
 	}
-	priorityMerges := jira.FindPriorityMerges(mappedPriorities)
 
-	// Labels (reused vs new in workspace).
+	// Points and start date fields (validate explicit choices; keep explicit empty choices).
+	if pointsExplicit {
+		fid := strings.TrimSpace(chosen.PointsField)
+		if fid != "" {
+			var validIDs []string
+			found := false
+			for _, c := range st.Special.PointsCandidates {
+				validIDs = append(validIDs, c.ID)
+				if c.ID == fid {
+					found = true
+				}
+			}
+			if found {
+				next.PointsField = fid
+			} else {
+				avail := "none"
+				if len(validIDs) > 0 {
+					avail = strings.Join(validIDs, ", ")
+				}
+				mappingInvalid = append(mappingInvalid, JiraDryRunRefusal{
+					Code:   "mapping_invalid",
+					Target: "points_field",
+					Detail: "Field " + QuoteName(fid) + " cannot be used for story points. Choose a numeric field ID (" + avail + ") or leave points_field empty",
+				})
+			}
+		}
+	} else {
+		next.PointsField = st.Special.PointsFieldID
+	}
+	if startDateExplicit {
+		fid := strings.TrimSpace(chosen.StartDateField)
+		if fid != "" {
+			var validIDs []string
+			found := false
+			for _, c := range st.Special.StartDateCandidates {
+				validIDs = append(validIDs, c.ID)
+				if c.ID == fid {
+					found = true
+				}
+			}
+			if found {
+				next.StartDateField = fid
+			} else {
+				avail := "none"
+				if len(validIDs) > 0 {
+					avail = strings.Join(validIDs, ", ")
+				}
+				mappingInvalid = append(mappingInvalid, JiraDryRunRefusal{
+					Code:   "mapping_invalid",
+					Target: "start_date_field",
+					Detail: "Field " + QuoteName(fid) + " cannot be used for the start date. Choose a date field ID (" + avail + ") or leave start_date_field empty",
+				})
+			}
+		}
+	} else {
+		next.StartDateField = st.Special.StartDateFieldID
+	}
+
+	// Labels (case-insensitive dedup matching Kura's import rule, plus 80-rune check).
 	existingLabelSet := make(map[string]bool, len(existingLabels))
 	for _, l := range existingLabels {
 		existingLabelSet[strings.ToLower(strings.TrimSpace(l))] = true
 	}
-	labelNames := slices.Sorted(maps.Keys(st.LabelsSeen))
-	mappedLabels := make([]JiraDryRunLabel, 0, len(labelNames))
-	for _, name := range labelNames {
+	seenLabelLower := map[string]bool{}
+	var labelCaseMerges int64
+	var mappedLabels []JiraDryRunLabel
+	for _, rawName := range slices.Sorted(maps.Keys(st.LabelsSeen)) {
+		name := strings.TrimSpace(rawName)
+		if name == "" {
+			continue
+		}
+		lower := strings.ToLower(name)
+		if seenLabelLower[lower] {
+			labelCaseMerges++
+			continue
+		}
+		seenLabelLower[lower] = true
 		mappedLabels = append(mappedLabels, JiraDryRunLabel{
 			Name:   name,
-			Reused: existingLabelSet[strings.ToLower(strings.TrimSpace(name))],
+			Reused: existingLabelSet[lower],
 		})
 	}
 	counts.Labels = int64(len(mappedLabels))
 
-	// Releases (versions).
+	// Releases (versions), sorted and deduplicated within 80 runes.
 	releases := make([]jira.MappedRelease, 0, len(st.Versions))
 	for _, v := range st.Versions {
 		releases = append(releases, jira.MapVersion(v))
 	}
+	slices.SortFunc(releases, func(a, b jira.MappedRelease) int {
+		if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	releases = jira.UniqueReleaseNames(releases)
 	counts.Versions = int64(len(releases))
 
 	// Sprints.
@@ -2177,63 +2821,72 @@ func buildJiraDryRun(
 		counts.EarlierSprints += int64(len(earlier))
 	}
 
-	// Custom fields (only those with at least one value, excluding chosen points & start date).
-	var mappedFields []jira.MappedCustomField
+	// Collect stats for all used custom fields (excluding sprint, epic link, rank)
+	// so changing points_field or start_date_field recomputes cleanly later.
+	var allFieldFacts []jiraDryRunFieldFact
 	for _, f := range st.Fields {
 		if !f.Custom {
 			continue
 		}
-		if f.ID == st.Special.SprintFieldID || f.ID == st.Special.EpicLinkFieldID || f.ID == st.Special.RankFieldID ||
-			f.ID == next.PointsField || f.ID == next.StartDateField {
+		if f.ID == st.Special.SprintFieldID || f.ID == st.Special.EpicLinkFieldID || f.ID == st.Special.RankFieldID {
 			continue
 		}
 		fs := st.FieldStats[f.ID]
 		if fs == nil || fs.IssueCount == 0 {
 			continue
 		}
-		kuraType, mode, supported := jira.MapCustomFieldKind(f)
-		mf := jira.MappedCustomField{
-			ID:             f.ID,
-			Name:           f.Name,
-			SchemaType:     f.Schema.Type,
-			SchemaCustom:   f.Schema.Custom,
-			KuraType:       kuraType,
-			Mode:           mode,
-			IssueCount:     fs.IssueCount,
-			OverflowCount:  fs.OverflowCount,
-			OptionCount:    len(fs.Options),
-			TooManyOptions: fs.TooManyOptions,
-		}
-		mappedFields = append(mappedFields, mf)
-		if supported {
-			counts.CustomFields++
-		} else {
-			counts.UnsupportedFields++
-		}
-		counts.FieldOverflows += fs.OverflowCount
+		kuraType, mode, _ := jira.MapCustomFieldKind(f)
+		allFieldFacts = append(allFieldFacts, jiraDryRunFieldFact{
+			ID:               f.ID,
+			Name:             f.Name,
+			SchemaType:       f.Schema.Type,
+			SchemaCustom:     f.Schema.Custom,
+			KuraType:         kuraType,
+			Mode:             mode,
+			IssueCount:       fs.IssueCount,
+			OverflowCount:    fs.OverflowCount,
+			OptionCount:      len(fs.Options),
+			TooManyOptions:   fs.TooManyOptions,
+			TruncatedOptions: fs.TruncatedOptions,
+		})
 	}
-	mappedFields = jira.UniqueFieldNames(mappedFields,
-		jira.ReservedResFld, jira.ReservedCompFld, jira.ReservedOrigEstFld, jira.ReservedAssigneeFld)
-	slices.SortFunc(mappedFields, func(a, b jira.MappedCustomField) int {
-		if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
-			return c
+
+	compTruncOpts := 0
+	for name := range st.ComponentOpts {
+		if utf8.RuneCountInString(name) > jira.MaxOptionRunes {
+			compTruncOpts++
 		}
-		return cmp.Compare(a.ID, b.ID)
-	})
+	}
+	resTruncOpts := 0
+	for name := range st.ResolutionOpts {
+		if utf8.RuneCountInString(name) > jira.MaxOptionRunes {
+			resTruncOpts++
+		}
+	}
 
 	counts.Components = int64(len(st.ComponentOpts))
 	hasRes := len(st.ResolutionOpts) > 0
 	hasComps := len(st.ComponentOpts) > 0
 
 	// People matching (verified email + active workspace member + browser manager or caller's own account).
+	for _, jk := range slices.Sorted(maps.Keys(chosen.People)) {
+		if _, ok := st.People[jk]; !ok {
+			mappingInvalid = append(mappingInvalid, JiraDryRunRefusal{
+				Code:   "mapping_invalid",
+				Target: "people." + jk,
+				Detail: "Unknown Jira user " + QuoteName(jk) + ". Use one of the jira_key values returned by the dry run",
+			})
+			continue
+		}
+		next.People[jk] = chosen.People[jk]
+	}
 	memberByEmail := map[string]wsMemberRow{}
-	memberByID := make(map[string]wsMemberRow, len(members))
 	for _, m := range members {
-		memberByID[m.ID] = m
 		if m.Email != nil && *m.Email != "" {
 			memberByEmail[strings.ToLower(strings.TrimSpace(*m.Email))] = m
 		}
 	}
+	proposedReasons := make(map[string]string, len(st.People))
 	people := make([]JiraDryRunPerson, 0, len(st.People))
 	for _, p := range st.People {
 		dp := JiraDryRunPerson{
@@ -2245,51 +2898,42 @@ func buildJiraDryRun(
 			CommentCount: p.CommentCount,
 			WorklogCount: p.WorklogCount,
 		}
+		origReason := "email_missing"
 		switch p.EmailState {
 		case jira.EmailStateMissing:
-			dp.MatchReason = "email_missing"
+			origReason = "email_missing"
 		case jira.EmailStateMasked:
-			dp.MatchReason = "email_masked"
+			origReason = "email_masked"
 		case jira.EmailStatePresent:
 			if m, ok := memberByEmail[p.Email]; !ok {
-				dp.MatchReason = "not_member"
+				origReason = "not_member"
 			} else if m.DisabledAt != nil {
-				dp.MatchReason = "disabled"
+				origReason = "disabled"
 			} else if m.Kind != "human" {
-				dp.MatchReason = "not_member"
+				origReason = "not_member"
 			} else if m.VerifiedAt == nil {
-				dp.MatchReason = "email_unverified"
+				origReason = "email_unverified"
 			} else if !managed && m.ID != callerID {
-				dp.MatchReason = "requires_browser_manager"
+				origReason = "requires_browser_manager"
 			} else {
 				dp.ProposedUserID = m.ID
 				dp.ProposedUserName = m.Name
 				dp.UserID = m.ID
 				if m.ID == callerID && !managed {
-					dp.MatchReason = "own_account"
+					origReason = "own_account"
 				} else {
-					dp.MatchReason = "email_match"
+					origReason = "email_match"
 				}
 			}
-		default:
-			dp.MatchReason = "email_missing"
 		}
+		proposedReasons[p.JiraKey] = origReason
 		if manual, ok := next.People[p.JiraKey]; ok {
 			dp.UserID = manual.UserID
 			dp.AddToProject = manual.AddToProject
-			if manual.UserID != dp.ProposedUserID {
-				if manual.UserID == "" {
-					dp.MatchReason = "unmatched"
-				} else {
-					dp.MatchReason = "manual"
-					if mm, exists := memberByID[manual.UserID]; exists {
-						dp.ProposedUserName = mm.Name
-					}
-				}
-			}
 		} else {
 			next.People[p.JiraKey] = JiraPersonChoice{UserID: dp.UserID, AddToProject: false}
 		}
+		dp.MatchReason = deriveMatchReason(dp.UserID, dp.ProposedUserID, origReason)
 		people = append(people, dp)
 	}
 	slices.SortFunc(people, func(a, b JiraDryRunPerson) int {
@@ -2299,7 +2943,7 @@ func buildJiraDryRun(
 		return cmp.Compare(a.JiraKey, b.JiraKey)
 	})
 
-	// Left-out, warnings, and refusals.
+	// Static left-out items (mapping-dependent items are appended by recomputeJiraDryRun).
 	var leftOut []JiraDryRunItem
 	addLeft := func(kind string, count int64, detail string) {
 		if count > 0 {
@@ -2318,23 +2962,17 @@ func buildJiraDryRun(
 	addLeft("restricted_comments", counts.RestrictedComments, "Comments with visibility restrictions are left out")
 	addLeft("restricted_worklogs", counts.RestrictedWorklogs, "Work logs with visibility restrictions are left out")
 	addLeft("restricted_files", counts.RestrictedFiles, "Files referenced only by restricted comments or work logs are left out")
+	addLeft("unmatched_restricted_files", st.UnmatchedRestrictedFiles, "Unreferenced files on issues with an unmatched restricted media reference were left out for safety")
+	addLeft("missing_issues", int64(len(st.MissingKeys)), "Issues deleted or moved during the dry run were left out")
+	addLeft("links_to_left_out_issues", droppedLinks, "Links to restricted, too-large, or deleted issues are left out")
+	addLeft("parent_left_out", droppedParents, "Parent or epic links to restricted, too-large, deleted, or external issues are left out")
 	addLeft("component_leads_descriptions", st.CompLeadOrDesc, "Component leads and descriptions are reported only")
 	addLeft("remaining_estimate", st.RemainingEstCount, "Remaining time estimates are not imported")
 	addLeft("earlier_sprints", counts.EarlierSprints, "Earlier sprints on multi-sprint issues are reported only")
-	addLeft("resolution_date_not_done", st.DroppedResDates, "Finish dates on issues not in a done status are left out")
 	addLeft("remote_links_dropped", counts.DroppedRemoteLinks, "Web links that are not http/https or exceed 2,000 bytes are left out")
 	addLeft("watchers", counts.Watchers, "Watchers are counted only and not subscribed")
 	addLeft("votes", counts.Votes, "Votes are counted only")
 	addLeft("missing_sprints", int64(len(st.MissingSprintIDs)), "Sprints returned 404 from Jira Agile API")
-	for _, mf := range mappedFields {
-		if mf.Mode == jira.FieldModeUnsupported {
-			leftOut = append(leftOut, JiraDryRunItem{
-				Kind:   "unsupported_custom_field",
-				Count:  mf.IssueCount,
-				Detail: "Custom field " + mf.Name + " (" + firstNonEmpty(mf.SchemaCustom, mf.SchemaType) + ") is not imported",
-			})
-		}
-	}
 	for _, node := range slices.Sorted(maps.Keys(st.UnknownNodes)) {
 		leftOut = append(leftOut, JiraDryRunItem{
 			Kind:   "unknown_text_node",
@@ -2366,20 +3004,6 @@ func buildJiraDryRun(
 			Kind:   "subtasks_promoted",
 			Count:  counts.SubtasksPromoted,
 			Detail: "Subtasks whose parent was left out become the first standard type without a parent",
-		})
-	}
-	if counts.EpicAsRelates > 0 {
-		warnings = append(warnings, JiraDryRunItem{
-			Kind:   "epic_above_epic",
-			Count:  counts.EpicAsRelates,
-			Detail: "Epic-to-epic parent links become relates links",
-		})
-	}
-	if counts.FieldOverflows > 0 {
-		warnings = append(warnings, JiraDryRunItem{
-			Kind:   "field_text_overflow",
-			Count:  counts.FieldOverflows,
-			Detail: "Custom field texts over 5,000 bytes move to a section at the end of the description",
 		})
 	}
 	if st.TextTruncated > 0 {
@@ -2424,24 +3048,16 @@ func buildJiraDryRun(
 			Detail: "Internal Jira service comments will start with \"Internal comment in Jira\"",
 		})
 	}
-
-	var refused []JiraDryRunRefusal
-	checkKey := firstNonEmpty(next.TargetKey, mp.SourceKey)
-	proposed, keyValid, keyIssue := jira.ProposeKey(checkKey, mp.Name, func(k string) bool { return taken[k] })
-	if !keyValid {
-		detail := "Another project uses or used this key"
-		code := "key_taken"
-		if keyIssue == jira.KeyIssueInvalid {
-			code = "key_invalid"
-			detail = "The key must be 2 to 10 letters and digits and start with a letter"
-		}
-		refused = append(refused, JiraDryRunRefusal{
-			Code:         code,
-			Target:       checkKey,
-			Detail:       detail,
-			SuggestedKey: proposed,
+	if labelCaseMerges > 0 {
+		warnings = append(warnings, JiraDryRunItem{
+			Kind:   "label_case_merged",
+			Count:  labelCaseMerges,
+			Detail: "Labels differing only in letter case merge into one label in Kura",
 		})
 	}
+
+	var refused []JiraDryRunRefusal
+	refused = append(refused, mappingInvalid...)
 	if st.LimitIssuesHit {
 		refused = append(refused, JiraDryRunRefusal{
 			Code:       "issues_limit",
@@ -2465,7 +3081,7 @@ func buildJiraDryRun(
 		refused = append(refused, JiraDryRunRefusal{
 			Code:       "issue_too_large",
 			Target:     mp.SourceKey,
-			Detail:     strconv.FormatInt(counts.TooLargeIssues, 10) + " issue(s) exceeded the 32 MiB JSON limit and would be skipped",
+			Detail:     strconv.FormatInt(counts.TooLargeIssues, 10) + " issue(s) exceeded the size or item limit and would be skipped",
 			LimitBytes: jira.MaxJSONBytes,
 		})
 	}
@@ -2488,56 +3104,45 @@ func buildJiraDryRun(
 		refused = append(refused, JiraDryRunRefusal{
 			Code:       "no_space",
 			Target:     mp.SourceKey,
-			Detail:     "Free disk space is smaller than the total size of attachments",
+			Detail:     "Free disk space is smaller than the total size of attachments to copy",
 			SizeBytes:  counts.FileBytes,
 			LimitBytes: int64(*diskFree),
 		})
 	}
-	for _, mf := range mappedFields {
-		if mf.TooManyOptions {
+	for _, lbl := range mappedLabels {
+		if n := utf8.RuneCountInString(lbl.Name); n > jira.MaxLabelNameRunes {
 			refused = append(refused, JiraDryRunRefusal{
-				Code:       "field_too_many_options",
-				Target:     mf.Name,
-				Detail:     "Field has more than 500 select options; extra options will be left out",
-				LimitBytes: jira.MaxSelectOptions,
+				Code:       "label_too_long",
+				Target:     lbl.Name,
+				Detail:     "Label exceeds 80 characters and would be refused by Kura",
+				SizeBytes:  int64(n),
+				LimitBytes: jira.MaxLabelNameRunes,
 			})
 		}
 	}
-	if len(st.ComponentOpts) > jira.MaxSelectOptions {
-		refused = append(refused, JiraDryRunRefusal{
-			Code:       "field_too_many_options",
-			Target:     jira.ReservedCompFld,
-			Detail:     "Components has more than 500 values; extra options will be left out",
-			SizeBytes:  int64(len(st.ComponentOpts)),
-			LimitBytes: jira.MaxSelectOptions,
-		})
-	}
-	if len(st.ResolutionOpts) > jira.MaxSelectOptions {
-		refused = append(refused, JiraDryRunRefusal{
-			Code:       "field_too_many_options",
-			Target:     jira.ReservedResFld,
-			Detail:     "Resolution has more than 500 values; extra options will be left out",
-			SizeBytes:  int64(len(st.ResolutionOpts)),
-			LimitBytes: jira.MaxSelectOptions,
-		})
-	}
 
-	hardBlocked := !keyValid || st.LimitIssuesHit || st.LimitItemsHit || (diskFree != nil && counts.FileBytes > 0 && uint64(counts.FileBytes) > *diskFree)
+	facts := jiraDryRunFacts{
+		AllFields:        allFieldFacts,
+		EpicParentPairs:  epicParentPairs,
+		ResDatesByStatus: maps.Clone(st.ResDatesByStatus),
+		PointsStats:      maps.Clone(st.PointsStats),
+		StartDateStats:   maps.Clone(st.StartDateStats),
+		CompTooManyOpts:  len(st.ComponentOpts) > jira.MaxSelectOptions,
+		CompOptCount:     len(st.ComponentOpts),
+		CompTruncOpts:    compTruncOpts,
+		ResTooManyOpts:   len(st.ResolutionOpts) > jira.MaxSelectOptions,
+		ResOptCount:      len(st.ResolutionOpts),
+		ResTruncOpts:     resTruncOpts,
+		ProposedReasons:  proposedReasons,
+	}
 
 	dr := JiraDryRun{
-		ReadyToStart:   !hardBlocked,
 		Project:        mp,
-		KeyValid:       keyValid,
-		KeyIssue:       keyIssue,
-		SuggestedKey:   proposed,
 		Counts:         counts,
 		Types:          mappedTypes,
-		Statuses:       mappedStatuses,
-		AddedStatuses:  addedStatuses,
+		Statuses:       baseStatuses,
 		Priorities:     mappedPriorities,
-		PriorityMerges: priorityMerges,
 		SpecialFields:  st.Special,
-		CustomFields:   mappedFields,
 		HasResolution:  hasRes,
 		HasComponents:  hasComps,
 		HasOrigEst:     st.HasOrigEst,
@@ -2546,15 +3151,15 @@ func buildJiraDryRun(
 		Releases:       releases,
 		Sprints:        mappedSprints,
 		People:         people,
-		RelatesLinks:   st.RelatesLinks,
+		RelatesLinks:   relatesLinks,
 		MaxUploadBytes: maxUploadBytes,
 		DiskFreeBytes:  diskFree,
 		LeftOut:        leftOut,
 		Warnings:       warnings,
 		Refused:        refused,
 	}
-	normalizeJiraDryRun(&dr)
-	return dr, next
+	recomputeJiraDryRun(&dr, next, &facts, mp.SourceKey, taken)
+	return dr, next, facts
 }
 
 func decodeField(fields map[string]json.RawMessage, name string, dst any) bool {
