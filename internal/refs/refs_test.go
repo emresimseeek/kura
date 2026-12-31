@@ -52,3 +52,11 @@ func TestOutsideCode(t *testing.T) {
 		t.Errorf("an unchanged text became %q", got)
 	}
 }
+
+// The sign that stands for a code span cannot be written by hand: it would repeat the code.
+func TestOutsideCodeKeepsASignInTheTextApart(t *testing.T) {
+	got := OutsideCode("`code` \x000\x00", func(text string) string { return text })
+	if want := "`code` \uFFFD0\uFFFD"; got != want {
+		t.Errorf("OutsideCode = %q, want %q", got, want)
+	}
+}

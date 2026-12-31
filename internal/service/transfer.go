@@ -3423,13 +3423,18 @@ func publicProject(ctx context.Context, q *store.Q, id string) (PublicProject, e
 	return p, orNotFound(err)
 }
 
-func (s *Service) PublicProject(ctx context.Context, id string) (PublicProject, error) {
+func (s *Service) PublicProject(ctx context.Context, ip, id string) (PublicProject, error) {
+	if err := s.takePublicReadLimit(ip); err != nil {
+		return PublicProject{}, err
+	}
 	q := s.DB.Q()
 	p, err := publicProject(ctx, q, id)
 	if err != nil {
 		return p, err
 	}
-	p.Description = s.publicText(p.Description)
+	if p.Description, err = s.publicText(ctx, p.Description); err != nil {
+		return PublicProject{}, err
+	}
 	p.Statuses, p.Types, p.Labels = []Status{}, []IssueType{}, []PublicLabel{}
 	for _, l := range []struct {
 		dest  any
@@ -3455,21 +3460,36 @@ func publicIssues(ctx context.Context, q *store.Q, rest string, args ...any) ([]
 	if err != nil || len(issues) == 0 {
 		return []PublicIssue{}, err
 	}
-	// Archived children and parents are not public, so they are not counted.
-	var shown []struct {
-		ID       string  `db:"id"`
-		ParentID *string `db:"parent_id"`
-		Done     *int64  `db:"resolved_at"`
+	// Archived children and parents are not public, so they are not counted. Only what concerns
+	// these issues is read, however large the project is.
+	ids, parents := make([]string, len(issues)), []string{}
+	for i, is := range issues {
+		ids[i] = is.ID
+		if is.ParentID != nil {
+			parents = append(parents, *is.ParentID)
+		}
 	}
-	if err := q.Select(ctx, &shown, `SELECT i.id, i.parent_id, i.resolved_at FROM issues i `+publicWhere, issues[0].ProjectID); err != nil {
+	var children []struct {
+		ParentID string `db:"parent_id"`
+		Total    int    `db:"total"`
+		Done     int    `db:"done"`
+	}
+	if err := q.SelectIn(ctx, &children, `SELECT i.parent_id, COUNT(*) AS total, COUNT(i.resolved_at) AS done FROM issues i `+publicWhere+`
+		AND i.parent_id IN (?) GROUP BY i.parent_id`, issues[0].ProjectID, ids); err != nil {
 		return nil, err
 	}
-	public, total, done := map[string]bool{}, map[string]int{}, map[string]int{}
-	for _, c := range shown {
-		public[c.ID] = true
-		total[deref(c.ParentID)]++
-		if c.Done != nil {
-			done[deref(c.ParentID)]++
+	total, done := map[string]int{}, map[string]int{}
+	for _, c := range children {
+		total[c.ParentID], done[c.ParentID] = c.Total, c.Done
+	}
+	public := map[string]bool{}
+	if len(parents) > 0 {
+		var shown []string
+		if err := q.SelectIn(ctx, &shown, `SELECT i.id FROM issues i `+publicWhere+` AND i.id IN (?)`, issues[0].ProjectID, compactStrings(parents)); err != nil {
+			return nil, err
+		}
+		for _, id := range shown {
+			public[id] = true
 		}
 	}
 	out := make([]PublicIssue, len(issues))
@@ -3483,8 +3503,11 @@ func publicIssues(ctx context.Context, q *store.Q, rest string, args ...any) ([]
 	return out, nil
 }
 
-func (s *Service) PublicIssues(ctx context.Context, projectID string, limit, offset int) (PublicIssueList, error) {
+func (s *Service) PublicIssues(ctx context.Context, ip, projectID string, limit, offset int) (PublicIssueList, error) {
 	out := PublicIssueList{Items: []PublicIssue{}}
+	if err := s.takePublicReadLimit(ip); err != nil {
+		return out, err
+	}
 	q := s.DB.Q()
 	if _, err := publicProject(ctx, q, projectID); err != nil {
 		return out, err
@@ -3501,7 +3524,10 @@ func (s *Service) PublicIssues(ctx context.Context, projectID string, limit, off
 }
 
 // PublicIssue returns one issue of a public project by ID or key.
-func (s *Service) PublicIssue(ctx context.Context, projectID, ref string) (PublicIssueDetail, error) {
+func (s *Service) PublicIssue(ctx context.Context, ip, projectID, ref string) (PublicIssueDetail, error) {
+	if err := s.takePublicReadLimit(ip); err != nil {
+		return PublicIssueDetail{}, err
+	}
 	q := s.DB.Q()
 	if _, err := publicProject(ctx, q, projectID); err != nil {
 		return PublicIssueDetail{}, err
@@ -3522,28 +3548,58 @@ func (s *Service) PublicIssue(ctx context.Context, projectID, ref string) (Publi
 	if err := q.Get(ctx, &d.Description, `SELECT description FROM issues WHERE id = ?`, d.ID); err != nil {
 		return d, err
 	}
-	d.Description = s.publicText(d.Description)
+	if d.Description, err = s.publicText(ctx, d.Description); err != nil {
+		return PublicIssueDetail{}, err
+	}
 	return d, nil
 }
 
-const linkLabel = `\[((?:\\.|\[[^\[\]]*\]|[^\[\]\\])*)\]`
+// publicText is publicTextIn when it is its turn.
+func (s *Service) publicText(ctx context.Context, md string) (string, error) {
+	if md == "" {
+		return "", nil
+	}
+	var out string
+	err := s.prepareForVisitors(ctx, func(w *visitorWork) error {
+		out = publicTextIn(w, s.Cfg.BaseURL, md)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return out, nil
+}
 
-// publicText removes mentions of people, pages, files and every other link into this
-// server from a text, and its comments in HTML: nobody sees those while reading.
-func (s *Service) publicText(md string) string {
+// publicTextIn removes mentions of people, pages, files and every other link into this
+// server from a text, and its comments in HTML: nobody sees those while reading. It takes time
+// that grows with the length of the text, whatever the text is. When the work is to stop it
+// returns nothing, because a text that is half done can still name what is private.
+func publicTextIn(w *visitorWork, baseURL, md string) string {
 	md = refs.WithoutComments(md)
-	base := regexp.QuoteMeta(s.Cfg.BaseURL)
-	local := `(?:` + base + `)?/`
-	for _, rule := range []struct{ pattern, with string }{
-		{`!` + linkLabel + `\(\s*<?` + local + `[^)]*\)`, ""},
-		{linkLabel + `\(\s*<?` + local + `u/[^)]*\)`, "@…"},
-		{linkLabel + `\(\s*<?` + local + `(?:p|api)/[^)]*\)`, "…"},
-		{linkLabel + `\(\s*<?` + local + `[^)]*\)`, "${1}"},
-		{`(?m)^ {0,3}\[[^\]\n]+\]:[ \t]*<?` + local + `.*$`, ""},
-		{`<?` + base + `[^\s<>()\[\]]*>?`, ""},
-		{`/(?:u|p|i|api/v1/files)/[0-9a-fA-F-]{36}`, ""},
+	remove := func(string) string { return "" }
+	for _, rule := range []linkHere{
+		{picture: true, with: remove},
+		{under: []string{"u/"}, with: func(string) string { return "@…" }},
+		{under: []string{"p/", "api/"}, with: func(string) string { return "…" }},
+		{with: func(label string) string { return label }},
 	} {
-		md = regexp.MustCompile(rule.pattern).ReplaceAllString(md, rule.with)
+		if !w.step(len(md)) {
+			return ""
+		}
+		md = replaceLinksHere(md, baseURL, rule)
+	}
+	base := regexp.QuoteMeta(baseURL)
+	local := `(?:` + base + `)?/`
+	// Each of these begins with words that are its own or with a line, so no match is read twice.
+	for _, pattern := range []string{
+		`(?m)^ {0,3}\[[^\]\n]+\]:[ \t]*<?` + local + `.*$`,
+		`<?` + base + `[^\s<>()\[\]]*>?`,
+		`/(?:u|p|i|api/v1/files)/[0-9a-fA-F-]{36}`,
+	} {
+		if !w.step(len(md)) {
+			return ""
+		}
+		md = regexp.MustCompile(pattern).ReplaceAllString(md, "")
 	}
 	return md
 }
