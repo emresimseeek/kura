@@ -212,6 +212,10 @@ func (srv *Server) secured(next http.Handler) http.Handler {
 			if isAPI(r.URL.Path) {
 				h.Set("Cache-Control", "no-store")
 			}
+			if isPublicReleaseNotesPath(r.URL.Path) {
+				h.Set("Cache-Control", "no-store")
+				h.Set("X-Robots-Tag", "noindex")
+			}
 		}
 		if strings.HasPrefix(srv.s.Cfg.BaseURL, "https://") {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
