@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -582,9 +583,46 @@ func isDialOrDNS(err error) bool {
 	return false
 }
 
-func NewID() string { return uuid.Must(uuid.NewV7()).String() }
+var (
+	clockHook atomic.Pointer[func() time.Time]
+	newIDHook atomic.Pointer[func() string]
+)
+
+// SetClock replaces the clock used by Now for deterministic simulations and
+// returns a function that restores the previous clock. Do not use in parallel tests.
+func SetClock(fn func() time.Time) func() {
+	var p *func() time.Time
+	if fn != nil {
+		p = &fn
+	}
+	prev := clockHook.Swap(p)
+	return func() { clockHook.Store(prev) }
+}
+
+// SetNewID replaces the ID generator used by NewID for deterministic simulations
+// and returns a function that restores the previous generator. Do not use in parallel tests.
+func SetNewID(fn func() string) func() {
+	var p *func() string
+	if fn != nil {
+		p = &fn
+	}
+	prev := newIDHook.Swap(p)
+	return func() { newIDHook.Store(prev) }
+}
+
+func NewID() string {
+	if fn := newIDHook.Load(); fn != nil {
+		return (*fn)()
+	}
+	return uuid.Must(uuid.NewV7()).String()
+}
 
 // IDAt comes directly before all IDs made at a time in milliseconds or later.
 func IDAt(ms int64) string { return fmt.Sprintf("%08x-%04x", ms>>16, ms&0xffff) }
 
-func Now() int64 { return time.Now().UnixMilli() }
+func Now() int64 {
+	if fn := clockHook.Load(); fn != nil {
+		return (*fn)().UnixMilli()
+	}
+	return time.Now().UnixMilli()
+}
