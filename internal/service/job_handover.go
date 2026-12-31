@@ -520,6 +520,9 @@ func loadResolvedIssue(ctx context.Context, q *store.Q, issueID string) (Issue, 
 }
 
 func (s *Service) claimResolvedJobUndeliveredAgentMessages(ctx context.Context, q *store.Q, jobID string, is Issue) error {
+	if err := s.tellUnreadComments(ctx, q, is, []string{jobID}); err != nil {
+		return err
+	}
 	notices, err := s.claimUndeliveredAgentMessagesAs(ctx, q, is, []string{jobID}, false, reasonIssueResolved)
 	if err != nil {
 		return err
@@ -635,7 +638,14 @@ func (s *Service) stopResolvedIssueJobs(ctx context.Context, q *store.Q, a Actor
 		return err
 	}
 	s.deliverUndeliveredAgentMessagesAfterCommit(ctx, q, append(notices, unsent...))
-	return nil
+	commented, err := endedJobsWithUnreadInputs(ctx, q, issueID, true, true, commentInputKinds)
+	if err != nil {
+		return err
+	}
+	for _, ej := range commented {
+		claimIDs = append(claimIDs, ej.ID)
+	}
+	return s.tellUnreadCommentsOf(ctx, q, is, a.UserID, claimIDs)
 }
 
 // claimUnreportedResolvedMessages claims unread agent_message inputs left on ended jobs

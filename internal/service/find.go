@@ -1972,7 +1972,7 @@ type unreadCount struct {
 // notificationEvents tells the events behind each kind of notification, as
 // notify sorts them.
 var notificationEvents = map[string]string{
-	"assigned":              "e.field = 'assignee_id' OR e.kind IN ('agent.approval_needed', 'agent.quiet', 'agent.asked', 'agent.passed_question', 'agent.passed_plan', 'agent.job_failed', 'agent.ci_exhausted', 'agent.unpushed_after_merge', 'agent.message_undelivered', 'agent.proposal_created', 'agent.brain_pending', 'issue.planned', 'issue.review_needed', 'issue.merge_refused', 'release.tag_announced', 'release.tag_stopped', 'release.tag_cancelled', 'release.tag_workflow_blocked', 'release.tag_run_failed', 'release.tag_refused', 'automation.created', 'automation.changed', 'automation.on', 'automation.off', 'automation.stopped', 'automation.notice')",
+	"assigned":              "e.field = 'assignee_id' OR e.kind IN ('agent.approval_needed', 'agent.quiet', 'agent.asked', 'agent.passed_question', 'agent.passed_plan', 'agent.job_failed', 'agent.ci_exhausted', 'agent.unpushed_after_merge', 'agent.message_undelivered', 'agent.comment_unread', 'agent.proposal_created', 'agent.brain_pending', 'issue.planned', 'issue.review_needed', 'issue.merge_refused', 'release.tag_announced', 'release.tag_stopped', 'release.tag_cancelled', 'release.tag_workflow_blocked', 'release.tag_run_failed', 'release.tag_refused', 'automation.created', 'automation.changed', 'automation.on', 'automation.off', 'automation.stopped', 'automation.notice')",
 	"mentioned":             "e.kind = 'mentioned'",
 	"commented":             "e.kind = 'comment.created'",
 	"status":                "e.field = 'status_id' OR e.kind IN ('issue.children_done', 'repository.moved')",
