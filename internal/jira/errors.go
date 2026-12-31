@@ -2,9 +2,7 @@ package jira
 
 import (
 	"errors"
-	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/outbound"
@@ -103,41 +101,51 @@ func WaitUntilOf(err error) time.Time {
 	return time.Time{}
 }
 
-// blockedErr returns the same refusal regardless of whether anything answered
-// at the target or whether the refusal came from URL validation, private IP
-// rules, or metadata blocking.
 func blockedErr() *Error {
+	return mapReadErr(outbound.BlockedReadError("Jira"))
+}
+
+func mapReadErr(re *outbound.ReadError) *Error {
+	if re == nil {
+		return nil
+	}
+	var kind ErrorKind
+	switch re.Kind {
+	case outbound.ReadErrBlocked:
+		kind = ErrBlocked
+	case outbound.ReadErrAuth:
+		kind = ErrAuth
+	case outbound.ReadErrNotFound:
+		kind = ErrNotFound
+	case outbound.ReadErrWait:
+		kind = ErrWait
+	case outbound.ReadErrTooLarge:
+		kind = ErrTooLarge
+	case outbound.ReadErrRedirect:
+		kind = ErrRedirect
+	case outbound.ReadErrBadResponse:
+		kind = ErrBadResponse
+	case outbound.ReadErrUnreachable:
+		kind = ErrUnreachable
+	default:
+		kind = ErrBadResponse
+	}
 	return &Error{
-		Kind:    ErrBlocked,
-		Message: "address is not allowed; list exact host:port values in KURA_IMPORT_PRIVATE_HOSTS to allow a private Jira host (cloud metadata addresses stay refused)",
-		err:     outbound.ErrBlockedAddress,
+		Kind:      kind,
+		Status:    re.Status,
+		Wait:      re.Wait,
+		WaitUntil: re.WaitUntil,
+		Message:   re.Message,
+		err:       re.Unwrap(),
 	}
 }
 
-const maxRetryAfter = 24 * time.Hour
-
-// parseRetryAfter parses Retry-After as non-negative integer seconds or an HTTP-date.
-func parseRetryAfter(raw string, now time.Time) (time.Duration, bool) {
-	val := strings.TrimSpace(raw)
-	if val == "" {
-		return 0, false
+func mapErr(err error) error {
+	if err == nil {
+		return nil
 	}
-	if secs, err := strconv.ParseInt(val, 10, 64); err == nil && secs >= 0 {
-		maxSecs := int64(maxRetryAfter / time.Second)
-		if secs > maxSecs {
-			secs = maxSecs
-		}
-		return time.Duration(secs) * time.Second, true
+	if re, ok := errors.AsType[*outbound.ReadError](err); ok {
+		return mapReadErr(re)
 	}
-	if at, err := http.ParseTime(val); err == nil {
-		d := at.Sub(now)
-		if d < 0 {
-			d = 0
-		}
-		if d > maxRetryAfter {
-			d = maxRetryAfter
-		}
-		return d, true
-	}
-	return 0, false
+	return err
 }
