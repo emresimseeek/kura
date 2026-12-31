@@ -221,6 +221,9 @@ func (m *jiraMove) fill() {
 			{Field: "Epic Link", To: "770003", ToString: "OPS-3"},
 			{Field: "Attachment", To: "att-secret-comment-771", ToString: "secret-comment.txt"},
 			{Field: "Attachment", From: "att-secret-worklog-772", FromString: "secret-worklog.txt"},
+			// What Jira keeps of an edited comment or work log does not say who may read it.
+			{Field: "Comment", FromString: "RESTRICTED_REMARK", ToString: "RESTRICTED_REMARK"},
+			{Field: "WorklogId", From: "w2", FromString: "w2"},
 			{Field: "summary", FromString: "Alerts", ToString: "Set up alerts"},
 		}},
 	}
@@ -640,8 +643,11 @@ func moveFromJira(m *jiraMove) {
 	rows, differences, report := m.report(run.ID)
 	m.wantRows(rows, map[string][2]int64{
 		"issues": {5, 4}, "comments": {4, 3}, "worklogs": {2, 1}, "links": {2, 1}, "remote_links": {1, 1}, "files": {4, 2},
+		"history": {3, 3},
 	})
-	if report.SecondRun || !slices.Equal(report.RestrictedIssueKeys, []string{"OPS-3"}) || differences["parent_left_out"] != 1 {
+	// Six items of the history of the first issue and one of the fourth could name what was left out.
+	if report.SecondRun || !slices.Equal(report.RestrictedIssueKeys, []string{"OPS-3"}) || differences["parent_left_out"] != 1 ||
+		differences["history_items_left_out"] != 7 {
 		t.Errorf("the report is %+v", report)
 	}
 	// No copies after the two stops.
