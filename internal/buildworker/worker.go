@@ -942,13 +942,18 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	exitCode := 0
 	timedOut := false
 	canceled := false
+	runErrMsg := ""
 
 	if req.SetupCmd != "" && (req.RunSetup || isFresh) {
 		setupRan = true
 		_, _ = fmt.Fprintf(streamWriter, "==> build_setup\n")
 		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, isolateBuildDir, env, req.SetupCmd, outWriter)
-		if runErr != nil && code == 0 {
-			code = 1
+		if runErr != nil {
+			runErrMsg = runErr.Error()
+			_, _ = fmt.Fprintf(streamWriter, "build worker: %v\n", runErr)
+			if code == 0 {
+				code = 1
+			}
 		}
 		if code != 0 || to || ccl {
 			if !to && !ccl {
@@ -966,8 +971,12 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	if setupOK {
 		cmdTail.Reset()
 		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, isolateBuildDir, env, req.Command, outWriter)
-		if runErr != nil && code == 0 {
-			code = 1
+		if runErr != nil {
+			runErrMsg = runErr.Error()
+			_, _ = fmt.Fprintf(streamWriter, "build worker: %v\n", runErr)
+			if code == 0 {
+				code = 1
+			}
 		}
 		if !to && !ccl {
 			if hint := tmpNoexecHint(w.isTmpNoexec(), code, cmdTail.String(), runTmpDir); hint != "" {
@@ -1017,6 +1026,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		Canceled:   canceled,
 		SetupRan:   setupRan,
 		SetupOK:    setupOK,
+		Error:      runErrMsg,
 	})
 }
 
