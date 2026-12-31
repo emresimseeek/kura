@@ -208,7 +208,7 @@ func TestShortLinks(t *testing.T) {
 		must(e.UpdateProject(ctx, e.owner, other.ID, ProjectInput{Key: ptr("STAR")}))(t)
 		must(e.UpdateWorkspace(ctx, e.owner, e.ws.ID, WorkspaceInput{Slug: ptr("renamed-ws")}))(t)
 		wantIssueTarget := "/w/renamed-ws/issue/STAR-" + strings.TrimPrefix(moved.Key, "OTHER-")
-		if target, ok, err := e.ResolveShortLink(ctx, first.Code, true); err != nil || !ok || target != wantIssueTarget {
+		if target, ok, err := e.ResolveShortLink(ctx, e.owner, first.Code); err != nil || !ok || target != wantIssueTarget {
 			t.Errorf("moved issue resolve = (%q, %v, %v), want %q", target, ok, err, wantIssueTarget)
 		}
 		if again := must(e.CreateShortLink(ctx, e.owner, "/w/renamed-ws/issue/"+is.Key))(t); again != first {
@@ -216,21 +216,21 @@ func TestShortLinks(t *testing.T) {
 		}
 
 		sharedLink := must(e.CreateShortLink(ctx, e.owner, "/p/"+sharedPg.ID))(t)
-		if target, ok, err := e.ResolveShortLink(ctx, sharedLink.Code, true); err != nil || !ok || target != "/w/renamed-ws/wiki/"+sharedPg.ID {
+		if target, ok, err := e.ResolveShortLink(ctx, e.owner, sharedLink.Code); err != nil || !ok || target != "/w/renamed-ws/wiki/"+sharedPg.ID {
 			t.Errorf("shared page resolve = (%q, %v, %v)", target, ok, err)
 		}
 		must(e.MovePage(ctx, e.owner, sharedPg.ID, MovePageInput{SpaceID: &projSpace}))(t)
-		if target, ok, err := e.ResolveShortLink(ctx, sharedLink.Code, true); err != nil || !ok || target != "/w/renamed-ws/p/"+e.p.Key+"/wiki/"+sharedPg.ID {
+		if target, ok, err := e.ResolveShortLink(ctx, e.owner, sharedLink.Code); err != nil || !ok || target != "/w/renamed-ws/p/"+e.p.Key+"/wiki/"+sharedPg.ID {
 			t.Errorf("moved page resolve = (%q, %v, %v)", target, ok, err)
 		}
 
 		// Deleted targets fall back to the stored /i/<id> or /p/<id> path.
 		e.ok(e.DeleteIssue(ctx, e.owner, is.ID, false))
-		if target, ok, err := e.ResolveShortLink(ctx, first.Code, true); err != nil || !ok || target != "/i/"+is.ID {
+		if target, ok, err := e.ResolveShortLink(ctx, e.owner, first.Code); err != nil || !ok || target != "/i/"+is.ID {
 			t.Errorf("trashed issue resolve = (%q, %v, %v), want /i/%s", target, ok, err, is.ID)
 		}
 		e.ok(e.DeletePage(ctx, e.owner, sharedPg.ID, false))
-		if target, ok, err := e.ResolveShortLink(ctx, sharedLink.Code, true); err != nil || !ok || target != "/p/"+sharedPg.ID {
+		if target, ok, err := e.ResolveShortLink(ctx, e.owner, sharedLink.Code); err != nil || !ok || target != "/p/"+sharedPg.ID {
 			t.Errorf("trashed page resolve = (%q, %v, %v), want /p/%s", target, ok, err, sharedPg.ID)
 		}
 
@@ -248,7 +248,7 @@ func TestShortLinks(t *testing.T) {
 		for i, unsafe := range []string{"https://evil.example", "//evil.example", "/api/v1/me", "/settings/security", "/w/a/p/B/board#frag"} {
 			code := fmt.Sprintf("Bad%04d", i)
 			e.sql(`INSERT INTO short_links (code, path, created_by, created_at) VALUES (?, ?, NULL, ?)`, code, unsafe, now.UnixMilli())
-			if target, ok, err := e.ResolveShortLink(ctx, code, true); err != nil || ok || target != "" {
+			if target, ok, err := e.ResolveShortLink(ctx, e.owner, code); err != nil || ok || target != "" {
 				t.Errorf("unsafe row %q resolved to (%q, %v, %v)", unsafe, target, ok, err)
 			}
 		}
@@ -302,7 +302,7 @@ func TestShortLinkForSomebodyWithoutAccount(t *testing.T) {
 		}
 		leads := func(code string) string {
 			t.Helper()
-			target, ok, err := e.ResolveShortLink(ctx, code, false)
+			target, ok, err := e.ResolveShortLink(ctx, Actor{}, code)
 			if err != nil || !ok {
 				t.Fatalf("resolve: %v, %v", ok, err)
 			}
@@ -352,6 +352,101 @@ func TestShortLinkForSomebodyWithoutAccount(t *testing.T) {
 		}
 		if got := leads(wide); got != "/public/spaces/"+shared+"/pages/"+welcome {
 			t.Errorf("page of a public wiki: %q", got)
+		}
+	})
+}
+
+// A session is no right to read: who may not read the target of a short link
+// learns none of its names from it.
+func TestShortLinkForSomebodyWhoMayNotReadIt(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		space, shared := e.space(e.p.ID), e.sharedSpace()
+		is := e.issue("Plan", IssueInput{})
+		page := e.newPage(space, "Guide", NewPageInput{})
+		welcome := e.newPage(shared, "Welcome", NewPageInput{})
+		release := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("v1.0.0"), State: ptr("released")}))(t)
+
+		base := "/w/" + e.ws.Slug
+		project := base + "/p/" + e.p.Key
+		link := func(path string) string {
+			t.Helper()
+			return must(e.CreateShortLink(ctx, e.owner, path))(t).Code
+		}
+		issue, guide, wide := link("/i/"+is.ID), link("/p/"+page), link("/p/"+welcome)
+		ofProject := map[string]string{
+			"board":          link(project + "/board"),
+			"board with one": link(project + "/board?issue=" + is.Key),
+			"wiki":           link(project + "/wiki"),
+			"releases":       link(project + "/releases"),
+			"release":        link(project + "/releases/" + release.ID),
+		}
+		ofWorkspace := map[string]string{
+			"shared wiki":   link(base + "/wiki"),
+			"conversations": link(base + "/conversations"),
+			"new issue":     link(base + "/new"),
+		}
+
+		member := e.join("Mia", "member")
+		removed := e.join("Rob", "member", e.p.ID)
+		foreigner := e.person("Fay")
+		must(e.CreateWorkspace(ctx, foreigner, WorkspaceInput{Name: ptr("Elsewhere")}))(t)
+
+		leads := func(a Actor, code string) string {
+			t.Helper()
+			target, ok, err := e.ResolveShortLink(ctx, a, code)
+			if err != nil || ok != (target != "") {
+				t.Fatalf("resolve: %q, %v, %v", target, ok, err)
+			}
+			return target
+		}
+		ids := map[string]string{issue: "/i/" + is.ID, guide: "/p/" + page, wide: "/p/" + welcome}
+		reads := func(who string, a Actor, codes map[string]string, may bool) {
+			t.Helper()
+			for name, code := range codes {
+				if got := leads(a, code); (got != "") != may {
+					t.Errorf("%s, %s: %q", who, name, got)
+				}
+			}
+		}
+		namesNothing := func(who string, a Actor, codes ...string) {
+			t.Helper()
+			for _, code := range codes {
+				if got := leads(a, code); got != ids[code] {
+					t.Errorf("%s: %q, want %q", who, got, ids[code])
+				}
+			}
+		}
+
+		for who, a := range map[string]Actor{"member": member, "removed later": removed} {
+			reads(who, a, ofProject, true)
+			if got := leads(a, issue); got != base+"/issue/"+is.Key {
+				t.Errorf("%s, issue: %q", who, got)
+			}
+			if got := leads(a, guide); got != project+"/wiki/"+page {
+				t.Errorf("%s, page: %q", who, got)
+			}
+		}
+		reads("member", member, ofWorkspace, true)
+
+		e.ok(e.RemoveProjectMember(ctx, e.owner, e.p.ID, removed.UserID))
+		reads("out of the project", removed, ofProject, false)
+		namesNothing("out of the project", removed, issue, guide)
+		e.ok(e.RemoveMember(ctx, e.owner, e.ws.ID, removed.UserID))
+		for who, a := range map[string]Actor{"removed member": removed, "member of another workspace": foreigner} {
+			reads(who, a, ofProject, false)
+			reads(who, a, ofWorkspace, false)
+			namesNothing(who, a, issue, guide, wide)
+		}
+
+		// What everybody reads, they read too.
+		e.switchPage(page, true, false)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{Visibility: ptr("public")}))(t)
+		if got := leads(foreigner, guide); got != "/public/spaces/"+space+"/pages/"+page {
+			t.Errorf("public page: %q", got)
+		}
+		if got := leads(foreigner, ofProject["board"]); got != "/public/"+e.p.ID {
+			t.Errorf("public project: %q", got)
 		}
 	})
 }

@@ -18,11 +18,11 @@ func registerShortLinks(r *router) {
 
 func (srv *Server) handleShortLink(app fs.FS) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		signedIn, err := srv.signedIn(r)
+		a, err := srv.pageActor(r)
 		var target string
 		var ok bool
 		if err == nil {
-			target, ok, err = srv.s.ResolveShortLink(r.Context(), r.PathValue("code"), signedIn)
+			target, ok, err = srv.s.ResolveShortLink(r.Context(), a, r.PathValue("code"))
 		}
 		if err != nil {
 			srv.s.Log.Error("short link lookup failed", "err", err)
@@ -41,16 +41,16 @@ func (srv *Server) handleShortLink(app fs.FS) http.HandlerFunc {
 	}
 }
 
-// signedIn says whether the browser that asks has a session. Pages outside the
-// API are not looked at by authenticated.
-func (srv *Server) signedIn(r *http.Request) (bool, error) {
+// pageActor is who the session of the browser that asks belongs to, and empty
+// without one. Pages outside the API are not looked at by authenticated.
+func (srv *Server) pageActor(r *http.Request) (service.Actor, error) {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || c.Value == "" {
-		return false, nil
+		return service.Actor{}, nil
 	}
-	_, err = srv.s.SessionActor(r.Context(), c.Value, exchangeOf(r.Context()).ip)
-	if status, _, _ := service.StatusOf(err); err != nil && status != http.StatusUnauthorized {
-		return false, err
+	a, err := srv.s.SessionActor(r.Context(), c.Value, exchangeOf(r.Context()).ip)
+	if status, _, _ := service.StatusOf(err); status == http.StatusUnauthorized {
+		return service.Actor{}, nil
 	}
-	return err == nil, nil
+	return a, err
 }

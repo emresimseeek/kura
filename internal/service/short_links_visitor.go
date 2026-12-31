@@ -28,6 +28,24 @@ func (s *Service) shortLinkForVisitor(ctx context.Context, q *store.Q, code, sto
 	return "/sign-in?redirect=" + url.QueryEscape("/s/"+code), nil
 }
 
+// shortLinkForOutsider is where a short link leads somebody with an account who
+// may not read what it names: what everybody reads, or an ID that the app finds
+// nothing for. A path with names is answered like an unknown link.
+func shortLinkForOutsider(ctx context.Context, q *store.Q, stored string) (string, bool, error) {
+	path, query, _ := strings.Cut(stored, "?")
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	public, err := publicAddress(ctx, q, parts, query)
+	switch {
+	case err != nil && !errors.Is(err, errNotFound):
+		return "", false, err
+	case err == nil && public != "":
+		return public, true, nil
+	case parts[0] == "i" || parts[0] == "p":
+		return stored, true, nil
+	}
+	return "", false, nil
+}
+
 // publicAddress gives the screen for visitors that shows what a stored path of a
 // short link names. It is empty, or errNotFound, when there is none.
 func publicAddress(ctx context.Context, q *store.Q, parts []string, query string) (string, error) {

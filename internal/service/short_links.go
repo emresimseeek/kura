@@ -129,10 +129,10 @@ func (s *Service) CreateShortLink(ctx context.Context, a Actor, raw string) (Sho
 }
 
 // ResolveShortLink returns the safe relative redirect target for code, or ok=false
-// when code is malformed, unknown, or its stored row is not a safe Kura path.
-// Somebody without an account is told no workspace, project or number that they
-// cannot read anyway.
-func (s *Service) ResolveShortLink(ctx context.Context, code string, signedIn bool) (target string, ok bool, err error) {
+// when code is malformed, unknown, its stored row is not a safe Kura path, or the
+// path says names that the caller may not read. a is empty without an account.
+// Nobody is told a workspace, project or number that they cannot read.
+func (s *Service) ResolveShortLink(ctx context.Context, a Actor, code string) (target string, ok bool, err error) {
 	if !shortCodeRe.MatchString(code) {
 		return "", false, nil
 	}
@@ -147,9 +147,16 @@ func (s *Service) ResolveShortLink(ctx context.Context, code string, signedIn bo
 		s.Log.Warn("ignoring unsafe short link path", "code", code)
 		return "", false, nil
 	}
-	if !signedIn {
+	if a.UserID == "" {
 		target, err := s.shortLinkForVisitor(ctx, q, code, stored)
 		return target, err == nil, err
+	}
+	readable, err := s.readsShortPath(ctx, q, a, stored)
+	if err != nil {
+		return "", false, err
+	}
+	if !readable {
+		return shortLinkForOutsider(ctx, q, stored)
 	}
 	switch {
 	case strings.HasPrefix(stored, "/i/"):
@@ -202,6 +209,21 @@ func (s *Service) ResolveShortLink(ctx context.Context, code string, signedIn bo
 		return "", false, nil
 	}
 	return target, true, nil
+}
+
+// readsShortPath says whether a may read what a stored path names, by the checks
+// that making the link ran.
+func (s *Service) readsShortPath(ctx context.Context, q *store.Q, a Actor, stored string) (bool, error) {
+	path, rawQuery, _ := strings.Cut(stored, "?")
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return false, nil
+	}
+	_, err = s.canonicalShortPath(ctx, q, a, strings.Split(strings.TrimPrefix(path, "/"), "/"), query)
+	if status, _, _ := StatusOf(err); err != nil && status >= http.StatusInternalServerError {
+		return false, err
+	}
+	return err == nil, nil
 }
 
 func parseRawShortLink(raw string) (rawPath string, rawQuery url.Values, err error) {
