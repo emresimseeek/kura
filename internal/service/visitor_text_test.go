@@ -3,6 +3,7 @@ package service
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFilterTextForVisitor(t *testing.T) {
@@ -185,6 +186,66 @@ func TestFilterTextForVisitor(t *testing.T) {
 			t.Errorf("redacted image kept image syntax:\n%s", got)
 		}
 
+		// Non-link round brackets must be filtered as prose, their label checked as a
+		// shortcut reference, and valid link titles filtered as plain text. Use
+		// dedicated items whose keys/IDs appear nowhere else in the note so Pass 1a
+		// collection inside brackets and titles is verified too.
+		parenIssue := e.issue("PAREN_PRIV_ISSUE_TITLE", IssueInput{})
+		parenTitleIssue := e.issue("PAREN_LINK_TITLE_ISSUE", IssueInput{})
+		parenPage := must(e.CreatePage(ctx, e.owner, spaceID, NewPageInput{Title: "PAREN_PRIV_PAGE_TITLE", Body: ptr("secret")}))(t)
+		parenFile := must(e.AddFile(ctx, e.owner, parenIssue.ID, "", "paren-secret.pdf", strings.NewReader("classified")))(t)
+		parenPubIssue := must(e.CreateIssue(ctx, e.owner, pubProj.ID, IssueInput{Title: ptr("Paren public")}))(t)
+		parenMD := strings.Join([]string{
+			"Ref in parens: [see](the page [PAREN_REF_PAGE][prp]) and [see](the file [PAREN_REF_FILE][prf]) and [see](the issue [PAREN_REF_ISSUE][pri]).",
+			"Shortcut before parens: [PAREN_SHORT_PAGE](see below) and [PAREN_SHORT_FILE](see below) and [PAREN_SHORT_ISSUE](see below).",
+			"Key/URL/HTML in parens: [see](note " + parenIssue.Key + " and https://kura.test/w/" + e.ws.Slug + "/issue/" + parenIssue.Key + " and https://kura.test/w/" + e.ws.Slug + "/issue/" + parenPubIssue.Key + " and <a href=\"/p/" + parenPage.ID + "\">PAREN_HTML_PAGE</a> and <a href=\"" + parenFile.URL + "\">PAREN_HTML_FILE</a> and <a href=\"/i/" + parenIssue.ID + "\">PAREN_HTML_ISSUE</a>).",
+			"Valid link title: [docs](https://example.com \"" + parenTitleIssue.Key + " and [PAREN_TITLE_PAGE][prp] and " + parenFile.URL + "\") and [paren title](https://example.com \"a ) " + parenTitleIssue.Key + "\").",
+			"List item shortcut before parens:",
+			"- [PAREN_SHORT_ISSUE](see below) PAREN_ITEM_REST",
+			"",
+			"[prp]: /p/" + parenPage.ID,
+			"[prf]: " + parenFile.URL,
+			"[pri]: /i/" + parenIssue.ID,
+			"[PAREN_SHORT_PAGE]: /p/" + parenPage.ID,
+			"[PAREN_SHORT_FILE]: " + parenFile.URL,
+			"[PAREN_SHORT_ISSUE]: /i/" + parenIssue.ID,
+		}, "\n")
+		parenGot, err := e.filterTextForVisitor(ctx, q, parenMD, visitorResolver{workspaceID: e.ws.ID})
+		e.ok(err)
+		for _, hidden := range []string{
+			"PAREN_PRIV_ISSUE_TITLE", parenIssue.ID, parenIssue.Key,
+			"PAREN_LINK_TITLE_ISSUE", parenTitleIssue.ID, parenTitleIssue.Key,
+			"PAREN_PRIV_PAGE_TITLE", parenPage.ID,
+			"paren-secret.pdf", parenFile.ID,
+			"PAREN_REF_PAGE", "PAREN_REF_FILE", "PAREN_REF_ISSUE",
+			"PAREN_SHORT_PAGE", "PAREN_SHORT_FILE", "PAREN_SHORT_ISSUE",
+			"PAREN_HTML_PAGE", "PAREN_HTML_FILE", "PAREN_HTML_ISSUE",
+			"PAREN_TITLE_PAGE", "PAREN_ITEM_REST",
+			"[prp]:", "[prf]:", "[pri]:",
+			"/p/", "/i/", "/api/v1/files/",
+		} {
+			if strings.Contains(parenGot, hidden) {
+				t.Errorf("non-link parens / link title leaked %q:\n%s", hidden, parenGot)
+			}
+		}
+		for _, want := range []string{
+			"[see](the page [Sign in to view page](/sign-in)) and [see](the file [Sign in to view file](/sign-in)) and [see](the issue [Sign in to view issue](/sign-in)).",
+			"Shortcut before parens: [Sign in to view page](/sign-in)(see below) and [Sign in to view file](/sign-in)(see below) and [Sign in to view issue](/sign-in)(see below).",
+			"note [Sign in to view issue](/sign-in) and [Sign in to view issue](/sign-in) and /public/" + pubProj.ID + "?issue=" + parenPubIssue.Key + " and [Sign in to view page](/sign-in) and [Sign in to view file](/sign-in) and [Sign in to view issue](/sign-in)",
+			`[docs](https://example.com "Sign in to view issue and Sign in to view page and Sign in to view file")`,
+			`[paren title](https://example.com "a ) Sign in to view issue")`,
+			"- [Sign in to view issue](/sign-in)",
+		} {
+			if !strings.Contains(parenGot, want) {
+				t.Errorf("non-link parens / link title missing %q:\n%s", want, parenGot)
+			}
+		}
+		parenAgain, err := e.filterTextForVisitor(ctx, q, parenGot, visitorResolver{workspaceID: e.ws.ID})
+		e.ok(err)
+		if parenAgain != parenGot {
+			t.Errorf("non-link parens / link title not idempotent:\nfirst:\n%s\nsecond:\n%s", parenGot, parenAgain)
+		}
+
 		// Idempotence: filtering a second time produces the exact same output.
 		again, err := e.filterTextForVisitor(ctx, q, got, visitorResolver{workspaceID: e.ws.ID})
 		e.ok(err)
@@ -200,6 +261,13 @@ func TestFilterTextForVisitorListItems(t *testing.T) {
 		q := e.DB.Q()
 
 		priv := e.issue("PRIV_LIST_TITLE", IssueInput{})
+		// Dedicated issues whose keys appear nowhere else in md so leadingCodeIssueKey
+		// must collect them from code spans inside link labels.
+		privCodeExt := e.issue("PRIV_CODE_EXT_TITLE", IssueInput{})
+		privCodeEmph := e.issue("PRIV_CODE_EMPH_TITLE", IssueInput{})
+		privCodeInner := e.issue("PRIV_CODE_INNER_TITLE", IssueInput{})
+		privCodeRef := e.issue("PRIV_CODE_REF_TITLE", IssueInput{})
+		privCodeRefEmph := e.issue("PRIV_CODE_REF_EMPH_TITLE", IssueInput{})
 		pubProj := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{
 			Name: ptr("PublicList"), Key: ptr("PLIST"), Visibility: ptr("public"),
 		}))(t)
@@ -218,6 +286,11 @@ func TestFilterTextForVisitorListItems(t *testing.T) {
 			"- [" + priv.Key + "][ri] PRIV_REF_LINK",
 			"- [SL](/s/" + slPriv.Code + ") PRIV_SHORT_LINK",
 			"- `" + priv.Key + "` PRIV_CODE_KEY",
+			"- [`" + privCodeExt.Key + "`](https://github.com/x/y/pull/1) PRIV_CODE_EXT_BODY",
+			"- [x] **[`" + privCodeEmph.Key + "`](https://github.com/x/y/pull/2)** PRIV_CODE_EMPH_BODY",
+			"- [*`" + privCodeInner.Key + "`*](https://github.com/x/y/pull/3) PRIV_CODE_INNER_BODY",
+			"- [`" + privCodeRef.Key + "`][ext] PRIV_CODE_REF_BODY",
+			"- [**`" + privCodeRefEmph.Key + "`**][ext] PRIV_CODE_REF_EMPH_BODY",
 			"- " + priv.Key + " PRIV_MULTI_1",
 			"  PRIV_MULTI_2",
 			"- [" + priv.Key + "](/i/" + priv.ID + ` "a "b" c") PRIV_BAD_LINK`,
@@ -226,6 +299,7 @@ func TestFilterTextForVisitorListItems(t *testing.T) {
 			"- SHA-256 Digest stays",
 			"",
 			"[ri]: /i/" + priv.ID,
+			"[ext]: https://example.com/ext",
 		}, "\n")
 
 		got, err := e.filterTextForVisitor(ctx, q, md, visitorResolver{workspaceID: e.ws.ID})
@@ -233,6 +307,11 @@ func TestFilterTextForVisitorListItems(t *testing.T) {
 
 		for _, hidden := range []string{
 			priv.Key, priv.ID, slPriv.Code,
+			privCodeExt.Key, "PRIV_CODE_EXT_TITLE", "PRIV_CODE_EXT_BODY", "pull/1",
+			privCodeEmph.Key, "PRIV_CODE_EMPH_TITLE", "PRIV_CODE_EMPH_BODY", "pull/2",
+			privCodeInner.Key, "PRIV_CODE_INNER_TITLE", "PRIV_CODE_INNER_BODY", "pull/3",
+			privCodeRef.Key, "PRIV_CODE_REF_TITLE", "PRIV_CODE_REF_BODY",
+			privCodeRefEmph.Key, "PRIV_CODE_REF_EMPH_TITLE", "PRIV_CODE_REF_EMPH_BODY",
 			"PRIV_LIST_TITLE", "PRIV_PLAIN", "PRIV_CHECK", "PRIV_BOLD", "PRIV_ITALIC", "PRIV_STRIKE",
 			"PRIV_LINK", "PRIV_LINK_BOLD", "PRIV_EXT_LINK", "PRIV_REF_LINK", "PRIV_SHORT_LINK",
 			"PRIV_CODE_KEY", "PRIV_MULTI_1", "PRIV_MULTI_2", "PRIV_BAD_LINK", "[ri]:",
@@ -363,28 +442,39 @@ func TestFilterTextForVisitorFormerKeysAndSubpath(t *testing.T) {
 	})
 }
 
-// Mirrors internal/refs TestLinksThatNeverEnd: adversarial inputs up to 200 KB
+// Mirrors internal/refs TestLinksThatNeverEnd: adversarial inputs up to 500 KB
 // must finish in linear time without quadratic rescanning.
 func TestFilterTextForVisitorNeverEnds(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		q := e.DB.Q()
 		vr := visitorResolver{workspaceID: e.ws.ID}
+		const maxCaseTime = 10 * time.Second
+		run := func(name, md string) {
+			t.Helper()
+			start := time.Now()
+			if _, err := e.filterTextForVisitor(ctx, q, md, vr); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if d := time.Since(start); d > maxCaseTime {
+				t.Fatalf("%s (%d bytes) took %s, limit %s", name, len(md), d, maxCaseTime)
+			}
+		}
 		for _, part := range []string{
 			"[", "![", "[a][", "](", "[a](", "<", `<a href="/p/x">`, `[a](b "`, `[a](<b`, `[a](b (`,
 		} {
-			md := strings.Repeat(part, 200_000/len(part))
-			if _, err := e.filterTextForVisitor(ctx, q, md, vr); err != nil {
-				t.Fatalf("part %q: %v", part, err)
-			}
+			run("repeat "+part, strings.Repeat(part, 200_000/len(part)))
 		}
 		nested := strings.Repeat("[", 100_000) + strings.Repeat("]", 100_000)
-		if _, err := e.filterTextForVisitor(ctx, q, nested, vr); err != nil {
-			t.Fatalf("nested brackets: %v", err)
-		}
-		nestedWithDef := nested + "\n\n[r]: /p/missing"
-		if _, err := e.filterTextForVisitor(ctx, q, nestedWithDef, vr); err != nil {
-			t.Fatalf("nested brackets with def: %v", err)
-		}
+		run("nested brackets", nested)
+		run("nested brackets with def", nested+"\n\n[r]: /p/missing")
+
+		// 500 KB: long redacted definition label (160 KB) + nested brackets paragraph.
+		longDef := "[" + strings.Repeat("a", 160_000) + "]: /p/x\n\n"
+		rem := (500_000 - len(longDef)) / 2
+		run("long redacted def with nested brackets", longDef+strings.Repeat("[", rem)+strings.Repeat("]", rem))
+
+		// 500 KB: single non-list line of repeated redacted issue links.
+		run("repeated redacted issue links", strings.Repeat("[](/i/x)", 500_000/len("[](/i/x)")))
 	})
 }

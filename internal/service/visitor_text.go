@@ -1111,6 +1111,18 @@ func normalizeLabelIfFits(s string, from, to int, spans []string, pi *proseIndex
 			i = end
 			continue
 		}
+		if s[i] == '\\' && i+1 < to && s[i+1] != '\n' {
+			if !writePart(s[i : i+2]) {
+				return "", false
+			}
+			i += 2
+			continue
+		}
+		// Unescaped brackets outside code cannot match linkDefinitionRe, so stop
+		// immediately instead of re-normalizing nested bracket runs.
+		if s[i] == '[' || s[i] == ']' {
+			return "", false
+		}
 		r, size := utf8.DecodeRuneInString(s[i:to])
 		if unicode.IsSpace(r) {
 			if b.Len() > 0 {
@@ -1203,6 +1215,28 @@ func (vc *visitorContext) rewriteLinks(md string, links []refs.Link) string {
 	seenDef := map[string]bool{}
 	redactedEnd := -1
 	var keptEnds []int
+	lineStart := 0
+	scanned := 0
+	lineChecked := false
+	lineIsList := false
+	lineCS := 0
+	lineQDepth := 0
+	lineDecorBroken := false
+	lineInfo := func(pos int) (cs, qDepth int, isList bool) {
+		if pos > scanned {
+			if nl := strings.LastIndexByte(md[scanned:pos], '\n'); nl >= 0 {
+				lineStart = scanned + nl + 1
+				lineChecked = false
+				lineDecorBroken = false
+			}
+			scanned = pos
+		}
+		if !lineChecked {
+			lineCS, lineQDepth, lineIsList = listItemPrefixAt(md, lineStart, pos)
+			lineChecked = true
+		}
+		return lineCS, lineQDepth, lineIsList
+	}
 
 	popKept := func(from int) {
 		for len(keptEnds) > 0 && keptEnds[len(keptEnds)-1] <= from {
@@ -1264,14 +1298,18 @@ func (vc *visitorContext) rewriteLinks(md string, links []refs.Link) string {
 		// Any list item beginning with a non-public issue link (or a non-public
 		// issue key inside a non-rewritten link label) becomes only the placeholder.
 		if !inKeptLink && (vc.isRedactedIssueDecision(t, d) || (d.action != vaRewrite && l.Kind == refs.WordsLink && vc.startsWithPrivateIssueKey(l.Words.Of(md)))) {
-			if contentStart, itemEnd, ok := privateIssueListItemSpan(md, l.From, l.To); ok {
-				ph := d.placeholder
-				if ph == "" {
-					ph = visitorPlaceholderIssue
+			if cs, qDepth, isList := lineInfo(l.From); isList && !lineDecorBroken {
+				if isListItemLeadingDecor(md[cs:l.From]) {
+					itemEnd := listItemEnd(md, l.To, len(md), qDepth)
+					ph := d.placeholder
+					if ph == "" {
+						ph = visitorPlaceholderIssue
+					}
+					edits = append(edits, spanEdit{cs, itemEnd, visitorLink(ph)})
+					redactedEnd = max(redactedEnd, itemEnd)
+					continue
 				}
-				edits = append(edits, spanEdit{contentStart, itemEnd, visitorLink(ph)})
-				redactedEnd = max(redactedEnd, itemEnd)
-				continue
+				lineDecorBroken = true
 			}
 		}
 
@@ -1428,15 +1466,6 @@ func listItemEnd(s string, from, limit, quoteDepth int) int {
 	return end
 }
 
-func privateIssueListItemSpan(md string, linkFrom, linkTo int) (contentStart, itemEnd int, ok bool) {
-	lineStart := strings.LastIndexByte(md[:linkFrom], '\n') + 1
-	cs, qDepth, isList := listItemPrefixAt(md, lineStart, linkFrom)
-	if !isList || !isListItemLeadingDecor(md[cs:linkFrom]) {
-		return 0, 0, false
-	}
-	return cs, listItemEnd(md, linkTo, len(md), qDepth), true
-}
-
 func mentionName(words string) (string, bool) {
 	if !strings.HasPrefix(words, "@") {
 		return "", false
@@ -1545,16 +1574,21 @@ func skipAutolink(s string, i int) int {
 }
 
 type proseIndex struct {
+	textLen      int
 	brackets     []int32 // brackets[openPos] = closePos + 1 (0 = unmatched)
 	parens       []int32 // parens[openPos] = closePos + 1 (0 = unmatched)
 	nextNonSpace []int32 // nextNonSpace[i] = first index >= i that is not ASCII/Unicode space
 	noCloseA     bool
 	closeAFrom   int
 	closeAEnd    int
+	noAngleClose bool
+	noTitleDQ    bool
+	noTitleSQ    bool
+	noTitleParen bool
 }
 
 func newProseIndex(text string, needSpaceJump bool) *proseIndex {
-	pi := &proseIndex{}
+	pi := &proseIndex{textLen: len(text)}
 	if strings.IndexByte(text, '[') >= 0 {
 		pi.brackets = make([]int32, len(text))
 		var stack []int
@@ -1665,6 +1699,151 @@ func (pi *proseIndex) findCloseA(text string, from, limit int) (int, bool) {
 	return -1, false
 }
 
+const (
+	visitorPunctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+	visitorMaxParens   = 32
+)
+
+func visitorEscaped(s string, i int) bool {
+	return s[i] == '\\' && i+1 < len(s) && strings.IndexByte(visitorPunctuation, s[i+1]) >= 0
+}
+
+func (pi *proseIndex) hasNoTitleClose(last byte) bool {
+	if pi == nil {
+		return false
+	}
+	switch last {
+	case '"':
+		return pi.noTitleDQ
+	case '\'':
+		return pi.noTitleSQ
+	case ')':
+		return pi.noTitleParen
+	default:
+		return false
+	}
+}
+
+func (pi *proseIndex) setNoTitleClose(last byte) {
+	if pi == nil {
+		return
+	}
+	switch last {
+	case '"':
+		pi.noTitleDQ = true
+	case '\'':
+		pi.noTitleSQ = true
+	case ')':
+		pi.noTitleParen = true
+	}
+}
+
+// parseValidLinkRest parses an inline link target and optional title starting at
+// '(' (s[openParen] == '('), matching internal/refs link rules: it succeeds only
+// when everything after the target is whitespace, an optional valid title, and ')'.
+func parseValidLinkRest(s string, openParen, limit int, pi *proseIndex) (target string, tFrom, tTo, titleFrom, titleTo, end int, hasTitle, valid bool) {
+	if openParen >= limit || s[openParen] != '(' {
+		return "", 0, 0, 0, 0, 0, false, false
+	}
+	i := openParen + 1
+	skipSpace := func() {
+		for i < limit && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+			i++
+		}
+	}
+	skipSpace()
+	if i >= limit {
+		return "", 0, 0, 0, 0, 0, false, false
+	}
+	if s[i] == '<' {
+		if pi != nil && pi.noAngleClose {
+			return "", 0, 0, 0, 0, 0, false, false
+		}
+		i++
+		tFrom = i
+		for i < limit && s[i] != '>' {
+			if s[i] == '<' || s[i] == '\n' {
+				return "", 0, 0, 0, 0, 0, false, false
+			}
+			if visitorEscaped(s, i) {
+				i += 2
+				continue
+			}
+			i++
+		}
+		if i >= limit || s[i] != '>' {
+			if pi != nil && limit == pi.textLen {
+				pi.noAngleClose = true
+			}
+			return "", 0, 0, 0, 0, 0, false, false
+		}
+		tTo = i
+		i++
+	} else {
+		tFrom = i
+		depth := 0
+		for i < limit && s[i] > ' ' {
+			if visitorEscaped(s, i) {
+				i += 2
+				continue
+			}
+			if s[i] == '(' {
+				depth++
+			} else if s[i] == ')' {
+				if depth == 0 {
+					break
+				}
+				depth--
+			}
+			if depth > visitorMaxParens {
+				return "", 0, 0, 0, 0, 0, false, false
+			}
+			i++
+		}
+		if depth > 0 {
+			return "", 0, 0, 0, 0, 0, false, false
+		}
+		tTo = i
+	}
+	before := i
+	skipSpace()
+	if i > before && i < limit && (s[i] == '"' || s[i] == '\'' || s[i] == '(') {
+		first, last := s[i], s[i]
+		if first == '(' {
+			last = ')'
+		}
+		if pi.hasNoTitleClose(last) {
+			return "", 0, 0, 0, 0, 0, false, false
+		}
+		i++
+		titleFrom = i
+		for i < limit && s[i] != last {
+			if visitorEscaped(s, i) {
+				i += 2
+				continue
+			}
+			if first == '(' && s[i] == '(' {
+				return "", 0, 0, 0, 0, 0, false, false
+			}
+			i++
+		}
+		if i >= limit {
+			if pi != nil && limit == pi.textLen {
+				pi.setNoTitleClose(last)
+			}
+			return "", 0, 0, 0, 0, 0, false, false
+		}
+		titleTo = i
+		hasTitle = true
+		i++
+		skipSpace()
+	}
+	if i >= limit || s[i] != ')' {
+		return "", 0, 0, 0, 0, 0, false, false
+	}
+	return unescapeLinkAddress(s[tFrom:tTo]), tFrom, tTo, titleFrom, titleTo, i + 1, hasTitle, true
+}
+
 // extractLinkTarget parses the target of an inline link starting at '(' (s[openParen] == '('),
 // using the precomputed paren match table so malformed or nested links rejected by refs.Links
 // are still parsed and checked in O(1) amortized time.
@@ -1736,22 +1915,11 @@ func (vc *visitorContext) barePathLen(s string, i, limit int) int {
 
 func (vc *visitorContext) collectProseTargets(text string, spans []string, record func(visitorTarget), addKey func(string)) {
 	pi := newProseIndex(text, false)
-	nextNL := -1
-	updateNL := func(pos int) {
-		if pos > nextNL {
-			if nl := strings.IndexByte(text[pos:], '\n'); nl >= 0 {
-				nextNL = pos + nl
-			} else {
-				nextNL = len(text)
-			}
-		}
-	}
 
 	for i := 0; i < len(text); {
-		updateNL(i)
 		if i == 0 || text[i-1] == '\n' {
 			if cs, _, isList := listItemPrefixAt(text, i, len(text)); isList {
-				if key, ok := leadingCodeIssueKey(text, cs, len(text), spans); ok {
+				if key, ok := leadingCodeIssueKey(text, cs, len(text), spans, pi, 0); ok {
 					addKey(key)
 				}
 			}
@@ -1784,15 +1952,21 @@ func (vc *visitorContext) collectProseTargets(text string, spans []string, recor
 			i++
 			continue
 		}
-		// Collect inline link targets (including ones refused by refs.Links) while
-		// still stepping into link labels so inner links and bare keys are collected.
+		// Collect inline link targets (including ones refused by refs.Links).
+		// Only jump to the closing ')' for a valid link without a title; scan
+		// link titles and invalid parenthesized text like normal prose.
 		if text[i] == ']' && i+1 < len(text) && text[i+1] == '(' {
-			if target, _, _, end, ok := extractLinkTarget(text, i+1, len(text), pi); ok {
+			if target, _, _, titleFrom, _, end, hasTitle, valid := parseValidLinkRest(text, i+1, len(text), pi); valid {
 				record(vc.parseTarget(target))
-				if end <= nextNL {
+				if hasTitle {
+					i = titleFrom
+				} else {
 					i = end
-					continue
 				}
+				continue
+			}
+			if target, _, _, _, ok := extractLinkTarget(text, i+1, len(text), pi); ok {
+				record(vc.parseTarget(target))
 			}
 			i += 2
 			continue
@@ -1830,7 +2004,10 @@ func (vc *visitorContext) collectProseTargets(text string, spans []string, recor
 	}
 }
 
-func leadingCodeIssueKey(text string, start, limit int, spans []string) (string, bool) {
+func leadingCodeIssueKey(text string, start, limit int, spans []string, pi *proseIndex, depth int) (string, bool) {
+	if depth > visitorMaxLabelDepth {
+		return "", false
+	}
 	i := start
 	usedCheckbox := false
 	for i < limit {
@@ -1839,19 +2016,22 @@ func leadingCodeIssueKey(text string, start, limit int, spans []string) (string,
 			i++
 		case '[':
 			if usedCheckbox {
-				return "", false
+				goto check
 			}
-			m := visitorCheckboxRe.FindStringIndex(text[i:limit])
-			if m == nil {
-				return "", false
+			if m := visitorCheckboxRe.FindStringIndex(text[i:limit]); m != nil {
+				usedCheckbox = true
+				i += m[1]
+				continue
 			}
-			usedCheckbox = true
-			i += m[1]
+			goto check
 		default:
 			goto check
 		}
 	}
 check:
+	if i >= limit {
+		return "", false
+	}
 	if end := codeSignEnd(text, i); end > i && end <= limit {
 		idx := parseUintASCII(text[i+1 : end-1])
 		if idx >= 0 && idx < len(spans) {
@@ -1859,6 +2039,16 @@ check:
 			if m := issueKeyRe.FindStringIndex(inner); m != nil && m[0] == 0 && m[1] == len(inner) {
 				return inner, true
 			}
+		}
+		return "", false
+	}
+	if text[i] == '[' || (text[i] == '!' && i+1 < limit && text[i+1] == '[') {
+		openPos := i
+		if text[i] == '!' {
+			openPos = i + 1
+		}
+		if closeIdx := pi.matchBracket(openPos, limit); closeIdx >= 0 {
+			return leadingCodeIssueKey(text, openPos+1, closeIdx, spans, pi, depth+1)
 		}
 	}
 	return "", false
@@ -1915,7 +2105,7 @@ check:
 		if closeIdx >= 0 {
 			after := closeIdx + 1
 			if after < limit && text[after] == '(' {
-				if target, _, _, _, ok := extractLinkTarget(text, after, limit, pi); ok {
+				if target, _, _, _, _, _, _, valid := parseValidLinkRest(text, after, limit, pi); valid {
 					t, d := vc.decideRaw(target)
 					if vc.isRedactedIssueDecision(t, d) {
 						return d.placeholder, true
@@ -1924,6 +2114,15 @@ check:
 						return "", false
 					}
 					return vc.leadingPrivateIssuePlaceholder(text, openPos+1, closeIdx, spans, pi, depth+1)
+				}
+				if target, _, _, _, ok := extractLinkTarget(text, after, limit, pi); ok {
+					t, d := vc.decideRaw(target)
+					if vc.isRedactedIssueDecision(t, d) {
+						return d.placeholder, true
+					}
+					if d.action == vaRewrite {
+						return "", false
+					}
 				}
 			}
 			if after < limit && text[after] == '[' {
@@ -2021,19 +2220,8 @@ check:
 func (vc *visitorContext) rewriteProseRange(text string, from, to, depth int, plain bool, spans []string, pi *proseIndex) string {
 	var out strings.Builder
 	out.Grow(to - from)
-	nextNL := -1
-	updateNL := func(pos int) {
-		if pos > nextNL {
-			if nl := strings.IndexByte(text[pos:to], '\n'); nl >= 0 {
-				nextNL = pos + nl
-			} else {
-				nextNL = to
-			}
-		}
-	}
 
 	for i := from; i < to; {
-		updateNL(i)
 		if depth == 0 && (i == from || text[i-1] == '\n') {
 			if cs, qDepth, isList := listItemPrefixAt(text, i, to); isList {
 				if ph, redactItem := vc.leadingPrivateIssuePlaceholder(text, cs, to, spans, pi, 0); redactItem {
@@ -2086,14 +2274,14 @@ func (vc *visitorContext) rewriteProseRange(text string, from, to, depth int, pl
 			continue
 		}
 		if text[i] == '!' && i+1 < to && text[i+1] == '[' && depth < visitorMaxLabelDepth {
-			if repl, next, ok := vc.handleBracket(text, i, to, true, depth, plain, spans, pi, nextNL); ok {
+			if repl, next, ok := vc.handleBracket(text, i, to, true, depth, plain, spans, pi); ok {
 				out.WriteString(repl)
 				i = next
 				continue
 			}
 		}
 		if text[i] == '[' && depth < visitorMaxLabelDepth {
-			if repl, next, ok := vc.handleBracket(text, i, to, false, depth, plain, spans, pi, nextNL); ok {
+			if repl, next, ok := vc.handleBracket(text, i, to, false, depth, plain, spans, pi); ok {
 				out.WriteString(repl)
 				i = next
 				continue
@@ -2171,7 +2359,7 @@ func placeholderFor(text string, plain bool) string {
 	return visitorLink(text)
 }
 
-func (vc *visitorContext) handleBracket(text string, start, limit int, image bool, depth int, plain bool, spans []string, pi *proseIndex, nextNL int) (string, int, bool) {
+func (vc *visitorContext) handleBracket(text string, start, limit int, image bool, depth int, plain bool, spans []string, pi *proseIndex) (string, int, bool) {
 	openPos := start
 	if image {
 		openPos = start + 1
@@ -2184,10 +2372,12 @@ func (vc *visitorContext) handleBracket(text string, start, limit int, image boo
 	after := closeIdx + 1
 
 	// Inline link/image: [label](target) or ![alt](target).
-	// Re-check target here so anything refused by refs.Links (malformed quoted titles,
-	// nested links, etc.) fails closed instead of passing through unread.
+	// Treat it as a kept/rewritten inline link only when everything after target
+	// is an optional valid title followed by ')'. Filter any link title as plain
+	// text; otherwise fail closed for redacted targets and fall through so the
+	// label is checked as a shortcut ref and the parenthesized text as prose.
 	if after < limit && text[after] == '(' {
-		if target, tFrom, tTo, end, ok := extractLinkTarget(text, after, limit, pi); ok {
+		if target, tFrom, tTo, titleFrom, titleTo, end, hasTitle, valid := parseValidLinkRest(text, after, limit, pi); valid {
 			_, d := vc.decideRaw(target)
 			switch d.action {
 			case vaRedact:
@@ -2202,18 +2392,28 @@ func (vc *visitorContext) handleBracket(text string, start, limit int, image boo
 				if rTo < end && rFrom > after && text[rTo] == '>' && text[rFrom-1] == '<' {
 					rFrom, rTo = rFrom-1, rTo+1
 				}
+				if hasTitle {
+					title := vc.rewriteProseRange(text, titleFrom, titleTo, depth+1, true, spans, pi)
+					return prefix + inner + text[closeIdx:rFrom] + d.url + text[rTo:titleFrom] + title + text[titleTo:end], end, true
+				}
 				return prefix + inner + text[closeIdx:rFrom] + d.url + text[rTo:end], end, true
 			default:
-				// Avoid swallowing unread subsequent lines on unclosed/multiline parens.
-				if end > nextNL {
-					return "", 0, false
-				}
 				prefix := "["
 				if image {
 					prefix = "!["
 				}
 				inner := vc.rewriteProseRange(text, labelStart, closeIdx, depth+1, true, spans, pi)
+				if hasTitle {
+					title := vc.rewriteProseRange(text, titleFrom, titleTo, depth+1, true, spans, pi)
+					return prefix + inner + text[closeIdx:titleFrom] + title + text[titleTo:end], end, true
+				}
 				return prefix + inner + text[closeIdx:end], end, true
+			}
+		}
+		if target, _, _, end, ok := extractLinkTarget(text, after, limit, pi); ok {
+			_, d := vc.decideRaw(target)
+			if d.action == vaRedact {
+				return placeholderFor(d.placeholder, plain), end, true
 			}
 		}
 	}
@@ -2239,10 +2439,11 @@ func (vc *visitorContext) handleBracket(text string, start, limit int, image boo
 	}
 
 	// Shortcut reference link/image: [ref] or ![ref].
-	// Do not skip when ':' follows: a line inside a paragraph or list item like
-	// "[TITLE]: more text" is a shortcut reference usage, not a definition.
+	// Do not skip when ':' follows (a paragraph line like "[TITLE]: more text"
+	// is a shortcut reference usage) or when '(' follows something that failed
+	// inline-link validation (like "[TITLE](see below)").
 	if (start == 0 || (text[start-1] != ']' && text[start-1] != '\\')) &&
-		(after >= limit || (text[after] != '(' && text[after] != '[')) {
+		(after >= limit || text[after] != '[') {
 		if ph, _, redacted := vc.lookupRedactedDef(text, labelStart, closeIdx, spans, pi); redacted {
 			return placeholderFor(ph, plain), after, true
 		}
