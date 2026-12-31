@@ -66,23 +66,25 @@ func TestShortLink(t *testing.T) {
 		name string
 		code string
 		want string
+		byID string
 	}{
-		{"issue", str(issueShort, "code"), issueLong},
-		{"page", str(pageShort, "code"), pageLong},
+		{"issue", str(issueShort, "code"), issueLong, "/i/" + str(issue, "id")},
+		{"page", str(pageShort, "code"), pageLong, "/p/" + str(page, "id")},
 	} {
-		// Signed out and signed in redirect identically with Cache-Control: no-store and no fragment.
+		// Names are for who may read the target. Signed out it leads to the ID, never cached.
 		for _, who := range []struct {
 			name   string
 			cookie *http.Cookie
+			want   string
 		}{
-			{"signed out", nil},
-			{"signed in", w.admin.cookie},
+			{"signed out", nil, tc.byID},
+			{"signed in", w.admin.cookie, tc.want},
 		} {
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
 				status, hdr, _ := getRoot(method, "/s/"+tc.code, who.cookie)
 				same(t, tc.name+" "+who.name+" "+method+" status", status, 302)
 				same(t, tc.name+" "+who.name+" "+method+" cache", hdr.Get("Cache-Control"), "no-store")
-				same(t, tc.name+" "+who.name+" "+method+" location", hdr.Get("Location"), tc.want)
+				same(t, tc.name+" "+who.name+" "+method+" location", hdr.Get("Location"), who.want)
 			}
 		}
 		// Link card after redirect matches the long URL card when the web app is embedded.
