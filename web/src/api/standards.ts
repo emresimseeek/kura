@@ -8,6 +8,7 @@ import {
 import { api } from "./client";
 import { keys } from "./keys";
 import { useOptimisticMutation } from "./optimistic";
+import { patchQueryData } from "./query-client";
 import type {
   IncompleteCount,
   Project,
@@ -188,7 +189,8 @@ export function useRequireDates(projectId: string) {
     },
     applyAnswer: (queryClient, standards, required) => {
       const next = projectDates(queryClient, required);
-      queryClient.setQueryData<ProjectDetail>(
+      patchQueryData<ProjectDetail>(
+        queryClient,
         keys.project(projectId),
         (old) => old && { ...old, ...next },
       );
@@ -217,7 +219,7 @@ export function useSwitchWorkspaceStandards(workspaceId: string) {
       draft.setItem<Workspace>(keys.workspaces, workspaceId, { standards_enabled: false });
     },
     applyAnswer: (queryClient, updated) => {
-      queryClient.setQueryData<Workspace[]>(keys.workspaces, (old) =>
+      patchQueryData<Workspace[]>(queryClient, keys.workspaces, (old) =>
         old?.map((workspace) => (workspace.id === updated.id ? updated : workspace)),
       );
     },

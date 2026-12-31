@@ -595,19 +595,31 @@ func TestBackupTrouble(t *testing.T) {
 		problem string
 		good    bool
 	}{
-		"good":                       {backupState{SuccessAt: ago(9), Archive: "b"}, check(checkGood, "b", 8), at(100), "", true},
-		"good without load":          {backupState{SuccessAt: ago(9), Archive: "b"}, checkState{BackupCheck: BackupCheck{State: checkGood, Archive: "b", CheckedAt: ago(8), Skipped: []string{skippedLoad}}}, at(100), checkUnchecked, false},
-		"failed":                     {backupState{SuccessAt: ago(9), Archive: "b", Error: "full"}, check(checkGood, "b", 8), at(100), troubleFailed, false},
-		"late":                       {backupState{SuccessAt: ago(37), Archive: "b"}, check(checkGood, "b", 36), at(1), troubleLate, false},
-		"just in time":               {backupState{SuccessAt: ago(36), Archive: "b"}, check(checkGood, "b", 35), at(1), "", true},
-		"damaged":                    {backupState{SuccessAt: ago(9), Archive: "b"}, check(checkDamaged, "b", 8), at(100), checkDamaged, false},
-		"not checked":                {backupState{SuccessAt: ago(9), Archive: "b"}, check(checkUnchecked, "b", 8), at(100), checkUnchecked, false},
-		"checked long ago":           {backupState{SuccessAt: ago(9), Archive: "b"}, check(checkGood, "a", 37), at(100), checkUnchecked, false},
-		"being checked":              {backupState{SuccessAt: ago(1), Archive: "b"}, check(checkGood, "a", 25), at(100), "", false},
-		"first one after the update": {backupState{SuccessAt: ago(9)}, checkState{}, at(1), "", false},
-		"never checked":              {backupState{SuccessAt: ago(9)}, checkState{}, at(37), checkUnchecked, false},
-		"set up a moment ago":        {backupState{}, checkState{}, at(1), "", false},
-		"never made":                 {backupState{}, checkState{}, at(37), troubleLate, false},
+		"good":                                    {backupState{SuccessAt: ago(9), Archive: "b"}, check(checkGood, "b", 8), at(100), "", true},
+		"good without load":                       {backupState{SuccessAt: ago(9), Archive: "b"}, checkState{BackupCheck: BackupCheck{State: checkGood, Archive: "b", CheckedAt: ago(8), Skipped: []string{skippedLoad}}}, at(100), checkUnchecked, false},
+		"good without load right after update":    {backupState{SuccessAt: ago(9), Archive: "b"}, checkState{BackupCheck: BackupCheck{State: checkGood, Archive: "b", CheckedAt: ago(8), Skipped: []string{skippedLoad}}}, at(1), "", false},
+		"good without load at 36h":                {backupState{SuccessAt: ago(9), Archive: "b"}, checkState{BackupCheck: BackupCheck{State: checkGood, Archive: "b", CheckedAt: ago(8), Skipped: []string{skippedLoad}}}, at(36), "", false},
+		"good without load after 36h":             {backupState{SuccessAt: ago(9), Archive: "b"}, checkState{BackupCheck: BackupCheck{State: checkGood, Archive: "b", CheckedAt: ago(8), Skipped: []string{skippedLoad}}}, at(37), checkUnchecked, false},
+		"good without load old check after start": {backupState{SuccessAt: ago(9), Archive: "b"}, checkState{BackupCheck: BackupCheck{State: checkGood, Archive: "b", CheckedAt: ago(37), Skipped: []string{skippedLoad}}}, at(1), checkUnchecked, false},
+		"good without load old check at 36h":      {backupState{SuccessAt: ago(9), Archive: "b"}, checkState{BackupCheck: BackupCheck{State: checkGood, Archive: "b", CheckedAt: ago(36), Skipped: []string{skippedLoad}}}, at(1), "", false},
+		"good without load and rows after start":  {backupState{SuccessAt: ago(9), Archive: "b"}, checkState{BackupCheck: BackupCheck{State: checkGood, Archive: "b", CheckedAt: ago(8), Skipped: []string{skippedRows, skippedLoad}}}, at(1), "", false},
+		"good without load different archive":     {backupState{SuccessAt: ago(9), Archive: "b"}, checkState{BackupCheck: BackupCheck{State: checkGood, Archive: "a", CheckedAt: ago(8), Skipped: []string{skippedLoad}}}, at(1), "", false},
+		"not checked after update":                {backupState{SuccessAt: ago(9), Archive: "b"}, checkState{BackupCheck: BackupCheck{State: checkUnchecked, Archive: "b", CheckedAt: ago(0), Skipped: []string{skippedLoad}}}, at(1), checkUnchecked, false},
+		"damaged after update":                    {backupState{SuccessAt: ago(9), Archive: "b"}, check(checkDamaged, "b", 0), at(1), checkDamaged, false},
+		"failed after update":                     {backupState{SuccessAt: ago(9), Archive: "b", Error: "full"}, check(checkGood, "b", 0), at(1), troubleFailed, false},
+		"late after update":                       {backupState{SuccessAt: ago(37), Archive: "b"}, checkState{BackupCheck: BackupCheck{State: checkGood, Archive: "b", CheckedAt: ago(8), Skipped: []string{skippedLoad}}}, at(1), troubleLate, false},
+		"failed with old check after update":      {backupState{SuccessAt: ago(9), Archive: "b", Error: "full"}, checkState{BackupCheck: BackupCheck{State: checkGood, Archive: "b", CheckedAt: ago(8), Skipped: []string{skippedLoad}}}, at(1), troubleFailed, false},
+		"failed":                                  {backupState{SuccessAt: ago(9), Archive: "b", Error: "full"}, check(checkGood, "b", 8), at(100), troubleFailed, false},
+		"late":                                    {backupState{SuccessAt: ago(37), Archive: "b"}, check(checkGood, "b", 36), at(1), troubleLate, false},
+		"just in time":                            {backupState{SuccessAt: ago(36), Archive: "b"}, check(checkGood, "b", 35), at(1), "", true},
+		"damaged":                                 {backupState{SuccessAt: ago(9), Archive: "b"}, check(checkDamaged, "b", 8), at(100), checkDamaged, false},
+		"not checked":                             {backupState{SuccessAt: ago(9), Archive: "b"}, check(checkUnchecked, "b", 8), at(100), checkUnchecked, false},
+		"checked long ago":                        {backupState{SuccessAt: ago(9), Archive: "b"}, check(checkGood, "a", 37), at(100), checkUnchecked, false},
+		"being checked":                           {backupState{SuccessAt: ago(1), Archive: "b"}, check(checkGood, "a", 25), at(100), "", false},
+		"first one after the update":              {backupState{SuccessAt: ago(9)}, checkState{}, at(1), "", false},
+		"never checked":                           {backupState{SuccessAt: ago(9)}, checkState{}, at(37), checkUnchecked, false},
+		"set up a moment ago":                     {backupState{}, checkState{}, at(1), "", false},
+		"never made":                              {backupState{}, checkState{}, at(37), troubleLate, false},
 	} {
 		if problem, good := trouble(x.b, x.c, now, x.started); problem != x.problem || good != x.good {
 			t.Errorf("%s: got %q and %v", name, problem, good)
@@ -674,6 +686,139 @@ func TestBackupNotices(t *testing.T) {
 		e.ok(e.DeleteNotifications(ctx, admin, nil, true, false))
 		if list := inbox(admin, NotificationQuery{}); len(list.Items) != 1 || list.Items[0].ID != got[1].ID {
 			t.Errorf("after deleting the read ones there are %+v", list)
+		}
+	})
+}
+
+func TestBackupNoticesOldCheckGrace(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.Cfg.BackupDir, e.Cfg.SMTPURL = "/backups", "smtp://mail.test"
+		e.sql(`UPDATE users SET is_admin = TRUE WHERE id = ?`, e.owner.UserID)
+		admin := e.owner
+		admin.IsAdmin = true
+		now := time.Now()
+		saveStates := func(b backupState, c BackupCheck, alarm string) {
+			t.Helper()
+			b.Name = "/backups"
+			e.ok(saveSetting(ctx, e.DB.Q(), "backup_disk", toJSON(b)))
+			e.ok(saveSetting(ctx, e.DB.Q(), "backup_check_disk", toJSON(checkState{Name: "/backups", BackupCheck: c})))
+			e.ok(saveSetting(ctx, e.DB.Q(), "backup_alarm", alarm))
+			e.sql(`DELETE FROM system_notices`)
+			e.sql(`DELETE FROM jobs WHERE kind = 'mail'`)
+		}
+		notices := func() []Notification {
+			t.Helper()
+			return must(e.Notifications(ctx, admin, NotificationQuery{}))(t).Items
+		}
+		mails := func() int { return e.count(`SELECT COUNT(*) FROM jobs WHERE kind = 'mail'`) }
+
+		oldCheck := func(hoursAgo time.Duration) BackupCheck {
+			return BackupCheck{
+				Archive:   "kura-nightly-2026-12-30.tar.gz",
+				CheckedAt: now.Add(-hoursAgo).UnixMilli(),
+				State:     checkGood,
+				Skipped:   []string{skippedLoad},
+			}
+		}
+		goodCheck := BackupCheck{
+			Archive:   "kura-nightly-2026-12-30.tar.gz",
+			CheckedAt: now.UnixMilli(),
+			State:     checkGood,
+			Skipped:   []string{},
+		}
+		recentBackup := backupState{SuccessAt: now.Add(-9 * time.Hour).UnixMilli(), Archive: "kura-nightly-2026-12-30.tar.gz"}
+
+		// Old record right after start: no notice, no mail, still none after the first good check.
+		e.Started = now.Add(-time.Hour)
+		saveStates(recentBackup, oldCheck(8*time.Hour), "{}")
+		e.ok(e.WatchBackups(ctx))
+		if places := must(e.backupPlaces(ctx))(t); len(places) != 1 || places[0].Problem != "" || places[0].good {
+			t.Fatalf("waiting places = %+v, want empty problem and not good", places)
+		}
+		if got, m := notices(), mails(); len(got) != 0 || m != 0 {
+			t.Fatalf("waiting sent %d notices and %d mails", len(got), m)
+		}
+		e.ok(saveSetting(ctx, e.DB.Q(), "backup_check_disk", toJSON(checkState{Name: "/backups", BackupCheck: goodCheck})))
+		e.ok(e.WatchBackups(ctx))
+		if got, m := notices(), mails(); len(got) != 0 || m != 0 {
+			t.Fatalf("after good check sent %d notices and %d mails", len(got), m)
+		}
+
+		// Old record after 36 hours without a check: one unchecked notice and one mail.
+		e.Started = now.Add(-37 * time.Hour)
+		saveStates(recentBackup, oldCheck(8*time.Hour), "{}")
+		for range 2 {
+			e.ok(e.WatchBackups(ctx))
+		}
+		if got, m := notices(), mails(); len(got) != 1 || m != 1 ||
+			got[0].Event.Kind != noticeBackupFailed || got[0].Details["problem"] != checkUnchecked ||
+			got[0].Details["error"] != "the dump was not loaded into a database" {
+			t.Fatalf("after 36h got %+v and %d mails", got, m)
+		}
+
+		// Old check older than 36 hours even after a fresh restart: one unchecked notice and one mail.
+		e.Started = now.Add(-time.Hour)
+		saveStates(recentBackup, oldCheck(37*time.Hour), "{}")
+		e.ok(e.WatchBackups(ctx))
+		if got, m := notices(), mails(); len(got) != 1 || m != 1 ||
+			got[0].Event.Kind != noticeBackupFailed || got[0].Details["problem"] != checkUnchecked {
+			t.Fatalf("old check after restart got %+v and %d mails", got, m)
+		}
+
+		// Alarm already set: nothing while waiting, "good again" after the first good check.
+		e.Started = now.Add(-time.Hour)
+		saveStates(recentBackup, oldCheck(8*time.Hour), toJSON(map[string]backupAlarm{placeDisk: {Name: "/backups", At: now.Add(-2 * time.Hour).UnixMilli()}}))
+		e.ok(e.WatchBackups(ctx))
+		if got, m := notices(), mails(); len(got) != 0 || m != 0 {
+			t.Fatalf("with alarm while waiting sent %d notices and %d mails", len(got), m)
+		}
+		e.ok(saveSetting(ctx, e.DB.Q(), "backup_check_disk", toJSON(checkState{Name: "/backups", BackupCheck: goodCheck})))
+		e.ok(e.WatchBackups(ctx))
+		if got, m := notices(), mails(); len(got) != 1 || m != 1 || got[0].Event.Kind != noticeBackupGood {
+			t.Fatalf("with alarm after good check got %+v and %d mails", got, m)
+		}
+
+		// Real unchecked, damaged, failed, and late right after start are reported at once.
+		e.Started = now.Add(-time.Hour)
+		for name, tc := range map[string]struct {
+			b       backupState
+			c       BackupCheck
+			problem string
+			errText string
+		}{
+			"unchecked": {
+				recentBackup,
+				BackupCheck{Archive: recentBackup.Archive, CheckedAt: now.UnixMilli(), State: checkUnchecked, Error: diskFullSkipReason, Skipped: []string{skippedLoad}},
+				checkUnchecked,
+				diskFullSkipReason,
+			},
+			"damaged": {
+				recentBackup,
+				BackupCheck{Archive: recentBackup.Archive, CheckedAt: now.UnixMilli(), State: checkDamaged, Error: "corrupt"},
+				checkDamaged,
+				"corrupt",
+			},
+			"failed": {
+				backupState{SuccessAt: recentBackup.SuccessAt, Archive: recentBackup.Archive, Error: "disk full"},
+				goodCheck,
+				troubleFailed,
+				"disk full",
+			},
+			"late": {
+				backupState{SuccessAt: now.Add(-37 * time.Hour).UnixMilli(), Archive: recentBackup.Archive},
+				oldCheck(8 * time.Hour),
+				troubleLate,
+				"",
+			},
+		} {
+			saveStates(tc.b, tc.c, "{}")
+			e.ok(e.WatchBackups(ctx))
+			got, m := notices(), mails()
+			if len(got) != 1 || m != 1 || got[0].Event.Kind != noticeBackupFailed ||
+				got[0].Details["problem"] != tc.problem || got[0].Details["error"] != tc.errText {
+				t.Errorf("%s right after start got %+v and %d mails, want problem=%q error=%q", name, got, m, tc.problem, tc.errText)
+			}
 		}
 	})
 }

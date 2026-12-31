@@ -2,9 +2,12 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { makeDetail, makeIssue, makeProject, makeProjectDetail } from "@/test/fixtures";
 import { mockApi } from "@/test/mock-api";
 import * as appBuild from "./app-build";
+import { api } from "./client";
+import { staleTime } from "./freshness";
+import { applyPatch } from "./issue-cache";
 import { keys } from "./keys";
 import { connectLive, reconnectDelay, staleKeys } from "./live";
-import type { IssueList } from "./types";
+import type { IssueDetail, IssueList, ProjectTalk } from "./types";
 
 describe("reconnectDelay", () => {
   it("grows, stays below a limit and is spread out", () => {
@@ -501,4 +504,374 @@ describe("connectLive", () => {
     }
     disconnect();
   });
+
+  it("keeps an off-screen list marked stale when one issue changes after a batch", async () => {
+    const project = makeProject({ statuses: makeProjectDetail().statuses });
+    const backlog = project.statuses.find((item) => item.category === "backlog")?.id ?? "";
+    const todo = project.statuses.find((item) => item.category === "todo")?.id ?? "";
+    const ids = ["a", "b", "c", "d", "e", "f", "g"];
+    const items = ids.map((id, index) =>
+      makeIssue({
+        id,
+        key: `KUR-${index + 1}`,
+        project_id: project.id,
+        status_id: backlog,
+        rank: id,
+      }),
+    );
+    const issueG = makeIssue({
+      id: "g",
+      key: "KUR-7",
+      project_id: project.id,
+      status_id: todo,
+      rank: "g",
+    });
+    const freshList: IssueList = {
+      items: items.map((item) => ({ ...item, status_id: todo })),
+      total: items.length,
+    };
+    const calls = mockApi({
+      "GET /issues/g": makeDetail(issueG),
+      "GET /workspaces/w/issues": freshList,
+    });
+    const client = new QueryClient();
+    const list = keys.issueList("w", { project_id: project.id });
+    client.setQueryData(keys.projects("w"), [project]);
+    vi.setSystemTime(1_000);
+    client.setQueryData<IssueList>(list, { items, total: items.length });
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+
+    const say = (id: string) =>
+      sockets[0]?.onmessage?.({
+        data: JSON.stringify({
+          kind: "issue.updated",
+          workspace_id: "w",
+          project_id: project.id,
+          issue_id: id,
+        }),
+      });
+    for (const id of ids.slice(0, 6)) say(id);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(client.getQueryState(list)?.isInvalidated).toBe(true);
+    expect(calls.filter((call) => call.path === "/workspaces/w/issues")).toHaveLength(0);
+
+    vi.setSystemTime(5_000);
+    say("g");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(client.getQueryState(list)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(list)?.dataUpdatedAt).toBe(1_000);
+    expect(calls.filter((call) => call.path === "/workspaces/w/issues")).toHaveLength(0);
+
+    // Opening the list fetches once from the server and clears the mark.
+    const close = new QueryObserver(client, {
+      queryKey: list,
+      queryFn: () => api.get<IssueList>("/workspaces/w/issues"),
+    }).subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.filter((call) => call.path === "/workspaces/w/issues")).toHaveLength(1);
+    expect(client.getQueryState(list)?.isInvalidated).toBe(false);
+    expect(
+      client.getQueryData<IssueList>(list)?.items.every((item) => item.status_id === todo),
+    ).toBe(true);
+    close();
+    disconnect();
+  });
+
+  it("keeps cached issue details marked stale when a batch is followed by a single update", async () => {
+    const project = makeProject({ statuses: makeProjectDetail().statuses });
+    const backlog = project.statuses.find((item) => item.category === "backlog")?.id ?? "";
+    const todo = project.statuses.find((item) => item.category === "todo")?.id ?? "";
+    const child = makeIssue({
+      id: "child",
+      key: "KUR-10",
+      project_id: project.id,
+      status_id: backlog,
+      parent_id: "parent",
+    });
+    const parent = makeDetail({
+      ...makeIssue({ id: "parent", key: "KUR-9", project_id: project.id, status_id: backlog }),
+      children: [child],
+    });
+    const g = makeDetail({ id: "g", key: "KUR-7", project_id: project.id, status_id: backlog });
+    mockApi({
+      "GET /issues/child": makeDetail({ ...child, status_id: todo }),
+      "GET /issues/g": { ...g, status_id: todo },
+    });
+    const client = new QueryClient();
+    client.setQueryData(keys.projects("w"), [project]);
+    vi.setSystemTime(1_000);
+    client.setQueryData(keys.issue(parent.id), parent);
+    client.setQueryData(keys.issue(g.id), g);
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+
+    const say = (id: string) =>
+      sockets[0]?.onmessage?.({
+        data: JSON.stringify({
+          kind: "issue.updated",
+          workspace_id: "w",
+          project_id: project.id,
+          issue_id: id,
+        }),
+      });
+    for (const id of ["a", "b", "c", "d", "e", "f"]) say(id);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(client.getQueryState(keys.issue(parent.id))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keys.issue(g.id))?.isInvalidated).toBe(true);
+
+    vi.setSystemTime(5_000);
+    say("child");
+    say("g");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(client.getQueryState(keys.issue(parent.id))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keys.issue(parent.id))?.dataUpdatedAt).toBe(1_000);
+    expect(client.getQueryState(keys.issue(g.id))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keys.issue(g.id))?.dataUpdatedAt).toBe(1_000);
+    disconnect();
+  });
+
+  it("sends one request for an active invalidated list when written to while loading", async () => {
+    const project = makeProject({ statuses: makeProjectDetail().statuses });
+    const backlog = project.statuses.find((item) => item.category === "backlog")?.id ?? "";
+    const todo = project.statuses.find((item) => item.category === "todo")?.id ?? "";
+    const g = makeIssue({ id: "g", key: "KUR-7", project_id: project.id, status_id: backlog });
+    const initial: IssueList = { items: [g], total: 1 };
+    const refreshed: IssueList = { items: [{ ...g, status_id: todo }], total: 1 };
+    let resolveReload = (_list: IssueList) => {};
+    const load = vi
+      .fn<() => Promise<IssueList>>()
+      .mockResolvedValueOnce(initial)
+      .mockImplementationOnce(
+        () =>
+          new Promise<IssueList>((resolve) => {
+            resolveReload = resolve;
+          }),
+      );
+    const client = new QueryClient();
+    const list = keys.issueList("w", { project_id: project.id });
+    client.setQueryData(keys.projects("w"), [project]);
+    const close = new QueryObserver(client, { queryKey: list, queryFn: load }).subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(load).toHaveBeenCalledTimes(1);
+
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+    for (const id of ["a", "b", "c", "d", "e", "f"]) {
+      sockets[0]?.onmessage?.({
+        data: JSON.stringify({
+          kind: "issue.updated",
+          workspace_id: "w",
+          project_id: project.id,
+          issue_id: id,
+        }),
+      });
+    }
+    await vi.advanceTimersByTimeAsync(500);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(client.getQueryState(list)?.isInvalidated).toBe(true);
+
+    // Partial write while loading must keep the mark and trigger no second request.
+    applyPatch(client, { id: "g", issue: { status_id: todo }, detail: {} });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(client.getQueryState(list)?.isInvalidated).toBe(true);
+
+    resolveReload(refreshed);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(client.getQueryState(list)?.isInvalidated).toBe(false);
+    close();
+    disconnect();
+  });
+
+  it("does not make a pre-connection list infinitely fresh after one live update", async () => {
+    const project = makeProject({ statuses: makeProjectDetail().statuses });
+    const issue = makeIssue({ id: "g", project_id: project.id, title: "Old" });
+    mockApi({ "GET /issues/g": makeDetail({ ...issue, title: "New" }) });
+    const client = new QueryClient();
+    const list = keys.issueList("w", { project_id: project.id });
+    client.setQueryData(keys.projects("w"), [project]);
+    vi.setSystemTime(1_000);
+    client.setQueryData<IssueList>(list, { items: [issue], total: 1 });
+
+    vi.setSystemTime(5_000);
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+
+    vi.setSystemTime(8_000);
+    sockets[0]?.onmessage?.({
+      data: JSON.stringify({
+        kind: "issue.updated",
+        workspace_id: "w",
+        project_id: project.id,
+        issue_id: "g",
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    const query = client.getQueryCache().find({ queryKey: list, exact: true });
+    expect(query).toBeDefined();
+    expect(client.getQueryData<IssueList>(list)?.items[0]?.title).toBe("New");
+    expect(query?.state.dataUpdatedAt).toBe(1_000);
+    expect(query ? staleTime(query) : undefined).toBe(30_000);
+    disconnect();
+  });
+
+  it("keeps open issue and talks marked stale when job.changed patches a job into them", async () => {
+    const issue = makeDetail(makeIssue({ id: "i1", project_id: "p" }));
+    const talk: ProjectTalk = {
+      id: "t1",
+      project_id: "p",
+      agent_id: "lead",
+      agent_name: "Lead",
+      unread: true,
+      open_questions: 0,
+      has_setup: true,
+      created_at: 1,
+      updated_at: 2,
+      job: null,
+      waiting_for: [],
+    };
+    const job = {
+      id: "j1",
+      project_id: "p",
+      issue_id: "i1",
+      talk_id: "t1",
+      agent_id: "lead",
+      state: "running",
+      created_at: 10,
+    };
+    mockApi({ "GET /jobs/j1": job });
+    const client = new QueryClient();
+    vi.setSystemTime(1_000);
+    const talksKey = keys.projectTalks("p");
+    const talkKey = keys.projectTalk("p", "lead");
+    client.setQueryData(keys.issue("i1"), issue);
+    client.setQueryData(talksKey, [talk]);
+    client.setQueryData(talkKey, talk);
+    await client.invalidateQueries({ refetchType: "none" });
+
+    vi.setSystemTime(5_000);
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+    sockets[0]?.onmessage?.({
+      data: JSON.stringify({ kind: "job.changed", workspace_id: "w", project_id: "p", id: "j1" }),
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.getQueryState(keys.job("j1"))?.isInvalidated).toBe(false);
+    expect(client.getQueryData<IssueDetail>(keys.issue("i1"))?.job?.id).toBe("j1");
+    expect(client.getQueryState(keys.issue("i1"))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keys.issue("i1"))?.dataUpdatedAt).toBe(1_000);
+    expect(client.getQueryData<ProjectTalk[]>(talksKey)?.[0]?.job?.id).toBe("j1");
+    expect(client.getQueryState(talksKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(talksKey)?.dataUpdatedAt).toBe(1_000);
+    expect(client.getQueryData<ProjectTalk>(talkKey)?.job?.id).toBe("j1");
+    expect(client.getQueryState(talkKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(talkKey)?.dataUpdatedAt).toBe(1_000);
+    disconnect();
+  });
+
+  it.each(["live", "applyPatch"] as const)(
+    "keeps the mark when unsubscribing after a %s write during a reload",
+    async (source) => {
+      const project = makeProject({ statuses: makeProjectDetail().statuses });
+      const backlog = project.statuses.find((item) => item.category === "backlog")?.id ?? "";
+      const todo = project.statuses.find((item) => item.category === "todo")?.id ?? "";
+      const ids = ["a", "b", "c", "d", "e", "f", "g"];
+      const items = ids.map((id, index) =>
+        makeIssue({
+          id,
+          key: `KUR-${index + 1}`,
+          project_id: project.id,
+          status_id: backlog,
+          rank: id,
+        }),
+      );
+      const issueG = makeIssue({
+        id: "g",
+        key: "KUR-7",
+        project_id: project.id,
+        status_id: todo,
+        rank: "g",
+      });
+      const freshList: IssueList = {
+        items: items.map((item) => ({ ...item, status_id: todo })),
+        total: items.length,
+      };
+      mockApi({ "GET /issues/g": makeDetail(issueG) });
+      const requests: { signal: AbortSignal; resolve: (list: IssueList) => void }[] = [];
+      const queryFn = ({ signal }: { signal: AbortSignal }) =>
+        new Promise<IssueList>((resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason));
+          requests.push({ signal, resolve });
+        });
+      const client = new QueryClient({ defaultOptions: { queries: { staleTime } } });
+      const list = keys.issueList("w", { project_id: project.id });
+      client.setQueryData(keys.projects("w"), [project]);
+      vi.setSystemTime(1_000);
+      const disconnect = connectLive(client);
+      sockets[0]?.onopen?.();
+
+      vi.setSystemTime(3_000);
+      const close = new QueryObserver(client, { queryKey: list, queryFn }).subscribe(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toHaveLength(1);
+      requests[0]?.resolve({ items, total: items.length });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.getQueryState(list)?.dataUpdatedAt).toBe(3_000);
+
+      for (const id of ids.slice(0, 6)) {
+        sockets[0]?.onmessage?.({
+          data: JSON.stringify({
+            kind: "issue.updated",
+            workspace_id: "w",
+            project_id: project.id,
+            issue_id: id,
+          }),
+        });
+      }
+      await vi.advanceTimersByTimeAsync(500);
+      expect(requests).toHaveLength(2);
+      expect(client.getQueryState(list)?.isInvalidated).toBe(true);
+
+      vi.setSystemTime(5_000);
+      if (source === "live") {
+        sockets[0]?.onmessage?.({
+          data: JSON.stringify({
+            kind: "issue.updated",
+            workspace_id: "w",
+            project_id: project.id,
+            issue_id: "g",
+          }),
+        });
+        await vi.advanceTimersByTimeAsync(500);
+      } else {
+        applyPatch(client, { id: "g", issue: { status_id: todo }, detail: {} });
+      }
+      expect(client.getQueryState(list)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(list)?.dataUpdatedAt).toBe(3_000);
+      expect(
+        client.getQueryData<IssueList>(list)?.items.find((item) => item.id === "g")?.status_id,
+      ).toBe(todo);
+      expect(requests).toHaveLength(2);
+
+      close();
+      expect(requests[1]?.signal.aborted).toBe(true);
+      expect(client.getQueryState(list)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(list)?.dataUpdatedAt).toBe(3_000);
+
+      const reopen = new QueryObserver(client, { queryKey: list, queryFn }).subscribe(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toHaveLength(3);
+      requests[2]?.resolve(freshList);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toHaveLength(3);
+      expect(client.getQueryState(list)?.isInvalidated).toBe(false);
+      expect(
+        client.getQueryData<IssueList>(list)?.items.every((item) => item.status_id === todo),
+      ).toBe(true);
+      reopen();
+      disconnect();
+    },
+  );
 });
