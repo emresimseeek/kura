@@ -1321,6 +1321,12 @@ func CloneMap[K comparable, V any](m map[K]V) map[K]V {
 	return maps.Clone(m)
 }
 
+// EscapeFilePlaceholder returns the escaped Markdown placeholder that adf.go
+// and wiki.go emit for a local attachment name before the file is imported.
+func EscapeFilePlaceholder(name string) string {
+	return `\[` + escapeText(name, false) + `\]`
+}
+
 // SortFieldCandidates sorts candidates deterministically by name then ID.
 func SortFieldCandidates(in []FieldCandidate) {
 	slices.SortFunc(in, func(a, b FieldCandidate) int {
