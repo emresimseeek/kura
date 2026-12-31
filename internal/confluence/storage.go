@@ -126,10 +126,10 @@ func finalizeStorageResult(md string, c *storageCollector) StorageResult {
 	md = strings.Trim(md, "\n")
 	if len(md) > MaxTextBytes {
 		md, _ = mdtext.TruncateUTF8(md, MaxTextBytes)
-		md = closeOrCutOpenCodeSpan(md)
 		c.truncated = true
 	}
 	if c.truncated {
+		md = closeOrCutOpenCodeSpan(md)
 		pruneTruncatedRefs(md, c)
 	}
 	return StorageResult{
@@ -219,15 +219,15 @@ func pickMarkerPrefixFromTree(root *xmlNode) string {
 			continue
 		}
 		if n.name == "" {
-			s.feedText(n.text)
+			s.feedText(strings.ToLower(n.text))
 			continue
 		}
 		for _, v := range n.attrs {
-			s.scan(v)
+			s.scan(strings.ToLower(v))
 		}
 		if n.name == "ri:shortcut" {
 			if key, param := n.attr("ri:key"), n.attr("ri:parameter"); key != "" && param != "" {
-				s.scan(key + ":" + param)
+				s.scan(strings.ToLower(key + ":" + param))
 			}
 		}
 		for i := len(n.children) - 1; i >= 0; i-- {
@@ -245,7 +245,7 @@ func closeOrCutOpenCodeSpan(md string) string {
 	contentStart := openStart + runLen
 	if runLen > 0 && contentStart+runLen < MaxTextBytes {
 		end := min(len(md), MaxTextBytes-runLen)
-		end = mdtext.TruncateUTF8Len(md[:end], end)
+		end = mdtext.TruncateUTF8Len(md, end)
 		// Step back past any trailing backticks so we neither merge with the
 		// closing fence nor shorten an interior run down to runLen.
 		for end > contentStart && md[end-1] == '`' {

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/emresimseeek/kura/internal/mdtext"
 )
 
 func applyFallbacks(res StorageResult) string {
@@ -123,11 +125,23 @@ func checkSafeMarkdown(t testing.TB, input string, res StorageResult) {
 func checkSafeInlineLine(t testing.TB, input string, lineNo int, line string, truncated bool) {
 	t.Helper()
 	var outside strings.Builder
+	bracketDepth := 0
 	i := 0
 	for i < len(line) {
 		if line[i] == '\\' && i+1 < len(line) {
 			i += 2
 			continue
+		}
+		if bracketDepth == 0 && (line[i] == 'h' || line[i] == 'H' || line[i] == 'w' || line[i] == 'W') {
+			if u, _, ok := mdtext.BareURLAt(line, i); ok {
+				i += len(u)
+				continue
+			}
+		}
+		if line[i] == '[' {
+			bracketDepth++
+		} else if line[i] == ']' && bracketDepth > 0 {
+			bracketDepth--
 		}
 		if line[i] == '`' {
 			end := i
@@ -996,12 +1010,56 @@ func TestConvertStorageReviewFixes(t *testing.T) {
 				name: "two-backtick span cut inside closing fence",
 				in:   `<p>` + strings.Repeat("*", 100_000) + `</p><p><code>` + "`" + `&lt;img src=x onerror=alert(1)&gt;` + strings.Repeat("a", 299_964) + `</code></p>`,
 			},
+			{
+				name: "reviewer multibyte paragraph example",
+				in:   `<p>` + strings.Repeat("*", 100_000) + `</p><p><code>a` + strings.Repeat("ü", 150_000) + `</code></p>`,
+			},
+			{
+				name: "reviewer blockquote body truncated to exact MaxTextBytes",
+				in:   `<blockquote><p>` + strings.Repeat("*", 100_000) + `<code>&lt;img src=x onerror=alert(1)&gt;aa` + strings.Repeat("€", 110_000) + `</code></p></blockquote>`,
+			},
+			{
+				name: "blockquote body truncated under MaxTextBytes with 4-byte rune",
+				in:   `<blockquote><p>` + strings.Repeat("*", 100_000) + `<code>&lt;img src=x onerror=alert(1)&gt;aaaa` + strings.Repeat("😀", 80_000) + `</code></p></blockquote>`,
+			},
+			{
+				name: "callout body truncated inside inline code span",
+				in:   `<ac:structured-macro ac:name="info"><ac:rich-text-body><p>` + strings.Repeat("*", 100_000) + `<code>&lt;img src=x onerror=alert(1)&gt;aa` + strings.Repeat("€", 110_000) + `</code></p></ac:rich-text-body></ac:structured-macro>`,
+			},
+			{
+				name: "unknown macro body truncated inside inline code span",
+				in:   `<ac:structured-macro ac:name="custom"><ac:rich-text-body><p>` + strings.Repeat("*", 100_000) + `<code>&lt;img src=x onerror=alert(1)&gt;aa` + strings.Repeat("€", 110_000) + `</code></p></ac:rich-text-body></ac:structured-macro>`,
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				res := ConvertStorage(tc.in)
 				assertNoOpenInlineCode(t, tc.name, res)
 			})
+		}
+		for _, runeCase := range []struct {
+			name string
+			ch   string
+		}{
+			{name: "2byte", ch: "ü"},
+			{name: "3byte", ch: "€"},
+			{name: "4byte", ch: "😀"},
+		} {
+			for _, runLen := range []int{1, 2, 3} {
+				prefix := strings.Repeat("`", runLen-1)
+				for off := range len(runeCase.ch) {
+					name := runeCase.name + "_run" + string(rune('0'+runLen)) + "_off" + string(rune('0'+off))
+					t.Run(name, func(t *testing.T) {
+						count := (MaxTextBytes-200_000)/len(runeCase.ch) + 20
+						in := `<p>` + strings.Repeat("*", 100_000) + strings.Repeat("a", off) + `</p><p><code>` + prefix + strings.Repeat(runeCase.ch, count) + `</code></p>`
+						if len(in) >= MaxTextBytes {
+							t.Fatalf("input must stay under MaxTextBytes to hit output truncation: %d", len(in))
+						}
+						res := ConvertStorage(in)
+						assertNoOpenInlineCode(t, name, res)
+					})
+				}
+			}
 		}
 	})
 
@@ -1049,6 +1107,19 @@ func TestConvertStorageReviewFixes(t *testing.T) {
 				name:      "shortcut key and parameter join",
 				in:        `<p><ac:link><ri:shortcut ri:key="kura-ref" ri:parameter="p1"/></ac:link> <a href="/x">real</a></p>`,
 				wantAvoid: []string{"[[kura-ref:p1]]"},
+			},
+			{
+				name:      "uppercase adf node type lowercased in output",
+				in:        `<ac:adf-extension><ac:adf-node type="[[KURA-REF:p1]]"/></ac:adf-extension><p><a href="/x">real</a></p>`,
+				wantAvoid: []string{"[[kura-ref:p1]]"},
+				wantInMD:  "[[kura-ref:p1]]",
+			},
+			{
+				name:      "uppercase adf panel-type and decision state lowercased in output",
+				in:        `<ul><li><ac:adf-extension><ac:adf-node type="panel"><ac:adf-attribute key="panel-type">[[KURA-REF:p1]]</ac:adf-attribute></ac:adf-node></ac:adf-extension></li><li><ac:adf-extension><ac:adf-node type="decision-item"><ac:adf-attribute key="state">[[KURA-REF-1:p1]]</ac:adf-attribute></ac:adf-node></ac:adf-extension></li></ul><p><a href="/x">real</a></p>`,
+				wantAvoid: []string{"[[kura-ref:p1]]", "[[kura-ref-1:p1]]"},
+				wantInMD:  `\[\[kura-ref:p1\]\]`,
+				wantPfx:   "[[kura-ref-2:",
 			},
 		}
 		for _, tc := range cases {
@@ -1194,6 +1265,7 @@ func FuzzConvertStorage(f *testing.F) {
 		"<table><tr><td><ac:structured-macro ac:name=\"code\"><ac:plain-text-body></ac:plain-text-body></ac:structured-macro><ac:structured-macro ac:name=\"code\"><ac:plain-text-body><![CDATA[`<img src=x onerror=alert(1)>]]></ac:plain-text-body></ac:structured-macro></td></tr></table>",
 		`<pre>[[kura&#45;ref:p1]]</pre><p><a href="/x">real</a></p>`,
 		`<pre>kura<b/>-ref:p1</pre><p><a href="/x">real</a></p>`,
+		`00000000000 https://](jAvAsCript:`,
 	}
 	for _, s := range seeds {
 		f.Add(s)
