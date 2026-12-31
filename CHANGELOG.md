@@ -13,9 +13,9 @@ Unreleased entries live as separate files in `changes/` and move here at release
 
 **When you update:**
 
-- Update your runners and builders to 2.7.1 too. A runner before 2.7.1 gets no job that may push: the job waits and says so, and after a day the team lead hears of it. Jobs that only read go on, and work handed out before the update finishes as before. A runner with automatic updates does it within a day; on others run `kura update` and restart it, or pull the new image of its container.
+- Update your runners and builders to 2.7.1 too. A runner before 2.7.1 gets no job that may push: the job waits and says so, and after a day the team lead hears of it. Jobs that only read go on, and work handed out before the update finishes as before. A job on text from outside gets a home of its own only on a runner of 2.7.1; an older one keeps one home per project. A runner with automatic updates does it within a day; on others run `kura update` and restart it, or pull the new image of its container.
 - A proxy in front of Kura has to let a push through: with nginx set `client_max_body_size 2g;`, and see [docs/install.md](docs/install.md#reverse-proxy) for proxies and CDNs with a fixed limit.
-- Migrations `0105` to `0109` are new. They only add columns, tables and indexes and fill the new ones, so on PostgreSQL `deploy/changeover.sh` can change over while the old version keeps serving. No page becomes public by the update.
+- Migrations `0105` to `0109` are new. They add columns, tables and indexes and fill the new ones, and `0106` marks old unread comments on finished issues as read. On PostgreSQL `deploy/changeover.sh` can change over while the old version keeps serving. No page becomes public by the update.
 
 ### Added
 
