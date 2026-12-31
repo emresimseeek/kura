@@ -680,10 +680,10 @@ func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int)
 		parts := slices.Clone(baseNotes)
 		var trimmed []string
 		if cutGreenSteps {
-			trimmed = append(trimmed, "steps of passing jobs")
+			trimmed = append(trimmed, "steps of non-failed jobs")
 		}
 		if cutGreenRuns {
-			trimmed = append(trimmed, "passing runs")
+			trimmed = append(trimmed, "non-failed runs")
 		}
 		if cutFailedOtherSteps && !cutFailedSteps {
 			trimmed = append(trimmed, "non-failed steps of failed jobs")
@@ -733,7 +733,7 @@ func trimCIRunsOutput(out *RunnerCIRunsOutput, baseNotes []string, maxBytes int)
 		updateMsg()
 	}
 
-	// 2. Drop passing runs (oldest first), preserving failed runs and keeping at least one run.
+	// 2. Drop non-failed runs (oldest first), preserving failed runs and keeping at least one run.
 	for !fits() && len(out.Runs) > 1 {
 		idx := -1
 		for ri := len(out.Runs) - 1; ri >= 0; ri-- {

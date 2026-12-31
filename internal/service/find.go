@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,6 +89,17 @@ func (s *Service) Filters(ctx context.Context, a Actor, workspaceID string) ([]S
 		}
 	}
 	return out, nil
+}
+
+// FiltersForUse returns saved filters with their queries so the caller can
+// apply one to an issue list. Jobs handling text from outside cannot read
+// filter queries and receive outside_scope.
+func (s *Service) FiltersForUse(ctx context.Context, a Actor, workspaceID string) ([]SavedFilter, error) {
+	if a.outsideConfined() {
+		return nil, fail(http.StatusForbidden, "outside_scope",
+			"This job works on an issue from outside and cannot use saved filters; pass the conditions directly instead.")
+	}
+	return s.Filters(ctx, a, workspaceID)
 }
 
 // filterAccess checks that the caller can keep a filter for this scope. A
