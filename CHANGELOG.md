@@ -9,6 +9,32 @@ Unreleased entries live as separate files in `changes/` and move here at release
 
 ## [Unreleased]
 
+## [2.6.3] - 2026-12-31
+
+**When you update:**
+
+- With `deploy/changeover.sh` the change over from 2.6.2 fails no request. Four migrations are new and only add tables, nullable or defaulted columns, and indexes (`0095_lead_no_next_notify.sql` extends `lead_no_next_events`, `0096_release_stalls.sql` adds `release_stalls`, `0097_imports.sql` adds internal tables not yet exposed in any screen, API, or tool, and `0098_lead_team_idle.sql` adds `lead_team_idle_agents` and `lead_team_idle_state`), so 2.6.2 can keep serving during the change over. In our trial upgrade from 2.6.2, all four migrations ran together in under 2 seconds with no data lost.
+
+### Added
+
+- Tell the responsible team lead once per round (at most once per issue in 24 hours unless the issue changes meaningfully) when open agent work has had no next event for 30 minutes, batching long lists at 10 items with cut-off items following in a later message, and show it in Needs you without mail after 2 hours (or directly for outside issues or when no lead is eligible).
+- Tell a team's lead when working agents have no running or startable job for 30 continuous minutes while planned work waits (blocked jobs, unassigned planned issues, or backlog issues in a planned release), naming the blockers holding the most issues and offering `team_idle_hold` on `update_project` to silence alerts with a reason and time. Alerts repeat at most once every 4 hours unless a different blocker holds the most work, and escalate to Needs you (without email) after 2 hours if nothing moves.
+- Remind the top team agent when a planned release with top-agent releases stands still for 30 minutes without a tag (either all issues are done except open ones waiting only on outside blockers with no open job, or the release is ready and the ready job ended without requesting the tag), at most once per release in 24 hours within the daily ready-wake limit, and show it in Needs you without mail after 2 more hours without movement.
+
+### Changed
+
+- `list_pages` and `list_workspace_members` now default to 50 items (max 200), accept `limit` and `offset`, and return `total` and `cut` when more items exist. `list_pages` also accepts `parent_page_id` and `depth` to list one branch or the first levels, and marks pages whose direct children were left out with `more_children`.
+
+### Fixed
+
+- Avoid PostgreSQL deadlocks (`SQLSTATE 40P01`) between a `changes` review verdict and a runner's git action result on the same runner and repository by locking the issue and waking the author before asking the repository to be read, and by reading the repository after parent-issue updates when resolving an issue.
+- Keep an approved pull request's place in the single `before_merge` update line when a newer queued update merge is canceled as `covered by merge` or `already up to date`, so the next pull request waits while its checks run.
+- Report trimmed CI run entries as `steps of non-failed jobs` and `non-failed runs` in `message` instead of calling cancelled, skipped, queued, or unfinished ones passing.
+- When a runner job ends (`done`, `failed`, `time`, or canceled because its own issue was resolved), queue a job for each other open issue it gave itself or claimed beside its own (carrying holds across re-handoffs after limits, sign-outs, interruptions, moves, and retries from waiting, and retrying safely on repeated ends). These follow-up jobs count as assigned work for owed and merged-branch follow-ups, wait for blockers, free slots, limits, and quiet hours, honor `wakes.assigned` and project approval rules, skip issues in backlog, in review, stopped, waiting, or unaccepted from outside (and jobs stopped by a person, paused, canceled for lost access, or working on outside text), and run at most once until someone else changes or writes on the issue.
+- Keep issue lists, open issues, talks, projects, automations, notifications, pinned filters, and account data marked stale (and preserve their last-updated time) when a single live update, optimistic edit, rollback, or cancelled reload writes to or reverts part of the cached entry, so off-screen lists reload when opened instead of showing old data until the page is reloaded.
+- `list_tasks` with a saved `filter` now refuses a job on text from outside with `outside_scope` instead of ignoring the filter conditions.
+- A job on text from outside sees and changes only its own issue and what a person linked to it, in every list, export, report, notification update, and team view.
+
 ## [2.6.2] - 2026-12-30
 
 **When you update:**
@@ -1450,6 +1476,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.6.3]: https://github.com/emresimseeek/kura/releases/tag/v2.6.3
 [2.6.2]: https://github.com/emresimseeek/kura/releases/tag/v2.6.2
 [2.6.1]: https://github.com/emresimseeek/kura/releases/tag/v2.6.1
 [2.6.0]: https://github.com/emresimseeek/kura/releases/tag/v2.6.0
