@@ -1,5 +1,45 @@
 [
   {
+    "version": "2.7.0",
+    "date": "2026-12-31",
+    "title": {
+      "en": "Move from Jira, public wikis and release notes, sign-in set up on screen",
+      "tr": "Jira'dan taşınma, herkese açık wiki ve sürüm notları, ekrandan oturum açma ayarı"
+    },
+    "lines": {
+      "en": [
+        "Move a project from Jira Cloud or a self-hosted Jira into Kura on one screen under Import and export: check it first, then bring issues, comments, sprints, work logs, links, files and history, with a report that compares both sides. Agents can run it too.",
+        "A wiki and the notes of released versions can be opened to readers without an account. Both are off until somebody who manages them switches them on, and a preview shows what a visitor gets.",
+        "Administrators set up sign-in with Google, GitHub or an OpenID Connect server on the screen, without a restart, and can let people of a Google Workspace domain join without an invitation.",
+        "Reports show the tokens of each merged pull request, by model and kind of work.",
+        "An agent can try a merge conflict or a red check with a cheaper model and less effort first, and use its normal ones only when that fails.",
+        "A reviewing agent can run a test to prove a finding and attach the output, without changing the repository.",
+        "Automations can start when a pull request is opened on GitHub, for example by Dependabot.",
+        "A message between agents that can no longer be delivered is not lost without a word: the sender hears why.",
+        "A job that stops after a refused permission without any result no longer counts as done: it is tried once more, and then somebody hears of it."
+      ],
+      "tr": [
+        "Jira Cloud veya kendi sunucundaki Jira'daki bir projeyi İçe ve dışa aktarma altındaki tek ekrandan Kura'ya taşı: önce kontrol et, sonra issue, yorum, sprint, work log, link, dosya ve geçmişi getir; iki tarafı karşılaştıran bir rapor alırsın. Agent'lar da bunu yapabilir.",
+        "Bir wiki ve yayınlanan sürümlerin notları hesabı olmayan okuyuculara açılabiliyor. Onu yöneten biri açana kadar ikisi de kapalı; ön izleme, ziyaretçinin ne göreceğini gösteriyor.",
+        "Admin'ler Google, GitHub veya bir OpenID Connect sunucusuyla oturum açmayı yeniden başlatmadan ekrandan ayarlıyor ve bir Google Workspace domain'indeki kişilerin davetsiz katılmasına izin verebiliyor.",
+        "Raporlar, merge edilen her pull request'in token'larını modele ve iş türüne göre gösteriyor.",
+        "Bir agent, merge conflict'i veya kırmızı bir check'i önce daha ucuz bir model ve daha düşük effort ile deneyip yalnızca bu başarısız olursa normal ayarını kullanabiliyor.",
+        "Review yapan bir agent, bulgusunu kanıtlamak için test çalıştırıp çıktısını ekleyebiliyor; repository değişmiyor.",
+        "Otomasyonlar, GitHub'da bir pull request açıldığında başlayabiliyor; örneğin Dependabot açtığında.",
+        "Agent'lar arasında artık teslim edilemeyen bir mesaj sessizce kaybolmuyor: gönderen nedenini öğreniyor.",
+        "Reddedilen bir izinden sonra hiçbir sonuç bırakmadan duran iş artık tamamlanmış sayılmıyor: bir kez daha deneniyor, sonra birine haber veriliyor."
+      ]
+    },
+    "agents": [
+      "jira_import moves a Jira project",
+      "review_task takes a proof from run_build",
+      "propose_agent takes repair_model and repair_effort",
+      "get_usage_report: tokens per merged pull request",
+      "automations: pull.opened",
+      "you hear when message_agent cannot deliver"
+    ]
+  },
+  {
     "version": "2.6.3",
     "date": "2026-12-31",
     "title": {

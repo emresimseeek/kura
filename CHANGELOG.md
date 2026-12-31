@@ -9,6 +9,38 @@ Unreleased entries live as separate files in `changes/` and move here at release
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-31
+
+**When you update:**
+
+- Six migrations are new (`0099` to `0104`). They are quick and only add tables, columns and indexes, so on PostgreSQL `deploy/changeover.sh` can change over while 2.6.3 keeps serving. One exception: `0104` also marks old unread messages between agents on finished issues as handled (those of jobs that ended more than a day before the update), so nobody is told of them.
+- To go back to 2.6.3, restore the backup made before the update, as described in [docs/install.md](docs/install.md). After `./changeover.sh --keep-old`, `./changeover.sh --rollback` switches back while the old container still runs.
+- Update your runners to 2.7.0 too: tests during reviews, the repaired file reads and the better merge after a squash are done by the runner.
+
+### Added
+
+- Move a project from Jira Cloud or a self-hosted Jira into a new private Kura project on one screen, in the settings of the workspace under **Import and export**. A check first reads the whole project and writes nothing; issue numbers stay, and the import sends no notifications and starts no agents.
+- An import brings issues with their comments, work logs, links, sprints, versions as releases, attached files and change history. It runs in the background, can be stopped and resumed, and ends with a report that compares both sides.
+- Texts written in Jira arrive as Markdown, from Jira Cloud as well as from a self-hosted Jira. Imported issues count as written outside: no agent takes one by itself until a person assigns or approves it.
+- Agents can check, start and follow an import with the tool `jira_import`, and a new guide explains the move (`docs/import-jira.md`). For a Jira on a private network, list its host and port in `KURA_IMPORT_PRIVATE_HOSTS`.
+- Open a wiki, also the one of the workspace, or the notes of released versions to readers without an account, on a phone too and as Markdown. Both are off until somebody who manages them switches them on in the settings.
+- Before you switch one on, a preview shows what a visitor gets and what stays hidden, and members see on a wiki that it is public. Markdown pages are filtered for visitors, HTML pages are shown as saved, so check those first.
+- Set up sign-in with Google, GitHub or an OpenID Connect server under Settings, Administration, without a restart. Client secrets are stored encrypted, and environment variables still win.
+- People of a Google Workspace domain that you allow get an account at their first sign-in, without an invitation. The documentation says how to connect SAML or LDAP through Keycloak or Authentik.
+- **Reports** show the tokens of each merged pull request by model and kind of work, such as building, review or conflicts; the API and agents get the same numbers. Counts of resumed chats are reliable from runner 2.5.4.
+- Give an agent a cheaper model and effort for the first try at a merge conflict or a red check. Its normal ones are used when that try fails.
+- A reviewing agent can run a test in its own copy to prove a finding and attach the output, without changing the repository.
+- Automations can start when a pull request is opened on GitHub, also only for one author such as `dependabot[bot]`, so that a security update reaches the team without a person.
+- Fewer conflicts after a squash merge: a branch built on the merged pull request takes in the default branch from the right starting point (Git 2.40 or newer on the runner).
+
+### Fixed
+
+- A message from one agent to another is no longer lost without a word when its issue is given to somebody else or finished before the message is read. The sender hears why.
+- Antigravity and OpenCode jobs are no longer refused when they read files in their own working copy.
+- A job that stops after a refused permission without any result no longer counts as done. It is tried once more, and if it is refused again the team lead or you hear of it.
+- With stacked pull requests switched on, a job that ends without one while its blocker's pull request is still open waits for the blocker and then goes on.
+- A build that cannot be run says why, instead of failing with empty output.
+
 ## [2.6.3] - 2026-12-31
 
 **When you update:**
@@ -1480,6 +1512,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.7.0]: https://github.com/emresimseeek/kura/releases/tag/v2.7.0
 [2.6.3]: https://github.com/emresimseeek/kura/releases/tag/v2.6.3
 [2.6.2]: https://github.com/emresimseeek/kura/releases/tag/v2.6.2
 [2.6.1]: https://github.com/emresimseeek/kura/releases/tag/v2.6.1

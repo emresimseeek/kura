@@ -1,3 +1,0 @@
-### Fixed
-
-- When resolving an issue (including by moving issues into a done status when updating or removing a status) leaves an unread `agent_message` on a stopped, unhanded, or earlier ended job of the issue, Kura marks the message handled and tells the sender that the issue was resolved before it was read. Running or already handed-out jobs (including when an agent resolves its own issue) wait for late acknowledgements and the job's end report (with a fallback sweep after 15 minutes, or immediately if the runner is gone) so messages the runner already received are not reported as unread. A sender on a finished issue receives an inbox-only notice without starting a new job.
