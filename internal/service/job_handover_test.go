@@ -1305,7 +1305,9 @@ func TestHandoverUndeliveredAgentMessages(t *testing.T) {
 			// 2. Notice left pending after a simulated crash between commit and delivery is swept exactly once.
 			msg2 := must(e.MessageAgent(ctx, w2Key, MessageAgentInput{To: tf.w1.UserID, Task: tf.issue1.ID, Text: "Crash leftover"}))(t)
 			var msg2InputID string
-			e.ok(e.DB.Q().Get(ctx, &msg2InputID, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message' ORDER BY created_at DESC LIMIT 1`, msg2.JobID))
+			// Both messages lie on the same job with the same time of the test clock; only
+			// this one is still unread.
+			e.ok(e.DB.Q().Get(ctx, &msg2InputID, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message' AND delivered_at IS NULL`, msg2.JobID))
 			e.sql(`UPDATE agent_job_inputs SET delivered_at = ? WHERE id = ?`, now, msg2InputID)
 			e.sql(`INSERT INTO undelivered_agent_message_notices (input_id, issue_id, old_agent_id, new_agent_id, sender_id, from_issue_id, from_issue, reason, created_at)
 				VALUES (?, ?, ?, ?, ?, ?, ?, 'reassigned_review', ?)`,
