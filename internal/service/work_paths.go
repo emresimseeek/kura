@@ -660,15 +660,18 @@ func (s *Service) readPullPaths(ctx context.Context, v *gitVisit) error {
 				}
 				if !skipSignal {
 					wfFiles, wfMore := pullWorkflowFiles(files)
+					for i, wf := range wfFiles {
+						wfFiles[i] = leak.Scrub(wf)
+					}
 					pullCause = &rulePull{
 						Repo:           v.repo.Name,
 						Number:         r.Number,
-						Title:          leak.Scrub(gitLine(change.Title, 500)),
+						Title:          gitLine(leak.Scrub(change.Title), 500),
 						URL:            safePullURL(change.URL),
 						Author:         change.Author,
 						Bot:            change.Bot,
-						Branch:         gitLine(change.Branch, 200),
-						Base:           gitLine(change.Base, 200),
+						Branch:         gitLine(leak.Scrub(change.Branch), 200),
+						Base:           gitLine(leak.Scrub(change.Base), 200),
 						Text:           text,
 						TextMissing:    textMissing,
 						WorkflowFiles:  wfFiles,

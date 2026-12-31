@@ -1170,16 +1170,21 @@ AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, ke
   `release.released` and `pull.opened`, and can only `create_issue` and `notify`.
 - **pull.opened** fires once per same-repository pull request opened after the repository was
   connected, when its changed files are first read from GitHub (re-reads, edits, rebases, and
-  reopens do not fire it again). Forks and outside pull requests never match. `author` matches
-  the GitHub account case-insensitively: a value ending in `[bot]` (such as `dependabot[bot]`)
-  matches only a `Bot` account, and any other value matches only a non-`Bot` account. It takes
-  no condition and has no issue (`create_issue` and `notify` only). `create_issue` appends the
-  pull request link, author, any `.github/workflows/` paths touched (or a truncation warning if
-  over 500 files), and the scrubbed title, branch, and description inside a randomized untrusted
-  data block; `notify` appends only the link and workflow warning. Created issues are marked
-  `from_outside_job`, so runner jobs started on them stay confined (an agent-owned rule cannot
-  assign such a new issue directly to an agent; a person must own/enable the rule for that).
-  No extra GitHub App permission is needed.
+  reopens do not fire it again). Forks, outside pull requests, and pull requests tracked in
+  `agent_pulls` (opened for Kura agent jobs) never match. `author` matches the GitHub account
+  case-insensitively: a value ending in `[bot]` (such as `dependabot[bot]`) matches only a
+  `Bot` account, and any other value matches only a non-`Bot` account. It takes no condition
+  and has no issue (`create_issue` and `notify` only). `create_issue` appends the pull request
+  link, author, any `.github/workflows/` paths touched (or a truncation warning if over 500
+  files), and the scrubbed, link-neutralized title, branch, base, workflow file names, and
+  description inside a randomized untrusted data block so pull request text cannot mention
+  people or link pages and files; `notify` cuts the rule text first so the link and workflow
+  warning always stay. Created issues are marked `from_outside_job`, so runner jobs started
+  on them stay confined (an agent-owned rule cannot assign such a new issue directly to an
+  agent; a person must own/enable the rule for that). When a run meets the hourly limit, a
+  paused agent owner, an archived project, or the daily limit of agent starts, it waits in
+  `queued` state instead of being skipped or switching the rule off. No extra GitHub App
+  permission is needed.
 - **issue.overdue** comes shortly after midnight for issues whose due date has passed since
   the rule was switched on. What was overdue before stays as it is. Of more than `max_per_hour`
   issues the rest waits for the next hours, and is left out when it is not overdue by then.

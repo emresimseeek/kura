@@ -359,10 +359,15 @@ func (s *Service) signalPull(ctx context.Context, q *store.Q, was, now Change) e
 }
 
 // matchingPullOpenedProjects returns the connected projects whose enabled pull.opened rules
-// match c (and for which c was opened after the repository was connected).
+// match c (and for which c was opened after the repository was connected). Pull requests
+// tracked in agent_pulls (opened for Kura agent jobs) are skipped.
 func (s *Service) matchingPullOpenedProjects(ctx context.Context, v *gitVisit, c Change) ([]string, error) {
 	if c.Number == nil || c.Fork || c.Outside {
 		return nil, nil
+	}
+	var fromAgent bool
+	if err := s.DB.Q().Get(ctx, &fromAgent, `SELECT EXISTS (SELECT 1 FROM agent_pulls WHERE repo_id = ? AND pr_number = ?)`, v.repo.ID, *c.Number); err != nil || fromAgent {
+		return nil, err
 	}
 	var candidateIDs []string
 	for _, pr := range v.projects {
@@ -389,10 +394,15 @@ func (s *Service) matchingPullOpenedProjects(ctx context.Context, v *gitVisit, c
 }
 
 // signalPullOpened queues pull.opened rules when a same-repository pull request is seen with
-// its changed files for the first time. Forks and outside pull requests are skipped.
+// its changed files for the first time. Forks, outside pull requests, and Kura agent pull
+// requests are skipped.
 func (s *Service) signalPullOpened(ctx context.Context, q *store.Q, v *gitVisit, c Change, p *rulePull) error {
 	if p == nil || c.Number == nil || c.Fork || c.Outside || p.Fork || p.Outside {
 		return nil
+	}
+	var fromAgent bool
+	if err := q.Get(ctx, &fromAgent, `SELECT EXISTS (SELECT 1 FROM agent_pulls WHERE repo_id = ? AND pr_number = ?)`, v.repo.ID, *c.Number); err != nil || fromAgent {
+		return err
 	}
 	now := s.clock().UnixMilli()
 	for _, pr := range v.projects {

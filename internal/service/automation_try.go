@@ -148,7 +148,9 @@ func (s *Service) pastSignals(ctx context.Context, q *store.Q, a Actor, r automa
 		out.Note = "Pull requests opened in connected repositories in the last days. Descriptions and workflow files are checked when a pull request arrives"
 		var rows []Change
 		err := q.Select(ctx, &rows, `SELECT c.* FROM git_changes c JOIN project_repos pr ON pr.repo_id = c.repo_id AND pr.enabled
-			WHERE pr.project_id = ? AND c.number IS NOT NULL AND c.created_at >= ? ORDER BY c.created_at DESC, c.id LIMIT ?`, r.ProjectID, since, ruleTrialEvents+1)
+			WHERE pr.project_id = ? AND c.number IS NOT NULL AND c.created_at >= ? AND c.created_at >= pr.enabled_at
+				AND NOT EXISTS (SELECT 1 FROM agent_pulls ap WHERE ap.repo_id = c.repo_id AND ap.pr_number = c.number)
+			ORDER BY c.created_at DESC, c.id LIMIT ?`, r.ProjectID, since, ruleTrialEvents+1)
 		if err != nil {
 			return nil, err
 		}
