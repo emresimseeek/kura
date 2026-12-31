@@ -23,6 +23,20 @@ func registerAdmin(r *router) {
 	route(r, "PATCH", "/admin/settings", "Update the settings", func(ctx context.Context, a service.Actor, in *struct{ Body service.SettingsInput }) (service.Settings, error) {
 		return r.s.SetSettings(ctx, a, in.Body)
 	})
+	route(r, "GET", "/admin/settings/providers", "List sign-in providers", func(ctx context.Context, a service.Actor, _ *struct{}) ([]service.AuthProvider, error) {
+		return r.s.AuthProviders(ctx, a)
+	})
+	route(r, "PUT", "/admin/settings/providers/{provider}", "Save a sign-in provider", func(ctx context.Context, a service.Actor, in *struct {
+		Provider string `path:"provider"`
+		Body     service.AuthProviderInput
+	}) (service.AuthProvider, error) {
+		return r.s.SaveAuthProvider(ctx, a, in.Provider, in.Body)
+	})
+	action(r, "DELETE", "/admin/settings/providers/{provider}", "Remove a sign-in provider", func(ctx context.Context, a service.Actor, in *struct {
+		Provider string `path:"provider"`
+	}) error {
+		return r.s.DeleteAuthProvider(ctx, a, in.Provider)
+	})
 	route(r, "POST", "/admin/autoupdate/allow", "Allow an update version", func(ctx context.Context, a service.Actor, in *struct {
 		Body struct {
 			Version string `json:"version"`

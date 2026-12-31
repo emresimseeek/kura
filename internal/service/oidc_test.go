@@ -332,7 +332,7 @@ func TestOIDCAccounts(t *testing.T) {
 		if acc := must(e.Me(ctx, tina))(t); len(acc.Providers) != 0 {
 			t.Errorf("providers with another server: %v", acc.Providers)
 		}
-		e.ok(e.linkProvider(ctx, tina, "oidc", oauthIdentity{Subject: "tina"}))
+		e.ok(e.linkProvider(ctx, tina, "oidc", e.Cfg.OIDC.Issuer, oauthIdentity{Subject: "tina"}))
 		if n := e.count(`SELECT COUNT(*) FROM oidc_identities WHERE user_id = ?`, tina.UserID); n != 1 {
 			t.Errorf("%d links after a change of the server", n)
 		}
@@ -365,7 +365,7 @@ func TestOIDCTwice(t *testing.T) {
 		for i := range tokens {
 			all.Go(func() {
 				var err error
-				if tokens[i], err = e.signInWith(ctx, "oidc", who, "", "", ""); err != nil {
+				if tokens[i], err = e.signInWith(ctx, "oidc", e.Cfg.OIDC.Issuer, who, "", "", ""); err != nil {
 					t.Error(err)
 				}
 			})
@@ -577,15 +577,16 @@ func TestOIDCSilentServer(t *testing.T) {
 				return res, err
 			})}}
 		s.Cfg.OIDC = config.OIDC{OAuthApp: config.OAuthApp{ClientID: "kura", ClientSecret: "made-up-secret"}, Issuer: testIssuer, Name: "Team"}
+		cfg := resolvedOIDC{OIDC: s.Cfg.OIDC, source: sourceEnv, configured: true}
 		// click lets many people come while the server is asked. The first leaves again.
 		click := func() (first error, others []error) {
 			ctx, leave := context.WithCancel(t.Context())
 			defer leave()
 			gone, results := make(chan error, 1), make(chan error, 20)
-			go func() { _, err := s.oidcServer(ctx); gone <- err }()
+			go func() { _, err := s.oidcServer(ctx, cfg); gone <- err }()
 			synctest.Wait()
 			for range cap(results) {
-				go func() { _, err := s.oidcServer(t.Context()); results <- err }()
+				go func() { _, err := s.oidcServer(t.Context(), cfg); results <- err }()
 			}
 			synctest.Wait()
 			leave()
@@ -606,7 +607,7 @@ func TestOIDCSilentServer(t *testing.T) {
 				t.Errorf("who waited got %v", err)
 			}
 		}
-		if _, err := s.oidcServer(t.Context()); codeOf(err) != "oauth_unreachable" {
+		if _, err := s.oidcServer(t.Context(), cfg); codeOf(err) != "oauth_unreachable" {
 			t.Errorf("right after the failure: %v", err)
 		}
 		if n := server.asked(about); n != 1 {
@@ -616,7 +617,7 @@ func TestOIDCSilentServer(t *testing.T) {
 		// It is back, and what it said helps through the next silence.
 		time.Sleep(firstPause)
 		silent.Store(false)
-		known := must(s.oidcServer(t.Context()))(t)
+		known := must(s.oidcServer(t.Context(), cfg))(t)
 		time.Sleep(discoveryLifetime)
 		silent.Store(true)
 		server.asked(about)
@@ -624,7 +625,7 @@ func TestOIDCSilentServer(t *testing.T) {
 		if err := errors.Join(others...); err != nil {
 			t.Errorf("with an old answer: %v", err)
 		}
-		if again := must(s.oidcServer(t.Context()))(t); again != known {
+		if again := must(s.oidcServer(t.Context(), cfg))(t); again != known {
 			t.Error("the old answer was forgotten")
 		}
 		if n := server.asked(about); n != 1 {
@@ -675,11 +676,25 @@ func TestOIDCRedirects(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res, err := s.oidcHTTP().Do(req); err == nil {
+		if res, err := s.oidcHTTP(true).Do(req); err == nil {
 			res.Body.Close()
 		}
 		if len(asked) < tc.calls || tc.calls == 1 && len(asked) != 1 {
 			t.Errorf("%s to %s: %v", tc.method, tc.to, asked)
+		}
+	}
+	// Screen-configured issuers also refuse redirects to private or local addresses.
+	for _, to := range []string{"https://127.0.0.1/two", "http://localhost/two", "https://10.0.0.1/two"} {
+		asked = nil
+		req, err := http.NewRequest(http.MethodGet, "https://id.example.com/one?to="+url.QueryEscape(to), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res, err := s.oidcHTTP(false).Do(req); err == nil {
+			res.Body.Close()
+		}
+		if len(asked) != 1 {
+			t.Errorf("screen redirect to %s: %v", to, asked)
 		}
 	}
 }
@@ -717,13 +732,17 @@ func TestSignInWaitsForUnlink(t *testing.T) {
 		ctx := t.Context()
 		who := oauthIdentity{Subject: "olga"}
 		for _, provider := range []string{"oidc", "google"} {
-			e.ok(e.linkProvider(ctx, e.owner, provider, who))
+			issuer := ""
+			if provider == "oidc" {
+				issuer = e.Cfg.OIDC.Issuer
+			}
+			e.ok(e.linkProvider(ctx, e.owner, provider, issuer, who))
 			result := make(chan error, 1)
 			e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
 				if err := q.Lock(ctx, "users", e.owner.UserID); err != nil {
 					return err
 				}
-				go func() { _, err := e.signInWith(ctx, provider, who, "", "", ""); result <- err }()
+				go func() { _, err := e.signInWith(ctx, provider, issuer, who, "", "", ""); result <- err }()
 				if err := e.someoneWaits(ctx, result); err != nil {
 					return err
 				}

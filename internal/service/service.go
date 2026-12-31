@@ -73,6 +73,10 @@ type Service struct {
 	backupMu sync.Mutex
 	// beforeUnpushedDeliver runs inside notifyUnpushedAfterMerge before delivery. Tests set it.
 	beforeUnpushedDeliver func(q *store.Q) error
+	// beforeAuthProviderTx runs outside SaveAuthProvider/DeleteAuthProvider transactions. Tests set it.
+	beforeAuthProviderTx func(op, name string)
+	// afterAuthProviderLock runs inside SaveAuthProvider/DeleteAuthProvider transactions after locking and reading. Tests set it.
+	afterAuthProviderLock func(q *store.Q, op, name string)
 	aead                  cipher.AEAD
 	hooks                 *http.Client
 	// limits counts for 15 minutes, shortLinks for an hour, daily for a day, errorLimits for a minute.
@@ -89,6 +93,7 @@ type Service struct {
 	wakeLost        wakeLostState
 	git             gitClients
 	oidc            oidcState
+	ssoWarn         ssoWarnState
 	runners         runnerHub
 	selfErr         selfErrors
 	pollTimeout     time.Duration
