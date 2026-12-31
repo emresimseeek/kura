@@ -450,6 +450,9 @@ func (s *Service) loadDatabase(ctx context.Context, name string, m manifest, oth
 		}
 		if otherKey {
 			statements = append(statements, `DELETE FROM recovery_codes`, `DELETE FROM two_factor`, `UPDATE webhooks SET enabled = FALSE`)
+			if m.Migration >= "0097_imports" {
+				statements = append(statements, `UPDATE import_connections SET token = NULL, token_expires_at = NULL`)
+			}
 		}
 		for _, query := range statements {
 			if err := q.Exec(ctx, query); err != nil {
