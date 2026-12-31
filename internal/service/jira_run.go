@@ -950,6 +950,10 @@ func (j *jiraImportSource) runImportProjectPhase(ctx context.Context, client *ji
 		if _, err := insertEvent(ctx, q, turn.Actor, projectEvent(proj, "project.created")); err != nil {
 			return err
 		}
+		// Open screens have to learn of the project, or its address shows nothing there.
+		if err := turn.Service.announce(ctx, q, turn.Actor, projectEvent(proj, "project.created")); err != nil {
+			return err
+		}
 		st.Phase = jiraRunPhaseSchema
 		ts.SetProjectID(proj.ID)
 		ts.SetSourceName(projMeta.Name)
@@ -4225,7 +4229,9 @@ func (j *jiraImportSource) runImportReportPhase(ctx context.Context, turn *Impor
 		}
 		ts.SetCounts(jiraFileProgressCounts(st))
 		ts.MarkProgress()
-		return nil
+		// Issues come in without a message each, so one for the project reloads its lists.
+		return turn.Service.announce(ctx, q, turn.Actor,
+			Event{WorkspaceID: turn.Import.WorkspaceID, ProjectID: turn.Import.ProjectID, Kind: "project.updated"})
 	})
 	if err != nil {
 		return jiraTurnError(err)
