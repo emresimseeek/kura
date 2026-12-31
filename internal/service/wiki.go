@@ -22,6 +22,8 @@ type Space struct {
 	// Vouched says that an import credited other people with work in this wiki or
 	// its project, for which only the importer vouches.
 	Vouched bool `db:"vouched" json:"-"`
+	// PublicWiki lets visitors read published pages without sign-in.
+	PublicWiki bool `db:"-" json:"public_wiki" doc:"Whether published pages can be read without sign-in. Off by default; only a signed-in person who manages the wiki changes it"`
 
 	// access is what the person or agent may do, whatever key they use.
 	access level
@@ -158,6 +160,9 @@ func (s *Service) space(ctx context.Context, q *store.Q, a Actor, id string, nee
 		sp.access, err = s.shared(ctx, q, a, sp.WorkspaceID, need)
 	}
 	if err != nil {
+		return Space{}, err
+	}
+	if err := fillSpacePublicWiki(ctx, q, map[string]*Space{sp.ID: &sp}, []string{sp.ID}); err != nil {
 		return Space{}, err
 	}
 	return sp, nil
@@ -311,7 +316,22 @@ func (s *Service) Spaces(ctx context.Context, a Actor, workspaceID string) ([]Sp
 	var out []Space
 	err = q.Select(ctx, &out, `SELECT sp.* FROM spaces sp LEFT JOIN projects p ON p.id = sp.project_id WHERE sp.workspace_id = ?
 		ORDER BY CASE WHEN p.id IS NULL THEN 0 ELSE 1 END, p.rank, sp.id`, workspaceID)
-	return orEmpty(slices.DeleteFunc(out, func(sp Space) bool { return hidden(sp.ProjectID) })), err
+	out = orEmpty(slices.DeleteFunc(out, func(sp Space) bool { return hidden(sp.ProjectID) }))
+	if err != nil {
+		return out, err
+	}
+	if len(out) > 0 {
+		at := make(map[string]*Space, len(out))
+		ids := make([]string, len(out))
+		for i := range out {
+			at[out[i].ID] = &out[i]
+			ids[i] = out[i].ID
+		}
+		if err := fillSpacePublicWiki(ctx, q, at, ids); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 // outsideReach returns a test for things of a workspace that belong to a
