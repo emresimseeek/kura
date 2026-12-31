@@ -25,11 +25,18 @@ const (
 	EventRelease     EventKind = "release"
 	EventReadGit     EventKind = "read_git"
 	EventTimePasses  EventKind = "time_passes"
+	EventServerCrash EventKind = "server_crash"
+	EventRunnerCrash EventKind = "runner_crash"
+	EventDupAnswer   EventKind = "dup_answer"
+	EventLateAnswer  EventKind = "late_answer"
+	EventLimit       EventKind = "limit"
+	EventPerson      EventKind = "person"
 )
 
 // Config fixes the simulated project layout and generator parameters.
 type Config struct {
 	Seed       int64  `json:"seed"`
+	Dialect    string `json:"dialect,omitempty"`     // "sqlite" (default) or "postgres"
 	MergeMode  string `json:"merge_mode,omitempty"`  // "top_agent" or "auto"
 	FollowMode string `json:"follow_mode,omitempty"` // "never" or "always"
 	Issues     int    `json:"issues,omitempty"`
@@ -68,7 +75,7 @@ func normalizeConfig(cfg Config) Config {
 }
 
 // Event is one flat JSON-serializable simulation step, suitable for replay and
-// later shortening.
+// shortening.
 type Event struct {
 	Kind    EventKind `json:"kind"`
 	Issue   int       `json:"issue,omitempty"`
@@ -78,6 +85,8 @@ type Event struct {
 	WithPR  bool      `json:"with_pr,omitempty"`
 	Outcome string    `json:"outcome,omitempty"`
 	Mode    string    `json:"mode,omitempty"`
+	Target  string    `json:"target,omitempty"`
+	After   int       `json:"after,omitempty"`
 	Verdict string    `json:"verdict,omitempty"`
 	Minutes int       `json:"minutes,omitempty"`
 }
@@ -111,14 +120,37 @@ var eventWeights = []weightedKind{
 	{EventMerge, 16},
 	{EventHold, 6},
 	{EventAssign, 5},
-	{EventMessage, 5},
+	{EventMessage, 6},
 	{EventCommit, 6},
 	{EventReadGit, 12},
 	{EventTimePasses, 8},
 	{EventRelease, 4},
+	{EventServerCrash, 4},
+	{EventRunnerCrash, 4},
+	{EventDupAnswer, 4},
+	{EventLateAnswer, 4},
+	{EventLimit, 5},
+	{EventPerson, 6},
 }
 
-var passChoices = []int{1, 5, 10, 15, 60, 360}
+var (
+	passChoices = []int{1, 5, 10, 15, 60, 360}
+	crashTarget = []string{
+		"", "job_take", "job_end", "verdict", "merge", "hold",
+		"assign", "message", "read_git", "time_passes", "release",
+	}
+	runnerCrashModes = []string{"hard", "hard_poll", "push_then_crash"}
+	limitModes       = []string{
+		"runner_limit", "signed_out", "signed_in", "runner_max_jobs",
+		"project_at_once", "day_tokens", "month_tokens", "clear_limits",
+		"github_limit", "github_fail", "late_pulls",
+	}
+	personModes = []string{
+		"stop_issue", "stop_job", "pause_agent", "resume_agent", "resume_agent_start",
+		"pause_runner", "resume_runner", "take_over", "hand_back",
+		"close_issue", "reopen_issue", "person_review_ok", "person_review_changes",
+	}
+)
 
 // Generate turns cfg.Seed into a self-contained replayable Scenario. It does
 // not inspect runtime state, so the resulting event list can be shortened and
@@ -165,21 +197,41 @@ func Generate(cfg Config) Scenario {
 		case EventMessage:
 			ev.Issue = rng.IntN(cfg.Issues)
 			ev.Agent = rng.IntN(agentCount)
-			if rng.IntN(2) == 0 {
+			if rng.IntN(3) == 0 {
 				ev.From = -1
 			} else {
 				ev.From = rng.IntN(agentCount)
 			}
 		case EventJobTake:
+			r := rng.IntN(100)
+			switch {
+			case r < 10:
+				ev.Mode = "lost"
+			case r < 18:
+				ev.Mode = "drop_ack"
+			}
 		case EventJobEnd:
 			ev.Slot = rng.IntN(8)
-			if rng.IntN(100) < 55 {
+			r := rng.IntN(100)
+			switch {
+			case r < 50:
 				ev.WithPR = true
 				ev.Outcome = "done"
-			} else if rng.IntN(100) < 85 {
+			case r < 76:
 				ev.Outcome = "done"
-			} else {
+			case r < 88:
 				ev.Outcome = "failed"
+			case r < 94:
+				ev.Outcome = "time"
+			default:
+				ev.Outcome = "waiting"
+			}
+			m := rng.IntN(100)
+			switch {
+			case m < 10:
+				ev.Mode = "delay"
+			case m < 18:
+				ev.Mode = "lost_reply"
 			}
 		case EventCommit:
 			ev.Slot = rng.IntN(8)
@@ -201,8 +253,22 @@ func Generate(cfg Config) Scenario {
 			} else {
 				ev.Verdict = "changes"
 			}
+			m := rng.IntN(100)
+			switch {
+			case m < 8:
+				ev.Mode = "delay"
+			case m < 15:
+				ev.Mode = "lost_reply"
+			}
 		case EventMerge:
 			ev.Slot = rng.IntN(8)
+			m := rng.IntN(100)
+			switch {
+			case m < 8:
+				ev.Mode = "delay"
+			case m < 15:
+				ev.Mode = "lost_reply"
+			}
 		case EventHold:
 			ev.Slot = rng.IntN(8)
 			if rng.IntN(2) == 0 {
@@ -214,6 +280,44 @@ func Generate(cfg Config) Scenario {
 		case EventReadGit:
 		case EventTimePasses:
 			ev.Minutes = passChoices[rng.IntN(len(passChoices))]
+		case EventServerCrash:
+			ev.Target = crashTarget[rng.IntN(len(crashTarget))]
+			ev.After = rng.IntN(4)
+			ev.Issue = rng.IntN(cfg.Issues)
+			ev.Agent = rng.IntN(agentCount)
+			ev.From = rng.IntN(agentCount+1) - 1
+			ev.Slot = rng.IntN(8)
+			if ev.Target == "job_end" {
+				ev.WithPR = rng.IntN(2) == 0
+				ev.Outcome = "done"
+			}
+			if ev.Target == "verdict" {
+				if rng.IntN(4) < 3 {
+					ev.Verdict = "ok"
+				} else {
+					ev.Verdict = "changes"
+				}
+			}
+			if ev.Target == "time_passes" {
+				ev.Minutes = passChoices[rng.IntN(len(passChoices))]
+			}
+		case EventRunnerCrash:
+			ev.Mode = runnerCrashModes[rng.IntN(len(runnerCrashModes))]
+			ev.Slot = rng.IntN(8)
+		case EventDupAnswer:
+			ev.Slot = rng.IntN(8)
+		case EventLateAnswer:
+			ev.Slot = rng.IntN(8)
+		case EventLimit:
+			ev.Mode = limitModes[rng.IntN(len(limitModes))]
+			ev.Agent = rng.IntN(agentCount)
+			ev.Slot = rng.IntN(8)
+			ev.Minutes = passChoices[rng.IntN(len(passChoices))]
+		case EventPerson:
+			ev.Mode = personModes[rng.IntN(len(personModes))]
+			ev.Issue = rng.IntN(cfg.Issues)
+			ev.Agent = rng.IntN(agentCount)
+			ev.Slot = rng.IntN(8)
 		}
 		events = append(events, ev)
 	}

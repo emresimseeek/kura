@@ -355,6 +355,7 @@ var endpoints = []endpoint{
 
 	// Wiki
 	{method: "GET", path: "/workspaces/{id}/spaces", area: workspace, answer: "Space[]"},
+	{method: "PATCH", path: "/spaces/{id}", area: project, level: manage, session: true, answer: "Space"},
 	{method: "GET", path: "/spaces/{id}/pages", area: project, answer: "PageNode[]"},
 	{method: "POST", path: "/spaces/{id}/pages", area: project, level: write, answer: "Page"},
 	{method: "GET", path: "/pages/{id}", area: project, answer: "Page"},
@@ -423,6 +424,11 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/public/projects/{id}/releases", area: open, answer: "{project: PublicReleaseProject, items: PublicRelease[], total: int}", flow: "TestPublicReleaseNotes"},
 	{method: "GET", path: "/public/projects/{id}/releases/{release}", area: open, answer: "PublicRelease & {project: PublicReleaseProject}", flow: "TestPublicReleaseNotes"},
 	{method: "GET", path: "/public/projects/{id}/releases/{release}/markdown", area: open, answer: file, flow: "TestPublicReleaseNotes"},
+	{method: "GET", path: "/public/spaces/{id}/pages", area: open, answer: "{space: PublicSpace, items: PublicPageNode[]}", flow: "TestPublicWiki"},
+	{method: "GET", path: "/public/spaces/{id}/pages/{page}", area: open, answer: "PublicPage", flow: "TestPublicWiki"},
+	{method: "GET", path: "/public/spaces/{id}/pages/{page}/markdown", area: open, answer: file, flow: "TestPublicWiki"},
+	{method: "GET", path: "/public/spaces/{id}/files/{file}", area: open, answer: file, flow: "TestPublicWiki"},
+	{method: "GET", path: "/public/html-pages/{id}/{page}", area: open, answer: file, flow: "TestPublicWiki"},
 
 	// Administration
 	{method: "GET", path: "/admin/overview", area: administration, answer: "{users: int, agents: int, workspaces: int, projects: int, issues: int, pages: int, files_bytes}"},
