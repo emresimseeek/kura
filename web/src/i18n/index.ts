@@ -35,12 +35,13 @@ type Texts = { [A in Area]: Translation<Messages[A]> };
 const load: Record<Locale, () => Promise<Texts>> = {
   en: () => import("./en").then((file) => file.en),
   tr: async () => {
-    const [{ tr }, { details, standardFieldDetails }] = await Promise.all([
+    const [{ tr }, { details, noNextDetails, standardFieldDetails }] = await Promise.all([
       import("./tr"),
       import("./tr/details"),
     ]);
     serverTexts.tr = details;
     serverFieldTexts.tr = standardFieldDetails;
+    noNextTexts.tr = noNextDetails;
     return tr;
   },
 };
@@ -48,6 +49,7 @@ const load: Record<Locale, () => Promise<Texts>> = {
 const serverTexts: Partial<Record<Locale, Record<string, string>>> = {};
 /** Built-in field names used inside standard_unmet messages, in the other languages. */
 const serverFieldTexts: Partial<Record<Locale, Record<string, string>>> = {};
+const noNextTexts: Partial<Record<Locale, Record<string, string>>> = {};
 const messages: Partial<Record<Locale, Texts>> = {};
 /** The last language that was loaded, for the time until another one is. */
 let loaded: Locale | undefined;
@@ -151,17 +153,11 @@ function translateMissing(
   return translated.join(". ");
 }
 
-/**
- * A detail of the server in the current language, or undefined when it has no translation. "{x}"
- * in the list of a language stands for a name or value.
- */
-export function translateDetail(detail: string): string | undefined {
-  const locale = getLocale();
-  const texts = locale === "en" ? undefined : serverTexts[locale];
-  if (locale === "en") return detail;
-  if (!texts) return undefined;
-  if (located.test(detail)) return translateFields(detail);
-  if (missingStart.test(detail)) return translateMissing(detail, texts, serverFieldTexts[locale]);
+function matchTable(
+  detail: string,
+  texts: Record<string, string>,
+  resolve: (value: string) => string,
+): string | undefined {
   const exact = Object.hasOwn(texts, detail) ? texts[detail] : undefined;
   if (exact) return exact;
   // The longest pattern says the most: "Unknown field {x}" comes before "Unknown {x}".
@@ -178,9 +174,43 @@ export function translateDetail(detail: string): string | undefined {
     if (!found) continue;
     return (texts[pattern] ?? "").replace(/\{(\w)\}/g, (_, name: string) => {
       const value = found[names.indexOf(name) + 1] ?? "";
-      return translateDetail(value) ?? value;
+      return resolve(value);
     });
   }
+  return undefined;
+}
+
+const noNextPrefix = "No next event: ";
+
+function translateNoNextParts(rest: string, texts: Record<string, string>): string | undefined {
+  const resolve = (value: string) =>
+    Object.hasOwn(texts, value) ? (texts[value] ?? value) : value;
+  const parts = rest.split(", ");
+  const translated = parts.map((part) => matchTable(part, texts, resolve));
+  return translated.includes(undefined) ? undefined : translated.join(", ");
+}
+
+/**
+ * A detail of the server in the current language, or undefined when it has no translation. "{x}"
+ * in the list of a language stands for a name or value.
+ */
+export function translateDetail(detail: string): string | undefined {
+  const locale = getLocale();
+  const texts = locale === "en" ? undefined : serverTexts[locale];
+  if (locale === "en") return detail;
+  if (!texts) return undefined;
+  if (located.test(detail)) return translateFields(detail);
+  if (missingStart.test(detail)) return translateMissing(detail, texts, serverFieldTexts[locale]);
+  if (detail.startsWith(noNextPrefix)) {
+    const parts = noNextTexts[locale];
+    if (!parts) return undefined;
+    const translatedRest = translateNoNextParts(detail.slice(noNextPrefix.length), parts);
+    if (!translatedRest) return undefined;
+    const template = texts["No next event: {x}"];
+    return template ? template.replace("{x}", translatedRest) : undefined;
+  }
+  const matched = matchTable(detail, texts, (value) => translateDetail(value) ?? value);
+  if (matched) return matched;
   // Several reasons in a row. They are translated when all of them can be.
   const parts = detail.split(". ");
   if (parts.length === 1) return undefined;
