@@ -1,7 +1,14 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { keys } from "@/api/keys";
-import type { AdminSettings, AutoUpdateStatus, System } from "@/api/types";
+import type {
+  AdminSettings,
+  AuthProvider,
+  AutoUpdateStatus,
+  BackupCheck,
+  BackupPlace,
+  System,
+} from "@/api/types";
 import { setLocale } from "@/i18n";
 import { instance, makeAccount, makeProject, makeWorkspace } from "@/test/fixtures";
 import { mockApi, problem } from "@/test/mock-api";
@@ -32,6 +39,308 @@ function makeSettings(overrides: Partial<AdminSettings> = {}): AdminSettings {
   };
 }
 
+function makeProviders(
+  overrides: Partial<Record<"google" | "github" | "oidc", Partial<AuthProvider>>> = {},
+): AuthProvider[] {
+  return (["google", "github", "oidc"] as const).map((provider) => ({
+    provider,
+    source: "none",
+    configured: false,
+    enabled: false,
+    client_id: "",
+    has_secret: false,
+    redirect_url: `https://kura.example.com/api/v1/auth/oauth/${provider}/callback`,
+    issuer: "",
+    name: "",
+    trust_email: false,
+    join: false,
+    ...overrides[provider],
+  }));
+}
+
+describe("AdminSettings sign-in providers", () => {
+  it("sets up Google, shows environment lock for GitHub, warns on OIDC issuer change, and removes saved provider", async () => {
+    let providers = makeProviders({
+      github: {
+        source: "env",
+        configured: true,
+        enabled: true,
+        client_id: "env-gh-id",
+        has_secret: true,
+      },
+      oidc: {
+        source: "db",
+        configured: true,
+        enabled: true,
+        client_id: "oidc-id",
+        has_secret: true,
+        issuer: "https://id.example.com/realms/old",
+        name: "Team ID",
+      },
+    });
+    const calls = mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/settings": () => makeSettings(),
+      "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => makeSettings(body),
+      "GET /admin/settings/providers": () => providers,
+      "PUT /admin/settings/providers/google": ({ body }: { body: Record<string, unknown> }) => {
+        const current = providers.find((item) => item.provider === "google");
+        if (!current) throw new Error("missing google fixture");
+        const next: AuthProvider = {
+          ...current,
+          source: "db",
+          configured: true,
+          enabled: true,
+          client_id: String(body.client_id ?? ""),
+          has_secret: true,
+        };
+        providers = providers.map((item) => (item.provider === "google" ? next : item));
+        return next;
+      },
+      "DELETE /admin/settings/providers/google": () => {
+        const reset = makeProviders().find((item) => item.provider === "google");
+        if (!reset) throw new Error("missing google fixture");
+        providers = providers.map((item) => (item.provider === "google" ? reset : item));
+        return undefined;
+      },
+    });
+    const actor = userEvent.setup();
+    renderApp("/settings/admin/settings");
+
+    // Set up Google inline and clear secret field after saving.
+    const setUpGoogle = await screen.findByRole("button", { name: "Set up" });
+    await actor.click(setUpGoogle);
+    expect(
+      screen.getByDisplayValue("https://kura.example.com/api/v1/auth/oauth/google/callback"),
+    ).toBeInTheDocument();
+    await actor.type(screen.getByLabelText("Client ID"), "google-id-1");
+    await actor.type(screen.getByLabelText("Client secret"), "google-secret-1");
+    await actor.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(screen.getByLabelText("Client secret")).toHaveValue("");
+    const putGoogle = calls.find(
+      (c) => c.method === "PUT" && c.path === "/admin/settings/providers/google",
+    );
+    expect(putGoogle?.body).toEqual({
+      client_id: "google-id-1",
+      client_secret: "google-secret-1",
+    });
+
+    // Removing asks for confirmation and calls DELETE.
+    await actor.click(screen.getByRole("button", { name: "Remove" }));
+    const removeDialog = await screen.findByRole("alertdialog");
+    await actor.click(within(removeDialog).getByRole("button", { name: "Remove provider" }));
+    await waitFor(() =>
+      expect(
+        calls.some((c) => c.method === "DELETE" && c.path === "/admin/settings/providers/google"),
+      ).toBe(true),
+    );
+
+    // GitHub set by environment is read-only (no Save or Remove buttons).
+    await actor.click(screen.getByRole("button", { name: "View" }));
+    expect(
+      screen.getByText(
+        "Configured by environment variables on the server. Change or remove those variables to edit this here.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("env-gh-id")).toBeInTheDocument();
+
+    // Changing OIDC issuer shows re-linking warning and refuses saving without secret.
+    await actor.click(screen.getByRole("button", { name: "Edit" }));
+    const issuerInput = screen.getAllByLabelText("Issuer").at(-1);
+    if (!issuerInput) throw new Error("missing issuer input");
+    await actor.clear(issuerInput);
+    await actor.type(issuerInput, "https://id.example.com/realms/new");
+    expect(
+      screen.getByText(
+        "Changing the issuer means people linked to the previous server must link their account again. Their old link stays only until they link to the new server. Enter the client secret again.",
+      ),
+    ).toBeInTheDocument();
+    const saveButton = screen.getAllByRole("button", { name: "Save" }).at(-1);
+    if (!saveButton) throw new Error("missing save button");
+    await actor.click(saveButton);
+    expect(
+      await screen.findByText(
+        "Enter the client secret again when changing the issuer or client ID.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      calls.some((c) => c.method === "PUT" && c.path === "/admin/settings/providers/oidc"),
+    ).toBe(false);
+  });
+
+  it("leaves provider toggles out of Save settings after setting up, toggling join, and removing a provider", async () => {
+    let settings = makeSettings({ google: false, github: false, oidc: false, oidc_join: false });
+    let providers = makeProviders({
+      oidc: {
+        source: "db",
+        configured: true,
+        enabled: true,
+        client_id: "oidc-id",
+        has_secret: true,
+        issuer: "https://id.example.com/realms/team",
+        name: "Team ID",
+        join: true,
+      },
+    });
+    const calls = mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/settings": () => settings,
+      "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
+        settings = { ...settings, ...body };
+        if (typeof body.oidc_join === "boolean") {
+          providers = providers.map((item) =>
+            item.provider === "oidc" ? { ...item, join: body.oidc_join as boolean } : item,
+          );
+        }
+        return settings;
+      },
+      "GET /admin/settings/providers": () => providers,
+      "PUT /admin/settings/providers/google": ({ body }: { body: Record<string, unknown> }) => {
+        const next: AuthProvider = {
+          provider: "google",
+          source: "db",
+          configured: true,
+          enabled: true,
+          client_id: String(body.client_id ?? ""),
+          has_secret: true,
+          redirect_url: "https://kura.example.com/api/v1/auth/oauth/google/callback",
+          issuer: "",
+          name: "",
+          trust_email: false,
+          join: false,
+        };
+        providers = providers.map((item) => (item.provider === "google" ? next : item));
+        settings = { ...settings, google: true };
+        return next;
+      },
+      "DELETE /admin/settings/providers/google": () => {
+        const reset = makeProviders().find((item) => item.provider === "google");
+        if (!reset) throw new Error("missing google fixture");
+        providers = providers.map((item) => (item.provider === "google" ? reset : item));
+        settings = { ...settings, google: false };
+        return undefined;
+      },
+    });
+    const actor = userEvent.setup();
+    renderApp("/settings/admin/settings");
+
+    const nameInput = await screen.findByLabelText("Instance name");
+    const saveSettingsButton = screen.getByRole("button", { name: "Save settings" });
+
+    // 1. Set up Google, then save the main settings form.
+    const setUpButtons = await screen.findAllByRole("button", { name: "Set up" });
+    const setUpGoogle = setUpButtons[0];
+    if (!setUpGoogle) throw new Error("missing google setup button");
+    await actor.click(setUpGoogle);
+    await actor.type(screen.getByLabelText("Client ID"), "google-id-1");
+    await actor.type(screen.getByLabelText("Client secret"), "google-secret-1");
+    await actor.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+
+    await actor.clear(nameInput);
+    await actor.type(nameInput, "Kura A");
+    await actor.click(saveSettingsButton);
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings"),
+      ).toHaveLength(1),
+    );
+
+    // 2. Switch off OIDC joining, then save the main settings form.
+    await actor.click(screen.getByRole("button", { name: "Edit" }));
+    await actor.click(
+      await screen.findByLabelText("New people may join through Team ID", { exact: false }),
+    );
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings"),
+      ).toHaveLength(2),
+    );
+    expect(
+      calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings")[1]?.body,
+    ).toEqual({ oidc_join: false });
+
+    await actor.clear(nameInput);
+    await actor.type(nameInput, "Kura B");
+    await actor.click(saveSettingsButton);
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings"),
+      ).toHaveLength(3),
+    );
+
+    // 3. Remove Google (which was on), then save the main settings form.
+    const removeButton = screen.getAllByRole("button", { name: "Remove" })[0];
+    if (!removeButton) throw new Error("missing google remove button");
+    await actor.click(removeButton);
+    const removeDialog = await screen.findByRole("alertdialog");
+    await actor.click(within(removeDialog).getByRole("button", { name: "Remove provider" }));
+    await waitFor(() =>
+      expect(
+        calls.some((c) => c.method === "DELETE" && c.path === "/admin/settings/providers/google"),
+      ).toBe(true),
+    );
+
+    await actor.clear(nameInput);
+    await actor.type(nameInput, "Kura C");
+    await actor.click(saveSettingsButton);
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings"),
+      ).toHaveLength(4),
+    );
+
+    const patches = calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings");
+    for (const index of [0, 2, 3]) {
+      const body = patches[index]?.body as Record<string, unknown>;
+      for (const field of ["google", "github", "oidc", "oidc_join"]) {
+        expect(body).not.toHaveProperty(field);
+      }
+    }
+    expect(patches[0]?.body).toMatchObject({ name: "Kura A" });
+    expect(patches[2]?.body).toMatchObject({ name: "Kura B" });
+    expect(patches[3]?.body).toMatchObject({ name: "Kura C" });
+  });
+
+  it("renders provider setup texts in Turkish", async () => {
+    setLocale("tr");
+    try {
+      mockApi({
+        "GET /instance": instance,
+        "GET /me": makeAccount({ is_admin: true, locale: "tr" }),
+        "GET /me/notifications": { unread: 0, items: [] },
+        "GET /workspaces": [makeWorkspace()],
+        "GET /workspaces/workspace-1/projects": [makeProject()],
+        "GET /admin/settings": () => makeSettings(),
+        "GET /admin/settings/providers": () => makeProviders(),
+      });
+      const actor = userEvent.setup();
+      renderApp("/settings/admin/settings");
+
+      expect(await screen.findByText("Giriş sağlayıcıları")).toBeInTheDocument();
+      const setUpButton = (await screen.findAllByRole("button", { name: "Kur" })).at(2);
+      if (!setUpButton) throw new Error("missing oidc setup button");
+      await actor.click(setUpButton);
+      expect(screen.getByLabelText("Issuer")).toBeInTheDocument();
+      expect(screen.getByLabelText("Düğme adı")).toBeInTheDocument();
+      expect(
+        screen.getByLabelText("Bu sunucudaki e-posta adreslerine güven", { exact: false }),
+      ).toBeInTheDocument();
+    } finally {
+      setLocale("en");
+    }
+  });
+});
+
 describe("AdminSettings receiving project", () => {
   it("offers only writable non-archived projects and saves the choice or none", async () => {
     let current = makeSettings();
@@ -52,6 +361,7 @@ describe("AdminSettings receiving project", () => {
         }),
       ],
       "GET /admin/settings": () => current,
+      "GET /admin/settings/providers": () => makeProviders(),
       "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
         current = {
           ...current,
@@ -102,6 +412,7 @@ describe("AdminSettings receiving project", () => {
       "GET /workspaces": [makeWorkspace()],
       "GET /workspaces/workspace-1/projects": [makeProject()],
       "GET /admin/settings": () => current,
+      "GET /admin/settings/providers": () => makeProviders(),
       "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
         current = { ...current, ...body };
         return current;
@@ -140,6 +451,7 @@ describe("AdminSettings receiving project", () => {
         makeProject({ id: "p-write", key: "KUR", name: "Kura", access: "manage" }),
       ],
       "GET /admin/settings": () => current,
+      "GET /admin/settings/providers": () => makeProviders(),
       "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
         const takesOver = "reports_project_id" in body;
         current = {
@@ -192,6 +504,7 @@ describe("AdminSettings job step retention", () => {
       "GET /workspaces": [makeWorkspace()],
       "GET /workspaces/workspace-1/projects": [makeProject()],
       "GET /admin/settings": () => current,
+      "GET /admin/settings/providers": () => makeProviders(),
       "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
         current = { ...current, ...body };
         return current;
@@ -243,6 +556,7 @@ describe("AdminSettings job step retention", () => {
       "GET /workspaces": [makeWorkspace()],
       "GET /workspaces/workspace-1/projects": [makeProject()],
       "GET /admin/settings": () => current,
+      "GET /admin/settings/providers": () => makeProviders(),
       "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
         if (failNext) {
           failNext = false;
@@ -323,6 +637,7 @@ describe("AdminSettings job step retention", () => {
       "GET /workspaces": [makeWorkspace()],
       "GET /workspaces/workspace-1/projects": [makeProject()],
       "GET /admin/settings": () => makeSettings({ job_steps_days: 30 }),
+      "GET /admin/settings/providers": () => makeProviders(),
       "PATCH /admin/settings": () => makeSettings(),
     });
     const actor = userEvent.setup();
@@ -372,6 +687,7 @@ describe("AdminSettings job step retention", () => {
         current = { ...current, job_steps_days: 90 };
         return current;
       },
+      "GET /admin/settings/providers": () => makeProviders(),
       "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
         current = { ...current, ...body };
         return current;
@@ -428,6 +744,7 @@ describe("AdminSettings job step retention", () => {
       "GET /workspaces": [makeWorkspace()],
       "GET /workspaces/workspace-1/projects": [makeProject()],
       "GET /admin/settings": () => current,
+      "GET /admin/settings/providers": () => makeProviders(),
       "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
         current = { ...current, ...body };
         return current;
@@ -468,6 +785,7 @@ describe("AdminSettings job step retention", () => {
         if (failRead) return problem(500, "unknown", "Settings unavailable");
         return makeSettings({ job_steps_days: 30 });
       },
+      "GET /admin/settings/providers": () => makeProviders(),
       "PATCH /admin/settings": () => makeSettings(),
     });
     const actor = userEvent.setup();
@@ -501,6 +819,7 @@ describe("AdminSettings job step retention", () => {
         makeProject({ id: "p-write", key: "KUR", name: "Kura", access: "manage" }),
       ],
       "GET /admin/settings": () => current,
+      "GET /admin/settings/providers": () => makeProviders(),
       "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
         current = {
           ...current,
@@ -540,6 +859,7 @@ describe("AdminSettings job step retention", () => {
       "GET /workspaces": [makeWorkspace()],
       "GET /workspaces/workspace-1/projects": [makeProject()],
       "GET /admin/settings": () => current,
+      "GET /admin/settings/providers": () => makeProviders(),
       "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
         patchStarted = true;
         return new Promise<AdminSettings>((resolve) => {
@@ -582,6 +902,7 @@ describe("AdminSettings job step retention", () => {
       "GET /workspaces": [makeWorkspace()],
       "GET /workspaces/workspace-1/projects": [makeProject()],
       "GET /admin/settings": () => current,
+      "GET /admin/settings/providers": () => makeProviders(),
       "PATCH /admin/settings": () => {
         patchStarted = true;
         return new Promise<unknown>((resolve) => {
@@ -625,6 +946,7 @@ describe("AdminSettings job step retention", () => {
         "GET /workspaces": [makeWorkspace()],
         "GET /workspaces/workspace-1/projects": [makeProject()],
         "GET /admin/settings": () => makeSettings({ job_steps_days: 30 }),
+        "GET /admin/settings/providers": () => makeProviders(),
         "PATCH /admin/settings": () => makeSettings(),
       });
       const actor = userEvent.setup();
@@ -860,6 +1182,132 @@ describe("AdminSystem automatic updates", () => {
         ),
       ).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /şimdi kur/ })).toBeNull();
+    } finally {
+      setLocale("en");
+    }
+  });
+});
+
+function makeBackupCheck(overrides: Partial<BackupCheck> = {}): BackupCheck {
+  return {
+    archive: "kura-nightly-2026-12-30.tar.gz",
+    checked_at: Date.UTC(2026, 11, 30, 3, 46),
+    state: "good",
+    error: "",
+    issues: 12,
+    pages: 4,
+    files: 2,
+    skipped: ["load"],
+    ...overrides,
+  };
+}
+
+function makeBackupPlace(overrides: Partial<BackupPlace> = {}): BackupPlace {
+  return {
+    place: "disk",
+    name: "/backups",
+    last_success_at: Date.UTC(2026, 11, 30, 3, 46),
+    last_error: "",
+    last_error_at: null,
+    problem: "",
+    check: makeBackupCheck(),
+    ...overrides,
+  };
+}
+
+describe("AdminSystem nightly backup checks", () => {
+  it("shows an old unloaded check quietly while waiting for the next nightly check", async () => {
+    const sys = makeSystem("2.6.3");
+    sys.storage.backups = [
+      makeBackupPlace({
+        problem: "",
+        check: makeBackupCheck({ skipped: ["load", "rows"] }),
+      }),
+    ];
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/system": () => sys,
+    });
+    renderApp("/settings/admin/system");
+
+    const waiting = await screen.findByText(
+      "The last check did not load the dump into a database yet. The next nightly check will.",
+    );
+    expect(waiting).toHaveClass("text-muted-foreground");
+    expect(waiting).not.toHaveClass("text-destructive");
+    expect(
+      screen.getByText("Not checked: the number of rows, which this backup does not tell"),
+    ).toHaveClass("text-muted-foreground");
+    expect(screen.queryByText(/no room or no time/)).toBeNull();
+    expect(screen.queryByText(/more than 36 hours/)).toBeNull();
+  });
+
+  it("shows the unloaded check in red once problem is unchecked or the check itself failed", async () => {
+    let place = makeBackupPlace({ problem: "unchecked" });
+    const sys = makeSystem("2.6.3");
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/system": () => ({ ...sys, storage: { ...sys.storage, backups: [place] } }),
+    });
+    const { queryClient } = renderApp("/settings/admin/system");
+
+    const red = await screen.findByText(
+      "Not checked: the dump of the database was read, not loaded into a database (no room or no time, or checked by an older version)",
+    );
+    expect(red).toHaveClass("text-destructive");
+    expect(screen.queryByText(/The next nightly check will/)).toBeNull();
+    expect(screen.queryByText(/more than 36 hours/)).toBeNull();
+
+    place = makeBackupPlace({
+      problem: "unchecked",
+      check: makeBackupCheck({
+        state: "unchecked",
+        error: "the dump was not loaded into a database: not enough free disk space",
+      }),
+    });
+    await queryClient.refetchQueries({ queryKey: keys.adminSystem });
+    const failed = await screen.findByText(/not enough free disk space/);
+    expect(failed).toHaveClass("text-destructive");
+  });
+
+  it("renders waiting and expired unloaded checks in Turkish", async () => {
+    setLocale("tr");
+    try {
+      let problem: BackupPlace["problem"] = "";
+      const sys = makeSystem("2.6.3");
+      mockApi({
+        "GET /instance": instance,
+        "GET /me": makeAccount({ is_admin: true, locale: "tr" }),
+        "GET /me/notifications": { unread: 0, items: [] },
+        "GET /workspaces": [makeWorkspace()],
+        "GET /workspaces/workspace-1/projects": [makeProject()],
+        "GET /admin/system": () => ({
+          ...sys,
+          storage: { ...sys.storage, backups: [makeBackupPlace({ problem })] },
+        }),
+      });
+      const { queryClient } = renderApp("/settings/admin/system");
+
+      const waiting = await screen.findByText(
+        "Son kontrol dump'ı henüz bir database'e yüklemedi. Bir sonraki gecelik kontrol yükleyecek.",
+      );
+      expect(waiting).toHaveClass("text-muted-foreground");
+      expect(waiting).not.toHaveClass("text-destructive");
+
+      problem = "unchecked";
+      await queryClient.refetchQueries({ queryKey: keys.adminSystem });
+      const red = await screen.findByText(
+        "Kontrol edilmedi: database dump'ı okundu ama bir database'e yüklenmedi (yer veya zaman kalmadı ya da eski bir sürüm kontrol etti)",
+      );
+      expect(red).toHaveClass("text-destructive");
     } finally {
       setLocale("en");
     }

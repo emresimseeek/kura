@@ -3,7 +3,7 @@ import { useParams } from "@tanstack/react-router";
 import { Package, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
 import { accountQuery } from "@/api/account";
-import { instanceQuery, providerText } from "@/api/instance";
+import { instanceQuery } from "@/api/instance";
 import { limits } from "@/api/limits";
 import { canManageProject, canWriteProject } from "@/api/projects";
 import type { ProjectDetail } from "@/api/types";
@@ -1559,7 +1559,6 @@ export function AdminSystemScreenSkeleton() {
 export function InstanceSkeleton() {
   const instance = useQuery({ ...instanceQuery, enabled: false }).data;
   const email = instance?.email ?? true;
-  const own = instance?.oidc_name;
   return (
     <div className="grid gap-4">
       <FieldGroup>
@@ -1568,24 +1567,6 @@ export function InstanceSkeleton() {
           description={t("settings.instance.nameHint")}
         />
         <CheckSkeleton label={t("settings.instance.openSignUp")} />
-        <CheckSkeleton
-          label={t("settings.instance.google")}
-          description={t("settings.instance.providerHint")}
-        />
-        <CheckSkeleton
-          label={t("settings.instance.github")}
-          description={t("settings.instance.providerHint")}
-        />
-        <CheckSkeleton
-          label={providerText("settings.instance.oidc", "oidc", own)}
-          description={t("settings.instance.oidcHint")}
-        />
-        {instance?.providers.includes("oidc") && (
-          <CheckSkeleton
-            label={providerText("settings.instance.oidcJoin", "oidc", own)}
-            description={t("settings.instance.oidcJoinHint")}
-          />
-        )}
         <CheckSkeleton
           label={t("settings.instance.verify")}
           description={email ? undefined : t("settings.notifications.noEmail")}

@@ -194,6 +194,10 @@ func (w *world) build() {
 	w.sql(`INSERT INTO project_repo_addresses (id, project_id, address, created_by, created_at) VALUES (?, ?, 'acme/app', ?, 1)`, addressID, p.ID, a.UserID)
 	ruleID := store.NewID()
 	w.sql(`INSERT INTO automation_rules (id, project_id, name, trigger_on, trigger_spec, actions_spec, max_per_hour, runs_as, created_at, updated_at) VALUES (?, ?, 'Rule', 'issue.created', '{"on":"issue.created"}', '[{"do":"comment","text":"Hello"}]', 60, ?, 1, 1)`, ruleID, p.ID, a.UserID)
+	w.ids["import-connections"] = store.NewID()
+	w.sql(`INSERT INTO import_connections (id, workspace_id, kind, address, account, token, token_version, created_by, created_at, updated_at) VALUES (?, ?, 'jira_cloud', 'https://jira.example.com', 'bot@example.com', NULL, 1, ?, 1, 1)`, w.ids["import-connections"], w.ws, a.UserID)
+	w.ids["imports"] = store.NewID()
+	w.sql(`INSERT INTO imports (id, workspace_id, connection_id, source, source_site, source_key, mode, state, progress_at, outside, started_by, started_via, created_at, updated_at) VALUES (?, ?, ?, 'jira_cloud', 'https://jira.example.com', 'APP', 'dry_run', 'done', 1, TRUE, ?, 'web', 1, 1)`, w.ids["imports"], w.ws, w.ids["import-connections"], a.UserID)
 	w.params = map[string]string{"issue": one.ID, "automation_id": ruleID, "user_id": member.UserID, "type_id": p.Types[1].ID, "key_id": key.ID, "session_id": a.SessionID,
 		"n": "1", "number": "1", "provider": "google", "account": account.ID, "token": invite[strings.LastIndex(invite, "/")+1:],
 		"address_id": addressID, "changeID": changeID, "noteID": noteID, "pinID": pinID, "name": "APP_ENV", "allowId": allowID,
@@ -490,8 +494,9 @@ func TestRequests(t *testing.T) {
 			w.t.Errorf("an unknown endpoint: %d", status)
 		}
 		// GET for the owner works everywhere and never fails on the server. Only the
-		// form of GitHub needs a repository, and no project of the world has one.
-		noForm := 0
+		// form of GitHub needs a repository (none in this world) and listing Jira
+		// projects needs a saved connection token (none in this world).
+		noForm, noImportToken := 0, 0
 		for _, ep := range w.endpoints() {
 			if ep.method != "GET" || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") || strings.HasPrefix(ep.path, "/downloads/") || ep.forGitHub() || ep.forRunner() {
 				continue
@@ -504,12 +509,22 @@ func TestRequests(t *testing.T) {
 				}
 				continue
 			}
+			if ep.path == "/import-connections/{id}/projects" {
+				noImportToken++
+				if status != 409 || !strings.Contains(body, `"code":"import_token_missing"`) {
+					w.t.Errorf("Jira projects without a token: %d %.150s", status, body)
+				}
+				continue
+			}
 			if status != 200 {
 				w.t.Errorf("the owner: %s answers %d %.150s", ep, status, body)
 			}
 		}
 		if noForm != 1 {
 			w.t.Errorf("the form of GitHub was asked for %d times", noForm)
+		}
+		if noImportToken != 1 {
+			w.t.Errorf("Jira projects was asked for %d times", noImportToken)
 		}
 	})
 }

@@ -3,7 +3,6 @@ package service
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"fmt"
 	"net/http"
@@ -656,7 +655,7 @@ type agentMessageMeta struct {
 
 func formatAgentMessageInput(authorName, body string, outside bool, meta agentMessageMeta) string {
 	var nonce [4]byte
-	_, _ = rand.Read(nonce[:])
+	_, _ = randRead(nonce[:])
 	tag := "agent_message_" + hex.EncodeToString(nonce[:])
 	sender := singleLineFold(authorName, 80)
 	if sender == "" {
