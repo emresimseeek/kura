@@ -33,7 +33,11 @@ Unreleased entries live as separate files in `changes/` and move here at release
 - When a runner job ends (`done`, `failed`, `time`, or canceled because its own issue was resolved), queue a job for each other open issue it gave itself or claimed beside its own (carrying holds across re-handoffs after limits, sign-outs, interruptions, moves, and retries from waiting, and retrying safely on repeated ends). These follow-up jobs count as assigned work for owed and merged-branch follow-ups, wait for blockers, free slots, limits, and quiet hours, honor `wakes.assigned` and project approval rules, skip issues in backlog, in review, stopped, waiting, or unaccepted from outside (and jobs stopped by a person, paused, canceled for lost access, or working on outside text), and run at most once until someone else changes or writes on the issue.
 - Keep issue lists, open issues, talks, projects, automations, notifications, pinned filters, and account data marked stale (and preserve their last-updated time) when a single live update, optimistic edit, rollback, or cancelled reload writes to or reverts part of the cached entry, so off-screen lists reload when opened instead of showing old data until the page is reloaded.
 - `list_tasks` with a saved `filter` now refuses a job on text from outside with `outside_scope` instead of ignoring the filter conditions.
-- A job on text from outside sees and changes only its own issue and what a person linked to it, in every list, export, report, notification update, and team view.
+- After an update from a version that did not load PostgreSQL dumps during backup checks, wait for the next nightly check (up to 36 hours after server start or after that check) before warning administrators about the old check, and show it as waiting instead of red under Settings, Administration, System.
+
+### Security
+
+- A job on text from outside now sees and changes only its own issue and what a person linked to it, in every list, export, report, notification update, and team view. Previously, project and wiki exports, build variables, and the trash were open to such jobs.
 
 ## [2.6.2] - 2026-12-30
 
