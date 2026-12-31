@@ -83,6 +83,10 @@ type Service struct {
 	limits, shortLinks, daily, errorLimits, publicLimits *limiter
 	// hashing and importing hold one value for each that runs.
 	hashing, importing chan struct{}
+	// visitorTurns holds a value for each text being prepared for visitors, visitorWait is how
+	// long another one waits for that.
+	visitorTurns chan struct{}
+	visitorWait  time.Duration
 	// hashMemory is what a new password hash needs, in KiB.
 	hashMemory      uint32
 	calls           callLog
@@ -145,6 +149,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		checkFreeSpace: func() (uint64, error) { free, _, err := files.FreeSpace(cfg.DataDir); return free, err },
 		checkLoadLimit: defaultCheckLoadLimit,
 		aead:           aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), shortLinks: newLimiter(time.Hour), daily: newLimiter(24 * time.Hour), errorLimits: newLimiter(time.Minute), publicLimits: newLimiter(time.Minute), hashing: make(chan struct{}, 2),
+		visitorTurns: make(chan struct{}, visitorSlots()), visitorWait: visitorWait,
 		importing: make(chan struct{}, 1), hashMemory: argonMemory, pollTimeout: runnerPollTimeout,
 		selfErr: newSelfErrors(cfg),
 		stop:    stop, stopped: stopped,

@@ -3526,24 +3526,29 @@ func (s *Service) PublicIssue(ctx context.Context, projectID, ref string) (Publi
 	return d, nil
 }
 
-const linkLabel = `\[((?:\\.|\[[^\[\]]*\]|[^\[\]\\])*)\]`
-
 // publicText removes mentions of people, pages, files and every other link into this
-// server from a text, and its comments in HTML: nobody sees those while reading.
+// server from a text, and its comments in HTML: nobody sees those while reading. It takes time
+// that grows with the length of the text, whatever the text is.
 func (s *Service) publicText(md string) string {
 	md = refs.WithoutComments(md)
+	remove := func(string) string { return "" }
+	for _, rule := range []linkHere{
+		{picture: true, with: remove},
+		{under: []string{"u/"}, with: func(string) string { return "@…" }},
+		{under: []string{"p/", "api/"}, with: func(string) string { return "…" }},
+		{with: func(label string) string { return label }},
+	} {
+		md = replaceLinksHere(md, s.Cfg.BaseURL, rule)
+	}
 	base := regexp.QuoteMeta(s.Cfg.BaseURL)
 	local := `(?:` + base + `)?/`
-	for _, rule := range []struct{ pattern, with string }{
-		{`!` + linkLabel + `\(\s*<?` + local + `[^)]*\)`, ""},
-		{linkLabel + `\(\s*<?` + local + `u/[^)]*\)`, "@…"},
-		{linkLabel + `\(\s*<?` + local + `(?:p|api)/[^)]*\)`, "…"},
-		{linkLabel + `\(\s*<?` + local + `[^)]*\)`, "${1}"},
-		{`(?m)^ {0,3}\[[^\]\n]+\]:[ \t]*<?` + local + `.*$`, ""},
-		{`<?` + base + `[^\s<>()\[\]]*>?`, ""},
-		{`/(?:u|p|i|api/v1/files)/[0-9a-fA-F-]{36}`, ""},
+	// Each of these begins with words that are its own or with a line, so no match is read twice.
+	for _, pattern := range []string{
+		`(?m)^ {0,3}\[[^\]\n]+\]:[ \t]*<?` + local + `.*$`,
+		`<?` + base + `[^\s<>()\[\]]*>?`,
+		`/(?:u|p|i|api/v1/files)/[0-9a-fA-F-]{36}`,
 	} {
-		md = regexp.MustCompile(rule.pattern).ReplaceAllString(md, rule.with)
+		md = regexp.MustCompile(pattern).ReplaceAllString(md, "")
 	}
 	return md
 }

@@ -528,7 +528,10 @@ func (s *Service) publicPageShownFiles(ctx context.Context, q *store.Q, sp Publi
 	if body == "" {
 		return out, nil
 	}
-	candidates := shownFileIDsInMarkdown(s.Cfg.BaseURL, body, sp.ID)
+	candidates, err := s.shownFiles(ctx, body, sp.ID)
+	if err != nil {
+		return out, err
+	}
 	ownIDs := map[string]bool{}
 	if len(candidates) > 0 {
 		ids := slices.Sorted(maps.Keys(candidates))
@@ -584,7 +587,11 @@ func (s *Service) publicPageShownFiles(ctx context.Context, q *store.Q, sp Publi
 	}
 	out.filteredBody = filtered
 	if len(ownIDs) > 0 {
-		for id := range shownFileIDsInMarkdown(s.Cfg.BaseURL, filtered, sp.ID) {
+		shown, err := s.shownFiles(ctx, filtered, sp.ID)
+		if err != nil {
+			return out, err
+		}
+		for id := range shown {
 			if ownIDs[id] {
 				out.shown[id] = true
 			}
@@ -647,23 +654,40 @@ func (s *Service) allowedPublicSpaceFiles(ctx context.Context, q *store.Q, sp Pu
 	return allowed, nil
 }
 
+// shownFiles is shownFileIDsInMarkdown when it is its turn.
+func (s *Service) shownFiles(ctx context.Context, md, spaceID string) (map[string]bool, error) {
+	var out map[string]bool
+	err := s.prepareForVisitors(ctx, func(w *visitorWork) error {
+		out = shownFileIDsInMarkdown(w, s.Cfg.BaseURL, md, spaceID)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // shownFileIDsInMarkdown returns the IDs of files referenced by active links or
 // images (including used reference definitions) in md outside HTML comments
 // and code spans/blocks.
-func shownFileIDsInMarkdown(baseURL, md, spaceID string) map[string]bool {
+func shownFileIDsInMarkdown(w *visitorWork, baseURL, md, spaceID string) map[string]bool {
 	out := map[string]bool{}
 	if md == "" {
 		return out
 	}
 	clean := refs.WithoutComments(md)
 	links := refs.Links(clean)
-	if len(links) == 0 {
+	if len(links) == 0 || !w.step(len(clean)) {
 		return out
 	}
 	vc := newVisitorContext(baseURL, visitorResolver{publicSpaceID: spaceID})
+	vc.work = w
 	defFiles := map[string]string{}
 	maxDefLen := 0
 	for _, l := range links {
+		if !w.step(1) {
+			return out
+		}
 		t := vc.parseTarget(l.Address(clean))
 		isFile := t.kind == vtFileID || (t.kind == vtPublicSpaceFile && t.spaceID == spaceID)
 		if l.Kind == refs.Definition {
@@ -699,6 +723,7 @@ func shownFileIDsInMarkdown(baseURL, md, spaceID string) map[string]bool {
 		proseOnly := applyVisitorEdits(clean, defEdits)
 		refs.OutsideCodeWithSpans(proseOnly, func(text string, spans []string) string {
 			pi := newProseIndex(text, true)
+			pi.work = w
 			markUsedDefFile(text, 0, len(text), 0, spans, pi, vc, defFiles, maxDefLen, out)
 			return text
 		})
@@ -711,6 +736,9 @@ func markUsedDefFile(text string, from, to, depth int, spans []string, pi *prose
 		return
 	}
 	for i := from; i < to; {
+		if !vc.work.step(1) {
+			return
+		}
 		if end := codeSignEnd(text, i); end > i && end <= to {
 			i = end
 			continue
