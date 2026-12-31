@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emresimseeek/kura/internal/buildproto"
 	"github.com/emresimseeek/kura/internal/runner/program"
 	"github.com/emresimseeek/kura/internal/runner/repo"
 )
@@ -3605,4 +3607,187 @@ func TestRunnerReviewForeignBranchAndUnavailableCommit(t *testing.T) {
 			t.Fatalf("failed review job must make 0 push token requests, got %d", pushReqs)
 		}
 	})
+}
+
+func TestReviewJobBuildCopyIsolatedAndRemoved(t *testing.T) {
+	fs := newFakeServer(t, "kura_runner_revbuild")
+	cloneURL, _ := startLocalGitRemoteBare(t, fs.gitToken, "acme/revbuild")
+	workerSock := shortRunnerSock(t)
+	ln, err := net.Listen("unix", workerSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var (
+		wkMu     sync.Mutex
+		runKeys  []string
+		isoFlags []bool
+		remKeys  []string
+	)
+	doneWorker := make(chan struct{})
+	go func() {
+		defer close(doneWorker)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				var first buildproto.WorkerMsg
+				if err := buildproto.ReadFrame(conn, &first); err != nil {
+					return
+				}
+				switch first.Type {
+				case buildproto.MsgHealth:
+					_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgHealth, Protocol: buildproto.ProtocolVersion, OK: true})
+				case buildproto.MsgList:
+					_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
+				case buildproto.MsgClean:
+					_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
+				case buildproto.MsgRun:
+					wkMu.Lock()
+					runKeys = append(runKeys, first.WorkKey)
+					isoFlags = append(isoFlags, first.IsolateCopy)
+					wkMu.Unlock()
+					for {
+						var m buildproto.WorkerMsg
+						if err := buildproto.ReadFrame(conn, &m); err != nil {
+							return
+						}
+						if m.Type == buildproto.MsgRunStart {
+							break
+						}
+					}
+					_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgOutput, ID: first.ID, Data: []byte("ok\n")})
+					_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgDone, ID: first.ID, ExitCode: 0})
+				case buildproto.MsgRemove:
+					wkMu.Lock()
+					remKeys = append(remKeys, first.WorkKey)
+					wkMu.Unlock()
+					_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
+				}
+			}(c)
+		}
+	}()
+
+	var rpcErr atomic.Value
+	prog := &fakeProgram{
+		name: program.Codex,
+		onStart: func(_ context.Context, spec program.Spec) (*fakeSession, error) {
+			sess := newFakeSession("s-revbuild")
+			go func() {
+				if spec.BuildMCP == nil {
+					rpcErr.Store("expected spec.BuildMCP on review job when builder is ready")
+				} else {
+					env := spec.BuildMCP.Env
+					if env["KURA_BUILD_DISABLE"] == "1" || env["KURA_BUILD_ARTIFACTS"] == "1" || env["KURA_BUILD_BROWSER"] == "1" {
+						rpcErr.Store(fmt.Sprintf("unexpected review build env: %+v", env))
+					} else {
+						conn, err := net.Dial("unix", env["KURA_BUILD_JOB_SOCKET"])
+						if err != nil {
+							rpcErr.Store(err.Error())
+						} else {
+							_ = buildproto.WriteFrame(conn, buildproto.JobRPCRequest{
+								Token:   env["KURA_BUILD_JOB_TOKEN"],
+								Method:  "run_build",
+								Command: "echo review-test",
+							})
+							var resp buildproto.JobRPCResponse
+							if err := buildproto.ReadFrame(conn, &resp); err != nil {
+								rpcErr.Store(err.Error())
+							} else if !resp.OK || !strings.Contains(resp.OutputTail, "ok") {
+								rpcErr.Store(fmt.Sprintf("unexpected run_build resp: %+v", resp))
+							}
+							_ = conn.Close()
+						}
+					}
+				}
+				sess.events <- program.Event{Kind: program.Text, Body: "reviewed", At: time.UnixMilli(1)}
+				sess.events <- program.Event{Kind: program.Turn, At: time.UnixMilli(2)}
+				<-sess.finishCh
+				sess.res = program.Result{Outcome: program.Done}
+				close(sess.events)
+			}()
+			return sess, nil
+		},
+	}
+
+	var polls atomic.Int32
+	fs.pollHook = func(w http.ResponseWriter, r *http.Request, _ PollRequest) bool {
+		if polls.Add(1) == 1 {
+			_ = json.NewEncoder(w).Encode(PollResponse{
+				Jobs: []Job{{
+					ID: "job-revbuild", Attempt: 1, Reason: "review", Key: "k", MCPURL: fs.srv.URL + "/mcp",
+					Issue:   JobIssue{ID: "i-445", Key: "KUR-445", Title: "Rev build"},
+					Project: JobProject{ID: "proj-1", Key: "KUR", Rights: RightsLocal, ReadOnly: true, Build: true, Browser: true},
+					Repo:    &JobRepo{Name: "acme/revbuild", CloneURL: cloneURL, DefaultBranch: "main", Branch: "kura/kur-445"},
+					Program: program.Codex,
+				}},
+			})
+			return true
+		}
+		<-r.Context().Done()
+		return true
+	}
+
+	runnerDir, err := os.MkdirTemp("/tmp", "kr-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(runnerDir) })
+	r, err := New(Options{
+		Dir:            runnerDir,
+		Config:         Config{ServerURL: fs.srv.URL, Token: "kura_runner_revbuild", Name: "r", BuildSocket: workerSock},
+		Programs:       map[string]program.Program{program.Codex: prog},
+		StepFlushDelay: time.Millisecond,
+		IdlePollPause:  time.Millisecond,
+		Sleep:          func(context.Context, time.Duration) error { return nil },
+		Jitter:         func(d time.Duration) time.Duration { return d },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	steadyPolls(r)
+	if !r.builds.checkHealth(context.Background()) {
+		t.Fatal("expected fake build worker healthy before starting runner")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel = fs.atEnd(cancel)
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx) }()
+
+	end := <-fs.endCh
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	_ = ln.Close()
+	<-doneWorker
+	if msg := rpcErr.Load(); msg != nil {
+		t.Fatal(msg)
+	}
+	if end.Outcome != OutcomeDone {
+		t.Fatalf("expected OutcomeDone, got %+v", end)
+	}
+	wkMu.Lock()
+	defer wkMu.Unlock()
+	if len(runKeys) != 1 || !strings.HasSuffix(runKeys[0], "-review") || !isoFlags[0] {
+		t.Fatalf("expected one isolated -review build run, got keys=%v iso=%v", runKeys, isoFlags)
+	}
+	if !slices.Contains(remKeys, runKeys[0]) {
+		t.Fatalf("expected review build copy %q removed at end, got removed=%v", runKeys[0], remKeys)
+	}
+	fs.mu.Lock()
+	var pushReqs int
+	for _, g := range fs.gitReqs {
+		if g.For == "push" {
+			pushReqs++
+		}
+	}
+	fs.mu.Unlock()
+	if pushReqs != 0 {
+		t.Fatalf("review job must make 0 push token requests, got %d", pushReqs)
+	}
 }

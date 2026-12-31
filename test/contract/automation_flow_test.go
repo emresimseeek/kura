@@ -20,6 +20,13 @@ func TestAutomations(t *testing.T) {
 	w.callers[outsider].send(t, "GET", path, nil).refused(t, 404, "not_found")
 	w.callers[outsider].send(t, "POST", path, rule).refused(t, 404, "not_found")
 	w.admin.send(t, "POST", path, obj{"name": "X", "trigger": obj{"on": "full.moon"}, "actions": rule["actions"]}).refused(t, 422, "invalid")
+	w.admin.send(t, "POST", path, obj{"name": "Bad PR author", "trigger": obj{"on": "pull.opened", "author": "[bot]"}, "actions": []any{obj{"do": "create_issue", "title": "Update"}}}).refused(t, 422, "invalid")
+	w.admin.send(t, "POST", path, obj{"name": "PR cond", "trigger": obj{"on": "pull.opened"}, "condition": obj{"priority": "high"}, "actions": []any{obj{"do": "create_issue", "title": "Update"}}}).refused(t, 422, "invalid")
+	pullRule := w.admin.object(t, "POST", path, obj{"name": "Dependabot", "trigger": obj{"on": "pull.opened", "author": "dependabot[bot]"}, "actions": []any{obj{"do": "create_issue", "title": "Security update"}}}, "Automation")
+	if str(pullRule, "trigger", "author") != "dependabot[bot]" {
+		t.Errorf("pull.opened rule author: %v", pullRule)
+	}
+	w.admin.must(t, "DELETE", path+"/"+str(pullRule, "id"), nil)
 
 	trial := w.admin.object(t, "POST", path+"/try", rule, "AutomationTrial")
 	if fmt.Sprint(trial["runs"]) != "0" {

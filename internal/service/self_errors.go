@@ -130,6 +130,10 @@ func parseLibpqDSN(raw string) map[string]string {
 }
 
 func collectConfigScrubber(cfg config.Config) selfErrorScrubber {
+	return collectConfigScrubberWith(cfg, nil, nil)
+}
+
+func collectConfigScrubberWith(cfg config.Config, extraSecrets, extraURLs []string) selfErrorScrubber {
 	seenSecrets := map[string]bool{}
 	seenHosts := map[string]bool{}
 	seenNames := map[string]bool{}
@@ -244,6 +248,12 @@ func collectConfigScrubber(cfg config.Config) selfErrorScrubber {
 	addSecret(cfg.BackupS3.AccessKeyID)
 	addSecret(cfg.BackupS3.SecretAccessKey)
 	addURL(cfg.BaseURL, false)
+	for _, secret := range extraSecrets {
+		addSecret(secret)
+	}
+	for _, rawURL := range extraURLs {
+		addURL(rawURL, false)
+	}
 
 	slices.SortFunc(secrets, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	slices.SortFunc(names, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
@@ -1319,10 +1329,14 @@ func (s *Service) ReportSelfError(ctx context.Context, ev SelfError) (ErrorInges
 		now = s.clock()
 	}
 	ver := normalizeErrorVersion(firstNonEmpty(ev.Version, s.Version, "dev"))
-	stack, topFrame := scrubPanicStack(ev.Stack, s.selfErr.scrubber)
-	fp := selfErrorFingerprint(ev, topFrame, s.selfErr.scrubber)
-	title := formatSelfErrorTitle(ev, s.selfErr.scrubber)
-	desc, err := formatSelfErrorBody(ev, ver, stack, s.selfErr.scrubber)
+	scrubber := s.selfErr.scrubber
+	if extraSecrets, extraURLs := s.loadDBSSOForScrub(ctx); len(extraSecrets) > 0 || len(extraURLs) > 0 {
+		scrubber = collectConfigScrubberWith(s.Cfg, extraSecrets, extraURLs)
+	}
+	stack, topFrame := scrubPanicStack(ev.Stack, scrubber)
+	fp := selfErrorFingerprint(ev, topFrame, scrubber)
+	title := formatSelfErrorTitle(ev, scrubber)
+	desc, err := formatSelfErrorBody(ev, ver, stack, scrubber)
 	if err != nil {
 		return ErrorIngestResult{}, err
 	}

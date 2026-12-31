@@ -882,3 +882,171 @@ description = "{{ exec(command='touch %s') }}"
 		}
 	})
 }
+
+func TestWorkerIsolatedReviewFullSyncRestoresOriginalFiles(t *testing.T) {
+	base := t.TempDir()
+	sock := shortSockPath(t)
+	ready := make(chan struct{})
+	w, err := New(Options{
+		Dir:          filepath.Join(base, "work"),
+		Socket:       sock,
+		Version:      "test",
+		DiskInterval: time.Hour,
+		Unconfined:   runtime.GOOS != "linux",
+		Ready:        ready,
+		Statfs:       func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+	select {
+	case <-ready:
+	case err := <-done:
+		cancel()
+		t.Fatalf("worker exited before ready: %v", err)
+	}
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	files := []struct{ path, data string }{
+		{".gitignore", "ignored/\n"},
+		{"keep.txt", "orig-keep\n"},
+		{"edit.txt", "orig-edit\n"},
+		{"del.txt", "orig-del\n"},
+	}
+	runIsolated := func(id, setupCmd string, runSetup bool, cmd string) (buildproto.WorkerMsg, string, bool) {
+		t.Helper()
+		conn, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Fatalf("dial %s: %v", id, err)
+		}
+		defer conn.Close()
+		if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+			Type:        buildproto.MsgRun,
+			Protocol:    buildproto.ProtocolVersion,
+			ID:          id,
+			ProjectID:   "proj-rev",
+			WorkKey:     "KUR-445-review",
+			Command:     cmd,
+			SetupCmd:    setupCmd,
+			RunSetup:    runSetup,
+			TimeoutSec:  30,
+			FullSync:    true,
+			IsolateCopy: true,
+		}); err != nil {
+			t.Fatalf("send run %s: %v", id, err)
+		}
+		for _, f := range files {
+			if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
+				Type: buildproto.MsgFileStart,
+				File: &buildproto.FileEntry{Path: f.path, Mode: "100644", Size: int64(len(f.data))},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgFileData, Data: []byte(f.data)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgFileEnd}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart}); err != nil {
+			t.Fatalf("send run_start %s: %v", id, err)
+		}
+		var (
+			out     strings.Builder
+			sawSync bool
+		)
+		for {
+			var m buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(conn, &m); err != nil {
+				t.Fatalf("read %s: %v", id, err)
+			}
+			switch m.Type {
+			case buildproto.MsgOutput:
+				out.Write(m.Data)
+			case buildproto.MsgSyncStart, buildproto.MsgFileStart, buildproto.MsgSyncDelete:
+				sawSync = true
+			case buildproto.MsgDone:
+				return m, out.String(), sawSync
+			case buildproto.MsgError:
+				t.Fatalf("worker error in %s: %s", id, m.Error)
+			}
+		}
+	}
+
+	setupCmd := `mkdir -p "$GOCACHE" && echo ran >> "$GOCACHE/setup-runs"`
+	// Run 1 mutates non-ignored files (adds, modifies, deletes), writes an ignored file, and exits non-zero.
+	m1, out1, sync1 := runIsolated("rev-1", setupCmd, true,
+		`mkdir -p ignored added_dir && echo cache > ignored/c.txt && echo extra > added.txt && echo nested > added_dir/n.txt && echo changed > edit.txt && rm del.txt && exit 1`)
+	if m1.ExitCode != 1 || !m1.SetupRan || !m1.SetupOK || sync1 {
+		t.Fatalf("unexpected run 1: msg=%+v sync=%v out=%q", m1, sync1, out1)
+	}
+
+	// Run 2 full-syncs the original files without re-running build_setup and must see the clean original state.
+	m2, out2, sync2 := runIsolated("rev-2", setupCmd, false,
+		`test ! -e added.txt && test ! -e added_dir && test "$(cat keep.txt)" = "orig-keep" && test "$(cat edit.txt)" = "orig-edit" && test "$(cat del.txt)" = "orig-del" && test "$(cat ignored/c.txt)" = "cache" && wc -l < "$GOCACHE/setup-runs"`)
+	if m2.ExitCode != 0 || m2.SetupRan || sync2 {
+		t.Fatalf("unexpected run 2: msg=%+v sync=%v out=%q", m2, sync2, out2)
+	}
+	if strings.TrimSpace(out2) != "1" {
+		t.Fatalf("expected setup to run once, got output %q", out2)
+	}
+}
+
+func TestHandleRunSurfacesExecError(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses Linux Landlock exec helper")
+	}
+	if _, err := probeLandlock(); err != nil {
+		t.Skipf("landlock unavailable: %v", err)
+	}
+	cases := []struct {
+		name        string
+		setupCmd    string
+		emptyHelper bool
+		wantRan     bool
+		wantSetupOK bool
+		wantSubstr  string
+	}{
+		{name: "command", wantSetupOK: true, wantSubstr: "missing-exec-helper"},
+		{name: "setup", setupCmd: "echo setup", wantRan: true, wantSetupOK: false, wantSubstr: "missing-exec-helper"},
+		{name: "empty_helper", emptyHelper: true, wantSetupOK: true, wantSubstr: "build exec helper path is empty"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			workDir := filepath.Join(base, "work")
+			if err := os.MkdirAll(filepath.Join(workDir, "projects", "proj-a", "builds", "KUR-1"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			w, err := New(Options{
+				Dir:        workDir,
+				Socket:     shortSockPath(t),
+				ExecHelper: filepath.Join(base, "missing-exec-helper"),
+				Statfs:     func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.emptyHelper {
+				w.execHelper = ""
+			}
+			resp, out := runWorkerCmdForTest(t, w, "exec-err-"+tc.name, tc.setupCmd, "echo main")
+			if resp.Type != buildproto.MsgDone || resp.ExitCode != 1 || resp.SetupRan != tc.wantRan || resp.SetupOK != tc.wantSetupOK {
+				t.Fatalf("unexpected resp: %+v out=%q", resp, out)
+			}
+			if !strings.Contains(resp.Error, tc.wantSubstr) {
+				t.Fatalf("expected WorkerMsg.Error containing %q, got %q", tc.wantSubstr, resp.Error)
+			}
+			if !strings.Contains(out, tc.wantSubstr) {
+				t.Fatalf("expected output containing %q, got %q", tc.wantSubstr, out)
+			}
+		})
+	}
+}

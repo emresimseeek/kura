@@ -127,6 +127,11 @@ func TestConvertADFExamples(t *testing.T) {
 			wantMD: "| A\\|B |  | C |\n| --- | --- | --- |\n| Span | L1<br>L2 | R1 |\n|  | L3 | R2 |",
 		},
 		{
+			name:   "nested table escapes cell separator so outer table keeps its columns",
+			input:  `{"type":"doc","content":[{"type":"table","content":[{"type":"tableRow","content":[{"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"Inner"}]}]},{"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"Outer"}]}]}]},{"type":"tableRow","content":[{"type":"tableCell","content":[{"type":"table","content":[{"type":"tableRow","content":[{"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"A"}]}]},{"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"B"}]}]}]},{"type":"tableRow","content":[{"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"C"}]}]},{"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"D"}]}]}]}]}]},{"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"Right"}]}]}]}]}]}`,
+			wantMD: "| Inner | Outer |\n| --- | --- |\n| A \\| B<br>C \\| D | Right |",
+		},
+		{
 			name:   "mediaSingle with caption mediaGroup and mediaInline",
 			input:  `{"type":"doc","content":[{"type":"mediaSingle","content":[{"type":"media","attrs":{"id":"file-1","type":"file","collection":"col","alt":"shot.png"}},{"type":"caption","content":[{"type":"text","text":"Screenshot"}]}]},{"type":"mediaGroup","content":[{"type":"media","attrs":{"id":"file-2","type":"file","__fileName":"log.txt"}},{"type":"media","attrs":{"type":"external","url":"https://example.com/pic.png","alt":"ext"}}]},{"type":"paragraph","content":[{"type":"text","text":"See "},{"type":"mediaInline","attrs":{"id":"file-3","type":"file","alt":"inline.pdf"}}]}]}`,
 			wantMD: "\\[shot.png\\]\n*Screenshot*\n\n\\[log.txt\\]\n\n![ext](https://example.com/pic.png)\n\nSee \\[inline.pdf\\]",

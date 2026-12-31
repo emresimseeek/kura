@@ -25,22 +25,23 @@ const (
 
 // RunnerGitActionRef is a lightweight program-free git action delivered via /runner/poll.
 type RunnerGitActionRef struct {
-	ID            string   `json:"id"`
-	Kind          string   `json:"kind"`
-	IssueID       string   `json:"issue_id"`
-	IssueKey      string   `json:"issue_key"`
-	FormerKeys    []string `json:"former_keys,omitempty"`
-	RepoName      string   `json:"repo_name"`
-	Private       *bool    `json:"private,omitempty"`
-	CloneURL      string   `json:"clone_url"`
-	Branch        string   `json:"branch"`
-	DefaultBranch string   `json:"default_branch"`
-	TargetBranch  string   `json:"target_branch"`
-	ExpectedHead  string   `json:"expected_head"`
-	TargetSHA     string   `json:"target_sha"`
-	OldBaseSHA    string   `json:"old_base_sha,omitempty"`
-	AuthorName    string   `json:"author_name"`
-	AuthorEmail   string   `json:"author_email"`
+	ID            string             `json:"id"`
+	Kind          string             `json:"kind"`
+	IssueID       string             `json:"issue_id"`
+	IssueKey      string             `json:"issue_key"`
+	FormerKeys    []string           `json:"former_keys,omitempty"`
+	RepoName      string             `json:"repo_name"`
+	Private       *bool              `json:"private,omitempty"`
+	CloneURL      string             `json:"clone_url"`
+	Branch        string             `json:"branch"`
+	DefaultBranch string             `json:"default_branch"`
+	TargetBranch  string             `json:"target_branch"`
+	ExpectedHead  string             `json:"expected_head"`
+	TargetSHA     string             `json:"target_sha"`
+	OldBaseSHA    string             `json:"old_base_sha,omitempty"`
+	SquashBases   []RunnerSquashBase `json:"squash_bases,omitempty"`
+	AuthorName    string             `json:"author_name"`
+	AuthorEmail   string             `json:"author_email"`
 }
 
 // RunnerGitActionTokenInput is posted to /runner/git-actions/{id}/git.
@@ -613,6 +614,8 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 	var rows []struct {
 		ID            string `db:"id"`
 		Kind          string `db:"kind"`
+		RepoID        string `db:"repo_id"`
+		BasePRNumber  *int64 `db:"base_pr_number"`
 		IssueID       string `db:"issue_id"`
 		ProjectID     string `db:"project_id"`
 		IssueNumber   int64  `db:"issue_number"`
@@ -629,13 +632,14 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 		AuthorName    string `db:"author_name"`
 		AuthorEmail   string `db:"author_email"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT a.id, a.kind, a.issue_id, a.project_id, i.number AS issue_number, p.key AS project_key,
+	if err := q.Select(ctx, &rows, `SELECT a.id, a.kind, a.repo_id, ap.base_pr_number, a.issue_id, a.project_id, i.number AS issue_number, p.key AS project_key,
 		gr.name AS repo_name, gr.private, a.branch, gr.default_branch, COALESCE(gr.branch, '') AS repo_branch,
 		a.target_branch, a.expected_head, a.target_sha, a.old_base_sha, a.author_name, a.author_email
 		FROM runner_git_actions a
 		JOIN issues i ON i.id = a.issue_id
 		JOIN projects p ON p.id = a.project_id
 		JOIN git_repos gr ON gr.id = a.repo_id
+		LEFT JOIN agent_pulls ap ON ap.repo_id = a.repo_id AND ap.pr_number = a.pr_number
 		WHERE a.runner_id = ? AND ((a.state = 'queued' AND a.not_before <= ?) OR (a.state = 'sent' AND a.updated_at < ?))
 		ORDER BY a.not_before, a.id LIMIT 10`,
 		runnerID, now, now-gitActionResend.Milliseconds()); err != nil {
@@ -666,6 +670,22 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 		if err := q.Exec(ctx, `UPDATE runner_git_actions SET state = 'sent', updated_at = ? WHERE id = ?`, now, r.ID); err != nil {
 			return nil, err
 		}
+		defBranch := firstNonEmpty(r.RepoBranch, r.DefaultBranch)
+		var squashBases []RunnerSquashBase
+		if r.Kind == "retarget" || (r.Kind == "follow" && r.TargetBranch == defBranch) {
+			var preferPR int64
+			if r.BasePRNumber != nil {
+				preferPR = *r.BasePRNumber
+			}
+			squashBases, err = loadSquashBaseCandidates(ctx, q, r.RepoID, preferPR)
+			if err != nil {
+				return nil, err
+			}
+		}
+		oldBaseSHA := r.OldBaseSHA
+		if r.Kind == "retarget" {
+			oldBaseSHA = ""
+		}
 		out = append(out, RunnerGitActionRef{
 			ID:            r.ID,
 			Kind:          r.Kind,
@@ -676,11 +696,12 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 			Private:       new(r.Private),
 			CloneURL:      github.RepoURL(r.RepoName) + ".git",
 			Branch:        r.Branch,
-			DefaultBranch: firstNonEmpty(r.RepoBranch, r.DefaultBranch),
+			DefaultBranch: defBranch,
 			TargetBranch:  r.TargetBranch,
 			ExpectedHead:  r.ExpectedHead,
 			TargetSHA:     r.TargetSHA,
-			OldBaseSHA:    r.OldBaseSHA,
+			OldBaseSHA:    oldBaseSHA,
+			SquashBases:   squashBases,
 			AuthorName:    r.AuthorName,
 			AuthorEmail:   r.AuthorEmail,
 		})

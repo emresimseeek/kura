@@ -183,7 +183,7 @@ export const settings = {
   "security.unlinkHint": "You can no longer sign in with {name}.",
   "security.unlinkHintUnnamed": "You can no longer use single sign-on.",
   "security.linked": "{name} is linked.",
-  "security.unreachable": "{name} cannot be reached right now. Try again later.",
+  "security.unreachable": "The sign-in server cannot be reached right now. Try again later.",
   "security.sessions": "Sessions",
   "security.thisSession": "This session",
   "security.lastSeen": "Last seen {time}",
@@ -631,6 +631,10 @@ export const settings = {
   "instance.nameHint": "Shown in the page title and in mails. Kura when empty.",
   "instance.openSignUp": "Anyone can create an account",
   "instance.google": "Sign in with Google",
+  "instance.googleDomains": "Allowed domains for new accounts",
+  "instance.googleDomainsHint":
+    "One domain per line. People with a verified Google Workspace account whose hosted domain (hd) matches get an account without an invitation and without a workspace. Empty lets nobody new join without an invitation. Existing accounts are never linked by email.",
+  "instance.googleDomainsSave": "Save domains",
   "instance.github": "Sign in with GitHub",
   "instance.oidc": "Sign in with {name}",
   "instance.oidcUnnamed": "Single sign-on",
@@ -638,6 +642,52 @@ export const settings = {
   "instance.oidcJoin": "New people may join through {name}",
   "instance.oidcJoinUnnamed": "New people may join through single sign-on",
   "instance.oidcJoinHint": "Off: an invitation or a linked account is needed.",
+  "instance.providers": "Sign-in providers",
+  "instance.providersHint":
+    "Changes take effect immediately without a restart. Environment variables take precedence over settings saved here.",
+  "instance.providerStatusOn": "On",
+  "instance.providerStatusOff": "Off",
+  "instance.providerStatusUnset": "Not set up",
+  "instance.providerEnvBadge": "Environment",
+  "instance.providerEnvHint":
+    "Configured by environment variables on the server. Change or remove those variables to edit this here.",
+  "instance.providerSetUp": "Set up",
+  "instance.providerEdit": "Edit",
+  "instance.providerView": "View",
+  "instance.providerHide": "Hide",
+  "instance.providerRedirect": "Redirect address",
+  "instance.providerIssuer": "Issuer",
+  "instance.providerIssuerHint":
+    "Exact public https:// address as the server calls itself. For a private server or localhost, set KURA_OIDC_ISSUER on the server.",
+  "instance.providerIssuerRequired": "Enter the issuer address.",
+  "instance.providerIssuerChangeWarning":
+    "Changing the issuer means people linked to the previous server must link their account again. Their old link stays only until they link to the new server. Enter the client secret again.",
+  "instance.providerClientId": "Client ID",
+  "instance.providerClientIdRequired": "Enter the client ID.",
+  "instance.providerClientSecret": "Client secret",
+  "instance.providerSecretHint": "Stored encrypted and never shown again.",
+  "instance.providerSecretKeep":
+    "A secret is saved. Leave empty to keep it unless you change the client ID.",
+  "instance.providerSecretKeepOidc":
+    "A secret is saved. Leave empty to keep it unless you change the issuer or client ID.",
+  "instance.providerSecretRequired": "Enter the client secret.",
+  "instance.providerSecretReenter": "Enter the client secret again when changing the client ID.",
+  "instance.providerSecretReenterOidc":
+    "Enter the client secret again when changing the issuer or client ID.",
+  "instance.providerSecretSet": "Set",
+  "instance.providerSecretUnset": "Not set",
+  "instance.providerOidcName": "Button name",
+  "instance.providerOidcNameHint":
+    "Optional, up to 40 characters. Shown as Single sign-on when empty.",
+  "instance.providerTrustEmail": "Trust email addresses from this server",
+  "instance.providerTrustEmailHint":
+    "Counts every email address from this server as verified. Turn on only where people cannot enter another person's address.",
+  "instance.providerSave": "Save",
+  "instance.providerRemove": "Remove",
+  "instance.providerRemoveTitle": "Remove {name}?",
+  "instance.providerRemoveBody":
+    "Removes these saved credentials and turns this provider off. Existing account links stay and work again if you set up the same provider later.",
+  "instance.providerRemoveConfirm": "Remove provider",
   "instance.versionCheck": "Look for new versions once a day",
   "instance.versionCheckHint":
     "Asks GitHub for the list of releases. Sends nothing about this server.",
@@ -792,6 +842,8 @@ export const settings = {
   "audit.action.project.visibility": "Visibility changed",
   "audit.action.provider.linked": "Sign-in linked",
   "audit.action.provider.unlinked": "Sign-in unlinked",
+  "audit.action.settings.provider_removed": "Sign-in provider removed",
+  "audit.action.settings.provider_updated": "Sign-in provider changed",
   "audit.action.settings.updated": "Settings changed",
   "audit.action.two_factor.disabled": "Two-factor turned off",
   "audit.action.two_factor.enabled": "Two-factor turned on",
@@ -1009,6 +1061,7 @@ export const settings = {
   "automations.trigger.issue.overdue": "Issue overdue",
   "automations.trigger.pull.merged": "Pull request merged",
   "automations.trigger.pull.failed": "Pull request checks failed",
+  "automations.trigger.pull.opened": "Pull request opened",
   "automations.trigger.release.released": "Release published",
   "automations.trigger.schedule": "On a schedule",
   "automations.field": "Field",
@@ -1081,6 +1134,14 @@ export const settings = {
     "A published release has no issue; only Create issue and Notify work.",
   "automations.noIssueReleaseCondIgnored":
     "Conditions are not used for a published release and will not be saved.",
+  "automations.noIssuePullHint":
+    "Runs once per same-repository pull request (never forks). Only Create issue and Notify work. Created issues are marked as outside text.",
+  "automations.noIssuePullCondIgnored":
+    "Conditions are not used for an opened pull request and will not be saved.",
+  "automations.pullAuthor": "Author (optional)",
+  "automations.pullAuthorPlaceholder": "dependabot[bot]",
+  "automations.pullAuthorHint":
+    "GitHub login. Use name[bot] to match only a Bot account, or name for a user account.",
   "automations.takeoverSave": "Saving these changes switches this automation from {old} to {you}.",
   "automations.takeoverSaveNobody": "Saving these changes makes this automation act for {you}.",
   "automations.trialOutdated": "Outdated — automation changed since last trial",
@@ -1098,6 +1159,9 @@ export const settings = {
     "This action needs an issue. Choose Create issue or Notify, or add a condition under If.",
   "automations.error.actionNeedsIssueRelease":
     "A published release has no issue. Choose Create issue or Notify.",
+  "automations.error.actionNeedsIssuePull":
+    "An opened pull request has no issue. Choose Create issue or Notify.",
+  "automations.error.pullAuthor": "Enter a GitHub login or name[bot].",
   "automations.error.setEmpty": "Choose at least one field to change.",
   "automations.error.commentRequired": "Enter comment text.",
   "automations.error.titleRequired": "Enter a title.",
@@ -1113,6 +1177,8 @@ export const settings = {
     "Assignee and reporter need an issue. Remove them or add a condition under If.",
   "automations.error.notifyIssueRecipientRelease":
     "A published release has no assignee or reporter. Remove them.",
+  "automations.error.notifyIssueRecipientPull":
+    "An opened pull request has no assignee or reporter. Remove them.",
   "automations.error.agentRequired": "Choose an agent.",
   "automations.error.oneAgentOnly": "An automation starts at most one agent.",
   "automations.error.releaseCondition": "A published release has no issue for conditions.",
@@ -1200,6 +1266,8 @@ export const settings = {
   "automations.summary.on.issue.overdue": "an issue is overdue",
   "automations.summary.on.pull.merged": "a pull request is merged",
   "automations.summary.on.pull.failed": "pull request checks fail",
+  "automations.summary.on.pull.opened": "a pull request is opened",
+  "automations.summary.on.pull.openedBy": "a pull request is opened by {author}",
   "automations.summary.on.release.released": "a release is published",
   "automations.summary.clock": "{when} — {actions}",
   "automations.summary.clockIf": "{when}, for each issue where {condition} — {actions}",

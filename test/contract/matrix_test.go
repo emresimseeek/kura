@@ -473,8 +473,9 @@ var cases = map[string]func(x *env) request{
 		_, run := x.run(x.t)
 		return request{path: "/usage", body: usageOf(run, 1200)}
 	},
-	"GET /projects/{id}/usage":   func(x *env) request { return get(x.projectPath() + "/usage") },
-	"GET /workspaces/{id}/usage": func(x *env) request { return get(x.wsPath() + "/usage") },
+	"GET /projects/{id}/usage":       func(x *env) request { return get(x.projectPath() + "/usage") },
+	"GET /projects/{id}/usage/pulls": func(x *env) request { return get(x.projectPath() + "/usage/pulls") },
+	"GET /workspaces/{id}/usage":     func(x *env) request { return get(x.wsPath() + "/usage") },
 	"POST /projects/{id}/issues/plan": func(x *env) request {
 		return request{path: x.projectPath() + "/issues/plan", body: obj{"issue": obj{"title": "Import " + letters(6)},
 			"plan": []obj{{"ref": "api", "title": "The API"}, {"title": "The page", "blocked_by": []string{"api"}}}}}
@@ -764,6 +765,39 @@ var cases = map[string]func(x *env) request{
 		return request{path: space + "/import", body: upload{name: "docs.zip", mimeType: "application/zip", content: out.Bytes(), fields: map[string]string{"new_page": "Docs"}},
 			watch: space + "/pages"}
 	},
+	"POST /workspaces/{id}/import-connections": func(x *env) request {
+		return request{path: x.wsPath() + "/import-connections", body: obj{"kind": "jira_cloud", "address": "http://127.0.0.1:8080", "account": "a@example.com", "token": "tok"}}
+	},
+	"GET /import-connections/{id}/projects": func(x *env) request {
+		return get("/import-connections/" + unknownID + "/projects")
+	},
+	"POST /import-connections/{id}/check": func(x *env) request {
+		return request{path: "/import-connections/" + unknownID + "/check", body: obj{"source_key": "OPS"}}
+	},
+	"GET /imports/{id}": func(x *env) request {
+		return get("/imports/" + unknownID)
+	},
+	"PATCH /imports/{id}/mapping": func(x *env) request {
+		return request{path: "/imports/" + unknownID + "/mapping", body: obj{"target_key": "OPS"}}
+	},
+	"GET /imports/{id}/notes": func(x *env) request {
+		return get("/imports/" + unknownID + "/notes")
+	},
+	"POST /imports/{id}/start": func(x *env) request {
+		return request{path: "/imports/" + unknownID + "/start", body: obj{}}
+	},
+	"POST /imports/{id}/stop": func(x *env) request {
+		return request{path: "/imports/" + unknownID + "/stop", body: obj{}}
+	},
+	"POST /imports/{id}/resume": func(x *env) request {
+		return request{path: "/imports/" + unknownID + "/resume", body: obj{}}
+	},
+	"DELETE /imports/{id}": func(x *env) request {
+		return request{path: "/imports/" + unknownID}
+	},
+	"GET /imports/{id}/report": func(x *env) request {
+		return get("/imports/" + unknownID + "/report")
+	},
 
 	"GET /admin/overview": func(x *env) request { return get("/admin/overview") },
 	"GET /admin/users":    func(x *env) request { return get("/admin/users") },
@@ -812,6 +846,19 @@ var cases = map[string]func(x *env) request{
 	"GET /admin/settings":   func(x *env) request { return get("/admin/settings") },
 	"PATCH /admin/settings": func(x *env) request {
 		return request{path: "/admin/settings", body: obj{"registration": "closed"}, watch: "/admin/settings"}
+	},
+	"GET /admin/settings/providers": func(x *env) request { return get("/admin/settings/providers") },
+	"PUT /admin/settings/providers/{provider}": func(x *env) request {
+		x.t.Cleanup(func() { x.admin.send(x.t, "DELETE", "/admin/settings/providers/google", nil) })
+		return request{
+			path:  "/admin/settings/providers/google",
+			body:  obj{"client_id": "matrix-google-id", "client_secret": "matrix-google-secret"},
+			watch: "/admin/settings/providers",
+		}
+	},
+	"DELETE /admin/settings/providers/{provider}": func(x *env) request {
+		x.admin.object(x.t, "PUT", "/admin/settings/providers/github", obj{"client_id": "matrix-github-id", "client_secret": "matrix-github-secret"}, authProvider)
+		return request{path: "/admin/settings/providers/github", watch: "/admin/settings/providers"}
 	},
 	"POST /admin/autoupdate/allow": func(x *env) request {
 		return request{path: "/admin/autoupdate/allow", body: obj{"version": "2.4.3"}}

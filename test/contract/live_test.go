@@ -213,6 +213,96 @@ func TestPublicProject(t *testing.T) {
 	}
 }
 
+func TestPublicReleaseNotes(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	nobody, author := w.callers[signedOut], w.callers[lead]
+	p := w.newProject(t, obj{"name": "Secret Proj " + letters(6)})
+	pid := str(p, "id")
+	path := "/public/projects/" + pid + "/releases"
+
+	// Off by default, identical 404 to an unknown project and without project name.
+	offRes := nobody.send(t, "GET", path, nil)
+	offRes.refused(t, 404, "not_found")
+	missingRes := nobody.send(t, "GET", "/public/projects/"+unknownID+"/releases", nil)
+	missingRes.refused(t, 404, "not_found")
+	same(t, "off vs missing body", string(offRes.body), string(missingRes.body))
+	if strings.Contains(string(offRes.body), str(p, "name")) {
+		t.Fatalf("off 404 leaked project name: %s", offRes.body)
+	}
+
+	// API key and agent cannot enable public release notes.
+	w.callers[agentKey].send(t, "PATCH", "/projects/"+pid, obj{"public_release_notes": true}).refused(t, 403, "forbidden")
+	ownerKey := w.admin.key(t, "rel-notes-owner", obj{"scopes": allScopes})
+	ownerKey.send(t, "PATCH", "/projects/"+pid, obj{"public_release_notes": true}).refused(t, 403, "session_required")
+
+	// Signed-in manager enables public release notes.
+	w.admin.must(t, "PATCH", "/projects/"+pid, obj{"public_release_notes": true})
+
+	is := author.issue(t, p, obj{"title": "PrivateIssueTitle"})
+	pg := author.page(t, p, obj{"title": "PrivatePageTitle", "body": "hidden"})
+	file := rawObject(t, author, "POST", "/issues/"+str(is, "id")+"/files", upload{name: "private-file.pdf", mimeType: "application/pdf", content: []byte("secret")})
+	notes := strings.Join([]string{
+		"Released cleanly.<!-- hidden comment -->",
+		"Issue: [PrivateIssueTitle](/i/" + str(is, "id") + ") " + str(is, "key"),
+		"Page: [PrivatePageTitle](/p/" + str(pg, "id") + ")",
+		"File: ![private-file.pdf](" + str(file, "url") + ")",
+	}, "\n")
+	released := w.admin.object(t, "POST", "/projects/"+pid+"/releases", obj{
+		"name":         "v1.0.0",
+		"state":        "released",
+		"release_date": "2030-03-01",
+		"notes":        notes,
+	}, "Release & {skipped: string[]}")
+	rid := str(released, "id")
+	planned := w.admin.object(t, "POST", "/projects/"+pid+"/releases", obj{"name": "v2.0.0", "state": "planned", "notes": "Future"}, "Release & {skipped: string[]}")
+	archived := w.admin.object(t, "POST", "/projects/"+pid+"/releases", obj{"name": "v0.9.0", "state": "archived", "notes": "Old"}, "Release & {skipped: string[]}")
+
+	listResp := nobody.send(t, "GET", path, nil)
+	listResp.want(t, 200)
+	same(t, "cache-control", listResp.header.Get("Cache-Control"), "no-store")
+	same(t, "x-robots-tag", listResp.header.Get("X-Robots-Tag"), "noindex")
+	list := nobody.object(t, "GET", path+"?limit=1&offset=0", nil, answerOf("GET /public/projects/{id}/releases"))
+	same(t, "only released listed", pluck(objects(list["items"]), "id"), []string{rid})
+	same(t, "total count", list["total"], float64(1))
+	emptyPage := nobody.object(t, "GET", path+"?limit=1&offset=1", nil, answerOf("GET /public/projects/{id}/releases"))
+	same(t, "offset past end", len(objects(emptyPage["items"])), 0)
+	same(t, "offset total count", emptyPage["total"], float64(1))
+
+	detail := nobody.object(t, "GET", path+"/"+rid, nil, answerOf("GET /public/projects/{id}/releases/{release}"))
+	mdResp := nobody.send(t, "GET", path+"/"+rid+"/markdown", nil)
+	mdResp.want(t, 200)
+	same(t, "md cache-control", mdResp.header.Get("Cache-Control"), "no-store")
+	same(t, "md x-robots-tag", mdResp.header.Get("X-Robots-Tag"), "noindex")
+	if !strings.HasPrefix(mdResp.header.Get("Content-Type"), "text/markdown") {
+		t.Fatalf("markdown Content-Type = %q", mdResp.header.Get("Content-Type"))
+	}
+
+	gotJSON := str(detail, "notes")
+	gotMD := string(mdResp.body)
+	for _, hidden := range []string{"hidden comment", "PrivateIssueTitle", str(is, "key"), str(is, "id"), "PrivatePageTitle", str(pg, "id"), "private-file.pdf", str(file, "id")} {
+		if strings.Contains(gotJSON, hidden) {
+			t.Errorf("JSON notes leaked %q: %s", hidden, gotJSON)
+		}
+		if strings.Contains(gotMD, hidden) {
+			t.Errorf("Markdown leaked %q: %s", hidden, gotMD)
+		}
+	}
+	if !strings.Contains(gotMD, gotJSON) {
+		t.Errorf("Markdown did not reuse filtered JSON notes:\nJSON: %q\nMD: %q", gotJSON, gotMD)
+	}
+	for _, hiddenRel := range []string{str(planned, "id"), str(archived, "id")} {
+		nobody.send(t, "GET", path+"/"+hiddenRel, nil).refused(t, 404, "not_found")
+		nobody.send(t, "GET", path+"/"+hiddenRel+"/markdown", nil).refused(t, 404, "not_found")
+	}
+
+	// Turning it off takes effect immediately.
+	w.admin.must(t, "PATCH", "/projects/"+pid, obj{"public_release_notes": false})
+	nobody.send(t, "GET", path, nil).refused(t, 404, "not_found")
+	nobody.send(t, "GET", path+"/"+rid, nil).refused(t, 404, "not_found")
+	nobody.send(t, "GET", path+"/"+rid+"/markdown", nil).refused(t, 404, "not_found")
+}
+
 // A page loads its data before it connects. What changes in between must reach it.
 func TestLiveTellsWhatChangedWhileThePageLoaded(t *testing.T) {
 	t.Parallel()

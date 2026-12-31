@@ -1,0 +1,3 @@
+### Added
+
+- Automations can trigger on `pull.opened` with an optional GitHub `author` filter (such as `dependabot[bot]` for a `Bot` account only), ignoring forks, outside pull requests, and pull requests opened for Kura agent jobs. Each same-repository pull request triggers once when its changed files are first read, attaches the link, any `.github/workflows/` paths touched, and scrubbed, link-neutralized untrusted title/branch/base/workflow-file/description text, keeps the link and workflow warning in `notify`, waits instead of dropping runs on limits/pauses/archived projects, and marks created issues as `from_outside_job`.

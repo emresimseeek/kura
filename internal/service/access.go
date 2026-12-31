@@ -338,14 +338,17 @@ func (s *Service) anyProject(ctx context.Context, q *store.Q, a Actor, projectID
 		LeadWatch   bool   `db:"agents_lead_watch"`
 		RelWho      string `db:"agents_release"`
 		RelMin      int64  `db:"agents_release_minutes"`
+		PubRelNotes bool   `db:"public_release_notes"`
 	}
 	err := q.Get(ctx, &row, `SELECT p.*, `+levelSQL+` AS access_level, wm.role AS ws_role,
 			COALESCE(plw.enabled, TRUE) AS agents_lead_watch,
 			COALESCE(prs.who, 'person') AS agents_release,
-			COALESCE(prs.wait_minutes, 30) AS agents_release_minutes
+			COALESCE(prs.wait_minutes, 30) AS agents_release_minutes,
+			COALESCE(pprn.enabled, FALSE) AS public_release_notes
 		FROM projects p `+projectJoins+`
 		LEFT JOIN project_lead_watch plw ON plw.project_id = p.id
 		LEFT JOIN project_release_settings prs ON prs.project_id = p.id
+		LEFT JOIN project_public_release_notes pprn ON pprn.project_id = p.id
 		WHERE p.id = ?`, a.UserID, projectID)
 	if err != nil {
 		return projectAccess{}, orNotFound(err)
@@ -360,6 +363,7 @@ func (s *Service) anyProject(ctx context.Context, q *store.Q, a Actor, projectID
 	}
 	row.AgentsLeadWatch = row.LeadWatch
 	row.AgentsRelease, row.AgentsReleaseMinutes = row.RelWho, row.RelMin
+	row.PublicReleaseNotes = row.PubRelNotes
 	return projectAccess{Project: row.Project, Level: got, WorkspaceRole: row.WsRole}, nil
 }
 

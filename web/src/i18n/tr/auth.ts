@@ -14,7 +14,6 @@ export const auth: Translation<typeof english> = {
   "signIn.continueWith": "{name} ile devam et",
   "signIn.continueWithUnnamed": "Single sign-on ile devam et",
   "signIn.oidc": "Single sign-on",
-  "signIn.unreachable": "{name} şu anda yanıt vermiyor. Parolanla giriş yapabilirsin.",
   "signIn.or": "veya",
   "register.title": "Hesabını oluştur",
   "register.submit": "Hesap oluştur",

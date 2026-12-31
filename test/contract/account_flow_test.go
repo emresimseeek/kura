@@ -329,7 +329,7 @@ func TestOAuthRedirect(t *testing.T) {
 	out := c.object(t, "GET", "/instance", nil, answerOf("GET /instance"))
 	sameSet(t, "providers", texts(out["providers"]), []string{"google", "github"})
 	for provider, host := range map[string]string{"google": "accounts.google.com", "github": "github.com"} {
-		r := c.send(t, "GET", "/auth/oauth/"+provider+"?invite=made-up", nil)
+		r := c.send(t, "GET", "/auth/oauth/"+provider+"?invite=made-up&hd=ignored.example", nil)
 		if r.status < 301 || r.status > 303 && r.status != 307 {
 			t.Errorf("%s: want a redirect, got %s", r.sent, r)
 			continue
@@ -342,6 +342,14 @@ func TestOAuthRedirect(t *testing.T) {
 		same(t, provider+" redirect", []string{to.Scheme, to.Host, to.Query().Get("client_id"), to.Query().Get("redirect_uri")}, want)
 		if to.Query().Get("state") == "" {
 			t.Errorf("%s: the redirect has no state", provider)
+		}
+		if provider == "google" {
+			if to.Query().Get("nonce") == "" {
+				t.Error("google redirect has no nonce")
+			}
+			if to.Query().Has("hd") {
+				t.Errorf("google redirect forwarded hd query parameter: %s", to.RawQuery)
+			}
 		}
 	}
 	// The browser would show an answer as a page, so a failure leads back too.
@@ -369,6 +377,64 @@ func TestProviderNotLinked(t *testing.T) {
 	t.Parallel()
 	w := getWorld(t)
 	w.callers[member].send(t, "DELETE", "/me/providers/google", nil).refused(t, 404, "not_found")
+}
+
+func TestAuthProviderSetup(t *testing.T) {
+	t.Parallel()
+	s := ownServer(t, map[string]string{
+		"KURA_GOOGLE_CLIENT_ID": "env-google-id", "KURA_GOOGLE_CLIENT_SECRET": "env-google-secret",
+	})
+	admin := s.client("admin")
+	admin.setup(t, "ada@example.com")
+
+	list := admin.list(t, "/admin/settings/providers", authProvider+"[]")
+	same(t, "google source", str(list[0], "source"), "env")
+	same(t, "google client_id", str(list[0], "client_id"), "env-google-id")
+	same(t, "google has_secret", list[0]["has_secret"], true)
+	same(t, "github source", str(list[1], "source"), "none")
+	same(t, "oidc source", str(list[2], "source"), "none")
+
+	// Env provider cannot be edited or removed, but allowed Google domains remain editable.
+	admin.send(t, "PUT", "/admin/settings/providers/google", obj{"client_id": "x", "client_secret": "y"}).refused(t, 409, "managed_by_env")
+	admin.send(t, "DELETE", "/admin/settings/providers/google", nil).refused(t, 409, "managed_by_env")
+	sameSet(t, "default google allowed_domains", texts(list[0]["allowed_domains"]), nil)
+	admin.send(t, "PATCH", "/admin/settings", obj{"google_domains": []string{"https://acme.example"}}).refused(t, 422, "invalid")
+	updatedSet := admin.object(t, "PATCH", "/admin/settings", obj{"google_domains": []string{"ACME.EXAMPLE"}}, settings)
+	sameSet(t, "saved google_domains", texts(updatedSet["google_domains"]), []string{"acme.example"})
+	list = admin.list(t, "/admin/settings/providers", authProvider+"[]")
+	sameSet(t, "provider allowed_domains", texts(list[0]["allowed_domains"]), []string{"acme.example"})
+	clearedSet := admin.object(t, "PATCH", "/admin/settings", obj{"google_domains": []string{}}, settings)
+	sameSet(t, "cleared google_domains", texts(clearedSet["google_domains"]), nil)
+
+	// Configure GitHub over the API and verify redirect works immediately without restart.
+	secret := "contract-github-secret-123"
+	saved := admin.object(t, "PUT", "/admin/settings/providers/github", obj{
+		"client_id": "contract-github-id", "client_secret": secret,
+	}, authProvider)
+	same(t, "github configured", saved["configured"], true)
+	same(t, "github has_secret", saved["has_secret"], true)
+	same(t, "github source", str(saved, "source"), "db")
+	if strings.Contains(mustJSON(t, saved), secret) {
+		t.Fatal("secret appeared in API response")
+	}
+	r := s.client("visitor").send(t, "GET", "/auth/oauth/github", nil).want(t, 302)
+	to, err := url.Parse(r.header.Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, "github client_id in redirect", to.Query().Get("client_id"), "contract-github-id")
+
+	// Changing client_id without re-entering secret is refused.
+	admin.send(t, "PUT", "/admin/settings/providers/github", obj{"client_id": "other-github-id"}).refused(t, 422, "invalid")
+
+	// Local/http OIDC issuer is refused.
+	admin.send(t, "PUT", "/admin/settings/providers/oidc", obj{
+		"issuer": "http://127.0.0.1:9000", "client_id": "kura", "client_secret": "s",
+	}).refused(t, 422, "invalid")
+
+	// Removing GitHub turns it off immediately.
+	admin.send(t, "DELETE", "/admin/settings/providers/github", nil).want(t, 204)
+	sameSet(t, "providers after delete", texts(admin.object(t, "GET", "/instance", nil, instance)["providers"]), []string{"google"})
 }
 
 func TestAPIKeys(t *testing.T) {

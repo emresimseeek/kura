@@ -429,6 +429,28 @@ func (c *Client) ApproximateCount(ctx context.Context, projectKey string) (int64
 	return out.Total, err
 }
 
+// MaxIssueNumber returns the highest numeric issue key suffix currently visible
+// in projectKey, or 0 when the project has no issues.
+func (c *Client) MaxIssueNumber(ctx context.Context, projectKey string) (int64, error) {
+	if !projectKeyRe.MatchString(projectKey) {
+		return 0, &Error{Kind: ErrBadResponse, Message: "invalid project key"}
+	}
+	page, err := c.SearchPage(ctx, SearchRequest{
+		ProjectKey: projectKey,
+		JQL:        "project = " + quoteJQL(projectKey) + " ORDER BY key DESC",
+		Fields:     []string{"key"},
+		PageSize:   1,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if len(page.Issues) == 0 {
+		return 0, nil
+	}
+	n, _ := ParseIssueNumber(page.Issues[0].Key)
+	return n, nil
+}
+
 // SearchPage reads one page of issues. If the JSON response exceeds MaxJSONBytes,
 // it halves the page size down to 1. If a single issue still exceeds the limit,
 // it re-reads that position with only the key field and returns the issue key and

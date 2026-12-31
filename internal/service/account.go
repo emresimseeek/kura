@@ -10,42 +10,37 @@ import (
 
 // Settings are what administrators change while the server runs.
 type Settings struct {
-	Name                     string `json:"name"`
-	Registration             string `json:"registration" enum:"closed,open"`
-	Google                   bool   `json:"google"`
-	GitHub                   bool   `json:"github"`
-	WorkspaceCreation        string `json:"workspace_creation" enum:"everyone,admins"`
-	RequireEmailVerification bool   `json:"require_email_verification"`
-	OIDC                     bool   `json:"oidc"`
-	OIDCJoin                 bool   `json:"oidc_join" doc:"New people may join through the OpenID Connect server"`
-	VersionCheck             bool   `json:"version_check"`
-	JobStepsDays             int    `json:"job_steps_days" doc:"Days to keep runner job step logs"`
-	AutoUpdateMode           string `json:"auto_update_mode" enum:"off,minor,major"`
-	AutoUpdateWaitHours      int    `json:"auto_update_wait_hours"`
-	AutoUpdateQuietStart     string `json:"auto_update_quiet_start"`
-	AutoUpdateQuietEnd       string `json:"auto_update_quiet_end"`
-	AutoUpdateQuietTZ        string `json:"auto_update_quiet_tz"`
-	AutoUpdatePaused         bool   `json:"auto_update_paused"`
-	ReportsProjectID         string `json:"reports_project_id"`
-	ReportsEnabled           bool   `json:"reports_enabled"`
-	ReportsReason            string `json:"reports_reason"`
+	Name                     string   `json:"name"`
+	Registration             string   `json:"registration" enum:"closed,open"`
+	Google                   bool     `json:"google"`
+	GoogleDomains            []string `json:"google_domains" doc:"Google Workspace domains allowed to join without an invitation"`
+	GitHub                   bool     `json:"github"`
+	WorkspaceCreation        string   `json:"workspace_creation" enum:"everyone,admins"`
+	RequireEmailVerification bool     `json:"require_email_verification"`
+	OIDC                     bool     `json:"oidc"`
+	OIDCJoin                 bool     `json:"oidc_join" doc:"New people may join through the OpenID Connect server"`
+	VersionCheck             bool     `json:"version_check"`
+	JobStepsDays             int      `json:"job_steps_days" doc:"Days to keep runner job step logs"`
+	AutoUpdateMode           string   `json:"auto_update_mode" enum:"off,minor,major"`
+	AutoUpdateWaitHours      int      `json:"auto_update_wait_hours"`
+	AutoUpdateQuietStart     string   `json:"auto_update_quiet_start"`
+	AutoUpdateQuietEnd       string   `json:"auto_update_quiet_end"`
+	AutoUpdateQuietTZ        string   `json:"auto_update_quiet_tz"`
+	AutoUpdatePaused         bool     `json:"auto_update_paused"`
+	ReportsProjectID         string   `json:"reports_project_id"`
+	ReportsEnabled           bool     `json:"reports_enabled"`
+	ReportsReason            string   `json:"reports_reason"`
 }
 
 // title is the name of the installation in mails.
 func (set Settings) title() string { return firstNonEmpty(set.Name, "Kura") }
 
 func (s *Service) settings(ctx context.Context, q *store.Q) (Settings, error) {
-	var rows []struct {
-		Key   string `db:"key"`
-		Value string `db:"value"`
-	}
-	if err := q.Select(ctx, &rows, `SELECT key, value FROM settings`); err != nil {
+	v, err := s.loadSettingsValues(ctx, q)
+	if err != nil {
 		return Settings{}, err
 	}
-	v := map[string]string{}
-	for _, r := range rows {
-		v[r.Key] = r.Value
-	}
+	sso := s.resolveSSO(v)
 	stepsDays := defaultJobStepsDays
 	if raw := v["job_steps_days"]; raw != "" {
 		var n int
@@ -68,15 +63,20 @@ func (s *Service) settings(ctx context.Context, q *store.Q) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
+	googleDomains := []string{}
+	if sso.google.configured {
+		googleDomains = parseGoogleDomains(v[settingAuthGoogleDomains])
+	}
 	return Settings{
 		Name:                     v["name"],
 		Registration:             firstNonEmpty(v["registration"], "closed"),
-		Google:                   s.Cfg.Google.Enabled() && v["google"] != "false",
-		GitHub:                   s.Cfg.GitHub.Enabled() && v["github"] != "false",
+		Google:                   sso.google.configured && v[googleProvider] != "false",
+		GoogleDomains:            googleDomains,
+		GitHub:                   sso.github.configured && v[githubProvider] != "false",
 		WorkspaceCreation:        firstNonEmpty(v["workspace_creation"], "everyone"),
 		RequireEmailVerification: v["require_email_verification"] == "true",
-		OIDC:                     s.Cfg.OIDC.Enabled() && v["oidc"] != "false",
-		OIDCJoin:                 s.Cfg.OIDC.Enabled() && v["oidc_join"] == "true",
+		OIDC:                     sso.oidc.configured && v[ownProvider] != "false",
+		OIDCJoin:                 sso.oidc.configured && v["oidc_join"] == "true",
 		VersionCheck:             v["version_check"] != "false",
 		JobStepsDays:             stepsDays,
 		AutoUpdateMode:           autoMode,
@@ -122,23 +122,28 @@ type Instance struct {
 
 // Instance tells the sign-in page what is possible. It needs no account.
 func (s *Service) Instance(ctx context.Context) (Instance, error) {
-	set, err := s.settings(ctx, s.DB.Q())
+	q := s.DB.Q()
+	set, err := s.settings(ctx, q)
 	if err != nil {
 		return Instance{}, err
 	}
 	out := Instance{Name: set.Name, Registration: set.Registration, WorkspaceCreation: set.WorkspaceCreation, Providers: []string{},
 		Email: s.Cfg.SMTPURL != "", MaxUploadBytes: s.Cfg.MaxUploadBytes, Version: s.Version, ReportsEnabled: set.ReportsEnabled}
 	if set.Google {
-		out.Providers = append(out.Providers, "google")
+		out.Providers = append(out.Providers, googleProvider)
 	}
 	if set.GitHub {
-		out.Providers = append(out.Providers, "github")
+		out.Providers = append(out.Providers, githubProvider)
 	}
 	if set.OIDC {
 		out.Providers = append(out.Providers, ownProvider)
 	}
-	if s.Cfg.OIDC.Enabled() {
-		out.OIDCName = s.Cfg.OIDC.Name
+	oidcCfg, err := s.activeOIDC(ctx, q)
+	if err != nil {
+		return Instance{}, err
+	}
+	if oidcCfg.configured {
+		out.OIDCName = oidcCfg.Name
 	}
 	out.NeedsSetup, err = s.NeedsSetup(ctx)
 	return out, err
