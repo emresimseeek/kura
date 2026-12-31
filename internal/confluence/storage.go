@@ -2,6 +2,7 @@ package confluence
 
 import (
 	"encoding/xml"
+	"html"
 	"io"
 	"regexp"
 	"strconv"
@@ -41,6 +42,8 @@ type StorageResult struct {
 
 // PageRef identifies a Confluence page, blog post, content entity, space,
 // shortcut, or anchor referenced by a storage-format body. Nothing is guessed.
+// Each occurrence gets its own Marker in Markdown (guaranteed absent from the
+// input) and its context-escaped Fallback text when left unresolved.
 type PageRef struct {
 	Kind       string // "page", "blog-post", "content-entity", "space", "shortcut", "anchor"
 	ID         string
@@ -52,10 +55,13 @@ type PageRef struct {
 	Parameter  string
 	URL        string // Confluence-relative path when present on an <a> tag
 	Label      string
+	Marker     string // unique placeholder in StorageResult.Markdown
+	Fallback   string // context-escaped Markdown to substitute when unresolved
 }
 
 // FileRef identifies an attachment or external image referenced by a
-// storage-format body.
+// storage-format body. External images keep their URL directly in Markdown;
+// attachments get a unique Marker and context-escaped Fallback per occurrence.
 type FileRef struct {
 	ID           string
 	Name         string
@@ -66,14 +72,19 @@ type FileRef struct {
 	PageTitle    string
 	External     bool
 	Image        bool
+	Marker       string // unique placeholder in StorageResult.Markdown (attachments)
+	Fallback     string // context-escaped Markdown to substitute when unresolved
 }
 
 // PersonRef identifies a Confluence user mentioned in a storage-format body.
+// Each occurrence gets its own Marker in Markdown and context-escaped Fallback.
 type PersonRef struct {
 	AccountID string // Cloud ri:account-id
 	UserKey   string // Server / Data Center ri:userkey
 	Username  string // Server / Data Center ri:username
 	Name      string // Display name from link body when present
+	Marker    string // unique placeholder in StorageResult.Markdown
+	Fallback  string // context-escaped Markdown to substitute when unresolved
 }
 
 var (
@@ -100,6 +111,7 @@ func ConvertStorage(storage string) StorageResult {
 		input, _ = mdtext.TruncateUTF8(input, MaxTextBytes)
 		c.truncated = true
 	}
+	c.markerPrefix = pickMarkerPrefix(input)
 
 	root := parseStorageXML(input, &c)
 	r := storageRenderer{c: &c}
@@ -117,6 +129,9 @@ func finalizeStorageResult(md string, c *storageCollector) StorageResult {
 		md, _ = mdtext.TruncateUTF8(md, MaxTextBytes)
 		c.truncated = true
 	}
+	if c.truncated {
+		pruneTruncatedRefs(md, c)
+	}
 	return StorageResult{
 		Markdown:         md,
 		Unknown:          c.unknown,
@@ -130,16 +145,143 @@ func finalizeStorageResult(md string, c *storageCollector) StorageResult {
 	}
 }
 
+func pickMarkerPrefix(input string) string {
+	const base = "kura-ref:"
+	if !strings.Contains(input, base) {
+		return base
+	}
+	const numbered = "kura-ref-"
+	maxN := 0
+	pos := 0
+	for {
+		idx := strings.Index(input[pos:], numbered)
+		if idx < 0 {
+			break
+		}
+		start := pos + idx + len(numbered)
+		end := start
+		for end < len(input) && end-start < 9 && input[end] >= '0' && input[end] <= '9' {
+			end++
+		}
+		if end > start {
+			if n, err := strconv.Atoi(input[start:end]); err == nil && n > maxN {
+				maxN = n
+			}
+		}
+		pos = start
+	}
+	return numbered + strconv.Itoa(maxN+1) + ":"
+}
+
+func pruneTruncatedRefs(md string, c *storageCollector) {
+	if len(c.pages) == 0 && len(c.files) == 0 && len(c.people) == 0 {
+		return
+	}
+	// Collect surviving markers in one linear scan (including inside any
+	// remaining Fallback text of surviving refs).
+	seen := map[string]bool{}
+	open := "[[" + c.markerPrefix
+	scanMarkers := func(s string) {
+		pos := 0
+		for {
+			idx := strings.Index(s[pos:], open)
+			if idx < 0 {
+				break
+			}
+			start := pos + idx
+			endRel := strings.Index(s[start+len(open):], "]]")
+			if endRel < 0 {
+				break
+			}
+			end := start + len(open) + endRel + 2
+			seen[s[start:end]] = true
+			pos = end
+		}
+	}
+	scanMarkers(md)
+	// Also preserve nested child markers referenced inside a surviving parent's Fallback.
+	for changed := true; changed; {
+		changed = false
+		scanFallbacks := func(pages []PageRef, files []FileRef, people []PersonRef) {
+			for _, p := range pages {
+				if seen[p.Marker] && strings.Contains(p.Fallback, open) {
+					before := len(seen)
+					scanMarkers(p.Fallback)
+					if len(seen) > before {
+						changed = true
+					}
+				}
+			}
+			for _, f := range files {
+				if f.Marker != "" && seen[f.Marker] && strings.Contains(f.Fallback, open) {
+					before := len(seen)
+					scanMarkers(f.Fallback)
+					if len(seen) > before {
+						changed = true
+					}
+				}
+			}
+			for _, u := range people {
+				if seen[u.Marker] && strings.Contains(u.Fallback, open) {
+					before := len(seen)
+					scanMarkers(u.Fallback)
+					if len(seen) > before {
+						changed = true
+					}
+				}
+			}
+		}
+		scanFallbacks(c.pages, c.files, c.people)
+	}
+	if len(c.pages) > 0 {
+		kept := c.pages[:0]
+		for _, p := range c.pages {
+			if p.Marker == "" || seen[p.Marker] {
+				kept = append(kept, p)
+			}
+		}
+		c.pages = kept
+		if len(c.pages) == 0 {
+			c.pages = nil
+		}
+	}
+	if len(c.files) > 0 {
+		kept := c.files[:0]
+		for _, f := range c.files {
+			if f.Marker == "" || seen[f.Marker] {
+				kept = append(kept, f)
+			}
+		}
+		c.files = kept
+		if len(c.files) == 0 {
+			c.files = nil
+		}
+	}
+	if len(c.people) > 0 {
+		kept := c.people[:0]
+		for _, u := range c.people {
+			if u.Marker == "" || seen[u.Marker] {
+				kept = append(kept, u)
+			}
+		}
+		c.people = kept
+		if len(c.people) == 0 {
+			c.people = nil
+		}
+	}
+}
+
 // --- Collector ---
 
 type storageCollector struct {
 	unknown          map[string]int
+	markerPrefix     string
 	pages            []PageRef
-	pageSeen         map[string]bool
+	nextPage         int
 	files            []FileRef
-	fileSeen         map[string]bool
+	nextFile         int
 	people           []PersonRef
-	personSeen       map[string]bool
+	nextPerson       int
 	issueKeys        []string
 	issueKeySeen     map[string]bool
 	truncated        bool
@@ -176,7 +318,7 @@ func (c *storageCollector) markElementsExceeded() {
 	}
 }
 
-func (c *storageCollector) addPage(p PageRef) {
+func (c *storageCollector) addPage(p PageRef) string {
 	p.Kind = strings.TrimSpace(p.Kind)
 	p.ID = strings.TrimSpace(p.ID)
 	p.SpaceKey = strings.TrimSpace(p.SpaceKey)
@@ -188,28 +330,23 @@ func (c *storageCollector) addPage(p PageRef) {
 	p.URL = strings.TrimSpace(p.URL)
 	p.Label = strings.TrimSpace(p.Label)
 	if p.Kind == "" {
-		return
+		return ""
 	}
 	if p.ID == "" && p.SpaceKey == "" && p.Title == "" && p.Anchor == "" && p.Key == "" && p.URL == "" {
-		return
-	}
-	key := p.Kind + "\x00" + p.ID + "\x00" + p.SpaceKey + "\x00" + p.Title + "\x00" +
-		p.PostingDay + "\x00" + p.Anchor + "\x00" + p.Key + "\x00" + p.Parameter + "\x00" + p.URL
-	if c.pageSeen == nil {
-		c.pageSeen = map[string]bool{}
-	}
-	if c.pageSeen[key] {
-		return
+		return ""
 	}
 	if len(c.pages) >= maxRefsPerKind {
 		c.truncated = true
-		return
+		return ""
 	}
-	c.pageSeen[key] = true
+	c.nextPage++
+	marker := "[[" + c.markerPrefix + "p" + strconv.Itoa(c.nextPage) + "]]"
+	p.Marker = marker
 	c.pages = append(c.pages, p)
+	return marker
 }
 
-func (c *storageCollector) addFile(f FileRef) {
+func (c *storageCollector) addFile(f FileRef) string {
 	f.ID = strings.TrimSpace(f.ID)
 	f.Name = strings.TrimSpace(f.Name)
 	f.Label = strings.TrimSpace(f.Label)
@@ -218,48 +355,39 @@ func (c *storageCollector) addFile(f FileRef) {
 	f.PageSpaceKey = strings.TrimSpace(f.PageSpaceKey)
 	f.PageTitle = strings.TrimSpace(f.PageTitle)
 	if f.ID == "" && f.Name == "" && f.URL == "" {
-		return
-	}
-	key := f.ID + "\x00" + f.Name + "\x00" + f.URL + "\x00" +
-		f.PageID + "\x00" + f.PageSpaceKey + "\x00" + f.PageTitle
-	if c.fileSeen == nil {
-		c.fileSeen = map[string]bool{}
-	}
-	if c.fileSeen[key] {
-		return
+		return ""
 	}
 	if len(c.files) >= maxRefsPerKind {
 		c.truncated = true
-		return
+		return ""
 	}
-	c.fileSeen[key] = true
+	marker := ""
+	if !f.External {
+		c.nextFile++
+		marker = "[[" + c.markerPrefix + "f" + strconv.Itoa(c.nextFile) + "]]"
+		f.Marker = marker
+	}
 	c.files = append(c.files, f)
+	return marker
 }
 
-func (c *storageCollector) addPerson(p PersonRef) {
+func (c *storageCollector) addPerson(p PersonRef) string {
 	p.AccountID = strings.TrimSpace(p.AccountID)
 	p.UserKey = strings.TrimSpace(p.UserKey)
 	p.Username = strings.TrimSpace(p.Username)
 	p.Name = strings.TrimPrefix(strings.TrimSpace(p.Name), "@")
 	if p.AccountID == "" && p.UserKey == "" && p.Username == "" && p.Name == "" {
-		return
-	}
-	key := p.AccountID + "\x00" + p.UserKey + "\x00" + p.Username
-	if key == "\x00\x00" {
-		key = "name:" + p.Name
-	}
-	if c.personSeen == nil {
-		c.personSeen = map[string]bool{}
-	}
-	if c.personSeen[key] {
-		return
+		return ""
 	}
 	if len(c.people) >= maxRefsPerKind {
 		c.truncated = true
-		return
+		return ""
 	}
-	c.personSeen[key] = true
+	c.nextPerson++
+	marker := "[[" + c.markerPrefix + "u" + strconv.Itoa(c.nextPerson) + "]]"
+	p.Marker = marker
 	c.people = append(c.people, p)
+	return marker
 }
 
 func (c *storageCollector) addIssueKey(key string) {
@@ -358,10 +486,11 @@ func isStorageWordRune(r rune) bool {
 // --- Bounded XML tree builder ---
 
 type xmlNode struct {
-	name     string // lowercased tag name including prefix ("ac:structured-macro", "p", ...)
-	text     string // non-empty only when name == ""
-	attrs    map[string]string
-	children []*xmlNode
+	name        string // lowercased tag name including prefix ("ac:structured-macro", "p", ...)
+	text        string // non-empty only when name == ""
+	attrs       map[string]string
+	children    []*xmlNode
+	strictBlock uint8 // 0 = unknown, 1 = false, 2 = true
 }
 
 func (n *xmlNode) attr(key string) string {
@@ -431,11 +560,85 @@ func isScopeBoundary(name string) bool {
 	return false
 }
 
+func isValidXMLRune(r rune) bool {
+	return r == 0x09 || r == 0x0A || r == 0x0D ||
+		(r >= 0x20 && r <= 0xD7FF) ||
+		(r >= 0xE000 && r <= 0xFFFD) ||
+		(r >= 0x10000 && r <= 0x10FFFF)
+}
+
+func sanitizeXMLChars(s string) (string, bool) {
+	bad := false
+	for _, r := range s {
+		if !isValidXMLRune(r) {
+			bad = true
+			break
+		}
+	}
+	if !bad {
+		return s, false
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if isValidXMLRune(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteString("\uFFFD")
+		}
+	}
+	return b.String(), true
+}
+
+func findClosingTag(s, tag string, from int) (int, bool) {
+	if tag == "" || from >= len(s) {
+		return 0, false
+	}
+	pos := from
+	for pos < len(s) {
+		rel := strings.IndexByte(s[pos:], '<')
+		if rel < 0 {
+			return 0, false
+		}
+		i := pos + rel
+		if i+2+len(tag) >= len(s) {
+			return 0, false
+		}
+		if s[i+1] == '/' && strings.EqualFold(s[i+2:i+2+len(tag)], tag) {
+			j := i + 2 + len(tag)
+			for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n' || s[j] == '\r') {
+				j++
+			}
+			if j < len(s) && s[j] == '>' {
+				return j + 1, true
+			}
+		}
+		pos = i + 1
+	}
+	return 0, false
+}
+
+func isXMLTagStart(s string, at int) bool {
+	if at+1 >= len(s) {
+		return false
+	}
+	c := s[at+1]
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '/'
+}
+
 // parseStorageXML tokenizes Confluence storage-format XHTML iteratively using
 // encoding/xml.Decoder.RawToken with Strict=false and Entity=xml.HTMLEntity.
 // Declarations (DOCTYPE, ENTITY), processing instructions, and comments are
-// discarded so no external or DTD entities are ever expanded.
+// discarded so no external or DTD entities are ever expanded. On syntax errors
+// it keeps the broken fragment readable as text (or skips inside dropped
+// elements) and resumes parsing after it, up to a bounded retry count.
 func parseStorageXML(input string, c *storageCollector) *xmlNode {
+	var replaced bool
+	input, replaced = sanitizeXMLChars(input)
+	if replaced {
+		c.addUnknown("invalid_xml")
+	}
+
 	root := &xmlNode{name: "#root"}
 	stack := []*xmlNode{root}
 	openCount := map[string]int{}
@@ -443,11 +646,34 @@ func parseStorageXML(input string, c *storageCollector) *xmlNode {
 	tokens := 0
 	maxTokens := MaxStorageElements*4 + 1_000
 	droppedDepth := 0
+	droppedRootName := ""
+	droppedStackBase := 0
+	overflowDepth := 0
+	retries := 0
+	const maxRecoveries = 1_000
 
-	d := xml.NewDecoder(strings.NewReader(input))
-	d.Strict = false
-	d.AutoClose = nil
-	d.Entity = xml.HTMLEntity
+	baseOffset := 0
+	newDecoder := func(off int) *xml.Decoder {
+		baseOffset = off
+		dec := xml.NewDecoder(strings.NewReader(input[off:]))
+		dec.Strict = false
+		dec.AutoClose = nil
+		dec.Entity = xml.HTMLEntity
+		return dec
+	}
+	d := newDecoder(0)
+
+	appendText := func(s string) {
+		if s == "" {
+			return
+		}
+		parent := stack[len(stack)-1]
+		if n := len(parent.children); n > 0 && parent.children[n-1].name == "" {
+			parent.children[n-1].text += s
+		} else {
+			parent.children = append(parent.children, &xmlNode{text: s})
+		}
+	}
 
 	pop := func() {
 		top := stack[len(stack)-1]
@@ -458,6 +684,10 @@ func parseStorageXML(input string, c *storageCollector) *xmlNode {
 		}
 		if droppedDepth > 0 {
 			droppedDepth--
+			if droppedDepth == 0 {
+				droppedRootName = ""
+				droppedStackBase = 0
+			}
 		}
 	}
 
@@ -526,25 +756,100 @@ func parseStorageXML(input string, c *storageCollector) *xmlNode {
 		}
 	}
 
-	overflowDepth := 0
-
 	for {
 		tokens++
 		if tokens > maxTokens {
 			c.markElementsExceeded()
 			break
 		}
+		prevOffset := min(max(baseOffset+int(d.InputOffset()), 0), len(input))
 		tok, err := d.RawToken()
 		if err != nil {
-			if err != io.EOF {
-				c.addUnknown("invalid_xml")
-				if off := d.InputOffset(); off >= 0 && off < int64(len(input)) && droppedDepth == 0 {
-					tail := input[off:]
-					parent := stack[len(stack)-1]
-					parent.children = append(parent.children, &xmlNode{text: tail})
-				}
+			if err == io.EOF {
+				break
 			}
-			break
+			c.addUnknown("invalid_xml")
+			if droppedDepth > 0 {
+				if end, ok := findClosingTag(input, droppedRootName, prevOffset); ok {
+					// Snapshot base before pop() resets droppedStackBase to 0.
+					base := max(droppedStackBase, 1)
+					for len(stack) > base {
+						pop()
+					}
+					droppedDepth = 0
+					overflowDepth = 0
+					droppedRootName = ""
+					droppedStackBase = 0
+					d = newDecoder(end)
+					continue
+				}
+				break
+			}
+			if prevOffset >= len(input) {
+				break
+			}
+			if retries >= maxRecoveries {
+				appendText(input[prevOffset:])
+				break
+			}
+			retries++
+			rest := input[prevOffset:]
+			switch {
+			case strings.HasPrefix(rest, "<![CDATA["):
+				if end := strings.Index(rest[9:], "]]>"); end >= 0 {
+					appendText(rest[9 : 9+end])
+					d = newDecoder(prevOffset + 9 + end + 3)
+					continue
+				}
+				appendText(rest[9:])
+				return root
+			case strings.HasPrefix(rest, "<!--"):
+				if end := strings.Index(rest[4:], "-->"); end >= 0 {
+					d = newDecoder(prevOffset + 4 + end + 3)
+					continue
+				}
+				return root
+			case strings.HasPrefix(rest, "<?"):
+				if end := strings.Index(rest[2:], "?>"); end >= 0 {
+					d = newDecoder(prevOffset + 2 + end + 2)
+					continue
+				}
+				return root
+			case strings.HasPrefix(rest, "<!"):
+				if end := strings.IndexByte(rest[2:], '>'); end >= 0 {
+					d = newDecoder(prevOffset + 2 + end + 1)
+					continue
+				}
+				return root
+			case rest[0] == '<':
+				if isXMLTagStart(input, prevOffset) {
+					if gt := strings.IndexByte(rest[1:], '>'); gt >= 0 {
+						end := prevOffset + 1 + gt + 1
+						appendText(input[prevOffset:end])
+						d = newDecoder(end)
+						continue
+					}
+					appendText(rest)
+					return root
+				}
+				appendText("<")
+				d = newDecoder(prevOffset + 1)
+				continue
+			default:
+				nextLT := strings.IndexByte(rest, '<')
+				if nextLT > 0 {
+					appendText(html.UnescapeString(rest[:nextLT]))
+					d = newDecoder(prevOffset + nextLT)
+					continue
+				}
+				if nextLT == 0 {
+					appendText("<")
+					d = newDecoder(prevOffset + 1)
+					continue
+				}
+				appendText(html.UnescapeString(rest))
+				return root
+			}
 		}
 		switch t := tok.(type) {
 		case xml.Directive, xml.ProcInst, xml.Comment:
@@ -554,13 +859,7 @@ func parseStorageXML(input string, c *storageCollector) *xmlNode {
 			if droppedDepth > 0 || len(t) == 0 {
 				continue
 			}
-			parent := stack[len(stack)-1]
-			s := string(t)
-			if n := len(parent.children); n > 0 && parent.children[n-1].name == "" {
-				parent.children[n-1].text += s
-			} else {
-				parent.children = append(parent.children, &xmlNode{text: s})
-			}
+			appendText(string(t))
 		case xml.StartElement:
 			elements++
 			if elements > MaxStorageElements {
@@ -592,6 +891,8 @@ func parseStorageXML(input string, c *storageCollector) *xmlNode {
 			if isDroppedElement(name) {
 				c.addUnknown("element:" + name)
 				if !isVoidElement(name) {
+					droppedRootName = name
+					droppedStackBase = len(stack)
 					if len(stack)-1 >= MaxTreeDepth {
 						c.markDepthExceeded()
 						overflowDepth++
@@ -639,6 +940,10 @@ func parseStorageXML(input string, c *storageCollector) *xmlNode {
 				overflowDepth--
 				if droppedDepth > 0 {
 					droppedDepth--
+					if droppedDepth == 0 {
+						droppedRootName = ""
+						droppedStackBase = 0
+					}
 				}
 				continue
 			}
@@ -664,12 +969,13 @@ func parseStorageXML(input string, c *storageCollector) *xmlNode {
 // --- Renderer ---
 
 type renderCtx struct {
-	inTable bool
-	inQuote bool
-	inList  bool
-	inFold  bool
-	inLink  bool
-	depth   int
+	inTable    bool
+	inQuote    bool
+	inList     bool
+	inFold     bool
+	inLink     bool
+	inlineOnly bool
+	depth      int
 }
 
 func (ctx renderCtx) child() renderCtx {
@@ -679,11 +985,11 @@ func (ctx renderCtx) child() renderCtx {
 }
 
 func (ctx renderCtx) canCallout() bool {
-	return !ctx.inTable && !ctx.inQuote && !ctx.inList
+	return !ctx.inTable && !ctx.inQuote && !ctx.inList && !ctx.inlineOnly
 }
 
 func (ctx renderCtx) canFold() bool {
-	return !ctx.inTable && !ctx.inQuote && !ctx.inList && !ctx.inFold
+	return !ctx.inTable && !ctx.inQuote && !ctx.inList && !ctx.inFold && !ctx.inlineOnly
 }
 
 type storageRenderer struct {
@@ -693,6 +999,9 @@ type storageRenderer struct {
 }
 
 func (r *storageRenderer) addBytes(n int) {
+	if n <= 0 {
+		return
+	}
 	r.outBytes += n
 	if r.outBytes >= MaxTextBytes {
 		r.wTruncated = true
@@ -710,12 +1019,83 @@ func (r *storageRenderer) enter(depth int) bool {
 	return true
 }
 
+type inlineRun struct {
+	node  *xmlNode
+	marks inlineMarks
+}
+
+func isSplittableInlineWrapper(name string) bool {
+	switch name {
+	case "span", "strong", "b", "em", "i", "s", "del", "strike", "u",
+		"font", "sub", "sup", "small", "big", "abbr", "cite", "q", "mark",
+		"label", "bdi", "bdo", "ac:placeholder", "ac:inline-comment-marker",
+		"ac:caption", "ac:task-body":
+		return true
+	}
+	return false
+}
+
+func wrapperMarks(n *xmlNode, marks inlineMarks) inlineMarks {
+	switch n.name {
+	case "strong", "b":
+		marks.strong = true
+	case "em", "i":
+		marks.em = true
+	case "s", "del", "strike":
+		marks.strike = true
+	case "u":
+		marks.underline = true
+	case "span":
+		marks = applySpanStyle(marks, n.attr("style"))
+	}
+	return marks
+}
+
+func (r *storageRenderer) hasStrictBlockDescendant(nodes []*xmlNode) bool {
+	for _, n := range nodes {
+		if r.nodeHasStrictBlock(n, 0) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *storageRenderer) nodeHasStrictBlock(n *xmlNode, depth int) bool {
+	if n == nil || n.name == "" || depth > MaxTreeDepth {
+		return false
+	}
+	if n.strictBlock != 0 {
+		return n.strictBlock == 2
+	}
+	res := false
+	if isBlockNode(n) {
+		if n.name == "ac:structured-macro" || n.name == "ac:macro" {
+			res = isKnownBlockMacro(n)
+		} else {
+			res = true
+		}
+	} else if isSplittableInlineWrapper(n.name) {
+		for _, ch := range n.children {
+			if r.nodeHasStrictBlock(ch, depth+1) {
+				res = true
+				break
+			}
+		}
+	}
+	if res {
+		n.strictBlock = 2
+	} else {
+		n.strictBlock = 1
+	}
+	return res
+}
+
 func (r *storageRenderer) renderBlocks(nodes []*xmlNode, ctx renderCtx) string {
 	if !r.enter(ctx.depth) {
 		return ""
 	}
 	var out strings.Builder
-	var pending []*xmlNode
+	var pending []inlineRun
 	prevListMarker := ""
 	hasPrev := false
 	prevIsList := false
@@ -725,13 +1105,18 @@ func (r *storageRenderer) renderBlocks(nodes []*xmlNode, ctx renderCtx) string {
 			return
 		}
 		if hasPrev {
+			var sep string
 			if ctx.inTable {
-				out.WriteString("<br>")
+				sep = "<br>"
+			} else if ctx.inlineOnly {
+				sep = " "
 			} else if ctx.inList && isList && !prevIsList {
-				out.WriteByte('\n')
+				sep = "\n"
 			} else {
-				out.WriteString("\n\n")
+				sep = "\n\n"
 			}
+			out.WriteString(sep)
+			r.addBytes(len(sep))
 		}
 		out.WriteString(part)
 		hasPrev = true
@@ -743,24 +1128,36 @@ func (r *storageRenderer) renderBlocks(nodes []*xmlNode, ctx renderCtx) string {
 		if len(pending) == 0 {
 			return
 		}
-		s := strings.TrimSpace(r.renderInlineSlice(pending, ctx, !ctx.inTable))
+		s := strings.TrimSpace(r.renderInlineRuns(pending, ctx, !ctx.inTable && !ctx.inlineOnly))
 		pending = nil
 		appendPart(s, false, "")
 	}
 
-	for _, n := range nodes {
-		if r.wTruncated {
-			break
+	var visit func(list []*xmlNode, marks inlineMarks, depth int)
+	visit = func(list []*xmlNode, marks inlineMarks, depth int) {
+		if depth > MaxTreeDepth {
+			r.c.markDepthExceeded()
+			return
 		}
-		if isBlockNode(n) {
-			flushPending()
-			part, marker := r.renderBlockNode(n, ctx.child(), prevListMarker)
-			isList := n.name == "ul" || n.name == "ol" || n.name == "ac:task-list"
-			appendPart(part, isList, marker)
-			continue
+		for _, n := range list {
+			if r.wTruncated {
+				break
+			}
+			if isBlockNode(n) {
+				flushPending()
+				part, marker := r.renderBlockNode(n, ctx.child(), prevListMarker)
+				isList := n.name == "ul" || n.name == "ol" || n.name == "ac:task-list"
+				appendPart(part, isList, marker)
+				continue
+			}
+			if !ctx.inlineOnly && isSplittableInlineWrapper(n.name) && r.nodeHasStrictBlock(n, 0) {
+				visit(n.children, wrapperMarks(n, marks), depth+1)
+				continue
+			}
+			pending = append(pending, inlineRun{node: n, marks: marks})
 		}
-		pending = append(pending, n)
 	}
+	visit(nodes, inlineMarks{}, ctx.depth)
 	flushPending()
 	return out.String()
 }
@@ -827,6 +1224,11 @@ func (r *storageRenderer) renderBlockNode(n *xmlNode, ctx renderCtx, avoidListMa
 			r.addBytes(len(s))
 			return s, ""
 		}
+		if ctx.inlineOnly {
+			s := mdtext.InlineCodeSpan(body, false)
+			r.addBytes(len(s))
+			return s, ""
+		}
 		s := mdtext.FencedCodeBlock("", body)
 		r.addBytes(len(s))
 		return s, ""
@@ -834,20 +1236,23 @@ func (r *storageRenderer) renderBlockNode(n *xmlNode, ctx renderCtx, avoidListMa
 		return r.renderParagraph(n, ctx), ""
 	case "h1", "h2", "h3", "h4", "h5", "h6":
 		level := int(n.name[1] - '0')
-		inner := r.renderInlineSlice(n.children, ctx, false)
+		hctx := ctx
+		hctx.inlineOnly = true
+		inner := r.renderInlineSlice(n.children, hctx, false)
 		inner = strings.ReplaceAll(inner, "\n", " ")
 		inner = strings.TrimSpace(inner)
 		if inner == "" {
 			return "", ""
 		}
-		if ctx.inTable {
+		trimmedLen := len(inner)
+		if ctx.inTable || ctx.inlineOnly {
 			s := "**" + inner + "**"
-			r.addBytes(len(s))
+			r.addBytes(len(s) - trimmedLen)
 			return s, ""
 		}
 		inner = mdtext.EscapeTrailingHeadingHashes(inner)
 		s := strings.Repeat("#", level) + " " + inner
-		r.addBytes(len(s))
+		r.addBytes(len(s) - trimmedLen)
 		return s, ""
 	case "blockquote":
 		qctx := ctx
@@ -856,19 +1261,26 @@ func (r *storageRenderer) renderBlockNode(n *xmlNode, ctx renderCtx, avoidListMa
 		if body == "" {
 			return "", ""
 		}
-		if ctx.inTable {
+		if ctx.inTable || ctx.inlineOnly {
 			return body, ""
 		}
 		if len(body) > MaxTextBytes {
 			body, _ = mdtext.TruncateUTF8(body, MaxTextBytes)
 			r.wTruncated = true
 		}
-		return mdtext.PrefixLines(body, "> ", "> ", ">"), ""
+		out := mdtext.PrefixLines(body, "> ", "> ", ">")
+		r.addBytes(len(out) - len(body))
+		return out, ""
 	case "pre":
 		lang := extractCodeLanguage(n)
 		body := extractRawText(n)
 		if ctx.inTable {
 			s := mdtext.InlineCodeSpanLines(body)
+			r.addBytes(len(s))
+			return s, ""
+		}
+		if ctx.inlineOnly {
+			s := mdtext.InlineCodeSpan(body, false)
 			r.addBytes(len(s))
 			return s, ""
 		}
@@ -890,17 +1302,19 @@ func (r *storageRenderer) renderBlockNode(n *xmlNode, ctx renderCtx, avoidListMa
 	case "dl":
 		return r.renderDefinitionList(n.children, ctx), ""
 	case "dt":
-		s := strings.TrimSpace(r.renderInlineSlice(n.children, ctx, false))
+		dtCtx := ctx
+		dtCtx.inlineOnly = true
+		s := strings.TrimSpace(r.renderInlineSlice(n.children, dtCtx, false))
 		if s == "" {
 			return "", ""
 		}
 		out := "**" + s + "**"
-		r.addBytes(len(out))
+		r.addBytes(4)
 		return out, ""
 	case "dd":
 		return r.renderBlocks(n.children, ctx), ""
 	case "hr":
-		if ctx.inTable {
+		if ctx.inTable || ctx.inlineOnly {
 			return "", ""
 		}
 		r.addBytes(3)
@@ -911,9 +1325,9 @@ func (r *storageRenderer) renderBlockNode(n *xmlNode, ctx renderCtx, avoidListMa
 		marker := mdtext.PickListMarker(false, avoidListMarker)
 		return r.renderTaskList(n.children, marker, ctx), marker
 	case "ac:structured-macro", "ac:macro":
-		return r.renderMacro(n, ctx, false), ""
+		return r.renderMacro(n, ctx, ctx.inlineOnly), ""
 	case "ac:adf-extension":
-		return r.renderADFExtension(n, ctx, false), ""
+		return r.renderADFExtension(n, ctx, ctx.inlineOnly), ""
 	default:
 		r.c.addUnknown("element:" + n.name)
 		return r.renderBlocks(n.children, ctx), ""
@@ -921,30 +1335,15 @@ func (r *storageRenderer) renderBlockNode(n *xmlNode, ctx renderCtx, avoidListMa
 }
 
 func (r *storageRenderer) renderParagraph(n *xmlNode, ctx renderCtx) string {
-	// Confluence occasionally nests block elements/macros inside <p>; splitting
-	// them keeps fences, tables, and folds valid in Kura Markdown, while keeping
-	// unknown macros inline when text appears beside them.
-	if hasStrictBlockChild(n.children) || hasOnlyBlockMacros(n.children) {
+	// Confluence occasionally nests block elements/macros inside <p> (even
+	// inside inline wrappers such as <span>); splitting them keeps fences,
+	// tables, and folds valid in Kura Markdown, while keeping unknown macros
+	// inline when text appears beside them.
+	if !ctx.inlineOnly && (r.hasStrictBlockDescendant(n.children) || hasOnlyBlockMacros(n.children)) {
 		return r.renderBlocks(n.children, ctx)
 	}
-	s := r.renderInlineSlice(n.children, ctx, !ctx.inTable)
+	s := r.renderInlineSlice(n.children, ctx, !ctx.inTable && !ctx.inlineOnly)
 	return strings.TrimSpace(s)
-}
-
-func hasStrictBlockChild(nodes []*xmlNode) bool {
-	for _, ch := range nodes {
-		if !isBlockNode(ch) {
-			continue
-		}
-		if ch.name == "ac:structured-macro" || ch.name == "ac:macro" {
-			if isKnownBlockMacro(ch) {
-				return true
-			}
-			continue
-		}
-		return true
-	}
-	return false
 }
 
 func isKnownBlockMacro(n *xmlNode) bool {
@@ -991,8 +1390,10 @@ func (r *storageRenderer) renderList(items []*xmlNode, ordered bool, start int, 
 			body = r.renderBlocks(item.children, lctx.child())
 		} else if item.name == "ul" || item.name == "ol" || item.name == "ac:task-list" {
 			nested, _ := r.renderBlockNode(item, lctx.child(), "")
-			if nested != "" && !ctx.inTable {
-				out = append(out, mdtext.PrefixLines(nested, "  ", "  ", ""))
+			if nested != "" && !ctx.inTable && !ctx.inlineOnly {
+				prefixed := mdtext.PrefixLines(nested, "  ", "  ", "")
+				r.addBytes(len(prefixed) - len(nested))
+				out = append(out, prefixed)
 			} else if nested != "" {
 				out = append(out, nested)
 			}
@@ -1011,16 +1412,24 @@ func (r *storageRenderer) renderList(items []*xmlNode, ordered bool, start int, 
 			marker = strconv.Itoa(num) + listDelim + " "
 			num++
 		}
-		if ctx.inTable {
+		if ctx.inTable || ctx.inlineOnly {
+			r.addBytes(len(marker))
 			out = append(out, marker+body)
 		} else {
 			indent := strings.Repeat(" ", len(marker))
-			out = append(out, mdtext.PrefixLines(body, marker, indent, ""))
+			prefixed := mdtext.PrefixLines(body, marker, indent, "")
+			r.addBytes(len(prefixed) - len(body))
+			out = append(out, prefixed)
 		}
 	}
 	sep := "\n"
 	if ctx.inTable {
 		sep = "<br>"
+	} else if ctx.inlineOnly {
+		sep = " "
+	}
+	if len(out) > 1 {
+		r.addBytes(len(sep) * (len(out) - 1))
 	}
 	return strings.Join(out, sep)
 }
@@ -1044,17 +1453,22 @@ func (r *storageRenderer) renderTaskList(items []*xmlNode, listDelim string, ctx
 			}
 		case "ac:task-list":
 			nested := r.renderTaskList(item.children, "-", lctx.child())
-			if nested != "" && !ctx.inTable {
-				out = append(out, mdtext.PrefixLines(nested, "  ", "  ", ""))
+			if nested != "" && !ctx.inTable && !ctx.inlineOnly {
+				prefixed := mdtext.PrefixLines(nested, "  ", "  ", "")
+				r.addBytes(len(prefixed) - len(nested))
+				out = append(out, prefixed)
 			} else if nested != "" {
 				out = append(out, nested)
 			}
 		default:
 			if body := r.renderBlocks([]*xmlNode{item}, lctx.child()); body != "" {
-				if ctx.inTable {
+				if ctx.inTable || ctx.inlineOnly {
+					r.addBytes(len(listDelim) + 1)
 					out = append(out, listDelim+" "+body)
 				} else {
-					out = append(out, mdtext.PrefixLines(body, listDelim+" ", "  ", ""))
+					prefixed := mdtext.PrefixLines(body, listDelim+" ", "  ", "")
+					r.addBytes(len(prefixed) - len(body))
+					out = append(out, prefixed)
 				}
 			}
 		}
@@ -1062,6 +1476,11 @@ func (r *storageRenderer) renderTaskList(items []*xmlNode, listDelim string, ctx
 	sep := "\n"
 	if ctx.inTable {
 		sep = "<br>"
+	} else if ctx.inlineOnly {
+		sep = " "
+	}
+	if len(out) > 1 {
+		r.addBytes(len(sep) * (len(out) - 1))
 	}
 	return strings.Join(out, sep)
 }
@@ -1089,10 +1508,13 @@ func (r *storageRenderer) renderTaskItem(item *xmlNode, listDelim string, ctx re
 	if body == "" {
 		return ""
 	}
-	if ctx.inTable {
+	if ctx.inTable || ctx.inlineOnly {
+		r.addBytes(len(box))
 		return box + body
 	}
-	return mdtext.PrefixLines(body, box, "  ", "")
+	prefixed := mdtext.PrefixLines(body, box, "  ", "")
+	r.addBytes(len(prefixed) - len(body))
+	return prefixed
 }
 
 func (r *storageRenderer) renderDefinitionList(children []*xmlNode, ctx renderCtx) string {
@@ -1112,6 +1534,11 @@ func (r *storageRenderer) renderDefinitionList(children []*xmlNode, ctx renderCt
 	sep := "\n\n"
 	if ctx.inTable {
 		sep = "<br>"
+	} else if ctx.inlineOnly {
+		sep = " "
+	}
+	if len(parts) > 1 {
+		r.addBytes(len(sep) * (len(parts) - 1))
 	}
 	return strings.Join(parts, sep)
 }
@@ -1127,7 +1554,9 @@ func (r *storageRenderer) renderTable(table *xmlNode, ctx renderCtx) string {
 	collectRows := func(n *xmlNode) {
 		switch n.name {
 		case "caption":
-			captionText = strings.TrimSpace(r.renderInlineSlice(n.children, ctx.child(), false))
+			capCtx := ctx.child()
+			capCtx.inlineOnly = true
+			captionText = strings.TrimSpace(r.renderInlineSlice(n.children, capCtx, false))
 		case "thead":
 			for _, tr := range n.children {
 				if tr.name == "tr" {
@@ -1164,9 +1593,14 @@ func (r *storageRenderer) renderTable(table *xmlNode, ctx renderCtx) string {
 	cellCtx := ctx.child()
 	cellCtx.inTable = true
 
-	if ctx.inTable {
-		// Nested tables cannot be expressed in GFM; emit rows joined with <br>
-		// and cells separated by escaped pipes so the outer table stays intact.
+	if ctx.inTable || ctx.inlineOnly {
+		// Nested or inline tables cannot be expressed in GFM; emit rows joined
+		// with <br> (or space inline) and cells separated by escaped pipes.
+		cellSep := ` \| `
+		lineSep := "<br>"
+		if ctx.inlineOnly && !ctx.inTable {
+			lineSep = " "
+		}
 		var lines []string
 		for _, tr := range trNodes {
 			if r.wTruncated {
@@ -1186,19 +1620,34 @@ func (r *storageRenderer) renderTable(table *xmlNode, ctx renderCtx) string {
 				}
 			}
 			if len(cells) > 0 {
-				lines = append(lines, strings.Join(cells, ` \| `))
+				if len(cells) > 1 {
+					r.addBytes(len(cellSep) * (len(cells) - 1))
+				}
+				lines = append(lines, strings.Join(cells, cellSep))
 			}
 		}
-		joined := strings.Join(lines, "<br>")
+		if len(lines) > 1 {
+			r.addBytes(len(lineSep) * (len(lines) - 1))
+		}
+		joined := strings.Join(lines, lineSep)
 		if captionText != "" && joined != "" {
-			return "**" + captionText + "**<br>" + joined
+			r.addBytes(4 + len(lineSep))
+			return "**" + captionText + "**" + lineSep + joined
 		}
 		if captionText != "" {
+			r.addBytes(4)
 			return "**" + captionText + "**"
 		}
 		return joined
 	}
 
+	// Track bytes of this table once (never double-counting cell content
+	// against the formatted output budget).
+	capOverhead := 0
+	if captionText != "" {
+		capOverhead = 4 + 2 // "**" + "**" + "\n\n"
+	}
+	beforeTable := r.outBytes
 	var rows [][]string
 	var spanLeft [mdtext.MaxTableCols]int
 	tableCols := 0
@@ -1233,8 +1682,11 @@ func (r *storageRenderer) renderTable(table *xmlNode, ctx renderCtx) string {
 			flushSpans()
 			colspan := parseSpanAttr(cell.attr("colspan"), mdtext.MaxTableCols)
 			rowspan := parseSpanAttr(cell.attr("rowspan"), maxTableRowspan)
+			cellStart := r.outBytes
 			cellText := strings.TrimSpace(r.renderBlocks(cell.children, cellCtx))
 			cellText = strings.ReplaceAll(cellText, "\n", "<br>")
+			// Replace per-cell tracking with the actual formatted cell size + " | ".
+			r.outBytes = cellStart + len(cellText) + 3
 			if col >= mdtext.MaxTableCols {
 				if cellText != "" {
 					last := len(row) - 1
@@ -1261,32 +1713,49 @@ func (r *storageRenderer) renderTable(table *xmlNode, ctx renderCtx) string {
 		}
 		flushSpans()
 		rows = append(rows, row)
-		rowBytes := 2
+		rowBytes := 2 // leading "|" and newline
 		for _, cell := range row {
 			rowBytes += len(cell) + 3
 		}
-		if len(row) > tableCols {
-			tableBytes += (len(row) - tableCols) * 3 * len(rows)
+		if len(rows) == 1 {
+			tableCols = len(row)
+			tableBytes += tableCols*6 + 1 // delimiter row: "|" + " --- |" * cols
+		} else if len(row) > tableCols {
+			extra := len(row) - tableCols
+			// Existing rows (including delimiter row) gain extra columns.
+			tableBytes += extra*3*len(rows) + extra*6
 			tableCols = len(row)
 		}
 		tableBytes += max(rowBytes, tableCols*3+2)
-		if r.outBytes+tableBytes >= MaxTextBytes {
+		r.outBytes = beforeTable + capOverhead + tableBytes
+		if r.outBytes >= MaxTextBytes {
 			r.wTruncated = true
 			break
 		}
 	}
 
-	budget := max(0, MaxTextBytes-r.outBytes)
+	budget := max(0, MaxTextBytes-beforeTable-capOverhead)
 	rendered, trunc := mdtext.FormatTable(rows, budget)
 	if trunc {
 		r.wTruncated = true
 	}
-	r.addBytes(len(rendered))
 	if captionText != "" && rendered != "" {
+		r.outBytes = beforeTable + 4 + 2 + len(rendered)
+		if r.outBytes >= MaxTextBytes {
+			r.wTruncated = true
+		}
 		return "**" + captionText + "**\n\n" + rendered
 	}
 	if captionText != "" {
+		r.outBytes = beforeTable + 4
+		if r.outBytes >= MaxTextBytes {
+			r.wTruncated = true
+		}
 		return "**" + captionText + "**"
+	}
+	r.outBytes = beforeTable + len(rendered)
+	if r.outBytes >= MaxTextBytes {
+		r.wTruncated = true
 	}
 	return rendered
 }
@@ -1326,6 +1795,7 @@ func (r *storageRenderer) renderMacro(n *xmlNode, ctx renderCtx, inline bool) st
 	if !r.enter(ctx.depth) {
 		return ""
 	}
+	inline = inline || ctx.inlineOnly
 	displayName := strings.TrimSpace(n.attr("ac:name"))
 	normName := strings.ToLower(displayName)
 	params := macroParams(n)
@@ -1342,11 +1812,22 @@ func (r *storageRenderer) renderMacro(n *xmlNode, ctx renderCtx, inline bool) st
 		}
 		lang := params["language"]
 		title := singleLine(params["title"])
-		if ctx.inTable {
-			code := mdtext.InlineCodeSpanLines(body)
+		if ctx.inTable || inline {
+			code := mdtext.InlineCodeSpan(body, ctx.inTable)
+			if ctx.inTable {
+				code = mdtext.InlineCodeSpanLines(body)
+			}
 			if title != "" {
 				r.c.scanIssueKeys(title)
-				out := "**" + mdtext.EscapeTableText(title) + "**<br>" + code
+				sep := " "
+				escTitle := mdtext.EscapeText(title, false)
+				if ctx.inTable {
+					sep = "<br>"
+					escTitle = mdtext.EscapeTableText(title)
+				} else if ctx.inLink {
+					escTitle = mdtext.EscapeLabel(title)
+				}
+				out := "**" + escTitle + "**" + sep + code
 				r.addBytes(len(out))
 				return out
 			}
@@ -1367,7 +1848,9 @@ func (r *storageRenderer) renderMacro(n *xmlNode, ctx renderCtx, inline bool) st
 		body := ""
 		if richBodyNode != nil {
 			bctx := ctx.child()
-			if ctx.canCallout() {
+			if inline {
+				bctx.inlineOnly = true
+			} else if ctx.canCallout() {
 				bctx.inQuote = true
 			}
 			body = r.renderBlocks(richBodyNode.children, bctx)
@@ -1378,15 +1861,20 @@ func (r *storageRenderer) renderMacro(n *xmlNode, ctx renderCtx, inline bool) st
 				if ctx.inTable {
 					body = mdtext.EscapeTableText(raw)
 				} else {
-					body = mdtext.EscapeText(raw, true)
+					body = mdtext.EscapeText(raw, !inline)
 				}
+				r.addBytes(len(body))
 			}
 		}
 		title := singleLine(params["title"])
 		if title != "" {
 			r.c.scanIssueKeys(title)
 		}
-		return r.renderCallout(normName, title, body, ctx)
+		mctx := ctx
+		if inline {
+			mctx.inlineOnly = true
+		}
+		return r.renderCallout(normName, title, body, mctx)
 
 	case "expand", "nested-expand", "nestedexpand":
 		title := singleLine(params["title"])
@@ -1396,7 +1884,9 @@ func (r *storageRenderer) renderMacro(n *xmlNode, ctx renderCtx, inline bool) st
 		body := ""
 		if richBodyNode != nil {
 			bctx := ctx.child()
-			if ctx.canFold() {
+			if inline {
+				bctx.inlineOnly = true
+			} else if ctx.canFold() {
 				bctx.inFold = true
 				// Kura's parser allows callouts directly inside <details>.
 				bctx.inQuote = false
@@ -1410,17 +1900,26 @@ func (r *storageRenderer) renderMacro(n *xmlNode, ctx renderCtx, inline bool) st
 				if ctx.inTable {
 					body = mdtext.EscapeTableText(raw)
 				} else {
-					body = mdtext.EscapeText(raw, true)
+					body = mdtext.EscapeText(raw, !inline)
 				}
+				r.addBytes(len(body))
 			}
 		}
-		return r.renderExpand(title, body, ctx)
+		mctx := ctx
+		if inline {
+			mctx.inlineOnly = true
+		}
+		return r.renderExpand(title, body, mctx)
 
 	case "toc":
 		// Kura generates the page outline automatically from headings.
 		// Preserve any unexpected body content so no text is silently dropped.
 		if richBodyNode != nil {
-			return r.renderBlocks(richBodyNode.children, ctx.child())
+			bctx := ctx.child()
+			if inline {
+				bctx.inlineOnly = true
+			}
+			return r.renderBlocks(richBodyNode.children, bctx)
 		}
 		return ""
 
@@ -1442,17 +1941,19 @@ func (r *storageRenderer) renderCallout(kindName, title, body string, ctx render
 		label := "**" + mdtext.EscapeText(labelText, false) + ":**"
 		if ctx.inTable {
 			label = "**" + mdtext.EscapeTableText(labelText) + ":**"
+		} else if ctx.inLink {
+			label = "**" + mdtext.EscapeLabel(labelText) + ":**"
 		}
 		if body == "" {
 			r.addBytes(len(label))
 			return label
 		}
 		sep := " "
-		if !ctx.inTable && strings.ContainsRune(body, '\n') {
+		if !ctx.inTable && !ctx.inlineOnly && strings.ContainsRune(body, '\n') {
 			sep = "\n\n"
 		}
 		out := label + sep + body
-		r.addBytes(len(out))
+		r.addBytes(len(label) + len(sep))
 		return out
 	}
 	var content string
@@ -1473,7 +1974,7 @@ func (r *storageRenderer) renderCallout(kindName, title, body string, ctx render
 		r.wTruncated = true
 	}
 	out := head + "\n" + mdtext.PrefixLines(content, "> ", "> ", ">")
-	r.addBytes(len(out))
+	r.addBytes(max(0, len(out)-len(body)))
 	return out
 }
 
@@ -1486,17 +1987,23 @@ func (r *storageRenderer) renderExpand(title, body string, ctx renderCtx) string
 		} else {
 			out = "<details>\n<summary>" + label + "</summary>\n\n" + body + "\n\n</details>"
 		}
-		r.addBytes(len(out))
+		r.addBytes(max(0, len(out)-len(body)))
 		return out
 	}
 	// Kura's parser only recognizes top-level, non-nested <details>.
 	var parts []string
+	added := 0
 	if title != "" {
+		var t string
 		if ctx.inTable {
-			parts = append(parts, "**"+mdtext.EscapeTableText(title)+"**")
+			t = "**" + mdtext.EscapeTableText(title) + "**"
+		} else if ctx.inLink {
+			t = "**" + mdtext.EscapeLabel(title) + "**"
 		} else {
-			parts = append(parts, "**"+mdtext.EscapeText(title, false)+"**")
+			t = "**" + mdtext.EscapeText(title, false) + "**"
 		}
+		added += len(t)
+		parts = append(parts, t)
 	}
 	if body != "" {
 		parts = append(parts, body)
@@ -1504,13 +2011,18 @@ func (r *storageRenderer) renderExpand(title, body string, ctx renderCtx) string
 	sep := "\n\n"
 	if ctx.inTable {
 		sep = "<br>"
+	} else if ctx.inlineOnly {
+		sep = " "
 	}
-	out := strings.Join(parts, sep)
-	r.addBytes(len(out))
-	return out
+	if len(parts) > 1 {
+		added += len(sep)
+	}
+	r.addBytes(added)
+	return strings.Join(parts, sep)
 }
 
 func (r *storageRenderer) renderJiraMacro(normName string, params map[string]string, richBody, plainBody *xmlNode, ctx renderCtx, inline bool) string {
+	inline = inline || ctx.inlineOnly
 	if rawKey := strings.TrimSpace(params["key"]); rawKey != "" {
 		r.c.scanIssueKeys(rawKey)
 		var out string
@@ -1542,61 +2054,105 @@ func (r *storageRenderer) renderJiraMacro(normName string, params map[string]str
 	var bodyParts []string
 	if jql := strings.TrimSpace(params["jqlquery"]); jql != "" {
 		r.c.scanIssueKeys(jql)
+		var s string
 		if ctx.inTable || inline {
-			bodyParts = append(bodyParts, mdtext.InlineCodeSpan(jql, ctx.inTable))
+			s = mdtext.InlineCodeSpan(jql, ctx.inTable)
 		} else {
-			bodyParts = append(bodyParts, mdtext.FencedCodeBlock("jql", jql))
+			s = mdtext.FencedCodeBlock("jql", jql)
 		}
+		r.addBytes(len(s))
+		bodyParts = append(bodyParts, s)
 	} else if rawURL := strings.TrimSpace(params["url"]); rawURL != "" {
 		r.c.scanBrowseURL(rawURL)
 		if linked, ok := mdtext.FormatLink("", rawURL, "", ctx.inTable); ok {
+			r.addBytes(len(linked))
 			bodyParts = append(bodyParts, linked)
 		} else {
 			r.c.addUnknown("unsafe_url")
 		}
 	}
 	if richBody != nil {
-		if b := r.renderBlocks(richBody.children, ctx.child()); b != "" {
+		bctx := ctx.child()
+		if inline {
+			bctx.inlineOnly = true
+		}
+		if b := r.renderBlocks(richBody.children, bctx); b != "" {
 			bodyParts = append(bodyParts, b)
 		}
 	} else if plainBody != nil {
 		if raw := strings.TrimSpace(extractRawText(plainBody)); raw != "" {
 			r.c.scanIssueKeys(raw)
-			bodyParts = append(bodyParts, mdtext.EscapeText(raw, !ctx.inTable && !inline))
+			s := mdtext.EscapeText(raw, !ctx.inTable && !inline)
+			r.addBytes(len(s))
+			bodyParts = append(bodyParts, s)
 		}
 	}
-	return r.formatUnknownMacro(normName, strings.Join(bodyParts, "\n\n"), ctx, inline)
+	sep := "\n\n"
+	if inline {
+		sep = " "
+	} else if ctx.inTable {
+		sep = "<br>"
+	}
+	if len(bodyParts) > 1 {
+		r.addBytes(len(sep) * (len(bodyParts) - 1))
+	}
+	return r.formatUnknownMacro(normName, strings.Join(bodyParts, sep), ctx, inline)
 }
 
 func (r *storageRenderer) renderUnknownMacro(n *xmlNode, displayName, normName string, richBody, plainBody *xmlNode, ctx renderCtx, inline bool) string {
+	inline = inline || ctx.inlineOnly
 	if normName == "" {
 		r.c.addUnknown("macro:(missing)")
 		displayName = "unknown"
 	} else {
 		r.c.addUnknown("macro:" + normName)
 	}
-	// Collect open references inside parameters (e.g. include, excerpt-include,
-	// viewpdf, profile-picture) without duplicating metadata parameters.
-	var paramRefs []string
+	// Keep references inside parameters (e.g. include, excerpt-include,
+	// viewpdf, profile-picture) and readable text parameters (title and the
+	// unnamed default parameter used by status, panel, anchor, and include),
+	// even when the macro also has a body.
+	var paramParts []string
 	for _, ch := range n.children {
 		if ch.name != "ac:parameter" {
 			continue
 		}
 		if hasRefDescendant(ch) {
 			pctx := ctx.child()
-			pctx.inLink = false
-			if s := strings.TrimSpace(r.renderInlineSlice(ch.children, pctx, false)); s != "" {
-				paramRefs = append(paramRefs, s)
+			pctx.inLink = ctx.inLink
+			pctx.inlineOnly = inline
+			if s := strings.TrimSpace(r.renderInlineSlice(ch.children, pctx, !inline && !ctx.inTable)); s != "" {
+				paramParts = append(paramParts, s)
 			}
+			continue
 		}
+		k := strings.ToLower(strings.TrimSpace(ch.attr("ac:name")))
+		if k != "title" && k != "" {
+			continue
+		}
+		val := singleLine(extractRawText(ch))
+		if val == "" {
+			continue
+		}
+		r.c.scanIssueKeys(val)
+		var esc string
+		switch {
+		case ctx.inTable:
+			esc = mdtext.EscapeTableText(val)
+		case ctx.inLink:
+			esc = mdtext.EscapeLabel(val)
+		default:
+			esc = mdtext.EscapeText(val, !inline)
+		}
+		r.addBytes(len(esc))
+		paramParts = append(paramParts, esc)
 	}
 	var body string
 	if richBody != nil {
+		bctx := ctx.child()
 		if inline {
-			bctx := ctx.child()
-			body = strings.ReplaceAll(strings.TrimSpace(r.renderBlocks(richBody.children, bctx)), "\n\n", " ")
+			bctx.inlineOnly = true
+			body = strings.TrimSpace(r.renderBlocks(richBody.children, bctx))
 		} else {
-			bctx := ctx.child()
 			bctx.inQuote = true
 			body = r.renderBlocks(richBody.children, bctx)
 		}
@@ -1611,14 +2167,23 @@ func (r *storageRenderer) renderUnknownMacro(n *xmlNode, displayName, normName s
 			} else {
 				body = mdtext.FencedCodeBlock("", raw)
 			}
+			r.addBytes(len(body))
 		}
 	}
-	if body == "" && len(paramRefs) > 0 {
-		sep := "\n\n"
-		if inline || ctx.inTable {
-			sep = " "
+	sep := "\n\n"
+	if inline {
+		sep = " "
+	} else if ctx.inTable {
+		sep = "<br>"
+	}
+	if len(paramParts) > 0 && body != "" {
+		r.addBytes(len(sep) * len(paramParts))
+		body = strings.Join(paramParts, sep) + sep + body
+	} else if len(paramParts) > 0 {
+		if len(paramParts) > 1 {
+			r.addBytes(len(sep) * (len(paramParts) - 1))
 		}
-		body = strings.Join(paramRefs, sep)
+		body = strings.Join(paramParts, sep)
 	}
 	return r.formatUnknownMacro(displayName, body, ctx, inline)
 }
@@ -1638,6 +2203,7 @@ func hasRefDescendant(n *xmlNode) bool {
 }
 
 func (r *storageRenderer) formatUnknownMacro(displayName, body string, ctx renderCtx, inline bool) string {
+	inline = inline || ctx.inlineOnly
 	if inline {
 		nameEsc := mdtext.EscapeLabel(displayName)
 		if !ctx.inLink {
@@ -1650,7 +2216,7 @@ func (r *storageRenderer) formatUnknownMacro(displayName, body string, ctx rende
 		} else {
 			out = `\[Macro: ` + nameEsc + `: ` + body + `\]`
 		}
-		r.addBytes(len(out))
+		r.addBytes(max(0, len(out)-len(body)))
 		return out
 	}
 	header := "**Macro:** " + mdtext.InlineCodeSpan(displayName, ctx.inTable)
@@ -1660,7 +2226,7 @@ func (r *storageRenderer) formatUnknownMacro(displayName, body string, ctx rende
 			return header
 		}
 		out := header + "<br>" + strings.ReplaceAll(body, "\n", "<br>")
-		r.addBytes(len(out))
+		r.addBytes(max(0, len(out)-len(body)))
 		return out
 	}
 	if ctx.inQuote {
@@ -1669,7 +2235,7 @@ func (r *storageRenderer) formatUnknownMacro(displayName, body string, ctx rende
 			return header
 		}
 		out := header + "\n\n" + body
-		r.addBytes(len(out))
+		r.addBytes(len(header) + 2)
 		return out
 	}
 	if body == "" {
@@ -1682,7 +2248,7 @@ func (r *storageRenderer) formatUnknownMacro(displayName, body string, ctx rende
 		r.wTruncated = true
 	}
 	out := "> " + header + "\n>\n" + mdtext.PrefixLines(body, "> ", "> ", ">")
-	r.addBytes(len(out))
+	r.addBytes(max(0, len(out)-len(body)))
 	return out
 }
 
@@ -1692,12 +2258,15 @@ func (r *storageRenderer) renderADFExtension(n *xmlNode, ctx renderCtx, inline b
 	if !r.enter(ctx.depth) {
 		return ""
 	}
+	inline = inline || ctx.inlineOnly
 	adfNode := n.firstChild("ac:adf-node")
 	fallback := n.firstChild("ac:adf-fallback")
 	if adfNode == nil {
 		if fallback != nil {
 			if inline {
-				return r.renderInlineSlice(fallback.children, ctx.child(), false)
+				fctx := ctx.child()
+				fctx.inlineOnly = true
+				return r.renderInlineSlice(fallback.children, fctx, false)
 			}
 			return r.renderBlocks(fallback.children, ctx.child())
 		}
@@ -1725,12 +2294,18 @@ func (r *storageRenderer) renderADFExtension(n *xmlNode, ctx renderCtx, inline b
 		body := ""
 		if content != nil {
 			bctx := ctx.child()
-			if ctx.canCallout() {
+			if inline {
+				bctx.inlineOnly = true
+			} else if ctx.canCallout() {
 				bctx.inQuote = true
 			}
 			body = r.renderBlocks(content.children, bctx)
 		}
-		return r.renderCallout(panelType, singleLine(attrs["title"]), body, ctx)
+		mctx := ctx
+		if inline {
+			mctx.inlineOnly = true
+		}
+		return r.renderCallout(panelType, singleLine(attrs["title"]), body, mctx)
 
 	case "expand", "nested-expand", "nestedexpand":
 		title := singleLine(attrs["title"])
@@ -1740,35 +2315,54 @@ func (r *storageRenderer) renderADFExtension(n *xmlNode, ctx renderCtx, inline b
 		body := ""
 		if content != nil {
 			bctx := ctx.child()
-			if ctx.canFold() {
+			if inline {
+				bctx.inlineOnly = true
+			} else if ctx.canFold() {
 				bctx.inFold = true
 				bctx.inQuote = false
 				bctx.inList = false
 			}
 			body = r.renderBlocks(content.children, bctx)
 		}
-		return r.renderExpand(title, body, ctx)
+		mctx := ctx
+		if inline {
+			mctx.inlineOnly = true
+		}
+		return r.renderExpand(title, body, mctx)
 
 	case "decision-list", "decisionlist":
+		dctx := ctx.child()
+		if inline {
+			dctx.inlineOnly = true
+		}
 		var items []string
 		for _, ch := range adfNode.children {
 			if ch.name == "ac:adf-node" {
-				if s := r.renderADFDecisionNode(ch, ctx.child()); s != "" {
+				if s := r.renderADFDecisionNode(ch, dctx); s != "" {
 					items = append(items, s)
 				}
 			}
 		}
 		if len(items) == 0 && content != nil {
-			return r.renderBlocks(content.children, ctx.child())
+			return r.renderBlocks(content.children, dctx)
 		}
 		sep := "\n"
 		if ctx.inTable {
 			sep = "<br>"
+		} else if inline {
+			sep = " "
+		}
+		if len(items) > 1 {
+			r.addBytes(len(sep) * (len(items) - 1))
 		}
 		return strings.Join(items, sep)
 
 	case "decision-item", "decisionitem":
-		return r.renderADFDecisionNode(adfNode, ctx)
+		dctx := ctx
+		if inline {
+			dctx.inlineOnly = true
+		}
+		return r.renderADFDecisionNode(adfNode, dctx)
 
 	case "status":
 		label := strings.TrimSpace(attrs["text"])
@@ -1807,7 +2401,9 @@ func (r *storageRenderer) renderADFExtension(n *xmlNode, ctx renderCtx, inline b
 		}
 		if fallback != nil {
 			if inline {
-				return r.renderInlineSlice(fallback.children, ctx.child(), false)
+				fctx := ctx.child()
+				fctx.inlineOnly = true
+				return r.renderInlineSlice(fallback.children, fctx, false)
 			}
 			return r.renderBlocks(fallback.children, ctx.child())
 		}
@@ -1822,16 +2418,20 @@ func (r *storageRenderer) renderADFExtension(n *xmlNode, ctx renderCtx, inline b
 		}
 		var body string
 		if content != nil {
+			cctx := ctx.child()
 			if inline {
-				body = strings.TrimSpace(r.renderInlineSlice(content.children, ctx.child(), false))
+				cctx.inlineOnly = true
+				body = strings.TrimSpace(r.renderInlineSlice(content.children, cctx, false))
 			} else {
-				body = r.renderBlocks(content.children, ctx.child())
+				body = r.renderBlocks(content.children, cctx)
 			}
 		} else if fallback != nil {
+			fctx := ctx.child()
 			if inline {
-				body = strings.TrimSpace(r.renderInlineSlice(fallback.children, ctx.child(), false))
+				fctx.inlineOnly = true
+				body = strings.TrimSpace(r.renderInlineSlice(fallback.children, fctx, false))
 			} else {
-				body = r.renderBlocks(fallback.children, ctx.child())
+				body = r.renderBlocks(fallback.children, fctx)
 			}
 		}
 		return r.formatUnknownMacro(typ, body, ctx, inline)
@@ -1852,14 +2452,43 @@ func (r *storageRenderer) renderADFDecisionNode(node *xmlNode, ctx renderCtx) st
 	if state != "" && !strings.EqualFold(state, "DECIDED") {
 		label = "**Decision (" + mdtext.EscapeText(strings.ToLower(state), false) + "):**"
 	}
-	body := strings.TrimSpace(r.renderInlineSlice(bodyNodes, ctx, false))
+	if !ctx.inlineOnly && !ctx.inTable && r.hasStrictBlockDescendant(bodyNodes) {
+		bctx := ctx.child()
+		bctx.inList = true
+		body := strings.TrimSpace(r.renderBlocks(bodyNodes, bctx))
+		if body == "" {
+			out := "- " + label
+			r.addBytes(len(out))
+			return out
+		}
+		out := "- " + label + "\n\n" + mdtext.PrefixLines(body, "  ", "  ", "")
+		r.addBytes(max(0, len(out)-len(body)))
+		return out
+	}
+	dctx := ctx.child()
+	dctx.inlineOnly = true
+	body := strings.TrimSpace(r.renderInlineSlice(bodyNodes, dctx, false))
 	if body == "" {
-		return "- " + label
+		out := "- " + label
+		if ctx.inlineOnly {
+			out = label
+		}
+		r.addBytes(len(out))
+		return out
 	}
 	if ctx.inTable {
-		return "- " + label + " " + body
+		out := "- " + label + " " + body
+		r.addBytes(len(out) - len(body))
+		return out
 	}
-	return mdtext.PrefixLines(label+" "+body, "- ", "  ", "")
+	if ctx.inlineOnly {
+		out := label + " " + body
+		r.addBytes(len(label) + 1)
+		return out
+	}
+	out := mdtext.PrefixLines(label+" "+body, "- ", "  ", "")
+	r.addBytes(max(0, len(out)-len(body)))
+	return out
 }
 
 // --- Inline renderer ---
@@ -1875,6 +2504,7 @@ type inlinePiece struct {
 	text         string
 	isPlain      bool
 	isLink       bool
+	isBlock      bool
 	openEmph     bool
 	closeEmph    bool
 	coreFirst    rune
@@ -1898,9 +2528,24 @@ func newInlineBuilder(lineStart bool) *inlineBuilder {
 	return &inlineBuilder{atLineStart: lineStart}
 }
 
+func (b *inlineBuilder) currentLineStart(ctx renderCtx, r *storageRenderer) bool {
+	b.flush(ctx, r)
+	return b.atLineStart
+}
+
 func (b *inlineBuilder) addText(raw string, m inlineMarks, ctx renderCtx, r *storageRenderer) {
 	if raw == "" {
 		return
+	}
+	if b.hasPrev && b.prev.isBlock && !b.hasPending && !startsWithInlineSpace(raw) {
+		sep := " "
+		if ctx.inTable {
+			sep = "<br>"
+		}
+		b.out = append(b.out, sep...)
+		r.addBytes(len(sep))
+		b.prev.isBlock = false
+		b.atLineStart = false
 	}
 	if b.hasPending && b.pendingMarks == m {
 		b.pendingText += raw
@@ -1913,6 +2558,21 @@ func (b *inlineBuilder) addText(raw string, m inlineMarks, ctx renderCtx, r *sto
 	b.pendingLineStart = b.atLineStart
 }
 
+func startsWithInlineSpace(s string) bool {
+	if s == "" {
+		return false
+	}
+	return s[0] == ' ' || s[0] == '\t' || s[0] == '\n'
+}
+
+func endsWithInlineSpace(b []byte) bool {
+	if len(b) == 0 {
+		return true
+	}
+	c := b[len(b)-1]
+	return c == ' ' || c == '\t' || c == '\n'
+}
+
 func (b *inlineBuilder) flush(ctx renderCtx, r *storageRenderer) {
 	if !b.hasPending {
 		return
@@ -1923,7 +2583,7 @@ func (b *inlineBuilder) flush(ctx renderCtx, r *storageRenderer) {
 	b.hasPending = false
 	b.pendingText = ""
 	pc := r.formatTextPiece(raw, m, ctx, lineStart)
-	b.appendRaw(pc)
+	b.appendRaw(pc, ctx, r)
 }
 
 func (b *inlineBuilder) append(pc inlinePiece, ctx renderCtx, r *storageRenderer) {
@@ -1931,12 +2591,22 @@ func (b *inlineBuilder) append(pc inlinePiece, ctx renderCtx, r *storageRenderer
 		return
 	}
 	b.flush(ctx, r)
-	b.appendRaw(pc)
+	b.appendRaw(pc, ctx, r)
 }
 
-func (b *inlineBuilder) appendRaw(pc inlinePiece) {
+func (b *inlineBuilder) appendRaw(pc inlinePiece, ctx renderCtx, r *storageRenderer) {
 	if pc.text == "" {
 		return
+	}
+	if (pc.isBlock || (b.hasPrev && b.prev.isBlock)) && len(b.out) > 0 &&
+		!endsWithInlineSpace(b.out) && !startsWithInlineSpace(pc.text) &&
+		!(ctx.inTable && (bytesHasSuffix(b.out, "<br>") || strings.HasPrefix(pc.text, "<br>"))) {
+		sep := " "
+		if ctx.inTable {
+			sep = "<br>"
+		}
+		b.out = append(b.out, sep...)
+		r.addBytes(len(sep))
 	}
 	if b.hasPrev && b.prev.isPlain && pc.isLink && strings.HasSuffix(b.prev.text, "!") {
 		escaped := mdtext.EscapeTrailingBang(string(b.out[b.prevPlainStart:]))
@@ -1971,7 +2641,21 @@ func (b *inlineBuilder) appendRaw(pc inlinePiece) {
 	b.out = append(b.out, pc.text...)
 	b.prev = pc
 	b.hasPrev = true
-	b.atLineStart = strings.HasSuffix(pc.text, "\n")
+	b.atLineStart = nextLineStartState(b.atLineStart, pc.text)
+}
+
+func bytesHasSuffix(b []byte, suffix string) bool {
+	if len(b) < len(suffix) {
+		return false
+	}
+	return string(b[len(b)-len(suffix):]) == suffix
+}
+
+func nextLineStartState(prev bool, s string) bool {
+	if nl := strings.LastIndexByte(s, '\n'); nl >= 0 {
+		return strings.Trim(s[nl+1:], " \t") == ""
+	}
+	return prev && strings.Trim(s, " \t") == ""
 }
 
 func trailingPlainIsURL(s string) bool {
@@ -1989,6 +2673,18 @@ func trailingPlainIsURL(s string) bool {
 		}
 	}
 	return false
+}
+
+func (r *storageRenderer) renderInlineRuns(runs []inlineRun, ctx renderCtx, lineStart bool) string {
+	b := newInlineBuilder(lineStart)
+	for _, run := range runs {
+		if r.wTruncated {
+			break
+		}
+		r.emitInlines([]*xmlNode{run.node}, run.marks, ctx, b)
+	}
+	b.flush(ctx, r)
+	return string(b.out)
 }
 
 func (r *storageRenderer) renderInlineSlice(nodes []*xmlNode, ctx renderCtx, lineStart bool) string {
@@ -2070,11 +2766,12 @@ func (r *storageRenderer) emitInlines(nodes []*xmlNode, marks inlineMarks, ctx r
 				b.addText(em, marks, ctx, r)
 			}
 		case "ac:link":
-			pc := r.renderACLink(n, ctx)
+			lineStart := b.currentLineStart(ctx, r) && !ctx.inTable && !ctx.inLink
+			pc := r.renderACLink(n, ctx, lineStart)
 			b.append(pc, ctx, r)
 		case "ac:image":
 			if s := r.renderACImage(n, ctx); s != "" {
-				b.append(inlinePiece{text: s}, ctx, r)
+				b.append(inlinePiece{text: s, isLink: true}, ctx, r)
 			}
 		case "ac:placeholder":
 			r.emitInlines(n.children, marks, ctx.child(), b)
@@ -2083,33 +2780,42 @@ func (r *storageRenderer) emitInlines(nodes []*xmlNode, marks inlineMarks, ctx r
 		case "ac:task-id", "ac:task-uuid":
 			// Metadata only; omit from readable text.
 		case "ac:structured-macro", "ac:macro":
-			s := r.renderMacro(n, ctx.child(), true)
+			mctx := ctx.child()
+			mctx.inlineOnly = true
+			s := r.renderMacro(n, mctx, true)
 			b.append(inlinePiece{text: s}, ctx, r)
 		case "ac:adf-extension":
-			s := r.renderADFExtension(n, ctx.child(), true)
+			mctx := ctx.child()
+			mctx.inlineOnly = true
+			s := r.renderADFExtension(n, mctx, true)
 			b.append(inlinePiece{text: s}, ctx, r)
 		case "ri:user":
-			pc := r.renderUserRef(n, "")
+			pc := r.renderUserRef(n, "", ctx)
 			b.append(pc, ctx, r)
 		case "ri:page", "ri:blog-post", "ri:content-entity", "ri:space", "ri:shortcut":
-			pc := r.renderPageRef(n, "", "", ctx)
+			lineStart := b.currentLineStart(ctx, r) && !ctx.inTable && !ctx.inLink
+			pc := r.renderPageRef(n, "", "", "", ctx, lineStart)
 			b.append(pc, ctx, r)
 		case "ri:attachment":
 			pc := r.renderAttachmentRef(n, "", ctx)
 			b.append(pc, ctx, r)
 		case "ri:url":
-			pc := r.renderURLRef(n, "", ctx)
+			lineStart := b.currentLineStart(ctx, r) && !ctx.inTable && !ctx.inLink
+			pc := r.renderURLRef(n, "", ctx, lineStart)
 			b.append(pc, ctx, r)
 		case "font", "sub", "sup", "small", "big", "abbr", "cite", "q", "mark",
 			"label", "bdi", "bdo", "wbr", "ac:plain-text-link-body", "ac:link-body",
 			"ac:rich-text-link-body", "ac:caption", "ac:task-body":
 			r.emitInlines(n.children, marks, ctx.child(), b)
-		case "p", "div", "blockquote", "ul", "ol", "table", "pre",
-			"h1", "h2", "h3", "h4", "h5", "h6":
-			if s := r.renderBlocks([]*xmlNode{n}, ctx.child()); s != "" {
-				b.append(inlinePiece{text: s}, ctx, r)
-			}
 		default:
+			if isBlockNode(n) {
+				bctx := ctx.child()
+				bctx.inlineOnly = true
+				if s := r.renderBlocks([]*xmlNode{n}, bctx); s != "" {
+					b.append(inlinePiece{text: s, isBlock: true}, ctx, r)
+				}
+				continue
+			}
 			r.c.addUnknown("element:" + n.name)
 			r.emitInlines(n.children, marks, ctx.child(), b)
 		}
@@ -2131,14 +2837,17 @@ func (r *storageRenderer) emitStyledGroup(nodes []*xmlNode, marks inlineMarks, c
 	}
 	// Mixed inline elements (e.g. <strong>hello <code>x</code>!</strong>):
 	// render inner content once and wrap with the style delimiter.
+	innerCtx := ctx.child()
+	innerCtx.inlineOnly = true
 	innerBuilder := newInlineBuilder(false)
-	r.emitInlines(nodes, inlineMarks{}, ctx.child(), innerBuilder)
-	innerBuilder.flush(ctx, r)
+	r.emitInlines(nodes, inlineMarks{}, innerCtx, innerBuilder)
+	innerBuilder.flush(innerCtx, r)
 	inner := string(innerBuilder.out)
 	if strings.TrimSpace(inner) == "" {
 		return
 	}
 	pc := wrapInlineMarks(inner, marks)
+	r.addBytes(max(0, len(pc.text)-len(inner)))
 	b.append(pc, ctx, r)
 }
 
@@ -2236,22 +2945,32 @@ func wrapInlineMarks(out string, m inlineMarks) inlinePiece {
 // --- Links, images, and mentions ---
 
 func (r *storageRenderer) emitAnchor(n *xmlNode, marks inlineMarks, ctx renderCtx, b *inlineBuilder) {
+	atLineStart := b.currentLineStart(ctx, r)
 	rawHref := strings.TrimSpace(n.attr("href"))
 	title := n.attr("title")
+	_, isSafeLink := mdtext.SafeHref(rawHref)
+	hasMarks := marks.strong || marks.em || marks.strike || marks.underline
+
 	lctx := ctx.child()
-	lctx.inLink = true
-	label := strings.TrimSpace(r.renderInlineSlice(n.children, lctx, false))
+	lctx.inlineOnly = true
+	lctx.inLink = isSafeLink || ctx.inLink
+	labelLineStart := atLineStart && !hasMarks && !isSafeLink && !ctx.inLink && !ctx.inTable
+
+	beforeLabel := r.outBytes
+	label := strings.TrimSpace(r.renderInlineSlice(n.children, lctx, labelLineStart))
 
 	if rawHref == "" {
 		if label != "" {
-			b.append(wrapInlineMarks(label, marks), ctx, r)
+			pc := wrapInlineMarks(label, marks)
+			r.addBytes(max(0, len(pc.text)-len(label)))
+			b.append(pc, ctx, r)
 		}
 		return
 	}
-	if _, ok := mdtext.SafeHref(rawHref); ok {
+	if isSafeLink {
 		r.c.scanBrowseURL(rawHref)
 		if linked, okLink := mdtext.FormatLink(label, rawHref, title, ctx.inTable); okLink {
-			r.addBytes(len(linked))
+			r.addBytes(max(0, len(linked)-len(label)))
 			b.append(inlinePiece{text: linked, isLink: true}, ctx, r)
 			return
 		}
@@ -2259,25 +2978,57 @@ func (r *storageRenderer) emitAnchor(n *xmlNode, marks inlineMarks, ctx renderCt
 	if strings.HasPrefix(rawHref, "#") {
 		anchor := strings.TrimPrefix(rawHref, "#")
 		plainLabel := strings.TrimSpace(extractRawText(n))
-		r.c.addPage(PageRef{Kind: "anchor", Anchor: anchor, Label: plainLabel})
+		fallback := singleLineFallback(label, ctx)
+		marker := r.c.addPage(PageRef{Kind: "anchor", Anchor: anchor, Label: plainLabel, Fallback: fallback})
+		if marker != "" {
+			r.outBytes = beforeLabel
+			pc := wrapInlineMarks(marker, marks)
+			pc.isLink = true
+			r.addBytes(len(pc.text))
+			b.append(pc, ctx, r)
+			return
+		}
 		if label != "" {
-			b.append(wrapInlineMarks(label, marks), ctx, r)
+			pc := wrapInlineMarks(label, marks)
+			r.addBytes(max(0, len(pc.text)-len(label)))
+			b.append(pc, ctx, r)
 		}
 		return
 	}
 	if isRelativeConfluencePath(rawHref) {
 		plainLabel := strings.TrimSpace(extractRawText(n))
-		r.c.addPage(PageRef{Kind: "page", URL: rawHref, Label: plainLabel})
+		fallback := singleLineFallback(label, ctx)
+		marker := r.c.addPage(PageRef{Kind: "page", URL: rawHref, Label: plainLabel, Fallback: fallback})
+		if marker != "" {
+			r.outBytes = beforeLabel
+			pc := wrapInlineMarks(marker, marks)
+			pc.isLink = true
+			r.addBytes(len(pc.text))
+			b.append(pc, ctx, r)
+			return
+		}
 		if label != "" {
-			b.append(wrapInlineMarks(label, marks), ctx, r)
+			pc := wrapInlineMarks(label, marks)
+			r.addBytes(max(0, len(pc.text)-len(label)))
+			b.append(pc, ctx, r)
 		}
 		return
 	}
 	// Unsafe scheme (javascript:, data:, vbscript:, file:, etc.) or control chars.
 	r.c.addUnknown("unsafe_url")
 	if label != "" {
-		b.append(wrapInlineMarks(label, marks), ctx, r)
+		pc := wrapInlineMarks(label, marks)
+		r.addBytes(max(0, len(pc.text)-len(label)))
+		b.append(pc, ctx, r)
 	}
+}
+
+func singleLineFallback(s string, ctx renderCtx) string {
+	if (ctx.inQuote || ctx.inList) && strings.ContainsRune(s, '\n') {
+		s = strings.ReplaceAll(s, "  \n", " ")
+		s = strings.ReplaceAll(s, "\n", " ")
+	}
+	return s
 }
 
 func isRelativeConfluencePath(raw string) bool {
@@ -2322,12 +3073,18 @@ func (r *storageRenderer) renderHTMLImage(n *xmlNode, ctx renderCtx) string {
 		if name == "" {
 			name = "file"
 		}
-		r.c.addFile(FileRef{ID: resID, Name: name, Label: alt, Image: true})
-		return r.formatPlaceholder(firstNonEmpty(alt, name), ctx)
+		fallback := r.formatPlaceholderText(firstNonEmpty(alt, name), ctx)
+		marker := r.c.addFile(FileRef{ID: resID, Name: name, Label: alt, Image: true, Fallback: fallback})
+		if marker != "" {
+			r.addBytes(len(marker))
+			return marker
+		}
+		r.addBytes(len(fallback))
+		return fallback
 	}
 	src := strings.TrimSpace(n.attr("src"))
 	if src == "" {
-		return r.formatPlainFallback(alt, ctx)
+		return r.formatPlainFallback(alt, ctx, false)
 	}
 	if href, ok := isSafeHTTPURL(src); ok {
 		r.c.addFile(FileRef{Name: alt, URL: href, External: true, Image: true})
@@ -2343,7 +3100,7 @@ func (r *storageRenderer) renderHTMLImage(n *xmlNode, ctx renderCtx) string {
 		return ""
 	}
 	r.c.addUnknown("unsafe_url")
-	return r.formatPlainFallback(alt, ctx)
+	return r.formatPlainFallback(alt, ctx, false)
 }
 
 func (r *storageRenderer) renderACImage(n *xmlNode, ctx renderCtx) string {
@@ -2368,23 +3125,31 @@ func (r *storageRenderer) renderACImage(n *xmlNode, ctx renderCtx) string {
 		if href, ok := isSafeHTTPURL(rawURL); ok {
 			r.c.addFile(FileRef{Name: alt, URL: href, External: true, Image: true})
 			imgMD = formatImage(alt, href, title, ctx.inTable)
+			r.addBytes(len(imgMD))
 		} else {
 			r.c.addUnknown("unsafe_url")
-			imgMD = r.formatPlainFallback(alt, ctx)
+			imgMD = r.formatPlainFallback(alt, ctx, false)
 		}
 	} else if refNode != nil && refNode.name == "ri:attachment" {
 		filename := strings.TrimSpace(refNode.attr("ri:filename"))
 		pid, spaceKey, pageTitle := extractOwningPage(refNode)
-		r.c.addFile(FileRef{
+		display := firstNonEmpty(alt, filename, "image")
+		fallback := r.formatPlaceholderText(display, ctx)
+		marker := r.c.addFile(FileRef{
 			Name:         filename,
 			Label:        alt,
 			PageID:       pid,
 			PageSpaceKey: spaceKey,
 			PageTitle:    pageTitle,
 			Image:        true,
+			Fallback:     fallback,
 		})
-		display := firstNonEmpty(alt, filename, "image")
-		imgMD = r.formatPlaceholder(display, ctx)
+		if marker != "" {
+			imgMD = marker
+		} else {
+			imgMD = fallback
+		}
+		r.addBytes(len(imgMD))
 	} else {
 		display := firstNonEmpty(alt, title)
 		if display != "" {
@@ -2392,23 +3157,25 @@ func (r *storageRenderer) renderACImage(n *xmlNode, ctx renderCtx) string {
 		}
 	}
 	if captionNode != nil {
-		capText := strings.ReplaceAll(strings.TrimSpace(r.renderBlocks(captionNode.children, ctx.child())), "\n\n", " ")
+		capCtx := ctx.child()
+		capCtx.inlineOnly = true
+		capText := strings.TrimSpace(r.renderBlocks(captionNode.children, capCtx))
 		if capText != "" {
 			capMD := mdtext.WrapEmphasis(capText, "*", "*")
+			r.addBytes(len(capMD) - len(capText))
 			if imgMD == "" {
-				r.addBytes(len(capMD))
 				return capMD
 			}
 			sep := "\n"
 			if ctx.inTable {
 				sep = "<br>"
+			} else if ctx.inlineOnly {
+				sep = " "
 			}
-			out := imgMD + sep + capMD
-			r.addBytes(len(out))
-			return out
+			r.addBytes(len(sep))
+			return imgMD + sep + capMD
 		}
 	}
-	r.addBytes(len(imgMD))
 	return imgMD
 }
 
@@ -2426,7 +3193,7 @@ func formatImage(alt, href, title string, inTable bool) string {
 	return "![" + label + "](" + href + ")"
 }
 
-func (r *storageRenderer) renderACLink(n *xmlNode, ctx renderCtx) inlinePiece {
+func (r *storageRenderer) renderACLink(n *xmlNode, ctx renderCtx, lineStart bool) inlinePiece {
 	anchor := strings.TrimSpace(n.attr("ac:anchor"))
 	var target *xmlNode
 	var plainLabel string
@@ -2448,41 +3215,73 @@ func (r *storageRenderer) renderACLink(n *xmlNode, ctx renderCtx) inlinePiece {
 		}
 	}
 
+	isSafeURLTarget := false
+	if target != nil && target.name == "ri:url" {
+		_, isSafeURLTarget = mdtext.SafeHref(strings.TrimSpace(target.attr("ri:value")))
+	}
+
+	beforeBody := r.outBytes
 	renderedBody := ""
 	if hasRichBody {
-		renderedBody = strings.TrimSpace(r.renderInlineSlice(bodyNodes, ctx.child(), false))
+		bctx := ctx.child()
+		bctx.inlineOnly = true
+		bctx.inLink = isSafeURLTarget || ctx.inLink
+		renderedBody = strings.TrimSpace(r.renderInlineSlice(bodyNodes, bctx, lineStart && !isSafeURLTarget))
 		if plainLabel == "" {
 			plainLabel = strings.TrimSpace(extractRawText(&xmlNode{children: bodyNodes}))
 		}
 	} else if plainLabel != "" {
 		r.c.scanIssueKeys(plainLabel)
-		renderedBody = r.formatPlainFallback(plainLabel, ctx)
+		if isSafeURLTarget {
+			renderedBody = mdtext.EscapeLabel(plainLabel)
+			r.addBytes(len(renderedBody))
+		} else {
+			renderedBody = r.formatPlainFallback(plainLabel, ctx, lineStart)
+		}
 	}
 
 	if target == nil {
 		if anchor != "" {
-			r.c.addPage(PageRef{Kind: "anchor", Anchor: anchor, Label: plainLabel})
+			fallback := singleLineFallback(renderedBody, ctx)
+			if fallback == "" {
+				fallback = r.formatPlainFallbackText(anchor, ctx, lineStart)
+			}
+			marker := r.c.addPage(PageRef{Kind: "anchor", Anchor: anchor, Label: plainLabel, Fallback: fallback})
+			if marker != "" {
+				r.outBytes = beforeBody
+				r.addBytes(len(marker))
+				return inlinePiece{text: marker, isLink: true}
+			}
 			if renderedBody != "" {
 				return inlinePiece{text: renderedBody}
 			}
-			return inlinePiece{text: r.formatPlainFallback(anchor, ctx)}
+			r.addBytes(len(fallback))
+			return inlinePiece{text: fallback}
 		}
 		return inlinePiece{text: renderedBody}
 	}
 
 	switch target.name {
 	case "ri:user":
-		return r.renderUserRef(target, plainLabel)
+		r.outBytes = beforeBody
+		return r.renderUserRef(target, plainLabel, ctx)
 	case "ri:attachment":
 		if renderedBody != "" {
 			pid, spaceKey, pageTitle := extractOwningPage(target)
-			r.c.addFile(FileRef{
+			fallback := singleLineFallback(renderedBody, ctx)
+			marker := r.c.addFile(FileRef{
 				Name:         strings.TrimSpace(target.attr("ri:filename")),
 				Label:        plainLabel,
 				PageID:       pid,
 				PageSpaceKey: spaceKey,
 				PageTitle:    pageTitle,
+				Fallback:     fallback,
 			})
+			if marker != "" {
+				r.outBytes = beforeBody
+				r.addBytes(len(marker))
+				return inlinePiece{text: marker, isLink: true}
+			}
 			return inlinePiece{text: renderedBody}
 		}
 		return r.renderAttachmentRef(target, plainLabel, ctx)
@@ -2494,55 +3293,67 @@ func (r *storageRenderer) renderACLink(n *xmlNode, ctx renderCtx) inlinePiece {
 			labelMD = mdtext.EscapeLabel(plainLabel)
 		}
 		if linked, ok := mdtext.FormatLink(labelMD, rawURL, "", ctx.inTable); ok {
-			r.addBytes(len(linked))
+			r.addBytes(max(0, len(linked)-len(labelMD)))
 			return inlinePiece{text: linked, isLink: true}
 		}
 		r.c.addUnknown("unsafe_url")
 		return inlinePiece{text: renderedBody}
 	default:
-		pc := r.renderPageRef(target, anchor, plainLabel, ctx)
-		if renderedBody != "" {
-			return inlinePiece{text: renderedBody}
-		}
-		return pc
+		r.outBytes = beforeBody
+		return r.renderPageRef(target, anchor, plainLabel, singleLineFallback(renderedBody, ctx), ctx, lineStart)
 	}
 }
 
-func (r *storageRenderer) renderUserRef(n *xmlNode, linkLabel string) inlinePiece {
+func (r *storageRenderer) renderUserRef(n *xmlNode, linkLabel string, ctx renderCtx) inlinePiece {
 	accountID := strings.TrimSpace(n.attr("ri:account-id"))
 	userKey := strings.TrimSpace(n.attr("ri:userkey"))
 	username := strings.TrimSpace(n.attr("ri:username"))
 	name := strings.TrimPrefix(strings.TrimSpace(linkLabel), "@")
-	r.c.addPerson(PersonRef{
+	display := firstNonEmpty(name, username, accountID, userKey)
+	fallback := ""
+	if display != "" {
+		fallback = "@" + r.formatPlainFallbackText(display, ctx, false)
+	}
+	marker := r.c.addPerson(PersonRef{
 		AccountID: accountID,
 		UserKey:   userKey,
 		Username:  username,
 		Name:      name,
+		Fallback:  fallback,
 	})
-	display := firstNonEmpty(name, username, accountID, userKey)
-	if display == "" {
+	if marker != "" {
+		r.addBytes(len(marker))
+		return inlinePiece{text: marker}
+	}
+	if fallback == "" {
 		return inlinePiece{}
 	}
-	s := "@" + mdtext.EscapeText(display, false)
-	r.addBytes(len(s))
-	return inlinePiece{text: s}
+	r.addBytes(len(fallback))
+	return inlinePiece{text: fallback}
 }
 
 func (r *storageRenderer) renderAttachmentRef(n *xmlNode, label string, ctx renderCtx) inlinePiece {
 	filename := strings.TrimSpace(n.attr("ri:filename"))
 	pid, spaceKey, pageTitle := extractOwningPage(n)
-	r.c.addFile(FileRef{
+	display := firstNonEmpty(label, filename, "file")
+	fallback := r.formatPlaceholderText(display, ctx)
+	marker := r.c.addFile(FileRef{
 		Name:         filename,
 		Label:        label,
 		PageID:       pid,
 		PageSpaceKey: spaceKey,
 		PageTitle:    pageTitle,
+		Fallback:     fallback,
 	})
-	display := firstNonEmpty(label, filename, "file")
-	return inlinePiece{text: r.formatPlaceholder(display, ctx)}
+	if marker != "" {
+		r.addBytes(len(marker))
+		return inlinePiece{text: marker, isLink: true}
+	}
+	r.addBytes(len(fallback))
+	return inlinePiece{text: fallback}
 }
 
-func (r *storageRenderer) renderURLRef(n *xmlNode, label string, ctx renderCtx) inlinePiece {
+func (r *storageRenderer) renderURLRef(n *xmlNode, label string, ctx renderCtx, lineStart bool) inlinePiece {
 	rawURL := strings.TrimSpace(n.attr("ri:value"))
 	r.c.scanBrowseURL(rawURL)
 	labelMD := ""
@@ -2555,12 +3366,12 @@ func (r *storageRenderer) renderURLRef(n *xmlNode, label string, ctx renderCtx) 
 	}
 	r.c.addUnknown("unsafe_url")
 	if label != "" {
-		return inlinePiece{text: r.formatPlainFallback(label, ctx)}
+		return inlinePiece{text: r.formatPlainFallback(label, ctx, lineStart)}
 	}
 	return inlinePiece{}
 }
 
-func (r *storageRenderer) renderPageRef(n *xmlNode, anchor, label string, ctx renderCtx) inlinePiece {
+func (r *storageRenderer) renderPageRef(n *xmlNode, anchor, label, renderedFallback string, ctx renderCtx, lineStart bool) inlinePiece {
 	ref := PageRef{
 		Anchor: anchor,
 		Label:  label,
@@ -2601,11 +3412,21 @@ func (r *storageRenderer) renderPageRef(n *xmlNode, anchor, label string, ctx re
 			fallbackDisplay = firstNonEmpty(label, ref.Parameter, ref.Key)
 		}
 	}
-	r.c.addPage(ref)
-	if fallbackDisplay == "" {
+	fallback := renderedFallback
+	if fallback == "" && fallbackDisplay != "" {
+		fallback = r.formatPlainFallbackText(fallbackDisplay, ctx, lineStart)
+	}
+	ref.Fallback = fallback
+	marker := r.c.addPage(ref)
+	if marker != "" {
+		r.addBytes(len(marker))
+		return inlinePiece{text: marker, isLink: true}
+	}
+	if fallback == "" {
 		return inlinePiece{}
 	}
-	return inlinePiece{text: r.formatPlainFallback(fallbackDisplay, ctx)}
+	r.addBytes(len(fallback))
+	return inlinePiece{text: fallback}
 }
 
 func extractOwningPage(att *xmlNode) (id, spaceKey, title string) {
@@ -2622,7 +3443,7 @@ func extractOwningPage(att *xmlNode) (id, spaceKey, title string) {
 	return "", "", ""
 }
 
-func (r *storageRenderer) formatPlaceholder(text string, ctx renderCtx) string {
+func (r *storageRenderer) formatPlaceholderText(text string, ctx renderCtx) string {
 	var inner string
 	if ctx.inTable {
 		inner = mdtext.EscapeTableText(text)
@@ -2631,24 +3452,31 @@ func (r *storageRenderer) formatPlaceholder(text string, ctx renderCtx) string {
 	} else {
 		inner = mdtext.EscapeText(text, false)
 	}
-	s := `\[` + inner + `\]`
+	return `\[` + inner + `\]`
+}
+
+func (r *storageRenderer) formatPlaceholder(text string, ctx renderCtx) string {
+	s := r.formatPlaceholderText(text, ctx)
 	r.addBytes(len(s))
 	return s
 }
 
-func (r *storageRenderer) formatPlainFallback(text string, ctx renderCtx) string {
+func (r *storageRenderer) formatPlainFallbackText(text string, ctx renderCtx, lineStart bool) string {
 	if text == "" {
 		return ""
 	}
-	var s string
 	switch {
 	case ctx.inTable:
-		s = mdtext.EscapeTableText(text)
+		return mdtext.EscapeTableText(text)
 	case ctx.inLink:
-		s = mdtext.EscapeLabel(text)
+		return mdtext.EscapeLabel(text)
 	default:
-		s = mdtext.EscapeText(text, false)
+		return mdtext.EscapeText(text, lineStart)
 	}
+}
+
+func (r *storageRenderer) formatPlainFallback(text string, ctx renderCtx, lineStart bool) string {
+	s := r.formatPlainFallbackText(text, ctx, lineStart)
 	r.addBytes(len(s))
 	return s
 }

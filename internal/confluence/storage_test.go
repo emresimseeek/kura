@@ -1,11 +1,200 @@
 package confluence
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
+
+func applyFallbacks(res StorageResult) string {
+	md := res.Markdown
+	var pairs []string
+	for _, p := range res.Pages {
+		if p.Marker != "" {
+			pairs = append(pairs, p.Marker, p.Fallback)
+		}
+	}
+	for _, f := range res.Files {
+		if f.Marker != "" {
+			pairs = append(pairs, f.Marker, f.Fallback)
+		}
+	}
+	for _, u := range res.People {
+		if u.Marker != "" {
+			pairs = append(pairs, u.Marker, u.Fallback)
+		}
+	}
+	if len(pairs) == 0 {
+		return md
+	}
+	repl := strings.NewReplacer(pairs...)
+	for range 10 {
+		next := repl.Replace(md)
+		if next == md {
+			break
+		}
+		md = next
+	}
+	return md
+}
+
+var (
+	fenceOpenRe  = regexp.MustCompile(`^ {0,3}(` + "`" + `{3,}|~{3,})`)
+	quoteLineRe  = regexp.MustCompile(`^ {0,3}>[ \t]?`)
+	summaryRe    = regexp.MustCompile(`^<summary>[^<]*</summary>$`)
+	unsafeHrefRe = regexp.MustCompile(`(?i)\]\((?:javascript|data|vbscript|file):`)
+)
+
+func stripQuotePrefixes(line string) (string, int) {
+	depth := 0
+	for {
+		loc := quoteLineRe.FindStringIndex(line)
+		if loc == nil {
+			return line, depth
+		}
+		line = line[loc[1]:]
+		depth++
+	}
+}
+
+func checkSafeMarkdown(t testing.TB, input string, res StorageResult) {
+	t.Helper()
+	md := res.Markdown
+	if !utf8.ValidString(md) {
+		t.Fatalf("invalid UTF-8 in markdown for %q", input)
+	}
+	if len(md) > MaxTextBytes {
+		t.Fatalf("markdown exceeded MaxTextBytes: %d", len(md))
+	}
+	lines := strings.Split(md, "\n")
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+	fenceQuoteDepth := 0
+	for i, rawLine := range lines {
+		line, qDepth := stripQuotePrefixes(rawLine)
+		if inFence {
+			if qDepth >= fenceQuoteDepth {
+				trimmed := strings.TrimLeft(line, " ")
+				if len(line)-len(trimmed) <= 3 {
+					run := 0
+					for run < len(trimmed) && trimmed[run] == fenceChar {
+						run++
+					}
+					if run >= fenceLen && strings.Trim(trimmed[run:], " \t") == "" {
+						inFence = false
+						fenceChar = 0
+						fenceLen = 0
+						fenceQuoteDepth = 0
+					}
+				}
+			}
+			continue
+		}
+		if m := fenceOpenRe.FindStringSubmatch(line); m != nil {
+			marks := m[1]
+			// Backtick info strings cannot contain backticks in Kura's parser.
+			if marks[0] != '`' || !strings.ContainsRune(line[len(m[0]):], '`') {
+				inFence = true
+				fenceChar = marks[0]
+				fenceLen = len(marks)
+				fenceQuoteDepth = qDepth
+				continue
+			}
+		}
+		if qDepth == 0 && (line == "<details>" || line == "</details>") {
+			continue
+		}
+		if qDepth == 0 && !res.Truncated && summaryRe.MatchString(line) {
+			continue
+		}
+		if qDepth == 0 && res.Truncated && strings.HasPrefix(line, "<summary>") {
+			continue
+		}
+		checkSafeInlineLine(t, input, i+1, line, res.Truncated)
+	}
+	if !res.Truncated && inFence {
+		t.Fatalf("unclosed code fence in markdown for %q:\n%s", input, md)
+	}
+}
+
+func checkSafeInlineLine(t testing.TB, input string, lineNo int, line string, truncated bool) {
+	t.Helper()
+	var outside strings.Builder
+	i := 0
+	for i < len(line) {
+		if line[i] == '\\' && i+1 < len(line) {
+			i += 2
+			continue
+		}
+		if line[i] == '`' {
+			end := i
+			for end < len(line) && line[end] == '`' {
+				end++
+			}
+			runLen := end - i
+			// Find matching backtick run of exact same length.
+			found := -1
+			for j := end; j < len(line); {
+				if line[j] != '`' {
+					j++
+					continue
+				}
+				k := j
+				for k < len(line) && line[k] == '`' {
+					k++
+				}
+				if k-j == runLen {
+					found = k
+					break
+				}
+				j = k
+			}
+			if found >= 0 {
+				i = found
+				continue
+			}
+			if runLen >= 3 {
+				t.Fatalf("mid-line unescaped fence marker on line %d for %q: %q", lineNo, input, line)
+			}
+			i = end
+			continue
+		}
+		if line[i] == '<' {
+			rest := line[i:]
+			if strings.HasPrefix(rest, "<br>") {
+				i += 4
+				continue
+			}
+			if strings.HasPrefix(rest, "<u>") {
+				i += 3
+				continue
+			}
+			if strings.HasPrefix(rest, "</u>") {
+				i += 4
+				continue
+			}
+			if truncated && (strings.HasPrefix("<br>", rest) || strings.HasPrefix("<u>", rest) ||
+				strings.HasPrefix("</u>", rest) || strings.HasPrefix("<details>", rest) ||
+				strings.HasPrefix("</details>", rest) || strings.HasPrefix("<summary>", rest)) {
+				return
+			}
+			if len(rest) > 1 {
+				next := rest[1]
+				if (next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z') || next == '/' || next == '!' || next == '?' {
+					t.Fatalf("raw HTML on line %d for %q: %q", lineNo, input, line)
+				}
+			}
+		}
+		outside.WriteByte(line[i])
+		i++
+	}
+	if unsafeHrefRe.MatchString(outside.String()) {
+		t.Fatalf("unsafe link destination on line %d for %q: %q", lineNo, input, line)
+	}
+}
 
 func TestConvertStorageExamples(t *testing.T) {
 	cases := []struct {
@@ -61,47 +250,47 @@ func TestConvertStorageExamples(t *testing.T) {
 		{
 			name:   "links external browse mailto relative anchor and bang",
 			in:     `<p>Look!<a href="https://example.com/browse/OPS-42" title="Issue">here</a> and <a href="mailto:team@example.com">mail</a> and <a href="/wiki/spaces/ENG/pages/12345/Design">Design</a> and <a href="#top">Top</a></p>`,
-			wantMD: `Look\![here](https://example.com/browse/OPS-42 "Issue") and [mail](mailto:team@example.com) and Design and Top`,
+			wantMD: `Look\![here](https://example.com/browse/OPS-42 "Issue") and [mail](mailto:team@example.com) and [[kura-ref:p1]] and [[kura-ref:p2]]`,
 			wantPages: []PageRef{
-				{Kind: "page", URL: "/wiki/spaces/ENG/pages/12345/Design", Label: "Design"},
-				{Kind: "anchor", Anchor: "top", Label: "Top"},
+				{Kind: "page", URL: "/wiki/spaces/ENG/pages/12345/Design", Label: "Design", Marker: "[[kura-ref:p1]]", Fallback: "Design"},
+				{Kind: "anchor", Anchor: "top", Label: "Top", Marker: "[[kura-ref:p2]]", Fallback: "Top"},
 			},
 			wantKeys: []string{"OPS-42"},
 		},
 		{
 			name:   "cloud and server mentions",
 			in:     `<p>Cloud <ac:link><ri:user ri:account-id="5b10ac8d82e05b22cc7d4ef5"/></ac:link> and named <ac:link><ri:user ri:account-id="acc-2"/><ac:plain-text-link-body><![CDATA[@Ada Lovelace]]></ac:plain-text-link-body></ac:link> and server <ac:link><ri:user ri:userkey="ff808081" ri:username="jdoe"/></ac:link></p>`,
-			wantMD: "Cloud @5b10ac8d82e05b22cc7d4ef5 and named @Ada Lovelace and server @jdoe",
+			wantMD: "Cloud [[kura-ref:u1]] and named [[kura-ref:u2]] and server [[kura-ref:u3]]",
 			wantPpl: []PersonRef{
-				{AccountID: "5b10ac8d82e05b22cc7d4ef5"},
-				{AccountID: "acc-2", Name: "Ada Lovelace"},
-				{UserKey: "ff808081", Username: "jdoe"},
+				{AccountID: "5b10ac8d82e05b22cc7d4ef5", Marker: "[[kura-ref:u1]]", Fallback: "@5b10ac8d82e05b22cc7d4ef5"},
+				{AccountID: "acc-2", Name: "Ada Lovelace", Marker: "[[kura-ref:u2]]", Fallback: "@Ada Lovelace"},
+				{UserKey: "ff808081", Username: "jdoe", Marker: "[[kura-ref:u3]]", Fallback: "@jdoe"},
 			},
 		},
 		{
 			name:   "page blog space content-entity shortcut and anchor links",
 			in:     `<p><ac:link ac:anchor="Overview"><ri:page ri:space-key="ENG" ri:content-title="Architecture" ri:content-id="42"/><ac:plain-text-link-body><![CDATA[Arch doc]]></ac:plain-text-link-body></ac:link>, <ac:link><ri:blog-post ri:space-key="NEWS" ri:content-title="Launch" ri:posting-day="2026-12-01"/></ac:link>, <ac:link><ri:content-entity ri:content-id="99"/></ac:link>, <ac:link><ri:space ri:space-key="OPS"/></ac:link>, <ac:link><ri:shortcut ri:key="jira" ri:parameter="PAY-7"/></ac:link>, <ac:link ac:anchor="Sec1"/></p>`,
-			wantMD: "Arch doc, Launch, 99, OPS, jira:PAY-7, Sec1",
+			wantMD: "[[kura-ref:p1]], [[kura-ref:p2]], [[kura-ref:p3]], [[kura-ref:p4]], [[kura-ref:p5]], [[kura-ref:p6]]",
 			wantPages: []PageRef{
-				{Kind: "page", ID: "42", SpaceKey: "ENG", Title: "Architecture", Anchor: "Overview", Label: "Arch doc"},
-				{Kind: "blog-post", SpaceKey: "NEWS", Title: "Launch", PostingDay: "2026-12-01"},
-				{Kind: "content-entity", ID: "99"},
-				{Kind: "space", SpaceKey: "OPS"},
-				{Kind: "shortcut", Key: "jira", Parameter: "PAY-7"},
-				{Kind: "anchor", Anchor: "Sec1"},
+				{Kind: "page", ID: "42", SpaceKey: "ENG", Title: "Architecture", Anchor: "Overview", Label: "Arch doc", Marker: "[[kura-ref:p1]]", Fallback: "Arch doc"},
+				{Kind: "blog-post", SpaceKey: "NEWS", Title: "Launch", PostingDay: "2026-12-01", Marker: "[[kura-ref:p2]]", Fallback: "Launch"},
+				{Kind: "content-entity", ID: "99", Marker: "[[kura-ref:p3]]", Fallback: "99"},
+				{Kind: "space", SpaceKey: "OPS", Marker: "[[kura-ref:p4]]", Fallback: "OPS"},
+				{Kind: "shortcut", Key: "jira", Parameter: "PAY-7", Marker: "[[kura-ref:p5]]", Fallback: "jira:PAY-7"},
+				{Kind: "anchor", Anchor: "Sec1", Marker: "[[kura-ref:p6]]", Fallback: "Sec1"},
 			},
 			wantKeys: []string{"PAY-7"},
 		},
 		{
 			name:   "attachments and images with owning page and caption",
 			in:     `<p><ac:image ac:alt="Diagram" ac:title="Sys"><ri:attachment ri:filename="arch.png"><ri:page ri:space-key="ENG" ri:content-title="Home" ri:content-id="10"/></ri:attachment><ac:caption><p>System view</p></ac:caption></ac:image></p><p><ac:image ac:alt="Logo"><ri:url ri:value="https://example.com/logo.png"/></ac:image> and <ac:link><ri:attachment ri:filename="spec.pdf"/><ac:plain-text-link-body><![CDATA[Spec]]></ac:plain-text-link-body></ac:link></p><p><img src="https://example.com/pic.png" alt="Pic"/> and <img data-linked-resource-type="attachment" data-linked-resource-id="77" data-linked-resource-default-alias="shot.png" alt="Shot"/></p>`,
-			wantMD: "\\[Diagram\\]\n*System view*\n\n![Logo](https://example.com/logo.png) and Spec\n\n![Pic](https://example.com/pic.png) and \\[Shot\\]",
+			wantMD: "[[kura-ref:f1]]\n*System view*\n\n![Logo](https://example.com/logo.png) and [[kura-ref:f2]]\n\n![Pic](https://example.com/pic.png) and [[kura-ref:f3]]",
 			wantFiles: []FileRef{
-				{Name: "arch.png", Label: "Diagram", PageID: "10", PageSpaceKey: "ENG", PageTitle: "Home", Image: true},
+				{Name: "arch.png", Label: "Diagram", PageID: "10", PageSpaceKey: "ENG", PageTitle: "Home", Image: true, Marker: "[[kura-ref:f1]]", Fallback: `\[Diagram\]`},
 				{Name: "Logo", URL: "https://example.com/logo.png", External: true, Image: true},
-				{Name: "spec.pdf", Label: "Spec"},
+				{Name: "spec.pdf", Label: "Spec", Marker: "[[kura-ref:f2]]", Fallback: "Spec"},
 				{Name: "Pic", URL: "https://example.com/pic.png", External: true, Image: true},
-				{ID: "77", Name: "shot.png", Label: "Shot", Image: true},
+				{ID: "77", Name: "shot.png", Label: "Shot", Image: true, Marker: "[[kura-ref:f3]]", Fallback: `\[Shot\]`},
 			},
 		},
 		{
@@ -128,10 +317,10 @@ func TestConvertStorageExamples(t *testing.T) {
 		},
 		{
 			name:   "unknown macros block inline empty and with page parameter",
-			in:     `<ac:structured-macro ac:name="custom-box"><ac:rich-text-body><p>Alpha</p><p>Beta</p></ac:rich-text-body></ac:structured-macro><p><ac:structured-macro ac:name="children"/></p><p>Inline <ac:structured-macro ac:name="status"><ac:parameter ac:name="title">Draft</ac:parameter><ac:rich-text-body><p>WIP</p></ac:rich-text-body></ac:structured-macro> end</p><ac:structured-macro ac:name="include"><ac:parameter ac:name=""><ac:link><ri:page ri:content-title="Shared Intro"/></ac:link></ac:parameter></ac:structured-macro>`,
-			wantMD: "> **Macro:** `custom-box`\n>\n> Alpha\n>\n> Beta\n\n> **Macro:** `children`\n\nInline \\[Macro: status: WIP\\] end\n\n> **Macro:** `include`\n>\n> Shared Intro",
+			in:     `<ac:structured-macro ac:name="custom-box"><ac:rich-text-body><p>Alpha</p><p>Beta</p></ac:rich-text-body></ac:structured-macro><p><ac:structured-macro ac:name="children"/></p><p>Inline <ac:structured-macro ac:name="status"><ac:parameter ac:name="colour">Green</ac:parameter><ac:parameter ac:name="title">Done</ac:parameter></ac:structured-macro> end</p><ac:structured-macro ac:name="include"><ac:parameter ac:name=""><ac:link><ri:page ri:content-title="Shared Intro"/></ac:link></ac:parameter></ac:structured-macro>`,
+			wantMD: "> **Macro:** `custom-box`\n>\n> Alpha\n>\n> Beta\n\n> **Macro:** `children`\n\nInline \\[Macro: status: Done\\] end\n\n> **Macro:** `include`\n>\n> [[kura-ref:p1]]",
 			wantPages: []PageRef{
-				{Kind: "page", Title: "Shared Intro"},
+				{Kind: "page", Title: "Shared Intro", Marker: "[[kura-ref:p1]]", Fallback: "Shared Intro"},
 			},
 			wantUnk: map[string]int{
 				"macro:custom-box": 1,
@@ -184,11 +373,12 @@ func TestConvertStorageExamples(t *testing.T) {
 			},
 		},
 		{
-			name:   "malformed raw angle bracket in attribute falls back safely",
+			name:   "malformed raw angle bracket in attribute falls back safely and continues",
 			in:     `<ac:structured-macro ac:name="` + "<script>x</script>" + `"><ac:rich-text-body><p>body</p></ac:rich-text-body></ac:structured-macro>`,
-			wantMD: "script\\>x\\</script\\>\"\\>\\<ac:rich-text-body\\>\\<p\\>body\\</p\\>\\</ac:rich-text-body\\>\\</ac:structured-macro\\>",
+			wantMD: "\\<ac:structured-macro ac:name=\"\\<script\\>x\"\\>\n\nbody",
 			wantUnk: map[string]int{
-				"invalid_xml": 1,
+				"invalid_xml":   1,
+				"unmatched_tag": 2,
 			},
 		},
 		{
@@ -220,9 +410,7 @@ func TestConvertStorageExamples(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			res := ConvertStorage(tc.in)
-			if !utf8.ValidString(res.Markdown) {
-				t.Fatalf("invalid UTF-8 in markdown: %q", res.Markdown)
-			}
+			checkSafeMarkdown(t, tc.in, res)
 			if res.Markdown != tc.wantMD {
 				t.Errorf("markdown mismatch:\ngot:\n%s\n\nwant:\n%s", res.Markdown, tc.wantMD)
 			}
@@ -251,6 +439,320 @@ func TestConvertStorageExamples(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConvertStorageReviewFixes(t *testing.T) {
+	t.Run("unknown macro readable parameters and refs beside body", func(t *testing.T) {
+		in := strings.Join([]string{
+			`<p>Status: <ac:structured-macro ac:name="status"><ac:parameter ac:name="colour">Green</ac:parameter><ac:parameter ac:name="title">Done</ac:parameter></ac:structured-macro></p>`,
+			`<ac:structured-macro ac:name="panel"><ac:parameter ac:name="borderColor">#ccc</ac:parameter><ac:parameter ac:name="title">Heads up</ac:parameter><ac:rich-text-body><p>Panel body</p></ac:rich-text-body></ac:structured-macro>`,
+			`<p>Jump <ac:structured-macro ac:name="anchor"><ac:parameter ac:name="">section-1</ac:parameter></ac:structured-macro></p>`,
+			`<ac:structured-macro ac:name="include"><ac:parameter ac:name="">Shared Intro</ac:parameter></ac:structured-macro>`,
+			`<ac:structured-macro ac:name="custom"><ac:parameter ac:name="page"><ac:link><ri:page ri:content-title="Ref Page"/></ac:link></ac:parameter><ac:parameter ac:name="title">Card Title</ac:parameter><ac:rich-text-body><p>Card body</p></ac:rich-text-body></ac:structured-macro>`,
+			`<p>Draft <ac:structured-macro ac:name="status"><ac:parameter ac:name="title">Draft</ac:parameter><ac:rich-text-body><p>WIP</p></ac:rich-text-body></ac:structured-macro> end</p>`,
+		}, "")
+		res := ConvertStorage(in)
+		checkSafeMarkdown(t, in, res)
+		want := strings.Join([]string{
+			`Status: \[Macro: status: Done\]`,
+			"> **Macro:** `panel`\n>\n> Heads up\n>\n> Panel body",
+			`Jump \[Macro: anchor: section-1\]`,
+			"> **Macro:** `include`\n>\n> Shared Intro",
+			"> **Macro:** `custom`\n>\n> [[kura-ref:p1]]\n>\n> Card Title\n>\n> Card body",
+			`Draft \[Macro: status: Draft WIP\] end`,
+		}, "\n\n")
+		if res.Markdown != want {
+			t.Fatalf("markdown mismatch:\ngot:\n%s\n\nwant:\n%s", res.Markdown, want)
+		}
+		if len(res.Pages) != 1 || res.Pages[0].Title != "Ref Page" || res.Pages[0].Marker != "[[kura-ref:p1]]" {
+			t.Fatalf("unexpected pages: %#v", res.Pages)
+		}
+	})
+
+	t.Run("block content inside inline wrappers never breaks fences or folds", func(t *testing.T) {
+		codeMacro := "<ac:structured-macro ac:name=\"code\"><ac:plain-text-body><![CDATA[a\n\n<img src=x onerror=alert(1)>\n\n[x](javascript:alert(1))]]></ac:plain-text-body></ac:structured-macro>"
+		pre := "<pre>a\n\n<img src=x onerror=alert(1)>\n\n[x](javascript:alert(1))</pre>"
+		expand := `<ac:structured-macro ac:name="expand"><ac:parameter ac:name="title">More</ac:parameter><ac:rich-text-body><p>Inside</p></ac:rich-text-body></ac:structured-macro>`
+
+		inputs := []string{
+			`<p><span>see ` + codeMacro + `</span></p>`,
+			`<p><strong>see ` + codeMacro + ` after</strong></p>`,
+			`<p><span>see ` + pre + `</span></p>`,
+			`<p><strong>see ` + pre + `</strong></p>`,
+			`<p><a href="https://example.com">` + pre + `</a></p>`,
+			`<p><a href="https://example.com">` + codeMacro + `</a></p>`,
+			`<p><ac:link><ri:page ri:content-title="Doc"/><ac:link-body>see ` + pre + `</ac:link-body></ac:link></p>`,
+			`<p><ac:link><ri:page ri:content-title="Doc"/><ac:link-body>see ` + codeMacro + `</ac:link-body></ac:link></p>`,
+			`<dl><dt>Term ` + pre + `</dt><dd>Desc</dd></dl>`,
+			`<dl><dt>Term ` + expand + `</dt><dd>Desc</dd></dl>`,
+			`<ac:adf-extension><ac:adf-node type="decision-list"><ac:adf-node type="decision-item"><ac:adf-attribute key="state">DECIDED</ac:adf-attribute><ac:adf-content>` + pre + `</ac:adf-content></ac:adf-node></ac:adf-node></ac:adf-extension>`,
+			`<ac:adf-extension><ac:adf-node type="decision-list"><ac:adf-node type="decision-item"><ac:adf-attribute key="state">DECIDED</ac:adf-attribute><ac:adf-content>` + expand + `</ac:adf-content></ac:adf-node></ac:adf-node></ac:adf-extension>`,
+			`<p><span>see ` + expand + ` after</span></p>`,
+			`<p><strong>see ` + expand + `</strong></p>`,
+			`<p><a href="https://example.com">` + expand + `</a></p>`,
+			`<p><ac:link><ri:page ri:content-title="Doc"/><ac:link-body>see ` + expand + `</ac:link-body></ac:link></p>`,
+		}
+		for _, in := range inputs {
+			res := ConvertStorage(in)
+			checkSafeMarkdown(t, in, res)
+			if fb := applyFallbacks(res); fb != res.Markdown {
+				checkSafeMarkdown(t, in+" (fallback)", StorageResult{Markdown: fb, Truncated: res.Truncated})
+			}
+		}
+
+		// Verify the exact reviewer example splits the fence onto its own lines.
+		res := ConvertStorage(`<p><span>see ` + codeMacro + `</span></p>`)
+		want := "see\n\n```\na\n\n<img src=x onerror=alert(1)>\n\n[x](javascript:alert(1))\n```"
+		if res.Markdown != want {
+			t.Fatalf("got:\n%s\n\nwant:\n%s", res.Markdown, want)
+		}
+	})
+
+	t.Run("blocks inside inline wrappers stay separated and recognized", func(t *testing.T) {
+		cases := []struct {
+			in      string
+			wantMD  string
+			wantUnk int
+		}{
+			{
+				in:     `<span><p>a</p><p>b</p></span>`,
+				wantMD: "a\n\nb",
+			},
+			{
+				in:     `<span>text<ul><li>x</li></ul></span>`,
+				wantMD: "text\n\n- x",
+			},
+			{
+				in:     `<a href="https://example.com"><p>a</p><p>b</p></a>`,
+				wantMD: `[a b](https://example.com)`,
+			},
+			{
+				in:     `<span><ac:task-list><ac:task><ac:task-status>complete</ac:task-status><ac:task-body>done</ac:task-body></ac:task></ac:task-list></span>`,
+				wantMD: "- [x] done",
+			},
+			{
+				in:     `<span><dl><dt>T</dt><dd>D</dd></dl></span>`,
+				wantMD: "**T**\n\nD",
+			},
+			{
+				in:     `<span>a<hr/>b</span>`,
+				wantMD: "a\n\n---\n\nb",
+			},
+			{
+				in:     `<span><ac:layout><ac:layout-section><ac:layout-cell><p>L1</p></ac:layout-cell><ac:layout-cell><p>L2</p></ac:layout-cell></ac:layout-section></ac:layout></span>`,
+				wantMD: "L1\n\nL2",
+			},
+		}
+		for _, tc := range cases {
+			res := ConvertStorage(tc.in)
+			checkSafeMarkdown(t, tc.in, res)
+			if res.Markdown != tc.wantMD {
+				t.Errorf("for %q:\ngot:  %q\nwant: %q", tc.in, res.Markdown, tc.wantMD)
+			}
+			if len(res.Unknown) != tc.wantUnk {
+				t.Errorf("for %q: unexpected unknown %#v", tc.in, res.Unknown)
+			}
+		}
+	})
+
+	t.Run("link labels escaped at line start across all paths", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			in     string
+			wantFB string
+		}{
+			{"page title fallback", `<p><ac:link><ri:page ri:content-title="1. Introduction"/></ac:link></p>`, `1\. Introduction`},
+			{"page title leading space", `<p>  <ac:link><ri:page ri:content-title="- x"/></ac:link></p>`, `\- x`},
+			{"page title hash in list", `<ul><li><ac:link><ri:page ri:content-title="# Roadmap"/></ac:link></li></ul>`, `- \# Roadmap`},
+			{"page title after br in task", `<ac:task-list><ac:task><ac:task-status>incomplete</ac:task-status><ac:task-body>Line1<br/><ac:link><ri:page ri:content-title="1. Step"/></ac:link></ac:task-body></ac:task></ac:task-list>`, "- [ ] Line1  \n  1\\. Step"},
+			{"plain-text-link-body", `<p><ac:link><ri:page ri:content-title="Doc"/><ac:plain-text-link-body><![CDATA[# Roadmap]]></ac:plain-text-link-body></ac:link></p>`, `\# Roadmap`},
+			{"rich link-body", `<p><ac:link><ri:page ri:content-title="Doc"/><ac:link-body>- x</ac:link-body></ac:link></p>`, `\- x`},
+			{"attachment label", `<p><ac:link><ri:attachment ri:filename="f.pdf"/><ac:plain-text-link-body><![CDATA[1. Spec]]></ac:plain-text-link-body></ac:link></p>`, `1\. Spec`},
+			{"anchor", `<p><ac:link ac:anchor="- section"/></p>`, `\- section`},
+			{"relative href", `<p><a href="/wiki/spaces/A/pages/1">1. Introduction</a></p>`, `1\. Introduction`},
+			{"relative href after br", `<p>First<br/><a href="/wiki/spaces/A/pages/1"># Roadmap</a></p>`, "First  \n\\# Roadmap"},
+			{"hash href", `<p><a href="#top">- x</a></p>`, `\- x`},
+			{"anchor without href", `<p><a>1. Introduction</a></p>`, `1\. Introduction`},
+			{"refused address", `<p><a href="javascript:alert(1)"># Roadmap</a></p>`, `\# Roadmap`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				res := ConvertStorage(tc.in)
+				checkSafeMarkdown(t, tc.in, res)
+				got := applyFallbacks(res)
+				if got != tc.wantFB {
+					t.Errorf("got %q, want %q (raw markdown: %q, pages: %#v)", got, tc.wantFB, res.Markdown, res.Pages)
+				}
+			})
+		}
+	})
+
+	t.Run("byte counting does not double count tables or nested macros", func(t *testing.T) {
+		// ~260 KB table followed by a sentinel paragraph must not truncate.
+		cell := strings.Repeat("a", 2_600)
+		var tb strings.Builder
+		tb.WriteString("<table><tr><th>H</th></tr>")
+		for range 100 {
+			tb.WriteString("<tr><td>")
+			tb.WriteString(cell)
+			tb.WriteString("</td></tr>")
+		}
+		tb.WriteString("</table><p>TAIL-OK</p>")
+		res := ConvertStorage(tb.String())
+		if res.Truncated {
+			t.Fatalf("260 KB table should not truncate (len=%d)", len(res.Markdown))
+		}
+		if !strings.HasSuffix(res.Markdown, "TAIL-OK") {
+			t.Fatalf("trailing content after 260 KB table was lost")
+		}
+
+		// 170 KB in info inside expand must not count three times.
+		boxText := strings.Repeat("b", 170_000)
+		nested := `<ac:structured-macro ac:name="expand"><ac:parameter ac:name="title">E</ac:parameter><ac:rich-text-body><ac:structured-macro ac:name="info"><ac:rich-text-body><p>` + boxText + `</p></ac:rich-text-body></ac:structured-macro></ac:rich-text-body></ac:structured-macro><p>AFTER-NESTED</p>`
+		res = ConvertStorage(nested)
+		if res.Truncated {
+			t.Fatalf("170 KB info inside expand should not truncate (len=%d)", len(res.Markdown))
+		}
+		if !strings.HasSuffix(res.Markdown, "AFTER-NESTED") {
+			t.Fatalf("trailing content after nested macros was lost")
+		}
+
+		// Table just over MaxTextBytes must truncate without disappearing.
+		// Build ~490 KB of XML that expands past 500 KB via Markdown table framing (| ... |).
+		var over strings.Builder
+		over.WriteString("<table>")
+		for range 22_000 {
+			over.WriteString("<tr><td>x</td></tr>")
+		}
+		over.WriteString("</table>")
+		res = ConvertStorage(over.String())
+		if !res.Truncated {
+			t.Fatalf("expected Truncated=true for oversized table (len=%d)", len(res.Markdown))
+		}
+		if len(res.Markdown) > MaxTextBytes {
+			t.Fatalf("markdown exceeded MaxTextBytes: %d", len(res.Markdown))
+		}
+		if !strings.Contains(res.Markdown, "| x |") {
+			t.Fatalf("oversized table disappeared instead of being truncated (len=%d)", len(res.Markdown))
+		}
+
+		// Single cell pushing outBytes over the limit must keep the header/table.
+		singleBig := `<p>` + strings.Repeat("p", 50_000) + `</p><table><tr><td>` + strings.Repeat("c", 449_000) + `</td></tr></table>`
+		res = ConvertStorage(singleBig)
+		if !strings.Contains(res.Markdown, "| c") {
+			t.Fatalf("table with huge cell disappeared (len=%d, truncated=%v)", len(res.Markdown), res.Truncated)
+		}
+	})
+
+	t.Run("broken input keeps text and resumes parsing", func(t *testing.T) {
+		// (1a) Illegal XML control char U+0008.
+		res := ConvertStorage(`<p>before` + "\x08" + `after</p><p><a href="/ok">Link</a></p>`)
+		checkSafeMarkdown(t, "u0008", res)
+		if !strings.Contains(res.Markdown, "before") || !strings.Contains(res.Markdown, "after") {
+			t.Fatalf("lost text around U+0008: %q", res.Markdown)
+		}
+		if len(res.Pages) != 1 || res.Pages[0].URL != "/ok" {
+			t.Fatalf("did not resume parsing after U+0008: %#v", res.Pages)
+		}
+		if res.Unknown["invalid_xml"] == 0 {
+			t.Fatalf("expected invalid_xml count, got %#v", res.Unknown)
+		}
+
+		// (1b) Bare ]]> in text.
+		res = ConvertStorage(`<p>before]]>after</p><p><a href="/after">Next</a> <ac:structured-macro ac:name="unknown-m"/></p>`)
+		checkSafeMarkdown(t, "bare-cdata-close", res)
+		if !strings.Contains(res.Markdown, "before") || !strings.Contains(res.Markdown, "after") {
+			t.Fatalf("lost text around bare ]]>: %q", res.Markdown)
+		}
+		if len(res.Pages) != 1 || res.Pages[0].URL != "/after" || res.Unknown["macro:unknown-m"] != 1 {
+			t.Fatalf("did not resume parsing after bare ]]>: pages=%#v unk=%#v", res.Pages, res.Unknown)
+		}
+
+		// (2) Unclosed CDATA (including input cut past MaxTextBytes inside a code macro).
+		unclosed := `<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[line1` + "\n" + `line2`
+		res = ConvertStorage(unclosed)
+		checkSafeMarkdown(t, "unclosed-cdata", res)
+		if !strings.Contains(res.Markdown, "line1\nline2") {
+			t.Fatalf("unclosed CDATA dropped code: %q", res.Markdown)
+		}
+		bigCode := `<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[` + strings.Repeat("z", MaxTextBytes+100) + `]]></ac:plain-text-body></ac:structured-macro>`
+		res = ConvertStorage(bigCode)
+		if !res.Truncated || !strings.Contains(res.Markdown, "zzzz") {
+			t.Fatalf("truncated code macro lost body (truncated=%v, len=%d)", res.Truncated, len(res.Markdown))
+		}
+
+		// (3a) Error inside dropped element resumes after </script>.
+		res = ConvertStorage(`<script>if(a<b && c)</script><p><a href="/kept">Kept</a></p>`)
+		checkSafeMarkdown(t, "broken-script", res)
+		if strings.Contains(res.Markdown, "if(a") {
+			t.Fatalf("leaked script content: %q", res.Markdown)
+		}
+		if len(res.Pages) != 1 || res.Pages[0].URL != "/kept" {
+			t.Fatalf("lost page after broken script: md=%q pages=%#v", res.Markdown, res.Pages)
+		}
+
+		// (3b) Unclosed <style> drops remainder without leaking CSS.
+		res = ConvertStorage(`<p>Top</p><style>body{color:red`)
+		checkSafeMarkdown(t, "unclosed-style", res)
+		if res.Markdown != "Top" {
+			t.Fatalf("got %q, want %q", res.Markdown, "Top")
+		}
+
+		// Malformed attribute near top still parses later links, files, people, and macros.
+		mixed := `<ac:structured-macro ac:name="<script>bad</script>"><ac:rich-text-body><p>kept</p></ac:rich-text-body></ac:structured-macro><p><a href="/p">P</a> <ac:link><ri:user ri:account-id="u1"/></ac:link> <ac:image ac:alt="I"><ri:attachment ri:filename="i.png"/></ac:image> <ac:structured-macro ac:name="my-macro"/></p>`
+		res = ConvertStorage(mixed)
+		checkSafeMarkdown(t, "mixed-recovery", res)
+		if len(res.Pages) != 1 || len(res.People) != 1 || len(res.Files) != 1 || res.Unknown["macro:my-macro"] != 1 {
+			t.Fatalf("later elements not parsed after syntax error: pages=%#v people=%#v files=%#v unk=%#v", res.Pages, res.People, res.Files, res.Unknown)
+		}
+
+		// Repeated syntax errors stay bounded by retry limit.
+		manyBad := strings.Repeat(`<p>a]]>b</p>`, 1_500)
+		res = ConvertStorage(manyBad)
+		checkSafeMarkdown(t, "many-bad", res)
+	})
+
+	t.Run("open references keep every occurrence with collision-free markers", func(t *testing.T) {
+		in := `<p>Plain here, <a href="/x">here</a> and <a href="/x">there</a>, file <ac:link><ri:attachment ri:filename="a.pdf"/><ac:plain-text-link-body><![CDATA[one]]></ac:plain-text-link-body></ac:link> and <ac:link><ri:attachment ri:filename="a.pdf"/><ac:plain-text-link-body><![CDATA[two]]></ac:plain-text-link-body></ac:link>, user <ac:link><ri:user ri:account-id="u1"/><ac:plain-text-link-body><![CDATA[Alice]]></ac:plain-text-link-body></ac:link> and <ac:link><ri:user ri:account-id="u1"/><ac:plain-text-link-body><![CDATA[A. Smith]]></ac:plain-text-link-body></ac:link></p>`
+		res := ConvertStorage(in)
+		checkSafeMarkdown(t, in, res)
+		if !strings.HasPrefix(res.Markdown, "Plain here, ") {
+			t.Fatalf("ordinary text 'here' was altered: %q", res.Markdown)
+		}
+		if len(res.Pages) != 2 || res.Pages[0].Label != "here" || res.Pages[1].Label != "there" || res.Pages[0].Marker == res.Pages[1].Marker {
+			t.Fatalf("expected 2 distinct page refs: %#v", res.Pages)
+		}
+		if len(res.Files) != 2 || res.Files[0].Label != "one" || res.Files[1].Label != "two" || res.Files[0].Marker == res.Files[1].Marker {
+			t.Fatalf("expected 2 distinct file refs: %#v", res.Files)
+		}
+		if len(res.People) != 2 || res.People[0].Name != "Alice" || res.People[1].Name != "A. Smith" || res.People[0].Marker == res.People[1].Marker {
+			t.Fatalf("expected 2 distinct person refs: %#v", res.People)
+		}
+
+		// Collision avoidance when page text and code already contain [[kura-ref:p1]].
+		coll := `<p>Literal [[kura-ref:p1]] and <a href="/x">real</a></p><ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[[[kura-ref:p1]] [[kura-ref-1:p1]]]]></ac:plain-text-body></ac:structured-macro>`
+		res = ConvertStorage(coll)
+		checkSafeMarkdown(t, coll, res)
+		if len(res.Pages) != 1 {
+			t.Fatalf("expected 1 page ref, got %#v", res.Pages)
+		}
+		if res.Pages[0].Marker == "[[kura-ref:p1]]" || res.Pages[0].Marker == "[[kura-ref-1:p1]]" {
+			t.Fatalf("marker collided with input text: %q", res.Pages[0].Marker)
+		}
+		if !strings.Contains(res.Markdown, res.Pages[0].Marker) {
+			t.Fatalf("marker %q not in markdown %q", res.Pages[0].Marker, res.Markdown)
+		}
+		if !strings.Contains(res.Markdown, "[[kura-ref-1:p1]]") {
+			t.Fatalf("code literal was corrupted: %q", res.Markdown)
+		}
+
+		// Truncated page prunes refs whose markers were cut off.
+		truncIn := `<p><a href="/first">First</a></p><p>` + strings.Repeat("x", MaxTextBytes) + `</p><p><a href="/dropped">Dropped</a></p>`
+		res = ConvertStorage(truncIn)
+		if !res.Truncated || len(res.Pages) != 1 || res.Pages[0].URL != "/first" {
+			t.Fatalf("expected only /first after truncation, got truncated=%v pages=%#v", res.Truncated, res.Pages)
+		}
+	})
 }
 
 func TestConvertStorageBounds(t *testing.T) {
@@ -328,12 +830,16 @@ func TestConvertStorageBounds(t *testing.T) {
 }
 
 func FuzzConvertStorage(f *testing.F) {
+	code := "<ac:structured-macro ac:name=\"code\"><ac:plain-text-body><![CDATA[a\n\n<img src=x onerror=alert(1)>\n\n[x](javascript:alert(1))]]></ac:plain-text-body></ac:structured-macro>"
+	pre := "<pre>a\n\n<img src=x onerror=alert(1)>\n\n[x](javascript:alert(1))</pre>"
+	expand := `<ac:structured-macro ac:name="expand"><ac:parameter ac:name="title">T</ac:parameter><ac:rich-text-body><p>B</p></ac:rich-text-body></ac:structured-macro>`
 	seeds := []string{
 		"",
 		"<p>Hello <strong>world</strong></p>",
 		`<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">go</ac:parameter><ac:plain-text-body><![CDATA[x := 1]]></ac:plain-text-body></ac:structured-macro>`,
-		`<ac:structured-macro ac:name="expand"><ac:parameter ac:name="title">T</ac:parameter><ac:rich-text-body><p>B</p></ac:rich-text-body></ac:structured-macro>`,
+		expand,
 		`<ac:structured-macro ac:name="unknown"><ac:parameter ac:name=""><ac:link><ri:page ri:content-title="P"/></ac:link></ac:parameter></ac:structured-macro>`,
+		`<ac:structured-macro ac:name="status"><ac:parameter ac:name="colour">Green</ac:parameter><ac:parameter ac:name="title">Done</ac:parameter></ac:structured-macro>`,
 		`<ac:task-list><ac:task><ac:task-status>complete</ac:task-status><ac:task-body>done</ac:task-body></ac:task></ac:task-list>`,
 		`<!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]><p>&e;</p>`,
 		`<a href="javascript:alert(1)">click</a>`,
@@ -341,22 +847,30 @@ func FuzzConvertStorage(f *testing.F) {
 		`<ac:adf-extension><ac:adf-node type="panel"><ac:adf-attribute key="panel-type">note</ac:adf-attribute><ac:adf-content><p>hi</p></ac:adf-content></ac:adf-node></ac:adf-extension>`,
 		`<div><p>broken<b><i></div>`,
 		"\xff\xfe<p>\x00bad</p>",
+		`<p><span>see ` + code + `</span></p>`,
+		`<p><strong>see ` + code + `</strong></p>`,
+		`<p><a href="https://example.com">` + code + `</a></p>`,
+		`<p><ac:link><ri:page ri:content-title="P"/><ac:link-body>` + code + `</ac:link-body></ac:link></p>`,
+		`<p><span>see ` + pre + `</span></p>`,
+		`<p><strong>see ` + pre + `</strong></p>`,
+		`<p><a href="https://example.com">` + pre + `</a></p>`,
+		`<p><ac:link><ri:page ri:content-title="P"/><ac:link-body>` + pre + `</ac:link-body></ac:link></p>`,
+		`<p><span>see ` + expand + `</span></p>`,
+		`<p><strong>see ` + expand + `</strong></p>`,
+		`<p><a href="https://example.com">` + expand + `</a></p>`,
+		`<p><ac:link><ri:page ri:content-title="P"/><ac:link-body>` + expand + `</ac:link-body></ac:link></p>`,
+		`<span><p>a</p><p>b</p></span>`,
+		`<span>text<ul><li>x</li></ul></span>`,
+		`<script>if(a<b && c)</script><p>after</p>`,
+		`<p>before]]>after</p><p>next</p>`,
+		`<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[unclosed`,
 	}
 	for _, s := range seeds {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, input string) {
 		res := ConvertStorage(input)
-		if !utf8.ValidString(res.Markdown) {
-			t.Fatalf("invalid UTF-8 output for %q", input)
-		}
-		if len(res.Markdown) > MaxTextBytes {
-			t.Fatalf("output exceeded MaxTextBytes: %d", len(res.Markdown))
-		}
-		lower := strings.ToLower(res.Markdown)
-		if strings.Contains(lower, "](javascript:") || strings.Contains(lower, "](data:") {
-			t.Fatalf("unsafe link destination in output: %q", res.Markdown)
-		}
+		checkSafeMarkdown(t, input, res)
 		if again := ConvertStorage(input); again.Markdown != res.Markdown {
 			t.Fatalf("non-deterministic output")
 		}
