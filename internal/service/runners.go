@@ -823,24 +823,26 @@ type RunnerJobAgent struct {
 }
 
 type RunnerJobRepo struct {
-	Name            string   `json:"name"`
-	CloneURL        string   `json:"clone_url"`
-	DefaultBranch   string   `json:"default_branch"`
-	BaseBranch      string   `json:"base_branch,omitempty"`
-	Branch          string   `json:"branch"`
-	ReviewBranch    string   `json:"review_branch,omitempty"`
-	ReviewPRNumber  int64    `json:"review_pr_number,omitempty"`
-	ReviewHeadSHA   string   `json:"review_head_sha,omitempty"`
-	MergeDefault    bool     `json:"merge_default"`
-	Private         *bool    `json:"private,omitempty"`
-	ExpectNewBranch bool     `json:"expect_new_branch,omitempty"`
-	PushedHeadSHAs  []string `json:"pushed_head_shas,omitempty"`
+	Name            string             `json:"name"`
+	CloneURL        string             `json:"clone_url"`
+	DefaultBranch   string             `json:"default_branch"`
+	BaseBranch      string             `json:"base_branch,omitempty"`
+	Branch          string             `json:"branch"`
+	ReviewBranch    string             `json:"review_branch,omitempty"`
+	ReviewPRNumber  int64              `json:"review_pr_number,omitempty"`
+	ReviewHeadSHA   string             `json:"review_head_sha,omitempty"`
+	MergeDefault    bool               `json:"merge_default"`
+	Private         *bool              `json:"private,omitempty"`
+	ExpectNewBranch bool               `json:"expect_new_branch,omitempty"`
+	PushedHeadSHAs  []string           `json:"pushed_head_shas,omitempty"`
+	SquashBases     []RunnerSquashBase `json:"squash_bases,omitempty"`
 }
 
 type reviewPullTarget struct {
-	Number int64  `db:"number"`
-	Branch string `db:"branch"`
-	Head   string `db:"head"`
+	Number  int64  `db:"number"`
+	Branch  string `db:"branch"`
+	Head    string `db:"head"`
+	Outside bool   `db:"outside"`
 }
 
 func reviewPullForRepo(ctx context.Context, q *store.Q, issueID, repoID string) (reviewPullTarget, bool, error) {
@@ -848,7 +850,7 @@ func reviewPullForRepo(ctx context.Context, q *store.Q, issueID, repoID string) 
 		return reviewPullTarget{}, false, nil
 	}
 	var pr reviewPullTarget
-	err := q.Get(ctx, &pr, `SELECT gc.number, gc.branch, gc.head
+	err := q.Get(ctx, &pr, `SELECT gc.number, gc.branch, gc.head, gc.outside
 		FROM git_change_issues ci JOIN git_changes gc ON gc.id = ci.change_id
 		WHERE ci.issue_id = ? AND NOT ci.removed AND NOT gc.fork AND gc.state IN ('open', 'draft')
 		  AND gc.repo_id = ? AND gc.number IS NOT NULL AND gc.head IS NOT NULL AND gc.head <> ''
@@ -4280,6 +4282,16 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 					} else if j.BaseBranch != "" && j.BasePRNumber != nil {
 						repo.BaseBranch = j.BaseBranch
 					}
+					if !readOnly && j.Reason != jobReasonMerge {
+						var preferPR int64
+						if j.BasePRNumber != nil {
+							preferPR = *j.BasePRNumber
+						}
+						repo.SquashBases, err = loadSquashBaseCandidates(ctx, q, chosenRepoID, preferPR)
+						if err != nil {
+							return err
+						}
+					}
 				}
 			}
 			// Lost answer: same job, same attempt, revoke old key and mint a new one.
@@ -4309,6 +4321,9 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			outsideIssue, err := jobIsOutsideIssue(ctx, q, j)
 			if err != nil {
 				return err
+			}
+			if hasReviewPR && reviewPR.Outside {
+				outsideIssue = true
 			}
 			if isTalk {
 				if !chosen.Switched {
@@ -4382,7 +4397,9 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 						return err
 					}
 				}
-				prompt, brainStats, err = composeJobPrompt(ctx, q, j, is, p, agName, issueK, repo != nil, now)
+				promptJob := j
+				promptJob.OutsideIssue = promptJob.OutsideIssue || outsideIssue
+				prompt, brainStats, err = composeJobPrompt(ctx, q, promptJob, is, p, agName, issueK, repo != nil, now)
 				if err != nil {
 					return err
 				}
@@ -4500,6 +4517,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				projectRights = rightsLocal
 				if repo != nil {
 					repo.MergeDefault = false
+					repo.SquashBases = nil
 				}
 			}
 			internet := p.AgentsInternet
@@ -4507,7 +4525,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			var buildSetup string
 			var buildNetList bool
 			var buildNetHosts []string
-			if p.AgentsBuild && !readOnly {
+			if p.AgentsBuild && (!readOnly || j.Reason == jobReasonReview) {
 				buildSetup = p.BuildSetup
 				buildNetList = p.BuildNetList
 				buildNetHosts = fromJSON[[]string](p.BuildNetHostsRaw)

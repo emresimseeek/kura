@@ -45,6 +45,7 @@ func ExecCommand(args []string) error {
 	fs := flag.NewFlagSet("build-exec", flag.ContinueOnError)
 	projDir := fs.String("project-dir", "", "project home directory")
 	tmpDir := fs.String("tmp-dir", "", "per-run temp directory")
+	buildDir := fs.String("build-dir", "", "isolated build copy directory inside project-dir/builds")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -58,6 +59,16 @@ func ExecCommand(args []string) error {
 	if err := checkRealAbsDir(*tmpDir, "tmp-dir"); err != nil {
 		return err
 	}
+	if *buildDir != "" {
+		if err := checkRealAbsDir(*buildDir, "build-dir"); err != nil {
+			return err
+		}
+		buildsRoot := filepath.Clean(filepath.Join(*projDir, "builds"))
+		cleanBuild := filepath.Clean(*buildDir)
+		if filepath.Dir(cleanBuild) != buildsRoot {
+			return errors.New("invalid build-dir: must be directly inside project-dir/builds")
+		}
+	}
 	bin, err := exec.LookPath(cmdArgs[0])
 	if err != nil {
 		return err
@@ -66,7 +77,7 @@ func ExecCommand(args []string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	if err := applyLandlock(*projDir, *tmpDir); err != nil {
+	if err := applyLandlock(*projDir, *tmpDir, *buildDir); err != nil {
 		return err
 	}
 	return unix.Exec(bin, cmdArgs, os.Environ())
@@ -86,7 +97,7 @@ func checkRealAbsDir(p, label string) error {
 	return nil
 }
 
-func applyLandlock(projDir, tmpDir string) error {
+func applyLandlock(projDir, tmpDir, buildDir string) error {
 	abi, err := probeLandlock()
 	if err != nil {
 		return err
@@ -177,12 +188,36 @@ func applyLandlock(projDir, tmpDir string) error {
 	}
 
 	rw := handledFS &^ (unix.LANDLOCK_ACCESS_FS_MAKE_CHAR | unix.LANDLOCK_ACCESS_FS_MAKE_BLOCK | unix.LANDLOCK_ACCESS_FS_IOCTL_DEV)
-	if err := addLandlockPathRule(rulesetFD, projDir, rw, handledFS, false, true); err != nil {
-		return err
-	}
-	if tmpDir != projDir {
+	if buildDir != "" {
+		// Isolate review builds from sibling build copies and sibling run temp dirs
+		// while preserving access to the project's shared caches and tools.
+		if err := addLandlockPathRule(rulesetFD, buildDir, rw, handledFS, false, true); err != nil {
+			return err
+		}
 		if err := addLandlockPathRule(rulesetFD, tmpDir, rw, handledFS, false, true); err != nil {
 			return err
+		}
+		entries, err := os.ReadDir(projDir)
+		if err != nil {
+			return fmt.Errorf("read %s for landlock: %w", projDir, err)
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if name == "builds" || name == "tmp" || e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if err := addLandlockEntryRule(rulesetFD, filepath.Join(projDir, name), rw, handledFS); err != nil {
+				return err
+			}
+		}
+	} else {
+		if err := addLandlockPathRule(rulesetFD, projDir, rw, handledFS, false, true); err != nil {
+			return err
+		}
+		if tmpDir != projDir {
+			if err := addLandlockPathRule(rulesetFD, tmpDir, rw, handledFS, false, true); err != nil {
+				return err
+			}
 		}
 	}
 	// Never widen access to /tmp if the build volume itself sits under /tmp.
@@ -223,6 +258,43 @@ func addLandlockPathRule(rulesetFD int, p string, access, handledFS uint64, opti
 	}
 	if noFollow && st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return fmt.Errorf("invalid %s: must be a real directory", p)
+	}
+	mask := access & handledFS
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		mask &^= accessDirOnly
+	}
+	if mask == 0 {
+		return nil
+	}
+	rule := unix.LandlockPathBeneathAttr{
+		Allowed_access: mask,
+		Parent_fd:      int32(fd),
+	}
+	if _, _, errno := unix.Syscall6(
+		unix.SYS_LANDLOCK_ADD_RULE,
+		uintptr(rulesetFD),
+		uintptr(unix.LANDLOCK_RULE_PATH_BENEATH),
+		uintptr(unsafe.Pointer(&rule)),
+		0, 0, 0,
+	); errno != 0 {
+		return fmt.Errorf("landlock add rule %s: %w", p, errno)
+	}
+	return nil
+}
+
+func addLandlockEntryRule(rulesetFD int, p string, access, handledFS uint64) error {
+	fd, err := unix.Open(p, unix.O_PATH|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
+			return nil
+		}
+		return fmt.Errorf("open %s for landlock: %w", p, err)
+	}
+	defer unix.Close(fd)
+
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return fmt.Errorf("fstat %s for landlock: %w", p, err)
 	}
 	mask := access & handledFS
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {

@@ -840,8 +840,24 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	}
 	defer copyRoot.Close()
 
+	if req.IsolateCopy {
+		for _, sub := range []string{".cache", ".local", ".config", ".bun", ".gradle"} {
+			r, subErr := openSubdirRoot(projRoot, sub, true)
+			if subErr != nil {
+				failMsg(subErr)
+				w.drainSyncFrames(conn, conn)
+				return
+			}
+			_ = r.Close()
+		}
+	}
+
 	projDir := filepath.Join(w.projects, req.ProjectID)
 	buildDir := filepath.Join(projDir, "builds", req.WorkKey)
+	isolateBuildDir := ""
+	if req.IsolateCopy {
+		isolateBuildDir = buildDir
+	}
 
 	waitCancel()
 	runCtx, cancel := context.WithTimeout(parentCtx, time.Duration(timeoutSec)*time.Second)
@@ -930,7 +946,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	if req.SetupCmd != "" && (req.RunSetup || isFresh) {
 		setupRan = true
 		_, _ = fmt.Fprintf(streamWriter, "==> build_setup\n")
-		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, env, req.SetupCmd, outWriter)
+		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, isolateBuildDir, env, req.SetupCmd, outWriter)
 		if runErr != nil && code == 0 {
 			code = 1
 		}
@@ -949,7 +965,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 
 	if setupOK {
 		cmdTail.Reset()
-		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, env, req.Command, outWriter)
+		code, to, ccl, runErr := w.execShell(runCtx, ar, projDir, buildDir, runTmpDir, isolateBuildDir, env, req.Command, outWriter)
 		if runErr != nil && code == 0 {
 			code = 1
 		}
@@ -982,7 +998,7 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 	w.touchCopy(req.ProjectID, req.WorkKey)
 	w.touchMiseTools(req.ProjectID, req.SetupCmd, req.Command)
 
-	if !canceled {
+	if !canceled && !req.IsolateCopy {
 		postSnap, snapErr := w.snapshotNonIgnored(context.Background(), copyRoot, buildDir)
 		if snapErr == nil {
 			if err := w.sendSyncBack(send, req.ID, copyRoot, preSnap, postSnap); err != nil {
@@ -1247,7 +1263,7 @@ func (w *Worker) startTracked(cmd *exec.Cmd) (func() error, error) {
 	}, nil
 }
 
-func (w *Worker) execShell(ctx context.Context, ar *activeRun, projDir, workDir, tmpDir string, env []string, command string, out io.Writer) (exitCode int, timedOut, canceled bool, err error) {
+func (w *Worker) execShell(ctx context.Context, ar *activeRun, projDir, workDir, tmpDir, isolateBuildDir string, env []string, command string, out io.Writer) (exitCode int, timedOut, canceled bool, err error) {
 	waitDelay := w.waitDelay
 	if waitDelay <= 0 {
 		waitDelay = defaultStopGrace
@@ -1259,7 +1275,12 @@ func (w *Worker) execShell(ctx context.Context, ar *activeRun, projDir, workDir,
 		if w.execHelper == "" {
 			return 1, false, false, errors.New("build exec helper path is empty")
 		}
-		cmd = exec.Command(w.execHelper, "build-exec", "--project-dir", projDir, "--tmp-dir", tmpDir, "--", "/bin/sh", "-c", command)
+		args := []string{"build-exec", "--project-dir", projDir, "--tmp-dir", tmpDir}
+		if isolateBuildDir != "" {
+			args = append(args, "--build-dir", isolateBuildDir)
+		}
+		args = append(args, "--", "/bin/sh", "-c", command)
+		cmd = exec.Command(w.execHelper, args...)
 	}
 	cmd.Dir = workDir
 	cmd.Env = env

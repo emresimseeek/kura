@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -788,4 +789,294 @@ func TestBuildManagerWaitReasonDuringLargeSync(t *testing.T) {
 			t.Fatalf("expected worker error preserved during blocked large sync, got %+v", resp)
 		}
 	})
+}
+
+func TestBuildManagerReviewPriorityQueueAndSkipSyncBack(t *testing.T) {
+	bm := newTestBuildManager(t, 1)
+	bm.ready = true
+	repoJob := &JobRepo{Name: "acme/app"}
+	if !bm.buildsEnabled(Job{ID: "jr", Reason: "review", Repo: repoJob, Project: JobProject{Build: true, ReadOnly: true}}) {
+		t.Fatal("expected buildsEnabled true for review job when worker is ready")
+	}
+	if bm.buildsEnabled(Job{ID: "jm", Reason: "merge", Repo: repoJob, Project: JobProject{Build: true, ReadOnly: true}}) {
+		t.Fatal("expected buildsEnabled false for merge job")
+	}
+	if bm.buildsEnabled(Job{ID: "jd", Reason: "assigned", Repo: repoJob, Project: JobProject{Build: true, ReadOnly: true}}) {
+		t.Fatal("expected buildsEnabled false for divides read-only job")
+	}
+
+	bm.projectOrd = map[string][]string{"KURA": {"i-2", "i-1"}}
+	revOld := &buildJobReg{workKey: "KURA-1-review", job: Job{ID: "jr1", Reason: "review", Issue: JobIssue{ID: "i-1", Key: "KURA-1"}, Project: JobProject{Key: "KURA"}}}
+	revOlder := &buildJobReg{workKey: "OTHER-1-review", job: Job{ID: "jr2", Reason: "review", Issue: JobIssue{ID: "i-3", Key: "OTHER-1"}, Project: JobProject{Key: "OTHER"}}}
+	coder1 := &buildJobReg{workKey: "KURA-1", job: Job{ID: "jc1", Reason: "assigned", Issue: JobIssue{ID: "i-1", Key: "KURA-1"}, Project: JobProject{Key: "KURA"}}}
+	coder2 := &buildJobReg{workKey: "KURA-2", job: Job{ID: "jc2", Reason: "assigned", Issue: JobIssue{ID: "i-2", Key: "KURA-2"}, Project: JobProject{Key: "KURA"}}}
+
+	itRev1 := &buildQueueItem{id: "b-rev1", reg: revOld, queuedAt: 10, state: "waiting", ready: make(chan struct{}), done: make(chan struct{})}
+	itRev2 := &buildQueueItem{id: "b-rev2", reg: revOlder, queuedAt: 5, state: "waiting", ready: make(chan struct{}), done: make(chan struct{})}
+	itCoder1 := &buildQueueItem{id: "b-c1", reg: coder1, queuedAt: 100, state: "waiting", ready: make(chan struct{}), done: make(chan struct{})}
+	itCoder2 := &buildQueueItem{id: "b-c2", reg: coder2, queuedAt: 200, state: "waiting", ready: make(chan struct{}), done: make(chan struct{})}
+
+	bm.mu.Lock()
+	bm.waiting = []*buildQueueItem{itRev1, itCoder1, itRev2, itCoder2}
+	bm.sortWaitingLocked()
+	gotOrder := []string{bm.waiting[0].id, bm.waiting[1].id, bm.waiting[2].id, bm.waiting[3].id}
+	if strings.Join(gotOrder, ",") != "b-c2,b-c1,b-rev2,b-rev1" {
+		bm.mu.Unlock()
+		t.Fatalf("unexpected priority order: %v", gotOrder)
+	}
+	bm.dispatchLocked()
+	if bm.running["b-c2"] == nil {
+		bm.mu.Unlock()
+		t.Fatalf("expected coder b-c2 dispatched ahead of older reviews, running=%v", bm.running)
+	}
+	if bm.running["b-c2"].slotLock != nil {
+		bm.running["b-c2"].slotLock.Unlock()
+		bm.running["b-c2"].slotLock = nil
+	}
+	delete(bm.running, "b-c2")
+	bm.mu.Unlock()
+
+	// Waiting reviews are capped at half the queue so coders keep room.
+	bm2 := newTestBuildManager(t, 1)
+	bm2.ready = true
+	for i := range buildproto.MaxQueueWaiting / 2 {
+		bm2.waiting = append(bm2.waiting, &buildQueueItem{id: fmt.Sprintf("r-%d", i), reg: revOld, state: "waiting"})
+	}
+	revReg := &buildJobReg{
+		workKey: "KURA-9-review",
+		job:     Job{ID: "jr9", Reason: "review", Issue: JobIssue{ID: "i-9", Key: "KURA-9"}, Project: JobProject{ID: "p1", Key: "KURA", Build: true, ReadOnly: true}, Repo: repoJob},
+		builds:  map[string]string{},
+		items:   map[string]*buildQueueItem{},
+	}
+	if busyResp := bm2.runBuildForJob(revReg, "go test ./...", 1, 1); busyResp.OK || !strings.Contains(busyResp.Error, "review by reading") {
+		t.Fatalf("expected review queue cap message, got %+v", busyResp)
+	}
+	bm2.ready = false
+	if awayResp := bm2.runBuildForJob(revReg, "go test ./...", 1, 1); awayResp.OK || !strings.Contains(awayResp.Error, "review by reading") {
+		t.Fatalf("expected review builder-away message, got %+v", awayResp)
+	}
+
+	// SkipSyncBack ignores worker sync-back frames so review outputs never reach runner worktree.
+	base := t.TempDir()
+	rm, err := repo.NewManager(filepath.Join(base, "repos"), filepath.Join(base, "work"), filepath.Join(base, "sync"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoPath := filepath.Join(rm.ReposDir, "acme", "app.git")
+	if err := os.MkdirAll(repoPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "--bare", repoPath).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v: %s", err, out)
+	}
+	wtDir := filepath.Join(rm.WorkDir, "KURA-1-review")
+	if err := os.MkdirAll(wtDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sock := shortRunnerSock(t)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	sawIsolate := make(chan bool, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		var req buildproto.WorkerMsg
+		if err := buildproto.ReadFrame(c, &req); err != nil {
+			return
+		}
+		sawIsolate <- req.IsolateCopy
+		for {
+			var m buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(c, &m); err != nil {
+				return
+			}
+			if m.Type == buildproto.MsgRunStart {
+				break
+			}
+		}
+		data := []byte("should-not-land")
+		_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgSyncStart, ID: req.ID})
+		_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgFileStart, ID: req.ID, File: &buildproto.FileEntry{Path: "leak.txt", Mode: "100644", Size: int64(len(data))}})
+		_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgFileData, ID: req.ID, Data: data})
+		_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgFileEnd, ID: req.ID})
+		_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgDone, ID: req.ID, ExitCode: 0})
+	}()
+	cli := &BuildWorkerClient{Socket: sock}
+	res, err := cli.RunBuild(context.Background(), rm, workerRunParams{
+		ID:           "rev-b1",
+		ProjectID:    "proj-1",
+		WorkKey:      "KURA-1-review",
+		RepoName:     "acme/app",
+		Command:      "go test ./...",
+		TimeoutSec:   30,
+		FullSync:     true,
+		IsolateCopy:  true,
+		SkipSyncBack: true,
+	})
+	if err != nil || res.SyncedBack != 0 {
+		t.Fatalf("unexpected RunBuild result: res=%+v err=%v", res, err)
+	}
+	if !<-sawIsolate {
+		t.Fatal("expected IsolateCopy=true sent to build worker")
+	}
+	if _, statErr := os.Stat(filepath.Join(wtDir, "leak.txt")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected SkipSyncBack to keep leak.txt out of runner worktree, statErr=%v", statErr)
+	}
+}
+
+func TestBuildManagerReviewFullSyncKeepsSetupHash(t *testing.T) {
+	base := t.TempDir()
+	rm, err := repo.NewManager(filepath.Join(base, "repos"), filepath.Join(base, "work"), filepath.Join(base, "sync"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoPath := filepath.Join(rm.ReposDir, "acme", "app.git")
+	if err := os.MkdirAll(repoPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "--bare", repoPath).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v: %s", err, out)
+	}
+	wtDir := filepath.Join(rm.WorkDir, "KURA-1-review")
+	if err := os.MkdirAll(wtDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"a.go": "package p\n", "b.go": "package p\nvar B = 1\n"} {
+		if err := os.WriteFile(filepath.Join(wtDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type seenRun struct {
+		fullSync    bool
+		runSetup    bool
+		isolateCopy bool
+		files       []string
+	}
+	var (
+		mu       sync.Mutex
+		runs     []seenRun
+		outcomes = []struct {
+			exitCode int
+			timedOut bool
+			setupRan bool
+			setupOK  bool
+		}{
+			{exitCode: 1, setupRan: true, setupOK: true},
+			{timedOut: true, setupRan: false, setupOK: true},
+			{exitCode: 0, setupRan: true, setupOK: false},
+			{exitCode: 0, setupRan: true, setupOK: true},
+		}
+	)
+	sock := shortRunnerSock(t)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var req buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(c, &req); err != nil {
+				_ = c.Close()
+				continue
+			}
+			var files []string
+			for {
+				var m buildproto.WorkerMsg
+				if err := buildproto.ReadFrame(c, &m); err != nil {
+					_ = c.Close()
+					return
+				}
+				if m.Type == buildproto.MsgFileStart && m.File != nil {
+					files = append(files, m.File.Path)
+				}
+				if m.Type == buildproto.MsgRunStart {
+					break
+				}
+			}
+			mu.Lock()
+			idx := len(runs)
+			runs = append(runs, seenRun{
+				fullSync:    req.FullSync,
+				runSetup:    req.RunSetup,
+				isolateCopy: req.IsolateCopy,
+				files:       files,
+			})
+			mu.Unlock()
+			out := outcomes[idx]
+			_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{
+				Type:     buildproto.MsgDone,
+				ID:       req.ID,
+				ExitCode: out.exitCode,
+				TimedOut: out.timedOut,
+				SetupRan: out.setupRan,
+				SetupOK:  out.setupOK,
+			})
+			_ = c.Close()
+		}
+	}()
+
+	bm := newTestBuildManager(t, 1)
+	bm.r.repo = rm
+	bm.client = &BuildWorkerClient{Socket: sock}
+	bm.ready = true
+
+	reg := &buildJobReg{
+		ctx:     context.Background(),
+		workKey: "KURA-1-review",
+		job: Job{
+			ID:      "jr-sync",
+			Reason:  "review",
+			Issue:   JobIssue{ID: "i-1", Key: "KURA-1"},
+			Project: JobProject{ID: "proj-1", Key: "KURA", Build: true, ReadOnly: true, BuildSetup: "echo setup"},
+			Repo:    &JobRepo{Name: "acme/app"},
+		},
+		builds: map[string]string{},
+		items:  map[string]*buildQueueItem{},
+	}
+	for i := range outcomes {
+		it := &buildQueueItem{
+			id:         fmt.Sprintf("b-rev-%d", i+1),
+			reg:        reg,
+			command:    "go test ./...",
+			timeoutSec: 30,
+			state:      "running",
+			outputPath: filepath.Join(base, fmt.Sprintf("out-%d.log", i+1)),
+			ready:      make(chan struct{}),
+			done:       make(chan struct{}),
+		}
+		res := bm.execOnWorker(it)
+		if !res.OK {
+			t.Fatalf("run %d failed unexpectedly: %+v", i+1, res)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(runs) != len(outcomes) {
+		t.Fatalf("expected %d runs, got %d", len(outcomes), len(runs))
+	}
+	wantSetup := []bool{true, false, false, true}
+	for i, r := range runs {
+		if !r.fullSync || !r.isolateCopy {
+			t.Fatalf("run %d: expected fullSync=true isolateCopy=true, got %+v", i+1, r)
+		}
+		if r.runSetup != wantSetup[i] {
+			t.Fatalf("run %d: expected runSetup=%v, got %v", i+1, wantSetup[i], r.runSetup)
+		}
+		if strings.Join(r.files, ",") != "a.go,b.go" {
+			t.Fatalf("run %d: expected all files [a.go b.go], got %v", i+1, r.files)
+		}
+	}
 }

@@ -26,6 +26,12 @@ func registerUsage(r *router) {
 	route(r, "GET", "/projects/{id}/usage", "Report the tokens of a project", func(ctx context.Context, a service.Actor, in *IDPath) (service.UsageReport, error) {
 		return r.s.ProjectUsage(ctx, a, in.ID)
 	})
+	route(r, "GET", "/projects/{id}/usage/pulls", "Report the tokens per merged pull request", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		service.PullUsageQuery
+	}) (service.PullUsageReport, error) {
+		return r.s.ProjectPullUsage(ctx, a, in.ID, in.PullUsageQuery)
+	})
 	route(r, "GET", "/workspaces/{id}/usage", "Report the tokens of a workspace", func(ctx context.Context, a service.Actor, in *IDPath) (service.UsageReport, error) {
 		return r.s.WorkspaceUsage(ctx, a, in.ID)
 	})

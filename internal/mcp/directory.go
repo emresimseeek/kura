@@ -353,7 +353,7 @@ func (t *toolset) directory() {
 		Project   string `json:"project" jsonschema:"key/name/ID"`
 		Workspace string `json:"workspace,omitempty"`
 	}
-	add(t, "get_project", reads, "Project: for_agents, statuses, transitions, types, fields, members, sprints, releases.",
+	add(t, "get_project", reads, "Project config, statuses, types, fields, members, sprints, releases.",
 		func(ctx context.Context, c *call, in get) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {

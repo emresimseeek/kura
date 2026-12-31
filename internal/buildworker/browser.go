@@ -353,7 +353,7 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 		setupRan = true
 		_, _ = fmt.Fprintf(streamWriter, "==> build_setup\n")
 		setupCtx, setupCancel := context.WithTimeout(appCtx, time.Duration(buildproto.MaxAppTimeoutSec)*time.Second)
-		code, to, ccl, runErr := w.execShell(setupCtx, ar, projDir, buildDir, appTmpDir, env, req.SetupCmd, outWriter)
+		code, to, ccl, runErr := w.execShell(setupCtx, ar, projDir, buildDir, appTmpDir, "", env, req.SetupCmd, outWriter)
 		setupCancel()
 		if runErr != nil && code == 0 {
 			code = 1
@@ -396,7 +396,7 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 		err  error
 	}, 1)
 	go func() {
-		code, to, ccl, err := w.execShell(appCtx, ar, projDir, buildDir, appTmpDir, env, req.Command, outWriter)
+		code, to, ccl, err := w.execShell(appCtx, ar, projDir, buildDir, appTmpDir, "", env, req.Command, outWriter)
 		if !to && !ccl {
 			if hint := tmpNoexecHint(w.isTmpNoexec(), code, cmdTail.String(), appTmpDir); hint != "" {
 				_, _ = io.WriteString(streamWriter, hint)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -159,6 +160,7 @@ func (e *env) fill() {
 		{"agent_mcp_servers", "id, owner_id, name, url, key_sealed, enabled, builtin, created_at, updated_at", []any{store.NewID(), e.owner.UserID, "docs", "https://example.com/mcp", "sealed-mcp-key", true, nil, now, now}},
 		{"runner_program_states", "runner_id, program, signed_out, signed_out_at, signed_out_notified_at, signed_out_hits, signed_out_until, limit_until, limit_hits, limit_detail, updated_at", []any{runner, "codex", false, nil, nil, 0, nil, now + 60_000, 1, "rate limit", now}},
 		{"agent_pulls", "repo_id, pr_number, issue_id, job_id, branch, opened_by_kura, node_id, head_sha, head_seen_at, ready_tried_head, merge_claimed_head, merge_claimed_at, merge_refused_head, merge_refused_reason, merged_by_rule, closed_noticed_at, created_at", []any{repo, 4, first.ID, job, "kura/NOVA-1", true, "PR_node_1", "abc1234", now, "", "", nil, "", "", "", nil, now}},
+		{"agent_pull_merges", "repo_id, pr_number, merge_method, merge_commit_sha, merged_head_sha", []any{repo, 4, "squash", "def5678", "abc1234"}},
 		{"agent_builds", "id, job_id, issue_id, project_id, runner_id, command, state, sort_order, queued_at, started_at, ended_at, exit_code", []any{store.NewID(), job, first.ID, e.p.ID, runner, "go test ./...", "done", 0, now - 2000, now - 1500, now, 0}},
 		{"project_env", "project_id, name, value, updated_by, updated_at", []any{e.p.ID, "APP_ENV", "test", e.owner.UserID, now}},
 		{"project_leak_allows", "id, project_id, pattern, created_by, created_at", []any{store.NewID(), e.p.ID, "testdata/fake_key.txt", e.owner.UserID, now}},
@@ -432,6 +434,12 @@ func TestRestoreWithOtherKey(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		e.fill()
+		admin := e.makeAdmin()
+		oidcSrv := newSignInServer(t, e.clock)
+		e.HTTP = &http.Client{Transport: oidcSrv}
+		must(e.SaveAuthProvider(ctx, admin, "google", AuthProviderInput{ClientID: "g-id", ClientSecret: "g-secret"}))(t)
+		must(e.SaveAuthProvider(ctx, admin, "github", AuthProviderInput{ClientID: "gh-id", ClientSecret: "gh-secret"}))(t)
+		must(e.SaveAuthProvider(ctx, admin, "oidc", AuthProviderInput{Issuer: testIssuer, ClientID: "o-id", ClientSecret: "o-secret", Name: "Team ID"}))(t)
 		e.sql(`UPDATE two_factor SET confirmed_at = 1`)
 		target := filepath.Join(t.TempDir(), "kura.tar.gz")
 		must(e.Backup(ctx, target))(t)
@@ -439,6 +447,7 @@ func TestRestoreWithOtherKey(t *testing.T) {
 		cfg.DataDir, cfg.SecretKey = t.TempDir(), bytes.Repeat([]byte{8}, 32)
 		db := storetest.Empty(t, e.DB.Dialect)
 		s := must(New(db, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test"))(t)
+		s.HTTP = &http.Client{Transport: oidcSrv}
 		if err := s.Restore(ctx, target, false); err != ErrOtherKey {
 			t.Fatalf("got %v", err)
 		}
@@ -451,6 +460,32 @@ func TestRestoreWithOtherKey(t *testing.T) {
 		o := &env{Service: s, t: t}
 		if n := o.count(`SELECT COUNT(*) FROM webhooks WHERE enabled`) + o.count(`SELECT COUNT(*) FROM two_factor`) + o.count(`SELECT COUNT(*) FROM import_connections WHERE token IS NOT NULL`); n != 0 {
 			t.Errorf("%d webhooks, second factors and import tokens are still present", n)
+		}
+		if n := o.count(`SELECT COUNT(*) FROM settings WHERE key IN ('auth_google_secret', 'auth_github_secret', 'auth_oidc_secret')`); n != 0 {
+			t.Errorf("%d provider secrets are still present", n)
+		}
+		providers := must(s.AuthProviders(ctx, admin))(t)
+		wantIDs := []string{"g-id", "gh-id", "o-id"}
+		for i, p := range providers {
+			if p.Source != "db" || p.Configured || p.Enabled || p.HasSecret || p.ClientID != wantIDs[i] {
+				t.Errorf("restored provider %s = %+v", p.Provider, p)
+			}
+		}
+		if providers[2].Issuer != testIssuer || providers[2].Name != "Team ID" {
+			t.Errorf("restored oidc metadata = %+v", providers[2])
+		}
+		for _, tc := range []struct {
+			name string
+			in   AuthProviderInput
+		}{
+			{"google", AuthProviderInput{ClientID: "g-id", ClientSecret: "g-secret-new"}},
+			{"github", AuthProviderInput{ClientID: "gh-id", ClientSecret: "gh-secret-new"}},
+			{"oidc", AuthProviderInput{Issuer: testIssuer, ClientID: "o-id", ClientSecret: "o-secret-new", Name: "Team ID"}},
+		} {
+			saved := must(s.SaveAuthProvider(ctx, admin, tc.name, tc.in))(t)
+			if !saved.Configured || !saved.Enabled || !saved.HasSecret {
+				t.Errorf("re-entered %s = %+v", tc.name, saved)
+			}
 		}
 		must(o.login("tina@example.com", password, ""))(t)
 	})

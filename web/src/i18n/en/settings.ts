@@ -638,6 +638,52 @@ export const settings = {
   "instance.oidcJoin": "New people may join through {name}",
   "instance.oidcJoinUnnamed": "New people may join through single sign-on",
   "instance.oidcJoinHint": "Off: an invitation or a linked account is needed.",
+  "instance.providers": "Sign-in providers",
+  "instance.providersHint":
+    "Changes take effect immediately without a restart. Environment variables take precedence over settings saved here.",
+  "instance.providerStatusOn": "On",
+  "instance.providerStatusOff": "Off",
+  "instance.providerStatusUnset": "Not set up",
+  "instance.providerEnvBadge": "Environment",
+  "instance.providerEnvHint":
+    "Configured by environment variables on the server. Change or remove those variables to edit this here.",
+  "instance.providerSetUp": "Set up",
+  "instance.providerEdit": "Edit",
+  "instance.providerView": "View",
+  "instance.providerHide": "Hide",
+  "instance.providerRedirect": "Redirect address",
+  "instance.providerIssuer": "Issuer",
+  "instance.providerIssuerHint":
+    "Exact public https:// address as the server calls itself. For a private server or localhost, set KURA_OIDC_ISSUER on the server.",
+  "instance.providerIssuerRequired": "Enter the issuer address.",
+  "instance.providerIssuerChangeWarning":
+    "Changing the issuer means people linked to the previous server must link their account again. Their old link stays only until they link to the new server. Enter the client secret again.",
+  "instance.providerClientId": "Client ID",
+  "instance.providerClientIdRequired": "Enter the client ID.",
+  "instance.providerClientSecret": "Client secret",
+  "instance.providerSecretHint": "Stored encrypted and never shown again.",
+  "instance.providerSecretKeep":
+    "A secret is saved. Leave empty to keep it unless you change the client ID.",
+  "instance.providerSecretKeepOidc":
+    "A secret is saved. Leave empty to keep it unless you change the issuer or client ID.",
+  "instance.providerSecretRequired": "Enter the client secret.",
+  "instance.providerSecretReenter": "Enter the client secret again when changing the client ID.",
+  "instance.providerSecretReenterOidc":
+    "Enter the client secret again when changing the issuer or client ID.",
+  "instance.providerSecretSet": "Set",
+  "instance.providerSecretUnset": "Not set",
+  "instance.providerOidcName": "Button name",
+  "instance.providerOidcNameHint":
+    "Optional, up to 40 characters. Shown as Single sign-on when empty.",
+  "instance.providerTrustEmail": "Trust email addresses from this server",
+  "instance.providerTrustEmailHint":
+    "Counts every email address from this server as verified. Turn on only where people cannot enter another person's address.",
+  "instance.providerSave": "Save",
+  "instance.providerRemove": "Remove",
+  "instance.providerRemoveTitle": "Remove {name}?",
+  "instance.providerRemoveBody":
+    "Removes these saved credentials and turns this provider off. Existing account links stay and work again if you set up the same provider later.",
+  "instance.providerRemoveConfirm": "Remove provider",
   "instance.versionCheck": "Look for new versions once a day",
   "instance.versionCheckHint":
     "Asks GitHub for the list of releases. Sends nothing about this server.",
@@ -792,6 +838,8 @@ export const settings = {
   "audit.action.project.visibility": "Visibility changed",
   "audit.action.provider.linked": "Sign-in linked",
   "audit.action.provider.unlinked": "Sign-in unlinked",
+  "audit.action.settings.provider_removed": "Sign-in provider removed",
+  "audit.action.settings.provider_updated": "Sign-in provider changed",
   "audit.action.settings.updated": "Settings changed",
   "audit.action.two_factor.disabled": "Two-factor turned off",
   "audit.action.two_factor.enabled": "Two-factor turned on",
