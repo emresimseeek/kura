@@ -520,7 +520,7 @@ func loadResolvedIssue(ctx context.Context, q *store.Q, issueID string) (Issue, 
 }
 
 func (s *Service) claimResolvedJobUndeliveredAgentMessages(ctx context.Context, q *store.Q, jobID string, is Issue) error {
-	if err := s.tellUnreadComments(ctx, q, is, []string{jobID}); err != nil {
+	if err := s.tellUnreadComments(ctx, q, is, jobID); err != nil {
 		return err
 	}
 	notices, err := s.claimUndeliveredAgentMessagesAs(ctx, q, is, []string{jobID}, false, reasonIssueResolved)
@@ -638,20 +638,14 @@ func (s *Service) stopResolvedIssueJobs(ctx context.Context, q *store.Q, a Actor
 		return err
 	}
 	s.deliverUndeliveredAgentMessagesAfterCommit(ctx, q, append(notices, unsent...))
-	commented, err := endedJobsWithUnreadInputs(ctx, q, issueID, true, true, commentInputKinds)
-	if err != nil {
-		return err
-	}
-	for _, ej := range commented {
-		claimIDs = append(claimIDs, ej.ID)
-	}
-	return s.tellUnreadCommentsOf(ctx, q, is, a.UserID, claimIDs)
+	return s.tellUnreadCommentsOf(ctx, q, is, a.UserID, "")
 }
 
-// claimUnreportedResolvedMessages claims unread agent_message inputs left on ended jobs
-// of resolved issues (or jobs canceled because their issue was resolved) whose runner
-// never reported within resolvedReportGrace, or no longer exists. It looks from the unread
-// inputs, which are few, not from all ended jobs.
+// claimUnreportedResolvedMessages claims unread agent_message inputs and unread comments left
+// on ended jobs of resolved issues (or jobs canceled because their issue was resolved) whose
+// runner never reported within resolvedReportGrace, or no longer exists. It looks from the
+// unread inputs and the jobs made for a comment that nobody looked at, which are few, not from
+// all ended jobs.
 func (s *Service) claimUnreportedResolvedMessages(ctx context.Context, now time.Time) error {
 	var cands []struct {
 		ID        string  `db:"id"`
@@ -663,11 +657,14 @@ func (s *Service) claimUnreportedResolvedMessages(ctx context.Context, now time.
 	// now, so the day counts from whichever came later. What lay on resolved issues before
 	// an upgrade was marked handled by the migration.
 	oldest := s.clock().Add(-unreportedMessageMaxAge).UnixMilli()
-	// Each half of the UNION has its partial index. CROSS JOIN makes SQLite start there;
-	// PostgreSQL chooses by cost.
+	// Each part of the UNION has its partial index, whose condition it repeats word for word.
+	// CROSS JOIN makes SQLite start there; PostgreSQL chooses by cost.
 	if err := s.DB.Q().Select(ctx, &cands, `SELECT j.id, j.issue_id, j.project_id, j.runner_id
 		FROM (SELECT job_id FROM agent_job_inputs WHERE delivered_at IS NULL AND kind = 'agent_message' AND sent_at IS NOT NULL
-			UNION SELECT job_id FROM agent_job_inputs WHERE delivered_at IS NULL AND kind = 'agent_message' AND sent_at IS NULL) u
+			UNION SELECT job_id FROM agent_job_inputs WHERE delivered_at IS NULL AND kind = 'agent_message' AND sent_at IS NULL
+			UNION SELECT job_id FROM agent_job_inputs WHERE delivered_at IS NULL AND kind IN ('comment', 'mentioned')
+			UNION SELECT id FROM agent_jobs WHERE comment_settled_at IS NULL AND first_started_at IS NULL AND started_by IS NOT NULL
+				AND reason IN ('comment', 'mentioned')) u
 		CROSS JOIN agent_jobs j
 		CROSS JOIN issues iss
 		LEFT JOIN runners r ON r.id = j.runner_id
