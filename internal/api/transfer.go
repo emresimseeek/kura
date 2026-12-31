@@ -264,4 +264,23 @@ func registerTransfer(r *router) {
 	}) (service.PublicIssueDetail, error) {
 		return r.s.PublicIssue(ctx, in.ID, in.Issue)
 	})
+	route(r, "GET", "/public/projects/{id}/releases", "List public release notes", func(ctx context.Context, _ service.Actor, in *IDPath) (service.PublicReleaseList, error) {
+		return r.s.PublicReleases(ctx, exchangeOf(ctx).ip, in.ID)
+	})
+	route(r, "GET", "/public/projects/{id}/releases/{release}", "Get public release notes", func(ctx context.Context, _ service.Actor, in *struct {
+		IDPath
+		Release string `path:"release"`
+	}) (service.PublicReleaseDetail, error) {
+		return r.s.PublicRelease(ctx, exchangeOf(ctx).ip, in.ID, in.Release)
+	})
+	raw(r, "GET", "/public/projects/{id}/releases/{release}/markdown", "Get public release notes as Markdown", func(w http.ResponseWriter, req *http.Request, _ service.Actor) error {
+		d, err := r.s.PublicReleaseMarkdown(req.Context(), exchangeOf(req.Context()).ip, req.PathValue("id"), req.PathValue("release"))
+		if err != nil {
+			return err
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		r.send(w, req, d, "inline")
+		return nil
+	})
 }

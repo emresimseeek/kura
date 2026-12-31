@@ -488,7 +488,7 @@ about itself, so it proves nothing and gives no right.
 | POST `/projects/{id}/fields`, PATCH, DELETE `/fields/{id}` | `{name, type, options, hidden_options, default_value, required, after_id}` | CustomField |
 
 ```ts
-Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
+Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto, public_release_notes: boolean,
   agent_quiet_minutes, agent_take_back, agents_run: boolean, agents_rights: "local"|"pull_request"|"full", agents_build: boolean, agents_browser: boolean, agents_coauthor: boolean, build_minutes: int, build_setup: string, build_net_list: boolean, agents_internet: "off"|"docs"|"read"|"open", agents_found: "backlog"|"todo", agents_new_issues: int, agents_merge: "person"|"auto"|"top_agent", agents_follow: "never"|"needed"|"always", agents_stack: boolean, agents_ci_attempts: number, agents_month_tokens: int, agents_at_once: int, agents_answer: "people"|"above", agents_plans: "people"|"above", agents_side: boolean, agents_lead_watch: boolean, agents_release: "person"|"top_agent", agents_release_minutes: int, agents_reviewer_id: id|null, agents_review_rounds: int, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   finished_recently: number, next_due_date, statuses: Status[], types: IssueType[]}
 ProjectDetail = Project & {agent_text, agents_month_tokens_used: int, agents_merge_note?: string, build_no_worker: boolean, build_net_hosts: string[], transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
@@ -513,6 +513,7 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   repository stay behind, and rules that count from a day count from now. The caller is the lead. A copy of a private
   project is private, and one of a public project is not public. What the request says itself wins. Nothing connects
   the two after that. Not with an API key (403 `session_required`).
+- `public_release_notes` (default `false`, also after an update) lets visitors read released versions' notes without sign-in at `/public/projects/{id}/releases`. Only a signed-in person who manages the project may change it (agents and API keys are refused). It is not copied by `copy_from` and not carried by project export or import.
 - `agents_stack` (default `false`; managers with a browser session only) allows a blocked issue to start on top of a single open blocker whose pull request has green checks (at most 3 steps). Lower PR moves trigger `follow`, merges (including squash/rebase) trigger `retarget` using `--merge-base` and switch the GitHub PR base to the default branch, closes stop the upper job, and no stacked PR can merge before the one below it.
 - `agents_follow` controls when open agent pull requests merge the moved default branch (existing projects `never`, new projects `needed`, or `always`; managers with a browser session only). `needed` merges when PR checks are red (excluding checks also red on the default branch head) or right before an auto or top-agent merge. `POST /runner/git-actions/{id}/git` mints a scoped single-repo token and `POST /runner/git-actions/{id}/result` reports `merged`, `up_to_date`, `conflict`, `remote_moved`, `missing`, `deferred`, or `failed`. Read-only jobs (`review`, `merge`, or divides-only lead jobs) do not take over `follow` actions or `default_moved`/`conflict` inputs; when an action is answered `deferred`, the server re-queues it (once active jobs on the issue end without advancing the head, or after the debounce window when none is active), up to 3 deferred retries per runner and commit pair. `IssueDetail.default_red_checks` names failing checks currently also red on the default branch head.
 - `POST /runner/jobs/{id}/paths` accepts `{attempt, paths, commits_count?, files_changed?, lines_added?, lines_removed?}` (at most 500 git-derived non-generated paths relative to the merge base, renames as both names). `IssueDetail.path_overlaps` lists overlapping open jobs or pull requests in the same project.
@@ -1837,15 +1838,21 @@ the client tries again after its longest delay.
 | GET `/public/projects/{id}` | PublicProject, no session |
 | GET `/public/projects/{id}/issues?limit=&offset=` | `{items: PublicIssue[], total}`, no session |
 | GET `/public/projects/{id}/issues/{issue}` | PublicIssue & `{description}`, no session |
+| GET `/public/projects/{id}/releases` | `{project: PublicReleaseProject, items: PublicRelease[]}`, no session |
+| GET `/public/projects/{id}/releases/{release}` | PublicRelease & `{project: PublicReleaseProject}`, no session |
+| GET `/public/projects/{id}/releases/{release}/markdown` | `text/markdown; charset=utf-8`, no session |
 
 ```ts
 PublicProject = {id, key, name, description, icon, statuses: Status[], types: IssueType[], labels: Label[]}
 PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: "none"|"low"|"medium"|"high"|"urgent", start_date, due_date,
   label_ids: string[], child_count, child_done_count, created_at, updated_at, resolved_at}
+PublicReleaseProject = {id, key, name, icon}
+PublicRelease = {id, name, release_date, released_at, notes, markdown_url: string}
 WikiImport = {pages: {path: string, parent: string|null, title, icon, state: "draft"|"published", archived: boolean, page_id: id|null}[], files: int, page_id: id|null,
   missing: {path: string, target: string}[], missing_count: int, left_out: {path: string, reason: "unused"|"hidden"|"too_large"|"not_text"|"name"|"encoding"|"deep"|"twice"|"link"|"encrypted"|"broken"}[], left_out_count: int, wiki_links: int, settings: int, confirmed: int}
 ```
 
+- Public release notes require `public_release_notes: true` on a non-archived project (independent of `visibility`). When switched off, archived, or missing, all three routes answer the same 404 `not_found` without the project name. Only `released` versions appear (newest first); `planned` and `archived` versions answer 404. The list of issues in a release is never returned. The JSON `notes` and the Markdown endpoint pass through the same visitor filter: HTML comments are removed, and links, images, mentions, reference definitions and usages, HTML tags, short links, bare Kura URLs/paths, and bare keys of non-public issues, pages or files become a sign-in placeholder without title, status, or file name (user mentions `[@Name](/u/id)` keep `@Name` without the link or ID). Responses carry `Cache-Control: no-store` and `X-Robots-Tag: noindex` (as does the link card for `/public/{id}/releases` and `/public/{id}/releases/{release}`), and public release-note routes are limited to 120 requests per minute per client address (IPv6 `/64`).
 - Public answers never contain people, comments, history, time, custom fields, links, files,
   agents or wiki pages, nor archived and trashed issues. Comments in HTML are left out of descriptions,
   because nobody sees them while reading. `labels` has only labels used in the

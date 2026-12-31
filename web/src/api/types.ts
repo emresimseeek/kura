@@ -593,6 +593,8 @@ export interface Project {
   agent_approval: boolean;
   /** Finished issues that are in no release join the next planned one. */
   release_auto: boolean;
+  /** Whether released versions' notes can be read without sign-in. Off by default. */
+  public_release_notes?: boolean;
   /** How long an agent may work without a sign of life. 0 is off. */
   agent_quiet_minutes: number;
   /** Takes an issue back by itself after twice that time. */
