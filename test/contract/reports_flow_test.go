@@ -55,7 +55,7 @@ func TestReports(t *testing.T) {
 	sender := w.callers[outsider]
 	senderWS := str(sender.object(t, "POST", "/workspaces", obj{"name": "Sender Home"}, "Workspace"), "id")
 	senderProj := sender.object(t, "POST", "/workspaces/"+senderWS+"/projects",
-		obj{"name": "Sender Proj", "key": letters(5), "description": "", "icon": "rocket"}, "ProjectDetail")
+		obj{"name": "Sender Proj", "key": newKey(), "description": "", "icon": "rocket"}, "ProjectDetail")
 	senderKey := sender.key(t, "sender-key", obj{"scopes": allScopes})
 	otherEmail := w.newEmail()
 	otherInvite := sender.object(t, "POST", "/workspaces/"+senderWS+"/invitations", obj{"email": otherEmail, "role": "member"}, "Invitation & {url}")
