@@ -29,7 +29,7 @@ const (
 	overdueWindow = 48 * time.Hour
 )
 
-func ago(d time.Duration) int64 { return time.Now().Add(-d).UnixMilli() }
+func ago(d time.Duration) int64 { return store.Now() - d.Milliseconds() }
 
 // DeliverDue sends the mails and webhooks that are due. Both can wait for slow
 // servers, so neither holds the other back.

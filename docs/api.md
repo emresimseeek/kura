@@ -1978,9 +1978,10 @@ Delivery = {id, webhook_id, event_id, kind, state, attempts, status_code, last_e
 
 `check` is what reading the last nightly backup back found. `issues` and `pages` count the rows of the
 database, with the trash. `skipped` names what was not checked: `load`, when a dump of PostgreSQL was
-read but not loaded into a database (for lack of disk space or time, or in a check saved before dumps
-were loaded; such a check is `unchecked`, never silently `good`), and `rows`, when an archive does not
-say how many rows it has to have. `problem` is what administrators are told about; a backup is `late`
+read but not loaded into a database (for lack of disk space or time, which is `unchecked` at once, or
+in a `good` check saved by an older version before dumps were loaded, which becomes `unchecked` after
+36 hours from server start or from `checked_at`, whichever is first), and `rows`, when an archive does
+not say how many rows it has to have. `problem` is what administrators are told about; a backup is `late`
 after 36 hours.
 
 `last_action` in `AutoUpdateStatus` reflects the running version and the latest report: a candidate

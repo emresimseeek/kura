@@ -3,7 +3,6 @@ package service
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"fmt"
 	"net/http"
@@ -924,7 +923,7 @@ func fenceUntrustedIssueTitle(cleanTitle string) string {
 
 func newUntrustedTag(name string) string {
 	var nonceBytes [4]byte
-	_, _ = rand.Read(nonceBytes[:])
+	_, _ = randRead(nonceBytes[:])
 	return "untrusted_" + name + "_" + hex.EncodeToString(nonceBytes[:])
 }
 
