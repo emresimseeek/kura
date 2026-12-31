@@ -605,8 +605,11 @@ func syncImportConnectionToken(ctx context.Context, q *store.Q, connID string, n
 		return q.Exec(ctx, `UPDATE import_connections SET token_expires_at = NULL, updated_at = ?
 			WHERE id = ? AND token_expires_at IS NOT NULL`, now, connID)
 	case counts.RealDoneCurrent > 0 && counts.NotDone == 0:
-		return q.Exec(ctx, `UPDATE import_connections SET token = NULL, token_expires_at = NULL, updated_at = ?
-			WHERE id = ? AND (token IS NOT NULL OR token_expires_at IS NOT NULL)`, now, connID)
+		if err := q.Exec(ctx, `UPDATE import_connections SET token = NULL, token_expires_at = NULL, updated_at = ?
+			WHERE id = ? AND (token IS NOT NULL OR token_expires_at IS NOT NULL)`, now, connID); err != nil {
+			return err
+		}
+		return clearConnectionDryRunEmails(ctx, q, connID)
 	default:
 		return q.Exec(ctx, `UPDATE import_connections SET token_expires_at = COALESCE(token_expires_at, ?), updated_at = ?
 			WHERE id = ? AND token IS NOT NULL AND token_expires_at IS NULL`,
@@ -626,12 +629,22 @@ func (s *Service) expireImportConnectionToken(ctx context.Context, connID string
 		if active > 0 {
 			return nil
 		}
-		return q.Exec(ctx, `UPDATE import_connections SET token = NULL, token_expires_at = NULL, updated_at = ?
+		n, err := q.ExecN(ctx, `UPDATE import_connections SET token = NULL, token_expires_at = NULL, updated_at = ?
 			WHERE id = ? AND token IS NOT NULL AND token_expires_at IS NOT NULL AND token_expires_at <= ?`, now, connID, now)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return clearConnectionDryRunEmails(ctx, q, connID)
+		}
+		return nil
 	})
 }
 
 func (s *Service) checkImportConnectionAccess(ctx context.Context, q *store.Q, a Actor, id string) (importConnectionRow, string, error) {
+	if a.UserID == "" {
+		return importConnectionRow{}, "", errSignIn
+	}
 	conn, err := loadImportConnection(ctx, q, id)
 	if err != nil {
 		return importConnectionRow{}, "", err
@@ -647,6 +660,9 @@ func (s *Service) checkImportConnectionAccess(ctx context.Context, q *store.Q, a
 }
 
 func (s *Service) checkImportAccess(ctx context.Context, q *store.Q, a Actor, id string) (importRow, string, error) {
+	if a.UserID == "" {
+		return importRow{}, "", errSignIn
+	}
 	row, err := loadImportRow(ctx, q, id)
 	if err != nil {
 		return importRow{}, "", err
@@ -808,6 +824,9 @@ func (s *Service) DeleteImportConnection(ctx context.Context, a Actor, id string
 		if err := q.Exec(ctx, `UPDATE imports
 			SET state = 'stopped', stop_reason = ?, wait_until = NULL, locked_until = NULL, turn_id = NULL, updated_at = ?
 			WHERE connection_id = ? AND state IN ('running', 'waiting')`, ImportStopConnectionDeleted, now, id); err != nil {
+			return err
+		}
+		if err := clearConnectionDryRunEmails(ctx, q, id); err != nil {
 			return err
 		}
 		if err := q.Exec(ctx, `DELETE FROM import_connections WHERE id = ?`, id); err != nil {
@@ -1264,10 +1283,15 @@ func (t *ImportTurn) Tx(ctx context.Context, fn func(q *store.Q, state *ImportTu
 			q:          q,
 			projectID:  row.ProjectID,
 			sourceName: row.SourceName,
+			targetKey:  row.TargetKey,
+			mappingRaw: row.MappingRaw,
 			placeRaw:   row.PlaceRaw,
 			counts:     counts,
 			noteCounts: noteCounts,
 			progressAt: row.ProgressAt,
+		}
+		if st.mappingRaw == "" {
+			st.mappingRaw = "{}"
 		}
 		if st.placeRaw == "" {
 			st.placeRaw = "{}"
@@ -1285,9 +1309,9 @@ func (t *ImportTurn) Tx(ctx context.Context, fn func(q *store.Q, state *ImportTu
 		countsJSON := toJSON(st.counts)
 		noteCountsJSON := toJSON(st.noteCounts)
 		if err := q.Exec(ctx, `UPDATE imports
-			SET project_id = ?, source_name = ?, place = ?, counts = ?, note_counts = ?, progress_at = ?, updated_at = ?
+			SET project_id = ?, source_name = ?, target_key = ?, mapping = ?, place = ?, counts = ?, note_counts = ?, progress_at = ?, updated_at = ?
 			WHERE id = ? AND state = 'running' AND turn_id = ?`,
-			st.projectID, st.sourceName, st.placeRaw, countsJSON, noteCountsJSON, st.progressAt, now, t.Import.ID, t.turnID); err != nil {
+			st.projectID, st.sourceName, st.targetKey, st.mappingRaw, st.placeRaw, countsJSON, noteCountsJSON, st.progressAt, now, t.Import.ID, t.turnID); err != nil {
 			return err
 		}
 		committed = st
@@ -1297,6 +1321,8 @@ func (t *ImportTurn) Tx(ctx context.Context, fn func(q *store.Q, state *ImportTu
 			}
 			t.Import.ProjectID = committed.projectID
 			t.Import.SourceName = committed.sourceName
+			t.Import.TargetKey = committed.targetKey
+			t.Import.Mapping = json.RawMessage(committed.mappingRaw)
 			t.Import.Place = json.RawMessage(committed.placeRaw)
 			t.Import.Counts = maps.Clone(committed.counts)
 			t.Import.NoteCounts = maps.Clone(committed.noteCounts)
@@ -1313,6 +1339,8 @@ type ImportTurnState struct {
 	q            *store.Q
 	projectID    *string
 	sourceName   string
+	targetKey    string
+	mappingRaw   string
 	placeRaw     string
 	counts       map[string]ImportCount
 	noteCounts   map[string]int64
@@ -1323,6 +1351,8 @@ type ImportTurnState struct {
 
 func (s *ImportTurnState) ProjectID() string              { return deref(s.projectID) }
 func (s *ImportTurnState) SourceName() string             { return s.sourceName }
+func (s *ImportTurnState) TargetKey() string              { return s.targetKey }
+func (s *ImportTurnState) Mapping() json.RawMessage       { return json.RawMessage(s.mappingRaw) }
 func (s *ImportTurnState) Place() json.RawMessage         { return json.RawMessage(s.placeRaw) }
 func (s *ImportTurnState) Counts() map[string]ImportCount { return maps.Clone(s.counts) }
 func (s *ImportTurnState) NoteCounts() map[string]int64   { return maps.Clone(s.noteCounts) }
@@ -1336,6 +1366,21 @@ func (s *ImportTurnState) SetProjectID(id string) {
 func (s *ImportTurnState) SetSourceName(name string) {
 	s.sourceName = redactImportToken(name, s.turn.Token)
 	s.dirty = true
+}
+
+func (s *ImportTurnState) SetTargetKey(key string) {
+	s.targetKey = redactImportToken(key, s.turn.Token)
+	s.dirty = true
+}
+
+func (s *ImportTurnState) SetMapping(v any) error {
+	raw, err := redactImportJSON(v, s.turn.Token)
+	if err != nil {
+		return err
+	}
+	s.mappingRaw = raw
+	s.dirty = true
+	return nil
 }
 
 func (s *ImportTurnState) SetPlace(v any) error {
@@ -1469,6 +1514,16 @@ func (s *ImportTurnState) AddNote(ctx context.Context, reason, externalID, detai
 		return false, err
 	}
 	return true, nil
+}
+
+// ResetNotes clears all stored report notes and note counts for this import run.
+func (s *ImportTurnState) ResetNotes(ctx context.Context) error {
+	if err := s.q.Exec(ctx, `DELETE FROM import_notes WHERE import_id = ?`, s.turn.Import.ID); err != nil {
+		return err
+	}
+	s.noteCounts = map[string]int64{}
+	s.dirty = true
+	return nil
 }
 
 // RunImports sweeps stalled imports and expired tokens, then gives each eligible import at most one turn.

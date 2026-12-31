@@ -963,6 +963,44 @@ export const details: Record<string, string> = {
   "Unknown import mode": "Tanınmayan içe aktarma modu",
   "Mapping is too large": "Eşleştirme çok büyük",
   "Mapping must be a JSON object": "Eşleştirme bir JSON nesnesi olmalı",
+  "Address is not allowed; list exact host:port values in KURA_IMPORT_PRIVATE_HOSTS to allow a private Jira host (cloud metadata addresses stay refused)":
+    "Bu adrese izin verilmiyor; özel bir Jira sunucusuna izin vermek için KURA_IMPORT_PRIVATE_HOSTS ayarına tam host:port değerlerini yaz (bulut metadata adresleri her zaman engellenir)",
+  "Jira Cloud requires an email address and API token":
+    "Jira Cloud için e-posta adresi ve API token gerekli",
+  "Self-hosted Jira uses a personal access token, not an email and password":
+    "Kendi barındırılan Jira e-posta ve parola değil, kişisel erişim tokenı kullanır",
+  "Jira refused the credentials. Check the email address and token, then try again":
+    "Jira kimlik bilgilerini reddetti. E-posta adresini ve tokenı kontrol edip yeniden dene",
+  "Jira returned a redirect, which is not followed. Enter the final Jira address":
+    "Jira bir yönlendirme döndürdü; yönlendirmeler izlenmez. Nihai Jira adresini gir",
+  "The key must be 2 to 10 letters and digits and start with a letter. Choose a different target_key, such as {x}":
+    "Anahtar harfle başlayan 2 ile 10 harf ve rakamdan oluşmalı. {x} gibi başka bir target_key seç",
+  "Unknown Jira issue type {x}. Use one of the type IDs returned by the dry run":
+    "Bilinmeyen Jira issue türü {x}. Ön kontrolde dönen tür ID'lerinden birini kullan",
+  "Unknown issue type level {x}. Valid: epic, standard, subtask":
+    "Bilinmeyen issue türü seviyesi {x}. Geçerli değerler: epic, standard, subtask",
+  'A project needs at least one standard issue type. Set at least one type in types to "standard"':
+    'Bir projede en az bir standart issue türü gerekir. types içinde en az bir türü "standard" yap',
+  "Unknown Jira status {x}. Use one of the status IDs returned by the dry run":
+    "Bilinmeyen Jira durumu {x}. Ön kontrolde dönen durum ID'lerinden birini kullan",
+  "Unknown status category {x}. Valid: backlog, todo, in_progress, done":
+    "Bilinmeyen durum kategorisi {x}. Geçerli değerler: backlog, todo, in_progress, done",
+  "Unknown Jira priority {x}. Use one of the priority names returned by the dry run":
+    "Bilinmeyen Jira önceliği {x}. Ön kontrolde dönen öncelik adlarından birini kullan",
+  "Unknown priority {x}. Valid: none, low, medium, high, urgent":
+    "Bilinmeyen öncelik {x}. Geçerli değerler: none, low, medium, high, urgent",
+  "Field {a} cannot be used for story points. Choose a numeric field ID ({b}) or leave points_field empty":
+    "{a} alanı hikâye puanı için kullanılamaz. Sayısal bir alan ID'si seç ({b}) ya da points_field alanını boş bırak",
+  "Field {a} cannot be used for the start date. Choose a date field ID ({b}) or leave start_date_field empty":
+    "{a} alanı başlangıç tarihi için kullanılamaz. Bir tarih alan ID'si seç ({b}) ya da start_date_field alanını boş bırak",
+  "Unknown Jira user {x}. Use one of the jira_key values returned by the dry run":
+    "Bilinmeyen Jira kullanıcısı {x}. Ön kontrolde dönen jira_key değerlerinden birini kullan",
+  "Choose a Kura account before setting add_to_project, or leave add_to_project false":
+    "add_to_project değerini açmadan önce bir Kura hesabı seç ya da false bırak",
+  "Account {x} is not an active member of this workspace. Invite or activate it first, or leave user_id empty to keep the name as text":
+    "{x} hesabı bu çalışma alanının etkin bir üyesi değil. Önce davet et veya etkinleştir ya da adı metin olarak tutmak için user_id alanını boş bırak",
+  "A workspace viewer cannot be added as a project member for assignments. Change their workspace role to member first, or leave add_to_project false":
+    "Çalışma alanı görüntüleyicisi atamalar için proje üyesi olarak eklenemez. Önce rolünü member yap ya da add_to_project değerini false bırak",
 };
 
 /** Built-in field names used in standard_unmet messages (internal/service/standards.go). */
