@@ -3,13 +3,28 @@ package main
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
 const defaultMaxShrinkRuns = 200
 
+// What a reason names that differs between two runs of the same fault.
+var (
+	reasonSince  = regexp.MustCompile(`since [0-9]+: `)
+	reasonIDs    = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{40}`)
+	reasonNumber = regexp.MustCompile(`[0-9]+`)
+)
+
+// reasonShape is a reason without its times, ids and counts.
+func reasonShape(reason string) string {
+	s := reasonIDs.ReplaceAllString(reasonSince.ReplaceAllString(reason, ""), "ID")
+	return strings.ReplaceAll(reasonNumber.ReplaceAllString(s, "N"), "messages waiting", "message waiting")
+}
+
 // Shrink reduces a failing scenario to a minimal sequence of events that still
-// reproduces the same violation rule (or any rule when targetRule is empty).
+// reproduces the same violation: the rule (targetRule, or that of origRes when empty)
+// and, when the rule is that of origRes, the reason apart from times, ids and counts.
 func Shrink(ctx context.Context, orig Scenario, origRes RunResult, targetRule string, runFn func(context.Context, Scenario) (RunResult, error)) (RunResult, int, error) {
 	if origRes.Violation == nil {
 		return origRes, 0, nil
@@ -17,6 +32,10 @@ func Shrink(ctx context.Context, orig Scenario, origRes RunResult, targetRule st
 	wantRule := targetRule
 	if wantRule == "" {
 		wantRule = origRes.Violation.Rule
+	}
+	wantReason := ""
+	if wantRule == origRes.Violation.Rule {
+		wantReason = reasonShape(origRes.Violation.Reason)
 	}
 
 	bestRes := origRes
@@ -44,7 +63,8 @@ func Shrink(ctx context.Context, orig Scenario, origRes RunResult, targetRule st
 		if err != nil {
 			return false, err
 		}
-		if res.Violation != nil && res.Violation.Rule == wantRule {
+		if res.Violation != nil && res.Violation.Rule == wantRule &&
+			(wantReason == "" || reasonShape(res.Violation.Reason) == wantReason) {
 			keep := res.Violation.Step + 1
 			if keep > 0 && keep < len(cand) {
 				cand = slicesCopy(cand[:keep])

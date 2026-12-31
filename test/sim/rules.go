@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/service"
@@ -258,8 +259,11 @@ func (w *world) syncPRsFromDB(ctx context.Context) error {
 	var rows []struct {
 		PRNumber int64  `db:"pr_number"`
 		IssueID  string `db:"issue_id"`
+		AuthorID string `db:"author_id"`
 	}
-	if err := w.db.Q().Select(ctx, &rows, `SELECT pr_number, issue_id FROM agent_pulls WHERE repo_id = ? AND opened_by_kura = TRUE ORDER BY pr_number`, w.repoID); err != nil {
+	if err := w.db.Q().Select(ctx, &rows, `SELECT p.pr_number, p.issue_id, COALESCE(j.agent_id, '') AS author_id
+		FROM agent_pulls p LEFT JOIN agent_jobs j ON j.id = p.job_id
+		WHERE p.repo_id = ? AND p.opened_by_kura = TRUE ORDER BY p.pr_number`, w.repoID); err != nil {
 		return err
 	}
 	changed := false
@@ -281,6 +285,7 @@ func (w *world) syncPRsFromDB(ctx context.Context) error {
 			issueKey:     w.issueKey(r.IssueID),
 			branch:       pull.Branch,
 			headSHA:      pull.Head,
+			authorID:     r.AuthorID,
 			cleanMergeOf: map[string]string{},
 			ciSuites:     map[string]int64{},
 			ciRuns:       map[string]int64{},
@@ -463,6 +468,40 @@ func (w *world) checkApprovedReview(ctx context.Context, pr *simPR, headSHA stri
 	return fmt.Sprintf("latest ok review covers %s, not merged head %s", rev.HeadSHA, headSHA), nil
 }
 
+// lateReport is the longest Kura waits for a runner's report before it says itself
+// that a message the runner was sent was not read.
+const lateReport = 15 * time.Minute
+
+// undeliveredNotice says where the notice stands that Kura owes the sender of a message
+// it gave up on: pending until a sweep has sent it, silent when it counts as sent but
+// left no event. Both are false when Kura owes none.
+func (w *world) undeliveredNotice(ctx context.Context, m sentMessage) (pending, silent bool, err error) {
+	var sent, told bool
+	err = w.db.Q().Get(ctx, &sent, `SELECT delivered_at IS NOT NULL FROM undelivered_agent_message_notices WHERE input_id = ?`, m.inputID)
+	if store.NotFound(err) {
+		return false, false, nil
+	}
+	if err != nil || !sent {
+		return err == nil, false, err
+	}
+	err = w.db.Q().Get(ctx, &told, `SELECT EXISTS (SELECT 1 FROM events
+		WHERE issue_id = ? AND kind = 'agent.message_undelivered' AND new_value = ? AND created_at >= ?)`,
+		m.issueID, m.fromAgentID, m.sentAtMS)
+	return false, err == nil && !told, err
+}
+
+// commentWaits reports whether the job of an unread comment says that it waits, where
+// a retry or the next session reads it: a paused, failed or timed out job.
+func commentWaits(kind, state, detail string) bool {
+	if kind != "comment" && kind != "mentioned" {
+		return false
+	}
+	if !strings.Contains(detail, "message waiting") && !strings.Contains(detail, "messages waiting") {
+		return false
+	}
+	return state == "failed" || state == "stopped" && strings.HasPrefix(detail, "The agent was paused")
+}
+
 // checkMessages verifies that every accepted inter-agent message is delivered,
 // still waiting on an active/queued job, or else its sender heard why it failed.
 func (w *world) checkMessages(ctx context.Context, step int) (*Violation, error) {
@@ -474,13 +513,18 @@ func (w *world) checkMessages(ctx context.Context, step int) (*Violation, error)
 		var row struct {
 			JobID       string `db:"job_id"`
 			DeliveredAt *int64 `db:"delivered_at"`
+			SentAt      *int64 `db:"sent_at"`
 			JobState    string `db:"job_state"`
 			JobDetail   string `db:"job_detail"`
+			EndedAt     *int64 `db:"ended_at"`
 		}
-		err := w.db.Q().Get(ctx, &row, `SELECT inp.job_id, inp.delivered_at, j.state AS job_state, j.detail AS job_detail
-			FROM agent_job_inputs inp
-			JOIN agent_jobs j ON j.id = inp.job_id
-			WHERE inp.id = ?`, m.inputID)
+		read := func() error {
+			return w.db.Q().Get(ctx, &row, `SELECT inp.job_id, inp.delivered_at, inp.sent_at, j.state AS job_state, j.detail AS job_detail, j.ended_at
+				FROM agent_job_inputs inp
+				JOIN agent_jobs j ON j.id = inp.job_id
+				WHERE inp.id = ?`, m.inputID)
+		}
+		err := read()
 		if store.NotFound(err) {
 			heard, hErr := w.senderHeardWhy(ctx, *m)
 			if hErr != nil {
@@ -503,18 +547,53 @@ func (w *world) checkMessages(ctx context.Context, step int) (*Violation, error)
 			return nil, err
 		}
 		m.jobID = row.JobID
+		// The runner got this one and may have read it: its report decides, and Kura's
+		// sweep after a wait. A server sweeps every minute, so sweep before judging.
+		if m.inputKind == "agent_message" && row.DeliveredAt == nil && row.SentAt != nil && row.EndedAt != nil &&
+			(row.JobState == "canceled" || row.JobState == "stopped") {
+			now := w.fake.Now()
+			if now.UnixMilli()-*row.EndedAt < lateReport.Milliseconds() {
+				continue
+			}
+			if err := w.svc.SweepUndeliveredAgentMessages(ctx, now); err != nil {
+				return nil, err
+			}
+			if err := read(); err != nil {
+				return nil, err
+			}
+			m.jobID = row.JobID
+		}
 		if row.DeliveredAt != nil {
+			// Kura marks a message it cannot deliver as handled and owes the sender a notice.
+			pending, silent, err := w.undeliveredNotice(ctx, *m)
+			if err != nil {
+				return nil, err
+			}
+			if pending {
+				continue
+			}
+			if silent {
+				return &Violation{
+					Rule:      ruleMessageLost,
+					Step:      step,
+					IssueKey:  m.issueKey,
+					JobID:     row.JobID,
+					MessageID: m.commentID,
+					Reason:    "message was given up as undeliverable without telling the sender",
+				}, nil
+			}
 			m.resolved = true
 			continue
 		}
 		if row.JobState == "queued" || row.JobState == "running" || row.JobState == "waiting" {
 			continue
 		}
-		if (m.inputKind == "comment" || m.inputKind == "mentioned") &&
-			row.JobState == "canceled" && row.JobDetail == "Given to somebody else" && m.commentID != "" {
-			// Per internal/service/job_handover.go, session-bound comment/mentioned
-			// notices stay on the canceled job on reassignment because the comment
-			// remains on the issue for the next assignee's fresh session.
+		handedOver := (m.inputKind == "comment" || m.inputKind == "mentioned") &&
+			row.JobState == "canceled" && row.JobDetail == "Given to somebody else"
+		if (handedOver || commentWaits(m.inputKind, row.JobState, row.JobDetail)) && m.commentID != "" {
+			// Session-bound comment/mentioned notices stay on the ended job (on
+			// reassignment per internal/service/job_handover.go) because the comment
+			// remains on the issue for the next session.
 			var commentExists bool
 			if cErr := w.db.Q().Get(ctx, &commentExists, `SELECT EXISTS (SELECT 1 FROM comments WHERE id = ?)`, m.commentID); cErr != nil {
 				return nil, cErr

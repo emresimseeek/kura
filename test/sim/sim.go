@@ -128,6 +128,7 @@ type world struct {
 	mainRevBySHA     map[string]int
 	commitSeq        int
 	releaseDone      bool
+	ciSeen           map[string]int64 // head -> when it was first without a result
 	merges           int
 	instanceSeq      int
 	instanceName     string
@@ -273,6 +274,7 @@ func newWorld(ctx context.Context, cfg Config) (*world, error) {
 		svc:             svc,
 		fake:            fake,
 		prByIssue:       map[string]*simPR{},
+		ciSeen:          map[string]int64{},
 		mainRevBySHA:    map[string]int{},
 		endedAttempts:   map[jobAttempt]bool{},
 		instanceSeq:     1,
@@ -648,6 +650,9 @@ func resultOf(err error) (string, string) {
 
 func (w *world) step(ctx context.Context, idx int, ev Event) (Record, error) {
 	rec := Record{Step: idx, Event: ev, AtMS: w.fake.Now().UnixMilli()}
+	if err := w.reportCI(ctx); err != nil {
+		return rec, err
+	}
 	var err error
 	switch ev.Kind {
 	case EventAssign:
@@ -660,10 +665,11 @@ func (w *world) step(ctx context.Context, idx int, ev Event) (Record, error) {
 		rec.Result, rec.Detail = w.doJobEnd(ctx, idx, ev)
 	case EventCommit:
 		rec.Result, rec.Detail, err = w.doCommit(ctx, idx, ev)
-	case EventChecksGreen:
-		rec.Result, rec.Detail = w.doChecks(ev, true)
-	case EventChecksRed:
-		rec.Result, rec.Detail = w.doChecks(ev, false)
+	case EventChecksGreen, EventChecksRed:
+		rec.Result, rec.Detail = w.doChecks(ev, ev.Kind == EventChecksGreen)
+		if rec.Result == "ok" {
+			err = w.checkWebhook(ctx)
+		}
 	case EventVerdict:
 		rec.Result, rec.Detail = w.doVerdict(ctx, idx, ev)
 	case EventMerge:
@@ -676,6 +682,9 @@ func (w *world) step(ctx context.Context, idx int, ev Event) (Record, error) {
 		rec.Result, rec.Detail, err = w.doReadGit(ctx, true)
 	case EventTimePasses:
 		w.fake.Pass(time.Duration(max(ev.Minutes, 1)) * time.Minute)
+		if err := w.reportCI(ctx); err != nil {
+			return rec, err
+		}
 		rec.Result, rec.Detail, err = w.doTimePasses(ctx)
 	case EventServerCrash:
 		rec.Result, rec.Detail, err = w.doServerCrash(ctx, idx, ev)
@@ -1138,6 +1147,11 @@ func (w *world) doJobEnd(ctx context.Context, idx int, ev Event) (string, string
 			}
 		}
 	}
+	// A reviewer that finishes says what it found; one that ends without is a fault of
+	// the agent, which Mode "silent" plays on purpose.
+	if j.Reason == "review" && outcome == "done" && ev.Mode != "silent" {
+		detail += w.verdictBeforeEnd(ctx, j)
+	}
 	endIn := service.RunnerEndInput{
 		Attempt: j.Attempt,
 		Outcome: outcome,
@@ -1221,12 +1235,51 @@ func (w *world) doCommit(ctx context.Context, idx int, ev Event) (string, string
 	return "ok", fmt.Sprintf("pr=#%d head=%s", pr.number, sha[:12]), nil
 }
 
+// ciTakes is how long CI takes at most. Every head of a pull request gets a result,
+// also when no event names it: a repository whose CI never answers is not what is played.
+const ciTakes = 10 * time.Minute
+
+func (w *world) reportCI(ctx context.Context) error {
+	now := w.fake.Now().UnixMilli()
+	reported := false
+	for _, pr := range w.openPRs() {
+		if _, ok := pr.ciSuites[pr.headSHA]; ok {
+			continue
+		}
+		since, seen := w.ciSeen[pr.headSHA]
+		if !seen {
+			w.ciSeen[pr.headSHA] = now
+			continue
+		}
+		if now-since < ciTakes.Milliseconds() {
+			continue
+		}
+		w.setChecks(pr, true)
+		reported = true
+	}
+	if !reported {
+		return nil
+	}
+	return w.checkWebhook(ctx)
+}
+
+// checkWebhook is what GitHub's message about a check result does: Kura reads the
+// repository. A read that fails is GitHub being down, which the run plays on purpose.
+func (w *world) checkWebhook(ctx context.Context) error {
+	_, _, err := w.doReadGit(ctx, true)
+	return err
+}
+
 func (w *world) doChecks(ev Event, green bool) (string, string) {
 	open := w.openPRs()
 	if len(open) == 0 {
 		return "skipped:no_open_pr", ""
 	}
 	pr := open[ev.Slot%len(open)]
+	return "ok", w.setChecks(pr, green)
+}
+
+func (w *world) setChecks(pr *simPR, green bool) string {
 	conclusion, state := "failure", "FAILURE"
 	if green {
 		conclusion, state = "success", "SUCCESS"
@@ -1242,7 +1295,7 @@ func (w *world) doChecks(ev Event, green bool) (string, string) {
 		pr.ciRuns[pr.headSHA] = runID
 	}
 	w.repo.Build(pr.headSHA, state)
-	return "ok", fmt.Sprintf("pr=#%d head=%s %s", pr.number, pr.headSHA[:12], conclusion)
+	return fmt.Sprintf("pr=#%d head=%s %s", pr.number, pr.headSHA[:12], conclusion)
 }
 
 func (w *world) finishJobAfter(ctx context.Context, j service.RunnerJob, mode string) string {
@@ -1268,6 +1321,26 @@ func (w *world) finishJobAfter(ctx context.Context, j service.RunnerJob, mode st
 		return "end:lost_reply"
 	}
 	return ""
+}
+
+func (w *world) verdictBeforeEnd(ctx context.Context, j service.RunnerJob) string {
+	var given bool
+	err := w.db.Q().Get(ctx, &given, `SELECT EXISTS (SELECT 1 FROM issue_reviews WHERE job_id = ?)`, j.ID)
+	if err == nil && given {
+		return ""
+	}
+	var actor service.Actor
+	if err == nil {
+		actor, err = w.actorForJob(ctx, j)
+	}
+	if err == nil {
+		_, err = w.svc.ReviewIssue(ctx, actor, j.Issue.ID, service.ReviewInput{Verdict: "ok"})
+	}
+	if err != nil {
+		res, det := resultOf(err)
+		return fmt.Sprintf(" verdict:%s(%s)", res, det)
+	}
+	return " verdict=ok"
 }
 
 func (w *world) doVerdict(ctx context.Context, idx int, ev Event) (string, string) {
@@ -1386,6 +1459,7 @@ func (w *world) doTimePasses(ctx context.Context) (string, string, error) {
 		{"quiet_agents", func(ctx context.Context) error { return w.svc.MarkQuietAgents(ctx, now) }},
 		{"missing_runners", func(ctx context.Context) error { return w.svc.CheckMissingRunners(ctx, now) }},
 		{"talk_waiters", func(ctx context.Context) error { return w.svc.SweepTalkWaiters(ctx, now) }},
+		{"undelivered_messages", func(ctx context.Context) error { return w.svc.SweepUndeliveredAgentMessages(ctx, now) }},
 		{"lead_watch", func(ctx context.Context) error { return w.svc.SweepLeadWatch(ctx, now) }},
 		{"releases", func(ctx context.Context) error { return w.svc.SweepReleases(ctx, now) }},
 		{"due_automations", w.svc.QueueDueRules},
