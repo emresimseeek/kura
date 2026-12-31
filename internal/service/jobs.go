@@ -328,7 +328,10 @@ func (s *Service) CleanUp(ctx context.Context) error {
 			{`DELETE FROM automation_runs WHERE state = 'skipped' AND created_at < ?`, ago(keepSkippedRuns)},
 			{`DELETE FROM lead_stuck_events WHERE resolved_at IS NOT NULL AND resolved_at < ?`, ago(keepFinished)},
 			{`DELETE FROM lead_no_next_events WHERE resolved_at IS NOT NULL AND resolved_at < ?`, ago(keepFinished)},
-			{`DELETE FROM release_ready_wakes WHERE woken_at < ?`, ago(keepFinished)},
+			{`DELETE FROM release_ready_wakes WHERE woken_at < ?
+				AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.id = release_ready_wakes.release_id AND r.state = 'planned')
+				AND NOT EXISTS (SELECT 1 FROM release_stalls rs WHERE rs.release_id = release_ready_wakes.release_id AND rs.resolved_at IS NULL)`, ago(keepFinished)},
+			{`DELETE FROM release_stalls WHERE resolved_at IS NOT NULL AND resolved_at < ?`, ago(keepFinished)},
 			{`DELETE FROM release_news_told WHERE scope_kind = 'key' AND told_at < ? AND NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.id = release_news_told.scope_id)`, ago(keepFinished)},
 			{`DELETE FROM mailbox_items WHERE item LIKE 'wake_lost:%' AND woken_at < ? AND NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.id = SUBSTR(mailbox_items.item, 11))`, ago(keepFinished)},
 			// Uploads that no text took over, and avatars that were replaced.
