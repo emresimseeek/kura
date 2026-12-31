@@ -236,6 +236,35 @@ func TestEmailVerification(t *testing.T) {
 		if acc = must(e.Me(ctx, me))(t); *acc.Email != "other@example.com" || !acc.EmailVerified || acc.PendingEmail != nil {
 			t.Errorf("after the link: %+v", acc)
 		}
+
+		// A new password ends a change of address that is still open.
+		must(e.UpdateMe(ctx, me, ProfileInput{Email: ptr("third@example.com"), Password: ptr(password)}))(t)
+		change := e.token(e.mails()[0].Text)
+		e.ok(e.RequestPasswordReset(ctx, "other@example.com", ""))
+		e.ok(e.ResetPassword(ctx, e.token(e.mails()[0].Text), "a new password", ""))
+		e.refused(e.VerifyEmail(ctx, change, ""), "expired")
+		me = must(e.login("other@example.com", "a new password", ""))(t)
+		if acc = must(e.Me(ctx, me))(t); *acc.Email != "other@example.com" || acc.PendingEmail != nil {
+			t.Errorf("after a new password: %+v", acc)
+		}
+	})
+}
+
+// The password is asked for before the account is locked, and a new one can come in between.
+// Here it is the same again, so that only the session tells that this happened.
+func TestAccountChangesEndWithTheSession(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		u := must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
+		me := must(e.login("tina@example.com", password, ""))(t)
+		e.ok(e.SetPasswordByEmail(ctx, "tina@example.com", password))
+		e.refused(skip(e.UpdateMe(ctx, me, ProfileInput{Email: ptr("other@example.com"), Password: ptr(password)})), "unauthenticated")
+		e.refused(e.ChangePassword(ctx, me, password, "from the old one"), "unauthenticated")
+		if n := e.count(`SELECT COUNT(*) FROM email_verifications WHERE user_id = ?`, u.ID); n != 0 {
+			t.Errorf("%d open changes of the address", n)
+		}
+		must(e.login("tina@example.com", password, ""))(t)
 	})
 }
 

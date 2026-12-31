@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -874,6 +875,59 @@ func TestMigrateUnreadAgentMessages(t *testing.T) {
 			}
 			if want := []string{"recent", "waiting"}; !slices.Equal(unread, want) {
 				t.Errorf("unread after the update: %v, want %v", unread, want)
+			}
+		})
+	}
+}
+
+// What lay unread on finished issues before the update is told to nobody.
+func TestMigrateUnreadComments(t *testing.T) {
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, "0105_page_public"); err != nil {
+				t.Fatal(err)
+			}
+			q := db.Q()
+			queries := []string{
+				`INSERT INTO users (id, kind, email, name, created_at, updated_at) VALUES ('nora', 'human', 'nora@example.com', 'Nora', 1, 1)`,
+				`INSERT INTO users (id, kind, owner_id, agent_type, name, created_at, updated_at) VALUES ('bot', 'agent', 'nora', 'runner', 'Bot', 1, 1)`,
+				`INSERT INTO workspaces (id, name, slug, created_at, updated_at) VALUES ('w', 'W', 'w', 1, 1)`,
+				`INSERT INTO projects (id, workspace_id, key, name, rank, created_at, updated_at) VALUES ('p', 'w', 'P', 'P', 'a', 1, 1)`,
+				`INSERT INTO statuses (id, project_id, name, slug, category, rank) VALUES ('s', 'p', 'Todo', 'todo', 'todo', 'a')`,
+				`INSERT INTO issue_types (id, project_id, name, level, rank) VALUES ('t', 'p', 'Task', 'standard', 'a')`,
+				`INSERT INTO issues (id, project_id, number, type_id, status_id, title, rank, resolved_at, created_at, updated_at) VALUES ('finished', 'p', 1, 't', 's', 'One', 'a', 5, 1, 1)`,
+				`INSERT INTO issues (id, project_id, number, type_id, status_id, title, rank, created_at, updated_at) VALUES ('open', 'p', 2, 't', 's', 'Two', 'b', 1, 1)`,
+			}
+			// Comment jobs: never handed out or handed out, on the finished and the open issue.
+			for _, j := range []struct {
+				id, issue string
+				attempt   int
+			}{{"old", "finished", 0}, {"waiting", "open", 0}, {"handed", "open", 1}} {
+				queries = append(queries,
+					fmt.Sprintf(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, program, reason, state, attempt, detail, created_at) VALUES ('%s', 'bot', '%s', 'p', 'codex', 'comment', 'canceled', %d, '', 1)`, j.id, j.issue, j.attempt),
+					fmt.Sprintf(`INSERT INTO agent_job_inputs (id, job_id, kind, created_at) VALUES ('in-%s', '%s', 'comment', 1)`, j.id, j.id))
+			}
+			for _, query := range queries {
+				if err := q.Exec(ctx, query); err != nil {
+					t.Fatalf("%s: %v", query, err)
+				}
+			}
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for id, want := range map[string]struct{ job, input bool }{"old": {true, true}, "waiting": {false, false}, "handed": {true, false}} {
+				var job, input bool
+				if err := q.Get(ctx, &job, `SELECT comment_settled_at IS NOT NULL FROM agent_jobs WHERE id = ?`, id); err != nil {
+					t.Fatal(err)
+				}
+				if err := q.Get(ctx, &input, `SELECT delivered_at IS NOT NULL FROM agent_job_inputs WHERE job_id = ?`, id); err != nil {
+					t.Fatal(err)
+				}
+				if job != want.job || input != want.input {
+					t.Errorf("%s: job settled %v, input settled %v; want %v, %v", id, job, input, want.job, want.input)
+				}
 			}
 		})
 	}

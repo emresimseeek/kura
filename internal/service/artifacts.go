@@ -328,16 +328,8 @@ func (s *Service) resolveJobArtifactRepo(ctx context.Context, ra RunnerActor, jo
 		} else if readOnly {
 			return fail(http.StatusForbidden, "forbidden", "Artifacts are only available for jobs that write code")
 		}
-		if repoName == "" {
-			target, _, err = s.loadJobGitTarget(ctx, q, p, j, is)
-			if err != nil {
-				return err
-			}
-		} else {
-			target, err = s.loadProjectRepoTarget(ctx, q, p, repoName, "Artifacts")
-			if err != nil {
-				return err
-			}
+		if target, _, _, err = s.jobCIRepo(ctx, q, p, j, is, repoName, "Artifacts"); err != nil {
+			return err
 		}
 		if target.ExternalID <= 0 {
 			return fail(http.StatusConflict, "git_no_access", "The repository identity is missing")

@@ -14,7 +14,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/emresimseeek/kura/internal/buildproto"
 )
+
+var errOpenCodeOwnHome = errors.New("a job on text from outside does not run with OpenCode, which keeps the sign-in and the transcripts of all jobs in one database; give the agent another program")
 
 const (
 	agyDefaultBin      = "agy"
@@ -286,6 +290,10 @@ func (o *OpenCodeCLI) Check(ctx context.Context) (Status, error) {
 // Start disables existing user MCP servers via OPENCODE_CONFIG_CONTENT, launches `opencode acp`,
 // and sends spec.Prompt when non-empty.
 func (o *OpenCodeCLI) Start(ctx context.Context, spec Spec) (Session, error) {
+	// The server hands no such job to OpenCode. The runner holds to that itself.
+	if buildproto.IsOwnHomeID(spec.ProjectID) {
+		return nil, errOpenCodeOwnHome
+	}
 	if !platformSupported {
 		return nil, ErrUnsupported
 	}

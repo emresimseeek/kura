@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -21,8 +22,12 @@ type healthBucket struct {
 	errors int64
 }
 
-// healthCounter tracks total HTTP answers and >=500 answers over the last 10
-// minutes in fixed O(1) memory.
+// healthCounter tracks how many requests were answered and how many failed by a
+// fault of the server over the last 10 minutes in fixed O(1) memory. The update
+// script goes back to the old version when too many fail, so only an answer of 500
+// counts, which is an unexpected error or a panic. The codes above 500 are given on
+// purpose: another server did not answer, the disk has no room, or the server starts,
+// stops or waits for its database, which handleAutoupdateHealth looks at itself.
 type healthCounter struct {
 	mu      sync.Mutex
 	now     func() time.Time
@@ -39,6 +44,15 @@ func (c *healthCounter) record(status int) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	b := c.current()
+	b.total++
+	if status == http.StatusInternalServerError {
+		b.errors++
+	}
+}
+
+// current is the bucket of now. The caller holds the lock.
+func (c *healthCounter) current() *healthBucket {
 	slot := c.now().UnixNano() / int64(healthBucketSize)
 	idx := int(slot % healthBuckets)
 	if idx < 0 {
@@ -47,10 +61,7 @@ func (c *healthCounter) record(status int) {
 	if c.buckets[idx].slot != slot {
 		c.buckets[idx] = healthBucket{slot: slot}
 	}
-	c.buckets[idx].total++
-	if status >= http.StatusInternalServerError {
-		c.buckets[idx].errors++
-	}
+	return &c.buckets[idx]
 }
 
 func (c *healthCounter) snapshot() (errors, total int64) {
@@ -95,10 +106,15 @@ func (srv *Server) handleAutoupdateHealth(w http.ResponseWriter, r *http.Request
 		return
 	}
 	errs, total := srv.health.snapshot()
+	// A server that lost its database answers, but serves nobody. The command that asks
+	// here waits 4 seconds.
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	ready := srv.s.Ready() && srv.s.DB.Ping(ctx) == nil
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(HealthStatus{
-		Ready:         srv.s.Ready(),
+		Ready:         ready,
 		WindowSeconds: HealthWindowSeconds,
 		Errors:        errs,
 		Total:         total,

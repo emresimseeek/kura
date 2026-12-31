@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/emresimseeek/kura/internal/buildproto"
 )
 
 type wallContextKey int
@@ -742,6 +744,19 @@ func prepareWallWithCleanup(spec WallSpec, command string, args []string) (WallC
 	}
 	cfg.OwnROMounts = roMounts
 
+	// An own home shares no folder of the program with other jobs, also none that a list of
+	// session folders does not name. Antigravity is left to its list: where its sign-in lies
+	// is not known.
+	if !spec.CheckOnly && spec.RunnerDir != "" && buildproto.IsOwnHomeID(spec.ProjectID) &&
+		(spec.Program == ClaudeCode || spec.Program == Codex) {
+		base := filepath.Join(spec.RunnerDir, "state", "sessions", spec.ProjectID, ProgramSlug(spec.Program))
+		more, err := ownFolderMounts(base, command, cfg)
+		if err != nil {
+			return fail(err)
+		}
+		cfg.SessionMounts = append(cfg.SessionMounts, more...)
+	}
+
 	// Bind back the job's working copy and read-write single files/sockets.
 	if spec.WorkDir != "" {
 		if realP, isDir, ok := resolveExisting(spec.WorkDir); ok && isDir && pathUnderAny(realP, coveredRoots) {
@@ -1224,6 +1239,7 @@ func prepareSessionMounts(progName, runnerDir, projectID, home string, env []str
 	}
 	defer sessRoot.Close()
 
+	own := buildproto.IsOwnHomeID(projectID)
 	var mounts []WallMount
 	ensureSrcFile := func(srcRel, defaultContent string) (string, error) {
 		slash := filepath.ToSlash(srcRel)
@@ -1298,7 +1314,7 @@ func prepareSessionMounts(progName, runnerDir, projectID, home string, env []str
 				return nil, err
 			}
 		}
-		if err := bindFile(dstRoot, realDst, "history.jsonl", "history.jsonl", false, ""); err != nil {
+		if err := bindFile(dstRoot, realDst, "history.jsonl", "history.jsonl", own, ""); err != nil {
 			return nil, err
 		}
 
@@ -1324,12 +1340,16 @@ func prepareSessionMounts(progName, runnerDir, projectID, home string, env []str
 			return nil, err
 		}
 		for _, name := range []string{"history.jsonl", "session_index.jsonl"} {
-			if err := bindFile(dstRoot, realDst, name, name, false, ""); err != nil {
+			if err := bindFile(dstRoot, realDst, name, name, own, ""); err != nil {
 				return nil, err
 			}
 		}
 		seenDB := map[string]bool{}
-		for _, name := range codexInitialDBFiles {
+		initial := codexInitialDBFiles
+		if own {
+			initial = slices.Concat(initial, codexTurnDBFiles)
+		}
+		for _, name := range initial {
 			seenDB[name] = true
 			if err := bindFile(dstRoot, realDst, name, name, true, ""); err != nil {
 				return nil, err
@@ -1340,7 +1360,7 @@ func prepareSessionMounts(progName, runnerDir, projectID, home string, env []str
 			_ = dirF.Close()
 			for _, e := range entries {
 				n := e.Name()
-				if seenDB[n] || !isCodexSessionDB(n) {
+				if seenDB[n] || !isCodexSessionDB(n) && !(own && strings.HasPrefix(n, "turn_metadata_")) {
 					continue
 				}
 				if err := bindFile(dstRoot, realDst, n, n, false, ""); err != nil {
@@ -1408,9 +1428,74 @@ func prepareSessionMounts(progName, runnerDir, projectID, home string, env []str
 					return nil, err
 				}
 			}
-			if err := bindFile(dstRoot, realDst, subroot+"/history.jsonl", subroot+"/history.jsonl", false, ""); err != nil {
+			if err := bindFile(dstRoot, realDst, subroot+"/history.jsonl", subroot+"/history.jsonl", own, ""); err != nil {
 				return nil, err
 			}
+			if !own {
+				continue
+			}
+			// What conversations leave behind besides themselves, and what a job loads from here.
+			for _, sub := range []string{"implicit", "knowledge", "media_cas", "mcp", "log", "crashes"} {
+				if err := bindDir(dstRoot, realDst, subroot+"/"+sub, subroot+"/"+sub, true); err != nil {
+					return nil, err
+				}
+			}
+			for _, name := range []string{"conversation_summaries.db", "conversation_summaries.db-wal", "conversation_summaries.db-shm"} {
+				if err := bindFile(dstRoot, realDst, subroot+"/"+name, subroot+"/"+name, true, ""); err != nil {
+					return nil, err
+				}
+			}
+			// Programs that are run from here stay the installed ones.
+			for _, sub := range []string{"bin", "builtin"} {
+				ok, p, err := checkDirInRoot(dstRoot, realDst, subroot+"/"+sub)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					mounts = append(mounts, WallMount{Src: p, Dst: p, ReadOnly: true})
+				}
+			}
+		}
+	}
+	return mounts, nil
+}
+
+// codexTurnDBFiles hold what was said about each turn.
+var codexTurnDBFiles = []string{"turn_metadata_1.sqlite", "turn_metadata_1.sqlite-wal", "turn_metadata_1.sqlite-shm"}
+
+// ownFolderMounts gives an own home a folder of its own for every folder of the program's
+// directories that nothing is mounted on yet. A sign-in is a file at the top of such a directory
+// and stays where it is. A folder that holds the program itself stays as well.
+func ownFolderMounts(base, command string, cfg WallConfig) ([]WallMount, error) {
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return nil, fmt.Errorf("create session dir: %w", err)
+	}
+	realBase := evalSymlinksOrSelf(base)
+	sessRoot, err := os.OpenRoot(realBase)
+	if err != nil {
+		return nil, err
+	}
+	defer sessRoot.Close()
+
+	taken := slices.Concat(cfg.SessionMounts, cfg.OwnROMounts)
+	var mounts []WallMount
+	for _, dir := range cfg.BindOwnDirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", dir, err)
+		}
+		for _, e := range entries {
+			dst := filepath.Join(dir, e.Name())
+			// A link is not a folder here, so nothing follows it.
+			if !e.IsDir() || pathUnderAny(evalSymlinksOrSelf(command), []string{dst}) ||
+				slices.ContainsFunc(taken, func(m WallMount) bool { return pathUnderAny(m.Dst, []string{dst}) }) {
+				continue
+			}
+			src, err := ensureRODirInRoot(sessRoot, realBase, "more/"+filepath.Base(dir)+"/"+e.Name())
+			if err != nil {
+				return nil, err
+			}
+			mounts = append(mounts, WallMount{Src: src, Dst: dst})
 		}
 	}
 	return mounts, nil

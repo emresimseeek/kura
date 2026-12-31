@@ -338,7 +338,7 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		}
 	case e.Kind == "agent.quiet", e.Kind == "agent.job_failed", e.Kind == "agent.ci_exhausted":
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
-	case e.Kind == "agent.unpushed_after_merge", e.Kind == "agent.message_undelivered":
+	case e.Kind == "agent.unpushed_after_merge", e.Kind == "agent.message_undelivered", e.Kind == eventCommentUnread:
 		users = e.Tell
 	case strings.HasPrefix(e.Kind, "automation."):
 		users = e.Tell
@@ -370,7 +370,7 @@ func (e Event) notificationKind() string {
 		return e.Kind
 	case e.Kind == "mentioned":
 		return "mentioned"
-	case strings.HasPrefix(e.Kind, "automation."), e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.unpushed_after_merge", "agent.message_undelivered", "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed", "issue.merge_refused", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
+	case strings.HasPrefix(e.Kind, "automation."), e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "agent.passed_question", "agent.passed_plan", "agent.job_failed", "agent.ci_exhausted", "agent.unpushed_after_merge", "agent.message_undelivered", eventCommentUnread, "agent.proposal_created", "agent.brain_pending", "issue.planned", "issue.review_needed", "issue.merge_refused", "release.tag_announced", "release.tag_stopped", "release.tag_cancelled", "release.tag_workflow_blocked", "release.tag_run_failed", "release.tag_refused"):
 		return "assigned"
 	case e.Kind == "comment.created":
 		return "commented"
@@ -387,7 +387,7 @@ func (e Event) notificationKind() string {
 // text again. Comments, approvals, merge refusals and reminders are news of their own.
 func (e Event) topic() *string {
 	kind := e.notificationKind()
-	if isMailboxOnlyKind(e.Kind) || e.Kind == "issue.merge_refused" || e.Kind == "agent.message_undelivered" || (kind != "mentioned" && e.Field == "") || kind == "due" {
+	if isMailboxOnlyKind(e.Kind) || e.Kind == "issue.merge_refused" || e.Kind == "agent.message_undelivered" || e.Kind == eventCommentUnread || (kind != "mentioned" && e.Field == "") || kind == "due" {
 		return nil
 	}
 	return optional(kind + ":" + e.subject() + ":" + e.Ref + ":" + deref(e.ActorID))
@@ -435,7 +435,7 @@ func (s *Service) addNotifications(ctx context.Context, q *store.Q, e Event, kin
 	notified := map[string]bool{}
 	mailboxOnly := isMailboxOnlyKind(e.Kind)
 	for _, p := range people {
-		if !mailboxOnly && e.Kind != "agent.message_undelivered" && !p.wants(kind, deref(e.ProjectID)) {
+		if !mailboxOnly && e.Kind != "agent.message_undelivered" && e.Kind != eventCommentUnread && !p.wants(kind, deref(e.ProjectID)) {
 			continue
 		}
 		mail := !mailboxOnly && !noMailEvent(e) && p.ByEmail && p.Address != nil && s.Cfg.SMTPURL != ""

@@ -723,6 +723,7 @@ func checkTextFileSource(ctx context.Context, q *store.Q, a Actor, f File, works
 
 // consumeTextFile re-checks the uploaded file inside the write transaction
 // and deletes the staging file row so it does not stay listed as an attachment.
+// A file that is attached already stays for a key that may not delete.
 func consumeTextFile(ctx context.Context, q *store.Q, a Actor, workspaceID, pageID, issueID string, loaded loadedTextFile, markdown bool) error {
 	if err := q.Lock(ctx, "files", loaded.id); err != nil {
 		return err
@@ -739,6 +740,9 @@ func consumeTextFile(ctx context.Context, q *store.Q, a Actor, workspaceID, page
 	}
 	if err := checkTextFileKind(f, markdown); err != nil {
 		return err
+	}
+	if (f.PageID != nil || f.IssueID != nil) && a.mayDelete() != nil {
+		return nil
 	}
 	return q.Exec(ctx, `DELETE FROM files WHERE id = ?`, f.ID)
 }

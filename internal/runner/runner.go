@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -1092,7 +1093,7 @@ func (r *Runner) acquireJobResourceLocks(ctx context.Context, job Job) (repoLock
 		}
 		repoLock = fl
 	}
-	if projID := program.SessionProjectID(job.Project.ID, job.Project.Key); projID != "" {
+	if projID := homeID(job); projID != "" {
 		fl, lockErr := waitOwnerLock(ctx, tbl, projLockPath(r.stateDir, projID), true)
 		if lockErr != nil {
 			release()
@@ -2551,7 +2552,7 @@ func (r *Runner) removeTranscripts(rec worktreeRecord) {
 		return
 	}
 	for _, tr := range rec.Transcripts {
-		program.RemoveTranscript(tr.Program, r.opts.Dir, rec.ProjectID, wtPath, tr.SessionID)
+		program.RemoveTranscript(tr.Program, r.opts.Dir, cmp.Or(tr.Home, rec.ProjectID), wtPath, tr.SessionID)
 	}
 }
 
@@ -2658,7 +2659,7 @@ func (r *Runner) recordWorktreeCreatedCommit(wtKey string, job Job, baseOID, rem
 				IssueKey:      job.Issue.Key,
 				FormerKeys:    slices.Clone(job.Issue.FormerKeys),
 				WorktreeKey:   wtKey,
-				ProjectID:     program.SessionProjectID(job.Project.ID, job.Project.Key),
+				ProjectID:     homeID(job),
 				RepoID:        repo.RepoIdentity(job.Repo.GitHubID, job.Repo.Name),
 				RepoName:      job.Repo.Name,
 				Branch:        job.Repo.Branch,
@@ -3186,6 +3187,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 			r.removeTranscripts(rec)
 			r.builds.removeWorkCopy(ctx, key)
 			deleteRecord(key)
+			r.dropOwnHome(ctx, rec.IssueID)
 			removedKeys[key] = true
 			pass1Removed++
 			pass1Freed += freed
@@ -3256,6 +3258,7 @@ func (r *Runner) cleanupWorktreesTo(ctx context.Context, forceLimit bool, limitB
 				r.removeTranscripts(rec)
 				r.builds.removeWorkCopy(ctx, key)
 				deleteRecord(key)
+				r.dropOwnHome(ctx, rec.IssueID)
 				pass2Removed++
 				pass2Freed += freed
 				if hasSize {
@@ -3325,7 +3328,7 @@ func (r *Runner) cleanupSessions(ctx context.Context, cutoffMS int64, size *int6
 	activeProjects := map[string]bool{}
 	r.mu.Lock()
 	for _, rj := range r.active {
-		if pid := program.SessionProjectID(rj.job.Project.ID, rj.job.Project.Key); pid != "" {
+		if pid := homeID(rj.job); pid != "" {
 			activeProjects[pid] = true
 		}
 	}

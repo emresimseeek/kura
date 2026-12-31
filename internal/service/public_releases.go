@@ -146,7 +146,7 @@ func (s *Service) publicReleaseList(ctx context.Context, q *store.Q, p PublicRel
 		return out, err
 	}
 	var rows []Release
-	if err := q.Select(ctx, &rows, `SELECT id, name, release_date, released_at, notes, notes_from
+	if err := q.Select(ctx, &rows, `SELECT id, name, release_date, released_at, notes_from
 		FROM releases
 		WHERE project_id = ? AND state = 'released'
 		ORDER BY CASE WHEN release_date IS NULL THEN 1 ELSE 0 END, release_date DESC, COALESCE(released_at, 0) DESC, rank, id
@@ -154,13 +154,28 @@ func (s *Service) publicReleaseList(ctx context.Context, q *store.Q, p PublicRel
 		return out, err
 	}
 	out.Project = p
-	out.Items = make([]PublicRelease, len(rows))
-	for i := range rows {
-		item, err := s.publicReleaseForVisitor(ctx, q, p, &rows[i])
+	out.Items = make([]PublicRelease, 0, len(rows))
+	size := 0
+	// The notes of a version are read when it is its turn, so that one text at a time is held.
+	for _, r := range rows {
+		if r.NotesFrom != "draft" {
+			if err := q.Get(ctx, &r.Notes, `SELECT notes FROM releases WHERE id = ? AND state = 'released'`, r.ID); err != nil {
+				if isNoRows(err) {
+					continue
+				}
+				return out, err
+			}
+		}
+		// A long answer ends early, with at least one version. Whoever reads on asks from the
+		// number of versions they have, so none is left out.
+		if size += len(r.Notes); size > visitorAnswerBytes && len(out.Items) > 0 {
+			break
+		}
+		item, err := s.publicReleaseForVisitor(ctx, q, p, &r)
 		if err != nil {
 			return out, err
 		}
-		out.Items[i] = item
+		out.Items = append(out.Items, item)
 	}
 	return out, nil
 }
