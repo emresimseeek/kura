@@ -167,15 +167,33 @@ func outsideWorld(t *testing.T) *outsideEnv {
 	foreignPlanIssue := must(s.CreateIssue(ctx, owner, p.ID, service.IssueInput{Title: ptr("OUTSIDE_CANARY_PLAN_ISSUE")}))(t)
 	must(0, db.Q().Exec(ctx, `UPDATE issues SET assignee_id = ? WHERE id = ?`, worker.User.ID, foreignPlanIssue.ID))(t)
 	foreignPlan := must(s.AskQuestion(ctx, workerActor, foreignPlanIssue.ID, service.QuestionInput{Plan: "OUTSIDE_CANARY_PLAN"}))(t)
-	// Mention lead on foreign issue so lead has a notification referencing foreign data.
+	// Mention lead on own issue, foreign issue, foreign2 (already read), and foreign page.
+	must(s.AddComment(ctx, owner, own.ID, "", "[@Lead](/u/"+lead.User.ID+") own ping", ""))(t)
 	must(s.AddComment(ctx, owner, foreign.ID, "", "[@Lead](/u/"+lead.User.ID+") OUTSIDE_CANARY_NOTIF", ""))(t)
+	must(s.AddComment(ctx, owner, foreign2.ID, "", "[@Lead](/u/"+lead.User.ID+") OUTSIDE_CANARY_READ_NOTIF", ""))(t)
+
+	// Ready foreign issue (todo status, unassigned, not outside) for claim_task without task_id.
+	var todoStatusID string
+	for _, st := range p.Statuses {
+		if st.Category == "todo" && !st.WaitsForPerson {
+			todoStatusID = st.ID
+			break
+		}
+	}
+	if todoStatusID == "" {
+		t.Fatal("expected a todo status that does not wait for a person")
+	}
+	foreignReady := must(s.CreateIssue(ctx, owner, p.ID, service.IssueInput{
+		Title:    ptr("OUTSIDE_CANARY_READY_ISSUE"),
+		StatusID: &todoStatusID,
+	}))(t)
 
 	// Pages: one human-linked allowed page, plus unlinked, agent-linked, mention-linked, and trashed canary pages.
 	allowedPage := must(s.CreatePage(ctx, owner, space, service.NewPageInput{Title: "Allowed page", Body: ptr("allowed page ok")}))(t)
 	must(0, s.LinkPageIssue(ctx, owner, allowedPage.ID, own.ID))(t)
 	foreignPage := must(s.CreatePage(ctx, owner, space, service.NewPageInput{Title: "OUTSIDE_CANARY_PAGE_TITLE", Body: ptr("OUTSIDE_CANARY_PAGE_V1")}))(t)
 	must(s.UpdatePage(ctx, owner, foreignPage.ID, service.PageInput{Body: ptr("OUTSIDE_CANARY_PAGE_BODY")}))(t)
-	must(s.AddComment(ctx, owner, "", foreignPage.ID, "OUTSIDE_CANARY_PAGE_COMMENT", ""))(t)
+	must(s.AddComment(ctx, owner, "", foreignPage.ID, "[@Lead](/u/"+lead.User.ID+") OUTSIDE_CANARY_PAGE_COMMENT", ""))(t)
 	agentPage := must(s.CreatePage(ctx, owner, space, service.NewPageInput{Title: "OUTSIDE_CANARY_AGENT_PAGE", Body: ptr("OUTSIDE_CANARY_AGENT_PAGE_BODY")}))(t)
 	must(0, db.Q().Exec(ctx, `INSERT INTO page_issues (page_id, issue_id, origin, created_by, created_at) VALUES (?, ?, 'manual', ?, 1)`,
 		agentPage.ID, own.ID, worker.User.ID))(t)
@@ -185,6 +203,19 @@ func outsideWorld(t *testing.T) *outsideEnv {
 	trashedPage := must(s.CreatePage(ctx, owner, space, service.NewPageInput{Title: "OUTSIDE_CANARY_TRASH_PAGE", Body: ptr("OUTSIDE_CANARY_TRASH_PAGE_BODY")}))(t)
 	must(0, s.DeletePage(ctx, owner, trashedPage.ID, false))(t)
 	pageTpl := must(s.CreateTemplate(ctx, owner, ws, service.TemplateInput{ProjectID: &p.ID, Name: ptr("OUTSIDE_CANARY_TEMPLATE"), Body: ptr("OUTSIDE_CANARY_TEMPLATE_BODY")}))(t)
+	issueTplID := store.NewID()
+	must(0, db.Q().Exec(ctx, `INSERT INTO issue_templates (id, project_id, name, name_key, title, rank, created_at, updated_at)
+		VALUES (?, ?, 'OUTSIDE_CANARY_ITPL', 'outside_canary_itpl', 'OUTSIDE_CANARY_ITPL_TITLE', 'a', 1, 1)`, issueTplID, p.ID))(t)
+
+	notifID := func(col, val string) string {
+		t.Helper()
+		var id string
+		must(0, db.Q().Get(ctx, &id, `SELECT n.id FROM notifications n JOIN events e ON e.id = n.event_id WHERE n.user_id = ? AND e.`+col+` = ? ORDER BY n.id DESC LIMIT 1`, lead.User.ID, val))(t)
+		return id
+	}
+	ownNotif := notifID("issue_id", own.ID)
+	foreignNotif := notifID("issue_id", foreign.ID)
+	foreignPageNotif := notifID("page_id", foreignPage.ID)
 
 	// Labels, sprints, releases, filters, automations, short links.
 	label := must(s.CreateLabel(ctx, owner, ws, service.LabelInput{Name: ptr("Urgent")}))(t)
@@ -253,11 +284,12 @@ func outsideWorld(t *testing.T) *outsideEnv {
 		lead: lead.User.ID, worker: worker.User.ID,
 		own: own.Issue, allowedParent: allowedParent.Issue, allowedChild: allowedChild.Issue, allowedRel: allowedRel.Issue,
 		ownHumanRel: ownHumanRel.ID, ownRelByWorker: ownRelByWorker.ID, ownFile: ownFile.ID, ownLink: ownLink.ID, ownTime: ownTime.ID,
-		foreign: foreign.Issue, foreign2: foreign2.Issue, agentLinked: agentLinked.Issue, foreignTrashed: foreignTrashed.Issue,
+		foreign: foreign.Issue, foreign2: foreign2.Issue, foreignReady: foreignReady.Issue, agentLinked: agentLinked.Issue, foreignTrashed: foreignTrashed.Issue,
 		foreignWorkerRel: foreignWorkerRel.ID, foreignComment: foreignComment.ID, leadForeignComment: leadForeignCommentID,
 		leadForeignTime: leadForeignTimeID, foreignLink: foreignLink.ID, foreignFile: foreignFile.ID,
 		foreignJob: foreignJobID, foreignOpenJob: foreignOpenJobID,
 		foreignQuestion: foreignQuestion.ID, foreignPlanIssue: foreignPlanIssue.ID, foreignPlan: foreignPlan.ID,
+		ownNotif: ownNotif, foreignNotif: foreignNotif, foreignPageNotif: foreignPageNotif,
 		allowedPage: allowedPage.ID, foreignPage: foreignPage.ID, agentPage: agentPage.ID, mentionPage: mentionPage.ID, trashedPage: trashedPage.ID,
 		pageTpl: pageTpl.ID, label: label.ID, sprint: sprint.ID, release: release.ID, filter: filter.ID, auto: auto.ID,
 		ownBrain: ownBrainID, otherBrain: otherBrainID,
@@ -290,6 +322,7 @@ type outsideEnv struct {
 	ownTime            string
 	foreign            service.Issue
 	foreign2           service.Issue
+	foreignReady       service.Issue
 	agentLinked        service.Issue
 	foreignTrashed     service.Issue
 	foreignWorkerRel   string
@@ -303,6 +336,9 @@ type outsideEnv struct {
 	foreignQuestion    string
 	foreignPlanIssue   string
 	foreignPlan        string
+	ownNotif           string
+	foreignNotif       string
+	foreignPageNotif   string
 	allowedPage        string
 	foreignPage        string
 	agentPage          string
@@ -368,6 +404,87 @@ func (e *outsideEnv) dump(t *testing.T) string {
 	return strings.Join(lines, "")
 }
 
+func canaryToken(s string) string {
+	end := len("OUTSIDE_CANARY_")
+	for end < len(s) {
+		c := s[end]
+		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			end++
+			continue
+		}
+		break
+	}
+	return s[:end]
+}
+
+// foreignDump snapshots core tables whose rows must not be modified by allowed
+// confined calls (excluding notifications checked per-row and own issue heartbeats/links).
+func (e *outsideEnv) foreignDump(t *testing.T) string {
+	t.Helper()
+	must(0, e.s.FlushCalls(t.Context()))(t)
+	var out strings.Builder
+	must(0, e.db.Dump(t.Context(), &out))(t)
+	keep := map[string]bool{
+		"issues": true, "pages": true, "comments": true, "issue_links": true,
+		"files": true, "time_entries": true, "agent_jobs": true, "questions": true,
+		"saved_filters": true, "pinned_filters": true, "page_templates": true,
+		"issue_templates": true, "sprints": true, "releases": true, "labels": true,
+		"brain_pages": true, "brain_pins": true, "brain_changes": true,
+		"agent_proposals": true, "planned_work": true, "project_env": true,
+	}
+	var lines []string
+	table := ""
+	idCol := -1
+	seenCol := -1
+	for line := range strings.Lines(out.String()) {
+		if strings.HasPrefix(line, `{"table":`) {
+			var hdr struct {
+				Table   string   `json:"table"`
+				Columns []string `json:"columns"`
+			}
+			_ = json.Unmarshal([]byte(line), &hdr)
+			table = hdr.Table
+			idCol = -1
+			seenCol = -1
+			if table == "issues" {
+				idCol = slices.Index(hdr.Columns, "id")
+				seenCol = slices.Index(hdr.Columns, "agent_seen_at")
+			}
+			if !keep[table] {
+				continue
+			}
+		} else if !keep[table] {
+			continue
+		} else {
+			if table == "issues" && (idCol >= 0 || seenCol >= 0) {
+				var row []any
+				if err := json.Unmarshal([]byte(line), &row); err == nil {
+					if idCol >= 0 && idCol < len(row) && row[idCol] == e.own.ID {
+						continue
+					}
+					if seenCol >= 0 && seenCol < len(row) {
+						row[seenCol] = nil
+						if b, err := json.Marshal(row); err == nil {
+							line = string(b) + "\n"
+						}
+					}
+				}
+			}
+			line = table + ":" + line
+		}
+		lines = append(lines, line)
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, "")
+}
+
+func (e *outsideEnv) notifIsRead(t *testing.T, id string) bool {
+	t.Helper()
+	var readAt *int64
+	must(0, e.db.Q().Get(t.Context(), &readAt, `SELECT read_at FROM notifications WHERE id = ?`, id))(t)
+	return readAt != nil
+}
+
 func checkNoCanary(t *testing.T, label, text string, allowed ...string) {
 	t.Helper()
 	var parts []struct {
@@ -382,19 +499,12 @@ func checkNoCanary(t *testing.T, label, text string, allowed ...string) {
 		if idx < 0 {
 			return
 		}
-		found := rest[idx:min(len(rest), idx+48)]
-		okMatch := false
-		for _, ok := range allowed {
-			if strings.HasPrefix(found, ok) {
-				okMatch = true
-				break
-			}
-		}
-		if !okMatch {
+		found := canaryToken(rest[idx:])
+		if !slices.Contains(allowed, found) {
 			t.Errorf("%s leaked canary text %q in: %.400s", label, found, text)
 			return
 		}
-		rest = rest[idx+len("OUTSIDE_CANARY_"):]
+		rest = rest[idx+len(found):]
 	}
 }
 
@@ -433,7 +543,7 @@ func TestConfinedJobEveryTool(t *testing.T) {
 		"list_workspaces":        {args: map[string]any{}, allow: true, mustContain: []string{"Nova"}},
 		"list_workspace_members": {args: map[string]any{}, allow: true, mustContain: []string{"Lead"}, canariesAllowed: []string{"OUTSIDE_CANARY_PERSON", "OUTSIDE_CANARY_OTHER_PROG"}},
 		"list_projects":          {args: map[string]any{}, allow: true, mustContain: []string{e.p.Key}},
-		"get_project":            {args: map[string]any{"project": e.p.Key}, allow: true, mustContain: []string{e.p.Key}, canariesAllowed: []string{"OUTSIDE_CANARY_PERSON", "OUTSIDE_CANARY_OTHER_PROG", "OUTSIDE_CANARY_SPRINT\"", "OUTSIDE_CANARY_RELEASE\""}},
+		"get_project":            {args: map[string]any{"project": e.p.Key}, allow: true, mustContain: []string{e.p.Key}, canariesAllowed: []string{"OUTSIDE_CANARY_PERSON", "OUTSIDE_CANARY_OTHER_PROG", "OUTSIDE_CANARY_SPRINT", "OUTSIDE_CANARY_RELEASE"}},
 		"create_project":         {args: map[string]any{"name": "BlockedProj", "key": "BLK"}, codes: []string{"outside_scope", "forbidden"}},
 		"update_project":         {args: map[string]any{"project": e.p.Key, "description": "tampered"}, codes: []string{"outside_scope", "forbidden"}},
 		"list_workspace_labels":  {args: map[string]any{}, allow: true, mustContain: []string{"Urgent"}},
@@ -488,13 +598,13 @@ func TestConfinedJobEveryTool(t *testing.T) {
 		"create_page_comment": {args: map[string]any{"page_id": e.foreignPage, "body": "tampered"}, codes: []string{"outside_scope"}},
 
 		// Planning, releases, filters, automations, standards.
-		"list_sprints":          {args: map[string]any{"project": e.p.Key}, allow: true, canariesAllowed: []string{"OUTSIDE_CANARY_SPRINT\""}},
+		"list_sprints":          {args: map[string]any{"project": e.p.Key}, allow: true, canariesAllowed: []string{"OUTSIDE_CANARY_SPRINT"}},
 		"create_sprint":         {args: map[string]any{"project": e.p.Key, "name": "BlockedSprint"}, codes: []string{"outside_scope"}},
 		"update_sprint":         {args: map[string]any{"project": e.p.Key, "sprint": e.sprint, "name": "TamperedSprint"}, codes: []string{"outside_scope"}},
 		"start_sprint":          {args: map[string]any{"project": e.p.Key, "sprint": e.sprint}, codes: []string{"outside_scope"}},
 		"close_sprint":          {args: map[string]any{"project": e.p.Key, "sprint": e.sprint}, codes: []string{"outside_scope"}},
 		"get_sprint_report":     {args: map[string]any{"project": e.p.Key, "sprint": e.sprint}, codes: []string{"outside_scope"}},
-		"list_releases":         {args: map[string]any{"project": e.p.Key}, allow: true, canariesAllowed: []string{"OUTSIDE_CANARY_RELEASE\""}},
+		"list_releases":         {args: map[string]any{"project": e.p.Key}, allow: true, canariesAllowed: []string{"OUTSIDE_CANARY_RELEASE"}},
 		"get_release":           {args: map[string]any{"project": e.p.Key, "release": e.release}, codes: []string{"outside_scope"}},
 		"save_release":          {args: map[string]any{"project": e.p.Key, "name": "9.9.9"}, codes: []string{"outside_scope"}},
 		"publish_release":       {args: map[string]any{"project": e.p.Key, "release": e.release}, codes: []string{"outside_scope"}},
@@ -502,7 +612,7 @@ func TestConfinedJobEveryTool(t *testing.T) {
 		"save_filter":           {args: map[string]any{"project": e.p.Key, "name": "BlockedFilter", "query": map[string]string{"priority": "high"}}, codes: []string{"outside_scope"}},
 		"list_automations":      {args: map[string]any{"project": e.p.Key}, codes: []string{"outside_scope", "forbidden"}},
 		"save_automation":       {args: map[string]any{"project": e.p.Key, "rule": map[string]any{"name": "BadRule", "trigger": map[string]any{"on": "issue.created"}, "actions": []any{map[string]any{"do": "comment", "text": "x"}}}}, codes: []string{"outside_scope", "forbidden"}},
-		"get_project_standards": {args: map[string]any{"project": e.p.Key}, allow: true, canariesAllowed: []string{"OUTSIDE_CANARY_TEMPLATE"}},
+		"get_project_standards": {args: map[string]any{"project": e.p.Key}, allow: true, canariesAllowed: []string{"OUTSIDE_CANARY_TEMPLATE", "OUTSIDE_CANARY_ITPL"}},
 		"save_page_template":    {args: map[string]any{"project": e.p.Key, "name": "BlockedTpl", "body": "x"}, codes: []string{"outside_scope"}},
 
 		// Files, trash, watch, short links, items.
@@ -655,11 +765,30 @@ func TestConfinedJobEveryTool(t *testing.T) {
 		diffDump(t, "extra refused MCP calls", beforeExtra, after)
 	}
 
-	// Run every allowed tool against the real Handler confined client.
+	// Run every allowed tool against the real Handler confined client and verify foreign rows stay untouched.
+	beforeAllowedForeign := e.foreignDump(t)
 	for _, name := range allNames {
 		rule, ok := rules[name]
 		if !ok || !rule.allow {
 			continue
+		}
+		var beforeOne string
+		if name == "update_tasks" || name == "mark_notifications_read" {
+			beforeOne = e.dump(t)
+		}
+		if name == "mark_notifications_read" {
+			// By foreign notification ID first: must change nothing and keep foreign notification unread.
+			textID, okID := e.real.call(name, map[string]any{"ids": []string{e.foreignNotif, e.foreignPageNotif}})
+			if !okID {
+				t.Errorf("allowed tool %q (foreign ids) failed: %s", name, textID)
+			}
+			checkNoCanary(t, "allowed "+name+" (foreign ids)", textID)
+			if e.notifIsRead(t, e.foreignNotif) || e.notifIsRead(t, e.foreignPageNotif) {
+				t.Errorf("mark_notifications_read by foreign ID marked foreign notification read")
+			}
+			if after := e.dump(t); after != beforeOne {
+				diffDump(t, "mark_notifications_read by foreign ID", beforeOne, after)
+			}
 		}
 		text, okCall := e.real.call(name, rule.args)
 		if !okCall {
@@ -672,6 +801,44 @@ func TestConfinedJobEveryTool(t *testing.T) {
 			}
 		}
 		checkNoCanary(t, "allowed "+name, text, rule.canariesAllowed...)
+		if name == "update_tasks" {
+			payload := text
+			var parts []struct {
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal([]byte(text), &parts); err == nil && len(parts) > 0 {
+				payload = parts[0].Text
+			}
+			if !strings.Contains(payload, `"changed":0`) {
+				t.Errorf("update_tasks with foreign ID changed tasks: %s", text)
+			}
+			if after := e.dump(t); after != beforeOne {
+				diffDump(t, "update_tasks with foreign ID", beforeOne, after)
+			}
+		}
+		if name == "mark_notifications_read" {
+			if !e.notifIsRead(t, e.ownNotif) {
+				t.Errorf("mark_notifications_read all=true did not mark own notification read")
+			}
+			if e.notifIsRead(t, e.foreignNotif) || e.notifIsRead(t, e.foreignPageNotif) {
+				t.Errorf("mark_notifications_read all=true marked foreign notification read (issue=%v page=%v)",
+					e.notifIsRead(t, e.foreignNotif), e.notifIsRead(t, e.foreignPageNotif))
+			}
+		}
+	}
+
+	// Verify claim_task without task_id cannot take a ready foreign issue.
+	beforeClaimNext := e.dump(t)
+	if text, okCall := e.real.call("claim_task", map[string]any{"project": e.p.Key}); okCall {
+		t.Errorf("claim_task without task_id took a foreign ready issue: %s", text)
+	} else {
+		if !hasCode(text, []string{"none_ready"}) {
+			t.Errorf("claim_task without task_id returned %s, want none_ready", text)
+		}
+		checkNoCanary(t, "claim_task next", text)
+	}
+	if after := e.dump(t); after != beforeClaimNext {
+		diffDump(t, "claim_task next with ready foreign issue", beforeClaimNext, after)
 	}
 
 	// Verify allowed reads on the own issue Graph and human-linked page contain no canary text.
@@ -707,6 +874,9 @@ func TestConfinedJobEveryTool(t *testing.T) {
 			t.Errorf("%s missing %q in: %.400s", tc.label, tc.want, text)
 		}
 		checkNoCanary(t, tc.label, text)
+	}
+	if afterAllowedForeign := e.foreignDump(t); afterAllowedForeign != beforeAllowedForeign {
+		diffDump(t, "allowed MCP calls foreign rows", beforeAllowedForeign, afterAllowedForeign)
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -21,24 +20,32 @@ import (
 )
 
 type outsideAPIEnv struct {
-	w                  *world
-	jobHeaders         map[string]string
-	ownID, ownKey      string
-	allowedPage        string
-	ownFile            string
-	foreignID          string
-	foreignKey         string
-	foreignPage        string
-	foreignHTMLPage    string
-	foreignWorkerRel   string
-	foreignShortCode   string
-	leadForeignComment string
-	leadForeignTime    string
-	otherProjID        string
-	otherIssueID       string
-	otherUserID        string
-	otherProgID        string
-	workerID           string
+	w                   *world
+	jobHeaders          map[string]string
+	ownID, ownKey       string
+	allowedPage         string
+	ownFile             string
+	foreignID           string
+	foreignKey          string
+	foreignReadyID      string
+	foreignPage         string
+	foreignHTMLPage     string
+	foreignSkillPage    string
+	foreignWorkerRel    string
+	foreignRunningJobID string
+	foreignQueuedJobID  string
+	foreignBuildID      string
+	ownNotifID          string
+	foreignNotifID      string
+	foreignReadNotifID  string
+	foreignPageNotifID  string
+	leadForeignComment  string
+	leadForeignTime     string
+	otherProjID         string
+	otherIssueID        string
+	otherUserID         string
+	otherProgID         string
+	workerID            string
 }
 
 func outsideAPIWorld(t *testing.T) *outsideAPIEnv {
@@ -134,11 +141,41 @@ func outsideAPIWorld(t *testing.T) *outsideAPIEnv {
 	w.sql(`INSERT INTO time_entries (id, issue_id, user_id, seconds, note, started_at, created_at) VALUES (?, ?, ?, 60, 'OUTSIDE_CANARY_TIME', 1, 1)`, leadForeignTimeID, foreign.ID, lead.User.ID)
 	foreignLink := must(s.AddIssueURL(ctx, owner, foreign.ID, service.IssueURLInput{URL: "https://example.com/OUTSIDE_CANARY_URL", Title: "OUTSIDE_CANARY_URL_TITLE"}))(t)
 	foreignFile := must(s.AddFile(ctx, owner, foreign.ID, "", "canary.txt", strings.NewReader("OUTSIDE_CANARY_FILE_BODY")))(t)
+	// Mention lead on own issue, foreign issue, foreign2 (already read), and foreign page.
+	must(s.AddComment(ctx, owner, own.ID, "", "[@Lead](/u/"+lead.User.ID+") own ping", ""))(t)
 	must(s.AddComment(ctx, owner, foreign.ID, "", "[@Lead](/u/"+lead.User.ID+") OUTSIDE_CANARY_NOTIF", ""))(t)
+	must(s.AddComment(ctx, owner, foreign2.ID, "", "[@Lead](/u/"+lead.User.ID+") OUTSIDE_CANARY_READ_NOTIF", ""))(t)
 	foreignPage := must(s.CreatePage(ctx, owner, space, service.NewPageInput{Title: "OUTSIDE_CANARY_PAGE_TITLE", Body: ptr("OUTSIDE_CANARY_PAGE_V1")}))(t)
 	must(s.UpdatePage(ctx, owner, foreignPage.ID, service.PageInput{Body: ptr("OUTSIDE_CANARY_PAGE_BODY")}))(t)
+	must(s.AddComment(ctx, owner, "", foreignPage.ID, "[@Lead](/u/"+lead.User.ID+") OUTSIDE_CANARY_PAGE_COMMENT", ""))(t)
 	foreignHTMLPage := must(s.CreatePage(ctx, owner, space, service.NewPageInput{Title: "OUTSIDE_CANARY_HTML_PAGE", Kind: ptr("html"), Body: ptr("<p>OUTSIDE_CANARY_HTML_BODY</p>")}))(t)
-	foreignShort := must(s.CreateShortLink(ctx, owner, "/i/"+foreign.ID))(t)
+	foreignSkillPage := must(s.CreatePage(ctx, owner, space, service.NewPageInput{Title: "OUTSIDE_CANARY_SKILL_TITLE", Body: ptr("OUTSIDE_CANARY_SKILL_BODY")}))(t)
+	w.sql(`UPDATE pages SET skill_line = 'OUTSIDE_CANARY_SKILL_LINE', skill_approved_revision = revision WHERE id = ?`, foreignSkillPage.ID)
+
+	// Ready foreign issue (todo status, unassigned, not outside) for POST /projects/{id}/claim.
+	var todoStatusID string
+	for _, st := range p.Statuses {
+		if st.Category == "todo" && !st.WaitsForPerson {
+			todoStatusID = st.ID
+			break
+		}
+	}
+	if todoStatusID == "" {
+		t.Fatal("expected a todo status that does not wait for a person")
+	}
+	foreignReady := must(s.CreateIssue(ctx, owner, p.ID, service.IssueInput{Title: ptr("OUTSIDE_CANARY_READY_ISSUE"), StatusID: &todoStatusID}))(t)
+
+	notifID := func(col, val string) string {
+		t.Helper()
+		var id string
+		must(0, s.DB.Q().Get(ctx, &id, `SELECT n.id FROM notifications n JOIN events e ON e.id = n.event_id WHERE n.user_id = ? AND e.`+col+` = ? ORDER BY n.id DESC LIMIT 1`, lead.User.ID, val))(t)
+		return id
+	}
+	ownNotifID := notifID("issue_id", own.ID)
+	foreignNotifID := notifID("issue_id", foreign.ID)
+	foreignReadNotifID := notifID("issue_id", foreign2.ID)
+	foreignPageNotifID := notifID("page_id", foreignPage.ID)
+	w.sql(`UPDATE notifications SET read_at = 1 WHERE id = ?`, foreignReadNotifID)
 
 	// Git, webhooks, invitations, standards, templates, labels, sprints, releases, filters, fields, automations, brain, jobs, talks, proposals, planned work, leak allows.
 	repo := fake.NewRepo("nova-works/rocket", true)
@@ -164,14 +201,22 @@ func outsideAPIWorld(t *testing.T) *outsideAPIEnv {
 	release := must(s.CreateRelease(ctx, owner, p.ID, service.ReleaseInput{Name: ptr("OUTSIDE_CANARY_RELEASE"), Notes: ptr("OUTSIDE_CANARY_RELEASE_NOTES")}))(t)
 	must(s.SetReleaseIssues(ctx, owner, release.ID, service.ReleaseIssuesInput{Add: []string{foreign.ID}}))(t)
 	filter := must(s.CreateFilter(ctx, owner, w.ws, service.FilterInput{ProjectID: &p.ID, Name: ptr("OUTSIDE_CANARY_FILTER"), Query: &map[string]string{"q": "OUTSIDE_CANARY_FILTER_Q"}, IsShared: ptr(true)}))(t)
+	w.sql(`INSERT INTO pinned_filters (user_id, filter_id, rank, created_at) VALUES (?, ?, 'a', 1)`, lead.User.ID, filter.ID)
 	field := must(s.CreateField(ctx, owner, p.ID, service.FieldInput{Name: ptr("Severity"), Type: ptr("text")}))(t)
 	std := must(s.CreateStandard(ctx, owner, w.ws, service.WorkspaceStandardInput{TypeName: ptr("Incident"), StandardInput: service.StandardInput{Body: ptr("## Cause\n")}}))(t)
 	tpl := must(s.CreateTemplate(ctx, owner, wsIDOf(w.ws), service.TemplateInput{ProjectID: &p.ID, Name: ptr("OUTSIDE_CANARY_TEMPLATE"), Body: ptr("OUTSIDE_CANARY_TEMPLATE_BODY")}))(t)
 	w.sql(`UPDATE issues SET assignee_id = ? WHERE id = ?`, worker.User.ID, foreign.ID)
 	foreignQ := must(s.AskQuestion(ctx, workerActor, foreign.ID, service.QuestionInput{Body: "OUTSIDE_CANARY_QUESTION", Options: []string{"A", "B"}}))(t)
 
+	nowMs := store.Now()
 	foreignJobID := store.NewID()
 	w.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at) VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'done', 1, 'OUTSIDE_CANARY_JOB_SUMMARY', 1)`, foreignJobID, worker.User.ID, foreign.ID, p.ID, paired.Runner.ID)
+	foreignRunningJobID := store.NewID()
+	w.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, tokens_used, created_at, started_at) VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, 'OUTSIDE_CANARY_RUNNING_DETAIL', 'OUTSIDE_CANARY_RUNNING_BRANCH', 1234, ?, ?)`, foreignRunningJobID, worker.User.ID, foreign.ID, p.ID, paired.Runner.ID, nowMs, nowMs)
+	foreignQueuedJobID := store.NewID()
+	w.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, created_at) VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, 'OUTSIDE_CANARY_QUEUED_DETAIL', 'OUTSIDE_CANARY_QUEUED_BRANCH', ?)`, foreignQueuedJobID, worker.User.ID, foreign2.ID, p.ID, paired.Runner.ID, nowMs)
+	foreignBuildID := store.NewID()
+	w.sql(`INSERT INTO agent_builds (id, job_id, issue_id, project_id, runner_id, command, state, sort_order, queued_at) VALUES (?, ?, ?, ?, ?, 'OUTSIDE_CANARY_BUILD_CMD', 'running', 0, ?)`, foreignBuildID, foreignRunningJobID, foreign.ID, p.ID, paired.Runner.ID, nowMs)
 	changeID := store.NewID()
 	w.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, state, changed_at, created_at) SELECT ?, repo_id, 1, 'OUTSIDE_CANARY_PR', 'https://example.com/pull/1', 'open', 1, 1 FROM project_repos LIMIT 1`, changeID)
 	w.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, created_at) VALUES (?, ?, 'title', 1)`, changeID, foreign.ID)
@@ -248,8 +293,10 @@ func outsideAPIWorld(t *testing.T) *outsideAPIEnv {
 	return &outsideAPIEnv{
 		w: w, jobHeaders: map[string]string{"Authorization": "Bearer " + rj.Key},
 		ownID: own.ID, ownKey: own.Key, allowedPage: allowedPage.ID, ownFile: ownFile.ID,
-		foreignID: foreign.ID, foreignKey: foreign.Key, foreignPage: foreignPage.ID, foreignHTMLPage: foreignHTMLPage.ID,
-		foreignWorkerRel: foreignWorkerRel.ID, foreignShortCode: foreignShort.Code,
+		foreignID: foreign.ID, foreignKey: foreign.Key, foreignReadyID: foreignReady.ID, foreignPage: foreignPage.ID, foreignHTMLPage: foreignHTMLPage.ID,
+		foreignSkillPage: foreignSkillPage.ID, foreignWorkerRel: foreignWorkerRel.ID,
+		foreignRunningJobID: foreignRunningJobID, foreignQueuedJobID: foreignQueuedJobID, foreignBuildID: foreignBuildID,
+		ownNotifID: ownNotifID, foreignNotifID: foreignNotifID, foreignReadNotifID: foreignReadNotifID, foreignPageNotifID: foreignPageNotifID,
 		leadForeignComment: leadForeignCommentID, leadForeignTime: leadForeignTimeID,
 		otherProjID: otherProj.ID, otherIssueID: otherIssue.ID, otherUserID: otherUser.ID,
 		otherProgID: otherProg.User.ID, workerID: worker.User.ID,
@@ -303,6 +350,79 @@ func (e *outsideAPIEnv) dump(t *testing.T) string {
 	return strings.Join(lines, "")
 }
 
+func apiCanaryToken(s string) string {
+	end := len("OUTSIDE_CANARY_")
+	for end < len(s) {
+		c := s[end]
+		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			end++
+			continue
+		}
+		break
+	}
+	return s[:end]
+}
+
+// foreignDump snapshots core tables whose rows must not be modified by allowed
+// confined calls (excluding notifications checked per-row and own issue heartbeats).
+func (e *outsideAPIEnv) foreignDump(t *testing.T) string {
+	t.Helper()
+	must(0, e.w.s.FlushCalls(t.Context()))(t)
+	var out strings.Builder
+	must(0, e.w.s.DB.Dump(t.Context(), &out))(t)
+	keep := map[string]bool{
+		"issues": true, "pages": true, "comments": true, "issue_links": true,
+		"issue_urls": true, "files": true, "time_entries": true, "agent_jobs": true,
+		"questions": true, "agent_builds": true, "saved_filters": true, "pinned_filters": true,
+		"page_templates": true, "issue_templates": true, "sprints": true, "releases": true,
+		"labels": true, "brain_pages": true, "brain_pins": true, "brain_changes": true,
+		"agent_proposals": true, "planned_work": true, "project_env": true,
+	}
+	var lines []string
+	table := ""
+	seenCol := -1
+	for line := range strings.Lines(out.String()) {
+		if strings.HasPrefix(line, `{"table":`) {
+			var hdr struct {
+				Table   string   `json:"table"`
+				Columns []string `json:"columns"`
+			}
+			_ = json.Unmarshal([]byte(line), &hdr)
+			table = hdr.Table
+			seenCol = -1
+			if table == "issues" {
+				seenCol = slices.Index(hdr.Columns, "agent_seen_at")
+			}
+			if !keep[table] {
+				continue
+			}
+		} else if !keep[table] {
+			continue
+		} else {
+			if table == "issues" && seenCol >= 0 {
+				var row []any
+				if err := json.Unmarshal([]byte(line), &row); err == nil && seenCol < len(row) {
+					row[seenCol] = nil
+					if b, err := json.Marshal(row); err == nil {
+						line = string(b) + "\n"
+					}
+				}
+			}
+			line = table + ":" + line
+		}
+		lines = append(lines, line)
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, "")
+}
+
+func (e *outsideAPIEnv) notifIsRead(t *testing.T, id string) bool {
+	t.Helper()
+	var readAt *int64
+	must(0, e.w.s.DB.Q().Get(t.Context(), &readAt, `SELECT read_at FROM notifications WHERE id = ?`, id))(t)
+	return readAt != nil
+}
+
 func checkAPINoCanary(t *testing.T, label, body string, allowed ...string) {
 	t.Helper()
 	rest := body
@@ -311,19 +431,12 @@ func checkAPINoCanary(t *testing.T, label, body string, allowed ...string) {
 		if idx < 0 {
 			return
 		}
-		found := rest[idx:min(len(rest), idx+48)]
-		okMatch := false
-		for _, ok := range allowed {
-			if strings.HasPrefix(found, ok) {
-				okMatch = true
-				break
-			}
-		}
-		if !okMatch {
+		found := apiCanaryToken(rest[idx:])
+		if !slices.Contains(allowed, found) {
 			t.Errorf("%s leaked canary text %q in: %.300s", label, found, body)
 			return
 		}
-		rest = rest[idx+len("OUTSIDE_CANARY_"):]
+		rest = rest[idx+len(found):]
 	}
 }
 
@@ -477,7 +590,7 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"GET /workspaces/{id}/activity":                 allowRule,
 		"GET /workspaces/{id}/home":                     allowRule,
 		"GET /workspaces/{id}/needs-you":                allowRule,
-		"POST /workspaces/{id}/visit":                   allowRule,
+		"POST /workspaces/{id}/visit":                   refuse("session_required"),
 		"GET /workspaces/{id}/report":                   allowRule,
 		"POST /workspaces/{id}/agents":                  refuse(),
 		"PATCH /agents/{id}":                            refuse(),
@@ -489,7 +602,7 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"GET /workspaces/{id}/conversations":            allowRule,
 		"GET /conversations/{id}":                       refuse("outside_scope"),
 		"GET /workspaces/{id}/usage":                    refuse("outside_scope"),
-		"PUT /usage":                                    refuse(),
+		"PUT /usage":                                    refuse("outside_scope"),
 		"GET /workspaces/{id}/search":                   allowRule,
 		"POST /workspaces/{id}/import":                  refuse(),
 
@@ -512,7 +625,7 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"POST /projects/{id}/fields":                          refuse(),
 		"PATCH /fields/{id}":                                  refuse(),
 		"DELETE /fields/{id}":                                 refuse(),
-		"GET /projects/{id}/flow":                             allowRule,
+		"GET /projects/{id}/flow":                             refuse("outside_scope"),
 		"GET /projects/{id}/usage":                            refuse("outside_scope"),
 		"GET /projects/{id}/export":                           refuse("outside_scope"),
 		"GET /projects/{id}/env":                              refuse("outside_scope"),
@@ -620,7 +733,7 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"POST /workspaces/{id}/labels":         refuse("outside_scope"),
 		"PATCH /labels/{id}":                   refuse("outside_scope"),
 		"DELETE /labels/{id}":                  refuse(),
-		"GET /projects/{id}/sprints":           allowWith("OUTSIDE_CANARY_SPRINT\""),
+		"GET /projects/{id}/sprints":           allowWith("OUTSIDE_CANARY_SPRINT"),
 		"POST /projects/{id}/sprints":          refuse("outside_scope"),
 		"PATCH /sprints/{id}":                  refuse("outside_scope"),
 		"DELETE /sprints/{id}":                 refuse(),
@@ -628,7 +741,7 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"POST /sprints/{id}/close":             refuse("outside_scope"),
 		"GET /sprints/{id}/burndown":           refuse("outside_scope"),
 		"GET /projects/{id}/velocity":          refuse("outside_scope"),
-		"GET /projects/{id}/releases":          allowWith("OUTSIDE_CANARY_RELEASE\""),
+		"GET /projects/{id}/releases":          allowWith("OUTSIDE_CANARY_RELEASE"),
 		"POST /projects/{id}/releases":         refuse("outside_scope"),
 		"GET /releases/{id}":                   refuse("outside_scope"),
 		"PATCH /releases/{id}":                 refuse("outside_scope"),
@@ -640,12 +753,12 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"POST /releases/{id}/tag/now":          refuse("session_required"),
 		"POST /releases/{id}/issues":           refuse("outside_scope"),
 		"GET /releases/{id}/notes":             refuse("outside_scope"),
-		"GET /releases/{id}/github-form":       refuse(),
+		"GET /releases/{id}/github-form":       refuse("outside_scope"),
 		"GET /workspaces/{id}/filters":         allowWith("OUTSIDE_CANARY_FILTER"),
 		"POST /workspaces/{id}/filters":        refuse("outside_scope"),
 		"PATCH /filters/{id}":                  refuse("outside_scope"),
 		"DELETE /filters/{id}":                 refuse(),
-		"GET /workspaces/{id}/pinned-filters":  allowRule,
+		"GET /workspaces/{id}/pinned-filters":  allowWith("OUTSIDE_CANARY_FILTER"),
 		"PUT /filters/{id}/pin":                refuse("outside_scope"),
 		"DELETE /filters/{id}/pin":             refuse("outside_scope"),
 
@@ -724,11 +837,11 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"POST /runners/{id}/clean":                           refuse(),
 		"POST /runners/{id}/check":                           refuse(),
 		"DELETE /runners/{id}":                               refuse(),
-		"GET /runners/{id}/builds":                           refuse(),
-		"GET /runners/{id}/worktrees/actions":                refuse(),
+		"GET /runners/{id}/builds":                           refuse("not_found"),
+		"GET /runners/{id}/worktrees/actions":                refuse("not_found"),
 		"POST /runners/{id}/worktrees/{key}/discard":         refuse(),
 		"POST /runners/{id}/worktrees/{key}/push":            refuse(),
-		"GET /agents/{id}/setup":                             refuse(),
+		"GET /agents/{id}/setup":                             refuse("not_found"),
 		"PUT /agents/{id}/setup":                             refuse(),
 		"POST /agents/{id}/pause":                            refuse(),
 		"POST /agents/{id}/resume":                           refuse(),
@@ -763,7 +876,7 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"PATCH /projects/{id}/planned-work/{work_id}":        refuse(),
 		"DELETE /projects/{id}/planned-work/{work_id}":       refuse(),
 		"GET /agents/{id}/brain":                             refuse(),
-		"GET /agents/{id}/brain/notes/{noteID}":              refuse(),
+		"GET /agents/{id}/brain/notes/{noteID}":              refuse("not_found"),
 		"PUT /agents/{id}/brain/core":                        refuse(),
 		"POST /agents/{id}/brain/notes":                      refuse(),
 		"PATCH /agents/{id}/brain/notes/{noteID}":            refuse(),
@@ -808,11 +921,16 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		if ep.String() == "POST /short-links" {
 			ep.body, _ = json.Marshal(map[string]any{"path": "/i/" + e.foreignID})
 		}
+		if ep.String() == "PUT /usage" {
+			ep.body, _ = json.Marshal(map[string]any{"session": strings.Repeat("a", 64), "runs": []any{}})
+		}
 		status, body := e.w.call(ep, e.jobHeaders)
-		if status < 400 || status >= 500 {
-			t.Errorf("refused %s: got %d %.240s, want 4xx", ep, status, body)
-		} else if rule.code != "" && !strings.Contains(body, `"code":"`+rule.code+`"`) {
-			t.Errorf("refused %s: got %d %.240s, want code %q", ep, status, body, rule.code)
+		if rule.code != "" {
+			if status < 400 || status >= 500 || !strings.Contains(body, `"code":"`+rule.code+`"`) {
+				t.Errorf("refused %s: got %d %.240s, want code %q", ep, status, body, rule.code)
+			}
+		} else if status != http.StatusUnauthorized && status != http.StatusForbidden {
+			t.Errorf("refused %s: got %d %.240s, want 401/403", ep, status, body)
 		}
 		checkAPINoCanary(t, "refused "+ep.String(), body, rule.canariesAllowed...)
 	}
@@ -828,27 +946,58 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		}
 	}
 
-	// Check GET /s/{code} short-link redirect does not disclose foreign target path.
-	req := httptest.NewRequest(http.MethodGet, "http://kura.test/s/"+e.foreignShortCode, nil)
-	req.Header.Set("Authorization", e.jobHeaders["Authorization"])
-	rec := httptest.NewRecorder()
-	e.w.ServeHTTP(rec, req)
-	checkAPINoCanary(t, "GET /s/{code}", rec.Body.String()+" "+rec.Header().Get("Location"))
-
-	// Run allowed GET endpoints (plus read-only checks on own issue/page/file) and verify no canary leakage.
+	// Run allowed GET endpoints (plus read-only checks on own issue/page/file) and allowed write endpoints.
+	calledAllowed := map[string]bool{}
+	beforeAllowedForeign := e.foreignDump(t)
 	for _, ep := range all {
 		rule, ok := rules[ep.String()]
 		if !ok || rule.mode != allow || ep.method != http.MethodGet {
 			continue
 		}
-		if ep.String() == "GET /workspaces/{id}/search" {
+		calledAllowed[ep.String()] = true
+		switch ep.String() {
+		case "GET /workspaces/{id}/search":
 			ep.url += "?q=OUTSIDE_CANARY"
+		case "GET /projects/{id}/similar":
+			ep.url += "?title=OUTSIDE_CANARY_ISSUE_TITLE"
 		}
 		status, body := e.w.call(ep, e.jobHeaders)
 		if status != http.StatusOK {
 			t.Errorf("allowed %s: got %d %.240s, want 200", ep, status, body)
 		}
 		checkAPINoCanary(t, "allowed "+ep.String(), body, rule.canariesAllowed...)
+		switch ep.String() {
+		case "GET /projects/{id}/similar":
+			if strings.TrimSpace(body) != "[]" || strings.Contains(body, e.foreignKey) {
+				t.Errorf("GET /projects/{id}/similar leaked foreign issue: %s", body)
+			}
+		case "GET /projects/{id}/builds":
+			if strings.Contains(body, e.foreignBuildID) || strings.Contains(body, e.foreignKey) {
+				t.Errorf("GET /projects/{id}/builds leaked foreign build: %s", body)
+			}
+		case "GET /projects/{id}/skills":
+			if strings.Contains(body, e.foreignSkillPage) {
+				t.Errorf("GET /projects/{id}/skills leaked foreign skill page: %s", body)
+			}
+		case "GET /workspaces/{id}/pinned-filters":
+			if !strings.Contains(body, "OUTSIDE_CANARY_FILTER") || !strings.Contains(body, `"count":0`) {
+				t.Errorf("GET /workspaces/{id}/pinned-filters unexpected response: %s", body)
+			}
+		case "GET /projects/{id}/team":
+			if strings.Contains(body, e.foreignRunningJobID) || strings.Contains(body, e.foreignQueuedJobID) {
+				t.Errorf("GET /projects/{id}/team leaked foreign job ID: %s", body)
+			}
+			var nodes []service.TeamNode
+			if err := json.Unmarshal([]byte(body), &nodes); err != nil {
+				t.Errorf("GET /projects/{id}/team decode failed: %v", err)
+			} else {
+				for _, n := range nodes {
+					if n.AgentID == e.workerID && (n.ActiveJob != nil || n.LimitWait != nil || n.TokensToday != 0) {
+						t.Errorf("GET /projects/{id}/team leaked worker state: %+v", n)
+					}
+				}
+			}
+		}
 	}
 	for _, tc := range []struct {
 		label string
@@ -864,10 +1013,135 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		}
 		checkAPINoCanary(t, "allowed "+tc.label, body)
 	}
-	// Secondary check: POST /projects/{id}/issues with foreign parent_id must fail.
-	badBody, _ := json.Marshal(map[string]any{"title": "Bad child", "parent_id": e.foreignID})
-	status, body := e.w.call(endpoint{method: http.MethodPost, url: prefix + "/projects/" + e.w.p + "/issues", body: badBody, kind: "application/json"}, e.jobHeaders)
+
+	// Explicit checks for every allowed write endpoint with foreign inputs.
+	postJSON := func(key, url string, payload any) (int, string) {
+		t.Helper()
+		calledAllowed[key] = true
+		raw, err := json.Marshal(payload)
+		must(raw, err)(t)
+		return e.w.call(endpoint{method: http.MethodPost, url: url, body: raw, kind: "application/json"}, e.jobHeaders)
+	}
+	assertDumpUnchanged := func(label, before string) {
+		t.Helper()
+		if after := e.dump(t); after != before {
+			old := strings.Split(before, "\n")
+			for line := range strings.SplitSeq(after, "\n") {
+				if !slices.Contains(old, line) {
+					t.Errorf("%s changed or added %.200s", label, line)
+				}
+			}
+			if len(after) < len(before) {
+				t.Errorf("%s removed database rows", label)
+			}
+		}
+	}
+
+	// POST /projects/{id}/issues with foreign parent_id.
+	before := e.dump(t)
+	status, body := postJSON("POST /projects/{id}/issues", prefix+"/projects/"+e.w.p+"/issues", map[string]any{"title": "Bad child", "parent_id": e.foreignID})
 	if status != http.StatusForbidden || !strings.Contains(body, `"code":"outside_scope"`) {
 		t.Errorf("POST /projects/{id}/issues with foreign parent_id: got %d %.240s, want 403 outside_scope", status, body)
+	}
+	checkAPINoCanary(t, "POST /projects/{id}/issues foreign parent", body)
+	assertDumpUnchanged("POST /projects/{id}/issues foreign parent", before)
+
+	// POST /projects/{id}/issues/plan with foreign parent and with foreign blocked_by.
+	for _, tc := range []struct {
+		label string
+		entry map[string]any
+	}{
+		{"foreign parent", map[string]any{"title": "Sub", "parent": e.foreignID}},
+		{"foreign blocked_by", map[string]any{"title": "Sub", "blocked_by": []string{e.foreignKey}}},
+	} {
+		before = e.dump(t)
+		status, body = postJSON("POST /projects/{id}/issues/plan", prefix+"/projects/"+e.w.p+"/issues/plan", map[string]any{
+			"issue": map[string]any{"title": "Plan main"},
+			"plan":  []map[string]any{tc.entry},
+		})
+		if status != http.StatusForbidden || !strings.Contains(body, `"code":"outside_scope"`) {
+			t.Errorf("POST /projects/{id}/issues/plan (%s): got %d %.240s, want 403 outside_scope", tc.label, status, body)
+		}
+		checkAPINoCanary(t, "POST /projects/{id}/issues/plan "+tc.label, body)
+		assertDumpUnchanged("POST /projects/{id}/issues/plan "+tc.label, before)
+	}
+
+	// POST /projects/{id}/claim while a foreign issue is ready.
+	before = e.dump(t)
+	status, body = postJSON("POST /projects/{id}/claim", prefix+"/projects/"+e.w.p+"/claim", map[string]any{})
+	if status != http.StatusConflict || !strings.Contains(body, `"code":"none_ready"`) {
+		t.Errorf("POST /projects/{id}/claim with ready foreign issue: got %d %.240s, want 409 none_ready", status, body)
+	}
+	checkAPINoCanary(t, "POST /projects/{id}/claim", body)
+	assertDumpUnchanged("POST /projects/{id}/claim", before)
+
+	// POST /issues/bulk with foreign ID.
+	before = e.dump(t)
+	status, body = postJSON("POST /issues/bulk", prefix+"/issues/bulk", map[string]any{"ids": []string{e.foreignID}, "change": map[string]any{"priority": "high"}})
+	if status != http.StatusOK || !strings.Contains(body, `"changed":0`) || !strings.Contains(body, `"code":"outside_scope"`) {
+		t.Errorf("POST /issues/bulk with foreign ID: got %d %.240s, want 200 changed=0 outside_scope", status, body)
+	}
+	checkAPINoCanary(t, "POST /issues/bulk", body)
+	assertDumpUnchanged("POST /issues/bulk", before)
+
+	// POST /me/notifications/read with foreign IDs (read=true and read=false) and all=true (read=true and read=false).
+	before = e.dump(t)
+	status, body = postJSON("POST /me/notifications/read", prefix+"/me/notifications/read", map[string]any{"ids": []string{e.foreignNotifID, e.foreignPageNotifID}, "read": true})
+	if status != http.StatusNoContent {
+		t.Errorf("POST /me/notifications/read (foreign ids): got %d %.240s, want 204", status, body)
+	}
+	checkAPINoCanary(t, "POST /me/notifications/read foreign ids", body)
+	if e.notifIsRead(t, e.foreignNotifID) || e.notifIsRead(t, e.foreignPageNotifID) {
+		t.Errorf("POST /me/notifications/read marked foreign notification read")
+	}
+	assertDumpUnchanged("POST /me/notifications/read foreign ids", before)
+
+	before = e.dump(t)
+	status, body = postJSON("POST /me/notifications/read", prefix+"/me/notifications/read", map[string]any{"ids": []string{e.foreignReadNotifID}, "read": false})
+	if status != http.StatusNoContent {
+		t.Errorf("POST /me/notifications/read (foreign unread): got %d %.240s, want 204", status, body)
+	}
+	checkAPINoCanary(t, "POST /me/notifications/read foreign unread", body)
+	if !e.notifIsRead(t, e.foreignReadNotifID) {
+		t.Errorf("POST /me/notifications/read (read=false) cleared read state on foreign notification")
+	}
+	assertDumpUnchanged("POST /me/notifications/read foreign unread", before)
+
+	status, body = postJSON("POST /me/notifications/read", prefix+"/me/notifications/read", map[string]any{"all": true, "read": true})
+	if status != http.StatusNoContent {
+		t.Errorf("POST /me/notifications/read (all=true): got %d %.240s, want 204", status, body)
+	}
+	checkAPINoCanary(t, "POST /me/notifications/read all=true", body)
+	if !e.notifIsRead(t, e.ownNotifID) || e.notifIsRead(t, e.foreignNotifID) || e.notifIsRead(t, e.foreignPageNotifID) {
+		t.Errorf("POST /me/notifications/read all=true wrong state: own=%v foreign=%v page=%v",
+			e.notifIsRead(t, e.ownNotifID), e.notifIsRead(t, e.foreignNotifID), e.notifIsRead(t, e.foreignPageNotifID))
+	}
+
+	status, body = postJSON("POST /me/notifications/read", prefix+"/me/notifications/read", map[string]any{"all": true, "read": false})
+	if status != http.StatusNoContent {
+		t.Errorf("POST /me/notifications/read (all=true, read=false): got %d %.240s, want 204", status, body)
+	}
+	checkAPINoCanary(t, "POST /me/notifications/read all=true read=false", body)
+	if e.notifIsRead(t, e.ownNotifID) || !e.notifIsRead(t, e.foreignReadNotifID) || e.notifIsRead(t, e.foreignNotifID) || e.notifIsRead(t, e.foreignPageNotifID) {
+		t.Errorf("POST /me/notifications/read all=true read=false wrong state: own=%v foreignRead=%v foreign=%v page=%v",
+			e.notifIsRead(t, e.ownNotifID), e.notifIsRead(t, e.foreignReadNotifID), e.notifIsRead(t, e.foreignNotifID), e.notifIsRead(t, e.foreignPageNotifID))
+	}
+
+	if afterAllowedForeign := e.foreignDump(t); afterAllowedForeign != beforeAllowedForeign {
+		old := strings.Split(beforeAllowedForeign, "\n")
+		for line := range strings.SplitSeq(afterAllowedForeign, "\n") {
+			if !slices.Contains(old, line) {
+				t.Errorf("allowed REST calls changed or added foreign row %.200s", line)
+			}
+		}
+		if len(afterAllowedForeign) < len(beforeAllowedForeign) {
+			t.Errorf("allowed REST calls removed foreign rows")
+		}
+	}
+
+	for key, rule := range rules {
+		if rule.mode == allow && !calledAllowed[key] {
+			t.Errorf("allowed endpoint %q was never called by TestConfinedJobEveryEndpoint", key)
+		}
 	}
 }

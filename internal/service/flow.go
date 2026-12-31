@@ -99,6 +99,9 @@ func (s *Service) Flow(ctx context.Context, a Actor, projectID string) (Flow, er
 	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return Flow{}, err
 	}
+	if a.outsideConfined() {
+		return Flow{}, errOutsideScope
+	}
 	zone, first, err := calendarOf(ctx, q, a)
 	if err != nil {
 		return Flow{}, err

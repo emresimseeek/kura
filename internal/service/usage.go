@@ -168,6 +168,8 @@ func (s *Service) SaveUsage(_ context.Context, a Actor, in UsageInput) (UsageSav
 		return out, fail(http.StatusForbidden, "forbidden", "Only the key of an agent can say what its runs used")
 	case !a.allows(ScopeWrite):
 		return out, errForbidden
+	case a.outsideConfined():
+		return out, errOutsideScope
 	}
 	if _, err := in.clean(); err != nil {
 		return out, err

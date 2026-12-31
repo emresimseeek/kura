@@ -1,3 +1,3 @@
 ### Fixed
 
-- Tightened confined job key checks across trash listings, exports, build variables, repository and code views, sprint and release details, usage reports, agent listings, proposals, planned work, archive counts, and workspace file uploads so confined jobs stay limited to their own issue and explicitly linked items.
+- A job on text from outside sees and changes only its own issue and what a person linked to it, in every list, export, report, notification update, and team view.
