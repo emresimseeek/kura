@@ -96,6 +96,7 @@ var releases = []struct{ version, migration string }{
 	{"2.6.1", "0094_lead_no_next_events"},
 	{"2.6.3", "0098_lead_team_idle"},
 	{"2.7.0", "0104_unread_agent_messages"},
+	{"2.7.1", "0109_runner_push_relay"},
 }
 
 // TestUpgrade brings a filled server of each release to the present version. No
