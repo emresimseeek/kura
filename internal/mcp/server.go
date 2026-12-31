@@ -38,7 +38,7 @@ Work on a task
 2. Take it with claim_task before you start, or let that find the next one; it omits linked page text (use get_task include pages). Leave a task that somebody else has.
 3. Put the pull request on it with add_task_link. Comment what you did, how you checked it and what is open. When you stop earlier, leave a handover with update_task.
 4. Then set the review status if there is one. Set done only when nothing is left to do, merging included.
-5. Blocked by another task: create_task_relation blocked_by. A person has to decide: ask_question, then look at get_task later. Where get_task says that a plan is needed, hand it in the same way before you begin. Never set done to get rid of a task.
+5. Real dependency only: create_task_relation blocked_by (order uses dates/rank). Person decides: ask_question, check get_task later; hand in required plans first. Never set done to drop a task.
 6. When a call answers stopped, a person ended your work: leave a handover, then end.
 
 New tasks

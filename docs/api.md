@@ -352,7 +352,7 @@ ReleaseNeed = {kind: "announced"|"workflow_blocked"|"tag_failed"|"stalled", rele
 Conversation = {id, type: "question"|"messages", question: Question|null, issue: {id, key, title}|null, project_id, from_id: id|null, to_id: id|null, to_ids?: id[], text: string, outside?: boolean, waits_since: time|null, last_at: time}
 ConversationList = {items: Conversation[], next: string|null, counts: {you: number, others: number}}
 ConversationMessagesPage = {items: Comment[], next: string|null, issue: {id, key, title}, project_id, agent_a: id|null, agent_b: id|null}
-AgentNeed = {kind: "signed_out"|"runner_away"|"disk_low"|"unpushed"|"proposal"|"brain_change", id, project_id?: id, runner_id?: id, runner_name?: string, agent_id?: id, issue_id?: id, issue_key?: string, program?: string, title?: string, commits?: number, reason: string, next_step: string, since: time}
+AgentNeed = {kind: "signed_out"|"runner_away"|"disk_low"|"unpushed"|"proposal"|"brain_change"|"team_idle", id, project_id?: id, runner_id?: id, runner_name?: string, agent_id?: id, issue_id?: id, issue_key?: string, program?: string, title?: string, commits?: number, reason: string, next_step: string, since: time}
 Label = {id, workspace_id, name, color}   // color: gray red orange amber green teal blue indigo purple pink
 ```
 
@@ -1990,9 +1990,10 @@ Delivery = {id, webhook_id, event_id, kind, state, attempts, status_code, last_e
 
 `check` is what reading the last nightly backup back found. `issues` and `pages` count the rows of the
 database, with the trash. `skipped` names what was not checked: `load`, when a dump of PostgreSQL was
-read but not loaded into a database (for lack of disk space or time, or in a check saved before dumps
-were loaded; such a check is `unchecked`, never silently `good`), and `rows`, when an archive does not
-say how many rows it has to have. `problem` is what administrators are told about; a backup is `late`
+read but not loaded into a database (for lack of disk space or time, which is `unchecked` at once, or
+in a `good` check saved by an older version before dumps were loaded, which becomes `unchecked` after
+36 hours from server start or from `checked_at`, whichever is first), and `rows`, when an archive does
+not say how many rows it has to have. `problem` is what administrators are told about; a backup is `late`
 after 36 hours.
 
 `last_action` in `AutoUpdateStatus` reflects the running version and the latest report: a candidate
@@ -2378,7 +2379,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `ask_question` | `task_id?, project?, question_id?, workspace?, question, explanation?, options`, `plan`, or `withdraw`; optional `for_person?, to?` (`to` accepts a person/connected agent or a list of up to 10 for questions; lets any writable agent ask on any task or without a task using `project`; `"me"` refused for agents) | write |
 | `duplicate_task` | `task_id, workspace?, title?` | write |
 | `update_tasks` | `task_ids` (at most 100), `workspace?, status?, priority?, assignee?, sprint?, parent?, start_date?, due_date?, add_labels?, remove_labels?, archived?` | write |
-| `update_project` | `project, workspace?, name?, description?, icon?` | write |
+| `update_project` | `project, workspace?, name?, description?, icon?, agents_lead_watch?, team_idle_hold?: {reason, until}` | write (manage, or team top agent for `team_idle_hold` alone) |
 | `update_time_entry` | `time_entry_id, minutes?, started_at?, note?` | write |
 | `delete_task_comment` | `comment_id` | delete |
 | `update_label` | `label` (name or ID), `workspace?, name?, color?` | write |

@@ -273,7 +273,7 @@ func (t *toolset) directory() {
 			}
 			return out, nil
 		})
-	add(t, "list_workspaces", reads, "Workspaces you can reach.",
+	add(t, "list_workspaces", reads, "Reachable workspaces.",
 		func(ctx context.Context, c *call, _ struct{}) (any, error) {
 			spaces, err := c.workspaceViews(ctx)
 			return map[string]any{"workspaces": spaces}, err
@@ -372,7 +372,7 @@ func (t *toolset) directory() {
 		Description *string `json:"description,omitempty"`
 		Icon        *string `json:"icon,omitempty" jsonschema:"icon"`
 	}
-	add(t, "create_project", adds, "Create a project (only when asked).",
+	add(t, "create_project", adds, "Create project (only if asked).",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
@@ -387,20 +387,21 @@ func (t *toolset) directory() {
 			return out, err
 		})
 	type edit struct {
-		Project         string  `json:"project" jsonschema:"key/name/ID"`
-		Workspace       string  `json:"workspace,omitempty"`
-		Name            *string `json:"name,omitempty"`
-		Description     *string `json:"description,omitempty"`
-		Icon            *string `json:"icon,omitempty" jsonschema:"Lucide icon"`
-		AgentsLeadWatch *bool   `json:"agents_lead_watch,omitempty"`
+		Project         string                     `json:"project" jsonschema:"key/name/ID"`
+		Workspace       string                     `json:"workspace,omitempty"`
+		Name            *string                    `json:"name,omitempty"`
+		Description     *string                    `json:"description,omitempty"`
+		Icon            *string                    `json:"icon,omitempty" jsonschema:"Lucide icon"`
+		AgentsLeadWatch *bool                      `json:"agents_lead_watch,omitempty"`
+		TeamIdleHold    *service.TeamIdleHoldInput `json:"team_idle_hold,omitempty"`
 	}
-	add(t, "update_project", changes, "Edit project name, description, icon, agents_lead_watch (manage).",
+	add(t, "update_project", changes, "Edit project, agents_lead_watch (manage), team_idle_hold (lead/manage; empty clears).",
 		func(ctx context.Context, c *call, in edit) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
 				return nil, err
 			}
-			d, err := c.s.UpdateProject(ctx, c.a, p.ID, service.ProjectInput{Name: in.Name, Description: in.Description, Icon: in.Icon, AgentsLeadWatch: in.AgentsLeadWatch})
+			d, err := c.s.UpdateProject(ctx, c.a, p.ID, service.ProjectInput{Name: in.Name, Description: in.Description, Icon: in.Icon, AgentsLeadWatch: in.AgentsLeadWatch, TeamIdleHold: in.TeamIdleHold})
 			if err != nil {
 				return nil, err
 			}
@@ -437,7 +438,7 @@ func (t *toolset) directory() {
 		Name  *string `json:"name,omitempty"`
 		Color *string `json:"color,omitempty"`
 	}
-	add(t, "update_label", changes, "Rename or recolor a label.",
+	add(t, "update_label", changes, "Rename/recolor label.",
 		func(ctx context.Context, c *call, in editLabel) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {

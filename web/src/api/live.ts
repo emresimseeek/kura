@@ -187,7 +187,19 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
 function createRefresher(queryClient: QueryClient) {
   const again = new Set<string>();
   const stop = queryClient.getQueryCache().subscribe((event) => {
-    if (event.type !== "updated" || event.action.type !== "success") return;
+    if (event.type === "removed") {
+      again.delete(event.query.queryHash);
+      return;
+    }
+    if (event.type !== "updated") return;
+    if (
+      (event.action.type === "setState" || event.action.type === "error") &&
+      event.query.state.fetchStatus === "idle"
+    ) {
+      again.delete(event.query.queryHash);
+      return;
+    }
+    if (event.action.type !== "success") return;
     if (event.action.manual || !again.delete(event.query.queryHash)) return;
     const { queryKey } = event.query;
     void queryClient.invalidateQueries({ queryKey, exact: true });
