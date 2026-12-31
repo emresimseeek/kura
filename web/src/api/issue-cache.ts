@@ -645,6 +645,14 @@ const nothing: Placed = {
 };
 
 /**
+ * Whether the cache holds a newer title or description. The revision only grows, so this answer was
+ * read before a save that is known here, and would take it back.
+ */
+function outdated(queryClient: QueryClient, issue: Issue): boolean {
+  return (cachedIssue(queryClient, issue.id)?.revision ?? 0) > issue.revision;
+}
+
+/**
  * Puts an issue with all that belongs to it into the cache, wherever it is shown. isLatest says
  * whether this is the newest answer about an issue. An older one changes nothing.
  */
@@ -655,7 +663,7 @@ export function placeIssue(
   isLatest: (id: string) => boolean = () => true,
   beforeOverride?: Issue | IssueDetail,
 ): Placed {
-  if (!isLatest(issue.id)) return nothing;
+  if (!isLatest(issue.id) || outdated(queryClient, issue)) return nothing;
   const before = beforeOverride ?? cachedIssue(queryClient, issue.id);
   const projects = new Set<string>();
   const sprints = new Set<string>();
@@ -670,7 +678,7 @@ export function placeIssue(
   const unsure = place(queryClient, workspaceId, issue);
   const around = [issue.parent, ...issue.children, ...issue.links.map((link) => link.issue)];
   for (const other of around) {
-    if (!other || !isLatest(other.id)) continue;
+    if (!other || !isLatest(other.id) || outdated(queryClient, other)) continue;
     // It can be newer here than the cache. Its own message finds no difference any more.
     const known = cachedIssue(queryClient, other.id);
     unsure.push(...place(queryClient, workspaceId, other));
