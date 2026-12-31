@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
+import { patchQueryData } from "./query-client";
 import type { Account, ReleaseNews } from "./types";
 
 export function useReleaseNews(locale: string, enabled = true) {
@@ -18,7 +19,7 @@ export function useMarkNewsSeen() {
     mutationFn: () => api.post<{ has_unseen_news: boolean }>("/me/news/seen"),
     meta: { background: true },
     onSuccess: (result) => {
-      queryClient.setQueryData<Account>(keys.account, (prev) =>
+      patchQueryData<Account>(queryClient, keys.account, (prev) =>
         prev ? { ...prev, has_unseen_news: result.has_unseen_news } : prev,
       );
       void queryClient.invalidateQueries({ queryKey: ["news"] });
