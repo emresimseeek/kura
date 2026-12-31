@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -246,9 +247,60 @@ func ConflictOf(err error) *BrainUndoConflict {
 	return nil
 }
 
+// SetClock replaces the service clock (including rate limiters and Started)
+// for deterministic simulations and returns a function that restores the previous clock.
+func (s *Service) SetClock(fn func() time.Time) func() {
+	if fn == nil {
+		fn = time.Now
+	}
+	prevClock, prevStarted := s.clock, s.Started
+	s.clock = fn
+	s.Started = fn()
+	for _, l := range []*limiter{s.limits, s.shortLinks, s.daily, s.errorLimits} {
+		if l != nil {
+			l.setClock(fn)
+		}
+	}
+	return func() {
+		s.clock = prevClock
+		s.Started = prevStarted
+		for _, l := range []*limiter{s.limits, s.shortLinks, s.daily, s.errorLimits} {
+			if l != nil {
+				l.setClock(prevClock)
+			}
+		}
+	}
+}
+
+// SetPollTimeout configures how long PollRunner waits when no job is queued.
+func (s *Service) SetPollTimeout(d time.Duration) {
+	s.pollTimeout = d
+}
+
+var randHook atomic.Pointer[io.Reader]
+
+// SetRandReader replaces the randomness source used for tokens, sealed values,
+// and untrusted-data fence nonces for deterministic simulations and returns a
+// function that restores the previous source. Do not use in parallel tests.
+func SetRandReader(r io.Reader) func() {
+	var p *io.Reader
+	if r != nil {
+		p = &r
+	}
+	prev := randHook.Swap(p)
+	return func() { randHook.Store(prev) }
+}
+
+func randRead(b []byte) (int, error) {
+	if r := randHook.Load(); r != nil {
+		return io.ReadFull(*r, b)
+	}
+	return rand.Read(b)
+}
+
 func randomToken(prefix string) string {
 	b := make([]byte, 32)
-	rand.Read(b)
+	randRead(b)
 	return prefix + base64.RawURLEncoding.EncodeToString(b)
 }
 
@@ -278,7 +330,7 @@ func hashToken(token string) string {
 // seal encrypts a value kept in the database. purpose binds it to its use.
 func (s *Service) seal(purpose, plain string) string {
 	nonce := make([]byte, s.aead.NonceSize())
-	rand.Read(nonce)
+	randRead(nonce)
 	return base64.StdEncoding.EncodeToString(s.aead.Seal(nonce, nonce, []byte(plain), []byte(purpose)))
 }
 

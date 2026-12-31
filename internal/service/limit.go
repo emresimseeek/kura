@@ -11,11 +11,31 @@ import (
 type limiter struct {
 	window time.Duration
 	mu     sync.Mutex
+	clock  func() time.Time
 	hits   map[string][]time.Time
 }
 
 func newLimiter(window time.Duration) *limiter {
-	return &limiter{window: window, hits: map[string][]time.Time{}}
+	return &limiter{window: window, clock: time.Now, hits: map[string][]time.Time{}}
+}
+
+func (l *limiter) setClock(fn func() time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if fn == nil {
+		fn = time.Now
+	}
+	l.clock = fn
+}
+
+func (l *limiter) now() time.Time {
+	l.mu.Lock()
+	fn := l.clock
+	l.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return time.Now()
 }
 
 func (l *limiter) recent(key string, now time.Time) []time.Time {
@@ -42,7 +62,7 @@ type limit struct {
 // one is reached. It counts before the outcome is known, so that parallel
 // requests cannot get past a limit; undo takes the attempt back.
 func (l *limiter) take(limits ...limit) (undo func(), err error) {
-	return l.takeAt(time.Now(), limits...)
+	return l.takeAt(l.now(), limits...)
 }
 
 func (l *limiter) takeAt(now time.Time, limits ...limit) (undo func(), err error) {
@@ -74,7 +94,7 @@ func (l *limiter) takeAt(now time.Time, limits ...limit) (undo func(), err error
 
 // full reports whether one of the limits is reached.
 func (l *limiter) full(limits ...limit) bool {
-	return l.fullAt(time.Now(), limits...)
+	return l.fullAt(l.now(), limits...)
 }
 
 func (l *limiter) fullAt(now time.Time, limits ...limit) bool {

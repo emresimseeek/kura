@@ -1031,6 +1031,19 @@ func (r *Repo) AddCheckRun(suiteID int64, name, status, conclusion, rawURL strin
 	return id
 }
 
+// SetCheckRun updates the status and conclusion of an existing check run.
+func (r *Repo) SetCheckRun(runID int64, status, conclusion string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	for _, cr := range r.checkRuns {
+		if cr.id == runID {
+			cr.status = status
+			cr.conclusion = conclusion
+			break
+		}
+	}
+}
+
 // SetCheckSuiteApp changes the app slug reported for an existing check suite.
 func (r *Repo) SetCheckSuiteApp(suiteID int64, appSlug string) {
 	r.f.mu.Lock()
