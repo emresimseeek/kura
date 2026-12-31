@@ -355,8 +355,13 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 		setupCtx, setupCancel := context.WithTimeout(appCtx, time.Duration(buildproto.MaxAppTimeoutSec)*time.Second)
 		code, to, ccl, runErr := w.execShell(setupCtx, ar, projDir, buildDir, appTmpDir, "", env, req.SetupCmd, outWriter)
 		setupCancel()
-		if runErr != nil && code == 0 {
-			code = 1
+		failure := "build_setup failed"
+		if runErr != nil {
+			failure += ": " + runErr.Error()
+			_, _ = fmt.Fprintf(streamWriter, "build worker: %v\n", runErr)
+			if code == 0 {
+				code = 1
+			}
 		}
 		if code != 0 || to || ccl {
 			if !to && !ccl {
@@ -374,7 +379,7 @@ func (w *Worker) handleAppStart(parentCtx context.Context, conn net.Conn, req bu
 				Canceled: ccl,
 				SetupRan: true,
 				SetupOK:  false,
-				Error:    "build_setup failed",
+				Error:    failure,
 			})
 			return
 		}
