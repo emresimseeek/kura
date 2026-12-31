@@ -93,6 +93,7 @@ type Service struct {
 	wakeLost        wakeLostState
 	git             gitClients
 	oidc            oidcState
+	googleKeys      googleKeySetState
 	ssoWarn         ssoWarnState
 	runners         runnerHub
 	selfErr         selfErrors

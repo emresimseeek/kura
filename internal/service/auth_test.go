@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"encoding/base32"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -350,32 +349,33 @@ func TestProviderSignIn(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		e.Cfg.Google = config.OAuthApp{ClientID: "id", ClientSecret: "secret"}
-		profile := ""
-		e.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
-			body := profile
-			if r.Method == http.MethodPost {
-				body = `{"access_token": "t"}`
-			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: r}, nil
-		})}
+		googleSrv := newGoogleTestServer(t, e.clock, "id")
+		e.HTTP = &http.Client{Transport: googleSrv}
 		sign := func(a Actor, invite string) (string, error) {
 			redirect, cookie, err := e.StartOAuth(ctx, a, "google", invite)
 			e.ok(err)
 			u := must(url.Parse(redirect))(t)
 			_, err = e.FinishOAuth(ctx, a, "google", "forged", "code", cookie, "")
 			e.refused(err, "oauth_expired")
+			googleSrv.set(func() { googleSrv.codes["code"] = u.Query().Get("nonce") })
 			return e.FinishOAuth(ctx, a, "google", u.Query().Get("state"), "code", cookie, "")
 		}
 		// It never opens sign-up, not even for a known address.
 		must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
-		profile = `{"sub": "1", "email": "tina@example.com", "email_verified": true, "name": "Tina"}`
+		googleSrv.set(func() {
+			googleSrv.claims = map[string]any{"sub": "1", "email": "tina@example.com", "email_verified": true, "name": "Tina"}
+		})
 		e.refused(skip(sign(Actor{}, "")), "not_linked")
 		_, link, err := e.Invite(ctx, e.owner, e.ws.ID, InvitationInput{Email: "gina@example.com", Role: "member"})
 		e.ok(err)
 		e.refused(skip(sign(Actor{}, e.token(link))), "wrong_email")
-		profile = `{"sub": "2", "email": "gina@example.com", "email_verified": false, "name": "Gina"}`
+		googleSrv.set(func() {
+			googleSrv.claims = map[string]any{"sub": "2", "email": "gina@example.com", "email_verified": false, "name": "Gina"}
+		})
 		e.refused(skip(sign(Actor{}, e.token(link))), "wrong_email")
-		profile = `{"sub": "2", "email": "Gina@example.com", "email_verified": true, "name": "Gina"}`
+		googleSrv.set(func() {
+			googleSrv.claims = map[string]any{"sub": "2", "email": "Gina@example.com", "email_verified": true, "name": "Gina"}
+		})
 		gina := must(e.SessionActor(ctx, must(sign(Actor{}, e.token(link)))(t), ""))(t)
 		if acc := must(e.Me(ctx, gina))(t); !acc.EmailVerified || acc.HasPassword || len(acc.Providers) != 1 {
 			t.Errorf("the new account: %+v", acc)
@@ -386,7 +386,9 @@ func TestProviderSignIn(t *testing.T) {
 		// Linking needs the session it was started from, and one owner.
 		tina := must(e.login("tina@example.com", password, ""))(t)
 		e.refused(skip(sign(tina, "")), "already_linked")
-		profile = `{"sub": "3", "email": "tina@example.com", "email_verified": true}`
+		googleSrv.set(func() {
+			googleSrv.claims = map[string]any{"sub": "3", "email": "tina@example.com", "email_verified": true}
+		})
 		if token := must(sign(tina, ""))(t); token != "" {
 			t.Error("linking opened a session")
 		}

@@ -19,6 +19,7 @@ function makeSettings(overrides: Partial<AdminSettings> = {}): AdminSettings {
     name: "Kura",
     registration: "closed",
     google: false,
+    google_domains: [],
     github: false,
     workspace_creation: "everyone",
     require_email_verification: false,
@@ -54,6 +55,7 @@ function makeProviders(
     name: "",
     trust_email: false,
     join: false,
+    allowed_domains: [],
     ...overrides[provider],
   }));
 }
@@ -217,6 +219,7 @@ describe("AdminSettings sign-in providers", () => {
           name: "",
           trust_email: false,
           join: false,
+          allowed_domains: [],
         };
         providers = providers.map((item) => (item.provider === "google" ? next : item));
         settings = { ...settings, google: true };
@@ -302,7 +305,7 @@ describe("AdminSettings sign-in providers", () => {
     const patches = calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings");
     for (const index of [0, 2, 3]) {
       const body = patches[index]?.body as Record<string, unknown>;
-      for (const field of ["google", "github", "oidc", "oidc_join"]) {
+      for (const field of ["google", "google_domains", "github", "oidc", "oidc_join"]) {
         expect(body).not.toHaveProperty(field);
       }
     }
@@ -335,6 +338,105 @@ describe("AdminSettings sign-in providers", () => {
       expect(
         screen.getByLabelText("Bu sunucudaki e-posta adreslerine güven", { exact: false }),
       ).toBeInTheDocument();
+    } finally {
+      setLocale("en");
+    }
+  });
+
+  it("saves allowed Google domains for env-configured Google and omits them from Save settings", async () => {
+    let settings = makeSettings({ google: true, google_domains: ["acme.example"] });
+    let providers = makeProviders({
+      google: {
+        source: "env",
+        configured: true,
+        enabled: true,
+        client_id: "env-g-id",
+        has_secret: true,
+        allowed_domains: ["acme.example"],
+      },
+    });
+    const calls = mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/settings": () => settings,
+      "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
+        settings = { ...settings, ...body };
+        if (Array.isArray(body.google_domains)) {
+          providers = providers.map((item) =>
+            item.provider === "google"
+              ? { ...item, allowed_domains: body.google_domains as string[] }
+              : item,
+          );
+        }
+        return settings;
+      },
+      "GET /admin/settings/providers": () => providers,
+    });
+    const actor = userEvent.setup();
+    renderApp("/settings/admin/settings");
+
+    await actor.click(await screen.findByRole("button", { name: "View" }));
+    const domainsInput = screen.getByLabelText("Allowed domains for new accounts");
+    expect(domainsInput).toHaveValue("acme.example");
+    await actor.type(domainsInput, "\nbeta.example, gamma.example");
+    await actor.click(screen.getByRole("button", { name: "Save domains" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+
+    const firstPatch = calls.find((c) => c.method === "PATCH" && c.path === "/admin/settings");
+    expect(firstPatch?.body).toEqual({
+      google_domains: ["acme.example", "beta.example", "gamma.example"],
+    });
+
+    // Main settings save omits google_domains so it never overwrites the domains list.
+    const nameInput = screen.getByLabelText("Instance name");
+    await actor.type(nameInput, " HQ");
+    await actor.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings"),
+      ).toHaveLength(2),
+    );
+    const secondPatch = calls.filter(
+      (c) => c.method === "PATCH" && c.path === "/admin/settings",
+    )[1];
+    expect(secondPatch?.body).not.toHaveProperty("google_domains");
+  });
+
+  it("renders allowed Google domains in Turkish", async () => {
+    setLocale("tr");
+    try {
+      mockApi({
+        "GET /instance": instance,
+        "GET /me": makeAccount({ is_admin: true, locale: "tr" }),
+        "GET /me/notifications": { unread: 0, items: [] },
+        "GET /workspaces": [makeWorkspace()],
+        "GET /workspaces/workspace-1/projects": [makeProject()],
+        "GET /admin/settings": () =>
+          makeSettings({ google: true, google_domains: ["acme.example"] }),
+        "GET /admin/settings/providers": () =>
+          makeProviders({
+            google: {
+              source: "env",
+              configured: true,
+              enabled: true,
+              client_id: "env-g-id",
+              has_secret: true,
+              allowed_domains: ["acme.example"],
+            },
+          }),
+      });
+      const actor = userEvent.setup();
+      renderApp("/settings/admin/settings");
+      await actor.click(
+        (await screen.findAllByRole("button", { name: "Göster" }))[0] as HTMLElement,
+      );
+      expect(
+        await screen.findByLabelText("Yeni hesaplar için izinli alan adları"),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Alan adlarını kaydet" })).toBeInTheDocument();
     } finally {
       setLocale("en");
     }

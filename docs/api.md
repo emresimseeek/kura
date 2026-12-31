@@ -223,8 +223,10 @@ WakeKeyCreated = {id, connection_id, prefix, token, created_at}
   earliest. Opened while signed in, the start path links the
   provider. An invitation counts only when its token was sent as `invite` and the
   provider's verified email is the invited one. With `oidc_join`, somebody new with a verified email gets an account
-  through `oidc` without an invitation, and no workspace. An account that has the email already is never linked by it: that is
-  `not_linked`, as without an account. A provider that is switched off is `not_found`.
+  through `oidc` without an invitation, and no workspace. With `google_domains` set, somebody new signing in through
+  `google` gets an account without an invitation and without a workspace when the verified Google ID token carries a
+  matching `hd` claim and `email_verified` is `true` (never by email suffix or a request parameter). An account that
+  has the email already is never linked by it: that is `not_linked`, as without an account. A provider that is switched off is `not_found`.
 - Email: opening a mailed link (verification or password reset) or signing in through a
   provider with the same verified address verifies it. An invitation link does not,
   because the person who invites sees it too. A mailed password reset that verifies an
@@ -1151,9 +1153,10 @@ and switch on rules, agents too.
 ```ts
 Automation = {id, project_id, name, enabled, trigger: AutomationTrigger, condition: {[name]: string}, actions: AutomationAction[], after_rules: boolean, max_per_hour: int,
   runs_as: id|null, runs_as_time_zone: string|null, created_by: id|null, off_reason: string|null, failures: int, next_run_at: time|null, last_run_at: time|null, revision, created_at, updated_at}
-AutomationTrigger = {on: "issue.created"|"issue.changed"|"issue.resolved"|"issue.reopened"|"comment.created"|"issue.overdue"|"pull.merged"|"pull.failed"|"release.released"|"schedule",
+AutomationTrigger = {on: "issue.created"|"issue.changed"|"issue.resolved"|"issue.reopened"|"comment.created"|"issue.overdue"|"pull.merged"|"pull.failed"|"pull.opened"|"release.released"|"schedule",
   field?: string, from?: string[], to?: string[],   // issue.changed only
   by?: "people"|"agents",   // issue.created, changed, resolved, reopened and comment.created only
+  author?: string,   // pull.opened only: GitHub login, or name[bot] for a bot account (such as dependabot[bot])
   every?: string, time?: string, date?: date}   // schedule only: 1d, 2w, 1m or 1w:mon,thu; HH:MM; the first day
 AutomationAction = {do: "set"|"comment"|"create_issue"|"link"|"notify"|"start_agent",
   status_id?: id, type_id?: id, priority?: "none"|"low"|"medium"|"high"|"urgent", assignee_id?: string, sprint_id?: string, add_label_ids?: id[], due_in_days?: int,   // set and create_issue
@@ -1179,7 +1182,24 @@ AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, ke
   project or shape the list. `me` is whoever the rule acts for. It is judged when the run
   begins, a moment after the change. A `schedule` with a condition acts on each issue that
   matches, at most `max_per_hour` of them at once. Without one it has no issue, like
-  `release.released`, and can only `create_issue` and `notify`.
+  `release.released` and `pull.opened`, and can only `create_issue` and `notify`.
+- **pull.opened** fires once per same-repository pull request opened after the repository was
+  connected, when its changed files are first read from GitHub (re-reads, edits, rebases, and
+  reopens do not fire it again). Forks, outside pull requests, and pull requests tracked in
+  `agent_pulls` (opened for Kura agent jobs) never match. `author` matches the GitHub account
+  case-insensitively: a value ending in `[bot]` (such as `dependabot[bot]`) matches only a
+  `Bot` account, and any other value matches only a non-`Bot` account. It takes no condition
+  and has no issue (`create_issue` and `notify` only). `create_issue` appends the pull request
+  link, author, any `.github/workflows/` paths touched (or a truncation warning if over 500
+  files), and the scrubbed, link-neutralized title, branch, base, workflow file names, and
+  description inside a randomized untrusted data block so pull request text cannot mention
+  people or link pages and files; `notify` cuts the rule text first so the link and workflow
+  warning always stay. Created issues are marked `from_outside_job`, so runner jobs started
+  on them stay confined (an agent-owned rule cannot assign such a new issue directly to an
+  agent; a person must own/enable the rule for that). When a run meets the hourly limit, a
+  paused agent owner, an archived project, or the daily limit of agent starts, it waits in
+  `queued` state instead of being skipped or switching the rule off. No extra GitHub App
+  permission is needed.
 - **issue.overdue** comes shortly after midnight for issues whose due date has passed since
   the rule was switched on. What was overdue before stays as it is. Of more than `max_per_hour`
   issues the rest waits for the next hours, and is left out when it is not overdue by then.
@@ -1207,7 +1227,7 @@ AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, ke
 - **Chains.** A change by a rule starts others only when they have `after_rules`. What an
   agent changes that a rule started does start rules. Both count: after 3 in a row the
   chain ends. Only runner jobs are known by what started them. What a connected program changes, and
-  what GitHub reports (`pull.merged`, `pull.failed`), begins a new chain.
+  what GitHub reports (`pull.merged`, `pull.failed`, `pull.opened`), begins a new chain.
 - **Agents.** `start_agent` gives the issue to an agent and starts it, as an assignment by
   `runs_as` would: an approval that is needed stays needed. A comment or mention by a rule wakes no agent.
 - **Jobs on text from outside** can neither read nor write rules (403 `outside_scope`).
@@ -2010,7 +2030,7 @@ Only administrators, only with a browser session.
 | PUT, DELETE `/admin/workspaces/{id}/members/{user_id}` | `{role}`; Member. PUT also adds someone |
 | GET `/admin/audit?before=&limit=&action=&actor_id=&target_type=&target_id=` | `[{id, actor_id, actor_name, action, target_type, target_id, target_name, details, ip, created_at}]` |
 | GET `/admin/system` | see below |
-| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"\|"minor"\|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean, reports_project_id: string, reports_enabled: boolean, reports_reason: string}` |
+| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, google_domains: string[], github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"\|"minor"\|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean, reports_project_id: string, reports_enabled: boolean, reports_reason: string}` |
 | GET `/admin/settings/providers` | AuthProvider[] |
 | PUT `/admin/settings/providers/{provider}` | AuthProviderInput; answers AuthProvider |
 | DELETE `/admin/settings/providers/{provider}` | 204 |
@@ -2024,7 +2044,7 @@ Only administrators, only with a browser session.
 
 ```ts
 AdminUser = User & {last_seen_at, has_password, two_factor, providers: string[], email_verified: boolean}
-AuthProvider = {provider: "google"|"github"|"oidc", source: "none"|"env"|"db", configured: boolean, enabled: boolean, client_id: string, has_secret: boolean, redirect_url: string, issuer: string, name: string, trust_email: boolean, join: boolean}
+AuthProvider = {provider: "google"|"github"|"oidc", source: "none"|"env"|"db", configured: boolean, enabled: boolean, client_id: string, has_secret: boolean, redirect_url: string, issuer: string, name: string, trust_email: boolean, join: boolean, allowed_domains: string[]}
 AuthProviderInput = {client_id, client_secret?, issuer?, name?, trust_email?: boolean, enabled?: boolean}
 System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_connections,
   database: {ok, engine, version, migrations, size_bytes, latency_ms},
@@ -2147,7 +2167,11 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
 - `google` and `github` can be on only when they are configured (either by environment variables or
   through `/admin/settings/providers/{provider}`), and `providers` in `/instance`
   has only those that are on. The same holds for `oidc` and `oidc_join`, which lets new people join
-  through it. `require_email_verification` needs email. `name` is shown in the
+  through it, and for `google_domains` (at most 100 ASCII domain names, empty by default; also editable
+  when Google is configured by environment variables), which lets Google Workspace accounts whose
+  verified ID token has a matching `hd` claim and `email_verified: true` join without an invitation and
+  without a workspace. Existing accounts are never linked by email. Removing `google` through
+  `/admin/settings/providers/google` clears `google_domains`. `require_email_verification` needs email. `name` is shown in the
   page title and in mails, "Kura" when empty. With `workspace_creation: "admins"`, others get 403.
 - `/admin/settings/providers` manages `google`, `github` and `oidc` for signed-in administrators
   only (agents, API keys and connected programs get 403 `session_required`). Environment variables
