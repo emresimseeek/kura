@@ -33,7 +33,8 @@ var (
 
 // htmlBlock reports whether an HTML block starts with a line, and what ends it.
 func htmlBlock(rest string, inParagraph bool) (end *regexp.Regexp, ok bool) {
-	if rest[0] != '<' {
+	// A list item can be empty.
+	if rest == "" || rest[0] != '<' {
 		return nil, false
 	}
 	for _, kind := range htmlKinds {
