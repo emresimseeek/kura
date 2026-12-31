@@ -176,6 +176,7 @@ export const agents = {
   "run.reason.child_failed": "sub-issue failed",
   "run.reason.lead_waiting": "waiting work",
   "run.reason.lead_stuck": "stuck work",
+  "run.reason.lead_team_idle": "idle team",
   "run.wait.signed_out": "Program is signed out on this runner.",
   "run.wait.program_missing": "Program is not installed on this runner.",
   "run.wait.sandbox": "Sandbox is unavailable on this runner.",
