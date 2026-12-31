@@ -294,6 +294,10 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if isPush(r.URL.Path) {
+			srv.authenticatePush(next, w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, prefix+"/runner/") {
 			// Only runner tokens open /runner/*; cookies and normal API keys are rejected.
 			header := r.Header.Get("Authorization")

@@ -357,12 +357,16 @@ type EndRequest struct {
 type GitTokenRequest struct {
 	Attempt int    `json:"attempt"`
 	For     string `json:"for"`
+	// ThroughServer is set by the client when it asks to push.
+	ThroughServer bool `json:"through_server,omitempty"`
 }
 
 // GitTokenResponse is returned by POST /api/v1/runner/jobs/{id}/git.
 type GitTokenResponse struct {
 	Token     string `json:"token"`
 	ExpiresAt int64  `json:"expires_at"`
+	// PushPath is set when the server passes the push on. Token only reads then.
+	PushPath string `json:"push_path,omitempty"`
 }
 
 // ArtifactsRequest is sent to POST /api/v1/runner/jobs/{id}/artifacts and /artifacts/download.

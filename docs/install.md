@@ -108,6 +108,11 @@ The two examples are for a proxy installed on the machine itself. A proxy in a
 container cannot reach `127.0.0.1:8080` of the machine; give it the address under
 which its network reaches Kura.
 
+The runners push their work through Kura, so the proxy has to let a request as
+large as a push through, up to the 2 GB that GitHub takes. A proxy or CDN with a
+lower limit refuses larger pushes; Cloudflare allows 100 MB on its Free and Pro
+plans.
+
 ### Caddy
 
 Caddy gets a certificate, passes WebSocket connections and by default ignores an
@@ -149,7 +154,7 @@ server {
     ssl_certificate     /etc/letsencrypt/live/kura.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/kura.example.com/privkey.pem;
 
-    client_max_body_size 260m;   # above KURA_MAX_UPLOAD_MB and the 256 MB of an import
+    client_max_body_size 2g;     # a push of a runner; Kura limits every request itself
 
     location / {
         proxy_pass http://127.0.0.1:8080;

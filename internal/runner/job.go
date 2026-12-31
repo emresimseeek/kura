@@ -2875,7 +2875,7 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 		return nil
 	}
 
-	pushTok, err := j.getGitTokenWithRetry("push")
+	access, through, err := j.getPushAccessWithRetry()
 	if err != nil {
 		if errors.Is(err, ErrBranchMerged) {
 			j.stateMu.Lock()
@@ -2886,7 +2886,8 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 		}
 		return err
 	}
-	j.redactor.Add(pushTok)
+	j.redactor.Add(access)
+	j.redactor.Add(through.Token)
 
 	res, err := j.runner.repo.Push(j.ctx, repo.PushRequest{
 		RepoName:          j.job.Repo.Name,
@@ -2898,7 +2899,8 @@ func (j *runningJob) pushAndPR(isFinal bool) error {
 		FormerKeys:        j.job.Issue.FormerKeys,
 		BaseOID:           baseOID,
 		ExpectedRemoteOID: remoteOID,
-		PushToken:         pushTok,
+		PushToken:         access,
+		Through:           through,
 	})
 	if err != nil {
 		if j.ctx.Err() != nil {
@@ -3401,6 +3403,21 @@ func (j *runningJob) openPR(headOID string) error {
 }
 
 func (j *runningJob) getGitTokenWithRetry(purpose string) (string, error) {
+	resp, err := j.askGitWithRetry(purpose)
+	return resp.Token, err
+}
+
+// getPushAccessWithRetry returns the token that reads the repository and where to push.
+func (j *runningJob) getPushAccessWithRetry() (string, repo.PushAccess, error) {
+	resp, err := j.askGitWithRetry("push")
+	if err != nil {
+		return "", repo.PushAccess{}, err
+	}
+	through, err := j.runner.client.pushAccess(resp)
+	return resp.Token, through, err
+}
+
+func (j *runningJob) askGitWithRetry(purpose string) (GitTokenResponse, error) {
 	backoff := j.runner.opts.InitialBackoff
 	for {
 		resp, err := j.runner.client.GitToken(j.ctx, j.job.ID, GitTokenRequest{
@@ -3409,18 +3426,18 @@ func (j *runningJob) getGitTokenWithRetry(purpose string) (string, error) {
 		})
 		if err == nil {
 			if err := repo.ValidateToken(resp.Token); err != nil {
-				return "", err
+				return GitTokenResponse{}, err
 			}
-			return resp.Token, nil
+			return resp, nil
 		}
 		if j.handleAPIError(err) {
-			return "", err
+			return GitTokenResponse{}, err
 		}
 		if !isTransient(err) {
-			return "", err
+			return GitTokenResponse{}, err
 		}
 		if err := j.runner.sleepJitter(j.ctx, backoff); err != nil {
-			return "", err
+			return GitTokenResponse{}, err
 		}
 		backoff = nextBackoff(backoff, j.runner.opts.MaxBackoff)
 	}

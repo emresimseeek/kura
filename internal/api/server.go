@@ -90,6 +90,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	registerLive(r)
 	registerGit(r)
 	registerRunners(r)
+	registerRunnerPush(r)
 	registerBuilds(r)
 	registerLeakAllows(r)
 	registerBrain(r)
@@ -166,7 +167,7 @@ func compressed(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Messages are answered before their work is done, and compressing holds an answer back.
 		// Project exports and artifact archives are already prepared/compressed with Content-Length set.
-		if r.URL.Path == prefix+"/live" || r.URL.Path == prefix+"/runner/poll" || r.URL.Path == prefix+"/wake/poll" || isGitMessage(r.URL.Path) || isExport(r.URL.Path) || isArtifactDownload(r.URL.Path) {
+		if r.URL.Path == prefix+"/live" || r.URL.Path == prefix+"/runner/poll" || r.URL.Path == prefix+"/wake/poll" || isGitMessage(r.URL.Path) || isExport(r.URL.Path) || isArtifactDownload(r.URL.Path) || isPush(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

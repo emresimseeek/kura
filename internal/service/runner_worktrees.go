@@ -313,6 +313,9 @@ func claimWorktreeActions(ctx context.Context, q *store.Q, runnerID, drainInstan
 			}
 			continue
 		}
+		if err := markWorktreeActionRelayed(ctx, q, row.ID); err != nil {
+			return nil, err
+		}
 		if err := q.Exec(ctx, `UPDATE runner_worktree_actions SET state = 'sent', updated_at = ? WHERE id = ?`, now, row.ID); err != nil {
 			return nil, err
 		}
@@ -321,10 +324,24 @@ func claimWorktreeActions(ctx context.Context, q *store.Q, runnerID, drainInstan
 	return out, nil
 }
 
-// RunnerWorktreeGitToken mints a short-lived push token for a queued/sent push action.
-func (s *Service) RunnerWorktreeGitToken(ctx context.Context, ra RunnerActor, actionID string) (RunnerGitTokenOutput, error) {
+// RunnerWorktreeGitTokenInput is posted to /runner/worktrees/{id}/git.
+type RunnerWorktreeGitTokenInput struct {
+	// ThroughServer says that the runner pushes through the server.
+	ThroughServer bool `json:"through_server,omitempty"`
+}
+
+// RunnerWorktreeGitToken answers a runner that is about to push for a queued/sent push
+// action: where to push, or for work of an older server a token that can write.
+func (s *Service) RunnerWorktreeGitToken(ctx context.Context, ra RunnerActor, actionID string, in RunnerWorktreeGitTokenInput) (RunnerGitTokenOutput, error) {
 	target, _, err := s.worktreeGit(ctx, ra, actionID)
 	if err != nil {
+		return RunnerGitTokenOutput{}, err
+	}
+	work := PushWork{Kind: PushWorktree, ID: actionID}
+	if in.ThroughServer {
+		return s.pushThroughServer(ctx, ra, work, target)
+	}
+	if err := s.mayHoldWriteToken(ctx, work); err != nil {
 		return RunnerGitTokenOutput{}, err
 	}
 	tok, err := s.targetToken(ctx, target, "write")

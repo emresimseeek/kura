@@ -270,7 +270,7 @@ func outsideAPIWorld(t *testing.T) *outsideAPIEnv {
 		"issue": foreign.ID, "automation_id": auto.ID, "user_id": otherUser.ID, "type_id": p.Types[1].ID, "key_id": ownerKey.ID, "session_id": owner.SessionID,
 		"n": "1", "number": "1", "provider": "google", "account": account.ID, "token": invite[strings.LastIndex(invite, "/")+1:],
 		"address_id": addressID, "changeID": brainChangeID, "noteID": noteID, "pinID": pinID, "name": "APP_ENV", "allowId": allowID,
-		"work_id": plannedID, "proposal_id": proposalID, "agent_id": worker.User.ID, "node_id": workerNode.ID, "key": foreign.Key, "release": release.ID, "page": foreignPage.ID, "file": foreignFile.ID,
+		"work_id": plannedID, "attempt": "1", "proposal_id": proposalID, "agent_id": worker.User.ID, "node_id": workerNode.ID, "key": foreign.Key, "release": release.ID, "page": foreignPage.ID, "file": foreignFile.ID,
 	}
 
 	// Start the real confined runner job for Lead on own issue (disable worker briefly so only Lead's own job is polled).

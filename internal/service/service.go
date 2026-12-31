@@ -73,6 +73,8 @@ type Service struct {
 	backupMu sync.Mutex
 	// beforeUnpushedDeliver runs inside notifyUnpushedAfterMerge before delivery. Tests set it.
 	beforeUnpushedDeliver func(q *store.Q) error
+	// pushing holds the work whose push is being passed on, one at a time for each.
+	pushing sync.Map
 	// beforeAuthProviderTx runs outside SaveAuthProvider/DeleteAuthProvider transactions. Tests set it.
 	beforeAuthProviderTx func(op, name string)
 	// afterAuthProviderLock runs inside SaveAuthProvider/DeleteAuthProvider transactions after locking and reading. Tests set it.

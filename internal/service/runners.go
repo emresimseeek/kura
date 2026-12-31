@@ -4483,11 +4483,11 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, choice_reason = ?, repair_cause = ?, repair_head_sha = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, instance = ?, handed_at = ?, handed_seq = ?,
 				brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
-				brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), wait_cause = '',
+				brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), relay_attempt = ?, wait_cause = '',
 				detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
 				attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, choiceReason, repairCause, repairHead, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, firstNonEmpty(callerInst, runnerObj.Instance), now, seq,
 				brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
-				brainStats.NewSession, brainStats.Outside, outsideIssue,
+				brainStats.NewSession, brainStats.Outside, outsideIssue, attempt,
 				waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
 				waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 				if store.Conflict(err) {

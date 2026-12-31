@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/runner/program"
+	"github.com/emresimseeek/kura/internal/runner/repo"
 )
 
 const (
@@ -82,12 +83,17 @@ func isProxyAuthError(err error) bool {
 }
 
 func isUnexpectedFinishingError(err error) bool {
+	return isUnexpectedProperty(err, "finishing")
+}
+
+// isUnexpectedProperty tells whether an older server refused a field that it does not know.
+func isUnexpectedProperty(err error, name string) bool {
 	var ae *APIError
 	if !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity || ae.Code != "invalid" {
 		return false
 	}
 	d := strings.ToLower(ae.Detail)
-	return strings.Contains(d, "unexpected property") && strings.Contains(d, "finishing")
+	return strings.Contains(d, "unexpected property") && strings.Contains(d, name)
 }
 
 func isTransient(err error) bool {
@@ -302,8 +308,28 @@ func (c *Client) EndJob(ctx context.Context, jobID string, req EndRequest) error
 // GitToken requests a short-lived repository token for one job attempt.
 func (c *Client) GitToken(ctx context.Context, jobID string, req GitTokenRequest) (GitTokenResponse, error) {
 	var out GitTokenResponse
-	err := c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/git", true, callTimeout, req, &out)
+	path := "/jobs/" + url.PathEscape(jobID) + "/git"
+	req.ThroughServer = req.For == "push"
+	err := c.post(ctx, path, true, callTimeout, req, &out)
+	if req.ThroughServer && isUnexpectedProperty(err, "through_server") {
+		req.ThroughServer = false
+		err = c.post(ctx, path, true, callTimeout, req, &out)
+	}
 	return out, err
+}
+
+// pushAccess says where a push goes: to the server, which the runner token opens, or at
+// an older server to the repository itself with the token that it answered.
+func (c *Client) pushAccess(resp GitTokenResponse) (repo.PushAccess, error) {
+	if resp.PushPath == "" {
+		return repo.PushAccess{Token: resp.Token}, nil
+	}
+	// The server names a path below its own address only, so the runner token goes nowhere else.
+	target, err := c.endpoint(resp.PushPath)
+	if err != nil {
+		return repo.PushAccess{}, err
+	}
+	return repo.PushAccess{URL: target, Token: c.token}, nil
 }
 
 // PullRequest opens or finds the pull request for the pushed branch.
@@ -318,10 +344,11 @@ func (c *Client) ReportPaths(ctx context.Context, jobID string, req PathsRequest
 	return c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/paths", true, callTimeout, req, nil)
 }
 
-// WorktreeGitToken requests a short-lived push token for a worktree push action.
+// WorktreeGitToken asks for the access to push for a worktree action.
 func (c *Client) WorktreeGitToken(ctx context.Context, actionID string) (GitTokenResponse, error) {
 	var out GitTokenResponse
-	err := c.post(ctx, "/worktrees/"+url.PathEscape(actionID)+"/git", true, callTimeout, struct{}{}, &out)
+	// An older server reads no body here and answers with a token that writes.
+	err := c.post(ctx, "/worktrees/"+url.PathEscape(actionID)+"/git", true, callTimeout, map[string]bool{"through_server": true}, &out)
 	return out, err
 }
 
@@ -333,7 +360,20 @@ func (c *Client) ReportWorktreeAction(ctx context.Context, actionID string, req 
 // GitActionToken requests a short-lived repository token for a program-free git action.
 func (c *Client) GitActionToken(ctx context.Context, actionID, purpose string) (GitTokenResponse, error) {
 	var out GitTokenResponse
-	err := c.post(ctx, "/git-actions/"+url.PathEscape(actionID)+"/git", true, callTimeout, map[string]string{"for": purpose}, &out)
+	path := "/git-actions/" + url.PathEscape(actionID) + "/git"
+	req := GitTokenRequest{For: purpose, ThroughServer: purpose == "push"}
+	body := func() map[string]any {
+		b := map[string]any{"for": req.For}
+		if req.ThroughServer {
+			b["through_server"] = true
+		}
+		return b
+	}
+	err := c.post(ctx, path, true, callTimeout, body(), &out)
+	if req.ThroughServer && isUnexpectedProperty(err, "through_server") {
+		req.ThroughServer = false
+		err = c.post(ctx, path, true, callTimeout, body(), &out)
+	}
 	return out, err
 }
 

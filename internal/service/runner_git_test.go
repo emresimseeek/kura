@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -64,10 +65,13 @@ func TestRunnerGitTokenAndPullRequest(t *testing.T) {
 			t.Fatalf("unexpected read expiry: %v vs %d", expires, readTok.ExpiresAt)
 		}
 
-		pushTok := must(e.RunnerGitToken(ctx, f.ra, rj.ID, RunnerGitTokenInput{Attempt: rj.Attempt, For: "push"}))(t)
-		repos, perms, _, ok = fake.TokenInfo(pushTok.Token)
-		if !ok || !slices.Equal(repos, []int64{repo.ID()}) || perms["contents"] != "write" || len(perms) != 1 {
-			t.Fatalf("unexpected push token: ok=%v repos=%v perms=%v", ok, repos, perms)
+		push := must(e.RunnerGitToken(ctx, f.ra, rj.ID, RunnerGitTokenInput{Attempt: rj.Attempt, For: "push", ThroughServer: true}))(t)
+		repos, perms, _, ok = fake.TokenInfo(push.Token)
+		if !ok || !slices.Equal(repos, []int64{repo.ID()}) || perms["contents"] != "read" || len(perms) != 1 {
+			t.Fatalf("a push may give the runner a token that only reads: ok=%v repos=%v perms=%v", ok, repos, perms)
+		}
+		if want := "/jobs/" + rj.ID + "/push/" + strconv.FormatInt(rj.Attempt, 10) + "/repo.git"; push.PushPath != want {
+			t.Fatalf("push path %q, want %q", push.PushPath, want)
 		}
 
 		// Wrong attempt is refused with 409 stopped.
@@ -188,7 +192,7 @@ func TestRunnerUnapprovedPermissionsWaitWithoutLoop(t *testing.T) {
 		rj := f.handoffOne("inst-1")
 
 		// Push token fails with 409 git_permissions, records missing_permissions + permissions_url, and waits job.
-		e.refused(skip(e.RunnerGitToken(ctx, f.ra, rj.ID, RunnerGitTokenInput{Attempt: rj.Attempt, For: "push"})), codeGitPermissions)
+		e.refused(skip(e.RunnerGitToken(ctx, f.ra, rj.ID, RunnerGitTokenInput{Attempt: rj.Attempt, For: "push", ThroughServer: true})), codeGitPermissions)
 		j := must(e.Job(ctx, e.owner, rj.ID))(t)
 		if j.State != jobWaiting || !strings.Contains(j.Detail, waitPermissionsPrefix) {
 			t.Fatalf("expected waiting permission job, got %+v", j)
@@ -263,7 +267,7 @@ func TestRunnerRetryJobAfterPermissionsApproved(t *testing.T) {
 
 		e.issue("Retry after perms", IssueInput{AssigneeID: &f.bot.UserID})
 		rj := f.handoffOne("inst-1")
-		e.refused(skip(e.RunnerGitToken(ctx, f.ra, rj.ID, RunnerGitTokenInput{Attempt: rj.Attempt, For: "push"})), codeGitPermissions)
+		e.refused(skip(e.RunnerGitToken(ctx, f.ra, rj.ID, RunnerGitTokenInput{Attempt: rj.Attempt, For: "push", ThroughServer: true})), codeGitPermissions)
 
 		app.SetPermissions(github.Permissions)
 		got := must(e.RetryJob(ctx, e.owner, rj.ID))(t)

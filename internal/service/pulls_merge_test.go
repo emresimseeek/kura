@@ -605,7 +605,7 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		}
 		repo.Branch(reopenJob.Repo.Branch, "main")
 		hReopen := repo.Commit(reopenJob.Repo.Branch, "worker", "Follow-up after merge")
-		if tok := must(e.RunnerGitToken(ctx, ra, reopenJob.ID, RunnerGitTokenInput{Attempt: reopenJob.Attempt, For: "push"}))(t); tok.Token == "" {
+		if tok := must(e.RunnerGitToken(ctx, ra, reopenJob.ID, RunnerGitTokenInput{Attempt: reopenJob.Attempt, For: "push", ThroughServer: true}))(t); tok.PushPath == "" {
 			t.Fatal("expected push token to succeed on -2 branch")
 		}
 		must(e.RunnerPullRequest(ctx, ra, reopenJob.ID, RunnerPullRequestInput{

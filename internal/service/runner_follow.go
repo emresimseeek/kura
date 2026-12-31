@@ -47,6 +47,8 @@ type RunnerGitActionRef struct {
 // RunnerGitActionTokenInput is posted to /runner/git-actions/{id}/git.
 type RunnerGitActionTokenInput struct {
 	For string `json:"for" enum:"read,push"`
+	// ThroughServer says that the runner pushes through the server.
+	ThroughServer bool `json:"through_server,omitempty"`
 }
 
 // RunnerGitActionResultInput is posted to /runner/git-actions/{id}/result.
@@ -667,6 +669,9 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 		if err != nil {
 			return nil, err
 		}
+		if err := markGitActionRelayed(ctx, q, r.ID); err != nil {
+			return nil, err
+		}
 		if err := q.Exec(ctx, `UPDATE runner_git_actions SET state = 'sent', updated_at = ? WHERE id = ?`, now, r.ID); err != nil {
 			return nil, err
 		}
@@ -729,6 +734,13 @@ func (s *Service) RunnerGitActionToken(ctx context.Context, ra RunnerActor, acti
 	}
 	level := "read"
 	if in.For == "push" {
+		work := PushWork{Kind: PushGitAction, ID: actionID}
+		if in.ThroughServer {
+			return s.pushThroughServer(ctx, ra, work, target)
+		}
+		if err := s.mayHoldWriteToken(ctx, work); err != nil {
+			return RunnerGitTokenOutput{}, err
+		}
 		level = "write"
 	}
 	tok, err := s.targetToken(ctx, target, level)

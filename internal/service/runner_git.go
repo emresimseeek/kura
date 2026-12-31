@@ -40,12 +40,16 @@ const (
 type RunnerGitTokenInput struct {
 	Attempt int64  `json:"attempt"`
 	For     string `json:"for" enum:"read,push"`
+	// ThroughServer says that the runner pushes through the server.
+	ThroughServer bool `json:"through_server,omitempty"`
 }
 
 // RunnerGitTokenOutput is returned by POST /runner/jobs/{id}/git.
 type RunnerGitTokenOutput struct {
 	Token     string `json:"token"`
 	ExpiresAt int64  `json:"expires_at"`
+	// PushPath is where git pushes to, below the runner API. Token only reads then.
+	PushPath string `json:"push_path,omitempty"`
 }
 
 // RunnerPullRequestInput is sent to POST /runner/jobs/{id}/pull-request.
@@ -762,6 +766,13 @@ func (s *Service) RunnerGitToken(ctx context.Context, ra RunnerActor, jobID stri
 	}
 	level := "read"
 	if in.For == "push" {
+		work := PushWork{Kind: PushJob, ID: jobID, Attempt: in.Attempt}
+		if in.ThroughServer {
+			return s.pushThroughServer(ctx, ra, work, target)
+		}
+		if err := s.mayHoldWriteToken(ctx, work); err != nil {
+			return RunnerGitTokenOutput{}, err
+		}
 		level = "write"
 	}
 	tok, err := s.mintScopedJobToken(ctx, ra, jobID, in.Attempt, target, map[string]string{"contents": level})

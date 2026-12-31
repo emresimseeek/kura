@@ -106,8 +106,8 @@ func TestSquashMergeBaseRuleAndSafetyNet(t *testing.T) {
 			RepoName: "acme/sq-complete", CloneURL: srv.url("acme/sq-complete"),
 			DefaultBranch: "main", TargetBranch: "main", Branch: "kura/kur-2",
 			IssueKey: "KUR-2", ExpectedHead: branchHead, ReadToken: tok,
-			SquashBases:  []SquashBase{{PRNumber: 180, HeadSHA: prHead, SquashSHA: squashSHA}},
-			GetPushToken: func(context.Context) (string, error) { return tok, nil },
+			SquashBases:   []SquashBase{{PRNumber: 180, HeadSHA: prHead, SquashSHA: squashSHA}},
+			GetPushAccess: func(context.Context) (PushAccess, error) { return PushAccess{Token: tok}, nil },
 		})
 		if err != nil {
 			t.Fatalf("FollowMerge failed: %v", err)

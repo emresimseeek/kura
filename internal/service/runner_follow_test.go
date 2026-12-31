@@ -80,9 +80,9 @@ func TestFollowPullNeededAndAlways(t *testing.T) {
 		act := pAfter.GitActions[0]
 
 		// Scoped tokens work while action is active.
-		tok := must(e.RunnerGitActionToken(ctx, f.ra, act.ID, RunnerGitActionTokenInput{For: "push"}))(t)
+		tok := must(e.RunnerGitActionToken(ctx, f.ra, act.ID, RunnerGitActionTokenInput{For: "push", ThroughServer: true}))(t)
 		_, perms, _, ok := fake.TokenInfo(tok.Token)
-		if !ok || perms["contents"] != "write" || len(perms) != 1 {
+		if !ok || perms["contents"] != "read" || len(perms) != 1 || tok.PushPath != "/git-actions/"+act.ID+"/push/repo.git" {
 			t.Fatalf("unexpected git action token perms: %v", perms)
 		}
 

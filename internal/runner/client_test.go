@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -68,5 +69,40 @@ func TestHasOpenQuestionMarksProxyAuthError(t *testing.T) {
 	_, err = c.HasOpenQuestion(context.Background(), "job-1", 1)
 	if !isProxyAuthError(err) || errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("expected proxy auth error without ErrUnauthorized, got %v", err)
+	}
+}
+
+// A runner that is newer than its server still gets the token with which it pushes, for
+// a job and for a git action.
+func TestPushAccessFromAnOlderServer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if _, unknown := body["through_server"]; unknown {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"status":422,"code":"invalid","detail":"unexpected property body.through_server"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"token":"ghs_older","expires_at":1}`))
+	}))
+	defer srv.Close()
+	c, err := NewClient(srv.URL, "kura_runner_test", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, ask := range map[string]func() (GitTokenResponse, error){
+		"job": func() (GitTokenResponse, error) {
+			return c.GitToken(t.Context(), "job-1", GitTokenRequest{Attempt: 1, For: "push"})
+		},
+		"git action": func() (GitTokenResponse, error) { return c.GitActionToken(t.Context(), "action-1", "push") },
+	} {
+		resp, err := ask()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if access, err := c.pushAccess(resp); err != nil || access.URL != "" || access.Token != "ghs_older" {
+			t.Fatalf("%s: push goes to %q with %q, %v", name, access.URL, access.Token, err)
+		}
 	}
 }

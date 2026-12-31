@@ -195,6 +195,11 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 			report(false, "Invalid push token")
 			return
 		}
+		through, err := r.client.pushAccess(tok)
+		if err != nil {
+			report(false, err.Error())
+			return
+		}
 		cloneURL := "https://github.com/" + rec.RepoName + ".git"
 		if r.worktreeCloneURL != nil {
 			cloneURL = r.worktreeCloneURL(rec.RepoName)
@@ -210,6 +215,7 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 			BaseOID:           rec.BaseOID,
 			ExpectedRemoteOID: rec.RemoteOID,
 			PushToken:         tok.Token,
+			Through:           through,
 		})
 		if err != nil {
 			report(false, strings.ReplaceAll(err.Error(), tok.Token, "[redacted]"))

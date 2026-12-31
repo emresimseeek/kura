@@ -35,7 +35,7 @@ CLI ──────┘             ▲              │
 | `internal/jobs` | Scheduled work |
 | `internal/config` | Settings from the environment |
 | `internal/files` | Content-addressed file storage, on disk or in an S3-compatible bucket, and the bucket for backups |
-| `internal/github` | Reads GitHub: signing in as an app or with a token, REST and GraphQL, signatures of messages |
+| `internal/github` | Talks to GitHub: signing in as an app or with a token, REST and GraphQL, signatures of messages, passing on a push |
 | `internal/github/githubtest` | A GitHub for tests, with releases, pull requests, limits and faults |
 | `internal/webhook` | Signs and delivers webhooks, refusing internal addresses |
 | `internal/mailer` | Plain-text mail over SMTP |
@@ -77,6 +77,12 @@ Dependencies point one way:
 
 Writes on issues and pages may carry `revision`. A stale one is answered with
 409, so one person never silently overwrites another.
+
+A push of a runner takes a path of its own. GitHub cannot limit a token to a
+branch, so no token that writes leaves the server: git on the runner pushes to
+`api` (`runner_push.go`, git smart HTTP, the runner token as the password),
+`service` checks that nothing but the branch of that work is changed, and
+`github` streams it on.
 
 ---
 

@@ -25,11 +25,12 @@ type FollowRequest struct {
 	// SquashBases lists pull requests that Kura merged as one squash commit.
 	// When a standard merge conflicts, the runner checks the narrow rule and may
 	// retry merge-tree with the matching pull request head as --merge-base.
-	SquashBases  []SquashBase
-	AuthorName   string
-	AuthorEmail  string
-	ReadToken    string
-	GetPushToken func(ctx context.Context) (string, error)
+	SquashBases []SquashBase
+	AuthorName  string
+	AuthorEmail string
+	ReadToken   string
+	// GetPushAccess is asked when there is something to push.
+	GetPushAccess func(ctx context.Context) (PushAccess, error)
 }
 
 // FollowResult reports the outcome of a FollowMerge operation.
@@ -183,14 +184,18 @@ func (m *Manager) FollowMerge(ctx context.Context, req FollowRequest) (FollowRes
 	}
 	unlock()
 
-	if req.GetPushToken == nil {
-		return res, fmt.Errorf("push token callback is required")
+	if req.GetPushAccess == nil {
+		return res, fmt.Errorf("push access callback is required")
 	}
-	pushToken, err := req.GetPushToken(ctx)
+	access, err := req.GetPushAccess(ctx)
 	if err != nil {
 		return res, err
 	}
-	if err := ValidateToken(pushToken); err != nil {
+	to, toHTTP, toToken, err := access.target(u, allowHTTP, access.Token)
+	if err != nil {
+		return res, err
+	}
+	if err := ValidateToken(toToken); err != nil {
 		return res, err
 	}
 
@@ -199,12 +204,12 @@ func (m *Manager) FollowMerge(ctx context.Context, req FollowRequest) (FollowRes
 	out, errOut, err := m.gitRun(ctx, gitOpts{
 		gitDir:     pushDir,
 		allowHTTPS: true,
-		allowHTTP:  allowHTTP,
-		credURL:    u,
-		token:      pushToken,
+		allowHTTP:  toHTTP,
+		credURL:    to,
+		token:      toToken,
 		timeout:    networkGitTimeout,
 		emptyHome:  m.emptyHome,
-	}, "push", "--no-verify", "--no-recurse-submodules", "--porcelain", leaseArg, "--", u.String(), ref+":"+ref)
+	}, "push", "--no-verify", "--no-recurse-submodules", "--porcelain", leaseArg, "--", to.String(), ref+":"+ref)
 	if err != nil {
 		if ctx.Err() != nil {
 			return res, err

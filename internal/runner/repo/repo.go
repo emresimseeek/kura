@@ -3074,7 +3074,30 @@ type PushRequest struct {
 	BaseOID string
 	// ExpectedRemoteOID is the last known remote commit ID ("" if branch did not exist on remote).
 	ExpectedRemoteOID string
-	PushToken         string
+	// PushToken opens CloneURL. It only reads when the server passes the push on.
+	PushToken string
+	// Through is where the commits go when that is not CloneURL.
+	Through PushAccess
+}
+
+// PushAccess says where a push goes and what opens it.
+type PushAccess struct {
+	// URL is the address of the server, which passes the push on, or empty for the repository itself.
+	URL   string
+	Token string
+}
+
+// target is where a push goes: access when it names an address, else the repository at
+// u with token.
+func (a PushAccess) target(u *url.URL, allowHTTP bool, token string) (*url.URL, bool, string, error) {
+	if a.URL == "" {
+		return u, allowHTTP, token, nil
+	}
+	to, toHTTP, err := ValidateCloneURL(a.URL)
+	if err != nil {
+		return nil, false, "", err
+	}
+	return to, toHTTP, a.Token, ValidateToken(a.Token)
 }
 
 // PushResult reports the outcome of a push attempt.
@@ -3098,6 +3121,10 @@ func (m *Manager) Push(ctx context.Context, req PushRequest) (PushResult, error)
 		return res, err
 	}
 	if err := ValidateToken(req.PushToken); err != nil {
+		return res, err
+	}
+	to, toHTTP, toToken, err := req.Through.target(u, allowHTTP, req.PushToken)
+	if err != nil {
 		return res, err
 	}
 	repoPath, err := m.repoPath(req.RepoName)
@@ -3184,17 +3211,17 @@ func (m *Manager) Push(ctx context.Context, req PushRequest) (PushResult, error)
 	out, errOut, err := m.gitRun(ctx, gitOpts{
 		gitDir:     pushDir,
 		allowHTTPS: true,
-		allowHTTP:  allowHTTP,
-		credURL:    u,
-		token:      req.PushToken,
+		allowHTTP:  toHTTP,
+		credURL:    to,
+		token:      toToken,
 		timeout:    networkGitTimeout,
 		emptyHome:  m.emptyHome,
-	}, "push", "--no-verify", "--no-recurse-submodules", "--porcelain", leaseArg, "--", u.String(), ref+":"+ref)
+	}, "push", "--no-verify", "--no-recurse-submodules", "--porcelain", leaseArg, "--", to.String(), ref+":"+ref)
 	if err != nil {
 		if ctx.Err() != nil {
 			return res, err
 		}
-		reason := formatPushError(out, errOut, req.PushToken)
+		reason := scrubPushText(formatPushError(out, errOut, toToken), req.PushToken)
 		msg := strings.ToLower(errOut + " " + out)
 		if strings.Contains(msg, "stale info") || strings.Contains(msg, "non-fast-forward") || strings.Contains(msg, "fetch first") {
 			if reason != "" {
@@ -3203,7 +3230,7 @@ func (m *Manager) Push(ctx context.Context, req PushRequest) (PushResult, error)
 			return res, fmt.Errorf("%w: %v", ErrRemoteMoved, err)
 		}
 		if reason == "" {
-			reason = scrubPushText(err.Error(), req.PushToken)
+			reason = scrubPushText(scrubPushText(err.Error(), toToken), req.PushToken)
 		}
 		wf := m.changedWorkflowFiles(ctx, pushDir, repoPath, req.RepoName, req.DefaultBranch, req.BaseOID, remoteOID, localOID, remoteExists)
 		return res, &PushRejectedError{Reason: reason, WorkflowFiles: wf}

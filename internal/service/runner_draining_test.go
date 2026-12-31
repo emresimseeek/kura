@@ -997,7 +997,7 @@ func TestRunnerFinishingBlockedDayLimitAndPermissions(t *testing.T) {
 		f.pollVer("inst-C", "2.4.2", ptr(false), nil, 4)
 
 		app.SetPermissions(github.ReadPermissions)
-		e.refused(skip(e.RunnerGitToken(ctx, f.ra, j2, RunnerGitTokenInput{Attempt: 1, For: "push"})), codeGitPermissions)
+		e.refused(skip(e.RunnerGitToken(ctx, f.ra, j2, RunnerGitTokenInput{Attempt: 1, For: "push", ThroughServer: true})), codeGitPermissions)
 		if got2 := must(e.Job(ctx, e.owner, j2))(t); got2.State != jobWaiting || got2.WaitCause != waitCausePermissions {
 			t.Fatalf("expected j2 waiting on permissions, got %+v", got2)
 		}
