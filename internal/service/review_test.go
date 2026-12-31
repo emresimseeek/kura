@@ -616,7 +616,7 @@ func TestReviewRoundsCountOnlyChangesAndLimitMessage(t *testing.T) {
 		rjH3 := f.handoffOne("inst-1")
 		// Finish h3's review without a verdict, then poll again and also bounce through In Progress:
 		// h3 must still never be queued a second time.
-		e.ok(e.RunnerEnd(ctx, f.ra, rjH3.ID, RunnerEndInput{Attempt: rjH3.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rjH3)
 		passCI(h3)
 		must(e.UpdateIssue(ctx, e.owner, isPR.ID, IssueInput{StatusID: &inProgress}))(t)
 		passCI(h3)
@@ -671,7 +671,7 @@ func TestReviewRoundsCountOnlyChangesAndLimitMessage(t *testing.T) {
 		if deref(h5bEventJob) != rjH5b.ID {
 			t.Fatalf("expected h5b review event linked to job %s, got %q", rjH5b.ID, deref(h5bEventJob))
 		}
-		e.ok(e.RunnerEnd(ctx, f.ra, rjH5b.ID, RunnerEndInput{Attempt: rjH5b.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rjH5b)
 		must(e.UpdateIssue(ctx, e.owner, isPR.ID, IssueInput{StatusID: &inProgress}))(t)
 		passCI(h5b)
 		if n := reviewJobCount(isPR.ID); n != 6 {
@@ -708,7 +708,7 @@ func TestReviewRoundsCountOnlyChangesAndLimitMessage(t *testing.T) {
 		if deref(h6EventJob) != rjH6.ID {
 			t.Fatalf("expected h6 requeue event linked to job %s, got %q", rjH6.ID, deref(h6EventJob))
 		}
-		e.ok(e.RunnerEnd(ctx, f.ra, rjH6.ID, RunnerEndInput{Attempt: rjH6.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rjH6)
 		passCI(h6)
 		if n := reviewJobCount(isPR.ID); n != 7 {
 			t.Fatalf("expected polling green CI on h6 after limit raise not to queue duplicate review, got %d", n)
@@ -755,7 +755,7 @@ func TestReviewRoundsCountOnlyChangesAndLimitMessage(t *testing.T) {
 		if rjH7.Reason != jobReasonReview {
 			t.Fatalf("expected review job for h7 after reset, got %q", rjH7.Reason)
 		}
-		e.ok(e.RunnerEnd(ctx, f.ra, rjH7.ID, RunnerEndInput{Attempt: rjH7.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rjH7)
 		must(e.UpdateIssue(ctx, e.owner, isPR.ID, IssueInput{StatusID: &inProgress}))(t)
 		passCI(h7)
 		if n := reviewJobCount(isPR.ID); n != 8 {
@@ -1497,7 +1497,7 @@ func TestOwedReviewStartsAfterOpenJob(t *testing.T) {
 			t.Fatalf("case 5a: expected review on current head %s, got %s", h2, revHeadSHA)
 		}
 		rvHead := f.handoffOne("inst-1")
-		e.ok(e.RunnerEnd(ctx, f.ra, rvHead.ID, RunnerEndInput{Attempt: rvHead.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rvHead)
 
 		// 5b. After changes verdict on h2, new head h3 arrives while in In Review with open message job.
 		must(e.ReviewIssue(ctx, e.owner, isHead.ID, ReviewInput{
@@ -1530,7 +1530,7 @@ func TestOwedReviewStartsAfterOpenJob(t *testing.T) {
 			t.Fatalf("case 5b: expected attached review event for h3, got %d", n)
 		}
 		rvH3 := f.handoffOne("inst-1")
-		e.ok(e.RunnerEnd(ctx, f.ra, rvH3.ID, RunnerEndInput{Attempt: rvH3.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rvH3)
 
 		// 5c. PR merged while the review is owed (even with GitHub's whole-second merged_at
 		// truncated earlier in the same second as wake.created_at) with no other open PR
@@ -1883,7 +1883,7 @@ func TestReviewProofAndOutsideReviewConfinement(t *testing.T) {
 		}
 		extActor := must(e.KeyActor(ctx, rjExt.Key, "mcp", ""))(t)
 		e.refused(skip(e.Issue(ctx, extActor, foreignIssue.ID)), "outside_scope")
-		e.ok(e.RunnerEnd(ctx, f.ra, rjExt.ID, RunnerEndInput{Attempt: rjExt.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rjExt)
 
 		// 4. Review job on an issue from outside is likewise narrowed and confined.
 		outIssue := e.issue("Outside issue review", IssueInput{StatusID: &reviewStatus})
@@ -1907,5 +1907,85 @@ func TestReviewProofAndOutsideReviewConfinement(t *testing.T) {
 		outActor := must(e.KeyActor(ctx, rjOut.Key, "mcp", ""))(t)
 		e.refused(skip(e.Issue(ctx, outActor, foreignIssue.ID)), "outside_scope")
 		e.ok(e.RunnerEnd(ctx, f.ra, rjOut.ID, RunnerEndInput{Attempt: rjOut.Attempt, Outcome: "done"}))
+	})
+}
+
+func TestReviewWithoutVerdictStartsOnceMoreThenTellsTheLead(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		lead := e.runnerAgent(e.owner, "LeadBot")
+		reviewer := e.runnerAgent(e.owner, "ReviewerBot")
+		for _, id := range []string{lead.UserID, reviewer.UserID} {
+			must(e.SetAgentSetup(ctx, e.owner, id, AgentSetupInput{
+				RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+			}))(t)
+		}
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: lead.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Coder", AgentID: f.bot.UserID, ParentID: &leadNode.ID}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewerID: &reviewer.UserID, AgentsFollow: ptr(followNever)}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		e.connected(app, app.Install(repo), repo)
+		passCI := func(head string) {
+			suite := repo.AddCheckSuite(head, "completed", "success")
+			repo.AddCheckRun(suite, "unit", "completed", "success", "")
+			repo.Build(head, "SUCCESS")
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+		}
+		reviews := func(issueID string) int {
+			return e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = 'review'`, issueID)
+		}
+
+		is := e.issue("Silent reviewer", IssueInput{AssigneeID: &f.bot.UserID})
+		work := f.handoffOne("inst-1")
+		repo.Branch(work.Repo.Branch, "main")
+		h1 := repo.Commit(work.Repo.Branch, "bot", "First")
+		pr := must(e.RunnerPullRequest(ctx, f.ra, work.ID, RunnerPullRequestInput{
+			Attempt: work.Attempt, Branch: work.Repo.Branch, Head: h1, Title: is.Key + " Silent reviewer", Body: "",
+		}))(t)
+		repo.EditPull(pr.Number, is.Key+" Silent reviewer", "", false)
+		e.ok(e.RunnerEnd(ctx, f.ra, work.ID, RunnerEndInput{Attempt: work.Attempt, Outcome: "done"}))
+		passCI(h1)
+
+		first := f.handoffOne("inst-1")
+		end := RunnerEndInput{Attempt: first.Attempt, Outcome: "done"}
+		e.ok(e.RunnerEnd(ctx, f.ra, first.ID, end))
+		e.ok(e.RunnerEnd(ctx, f.ra, first.ID, end))
+		if n := reviews(is.ID); n != 2 {
+			t.Fatalf("expected the review to start once more, got %d review jobs", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, is.ID); n != 0 {
+			t.Fatalf("expected nothing for the lead after the first silent review, got %d", n)
+		}
+
+		second := f.handoffOne("inst-1")
+		if second.Reason != jobReasonReview || !strings.Contains(second.Prompt, reviewRetryNote) {
+			t.Fatalf("expected a second review that says why, got reason=%q prompt:\n%s", second.Reason, second.Prompt)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, second.ID, RunnerEndInput{Attempt: second.Attempt, Outcome: "done"}))
+		passCI(h1)
+		if n := reviews(is.ID); n != 2 {
+			t.Fatalf("expected no third review of the same commit, got %d review jobs", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ? AND cause_kind = ? AND leader_agent_id = ?`,
+			is.ID, stuckCauseReviewUnavailable, reviewNoVerdict, lead.UserID); n != 1 {
+			t.Fatalf("expected the lead told once, got %d", n)
+		}
+
+		h2 := repo.Commit(work.Repo.Branch, "bot", "Second")
+		repo.SetPullHead(pr.Number, h2)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, created_at)
+			SELECT issue_id, repo_id, pr_number, ?, agent_id, ? FROM agent_job_pushes WHERE issue_id = ? AND head_sha = ?`,
+			h2, fake.Now().UnixMilli(), is.ID, h1)
+		passCI(h2)
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = 'review' AND head_sha = ? AND state = 'queued'`, is.ID, h2); n != 1 {
+			t.Fatalf("expected a review of the new commit although no verdict was ever given, got %d", n)
+		}
 	})
 }
