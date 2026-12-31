@@ -328,18 +328,40 @@ func claimWorktreeActions(ctx context.Context, q *store.Q, runnerID, drainInstan
 type RunnerWorktreeGitTokenInput struct {
 	// ThroughServer says that the runner pushes through the server.
 	ThroughServer bool `json:"through_server,omitempty"`
+	// Repo is the repository of the worktree, as owner/name. It is needed with ThroughServer.
+	Repo string `json:"repo,omitempty"`
 }
+
+// worktreeRepo names the repository of a worktree, by name or by ID. Without either it is
+// that of the newest job of the issue.
+type worktreeRepo struct{ name, id string }
+
+var errWorktreeRepo = fail(http.StatusConflict, "repo_mismatch",
+	"The worktree belongs to a repository where this issue has no such branch; nothing was pushed")
 
 // RunnerWorktreeGitToken answers a runner that is about to push for a queued/sent push
 // action: where to push, or for work of an older server a token that can write.
 func (s *Service) RunnerWorktreeGitToken(ctx context.Context, ra RunnerActor, actionID string, in RunnerWorktreeGitTokenInput) (RunnerGitTokenOutput, error) {
-	target, _, err := s.worktreeGit(ctx, ra, actionID)
+	if in.ThroughServer && in.Repo == "" {
+		return RunnerGitTokenOutput{}, invalid("repo must name the repository of the worktree")
+	}
+	// A token that writes is for the repository of the newest job, and GitHub refuses it
+	// for the push of a worktree of another one.
+	var of worktreeRepo
+	if in.ThroughServer {
+		of.name = in.Repo
+	}
+	target, _, err := s.worktreeGit(ctx, ra, actionID, of)
 	if err != nil {
 		return RunnerGitTokenOutput{}, err
 	}
 	work := PushWork{Kind: PushWorktree, ID: actionID}
 	if in.ThroughServer {
-		return s.pushThroughServer(ctx, ra, work, target)
+		work.Repo = target.RepoID
+		out, err := s.pushThroughServer(ctx, ra, work, target)
+		// The runner compares it with its worktree before it pushes.
+		out.Repo = target.RepoName
+		return out, err
 	}
 	if err := s.mayHoldWriteToken(ctx, work); err != nil {
 		return RunnerGitTokenOutput{}, err
@@ -351,9 +373,9 @@ func (s *Service) RunnerWorktreeGitToken(ctx context.Context, ra RunnerActor, ac
 	return RunnerGitTokenOutput{Token: tok.Token, ExpiresAt: tok.ExpiresAt.UnixMilli()}, nil
 }
 
-// worktreeGit checks that the worktree action may push now, and returns its repository
-// and branch.
-func (s *Service) worktreeGit(ctx context.Context, ra RunnerActor, actionID string) (jobGitTarget, string, error) {
+// worktreeGit checks that the worktree action may push now, and returns the repository
+// of the worktree and its branch.
+func (s *Service) worktreeGit(ctx context.Context, ra RunnerActor, actionID string, of worktreeRepo) (jobGitTarget, string, error) {
 	var (
 		target jobGitTarget
 		branch string
@@ -375,12 +397,31 @@ func (s *Service) worktreeGit(ctx context.Context, ra RunnerActor, actionID stri
 		if acc.Project.AgentsRights == rightsLocal {
 			return fail(http.StatusForbidden, "forbidden", "This project only allows local changes; pushing is disabled")
 		}
-		var latestJob AgentJob
-		err = q.Get(ctx, &latestJob, jobSelect+`WHERE j.issue_id = ? AND j.repo_id IS NOT NULL ORDER BY j.id DESC LIMIT 1`, is.ID)
-		if err != nil && !store.NotFound(err) {
-			return err
+		var job AgentJob
+		if of == (worktreeRepo{}) {
+			err = q.Get(ctx, &job, jobSelect+`WHERE j.issue_id = ? AND j.repo_id IS NOT NULL ORDER BY j.id DESC LIMIT 1`, is.ID)
+			if err != nil && !store.NotFound(err) {
+				return err
+			}
+		} else {
+			// Only a repository in which the issue has had this branch: the commits of one
+			// worktree must not land in another repository.
+			var repoID string
+			err = q.Get(ctx, &repoID, `SELECT gr.id FROM git_repos gr
+				JOIN project_repos pr ON pr.repo_id = gr.id AND pr.project_id = ? AND pr.enabled
+				WHERE (gr.id = ? OR LOWER(gr.name) = LOWER(?))
+					AND (EXISTS (SELECT 1 FROM agent_jobs j WHERE j.issue_id = ? AND j.repo_id = gr.id AND j.branch = ?)
+						OR EXISTS (SELECT 1 FROM agent_pulls ap WHERE ap.issue_id = ? AND ap.repo_id = gr.id AND ap.branch = ?))
+				LIMIT 1`, acc.Project.ID, of.id, of.name, is.ID, act.Branch, is.ID, act.Branch)
+			if store.NotFound(err) {
+				return errWorktreeRepo
+			}
+			if err != nil {
+				return err
+			}
+			job.RepoID, job.Branch = &repoID, act.Branch
 		}
-		target, _, err = s.loadJobGitTarget(ctx, q, acc.Project, latestJob, is)
+		target, _, err = s.loadJobGitTarget(ctx, q, acc.Project, job, is)
 		if err != nil {
 			return err
 		}

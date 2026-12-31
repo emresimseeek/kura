@@ -3085,6 +3085,9 @@ type PushAccess struct {
 	// URL is the address of the server, which passes the push on, or empty for the repository itself.
 	URL   string
 	Token string
+	// Again waits before another try of a push that did not get through to the server,
+	// and fails when none is left. Without it there is one try.
+	Again func(ctx context.Context) error
 }
 
 // target is where a push goes: access when it names an address, else the repository at
@@ -3208,15 +3211,7 @@ func (m *Manager) Push(ctx context.Context, req PushRequest) (PushResult, error)
 	}
 
 	leaseArg := "--force-with-lease=" + ref + ":" + remoteOID
-	out, errOut, err := m.gitRun(ctx, gitOpts{
-		gitDir:     pushDir,
-		allowHTTPS: true,
-		allowHTTP:  toHTTP,
-		credURL:    to,
-		token:      toToken,
-		timeout:    networkGitTimeout,
-		emptyHome:  m.emptyHome,
-	}, "push", "--no-verify", "--no-recurse-submodules", "--porcelain", leaseArg, "--", to.String(), ref+":"+ref)
+	out, errOut, err := m.runPush(ctx, pushDir, to, toHTTP, toToken, req.Through, "push", "--no-verify", "--no-recurse-submodules", "--porcelain", leaseArg, "--", to.String(), ref+":"+ref)
 	if err != nil {
 		if ctx.Err() != nil {
 			return res, err

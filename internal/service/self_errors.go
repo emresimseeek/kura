@@ -980,6 +980,7 @@ var runnerWorktreeExpectedRefusals = map[string]bool{
 	"worktree cleanup is already running":                                            true,
 	"the worktree has more unpushed commits than were confirmed":                     true,
 	"uncommitted changes remain in this worktree; only committed work can be pushed": true,
+	"the worktree belongs to another repository than the push would go to":           true,
 }
 
 func isExpectedRunnerWorktreeRefusal(raw string) bool {
@@ -995,6 +996,7 @@ var runnerWorktreeFixedDetails = map[string]string{
 	"the worktree has more unpushed commits than were confirmed":                     "The worktree has more unpushed commits than were confirmed",
 	"worktree record is missing or incomplete; only discard is possible":             "Worktree record is missing or incomplete; only discard is possible",
 	"uncommitted changes remain in this worktree; only committed work can be pushed": "Uncommitted changes remain in this worktree; only committed work can be pushed",
+	"the worktree belongs to another repository than the push would go to":           "The worktree belongs to another repository than the push would go to",
 	"invalid push token":      "Invalid push token",
 	"unknown worktree action": "Unknown worktree action",
 }

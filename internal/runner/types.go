@@ -370,6 +370,8 @@ type GitTokenResponse struct {
 	ExpiresAt int64  `json:"expires_at"`
 	// PushPath is set when the server passes the push on. Token only reads then.
 	PushPath string `json:"push_path,omitempty"`
+	// Repo is the repository that a push of a worktree goes to.
+	Repo string `json:"repo,omitempty"`
 }
 
 // ArtifactsRequest is sent to POST /api/v1/runner/jobs/{id}/artifacts and /artifacts/download.

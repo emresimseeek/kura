@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -420,13 +421,55 @@ func TestRunnerPushThroughServer(t *testing.T) {
 		must(w.s.PollRunner(ctx, ra, service.RunnerPollInput{Instance: "inst", Version: "2.7.1", Platform: "linux/amd64",
 			Running: []service.RunnerRunningRef{{Job: job.ID, Attempt: job.Attempt}, {Job: other.ID, Attempt: other.Attempt}}}))(t)
 		oldWay()
-		status, worktree, body := ask("/worktrees/"+actionID+"/git", `{"through_server":true}`)
-		if status != http.StatusOK || worktree.PushPath == "" {
+		if status, _, body := ask("/worktrees/"+actionID+"/git", `{"through_server":true}`); status != http.StatusUnprocessableEntity {
+			t.Fatalf("a worktree without its repository: %d %s", status, body)
+		}
+		if status, _, body := ask("/worktrees/"+actionID+"/git", `{"through_server":true,"repo":"orbit-labs/other"}`); status != http.StatusConflict || !strings.Contains(body, "repo_mismatch") {
+			t.Fatalf("a worktree of another repository: %d %s", status, body)
+		}
+		status, worktree, body := ask("/worktrees/"+actionID+"/git", `{"through_server":true,"repo":"`+repository.Name()+`"}`)
+		if status != http.StatusOK || worktree.Repo != repository.Name() || worktree.PushPath != "/worktrees/"+actionID+"/push/"+connected.RepoID+"/repo.git" {
 			t.Fatalf("access to push a worktree: %d %s", status, body)
 		}
 		onlyReads(worktree.Token)
 		commit("four.txt", 10)
 		mustRunGit(t, clone, paired.Token, "push", kura.URL+prefix+"/runner"+worktree.PushPath, "HEAD:refs/heads/"+branch)
+
+		// The merge that brings the branch of a pull request up to date goes the same way.
+		mustRunGit(t, seed, "", "commit", "--allow-empty", "-m", "the default branch moves")
+		mustRunGit(t, seed, "", "push", host.bare, "main")
+		unmerged := mustRunGit(t, host.bare, "", "rev-parse", "refs/heads/"+branch)
+		moved := mustRunGit(t, host.bare, "", "rev-parse", "refs/heads/main")
+		gitAction, now := "0198c000-0000-7000-8000-000000000002", time.Now().UnixMilli()
+		w.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, branch, base, head, state, changed_at, created_at)
+			VALUES (?, ?, 7, 'Work', 'https://github.com/orbit-labs/relay/pull/7', ?, 'main', ?, 'open', ?, ?)`,
+			"0198c000-0000-7000-8000-000000000003", connected.RepoID, branch, unmerged, now, now)
+		w.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at) VALUES (?, ?, 7, ?, ?, ?, ?)`,
+			job.Issue.ID, connected.RepoID, unmerged, bot.User.ID, job.ID, now)
+		w.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, state, not_before, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, 7, 'follow', ?, 'main', ?, ?, 'sent', ?, ?, ?)`,
+			gitAction, paired.Runner.ID, connected.RepoID, project.ID, job.Issue.ID, bot.User.ID, branch, unmerged, moved, now, now, now)
+		followed := must(manager.FollowMerge(ctx, repo.FollowRequest{
+			RepoName: repository.Name(), CloneURL: cloneURL, DefaultBranch: "main", TargetBranch: "main", Branch: branch,
+			IssueID: job.Issue.ID, IssueKey: job.Issue.Key, ExpectedHead: unmerged, AuthorName: "Bot", AuthorEmail: "bot@example.test",
+			ReadToken: access.Token,
+			GetPushAccess: func(context.Context) (repo.PushAccess, error) {
+				status, merge, body := ask("/git-actions/"+gitAction+"/git", `{"for":"push","through_server":true}`)
+				if status != http.StatusOK || merge.PushPath == "" {
+					return repo.PushAccess{}, fmt.Errorf("access to push a merge: %d %s", status, body)
+				}
+				onlyReads(merge.Token)
+				return repo.PushAccess{URL: kura.URL + prefix + "/runner" + merge.PushPath, Token: paired.Token}, nil
+			},
+		}))(t)
+		if got := mustRunGit(t, host.bare, "", "rev-parse", "refs/heads/"+branch); followed.Status != "merged" || got != followed.HeadOID {
+			t.Fatalf("the merge: %+v, the repository has %s", followed, got)
+		}
+		if parents := mustRunGit(t, host.bare, "", "log", "-1", "--format=%P", "refs/heads/"+branch); parents != unmerged+" "+moved {
+			t.Fatalf("the merge has the parents %s", parents)
+		}
+		mustRunGit(t, clone, access.Token, "fetch", "origin", branch)
+		mustRunGit(t, clone, "", "reset", "--hard", "FETCH_HEAD")
 
 		// What an older server handed out keeps the old way, so that running work is not lost.
 		w.sql(`DELETE FROM runner_worktree_action_relays`)

@@ -50,6 +50,8 @@ type RunnerGitTokenOutput struct {
 	ExpiresAt int64  `json:"expires_at"`
 	// PushPath is where git pushes to, below the runner API. Token only reads then.
 	PushPath string `json:"push_path,omitempty"`
+	// Repo is the repository that a push of a worktree goes to.
+	Repo string `json:"repo,omitempty"`
 }
 
 // RunnerPullRequestInput is sent to POST /runner/jobs/{id}/pull-request.

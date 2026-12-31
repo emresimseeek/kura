@@ -344,11 +344,11 @@ func (c *Client) ReportPaths(ctx context.Context, jobID string, req PathsRequest
 	return c.post(ctx, "/jobs/"+url.PathEscape(jobID)+"/paths", true, callTimeout, req, nil)
 }
 
-// WorktreeGitToken asks for the access to push for a worktree action.
-func (c *Client) WorktreeGitToken(ctx context.Context, actionID string) (GitTokenResponse, error) {
+// WorktreeGitToken asks for the access to push for a worktree action of repoName.
+func (c *Client) WorktreeGitToken(ctx context.Context, actionID, repoName string) (GitTokenResponse, error) {
 	var out GitTokenResponse
 	// An older server reads no body here and answers with a token that writes.
-	err := c.post(ctx, "/worktrees/"+url.PathEscape(actionID)+"/git", true, callTimeout, map[string]bool{"through_server": true}, &out)
+	err := c.post(ctx, "/worktrees/"+url.PathEscape(actionID)+"/git", true, callTimeout, map[string]any{"through_server": true, "repo": repoName}, &out)
 	return out, err
 }
 

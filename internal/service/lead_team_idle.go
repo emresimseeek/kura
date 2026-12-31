@@ -882,7 +882,8 @@ func loadTeamIdleOpenWork(ctx context.Context, q *store.Q, p Project, readyMembe
 			// update of a runner.
 			var updating bool
 			if err := q.Get(ctx, &updating, `SELECT EXISTS (SELECT 1 FROM agent_jobs
-				WHERE issue_id = ? AND state = 'queued' AND handed_at IS NULL AND detail = ? AND runner_wait_at >= ?)`,
+				WHERE issue_id = ? AND state = 'queued' AND handed_at IS NULL AND detail = ?
+					AND (runner_wait_at IS NULL OR runner_wait_at >= ?))`,
 				id, waitPushRunner, nowMs-pushRunnerPatience.Milliseconds()); err != nil {
 				return out, err
 			}

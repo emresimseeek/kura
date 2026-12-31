@@ -542,6 +542,8 @@ export const details: Record<string, string> = {
     "Merge'i bekletmek için wait_for_release veya hold_reason verin",
   "Release not found in this project": "Release bu projede bulunamadı",
   "for must be read or push": "for, read ya da push olmalı",
+  "repo must name the repository of the worktree":
+    "repo, worktree'nin repository'sini belirtmeli",
   "head must be a commit SHA": "head bir commit SHA olmalı",
   "at most 100 commits may be listed": "En fazla 100 commit listelenebilir",
   "commits must contain commit SHAs": "commits yalnızca commit SHA içermeli",

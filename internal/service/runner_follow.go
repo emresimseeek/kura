@@ -198,9 +198,9 @@ func lacksServerPush(name string) bool {
 }
 
 // pushRunnerOverdue tells whether a job has waited longer for the update of its runner
-// than an update takes by itself.
+// than an update takes by itself. A job whose runner has just changed has no time yet.
 func pushRunnerOverdue(detail string, since *int64, nowMs int64) bool {
-	return detail == waitPushRunner && (since == nil || nowMs-*since > pushRunnerPatience.Milliseconds())
+	return detail == waitPushRunner && since != nil && nowMs-*since > pushRunnerPatience.Milliseconds()
 }
 
 // lacksOwnHomes tells whether a runner is a released version before ownHomeRunnerVersion,

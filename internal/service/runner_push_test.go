@@ -101,3 +101,131 @@ func TestJobThatOnlyReadsGoesToAnOlderRunner(t *testing.T) {
 		}
 	})
 }
+
+// The wait for an update of the runner is counted from its begin, also when the job said
+// something else in between, and starts anew with another runner.
+func TestWaitForTheRunnerUpdateKeepsItsBegin(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		e.connected(app, app.Install(repo), repo)
+		poll := func(version string, signedIn bool) RunnerPollOutput {
+			t.Helper()
+			return must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+				Instance: "inst", Version: version, Platform: "darwin/arm64",
+				Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: signedIn}}, Free: 1,
+			}))(t)
+		}
+		is := e.issue("Add widget", IssueInput{AssigneeID: &f.bot.UserID})
+		poll("2.7.0", true)
+		jobID := f.jobID(is.ID)
+		waits := func() (since *int64, detail string) {
+			t.Helper()
+			var j struct {
+				Since  *int64 `db:"runner_wait_at"`
+				Detail string `db:"detail"`
+			}
+			e.ok(e.DB.Q().Get(ctx, &j, `SELECT runner_wait_at, detail FROM agent_jobs WHERE id = ?`, jobID))
+			return j.Since, j.Detail
+		}
+		begin, detail := waits()
+		if begin == nil || detail != waitPushRunner {
+			t.Fatalf("the job says %q since %v", detail, begin)
+		}
+
+		fake.Pass(20 * time.Hour)
+		poll("2.7.0", false)
+		if _, detail := waits(); detail == waitPushRunner {
+			t.Fatalf("a signed out program is not named: %q", detail)
+		}
+		fake.Pass(6 * time.Hour)
+		poll("2.7.0", true)
+		since, detail := waits()
+		if since == nil || *since != *begin || !pushRunnerOverdue(detail, since, e.clock().UnixMilli()) {
+			t.Fatalf("after 26 hours the job says %q since %v, begun at %d", detail, since, *begin)
+		}
+
+		code := must(e.CreateRunnerCode(ctx, e.owner))(t)
+		other := must(e.PairRunner(ctx, PairRunnerInput{Code: code.Code, Name: "Other", Platform: "darwin/arm64", Version: "2.7.1"}, "192.0.2.2"))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &other.Runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		if since, _ := waits(); since != nil {
+			t.Fatalf("another runner inherits a wait since %d", *since)
+		}
+
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		poll("2.7.0", true)
+		if since, _ := waits(); since == nil || *since != e.clock().UnixMilli() {
+			t.Fatalf("the wait at this runner begins at %v", since)
+		}
+		if p := poll("2.7.1", true); len(p.Jobs) != 1 {
+			t.Fatalf("the updated runner got %+v", p.Jobs)
+		}
+		if since, _ := waits(); since != nil {
+			t.Fatalf("a handed job still waits since %d", *since)
+		}
+	})
+}
+
+// A worktree stays with its repository, also when the newest job of the issue works in
+// another one: its commits go there, and to no repository where the issue never had the
+// branch.
+func TestWorktreePushGoesToItsRepository(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		app := fake.NewApp("nova-works")
+		alpha := fake.NewRepo("nova-works/alpha", true)
+		beta, gamma := fake.NewRepo("nova-works/beta", true), fake.NewRepo("nova-works/gamma", true)
+		installation := app.Install(alpha, beta, gamma)
+		accountID, alphaID, _ := e.connected(app, installation, alpha)
+		is := e.issue("Add widget", IssueInput{AssigneeID: &f.bot.UserID})
+		if p := f.poll("inst", nil, 1); len(p.Jobs) != 1 {
+			t.Fatalf("expected a job, got %+v", p.Jobs)
+		}
+		jobID, now := f.jobID(is.ID), e.clock().UnixMilli()
+		var branch string
+		e.ok(e.DB.Q().Get(ctx, &branch, `SELECT branch FROM agent_jobs WHERE id = ?`, jobID))
+
+		connect := func(repo *githubtest.Repo) string {
+			t.Helper()
+			id := store.NewID()
+			e.sql(`INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at) VALUES (?, ?, ?, ?, ?, 'main', ?, ?)`,
+				id, e.ws.ID, accountID, repo.ID(), repo.Name(), now, now)
+			e.sql(`INSERT INTO project_repos (id, project_id, repo_id, follows_releases, enabled_at, created_at) VALUES (?, ?, ?, FALSE, ?, ?)`, store.NewID(), e.p.ID, id, now, now)
+			return id
+		}
+		betaID := connect(beta)
+		connect(gamma)
+		// The issue had its branch and a pull request in alpha and then moved to beta.
+		e.sql(`INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, created_at) VALUES (?, 3, ?, ?, ?)`, alphaID, is.ID, branch, now)
+		e.sql(`UPDATE agent_jobs SET repo_id = ? WHERE id = ?`, betaID, jobID)
+
+		action := store.NewID()
+		e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, requested_by, created_at, updated_at)
+			VALUES (?, ?, ?, ?, 2, 'push', 'sent', ?, ?, ?)`, action, f.runner.ID, is.Key, branch, e.owner.UserID, now, now)
+		ask := func(repo string) (RunnerGitTokenOutput, error) {
+			return e.RunnerWorktreeGitToken(ctx, f.ra, action, RunnerWorktreeGitTokenInput{ThroughServer: true, Repo: repo})
+		}
+		for name, id := range map[string]string{alpha.Name(): alphaID, beta.Name(): betaID} {
+			out := must(ask(name))(t)
+			if out.Repo != name || out.PushPath != "/worktrees/"+action+"/push/"+id+"/repo.git" {
+				t.Fatalf("for %s: %+v", name, out)
+			}
+		}
+		e.refused(skip(ask(gamma.Name())), "repo_mismatch")
+		e.refused(skip(ask("nova-works/unknown")), "repo_mismatch")
+		e.refused(skip(ask("")), "invalid")
+	})
+}

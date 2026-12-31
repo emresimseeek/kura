@@ -124,6 +124,7 @@ func (r *Runner) runGitAction(ctx context.Context, act GitAction) {
 			}
 			red.Add(tok.Token)
 			access, pErr := r.client.pushAccess(tok)
+			access.Again = r.pushPauses()
 			red.Add(access.Token)
 			return access, pErr
 		},

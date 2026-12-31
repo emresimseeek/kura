@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/runner/repo"
@@ -101,6 +102,9 @@ func (r *Runner) handleWorktreeActions(ctx context.Context, actions []WorktreeAc
 	}
 }
 
+// otherRepoDetail is reported for a worktree that would be pushed to another repository.
+const otherRepoDetail = "The worktree belongs to another repository than the push would go to"
+
 func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 	defer r.finishAuxOp()
 	reportWith := func(ok bool, detail, headSHA string) {
@@ -187,7 +191,11 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 			report(false, "Uncommitted changes remain in this worktree; only committed work can be pushed")
 			return
 		}
-		tok, err := r.client.WorktreeGitToken(ctx, act.ID)
+		tok, err := r.client.WorktreeGitToken(ctx, act.ID, rec.RepoName)
+		if ae, ok := errors.AsType[*APIError](err); ok && ae.Code == "repo_mismatch" {
+			report(false, otherRepoDetail)
+			return
+		}
 		if err != nil {
 			report(false, err.Error())
 			return
@@ -201,6 +209,13 @@ func (r *Runner) runWorktreeAction(ctx context.Context, act WorktreeAction) {
 			report(false, err.Error())
 			return
 		}
+		// The commits of one repository must not land in another. An older server names
+		// none: it gives a token that GitHub refuses for another repository.
+		if through.URL != "" && !strings.EqualFold(tok.Repo, rec.RepoName) {
+			report(false, otherRepoDetail)
+			return
+		}
+		through.Again = r.pushPauses()
 		cloneURL := "https://github.com/" + rec.RepoName + ".git"
 		if r.worktreeCloneURL != nil {
 			cloneURL = r.worktreeCloneURL(rec.RepoName)

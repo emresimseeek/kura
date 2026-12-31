@@ -41,11 +41,13 @@ const (
 	maxPushRefs = 64 << 20
 )
 
-// PushWork names what a runner pushes for. Attempt is that of a job.
+// PushWork names what a runner pushes for. Attempt is that of a job, and Repo the ID of
+// the repository of a worktree.
 type PushWork struct {
 	Kind    string
 	ID      string
 	Attempt int64
+	Repo    string
 }
 
 // path is where git pushes to, below the addresses of the runner API.
@@ -56,7 +58,7 @@ func (w PushWork) path() string {
 	case PushGitAction:
 		return "/git-actions/" + w.ID + "/push/repo.git"
 	}
-	return "/worktrees/" + w.ID + "/push/repo.git"
+	return "/worktrees/" + w.ID + "/push/" + w.Repo + "/repo.git"
 }
 
 // PushAnswer is what git on the runner gets. The caller closes Body.
@@ -77,7 +79,10 @@ func (s *Service) pushTarget(ctx context.Context, ra RunnerActor, w PushWork) (t
 	case PushGitAction:
 		target, branch, err = s.gitActionGit(ctx, ra, w.ID)
 	case PushWorktree:
-		target, branch, err = s.worktreeGit(ctx, ra, w.ID)
+		if w.Repo == "" {
+			return target, "", errWorktreeRepo
+		}
+		target, branch, err = s.worktreeGit(ctx, ra, w.ID, worktreeRepo{id: w.Repo})
 	default:
 		return target, "", errNotFound
 	}
@@ -246,7 +251,11 @@ func gitAnswer(res *http.Response, contentType string, limit int64) (PushAnswer,
 		// The status says what failed. The words only help, so a short read is fine.
 		said, _ := io.ReadAll(io.LimitReader(res.Body, 300))
 		words := stripControlAndBidi(strings.Join(strings.Fields(strings.ToValidUTF8(string(said), "")), " "))
-		return PushAnswer{}, fail(http.StatusBadGateway, "git_down", fmt.Sprintf("GitHub refused the push with status %d. %s", res.StatusCode, words))
+		// A runner repeats a push that failed with 502 or 503, so a refusal is neither.
+		if res.StatusCode >= 400 && res.StatusCode < 500 && res.StatusCode != http.StatusTooManyRequests {
+			return PushAnswer{}, fail(http.StatusConflict, "git_refused", fmt.Sprintf("GitHub refused the push with status %d. %s", res.StatusCode, words))
+		}
+		return PushAnswer{}, fail(http.StatusBadGateway, "git_down", fmt.Sprintf("GitHub did not take the push, status %d. %s", res.StatusCode, words))
 	}
 	return PushAnswer{ContentType: contentType, Body: struct {
 		io.Reader

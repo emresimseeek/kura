@@ -16,7 +16,7 @@ import (
 	"github.com/emresimseeek/kura/internal/service"
 )
 
-var pushAddress = regexp.MustCompile(`^` + prefix + `/runner/(jobs/[^/]+/push/[0-9]+|git-actions/[^/]+/push|worktrees/[^/]+/push)/repo\.git/(info/refs|git-receive-pack)$`)
+var pushAddress = regexp.MustCompile(`^` + prefix + `/runner/(jobs/[^/]+/push/[0-9]+|git-actions/[^/]+/push|worktrees/[^/]+/push/[^/]+)/repo\.git/(info/refs|git-receive-pack)$`)
 
 func isPush(path string) bool { return pushAddress.MatchString(path) }
 
@@ -49,12 +49,12 @@ func registerRunnerPush(r *router) {
 	for _, work := range []struct{ kind, path, name string }{
 		{service.PushJob, "/runner/jobs/{id}/push/{attempt}/repo.git", "a job"},
 		{service.PushGitAction, "/runner/git-actions/{id}/push/repo.git", "a git action"},
-		{service.PushWorktree, "/runner/worktrees/{id}/push/repo.git", "a worktree action"},
+		{service.PushWorktree, "/runner/worktrees/{id}/push/{repo}/repo.git", "a worktree action"},
 	} {
 		of := func(req *http.Request) service.PushWork {
 			// An attempt that is no number is that of no job.
 			attempt, _ := strconv.ParseInt(req.PathValue("attempt"), 10, 64)
-			return service.PushWork{Kind: work.kind, ID: req.PathValue("id"), Attempt: attempt}
+			return service.PushWork{Kind: work.kind, ID: req.PathValue("id"), Attempt: attempt, Repo: req.PathValue("repo")}
 		}
 		raw(r, http.MethodGet, work.path+"/info/refs", "Start the push of "+work.name, func(w http.ResponseWriter, req *http.Request, _ service.Actor) error {
 			return r.pushRefs(w, req, of(req))

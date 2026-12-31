@@ -3420,7 +3420,28 @@ func (j *runningJob) getPushAccessWithRetry() (string, repo.PushAccess, error) {
 		return "", repo.PushAccess{}, err
 	}
 	through, err := j.runner.client.pushAccess(resp)
+	through.Again = j.runner.pushPauses()
 	return resp.Token, through, err
+}
+
+// maxPushTries bounds how often a push is sent that does not get through to the server:
+// with the pauses of the token request some two and a half minutes.
+const maxPushTries = 10
+
+// pushPauses waits between the tries of one push, as the token request does.
+func (r *Runner) pushPauses() func(context.Context) error {
+	backoff, tries := r.opts.InitialBackoff, 1
+	return func(ctx context.Context) error {
+		if tries >= maxPushTries {
+			return fmt.Errorf("the push did not get through in %d tries", tries)
+		}
+		tries++
+		if err := r.sleepJitter(ctx, backoff); err != nil {
+			return err
+		}
+		backoff = nextBackoff(backoff, r.opts.MaxBackoff)
+		return nil
+	}
 }
 
 func (j *runningJob) askGitWithRetry(purpose string) (GitTokenResponse, error) {
