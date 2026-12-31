@@ -183,7 +183,7 @@ export const settings = {
   "security.unlinkHint": "You can no longer sign in with {name}.",
   "security.unlinkHintUnnamed": "You can no longer use single sign-on.",
   "security.linked": "{name} is linked.",
-  "security.unreachable": "{name} cannot be reached right now. Try again later.",
+  "security.unreachable": "The sign-in server cannot be reached right now. Try again later.",
   "security.sessions": "Sessions",
   "security.thisSession": "This session",
   "security.lastSeen": "Last seen {time}",

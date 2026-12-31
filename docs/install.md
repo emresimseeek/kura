@@ -929,9 +929,12 @@ Administration, Settings. Administrators are exempt.
 ## Google and GitHub sign-in
 
 Both are optional. A provider account can sign in only if it is already linked
-to a Kura account (under Settings, Account, Security), or if the sign-in starts
-from an invitation link and its verified email is the invited one. It never opens
-sign-up. A provider sign-in does not ask for Kura's two-factor code.
+to a Kura account (under Settings, Account, Security), if the sign-in starts
+from an invitation link and its verified email is the invited one, or — for
+Google only — if an administrator has added its verified Workspace hosted domain
+(`hd`) under **Allowed domains for new accounts** (see step 5 below). Otherwise
+it never opens sign-up. A provider sign-in does not ask for Kura's two-factor
+code.
 
 Set `KURA_BASE_URL` first, because the callback address is built from it.
 An administrator can set up Google, GitHub and OpenID Connect directly under

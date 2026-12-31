@@ -186,7 +186,7 @@ export const settings: Translation<typeof english> = {
   "security.unlinkHint": "Artık {name} ile giriş yapamayacaksın.",
   "security.unlinkHintUnnamed": "Artık single sign-on ile giriş yapamayacaksın.",
   "security.linked": "{name} bağlandı.",
-  "security.unreachable": "{name} şu anda yanıt vermiyor. Daha sonra tekrar dene.",
+  "security.unreachable": "Giriş sunucusu şu anda yanıt vermiyor. Daha sonra tekrar dene.",
   "security.sessions": "Oturumlar",
   "security.thisSession": "Bu oturum",
   "security.lastSeen": "Son görülme: {time}",
