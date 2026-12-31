@@ -459,6 +459,13 @@ func TestPullRequestSkippedWithoutOwnCommitsAndDetailedRefusal(t *testing.T) {
 			if n := e.count(`SELECT COUNT(*) FROM agent_pulls WHERE repo_id = ? AND issue_id = ?`, repoID, is.ID); n != 0 {
 				t.Fatalf("%s: expected no agent_pulls row, got %d", title, n)
 			}
+			var resumeDetail string
+			e.ok(e.DB.Q().Get(ctx, &resumeDetail, `SELECT detail FROM agent_jobs WHERE issue_id = ? AND state = 'queued' AND reason = 'resume'`, is.ID))
+			if resumeDetail != waitBlockerDone {
+				t.Fatalf("%s: expected resume waiting with %q, got %q", title, waitBlockerDone, resumeDetail)
+			}
+			// Clear the queued resume so merging pr1 later does not let these older jobs preempt isSameGone.
+			e.sql(`DELETE FROM agent_jobs WHERE issue_id = ? AND state = 'queued' AND reason = 'resume'`, is.ID)
 		}
 
 		// Branch at main (behind the open blocker PR): no PR opened against blocker or main.

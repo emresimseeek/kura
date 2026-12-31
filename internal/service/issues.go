@@ -3149,6 +3149,8 @@ func (s *Service) setAgentState(ctx context.Context, q *store.Q, a Actor, is *Is
 			jobState, detail = jobStopped, "Stopped"
 		} else if state == agentNeedsApproval {
 			detail = "Waiting for approval"
+		} else if is.ResolvedAt != nil {
+			detail = jobCanceledResolvedDetail
 		}
 		return s.stopReassignedIssueJobs(ctx, q, a, is, jobState, detail)
 	}
@@ -3338,6 +3340,33 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 // the state.
 func (s *Service) agentWorked(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
 	if is.ResolvedAt != nil {
+		var heldFollowUps []heldIssuesFollowUp
+		var pendingJobs []AgentJob
+		if err := q.Select(ctx, &pendingJobs, jobSelect+`WHERE j.issue_id = ? AND ((j.state = 'queued' AND j.handed_at IS NULL) OR j.state = 'waiting') AND j.key_id IS NOT NULL ORDER BY j.id`, is.ID); err != nil {
+			return err
+		}
+		for _, j := range pendingJobs {
+			if isOwnActiveJob(a, j) {
+				continue
+			}
+			fu, err := s.collectHeldIssues(ctx, q, j)
+			if err != nil {
+				return err
+			}
+			if fu != nil {
+				heldFollowUps = append(heldFollowUps, *fu)
+			}
+		}
+		if len(heldFollowUps) > 0 {
+			baseCtx := context.WithoutCancel(ctx)
+			q.AfterCommit(func() {
+				fuCtx, cancel := context.WithTimeout(baseCtx, heldFollowUpTimeout)
+				defer cancel()
+				for _, fu := range heldFollowUps {
+					_ = s.followUpHeldIssues(fuCtx, fu)
+				}
+			})
+		}
 		if err := clearAgentReviewWake(ctx, q, is.ID); err != nil {
 			return err
 		}
@@ -3348,7 +3377,7 @@ func (s *Service) agentWorked(ctx context.Context, q *store.Q, a Actor, is *Issu
 		if err := s.closeQuestionsAndPublish(ctx, q, closedIssueFinished, "id = ?", is.ID); err != nil {
 			return err
 		}
-		return s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobCanceled, "The issue was resolved")
+		return s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobCanceled, jobCanceledResolvedDetail)
 	}
 	if a.Kind == "agent" && a.rule == nil && a.UserID == deref(is.AssigneeID) && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
 		return agentAlive(ctx, q, a, is)
