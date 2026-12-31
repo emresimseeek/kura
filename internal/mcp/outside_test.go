@@ -604,6 +604,7 @@ func TestConfinedJobEveryTool(t *testing.T) {
 		"start_sprint":          {args: map[string]any{"project": e.p.Key, "sprint": e.sprint}, codes: []string{"outside_scope"}},
 		"close_sprint":          {args: map[string]any{"project": e.p.Key, "sprint": e.sprint}, codes: []string{"outside_scope"}},
 		"get_sprint_report":     {args: map[string]any{"project": e.p.Key, "sprint": e.sprint}, codes: []string{"outside_scope"}},
+		"get_usage_report":      {args: map[string]any{"project": e.p.Key}, codes: []string{"outside_scope"}},
 		"list_releases":         {args: map[string]any{"project": e.p.Key}, allow: true, canariesAllowed: []string{"OUTSIDE_CANARY_RELEASE"}},
 		"get_release":           {args: map[string]any{"project": e.p.Key, "release": e.release}, codes: []string{"outside_scope"}},
 		"save_release":          {args: map[string]any{"project": e.p.Key, "name": "9.9.9"}, codes: []string{"outside_scope"}},

@@ -438,6 +438,36 @@ func TestRestrictedIssueAndAttachments(t *testing.T) {
 	if len(dropped) != 1 || dropped[0].ID != "5" || len(kept) != 1 || kept[0].ID != "6" || unmatched != 0 {
 		t.Fatalf("ambiguous visible name should not keep restricted ID 5: kept=%+v dropped=%+v unmatched=%d", kept, dropped, unmatched)
 	}
+	// Colliding filenames with UUID references on both sides: neither is proven visible by ID,
+	// so both are dropped and counted as unmatched.
+	kept, dropped, unmatched = FindRestrictedOnlyAttachments(
+		colliding,
+		[]TextFileRef{{ID: "uuid-a", Name: "image.png"}},
+		[]TextFileRef{{ID: "uuid-b", Name: "image.png"}},
+	)
+	if len(kept) != 0 || len(dropped) != 2 || unmatched != 2 {
+		t.Fatalf("colliding UUID refs on both sides should drop both (unmatched=2): kept=%+v dropped=%+v unmatched=%d", kept, dropped, unmatched)
+	}
+	// Colliding filenames with visible UUID+alt and restricted UUID without alt:
+	// shared visible name does not prove visibility, so both are dropped and counted as unmatched.
+	kept, dropped, unmatched = FindRestrictedOnlyAttachments(
+		colliding,
+		[]TextFileRef{{ID: "uuid-a", Name: "image.png"}},
+		[]TextFileRef{{ID: "uuid-b", Name: "uuid-b"}},
+	)
+	if len(kept) != 0 || len(dropped) != 2 || unmatched != 2 {
+		t.Fatalf("colliding visible UUID+alt with unmatched restricted UUID should drop both (unmatched=2): kept=%+v dropped=%+v unmatched=%d", kept, dropped, unmatched)
+	}
+	// Colliding filenames where visible matches one attachment by ID and restricted matches by name only:
+	// the ID-matched file stays kept while the other is dropped and counted as unmatched.
+	kept, dropped, unmatched = FindRestrictedOnlyAttachments(
+		colliding,
+		[]TextFileRef{{ID: "6", Name: "image.png"}},
+		[]TextFileRef{{ID: "uuid-b", Name: "image.png"}},
+	)
+	if len(kept) != 1 || kept[0].ID != "6" || len(dropped) != 1 || dropped[0].ID != "5" || unmatched != 1 {
+		t.Fatalf("colliding visible ID with restricted UUID+alt failed: kept=%+v dropped=%+v unmatched=%d", kept, dropped, unmatched)
+	}
 	// Restricted ID match against unique visible name match (Cloud alt + UUID) keeps the shared file.
 	unique := []Attachment{{ID: "5", Filename: "shared.png", Size: 100}}
 	kept, dropped, unmatched = FindRestrictedOnlyAttachments(
@@ -447,6 +477,15 @@ func TestRestrictedIssueAndAttachments(t *testing.T) {
 	)
 	if len(kept) != 1 || len(dropped) != 0 || unmatched != 0 {
 		t.Fatalf("unique visible name should keep shared file: kept=%+v dropped=%+v unmatched=%d", kept, dropped, unmatched)
+	}
+	// Single file used by both sides with UUID references stays kept.
+	kept, dropped, unmatched = FindRestrictedOnlyAttachments(
+		unique,
+		[]TextFileRef{{ID: "uuid-a", Name: "shared.png"}},
+		[]TextFileRef{{ID: "uuid-b", Name: "shared.png"}},
+	)
+	if len(kept) != 1 || len(dropped) != 0 || unmatched != 0 {
+		t.Fatalf("single unique file used by both sides via UUID should stay kept: kept=%+v dropped=%+v unmatched=%d", kept, dropped, unmatched)
 	}
 
 	// Unmatched restricted media ref (e.g. Cloud media UUID with no alt) drops unreferenced files.

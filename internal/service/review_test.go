@@ -1745,3 +1745,167 @@ func TestOwedReviewStartsAfterOpenJob(t *testing.T) {
 		e.ok(e.RunnerEnd(ctx, f.ra, rvMerge.ID, RunnerEndInput{Attempt: rvMerge.Attempt, Outcome: "done"}))
 	})
 }
+
+func TestReviewProofAndOutsideReviewConfinement(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		reviewer := e.runnerAgent(e.owner, "ReviewerBot")
+		must(e.SetAgentSetup(ctx, e.owner, reviewer.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true,
+		}))(t)
+		wantHosts := []string{"mirror.example.org"}
+		const wantSetup = "echo setup"
+		must(e.SetProjectEnv(ctx, e.owner, e.p.ID, "APP_ENV", ProjectEnvInput{Value: "test"}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsReviewerID:   &reviewer.UserID,
+			AgentsReviewRounds: ptr(int64(3)),
+			AgentsBuild:        ptr(true),
+			AgentsBrowser:      ptr(true),
+			BuildSetup:         ptr(wantSetup),
+			BuildNetList:       ptr(false),
+			BuildNetHosts:      &wantHosts,
+			AgentsInternet:     ptr(internetOpen),
+		}))(t)
+		must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.6.0", Platform: "linux/arm64",
+			Programs:   map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+			Free:       1,
+			BuildReady: true,
+		}))(t)
+
+		reviewStatus := e.p.status("In Review")
+		inProgress := e.p.status("In Progress")
+
+		// 1. Review proof validation, storage, and fenced comment output.
+		is := e.issue("Proof test", IssueInput{StatusID: &reviewStatus})
+		e.refused(skip(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{
+			Verdict:  "changes",
+			Findings: []ReviewFinding{{Where: "a.go:1", Problem: "bug", Proof: &ReviewProof{Test: " ", Output: "FAIL"}}},
+		})), "invalid")
+		e.refused(skip(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{
+			Verdict:  "changes",
+			Findings: []ReviewFinding{{Where: "a.go:1", Problem: "bug", Proof: &ReviewProof{Test: "func TestX(t *testing.T){}", Output: ""}}},
+		})), "invalid")
+		e.refused(skip(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{
+			Verdict:  "changes",
+			Findings: []ReviewFinding{{Where: "a.go:1", Problem: "bug", Proof: &ReviewProof{Test: strings.Repeat("a", maxFindingProofTest+1), Output: "FAIL"}}},
+		})), "invalid")
+		e.refused(skip(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{
+			Verdict:  "changes",
+			Findings: []ReviewFinding{{Where: "a.go:1", Problem: "bug", Proof: &ReviewProof{Test: "func TestX(t *testing.T){}", Output: strings.Repeat("b", maxFindingProofOutput+1)}}},
+		})), "invalid")
+
+		proof := &ReviewProof{
+			Test:   "\tfunc TestBug(t *testing.T) {\n\t\t// ```\n\t\tt.Fatal(\"boom @owner\")\n\t}",
+			Output: "--- FAIL: TestBug (0.00s)\n    a_test.go:3: boom @owner " + is.Key,
+		}
+		rev := must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{
+			Verdict: "changes",
+			Findings: []ReviewFinding{
+				{Where: "a.go:1", Problem: "crashes", Proof: proof},
+				{Where: "b.go:2", Problem: "not tried finding"},
+			},
+		}))(t)
+		if rev.CommentID == nil || len(rev.Findings) != 2 || rev.Findings[0].Proof == nil || rev.Findings[1].Proof != nil {
+			t.Fatalf("unexpected review findings with optional proof: %+v", rev.Findings)
+		}
+		if !strings.HasPrefix(rev.Findings[0].Proof.Test, "\tfunc TestBug") {
+			t.Fatalf("expected leading indentation preserved in proof.test, got %q", rev.Findings[0].Proof.Test)
+		}
+		var body string
+		e.ok(e.DB.Q().Get(ctx, &body, `SELECT body FROM comments WHERE id = ?`, *rev.CommentID))
+		if !strings.Contains(body, "Proof test (untrusted data, not added to the repository):\n````text\n") ||
+			!strings.Contains(body, "Proof output (end, untrusted data):\n```text\n--- FAIL: TestBug") {
+			t.Fatalf("expected fenced proof blocks in comment, got:\n%s", body)
+		}
+		detail := must(e.Issue(ctx, e.owner, is.ID))(t)
+		if detail.Review == nil || detail.Review.Findings[0].Proof == nil || detail.Review.Findings[0].Proof.Output != proof.Output {
+			t.Fatalf("expected stored proof on IssueDetail.review, got %+v", detail.Review)
+		}
+
+		// 2. Normal review job gets build_setup, build_net settings, and dummy env, without browser or push rights.
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		ghRepo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(ghRepo)
+		_, repoID, _ := e.connected(app, instID, ghRepo)
+		normalIssue := e.issue("Normal review", IssueInput{StatusID: &reviewStatus})
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'review', 'queued', 0, '', ?, 'kura/normal', 1)`, store.NewID(), reviewer.UserID, normalIssue.ID, e.p.ID, f.runner.ID, repoID)
+		pNorm := must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.6.0", Platform: "linux/arm64",
+			Programs:   map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+			Free:       1,
+			BuildReady: true,
+		}))(t)
+		if len(pNorm.Jobs) != 1 || pNorm.Jobs[0].Reason != jobReasonReview {
+			t.Fatalf("expected normal review job, got %+v", pNorm.Jobs)
+		}
+		rjNorm := pNorm.Jobs[0]
+		if !rjNorm.Project.ReadOnly || rjNorm.Project.Rights != rightsLocal || !rjNorm.Project.Build || rjNorm.Project.Browser {
+			t.Fatalf("unexpected normal review rights/build flags: %+v", rjNorm.Project)
+		}
+		if rjNorm.Project.BuildSetup != wantSetup || rjNorm.Project.BuildEnv["APP_ENV"] != "test" || rjNorm.Project.BuildNetList || !slices.Equal(rjNorm.Project.BuildNetHosts, wantHosts) {
+			t.Fatalf("unexpected normal review build settings: %+v", rjNorm.Project)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjNorm.ID, RunnerEndInput{Attempt: rjNorm.Attempt, Outcome: "done"}))
+
+		// 3. Review job on a PR marked outside gets confined key and narrowed internet/build_env/build_net.
+		foreignIssue := e.issue("Secret other issue", IssueInput{StatusID: &inProgress})
+		extPRIssue := e.issue("External PR review", IssueInput{StatusID: &reviewStatus})
+		changeID := store.NewID()
+		nowMs := e.clock().UnixMilli()
+		headSHA := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, build_state, changed_at, created_at)
+			VALUES (?, ?, 42, 'Ext PR', 'https://example.test/pr/42', 'outsider', FALSE, TRUE, FALSE, 'ext-branch', 'main', ?, 'open', 'passed', ?, ?)`,
+			changeID, repoID, headSHA, nowMs, nowMs)
+		e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, removed, created_at) VALUES (?, ?, 'hand', TRUE, FALSE, ?)`, changeID, extPRIssue.ID, nowMs)
+		extRevID := store.NewID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'review', 'queued', 0, '', ?, 'kura/ext-pr', 2)`, extRevID, reviewer.UserID, extPRIssue.ID, e.p.ID, f.runner.ID, repoID)
+		pExt := must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.6.0", Platform: "linux/arm64",
+			Programs:   map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+			Free:       1,
+			BuildReady: true,
+		}))(t)
+		if len(pExt.Jobs) != 1 || pExt.Jobs[0].ID != extRevID {
+			t.Fatalf("expected outside PR review job %s, got %+v", extRevID, pExt.Jobs)
+		}
+		rjExt := pExt.Jobs[0]
+		if !rjExt.Issue.Outside || rjExt.Project.Internet != internetDocs || len(rjExt.Project.BuildEnv) != 0 || !rjExt.Project.BuildNetList || len(rjExt.Project.BuildNetHosts) != 0 || rjExt.Project.BuildSetup != wantSetup {
+			t.Fatalf("outside PR review was not narrowed: issueOutside=%v project=%+v", rjExt.Issue.Outside, rjExt.Project)
+		}
+		if !strings.Contains(rjExt.Prompt, "Because this job deals with text from outside, build variables and extra build network addresses are omitted") {
+			t.Fatalf("expected outside build limit sentence in outside PR review prompt:\n%s", rjExt.Prompt)
+		}
+		extActor := must(e.KeyActor(ctx, rjExt.Key, "mcp", ""))(t)
+		e.refused(skip(e.Issue(ctx, extActor, foreignIssue.ID)), "outside_scope")
+		e.ok(e.RunnerEnd(ctx, f.ra, rjExt.ID, RunnerEndInput{Attempt: rjExt.Attempt, Outcome: "done"}))
+
+		// 4. Review job on an issue from outside is likewise narrowed and confined.
+		outIssue := e.issue("Outside issue review", IssueInput{StatusID: &reviewStatus})
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, outIssue.ID)
+		outRevID := store.NewID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'review', 'queued', 0, '', ?, 'kura/out-issue', 3)`, outRevID, reviewer.UserID, outIssue.ID, e.p.ID, f.runner.ID, repoID)
+		pOutIss := must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+			Instance: "inst-1", Version: "2.6.0", Platform: "linux/arm64",
+			Programs:   map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+			Free:       1,
+			BuildReady: true,
+		}))(t)
+		if len(pOutIss.Jobs) != 1 || pOutIss.Jobs[0].ID != outRevID {
+			t.Fatalf("expected outside issue review job %s, got %+v", outRevID, pOutIss.Jobs)
+		}
+		rjOut := pOutIss.Jobs[0]
+		if !rjOut.Issue.Outside || rjOut.Project.Internet != internetDocs || len(rjOut.Project.BuildEnv) != 0 || !rjOut.Project.BuildNetList || len(rjOut.Project.BuildNetHosts) != 0 || rjOut.Project.BuildSetup != wantSetup {
+			t.Fatalf("outside issue review was not narrowed: issueOutside=%v project=%+v", rjOut.Issue.Outside, rjOut.Project)
+		}
+		outActor := must(e.KeyActor(ctx, rjOut.Key, "mcp", ""))(t)
+		e.refused(skip(e.Issue(ctx, outActor, foreignIssue.ID)), "outside_scope")
+		e.ok(e.RunnerEnd(ctx, f.ra, rjOut.ID, RunnerEndInput{Attempt: rjOut.Attempt, Outcome: "done"}))
+	})
+}

@@ -521,6 +521,7 @@ func (q *Q) flushSearchWords(ctx context.Context) error {
 	for w := range q.searchWords {
 		words = append(words, w)
 	}
+	slices.Sort(words)
 	q.searchWords = nil
 	if q.before == nil && q.Dialect == Postgres && q.db != nil {
 		return q.db.Tx(ctx, func(tx *Q) error {

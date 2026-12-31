@@ -10,10 +10,13 @@ import type {
   AdminWorkspaceDetail,
   ApiKey,
   AuditEntry,
+  AuthProvider,
+  AuthProviderInput,
   AutoUpdateStatus,
   Delivery,
   NewAdminUser,
   NewWebhook,
+  Provider,
   Session,
   System,
   Webhook,
@@ -41,7 +44,29 @@ export function useSaveAdminSettings() {
   return useAction(
     (input: Partial<Omit<AdminSettings, "reports_enabled" | "reports_reason">>) =>
       api.patch<AdminSettings>("/admin/settings", input),
-    [keys.adminSettings, keys.instance, keys.adminSystem],
+    [keys.adminSettings, keys.adminAuthProviders, keys.instance, keys.adminSystem],
+  );
+}
+
+export const adminAuthProvidersQuery = queryOptions({
+  queryKey: keys.adminAuthProviders,
+  queryFn: ({ signal }) => api.get<AuthProvider[]>("/admin/settings/providers", undefined, signal),
+});
+
+export const useAuthProviders = () => useQuery(adminAuthProvidersQuery);
+
+export function useSaveAuthProvider() {
+  return useAction(
+    ({ provider, ...input }: AuthProviderInput & { provider: Provider }) =>
+      api.put<AuthProvider>(`/admin/settings/providers/${provider}`, input),
+    [keys.adminAuthProviders, keys.adminSettings, keys.instance, keys.adminSystem],
+  );
+}
+
+export function useDeleteAuthProvider() {
+  return useAction(
+    (provider: Provider) => api.delete(`/admin/settings/providers/${provider}`),
+    [keys.adminAuthProviders, keys.adminSettings, keys.instance, keys.adminSystem],
   );
 }
 

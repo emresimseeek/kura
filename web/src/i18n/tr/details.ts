@@ -27,6 +27,28 @@ export const details: Record<string, string> = {
     "Önce sunucuda {x} için client ID ve secret ayarla",
   "Set KURA_OIDC_ISSUER and the client on the server first":
     "Önce sunucuda KURA_OIDC_ISSUER ve client ayarlarını yap",
+  "Configure OpenID Connect first before turning it on":
+    "Açmadan önce OpenID Connect ayarlarını yap",
+  "Configure {x} first before turning it on": "Açmadan önce {x} ayarlarını yap",
+  "{x} must not contain control characters": "{x} kontrol karakteri içeremez",
+  "This address is not allowed": "Bu adrese izin verilmiyor",
+  "The issuer must not contain a query or fragment": "Issuer içinde sorgu ya da # bölümü olamaz",
+  "The OpenID Connect server calls itself {a}, not {b}":
+    "OpenID Connect sunucusu kendini {b} değil, {a} olarak tanıtıyor",
+  "Could not read the OpenID Connect discovery document: {x}":
+    "OpenID Connect keşif belgesi okunamadı: {x}",
+  "Issuer, name and trust_email apply only to OpenID Connect":
+    "Issuer, ad ve trust_email yalnızca OpenID Connect için geçerli",
+  "Enter the client secret again when changing the issuer or client ID":
+    "Issuer ya da client ID'yi değiştirirken client secret'ı yeniden gir",
+  "Enter the client secret again when changing the client ID":
+    "Client ID'yi değiştirirken client secret'ı yeniden gir",
+  "This provider is configured by environment variables on the server. Change or remove them there to edit it here":
+    "Bu sağlayıcı sunucuda ortam değişkenleriyle ayarlandı. Burada düzenlemek için o değişkenleri değiştir ya da kaldır",
+  "Client ID": "Client ID",
+  "Client secret": "Client secret",
+  Issuer: "Issuer",
+  "Button name": "Düğme adı",
   "This URL cannot be used: {x}": "Bu URL kullanılamaz: {x}",
   "The file cannot be read as CSV: {x}": "Dosya CSV olarak okunamıyor: {x}",
   "A field can have {x} options": "Bir alanda en fazla {x} seçenek olabilir",
@@ -749,6 +771,10 @@ export const details: Record<string, string> = {
     "Raporların gideceği projeyi seçen kişinin artık yazma yetkisi yok",
   "kind must be declined or exists": "kind, declined ya da exists olmalı",
   "Report number must be positive": "Rapor numarası pozitif olmalı",
+  "Start time cannot be negative": "Başlangıç zamanı negatif olamaz",
+  "End time cannot be negative": "Bitiş zamanı negatif olamaz",
+  "Start time must be before end time": "Başlangıç zamanı bitiş zamanından önce olmalı",
+  "Choose a period of at most 366 days": "En fazla 366 günlük bir dönem seçin",
   "Review limit reached ({x}/{y} reviews requesting changes); a manager can raise review rounds in project settings, or a person can reassign the issue or retry a waiting, failed, stopped, or canceled job":
     "Review sınırına ulaşıldı ({x}/{y} değişiklik isteyen review); bir yönetici proje ayarlarında review turunu artırabilir ya da bir kişi issue'yu yeniden atayabilir veya bekleyen, fail olan, durdurulmuş ya da iptal edilmiş bir job'ı yeniden deneyebilir",
   "No next event: {x}": "Sonraki olay yok: {x}",

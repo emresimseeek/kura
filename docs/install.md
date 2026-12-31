@@ -498,7 +498,8 @@ With the archive in a [bucket](#backups-in-a-bucket), set the
 
 Without `secret.key`, leave it out of the commands (or set `KURA_SECRET_KEY` in
 `.env`). If the key is lost, add `--new-key` after `restore`: two-factor sign-in
-and webhooks are then switched off.
+and webhooks are then switched off, and sign-in providers set up on the screen
+need their client secrets entered again.
 
 After a restore everybody signs in again, and webhook deliveries and emails that
 were waiting are not sent.
@@ -933,8 +934,12 @@ from an invitation link and its verified email is the invited one. It never open
 sign-up. A provider sign-in does not ask for Kura's two-factor code.
 
 Set `KURA_BASE_URL` first, because the callback address is built from it.
-Restart Kura after adding the values. An administrator can switch each provider
-off again under Settings, Administration, Settings.
+An administrator can set up Google, GitHub and OpenID Connect directly under
+Settings, Administration, Settings without restarting Kura (the page shows the
+redirect address to copy and encrypts the client secret in the database).
+Environment variables take precedence for a provider as a whole and make it
+read-only on the screen, so existing installations do not change. An
+administrator can still switch each provider on or off there.
 
 ### Google sign-in
 
@@ -943,7 +948,9 @@ off again under Settings, Administration, Settings.
 2. Under Clients, create an OAuth client of type "Web application".
 3. Add the authorized redirect URI
    `https://kura.example.com/api/v1/auth/oauth/google/callback`.
-4. Set `KURA_GOOGLE_CLIENT_ID` and `KURA_GOOGLE_CLIENT_SECRET`.
+4. Enter the client ID and client secret under Settings, Administration,
+   Settings (or set `KURA_GOOGLE_CLIENT_ID` and `KURA_GOOGLE_CLIENT_SECRET` and
+   restart).
 
 ### GitHub sign-in
 
@@ -951,7 +958,9 @@ off again under Settings, Administration, Settings.
 2. Set the authorization callback URL to
    `https://kura.example.com/api/v1/auth/oauth/github/callback`.
 3. Create a client secret.
-4. Set `KURA_GITHUB_CLIENT_ID` and `KURA_GITHUB_CLIENT_SECRET`.
+4. Enter the client ID and client secret under Settings, Administration,
+   Settings (or set `KURA_GITHUB_CLIENT_ID` and `KURA_GITHUB_CLIENT_SECRET` and
+   restart).
 
 ## Single sign-on with OpenID Connect
 
@@ -963,7 +972,14 @@ one, beside Google and GitHub.
    asymmetric method, which is the rule.
 2. Enter this redirect address, with your `KURA_BASE_URL` in front:
    `https://kura.example.com/api/v1/auth/oauth/oidc/callback`.
-3. Set the address of the server and the client, then restart Kura:
+3. Enter the issuer, client ID, client secret and optional button name under
+   Settings, Administration, Settings (no restart needed). Kura reads the
+   server's discovery document before saving and refuses if it cannot be reached
+   or does not match.
+
+   To configure it through environment variables instead (for example for a
+   private server or local testing with `http://localhost`), set these and
+   restart Kura:
 
    ```sh
    KURA_OIDC_ISSUER=https://id.example.com/realms/team
@@ -974,11 +990,12 @@ one, beside Google and GitHub.
 
    The issuer is the address exactly as the server calls itself: open it with
    `/.well-known/openid-configuration` behind it and copy the value of `issuer`, with or without a slash at the
-   end. When the two differ, the log of Kura shows both.
+   end. When the two differ, the log of Kura (or the error when saving on the screen) shows both.
 4. The sign-in page now has the button "Continue with Example ID".
 
-Kura must reach the server, and the browsers of your people too. All its addresses must have
-`https`; plain `http` works only for `localhost`, for trying out. When its certificate comes from
+Kura must reach the server, and the browsers of your people too. When entered on the screen, all of its
+addresses must be public `https://` addresses (local and private network addresses are refused). With
+`KURA_OIDC_ISSUER`, plain `http` works for `localhost` and private `https://` addresses are allowed too. When its certificate comes from
 an authority of your own, point `SSL_CERT_FILE` at a file with the certificate of that authority (on Linux). With
 Compose, mount that file into the container and add the variable under `environment` in `compose.yaml`, because it is not
 listed there.
@@ -1009,7 +1026,7 @@ an address there changes nothing here.
 - Before you switch it off or remove the settings, tell people without a password to set one. Later they need
   "Forgot your password?" or a link from an administrator. The links stay, and count again when the same
   server is back.
-- With another `KURA_OIDC_ISSUER` nobody is linked any more. People sign in with their password and link again.
+- With another issuer nobody is linked any more. Existing links stay only until a person links to the new server; after that they must link once more if you switch back. People sign in with their password and link again.
 
 ## Following GitHub repositories
 

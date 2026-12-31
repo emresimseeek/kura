@@ -496,15 +496,23 @@ func TestRunnerWriteToolsOmitEchoedText(t *testing.T) {
 		rc := client{t, rjc}
 
 		const findingText = "REVIEW_FINDING_NEEDLE"
+		const proofTest = "PROOF_TEST_NEEDLE"
+		const proofOut = "PROOF_OUTPUT_NEEDLE"
 		revRes := must(rc.CallTool(ctx, &sdk.CallToolParams{Name: "review_task", Arguments: map[string]any{
-			"task_id": revIssue.Key, "verdict": "changes", "findings": []map[string]any{{"where": "main.go:10", "problem": findingText}},
+			"task_id": revIssue.Key,
+			"verdict": "changes",
+			"findings": []map[string]any{{
+				"where":   "main.go:10",
+				"problem": findingText,
+				"proof":   map[string]any{"test": proofTest, "output": proofOut},
+			}},
 		}}))(t)
 		if revRes.IsError {
 			t.Fatalf("review_task failed: %s", revRes.Content[0].(*sdk.TextContent).Text)
 		}
 		revRaw := revRes.Content[0].(*sdk.TextContent).Text
-		if strings.Contains(revRaw, findingText) || strings.Contains(revRaw, "main.go:10") {
-			t.Errorf("review_task echoed findings: %s", revRaw)
+		if strings.Contains(revRaw, findingText) || strings.Contains(revRaw, proofTest) || strings.Contains(revRaw, proofOut) || strings.Contains(revRaw, "main.go:10") {
+			t.Errorf("review_task echoed findings or proof: %s", revRaw)
 		}
 		var revOut map[string]any
 		must(0, json.Unmarshal([]byte(revRaw), &revOut))(t)

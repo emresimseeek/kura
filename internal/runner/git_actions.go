@@ -68,6 +68,7 @@ func (r *Runner) runGitAction(ctx context.Context, act GitAction) {
 		if rj.isReadOnly() || rj.job.Reason == "merge" {
 			readOnlyJobID = rj.job.ID
 		} else if rj.job.Repo != nil {
+			rj.noteSyncSquashBases(act.TargetBranch, act.SquashBases)
 			rj.requestTargetSync(act.TargetBranch, act.TargetSHA)
 			report(GitActionResult{Status: "deferred", TargetOID: act.TargetSHA, Detail: "active job will merge between turns"})
 			return
@@ -80,6 +81,7 @@ func (r *Runner) runGitAction(ctx context.Context, act GitAction) {
 	}
 	if !r.tryReserveGitAction(issueLock, "git-action:"+act.ID, readOnlyJobID) {
 		if rj := r.findActiveJobForIssue(act.IssueID, act.IssueKey); rj != nil && !rj.isReadOnly() && rj.job.Reason != "merge" && rj.job.Repo != nil {
+			rj.noteSyncSquashBases(act.TargetBranch, act.SquashBases)
 			rj.requestTargetSync(act.TargetBranch, act.TargetSHA)
 			report(GitActionResult{Status: "deferred", TargetOID: act.TargetSHA, Detail: "active job will merge between turns"})
 			return
@@ -111,7 +113,7 @@ func (r *Runner) runGitAction(ctx context.Context, act GitAction) {
 		FormerKeys:    act.FormerKeys,
 		Public:        !act.isPrivate(),
 		ExpectedHead:  act.ExpectedHead,
-		OldBaseSHA:    act.OldBaseSHA,
+		SquashBases:   act.SquashBases,
 		AuthorName:    act.AuthorName,
 		AuthorEmail:   act.AuthorEmail,
 		ReadToken:     readTok.Token,
@@ -247,6 +249,56 @@ func (j *runningJob) requestTargetSync(targetBranch, targetSHA string) {
 	case j.inboxCh <- struct{}{}:
 	default:
 	}
+}
+
+func (j *runningJob) noteSyncSquashBases(targetBranch string, bases []repo.SquashBase) {
+	if j.job.Repo == nil || len(bases) == 0 || targetBranch != j.job.Repo.DefaultBranch {
+		return
+	}
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	seen := make(map[string]bool, len(j.syncSquashBases))
+	for _, b := range j.syncSquashBases {
+		seen[strings.ToLower(b.HeadSHA)+":"+strings.ToLower(b.SquashSHA)] = true
+	}
+	for _, b := range bases {
+		key := strings.ToLower(b.HeadSHA) + ":" + strings.ToLower(b.SquashSHA)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		j.syncSquashBases = append(j.syncSquashBases, b)
+	}
+}
+
+func (j *runningJob) squashBasesFor(label string, isRemoteJobBranch bool) []repo.SquashBase {
+	if j.job.Repo == nil || isRemoteJobBranch || label != j.job.Repo.DefaultBranch {
+		return nil
+	}
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	if len(j.syncSquashBases) == 0 {
+		return j.job.Repo.SquashBases
+	}
+	out := make([]repo.SquashBase, 0, len(j.job.Repo.SquashBases)+len(j.syncSquashBases))
+	seen := make(map[string]bool, len(j.job.Repo.SquashBases)+len(j.syncSquashBases))
+	for _, b := range j.job.Repo.SquashBases {
+		key := strings.ToLower(b.HeadSHA) + ":" + strings.ToLower(b.SquashSHA)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, b)
+	}
+	for _, b := range j.syncSquashBases {
+		key := strings.ToLower(b.HeadSHA) + ":" + strings.ToLower(b.SquashSHA)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, b)
+	}
+	return out
 }
 
 func (j *runningJob) hasPendingTargetSync() bool {
