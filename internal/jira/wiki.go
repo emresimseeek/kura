@@ -1317,9 +1317,8 @@ const (
 )
 
 type wikiPiece struct {
+	text   string // raw/escaped text for wpText/wpRaw; delimiter token for wpDelim
 	kind   wikiPieceKind
-	text   string
-	delim  string // "*", "_", "-", "+", "??", "^", "~"
 	opens  bool
 	closes bool
 }
@@ -1337,7 +1336,7 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 	}
 
 	var pieces []wikiPiece
-	var plainBuf strings.Builder
+	plainStart := -1
 	lastBracket := strings.LastIndexByte(s, ']')
 	lastBang := strings.LastIndexByte(s, '!')
 	atLineStart := lineStart
@@ -1364,12 +1363,12 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 		atLineStart = strings.HasSuffix(txt, "\n")
 	}
 
-	flushPlain := func() {
-		if plainBuf.Len() == 0 {
+	flushPlain := func(end int) {
+		if plainStart < 0 {
 			return
 		}
-		addText(plainBuf.String(), false)
-		plainBuf.Reset()
+		addText(s[plainStart:end], false)
+		plainStart = -1
 	}
 
 	i := 0
@@ -1377,7 +1376,7 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 		c := s[i]
 
 		if c == '\n' {
-			flushPlain()
+			flushPlain(i)
 			if inTable {
 				pieces = append(pieces, wikiPiece{kind: wpRaw, text: "<br>"})
 			} else {
@@ -1392,9 +1391,11 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 		if c == '\\' && i+1 < len(s) {
 			next := s[i+1]
 			if next == '\\' {
-				txt := strings.TrimRight(plainBuf.String(), " \t")
-				plainBuf.Reset()
-				addText(txt, false)
+				if plainStart >= 0 {
+					txt := strings.TrimRight(s[plainStart:i], " \t")
+					plainStart = -1
+					addText(txt, false)
+				}
 				if inTable {
 					pieces = append(pieces, wikiPiece{kind: wpRaw, text: "<br>"})
 				} else {
@@ -1408,7 +1409,7 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 				continue
 			}
 			if isWikiEscapable(next) {
-				flushPlain()
+				flushPlain(i)
 				addText(string(next), false)
 				i += 2
 				continue
@@ -1422,7 +1423,7 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 			if end, ok := p.monoClose[absPos]; ok {
 				relEnd := end - baseOff
 				if relEnd > i+4-1 && relEnd <= len(s) {
-					flushPlain()
+					flushPlain(i)
 					code := inlineCodeSpan(s[i+2:relEnd-2], inTable)
 					pieces = append(pieces, wikiPiece{kind: wpRaw, text: code})
 					atLineStart = false
@@ -1430,7 +1431,9 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 					continue
 				}
 			}
-			plainBuf.WriteString("{{")
+			if plainStart < 0 {
+				plainStart = i
+			}
 			i += 2
 			continue
 		}
@@ -1444,7 +1447,7 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 				}
 				if m.isCloser {
 					// Stray/unpaired closer (paired closers are jumped over by their opener).
-					flushPlain()
+					flushPlain(i)
 					p.c.addUnknown(m.tag.name)
 					addText(s[i:relOpenEnd], false)
 					i = relOpenEnd
@@ -1453,7 +1456,7 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 				hasPair := m.closeStart >= 0 && m.closeEnd-baseOff <= len(s)
 				switch m.tag.name {
 				case "code", "noformat":
-					flushPlain()
+					flushPlain(i)
 					if hasPair {
 						relCloseStart := m.closeStart - baseOff
 						relCloseEnd := m.closeEnd - baseOff
@@ -1474,7 +1477,7 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 					i = relOpenEnd
 					continue
 				case "color":
-					flushPlain()
+					flushPlain(i)
 					if hasPair {
 						relCloseStart := m.closeStart - baseOff
 						relCloseEnd := m.closeEnd - baseOff
@@ -1488,11 +1491,11 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 					i = relOpenEnd
 					continue
 				case "anchor":
-					flushPlain()
+					flushPlain(i)
 					i = relOpenEnd
 					continue
 				default:
-					flushPlain()
+					flushPlain(i)
 					p.c.addUnknown(m.tag.name)
 					addText(s[i:relOpenEnd], false)
 					i = relOpenEnd
@@ -1505,16 +1508,12 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 		if c == '[' && i < lastBracket {
 			if md, end, ok := p.parseWikiLink(s, i, inTable); ok {
 				if strings.HasPrefix(md, "[") {
-					if plainBuf.Len() > 0 {
-						txt := plainBuf.String()
-						plainBuf.Reset()
-						addText(txt, false)
-					}
+					flushPlain(i)
 					if len(pieces) > 0 && pieces[len(pieces)-1].kind == wpText {
 						pieces[len(pieces)-1].text = escapeTrailingBang(pieces[len(pieces)-1].text)
 					}
 				} else {
-					flushPlain()
+					flushPlain(i)
 				}
 				pieces = append(pieces, wikiPiece{kind: wpRaw, text: md})
 				atLineStart = false
@@ -1526,7 +1525,7 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 		// Images / pictures: !file.png! or !https://...!
 		if c == '!' && i < lastBang {
 			if md, end, ok := p.parseWikiImage(s, i); ok {
-				flushPlain()
+				flushPlain(i)
 				pieces = append(pieces, wikiPiece{kind: wpRaw, text: md})
 				atLineStart = false
 				i = end
@@ -1539,7 +1538,7 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 			isW := c == 'w' || c == 'W'
 			if !(isW && i < badWWWEnd) && !(!isW && i < badHTTPEnd) {
 				if urlStr, skipEnd, ok := p.scanBareURL(s, i, baseOff); ok {
-					flushPlain()
+					flushPlain(i)
 					p.c.scanBrowseURL(urlStr)
 					pieces = append(pieces, wikiPiece{kind: wpRaw, text: urlStr})
 					atLineStart = false
@@ -1559,8 +1558,8 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 		if c == '?' && i+1 < len(s) && s[i+1] == '?' {
 			opens, closes := wikiDelimBounds(s, i, i+2, '?')
 			if opens || closes {
-				flushPlain()
-				pieces = append(pieces, wikiPiece{kind: wpDelim, delim: "??", opens: opens, closes: closes})
+				flushPlain(i)
+				pieces = append(pieces, wikiPiece{kind: wpDelim, text: "??", opens: opens, closes: closes})
 				atLineStart = false
 				i += 2
 				continue
@@ -1569,21 +1568,23 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 		if c == '*' || c == '_' || c == '-' || c == '+' || c == '^' || c == '~' {
 			opens, closes := wikiDelimBounds(s, i, i+1, c)
 			if opens || closes {
-				flushPlain()
-				pieces = append(pieces, wikiPiece{kind: wpDelim, delim: string(c), opens: opens, closes: closes})
+				flushPlain(i)
+				pieces = append(pieces, wikiPiece{kind: wpDelim, text: string(c), opens: opens, closes: closes})
 				atLineStart = false
 				i++
 				continue
 			}
 		}
 
-		// Append non-active character into contiguous plain text buffer so issue
+		// Append non-active character into contiguous plain text span so issue
 		// keys like OPS-1 and OPS_CORE-12 are never split at '-' or '_'.
 		_, size := utf8.DecodeRuneInString(s[i:])
-		plainBuf.WriteString(s[i : i+size])
+		if plainStart < 0 {
+			plainStart = i
+		}
 		i += size
 	}
-	flushPlain()
+	flushPlain(len(s))
 
 	return resolveWikiEmphasis(pieces)
 }
@@ -1616,6 +1617,25 @@ func wikiDelimBounds(s string, start, end int, ch byte) (opens, closes bool) {
 	return opens, closes
 }
 
+func wikiDelimSlot(delim string) int {
+	switch delim {
+	case "*":
+		return 0
+	case "_":
+		return 1
+	case "-":
+		return 2
+	case "+":
+		return 3
+	case "??":
+		return 4
+	case "^":
+		return 5
+	default:
+		return 6
+	}
+}
+
 // resolveWikiEmphasis pairs emphasis delimiters in O(n) using an index-backed
 // doubly-linked list of active delimiters and bottom stops, avoiding both
 // slice shifting and nested string re-copying.
@@ -1625,10 +1645,13 @@ func resolveWikiEmphasis(pieces []wikiPiece) string {
 	nextDelim := make([]int, n)
 	firstDelim := -1
 	lastDelim := -1
+	estBytes := 0
 	for i := range n {
 		prevDelim[i] = -1
 		nextDelim[i] = -1
+		estBytes += len(pieces[i].text)
 		if pieces[i].kind == wpDelim {
+			estBytes++
 			prevDelim[i] = lastDelim
 			if lastDelim >= 0 {
 				nextDelim[lastDelim] = i
@@ -1638,30 +1661,31 @@ func resolveWikiEmphasis(pieces []wikiPiece) string {
 			lastDelim = i
 		}
 	}
-	bottom := map[string]int{}
+	var bottom [7]int
 	for at := firstDelim; at >= 0; {
 		closer := pieces[at]
 		if closer.kind != wpDelim || !closer.closes {
 			at = nextDelim[at]
 			continue
 		}
-		stop := bottom[closer.delim]
+		slot := wikiDelimSlot(closer.text)
+		stop := bottom[slot]
 		found := -1
 		for from := prevDelim[at]; from >= stop; from = prevDelim[from] {
-			if pieces[from].kind == wpDelim && pieces[from].delim == closer.delim && pieces[from].opens {
+			if pieces[from].kind == wpDelim && pieces[from].text == closer.text && pieces[from].opens {
 				found = from
 				break
 			}
 		}
 		if found < 0 || found+1 == at {
-			bottom[closer.delim] = at
+			bottom[slot] = at
 			at = nextDelim[at]
 			continue
 		}
 		for d := nextDelim[found]; d >= 0 && d < at; d = nextDelim[d] {
-			pieces[d] = wikiPiece{kind: wpRaw, text: escapeText(pieces[d].delim, false)}
+			pieces[d] = wikiPiece{kind: wpRaw, text: escapeText(pieces[d].text, false)}
 		}
-		open, close := wikiEmphTags(closer.delim)
+		open, close := wikiEmphTags(closer.text)
 		pieces[found] = wikiPiece{kind: wpRaw, text: open}
 		pieces[at] = wikiPiece{kind: wpRaw, text: close}
 		pIdx := prevDelim[found]
@@ -1672,17 +1696,18 @@ func resolveWikiEmphasis(pieces []wikiPiece) string {
 		if nIdx >= 0 {
 			prevDelim[nIdx] = pIdx
 		}
-		for k, v := range bottom {
-			if v > found {
+		for k := range bottom {
+			if bottom[k] > found {
 				bottom[k] = found
 			}
 		}
 		at = nIdx
 	}
 	var out strings.Builder
+	out.Grow(estBytes)
 	for i := range n {
 		if pieces[i].kind == wpDelim {
-			out.WriteString(escapeText(pieces[i].delim, false))
+			out.WriteString(escapeText(pieces[i].text, false))
 		} else {
 			out.WriteString(pieces[i].text)
 		}
