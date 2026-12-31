@@ -106,6 +106,7 @@ import {
   WorkspaceMembersScreenSkeleton,
   WorkspaceStandardsScreenSkeleton,
   WorkspaceTemplatesScreenSkeleton,
+  WorkspaceTransferJiraScreenSkeleton,
   WorkspaceTransferScreenSkeleton,
 } from "@/features/settings/skeletons";
 import { LiveUpdates } from "@/features/shell/live-updates";
@@ -860,6 +861,19 @@ const workspaceTransferRoute = createRoute({
   ),
 });
 
+const workspaceTransferJiraRoute = createRoute({
+  getParentRoute: () => workspaceSettingsRoute,
+  path: "/transfer/jira",
+  validateSearch: (search): { import?: string; connection?: string } => ({
+    import: text(search.import),
+    connection: text(search.connection),
+  }),
+  ...screen(
+    WorkspaceTransferJiraScreenSkeleton,
+    () => import("@/features/settings/routes/workspace-transfer-jira"),
+  ),
+});
+
 const projectSettingsRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/p/$projectKey",
@@ -1120,6 +1134,7 @@ const routeTree = rootRoute.addChildren([
         workspaceTemplatesRoute,
         workspaceGithubRoute,
         workspaceTransferRoute,
+        workspaceTransferJiraRoute,
         projectSettingsRoute.addChildren([
           projectGeneralRoute,
           projectAccessRoute,

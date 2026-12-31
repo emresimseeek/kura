@@ -135,6 +135,19 @@ export const common: Translation<typeof english> = {
   "error.oauth_unreachable": "Giriş sunucusu şu anda yanıt vermiyor. Parolanla giriş yapabilirsin.",
   "error.busy": "Sunucu meşgul. Birazdan tekrar dene.",
   "error.database_unavailable": "Veritabanına şu anda ulaşılamıyor. Birazdan tekrar dene.",
+  "error.import_token_missing":
+    "Bu bağlantı için etkin bir token kayıtlı değil. Devam etmek için yeni bir token gir.",
+  "error.import_no_connection":
+    "Bu import'un bağlantısı silindi. Çalıştırmak için Jira'ya yeniden bağlan.",
+  "error.import_active": "Bu import zaten çalışıyor. Bitmesini bekle ya da önce durdur.",
+  "error.import_done": "Bu import zaten bitti. Değişiklikleri almak için yeni bir çalışma başlat.",
+  "error.import_finished": "Bu import zaten bitti.",
+  "error.import_unreachable": "Jira'ya ulaşılamadı. Adresi kontrol edip yeniden dene.",
+  "error.import_bad_response":
+    "Jira beklenmeyen bir yanıt döndürdü. Adresi ve proje key'ini kontrol edip yeniden dene.",
+  "error.issues_limit": "Bu proje tek bir import için 100.000 issue sınırını aşıyor.",
+  "error.items_limit": "Bu proje yorum, süre kaydı, link ve dosyada 1.000.000 öğe sınırını aşıyor.",
+  "error.wrong_project": "Bu proje aynı Jira sitesi ve proje key'inden içe aktarılmadı.",
   "error.reports_disabled": "Kura'ya rapor gönderme şu anda kapalı.",
 
   "conflict.title": "Sen yazarken başka biri burayı değiştirdi",
