@@ -125,6 +125,7 @@ type buildManager struct {
 	buildSlots        *slotPool
 	browserSlots      *slotPool
 	slotRetryInterval time.Duration
+	homeInterval      time.Duration // how often own homes without a folder here are looked for
 	diskUsed          int64
 	places            int
 	projectOrd        map[string][]string // projectKey -> ordered issue IDs
@@ -142,6 +143,7 @@ type buildManager struct {
 
 const (
 	defaultSlotRetryInterval = 200 * time.Millisecond
+	defaultHomeInterval      = 10 * time.Minute
 	// The last build of a job can end a moment after the job itself. The next job
 	// of the same issue waits this long for its copy.
 	buildCopyWait = 30 * time.Second
@@ -178,6 +180,7 @@ func newBuildManager(r *Runner) *buildManager {
 		buildSlots:        newSlotPool(r.stateDir, "build", buildproto.MaxBuildPlaces),
 		browserSlots:      newSlotPool(r.stateDir, "browser", buildproto.MaxBrowsersLimit),
 		slotRetryInterval: defaultSlotRetryInterval,
+		homeInterval:      defaultHomeInterval,
 		projectOrd:        map[string][]string{},
 		running:           map[string]*buildQueueItem{},
 		jobs:              map[string]*buildJobReg{},
@@ -639,6 +642,9 @@ func (m *buildManager) runLoops(ctx context.Context) {
 	}
 	healthTick := time.NewTicker(30 * time.Second)
 	defer healthTick.Stop()
+	// A home whose removal failed, or whose folder went by age, is asked for again.
+	homeTick := time.NewTicker(m.homeInterval)
+	defer homeTick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -659,6 +665,8 @@ func (m *buildManager) runLoops(ctx context.Context) {
 			m.flushReports(ctx)
 		case <-m.reportWake:
 			m.flushReports(ctx)
+		case <-homeTick.C:
+			m.sweepHomes(ctx)
 		}
 	}
 }

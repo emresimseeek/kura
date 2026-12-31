@@ -86,4 +86,8 @@ func TestOwnHomeRemovalAndListing(t *testing.T) {
 	if pathExists(filepath.Join(dir, "projects", own)) {
 		t.Fatal("own home not removed")
 	}
+	// The runner asks after every last worktree, also when there is no such home.
+	if err := w.removeOwnHome(ctx, buildproto.OwnHomeID("issue-2")); err != nil {
+		t.Fatalf("removing a home that is not there: %v", err)
+	}
 }

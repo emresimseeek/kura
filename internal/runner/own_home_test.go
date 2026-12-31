@@ -159,3 +159,79 @@ func TestOwnHomeGoesWithTheLastWorktreeOfItsIssue(t *testing.T) {
 		t.Fatalf("builder removed %v, want %v", got, []string{gone})
 	}
 }
+
+// The folder here can go first, by age or for the disk limit, while a worktree is kept.
+func TestOwnBuildHomeIsAskedForAgain(t *testing.T) {
+	sock := shortRunnerSock(t)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := buildproto.OwnHomeID("issue-1")
+	removed := make(chan string)
+	ended := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var req buildproto.WorkerMsg
+			if buildproto.ReadFrame(c, &req) == nil {
+				switch req.Type {
+				case buildproto.MsgHealth:
+					_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgHealth, Protocol: buildproto.ProtocolVersion, OK: true})
+				case buildproto.MsgList:
+					// The builder keeps listing the home, as if every removal had failed.
+					_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgList, Homes: []string{home}})
+					_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
+				case buildproto.MsgRemoveHome:
+					select {
+					case removed <- req.ProjectID:
+					case <-ended:
+					}
+					_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: "build home is in use"})
+				default:
+					_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
+				}
+			}
+			_ = c.Close()
+		}
+	}()
+
+	fs := newFakeServer(t, "kura_runner_sweep")
+	r, err := New(Options{Dir: t.TempDir(), Config: Config{ServerURL: fs.srv.URL, Token: "kura_runner_sweep", Name: "r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.builds.client = &BuildWorkerClient{Socket: sock}
+	r.builds.ready = true
+	r.builds.homeInterval = time.Millisecond
+
+	// The last worktree goes when the folder here is gone already.
+	go r.dropOwnHome(context.Background(), "issue-1")
+	if got := <-removed; got != home {
+		t.Fatalf("builder asked to remove %q", got)
+	}
+
+	// The removal failed, and the running runner asks again, more than once.
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.builds.runLoops(ctx)
+	}()
+	// The start of the loop asks once; what follows comes from the timer.
+	for range 3 {
+		if got := <-removed; got != home {
+			t.Fatalf("builder asked to remove %q", got)
+		}
+	}
+	close(ended)
+	cancel()
+	<-done
+	_ = ln.Close()
+	<-stopped
+}

@@ -49,16 +49,13 @@ func (r *Runner) homeInUse(id string) bool {
 }
 
 // dropOwnHome throws the own home of an issue away, here and on the builder, once the last
-// worktree of the issue is gone. The caller holds the clean lock of the issue.
+// worktree of the issue is gone. The builder is asked also when the folder here went before, by
+// age or for the disk limit. The caller holds the clean lock of the issue.
 func (r *Runner) dropOwnHome(ctx context.Context, issueID string) {
 	if issueID == "" {
 		return
 	}
 	id := buildproto.OwnHomeID(issueID)
-	dir := filepath.Join(r.stateDir, "sessions", id)
-	if _, err := os.Lstat(dir); err != nil {
-		return
-	}
 	records, err := r.readWorktrees()
 	if err != nil {
 		r.log.Warn("could not read worktree index, keeping own home", "home", id, "err", err)
@@ -69,39 +66,63 @@ func (r *Runner) dropOwnHome(ctx context.Context, issueID string) {
 			return
 		}
 	}
+	r.withIdleHome(id, func() {
+		if err := repo.RemoveTree(filepath.Join(r.stateDir, "sessions", id)); err != nil {
+			r.log.Warn("could not remove own home", "home", id, "err", err)
+			return
+		}
+		r.builds.removeHome(ctx, id)
+	})
+}
+
+// withIdleHome runs fn while no job has the home, here or in another process of this runner.
+func (r *Runner) withIdleHome(id string, fn func()) {
 	if r.homeInUse(id) {
 		return
 	}
-	_, err = repo.WithCleanOwnerLock(ownerTableLockPath(r.stateDir), projLockPath(r.stateDir, id), func() error {
-		return repo.RemoveTree(dir)
+	_, err := repo.WithCleanOwnerLock(ownerTableLockPath(r.stateDir), projLockPath(r.stateDir, id), func() error {
+		fn()
+		return nil
 	})
 	if err != nil {
-		r.log.Warn("could not remove own home", "home", id, "err", err)
-		return
+		r.log.Warn("could not lock own home", "home", id, "err", err)
 	}
-	r.builds.removeHome(ctx, id)
 }
 
-// removeHome asks the builder to remove an own home. A builder that cannot do it keeps the home
-// until its disk limit clears it, and reconcileCopies asks again.
+// removeHome asks the builder to remove an own home. When it cannot now, the home stays until
+// sweepHomes asks again or the disk limit of the builder clears it.
 func (m *buildManager) removeHome(ctx context.Context, id string) {
 	if m == nil || m.client == nil || !m.isReady() {
 		return
 	}
-	if err := m.client.RemoveHome(ctx, id); err != nil {
+	// A builder from before own homes does not know the request and answers so.
+	if err := m.client.RemoveHome(ctx, id); err != nil && err.Error() != "unknown message type" {
 		m.log.Warn("could not remove own build home", "home", id, "err", err)
 	}
 }
 
-// reconcileHomes removes the own homes on the builder that no longer have a folder here.
+// sweepHomes removes the own homes on the builder that no longer have a folder here.
+func (m *buildManager) sweepHomes(ctx context.Context) {
+	if m.client == nil || !m.isReady() {
+		return
+	}
+	_, homes, err := m.client.List(ctx)
+	if err != nil {
+		m.log.Warn("could not list own build homes", "err", err)
+		return
+	}
+	m.reconcileHomes(ctx, homes)
+}
+
 func (m *buildManager) reconcileHomes(ctx context.Context, homes []string) {
 	for _, id := range homes {
-		if !buildproto.IsOwnHomeID(id) || m.r.homeInUse(id) {
+		if !buildproto.IsOwnHomeID(id) {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(m.r.stateDir, "sessions", id)); !os.IsNotExist(err) {
-			continue
-		}
-		m.removeHome(ctx, id)
+		m.r.withIdleHome(id, func() {
+			if _, err := os.Lstat(filepath.Join(m.r.stateDir, "sessions", id)); os.IsNotExist(err) {
+				m.removeHome(ctx, id)
+			}
+		})
 	}
 }
