@@ -1,8 +1,10 @@
 package service
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -400,6 +402,37 @@ func TestHeldIssueSkippedCases(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, isOwnerApproved.ID); n != 1 {
 			t.Fatalf("owner-approved under agent_approval: expected 1 job, got %d", n)
 		}
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isOwnerApproved.ID)
+
+		// 19. wakes.assigned turned off -> no job and no approval request.
+		noAssign := defaultWakes()
+		noAssign.Assigned = false
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, Wakes: &noAssign, Enabled: true,
+		}))(t)
+		isMainNoWake := e.issue("Main no wake", IssueInput{})
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at) VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, '', ?)`,
+			store.NewID(), f.bot.UserID, isMainNoWake.ID, e.p.ID, f.runner.ID, f.now.UnixMilli())
+		pNoWake := f.poll("inst-skip", nil, 1)
+		if len(pNoWake.Jobs) != 1 || pNoWake.Jobs[0].Issue.ID != isMainNoWake.ID {
+			t.Fatalf("wakes.assigned off: expected main job, got %+v", pNoWake.Jobs)
+		}
+		rjNoWake := pNoWake.Jobs[0]
+		f.poll("inst-skip", []RunnerRunningRef{{Job: rjNoWake.ID, Attempt: rjNoWake.Attempt}}, 1)
+		noWakeKey := must(e.KeyActor(ctx, rjNoWake.Key, "mcp", ""))(t)
+		hNoWake := e.issue("No wake held", IssueInput{})
+		// Claim while owner-assigned and quiet so agent_approval stays satisfied and only wakes.assigned blocks queueing.
+		must(e.UpdateIssue(ctx, e.owner, hNoWake.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, hNoWake.ID)
+		e.sql(`UPDATE issues SET agent_state = ?, claimed_at = NULL, claimed_key_id = NULL WHERE id = ?`, agentQuiet, hNoWake.ID)
+		must(e.ClaimIssue(ctx, noWakeKey, hNoWake.ID, ClaimInput{}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjNoWake.ID, RunnerEndInput{Attempt: rjNoWake.Attempt, Outcome: "done"}))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, hNoWake.ID); n != 0 {
+			t.Fatalf("wakes.assigned off: expected 0 jobs, got %d", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.approval_needed'`, hNoWake.ID); n != 0 {
+			t.Fatalf("wakes.assigned off: expected no approval request, got %d", n)
+		}
 	})
 }
 
@@ -560,6 +593,452 @@ func TestHeldIssueNoCircles(t *testing.T) {
 
 		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, isB.ID); n != 1 {
 			t.Fatalf("mutual: expected circle to stop at 1 job for B, got %d", n)
+		}
+	})
+}
+
+func TestHeldIssueCarriesAcrossRehandoff(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("RehandBox", worksForOwner)
+
+		// 1. Limit: hold taken in attempt 1 follows the job's new key in attempt 2.
+		isLim := e.issue("Limit main", IssueInput{AssigneeID: &f.bot.UserID})
+		heldLim := e.issue("Limit held", IssueInput{})
+		p1 := f.poll("inst-rh-1", nil, 1)
+		j1 := p1.Jobs[0]
+		f.poll("inst-rh-1", []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}}, 1)
+		k1 := must(e.KeyActor(ctx, j1.Key, "mcp", ""))(t)
+		must(e.UpdateIssue(ctx, k1, heldLim.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		if got := deref(e.load(heldLim.ID).ClaimedKeyID); got != k1.KeyID {
+			t.Fatalf("limit attempt 1: expected claimed_key_id=%q, got %q", k1.KeyID, got)
+		}
+		until := f.now.Add(10 * time.Minute).UnixMilli()
+		e.ok(e.RunnerEnd(ctx, f.ra, j1.ID, RunnerEndInput{Attempt: j1.Attempt, Outcome: "limit", Until: &until}))
+		f.now = f.now.Add(11 * time.Minute)
+		p2 := f.poll("inst-rh-1", nil, 1)
+		if len(p2.Jobs) != 1 || p2.Jobs[0].ID != j1.ID || p2.Jobs[0].Attempt != 2 {
+			t.Fatalf("limit attempt 2: expected same job attempt 2, got %+v", p2.Jobs)
+		}
+		j2 := p2.Jobs[0]
+		k2 := must(e.KeyActor(ctx, j2.Key, "mcp", ""))(t)
+		if k2.KeyID == k1.KeyID {
+			t.Fatal("expected new key minted on attempt 2")
+		}
+		if got := deref(e.load(heldLim.ID).ClaimedKeyID); got != k2.KeyID {
+			t.Fatalf("limit attempt 2: expected claimed_key_id carried to %q, got %q", k2.KeyID, got)
+		}
+		f.poll("inst-rh-1", []RunnerRunningRef{{Job: j2.ID, Attempt: j2.Attempt}}, 1)
+		e.ok(e.RunnerEnd(ctx, f.ra, j2.ID, RunnerEndInput{Attempt: j2.Attempt, Outcome: "done"}))
+		limJobs := must(e.IssueJobs(ctx, e.owner, heldLim.ID))(t)
+		if len(limJobs) != 1 || limJobs[0].State != jobQueued || limJobs[0].Reason != "assigned" {
+			t.Fatalf("limit: expected 1 queued assigned job for held issue, got %+v", limJobs)
+		}
+		e.ok(skip(e.StopJob(ctx, e.owner, limJobs[0].ID)))
+		if got := isLim.ID; got == "" {
+			t.Fatal("missing main issue")
+		}
+
+		// 2. Interruption (runner restart): hold survives attempt 1 -> interrupted -> attempt 2.
+		isInt := e.issue("Interrupt main", IssueInput{AssigneeID: &f.bot.UserID})
+		heldInt := e.issue("Interrupt held", IssueInput{})
+		pi1 := f.poll("inst-rh-a", nil, 1)
+		if len(pi1.Jobs) != 1 || pi1.Jobs[0].Issue.ID != isInt.ID {
+			t.Fatalf("interrupt attempt 1: expected %s, got %+v", isInt.Key, pi1.Jobs)
+		}
+		ji1 := pi1.Jobs[0]
+		f.poll("inst-rh-a", []RunnerRunningRef{{Job: ji1.ID, Attempt: ji1.Attempt}}, 1)
+		ki1 := must(e.KeyActor(ctx, ji1.Key, "mcp", ""))(t)
+		must(e.ClaimIssue(ctx, ki1, heldInt.ID, ClaimInput{}))(t)
+
+		// New runner instance reports no running jobs, interrupting attempt 1 and requeuing the same row.
+		pi2 := f.poll("inst-rh-b", nil, 1)
+		if len(pi2.Jobs) != 1 || pi2.Jobs[0].ID != ji1.ID || pi2.Jobs[0].Attempt != 2 {
+			t.Fatalf("interrupt attempt 2: expected same job attempt 2, got %+v", pi2.Jobs)
+		}
+		ji2 := pi2.Jobs[0]
+		ki2 := must(e.KeyActor(ctx, ji2.Key, "mcp", ""))(t)
+		if got := deref(e.load(heldInt.ID).ClaimedKeyID); got != ki2.KeyID {
+			t.Fatalf("interrupt attempt 2: expected claimed_key_id carried to %q, got %q", ki2.KeyID, got)
+		}
+		f.poll("inst-rh-b", []RunnerRunningRef{{Job: ji2.ID, Attempt: ji2.Attempt}}, 1)
+		e.ok(e.RunnerEnd(ctx, f.ra, ji2.ID, RunnerEndInput{Attempt: ji2.Attempt, Outcome: "done"}))
+		intJobs := must(e.IssueJobs(ctx, e.owner, heldInt.ID))(t)
+		if len(intJobs) != 1 || intJobs[0].State != jobQueued || intJobs[0].Reason != "assigned" {
+			t.Fatalf("interrupt: expected 1 queued assigned job for held issue, got %+v", intJobs)
+		}
+		e.ok(skip(e.StopJob(ctx, e.owner, intJobs[0].ID)))
+
+		// 3. Double interruption (waiting) followed by RetryJobWith keeps the same job row and carries the hold.
+		isWait := e.issue("Waiting main", IssueInput{AssigneeID: &f.bot.UserID})
+		heldWait := e.issue("Waiting held", IssueInput{})
+		pw1 := f.poll("inst-rh-w1", nil, 1)
+		if len(pw1.Jobs) != 1 || pw1.Jobs[0].Issue.ID != isWait.ID {
+			t.Fatalf("waiting attempt 1: expected %s, got %+v", isWait.Key, pw1.Jobs)
+		}
+		jw1 := pw1.Jobs[0]
+		f.poll("inst-rh-w1", []RunnerRunningRef{{Job: jw1.ID, Attempt: jw1.Attempt}}, 1)
+		kw1 := must(e.KeyActor(ctx, jw1.Key, "mcp", ""))(t)
+		must(e.UpdateIssue(ctx, kw1, heldWait.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		pw2 := f.poll("inst-rh-w2", nil, 1)
+		jw2 := pw2.Jobs[0]
+		f.poll("inst-rh-w2", []RunnerRunningRef{{Job: jw2.ID, Attempt: jw2.Attempt}}, 1)
+		f.poll("inst-rh-w3", nil, 1)
+		if st := must(e.Job(ctx, e.owner, jw1.ID))(t).State; st != jobWaiting {
+			t.Fatalf("expected job waiting after second interrupt, got %s", st)
+		}
+		must(e.RetryJob(ctx, e.owner, jw1.ID))(t)
+		pw3 := f.poll("inst-rh-w3", nil, 1)
+		if len(pw3.Jobs) != 1 || pw3.Jobs[0].ID != jw1.ID || pw3.Jobs[0].Attempt != 3 {
+			t.Fatalf("waiting retry: expected same job attempt 3, got %+v", pw3.Jobs)
+		}
+		jw3 := pw3.Jobs[0]
+		f.poll("inst-rh-w3", []RunnerRunningRef{{Job: jw3.ID, Attempt: jw3.Attempt}}, 1)
+		e.ok(e.RunnerEnd(ctx, f.ra, jw3.ID, RunnerEndInput{Attempt: jw3.Attempt, Outcome: "done"}))
+		waitJobs := must(e.IssueJobs(ctx, e.owner, heldWait.ID))(t)
+		if len(waitJobs) != 1 || waitJobs[0].State != jobQueued || waitJobs[0].Reason != "assigned" {
+			t.Fatalf("waiting retry: expected 1 queued assigned job for held issue, got %+v", waitJobs)
+		}
+		e.ok(skip(e.StopJob(ctx, e.owner, waitJobs[0].ID)))
+
+		// 4. Talk job holding an issue across a limit re-handoff also carries the hold.
+		talkJob := must(e.PostTalkMessage(ctx, e.owner, e.p.ID, f.bot.UserID, "Hold across limit"))(t)
+		heldTalk := e.issue("Talk held", IssueInput{})
+		pt1 := f.poll("inst-rh-t", nil, 1)
+		if len(pt1.Jobs) != 1 || pt1.Jobs[0].ID != talkJob.ID {
+			t.Fatalf("talk attempt 1: expected talk job, got %+v", pt1.Jobs)
+		}
+		jt1 := pt1.Jobs[0]
+		f.poll("inst-rh-t", []RunnerRunningRef{{Job: jt1.ID, Attempt: jt1.Attempt}}, 1)
+		kt1 := must(e.KeyActor(ctx, jt1.Key, "mcp", ""))(t)
+		must(e.UpdateIssue(ctx, kt1, heldTalk.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		untilTalk := f.now.Add(10 * time.Minute).UnixMilli()
+		e.ok(e.RunnerEnd(ctx, f.ra, jt1.ID, RunnerEndInput{Attempt: jt1.Attempt, Outcome: "limit", Until: &untilTalk}))
+		f.now = f.now.Add(11 * time.Minute)
+		pt2 := f.poll("inst-rh-t", nil, 1)
+		if len(pt2.Jobs) != 1 || pt2.Jobs[0].ID != talkJob.ID || pt2.Jobs[0].Attempt != 2 {
+			t.Fatalf("talk attempt 2: expected talk job attempt 2, got %+v", pt2.Jobs)
+		}
+		jt2 := pt2.Jobs[0]
+		kt2 := must(e.KeyActor(ctx, jt2.Key, "mcp", ""))(t)
+		if got := deref(e.load(heldTalk.ID).ClaimedKeyID); got != kt2.KeyID {
+			t.Fatalf("talk attempt 2: expected claimed_key_id carried to %q, got %q", kt2.KeyID, got)
+		}
+		f.poll("inst-rh-t", []RunnerRunningRef{{Job: jt2.ID, Attempt: jt2.Attempt}}, 1)
+		e.ok(e.RunnerEnd(ctx, f.ra, jt2.ID, RunnerEndInput{Attempt: jt2.Attempt, Outcome: "done"}))
+		talkHeldJobs := must(e.IssueJobs(ctx, e.owner, heldTalk.ID))(t)
+		if len(talkHeldJobs) != 1 || talkHeldJobs[0].State != jobQueued || talkHeldJobs[0].Reason != "assigned" {
+			t.Fatalf("talk limit: expected 1 queued assigned job for held issue, got %+v", talkHeldJobs)
+		}
+	})
+}
+
+func TestHeldIssueFollowUpOnRepeatEndAndUnpushedErr(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("RepeatBox", worksForOwner)
+
+		// 1. Failing notifyUnpushedAfterMerge still runs held-issue follow-up before returning the error,
+		// and repeating RunnerEnd does not create a duplicate job.
+		isMain := e.issue("Unpushed main", IssueInput{AssigneeID: &f.bot.UserID})
+		heldUnp := e.issue("Unpushed held", IssueInput{})
+		p1 := f.poll("inst-rep", nil, 1)
+		j1 := p1.Jobs[0]
+		f.poll("inst-rep", []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}}, 1)
+		k1 := must(e.KeyActor(ctx, j1.Key, "mcp", ""))(t)
+		must(e.UpdateIssue(ctx, k1, heldUnp.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		e.sql(`UPDATE agent_jobs SET branch = 'feat/held-unpushed' WHERE id = ?`, j1.ID)
+
+		var unpushed int64 = 1
+		endReq := RunnerEndInput{
+			Attempt: j1.Attempt, Outcome: "done",
+			UnpushedCommits: &unpushed, UnpushedAfterMerge: true,
+			UnpushedFiles: []string{"a.go"},
+		}
+		e.beforeUnpushedDeliver = func(*store.Q) error { return errors.New("delivery boom") }
+		firstErr := e.RunnerEnd(ctx, f.ra, j1.ID, endReq)
+		e.beforeUnpushedDeliver = nil
+		if firstErr == nil {
+			t.Fatal("expected error from failing unpushed delivery")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, heldUnp.ID); n != 1 {
+			t.Fatalf("expected held issue job created even when unpushed delivery failed, got %d", n)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, j1.ID, endReq))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, heldUnp.ID); n != 1 {
+			t.Fatalf("expected repeat end not to duplicate held issue job, got %d", n)
+		}
+		e.ok(skip(e.StopJob(ctx, e.owner, must(e.IssueJobs(ctx, e.owner, heldUnp.ID))(t)[0].ID)))
+		if isMain.ID == "" {
+			t.Fatal("missing main issue")
+		}
+
+		// 2. Simulated stop between commit and follow-up: repeated done and failed ends collect and queue once.
+		for _, tc := range []struct {
+			outcome string
+			state   string
+		}{
+			{"done", jobDone},
+			{"failed", jobFailed},
+		} {
+			mainIs := e.issue("Crash main "+tc.outcome, IssueInput{AssigneeID: &f.bot.UserID})
+			heldIs := e.issue("Crash held "+tc.outcome, IssueInput{})
+			p := f.poll("inst-rep", nil, 1)
+			if len(p.Jobs) != 1 || p.Jobs[0].Issue.ID != mainIs.ID {
+				t.Fatalf("%s: expected job for %s, got %+v", tc.outcome, mainIs.Key, p.Jobs)
+			}
+			rj := p.Jobs[0]
+			f.poll("inst-rep", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 1)
+			k := must(e.KeyActor(ctx, rj.Key, "mcp", ""))(t)
+			must(e.UpdateIssue(ctx, k, heldIs.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+			// Simulate the ending transaction committed without running followUpHeldIssues yet.
+			e.sql(`UPDATE agent_jobs SET state = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+				tc.state, f.now.UnixMilli(), rj.ID)
+			if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, heldIs.ID); n != 0 {
+				t.Fatalf("%s: expected 0 jobs before repeat end, got %d", tc.outcome, n)
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: tc.outcome}))
+			if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, heldIs.ID); n != 1 {
+				t.Fatalf("%s: expected repeat end to create 1 job for held issue, got %d", tc.outcome, n)
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: tc.outcome}))
+			if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, heldIs.ID); n != 1 {
+				t.Fatalf("%s: expected second repeat end not to duplicate job, got %d", tc.outcome, n)
+			}
+			e.ok(skip(e.StopJob(ctx, e.owner, must(e.IssueJobs(ctx, e.owner, heldIs.ID))(t)[0].ID)))
+		}
+	})
+}
+
+func TestHeldIssueOnResolvedCancellation(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("ResolvedBox", worksForOwner)
+
+		startAndHold := func(label string) (IssueDetail, RunnerJob, IssueDetail) {
+			t.Helper()
+			mainIs := e.issue("Main "+label, IssueInput{AssigneeID: &f.bot.UserID})
+			heldIs := e.issue("Held "+label, IssueInput{})
+			p := f.poll("inst-res", nil, 1)
+			if len(p.Jobs) != 1 || p.Jobs[0].Issue.ID != mainIs.ID {
+				t.Fatalf("%s: expected job for %s, got %+v", label, mainIs.Key, p.Jobs)
+			}
+			rj := p.Jobs[0]
+			f.poll("inst-res", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 1)
+			k := must(e.KeyActor(ctx, rj.Key, "mcp", ""))(t)
+			must(e.UpdateIssue(ctx, k, heldIs.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+			return mainIs, rj, heldIs
+		}
+
+		// 1. Running job canceled because its own issue was resolved externally -> RunnerEnd queues held issue.
+		mainRes, rjRes, heldRes := startAndHold("resolved-running")
+		must(e.UpdateIssue(ctx, e.owner, mainRes.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		if j := must(e.Job(ctx, e.owner, rjRes.ID))(t); j.State != jobCanceled || j.Detail != jobCanceledResolvedDetail {
+			t.Fatalf("expected canceled resolved job, got state=%q detail=%q", j.State, j.Detail)
+		}
+		if err := e.RunnerEnd(ctx, f.ra, rjRes.ID, RunnerEndInput{Attempt: rjRes.Attempt, Outcome: "done"}); err != errRunnerStopped {
+			t.Fatalf("resolved running: expected errRunnerStopped, got %v", err)
+		}
+		resJobs := must(e.IssueJobs(ctx, e.owner, heldRes.ID))(t)
+		if len(resJobs) != 1 || resJobs[0].State != jobQueued || resJobs[0].Reason != "assigned" {
+			t.Fatalf("resolved running: expected 1 queued assigned job, got %+v", resJobs)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = ?`, resJobs[0].ID, inputKindSelfAssigned); n != 1 {
+			t.Fatalf("resolved running: expected 1 self_assigned input, got %d", n)
+		}
+		e.ok(skip(e.StopJob(ctx, e.owner, resJobs[0].ID)))
+
+		// 2. Queued (unhanded) job after limit canceled because its issue was resolved -> held issue queued immediately.
+		mainQL, rjQL, heldQL := startAndHold("resolved-queued-limit")
+		until := f.now.Add(10 * time.Minute).UnixMilli()
+		e.ok(e.RunnerEnd(ctx, f.ra, rjQL.ID, RunnerEndInput{Attempt: rjQL.Attempt, Outcome: "limit", Until: &until}))
+		must(e.UpdateIssue(ctx, e.owner, mainQL.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		qlJobs := must(e.IssueJobs(ctx, e.owner, heldQL.ID))(t)
+		if len(qlJobs) != 1 || qlJobs[0].State != jobQueued || qlJobs[0].Reason != "assigned" {
+			t.Fatalf("resolved queued limit: expected 1 queued assigned job without RunnerEnd, got %+v", qlJobs)
+		}
+		e.ok(skip(e.StopJob(ctx, e.owner, qlJobs[0].ID)))
+		f.now = f.now.Add(11 * time.Minute)
+
+		// 3. Lost access cancellation -> no job.
+		_, rjAccess, heldAccess := startAndHold("lost-access")
+		e.sql(`UPDATE agent_jobs SET state = 'canceled', detail = 'Access or setup changed' WHERE id = ?`, rjAccess.ID)
+		if err := e.RunnerEnd(ctx, f.ra, rjAccess.ID, RunnerEndInput{Attempt: rjAccess.Attempt, Outcome: "done"}); err != errRunnerStopped {
+			t.Fatalf("lost access: expected errRunnerStopped, got %v", err)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, heldAccess.ID); n != 0 {
+			t.Fatalf("lost access: expected 0 jobs, got %d", n)
+		}
+
+		// 4. Resolved while job worked on outside text -> no job.
+		mainOut, rjOut, heldOut := startAndHold("resolved-outside")
+		e.sql(`UPDATE agent_jobs SET outside_issue = TRUE WHERE id = ?`, rjOut.ID)
+		must(e.UpdateIssue(ctx, e.owner, mainOut.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		if err := e.RunnerEnd(ctx, f.ra, rjOut.ID, RunnerEndInput{Attempt: rjOut.Attempt, Outcome: "done"}); err != errRunnerStopped {
+			t.Fatalf("resolved outside: expected errRunnerStopped, got %v", err)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, heldOut.ID); n != 0 {
+			t.Fatalf("resolved outside: expected 0 jobs, got %d", n)
+		}
+
+		// 5. Stopped by a person -> no job.
+		_, rjStop, heldStop := startAndHold("person-stop")
+		must(e.StopJob(ctx, e.owner, rjStop.ID))(t)
+		if err := e.RunnerEnd(ctx, f.ra, rjStop.ID, RunnerEndInput{Attempt: rjStop.Attempt, Outcome: "done"}); err != errRunnerStopped {
+			t.Fatalf("person stop: expected errRunnerStopped, got %v", err)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, heldStop.ID); n != 0 {
+			t.Fatalf("person stop: expected 0 jobs, got %d", n)
+		}
+
+		// 6. Paused agent even when issue is resolved -> no job.
+		mainPause, rjPause, heldPause := startAndHold("paused-resolved")
+		must(e.UpdateIssue(ctx, e.owner, mainPause.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, f.now.UnixMilli(), f.bot.UserID)
+		if err := e.RunnerEnd(ctx, f.ra, rjPause.ID, RunnerEndInput{Attempt: rjPause.Attempt, Outcome: "done"}); err != errRunnerStopped {
+			t.Fatalf("paused resolved: expected errRunnerStopped, got %v", err)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ?`, heldPause.ID); n != 0 {
+			t.Fatalf("paused resolved: expected 0 jobs, got %d", n)
+		}
+	})
+}
+
+func TestHeldIssueSelfAssignedOwedWork(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("OwedBox", worksForOwner)
+
+		blocker := e.issue("Owed blocker", IssueInput{})
+
+		// 1. Unread agent_message + self_assigned on a blocked issue -> followUpJobWith picks assigned
+		// (so after the message turn finishes, a resume job waits on the blocker).
+		isMix := e.issue("Mix unread", IssueInput{AssigneeID: &f.bot.UserID})
+		e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, isMix.ID)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at) VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, '', ?)`,
+			store.NewID(), f.bot.UserID, isMix.ID, e.p.ID, f.runner.ID, f.now.UnixMilli())
+		pMix := f.poll("inst-owed", nil, 1)
+		if len(pMix.Jobs) != 1 || pMix.Jobs[0].Issue.ID != isMix.ID {
+			t.Fatalf("mix unread: expected job for %s, got %+v", isMix.Key, pMix.Jobs)
+		}
+		jMix := pMix.Jobs[0]
+		f.poll("inst-owed", []RunnerRunningRef{{Job: jMix.ID, Attempt: jMix.Attempt}}, 1)
+		must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", isMix.ID))(t)
+		now := f.now.UnixMilli()
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, created_at) VALUES (?, ?, 'agent_message', 'ping', ?)`, store.NewID(), jMix.ID, now)
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, created_at) VALUES (?, ?, ?, ?)`, store.NewID(), jMix.ID, inputKindSelfAssigned, now)
+		e.ok(e.RunnerEnd(ctx, f.ra, jMix.ID, RunnerEndInput{Attempt: jMix.Attempt, Outcome: "done"}))
+		mixJobs := must(e.IssueJobs(ctx, e.owner, isMix.ID))(t)
+		if len(mixJobs) != 2 {
+			t.Fatalf("mix unread: expected 2 jobs, got %+v", mixJobs)
+		}
+		var nextMix AgentJob
+		for _, j := range mixJobs {
+			if j.ID != jMix.ID {
+				nextMix = j
+			}
+		}
+		if nextMix.State != jobQueued || nextMix.Reason != "assigned" {
+			t.Fatalf("mix unread: expected queued assigned next job, got state=%q reason=%q detail=%q", nextMix.State, nextMix.Reason, nextMix.Detail)
+		}
+		// Run and complete nextMix: because reason is assigned (owed work), it queues a resume waiting on blocker.
+		pNextMix := f.poll("inst-owed", nil, 1)
+		if len(pNextMix.Jobs) != 1 || pNextMix.Jobs[0].ID != nextMix.ID {
+			t.Fatalf("mix unread follow-up: expected %s handed out, got %+v", nextMix.ID, pNextMix.Jobs)
+		}
+		jNextMix := pNextMix.Jobs[0]
+		f.poll("inst-owed", []RunnerRunningRef{{Job: jNextMix.ID, Attempt: jNextMix.Attempt}}, 1)
+		for _, g := range pNextMix.Inputs {
+			if g.Job != jNextMix.ID || len(g.Items) == 0 {
+				continue
+			}
+			ids := make([]string, len(g.Items))
+			for i, it := range g.Items {
+				ids[i] = it.ID
+			}
+			att := jNextMix.Attempt
+			e.ok(e.RunnerInputs(ctx, f.ra, jNextMix.ID, RunnerInputsAck{Attempt: &att, Delivered: ids}))
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, jNextMix.ID, RunnerEndInput{Attempt: jNextMix.Attempt, Outcome: "done"}))
+		mixAfter := must(e.IssueJobs(ctx, e.owner, isMix.ID))(t)
+		var resumeMix AgentJob
+		for _, j := range mixAfter {
+			if j.ID != jMix.ID && j.ID != jNextMix.ID {
+				resumeMix = j
+			}
+		}
+		if resumeMix.ID == "" || resumeMix.State != jobQueued || resumeMix.Reason != "resume" || resumeMix.Detail != waitBlocker {
+			t.Fatalf("mix unread: expected queued resume waiting on blocker after follow-up, got %+v", resumeMix)
+		}
+		e.ok(skip(e.StopJob(ctx, e.owner, resumeMix.ID)))
+
+		// 2. agent_message job that received a delivered self_assigned input owes blocker resume.
+		isDel := e.issue("Delivered self_assigned", IssueInput{AssigneeID: &f.bot.UserID})
+		must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", isDel.ID))(t)
+		e.sql(`UPDATE agent_jobs SET reason = 'agent_message', detail = '' WHERE issue_id = ?`, isDel.ID)
+		pDel := f.poll("inst-owed", nil, 1)
+		if len(pDel.Jobs) != 1 || pDel.Jobs[0].Issue.ID != isDel.ID {
+			t.Fatalf("delivered self_assigned: expected job for %s, got %+v", isDel.Key, pDel.Jobs)
+		}
+		jDel := pDel.Jobs[0]
+		f.poll("inst-owed", []RunnerRunningRef{{Job: jDel.ID, Attempt: jDel.Attempt}}, 1)
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, created_at, delivered_at) VALUES (?, ?, ?, ?, ?)`,
+			store.NewID(), jDel.ID, inputKindSelfAssigned, now, now)
+		e.ok(e.RunnerEnd(ctx, f.ra, jDel.ID, RunnerEndInput{Attempt: jDel.Attempt, Outcome: "done"}))
+		delJobs := must(e.IssueJobs(ctx, e.owner, isDel.ID))(t)
+		var nextDel AgentJob
+		for _, j := range delJobs {
+			if j.ID != jDel.ID {
+				nextDel = j
+			}
+		}
+		if nextDel.ID == "" || nextDel.State != jobQueued || nextDel.Reason != "resume" || nextDel.Detail != waitBlocker {
+			t.Fatalf("delivered self_assigned: expected queued resume waiting on blocker, got %+v", nextDel)
+		}
+		e.ok(skip(e.StopJob(ctx, e.owner, nextDel.ID)))
+
+		// 3. Merged branch keeps unread self_assigned (alone and mixed with agent_message) and maps it to reason assigned.
+		e.sql(`INSERT INTO git_accounts (id, workspace_id, kind, external_id, name, secret, state_at, created_at) VALUES ('ga-ow', ?, 'token', 1, 'org', 's', 1, 1)`, e.ws.ID)
+		e.sql(`INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at) VALUES ('gr-ow', ?, 'ga-ow', 1, 'org/repo', 'main', 1, 1)`, e.ws.ID)
+		e.sql(`INSERT INTO project_repos (id, project_id, repo_id, enabled_at, created_at) VALUES ('pr-ow', ?, 'gr-ow', 1, 1)`, e.p.ID)
+		for _, tc := range []struct {
+			name     string
+			branch   string
+			prNumber int
+			withMsg  bool
+		}{
+			{"only self_assigned", "feat/sa-only", 101, false},
+			{"self_assigned with agent_message", "feat/sa-mix", 102, true},
+		} {
+			isM := e.issue("Merged "+tc.name, IssueInput{AssigneeID: &f.bot.UserID})
+			e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, branch, base, state, fork, changed_at, created_at)
+				VALUES (?, 'gr-ow', ?, 'Merged PR', 'https://example.com/pr', ?, 'main', 'merged', FALSE, ?, ?)`,
+				store.NewID(), tc.prNumber, tc.branch, now, now)
+			e.sql(`INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, created_at)
+				VALUES ('gr-ow', ?, ?, ?, ?)`, tc.prNumber, isM.ID, tc.branch, now)
+			pm := f.poll("inst-owed", nil, 1)
+			if len(pm.Jobs) != 1 || pm.Jobs[0].Issue.ID != isM.ID {
+				t.Fatalf("%s: expected job for %s, got %+v", tc.name, isM.Key, pm.Jobs)
+			}
+			jm := pm.Jobs[0]
+			f.poll("inst-owed", []RunnerRunningRef{{Job: jm.ID, Attempt: jm.Attempt}}, 1)
+			e.sql(`UPDATE agent_jobs SET repo_id = 'gr-ow', branch = ? WHERE id = ?`, tc.branch, jm.ID)
+			if tc.withMsg {
+				e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, created_at) VALUES (?, ?, 'agent_message', 'ping', ?)`, store.NewID(), jm.ID, now)
+			}
+			e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, created_at) VALUES (?, ?, ?, ?)`, store.NewID(), jm.ID, inputKindSelfAssigned, now)
+			e.ok(e.RunnerEnd(ctx, f.ra, jm.ID, RunnerEndInput{Attempt: jm.Attempt, Outcome: "failed"}))
+			mJobs := must(e.IssueJobs(ctx, e.owner, isM.ID))(t)
+			var nextM AgentJob
+			for _, j := range mJobs {
+				if j.ID != jm.ID {
+					nextM = j
+				}
+			}
+			if nextM.ID == "" || nextM.State != jobQueued || nextM.Reason != "assigned" || nextM.Branch != "" {
+				t.Fatalf("%s: expected queued assigned next job with empty branch, got %+v", tc.name, nextM)
+			}
+			e.ok(skip(e.StopJob(ctx, e.owner, nextM.ID)))
 		}
 	})
 }

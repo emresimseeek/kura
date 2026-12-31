@@ -56,6 +56,8 @@ const (
 	jobFailed   = "failed"
 	jobStopped  = "stopped"
 	jobCanceled = "canceled"
+
+	jobCanceledResolvedDetail = "The issue was resolved"
 )
 
 const (
@@ -74,6 +76,7 @@ const (
 
 const (
 	inputKindSelfAssigned = "self_assigned"
+	heldFollowUpTimeout   = 30 * time.Second
 )
 
 const (
@@ -3900,516 +3903,661 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 	var handed bool
 	var limitWake int64
 	var stale bool
-	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		var ref struct {
-			IssueID   *string `db:"issue_id"`
-			TalkID    *string `db:"talk_id"`
-			ProjectID string  `db:"project_id"`
-		}
-		if err := q.Get(ctx, &ref, `SELECT issue_id, talk_id, project_id FROM agent_jobs WHERE id = ?`, jobID); store.NotFound(err) {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		var wsID string
-		if err := q.Get(ctx, &wsID, `SELECT workspace_id FROM projects WHERE id = ?`, ref.ProjectID); store.NotFound(err) {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		if err := q.Share(ctx, "workspaces", wsID); err != nil {
-			return err
-		}
-		if ref.IssueID != nil {
-			if err := q.Lock(ctx, "projects", ref.ProjectID); err != nil {
+	errHandoffRetry := errors.New("job key or held issues changed during handoff")
+	var err error
+	for try := range 3 {
+		out = RunnerJob{}
+		handoffInputs = nil
+		handed = false
+		limitWake = 0
+		stale = false
+		err = s.DB.Tx(ctx, func(q *store.Q) error {
+			var ref struct {
+				IssueID   *string `db:"issue_id"`
+				TalkID    *string `db:"talk_id"`
+				ProjectID string  `db:"project_id"`
+				KeyID     *string `db:"key_id"`
+			}
+			if err := q.Get(ctx, &ref, `SELECT issue_id, talk_id, project_id, key_id FROM agent_jobs WHERE id = ?`, jobID); store.NotFound(err) {
+				return nil
+			} else if err != nil {
 				return err
 			}
-			if err := q.Lock(ctx, "issues", *ref.IssueID); err != nil {
+			var wsID string
+			if err := q.Get(ctx, &wsID, `SELECT workspace_id FROM projects WHERE id = ?`, ref.ProjectID); store.NotFound(err) {
+				return nil
+			} else if err != nil {
 				return err
 			}
-		} else if ref.TalkID != nil {
-			if err := q.Lock(ctx, "project_talks", *ref.TalkID); err != nil {
+			if err := q.Share(ctx, "workspaces", wsID); err != nil {
 				return err
 			}
-		}
-		if err := q.Lock(ctx, "runners", ra.RunnerID); err != nil {
-			return err
-		}
-		runnerObj, err := s.loadRunner(ctx, q, ra.RunnerID)
-		if errors.Is(err, errNotFound) {
-			stale = true
-			return nil
-		} else if err != nil {
-			return err
-		}
-		if runnerObj.PollSeq != seq {
-			stale = true
-			return nil
-		}
-		if s.isStopping() {
-			return errPollStopping
-		}
-		if err := q.Lock(ctx, "agent_jobs", jobID); err != nil {
-			return err
-		}
-		var runnerActive int64
-		if err := q.Get(ctx, &runnerActive, `SELECT COUNT(*) FROM agent_jobs
-			WHERE runner_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL) OR (? <> '' AND instance = ?))`,
-			ra.RunnerID, jobID, runnerObj.DrainInstance, runnerObj.DrainInstance); err != nil {
-			return err
-		}
-		if runnerObj.PausedAt != nil || runnerActive >= min(maxJobs, runnerObj.MaxJobs) {
-			return nil
-		}
-		if quiet, quietEnd := inQuietHours(runnerObj.QuietHours, location(runnerObj.OwnerTimeZone), time.UnixMilli(now)); quiet {
-			limitWake = quietEnd
-			return nil
-		}
-		j, err := loadJob(ctx, q, jobID)
-		if store.NotFound(err) || err != nil {
-			return err
-		}
-		if deref(j.IssueID) != deref(ref.IssueID) || deref(j.TalkID) != deref(ref.TalkID) || deref(j.RunnerID) != ra.RunnerID || j.State != jobQueued {
-			return nil
-		}
-		if j.Instance != "" && runnerObj.DrainInstance != "" && j.Instance == runnerObj.DrainInstance {
-			return nil
-		}
-		if j.NotBefore != nil && *j.NotBefore > now {
-			return nil
-		}
-		if _, already := runningMap[j.ID]; already {
-			return nil
-		}
-		if j.HandedAt != nil && j.HandedSeq >= seq {
-			return nil
-		}
-		allowed, setup, is, p, agName, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, j)
-		if err != nil {
-			return err
-		}
-		if !allowed {
-			return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
-		}
-		if canceled, err := s.cancelIfReassignedAtHandoff(ctx, q, p, is, j); err != nil || canceled {
-			return err
-		}
-		if moved, err := s.sweepHandoverInputsToJob(ctx, q, p, &is, j); err != nil {
-			return err
-		} else if moved {
-			j, err = loadJob(ctx, q, j.ID)
-			if err != nil {
-				return err
-			}
-		}
-		if err := applyTeamNodeOverrides(ctx, q, p.ID, *j.AgentID, &setup); err != nil {
-			return err
-		}
-		var (
-			wait, waitCause string
-			limitNotice     *AgentLimitWait
-		)
-		if j.IssueID != nil {
-			wait, err = jobWaitReasonFor(ctx, q, j.ID, is.ID, is.StatusID, *j.AgentID, j.Reason, j.IgnoresBlockers)
-			if err != nil {
-				return err
-			}
-		}
-		// Kura's own token limits count both programs together and are checked before any fallback.
-		if wait == "" {
-			tok, tokErr := tokenLimitState(ctx, q, setup, p, ra.UserID, time.UnixMilli(now))
-			if tokErr != nil {
-				return tokErr
-			}
-			wait, waitCause = tok.Detail, tok.Cause
-			if tok.Cause != "" {
-				used, allowed, resume := tok.Used, tok.Allowed, tok.ResumeAt
-				limitNotice = &AgentLimitWait{Cause: tok.Cause, Used: &used, Allowed: &allowed, ResumeAt: &resume, Zone: tok.Zone}
-			}
-			if tok.ResumeAt > 0 && (limitWake == 0 || tok.ResumeAt < limitWake) {
-				limitWake = tok.ResumeAt
-			}
-		}
-		var chosen jobChoiceResult
-		if wait == "" {
-			chosen, err = chooseJobProgram(ctx, q, runnerObj, setup, j, now)
-			if err != nil {
-				return err
-			}
-			if chosen.NotifyProgram != "" {
-				if err := s.markProgramSignedOut(ctx, q, runnerObj.ID, runnerObj.UserID, runnerObj.Name, chosen.NotifyProgram, chosen.NotifyDetail, now); err != nil {
+			if ref.IssueID != nil {
+				if err := q.Lock(ctx, "projects", ref.ProjectID); err != nil {
 					return err
 				}
 			}
-			if chosen.WakeAt > 0 && (limitWake == 0 || chosen.WakeAt < limitWake) {
-				limitWake = chosen.WakeAt
+			var lockedHeld []string
+			if oldKey := deref(ref.KeyID); oldKey != "" {
+				if err := q.Select(ctx, &lockedHeld, `SELECT id FROM issues
+					WHERE claimed_key_id = ? AND project_id = ?
+						AND resolved_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL
+					ORDER BY id`, oldKey, ref.ProjectID); err != nil {
+					return err
+				}
 			}
-			wait, waitCause = chosen.WaitDetail, chosen.WaitCause
-			if waitCause == waitCauseLimit {
-				limitNotice = &AgentLimitWait{Cause: waitCauseLimit, ResumeAt: optionalTime(chosen.WakeAt)}
+			lockIssueIDs := slices.Clone(lockedHeld)
+			if ref.IssueID != nil {
+				lockIssueIDs = append(lockIssueIDs, *ref.IssueID)
 			}
-		}
-		if wait == "" && lacksRunnerWork(runnerObj.Version) {
-			if wait, err = oldRunnerWait(ctx, q, p, j); err != nil {
+			slices.Sort(lockIssueIDs)
+			lockIssueIDs = slices.Compact(lockIssueIDs)
+			for _, id := range lockIssueIDs {
+				if err := q.Lock(ctx, "issues", id); err != nil {
+					return err
+				}
+			}
+			if ref.IssueID == nil && ref.TalkID != nil {
+				if err := q.Lock(ctx, "project_talks", *ref.TalkID); err != nil {
+					return err
+				}
+			}
+			if err := q.Lock(ctx, "runners", ra.RunnerID); err != nil {
 				return err
 			}
-		}
-		if wait != "" {
-			if j.HandedAt != nil {
-				if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
-					return err
+			runnerObj, err := s.loadRunner(ctx, q, ra.RunnerID)
+			if errors.Is(err, errNotFound) {
+				stale = true
+				return nil
+			} else if err != nil {
+				return err
+			}
+			if runnerObj.PollSeq != seq {
+				stale = true
+				return nil
+			}
+			if s.isStopping() {
+				return errPollStopping
+			}
+			if err := q.Lock(ctx, "agent_jobs", jobID); err != nil {
+				return err
+			}
+			var runnerActive int64
+			if err := q.Get(ctx, &runnerActive, `SELECT COUNT(*) FROM agent_jobs
+				WHERE runner_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL) OR (? <> '' AND instance = ?))`,
+				ra.RunnerID, jobID, runnerObj.DrainInstance, runnerObj.DrainInstance); err != nil {
+				return err
+			}
+			if runnerObj.PausedAt != nil || runnerActive >= min(maxJobs, runnerObj.MaxJobs) {
+				return nil
+			}
+			if quiet, quietEnd := inQuietHours(runnerObj.QuietHours, location(runnerObj.OwnerTimeZone), time.UnixMilli(now)); quiet {
+				limitWake = quietEnd
+				return nil
+			}
+			j, err := loadJob(ctx, q, jobID)
+			if store.NotFound(err) || err != nil {
+				return err
+			}
+			if j.ProjectID != ref.ProjectID || deref(j.KeyID) != deref(ref.KeyID) {
+				if try < 2 {
+					return errHandoffRetry
 				}
+				return nil
 			}
-			prog := j.Program
-			if isProgramWaitCause(waitCause) && chosen.Choice.Program != "" {
-				prog = chosen.Choice.Program
+			if deref(j.IssueID) != deref(ref.IssueID) || deref(j.TalkID) != deref(ref.TalkID) || deref(j.RunnerID) != ra.RunnerID || j.State != jobQueued {
+				return nil
 			}
-			// not_before stays as it is, so that the next poll looks again: a limit can end early.
-			changed := j.Detail != wait || j.WaitCause != waitCause || j.Program != prog || j.HandedAt != nil
-			if changed {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET program = ?, detail = ?, wait_cause = ?, instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, prog, wait, waitCause, j.ID); err != nil {
-					return err
-				}
+			if j.Instance != "" && runnerObj.DrainInstance != "" && j.Instance == runnerObj.DrainInstance {
+				return nil
 			}
-			if limitNotice != nil && j.AgentID != nil {
-				if err := s.notifyAgentLimitWait(ctx, q, p.ID, *j.AgentID, ra.UserID, runnerObj.ID, runnerObj.Name, prog, chosen.LimitScope, *limitNotice, now); err != nil {
-					return err
-				}
+			if j.NotBefore != nil && *j.NotBefore > now {
+				return nil
 			}
-			if changed {
-				return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, p.ID, "job.changed", nil)
+			if _, already := runningMap[j.ID]; already {
+				return nil
 			}
-			return nil
-		}
-		chosenChoice := chosen.Choice
-		fallbackReason := chosen.FallbackReason
-		fallbackFrom := chosen.FallbackFrom
-		var agentActive int64
-		if err := q.Get(ctx, &agentActive, `SELECT COUNT(*) FROM agent_jobs
-			WHERE agent_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
-				OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance)))`, *j.AgentID, j.ID); err != nil {
-			return err
-		}
-		if agentActive >= setup.AtOnce {
-			return nil
-		}
-
-		readOnly, err := jobIsReadOnly(ctx, q, j)
-		if err != nil {
-			return err
-		}
-		isTalk := j.TalkID != nil
-		var (
-			repo         *RunnerJobRepo
-			chosenRepoID string
-			chosenBranch string
-			issueK       string
-			stackInfo    *stackBase
-			reviewPR     reviewPullTarget
-			hasReviewPR  bool
-		)
-		if !isTalk {
-			issueK = issueKey(p.Key, is.Number)
-			skipBlockers, err := jobSkipsStackBase(ctx, q, j.ID, j.Reason, j.IgnoresBlockers)
+			if j.HandedAt != nil && j.HandedSeq >= seq {
+				return nil
+			}
+			allowed, setup, is, p, agName, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, j)
 			if err != nil {
 				return err
 			}
-			if !skipBlockers {
-				stackInfo, _, _, err = stackBlockerFor(ctx, q, is.ID)
+			if !allowed {
+				return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
+			}
+			if canceled, err := s.cancelIfReassignedAtHandoff(ctx, q, p, is, j); err != nil || canceled {
+				return err
+			}
+			if moved, err := s.sweepHandoverInputsToJob(ctx, q, p, &is, j); err != nil {
+				return err
+			} else if moved {
+				j, err = loadJob(ctx, q, j.ID)
 				if err != nil {
 					return err
 				}
 			}
-			repo, chosenRepoID, chosenBranch, err = s.resolveJobRepo(ctx, q, p.ID, is.ID, is.RepoNone, is.RepoID, j.RepoID, j.Branch, issueK)
-			if errors.Is(err, errRepoChoiceNeeded) {
-				if err := s.endJobRowCause(ctx, q, systemActor, j, jobWaiting, "Choose which repository to use for this issue (or set no repository)", waitCauseRepo, false); err != nil {
-					return err
-				}
-				return nil
-			}
-			if err != nil {
+			if err := applyTeamNodeOverrides(ctx, q, p.ID, *j.AgentID, &setup); err != nil {
 				return err
 			}
-			if mergedJob, mErr := isJobForMergedPull(ctx, q, j, firstNonEmpty(deref(j.RepoID), chosenRepoID), is.ID); mErr != nil {
-				return mErr
-			} else if mergedJob {
-				keepReason, kErr := unreadNonPullInputReason(ctx, q, j.ID)
-				if kErr != nil {
-					return kErr
-				}
-				if keepReason == "" {
-					if err := s.endJobRow(ctx, q, systemActor, j, jobCanceled, pullMergedDetail, true); err != nil {
-						return err
-					}
-					return s.clearIdleIssueJobState(ctx, q, is.ID)
-				}
-				if err := s.detachJobFromMergedPull(ctx, q, &j, keepReason); err != nil {
+			var (
+				wait, waitCause string
+				limitNotice     *AgentLimitWait
+			)
+			if j.IssueID != nil {
+				wait, err = jobWaitReasonFor(ctx, q, j.ID, is.ID, is.StatusID, *j.AgentID, j.Reason, j.IgnoresBlockers)
+				if err != nil {
 					return err
 				}
-				if repo != nil {
-					repo.MergeDefault = false
+			}
+			// Kura's own token limits count both programs together and are checked before any fallback.
+			if wait == "" {
+				tok, tokErr := tokenLimitState(ctx, q, setup, p, ra.UserID, time.UnixMilli(now))
+				if tokErr != nil {
+					return tokErr
+				}
+				wait, waitCause = tok.Detail, tok.Cause
+				if tok.Cause != "" {
+					used, allowed, resume := tok.Used, tok.Allowed, tok.ResumeAt
+					limitNotice = &AgentLimitWait{Cause: tok.Cause, Used: &used, Allowed: &allowed, ResumeAt: &resume, Zone: tok.Zone}
+				}
+				if tok.ResumeAt > 0 && (limitWake == 0 || tok.ResumeAt < limitWake) {
+					limitWake = tok.ResumeAt
 				}
 			}
-			if repo != nil && lacksNeutralBranch(runnerObj.Version) && matchesNeutralBranch(chosenBranch, is.ID) {
+			var chosen jobChoiceResult
+			if wait == "" {
+				chosen, err = chooseJobProgram(ctx, q, runnerObj, setup, j, now)
+				if err != nil {
+					return err
+				}
+				if chosen.NotifyProgram != "" {
+					if err := s.markProgramSignedOut(ctx, q, runnerObj.ID, runnerObj.UserID, runnerObj.Name, chosen.NotifyProgram, chosen.NotifyDetail, now); err != nil {
+						return err
+					}
+				}
+				if chosen.WakeAt > 0 && (limitWake == 0 || chosen.WakeAt < limitWake) {
+					limitWake = chosen.WakeAt
+				}
+				wait, waitCause = chosen.WaitDetail, chosen.WaitCause
+				if waitCause == waitCauseLimit {
+					limitNotice = &AgentLimitWait{Cause: waitCauseLimit, ResumeAt: optionalTime(chosen.WakeAt)}
+				}
+			}
+			if wait == "" && lacksRunnerWork(runnerObj.Version) {
+				if wait, err = oldRunnerWait(ctx, q, p, j); err != nil {
+					return err
+				}
+			}
+			if wait != "" {
 				if j.HandedAt != nil {
 					if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
 						return err
 					}
 				}
-				if j.Detail != waitNeutralBranchRunner || j.WaitCause != "" || j.HandedAt != nil || deref(j.RepoID) != chosenRepoID || j.Branch != chosenBranch {
-					if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ?, detail = ?, wait_cause = '', instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`,
-						optional(chosenRepoID), chosenBranch, waitNeutralBranchRunner, j.ID); err != nil {
+				prog := j.Program
+				if isProgramWaitCause(waitCause) && chosen.Choice.Program != "" {
+					prog = chosen.Choice.Program
+				}
+				// not_before stays as it is, so that the next poll looks again: a limit can end early.
+				changed := j.Detail != wait || j.WaitCause != waitCause || j.Program != prog || j.HandedAt != nil
+				if changed {
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET program = ?, detail = ?, wait_cause = ?, instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, prog, wait, waitCause, j.ID); err != nil {
 						return err
 					}
+				}
+				if limitNotice != nil && j.AgentID != nil {
+					if err := s.notifyAgentLimitWait(ctx, q, p.ID, *j.AgentID, ra.UserID, runnerObj.ID, runnerObj.Name, prog, chosen.LimitScope, *limitNotice, now); err != nil {
+						return err
+					}
+				}
+				if changed {
 					return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, p.ID, "job.changed", nil)
 				}
 				return nil
 			}
-			if repo != nil && j.Reason == jobReasonReview {
-				reviewPR, hasReviewPR, err = reviewPullForRepo(ctx, q, is.ID, chosenRepoID)
+			chosenChoice := chosen.Choice
+			fallbackReason := chosen.FallbackReason
+			fallbackFrom := chosen.FallbackFrom
+			var agentActive int64
+			if err := q.Get(ctx, &agentActive, `SELECT COUNT(*) FROM agent_jobs
+				WHERE agent_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
+					OR (instance <> '' AND EXISTS (SELECT 1 FROM runners dr WHERE dr.id = agent_jobs.runner_id AND dr.drain_instance = agent_jobs.instance)))`, *j.AgentID, j.ID); err != nil {
+				return err
+			}
+			if agentActive >= setup.AtOnce {
+				return nil
+			}
+
+			readOnly, err := jobIsReadOnly(ctx, q, j)
+			if err != nil {
+				return err
+			}
+			isTalk := j.TalkID != nil
+			var (
+				repo         *RunnerJobRepo
+				chosenRepoID string
+				chosenBranch string
+				issueK       string
+				stackInfo    *stackBase
+				reviewPR     reviewPullTarget
+				hasReviewPR  bool
+			)
+			if !isTalk {
+				issueK = issueKey(p.Key, is.Number)
+				skipBlockers, err := jobSkipsStackBase(ctx, q, j.ID, j.Reason, j.IgnoresBlockers)
 				if err != nil {
 					return err
 				}
-				if hasReviewPR {
-					if reviewPR.Branch != chosenBranch && lacksReviewCommit(runnerObj.Version) {
-						if j.HandedAt != nil {
-							if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
-								return err
-							}
-						}
-						if j.Detail != waitReviewCommitRunner || j.WaitCause != "" || j.HandedAt != nil || deref(j.RepoID) != chosenRepoID || j.Branch != chosenBranch {
-							if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ?, detail = ?, wait_cause = '', instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`,
-								optional(chosenRepoID), chosenBranch, waitReviewCommitRunner, j.ID); err != nil {
-								return err
-							}
-							return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, p.ID, "job.changed", nil)
-						}
-						return nil
-					}
-					repo.ReviewHeadSHA = reviewPR.Head
-					repo.ReviewPRNumber = reviewPR.Number
-					if reviewPR.Branch != "" && reviewPR.Branch != repo.DefaultBranch {
-						repo.ReviewBranch = reviewPR.Branch
-					}
-				}
-			}
-			if repo != nil && p.AgentsRights != rightsLocal && !readOnly {
-				if missing, _, err := s.repoMissingWritePerms(ctx, q, chosenRepoID, p.AgentsRights); err != nil {
-					return err
-				} else if len(missing) > 0 {
-					if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ? WHERE id = ?`, optional(chosenRepoID), chosenBranch, j.ID); err != nil {
+				if !skipBlockers {
+					stackInfo, _, _, err = stackBlockerFor(ctx, q, is.ID)
+					if err != nil {
 						return err
 					}
-					if err := s.endJobRowCause(ctx, q, systemActor, j, jobWaiting, permissionWaitDetail(missing), waitCausePermissions, false); err != nil {
+				}
+				repo, chosenRepoID, chosenBranch, err = s.resolveJobRepo(ctx, q, p.ID, is.ID, is.RepoNone, is.RepoID, j.RepoID, j.Branch, issueK)
+				if errors.Is(err, errRepoChoiceNeeded) {
+					if err := s.endJobRowCause(ctx, q, systemActor, j, jobWaiting, "Choose which repository to use for this issue (or set no repository)", waitCauseRepo, false); err != nil {
 						return err
 					}
 					return nil
 				}
-			}
-			if repo != nil {
-				repo.MergeDefault = j.MergeDefault
-				open, isOpen, err := openPullBase(ctx, q, chosenRepoID, is.ID, chosenBranch)
 				if err != nil {
 					return err
 				}
-				if isOpen && (stackInfo == nil || open.Number == nil || *open.Number != stackInfo.PRNumber) {
-					// The branch goes on against the base of its pull request. Taking in the branch of an issue
-					// that blocks this one since then would put foreign, unmerged work into it.
-					stackInfo = nil
-					if open.Number == nil {
-						j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA = "", nil, ""
-					} else if !oneOf(j.Reason, jobReasonReview, jobReasonMerge) && open.Branch != "" {
-						var lowerOpen bool
-						if err := q.Get(ctx, &lowerOpen, `SELECT EXISTS (SELECT 1 FROM git_changes WHERE repo_id = ? AND number = ? AND state IN ('open', 'draft'))`, chosenRepoID, *open.Number); err != nil {
+				if mergedJob, mErr := isJobForMergedPull(ctx, q, j, firstNonEmpty(deref(j.RepoID), chosenRepoID), is.ID); mErr != nil {
+					return mErr
+				} else if mergedJob {
+					keepReason, kErr := unreadNonPullInputReason(ctx, q, j.ID)
+					if kErr != nil {
+						return kErr
+					}
+					if keepReason == "" {
+						if err := s.endJobRow(ctx, q, systemActor, j, jobCanceled, pullMergedDetail, true); err != nil {
 							return err
 						}
-						if lowerOpen {
-							// Keep the recorded base when an exempt job (or one without stackInfo) works on a PR
-							// stacked on a still-open lower pull request.
-							if j.BaseHeadSHA == "" || j.BaseBranch != open.Branch || j.BasePRNumber == nil || *j.BasePRNumber != *open.Number {
-								j.BaseHeadSHA = open.Head
+						return s.clearIdleIssueJobState(ctx, q, is.ID)
+					}
+					if err := s.detachJobFromMergedPull(ctx, q, &j, keepReason); err != nil {
+						return err
+					}
+					if repo != nil {
+						repo.MergeDefault = false
+					}
+				}
+				if repo != nil && lacksNeutralBranch(runnerObj.Version) && matchesNeutralBranch(chosenBranch, is.ID) {
+					if j.HandedAt != nil {
+						if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+							return err
+						}
+					}
+					if j.Detail != waitNeutralBranchRunner || j.WaitCause != "" || j.HandedAt != nil || deref(j.RepoID) != chosenRepoID || j.Branch != chosenBranch {
+						if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ?, detail = ?, wait_cause = '', instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`,
+							optional(chosenRepoID), chosenBranch, waitNeutralBranchRunner, j.ID); err != nil {
+							return err
+						}
+						return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, p.ID, "job.changed", nil)
+					}
+					return nil
+				}
+				if repo != nil && j.Reason == jobReasonReview {
+					reviewPR, hasReviewPR, err = reviewPullForRepo(ctx, q, is.ID, chosenRepoID)
+					if err != nil {
+						return err
+					}
+					if hasReviewPR {
+						if reviewPR.Branch != chosenBranch && lacksReviewCommit(runnerObj.Version) {
+							if j.HandedAt != nil {
+								if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+									return err
+								}
 							}
-							j.BaseBranch, j.BasePRNumber = open.Branch, open.Number
+							if j.Detail != waitReviewCommitRunner || j.WaitCause != "" || j.HandedAt != nil || deref(j.RepoID) != chosenRepoID || j.Branch != chosenBranch {
+								if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ?, detail = ?, wait_cause = '', instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`,
+									optional(chosenRepoID), chosenBranch, waitReviewCommitRunner, j.ID); err != nil {
+									return err
+								}
+								return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, p.ID, "job.changed", nil)
+							}
+							return nil
+						}
+						repo.ReviewHeadSHA = reviewPR.Head
+						repo.ReviewPRNumber = reviewPR.Number
+						if reviewPR.Branch != "" && reviewPR.Branch != repo.DefaultBranch {
+							repo.ReviewBranch = reviewPR.Branch
 						}
 					}
 				}
-				if stackInfo != nil && stackInfo.RepoID == chosenRepoID && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
-					repo.BaseBranch = stackInfo.Branch
-					// An earlier attempt began on an earlier head, and its work goes on from there.
-					if j.BaseHeadSHA == "" || j.BaseBranch != stackInfo.Branch || j.BasePRNumber == nil || *j.BasePRNumber != stackInfo.PRNumber {
-						j.BaseHeadSHA = stackInfo.HeadSHA
-					}
-					j.BaseBranch = stackInfo.Branch
-					j.BasePRNumber = &stackInfo.PRNumber
-				} else if j.BaseBranch != "" && j.BasePRNumber != nil {
-					repo.BaseBranch = j.BaseBranch
-				}
-			}
-		}
-		// Lost answer: same job, same attempt, revoke old key and mint a new one.
-		attempt := j.Attempt
-		if j.HandedAt == nil {
-			attempt = j.Attempt + 1
-		} else if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
-			return err
-		}
-		keyLabel := "Job "
-		if isTalk {
-			keyLabel = "Talk " + p.Key
-		} else {
-			keyLabel += issueK
-		}
-		keyID, keyToken, err := s.mintJobKey(ctx, q, *j.AgentID, p.ID, keyLabel, now, setup.MaxMinutes)
-		if err != nil {
-			return err
-		}
-		var (
-			session    string
-			newSession = true
-			prompt     string
-			brainStats JobBrainStats
-			headSHA    = j.HeadSHA
-		)
-		outsideIssue, err := jobIsOutsideIssue(ctx, q, j)
-		if err != nil {
-			return err
-		}
-		if isTalk {
-			if !chosen.Switched {
-				err = q.Get(ctx, &session, `SELECT session FROM project_talks WHERE id = ? AND runner_id = ? AND program = ?`, *j.TalkID, ra.RunnerID, chosenChoice.Program)
-				if err != nil && !store.NotFound(err) {
-					return err
-				}
-			}
-			newSession = session == ""
-			prompt, brainStats, err = composeTalkJobPrompt(ctx, q, j, p, agName, now)
-			if err != nil {
-				return err
-			}
-			if newSession && j.Attempt > 0 && (chosen.Switched || fallbackReason != "") {
-				prompt = formatFallbackContextPrompt(fallbackFrom, fallbackReason, j.FallbackContext) + "\n\n" + prompt
-			}
-		} else {
-			if j.Reason == jobReasonReview {
-				// Start each review round fresh and pin the commit being reviewed.
-				if hasReviewPR {
-					headSHA = reviewPR.Head
-				} else if repo != nil {
-					var pushHead string
-					if pushErr := q.Get(ctx, &pushHead, `SELECT head_sha FROM agent_job_pushes WHERE issue_id = ? AND repo_id = ? ORDER BY created_at DESC LIMIT 1`, is.ID, chosenRepoID); pushErr != nil && !store.NotFound(pushErr) {
-						return pushErr
-					}
-					headSHA = pushHead
-				} else {
-					curHead, _, headErr := currentIssueHeadSHA(ctx, q, is.ID)
-					if headErr != nil {
-						return headErr
-					}
-					if curHead != "" {
-						headSHA = curHead
+				if repo != nil && p.AgentsRights != rightsLocal && !readOnly {
+					if missing, _, err := s.repoMissingWritePerms(ctx, q, chosenRepoID, p.AgentsRights); err != nil {
+						return err
+					} else if len(missing) > 0 {
+						if err := q.Exec(ctx, `UPDATE agent_jobs SET repo_id = ?, branch = ? WHERE id = ?`, optional(chosenRepoID), chosenBranch, j.ID); err != nil {
+							return err
+						}
+						if err := s.endJobRowCause(ctx, q, systemActor, j, jobWaiting, permissionWaitDetail(missing), waitCausePermissions, false); err != nil {
+							return err
+						}
+						return nil
 					}
 				}
-			} else if j.Reason == jobReasonMerge {
-				// Start each merge job fresh and keep the pinned PR head.
-			} else if chosen.Switched {
-				// Another program or model always opens a fresh session in the same worktree.
-				if err := q.Exec(ctx, `DELETE FROM agent_sessions WHERE agent_id = ? AND issue_id = ?`, *j.AgentID, is.ID); err != nil {
-					return err
-				}
-			} else {
-				if _, err := dropOtherIssueSessions(ctx, q, is.ID, *j.AgentID, chosenChoice.Program); err != nil {
-					return err
-				}
-				// Decide session continuation: keep only for the same agent, issue, program and runner
-				// when updated within brainSessionMaxIdle, and never resume an outside session for a
-				// normal job so it starts fresh with the project's full values.
-				var sessRow struct {
-					RunnerID  *string `db:"runner_id"`
-					Session   string  `db:"session"`
-					UpdatedAt int64   `db:"updated_at"`
-					Outside   bool    `db:"outside"`
-				}
-				err = q.Get(ctx, &sessRow, `SELECT runner_id, session, updated_at, outside FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`,
-					*j.AgentID, is.ID, chosenChoice.Program)
-				if err == nil {
-					if deref(sessRow.RunnerID) == ra.RunnerID && sessRow.Session != "" && now-sessRow.UpdatedAt < brainSessionMaxIdle.Milliseconds() && (!sessRow.Outside || outsideIssue) {
-						session = sessRow.Session
-						newSession = false
-						if outsideIssue && !sessRow.Outside {
-							if err := q.Exec(ctx, `UPDATE agent_sessions SET outside = TRUE WHERE agent_id = ? AND issue_id = ? AND program = ?`,
-								*j.AgentID, is.ID, chosenChoice.Program); err != nil {
+				if repo != nil {
+					repo.MergeDefault = j.MergeDefault
+					open, isOpen, err := openPullBase(ctx, q, chosenRepoID, is.ID, chosenBranch)
+					if err != nil {
+						return err
+					}
+					if isOpen && (stackInfo == nil || open.Number == nil || *open.Number != stackInfo.PRNumber) {
+						// The branch goes on against the base of its pull request. Taking in the branch of an issue
+						// that blocks this one since then would put foreign, unmerged work into it.
+						stackInfo = nil
+						if open.Number == nil {
+							j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA = "", nil, ""
+						} else if !oneOf(j.Reason, jobReasonReview, jobReasonMerge) && open.Branch != "" {
+							var lowerOpen bool
+							if err := q.Get(ctx, &lowerOpen, `SELECT EXISTS (SELECT 1 FROM git_changes WHERE repo_id = ? AND number = ? AND state IN ('open', 'draft'))`, chosenRepoID, *open.Number); err != nil {
 								return err
 							}
+							if lowerOpen {
+								// Keep the recorded base when an exempt job (or one without stackInfo) works on a PR
+								// stacked on a still-open lower pull request.
+								if j.BaseHeadSHA == "" || j.BaseBranch != open.Branch || j.BasePRNumber == nil || *j.BasePRNumber != *open.Number {
+									j.BaseHeadSHA = open.Head
+								}
+								j.BaseBranch, j.BasePRNumber = open.Branch, open.Number
+							}
 						}
 					}
-				} else if !store.NotFound(err) {
-					return err
+					if stackInfo != nil && stackInfo.RepoID == chosenRepoID && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
+						repo.BaseBranch = stackInfo.Branch
+						// An earlier attempt began on an earlier head, and its work goes on from there.
+						if j.BaseHeadSHA == "" || j.BaseBranch != stackInfo.Branch || j.BasePRNumber == nil || *j.BasePRNumber != stackInfo.PRNumber {
+							j.BaseHeadSHA = stackInfo.HeadSHA
+						}
+						j.BaseBranch = stackInfo.Branch
+						j.BasePRNumber = &stackInfo.PRNumber
+					} else if j.BaseBranch != "" && j.BasePRNumber != nil {
+						repo.BaseBranch = j.BaseBranch
+					}
 				}
 			}
-			prompt, brainStats, err = composeJobPrompt(ctx, q, j, is, p, agName, issueK, repo != nil, now)
+			// Lost answer: same job, same attempt, revoke old key and mint a new one.
+			attempt := j.Attempt
+			if j.HandedAt == nil {
+				attempt = j.Attempt + 1
+			} else if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+				return err
+			}
+			keyLabel := "Job "
+			if isTalk {
+				keyLabel = "Talk " + p.Key
+			} else {
+				keyLabel += issueK
+			}
+			keyID, keyToken, err := s.mintJobKey(ctx, q, *j.AgentID, p.ID, keyLabel, now, setup.MaxMinutes)
 			if err != nil {
 				return err
 			}
-			if newSession && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
-				if note, noteErr := previousIssueActorNote(ctx, q, is.ID, j.ID, *j.AgentID, chosenChoice.Program, chosenChoice.Model, chosenBranch); noteErr != nil {
-					return noteErr
-				} else if note != "" {
-					prompt = note + "\n\n" + prompt
-				}
-			}
-			if !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
-				if note, noteErr := previousFailedPushNote(ctx, q, is.ID, j.ID, chosenBranch); noteErr != nil {
-					return noteErr
-				} else if note != "" {
-					prompt = note + "\n\n" + prompt
-				}
-			}
-			if newSession && j.Attempt > 0 && (chosen.Switched || fallbackReason != "") {
-				prompt = formatFallbackContextPrompt(fallbackFrom, fallbackReason, j.FallbackContext) + "\n\n" + prompt
-			}
-		}
-		outside, err := jobHasOutside(ctx, q, j, p.WorkspaceID)
-		if err != nil {
-			return err
-		}
-		brainStats.NewSession = newSession
-		brainStats.Outside = outside
-
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, instance = ?, handed_at = ?, handed_seq = ?,
-			brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
-			brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), wait_cause = '',
-			detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-			attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, firstNonEmpty(callerInst, runnerObj.Instance), now, seq,
-			brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
-			brainStats.NewSession, brainStats.Outside, outsideIssue,
-			waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
-			waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
-			if store.Conflict(err) {
-				// Another job on the same issue or talk won the unique index; roll back the minted key.
-				return errIssueJobTaken
-			}
-			return err
-		}
-		if chosen.Switched && j.IssueID != nil {
-			toVal := choiceLabel(chosenChoice.Program, chosenChoice.Model, setup.FallbackProgram == setup.Program)
-			if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.program_changed").changed(firstNonEmpty(fallbackReason, "limit"), &fallbackFrom, &toVal)); err != nil {
+			var (
+				session    string
+				newSession = true
+				prompt     string
+				brainStats JobBrainStats
+				headSHA    = j.HeadSHA
+			)
+			outsideIssue, err := jobIsOutsideIssue(ctx, q, j)
+			if err != nil {
 				return err
 			}
-		}
-		if j.IssueID != nil {
-			if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
+			if isTalk {
+				if !chosen.Switched {
+					err = q.Get(ctx, &session, `SELECT session FROM project_talks WHERE id = ? AND runner_id = ? AND program = ?`, *j.TalkID, ra.RunnerID, chosenChoice.Program)
+					if err != nil && !store.NotFound(err) {
+						return err
+					}
+				}
+				newSession = session == ""
+				prompt, brainStats, err = composeTalkJobPrompt(ctx, q, j, p, agName, now)
+				if err != nil {
+					return err
+				}
+				if newSession && j.Attempt > 0 && (chosen.Switched || fallbackReason != "") {
+					prompt = formatFallbackContextPrompt(fallbackFrom, fallbackReason, j.FallbackContext) + "\n\n" + prompt
+				}
+			} else {
+				if j.Reason == jobReasonReview {
+					// Start each review round fresh and pin the commit being reviewed.
+					if hasReviewPR {
+						headSHA = reviewPR.Head
+					} else if repo != nil {
+						var pushHead string
+						if pushErr := q.Get(ctx, &pushHead, `SELECT head_sha FROM agent_job_pushes WHERE issue_id = ? AND repo_id = ? ORDER BY created_at DESC LIMIT 1`, is.ID, chosenRepoID); pushErr != nil && !store.NotFound(pushErr) {
+							return pushErr
+						}
+						headSHA = pushHead
+					} else {
+						curHead, _, headErr := currentIssueHeadSHA(ctx, q, is.ID)
+						if headErr != nil {
+							return headErr
+						}
+						if curHead != "" {
+							headSHA = curHead
+						}
+					}
+				} else if j.Reason == jobReasonMerge {
+					// Start each merge job fresh and keep the pinned PR head.
+				} else if chosen.Switched {
+					// Another program or model always opens a fresh session in the same worktree.
+					if err := q.Exec(ctx, `DELETE FROM agent_sessions WHERE agent_id = ? AND issue_id = ?`, *j.AgentID, is.ID); err != nil {
+						return err
+					}
+				} else {
+					if _, err := dropOtherIssueSessions(ctx, q, is.ID, *j.AgentID, chosenChoice.Program); err != nil {
+						return err
+					}
+					// Decide session continuation: keep only for the same agent, issue, program and runner
+					// when updated within brainSessionMaxIdle, and never resume an outside session for a
+					// normal job so it starts fresh with the project's full values.
+					var sessRow struct {
+						RunnerID  *string `db:"runner_id"`
+						Session   string  `db:"session"`
+						UpdatedAt int64   `db:"updated_at"`
+						Outside   bool    `db:"outside"`
+					}
+					err = q.Get(ctx, &sessRow, `SELECT runner_id, session, updated_at, outside FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`,
+						*j.AgentID, is.ID, chosenChoice.Program)
+					if err == nil {
+						if deref(sessRow.RunnerID) == ra.RunnerID && sessRow.Session != "" && now-sessRow.UpdatedAt < brainSessionMaxIdle.Milliseconds() && (!sessRow.Outside || outsideIssue) {
+							session = sessRow.Session
+							newSession = false
+							if outsideIssue && !sessRow.Outside {
+								if err := q.Exec(ctx, `UPDATE agent_sessions SET outside = TRUE WHERE agent_id = ? AND issue_id = ? AND program = ?`,
+									*j.AgentID, is.ID, chosenChoice.Program); err != nil {
+									return err
+								}
+							}
+						}
+					} else if !store.NotFound(err) {
+						return err
+					}
+				}
+				prompt, brainStats, err = composeJobPrompt(ctx, q, j, is, p, agName, issueK, repo != nil, now)
+				if err != nil {
+					return err
+				}
+				if newSession && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
+					if note, noteErr := previousIssueActorNote(ctx, q, is.ID, j.ID, *j.AgentID, chosenChoice.Program, chosenChoice.Model, chosenBranch); noteErr != nil {
+						return noteErr
+					} else if note != "" {
+						prompt = note + "\n\n" + prompt
+					}
+				}
+				if !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
+					if note, noteErr := previousFailedPushNote(ctx, q, is.ID, j.ID, chosenBranch); noteErr != nil {
+						return noteErr
+					} else if note != "" {
+						prompt = note + "\n\n" + prompt
+					}
+				}
+				if newSession && j.Attempt > 0 && (chosen.Switched || fallbackReason != "") {
+					prompt = formatFallbackContextPrompt(fallbackFrom, fallbackReason, j.FallbackContext) + "\n\n" + prompt
+				}
+			}
+			outside, err := jobHasOutside(ctx, q, j, p.WorkspaceID)
+			if err != nil {
 				return err
 			}
-		}
-		if handoffInputs, err = undeliveredInputs(ctx, q, j.ID, j.IssueID, nil, nil, now); err != nil {
-			return err
-		}
-		var nextSeq int64
-		if err := q.Get(ctx, &nextSeq, `SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_job_steps WHERE job_id = ?`, j.ID); err != nil {
-			return err
-		}
+			brainStats.NewSession = newSession
+			brainStats.Outside = outside
 
-		if isTalk {
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, instance = ?, handed_at = ?, handed_seq = ?,
+				brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
+				brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), wait_cause = '',
+				detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+				attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, firstNonEmpty(callerInst, runnerObj.Instance), now, seq,
+				brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
+				brainStats.NewSession, brainStats.Outside, outsideIssue,
+				waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
+				waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
+				if store.Conflict(err) {
+					// Another job on the same issue or talk won the unique index; roll back the minted key.
+					return errIssueJobTaken
+				}
+				return err
+			}
+			if oldKey := deref(j.KeyID); oldKey != "" {
+				var extra bool
+				var ef filter
+				ef.add("claimed_key_id = ? AND project_id = ? AND resolved_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL", oldKey, p.ID)
+				if len(lockedHeld) > 0 {
+					var excl filter
+					excl.in("id", lockedHeld)
+					ef.add("NOT "+excl.String(), excl.args...)
+				}
+				if err := q.Get(ctx, &extra, `SELECT EXISTS (SELECT 1 FROM issues WHERE `+ef.String()+`)`, ef.args...); err != nil {
+					return err
+				}
+				if extra {
+					if try < 2 {
+						return errHandoffRetry
+					}
+					s.Log.Warn("held issue appeared during job handoff", "job", j.ID, "project", p.ID)
+				}
+				if len(lockedHeld) > 0 {
+					var uf filter
+					uf.add("claimed_key_id = ? AND project_id = ? AND resolved_at IS NULL AND archived_at IS NULL AND deleted_at IS NULL", oldKey, p.ID)
+					uf.in("id", lockedHeld)
+					if err := q.Exec(ctx, `UPDATE issues SET claimed_key_id = ? WHERE `+uf.String(), append([]any{keyID}, uf.args...)...); err != nil {
+						return err
+					}
+				}
+			}
+			if chosen.Switched && j.IssueID != nil {
+				toVal := choiceLabel(chosenChoice.Program, chosenChoice.Model, setup.FallbackProgram == setup.Program)
+				if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "agent.program_changed").changed(firstNonEmpty(fallbackReason, "limit"), &fallbackFrom, &toVal)); err != nil {
+					return err
+				}
+			}
+			if j.IssueID != nil {
+				if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
+					return err
+				}
+			}
+			if handoffInputs, err = undeliveredInputs(ctx, q, j.ID, j.IssueID, nil, nil, now); err != nil {
+				return err
+			}
+			var nextSeq int64
+			if err := q.Get(ctx, &nextSeq, `SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_job_steps WHERE job_id = ?`, j.ID); err != nil {
+				return err
+			}
+
+			if isTalk {
+				out = RunnerJob{
+					ID:           j.ID,
+					Attempt:      attempt,
+					NextSeq:      nextSeq,
+					Reason:       j.Reason,
+					Key:          keyToken,
+					MCPURL:       s.Cfg.BaseURL + "/mcp",
+					Issue:        RunnerJobIssue{ID: *j.TalkID, Key: "", Title: "Talk with " + agName, URL: s.Cfg.BaseURL + "/projects/" + p.ID + "/talks/" + *j.TalkID},
+					Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: rightsLocal, Build: false, Internet: internetOff},
+					Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
+					Program:      chosenChoice.Program,
+					Model:        chosenChoice.Model,
+					Effort:       chosenChoice.Effort,
+					Instructions: setup.Instructions,
+					Prompt:       prompt,
+					Session:      session,
+					Minutes:      setup.MaxMinutes,
+					Repo:         nil,
+				}
+				handed = true
+				return s.publishJobTarget(ctx, q, j.ID, nil, j.TalkID, p.ID, "job.changed", nil)
+			}
+			projectRights := p.AgentsRights
+			if readOnly {
+				projectRights = rightsLocal
+				if repo != nil {
+					repo.MergeDefault = false
+				}
+			}
+			internet := p.AgentsInternet
+			var buildEnv map[string]string
+			var buildSetup string
+			var buildNetList bool
+			var buildNetHosts []string
+			if p.AgentsBuild && !readOnly {
+				buildSetup = p.BuildSetup
+				buildNetList = p.BuildNetList
+				buildNetHosts = fromJSON[[]string](p.BuildNetHostsRaw)
+				if !outsideIssue {
+					buildEnv, err = handoffProjectEnv(ctx, q, p.ID)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			if outsideIssue {
+				internet, buildEnv, buildNetList, buildNetHosts = narrowOutsideJobProject(internet, buildEnv, buildNetList, buildNetHosts)
+			}
+			var mcpServers []RunnerMCPServer
+			if internet != internetOff {
+				mcpServers, err = s.handoffMCPServers(ctx, q, ra.UserID)
+				if err != nil {
+					return err
+				}
+			}
+			leakAllows, err := handoffLeakAllows(ctx, q, p.ID)
+			if err != nil {
+				return err
+			}
+			formerKeys, err := projectFormerKeys(ctx, q, p.ID)
+			if err != nil {
+				return err
+			}
+			gitEmail := setup.GitEmail
+			if strings.TrimSpace(gitEmail) == "" && chosenRepoID != "" {
+				botEmail, err := repoBotEmail(ctx, q, chosenRepoID)
+				if err != nil {
+					return err
+				}
+				if botEmail != "" {
+					gitEmail = botEmail
+				}
+			}
+			isReport, err := isReportIssue(ctx, q, is.ID)
+			if err != nil {
+				return err
+			}
+			isSelfErr, err := isSelfErrorIssue(ctx, q, is.ID)
+			if err != nil {
+				return err
+			}
+			jobTitle, jobDesc := is.Title, fallbackPRDescription(is.Description, outsideIssue)
+			if isReport || isSelfErr {
+				jobTitle, jobDesc = "", ""
+			}
 			out = RunnerJob{
 				ID:           j.ID,
 				Attempt:      attempt,
@@ -4417,9 +4565,9 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				Reason:       j.Reason,
 				Key:          keyToken,
 				MCPURL:       s.Cfg.BaseURL + "/mcp",
-				Issue:        RunnerJobIssue{ID: *j.TalkID, Key: "", Title: "Talk with " + agName, URL: s.Cfg.BaseURL + "/projects/" + p.ID + "/talks/" + *j.TalkID},
-				Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: rightsLocal, Build: false, Internet: internetOff},
-				Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
+				Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: jobTitle, Description: jobDesc, Outside: outsideIssue, URL: s.Cfg.BaseURL + "/i/" + is.ID},
+				Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, ReadOnly: readOnly, Build: p.AgentsBuild, Browser: p.AgentsBuild && p.AgentsBrowser && !readOnly, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, BuildNetList: buildNetList, BuildNetHosts: buildNetHosts, Internet: internet, LeakAllow: leakAllows},
+				Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: gitEmail},
 				Program:      chosenChoice.Program,
 				Model:        chosenChoice.Model,
 				Effort:       chosenChoice.Effort,
@@ -4427,97 +4575,19 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				Prompt:       prompt,
 				Session:      session,
 				Minutes:      setup.MaxMinutes,
-				Repo:         nil,
+				Repo:         repo,
+				MCPServers:   mcpServers,
 			}
 			handed = true
-			return s.publishJobTarget(ctx, q, j.ID, nil, j.TalkID, p.ID, "job.changed", nil)
+			return s.publishJobTarget(ctx, q, j.ID, &is.ID, nil, p.ID, "job.changed", nil)
+		})
+		if !errors.Is(err, errHandoffRetry) {
+			break
 		}
-		projectRights := p.AgentsRights
-		if readOnly {
-			projectRights = rightsLocal
-			if repo != nil {
-				repo.MergeDefault = false
-			}
-		}
-		internet := p.AgentsInternet
-		var buildEnv map[string]string
-		var buildSetup string
-		var buildNetList bool
-		var buildNetHosts []string
-		if p.AgentsBuild && !readOnly {
-			buildSetup = p.BuildSetup
-			buildNetList = p.BuildNetList
-			buildNetHosts = fromJSON[[]string](p.BuildNetHostsRaw)
-			if !outsideIssue {
-				buildEnv, err = handoffProjectEnv(ctx, q, p.ID)
-				if err != nil {
-					return err
-				}
-			}
-		}
-		if outsideIssue {
-			internet, buildEnv, buildNetList, buildNetHosts = narrowOutsideJobProject(internet, buildEnv, buildNetList, buildNetHosts)
-		}
-		var mcpServers []RunnerMCPServer
-		if internet != internetOff {
-			mcpServers, err = s.handoffMCPServers(ctx, q, ra.UserID)
-			if err != nil {
-				return err
-			}
-		}
-		leakAllows, err := handoffLeakAllows(ctx, q, p.ID)
-		if err != nil {
-			return err
-		}
-		formerKeys, err := projectFormerKeys(ctx, q, p.ID)
-		if err != nil {
-			return err
-		}
-		gitEmail := setup.GitEmail
-		if strings.TrimSpace(gitEmail) == "" && chosenRepoID != "" {
-			botEmail, err := repoBotEmail(ctx, q, chosenRepoID)
-			if err != nil {
-				return err
-			}
-			if botEmail != "" {
-				gitEmail = botEmail
-			}
-		}
-		isReport, err := isReportIssue(ctx, q, is.ID)
-		if err != nil {
-			return err
-		}
-		isSelfErr, err := isSelfErrorIssue(ctx, q, is.ID)
-		if err != nil {
-			return err
-		}
-		jobTitle, jobDesc := is.Title, fallbackPRDescription(is.Description, outsideIssue)
-		if isReport || isSelfErr {
-			jobTitle, jobDesc = "", ""
-		}
-		out = RunnerJob{
-			ID:           j.ID,
-			Attempt:      attempt,
-			NextSeq:      nextSeq,
-			Reason:       j.Reason,
-			Key:          keyToken,
-			MCPURL:       s.Cfg.BaseURL + "/mcp",
-			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: jobTitle, Description: jobDesc, Outside: outsideIssue, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, ReadOnly: readOnly, Build: p.AgentsBuild, Browser: p.AgentsBuild && p.AgentsBrowser && !readOnly, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, BuildNetList: buildNetList, BuildNetHosts: buildNetHosts, Internet: internet, LeakAllow: leakAllows},
-			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: gitEmail},
-			Program:      chosenChoice.Program,
-			Model:        chosenChoice.Model,
-			Effort:       chosenChoice.Effort,
-			Instructions: setup.Instructions,
-			Prompt:       prompt,
-			Session:      session,
-			Minutes:      setup.MaxMinutes,
-			Repo:         repo,
-			MCPServers:   mcpServers,
-		}
-		handed = true
-		return s.publishJobTarget(ctx, q, j.ID, &is.ID, nil, p.ID, "job.changed", nil)
-	})
+	}
+	if errors.Is(err, errHandoffRetry) {
+		err = nil
+	}
 	if errors.Is(err, errIssueJobTaken) {
 		return RunnerJob{}, nil, false, limitWake, false, nil
 	}
@@ -5073,6 +5143,12 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := s.requeueDeferredGitActions(ctx, q, j, pushedHeadSHA); err != nil {
 				return err
 			}
+			if j.State == jobCanceled && j.Detail == jobCanceledResolvedDetail {
+				heldFollowUp, err = s.collectHeldIssues(ctx, q, j)
+				if err != nil {
+					return err
+				}
+			}
 			stopped = true
 			return nil
 		}
@@ -5087,6 +5163,12 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				}
 				jCopy := j
 				postMergeJob = &jCopy
+			}
+			if oneOf(j.State, jobDone, jobFailed) {
+				heldFollowUp, err = s.collectHeldIssues(ctx, q, j)
+				if err != nil {
+					return err
+				}
 			}
 			if err := releaseOnEnd(); err != nil {
 				return err
@@ -5460,22 +5542,25 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			s.Log.Warn("failed to deliver talk no-answer notice", "err", dErr)
 		}
 	}
+	if failedReport != nil {
+		s.recordSelfErrorSafely(ctx, *failedReport)
+	}
+	var heldErr error
+	if heldFollowUp != nil && len(heldFollowUp.issueIDs) > 0 {
+		fuCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), heldFollowUpTimeout)
+		heldErr = s.followUpHeldIssues(fuCtx, *heldFollowUp)
+		cancel()
+	}
 	if postMergeJob != nil {
 		if pmErr := s.notifyUnpushedAfterMerge(ctx, *postMergeJob, *in.UnpushedCommits, unpushedFiles, unpushedMore, in.UnpushedAfterMerge); pmErr != nil {
 			s.Log.Warn("failed to notify unpushed commits after merge", "job", jobID, "err", pmErr)
 			return pmErr
 		}
 	}
-	if failedReport != nil {
-		s.recordSelfErrorSafely(ctx, *failedReport)
-	}
-	if heldFollowUp != nil && len(heldFollowUp.issueIDs) > 0 {
-		s.followUpHeldIssues(ctx, *heldFollowUp)
-	}
 	if stopped {
 		return errRunnerStopped
 	}
-	return nil
+	return heldErr
 }
 
 func (s *Service) notifyFailedJob(ctx context.Context, q *store.Q, j AgentJob, outcome, detail string) error {
@@ -5601,12 +5686,17 @@ func (s *Service) collectHeldIssues(ctx context.Context, q *store.Q, j AgentJob)
 // beside its own via claimed_key_id. Each issue runs in its own transaction after
 // the ending job commits so global lock order (workspaces -> issues -> runners -> agent_jobs)
 // holds even when two jobs mutually held each other's issues.
-func (s *Service) followUpHeldIssues(ctx context.Context, fu heldIssuesFollowUp) {
+func (s *Service) followUpHeldIssues(ctx context.Context, fu heldIssuesFollowUp) error {
+	var firstErr error
 	for _, issueID := range fu.issueIDs {
 		if err := s.followUpHeldIssue(ctx, fu, issueID); err != nil {
 			s.Log.Warn("failed to queue job for held issue", "issue", issueID, "agent", fu.agentID, "err", err)
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
+	return firstErr
 }
 
 func (s *Service) followUpHeldIssue(ctx context.Context, fu heldIssuesFollowUp, issueID string) error {
@@ -5670,7 +5760,7 @@ func (s *Service) followUpHeldIssue(ctx context.Context, fu heldIssuesFollowUp, 
 			return err
 		}
 		setup, err := loadSetup(ctx, q, fu.agentID)
-		if store.NotFound(err) || (err == nil && (!setup.Enabled || setup.RunnerID == nil)) {
+		if store.NotFound(err) || (err == nil && (!setup.Enabled || setup.RunnerID == nil || !setup.Wakes.allows("assigned"))) {
 			return nil
 		}
 		if err != nil {
@@ -5899,7 +5989,7 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 			mergeDefault = true
 		}
 	}
-	for _, want := range []string{"assigned", "answered", "message", jobReasonLeadStuck, jobReasonLeadWaiting, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, "agent_message", "review_changes", "review", "pr_comment", "conflict", "ci", "child_done", "child_question", "child_failed", "mentioned", "comment"} {
+	for _, want := range []string{"assigned", inputKindSelfAssigned, "answered", "message", jobReasonLeadStuck, jobReasonLeadWaiting, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, "agent_message", "review_changes", "review", "pr_comment", "conflict", "ci", "child_done", "child_question", "child_failed", "mentioned", "comment"} {
 		if slices.ContainsFunc(inputs, func(in followUpInput) bool {
 			return in.Kind == want
 		}) {
@@ -7293,7 +7383,7 @@ var (
 	messageNoBlockerReasons = []string{"agent_message", "message", "mentioned", "answered"}
 	// owingWorkInputKinds are input kinds that owe work on the issue when received by
 	// an agent_message job assigned to the current assignee (delivered ones included).
-	owingWorkInputKinds = []string{"assigned", "answered", "message", "mentioned"}
+	owingWorkInputKinds = []string{"assigned", inputKindSelfAssigned, "answered", "message", "mentioned"}
 
 	noBlockerWaitReasons = slices.Concat(noStackBaseReasons, messageNoBlockerReasons)
 	noBlockerInputKinds  = slices.Concat(noStackBaseInputKinds, messageNoBlockerReasons)
