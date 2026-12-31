@@ -1259,3 +1259,248 @@ func TestHandoverUndeliveredAgentMessages(t *testing.T) {
 		})
 	})
 }
+
+func TestResolvedIssueUndeliveredAgentMessages(t *testing.T) {
+	t.Run("resolving issue notifies running sender and never delivers twice", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			tf := newTalkTeam(t, e)
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsSide: ptr(true)}))(t)
+
+			// Short event sequence: w1 takes issue2, messages top on issue1, owner resolves issue1.
+			must(e.UpdateIssue(ctx, e.owner, tf.issue2.ID, IssueInput{AssigneeID: &tf.w1.UserID}))(t)
+			j2, w1Key := tf.startJob(t, tf.f.jobID(tf.issue2.ID))
+			msgRes := must(e.MessageAgent(ctx, w1Key, MessageAgentInput{
+				To: tf.top.UserID, Task: tf.issue1.ID, Text: "Quick note before closing",
+			}))(t)
+			if !msgRes.Queued || msgRes.JobID == "" {
+				t.Fatalf("expected queued agent_message job for top, got %+v", msgRes)
+			}
+			var msgInputID string
+			e.ok(e.DB.Q().Get(ctx, &msgInputID, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message'`, msgRes.JobID))
+
+			done := e.p.status("Done")
+			must(e.UpdateIssue(ctx, e.owner, tf.issue1.ID, IssueInput{StatusID: &done}))(t)
+
+			canceled := must(e.Job(ctx, e.owner, msgRes.JobID))(t)
+			if canceled.State != jobCanceled || canceled.Detail != jobCanceledResolvedDetail {
+				t.Fatalf("expected agent_message job canceled with %q, got state=%s detail=%q", jobCanceledResolvedDetail, canceled.State, canceled.Detail)
+			}
+			var deliveredAt *int64
+			e.ok(e.DB.Q().Get(ctx, &deliveredAt, `SELECT delivered_at FROM agent_job_inputs WHERE id = ?`, msgInputID))
+			if deliveredAt == nil {
+				t.Fatal("expected unread agent_message marked handled after resolving issue")
+			}
+			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered' AND field = 'issue_resolved' AND old_value = ? AND new_value = ?`,
+				tf.issue1.ID, tf.top.UserID, tf.w1.UserID); n != 1 {
+				t.Fatalf("expected 1 issue_resolved agent.message_undelivered event on %s, got %d", tf.issue1.Key, n)
+			}
+
+			pNotice := tf.pollRunning(t, 4)
+			var gotNotice string
+			for _, bi := range pNotice.Inputs {
+				if bi.Job != j2.ID {
+					continue
+				}
+				for _, item := range bi.Items {
+					if item.Kind == inputKindMessageUndelivered {
+						gotNotice = item.Text
+					}
+				}
+			}
+			topName := loadDisplayName(ctx, e.DB.Q(), tf.top.UserID)
+			for _, want := range []string{topName, tf.issue1.Key, "not delivered", "resolved before it was read"} {
+				if !strings.Contains(gotNotice, want) {
+					t.Fatalf("expected resolved undelivered notice on w1 job containing %q, got %q (inputs=%+v)", want, gotNotice, pNotice.Inputs)
+				}
+			}
+			tf.ackInputs(t, pNotice.Inputs)
+
+			// Reopening and starting a new job for top must not re-deliver msgInputID.
+			todo := e.p.status("Todo")
+			must(e.UpdateIssue(ctx, e.owner, tf.issue1.ID, IssueInput{StatusID: &todo, AssigneeID: &tf.top.UserID}))(t)
+			pAfter := tf.pollRunning(t, 4)
+			for _, bi := range pAfter.Inputs {
+				for _, item := range bi.Items {
+					if item.ID == msgInputID {
+						t.Fatalf("expected msgInputID %s not delivered a second time, got %+v", msgInputID, item)
+					}
+				}
+			}
+			var curJobID string
+			e.ok(e.DB.Q().Get(ctx, &curJobID, `SELECT job_id FROM agent_job_inputs WHERE id = ?`, msgInputID))
+			if curJobID != msgRes.JobID {
+				t.Fatalf("expected handled agent_message to stay on canceled job %s, moved to %s", msgRes.JobID, curJobID)
+			}
+		})
+	})
+
+	t.Run("resolving together with a new assignee notifies sender for both agent states", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			tf := newTalkTeam(t, e)
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsSide: ptr(true)}))(t)
+			mia := e.join("Mia", "member")
+			done := e.p.status("Done")
+
+			must(e.UpdateIssue(ctx, e.owner, tf.issue2.ID, IssueInput{AssigneeID: &tf.w2.UserID}))(t)
+			j2, w2Key := tf.startJob(t, tf.f.jobID(tf.issue2.ID))
+
+			// Case A: agent_state is queued (hits setAgentState -> stopReassignedIssueJobs).
+			must(e.UpdateIssue(ctx, e.owner, tf.issue1.ID, IssueInput{AssigneeID: &tf.w1.UserID}))(t)
+			mQueued := must(e.MessageAgent(ctx, w2Key, MessageAgentInput{
+				To: tf.w1.UserID, Task: tf.issue1.ID, Text: "While queued",
+			}))(t)
+			var inQueued string
+			e.ok(e.DB.Q().Get(ctx, &inQueued, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message'`, mQueued.JobID))
+			must(e.UpdateIssue(ctx, e.owner, tf.issue1.ID, IssueInput{StatusID: &done, AssigneeID: &tf.w3.UserID}))(t)
+
+			jA := must(e.Job(ctx, e.owner, mQueued.JobID))(t)
+			if jA.State != jobCanceled || jA.Detail != jobCanceledResolvedDetail {
+				t.Fatalf("case A: expected canceled with %q, got state=%s detail=%q", jobCanceledResolvedDetail, jA.State, jA.Detail)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE id = ? AND delivered_at IS NOT NULL`, inQueued); n != 1 {
+				t.Fatalf("case A: expected input marked handled, got %d", n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered' AND field = 'issue_resolved' AND old_value = ? AND new_value = ?`,
+				tf.issue1.ID, tf.w1.UserID, tf.w2.UserID); n != 1 {
+				t.Fatalf("case A: expected 1 issue_resolved event, got %d", n)
+			}
+			// Collect Case A's notice before startJob polls and acks inputs for Case B.
+			pNoticeA := tf.pollRunning(t, 4)
+			var gotA string
+			for _, bi := range pNoticeA.Inputs {
+				if bi.Job != j2.ID {
+					continue
+				}
+				for _, item := range bi.Items {
+					if item.Kind == inputKindMessageUndelivered {
+						gotA = item.Text
+					}
+				}
+			}
+			for _, want := range []string{tf.issue1.Key, "not delivered", "resolved before it was read"} {
+				if !strings.Contains(gotA, want) {
+					t.Fatalf("case A: expected resolved notice containing %q, got %q (inputs=%+v)", want, gotA, pNoticeA.Inputs)
+				}
+			}
+			tf.ackInputs(t, pNoticeA.Inputs)
+
+			// Case B: agent_state is empty after w1's previous job ended (hits handoverAndAssign directly).
+			must(e.UpdateIssue(ctx, e.owner, tf.issue3.ID, IssueInput{AssigneeID: &tf.w1.UserID}))(t)
+			j3, _ := tf.startJob(t, tf.f.jobID(tf.issue3.ID))
+			e.ok(e.RunnerEnd(ctx, tf.f.ra, j3.ID, RunnerEndInput{Attempt: j3.Attempt, Outcome: "done"}))
+			mEmpty := must(e.MessageAgent(ctx, w2Key, MessageAgentInput{
+				To: tf.w1.UserID, Task: tf.issue3.ID, Text: "While agent_state empty",
+			}))(t)
+			var inEmpty string
+			e.ok(e.DB.Q().Get(ctx, &inEmpty, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message'`, mEmpty.JobID))
+			must(e.UpdateIssue(ctx, e.owner, tf.issue3.ID, IssueInput{StatusID: &done, AssigneeID: &mia.UserID}))(t)
+
+			jB := must(e.Job(ctx, e.owner, mEmpty.JobID))(t)
+			if jB.State != jobCanceled || jB.Detail != jobCanceledResolvedDetail {
+				t.Fatalf("case B: expected canceled with %q, got state=%s detail=%q", jobCanceledResolvedDetail, jB.State, jB.Detail)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE id = ? AND delivered_at IS NOT NULL`, inEmpty); n != 1 {
+				t.Fatalf("case B: expected input marked handled, got %d", n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered' AND field = 'issue_resolved' AND old_value = ? AND new_value = ?`,
+				tf.issue3.ID, tf.w1.UserID, tf.w2.UserID); n != 1 {
+				t.Fatalf("case B: expected 1 issue_resolved event, got %d", n)
+			}
+
+			// Collect Case B's resolved notice on w2's running job.
+			pNoticeB := tf.pollRunning(t, 4)
+			var gotB string
+			for _, bi := range pNoticeB.Inputs {
+				if bi.Job != j2.ID {
+					continue
+				}
+				for _, item := range bi.Items {
+					if item.Kind == inputKindMessageUndelivered {
+						gotB = item.Text
+					}
+				}
+			}
+			for _, want := range []string{tf.issue3.Key, "not delivered", "resolved before it was read"} {
+				if !strings.Contains(gotB, want) {
+					t.Fatalf("case B: expected resolved notice containing %q, got %q (inputs=%+v)", want, gotB, pNoticeB.Inputs)
+				}
+			}
+		})
+	})
+
+	t.Run("read message, sender on finished issue, and talk sender", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			tf := newTalkTeam(t, e)
+			e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsSide: ptr(true)}))(t)
+			done := e.p.status("Done")
+			todo := e.p.status("Todo")
+
+			// 1. Already-read message emits no notice when the issue is resolved.
+			must(e.UpdateIssue(ctx, e.owner, tf.issue1.ID, IssueInput{AssigneeID: &tf.w1.UserID}))(t)
+			j1, _ := tf.startJob(t, tf.f.jobID(tf.issue1.ID))
+			must(e.UpdateIssue(ctx, e.owner, tf.issue2.ID, IssueInput{AssigneeID: &tf.w2.UserID}))(t)
+			j2, w2Key := tf.startJob(t, tf.f.jobID(tf.issue2.ID))
+			must(e.MessageAgent(ctx, w2Key, MessageAgentInput{
+				To: tf.w1.UserID, Task: tf.issue1.ID, Text: "Already read before done",
+			}))(t)
+			pRead := tf.pollRunning(t, 4)
+			tf.ackInputs(t, pRead.Inputs)
+			must(e.UpdateIssue(ctx, e.owner, tf.issue1.ID, IssueInput{StatusID: &done}))(t)
+			j1After := must(e.Job(ctx, e.owner, j1.ID))(t)
+			if j1After.State != jobCanceled || j1After.Detail != jobCanceledResolvedDetail {
+				t.Fatalf("expected running job canceled with %q, got state=%s detail=%q", jobCanceledResolvedDetail, j1After.State, j1After.Detail)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ?`, inputKindMessageUndelivered); n != 0 {
+				t.Fatalf("expected 0 message_undelivered inputs for read message, got %d", n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'agent.message_undelivered'`); n != 0 {
+				t.Fatalf("expected 0 agent.message_undelivered events for read message, got %d", n)
+			}
+
+			// 2. Sender whose own source issue is already finished starts no new job and receives an inbox-only notice.
+			must(e.MessageAgent(ctx, w2Key, MessageAgentInput{
+				To: tf.w1.UserID, Task: tf.issue3.ID, Text: "From soon-finished issue",
+			}))(t)
+			e.ok(e.RunnerEnd(ctx, tf.f.ra, j2.ID, RunnerEndInput{Attempt: j2.Attempt, Outcome: "done"}))
+			must(e.UpdateIssue(ctx, e.owner, tf.issue2.ID, IssueInput{StatusID: &done}))(t)
+			e.sql(`UPDATE users SET email_verified_at = 1 WHERE id = ?`, tf.w2.UserID)
+			e.sql(`INSERT INTO notification_settings (user_id, email, kinds) VALUES (?, TRUE, '[]')
+				ON CONFLICT (user_id) DO UPDATE SET email = TRUE, kinds = '[]'`, tf.w2.UserID)
+			must(e.UpdateIssue(ctx, e.owner, tf.issue3.ID, IssueInput{StatusID: &done}))(t)
+
+			if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND reason = ?`, tf.issue2.ID, inputKindMessageUndelivered); n != 0 {
+				t.Fatalf("expected no new job started on finished sender issue %s, got %d", tf.issue2.Key, n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id
+				WHERE n.user_id = ? AND ev.issue_id = ? AND ev.kind = 'agent.message_undelivered' AND ev.field = 'issue_resolved' AND n.mail_waits = FALSE`,
+				tf.w2.UserID, tf.issue3.ID); n != 1 {
+				t.Fatalf("expected 1 inbox-only agent.message_undelivered notification for finished sender, got %d", n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM notification_mails WHERE user_id = ?`, tf.w2.UserID); n != 0 {
+				t.Fatalf("expected 0 emails queued for agent.message_undelivered, got %d", n)
+			}
+
+			// 3. Project talk sender receives no duplicate message_undelivered notice.
+			isTalk := e.issue("Talk resolved issue", IssueInput{StatusID: &todo})
+			talkJob := must(e.PostTalkMessage(ctx, e.owner, e.p.ID, tf.top.UserID, "Ask w1 before close"))(t)
+			_, talkKey := tf.startJob(t, talkJob.ID)
+			askRes := must(e.MessageAgent(ctx, talkKey, MessageAgentInput{To: tf.w1.UserID, Task: isTalk.ID, Text: "Still open?"}))(t)
+			must(e.UpdateIssue(ctx, e.owner, isTalk.ID, IssueInput{StatusID: &done}))(t)
+
+			if n := e.count(`SELECT COUNT(*) FROM talk_waiters WHERE talk_id = ? AND issue_id = ? AND state = 'no_answer'`, *talkJob.TalkID, isTalk.ID); n != 1 {
+				t.Fatalf("expected talk_waiter closed as no_answer, got %d", n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE kind = ? AND group_key IN (SELECT 'undelivered:' || id FROM agent_job_inputs WHERE job_id = ?)`,
+				inputKindMessageUndelivered, askRes.JobID); n != 0 {
+				t.Fatalf("expected 0 duplicate message_undelivered notices for talk sender, got %d", n)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered'`, isTalk.ID); n != 0 {
+				t.Fatalf("expected 0 agent.message_undelivered events for talk sender, got %d", n)
+			}
+		})
+	})
+}

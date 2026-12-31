@@ -7237,10 +7237,16 @@ func (s *Service) stopJobsWhereSkip(ctx context.Context, q *store.Q, a Actor, st
 }
 
 func (s *Service) stopJobsWhereSkipCause(ctx context.Context, q *store.Q, a Actor, state, detail, waitCause string, skip func(AgentJob) bool, where string, args ...any) error {
+	_, err := s.stopJobsWhereSkipCauseIDs(ctx, q, a, state, detail, waitCause, skip, where, args...)
+	return err
+}
+
+func (s *Service) stopJobsWhereSkipCauseIDs(ctx context.Context, q *store.Q, a Actor, state, detail, waitCause string, skip func(AgentJob) bool, where string, args ...any) ([]string, error) {
 	var jobs []AgentJob
 	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.state IN ('queued', 'running', 'waiting') AND `+where+` ORDER BY j.id`, args...); err != nil {
-		return err
+		return nil, err
 	}
+	var stopped []string
 	for _, j := range jobs {
 		if j.State == jobWaiting && state == jobWaiting {
 			continue
@@ -7249,10 +7255,11 @@ func (s *Service) stopJobsWhereSkipCause(ctx context.Context, q *store.Q, a Acto
 			continue
 		}
 		if err := s.endJobRowCause(ctx, q, a, j, state, detail, waitCause, state != jobWaiting); err != nil {
-			return err
+			return nil, err
 		}
+		stopped = append(stopped, j.ID)
 	}
-	return nil
+	return stopped, nil
 }
 
 func (s *Service) stopJobsOfIssue(ctx context.Context, q *store.Q, a Actor, issueID, agentID, state, detail string) error {
@@ -7261,6 +7268,9 @@ func (s *Service) stopJobsOfIssue(ctx context.Context, q *store.Q, a Actor, issu
 		return state != jobStopped && isOwnActiveJob(a, j)
 	}
 	if agentID == "" {
+		if state == jobCanceled && detail == jobCanceledResolvedDetail {
+			return s.stopResolvedIssueJobs(ctx, q, a, issueID, skip)
+		}
 		return s.stopJobsWhereSkip(ctx, q, a, state, detail, skip, `j.issue_id = ?`, issueID)
 	}
 	main, err := mainAgent(ctx, q, agentID)

@@ -235,7 +235,13 @@ func (s *Service) handoverAndAssign(ctx context.Context, q *store.Q, a Actor, p 
 				s.deliverUndeliveredAgentMessagesAfterCommit(ctx, q, notices)
 			}
 		}
-		return s.assignAgent(ctx, q, a, p, is)
+		if err := s.assignAgent(ctx, q, a, p, is); err != nil {
+			return err
+		}
+		if is.ResolvedAt != nil {
+			return s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobCanceled, jobCanceledResolvedDetail)
+		}
+		return nil
 	}
 	var kind string
 	if err := q.Get(ctx, &kind, `SELECT kind FROM users WHERE id = ?`, *is.AssigneeID); err != nil {
@@ -327,7 +333,40 @@ func (s *Service) deliverUnreceivedInputsAfterHandover(ctx context.Context, q *s
 	return nil
 }
 
+func (s *Service) stopResolvedIssueJobs(ctx context.Context, q *store.Q, a Actor, issueID string, skip func(AgentJob) bool) error {
+	stoppedIDs, err := s.stopJobsWhereSkipCauseIDs(ctx, q, a, jobCanceled, jobCanceledResolvedDetail, "", skip, `j.issue_id = ?`, issueID)
+	if err != nil || len(stoppedIDs) == 0 {
+		return err
+	}
+	is, err := loadIssue(ctx, q, issueID)
+	if err != nil {
+		if store.NotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if is.ResolvedAt == nil {
+		return nil
+	}
+	var p Project
+	if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, is.ProjectID); err != nil {
+		if store.NotFound(err) {
+			return nil
+		}
+		return err
+	}
+	notices, err := s.claimUndeliveredAgentMessages(ctx, q, p, is, stoppedIDs)
+	if err != nil {
+		return err
+	}
+	s.deliverUndeliveredAgentMessagesAfterCommit(ctx, q, notices)
+	return nil
+}
+
 func (s *Service) resolveUndeliveredReason(ctx context.Context, q *store.Q, is Issue) (reason, newAgentID string, err error) {
+	if is.ResolvedAt != nil {
+		return "issue_resolved", "", nil
+	}
 	if is.AssigneeID == nil {
 		return "unassigned", "", nil
 	}
@@ -474,6 +513,8 @@ func formatUndeliveredAgentMessage(issueKey, oldName, newName, reason string) st
 		newLabel = "another assignee"
 	}
 	switch reason {
+	case "issue_resolved":
+		return fmt.Sprintf("Your message to %s on %s was not delivered: %s was resolved before it was read. The comment remains on %s.", oldLabel, key, key, key)
 	case "reassigned_review":
 		return fmt.Sprintf("Your message to %s on %s was not delivered: %s was reassigned to %s, whose open review job cannot take handed-over messages. The comment remains on %s; send it again if needed.", oldLabel, key, key, newLabel, key)
 	case "reassigned_merge":
