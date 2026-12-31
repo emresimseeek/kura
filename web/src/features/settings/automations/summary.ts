@@ -251,6 +251,10 @@ function triggerText(trigger: AutomationTrigger, lookup: AutomationLookup): stri
     return phrase + bySuffix;
   }
 
+  if (trigger.on === "pull.opened" && trigger.author?.trim()) {
+    return t("settings.automations.summary.on.pull.openedBy", { author: trigger.author.trim() });
+  }
+
   return (
     t(
       `settings.automations.summary.on.${trigger.on}` as "settings.automations.summary.on.issue.created",

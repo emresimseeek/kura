@@ -64,6 +64,8 @@ type gitVisit struct {
 	pullsUntil int64
 	// linked are the pull requests that this round looked at.
 	linked map[int64]bool
+	// pullText caches scrubbed descriptions of open/draft same-repo pull requests for pull.opened.
+	pullText map[int64]string
 	// remark is shown to people although the round worked.
 	remark string
 	// addresses are those on issues that nothing was found for yet.
@@ -176,7 +178,7 @@ func (s *Service) takeGitRepo(ctx context.Context) (repo gitRepo, err error) {
 }
 
 func (s *Service) readGitRepo(ctx context.Context, repo gitRepo) error {
-	v := &gitVisit{repo: repo, etags: repo.etags(), start: s.clock(), linked: map[int64]bool{}, touched: map[string]bool{}, since: map[string]int64{}}
+	v := &gitVisit{repo: repo, etags: repo.etags(), start: s.clock(), linked: map[int64]bool{}, pullText: map[int64]string{}, touched: map[string]bool{}, since: map[string]int64{}}
 	timed, cancel := context.WithTimeout(ctx, gitRoundTime)
 	defer cancel()
 	failure := s.visitGitRepo(timed, v)

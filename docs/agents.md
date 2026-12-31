@@ -806,6 +806,14 @@ with a rule its last runs. `save_automation` with `try` tells what it would have
   after 3 in a row the chain ends.
 - Kura switches a rule off after 5 failures in a row, after more runs in an hour than `max_per_hour`, or when whoever it acts
   for lost access. `off_reason` says why and stands in their inbox. Repair the rule before you switch it on again.
+- `pull.opened` (optional `author`, e.g. `dependabot[bot]`) fires once per same-repository pull request opened after the
+  repository was connected (never forks, outside PRs, or Kura's own agent PRs), with no condition and only `create_issue`
+  or `notify`. Created issues carry the PR link, any touched `.github/workflows/` files, and the scrubbed, link-neutralized
+  PR title, branch, base, workflow file names, and description in an untrusted data block, and are marked
+  `from_outside_job`. Runs wait instead of skipping when hitting the hourly limit, a paused agent, an archived project, or
+  the daily agent-start limit. Because Kura cannot merge another author's PR, apply dependency updates in a branch of your
+  own (and ask a person or outside session for `.github/workflows/` changes). A person must own the rule when
+  `create_issue` assigns an agent directly.
 - A job on text from outside can neither read nor write rules.
 
 The complete list of triggers and actions is in [api.md](api.md#automations).
