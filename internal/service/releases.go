@@ -281,7 +281,7 @@ func (r *Release) takeNotes(before Release, in ReleaseInput) error {
 // todayOf is the present day where the caller lives.
 func todayOf(ctx context.Context, q *store.Q, a Actor) (*string, error) {
 	zone, err := zoneOf(ctx, q, a)
-	return optional(dayIn(time.Now(), zone)), err
+	return optional(dayIn(time.UnixMilli(store.Now()), zone)), err
 }
 
 // NewReleaseInput is a release that starts with issues in it. What it removes is
