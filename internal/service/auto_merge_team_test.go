@@ -359,7 +359,7 @@ func TestAutoMergeOKAfterBaseMerge(t *testing.T) {
 			t.Fatalf("conflict-resolved merge must not auto-merge and must open a new review (merged=%q reviews=%d)", repo.MergedMethod(prConf), reviewJobs(isConf.ID))
 		}
 		rjConf := handoffOneJob(t, e, ra, "inst-1")
-		e.ok(e.RunnerEnd(ctx, ra, rjConf.ID, RunnerEndInput{Attempt: rjConf.Attempt, Outcome: "done"}))
+		e.endSilentReview(ra, rjConf)
 
 		// New commit of work -> not merged, new review opened.
 		isNew, prNew, brNew := approvedPR("newwork")
@@ -373,7 +373,7 @@ func TestAutoMergeOKAfterBaseMerge(t *testing.T) {
 			t.Fatalf("new commit after ok must not auto-merge and must open a new review (merged=%q reviews=%d)", repo.MergedMethod(prNew), reviewJobs(isNew.ID))
 		}
 		rjNew := handoffOneJob(t, e, ra, "inst-1")
-		e.ok(e.RunnerEnd(ctx, ra, rjNew.ID, RunnerEndInput{Attempt: rjNew.Attempt, Outcome: "done"}))
+		e.endSilentReview(ra, rjNew)
 
 		// Unreadable history (500 on commit lookup) -> not merged, new review opened.
 		isErr, prErr, brErr := approvedPR("unreadable")
