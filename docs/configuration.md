@@ -29,6 +29,7 @@ and similar choices, such as the daily look for a
 | `KURA_S3_PATH_STYLE` | empty, meaning by the endpoint | `true` for `https://host/bucket`, `false` for `https://bucket.host` |
 | `KURA_TRUST_PROXY` | `false` | `true` behind a [reverse proxy](install.md#reverse-proxy) that sets `X-Forwarded-For` |
 | `KURA_ALLOW_PRIVATE_WEBHOOKS` | `false` | `true` to allow webhooks to local addresses and plain HTTP |
+| `KURA_IMPORT_PRIVATE_HOSTS` | empty, meaning HTTPS and public addresses only | Comma-separated exact `host:port` entries allowed for imports on private networks and plain HTTP (no wildcards or networks). Cloud metadata addresses stay refused |
 | `KURA_BACKUP_DIR` | empty, meaning none | Folder for a [nightly backup](install.md#nightly-backups) |
 | `KURA_BACKUP_KEEP` | `7` | How many nightly backups to keep in each place. The newest one that was read back without a fault always stays |
 | `KURA_BACKUP_S3_ENDPOINT`, `KURA_BACKUP_S3_BUCKET` | empty, meaning none | URL and private bucket of an S3-compatible storage for [nightly backups](install.md#backups-in-a-bucket), besides or instead of the folder |

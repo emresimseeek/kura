@@ -82,6 +82,9 @@ func (s *Service) ListProjectEnv(ctx context.Context, a Actor, projectID string)
 	if _, err := s.project(ctx, q, a, projectID, canWrite); err != nil {
 		return nil, err
 	}
+	if a.outsideConfined() {
+		return nil, errOutsideScope
+	}
 	out := []ProjectEnvVar{}
 	err := q.Select(ctx, &out, `SELECT project_id, name, value, updated_by, updated_at FROM project_env WHERE project_id = ? ORDER BY name`, projectID)
 	return out, err

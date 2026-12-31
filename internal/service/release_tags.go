@@ -116,9 +116,9 @@ type releaseTagRow struct {
 	UpdatedAt     int64   `db:"updated_at"`
 }
 
-// ReleaseNeed is a release announcement, workflow block, or repeated tag-run failure shown in Needs you.
+// ReleaseNeed is a release announcement, workflow block, repeated tag-run failure, or stalled release shown in Needs you.
 type ReleaseNeed struct {
-	Kind        string   `json:"kind" enum:"announced,workflow_blocked,tag_failed"`
+	Kind        string   `json:"kind" enum:"announced,workflow_blocked,tag_failed,stalled"`
 	ReleaseID   string   `json:"release_id"`
 	ReleaseName string   `json:"release_name"`
 	ProjectID   string   `json:"project_id"`
@@ -471,6 +471,9 @@ func (s *Service) SweepReleases(ctx context.Context, now time.Time) error {
 	if err := s.sweepReleaseReady(ctx, now); err != nil {
 		return err
 	}
+	if err := s.sweepReleaseStalls(ctx, now); err != nil {
+		return err
+	}
 	if err := s.sweepReleaseWaits(ctx, now); err != nil {
 		return err
 	}
@@ -696,7 +699,7 @@ func (s *Service) checkReleaseReady(ctx context.Context, projectID, releaseID, r
 			return errLeadNotWoken
 		}
 		body := formatReleaseReadyMessage(liveP.Key, releaseName, done)
-		jobID, woke, err := s.wakeTeamLeader(ctx, q, liveP, targetID, targetSetup, jobReasonReleaseReady, body, talkInputMeta{}, nowMs)
+		jobID, woke, err := s.wakeTeamLeader(ctx, q, liveP, targetID, targetSetup, jobReasonReleaseReady, body, talkInputMeta{ReleaseID: releaseID}, nowMs)
 		if err != nil {
 			return err
 		}
@@ -1485,7 +1488,7 @@ func (s *Service) deliverReleaseLeadNotice(ctx context.Context, releaseID string
 		if err != nil || !ready {
 			return err
 		}
-		_, woke, err := s.wakeTeamLeader(ctx, q, p, *rt.RequestedBy, setup, jobReasonReleaseTag, rt.LeadNotice, talkInputMeta{}, nowMs)
+		_, woke, err := s.wakeTeamLeader(ctx, q, p, *rt.RequestedBy, setup, jobReasonReleaseTag, rt.LeadNotice, talkInputMeta{ReleaseID: releaseID}, nowMs)
 		if err != nil || !woke {
 			return err
 		}
@@ -2665,6 +2668,50 @@ func releaseNeeds(ctx context.Context, q *store.Q, a Actor, visible []string, no
 			RunURL:      row.RunURL,
 			FailedJobs:  orEmpty(fromJSON[[]string](row.FailedJobs)),
 			Since:       row.CreatedAt,
+		})
+	}
+
+	var sf filter
+	sf.in("rs.project_id", visible)
+	sf.add("rs.escalated_at IS NOT NULL AND rs.resolved_at IS NULL")
+	sf.add("r.state = 'planned' AND p.archived_at IS NULL AND p.agents_run = TRUE AND prs.who = ?", releaseWhoTopAgent)
+	sf.add("NOT EXISTS (SELECT 1 FROM release_tags rt WHERE rt.release_id = rs.release_id AND rt.state IN (?, ?, ?, ?, ?))",
+		releaseTagAnnounced, releaseTagTagging, releaseTagDone, releaseTagWorkflowBlocked, releaseTagStopped)
+	sf.add("NOT EXISTS (SELECT 1 FROM release_tag_waits rw WHERE rw.release_id = rs.release_id)")
+	sf.add(levelSQL+" >= ?", int(canWrite))
+	sf.args = append([]any{a.UserID}, sf.args...)
+	var stallRows []struct {
+		ReleaseID      string `db:"release_id"`
+		ReleaseName    string `db:"release_name"`
+		ProjectID      string `db:"project_id"`
+		Kind           string `db:"kind"`
+		OpenIssuesJSON string `db:"open_issues_json"`
+		SinceAt        int64  `db:"since_at"`
+	}
+	if err := q.Select(ctx, &stallRows, `SELECT rs.release_id, r.name AS release_name, rs.project_id, rs.kind, rs.open_issues_json, rs.since_at
+		FROM release_stalls rs
+		JOIN releases r ON r.id = rs.release_id
+		JOIN projects p ON p.id = rs.project_id
+		JOIN project_release_settings prs ON prs.project_id = rs.project_id
+		JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
+		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
+		WHERE `+sf.String()+`
+		ORDER BY rs.since_at, rs.release_id`, sf.args...); err != nil {
+		return nil, err
+	}
+	visSet := make(map[string]bool, len(visible))
+	for _, id := range visible {
+		visSet[id] = true
+	}
+	canSee := func(projID string) bool { return visSet[projID] }
+	for _, row := range stallRows {
+		out = append(out, ReleaseNeed{
+			Kind:        "stalled",
+			ReleaseID:   row.ReleaseID,
+			ReleaseName: row.ReleaseName,
+			ProjectID:   row.ProjectID,
+			Detail:      formatReleaseStallDetail(row.Kind, fromJSON[[]releaseStallIssue](row.OpenIssuesJSON), canSee),
+			Since:       row.SinceAt,
 		})
 	}
 	return out, nil

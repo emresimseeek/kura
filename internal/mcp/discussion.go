@@ -50,6 +50,14 @@ type pageArgs struct {
 	Offset int `json:"offset,omitempty"`
 }
 
+func pageWindow(limit, offset int) (int, int) {
+	limit, offset = min(max(limit, 0), 200), max(offset, 0)
+	if limit == 0 {
+		limit = 50
+	}
+	return limit, offset
+}
+
 type commentArgs struct {
 	pageArgs
 	Order string `json:"order,omitempty" jsonschema:"asc/desc"`

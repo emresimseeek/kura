@@ -2459,11 +2459,6 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		if err := s.refreshBlockedJobs(ctx, q, is.ID); err != nil {
 			return err
 		}
-		if before.ResolvedAt == nil && is.ResolvedAt != nil {
-			if err := s.askGitReposForIssue(ctx, q, is.ID); err != nil {
-				return err
-			}
-		}
 	}
 	if repeats {
 		if err := s.repeatIssue(ctx, q, a, p, *is, *rule, day); err != nil {
@@ -2475,10 +2470,20 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 			return err
 		}
 		told, err := s.notifyParentTeamAgentSent(ctx, q, p, *is, "child_done", "")
-		if err != nil || !told {
+		if err != nil {
 			return err
 		}
-		return s.ruleStarted(ctx, q, a.withRule(ctx), *is.ParentID, false)
+		if told {
+			if err := s.ruleStarted(ctx, q, a.withRule(ctx), *is.ParentID, false); err != nil {
+				return err
+			}
+		}
+	}
+	// Ask git_repos last so childFinished and notifyParentTeamAgentSent never lock parent issues after git_repos.
+	if resolved {
+		if err := s.askGitReposForIssue(ctx, q, is.ID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
