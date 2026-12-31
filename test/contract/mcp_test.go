@@ -290,6 +290,8 @@ func (w *world) everyTool(t *testing.T, way string) {
 	m.use(t, "update_sprint", obj{"project": key, "sprint": "Two", "goal": "Ship it"})
 	same(t, "burndown", m.use(t, "get_sprint_report", obj{"project": key, "sprint": "Two"})["sprint"].(obj)["goal"], "Ship it")
 	same(t, "velocity", len(objects(m.use(t, "get_sprint_report", obj{"project": key})["velocity"])), 1)
+	same(t, "usage valid_from_version", str(m.use(t, "get_usage_report", obj{"project": key}), "valid_from_version"), "2.5.4")
+	m.refused(t, "invalid", "get_usage_report", obj{"project": key, "since": "2026-12-30", "until": "2026-12-29"})
 
 	// Releases.
 	m.use(t, "save_release", obj{"project": key, "name": "1.0", "add_tasks": []string{ref}})

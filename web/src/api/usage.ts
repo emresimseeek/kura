@@ -1,7 +1,7 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
-import type { Tokens, UsageReport } from "./types";
+import type { PullUsageReport, Tokens, UsageReport } from "./types";
 
 function usageQuery(of: "projects" | "workspaces", id: string) {
   return queryOptions({
@@ -15,6 +15,21 @@ export const projectUsageQuery = (projectId: string) => usageQuery("projects", p
 
 export function useProjectUsage(projectId: string) {
   return useQuery(projectUsageQuery(projectId));
+}
+
+/** Tokens per merged pull request for a project and period, split by model and kind of job. */
+export function useProjectPullUsage(
+  projectId: string,
+  range: { since?: number; until?: number },
+  enabled = true,
+) {
+  const { since, until } = range;
+  return useQuery({
+    queryKey: keys.pullUsage(projectId, since, until),
+    queryFn: ({ signal }) =>
+      api.get<PullUsageReport>(`/projects/${projectId}/usage/pulls`, { since, until }, signal),
+    enabled,
+  });
 }
 
 /** The same in all projects of a workspace that the person can read. */

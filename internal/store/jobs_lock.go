@@ -12,12 +12,14 @@ import (
 )
 
 // jobsLockKey is the PostgreSQL session advisory lock key for background work,
-// and searchWordLockKey is the transaction advisory lock key that serializes
-// search_words inserts so seq commits in order. Both are distinct from the
-// migration transaction lock key (727372 in migrate.go).
+// searchWordLockKey is the transaction advisory lock key that serializes
+// search_words inserts so seq commits in order, and authProviderLockKey
+// serializes changes to database-stored sign-in provider settings. All are
+// distinct from the migration transaction lock key (727372 in migrate.go).
 const (
-	jobsLockKey       int64 = 727373
-	searchWordLockKey int64 = 727374
+	jobsLockKey         int64 = 727373
+	searchWordLockKey   int64 = 727374
+	authProviderLockKey int64 = 727375
 )
 
 const (

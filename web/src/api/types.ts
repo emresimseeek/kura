@@ -1058,9 +1058,15 @@ export interface IssueMergeHold {
   max_auto_tries: number;
 }
 
+export interface ReviewProof {
+  test: string;
+  output: string;
+}
+
 export interface ReviewFinding {
   where: string;
   problem: string;
+  proof?: ReviewProof;
 }
 
 export interface IssueReview {
@@ -1331,6 +1337,46 @@ export interface UsageShare extends Tokens {
   id: string | null;
   name: string;
   runs: number;
+}
+
+export type PullUsageJobKind =
+  | "build"
+  | "review"
+  | "review_changes"
+  | "conflict"
+  | "ci"
+  | "merge"
+  | "messages"
+  | "lead_watch"
+  | "other";
+
+export interface PullUsagePerPull extends Tokens {
+  jobs: number;
+}
+
+export interface PullUsageKind extends Tokens {
+  kind: PullUsageJobKind;
+  jobs: number;
+  per_pull?: PullUsagePerPull;
+}
+
+export interface PullUsageModel extends Tokens {
+  model: string;
+  jobs: number;
+  per_pull?: PullUsagePerPull;
+  kinds: PullUsageKind[];
+}
+
+export interface PullUsageReport {
+  since: number;
+  until: number;
+  valid_from: string;
+  valid_from_version: string;
+  older_jobs: number;
+  merged_pulls: number;
+  pulls: PullUsageModel[];
+  standalone: PullUsageModel[];
+  other_issues: PullUsageModel[];
 }
 
 export interface AgentStop {
@@ -2980,6 +3026,31 @@ export interface AdminSettings {
   reports_project_id: string;
   reports_enabled: boolean;
   reports_reason: string;
+}
+
+export type AuthProviderSource = "none" | "env" | "db";
+
+export interface AuthProvider {
+  provider: Provider;
+  source: AuthProviderSource;
+  configured: boolean;
+  enabled: boolean;
+  client_id: string;
+  has_secret: boolean;
+  redirect_url: string;
+  issuer: string;
+  name: string;
+  trust_email: boolean;
+  join: boolean;
+}
+
+export interface AuthProviderInput {
+  client_id: string;
+  client_secret?: string;
+  issuer?: string;
+  name?: string;
+  trust_email?: boolean;
+  enabled?: boolean;
 }
 
 export type ReportKind = "missing" | "broken";

@@ -21,6 +21,7 @@ import (
 
 type oauthProvider struct {
 	app               config.OAuthApp
+	oidc              resolvedOIDC
 	authURL, tokenURL string
 	scope             string
 	identify          func(ctx context.Context, s *Service, accessToken string) (oauthIdentity, error)
@@ -32,25 +33,26 @@ type oauthIdentity struct {
 }
 
 func (s *Service) provider(ctx context.Context, name string) (oauthProvider, error) {
-	set, err := s.settings(ctx, s.DB.Q())
+	v, err := s.loadSSOValues(ctx, s.DB.Q(), allSSOSettingKeys)
 	if err != nil {
 		return oauthProvider{}, err
 	}
+	sso := s.resolveSSO(v)
 	switch {
-	case name == "google" && set.Google:
-		return oauthProvider{s.Cfg.Google, "https://accounts.google.com/o/oauth2/v2/auth", "https://oauth2.googleapis.com/token", "openid email profile", googleIdentity}, nil
-	case name == "github" && set.GitHub:
-		return oauthProvider{s.Cfg.GitHub, "https://github.com/login/oauth/authorize", "https://github.com/login/oauth/access_token", "read:user user:email", githubIdentity}, nil
-	case name == ownProvider && set.OIDC:
+	case name == googleProvider && sso.google.configured && v[googleProvider] != "false":
+		return oauthProvider{app: sso.google.OAuthApp, authURL: "https://accounts.google.com/o/oauth2/v2/auth", tokenURL: "https://oauth2.googleapis.com/token", scope: "openid email profile", identify: googleIdentity}, nil
+	case name == githubProvider && sso.github.configured && v[githubProvider] != "false":
+		return oauthProvider{app: sso.github.OAuthApp, authURL: "https://github.com/login/oauth/authorize", tokenURL: "https://github.com/login/oauth/access_token", scope: "read:user user:email", identify: githubIdentity}, nil
+	case name == ownProvider && sso.oidc.configured && v[ownProvider] != "false":
 		// Its addresses are asked for when they are needed, see oidc.go.
-		return oauthProvider{}, nil
+		return oauthProvider{oidc: sso.oidc}, nil
 	}
 	return oauthProvider{}, errNotFound
 }
 
 type oauthState struct {
-	State, Verifier, Nonce, Provider, LinkUser, Invite string
-	Expires                                            int64
+	State, Verifier, Nonce, Provider, Issuer, LinkUser, Invite string
+	Expires                                                    int64
 }
 
 // StartOAuth returns the provider URL and a sealed state for a short-lived
@@ -63,10 +65,10 @@ func (s *Service) StartOAuth(ctx context.Context, a Actor, provider, invite stri
 	if err != nil {
 		return "", "", err
 	}
-	st := oauthState{State: randomToken(""), Verifier: randomToken(""), Nonce: randomToken(""), Provider: provider, LinkUser: a.UserID, Invite: invite,
+	st := oauthState{State: randomToken(""), Verifier: randomToken(""), Nonce: randomToken(""), Provider: provider, Issuer: p.oidc.Issuer, LinkUser: a.UserID, Invite: invite,
 		Expires: s.clock().Add(10 * time.Minute).UnixMilli()}
 	if provider == ownProvider {
-		server, err := s.oidcServer(ctx)
+		server, err := s.oidcServer(ctx, p.oidc)
 		if err != nil {
 			return "", "", err
 		}
@@ -106,7 +108,10 @@ func (s *Service) FinishOAuth(ctx context.Context, a Actor, provider, state, cod
 	}
 	var who oauthIdentity
 	if provider == ownProvider {
-		who, err = s.oidcIdentity(ctx, st, code)
+		if st.Issuer != "" && st.Issuer != p.oidc.Issuer {
+			return "", expired
+		}
+		who, err = s.oidcIdentity(ctx, p.oidc, st, code)
 	} else {
 		who, err = s.askProvider(ctx, p, provider, st, code)
 	}
@@ -114,9 +119,9 @@ func (s *Service) FinishOAuth(ctx context.Context, a Actor, provider, state, cod
 		return "", err
 	}
 	if st.LinkUser != "" {
-		return "", s.linkProvider(ctx, a, provider, who)
+		return "", s.linkProvider(ctx, a, provider, p.oidc.Issuer, who)
 	}
-	return s.signInWith(ctx, provider, who, st.Invite, a.IP, agent)
+	return s.signInWith(ctx, provider, p.oidc.Issuer, who, st.Invite, a.IP, agent)
 }
 
 // askProvider turns the code of the callback into the profile at Google or GitHub.
@@ -145,9 +150,18 @@ func (s *Service) askProvider(ctx context.Context, p oauthProvider, provider str
 
 var errLinked = fail(409, "already_linked", "This account is already linked")
 
-func (s *Service) linkProvider(ctx context.Context, a Actor, provider string, who oauthIdentity) error {
-	links := s.links(provider)
+func (s *Service) linkProvider(ctx context.Context, a Actor, provider, issuer string, who oauthIdentity) error {
+	links := linksFor(provider, issuer)
 	return s.DB.Tx(ctx, func(q *store.Q) error {
+		if provider == ownProvider {
+			cur, err := s.activeOIDC(ctx, q)
+			if err != nil {
+				return err
+			}
+			if !cur.configured || cur.Issuer != issuer {
+				return errNotFound
+			}
+		}
 		u, err := lockUser(ctx, q, a.UserID)
 		if err != nil {
 			return err
@@ -171,7 +185,7 @@ func (s *Service) linkProvider(ctx context.Context, a Actor, provider string, wh
 		if len(linked) > 0 {
 			return errLinked
 		}
-		if err := s.addIdentity(ctx, q, u.ID, provider, who); err != nil {
+		if err := addIdentity(ctx, q, u.ID, provider, issuer, who); err != nil {
 			return err
 		}
 		if err := verifiedBy(ctx, q, &u, who); err != nil {
@@ -193,12 +207,12 @@ func verifiedBy(ctx context.Context, q *store.Q, u *User, who oauthIdentity) err
 
 // signInWith opens a session for the linked account. Without one, an invitation to the
 // provider's verified address creates an account, or the own server when it may.
-func (s *Service) signInWith(ctx context.Context, provider string, who oauthIdentity, invite, ip, agent string) (string, error) {
-	token, taken, err := s.sessionWith(ctx, provider, who, invite, ip, agent)
+func (s *Service) signInWith(ctx context.Context, provider, issuer string, who oauthIdentity, invite, ip, agent string) (string, error) {
+	token, taken, err := s.sessionWith(ctx, provider, issuer, who, invite, ip, agent)
 	if taken {
 		// The same person can come twice at the same moment. Then the other one has
 		// made the account and its link, which is there now.
-		token, taken, err = s.sessionWith(ctx, provider, who, invite, ip, agent)
+		token, taken, err = s.sessionWith(ctx, provider, issuer, who, invite, ip, agent)
 	}
 	if taken && provider == ownProvider {
 		// It must not say which addresses have an account.
@@ -209,9 +223,19 @@ func (s *Service) signInWith(ctx context.Context, provider string, who oauthIden
 
 // sessionWith is one try of signInWith. taken says that a new account could not be
 // made, because its address or link belongs to one that exists.
-func (s *Service) sessionWith(ctx context.Context, provider string, who oauthIdentity, invite, ip, agent string) (token string, taken bool, err error) {
-	links := s.links(provider)
+func (s *Service) sessionWith(ctx context.Context, provider, issuer string, who oauthIdentity, invite, ip, agent string) (token string, taken bool, err error) {
+	links := linksFor(provider, issuer)
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		var curOIDC resolvedOIDC
+		if provider == ownProvider {
+			curOIDC, err = s.activeOIDC(ctx, q)
+			if err != nil {
+				return err
+			}
+			if !curOIDC.configured || curOIDC.Issuer != issuer {
+				return errNotFound
+			}
+		}
 		var userID string
 		err := q.Get(ctx, &userID, `SELECT user_id FROM `+links.name+` WHERE `+links.column+` = ? AND subject = ?`, links.value, who.Subject)
 		if err != nil && !store.NotFound(err) {
@@ -244,7 +268,7 @@ func (s *Service) sessionWith(ctx context.Context, provider string, who oauthIde
 					}
 				}
 			}
-		} else if u, err = s.joinWith(ctx, q, provider, who, invite); err != nil {
+		} else if u, err = s.joinWith(ctx, q, provider, curOIDC, who, invite); err != nil {
 			_, code, _ := StatusOf(err)
 			taken = oneOf(code, "exists", "already_linked")
 			return err
@@ -260,7 +284,7 @@ func (s *Service) sessionWith(ctx context.Context, provider string, who oauthIde
 
 var errNotLinked = fail(403, "not_linked", "No account is linked to this sign-in. Sign in with your password and link it in settings")
 
-func (s *Service) joinWith(ctx context.Context, q *store.Q, provider string, who oauthIdentity, invite string) (User, error) {
+func (s *Service) joinWith(ctx context.Context, q *store.Q, provider string, oidcCfg resolvedOIDC, who oauthIdentity, invite string) (User, error) {
 	inv, err := Invitation{}, errNotLinked
 	if invite != "" {
 		inv, err = openInvitation(ctx, q, invite)
@@ -274,7 +298,7 @@ func (s *Service) joinWith(ctx context.Context, q *store.Q, provider string, who
 			return User{}, err
 		}
 		if !who.EmailVerified {
-			s.warnUnverified(who)
+			s.warnUnverified(oidcCfg, who)
 			return User{}, errNotLinked
 		}
 		if set, failure := s.settings(ctx, q); failure != nil {
@@ -288,7 +312,7 @@ func (s *Service) joinWith(ctx context.Context, q *store.Q, provider string, who
 	if err != nil {
 		return u, err
 	}
-	if err := s.addIdentity(ctx, q, u.ID, provider, who); err != nil {
+	if err := addIdentity(ctx, q, u.ID, provider, oidcCfg.Issuer, who); err != nil {
 		return u, err
 	}
 	if !invited {
@@ -301,8 +325,12 @@ func (s *Service) UnlinkProvider(ctx context.Context, a Actor, provider string) 
 	if err := a.Person(); err != nil {
 		return err
 	}
-	links := s.links(provider)
 	return s.DB.Tx(ctx, func(q *store.Q) error {
+		curOIDC, err := s.activeOIDC(ctx, q)
+		if err != nil {
+			return err
+		}
+		links := linksFor(provider, curOIDC.Issuer)
 		if err := q.Lock(ctx, "users", a.UserID); err != nil {
 			return err
 		}

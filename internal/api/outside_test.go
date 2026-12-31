@@ -263,7 +263,8 @@ func outsideAPIWorld(t *testing.T) *outsideAPIEnv {
 		"agents": worker.User.ID, "questions": foreignQ.ID, "git-accounts": account.ID, "project-repos": projRepo.ID,
 		"runners": paired.Runner.ID, "jobs": foreignJobID, "changes": changeID, "github-issues": ghIssueID, "github-comments": ghCommentID,
 		"issue-templates": issueTplID, "error-sources": src.Source.ID, "mcp-servers": mcpSrvID, "worktrees": worktreeID, "git-actions": store.NewID(),
-		"conversations": "m:" + foreign.ID + ":" + convA + ":" + convB,
+		"conversations":      "m:" + foreign.ID + ":" + convA + ":" + convB,
+		"import-connections": store.NewID(), "imports": store.NewID(),
 	}
 	w.params = map[string]string{
 		"issue": foreign.ID, "automation_id": auto.ID, "user_id": otherUser.ID, "type_id": p.Types[1].ID, "key_id": ownerKey.ID, "session_id": owner.SessionID,
@@ -550,6 +551,9 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"GET /admin/system":                               refuse(),
 		"GET /admin/settings":                             refuse(),
 		"PATCH /admin/settings":                           refuse(),
+		"GET /admin/settings/providers":                   refuse(),
+		"PUT /admin/settings/providers/{provider}":        refuse(),
+		"DELETE /admin/settings/providers/{provider}":     refuse(),
 		"POST /admin/autoupdate/allow":                    refuse(),
 		"POST /admin/autoupdate/install-now":              refuse(),
 		"POST /admin/test-email":                          refuse(),
@@ -608,6 +612,12 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"PUT /usage":                                    refuse("outside_scope"),
 		"GET /workspaces/{id}/search":                   allowRule,
 		"POST /workspaces/{id}/import":                  refuse(),
+		"POST /workspaces/{id}/import-connections":      refuse("outside_scope"),
+		"GET /import-connections/{id}/projects":         refuse("outside_scope"),
+		"POST /import-connections/{id}/check":           refuse("outside_scope"),
+		"GET /imports/{id}":                             refuse("outside_scope"),
+		"PATCH /imports/{id}/mapping":                   refuse("outside_scope"),
+		"GET /imports/{id}/notes":                       refuse("outside_scope"),
 
 		// Projects, statuses, types, fields, transitions, standards, leak allows, error sources, env, builds.
 		"GET /workspaces/{id}/projects":                       allowRule,
@@ -630,6 +640,7 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"DELETE /fields/{id}":                                 refuse(),
 		"GET /projects/{id}/flow":                             refuse("outside_scope"),
 		"GET /projects/{id}/usage":                            refuse("outside_scope"),
+		"GET /projects/{id}/usage/pulls":                      refuse("outside_scope"),
 		"GET /projects/{id}/export":                           refuse("outside_scope"),
 		"GET /projects/{id}/env":                              refuse("outside_scope"),
 		"PUT /projects/{id}/env/{name}":                       refuse(),
