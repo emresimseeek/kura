@@ -305,6 +305,8 @@ type PagesPage struct {
 	Pages  []Page
 	IsLast bool
 	Next   Cursor
+	// HalvedTo is non-zero when ListPagesPage reduced the requested page size to fit MaxAnswerBytes.
+	HalvedTo int
 }
 
 // ChildPagesPage holds one page of direct child pages.
@@ -329,22 +331,27 @@ type AttachmentsPage struct {
 }
 
 // PageTreeOptions configures PageTree traversal.
+// PageTree reads metadata only so large spaces do not accumulate unbounded page
+// bodies in memory; read bodies page by page with ListPagesPage or Page.
 type PageTreeOptions struct {
 	// Status filters pages (defaults to "current").
 	Status string
-	// IncludeBody requests storage-format page bodies while scanning the space.
-	IncludeBody bool
 	// PageSize overrides DefaultPageSize when > 0.
 	PageSize int
 }
 
-// PageNode represents one readable, unrestricted page and its ordered children.
+// PageNode represents one readable, unrestricted page or Cloud container node
+// (folder, whiteboard, database, or embed) and its ordered children.
 type PageNode struct {
+	// Kind is "page", "folder", "whiteboard", "database", or "embed".
+	Kind     string
 	Page     Page
 	Children []*PageNode
 }
 
 // PageTree holds the ordered readable page tree for a space alongside excluded items.
+// Roots preserves the full ordered hierarchy (including Cloud container nodes);
+// Pages contains only the readable, unrestricted pages in tree order.
 type PageTree struct {
 	Space                Space
 	Roots                []*PageNode

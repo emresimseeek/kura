@@ -59,8 +59,10 @@ type FakeAttachment struct {
 type FakeContainer struct {
 	ID         string
 	Type       string
+	Title      string
 	ParentID   string
 	ParentType string
+	Position   *int
 	State      confluence.RestrictionState
 	Unreadable bool
 }
@@ -115,28 +117,32 @@ type FakeSpace struct {
 
 // Fake simulates Confluence Cloud or self-hosted Confluence in memory.
 type Fake struct {
-	mu                sync.Mutex
-	kind              confluence.Kind
-	baseURL           string
-	basePath          string
-	email             string
-	token             string
-	now               time.Time
-	pageSize          int
-	nearLimit         bool
-	disableCQLSearch  bool
-	noRelevantView    bool
-	serverRestrictFmt string // "results", "wrapped", or "" (auto: results for relevantView, flat for byOperation/read)
-	overrideNextLink  string
-	repeatCursor      bool
-	spaces            []*FakeSpace
-	pages             []*FakePage
-	containers        map[string]*FakeContainer
-	users             map[string]confluence.User
-	myself            confluence.User
-	faults            []Fault
-	calls             []Call
-	sleeps            []time.Duration
+	mu                  sync.Mutex
+	kind                confluence.Kind
+	baseURL             string
+	basePath            string
+	email               string
+	token               string
+	now                 time.Time
+	pageSize            int
+	nearLimit           bool
+	disableCQLSearch    bool
+	omitSearchTotal     bool
+	noRelevantView      bool
+	serverRestrictFmt   string // "results", "wrapped", or "" (auto: results for relevantView, flat for byOperation/read)
+	overrideNextLink    string
+	nextLinkMode        string // "", "wiki_header", "wiki_body", "no_cursor"
+	usersBulkPageSize   int
+	cloudRedirectTarget string
+	repeatCursor        bool
+	spaces              []*FakeSpace
+	pages               []*FakePage
+	containers          map[string]*FakeContainer
+	users               map[string]confluence.User
+	myself              confluence.User
+	faults              []Fault
+	calls               []Call
+	sleeps              []time.Duration
 }
 
 // New creates a Fake Confluence with made-up defaults.
@@ -227,6 +233,30 @@ func (f *Fake) SetDisableCQLSearch(v bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.disableCQLSearch = v
+}
+
+func (f *Fake) SetOmitSearchTotal(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.omitSearchTotal = v
+}
+
+func (f *Fake) SetNextLinkMode(mode string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextLinkMode = mode
+}
+
+func (f *Fake) SetUsersBulkPageSize(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.usersBulkPageSize = n
+}
+
+func (f *Fake) SetCloudRedirectTarget(target string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cloudRedirectTarget = target
 }
 
 func (f *Fake) SetNoRelevantViewRestrictions(v bool) {
@@ -497,7 +527,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) bool {
 		})
 		return false
 	}
-	if r.Method == http.MethodGet && relPath == "/rest/api/content/search" {
+	if r.Method == http.MethodGet && ((f.kind == confluence.KindCloud && relPath == "/rest/api/search") || (f.kind == confluence.KindServer && relPath == "/rest/api/content/search")) {
 		f.serveCQLSearch(w, r)
 		return false
 	}
@@ -540,13 +570,20 @@ func (f *Fake) serveCQLSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		count++
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"results":   []any{},
-		"start":     0,
-		"limit":     0,
-		"size":      0,
-		"totalSize": count,
-	})
+	resp := map[string]any{
+		"results": []any{},
+		"start":   0,
+		"limit":   0,
+		"size":    0,
+	}
+	if !f.omitSearchTotal {
+		if f.kind == confluence.KindCloud {
+			resp["totalSize"] = count
+		} else {
+			resp["totalCount"] = count
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (f *Fake) serveDownload(w http.ResponseWriter, relPath string) {
@@ -563,6 +600,11 @@ func (f *Fake) serveDownload(w http.ResponseWriter, relPath string) {
 		}
 		for _, att := range p.Attachments {
 			if att.Meta.Title == decodedName || string(att.Meta.ID) == decodedName {
+				if f.kind == confluence.KindCloud && f.cloudRedirectTarget != "" {
+					w.Header().Set("Location", f.cloudRedirectTarget)
+					w.WriteHeader(http.StatusFound)
+					return
+				}
 				if att.Meta.MediaType != "" {
 					w.Header().Set("Content-Type", att.Meta.MediaType)
 				} else {
@@ -617,9 +659,25 @@ func (f *Fake) setCloudNext(w http.ResponseWriter, relPath string, q url.Values,
 	for k, v := range q {
 		nq[k] = slices.Clone(v)
 	}
-	nq.Set("cursor", tok)
-	link := f.basePath + relPath + "?" + nq.Encode()
-	w.Header().Set("Link", `<`+link+`>; rel="next"`)
+	if f.nextLinkMode == "no_cursor" {
+		nq.Del("cursor")
+	} else {
+		nq.Set("cursor", tok)
+	}
+	prefix := f.basePath
+	if f.nextLinkMode == "wiki_header" || f.nextLinkMode == "wiki_body" {
+		prefix = "/wiki"
+	}
+	link := prefix + relPath
+	if encoded := nq.Encode(); encoded != "" {
+		link += "?" + encoded
+	}
+	if f.nextLinkMode != "wiki_body" {
+		w.Header().Set("Link", `<`+link+`>; rel="next"`)
+	}
+	if f.nextLinkMode == "wiki_header" {
+		return ""
+	}
 	return link
 }
 
@@ -703,14 +761,37 @@ func (f *Fake) serveCloud(w http.ResponseWriter, r *http.Request, relPath string
 			writeJSON(w, http.StatusBadRequest, map[string]any{"message": "bad body"})
 			return
 		}
-		results := make([]confluence.User, 0, len(body.AccountIDs))
+		var matched []confluence.User
 		for _, id := range body.AccountIDs {
 			if u, ok := f.users[id]; ok {
-				results = append(results, u)
+				matched = append(matched, u)
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"results": results})
+		start := f.cursorOffset(r)
+		lim := len(matched)
+		if f.usersBulkPageSize > 0 && f.usersBulkPageSize < lim {
+			lim = f.usersBulkPageSize
+		}
+		end := min(start+lim, len(matched))
+		results := make([]confluence.User, 0, max(0, end-start))
+		if start < len(matched) {
+			results = matched[start:end]
+		}
+		links := map[string]any{"base": f.baseURL}
+		if next := f.setCloudNext(w, relPath, r.URL.Query(), end, len(matched)); next != "" {
+			links["next"] = next
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"results": results, "_links": links})
 		return
+	}
+	if r.Method == http.MethodGet && strings.HasPrefix(relPath, "/rest/api/content/") && strings.HasSuffix(relPath, "/download") {
+		trimmed := strings.TrimPrefix(relPath, "/rest/api/content/")
+		pageID, rest, ok := strings.Cut(trimmed, "/child/attachment/")
+		if ok {
+			attID := strings.TrimSuffix(rest, "/download")
+			f.serveDownload(w, "/download/attachments/"+pageID+"/"+attID)
+			return
+		}
 	}
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"message": "read-only fake"})
@@ -955,12 +1036,19 @@ func (f *Fake) serveCloud(w http.ResponseWriter, r *http.Request, relPath string
 			return
 		}
 		if !hasSub {
-			writeJSON(w, http.StatusOK, map[string]any{
+			obj := map[string]any{
 				"id":         ct.ID,
 				"type":       ct.Type,
+				"title":      ct.Title,
 				"parentId":   ct.ParentID,
 				"parentType": ct.ParentType,
-			})
+			}
+			if ct.Position != nil {
+				obj["position"] = *ct.Position
+			} else {
+				obj["position"] = nil
+			}
+			writeJSON(w, http.StatusOK, obj)
 			return
 		}
 	}
@@ -1330,15 +1418,6 @@ func (f *Fake) writeServerRestriction(w http.ResponseWriter, pg *FakePage, relev
 		results := []map[string]any{}
 		if len(userRes) > 0 || len(groupRes) > 0 {
 			results = append(results, readEntry)
-		}
-		if len(editRes) > 0 {
-			results = append(results, map[string]any{
-				"operation": "update",
-				"restrictions": map[string]any{
-					"user":  map[string]any{"results": editRes, "size": len(editRes)},
-					"group": map[string]any{"results": []any{}, "size": 0},
-				},
-			})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"results": results,

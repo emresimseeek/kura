@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -203,8 +204,13 @@ func TestRedirectToOtherHostNeverGetsToken(t *testing.T) {
 				Size:         5,
 				DownloadLink: "/download/attachments/10/doc.pdf?version=1",
 			}, 1024, &buf)
-			if confluence.KindOf(err) != confluence.ErrRedirect {
-				t.Fatalf("download redirect: got %v, want ErrRedirect", err)
+			wantDL := confluence.ErrRedirect
+			if kind == confluence.KindCloud {
+				// Cloud allows one redirect only to public https; http://127.0.0.1 is refused before dialing.
+				wantDL = confluence.ErrBlocked
+			}
+			if confluence.KindOf(err) != wantDL {
+				t.Fatalf("download redirect: got %v, want %v", err, wantDL)
 			}
 			if otherHits.Load() != 0 {
 				t.Fatalf("redirect target received %d requests, want 0", otherHits.Load())
@@ -309,16 +315,23 @@ func TestCloudAndServerPagingTreeRestrictionsAndContent(t *testing.T) {
 			t.Fatalf("spaceKeys = %v", spaceKeys)
 		}
 
-		// Dry-run count without reading page bodies.
+		// Dry-run count uses /wiki/rest/api/search on Cloud without reading page bodies.
 		fake.ResetCalls()
 		cnt, err := c.CountPages(ctx, "DOCS")
 		if err != nil || !cnt.HasTotal || !cnt.Exact || cnt.Total != 7 {
 			t.Fatalf("CountPages = %+v, %v", cnt, err)
 		}
+		sawCloudSearch := false
 		for _, call := range fake.Calls() {
 			if strings.Contains(call.RawQuery, "body-format") {
 				t.Fatalf("CountPages fetched body: %+v", call)
 			}
+			if call.Path == "/wiki/rest/api/search" {
+				sawCloudSearch = true
+			}
+		}
+		if !sawCloudSearch {
+			t.Fatalf("expected Cloud CountPages to call /wiki/rest/api/search, calls=%+v", fake.Calls())
 		}
 
 		// When v1 CQL search is unavailable on Cloud, HasTotal is false.
@@ -335,7 +348,7 @@ func TestCloudAndServerPagingTreeRestrictionsAndContent(t *testing.T) {
 		}
 
 		// Page tree: ordered, edit-restricted kept, view-restricted (direct, inherited from page, inherited from folder) and unknown skipped.
-		tree, err := c.PageTree(ctx, space, confluence.PageTreeOptions{IncludeBody: false, PageSize: 2})
+		tree, err := c.PageTree(ctx, space, confluence.PageTreeOptions{PageSize: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -595,16 +608,15 @@ func TestLimitsAndTokenSecrecy(t *testing.T) {
 	}
 	fake.SetOverrideNextLink("")
 
-	// Repeated cursor stops collection instead of looping forever.
+	// Repeated cursor returns ErrBadResponse instead of silently returning partial data.
 	fake.AddSpace(&confluencetest.FakeSpace{ID: "2", Key: "B", Name: "B"})
 	fake.AddSpace(&confluencetest.FakeSpace{ID: "3", Key: "C", Name: "C"})
 	fake.AddPage(&confluencetest.FakePage{ID: "11", SpaceID: "1", SpaceKey: "DOCS", Title: "P2"})
 	fake.AddPage(&confluencetest.FakePage{ID: "12", SpaceID: "1", SpaceKey: "DOCS", Title: "P3"})
 	fake.SetPageSize(1)
 	fake.SetRepeatCursor(true)
-	tree, err := c2.PageTree(ctx, confluence.Space{ID: "1", Key: "DOCS"}, confluence.PageTreeOptions{PageSize: 1})
-	if err != nil || len(tree.Pages) != 2 {
-		t.Fatalf("repeated cursor PageTree: pages=%d err=%v", len(tree.Pages), err)
+	if _, err := c2.PageTree(ctx, confluence.Space{ID: "1", Key: "DOCS"}, confluence.PageTreeOptions{PageSize: 1}); confluence.KindOf(err) != confluence.ErrBadResponse {
+		t.Fatalf("repeated cursor PageTree: err=%v, want ErrBadResponse", err)
 	}
 	fake.SetRepeatCursor(false)
 
@@ -723,5 +735,769 @@ func TestLimitsAndTokenSecrecy(t *testing.T) {
 	resolved, err := c2.UsersBulk(ctx, bulkIDs)
 	if err != nil || len(resolved) != 105 || len(fake.Calls()) != 2 {
 		t.Fatalf("UsersBulk chunking: len=%d calls=%d err=%v", len(resolved), len(fake.Calls()), err)
+	}
+}
+
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (fn rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
+
+func jsonResp(req *http.Request, status int, body string) *http.Response {
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Type", "application/json")
+	rec.WriteHeader(status)
+	_, _ = io.WriteString(rec, body)
+	res := rec.Result()
+	res.Request = req
+	return res
+}
+
+func TestCloudInheritedContainerAndUnknownParentChains(t *testing.T) {
+	ctx := context.Background()
+	fake := confluencetest.New(confluence.KindCloud)
+	fake.SetPageSize(10)
+	sp := &confluencetest.FakeSpace{ID: "1", Key: "DOCS", Name: "Docs"}
+	fake.AddSpace(sp)
+
+	// 1. Page A (VIEW_RESTRICTED) > page B (OPEN) > container (OPEN) > page D (OPEN) for all 4 container types.
+	fake.AddPage(&confluencetest.FakePage{ID: "pA", SpaceID: "1", SpaceKey: "DOCS", Title: "A", RestrictionState: confluence.RestrictionView})
+	fake.AddPage(&confluencetest.FakePage{ID: "pB", SpaceID: "1", SpaceKey: "DOCS", Title: "B", ParentID: "pA", ParentType: "page"})
+	for _, ct := range []string{"folder", "whiteboard", "database", "embed"} {
+		cid := "c-" + ct
+		pid := "d-" + ct
+		fake.AddContainer(&confluencetest.FakeContainer{ID: cid, Type: ct, Title: ct, ParentID: "pB", ParentType: "page", State: confluence.RestrictionOpen})
+		fake.AddPage(&confluencetest.FakePage{ID: pid, SpaceID: "1", SpaceKey: "DOCS", Title: "Under " + ct, ParentID: cid, ParentType: ct})
+	}
+
+	// 2. Folder (VIEW_RESTRICTED) > page B2 (OPEN) > folder F2 (OPEN) > page D2 (OPEN).
+	fake.AddContainer(&confluencetest.FakeContainer{ID: "f-top-sec", Type: "folder", Title: "TopSec", State: confluence.RestrictionView})
+	fake.AddPage(&confluencetest.FakePage{ID: "pB2", SpaceID: "1", SpaceKey: "DOCS", Title: "B2", ParentID: "f-top-sec", ParentType: "folder"})
+	fake.AddContainer(&confluencetest.FakeContainer{ID: "f-mid", Type: "folder", Title: "Mid", ParentID: "pB2", ParentType: "page", State: confluence.RestrictionOpen})
+	fake.AddPage(&confluencetest.FakePage{ID: "pD2", SpaceID: "1", SpaceKey: "DOCS", Title: "D2", ParentID: "f-mid", ParentType: "folder"})
+
+	// 3. Page U (restriction 404 -> unknown) > page BU (OPEN) > folder FU (OPEN) > page DU (OPEN).
+	fake.AddPage(&confluencetest.FakePage{ID: "pU", SpaceID: "1", SpaceKey: "DOCS", Title: "U", RestrictionFail: http.StatusNotFound})
+	fake.AddPage(&confluencetest.FakePage{ID: "pBU", SpaceID: "1", SpaceKey: "DOCS", Title: "BU", ParentID: "pU", ParentType: "page"})
+	fake.AddContainer(&confluencetest.FakeContainer{ID: "fU", Type: "folder", Title: "FU", ParentID: "pBU", ParentType: "page", State: confluence.RestrictionOpen})
+	fake.AddPage(&confluencetest.FakePage{ID: "pDU", SpaceID: "1", SpaceKey: "DOCS", Title: "DU", ParentID: "fU", ParentType: "folder"})
+
+	// 4. Missing parents (status archived, not returned by status=current listing).
+	fake.AddPage(&confluencetest.FakePage{ID: "arch-open", SpaceID: "1", SpaceKey: "DOCS", Status: "archived", Title: "ArchOpen"})
+	fake.AddPage(&confluencetest.FakePage{ID: "child-arch-open", SpaceID: "1", SpaceKey: "DOCS", Title: "ChildOfArchOpen", ParentID: "arch-open", ParentType: "page"})
+	fake.AddPage(&confluencetest.FakePage{ID: "arch-sec", SpaceID: "1", SpaceKey: "DOCS", Status: "archived", Title: "ArchSec", RestrictionState: confluence.RestrictionView})
+	fake.AddPage(&confluencetest.FakePage{ID: "child-arch-sec", SpaceID: "1", SpaceKey: "DOCS", Title: "ChildOfArchSec", ParentID: "arch-sec", ParentType: "page"})
+	fake.AddPage(&confluencetest.FakePage{ID: "child-arch-404", SpaceID: "1", SpaceKey: "DOCS", Title: "ChildOfMissing", ParentID: "no-such-page", ParentType: "page"})
+
+	// 5. Unknown parentType on both a page and the parent of a container.
+	fake.AddPage(&confluencetest.FakePage{ID: "p-unk-type", SpaceID: "1", SpaceKey: "DOCS", Title: "UnkType", ParentID: "x1", ParentType: "custom_widget"})
+	fake.AddContainer(&confluencetest.FakeContainer{ID: "f-unk-parent", Type: "folder", Title: "UnkParent", ParentID: "x2", ParentType: "custom_widget", State: confluence.RestrictionOpen})
+	fake.AddPage(&confluencetest.FakePage{ID: "p-in-unk-container", SpaceID: "1", SpaceKey: "DOCS", Title: "InUnkContainer", ParentID: "f-unk-parent", ParentType: "folder"})
+
+	// 6. Ordered container tree: page > folder > two pages, and a folder at the root.
+	fake.AddContainer(&confluencetest.FakeContainer{ID: "f-root", Type: "folder", Title: "Root Folder", Position: intPtr(1), State: confluence.RestrictionOpen})
+	fake.AddPage(&confluencetest.FakePage{ID: "p-in-root-f", SpaceID: "1", SpaceKey: "DOCS", Title: "InRootFolder", ParentID: "f-root", ParentType: "folder", Position: intPtr(1)})
+	fake.AddPage(&confluencetest.FakePage{ID: "p-tree", SpaceID: "1", SpaceKey: "DOCS", Title: "Tree Page", Position: intPtr(2)})
+	fake.AddContainer(&confluencetest.FakeContainer{ID: "f-sub", Type: "folder", Title: "Guides", ParentID: "p-tree", ParentType: "page", Position: intPtr(1), State: confluence.RestrictionOpen})
+	fake.AddPage(&confluencetest.FakePage{ID: "p-sub-2", SpaceID: "1", SpaceKey: "DOCS", Title: "Second", ParentID: "f-sub", ParentType: "folder", Position: intPtr(2)})
+	fake.AddPage(&confluencetest.FakePage{ID: "p-sub-1", SpaceID: "1", SpaceKey: "DOCS", Title: "First", ParentID: "f-sub", ParentType: "folder", Position: intPtr(1)})
+
+	c, err := fake.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := c.PageTree(ctx, confluence.Space{ID: "1", Key: "DOCS"}, confluence.PageTreeOptions{PageSize: 10})
+	if err != nil {
+		t.Fatalf("PageTree failed: %v", err)
+	}
+
+	skipByID := map[string]confluence.SkippedReason{}
+	for _, sk := range tree.Skipped {
+		skipByID[string(sk.ID)] = sk.Reason
+	}
+	for _, wantView := range []string{"pA", "pB", "c-folder", "d-folder", "c-whiteboard", "d-whiteboard", "c-database", "d-database", "c-embed", "d-embed", "f-top-sec", "pB2", "f-mid", "pD2", "child-arch-sec"} {
+		if skipByID[wantView] != confluence.SkipViewRestricted {
+			t.Errorf("%s reason = %q, want %q", wantView, skipByID[wantView], confluence.SkipViewRestricted)
+		}
+	}
+	for _, wantUnk := range []string{"pU", "pBU", "fU", "pDU", "child-arch-404", "p-unk-type", "f-unk-parent", "p-in-unk-container"} {
+		if skipByID[wantUnk] != confluence.SkipRestrictionUnknown {
+			t.Errorf("%s reason = %q, want %q", wantUnk, skipByID[wantUnk], confluence.SkipRestrictionUnknown)
+		}
+	}
+
+	var gotPageIDs []string
+	for _, p := range tree.Pages {
+		gotPageIDs = append(gotPageIDs, string(p.ID))
+	}
+	wantPages := []string{"p-in-root-f", "p-tree", "p-sub-1", "p-sub-2", "child-arch-open"}
+	if !slices.Equal(gotPageIDs, wantPages) {
+		t.Fatalf("tree.Pages = %v, want %v", gotPageIDs, wantPages)
+	}
+
+	// Verify container nodes keep Kind, Title, Parent, and Position in Roots.
+	if len(tree.Roots) != 3 {
+		t.Fatalf("len(tree.Roots) = %d, want 3", len(tree.Roots))
+	}
+	rootF := tree.Roots[0]
+	if rootF.Kind != "folder" || rootF.Page.ID != "f-root" || rootF.Page.Title != "Root Folder" || rootF.Page.ParentID != "" || rootF.Page.Position == nil || *rootF.Page.Position != 1 {
+		t.Fatalf("unexpected root folder node: %+v", rootF)
+	}
+	if len(rootF.Children) != 1 || rootF.Children[0].Page.ID != "p-in-root-f" {
+		t.Fatalf("unexpected root folder children: %+v", rootF.Children)
+	}
+	pTree := tree.Roots[1]
+	if pTree.Kind != "page" || pTree.Page.ID != "p-tree" || len(pTree.Children) != 1 {
+		t.Fatalf("unexpected p-tree node: %+v", pTree)
+	}
+	subF := pTree.Children[0]
+	if subF.Kind != "folder" || subF.Page.ID != "f-sub" || subF.Page.Title != "Guides" || subF.Page.ParentID != "p-tree" || subF.Page.ParentType != "page" || subF.Page.Position == nil || *subF.Page.Position != 1 {
+		t.Fatalf("unexpected sub folder node: %+v", subF)
+	}
+	if len(subF.Children) != 2 || subF.Children[0].Page.ID != "p-sub-1" || subF.Children[1].Page.ID != "p-sub-2" {
+		t.Fatalf("unexpected sub folder children: %+v", subF.Children)
+	}
+
+	// Explicit empty parentType with non-empty parentId also skips fail-closed.
+	hc := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/wiki/api/v2/spaces/1/pages":
+			return jsonResp(r, http.StatusOK, `{"results":[{"id":"p1","spaceId":"1","title":"EmptyPT","status":"current","parentId":"x","parentType":""}]}`), nil
+		case "/wiki/api/v2/pages/p1/restriction-state":
+			return jsonResp(r, http.StatusOK, `{"state":"OPEN"}`), nil
+		default:
+			return jsonResp(r, http.StatusNotFound, `{}`), nil
+		}
+	})}
+	cEmpty, err := confluence.New(confluence.Options{
+		Kind:    confluence.KindCloud,
+		BaseURL: "https://team.example.atlassian.net",
+		Email:   "importer@example.com",
+		Token:   testToken("cloud"),
+		Policy:  outbound.Policy{AllowPrivate: true},
+		HTTP:    hc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyTree, err := cEmpty.PageTree(ctx, confluence.Space{ID: "1", Key: "DOCS"}, confluence.PageTreeOptions{})
+	if err != nil || len(emptyTree.Pages) != 0 || len(emptyTree.Skipped) != 1 || emptyTree.Skipped[0].Reason != confluence.SkipRestrictionUnknown {
+		t.Fatalf("empty parentType PageTree = pages:%d skipped:%+v err:%v", len(emptyTree.Pages), emptyTree.Skipped, err)
+	}
+}
+
+func TestServerUnexpectedRestrictionShapes(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name      string
+		body      string
+		wantErr   bool
+		wantState confluence.RestrictionState
+	}{
+		{"empty_object", `{}`, true, ""},
+		{"null_body", `null`, true, ""},
+		{"null_results", `{"results":null}`, true, ""},
+		{"unknown_op_in_results", `{"results":[{"operation":"delete"}]}`, true, ""},
+		{"update_only_in_results", `{"results":[{"operation":"update","restrictions":{"user":{"results":[],"size":0},"group":{"results":[],"size":0}}}]}`, true, ""},
+		{"expandable_only_read", `{"results":[{"operation":"read","restrictions":{"_expandable":{"user":"/u","group":"/g"}}}]}`, true, ""},
+		{"results_missing_group", `{"results":[{"operation":"read","restrictions":{"user":{"results":[],"size":0}}}]}`, true, ""},
+		{"results_missing_results_arr", `{"results":[{"operation":"read","restrictions":{"user":{"size":0},"group":{"size":0}}}]}`, true, ""},
+		{"wrapped_missing_group", `{"restrictions":{"read":{"operation":"read","restrictions":{"user":{"results":[],"size":0}}}}}`, true, ""},
+		{"flat_missing_group", `{"operation":"read","restrictions":{"user":{"results":[],"size":0}}}`, true, ""},
+		{"flat_missing_restrictions", `{"operation":"read"}`, true, ""},
+		{"flat_update_only", `{"operation":"update"}`, true, ""},
+		{"empty_results_open", `{"results":[]}`, false, confluence.RestrictionOpen},
+		{"results_explicit_empty_read", `{"results":[{"operation":"read","restrictions":{"user":{"results":[],"size":0},"group":{"results":[],"size":0}}}]}`, false, confluence.RestrictionOpen},
+		{"wrapped_explicit_empty_read", `{"restrictions":{"read":{"operation":"read","restrictions":{"user":{"results":[],"size":0},"group":{"results":[],"size":0}}}}}`, false, confluence.RestrictionOpen},
+		{"flat_explicit_empty_read", `{"operation":"read","restrictions":{"user":{"results":[],"size":0},"group":{"results":[],"size":0}}}`, false, confluence.RestrictionOpen},
+		{"results_empty_then_restricted", `{"results":[{"operation":"read","restrictions":{"user":{"results":[],"size":0},"group":{"results":[],"size":0}}},{"operation":"read","restrictions":{"user":{"results":[{"username":"ada"}],"size":1},"group":{"results":[],"size":0}},"content":{"id":"99"}}]}`, false, confluence.RestrictionView},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hc := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+				return jsonResp(r, http.StatusOK, tc.body), nil
+			})}
+			c, err := confluence.New(confluence.Options{
+				Kind:    confluence.KindServer,
+				BaseURL: "https://confluence.example.internal",
+				Token:   testToken("srv"),
+				Policy:  outbound.Policy{AllowPrivate: true},
+				HTTP:    hc,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := c.PageRestriction(ctx, "10")
+			if tc.wantErr {
+				if confluence.KindOf(err) != confluence.ErrBadResponse {
+					t.Fatalf("got info=%+v err=%v, want ErrBadResponse", info, err)
+				}
+				return
+			}
+			if err != nil || !info.Known || info.State != tc.wantState {
+				t.Fatalf("got info=%+v err=%v, want state=%s known=true", info, err, tc.wantState)
+			}
+		})
+	}
+
+	// In fallback mode (byOperation/read), missing ancestors from AncestorIDs are checked fail-closed.
+	fake := confluencetest.New(confluence.KindServer)
+	fake.SetNoRelevantViewRestrictions(true)
+	fake.AddSpace(&confluencetest.FakeSpace{ID: "1", Key: "ENG", Name: "Eng"})
+	fake.AddPage(&confluencetest.FakePage{ID: "parent-arch", SpaceID: "1", SpaceKey: "ENG", Status: "archived", Title: "ArchParent", ServerReadGroups: []string{"sec"}})
+	fake.AddPage(&confluencetest.FakePage{ID: "child", SpaceID: "1", SpaceKey: "ENG", Status: "current", Title: "Child", ParentID: "parent-arch", Ancestors: []string{"parent-arch"}})
+	c, err := fake.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := c.PageTree(ctx, confluence.Space{ID: "1", Key: "ENG"}, confluence.PageTreeOptions{})
+	if err != nil || len(tree.Pages) != 0 || len(tree.Skipped) != 1 || tree.Skipped[0].Reason != confluence.SkipViewRestricted {
+		t.Fatalf("fallback missing ancestor PageTree = pages:%d skipped:%+v err:%v", len(tree.Pages), tree.Skipped, err)
+	}
+}
+
+func TestCloudGatewayPaginationLinks(t *testing.T) {
+	ctx := context.Background()
+	for _, mode := range []string{"wiki_header", "wiki_body"} {
+		t.Run(mode, func(t *testing.T) {
+			fake := confluencetest.New(confluence.KindCloud)
+			fake.SetBaseURL("https://api.atlassian.com/ex/confluence/cloud-123/wiki")
+			fake.SetPageSize(1)
+			fake.SetUsersBulkPageSize(1)
+			fake.SetNextLinkMode(mode)
+
+			fake.AddUser(confluence.User{AccountID: "u1", DisplayName: "U1"})
+			fake.AddUser(confluence.User{AccountID: "u2", DisplayName: "U2"})
+			fake.AddSpace(&confluencetest.FakeSpace{ID: "1", Key: "S1", Name: "S1"})
+			fake.AddSpace(&confluencetest.FakeSpace{ID: "2", Key: "S2", Name: "S2"})
+			fake.AddPage(&confluencetest.FakePage{
+				ID: "10", SpaceID: "1", SpaceKey: "S1", Title: "Root",
+				Labels: []confluence.Label{{ID: "l1", Name: "a"}, {ID: "l2", Name: "b"}},
+				Attachments: []confluencetest.FakeAttachment{
+					{Meta: confluence.Attachment{ID: "a1", Title: "1.txt", Size: 1}, Data: []byte("1")},
+					{Meta: confluence.Attachment{ID: "a2", Title: "2.txt", Size: 1}, Data: []byte("2")},
+				},
+			})
+			fake.AddPage(&confluencetest.FakePage{ID: "11", SpaceID: "1", SpaceKey: "S1", Title: "C1", ParentID: "10", ParentType: "page"})
+			fake.AddPage(&confluencetest.FakePage{ID: "12", SpaceID: "1", SpaceKey: "S1", Title: "C2", ParentID: "10", ParentType: "page"})
+
+			c, err := fake.Client()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// 1. Spaces
+			var spaces int
+			var cur confluence.Cursor
+			for {
+				pg, err := c.ListSpacesPage(ctx, confluence.SpaceRequest{PageSize: 1, Cursor: cur})
+				if err != nil {
+					t.Fatalf("spaces: %v", err)
+				}
+				spaces += len(pg.Spaces)
+				if pg.IsLast {
+					break
+				}
+				cur = pg.Next
+			}
+			if spaces != 2 {
+				t.Fatalf("spaces = %d, want 2", spaces)
+			}
+
+			// 2. Pages
+			var pages int
+			cur = confluence.Cursor{}
+			for {
+				pg, err := c.ListPagesPage(ctx, confluence.PageListRequest{SpaceID: "1", PageSize: 1, Cursor: cur})
+				if err != nil {
+					t.Fatalf("pages: %v", err)
+				}
+				pages += len(pg.Pages)
+				if pg.IsLast {
+					break
+				}
+				cur = pg.Next
+			}
+			if pages != 3 {
+				t.Fatalf("pages = %d, want 3", pages)
+			}
+
+			// 3. Children
+			var kids int
+			cur = confluence.Cursor{}
+			for {
+				pg, err := c.ListChildPagesPage(ctx, "10", confluence.PageCursorRequest{PageSize: 1, Cursor: cur})
+				if err != nil {
+					t.Fatalf("children: %v", err)
+				}
+				kids += len(pg.Children)
+				if pg.IsLast {
+					break
+				}
+				cur = pg.Next
+			}
+			if kids != 2 {
+				t.Fatalf("children = %d, want 2", kids)
+			}
+
+			// 4. Labels
+			labels, err := c.AllPageLabels(ctx, "10")
+			if err != nil || len(labels) != 2 {
+				t.Fatalf("labels = %+v, %v", labels, err)
+			}
+
+			// 5. Attachments
+			atts, err := c.AllPageAttachments(ctx, "10")
+			if err != nil || len(atts) != 2 {
+				t.Fatalf("attachments = %+v, %v", atts, err)
+			}
+
+			// 6. UsersBulk
+			users, err := c.UsersBulk(ctx, []string{"u1", "u2"})
+			if err != nil || len(users) != 2 {
+				t.Fatalf("users = %+v, %v", users, err)
+			}
+		})
+	}
+}
+
+func TestCloudAttachmentSingleRedirect(t *testing.T) {
+	ctx := context.Background()
+	fake := confluencetest.New(confluence.KindCloud)
+	fake.AddSpace(&confluencetest.FakeSpace{ID: "1", Key: "DOCS", Name: "Docs"})
+	fake.AddPage(&confluencetest.FakePage{
+		ID: "10", SpaceID: "1", SpaceKey: "DOCS", Title: "Spec",
+		Attachments: []confluencetest.FakeAttachment{
+			{Meta: confluence.Attachment{ID: "a1", PageID: "10", Title: "file.txt", Size: 11}, Data: []byte("cloud-bytes")},
+		},
+	})
+	const sig = "sig-secret-999"
+	const cdnURL = "https://cdn.example.net/blob?sig=" + sig
+	fake.SetCloudRedirectTarget(cdnURL)
+
+	var cdnHits atomic.Int64
+	var cdnMode atomic.Int32 // 0=ok, 1=second_redirect, 2=oversized, 3=drop, 4=retry429
+	cdnClient := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+		cdnHits.Add(1)
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Referer") != "" {
+			t.Errorf("CDN received forbidden header: auth=%q cookie=%q referer=%q", r.Header.Get("Authorization"), r.Header.Get("Cookie"), r.Header.Get("Referer"))
+		}
+		switch cdnMode.Load() {
+		case 1:
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Location", "https://cdn2.example.net/other?sig=second-sig")
+			rec.WriteHeader(http.StatusFound)
+			res := rec.Result()
+			res.Request = r
+			return res, nil
+		case 2:
+			rec := httptest.NewRecorder()
+			rec.WriteHeader(http.StatusOK)
+			_, _ = rec.Write(bytes.Repeat([]byte("z"), 200))
+			res := rec.Result()
+			res.Request = r
+			return res, nil
+		case 3:
+			return nil, errors.New("boom " + cdnURL)
+		case 4:
+			cdnMode.Store(0)
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Retry-After", "1")
+			rec.WriteHeader(http.StatusTooManyRequests)
+			res := rec.Result()
+			res.Request = r
+			return res, nil
+		default:
+			rec := httptest.NewRecorder()
+			rec.WriteHeader(http.StatusOK)
+			_, _ = rec.Write([]byte("cloud-bytes"))
+			res := rec.Result()
+			res.Request = r
+			return res, nil
+		}
+	})}
+
+	c, err := fake.Client(func(o *confluence.Options) {
+		o.RedirectHTTP = cdnClient
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att := confluence.Attachment{ID: "a1", PageID: "10", Title: "file.txt", Size: 11}
+
+	// Valid single 302 succeeds via fallback /child/attachment/{id}/download URL with no auth headers sent to CDN.
+	var buf bytes.Buffer
+	n, err := c.DownloadAttachment(ctx, att, 100, &buf)
+	if err != nil || n != 11 || buf.String() != "cloud-bytes" {
+		t.Fatalf("302 download = %d %q %v", n, buf.String(), err)
+	}
+
+	// 429 Retry-After on CDN target waits and succeeds.
+	fake.ResetCalls()
+	cdnMode.Store(4)
+	buf.Reset()
+	if n, err := c.DownloadAttachment(ctx, att, 100, &buf); err != nil || n != 11 {
+		t.Fatalf("CDN 429 download = %d %v", n, err)
+	}
+	if !slices.Equal(fake.Sleeps(), []time.Duration{time.Second}) {
+		t.Fatalf("CDN retry sleeps = %v, want [1s]", fake.Sleeps())
+	}
+
+	// Oversized response from CDN target stops at maxBytes.
+	cdnMode.Store(2)
+	buf.Reset()
+	if _, err := c.DownloadAttachment(ctx, att, 100, &buf); confluence.KindOf(err) != confluence.ErrTooLarge {
+		t.Fatalf("CDN oversized err = %v, want ErrTooLarge", err)
+	}
+
+	// Second redirect from CDN is refused and leaks no URL or signature.
+	cdnMode.Store(1)
+	buf.Reset()
+	_, err = c.DownloadAttachment(ctx, att, 100, &buf)
+	if confluence.KindOf(err) != confluence.ErrRedirect || strings.Contains(err.Error(), "cdn") || strings.Contains(err.Error(), sig) || strings.Contains(err.Error(), "second-sig") {
+		t.Fatalf("second redirect err = %v", err)
+	}
+
+	// Transport error on CDN never leaks signed target URL.
+	cdnMode.Store(3)
+	buf.Reset()
+	_, err = c.DownloadAttachment(ctx, att, 100, &buf)
+	if confluence.KindOf(err) != confluence.ErrUnreachable || strings.Contains(err.Error(), "cdn") || strings.Contains(err.Error(), sig) {
+		t.Fatalf("CDN error leaked URL: %v", err)
+	}
+
+	// Plain http redirect target is refused before reaching RedirectHTTP.
+	before := cdnHits.Load()
+	fake.SetCloudRedirectTarget("http://cdn.example.net/blob?sig=" + sig)
+	_, err = c.DownloadAttachment(ctx, att, 100, &buf)
+	if confluence.KindOf(err) != confluence.ErrBlocked || strings.Contains(err.Error(), "cdn") || strings.Contains(err.Error(), sig) || cdnHits.Load() != before {
+		t.Fatalf("http redirect target: err=%v hits=%d", err, cdnHits.Load()-before)
+	}
+
+	// Private and metadata targets are refused even when listed in AllowedPrivateHosts (real strict dialer).
+	cStrict, err := fake.Client(func(o *confluence.Options) {
+		o.RedirectHTTP = nil
+		o.Policy = outbound.Policy{
+			AllowedPrivateHosts: []string{"10.0.4.7:443", "priv-cdn.internal:443", "meta-cdn.internal:443"},
+			Resolver: stubResolver{addrs: map[string][]netip.Addr{
+				"priv-cdn.internal": {netip.MustParseAddr("10.0.4.7")},
+				"meta-cdn.internal": {netip.MustParseAddr("169.254.169.254")},
+			}},
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		"https://10.0.4.7/blob?sig=" + sig,
+		"https://169.254.169.254/latest/meta-data?sig=" + sig,
+		"https://priv-cdn.internal/blob?sig=" + sig,
+		"https://meta-cdn.internal/blob?sig=" + sig,
+	} {
+		fake.SetCloudRedirectTarget(bad)
+		_, err := cStrict.DownloadAttachment(ctx, att, 100, &buf)
+		if confluence.KindOf(err) != confluence.ErrBlocked || strings.Contains(err.Error(), sig) || strings.Contains(err.Error(), "10.0.4.7") || strings.Contains(err.Error(), "169.254.169.254") {
+			t.Errorf("strict target %q: err = %v, want ErrBlocked without URL", bad, err)
+		}
+	}
+}
+
+func TestServerEmptyMiddlePageAndBrokenPaging(t *testing.T) {
+	ctx := context.Background()
+
+	// Empty page with a _links.next link in the middle for all five self-hosted list endpoints.
+	listCases := []struct {
+		name string
+		path string
+		run  func(c *confluence.Client) (int, error)
+	}{
+		{
+			name: "spaces",
+			path: "/rest/api/space",
+			run: func(c *confluence.Client) (int, error) {
+				var n int
+				var cur confluence.Cursor
+				for {
+					pg, err := c.ListSpacesPage(ctx, confluence.SpaceRequest{Cursor: cur})
+					if err != nil {
+						return n, err
+					}
+					n += len(pg.Spaces)
+					if pg.IsLast {
+						return n, nil
+					}
+					cur = pg.Next
+				}
+			},
+		},
+		{
+			name: "pages",
+			path: "/rest/api/content",
+			run: func(c *confluence.Client) (int, error) {
+				var n int
+				var cur confluence.Cursor
+				for {
+					pg, err := c.ListPagesPage(ctx, confluence.PageListRequest{SpaceKey: "ENG", Cursor: cur})
+					if err != nil {
+						return n, err
+					}
+					n += len(pg.Pages)
+					if pg.IsLast {
+						return n, nil
+					}
+					cur = pg.Next
+				}
+			},
+		},
+		{
+			name: "children",
+			path: "/rest/api/content/10/child/page",
+			run: func(c *confluence.Client) (int, error) {
+				var n int
+				var cur confluence.Cursor
+				for {
+					pg, err := c.ListChildPagesPage(ctx, "10", confluence.PageCursorRequest{Cursor: cur})
+					if err != nil {
+						return n, err
+					}
+					n += len(pg.Children)
+					if pg.IsLast {
+						return n, nil
+					}
+					cur = pg.Next
+				}
+			},
+		},
+		{
+			name: "labels",
+			path: "/rest/api/content/10/label",
+			run: func(c *confluence.Client) (int, error) {
+				lbs, err := c.AllPageLabels(ctx, "10")
+				return len(lbs), err
+			},
+		},
+		{
+			name: "attachments",
+			path: "/rest/api/content/10/child/attachment",
+			run: func(c *confluence.Client) (int, error) {
+				atts, err := c.AllPageAttachments(ctx, "10")
+				return len(atts), err
+			},
+		},
+	}
+
+	for _, tc := range listCases {
+		t.Run("empty_middle_"+tc.name, func(t *testing.T) {
+			hc := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Query().Get("start") {
+				case "0":
+					return jsonResp(r, http.StatusOK, `{"results":[{"id":"1","key":"K1","title":"One","name":"one"}],"_links":{"next":"`+tc.path+`?start=5"}}`), nil
+				case "5":
+					return jsonResp(r, http.StatusOK, `{"results":[],"_links":{"next":"`+tc.path+`?start=10"}}`), nil
+				case "10":
+					return jsonResp(r, http.StatusOK, `{"results":[{"id":"2","key":"K2","title":"Two","name":"two"}],"_links":{}}`), nil
+				default:
+					return jsonResp(r, http.StatusBadRequest, `{}`), nil
+				}
+			})}
+			c, err := confluence.New(confluence.Options{
+				Kind:    confluence.KindServer,
+				BaseURL: "https://confluence.example.internal",
+				Token:   testToken("srv"),
+				Policy:  outbound.Policy{AllowPrivate: true},
+				HTTP:    hc,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := tc.run(c)
+			if err != nil || got != 2 {
+				t.Fatalf("%s: got=%d err=%v, want 2 nil", tc.name, got, err)
+			}
+		})
+	}
+
+	// Broken server next links (no start, non-advancing start) return ErrBadResponse.
+	for _, next := range []string{"/rest/api/content?limit=2", "/rest/api/content?start=0", "/rest/api/content?start=5"} {
+		hc := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+			return jsonResp(r, http.StatusOK, `{"results":[{"id":"1","title":"One"}],"_links":{"next":"`+next+`"}}`), nil
+		})}
+		c, err := confluence.New(confluence.Options{
+			Kind:    confluence.KindServer,
+			BaseURL: "https://confluence.example.internal",
+			Token:   testToken("srv"),
+			Policy:  outbound.Policy{AllowPrivate: true},
+			HTTP:    hc,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.ListPagesPage(ctx, confluence.PageListRequest{SpaceKey: "ENG", Cursor: confluence.Cursor{Start: 5}}); confluence.KindOf(err) != confluence.ErrBadResponse {
+			t.Errorf("server next %q: err=%v, want ErrBadResponse", next, err)
+		}
+	}
+
+	// Cloud next link without cursor and repeated cursor on labels/attachments/users return ErrBadResponse.
+	fake := confluencetest.New(confluence.KindCloud)
+	fake.SetPageSize(1)
+	fake.SetUsersBulkPageSize(1)
+	fake.AddUser(confluence.User{AccountID: "u1", DisplayName: "U1"})
+	fake.AddUser(confluence.User{AccountID: "u2", DisplayName: "U2"})
+	fake.AddUser(confluence.User{AccountID: "u3", DisplayName: "U3"})
+	fake.AddSpace(&confluencetest.FakeSpace{ID: "1", Key: "DOCS", Name: "Docs"})
+	fake.AddPage(&confluencetest.FakePage{
+		ID: "10", SpaceID: "1", SpaceKey: "DOCS", Title: "P1",
+		Labels: []confluence.Label{{ID: "l1", Name: "a"}, {ID: "l2", Name: "b"}, {ID: "l3", Name: "c"}},
+		Attachments: []confluencetest.FakeAttachment{
+			{Meta: confluence.Attachment{ID: "a1", Title: "1.txt", Size: 1}, Data: []byte("1")},
+			{Meta: confluence.Attachment{ID: "a2", Title: "2.txt", Size: 1}, Data: []byte("2")},
+			{Meta: confluence.Attachment{ID: "a3", Title: "3.txt", Size: 1}, Data: []byte("3")},
+		},
+	})
+	fake.AddPage(&confluencetest.FakePage{ID: "11", SpaceID: "1", SpaceKey: "DOCS", Title: "P2"})
+	c, err := fake.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.SetNextLinkMode("no_cursor")
+	if _, err := c.ListPagesPage(ctx, confluence.PageListRequest{SpaceID: "1", PageSize: 1}); confluence.KindOf(err) != confluence.ErrBadResponse {
+		t.Fatalf("missing cursor err = %v, want ErrBadResponse", err)
+	}
+	fake.SetNextLinkMode("")
+	fake.SetRepeatCursor(true)
+	if _, err := c.AllPageLabels(ctx, "10"); confluence.KindOf(err) != confluence.ErrBadResponse {
+		t.Fatalf("repeated label cursor err = %v, want ErrBadResponse", err)
+	}
+	if _, err := c.AllPageAttachments(ctx, "10"); confluence.KindOf(err) != confluence.ErrBadResponse {
+		t.Fatalf("repeated attachment cursor err = %v, want ErrBadResponse", err)
+	}
+	if _, err := c.UsersBulk(ctx, []string{"u1", "u2", "u3"}); confluence.KindOf(err) != confluence.ErrBadResponse {
+		t.Fatalf("repeated users-bulk cursor err = %v, want ErrBadResponse", err)
+	}
+}
+
+func TestListPagesHalvingAndOversizedPage(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []confluence.Kind{confluence.KindCloud, confluence.KindServer} {
+		t.Run(string(kind), func(t *testing.T) {
+			fake := confluencetest.New(kind)
+			fake.SetPageSize(4)
+			fake.AddSpace(&confluencetest.FakeSpace{ID: "1", Key: "DOCS", Name: "Docs"})
+			fake.AddPage(&confluencetest.FakePage{ID: "1", SpaceID: "1", SpaceKey: "DOCS", Title: "Normal1", BodyStorage: strings.Repeat("a", 80)})
+			fake.AddPage(&confluencetest.FakePage{ID: "2", SpaceID: "1", SpaceKey: "DOCS", Title: "Normal2", BodyStorage: strings.Repeat("b", 80)})
+			fake.AddPage(&confluencetest.FakePage{ID: "3", SpaceID: "1", SpaceKey: "DOCS", Title: "TooBig", BodyStorage: strings.Repeat("X", 2000)})
+			fake.AddPage(&confluencetest.FakePage{ID: "4", SpaceID: "1", SpaceKey: "DOCS", Title: "Normal4", BodyStorage: strings.Repeat("d", 80)})
+
+			c, err := fake.Client(func(o *confluence.Options) {
+				o.MaxAnswerBytes = 900
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// First call with PageSize=4 halves down until pages fit.
+			var seen []string
+			var skippedID string
+			var sawHalved bool
+			var cur confluence.Cursor
+			for {
+				pg, err := c.ListPagesPage(ctx, confluence.PageListRequest{
+					SpaceID:     "1",
+					SpaceKey:    "DOCS",
+					IncludeBody: true,
+					PageSize:    4,
+					Cursor:      cur,
+				})
+				if pg.HalvedTo > 0 {
+					sawHalved = true
+				}
+				if err != nil {
+					if confluence.KindOf(err) != confluence.ErrTooLarge || len(pg.Pages) != 1 || pg.HalvedTo != 1 {
+						t.Fatalf("unexpected error: pg=%+v err=%v", pg, err)
+					}
+					skippedID = string(pg.Pages[0].ID)
+					if pg.IsLast {
+						break
+					}
+					cur = pg.Next
+					continue
+				}
+				for _, p := range pg.Pages {
+					seen = append(seen, string(p.ID))
+				}
+				if pg.IsLast {
+					break
+				}
+				cur = pg.Next
+			}
+			if !sawHalved || skippedID != "3" || !slices.Equal(seen, []string{"1", "2", "4"}) {
+				t.Fatalf("halved=%v skipped=%q seen=%v", sawHalved, skippedID, seen)
+			}
+		})
+	}
+}
+
+func TestSpaceKeyLookupAndMissingCountTotal(t *testing.T) {
+	ctx := context.Background()
+	fake := confluencetest.New(confluence.KindCloud)
+	fake.AddSpace(&confluencetest.FakeSpace{ID: "2024", Key: "OTHER", Name: "Other"})
+	fake.AddSpace(&confluencetest.FakeSpace{ID: "9999", Key: "2024", Name: "Year 2024"})
+	fake.AddPage(&confluencetest.FakePage{ID: "1", SpaceID: "9999", SpaceKey: "2024", Title: "Home"})
+
+	c, err := fake.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Digit-only key resolves to the space with that key, not the space with that numeric ID.
+	spKey, err := c.Space(ctx, "2024")
+	if err != nil || spKey.ID != "9999" || spKey.Key != "2024" {
+		t.Fatalf("Space(2024) = %+v, %v", spKey, err)
+	}
+	spID, err := c.SpaceByID(ctx, "2024")
+	if err != nil || spID.ID != "2024" || spID.Key != "OTHER" {
+		t.Fatalf("SpaceByID(2024) = %+v, %v", spID, err)
+	}
+	_, skip, err := c.CheckSpaceAccess(ctx, "2025")
+	if err != nil || skip == nil || skip.Key != "2025" || skip.ID != "" {
+		t.Fatalf("CheckSpaceAccess(2025) = %+v, %v", skip, err)
+	}
+
+	// Mismatched key returned in results yields ErrNotFound instead of Results[0].
+	hc := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+		return jsonResp(r, http.StatusOK, `{"results":[{"id":"1","key":"WRONG","name":"Wrong"}]}`), nil
+	})}
+	cBad, err := confluence.New(confluence.Options{
+		Kind:    confluence.KindCloud,
+		BaseURL: "https://team.example.atlassian.net",
+		Email:   "importer@example.com",
+		Token:   testToken("cloud"),
+		Policy:  outbound.Policy{AllowPrivate: true},
+		HTTP:    hc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cBad.Space(ctx, "RIGHT"); confluence.KindOf(err) != confluence.ErrNotFound {
+		t.Fatalf("mismatched Space(RIGHT) err = %v, want ErrNotFound", err)
+	}
+
+	// Missing total field in search response returns HasTotal=false (not 0) on both Cloud and Server.
+	fake.SetOmitSearchTotal(true)
+	cnt, err := c.CountPages(ctx, "2024")
+	if err != nil || cnt.HasTotal {
+		t.Fatalf("Cloud omitted total CountPages = %+v, %v", cnt, err)
+	}
+	srvFake := confluencetest.New(confluence.KindServer)
+	srvFake.SetOmitSearchTotal(true)
+	srvFake.AddSpace(&confluencetest.FakeSpace{ID: "1", Key: "ENG", Name: "Eng"})
+	srvFake.AddPage(&confluencetest.FakePage{ID: "1", SpaceID: "1", SpaceKey: "ENG", Title: "Home"})
+	sc, err := srvFake.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cnt, err = sc.CountPages(ctx, "ENG")
+	if err != nil || cnt.HasTotal {
+		t.Fatalf("Server omitted total CountPages = %+v, %v", cnt, err)
 	}
 }

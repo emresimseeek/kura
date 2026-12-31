@@ -27,6 +27,10 @@ type Options struct {
 	// HTTP overrides the transport client in tests.
 	// Redirects, cookies, and client-level timeouts are always disabled.
 	HTTP *http.Client
+	// RedirectHTTP overrides the transport client used when following a single
+	// Cloud attachment download redirect (tests only). The strict public-only
+	// HTTPS check still runs, and redirects, cookies, and timeouts are disabled.
+	RedirectHTTP *http.Client
 	// Now, Sleep, and Jitter replace clock, backoff sleep, and 0.7..1.3 jitter in tests.
 	Now    func() time.Time
 	Sleep  func(ctx context.Context, d time.Duration) error
@@ -105,6 +109,7 @@ func New(opts Options) (*Client, error) {
 		AllowedPostPaths: allowedPost,
 		Policy:           opts.Policy,
 		HTTP:             opts.HTTP,
+		RedirectHTTP:     opts.RedirectHTTP,
 		Now:              opts.Now,
 		Sleep:            opts.Sleep,
 		Jitter:           opts.Jitter,
@@ -236,55 +241,98 @@ func (c *Client) extractCursor(header http.Header, bodyNext string) (string, err
 	if outbound.HasControl(rawNext) {
 		return "", &Error{Kind: ErrBadResponse, Message: "invalid pagination link"}
 	}
+	var u *url.URL
 	if strings.HasPrefix(rawNext, "//") || strings.Contains(rawNext, "://") {
-		u, ok := c.reader.SameOriginAndPrefix(rawNext)
+		var ok bool
+		u, ok = c.reader.SameOriginAndPrefix(rawNext)
 		if !ok {
 			return "", blockedErr()
 		}
-		return u.Query().Get("cursor"), nil
-	}
-	u, err := url.Parse(rawNext)
-	if err != nil || u.User != nil || u.Fragment != "" || strings.ContainsRune(rawNext, '#') {
-		return "", blockedErr()
-	}
-	if outbound.HasDotSegment(u.Path) || outbound.HasDotSegment(u.EscapedPath()) {
-		return "", blockedErr()
-	}
-	if u.Path != "" && strings.HasPrefix(u.Path, "/") && c.reader.BasePath() != "" {
-		if !strings.HasPrefix(u.Path, c.reader.BasePath()+"/") && !strings.HasPrefix(u.Path, "/api/v2/") && !strings.HasPrefix(u.Path, "/rest/api/") {
+	} else {
+		var err error
+		u, err = url.Parse(rawNext)
+		if err != nil || u.User != nil || u.Fragment != "" || strings.ContainsRune(rawNext, '#') {
 			return "", blockedErr()
 		}
+		if outbound.HasDotSegment(u.Path) || outbound.HasDotSegment(u.EscapedPath()) {
+			return "", blockedErr()
+		}
+		if u.Path != "" && strings.HasPrefix(u.Path, "/") && c.reader.BasePath() != "" {
+			allowed := strings.HasPrefix(u.Path, c.reader.BasePath()+"/") ||
+				strings.HasPrefix(u.Path, "/api/v2/") ||
+				strings.HasPrefix(u.Path, "/rest/api/") ||
+				(c.kind == KindCloud && (strings.HasPrefix(u.Path, "/wiki/api/v2/") || strings.HasPrefix(u.Path, "/wiki/rest/api/")))
+			if !allowed {
+				return "", blockedErr()
+			}
+		}
 	}
-	return u.Query().Get("cursor"), nil
+	tok := u.Query().Get("cursor")
+	if tok == "" {
+		return "", &Error{Kind: ErrBadResponse, Message: "pagination link has no cursor"}
+	}
+	return tok, nil
 }
 
-func (c *Client) validateNextOffsetLink(bodyNext string) error {
+func (c *Client) parseNextOffsetLink(bodyNext string) (nextStart int, hasStart, hasLink bool, err error) {
 	rawNext := strings.TrimSpace(bodyNext)
 	if rawNext == "" {
-		return nil
+		return 0, false, false, nil
 	}
 	if outbound.HasControl(rawNext) {
-		return &Error{Kind: ErrBadResponse, Message: "invalid pagination link"}
+		return 0, false, false, &Error{Kind: ErrBadResponse, Message: "invalid pagination link"}
 	}
+	var u *url.URL
 	if strings.HasPrefix(rawNext, "//") || strings.Contains(rawNext, "://") {
-		if _, ok := c.reader.SameOriginAndPrefix(rawNext); !ok {
-			return blockedErr()
+		var ok bool
+		u, ok = c.reader.SameOriginAndPrefix(rawNext)
+		if !ok {
+			return 0, false, false, blockedErr()
 		}
-		return nil
-	}
-	u, err := url.Parse(rawNext)
-	if err != nil || u.User != nil || u.Fragment != "" || strings.ContainsRune(rawNext, '#') {
-		return blockedErr()
-	}
-	if outbound.HasDotSegment(u.Path) || outbound.HasDotSegment(u.EscapedPath()) {
-		return blockedErr()
-	}
-	if u.Path != "" && strings.HasPrefix(u.Path, "/") && c.reader.BasePath() != "" {
-		if !strings.HasPrefix(u.Path, c.reader.BasePath()+"/") && !strings.HasPrefix(u.Path, "/rest/api/") {
-			return blockedErr()
+	} else {
+		var parseErr error
+		u, parseErr = url.Parse(rawNext)
+		if parseErr != nil || u.User != nil || u.Fragment != "" || strings.ContainsRune(rawNext, '#') {
+			return 0, false, false, blockedErr()
+		}
+		if outbound.HasDotSegment(u.Path) || outbound.HasDotSegment(u.EscapedPath()) {
+			return 0, false, false, blockedErr()
+		}
+		if u.Path != "" && strings.HasPrefix(u.Path, "/") && c.reader.BasePath() != "" {
+			if !strings.HasPrefix(u.Path, c.reader.BasePath()+"/") && !strings.HasPrefix(u.Path, "/rest/api/") {
+				return 0, false, false, blockedErr()
+			}
 		}
 	}
-	return nil
+	rawStart := strings.TrimSpace(u.Query().Get("start"))
+	if rawStart == "" {
+		return 0, false, true, nil
+	}
+	n, convErr := strconv.Atoi(rawStart)
+	if convErr != nil || n < 0 {
+		return 0, false, true, &Error{Kind: ErrBadResponse, Message: "invalid pagination offset"}
+	}
+	return n, true, true, nil
+}
+
+func (c *Client) serverNextOffset(bodyNext string, start, rawCount, totalCount int) (int, bool, error) {
+	linkStart, hasStart, hasLink, err := c.parseNextOffsetLink(bodyNext)
+	if err != nil {
+		return 0, false, err
+	}
+	if hasLink {
+		if !hasStart {
+			return 0, false, &Error{Kind: ErrBadResponse, Message: "pagination link has no start offset"}
+		}
+		if linkStart <= start {
+			return 0, false, &Error{Kind: ErrBadResponse, Message: "pagination offset did not advance"}
+		}
+		return linkStart, true, nil
+	}
+	if rawCount > 0 && totalCount > 0 && start+rawCount < totalCount {
+		return start + rawCount, true, nil
+	}
+	return 0, false, nil
 }
 
 // Myself verifies credentials via GET /rest/api/user/current (prefixed with /wiki on Cloud).
@@ -471,7 +519,8 @@ func (c *Client) ListSpacesPage(ctx context.Context, req SpaceRequest) (SpacesPa
 	if _, err := c.doJSON(ctx, http.MethodGet, "/rest/api/space?"+q.Encode(), nil, &raw); err != nil {
 		return SpacesPage{}, err
 	}
-	if err := c.validateNextOffsetLink(raw.Links.Next); err != nil {
+	nextStart, hasMore, err := c.serverNextOffset(raw.Links.Next, start, len(raw.Results), raw.TotalCount)
+	if err != nil {
 		return SpacesPage{}, err
 	}
 	spaces := make([]Space, 0, len(raw.Results))
@@ -482,11 +531,9 @@ func (c *Client) ListSpacesPage(ctx context.Context, req SpaceRequest) (SpacesPa
 		}
 		spaces = append(spaces, sp)
 	}
-	rawCount := len(raw.Results)
-	hasMore := rawCount > 0 && (raw.Links.Next != "" || (raw.TotalCount > 0 && start+rawCount < raw.TotalCount))
 	var next Cursor
 	if hasMore {
-		next.Start = start + rawCount
+		next.Start = nextStart
 	}
 	return SpacesPage{
 		Spaces: spaces,
@@ -495,47 +542,64 @@ func (c *Client) ListSpacesPage(ctx context.Context, req SpaceRequest) (SpacesPa
 	}, nil
 }
 
-// Space reads one space by numeric ID (Cloud) or key (Cloud and Server).
+// Space reads one space by its key (never treating a digit-only key as an ID).
 // ErrNotFound means the space does not exist or the token cannot read it.
-func (c *Client) Space(ctx context.Context, idOrKey string) (Space, error) {
-	idOrKey = strings.TrimSpace(idOrKey)
-	if idOrKey == "" {
-		return Space{}, &Error{Kind: ErrBadResponse, Message: "invalid Confluence space identifier"}
+func (c *Client) Space(ctx context.Context, key string) (Space, error) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return Space{}, &Error{Kind: ErrBadResponse, Message: "invalid Confluence space key"}
 	}
 	if c.kind == KindCloud {
-		if isDigits(idOrKey) {
-			seg, err := pathSegment(idOrKey)
+		var cursor string
+		seenCursors := map[string]bool{}
+		var foldMatch *Space
+		for {
+			q := url.Values{
+				"keys":               {key},
+				"description-format": {"plain"},
+				"limit":              {"25"},
+			}
+			if cursor != "" {
+				q.Set("cursor", cursor)
+			}
+			var raw struct {
+				Results []rawCloudSpace `json:"results"`
+				Links   struct {
+					Next string `json:"next"`
+				} `json:"_links"`
+			}
+			meta, err := c.doJSON(ctx, http.MethodGet, "/api/v2/spaces?"+q.Encode(), nil, &raw)
 			if err != nil {
 				return Space{}, err
 			}
-			var raw rawCloudSpace
-			if _, err := c.doJSON(ctx, http.MethodGet, "/api/v2/spaces/"+seg+"?description-format=plain", nil, &raw); err != nil {
+			for _, it := range raw.Results {
+				if it.Key == key {
+					return it.toSpace(), nil
+				}
+				if foldMatch == nil && strings.EqualFold(it.Key, key) {
+					sp := it.toSpace()
+					foldMatch = &sp
+				}
+			}
+			nextTok, err := c.extractCursor(meta.Header, raw.Links.Next)
+			if err != nil {
 				return Space{}, err
 			}
-			return raw.toSpace(), nil
-		}
-		q := url.Values{
-			"keys":               {idOrKey},
-			"description-format": {"plain"},
-			"limit":              {"2"},
-		}
-		var raw struct {
-			Results []rawCloudSpace `json:"results"`
-		}
-		if _, err := c.doJSON(ctx, http.MethodGet, "/api/v2/spaces?"+q.Encode(), nil, &raw); err != nil {
-			return Space{}, err
-		}
-		for _, it := range raw.Results {
-			if strings.EqualFold(it.Key, idOrKey) {
-				return it.toSpace(), nil
+			if nextTok == "" {
+				break
 			}
+			if seenCursors[nextTok] {
+				return Space{}, &Error{Kind: ErrBadResponse, Message: "pagination cursor did not advance"}
+			}
+			seenCursors[nextTok] = true
+			cursor = nextTok
 		}
-		if len(raw.Results) > 0 {
-			return raw.Results[0].toSpace(), nil
+		if foldMatch != nil {
+			return *foldMatch, nil
 		}
 		return Space{}, &Error{Kind: ErrNotFound, Status: http.StatusNotFound, Message: "space not found or unreadable"}
 	}
-	seg, err := pathSegment(idOrKey)
+	seg, err := pathSegment(key)
 	if err != nil {
 		return Space{}, err
 	}
@@ -543,26 +607,59 @@ func (c *Client) Space(ctx context.Context, idOrKey string) (Space, error) {
 	if _, err := c.doJSON(ctx, http.MethodGet, "/rest/api/space/"+seg+"?expand=description.plain,homepage", nil, &raw); err != nil {
 		return Space{}, err
 	}
+	if raw.Key != "" && !strings.EqualFold(raw.Key, key) {
+		return Space{}, &Error{Kind: ErrNotFound, Status: http.StatusNotFound, Message: "space not found or unreadable"}
+	}
 	return raw.toSpace(), nil
 }
 
-// CheckSpaceAccess verifies that the token can read the given space.
+// SpaceByID reads one Confluence Cloud space by its numeric ID.
+// ErrNotFound means the space does not exist or the token cannot read it.
+func (c *Client) SpaceByID(ctx context.Context, id string) (Space, error) {
+	if c.kind != KindCloud {
+		return Space{}, &Error{Kind: ErrBadResponse, Message: "space lookup by ID is only available on Confluence Cloud"}
+	}
+	id = strings.TrimSpace(id)
+	if !isDigits(id) {
+		return Space{}, &Error{Kind: ErrBadResponse, Message: "invalid Confluence space ID"}
+	}
+	seg, err := pathSegment(id)
+	if err != nil {
+		return Space{}, err
+	}
+	var raw rawCloudSpace
+	if _, err := c.doJSON(ctx, http.MethodGet, "/api/v2/spaces/"+seg+"?description-format=plain", nil, &raw); err != nil {
+		return Space{}, err
+	}
+	return raw.toSpace(), nil
+}
+
+// CheckSpaceAccess verifies that the token can read the space identified by key.
 // Missing or unreadable spaces return a SkippedItem with Reason SkipUnreadable
 // instead of an error; authentication, rate-limit, redirect, and address errors
 // are returned directly.
-func (c *Client) CheckSpaceAccess(ctx context.Context, idOrKey string) (Space, *SkippedItem, error) {
-	sp, err := c.Space(ctx, idOrKey)
+func (c *Client) CheckSpaceAccess(ctx context.Context, key string) (Space, *SkippedItem, error) {
+	sp, err := c.Space(ctx, key)
+	return c.finishSpaceAccess(ctx, sp, err, "", key)
+}
+
+// CheckSpaceAccessByID verifies that the token can read the Cloud space identified
+// by numeric ID. Missing or unreadable spaces return a SkippedItem with Reason
+// SkipUnreadable instead of an error.
+func (c *Client) CheckSpaceAccessByID(ctx context.Context, id string) (Space, *SkippedItem, error) {
+	sp, err := c.SpaceByID(ctx, id)
+	return c.finishSpaceAccess(ctx, sp, err, id, "")
+}
+
+func (c *Client) finishSpaceAccess(ctx context.Context, sp Space, err error, fallbackID, fallbackKey string) (Space, *SkippedItem, error) {
 	if err != nil {
 		if KindOf(err) == ErrNotFound {
 			item := &SkippedItem{
 				Kind:   "space",
+				ID:     FlexID(strings.TrimSpace(fallbackID)),
+				Key:    strings.TrimSpace(fallbackKey),
 				Reason: SkipUnreadable,
 				Detail: "space not found or token cannot read it",
-			}
-			if isDigits(idOrKey) {
-				item.ID = FlexID(idOrKey)
-			} else {
-				item.Key = idOrKey
 			}
 			return Space{}, item, nil
 		}
@@ -616,8 +713,9 @@ func (c *Client) CheckSpaceAccess(ctx context.Context, idOrKey string) (Space, *
 }
 
 // CountPages returns a dry-run page count using CQL search with limit=0 so no
-// page bodies are fetched. If the endpoint does not expose a total or returns
-// 404/410 on Cloud, HasTotal is false and err is nil.
+// page bodies are fetched. Cloud uses /rest/api/search (which documents totalSize);
+// self-hosted uses /rest/api/content/search. If the endpoint does not expose a
+// total or returns 404/410, HasTotal is false and err is nil.
 func (c *Client) CountPages(ctx context.Context, spaceKey string) (PageCount, error) {
 	spaceKey = strings.TrimSpace(spaceKey)
 	if spaceKey == "" || outbound.HasControl(spaceKey) {
@@ -628,11 +726,15 @@ func (c *Client) CountPages(ctx context.Context, spaceKey string) (PageCount, er
 		"cql":   {cql},
 		"limit": {"0"},
 	}
+	searchPath := "/rest/api/content/search?"
+	if c.kind == KindCloud {
+		searchPath = "/rest/api/search?"
+	}
 	var raw struct {
 		TotalSize  *int64 `json:"totalSize"`
 		TotalCount *int64 `json:"totalCount"`
 	}
-	if _, err := c.doJSON(ctx, http.MethodGet, "/rest/api/content/search?"+q.Encode(), nil, &raw); err != nil {
+	if _, err := c.doJSON(ctx, http.MethodGet, searchPath+q.Encode(), nil, &raw); err != nil {
 		if KindOf(err) == ErrNotFound {
 			return PageCount{HasTotal: false}, nil
 		}
@@ -831,13 +933,50 @@ func (r rawServerPage) toPage() Page {
 	return p
 }
 
-// ListPagesPage reads one page of pages in a space.
+// ListPagesPage reads one page of pages in a space. If the JSON answer exceeds
+// MaxAnswerBytes, it halves the page size down to 1. If a single page with
+// IncludeBody still exceeds the limit, it re-reads that position without the
+// body and returns the single page metadata stub and next cursor alongside
+// ErrTooLarge so the caller can report it and continue.
 func (c *Client) ListPagesPage(ctx context.Context, req PageListRequest) (PagesPage, error) {
+	limit := c.pageSize(req.PageSize)
+	halved := 0
+	for {
+		page, err := c.listPagesOnce(ctx, req, limit)
+		if err != nil && KindOf(err) == ErrTooLarge {
+			if limit > 1 {
+				limit = max(limit/2, 1)
+				halved = limit
+				continue
+			}
+			if req.IncludeBody {
+				stubReq := req
+				stubReq.IncludeBody = false
+				stubPage, stubErr := c.listPagesOnce(ctx, stubReq, 1)
+				if stubErr == nil {
+					stubPage.HalvedTo = 1
+					if len(stubPage.Pages) > 0 {
+						return stubPage, &Error{Kind: ErrTooLarge, Status: http.StatusOK, Message: "page exceeded size limit"}
+					}
+					return stubPage, err
+				}
+				return PagesPage{}, stubErr
+			}
+			return PagesPage{}, err
+		}
+		if err != nil {
+			return PagesPage{}, err
+		}
+		page.HalvedTo = halved
+		return page, nil
+	}
+}
+
+func (c *Client) listPagesOnce(ctx context.Context, req PageListRequest, limit int) (PagesPage, error) {
 	status := strings.TrimSpace(req.Status)
 	if status == "" {
 		status = "current"
 	}
-	limit := c.pageSize(req.PageSize)
 	if c.kind == KindCloud {
 		if req.SpaceID == "" {
 			return PagesPage{}, &Error{Kind: ErrBadResponse, Message: "Confluence Cloud requires a space ID"}
@@ -925,7 +1064,8 @@ func (c *Client) ListPagesPage(ctx context.Context, req PageListRequest) (PagesP
 	if _, err := c.doJSON(ctx, http.MethodGet, "/rest/api/content?"+q.Encode(), nil, &raw); err != nil {
 		return PagesPage{}, err
 	}
-	if err := c.validateNextOffsetLink(raw.Links.Next); err != nil {
+	nextStart, hasMore, err := c.serverNextOffset(raw.Links.Next, start, len(raw.Results), raw.TotalCount)
+	if err != nil {
 		return PagesPage{}, err
 	}
 	pages := make([]Page, 0, len(raw.Results))
@@ -939,11 +1079,9 @@ func (c *Client) ListPagesPage(ctx context.Context, req PageListRequest) (PagesP
 		}
 		pages = append(pages, p)
 	}
-	rawCount := len(raw.Results)
-	hasMore := rawCount > 0 && (raw.Links.Next != "" || (raw.TotalCount > 0 && start+rawCount < raw.TotalCount))
 	var next Cursor
 	if hasMore {
-		next.Start = start + rawCount
+		next.Start = nextStart
 	}
 	return PagesPage{
 		Pages:  pages,
@@ -1024,7 +1162,8 @@ func (c *Client) ListChildPagesPage(ctx context.Context, pageID string, req Page
 	if _, err := c.doJSON(ctx, http.MethodGet, "/rest/api/content/"+seg+"/child/page?"+q.Encode(), nil, &raw); err != nil {
 		return ChildPagesPage{}, err
 	}
-	if err := c.validateNextOffsetLink(raw.Links.Next); err != nil {
+	nextStart, hasMore, err := c.serverNextOffset(raw.Links.Next, start, len(raw.Results), raw.TotalCount)
+	if err != nil {
 		return ChildPagesPage{}, err
 	}
 	children := make([]ChildPage, 0, len(raw.Results))
@@ -1043,11 +1182,9 @@ func (c *Client) ListChildPagesPage(ctx context.Context, pageID string, req Page
 			Position: p.Position,
 		})
 	}
-	rawCount := len(raw.Results)
-	hasMore := rawCount > 0 && (raw.Links.Next != "" || (raw.TotalCount > 0 && start+rawCount < raw.TotalCount))
 	var next Cursor
 	if hasMore {
-		next.Start = start + rawCount
+		next.Start = nextStart
 	}
 	return ChildPagesPage{
 		Children: children,
@@ -1145,14 +1282,13 @@ func (c *Client) pageLabelsPageSized(ctx context.Context, pageID string, req Pag
 	if err != nil {
 		return LabelsPage{}, meta.Bytes, err
 	}
-	if err := c.validateNextOffsetLink(raw.Links.Next); err != nil {
+	nextStart, hasMore, err := c.serverNextOffset(raw.Links.Next, start, len(raw.Results), raw.TotalCount)
+	if err != nil {
 		return LabelsPage{}, meta.Bytes, err
 	}
-	rawCount := len(raw.Results)
-	hasMore := rawCount > 0 && (raw.Links.Next != "" || (raw.TotalCount > 0 && start+rawCount < raw.TotalCount))
 	var next Cursor
 	if hasMore {
-		next.Start = start + rawCount
+		next.Start = nextStart
 	}
 	return LabelsPage{
 		Labels: raw.Results,
@@ -1197,11 +1333,11 @@ func (c *Client) AllPageLabels(ctx context.Context, pageID string) ([]Label, err
 		}
 		if c.kind == KindCloud {
 			if page.Next.Token == "" || seenCursors[page.Next.Token] {
-				return out, nil
+				return nil, &Error{Kind: ErrBadResponse, Message: "pagination cursor did not advance"}
 			}
 			seenCursors[page.Next.Token] = true
 		} else if page.Next.Start <= cursor.Start {
-			return out, nil
+			return nil, &Error{Kind: ErrBadResponse, Message: "pagination offset did not advance"}
 		}
 		cursor = page.Next
 	}
@@ -1405,18 +1541,17 @@ func (c *Client) pageAttachmentsPageSized(ctx context.Context, pageID string, re
 	if err != nil {
 		return AttachmentsPage{}, meta.Bytes, err
 	}
-	if err := c.validateNextOffsetLink(raw.Links.Next); err != nil {
+	nextStart, hasMore, err := c.serverNextOffset(raw.Links.Next, start, len(raw.Results), raw.TotalCount)
+	if err != nil {
 		return AttachmentsPage{}, meta.Bytes, err
 	}
 	atts := make([]Attachment, 0, len(raw.Results))
 	for _, it := range raw.Results {
 		atts = append(atts, it.toAttachment(FlexID(pageID)))
 	}
-	rawCount := len(raw.Results)
-	hasMore := rawCount > 0 && (raw.Links.Next != "" || (raw.TotalCount > 0 && start+rawCount < raw.TotalCount))
 	var next Cursor
 	if hasMore {
-		next.Start = start + rawCount
+		next.Start = nextStart
 	}
 	return AttachmentsPage{
 		Attachments: atts,
@@ -1461,11 +1596,11 @@ func (c *Client) AllPageAttachments(ctx context.Context, pageID string) ([]Attac
 		}
 		if c.kind == KindCloud {
 			if page.Next.Token == "" || seenCursors[page.Next.Token] {
-				return out, nil
+				return nil, &Error{Kind: ErrBadResponse, Message: "pagination cursor did not advance"}
 			}
 			seenCursors[page.Next.Token] = true
 		} else if page.Next.Start <= cursor.Start {
-			return out, nil
+			return nil, &Error{Kind: ErrBadResponse, Message: "pagination offset did not advance"}
 		}
 		cursor = page.Next
 	}
@@ -1519,7 +1654,9 @@ func (c *Client) resolveDownloadURL(att Attachment) (string, error) {
 // DownloadAttachment streams att into dst up to maxBytes (no limit if maxBytes <= 0).
 // Oversized attachments are rejected upfront when att.Size > maxBytes and while
 // streaming if the server sends more bytes. Download URLs must stay on the
-// configured origin and base path prefix, and redirects are never followed.
+// configured origin and base path prefix. On Confluence Cloud only, one https
+// redirect to a public non-metadata address is followed without credentials,
+// cookies, or Referer; self-hosted Confluence refuses every redirect.
 func (c *Client) DownloadAttachment(ctx context.Context, att Attachment, maxBytes int64, dst io.Writer) (int64, error) {
 	if maxBytes > 0 && att.Size > maxBytes {
 		return 0, &Error{Kind: ErrTooLarge, Message: "attachment exceeded size limit"}
@@ -1528,7 +1665,12 @@ func (c *Client) DownloadAttachment(ctx context.Context, att Attachment, maxByte
 	if err != nil {
 		return 0, err
 	}
-	n, err := c.reader.Download(ctx, target, maxBytes, dst)
+	var n int64
+	if c.kind == KindCloud {
+		n, err = c.reader.DownloadWithOneRedirect(ctx, target, maxBytes, dst)
+	} else {
+		n, err = c.reader.Download(ctx, target, maxBytes, dst)
+	}
 	return n, mapErr(err)
 }
 
@@ -1556,82 +1698,124 @@ func (c *Client) cloudRestrictionState(ctx context.Context, pluralType, id strin
 }
 
 type rawServerRestrictionPrincipalSet struct {
-	Size      int               `json:"size"`
-	TotalSize int               `json:"totalSize"`
+	Size      *int              `json:"size"`
+	TotalSize *int              `json:"totalSize"`
 	Results   []json.RawMessage `json:"results"`
 }
 
-func (s rawServerRestrictionPrincipalSet) nonEmpty() bool {
-	return s.Size > 0 || s.TotalSize > 0 || len(s.Results) > 0
+func (s *rawServerRestrictionPrincipalSet) nonEmpty() bool {
+	if s == nil {
+		return false
+	}
+	return (s.Size != nil && *s.Size > 0) || (s.TotalSize != nil && *s.TotalSize > 0) || len(s.Results) > 0
+}
+
+func (s *rawServerRestrictionPrincipalSet) validEmpty() bool {
+	if s == nil || s.Results == nil || len(s.Results) != 0 {
+		return false
+	}
+	if s.Size != nil && *s.Size != 0 {
+		return false
+	}
+	if s.TotalSize != nil && *s.TotalSize != 0 {
+		return false
+	}
+	return true
+}
+
+type rawServerRestrictionSet struct {
+	User  *rawServerRestrictionPrincipalSet `json:"user"`
+	Group *rawServerRestrictionPrincipalSet `json:"group"`
+	Read  *rawServerOperationRestriction    `json:"read"`
 }
 
 type rawServerOperationRestriction struct {
-	Operation    string `json:"operation"`
-	Restrictions struct {
-		User  rawServerRestrictionPrincipalSet `json:"user"`
-		Group rawServerRestrictionPrincipalSet `json:"group"`
-	} `json:"restrictions"`
-	Content *struct {
+	Operation    string                   `json:"operation"`
+	Restrictions *rawServerRestrictionSet `json:"restrictions"`
+	Content      *struct {
 		ID FlexID `json:"id"`
 	} `json:"content"`
 }
 
+func checkServerReadEntry(pageID string, entry rawServerOperationRestriction) (RestrictionInfo, bool, error) {
+	if entry.Restrictions == nil {
+		return RestrictionInfo{}, false, &Error{Kind: ErrBadResponse, Message: "restriction response is missing user and group sets"}
+	}
+	if entry.Restrictions.User.nonEmpty() || entry.Restrictions.Group.nonEmpty() {
+		info := RestrictionInfo{State: RestrictionView, SourceID: FlexID(pageID), Known: true}
+		if entry.Content != nil && entry.Content.ID != "" {
+			info.SourceID = entry.Content.ID
+			if string(entry.Content.ID) != pageID {
+				info.Inherited = true
+			}
+		}
+		return info, true, nil
+	}
+	if entry.Restrictions.User.validEmpty() && entry.Restrictions.Group.validEmpty() {
+		return RestrictionInfo{State: RestrictionOpen, Known: true}, false, nil
+	}
+	return RestrictionInfo{}, false, &Error{Kind: ErrBadResponse, Message: "restriction response is missing expanded user or group sets"}
+}
+
 func parseServerReadRestriction(pageID string, data json.RawMessage) (RestrictionInfo, error) {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" || trimmed[0] != '{' {
+		return RestrictionInfo{}, &Error{Kind: ErrBadResponse, Message: "restriction response could not be read"}
+	}
 	var raw struct {
-		Operation    string `json:"operation"`
-		Restrictions struct {
-			User  rawServerRestrictionPrincipalSet `json:"user"`
-			Group rawServerRestrictionPrincipalSet `json:"group"`
-			Read  *rawServerOperationRestriction   `json:"read"`
-		} `json:"restrictions"`
-		Results []rawServerOperationRestriction `json:"results"`
+		Operation    string                          `json:"operation"`
+		Restrictions *rawServerRestrictionSet        `json:"restrictions"`
+		Results      []rawServerOperationRestriction `json:"results"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return RestrictionInfo{}, &Error{Kind: ErrBadResponse, Message: "restriction response could not be read"}
 	}
-	// Shape 1: results array (relevantViewRestrictions with source content ID).
-	if len(raw.Results) > 0 {
+	// Shape 1: results array (documented empty list or explicit read entries).
+	if raw.Results != nil {
+		if len(raw.Results) == 0 {
+			return RestrictionInfo{State: RestrictionOpen, Known: true}, nil
+		}
+		sawValidEmptyRead := false
 		for _, r := range raw.Results {
-			if !strings.EqualFold(r.Operation, "read") {
-				continue
-			}
-			if r.Restrictions.User.nonEmpty() || r.Restrictions.Group.nonEmpty() {
-				info := RestrictionInfo{State: RestrictionView, Known: true}
-				if r.Content != nil && r.Content.ID != "" {
-					info.SourceID = r.Content.ID
-					if string(r.Content.ID) != pageID {
-						info.Inherited = true
-					}
-				} else {
-					info.SourceID = FlexID(pageID)
+			switch {
+			case strings.EqualFold(r.Operation, "read"):
+				info, restricted, err := checkServerReadEntry(pageID, r)
+				if err != nil {
+					return RestrictionInfo{}, err
 				}
-				return info, nil
+				if restricted {
+					return info, nil
+				}
+				sawValidEmptyRead = true
+			case strings.EqualFold(r.Operation, "update"):
+				continue
+			default:
+				return RestrictionInfo{}, &Error{Kind: ErrBadResponse, Message: "unexpected operation in restriction response"}
 			}
 		}
-		return RestrictionInfo{State: RestrictionOpen, Known: true}, nil
+		if sawValidEmptyRead {
+			return RestrictionInfo{State: RestrictionOpen, Known: true}, nil
+		}
+		return RestrictionInfo{}, &Error{Kind: ErrBadResponse, Message: "restriction response has no read entry"}
 	}
 	// Shape 2: wrapped map {"restrictions": {"read": {...}}}.
-	if raw.Restrictions.Read != nil {
-		if raw.Restrictions.Read.Restrictions.User.nonEmpty() || raw.Restrictions.Read.Restrictions.Group.nonEmpty() {
-			info := RestrictionInfo{State: RestrictionView, SourceID: FlexID(pageID), Known: true}
-			if raw.Restrictions.Read.Content != nil && raw.Restrictions.Read.Content.ID != "" {
-				info.SourceID = raw.Restrictions.Read.Content.ID
-				if string(raw.Restrictions.Read.Content.ID) != pageID {
-					info.Inherited = true
-				}
-			}
-			return info, nil
+	if raw.Restrictions != nil && raw.Restrictions.Read != nil {
+		op := raw.Restrictions.Read.Operation
+		if op != "" && !strings.EqualFold(op, "read") {
+			return RestrictionInfo{}, &Error{Kind: ErrBadResponse, Message: "unexpected operation in restriction response"}
 		}
-		return RestrictionInfo{State: RestrictionOpen, Known: true}, nil
+		info, _, err := checkServerReadEntry(pageID, *raw.Restrictions.Read)
+		return info, err
 	}
 	// Shape 3: flat operation restriction {"operation": "read", "restrictions": {"user": ..., "group": ...}}.
 	if strings.EqualFold(raw.Operation, "read") {
-		if raw.Restrictions.User.nonEmpty() || raw.Restrictions.Group.nonEmpty() {
-			return RestrictionInfo{State: RestrictionView, SourceID: FlexID(pageID), Known: true}, nil
-		}
-		return RestrictionInfo{State: RestrictionOpen, Known: true}, nil
+		info, _, err := checkServerReadEntry(pageID, rawServerOperationRestriction{
+			Operation:    raw.Operation,
+			Restrictions: raw.Restrictions,
+		})
+		return info, err
 	}
-	return RestrictionInfo{State: RestrictionOpen, Known: true}, nil
+	return RestrictionInfo{}, &Error{Kind: ErrBadResponse, Message: "unrecognized restriction response"}
 }
 
 // PageRestriction reports the view restriction state of pageID.
@@ -1640,40 +1824,55 @@ func parseServerReadRestriction(pageID string, data json.RawMessage) (Restrictio
 // it calls relevantViewRestrictions first (direct and inherited) and falls back
 // to byOperation/read when relevantViewRestrictions returns 404/410.
 func (c *Client) PageRestriction(ctx context.Context, pageID string) (RestrictionInfo, error) {
+	info, _, err := c.pageRestrictionWithFallback(ctx, pageID)
+	return info, err
+}
+
+func (c *Client) pageRestrictionWithFallback(ctx context.Context, pageID string) (RestrictionInfo, bool, error) {
 	if c.kind == KindCloud {
-		return c.cloudRestrictionState(ctx, "pages", pageID)
+		info, err := c.cloudRestrictionState(ctx, "pages", pageID)
+		return info, false, err
 	}
 	seg, err := pathSegment(pageID)
 	if err != nil {
-		return RestrictionInfo{}, err
+		return RestrictionInfo{}, false, err
 	}
+	usedFallback := false
 	var body json.RawMessage
 	_, err = c.doJSON(ctx, http.MethodGet, "/rest/api/content/"+seg+"/restriction/relevantViewRestrictions", nil, &body)
 	if err != nil {
 		if KindOf(err) != ErrNotFound {
-			return RestrictionInfo{}, err
+			return RestrictionInfo{}, false, err
 		}
+		usedFallback = true
 		body = nil
 		if _, err := c.doJSON(ctx, http.MethodGet, "/rest/api/content/"+seg+"/restriction/byOperation/read", nil, &body); err != nil {
-			return RestrictionInfo{}, err
+			return RestrictionInfo{}, true, err
 		}
 	}
-	return parseServerReadRestriction(pageID, body)
+	info, err := parseServerReadRestriction(pageID, body)
+	return info, usedFallback, err
 }
 
-func cloudContainerPlural(parentType string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(parentType)) {
+func normalizeCloudNodeKind(raw string) (kind, plural string, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "page":
+		return "page", "pages", true
 	case "folder":
-		return "folders", true
+		return "folder", "folders", true
 	case "whiteboard":
-		return "whiteboards", true
+		return "whiteboard", "whiteboards", true
 	case "database":
-		return "databases", true
+		return "database", "databases", true
 	case "embed":
-		return "embeds", true
+		return "embed", "embeds", true
 	default:
-		return "", false
+		return "", "", false
 	}
+}
+
+func nodeKey(kind string, id FlexID) string {
+	return kind + ":" + string(id)
 }
 
 // UsersBulk resolves Atlassian Cloud account IDs to user profiles via
@@ -1734,14 +1933,65 @@ func (c *Client) UsersBulk(ctx context.Context, accountIDs []string) (map[string
 			if err != nil {
 				return nil, err
 			}
-			if nextTok == "" || seenCursors[nextTok] {
+			if nextTok == "" {
 				break
+			}
+			if seenCursors[nextTok] {
+				return nil, &Error{Kind: ErrBadResponse, Message: "pagination cursor did not advance"}
 			}
 			seenCursors[nextTok] = true
 			cursor = nextTok
 		}
 	}
 	return out, nil
+}
+
+type rawCloudContainer struct {
+	ID         FlexID          `json:"id"`
+	Type       string          `json:"type"`
+	Status     string          `json:"status"`
+	Title      string          `json:"title"`
+	SpaceID    FlexID          `json:"spaceId"`
+	ParentID   FlexID          `json:"parentId"`
+	ParentType string          `json:"parentType"`
+	Position   FlexOptionalInt `json:"position"`
+	AuthorID   string          `json:"authorId"`
+	OwnerID    string          `json:"ownerId"`
+	CreatedAt  string          `json:"createdAt"`
+	Version    struct {
+		CreatedAt string `json:"createdAt"`
+		Message   string `json:"message"`
+		Number    int    `json:"number"`
+		MinorEdit bool   `json:"minorEdit"`
+		AuthorID  string `json:"authorId"`
+	} `json:"version"`
+}
+
+func (r rawCloudContainer) toPage(fallbackID FlexID, fallbackType string) Page {
+	id := r.ID
+	if id == "" {
+		id = fallbackID
+	}
+	return Page{
+		ID:         id,
+		SpaceID:    r.SpaceID,
+		Title:      r.Title,
+		Status:     r.Status,
+		ParentID:   r.ParentID,
+		ParentType: r.ParentType,
+		Position:   r.Position.Ptr(),
+		AuthorID:   r.AuthorID,
+		OwnerID:    r.OwnerID,
+		CreatedAt:  r.CreatedAt,
+		Version: PageVersion{
+			Number:    r.Version.Number,
+			CreatedAt: r.Version.CreatedAt,
+			Message:   r.Version.Message,
+			MinorEdit: r.Version.MinorEdit,
+			AuthorID:  r.Version.AuthorID,
+		},
+		Subtype: fallbackType,
+	}
 }
 
 type restrictionOutcome struct {
@@ -1752,108 +2002,135 @@ type restrictionOutcome struct {
 	detail   string
 }
 
-func (c *Client) checkCloudContainer(ctx context.Context, parentType string, id FlexID, cache map[string]restrictionOutcome, active map[string]bool, depth int) (restrictionOutcome, error) {
+type cloudTreeState struct {
+	nodesMeta   map[string]Page
+	containers  map[string]Page
+	outcomes    map[string]restrictionOutcome
+	directKnown map[string]bool
+	active      map[string]bool
+}
+
+func (c *Client) resolveCloudNode(ctx context.Context, st *cloudTreeState, rawKind string, id FlexID, depth int) (restrictionOutcome, error) {
 	if depth > MaxTreeDepth {
 		return restrictionOutcome{skip: SkipRestrictionUnknown, detail: "parent chain exceeded depth limit"}, nil
 	}
-	plural, ok := cloudContainerPlural(parentType)
+	kind, plural, ok := normalizeCloudNodeKind(rawKind)
 	if !ok {
-		return restrictionOutcome{state: RestrictionOpen}, nil
+		return restrictionOutcome{skip: SkipRestrictionUnknown, detail: "unknown parent type " + strings.TrimSpace(rawKind)}, nil
 	}
-	key := plural + ":" + string(id)
-	if cached, found := cache[key]; found {
+	if id == "" {
+		return restrictionOutcome{skip: SkipRestrictionUnknown, detail: "missing parent identifier"}, nil
+	}
+	key := nodeKey(kind, id)
+	if cached, found := st.outcomes[key]; found {
 		return cached, nil
 	}
-	if active[key] {
-		return restrictionOutcome{skip: SkipRestrictionUnknown, detail: "parent container cycle detected"}, nil
+	if st.active[key] {
+		return restrictionOutcome{skip: SkipRestrictionUnknown, detail: "parent chain cycle detected"}, nil
 	}
-	active[key] = true
-	defer delete(active, key)
+	st.active[key] = true
+	defer delete(st.active, key)
+
+	meta, haveMeta := st.nodesMeta[key]
+	if !haveMeta {
+		if kind == "page" {
+			pg, err := c.Page(ctx, string(id), false)
+			if err != nil {
+				if KindOf(err) == ErrNotFound {
+					res := restrictionOutcome{
+						skip:   SkipRestrictionUnknown,
+						detail: "could not read parent page " + string(id),
+					}
+					st.outcomes[key] = res
+					return res, nil
+				}
+				return restrictionOutcome{}, err
+			}
+			meta = pg
+			st.nodesMeta[key] = meta
+		} else {
+			seg, err := pathSegment(string(id))
+			if err != nil {
+				return restrictionOutcome{}, err
+			}
+			var raw rawCloudContainer
+			if _, err := c.doJSON(ctx, http.MethodGet, "/api/v2/"+plural+"/"+seg, nil, &raw); err != nil {
+				if KindOf(err) == ErrNotFound {
+					res := restrictionOutcome{
+						skip:   SkipRestrictionUnknown,
+						detail: "could not read parent " + kind + " " + string(id),
+					}
+					st.outcomes[key] = res
+					return res, nil
+				}
+				return restrictionOutcome{}, err
+			}
+			meta = raw.toPage(id, kind)
+			st.nodesMeta[key] = meta
+			st.containers[key] = meta
+		}
+	}
 
 	info, err := c.cloudRestrictionState(ctx, plural, string(id))
 	if err != nil {
 		if KindOf(err) == ErrNotFound {
 			res := restrictionOutcome{
 				skip:   SkipRestrictionUnknown,
-				detail: "could not verify view restrictions on parent " + parentType + " " + string(id),
+				detail: "could not verify view restrictions on " + kind + " " + string(id),
 			}
-			cache[key] = res
+			st.outcomes[key] = res
 			return res, nil
 		}
 		return restrictionOutcome{}, err
 	}
+	st.directKnown[key] = info.Known
 	if info.State == RestrictionView {
 		res := restrictionOutcome{
 			state:    RestrictionView,
 			sourceID: id,
-			srcType:  parentType,
+			srcType:  kind,
 			skip:     SkipViewRestricted,
-			detail:   "inherited view restriction from " + parentType + " " + string(id),
+			detail:   kind + " has view restrictions",
 		}
-		cache[key] = res
+		st.outcomes[key] = res
 		return res, nil
 	}
-	// Check ancestor container if present.
-	seg, err := pathSegment(string(id))
-	if err != nil {
-		return restrictionOutcome{}, err
-	}
-	var parent struct {
-		ParentID   FlexID `json:"parentId"`
-		ParentType string `json:"parentType"`
-	}
-	if _, err := c.doJSON(ctx, http.MethodGet, "/api/v2/"+plural+"/"+seg, nil, &parent); err != nil {
-		if KindOf(err) == ErrNotFound {
+
+	if meta.ParentID != "" {
+		parentKind, _, ok := normalizeCloudNodeKind(meta.ParentType)
+		if !ok {
 			res := restrictionOutcome{
 				skip:   SkipRestrictionUnknown,
-				detail: "could not read parent " + parentType + " " + string(id),
+				detail: "unknown parent type for " + kind + " " + string(id),
 			}
-			cache[key] = res
+			st.outcomes[key] = res
 			return res, nil
 		}
-		return restrictionOutcome{}, err
-	}
-	var res restrictionOutcome
-	if parent.ParentID != "" {
-		if _, isContainer := cloudContainerPlural(parent.ParentType); isContainer {
-			res, err = c.checkCloudContainer(ctx, parent.ParentType, parent.ParentID, cache, active, depth+1)
-			if err != nil {
-				return restrictionOutcome{}, err
-			}
-		} else if parent.ParentType == "" || strings.EqualFold(parent.ParentType, "page") {
-			pinfo, err := c.PageRestriction(ctx, string(parent.ParentID))
-			if err != nil {
-				if KindOf(err) == ErrNotFound {
-					res = restrictionOutcome{
-						skip:   SkipRestrictionUnknown,
-						detail: "could not verify view restrictions on parent page " + string(parent.ParentID),
-					}
-				} else {
-					return restrictionOutcome{}, err
-				}
-			} else if pinfo.State == RestrictionView {
-				res = restrictionOutcome{
-					state:    RestrictionView,
-					sourceID: parent.ParentID,
-					srcType:  "page",
-					skip:     SkipViewRestricted,
-					detail:   "inherited view restriction from page " + string(parent.ParentID),
-				}
-			} else {
-				res = restrictionOutcome{state: pinfo.State}
-			}
+		parentOut, err := c.resolveCloudNode(ctx, st, parentKind, meta.ParentID, depth+1)
+		if err != nil {
+			return restrictionOutcome{}, err
 		}
-	} else {
-		res = restrictionOutcome{state: info.State}
+		if parentOut.skip != "" {
+			res := parentOut
+			if res.skip == SkipViewRestricted && res.sourceID != "" {
+				res.detail = "inherited view restriction from " + res.srcType + " " + string(res.sourceID)
+			}
+			st.outcomes[key] = res
+			return res, nil
+		}
 	}
-	cache[key] = res
+
+	res := restrictionOutcome{state: info.State}
+	st.outcomes[key] = res
 	return res, nil
 }
 
-// PageTree reads all pages in space page-by-page, checks view restrictions
-// (propagating inherited restrictions down the tree and checking Cloud non-page
-// containers), excludes restricted or unverifiable pages into Skipped, and
-// returns the remaining pages ordered by position (then title, then ID).
+// PageTree reads metadata for all pages in space page by page, checks view
+// restrictions (walking the full ancestor chain through pages and Cloud
+// non-page containers), excludes restricted or unverifiable items into Skipped,
+// and returns the ordered tree in Roots (including Cloud container nodes) and
+// the ordered readable pages in Pages. Read page bodies page by page via
+// ListPagesPage or Page.
 func (c *Client) PageTree(ctx context.Context, space Space, opts PageTreeOptions) (PageTree, error) {
 	status := strings.TrimSpace(opts.Status)
 	if status == "" {
@@ -1870,12 +2147,15 @@ func (c *Client) PageTree(ctx context.Context, space Space, opts PageTreeOptions
 			SpaceID:     space.ID,
 			SpaceKey:    space.Key,
 			Status:      status,
-			IncludeBody: opts.IncludeBody,
+			IncludeBody: false,
 			PageSize:    pageSize,
 			Cursor:      cursor,
 		})
 		if err != nil {
 			return PageTree{}, err
+		}
+		if pg.HalvedTo > 0 {
+			pageSize = pg.HalvedTo
 		}
 		for _, p := range pg.Pages {
 			if p.ID != "" && seenIDs[p.ID] {
@@ -1894,28 +2174,160 @@ func (c *Client) PageTree(ctx context.Context, space Space, opts PageTreeOptions
 		}
 		if c.kind == KindCloud {
 			if pg.Next.Token == "" || seenCursors[pg.Next.Token] {
-				break
+				return PageTree{}, &Error{Kind: ErrBadResponse, Message: "pagination cursor did not advance"}
 			}
 			seenCursors[pg.Next.Token] = true
 		} else if pg.Next.Start <= cursor.Start {
-			break
+			return PageTree{}, &Error{Kind: ErrBadResponse, Message: "pagination offset did not advance"}
 		}
 		cursor = pg.Next
 	}
 
+	if c.kind == KindCloud {
+		return c.buildCloudPageTree(ctx, space, all)
+	}
+	return c.buildServerPageTree(ctx, space, all)
+}
+
+func (c *Client) buildCloudPageTree(ctx context.Context, space Space, all []Page) (PageTree, error) {
+	st := &cloudTreeState{
+		nodesMeta:   make(map[string]Page, len(all)),
+		containers:  map[string]Page{},
+		outcomes:    make(map[string]restrictionOutcome, len(all)),
+		directKnown: make(map[string]bool, len(all)),
+		active:      map[string]bool{},
+	}
+	for i := range all {
+		if all[i].ID != "" {
+			st.nodesMeta[nodeKey("page", all[i].ID)] = all[i]
+		}
+	}
+
+	var skipped []SkippedItem
+	nodes := make(map[string]*PageNode, len(all))
+	for i := range all {
+		p := all[i]
+		if p.ID == "" {
+			continue
+		}
+		key := nodeKey("page", p.ID)
+		out, err := c.resolveCloudNode(ctx, st, "page", p.ID, 0)
+		if err != nil {
+			return PageTree{}, err
+		}
+		p.RestrictionsKnown = st.directKnown[key]
+		if out.skip != "" {
+			if out.skip == SkipViewRestricted {
+				p.ViewRestricted = true
+			}
+			detail := out.detail
+			if out.skip == SkipViewRestricted && out.sourceID == p.ID && out.srcType == "page" {
+				detail = "page has view restrictions"
+			}
+			skipped = append(skipped, SkippedItem{
+				Kind:     "page",
+				ID:       p.ID,
+				Title:    p.Title,
+				ParentID: p.ParentID,
+				Reason:   out.skip,
+				Detail:   detail,
+			})
+			continue
+		}
+		nodes[key] = &PageNode{Kind: "page", Page: p}
+	}
+
+	// Include Cloud non-page containers in deterministic order so child pages
+	// keep their place and restricted containers are named in Skipped.
+	containerKeys := make([]string, 0, len(st.containers))
+	for k := range st.containers {
+		containerKeys = append(containerKeys, k)
+	}
+	slices.Sort(containerKeys)
+	for _, key := range containerKeys {
+		ct := st.containers[key]
+		kind := ct.Subtype
+		ct.Subtype = ""
+		ct.RestrictionsKnown = st.directKnown[key]
+		out := st.outcomes[key]
+		if out.skip != "" {
+			if out.skip == SkipViewRestricted {
+				ct.ViewRestricted = true
+			}
+			skipped = append(skipped, SkippedItem{
+				Kind:     kind,
+				ID:       ct.ID,
+				Title:    ct.Title,
+				ParentID: ct.ParentID,
+				Reason:   out.skip,
+				Detail:   out.detail,
+			})
+			continue
+		}
+		nodes[key] = &PageNode{Kind: kind, Page: ct}
+	}
+
+	// Link all readable nodes (pages and containers) into the ordered tree.
+	orderedKeys := make([]string, 0, len(nodes))
+	for i := range all {
+		if all[i].ID == "" {
+			continue
+		}
+		k := nodeKey("page", all[i].ID)
+		if nodes[k] != nil {
+			orderedKeys = append(orderedKeys, k)
+		}
+	}
+	for _, k := range containerKeys {
+		if nodes[k] != nil {
+			orderedKeys = append(orderedKeys, k)
+		}
+	}
+
+	var roots []*PageNode
+	for _, k := range orderedKeys {
+		node := nodes[k]
+		parentKind, _, ok := normalizeCloudNodeKind(node.Page.ParentType)
+		if !ok || node.Page.ParentID == "" {
+			roots = append(roots, node)
+			continue
+		}
+		parentKey := nodeKey(parentKind, node.Page.ParentID)
+		parent := nodes[parentKey]
+		if parent == nil || parent == node || hasAncestorNode(nodes, parent, k) {
+			roots = append(roots, node)
+			continue
+		}
+		parent.Children = append(parent.Children, node)
+	}
+
+	sortNodes(roots)
+	flat := make([]Page, 0, len(all))
+	flattenNodes(roots, &flat)
+
+	return PageTree{
+		Space:                space,
+		Roots:                roots,
+		Pages:                flat,
+		Skipped:              skipped,
+		OlderVersionsSkipped: true,
+	}, nil
+}
+
+func (c *Client) buildServerPageTree(ctx context.Context, space Space, all []Page) (PageTree, error) {
 	byID := make(map[FlexID]*Page, len(all))
 	for i := range all {
 		byID[all[i].ID] = &all[i]
 	}
 
 	directSkip := make(map[FlexID]SkippedItem)
-	containerCache := map[string]restrictionOutcome{}
+	ancestorCache := make(map[FlexID]restrictionOutcome)
 	for i := range all {
 		p := &all[i]
 		if p.ID == "" {
 			continue
 		}
-		info, err := c.PageRestriction(ctx, string(p.ID))
+		info, usedFallback, err := c.pageRestrictionWithFallback(ctx, string(p.ID))
 		if err != nil {
 			if KindOf(err) == ErrNotFound {
 				directSkip[p.ID] = SkippedItem{
@@ -1947,11 +2359,35 @@ func (c *Client) PageTree(ctx context.Context, space Space, opts PageTreeOptions
 			}
 			continue
 		}
-		if c.kind == KindCloud && p.ParentID != "" {
-			if _, isContainer := cloudContainerPlural(p.ParentType); isContainer {
-				out, err := c.checkCloudContainer(ctx, p.ParentType, p.ParentID, containerCache, map[string]bool{}, 0)
-				if err != nil {
-					return PageTree{}, err
+		// In fallback mode (byOperation/read), check ancestors missing from the list fail-closed.
+		if usedFallback {
+			for _, aid := range p.AncestorIDs {
+				if aid == "" || byID[aid] != nil {
+					continue
+				}
+				out, ok := ancestorCache[aid]
+				if !ok {
+					ainfo, err := c.PageRestriction(ctx, string(aid))
+					if err != nil {
+						if KindOf(err) == ErrNotFound {
+							out = restrictionOutcome{
+								skip:   SkipRestrictionUnknown,
+								detail: "could not verify view restrictions on ancestor " + string(aid),
+							}
+						} else {
+							return PageTree{}, err
+						}
+					} else if ainfo.State == RestrictionView {
+						out = restrictionOutcome{
+							state:    RestrictionView,
+							sourceID: aid,
+							skip:     SkipViewRestricted,
+							detail:   "inherited view restriction from " + string(aid),
+						}
+					} else {
+						out = restrictionOutcome{state: ainfo.State}
+					}
+					ancestorCache[aid] = out
 				}
 				if out.skip != "" {
 					if out.skip == SkipViewRestricted {
@@ -1965,6 +2401,7 @@ func (c *Client) PageTree(ctx context.Context, space Space, opts PageTreeOptions
 						Reason:   out.skip,
 						Detail:   out.detail,
 					}
+					break
 				}
 			}
 		}
@@ -1979,7 +2416,6 @@ func (c *Client) PageTree(ctx context.Context, space Space, opts PageTreeOptions
 		if _, already := finalSkip[p.ID]; already {
 			return
 		}
-		// Walk explicit ParentID chain with cycle protection.
 		seen := map[FlexID]bool{p.ID: true}
 		cur := p.ParentID
 		for cur != "" && !seen[cur] {
@@ -2007,7 +2443,6 @@ func (c *Client) PageTree(ctx context.Context, space Space, opts PageTreeOptions
 			}
 			cur = parentPage.ParentID
 		}
-		// Also check Server ancestors slice in case an intermediate ancestor wasn't in byID.
 		for _, aid := range p.AncestorIDs {
 			if sk, bad := finalSkip[aid]; bad {
 				reason := sk.Reason
@@ -2033,25 +2468,30 @@ func (c *Client) PageTree(ctx context.Context, space Space, opts PageTreeOptions
 	}
 
 	var skipped []SkippedItem
-	nodes := make(map[FlexID]*PageNode, len(all))
+	nodes := make(map[string]*PageNode, len(all))
 	for i := range all {
 		p := all[i]
 		if sk, excluded := finalSkip[p.ID]; excluded {
 			skipped = append(skipped, sk)
 			continue
 		}
-		nodes[p.ID] = &PageNode{Page: p}
+		nodes[nodeKey("page", p.ID)] = &PageNode{Kind: "page", Page: p}
 	}
 
 	var roots []*PageNode
 	for i := range all {
 		p := all[i]
-		node := nodes[p.ID]
+		k := nodeKey("page", p.ID)
+		node := nodes[k]
 		if node == nil {
 			continue
 		}
-		parent := nodes[p.ParentID]
-		if parent == nil || parent == node || hasAncestorNode(nodes, parent.Page.ParentID, node.Page.ID) {
+		if p.ParentID == "" {
+			roots = append(roots, node)
+			continue
+		}
+		parent := nodes[nodeKey("page", p.ParentID)]
+		if parent == nil || parent == node || hasAncestorNode(nodes, parent, k) {
 			roots = append(roots, node)
 			continue
 		}
@@ -2071,19 +2511,26 @@ func (c *Client) PageTree(ctx context.Context, space Space, opts PageTreeOptions
 	}, nil
 }
 
-func hasAncestorNode(nodes map[FlexID]*PageNode, start, target FlexID) bool {
-	seen := map[FlexID]bool{}
+func hasAncestorNode(nodes map[string]*PageNode, start *PageNode, targetKey string) bool {
+	seen := map[string]bool{}
 	cur := start
-	for cur != "" && !seen[cur] {
-		if cur == target {
+	for cur != nil {
+		k := nodeKey(cur.Kind, cur.Page.ID)
+		if k == targetKey {
 			return true
 		}
-		seen[cur] = true
-		n := nodes[cur]
-		if n == nil {
+		if seen[k] {
 			return false
 		}
-		cur = n.Page.ParentID
+		seen[k] = true
+		if cur.Page.ParentID == "" {
+			return false
+		}
+		parentKind, _, ok := normalizeCloudNodeKind(cur.Page.ParentType)
+		if !ok {
+			return false
+		}
+		cur = nodes[nodeKey(parentKind, cur.Page.ParentID)]
 	}
 	return false
 }
@@ -2109,6 +2556,9 @@ func sortNodes(nodes []*PageNode) {
 		if c := strings.Compare(a.Page.Title, b.Page.Title); c != 0 {
 			return c
 		}
+		if c := strings.Compare(a.Kind, b.Kind); c != 0 {
+			return c
+		}
 		return strings.Compare(string(a.Page.ID), string(b.Page.ID))
 	})
 	for _, n := range nodes {
@@ -2120,7 +2570,9 @@ func sortNodes(nodes []*PageNode) {
 
 func flattenNodes(nodes []*PageNode, out *[]Page) {
 	for _, n := range nodes {
-		*out = append(*out, n.Page)
+		if n.Kind == "" || n.Kind == "page" {
+			*out = append(*out, n.Page)
+		}
 		if len(n.Children) > 0 {
 			flattenNodes(n.Children, out)
 		}
