@@ -761,3 +761,106 @@ func TestTrimCIRunsOutputPassingJobsBeforeFailedLogsAndTailKept(t *testing.T) {
 		t.Fatalf("expected cancelled/in-progress jobs reported as 39 non-failed jobs, got %q", mixed.Message)
 	}
 }
+
+func TestTrimCIRunsOutputNonFailedWording(t *testing.T) {
+	makeNonFailedRun := func(id int64, status, conclusion string) RunnerCIRun {
+		jobs := make([]RunnerCIRunJob, 15)
+		completedAt := "2026-12-30T10:00:40Z"
+		if status != "completed" {
+			completedAt = ""
+		}
+		for ji := range jobs {
+			steps := []RunnerCIRunStep{
+				{Number: 1, Name: "Checkout repository and restore caches for build", Status: "completed", Conclusion: "success", StartedAt: "2026-12-30T10:00:00Z", CompletedAt: "2026-12-30T10:00:05Z"},
+				{Number: 2, Name: "Run verification suite step", Status: status, Conclusion: conclusion, StartedAt: "2026-12-30T10:00:05Z", CompletedAt: completedAt},
+			}
+			jobs[ji] = RunnerCIRunJob{
+				ID:          id*100 + int64(ji+1),
+				Name:        fmt.Sprintf("check-matrix-job-%02d-linux-amd64", ji),
+				Status:      status,
+				Conclusion:  conclusion,
+				RunAttempt:  1,
+				CreatedAt:   "2026-12-30T10:00:00Z",
+				StartedAt:   "2026-12-30T10:00:02Z",
+				CompletedAt: completedAt,
+				URL:         fmt.Sprintf("https://github.com/nova-works/app/actions/runs/%d/job/%d", id, id*100+int64(ji+1)),
+				Steps:       steps,
+				StepsTotal:  len(steps),
+			}
+		}
+		return RunnerCIRun{
+			ID:           id,
+			Name:         fmt.Sprintf("CI-%d", id),
+			WorkflowPath: ".github/workflows/ci.yml",
+			Event:        "pull_request",
+			HeadSHA:      strings.Repeat("a", 40),
+			Status:       status,
+			Conclusion:   conclusion,
+			Jobs:         jobs,
+			JobsTotal:    len(jobs),
+		}
+	}
+
+	failJobs := make([]RunnerCIRunJob, 4)
+	for ji := range failJobs {
+		logText := wrapUntrustedCILog("=== Failed step: TestCheck ===\n" + strings.Repeat("failure log line detail\n", 285) + "END_MARKER")
+		failJobs[ji] = RunnerCIRunJob{
+			ID:          300000 + int64(ji+1),
+			Name:        fmt.Sprintf("failed-job-%02d", ji),
+			Status:      "completed",
+			Conclusion:  "failure",
+			RunAttempt:  1,
+			CreatedAt:   "2026-12-30T10:00:00Z",
+			StartedAt:   "2026-12-30T10:00:02Z",
+			CompletedAt: "2026-12-30T10:00:40Z",
+			URL:         fmt.Sprintf("https://github.com/nova-works/app/actions/runs/3000/job/%d", 300000+int64(ji+1)),
+			Steps: []RunnerCIRunStep{
+				{Number: 1, Name: "Test", Status: "completed", Conclusion: "failure", StartedAt: "2026-12-30T10:00:10Z", CompletedAt: "2026-12-30T10:00:40Z"},
+			},
+			StepsTotal: 1,
+			FailureLog: logText,
+		}
+	}
+	failedRun := RunnerCIRun{
+		ID:           3000,
+		Name:         "CI-3000",
+		WorkflowPath: ".github/workflows/ci.yml",
+		Event:        "pull_request",
+		HeadSHA:      strings.Repeat("a", 40),
+		Status:       "completed",
+		Conclusion:   "failure",
+		Jobs:         failJobs,
+		JobsTotal:    len(failJobs),
+	}
+
+	out := RunnerCIRunsOutput{
+		Repo:      "nova-works/app",
+		CommitSHA: strings.Repeat("a", 40),
+		Runs: []RunnerCIRun{
+			failedRun,
+			makeNonFailedRun(2000, "completed", "cancelled"),
+			makeNonFailedRun(1000, "in_progress", ""),
+		},
+		RunsTotal: 3,
+		Notice:    ciRunsNotice,
+	}
+
+	trimCIRunsOutput(&out, nil, maxCIRunsResponseBytes)
+
+	encoded, err := json.Marshal(out)
+	if err != nil || len(encoded) > maxCIRunsResponseBytes {
+		t.Fatalf("expected response <= %d bytes, got %d err=%v", maxCIRunsResponseBytes, len(encoded), err)
+	}
+	if !out.RunsTruncated || len(out.Runs) != 1 || out.Runs[0].ID != 3000 {
+		t.Fatalf("expected cancelled and in-progress runs dropped and failed run kept, got trunc=%v runs=%d msg=%q", out.RunsTruncated, len(out.Runs), out.Message)
+	}
+	if out.LogsTruncated {
+		t.Fatalf("expected failure logs untouched, got msg=%q", out.Message)
+	}
+	if !strings.Contains(out.Message, "steps of non-failed jobs") || !strings.Contains(out.Message, "non-failed runs") {
+		t.Fatalf("expected non-failed wording for steps and runs, got %q", out.Message)
+	}
+	if strings.Contains(out.Message, "passing") || strings.Contains(out.Message, "non-failed steps of failed jobs") {
+		t.Fatalf("unexpected wording in message: %q", out.Message)
+	}
+}

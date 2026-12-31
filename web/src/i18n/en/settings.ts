@@ -655,7 +655,7 @@ export const settings = {
     "Exact public https:// address as the server calls itself. For a private server or localhost, set KURA_OIDC_ISSUER on the server.",
   "instance.providerIssuerRequired": "Enter the issuer address.",
   "instance.providerIssuerChangeWarning":
-    "Changing the issuer means people linked to the previous server must link their account again. Their old links stay if you switch back. Enter the client secret again.",
+    "Changing the issuer means people linked to the previous server must link their account again. Their old link stays only until they link to the new server. Enter the client secret again.",
   "instance.providerClientId": "Client ID",
   "instance.providerClientIdRequired": "Enter the client ID.",
   "instance.providerClientSecret": "Client secret",
@@ -836,6 +836,8 @@ export const settings = {
   "audit.action.project.visibility": "Visibility changed",
   "audit.action.provider.linked": "Sign-in linked",
   "audit.action.provider.unlinked": "Sign-in unlinked",
+  "audit.action.settings.provider_removed": "Sign-in provider removed",
+  "audit.action.settings.provider_updated": "Sign-in provider changed",
   "audit.action.settings.updated": "Settings changed",
   "audit.action.two_factor.disabled": "Two-factor turned off",
   "audit.action.two_factor.enabled": "Two-factor turned on",

@@ -138,7 +138,7 @@ func restoreCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if errors.Is(err, service.ErrOtherKey) {
 		return fmt.Errorf("%w.\nPut the old key into %s or KURA_SECRET_KEY and try again.\n"+
-			"If it is lost, use --new-key: two-factor sign-in and webhooks are then switched off", err, filepath.Join(s.Cfg.DataDir, "secret.key"))
+			"If it is lost, use --new-key: two-factor sign-in and webhooks are then switched off, and sign-in providers set up on the screen need their client secrets entered again", err, filepath.Join(s.Cfg.DataDir, "secret.key"))
 	}
 	if err != nil {
 		return err

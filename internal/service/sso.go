@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -68,6 +69,11 @@ type resolvedOIDC struct {
 }
 
 func (o resolvedOIDC) fromEnv() bool { return o.source == sourceEnv }
+
+type ssoWarnState struct {
+	mu   sync.Mutex
+	last map[string][32]byte
+}
 
 type resolvedSSO struct {
 	google resolvedOAuth
@@ -196,27 +202,31 @@ func (s *Service) resolveSSO(v map[string]string) resolvedSSO {
 
 func (s *Service) resolveOAuth(name string, envApp config.OAuthApp, v map[string]string) resolvedOAuth {
 	if envApp.Enabled() {
+		s.clearBadSSOConfig(name)
 		return resolvedOAuth{OAuthApp: envApp, source: sourceEnv, configured: true}
 	}
 	cfgKey, secretKey, _ := providerSettingKeys(name)
 	raw := v[cfgKey]
 	if raw == "" {
+		s.clearBadSSOConfig(name)
 		return resolvedOAuth{source: sourceNone}
 	}
+	sealed := v[secretKey]
 	var stored storedOAuthConfig
 	if err := json.Unmarshal([]byte(raw), &stored); err != nil || stored.ClientID == "" {
-		s.warnBadSSOConfig(name, "configuration cannot be read")
+		s.warnBadSSOConfig(name, "configuration cannot be read", raw, sealed)
 		return resolvedOAuth{source: sourceDB, hasStoredConfig: true, secretUnreadable: true}
 	}
-	sealed := v[secretKey]
 	if sealed == "" {
+		s.clearBadSSOConfig(name)
 		return resolvedOAuth{OAuthApp: config.OAuthApp{ClientID: stored.ClientID}, source: sourceDB, hasStoredConfig: true}
 	}
 	secret, err := s.unsealOAuthSecret(name, "", stored.ClientID, sealed)
 	if err != nil || secret == "" {
-		s.warnBadSSOConfig(name, "stored secret cannot be read; re-enter it in administration settings")
+		s.warnBadSSOConfig(name, "stored secret cannot be read; re-enter it in administration settings", raw, sealed)
 		return resolvedOAuth{OAuthApp: config.OAuthApp{ClientID: stored.ClientID}, source: sourceDB, hasStoredConfig: true, secretUnreadable: true}
 	}
+	s.clearBadSSOConfig(name)
 	return resolvedOAuth{
 		OAuthApp:        config.OAuthApp{ClientID: stored.ClientID, ClientSecret: secret},
 		source:          sourceDB,
@@ -227,15 +237,18 @@ func (s *Service) resolveOAuth(name string, envApp config.OAuthApp, v map[string
 
 func (s *Service) resolveOIDC(v map[string]string) resolvedOIDC {
 	if s.Cfg.OIDC.Enabled() {
+		s.clearBadSSOConfig(ownProvider)
 		return resolvedOIDC{OIDC: s.Cfg.OIDC, source: sourceEnv, configured: true}
 	}
 	raw := v[settingAuthOIDCConfig]
 	if raw == "" {
+		s.clearBadSSOConfig(ownProvider)
 		return resolvedOIDC{source: sourceNone}
 	}
+	sealed := v[settingAuthOIDCSecret]
 	var stored storedOIDCConfig
 	if err := json.Unmarshal([]byte(raw), &stored); err != nil || stored.Issuer == "" || stored.ClientID == "" {
-		s.warnBadSSOConfig(ownProvider, "configuration cannot be read")
+		s.warnBadSSOConfig(ownProvider, "configuration cannot be read", raw, sealed)
 		return resolvedOIDC{source: sourceDB, hasStoredConfig: true, secretUnreadable: true}
 	}
 	base := config.OIDC{
@@ -244,23 +257,42 @@ func (s *Service) resolveOIDC(v map[string]string) resolvedOIDC {
 		Name:       stored.Name,
 		TrustEmail: stored.TrustEmail,
 	}
-	sealed := v[settingAuthOIDCSecret]
 	if sealed == "" {
+		s.clearBadSSOConfig(ownProvider)
 		return resolvedOIDC{OIDC: base, source: sourceDB, hasStoredConfig: true}
 	}
 	secret, err := s.unsealOAuthSecret(ownProvider, stored.Issuer, stored.ClientID, sealed)
 	if err != nil || secret == "" {
-		s.warnBadSSOConfig(ownProvider, "stored secret cannot be read; re-enter it in administration settings")
+		s.warnBadSSOConfig(ownProvider, "stored secret cannot be read; re-enter it in administration settings", raw, sealed)
 		return resolvedOIDC{OIDC: base, source: sourceDB, hasStoredConfig: true, secretUnreadable: true}
 	}
+	s.clearBadSSOConfig(ownProvider)
 	base.ClientSecret = secret
 	return resolvedOIDC{OIDC: base, source: sourceDB, configured: true, hasStoredConfig: true}
 }
 
-func (s *Service) warnBadSSOConfig(provider, problem string) {
-	if s.Log != nil {
-		s.Log.Warn("sign-in provider configuration could not be used", "provider", provider, "problem", problem)
+func (s *Service) warnBadSSOConfig(provider, problem, rawCfg, rawSecret string) {
+	if s.Log == nil {
+		return
 	}
+	sum := sha256.Sum256([]byte(problem + "\x00" + rawCfg + "\x00" + rawSecret))
+	s.ssoWarn.mu.Lock()
+	if s.ssoWarn.last == nil {
+		s.ssoWarn.last = make(map[string][32]byte)
+	}
+	if s.ssoWarn.last[provider] == sum {
+		s.ssoWarn.mu.Unlock()
+		return
+	}
+	s.ssoWarn.last[provider] = sum
+	s.ssoWarn.mu.Unlock()
+	s.Log.Warn("sign-in provider configuration could not be used", "provider", provider, "problem", problem)
+}
+
+func (s *Service) clearBadSSOConfig(provider string) {
+	s.ssoWarn.mu.Lock()
+	delete(s.ssoWarn.last, provider)
+	s.ssoWarn.mu.Unlock()
 }
 
 func (s *Service) activeOIDC(ctx context.Context, q *store.Q) (resolvedOIDC, error) {
@@ -509,11 +541,20 @@ func (s *Service) SaveAuthProvider(ctx context.Context, a Actor, name string, in
 		}
 	}
 
+	if s.beforeAuthProviderTx != nil {
+		s.beforeAuthProviderTx("save", name)
+	}
 	var out AuthProvider
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.LockAuthProviders(ctx); err != nil {
+			return err
+		}
 		txVals, err := s.loadSSOValues(ctx, q, keys)
 		if err != nil {
 			return err
+		}
+		if s.afterAuthProviderLock != nil {
+			s.afterAuthProviderLock(q, "save", name)
 		}
 		txSSO := s.resolveSSO(txVals)
 		if name == ownProvider {
@@ -597,10 +638,19 @@ func (s *Service) DeleteAuthProvider(ctx context.Context, a Actor, name string) 
 	if !ok {
 		return errNotFound
 	}
+	if s.beforeAuthProviderTx != nil {
+		s.beforeAuthProviderTx("delete", name)
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.LockAuthProviders(ctx); err != nil {
+			return err
+		}
 		curVals, err := s.loadSSOValues(ctx, q, []string{cfgKey, secretKey})
 		if err != nil {
 			return err
+		}
+		if s.afterAuthProviderLock != nil {
+			s.afterAuthProviderLock(q, "delete", name)
 		}
 		curSSO := s.resolveSSO(curVals)
 		var hasStored bool

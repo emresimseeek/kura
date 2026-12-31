@@ -127,6 +127,10 @@ function Fields({ settings }: { settings: AdminSettings }) {
 
   const persist = async (parsedDays: number, sendJobSteps: boolean) => {
     const {
+      google: _google,
+      github: _github,
+      oidc: _oidc,
+      oidc_join: _oidcJoin,
       reports_enabled: _enabled,
       reports_reason: _reason,
       reports_project_id,

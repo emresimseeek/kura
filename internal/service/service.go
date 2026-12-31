@@ -53,6 +53,8 @@ type Service struct {
 	WakeGit chan struct{}
 	// WakeRules receives one when runs of automations wait.
 	WakeRules chan struct{}
+	// WakeImports receives one when an import should run soon.
+	WakeImports chan struct{}
 
 	// clock tells the time where a day follows from it. Tests set it.
 	clock func() time.Time
@@ -70,6 +72,10 @@ type Service struct {
 	backupMu sync.Mutex
 	// beforeUnpushedDeliver runs inside notifyUnpushedAfterMerge before delivery. Tests set it.
 	beforeUnpushedDeliver func(q *store.Q) error
+	// beforeAuthProviderTx runs outside SaveAuthProvider/DeleteAuthProvider transactions. Tests set it.
+	beforeAuthProviderTx func(op, name string)
+	// afterAuthProviderLock runs inside SaveAuthProvider/DeleteAuthProvider transactions after locking and reading. Tests set it.
+	afterAuthProviderLock func(q *store.Q, op, name string)
 	aead                  cipher.AEAD
 	hooks                 *http.Client
 	// limits counts for 15 minutes, shortLinks for an hour, daily for a day, errorLimits for a minute.
@@ -86,13 +92,20 @@ type Service struct {
 	wakeLost        wakeLostState
 	git             gitClients
 	oidc            oidcState
+	ssoWarn         ssoWarnState
 	runners         runnerHub
 	selfErr         selfErrors
 	pollTimeout     time.Duration
 	wakePollTimeout time.Duration
-	stop            context.CancelFunc
-	stopped         context.Context
-	ready           atomic.Bool
+	importTurnTime  time.Duration
+	// onImportStep runs at named stages inside runNextImport. Tests set it.
+	onImportStep  func(step, id string)
+	importMu      sync.RWMutex
+	importSources map[string]ImportSource
+	activeImports map[string]context.CancelFunc
+	stop          context.CancelFunc
+	stopped       context.Context
+	ready         atomic.Bool
 }
 
 func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Service, error) {
@@ -120,7 +133,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 	return &Service{
 		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Archives: archives, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
-		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1), WakeRules: make(chan struct{}, 1),
+		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1), WakeRules: make(chan struct{}, 1), WakeImports: make(chan struct{}, 1),
 		clock: time.Now, diskSpace: blobs.Space,
 		checkFreeSpace: func() (uint64, error) { free, _, err := files.FreeSpace(cfg.DataDir); return free, err },
 		checkLoadLimit: defaultCheckLoadLimit,

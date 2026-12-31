@@ -493,6 +493,16 @@ func (q *Q) Share(ctx context.Context, table, id string) error {
 	return q.Exec(ctx, "SELECT 1 FROM "+table+" WHERE id = ? FOR SHARE", id)
 }
 
+// LockAuthProviders serializes changes to database-stored sign-in provider
+// settings within a PostgreSQL transaction. No-op on SQLite, which already
+// runs one writing transaction at a time.
+func (q *Q) LockAuthProviders(ctx context.Context) error {
+	if q.Dialect == SQLite {
+		return nil
+	}
+	return q.Exec(ctx, `SELECT pg_advisory_xact_lock(?)`, authProviderLockKey)
+}
+
 func NotFound(err error) bool { return errors.Is(err, sql.ErrNoRows) }
 
 // Conflict reports whether err is a unique constraint violation.

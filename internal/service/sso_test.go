@@ -1,12 +1,18 @@
 package service
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -205,6 +211,32 @@ func TestAuthProvidersConfiguredFromScreen(t *testing.T) {
 		}
 		if rawSettings[settingAuthGoogleSecret] == "" || rawSettings[settingAuthGitHubSecret] == "" || rawSettings[settingAuthOIDCSecret] == "" {
 			t.Fatal("expected sealed secrets in settings")
+		}
+		var exportBuf bytes.Buffer
+		e.ok(must(e.ExportProject(ctx, admin, e.p.ID, "json"))(t).Write(&exportBuf))
+		archivePath := filepath.Join(t.TempDir(), "kura.tar.gz")
+		must(e.Backup(ctx, archivePath))(t)
+		archiveRaw := must(os.ReadFile(archivePath))(t)
+		gz := must(gzip.NewReader(bytes.NewReader(archiveRaw)))(t)
+		tr := tar.NewReader(gz)
+		var archiveEntries bytes.Buffer
+		for {
+			_, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			e.ok(err)
+			_, err = io.Copy(&archiveEntries, tr)
+			e.ok(err)
+		}
+		e.ok(gz.Close())
+		for _, secret := range []string{googleSecret, githubSecret, oidcSecret} {
+			if strings.Contains(exportBuf.String(), secret) {
+				t.Fatalf("plaintext secret leaked in project JSON export")
+			}
+			if bytes.Contains(archiveEntries.Bytes(), []byte(secret)) {
+				t.Fatalf("plaintext secret leaked in backup archive")
+			}
 		}
 
 		// Self-error scrubber scrubs DB-stored secrets and OIDC issuer.
@@ -453,6 +485,217 @@ func TestAuthProviderOIDCDiscoveryAndAddressRules(t *testing.T) {
 			if n := e.count(`SELECT COUNT(*) FROM settings WHERE key IN (?, ?)`, settingAuthOIDCConfig, settingAuthOIDCSecret); n != 0 {
 				t.Fatalf("%s: failed discovery must save nothing, got %d rows", tc.name, n)
 			}
+		}
+	})
+}
+
+func TestAuthProviderWarningDeduplicated(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		var logBuf bytes.Buffer
+		e.Log = slog.New(slog.NewTextHandler(&logBuf, nil))
+		admin := e.makeAdmin()
+
+		oidcSrv := newSignInServer(t, e.clock)
+		e.HTTP = &http.Client{Transport: oidcSrv}
+		must(e.SaveAuthProvider(ctx, admin, "google", AuthProviderInput{ClientID: "g-id", ClientSecret: "g-secret"}))(t)
+		must(e.SaveAuthProvider(ctx, admin, "github", AuthProviderInput{ClientID: "gh-id", ClientSecret: "gh-secret"}))(t)
+		must(e.SaveAuthProvider(ctx, admin, "oidc", AuthProviderInput{Issuer: testIssuer, ClientID: "o-id", ClientSecret: "o-secret"}))(t)
+
+		countFor := func(provider string) int {
+			return strings.Count(logBuf.String(), "provider="+provider)
+		}
+
+		// Corrupt all three secrets; repeated Instance calls (which also resolve OIDC twice) warn once per provider.
+		for _, k := range []string{settingAuthGoogleSecret, settingAuthGitHubSecret, settingAuthOIDCSecret} {
+			e.sql(`UPDATE settings SET value = 'bad-secret-1' WHERE key = ?`, k)
+		}
+		for range 3 {
+			must(e.Instance(ctx))(t)
+		}
+		for _, provider := range []string{"google", "github", "oidc"} {
+			if got := countFor(provider); got != 1 {
+				t.Fatalf("%s warned %d times, want 1:\n%s", provider, got, logBuf.String())
+			}
+		}
+
+		// A different corrupt value warns once more only for the changed provider.
+		e.sql(`UPDATE settings SET value = 'bad-secret-2' WHERE key = ?`, settingAuthGoogleSecret)
+		for range 2 {
+			must(e.Instance(ctx))(t)
+		}
+		if got := countFor("google"); got != 2 {
+			t.Fatalf("google warned %d times after value change, want 2:\n%s", got, logBuf.String())
+		}
+		if countFor("github") != 1 || countFor("oidc") != 1 {
+			t.Fatalf("unchanged providers warned again:\n%s", logBuf.String())
+		}
+
+		// Fixing a provider clears its warning state so a later failure warns once again.
+		must(e.SaveAuthProvider(ctx, admin, "google", AuthProviderInput{ClientID: "g-id", ClientSecret: "g-secret-2"}))(t)
+		must(e.Instance(ctx))(t)
+		e.sql(`UPDATE settings SET value = 'bad-secret-2' WHERE key = ?`, settingAuthGoogleSecret)
+		for range 2 {
+			must(e.Instance(ctx))(t)
+		}
+		if got := countFor("google"); got != 3 {
+			t.Fatalf("google warned %d times after fix and re-break, want 3:\n%s", got, logBuf.String())
+		}
+		for _, raw := range []string{"bad-secret-1", "bad-secret-2", "g-secret-2"} {
+			if strings.Contains(logBuf.String(), raw) {
+				t.Fatalf("log leaked %q:\n%s", raw, logBuf.String())
+			}
+		}
+	})
+}
+
+func TestAuthProviderConcurrentChanges(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		admin := e.makeAdmin()
+
+		otherIssuer := "https://other.example.com/realms/team"
+		oidcSrv := newSignInServer(t, e.clock)
+		otherSrv := newSignInServer(t, e.clock)
+		otherSrv.about["issuer"] = otherIssuer
+		otherSrv.about["authorization_endpoint"] = otherIssuer + "/authorize"
+		otherSrv.about["token_endpoint"] = otherIssuer + "/token"
+		otherSrv.about["jwks_uri"] = otherIssuer + "/keys"
+		otherSrv.about["userinfo_endpoint"] = otherIssuer + "/me"
+		e.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			if strings.HasPrefix(r.URL.String(), otherIssuer) {
+				reqCopy := r.Clone(r.Context())
+				u2, _ := url.Parse(strings.Replace(r.URL.String(), otherIssuer, testIssuer, 1))
+				reqCopy.URL = u2
+				return otherSrv.RoundTrip(reqCopy)
+			}
+			return oidcSrv.RoundTrip(r)
+		})}
+
+		t.Run("stale oidc save after issuer change", func(t *testing.T) {
+			must(e.SaveAuthProvider(ctx, admin, "oidc", AuthProviderInput{
+				Issuer: testIssuer, ClientID: "oidc-1", ClientSecret: "secret-1", Name: "Team ID",
+			}))(t)
+			fired := false
+			e.beforeAuthProviderTx = func(op, name string) {
+				if fired || op != "save" || name != "oidc" {
+					return
+				}
+				fired = true
+				must(e.SaveAuthProvider(ctx, admin, "oidc", AuthProviderInput{
+					Issuer: otherIssuer, ClientID: "oidc-1", ClientSecret: "secret-2", Name: "Other",
+				}))(t)
+			}
+			defer func() { e.beforeAuthProviderTx = nil }()
+
+			_, err := e.SaveAuthProvider(ctx, admin, "oidc", AuthProviderInput{
+				Issuer: testIssuer, ClientID: "oidc-1", Name: "Stale Name",
+			})
+			e.refused(err, "stale")
+			if !fired {
+				t.Fatal("beforeAuthProviderTx hook did not run")
+			}
+			p := must(e.AuthProviders(ctx, admin))(t)[2]
+			if !p.Configured || !p.HasSecret || p.Issuer != otherIssuer || p.Name != "Other" {
+				t.Fatalf("after stale save, oidc = %+v", p)
+			}
+		})
+
+		t.Run("stale oidc save after delete", func(t *testing.T) {
+			must(e.SaveAuthProvider(ctx, admin, "oidc", AuthProviderInput{
+				Issuer: testIssuer, ClientID: "oidc-1", ClientSecret: "secret-1", Name: "Team ID",
+			}))(t)
+			fired := false
+			e.beforeAuthProviderTx = func(op, name string) {
+				if fired || op != "save" || name != "oidc" {
+					return
+				}
+				fired = true
+				e.ok(e.DeleteAuthProvider(ctx, admin, "oidc"))
+			}
+			defer func() { e.beforeAuthProviderTx = nil }()
+
+			_, err := e.SaveAuthProvider(ctx, admin, "oidc", AuthProviderInput{
+				Issuer: testIssuer, ClientID: "oidc-1", Name: "Zombie",
+			})
+			e.refused(err, "stale")
+			p := must(e.AuthProviders(ctx, admin))(t)[2]
+			if p.Source != "none" || p.Configured || p.HasSecret {
+				t.Fatalf("after stale save following delete, oidc = %+v", p)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM settings WHERE key IN (?, ?)`, settingAuthOIDCConfig, settingAuthOIDCSecret); n != 0 {
+				t.Fatalf("deleted oidc left %d setting rows", n)
+			}
+		})
+
+		t.Run("stale google save after client id change and delete", func(t *testing.T) {
+			must(e.SaveAuthProvider(ctx, admin, "google", AuthProviderInput{ClientID: "g-1", ClientSecret: "gs-1"}))(t)
+			fired := false
+			e.beforeAuthProviderTx = func(op, name string) {
+				if fired || op != "save" || name != "google" {
+					return
+				}
+				fired = true
+				must(e.SaveAuthProvider(ctx, admin, "google", AuthProviderInput{ClientID: "g-2", ClientSecret: "gs-2"}))(t)
+			}
+			defer func() { e.beforeAuthProviderTx = nil }()
+
+			_, err := e.SaveAuthProvider(ctx, admin, "google", AuthProviderInput{ClientID: "g-1", Enabled: ptr(false)})
+			e.refused(err, "stale")
+			p := must(e.AuthProviders(ctx, admin))(t)[0]
+			if !p.Configured || !p.Enabled || !p.HasSecret || p.ClientID != "g-2" {
+				t.Fatalf("after stale google save, google = %+v", p)
+			}
+
+			fired = false
+			e.beforeAuthProviderTx = func(op, name string) {
+				if fired || op != "save" || name != "google" {
+					return
+				}
+				fired = true
+				e.ok(e.DeleteAuthProvider(ctx, admin, "google"))
+			}
+			_, err = e.SaveAuthProvider(ctx, admin, "google", AuthProviderInput{ClientID: "g-2", Enabled: ptr(false)})
+			e.refused(err, "stale")
+			p = must(e.AuthProviders(ctx, admin))(t)[0]
+			if p.Source != "none" || p.Configured || p.HasSecret {
+				t.Fatalf("after stale google save following delete, google = %+v", p)
+			}
+		})
+
+		if e.DB.Dialect == store.Postgres {
+			t.Run("postgres advisory lock held during save and delete", func(t *testing.T) {
+				seen := map[string]bool{}
+				e.afterAuthProviderLock = func(q *store.Q, op, name string) {
+					if name != "oidc" {
+						return
+					}
+					var key int64
+					err := q.Get(ctx, &key, `SELECT ((classid::bigint << 32) | objid::bigint)
+						FROM pg_locks
+						WHERE locktype = 'advisory' AND granted AND objsubid = 1
+							AND pid = pg_backend_pid()
+							AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)
+					e.ok(err)
+					var acquired bool
+					e.ok(e.DB.Tx(ctx, func(q2 *store.Q) error {
+						return q2.Get(ctx, &acquired, `SELECT pg_try_advisory_xact_lock(?)`, key)
+					}))
+					if acquired {
+						t.Fatalf("%s did not block a second transaction from acquiring the auth provider lock", op)
+					}
+					seen[op] = true
+				}
+				defer func() { e.afterAuthProviderLock = nil }()
+
+				must(e.SaveAuthProvider(ctx, admin, "oidc", AuthProviderInput{
+					Issuer: testIssuer, ClientID: "oidc-lock", ClientSecret: "lock-secret",
+				}))(t)
+				e.ok(e.DeleteAuthProvider(ctx, admin, "oidc"))
+				if !seen["save"] || !seen["delete"] {
+					t.Fatalf("expected save and delete locks checked, got %+v", seen)
+				}
+			})
 		}
 	})
 }

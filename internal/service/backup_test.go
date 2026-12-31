@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -89,6 +90,7 @@ func (e *env) fill() {
 	e.sql(`INSERT INTO api_keys (id, user_id, kind, name, prefix, key_hash, scopes, limited, own_names, created_at) VALUES (?, ?, 'browser', 'Mac', 'oauth', 'oauth-no-key-hash', 'read,write', FALSE, FALSE, ?)`, oauthKey, bot.UserID, now)
 	teamRoot, teamChild, talk, brainCore, brainNote := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
 	errSource, issueTpl, questionRow, reportID := store.NewID(), store.NewID(), store.NewID(), store.NewID()
+	importConn, importRun := store.NewID(), store.NewID()
 	// This row comes before that of the agent that it belongs to.
 	e.sql(`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES ('0tool', 'agent', ?, ?, 'Tool', 1, 1)`, e.owner.UserID, bot.UserID)
 	convA, convB := orderedPair("0tool", bot.UserID)
@@ -187,17 +189,22 @@ func (e *env) fill() {
 		{"lead_waiting_wakes", "project_id, leader_agent_id, last_woken_at, job_id", []any{e.p.ID, bot.UserID, now, job}},
 		{"lead_waiting_named", "project_id, leader_agent_id, issue_id, named_at", []any{e.p.ID, bot.UserID, first.ID, now}},
 		{"lead_stuck_events", "id, project_id, issue_id, leader_agent_id, stuck_agent_id, cause, cause_key, cause_job_id, cause_kind, detail, woken_at, job_id, passed_on_at, escalated_at, resolved_at, created_at", []any{store.NewID(), e.p.ID, first.ID, bot.UserID, bot.UserID, "job_failed", "job:" + job, job, "failed", odd, now, job, nil, nil, nil, now}},
-		{"lead_no_next_events", "id, project_id, issue_id, outside, missing, since_at, found_at, resolved_at, status_id, status_name, assignee_id, assignee_kind, last_job_id, last_job_state, last_job_reason, pr_repo_id, pr_number, pr_head_sha, pr_build_state, review_verdict, merge_wake_json, review_wake_json", []any{store.NewID(), e.p.ID, first.ID, false, "in review, no review job", now - 1_800_000, now, nil, e.p.status("In Review"), "In Review", bot.UserID, "agent", job, "done", "assigned", repo, 4, "abc1234", "passed", "ok", `{"repo_id":"` + repo + `","pr_number":4,"head_sha":"abc1234","attempts":1,"auto_tries":0,"created_at":1,"updated_at":1}`, ""}},
+		{"lead_no_next_events", "id, project_id, issue_id, outside, missing, since_at, found_at, resolved_at, status_id, status_name, assignee_id, assignee_kind, step_agent_id, step_kind, seen_rounds, leader_agent_id, woken_at, job_id, escalated_at, last_job_id, last_job_state, last_job_reason, pr_repo_id, pr_number, pr_head_sha, pr_build_state, review_verdict, merge_wake_json, review_wake_json", []any{store.NewID(), e.p.ID, first.ID, false, "in review, no review job", now - 1_800_000, now, nil, e.p.status("In Review"), "In Review", bot.UserID, "agent", bot.UserID, "merge", 1, bot.UserID, now, job, nil, job, "done", "assigned", repo, 4, "abc1234", "passed", "ok", `{"repo_id":"` + repo + `","pr_number":4,"head_sha":"abc1234","attempts":1,"auto_tries":0,"created_at":1,"updated_at":1}`, ""}},
 		{"default_branch_red_alerts", "project_id, repo_id, branch, commit_sha, state, failed_checks, leader_agent_id, job_id, input_id, woken_at, resolved_at, created_at, updated_at", []any{e.p.ID, repo, "main", "abc1234", "woken", `[{"name":"test","url":"https://github.com/nova-works/rocket/commit/abc1234"}]`, bot.UserID, job, "inp-1", now, nil, now, now}},
 		{"project_release_settings", "project_id, who, wait_minutes, updated_at", []any{e.p.ID, "top_agent", 15, now}},
 		{"release_ready_state", "release_id, project_id, dirty, is_ready, ready_seq, woken_seq, updated_at", []any{release.ID, e.p.ID, false, true, 1, 1, now}},
 		{"release_ready_wakes", "id, release_id, project_id, job_id, woken_at", []any{store.NewID(), release.ID, e.p.ID, job, now}},
+		{"release_stalls", "id, project_id, release_id, kind, open_issues_json, since_at, found_at, leader_agent_id, woken_at, job_id, ready_wake_id, escalated_at, resolved_at", []any{store.NewID(), e.p.ID, release.ID, releaseStallBlockedOpen, `[{"key":"NOVA-1","blockers":[{"key":"NOVA-2","project_id":"` + e.p.ID + `"}]}]`, now - 1_800_000, now, bot.UserID, now, job, nil, nil, nil}},
 		{"release_tags", "release_id, project_id, repo_id, tag_name, commit_sha, default_branch, state, requested_by, requested_at, tag_at, claim_id, claimed_at, ended_by, ended_at, end_reason, end_note, tag_object_sha, tagged_at, lead_notice, lead_notice_at, ref_attempted, runs_checked_at, runs_settled, updated_at", []any{release.ID, e.p.ID, repo, "v1.0.0", "abc1234", "main", "announced", bot.UserID, now, now + 900_000, nil, nil, nil, nil, "", "", "", nil, "", nil, false, nil, false, now}},
 		{"release_tag_waits", "release_id, project_id, repo_id, tag_name, commit_sha, default_branch, requested_by, requested_at, updated_at", []any{release.ID, e.p.ID, repo, "v1.0.0", "abc1234", "main", bot.UserID, now, now}},
 		{"release_tag_failures", "release_id, run_id, workflow_id, project_id, repo_id, tag_name, commit_sha, run_url, failed_jobs, woken_at, job_id, needs_you, created_at", []any{release.ID, 42, 1, e.p.ID, repo, "v1.0.0", "abc1234", "https://github.com/nova-works/rocket/actions/runs/42", `["publish"]`, now, job, false, now}},
 		{"short_links", "code, path, created_by, created_at", []any{"Ab12Cd3", "/i/" + first.ID, e.owner.UserID, now}},
 		{"reports", "id, sender_id, owner_id, workspace_id, issue_id, number, kind, title, decline_kind, decline_reason, declined_at, declined_by, created_at, updated_at", []any{reportID, e.owner.UserID, e.owner.UserID, e.ws.ID, first.ID, 1, "broken", odd, "declined", "Out of scope", now, bot.UserID, now, now}},
 		{"report_notices", "id, report_id, kind, ref_key, created_at", []any{store.NewID(), reportID, noticeReportDeclined, "1", now}},
+		{"import_connections", "id, workspace_id, kind, address, account, token, token_expires_at, token_version, created_by, created_at, updated_at", []any{importConn, e.ws.ID, "test_source", "https://source.example.com", "importer@example.com", "sealed", now + 86_400_000, 1, e.owner.UserID, now, now}},
+		{"imports", "id, workspace_id, connection_id, project_id, source, source_site, source_key, source_name, target_key, mode, state, mapping, place, counts, note_counts, progress_at, stop_reason, outside, started_by, started_key_id, started_via, token_version, created_at, updated_at", []any{importRun, e.ws.ID, importConn, e.p.ID, "test_source", "https://source.example.com", "SRC", "Source", e.p.Key, ImportModeImport, ImportStateStopped, "{}", `{"cursor":"1"}`, `{"issues":{"done":1,"total":2}}`, `{"note":1}`, now, ImportStopUser, true, e.owner.UserID, nil, "web", nil, now, now}},
+		{"import_records", "id, project_id, source, site, kind, external_id, local_id, state, data, created_at, updated_at", []any{store.NewID(), e.p.ID, "test_source", "https://source.example.com", "issue", "SRC-1", first.ID, ImportRecordDone, `{"note":"ok"}`, now, now}},
+		{"import_notes", "id, import_id, reason, external_id, detail, data, created_at", []any{store.NewID(), importRun, "skipped", "SRC-2", odd, `{"k":"v"}`, now}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))
@@ -424,6 +431,12 @@ func TestRestoreWithOtherKey(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		e.fill()
+		admin := e.makeAdmin()
+		oidcSrv := newSignInServer(t, e.clock)
+		e.HTTP = &http.Client{Transport: oidcSrv}
+		must(e.SaveAuthProvider(ctx, admin, "google", AuthProviderInput{ClientID: "g-id", ClientSecret: "g-secret"}))(t)
+		must(e.SaveAuthProvider(ctx, admin, "github", AuthProviderInput{ClientID: "gh-id", ClientSecret: "gh-secret"}))(t)
+		must(e.SaveAuthProvider(ctx, admin, "oidc", AuthProviderInput{Issuer: testIssuer, ClientID: "o-id", ClientSecret: "o-secret", Name: "Team ID"}))(t)
 		e.sql(`UPDATE two_factor SET confirmed_at = 1`)
 		target := filepath.Join(t.TempDir(), "kura.tar.gz")
 		must(e.Backup(ctx, target))(t)
@@ -431,6 +444,7 @@ func TestRestoreWithOtherKey(t *testing.T) {
 		cfg.DataDir, cfg.SecretKey = t.TempDir(), bytes.Repeat([]byte{8}, 32)
 		db := storetest.Empty(t, e.DB.Dialect)
 		s := must(New(db, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test"))(t)
+		s.HTTP = &http.Client{Transport: oidcSrv}
 		if err := s.Restore(ctx, target, false); err != ErrOtherKey {
 			t.Fatalf("got %v", err)
 		}
@@ -441,8 +455,34 @@ func TestRestoreWithOtherKey(t *testing.T) {
 			t.Fatal(err)
 		}
 		o := &env{Service: s, t: t}
-		if n := o.count(`SELECT COUNT(*) FROM webhooks WHERE enabled`) + o.count(`SELECT COUNT(*) FROM two_factor`); n != 0 {
-			t.Errorf("%d webhooks and second factors are still on", n)
+		if n := o.count(`SELECT COUNT(*) FROM webhooks WHERE enabled`) + o.count(`SELECT COUNT(*) FROM two_factor`) + o.count(`SELECT COUNT(*) FROM import_connections WHERE token IS NOT NULL`); n != 0 {
+			t.Errorf("%d webhooks, second factors and import tokens are still present", n)
+		}
+		if n := o.count(`SELECT COUNT(*) FROM settings WHERE key IN ('auth_google_secret', 'auth_github_secret', 'auth_oidc_secret')`); n != 0 {
+			t.Errorf("%d provider secrets are still present", n)
+		}
+		providers := must(s.AuthProviders(ctx, admin))(t)
+		wantIDs := []string{"g-id", "gh-id", "o-id"}
+		for i, p := range providers {
+			if p.Source != "db" || p.Configured || p.Enabled || p.HasSecret || p.ClientID != wantIDs[i] {
+				t.Errorf("restored provider %s = %+v", p.Provider, p)
+			}
+		}
+		if providers[2].Issuer != testIssuer || providers[2].Name != "Team ID" {
+			t.Errorf("restored oidc metadata = %+v", providers[2])
+		}
+		for _, tc := range []struct {
+			name string
+			in   AuthProviderInput
+		}{
+			{"google", AuthProviderInput{ClientID: "g-id", ClientSecret: "g-secret-new"}},
+			{"github", AuthProviderInput{ClientID: "gh-id", ClientSecret: "gh-secret-new"}},
+			{"oidc", AuthProviderInput{Issuer: testIssuer, ClientID: "o-id", ClientSecret: "o-secret-new", Name: "Team ID"}},
+		} {
+			saved := must(s.SaveAuthProvider(ctx, admin, tc.name, tc.in))(t)
+			if !saved.Configured || !saved.Enabled || !saved.HasSecret {
+				t.Errorf("re-entered %s = %+v", tc.name, saved)
+			}
 		}
 		must(o.login("tina@example.com", password, ""))(t)
 	})

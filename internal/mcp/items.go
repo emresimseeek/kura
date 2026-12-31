@@ -33,6 +33,10 @@ func (c *call) filter(ctx context.Context, workspaceID, projectID, ref string) (
 	if err != nil {
 		return service.SavedFilter{}, err
 	}
+	return pickFilter(projectID, ref, all)
+}
+
+func pickFilter(projectID, ref string, all []service.SavedFilter) (service.SavedFilter, error) {
 	if projectID != "" {
 		all = slices.DeleteFunc(all, func(f service.SavedFilter) bool { return f.ProjectID != nil && *f.ProjectID != projectID })
 	}
@@ -41,7 +45,11 @@ func (c *call) filter(ctx context.Context, workspaceID, projectID, ref string) (
 
 // savedFilter reads what a saved filter asks for.
 func (c *call) savedFilter(ctx context.Context, workspaceID, projectID, ref string) (service.IssueFilter, error) {
-	f, err := c.filter(ctx, workspaceID, projectID, ref)
+	all, err := c.s.FiltersForUse(ctx, c.a, workspaceID)
+	if err != nil {
+		return service.IssueFilter{}, err
+	}
+	f, err := pickFilter(projectID, ref, all)
 	if err != nil {
 		return service.IssueFilter{}, err
 	}

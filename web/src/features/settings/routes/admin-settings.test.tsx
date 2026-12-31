@@ -150,7 +150,7 @@ describe("AdminSettings sign-in providers", () => {
     await actor.type(issuerInput, "https://id.example.com/realms/new");
     expect(
       screen.getByText(
-        "Changing the issuer means people linked to the previous server must link their account again. Their old links stay if you switch back. Enter the client secret again.",
+        "Changing the issuer means people linked to the previous server must link their account again. Their old link stays only until they link to the new server. Enter the client secret again.",
       ),
     ).toBeInTheDocument();
     const saveButton = screen.getAllByRole("button", { name: "Save" }).at(-1);
@@ -164,6 +164,144 @@ describe("AdminSettings sign-in providers", () => {
     expect(
       calls.some((c) => c.method === "PUT" && c.path === "/admin/settings/providers/oidc"),
     ).toBe(false);
+  });
+
+  it("leaves provider toggles out of Save settings after setting up, toggling join, and removing a provider", async () => {
+    let settings = makeSettings({ google: false, github: false, oidc: false, oidc_join: false });
+    let providers = makeProviders({
+      oidc: {
+        source: "db",
+        configured: true,
+        enabled: true,
+        client_id: "oidc-id",
+        has_secret: true,
+        issuer: "https://id.example.com/realms/team",
+        name: "Team ID",
+        join: true,
+      },
+    });
+    const calls = mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/settings": () => settings,
+      "PATCH /admin/settings": ({ body }: { body: Record<string, unknown> }) => {
+        settings = { ...settings, ...body };
+        if (typeof body.oidc_join === "boolean") {
+          providers = providers.map((item) =>
+            item.provider === "oidc" ? { ...item, join: body.oidc_join as boolean } : item,
+          );
+        }
+        return settings;
+      },
+      "GET /admin/settings/providers": () => providers,
+      "PUT /admin/settings/providers/google": ({ body }: { body: Record<string, unknown> }) => {
+        const next: AuthProvider = {
+          provider: "google",
+          source: "db",
+          configured: true,
+          enabled: true,
+          client_id: String(body.client_id ?? ""),
+          has_secret: true,
+          redirect_url: "https://kura.example.com/api/v1/auth/oauth/google/callback",
+          issuer: "",
+          name: "",
+          trust_email: false,
+          join: false,
+        };
+        providers = providers.map((item) => (item.provider === "google" ? next : item));
+        settings = { ...settings, google: true };
+        return next;
+      },
+      "DELETE /admin/settings/providers/google": () => {
+        const reset = makeProviders().find((item) => item.provider === "google");
+        if (!reset) throw new Error("missing google fixture");
+        providers = providers.map((item) => (item.provider === "google" ? reset : item));
+        settings = { ...settings, google: false };
+        return undefined;
+      },
+    });
+    const actor = userEvent.setup();
+    renderApp("/settings/admin/settings");
+
+    const nameInput = await screen.findByLabelText("Instance name");
+    const saveSettingsButton = screen.getByRole("button", { name: "Save settings" });
+
+    // 1. Set up Google, then save the main settings form.
+    const setUpButtons = await screen.findAllByRole("button", { name: "Set up" });
+    const setUpGoogle = setUpButtons[0];
+    if (!setUpGoogle) throw new Error("missing google setup button");
+    await actor.click(setUpGoogle);
+    await actor.type(screen.getByLabelText("Client ID"), "google-id-1");
+    await actor.type(screen.getByLabelText("Client secret"), "google-secret-1");
+    await actor.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+
+    await actor.clear(nameInput);
+    await actor.type(nameInput, "Kura A");
+    await actor.click(saveSettingsButton);
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings"),
+      ).toHaveLength(1),
+    );
+
+    // 2. Switch off OIDC joining, then save the main settings form.
+    await actor.click(screen.getByRole("button", { name: "Edit" }));
+    await actor.click(
+      await screen.findByLabelText("New people may join through Team ID", { exact: false }),
+    );
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings"),
+      ).toHaveLength(2),
+    );
+    expect(
+      calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings")[1]?.body,
+    ).toEqual({ oidc_join: false });
+
+    await actor.clear(nameInput);
+    await actor.type(nameInput, "Kura B");
+    await actor.click(saveSettingsButton);
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings"),
+      ).toHaveLength(3),
+    );
+
+    // 3. Remove Google (which was on), then save the main settings form.
+    const removeButton = screen.getAllByRole("button", { name: "Remove" })[0];
+    if (!removeButton) throw new Error("missing google remove button");
+    await actor.click(removeButton);
+    const removeDialog = await screen.findByRole("alertdialog");
+    await actor.click(within(removeDialog).getByRole("button", { name: "Remove provider" }));
+    await waitFor(() =>
+      expect(
+        calls.some((c) => c.method === "DELETE" && c.path === "/admin/settings/providers/google"),
+      ).toBe(true),
+    );
+
+    await actor.clear(nameInput);
+    await actor.type(nameInput, "Kura C");
+    await actor.click(saveSettingsButton);
+    await waitFor(() =>
+      expect(
+        calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings"),
+      ).toHaveLength(4),
+    );
+
+    const patches = calls.filter((c) => c.method === "PATCH" && c.path === "/admin/settings");
+    for (const index of [0, 2, 3]) {
+      const body = patches[index]?.body as Record<string, unknown>;
+      for (const field of ["google", "github", "oidc", "oidc_join"]) {
+        expect(body).not.toHaveProperty(field);
+      }
+    }
+    expect(patches[0]?.body).toMatchObject({ name: "Kura A" });
+    expect(patches[2]?.body).toMatchObject({ name: "Kura B" });
+    expect(patches[3]?.body).toMatchObject({ name: "Kura C" });
   });
 
   it("renders provider setup texts in Turkish", async () => {

@@ -1,0 +1,3 @@
+### Fixed
+
+- Queue a job when a runner job ends (`done`, `failed`, `time`, or canceled because its own issue was resolved) for each open issue it gave itself or claimed beside its own, carrying holds across job re-handoffs (limits, sign-outs, interruptions, moves, and retries from waiting), retrying safely on repeated ends, treating `self_assigned` like `assigned` for owed work and merged-branch follow-ups, waiting for blockers, free slots, limits, and quiet hours, honoring `wakes.assigned` and project approval rules, skipping issues that are in backlog, in review, stopped, waiting, or from outside (and jobs stopped by a person, paused, canceled for lost access, or working on outside text), and running at most once until someone else changes or writes on the issue.

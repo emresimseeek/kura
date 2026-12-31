@@ -651,7 +651,7 @@ export const settings: Translation<typeof english> = {
     "Sunucunun kendini tanıttığı herkese açık tam https:// adresi. Özel bir sunucu ya da localhost için sunucuda KURA_OIDC_ISSUER ayarla.",
   "instance.providerIssuerRequired": "Issuer adresini gir.",
   "instance.providerIssuerChangeWarning":
-    "Issuer'ı değiştirmek, önceki sunucuya bağlı kişilerin hesaplarını yeniden bağlamasını gerektirir. Geri dönersen eski bağlantıları durur. Client secret'ı yeniden gir.",
+    "Issuer'ı değiştirmek, önceki sunucuya bağlı kişilerin hesaplarını yeniden bağlamasını gerektirir. Eski bağlantıları yalnızca yeni sunucuya bağlanana kadar saklanır. Client secret'ı yeniden gir.",
   "instance.providerClientId": "Client ID",
   "instance.providerClientIdRequired": "Client ID gir.",
   "instance.providerClientSecret": "Client secret",
@@ -824,6 +824,8 @@ export const settings: Translation<typeof english> = {
   "audit.action.project.visibility": "Görünürlük değişti",
   "audit.action.provider.linked": "Giriş yöntemi bağlandı",
   "audit.action.provider.unlinked": "Giriş yöntemi ayrıldı",
+  "audit.action.settings.provider_removed": "Giriş sağlayıcısı kaldırıldı",
+  "audit.action.settings.provider_updated": "Giriş sağlayıcısı değişti",
   "audit.action.settings.updated": "Ayarlar değişti",
   "audit.action.two_factor.disabled": "İki adımlı giriş kapatıldı",
   "audit.action.two_factor.enabled": "İki adımlı giriş açıldı",
