@@ -1132,6 +1132,8 @@ func (s *Service) messageJobWaitNote(ctx context.Context, q *store.Q, p Project,
 		return "Queued; waits because the project's concurrent-agent limit is reached. It starts when another job finishes.", nil
 	case waitBlocker:
 		return "Queued; waits for an open blocker. Resolve or unlink the blocker, or wait for its pull requests to merge.", nil
+	case waitBlockerDone:
+		return "Queued; waits for an open blocker to finish after a previous job ended without a pull request. Resolve or unlink the blocker, or wait for its pull requests to merge.", nil
 	case waitOldRunner:
 		if sameOwner {
 			return fmt.Sprintf("Queued; runner %s needs Kura 2.2 or newer for this job. Update the runner so the job can start.", rName), nil
@@ -1471,7 +1473,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			if err := s.publishJobTarget(ctx, q, open[0].ID, open[0].IssueID, open[0].TalkID, acc.Project.ID, "job.changed", nil); err != nil {
 				return err
 			}
-			if open[0].State == jobQueued && open[0].HandedAt == nil && open[0].Detail == waitBlocker {
+			if open[0].State == jobQueued && open[0].HandedAt == nil && isBlockerWaitDetail(open[0].Detail) {
 				if err := s.refreshJobWait(ctx, q, is.ID); err != nil {
 					return err
 				}

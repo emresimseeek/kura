@@ -79,8 +79,8 @@ type Service struct {
 	afterAuthProviderLock func(q *store.Q, op, name string)
 	aead                  cipher.AEAD
 	hooks                 *http.Client
-	// limits counts for 15 minutes, shortLinks for an hour, daily for a day, errorLimits for a minute.
-	limits, shortLinks, daily, errorLimits *limiter
+	// limits counts for 15 minutes, shortLinks for an hour, daily for a day, errorLimits and publicLimits for a minute.
+	limits, shortLinks, daily, errorLimits, publicLimits *limiter
 	// hashing and importing hold one value for each that runs.
 	hashing, importing chan struct{}
 	// hashMemory is what a new password hash needs, in KiB.
@@ -93,6 +93,7 @@ type Service struct {
 	wakeLost        wakeLostState
 	git             gitClients
 	oidc            oidcState
+	googleKeys      googleKeySetState
 	ssoWarn         ssoWarnState
 	runners         runnerHub
 	selfErr         selfErrors
@@ -100,14 +101,17 @@ type Service struct {
 	wakePollTimeout time.Duration
 	importTurnTime  time.Duration
 	// onImportStep runs at named stages inside runNextImport. Tests set it.
-	onImportStep  func(step, id string)
-	jiraHTTP      *http.Client
-	importMu      sync.RWMutex
-	importSources map[string]ImportSource
-	activeImports map[string]context.CancelFunc
-	stop          context.CancelFunc
-	stopped       context.Context
-	ready         atomic.Bool
+	onImportStep    func(step, id string)
+	jiraHTTP        *http.Client
+	maxImportIssues int64
+	maxImportItems  int64
+	importBatchSize int
+	importMu        sync.RWMutex
+	importSources   map[string]ImportSource
+	activeImports   map[string]context.CancelFunc
+	stop            context.CancelFunc
+	stopped         context.Context
+	ready           atomic.Bool
 }
 
 func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Service, error) {
@@ -139,7 +143,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		clock: time.Now, diskSpace: blobs.Space,
 		checkFreeSpace: func() (uint64, error) { free, _, err := files.FreeSpace(cfg.DataDir); return free, err },
 		checkLoadLimit: defaultCheckLoadLimit,
-		aead:           aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), shortLinks: newLimiter(time.Hour), daily: newLimiter(24 * time.Hour), errorLimits: newLimiter(time.Minute), hashing: make(chan struct{}, 2),
+		aead:           aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), shortLinks: newLimiter(time.Hour), daily: newLimiter(24 * time.Hour), errorLimits: newLimiter(time.Minute), publicLimits: newLimiter(time.Minute), hashing: make(chan struct{}, 2),
 		importing: make(chan struct{}, 1), hashMemory: argonMemory, pollTimeout: runnerPollTimeout,
 		selfErr: newSelfErrors(cfg),
 		stop:    stop, stopped: stopped,

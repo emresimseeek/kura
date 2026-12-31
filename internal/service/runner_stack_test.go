@@ -459,6 +459,13 @@ func TestPullRequestSkippedWithoutOwnCommitsAndDetailedRefusal(t *testing.T) {
 			if n := e.count(`SELECT COUNT(*) FROM agent_pulls WHERE repo_id = ? AND issue_id = ?`, repoID, is.ID); n != 0 {
 				t.Fatalf("%s: expected no agent_pulls row, got %d", title, n)
 			}
+			var resumeDetail string
+			e.ok(e.DB.Q().Get(ctx, &resumeDetail, `SELECT detail FROM agent_jobs WHERE issue_id = ? AND state = 'queued' AND reason = 'resume'`, is.ID))
+			if resumeDetail != waitBlockerDone {
+				t.Fatalf("%s: expected resume waiting with %q, got %q", title, waitBlockerDone, resumeDetail)
+			}
+			// Clear the queued resume so merging pr1 later does not let these older jobs preempt isSameGone.
+			e.sql(`DELETE FROM agent_jobs WHERE issue_id = ? AND state = 'queued' AND reason = 'resume'`, is.ID)
 		}
 
 		// Branch at main (behind the open blocker PR): no PR opened against blocker or main.
@@ -1672,6 +1679,404 @@ func TestMessageAgentKeepsReadyStackBase(t *testing.T) {
 		}
 		if rjFollow == nil || rjFollow.Repo == nil || rjFollow.Repo.BaseBranch != rjB.Repo.Branch {
 			t.Fatalf("expected follow-up agent_message job to keep stack base %s, got %+v", rjB.Repo.Branch, rjFollow)
+		}
+	})
+}
+
+func TestStackResumeWaitsForBlockerToFinish(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("StackWaitDoneBox", worksForMembers)
+		e.clock = fake.Now
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
+		// Disable automatic CI wake jobs so flipping a blocker's checks red/green below does not queue a ci job on the blocker.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsStack: ptr(true), AgentsCIAttempts: ptr(int64(0))}))(t)
+
+		repo := fake.NewRepo("nova-works/stackwait", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, _, _ = e.connected(app, instID, repo)
+
+		lead := f.bot
+		coder := e.runnerAgent(e.owner, "WaitDoneCoder")
+		must(e.SetAgentSetup(ctx, e.owner, lead.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 2, Enabled: true,
+		}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 2, Enabled: true,
+		}))(t)
+		nLead := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: lead.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Coder", AgentID: coder.UserID, ParentID: &nLead.ID}))(t)
+
+		setChecks := func(head, status, conclusion, wantBuildState string) {
+			s := repo.AddCheckSuite(head, "completed", conclusion)
+			repo.AddCheckRun(s, "ci", "completed", conclusion, "")
+			repo.Build(head, status)
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+			var gotState string
+			e.ok(e.DB.Q().Get(ctx, &gotState, `SELECT COALESCE(build_state, '') FROM git_changes WHERE head = ? ORDER BY id DESC LIMIT 1`, head))
+			if gotState != wantBuildState {
+				t.Fatalf("expected build_state=%q for head %s, got %q", wantBuildState, head, gotState)
+			}
+		}
+		ackInputs := func(groups []RunnerJobInputs) {
+			for _, g := range groups {
+				var ids []string
+				for _, it := range g.Items {
+					ids = append(ids, it.ID)
+				}
+				if len(ids) > 0 {
+					e.ok(e.RunnerInputs(ctx, f.ra, g.Job, RunnerInputsAck{Delivered: ids}))
+				}
+			}
+		}
+		mkGreenBlocker := func(title string) (IssueDetail, string, RunnerPullRequestOutput) {
+			b := e.issue(title, IssueInput{AssigneeID: &coder.UserID})
+			rj := f.handoffOne("inst-1")
+			if rj.Issue.ID != b.ID {
+				t.Fatalf("expected blocker %s handed off, got %s", b.ID, rj.Issue.ID)
+			}
+			repo.Branch(rj.Repo.Branch, "main")
+			h := repo.Commit(rj.Repo.Branch, "bot", title)
+			pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+				Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: h, Title: b.Key + " " + title, Body: "Ready",
+			}))(t)
+			setChecks(h, "SUCCESS", "success", "passed")
+			pAck := f.poll("inst-1", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 4)
+			ackInputs(pAck.Inputs)
+			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+			return b, h, pr
+		}
+		pollNoJob := func(t *testing.T, targetID string) {
+			t.Helper()
+			p := f.poll("inst-1", nil, 4)
+			for _, j := range p.Jobs {
+				if j.Issue.ID == targetID {
+					t.Fatalf("expected target job %s not handed off while waiting for blocker to finish, got %+v", targetID, j)
+				}
+			}
+			if len(p.Jobs) != 0 {
+				t.Fatalf("expected no job handed off while waiting for blocker to finish, got %+v", p.Jobs)
+			}
+		}
+		rawJob := func(id string) AgentJob {
+			var j AgentJob
+			e.ok(e.DB.Q().Get(ctx, &j, jobSelect+`WHERE j.id = ?`, id))
+			return j
+		}
+		rawDetail := func(id string) string {
+			return rawJob(id).Detail
+		}
+
+		// Cases 1-3: done without changes, failed, and time without a PR while blocker PR is open and green.
+		for _, tc := range []struct {
+			name    string
+			outcome string
+		}{
+			{name: "done", outcome: "done"},
+			{name: "failed", outcome: "failed"},
+			{name: "time", outcome: "time"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				blocker, bHead, bPR := mkGreenBlocker("Blocker " + tc.name)
+				target := e.issue("Target "+tc.name, IssueInput{AssigneeID: &coder.UserID})
+				must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", target.ID))(t)
+				rj := f.handoffOne("inst-1")
+				if rj.Issue.ID != target.ID || rj.Repo == nil || rj.Repo.BaseBranch == "" {
+					t.Fatalf("expected %s target started on green blocker base, got %+v", tc.name, rj)
+				}
+				pAck := f.poll("inst-1", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 4)
+				ackInputs(pAck.Inputs)
+				e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: tc.outcome}))
+
+				ended := rawJob(rj.ID)
+				if tc.outcome == "done" {
+					if ended.State != jobDone || ended.Detail != emptyDoneDetailText {
+						t.Fatalf("expected ended done job with %q, got state=%s detail=%q", emptyDoneDetailText, ended.State, ended.Detail)
+					}
+				} else {
+					if ended.State != jobFailed {
+						t.Fatalf("expected ended %s job state=failed, got %s", tc.outcome, ended.State)
+					}
+					if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.job_failed'`, target.ID); n != 0 {
+						t.Fatalf("expected no agent.job_failed when resume queued for %s, got %d", tc.outcome, n)
+					}
+					if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ?`, target.ID, stuckCauseJobFailed); n != 0 {
+						t.Fatalf("expected no job_failed lead_stuck event when resume queued for %s, got %d", tc.outcome, n)
+					}
+				}
+
+				var resumeID string
+				e.ok(e.DB.Q().Get(ctx, &resumeID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND state = 'queued' AND reason = 'resume'`, target.ID))
+				if res := rawJob(resumeID); res.Detail != waitBlockerDone || res.IgnoresBlockers {
+					t.Fatalf("expected queued resume with waitBlockerDone and ignores_blockers=false, got %+v", res)
+				}
+				if st := e.load(target.ID).AgentState; deref(st) != agentQueued {
+					t.Fatalf("expected issue agent_state=%s, got %q", agentQueued, deref(st))
+				}
+
+				// Must not start immediately on the green blocker PR, nor loop when checks go green -> red -> green.
+				pollNoJob(t, target.ID)
+				setChecks(bHead, "FAILURE", "failure", "failed")
+				if d := rawDetail(resumeID); d != waitBlockerDone {
+					t.Fatalf("expected detail %q after blocker turned red, got %q", waitBlockerDone, d)
+				}
+				pollNoJob(t, target.ID)
+				setChecks(bHead, "SUCCESS", "success", "passed")
+				if d := rawDetail(resumeID); d != waitBlockerDone {
+					t.Fatalf("expected detail %q after blocker turned green again, got %q", waitBlockerDone, d)
+				}
+				pollNoJob(t, target.ID)
+
+				// In the done subtest, also verify wait-reason integrations while waiting on waitBlockerDone.
+				if tc.name == "done" {
+					// FindNoNextEvents stays silent even past 30m with the runner away.
+					e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, fake.Now().Add(-2*time.Hour).UnixMilli(), f.runner.ID)
+					finds, err := FindNoNextEvents(ctx, e.DB, fake.Now())
+					if err != nil {
+						t.Fatalf("FindNoNextEvents: %v", err)
+					}
+					for _, find := range finds {
+						if find.IssueID == target.ID {
+							t.Fatalf("expected FindNoNextEvents to stay silent for waitBlockerDone, got %+v", find)
+						}
+					}
+					// CheckMissingRunners does not notify runner away when only waitBlockerDone waits.
+					e.ok(e.CheckMissingRunners(ctx, fake.Now()))
+					if n := e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.kind = ?`, noticeRunnerAway); n != 0 {
+						t.Fatalf("expected no runner_away notice for waitBlockerDone, got %d", n)
+					}
+					// Restore runner online so sweepLeadBlockerWait and message delivery see it live.
+					e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, fake.Now().UnixMilli(), f.runner.ID)
+					e.sql(`UPDATE runners SET missing_notified_at = NULL WHERE id = ?`, f.runner.ID)
+
+					// team_collab status text recognizes waitBlockerDone.
+					pObj := must(e.Project(ctx, e.owner, e.p.ID))(t).Project
+					resRow := rawJob(resumeID)
+					note, err := e.messageJobWaitNote(ctx, e.DB.Q(), pObj, resRow, coder.UserID, e.owner.UserID, resRow.Detail, fake.Now().UnixMilli())
+					if err != nil || !strings.Contains(note, "without a pull request") {
+						t.Fatalf("expected waitBlockerDone explanation from messageJobWaitNote, got %q err=%v", note, err)
+					}
+
+					// loadLeadWaitingItems skips waitBlockerDone.
+					items, total, err := loadLeadWaitingItems(ctx, e.DB.Q(), pObj, lead.UserID, 0, []string{coder.UserID}, map[string]string{coder.UserID: "WaitDoneCoder"})
+					if err != nil || total != 0 || len(items) != 0 {
+						t.Fatalf("expected loadLeadWaitingItems to skip waitBlockerDone, got total=%d items=%+v err=%v", total, items, err)
+					}
+
+					// sweepLeadBlockerWait wakes the lead after 5m when the coder is free.
+					back := fake.Now().Add(-6 * time.Minute).UnixMilli()
+					e.sql(`UPDATE agent_jobs SET created_at = ? WHERE id = ?`, back, resumeID)
+					e.sql(`UPDATE issue_links SET created_at = ? WHERE source_id = ? AND target_id = ?`, back, blocker.ID, target.ID)
+					e.ok(e.SweepLeadWatch(ctx, fake.Now()))
+					if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ? AND cause = ?`, target.ID, stuckCauseBlockerWait); n != 1 {
+						t.Fatalf("expected 1 blocker_wait lead_stuck event for waitBlockerDone, got %d", n)
+					}
+					// Clean up the lead_stuck wake job before checking target polling/message wake.
+					e.sql(`DELETE FROM agent_jobs WHERE talk_id IS NOT NULL AND state = 'queued'`)
+
+					// A direct message wakes the waitBlockerDone job; after it finishes done without a PR,
+					// a new resume job waits with waitBlockerDone again.
+					must(e.MessageJob(ctx, e.owner, resumeID, "Status check?"))(t)
+					if d := rawDetail(resumeID); d != "" {
+						t.Fatalf("expected direct message to clear waitBlockerDone, got %q", d)
+					}
+					rjMsg := f.handoffOne("inst-1")
+					if rjMsg.ID != resumeID {
+						t.Fatalf("expected woken job %s handed off, got %s", resumeID, rjMsg.ID)
+					}
+					pMsgAck := f.poll("inst-1", []RunnerRunningRef{{Job: rjMsg.ID, Attempt: rjMsg.Attempt}}, 4)
+					ackInputs(pMsgAck.Inputs)
+					e.ok(e.RunnerEnd(ctx, f.ra, rjMsg.ID, RunnerEndInput{Attempt: rjMsg.Attempt, Outcome: "done"}))
+					e.ok(e.DB.Q().Get(ctx, &resumeID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND state = 'queued' AND reason = 'resume'`, target.ID))
+					if d := rawDetail(resumeID); d != waitBlockerDone {
+						t.Fatalf("expected new resume job back on waitBlockerDone after message run, got %q", d)
+					}
+					pollNoJob(t, target.ID)
+				}
+
+				// Merging the blocker PR clears waitBlockerDone and starts the single resume job on the default branch.
+				repo.Merge(bPR.Number, "squash")
+				e.sql(`UPDATE git_repos SET next_read_at = 0`)
+				e.ok(e.ReadGitRepos(ctx))
+				if d := rawDetail(resumeID); d != "" {
+					t.Fatalf("expected waitBlockerDone cleared after blocker merged, got %q", d)
+				}
+				rjRes := f.handoffOne("inst-1")
+				if rjRes.ID != resumeID || (rjRes.Repo != nil && rjRes.Repo.BaseBranch != "") {
+					t.Fatalf("expected resume job %s started without stack base, got id=%s repo=%+v", resumeID, rjRes.ID, rjRes.Repo)
+				}
+				pResAck := f.poll("inst-1", []RunnerRunningRef{{Job: rjRes.ID, Attempt: rjRes.Attempt}}, 4)
+				ackInputs(pResAck.Inputs)
+				e.ok(e.RunnerEnd(ctx, f.ra, rjRes.ID, RunnerEndInput{Attempt: rjRes.Attempt, Outcome: "done"}))
+				if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, target.ID); n != 0 {
+					t.Fatalf("expected no extra resume after unblocked job ended done, got %d", n)
+				}
+			})
+		}
+
+		// Case 4: A job that ended with a stacked PR of its own (or on an issue with one) is not requeued.
+		bStack, _, _ := mkGreenBlocker("Blocker for stacked PR")
+		stacked := e.issue("Stacked child with PR", IssueInput{AssigneeID: &coder.UserID})
+		must(e.LinkIssue(ctx, e.owner, bStack.ID, "blocks", stacked.ID))(t)
+		rjSt := f.handoffOne("inst-1")
+		repo.Branch(rjSt.Repo.Branch, rjSt.Repo.BaseBranch)
+		hSt := repo.Commit(rjSt.Repo.Branch, "bot", "stacked change")
+		must(e.RunnerPullRequest(ctx, f.ra, rjSt.ID, RunnerPullRequestInput{
+			Attempt: rjSt.Attempt, Branch: rjSt.Repo.Branch, Head: hSt, Title: stacked.Key + " Stacked", Body: "Done",
+		}))(t)
+		pStAck := f.poll("inst-1", []RunnerRunningRef{{Job: rjSt.ID, Attempt: rjSt.Attempt}}, 4)
+		ackInputs(pStAck.Inputs)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjSt.ID, RunnerEndInput{Attempt: rjSt.Attempt, Outcome: "done"}))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, stacked.ID); n != 0 {
+			t.Fatalf("expected no resume after done job opened stacked PR, got %d", n)
+		}
+		// A later failing job on the same issue while its stacked PR is still open also queues no resume.
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at)
+			VALUES ('j-stacked-fail', ?, ?, ?, ?, 'codex', 'resume', 'queued', 0, '', ?)`,
+			coder.UserID, stacked.ID, e.p.ID, f.runner.ID, fake.Now().UnixMilli())
+		rjStFail := f.handoffOne("inst-1")
+		if rjStFail.ID != "j-stacked-fail" {
+			t.Fatalf("expected j-stacked-fail handed off, got %s", rjStFail.ID)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjStFail.ID, RunnerEndInput{Attempt: rjStFail.Attempt, Outcome: "failed", Detail: "transient"}))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, stacked.ID); n != 0 {
+			t.Fatalf("expected no resume after failing job on issue with open stacked PR, got %d", n)
+		}
+
+		// Case 5: Undelivered noBlockerInputKinds input prevents queuing waitBlockerDone resume on failure.
+		bMsg, _, _ := mkGreenBlocker("Blocker with msg input")
+		msgTarget := e.issue("Target with unread msg", IssueInput{AssigneeID: &coder.UserID})
+		must(e.LinkIssue(ctx, e.owner, bMsg.ID, "blocks", msgTarget.ID))(t)
+		rjMT := f.handoffOne("inst-1")
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, created_at) VALUES ('inp-am-wd', ?, 'agent_message', 'Ping', ?)`,
+			rjMT.ID, fake.Now().UnixMilli())
+		e.ok(e.RunnerEnd(ctx, f.ra, rjMT.ID, RunnerEndInput{Attempt: rjMT.Attempt, Outcome: "failed", Detail: "boom"}))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND state = 'queued' AND reason = 'resume'`, msgTarget.ID); n != 0 {
+			t.Fatalf("expected no waitBlockerDone resume when unread agent_message waits, got %d", n)
+		}
+
+		// Case 6: Job owing work ends done without a PR, green blocker, unread agent_message:
+		// follow-up becomes reason=resume, starts at once, and after it ends done without a PR
+		// one resume job waits with waitBlockerDone and starts once the blocker is merged.
+		bDoneMsg, _, bDoneMsgPR := mkGreenBlocker("Blocker with done msg input")
+		doneMsgTarget := e.issue("Target done with unread msg", IssueInput{AssigneeID: &coder.UserID})
+		must(e.LinkIssue(ctx, e.owner, bDoneMsg.ID, "blocks", doneMsgTarget.ID))(t)
+		rjDM := f.handoffOne("inst-1")
+		if rjDM.Issue.ID != doneMsgTarget.ID || rjDM.Repo == nil || rjDM.Repo.BaseBranch == "" {
+			t.Fatalf("expected doneMsgTarget started on green blocker base, got %+v", rjDM)
+		}
+		pDMAck := f.poll("inst-1", []RunnerRunningRef{{Job: rjDM.ID, Attempt: rjDM.Attempt}}, 4)
+		ackInputs(pDMAck.Inputs)
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, created_at) VALUES ('inp-am-done-wd', ?, 'agent_message', ?, ?)`,
+			rjDM.ID, "Status?", fake.Now().UnixMilli())
+		e.ok(e.RunnerEnd(ctx, f.ra, rjDM.ID, RunnerEndInput{Attempt: rjDM.Attempt, Outcome: "done"}))
+		var followID string
+		e.ok(e.DB.Q().Get(ctx, &followID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, doneMsgTarget.ID))
+		followJob := rawJob(followID)
+		if followJob.Reason != "resume" || followJob.Detail != "" || followJob.IgnoresBlockers {
+			t.Fatalf("expected follow-up resume starting immediately without ignores_blockers, got %+v", followJob)
+		}
+		rjDMFollow := f.handoffOne("inst-1")
+		if rjDMFollow.ID != followID || rjDMFollow.Repo == nil || rjDMFollow.Repo.BaseBranch == "" {
+			t.Fatalf("expected follow-up resume %s handed off immediately on green blocker base, got %+v", followID, rjDMFollow)
+		}
+		pDMFAck := f.poll("inst-1", []RunnerRunningRef{{Job: rjDMFollow.ID, Attempt: rjDMFollow.Attempt}}, 4)
+		ackInputs(pDMFAck.Inputs)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjDMFollow.ID, RunnerEndInput{Attempt: rjDMFollow.Attempt, Outcome: "done"}))
+		var doneMsgResumeID string
+		e.ok(e.DB.Q().Get(ctx, &doneMsgResumeID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND state = 'queued' AND reason = 'resume'`, doneMsgTarget.ID))
+		if res := rawJob(doneMsgResumeID); res.Detail != waitBlockerDone || res.IgnoresBlockers {
+			t.Fatalf("expected one queued resume waiting with waitBlockerDone after done+agent_message follow-up, got %+v", res)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, doneMsgTarget.ID); n != 1 {
+			t.Fatalf("expected exactly 1 queued job for doneMsgTarget, got %d", n)
+		}
+		pollNoJob(t, doneMsgTarget.ID)
+		repo.Merge(bDoneMsgPR.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if d := rawDetail(doneMsgResumeID); d != "" {
+			t.Fatalf("expected waitBlockerDone cleared after blocker merged, got %q", d)
+		}
+		rjDMAfter := f.handoffOne("inst-1")
+		if rjDMAfter.ID != doneMsgResumeID || (rjDMAfter.Repo != nil && rjDMAfter.Repo.BaseBranch != "") {
+			t.Fatalf("expected doneMsgResume %s started without stack base after merge, got %+v", doneMsgResumeID, rjDMAfter)
+		}
+		pDMAAck := f.poll("inst-1", []RunnerRunningRef{{Job: rjDMAfter.ID, Attempt: rjDMAfter.Attempt}}, 4)
+		ackInputs(pDMAAck.Inputs)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjDMAfter.ID, RunnerEndInput{Attempt: rjDMAfter.Attempt, Outcome: "done"}))
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, doneMsgTarget.ID); n != 0 {
+			t.Fatalf("expected no extra queued job after doneMsgTarget completed, got %d", n)
+		}
+
+		// Case 7: Blocker's green PR references the blocked issue ('Refs KEY') or names both keys in its title:
+		// done, failed, and time still queue the waitBlockerDone resume job.
+		for _, tc := range []struct {
+			name      string
+			outcome   string
+			titleBoth bool
+			wantMoves bool
+		}{
+			{name: "refs_done", outcome: "done", wantMoves: false},
+			{name: "refs_failed", outcome: "failed", wantMoves: false},
+			{name: "refs_time", outcome: "time", wantMoves: false},
+			{name: "title_both_done", outcome: "done", titleBoth: true, wantMoves: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				target := e.issue("Target "+tc.name, IssueInput{})
+				blocker := e.issue("Blocker "+tc.name, IssueInput{AssigneeID: &coder.UserID})
+				rjB := f.handoffOne("inst-1")
+				if rjB.Issue.ID != blocker.ID {
+					t.Fatalf("expected blocker %s handed off, got %s", blocker.ID, rjB.Issue.ID)
+				}
+				repo.Branch(rjB.Repo.Branch, "main")
+				hB := repo.Commit(rjB.Repo.Branch, "bot", "Blocker "+tc.name)
+				prTitle := blocker.Key + " Blocker " + tc.name
+				prBody := "Ready\n\nRefs " + target.Key
+				if tc.titleBoth {
+					prTitle = blocker.Key + " " + target.Key + " Blocker " + tc.name
+					prBody = "Ready"
+				}
+				must(e.RunnerPullRequest(ctx, f.ra, rjB.ID, RunnerPullRequestInput{
+					Attempt: rjB.Attempt, Branch: rjB.Repo.Branch, Head: hB, Title: prTitle, Body: prBody,
+				}))(t)
+				// Force storePull to re-run planChangeLinks so ReadGitRepos links the PR text/title keys.
+				e.sql(`UPDATE git_changes SET changed_at = 0 WHERE head = ?`, hB)
+				setChecks(hB, "SUCCESS", "success", "passed")
+				pBAck := f.poll("inst-1", []RunnerRunningRef{{Job: rjB.ID, Attempt: rjB.Attempt}}, 4)
+				ackInputs(pBAck.Inputs)
+				e.ok(e.RunnerEnd(ctx, f.ra, rjB.ID, RunnerEndInput{Attempt: rjB.Attempt, Outcome: "done"}))
+
+				var linkedMoves bool
+				if err := e.DB.Q().Get(ctx, &linkedMoves, `SELECT ci.moves FROM git_change_issues ci JOIN git_changes gc ON gc.id = ci.change_id
+					WHERE ci.issue_id = ? AND NOT ci.removed AND gc.head = ?`, target.ID, hB); err != nil {
+					t.Fatalf("%s: expected git_change_issues row for %s on %s: %v", tc.name, target.Key, hB, err)
+				}
+				if linkedMoves != tc.wantMoves {
+					t.Fatalf("%s: expected git_change_issues.moves=%v, got %v", tc.name, tc.wantMoves, linkedMoves)
+				}
+
+				must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", target.ID))(t)
+				must(e.UpdateIssue(ctx, e.owner, target.ID, IssueInput{AssigneeID: &coder.UserID}))(t)
+				rjT := f.handoffOne("inst-1")
+				if rjT.Issue.ID != target.ID || rjT.Repo == nil || rjT.Repo.BaseBranch == "" {
+					t.Fatalf("%s: expected target started on green blocker base, got %+v", tc.name, rjT)
+				}
+				pTAck := f.poll("inst-1", []RunnerRunningRef{{Job: rjT.ID, Attempt: rjT.Attempt}}, 4)
+				ackInputs(pTAck.Inputs)
+				e.ok(e.RunnerEnd(ctx, f.ra, rjT.ID, RunnerEndInput{Attempt: rjT.Attempt, Outcome: tc.outcome}))
+
+				var res AgentJob
+				e.ok(e.DB.Q().Get(ctx, &res, jobSelect+`WHERE j.issue_id = ? AND j.state = 'queued' AND j.reason = 'resume'`, target.ID))
+				if res.Detail != waitBlockerDone || res.IgnoresBlockers {
+					t.Fatalf("%s: expected queued resume with waitBlockerDone and ignores_blockers=false, got %+v", tc.name, res)
+				}
+				pollNoJob(t, target.ID)
+			})
 		}
 	})
 }

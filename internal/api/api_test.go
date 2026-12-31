@@ -201,7 +201,7 @@ func (w *world) build() {
 	w.params = map[string]string{"issue": one.ID, "automation_id": ruleID, "user_id": member.UserID, "type_id": p.Types[1].ID, "key_id": key.ID, "session_id": a.SessionID,
 		"n": "1", "number": "1", "provider": "google", "account": account.ID, "token": invite[strings.LastIndex(invite, "/")+1:],
 		"address_id": addressID, "changeID": changeID, "noteID": noteID, "pinID": pinID, "name": "APP_ENV", "allowId": allowID,
-		"work_id": plannedID, "proposal_id": proposalID, "agent_id": bot.User.ID, "node_id": nodeID, "key": one.Key}
+		"work_id": plannedID, "proposal_id": proposalID, "agent_id": bot.User.ID, "node_id": nodeID, "key": one.Key, "release": w.ids["releases"]}
 }
 
 // endpoint is an operation with an address and a body that would be accepted.
@@ -494,9 +494,10 @@ func TestRequests(t *testing.T) {
 			w.t.Errorf("an unknown endpoint: %d", status)
 		}
 		// GET for the owner works everywhere and never fails on the server. Only the
-		// form of GitHub needs a repository (none in this world) and listing Jira
-		// projects needs a saved connection token (none in this world).
-		noForm, noImportToken := 0, 0
+		// form of GitHub needs a repository (none in this world), listing Jira
+		// projects needs a saved connection token (none in this world), and an
+		// import report needs a started import (this world seeds a dry run).
+		noForm, noImportToken, noImportReport := 0, 0, 0
 		for _, ep := range w.endpoints() {
 			if ep.method != "GET" || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") || strings.HasPrefix(ep.path, "/downloads/") || ep.forGitHub() || ep.forRunner() {
 				continue
@@ -516,6 +517,13 @@ func TestRequests(t *testing.T) {
 				}
 				continue
 			}
+			if ep.path == "/imports/{id}/report" {
+				noImportReport++
+				if status != 409 || !strings.Contains(body, `"code":"wrong_state"`) {
+					w.t.Errorf("import report on a dry run: %d %.150s", status, body)
+				}
+				continue
+			}
 			if status != 200 {
 				w.t.Errorf("the owner: %s answers %d %.150s", ep, status, body)
 			}
@@ -525,6 +533,9 @@ func TestRequests(t *testing.T) {
 		}
 		if noImportToken != 1 {
 			w.t.Errorf("Jira projects was asked for %d times", noImportToken)
+		}
+		if noImportReport != 1 {
+			w.t.Errorf("import report was asked for %d times", noImportReport)
 		}
 	})
 }
