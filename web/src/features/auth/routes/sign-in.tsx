@@ -79,6 +79,7 @@ export default function SignInRoute() {
             {...form.register("code", rule.required)}
           />
         )}
+        {/* Provider-neutral: oauth_unreachable can also come from Google, not only OIDC. */}
         <FormError error={failure} />
         <Button type="submit" pending={login.isPending}>
           {t("auth.signIn.submit")}
