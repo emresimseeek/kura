@@ -3540,7 +3540,7 @@ func (s *Service) handleAgentPullTransitions(ctx context.Context, v *gitVisit) e
 var keepOnPullMergeInputKinds = []string{
 	"assigned", inputKindSelfAssigned, "answered", "message", "agent_message", "mentioned", "comment",
 	"child_done", "child_question", "child_failed",
-	inputKindTalkAgentAnswer, inputKindTalkNoAnswer,
+	inputKindTalkAgentAnswer, inputKindTalkNoAnswer, inputKindMessageUndelivered,
 }
 
 func isUnstartedPullJob(j AgentJob) bool {

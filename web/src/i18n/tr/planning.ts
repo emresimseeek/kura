@@ -280,6 +280,7 @@ export const planning: Translation<typeof english> = {
   "inbox.planApproved": "bir planı onayladı",
   "inbox.planSentBack": "bir planı geri gönderdi",
   "inbox.agentMessaged": "bir agent'a mesaj gönderdi",
+  "inbox.agentMessageUndelivered": "bir agent'a mesaj iletilemedi",
   "inbox.childrenDone": "altındaki son issue bitti",
   "inbox.releaseTagAnnounced": "bir release tag'i duyurdu",
   "inbox.releaseTagStopped": "bir release tag'ini durdurdu",

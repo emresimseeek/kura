@@ -29,6 +29,7 @@ const byKind: Record<string, MessageKey> = {
   "agent.passed_question": "planning.inbox.asked",
   "agent.passed_plan": "planning.inbox.planned",
   "agent.messaged": "planning.inbox.agentMessaged",
+  "agent.message_undelivered": "planning.inbox.agentMessageUndelivered",
   "question.answered": "planning.inbox.questionAnswered",
   "question.corrected": "planning.inbox.questionCorrected",
   "question.plan_decided": "planning.inbox.questionPlanDecided",

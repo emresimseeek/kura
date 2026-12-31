@@ -4775,7 +4775,7 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 			text = formatAgentMessageInput(authorName, r.Body, r.Outside, agentMessageMeta{FromIssue: issueK, Late: tm.Late})
 		case inputKindTalkNoAnswer:
 			text = r.Body
-		case "message_limit", jobReasonLeadWaiting, jobReasonLeadStuck, jobReasonLeadTeamIdle:
+		case "message_limit", inputKindMessageUndelivered, jobReasonLeadWaiting, jobReasonLeadStuck, jobReasonLeadTeamIdle:
 			text = r.Body
 		default:
 			text = inputText(r.Kind, issueK, r.Body, authorName)
@@ -4798,6 +4798,16 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 	if len(items) == 0 {
 		return nil, nil
 	}
+	ids := make([]string, len(items))
+	for i, it := range items {
+		ids[i] = it.ID
+	}
+	var f filter
+	f.in("id", ids)
+	f.add("sent_at IS NULL")
+	if err := q.Exec(ctx, `UPDATE agent_job_inputs SET sent_at = ? WHERE `+f.String(), append([]any{now}, f.args...)...); err != nil {
+		return nil, err
+	}
 	return &RunnerJobInputs{Job: jobID, Items: items}, nil
 }
 
@@ -4812,9 +4822,19 @@ func (s *Service) RunnerInputs(ctx context.Context, ra RunnerActor, jobID string
 	}
 	var stopped bool
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		j, err := s.lockRunnerJob(ctx, q, ra, jobID, in.Attempt, false)
+		j, err := s.lockRunnerJob(ctx, q, ra, jobID, in.Attempt, true)
 		if err != nil {
 			return err
+		}
+		if j.State == jobCanceled && oneOf(j.Detail, jobCanceledReassignedDetail, jobCanceledNoHolderDetail) && j.IssueID != nil && j.TalkID == nil && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
+			var f filter
+			f.add("job_id = ? AND delivered_at IS NULL", j.ID)
+			f.in("id", in.Delivered)
+			if err := q.Exec(ctx, `UPDATE agent_job_inputs SET delivered_at = ? WHERE `+f.String(), append([]any{s.clock().UnixMilli()}, f.args...)...); err != nil {
+				return err
+			}
+			stopped = true
+			return nil
 		}
 		if j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil) {
 			return errRunnerStopped
@@ -5210,6 +5230,11 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 					return err
 				}
 			}
+			if j.State == jobCanceled && oneOf(j.Detail, jobCanceledReassignedDetail, jobCanceledNoHolderDetail) && j.IssueID != nil && j.TalkID == nil && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
+				if _, err := s.deliverIfLostByHandover(ctx, q, j, true); err != nil {
+					return err
+				}
+			}
 			stopped = true
 			return nil
 		}
@@ -5437,6 +5462,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 					return err
 				}
 				if !resumeQueued {
+					if _, err := s.deliverIfLostByHandover(ctx, q, j, false); err != nil {
+						return err
+					}
 					withNote, wErr := withWaitingInputsDetail(ctx, q, j.ID, rawFailureDetail)
 					if wErr != nil {
 						return wErr
@@ -5520,12 +5548,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 					}
 				}
 			}
-			if keepReason == "" {
-				detail, err = withWaitingInputsDetail(ctx, q, j.ID, detail)
-				if err != nil {
-					return err
-				}
-			}
+			rawStopDetail := detail
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'stopped', wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
 				return err
@@ -5536,6 +5559,20 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if branchMerged && keepReason != "" {
 				if err := s.followUpOrNoteWaiting(ctx, q, ra, j, detail, now, keepReason); err != nil {
 					return err
+				}
+			} else {
+				if _, err := s.deliverIfLostByHandover(ctx, q, j, false); err != nil {
+					return err
+				}
+				withNote, wErr := withWaitingInputsDetail(ctx, q, j.ID, rawStopDetail)
+				if wErr != nil {
+					return wErr
+				}
+				if withNote != rawStopDetail {
+					detail = withNote
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = ? WHERE id = ?`, detail, j.ID); err != nil {
+						return err
+					}
 				}
 			}
 			if !branchMerged {
@@ -6036,29 +6073,14 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 	if ended.AgentID == nil {
 		return false, nil
 	}
+	if handled, err := s.deliverIfLostByHandover(ctx, q, ended, false); err != nil || handled {
+		return handled, err
+	}
 	// The job has ended; check access as non-active so resolved issues do not spawn follow-up jobs.
 	ended.State, ended.HandedAt = jobDone, nil
-	allowed, setup, is, p, _, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, ended)
+	allowed, setup, is, _, _, err := s.jobAccessOK(ctx, q, ra.RunnerID, ra.UserID, ended)
 	if err != nil || !allowed {
 		return false, err
-	}
-	if ended.IssueID != nil && ended.TalkID == nil && !oneOf(ended.Reason, jobReasonReview, jobReasonMerge) {
-		isCurrentAssignee := false
-		if is.AssigneeID != nil {
-			var err error
-			if isCurrentAssignee, err = sameAgent(ctx, q, *is.AssigneeID, *ended.AgentID); err != nil {
-				return false, err
-			}
-		}
-		if !isCurrentAssignee {
-			lost, err := lostIssueByHandover(ctx, q, *ended.IssueID, *ended.AgentID, ended.ID)
-			if err != nil {
-				return false, err
-			}
-			if lost {
-				return true, s.deliverUnreceivedInputsAfterHandover(ctx, q, p, is, []string{ended.ID})
-			}
-		}
 	}
 	if len(inputs) == 0 {
 		if detachedFromMerged {
@@ -6073,7 +6095,7 @@ func (s *Service) followUpJobWith(ctx context.Context, q *store.Q, ra RunnerActo
 			mergeDefault = true
 		}
 	}
-	for _, want := range []string{"assigned", inputKindSelfAssigned, "answered", "message", jobReasonLeadStuck, jobReasonLeadWaiting, jobReasonLeadTeamIdle, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, "agent_message", "review_changes", "review", "pr_comment", "conflict", "ci", "child_done", "child_question", "child_failed", "mentioned", "comment"} {
+	for _, want := range []string{"assigned", inputKindSelfAssigned, "answered", "message", jobReasonLeadStuck, jobReasonLeadWaiting, jobReasonLeadTeamIdle, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, inputKindMessageUndelivered, "agent_message", "review_changes", "review", "pr_comment", "conflict", "ci", "child_done", "child_question", "child_failed", "mentioned", "comment"} {
 		if slices.ContainsFunc(inputs, func(in followUpInput) bool {
 			return in.Kind == want
 		}) {
@@ -7476,7 +7498,7 @@ var (
 	noStackBaseInputKinds = []string{jobReasonReview, jobReasonReviewChanges, "ci", "conflict", jobReasonPRComment}
 	// messageNoBlockerReasons are message and reply reasons that do not wait for blockers
 	// while still keeping a ready blocker stack base.
-	messageNoBlockerReasons = []string{"agent_message", "message", "mentioned", "answered"}
+	messageNoBlockerReasons = []string{"agent_message", "message", "mentioned", "answered", inputKindMessageUndelivered}
 	// owingWorkInputKinds are input kinds that owe work on the issue when received by
 	// an agent_message job assigned to the current assignee (delivered ones included).
 	owingWorkInputKinds = []string{"assigned", inputKindSelfAssigned, "answered", "message", "mentioned"}
