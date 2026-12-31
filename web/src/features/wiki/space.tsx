@@ -12,6 +12,8 @@ export interface WikiSpace {
   projectKey?: string;
   canWrite: boolean;
   canManage: boolean;
+  /** Anyone can read the published pages without signing in. */
+  isPublic?: boolean;
   /** Whether pages need the required sections of their template to be published. */
   standardsOn: boolean;
 }

@@ -136,6 +136,20 @@ export const common = {
     "The sign-in server cannot be reached right now. You can sign in with your password.",
   "error.busy": "The server is busy. Try again in a moment.",
   "error.database_unavailable": "The database cannot be reached right now. Try again in a moment.",
+  "error.import_token_missing":
+    "No active token is saved for this connection. Enter a new token to continue.",
+  "error.import_no_connection":
+    "The connection for this import was deleted. Connect to Jira again to run it.",
+  "error.import_active": "This import is already running. Wait for it to finish or stop it first.",
+  "error.import_done": "This import has already finished. Start a new run to check for changes.",
+  "error.import_finished": "This import has already finished.",
+  "error.import_unreachable": "Could not reach Jira. Check the address and try again.",
+  "error.import_bad_response":
+    "Jira returned an unexpected response. Check the address and project key, then try again.",
+  "error.issues_limit": "This project exceeds the 100,000 issue limit for one import.",
+  "error.items_limit":
+    "This project exceeds the 1,000,000 item limit for comments, work logs, links and files.",
+  "error.wrong_project": "This project was not imported from the same Jira site and project key.",
   "error.reports_disabled": "Reporting to Kura is not turned on right now.",
 
   "conflict.title": "Someone else changed this while you were writing",

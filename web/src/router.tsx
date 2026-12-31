@@ -64,6 +64,7 @@ import {
   TrashScreenSkeleton,
 } from "@/features/planning/skeletons";
 import { TimelineScreenSkeleton } from "@/features/planning/timeline/skeleton";
+import { VisitorScreenSkeleton } from "@/features/public/skeletons";
 import {
   AdminAuditScreenSkeleton,
   AdminOverviewScreenSkeleton,
@@ -105,6 +106,7 @@ import {
   WorkspaceMembersScreenSkeleton,
   WorkspaceStandardsScreenSkeleton,
   WorkspaceTemplatesScreenSkeleton,
+  WorkspaceTransferJiraScreenSkeleton,
   WorkspaceTransferScreenSkeleton,
 } from "@/features/settings/skeletons";
 import { LiveUpdates } from "@/features/shell/live-updates";
@@ -217,7 +219,8 @@ const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   beforeLoad: async ({ context, location }) => {
     const { queryClient } = context;
     // Someone is signed in, so these are needed next. Asked for together, not one after another.
-    if (markedAccount()) {
+    // A public screen needs neither, and the session may have ended without this tab hearing of it.
+    if (markedAccount() && !location.pathname.startsWith("/public/")) {
       atHand(queryClient, accountQuery).catch(() => {});
       atHand(queryClient, workspacesQuery).catch(() => {});
     }
@@ -313,6 +316,36 @@ const publicProjectRoute = createRoute({
   ...screen(PublicProjectScreenSkeleton, () => import("@/features/planning/routes/public-project")),
 });
 
+// The wiki and the release notes for visitors.
+
+const publicWiki = () => import("@/features/public/routes/public-wiki");
+
+const publicWikiRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/public/spaces/$spaceId",
+  ...screen(VisitorScreenSkeleton, publicWiki),
+});
+
+const publicWikiPageRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/public/spaces/$spaceId/pages/$pageId",
+  ...screen(VisitorScreenSkeleton, publicWiki),
+});
+
+const publicReleases = () => import("@/features/public/routes/public-releases");
+
+const publicReleasesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/public/$projectId/releases",
+  ...screen(VisitorScreenSkeleton, publicReleases),
+});
+
+const publicReleaseRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/public/$projectId/releases/$releaseId",
+  ...screen(VisitorScreenSkeleton, publicReleases),
+});
+
 // With a session
 
 const accountRoute = createRoute({
@@ -343,6 +376,28 @@ const startRoute = createRoute({
   },
   component: layout(() => import("@/features/shell/routes/start")),
   staticData: { skeleton: HomeScreenSkeleton, sidebar: SidebarSkeleton },
+});
+
+// What visitors would get, before the switch is on.
+
+const previewWiki = () => import("@/features/public/routes/preview-wiki");
+
+const previewWikiRoute = createRoute({
+  getParentRoute: () => accountRoute,
+  path: "/preview/wiki/$spaceId",
+  ...screen(VisitorScreenSkeleton, previewWiki),
+});
+
+const previewWikiPageRoute = createRoute({
+  getParentRoute: () => accountRoute,
+  path: "/preview/wiki/$spaceId/pages/$pageId",
+  ...screen(VisitorScreenSkeleton, previewWiki),
+});
+
+const previewReleasesRoute = createRoute({
+  getParentRoute: () => accountRoute,
+  path: "/preview/releases/$projectId",
+  ...screen(VisitorScreenSkeleton, () => import("@/features/public/routes/preview-releases")),
 });
 
 const userRoute = createRoute({
@@ -806,6 +861,19 @@ const workspaceTransferRoute = createRoute({
   ),
 });
 
+const workspaceTransferJiraRoute = createRoute({
+  getParentRoute: () => workspaceSettingsRoute,
+  path: "/transfer/jira",
+  validateSearch: (search): { import?: string; connection?: string } => ({
+    import: text(search.import),
+    connection: text(search.connection),
+  }),
+  ...screen(
+    WorkspaceTransferJiraScreenSkeleton,
+    () => import("@/features/settings/routes/workspace-transfer-jira"),
+  ),
+});
+
 const projectSettingsRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/p/$projectKey",
@@ -998,9 +1066,16 @@ const routeTree = rootRoute.addChildren([
   resetPasswordRoute,
   verifyEmailRoute,
   publicProjectRoute,
+  publicWikiRoute,
+  publicWikiPageRoute,
+  publicReleasesRoute,
+  publicReleaseRoute,
   guestRoute.addChildren([signInRoute, registerRoute, forgotPasswordRoute]),
   accountRoute.addChildren([
     startRoute,
+    previewWikiRoute,
+    previewWikiPageRoute,
+    previewReleasesRoute,
     userRoute,
     issueLinkRoute,
     newIssueLinkRoute,
@@ -1059,6 +1134,7 @@ const routeTree = rootRoute.addChildren([
         workspaceTemplatesRoute,
         workspaceGithubRoute,
         workspaceTransferRoute,
+        workspaceTransferJiraRoute,
         projectSettingsRoute.addChildren([
           projectGeneralRoute,
           projectAccessRoute,

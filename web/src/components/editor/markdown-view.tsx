@@ -21,6 +21,7 @@ import { inOrder } from "./in-order";
 import { chipAttributes, chipColor, type IssueRefs, useIssueRefs } from "./issue-refs";
 import { parseMarkdown, unfolded } from "./markdown/blocks";
 import { type Block, type Inline, type Item, outsideComments } from "./markdown/syntax";
+import { plainText } from "./markdown/text";
 import {
   findIssueKeys,
   isOwnPath,
@@ -45,6 +46,15 @@ interface Surroundings {
   /** The blocks to draw as lists of issues, in their order. */
   issueLists: Block[];
   liveIssues?: LiveIssues;
+  show?: Show;
+}
+
+/** For a screen that shows a text somewhere else than where it was written. */
+export interface Show {
+  /** Where a link or a picture leads on this screen. */
+  address?: (href: string) => string;
+  /** Other words for a link, or undefined to keep its own. */
+  words?: (href: string, text: string) => string | undefined;
 }
 
 const SurroundingsContext = createContext<Surroundings>({
@@ -62,10 +72,11 @@ interface MarkdownProps {
   onHeadingLink?: (index: number) => void;
   /** Draws blocks with the language "issues" as lists. Without it they are code like any other. */
   liveIssues?: LiveIssues;
+  show?: Show;
 }
 
 /** Rendered Markdown, without the editor. HTML in the text is shown as text. */
-export function Markdown({ value, workspaceId, onHeadingLink, liveIssues }: MarkdownProps) {
+export function Markdown({ value, workspaceId, onHeadingLink, liveIssues, show }: MarkdownProps) {
   const { blocks, headings, issueLists } = useMemo(() => {
     const parsed = parseMarkdown(value);
     const inner = unfolded(parsed).map(({ block }) => block);
@@ -95,8 +106,8 @@ export function Markdown({ value, workspaceId, onHeadingLink, liveIssues }: Mark
   });
   const slug = workspaces?.find((workspace) => workspace.id === workspaceId)?.slug;
   const surroundings = useMemo(
-    () => ({ issues, people, slug, headings, onHeadingLink, issueLists, liveIssues }),
-    [issues, people, slug, headings, onHeadingLink, issueLists, liveIssues],
+    () => ({ issues, people, slug, headings, onHeadingLink, issueLists, liveIssues, show }),
+    [issues, people, slug, headings, onHeadingLink, issueLists, liveIssues, show],
   );
   return (
     <SurroundingsContext value={surroundings}>
@@ -343,44 +354,45 @@ function renderNode(node: Inline, inLink: boolean): ReactNode {
       const user = userLink(node);
       return (
         <SafeLink href={node.href} title={node.title} className={user ? "mention" : undefined}>
-          {user ? (
-            <MentionText user={user} fallback={node.children} />
-          ) : (
-            renderInline(node.children, true)
-          )}
+          {user ? <MentionText user={user} fallback={node.children} /> : <LinkText node={node} />}
         </SafeLink>
       );
     }
-    case "image": {
-      const { alt, title } = node;
-      const { src, width } = splitWidth(node.src);
-      if (!isOwnPath(src)) {
-        // Pictures from other sites are not loaded, so reading a text tells nobody about it.
-        const text = (
-          <span className="external-image">
-            <ImageIcon aria-hidden="true" />
-            {alt || src}
-          </span>
-        );
-        if (inLink) return text;
-        return (
-          <SafeLink href={src} title={title}>
-            {text}
-          </SafeLink>
-        );
-      }
-      const image = (
-        <img
-          src={src}
-          alt={alt}
-          title={title ?? undefined}
-          width={width ?? undefined}
-          loading="lazy"
-        />
-      );
-      return inLink ? image : <SafeLink href={src}>{image}</SafeLink>;
-    }
+    case "image":
+      return <Picture node={node} inLink={inLink} />;
   }
+}
+
+function LinkText({ node }: { node: Extract<Inline, { type: "link" }> }) {
+  const { show } = use(SurroundingsContext);
+  const words = show?.words?.(node.href, plainText(node.children));
+  return words ?? renderInline(node.children, true);
+}
+
+function Picture({ node, inLink }: { node: Extract<Inline, { type: "image" }>; inLink: boolean }) {
+  const { show } = use(SurroundingsContext);
+  const { alt, title } = node;
+  const { src: written, width } = splitWidth(node.src);
+  const src = show?.address?.(written) ?? written;
+  if (!isOwnPath(src)) {
+    // Pictures from other sites are not loaded, so reading a text tells nobody about it.
+    const text = (
+      <span className="external-image">
+        <ImageIcon aria-hidden="true" />
+        {alt || src}
+      </span>
+    );
+    if (inLink) return text;
+    return (
+      <SafeLink href={src} title={title}>
+        {text}
+      </SafeLink>
+    );
+  }
+  const image = (
+    <img src={src} alt={alt} title={title ?? undefined} width={width ?? undefined} loading="lazy" />
+  );
+  return inLink ? image : <SafeLink href={src}>{image}</SafeLink>;
 }
 
 function MentionText({
@@ -402,8 +414,10 @@ interface SafeLinkProps {
   children: ReactNode;
 }
 
-function SafeLink({ href, title, className, children }: SafeLinkProps) {
+function SafeLink({ href: written, title, className, children }: SafeLinkProps) {
   const follow = useFollow();
+  const { show } = use(SurroundingsContext);
+  const href = show?.address?.(written) ?? written;
   if (!isSafeHref(href)) return <span title={href}>{children}</span>;
   if (isScreenPath(href)) {
     const onClick = (event: MouseEvent) => {

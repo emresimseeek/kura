@@ -617,9 +617,14 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"PUT /usage":                                    refuse("outside_scope"),
 		"GET /workspaces/{id}/search":                   allowRule,
 		"POST /workspaces/{id}/import":                  refuse(),
+		"GET /workspaces/{id}/import-connections":       refuse("outside_scope"),
 		"POST /workspaces/{id}/import-connections":      refuse("outside_scope"),
+		"GET /import-connections/{id}":                  refuse("outside_scope"),
+		"PUT /import-connections/{id}/token":            refuse("outside_scope"),
+		"DELETE /import-connections/{id}":               refuse("outside_scope"),
 		"GET /import-connections/{id}/projects":         refuse("outside_scope"),
 		"POST /import-connections/{id}/check":           refuse("outside_scope"),
+		"GET /workspaces/{id}/imports":                  refuse("outside_scope"),
 		"GET /imports/{id}":                             refuse("outside_scope"),
 		"PATCH /imports/{id}/mapping":                   refuse("outside_scope"),
 		"GET /imports/{id}/notes":                       refuse("outside_scope"),
@@ -785,6 +790,11 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"GET /workspaces/{id}/pinned-filters":  allowWith("OUTSIDE_CANARY_FILTER"),
 		"PUT /filters/{id}/pin":                refuse("outside_scope"),
 		"DELETE /filters/{id}/pin":             refuse("outside_scope"),
+
+		// What visitors would get, for a person who may switch it on.
+		"GET /spaces/{id}/public-preview":              refuse(),
+		"GET /spaces/{id}/public-preview/pages/{page}": refuse(),
+		"GET /projects/{id}/public-releases-preview":   refuse(),
 
 		// Wiki, templates, skills, short links.
 		"GET /workspaces/{id}/spaces":       allowRule,

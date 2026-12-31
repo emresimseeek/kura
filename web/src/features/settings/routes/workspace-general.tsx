@@ -7,6 +7,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Section } from "@/components/layout";
 import { TextAreaField, TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
+import { SharedWikiPublicSection } from "@/features/public/settings-section";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { leaveFor } from "@/lib/drafts";
@@ -71,6 +72,7 @@ export default function WorkspaceGeneralRoute() {
           onChange={(event) => setDescription(event.target.value)}
         />
       </Form>
+      {manage && <SharedWikiPublicSection workspaceId={workspace.id} />}
       <Section
         title={t("settings.workspace.leave")}
         description={t("settings.workspace.leaveHint")}

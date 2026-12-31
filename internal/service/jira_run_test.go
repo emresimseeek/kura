@@ -13,6 +13,7 @@ import (
 
 	"github.com/emresimseeek/kura/internal/jira"
 	"github.com/emresimseeek/kura/internal/jira/jiratest"
+	"github.com/emresimseeek/kura/internal/live"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -1024,6 +1025,57 @@ func TestJiraImportPermissionsAndCreditingRules(t *testing.T) {
 		}
 		e.refused(skip(e.ImportRunView(ctx, mem, impMia.ID)), "not_found")
 		_ = store.NewID
+	})
+}
+
+// The import writes its rows without a message each. Without one for the project, an open screen
+// goes on showing a list without it, and its address as not found.
+func TestJiraImportTellsOpenScreensOfTheProject(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		member := e.join("Mia", "member")
+		fake := jiraRunFixture(jira.KindCloud, "LIVE", "Live")
+		e.jiraHTTP = fake.Client()
+		taskType := jira.IssueType{ID: "2", Name: "Task"}
+		todo := jira.Status{ID: "s1", Name: "Todo", StatusCategory: jira.StatusCategory{Key: "new"}}
+		fake.SetIssueTypes("LIVE", []jira.IssueType{taskType})
+		fake.SetStatuses("LIVE", []jira.IssueTypeWithStatuses{{ID: "2", Name: "Task", Statuses: []jira.Status{todo}}})
+		fake.AddIssue("LIVE", jiratest.FakeIssue{
+			ID: "1", Key: "LIVE-1",
+			Fields: map[string]any{"summary": "One", "issuetype": taskType, "status": todo, "created": "2026-01-01T00:00:00Z", "updated": "2026-01-01T00:00:00Z"},
+		})
+		conn := must(e.ConnectImport(ctx, e.owner, e.ws.ID, ImportConnectionInput{
+			Kind: ImportSourceJiraCloud, Address: fake.BaseURL(), Account: fake.Email(), Token: fake.Token(),
+		}))(t)
+		dry := must(e.StartImportCheck(ctx, e.owner, conn.ID, ImportCheckInput{SourceKey: "LIVE"}))(t)
+		runImportToEnd(t, e)
+
+		owner := e.Live.Subscribe(e.owner.UserID, 0)
+		defer e.Live.Unsubscribe(owner)
+		other := e.Live.Subscribe(member.UserID, 0)
+		defer e.Live.Unsubscribe(other)
+		run := must(e.StartImport(ctx, e.owner, dry.ID, JiraStartInput{}))(t)
+		runImportToEnd(t, e)
+		run = must(e.ImportRunView(ctx, e.owner, run.ID))(t)
+		if run.State != ImportStateDone || run.ProjectID == nil {
+			t.Fatalf("import did not finish: state=%s stop=%s", run.State, run.StopReason)
+		}
+
+		told := func(sub *live.Subscriber) []string {
+			kinds := []string{}
+			for len(sub.C) > 0 {
+				if m := <-sub.C; m.ProjectID == *run.ProjectID {
+					kinds = append(kinds, m.Kind)
+				}
+			}
+			return kinds
+		}
+		if got := told(owner); !slices.Equal(got, []string{"project.created", "project.updated"}) {
+			t.Errorf("the owner was told %v", got)
+		}
+		if got := told(other); len(got) != 0 {
+			t.Errorf("a member who cannot see the private project was told %v", got)
+		}
 	})
 }
 
