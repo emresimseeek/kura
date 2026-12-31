@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/leak"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -135,8 +136,12 @@ func (s *Service) readPulls(ctx context.Context, v *gitVisit) error {
 		list = append(open, list...)
 	}
 	for _, p := range list {
-		if _, err := s.storePull(ctx, v, p); err != nil {
+		id, err := s.storePull(ctx, v, p)
+		if err != nil {
 			return err
+		}
+		if id != "" && !p.Fork && !p.Outside() && (p.State == github.Open || p.State == github.Draft) {
+			v.pullText[p.Number] = cutRunes(leak.Scrub(p.Text), maxPullRuleText)
 		}
 	}
 	v.etags.Pulls, v.pullsUntil = etag, until.UnixMilli()
