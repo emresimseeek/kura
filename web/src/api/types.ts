@@ -3375,6 +3375,8 @@ export interface AgentSetup {
   fallback_model: string;
   fallback_effort: string;
   fallback_signed_out: boolean;
+  repair_model: string;
+  repair_effort: string;
   instructions: string;
   wakes: SetupWakes;
   works_for: "owner" | "managers" | "members";
@@ -3400,6 +3402,8 @@ export interface AgentSetupInput {
   fallback_model?: string;
   fallback_effort?: string;
   fallback_signed_out?: boolean;
+  repair_model?: string;
+  repair_effort?: string;
   instructions?: string;
   wakes?: SetupWakes;
   works_for?: "owner" | "managers" | "members";
@@ -3436,6 +3440,7 @@ export interface AgentJob {
   model?: string;
   effort?: string;
   fallback_reason?: "limit" | "signed_out" | "";
+  choice_reason?: "repair" | "repair_after_fail" | "";
   reason: string;
   state: AgentJobState;
   attempt: number;
@@ -3717,6 +3722,8 @@ export interface AgentProposal {
   fallback_model: string;
   fallback_effort: string;
   fallback_signed_out: boolean;
+  repair_model: string;
+  repair_effort: string;
   instructions: string;
   reason: string;
   state: "open" | "accepted" | "refused";
@@ -3734,6 +3741,8 @@ export interface AcceptProposalInput {
   fallback_model?: string;
   fallback_effort?: string;
   fallback_signed_out?: boolean;
+  repair_model?: string;
+  repair_effort?: string;
   works_for?: "owner" | "managers" | "members";
   at_once?: number;
   max_minutes?: number;

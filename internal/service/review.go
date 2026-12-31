@@ -1499,11 +1499,58 @@ func (s *Service) wakeAuthorForChanges(ctx context.Context, q *store.Q, p Projec
 	}
 	if len(open) > 0 {
 		if open[0].State == jobWaiting {
+			if open[0].Attempt > 0 && (open[0].RepairCause != "" || oneOf(open[0].ChoiceReason, choiceReasonRepair, choiceReasonRepairAfterFail)) {
+				jobID := store.NewID()
+				waitDetail, err := jobWaitReasonFor(ctx, q, jobID, is.ID, is.StatusID, authorMain, jobReasonReviewChanges, true)
+				if err != nil {
+					return err
+				}
+				if err := s.revokeJobKey(ctx, q, systemActor, deref(open[0].KeyID)); err != nil {
+					return err
+				}
+				if err := s.stopOpenJobBuilds(ctx, q, open[0], now); err != nil {
+					return err
+				}
+				if err := clearEndedJobWorkPaths(ctx, q, open[0]); err != nil {
+					return err
+				}
+				// Preserve the attempted repair job row as history so a later same-cause retry still escalates.
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'canceled', wait_cause = '', detail = 'Replaced by review changes', instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
+					now, open[0].ID); err != nil {
+					return err
+				}
+				if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, repo_id, pr_number, merge_default, branch, head_sha, base_branch, base_pr_number, base_head_sha, outside_issue, brain_outside, started_by, created_at",
+					jobID, authorMain, is.ID, p.ID, setup.RunnerID, setup.Program, jobReasonReviewChanges, true, jobQueued, 0, waitDetail, open[0].RepoID, open[0].PRNumber, open[0].MergeDefault, branch, headSHA, open[0].BaseBranch, open[0].BasePRNumber, open[0].BaseHeadSHA, open[0].OutsideIssue, open[0].BrainOutside, open[0].StartedBy, now); err != nil {
+					return err
+				}
+				if err := q.Exec(ctx, `UPDATE agent_job_inputs SET job_id = ? WHERE job_id = ? AND delivered_at IS NULL`, jobID, open[0].ID); err != nil {
+					return err
+				}
+				if err := moveTalkWaiters(ctx, q, open[0].ID, jobID); err != nil {
+					return err
+				}
+				if _, err := s.closeTalkWaitersForEndedJob(ctx, q, open[0].ID, now); err != nil {
+					return err
+				}
+				if err := s.setIssueJobState(ctx, q, is.ID, agentQueued, agentWaiting, agentNotStarted, agentQuiet, agentWorking); err != nil {
+					return err
+				}
+				if err := s.publishJob(ctx, q, open[0].ID, is.ID, p.ID, "job.changed", nil); err != nil {
+					return err
+				}
+				if err := s.publishJob(ctx, q, jobID, is.ID, p.ID, "job.changed", nil); err != nil {
+					return err
+				}
+				if waitDetail == "" {
+					s.wakeRunners(q, deref(setup.RunnerID))
+				}
+				return nil
+			}
 			waitDetail, err := jobWaitReasonFor(ctx, q, open[0].ID, is.ID, is.StatusID, authorMain, jobReasonReviewChanges, true)
 			if err != nil {
 				return err
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = ?, ignores_blockers = TRUE, wait_cause = '', detail = ?, branch = ?, head_sha = ?, instance = '', handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, first_started_at = NULL, ended_at = NULL, interrupts = 0 WHERE id = ?`,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', reason = ?, ignores_blockers = TRUE, choice_reason = '', repair_cause = '', repair_head_sha = '', wait_cause = '', detail = ?, branch = ?, head_sha = ?, instance = '', handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, first_started_at = NULL, ended_at = NULL, interrupts = 0 WHERE id = ?`,
 				jobReasonReviewChanges, waitDetail, branch, headSHA, open[0].ID); err != nil {
 				return err
 			}

@@ -713,9 +713,12 @@ var fieldTypes = map[string]string{
 	"IssueError.count": "int", "IssueError.first_at": "time", "IssueError.last_at": "time", "IssueError.version": "string",
 
 	"AgentSetup.fallback_model": "string", "AgentSetup.fallback_effort": "string", "AgentSetup.fallback_signed_out": "boolean",
+	"AgentSetup.repair_model": "string", "AgentSetup.repair_effort": "string",
+	"AgentJob.choice_reason": "string",
 
 	"AgentProposal.fallback_program": "string", "AgentProposal.fallback_model": "string",
 	"AgentProposal.fallback_effort": "string", "AgentProposal.fallback_signed_out": "boolean",
+	"AgentProposal.repair_model": "string", "AgentProposal.repair_effort": "string",
 
 	"JobSummary.job_id": "id", "JobSummary.state": "string", "JobSummary.empty": "boolean",
 	"JobSummary.pull_request.state": "string", "JobSummary.pull_request.build_state": "string",

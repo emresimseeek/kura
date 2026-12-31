@@ -82,7 +82,7 @@ const (
 )
 
 // ImportSource runs one turn of an import from an external system.
-// Implementations are registered by kind so Jira, Confluence, and test sources
+// Implementations are registered by kind so Jira and test sources
 // share the same tables, states, and background loop.
 type ImportSource interface {
 	Kind() string

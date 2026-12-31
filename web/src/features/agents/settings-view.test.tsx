@@ -35,7 +35,9 @@ const runnerA = {
       signed_in: true,
       detail: "ok",
       sandbox_ok: true,
-      models: [{ id: "m1", label: "M1", efforts: ["medium"], default: true }],
+      models: [
+        { id: "m1", label: "M1", efforts: ["low", "medium", "high", "xhigh"], default: true },
+      ],
     },
   },
   unpushed_worktrees: [],
@@ -52,6 +54,8 @@ const setupData: AgentSetup = {
   fallback_model: "",
   fallback_effort: "",
   fallback_signed_out: false,
+  repair_model: "",
+  repair_effort: "",
   instructions: "",
   wakes: { assigned: true, answered: true, comment: false, mentioned: true, ci: true },
   works_for: "owner",
@@ -214,5 +218,49 @@ describe("AgentSettingsView move confirmation", () => {
     await waitFor(() => {
       expect(updateNodeMutate).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("saves repair_model and repair_effort for conflicts and red checks", async () => {
+    saveSetupMutate.mockResolvedValueOnce(setupData);
+    updateNodeMutate.mockResolvedValueOnce(node);
+
+    const user = userEvent.setup();
+    renderWithClient(
+      <AgentSettingsView
+        projectId="p-1"
+        node={node}
+        nodes={[node]}
+        members={members}
+        perms={{
+          isOwner: true,
+          canManage: true,
+          canReadSetup: true,
+          canEditPlace: true,
+          canEditSetup: true,
+          canEditOverrides: true,
+          canReadOverrides: true,
+          canPause: true,
+          canRemove: false,
+          canReadCommonBrain: false,
+          canReadProjectBrain: false,
+          canEditBrain: false,
+        }}
+        onRemove={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("combobox", { name: t("agents.settings.repairEffort") }));
+    await user.click(await screen.findByRole("option", { name: t("agents.settings.effort.low") }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(saveSetupMutate).toHaveBeenCalledTimes(1);
+    });
+    expect(saveSetupMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repair_model: "",
+        repair_effort: "low",
+      }),
+    );
   });
 });
