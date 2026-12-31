@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -190,7 +191,9 @@ func (w *world) everyTool(t *testing.T, way string) {
 	}
 	key := letters(6)
 	p := m.use(t, "create_project", obj{"name": "Tools " + key, "key": key})
-	m.use(t, "update_project", obj{"project": key, "description": "Made with tools", "agents_lead_watch": false})
+	m.use(t, "update_project", obj{"project": key, "description": "Made with tools", "agents_lead_watch": false, "team_idle_hold": obj{"reason": "Waiting for approval", "until": time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)}})
+	m.refused(t, "invalid", "update_project", obj{"project": key, "team_idle_hold": obj{"reason": "Missing until", "until": ""}})
+	m.use(t, "update_project", obj{"project": key, "team_idle_hold": obj{"reason": "", "until": ""}})
 	gotProj := m.use(t, "get_project", obj{"project": key})
 	same(t, "description", gotProj["description"], "Made with tools")
 	same(t, "lead_watch", gotProj["agents"].(obj)["lead_watch"], false)

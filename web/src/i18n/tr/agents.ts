@@ -180,6 +180,7 @@ export const agents: Translation<typeof english> = {
   "run.reason.child_failed": "alt issue fail",
   "run.reason.lead_waiting": "bekleyen iş",
   "run.reason.lead_stuck": "takılan iş",
+  "run.reason.lead_team_idle": "boştaki ekip",
   "run.wait.signed_out": "Bu runner'da program çıkış yapmış.",
   "run.wait.program_missing": "Bu runner'da program kurulu değil.",
   "run.wait.sandbox": "Bu runner'da sandbox kullanılamıyor.",
