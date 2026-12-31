@@ -13,11 +13,25 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
 
 	"github.com/emresimseeek/kura/internal/config"
 	"github.com/emresimseeek/kura/internal/store"
 )
+
+const (
+	googleIssuer     = "https://accounts.google.com"
+	googleIssuerBare = "accounts.google.com"
+	googleJWKSURL    = "https://www.googleapis.com/oauth2/v3/certs"
+)
+
+type googleKeySetState struct {
+	mu   sync.Mutex
+	keys oidc.KeySet
+}
 
 type oauthProvider struct {
 	app               config.OAuthApp
@@ -30,6 +44,7 @@ type oauthProvider struct {
 type oauthIdentity struct {
 	Subject, Email, Name string
 	EmailVerified        bool
+	HostedDomain         string
 }
 
 func (s *Service) provider(ctx context.Context, name string) (oauthProvider, error) {
@@ -40,7 +55,7 @@ func (s *Service) provider(ctx context.Context, name string) (oauthProvider, err
 	sso := s.resolveSSO(v)
 	switch {
 	case name == googleProvider && sso.google.configured && v[googleProvider] != "false":
-		return oauthProvider{app: sso.google.OAuthApp, authURL: "https://accounts.google.com/o/oauth2/v2/auth", tokenURL: "https://oauth2.googleapis.com/token", scope: "openid email profile", identify: googleIdentity}, nil
+		return oauthProvider{app: sso.google.OAuthApp, authURL: "https://accounts.google.com/o/oauth2/v2/auth", tokenURL: "https://oauth2.googleapis.com/token", scope: "openid email profile"}, nil
 	case name == githubProvider && sso.github.configured && v[githubProvider] != "false":
 		return oauthProvider{app: sso.github.OAuthApp, authURL: "https://github.com/login/oauth/authorize", tokenURL: "https://github.com/login/oauth/access_token", scope: "read:user user:email", identify: githubIdentity}, nil
 	case name == ownProvider && sso.oidc.configured && v[ownProvider] != "false":
@@ -79,6 +94,9 @@ func (s *Service) StartOAuth(ctx context.Context, a Actor, provider, invite stri
 		"client_id": {p.app.ClientID}, "redirect_uri": {s.callbackURL(provider)}, "response_type": {"code"}, "scope": {p.scope},
 		"state": {st.State}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"},
 	}
+	if provider == googleProvider {
+		q.Set("nonce", st.Nonce)
+	}
 	return p.authURL + "?" + q.Encode(), s.seal("oauth", toJSON(st)), nil
 }
 
@@ -107,12 +125,15 @@ func (s *Service) FinishOAuth(ctx context.Context, a Actor, provider, state, cod
 		return "", err
 	}
 	var who oauthIdentity
-	if provider == ownProvider {
+	switch provider {
+	case ownProvider:
 		if st.Issuer != "" && st.Issuer != p.oidc.Issuer {
 			return "", expired
 		}
 		who, err = s.oidcIdentity(ctx, p.oidc, st, code)
-	} else {
+	case googleProvider:
+		who, err = s.googleTokenIdentity(ctx, p, st, code)
+	default:
 		who, err = s.askProvider(ctx, p, provider, st, code)
 	}
 	if err != nil {
@@ -206,15 +227,16 @@ func verifiedBy(ctx context.Context, q *store.Q, u *User, who oauthIdentity) err
 }
 
 // signInWith opens a session for the linked account. Without one, an invitation to the
-// provider's verified address creates an account, or the own server when it may.
+// provider's verified address creates an account, or the own server or an allowed Google
+// domain when it may.
 func (s *Service) signInWith(ctx context.Context, provider, issuer string, who oauthIdentity, invite, ip, agent string) (string, error) {
-	token, taken, err := s.sessionWith(ctx, provider, issuer, who, invite, ip, agent)
+	token, taken, invited, err := s.sessionWith(ctx, provider, issuer, who, invite, ip, agent)
 	if taken {
 		// The same person can come twice at the same moment. Then the other one has
 		// made the account and its link, which is there now.
-		token, taken, err = s.sessionWith(ctx, provider, issuer, who, invite, ip, agent)
+		token, taken, invited, err = s.sessionWith(ctx, provider, issuer, who, invite, ip, agent)
 	}
-	if taken && provider == ownProvider {
+	if taken && (provider == ownProvider || (provider == googleProvider && !invited)) {
 		// It must not say which addresses have an account.
 		err = errNotLinked
 	}
@@ -223,7 +245,7 @@ func (s *Service) signInWith(ctx context.Context, provider, issuer string, who o
 
 // sessionWith is one try of signInWith. taken says that a new account could not be
 // made, because its address or link belongs to one that exists.
-func (s *Service) sessionWith(ctx context.Context, provider, issuer string, who oauthIdentity, invite, ip, agent string) (token string, taken bool, err error) {
+func (s *Service) sessionWith(ctx context.Context, provider, issuer string, who oauthIdentity, invite, ip, agent string) (token string, taken, invited bool, err error) {
 	links := linksFor(provider, issuer)
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		var curOIDC resolvedOIDC
@@ -268,7 +290,7 @@ func (s *Service) sessionWith(ctx context.Context, provider, issuer string, who 
 					}
 				}
 			}
-		} else if u, err = s.joinWith(ctx, q, provider, curOIDC, who, invite); err != nil {
+		} else if u, invited, err = s.joinWith(ctx, q, provider, curOIDC, who, invite); err != nil {
 			_, code, _ := StatusOf(err)
 			taken = oneOf(code, "exists", "already_linked")
 			return err
@@ -279,12 +301,12 @@ func (s *Service) sessionWith(ctx context.Context, provider, issuer string, who 
 	if err == nil && token == "" {
 		err = errUnverified
 	}
-	return token, taken, err
+	return token, taken, invited, err
 }
 
 var errNotLinked = fail(403, "not_linked", "No account is linked to this sign-in. Sign in with your password and link it in settings")
 
-func (s *Service) joinWith(ctx context.Context, q *store.Q, provider string, oidcCfg resolvedOIDC, who oauthIdentity, invite string) (User, error) {
+func (s *Service) joinWith(ctx context.Context, q *store.Q, provider string, oidcCfg resolvedOIDC, who oauthIdentity, invite string) (User, bool, error) {
 	inv, err := Invitation{}, errNotLinked
 	if invite != "" {
 		inv, err = openInvitation(ctx, q, invite)
@@ -294,31 +316,44 @@ func (s *Service) joinWith(ctx context.Context, q *store.Q, provider string, oid
 	}
 	invited := err == nil
 	if !invited {
-		if status, _, _ := StatusOf(err); status >= 500 || provider != ownProvider {
-			return User{}, err
+		if status, _, _ := StatusOf(err); status >= 500 {
+			return User{}, false, err
 		}
-		if !who.EmailVerified {
-			s.warnUnverified(oidcCfg, who)
-			return User{}, errNotLinked
-		}
-		if set, failure := s.settings(ctx, q); failure != nil {
-			return User{}, failure
-		} else if !set.OIDCJoin {
-			return User{}, err
+		switch provider {
+		case ownProvider:
+			if !who.EmailVerified {
+				s.warnUnverified(oidcCfg, who)
+				return User{}, false, errNotLinked
+			}
+			if set, failure := s.settings(ctx, q); failure != nil {
+				return User{}, false, failure
+			} else if !set.OIDCJoin {
+				return User{}, false, err
+			}
+		case googleProvider:
+			set, failure := s.settings(ctx, q)
+			if failure != nil {
+				return User{}, false, failure
+			}
+			if !who.EmailVerified || who.Email == "" || who.HostedDomain == "" || !slices.Contains(set.GoogleDomains, who.HostedDomain) {
+				return User{}, false, err
+			}
+		default:
+			return User{}, false, err
 		}
 	}
 	name := []rune(firstNonEmpty(who.Name, who.Email))
 	u, err := createUser(ctx, q, newUser{Name: string(name[:min(len(name), 80)]), Email: who.Email, Verified: true, SeenVersion: s.newsVersion()})
 	if err != nil {
-		return u, err
+		return u, invited, err
 	}
 	if err := addIdentity(ctx, q, u.ID, provider, oidcCfg.Issuer, who); err != nil {
-		return u, err
+		return u, invited, err
 	}
 	if !invited {
-		return u, nil
+		return u, false, nil
 	}
-	return u, s.joinWorkspace(ctx, q, inv, u.ID)
+	return u, true, s.joinWorkspace(ctx, q, inv, u.ID)
 }
 
 func (s *Service) UnlinkProvider(ctx context.Context, a Actor, provider string) error {
@@ -387,13 +422,115 @@ func (s *Service) oauthGet(ctx context.Context, target, token string, out any) e
 	return s.oauthJSON(req, out)
 }
 
-func googleIdentity(ctx context.Context, s *Service, token string) (oauthIdentity, error) {
-	var v struct {
-		Sub, Email, Name string
-		Verified         bool `json:"email_verified"`
+func (s *Service) googleKeySet(ctx context.Context) oidc.KeySet {
+	s.googleKeys.mu.Lock()
+	defer s.googleKeys.mu.Unlock()
+	if s.googleKeys.keys == nil {
+		client := s.oidcHTTP(true)
+		client.Transport = onlyGood{client.Transport}
+		s.googleKeys.keys = oidc.NewRemoteKeySet(oidc.ClientContext(context.WithoutCancel(ctx), client), googleJWKSURL)
 	}
-	err := s.oauthGet(ctx, "https://openidconnect.googleapis.com/v1/userinfo", token, &v)
-	return oauthIdentity{v.Sub, lowerEmail(v.Email), v.Name, v.Verified}, err
+	return s.googleKeys.keys
+}
+
+func (s *Service) googleFailed(step string, err error) {
+	s.Log.Warn("sign-in through a provider failed", "provider", googleProvider, "step", step, "problem", oidcKind(err))
+}
+
+func (s *Service) googleTokenIdentity(ctx context.Context, p oauthProvider, st oauthState, code string) (oauthIdentity, error) {
+	refused := fail(502, "oauth_failed", "The provider did not accept the sign-in")
+	form := url.Values{
+		"client_id":     {p.app.ClientID},
+		"client_secret": {p.app.ClientSecret},
+		"code":          {code},
+		"grant_type":    {"authorization_code"},
+		"redirect_uri":  {s.callbackURL(googleProvider)},
+		"code_verifier": {st.Verifier},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.tokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return oauthIdentity{}, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	res, err := s.oidcHTTP(true).Do(req)
+	if ctx.Err() != nil {
+		return oauthIdentity{}, ctx.Err()
+	}
+	if err != nil {
+		s.googleFailed("token", err)
+		return oauthIdentity{}, refused
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		s.googleFailed("token", oidcProblem("it answered "+strconv.Itoa(res.StatusCode)))
+		return oauthIdentity{}, refused
+	}
+	var tok struct {
+		IDToken string `json:"id_token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, maxOIDCAnswer)).Decode(&tok); err != nil {
+		s.googleFailed("token", oidcProblem("the answer cannot be read"))
+		return oauthIdentity{}, refused
+	}
+	if tok.IDToken == "" {
+		s.googleFailed("token", oidcProblem("the answer has no ID token"))
+		return oauthIdentity{}, refused
+	}
+	keys := &askedKeys{KeySet: s.googleKeySet(ctx)}
+	// Google permits both "https://accounts.google.com" and legacy "accounts.google.com" as iss;
+	// verify id.Issuer strictly against those two values below.
+	id, err := oidc.NewVerifier(googleIssuer, keys, &oidc.Config{
+		ClientID:             p.app.ClientID,
+		SupportedSigningAlgs: asymmetricOIDCAlgs,
+		SkipIssuerCheck:      true,
+		Now:                  s.clock,
+	}).Verify(ctx, tok.IDToken)
+	if ctx.Err() != nil {
+		return oauthIdentity{}, ctx.Err()
+	}
+	if _, silent := errors.AsType[*url.Error](keys.err); silent {
+		s.googleFailed("keys", keys.err)
+		return oauthIdentity{}, oidcUnreachable("Google")
+	}
+	if err != nil {
+		s.googleFailed("id token", err)
+		return oauthIdentity{}, refused
+	}
+	var c struct {
+		Party         string `json:"azp"`
+		Email         string `json:"email"`
+		EmailVerified yes    `json:"email_verified"`
+		Name          string `json:"name"`
+		HostedDomain  string `json:"hd"`
+	}
+	switch {
+	case !oneOf(id.Issuer, googleIssuer, googleIssuerBare):
+		err = oidcProblem("it was issued by another server")
+	case st.Nonce == "" || id.Nonce != st.Nonce:
+		err = oidcProblem("it belongs to another sign-in")
+	case id.Claims(&c) != nil:
+		err = oidcProblem("its name or address cannot be read")
+	case c.Party != "" && c.Party != p.app.ClientID:
+		err = oidcProblem("it was made for another client")
+	case id.Subject == "" || len(id.Subject) > 255 || strings.ContainsRune(id.Subject, 0):
+		err = oidcProblem("it does not say who signed in")
+	}
+	if err != nil {
+		s.googleFailed("id token", err)
+		return oauthIdentity{}, refused
+	}
+	who := oauthIdentity{
+		Subject:       id.Subject,
+		Email:         c.Email,
+		Name:          c.Name,
+		EmailVerified: bool(c.EmailVerified),
+		HostedDomain:  lowerDomainClaim(c.HostedDomain),
+	}
+	if who.Email, err = normalEmail(who.Email); err != nil {
+		who.Email, who.EmailVerified = "", false
+	}
+	return who, nil
 }
 
 func githubIdentity(ctx context.Context, s *Service, token string) (oauthIdentity, error) {
