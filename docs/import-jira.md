@@ -49,7 +49,8 @@ system that Kura runs on. See [configuration](configuration.md).
 
 When Jira asks Kura to slow down, the import waits and goes on by itself. It stops with a reason when
 Jira refuses the token, when the server runs out of space, or after 24 hours without a new record.
-Send a new token or make room, then resume.
+Send a new token or make room, then resume. A single file that Jira refuses does not stop it, as long
+as the token still reads the project.
 
 ### People
 
@@ -81,7 +82,7 @@ Nobody gets an account, an invitation or access by the import.
 | Custom fields with a value | Text, number, date, URL, single and multiple choice keep their kind. People, date with time and two-step choices become text |
 | Files | Files of the issue, up to `KURA_MAX_UPLOAD_MB` each |
 | Order of the backlog | From the rank of Jira, or else by number |
-| Change history | Compressed files on the wiki page "Moved from Jira", without email addresses. Switch it off in the check |
+| Change history | Compressed files on the wiki page "Moved from Jira", without email addresses and without what could name something left out. Switch it off in the check |
 
 ## What stays behind
 
@@ -92,8 +93,13 @@ Nobody gets an account, an invitation or access by the import.
 - Roles and permission schemes, the project lead, leads and descriptions of components.
 - Archived issues, remaining estimates, other kinds of custom fields.
 - Watchers and votes. The report has their number.
-- Files over the upload limit. The report counts them, and the notes of the import
-  (`GET /imports/{id}/notes`) name them with their size.
+- Files over the upload limit, files that Jira no longer has or refuses, and files that fail after
+  several tries. The report counts them, and the notes of the import (`GET /imports/{id}/notes`)
+  name them with their size.
+- Parts of the change history: every change of a comment or work log, every item that names the key
+  of an issue that did not come with this project (another project's too), and items about issues or
+  files that are not known to be visible. The report counts these items. It also counts the issues
+  whose history Jira no longer returns, and the notes name their keys.
 - More than 100,000 issues, or more than 1,000,000 comments, work logs, links and files together.
 
 ## Try it, then move for good

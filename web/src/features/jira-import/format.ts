@@ -293,6 +293,8 @@ const reportDiffKinds = new Set([
   "file_refused",
   "file_failed",
   "history_line_too_large",
+  "history_items_left_out",
+  "history_missing",
 ]);
 
 const priorityMergedPattern = /^Priorities merged into (none|low|medium|high|urgent): (.+)$/;

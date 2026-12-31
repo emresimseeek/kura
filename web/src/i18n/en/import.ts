@@ -460,6 +460,10 @@ export const imports = {
   "jira.report.diff.file_failed":
     "Files that failed to download after several tries were left out.",
   "jira.report.diff.history_line_too_large": "History entries over the upload limit were left out.",
+  "jira.report.diff.history_items_left_out":
+    "Changes in the history that could name something left out were not saved.",
+  "jira.report.diff.history_missing":
+    "Jira no longer returns the change history of these issues; their keys are in the import notes.",
   "jira.report.diff.priority_merged": "Priorities merged into {priority}: {names}",
   "jira.report.diff.relates_link_type": 'Jira link type "{name}" became relates.',
 } as const;

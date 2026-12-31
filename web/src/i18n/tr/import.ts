@@ -461,6 +461,10 @@ export const imports: Translation<typeof english> = {
   "jira.report.diff.file_failed": "Birkaç denemede indirilemeyen dosyalar dışarıda bırakıldı.",
   "jira.report.diff.history_line_too_large":
     "Yükleme sınırını aşan geçmiş kayıtları dışarıda bırakıldı.",
+  "jira.report.diff.history_items_left_out":
+    "Geçmişte, dışarıda bırakılan bir şeyin adını verebilecek değişiklikler kaydedilmedi.",
+  "jira.report.diff.history_missing":
+    "Jira bu issue'ların değişiklik geçmişini artık vermiyor; key'leri import notlarında.",
   "jira.report.diff.priority_merged": "{priority} olarak birleştirilen öncelikler: {names}",
   "jira.report.diff.relates_link_type": '"{name}" Jira link türü relates oldu.',
 };
