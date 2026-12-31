@@ -323,9 +323,23 @@ func claimWorktreeActions(ctx context.Context, q *store.Q, runnerID, drainInstan
 
 // RunnerWorktreeGitToken mints a short-lived push token for a queued/sent push action.
 func (s *Service) RunnerWorktreeGitToken(ctx context.Context, ra RunnerActor, actionID string) (RunnerGitTokenOutput, error) {
+	target, _, err := s.worktreeGit(ctx, ra, actionID)
+	if err != nil {
+		return RunnerGitTokenOutput{}, err
+	}
+	tok, err := s.targetToken(ctx, target, "write")
+	if err != nil {
+		return RunnerGitTokenOutput{}, err
+	}
+	return RunnerGitTokenOutput{Token: tok.Token, ExpiresAt: tok.ExpiresAt.UnixMilli()}, nil
+}
+
+// worktreeGit checks that the worktree action may push now, and returns its repository
+// and branch.
+func (s *Service) worktreeGit(ctx context.Context, ra RunnerActor, actionID string) (jobGitTarget, string, error) {
 	var (
 		target jobGitTarget
-		out    RunnerGitTokenOutput
+		branch string
 	)
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var act RunnerWorktreeAction
@@ -358,24 +372,13 @@ func (s *Service) RunnerWorktreeGitToken(ctx context.Context, ra RunnerActor, ac
 		} else if !ok {
 			return fail(http.StatusConflict, "wrong_state", "The branch does not match the branch Kura keeps for this issue")
 		}
+		branch = act.Branch
 		return nil
 	})
 	if err != nil {
-		return out, err
+		return jobGitTarget{}, "", err
 	}
-	perms := map[string]string{"contents": "write"}
-	if missing := filterMissingPerms(target.MissingPerms, perms); len(missing) > 0 {
-		return out, errMissingPermissions(missing, target.PermissionsURL)
-	}
-	app, err := s.gitApp(ctx, target.AccountID)
-	if err != nil {
-		return out, gitProblem(err)
-	}
-	tok, err := app.RepoToken(ctx, *target.InstallationID, target.ExternalID, perms)
-	if err != nil {
-		return out, s.asked(ctx, target.AccountID, err)
-	}
-	return RunnerGitTokenOutput{Token: tok.Token, ExpiresAt: tok.ExpiresAt.UnixMilli()}, nil
+	return target, branch, nil
 }
 
 // RunnerWorktreeActionResult records completion of a runner worktree discard or push action.

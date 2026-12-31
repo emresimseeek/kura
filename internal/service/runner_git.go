@@ -756,8 +756,27 @@ func (s *Service) RunnerGitToken(ctx context.Context, ra RunnerActor, jobID stri
 	if !oneOf(in.For, "read", "push") {
 		return RunnerGitTokenOutput{}, invalid("for must be read or push")
 	}
+	target, _, err := s.runnerJobGit(ctx, ra, jobID, in)
+	if err != nil {
+		return RunnerGitTokenOutput{}, err
+	}
+	level := "read"
+	if in.For == "push" {
+		level = "write"
+	}
+	tok, err := s.mintScopedJobToken(ctx, ra, jobID, in.Attempt, target, map[string]string{"contents": level})
+	if err != nil {
+		return RunnerGitTokenOutput{}, err
+	}
+	return RunnerGitTokenOutput{Token: tok.Token, ExpiresAt: tok.ExpiresAt.UnixMilli()}, nil
+}
+
+// runnerJobGit checks that the job may read or push now, and returns its repository and
+// branch. The branch is empty for the read of a job that has ended.
+func (s *Service) runnerJobGit(ctx context.Context, ra RunnerActor, jobID string, in RunnerGitTokenInput) (jobGitTarget, string, error) {
 	var (
 		target  jobGitTarget
+		branch  string
 		stopped bool
 	)
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -818,6 +837,7 @@ func (s *Service) RunnerGitToken(ctx context.Context, ra RunnerActor, jobID stri
 		if err != nil {
 			return err
 		}
+		branch = expectedBranch
 		if in.For == "push" && (expectedBranch == "" || expectedBranch == target.DefaultBranch) {
 			return invalid("Branch cannot be empty or the default branch")
 		}
@@ -833,20 +853,29 @@ func (s *Service) RunnerGitToken(ctx context.Context, ra RunnerActor, jobID stri
 		return nil
 	})
 	if err != nil {
-		return RunnerGitTokenOutput{}, err
+		return jobGitTarget{}, "", err
 	}
 	if stopped {
-		return RunnerGitTokenOutput{}, errRunnerStopped
+		return jobGitTarget{}, "", errRunnerStopped
 	}
-	level := "read"
-	if in.For == "push" {
-		level = "write"
+	return target, branch, nil
+}
+
+// targetToken mints a one-hour token for the repository of a git or worktree action.
+func (s *Service) targetToken(ctx context.Context, target jobGitTarget, level string) (github.RepoToken, error) {
+	perms := map[string]string{"contents": level}
+	if missing := filterMissingPerms(target.MissingPerms, perms); len(missing) > 0 {
+		return github.RepoToken{}, errMissingPermissions(missing, target.PermissionsURL)
 	}
-	tok, err := s.mintScopedJobToken(ctx, ra, jobID, in.Attempt, target, map[string]string{"contents": level})
+	app, err := s.gitApp(ctx, target.AccountID)
 	if err != nil {
-		return RunnerGitTokenOutput{}, err
+		return github.RepoToken{}, gitProblem(err)
 	}
-	return RunnerGitTokenOutput{Token: tok.Token, ExpiresAt: tok.ExpiresAt.UnixMilli()}, nil
+	tok, err := app.RepoToken(ctx, *target.InstallationID, target.ExternalID, perms)
+	if err != nil {
+		return github.RepoToken{}, s.asked(ctx, target.AccountID, err)
+	}
+	return tok, nil
 }
 
 // canceledJobReadAccessOK checks that a runner, its agent, and the project still allow

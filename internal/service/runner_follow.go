@@ -723,7 +723,28 @@ func (s *Service) RunnerGitActionToken(ctx context.Context, ra RunnerActor, acti
 	if !oneOf(in.For, "read", "push") {
 		return RunnerGitTokenOutput{}, invalid("for must be read or push")
 	}
-	var target jobGitTarget
+	target, _, err := s.gitActionGit(ctx, ra, actionID)
+	if err != nil {
+		return RunnerGitTokenOutput{}, err
+	}
+	level := "read"
+	if in.For == "push" {
+		level = "write"
+	}
+	tok, err := s.targetToken(ctx, target, level)
+	if err != nil {
+		return RunnerGitTokenOutput{}, err
+	}
+	return RunnerGitTokenOutput{Token: tok.Token, ExpiresAt: tok.ExpiresAt.UnixMilli()}, nil
+}
+
+// gitActionGit checks that the git action may use its repository now, and returns the
+// repository and the branch of the action.
+func (s *Service) gitActionGit(ctx context.Context, ra RunnerActor, actionID string) (jobGitTarget, string, error) {
+	var (
+		target jobGitTarget
+		branch string
+	)
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var act gitActionRow
 		if err := q.Get(ctx, &act, `SELECT * FROM runner_git_actions WHERE id = ? AND runner_id = ?`, actionID, ra.RunnerID); err != nil {
@@ -786,28 +807,13 @@ func (s *Service) RunnerGitActionToken(ctx context.Context, ra RunnerActor, acti
 		} else if !ok {
 			return fail(http.StatusConflict, "wrong_state", "The branch does not match the branch Kura keeps for this issue")
 		}
+		branch = act.Branch
 		return nil
 	})
 	if err != nil {
-		return RunnerGitTokenOutput{}, err
+		return jobGitTarget{}, "", err
 	}
-	level := "read"
-	if in.For == "push" {
-		level = "write"
-	}
-	perms := map[string]string{"contents": level}
-	if missing := filterMissingPerms(target.MissingPerms, perms); len(missing) > 0 {
-		return RunnerGitTokenOutput{}, errMissingPermissions(missing, target.PermissionsURL)
-	}
-	app, err := s.gitApp(ctx, target.AccountID)
-	if err != nil {
-		return RunnerGitTokenOutput{}, gitProblem(err)
-	}
-	tok, err := app.RepoToken(ctx, *target.InstallationID, target.ExternalID, perms)
-	if err != nil {
-		return RunnerGitTokenOutput{}, s.asked(ctx, target.AccountID, err)
-	}
-	return RunnerGitTokenOutput{Token: tok.Token, ExpiresAt: tok.ExpiresAt.UnixMilli()}, nil
+	return target, branch, nil
 }
 
 // RunnerGitActionResult records the outcome of a runner-side follow merge.
