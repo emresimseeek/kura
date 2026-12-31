@@ -89,11 +89,14 @@ function Check({ place: { check, problem } }: { place: BackupPlace }) {
           files: t("settings.system.checkFiles", { count: check.files }),
         })}
       </p>
-      {check.skipped.map((what) => (
-        <p key={what} className={what === "load" ? bad : quiet}>
-          {t(`settings.system.skipped.${what}`)}
-        </p>
-      ))}
+      {check.skipped.map((what) => {
+        const waiting = what === "load" && problem === "";
+        return (
+          <p key={what} className={what === "load" && !waiting ? bad : quiet}>
+            {t(waiting ? "settings.system.checkLoadWaiting" : `settings.system.skipped.${what}`)}
+          </p>
+        );
+      })}
       {/* Good, but long ago. */}
       {problem === "unchecked" && !notLoaded && (
         <p className={bad}>{t("settings.system.checkLate")}</p>

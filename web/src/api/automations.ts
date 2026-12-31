@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
+import { patchQueryData } from "./query-client";
 import type {
   Automation,
   AutomationInput,
@@ -48,7 +49,7 @@ export function useCreateAutomation(projectId: string) {
     mutationFn: (input: AutomationInput) =>
       api.post<Automation>(`/projects/${projectId}/automations`, input),
     onSuccess: (created) => {
-      queryClient.setQueryData<Automation[]>(keys.automations(projectId), (old) =>
+      patchQueryData<Automation[]>(queryClient, keys.automations(projectId), (old) =>
         old ? [...old, created] : [created],
       );
       void queryClient.invalidateQueries({ queryKey: keys.automations(projectId) });
@@ -63,7 +64,7 @@ export function useUpdateAutomation(projectId: string) {
     mutationFn: ({ id, input }: { id: string; input: AutomationInput }) =>
       api.patch<Automation>(`/projects/${projectId}/automations/${id}`, input),
     onSuccess: (updated) => {
-      queryClient.setQueryData<Automation[]>(keys.automations(projectId), (old) =>
+      patchQueryData<Automation[]>(queryClient, keys.automations(projectId), (old) =>
         old?.map((rule) => (rule.id === updated.id ? updated : rule)),
       );
       queryClient.setQueryData<Automation>(keys.automation(projectId, updated.id), updated);
@@ -78,7 +79,7 @@ export function useDeleteAutomation(projectId: string) {
   return useMutation({
     mutationFn: (id: string) => api.delete<void>(`/projects/${projectId}/automations/${id}`),
     onSuccess: (_data, id) => {
-      queryClient.setQueryData<Automation[]>(keys.automations(projectId), (old) =>
+      patchQueryData<Automation[]>(queryClient, keys.automations(projectId), (old) =>
         old ? old.filter((rule) => rule.id !== id) : old,
       );
       queryClient.removeQueries({ queryKey: keys.automation(projectId, id) });
