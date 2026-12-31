@@ -2,15 +2,13 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/url"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,60 +20,16 @@ import (
 	"github.com/emresimseeek/kura/internal/store"
 )
 
-const simReleaseName = "v1.0.0"
+const (
+	simReleaseName = "v1.0.0"
+	maxSavedCalls  = 64
+)
+
+var errSimServerCrash = errors.New("simulated server crash")
 
 // simMu serializes simulations inside one process because store and service
 // determinism hooks are process-global.
 var simMu sync.Mutex
-
-var (
-	templateMu    sync.Mutex
-	templateBytes []byte
-	templateAtMS  int64
-)
-
-func openMigratedSimDB(ctx context.Context, dir string, atMS int64) (*store.DB, error) {
-	templateMu.Lock()
-	raw := templateBytes
-	cachedAt := templateAtMS
-	templateMu.Unlock()
-
-	if len(raw) == 0 || cachedAt != atMS {
-		tmp, err := os.MkdirTemp("", "kura-sim-tpl-")
-		if err != nil {
-			return nil, err
-		}
-		defer os.RemoveAll(tmp)
-		tdb, err := store.Open(ctx, "", tmp)
-		if err != nil {
-			return nil, err
-		}
-		if err := tdb.Migrate(ctx); err != nil {
-			_ = tdb.Close()
-			return nil, err
-		}
-		if err := tdb.Q().Exec(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-			_ = tdb.Close()
-			return nil, err
-		}
-		if err := tdb.Close(); err != nil {
-			return nil, err
-		}
-		data, err := os.ReadFile(tmp + "/kura.db")
-		if err != nil {
-			return nil, err
-		}
-		templateMu.Lock()
-		templateBytes = data
-		templateAtMS = atMS
-		raw = data
-		templateMu.Unlock()
-	}
-	if err := os.WriteFile(dir+"/kura.db", raw, 0o600); err != nil {
-		return nil, err
-	}
-	return store.Open(ctx, "", dir)
-}
 
 // RunResult captures everything produced by one simulation run.
 type RunResult struct {
@@ -120,10 +74,30 @@ type simPR struct {
 	checkedMerged bool
 }
 
+type savedRunnerCall struct {
+	label string
+	fn    func(ctx context.Context, w *world) (string, string)
+}
+
+type sentMessage struct {
+	commentID   string
+	inputID     string
+	sentEventID string
+	issueID     string
+	issueKey    string
+	fromAgentID string
+	toAgentID   string
+	jobID       string
+	sentAtMS    int64
+	resolved    bool
+}
+
 type world struct {
 	cfg      Config
+	sCfg     config.Config
 	dir      string
 	db       *store.DB
+	closeDB  func()
 	svc      *service.Service
 	fake     *githubtest.Fake
 	app      *githubtest.App
@@ -142,14 +116,21 @@ type world struct {
 	prs       []*simPR
 	prByIssue map[string]*simPR
 
-	mainRev       int
-	mainRevBySHA  map[string]int
-	commitSeq     int
-	releaseDone   bool
-	merges        int
-	instanceName  string
-	records       []Record
-	restoreChecks []func()
+	mainRev          int
+	mainRevBySHA     map[string]int
+	commitSeq        int
+	releaseDone      bool
+	merges           int
+	instanceSeq      int
+	instanceName     string
+	signedOut        bool
+	sentCalls        []savedRunnerCall
+	delayedCalls     []savedRunnerCall
+	sentMessages     []sentMessage
+	pendingViolation *Violation
+	records          []Record
+	restoreSvcClock  func()
+	restoreChecks    []func()
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -160,13 +141,18 @@ func RunSeed(ctx context.Context, cfg Config) (RunResult, error) {
 }
 
 // RunScenario runs an explicit list of events against real internal/service on
-// SQLite with deterministic clock, IDs, randomness, and githubtest.
+// SQLite (or PostgreSQL when Config.Dialect == "postgres") with deterministic
+// clock, IDs, randomness, and githubtest.
 func RunScenario(ctx context.Context, sc Scenario) (RunResult, error) {
 	res, _, err := runScenario(ctx, sc, false)
 	return res, err
 }
 
 func runScenario(ctx context.Context, sc Scenario, wantTables bool) (RunResult, map[string][]string, error) {
+	return runScenarioWith(ctx, sc, wantTables, nil)
+}
+
+func runScenarioWith(ctx context.Context, sc Scenario, wantTables bool, afterStep func(context.Context, *world, int, Event) error) (RunResult, map[string][]string, error) {
 	simMu.Lock()
 	defer simMu.Unlock()
 
@@ -194,7 +180,13 @@ func runScenario(ctx context.Context, sc Scenario, wantTables bool) (RunResult, 
 		res.Records = append(res.Records, rec)
 		res.EventsRun++
 
-		viol, err := w.checkMergeRule(ctx, i)
+		if afterStep != nil {
+			if err := afterStep(ctx, w, i, ev); err != nil {
+				return RunResult{}, nil, fmt.Errorf("afterStep %d (%s): %w", i, ev.Kind, err)
+			}
+		}
+
+		viol, err := w.checkAllRules(ctx, i)
 		if err != nil {
 			return RunResult{}, nil, fmt.Errorf("check rules after step %d: %w", i, err)
 		}
@@ -240,7 +232,7 @@ func newWorld(ctx context.Context, cfg Config) (*world, error) {
 		undoAll()
 		return nil, err
 	}
-	db, err := openMigratedSimDB(ctx, dir, fake.Now().UnixMilli())
+	db, closeDB, err := openSimDB(ctx, cfg, dir, fake.Now().UnixMilli())
 	if err != nil {
 		os.RemoveAll(dir)
 		undoAll()
@@ -255,27 +247,28 @@ func newWorld(ctx context.Context, cfg Config) (*world, error) {
 		AllowPrivateWebhooks: true,
 		BackupKeep:           1,
 	}
-	svc, err := service.New(db, sCfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "sim")
+	svc, restoreClock, err := newSimService(db, sCfg, fake)
 	if err != nil {
-		db.Close()
+		closeDB()
 		os.RemoveAll(dir)
 		undoAll()
 		return nil, err
 	}
-	restores = append(restores, svc.SetClock(fake.Now))
-	svc.SetPollTimeout(time.Millisecond)
-	svc.HTTP = fake.Client()
 
 	w := &world{
-		cfg:           cfg,
-		dir:           dir,
-		db:            db,
-		svc:           svc,
-		fake:          fake,
-		prByIssue:     map[string]*simPR{},
-		mainRevBySHA:  map[string]int{},
-		instanceName:  "sim-runner-1",
-		restoreChecks: restores,
+		cfg:             cfg,
+		sCfg:            sCfg,
+		dir:             dir,
+		db:              db,
+		closeDB:         closeDB,
+		svc:             svc,
+		fake:            fake,
+		prByIssue:       map[string]*simPR{},
+		mainRevBySHA:    map[string]int{},
+		instanceSeq:     1,
+		instanceName:    "sim-runner-1",
+		restoreSvcClock: restoreClock,
+		restoreChecks:   restores,
 	}
 	if err := w.bootstrap(ctx); err != nil {
 		w.close()
@@ -284,9 +277,44 @@ func newWorld(ctx context.Context, cfg Config) (*world, error) {
 	return w, nil
 }
 
+func newSimService(db *store.DB, sCfg config.Config, fake *githubtest.Fake) (*service.Service, func(), error) {
+	svc, err := service.New(db, sCfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "sim")
+	if err != nil {
+		return nil, nil, err
+	}
+	restoreClock := svc.SetClock(fake.Now)
+	svc.SetPollTimeout(time.Millisecond)
+	svc.HTTP = fake.Client()
+	return svc, restoreClock, nil
+}
+
+func (w *world) restartServer() error {
+	if w.svc != nil {
+		w.svc.Shutdown()
+	}
+	if w.restoreSvcClock != nil {
+		w.restoreSvcClock()
+		w.restoreSvcClock = nil
+	}
+	svc, restoreClock, err := newSimService(w.db, w.sCfg, w.fake)
+	if err != nil {
+		return err
+	}
+	w.svc = svc
+	w.restoreSvcClock = restoreClock
+	return nil
+}
+
 func (w *world) close() {
-	w.svc.Shutdown()
-	_ = w.db.Close()
+	if w.svc != nil {
+		w.svc.Shutdown()
+	}
+	if w.restoreSvcClock != nil {
+		w.restoreSvcClock()
+	}
+	if w.closeDB != nil {
+		w.closeDB()
+	}
 	_ = os.RemoveAll(w.dir)
 	for i := len(w.restoreChecks) - 1; i >= 0; i-- {
 		w.restoreChecks[i]()
@@ -392,7 +420,6 @@ func (w *world) bootstrap(ctx context.Context) error {
 		w.agents = append(w.agents, simAgent{id: workerRes.Node.AgentID, name: name})
 	}
 
-	// Ensure merged_status_id is set to Done for projects created before team defaults.
 	if _, err := w.svc.UpdateProject(ctx, w.owner, w.projectID, service.ProjectInput{
 		AgentsMerge:  ptr(w.cfg.MergeMode),
 		AgentsFollow: ptr(w.cfg.FollowMode),
@@ -415,6 +442,29 @@ func (w *world) bootstrap(ctx context.Context) error {
 	return nil
 }
 
+func (w *world) issueKey(issueID string) string {
+	for _, is := range w.issues {
+		if is.id == issueID {
+			return is.key
+		}
+	}
+	return issueID
+}
+
+func (w *world) saveSentCall(label string, fn func(ctx context.Context, w *world) (string, string)) {
+	w.sentCalls = append(w.sentCalls, savedRunnerCall{label: label, fn: fn})
+	if len(w.sentCalls) > maxSavedCalls {
+		w.sentCalls = w.sentCalls[len(w.sentCalls)-maxSavedCalls:]
+	}
+}
+
+func (w *world) queueDelayedCall(label string, fn func(ctx context.Context, w *world) (string, string)) {
+	w.delayedCalls = append(w.delayedCalls, savedRunnerCall{label: label, fn: fn})
+	if len(w.delayedCalls) > maxSavedCalls {
+		w.delayedCalls = w.delayedCalls[len(w.delayedCalls)-maxSavedCalls:]
+	}
+}
+
 func (w *world) pollInput(free int) service.RunnerPollInput {
 	running := make([]service.RunnerRunningRef, 0, len(w.running))
 	for _, j := range w.running {
@@ -424,7 +474,7 @@ func (w *world) pollInput(free int) service.RunnerPollInput {
 		Instance: w.instanceName,
 		Version:  "2.6.0",
 		Platform: "linux/amd64",
-		Programs: map[string]service.RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+		Programs: map[string]service.RunnerProgram{"codex": {Version: "1.0", SignedIn: !w.signedOut}},
 		Running:  running,
 		Free:     free,
 	}
@@ -436,12 +486,15 @@ func (w *world) actorForJob(ctx context.Context, j service.RunnerJob) (service.A
 		return service.Actor{}, err
 	}
 	return service.Actor{
-		UserID: j.Agent.ID,
-		Kind:   "agent",
-		KeyID:  keyID,
-		JobID:  j.ID,
-		Via:    "mcp",
-		Scopes: []string{service.ScopeRead, service.ScopeWrite},
+		UserID:       j.Agent.ID,
+		Kind:         "agent",
+		KeyID:        keyID,
+		AgentID:      j.Agent.ID,
+		JobID:        j.ID,
+		JobProjectID: j.Project.ID,
+		JobIssueID:   j.Issue.ID,
+		Via:          "mcp",
+		Scopes:       []string{service.ScopeRead, service.ScopeWrite},
 	}, nil
 }
 
@@ -480,6 +533,9 @@ func resultOf(err error) (string, string) {
 	if err == nil {
 		return "ok", ""
 	}
+	if errors.Is(err, errSimServerCrash) {
+		return "err:sim_crash", err.Error()
+	}
 	_, code, msg := service.StatusOf(err)
 	if code == "internal" {
 		return "err:internal", err.Error()
@@ -496,7 +552,7 @@ func (w *world) step(ctx context.Context, idx int, ev Event) (Record, error) {
 	case EventMessage:
 		rec.Result, rec.Detail = w.doMessage(ctx, idx, ev)
 	case EventJobTake:
-		rec.Result, rec.Detail, err = w.doJobTake(ctx)
+		rec.Result, rec.Detail, err = w.doJobTake(ctx, ev.Mode)
 	case EventJobEnd:
 		rec.Result, rec.Detail = w.doJobEnd(ctx, idx, ev)
 	case EventCommit:
@@ -518,6 +574,18 @@ func (w *world) step(ctx context.Context, idx int, ev Event) (Record, error) {
 	case EventTimePasses:
 		w.fake.Pass(time.Duration(max(ev.Minutes, 1)) * time.Minute)
 		rec.Result, rec.Detail, err = w.doTimePasses(ctx)
+	case EventServerCrash:
+		rec.Result, rec.Detail, err = w.doServerCrash(ctx, idx, ev)
+	case EventRunnerCrash:
+		rec.Result, rec.Detail = w.doRunnerCrash(ctx, idx, ev)
+	case EventDupAnswer:
+		rec.Result, rec.Detail = w.doDupAnswer(ctx, ev)
+	case EventLateAnswer:
+		rec.Result, rec.Detail = w.doLateAnswer(ctx, ev)
+	case EventLimit:
+		rec.Result, rec.Detail = w.doLimit(ctx, ev)
+	case EventPerson:
+		rec.Result, rec.Detail = w.doPerson(ctx, idx, ev)
 	default:
 		return rec, fmt.Errorf("unknown event kind %q", ev.Kind)
 	}
@@ -558,12 +626,52 @@ func (w *world) doMessage(ctx context.Context, idx int, ev Event) (string, strin
 				if err != nil {
 					return resultOf(err)
 				}
-				_, err = w.svc.MessageAgent(ctx, actor, service.MessageAgentInput{
+				sentAt := w.fake.Now().UnixMilli()
+				out, err := w.svc.MessageAgent(ctx, actor, service.MessageAgentInput{
 					Task: is.id,
-					To:   target.name,
+					To:   target.id,
 					Text: text,
 				})
-				return resultOf(err)
+				if err != nil {
+					return resultOf(err)
+				}
+				if !out.Queued {
+					if strings.TrimSpace(out.Note) == "" {
+						w.pendingViolation = &Violation{
+							Rule:      ruleMessageLost,
+							IssueKey:  is.key,
+							MessageID: out.Comment.ID,
+							Reason:    "message was not queued and returned no note telling sender why",
+						}
+					}
+					return "ok", "not_queued"
+				}
+				var inputID string
+				_ = w.db.Q().Get(ctx, &inputID, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND author_id = ? AND kind IN ('agent_message', 'talk_agent_answer') ORDER BY created_at DESC, id DESC LIMIT 1`, out.JobID, sender.id)
+				if inputID == "" {
+					w.pendingViolation = &Violation{
+						Rule:      ruleMessageLost,
+						IssueKey:  is.key,
+						JobID:     out.JobID,
+						MessageID: out.Comment.ID,
+						Reason:    "MessageAgent returned queued=true but no agent_job_inputs row was stored",
+					}
+					return "ok", "queued_missing_input"
+				}
+				var sentEventID string
+				_ = w.db.Q().Get(ctx, &sentEventID, `SELECT id FROM events WHERE issue_id = ? AND kind = 'agent.messaged' AND ref = ? ORDER BY id DESC LIMIT 1`, is.id, out.Comment.ID)
+				w.sentMessages = append(w.sentMessages, sentMessage{
+					commentID:   out.Comment.ID,
+					inputID:     inputID,
+					sentEventID: sentEventID,
+					issueID:     is.id,
+					issueKey:    is.key,
+					fromAgentID: sender.id,
+					toAgentID:   target.id,
+					jobID:       out.JobID,
+					sentAtMS:    sentAt,
+				})
+				return "ok", fmt.Sprintf("queued job=%s", out.JobID)
 			}
 		}
 	}
@@ -571,37 +679,88 @@ func (w *world) doMessage(ctx context.Context, idx int, ev Event) (string, strin
 	return resultOf(err)
 }
 
-func (w *world) doJobTake(ctx context.Context) (string, string, error) {
-	out, err := w.svc.PollRunner(ctx, w.runner, w.pollInput(1))
+func (w *world) doJobTake(ctx context.Context, mode string) (string, string, error) {
+	pollIn := w.pollInput(1)
+	out, err := w.svc.PollRunner(ctx, w.runner, pollIn)
 	if err != nil {
 		res, det := resultOf(err)
 		return res, det, nil
 	}
+	w.saveSentCall("poll", func(ctx context.Context, w *world) (string, string) {
+		_, err := w.svc.PollRunner(ctx, w.runner, pollIn)
+		return resultOf(err)
+	})
+	if mode == "lost" {
+		return "ok", fmt.Sprintf("lost jobs=%d inputs=%d stop=%d git=%d wt=%d",
+			len(out.Jobs), len(out.Inputs), len(out.Stop), len(out.GitActions), len(out.WorktreeActions)), nil
+	}
+
 	if len(out.Stop) > 0 {
 		for _, st := range out.Stop {
 			w.removeRunning(st.Job)
 		}
 	}
-	for _, inp := range out.Inputs {
-		ids := make([]string, 0, len(inp.Items))
-		for _, item := range inp.Items {
-			ids = append(ids, item.ID)
-		}
-		var attempt *int64
+	if len(out.Jobs) > 0 {
+		existing := map[string]bool{}
 		for _, j := range w.running {
-			if j.ID == inp.Job {
-				attempt = ptr(j.Attempt)
-				break
-			}
+			existing[j.ID] = true
 		}
-		_ = w.svc.RunnerInputs(ctx, w.runner, inp.Job, service.RunnerInputsAck{
-			Attempt:   attempt,
-			Delivered: ids,
+		batchSeen := map[string]bool{}
+		for _, j := range out.Jobs {
+			if existing[j.ID] {
+				w.pendingViolation = &Violation{
+					Rule:     ruleNoDuplicateRun,
+					IssueKey: j.Issue.Key,
+					JobID:    j.ID,
+					Reason:   "PollRunner handed out a job that the runner is already running",
+				}
+			}
+			if j.Issue.ID != "" && batchSeen[j.Issue.ID] {
+				w.pendingViolation = &Violation{
+					Rule:     ruleNoDuplicateRun,
+					IssueKey: j.Issue.Key,
+					JobID:    j.ID,
+					Reason:   "PollRunner handed out two jobs for the same issue in one poll",
+				}
+			}
+			if j.Issue.ID != "" {
+				batchSeen[j.Issue.ID] = true
+			}
+			w.running = append(w.running, j)
+		}
+		slices.SortFunc(w.running, func(a, b service.RunnerJob) int {
+			return strings.Compare(a.ID, b.ID)
 		})
 	}
+	if mode != "drop_ack" {
+		for _, inp := range out.Inputs {
+			ids := make([]string, 0, len(inp.Items))
+			for _, item := range inp.Items {
+				ids = append(ids, item.ID)
+			}
+			var attempt *int64
+			for _, j := range w.running {
+				if j.ID == inp.Job {
+					attempt = ptr(j.Attempt)
+					break
+				}
+			}
+			ack := service.RunnerInputsAck{Attempt: attempt, Delivered: ids}
+			jobID := inp.Job
+			_ = w.svc.RunnerInputs(ctx, w.runner, jobID, ack)
+			w.saveSentCall("inputs:"+jobID, func(ctx context.Context, w *world) (string, string) {
+				return resultOf(w.svc.RunnerInputs(ctx, w.runner, jobID, ack))
+			})
+		}
+	}
+
 	var extras []string
 	if len(out.Inputs) > 0 {
-		extras = append(extras, fmt.Sprintf("inputs=%d", len(out.Inputs)))
+		if mode == "drop_ack" {
+			extras = append(extras, fmt.Sprintf("inputs_unacked=%d", len(out.Inputs)))
+		} else {
+			extras = append(extras, fmt.Sprintf("inputs=%d", len(out.Inputs)))
+		}
 	}
 	if len(out.Stop) > 0 {
 		extras = append(extras, fmt.Sprintf("stop=%d", len(out.Stop)))
@@ -626,12 +785,6 @@ func (w *world) doJobTake(ctx context.Context) (string, string, error) {
 		}
 		return "skipped:no_job", "", nil
 	}
-	for _, j := range out.Jobs {
-		w.running = append(w.running, j)
-	}
-	slices.SortFunc(w.running, func(a, b service.RunnerJob) int {
-		return strings.Compare(a.ID, b.ID)
-	})
 	detail := fmt.Sprintf("job=%s reason=%s issue=%s", out.Jobs[0].ID, out.Jobs[0].Reason, out.Jobs[0].Issue.Key)
 	if len(extras) > 0 {
 		detail += " " + strings.Join(extras, " ")
@@ -694,7 +847,12 @@ func (w *world) doGitAction(ctx context.Context, act service.RunnerGitActionRef)
 			TargetOID: act.TargetSHA,
 		}
 	}
-	if err := w.svc.RunnerGitActionResult(ctx, w.runner, act.ID, in); err != nil {
+	err := w.svc.RunnerGitActionResult(ctx, w.runner, act.ID, in)
+	actID := act.ID
+	w.saveSentCall("git_action:"+actID, func(ctx context.Context, w *world) (string, string) {
+		return resultOf(w.svc.RunnerGitActionResult(ctx, w.runner, actID, in))
+	})
+	if err != nil {
 		eRes, _ := resultOf(err)
 		return fmt.Sprintf("%s:%s(%s)", act.Kind, in.Status, eRes)
 	}
@@ -718,7 +876,12 @@ func (w *world) doWorktreeAction(ctx context.Context, act service.RunnerWorktree
 	if !in.OK {
 		status = "failed"
 	}
-	if err := w.svc.RunnerWorktreeActionResult(ctx, w.runner, act.ID, in); err != nil {
+	err := w.svc.RunnerWorktreeActionResult(ctx, w.runner, act.ID, in)
+	actID := act.ID
+	w.saveSentCall("wt_action:"+actID, func(ctx context.Context, w *world) (string, string) {
+		return resultOf(w.svc.RunnerWorktreeActionResult(ctx, w.runner, actID, in))
+	})
+	if err != nil {
 		eRes, _ := resultOf(err)
 		return fmt.Sprintf("%s:%s(%s)", act.Action, status, eRes)
 	}
@@ -748,12 +911,18 @@ func (w *world) doJobEnd(ctx context.Context, idx int, ev Event) (string, string
 					Changes:   1,
 					Patch:     fmt.Sprintf("@@ -0,0 +1 @@\n+// step %d", idx),
 				})
-				out, err := w.svc.RunnerPullRequest(ctx, w.runner, j.ID, service.RunnerPullRequestInput{
+				prIn := service.RunnerPullRequestInput{
 					Attempt: j.Attempt,
 					Branch:  branch,
 					Head:    head,
 					Title:   fmt.Sprintf("%s simulated change", j.Issue.Key),
 					Body:    fmt.Sprintf("Opened in simulation step %d.", idx),
+				}
+				out, err := w.svc.RunnerPullRequest(ctx, w.runner, j.ID, prIn)
+				jobID := j.ID
+				w.saveSentCall("pr:"+jobID, func(ctx context.Context, w *world) (string, string) {
+					_, err := w.svc.RunnerPullRequest(ctx, w.runner, jobID, prIn)
+					return resultOf(err)
 				})
 				if err != nil {
 					res, det := resultOf(err)
@@ -800,12 +969,18 @@ func (w *world) doJobEnd(ctx context.Context, idx int, ev Event) (string, string
 			})
 			w.repo.SetPullHead(pr.number, head)
 			pr.headSHA = head
-			_, err := w.svc.RunnerPullRequest(ctx, w.runner, j.ID, service.RunnerPullRequestInput{
+			prIn := service.RunnerPullRequestInput{
 				Attempt: j.Attempt,
 				Branch:  pr.branch,
 				Head:    head,
 				Title:   fmt.Sprintf("%s simulated change", pr.issueKey),
 				Body:    fmt.Sprintf("Follow-up pushed in simulation step %d.", idx),
+			}
+			_, err := w.svc.RunnerPullRequest(ctx, w.runner, j.ID, prIn)
+			jobID := j.ID
+			w.saveSentCall("pr:"+jobID, func(ctx context.Context, w *world) (string, string) {
+				_, err := w.svc.RunnerPullRequest(ctx, w.runner, jobID, prIn)
+				return resultOf(err)
 			})
 			if err != nil {
 				res, det := resultOf(err)
@@ -821,12 +996,47 @@ func (w *world) doJobEnd(ctx context.Context, idx int, ev Event) (string, string
 	if outcome == "" {
 		outcome = "done"
 	}
-	err := w.svc.RunnerEnd(ctx, w.runner, j.ID, service.RunnerEndInput{
+	// When a non-code work job finishes cleanly without opening a PR, model a
+	// normal agent moving the issue to Done rather than silently abandoning it
+	// in Todo (silent exits are tested explicitly with Mode: "silent").
+	if !ev.WithPR && outcome == "done" && ev.Mode != "delay" && ev.Mode != "silent" &&
+		j.Issue.ID != "" && j.Reason != "review" && j.Reason != "merge" && j.Reason != "ci" &&
+		j.Reason != "review_changes" && j.Reason != "agent_message" && j.Reason != "lead_stuck" && j.Reason != "lead_waiting" {
+		if _, hasPR := w.prByIssue[j.Issue.ID]; !hasPR {
+			var doneStatusID string
+			if qErr := w.db.Q().Get(ctx, &doneStatusID, `SELECT id FROM statuses WHERE project_id = ? AND category = 'done' ORDER BY rank LIMIT 1`, w.projectID); qErr == nil && doneStatusID != "" {
+				if actor, aErr := w.actorForJob(ctx, j); aErr == nil {
+					if _, uErr := w.svc.UpdateIssue(ctx, actor, j.Issue.ID, service.IssueInput{StatusID: &doneStatusID}); uErr == nil {
+						detail += " closed"
+					}
+				}
+			}
+		}
+	}
+	endIn := service.RunnerEndInput{
 		Attempt: j.Attempt,
 		Outcome: outcome,
-	})
-	w.removeRunning(j.ID)
+		Usage:   []service.UsageLine{{Model: "sim", Tokens: service.Tokens{Input: 100}}},
+	}
+	jobID := j.ID
+	endFn := func(ctx context.Context, w *world) (string, string) {
+		return resultOf(w.svc.RunnerEnd(ctx, w.runner, jobID, endIn))
+	}
+	if ev.Mode == "delay" {
+		w.queueDelayedCall("end:"+jobID+":"+outcome, endFn)
+		return "ok", detail + " delayed"
+	}
+	err := w.svc.RunnerEnd(ctx, w.runner, j.ID, endIn)
+	w.saveSentCall("end:"+jobID+":"+outcome, endFn)
+	if ev.Mode != "lost_reply" || errors.Is(err, errSimServerCrash) {
+		if !errors.Is(err, errSimServerCrash) {
+			w.removeRunning(j.ID)
+		}
+	}
 	res, det := resultOf(err)
+	if ev.Mode == "lost_reply" {
+		detail += " lost_reply"
+	}
 	if det != "" {
 		detail += " " + det
 	}
@@ -910,6 +1120,31 @@ func (w *world) doChecks(ev Event, green bool) (string, string) {
 	return "ok", fmt.Sprintf("pr=#%d head=%s %s", pr.number, pr.headSHA[:12], conclusion)
 }
 
+func (w *world) finishJobAfter(ctx context.Context, j service.RunnerJob, mode string) string {
+	endIn := service.RunnerEndInput{Attempt: j.Attempt, Outcome: "done"}
+	jobID := j.ID
+	endFn := func(ctx context.Context, w *world) (string, string) {
+		return resultOf(w.svc.RunnerEnd(ctx, w.runner, jobID, endIn))
+	}
+	if mode == "delay" {
+		w.queueDelayedCall("end:"+jobID+":done", endFn)
+		return "end:delayed"
+	}
+	endErr := w.svc.RunnerEnd(ctx, w.runner, j.ID, endIn)
+	w.saveSentCall("end:"+jobID+":done", endFn)
+	if mode != "lost_reply" && !errors.Is(endErr, errSimServerCrash) {
+		w.removeRunning(j.ID)
+	}
+	if endErr != nil {
+		eRes, eDet := resultOf(endErr)
+		return fmt.Sprintf("end:%s(%s)", eRes, eDet)
+	}
+	if mode == "lost_reply" {
+		return "end:lost_reply"
+	}
+	return ""
+}
+
 func (w *world) doVerdict(ctx context.Context, idx int, ev Event) (string, string) {
 	reviews := w.jobsWithReason("review")
 	if len(reviews) == 0 {
@@ -934,12 +1169,8 @@ func (w *world) doVerdict(ctx context.Context, idx int, ev Event) (string, strin
 	_, err = w.svc.ReviewIssue(ctx, actor, j.Issue.ID, in)
 	res, det := resultOf(err)
 	if err == nil {
-		// Like a real reviewer agent, finish the review job after recording the verdict.
-		endErr := w.svc.RunnerEnd(ctx, w.runner, j.ID, service.RunnerEndInput{Attempt: j.Attempt, Outcome: "done"})
-		w.removeRunning(j.ID)
-		if endErr != nil {
-			_, eDet := resultOf(endErr)
-			det = strings.TrimSpace(det + " end:" + eDet)
+		if endDet := w.finishJobAfter(ctx, j, ev.Mode); endDet != "" {
+			det = strings.TrimSpace(det + " " + endDet)
 		}
 	}
 	return res, strings.TrimSpace(fmt.Sprintf("issue=%s verdict=%s %s", j.Issue.Key, verdict, det))
@@ -958,12 +1189,8 @@ func (w *world) doMerge(ctx context.Context, ev Event) (string, string) {
 	out, err := w.svc.MergeIssuePullRequest(ctx, actor, j.Issue.ID)
 	if err == nil {
 		det := fmt.Sprintf("issue=%s pr=#%d", j.Issue.Key, out.Number)
-		// Like a real lead agent, finish the merge job after merging the pull request.
-		endErr := w.svc.RunnerEnd(ctx, w.runner, j.ID, service.RunnerEndInput{Attempt: j.Attempt, Outcome: "done"})
-		w.removeRunning(j.ID)
-		if endErr != nil {
-			eRes, eDet := resultOf(endErr)
-			det += fmt.Sprintf(" end:%s(%s)", eRes, eDet)
+		if endDet := w.finishJobAfter(ctx, j, ev.Mode); endDet != "" {
+			det += " " + endDet
 		}
 		return "ok", det
 	}
@@ -992,9 +1219,11 @@ func (w *world) doHold(ctx context.Context, idx int, ev Event) (string, string) 
 		res, det := resultOf(err)
 		return res, fmt.Sprintf("issue=%s %s", j.Issue.Key, det)
 	}
-	_ = w.svc.RunnerEnd(ctx, w.runner, j.ID, service.RunnerEndInput{Attempt: j.Attempt, Outcome: "done"})
-	w.removeRunning(j.ID)
-	return "ok", fmt.Sprintf("issue=%s pr=#%d kind=%s", j.Issue.Key, out.Number, out.Kind)
+	det := fmt.Sprintf("issue=%s pr=#%d kind=%s", j.Issue.Key, out.Number, out.Kind)
+	if endDet := w.finishJobAfter(ctx, j, ""); endDet != "" {
+		det += " " + endDet
+	}
+	return "ok", det
 }
 
 func (w *world) doRelease(ctx context.Context) (string, string) {
@@ -1069,121 +1298,422 @@ func (w *world) doReadGit(ctx context.Context, force bool) (string, string, erro
 	return "ok", "", nil
 }
 
-// snapshotDB hashes every row of every non-shadow SQLite table in sorted order.
-// portableHash replaces git_accounts.secret so separate OS processes (which
-// each generate a fresh RSA key in githubtest) still match byte-for-byte.
-func snapshotDB(ctx context.Context, db *store.DB) (fullHash, portableHash string, tables map[string][]string, err error) {
-	var names []string
-	if err := db.Q().Select(ctx, &names,
-		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'search_fts' AND name NOT LIKE 'search_fts_%' ORDER BY name`,
-	); err != nil {
-		return "", "", nil, err
+func (w *world) doServerCrash(ctx context.Context, idx int, ev Event) (string, string, error) {
+	if ev.After <= 0 {
+		if err := w.restartServer(); err != nil {
+			return "", "", err
+		}
+		return "ok", "restart", nil
 	}
-	full := sha256.New()
-	portable := sha256.New()
-	tables = make(map[string][]string, len(names))
-	for _, table := range names {
-		fullRows, portableRows, err := readTableRows(ctx, db, table)
-		if err != nil {
-			return "", "", nil, err
-		}
-		tables[table] = fullRows
-		fmt.Fprintf(full, "T:%s\n", table)
-		for _, r := range fullRows {
-			full.Write([]byte(r))
-			full.Write([]byte{'\n'})
-		}
-		fmt.Fprintf(portable, "T:%s\n", table)
-		for _, r := range portableRows {
-			portable.Write([]byte(r))
-			portable.Write([]byte{'\n'})
-		}
-	}
-	return hex.EncodeToString(full.Sum(nil)), hex.EncodeToString(portable.Sum(nil)), tables, nil
-}
 
-func readTableRows(ctx context.Context, db *store.DB, table string) (fullRows, portableRows []string, err error) {
-	var cols []struct {
-		CID       int     `db:"cid"`
-		Name      string  `db:"name"`
-		Type      string  `db:"type"`
-		NotNull   int     `db:"notnull"`
-		DfltValue *string `db:"dflt_value"`
-		PK        int     `db:"pk"`
+	target := ev.Target
+	if target == "" {
+		if err := w.restartServer(); err != nil {
+			return "", "", err
+		}
+		return "ok", "restart", nil
 	}
-	if err := db.Q().Select(ctx, &cols, `PRAGMA table_info("`+table+`")`); err != nil {
-		return nil, nil, err
-	}
-	colNames := make([]string, len(cols))
-	secretCol := -1
-	for i, c := range cols {
-		colNames[i] = c.Name
-		if table == "git_accounts" && c.Name == "secret" {
-			secretCol = i
+
+	// Pre-run simulator DB prep outside the crash hook.
+	if target == "read_git" {
+		if err := w.db.Q().Exec(ctx, `UPDATE git_repos SET next_read_at = 0`); err != nil {
+			return "", "", err
 		}
 	}
-	query := `SELECT ` + strings.Join(quoteIdentSlice(colNames), ", ") + ` FROM "` + table + `"`
-	err = db.Q().ScanRows(ctx, query, func(scan func(dest ...any) error) (bool, error) {
-		vals := make([]any, len(colNames))
-		ptrs := make([]any, len(colNames))
-		for i := range vals {
-			ptrs[i] = &vals[i]
+	var preMsgIDs map[string]bool
+	if target == "message" {
+		preMsgIDs = map[string]bool{}
+		var ids []string
+		if err := w.db.Q().Select(ctx, &ids, `SELECT id FROM agent_job_inputs WHERE kind IN ('agent_message', 'talk_agent_answer')`); err != nil {
+			return "", "", err
 		}
-		if err := scan(ptrs...); err != nil {
-			return false, err
+		for _, id := range ids {
+			preMsgIDs[id] = true
 		}
-		var fb, pb strings.Builder
-		for i, v := range vals {
-			if i > 0 {
-				fb.WriteByte('|')
-				pb.WriteByte('|')
-			}
-			enc := encodeValue(v)
-			fb.WriteString(enc)
-			if i == secretCol && v != nil {
-				pb.WriteString(`s:"<sealed-app-key>"`)
-			} else {
-				pb.WriteString(enc)
+	}
+	if target == "time_passes" {
+		w.fake.Pass(time.Duration(max(ev.Minutes, 1)) * time.Minute)
+	}
+
+	writes := 0
+	crashed := false
+	restore := store.SetWriteFault(func(after bool) error {
+		if crashed {
+			return errSimServerCrash
+		}
+		if after {
+			writes++
+			if writes >= ev.After {
+				crashed = true
+				return errSimServerCrash
 			}
 		}
-		fullRows = append(fullRows, fb.String())
-		portableRows = append(portableRows, pb.String())
-		return true, nil
+		return nil
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	slices.Sort(fullRows)
-	slices.Sort(portableRows)
-	return fullRows, portableRows, nil
-}
-
-func quoteIdentSlice(names []string) []string {
-	out := make([]string, len(names))
-	for i, n := range names {
-		out[i] = `"` + n + `"`
-	}
-	return out
-}
-
-func encodeValue(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return "null"
-	case int64:
-		return "i:" + strconv.FormatInt(x, 10)
-	case float64:
-		return "f:" + strconv.FormatFloat(x, 'g', -1, 64)
-	case bool:
-		if x {
-			return "b:1"
-		}
-		return "b:0"
-	case string:
-		return fmt.Sprintf("s:%q", x)
-	case []byte:
-		return "x:" + hex.EncodeToString(x)
+	var innerRes, innerDet string
+	var innerErr error
+	switch target {
+	case "job_take":
+		innerRes, innerDet, innerErr = w.doJobTake(ctx, "lost")
+	case "job_end":
+		innerRes, innerDet = w.doJobEnd(ctx, idx, Event{Kind: EventJobEnd, Slot: ev.Slot, WithPR: ev.WithPR, Outcome: ev.Outcome})
+	case "verdict":
+		innerRes, innerDet = w.doVerdict(ctx, idx, Event{Kind: EventVerdict, Slot: ev.Slot, Verdict: ev.Verdict})
+	case "merge":
+		innerRes, innerDet = w.doMerge(ctx, Event{Kind: EventMerge, Slot: ev.Slot})
+	case "hold":
+		innerRes, innerDet = w.doHold(ctx, idx, Event{Kind: EventHold, Slot: ev.Slot, Mode: ev.Mode})
+	case "assign":
+		innerRes, innerDet = w.doAssign(ctx, Event{Kind: EventAssign, Issue: ev.Issue, Agent: ev.Agent, From: ev.From})
+	case "message":
+		innerRes, innerDet = w.doMessage(ctx, idx, Event{Kind: EventMessage, Issue: ev.Issue, Agent: ev.Agent, From: ev.From})
+	case "read_git":
+		innerRes, innerDet, innerErr = w.doReadGit(ctx, false)
+	case "time_passes":
+		innerRes, innerDet, innerErr = w.doTimePasses(ctx)
+	case "release":
+		innerRes, innerDet = w.doRelease(ctx)
 	default:
-		return fmt.Sprintf("u:%T:%v", x, x)
+		restore()
+		if err := w.restartServer(); err != nil {
+			return "", "", err
+		}
+		return "ok", fmt.Sprintf("unknown_target=%s restart", target), nil
+	}
+	restore()
+
+	if innerErr != nil && !errors.Is(innerErr, errSimServerCrash) {
+		return "", "", innerErr
+	}
+	if err := w.restartServer(); err != nil {
+		return "", "", err
+	}
+	if target == "release" && !w.releaseDone {
+		var st string
+		if err := w.db.Q().Get(ctx, &st, `SELECT state FROM releases WHERE project_id = ? AND name = ?`, w.projectID, simReleaseName); err == nil && st == "published" {
+			w.releaseDone = true
+		}
+	}
+	if target == "message" && crashed {
+		var rows []struct {
+			ID       string `db:"id"`
+			JobID    string `db:"job_id"`
+			AuthorID string `db:"author_id"`
+			IssueID  string `db:"issue_id"`
+			AtMS     int64  `db:"created_at"`
+		}
+		if err := w.db.Q().Select(ctx, &rows, `SELECT inp.id, inp.job_id, COALESCE(inp.author_id, '') AS author_id, COALESCE(j.issue_id, '') AS issue_id, inp.created_at
+			FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id
+			WHERE inp.kind IN ('agent_message', 'talk_agent_answer')`); err == nil {
+			for _, r := range rows {
+				if preMsgIDs[r.ID] {
+					continue
+				}
+				already := false
+				for _, m := range w.sentMessages {
+					if m.inputID == r.ID {
+						already = true
+						break
+					}
+				}
+				if !already {
+					w.sentMessages = append(w.sentMessages, sentMessage{
+						inputID:     r.ID,
+						jobID:       r.JobID,
+						issueID:     r.IssueID,
+						issueKey:    w.issueKey(r.IssueID),
+						fromAgentID: r.AuthorID,
+						sentAtMS:    r.AtMS,
+					})
+				}
+			}
+		}
+	}
+	det := fmt.Sprintf("target=%s crashed=%t writes=%d inner=%s", target, crashed, writes, innerRes)
+	if innerDet != "" {
+		det += "(" + innerDet + ")"
+	}
+	return "ok", det, nil
+}
+
+func (w *world) doRunnerCrash(ctx context.Context, idx int, ev Event) (string, string) {
+	mode := ev.Mode
+	if mode == "" {
+		mode = "hard"
+	}
+	pushed := ""
+	if mode == "push_then_crash" && len(w.running) > 0 {
+		j := w.running[ev.Slot%len(w.running)]
+		if j.Repo != nil && j.Repo.Branch != "" && j.Reason != "review" && j.Reason != "merge" && !j.Project.ReadOnly {
+			if w.repo.BranchHead(j.Repo.Branch) == "" {
+				w.repo.Branch(j.Repo.Branch, "main")
+			}
+			w.commitSeq++
+			sha := w.repo.CommitWithFiles(j.Repo.Branch, "worker", fmt.Sprintf("Unreported push %s step %d", j.Issue.Key, idx), github.CommitFile{
+				SHA:       fmt.Sprintf("crash-%06d", w.commitSeq),
+				Filename:  fmt.Sprintf("%s.go", strings.ToLower(j.Issue.Key)),
+				Status:    "modified",
+				Additions: 1,
+				Deletions: 1,
+				Changes:   2,
+				Patch:     fmt.Sprintf("@@ -1 +1 @@\n-// old\n+// crash %d", idx),
+			})
+			pushed = " pushed=" + sha[:12]
+		}
+	}
+	dropped := len(w.running)
+	w.running = nil
+	w.instanceSeq++
+	w.instanceName = fmt.Sprintf("sim-runner-%d", w.instanceSeq)
+	if mode == "hard_poll" {
+		_, err := w.svc.PollRunner(ctx, w.runner, w.pollInput(0))
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=%s instance=%s dropped=%d%s %s", mode, w.instanceName, dropped, pushed, det))
+	}
+	return "ok", fmt.Sprintf("mode=%s instance=%s dropped=%d%s", mode, w.instanceName, dropped, pushed)
+}
+
+func (w *world) doDupAnswer(ctx context.Context, ev Event) (string, string) {
+	if len(w.sentCalls) == 0 {
+		return "skipped:no_sent_call", ""
+	}
+	call := w.sentCalls[ev.Slot%len(w.sentCalls)]
+	res, det := call.fn(ctx, w)
+	if det != "" {
+		return res, call.label + " " + det
+	}
+	return res, call.label
+}
+
+func (w *world) doLateAnswer(ctx context.Context, ev Event) (string, string) {
+	if len(w.delayedCalls) == 0 {
+		return "skipped:no_delayed_call", ""
+	}
+	i := ev.Slot % len(w.delayedCalls)
+	call := w.delayedCalls[i]
+	w.delayedCalls = append(w.delayedCalls[:i], w.delayedCalls[i+1:]...)
+	res, det := call.fn(ctx, w)
+	w.saveSentCall(call.label, call.fn)
+	if det != "" {
+		return res, call.label + " " + det
+	}
+	return res, call.label
+}
+
+func (w *world) doLimit(ctx context.Context, ev Event) (string, string) {
+	switch ev.Mode {
+	case "runner_limit":
+		if len(w.running) == 0 {
+			return "skipped:no_running_job", ""
+		}
+		j := w.running[ev.Slot%len(w.running)]
+		until := w.fake.Now().Add(time.Duration(max(ev.Minutes, 1)) * time.Minute).UnixMilli()
+		endIn := service.RunnerEndInput{Attempt: j.Attempt, Outcome: "limit", Detail: "Simulated rate limit", Until: &until}
+		err := w.svc.RunnerEnd(ctx, w.runner, j.ID, endIn)
+		jobID := j.ID
+		w.saveSentCall("limit:"+jobID, func(ctx context.Context, w *world) (string, string) {
+			return resultOf(w.svc.RunnerEnd(ctx, w.runner, jobID, endIn))
+		})
+		if !errors.Is(err, errSimServerCrash) {
+			w.removeRunning(j.ID)
+		}
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=runner_limit job=%s %s", j.ID, det))
+	case "signed_out":
+		w.signedOut = true
+		if len(w.running) == 0 {
+			_, err := w.svc.PollRunner(ctx, w.runner, w.pollInput(0))
+			res, det := resultOf(err)
+			return res, strings.TrimSpace("mode=signed_out poll " + det)
+		}
+		j := w.running[ev.Slot%len(w.running)]
+		endIn := service.RunnerEndInput{Attempt: j.Attempt, Outcome: "signed_out", Detail: "Simulated sign-out"}
+		err := w.svc.RunnerEnd(ctx, w.runner, j.ID, endIn)
+		jobID := j.ID
+		w.saveSentCall("signed_out:"+jobID, func(ctx context.Context, w *world) (string, string) {
+			return resultOf(w.svc.RunnerEnd(ctx, w.runner, jobID, endIn))
+		})
+		if !errors.Is(err, errSimServerCrash) {
+			w.removeRunning(j.ID)
+		}
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=signed_out job=%s %s", j.ID, det))
+	case "signed_in":
+		w.signedOut = false
+		_, err := w.svc.PollRunner(ctx, w.runner, w.pollInput(0))
+		res, det := resultOf(err)
+		return res, strings.TrimSpace("mode=signed_in " + det)
+	case "runner_max_jobs":
+		maxJobs := int64(1 + (ev.Slot % 4))
+		_, err := w.svc.UpdateRunner(ctx, w.owner, w.runner.RunnerID, service.RunnerInput{MaxJobs: &maxJobs})
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=runner_max_jobs max=%d %s", maxJobs, det))
+	case "project_at_once":
+		atOnce := int64(1 + (ev.Slot % 4))
+		_, err := w.svc.UpdateProject(ctx, w.owner, w.projectID, service.ProjectInput{AgentsAtOnce: &atOnce})
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=project_at_once max=%d %s", atOnce, det))
+	case "day_tokens":
+		target := w.agents[ev.Agent%len(w.agents)]
+		err := w.setAgentMaxDayTokens(ctx, target.id, 1)
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=day_tokens agent=%s %s", target.name, det))
+	case "month_tokens":
+		limit := int64(1)
+		_, err := w.svc.UpdateProject(ctx, w.owner, w.projectID, service.ProjectInput{AgentsMonthTokens: &limit})
+		res, det := resultOf(err)
+		return res, strings.TrimSpace("mode=month_tokens " + det)
+	case "clear_limits":
+		w.signedOut = false
+		maxJobs := int64(4)
+		atOnce := int64(5)
+		month := int64(0)
+		_, err := w.svc.UpdateRunner(ctx, w.owner, w.runner.RunnerID, service.RunnerInput{MaxJobs: &maxJobs})
+		if err == nil {
+			_, err = w.svc.UpdateProject(ctx, w.owner, w.projectID, service.ProjectInput{AgentsAtOnce: &atOnce, AgentsMonthTokens: &month})
+		}
+		if err == nil {
+			for _, ag := range w.agents {
+				if sErr := w.setAgentMaxDayTokens(ctx, ag.id, 0); sErr != nil {
+					err = sErr
+					break
+				}
+			}
+		}
+		res, det := resultOf(err)
+		return res, strings.TrimSpace("mode=clear_limits " + det)
+	case "github_limit":
+		mins := max(ev.Minutes, 1)
+		w.fake.Limit(time.Duration(mins) * time.Minute)
+		return "ok", fmt.Sprintf("mode=github_limit minutes=%d", mins)
+	case "github_fail":
+		code := 502
+		if ev.Slot%2 == 1 {
+			code = 0
+		}
+		w.fake.Fail(code)
+		return "ok", fmt.Sprintf("mode=github_fail status=%d", code)
+	case "late_pulls":
+		late := ev.Slot%2 == 0
+		w.fake.LatePulls(late)
+		return "ok", fmt.Sprintf("mode=late_pulls late=%t", late)
+	default:
+		return "skipped:unknown_limit_mode", ev.Mode
+	}
+}
+
+func (w *world) setAgentMaxDayTokens(ctx context.Context, agentID string, maxDay int64) error {
+	st, err := w.svc.AgentSetup(ctx, w.owner, agentID)
+	if err != nil {
+		return err
+	}
+	if st == nil {
+		return nil
+	}
+	own := st.OwnPrograms
+	brain := st.BrainAfterWeb
+	wakes := st.Wakes
+	worksForAgents := st.WorksForAgents
+	_, err = w.svc.SetAgentSetup(ctx, w.owner, agentID, service.AgentSetupInput{
+		RunnerID:          st.RunnerID,
+		Program:           st.Program,
+		Model:             st.Model,
+		Effort:            st.Effort,
+		FallbackProgram:   st.FallbackProgram,
+		FallbackModel:     st.FallbackModel,
+		FallbackEffort:    st.FallbackEffort,
+		FallbackSignedOut: st.FallbackSignedOut,
+		Instructions:      st.Instructions,
+		Wakes:             &wakes,
+		WorksFor:          st.WorksFor,
+		WorksForAgents:    &worksForAgents,
+		OwnPrograms:       &own,
+		AtOnce:            st.AtOnce,
+		MaxMinutes:        st.MaxMinutes,
+		MaxJobTokens:      &st.MaxJobTokens,
+		MaxDayTokens:      &maxDay,
+		GitName:           st.GitName,
+		GitEmail:          st.GitEmail,
+		BrainAfterWeb:     &brain,
+		Enabled:           st.Enabled,
+	})
+	return err
+}
+
+func (w *world) doPerson(ctx context.Context, idx int, ev Event) (string, string) {
+	is := w.issues[ev.Issue%len(w.issues)]
+	target := w.agents[ev.Agent%len(w.agents)]
+	switch ev.Mode {
+	case "stop_issue":
+		_, _, err := w.svc.StopAgentJob(ctx, w.owner, is.id, "")
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=stop_issue issue=%s %s", is.key, det))
+	case "stop_job":
+		if len(w.running) == 0 {
+			return "skipped:no_running_job", ""
+		}
+		j := w.running[ev.Slot%len(w.running)]
+		_, _, err := w.svc.StopAgentJob(ctx, w.owner, j.Issue.ID, j.ID)
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=stop_job job=%s %s", j.ID, det))
+	case "pause_agent":
+		_, err := w.svc.PauseAgent(ctx, w.owner, target.id)
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=pause_agent agent=%s %s", target.name, det))
+	case "resume_agent":
+		_, err := w.svc.ResumeAgent(ctx, w.owner, target.id, false)
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=resume_agent agent=%s %s", target.name, det))
+	case "resume_agent_start":
+		_, err := w.svc.ResumeAgent(ctx, w.owner, target.id, true)
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=resume_agent_start agent=%s %s", target.name, det))
+	case "pause_runner":
+		paused := true
+		_, err := w.svc.UpdateRunner(ctx, w.owner, w.runner.RunnerID, service.RunnerInput{Paused: &paused})
+		res, det := resultOf(err)
+		return res, strings.TrimSpace("mode=pause_runner " + det)
+	case "resume_runner":
+		paused := false
+		_, err := w.svc.UpdateRunner(ctx, w.owner, w.runner.RunnerID, service.RunnerInput{Paused: &paused})
+		res, det := resultOf(err)
+		return res, strings.TrimSpace("mode=resume_runner " + det)
+	case "take_over":
+		_, err := w.svc.UpdateIssue(ctx, w.owner, is.id, service.IssueInput{AssigneeID: &w.owner.UserID})
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=take_over issue=%s %s", is.key, det))
+	case "hand_back":
+		_, err := w.svc.UpdateIssue(ctx, w.owner, is.id, service.IssueInput{AssigneeID: &target.id})
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=hand_back issue=%s agent=%s %s", is.key, target.name, det))
+	case "close_issue":
+		var statusID string
+		if err := w.db.Q().Get(ctx, &statusID, `SELECT id FROM statuses WHERE project_id = ? AND category = 'done' ORDER BY rank LIMIT 1`, w.projectID); err != nil {
+			return resultOf(err)
+		}
+		_, err := w.svc.UpdateIssue(ctx, w.owner, is.id, service.IssueInput{StatusID: &statusID})
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=close_issue issue=%s %s", is.key, det))
+	case "reopen_issue":
+		var statusID string
+		if err := w.db.Q().Get(ctx, &statusID, `SELECT id FROM statuses WHERE project_id = ? AND category = 'todo' ORDER BY rank LIMIT 1`, w.projectID); err != nil {
+			return resultOf(err)
+		}
+		_, err := w.svc.UpdateIssue(ctx, w.owner, is.id, service.IssueInput{StatusID: &statusID})
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=reopen_issue issue=%s %s", is.key, det))
+	case "person_review_ok":
+		_, err := w.svc.ReviewIssue(ctx, w.owner, is.id, service.ReviewInput{Verdict: "ok"})
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=person_review_ok issue=%s %s", is.key, det))
+	case "person_review_changes":
+		_, err := w.svc.ReviewIssue(ctx, w.owner, is.id, service.ReviewInput{
+			Verdict:  "changes",
+			Findings: []service.ReviewFinding{{Where: fmt.Sprintf("%s.go:1", strings.ToLower(is.key)), Problem: fmt.Sprintf("Owner requested changes at step %d", idx)}},
+		})
+		res, det := resultOf(err)
+		return res, strings.TrimSpace(fmt.Sprintf("mode=person_review_changes issue=%s %s", is.key, det))
+	default:
+		return "skipped:unknown_person_mode", ev.Mode
 	}
 }

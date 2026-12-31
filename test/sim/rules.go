@@ -1,35 +1,328 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/service"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
 // Violation describes a broken simulation invariant caught right after a step.
 type Violation struct {
-	Rule     string `json:"rule"`
-	Step     int    `json:"step"`
-	PRNumber int64  `json:"pr_number,omitempty"`
-	IssueKey string `json:"issue_key,omitempty"`
-	HeadSHA  string `json:"head_sha,omitempty"`
-	Reason   string `json:"reason"`
+	Rule      string `json:"rule"`
+	Step      int    `json:"step"`
+	PRNumber  int64  `json:"pr_number,omitempty"`
+	IssueKey  string `json:"issue_key,omitempty"`
+	HeadSHA   string `json:"head_sha,omitempty"`
+	JobID     string `json:"job_id,omitempty"`
+	MessageID string `json:"message_id,omitempty"`
+	Reason    string `json:"reason"`
 }
 
 func (v *Violation) Error() string {
-	return fmt.Sprintf("step %d violated %s (PR #%d %s head %s): %s", v.Step, v.Rule, v.PRNumber, v.IssueKey, v.HeadSHA, v.Reason)
+	var where []string
+	if v.PRNumber > 0 {
+		where = append(where, fmt.Sprintf("PR #%d", v.PRNumber))
+	}
+	if v.IssueKey != "" {
+		where = append(where, v.IssueKey)
+	}
+	if v.HeadSHA != "" {
+		where = append(where, "head "+v.HeadSHA)
+	}
+	if v.JobID != "" {
+		where = append(where, "job "+v.JobID)
+	}
+	if v.MessageID != "" {
+		where = append(where, "msg "+v.MessageID)
+	}
+	if len(where) > 0 {
+		return fmt.Sprintf("step %d violated %s (%s): %s", v.Step, v.Rule, strings.Join(where, " "), v.Reason)
+	}
+	return fmt.Sprintf("step %d violated %s: %s", v.Step, v.Rule, v.Reason)
 }
 
-const ruleMergeNeedsReviewAndGreenCI = "merge_requires_review_and_green_checks"
+const (
+	ruleNoNextEvent                = "no_next_event"
+	ruleNoDuplicateRun             = "no_duplicate_run"
+	ruleMergeNeedsReviewAndGreenCI = "merge_requires_review_and_green_checks"
+	ruleMessageLost                = "message_lost"
+)
+
+// checkAllRules verifies the three simulator rules after each step:
+// 1. nothing runs twice and nothing merges without its review and green checks;
+// 2. every message arrives, or its sender hears why;
+// 3. every open piece of work has a next event (by service.FindNoNextEvents).
+func (w *world) checkAllRules(ctx context.Context, step int) (*Violation, error) {
+	if w.pendingViolation != nil {
+		v := w.pendingViolation
+		v.Step = step
+		w.pendingViolation = nil
+		return v, nil
+	}
+	if v, err := w.checkNoDuplicateRun(ctx, step); err != nil || v != nil {
+		return v, err
+	}
+	if v, err := w.checkMergeRule(ctx, step); err != nil || v != nil {
+		return v, err
+	}
+	if v, err := w.checkMessages(ctx, step); err != nil || v != nil {
+		return v, err
+	}
+	return w.checkNoNextEvent(ctx, step)
+}
+
+// checkNoNextEvent calls the real lead-watch check from KUR-473 directly.
+func (w *world) checkNoNextEvent(ctx context.Context, step int) (*Violation, error) {
+	finds, err := service.FindNoNextEvents(ctx, w.db, w.fake.Now())
+	if err != nil {
+		return nil, err
+	}
+	if len(finds) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(finds, func(a, b service.NoNextEventFind) int {
+		if c := cmp.Compare(a.SinceAt, b.SinceAt); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.IssueKey, b.IssueKey); c != 0 {
+			return c
+		}
+		return strings.Compare(a.IssueID, b.IssueID)
+	})
+	f := finds[0]
+	return &Violation{
+		Rule:     ruleNoNextEvent,
+		Step:     step,
+		PRNumber: f.PRNumber,
+		IssueKey: f.IssueKey,
+		HeadSHA:  f.PRHeadSHA,
+		Reason:   fmt.Sprintf("since %d: %s", f.SinceAt, f.Missing),
+	}, nil
+}
+
+// checkNoDuplicateRun verifies that no issue, talk, agent job key, or git
+// action is executed twice at the same time.
+func (w *world) checkNoDuplicateRun(ctx context.Context, step int) (*Violation, error) {
+	seenJob := map[string]bool{}
+	seenIssue := map[string]string{}
+	for _, j := range w.running {
+		if seenJob[j.ID] {
+			return &Violation{
+				Rule:     ruleNoDuplicateRun,
+				Step:     step,
+				IssueKey: j.Issue.Key,
+				JobID:    j.ID,
+				Reason:   "runner holds the same job twice",
+			}, nil
+		}
+		seenJob[j.ID] = true
+		if j.Issue.ID != "" {
+			if prev, dup := seenIssue[j.Issue.ID]; dup {
+				return &Violation{
+					Rule:     ruleNoDuplicateRun,
+					Step:     step,
+					IssueKey: j.Issue.Key,
+					JobID:    j.ID,
+					Reason:   fmt.Sprintf("runner holds two active jobs on the same issue (%s and %s)", prev, j.ID),
+				}, nil
+			}
+			seenIssue[j.Issue.ID] = j.ID
+		}
+	}
+
+	var dupIssue struct {
+		IssueID string `db:"issue_id"`
+		Cnt     int64  `db:"cnt"`
+	}
+	err := w.db.Q().Get(ctx, &dupIssue, `SELECT issue_id, COUNT(*) AS cnt FROM agent_jobs
+		WHERE issue_id IS NOT NULL AND talk_id IS NULL
+			AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))
+		GROUP BY issue_id HAVING COUNT(*) > 1 ORDER BY issue_id LIMIT 1`)
+	if err == nil {
+		return &Violation{
+			Rule:     ruleNoDuplicateRun,
+			Step:     step,
+			IssueKey: w.issueKey(dupIssue.IssueID),
+			Reason:   fmt.Sprintf("%d active non-talk jobs on the same issue", dupIssue.Cnt),
+		}, nil
+	} else if !store.NotFound(err) {
+		return nil, err
+	}
+
+	var dupAgentIssue struct {
+		AgentID string `db:"agent_id"`
+		IssueID string `db:"issue_id"`
+		Cnt     int64  `db:"cnt"`
+	}
+	err = w.db.Q().Get(ctx, &dupAgentIssue, `SELECT agent_id, issue_id, COUNT(*) AS cnt FROM agent_jobs
+		WHERE agent_id IS NOT NULL AND issue_id IS NOT NULL AND talk_id IS NULL
+			AND state IN ('queued', 'running', 'waiting')
+		GROUP BY agent_id, issue_id HAVING COUNT(*) > 1 ORDER BY issue_id, agent_id LIMIT 1`)
+	if err == nil {
+		return &Violation{
+			Rule:     ruleNoDuplicateRun,
+			Step:     step,
+			IssueKey: w.issueKey(dupAgentIssue.IssueID),
+			Reason:   fmt.Sprintf("%d open jobs for the same agent on the same issue", dupAgentIssue.Cnt),
+		}, nil
+	} else if !store.NotFound(err) {
+		return nil, err
+	}
+
+	var dupTalk struct {
+		TalkID string `db:"talk_id"`
+		Cnt    int64  `db:"cnt"`
+	}
+	err = w.db.Q().Get(ctx, &dupTalk, `SELECT talk_id, COUNT(*) AS cnt FROM agent_jobs
+		WHERE talk_id IS NOT NULL
+			AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))
+		GROUP BY talk_id HAVING COUNT(*) > 1 ORDER BY talk_id LIMIT 1`)
+	if err == nil {
+		return &Violation{
+			Rule:   ruleNoDuplicateRun,
+			Step:   step,
+			Reason: fmt.Sprintf("%d active jobs on talk %s", dupTalk.Cnt, dupTalk.TalkID),
+		}, nil
+	} else if !store.NotFound(err) {
+		return nil, err
+	}
+
+	var dupAgentTalk struct {
+		AgentID string `db:"agent_id"`
+		TalkID  string `db:"talk_id"`
+		Cnt     int64  `db:"cnt"`
+	}
+	err = w.db.Q().Get(ctx, &dupAgentTalk, `SELECT agent_id, talk_id, COUNT(*) AS cnt FROM agent_jobs
+		WHERE agent_id IS NOT NULL AND talk_id IS NOT NULL
+			AND state IN ('queued', 'running', 'waiting')
+		GROUP BY agent_id, talk_id HAVING COUNT(*) > 1 ORDER BY talk_id, agent_id LIMIT 1`)
+	if err == nil {
+		return &Violation{
+			Rule:   ruleNoDuplicateRun,
+			Step:   step,
+			Reason: fmt.Sprintf("%d open jobs for the same agent on talk %s", dupAgentTalk.Cnt, dupAgentTalk.TalkID),
+		}, nil
+	} else if !store.NotFound(err) {
+		return nil, err
+	}
+
+	var dupKey struct {
+		KeyID string `db:"key_id"`
+		Cnt   int64  `db:"cnt"`
+	}
+	err = w.db.Q().Get(ctx, &dupKey, `SELECT key_id, COUNT(*) AS cnt FROM agent_jobs
+		WHERE key_id IS NOT NULL AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL))
+		GROUP BY key_id HAVING COUNT(*) > 1 ORDER BY key_id LIMIT 1`)
+	if err == nil {
+		return &Violation{
+			Rule:   ruleNoDuplicateRun,
+			Step:   step,
+			Reason: fmt.Sprintf("key %s is shared by %d active jobs", dupKey.KeyID, dupKey.Cnt),
+		}, nil
+	} else if !store.NotFound(err) {
+		return nil, err
+	}
+
+	var dupAction struct {
+		RepoID   string `db:"repo_id"`
+		PRNumber int64  `db:"pr_number"`
+		Kind     string `db:"kind"`
+		Cnt      int64  `db:"cnt"`
+	}
+	err = w.db.Q().Get(ctx, &dupAction, `SELECT repo_id, pr_number, kind, COUNT(*) AS cnt FROM runner_git_actions
+		WHERE state = 'sent'
+		GROUP BY repo_id, pr_number, kind HAVING COUNT(*) > 1 ORDER BY repo_id, pr_number, kind LIMIT 1`)
+	if err == nil {
+		return &Violation{
+			Rule:     ruleNoDuplicateRun,
+			Step:     step,
+			PRNumber: dupAction.PRNumber,
+			Reason:   fmt.Sprintf("%d sent %s git actions running simultaneously for PR #%d", dupAction.Cnt, dupAction.Kind, dupAction.PRNumber),
+		}, nil
+	} else if !store.NotFound(err) {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// syncPRsFromDB discovers pull requests opened by Kura even when a server crash
+// dropped the response to RunnerPullRequest before w.prs was updated.
+func (w *world) syncPRsFromDB(ctx context.Context) error {
+	var rows []struct {
+		PRNumber int64  `db:"pr_number"`
+		IssueID  string `db:"issue_id"`
+	}
+	if err := w.db.Q().Select(ctx, &rows, `SELECT pr_number, issue_id FROM agent_pulls WHERE repo_id = ? AND opened_by_kura = TRUE ORDER BY pr_number`, w.repoID); err != nil {
+		return err
+	}
+	changed := false
+	for _, r := range rows {
+		if _, ok := w.prByIssue[r.IssueID]; ok {
+			continue
+		}
+		var pull github.PullDetail
+		var err error
+		w.fake.WithoutFaults(func() {
+			pull, err = w.ghClient.Pull(ctx, w.repo.Name(), r.PRNumber)
+		})
+		if err != nil {
+			continue
+		}
+		pr := &simPR{
+			number:       r.PRNumber,
+			issueID:      r.IssueID,
+			issueKey:     w.issueKey(r.IssueID),
+			branch:       pull.Branch,
+			headSHA:      pull.Head,
+			cleanMergeOf: map[string]string{},
+			ciSuites:     map[string]int64{},
+			ciRuns:       map[string]int64{},
+		}
+		// Restore clean follow-merge edges recorded in events so a server crash
+		// right after a follow merge never causes a false stale-review alarm.
+		var follows []struct {
+			OldHead string `db:"old_head"`
+			NewHead string `db:"new_head"`
+		}
+		if err := w.db.Q().Select(ctx, &follows, `SELECT e.old_value AS old_head, e.new_value AS new_head
+			FROM events e
+			JOIN agent_job_pushes ajp ON ajp.issue_id = e.issue_id AND ajp.head_sha = e.new_value
+			WHERE e.issue_id = ? AND e.kind = 'issue.pull_followed' AND e.field = 'head'
+				AND e.old_value IS NOT NULL AND e.new_value IS NOT NULL AND ajp.job_id IS NULL
+				AND ajp.repo_id = ? AND ajp.pr_number = ?`, r.IssueID, w.repoID, r.PRNumber); err != nil {
+			return err
+		}
+		for _, f := range follows {
+			if f.OldHead != "" && f.NewHead != "" && f.OldHead != f.NewHead {
+				pr.cleanMergeOf[f.NewHead] = f.OldHead
+			}
+		}
+		w.prs = append(w.prs, pr)
+		w.prByIssue[r.IssueID] = pr
+		changed = true
+	}
+	if changed {
+		slices.SortFunc(w.prs, func(a, b *simPR) int {
+			return cmp.Compare(a.number, b.number)
+		})
+	}
+	return nil
+}
 
 // checkMergeRule verifies that every pull request merged on GitHub had green
 // checks on its merged head commit and, when the project sets a reviewer, an
 // approved latest review covering that head (directly or through clean merges
 // of the default branch).
 func (w *world) checkMergeRule(ctx context.Context, step int) (*Violation, error) {
+	if err := w.syncPRsFromDB(ctx); err != nil {
+		return nil, err
+	}
 	var reviewerID *string
 	if err := w.db.Q().Get(ctx, &reviewerID, `SELECT agents_reviewer_id FROM projects WHERE id = ?`, w.projectID); err != nil {
 		return nil, err
@@ -41,7 +334,11 @@ func (w *world) checkMergeRule(ctx context.Context, step int) (*Violation, error
 			continue
 		}
 		if w.repo.MergedMethod(pr.number) == "" {
-			pull, err := w.ghClient.Pull(ctx, w.repo.Name(), pr.number)
+			var pull github.PullDetail
+			var err error
+			w.fake.WithoutFaults(func() {
+				pull, err = w.ghClient.Pull(ctx, w.repo.Name(), pr.number)
+			})
 			if err != nil {
 				return nil, fmt.Errorf("read PR #%d: %w", pr.number, err)
 			}
@@ -84,6 +381,17 @@ func (w *world) checkMergeRule(ctx context.Context, step int) (*Violation, error
 }
 
 func (w *world) checkGreenChecks(ctx context.Context, headSHA string) (string, error) {
+	var (
+		errMsg string
+		err    error
+	)
+	w.fake.WithoutFaults(func() {
+		errMsg, err = w.checkGreenChecksDirect(ctx, headSHA)
+	})
+	return errMsg, err
+}
+
+func (w *world) checkGreenChecksDirect(ctx context.Context, headSHA string) (string, error) {
 	suites, err := w.ghClient.CheckSuites(ctx, w.repo.Name(), headSHA)
 	if err != nil {
 		return "", fmt.Errorf("read check suites for %s: %w", headSHA, err)
@@ -127,7 +435,7 @@ func (w *world) checkApprovedReview(ctx context.Context, pr *simPR, headSHA stri
 		Verdict string `db:"verdict"`
 		HeadSHA string `db:"head_sha"`
 	}
-	err := w.db.Q().Get(ctx, &rev, `SELECT verdict, head_sha FROM issue_reviews WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, pr.issueID)
+	err := w.db.Q().Get(ctx, &rev, `SELECT verdict, head_sha FROM issue_reviews WHERE issue_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, pr.issueID)
 	if store.NotFound(err) {
 		return "no review recorded for merged issue", nil
 	}
@@ -152,4 +460,105 @@ func (w *world) checkApprovedReview(ctx context.Context, pr *simPR, headSHA stri
 		cur = prev
 	}
 	return fmt.Sprintf("latest ok review covers %s, not merged head %s", rev.HeadSHA, headSHA), nil
+}
+
+// checkMessages verifies that every accepted inter-agent message is delivered,
+// still waiting on an active/queued job, or else its sender heard why it failed.
+func (w *world) checkMessages(ctx context.Context, step int) (*Violation, error) {
+	for i := range w.sentMessages {
+		m := &w.sentMessages[i]
+		if m.resolved {
+			continue
+		}
+		var row struct {
+			JobID       string `db:"job_id"`
+			DeliveredAt *int64 `db:"delivered_at"`
+			JobState    string `db:"job_state"`
+			JobDetail   string `db:"job_detail"`
+		}
+		err := w.db.Q().Get(ctx, &row, `SELECT inp.job_id, inp.delivered_at, j.state AS job_state, j.detail AS job_detail
+			FROM agent_job_inputs inp
+			JOIN agent_jobs j ON j.id = inp.job_id
+			WHERE inp.id = ?`, m.inputID)
+		if store.NotFound(err) {
+			heard, hErr := w.senderHeardWhy(ctx, *m)
+			if hErr != nil {
+				return nil, hErr
+			}
+			if heard {
+				m.resolved = true
+				continue
+			}
+			return &Violation{
+				Rule:      ruleMessageLost,
+				Step:      step,
+				IssueKey:  m.issueKey,
+				JobID:     m.jobID,
+				MessageID: m.commentID,
+				Reason:    "queued agent message input disappeared before delivery and sender was not told",
+			}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		m.jobID = row.JobID
+		if row.DeliveredAt != nil {
+			m.resolved = true
+			continue
+		}
+		if row.JobState == "queued" || row.JobState == "running" || row.JobState == "waiting" {
+			continue
+		}
+		heard, hErr := w.senderHeardWhy(ctx, *m)
+		if hErr != nil {
+			return nil, hErr
+		}
+		if heard {
+			m.resolved = true
+			continue
+		}
+		detail := row.JobState
+		if row.JobDetail != "" {
+			detail += " (" + row.JobDetail + ")"
+		}
+		return &Violation{
+			Rule:      ruleMessageLost,
+			Step:      step,
+			IssueKey:  m.issueKey,
+			JobID:     row.JobID,
+			MessageID: m.commentID,
+			Reason:    fmt.Sprintf("undelivered message left on %s job without notifying sender", detail),
+		}, nil
+	}
+	return nil, nil
+}
+
+func (w *world) senderHeardWhy(ctx context.Context, m sentMessage) (bool, error) {
+	var hasInput bool
+	err := w.db.Q().Get(ctx, &hasInput, `SELECT EXISTS (
+		SELECT 1 FROM agent_job_inputs inp
+		JOIN agent_jobs j ON j.id = inp.job_id
+		WHERE j.agent_id = ? AND inp.id <> ? AND inp.created_at >= ?
+			AND (inp.kind IN ('talk_no_answer', 'message_limit', 'agent_stopped')
+				OR (inp.kind IN ('comment', 'message') AND (inp.body LIKE ? OR inp.body LIKE ?)))
+			AND (j.issue_id = ? OR inp.body LIKE ? OR inp.body LIKE ?)
+	)`, m.fromAgentID, m.inputID, m.sentAtMS, "%"+m.commentID+"%", "%unread%", m.issueID, "%"+m.issueKey+"%", "%"+m.commentID+"%")
+	if err != nil {
+		return false, err
+	}
+	if hasInput {
+		return true, nil
+	}
+	var hasNotif bool
+	err = w.db.Q().Get(ctx, &hasNotif, `SELECT EXISTS (
+		SELECT 1 FROM notifications n
+		JOIN events e ON e.id = n.event_id
+		WHERE n.user_id = ? AND e.issue_id = ? AND n.created_at >= ?
+			AND e.kind IN ('agent.message_limit', 'agent.stopped', 'agent.canceled', 'agent.failed')
+			AND (? = '' OR e.id > ?)
+	)`, m.fromAgentID, m.issueID, m.sentAtMS, m.sentEventID, m.sentEventID)
+	if err != nil {
+		return false, err
+	}
+	return hasNotif, nil
 }

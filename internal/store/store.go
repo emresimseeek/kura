@@ -274,10 +274,11 @@ type Q struct {
 		GetContext(ctx context.Context, dest any, query string, args ...any) error
 		SelectContext(ctx context.Context, dest any, query string, args ...any) error
 	}
-	db      *DB
-	Dialect Dialect
-	before  *[]func() error
-	after   *[]func()
+	db       *DB
+	Dialect  Dialect
+	readOnly bool
+	before   *[]func() error
+	after    *[]func()
 	// What Collect was given in this transaction, and who gets it.
 	collected   []any
 	handle      func([]any) error
@@ -290,6 +291,11 @@ func (db *DB) Q() *Q { return &Q{x: db.x, db: db, Dialect: db.Dialect} }
 // the transaction succeeded.
 func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) (err error) {
 	defer func() { err = givenUp(ctx, err) }()
+	if fn := writeFaultHook.Load(); fn != nil {
+		if err := (*fn)(false); err != nil {
+			return err
+		}
+	}
 	tx, err := db.x.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
@@ -318,6 +324,11 @@ func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) (err error) {
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if fn := writeFaultHook.Load(); fn != nil {
+		if err := (*fn)(true); err != nil {
+			return err
+		}
 	}
 	for _, f := range after {
 		f()
@@ -348,7 +359,7 @@ func (db *DB) ReadTx(ctx context.Context, fn func(q *Q) error) (err error) {
 		return err
 	}
 	defer tx.Rollback()
-	return fn(&Q{x: tx, db: db, Dialect: db.Dialect})
+	return fn(&Q{x: tx, db: db, Dialect: db.Dialect, readOnly: true})
 }
 
 // BeforeCommit runs f inside the transaction after Collect handlers (such as
@@ -443,17 +454,50 @@ func (q *Q) ScanRows(ctx context.Context, query string, fn func(scan func(dest .
 }
 
 func (q *Q) Exec(ctx context.Context, query string, args ...any) error {
+	if q.before == nil && !q.readOnly {
+		if fn := writeFaultHook.Load(); fn != nil {
+			if err := (*fn)(false); err != nil {
+				return err
+			}
+		}
+	}
 	_, err := q.x.ExecContext(ctx, q.x.Rebind(query), clean(args)...)
-	return err
+	if err != nil {
+		return err
+	}
+	if q.before == nil && !q.readOnly {
+		if fn := writeFaultHook.Load(); fn != nil {
+			return (*fn)(true)
+		}
+	}
+	return nil
 }
 
 // ExecN is Exec that also returns the number of affected rows.
 func (q *Q) ExecN(ctx context.Context, query string, args ...any) (int64, error) {
+	if q.before == nil && !q.readOnly {
+		if fn := writeFaultHook.Load(); fn != nil {
+			if err := (*fn)(false); err != nil {
+				return 0, err
+			}
+		}
+	}
 	r, err := q.x.ExecContext(ctx, q.x.Rebind(query), clean(args)...)
 	if err != nil {
 		return 0, err
 	}
-	return r.RowsAffected()
+	n, err := r.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if q.before == nil && !q.readOnly {
+		if fn := writeFaultHook.Load(); fn != nil {
+			if err := (*fn)(true); err != nil {
+				return n, err
+			}
+		}
+	}
+	return n, nil
 }
 
 // Insert writes one row. columns is a comma separated list matching args.
@@ -574,9 +618,24 @@ func isDialOrDNS(err error) bool {
 }
 
 var (
-	clockHook atomic.Pointer[func() time.Time]
-	newIDHook atomic.Pointer[func() string]
+	clockHook      atomic.Pointer[func() time.Time]
+	newIDHook      atomic.Pointer[func() string]
+	writeFaultHook atomic.Pointer[func(after bool) error]
 )
+
+// SetWriteFault intercepts write transactions and standalone Exec/ExecN calls
+// outside a transaction for deterministic crash simulations, and returns a
+// function that restores the previous hook. It is called with after=false
+// before the write starts and with after=true right after it commits (before
+// AfterCommit callbacks run). Do not use in parallel tests.
+func SetWriteFault(fn func(after bool) error) func() {
+	var p *func(after bool) error
+	if fn != nil {
+		p = &fn
+	}
+	prev := writeFaultHook.Swap(p)
+	return func() { writeFaultHook.Store(prev) }
+}
 
 // SetClock replaces the clock used by Now for deterministic simulations and
 // returns a function that restores the previous clock. Do not use in parallel tests.
