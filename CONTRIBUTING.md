@@ -204,9 +204,12 @@ something large that people notice as new. Pre-releases contain `-` (for example
    `.github/workflows`, GitHub refuses tagging through the App and a person
    must push the tag. See the **Releases** part of
    [docs/agents.md](docs/agents.md) for the full list of checks and states.
+   Rules on GitHub let only the Kura app and administrators of the repository
+   create `v*` tags, and nobody change or delete one.
    Wait until tag `vx.y.z` exists before moving to step 6.
 6. **Wait for the release workflow.** Pushing `vx.y.z` runs
-   `.github/workflows/release.yml`, which re-runs CI only if CI has not already
+   `.github/workflows/release.yml`, which stops when the commit is not on
+   `main`, re-runs CI only if CI has not already
    passed for that commit, stops before building if `CHANGELOG.md` (section and
    date), `internal/news/news.json`, or (for non-pre-releases) `compose.yaml`
    fail validation, then builds archives and container images. For normal
