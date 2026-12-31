@@ -275,6 +275,8 @@ export const imports: Translation<typeof english> = {
   "jira.report.row.labels": "Label",
   "jira.report.row.releases": "Release",
   "jira.report.row.sprints": "Sprint",
+  "jira.report.row.files": "Dosya",
+  "jira.report.row.history": "Geçmiş kaydı",
   "jira.report.differences": "Farklar ve notlar",
   "jira.report.noDifferences": "Tüm sayılar fark olmadan eşleşiyor.",
   "jira.report.restrictedKeys": "Dışarıda bırakılan {count} kısıtlı issue key'i",
@@ -449,6 +451,16 @@ export const imports: Translation<typeof english> = {
   "jira.report.diff.files_pending": "Ek dosya indirme bu import adımına dahil değil.",
   "jira.report.diff.restricted_files":
     "Yalnızca kısıtlı yorum veya süre kayıtlarında kullanılan dosyalar dışarıda bırakıldı.",
+  "jira.report.diff.unmatched_restricted_files":
+    "Görünürlüğü kanıtlanamayan dosyalar güvenlik için dışarıda bırakıldı.",
+  "jira.report.diff.file_too_large":
+    "Bu sunucunun yükleme sınırını aşan dosyalar dışarıda bırakıldı.",
+  "jira.report.diff.file_missing": "Jira'da artık bulunmayan dosyalar dışarıda bırakıldı.",
+  "jira.report.diff.file_refused":
+    "Adresi reddedilen, redirect'i olan veya indirmesi reddedilen dosyalar dışarıda bırakıldı.",
+  "jira.report.diff.file_failed": "Birkaç denemede indirilemeyen dosyalar dışarıda bırakıldı.",
+  "jira.report.diff.history_line_too_large":
+    "Yükleme sınırını aşan geçmiş kayıtları dışarıda bırakıldı.",
   "jira.report.diff.priority_merged": "{priority} olarak birleştirilen öncelikler: {names}",
   "jira.report.diff.relates_link_type": '"{name}" Jira link türü relates oldu.',
 };
