@@ -243,11 +243,13 @@ export const wiki = {
     other:
       "{count} pages in all. Pages added or moved below it later are public too, also when an agent does it.",
   },
+  "public.page.childrenLater":
+    "Pages added or moved below it later are public too, also when an agent does it.",
   "public.page.draft": "This page is a draft. It becomes readable once it is published.",
   "public.page.archived":
     "This page is archived. Nobody can read it without an account until it is unarchived.",
   "public.page.hidden":
-    "Hidden: drafts, archived pages, comments, earlier versions, linked issues, the name of the wiki and its other pages. A link to something private only says that it needs a sign-in. Search engines are asked not to list the page.",
+    "The rest of the wiki and all comments stay hidden. A link to something private only says that it needs a sign-in.",
   "public.page.wholeWiki": "The whole wiki is public, so this page is too.",
   "public.page.wikiSettings": "Change it in the settings",
   "public.page.above": "Public with the sub-pages of",

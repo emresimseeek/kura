@@ -90,7 +90,15 @@ function Form({ page, visitors, pages, onClose }: FormProps) {
   const all = branch.filter(isPublished);
   const shown = withChildren ? all : alone;
   const html = shown.filter((item) => item.kind === "html").length;
-  const amount = t(on ? "wiki.public.readable" : "wiki.public.becomes", { count: shown.length });
+  // Under a public wiki or page it is readable whatever this switch says, so no number of it holds.
+  const covered = visitors.wiki || visitors.above !== null;
+  const amount =
+    !covered && shown.length > 0
+      ? t(on ? "wiki.public.readable" : "wiki.public.becomes", { count: shown.length })
+      : undefined;
+  const counted = branch.length > 1 && all.length > 0;
+  // Also the unpublished ones: they are warned about before they are published.
+  const hasHtml = (withChildren ? branch : branch.slice(0, 1)).some((item) => item.kind === "html");
   // A draft has no page for visitors yet, so its preview starts where the wiki starts.
   const preview =
     page.state === "published" && page.archived_at === null
@@ -113,7 +121,11 @@ function Form({ page, visitors, pages, onClose }: FormProps) {
         />
         <SwitchRow
           label={t("wiki.public.page.children")}
-          description={t("wiki.public.page.childrenHint", { count: all.length })}
+          description={
+            counted
+              ? t("wiki.public.page.childrenHint", { count: all.length })
+              : t("wiki.public.page.childrenLater")
+          }
           checked={withChildren}
           disabled={set.isPending}
           onChange={(next) => {
@@ -121,14 +133,16 @@ function Form({ page, visitors, pages, onClose }: FormProps) {
             else setChosen(next);
           }}
         />
-        <p className="font-medium">
-          {html > 0 ? `${amount} ${t("wiki.public.htmlCount", { count: html })}` : amount}
-        </p>
+        {amount !== undefined && (
+          <p className="font-medium">
+            {html > 0 ? `${amount} ${t("wiki.public.htmlCount", { count: html })}` : amount}
+          </p>
+        )}
         {page.state === "draft" && <p>{t("wiki.public.page.draft")}</p>}
         {page.archived_at !== null && <p>{t("wiki.public.page.archived")}</p>}
-        <p className="text-muted-foreground">{t("wiki.public.page.hidden")}</p>
-        <p className="text-muted-foreground">{t("wiki.public.unfiltered")}</p>
-        <Button variant="outline" size="sm" asChild className="shrink-0 self-start">
+        {!visitors.wiki && <p className="text-muted-foreground">{t("wiki.public.page.hidden")}</p>}
+        {hasHtml && <p className="text-muted-foreground">{t("wiki.public.unfiltered")}</p>}
+        <Button variant="outline" size="sm" asChild className="justify-self-start">
           <Link
             {...preview}
             search={{ with_page: page.id, with_children: withChildren || undefined }}

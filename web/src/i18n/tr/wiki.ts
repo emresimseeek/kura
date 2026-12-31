@@ -229,10 +229,12 @@ export const wiki: Translation<typeof english> = {
   "public.page.children": "Alt sayfalar da",
   "public.page.childrenHint":
     "Toplam {count} sayfa. Sonradan altına eklenen ya da taşınan sayfalar da açık olur; bunu bir agent yapsa da.",
+  "public.page.childrenLater":
+    "Sonradan altına eklenen ya da taşınan sayfalar da açık olur; bunu bir agent yapsa da.",
   "public.page.draft": "Bu sayfa taslak. Yayımlanınca okunabilir olur.",
   "public.page.archived": "Bu sayfa arşivde. Arşivden çıkana kadar hesapsız okunamaz.",
   "public.page.hidden":
-    "Gizli kalanlar: taslaklar, arşivlenen sayfalar, yorumlar, eski sürümler, bağlı issue'lar, wiki'nin adı ve diğer sayfaları. Gizli bir şeye giden bağlantı yalnızca oturum açmak gerektiğini söyler. Arama motorlarından sayfayı listelememesi istenir.",
+    "Wiki'nin geri kalanı ve yorumlar gizli kalır. Gizli bir şeye giden bağlantı yalnızca oturum açmak gerektiğini söyler.",
   "public.page.wholeWiki": "Wiki'nin tamamı herkese açık, bu sayfa da öyle.",
   "public.page.wikiSettings": "Ayarlardan değiştir",
   "public.page.above": "Şu sayfanın alt sayfaları açık olduğu için herkese açık:",
