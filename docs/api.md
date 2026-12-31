@@ -1151,9 +1151,10 @@ and switch on rules, agents too.
 ```ts
 Automation = {id, project_id, name, enabled, trigger: AutomationTrigger, condition: {[name]: string}, actions: AutomationAction[], after_rules: boolean, max_per_hour: int,
   runs_as: id|null, runs_as_time_zone: string|null, created_by: id|null, off_reason: string|null, failures: int, next_run_at: time|null, last_run_at: time|null, revision, created_at, updated_at}
-AutomationTrigger = {on: "issue.created"|"issue.changed"|"issue.resolved"|"issue.reopened"|"comment.created"|"issue.overdue"|"pull.merged"|"pull.failed"|"release.released"|"schedule",
+AutomationTrigger = {on: "issue.created"|"issue.changed"|"issue.resolved"|"issue.reopened"|"comment.created"|"issue.overdue"|"pull.merged"|"pull.failed"|"pull.opened"|"release.released"|"schedule",
   field?: string, from?: string[], to?: string[],   // issue.changed only
   by?: "people"|"agents",   // issue.created, changed, resolved, reopened and comment.created only
+  author?: string,   // pull.opened only: GitHub login, or name[bot] for a bot account (such as dependabot[bot])
   every?: string, time?: string, date?: date}   // schedule only: 1d, 2w, 1m or 1w:mon,thu; HH:MM; the first day
 AutomationAction = {do: "set"|"comment"|"create_issue"|"link"|"notify"|"start_agent",
   status_id?: id, type_id?: id, priority?: "none"|"low"|"medium"|"high"|"urgent", assignee_id?: string, sprint_id?: string, add_label_ids?: id[], due_in_days?: int,   // set and create_issue
@@ -1179,7 +1180,24 @@ AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, ke
   project or shape the list. `me` is whoever the rule acts for. It is judged when the run
   begins, a moment after the change. A `schedule` with a condition acts on each issue that
   matches, at most `max_per_hour` of them at once. Without one it has no issue, like
-  `release.released`, and can only `create_issue` and `notify`.
+  `release.released` and `pull.opened`, and can only `create_issue` and `notify`.
+- **pull.opened** fires once per same-repository pull request opened after the repository was
+  connected, when its changed files are first read from GitHub (re-reads, edits, rebases, and
+  reopens do not fire it again). Forks, outside pull requests, and pull requests tracked in
+  `agent_pulls` (opened for Kura agent jobs) never match. `author` matches the GitHub account
+  case-insensitively: a value ending in `[bot]` (such as `dependabot[bot]`) matches only a
+  `Bot` account, and any other value matches only a non-`Bot` account. It takes no condition
+  and has no issue (`create_issue` and `notify` only). `create_issue` appends the pull request
+  link, author, any `.github/workflows/` paths touched (or a truncation warning if over 500
+  files), and the scrubbed, link-neutralized title, branch, base, workflow file names, and
+  description inside a randomized untrusted data block so pull request text cannot mention
+  people or link pages and files; `notify` cuts the rule text first so the link and workflow
+  warning always stay. Created issues are marked `from_outside_job`, so runner jobs started
+  on them stay confined (an agent-owned rule cannot assign such a new issue directly to an
+  agent; a person must own/enable the rule for that). When a run meets the hourly limit, a
+  paused agent owner, an archived project, or the daily limit of agent starts, it waits in
+  `queued` state instead of being skipped or switching the rule off. No extra GitHub App
+  permission is needed.
 - **issue.overdue** comes shortly after midnight for issues whose due date has passed since
   the rule was switched on. What was overdue before stays as it is. Of more than `max_per_hour`
   issues the rest waits for the next hours, and is left out when it is not overdue by then.
@@ -1207,7 +1225,7 @@ AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, ke
 - **Chains.** A change by a rule starts others only when they have `after_rules`. What an
   agent changes that a rule started does start rules. Both count: after 3 in a row the
   chain ends. Only runner jobs are known by what started them. What a connected program changes, and
-  what GitHub reports (`pull.merged`, `pull.failed`), begins a new chain.
+  what GitHub reports (`pull.merged`, `pull.failed`, `pull.opened`), begins a new chain.
 - **Agents.** `start_agent` gives the issue to an agent and starts it, as an assignment by
   `runs_as` would: an approval that is needed stays needed. A comment or mention by a rule wakes no agent.
 - **Jobs on text from outside** can neither read nor write rules (403 `outside_scope`).
