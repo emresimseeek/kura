@@ -654,6 +654,8 @@ export const planning = {
       "{count} counted jobs started before {date} (runner {version}) and may count resumed chats twice.",
   },
   "pullUsage.perPullNote": "Average per merged pull request (exact totals in tooltips).",
+  "pullUsage.otherNote":
+    "Other / unknown includes release jobs and interrupted, limited, or retried jobs whose original kind cannot be recovered.",
   "pullUsage.jobsPerPull": { one: "{jobs} job/PR", other: "{jobs} jobs/PR" },
   "pullUsage.jobs": { one: "{count} job", other: "{count} jobs" },
   "pullUsage.totalForModel": "Total for {model}",
@@ -667,7 +669,7 @@ export const planning = {
     "Totals for the period, not spread across merged pull requests (such as lead chat and watch of the lead).",
   "pullUsage.otherIssues": "Other issue work",
   "pullUsage.otherIssuesHint":
-    "Issue jobs started in this period without a merged pull request in this period.",
+    "Issue jobs started in this period that did not match a merged pull request in this period (including work begun after the merge).",
   "pullUsage.kind.build": "Build",
   "pullUsage.kind.review": "Review",
   "pullUsage.kind.review_changes": "Return after review",
@@ -676,6 +678,6 @@ export const planning = {
   "pullUsage.kind.merge": "Merge",
   "pullUsage.kind.messages": "Messages",
   "pullUsage.kind.lead_watch": "Watch of the lead",
-  "pullUsage.kind.other": "Other",
+  "pullUsage.kind.other": "Other / unknown",
   "flow.emptyDescription": "They begin with the first issue.",
 } as const;

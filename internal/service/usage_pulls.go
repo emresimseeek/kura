@@ -55,7 +55,11 @@ func usageKindRank(kind string) int {
 	return len(usageKindOrder)
 }
 
-func usageJobKind(reason string, standalone bool) string {
+func isRewrittenJobReason(reason string) bool {
+	return reason == "resume" || reason == "limit" || reason == "retry"
+}
+
+func usageJobKind(reason string, standalone, ignoresBlockers, hasPRNumber bool, firstPREvent, firstInputKind string) string {
 	switch reason {
 	case jobReasonReview:
 		return usageKindReview
@@ -76,9 +80,41 @@ func usageJobKind(reason string, standalone bool) string {
 		return usageKindBuild
 	case "resume", "limit", "retry":
 		if standalone {
-			return usageKindMessages
+			switch firstInputKind {
+			case jobReasonLeadWaiting, jobReasonLeadStuck:
+				return usageKindLeadWatch
+			case "message", inputKindTalkAgentAnswer, inputKindTalkNoAnswer:
+				return usageKindMessages
+			default:
+				return usageKindOther
+			}
 		}
-		return usageKindBuild
+		if ignoresBlockers {
+			if hasPRNumber {
+				switch firstPREvent {
+				case "ci":
+					return usageKindCI
+				case "conflict":
+					return usageKindConflict
+				case jobReasonPRComment:
+					return usageKindMessages
+				}
+				switch firstInputKind {
+				case jobReasonPRComment:
+					return usageKindMessages
+				case "ci":
+					return usageKindCI
+				case "conflict":
+					return usageKindConflict
+				}
+				return usageKindOther
+			}
+			return usageKindReviewChanges
+		}
+		if firstInputKind == inputKindSelfAssigned {
+			return usageKindBuild
+		}
+		return usageKindOther
 	default:
 		return usageKindOther
 	}
@@ -101,7 +137,7 @@ type PullUsageReport struct {
 	MergedPulls      int              `json:"merged_pulls" doc:"Distinct merged pull requests worked on by runner agents in the period"`
 	Pulls            []PullUsageModel `json:"pulls" doc:"Jobs belonging to merged pull requests, one row per model"`
 	Standalone       []PullUsageModel `json:"standalone" doc:"Jobs belonging to no pull request (such as lead chat and lead watch) started in the period, one row per model"`
-	OtherIssues      []PullUsageModel `json:"other_issues" doc:"Issue jobs started in the period without a merged pull request in the period, one row per model"`
+	OtherIssues      []PullUsageModel `json:"other_issues" doc:"Issue jobs started in the period that did not match a merged pull request in the period (including work begun after the merge), one row per model"`
 }
 
 // PullUsageModel holds token and job totals for a single model.
@@ -137,13 +173,16 @@ type pullUsagePR struct {
 }
 
 type pullUsageJob struct {
-	ID        string  `db:"id"`
-	IssueID   *string `db:"issue_id"`
-	TalkID    *string `db:"talk_id"`
-	RepoID    *string `db:"repo_id"`
-	PRNumber  *int64  `db:"pr_number"`
-	Reason    string  `db:"reason"`
-	StartedAt int64   `db:"started_at"`
+	ID              string  `db:"id"`
+	IssueID         *string `db:"issue_id"`
+	TalkID          *string `db:"talk_id"`
+	RepoID          *string `db:"repo_id"`
+	PRNumber        *int64  `db:"pr_number"`
+	Reason          string  `db:"reason"`
+	IgnoresBlockers bool    `db:"ignores_blockers"`
+	StartedAt       int64   `db:"started_at"`
+	FirstPREvent    string  `db:"-"`
+	FirstInputKind  string  `db:"-"`
 }
 
 func (s *Service) cleanPullUsageQuery(query PullUsageQuery) (since, until int64, err error) {
@@ -228,9 +267,10 @@ func (s *Service) ProjectPullUsage(ctx context.Context, a Actor, projectID strin
 	}
 
 	// Load jobs started in the period (covers standalone and other issue jobs).
+	// first_started_at keeps the original start across limits and interruptions.
 	var f filter
 	f.add("j.project_id = ?", projectID)
-	f.add("COALESCE(j.started_at, j.created_at) >= ? AND COALESCE(j.started_at, j.created_at) < ?", since, until)
+	f.add("COALESCE(j.first_started_at, j.started_at, j.created_at) >= ? AND COALESCE(j.first_started_at, j.started_at, j.created_at) < ?", since, until)
 	f.add("j.issue_id IS NULL OR i.deleted_at IS NULL")
 	f.add("EXISTS (SELECT 1 FROM agent_job_usage u WHERE u.job_id = j.id)")
 	// A talk belongs to the owner of the agent alone, or to the agent itself.
@@ -240,7 +280,7 @@ func (s *Service) ProjectPullUsage(ctx context.Context, a Actor, projectID strin
 		f.add("j.issue_id IS NOT NULL OR EXISTS (SELECT 1 FROM users t WHERE t.id = j.agent_id AND t.owner_id = ?)", a.UserID)
 	}
 
-	const jobCols = `j.id, j.issue_id, j.talk_id, j.repo_id, j.pr_number, j.reason, COALESCE(j.started_at, j.created_at) AS started_at`
+	const jobCols = `j.id, j.issue_id, j.talk_id, j.repo_id, j.pr_number, j.reason, j.ignores_blockers, COALESCE(j.first_started_at, j.started_at, j.created_at) AS started_at`
 	var periodJobs []pullUsageJob
 	if err := q.Select(ctx, &periodJobs, `SELECT `+jobCols+`
 		FROM agent_jobs j
@@ -292,7 +332,128 @@ func (s *Service) ProjectPullUsage(ctx context.Context, a Actor, projectID strin
 		lines = append(lines, part...)
 	}
 
+	if err := loadRecoveredJobHints(ctx, q, jobs); err != nil {
+		return PullUsageReport{}, err
+	}
+
 	return buildPullUsage(since, until, usageValidFromMs, periodPRs, allIssuePRs, jobs, lines), nil
+}
+
+// loadRecoveredJobHints populates FirstPREvent and FirstInputKind for jobs whose reason was
+// rewritten to resume, limit, or retry so their original kind can be restored where still recorded.
+func loadRecoveredJobHints(ctx context.Context, q *store.Q, jobs []pullUsageJob) error {
+	var prEventIssueIDs []string
+	seenPRIssue := map[string]bool{}
+	prEventJobs := map[string]pullUsageJob{}
+	var inputJobIDs []string
+	for _, j := range jobs {
+		if !isRewrittenJobReason(j.Reason) {
+			continue
+		}
+		standalone := j.TalkID != nil || j.IssueID == nil
+		if standalone {
+			inputJobIDs = append(inputJobIDs, j.ID)
+			continue
+		}
+		if j.IgnoresBlockers && j.PRNumber != nil {
+			prEventJobs[j.ID] = j
+			if j.IssueID != nil && !seenPRIssue[*j.IssueID] {
+				seenPRIssue[*j.IssueID] = true
+				prEventIssueIDs = append(prEventIssueIDs, *j.IssueID)
+			}
+			continue
+		}
+		if !j.IgnoresBlockers {
+			inputJobIDs = append(inputJobIDs, j.ID)
+		}
+	}
+
+	firstPREvent := map[string]string{}
+	if len(prEventIssueIDs) > 0 {
+		slices.Sort(prEventIssueIDs)
+		type prEventRow struct {
+			JobID     string `db:"job_id"`
+			RepoID    string `db:"repo_id"`
+			PRNumber  int64  `db:"pr_number"`
+			Kind      string `db:"kind"`
+			CreatedAt int64  `db:"created_at"`
+		}
+		type prEventBest struct {
+			kind      string
+			createdAt int64
+		}
+		best := map[string]prEventBest{}
+		for chunk := range slices.Chunk(prEventIssueIDs, usageIDChunkSize) {
+			var rows []prEventRow
+			if err := q.SelectIn(ctx, &rows, `SELECT e.job_id, e.repo_id, e.pr_number, e.kind, e.created_at
+				FROM agent_pr_events e
+				WHERE e.issue_id IN (?) AND e.job_id IS NOT NULL AND e.kind IN ('ci', 'conflict', 'pr_comment')`, chunk); err != nil {
+				return err
+			}
+			for _, row := range rows {
+				j, ok := prEventJobs[row.JobID]
+				if !ok || j.PRNumber == nil || row.PRNumber != *j.PRNumber {
+					continue
+				}
+				if repo := deref(j.RepoID); repo != "" && row.RepoID != repo {
+					continue
+				}
+				prev, exists := best[row.JobID]
+				if !exists || row.CreatedAt < prev.createdAt || (row.CreatedAt == prev.createdAt && row.Kind < prev.kind) {
+					best[row.JobID] = prEventBest{kind: row.Kind, createdAt: row.CreatedAt}
+				}
+			}
+		}
+		for jobID, b := range best {
+			firstPREvent[jobID] = b.kind
+		}
+		// Fall back to agent_job_inputs only for PR jobs with no matching event row.
+		for jobID := range prEventJobs {
+			if firstPREvent[jobID] == "" {
+				inputJobIDs = append(inputJobIDs, jobID)
+			}
+		}
+	}
+
+	firstInput := map[string]string{}
+	if len(inputJobIDs) > 0 {
+		slices.Sort(inputJobIDs)
+		type jobInputRow struct {
+			ID        string `db:"id"`
+			JobID     string `db:"job_id"`
+			Kind      string `db:"kind"`
+			CreatedAt int64  `db:"created_at"`
+		}
+		type jobInputBest struct {
+			id        string
+			kind      string
+			createdAt int64
+		}
+		best := map[string]jobInputBest{}
+		for chunk := range slices.Chunk(inputJobIDs, usageIDChunkSize) {
+			var rows []jobInputRow
+			if err := q.SelectIn(ctx, &rows, `SELECT inp.id, inp.job_id, inp.kind, inp.created_at
+				FROM agent_job_inputs inp
+				WHERE inp.job_id IN (?)`, chunk); err != nil {
+				return err
+			}
+			for _, row := range rows {
+				prev, exists := best[row.JobID]
+				if !exists || row.CreatedAt < prev.createdAt || (row.CreatedAt == prev.createdAt && row.ID < prev.id) {
+					best[row.JobID] = jobInputBest{id: row.ID, kind: row.Kind, createdAt: row.CreatedAt}
+				}
+			}
+		}
+		for jobID, b := range best {
+			firstInput[jobID] = b.kind
+		}
+	}
+
+	for i := range jobs {
+		jobs[i].FirstPREvent = firstPREvent[jobs[i].ID]
+		jobs[i].FirstInputKind = firstInput[jobs[i].ID]
+	}
+	return nil
 }
 
 func loadMergedPRsForIssues(ctx context.Context, q *store.Q, issueIDs []string) ([]pullUsagePR, error) {
@@ -482,7 +643,7 @@ func buildPullUsage(since, until, validFromMs int64, periodPRs, allIssuePRs []pu
 		}
 		inWindow := j.StartedAt >= since && j.StartedAt < until
 		standalone := j.TalkID != nil || j.IssueID == nil
-		kind := usageJobKind(j.Reason, standalone)
+		kind := usageJobKind(j.Reason, standalone, j.IgnoresBlockers, j.PRNumber != nil, j.FirstPREvent, j.FirstInputKind)
 		if standalone {
 			if !inWindow {
 				continue

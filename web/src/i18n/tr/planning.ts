@@ -608,6 +608,8 @@ export const planning: Translation<typeof english> = {
     "Sayılan {count} job {date} tarihinden (runner {version}) önce başladı ve devam eden sohbetleri iki kez saymış olabilir.",
   "pullUsage.perPullNote":
     "Birleştirilen pull request başına ortalama (kesin toplamlar ipuçlarında).",
+  "pullUsage.otherNote":
+    "Diğer / bilinmeyen; release job'larını ve asıl türü kurtarılamayan kesilmiş, limite takılmış veya yeniden denenmiş job'ları içerir.",
   "pullUsage.jobsPerPull": "{jobs} job/PR",
   "pullUsage.jobs": "{count} job",
   "pullUsage.totalForModel": "{model} toplamı",
@@ -621,7 +623,7 @@ export const planning: Translation<typeof english> = {
     "Dönem toplamlarıdır, birleştirilen pull request'lere bölünmez (lider sohbeti ve lider izlemesi gibi).",
   "pullUsage.otherIssues": "Diğer issue işleri",
   "pullUsage.otherIssuesHint":
-    "Bu dönemde başlayan ancak bu dönemde birleştirilmiş pull request'i olmayan issue job'ları.",
+    "Bu dönemde başlayan ancak bu dönemde birleştirilmiş bir pull request ile eşleşmeyen issue job'ları (birleştirme sonrasında başlayan işler dahil).",
   "pullUsage.kind.build": "Geliştirme",
   "pullUsage.kind.review": "İnceleme",
   "pullUsage.kind.review_changes": "İnceleme sonrası dönüş",
@@ -630,6 +632,6 @@ export const planning: Translation<typeof english> = {
   "pullUsage.kind.merge": "Birleştirme",
   "pullUsage.kind.messages": "Mesajlar",
   "pullUsage.kind.lead_watch": "Lider izlemesi",
-  "pullUsage.kind.other": "Diğer",
+  "pullUsage.kind.other": "Diğer / bilinmeyen",
   "flow.emptyDescription": "İlk issue ile başlarlar.",
 };

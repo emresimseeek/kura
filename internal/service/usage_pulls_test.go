@@ -9,44 +9,62 @@ import (
 
 func TestUsageJobKind(t *testing.T) {
 	cases := []struct {
-		reason     string
-		standalone bool
-		want       string
+		name            string
+		reason          string
+		standalone      bool
+		ignoresBlockers bool
+		hasPRNumber     bool
+		firstPREvent    string
+		firstInputKind  string
+		want            string
 	}{
-		{"assigned", false, usageKindBuild},
-		{"found", false, usageKindBuild},
-		{"resume", false, usageKindBuild},
-		{"limit", false, usageKindBuild},
-		{"retry", false, usageKindBuild},
-		{"review", false, usageKindReview},
-		{"review_changes", false, usageKindReviewChanges},
-		{"conflict", false, usageKindConflict},
-		{"ci", false, usageKindCI},
-		{"merge", false, usageKindMerge},
-		{"agent_message", false, usageKindMessages},
-		{"message", false, usageKindMessages},
-		{"answered", false, usageKindMessages},
-		{"mentioned", false, usageKindMessages},
-		{"comment", false, usageKindMessages},
-		{"pr_comment", false, usageKindMessages},
-		{"child_done", false, usageKindMessages},
-		{"child_question", false, usageKindMessages},
-		{"child_failed", false, usageKindMessages},
-		{"lead_waiting", true, usageKindLeadWatch},
-		{"lead_stuck", true, usageKindLeadWatch},
-		{"message", true, usageKindMessages},
-		{"resume", true, usageKindMessages},
-		{"limit", true, usageKindMessages},
-		{"retry", true, usageKindMessages},
-		{"talk_answer", true, usageKindMessages},
-		{"talk_no_answer", true, usageKindMessages},
-		{"release_ready", true, usageKindOther},
-		{"release_tag", true, usageKindOther},
-		{"unknown_future", false, usageKindOther},
+		{name: "assigned", reason: "assigned", want: usageKindBuild},
+		{name: "found", reason: "found", want: usageKindBuild},
+		{name: "review", reason: "review", ignoresBlockers: true, want: usageKindReview},
+		{name: "review_changes", reason: "review_changes", ignoresBlockers: true, want: usageKindReviewChanges},
+		{name: "conflict", reason: "conflict", ignoresBlockers: true, hasPRNumber: true, want: usageKindConflict},
+		{name: "ci", reason: "ci", ignoresBlockers: true, hasPRNumber: true, want: usageKindCI},
+		{name: "merge", reason: "merge", ignoresBlockers: true, hasPRNumber: true, want: usageKindMerge},
+		{name: "agent_message", reason: "agent_message", want: usageKindMessages},
+		{name: "message", reason: "message", want: usageKindMessages},
+		{name: "answered", reason: "answered", want: usageKindMessages},
+		{name: "mentioned", reason: "mentioned", want: usageKindMessages},
+		{name: "comment", reason: "comment", want: usageKindMessages},
+		{name: "pr_comment", reason: "pr_comment", ignoresBlockers: true, hasPRNumber: true, want: usageKindMessages},
+		{name: "child_done", reason: "child_done", want: usageKindMessages},
+		{name: "child_question", reason: "child_question", want: usageKindMessages},
+		{name: "child_failed", reason: "child_failed", want: usageKindMessages},
+		{name: "lead_waiting", reason: "lead_waiting", standalone: true, want: usageKindLeadWatch},
+		{name: "lead_stuck", reason: "lead_stuck", standalone: true, want: usageKindLeadWatch},
+		{name: "talk message", reason: "message", standalone: true, want: usageKindMessages},
+		{name: "talk answer", reason: "talk_answer", standalone: true, want: usageKindMessages},
+		{name: "talk no answer", reason: "talk_no_answer", standalone: true, want: usageKindMessages},
+		{name: "release_ready", reason: "release_ready", standalone: true, want: usageKindOther},
+		{name: "release_tag", reason: "release_tag", standalone: true, want: usageKindOther},
+		{name: "unknown_future", reason: "unknown_future", want: usageKindOther},
+		// Rewritten issue reasons recover where stored and stay visibly other when unknown.
+		{name: "limited ci event", reason: "limit", ignoresBlockers: true, hasPRNumber: true, firstPREvent: "ci", want: usageKindCI},
+		{name: "resumed conflict event", reason: "resume", ignoresBlockers: true, hasPRNumber: true, firstPREvent: "conflict", want: usageKindConflict},
+		{name: "retried pr_comment event", reason: "retry", ignoresBlockers: true, hasPRNumber: true, firstPREvent: "pr_comment", want: usageKindMessages},
+		{name: "limited pr_comment input fallback", reason: "limit", ignoresBlockers: true, hasPRNumber: true, firstInputKind: "pr_comment", want: usageKindMessages},
+		{name: "limited pr job without hint", reason: "limit", ignoresBlockers: true, hasPRNumber: true, want: usageKindOther},
+		{name: "resumed review_changes", reason: "resume", ignoresBlockers: true, firstInputKind: "pr_comment", want: usageKindReviewChanges},
+		{name: "limited self_assigned", reason: "limit", firstInputKind: "self_assigned", want: usageKindBuild},
+		{name: "resume unknown issue", reason: "resume", want: usageKindOther},
+		{name: "limit unknown issue", reason: "limit", want: usageKindOther},
+		{name: "retry unknown issue", reason: "retry", want: usageKindOther},
+		{name: "retry unknown issue ignores later pr_comment input", reason: "retry", firstInputKind: "pr_comment", want: usageKindOther},
+		// Rewritten talk reasons recover from the first agent_job_inputs row.
+		{name: "limited lead_waiting talk", reason: "limit", standalone: true, firstInputKind: "lead_waiting", want: usageKindLeadWatch},
+		{name: "resumed lead_stuck talk", reason: "resume", standalone: true, firstInputKind: "lead_stuck", want: usageKindLeadWatch},
+		{name: "resumed message talk", reason: "resume", standalone: true, firstInputKind: "message", want: usageKindMessages},
+		{name: "limited talk_answer", reason: "limit", standalone: true, firstInputKind: "talk_answer", want: usageKindMessages},
+		{name: "retried talk release_ready", reason: "retry", standalone: true, firstInputKind: "release_ready", want: usageKindOther},
+		{name: "retried talk without input", reason: "retry", standalone: true, want: usageKindOther},
 	}
 	for _, tc := range cases {
-		if got := usageJobKind(tc.reason, tc.standalone); got != tc.want {
-			t.Errorf("usageJobKind(%q, %v) = %q, want %q", tc.reason, tc.standalone, got, tc.want)
+		if got := usageJobKind(tc.reason, tc.standalone, tc.ignoresBlockers, tc.hasPRNumber, tc.firstPREvent, tc.firstInputKind); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }
@@ -287,5 +305,173 @@ func TestProjectPullUsage(t *testing.T) {
 		confined.JobID = "j-out"
 		confined.JobOutside = true
 		e.refused(skip(e.ProjectPullUsage(ctx, confined, e.p.ID, PullUsageQuery{})), "outside_scope")
+	})
+}
+
+func TestProjectPullUsageRecoveredAndResumed(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		base := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+		since := base.UnixMilli()
+		until := base.Add(24 * time.Hour).UnixMilli()
+		e.clock = func() time.Time { return base.Add(24 * time.Hour) }
+
+		lead := e.agent(e.owner, "LeadBot")
+		worker := e.agent(e.owner, "WorkerBot")
+
+		acctID := store.NewID()
+		repoID := store.NewID()
+		e.sql(`INSERT INTO git_accounts (id, workspace_id, kind, external_id, name, secret, state_at, created_at) VALUES (?, ?, 'token', 1, 'acme', 'sec', ?, ?)`, acctID, e.ws.ID, since, since)
+		e.sql(`INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, default_branch, private, next_read_at, created_at) VALUES (?, ?, ?, 102, 'acme/app', 'main', FALSE, ?, ?)`, repoID, e.ws.ID, acctID, since, since)
+		e.sql(`INSERT INTO project_repos (id, project_id, repo_id, enabled, enabled_at, created_at) VALUES (?, ?, ?, TRUE, ?, ?)`, store.NewID(), e.p.ID, repoID, since, since)
+
+		is1 := e.issue("Recovered kinds", IssueInput{})
+		prMerged := base.Add(3 * time.Hour).UnixMilli()
+		prChangeID := store.NewID()
+		prNum := int64(21)
+		e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, merged_at, changed_at, created_at)
+			VALUES (?, ?, ?, 'PR 21', 'https://github.com/acme/app/pull/21', 'bot', TRUE, FALSE, FALSE, 'feat', 'main', 'abc', 'merged', ?, ?, ?)`,
+			prChangeID, repoID, prNum, prMerged, since, since)
+		e.sql(`INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, opened_by_kura, created_at) VALUES (?, ?, ?, 'feat', TRUE, ?)`,
+			repoID, prNum, is1.ID, since)
+
+		insertJob := func(agentID string, issueID, talkID *string, prNumber *int64, reason string, ignoresBlockers bool, firstStartedAt *int64, startedAt int64, model string, input int64) string {
+			jobID := store.NewID()
+			var rID *string
+			if prNumber != nil {
+				rID = &repoID
+			}
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, talk_id, project_id, program, reason, ignores_blockers, state, attempt, repo_id, pr_number, created_at, first_started_at, started_at, ended_at)
+				VALUES (?, ?, ?, ?, ?, 'codex', ?, ?, 'done', 1, ?, ?, ?, ?, ?, ?)`,
+				jobID, agentID, issueID, talkID, e.p.ID, reason, ignoresBlockers, rID, prNumber, startedAt, firstStartedAt, startedAt, startedAt+1000)
+			e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+				_, err := saveAgentJobUsage(ctx, q, jobID, 1, []UsageLine{{Model: model, Tokens: Tokens{Input: input}}}, startedAt+500)
+				return err
+			}))
+			return jobID
+		}
+		insertEvent := func(issueID string, prNumber int64, headSHA, kind, key, jobID string, at int64) {
+			e.sql(`INSERT INTO agent_pr_events (issue_id, repo_id, pr_number, head_sha, kind, event_key, job_id, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, issueID, repoID, prNumber, headSHA, kind, key, jobID, at)
+		}
+		insertInput := func(jobID, kind string, at int64) {
+			e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, created_at) VALUES (?, ?, ?, '', ?)`,
+				store.NewID(), jobID, kind, at)
+		}
+
+		// 1. Limited CI job (ignores_blockers + pr_number + earliest event 'ci', followed by later 'pr_comment').
+		ciJob := insertJob(worker.UserID, &is1.ID, nil, &prNum, "limit", true, nil, base.Add(1*time.Hour).UnixMilli(), "helium", 100)
+		insertEvent(is1.ID, prNum, "sha1", "ci", "suite-1", ciJob, base.Add(1*time.Hour).UnixMilli())
+		insertEvent(is1.ID, prNum, "", "pr_comment", "c-late", ciJob, base.Add(1*time.Hour+5*time.Minute).UnixMilli())
+		insertInput(ciJob, "pr_comment", base.Add(1*time.Hour+5*time.Minute).UnixMilli())
+
+		// 2. Resumed conflict job (ignores_blockers + pr_number + event 'conflict').
+		confJob := insertJob(worker.UserID, &is1.ID, nil, &prNum, "resume", true, nil, base.Add(1*time.Hour+10*time.Minute).UnixMilli(), "helium", 200)
+		insertEvent(is1.ID, prNum, "sha2", "conflict", "c1", confJob, base.Add(1*time.Hour+10*time.Minute).UnixMilli())
+
+		// 3. Limited review_changes job (ignores_blockers, no pr_number). Later pr_comment event/input must not hijack it.
+		rcJob := insertJob(worker.UserID, &is1.ID, nil, nil, "limit", true, nil, base.Add(1*time.Hour+20*time.Minute).UnixMilli(), "helium", 300)
+		insertEvent(is1.ID, prNum, "", "pr_comment", "c-on-rc", rcJob, base.Add(1*time.Hour+25*time.Minute).UnixMilli())
+		insertInput(rcJob, "pr_comment", base.Add(1*time.Hour+25*time.Minute).UnixMilli())
+
+		// 4. Resumed pr_comment job (ignores_blockers + pr_number + event/input 'pr_comment').
+		prcJob := insertJob(worker.UserID, &is1.ID, nil, &prNum, "resume", true, nil, base.Add(1*time.Hour+30*time.Minute).UnixMilli(), "helium", 400)
+		insertEvent(is1.ID, prNum, "", "pr_comment", "c-own", prcJob, base.Add(1*time.Hour+30*time.Minute).UnixMilli())
+		insertInput(prcJob, "pr_comment", base.Add(1*time.Hour+30*time.Minute).UnixMilli())
+
+		// 5. Retried unknown issue job (ignores_blockers=false, no pr_number). Later CI event must not hijack it; goes to other, not build.
+		retryJob := insertJob(worker.UserID, &is1.ID, nil, nil, "retry", false, nil, base.Add(1*time.Hour+40*time.Minute).UnixMilli(), "helium", 500)
+		insertEvent(is1.ID, prNum, "sha3", "ci", "suite-on-retry", retryJob, base.Add(1*time.Hour+45*time.Minute).UnixMilli())
+
+		// 6. Limited self_assigned job recovers as build via first input.
+		selfJob := insertJob(worker.UserID, &is1.ID, nil, nil, "limit", false, nil, base.Add(1*time.Hour+50*time.Minute).UnixMilli(), "helium", 600)
+		insertInput(selfJob, inputKindSelfAssigned, base.Add(1*time.Hour+50*time.Minute).UnixMilli())
+
+		// 7. Review job started before the merge, interrupted and resumed after the merge (first_started_at < merged_at < started_at).
+		is2 := e.issue("Resumed after merge", IssueInput{})
+		pr2Merged := base.Add(4 * time.Hour).UnixMilli()
+		pr2ChangeID := store.NewID()
+		e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, merged_at, changed_at, created_at)
+			VALUES (?, ?, 22, 'PR 22', 'https://github.com/acme/app/pull/22', 'bot', TRUE, FALSE, FALSE, 'feat2', 'main', 'def', 'merged', ?, ?, ?)`,
+			pr2ChangeID, repoID, pr2Merged, since, since)
+		e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, removed, created_at) VALUES (?, ?, 'hand', TRUE, FALSE, ?)`,
+			pr2ChangeID, is2.ID, since)
+		beforeMerge := base.Add(3 * time.Hour).UnixMilli()
+		afterMerge := base.Add(5 * time.Hour).UnixMilli()
+		insertJob(lead.UserID, &is2.ID, nil, nil, "review", true, &beforeMerge, afterMerge, "opus", 700)
+
+		// 8. Standalone talk jobs: limited lead_waiting, resumed lead_stuck, retried unknown, and a talk job resumed past until & from before 2.5.4.
+		leadTalk := store.NewID()
+		e.sql(`INSERT INTO project_talks (id, project_id, agent_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`, leadTalk, e.p.ID, lead.UserID, since, since)
+		lwJob := insertJob(lead.UserID, nil, &leadTalk, nil, "limit", false, nil, base.Add(2*time.Hour).UnixMilli(), "opus", 50)
+		insertInput(lwJob, "lead_waiting", base.Add(2*time.Hour).UnixMilli())
+		insertInput(lwJob, "message", base.Add(2*time.Hour+5*time.Minute).UnixMilli())
+		lsJob := insertJob(lead.UserID, nil, &leadTalk, nil, "resume", false, nil, base.Add(2*time.Hour+10*time.Minute).UnixMilli(), "opus", 60)
+		insertInput(lsJob, "lead_stuck", base.Add(2*time.Hour+10*time.Minute).UnixMilli())
+		insertJob(lead.UserID, nil, &leadTalk, nil, "retry", false, nil, base.Add(2*time.Hour+20*time.Minute).UnixMilli(), "opus", 70)
+		// Started inside period, resumed after until -> still in standalone.
+		inPeriodFirst := base.Add(22 * time.Hour).UnixMilli()
+		afterUntil := base.Add(26 * time.Hour).UnixMilli()
+		msgJob := insertJob(lead.UserID, nil, &leadTalk, nil, "resume", false, &inPeriodFirst, afterUntil, "opus", 80)
+		insertInput(msgJob, "message", inPeriodFirst)
+		// Started before 2.5.4 (2026-12-28) on is1, resumed after -> counted in older_jobs.
+		pre254 := time.Date(2026, 12, 27, 23, 0, 0, 0, time.UTC).UnixMilli()
+		insertJob(lead.UserID, &is1.ID, nil, nil, "review", true, &pre254, base.Add(2*time.Hour).UnixMilli(), "opus", 90)
+
+		r := must(e.ProjectPullUsage(ctx, e.owner, e.p.ID, PullUsageQuery{Since: since, Until: until}))(t)
+		if r.MergedPulls != 2 {
+			t.Fatalf("merged_pulls = %d, want 2 (resumed review must keep PR 22)", r.MergedPulls)
+		}
+		if r.OlderJobs != 1 {
+			t.Errorf("older_jobs = %d, want 1 (first_started_at before 2026-12-28)", r.OlderJobs)
+		}
+		if len(r.OtherIssues) != 0 {
+			t.Errorf("other_issues = %+v, want empty (resumed review must not move to other_issues)", r.OtherIssues)
+		}
+
+		kindInputs := func(models []PullUsageModel, modelName string) map[string]int64 {
+			out := map[string]int64{}
+			for _, m := range models {
+				if m.Model != modelName {
+					continue
+				}
+				for _, k := range m.Kinds {
+					out[k.Kind] = k.Input
+				}
+			}
+			return out
+		}
+
+		wantHelium := map[string]int64{
+			usageKindBuild:         600,
+			usageKindReviewChanges: 300,
+			usageKindConflict:      200,
+			usageKindCI:            100,
+			usageKindMessages:      400,
+			usageKindOther:         500,
+		}
+		gotHelium := kindInputs(r.Pulls, "helium")
+		for k, w := range wantHelium {
+			if gotHelium[k] != w {
+				t.Errorf("helium[%s] = %d, want %d (all=%v)", k, gotHelium[k], w, gotHelium)
+			}
+		}
+
+		gotOpusPulls := kindInputs(r.Pulls, "opus")
+		if gotOpusPulls[usageKindReview] != 790 {
+			t.Errorf("opus pulls review = %d, want 790 (all=%v)", gotOpusPulls[usageKindReview], gotOpusPulls)
+		}
+
+		wantStandalone := map[string]int64{
+			usageKindLeadWatch: 110,
+			usageKindMessages:  80,
+			usageKindOther:     70,
+		}
+		gotStandalone := kindInputs(r.Standalone, "opus")
+		for k, w := range wantStandalone {
+			if gotStandalone[k] != w {
+				t.Errorf("standalone opus[%s] = %d, want %d (all=%v)", k, gotStandalone[k], w, gotStandalone)
+			}
+		}
 	})
 }

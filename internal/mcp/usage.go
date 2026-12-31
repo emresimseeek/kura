@@ -34,10 +34,10 @@ func (c *call) untilWhen(ctx context.Context, value string) (int64, error) {
 func (t *toolset) usage() {
 	type args struct {
 		inProject
-		Since string `json:"since,omitempty" jsonschema:"date/ISO (default 7d)"`
-		Until string `json:"until,omitempty" jsonschema:"date/ISO (default now)"`
+		Since string `json:"since,omitempty" jsonschema:"date/ISO (7d)"`
+		Until string `json:"until,omitempty" jsonschema:"date/ISO (now)"`
 	}
-	add(t, "get_usage_report", reads, "Tokens per merged PR by model and job kind.", func(ctx context.Context, c *call, in args) (any, error) {
+	add(t, "get_usage_report", reads, "Tokens per merged PR by model/job kind.", func(ctx context.Context, c *call, in args) (any, error) {
 		p, err := c.project(ctx, in.Project, in.Workspace)
 		if err != nil {
 			return nil, err

@@ -201,7 +201,7 @@ export function PullUsage({ project }: { project: Project }) {
         {enabled && !data && isFetched && (
           <ErrorState error={failure} retrying={!error} onRetry={() => void refetch()} />
         )}
-        {data && <ReportBody data={data} />}
+        {enabled && data && <ReportBody data={data} />}
       </div>
     </section>
   );
@@ -209,6 +209,9 @@ export function PullUsage({ project }: { project: Project }) {
 
 function ReportBody({ data }: { data: PullUsageReport }) {
   const validDate = formatDay(data.valid_from, 0);
+  const hasOther = [data.pulls, data.standalone, data.other_issues].some((group) =>
+    group.some((model) => model.kinds.some((row) => row.kind === "other")),
+  );
   return (
     <div className="grid min-w-0 gap-8">
       <div className="grid gap-1.5 tabular-nums">
@@ -241,6 +244,9 @@ function ReportBody({ data }: { data: PullUsageReport }) {
         )}
         {data.merged_pulls > 0 && (
           <p className="text-muted-foreground text-xs">{t("planning.pullUsage.perPullNote")}</p>
+        )}
+        {hasOther && (
+          <p className="text-muted-foreground text-xs">{t("planning.pullUsage.otherNote")}</p>
         )}
       </div>
 

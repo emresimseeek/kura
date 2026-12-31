@@ -754,7 +754,7 @@ type listTasks struct {
 	DoneFrom   string         `json:"finished_from,omitempty"`
 	DoneTo     string         `json:"finished_to,omitempty"`
 	Updated    string         `json:"updated_since,omitempty" jsonschema:"fields, RFC3339"`
-	Active     string         `json:"activity_since,omitempty" jsonschema:"edits, comments, reviews, links ..."`
+	Active     string         `json:"activity_since,omitempty" jsonschema:"any activity"`
 	Missing    bool           `json:"incomplete,omitempty" jsonschema:"missing required fields"`
 	Ready      bool           `json:"ready,omitempty" jsonschema:"claimable"`
 	Blocked    bool           `json:"blocked,omitempty" jsonschema:"holding blocker"`
@@ -1364,9 +1364,9 @@ func (t *toolset) tasks() {
 
 	type getTask struct {
 		TaskID     string   `json:"task_id,omitempty" jsonschema:"key/ID"`
-		QuestionID string   `json:"question_id,omitempty" jsonschema:"standalone question ID"`
+		QuestionID string   `json:"question_id,omitempty" jsonschema:"question ID"`
 		Workspace  string   `json:"workspace,omitempty"`
-		Include    []string `json:"include,omitempty" jsonschema:"handover (newest), handovers (all), comments, blockers, pages, code (pull requests, commits, builds)"`
+		Include    []string `json:"include,omitempty" jsonschema:"handover, handovers, comments, blockers, pages, code"`
 		Download   bool     `json:"download,omitempty" jsonschema:"description URL"`
 	}
 	get := func(ctx context.Context, c *call, in getTask) (any, error) {
@@ -1428,7 +1428,7 @@ func (t *toolset) tasks() {
 		}
 		return c.detail(ctx, d, in.Include)
 	}
-	add(t, "get_task", reads, "Read one task (or question_id). With include, stays within 12 KB; cut says what was shortened.", get)
+	add(t, "get_task", reads, "Read task or question_id (include max 12 KB; cut notes trims).", get)
 	t.claiming()
 	t.asking()
 
@@ -1439,7 +1439,7 @@ func (t *toolset) tasks() {
 		PageID    string `json:"page_id,omitempty" jsonschema:"source wiki page"`
 		Template  string `json:"template,omitempty" jsonschema:"template name/ID"`
 		taskFields
-		Plan []map[string]any `json:"plan,omitempty" jsonschema:"max 50 subtasks, all/none; task fields + ref, parent (ref/key/none; default this), blocked_by"`
+		Plan []map[string]any `json:"plan,omitempty" jsonschema:"max 50 subtasks, all/none; fields+ref, parent, blocked_by"`
 	}
 	add(t, "create_task", adds, "Create task (search first). Set dates/required fields. Without status: complete=planned, incomplete=backlog.",
 		func(ctx context.Context, c *call, in create) (any, error) {
@@ -1501,7 +1501,7 @@ func (t *toolset) tasks() {
 		TaskRef
 		Title    *string `json:"title,omitempty"`
 		Archived *bool   `json:"archived,omitempty"`
-		Revision *int64  `json:"revision,omitempty" jsonschema:"read revision; guards title/description"`
+		Revision *int64  `json:"revision,omitempty" jsonschema:"guards title/desc"`
 		Handover *struct {
 			Done     string `json:"done,omitempty"`
 			NotDone  string `json:"not_done,omitempty"`
@@ -1512,7 +1512,7 @@ func (t *toolset) tasks() {
 		textParts
 		taskFields
 	}
-	add(t, "update_task", changes, "Update given fields. Add handover when stopping early; send revision for title/description.",
+	add(t, "update_task", changes, "Update fields; handover if stopping, revision for text.",
 		func(ctx context.Context, c *call, in update) (any, error) {
 			// It is no change of the task, but goes to the run of the agent.
 			doing := in.Doing
@@ -1608,7 +1608,7 @@ func (t *toolset) tasks() {
 		Kind  string  `json:"kind,omitempty" jsonschema:"link (default) or pull_request"`
 		State *string `json:"state,omitempty" jsonschema:"PR: open/draft/merged/closed"`
 	}
-	add(t, "add_task_link", adds, "Attach URL (kind pull_request for PRs). Connected repos match automatically.",
+	add(t, "add_task_link", adds, "Attach URL (kind=pull_request for PRs).",
 		func(ctx context.Context, c *call, in addLink) (any, error) {
 			d, _, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -1749,10 +1749,10 @@ func (t *toolset) tasks() {
 
 	type relate struct {
 		TaskRef
-		Relation string `json:"relation" jsonschema:"blocks/blocked_by/relates/duplicates/duplicated_by/subtask (target becomes child)"`
+		Relation string `json:"relation" jsonschema:"blocks/blocked_by/relates/duplicates/duplicated_by/subtask"`
 		Target   string `json:"target_task_id" jsonschema:"key/ID"`
 	}
-	add(t, "create_task_relation", changes, "Relate task_id <relation> target_task_id. duplicates finishes task_id; duplicated_by finishes target.",
+	add(t, "create_task_relation", changes, "Relate task_id <relation> target; duplicates closes source.",
 		func(ctx context.Context, c *call, in relate) (any, error) {
 			d, p, err := c.task(ctx, in.TaskRef)
 			if err != nil {

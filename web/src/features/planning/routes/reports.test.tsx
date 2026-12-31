@@ -143,8 +143,8 @@ it("shows per-merged-PR token usage separately per model and keeps standalone wo
     standalone: [
       {
         model: "opus",
-        jobs: 3,
-        input: 90,
+        jobs: 4,
+        input: 120,
         cache_write: 300,
         cache_read: 900,
         output: 45,
@@ -156,6 +156,14 @@ it("shows per-merged-PR token usage separately per model and keeps standalone wo
             cache_write: 300,
             cache_read: 900,
             output: 45,
+          },
+          {
+            kind: "other",
+            jobs: 1,
+            input: 30,
+            cache_write: 0,
+            cache_read: 0,
+            output: 0,
           },
         ],
       },
@@ -190,8 +198,10 @@ it("shows per-merged-PR token usage separately per model and keeps standalone wo
   expect(within(tables[0] as HTMLElement).getByText("Merge")).toBeVisible();
   expect(within(tables[1] as HTMLElement).getByText("Total for helium")).toBeVisible();
   expect(within(tables[2] as HTMLElement).getByText("Watch of the lead")).toBeVisible();
-  expect(within(tables[2] as HTMLElement).getAllByText("90")).toHaveLength(2);
+  expect(within(tables[2] as HTMLElement).getByText("Other / unknown")).toBeVisible();
+  expect(within(tables[2] as HTMLElement).getAllByText("90")).toHaveLength(1);
   expect(within(tables[2] as HTMLElement).getByText("Total for opus")).toBeVisible();
+  expect(screen.getByText(/Other \/ unknown includes release jobs and interrupted/)).toBeVisible();
 
   const user = userEvent.setup();
   await user.click(screen.getByRole("combobox", { name: "Period" }));
@@ -205,16 +215,30 @@ it("shows per-merged-PR token usage separately per model and keeps standalone wo
     ).toBe(true),
   );
 
-  // Invalid custom range (from > to) shows inline alert and does not fire an invalid request.
+  // Invalid custom range (from > to, cleared date, or too long) shows inline alert,
+  // hides cached 7-day tables, and does not fire an invalid request.
   await user.click(screen.getByRole("combobox", { name: "Period" }));
   await user.click(await screen.findByRole("option", { name: "Custom range" }));
   const fromInput = screen.getByLabelText("From");
   const toInput = screen.getByLabelText("To");
-  await user.clear(fromInput);
-  await user.type(fromInput, "2026-12-30");
   const beforeInvalid = calls.filter((call) => call.path.endsWith("/usage/pulls")).length;
   await user.clear(toInput);
+  expect(screen.getByRole("alert")).toHaveTextContent("Start date must be on or before end date.");
+  expect(screen.queryAllByRole("table")).toHaveLength(0);
+  expect(screen.queryByText("2 merged pull requests")).not.toBeInTheDocument();
+  expect(calls.filter((call) => call.path.endsWith("/usage/pulls")).length).toBe(beforeInvalid);
+
+  await user.clear(fromInput);
+  await user.type(fromInput, "2026-12-30");
   await user.type(toInput, "2026-12-28");
   expect(screen.getByRole("alert")).toHaveTextContent("Start date must be on or before end date.");
+  expect(screen.queryAllByRole("table")).toHaveLength(0);
+  expect(screen.queryByText("2 merged pull requests")).not.toBeInTheDocument();
+  expect(calls.filter((call) => call.path.endsWith("/usage/pulls")).length).toBe(beforeInvalid);
+
+  await user.clear(fromInput);
+  await user.type(fromInput, "2025-01-01");
+  expect(screen.getByRole("alert")).toHaveTextContent("Choose a period of at most 366 days.");
+  expect(screen.queryAllByRole("table")).toHaveLength(0);
   expect(calls.filter((call) => call.path.endsWith("/usage/pulls")).length).toBe(beforeInvalid);
 });
