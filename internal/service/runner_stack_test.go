@@ -1784,6 +1784,15 @@ func TestStackResumeWaitsForBlockerToFinish(t *testing.T) {
 				blocker, bHead, bPR := mkGreenBlocker("Blocker " + tc.name)
 				target := e.issue("Target "+tc.name, IssueInput{AssigneeID: &coder.UserID})
 				must(e.LinkIssue(ctx, e.owner, blocker.ID, "blocks", target.ID))(t)
+				startable := func() bool {
+					t.Helper()
+					pr := must(e.Project(ctx, e.owner, e.p.ID))(t).Project
+					setup := must(loadSetup(ctx, e.DB.Q(), coder.UserID))(t)
+					return must(agentHasRunningOrStartableJob(ctx, e.DB.Q(), pr, setup, coder.UserID, fake.Now().UnixMilli()))(t)
+				}
+				if tc.name == "done" && !startable() {
+					t.Fatal("expected a job that may start on a green blocker to count as startable")
+				}
 				rj := f.handoffOne("inst-1")
 				if rj.Issue.ID != target.ID || rj.Repo == nil || rj.Repo.BaseBranch == "" {
 					t.Fatalf("expected %s target started on green blocker base, got %+v", tc.name, rj)
@@ -1833,6 +1842,15 @@ func TestStackResumeWaitsForBlockerToFinish(t *testing.T) {
 
 				// In the done subtest, also verify wait-reason integrations while waiting on waitBlockerDone.
 				if tc.name == "done" {
+					// The idle check sees a free agent whose work is held by the blocker.
+					if startable() {
+						t.Fatal("expected an agent whose only job waits for its blocker to finish to count as idle")
+					}
+					idleProject := must(e.Project(ctx, e.owner, e.p.ID))(t).Project
+					work := must(loadTeamIdleOpenWork(ctx, e.DB.Q(), idleProject, []string{coder.UserID}, fake.Now().UnixMilli()))(t)
+					if len(work.Blockers) != 1 || work.Blockers[0].ID != blocker.ID || work.Blockers[0].HeldCount != 1 {
+						t.Fatalf("expected the issue to count as held by its blocker, got %+v", work.Blockers)
+					}
 					// FindNoNextEvents stays silent even past 30m with the runner away.
 					e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, fake.Now().Add(-2*time.Hour).UnixMilli(), f.runner.ID)
 					finds, err := FindNoNextEvents(ctx, e.DB, fake.Now())
