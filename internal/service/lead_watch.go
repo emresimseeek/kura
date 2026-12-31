@@ -639,7 +639,7 @@ func (s *Service) checkStuckEvent(ctx context.Context, q *store.Q, ev leadStuckE
 		if err != nil {
 			return false, false, false, err
 		}
-		return wait == waitBlocker, false, false, nil
+		return isBlockerWaitDetail(wait), false, false, nil
 	default:
 		return false, false, false, nil
 	}
@@ -1163,7 +1163,7 @@ func (s *Service) checkBlockerWaitsForLeader(ctx context.Context, projectID, tea
 	var f filter
 	f.add("j.project_id = ? AND j.state = 'queued' AND j.handed_at IS NULL AND j.issue_id IS NOT NULL AND j.talk_id IS NULL", p.ID)
 	f.in("j.agent_id", readyAgentIDs)
-	f.add("j.wait_cause = '' AND j.detail = ?", waitBlocker)
+	f.add("j.wait_cause = '' AND j.detail IN (?, ?)", waitBlocker, waitBlockerDone)
 	f.add("(j.not_before IS NULL OR j.not_before <= ?)", nowMs)
 	f.add("i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
 	f.add("st.category <> 'backlog'")
@@ -1212,7 +1212,7 @@ func (s *Service) checkBlockerWaitsForLeader(ctx context.Context, projectID, tea
 		if err != nil {
 			return err
 		}
-		if wait != waitBlocker {
+		if !isBlockerWaitDetail(wait) {
 			continue
 		}
 		blockers, err := openBlockersWithMeta(ctx, q, j.IssueID, 0)
@@ -1728,7 +1728,7 @@ func loadLeadWaitingItems(ctx context.Context, q *store.Q, p Project, leaderAgen
 		f.add("i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
 		f.add("st.category <> 'backlog'")
 		f.add("j.wait_cause = ''")
-		f.add("j.detail NOT IN (?, ?, ?, ?, ?, ?, ?, ?, ?)", waitBlocker, waitBacklog, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner)
+		f.add("j.detail NOT IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", waitBlocker, waitBlockerDone, waitBacklog, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner)
 		f.add("COALESCE(i.agent_state, '') NOT IN ('needs_approval', 'stopped', 'waiting')")
 		f.add("NOT EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds)")
 		f.add("NOT EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL AND " + holdingBlockerSQL("b.id") + ")")
