@@ -34,6 +34,7 @@ const (
 	reviewCommitRunnerVersion = "2.6.0"
 	ownHomeRunnerVersion      = "2.7.1"
 
+	waitOpenCodeOutside     = "Waiting: a job on text from outside does not run with OpenCode, which keeps the sign-in and the transcripts of all jobs in one database; give the agent another program in its settings"
 	waitOldRunner           = "Waiting: the runner needs Kura 2.2 or newer for this job, update it"
 	waitNeutralBranchRunner = "Waiting: the runner needs Kura 2.3 or newer for a neutral branch in a public repository, update it"
 	waitReviewCommitRunner  = "Waiting: the runner needs Kura " + reviewCommitRunnerVersion + " or newer to review a pull request from a branch Kura did not create, update it"

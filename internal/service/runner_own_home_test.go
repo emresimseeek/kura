@@ -210,3 +210,82 @@ func TestOwnHomeForChatTurn(t *testing.T) {
 		}
 	})
 }
+
+// A fresh retry writes a waiting job over, so the mark of its branch must not lie in that row.
+func TestOwnHomeBranchMarkOutlivesFreshRetry(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForMembers)
+		e.clock = fake.Now
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		_, repoID, _ := e.connected(app, app.Install(repo), repo)
+
+		is := e.issue("Widget", IssueInput{AssigneeID: &f.bot.UserID})
+		f.fromConfined(f.jobID(is.ID))
+		writer := f.takeJob("2.7.1")
+		e.sql(`UPDATE agent_job_inputs SET delivered_at = 1 WHERE job_id = ?`, writer.ID)
+		e.sql(`UPDATE agent_jobs SET state = 'waiting' WHERE id = ?`, writer.ID)
+
+		must(e.RetryJobWith(ctx, e.owner, writer.ID, RetryJobInput{Fresh: true}))(t)
+
+		if !must(outsideBranch(ctx, e.DB.Q(), repoID, writer.Repo.Branch))(t) {
+			t.Fatalf("branch %s lost its mark: its reviews and the jobs stacked on it would share the home of the project", writer.Repo.Branch)
+		}
+	})
+}
+
+// While a runner is updated, the old process still finishes jobs with one home per project.
+func TestOwnHomeSessionIsSavedAsHandedOut(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		f := e.runnerSetup("Box", worksForMembers)
+		is := e.issue("Widget", IssueInput{AssigneeID: &f.bot.UserID})
+		f.fromConfined(f.jobID(is.ID))
+		old := f.takeJob("2.7.0")
+		e.sql(`UPDATE runners SET version = '2.7.1' WHERE id = ?`, f.runner.ID)
+		f.endJob(old, "shared-session")
+
+		f.queue(is.ID, "ci")
+		f.fromConfined(f.jobID(is.ID))
+		next := f.takeJob("2.7.1")
+		if !next.OwnHome || next.Session != "" {
+			t.Fatalf("own_home=%v session=%q: an own home has no session that was saved in the home of the project", next.OwnHome, next.Session)
+		}
+	})
+}
+
+func TestOwnHomeNotGivenToOpenCode(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForMembers)
+		setup := func(program string) {
+			must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+				RunnerID: &f.runner.ID, Program: program, WorksFor: worksForMembers, Enabled: true,
+			}))(t)
+		}
+		setup("opencode")
+		is := e.issue("Widget", IssueInput{AssigneeID: &f.bot.UserID})
+		f.fromConfined(f.jobID(is.ID))
+		poll := func() RunnerPollOutput {
+			return must(f.PollRunner(ctx, f.ra, RunnerPollInput{
+				Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 1,
+				Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}, "opencode": {Version: "2.6.7", SignedIn: true}},
+			}))(t)
+		}
+		if got := poll(); len(got.Jobs) != 0 {
+			t.Fatalf("handed a job on outside text to OpenCode: %+v", got.Jobs)
+		}
+		job := must(e.Job(ctx, e.owner, f.jobID(is.ID)))(t)
+		if job.State != jobQueued || job.Detail != waitOpenCodeOutside {
+			t.Fatalf("job = %s %q, want it to wait and to say why", job.State, job.Detail)
+		}
+
+		setup("codex")
+		got := poll()
+		if len(got.Jobs) != 1 || !got.Jobs[0].OwnHome || got.Jobs[0].Program != "codex" {
+			t.Fatalf("job not handed to the new program: %+v", got.Jobs)
+		}
+	})
+}
