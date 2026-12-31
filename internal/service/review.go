@@ -357,6 +357,11 @@ func clearProjectReviewWakes(ctx context.Context, q *store.Q, projectID, keepRev
 }
 
 func (s *Service) deferAgentReview(ctx context.Context, q *store.Q, p Project, is Issue, reviewerMain, openReason, ruleRunID string) error {
+	return s.oweReview(ctx, q, p, is, reviewerMain, ruleRunID, owedReviewMessage(openReason))
+}
+
+// oweReview remembers a review that tryOwedReview starts later, and says why the first time.
+func (s *Service) oweReview(ctx context.Context, q *store.Q, p Project, is Issue, reviewerMain, ruleRunID, message string) error {
 	now := s.clock().UnixMilli()
 	var prevReviewer string
 	err := q.Get(ctx, &prevReviewer, `SELECT reviewer_id FROM agent_review_wakes WHERE issue_id = ?`, is.ID)
@@ -380,7 +385,7 @@ func (s *Service) deferAgentReview(ctx context.Context, q *store.Q, p Project, i
 		return err
 	}
 	if isNew {
-		return s.recordReviewNeeded(ctx, q, p, is.ID, nil, owedReviewMessage(openReason))
+		return s.recordReviewNeeded(ctx, q, p, is.ID, nil, message)
 	}
 	return nil
 }
@@ -505,13 +510,16 @@ func (s *Service) ReviewNote(ctx context.Context, issueID string) (string, error
 	if err != nil && !store.NotFound(err) {
 		return "", err
 	}
+	// Owed with no job of the reviewer in the way.
+	owed := err == nil && openReason == ""
 	var last struct {
 		Kind string  `db:"kind"`
 		Text *string `db:"new_value"`
 	}
 	err = s.DB.Q().Get(ctx, &last, `SELECT kind, new_value FROM events
 		WHERE issue_id = ? AND (field = 'status_id' OR kind = 'issue.review_needed') ORDER BY id DESC LIMIT 1`, issueID)
-	if store.NotFound(err) || err == nil && (last.Kind != "issue.review_needed" || deref(last.Text) == "" || strings.HasPrefix(deref(last.Text), owedReviewPrefix)) {
+	if store.NotFound(err) || err == nil && (last.Kind != "issue.review_needed" || deref(last.Text) == "" || strings.HasPrefix(deref(last.Text), owedReviewPrefix) ||
+		deref(last.Text) == owedAnswerMessage && !owed) {
 		return "", nil
 	}
 	return deref(last.Text) + ".", err
@@ -841,6 +849,9 @@ func (s *Service) tryOwedReview(ctx context.Context, q *store.Q, issueID, endedA
 			return clearAgentReviewWake(ctx, q, issueID)
 		}
 	} else if !store.NotFound(err) {
+		return err
+	}
+	if waits, err := owedReviewWaits(ctx, q, issueID, reviewerMain, headSHA); err != nil || waits {
 		return err
 	}
 	authorMain, worked, err := authorOfIssueWork(ctx, q, is, headSHA)
