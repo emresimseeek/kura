@@ -427,11 +427,12 @@ func TestConvertWikiKeepsCodeSpansApart(t *testing.T) {
 
 func TestConvertWikiCutClosesCodeSpan(t *testing.T) {
 	// The escapes double the text, so that the limit falls into the code.
-	got := ConvertWiki(strings.Repeat("<", TextMaxBytes/2-10) + "{{" + strings.Repeat("<", 100) + "}}")
-	if !got.Truncated {
-		t.Fatal("expected Truncated = true")
-	}
-	if len(got.Markdown) > TextMaxBytes || !mdtext.EndsWithCodeSpan(got.Markdown) {
-		t.Fatalf("cut left the code open: len %d, end %q", len(got.Markdown), got.Markdown[len(got.Markdown)-30:])
+	body := strings.Repeat("<", TextMaxBytes/2-10) + "{{" + strings.Repeat("<", 100) + "}}"
+	// Inside a macro the body is cut before the whole text is.
+	for _, in := range []string{body, "{panel}\n" + body + "\n{panel}", "{quote}\n" + body + "\n{quote}", "{color:red}\n" + body + "\n{color}"} {
+		got := ConvertWiki(in)
+		if !got.Truncated || len(got.Markdown) > TextMaxBytes || !mdtext.EndsWithCodeSpan(got.Markdown) {
+			t.Fatalf("%.10q: truncated %v, len %d, end %q", in, got.Truncated, len(got.Markdown), got.Markdown[len(got.Markdown)-30:])
+		}
 	}
 }

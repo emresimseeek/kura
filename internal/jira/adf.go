@@ -164,7 +164,7 @@ func (r *adfRenderer) renderBlockNodeWithMarker(node jsonVal, inTable bool, dept
 			return body, ""
 		}
 		if len(body) > TextMaxBytes {
-			body, _ = truncateMarkdown(body)
+			body = truncateInner(body)
 			r.wTruncated = true
 		}
 		return prefixLines(body, "> ", "> ", ">"), ""
@@ -183,7 +183,7 @@ func (r *adfRenderer) renderBlockNodeWithMarker(node jsonVal, inTable bool, dept
 			return head, ""
 		}
 		if len(body) > TextMaxBytes {
-			body, _ = truncateMarkdown(body)
+			body = truncateInner(body)
 			r.wTruncated = true
 		}
 		return head + "\n" + prefixLines(body, "> ", "> ", ">"), ""
@@ -872,7 +872,6 @@ func (r *adfRenderer) renderInlines(nodes []jsonVal, inTable bool, depth int, li
 	var prev adfInlinePiece
 	hasPrev := false
 	prevPlainStart := 0
-	endsCode := false
 	atLineStart := lineStart
 	var cachedMarks adfMarks
 	hasCached := false
@@ -898,6 +897,8 @@ func (r *adfRenderer) renderInlines(nodes []jsonVal, inTable bool, depth int, li
 				}
 			}
 		}
+		// The piece before is read only when this one opens a span.
+		endsCode := hasPrev && strings.HasPrefix(pc.text, "`") && mdtext.EndsWithCodeSpan(prev.text)
 		if sep := separateCodeSpan(endsCode, pc.text); sep != "" {
 			out = append(out, sep...)
 			r.addBytes(len(sep))
@@ -906,7 +907,6 @@ func (r *adfRenderer) renderInlines(nodes []jsonVal, inTable bool, depth int, li
 			prevPlainStart = len(out)
 		}
 		out = append(out, pc.text...)
-		endsCode = mdtext.EndsWithCodeSpan(pc.text)
 		prev = pc
 		hasPrev = true
 		atLineStart = strings.HasSuffix(pc.text, "\n")
