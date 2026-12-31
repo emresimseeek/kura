@@ -1284,8 +1284,8 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 			return nil
 		}
 		var ran bool
-		if err := q.Get(ctx, &ran, `SELECT EXISTS (SELECT 1 FROM agent_jobs WHERE issue_id = ? AND reason = ? AND state IN ('done', 'failed') AND created_at >= ?)`,
-			is.ID, jobReasonReview, since); err != nil || !ran {
+		if err := q.Get(ctx, &ran, `SELECT EXISTS (SELECT 1 FROM agent_jobs WHERE issue_id = ? AND reason = ? AND state IN ('done', 'failed'))`,
+			is.ID, jobReasonReview); err != nil || !ran {
 			return err
 		}
 	} else {
