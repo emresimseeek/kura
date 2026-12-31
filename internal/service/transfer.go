@@ -3423,7 +3423,10 @@ func publicProject(ctx context.Context, q *store.Q, id string) (PublicProject, e
 	return p, orNotFound(err)
 }
 
-func (s *Service) PublicProject(ctx context.Context, id string) (PublicProject, error) {
+func (s *Service) PublicProject(ctx context.Context, ip, id string) (PublicProject, error) {
+	if err := s.takePublicReadLimit(ip); err != nil {
+		return PublicProject{}, err
+	}
 	q := s.DB.Q()
 	p, err := publicProject(ctx, q, id)
 	if err != nil {
@@ -3455,21 +3458,36 @@ func publicIssues(ctx context.Context, q *store.Q, rest string, args ...any) ([]
 	if err != nil || len(issues) == 0 {
 		return []PublicIssue{}, err
 	}
-	// Archived children and parents are not public, so they are not counted.
-	var shown []struct {
-		ID       string  `db:"id"`
-		ParentID *string `db:"parent_id"`
-		Done     *int64  `db:"resolved_at"`
+	// Archived children and parents are not public, so they are not counted. Only what concerns
+	// these issues is read, however large the project is.
+	ids, parents := make([]string, len(issues)), []string{}
+	for i, is := range issues {
+		ids[i] = is.ID
+		if is.ParentID != nil {
+			parents = append(parents, *is.ParentID)
+		}
 	}
-	if err := q.Select(ctx, &shown, `SELECT i.id, i.parent_id, i.resolved_at FROM issues i `+publicWhere, issues[0].ProjectID); err != nil {
+	var children []struct {
+		ParentID string `db:"parent_id"`
+		Total    int    `db:"total"`
+		Done     int    `db:"done"`
+	}
+	if err := q.SelectIn(ctx, &children, `SELECT i.parent_id, COUNT(*) AS total, COUNT(i.resolved_at) AS done FROM issues i `+publicWhere+`
+		AND i.parent_id IN (?) GROUP BY i.parent_id`, issues[0].ProjectID, ids); err != nil {
 		return nil, err
 	}
-	public, total, done := map[string]bool{}, map[string]int{}, map[string]int{}
-	for _, c := range shown {
-		public[c.ID] = true
-		total[deref(c.ParentID)]++
-		if c.Done != nil {
-			done[deref(c.ParentID)]++
+	total, done := map[string]int{}, map[string]int{}
+	for _, c := range children {
+		total[c.ParentID], done[c.ParentID] = c.Total, c.Done
+	}
+	public := map[string]bool{}
+	if len(parents) > 0 {
+		var shown []string
+		if err := q.SelectIn(ctx, &shown, `SELECT i.id FROM issues i `+publicWhere+` AND i.id IN (?)`, issues[0].ProjectID, compactStrings(parents)); err != nil {
+			return nil, err
+		}
+		for _, id := range shown {
+			public[id] = true
 		}
 	}
 	out := make([]PublicIssue, len(issues))
@@ -3483,8 +3501,11 @@ func publicIssues(ctx context.Context, q *store.Q, rest string, args ...any) ([]
 	return out, nil
 }
 
-func (s *Service) PublicIssues(ctx context.Context, projectID string, limit, offset int) (PublicIssueList, error) {
+func (s *Service) PublicIssues(ctx context.Context, ip, projectID string, limit, offset int) (PublicIssueList, error) {
 	out := PublicIssueList{Items: []PublicIssue{}}
+	if err := s.takePublicReadLimit(ip); err != nil {
+		return out, err
+	}
 	q := s.DB.Q()
 	if _, err := publicProject(ctx, q, projectID); err != nil {
 		return out, err
@@ -3501,7 +3522,10 @@ func (s *Service) PublicIssues(ctx context.Context, projectID string, limit, off
 }
 
 // PublicIssue returns one issue of a public project by ID or key.
-func (s *Service) PublicIssue(ctx context.Context, projectID, ref string) (PublicIssueDetail, error) {
+func (s *Service) PublicIssue(ctx context.Context, ip, projectID, ref string) (PublicIssueDetail, error) {
+	if err := s.takePublicReadLimit(ip); err != nil {
+		return PublicIssueDetail{}, err
+	}
 	q := s.DB.Q()
 	if _, err := publicProject(ctx, q, projectID); err != nil {
 		return PublicIssueDetail{}, err
