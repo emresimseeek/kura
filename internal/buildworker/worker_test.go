@@ -900,10 +900,18 @@ func TestWorkerIsolatedReviewFullSyncRestoresOriginalFiles(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()
-	<-ready
+	select {
+	case <-ready:
+	case err := <-done:
+		cancel()
+		t.Fatalf("worker exited before ready: %v", err)
+	}
+	defer func() {
+		cancel()
+		<-done
+	}()
 
 	files := []struct{ path, data string }{
 		{".gitignore", "ignored/\n"},
@@ -988,5 +996,57 @@ func TestWorkerIsolatedReviewFullSyncRestoresOriginalFiles(t *testing.T) {
 	}
 	if strings.TrimSpace(out2) != "1" {
 		t.Fatalf("expected setup to run once, got output %q", out2)
+	}
+}
+
+func TestHandleRunSurfacesExecError(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses Linux Landlock exec helper")
+	}
+	if _, err := probeLandlock(); err != nil {
+		t.Skipf("landlock unavailable: %v", err)
+	}
+	cases := []struct {
+		name        string
+		setupCmd    string
+		emptyHelper bool
+		wantRan     bool
+		wantSetupOK bool
+		wantSubstr  string
+	}{
+		{name: "command", wantSetupOK: true, wantSubstr: "missing-exec-helper"},
+		{name: "setup", setupCmd: "echo setup", wantRan: true, wantSetupOK: false, wantSubstr: "missing-exec-helper"},
+		{name: "empty_helper", emptyHelper: true, wantSetupOK: true, wantSubstr: "build exec helper path is empty"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			workDir := filepath.Join(base, "work")
+			if err := os.MkdirAll(filepath.Join(workDir, "projects", "proj-a", "builds", "KUR-1"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			w, err := New(Options{
+				Dir:        workDir,
+				Socket:     shortSockPath(t),
+				ExecHelper: filepath.Join(base, "missing-exec-helper"),
+				Statfs:     func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.emptyHelper {
+				w.execHelper = ""
+			}
+			resp, out := runWorkerCmdForTest(t, w, "exec-err-"+tc.name, tc.setupCmd, "echo main")
+			if resp.Type != buildproto.MsgDone || resp.ExitCode != 1 || resp.SetupRan != tc.wantRan || resp.SetupOK != tc.wantSetupOK {
+				t.Fatalf("unexpected resp: %+v out=%q", resp, out)
+			}
+			if !strings.Contains(resp.Error, tc.wantSubstr) {
+				t.Fatalf("expected WorkerMsg.Error containing %q, got %q", tc.wantSubstr, resp.Error)
+			}
+			if !strings.Contains(out, tc.wantSubstr) {
+				t.Fatalf("expected output containing %q, got %q", tc.wantSubstr, out)
+			}
+		})
 	}
 }
