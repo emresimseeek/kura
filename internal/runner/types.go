@@ -228,6 +228,9 @@ type Job struct {
 	Minutes      int         `json:"minutes"`
 	Repo         *JobRepo    `json:"repo"`
 	MCPServers   []MCPServer `json:"mcp_servers,omitempty"`
+	// OwnHome asks for a home, session folders and a build home that no other job of the
+	// project uses.
+	OwnHome bool `json:"own_home,omitempty"`
 }
 
 // JobIssue describes the issue for a job.

@@ -1172,6 +1172,20 @@ func (s *Service) MovePage(ctx context.Context, a Actor, id string, in MovePageI
 				return err
 			}
 		}
+		opened, readable, err := openedByMove(ctx, q, from, to, parent, id, ids)
+		if err != nil {
+			return err
+		}
+		if opened && maySwitchPublic(a) != nil {
+			return errPublicMove
+		}
+		if n := len(readable); n > 0 {
+			// The names of the first ones, and the number of all.
+			if err := s.audit(ctx, q, a, "page.public_by_move", "page", id, map[string]any{"name": p.Title, "pages": n, "space_id": to.ID,
+				"opened": readable[:min(n, 50)]}); err != nil {
+				return err
+			}
+		}
 		rank := ""
 		where, args := siblings(to.ID, parent)
 		if in.AfterID != nil {

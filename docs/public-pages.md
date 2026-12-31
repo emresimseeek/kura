@@ -16,9 +16,11 @@ never switches one on.
 
 To end it, switch **This page** off in the same place. It takes effect at once.
 
-- With **Sub-pages too**, a page that is added or moved below it later is public at once, also when an
-  agent does it. The dialog to move a page says so when the new place is public, and dragging a page
-  there in the list asks first.
+- With **Sub-pages too**, a page that is added or moved below it later is public at once. An agent or
+  an API key can add a new page there, but cannot move an existing page to where people without an
+  account read it, whether below such a page or into a public wiki: a signed-in person does that. The
+  dialog to move a page says so when the new place is public, and dragging a page there in the list
+  asks first. The audit log keeps who made pages public by a move.
 - A draft can be switched on. It is read once it is published. A draft or archived page between the
   switched page and a sub-page does not hide that sub-page, and is not read itself.
 - Putting a page into the trash ends its switch, so that restoring it does not publish it again.
@@ -59,7 +61,9 @@ them, while the switch is still off. Read it, then switch on.
 - **Wiki:** published pages with their tree, text and the pictures and files shown in the text, the
   name of who edited a page last, and the text of each page as Markdown.
 - **Single pages:** the same for those pages alone, without the name of the wiki.
-- **Release notes:** released versions with name, date and notes, and each version as Markdown.
+- **Release notes:** released versions with name, date and notes, and each version as Markdown. When
+  the project follows the releases of a repository, the notes of a version published there are public
+  at once, without a step in Kura.
 
 ## What stays hidden
 

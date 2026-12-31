@@ -111,6 +111,8 @@ export const imports = {
     "Jira returned a redirect, which is not followed. Connect again using the final address.",
   "jira.stopReason.key_taken":
     "Another project took this key before the project was created. Run a new check and pick another key.",
+  "jira.stopReason.too_large":
+    "The project has more than 500 statuses, 200 issue types or 5,000 versions. Remove unused ones in Jira and run a new check.",
   "jira.stopReason.not_implemented": "This import step is not available on this server.",
   "jira.stopReason.failed": "The import stopped because of an error. You can resume to try again.",
 

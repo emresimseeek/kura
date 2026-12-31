@@ -99,7 +99,9 @@ const (
 	internetOpen = "open"
 )
 
-var runnerPrograms = []string{"claude code", "codex", "antigravity", "opencode"}
+const programOpenCode = "opencode"
+
+var runnerPrograms = []string{"claude code", "codex", "antigravity", programOpenCode}
 
 // RunnerActor identifies a paired runner calling /runner/*.
 type RunnerActor struct {
@@ -492,6 +494,7 @@ type AgentJob struct {
 	MoveToRunnerID  *string `db:"move_to_runner_id" json:"-"`
 	MoveToProgram   string  `db:"move_to_program" json:"-"`
 	OutsideIssue    bool    `db:"outside_issue" json:"-"`
+	OwnHome         bool    `db:"own_home" json:"-"` // as handed out, to a runner that knows own homes
 	IgnoresBlockers bool    `db:"ignores_blockers" json:"-"`
 	FirstStartedAt  *int64  `db:"first_started_at" json:"-"`
 
@@ -521,7 +524,7 @@ const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id,
 	j.tokens_used, j.cache_read_tokens,
 	j.repo_id, j.branch,
 	CASE WHEN j.talk_id IS NOT NULL THEN COALESCE((SELECT inp.body FROM agent_job_inputs inp WHERE inp.job_id = j.id AND inp.kind IN ('message', 'lead_waiting', 'lead_stuck', 'lead_team_idle') ORDER BY inp.created_at ASC, inp.id ASC LIMIT 1), '') ELSE '' END AS talk_title,
-	j.head_sha, j.pr_number, j.merge_default, j.base_branch, j.base_pr_number, j.base_head_sha, j.prompt_extra, j.wait_cause, j.started_by, j.restarted_at, j.move_to_runner_id, j.move_to_program, j.outside_issue, j.ignores_blockers, j.first_started_at,
+	j.head_sha, j.pr_number, j.merge_default, j.base_branch, j.base_pr_number, j.base_head_sha, j.prompt_extra, j.wait_cause, j.started_by, j.restarted_at, j.move_to_runner_id, j.move_to_program, j.outside_issue, j.own_home, j.ignores_blockers, j.first_started_at,
 	j.commits_count, j.files_changed, j.lines_added, j.lines_removed, j.unpushed_commits, j.work_ms,
 	j.brain_role_bytes, j.brain_common_bytes, j.brain_project_bytes, j.brain_task_bytes, j.brain_skills_bytes,
 	j.brain_new_session, j.brain_outside, j.brain_turn_ran, j.brain_turn_input, j.brain_turn_cache_write, j.brain_turn_cache_read, j.brain_turn_output,
@@ -895,6 +898,9 @@ type RunnerJob struct {
 	Minutes      int64             `json:"minutes"`
 	Repo         *RunnerJobRepo    `json:"repo"`
 	MCPServers   []RunnerMCPServer `json:"mcp_servers,omitempty"`
+	// OwnHome asks the runner to share no home, session folder or build home between this job
+	// and the other jobs of the project. Only the server decides it, from what the job works on.
+	OwnHome bool `json:"own_home,omitempty"`
 }
 
 type RunnerInputItem struct {
@@ -3772,8 +3778,8 @@ func (s *Service) reconcileJobWith(ctx context.Context, ra RunnerActor, seq int6
 					if inst == "" {
 						inst = callerInst
 					}
-					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, first_started_at = COALESCE(first_started_at, ?), instance = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-						now, now, inst, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, first_started_at = COALESCE(first_started_at, ?), instance = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+						now, now, inst, waitOpenCodeOutside, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
 						waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 						return err
 					}
@@ -4337,6 +4343,50 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 					repairHead = j.HeadSHA
 				}
 			}
+			outsideIssue, err := jobIsOutsideIssue(ctx, q, j)
+			if err != nil {
+				return err
+			}
+			if hasReviewPR && reviewPR.Outside {
+				outsideIssue = true
+			}
+			handedOver := false
+			if !isTalk && j.AgentID != nil {
+				if handedOver, err = handsOverFromOutside(ctx, q, is.ID, *j.AgentID); err != nil {
+					return err
+				}
+				outsideIssue = outsideIssue || handedOver
+			}
+			// Whoever reviews or builds a branch runs what was written on it.
+			if !outsideIssue && repo != nil {
+				outsideIssue, err = outsideBranch(ctx, q, chosenRepoID, chosenBranch, repo.BaseBranch, repo.ReviewBranch)
+				if err != nil {
+					return err
+				}
+			}
+			// OpenCode keeps the sign-in and the transcripts of all jobs in one database, so such a
+			// job cannot be kept apart there. It waits until the agent has another program.
+			if outsideIssue && chosenChoice.Program == programOpenCode {
+				if j.HandedAt != nil {
+					if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+						return err
+					}
+				}
+				if j.Detail == waitOpenCodeOutside && j.WaitCause == "" && j.HandedAt == nil {
+					return nil
+				}
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = ?, wait_cause = '', instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`, waitOpenCodeOutside, j.ID); err != nil {
+					return err
+				}
+				return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, p.ID, "job.changed", nil)
+			}
+			// The mark stays with the branch, whatever later happens to the row of this job.
+			if outsideIssue && repo != nil && !readOnly && chosenBranch != "" {
+				if err := q.Exec(ctx, `INSERT INTO agent_outside_branches (repo_id, branch, created_at) VALUES (?, ?, ?)
+					ON CONFLICT (repo_id, branch) DO NOTHING`, chosenRepoID, chosenBranch, now); err != nil {
+					return err
+				}
+			}
 			// Lost answer: same job, same attempt, revoke old key and mint a new one.
 			attempt := j.Attempt
 			if j.HandedAt == nil {
@@ -4361,22 +4411,11 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				brainStats JobBrainStats
 				headSHA    = j.HeadSHA
 			)
-			outsideIssue, err := jobIsOutsideIssue(ctx, q, j)
-			if err != nil {
-				return err
-			}
-			if hasReviewPR && reviewPR.Outside {
-				outsideIssue = true
-			}
-			handedOver := false
-			if !isTalk && j.AgentID != nil {
-				if handedOver, err = handsOverFromOutside(ctx, q, is.ID, *j.AgentID); err != nil {
-					return err
-				}
-				outsideIssue = outsideIssue || handedOver
-			}
+			// A runner that knows own homes keeps the sessions of such jobs apart as well.
+			ownSession := outsideIssue && !lacksOwnHomes(runnerObj.Version)
 			if isTalk {
-				if !chosen.Switched {
+				// The session of a chat is not kept in an own home, so such a turn starts fresh.
+				if !chosen.Switched && !ownSession {
 					err = q.Get(ctx, &session, `SELECT session FROM project_talks WHERE id = ? AND runner_id = ? AND program = ?`, *j.TalkID, ra.RunnerID, chosenChoice.Program)
 					if err != nil && !store.NotFound(err) {
 						return err
@@ -4431,18 +4470,20 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 							return err
 						}
 						// Decide session continuation: keep only for the same agent, issue, program and runner
-						// when updated within brainSessionMaxIdle, and never resume an outside session for a
-						// normal job so it starts fresh with the project's full values.
+						// when updated within brainSessionMaxIdle, never resume an outside session for a
+						// normal job so it starts fresh with the project's full values, and never one that
+						// lies in another home than the job gets.
 						var sessRow struct {
 							RunnerID  *string `db:"runner_id"`
 							Session   string  `db:"session"`
 							UpdatedAt int64   `db:"updated_at"`
 							Outside   bool    `db:"outside"`
+							OwnHome   bool    `db:"own_home"`
 						}
-						err = q.Get(ctx, &sessRow, `SELECT runner_id, session, updated_at, outside FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`,
+						err = q.Get(ctx, &sessRow, `SELECT runner_id, session, updated_at, outside, own_home FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`,
 							*j.AgentID, is.ID, chosenChoice.Program)
 						if err == nil {
-							if deref(sessRow.RunnerID) == ra.RunnerID && sessRow.Session != "" && now-sessRow.UpdatedAt < brainSessionMaxIdle.Milliseconds() && (!sessRow.Outside || outsideIssue) {
+							if deref(sessRow.RunnerID) == ra.RunnerID && sessRow.Session != "" && now-sessRow.UpdatedAt < brainSessionMaxIdle.Milliseconds() && (!sessRow.Outside || outsideIssue) && sessRow.OwnHome == ownSession {
 								session = sessRow.Session
 								newSession = false
 								if outsideIssue && !sessRow.Outside {
@@ -4490,12 +4531,12 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, choice_reason = ?, repair_cause = ?, repair_head_sha = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, instance = ?, handed_at = ?, handed_seq = ?,
 				brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
-				brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), wait_cause = '',
-				detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+				brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), own_home = ?, wait_cause = '',
+				detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
 				attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, choiceReason, repairCause, repairHead, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, firstNonEmpty(callerInst, runnerObj.Instance), now, seq,
 				brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
-				brainStats.NewSession, brainStats.Outside, outsideIssue,
-				waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
+				brainStats.NewSession, brainStats.Outside, outsideIssue, ownSession,
+				waitOpenCodeOutside, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
 				waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 				if store.Conflict(err) {
 					// Another job on the same issue or talk won the unique index; roll back the minted key.
@@ -4568,6 +4609,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 					Session:      session,
 					Minutes:      setup.MaxMinutes,
 					Repo:         nil,
+					OwnHome:      outsideIssue,
 				}
 				handed = true
 				return s.publishJobTarget(ctx, q, j.ID, nil, j.TalkID, p.ID, "job.changed", nil)
@@ -4655,6 +4697,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				Minutes:      setup.MaxMinutes,
 				Repo:         repo,
 				MCPServers:   mcpServers,
+				OwnHome:      outsideIssue,
 			}
 			handed = true
 			return s.publishJobTarget(ctx, q, j.ID, &is.ID, nil, p.ID, "job.changed", nil)
@@ -4704,6 +4747,20 @@ func hasUndeliveredOutsideJobInput(ctx context.Context, q *store.Q, jobID string
 	var outside bool
 	err := q.Get(ctx, &outside, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND outside_job)`, jobID)
 	return outside, err
+}
+
+// outsideBranch tells whether a job on text from outside was handed one of the branches to write.
+func outsideBranch(ctx context.Context, q *store.Q, repoID string, branches ...string) (bool, error) {
+	branches = slices.DeleteFunc(branches, func(b string) bool { return b == "" })
+	if repoID == "" || len(branches) == 0 {
+		return false, nil
+	}
+	var f filter
+	f.add("repo_id = ?", repoID)
+	f.in("branch", branches)
+	var wrote bool
+	err := q.Get(ctx, &wrote, `SELECT EXISTS (SELECT 1 FROM agent_outside_branches WHERE `+f.String()+`)`, f.args...)
+	return wrote, err
 }
 
 func jobIsOutsideIssue(ctx context.Context, q *store.Q, j AgentJob) (bool, error) {
@@ -4759,11 +4816,19 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 	var issueK string
 	var summary string
 	var summaryLoaded bool
+	// A chat turn takes such text while it runs only where a runner has one home for all of them.
+	talkHolds := false
+	if runningJob != nil && runningJob.IssueID == nil && !runningJob.OutsideIssue {
+		var err error
+		if talkHolds, err = runnerHasOwnHomes(ctx, q, runningJob.RunnerID); err != nil {
+			return nil, err
+		}
+	}
 	for _, r := range rows {
 		if holds[r.ID] {
 			continue
 		}
-		if runningJob != nil && r.OutsideJob && runningJob.IssueID != nil && !runningJob.OutsideIssue {
+		if runningJob != nil && r.OutsideJob && !runningJob.OutsideIssue && (runningJob.IssueID != nil || talkHolds) {
 			continue
 		}
 		if issueID != nil && issueK == "" {
@@ -4922,14 +4987,21 @@ func (s *Service) RunnerSession(ctx context.Context, ra RunnerActor, jobID strin
 			return nil
 		}
 		prog := firstNonEmpty(j.Program, setup.Program)
+		// What the job got at the hand-over says where the session lies. The version of the runner
+		// may be that of a newer process by now, while the older one finishes its jobs.
 		if j.TalkID != nil {
+			// The next turn of the chat goes on with the session it has in the home of the project.
+			if j.OwnHome {
+				return nil
+			}
 			return q.Exec(ctx, `UPDATE project_talks SET runner_id = ?, program = ?, session = ?, updated_at = ? WHERE id = ?`,
 				ra.RunnerID, prog, session, s.clock().UnixMilli(), *j.TalkID)
 		}
-		return q.Exec(ctx, `INSERT INTO agent_sessions (agent_id, issue_id, program, runner_id, session, updated_at, outside) VALUES (?, ?, ?, ?, ?, ?, ?)
+		return q.Exec(ctx, `INSERT INTO agent_sessions (agent_id, issue_id, program, runner_id, session, updated_at, outside, own_home) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (agent_id, issue_id, program) DO UPDATE SET runner_id = excluded.runner_id, session = excluded.session, updated_at = excluded.updated_at,
+				own_home = excluded.own_home,
 				outside = (excluded.outside OR (agent_sessions.outside AND agent_sessions.session = excluded.session))`,
-			*j.AgentID, *j.IssueID, prog, ra.RunnerID, session, s.clock().UnixMilli(), j.OutsideIssue)
+			*j.AgentID, *j.IssueID, prog, ra.RunnerID, session, s.clock().UnixMilli(), j.OutsideIssue, j.OwnHome)
 	})
 	if err != nil {
 		return err
@@ -7544,7 +7616,7 @@ func isBlockerWaitDetail(detail string) bool {
 }
 
 func isWaitDetailText(detail string) bool {
-	return oneOf(detail, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner)
+	return oneOf(detail, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner, waitOpenCodeOutside)
 }
 
 func sqlStringLiterals(items []string) string {

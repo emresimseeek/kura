@@ -47,6 +47,7 @@ const knownStopReasons = new Set([
   "address_blocked",
   "redirect_refused",
   "key_taken",
+  "too_large",
   "not_implemented",
   "failed",
 ]);
