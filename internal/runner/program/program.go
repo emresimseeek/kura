@@ -6,11 +6,40 @@ package program
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
 // KuraMCPUnreachableDetail is the user-facing detail when Kura's MCP tools cannot be reached.
 const KuraMCPUnreachableDetail = "The Kura tools were not reachable."
+
+// PermissionRefusedTitle is the event title emitted when the runner refuses a permission request.
+const PermissionRefusedTitle = "Permission refused"
+
+// IsPermissionRefusal reports whether a failed tool result body indicates a
+// refused permission prompt or access denial from the program or runner.
+func IsPermissionRefusal(text string) bool {
+	low := strings.ToLower(text)
+	switch {
+	case strings.Contains(low, "permission check failed"),
+		strings.Contains(low, "user denied permission"),
+		strings.Contains(low, "permission denied"),
+		strings.Contains(low, "denied permission"),
+		strings.Contains(low, "permission has been denied"),
+		strings.Contains(low, "permission was denied"),
+		strings.Contains(low, "permission rejected"),
+		strings.Contains(low, "user rejected permission"),
+		strings.Contains(low, "don't have permission"),
+		strings.Contains(low, "approval denied"),
+		strings.Contains(low, "command declined"),
+		strings.Contains(low, "external_directory") && strings.Contains(low, "den"),
+		strings.Contains(low, "requested permissions") && strings.Contains(low, "haven't granted"),
+		strings.Contains(low, "permission") && strings.Contains(low, "auto-denied"),
+		strings.Contains(low, "permission") && strings.Contains(low, "denied"):
+		return true
+	}
+	return false
+}
 
 // ErrKuraMCPUnreachable is returned when a program cannot connect to Kura's MCP server.
 var ErrKuraMCPUnreachable = errors.New(KuraMCPUnreachableDetail)

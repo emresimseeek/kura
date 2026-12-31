@@ -858,11 +858,8 @@ func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string
 			}
 		}
 		if in.PublicReleaseNotes != nil {
-			if err := a.Person(); err != nil {
+			if err := maySwitchPublic(a); err != nil {
 				return err
-			}
-			if a.Kind != "human" {
-				return errForbidden
 			}
 		}
 		if in.AgentText != nil {
@@ -1056,11 +1053,8 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 			return err
 		}
 		if in.PublicReleaseNotes != nil {
-			if err := a.Person(); err != nil {
+			if err := maySwitchPublic(a); err != nil {
 				return err
-			}
-			if a.Kind != "human" {
-				return errForbidden
 			}
 		}
 		if in.AgentsReviewerID != nil || in.AgentsReviewRounds != nil || in.AgentsInternet != nil || in.AgentsNewIssues != nil || in.AgentsMerge != nil || in.AgentsCoauthor != nil || in.AgentsAnswer != nil || in.AgentsSide != nil || in.AgentsPlans != nil || in.AgentsRelease != nil || in.AgentsReleaseMinutes != nil || in.AgentsBrowser != nil || in.BuildMinutes != nil || in.BuildSetup != nil || in.BuildNetList != nil || in.BuildNetHosts != nil {

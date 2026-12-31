@@ -71,6 +71,15 @@ export const keys = {
   jobSummary: (jobId: string) => ["job", jobId, "summary"],
   jobBrainChanges: (jobId: string) => ["job", jobId, "brain-changes"],
 
+  /** Isolated roots so import data and dry-run emails stay out of browser persistence. */
+  importConnections: (workspaceId: string) => ["import-connections", workspaceId],
+  importConnection: (id: string) => ["import-connections", "item", id],
+  importSourceProjects: (connectionId: string) => ["import-connections", "projects", connectionId],
+  imports: (workspaceId: string) => ["imports", workspaceId],
+  importRun: (id: string) => ["imports", "item", id],
+  importReport: (id: string) => ["imports", "item", id, "report"],
+  importNotes: (id: string, reason = "") => ["imports", "item", id, "notes", reason],
+
   notifications: ["notifications"],
   notificationList: (query: NotificationQuery = {}) => ["notifications", "list", query],
   unreadCount: ["notifications", "unread-count"],
@@ -234,6 +243,28 @@ export const keys = {
   publicProject: (id: string) => ["public", id],
   publicIssues: (id: string) => ["public", id, "issues"],
   publicIssue: (id: string, ref: string) => ["public", id, "issue", ref],
+  /** A preview asks other routes than a visitor, so the two are kept apart. */
+  publicPages: (spaceId: string, preview: boolean) => ["public", "wiki", spaceId, preview],
+  publicPage: (spaceId: string, pageId: string, preview: boolean) => [
+    "public",
+    "wiki",
+    spaceId,
+    preview,
+    pageId,
+  ],
+  publicReleases: (projectId: string, preview: boolean) => [
+    "public",
+    "releases",
+    projectId,
+    preview,
+  ],
+  publicRelease: (projectId: string, releaseId: string) => [
+    "public",
+    "releases",
+    projectId,
+    "one",
+    releaseId,
+  ],
 
   adminOverview: ["admin", "overview"],
   adminUsers: ["admin", "users"],

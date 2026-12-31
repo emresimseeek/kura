@@ -94,6 +94,7 @@ type JiraMapping struct {
 	PointsField    string                      `json:"points_field"`
 	StartDateField string                      `json:"start_date_field"`
 	People         map[string]JiraPersonChoice `json:"people"`
+	CreditOthers   bool                        `json:"credit_others"`
 	IncludeHistory bool                        `json:"include_history"`
 }
 
@@ -106,7 +107,10 @@ type JiraMappingInput struct {
 	PointsField    *string                     `json:"points_field,omitempty"`
 	StartDateField *string                     `json:"start_date_field,omitempty"`
 	People         map[string]JiraPersonChoice `json:"people,omitempty"`
+	CreditOthers   *bool                       `json:"credit_others,omitempty"`
 	IncludeHistory *bool                       `json:"include_history,omitempty"`
+	// Outside defaults to true; only a workspace manager in the browser may set false.
+	Outside *bool `json:"outside,omitempty"`
 }
 
 // ImportCheckInput starts a Jira dry run on a saved connection.
@@ -515,6 +519,82 @@ func (s *Service) ConnectImport(ctx context.Context, a Actor, workspaceID string
 	return s.CreateImportConnection(ctx, a, workspaceID, in)
 }
 
+// ImportConnectionViews lists import connections in a workspace visible to the caller.
+// Sealed tokens are never returned.
+func (s *Service) ImportConnectionViews(ctx context.Context, a Actor, workspaceID string) ([]ImportConnection, error) {
+	if a.outsideConfined() {
+		return nil, errOutsideScope
+	}
+	q := s.DB.Q()
+	role, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite)
+	if err != nil {
+		return nil, err
+	}
+	var rows []importConnectionRow
+	if workspaceLevel(role) == canManage && a.Person() == nil {
+		err = q.Select(ctx, &rows, `SELECT `+importConnectionColumns+` FROM import_connections WHERE workspace_id = ? ORDER BY id DESC`, workspaceID)
+	} else {
+		err = q.Select(ctx, &rows, `SELECT `+importConnectionColumns+` FROM import_connections WHERE workspace_id = ? AND created_by = ? ORDER BY id DESC`, workspaceID, a.UserID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ImportConnection, len(rows))
+	for i, r := range rows {
+		out[i] = r.view()
+	}
+	return out, nil
+}
+
+// UpdateImportConnectionToken verifies a new token against the connection's Jira
+// server using the same address policy as ConnectImport, then seals and saves it.
+func (s *Service) UpdateImportConnectionToken(ctx context.Context, a Actor, id, rawToken string) (ImportConnection, error) {
+	if a.outsideConfined() {
+		return ImportConnection{}, errOutsideScope
+	}
+	conn, _, err := s.checkImportConnectionAccess(ctx, s.DB.Q(), a, id)
+	if err != nil {
+		return ImportConnection{}, err
+	}
+	jiraKind, ok := jiraKindOfSource(conn.Kind)
+	if !ok {
+		return ImportConnection{}, invalid("Unknown import source")
+	}
+	token, err := validateImportToken(rawToken)
+	if err != nil {
+		return ImportConnection{}, err
+	}
+	client, err := s.newJiraClient(jiraKind, conn.Address, conn.Account, token)
+	if err != nil {
+		return ImportConnection{}, jiraServiceError(err, token)
+	}
+	if _, err := client.Myself(ctx); err != nil {
+		return ImportConnection{}, jiraServiceError(err, token)
+	}
+	return s.SetImportConnectionToken(ctx, a, id, token)
+}
+
+// ImportRunViews lists Jira import runs and dry runs in a workspace visible to the caller.
+// Large dry-run payloads are omitted from the list; fetch GET /imports/{id} for the full view.
+func (s *Service) ImportRunViews(ctx context.Context, a Actor, workspaceID string) ([]ImportRun, error) {
+	runs, err := s.ImportRuns(ctx, a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	m, err := s.membership(ctx, s.DB.Q(), a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	seesEmails := m.seesEmails()
+	out := make([]ImportRun, len(runs))
+	for i, imp := range runs {
+		v := importRunView(imp, seesEmails)
+		v.DryRun = nil
+		out[i] = v
+	}
+	return out, nil
+}
+
 // ImportSourceProjects lists Jira projects accessible on the connection and reports
 // whether each key is available in the connection's workspace.
 func (s *Service) ImportSourceProjects(ctx context.Context, a Actor, connectionID string) ([]ImportSourceProject, error) {
@@ -611,6 +691,7 @@ func validateJiraMappingInput(ctx context.Context, q *store.Q, a Actor, workspac
 		PointsField:    base.PointsField,
 		StartDateField: base.StartDateField,
 		People:         maps.Clone(base.People),
+		CreditOthers:   base.CreditOthers,
 		IncludeHistory: base.IncludeHistory,
 	}
 	normalizeJiraMapping(&out)
@@ -635,6 +716,16 @@ func validateJiraMappingInput(ctx context.Context, q *store.Q, a Actor, workspac
 
 	if in.IncludeHistory != nil {
 		out.IncludeHistory = *in.IncludeHistory
+	}
+
+	if in.CreditOthers != nil {
+		if *in.CreditOthers && !managed {
+			if a.byProgram() {
+				return out, errSession
+			}
+			return out, fail(http.StatusForbidden, "forbidden", "Only someone who manages the workspace in the browser can credit other people with their work")
+		}
+		out.CreditOthers = *in.CreditOthers
 	}
 
 	if len(in.Types) > 0 {
@@ -829,6 +920,8 @@ func (s *Service) StartImportCheck(ctx context.Context, a Actor, connectionID st
 	outside := true
 	if in.Outside != nil {
 		outside = *in.Outside
+	} else if in.Mapping != nil && in.Mapping.Outside != nil {
+		outside = *in.Mapping.Outside
 	}
 	q := s.DB.Q()
 	conn, role, err := s.checkImportConnectionAccess(ctx, q, a, connectionID)
@@ -878,7 +971,7 @@ func (s *Service) StartImportCheck(ctx context.Context, a Actor, connectionID st
 		TargetKey:    targetKey,
 		Mode:         ImportModeDryRun,
 		Mapping:      rawMapping,
-		Outside:      in.Outside,
+		Outside:      &outside,
 	})
 	if err != nil {
 		return ImportRun{}, err
@@ -945,6 +1038,13 @@ func (s *Service) UpdateImportMapping(ctx context.Context, a Actor, id string, i
 		if stored.DryRun == nil {
 			return fail(http.StatusConflict, "wrong_state", "Wait for the dry run to finish before changing the mapping")
 		}
+		outside := row.Outside
+		if in.Outside != nil {
+			if err := checkImportOutsideChoice(role, a, *in.Outside); err != nil {
+				return err
+			}
+			outside = *in.Outside
+		}
 		next, err := validateJiraMappingInput(ctx, q, a, row.WorkspaceID, role, row.SourceKey, row.SourceName, stored.DryRun, in, stored.Mapping)
 		if err != nil {
 			return err
@@ -965,8 +1065,8 @@ func (s *Service) UpdateImportMapping(ctx context.Context, a Actor, id string, i
 		rawMapping := toJSON(stored)
 		targetKey := firstNonEmpty(next.TargetKey, stored.DryRun.SuggestedKey)
 		now := s.clock().UnixMilli()
-		if err := q.Exec(ctx, `UPDATE imports SET target_key = ?, mapping = ?, updated_at = ? WHERE id = ?`,
-			targetKey, rawMapping, now, id); err != nil {
+		if err := q.Exec(ctx, `UPDATE imports SET target_key = ?, mapping = ?, outside = ?, updated_at = ? WHERE id = ?`,
+			targetKey, rawMapping, outside, now, id); err != nil {
 			return err
 		}
 		row, err = loadImportRow(ctx, q, id)

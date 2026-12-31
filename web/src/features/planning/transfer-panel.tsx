@@ -13,6 +13,7 @@ import { ErrorState, FormError } from "@/components/error-state";
 import { Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
+import { JiraImportSection } from "@/features/jira-import";
 import { ImportDialog } from "@/features/wiki/import-dialog";
 import { t, translateDetail } from "@/i18n";
 import { formatBytes } from "@/lib/format";
@@ -38,6 +39,7 @@ export function TransferPanel({ workspace, projectId }: TransferPanelProps) {
       <Export projects={projects.data} initial={projectId} />
       <WikiExport workspaceId={workspace.id} />
       <Import workspace={workspace} projects={projects.data} initial={projectId} />
+      <JiraImportSection workspace={workspace} />
       <WikiImport workspace={workspace} projects={projects.data} initial={projectId} />
     </div>
   );

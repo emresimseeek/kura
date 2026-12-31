@@ -183,4 +183,39 @@ export const wiki = {
   "html.leaveSubmit": "Open",
   "html.empty": "This HTML page has no content yet.",
   "html.diffTooLarge": "HTML content changed ({from} → {to}).",
+  "public.section": "Read without sign-in",
+  "public.signIn": "Sign in",
+  "public.open": "Open in Kura",
+  "public.back": "Back",
+  "public.preview": "Preview: this is what somebody without an account gets.",
+  "public.previewOpen": "Preview what visitors see",
+  "public.missingWiki": "No public wiki here",
+  "public.missingPage": "This page is not public",
+  "public.missingDescription": "It does not exist, or you have to sign in to read it.",
+  "public.markdown": "Markdown",
+  "public.switch": "Public wiki",
+  "public.sharedSwitch": "Public workspace wiki",
+  "public.switchDescription":
+    "Anyone with the address can read the published pages without an account: their text, the pictures and files shown in them, and who edited them last.",
+  "public.becomes": {
+    one: "Switching this on makes {count} page readable.",
+    other: "Switching this on makes {count} pages readable.",
+  },
+  "public.readable": {
+    one: "{count} page is readable now.",
+    other: "{count} pages are readable now.",
+  },
+  "public.htmlCount": {
+    one: "{count} of them is an HTML page.",
+    other: "{count} of them are HTML pages.",
+  },
+  "public.hidden":
+    "Hidden: drafts, archived pages, the trash, comments, earlier versions, linked issues and files that no published page shows. A link to a private issue, page or file only says that it needs a sign-in. Search engines are asked not to list the pages.",
+  "public.unfiltered":
+    "HTML pages are shown exactly as saved: links and comments inside them are not hidden.",
+  "public.confirmTitle": "Make the wiki public?",
+  "public.confirm": "Make public",
+  "public.address": "Public address",
+  "public.mark": "Public",
+  "public.markHint": "Anyone can read this without signing in. Opens what they see.",
 } as const;

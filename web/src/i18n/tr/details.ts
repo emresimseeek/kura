@@ -1014,6 +1014,168 @@ export const details: Record<string, string> = {
     "{x} hesabı bu çalışma alanının etkin bir üyesi değil. Önce davet et veya etkinleştir ya da adı metin olarak tutmak için user_id alanını boş bırak",
   "A workspace viewer cannot be added as a project member for assignments. Change their workspace role to member first, or leave add_to_project false":
     "Çalışma alanı görüntüleyicisi atamalar için proje üyesi olarak eklenemez. Önce rolünü member yap ya da add_to_project değerini false bırak",
+  "Only someone who manages the workspace in the browser can credit other people with their work":
+    "Başkalarının işini kendi hesaplarına yalnızca tarayıcıdaki workspace yöneticisi yazabilir",
+  "Another project uses or used this key": "Başka bir proje bu key'i kullanıyor veya kullandı",
+  "Another project uses or used this key. Choose a different target_key, such as {x}":
+    "Başka bir proje bu key'i kullanıyor veya kullandı. {x} gibi başka bir target_key seç",
+  'A project needs at least one standard issue type. Set at least one issue type to "standard" with PATCH /imports/{id}/mapping':
+    'Bir projede en az bir standart issue türü gerekir. En az bir issue türünü "standard" yap',
+  "Finish dates on issues not in a done status are left out":
+    "Bitti durumunda olmayan issue'ların bitiş tarihleri dışarıda bırakılır",
+  "Custom field {a} ({b}) is not imported": "Özel alan {a} ({b}) içe aktarılmaz",
+  "Epic-to-epic parent links become relates links":
+    "Epic'ten epic'e üst bağlantılar relates link'ine dönüşür",
+  "Custom field texts over 5,000 bytes move to a section at the end of the description":
+    "5.000 baytı aşan özel alan metinleri açıklamanın sonundaki bir bölüme taşınır",
+  "Field has more than 500 select options; extra options will be left out":
+    "Alanda 500'den fazla seçim seçeneği var; fazladan seçenekler dışarıda bırakılacak",
+  "{x} option(s) exceed 100 characters and will be shortened":
+    "{x} seçenek 100 karakteri aşıyor ve kısaltılacak",
+  "Components has more than 500 values; extra options will be left out":
+    "Bileşenlerde 500'den fazla değer var; fazladan seçenekler dışarıda bırakılacak",
+  "Resolution has more than 500 values; extra options will be left out":
+    "Çözümde 500'den fazla değer var; fazladan seçenekler dışarıda bırakılacak",
+  "{x} issue(s) have a points value below 0 or above 1,000,000":
+    "{x} issue'da puan değeri 0'ın altında veya 1.000.000'un üzerinde",
+  "{x} issue(s) have a start date after the due date":
+    "{x} issue'da başlangıç tarihi bitiş tarihinden sonra",
+  "Archived Jira issues are not read by the search endpoints":
+    "Arşivlenmiş Jira issue'ları arama uç noktaları tarafından okunmaz",
+  "Workflows are not imported; every status change is allowed":
+    "İş akışları içe aktarılmaz; her durum değişikliğine izin verilir",
+  "Project roles and permission schemes are not imported; the new project is private":
+    "Proje rolleri ve izin şemaları içe aktarılmaz; yeni proje gizlidir",
+  "Project lead is reported only and not imported":
+    "Proje lideri yalnızca bildirilir, içe aktarılmaz",
+  "Issues with a security level are left out; their keys are in import notes only":
+    "Güvenlik düzeyi olan issue'lar dışarıda bırakılır; key'leri yalnızca import notlarında tutulur",
+  "Comments with visibility restrictions are left out":
+    "Görünürlük kısıtı olan yorumlar dışarıda bırakılır",
+  "Work logs with visibility restrictions are left out":
+    "Görünürlük kısıtı olan süre kayıtları dışarıda bırakılır",
+  "Files referenced only by restricted comments or work logs are left out":
+    "Yalnızca kısıtlı yorum veya süre kayıtlarında kullanılan dosyalar dışarıda bırakılır",
+  "Files not proven visible on issues with an unmatched or colliding-name restricted media reference were left out for safety":
+    "Eşleşmeyen veya adı çakışan kısıtlı medya referansı olan issue'larda görünürlüğü kanıtlanamayan dosyalar güvenlik için dışarıda bırakıldı",
+  "Issues deleted or moved during the dry run were left out":
+    "Ön kontrol sırasında silinen veya taşınan issue'lar dışarıda bırakıldı",
+  "Links to restricted, too-large, or deleted issues are left out":
+    "Kısıtlı, çok büyük veya silinen issue'lara giden link'ler dışarıda bırakılır",
+  "Parent or epic links to restricted, too-large, deleted, or external issues are left out":
+    "Kısıtlı, çok büyük, silinen veya harici issue'lara giden üst veya epic bağlantıları dışarıda bırakılır",
+  "Component leads and descriptions are reported only":
+    "Bileşen liderleri ve açıklamaları yalnızca bildirilir",
+  "Remaining time estimates are not imported": "Kalan süre tahminleri içe aktarılmaz",
+  "Earlier sprints on multi-sprint issues are reported only":
+    "Birden fazla sprint'e bağlı issue'lardaki önceki sprint'ler yalnızca bildirilir",
+  "Web links that are not http/https or exceed 2,000 bytes are left out":
+    "http/https olmayan veya 2.000 baytı aşan web link'leri dışarıda bırakılır",
+  "Watchers are counted only and not subscribed": "İzleyiciler yalnızca sayılır, abone yapılmaz",
+  "Votes are counted only": "Oylar yalnızca sayılır",
+  "Sprints returned 404 from Jira Agile API": "Sprint'ler Jira Agile API'den 404 döndürdü",
+  "Unknown text node or macro {x} kept as readable text":
+    "Bilinmeyen metin düğümü veya makro {x} okunabilir metin olarak korundu",
+  "Self-hosted Jira does not provide jsdPublic on comments, so internal service-project comments cannot be distinguished":
+    "Kendi barındırılan Jira yorumlarda jsdPublic vermediği için iç servis projesi yorumları ayırt edilemez",
+  "This Jira project is archived": "Bu Jira projesi arşivlenmiş",
+  "Only the most recently started active sprint stays active; others become planned":
+    "Yalnızca en son başlayan aktif sprint aktif kalır; diğerleri planlı olur",
+  "Subtasks whose parent was left out become the first standard type without a parent":
+    "Üst issue'su dışarıda bırakılan alt görevler üst issue olmadan ilk standart türe döner",
+  "Texts exceeding 500,000 bytes were truncated": "500.000 baytı aşan metinler kırpıldı",
+  "Texts nested deeper than 100 levels were flattened":
+    "100 düzeyden derin iç içe metinler düzleştirildi",
+  "Issue titles over 300 characters will be trimmed":
+    "300 karakteri aşan issue başlıkları kısaltılacak",
+  "Work logs outside 1 second to 31 days will be skipped or reported":
+    "1 saniye ile 31 gün dışındaki süre kayıtları atlanacak veya bildirilecek",
+  "No Jira rank values were found; backlog order will follow issue number":
+    "Jira sıralama değeri bulunamadı; backlog sırası issue numarasını izleyecek",
+  'Internal Jira service comments will start with "Internal comment in Jira"':
+    'İç Jira servis yorumları "Internal comment in Jira" ile başlayacak',
+  "Labels differing only in letter case merge into one label in Kura":
+    "Yalnızca büyük/küçük harf farkı olan label'lar Kura'da tek label olarak birleşir",
+  "Project exceeds the 100,000 issue import limit": "Proje 100.000 issue import sınırını aşıyor",
+  "Project exceeds the 1,000,000 item limit (comments, work logs, links, and files)":
+    "Proje 1.000.000 öğe sınırını aşıyor (yorumlar, süre kayıtları, link'ler ve dosyalar)",
+  "{x} issue(s) exceeded the size or item limit and would be skipped":
+    "{x} issue boyut veya öğe sınırını aştı ve atlanacak",
+  "File exceeds KURA_MAX_UPLOAD_MB and would be left out":
+    "Dosya KURA_MAX_UPLOAD_MB sınırını aşıyor ve dışarıda bırakılacak",
+  "Free disk space is smaller than the total size of attachments to copy":
+    "Boş disk alanı kopyalanacak ek dosyaların toplam boyutundan küçük",
+  "Label exceeds 80 characters and would be refused by Kura":
+    "Label 80 karakteri aşıyor ve Kura tarafından reddedilecek",
+  "Issues with a security level were left out; keys are listed in restricted_issue_keys":
+    "Güvenlik düzeyi olan issue'lar dışarıda bırakıldı; key'ler kısıtlı issue listesinde yer alır",
+  "Issues exceeding size or item limits were left out":
+    "Boyut veya öğe sınırlarını aşan issue'lar dışarıda bırakıldı",
+  "Issues deleted or moved during the import were left out":
+    "Import sırasında silinen veya taşınan issue'lar dışarıda bırakıldı",
+  "Import stopped at the 100,000 issue limit; remaining issues were left out":
+    "Import 100.000 issue sınırında durdu; kalan issue'lar dışarıda bırakıldı",
+  "Import stopped at the 1,000,000 item limit; remaining issues were left out":
+    "Import 1.000.000 öğe sınırında durdu; kalan issue'lar dışarıda bırakıldı",
+  "Previously imported issues deleted in Kura were not recreated":
+    "Önceden içe aktarılıp Kura'da silinen issue'lar yeniden oluşturulmadı",
+  "Previously imported issues changed in Jira after the earlier run; Kura copies stayed unchanged":
+    "Önceden içe aktarılan issue'lar önceki çalışmadan sonra Jira'da değişti; Kura kopyaları değişmedi",
+  "Issues whose Jira number was already taken in Kura received the next free number":
+    "Jira numarası Kura'da dolu olan issue'lar bir sonraki boş numarayı aldı",
+  "Comments with visibility restrictions were left out":
+    "Görünürlük kısıtı olan yorumlar dışarıda bırakıldı",
+  'Internal Jira service comments start with "Internal comment in Jira"':
+    'İç Jira servis yorumları "Internal comment in Jira" ile başlar',
+  "Work logs with visibility restrictions were left out":
+    "Görünürlük kısıtı olan süre kayıtları dışarıda bırakıldı",
+  "Work logs outside 1 second to 31 days were left out":
+    "1 saniye ile 31 gün dışındaki süre kayıtları dışarıda bırakıldı",
+  "Epic-to-epic parent links became relates links":
+    "Epic'ten epic'e üst bağlantılar relates link'ine dönüştü",
+  "Subtasks whose parent was left out became standard issues without a parent":
+    "Üst issue'su dışarıda bırakılan alt görevler üst issue olmadan standart issue'ya dönüştü",
+  "Parent links to left-out or cyclic issues were left out":
+    "Dışarıda bırakılan veya döngü oluşturan üst bağlantılar dışarıda bırakıldı",
+  "Links to left-out issues were left out":
+    "Dışarıda bırakılan issue'lara giden link'ler dışarıda bırakıldı",
+  "Cross-project links keep a Jira link placeholder until the other project is imported":
+    "Diğer proje içe aktarılana kadar başka projeye giden link'ler bir Jira link yer tutucusu korur",
+  "Cross-project links connected to imported issues in the same workspace":
+    "Başka projeye giden link'ler aynı workspace'teki içe aktarılan issue'lara bağlandı",
+  "Web links that were not http/https or exceeded 2,000 bytes were left out":
+    "http/https olmayan veya 2.000 baytı aşan web link'leri dışarıda bırakıldı",
+  "Extra active sprints were set to planned because Kura allows one active sprint":
+    "Kura tek aktif sprint'e izin verdiği için fazladan aktif sprint'ler planlı yapıldı",
+  "Earlier sprints on multi-sprint issues were not assigned":
+    "Birden fazla sprint'e bağlı issue'lardaki önceki sprint'ler atanmadı",
+  "Finish dates on issues not in a done status were left out":
+    "Bitti durumunda olmayan issue'ların bitiş tarihleri dışarıda bırakıldı",
+  "Custom field texts over 5,000 bytes moved to sections at the end of the description":
+    "5.000 baytı aşan özel alan metinleri açıklamanın sonundaki bölümlere taşındı",
+  "Story points outside 0 to 1,000,000 were left empty":
+    "0 ile 1.000.000 dışındaki story points değerleri boş bırakıldı",
+  "Start dates after due dates were left empty":
+    "Bitiş tarihinden sonraki başlangıç tarihleri boş bırakıldı",
+  "Issue titles over 300 characters were trimmed": "300 karakteri aşan issue başlıkları kısaltıldı",
+  "Texts over 500,000 bytes were truncated": "500.000 baytı aşan metinler kırpıldı",
+  "Deeply nested texts over 100 levels were flattened":
+    "100 düzeyden derin iç içe metinler düzleştirildi",
+  "Labels over 80 characters were left out": "80 karakteri aşan label'lar dışarıda bırakıldı",
+  'Unmatched assignees or assignees without project access were stored in "Assignee in Jira"':
+    'Eşleşmeyen veya proje erişimi olmayan atananlar "Assignee in Jira" alanına yazıldı',
+  "Watchers were counted only and not subscribed": "İzleyiciler yalnızca sayıldı, abone yapılmadı",
+  "Votes were counted only": "Oylar yalnızca sayıldı",
+  "Only someone who manages the workspace in the browser can credit work to other accounts; other names were kept as text":
+    "Başkalarının hesabına iş yazmayı yalnızca tarayıcıdaki workspace yöneticisi yapabilir; diğer adlar metin olarak tutuldu",
+  "No Jira rank values were found; backlog order follows issue number":
+    "Jira sıralama değeri bulunamadı; backlog sırası issue numarasını izliyor",
+  "Attachment downloads are not included in this import step":
+    "Ek dosya indirme bu import adımına dahil değil",
+  "Files used only by restricted comments or work logs were left out":
+    "Yalnızca kısıtlı yorum veya süre kayıtlarında kullanılan dosyalar dışarıda bırakıldı",
+  "Priorities merged into {a}: {b}": "{a} olarak birleştirilen öncelikler: {b}",
+  'Jira link type "{x}" became relates': '"{x}" Jira link türü relates oldu',
 };
 
 /** Built-in field names used in standard_unmet messages (internal/service/standards.go). */

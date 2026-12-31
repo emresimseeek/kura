@@ -82,6 +82,16 @@ export type ErrorCode =
   | "from_github"
   | "not_on_github"
   | "not_connected"
+  | "import_token_missing"
+  | "import_no_connection"
+  | "import_active"
+  | "import_done"
+  | "import_finished"
+  | "import_unreachable"
+  | "import_bad_response"
+  | "issues_limit"
+  | "items_limit"
+  | "wrong_project"
   | "reports_disabled"
   | "busy"
   | "database_unavailable"
@@ -2041,6 +2051,8 @@ export interface Space {
   workspace_id: string;
   project_id: string | null;
   name: string;
+  /** Anyone can read its published pages without signing in. */
+  public_wiki: boolean;
 }
 
 export type PageState = "draft" | "published";
@@ -2811,6 +2823,80 @@ export interface PublicIssueList {
   total: number;
 }
 
+export interface PublicSpace {
+  id: string;
+  name: string;
+}
+
+export interface PublicPageNode {
+  id: string;
+  space_id: string;
+  parent_id: string | null;
+  title: string;
+  icon: string;
+  kind: PageKind;
+  rank: string;
+  updated_at: number;
+}
+
+export interface PublicPageTree {
+  space: PublicSpace;
+  items: PublicPageNode[];
+}
+
+export interface PublicFile {
+  id: string;
+  name: string;
+  mime_type: string;
+  size: number;
+  url: string;
+}
+
+/** A wiki page as a visitor gets it. */
+export interface PublicWikiPage {
+  space: PublicSpace;
+  id: string;
+  space_id: string;
+  parent_id: string | null;
+  title: string;
+  icon: string;
+  kind: PageKind;
+  body: string;
+  author_name: string;
+  updated_at: number;
+  files: PublicFile[];
+  /** Empty for an HTML page. */
+  markdown_url: string;
+  /** Empty for a Markdown page. */
+  html_url: string;
+}
+
+export interface PublicReleaseProject {
+  id: string;
+  key: string;
+  name: string;
+  icon: string;
+}
+
+export interface PublicRelease {
+  id: string;
+  name: string;
+  release_date: string | null;
+  released_at: number | null;
+  notes: string;
+  markdown_url: string;
+}
+
+export interface PublicReleaseList {
+  project: PublicReleaseProject;
+  items: PublicRelease[];
+  total: number;
+}
+
+export interface PublicReleaseDetail extends PublicRelease {
+  project: PublicReleaseProject;
+}
+
 // Administration
 
 export interface AdminOverview {
@@ -3365,6 +3451,8 @@ export interface AgentSetup {
   fallback_model: string;
   fallback_effort: string;
   fallback_signed_out: boolean;
+  repair_model: string;
+  repair_effort: string;
   instructions: string;
   wakes: SetupWakes;
   works_for: "owner" | "managers" | "members";
@@ -3390,6 +3478,8 @@ export interface AgentSetupInput {
   fallback_model?: string;
   fallback_effort?: string;
   fallback_signed_out?: boolean;
+  repair_model?: string;
+  repair_effort?: string;
   instructions?: string;
   wakes?: SetupWakes;
   works_for?: "owner" | "managers" | "members";
@@ -3426,6 +3516,7 @@ export interface AgentJob {
   model?: string;
   effort?: string;
   fallback_reason?: "limit" | "signed_out" | "";
+  choice_reason?: "repair" | "repair_after_fail" | "";
   reason: string;
   state: AgentJobState;
   attempt: number;
@@ -3707,6 +3798,8 @@ export interface AgentProposal {
   fallback_model: string;
   fallback_effort: string;
   fallback_signed_out: boolean;
+  repair_model: string;
+  repair_effort: string;
   instructions: string;
   reason: string;
   state: "open" | "accepted" | "refused";
@@ -3724,6 +3817,8 @@ export interface AcceptProposalInput {
   fallback_model?: string;
   fallback_effort?: string;
   fallback_signed_out?: boolean;
+  repair_model?: string;
+  repair_effort?: string;
   works_for?: "owner" | "managers" | "members";
   at_once?: number;
   max_minutes?: number;
@@ -4154,4 +4249,359 @@ export interface AutomationTrial {
   issues: AutomationTrialIssue[];
   partly: boolean;
   note?: string;
+}
+
+// External imports (Jira)
+
+export type ImportSourceKind = "jira_cloud" | "jira_server";
+export type ImportMode = "dry_run" | "import";
+export type ImportState = "running" | "waiting" | "stopped" | "failed" | "done";
+export type JiraTypeLevel = "epic" | "standard" | "subtask";
+export type JiraStatusCategory = "backlog" | "todo" | "in_progress" | "done";
+export type JiraPriority = "none" | "low" | "medium" | "high" | "urgent";
+
+export interface ImportConnection {
+  id: string;
+  workspace_id: string;
+  kind: ImportSourceKind;
+  address: string;
+  account: string;
+  has_token: boolean;
+  token_expires_at: number | null;
+  created_by: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ImportConnectionInput {
+  kind: ImportSourceKind;
+  address: string;
+  account?: string;
+  token: string;
+}
+
+export interface ImportSourceProject {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  project_type_key: string;
+  archived: boolean;
+  key_valid: boolean;
+  key_issue: string;
+  suggested_key: string;
+}
+
+export interface ImportCount {
+  done: number;
+  total: number;
+}
+
+export interface ImportNote {
+  id: string;
+  import_id: string;
+  reason: string;
+  external_id: string;
+  detail: string;
+  data: unknown;
+  created_at: number;
+}
+
+export interface JiraPersonChoice {
+  user_id: string;
+  add_to_project: boolean;
+}
+
+export interface JiraMapping {
+  target_key: string;
+  types: Record<string, string>;
+  statuses: Record<string, string>;
+  priorities: Record<string, string>;
+  points_field: string;
+  start_date_field: string;
+  people: Record<string, JiraPersonChoice>;
+  credit_others: boolean;
+  include_history: boolean;
+}
+
+export interface JiraMappingInput {
+  target_key?: string;
+  types?: Record<string, string>;
+  statuses?: Record<string, string>;
+  priorities?: Record<string, string>;
+  points_field?: string;
+  start_date_field?: string;
+  people?: Record<string, JiraPersonChoice>;
+  credit_others?: boolean;
+  include_history?: boolean;
+  outside?: boolean;
+}
+
+export interface ImportCheckInput {
+  source_key: string;
+  target_key?: string;
+  mapping?: JiraMappingInput;
+  outside?: boolean;
+}
+
+export interface JiraStartInput extends JiraMappingInput {
+  project_id?: string;
+  outside?: boolean;
+}
+
+export interface JiraDryRunCounts {
+  issues: number;
+  restricted_issues: number;
+  too_large_issues: number;
+  comments: number;
+  internal_comments: number;
+  restricted_comments: number;
+  worklogs: number;
+  restricted_worklogs: number;
+  links: number;
+  cross_project_links: number;
+  epic_as_relates: number;
+  subtasks_promoted: number;
+  remote_links: number;
+  dropped_remote_links: number;
+  files: number;
+  restricted_files: number;
+  oversized_files: number;
+  file_bytes: number;
+  labels: number;
+  components: number;
+  versions: number;
+  sprints: number;
+  earlier_sprints: number;
+  demoted_sprints: number;
+  watchers: number;
+  votes: number;
+  custom_fields: number;
+  unsupported_fields: number;
+  field_overflows: number;
+  invalid_estimates: number;
+  start_after_due: number;
+  max_issue_number: number;
+}
+
+export interface JiraDryRunType {
+  id: string;
+  name: string;
+  kura_name: string;
+  subtask: boolean;
+  hierarchy_level: number;
+  level: JiraTypeLevel;
+  truncated?: boolean;
+}
+
+export interface JiraDryRunStatus {
+  id: string;
+  name: string;
+  kura_name: string;
+  jira_category: string;
+  category: JiraStatusCategory;
+  unknown_category?: boolean;
+  added?: boolean;
+  name_truncated?: boolean;
+}
+
+export interface JiraDryRunPriority {
+  id: string;
+  name: string;
+  priority: JiraPriority;
+  known: boolean;
+}
+
+export interface JiraPriorityMerge {
+  priority: JiraPriority;
+  names: string[];
+}
+
+export interface JiraFieldCandidate {
+  id: string;
+  name: string;
+  schema: string;
+}
+
+export interface JiraSpecialFields {
+  sprint_field_id?: string;
+  epic_link_field_id?: string;
+  rank_field_id?: string;
+  points_field_id?: string;
+  start_date_field_id?: string;
+  points_candidates?: JiraFieldCandidate[];
+  start_date_candidates?: JiraFieldCandidate[];
+}
+
+export interface JiraDryRunField {
+  id: string;
+  name: string;
+  kura_name: string;
+  schema_type: string;
+  schema_custom?: string;
+  kura_type?: string;
+  mode: "direct" | "as_text" | "unsupported";
+  issue_count: number;
+  overflow_count?: number;
+  option_count?: number;
+  too_many_options?: boolean;
+}
+
+export interface JiraDryRunLabel {
+  name: string;
+  reused: boolean;
+}
+
+export interface JiraDryRunRelease {
+  id: string;
+  name: string;
+  notes: string;
+  release_date: string | null;
+  state: "planned" | "released" | "archived";
+  truncated?: boolean;
+}
+
+export interface JiraDryRunSprint {
+  id: number;
+  name: string;
+  goal: string;
+  jira_state: string;
+  state: "planned" | "active" | "closed";
+  start_date: string | null;
+  end_date: string | null;
+  activated_date?: string;
+  complete_date?: string;
+  demoted?: boolean;
+  truncated?: boolean;
+}
+
+export interface JiraDryRunPerson {
+  jira_key: string;
+  display_name: string;
+  email: string;
+  email_state: "missing" | "masked" | "present";
+  proposed_user_id: string;
+  proposed_user_name: string;
+  match_reason: string;
+  user_id: string;
+  add_to_project: boolean;
+  issue_count: number;
+  comment_count: number;
+  worklog_count: number;
+}
+
+export interface JiraDryRunItem {
+  kind: string;
+  count: number;
+  detail: string;
+}
+
+export interface JiraDryRunRefusal {
+  code: string;
+  target: string;
+  detail: string;
+  size_bytes?: number;
+  limit_bytes?: number;
+  suggested_key?: string;
+}
+
+export interface JiraDryRun {
+  ready_to_start: boolean;
+  project: {
+    source_key: string;
+    name: string;
+    description: string;
+    visibility: string;
+    archived: boolean;
+    has_lead: boolean;
+    lead_name?: string;
+  };
+  key_valid: boolean;
+  key_issue: string;
+  suggested_key: string;
+  counts: JiraDryRunCounts;
+  types: JiraDryRunType[];
+  statuses: JiraDryRunStatus[];
+  added_statuses: string[];
+  priorities: JiraDryRunPriority[];
+  priority_merges: JiraPriorityMerge[];
+  special_fields: JiraSpecialFields;
+  custom_fields: JiraDryRunField[];
+  has_resolution: boolean;
+  has_components: boolean;
+  has_original_estimate: boolean;
+  has_rank: boolean;
+  labels: JiraDryRunLabel[];
+  releases: JiraDryRunRelease[];
+  sprints: JiraDryRunSprint[];
+  people: JiraDryRunPerson[];
+  relates_links: Record<string, number>;
+  max_upload_bytes: number;
+  disk_free_bytes: number | null;
+  left_out: JiraDryRunItem[];
+  warnings: JiraDryRunItem[];
+  refused: JiraDryRunRefusal[];
+}
+
+export interface ImportRun {
+  id: string;
+  workspace_id: string;
+  connection_id: string | null;
+  project_id: string | null;
+  source: string;
+  source_site: string;
+  source_key: string;
+  source_name: string;
+  target_key: string;
+  mode: ImportMode;
+  state: ImportState;
+  mapping: JiraMapping;
+  dry_run: JiraDryRun | null;
+  counts: Record<string, ImportCount>;
+  note_counts: Record<string, number>;
+  wait_until: number | null;
+  progress_at: number;
+  stop_reason: string;
+  outside: boolean;
+  started_by: string | null;
+  started_via: "web" | "api" | "mcp";
+  finished_at: number | null;
+  last_turn_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface JiraReportRow {
+  kind: string;
+  jira_count: number;
+  imported_count: number;
+  existing_count: number;
+  skipped_count: number;
+  difference: number;
+  detail: string;
+}
+
+export interface JiraReportDiff {
+  kind: string;
+  count: number;
+  detail: string;
+}
+
+export interface JiraImportReport {
+  import_id: string;
+  project_id: string;
+  source: string;
+  source_key: string;
+  target_key: string;
+  state: ImportState;
+  second_run: boolean;
+  rows: JiraReportRow[];
+  differences: JiraReportDiff[];
+  note_counts: Record<string, number>;
+  restricted_issue_keys: string[];
+  incomplete_count: number;
+  vouched: boolean;
+  withheld: boolean;
+  priority_merges: JiraPriorityMerge[];
+  relates_links: Record<string, number>;
 }

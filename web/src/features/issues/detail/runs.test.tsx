@@ -44,6 +44,7 @@ it("shows a runner job once and keeps connected program runs", () => {
       model: "Opus 4.6",
       effort: "",
       fallback_reason: "",
+      choice_reason: "",
       reason: "assigned",
       state: "done",
       attempt: 1,
@@ -140,4 +141,48 @@ it("shows a runner job once and keeps connected program runs", () => {
   );
   expect(screen.getAllByText(/Kura Agent/)).toHaveLength(1);
   expect(screen.getAllByText(/Codex/)).toHaveLength(1);
+});
+
+it("shows the model, effort, and reason for a job choice", () => {
+  setLocale("en");
+  const baseJob = mockJobs[0];
+  if (!baseJob) throw new Error("missing baseJob");
+  mockJobs = [
+    {
+      ...baseJob,
+      id: "j-cheap",
+      model: "gpt-5-mini",
+      effort: "low",
+      choice_reason: "repair",
+    },
+    {
+      ...baseJob,
+      id: "j-escalated",
+      model: "gpt-5",
+      effort: "xhigh",
+      choice_reason: "repair_after_fail",
+    },
+  ];
+  mockRuns = [];
+  const lookup = {
+    workspaceId: "ws",
+    user: () => ({
+      id: "runner-1",
+      kind: "agent" as const,
+      agent_type: "runner" as const,
+      name: "Kura Agent",
+      owner_name: "Nora",
+      avatar_file_id: null,
+      program: "claude code",
+    }),
+  };
+  renderWithClient(
+    <Runs
+      issue={{ id: "i1", agent_state: "none", open_question: null } as unknown as IssueDetail}
+      project={{ id: "p1", key: "KUR", access: "write" } as unknown as ProjectDetail}
+      lookup={lookup as unknown as Parameters<typeof Runs>[0]["lookup"]}
+    />,
+  );
+  expect(screen.getByText(/gpt-5-mini · Low · for conflict\/CI/)).toBeTruthy();
+  expect(screen.getByText(/gpt-5 · Extra high · after cheap try/)).toBeTruthy();
 });

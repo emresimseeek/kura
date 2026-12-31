@@ -1232,6 +1232,13 @@ export function TransferSkeleton() {
         </Section>
       )}
       {canWrite && (
+        <Section title={t("imports.jira.section")} description={t("imports.jira.sectionHint")}>
+          <Button variant="outline" inert>
+            {t("imports.jira.open")}
+          </Button>
+        </Section>
+      )}
+      {canWrite && (
         <Section title={t("imports.section")} description={t("imports.hint")}>
           <Button variant="outline" inert>
             <Upload aria-hidden="true" />

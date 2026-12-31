@@ -2486,6 +2486,8 @@ type AgentProposal struct {
 	FallbackModel     string  `db:"fallback_model" json:"fallback_model"`
 	FallbackEffort    string  `db:"fallback_effort" json:"fallback_effort"`
 	FallbackSignedOut bool    `db:"fallback_signed_out" json:"fallback_signed_out"`
+	RepairModel       string  `db:"repair_model" json:"repair_model"`
+	RepairEffort      string  `db:"repair_effort" json:"repair_effort"`
 	Instructions      string  `db:"instructions" json:"instructions"`
 	Reason            string  `db:"reason" json:"reason"`
 	State             string  `db:"state" json:"state" enum:"open,accepted,refused"`
@@ -2508,6 +2510,8 @@ type AgentProposalInput struct {
 	FallbackModel     string `json:"fallback_model,omitempty"`
 	FallbackEffort    string `json:"fallback_effort,omitempty"`
 	FallbackSignedOut bool   `json:"fallback_signed_out,omitempty"`
+	RepairModel       string `json:"repair_model,omitempty"`
+	RepairEffort      string `json:"repair_effort,omitempty"`
 	Instructions      string `json:"instructions,omitempty"`
 	Reason            string `json:"reason,omitempty"`
 }
@@ -2519,6 +2523,8 @@ type AcceptProposalInput struct {
 	FallbackModel     *string `json:"fallback_model,omitempty"`
 	FallbackEffort    *string `json:"fallback_effort,omitempty"`
 	FallbackSignedOut *bool   `json:"fallback_signed_out,omitempty"`
+	RepairModel       *string `json:"repair_model,omitempty"`
+	RepairEffort      *string `json:"repair_effort,omitempty"`
 	WorksFor          string  `json:"works_for,omitempty" enum:"owner,managers,members"`
 	AtOnce            int64   `json:"at_once,omitempty"`
 	MaxMinutes        int64   `json:"max_minutes,omitempty"`
@@ -2565,6 +2571,8 @@ type runnerTeamAgentSpec struct {
 	FallbackModel   string
 	FallbackEffort  string
 	FallbackSignOut bool
+	RepairModel     string
+	RepairEffort    string
 	Instructions    string
 	WorksFor        string
 	AtOnce          int64
@@ -2630,8 +2638,8 @@ func (s *Service) createRunnerTeamAgent(ctx context.Context, q *store.Q, a Actor
 	}
 	wakes := defaultWakes()
 	if err := q.Insert(ctx, "agent_setups",
-		"agent_id, runner_id, program, model, effort, fallback_program, fallback_model, fallback_effort, fallback_signed_out, instructions, wakes, works_for, own_programs, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, enabled",
-		agentID, spec.RunnerID, spec.Program, spec.Model, spec.Effort, spec.FallbackProgram, spec.FallbackModel, spec.FallbackEffort, spec.FallbackSignOut, spec.Instructions, toJSON(wakes), spec.WorksFor, true, spec.AtOnce, spec.MaxMinutes, spec.MaxJobTokens, spec.MaxDayTokens, "", "", spec.Enabled); err != nil {
+		"agent_id, runner_id, program, model, effort, fallback_program, fallback_model, fallback_effort, fallback_signed_out, repair_model, repair_effort, instructions, wakes, works_for, own_programs, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, enabled",
+		agentID, spec.RunnerID, spec.Program, spec.Model, spec.Effort, spec.FallbackProgram, spec.FallbackModel, spec.FallbackEffort, spec.FallbackSignOut, spec.RepairModel, spec.RepairEffort, spec.Instructions, toJSON(wakes), spec.WorksFor, true, spec.AtOnce, spec.MaxMinutes, spec.MaxJobTokens, spec.MaxDayTokens, "", "", spec.Enabled); err != nil {
 		return Member{}, AgentSetup{}, TeamNode{}, err
 	}
 	var parentID *string
@@ -2672,6 +2680,7 @@ func (s *Service) createRunnerTeamAgent(ctx context.Context, q *store.Q, a Actor
 	setup := AgentSetup{
 		AgentID: agentID, RunnerID: &spec.RunnerID, Program: spec.Program, Model: spec.Model, Effort: spec.Effort,
 		FallbackProgram: spec.FallbackProgram, FallbackModel: spec.FallbackModel, FallbackEffort: spec.FallbackEffort, FallbackSignedOut: spec.FallbackSignOut,
+		RepairModel: spec.RepairModel, RepairEffort: spec.RepairEffort,
 		Instructions: spec.Instructions, Wakes: wakes, WorksFor: spec.WorksFor, WorksForAgents: []string{}, OwnPrograms: true, AtOnce: spec.AtOnce, MaxMinutes: spec.MaxMinutes,
 		MaxJobTokens: spec.MaxJobTokens, MaxDayTokens: spec.MaxDayTokens, Enabled: spec.Enabled,
 	}
@@ -3037,7 +3046,7 @@ func (s *Service) CreateQuickTeamAgent(ctx context.Context, a Actor, projectID s
 	return out, err
 }
 
-const proposalSelect = `SELECT pr.id, pr.project_id, pr.proposed_by, pr.role, pr.program, pr.model, pr.effort, pr.fallback_program, pr.fallback_model, pr.fallback_effort, pr.fallback_signed_out, pr.instructions, pr.reason,
+const proposalSelect = `SELECT pr.id, pr.project_id, pr.proposed_by, pr.role, pr.program, pr.model, pr.effort, pr.fallback_program, pr.fallback_model, pr.fallback_effort, pr.fallback_signed_out, pr.repair_model, pr.repair_effort, pr.instructions, pr.reason,
 	pr.state, pr.decided_by, pr.decided_at, pr.node_id, pr.agent_id, pr.created_at,
 	COALESCE(up.owner_id, '') AS proposed_owner_id, COALESCE(ua.owner_id, '') AS agent_owner_id
 	FROM agent_proposals pr
@@ -3080,6 +3089,10 @@ func (s *Service) ProposeAgent(ctx context.Context, a Actor, projectID string, i
 		return out, err
 	}
 	fallbackProgram, fallbackModel, fallbackEffort, fallbackSignedOut, err := cleanFallbackFields(program, model, in.FallbackProgram, in.FallbackModel, in.FallbackEffort, in.FallbackSignedOut)
+	if err != nil {
+		return out, err
+	}
+	repairModel, repairEffort, err := cleanRepairFields(in.RepairModel, in.RepairEffort)
 	if err != nil {
 		return out, err
 	}
@@ -3128,8 +3141,8 @@ func (s *Service) ProposeAgent(ctx context.Context, a Actor, projectID string, i
 			return fail(http.StatusConflict, "wrong_state", "Your team already has 5 open agent proposals in this project")
 		}
 		id, now := store.NewID(), s.clock().UnixMilli()
-		if err := q.Insert(ctx, "agent_proposals", "id, project_id, proposed_by, role, program, model, effort, fallback_program, fallback_model, fallback_effort, fallback_signed_out, instructions, reason, state, created_at",
-			id, projectID, callerMain, role, program, model, effort, fallbackProgram, fallbackModel, fallbackEffort, fallbackSignedOut, instructions, reason, "open", now); err != nil {
+		if err := q.Insert(ctx, "agent_proposals", "id, project_id, proposed_by, role, program, model, effort, fallback_program, fallback_model, fallback_effort, fallback_signed_out, repair_model, repair_effort, instructions, reason, state, created_at",
+			id, projectID, callerMain, role, program, model, effort, fallbackProgram, fallbackModel, fallbackEffort, fallbackSignedOut, repairModel, repairEffort, instructions, reason, "open", now); err != nil {
 			return err
 		}
 		out, err = loadProposal(ctx, q, id)
@@ -3284,6 +3297,17 @@ func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, p
 		if err != nil {
 			return err
 		}
+		rawRepairModel, rawRepairEffort := prop.RepairModel, prop.RepairEffort
+		if in.RepairModel != nil {
+			rawRepairModel = *in.RepairModel
+		}
+		if in.RepairEffort != nil {
+			rawRepairEffort = *in.RepairEffort
+		}
+		repairModel, repairEffort, err := cleanRepairFields(rawRepairModel, rawRepairEffort)
+		if err != nil {
+			return err
+		}
 		now := s.clock().UnixMilli()
 		member, setup, node, err := s.createRunnerTeamAgent(ctx, q, a, runnerTeamAgentSpec{
 			Project:         acc.Project,
@@ -3297,6 +3321,8 @@ func (s *Service) AcceptAgentProposal(ctx context.Context, a Actor, projectID, p
 			FallbackModel:   fbModel,
 			FallbackEffort:  fbEffort,
 			FallbackSignOut: fbSignedOut,
+			RepairModel:     repairModel,
+			RepairEffort:    repairEffort,
 			Instructions:    prop.Instructions,
 			WorksFor:        worksFor,
 			AtOnce:          atOnce,
