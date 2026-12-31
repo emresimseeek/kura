@@ -202,6 +202,35 @@ func TestJiraConnectAndListProjects(t *testing.T) {
 	})
 }
 
+// Each try is a request to an address that the caller names, so there is a limit
+// for a person, which their agents share.
+func TestImportTriesAreLimitedPerPerson(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+		defer e.SetClock(func() time.Time { return now })()
+		fake := newCloudFake()
+		e.jiraHTTP = fake.Client()
+		other := e.join("Mia", "member")
+		bot := e.agent(e.owner, "Bot")
+		in := ImportConnectionInput{Kind: ImportSourceJiraCloud, Address: fake.BaseURL(), Account: fake.Email(), Token: "wrong"}
+
+		conn := must(e.ConnectImport(ctx, e.owner, e.ws.ID, ImportConnectionInput{
+			Kind: ImportSourceJiraCloud, Address: fake.BaseURL(), Account: fake.Email(), Token: fake.Token(),
+		}))(t)
+		for range maxImportTries - 1 {
+			e.refused(skip(e.ConnectImport(ctx, e.owner, e.ws.ID, in)), "invalid")
+		}
+		e.refused(skip(e.ConnectImport(ctx, e.owner, e.ws.ID, in)), "rate_limited")
+		e.refused(skip(e.UpdateImportConnectionToken(ctx, e.owner, conn.ID, fake.Token())), "rate_limited")
+		e.refused(skip(e.ConnectImport(ctx, bot, e.ws.ID, in)), "rate_limited")
+		e.refused(skip(e.ConnectImport(ctx, other, e.ws.ID, in)), "invalid")
+
+		now = now.Add(15 * time.Minute)
+		must(e.UpdateImportConnectionToken(ctx, e.owner, conn.ID, fake.Token()))(t)
+	})
+}
+
 func TestJiraDryRunCloudMappingRestrictedAndZeroSideEffects(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

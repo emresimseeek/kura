@@ -304,7 +304,7 @@ func (m *buildManager) startAppForJob(reg *buildJobReg, command string, port, ti
 	}
 	reg.mu.Unlock()
 
-	projectID := reg.job.Project.ID
+	projectID := buildHomeID(reg.job)
 	if err := buildproto.ValidateProjectID(projectID); err != nil {
 		return buildproto.JobRPCResponse{OK: false, Error: err.Error()}
 	}
@@ -728,7 +728,7 @@ func (m *buildManager) browserOpenForJob(reg *buildJobReg, rawURL string, width,
 	}
 	conn, resp, err := m.client.OpenBrowser(openCtx, workerBrowserOpenParams{
 		ID:        sessID,
-		ProjectID: reg.job.Project.ID,
+		ProjectID: buildHomeID(reg.job),
 		WorkKey:   reg.workKey,
 		Port:      app.port,
 		URL:       safeURL,

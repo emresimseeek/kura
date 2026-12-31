@@ -119,6 +119,7 @@ func (e *env) fill() {
 		{"git_accounts", "id, workspace_id, kind, external_id, name, secret, state_at, created_at", []any{account, e.ws.ID, "token", 1, "nova-works", "sealed", now, now}},
 		{"git_repos", "id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at", []any{repo, e.ws.ID, account, 2, "nova-works/rocket", "main", now, now}},
 		{"git_repo_names", "workspace_id, name, repo_id", []any{e.ws.ID, "nova-works/old", repo}},
+		{"agent_outside_branches", "repo_id, branch, created_at", []any{repo, "kura/nova-1", now}},
 		{"project_repos", "id, project_id, repo_id, enabled_at, merged_status_id, created_at", []any{link, e.p.ID, repo, now, "deleted", now}},
 		{"project_repo_addresses", "id, project_id, address, created_by, created_at", []any{store.NewID(), e.p.ID, "gitlab.example.com/nova-works/rocket", e.owner.UserID, now}},
 		{"git_people", "repo_id, external_id, login, writes, checked_at", []any{repo, 5, "ada", true, now}},

@@ -169,7 +169,7 @@ func TestLookalikeAddress(t *testing.T) {
 			}
 
 			// A changed address and the people of an import.
-			acc, err := e.UpdateMe(ctx, e.owner, ProfileInput{Email: ptr("new" + lookalike)})
+			acc, err := e.UpdateMe(ctx, addTestSession(e, e.owner), ProfileInput{Email: ptr("new" + lookalike)})
 			if err == nil && deref(acc.Email) == "new"+real {
 				t.Errorf("%+q was taken for %s", "new"+lookalike, "new"+real)
 			}

@@ -228,9 +228,9 @@ export const wiki: Translation<typeof english> = {
   "public.page.switch": "Bu sayfa",
   "public.page.children": "Alt sayfalar da",
   "public.page.childrenHint":
-    "Toplam {count} sayfa. Sonradan altına eklenen ya da taşınan sayfalar da açık olur; bunu bir agent yapsa da.",
+    "Toplam {count} sayfa. Sonradan altına eklenen ya da taşınan sayfalar da açık olur. Agent'lar oraya yeni sayfa ekleyebilir, var olan sayfayı taşıyamaz.",
   "public.page.childrenLater":
-    "Sonradan altına eklenen ya da taşınan sayfalar da açık olur; bunu bir agent yapsa da.",
+    "Sonradan altına eklenen ya da taşınan sayfalar da açık olur. Agent'lar oraya yeni sayfa ekleyebilir, var olan sayfayı taşıyamaz.",
   "public.page.draft": "Bu sayfa taslak. Yayımlanınca okunabilir olur.",
   "public.page.archived": "Bu sayfa arşivde. Arşivden çıkana kadar hesapsız okunamaz.",
   "public.page.hidden":

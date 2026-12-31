@@ -60,6 +60,8 @@ type jobState struct {
 type transcriptRef struct {
 	Program   string `json:"program"`
 	SessionID string `json:"session_id"`
+	// Home names the folder under state/sessions, which may differ between the jobs of an issue.
+	Home string `json:"home,omitempty"`
 }
 
 // worktreeRecord tracks a working copy across jobs for merge conflict state and cleanup.
