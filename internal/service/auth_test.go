@@ -236,6 +236,17 @@ func TestEmailVerification(t *testing.T) {
 		if acc = must(e.Me(ctx, me))(t); *acc.Email != "other@example.com" || !acc.EmailVerified || acc.PendingEmail != nil {
 			t.Errorf("after the link: %+v", acc)
 		}
+
+		// A new password ends a change of address that is still open.
+		must(e.UpdateMe(ctx, me, ProfileInput{Email: ptr("third@example.com"), Password: ptr(password)}))(t)
+		change := e.token(e.mails()[0].Text)
+		e.ok(e.RequestPasswordReset(ctx, "other@example.com", ""))
+		e.ok(e.ResetPassword(ctx, e.token(e.mails()[0].Text), "a new password", ""))
+		e.refused(e.VerifyEmail(ctx, change, ""), "expired")
+		me = must(e.login("other@example.com", "a new password", ""))(t)
+		if acc = must(e.Me(ctx, me))(t); *acc.Email != "other@example.com" || acc.PendingEmail != nil {
+			t.Errorf("after a new password: %+v", acc)
+		}
 	})
 }
 

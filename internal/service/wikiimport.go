@@ -39,6 +39,9 @@ const (
 	// maxZipText holds for the texts of all pages together, which are in memory at once. With
 	// SQLite nobody else can save while they are written.
 	maxZipText = 16 << 20
+	// maxZipRounds is how often the tree is made anew because something had to be left out. Files
+	// whose names differ only in case can take one round each.
+	maxZipRounds = 10
 	// maxZipMentions is how many different issues and pages of the wiki the texts can mention.
 	maxZipMentions = 20_000
 	// A path has room for as many of the longest names of an export as there are levels. An
@@ -264,7 +267,10 @@ func (r *wikiReader) read(ctx context.Context) error {
 		return err
 	}
 	// What turns out not to fit is left out, which changes the tree and the links.
-	for {
+	for round := 1; ; round++ {
+		if round > maxZipRounds {
+			return invalid("Too much of the ZIP cannot be imported. Leave out files that are too large, damaged or have no valid name, and try again")
+		}
 		r.plant()
 		again, err := r.resolve(ctx)
 		if err != nil {

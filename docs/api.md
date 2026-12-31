@@ -1215,7 +1215,7 @@ AutomationTrial = {days: int, matched: int, runs: int, issues: {issue_id: id, ke
   When they lose access, their account is disabled or the API key of the change is
   revoked, the rule is switched off. The key of a runner job ends with the job, so there
   only the agent has to stay. A program that signs in again on the same computer keeps its rules.
-  A new password ends the programs that were connected in the browser, and with them their rules.
+  A new password ends the programs that were connected in the browser, and with them their rules. It also ends a change of the address that was not confirmed yet.
 - **Text from outside.** On an issue from GitHub, from an error report, or made by a job on
   one, a rule reaches as far as a job there would: the issue, those above and below it and what
   a person related to it. What it creates is marked in the same way. A run that is refused for this is `skipped`.

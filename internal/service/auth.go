@@ -860,7 +860,7 @@ func dropOtherAccess(ctx context.Context, q *store.Q, userID string) error {
 		AND user_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`, store.Now(), userID, userID)
 }
 
-// replacePassword also ends open links, the programs connected by a sign-in in the browser
+// replacePassword also ends open links, a change of address that nobody confirmed yet, the programs connected by a sign-in in the browser
 // and all sessions but the one to keep. API keys stay.
 func (s *Service) replacePassword(ctx context.Context, q *store.Q, userID, hash, keepSession string) error {
 	// Waits for a sign-in with the old password, whose session must end too.
@@ -871,6 +871,10 @@ func (s *Service) replacePassword(ctx context.Context, q *store.Q, userID, hash,
 		return err
 	}
 	if err := q.Exec(ctx, `DELETE FROM password_resets WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	// Its link needs no sign-in, so it must not outlive the password that asked for it.
+	if err := q.Exec(ctx, `DELETE FROM email_verifications WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
 	wakeIDs := s.wakeEndedIDs(ctx, q, userID, true)

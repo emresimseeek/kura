@@ -214,6 +214,27 @@ func TestImportHostileZip(t *testing.T) {
 	refused(zipOf(t, "", mentions(maxZipMentions)...), nil)
 	refused(zipOf(t, "", append(mentions(maxZipMentions), zipEntry{"one more.md", "[p](http://kura.test/p/x)"})...), errTooManyRefs)
 
+	// Pictures that are too large, each found under the name of the one before.
+	alike := func(n int) []zipEntry {
+		out := []zipEntry{{"a.md", "![a](abcdefgh.png)"}}
+		for i := range n {
+			name := []byte("abcdefgh")
+			for bit := range name {
+				if i>>bit&1 == 1 {
+					name[bit] -= 'a' - 'A'
+				}
+			}
+			out = append(out, zipEntry{string(name) + ".png", strings.Repeat("a", 1001)})
+		}
+		return out
+	}
+	if r, err := previewed(t, zipOf(t, "", alike(3)...), ""); err != nil || len(r.res.LeftOut) != 3 {
+		t.Errorf("three pictures that are too large: %v, %q", err, r.res.LeftOut)
+	}
+	if _, err := previewed(t, zipOf(t, "", alike(maxZipRounds+1)...), ""); codeOf(err) != "invalid" {
+		t.Errorf("many pictures that are too large: %v", err)
+	}
+
 	if _, err := previewed(t, zipOf(t, "", zipEntry{"a.png", ""}), ""); codeOf(err) != "invalid" {
 		t.Errorf("a ZIP without pages: %v", err)
 	}
