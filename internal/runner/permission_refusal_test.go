@@ -63,7 +63,7 @@ func TestJobReportsPermissionRefusalOnCleanEmptyEnd(t *testing.T) {
 						Reason:  reason,
 						Key:     "kura_key_perm",
 						MCPURL:  fs.srv.URL + "/mcp",
-						Issue:   JobIssue{ID: "i1", Key: "KUR-527", Title: "Permission stop"},
+						Issue:   JobIssue{ID: "i1", Key: "NOVA-27", Title: "Permission stop"},
 						Project: JobProject{ID: "p1", Key: "KUR", Rights: "pull_request", Internet: InternetOff},
 						Agent:   JobAgent{ID: "a1", Name: "Bot"},
 						Program: program.Antigravity,
