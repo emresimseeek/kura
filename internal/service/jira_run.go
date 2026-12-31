@@ -1067,6 +1067,11 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 		}
 	}
 
+	// Jira was asked again, and can answer something else than for the check.
+	if stop := jiraPlanTooLarge(len(allStatuses), len(allTypes), len(versions)); stop != nil {
+		return *stop
+	}
+
 	for _, p := range priorities {
 		pri, _ := jira.MapPriority(p.Name)
 		if override, ok := stored.Mapping.Priorities[p.Name]; ok && jira.ValidPriority(override) {

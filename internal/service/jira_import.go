@@ -1762,6 +1762,23 @@ func jiraTurnError(err error) ImportTurnResult {
 	}
 }
 
+// What a project of Jira can bring at most. All of it is made in one transaction, which
+// on SQLite lets nobody else save, so a longer list is refused before that.
+const (
+	maxJiraStatuses = 500
+	maxJiraTypes    = 200
+	maxJiraVersions = 5_000
+)
+
+// jiraPlanTooLarge ends a run of a project that has more than that. It is nil otherwise.
+func jiraPlanTooLarge(statuses, types, versions int) *ImportTurnResult {
+	if statuses <= maxJiraStatuses && types <= maxJiraTypes && versions <= maxJiraVersions {
+		return nil
+	}
+	return &ImportTurnResult{Outcome: ImportOutcomeFail, StopReason: "too_large",
+		Err: fmt.Errorf("the project has %d statuses, %d issue types and %d versions", statuses, types, versions)}
+}
+
 func (j *jiraImportSource) runMetadataPhase(ctx context.Context, client *jira.Client, turn *ImportTurn, st *jiraScanState) ImportTurnResult {
 	key := turn.Import.SourceKey
 	proj, err := client.Project(ctx, key)
@@ -1799,6 +1816,15 @@ func (j *jiraImportSource) runMetadataPhase(ctx context.Context, client *jira.Cl
 	versions, err := client.Versions(ctx, key)
 	if err != nil {
 		return jiraTurnError(err)
+	}
+	statusIDs := map[string]bool{}
+	for _, group := range statusesByType {
+		for _, status := range group.Statuses {
+			statusIDs[status.ID] = true
+		}
+	}
+	if stop := jiraPlanTooLarge(len(statusIDs), len(proj.IssueTypes)+len(issueTypes), len(versions)); stop != nil {
+		return *stop
 	}
 	approx, err := client.ApproximateCount(ctx, key)
 	if err != nil {

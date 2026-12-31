@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/jira"
 	"github.com/emresimseeek/kura/internal/jira/jiratest"
@@ -1720,4 +1722,55 @@ func mustJSONRaw(v any) json.RawMessage {
 		panic(err)
 	}
 	return raw
+}
+
+// Everything that a project brings is made in one transaction. A list that no project has is
+// refused, by the check and by an import that Jira answers differently than the check.
+func TestJiraImportRefusesAnImplausibleProject(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		clock, _ := newImportClock(time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
+		e.clock = clock
+		fake := newCloudFake()
+		e.jiraHTTP = fake.Client()
+		fake.AddProject(jira.Project{ID: "900", Key: "BIG", Name: "Big"})
+		task := jira.IssueType{ID: "2", Name: "Task"}
+		fake.SetIssueTypes("BIG", []jira.IssueType{task})
+		statuses := func(n int) {
+			list := make([]jira.Status, n)
+			for i := range list {
+				list[i] = jira.Status{ID: fmt.Sprintf("s%d", i), Name: fmt.Sprintf("Status %d", i), StatusCategory: jira.StatusCategory{Key: []string{"new", "done"}[i%2]}}
+			}
+			fake.SetStatuses("BIG", []jira.IssueTypeWithStatuses{{ID: "2", Name: "Task", Statuses: list}})
+		}
+		conn := must(e.ConnectImport(ctx, e.owner, e.ws.ID, ImportConnectionInput{
+			Kind: ImportSourceJiraCloud, Address: fake.BaseURL(), Account: fake.Email(), Token: fake.Token(),
+		}))(t)
+		check := func() string {
+			dry := must(e.StartImportCheck(ctx, e.owner, conn.ID, ImportCheckInput{SourceKey: "BIG"}))(t)
+			runImportToEnd(t, e)
+			return dry.ID
+		}
+		reason := func(id string) (out string) {
+			e.ok(e.DB.Q().Get(ctx, &out, `SELECT COALESCE(stop_reason, '') FROM imports WHERE id = ?`, id))
+			return out
+		}
+
+		statuses(maxJiraStatuses + 1)
+		if got := reason(check()); got != "too_large" {
+			t.Errorf("the check ended with %q", got)
+		}
+		statuses(maxJiraStatuses)
+		dry := check()
+		if got := reason(dry); got != "" {
+			t.Fatalf("the check of the longest list ended with %q", got)
+		}
+		must(e.UpdateImportMapping(ctx, e.owner, dry, JiraMappingInput{TargetKey: ptr("NEWBIG")}))(t)
+		statuses(maxJiraStatuses + 1)
+		imp := must(e.StartImport(ctx, e.owner, dry, JiraStartInput{}))(t)
+		runImportToEnd(t, e)
+		if got := reason(imp.ID); got != "too_large" {
+			t.Errorf("the import ended with %q", got)
+		}
+	})
 }
