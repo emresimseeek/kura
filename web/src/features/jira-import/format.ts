@@ -287,6 +287,14 @@ const reportDiffKinds = new Set([
   "no_rank_field",
   "files_pending",
   "restricted_files",
+  "unmatched_restricted_files",
+  "file_too_large",
+  "file_missing",
+  "file_refused",
+  "file_failed",
+  "history_line_too_large",
+  "history_items_left_out",
+  "history_missing",
 ]);
 
 const priorityMergedPattern = /^Priorities merged into (none|low|medium|high|urgent): (.+)$/;
@@ -338,6 +346,10 @@ export function reportRowLabel(kind: string): string {
       return t("imports.jira.report.row.releases");
     case "sprints":
       return t("imports.jira.report.row.sprints");
+    case "files":
+      return t("imports.jira.report.row.files");
+    case "history":
+      return t("imports.jira.report.row.history");
     default:
       return kind;
   }
