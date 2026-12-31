@@ -1055,6 +1055,14 @@ export function WorkspaceTransferScreenSkeleton() {
   );
 }
 
+export function WorkspaceTransferJiraScreenSkeleton() {
+  return (
+    <SettingsPage back title={t("imports.jira.title")}>
+      <RowsSkeleton two rows={4} icons={0} />
+    </SettingsPage>
+  );
+}
+
 // Project
 
 export function ProjectGeneralScreenSkeleton() {

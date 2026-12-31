@@ -515,6 +515,82 @@ func (s *Service) ConnectImport(ctx context.Context, a Actor, workspaceID string
 	return s.CreateImportConnection(ctx, a, workspaceID, in)
 }
 
+// ImportConnectionViews lists import connections in a workspace visible to the caller.
+// Sealed tokens are never returned.
+func (s *Service) ImportConnectionViews(ctx context.Context, a Actor, workspaceID string) ([]ImportConnection, error) {
+	if a.outsideConfined() {
+		return nil, errOutsideScope
+	}
+	q := s.DB.Q()
+	role, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite)
+	if err != nil {
+		return nil, err
+	}
+	var rows []importConnectionRow
+	if workspaceLevel(role) == canManage && a.Person() == nil {
+		err = q.Select(ctx, &rows, `SELECT `+importConnectionColumns+` FROM import_connections WHERE workspace_id = ? ORDER BY id DESC`, workspaceID)
+	} else {
+		err = q.Select(ctx, &rows, `SELECT `+importConnectionColumns+` FROM import_connections WHERE workspace_id = ? AND created_by = ? ORDER BY id DESC`, workspaceID, a.UserID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ImportConnection, len(rows))
+	for i, r := range rows {
+		out[i] = r.view()
+	}
+	return out, nil
+}
+
+// UpdateImportConnectionToken verifies a new token against the connection's Jira
+// server using the same address policy as ConnectImport, then seals and saves it.
+func (s *Service) UpdateImportConnectionToken(ctx context.Context, a Actor, id, rawToken string) (ImportConnection, error) {
+	if a.outsideConfined() {
+		return ImportConnection{}, errOutsideScope
+	}
+	conn, _, err := s.checkImportConnectionAccess(ctx, s.DB.Q(), a, id)
+	if err != nil {
+		return ImportConnection{}, err
+	}
+	jiraKind, ok := jiraKindOfSource(conn.Kind)
+	if !ok {
+		return ImportConnection{}, invalid("Unknown import source")
+	}
+	token, err := validateImportToken(rawToken)
+	if err != nil {
+		return ImportConnection{}, err
+	}
+	client, err := s.newJiraClient(jiraKind, conn.Address, conn.Account, token)
+	if err != nil {
+		return ImportConnection{}, jiraServiceError(err, token)
+	}
+	if _, err := client.Myself(ctx); err != nil {
+		return ImportConnection{}, jiraServiceError(err, token)
+	}
+	return s.SetImportConnectionToken(ctx, a, id, token)
+}
+
+// ImportRunViews lists Jira import runs and dry runs in a workspace visible to the caller.
+// Large dry-run payloads are omitted from the list; fetch GET /imports/{id} for the full view.
+func (s *Service) ImportRunViews(ctx context.Context, a Actor, workspaceID string) ([]ImportRun, error) {
+	runs, err := s.ImportRuns(ctx, a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	m, err := s.membership(ctx, s.DB.Q(), a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	seesEmails := m.seesEmails()
+	out := make([]ImportRun, len(runs))
+	for i, imp := range runs {
+		v := importRunView(imp, seesEmails)
+		v.DryRun = nil
+		out[i] = v
+	}
+	return out, nil
+}
+
 // ImportSourceProjects lists Jira projects accessible on the connection and reports
 // whether each key is available in the connection's workspace.
 func (s *Service) ImportSourceProjects(ctx context.Context, a Actor, connectionID string) ([]ImportSourceProject, error) {

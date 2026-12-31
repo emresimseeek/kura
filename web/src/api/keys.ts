@@ -71,6 +71,15 @@ export const keys = {
   jobSummary: (jobId: string) => ["job", jobId, "summary"],
   jobBrainChanges: (jobId: string) => ["job", jobId, "brain-changes"],
 
+  /** Isolated roots so import data and dry-run emails stay out of browser persistence. */
+  importConnections: (workspaceId: string) => ["import-connections", workspaceId],
+  importConnection: (id: string) => ["import-connections", "item", id],
+  importSourceProjects: (connectionId: string) => ["import-connections", "projects", connectionId],
+  imports: (workspaceId: string) => ["imports", workspaceId],
+  importRun: (id: string) => ["imports", "item", id],
+  importReport: (id: string) => ["imports", "item", id, "report"],
+  importNotes: (id: string, reason = "") => ["imports", "item", id, "notes", reason],
+
   notifications: ["notifications"],
   notificationList: (query: NotificationQuery = {}) => ["notifications", "list", query],
   unreadCount: ["notifications", "unread-count"],

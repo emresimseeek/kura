@@ -1866,9 +1866,14 @@ the client tries again after its longest delay.
 | GET `/projects/{id}/export?format=csv\|json\|markdown` | file; `markdown` is a ZIP of the wiki |
 | POST `/workspaces/{id}/import` | multipart `file` (Kura JSON, or CSV with `project_id`); `{project_id, created: number, incomplete: number, failed: [{row?, id?, detail}]}` |
 | POST `/spaces/{id}/import` | multipart `file` (a Markdown file or a ZIP of them), `parent_id`, `new_page`, `dry_run`; WikiImport |
+| GET `/workspaces/{id}/import-connections` | ImportConnection[] |
 | POST `/workspaces/{id}/import-connections` | `{kind: "jira_cloud"\|"jira_server", address: string, account?: string, token: string}`; ImportConnection |
+| GET `/import-connections/{id}` | ImportConnection |
+| PUT `/import-connections/{id}/token` | `{token: string}`; ImportConnection |
+| DELETE `/import-connections/{id}` | 204 |
 | GET `/import-connections/{id}/projects` | ImportSourceProject[] |
 | POST `/import-connections/{id}/check` | `{source_key: string, target_key?: string, mapping?: JiraMappingInput, outside?: boolean}`; ImportRun |
+| GET `/workspaces/{id}/imports` | ImportRun[] (`dry_run` is `null` in list entries; read `GET /imports/{id}` for the full result) |
 | GET `/imports/{id}` | ImportRun |
 | PATCH `/imports/{id}/mapping` | `{target_key?, types?, statuses?, priorities?, points_field?, start_date_field?, people?, include_history?}`; ImportRun |
 | GET `/imports/{id}/notes?reason=&limit=&before=` | ImportNote[] |

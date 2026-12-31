@@ -20,14 +20,20 @@ func TestJiraImportContract(t *testing.T) {
 	o, mem, vw, nobody := w.callers[owner], w.callers[member], w.callers[viewer], w.callers[signedOut]
 	keyRead, keyWrite := w.callers[readKey], w.callers[noDeleteKey]
 	wsConn := "/workspaces/" + w.ws + "/import-connections"
+	wsImports := "/workspaces/" + w.ws + "/imports"
 
 	for _, r := range []struct {
 		method, path string
 		body         any
 	}{
+		{"GET", wsConn, nil},
 		{"POST", wsConn, obj{"kind": "jira_cloud", "address": "https://example.invalid", "account": "a@example.com", "token": "tok"}},
+		{"GET", "/import-connections/" + unknownID, nil},
+		{"PUT", "/import-connections/" + unknownID + "/token", obj{"token": "tok"}},
+		{"DELETE", "/import-connections/" + unknownID, nil},
 		{"GET", "/import-connections/" + unknownID + "/projects", nil},
 		{"POST", "/import-connections/" + unknownID + "/check", obj{"source_key": "OPS"}},
+		{"GET", wsImports, nil},
 		{"GET", "/imports/" + unknownID, nil},
 		{"PATCH", "/imports/" + unknownID + "/mapping", obj{"target_key": "OPS"}},
 		{"GET", "/imports/" + unknownID + "/notes", nil},
@@ -38,15 +44,24 @@ func TestJiraImportContract(t *testing.T) {
 		{"GET", "/imports/" + unknownID + "/report", nil},
 	} {
 		nobody.send(t, r.method, r.path, r.body).refused(t, 401, "unauthenticated")
-		if r.path != wsConn {
+		if r.path != wsConn && r.path != wsImports {
 			o.send(t, r.method, r.path, r.body).refused(t, 404, "not_found")
 		}
 	}
 
 	// Rights mirror JSON import: viewer and read-only key refused; outsider gets 404.
-	vw.send(t, "POST", wsConn, obj{"kind": "jira_cloud", "address": "http://127.0.0.1:8080", "account": "a@example.com", "token": "tok"}).refused(t, 403, "forbidden")
-	keyRead.send(t, "POST", wsConn, obj{"kind": "jira_cloud", "address": "http://127.0.0.1:8080", "account": "a@example.com", "token": "tok"}).refused(t, 403, "forbidden")
-	w.callers[outsider].send(t, "POST", wsConn, obj{"kind": "jira_cloud", "address": "http://127.0.0.1:8080", "account": "a@example.com", "token": "tok"}).refused(t, 404, "not_found")
+	for _, r := range []struct {
+		method, path string
+		body         any
+	}{
+		{"GET", wsConn, nil},
+		{"POST", wsConn, obj{"kind": "jira_cloud", "address": "http://127.0.0.1:8080", "account": "a@example.com", "token": "tok"}},
+		{"GET", wsImports, nil},
+	} {
+		vw.send(t, r.method, r.path, r.body).refused(t, 403, "forbidden")
+		keyRead.send(t, r.method, r.path, r.body).refused(t, 403, "forbidden")
+		w.callers[outsider].send(t, r.method, r.path, r.body).refused(t, 404, "not_found")
+	}
 
 	// Private/plain-http address gets the exact KURA_IMPORT_PRIVATE_HOSTS refusal.
 	for _, by := range []*client{o, mem, keyWrite} {
@@ -121,6 +136,23 @@ func TestJiraImportLifecycleContract(t *testing.T) {
 		"kind": "jira_cloud", "address": fakeSrv.URL, "account": fake.Email(), "token": fake.Token(),
 	}, "ImportConnection")
 	connID := str(conn, "id")
+	if strings.Contains(string(o.send(t, "GET", "/workspaces/"+wsID+"/import-connections", nil).want(t, 200).body), fake.Token()) {
+		t.Fatal("connection list leaked token")
+	}
+	conns := o.list(t, "/workspaces/"+wsID+"/import-connections", "ImportConnection[]")
+	if len(conns) != 1 || str(conns[0], "id") != connID {
+		t.Fatalf("unexpected connections list: %v", conns)
+	}
+	singleConn := o.object(t, "GET", "/import-connections/"+connID, nil, "ImportConnection")
+	if str(singleConn, "id") != connID {
+		t.Fatalf("unexpected connection view: %v", singleConn)
+	}
+	o.send(t, "PUT", "/import-connections/"+connID+"/token", obj{"token": "   "}).refused(t, 422, "invalid")
+	o.send(t, "PUT", "/import-connections/"+connID+"/token", obj{"token": "wrong-token"}).refused(t, 422, "invalid")
+	updatedConn := o.object(t, "PUT", "/import-connections/"+connID+"/token", obj{"token": fake.Token()}, "ImportConnection")
+	if updatedConn["has_token"] != true {
+		t.Fatalf("expected has_token=true after token update: %v", updatedConn)
+	}
 
 	waitDone := func(impID string) obj {
 		t.Helper()
@@ -141,6 +173,10 @@ func TestJiraImportLifecycleContract(t *testing.T) {
 	dry := o.object(t, "POST", "/import-connections/"+connID+"/check", obj{"source_key": "OPS"}, "ImportRun")
 	dryID := str(dry, "id")
 	waitDone(dryID)
+	listed := o.list(t, "/workspaces/"+wsID+"/imports", "ImportRun[]")
+	if len(listed) != 1 || str(listed[0], "id") != dryID || listed[0]["dry_run"] != nil {
+		t.Fatalf("unexpected imports list: %v", listed)
+	}
 
 	mu.Lock()
 	armStop = true
@@ -173,4 +209,6 @@ func TestJiraImportLifecycleContract(t *testing.T) {
 	}
 	o.send(t, "DELETE", "/imports/"+impID, nil).want(t, 204)
 	o.send(t, "GET", "/imports/"+impID, nil).refused(t, 404, "not_found")
+	o.send(t, "DELETE", "/import-connections/"+connID, nil).want(t, 204)
+	o.send(t, "GET", "/import-connections/"+connID, nil).refused(t, 404, "not_found")
 }
