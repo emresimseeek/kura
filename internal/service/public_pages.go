@@ -141,6 +141,53 @@ func coveredBy(chains []chainRow, on map[string]bool) map[string]bool {
 	return out
 }
 
+// Moving an existing page to where people without an account read it publishes
+// it, so only a signed-in person does that, as with the switches.
+var errPublicMove = fail(403, "session_required", "The new place can be read without sign-in. A signed-in person has to move the page there")
+
+// openedByMove says what a move of the pages ids, to below parent in to, opens to
+// people without an account: whether any of them comes under a public switch that
+// did not cover it, whatever its state, and how many can be read at once.
+func openedByMove(ctx context.Context, q *store.Q, from, to Space, parent *string, ids []string) (opened bool, readable int, err error) {
+	if from.PublicWiki {
+		return false, 0, nil
+	}
+	public := to.PublicWiki
+	if !public && parent != nil {
+		on, err := pageSwitches(ctx, q, []string{to.ID})
+		if err != nil {
+			return false, 0, err
+		}
+		chain, err := pageChains(ctx, q, []string{*parent})
+		if err != nil {
+			return false, 0, err
+		}
+		public = slices.ContainsFunc(chain, func(c chainRow) bool { return on[c.ID] })
+	}
+	if !public {
+		return false, 0, nil
+	}
+	on, err := pageSwitches(ctx, q, []string{from.ID})
+	if err != nil {
+		return false, 0, err
+	}
+	chains, err := pageChains(ctx, q, ids)
+	if err != nil {
+		return false, 0, err
+	}
+	covered := coveredBy(chains, on)
+	private := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return covered[id] })
+	for chunk := range slices.Chunk(private, maxInQuery) {
+		var n []int
+		if err := q.SelectIn(ctx, &n, `SELECT COUNT(*) FROM pages
+			WHERE state = 'published' AND archived_at IS NULL AND deleted_at IS NULL AND id IN (?)`, chunk); err != nil {
+			return false, 0, err
+		}
+		readable += n[0]
+	}
+	return len(private) > 0, readable, nil
+}
+
 // PagePublicInput is the public switch of one page.
 type PagePublicInput struct {
 	Public       bool `json:"public" doc:"Whether people without an account can read this page"`

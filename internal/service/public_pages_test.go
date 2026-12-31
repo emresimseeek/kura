@@ -477,3 +477,79 @@ func TestPublicPageSwitchRightsAndWhatMembersSee(t *testing.T) {
 		}
 	})
 }
+
+// An agent or a key writes pages wherever it may, but what exists stays where
+// only a person can make it readable without an account.
+func TestOnlyAPersonMovesAPageToWhereEverybodyReadsIt(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		space, shared := e.space(e.p.ID), e.sharedSpace()
+		bot := e.agent(e.owner, "Bot")
+		ownerKey := e.key(e.owner, "", []string{ScopeRead, ScopeWrite, ScopeDelete})
+		open := e.newPage(space, "Handbook", NewPageInput{})
+		inside := e.newPage(space, "Inside", NewPageInput{ParentID: &open})
+		private := e.newPage(space, "Private", NewPageInput{})
+		withChild := e.newPage(space, "Box", NewPageInput{State: ptr("draft")})
+		e.newPage(space, "In the box", NewPageInput{ParentID: &withChild})
+		draft := e.newPage(space, "Draft", NewPageInput{State: ptr("draft")})
+		alone := e.newPage(space, "Alone", NewPageInput{})
+		e.switchPage(open, true, true)
+		e.switchPage(alone, true, false)
+		must(e.UpdateSpace(ctx, e.owner, shared, SpaceInput{PublicWiki: ptr(true)}))(t)
+
+		below := MovePageInput{ParentID: &open}
+		for _, who := range []Actor{bot, ownerKey} {
+			for _, id := range []string{private, withChild, draft} {
+				e.refused(skip(e.MovePage(ctx, who, id, below)), "session_required")
+			}
+			e.refused(skip(e.MovePage(ctx, who, private, MovePageInput{SpaceID: &shared})), "session_required")
+			e.refused(skip(e.MovePage(ctx, who, private, MovePageInput{ParentID: &inside})), "session_required")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM pages WHERE parent_id IN (?, ?)`, open, inside); n != 1 {
+			t.Fatalf("%d pages moved after the refusals", n-1)
+		}
+
+		// What is readable already may be moved, and a new page may be written there.
+		must(e.MovePage(ctx, bot, inside, MovePageInput{ParentID: &open}))(t)
+		must(e.MovePage(ctx, bot, alone, below))(t)
+		must(e.CreatePage(ctx, bot, space, NewPageInput{Title: "New", ParentID: &open}))(t)
+		// Out of the public place, and between private ones, is free too.
+		must(e.MovePage(ctx, bot, inside, MovePageInput{ParentID: &private}))(t)
+		must(e.MovePage(ctx, bot, draft, MovePageInput{ParentID: &private}))(t)
+		if n := e.count(`SELECT COUNT(*) FROM audit_log WHERE action = 'page.public_by_move'`); n != 0 {
+			t.Fatalf("%d entries although nothing became public", n)
+		}
+
+		// A person does it, and the audit log says so.
+		must(e.MovePage(ctx, e.owner, private, below))(t)
+		if n := e.count(`SELECT COUNT(*) FROM audit_log WHERE action = 'page.public_by_move' AND target_id = ? AND details LIKE ?`, private, `%"pages":2%`); n != 1 {
+			t.Errorf("%d audit entries for two pages that became public", n)
+		}
+	})
+}
+
+// A key without the right to delete keeps an attached file that it takes the
+// text of. An upload that waits for its place is used up as before.
+func TestTakingTheTextOfAFileRemovesItOnlyWithTheRightToDelete(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		space := e.space(e.p.ID)
+		writer := e.key(e.owner, "", []string{ScopeRead, ScopeWrite})
+		page := e.newPage(space, "Guide", NewPageInput{})
+		is := e.issue("Plan", IssueInput{})
+		onPage := must(e.AddFile(ctx, e.owner, "", page, "notes.md", strings.NewReader("# Notes")))(t)
+		onIssue := must(e.AddFile(ctx, e.owner, is.ID, "", "plan.md", strings.NewReader("# Plan")))(t)
+
+		if got := must(e.UpdatePage(ctx, writer, page, PageInput{FileID: &onPage.ID}))(t); got.Body != "# Notes" {
+			t.Errorf("body = %q", got.Body)
+		}
+		must(e.UpdateIssue(ctx, writer, is.ID, IssueInput{FileID: &onIssue.ID}))(t)
+		if n := e.count(`SELECT COUNT(*) FROM files WHERE id IN (?, ?)`, onPage.ID, onIssue.ID); n != 2 {
+			t.Errorf("%d of 2 attached files are left", n)
+		}
+		must(e.UpdatePage(ctx, e.owner, page, PageInput{FileID: &onPage.ID}))(t)
+		if n := e.count(`SELECT COUNT(*) FROM files WHERE id = ?`, onPage.ID); n != 0 {
+			t.Error("a person's use of an attached file did not take it")
+		}
+	})
+}
