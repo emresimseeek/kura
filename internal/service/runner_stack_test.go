@@ -1971,8 +1971,8 @@ func TestStackResumeWaitsForBlockerToFinish(t *testing.T) {
 		}
 		pDMAck := f.poll("inst-1", []RunnerRunningRef{{Job: rjDM.ID, Attempt: rjDM.Attempt}}, 4)
 		ackInputs(pDMAck.Inputs)
-		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, created_at) VALUES ('inp-am-done-wd', ?, 'agent_message', 'Status?', ?)`,
-			rjDM.ID, fake.Now().UnixMilli())
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, created_at) VALUES ('inp-am-done-wd', ?, 'agent_message', ?, ?)`,
+			rjDM.ID, "Status?", fake.Now().UnixMilli())
 		e.ok(e.RunnerEnd(ctx, f.ra, rjDM.ID, RunnerEndInput{Attempt: rjDM.Attempt, Outcome: "done"}))
 		var followID string
 		e.ok(e.DB.Q().Get(ctx, &followID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, doneMsgTarget.ID))
