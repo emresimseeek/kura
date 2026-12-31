@@ -113,6 +113,8 @@ export const imports: Translation<typeof english> = {
     "Jira bir yönlendirme döndürdü; yönlendirmeler izlenmez. Nihai adresle yeniden bağlan.",
   "jira.stopReason.key_taken":
     "Proje oluşturulmadan önce bu key'i başka bir proje aldı. Yeni bir kontrol başlatıp başka bir key seç.",
+  "jira.stopReason.too_large":
+    "Projede 500'den fazla durum, 200'den fazla issue türü ya da 5.000'den fazla sürüm var. Kullanılmayanları Jira'da kaldırıp yeni bir kontrol başlat.",
   "jira.stopReason.not_implemented": "Bu import adımı bu sunucuda kullanılamıyor.",
   "jira.stopReason.failed": "Import bir hata nedeniyle durdu. Yeniden denemek için devam et.",
 
