@@ -1420,20 +1420,65 @@ func TestHandoverUndeliveredAgentMessages(t *testing.T) {
 						t.Fatalf("expected 1 notice when canceled runner ended without acking, got %d", n)
 					}
 
-					// 5. The runner never reports: the sweep does what its report would have done.
-					isGone := e.issue("Runner gone "+target, IssueInput{StatusID: ptr(e.p.status("Todo"))})
-					must(e.UpdateIssue(ctx, e.owner, isGone.ID, IssueInput{AssigneeID: &tf.w1.UserID}))(t)
-					tf.startJob(t, tf.f.jobID(isGone.ID))
-					must(e.MessageAgent(ctx, w2Key, MessageAgentInput{To: tf.w1.UserID, Task: isGone.ID, Text: "Received, runner gone"}))(t)
+					// 5. Sent-but-unacked message where RunnerSteps gets stopped and no RunnerEnd follows:
+					// no notice before the grace time, exactly one after (including across repeated sweeps).
+					isNoEnd := e.issue("No end "+target, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+					must(e.UpdateIssue(ctx, e.owner, isNoEnd.ID, IssueInput{AssigneeID: &tf.w1.UserID}))(t)
+					jNoEnd, _ := tf.startJob(t, tf.f.jobID(isNoEnd.ID))
+					must(e.MessageAgent(ctx, w2Key, MessageAgentInput{To: tf.w1.UserID, Task: isNoEnd.ID, Text: "Received, no end"}))(t)
+					var noEndID string
+					e.ok(e.DB.Q().Get(ctx, &noEndID, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message' ORDER BY created_at DESC LIMIT 1`, jNoEnd.ID))
 					tf.pollRunning(t, 4)
-					must(e.UpdateIssue(ctx, e.owner, isGone.ID, IssueInput{AssigneeID: newAssignee}))(t)
-					e.ok(e.SweepUndeliveredAgentMessages(ctx, tf.f.now.Add(runnerMissingAfter-time.Second)))
-					if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered'`, isGone.ID); n != 0 {
-						t.Fatalf("expected 0 notices while the runner may still report, got %d", n)
+					var noEndSentAt *int64
+					e.ok(e.DB.Q().Get(ctx, &noEndSentAt, `SELECT sent_at FROM agent_job_inputs WHERE id = ?`, noEndID))
+					if noEndSentAt == nil {
+						t.Fatal("expected sent_at set after polling agent_message")
 					}
-					e.ok(e.SweepUndeliveredAgentMessages(ctx, tf.f.now.Add(runnerMissingAfter+time.Second)))
-					if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered' AND field = ?`, isGone.ID, wantField); n != 1 {
-						t.Fatalf("expected 1 notice when the canceled runner never reported, got %d", n)
+					must(e.UpdateIssue(ctx, e.owner, isNoEnd.ID, IssueInput{AssigneeID: newAssignee}))(t)
+					e.refused(e.RunnerSteps(ctx, tf.f.ra, jNoEnd.ID, RunnerStepsInput{
+						Attempt: jNoEnd.Attempt,
+						Steps:   []RunnerStepInput{{Seq: 1, Kind: "text", Title: "working"}},
+					}), codeStopped)
+					tf.f.now = tf.f.now.Add(undeliveredSentGrace - time.Second)
+					e.ok(e.SweepUndeliveredAgentMessages(ctx, e.clock()))
+					if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered'`, isNoEnd.ID); n != 0 {
+						t.Fatalf("expected 0 notices before grace time when no RunnerEnd follows, got %d", n)
+					}
+					tf.f.now = tf.f.now.Add(time.Second)
+					e.ok(e.SweepUndeliveredAgentMessages(ctx, e.clock()))
+					e.ok(e.SweepUndeliveredAgentMessages(ctx, e.clock()))
+					if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered' AND field = ?`, isNoEnd.ID, wantField); n != 1 {
+						t.Fatalf("expected 1 notice after grace time across repeated sweeps, got %d", n)
+					}
+					if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE id = ? AND delivered_at IS NULL`, noEndID); n != 0 {
+						t.Fatalf("expected sent-but-unacked input marked handled after sweep, got %d unread", n)
+					}
+
+					// 6. Sent-but-unacked message where RunnerSteps gets stopped, a late RunnerInputs ack
+					// arrives inside the grace time, and no RunnerEnd follows -> 0 notices after grace time.
+					isLateNoEnd := e.issue("Late ack no end "+target, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+					must(e.UpdateIssue(ctx, e.owner, isLateNoEnd.ID, IssueInput{AssigneeID: &tf.w1.UserID}))(t)
+					jLateNoEnd, _ := tf.startJob(t, tf.f.jobID(isLateNoEnd.ID))
+					must(e.MessageAgent(ctx, w2Key, MessageAgentInput{To: tf.w1.UserID, Task: isLateNoEnd.ID, Text: "Late ack, no end"}))(t)
+					var lateNoEndID string
+					e.ok(e.DB.Q().Get(ctx, &lateNoEndID, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message' ORDER BY created_at DESC LIMIT 1`, jLateNoEnd.ID))
+					tf.pollRunning(t, 4)
+					var lateNoEndSentAt *int64
+					e.ok(e.DB.Q().Get(ctx, &lateNoEndSentAt, `SELECT sent_at FROM agent_job_inputs WHERE id = ?`, lateNoEndID))
+					if lateNoEndSentAt == nil {
+						t.Fatal("expected sent_at set after polling agent_message")
+					}
+					must(e.UpdateIssue(ctx, e.owner, isLateNoEnd.ID, IssueInput{AssigneeID: newAssignee}))(t)
+					e.refused(e.RunnerSteps(ctx, tf.f.ra, jLateNoEnd.ID, RunnerStepsInput{
+						Attempt: jLateNoEnd.Attempt,
+						Steps:   []RunnerStepInput{{Seq: 1, Kind: "text", Title: "working"}},
+					}), codeStopped)
+					tf.f.now = tf.f.now.Add(undeliveredSentGrace / 2)
+					e.refused(e.RunnerInputs(ctx, tf.f.ra, jLateNoEnd.ID, RunnerInputsAck{Attempt: &jLateNoEnd.Attempt, Delivered: []string{lateNoEndID}}), codeStopped)
+					tf.f.now = tf.f.now.Add(undeliveredSentGrace)
+					e.ok(e.SweepUndeliveredAgentMessages(ctx, e.clock()))
+					if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered'`, isLateNoEnd.ID); n != 0 {
+						t.Fatalf("expected 0 notices after late RunnerInputs inside grace time with no RunnerEnd, got %d", n)
 					}
 				})
 			})
@@ -2205,6 +2250,52 @@ func TestResolvedIssueUndeliveredAgentMessages(t *testing.T) {
 				if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = ? AND group_key = ?`, j2.ID, inputKindMessageUndelivered, "undelivered:"+inputID); n != want {
 					t.Fatalf("expected %d notices for the input, got %d (old %s, recent %s)", want, n, old, recent)
 				}
+			}
+		})
+	})
+
+	t.Run("a message that the handover and the resolved sweep both see is reported once", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			tf := newTalkTeam(t, e)
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsSide: ptr(true)}))(t)
+			must(e.UpdateIssue(ctx, e.owner, tf.issue2.ID, IssueInput{AssigneeID: &tf.w2.UserID}))(t)
+			j2, w2Key := tf.startJob(t, tf.f.jobID(tf.issue2.ID))
+			done, todo := e.p.status("Done"), e.p.status("Todo")
+
+			// Sent to a runner that never answers, then the issue is taken from the agent.
+			sentThenHandedOver := func(title string) string {
+				is := e.issue(title, IssueInput{StatusID: &todo, AssigneeID: &tf.w1.UserID})
+				tf.startJob(t, tf.f.jobID(is.ID))
+				must(e.MessageAgent(ctx, w2Key, MessageAgentInput{To: tf.w1.UserID, Task: is.ID, Text: title}))(t)
+				tf.pollRunning(t, 4)
+				must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: ptr("")}))(t)
+				return is.ID
+			}
+			first := sentThenHandedOver("Handover sweep first")
+			second := sentThenHandedOver("Resolved sweep first")
+			setStatus := func(issueID, status string) {
+				must(e.UpdateIssue(ctx, e.owner, issueID, IssueInput{StatusID: &status}))(t)
+			}
+			sweep := func(step string, wantFirst, wantSecond int) {
+				e.ok(e.SweepUndeliveredAgentMessages(ctx, e.clock()))
+				for issueID, want := range map[string]int{first: wantFirst, second: wantSecond} {
+					if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered'`, issueID); n != want {
+						t.Fatalf("%s: expected %d notices, got %d", step, want, n)
+					}
+				}
+			}
+
+			setStatus(second, done)
+			tf.f.now = tf.f.now.Add(undeliveredSentGrace)
+			sweep("handover grace over", 1, 0)
+			setStatus(first, done)
+			tf.f.now = tf.f.now.Add(resolvedReportGrace)
+			sweep("resolved grace over", 1, 1)
+			setStatus(second, todo)
+			sweep("reopened", 1, 1)
+			if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = ?`, j2.ID, inputKindMessageUndelivered); n != 2 {
+				t.Fatalf("expected 2 notices on the sender's job, got %d", n)
 			}
 		})
 	})

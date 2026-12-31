@@ -17,11 +17,19 @@ const (
 	jobCanceledNoHolderDetail   = "Agent no longer holds this issue"
 	inputKindMessageUndelivered = "message_undelivered"
 	undeliveredNoticeTimeout    = 30 * time.Second
+	// A handover leaves the issue open and the sender may have to send the message again,
+	// so what was sent to the canceled job is settled soon after a runner would have answered.
+	undeliveredSentGrace = 2 * time.Minute
 	maxUndeliveredSweepBatch    = 200
 )
 
+// resolvedReportGrace is how long a runner has to report on a job of a resolved issue.
+// Nobody waits to act there, so it keeps the time after which a runner counts as missing,
+// and a report that comes after an outage still counts.
+const resolvedReportGrace = runnerMissingAfter
+
 // unreportedMessageMaxAge is how long after its job ended the sweep still takes up a
-// message that no runner reported. A report that has not come within a day will not come,
+// message of a resolved issue that no runner reported. A report that has not come within a day will not come,
 // and what lay unread for longer, such as from before an upgrade, is history: telling the
 // sender now would only start jobs.
 const unreportedMessageMaxAge = 24 * time.Hour
@@ -630,34 +638,33 @@ func (s *Service) stopResolvedIssueJobs(ctx context.Context, q *store.Q, a Actor
 	return nil
 }
 
-// claimUnreportedMessages claims unread agent_message inputs whose runner never reported
-// within runnerMissingAfter, or no longer exists: those on ended jobs of resolved issues
-// (or jobs canceled because their issue was resolved), and those sent to the runner of a
-// job canceled by a handover. It looks from the unread inputs, which are few, not from
-// all ended jobs.
-func (s *Service) claimUnreportedMessages(ctx context.Context, now time.Time) error {
+// claimUnreportedResolvedMessages claims unread agent_message inputs left on ended jobs
+// of resolved issues (or jobs canceled because their issue was resolved) whose runner
+// never reported within resolvedReportGrace, or no longer exists. It looks from the unread
+// inputs, which are few, not from all ended jobs.
+func (s *Service) claimUnreportedResolvedMessages(ctx context.Context, now time.Time) error {
 	var cands []struct {
 		ID        string  `db:"id"`
 		IssueID   string  `db:"issue_id"`
 		ProjectID string  `db:"project_id"`
 		RunnerID  *string `db:"runner_id"`
 	}
-	// CROSS JOIN makes SQLite start at the inputs; PostgreSQL chooses by cost.
-	if err := s.DB.Q().Select(ctx, &cands, `SELECT DISTINCT j.id, j.issue_id, j.project_id, j.runner_id
-		FROM agent_job_inputs i
+	// Each half of the UNION has its partial index. CROSS JOIN makes SQLite start there;
+	// PostgreSQL chooses by cost.
+	if err := s.DB.Q().Select(ctx, &cands, `SELECT j.id, j.issue_id, j.project_id, j.runner_id
+		FROM (SELECT job_id FROM agent_job_inputs WHERE delivered_at IS NULL AND kind = 'agent_message' AND sent_at IS NOT NULL
+			UNION SELECT job_id FROM agent_job_inputs WHERE delivered_at IS NULL AND kind = 'agent_message' AND sent_at IS NULL) u
 		CROSS JOIN agent_jobs j
 		CROSS JOIN issues iss
 		LEFT JOIN runners r ON r.id = j.runner_id
-		WHERE i.delivered_at IS NULL AND i.kind = 'agent_message'
-			AND j.id = i.job_id AND iss.id = j.issue_id
+		WHERE j.id = u.job_id AND iss.id = j.issue_id
 			AND j.state IN ('canceled', 'done', 'failed', 'stopped')
 			AND j.talk_id IS NULL
-			AND (iss.resolved_at IS NOT NULL OR (j.state = 'canceled' AND j.detail = ?)
-				OR (j.state = 'canceled' AND j.detail IN (?, ?) AND j.reason NOT IN (?, ?) AND i.sent_at IS NOT NULL))
+			AND (iss.resolved_at IS NOT NULL OR (j.state = 'canceled' AND j.detail = ?))
 			AND j.ended_at >= ?
 			AND (r.id IS NULL OR j.ended_at <= ?)
-		ORDER BY j.id LIMIT ?`, jobCanceledResolvedDetail, jobCanceledReassignedDetail, jobCanceledNoHolderDetail, jobReasonReview, jobReasonMerge,
-		s.clock().Add(-unreportedMessageMaxAge).UnixMilli(), now.Add(-runnerMissingAfter).UnixMilli(), maxUndeliveredSweepBatch); err != nil {
+		ORDER BY j.id LIMIT ?`, jobCanceledResolvedDetail,
+		s.clock().Add(-unreportedMessageMaxAge).UnixMilli(), now.Add(-resolvedReportGrace).UnixMilli(), maxUndeliveredSweepBatch); err != nil {
 		return err
 	}
 	var firstErr error
@@ -696,12 +703,7 @@ func (s *Service) claimUnreportedMessages(ctx context.Context, now time.Time) er
 			if j.State == jobCanceled && j.Detail == jobCanceledResolvedDetail {
 				return s.claimCanceledResolvedJobMessages(ctx, q, j)
 			}
-			if err := s.claimIfIssueResolved(ctx, q, j); err != nil || !canceledByHandover(j) {
-				return err
-			}
-			// The same as the report of its end would have done.
-			_, err = s.deliverIfLostByHandover(ctx, q, j, true)
-			return err
+			return s.claimIfIssueResolved(ctx, q, j)
 		})
 		if err != nil && firstErr == nil {
 			firstErr = err
@@ -830,17 +832,116 @@ func (s *Service) deliverUndeliveredAgentMessagesAfterCommit(ctx context.Context
 	})
 }
 
-// SweepUndeliveredAgentMessages claims the agent messages that no runner reported and
-// delivers every owed notice left unsent after a disconnect, crash, or transient database
-// error, each exactly once.
+// SweepUndeliveredAgentMessages is the one catch-up for agent messages, each exactly once:
+// it delivers every owed notice left unsent after a disconnect, crash, or transient database
+// error, and claims what no runner reported: on resolved issues after resolvedReportGrace,
+// and what was sent to a job canceled by a handover after undeliveredSentGrace.
 func (s *Service) SweepUndeliveredAgentMessages(ctx context.Context, now time.Time) error {
-	claimErr := s.claimUnreportedMessages(ctx, now)
+	resolvedErr := s.claimUnreportedResolvedMessages(ctx, now)
 	var ids []string
 	if err := s.DB.Q().Select(ctx, &ids, `SELECT input_id FROM undelivered_agent_message_notices
 		WHERE delivered_at IS NULL ORDER BY created_at, input_id LIMIT ?`, maxUndeliveredSweepBatch); err != nil {
-		return errors.Join(claimErr, err)
+		return errors.Join(resolvedErr, err)
 	}
-	return errors.Join(claimErr, s.deliverUndeliveredAgentMessages(ctx, ids))
+	deliverErr := s.deliverUndeliveredAgentMessages(ctx, ids)
+	return errors.Join(resolvedErr, deliverErr, s.sweepCanceledSentAgentMessages(ctx, now))
+}
+
+func (s *Service) sweepCanceledSentAgentMessages(ctx context.Context, now time.Time) error {
+	cutoff := now.Add(-undeliveredSentGrace).UnixMilli()
+	var jobIDs []string
+	if err := s.DB.Q().Select(ctx, &jobIDs, `SELECT j.id
+		FROM agent_job_inputs inp
+		JOIN agent_jobs j ON j.id = inp.job_id
+		JOIN issues iss ON iss.id = j.issue_id
+		LEFT JOIN users au ON au.id = iss.assignee_id
+		LEFT JOIN users ju ON ju.id = j.agent_id
+		WHERE inp.delivered_at IS NULL
+			AND inp.sent_at IS NOT NULL
+			AND inp.kind = 'agent_message'
+			AND j.state = 'canceled'
+			AND j.detail IN (?, ?)
+			AND j.agent_id IS NOT NULL
+			AND j.issue_id IS NOT NULL
+			AND j.talk_id IS NULL
+			AND j.reason NOT IN (?, ?)
+			AND j.ended_at IS NOT NULL
+			AND j.ended_at <= ?
+			AND iss.deleted_at IS NULL
+			AND iss.resolved_at IS NULL
+			AND (iss.assignee_id IS NULL OR COALESCE(au.program_of, au.id) <> COALESCE(ju.program_of, ju.id))
+			AND COALESCE(iss.agent_state, '') NOT IN (?, ?)
+		GROUP BY j.id, j.ended_at
+		ORDER BY j.ended_at, j.id
+		LIMIT ?`,
+		jobCanceledNoHolderDetail, jobCanceledReassignedDetail,
+		jobReasonReview, jobReasonMerge,
+		cutoff,
+		agentNeedsApproval, agentStopped,
+		maxUndeliveredSweepBatch); err != nil || len(jobIDs) == 0 {
+		return err
+	}
+	var firstErr error
+	for _, jobID := range jobIDs {
+		err := s.DB.Tx(ctx, func(q *store.Q) error {
+			var ref struct {
+				IssueID   *string `db:"issue_id"`
+				ProjectID string  `db:"project_id"`
+				RunnerID  *string `db:"runner_id"`
+			}
+			if err := q.Get(ctx, &ref, `SELECT issue_id, project_id, runner_id FROM agent_jobs WHERE id = ?`, jobID); store.NotFound(err) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			if ref.IssueID == nil {
+				return nil
+			}
+			var wsID string
+			if err := q.Get(ctx, &wsID, `SELECT workspace_id FROM projects WHERE id = ?`, ref.ProjectID); store.NotFound(err) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			if err := q.Share(ctx, "workspaces", wsID); err != nil {
+				return err
+			}
+			if err := q.Lock(ctx, "issues", *ref.IssueID); err != nil {
+				return err
+			}
+			if ref.RunnerID != nil && *ref.RunnerID != "" {
+				if err := q.Share(ctx, "runners", *ref.RunnerID); err != nil {
+					return err
+				}
+			}
+			if err := q.Lock(ctx, "agent_jobs", jobID); err != nil {
+				return err
+			}
+			j, err := loadJob(ctx, q, jobID)
+			if store.NotFound(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if j.State != jobCanceled || !oneOf(j.Detail, jobCanceledNoHolderDetail, jobCanceledReassignedDetail) ||
+				j.AgentID == nil || j.IssueID == nil || j.TalkID != nil || oneOf(j.Reason, jobReasonReview, jobReasonMerge) ||
+				j.EndedAt == nil || *j.EndedAt > cutoff {
+				return nil
+			}
+			var stillUnread bool
+			if err := q.Get(ctx, &stillUnread, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs
+				WHERE job_id = ? AND delivered_at IS NULL AND sent_at IS NOT NULL AND kind = 'agent_message')`, j.ID); err != nil || !stillUnread {
+				return err
+			}
+			_, err = s.deliverIfLostByHandover(ctx, q, j, true)
+			return err
+		})
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 func (s *Service) deliverUndeliveredAgentMessages(ctx context.Context, inputIDs []string) error {

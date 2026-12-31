@@ -1,6 +1,7 @@
--- The sweep looks for messages nobody has read from the inputs, which are few.
-CREATE INDEX agent_job_inputs_unread_messages ON agent_job_inputs (job_id)
-  WHERE delivered_at IS NULL AND kind = 'agent_message';
+-- The sweep looks for unread messages from the inputs, which are few. Those sent to a
+-- runner have their index already; this one holds the rest.
+CREATE INDEX agent_job_inputs_unsent_unread ON agent_job_inputs (job_id)
+  WHERE delivered_at IS NULL AND sent_at IS NULL AND kind = 'agent_message';
 
 -- What lay unread before notices were tracked is history: the sender of a message to a job
 -- that ended more than a day ago, on an issue that is done, is not told any more. Without

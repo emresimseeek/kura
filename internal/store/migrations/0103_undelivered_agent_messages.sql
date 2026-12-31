@@ -3,6 +3,7 @@
 -- never drop a notice and sweeps deliver each exactly once.
 
 ALTER TABLE agent_job_inputs ADD COLUMN sent_at BIGINT;
+CREATE INDEX agent_job_inputs_sent_unread ON agent_job_inputs (job_id) WHERE delivered_at IS NULL AND sent_at IS NOT NULL AND kind = 'agent_message';
 
 CREATE TABLE undelivered_agent_message_notices (
   input_id TEXT PRIMARY KEY REFERENCES agent_job_inputs (id) ON DELETE CASCADE,
