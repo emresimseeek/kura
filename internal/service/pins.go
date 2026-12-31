@@ -104,17 +104,20 @@ func (s *Service) PinnedFilters(ctx context.Context, a Actor, workspaceID string
 	out := make([]PinnedFilter, 0, len(all))
 	for _, f := range all {
 		f.Query = fromJSON[map[string]string](f.QueryRaw)
-		n, err := countPinned(ctx, q, a, f, visible)
+		n, err := s.countPinned(ctx, q, a, f, visible)
 		// What it names may be gone. That must not hide the others.
 		if refused := (*Error)(nil); err != nil && !errors.As(err, &refused) {
 			return nil, err
+		}
+		if a.outsideConfined() {
+			f.Query = map[string]string{}
 		}
 		out = append(out, PinnedFilter{f, n})
 	}
 	return out, nil
 }
 
-func countPinned(ctx context.Context, q *store.Q, a Actor, f SavedFilter, visible []string) (*int, error) {
+func (s *Service) countPinned(ctx context.Context, q *store.Q, a Actor, f SavedFilter, visible []string) (*int, error) {
 	in := ParseIssueFilter(f.Query)
 	if f.ProjectID != nil {
 		in.ProjectID = []string{*f.ProjectID}
@@ -124,6 +127,9 @@ func countPinned(ctx context.Context, q *store.Q, a Actor, f SavedFilter, visibl
 	}
 	where, err := in.where(ctx, q, a, visible)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.outsideIssueFilter(ctx, q, a, &where, "i.id"); err != nil {
 		return nil, err
 	}
 	var n int

@@ -407,7 +407,9 @@ func TestLeadNoNextEventsEachNextEventStaysSilent(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		nf := newNoNextFixture(t, e)
-		// Keep this test isolated from the before_merge update line (covered by TestLeadNoNextEventsBeforeMergeLine).
+		// Keep before_merge line serialization off here: CreateProject defaults agents_follow to 'needed',
+		// and act-follow below hits its 60-minute slot limit right at `at`, which resets other eligible PRs' timers.
+		// The before_merge line itself is covered by TestLeadNoNextEventsBeforeMergeLine.
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
 			AgentsFollow: ptr(followNever),
 		}))(t)
@@ -1998,6 +2000,26 @@ func TestLeadNoNextEventsBeforeMergeLine(t *testing.T) {
 			{"fallout waiter", isFallWait.ID, isFallWait.Key},
 			{"red waiter", isRedWait.ID, isRedWait.Key},
 			{"timeout waiter", isTimeoutWait.ID, isTimeoutWait.Key},
+		}
+		isKeyChar := func(b byte) bool {
+			return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '_' || b == '-'
+		}
+		containsIssueKey := func(msg, key string) bool {
+			for start := 0; start < len(msg); {
+				i := strings.Index(msg[start:], key)
+				if i < 0 {
+					return false
+				}
+				pos := start + i
+				after := pos + len(key)
+				leftOK := pos == 0 || !isKeyChar(msg[pos-1])
+				rightOK := after == len(msg) || !isKeyChar(msg[after])
+				if leftOK && rightOK {
+					return true
+				}
+				start = pos + 1
+			}
+			return false
 		}
 		leadMsgs := strings.Join(nf.leadNoNextMessages(nf.lead.UserID), "\n")
 		for _, c := range coveredIDs {

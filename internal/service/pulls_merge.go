@@ -2291,8 +2291,8 @@ func findActiveBeforeMergePull(ctx context.Context, q *store.Q, repoID, targetBr
 				))
 			)`
 	if wantFreedAt {
-		// Look back past the slot timeout and 24h cooldown so since_at keeps the ended slot time
-		// at exact grace boundaries (e.g. t0 + 60m + 30m), delayed sweeps, and re-finds within 24h.
+		// Look back past leadStuckCapWindow so sweeps running after the 30m grace
+		// window (and 24h cooldown checks) still see the exact holder slot end time.
 		endCutoff := now - (beforeMergeLineTimeout + leadStuckCapWindow).Milliseconds()
 		extraCols = `, gc.merged_at AS gc_merged_at, gc.changed_at AS gc_changed_at,
 			i.agent_state_at, i.updated_at AS issue_updated_at, p.updated_at AS project_updated_at,

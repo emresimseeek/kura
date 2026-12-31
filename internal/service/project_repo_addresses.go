@@ -52,6 +52,9 @@ func (s *Service) ListProjectRepoAddresses(ctx context.Context, a Actor, project
 	if _, err := s.anyProject(ctx, q, a, projectID, canRead); err != nil {
 		return nil, err
 	}
+	if a.outsideConfined() {
+		return nil, errOutsideScope
+	}
 	out := []ProjectRepoAddress{}
 	err := q.Select(ctx, &out, `SELECT id, project_id, address, created_by, created_at
 		FROM project_repo_addresses WHERE project_id = ? ORDER BY address, id`, projectID)
