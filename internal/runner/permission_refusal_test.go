@@ -31,7 +31,7 @@ func TestJobReportsPermissionRefusalOnCleanEmptyEnd(t *testing.T) {
 			}
 			mustGit(t, wt, "add", "existing.txt")
 			mustGit(t, wt, "commit", "-m", "seed branch")
-			mustGit(t, wt, "push", bare, "HEAD:refs/heads/kura/kur-527")
+			mustGit(t, wt, "push", bare, "HEAD:refs/heads/kura/nova-27")
 			if mergeDefault {
 				mustGit(t, wt, "checkout", "main")
 				if err := os.WriteFile(filepath.Join(wt, "main-ahead.txt"), []byte("main\n"), 0o600); err != nil {
@@ -46,7 +46,7 @@ func TestJobReportsPermissionRefusalOnCleanEmptyEnd(t *testing.T) {
 				Name:          "acme/perm",
 				CloneURL:      cloneURL,
 				DefaultBranch: "main",
-				Branch:        "kura/kur-527",
+				Branch:        "kura/nova-27",
 				Private:       &priv,
 				MergeDefault:  mergeDefault,
 			}
