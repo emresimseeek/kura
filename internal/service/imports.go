@@ -557,8 +557,14 @@ func normalizeImportVia(via string) string {
 	}
 }
 
-func canControlImport(role string, a Actor, ownerID *string) bool {
-	return (workspaceLevel(role) == canManage && a.Person() == nil) || (ownerID != nil && *ownerID == a.UserID)
+// canControlImport reports whether the caller may see and steer a connection or an import: whoever
+// made it, or somebody who manages the workspace in the browser. An agent's is that of all its names:
+// the API knows it as the agent, MCP as the name of its program.
+func canControlImport(ctx context.Context, q *store.Q, role string, a Actor, ownerID *string) (bool, error) {
+	if workspaceLevel(role) == canManage && a.Person() == nil {
+		return true, nil
+	}
+	return a.owns(ctx, q, ownerID)
 }
 
 func loadImportConnection(ctx context.Context, q *store.Q, id string) (importConnectionRow, error) {
@@ -654,7 +660,9 @@ func (s *Service) checkImportConnectionAccess(ctx context.Context, q *store.Q, a
 	if err != nil {
 		return importConnectionRow{}, "", err
 	}
-	if !canControlImport(role, a, conn.CreatedBy) {
+	if ok, err := canControlImport(ctx, q, role, a, conn.CreatedBy); err != nil {
+		return importConnectionRow{}, "", err
+	} else if !ok {
 		return importConnectionRow{}, "", errNotFound
 	}
 	return conn, role, nil
@@ -672,7 +680,9 @@ func (s *Service) checkImportAccess(ctx context.Context, q *store.Q, a Actor, id
 	if err != nil {
 		return importRow{}, "", err
 	}
-	if !canControlImport(role, a, row.StartedBy) {
+	if ok, err := canControlImport(ctx, q, role, a, row.StartedBy); err != nil {
+		return importRow{}, "", err
+	} else if !ok {
 		return importRow{}, "", errNotFound
 	}
 	return row, role, nil
@@ -995,7 +1005,7 @@ func (s *Service) ImportRuns(ctx context.Context, a Actor, workspaceID string) (
 	if workspaceLevel(role) == canManage && a.Person() == nil {
 		err = q.Select(ctx, &rows, `SELECT `+importColumns+` FROM imports WHERE workspace_id = ? ORDER BY id DESC`, workspaceID)
 	} else {
-		err = q.Select(ctx, &rows, `SELECT `+importColumns+` FROM imports WHERE workspace_id = ? AND started_by = ? ORDER BY id DESC`, workspaceID, a.UserID)
+		err = q.Select(ctx, &rows, `SELECT `+importColumns+` FROM imports WHERE workspace_id = ? AND started_by IN `+oneAgent+` ORDER BY id DESC`, workspaceID, a.UserID)
 	}
 	if err != nil {
 		return nil, err
