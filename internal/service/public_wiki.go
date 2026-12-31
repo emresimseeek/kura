@@ -430,8 +430,9 @@ func (s *Service) PublicSpacePageMarkdown(ctx context.Context, ip, spaceID, page
 	}, nil
 }
 
-// PublicSpaceHTMLPage returns the raw document of a public HTML page so the API can serve it with the same sandbox isolation headers
-// as GET /html-pages/{id}. Markdown pages answer 404.
+// PublicSpaceHTMLPage returns the raw document of a public HTML page so the API
+// can serve it with the same sandbox isolation headers as GET /html-pages/{id}.
+// Markdown pages answer 404.
 func (s *Service) PublicSpaceHTMLPage(ctx context.Context, ip, spaceID, pageID string) (string, error) {
 	if err := s.takePublicReadLimit(ip); err != nil {
 		return "", err

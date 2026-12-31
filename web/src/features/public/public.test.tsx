@@ -178,6 +178,7 @@ describe("the switch", () => {
     const calls = mockApi({
       ...signedIn,
       "GET /workspaces/workspace-1/spaces": () => [wiki],
+      "GET /spaces/space-1/pages": [],
       "GET /spaces/space-1/public-preview": {
         space,
         items: [node("page-1", "Guide"), { ...node("page-2", "Chart"), kind: "html" }],
@@ -214,6 +215,56 @@ describe("the switch", () => {
       ),
     );
     expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({ public_wiki: true });
+  });
+
+  it.each([
+    ["asks first, naming them, while pages are public by themselves", 2],
+    ["goes off at once while no page is public by itself", 0],
+  ])("switched off %s", async (_, alone) => {
+    const user = userEvent.setup();
+    let wiki: Space = {
+      id: "space-1",
+      workspace_id: "workspace-1",
+      project_id: "project-1",
+      name: "Website",
+      public_wiki: true,
+    };
+    const calls = mockApi({
+      ...signedIn,
+      "GET /workspaces/workspace-1/spaces": () => [wiki],
+      "GET /spaces/space-1/pages": [
+        { ...node("page-1", "Guide"), public_by_switch: alone > 0 },
+        { ...node("page-2", "Setup"), public_by_switch: alone > 1 },
+      ],
+      "GET /spaces/space-1/public-preview": tree,
+      "PATCH /spaces/space-1": () => {
+        wiki = { ...wiki, public_wiki: false };
+        return wiki;
+      },
+    });
+    renderApp(access);
+
+    await screen.findByText("2 pages are readable now.");
+    const toggle = screen.getByRole("switch", { name: /^Public wiki/ });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    const patches = () => calls.filter((call) => call.method === "PATCH");
+    await user.click(toggle);
+    if (alone > 0) {
+      const question = await screen.findByRole("alertdialog", {
+        name: "Switch the public wiki off?",
+      });
+      expect(question).toHaveTextContent("2 pages stay public by themselves.");
+      expect(patches()).toEqual([]);
+      await user.click(within(question).getByRole("button", { name: "Switch off" }));
+      expect(
+        await screen.findByText("2 pages are public by themselves.", { exact: false }),
+      ).toBeInTheDocument();
+    }
+    await waitFor(() => expect(patches()).toHaveLength(1));
+    if (alone === 0) {
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(screen.queryByText(/public by (itself|themselves)/)).not.toBeInTheDocument();
+    }
   });
 
   it("is not there for who does not manage the project", async () => {

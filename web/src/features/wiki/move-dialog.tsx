@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { t } from "@/i18n";
 import { useWiki } from "./space";
-import { buildTree, flatten, isWithin } from "./tree-data";
+import { becomesPublic, buildTree, flatten, isWithin } from "./tree-data";
 
 const top = "top";
 const last = "last";
@@ -48,21 +48,19 @@ function MoveForm({ page, onClose }: { page: PageNode; onClose: () => void }) {
   const move = useMovePage();
 
   const list = pages.data ?? [];
-  // A page moved below a public one can become public without a switch of its own, so say it first.
-  const covers = (space: string, below: PageNode | undefined) =>
-    spaces.data?.find((item) => item.id === space)?.public_wiki === true ||
-    below?.public_below === true;
-  const own = usePages(page.space_id).data ?? [];
-  const becomesPublic =
-    covers(
-      spaceId,
-      list.find((item) => item.id === parent),
-    ) &&
-    !covers(
-      page.space_id,
-      own.find((item) => item.id === page.parent_id),
-    ) &&
-    own.some((item) => !item.is_public && isWithin(own, item.id, page.id));
+  // With the archived ones, so that nothing between the page and those below it is missing.
+  const own = usePages(page.space_id, true);
+  const isPublic = (id: string) =>
+    spaces.data?.find((item) => item.id === id)?.public_wiki === true;
+  const publishes = becomesPublic(
+    own.data ?? [],
+    page.id,
+    {
+      wikiPublic: isPublic(page.space_id),
+      parent: own.data?.find((item) => item.id === page.parent_id),
+    },
+    { wikiPublic: isPublic(spaceId), parent: list.find((item) => item.id === parent) },
+  );
   const parents = flatten(buildTree(list)).filter((item) => !isWithin(list, item.page.id, page.id));
   const parentId = parent === top ? null : parent;
   const siblings = list.filter((item) => item.parent_id === parentId && item.id !== page.id);
@@ -122,18 +120,18 @@ function MoveForm({ page, onClose }: { page: PageNode; onClose: () => void }) {
             })),
           ]}
         />
-        {becomesPublic && (
+        {publishes && (
           <p role="alert" className="font-medium">
             {t("wiki.move.becomesPublic")}
           </p>
         )}
       </DialogBody>
-      <FormError error={spaces.error ?? pages.error ?? move.error} />
+      <FormError error={spaces.error ?? pages.error ?? own.error ?? move.error} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>
           {t("common.cancel")}
         </Button>
-        <Button type="submit" pending={move.isPending} disabled={pages.isPending}>
+        <Button type="submit" pending={move.isPending} disabled={pages.isPending || own.isPending}>
           {t("wiki.move.submit")}
         </Button>
       </DialogFooter>

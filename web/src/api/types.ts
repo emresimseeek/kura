@@ -2083,6 +2083,8 @@ export interface PageNode {
   skill_approved?: boolean;
   /** In the tree of a wiki: people without an account can read it. */
   is_public?: boolean;
+  /** In the tree of a wiki: they can also while the switch of the wiki is off. */
+  public_by_switch?: boolean;
   /** In the tree of a wiki: they can read what is published below it too. */
   public_below?: boolean;
 }

@@ -214,6 +214,12 @@ export const wiki: Translation<typeof english> = {
   "public.address": "Herkese açık adres",
   "public.mark": "Herkese açık",
   "public.markHint": "Bunu herkes oturum açmadan okuyabilir. Onların gördüğünü açar.",
+  "public.byThemselves": "{count} sayfa kendi başına herkese açık.",
+  "public.openWiki": "Wiki'yi aç",
+  "public.offTitle": "Herkese açık wiki kapatılsın mı?",
+  "public.offDescription":
+    "{count} sayfa kendi başına herkese açık kalır. Bunlar sayfaların menüsünden kapatılır.",
+  "public.offConfirm": "Kapat",
   "public.singlePages": "Tek bir sayfa da kendi menüsünden herkese açılabilir.",
   "public.page.open": "Herkese açık sayfa",
   "public.page.title": "Herkese açık sayfa",

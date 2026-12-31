@@ -136,6 +136,17 @@ func TestPublicPageAndBranch(t *testing.T) {
 		// The switch of the wiki stands beside the switch of the page.
 		must(e.UpdateSpace(ctx, e.owner, space, SpaceInput{PublicWiki: ptr(true)}))(t)
 		reads("the whole wiki", "Top", "Root", "Sub", "Later", "Under draft", "Under archived")
+		// Who turns the wiki off learns which pages stay public by themselves.
+		var stay []string
+		for _, n := range must(e.Pages(ctx, e.owner, space, true))(t) {
+			if n.PublicBySwitch {
+				stay = append(stay, n.Title)
+			}
+		}
+		slices.Sort(stay)
+		if want := []string{"Later", "Root", "Sub", "Under archived", "Under draft"}; !slices.Equal(stay, want) {
+			t.Errorf("public by their own switches: %q, want %q", stay, want)
+		}
 		must(e.UpdateSpace(ctx, e.owner, space, SpaceInput{PublicWiki: ptr(false)}))(t)
 		reads("the wiki off again", "Root", "Sub", "Later", "Under draft", "Under archived")
 

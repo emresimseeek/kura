@@ -123,12 +123,22 @@ func visitorsRead(ctx context.Context, q *store.Q, ids []string, as asIf) (map[s
 	if err != nil {
 		return nil, err
 	}
-	for _, c := range chains {
-		if children, ok := on[c.ID]; ok && (children || c.ID == c.Leaf) {
-			out[c.Leaf] = waiting[c.Leaf]
-		}
+	for id := range coveredBy(chains, on) {
+		out[id] = waiting[id]
 	}
 	return out, nil
+}
+
+// coveredBy gives the pages that a switch of on includes: their own, or one above
+// with the pages below.
+func coveredBy(chains []chainRow, on map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range chains {
+		if children, ok := on[c.ID]; ok && (children || c.ID == c.Leaf) {
+			out[c.Leaf] = true
+		}
+	}
+	return out
 }
 
 // PagePublicInput is the public switch of one page.
@@ -229,7 +239,7 @@ func (s *Service) pageAbove(ctx context.Context, q *store.Q, a Actor, sp Space, 
 	return &PageAbove{ID: &id, Title: &row.Title}, nil
 }
 
-// markReadByVisitors fills IsPublic and PublicBelow on the pages of one wiki.
+// markReadByVisitors fills what the pages of one wiki say about visitors.
 func markReadByVisitors(ctx context.Context, q *store.Q, sp Space, pages []PageNode) error {
 	on, err := pageSwitches(ctx, q, []string{sp.ID})
 	if err != nil || (len(on) == 0 && !sp.PublicWiki) {
@@ -254,6 +264,9 @@ func markReadByVisitors(ctx context.Context, q *store.Q, sp Space, pages []PageN
 	chains, err := pageChains(ctx, q, ids)
 	if err != nil {
 		return err
+	}
+	for id := range coveredBy(chains, on) {
+		pages[at[id]].PublicBySwitch = pages[at[id]].IsPublic
 	}
 	for _, c := range chains {
 		if on[c.ID] {

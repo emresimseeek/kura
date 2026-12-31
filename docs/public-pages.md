@@ -17,8 +17,8 @@ never switches one on.
 To end it, switch **This page** off in the same place. It takes effect at once.
 
 - With **Sub-pages too**, a page that is added or moved below it later is public at once, also when an
-  agent does it. The dialog to move a page says so when the new place is public. Dragging a page in
-  the list does not ask.
+  agent does it. The dialog to move a page says so when the new place is public, and dragging a page
+  there in the list asks first.
 - A draft can be switched on. It is read once it is published. A draft or archived page between the
   switched page and a sub-page does not hide that sub-page, and is not read itself.
 - Putting a page into the trash ends its switch, so that restoring it does not publish it again.
@@ -41,8 +41,12 @@ The switches of pages, wikis and release notes can be changed only by a signed-i
 by an agent or with an API key. The settings show the public address once a switch is on.
 
 A page is read without an account when its wiki is public, when it is switched on itself, or when a
-page above it is switched on with its sub-pages. Turning the wiki switch off leaves the switches of
-pages as they are.
+page above it is switched on with its sub-pages.
+
+**Switching a wiki off does not switch its pages off.** Pages with a switch of their own, and the
+sub-pages it includes, stay public. Where there are such pages, switching the wiki off asks first and
+names their number, and the settings say next to the switch how many pages are public by themselves,
+with the way to the wiki. To end it for them, switch each one off in its menu.
 
 ## See it before you switch it on
 

@@ -220,6 +220,17 @@ export const wiki = {
   "public.address": "Public address",
   "public.mark": "Public",
   "public.markHint": "Anyone can read this without signing in. Opens what they see.",
+  "public.byThemselves": {
+    one: "{count} page is public by itself.",
+    other: "{count} pages are public by themselves.",
+  },
+  "public.openWiki": "Open the wiki",
+  "public.offTitle": "Switch the public wiki off?",
+  "public.offDescription": {
+    one: "{count} page stays public by itself. Its switch is in the menu of the page.",
+    other: "{count} pages stay public by themselves. Their switches are in the menus of the pages.",
+  },
+  "public.offConfirm": "Switch off",
   "public.singlePages": "A single page can be made public from its menu instead.",
   "public.page.open": "Public page",
   "public.page.title": "Public page",

@@ -52,9 +52,10 @@ type PageNode struct {
 	SkillLine     *string `db:"skill_line" json:"skill_line,omitempty" doc:"One-line trigger description when marked as a skill"`
 	SkillApproved bool    `db:"-" json:"skill_approved,omitempty" doc:"True when the current revision of a skill page is approved by a manager"`
 
-	// IsPublic and PublicBelow are filled for the tree of a wiki only.
-	IsPublic    bool `db:"-" json:"is_public,omitempty" doc:"In the tree of a wiki: people without an account can read the page. Absent otherwise"`
-	PublicBelow bool `db:"-" json:"public_below,omitempty" doc:"In the tree of a wiki: a switch of this page or of one above includes the pages below it"`
+	// These are filled for the tree of a wiki only.
+	IsPublic       bool `db:"-" json:"is_public,omitempty" doc:"In the tree of a wiki: people without an account can read the page. Absent otherwise"`
+	PublicBySwitch bool `db:"-" json:"public_by_switch,omitempty" doc:"In the tree of a wiki: they can also while the switch of the wiki is off"`
+	PublicBelow    bool `db:"-" json:"public_below,omitempty" doc:"In the tree of a wiki: a switch of this page or of one above includes the pages below it"`
 
 	ConfirmedAt           *int64  `db:"confirmed_at" json:"-"`
 	ConfirmedBy           *string `db:"confirmed_by" json:"-"`

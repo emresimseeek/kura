@@ -18,7 +18,7 @@ import {
 import { CopyField, SwitchRow } from "@/features/settings/components/form";
 import { t } from "@/i18n";
 import { usePageLink, useWiki } from "./space";
-import { buildTree, flatten, type TreeNode } from "./tree-data";
+import { branchOf, isPublished } from "./tree-data";
 
 /** The switch that lets people without an account read one page. Only for who may turn it. */
 export function PublicPageDialog({
@@ -41,19 +41,6 @@ export function PublicPageDialog({
       </DialogContent>
     </Dialog>
   );
-}
-
-function findNode(nodes: TreeNode[], id: string): TreeNode | undefined {
-  for (const node of nodes) {
-    const found = node.page.id === id ? node : findNode(node.children, id);
-    if (found) return found;
-  }
-  return undefined;
-}
-
-/** What visitors could read of a page and of the pages below it: what is published. */
-function published(pages: PageNode[]) {
-  return pages.filter((item) => item.state === "published" && item.archived_at === null);
 }
 
 function Switches({ id, onClose }: { id: string; onClose: () => void }) {
@@ -98,10 +85,9 @@ function Form({ page, visitors, pages, onClose }: FormProps) {
   const [chosen, setChosen] = useState(false);
   const withChildren = visitors.own ? visitors.own.with_children : chosen;
 
-  const node = findNode(buildTree(pages), page.id);
-  const branch = node ? flatten([node]).map((item) => item.page) : [];
-  const alone = published(branch.slice(0, 1));
-  const all = published(branch);
+  const branch = branchOf(pages, page.id);
+  const alone = branch.slice(0, 1).filter(isPublished);
+  const all = branch.filter(isPublished);
   const shown = withChildren ? all : alone;
   const html = shown.filter((item) => item.kind === "html").length;
   const amount = t(on ? "wiki.public.readable" : "wiki.public.becomes", { count: shown.length });

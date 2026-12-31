@@ -1,11 +1,11 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useParams } from "@tanstack/react-router";
 import { Eye } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useUpdateProject } from "@/api/projects";
 import { publicPagesQuery, publicReleasesQuery } from "@/api/public";
 import type { ProjectDetail } from "@/api/types";
-import { useSetPublicWiki, useSpaces } from "@/api/wiki";
+import { usePages, useSetPublicWiki, useSpaces } from "@/api/wiki";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ErrorState } from "@/components/error-state";
 import { Line, Loading } from "@/components/skeletons";
@@ -36,6 +36,10 @@ interface SwitchProps {
   preview: ReactNode;
   previewLabel: string;
   address: string;
+  /** What is asked before it goes off, where going off does not end what it seems to. */
+  offQuestion?: { title: string; description: string; confirmLabel: string };
+  /** Said below the switch. */
+  note?: ReactNode;
 }
 
 function PublicSwitch({
@@ -53,8 +57,11 @@ function PublicSwitch({
   preview,
   previewLabel,
   address,
+  offQuestion,
+  note,
 }: SwitchProps) {
   const [asking, setAsking] = useState(false);
+  const [askingOff, setAskingOff] = useState(false);
   return (
     <div className="grid min-w-0 grid-cols-1 gap-2">
       <SwitchRow
@@ -65,10 +72,12 @@ function PublicSwitch({
         disabled={pending || (!on && amount === undefined)}
         onChange={(next) => {
           if (next) setAsking(true);
+          else if (offQuestion) setAskingOff(true);
           // The mutation reports its own failure.
           else set(false).catch(() => {});
         }}
       />
+      {note}
       {amount !== undefined && <p className="font-medium">{amount}</p>}
       {amount === undefined && !error && (
         <Loading className="flex h-5 items-center">
@@ -103,6 +112,15 @@ function PublicSwitch({
         destructive={false}
         onConfirm={() => set(true)}
       />
+      {offQuestion && (
+        <ConfirmDialog
+          open={askingOff}
+          onOpenChange={setAskingOff}
+          {...offQuestion}
+          destructive={false}
+          onConfirm={() => set(false)}
+        />
+      )}
     </div>
   );
 }
@@ -114,6 +132,27 @@ interface WikiSwitchProps {
   label: string;
 }
 
+/** Pages that visitors read although the switch of their wiki is off, and the way to them. */
+function StillPublic({ projectId, count }: { projectId: string | null; count: number }) {
+  const { slug = "", projectKey = "" } = useParams({ strict: false });
+  return (
+    <p className="font-medium">
+      {t("wiki.public.byThemselves", { count })}{" "}
+      <Link
+        {...(projectId
+          ? ({
+              to: "/w/$slug/p/$projectKey/wiki/{-$pageId}",
+              params: { slug, projectKey },
+            } as const)
+          : ({ to: "/w/$slug/wiki/{-$pageId}", params: { slug } } as const))}
+        className="rounded-sm underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {t("wiki.public.openWiki")}
+      </Link>
+    </p>
+  );
+}
+
 /** It is there at once and cannot be used until it knows its wiki, so that nothing moves. */
 export function PublicWikiSwitch({ workspaceId, projectId, label }: WikiSwitchProps) {
   const spaces = useSpaces(workspaceId);
@@ -122,6 +161,9 @@ export function PublicWikiSwitch({ workspaceId, projectId, label }: WikiSwitchPr
   const tree = useQuery({ ...publicPagesQuery(spaceId, true), enabled: space !== undefined });
   const set = useSetPublicWiki(workspaceId, spaceId);
   const on = space?.public_wiki === true;
+  // Switching the wiki off leaves the switches of single pages, so say how many pages they keep open.
+  const listed = usePages(space?.id, true);
+  const byThemselves = listed.data?.filter((page) => page.public_by_switch).length ?? 0;
   const pages = tree.data?.items;
   const html = pages?.filter((page) => page.kind === "html").length ?? 0;
   const count = pages
@@ -136,7 +178,29 @@ export function PublicWikiSwitch({ workspaceId, projectId, label }: WikiSwitchPr
       hidden={[t("wiki.public.hidden"), t("wiki.public.unfiltered")]}
       error={spaces.error ?? tree.error}
       onRetry={() => void (space ? tree.refetch() : spaces.refetch())}
-      pending={set.isPending || !space}
+      // Not off before it is known what stays. When that cannot be read, off is still possible.
+      pending={set.isPending || !space || (on && listed.isPending)}
+      offQuestion={
+        byThemselves > 0
+          ? {
+              title: t("wiki.public.offTitle"),
+              description: t("wiki.public.offDescription", { count: byThemselves }),
+              confirmLabel: t("wiki.public.offConfirm"),
+            }
+          : undefined
+      }
+      note={
+        <>
+          {!on && byThemselves > 0 && <StillPublic projectId={projectId} count={byThemselves} />}
+          {listed.error && (
+            <ErrorState
+              error={listed.error}
+              onRetry={() => void listed.refetch()}
+              className="items-start px-0 py-2 text-left"
+            />
+          )}
+        </>
+      }
       confirmTitle={t("wiki.public.confirmTitle")}
       confirmLabel={t("wiki.public.confirm")}
       set={set.mutateAsync}
