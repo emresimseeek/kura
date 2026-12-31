@@ -10,6 +10,7 @@ import { maxStepSeq, mergeSteps } from "@/features/agents/logic";
 import { api, isApiError } from "./client";
 import { keys } from "./keys";
 import { useOptimisticMutation } from "./optimistic";
+import { patchQueryData } from "./query-client";
 import type {
   AcceptedProposal,
   AcceptProposalInput,
@@ -58,7 +59,7 @@ export function patchJobInCache(queryClient: QueryClient, job: AgentJob) {
   queryClient.setQueryData<AgentJob>(keys.job(job.id), job);
 
   if (job.issue_id) {
-    queryClient.setQueryData<AgentJob[]>(keys.issueJobs(job.issue_id), (old) => {
+    patchQueryData<AgentJob[]>(queryClient, keys.issueJobs(job.issue_id), (old) => {
       if (!old) return old;
       const idx = old.findIndex((item) => item.id === job.id);
       if (idx === -1) return [job, ...old];
@@ -70,13 +71,13 @@ export function patchJobInCache(queryClient: QueryClient, job: AgentJob) {
       const data = query.state.data as IssueDetail | undefined;
       if (!data || data.id !== job.issue_id) continue;
       if (!data.job || data.job.id === job.id || job.created_at >= data.job.created_at) {
-        queryClient.setQueryData<IssueDetail>(query.queryKey, { ...data, job });
+        patchQueryData<IssueDetail>(queryClient, query.queryKey, { ...data, job });
       }
     }
   }
 
   if (job.talk_id) {
-    queryClient.setQueryData<ProjectTalk[]>(keys.projectTalks(job.project_id), (old) => {
+    patchQueryData<ProjectTalk[]>(queryClient, keys.projectTalks(job.project_id), (old) => {
       if (!old) return old;
       let changed = false;
       const next = old.map((talk) => {
@@ -90,7 +91,8 @@ export function patchJobInCache(queryClient: QueryClient, job: AgentJob) {
       return changed ? next : old;
     });
     if (job.agent_id) {
-      queryClient.setQueryData<ProjectTalk>(
+      patchQueryData<ProjectTalk>(
+        queryClient,
         keys.projectTalk(job.project_id, job.agent_id),
         (old) => {
           if (!old || old.id !== job.talk_id) return old;
@@ -100,7 +102,8 @@ export function patchJobInCache(queryClient: QueryClient, job: AgentJob) {
           return old;
         },
       );
-      queryClient.setQueryData<AgentJob[]>(
+      patchQueryData<AgentJob[]>(
+        queryClient,
         keys.projectTalkJobs(job.project_id, job.agent_id),
         (old) => {
           if (!old) return old;
@@ -149,7 +152,7 @@ export async function fetchNewJobSteps(
   if (incomingSeq !== undefined && incomingSeq <= after) return;
   const added = await fetchJobStepsAfter(jobId, after);
   if (added.length === 0) return;
-  queryClient.setQueryData<JobStep[]>(key, (current) => mergeSteps(current ?? [], added));
+  patchQueryData<JobStep[]>(queryClient, key, (current) => mergeSteps(current ?? [], added));
 }
 
 // Runners
@@ -781,10 +784,10 @@ export function useMarkTalkRead(projectId: string, agentId: string) {
     mutationFn: () => api.post<void>(`/projects/${projectId}/talks/${agentId}/read`),
     meta: { silent: true, background: true },
     onSuccess: () => {
-      queryClient.setQueryData<ProjectTalk[]>(keys.projectTalks(projectId), (old) =>
+      patchQueryData<ProjectTalk[]>(queryClient, keys.projectTalks(projectId), (old) =>
         old?.map((talk) => (talk.agent_id === agentId ? { ...talk, unread: false } : talk)),
       );
-      queryClient.setQueryData<ProjectTalk>(keys.projectTalk(projectId, agentId), (old) =>
+      patchQueryData<ProjectTalk>(queryClient, keys.projectTalk(projectId, agentId), (old) =>
         old ? { ...old, unread: false } : old,
       );
     },

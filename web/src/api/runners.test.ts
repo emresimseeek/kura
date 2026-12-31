@@ -59,12 +59,20 @@ describe("job steps pagination", () => {
     const calls = serveStepPages(allSteps);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     client.setQueryData<JobStep[]>(keys.jobSteps("j1"), allSteps.slice(0, 10));
+    await client.invalidateQueries({
+      queryKey: keys.jobSteps("j1"),
+      exact: true,
+      refetchType: "none",
+    });
+    const updatedAt = client.getQueryState(keys.jobSteps("j1"))?.dataUpdatedAt;
 
     await fetchNewJobSteps(client, "j1", 239);
 
     expect(calls.map((call) => call.query.after)).toEqual(["10", "210"]);
     const cached = client.getQueryData<JobStep[]>(keys.jobSteps("j1")) ?? [];
     expect(cached).toHaveLength(239);
+    expect(client.getQueryState(keys.jobSteps("j1"))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keys.jobSteps("j1"))?.dataUpdatedAt).toBe(updatedAt);
     expect(cached[0]).toMatchObject({ seq: 1, attempt: 1 });
     expect(cached[223]).toMatchObject({ seq: 224, attempt: 1 });
     expect(cached[224]).toMatchObject({ seq: 225, attempt: 2 });
