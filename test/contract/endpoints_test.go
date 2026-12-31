@@ -259,6 +259,7 @@ var endpoints = []endpoint{
 	{method: "PUT", path: "/usage", area: account, answer: "{saved: int, refused: id[]}", keys: true,
 		except: except(forbidden, outsider, viewer, member, lead, wsAdmin, owner, admin, limitedHere, limitedThere, readKey, noDeleteKey, hereKey, otherKey, adminKey)},
 	{method: "GET", path: "/projects/{id}/usage", area: project, answer: "UsageReport"},
+	{method: "GET", path: "/projects/{id}/usage/pulls", area: project, answer: "PullUsageReport"},
 	{method: "GET", path: "/workspaces/{id}/usage", area: workspace, answer: "UsageReport"},
 
 	// Comments, files, history
@@ -399,6 +400,12 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/workspaces/{id}/import", area: project, level: write,
 		answer: "{project_id: id, created: int, incomplete: int, failed: {row?: int, id?, detail: id}[]}"},
 	{method: "POST", path: "/spaces/{id}/import", area: project, level: write, answer: "WikiImport"},
+	{method: "POST", path: "/workspaces/{id}/import-connections", area: workspace, level: write, answer: "ImportConnection", flow: "TestJiraImportContract", noSuccess: true},
+	{method: "GET", path: "/import-connections/{id}/projects", area: open, answer: "ImportSourceProject[]", flow: "TestJiraImportContract", noSuccess: true},
+	{method: "POST", path: "/import-connections/{id}/check", area: open, answer: "ImportRun", flow: "TestJiraImportContract", noSuccess: true},
+	{method: "GET", path: "/imports/{id}", area: open, answer: "ImportRun", flow: "TestJiraImportContract", noSuccess: true},
+	{method: "PATCH", path: "/imports/{id}/mapping", area: open, answer: "ImportRun", flow: "TestJiraImportContract", noSuccess: true},
+	{method: "GET", path: "/imports/{id}/notes", area: open, answer: "ImportNote[]", flow: "TestJiraImportContract", noSuccess: true},
 	{method: "GET", path: "/calendar/{token}.ics", area: open, answer: file, flow: "TestCalendarFeed"},
 	{method: "GET", path: "/public/projects/{id}", area: open, answer: "PublicProject", flow: "TestPublicProject"},
 	{method: "GET", path: "/public/projects/{id}/issues", area: open, answer: "{items: PublicIssue[], total: int}", flow: "TestPublicProject"},

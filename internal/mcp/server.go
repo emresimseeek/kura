@@ -209,6 +209,7 @@ func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey, 
 	t.tasks()
 	t.discussion()
 	t.planning()
+	t.usage()
 	t.releases()
 	t.pages()
 	if jobKey {

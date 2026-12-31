@@ -473,8 +473,9 @@ var cases = map[string]func(x *env) request{
 		_, run := x.run(x.t)
 		return request{path: "/usage", body: usageOf(run, 1200)}
 	},
-	"GET /projects/{id}/usage":   func(x *env) request { return get(x.projectPath() + "/usage") },
-	"GET /workspaces/{id}/usage": func(x *env) request { return get(x.wsPath() + "/usage") },
+	"GET /projects/{id}/usage":       func(x *env) request { return get(x.projectPath() + "/usage") },
+	"GET /projects/{id}/usage/pulls": func(x *env) request { return get(x.projectPath() + "/usage/pulls") },
+	"GET /workspaces/{id}/usage":     func(x *env) request { return get(x.wsPath() + "/usage") },
 	"POST /projects/{id}/issues/plan": func(x *env) request {
 		return request{path: x.projectPath() + "/issues/plan", body: obj{"issue": obj{"title": "Import " + letters(6)},
 			"plan": []obj{{"ref": "api", "title": "The API"}, {"title": "The page", "blocked_by": []string{"api"}}}}}
@@ -763,6 +764,24 @@ var cases = map[string]func(x *env) request{
 		}
 		return request{path: space + "/import", body: upload{name: "docs.zip", mimeType: "application/zip", content: out.Bytes(), fields: map[string]string{"new_page": "Docs"}},
 			watch: space + "/pages"}
+	},
+	"POST /workspaces/{id}/import-connections": func(x *env) request {
+		return request{path: x.wsPath() + "/import-connections", body: obj{"kind": "jira_cloud", "address": "http://127.0.0.1:8080", "account": "a@example.com", "token": "tok"}}
+	},
+	"GET /import-connections/{id}/projects": func(x *env) request {
+		return get("/import-connections/" + unknownID + "/projects")
+	},
+	"POST /import-connections/{id}/check": func(x *env) request {
+		return request{path: "/import-connections/" + unknownID + "/check", body: obj{"source_key": "OPS"}}
+	},
+	"GET /imports/{id}": func(x *env) request {
+		return get("/imports/" + unknownID)
+	},
+	"PATCH /imports/{id}/mapping": func(x *env) request {
+		return request{path: "/imports/" + unknownID + "/mapping", body: obj{"target_key": "OPS"}}
+	},
+	"GET /imports/{id}/notes": func(x *env) request {
+		return get("/imports/" + unknownID + "/notes")
 	},
 
 	"GET /admin/overview": func(x *env) request { return get("/admin/overview") },

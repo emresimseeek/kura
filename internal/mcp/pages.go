@@ -405,7 +405,7 @@ func (t *toolset) pages() {
 		Archived bool   `json:"include_archived,omitempty"`
 		pageArgs
 	}
-	add(t, "list_pages", reads, "Wiki tree; without space_id/project, all wikis. By words use search.",
+	add(t, "list_pages", reads, "Wiki tree (default: all). Words: use search.",
 		func(ctx context.Context, c *call, in list) (any, error) {
 			if in.Depth < 0 {
 				return nil, refuse("depth must be 0 or greater")
@@ -539,7 +539,7 @@ func (t *toolset) pages() {
 		SourceLimit  *int   `json:"source_limit,omitempty" jsonschema:"HTML bytes (<=50000)"`
 		Download     bool   `json:"download,omitempty" jsonschema:"one-use URL"`
 	}
-	add(t, "get_page", reads, "Read page, links, files, revision; outline/section, source_offset, download.",
+	add(t, "get_page", reads, "Read page (outline/section/source_offset/download).",
 		func(ctx context.Context, c *call, in read) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
@@ -618,13 +618,13 @@ func (t *toolset) pages() {
 		inWiki
 		Title    string  `json:"title"`
 		Kind     *string `json:"kind,omitempty" jsonschema:"markdown/html"`
-		Body     *string "json:\"body,omitempty\" jsonschema:\"Markdown: [@Name](/u/USER_ID) mention, [Title](/p/PAGE_ID) page, NOVA-12 issue, - [ ]/- [x] checklist, |a|b| table, top-level > [!NOTE|TIP|IMPORTANT|WARNING|CAUTION] callout, ```mermaid, ```issues (pages), ![alt](/api/v1/files/ID#width=320)\""
+		Body     *string "json:\"body,omitempty\" jsonschema:\"Markdown: [@Name](/u/USER_ID), [Title](/p/PAGE_ID), NOVA-12, - [ ]/- [x], |a|b|, > [!NOTE|TIP|IMPORTANT|WARNING|CAUTION], ```mermaid, ```issues, ![alt](/api/v1/files/ID#width=320)\""
 		FileID   *string `json:"file_id,omitempty" jsonschema:".md/.markdown/.txt or HTML file ID"`
 		ParentID *string `json:"parent_page_id,omitempty" jsonschema:"parent"`
 		State    *string `json:"state,omitempty" jsonschema:"draft/published"`
 		Template *string `json:"template,omitempty" jsonschema:"name/ID"`
 	}
-	add(t, "create_page", adds, "Write lasting knowledge; without state, missing required template sections start as draft.",
+	add(t, "create_page", adds, "Write page; missing required sections start as draft.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			if deref(in.ParentID) != "" && in.SpaceID == "" && in.Project == "" {
 				parent, err := c.s.Page(ctx, c.a, *in.ParentID)

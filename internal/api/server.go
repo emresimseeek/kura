@@ -85,6 +85,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	registerPlanning(r)
 	registerFind(r)
 	registerTransfer(r)
+	registerImports(r)
 	registerAdmin(r)
 	registerLive(r)
 	registerGit(r)
