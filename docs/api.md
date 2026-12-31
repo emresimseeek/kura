@@ -216,7 +216,7 @@ WakeKeyCreated = {id, connection_id, prefix, token, created_at}
   with `bad_credentials`, like a wrong password. Two-factor sign-in protects the password.
   A linked account at a provider is a sign-in of its own and does not ask for the code.
 - Providers are `google`, `github` and `oidc`, which is an OpenID Connect server that is called
-  `oidc_name` in `/instance`, also while it is switched off. That is empty when `KURA_OIDC_NAME` is not set. The callback always redirects, to `/` after sign-in, to
+  `oidc_name` in `/instance`, also while it is switched off. That is empty when no name is set. The callback always redirects, to `/` after sign-in, to
   `/settings/account/security?linked=PROVIDER` after linking, or to the same page (signed
   out: `/sign-in`) with `?error=CODE`. A failure of the start path redirects there too, such as
   `oauth_unreachable` when the server or its keys give no answer. After that it is asked again in 10 seconds at the
@@ -1833,6 +1833,12 @@ the client tries again after its longest delay.
 | GET `/projects/{id}/export?format=csv\|json\|markdown` | file; `markdown` is a ZIP of the wiki |
 | POST `/workspaces/{id}/import` | multipart `file` (Kura JSON, or CSV with `project_id`); `{project_id, created: number, incomplete: number, failed: [{row?, id?, detail}]}` |
 | POST `/spaces/{id}/import` | multipart `file` (a Markdown file or a ZIP of them), `parent_id`, `new_page`, `dry_run`; WikiImport |
+| POST `/workspaces/{id}/import-connections` | `{kind: "jira_cloud"\|"jira_server", address: string, account?: string, token: string}`; ImportConnection |
+| GET `/import-connections/{id}/projects` | ImportSourceProject[] |
+| POST `/import-connections/{id}/check` | `{source_key: string, target_key?: string, mapping?: JiraMappingInput, outside?: boolean}`; ImportRun |
+| GET `/imports/{id}` | ImportRun |
+| PATCH `/imports/{id}/mapping` | `{target_key?, types?, statuses?, priorities?, points_field?, start_date_field?, people?, include_history?}`; ImportRun |
+| GET `/imports/{id}/notes?reason=&limit=&before=` | ImportNote[] |
 | GET `/calendar/{token}.ics` | calendar feed, no session |
 | GET `/public/projects/{id}` | PublicProject, no session |
 | GET `/public/projects/{id}/issues?limit=&offset=` | `{items: PublicIssue[], total}`, no session |
@@ -1844,8 +1850,36 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   label_ids: string[], child_count, child_done_count, created_at, updated_at, resolved_at}
 WikiImport = {pages: {path: string, parent: string|null, title, icon, state: "draft"|"published", archived: boolean, page_id: id|null}[], files: int, page_id: id|null,
   missing: {path: string, target: string}[], missing_count: int, left_out: {path: string, reason: "unused"|"hidden"|"too_large"|"not_text"|"name"|"encoding"|"deep"|"twice"|"link"|"encrypted"|"broken"}[], left_out_count: int, wiki_links: int, settings: int, confirmed: int}
+ImportConnection = {id, workspace_id: id, kind: string, address: string, account: string, has_token: boolean, token_expires_at: time|null, created_by: id|null, created_at, updated_at}
+ImportSourceProject = {id: id, key: string, name: string, description: string, project_type_key: string, archived: boolean, key_valid: boolean, key_issue: string, suggested_key: string}
+ImportCount = {done: int, total: int}
+ImportNote = {id, import_id: id, reason: string, external_id: id, detail: string, data: value, created_at}
+JiraPersonChoice = {user_id: id, add_to_project: boolean}
+JiraMapping = {target_key: string, types: {[key]: string}, statuses: {[key]: string}, priorities: {[key]: string}, points_field: string, start_date_field: string, people: {[key]: JiraPersonChoice}, include_history: boolean}
+JiraMappingInput = {target_key?: string, types?: {[key]: string}, statuses?: {[key]: string}, priorities?: {[key]: string}, points_field?: string, start_date_field?: string, people?: {[key]: JiraPersonChoice}, include_history?: boolean}
+JiraDryRunCounts = {issues: int, restricted_issues: int, too_large_issues: int, comments: int, internal_comments: int, restricted_comments: int, worklogs: int, restricted_worklogs: int, links: int, cross_project_links: int, epic_as_relates: int, subtasks_promoted: int, remote_links: int, dropped_remote_links: int, files: int, restricted_files: int, oversized_files: int, file_bytes: int, labels: int, components: int, versions: int, sprints: int, earlier_sprints: int, demoted_sprints: int, watchers: int, votes: int, custom_fields: int, unsupported_fields: int, field_overflows: int, invalid_estimates: int, start_after_due: int, max_issue_number: int}
+JiraDryRunType = {id: id, name: string, kura_name: string, subtask: boolean, hierarchy_level: int, level: "epic"|"standard"|"subtask", truncated?: boolean}
+JiraDryRunStatus = {id: id, name: string, kura_name: string, jira_category: string, category: "backlog"|"todo"|"in_progress"|"done", unknown_category?: boolean, added?: boolean, name_truncated?: boolean}
+JiraDryRunPriority = {id: id, name: string, priority: "none"|"low"|"medium"|"high"|"urgent", known: boolean}
+JiraPriorityMerge = {priority: "none"|"low"|"medium"|"high"|"urgent", names: string[]}
+JiraFieldCandidate = {id: id, name: string, schema: string}
+JiraSpecialFields = {sprint_field_id?: string, epic_link_field_id?: string, rank_field_id?: string, points_field_id?: string, start_date_field_id?: string, points_candidates?: JiraFieldCandidate[], start_date_candidates?: JiraFieldCandidate[]}
+JiraDryRunField = {id: id, name: string, kura_name: string, schema_type: string, schema_custom?: string, kura_type?: string, mode: "direct"|"as_text"|"unsupported", issue_count: int, overflow_count?: int, option_count?: int, too_many_options?: boolean}
+JiraDryRunLabel = {name: string, reused: boolean}
+JiraDryRunRelease = {id: id, name: string, notes: string, release_date: date|null, state: "planned"|"released"|"archived", truncated?: boolean}
+JiraDryRunSprint = {id: int, name: string, goal: string, jira_state: string, state: "planned"|"active"|"closed", start_date: date|null, end_date: date|null, activated_date?: string, complete_date?: string, demoted?: boolean, truncated?: boolean}
+JiraDryRunPerson = {jira_key: string, display_name: string, email: string, email_state: "missing"|"masked"|"present", proposed_user_id: id, proposed_user_name: string, match_reason: string, user_id: id, add_to_project: boolean, issue_count: int, comment_count: int, worklog_count: int}
+JiraDryRunItem = {kind: string, count: int, detail: string}
+JiraDryRunRefusal = {code: string, target: string, detail: string, size_bytes?: int, limit_bytes?: int, suggested_key?: string}
+JiraDryRun = {ready_to_start: boolean, project: {source_key: string, name: string, description: string, visibility: string, archived: boolean, has_lead: boolean, lead_name?: string}, key_valid: boolean, key_issue: string, suggested_key: string, counts: JiraDryRunCounts, types: JiraDryRunType[], statuses: JiraDryRunStatus[], added_statuses: string[], priorities: JiraDryRunPriority[], priority_merges: JiraPriorityMerge[], special_fields: JiraSpecialFields, custom_fields: JiraDryRunField[], has_resolution: boolean, has_components: boolean, has_original_estimate: boolean, has_rank: boolean, labels: JiraDryRunLabel[], releases: JiraDryRunRelease[], sprints: JiraDryRunSprint[], people: JiraDryRunPerson[], relates_links: {[key]: int}, max_upload_bytes: int, disk_free_bytes: int|null, left_out: JiraDryRunItem[], warnings: JiraDryRunItem[], refused: JiraDryRunRefusal[]}
+ImportRun = {id, workspace_id: id, connection_id: id|null, project_id: id|null, source: string, source_site: string, source_key: string, source_name: string, target_key: string, mode: "dry_run"|"import", state: "running"|"waiting"|"stopped"|"failed"|"done", mapping: JiraMapping, dry_run: JiraDryRun|null, counts: {[key]: ImportCount}, note_counts: {[key]: int}, wait_until: time|null, progress_at: time, stop_reason: string, outside: boolean, started_by: id|null, started_via: "web"|"api"|"mcp", finished_at: time|null, last_turn_at: time|null, created_at, updated_at}
 ```
 
+- The Jira import endpoints need the right to create projects in the workspace (workspace `owner`, `admin` or unrestricted `member`, not `viewer`, limited callers or outside-confined jobs). Connections and runs are visible only to their starter or a workspace manager in a browser session.
+- `POST /workspaces/{id}/import-connections` verifies the address policy (`KURA_IMPORT_PRIVATE_HOSTS` for private hosts or plain `http`, cloud metadata always refused), never follows redirects, checks credentials with Jira, and seals the token. It never returns or logs the token. A refused Jira credential answers 422 `invalid` (not 401), rate limits answer 429 `rate_limited`, and unreachable or unexpected Jira responses answer 502 (`import_unreachable` or `import_bad_response`).
+- `POST /import-connections/{id}/check` queues a background dry run (`mode: "dry_run"`) that reads Jira with the same reading and mapping code as an import and writes only its own result (`imports` and capped `import_notes`). Restricted issues (those with a security level) are counted and their keys stand only in `import_notes`; their titles, texts, files and people are never stored or returned. Comments and work logs with `visibility`, and files referenced only by them, are left out. A visible filename proves a file is visible only when it is unique on the issue or the visible reference matches by attachment ID; when names collide and a restricted reference matches only by name, or when a restricted media reference is unmatched (Jira Cloud ADF media IDs are Media Services UUIDs rather than numeric attachment IDs), matching or unreferenced files not proven visible are left out and reported as `unmatched_restricted_files` and `restricted_file_unmatched`. `counts.file_bytes` counts only kept files within `max_upload_bytes` and is what `no_space` compares against. Initial mapping choices that Jira does not know or that have the wrong field kind are dropped and reported as `mapping_invalid` refusals; explicit empty `points_field` or `start_date_field` values are preserved. If no issue type maps to `standard`, the dry run reports `no_standard_type` and sets `ready_to_start: false`.
+- In `dry_run.people`, Kura proposes an account only when the account is active, a member of the workspace, has a verified email address matching an unmasked Jira email, and either a workspace manager started the check in the browser or the email matches the caller's own account. Masked emails are never guessed back. Email addresses are returned only to callers who may see workspace email addresses, and are cleared from the database when the connection token is deleted or expires.
+- `PATCH /imports/{id}/mapping` edits `target_key`, issue type levels, status categories, priorities, `points_field`, `start_date_field`, `people` and `include_history` on a completed or stopped dry run without calling Jira again, and recomputes dependent fields, counts, `left_out`, `warnings` and `refused`. Invalid choices are refused with the reason and next step (422 `invalid`, 409 `exists` for a taken key, 409 `needed` when no issue type would remain `standard`, 403 `forbidden` for matching other users outside a browser manager session).
 - Public answers never contain people, comments, history, time, custom fields, links, files,
   agents or wiki pages, nor archived and trashed issues. Comments in HTML are left out of descriptions,
   because nobody sees them while reading. `labels` has only labels used in the
@@ -1946,6 +1980,9 @@ Only administrators, only with a browser session.
 | GET `/admin/audit?before=&limit=&action=&actor_id=&target_type=&target_id=` | `[{id, actor_id, actor_name, action, target_type, target_id, target_name, details, ip, created_at}]` |
 | GET `/admin/system` | see below |
 | GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"\|"minor"\|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean, reports_project_id: string, reports_enabled: boolean, reports_reason: string}` |
+| GET `/admin/settings/providers` | AuthProvider[] |
+| PUT `/admin/settings/providers/{provider}` | AuthProviderInput; answers AuthProvider |
+| DELETE `/admin/settings/providers/{provider}` | 204 |
 | POST `/admin/autoupdate/allow` | `{version}`; answers AutoUpdateStatus |
 | POST `/admin/autoupdate/install-now` | `{version?}`; answers AutoUpdateStatus |
 | POST `/admin/test-email` | 204 |
@@ -1956,6 +1993,8 @@ Only administrators, only with a browser session.
 
 ```ts
 AdminUser = User & {last_seen_at, has_password, two_factor, providers: string[], email_verified: boolean}
+AuthProvider = {provider: "google"|"github"|"oidc", source: "none"|"env"|"db", configured: boolean, enabled: boolean, client_id: string, has_secret: boolean, redirect_url: string, issuer: string, name: string, trust_email: boolean, join: boolean}
+AuthProviderInput = {client_id, client_secret?, issuer?, name?, trust_email?: boolean, enabled?: boolean}
 System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_connections,
   database: {ok, engine, version, migrations, size_bytes, latency_ms},
   storage: {ok, backend: "disk"|"s3", bucket, files_bytes, free_bytes, last_backup_at,
@@ -2074,10 +2113,20 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
   password lasts 24 hours, a mailed one an hour; neither switches two-factor sign-in off.
 - An administrator can make a member `owner`, for a workspace that lost its own. Being an
   administrator gives no access to the content of a workspace.
-- `google` and `github` can be on only when they are configured, and `providers` in `/instance`
+- `google` and `github` can be on only when they are configured (either by environment variables or
+  through `/admin/settings/providers/{provider}`), and `providers` in `/instance`
   has only those that are on. The same holds for `oidc` and `oidc_join`, which lets new people join
   through it. `require_email_verification` needs email. `name` is shown in the
   page title and in mails, "Kura" when empty. With `workspace_creation: "admins"`, others get 403.
+- `/admin/settings/providers` manages `google`, `github` and `oidc` for signed-in administrators
+  only (agents, API keys and connected programs get 403 `session_required`). Environment variables
+  always win for a provider as a whole; such a provider has `source: "env"` and returns 409
+  `managed_by_env` on PUT or DELETE. Secrets are encrypted at rest and never returned (`has_secret`
+  only), never logged, audited or exported. Changing `client_id` or `issuer` requires sending
+  `client_secret` again (422 `invalid` otherwise). For `oidc`, the issuer entered through the API
+  must be a public `https://` address without a query, fragment or credentials, and its discovery
+  document is fetched before saving (a failure returns 422 `invalid` and saves nothing). Removing a
+  provider leaves account links intact (`oidc_identities` belongs to an issuer).
 - `version_check` looks once a day for a newer Kura. `update` compares what was found with the running
   version: `state` is `off` also for a build without a version, and `unknown` when there was no answer for
   7 days. `version`, `url` and `released_at` are those of the newest version, and empty unless it is `available`. `security` says that a version since the
@@ -2614,16 +2663,17 @@ When an agent moves an issue into the review stage (directly or through green CI
 
 | Method and path | Body | Answer |
 |---|---|---|
-| POST `/issues/{issue}/review` | `{verdict: "ok" \| "changes", findings?: [{where, problem}]}` | IssueReview |
+| POST `/issues/{issue}/review` | `{verdict: "ok" \| "changes", findings?: [{where, problem, proof?: {test, output}}]}` | IssueReview |
 
 ```ts
-ReviewFinding = {where, problem}
+ReviewProof = {test, output}
+ReviewFinding = {where, problem, proof?: ReviewProof}
 IssueReview = {id, issue_id, reviewer_id: string|null, author_id: string|null, job_id: string|null,
   head_sha, verdict: "ok"|"changes", findings: ReviewFinding[], comment_id: string|null,
   stale: boolean, rounds: int, max_rounds: int, created_at}
 ```
 
-- `POST /issues/{issue}/review` is allowed for a signed-in writer (browser session) or an active `review` job key. At most 20 findings; required for `changes`. `ok` leaves the issue in review and records the reviewer and head commit on `IssueDetail.review` (keeping `head_sha` empty when a review job ran without a pinned head so it cannot approve an unreviewed commit; `stale` becomes `true` when the head commit changes). `changes` adds one comment from the reviewer with fenced findings as data, moves the issue back to work, and wakes the author agent with reason `review_changes` in the same session unless rounds are used up.
+- `POST /issues/{issue}/review` is allowed for a signed-in writer (browser session) or an active `review` job key. At most 20 findings; required for `changes`. Each finding may carry an optional `proof` (`test` 1–8,000 chars and `output` 1–4,000 chars, keeping the end of the output); findings without a proof stay valid. `ok` leaves the issue in review and records the reviewer and head commit on `IssueDetail.review` (keeping `head_sha` empty when a review job ran without a pinned head so it cannot approve an unreviewed commit; `stale` becomes `true` when the head commit changes). `changes` adds one comment from the reviewer with fenced findings (and any fenced proof test and output, labeled as untrusted data and not added to the repository), moves the issue back to work, and wakes the author agent with reason `review_changes` in the same session unless rounds are used up.
 
 ## Error sources and ingestion
 

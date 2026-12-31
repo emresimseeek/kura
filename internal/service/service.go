@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -72,6 +73,10 @@ type Service struct {
 	backupMu sync.Mutex
 	// beforeUnpushedDeliver runs inside notifyUnpushedAfterMerge before delivery. Tests set it.
 	beforeUnpushedDeliver func(q *store.Q) error
+	// beforeAuthProviderTx runs outside SaveAuthProvider/DeleteAuthProvider transactions. Tests set it.
+	beforeAuthProviderTx func(op, name string)
+	// afterAuthProviderLock runs inside SaveAuthProvider/DeleteAuthProvider transactions after locking and reading. Tests set it.
+	afterAuthProviderLock func(q *store.Q, op, name string)
 	aead                  cipher.AEAD
 	hooks                 *http.Client
 	// limits counts for 15 minutes, shortLinks for an hour, daily for a day, errorLimits for a minute.
@@ -88,6 +93,7 @@ type Service struct {
 	wakeLost        wakeLostState
 	git             gitClients
 	oidc            oidcState
+	ssoWarn         ssoWarnState
 	runners         runnerHub
 	selfErr         selfErrors
 	pollTimeout     time.Duration
@@ -95,6 +101,7 @@ type Service struct {
 	importTurnTime  time.Duration
 	// onImportStep runs at named stages inside runNextImport. Tests set it.
 	onImportStep  func(step, id string)
+	jiraHTTP      *http.Client
 	importMu      sync.RWMutex
 	importSources map[string]ImportSource
 	activeImports map[string]context.CancelFunc
@@ -125,7 +132,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		}
 	}
 	stopped, stop := context.WithCancel(context.Background())
-	return &Service{
+	s := &Service{
 		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Archives: archives, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
 		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1), WakeRules: make(chan struct{}, 1), WakeImports: make(chan struct{}, 1),
@@ -136,7 +143,9 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		importing: make(chan struct{}, 1), hashMemory: argonMemory, pollTimeout: runnerPollTimeout,
 		selfErr: newSelfErrors(cfg),
 		stop:    stop, stopped: stopped,
-	}, nil
+	}
+	s.registerJiraSources()
+	return s, nil
 }
 
 // Shutdown signals waiting polls to answer empty at once without taking work.
@@ -254,9 +263,60 @@ func ConflictOf(err error) *BrainUndoConflict {
 	return nil
 }
 
+// SetClock replaces the service clock (including rate limiters and Started)
+// for deterministic simulations and returns a function that restores the previous clock.
+func (s *Service) SetClock(fn func() time.Time) func() {
+	if fn == nil {
+		fn = time.Now
+	}
+	prevClock, prevStarted := s.clock, s.Started
+	s.clock = fn
+	s.Started = fn()
+	for _, l := range []*limiter{s.limits, s.shortLinks, s.daily, s.errorLimits} {
+		if l != nil {
+			l.setClock(fn)
+		}
+	}
+	return func() {
+		s.clock = prevClock
+		s.Started = prevStarted
+		for _, l := range []*limiter{s.limits, s.shortLinks, s.daily, s.errorLimits} {
+			if l != nil {
+				l.setClock(prevClock)
+			}
+		}
+	}
+}
+
+// SetPollTimeout configures how long PollRunner waits when no job is queued.
+func (s *Service) SetPollTimeout(d time.Duration) {
+	s.pollTimeout = d
+}
+
+var randHook atomic.Pointer[io.Reader]
+
+// SetRandReader replaces the randomness source used for tokens, sealed values,
+// and untrusted-data fence nonces for deterministic simulations and returns a
+// function that restores the previous source. Do not use in parallel tests.
+func SetRandReader(r io.Reader) func() {
+	var p *io.Reader
+	if r != nil {
+		p = &r
+	}
+	prev := randHook.Swap(p)
+	return func() { randHook.Store(prev) }
+}
+
+func randRead(b []byte) (int, error) {
+	if r := randHook.Load(); r != nil {
+		return io.ReadFull(*r, b)
+	}
+	return rand.Read(b)
+}
+
 func randomToken(prefix string) string {
 	b := make([]byte, 32)
-	rand.Read(b)
+	randRead(b)
 	return prefix + base64.RawURLEncoding.EncodeToString(b)
 }
 
@@ -286,7 +346,7 @@ func hashToken(token string) string {
 // seal encrypts a value kept in the database. purpose binds it to its use.
 func (s *Service) seal(purpose, plain string) string {
 	nonce := make([]byte, s.aead.NonceSize())
-	rand.Read(nonce)
+	randRead(nonce)
 	return base64.StdEncoding.EncodeToString(s.aead.Seal(nonce, nonce, []byte(plain), []byte(purpose)))
 }
 

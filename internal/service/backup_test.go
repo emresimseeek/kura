@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -433,6 +434,12 @@ func TestRestoreWithOtherKey(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		e.fill()
+		admin := e.makeAdmin()
+		oidcSrv := newSignInServer(t, e.clock)
+		e.HTTP = &http.Client{Transport: oidcSrv}
+		must(e.SaveAuthProvider(ctx, admin, "google", AuthProviderInput{ClientID: "g-id", ClientSecret: "g-secret"}))(t)
+		must(e.SaveAuthProvider(ctx, admin, "github", AuthProviderInput{ClientID: "gh-id", ClientSecret: "gh-secret"}))(t)
+		must(e.SaveAuthProvider(ctx, admin, "oidc", AuthProviderInput{Issuer: testIssuer, ClientID: "o-id", ClientSecret: "o-secret", Name: "Team ID"}))(t)
 		e.sql(`UPDATE two_factor SET confirmed_at = 1`)
 		target := filepath.Join(t.TempDir(), "kura.tar.gz")
 		must(e.Backup(ctx, target))(t)
@@ -440,6 +447,7 @@ func TestRestoreWithOtherKey(t *testing.T) {
 		cfg.DataDir, cfg.SecretKey = t.TempDir(), bytes.Repeat([]byte{8}, 32)
 		db := storetest.Empty(t, e.DB.Dialect)
 		s := must(New(db, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test"))(t)
+		s.HTTP = &http.Client{Transport: oidcSrv}
 		if err := s.Restore(ctx, target, false); err != ErrOtherKey {
 			t.Fatalf("got %v", err)
 		}
@@ -452,6 +460,32 @@ func TestRestoreWithOtherKey(t *testing.T) {
 		o := &env{Service: s, t: t}
 		if n := o.count(`SELECT COUNT(*) FROM webhooks WHERE enabled`) + o.count(`SELECT COUNT(*) FROM two_factor`) + o.count(`SELECT COUNT(*) FROM import_connections WHERE token IS NOT NULL`); n != 0 {
 			t.Errorf("%d webhooks, second factors and import tokens are still present", n)
+		}
+		if n := o.count(`SELECT COUNT(*) FROM settings WHERE key IN ('auth_google_secret', 'auth_github_secret', 'auth_oidc_secret')`); n != 0 {
+			t.Errorf("%d provider secrets are still present", n)
+		}
+		providers := must(s.AuthProviders(ctx, admin))(t)
+		wantIDs := []string{"g-id", "gh-id", "o-id"}
+		for i, p := range providers {
+			if p.Source != "db" || p.Configured || p.Enabled || p.HasSecret || p.ClientID != wantIDs[i] {
+				t.Errorf("restored provider %s = %+v", p.Provider, p)
+			}
+		}
+		if providers[2].Issuer != testIssuer || providers[2].Name != "Team ID" {
+			t.Errorf("restored oidc metadata = %+v", providers[2])
+		}
+		for _, tc := range []struct {
+			name string
+			in   AuthProviderInput
+		}{
+			{"google", AuthProviderInput{ClientID: "g-id", ClientSecret: "g-secret-new"}},
+			{"github", AuthProviderInput{ClientID: "gh-id", ClientSecret: "gh-secret-new"}},
+			{"oidc", AuthProviderInput{Issuer: testIssuer, ClientID: "o-id", ClientSecret: "o-secret-new", Name: "Team ID"}},
+		} {
+			saved := must(s.SaveAuthProvider(ctx, admin, tc.name, tc.in))(t)
+			if !saved.Configured || !saved.Enabled || !saved.HasSecret {
+				t.Errorf("re-entered %s = %+v", tc.name, saved)
+			}
 		}
 		must(o.login("tina@example.com", password, ""))(t)
 	})

@@ -1056,9 +1056,15 @@ export interface IssueMergeHold {
   max_auto_tries: number;
 }
 
+export interface ReviewProof {
+  test: string;
+  output: string;
+}
+
 export interface ReviewFinding {
   where: string;
   problem: string;
+  proof?: ReviewProof;
 }
 
 export interface IssueReview {
@@ -2978,6 +2984,31 @@ export interface AdminSettings {
   reports_project_id: string;
   reports_enabled: boolean;
   reports_reason: string;
+}
+
+export type AuthProviderSource = "none" | "env" | "db";
+
+export interface AuthProvider {
+  provider: Provider;
+  source: AuthProviderSource;
+  configured: boolean;
+  enabled: boolean;
+  client_id: string;
+  has_secret: boolean;
+  redirect_url: string;
+  issuer: string;
+  name: string;
+  trust_email: boolean;
+  join: boolean;
+}
+
+export interface AuthProviderInput {
+  client_id: string;
+  client_secret?: string;
+  issuer?: string;
+  name?: string;
+  trust_email?: boolean;
+  enabled?: boolean;
 }
 
 export type ReportKind = "missing" | "broken";

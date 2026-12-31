@@ -57,6 +57,7 @@ const (
 	notifyRules  = `{email: boolean, kinds: ("assigned"|"mentioned"|"commented"|"status"|"due")[], due_reminder_minutes: int, workspaces: NotificationRule[]}`
 	calendarFeed = "{active: boolean, project_id, url?}"
 	settings     = `{name, registration, google, github, workspace_creation: "everyone"|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"|"minor"|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean, reports_project_id: string, reports_enabled: boolean, reports_reason: string}`
+	authProvider = `{provider: "google"|"github"|"oidc", source: "none"|"env"|"db", configured: boolean, enabled: boolean, client_id: string, has_secret: boolean, redirect_url: string, issuer: string, name: string, trust_email: boolean, join: boolean}`
 )
 
 // endpoints holds every endpoint of docs/api.md, in the order of the document.
@@ -398,6 +399,12 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/workspaces/{id}/import", area: project, level: write,
 		answer: "{project_id: id, created: int, incomplete: int, failed: {row?: int, id?, detail: id}[]}"},
 	{method: "POST", path: "/spaces/{id}/import", area: project, level: write, answer: "WikiImport"},
+	{method: "POST", path: "/workspaces/{id}/import-connections", area: workspace, level: write, answer: "ImportConnection", flow: "TestJiraImportContract", noSuccess: true},
+	{method: "GET", path: "/import-connections/{id}/projects", area: open, answer: "ImportSourceProject[]", flow: "TestJiraImportContract", noSuccess: true},
+	{method: "POST", path: "/import-connections/{id}/check", area: open, answer: "ImportRun", flow: "TestJiraImportContract", noSuccess: true},
+	{method: "GET", path: "/imports/{id}", area: open, answer: "ImportRun", flow: "TestJiraImportContract", noSuccess: true},
+	{method: "PATCH", path: "/imports/{id}/mapping", area: open, answer: "ImportRun", flow: "TestJiraImportContract", noSuccess: true},
+	{method: "GET", path: "/imports/{id}/notes", area: open, answer: "ImportNote[]", flow: "TestJiraImportContract", noSuccess: true},
 	{method: "GET", path: "/calendar/{token}.ics", area: open, answer: file, flow: "TestCalendarFeed"},
 	{method: "GET", path: "/public/projects/{id}", area: open, answer: "PublicProject", flow: "TestPublicProject"},
 	{method: "GET", path: "/public/projects/{id}/issues", area: open, answer: "{items: PublicIssue[], total: int}", flow: "TestPublicProject"},
@@ -424,6 +431,9 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/admin/system", area: administration, answer: "System"},
 	{method: "GET", path: "/admin/settings", area: administration, answer: settings},
 	{method: "PATCH", path: "/admin/settings", area: administration, answer: settings},
+	{method: "GET", path: "/admin/settings/providers", area: administration, answer: "AuthProvider[]"},
+	{method: "PUT", path: "/admin/settings/providers/{provider}", area: administration, answer: "AuthProvider"},
+	{method: "DELETE", path: "/admin/settings/providers/{provider}", area: administration},
 	{method: "POST", path: "/admin/autoupdate/allow", area: administration, answer: "AutoUpdateStatus", flow: "TestAutoupdateEndpoints"},
 	{method: "POST", path: "/admin/autoupdate/install-now", area: administration, answer: "AutoUpdateStatus", flow: "TestAutoupdateEndpoints", noSuccess: true},
 	{method: "POST", path: "/admin/test-email", area: administration, flow: "TestForgottenPassword"},
