@@ -32,6 +32,7 @@ const (
 
 const (
 	reviewCommitRunnerVersion = "2.6.0"
+	ownHomeRunnerVersion      = "2.7.1"
 
 	waitOldRunner           = "Waiting: the runner needs Kura 2.2 or newer for this job, update it"
 	waitNeutralBranchRunner = "Waiting: the runner needs Kura 2.3 or newer for a neutral branch in a public repository, update it"

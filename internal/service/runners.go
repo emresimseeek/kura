@@ -895,6 +895,9 @@ type RunnerJob struct {
 	Minutes      int64             `json:"minutes"`
 	Repo         *RunnerJobRepo    `json:"repo"`
 	MCPServers   []RunnerMCPServer `json:"mcp_servers,omitempty"`
+	// OwnHome asks the runner to share no home, session folder or build home between this job
+	// and the other jobs of the project. Only the server decides it, from what the job works on.
+	OwnHome bool `json:"own_home,omitempty"`
 }
 
 type RunnerInputItem struct {
@@ -4368,8 +4371,18 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			if hasReviewPR && reviewPR.Outside {
 				outsideIssue = true
 			}
+			// Whoever reviews or builds a branch runs what was written on it.
+			if !outsideIssue && repo != nil {
+				outsideIssue, err = outsideBranch(ctx, q, chosenRepoID, chosenBranch, repo.BaseBranch, repo.ReviewBranch)
+				if err != nil {
+					return err
+				}
+			}
+			// A runner that knows own homes keeps the sessions of such jobs apart as well.
+			ownSession := outsideIssue && !lacksOwnHomes(runnerObj.Version)
 			if isTalk {
-				if !chosen.Switched {
+				// The session of a chat is not kept in an own home, so such a turn starts fresh.
+				if !chosen.Switched && !ownSession {
 					err = q.Get(ctx, &session, `SELECT session FROM project_talks WHERE id = ? AND runner_id = ? AND program = ?`, *j.TalkID, ra.RunnerID, chosenChoice.Program)
 					if err != nil && !store.NotFound(err) {
 						return err
@@ -4424,18 +4437,20 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 							return err
 						}
 						// Decide session continuation: keep only for the same agent, issue, program and runner
-						// when updated within brainSessionMaxIdle, and never resume an outside session for a
-						// normal job so it starts fresh with the project's full values.
+						// when updated within brainSessionMaxIdle, never resume an outside session for a
+						// normal job so it starts fresh with the project's full values, and never one that
+						// lies in another home than the job gets.
 						var sessRow struct {
 							RunnerID  *string `db:"runner_id"`
 							Session   string  `db:"session"`
 							UpdatedAt int64   `db:"updated_at"`
 							Outside   bool    `db:"outside"`
+							OwnHome   bool    `db:"own_home"`
 						}
-						err = q.Get(ctx, &sessRow, `SELECT runner_id, session, updated_at, outside FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`,
+						err = q.Get(ctx, &sessRow, `SELECT runner_id, session, updated_at, outside, own_home FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`,
 							*j.AgentID, is.ID, chosenChoice.Program)
 						if err == nil {
-							if deref(sessRow.RunnerID) == ra.RunnerID && sessRow.Session != "" && now-sessRow.UpdatedAt < brainSessionMaxIdle.Milliseconds() && (!sessRow.Outside || outsideIssue) {
+							if deref(sessRow.RunnerID) == ra.RunnerID && sessRow.Session != "" && now-sessRow.UpdatedAt < brainSessionMaxIdle.Milliseconds() && (!sessRow.Outside || outsideIssue) && sessRow.OwnHome == ownSession {
 								session = sessRow.Session
 								newSession = false
 								if outsideIssue && !sessRow.Outside {
@@ -4561,6 +4576,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 					Session:      session,
 					Minutes:      setup.MaxMinutes,
 					Repo:         nil,
+					OwnHome:      outsideIssue,
 				}
 				handed = true
 				return s.publishJobTarget(ctx, q, j.ID, nil, j.TalkID, p.ID, "job.changed", nil)
@@ -4648,6 +4664,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				Minutes:      setup.MaxMinutes,
 				Repo:         repo,
 				MCPServers:   mcpServers,
+				OwnHome:      outsideIssue,
 			}
 			handed = true
 			return s.publishJobTarget(ctx, q, j.ID, &is.ID, nil, p.ID, "job.changed", nil)
@@ -4697,6 +4714,21 @@ func hasUndeliveredOutsideJobInput(ctx context.Context, q *store.Q, jobID string
 	var outside bool
 	err := q.Get(ctx, &outside, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL AND outside_job)`, jobID)
 	return outside, err
+}
+
+// outsideBranch tells whether a job that worked on text from outside wrote one of the branches.
+// Reviews and merges change nothing on a branch.
+func outsideBranch(ctx context.Context, q *store.Q, repoID string, branches ...string) (bool, error) {
+	branches = slices.DeleteFunc(branches, func(b string) bool { return b == "" })
+	if repoID == "" || len(branches) == 0 {
+		return false, nil
+	}
+	var f filter
+	f.add("repo_id = ? AND outside_issue AND attempt > 0 AND reason NOT IN (?, ?)", repoID, jobReasonReview, jobReasonMerge)
+	f.in("branch", branches)
+	var wrote bool
+	err := q.Get(ctx, &wrote, `SELECT EXISTS (SELECT 1 FROM agent_jobs WHERE `+f.String()+`)`, f.args...)
+	return wrote, err
 }
 
 func jobIsOutsideIssue(ctx context.Context, q *store.Q, j AgentJob) (bool, error) {
@@ -4752,11 +4784,19 @@ func undeliveredInputs(ctx context.Context, q *store.Q, jobID string, issueID *s
 	var issueK string
 	var summary string
 	var summaryLoaded bool
+	// A chat turn takes such text while it runs only where a runner has one home for all of them.
+	talkHolds := false
+	if runningJob != nil && runningJob.IssueID == nil && !runningJob.OutsideIssue {
+		var err error
+		if talkHolds, err = runnerHasOwnHomes(ctx, q, runningJob.RunnerID); err != nil {
+			return nil, err
+		}
+	}
 	for _, r := range rows {
 		if holds[r.ID] {
 			continue
 		}
-		if runningJob != nil && r.OutsideJob && runningJob.IssueID != nil && !runningJob.OutsideIssue {
+		if runningJob != nil && r.OutsideJob && !runningJob.OutsideIssue && (runningJob.IssueID != nil || talkHolds) {
 			continue
 		}
 		if issueID != nil && issueK == "" {
@@ -4915,14 +4955,25 @@ func (s *Service) RunnerSession(ctx context.Context, ra RunnerActor, jobID strin
 			return nil
 		}
 		prog := firstNonEmpty(j.Program, setup.Program)
+		ownHome := false
+		if j.OutsideIssue {
+			if ownHome, err = runnerHasOwnHomes(ctx, q, &ra.RunnerID); err != nil {
+				return err
+			}
+		}
 		if j.TalkID != nil {
+			// The next turn of the chat goes on with the session it has in the home of the project.
+			if ownHome {
+				return nil
+			}
 			return q.Exec(ctx, `UPDATE project_talks SET runner_id = ?, program = ?, session = ?, updated_at = ? WHERE id = ?`,
 				ra.RunnerID, prog, session, s.clock().UnixMilli(), *j.TalkID)
 		}
-		return q.Exec(ctx, `INSERT INTO agent_sessions (agent_id, issue_id, program, runner_id, session, updated_at, outside) VALUES (?, ?, ?, ?, ?, ?, ?)
+		return q.Exec(ctx, `INSERT INTO agent_sessions (agent_id, issue_id, program, runner_id, session, updated_at, outside, own_home) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (agent_id, issue_id, program) DO UPDATE SET runner_id = excluded.runner_id, session = excluded.session, updated_at = excluded.updated_at,
+				own_home = excluded.own_home,
 				outside = (excluded.outside OR (agent_sessions.outside AND agent_sessions.session = excluded.session))`,
-			*j.AgentID, *j.IssueID, prog, ra.RunnerID, session, s.clock().UnixMilli(), j.OutsideIssue)
+			*j.AgentID, *j.IssueID, prog, ra.RunnerID, session, s.clock().UnixMilli(), j.OutsideIssue, ownHome)
 	})
 	if err != nil {
 		return err
