@@ -161,42 +161,77 @@ func (c *BuildWorkerClient) Remove(ctx context.Context, projectID, workKey strin
 	return nil
 }
 
-// ListCopies returns all build copies currently present on the build worker.
-func (c *BuildWorkerClient) ListCopies(ctx context.Context) ([]buildproto.BuildCopyRef, error) {
+// RemoveHome deletes an own build home with all in it.
+func (c *BuildWorkerClient) RemoveHome(ctx context.Context, homeID string) error {
 	if c == nil || c.Socket == "" {
-		return nil, nil
+		return nil
 	}
 	var d net.Dialer
 	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	conn, err := d.DialContext(dialCtx, "unix", c.Socket)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	defer conn.Close()
+	// Toolchains and module caches take longer to delete than one copy.
+	_ = conn.SetDeadline(time.Now().Add(time.Minute))
+	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgRemoveHome, ProjectID: homeID}); err != nil {
+		return err
+	}
+	var resp buildproto.WorkerMsg
+	if err := buildproto.ReadFrame(conn, &resp); err != nil {
+		return err
+	}
+	if resp.Type == buildproto.MsgError {
+		return errors.New(resp.Error)
+	}
+	return nil
+}
+
+// ListCopies returns all build copies currently present on the build worker.
+func (c *BuildWorkerClient) ListCopies(ctx context.Context) ([]buildproto.BuildCopyRef, error) {
+	copies, _, err := c.List(ctx)
+	return copies, err
+}
+
+// List returns the build copies and the own homes on the build worker.
+func (c *BuildWorkerClient) List(ctx context.Context) (copies []buildproto.BuildCopyRef, homes []string, err error) {
+	if c == nil || c.Socket == "" {
+		return nil, nil, nil
+	}
+	var d net.Dialer
+	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, err := d.DialContext(dialCtx, "unix", c.Socket)
+	if err != nil {
+		return nil, nil, err
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgList}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var out []buildproto.BuildCopyRef
 	for {
 		var resp buildproto.WorkerMsg
 		if err := buildproto.ReadFrame(conn, &resp); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		switch resp.Type {
 		case buildproto.MsgList:
+			homes = append(homes, resp.Homes...)
 			for _, ref := range resp.Copies {
 				if buildproto.ValidateProjectID(ref.ProjectID) == nil && buildproto.ValidateWorkKey(ref.WorkKey) == nil {
 					out = append(out, ref)
 				}
 			}
 		case buildproto.MsgDone:
-			return out, nil
+			return out, homes, nil
 		case buildproto.MsgError:
-			return nil, errors.New(resp.Error)
+			return nil, nil, errors.New(resp.Error)
 		default:
-			return nil, fmt.Errorf("unexpected list response %q", resp.Type)
+			return nil, nil, fmt.Errorf("unexpected list response %q", resp.Type)
 		}
 	}
 }

@@ -128,6 +128,24 @@ func ValidateWorkKey(key string) error {
 	return nil
 }
 
+// ownHomePrefix begins the name of a home that a job has for itself. Project IDs never do.
+const ownHomePrefix = "own-"
+
+// OwnHomeID names the home of the jobs of one issue or chat that share none with the other jobs
+// of their project. The name passes ValidateProjectID.
+func OwnHomeID(id string) string {
+	if ValidateProjectID(id) != nil || len(ownHomePrefix)+len(id) > 64 {
+		sum := sha256.Sum256([]byte(id))
+		id = hex.EncodeToString(sum[:16])
+	}
+	return ownHomePrefix + id
+}
+
+// IsOwnHomeID tells whether name was made by OwnHomeID.
+func IsOwnHomeID(name string) bool {
+	return strings.HasPrefix(name, ownHomePrefix) && ValidateProjectID(name) == nil
+}
+
 // ValidateProjectID validates a project folder identifier used to isolate builds.
 func ValidateProjectID(id string) error {
 	if !projectIDRe.MatchString(id) {
@@ -389,6 +407,7 @@ type WorkerMsg struct {
 	ProxyURL    string            `json:"proxy_url,omitempty"`
 	Deleted     []string          `json:"deleted,omitempty"`
 	Copies      []BuildCopyRef    `json:"copies,omitempty"`
+	Homes       []string          `json:"homes,omitempty"` // own homes, with the answer to list
 	Manifest    []FileManifest    `json:"manifest,omitempty"`
 
 	// Streaming file/output chunks.
@@ -454,14 +473,16 @@ type FileManifest struct {
 
 // Worker message types.
 const (
-	MsgHealth       = "health"
-	MsgRun          = "run"
-	MsgFileStart    = "file_start"
-	MsgFileData     = "file_data"
-	MsgFileEnd      = "file_end"
-	MsgRunStart     = "run_start"
-	MsgCancel       = "cancel"
-	MsgRemove       = "remove"
+	MsgHealth    = "health"
+	MsgRun       = "run"
+	MsgFileStart = "file_start"
+	MsgFileData  = "file_data"
+	MsgFileEnd   = "file_end"
+	MsgRunStart  = "run_start"
+	MsgCancel    = "cancel"
+	MsgRemove    = "remove"
+	// MsgRemoveHome removes an own home with all in it. A builder that does not know it keeps the home.
+	MsgRemoveHome   = "remove_home"
 	MsgList         = "list"
 	MsgClean        = "clean"
 	MsgStatus       = "status"

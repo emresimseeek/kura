@@ -496,8 +496,18 @@ func (s *Service) deliverTalkInput(ctx context.Context, q *store.Q, talkID, proj
 		return "", false, "", err
 	}
 	if outside || outsideJob {
+		// A turn that already runs in the home of the project is not confined now: it does not get
+		// the text of a confined job, and the next turn does.
+		confine := outsideJob
+		if confine && talkRunning {
+			held, err := runnerHasOwnHomes(ctx, q, target.RunnerID)
+			if err != nil {
+				return "", false, "", err
+			}
+			confine = !held
+		}
 		if err := q.Exec(ctx, `UPDATE agent_jobs SET brain_outside = (brain_outside OR ?), outside_issue = (outside_issue OR ?) WHERE id = ?`,
-			outside, outsideJob, target.ID); err != nil {
+			outside, confine, target.ID); err != nil {
 			return "", false, "", err
 		}
 	}

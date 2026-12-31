@@ -1118,7 +1118,7 @@ func (s *Service) messageJobWaitNote(ctx context.Context, q *store.Q, p Project,
 			return "", err
 		}
 	}
-	if waitDetail == "" && oneOf(j.Detail, waitOldRunner, waitNeutralBranchRunner) {
+	if waitDetail == "" && oneOf(j.Detail, waitOldRunner, waitNeutralBranchRunner, waitOpenCodeOutside) {
 		waitDetail = j.Detail
 	}
 	switch waitDetail {

@@ -500,7 +500,7 @@ func (w *Worker) cleanVolume(ctx context.Context, extraProtect buildproto.BuildC
 		return removed
 	}
 
-	// Steps 4 & 5: clear caches and 30-day unused mise tools of idle projects
+	// Steps 4 to 6: clear caches and 30-day unused mise tools of idle projects
 	// (oldest-used project first). Running and starting builds hold back new starts
 	// until caches can be cleaned; kept apps and open browsers only protect their own
 	// project's caches and defer cleanup until they end.
@@ -601,6 +601,29 @@ func (w *Worker) cleanCachesAndMiseLocked(ctx context.Context, root *os.Root, si
 		return mode == cleanAll || used > target || (mode == cleanFree && w.freeLow())
 	}
 
+	// Step 4: own homes of idle jobs, oldest used first. Only the next job of one issue uses such
+	// a home, so it goes before the caches that all jobs of a project use.
+	for _, pid := range w.projectsByAge(root) {
+		if !needMore() || ctx.Err() != nil {
+			break
+		}
+		if !buildproto.IsOwnHomeID(pid) {
+			continue
+		}
+		w.mu.Lock()
+		busy := w.isProjectBusyLocked(pid, extraProtect) || pid == extraProtect.ProjectID
+		w.mu.Unlock()
+		if busy {
+			continue
+		}
+		size := w.ownHomeSize(ctx, sizeFn, pid)
+		if err := w.deleteHome(ctx, root, pid); err != nil {
+			w.log.Warn("could not remove own build home", "project_id", pid, "err", err)
+			continue
+		}
+		used = max(0, used-size)
+	}
+
 	projects := w.projectsByAge(root)
 	var idleProjects []string
 	deferredByBuild := false
@@ -619,7 +642,7 @@ func (w *Worker) cleanCachesAndMiseLocked(ctx context.Context, root *os.Root, si
 	}
 	w.mu.Unlock()
 
-	// Step 4: caches of idle projects, oldest-used project first, tier order within each project.
+	// Step 5: caches of idle projects, oldest-used project first, tier order within each project.
 	for _, pid := range idleProjects {
 		if !needMore() || ctx.Err() != nil {
 			break
@@ -672,7 +695,7 @@ func (w *Worker) cleanCachesAndMiseLocked(ctx context.Context, root *os.Root, si
 		return used, deferredByBuild, deferredByApp
 	}
 
-	// Step 5: installed mise tools not used for 30 days across idle projects,
+	// Step 6: installed mise tools not used for 30 days across idle projects,
 	// oldest-used project first, then oldest tool last use first.
 	cutoff := now.Add(-miseUnusedAge).UnixMilli()
 	for _, pid := range idleProjects {
@@ -1194,4 +1217,52 @@ func (w *Worker) drainSyncFrames(conn io.Reader, deadlineSetter interface{ SetRe
 			return
 		}
 	}
+}
+
+func (w *Worker) ownHomeSize(ctx context.Context, sizeFn func(context.Context, string) int64, projectID string) int64 {
+	return sizeFn(ctx, filepath.Join(w.projects, projectID))
+}
+
+// deleteHome removes a build home with its copies and tools. The caller keeps builds of
+// that home from starting.
+func (w *Worker) deleteHome(ctx context.Context, root *os.Root, projectID string) error {
+	if err := removeTreeNoFollow(ctx, root, path.Join("projects", projectID), true); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	prefix := projectID + "/"
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.diskMeta.ProjectUsed, projectID)
+	for _, used := range []map[string]int64{w.diskMeta.CopyUsed, w.diskMeta.MiseUsed} {
+		for key := range used {
+			if strings.HasPrefix(key, prefix) {
+				delete(used, key)
+			}
+		}
+	}
+	w.saveDiskStateLocked()
+	return nil
+}
+
+// removeOwnHome removes the home that the jobs of one issue had for themselves. The home of a
+// project is never removed as a whole.
+func (w *Worker) removeOwnHome(ctx context.Context, projectID string) error {
+	if !buildproto.IsOwnHomeID(projectID) {
+		return errors.New("not an own build home")
+	}
+	key := copyKey(projectID, "")
+	w.mu.Lock()
+	if w.isProjectBusyLocked(projectID, buildproto.BuildCopyRef{}) || w.removing[key] {
+		w.mu.Unlock()
+		return errors.New("build home is in use")
+	}
+	w.removing[key] = true
+	w.mu.Unlock()
+	defer w.releaseCopyRemoval(buildproto.BuildCopyRef{ProjectID: projectID})
+	root, err := os.OpenRoot(w.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return w.deleteHome(ctx, root, projectID)
 }
