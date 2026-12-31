@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/emresimseeek/kura/internal/mdtext"
 )
 
 func TestConvertADFExamples(t *testing.T) {
@@ -468,4 +470,40 @@ func TestConvertADFLargeTable(t *testing.T) {
 			t.Fatalf("truncated = %v, len = %d", got.Truncated, len(got.Markdown))
 		}
 	})
+}
+
+func TestConvertADFCodeSpans(t *testing.T) {
+	doc := func(inlines string) []byte {
+		return []byte(`{"type":"doc","content":[{"type":"paragraph","content":[` + inlines + `]}]}`)
+	}
+	cases := []struct{ name, in, want string }{
+		{
+			"runs that differ only in emphasis",
+			`{"type":"text","text":"a","marks":[{"type":"code"}]},{"type":"text","text":"b","marks":[{"type":"code"},{"type":"strong"}]}`,
+			"`ab`",
+		},
+		{
+			"a span inside an unknown node",
+			`{"type":"text","text":"a","marks":[{"type":"code"}]},{"type":"x","content":[{"type":"text","text":"b","marks":[{"type":"code"}]}]}`,
+			"`a` `b`",
+		},
+	}
+	for _, tc := range cases {
+		if got := ConvertADF(doc(tc.in)).Markdown; got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	empty := `{"type":"doc","content":[{"type":"table","content":[{"type":"tableRow","content":[{"type":"tableCell","content":[{"type":"codeBlock"}]}]}]}]}`
+	if got := ConvertADF([]byte(empty)).Markdown; strings.Contains(got, "`") {
+		t.Errorf("empty code block in a cell wrote backticks: %q", got)
+	}
+
+	// The escapes double the text, so that the limit falls into the code.
+	long := `{"type":"text","text":"` + strings.Repeat("*", TextMaxBytes/2-10) + `"},{"type":"text","text":"` +
+		strings.Repeat("<", 100) + `","marks":[{"type":"code"}]}`
+	got := ConvertADF(doc(long))
+	if !got.Truncated || len(got.Markdown) > TextMaxBytes || !mdtext.EndsWithCodeSpan(got.Markdown) {
+		t.Errorf("cut left the code open: truncated %v, len %d, end %q", got.Truncated, len(got.Markdown), got.Markdown[len(got.Markdown)-30:])
+	}
 }

@@ -19,3 +19,41 @@ func TestFoldLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestTruncateMarkdownLeavesNoCodeSpanOpen(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		max  int
+		want string
+	}{
+		{"closed again", "a `<b>cd</b>` e", 6, "a `<b`"},
+		{"nothing of it fits", "a `bcdef`", 3, "a"},
+		{"longer fence", "``a`b`` x", 5, "``a``"},
+		{"cut inside the closing run", "``abc`` x", 6, "``ab``"},
+		{"after a closed fence", "```\nx\n```\n`abcdef`", 14, "```\nx\n```\n`ab`"},
+		{"inside a fence", "```\na ` b\n```", 8, "```\na ` "},
+		{"inside a quoted list fence", "- > ```sh\n  > echo `date`", 22, "- > ```sh\n  > echo `da"},
+		{"escaped backtick", "\\`abc def", 5, "\\`abc"},
+	}
+	for _, tc := range cases {
+		got, truncated := TruncateMarkdown(tc.in, tc.max)
+		if got != tc.want || !truncated {
+			t.Errorf("%s: TruncateMarkdown(%q, %d) = %q, %v, want %q", tc.name, tc.in, tc.max, got, truncated, tc.want)
+		}
+		if len(got) > tc.max {
+			t.Errorf("%s: %d bytes exceed %d", tc.name, len(got), tc.max)
+		}
+	}
+}
+
+func TestEmptyCodeWritesNoBackticks(t *testing.T) {
+	for _, in := range []string{"", "\n"} {
+		if got := InlineCodeSpanLines(in); got != "" {
+			t.Errorf("InlineCodeSpanLines(%q) = %q, want nothing", in, got)
+		}
+	}
+	if got := InlineCodeSpan("", false); got != "" {
+		t.Errorf("InlineCodeSpan of nothing = %q", got)
+	}
+}

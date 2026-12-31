@@ -8,6 +8,8 @@ import (
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/emresimseeek/kura/internal/mdtext"
 )
 
 // ConvertADF converts an Atlassian Document Format (ADF) JSON payload into
@@ -162,7 +164,7 @@ func (r *adfRenderer) renderBlockNodeWithMarker(node jsonVal, inTable bool, dept
 			return body, ""
 		}
 		if len(body) > TextMaxBytes {
-			body, _ = truncateUTF8(body, TextMaxBytes)
+			body, _ = truncateMarkdown(body)
 			r.wTruncated = true
 		}
 		return prefixLines(body, "> ", "> ", ">"), ""
@@ -181,7 +183,7 @@ func (r *adfRenderer) renderBlockNodeWithMarker(node jsonVal, inTable bool, dept
 			return head, ""
 		}
 		if len(body) > TextMaxBytes {
-			body, _ = truncateUTF8(body, TextMaxBytes)
+			body, _ = truncateMarkdown(body)
 			r.wTruncated = true
 		}
 		return head + "\n" + prefixLines(body, "> ", "> ", ">"), ""
@@ -838,6 +840,10 @@ func (r *adfRenderer) parseMarks(nodes []jsonVal) adfMarks {
 			r.c.addUnknown("mark:" + typ)
 		}
 	}
+	if m.code {
+		// A code span takes no emphasis: runs that differ only there are one span.
+		m.strong, m.em, m.strike, m.underline = false, false, false, false
+	}
 	return m
 }
 
@@ -866,6 +872,7 @@ func (r *adfRenderer) renderInlines(nodes []jsonVal, inTable bool, depth int, li
 	var prev adfInlinePiece
 	hasPrev := false
 	prevPlainStart := 0
+	endsCode := false
 	atLineStart := lineStart
 	var cachedMarks adfMarks
 	hasCached := false
@@ -891,10 +898,15 @@ func (r *adfRenderer) renderInlines(nodes []jsonVal, inTable bool, depth int, li
 				}
 			}
 		}
+		if sep := separateCodeSpan(endsCode, pc.text); sep != "" {
+			out = append(out, sep...)
+			r.addBytes(len(sep))
+		}
 		if pc.isPlain {
 			prevPlainStart = len(out)
 		}
 		out = append(out, pc.text...)
+		endsCode = mdtext.EndsWithCodeSpan(pc.text)
 		prev = pc
 		hasPrev = true
 		atLineStart = strings.HasSuffix(pc.text, "\n")

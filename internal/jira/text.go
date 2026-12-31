@@ -323,11 +323,25 @@ func formatTable(rows [][]string, maxBytes int) (string, bool) {
 	return mdtext.FormatTable(rows, maxBytes)
 }
 
+func truncateMarkdown(s string) (string, bool) {
+	return mdtext.TruncateMarkdown(s, TextMaxBytes)
+}
+
+// separateCodeSpan returns what goes between prev and next so that the
+// backticks of two code spans do not merge. Escaped text never starts with a
+// backtick, so one there opens a span.
+func separateCodeSpan(prevEndsCode bool, next string) string {
+	if prevEndsCode && strings.HasPrefix(next, "`") {
+		return " "
+	}
+	return ""
+}
+
 func finalizeResult(md string, c *textCollector) TextResult {
 	md = sanitizeUTF8(md)
 	md = strings.Trim(md, "\n")
 	if len(md) > TextMaxBytes {
-		md, _ = truncateUTF8(md, TextMaxBytes)
+		md, _ = truncateMarkdown(md)
 		c.truncated = true
 	}
 	return TextResult{
