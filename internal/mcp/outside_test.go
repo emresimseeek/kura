@@ -827,6 +827,29 @@ func TestConfinedJobEveryTool(t *testing.T) {
 		}
 	}
 
+	// Verify list_tasks with a saved filter is refused instead of dropping the filter conditions.
+	beforeFilter := e.dump(t)
+	for _, tc := range []struct {
+		label string
+		args  map[string]any
+	}{
+		{"list_tasks filter by id", map[string]any{"project": e.p.Key, "filter": e.filter}},
+		{"list_tasks filter by name", map[string]any{"project": e.p.Key, "filter": "OUTSIDE_CANARY_FILTER"}},
+		{"list_tasks unknown filter", map[string]any{"project": e.p.Key, "filter": "no-such-filter"}},
+		{"list_tasks filter without project", map[string]any{"filter": e.filter}},
+	} {
+		if text, okCall := e.real.call("list_tasks", tc.args); okCall {
+			t.Errorf("%s succeeded for confined job: %s", tc.label, text)
+		} else if !hasCode(text, []string{"outside_scope"}) || !strings.Contains(text, "saved filters") {
+			t.Errorf("%s returned %s, want outside_scope mentioning saved filters", tc.label, text)
+		} else {
+			checkNoCanary(t, tc.label, text)
+		}
+	}
+	if after := e.dump(t); after != beforeFilter {
+		diffDump(t, "list_tasks with saved filter", beforeFilter, after)
+	}
+
 	// Verify claim_task without task_id cannot take a ready foreign issue.
 	beforeClaimNext := e.dump(t)
 	if text, okCall := e.real.call("claim_task", map[string]any{"project": e.p.Key}); okCall {

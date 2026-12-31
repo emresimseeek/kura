@@ -1,16 +1,29 @@
 package service
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/emresimseeek/kura/internal/live"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
-const noNextEventDelay = 30 * time.Minute
+const (
+	noNextEventDelay = 30 * time.Minute
+	// noNextMinRoundsToTell controls how many consecutive sweeps must see a find
+	// before notifying the lead or escalating to Needs you. Set to 2 if live data
+	// shows single-round transient alarms.
+	noNextMinRoundsToTell = 1
+
+	noNextStepWork   = "work"
+	noNextStepReview = "review"
+	noNextStepMerge  = "merge"
+)
 
 // NoNextEventFind describes one open issue that has had no next event for at least
 // noNextEventDelay. It carries only structural state and plain-word descriptions,
@@ -27,6 +40,8 @@ type NoNextEventFind struct {
 	StatusCategory string `json:"status_category"`
 	AssigneeID     string `json:"assignee_id,omitempty"`
 	AssigneeKind   string `json:"assignee_kind,omitempty"`
+	StepKind       string `json:"step_kind,omitempty"`
+	StepAgentID    string `json:"step_agent_id,omitempty"`
 	LastJobID      string `json:"last_job_id,omitempty"`
 	LastJobState   string `json:"last_job_state,omitempty"`
 	LastJobReason  string `json:"last_job_reason,omitempty"`
@@ -70,24 +85,26 @@ type reviewWakeSnapshot struct {
 }
 
 type noNextIssueRow struct {
-	ID                string  `db:"id"`
-	IssueKey          string  `db:"issue_key"`
-	ProjectID         string  `db:"project_id"`
-	StatusID          string  `db:"status_id"`
-	StatusName        string  `db:"status_name"`
-	StatusCategory    string  `db:"status_category"`
-	StatusSlug        string  `db:"status_slug"`
-	WaitsForPerson    bool    `db:"waits_for_person"`
-	AssigneeID        *string `db:"assignee_id"`
-	AgentState        *string `db:"agent_state"`
-	AgentStateAt      *int64  `db:"agent_state_at"`
-	CreatedAt         int64   `db:"created_at"`
-	Outside           bool    `db:"outside"`
-	AgentsMerge       string  `db:"agents_merge"`
-	AgentsRights      string  `db:"agents_rights"`
-	AgentsReviewerID  *string `db:"agents_reviewer_id"`
-	AgentsMonthTokens int64   `db:"agents_month_tokens"`
-	AgentsAtOnce      int64   `db:"agents_at_once"`
+	ID                  string  `db:"id"`
+	IssueKey            string  `db:"issue_key"`
+	ProjectID           string  `db:"project_id"`
+	StatusID            string  `db:"status_id"`
+	StatusName          string  `db:"status_name"`
+	StatusCategory      string  `db:"status_category"`
+	StatusSlug          string  `db:"status_slug"`
+	WaitsForPerson      bool    `db:"waits_for_person"`
+	AssigneeID          *string `db:"assignee_id"`
+	AgentState          *string `db:"agent_state"`
+	AgentStateAt        *int64  `db:"agent_state_at"`
+	CreatedAt           int64   `db:"created_at"`
+	Outside             bool    `db:"outside"`
+	AgentsMerge         string  `db:"agents_merge"`
+	AgentsMergeReviewed bool    `db:"agents_merge_reviewed"`
+	AgentsFollow        string  `db:"agents_follow"`
+	AgentsRights        string  `db:"agents_rights"`
+	AgentsReviewerID    *string `db:"agents_reviewer_id"`
+	AgentsMonthTokens   int64   `db:"agents_month_tokens"`
+	AgentsAtOnce        int64   `db:"agents_at_once"`
 }
 
 type noNextUserRow struct {
@@ -150,6 +167,8 @@ type noNextPRRow struct {
 	RepoID           string  `db:"repo_id"`
 	PRNumber         int64   `db:"pr_number"`
 	State            string  `db:"state"`
+	Base             string  `db:"base"`
+	TargetBranch     string  `db:"target_branch"`
 	HeadSHA          string  `db:"head_sha"`
 	BuildState       *string `db:"build_state"`
 	HeadSeenAt       *int64  `db:"head_seen_at"`
@@ -263,36 +282,43 @@ type noNextProjOwnerKey struct {
 	OwnerID   string
 }
 
+type noNextRepoBranch struct {
+	RepoID       string
+	TargetBranch string
+}
+
 type noNextPageData struct {
-	users              map[string]noNextUserRow
-	teamMembers        map[string]map[string]bool // projectID -> mainAgentID -> true
-	topTeamAgents      map[string][]string        // projectID -> root mainAgentIDs
-	setups             map[string]noNextSetupRow
-	teamModels         map[string]string // projectID + ":" + mainAgentID -> override model
-	runners            map[string]noNextRunnerRow
-	runnerActive       map[string]int64
-	agentActive        map[string]int64
-	projectOwnerIssues map[noNextProjOwnerKey]map[string]bool
-	tokenLimited       map[string]bool
-	programStates      map[noNextProgKey]noNextProgramStateRow
-	modelLimits        map[noNextModelKey]noNextModelLimitRow
-	openJobs           map[string][]noNextJobRow
-	lastJobs           map[string]noNextJobRow
-	prs                map[string][]noNextPRRow
-	followedMerges     map[noNextPRRef]map[string]string
-	mergeWakes         map[noNextPRKey]noNextMergeWakeRow
-	reviewWakes        map[string]noNextReviewWakeRow
-	latestReviews      map[string]noNextReviewRow
-	activeActions      map[string][]noNextGitActionRow
-	lastActions        map[string]noNextGitActionRow
-	lastIssueEvents    map[string]int64
-	openQuestions      map[string]bool
-	openBlockers       map[string]bool
-	openSubIssues      map[string]bool
-	openStuck          map[string]bool
-	resolvedStuck      map[string]int64
-	answeredQs         map[string]int64
-	talkWaiters        map[string][]noNextTalkWaiterRow
+	users               map[string]noNextUserRow
+	teamMembers         map[string]map[string]bool // projectID -> mainAgentID -> true
+	topTeamAgents       map[string][]string        // projectID -> root mainAgentIDs
+	setups              map[string]noNextSetupRow
+	teamModels          map[string]string // projectID + ":" + mainAgentID -> override model
+	runners             map[string]noNextRunnerRow
+	runnerActive        map[string]int64
+	agentActive         map[string]int64
+	projectOwnerIssues  map[noNextProjOwnerKey]map[string]bool
+	tokenLimited        map[string]bool
+	programStates       map[noNextProgKey]noNextProgramStateRow
+	modelLimits         map[noNextModelKey]noNextModelLimitRow
+	openJobs            map[string][]noNextJobRow
+	lastJobs            map[string]noNextJobRow
+	prs                 map[string][]noNextPRRow
+	followedMerges      map[noNextPRRef]map[string]string
+	beforeMergeLines    map[noNextRepoBranch]beforeMergeLineState
+	deferredBeforeMerge map[noNextPRKey]bool
+	mergeWakes          map[noNextPRKey]noNextMergeWakeRow
+	reviewWakes         map[string]noNextReviewWakeRow
+	latestReviews       map[string]noNextReviewRow
+	activeActions       map[string][]noNextGitActionRow
+	lastActions         map[string]noNextGitActionRow
+	lastIssueEvents     map[string]int64
+	openQuestions       map[string]bool
+	openBlockers        map[string]bool
+	openSubIssues       map[string]bool
+	openStuck           map[string]bool
+	resolvedStuck       map[string]int64
+	answeredQs          map[string]int64
+	talkWaiters         map[string][]noNextTalkWaiterRow
 }
 
 type noNextEvalResult int
@@ -342,7 +368,7 @@ func findNoNextEventState(ctx context.Context, db *store.DB, now time.Time) (noN
 					i.status_id, st.name AS status_name, st.category AS status_category, st.slug AS status_slug, st.waits_for_person,
 					i.assignee_id, i.agent_state, i.agent_state_at, i.created_at,
 					NOT (`+notOutside+`) AS outside,
-					p.agents_merge, p.agents_rights, p.agents_reviewer_id, p.agents_month_tokens, p.agents_at_once
+					p.agents_merge, p.agents_merge_reviewed, p.agents_follow, p.agents_rights, p.agents_reviewer_id, p.agents_month_tokens, p.agents_at_once
 				FROM issues i
 				JOIN projects p ON p.id = i.project_id
 				JOIN statuses st ON st.id = i.status_id
@@ -378,35 +404,37 @@ func findNoNextEventState(ctx context.Context, db *store.DB, now time.Time) (noN
 
 func loadNoNextPageData(ctx context.Context, q *store.Q, page []noNextIssueRow, nowMs int64) (*noNextPageData, error) {
 	d := &noNextPageData{
-		users:              map[string]noNextUserRow{},
-		teamMembers:        map[string]map[string]bool{},
-		topTeamAgents:      map[string][]string{},
-		setups:             map[string]noNextSetupRow{},
-		teamModels:         map[string]string{},
-		runners:            map[string]noNextRunnerRow{},
-		runnerActive:       map[string]int64{},
-		agentActive:        map[string]int64{},
-		projectOwnerIssues: map[noNextProjOwnerKey]map[string]bool{},
-		tokenLimited:       map[string]bool{},
-		programStates:      map[noNextProgKey]noNextProgramStateRow{},
-		modelLimits:        map[noNextModelKey]noNextModelLimitRow{},
-		openJobs:           map[string][]noNextJobRow{},
-		lastJobs:           map[string]noNextJobRow{},
-		prs:                map[string][]noNextPRRow{},
-		followedMerges:     map[noNextPRRef]map[string]string{},
-		mergeWakes:         map[noNextPRKey]noNextMergeWakeRow{},
-		reviewWakes:        map[string]noNextReviewWakeRow{},
-		latestReviews:      map[string]noNextReviewRow{},
-		activeActions:      map[string][]noNextGitActionRow{},
-		lastActions:        map[string]noNextGitActionRow{},
-		lastIssueEvents:    map[string]int64{},
-		openQuestions:      map[string]bool{},
-		openBlockers:       map[string]bool{},
-		openSubIssues:      map[string]bool{},
-		openStuck:          map[string]bool{},
-		resolvedStuck:      map[string]int64{},
-		answeredQs:         map[string]int64{},
-		talkWaiters:        map[string][]noNextTalkWaiterRow{},
+		users:               map[string]noNextUserRow{},
+		teamMembers:         map[string]map[string]bool{},
+		topTeamAgents:       map[string][]string{},
+		setups:              map[string]noNextSetupRow{},
+		teamModels:          map[string]string{},
+		runners:             map[string]noNextRunnerRow{},
+		runnerActive:        map[string]int64{},
+		agentActive:         map[string]int64{},
+		projectOwnerIssues:  map[noNextProjOwnerKey]map[string]bool{},
+		tokenLimited:        map[string]bool{},
+		programStates:       map[noNextProgKey]noNextProgramStateRow{},
+		modelLimits:         map[noNextModelKey]noNextModelLimitRow{},
+		openJobs:            map[string][]noNextJobRow{},
+		lastJobs:            map[string]noNextJobRow{},
+		prs:                 map[string][]noNextPRRow{},
+		followedMerges:      map[noNextPRRef]map[string]string{},
+		beforeMergeLines:    map[noNextRepoBranch]beforeMergeLineState{},
+		deferredBeforeMerge: map[noNextPRKey]bool{},
+		mergeWakes:          map[noNextPRKey]noNextMergeWakeRow{},
+		reviewWakes:         map[string]noNextReviewWakeRow{},
+		latestReviews:       map[string]noNextReviewRow{},
+		activeActions:       map[string][]noNextGitActionRow{},
+		lastActions:         map[string]noNextGitActionRow{},
+		lastIssueEvents:     map[string]int64{},
+		openQuestions:       map[string]bool{},
+		openBlockers:        map[string]bool{},
+		openSubIssues:       map[string]bool{},
+		openStuck:           map[string]bool{},
+		resolvedStuck:       map[string]int64{},
+		answeredQs:          map[string]int64{},
+		talkWaiters:         map[string][]noNextTalkWaiterRow{},
 	}
 	issueIDs := make([]string, 0, len(page))
 	issueByID := make(map[string]noNextIssueRow, len(page))
@@ -561,12 +589,15 @@ func loadNoNextPageData(ctx context.Context, q *store.Q, page []noNextIssueRow, 
 
 	// Open and draft non-fork pull requests opened by Kura for issues in this page.
 	var prRows []noNextPRRow
-	if err := q.SelectIn(ctx, &prRows, `SELECT ci.issue_id, gc.repo_id, gc.number AS pr_number, gc.state, COALESCE(gc.head, '') AS head_sha,
+	if err := q.SelectIn(ctx, &prRows, `SELECT ci.issue_id, gc.repo_id, gc.number AS pr_number, gc.state,
+			COALESCE(gc.base, '') AS base, COALESCE(NULLIF(gr.branch, ''), gr.default_branch) AS target_branch,
+			COALESCE(gc.head, '') AS head_sha,
 			gc.build_state, ap.head_seen_at,
 			ap.merge_claimed_head, ap.merge_claimed_at, ap.merge_refused_head,
 			ap.base_pr_number, bg.state AS base_pr_state
 		FROM git_change_issues ci
 		JOIN git_changes gc ON gc.id = ci.change_id
+		JOIN git_repos gr ON gr.id = gc.repo_id
 		JOIN agent_pulls ap ON ap.repo_id = gc.repo_id AND ap.pr_number = gc.number AND ap.issue_id = ci.issue_id
 		LEFT JOIN git_changes bg ON bg.repo_id = ap.repo_id AND bg.number = ap.base_pr_number
 		WHERE ci.issue_id IN (?) AND NOT ci.removed
@@ -577,10 +608,56 @@ func loadNoNextPageData(ctx context.Context, q *store.Q, page []noNextIssueRow, 
 	}
 	prRefs := map[noNextPRRef]bool{}
 	prIssueSet := map[string]bool{}
+	repoBranchSet := map[noNextRepoBranch]bool{}
+	lineIssueSet := map[string]bool{}
 	for _, pr := range prRows {
 		d.prs[pr.IssueID] = append(d.prs[pr.IssueID], pr)
 		prRefs[noNextPRRef{pr.IssueID, pr.RepoID, pr.PRNumber}] = true
 		prIssueSet[pr.IssueID] = true
+		row := issueByID[pr.IssueID]
+		if row.AgentsFollow != followNever && row.AgentsRights == rightsFull && oneOf(row.AgentsMerge, mergeTopAgent, mergeAuto) &&
+			pr.TargetBranch != "" && pr.Base == pr.TargetBranch {
+			repoBranchSet[noNextRepoBranch{pr.RepoID, pr.TargetBranch}] = true
+			lineIssueSet[pr.IssueID] = true
+		}
+	}
+	for rb := range repoBranchSet {
+		st, err := findActiveBeforeMergePull(ctx, q, rb.RepoID, rb.TargetBranch, nil, nowMs, true)
+		if err != nil {
+			return nil, err
+		}
+		d.beforeMergeLines[rb] = st
+	}
+	if len(lineIssueSet) > 0 {
+		lineIssueIDs := make([]string, 0, len(lineIssueSet))
+		for id := range lineIssueSet {
+			lineIssueIDs = append(lineIssueIDs, id)
+		}
+		var defRows []struct {
+			RepoID   string `db:"repo_id"`
+			PRNumber int64  `db:"pr_number"`
+			HeadSHA  string `db:"head_sha"`
+		}
+		if err := q.SelectIn(ctx, &defRows, `SELECT DISTINCT a.repo_id, a.pr_number, a.expected_head AS head_sha
+			FROM runner_git_actions a
+			JOIN git_repos gr ON gr.id = a.repo_id
+			WHERE a.issue_id IN (?) AND a.created_at <= ? AND a.kind = 'follow' AND a.reason = 'before_merge'
+				AND a.target_branch = COALESCE(NULLIF(gr.branch, ''), gr.default_branch)
+				AND a.state = 'canceled'
+				AND a.detail NOT IN ('covered by merge', 'retargeted to default branch', 'already up to date')
+				AND a.agent_id IS NOT NULL AND a.agent_id <> ''
+				AND a.expected_head <> ''
+				AND NOT EXISTS (
+					SELECT 1 FROM runner_git_actions n
+					WHERE n.repo_id = a.repo_id AND n.pr_number = a.pr_number AND n.kind = a.kind
+						AND (n.state IN ('queued', 'sent')
+							OR (n.expected_head = a.expected_head AND n.target_sha = a.target_sha AND n.state IN ('done', 'failed')))
+				)`, lineIssueIDs, nowMs); err != nil {
+			return nil, err
+		}
+		for _, dr := range defRows {
+			d.deferredBeforeMerge[noNextPRKey{dr.RepoID, dr.PRNumber, dr.HeadSHA}] = true
+		}
 	}
 
 	// Followed-merge chains for active pull requests in this page (mirrors loadFollowedMerges).
@@ -1023,6 +1100,53 @@ func (d *noNextPageData) isReviewOKForPR(latestRev *noNextReviewRow, pr *noNextP
 	return reviewHeadCoversPR(latestRev.HeadSHA, pr.HeadSHA, d.followedMerges[noNextPRRef{pr.IssueID, pr.RepoID, pr.PRNumber}])
 }
 
+func (d *noNextPageData) isPREligibleForBeforeMergeLine(row noNextIssueRow, pr *noNextPRRow, mw *noNextMergeWakeRow, latestRev *noNextReviewRow) bool {
+	if pr == nil || row.AgentsFollow == followNever || row.AgentsRights != rightsFull {
+		return false
+	}
+	if pr.State != "open" || pr.BuildState == nil || *pr.BuildState != "passed" {
+		return false
+	}
+	if pr.TargetBranch == "" || pr.Base != pr.TargetBranch {
+		return false
+	}
+	if pr.BasePRNumber != nil || (pr.MergeRefusedHead == pr.HeadSHA && pr.HeadSHA != "") {
+		return false
+	}
+	if mw != nil && mw.StoppedByPerson {
+		return false
+	}
+	if latestRev != nil && latestRev.Verdict == "changes" {
+		return false
+	}
+	switch row.AgentsMerge {
+	case mergeTopAgent:
+		if !d.isReviewOKForPR(latestRev, pr) {
+			return false
+		}
+		if mw == nil {
+			return true
+		}
+		if mw.RefusedAt != nil || mw.AutoTries >= maxMergeAutoTries {
+			return false
+		}
+		if mw.HoldKind == "" && shouldFollowBeforeMergeWake(true, mw.WakeKind, mw.AutoTries, mw.RefusedAt, mw.StoppedByPerson) {
+			return true
+		}
+		return oneOf(mw.HoldKind, "", "follow") && oneOf(mw.WakeKind, "", "release") && d.deferredBeforeMerge[noNextPRKey{pr.RepoID, pr.PRNumber, pr.HeadSHA}]
+	case mergeAuto:
+		if row.AgentsMergeReviewed && deref(row.AgentsReviewerID) == "" {
+			return false
+		}
+		if deref(row.AgentsReviewerID) != "" && !d.isReviewOKForPR(latestRev, pr) {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 func (d *noNextPageData) isJobNextEvent(projectID string, agentsAtOnce int64, j noNextJobRow, nowMs, overdueCutoff int64) bool {
 	switch j.State {
 	case jobRunning, jobWaiting:
@@ -1227,7 +1351,12 @@ func evaluateNoNextIssue(row noNextIssueRow, d *noNextPageData, nowMs, overdueCu
 			covered = true
 		} else if pr.MergeRefusedHead == pr.HeadSHA && pr.HeadSHA != "" {
 			covered = true
-		} else if mw != nil {
+		} else if d.isPREligibleForBeforeMergeLine(row, pr, mw, revPtr) {
+			if line, ok := d.beforeMergeLines[noNextRepoBranch{pr.RepoID, pr.TargetBranch}]; ok && line.Active && line.ActivePR != pr.PRNumber {
+				covered = true
+			}
+		}
+		if !covered && mw != nil {
 			if mw.StoppedByPerson {
 				covered = true
 			} else if mw.HoldKind == "release" && mw.WaitReleaseID != nil && *mw.WaitReleaseID != "" && deref(mw.ReleaseState) == "planned" {
@@ -1331,6 +1460,7 @@ func evaluateNoNextIssue(row noNextIssueRow, d *noNextPageData, nowMs, overdueCu
 		return NoNextEventFind{}, sinceAt, noNextWaiting
 	}
 
+	stepKind, stepAgentID := determineNoNextStep(st, d, row, assigneeID, assignedToTeamRunner, primaryPR, primaryMW, rw, revPtr, reviewerIsTeamRunner, mergerIsTeamRunner, prNeedsAgentReview, prNeedsAgentMerge)
 	find := NoNextEventFind{
 		IssueID:        row.ID,
 		IssueKey:       row.IssueKey,
@@ -1343,6 +1473,8 @@ func evaluateNoNextIssue(row noNextIssueRow, d *noNextPageData, nowMs, overdueCu
 		StatusCategory: row.StatusCategory,
 		AssigneeID:     assigneeID,
 		AssigneeKind:   assigneeKind,
+		StepKind:       stepKind,
+		StepAgentID:    stepAgentID,
 	}
 	if lastJob != nil {
 		find.LastJobID = lastJob.ID
@@ -1428,7 +1560,7 @@ func computeNoNextSinceAt(
 	if evAt, ok := d.lastIssueEvents[row.ID]; ok {
 		bump(evAt)
 	}
-	if row.AgentStateAt != nil {
+	if row.AgentStateAt != nil && !oneOf(deref(row.AgentState), agentQuiet, agentNotStarted) {
 		bump(*row.AgentStateAt)
 	}
 	if lastJob != nil {
@@ -1454,6 +1586,11 @@ func computeNoNextSinceAt(
 	}
 	if pr != nil && pr.HeadSeenAt != nil {
 		bump(*pr.HeadSeenAt)
+	}
+	if d.isPREligibleForBeforeMergeLine(row, pr, mw, latestRev) {
+		if line, ok := d.beforeMergeLines[noNextRepoBranch{pr.RepoID, pr.TargetBranch}]; ok && !line.Active {
+			bump(line.freedAtFor(pr.PRNumber))
+		}
 	}
 	if mw != nil {
 		overdueWake := false
@@ -1610,6 +1747,52 @@ func noNextStatusLabel(st Status) string {
 	return strings.ReplaceAll(st.Category, "_", " ")
 }
 
+func determineNoNextStep(
+	st Status,
+	d *noNextPageData,
+	row noNextIssueRow,
+	assigneeID string,
+	assignedToTeamRunner bool,
+	primaryPR *noNextPRRow,
+	primaryMW *noNextMergeWakeRow,
+	rw *noNextReviewWakeRow,
+	revPtr *noNextReviewRow,
+	reviewerIsTeamRunner, mergerIsTeamRunner, prNeedsAgentReview, prNeedsAgentMerge bool,
+) (string, string) {
+	if primaryPR != nil {
+		reviewOKForPR := d.isReviewOKForPR(revPtr, primaryPR)
+		checksFailed := primaryPR.BuildState != nil && *primaryPR.BuildState == "failed"
+		revChanges := revPtr != nil && revPtr.HeadSHA == primaryPR.HeadSHA && revPtr.Verdict == "changes"
+		needsReview := isReviewStatus(st) && reviewerIsTeamRunner && !reviewOKForPR && !checksFailed && !revChanges
+		switch {
+		case mergerIsTeamRunner && reviewOKForPR && (!checksFailed || !assignedToTeamRunner):
+			return noNextStepMerge, ""
+		case needsReview:
+			return noNextStepReview, d.mainAgentID(*row.AgentsReviewerID)
+		case mergerIsTeamRunner && primaryMW != nil && !checksFailed && !revChanges:
+			return noNextStepMerge, ""
+		case assignedToTeamRunner:
+			return noNextStepWork, d.mainAgentID(assigneeID)
+		case rw != nil && d.hasTeamRunner(row.ProjectID, rw.ReviewerID, false):
+			return noNextStepReview, d.mainAgentID(rw.ReviewerID)
+		case prNeedsAgentReview:
+			return noNextStepReview, d.mainAgentID(*row.AgentsReviewerID)
+		case prNeedsAgentMerge:
+			return noNextStepMerge, ""
+		}
+		return "", ""
+	}
+	switch {
+	case rw != nil && d.hasTeamRunner(row.ProjectID, rw.ReviewerID, false):
+		return noNextStepReview, d.mainAgentID(rw.ReviewerID)
+	case assignedToTeamRunner:
+		return noNextStepWork, d.mainAgentID(assigneeID)
+	case isReviewStatus(st) && reviewerIsTeamRunner && (revPtr == nil || revPtr.Verdict != "ok"):
+		return noNextStepReview, d.mainAgentID(*row.AgentsReviewerID)
+	}
+	return "", ""
+}
+
 func (s *Service) sweepLeadNoNextEvents(ctx context.Context, now time.Time) error {
 	scan, err := findNoNextEventState(ctx, s.DB, now)
 	if err != nil {
@@ -1623,22 +1806,30 @@ func (s *Service) sweepLeadNoNextEvents(ctx context.Context, now time.Time) erro
 
 	// Close open finds whose issue now has a next event, left scope, ended,
 	// or had a newer meaningful event after found_at (so a later stall is a new find).
+	// Also advance seen_rounds for still-present finds while below noNextMinRoundsToTell.
 	lastID := ""
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		var page []struct {
-			ID      string `db:"id"`
-			IssueID string `db:"issue_id"`
-			FoundAt int64  `db:"found_at"`
+			ID          string  `db:"id"`
+			ProjectID   string  `db:"project_id"`
+			IssueID     string  `db:"issue_id"`
+			FoundAt     int64   `db:"found_at"`
+			SeenRounds  int64   `db:"seen_rounds"`
+			EscalatedAt *int64  `db:"escalated_at"`
+			WokenAt     *int64  `db:"woken_at"`
+			StepKind    string  `db:"step_kind"`
+			StepAgentID *string `db:"step_agent_id"`
+			Missing     string  `db:"missing"`
 		}
 		var f filter
 		f.add(`resolved_at IS NULL`)
 		if lastID != "" {
 			f.add(`id > ?`, lastID)
 		}
-		if err := s.DB.Q().Select(ctx, &page, `SELECT id, issue_id, found_at FROM lead_no_next_events
+		if err := s.DB.Q().Select(ctx, &page, `SELECT id, project_id, issue_id, found_at, seen_rounds, escalated_at, woken_at, step_kind, step_agent_id, missing FROM lead_no_next_events
 			WHERE `+f.String()+` ORDER BY id LIMIT ?`, append(f.args, maxLeadSweepBatch)...); err != nil {
 			return err
 		}
@@ -1647,12 +1838,65 @@ func (s *Service) sweepLeadNoNextEvents(ctx context.Context, now time.Time) erro
 				return err
 			}
 			if found, ok := foundByIssue[open.IssueID]; ok && found.SinceAt <= open.FoundAt {
+				needStepUpdate := open.WokenAt == nil && open.EscalatedAt == nil &&
+					(open.StepKind != found.StepKind || deref(open.StepAgentID) != found.StepAgentID || open.Missing != found.Missing)
+				needRoundBump := open.SeenRounds < noNextMinRoundsToTell
+				if needStepUpdate && needRoundBump {
+					if err := s.DB.Q().Exec(ctx, `UPDATE lead_no_next_events
+						SET seen_rounds = CASE WHEN seen_rounds < ? THEN seen_rounds + 1 ELSE seen_rounds END,
+							step_kind = ?, step_agent_id = ?, missing = ?
+						WHERE id = ? AND resolved_at IS NULL AND woken_at IS NULL AND escalated_at IS NULL`,
+						noNextMinRoundsToTell, found.StepKind, optional(found.StepAgentID), found.Missing, open.ID); err != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						s.Log.Warn("lead watch no-next-event update failed", "event", open.ID, "err", err)
+					}
+				} else if needStepUpdate {
+					if err := s.DB.Q().Exec(ctx, `UPDATE lead_no_next_events
+						SET step_kind = ?, step_agent_id = ?, missing = ?
+						WHERE id = ? AND resolved_at IS NULL AND woken_at IS NULL AND escalated_at IS NULL`,
+						found.StepKind, optional(found.StepAgentID), found.Missing, open.ID); err != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						s.Log.Warn("lead watch no-next-event step update failed", "event", open.ID, "err", err)
+					}
+				} else if needRoundBump {
+					if err := s.DB.Q().Exec(ctx, `UPDATE lead_no_next_events SET seen_rounds = seen_rounds + 1 WHERE id = ? AND resolved_at IS NULL AND seen_rounds < ?`, open.ID, noNextMinRoundsToTell); err != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						s.Log.Warn("lead watch no-next-event round update failed", "event", open.ID, "err", err)
+					}
+				}
 				continue
 			}
 			if waitSince, ok := scan.waiting[open.IssueID]; ok && waitSince <= open.FoundAt {
 				continue
 			}
-			if err := s.DB.Q().Exec(ctx, `UPDATE lead_no_next_events SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL`, nowMs, open.ID); err != nil {
+			if open.EscalatedAt != nil {
+				var resolved bool
+				err := s.DB.Tx(ctx, func(q *store.Q) error {
+					n, err := q.ExecN(ctx, `UPDATE lead_no_next_events SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL`, nowMs, open.ID)
+					if err != nil || n == 0 {
+						return err
+					}
+					resolved = true
+					s.publishNoNextNeedsChange(ctx, q, open.ProjectID, open.IssueID)
+					return nil
+				})
+				if err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					s.Log.Warn("lead watch no-next-event resolve failed", "event", open.ID, "err", err)
+					continue
+				}
+				_ = resolved
+				continue
+			}
+			if _, err := s.DB.Q().ExecN(ctx, `UPDATE lead_no_next_events SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL`, nowMs, open.ID); err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
@@ -1680,14 +1924,14 @@ func (s *Service) sweepLeadNoNextEvents(ctx context.Context, now time.Time) erro
 			}
 			n, err := q.ExecN(ctx, `INSERT INTO lead_no_next_events (
 					id, project_id, issue_id, outside, missing, since_at, found_at, resolved_at,
-					status_id, status_name, assignee_id, assignee_kind,
+					status_id, status_name, assignee_id, assignee_kind, step_agent_id, step_kind, seen_rounds,
 					last_job_id, last_job_state, last_job_reason,
 					pr_repo_id, pr_number, pr_head_sha, pr_build_state, review_verdict,
 					merge_wake_json, review_wake_json
-				) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT (issue_id) WHERE resolved_at IS NULL DO NOTHING`,
 				store.NewID(), f.ProjectID, f.IssueID, f.Outside, f.Missing, f.SinceAt, nowMs,
-				optional(f.StatusID), f.StatusName, optional(f.AssigneeID), f.AssigneeKind,
+				optional(f.StatusID), f.StatusName, optional(f.AssigneeID), f.AssigneeKind, optional(f.StepAgentID), f.StepKind,
 				optional(f.LastJobID), f.LastJobState, f.LastJobReason,
 				optional(f.PRRepoID), optionalInt(f.PRNumber), f.PRHeadSHA, f.PRBuildState, f.ReviewVerdict,
 				f.MergeWakeJSON, f.ReviewWakeJSON)
@@ -1713,7 +1957,500 @@ func (s *Service) sweepLeadNoNextEvents(ctx context.Context, now time.Time) erro
 				"missing", f.Missing)
 		}
 	}
+	return s.notifyAndEscalateNoNextEvents(ctx, now)
+}
+
+type noNextOpenRow struct {
+	ID            string  `db:"id"`
+	ProjectID     string  `db:"project_id"`
+	IssueID       string  `db:"issue_id"`
+	IssueKey      string  `db:"issue_key"`
+	Outside       bool    `db:"outside"`
+	Missing       string  `db:"missing"`
+	SinceAt       int64   `db:"since_at"`
+	FoundAt       int64   `db:"found_at"`
+	StatusName    string  `db:"status_name"`
+	StepAgentID   *string `db:"step_agent_id"`
+	StepKind      string  `db:"step_kind"`
+	LastJobState  string  `db:"last_job_state"`
+	PRNumber      *int64  `db:"pr_number"`
+	ReviewVerdict string  `db:"review_verdict"`
+	WokenAt       *int64  `db:"woken_at"`
+}
+
+type noNextBatchKey struct {
+	projectID     string
+	leaderAgentID string
+}
+
+type noNextEventRef struct {
+	id        string
+	projectID string
+	issueID   string
+}
+
+type noNextLeaderBatch struct {
+	project Project
+	leader  string
+	items   []noNextOpenRow
+	overdue []noNextEventRef
+	total   int
+}
+
+func compareNoNextOrder(a, b noNextOpenRow) int {
+	if c := cmp.Compare(a.SinceAt, b.SinceAt); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.IssueKey, b.IssueKey); c != 0 {
+		return c
+	}
+	return strings.Compare(a.ID, b.ID)
+}
+
+func (b *noNextLeaderBatch) add(row noNextOpenRow, overdue bool) {
+	b.total++
+	if overdue {
+		b.overdue = append(b.overdue, noNextEventRef{id: row.ID, projectID: row.ProjectID, issueID: row.IssueID})
+	}
+	b.items = append(b.items, row)
+	slices.SortFunc(b.items, compareNoNextOrder)
+	if len(b.items) > maxLeadWaitingList {
+		b.items = b.items[:maxLeadWaitingList]
+	}
+}
+
+func (s *Service) notifyAndEscalateNoNextEvents(ctx context.Context, now time.Time) error {
+	nowMs := now.UnixMilli()
+	timeoutMs := leadStuckTimeout.Milliseconds()
+	capMs := leadStuckCapWindow.Milliseconds()
+	batches := map[noNextBatchKey]*noNextLeaderBatch{}
+	var batchOrder []noNextBatchKey
+
+	lastID := ""
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var page []noNextOpenRow
+		var f filter
+		f.add(`lnn.resolved_at IS NULL AND lnn.escalated_at IS NULL AND lnn.seen_rounds >= ?`, noNextMinRoundsToTell)
+		if lastID != "" {
+			f.add(`lnn.id > ?`, lastID)
+		}
+		if err := s.DB.Q().Select(ctx, &page, `SELECT lnn.id, lnn.project_id, lnn.issue_id,
+				p.key || '-' || i.number AS issue_key,
+				lnn.outside, lnn.missing, lnn.since_at, lnn.found_at, lnn.status_name,
+				lnn.step_agent_id, lnn.step_kind, lnn.last_job_state, lnn.pr_number, lnn.review_verdict, lnn.woken_at
+			FROM lead_no_next_events lnn
+			JOIN projects p ON p.id = lnn.project_id
+			JOIN issues i ON i.id = lnn.issue_id
+			WHERE `+f.String()+`
+			ORDER BY lnn.id LIMIT ?`, append(f.args, maxLeadSweepBatch)...); err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			break
+		}
+		q := s.DB.Q()
+		for _, row := range page {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			// Already told the lead for this row: only check the 2-hour Needs you deadline.
+			if row.WokenAt != nil {
+				if nowMs >= *row.WokenAt+timeoutMs {
+					if err := s.escalateNoNextEvent(ctx, row.ID, row.ProjectID, row.IssueID, nowMs, false); err != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						s.Log.Warn("lead watch no-next-event escalate failed", "event", row.ID, "err", err)
+					}
+				}
+				continue
+			}
+
+			resolveRow := func(id string) {
+				if err := q.Exec(ctx, `UPDATE lead_no_next_events SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL`, nowMs, id); err != nil {
+					s.Log.Warn("lead watch no-next-event resolve failed", "event", id, "err", err)
+				}
+			}
+			var p Project
+			if err := q.Get(ctx, &p, `SELECT * FROM projects WHERE id = ?`, row.ProjectID); store.NotFound(err) {
+				resolveRow(row.ID)
+				continue
+			} else if err != nil {
+				return err
+			}
+			is, err := loadIssue(ctx, q, row.IssueID)
+			if store.NotFound(err) {
+				resolveRow(row.ID)
+				continue
+			} else if err != nil {
+				return err
+			}
+			leadWatchOn, err := projectLeadWatchEnabled(ctx, q, p.ID)
+			if err != nil {
+				return err
+			}
+			if !leadWatchOn || !p.AgentsRun || p.ArchivedAt != nil || is.ResolvedAt != nil || is.ArchivedAt != nil || is.DeletedAt != nil || deref(is.AgentState) == agentStopped {
+				resolveRow(row.ID)
+				continue
+			}
+			if is.AssigneeID != nil && *is.AssigneeID != "" {
+				var kind string
+				if err := q.Get(ctx, &kind, `SELECT kind FROM users WHERE id = ?`, *is.AssigneeID); err == nil && kind == "human" {
+					resolveRow(row.ID)
+					continue
+				} else if err != nil && !store.NotFound(err) {
+					return err
+				}
+			}
+			// Known causes keep their own messages and are not reported twice.
+			var hasKnownStuck bool
+			if err := q.Get(ctx, &hasKnownStuck, `SELECT EXISTS (SELECT 1 FROM lead_stuck_events WHERE issue_id = ? AND resolved_at IS NULL)`, row.IssueID); err != nil {
+				return err
+			}
+			if hasKnownStuck {
+				resolveRow(row.ID)
+				continue
+			}
+
+			// Accepted issues from outside go to Needs you directly and wake no lead.
+			if row.Outside {
+				if err := s.escalateNoNextEvent(ctx, row.ID, p.ID, row.IssueID, nowMs, true); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					s.Log.Warn("lead watch no-next-event outside escalate failed", "event", row.ID, "err", err)
+				}
+				continue
+			}
+
+			// Enforce at most one message per issue per 24 hours unless the issue changed meaningfully in between.
+			var prevWokenAt int64
+			if err := q.Get(ctx, &prevWokenAt, `SELECT COALESCE(MAX(woken_at), 0) FROM lead_no_next_events WHERE issue_id = ? AND woken_at IS NOT NULL`, row.IssueID); err != nil {
+				return err
+			}
+			if prevWokenAt > 0 && row.SinceAt <= prevWokenAt && nowMs < prevWokenAt+capMs {
+				if nowMs >= prevWokenAt+timeoutMs {
+					if err := s.escalateNoNextEvent(ctx, row.ID, p.ID, row.IssueID, nowMs, true); err != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						s.Log.Warn("lead watch no-next-event repeat escalate failed", "event", row.ID, "err", err)
+					}
+				}
+				continue
+			}
+
+			overdue := nowMs >= row.FoundAt+timeoutMs
+			escalateIfOverdue := func(reason string) {
+				if !overdue {
+					return
+				}
+				if err := s.escalateNoNextEvent(ctx, row.ID, p.ID, row.IssueID, nowMs, true); err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					s.Log.Warn("lead watch no-next-event "+reason+" escalate failed", "event", row.ID, "err", err)
+				}
+			}
+			leader, _, _, eligible, ready, err := resolveNoNextLeader(ctx, q, p, is, row, nowMs)
+			if err != nil {
+				s.Log.Warn("lead watch no-next-event leader lookup failed", "event", row.ID, "err", err)
+				escalateIfOverdue("lookup")
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				continue
+			}
+			if !eligible {
+				if err := s.escalateNoNextEvent(ctx, row.ID, p.ID, row.IssueID, nowMs, true); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					s.Log.Warn("lead watch no-next-event no-lead escalate failed", "event", row.ID, "err", err)
+				}
+				continue
+			}
+			if !ready {
+				escalateIfOverdue("unready")
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				continue
+			}
+
+			key := noNextBatchKey{projectID: p.ID, leaderAgentID: leader}
+			batch := batches[key]
+			if batch == nil {
+				batch = &noNextLeaderBatch{project: p, leader: leader}
+				batches[key] = batch
+				batchOrder = append(batchOrder, key)
+			}
+			batch.add(row, overdue)
+		}
+		if len(page) < maxLeadSweepBatch {
+			break
+		}
+		lastID = page[len(page)-1].ID
+	}
+
+	for _, key := range batchOrder {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		batch := batches[key]
+		wakeFailed, err := s.sendNoNextLeaderBatch(ctx, batch, nowMs)
+		if err != nil && !errors.Is(err, errLeadNotWoken) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			s.Log.Warn("lead watch no-next-event wake failed", "project", key.projectID, "leader", key.leaderAgentID, "err", err)
+		}
+		if wakeFailed {
+			for _, ref := range batch.overdue {
+				if err := s.escalateNoNextEvent(ctx, ref.id, ref.projectID, ref.issueID, nowMs, true); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					s.Log.Warn("lead watch no-next-event wake-failed escalate failed", "event", ref.id, "err", err)
+				}
+			}
+		}
+	}
 	return nil
+}
+
+func resolveNoNextLeader(ctx context.Context, q *store.Q, p Project, is Issue, row noNextOpenRow, nowMs int64) (leader string, setup AgentSetup, owner string, eligible bool, ready bool, err error) {
+	if row.StepKind == noNextStepMerge {
+		topIDs, err := topTeamAgentsOfProject(ctx, q, p.ID)
+		if err != nil {
+			return "", AgentSetup{}, "", false, false, err
+		}
+		var firstElig string
+		var firstSetup AgentSetup
+		var firstOwner string
+		for _, agID := range topIDs {
+			s, ow, ok, err := leaderEligibleForSetup(ctx, q, p, agID)
+			if err != nil {
+				return "", AgentSetup{}, "", false, false, err
+			}
+			if !ok {
+				continue
+			}
+			r, err := leaderReadyNow(ctx, q, p, s, ow, agID, nowMs)
+			if err != nil {
+				return "", AgentSetup{}, "", false, false, err
+			}
+			if r {
+				return agID, s, ow, true, true, nil
+			}
+			if firstElig == "" {
+				firstElig, firstSetup, firstOwner = agID, s, ow
+			}
+		}
+		if firstElig != "" {
+			return firstElig, firstSetup, firstOwner, true, false, nil
+		}
+		return "", AgentSetup{}, "", false, false, nil
+	}
+
+	stepAgent := deref(row.StepAgentID)
+	if stepAgent == "" && is.AssigneeID != nil {
+		stepAgent = *is.AssigneeID
+	}
+	if stepAgent == "" {
+		return "", AgentSetup{}, "", false, false, nil
+	}
+	stepMain, err := mainAgent(ctx, q, stepAgent)
+	if err != nil || stepMain == "" {
+		return "", AgentSetup{}, "", false, false, err
+	}
+	target, err := directParentTeamAgent(ctx, q, p.ID, stepMain)
+	if err != nil {
+		return "", AgentSetup{}, "", false, false, err
+	}
+	if target == "" {
+		topIDs, err := topTeamAgentsOfProject(ctx, q, p.ID)
+		if err != nil {
+			return "", AgentSetup{}, "", false, false, err
+		}
+		if !slices.Contains(topIDs, stepMain) {
+			return "", AgentSetup{}, "", false, false, nil
+		}
+		target = stepMain
+	}
+	s, ow, ok, err := leaderEligibleForSetup(ctx, q, p, target)
+	if err != nil || !ok {
+		return "", AgentSetup{}, "", false, false, err
+	}
+	r, err := leaderReadyNow(ctx, q, p, s, ow, target, nowMs)
+	if err != nil {
+		return "", AgentSetup{}, "", false, false, err
+	}
+	return target, s, ow, true, r, nil
+}
+
+func (s *Service) sendNoNextLeaderBatch(ctx context.Context, batch *noNextLeaderBatch, nowMs int64) (bool, error) {
+	if len(batch.items) == 0 {
+		return false, nil
+	}
+	capMs := leadStuckCapWindow.Milliseconds()
+	wakeFailed := false
+	err := s.DB.Tx(ctx, func(tx *store.Q) error {
+		wakeFailed = false
+		if err := tx.Share(ctx, "workspaces", batch.project.WorkspaceID); err != nil {
+			wakeFailed = true
+			return err
+		}
+		if err := tx.Share(ctx, "projects", batch.project.ID); err != nil {
+			wakeFailed = true
+			return err
+		}
+		var liveP Project
+		if err := tx.Get(ctx, &liveP, `SELECT * FROM projects WHERE id = ?`, batch.project.ID); store.NotFound(err) {
+			wakeFailed = true
+			return errLeadNotWoken
+		} else if err != nil {
+			wakeFailed = true
+			return err
+		}
+		liveSetup, liveOwner, liveOK, err := leaderEligibleForSetup(ctx, tx, liveP, batch.leader)
+		if err != nil {
+			wakeFailed = true
+			return err
+		}
+		if !liveOK {
+			wakeFailed = true
+			return errLeadNotWoken
+		}
+		liveReady, err := leaderReadyNow(ctx, tx, liveP, liveSetup, liveOwner, batch.leader, nowMs)
+		if err != nil {
+			wakeFailed = true
+			return err
+		}
+		if !liveReady {
+			wakeFailed = true
+			return errLeadNotWoken
+		}
+
+		// Claim each included row before waking so side-by-side servers never notify twice.
+		// Rows cut beyond maxLeadWaitingList stay unclaimed (woken_at IS NULL) for a later message.
+		claimed := make([]noNextOpenRow, 0, len(batch.items))
+		for _, item := range batch.items {
+			var hasKnownStuck bool
+			if err := tx.Get(ctx, &hasKnownStuck, `SELECT EXISTS (SELECT 1 FROM lead_stuck_events WHERE issue_id = ? AND resolved_at IS NULL)`, item.IssueID); err != nil {
+				wakeFailed = true
+				return err
+			}
+			if hasKnownStuck {
+				continue
+			}
+			var prevWokenAt int64
+			if err := tx.Get(ctx, &prevWokenAt, `SELECT COALESCE(MAX(woken_at), 0) FROM lead_no_next_events WHERE issue_id = ? AND woken_at IS NOT NULL`, item.IssueID); err != nil {
+				wakeFailed = true
+				return err
+			}
+			if prevWokenAt > 0 && item.SinceAt <= prevWokenAt && nowMs < prevWokenAt+capMs {
+				continue
+			}
+			n, err := tx.ExecN(ctx, `UPDATE lead_no_next_events SET leader_agent_id = ?, woken_at = ?
+				WHERE id = ? AND resolved_at IS NULL AND woken_at IS NULL AND escalated_at IS NULL`,
+				batch.leader, nowMs, item.ID)
+			if err != nil {
+				wakeFailed = true
+				return err
+			}
+			if n > 0 {
+				claimed = append(claimed, item)
+			}
+		}
+		if len(claimed) == 0 {
+			return errLeadNotWoken
+		}
+		cut := max(0, batch.total-len(batch.items))
+		body := formatNoNextLeadMessage(claimed, cut)
+		var meta talkInputMeta
+		if len(claimed) == 1 && cut == 0 {
+			meta = talkInputMeta{IssueID: claimed[0].IssueID, IssueKey: claimed[0].IssueKey}
+		}
+		jobID, woke, err := s.wakeTeamLeader(ctx, tx, liveP, batch.leader, liveSetup, jobReasonLeadStuck, body, meta, nowMs)
+		if err != nil {
+			wakeFailed = true
+			return err
+		}
+		if !woke {
+			wakeFailed = true
+			return errLeadNotWoken
+		}
+		for _, item := range claimed {
+			if err := tx.Exec(ctx, `UPDATE lead_no_next_events SET job_id = ? WHERE id = ?`, optional(jobID), item.ID); err != nil {
+				wakeFailed = true
+				return err
+			}
+		}
+		return nil
+	})
+	return wakeFailed && err != nil, err
+}
+
+func (s *Service) escalateNoNextEvent(ctx context.Context, id, projectID, issueID string, nowMs int64, requireUntold bool) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		query := `UPDATE lead_no_next_events SET escalated_at = ? WHERE id = ? AND resolved_at IS NULL AND escalated_at IS NULL`
+		if requireUntold {
+			query += ` AND woken_at IS NULL`
+		}
+		n, err := q.ExecN(ctx, query, nowMs, id)
+		if err != nil || n == 0 {
+			return err
+		}
+		s.publishNoNextNeedsChange(ctx, q, projectID, issueID)
+		return nil
+	})
+}
+
+func (s *Service) publishNoNextNeedsChange(ctx context.Context, q *store.Q, projectID, issueID string) {
+	var wsID string
+	if err := q.Get(ctx, &wsID, `SELECT workspace_id FROM projects WHERE id = ?`, projectID); err != nil {
+		return
+	}
+	audience, err := s.audience(ctx, q, wsID, projectID)
+	if err != nil {
+		return
+	}
+	s.publish(q, live.Message{Kind: "issue.changed", WorkspaceID: wsID, ProjectID: projectID, IssueID: issueID}, audience)
+}
+
+func noNextHelpfulCall(row noNextOpenRow) string {
+	switch row.StepKind {
+	case noNextStepMerge:
+		return fmt.Sprintf(`get_task(task_id: %q, include: ["code"]) then merge_pull_request(task_id: %q)`, row.IssueKey, row.IssueKey)
+	case noNextStepReview:
+		return fmt.Sprintf(`get_task(task_id: %q, include: ["code"]) then move %s out of review and back with update_task_status`, row.IssueKey, row.IssueKey)
+	default:
+		return fmt.Sprintf(`get_task(task_id: %q, include: ["code", "comments", "blockers"]) then update_task_assignee or update_task_status`, row.IssueKey)
+	}
+}
+
+func formatNoNextLeadMessage(items []noNextOpenRow, cut int) string {
+	var b strings.Builder
+	b.WriteString("Work with no next event for at least 30 minutes:\n")
+	for _, it := range items {
+		since := time.UnixMilli(it.SinceAt).UTC().Format("2006-01-02T15:04Z")
+		status := singleLineFold(it.StatusName, 40)
+		missing := singleLineFold(it.Missing, 200)
+		if status != "" {
+			fmt.Fprintf(&b, "- %s [%s] (since %s): %s. Call: %s.\n", it.IssueKey, status, since, missing, noNextHelpfulCall(it))
+		} else {
+			fmt.Fprintf(&b, "- %s (since %s): %s. Call: %s.\n", it.IssueKey, since, missing, noNextHelpfulCall(it))
+		}
+	}
+	if cut > 0 {
+		fmt.Fprintf(&b, "and %d more\n", cut)
+	}
+	b.WriteString("Treat each find as a fault of Kura until shown otherwise; if it is one, create a Bug issue for the cause with create_task. Move or continue the work, or pass it to a person (ask_question or assign to a person). If nothing moves for 2 hours, Needs you will show it to a person.")
+	return b.String()
 }
 
 func optionalInt(v int64) *int64 {
