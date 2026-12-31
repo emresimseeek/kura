@@ -753,6 +753,331 @@ func TestConvertStorageReviewFixes(t *testing.T) {
 			t.Fatalf("expected only /first after truncation, got truncated=%v pages=%#v", res.Truncated, res.Pages)
 		}
 	})
+
+	t.Run("adjacent inline code spans stay separate and safe", func(t *testing.T) {
+		const payload = "`&lt;img src=x onerror=alert(1)&gt;"
+		const linkPayload = "`[x](javascript:alert(1))"
+		exactCases := []struct {
+			name   string
+			in     string
+			wantMD string
+		}{
+			{
+				name:   "equal run lengths in paragraph",
+				in:     `<p><code>a</code><code>b</code></p>`,
+				wantMD: "`a` `b`",
+			},
+			{
+				name:   "reviewer example in paragraph",
+				in:     `<p><code>x</code><code>` + payload + `</code></p>`,
+				wantMD: "`x` `` `<img src=x onerror=alert(1)> ``",
+			},
+			{
+				name:   "different run lengths 2 then 1",
+				in:     "<p><code>`a`</code><code>b</code></p>",
+				wantMD: "`` `a` `` `b`",
+			},
+			{
+				name:   "different run lengths 1 then 2",
+				in:     "<p><code>a</code><code>`b`</code></p>",
+				wantMD: "`a` `` `b` ``",
+			},
+			{
+				name:   "different run lengths 3 then 2",
+				in:     "<p><code>``a``</code><code>`b`</code></p>",
+				wantMD: "``` ``a`` ``` `` `b` ``",
+			},
+			{
+				name:   "backtick-only spans",
+				in:     "<p><code>`</code><code>``</code></p>",
+				wantMD: "`` ` `` ``` `` ```",
+			},
+			{
+				name:   "trailing backslash inside code span",
+				in:     `<p><code>\</code><code>` + payload + `</code></p>`,
+				wantMD: "`\\` `` `<img src=x onerror=alert(1)> ``",
+			},
+			{
+				name:   "in strong",
+				in:     `<p><strong><code>a</code><code>b</code></strong></p>`,
+				wantMD: "**`a` `b`**",
+			},
+			{
+				name:   "in link label",
+				in:     `<p><a href="https://example.com"><code>a</code><code>b</code></a></p>`,
+				wantMD: "[`a` `b`](https://example.com)",
+			},
+			{
+				name:   "in table cell",
+				in:     `<table><tr><td><code>a</code><code>b</code></td></tr></table>`,
+				wantMD: "| `a` `b` |\n| --- |",
+			},
+		}
+		for _, tc := range exactCases {
+			t.Run(tc.name, func(t *testing.T) {
+				res := ConvertStorage(tc.in)
+				checkSafeMarkdown(t, tc.in, res)
+				if res.Markdown != tc.wantMD {
+					t.Errorf("got %q, want %q", res.Markdown, tc.wantMD)
+				}
+			})
+		}
+
+		codeMacroX := `<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[x]]></ac:plain-text-body></ac:structured-macro>`
+		codeMacroBad := "<ac:structured-macro ac:name=\"code\"><ac:plain-text-body><![CDATA[`<img src=x onerror=alert(1)>]]></ac:plain-text-body></ac:structured-macro>"
+		preX := `<pre>x</pre>`
+		preBad := "<pre>`<img src=x onerror=alert(1)></pre>"
+		safetyCases := []string{
+			`<p><code>x</code><code>` + linkPayload + `</code></p>`,
+			`<p><strong><code>x</code><code>` + payload + `</code></strong></p>`,
+			`<p><strong><code>x</code><code>` + linkPayload + `</code></strong></p>`,
+			`<p><a href="https://example.com"><code>x</code><code>` + payload + `</code></a></p>`,
+			`<p><a href="https://example.com"><code>x</code><code>` + linkPayload + `</code></a></p>`,
+			`<p><ac:link><ri:page ri:content-title="Doc"/><ac:link-body><code>x</code><code>` + payload + `</code></ac:link-body></ac:link></p>`,
+			`<table><tr><td><code>x</code><code>` + payload + `</code></td></tr></table>`,
+			`<p><strong>` + codeMacroX + codeMacroBad + `</strong></p>`,
+			`<p><a href="https://example.com">` + codeMacroX + codeMacroBad + `</a></p>`,
+			`<p><ac:link><ri:page ri:content-title="Doc"/><ac:link-body>` + codeMacroX + codeMacroBad + `</ac:link-body></ac:link></p>`,
+			`<p><strong>` + preX + preBad + `</strong></p>`,
+			`<p><a href="https://example.com">` + preX + preBad + `</a></p>`,
+			`<p><ac:link><ri:page ri:content-title="Doc"/><ac:link-body>` + preX + preBad + `</ac:link-body></ac:link></p>`,
+			`<p><a href="https://example.com"><code>x</code>` + codeMacroBad + `</a></p>`,
+			`<p><a href="https://example.com"><ac:structured-macro ac:name="info"><ac:rich-text-body><code>x</code></ac:rich-text-body></ac:structured-macro><code>` + payload + `</code></a></p>`,
+			`<p><code>x</code><ac:link><ri:page ri:content-title="Doc"/><ac:link-body><code>` + payload + `</code></ac:link-body></ac:link></p>`,
+			`<p><ac:link><ri:page ri:content-title="A"/><ac:link-body><code>x</code></ac:link-body></ac:link><ac:link><ri:page ri:content-title="B"/><ac:link-body><code>` + payload + `</code></ac:link-body></ac:link></p>`,
+			`<p><a><code>x</code></a><a><code>` + payload + `</code></a></p>`,
+			`<p><a href="javascript:alert(1)"><code>x</code></a><a href="javascript:alert(1)"><code>` + payload + `</code></a></p>`,
+			`<p><code>x</code><a href="/p"><code>` + payload + `</code></a></p>`,
+		}
+		for _, in := range safetyCases {
+			res := ConvertStorage(in)
+			checkSafeMarkdown(t, in, res)
+			if fb := applyFallbacks(res); fb != res.Markdown {
+				checkSafeMarkdown(t, in+" (fallback)", StorageResult{Markdown: fb, Truncated: res.Truncated})
+			}
+		}
+	})
+
+	t.Run("empty inline code body emits nothing and keeps title", func(t *testing.T) {
+		emptyCode := `<ac:structured-macro ac:name="code"><ac:plain-text-body></ac:plain-text-body></ac:structured-macro>`
+		titledEmptyCode := `<ac:structured-macro ac:name="code"><ac:parameter ac:name="title">Snippet</ac:parameter><ac:plain-text-body></ac:plain-text-body></ac:structured-macro>`
+		newlineCode := "<ac:structured-macro ac:name=\"code\"><ac:plain-text-body><![CDATA[\n]]></ac:plain-text-body></ac:structured-macro>"
+		badCode := "<ac:structured-macro ac:name=\"code\"><ac:plain-text-body><![CDATA[`<img src=x onerror=alert(1)>]]></ac:plain-text-body></ac:structured-macro>"
+		cases := []struct {
+			name   string
+			in     string
+			wantMD string
+		}{
+			{
+				name:   "empty code macro then hostile code macro in table cell",
+				in:     `<table><tr><td>` + emptyCode + badCode + `</td></tr></table>`,
+				wantMD: "| `` `<img src=x onerror=alert(1)> `` |\n| --- |",
+			},
+			{
+				name:   "empty titled code macro in table cell",
+				in:     `<table><tr><td>` + titledEmptyCode + badCode + `</td></tr></table>`,
+				wantMD: "| **Snippet**<br>`` `<img src=x onerror=alert(1)> `` |\n| --- |",
+			},
+			{
+				name:   "empty code macro alone in table cell",
+				in:     `<table><tr><td>` + emptyCode + `</td></tr></table>`,
+				wantMD: "|  |\n| --- |",
+			},
+			{
+				name:   "newline-only code macro in table cell",
+				in:     `<table><tr><td>` + newlineCode + badCode + `</td></tr></table>`,
+				wantMD: "| `` `<img src=x onerror=alert(1)> `` |\n| --- |",
+			},
+			{
+				name:   "empty pre then hostile pre in table cell",
+				in:     "<table><tr><td><pre></pre><pre>`<img src=x onerror=alert(1)></pre></td></tr></table>",
+				wantMD: "| `` `<img src=x onerror=alert(1)> `` |\n| --- |",
+			},
+			{
+				name:   "empty plain-text-body in table cell",
+				in:     `<table><tr><td><ac:plain-text-body></ac:plain-text-body>` + badCode + `</td></tr></table>`,
+				wantMD: "| `` `<img src=x onerror=alert(1)> `` |\n| --- |",
+			},
+			{
+				name:   "empty code macro inline with and without title",
+				in:     `<p><a href="https://example.com">` + emptyCode + titledEmptyCode + `</a></p>`,
+				wantMD: "[**Snippet**](https://example.com)",
+			},
+			{
+				name:   "empty pre and plain-text-body inline",
+				in:     `<a href="https://example.com"><pre></pre><ac:plain-text-body></ac:plain-text-body>ok</a>`,
+				wantMD: "[ok](https://example.com)",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				res := ConvertStorage(tc.in)
+				checkSafeMarkdown(t, tc.in, res)
+				if res.Markdown != tc.wantMD {
+					t.Errorf("got %q, want %q", res.Markdown, tc.wantMD)
+				}
+			})
+		}
+	})
+
+	t.Run("truncation at MaxTextBytes does not leave inline code span open", func(t *testing.T) {
+		assertNoOpenInlineCode := func(t *testing.T, name string, res StorageResult) {
+			t.Helper()
+			if !res.Truncated {
+				t.Fatalf("%s: expected Truncated=true", name)
+			}
+			if len(res.Markdown) > MaxTextBytes {
+				t.Fatalf("%s: markdown exceeded MaxTextBytes: %d", name, len(res.Markdown))
+			}
+			if !utf8.ValidString(res.Markdown) {
+				t.Fatalf("%s: invalid UTF-8", name)
+			}
+			checkSafeMarkdown(t, name, res)
+			lines := strings.Split(res.Markdown, "\n")
+			last, _ := stripQuotePrefixes(lines[len(lines)-1])
+			for i := 0; i < len(last); {
+				if last[i] == '\\' && i+1 < len(last) {
+					i += 2
+					continue
+				}
+				if last[i] != '`' {
+					i++
+					continue
+				}
+				end := i
+				for end < len(last) && last[end] == '`' {
+					end++
+				}
+				runLen := end - i
+				found := -1
+				for j := end; j < len(last); {
+					if last[j] != '`' {
+						j++
+						continue
+					}
+					k := j
+					for k < len(last) && last[k] == '`' {
+						k++
+					}
+					if k-j == runLen {
+						found = k
+						break
+					}
+					j = k
+				}
+				if found < 0 {
+					t.Fatalf("%s: unclosed inline code span (runLen=%d) at offset %d of last line (len=%d)", name, runLen, i, len(last))
+				}
+				i = found
+			}
+		}
+
+		cases := []struct {
+			name string
+			in   string
+		}{
+			{
+				name: "reviewer paragraph example",
+				in:   `<p>` + strings.Repeat("*", 100_000) + `</p><p><code>&lt;img src=x onerror=alert(1)&gt;` + strings.Repeat("a", 350_000) + `</code></p>`,
+			},
+			{
+				name: "code macro in table cell",
+				in:   `<p>` + strings.Repeat("*", 100_000) + `</p><table><tr><td><ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[<img src=x onerror=alert(1)>` + strings.Repeat("a", 350_000) + `]]></ac:plain-text-body></ac:structured-macro></td></tr></table>`,
+			},
+			{
+				name: "trailing backtick run cut inside span",
+				in:   `<p>` + strings.Repeat("*", 100_000) + `</p><p><code>&lt;img src=x onerror=alert(1)&gt;` + strings.Repeat("a", 299_960) + strings.Repeat("`", 50) + `</code></p>`,
+			},
+			{
+				name: "backtick-only inline code exceeding MaxTextBytes",
+				in:   `<p><code>` + strings.Repeat("`", MaxTextBytes+10) + `</code></p>`,
+			},
+			{
+				name: "two-backtick span cut inside closing fence",
+				in:   `<p>` + strings.Repeat("*", 100_000) + `</p><p><code>` + "`" + `&lt;img src=x onerror=alert(1)&gt;` + strings.Repeat("a", 299_964) + `</code></p>`,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				res := ConvertStorage(tc.in)
+				assertNoOpenInlineCode(t, tc.name, res)
+			})
+		}
+	})
+
+	t.Run("marker prefix checks decoded text across entities element borders and attributes", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			in        string
+			wantAvoid []string
+			wantInMD  string
+			wantPfx   string
+		}{
+			{
+				name:      "entity in pre",
+				in:        `<pre>[[kura&#45;ref:p1]]</pre><p><a href="/x">real</a></p>`,
+				wantAvoid: []string{"[[kura-ref:p1]]"},
+				wantInMD:  "[[kura-ref:p1]]",
+			},
+			{
+				name:      "split across empty element in pre",
+				in:        `<pre>kura<b/>-ref:p1</pre><p><a href="/x">real</a></p>`,
+				wantAvoid: []string{"[[kura-ref:p1]]"},
+				wantInMD:  "kura-ref:p1",
+			},
+			{
+				name:      "hex entity and numbered entity",
+				in:        `<p>[[kura&#x2d;ref:p1]] [[kura-ref&#45;1:p1]] <a href="/x">real</a></p>`,
+				wantAvoid: []string{"[[kura-ref:p1]]", "[[kura-ref-1:p1]]"},
+				wantInMD:  "kura-ref:p1",
+				wantPfx:   "[[kura-ref-2:",
+			},
+			{
+				name:      "split numbered prefix across element border",
+				in:        `<pre>[[kura-ref:p1]] [[kura-ref-<b/>3:p1]]</pre><p><a href="/x">real</a></p>`,
+				wantAvoid: []string{"[[kura-ref:p1]]", "[[kura-ref-3:p1]]"},
+				wantInMD:  "kura-ref-3:p1",
+				wantPfx:   "[[kura-ref-4:",
+			},
+			{
+				name:      "entity in macro name attribute",
+				in:        `<ac:structured-macro ac:name="kura&#45;ref:p1"/><p><a href="/x">real</a></p>`,
+				wantAvoid: []string{"[[kura-ref:p1]]"},
+				wantInMD:  "kura-ref:p1",
+			},
+			{
+				name:      "shortcut key and parameter join",
+				in:        `<p><ac:link><ri:shortcut ri:key="kura-ref" ri:parameter="p1"/></ac:link> <a href="/x">real</a></p>`,
+				wantAvoid: []string{"[[kura-ref:p1]]"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				res := ConvertStorage(tc.in)
+				checkSafeMarkdown(t, tc.in, res)
+				if len(res.Pages) == 0 {
+					t.Fatalf("expected at least 1 page ref")
+				}
+				linkRef := res.Pages[len(res.Pages)-1]
+				for _, p := range res.Pages {
+					for _, bad := range tc.wantAvoid {
+						if p.Marker == bad {
+							t.Errorf("marker %q collided with decoded page content", bad)
+						}
+					}
+				}
+				if tc.wantPfx != "" && !strings.HasPrefix(linkRef.Marker, tc.wantPfx) {
+					t.Errorf("marker %q does not start with %q", linkRef.Marker, tc.wantPfx)
+				}
+				if tc.wantInMD != "" && !strings.Contains(res.Markdown, tc.wantInMD) {
+					t.Errorf("expected %q preserved in markdown: %q", tc.wantInMD, res.Markdown)
+				}
+				if !strings.Contains(res.Markdown, linkRef.Marker) {
+					t.Errorf("marker %q missing from markdown: %q", linkRef.Marker, res.Markdown)
+				}
+			})
+		}
+	})
 }
 
 func TestConvertStorageBounds(t *testing.T) {
@@ -864,6 +1189,11 @@ func FuzzConvertStorage(f *testing.F) {
 		`<script>if(a<b && c)</script><p>after</p>`,
 		`<p>before]]>after</p><p>next</p>`,
 		`<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[unclosed`,
+		"<p><code>x</code><code>`&lt;img src=x onerror=alert(1)&gt;</code></p>",
+		"<p><code>a</code><code>b</code></p>",
+		"<table><tr><td><ac:structured-macro ac:name=\"code\"><ac:plain-text-body></ac:plain-text-body></ac:structured-macro><ac:structured-macro ac:name=\"code\"><ac:plain-text-body><![CDATA[`<img src=x onerror=alert(1)>]]></ac:plain-text-body></ac:structured-macro></td></tr></table>",
+		`<pre>[[kura&#45;ref:p1]]</pre><p><a href="/x">real</a></p>`,
+		`<pre>kura<b/>-ref:p1</pre><p><a href="/x">real</a></p>`,
 	}
 	for _, s := range seeds {
 		f.Add(s)
