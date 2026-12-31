@@ -273,8 +273,8 @@ func pathSegment(s string) (string, error) {
 }
 
 var (
-	projectKeyRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
-	issueKeyRe   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*-[0-9]+$`)
+	projectKeyRe     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
+	cursorIssueKeyRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*-[0-9]+$`)
 )
 
 func quoteJQL(s string) string {
@@ -897,7 +897,7 @@ func (c *Client) searchServer(ctx context.Context, req SearchRequest, pageSize i
 	if useKeyCursor && req.Cursor.AfterKey != "" {
 		for i := len(req.Cursor.PrevKeys) - 1; i >= 0; i-- {
 			k := req.Cursor.PrevKeys[i]
-			if k != "" && k != req.Cursor.AfterKey && issueKeyRe.MatchString(k) {
+			if k != "" && k != req.Cursor.AfterKey && cursorIssueKeyRe.MatchString(k) {
 				candidates = append(candidates, k)
 			}
 		}
@@ -910,7 +910,7 @@ func (c *Client) searchServer(ctx context.Context, req SearchRequest, pageSize i
 	halved := 0
 	baseChecked := false
 	for ci, afterKey := range candidates {
-		if afterKey != "" && !issueKeyRe.MatchString(afterKey) {
+		if afterKey != "" && !cursorIssueKeyRe.MatchString(afterKey) {
 			return SearchPage{}, &Error{Kind: ErrBadResponse, Message: "invalid issue key cursor"}
 		}
 		startAt := req.Cursor.StartAt
