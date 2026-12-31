@@ -41,10 +41,20 @@ type handover struct {
 	NotDone  string `json:"not_done,omitempty"`
 	Where    string `json:"where,omitempty"`
 	WatchOut string `json:"watch_out,omitempty"`
+	// Outside says that a job with outside text wrote it, as for a comment.
+	Outside bool `json:"outside,omitempty"`
 }
 
 func handoverView(people, roles map[string]string, h service.Handover) handover {
-	return handover{credited(people, h.AuthorID, h.Imported), authorRole(roles, h.AuthorID, h.Imported), at(h.CreatedAt), h.Done, h.NotDone, h.Location, h.WatchOut}
+	v := handover{credited(people, h.AuthorID, h.Imported), authorRole(roles, h.AuthorID, h.Imported), at(h.CreatedAt), h.Done, h.NotDone, h.Location, h.WatchOut, h.Outside}
+	if h.Outside {
+		for _, text := range v.texts() {
+			if *text != "" {
+				*text = service.FenceOutsideMessage(*text)
+			}
+		}
+	}
+	return v
 }
 
 func (h *handover) texts() []*string {

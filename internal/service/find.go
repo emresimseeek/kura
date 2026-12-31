@@ -1930,11 +1930,13 @@ type Notification struct {
 	Details map[string]any `json:"details,omitempty"`
 	// Note and StatusID belong to a reminder, whose event has the kind reminder and
 	// neither an ID in the history nor somebody who did it. No key gets one.
-	Note            *string `json:"note,omitempty"`
-	StatusID        *string `json:"status_id,omitempty" doc:"What the issue of a reminder is now"`
-	QuestionID      *string `json:"question_id,omitempty"`
-	QuestionState   *string `json:"question_state,omitempty"`
-	QuestionBody    *string `json:"question_body,omitempty"`
+	Note          *string `json:"note,omitempty"`
+	StatusID      *string `json:"status_id,omitempty" doc:"What the issue of a reminder is now"`
+	QuestionID    *string `json:"question_id,omitempty"`
+	QuestionState *string `json:"question_state,omitempty"`
+	QuestionBody  *string `json:"question_body,omitempty"`
+	// QuestionOutside says that a job on text from outside asked the question.
+	QuestionOutside bool    `json:"question_outside,omitempty"`
 	ClosedReason    *string `json:"closed_reason,omitempty"`
 	Approved        *bool   `json:"approved,omitempty"`
 	CommentID       *string `db:"-" json:"comment_id,omitempty"`
@@ -2294,9 +2296,10 @@ func attachNotificationQuestions(ctx context.Context, q *store.Q, items []Notifi
 		Body         string  `db:"body"`
 		ClosedReason *string `db:"closed_reason"`
 		Approved     *bool   `db:"approved"`
+		Outside      bool    `db:"outside_job"`
 	}
 	var rows []qRow
-	if err := q.SelectIn(ctx, &rows, `SELECT id, state, body, closed_reason, approved FROM questions WHERE id IN (?)`, uniqueNonEmpty(ids)); err != nil {
+	if err := q.SelectIn(ctx, &rows, `SELECT id, state, body, closed_reason, approved, outside_job FROM questions WHERE id IN (?)`, uniqueNonEmpty(ids)); err != nil {
 		return err
 	}
 	byID := make(map[string]qRow, len(rows))
@@ -2314,6 +2317,7 @@ func attachNotificationQuestions(ctx context.Context, q *store.Q, items []Notifi
 		}
 		id, state, body := r.ID, r.State, r.Body
 		items[i].QuestionID, items[i].QuestionState, items[i].QuestionBody = &id, &state, &body
+		items[i].QuestionOutside = r.Outside
 		items[i].ClosedReason = r.ClosedReason
 		items[i].Approved = r.Approved
 	}

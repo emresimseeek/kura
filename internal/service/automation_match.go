@@ -46,6 +46,9 @@ type ruleSignal struct {
 	made string
 	// pull is set for pull.opened.
 	pull *rulePull
+	// confined is set when a job on text from outside made the change somewhere else than
+	// on its own issue.
+	confined bool
 }
 
 // ruleCause is what a run remembers of its signal.
@@ -59,10 +62,13 @@ type ruleCause struct {
 	// More counts the issues that a schedule found beyond those it handles at once.
 	More int       `json:"more,omitempty"`
 	Pull *rulePull `json:"pull,omitempty"`
+	// Confined keeps that the run, and the agents it starts, reach no further than the job
+	// that caused it.
+	Confined bool `json:"confined,omitempty"`
 }
 
 func (g ruleSignal) cause() ruleCause {
-	return ruleCause{On: g.On, Field: g.Field, Old: cutRunes(g.Old, 300), New: cutRunes(g.New, 300), EventID: g.EventID, ActorID: g.by.UserID, Pull: g.pull}
+	return ruleCause{On: g.On, Field: g.Field, Old: cutRunes(g.Old, 300), New: cutRunes(g.New, 300), EventID: g.EventID, ActorID: g.by.UserID, Pull: g.pull, Confined: g.confined}
 }
 
 // ruleSignal translates an entry of the history. Most give none.
@@ -71,6 +77,8 @@ func (e Event) ruleSignal(by Actor) (g ruleSignal, ok bool) {
 		return g, false
 	}
 	g = ruleSignal{ProjectID: *e.ProjectID, IssueID: deref(e.IssueID), Field: e.Field, Old: deref(e.OldValue), New: deref(e.NewValue), EventID: e.ID, At: e.CreatedAt, by: by}
+	// A rule that follows a confined rule stays confined, also on the same issue.
+	g.confined = by.ledOutside || by.outsideConfined() && (by.rule != nil || by.JobIssueID != g.IssueID)
 	if e.BySystem {
 		// What led to it stays known, or a rule could start itself through what Kura adds.
 		g.by = systemActor

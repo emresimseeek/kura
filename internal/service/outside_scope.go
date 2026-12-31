@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -14,8 +16,119 @@ const ciInputWarning = "A CI check failed on the pull request for this job. Insp
 var errOutsideScope = fail(http.StatusForbidden, "outside_scope",
 	"This job works on an issue from outside and can only reach that issue, its sub-issues and parents, issues related to it by a person, and pages linked to it by a person; ask a person to link what it needs.")
 
+var errOutsideText = fail(http.StatusForbidden, "outside_scope",
+	"This job works on text from outside. It cannot change the title, description, text or URL fields or link titles of an issue that is not from outside itself, because such a change cannot be marked. Write it in a comment or a handover note instead.")
+
+var errOutsidePageWrite = fail(http.StatusForbidden, "outside_scope",
+	"This job works on text from outside and cannot change the text of a wiki page. Write what should change as a comment on the page or on your issue.")
+
+var errOutsideAttach = fail(http.StatusForbidden, "outside_scope",
+	"This job works on text from outside and cannot add files or time notes to a page, or to an issue that is not from outside itself. Write it in a comment or a handover note instead.")
+
+var errOutsideLink = fail(http.StatusForbidden, "outside_scope",
+	"This job works on text from outside and adds to an issue that is not from outside itself only the address of the pull request of its own issue, without a title. Write other addresses in a comment or a handover note.")
+
+var errOutsideComment = fail(http.StatusForbidden, "outside_scope",
+	"This job works on text from outside and changes only comments that already carry that mark. Add a new comment instead.")
+
 func (a Actor) outsideConfined() bool {
 	return a.JobOutside
+}
+
+// writesUnmarked reports whether words that cannot carry a mark of their own would reach
+// readers of the issue as trusted ones: a confined job writes them, and the issue is not
+// from outside itself.
+func writesUnmarked(ctx context.Context, q *store.Q, a Actor, issueID string) (bool, error) {
+	if !a.outsideConfined() {
+		return false, nil
+	}
+	outside, err := issueFromOutsideSource(ctx, q, issueID)
+	return !outside, err
+}
+
+// writesFreeText reports whether a change puts words into a custom field that takes any.
+func writesFreeText(ctx context.Context, q *store.Q, events []Event) (bool, error) {
+	var fields []string
+	for _, e := range events {
+		if id, ok := strings.CutPrefix(e.Field, "field:"); ok && e.NewValue != nil {
+			fields = append(fields, id)
+		}
+	}
+	if len(fields) == 0 {
+		return false, nil
+	}
+	var f filter
+	f.in("id", fields)
+	var found bool
+	err := q.Get(ctx, &found, `SELECT EXISTS (SELECT 1 FROM custom_fields WHERE type IN ('text', 'url') AND `+f.String()+`)`, f.args...)
+	return found, err
+}
+
+// checkOutsideLink keeps a confined job, on an issue that is not from outside itself, to the
+// one address that says nothing: that of the pull request of its own issue, without a title.
+func checkOutsideLink(ctx context.Context, q *store.Q, a Actor, issueID string, u IssueURL) error {
+	unmarked, err := writesUnmarked(ctx, q, a, issueID)
+	if err != nil || !unmarked {
+		return err
+	}
+	at, ok := github.ParseAddress(u.URL)
+	if !ok || u.Title != "" || at.Pull == 0 || !strings.EqualFold(u.URL, fmt.Sprintf("%s/pull/%d", github.RepoURL(at.Repo), at.Pull)) {
+		return errOutsideLink
+	}
+	name := strings.ToLower(at.Repo)
+	var own bool
+	err = q.Get(ctx, &own, `SELECT EXISTS (SELECT 1 FROM agent_pulls ap JOIN git_repos gr ON gr.id = ap.repo_id
+		WHERE ap.issue_id = ? AND ap.pr_number = ? AND (LOWER(gr.name) = ?
+			OR EXISTS (SELECT 1 FROM git_repo_names n WHERE n.repo_id = gr.id AND n.name = ?)))`, a.JobIssueID, at.Pull, name, name)
+	if err == nil && !own {
+		err = errOutsideLink
+	}
+	return err
+}
+
+// markPullTitles says which titles of pull requests a job on text from outside wrote.
+func markPullTitles(ctx context.Context, q *store.Q, urls []IssueURL, code []IssueCode) error {
+	var ids []string
+	for _, u := range urls {
+		ids = append(ids, deref(u.ChangeID))
+	}
+	for _, c := range code {
+		ids = append(ids, c.ID)
+	}
+	ids = uniqueNonEmpty(ids)
+	if len(ids) == 0 {
+		return nil
+	}
+	var marked []string
+	if err := q.SelectIn(ctx, &marked, `SELECT c.id FROM git_changes c
+		JOIN agent_pull_outside_titles t ON t.repo_id = c.repo_id AND t.pr_number = c.number
+		WHERE c.id IN (?)`, ids); err != nil {
+		return err
+	}
+	for i := range urls {
+		urls[i].TitleOutside = slices.Contains(marked, deref(urls[i].ChangeID))
+	}
+	for i := range code {
+		code[i].TitleOutside = slices.Contains(marked, code[i].ID)
+	}
+	return nil
+}
+
+// jobsWithOutsideText tells which of the jobs worked on text from outside or could read
+// such text. What they wrote is shown as data.
+func jobsWithOutsideText(ctx context.Context, q *store.Q, ids []string) (map[string]bool, error) {
+	found := map[string]bool{}
+	if ids = uniqueNonEmpty(ids); len(ids) == 0 {
+		return found, nil
+	}
+	var marked []string
+	if err := q.SelectIn(ctx, &marked, `SELECT id FROM agent_jobs WHERE id IN (?) AND (outside_issue OR brain_outside)`, ids); err != nil {
+		return nil, err
+	}
+	for _, id := range marked {
+		found[id] = true
+	}
+	return found, nil
 }
 
 // outsideAllowedIssues returns the issue IDs an outside-source job key may reach:

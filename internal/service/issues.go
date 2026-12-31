@@ -513,6 +513,9 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 	if d.Code, err = changesOf(ctx, q, is.ID); err != nil {
 		return d, err
 	}
+	if err := markPullTitles(ctx, q, d.URLs, d.Code); err != nil {
+		return d, err
+	}
 	if d.Outside, err = fromOutside(ctx, q, is.ID); err != nil {
 		return d, err
 	}
@@ -2271,6 +2274,14 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		}
 	}
 	rewritten := is.Title != before.Title || is.Description != before.Description
+	// Ticking boxes says nothing new.
+	if rewritten && (is.Title != before.Title || !refs.OnlyBoxesDiffer(before.Description, is.Description)) {
+		if unmarked, err := writesUnmarked(ctx, q, a, is.ID); err != nil {
+			return err
+		} else if unmarked {
+			return errOutsideText
+		}
+	}
 	if rewritten && in.Revision != nil && *in.Revision != before.Revision {
 		return errStale
 	}
@@ -2309,6 +2320,15 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	}
 	if len(events) == 0 {
 		return s.agentWorked(ctx, q, a, is)
+	}
+	if unmarked, err := writesUnmarked(ctx, q, a, is.ID); err != nil {
+		return err
+	} else if unmarked {
+		if text, err := writesFreeText(ctx, q, events); err != nil {
+			return err
+		} else if text {
+			return errOutsideText
+		}
 	}
 	if in.AsDuplicate || in.TakesBack != nil {
 		if _, err := issueGaps(ctx, q, is); err != nil {
@@ -2725,6 +2745,8 @@ type IssueURL struct {
 	ChangeID *string `db:"change_id" json:"-"`
 	// ByKey says that an API key added it, which is no proof before done.
 	ByKey bool `db:"by_key" json:"-"`
+	// TitleOutside says that the title is shown as data, as that of its pull request is.
+	TitleOutside bool `db:"-" json:"title_outside,omitempty"`
 }
 
 type IssueURLInput struct {
@@ -2769,7 +2791,11 @@ func (s *Service) IssueURLs(ctx context.Context, a Actor, ref string) ([]IssueUR
 	if err != nil {
 		return nil, err
 	}
-	return issueURLs(ctx, q, is.ID)
+	urls, err := issueURLs(ctx, q, is.ID)
+	if err != nil {
+		return nil, err
+	}
+	return urls, markPullTitles(ctx, q, urls, nil)
 }
 
 // newIssueURL checks an address. The caller fills in the issue and the creator.
@@ -2805,6 +2831,9 @@ func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in Issue
 			return err
 		}
 		u.IssueID = is.ID
+		if err := checkOutsideLink(ctx, q, a, is.ID, u); err != nil {
+			return err
+		}
 		repo, c, err := s.recognize(ctx, q, a, is, &u)
 		if err != nil {
 			return err
@@ -2832,7 +2861,12 @@ func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in Issue
 		}
 		return s.urlsChanged(ctx, q, a, acc.Project, &is, nil, &u.URL)
 	})
-	return u, err
+	if err != nil {
+		return u, err
+	}
+	added := []IssueURL{u}
+	err = markPullTitles(ctx, s.DB.Q(), added, nil)
+	return added[0], err
 }
 
 // urlsChanged follows every change of the addresses of an issue.
@@ -2872,6 +2906,13 @@ func (s *Service) UpdateIssueURL(ctx context.Context, a Actor, id string, in Iss
 		if u.Title == before.Title && deref(u.State) == deref(before.State) {
 			return nil
 		}
+		if u.Title != before.Title {
+			if unmarked, err := writesUnmarked(ctx, q, a, is.ID); err != nil {
+				return err
+			} else if unmarked {
+				return errOutsideLink
+			}
+		}
 		if err := q.Exec(ctx, `UPDATE issue_urls SET title = ?, state = ? WHERE id = ?`, u.Title, u.State, u.ID); err != nil {
 			return err
 		}
@@ -2883,7 +2924,12 @@ func (s *Service) UpdateIssueURL(ctx context.Context, a Actor, id string, in Iss
 		}
 		return s.urlsChanged(ctx, q, a, p, is, &u.URL, &u.URL)
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	shown := []IssueURL{out}
+	err = markPullTitles(ctx, s.DB.Q(), shown, nil)
+	return shown[0], err
 }
 
 func (s *Service) DeleteIssueURL(ctx context.Context, a Actor, id string) error {

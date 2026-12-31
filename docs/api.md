@@ -871,11 +871,11 @@ IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[]
 IssueMergeHold = {pr_number: number, head_sha: string, kind: "release"|"reason"|"follow"|"retry"|"exhausted"|"stopped",
   reason?: string, wait_release_id?: id|null, wait_release_name?: string, held_by?: id|null, held_at?: time|null,
   next_wake_at?: time|null, auto_tries: number, max_auto_tries: number}
-Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
+Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at, outside?: boolean}
 Question = {id, issue_id: id|null, project_id: id|null, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
   state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, for_person: boolean, passed_on_by: id|null, to_user_id: id|null, wait_for: "one"|"all", receivers: QuestionReceiver[],
   holds: boolean, waits_for_asker: boolean, seen_at: time|null, seen_by: id|null, closed_reason: null|"issue_finished"|"issue_taken"|"agent_stopped"|"agent_removed"|"imported", texts: QuestionText[], comment_id, created_at, closed_at,
-  delivery?: QuestionDelivery}
+  delivery?: QuestionDelivery, outside?: boolean}
 QuestionReceiver = {user_id: id|null, seen_at: time|null, seen_by: id|null, answer: string|null, answered_by: id|null, answered_at: time|null, comment_id: id|null, delivery?: QuestionDelivery}
 QuestionDelivery = {state: "no_session"|"unopened", tries?: number, reason?: "no_hook"|"asleep"|"no_connection", program?: string, last_used_at?: time, hook_supported?: boolean, next?: string}
 QuestionText = {id, question_id: id, author_id: id|null, imported_name: string|null, body: string, created_at}
@@ -887,7 +887,7 @@ IssueTemplate = {id, project_id, name, title, description, type_id, priority: "n
 LeftOut = {field: "type"|"assignee"|"label"|"field", name}
 PlannedIssue = IssueInput & {ref: string, parent: string, blocked_by: string[]}
 IssueLink = {id, kind: "blocks"|"blocked_by"|"relates"|"duplicates"|"duplicated_by", issue: Issue}
-IssueUrl = {id, issue_id, kind: "link"|"pull_request", url, title, state: null|"open"|"draft"|"merged"|"closed", created_by, created_at}
+IssueUrl = {id, issue_id, kind: "link"|"pull_request", url, title, state: null|"open"|"draft"|"merged"|"closed", created_by, created_at, title_outside?: boolean}
 Claim = {issue: IssueDetail, already_held: null|{since, key: string|null, this_key: boolean, seen_at}}
 TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at, ended_at, seconds}
 ```
@@ -1541,7 +1541,7 @@ CodeIssue = {id, project_id, key, title, status_id, resolved_at, release_ids: st
   moves: boolean, refused: string|null, later: ReleaseName|null}
 IssueCode = {id, repo_id: string, repo: string, number: number|null, sha: string|null, title, url: string, author: string, bot: boolean,
   state: "open"|"draft"|"merged"|"closed", build_state: "running"|"passed"|"failed"|null, build_url: string|null, merged_at: number|null,
-  found_in: "title"|"branch"|"text"|"address"|"hand", moves: boolean, refused: string|null, url_id: string|null, release_id: string|null}
+  found_in: "title"|"branch"|"text"|"address"|"hand", moves: boolean, refused: string|null, url_id: string|null, release_id: string|null, title_outside?: boolean}
 ```
 
 - An account is connected by an app of its own or by a token. For an app, a browser sends `manifest` as the
@@ -1753,7 +1753,7 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 | Method and path | Answer |
 |---|---|
 | GET `/workspaces/{id}/search?q=&project_id=&prefer_project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[], state?: "draft"\|"published", confirmed?: Confirmation, replaced_by?: Replacement}]` |
-| GET `/me/notifications?unread=&workspace_id=&project_id=&include_system=&kind=&before=&limit=` | `{unread, unread_by_workspace, unread_system, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?, note?, status_id?, question_id?: id, question_state?: string, question_body?: string, closed_reason?: string, approved?: boolean, comment_id?: id, comment_body?: string, comment_deleted?: boolean, comment_edited_at?: time, comment_outside?: boolean, automation_id?: id}]}` |
+| GET `/me/notifications?unread=&workspace_id=&project_id=&include_system=&kind=&before=&limit=` | `{unread, unread_by_workspace, unread_system, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?, note?, status_id?, question_id?: id, question_state?: string, question_body?: string, question_outside?: boolean, closed_reason?: string, approved?: boolean, comment_id?: id, comment_body?: string, comment_deleted?: boolean, comment_edited_at?: time, comment_outside?: boolean, automation_id?: id}]}` |
 | POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204. Agent keys with `write` scope may mark their own visible notifications only |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
 | GET `/me/reminders` | Reminder[], the next one first |
@@ -2802,7 +2802,7 @@ ErrorIngestResult = {status: "created"|"updated"|"reopened"|"limited"|"ignored",
 - `GET /projects/{id}/error-sources` returns `token_prefix`, `dropped_count`, and `dropped_note` when new errors were left out above the hourly limit; it never returns the token or hash.
 - `POST /projects/{id}/error-sources` defaults `max_per_hour` to `10` and returns the `kura_err_...` token once.
 - `DELETE /error-sources/{id}` deletes the source; existing error issues remain.
-- `POST /issues/{issue}/accept` requires a signed-in writer (browser session only) and clears `outside` on an outside or error issue so agents may work on it.
+- `POST /issues/{issue}/accept` requires a signed-in writer (browser session only) and clears `outside` on an outside or error issue so agents may work on it. It clears the mark of an issue that a confined job created too, so that jobs there are not confined for it any more.
 - `POST /errors` uses `Authorization: Bearer kura_err_...` and ignores cookies and regular API keys. `POST /errors/{token}` is the same for monitors that cannot send headers; the token is redacted from logs.
 
 `POST /errors` accepts `{title, fingerprint?, body?, url?, level?: "error" | "warning"}`. Titles are cut to 300 characters, bodies are limited to 64 KB (`413` above the limit), and the full request payload is capped at 128 KB (`413` above the limit). Bodies and URLs are stored inside a backtick code fence longer than any run inside the text so backticks, HTML, mentions, issue keys, and links remain literal. It also maps default webhook JSON from common uptime monitors such as Uptime Kuma and Better Stack, ignoring recovery notices.
@@ -2848,7 +2848,7 @@ Signed-in people and agents from any workspace can send reports to the instance'
 | POST `/issues/{issue}/report/question` | `{body}` | Question |
 
 ```ts
-ReportQuestion = {id: id, body: string, created_at: time}
+ReportQuestion = {id: id, body: string, created_at: time, outside?: boolean}
 IssueReportQuestion = {id: id, asked_by: id|null, body: string, created_at: time}
 UserReport = {number: int, code: id, kind: "missing"|"broken", title: string,
   state: "received"|"in_progress"|"released"|"declined"|"done",

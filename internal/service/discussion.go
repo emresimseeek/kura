@@ -169,18 +169,9 @@ func attachCommentOutside(ctx context.Context, q *store.Q, items []Comment) erro
 	if len(ids) == 0 {
 		return nil
 	}
-	var rows []struct {
-		ID      string `db:"id"`
-		Outside bool   `db:"outside"`
-	}
-	if err := q.SelectIn(ctx, &rows, `SELECT id, (COALESCE(outside_issue, FALSE) OR COALESCE(brain_outside, FALSE)) AS outside FROM agent_jobs WHERE id IN (?)`, uniqueNonEmpty(ids)); err != nil {
+	byID, err := jobsWithOutsideText(ctx, q, ids)
+	if err != nil {
 		return err
-	}
-	byID := make(map[string]bool, len(rows))
-	for _, r := range rows {
-		if r.Outside {
-			byID[r.ID] = true
-		}
 	}
 	for i := range items {
 		if items[i].JobID != nil && byID[*items[i].JobID] && !items[i].removed() {
@@ -377,6 +368,9 @@ func (s *Service) UpdateComment(ctx context.Context, a Actor, id string, in Comm
 				return err
 			} else if !own {
 				return errForbidden
+			}
+			if err := checkOutsideEdit(ctx, q, a, cm); err != nil {
+				return err
 			}
 			if cm.Body, err = commentBody(cleanAgentText(a, *in.Body)); err != nil {
 				return err
@@ -592,7 +586,11 @@ func insertFile(ctx context.Context, q *store.Q, f File) error {
 // AddFile attaches a file to an issue or a page, whichever ID is given.
 func (s *Service) AddFile(ctx context.Context, a Actor, issueID, pageID, name string, r io.Reader) (File, error) {
 	// Checked before anything is stored, and again when it is attached.
-	if _, err := s.target(ctx, s.DB.Q(), a, issueID, pageID, canWrite); err != nil {
+	c, err := s.target(ctx, s.DB.Q(), a, issueID, pageID, canWrite)
+	if err != nil {
+		return File{}, err
+	}
+	if err := checkOutsideAttach(ctx, s.DB.Q(), a, c); err != nil {
 		return File{}, err
 	}
 	check, err := s.checkDiskSpace()
@@ -610,6 +608,9 @@ func (s *Service) addFile(ctx context.Context, a Actor, issueID, pageID, name st
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		c, err := s.target(ctx, q, a, issueID, pageID, canWrite)
 		if err != nil {
+			return err
+		}
+		if err := checkOutsideAttach(ctx, q, a, c); err != nil {
 			return err
 		}
 		f.WorkspaceID, f.IssueID, f.PageID, f.UploadedBy = &c.WorkspaceID, c.IssueID, c.PageID, &a.UserID
@@ -1478,6 +1479,9 @@ func (s *Service) AddTime(ctx context.Context, a Actor, ref string, in TimeInput
 		if err := in.apply(&e); err != nil {
 			return err
 		}
+		if err := checkOutsideNote(ctx, q, a, e.IssueID, e.Note); err != nil {
+			return err
+		}
 		if err := insertTime(ctx, q, e); err != nil {
 			return err
 		}
@@ -1495,6 +1499,9 @@ func (s *Service) StartTimer(ctx context.Context, a Actor, ref, note string) (Ti
 			return err
 		}
 		if note, err = text("Note", note, 0, maxNote); err != nil {
+			return err
+		}
+		if err := checkOutsideNote(ctx, q, a, *c.IssueID, note); err != nil {
 			return err
 		}
 		// Two starts at once would otherwise both see no running timer.
@@ -1597,8 +1604,14 @@ func (s *Service) UpdateTime(ctx context.Context, a Actor, id string, in TimeInp
 		if e.EndedAt == nil && (in.StartedAt != nil || in.Seconds != nil) {
 			return fail(409, "wrong_state", "Stop the timer before changing its time")
 		}
+		before := e.Note
 		if err := in.apply(e); err != nil {
 			return err
+		}
+		if e.Note != before {
+			if err := checkOutsideNote(ctx, q, a, e.IssueID, e.Note); err != nil {
+				return err
+			}
 		}
 		return saveTime(ctx, q, *e)
 	})
@@ -2206,4 +2219,50 @@ func (s *Service) startAgent(ctx context.Context, a Actor, ref string, check fun
 		return err
 	})
 	return is, err
+}
+
+// checkOutsideNote refuses a note of a time entry that would not be marked.
+func checkOutsideNote(ctx context.Context, q *store.Q, a Actor, issueID, note string) error {
+	if note == "" {
+		return nil
+	}
+	unmarked, err := writesUnmarked(ctx, q, a, issueID)
+	if err == nil && unmarked {
+		err = errOutsideAttach
+	}
+	return err
+}
+
+// checkOutsideEdit lets a confined job change only a comment that is shown as text from
+// outside already, unless it stands on an issue from outside. A comment does not take on the
+// mark of whoever changes it.
+func checkOutsideEdit(ctx context.Context, q *store.Q, a Actor, cm Comment) error {
+	if !a.outsideConfined() {
+		return nil
+	}
+	if cm.IssueID != nil {
+		if unmarked, err := writesUnmarked(ctx, q, a, *cm.IssueID); err != nil || !unmarked {
+			return err
+		}
+	}
+	marked, err := jobsWithOutsideText(ctx, q, []string{deref(cm.JobID)})
+	if err == nil && !marked[deref(cm.JobID)] {
+		err = errOutsideComment
+	}
+	return err
+}
+
+// checkOutsideAttach refuses files of a confined job where their words would be trusted.
+func checkOutsideAttach(ctx context.Context, q *store.Q, a Actor, c container) error {
+	switch {
+	case !a.outsideConfined():
+		return nil
+	case c.IssueID == nil:
+		return errOutsideAttach
+	}
+	unmarked, err := writesUnmarked(ctx, q, a, *c.IssueID)
+	if err == nil && unmarked {
+		err = errOutsideAttach
+	}
+	return err
 }

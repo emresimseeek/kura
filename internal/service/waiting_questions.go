@@ -45,6 +45,7 @@ type OwnerWaitingQuestion struct {
 	ProjectID     string `json:"project_id,omitempty"`
 	Holds         bool   `json:"holds,omitempty"`
 	WaitsForAsker bool   `json:"waits_for_asker,omitempty"`
+	Outside       bool   `json:"outside,omitempty"`
 }
 
 type waitingQuestions struct {
@@ -881,6 +882,7 @@ func (s *Service) OwnerWaitingQuestions(ctx context.Context, a Actor, workspaceI
 			Kind:          x.Kind,
 			State:         x.State,
 			Text:          x.Body,
+			Outside:       x.Outside,
 			Key:           keyOf[x.ID],
 			TaskID:        deref(x.IssueID),
 			ProjectID:     firstNonEmpty(projectOf[x.ID], deref(x.ProjectID)),

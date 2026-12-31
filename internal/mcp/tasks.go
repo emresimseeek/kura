@@ -171,6 +171,9 @@ func linkView(u service.IssueURL) taskLink {
 	if u.ChangeID != nil {
 		v.Title, v.From = shortTitle(u.Title), fromGitHub
 	}
+	if u.TitleOutside && v.Title != "" {
+		v.Title = service.FenceOutsideMessage(v.Title)
+	}
 	return v
 }
 

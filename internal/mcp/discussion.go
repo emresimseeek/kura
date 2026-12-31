@@ -838,6 +838,9 @@ func (t *toolset) discussion() {
 					}
 				}
 				text := deref(n.QuestionBody)
+				if n.QuestionOutside {
+					text = fenceAsked(text)
+				}
 				if n.CommentID != nil && n.CommentBody != nil {
 					text = *n.CommentBody
 					if text != "" {
@@ -921,6 +924,11 @@ func (t *toolset) discussion() {
 					return nil, err
 				}
 				if len(waiting) > 0 {
+					for i := range waiting {
+						if waiting[i].Outside {
+							waiting[i].Text = fenceAsked(waiting[i].Text)
+						}
+					}
 					res["waiting"] = waiting
 					for _, x := range qs {
 						c.s.HoldQuestionWake(ctx, c.a, ri.session, prog, x)

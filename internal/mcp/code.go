@@ -60,6 +60,9 @@ func shortTitle(title string) string {
 func (c *call) taskCode(ctx context.Context, d service.IssueDetail) (out []change, err error) {
 	for _, one := range d.Code {
 		v := changeView(one.Change)
+		if one.TitleOutside && v.Title != "" {
+			v.Title = service.FenceOutsideMessage(v.Title)
+		}
 		v.Refused = deref(one.Refused)
 		if one.ReleaseID != nil {
 			names, err := c.releaseNames(ctx, d.ProjectID, []string{*one.ReleaseID})

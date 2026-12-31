@@ -429,8 +429,9 @@ func (s *Service) act(ctx context.Context, q *store.Q, r automationRow, run auto
 		if err != nil {
 			return ruleOutcome{}, err
 		}
-		if outside {
-			// A stranger wrote the issue. The rule reaches as far from it as an agent would.
+		if outside || cause.Confined {
+			// A stranger wrote the issue, or a job on such a text caused the run. The rule
+			// reaches as far from it as an agent would.
 			a.JobOutside, a.JobIssueID = true, issueID
 		}
 	}

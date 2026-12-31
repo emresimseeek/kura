@@ -4371,6 +4371,13 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			if hasReviewPR && reviewPR.Outside {
 				outsideIssue = true
 			}
+			handedOver := false
+			if !isTalk && j.AgentID != nil {
+				if handedOver, err = handsOverFromOutside(ctx, q, is.ID, *j.AgentID); err != nil {
+					return err
+				}
+				outsideIssue = outsideIssue || handedOver
+			}
 			// Whoever reviews or builds a branch runs what was written on it.
 			if !outsideIssue && repo != nil {
 				outsideIssue, err = outsideBranch(ctx, q, chosenRepoID, chosenBranch, repo.BaseBranch, repo.ReviewBranch)
@@ -4541,7 +4548,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				return err
 			}
 			brainStats.NewSession = newSession
-			brainStats.Outside = outside
+			brainStats.Outside = outside || handedOver
 
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, choice_reason = ?, repair_cause = ?, repair_head_sha = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, instance = ?, handed_at = ?, handed_seq = ?,
 				brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
