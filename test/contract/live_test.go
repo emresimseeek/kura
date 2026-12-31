@@ -262,8 +262,12 @@ func TestPublicReleaseNotes(t *testing.T) {
 	listResp.want(t, 200)
 	same(t, "cache-control", listResp.header.Get("Cache-Control"), "no-store")
 	same(t, "x-robots-tag", listResp.header.Get("X-Robots-Tag"), "noindex")
-	list := nobody.object(t, "GET", path, nil, answerOf("GET /public/projects/{id}/releases"))
+	list := nobody.object(t, "GET", path+"?limit=1&offset=0", nil, answerOf("GET /public/projects/{id}/releases"))
 	same(t, "only released listed", pluck(objects(list["items"]), "id"), []string{rid})
+	same(t, "total count", list["total"], float64(1))
+	emptyPage := nobody.object(t, "GET", path+"?limit=1&offset=1", nil, answerOf("GET /public/projects/{id}/releases"))
+	same(t, "offset past end", len(objects(emptyPage["items"])), 0)
+	same(t, "offset total count", emptyPage["total"], float64(1))
 
 	detail := nobody.object(t, "GET", path+"/"+rid, nil, answerOf("GET /public/projects/{id}/releases/{release}"))
 	mdResp := nobody.send(t, "GET", path+"/"+rid+"/markdown", nil)

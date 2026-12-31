@@ -31,9 +31,11 @@ func TestFilterTextForVisitor(t *testing.T) {
 		slPubIssue := must(e.CreateShortLink(ctx, e.owner, "/i/"+pubIssue.ID))(t)
 		slBoard := must(e.CreateShortLink(ctx, e.owner, "/w/"+e.ws.Slug+"/p/"+e.p.Key+"/board"))(t)
 
-		// Move a copy check via former key link (archived/private stays redacted, public redirects to current key).
+		// Archived and trashed issues in a public project stay redacted.
 		pubArchived := must(e.CreateIssue(ctx, e.owner, pubProj.ID, IssueInput{Title: ptr("ARCHIVED_PUB_TITLE")}))(t)
 		must(e.UpdateIssue(ctx, e.owner, pubArchived.ID, IssueInput{Archived: ptr(true)}))(t)
+		pubTrashed := must(e.CreateIssue(ctx, e.owner, pubProj.ID, IssueInput{Title: ptr("TRASHED_PUB_TITLE")}))(t)
+		e.ok(e.DeleteIssue(ctx, e.owner, pubTrashed.ID, false))
 
 		// Public release notes link allowed; planned release link redacted.
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{PublicReleaseNotes: ptr(true)}))(t)
@@ -45,6 +47,7 @@ func TestFilterTextForVisitor(t *testing.T) {
 			"Comment: <!-- SECRET_COMMENT -->done.",
 			"Direct issue: [SECRET_ISSUE_TITLE](/i/" + privIssue.ID + ") and " + privIssue.Key + ".",
 			"Archived pub issue: [ARCHIVED_PUB_TITLE](/i/" + pubArchived.ID + ") and " + pubArchived.Key + ".",
+			"Trashed pub issue: [TRASHED_PUB_TITLE](/i/" + pubTrashed.ID + ") and " + pubTrashed.Key + ".",
 			"Public issue: [Public issue](/i/" + pubIssue.ID + ") and " + pubIssue.Key + " and [pub short](/s/" + slPubIssue.Code + ").",
 			"Issue in external label: [Fix " + privIssue.Key + "](https://example.com/ext).",
 			"Slug issue: [SECRET_ISSUE_TITLE](/w/" + e.ws.Slug + "/issue/" + privIssue.Key + ").",
@@ -62,8 +65,14 @@ func TestFilterTextForVisitor(t *testing.T) {
 			"| " + privIssue.Key + " | [`SECRET_CODE_LINK`](/p/" + privPage.ID + ") | [secret-report.pdf](" + privFile.URL + ") |",
 			"Encoded/evaded: [ENC1](/%70/" + privPage.ID + ") [ENC2](/api/v1/%66iles/" + privFile.ID + ") [DOT](/w/../p/" + privPage.ID + ") [ENT](&#47;p/" + privPage.ID + ") [BS](/\\p/" + privPage.ID + ") [PROTO](//kura.test/p/" + privPage.ID + ").",
 			"BaseURL bare: http://kura.test/p/" + privPage.ID + ". Bare path: /i/" + privIssue.ID + ", and /api/v1/files/" + privFile.ID + ".",
+			"Colon prefix: Details:/p/" + privPage.ID + " and Details:https://kura.test/w/" + e.ws.Slug + "/p/" + e.p.Key + "/board and See:https://example.com/keep.",
+			"Query only: [SECRET_QUERY_PRIV](?issue=" + privIssue.Key + ") and [SECRET_QUERY_VIEW](?view=secret) and [PubQuery](?issue=" + pubIssue.Key + ").",
+			"Malformed/nested: [SECRET_BADQUOTE](/p/" + privPage.ID + ` "a "b" c")` + " and [SECRET_NESTED [x](/p/" + privPage.ID + ")](/i/" + privIssue.ID + ") and ![SECRET_BADIMG](" + privImg.URL + ` "a "b" c")` + " and [NestedPub [x](https://example.com)](/i/" + pubIssue.ID + ").",
 			"HTML: <a href=\"/p/" + privPage.ID + "\">SECRET_HTML_LINK</a> and <img src=\"&#47;api/v1/files/" + privImg.ID + "\" alt=\"SECRET_HTML_IMG\">.",
 			"Ref links: [SECRET_REF_PAGE][rpage] and [rfile][] and [rshort] and ![SECRET_REF_IMG][rimg].",
+			"Ref colon in paragraph: [rcolon_page]: more text, [rcolon_file]: file text, [rcolon_issue]: issue text.",
+			"- [rcolon_page]: list item text",
+			"Ref with code: [SECRET_CODE_REF_PAGE][`rcp`] and [`SECRET_CODE_SHORT_PAGE`] and [SECRET_CODE_REF_FILE][`rcf`] and [`SECRET_CODE_SHORT_FILE`] and [SECRET_CODE_REF_ISSUE][`rci`] and [`SECRET_CODE_SHORT_ISSUE`].",
 			"Public release: [v1.0.0](/public/" + e.p.ID + "/releases/" + relOut.ID + ") and planned [SECRET_PLAN](/public/" + e.p.ID + "/releases/" + relPlan.ID + ").",
 			"Code stays: `" + privIssue.Key + "` and `[keep](/p/" + privPage.ID + ")`.",
 			"```md",
@@ -74,6 +83,15 @@ func TestFilterTextForVisitor(t *testing.T) {
 			"[rfile]: " + privFile.URL,
 			"[rshort]: /s/" + slPrivIssue.Code,
 			"[rimg]: " + privImg.URL,
+			"[rcolon_page]: /p/" + privPage.ID,
+			"[rcolon_file]: " + privFile.URL,
+			"[rcolon_issue]: /i/" + privIssue.ID,
+			"[`rcp`]: /p/" + privPage.ID,
+			"[`SECRET_CODE_SHORT_PAGE`]: /p/" + privPage.ID,
+			"[`rcf`]: " + privFile.URL,
+			"[`SECRET_CODE_SHORT_FILE`]: " + privFile.URL,
+			"[`rci`]: /i/" + privIssue.ID,
+			"[`SECRET_CODE_SHORT_ISSUE`]: /i/" + privIssue.ID,
 		}, "\n")
 
 		got, err := e.filterTextForVisitor(ctx, q, md, visitorResolver{workspaceID: e.ws.ID})
@@ -83,6 +101,7 @@ func TestFilterTextForVisitor(t *testing.T) {
 			"SECRET_COMMENT",
 			"SECRET_ISSUE_TITLE", privIssue.ID, privIssue.Key,
 			"ARCHIVED_PUB_TITLE", pubArchived.ID, pubArchived.Key,
+			"TRASHED_PUB_TITLE", pubTrashed.ID, pubTrashed.Key,
 			"SECRET_PAGE_TITLE", "SECRET_PAGE_BODY", privPage.ID, "secret-heading",
 			"secret-report.pdf", privFile.ID,
 			"secret-shot.png", privImg.ID,
@@ -91,8 +110,16 @@ func TestFilterTextForVisitor(t *testing.T) {
 			slPrivIssue.Code, slPrivPage.Code, slBoard.Code,
 			"SECRET_CODE_LINK",
 			"ENC1", "ENC2", "DOT", "ENT", "BS", "PROTO",
+			"SECRET_QUERY_PRIV", "SECRET_QUERY_VIEW",
+			"SECRET_BADQUOTE", "SECRET_NESTED", "SECRET_BADIMG",
 			"SECRET_HTML_LINK", "SECRET_HTML_IMG",
-			"SECRET_REF_PAGE", "SECRET_REF_IMG", "[rpage]:", "[rfile]:", "[rshort]:", "[rimg]:",
+			"SECRET_REF_PAGE", "SECRET_REF_IMG",
+			"SECRET_CODE_REF_PAGE", "SECRET_CODE_SHORT_PAGE",
+			"SECRET_CODE_REF_FILE", "SECRET_CODE_SHORT_FILE",
+			"SECRET_CODE_REF_ISSUE", "SECRET_CODE_SHORT_ISSUE",
+			"[rpage]:", "[rfile]:", "[rshort]:", "[rimg]:",
+			"[rcolon_page]:", "[rcolon_file]:", "[rcolon_issue]:",
+			"[`rcp`]:", "[`rcf`]:", "[`rci`]:",
 			"SECRET_PLAN", relPlan.ID,
 			"/i/", "/p/", "/u/", "/s/", "/api/v1/files/",
 		} {
@@ -115,6 +142,13 @@ func TestFilterTextForVisitor(t *testing.T) {
 				}
 				continue
 			}
+			// Colon-prefix shortcut ref lines keep ": more text" after the placeholder, not ": /p/...".
+			if forbidden == "[rcolon_page]:" || forbidden == "[rcolon_file]:" || forbidden == "[rcolon_issue]:" {
+				if strings.Contains(got, forbidden) {
+					t.Errorf("visitor text leaked %q:\n%s", forbidden, got)
+				}
+				continue
+			}
 			if strings.Contains(got, forbidden) {
 				t.Errorf("visitor text leaked %q:\n%s", forbidden, got)
 			}
@@ -128,6 +162,11 @@ func TestFilterTextForVisitor(t *testing.T) {
 			"[Sign in to view](/sign-in)",
 			"[Fix Sign in to view issue](https://example.com/ext).",
 			"[Sign in to view file](https://example.com).",
+			"Colon prefix: Details:[Sign in to view page](/sign-in) and Details:[Sign in to view](/sign-in) and See:https://example.com/keep.",
+			"[PubQuery](/public/" + pubProj.ID + "?issue=" + pubIssue.Key + ").",
+			"[NestedPub [x](https://example.com)](/public/" + pubProj.ID + "?issue=" + pubIssue.Key + ").",
+			"[Sign in to view page](/sign-in): more text, [Sign in to view file](/sign-in): file text, [Sign in to view issue](/sign-in): issue text.",
+			"- [Sign in to view page](/sign-in): list item text",
 			"@Olga Owner",
 			"[Public issue](/public/" + pubProj.ID + "?issue=" + pubIssue.Key + ")",
 			"[" + pubIssue.Key + "](/public/" + pubProj.ID + "?issue=" + pubIssue.Key + ")",
@@ -151,6 +190,201 @@ func TestFilterTextForVisitor(t *testing.T) {
 		e.ok(err)
 		if again != got {
 			t.Errorf("filterTextForVisitor is not idempotent:\nfirst:\n%s\nsecond:\n%s", got, again)
+		}
+	})
+}
+
+func TestFilterTextForVisitorListItems(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		q := e.DB.Q()
+
+		priv := e.issue("PRIV_LIST_TITLE", IssueInput{})
+		pubProj := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{
+			Name: ptr("PublicList"), Key: ptr("PLIST"), Visibility: ptr("public"),
+		}))(t)
+		pub := must(e.CreateIssue(ctx, e.owner, pubProj.ID, IssueInput{Title: ptr("PUB_LIST_TITLE")}))(t)
+		slPriv := must(e.CreateShortLink(ctx, e.owner, "/i/"+priv.ID))(t)
+
+		md := strings.Join([]string{
+			"- " + priv.Key + " PRIV_PLAIN",
+			"- [x] " + priv.Key + " PRIV_CHECK",
+			"- [ ] **" + priv.Key + "** PRIV_BOLD",
+			"- *" + priv.Key + "* PRIV_ITALIC",
+			"- ~~" + priv.Key + "~~ PRIV_STRIKE",
+			"- [" + priv.Key + "](/i/" + priv.ID + ") PRIV_LINK",
+			"- [x] **[" + priv.Key + "](/i/" + priv.ID + ")** PRIV_LINK_BOLD",
+			"- [" + priv.Key + "](https://example.com/x) PRIV_EXT_LINK",
+			"- [" + priv.Key + "][ri] PRIV_REF_LINK",
+			"- [SL](/s/" + slPriv.Code + ") PRIV_SHORT_LINK",
+			"- `" + priv.Key + "` PRIV_CODE_KEY",
+			"- " + priv.Key + " PRIV_MULTI_1",
+			"  PRIV_MULTI_2",
+			"- [" + priv.Key + "](/i/" + priv.ID + ` "a "b" c") PRIV_BAD_LINK`,
+			"- " + pub.Key + " PUB_LIST_TITLE",
+			"- [x] [" + pub.Key + "](/i/" + pub.ID + ") PUB_LINK_TITLE",
+			"- SHA-256 Digest stays",
+			"",
+			"[ri]: /i/" + priv.ID,
+		}, "\n")
+
+		got, err := e.filterTextForVisitor(ctx, q, md, visitorResolver{workspaceID: e.ws.ID})
+		e.ok(err)
+
+		for _, hidden := range []string{
+			priv.Key, priv.ID, slPriv.Code,
+			"PRIV_LIST_TITLE", "PRIV_PLAIN", "PRIV_CHECK", "PRIV_BOLD", "PRIV_ITALIC", "PRIV_STRIKE",
+			"PRIV_LINK", "PRIV_LINK_BOLD", "PRIV_EXT_LINK", "PRIV_REF_LINK", "PRIV_SHORT_LINK",
+			"PRIV_CODE_KEY", "PRIV_MULTI_1", "PRIV_MULTI_2", "PRIV_BAD_LINK", "[ri]:",
+		} {
+			if strings.Contains(got, hidden) {
+				t.Errorf("list item leaked %q:\n%s", hidden, got)
+			}
+		}
+		for _, want := range []string{
+			"- [" + pub.Key + "](/public/" + pubProj.ID + "?issue=" + pub.Key + ") PUB_LIST_TITLE",
+			"- [x] [" + pub.Key + "](/public/" + pubProj.ID + "?issue=" + pub.Key + ") PUB_LINK_TITLE",
+			"- SHA-256 Digest stays",
+			"- [Sign in to view issue](/sign-in)",
+			"- [Sign in to view](/sign-in)",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("list item output missing %q:\n%s", want, got)
+			}
+		}
+		// Idempotent.
+		again, err := e.filterTextForVisitor(ctx, q, got, visitorResolver{workspaceID: e.ws.ID})
+		e.ok(err)
+		if again != got {
+			t.Errorf("list item filtering not idempotent:\nfirst:\n%s\nsecond:\n%s", got, again)
+		}
+	})
+}
+
+func TestFilterTextForVisitorFormerKeysAndSubpath(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		q := e.DB.Q()
+
+		pubProj := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{
+			Name: ptr("PubOne"), Key: ptr("PONE"), Visibility: ptr("public"),
+		}))(t)
+		privProj := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{
+			Name: ptr("PrivOne"), Key: ptr("PRVO"), Visibility: ptr("private"),
+		}))(t)
+
+		// Move an issue from private -> public (former key resolves to current public issue URL).
+		movedToPub := must(e.CreateIssue(ctx, e.owner, privProj.ID, IssueInput{Title: ptr("Moved to public")}))(t)
+		oldPrivKey := movedToPub.Key
+		movedPub := must(e.TransferIssue(ctx, e.owner, movedToPub.ID, TransferInput{ProjectID: pubProj.ID}))(t)
+
+		// Move an issue from public -> private (former key stays redacted).
+		movedToPriv := must(e.CreateIssue(ctx, e.owner, pubProj.ID, IssueInput{Title: ptr("MOVED_TO_PRIV_SECRET")}))(t)
+		oldPubKey := movedToPriv.Key
+		must(e.TransferIssue(ctx, e.owner, movedToPriv.ID, TransferInput{ProjectID: privProj.ID}))(t)
+
+		// Rename a public project OLD -> NEW (former key resolves to new public URL).
+		renPub := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{
+			Name: ptr("RenamedPub"), Key: ptr("RPUB"), Visibility: ptr("public"),
+		}))(t)
+		renPubIssue := must(e.CreateIssue(ctx, e.owner, renPub.ID, IssueInput{Title: ptr("Renamed public issue")}))(t)
+		oldRenPubKey := renPubIssue.Key
+		must(e.UpdateProject(ctx, e.owner, renPub.ID, ProjectInput{Key: ptr("RPUBN")}))(t)
+
+		// Rename a private project OLD -> NEW (former key stays redacted).
+		renPriv := must(e.CreateProject(ctx, e.owner, e.ws.ID, ProjectInput{
+			Name: ptr("RenamedPriv"), Key: ptr("RPRV"), Visibility: ptr("private"),
+		}))(t)
+		renPrivIssue := must(e.CreateIssue(ctx, e.owner, renPriv.ID, IssueInput{Title: ptr("REN_PRIV_SECRET")}))(t)
+		oldRenPrivKey := renPrivIssue.Key
+		must(e.UpdateProject(ctx, e.owner, renPriv.ID, ProjectInput{Key: ptr("RPRVN")}))(t)
+
+		// Another workspace with the same project key PONE (private) must not leak via slug scoping.
+		otherWS := must(e.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("OtherWS")}))(t)
+		otherPriv := must(e.CreateProject(ctx, e.owner, otherWS.ID, ProjectInput{
+			Name: ptr("OtherPriv"), Key: ptr("PONE"), Visibility: ptr("private"),
+		}))(t)
+		otherPrivIssue := must(e.CreateIssue(ctx, e.owner, otherPriv.ID, IssueInput{Title: ptr("OTHER_WS_SECRET")}))(t)
+
+		md := strings.Join([]string{
+			"Moved to pub: [now public](/w/" + e.ws.Slug + "/issue/" + oldPrivKey + ") and [via pub](/public/" + pubProj.ID + "?issue=" + oldPrivKey + ").",
+			"Moved to priv: [MOVED_TO_PRIV_SECRET](/w/" + e.ws.Slug + "/issue/" + oldPubKey + ") and [MOVED_TO_PRIV_PUB](/public/" + pubProj.ID + "?issue=" + oldPubKey + ").",
+			"Renamed pub: [renamed pub](/w/" + e.ws.Slug + "/issue/" + oldRenPubKey + ") and [via ren pub](/public/" + renPub.ID + "?issue=" + oldRenPubKey + ").",
+			"Renamed priv: [REN_PRIV_SECRET](/w/" + e.ws.Slug + "/issue/" + oldRenPrivKey + ").",
+			"Other ws same key: [OTHER_WS_SECRET](/w/" + otherWS.Slug + "/issue/" + otherPrivIssue.Key + ").",
+			"Scoped pub key: [scoped pub](/w/" + e.ws.Slug + "/issue/" + movedPub.Key + ").",
+		}, "\n")
+
+		got, err := e.filterTextForVisitor(ctx, q, md, visitorResolver{workspaceID: e.ws.ID})
+		e.ok(err)
+
+		for _, hidden := range []string{"MOVED_TO_PRIV_SECRET", "MOVED_TO_PRIV_PUB", oldPubKey, "REN_PRIV_SECRET", oldRenPrivKey, "OTHER_WS_SECRET", otherWS.Slug} {
+			if strings.Contains(got, hidden) {
+				t.Errorf("former/scoped key leaked %q:\n%s", hidden, got)
+			}
+		}
+		wantPubMovedURL := "/public/" + pubProj.ID + "?issue=" + movedPub.Key
+		wantRenPubURL := "/public/" + renPub.ID + "?issue=RPUBN-1"
+		for _, want := range []string{
+			"[now public](" + wantPubMovedURL + ")",
+			"[via pub](" + wantPubMovedURL + ")",
+			"[renamed pub](" + wantRenPubURL + ")",
+			"[via ren pub](" + wantRenPubURL + ")",
+			"[scoped pub](" + wantPubMovedURL + ")",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("missing %q:\n%s", want, got)
+			}
+		}
+
+		// BaseURL with a path prefix (/kura).
+		origBase := e.Cfg.BaseURL
+		e.Cfg.BaseURL = "http://kura.test/kura"
+		t.Cleanup(func() { e.Cfg.BaseURL = origBase })
+
+		privPage := must(e.CreatePage(ctx, e.owner, e.space(privProj.ID), NewPageInput{Title: "SUBPATH_PAGE", Body: ptr("secret")}))(t)
+		subMD := strings.Join([]string{
+			"Full: [SUB_FULL](http://kura.test/kura/p/" + privPage.ID + ")",
+			"Bare full: http://kura.test/kura/i/" + movedToPriv.ID + ".",
+			"Bare path: /kura/p/" + privPage.ID + ".",
+			"Proto: [SUB_PROTO](//kura.test/kura/p/" + privPage.ID + ").",
+			"Other path stays: [OTHER_PATH](http://kura.test/other/p/" + privPage.ID + ").",
+		}, "\n")
+		subGot, err := e.filterTextForVisitor(ctx, q, subMD, visitorResolver{workspaceID: e.ws.ID})
+		e.ok(err)
+		for _, hidden := range []string{"SUB_FULL", "SUB_PROTO", movedToPriv.ID, "/kura/p/"} {
+			if strings.Contains(subGot, hidden) {
+				t.Errorf("subpath BaseURL leaked %q:\n%s", hidden, subGot)
+			}
+		}
+		if !strings.Contains(subGot, "[OTHER_PATH](http://kura.test/other/p/"+privPage.ID+")") {
+			t.Errorf("subpath BaseURL mistakenly redacted unrelated path:\n%s", subGot)
+		}
+	})
+}
+
+// Mirrors internal/refs TestLinksThatNeverEnd: adversarial inputs up to 200 KB
+// must finish in linear time without quadratic rescanning.
+func TestFilterTextForVisitorNeverEnds(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		q := e.DB.Q()
+		vr := visitorResolver{workspaceID: e.ws.ID}
+		for _, part := range []string{
+			"[", "![", "[a][", "](", "[a](", "<", `<a href="/p/x">`, `[a](b "`, `[a](<b`, `[a](b (`,
+		} {
+			md := strings.Repeat(part, 200_000/len(part))
+			if _, err := e.filterTextForVisitor(ctx, q, md, vr); err != nil {
+				t.Fatalf("part %q: %v", part, err)
+			}
+		}
+		nested := strings.Repeat("[", 100_000) + strings.Repeat("]", 100_000)
+		if _, err := e.filterTextForVisitor(ctx, q, nested, vr); err != nil {
+			t.Fatalf("nested brackets: %v", err)
+		}
+		nestedWithDef := nested + "\n\n[r]: /p/missing"
+		if _, err := e.filterTextForVisitor(ctx, q, nestedWithDef, vr); err != nil {
+			t.Fatalf("nested brackets with def: %v", err)
 		}
 	})
 }

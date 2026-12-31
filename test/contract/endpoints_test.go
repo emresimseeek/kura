@@ -402,7 +402,7 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/public/projects/{id}", area: open, answer: "PublicProject", flow: "TestPublicProject"},
 	{method: "GET", path: "/public/projects/{id}/issues", area: open, answer: "{items: PublicIssue[], total: int}", flow: "TestPublicProject"},
 	{method: "GET", path: "/public/projects/{id}/issues/{issue}", area: open, answer: "PublicIssue & {description}", flow: "TestPublicProject"},
-	{method: "GET", path: "/public/projects/{id}/releases", area: open, answer: "{project: PublicReleaseProject, items: PublicRelease[]}", flow: "TestPublicReleaseNotes"},
+	{method: "GET", path: "/public/projects/{id}/releases", area: open, answer: "{project: PublicReleaseProject, items: PublicRelease[], total: int}", flow: "TestPublicReleaseNotes"},
 	{method: "GET", path: "/public/projects/{id}/releases/{release}", area: open, answer: "PublicRelease & {project: PublicReleaseProject}", flow: "TestPublicReleaseNotes"},
 	{method: "GET", path: "/public/projects/{id}/releases/{release}/markdown", area: open, answer: file, flow: "TestPublicReleaseNotes"},
 

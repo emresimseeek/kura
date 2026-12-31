@@ -83,5 +83,38 @@ func TestPublicReleaseNotesHTTPHeadersAndCard(t *testing.T) {
 		if offRec.Header().Get("X-Robots-Tag") != "noindex" || offRec.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("404 headers: robots=%q cache=%q", offRec.Header().Get("X-Robots-Tag"), offRec.Header().Get("Cache-Control"))
 		}
+
+		// HTTP 429 shared across all three routes for the same client IP.
+		must(w.s.UpdateProject(ctx, w.owner, proj.ID, service.ProjectInput{PublicReleaseNotes: ptr(true)}))(t)
+		getFrom := func(path, ip string) *httptest.ResponseRecorder {
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://kura.test"+path, nil)
+			req.RemoteAddr = ip + ":12345"
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+			return rec
+		}
+		routes := []string{
+			prefix + "/public/projects/" + proj.ID + "/releases",
+			prefix + "/public/projects/" + proj.ID + "/releases/" + rel.ID,
+			prefix + "/public/projects/" + proj.ID + "/releases/" + rel.ID + "/markdown",
+		}
+		for i := range 120 {
+			rec := getFrom(routes[i%3], "198.51.100.77")
+			if rec.Code != 200 {
+				t.Fatalf("req %d (%s): status=%d body=%s", i, routes[i%3], rec.Code, rec.Body.String())
+			}
+		}
+		for _, route := range routes {
+			rec := getFrom(route, "198.51.100.77")
+			if rec.Code != 429 {
+				t.Errorf("%s: expected 429, got %d body=%s", route, rec.Code, rec.Body.String())
+			}
+			if rec.Header().Get("X-Robots-Tag") != "noindex" || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s 429 headers: robots=%q cache=%q", route, rec.Header().Get("X-Robots-Tag"), rec.Header().Get("Cache-Control"))
+			}
+		}
+		if rec := getFrom(routes[0], "198.51.100.78"); rec.Code != 200 {
+			t.Errorf("different IP expected 200, got %d", rec.Code)
+		}
 	})
 }

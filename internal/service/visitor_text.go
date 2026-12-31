@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"html"
+	"maps"
 	"net/url"
 	"path"
 	"regexp"
@@ -61,6 +62,7 @@ const (
 	vtSafeOwn                    // /sign-in, #anchor
 	vtIssueID
 	vtIssueSlugRef
+	vtIssueWorkspaceRef
 	vtPageID
 	vtPageSlugID
 	vtPageProjectID
@@ -112,14 +114,17 @@ type visitorContext struct {
 
 	shortLinks            map[string]string // code -> safe stored path
 	publicIssuesByID      map[string]visitorPublicIssue
-	publicIssuesBySlugKey map[string]visitorPublicIssue // lower(slug)+"\x00"+upper(key) -> issue
+	publicIssuesBySlugKey map[string]visitorPublicIssue // lower(slug)+"\x00"+upper(key) or projID+"\x00"+upper(key) -> issue
 	bareIssues            map[string]string             // key -> issue ID in workspace
 	publicProjects        map[string]bool
 	publicReleaseProjects map[string]bool
 	publicReleases        map[string]string            // release ID -> project ID
-	publicReleaseBySlug   map[string]map[string]string // lower(slug)+"\x00"+upper(key) -> project ID
+	publicReleaseBySlug   map[string]map[string]string // lower(slug)+"\x00"+upper(key) -> project IDs
 	publicReleaseIDBySlug map[string]visitorPublicRel
 	redactedDefs          map[string]string // normalized ref label -> placeholder text
+	redactedIssueDefs     map[string]bool   // normalized ref label -> true if redacted issue or short link to issue
+	maxRedactedDefLen     int
+	rewrittenURLs         map[string]bool // exact URLs approved/emitted during Pass 1
 }
 
 type visitorPublicRel struct {
@@ -128,9 +133,9 @@ type visitorPublicRel struct {
 }
 
 // filterTextForVisitor rewrites Markdown so links, images, mentions, short links,
-// HTML tags, reference definitions, and bare keys pointing at anything non-public
-// reveal only that sign-in is required. Both rendered pages and plain Markdown
-// responses call this single function.
+// HTML tags, reference definitions, bare keys, and list items beginning with a
+// non-public issue key reveal only that sign-in is required. Both rendered pages
+// and plain Markdown responses call this single function.
 func (s *Service) filterTextForVisitor(ctx context.Context, q *store.Q, md string, vr visitorResolver) (string, error) {
 	if md == "" {
 		return "", nil
@@ -141,7 +146,7 @@ func (s *Service) filterTextForVisitor(ctx context.Context, q *store.Q, md strin
 	md = refs.WithoutComments(md)
 
 	// Pass 1a: collect every candidate reference across Markdown links, short links,
-	// bare URLs/paths, HTML tags, and bare issue keys.
+	// bare URLs/paths, HTML tags, inline targets refused by refs.Links, and bare issue keys.
 	links := refs.Links(md)
 	var shortCodes []string
 	seenCodes := map[string]bool{}
@@ -151,26 +156,35 @@ func (s *Service) filterTextForVisitor(ctx context.Context, q *store.Q, md strin
 			shortCodes = append(shortCodes, code)
 		}
 	}
-
-	var targets []visitorTarget
-	for _, l := range links {
-		t := vc.parseTarget(l.Address(md))
-		targets = append(targets, t)
-		if t.kind == vtShortLink {
-			addCode(t.id)
+	var bareKeys []string
+	seenBare := map[string]bool{}
+	addKey := func(key string) {
+		if !seenBare[key] {
+			seenBare[key] = true
+			bareKeys = append(bareKeys, key)
 		}
 	}
 
-	// Also scan outside code for bare URLs/paths, HTML tag URLs, and bare issue keys.
-	var bareKeys []string
-	seenBare := map[string]bool{}
-	refs.OutsideCode(md, func(text string) string {
-		vc.collectProseTargets(text, &targets, addCode, func(key string) {
-			if !seenBare[key] {
-				seenBare[key] = true
-				bareKeys = append(bareKeys, key)
+	var targets []visitorTarget
+	recordTarget := func(t visitorTarget) {
+		targets = append(targets, t)
+		if t.kind == vtShortLink {
+			addCode(t.id)
+		} else if t.kind == vtIssueWorkspaceRef {
+			if _, _, ok := splitKey(t.ref); ok {
+				addKey(strings.ToUpper(strings.TrimSpace(t.ref)))
 			}
-		})
+		}
+	}
+	for _, l := range links {
+		recordTarget(vc.parseTarget(l.Address(md)))
+	}
+
+	// Also scan outside code for bare URLs/paths, HTML tag URLs, malformed/nested
+	// inline link targets refused by refs.Links, and bare issue keys (including
+	// leading code-wrapped keys in list items).
+	refs.OutsideCodeWithSpans(md, func(text string, spans []string) string {
+		vc.collectProseTargets(text, spans, recordTarget, addKey)
 		return text
 	})
 
@@ -179,20 +193,30 @@ func (s *Service) filterTextForVisitor(ctx context.Context, q *store.Q, md strin
 		return "", err
 	}
 	for _, stored := range vc.shortLinks {
-		targets = append(targets, vc.parseTarget(stored))
+		t := vc.parseTarget(stored)
+		targets = append(targets, t)
+		if t.kind == vtIssueWorkspaceRef {
+			if _, _, ok := splitKey(t.ref); ok {
+				addKey(strings.ToUpper(strings.TrimSpace(t.ref)))
+			}
+		}
 	}
 
 	if err := vc.loadTargets(ctx, q, targets, bareKeys); err != nil {
 		return "", err
 	}
 
-	// Pass 1b: rewrite/redact refs.Links spans and collect redacted reference definitions.
+	// Pass 1b: rewrite/redact refs.Links spans, redact full list items that begin
+	// with a non-public issue link, and collect redacted reference definitions.
 	md = vc.rewriteLinks(md, links)
 
-	// Pass 2: outside code blocks and inline code spans, rewrite redacted reference
-	// link usages, HTML tags referencing Kura, bare Kura URLs/paths, and bare issue keys.
-	out := refs.OutsideCode(md, func(text string) string {
-		return vc.rewriteProse(text, 0, false)
+	// Pass 2: outside code blocks and inline code spans, redact list items starting
+	// with a non-public issue key/link, redacted reference link usages, malformed or
+	// nested inline links, HTML tags referencing Kura, bare Kura URLs/paths, and
+	// bare issue keys.
+	out := refs.OutsideCodeWithSpans(md, func(text string, spans []string) string {
+		pi := newProseIndex(text, len(vc.redactedDefs) > 0)
+		return vc.rewriteProseRange(text, 0, len(text), 0, false, spans, pi)
 	})
 	return out, nil
 }
@@ -210,6 +234,8 @@ func newVisitorContext(baseURL string, vr visitorResolver) *visitorContext {
 		publicReleaseBySlug:   map[string]map[string]string{},
 		publicReleaseIDBySlug: map[string]visitorPublicRel{},
 		redactedDefs:          map[string]string{},
+		redactedIssueDefs:     map[string]bool{},
+		rewrittenURLs:         map[string]bool{},
 	}
 	if baseURL != "" {
 		if u, err := url.Parse(strings.TrimSpace(baseURL)); err == nil && u.Host != "" {
@@ -292,8 +318,8 @@ func (vc *visitorContext) parseTarget(raw string) visitorTarget {
 	}
 	u, err := url.Parse(norm)
 	if err != nil {
-		// Unparseable target that still looks like an internal path must be redacted.
-		if strings.HasPrefix(norm, "/") {
+		// Unparseable target that still looks like an internal path or query must be redacted.
+		if strings.HasPrefix(norm, "/") || strings.HasPrefix(norm, "?") {
 			return visitorTarget{kind: vtInternalPrivate}
 		}
 		return visitorTarget{kind: vtExternal}
@@ -334,6 +360,12 @@ func (vc *visitorContext) parseTarget(raw string) visitorTarget {
 				return visitorTarget{kind: vtExternal}
 			}
 		}
+	case strings.HasPrefix(norm, "?"):
+		query, _ := url.ParseQuery(u.RawQuery)
+		if issueParam := firstQueryValue(query, "issue"); issueParam != "" {
+			return visitorTarget{kind: vtIssueWorkspaceRef, ref: issueParam}
+		}
+		return visitorTarget{kind: vtInternalPrivate}
 	case strings.HasPrefix(norm, "/"):
 		rawPath = unescapePathTwice(u.Path)
 		if stripped, ok := vc.stripBasePath(rawPath); ok {
@@ -406,7 +438,7 @@ func (vc *visitorContext) parseTarget(raw string) visitorTarget {
 		}
 		return visitorTarget{kind: vtInternalPrivate}
 	case "w":
-		if len(parts) >= 3 {
+		if len(parts) >= 3 && parts[1] != "" {
 			slug := parts[1]
 			switch strings.ToLower(parts[2]) {
 			case "issue":
@@ -512,44 +544,62 @@ func (vc *visitorContext) loadShortLinks(ctx context.Context, q *store.Q, codes 
 	return nil
 }
 
+func (vc *visitorContext) addPublicIssueRow(r visitorPublicIssue) {
+	vc.publicIssuesByID[r.ID] = r
+	cur := strings.ToUpper(r.currentKey())
+	vc.publicIssuesBySlugKey[strings.ToLower(r.Slug)+"\x00"+cur] = r
+	vc.publicIssuesBySlugKey[r.ProjectID+"\x00"+cur] = r
+}
+
 func (vc *visitorContext) loadTargets(ctx context.Context, q *store.Q, targets []visitorTarget, bareKeys []string) error {
 	var issueIDs, projIDs, relIDs []string
-	type slugKeyPair struct{ slug, key string }
-	var slugIssueRefs []slugKeyPair
-	var slugProjKeys []slugKeyPair
+	slugKeyNums := map[string]map[string][]int64{} // lower(slug) -> upper(projKey) -> numbers
+	projKeyNums := map[string]map[string][]int64{} // projectID -> upper(projKey) -> numbers
+	slugProjKeys := map[string][]string{}          // lower(slug) -> upper(projKey)s
+
+	addRefNum := func(dst map[string]map[string][]int64, scope, ref string) {
+		projKey, num, ok := splitKey(ref)
+		if !ok {
+			return
+		}
+		if dst[scope] == nil {
+			dst[scope] = map[string][]int64{}
+		}
+		dst[scope][projKey] = append(dst[scope][projKey], num)
+	}
 
 	for _, t := range targets {
 		switch t.kind {
 		case vtIssueID:
 			issueIDs = append(issueIDs, t.id)
+		case vtIssueWorkspaceRef:
+			issueIDs = append(issueIDs, t.ref)
 		case vtIssueSlugRef:
 			issueIDs = append(issueIDs, t.ref)
-			if _, _, ok := splitKey(t.ref); ok {
-				slugIssueRefs = append(slugIssueRefs, slugKeyPair{strings.ToLower(t.slug), strings.ToUpper(strings.TrimSpace(t.ref))})
-			}
+			addRefNum(slugKeyNums, strings.ToLower(t.slug), t.ref)
 		case vtPublicProject:
 			projIDs = append(projIDs, t.projectID)
 		case vtPublicIssue:
 			projIDs = append(projIDs, t.projectID)
 			issueIDs = append(issueIDs, t.ref)
-			if _, _, ok := splitKey(t.ref); ok {
-				slugIssueRefs = append(slugIssueRefs, slugKeyPair{t.projectID, strings.ToUpper(strings.TrimSpace(t.ref))})
-			}
+			addRefNum(projKeyNums, t.projectID, t.ref)
 		case vtPublicReleases:
 			projIDs = append(projIDs, t.projectID)
 		case vtPublicRelease:
 			projIDs = append(projIDs, t.projectID)
 			relIDs = append(relIDs, t.id)
 		case vtProjectReleases:
-			slugProjKeys = append(slugProjKeys, slugKeyPair{strings.ToLower(t.slug), strings.ToUpper(t.projectKey)})
+			slug := strings.ToLower(t.slug)
+			slugProjKeys[slug] = append(slugProjKeys[slug], strings.ToUpper(t.projectKey))
 		case vtProjectRelease:
-			slugProjKeys = append(slugProjKeys, slugKeyPair{strings.ToLower(t.slug), strings.ToUpper(t.projectKey)})
+			slug := strings.ToLower(t.slug)
+			slugProjKeys[slug] = append(slugProjKeys[slug], strings.ToUpper(t.projectKey))
 			relIDs = append(relIDs, t.id)
 		}
 	}
 
 	if vc.resolver.workspaceID != "" && len(bareKeys) > 0 {
-		found, err := issuesByKeys(ctx, q, vc.resolver.workspaceID, bareKeys)
+		found, err := issuesByKeys(ctx, q, vc.resolver.workspaceID, compactStrings(bareKeys))
 		if err != nil {
 			return err
 		}
@@ -559,7 +609,7 @@ func (vc *visitorContext) loadTargets(ctx context.Context, q *store.Q, targets [
 		}
 	}
 
-	// Load public issues by ID (deduplicated).
+	// Load public issues by exact ID (deduplicated).
 	issueIDs = compactStrings(issueIDs)
 	for chunk := range slices.Chunk(issueIDs, maxInQuery) {
 		var rows []visitorPublicIssue
@@ -571,81 +621,164 @@ func (vc *visitorContext) loadTargets(ctx context.Context, q *store.Q, targets [
 			return err
 		}
 		for _, r := range rows {
-			vc.publicIssuesByID[r.ID] = r
-			vc.publicIssuesBySlugKey[strings.ToLower(r.Slug)+"\x00"+strings.ToUpper(r.currentKey())] = r
-			vc.publicIssuesBySlugKey[r.ProjectID+"\x00"+strings.ToUpper(r.currentKey())] = r
+			vc.addPublicIssueRow(r)
 		}
 	}
 
-	// Load public issues referenced by /w/<slug>/issue/<key> or /public/<projectID>/issues/<key>.
-	if len(slugIssueRefs) > 0 {
-		keys := make([]string, 0, len(slugIssueRefs))
-		for _, p := range slugIssueRefs {
-			if projKey, _, ok := splitKey(p.key); ok {
-				keys = append(keys, projKey)
+	// Load public issues referenced by /w/<slug>/issue/<KEY-NUM> (or board?issue=...),
+	// scoped strictly to the named workspace slug and exact issue numbers.
+	for _, slug := range slices.Sorted(maps.Keys(slugKeyNums)) {
+		keyNums := slugKeyNums[slug]
+		for keyChunk := range slices.Chunk(slices.Sorted(maps.Keys(keyNums)), maxInQuery) {
+			var projects []struct {
+				ID         string `db:"id"`
+				MatchKey   string `db:"match_key"`
+				Visibility string `db:"visibility"`
+				ArchivedAt *int64 `db:"archived_at"`
 			}
-		}
-		for chunk := range slices.Chunk(compactStrings(keys), maxInQuery) {
-			var rows []visitorPublicIssue
-			if err := q.SelectIn(ctx, &rows, `SELECT i.id, i.project_id, p.key, i.number, w.slug
-				FROM issues i
-				JOIN projects p ON p.id = i.project_id
+			// Match projects regardless of their own visibility/archive state so an issue
+			// moved FROM a private/archived project TO a public project still resolves via
+			// its former key while the destination visibility check gates exposure.
+			if err := q.SelectIn(ctx, &projects, `SELECT p.id, p.key AS match_key, p.visibility, p.archived_at
+				FROM projects p
 				JOIN workspaces w ON w.id = p.workspace_id
-				WHERE p.key IN (?) AND p.visibility = 'public' AND p.archived_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL`, chunk); err != nil {
-				return err
-			}
-			for _, r := range rows {
-				vc.publicIssuesByID[r.ID] = r
-				vc.publicIssuesBySlugKey[strings.ToLower(r.Slug)+"\x00"+strings.ToUpper(r.currentKey())] = r
-				vc.publicIssuesBySlugKey[r.ProjectID+"\x00"+strings.ToUpper(r.currentKey())] = r
-			}
-			// Former keys of currently-public issues in those workspaces/projects.
-			var former []struct {
-				ID        string `db:"id"`
-				ProjectID string `db:"project_id"`
-				Key       string `db:"key"`
-				Number    int64  `db:"number"`
-				Slug      string `db:"slug"`
-				OldKey    string `db:"old_key"`
-				OldNumber int64  `db:"old_number"`
-			}
-			if err := q.SelectIn(ctx, &former, `SELECT i.id, i.project_id, p.key, i.number, w.slug, pk.key AS old_key, i.number AS old_number
+				WHERE LOWER(w.slug) = ? AND p.key IN (?)
+				UNION
+				SELECT p.id, pk.key AS match_key, p.visibility, p.archived_at
 				FROM project_keys pk
 				JOIN projects p ON p.id = pk.project_id
 				JOIN workspaces w ON w.id = p.workspace_id
-				JOIN issues i ON i.project_id = p.id
-				WHERE pk.key IN (?) AND p.visibility = 'public' AND p.archived_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL`, chunk); err != nil {
+				WHERE LOWER(w.slug) = ? AND pk.key IN (?)`, slug, keyChunk, slug, keyChunk); err != nil {
 				return err
 			}
-			for _, r := range former {
-				pub := visitorPublicIssue{ID: r.ID, ProjectID: r.ProjectID, Key: r.Key, Number: r.Number, Slug: r.Slug}
-				oldK := strings.ToUpper(issueKey(r.OldKey, r.OldNumber))
-				vc.publicIssuesBySlugKey[strings.ToLower(r.Slug)+"\x00"+oldK] = pub
-				vc.publicIssuesBySlugKey[r.ProjectID+"\x00"+oldK] = pub
+			for _, mp := range projects {
+				nums := compactInt64s(keyNums[mp.MatchKey])
+				for numChunk := range slices.Chunk(nums, maxInQuery) {
+					if mp.Visibility == "public" && mp.ArchivedAt == nil {
+						var rows []visitorPublicIssue
+						if err := q.SelectIn(ctx, &rows, `SELECT i.id, i.project_id, p.key, i.number, w.slug
+							FROM issues i
+							JOIN projects p ON p.id = i.project_id
+							JOIN workspaces w ON w.id = p.workspace_id
+							WHERE i.project_id = ? AND i.number IN (?) AND i.archived_at IS NULL AND i.deleted_at IS NULL`, mp.ID, numChunk); err != nil {
+							return err
+						}
+						for _, r := range rows {
+							vc.addPublicIssueRow(r)
+							oldK := strings.ToUpper(issueKey(mp.MatchKey, r.Number))
+							vc.publicIssuesBySlugKey[slug+"\x00"+oldK] = r
+							vc.publicIssuesBySlugKey[r.ProjectID+"\x00"+oldK] = r
+						}
+					}
+					var former []struct {
+						ID        string `db:"id"`
+						ProjectID string `db:"project_id"`
+						Key       string `db:"key"`
+						Number    int64  `db:"number"`
+						Slug      string `db:"slug"`
+						OldNumber int64  `db:"old_number"`
+					}
+					if err := q.SelectIn(ctx, &former, `SELECT i.id, i.project_id, p.key, i.number, w.slug, ik.number AS old_number
+						FROM issue_keys ik
+						JOIN issues i ON i.id = ik.issue_id
+						JOIN projects p ON p.id = i.project_id
+						JOIN workspaces w ON w.id = p.workspace_id
+						WHERE ik.project_id = ? AND ik.number IN (?) AND p.visibility = 'public' AND p.archived_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL`, mp.ID, numChunk); err != nil {
+						return err
+					}
+					for _, r := range former {
+						pub := visitorPublicIssue{ID: r.ID, ProjectID: r.ProjectID, Key: r.Key, Number: r.Number, Slug: r.Slug}
+						vc.addPublicIssueRow(pub)
+						oldK := strings.ToUpper(issueKey(mp.MatchKey, r.OldNumber))
+						vc.publicIssuesBySlugKey[slug+"\x00"+oldK] = pub
+						vc.publicIssuesBySlugKey[r.ProjectID+"\x00"+oldK] = pub
+					}
+				}
 			}
-			var formerIssues []struct {
-				ID        string `db:"id"`
-				ProjectID string `db:"project_id"`
-				Key       string `db:"key"`
-				Number    int64  `db:"number"`
-				Slug      string `db:"slug"`
-				OldKey    string `db:"old_key"`
-				OldNumber int64  `db:"old_number"`
+		}
+	}
+
+	// Load public issues referenced by /public/<projectID>?issue=<KEY-NUM> or
+	// /public/<projectID>/issues/<KEY-NUM>, scoped strictly to that project and
+	// exact issue numbers.
+	for _, projID := range slices.Sorted(maps.Keys(projKeyNums)) {
+		var proj struct {
+			ID          string `db:"id"`
+			WorkspaceID string `db:"workspace_id"`
+			Key         string `db:"key"`
+		}
+		err := q.Get(ctx, &proj, `SELECT id, workspace_id, key FROM projects WHERE id = ? AND visibility = 'public' AND archived_at IS NULL`, projID)
+		if err != nil {
+			if isNoRows(err) {
+				continue
 			}
-			if err := q.SelectIn(ctx, &formerIssues, `SELECT i.id, i.project_id, p.key, i.number, w.slug, op.key AS old_key, ik.number AS old_number
-				FROM issue_keys ik
-				JOIN issues i ON i.id = ik.issue_id
-				JOIN projects p ON p.id = i.project_id
-				JOIN projects op ON op.id = ik.project_id
-				JOIN workspaces w ON w.id = p.workspace_id
-				WHERE op.key IN (?) AND p.visibility = 'public' AND p.archived_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL`, chunk); err != nil {
+			return err
+		}
+		keyNums := projKeyNums[projID]
+		for keyChunk := range slices.Chunk(slices.Sorted(maps.Keys(keyNums)), maxInQuery) {
+			var ownKeys []string
+			if slices.Contains(keyChunk, proj.Key) {
+				ownKeys = append(ownKeys, proj.Key)
+			}
+			var renamed []string
+			if err := q.SelectIn(ctx, &renamed, `SELECT key FROM project_keys WHERE project_id = ? AND key IN (?)`, proj.ID, keyChunk); err != nil {
 				return err
 			}
-			for _, r := range formerIssues {
-				pub := visitorPublicIssue{ID: r.ID, ProjectID: r.ProjectID, Key: r.Key, Number: r.Number, Slug: r.Slug}
-				oldK := strings.ToUpper(issueKey(r.OldKey, r.OldNumber))
-				vc.publicIssuesBySlugKey[strings.ToLower(r.Slug)+"\x00"+oldK] = pub
-				vc.publicIssuesBySlugKey[r.ProjectID+"\x00"+oldK] = pub
+			ownKeys = compactStrings(append(ownKeys, renamed...))
+			for _, mk := range ownKeys {
+				for numChunk := range slices.Chunk(compactInt64s(keyNums[mk]), maxInQuery) {
+					var rows []visitorPublicIssue
+					if err := q.SelectIn(ctx, &rows, `SELECT i.id, i.project_id, p.key, i.number, w.slug
+						FROM issues i
+						JOIN projects p ON p.id = i.project_id
+						JOIN workspaces w ON w.id = p.workspace_id
+						WHERE i.project_id = ? AND i.number IN (?) AND i.archived_at IS NULL AND i.deleted_at IS NULL`, proj.ID, numChunk); err != nil {
+						return err
+					}
+					for _, r := range rows {
+						vc.addPublicIssueRow(r)
+						oldK := strings.ToUpper(issueKey(mk, r.Number))
+						vc.publicIssuesBySlugKey[proj.ID+"\x00"+oldK] = r
+						vc.publicIssuesBySlugKey[strings.ToLower(r.Slug)+"\x00"+oldK] = r
+					}
+				}
+			}
+
+			// Issues moved into proj.ID from another project (or renamed project) in the same workspace.
+			var oldProjects []struct {
+				ID       string `db:"id"`
+				MatchKey string `db:"match_key"`
+			}
+			if err := q.SelectIn(ctx, &oldProjects, `SELECT id, key AS match_key FROM projects WHERE workspace_id = ? AND key IN (?)
+				UNION SELECT project_id, key AS match_key FROM project_keys WHERE workspace_id = ? AND key IN (?)`, proj.WorkspaceID, keyChunk, proj.WorkspaceID, keyChunk); err != nil {
+				return err
+			}
+			for _, op := range oldProjects {
+				for numChunk := range slices.Chunk(compactInt64s(keyNums[op.MatchKey]), maxInQuery) {
+					var former []struct {
+						ID        string `db:"id"`
+						ProjectID string `db:"project_id"`
+						Key       string `db:"key"`
+						Number    int64  `db:"number"`
+						Slug      string `db:"slug"`
+						OldNumber int64  `db:"old_number"`
+					}
+					if err := q.SelectIn(ctx, &former, `SELECT i.id, i.project_id, p.key, i.number, w.slug, ik.number AS old_number
+						FROM issue_keys ik
+						JOIN issues i ON i.id = ik.issue_id
+						JOIN projects p ON p.id = i.project_id
+						JOIN workspaces w ON w.id = p.workspace_id
+						WHERE i.project_id = ? AND ik.project_id = ? AND ik.number IN (?) AND i.archived_at IS NULL AND i.deleted_at IS NULL`, proj.ID, op.ID, numChunk); err != nil {
+						return err
+					}
+					for _, r := range former {
+						pub := visitorPublicIssue{ID: r.ID, ProjectID: r.ProjectID, Key: r.Key, Number: r.Number, Slug: r.Slug}
+						vc.addPublicIssueRow(pub)
+						oldK := strings.ToUpper(issueKey(op.MatchKey, r.OldNumber))
+						vc.publicIssuesBySlugKey[proj.ID+"\x00"+oldK] = pub
+						vc.publicIssuesBySlugKey[strings.ToLower(r.Slug)+"\x00"+oldK] = pub
+					}
+				}
 			}
 		}
 	}
@@ -673,12 +806,8 @@ func (vc *visitorContext) loadTargets(ctx context.Context, q *store.Q, targets [
 		}
 	}
 
-	if len(slugProjKeys) > 0 {
-		var keys []string
-		for _, p := range slugProjKeys {
-			keys = append(keys, p.key)
-		}
-		for chunk := range slices.Chunk(compactStrings(keys), maxInQuery) {
+	for _, slug := range slices.Sorted(maps.Keys(slugProjKeys)) {
+		for chunk := range slices.Chunk(compactStrings(slugProjKeys[slug]), maxInQuery) {
 			var rows []struct {
 				ID   string `db:"id"`
 				Key  string `db:"key"`
@@ -688,7 +817,7 @@ func (vc *visitorContext) loadTargets(ctx context.Context, q *store.Q, targets [
 				FROM projects p
 				JOIN workspaces w ON w.id = p.workspace_id
 				JOIN project_public_release_notes pprn ON pprn.project_id = p.id
-				WHERE p.key IN (?) AND pprn.enabled = TRUE AND p.archived_at IS NULL`, chunk); err != nil {
+				WHERE LOWER(w.slug) = ? AND p.key IN (?) AND pprn.enabled = TRUE AND p.archived_at IS NULL`, slug, chunk); err != nil {
 				return err
 			}
 			for _, r := range rows {
@@ -728,12 +857,56 @@ func (vc *visitorContext) loadTargets(ctx context.Context, q *store.Q, targets [
 	return nil
 }
 
+func isNoRows(err error) bool {
+	return orNotFound(err) == errNotFound
+}
+
 func compactStrings(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
 	slices.Sort(in)
 	return slices.Compact(in)
+}
+
+func compactInt64s(in []int64) []int64 {
+	if len(in) == 0 {
+		return nil
+	}
+	slices.Sort(in)
+	return slices.Compact(in)
+}
+
+func (vc *visitorContext) shortLinkIsIssue(code string) bool {
+	stored, ok := vc.shortLinks[code]
+	if !ok {
+		return false
+	}
+	rt := vc.parseTarget(stored)
+	return rt.kind == vtIssueID || rt.kind == vtIssueSlugRef || rt.kind == vtPublicIssue || rt.kind == vtIssueWorkspaceRef
+}
+
+func (vc *visitorContext) isRedactedIssueDecision(t visitorTarget, d visitorDecision) bool {
+	if d.action != vaRedact {
+		return false
+	}
+	switch t.kind {
+	case vtIssueID, vtIssueSlugRef, vtPublicIssue, vtIssueWorkspaceRef:
+		return true
+	case vtShortLink:
+		return vc.shortLinkIsIssue(t.id)
+	default:
+		return false
+	}
+}
+
+func (vc *visitorContext) decideRaw(raw string) (visitorTarget, visitorDecision) {
+	clean := stripURLControls(html.UnescapeString(raw))
+	if vc.rewrittenURLs[clean] {
+		return visitorTarget{kind: vtSafeOwn}, visitorDecision{action: vaKeep}
+	}
+	t := vc.parseTarget(raw)
+	return t, vc.decide(t)
 }
 
 func (vc *visitorContext) decide(t visitorTarget) visitorDecision {
@@ -743,6 +916,18 @@ func (vc *visitorContext) decide(t visitorTarget) visitorDecision {
 	case vtIssueID:
 		if pub, ok := vc.publicIssuesByID[t.id]; ok {
 			return visitorDecision{action: vaRewrite, url: pub.publicURL()}
+		}
+		return visitorDecision{action: vaRedact, placeholder: visitorPlaceholderIssue}
+	case vtIssueWorkspaceRef:
+		if pub, ok := vc.publicIssuesByID[t.ref]; ok {
+			return visitorDecision{action: vaRewrite, url: pub.publicURL()}
+		}
+		if key, num, ok := splitKey(t.ref); ok {
+			if id, exists := vc.bareIssues[issueKey(key, num)]; exists {
+				if pub, isPub := vc.publicIssuesByID[id]; isPub {
+					return visitorDecision{action: vaRewrite, url: pub.publicURL()}
+				}
+			}
 		}
 		return visitorDecision{action: vaRedact, placeholder: visitorPlaceholderIssue}
 	case vtIssueSlugRef:
@@ -862,9 +1047,143 @@ func normalizeRefLabel(label string) string {
 	return strings.ToLower(strings.Join(strings.Fields(label), " "))
 }
 
+func (vc *visitorContext) lookupRedactedDef(s string, from, to int, spans []string, pi *proseIndex) (placeholder string, isIssue bool, ok bool) {
+	if len(vc.redactedDefs) == 0 {
+		return "", false, false
+	}
+	norm, fits := normalizeLabelIfFits(s, from, to, spans, pi, vc.maxRedactedDefLen)
+	if !fits {
+		return "", false, false
+	}
+	ph, found := vc.redactedDefs[norm]
+	if !found {
+		return "", false, false
+	}
+	return ph, vc.redactedIssueDefs[norm], true
+}
+
+// normalizeLabelIfFits builds lowercased single-space-collapsed text for s[from:to]
+// (with code-span signs restored), aborting immediately once length exceeds limit.
+func normalizeLabelIfFits(s string, from, to int, spans []string, pi *proseIndex, limit int) (string, bool) {
+	var b strings.Builder
+	needSpace := false
+	writePart := func(part string) bool {
+		for i := 0; i < len(part); {
+			r, size := utf8.DecodeRuneInString(part[i:])
+			if unicode.IsSpace(r) {
+				if b.Len() > 0 {
+					needSpace = true
+				}
+				i += size
+				continue
+			}
+			if needSpace {
+				if b.Len()+1 > limit {
+					return false
+				}
+				b.WriteByte(' ')
+				needSpace = false
+			}
+			lr := unicode.ToLower(r)
+			n := utf8.RuneLen(lr)
+			if n < 0 {
+				n = 1
+			}
+			if b.Len()+n > limit {
+				return false
+			}
+			b.WriteRune(lr)
+			i += size
+		}
+		return true
+	}
+
+	for i := from; i < to; {
+		if end := codeSignEnd(s, i); end > i && end <= to {
+			idx := parseUintASCII(s[i+1 : end-1])
+			part := s[i:end]
+			if idx >= 0 && idx < len(spans) {
+				part = spans[idx]
+			}
+			if !writePart(part) {
+				return "", false
+			}
+			i = end
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:to])
+		if unicode.IsSpace(r) {
+			if b.Len() > 0 {
+				needSpace = true
+			}
+			if pi != nil && i < len(pi.nextNonSpace) {
+				next := int(pi.nextNonSpace[i])
+				if next >= to {
+					break
+				}
+				if next > i {
+					i = next
+					continue
+				}
+			}
+			i += size
+			continue
+		}
+		if needSpace {
+			if b.Len()+1 > limit {
+				return "", false
+			}
+			b.WriteByte(' ')
+			needSpace = false
+		}
+		lr := unicode.ToLower(r)
+		n := utf8.RuneLen(lr)
+		if n < 0 {
+			n = 1
+		}
+		if b.Len()+n > limit {
+			return "", false
+		}
+		b.WriteRune(lr)
+		i += size
+	}
+	return b.String(), b.Len() > 0
+}
+
 type spanEdit struct {
 	from, to int
 	repl     string
+}
+
+func (vc *visitorContext) startsWithPrivateIssueKey(raw string) bool {
+	i := 0
+	for i < len(raw) {
+		switch raw[i] {
+		case ' ', '\t', '*', '_', '~', '(', '`':
+			i++
+		default:
+			goto check
+		}
+	}
+check:
+	if i >= len(raw) || raw[i] < 'A' || raw[i] > 'Z' {
+		return false
+	}
+	m := issueKeyRe.FindStringIndex(raw[i:])
+	if m == nil {
+		return false
+	}
+	end := i + m[1]
+	if !visitorIssueBoundary(raw, i, end) {
+		return false
+	}
+	key := raw[i:end]
+	id, exists := vc.bareIssues[key]
+	if !exists {
+		return false
+	}
+	_, isPub := vc.publicIssuesByID[id]
+	return !isPub
 }
 
 func (vc *visitorContext) rewriteLinks(md string, links []refs.Link) string {
@@ -911,11 +1230,18 @@ func (vc *visitorContext) rewriteLinks(md string, links []refs.Link) string {
 			case vaRedact:
 				if firstDef {
 					vc.redactedDefs[norm] = d.placeholder
+					if len(norm) > vc.maxRedactedDefLen {
+						vc.maxRedactedDefLen = len(norm)
+					}
+					if vc.isRedactedIssueDecision(t, d) {
+						vc.redactedIssueDefs[norm] = true
+					}
 				}
 				from, to := expandDefinitionLine(md, l.From, l.To)
 				edits = append(edits, spanEdit{from, to, ""})
 				redactedEnd = max(redactedEnd, to)
 			case vaRewrite:
+				vc.rewrittenURLs[d.url] = true
 				from, to := l.Target.From, l.Target.To
 				if to < len(md) && from > 0 && md[to] == '>' && md[from-1] == '<' {
 					from, to = from-1, to+1
@@ -935,12 +1261,27 @@ func (vc *visitorContext) rewriteLinks(md string, links []refs.Link) string {
 		}
 
 		d := vc.decide(t)
+		// Any list item beginning with a non-public issue link (or a non-public
+		// issue key inside a non-rewritten link label) becomes only the placeholder.
+		if !inKeptLink && (vc.isRedactedIssueDecision(t, d) || (d.action != vaRewrite && l.Kind == refs.WordsLink && vc.startsWithPrivateIssueKey(l.Words.Of(md)))) {
+			if contentStart, itemEnd, ok := privateIssueListItemSpan(md, l.From, l.To); ok {
+				ph := d.placeholder
+				if ph == "" {
+					ph = visitorPlaceholderIssue
+				}
+				edits = append(edits, spanEdit{contentStart, itemEnd, visitorLink(ph)})
+				redactedEnd = max(redactedEnd, itemEnd)
+				continue
+			}
+		}
+
 		switch d.action {
 		case vaKeep:
 			if l.Kind == refs.WordsLink {
 				keptEnds = append(keptEnds, l.To)
 			}
 		case vaRewrite:
+			vc.rewrittenURLs[d.url] = true
 			if l.Kind == refs.BracketsLink {
 				edits = append(edits, spanEdit{l.From, l.To, "<" + d.url + ">"})
 				redactedEnd = max(redactedEnd, l.To)
@@ -964,6 +1305,136 @@ func (vc *visitorContext) rewriteLinks(md string, links []refs.Link) string {
 		}
 	}
 	return applyVisitorEdits(md, edits)
+}
+
+var (
+	visitorQuoteRe    = regexp.MustCompile(`^(?: {0,3}> ?)*`)
+	visitorListRe     = regexp.MustCompile(`^(?:[ \t]*(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)+`)
+	visitorHeadingRe  = regexp.MustCompile(`^ {0,3}#{1,6}(?:\s|$)`)
+	visitorFenceRe    = regexp.MustCompile("^[ \t]*(?:`{3,}|~{3,})")
+	visitorThematicRe = regexp.MustCompile(`^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$`)
+	visitorCheckboxRe = regexp.MustCompile(`^\[[ xX]\](?:[ \t]+|$)`)
+	visitorLinkEscRe  = regexp.MustCompile(`(?i)\\[!-/:-@\[-` + "`" + `{-~]|&(?:#[0-9]{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]{1,31});`)
+)
+
+func unescapeLinkAddress(s string) string {
+	if !strings.ContainsAny(s, `\&`) {
+		return s
+	}
+	return visitorLinkEscRe.ReplaceAllStringFunc(s, func(tok string) string {
+		if tok[0] == '\\' {
+			return tok[1:]
+		}
+		return html.UnescapeString(tok)
+	})
+}
+
+func quotePrefixDepth(prefix string) int {
+	return strings.Count(prefix, ">")
+}
+
+func isListItemLeadingDecor(between string) bool {
+	i := 0
+	usedCheckbox := false
+	for i < len(between) {
+		switch between[i] {
+		case ' ', '\t', '*', '_', '~', '(':
+			i++
+		case '[':
+			if usedCheckbox {
+				return false
+			}
+			m := visitorCheckboxRe.FindStringIndex(between[i:])
+			if m == nil {
+				return false
+			}
+			usedCheckbox = true
+			i += m[1]
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func listItemPrefixAt(s string, lineStart, limit int) (contentStart int, quoteDepth int, ok bool) {
+	prefix := s[lineStart:limit]
+	qm := visitorQuoteRe.FindStringIndex(prefix)
+	qLen := 0
+	if qm != nil {
+		qLen = qm[1]
+	}
+	lm := visitorListRe.FindStringIndex(prefix[qLen:])
+	if lm == nil {
+		return 0, 0, false
+	}
+	return lineStart + qLen + lm[1], quotePrefixDepth(prefix[:qLen]), true
+}
+
+func listItemEnd(s string, from, limit, quoteDepth int) int {
+	nl := strings.IndexByte(s[from:limit], '\n')
+	if nl < 0 {
+		return len(strings.TrimRight(s[:limit], "\r"))
+	}
+	end := from + nl
+	for end > from && s[end-1] == '\r' {
+		end--
+	}
+	pos := from + nl + 1
+	for pos < limit {
+		nextNL := strings.IndexByte(s[pos:limit], '\n')
+		lineEnd := limit
+		nextPos := limit
+		if nextNL >= 0 {
+			lineEnd = pos + nextNL
+			nextPos = lineEnd + 1
+		}
+		line := strings.TrimRight(s[pos:lineEnd], "\r")
+		if quoteDepth > 0 {
+			rest := line
+			matched := 0
+			for matched < quoteDepth {
+				trimmed := strings.TrimLeft(rest, " ")
+				if len(rest)-len(trimmed) > 3 || !strings.HasPrefix(trimmed, ">") {
+					break
+				}
+				rest = strings.TrimPrefix(trimmed, ">")
+				if strings.HasPrefix(rest, " ") {
+					rest = rest[1:]
+				}
+				matched++
+			}
+			if matched < quoteDepth {
+				break
+			}
+			line = rest
+		} else if strings.HasPrefix(strings.TrimLeft(line, " "), ">") {
+			break
+		}
+		if strings.TrimSpace(line) == "" ||
+			visitorListRe.MatchString(line) ||
+			visitorHeadingRe.MatchString(line) ||
+			visitorFenceRe.MatchString(line) ||
+			visitorThematicRe.MatchString(line) ||
+			strings.HasPrefix(strings.TrimLeft(line, " \t"), "|") {
+			break
+		}
+		end = pos + len(strings.TrimRight(s[pos:lineEnd], "\r"))
+		if nextNL < 0 {
+			break
+		}
+		pos = nextPos
+	}
+	return end
+}
+
+func privateIssueListItemSpan(md string, linkFrom, linkTo int) (contentStart, itemEnd int, ok bool) {
+	lineStart := strings.LastIndexByte(md[:linkFrom], '\n') + 1
+	cs, qDepth, isList := listItemPrefixAt(md, lineStart, linkFrom)
+	if !isList || !isListItemLeadingDecor(md[cs:linkFrom]) {
+		return 0, 0, false
+	}
+	return cs, listItemEnd(md, linkTo, len(md), qDepth), true
 }
 
 func mentionName(words string) (string, bool) {
@@ -1022,16 +1493,271 @@ var (
 	htmlTagOpenRe = regexp.MustCompile(`(?i)^<(a|img|source|iframe|embed|object|video|audio)(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?/?>`)
 	htmlAttrRe    = regexp.MustCompile(`(?i)\s(href|src|srcset|poster|data|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))`)
 	htmlCloseARe  = regexp.MustCompile(`(?i)</a\s*>`)
-	codeSignRe    = regexp.MustCompile("^\x00[0-9]+\x00")
 	bareURLRe     = regexp.MustCompile(`(?i)^(?:https?://|//)[^\s<>()\[\]"',;|]+`)
 	barePathRe    = regexp.MustCompile(`^/(?:(?:i|p|u|s|w)/[^\s<>()\[\]"',;|]+|(?:api|public|settings|admin|oauth|mcp|calendar|invitations|releases|downloads|uploads)(?:/[^\s<>()\[\]"',;|]*)?)`)
 	issueKeyRe    = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`)
 )
 
-func (vc *visitorContext) collectProseTargets(text string, targets *[]visitorTarget, addCode func(string), addKey func(string)) {
+// codeSignEnd returns the index right after a \x00<digits>\x00 code-span placeholder
+// at s[i:], or i if none starts there.
+func codeSignEnd(s string, i int) int {
+	if i >= len(s) || s[i] != 0 {
+		return i
+	}
+	j := i + 1
+	for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+		j++
+	}
+	if j > i+1 && j < len(s) && s[j] == 0 {
+		return j + 1
+	}
+	return i
+}
+
+func parseUintASCII(s string) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return -1
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
+}
+
+// skipAutolink scans an angle-bracket autolink at s[i:] (where s[i] == '<')
+// without scanning past whitespace, newlines, or another '<', keeping repeated
+// '<' linear time.
+func skipAutolink(s string, i int) int {
+	for j := i + 1; j < len(s); j++ {
+		switch s[j] {
+		case '>':
+			if j > i+1 {
+				return j + 1
+			}
+			return -1
+		case ' ', '\t', '\n', '<':
+			return -1
+		}
+	}
+	return -1
+}
+
+type proseIndex struct {
+	brackets     []int32 // brackets[openPos] = closePos + 1 (0 = unmatched)
+	parens       []int32 // parens[openPos] = closePos + 1 (0 = unmatched)
+	nextNonSpace []int32 // nextNonSpace[i] = first index >= i that is not ASCII/Unicode space
+	noCloseA     bool
+	closeAFrom   int
+	closeAEnd    int
+}
+
+func newProseIndex(text string, needSpaceJump bool) *proseIndex {
+	pi := &proseIndex{}
+	if strings.IndexByte(text, '[') >= 0 {
+		pi.brackets = make([]int32, len(text))
+		var stack []int
+		for i := 0; i < len(text); {
+			if end := codeSignEnd(text, i); end > i {
+				i = end
+				continue
+			}
+			if text[i] == '\\' && i+1 < len(text) {
+				i += 2
+				continue
+			}
+			switch text[i] {
+			case '[':
+				stack = append(stack, i)
+			case ']':
+				if n := len(stack); n > 0 {
+					open := stack[n-1]
+					stack = stack[:n-1]
+					pi.brackets[open] = int32(i + 1)
+				}
+			}
+			i++
+		}
+	}
+	if strings.IndexByte(text, '(') >= 0 {
+		pi.parens = make([]int32, len(text))
+		var stack []int
+		for i := 0; i < len(text); {
+			if end := codeSignEnd(text, i); end > i {
+				i = end
+				continue
+			}
+			if text[i] == '\\' && i+1 < len(text) {
+				i += 2
+				continue
+			}
+			switch text[i] {
+			case '(':
+				stack = append(stack, i)
+			case ')':
+				if n := len(stack); n > 0 {
+					open := stack[n-1]
+					stack = stack[:n-1]
+					pi.parens[open] = int32(i + 1)
+				}
+			}
+			i++
+		}
+	}
+	if needSpaceJump {
+		pi.nextNonSpace = make([]int32, len(text)+1)
+		next := int32(len(text))
+		pi.nextNonSpace[len(text)] = next
+		for i := len(text) - 1; i >= 0; i-- {
+			b := text[i]
+			if b != ' ' && b != '\t' && b != '\r' && b != '\n' {
+				next = int32(i)
+			}
+			pi.nextNonSpace[i] = next
+		}
+	}
+	return pi
+}
+
+func (pi *proseIndex) matchBracket(openPos, limit int) int {
+	if pi == nil || openPos < 0 || openPos >= len(pi.brackets) {
+		return -1
+	}
+	m := int(pi.brackets[openPos]) - 1
+	if m < 0 || m >= limit {
+		return -1
+	}
+	return m
+}
+
+func (pi *proseIndex) matchParen(openPos, limit int) int {
+	if pi == nil || openPos < 0 || openPos >= len(pi.parens) {
+		return -1
+	}
+	m := int(pi.parens[openPos]) - 1
+	if m < 0 || m >= limit {
+		return -1
+	}
+	return m
+}
+
+func (pi *proseIndex) findCloseA(text string, from, limit int) (int, bool) {
+	if pi.noCloseA || from >= limit {
+		return -1, false
+	}
+	if pi.closeAEnd > 0 && from < pi.closeAFrom {
+		if pi.closeAEnd <= limit {
+			return pi.closeAEnd, true
+		}
+		return -1, false
+	}
+	loc := htmlCloseARe.FindStringIndex(text[from:])
+	if loc == nil {
+		pi.noCloseA = true
+		return -1, false
+	}
+	pi.closeAFrom = from + loc[0]
+	pi.closeAEnd = from + loc[1]
+	if pi.closeAEnd <= limit {
+		return pi.closeAEnd, true
+	}
+	return -1, false
+}
+
+// extractLinkTarget parses the target of an inline link starting at '(' (s[openParen] == '('),
+// using the precomputed paren match table so malformed or nested links rejected by refs.Links
+// are still parsed and checked in O(1) amortized time.
+func extractLinkTarget(s string, openParen, limit int, pi *proseIndex) (target string, tFrom, tTo, end int, ok bool) {
+	if openParen >= limit || s[openParen] != '(' {
+		return "", 0, 0, 0, false
+	}
+	closeParen := pi.matchParen(openParen, limit)
+	if closeParen < 0 {
+		return "", 0, 0, 0, false
+	}
+	i := openParen + 1
+	for i < closeParen && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	if i >= closeParen {
+		return "", i, i, closeParen + 1, true
+	}
+	if s[i] == '<' {
+		tFrom = i + 1
+		j := tFrom
+		for j < closeParen && s[j] != '>' {
+			if s[j] == '\n' || s[j] == '<' {
+				return "", 0, 0, 0, false
+			}
+			if s[j] == '\\' && j+1 < closeParen {
+				j += 2
+				continue
+			}
+			j++
+		}
+		if j >= closeParen || s[j] != '>' {
+			return "", 0, 0, 0, false
+		}
+		tTo = j
+		return unescapeLinkAddress(s[tFrom:tTo]), tFrom, tTo, closeParen + 1, true
+	}
+	tFrom = i
+	j := tFrom
+	for j < closeParen && s[j] > ' ' {
+		if s[j] == '\\' && j+1 < closeParen {
+			j += 2
+			continue
+		}
+		j++
+	}
+	tTo = j
+	return unescapeLinkAddress(s[tFrom:tTo]), tFrom, tTo, closeParen + 1, true
+}
+
+func (vc *visitorContext) barePathLen(s string, i, limit int) int {
+	sub := s[i:limit]
+	if vc.basePath != "" && len(sub) >= len(vc.basePath) && strings.EqualFold(sub[:len(vc.basePath)], vc.basePath) {
+		rest := sub[len(vc.basePath):]
+		if len(rest) == 0 {
+			return 0
+		}
+		if rest[0] == '/' {
+			if m := barePathRe.FindStringIndex(rest); m != nil {
+				return len(vc.basePath) + m[1]
+			}
+		}
+	}
+	if m := barePathRe.FindStringIndex(sub); m != nil {
+		return m[1]
+	}
+	return 0
+}
+
+func (vc *visitorContext) collectProseTargets(text string, spans []string, record func(visitorTarget), addKey func(string)) {
+	pi := newProseIndex(text, false)
+	nextNL := -1
+	updateNL := func(pos int) {
+		if pos > nextNL {
+			if nl := strings.IndexByte(text[pos:], '\n'); nl >= 0 {
+				nextNL = pos + nl
+			} else {
+				nextNL = len(text)
+			}
+		}
+	}
+
 	for i := 0; i < len(text); {
-		if m := codeSignRe.FindStringIndex(text[i:]); m != nil {
-			i += m[1]
+		updateNL(i)
+		if i == 0 || text[i-1] == '\n' {
+			if cs, _, isList := listItemPrefixAt(text, i, len(text)); isList {
+				if key, ok := leadingCodeIssueKey(text, cs, len(text), spans); ok {
+					addKey(key)
+				}
+			}
+		}
+		if end := codeSignEnd(text, i); end > i {
+			i = end
 			continue
 		}
 		if text[i] == '\\' && i+1 < len(text) {
@@ -1045,51 +1771,48 @@ func (vc *visitorContext) collectProseTargets(text string, targets *[]visitorTar
 					name := strings.ToLower(am[1])
 					val := am[2] + am[3] + am[4]
 					for _, u := range attrURLs(name, val) {
-						t := vc.parseTarget(u)
-						*targets = append(*targets, t)
-						if t.kind == vtShortLink {
-							addCode(t.id)
-						}
+						record(vc.parseTarget(u))
 					}
 				}
 				i += m[1]
 				continue
 			}
-			// Skip autolinks (<...>).
-			if end := strings.IndexByte(text[i:], '>'); end > 0 && !strings.ContainsAny(text[i:i+end], " \t\n<") {
-				i += end + 1
+			if end := skipAutolink(text, i); end > i {
+				i = end
 				continue
 			}
 			i++
 			continue
 		}
-		// Skip inline link target ](...) so targets already rewritten in Pass 1 are untouched.
-		if strings.HasPrefix(text[i:], "](") {
-			if end := skipParenTarget(text, i+2); end > i {
-				i = end
-				continue
+		// Collect inline link targets (including ones refused by refs.Links) while
+		// still stepping into link labels so inner links and bare keys are collected.
+		if text[i] == ']' && i+1 < len(text) && text[i+1] == '(' {
+			if target, _, _, end, ok := extractLinkTarget(text, i+1, len(text), pi); ok {
+				record(vc.parseTarget(target))
+				if end <= nextNL {
+					i = end
+					continue
+				}
 			}
+			i += 2
+			continue
 		}
 		if bareBoundary(text, i) {
-			if m := bareURLRe.FindStringIndex(text[i:]); m != nil {
-				raw, _ := trimTrailingPunct(text[i : i+m[1]])
-				t := vc.parseTarget(raw)
-				*targets = append(*targets, t)
-				if t.kind == vtShortLink {
-					addCode(t.id)
+			if text[i] == 'h' || text[i] == 'H' || text[i] == '/' {
+				if m := bareURLRe.FindStringIndex(text[i:]); m != nil {
+					raw, _ := trimTrailingPunct(text[i : i+m[1]])
+					record(vc.parseTarget(raw))
+					i += len(raw)
+					continue
 				}
-				i += len(raw)
-				continue
 			}
-			if m := barePathRe.FindStringIndex(text[i:]); m != nil {
-				raw, _ := trimTrailingPunct(text[i : i+m[1]])
-				t := vc.parseTarget(raw)
-				*targets = append(*targets, t)
-				if t.kind == vtShortLink {
-					addCode(t.id)
+			if text[i] == '/' {
+				if n := vc.barePathLen(text, i, len(text)); n > 0 {
+					raw, _ := trimTrailingPunct(text[i : i+n])
+					record(vc.parseTarget(raw))
+					i += len(raw)
+					continue
 				}
-				i += len(raw)
-				continue
 			}
 		}
 		if text[i] >= 'A' && text[i] <= 'Z' {
@@ -1107,29 +1830,240 @@ func (vc *visitorContext) collectProseTargets(text string, targets *[]visitorTar
 	}
 }
 
-func (vc *visitorContext) rewriteProse(text string, depth int, plain bool) string {
-	var out strings.Builder
-	out.Grow(len(text))
-	for i := 0; i < len(text); {
-		if m := codeSignRe.FindStringIndex(text[i:]); m != nil {
-			out.WriteString(text[i : i+m[1]])
+func leadingCodeIssueKey(text string, start, limit int, spans []string) (string, bool) {
+	i := start
+	usedCheckbox := false
+	for i < limit {
+		switch text[i] {
+		case ' ', '\t', '*', '_', '~', '(':
+			i++
+		case '[':
+			if usedCheckbox {
+				return "", false
+			}
+			m := visitorCheckboxRe.FindStringIndex(text[i:limit])
+			if m == nil {
+				return "", false
+			}
+			usedCheckbox = true
 			i += m[1]
+		default:
+			goto check
+		}
+	}
+check:
+	if end := codeSignEnd(text, i); end > i && end <= limit {
+		idx := parseUintASCII(text[i+1 : end-1])
+		if idx >= 0 && idx < len(spans) {
+			inner := strings.TrimSpace(strings.Trim(spans[idx], "`"))
+			if m := issueKeyRe.FindStringIndex(inner); m != nil && m[0] == 0 && m[1] == len(inner) {
+				return inner, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (vc *visitorContext) leadingPrivateIssuePlaceholder(text string, start, limit int, spans []string, pi *proseIndex, depth int) (string, bool) {
+	if depth > visitorMaxLabelDepth {
+		return "", false
+	}
+	i := start
+	usedCheckbox := false
+	for i < limit {
+		switch text[i] {
+		case ' ', '\t', '*', '_', '~', '(':
+			i++
+		case '[':
+			if usedCheckbox {
+				goto check
+			}
+			if m := visitorCheckboxRe.FindStringIndex(text[i:limit]); m != nil {
+				usedCheckbox = true
+				i += m[1]
+				continue
+			}
+			goto check
+		default:
+			goto check
+		}
+	}
+check:
+	if i >= limit {
+		return "", false
+	}
+	if end := codeSignEnd(text, i); end > i && end <= limit {
+		idx := parseUintASCII(text[i+1 : end-1])
+		if idx >= 0 && idx < len(spans) {
+			inner := strings.TrimSpace(strings.Trim(spans[idx], "`"))
+			if m := issueKeyRe.FindStringIndex(inner); m != nil && m[0] == 0 && m[1] == len(inner) {
+				if id, exists := vc.bareIssues[inner]; exists {
+					if _, isPub := vc.publicIssuesByID[id]; !isPub {
+						return visitorPlaceholderIssue, true
+					}
+				}
+			}
+		}
+		return "", false
+	}
+	if text[i] == '[' || (text[i] == '!' && i+1 < limit && text[i+1] == '[') {
+		openPos := i
+		if text[i] == '!' {
+			openPos = i + 1
+		}
+		closeIdx := pi.matchBracket(openPos, limit)
+		if closeIdx >= 0 {
+			after := closeIdx + 1
+			if after < limit && text[after] == '(' {
+				if target, _, _, _, ok := extractLinkTarget(text, after, limit, pi); ok {
+					t, d := vc.decideRaw(target)
+					if vc.isRedactedIssueDecision(t, d) {
+						return d.placeholder, true
+					}
+					if d.action == vaRewrite {
+						return "", false
+					}
+					return vc.leadingPrivateIssuePlaceholder(text, openPos+1, closeIdx, spans, pi, depth+1)
+				}
+			}
+			if after < limit && text[after] == '[' {
+				refClose := pi.matchBracket(after, limit)
+				if refClose >= 0 {
+					rFrom, rTo := after+1, refClose
+					if strings.TrimSpace(text[rFrom:rTo]) == "" {
+						rFrom, rTo = openPos+1, closeIdx
+					}
+					if ph, isIssue, redacted := vc.lookupRedactedDef(text, rFrom, rTo, spans, pi); redacted {
+						if isIssue {
+							return ph, true
+						}
+						return "", false
+					}
+					return vc.leadingPrivateIssuePlaceholder(text, openPos+1, closeIdx, spans, pi, depth+1)
+				}
+			}
+			if ph, isIssue, redacted := vc.lookupRedactedDef(text, openPos+1, closeIdx, spans, pi); redacted {
+				if isIssue {
+					return ph, true
+				}
+				return "", false
+			}
+			return vc.leadingPrivateIssuePlaceholder(text, openPos+1, closeIdx, spans, pi, depth+1)
+		}
+		return "", false
+	}
+	if text[i] == '<' {
+		if m := htmlTagOpenRe.FindStringSubmatchIndex(text[i:limit]); m != nil {
+			tagName := strings.ToLower(text[i+m[2] : i+m[3]])
+			tag := text[i : i+m[1]]
+			if tagName == "a" {
+				for _, am := range htmlAttrRe.FindAllStringSubmatch(tag, -1) {
+					if strings.EqualFold(am[1], "href") {
+						val := am[2] + am[3] + am[4]
+						t, d := vc.decideRaw(val)
+						if vc.isRedactedIssueDecision(t, d) {
+							return d.placeholder, true
+						}
+						if d.action == vaRewrite {
+							return "", false
+						}
+					}
+				}
+				return vc.leadingPrivateIssuePlaceholder(text, i+m[1], limit, spans, pi, depth+1)
+			}
+		}
+		if end := skipAutolink(text[0:limit], i); end > i {
+			inner := text[i+1 : end-1]
+			t, d := vc.decideRaw(inner)
+			if vc.isRedactedIssueDecision(t, d) {
+				return d.placeholder, true
+			}
+		}
+		return "", false
+	}
+	if bareBoundary(text, i) {
+		if text[i] == 'h' || text[i] == 'H' || text[i] == '/' {
+			if m := bareURLRe.FindStringIndex(text[i:limit]); m != nil {
+				raw, _ := trimTrailingPunct(text[i : i+m[1]])
+				t, d := vc.decideRaw(raw)
+				if vc.isRedactedIssueDecision(t, d) {
+					return d.placeholder, true
+				}
+				return "", false
+			}
+		}
+		if text[i] == '/' {
+			if n := vc.barePathLen(text, i, limit); n > 0 {
+				raw, _ := trimTrailingPunct(text[i : i+n])
+				t, d := vc.decideRaw(raw)
+				if vc.isRedactedIssueDecision(t, d) {
+					return d.placeholder, true
+				}
+				return "", false
+			}
+		}
+	}
+	if text[i] >= 'A' && text[i] <= 'Z' {
+		if m := issueKeyRe.FindStringIndex(text[i:limit]); m != nil {
+			end := i + m[1]
+			if visitorIssueBoundary(text, i, end) {
+				if id, exists := vc.bareIssues[text[i:end]]; exists {
+					if _, isPub := vc.publicIssuesByID[id]; !isPub {
+						return visitorPlaceholderIssue, true
+					}
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func (vc *visitorContext) rewriteProseRange(text string, from, to, depth int, plain bool, spans []string, pi *proseIndex) string {
+	var out strings.Builder
+	out.Grow(to - from)
+	nextNL := -1
+	updateNL := func(pos int) {
+		if pos > nextNL {
+			if nl := strings.IndexByte(text[pos:to], '\n'); nl >= 0 {
+				nextNL = pos + nl
+			} else {
+				nextNL = to
+			}
+		}
+	}
+
+	for i := from; i < to; {
+		updateNL(i)
+		if depth == 0 && (i == from || text[i-1] == '\n') {
+			if cs, qDepth, isList := listItemPrefixAt(text, i, to); isList {
+				if ph, redactItem := vc.leadingPrivateIssuePlaceholder(text, cs, to, spans, pi, 0); redactItem {
+					itemEnd := listItemEnd(text, cs, to, qDepth)
+					out.WriteString(text[i:cs])
+					out.WriteString(placeholderFor(ph, plain))
+					i = itemEnd
+					continue
+				}
+			}
+		}
+		if end := codeSignEnd(text, i); end > i && end <= to {
+			out.WriteString(text[i:end])
+			i = end
 			continue
 		}
-		if text[i] == '\\' && i+1 < len(text) {
+		if text[i] == '\\' && i+1 < to {
 			out.WriteString(text[i : i+2])
 			i += 2
 			continue
 		}
 		if text[i] == '<' {
-			if m := htmlTagOpenRe.FindStringSubmatchIndex(text[i:]); m != nil {
+			if m := htmlTagOpenRe.FindStringSubmatchIndex(text[i:to]); m != nil {
 				tagName := strings.ToLower(text[i+m[2] : i+m[3]])
 				tag := text[i : i+m[1]]
 				if repl, redact := vc.checkHTMLTag(tag); redact {
 					if tagName == "a" {
-						if closeLoc := htmlCloseARe.FindStringIndex(text[i+m[1]:]); closeLoc != nil {
+						if closeEnd, ok := pi.findCloseA(text, i+m[1], to); ok {
 							out.WriteString(placeholderFor(repl, plain))
-							i += m[1] + closeLoc[1]
+							i = closeEnd
 							continue
 						}
 					}
@@ -1142,63 +2076,65 @@ func (vc *visitorContext) rewriteProse(text string, depth int, plain bool) strin
 				continue
 			}
 			// Leave autolinks (<https://...>, </public/...>) untouched.
-			if end := strings.IndexByte(text[i:], '>'); end > 0 && !strings.ContainsAny(text[i:i+end], " \t\n<") {
-				out.WriteString(text[i : i+end+1])
-				i += end + 1
+			if end := skipAutolink(text[:to], i); end > i {
+				out.WriteString(text[i:end])
+				i = end
 				continue
 			}
 			out.WriteByte('<')
 			i++
 			continue
 		}
-		if text[i] == '!' && i+1 < len(text) && text[i+1] == '[' && depth < visitorMaxLabelDepth {
-			if repl, next, ok := vc.handleBracket(text, i, true, depth, plain); ok {
+		if text[i] == '!' && i+1 < to && text[i+1] == '[' && depth < visitorMaxLabelDepth {
+			if repl, next, ok := vc.handleBracket(text, i, to, true, depth, plain, spans, pi, nextNL); ok {
 				out.WriteString(repl)
 				i = next
 				continue
 			}
 		}
 		if text[i] == '[' && depth < visitorMaxLabelDepth {
-			if repl, next, ok := vc.handleBracket(text, i, false, depth, plain); ok {
+			if repl, next, ok := vc.handleBracket(text, i, to, false, depth, plain, spans, pi, nextNL); ok {
 				out.WriteString(repl)
 				i = next
 				continue
 			}
 		}
 		if bareBoundary(text, i) {
-			if m := bareURLRe.FindStringIndex(text[i:]); m != nil {
-				raw, trail := trimTrailingPunct(text[i : i+m[1]])
-				t := vc.parseTarget(raw)
-				d := vc.decide(t)
-				switch d.action {
-				case vaRedact:
-					out.WriteString(placeholderFor(d.placeholder, plain) + trail)
-				case vaRewrite:
-					out.WriteString(d.url + trail)
-				default:
-					out.WriteString(raw + trail)
+			if text[i] == 'h' || text[i] == 'H' || text[i] == '/' {
+				if m := bareURLRe.FindStringIndex(text[i:to]); m != nil {
+					raw, trail := trimTrailingPunct(text[i : i+m[1]])
+					_, d := vc.decideRaw(raw)
+					switch d.action {
+					case vaRedact:
+						out.WriteString(placeholderFor(d.placeholder, plain) + trail)
+					case vaRewrite:
+						out.WriteString(d.url + trail)
+					default:
+						out.WriteString(raw + trail)
+					}
+					i += m[1]
+					continue
 				}
-				i += m[1]
-				continue
 			}
-			if m := barePathRe.FindStringIndex(text[i:]); m != nil {
-				raw, trail := trimTrailingPunct(text[i : i+m[1]])
-				t := vc.parseTarget(raw)
-				d := vc.decide(t)
-				switch d.action {
-				case vaRedact:
-					out.WriteString(placeholderFor(d.placeholder, plain) + trail)
-				case vaRewrite:
-					out.WriteString(d.url + trail)
-				default:
-					out.WriteString(raw + trail)
+			if text[i] == '/' {
+				if n := vc.barePathLen(text, i, to); n > 0 {
+					raw, trail := trimTrailingPunct(text[i : i+n])
+					_, d := vc.decideRaw(raw)
+					switch d.action {
+					case vaRedact:
+						out.WriteString(placeholderFor(d.placeholder, plain) + trail)
+					case vaRewrite:
+						out.WriteString(d.url + trail)
+					default:
+						out.WriteString(raw + trail)
+					}
+					i += n
+					continue
 				}
-				i += m[1]
-				continue
 			}
 		}
 		if text[i] >= 'A' && text[i] <= 'Z' {
-			if m := issueKeyRe.FindStringIndex(text[i:]); m != nil {
+			if m := issueKeyRe.FindStringIndex(text[i:to]); m != nil {
 				end := i + m[1]
 				if visitorIssueBoundary(text, i, end) {
 					key := text[i:end]
@@ -1221,7 +2157,7 @@ func (vc *visitorContext) rewriteProse(text string, depth int, plain bool) strin
 				}
 			}
 		}
-		r, size := utf8.DecodeRuneInString(text[i:])
+		r, size := utf8.DecodeRuneInString(text[i:to])
 		out.WriteRune(r)
 		i += size
 	}
@@ -1235,106 +2171,83 @@ func placeholderFor(text string, plain bool) string {
 	return visitorLink(text)
 }
 
-func (vc *visitorContext) handleBracket(text string, start int, image bool, depth int, plain bool) (string, int, bool) {
-	openLen := 1
+func (vc *visitorContext) handleBracket(text string, start, limit int, image bool, depth int, plain bool, spans []string, pi *proseIndex, nextNL int) (string, int, bool) {
+	openPos := start
 	if image {
-		openLen = 2
+		openPos = start + 1
 	}
-	labelStart := start + openLen
-	closeIdx := matchingBracket(text, labelStart)
+	labelStart := openPos + 1
+	closeIdx := pi.matchBracket(openPos, limit)
 	if closeIdx < 0 {
 		return "", 0, false
 	}
-	label := text[labelStart:closeIdx]
 	after := closeIdx + 1
 
-	// Inline link/image: [label](target) or ![alt](target) — Pass 1 already handled
-	// Kura targets, so keep target verbatim and sanitize label as plain text.
-	if after < len(text) && text[after] == '(' {
-		if end := skipParenTarget(text, after+1); end > after {
-			prefix := "["
-			if image {
-				prefix = "!["
+	// Inline link/image: [label](target) or ![alt](target).
+	// Re-check target here so anything refused by refs.Links (malformed quoted titles,
+	// nested links, etc.) fails closed instead of passing through unread.
+	if after < limit && text[after] == '(' {
+		if target, tFrom, tTo, end, ok := extractLinkTarget(text, after, limit, pi); ok {
+			_, d := vc.decideRaw(target)
+			switch d.action {
+			case vaRedact:
+				return placeholderFor(d.placeholder, plain), end, true
+			case vaRewrite:
+				prefix := "["
+				if image {
+					prefix = "!["
+				}
+				inner := vc.rewriteProseRange(text, labelStart, closeIdx, depth+1, true, spans, pi)
+				rFrom, rTo := tFrom, tTo
+				if rTo < end && rFrom > after && text[rTo] == '>' && text[rFrom-1] == '<' {
+					rFrom, rTo = rFrom-1, rTo+1
+				}
+				return prefix + inner + text[closeIdx:rFrom] + d.url + text[rTo:end], end, true
+			default:
+				// Avoid swallowing unread subsequent lines on unclosed/multiline parens.
+				if end > nextNL {
+					return "", 0, false
+				}
+				prefix := "["
+				if image {
+					prefix = "!["
+				}
+				inner := vc.rewriteProseRange(text, labelStart, closeIdx, depth+1, true, spans, pi)
+				return prefix + inner + text[closeIdx:end], end, true
 			}
-			inner := vc.rewriteProse(label, depth+1, true)
-			return prefix + inner + text[closeIdx:end], end, true
 		}
 	}
 
 	// Reference link/image: [label][ref] or [ref][]
-	if after < len(text) && text[after] == '[' {
-		refClose := matchingBracket(text, after+1)
+	if after < limit && text[after] == '[' {
+		refClose := pi.matchBracket(after, limit)
 		if refClose >= 0 {
-			ref := text[after+1 : refClose]
-			if strings.TrimSpace(ref) == "" {
-				ref = label
+			rFrom, rTo := after+1, refClose
+			if strings.TrimSpace(text[rFrom:rTo]) == "" {
+				rFrom, rTo = labelStart, closeIdx
 			}
-			if ph, redacted := vc.redactedDefs[normalizeRefLabel(ref)]; redacted {
+			if ph, _, redacted := vc.lookupRedactedDef(text, rFrom, rTo, spans, pi); redacted {
 				return placeholderFor(ph, plain), refClose + 1, true
 			}
 			prefix := "["
 			if image {
 				prefix = "!["
 			}
-			inner := vc.rewriteProse(label, depth+1, true)
+			inner := vc.rewriteProseRange(text, labelStart, closeIdx, depth+1, true, spans, pi)
 			return prefix + inner + text[closeIdx:refClose+1], refClose + 1, true
 		}
 	}
 
-	// Shortcut reference link/image: [ref] or ![ref]
+	// Shortcut reference link/image: [ref] or ![ref].
+	// Do not skip when ':' follows: a line inside a paragraph or list item like
+	// "[TITLE]: more text" is a shortcut reference usage, not a definition.
 	if (start == 0 || (text[start-1] != ']' && text[start-1] != '\\')) &&
-		(after >= len(text) || (text[after] != '(' && text[after] != '[' && text[after] != ':')) {
-		if ph, redacted := vc.redactedDefs[normalizeRefLabel(label)]; redacted {
+		(after >= limit || (text[after] != '(' && text[after] != '[')) {
+		if ph, _, redacted := vc.lookupRedactedDef(text, labelStart, closeIdx, spans, pi); redacted {
 			return placeholderFor(ph, plain), after, true
 		}
 	}
 	return "", 0, false
-}
-
-func matchingBracket(s string, start int) int {
-	depth := 1
-	for i := start; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
-			i++
-			continue
-		}
-		if m := codeSignRe.FindStringIndex(s[i:]); m != nil {
-			i += m[1] - 1
-			continue
-		}
-		switch s[i] {
-		case '[':
-			depth++
-		case ']':
-			depth--
-			if depth == 0 {
-				return i
-			}
-		}
-	}
-	return -1
-}
-
-func skipParenTarget(s string, start int) int {
-	depth := 0
-	for i := start; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
-			i++
-			continue
-		}
-		switch s[i] {
-		case '(':
-			depth++
-		case ')':
-			if depth == 0 {
-				return i + 1
-			}
-			depth--
-		case '\n':
-			return -1
-		}
-	}
-	return -1
 }
 
 func attrURLs(name, val string) []string {
@@ -1360,13 +2273,20 @@ func (vc *visitorContext) checkHTMLTag(tag string) (string, bool) {
 		name := strings.ToLower(am[1])
 		val := am[2] + am[3] + am[4]
 		for _, u := range attrURLs(name, val) {
-			d := vc.decide(vc.parseTarget(u))
+			_, d := vc.decideRaw(u)
 			if d.action == vaRedact {
 				return d.placeholder, true
 			}
 		}
 	}
 	return "", false
+}
+
+func startsWithHTTPScheme(s string) bool {
+	if len(s) >= 7 && strings.EqualFold(s[:7], "http://") {
+		return true
+	}
+	return len(s) >= 8 && strings.EqualFold(s[:8], "https://")
 }
 
 func bareBoundary(s string, i int) bool {
@@ -1377,9 +2297,14 @@ func bareBoundary(s string, i int) bool {
 	if unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_./\\-", r) {
 		return false
 	}
-	// Avoid matching the path part of an external URL like https://example.com/p/123.
+	// Treat ':' as a boundary for prose prefixes like "Details:/p/<id>" and
+	// "Details:https://<server>/...", while leaving scheme separators like "foo://".
 	if r == ':' {
-		return false
+		rest := s[i:]
+		if startsWithHTTPScheme(rest) {
+			return true
+		}
+		return len(rest) > 0 && rest[0] == '/' && !strings.HasPrefix(rest, "//")
 	}
 	return true
 }
