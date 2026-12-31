@@ -887,7 +887,9 @@ func (s *Service) replacePassword(ctx context.Context, q *store.Q, userID, hash,
 		return err
 	}
 	// Its link needs no sign-in, so it must not outlive the password that asked for it.
-	if err := q.Exec(ctx, `DELETE FROM email_verifications WHERE user_id = ?`, userID); err != nil {
+	// The link that confirms the present address stays: only its mailbox has it.
+	if err := q.Exec(ctx, `DELETE FROM email_verifications WHERE user_id = ?
+		AND email <> COALESCE((SELECT email FROM users WHERE id = ?), '')`, userID, userID); err != nil {
 		return err
 	}
 	wakeIDs := s.wakeEndedIDs(ctx, q, userID, true)
