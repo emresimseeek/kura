@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestAutoupdateHealthEndpointAndWindow(t *testing.T) {
@@ -76,6 +79,51 @@ func TestAutoupdateHealthEndpointAndWindow(t *testing.T) {
 		st = readHealth()
 		if st.Ready {
 			t.Fatal("expected ready=false after shutdown")
+		}
+	})
+}
+
+// The update script goes back to the old version when many requests fail. What
+// another server answers, and what a client sends, says nothing about the version.
+func TestHealthCountsOnlyFaultsOfTheServer(t *testing.T) {
+	each(t, func(w *world) {
+		notJira := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+			_, _ = rw.Write([]byte("hello"))
+		}))
+		defer notJira.Close()
+		w.s.Cfg.ImportPrivateHosts = []string{strings.TrimPrefix(notJira.URL, "http://")}
+		body, err := json.Marshal(map[string]string{"kind": "jira_server", "address": notJira.URL, "token": "made-up"})
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		connect := endpoint{method: "POST", url: prefix + "/workspaces/" + w.ws + "/import-connections", body: body, kind: "application/json"}
+		if status, answer := w.call(connect, w.session("Mia")); status != http.StatusBadGateway {
+			w.t.Fatalf("a source that is not Jira: %d %s", status, answer)
+		}
+		// Bytes that no database takes are no fault either.
+		issue := endpoint{method: "POST", url: prefix + "/projects/" + w.p + "/issues", body: []byte("{\"title\":\"a\\u0000b\xff\"}"), kind: "application/json"}
+		if status, answer := w.call(issue, w.session("Mia")); status != http.StatusOK {
+			w.t.Fatalf("a title with a NUL and a broken byte: %d %s", status, answer)
+		}
+		search := endpoint{method: "GET", url: prefix + "/workspaces/" + w.ws + "/search?q=%00%ff"}
+		if status, answer := w.call(search, w.session("Mia")); status >= http.StatusInternalServerError {
+			w.t.Fatalf("a search for such bytes: %d %s", status, answer)
+		}
+		errs, total := w.health.snapshot()
+		if errs != 0 || total != 3 {
+			w.t.Fatalf("errors %d of %d, want none of 3", errs, total)
+		}
+
+		// A panic and a database that cannot be reached are faults of the server.
+		broken := w.logged(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("made up") }))
+		broken.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(w.t.Context(), http.MethodGet, "http://kura.test"+prefix+"/me", nil))
+		if errs, _ := w.health.snapshot(); errs != 1 {
+			w.t.Fatalf("after a panic: %d errors", errs)
+		}
+		_, unreachable := pgx.Connect(w.t.Context(), "postgres://kura@127.0.0.1:1/kura?sslmode=disable")
+		w.writeFailure(httptest.NewRecorder(), unreachable)
+		if errs, _ := w.health.snapshot(); errs != 2 {
+			w.t.Fatalf("after a database that is not there: %d errors", errs)
 		}
 	})
 }

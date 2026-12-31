@@ -84,6 +84,9 @@ func (srv *Server) failure(err error) error {
 		return &Problem{Status: statusCanceled, Code: "canceled", Detail: "The request was canceled"}
 	}
 	status, code, message := service.StatusOf(err)
+	if status != http.StatusInternalServerError && countsAgainstVersion[code] {
+		srv.health.fault()
+	}
 	p := &Problem{Status: status, Code: code, Detail: message, Missing: service.MissingOf(err), Conflict: service.ConflictOf(err)}
 	if code == "database_unavailable" {
 		srv.s.Log.Error("database unreachable", "err", err)

@@ -780,8 +780,10 @@ access to your server, and Kura itself never receives access to Docker.
 3. On blue-green PostgreSQL, it writes `.autoupdate-state` (`switching`) before
    calling `changeover.sh --keep-old` with the pinned digest, then watches for
    30 minutes. Three consecutive unready checks, a container restart, or more
-   than 2% server errors (`>= 500`) across at least 200 answers (or 20 errors
-   when fewer) triggers `changeover.sh --rollback`, writes the version to
+   than 2% server errors across at least 200 answers (or 20 errors when fewer).
+   Server errors are faults of the server itself: an answer of 500 or a database
+   that cannot be reached, not what GitHub, Jira, a sign-in provider or a mail
+   server answered, nor a full disk for one upload. This triggers `changeover.sh --rollback`, writes the version to
    `.autoupdate-rejected`, and records `rolled-back` (retrying the report from
    `.autoupdate-pending-reports` on later runs if sending failed). If the host
    restarts in the middle, the next run resumes from `.autoupdate-state`
