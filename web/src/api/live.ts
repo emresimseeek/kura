@@ -71,6 +71,9 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
     case "issue.usage":
       // The program of an agent tells it at every turn, and nothing else of the issue changed.
       return message.issue_id ? [keys.issueRuns(message.issue_id)] : [];
+    case "space.updated":
+      // Whether everybody can read a wiki, and nothing else.
+      return [keys.spaces(workspace)];
     case "filter.updated":
       return [keys.filters(workspace)];
     case "template.updated":

@@ -844,13 +844,16 @@ func (s *codexSession) readLoop() {
 }
 
 // onRequest fails closed on every server-initiated approval, input, or elicitation prompt.
-func (s *codexSession) onRequest(id json.RawMessage, method string, _ json.RawMessage) {
+func (s *codexSession) onRequest(id json.RawMessage, method string, params json.RawMessage) {
 	switch method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		s.emitPermissionRefusedNotice(method, params)
 		_ = s.rpc.reply(id, map[string]any{"decision": "decline"})
 	case "execCommandApproval", "applyPatchApproval":
+		s.emitPermissionRefusedNotice(method, params)
 		_ = s.rpc.reply(id, map[string]any{"decision": "denied"})
 	case "item/permissions/requestApproval":
+		s.emitPermissionRefusedNotice(method, params)
 		_ = s.rpc.reply(id, map[string]any{"permissions": map[string]any{}, "scope": "turn"})
 	case "item/tool/requestUserInput":
 		_ = s.rpc.reply(id, map[string]any{"answers": map[string]any{}})
@@ -859,6 +862,40 @@ func (s *codexSession) onRequest(id json.RawMessage, method string, _ json.RawMe
 	default:
 		_ = s.rpc.replyError(id, -32601, "unsupported in headless runner")
 	}
+}
+
+func (s *codexSession) emitPermissionRefusedNotice(method string, params json.RawMessage) {
+	if s.stopping.Load() {
+		return
+	}
+	var p struct {
+		ItemID  string `json:"itemId"`
+		Command string `json:"command"`
+		Reason  string `json:"reason"`
+	}
+	_ = json.Unmarshal(params, &p)
+	var detail string
+	if p.ItemID != "" {
+		s.mu.Lock()
+		detail = s.toolNames[p.ItemID]
+		s.mu.Unlock()
+	}
+	if detail == "" && p.Command != "" {
+		detail = "command: " + firstLine(p.Command)
+	}
+	if detail == "" && p.Reason != "" {
+		detail = firstLine(p.Reason)
+	}
+	if detail == "" {
+		detail = method
+	}
+	s.events.emit(Event{
+		Kind:   Notice,
+		Title:  PermissionRefusedTitle,
+		Body:   redactSecrets(sanitizeLine(detail, defaultTitleBytes), s.secrets),
+		At:     time.Now(),
+		Failed: true,
+	})
 }
 
 type codexTurnError struct {
@@ -1314,6 +1351,17 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, now time.Time
 				sb.WriteString(part.Text)
 			}
 			body = sb.String()
+		}
+	}
+	if it.Status == "declined" && !IsPermissionRefusal(body) {
+		prefix := "command declined"
+		if it.Type == "fileChange" {
+			prefix = "permission denied"
+		}
+		if body == "" {
+			body = prefix
+		} else {
+			body = prefix + ": " + body
 		}
 	}
 

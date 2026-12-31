@@ -37,6 +37,15 @@ func registerWiki(r *router) {
 	}) (service.Space, error) {
 		return r.s.UpdateSpace(ctx, a, in.ID, in.Body)
 	})
+	route(r, "GET", "/spaces/{id}/public-preview", "Preview the public wiki", func(ctx context.Context, a service.Actor, in *IDPath) (service.PublicPageTree, error) {
+		return r.s.PreviewPublicPages(ctx, a, in.ID)
+	})
+	route(r, "GET", "/spaces/{id}/public-preview/pages/{page}", "Preview a public wiki page", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Page string `path:"page"`
+	}) (service.PublicPage, error) {
+		return r.s.PreviewPublicPage(ctx, a, in.ID, in.Page)
+	})
 	route(r, "GET", "/public/spaces/{id}/pages", "List public wiki pages", func(ctx context.Context, _ service.Actor, in *IDPath) (service.PublicPageTree, error) {
 		return r.s.PublicSpacePages(ctx, exchangeOf(ctx).ip, in.ID)
 	})

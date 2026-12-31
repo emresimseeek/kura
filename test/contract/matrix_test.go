@@ -614,6 +614,10 @@ var cases = map[string]func(x *env) request{
 		x.release()
 		return get(x.projectPath() + "/releases")
 	},
+	"GET /projects/{id}/public-releases-preview": func(x *env) request {
+		x.release()
+		return get(x.projectPath() + "/public-releases-preview")
+	},
 	"POST /projects/{id}/releases": func(x *env) request {
 		return request{path: x.projectPath() + "/releases", body: x.releaseBody(), watch: x.projectPath() + "/releases"}
 	},
@@ -668,6 +672,12 @@ var cases = map[string]func(x *env) request{
 	"GET /workspaces/{id}/spaces": func(x *env) request { return get(x.wsPath() + "/spaces") },
 	"PATCH /spaces/{id}": func(x *env) request {
 		return request{path: "/spaces/" + str(x.proj, "space_id"), body: obj{"public_wiki": true}, watch: x.wsPath() + "/spaces"}
+	},
+	"GET /spaces/{id}/public-preview": func(x *env) request {
+		return get("/spaces/" + str(x.proj, "space_id") + "/public-preview")
+	},
+	"GET /spaces/{id}/public-preview/pages/{page}": func(x *env) request {
+		return get("/spaces/" + str(x.proj, "space_id") + "/public-preview/pages/" + str(x.admin.page(x.t, x.proj, nil), "id"))
 	},
 	"GET /spaces/{id}/pages": func(x *env) request {
 		x.pagePath()

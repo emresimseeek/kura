@@ -36,6 +36,15 @@ export function useSpaces(workspaceId: string) {
   return useQuery(spacesQuery(workspaceId));
 }
 
+/** Who may read the wiki without signing in. */
+export function useSetPublicWiki(workspaceId: string, spaceId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (public_wiki: boolean) => api.patch<Space>(`/spaces/${spaceId}`, { public_wiki }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.spaces(workspaceId) }),
+  });
+}
+
 /** Flat list in rank order. With archived, archived pages are part of it. */
 export function pagesQuery(spaceId: string | undefined, archived = false) {
   return queryOptions({

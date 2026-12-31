@@ -3,6 +3,7 @@ package program
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -574,5 +575,82 @@ func TestCodexChildWithLargeFirstTotal(t *testing.T) {
 	want := []Usage{{Model: "gpt-a", Input: 101600, Output: 2100}}
 	if got := s.UsageSnapshot(); !slices.Equal(got, want) {
 		t.Fatalf("usage with large first child total = %+v, want %+v", got, want)
+	}
+}
+
+func TestCodexPermissionRefusal(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	var replies []string
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		_ = readLines(pr, 64<<10, func(line []byte) error {
+			replies = append(replies, string(line))
+			return nil
+		})
+	}()
+
+	secret := "super-secret-codex-tok"
+	s := &codexSession{
+		events:       newEventStream(16),
+		secrets:      []string{secret},
+		toolNames:    map[string]string{"c1": "command: echo hi"},
+		toolStarts:   make(map[string]time.Time),
+		ownTurns:     make(map[string]bool),
+		threadUsage:  make(map[string]codexThreadUsage),
+		usageByModel: make(map[usageKey]Usage),
+	}
+	s.rpc = newRPCClient(pw, false, nil, nil)
+
+	s.onRequest(json.RawMessage(`1`), "item/commandExecution/requestApproval", json.RawMessage(`{"itemId":"c1"}`))
+	s.onRequest(json.RawMessage(`2`), "item/fileChange/requestApproval", json.RawMessage(`{"reason":"blocked `+secret+`"}`))
+	s.onRequest(json.RawMessage(`3`), "execCommandApproval", json.RawMessage(`{"command":"cat `+secret+`"}`))
+	s.onRequest(json.RawMessage(`4`), "applyPatchApproval", json.RawMessage(`{}`))
+	s.onRequest(json.RawMessage(`5`), "item/permissions/requestApproval", json.RawMessage(`{}`))
+
+	s.stopping.Store(true)
+	s.onRequest(json.RawMessage(`6`), "item/commandExecution/requestApproval", json.RawMessage(`{"itemId":"c1"}`))
+	s.stopping.Store(false)
+
+	s.handleItemCompleted(json.RawMessage(`{"item":{"id":"dc1","type":"commandExecution","command":"ls","status":"declined","aggregatedOutput":""}}`), time.UnixMilli(10))
+	s.handleItemCompleted(json.RawMessage(`{"item":{"id":"df1","type":"fileChange","status":"declined","changes":[{"path":"a.go"}]}}`), time.UnixMilli(20))
+
+	s.events.close()
+	_ = pw.Close()
+	<-readDone
+
+	var got []Event
+	for ev := range s.Events() {
+		got = append(got, ev)
+	}
+	// 5 refusal notices (stopping request emits none) + 2 declined tool results.
+	if len(got) != 7 {
+		t.Fatalf("got %d events, want 7: %+v", len(got), got)
+	}
+	for i := range 5 {
+		if got[i].Kind != Notice || got[i].Title != PermissionRefusedTitle || !got[i].Failed {
+			t.Fatalf("event %d: want failed Permission refused notice, got %+v", i, got[i])
+		}
+		if strings.Contains(got[i].Body, secret) {
+			t.Fatalf("event %d leaked secret: %q", i, got[i].Body)
+		}
+	}
+	if got[0].Body != "command: echo hi" {
+		t.Fatalf("event 0 body = %q, want %q", got[0].Body, "command: echo hi")
+	}
+	if got[5].Kind != ToolResult || !got[5].Failed || !IsPermissionRefusal(got[5].Body) {
+		t.Fatalf("declined commandExecution not recognised as refusal: %+v", got[5])
+	}
+	if got[6].Kind != ToolResult || !got[6].Failed || !IsPermissionRefusal(got[6].Body) || !strings.Contains(got[6].Body, "a.go") {
+		t.Fatalf("declined fileChange not recognised as refusal: %+v", got[6])
+	}
+	joined := strings.Join(replies, "\n")
+	for _, want := range []string{`"decision":"decline"`, `"decision":"denied"`, `"permissions":{}`} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing fail-closed reply %s in %s", want, joined)
+		}
 	}
 }

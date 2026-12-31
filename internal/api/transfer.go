@@ -264,6 +264,9 @@ func registerTransfer(r *router) {
 	}) (service.PublicIssueDetail, error) {
 		return r.s.PublicIssue(ctx, in.ID, in.Issue)
 	})
+	route(r, "GET", "/projects/{id}/public-releases-preview", "Preview public release notes", func(ctx context.Context, a service.Actor, in *publicIssuesInput) (service.PublicReleaseList, error) {
+		return r.s.PreviewPublicReleases(ctx, a, in.ID, in.Limit, in.Offset)
+	})
 	route(r, "GET", "/public/projects/{id}/releases", "List public release notes", func(ctx context.Context, _ service.Actor, in *publicIssuesInput) (service.PublicReleaseList, error) {
 		return r.s.PublicReleases(ctx, exchangeOf(ctx).ip, in.ID, in.Limit, in.Offset)
 	})

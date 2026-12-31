@@ -1,4 +1,4 @@
-import { Link, Navigate, useNavigate } from "@tanstack/react-router";
+import { Navigate, useNavigate } from "@tanstack/react-router";
 import { Archive, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { fileUrl } from "@/api/client";
@@ -11,7 +11,6 @@ import { usePage, useRestorePage, useUpdatePage } from "@/api/wiki";
 import { Comments } from "@/components/comments";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Editor, type EditorPictures, type EditorSelection, Markdown } from "@/components/editor";
-import { isPlainClick } from "@/components/editor/use-follow";
 import { ErrorState, FormError } from "@/components/error-state";
 import { Section, SplitPage } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
@@ -35,12 +34,13 @@ import { newIssueBlock } from "./issue-query";
 import { useRememberPage } from "./last-page";
 import { statusLineClass, statusTextClass, statusWrapClass, wikiName } from "./measures";
 import { Notice } from "./notice";
-import type { Heading } from "./outline";
+import { OutlineList } from "./outline-list";
 import { PageBar } from "./page-bar";
 import { PageCheck } from "./page-check";
 import { IconPicker, PageIcon } from "./page-icon";
 import { AddLine, LinkedFrom, LinkedIssues, PageFiles, PageLabels } from "./page-meta";
 import { PageState, ReplacedNotice } from "./page-state";
+import { PublicMark } from "./public-mark";
 import { PageActionsSkeleton, PageSkeleton } from "./skeletons";
 import { useCanEdit, useWiki } from "./space";
 import { useHeadingLinks } from "./use-heading-links";
@@ -126,6 +126,10 @@ function issueTitle(text: string): string {
     .trim()
     .slice(0, limits.title);
 }
+
+/** Whether a public wiki shows this page: published, and neither archived nor in the trash. */
+const isListed = (page: Page) =>
+  page.state === "published" && page.archived_at === null && page.deleted_at === null;
 
 function LoadedHtmlPage({ page, treeButton }: { page: Page; treeButton: ReactNode }) {
   const wiki = useWiki();
@@ -249,6 +253,7 @@ function LoadedHtmlPage({ page, treeButton }: { page: Page; treeButton: ReactNod
                   {t("wiki.state.draft")}
                 </span>
               )}
+              {isListed(page) && <PublicMark pageId={page.id} />}
               <PageState page={page} />
               <ReminderLine kind="page" id={page.id} />
             </div>
@@ -356,7 +361,7 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
       />
       <SplitPage
         sideWhenWide
-        side={headings.length > 0 && <Outline headings={headings} onJump={links.jumpTo} />}
+        side={headings.length > 0 && <OutlineList headings={headings} onJump={links.jumpTo} />}
       >
         {/* One block, so that the line with the save button can stay in view down to its end. */}
         <div
@@ -507,38 +512,6 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
   );
 }
 
-function Outline({ headings, onJump }: { headings: Heading[]; onJump: (index: number) => void }) {
-  // The top level stands on the edge, whichever level a text starts with.
-  const top = Math.min(...headings.map((heading) => heading.level));
-  return (
-    <div className="print:hidden">
-      <Section title={t("wiki.outline.title")}>
-        <ul>
-          {headings.map((heading) => (
-            <li key={heading.index} style={{ paddingLeft: (heading.level - top) * 24 }}>
-              <Link
-                to="."
-                search
-                hash={heading.address}
-                // The page finds the heading itself, also in a folded part.
-                hashScrollIntoView={false}
-                preload={false}
-                title={heading.text}
-                activeOptions={{ includeHash: true }}
-                // Also when the address leads there already.
-                onClick={(event) => isPlainClick(event) && onJump(heading.index)}
-                className="block truncate rounded-sm py-1 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-              >
-                {heading.text}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </Section>
-    </div>
-  );
-}
-
 function PageByline({ page }: { page: Page }) {
   const wiki = useWiki();
   const editor = useFindUser(wiki.workspaceId)(page.updated_by);
@@ -590,6 +563,7 @@ function StatusLine({ page, draft, editable }: StatusLineProps) {
                 {t("wiki.state.draft")}
               </span>
             )}
+            {isListed(page) && <PublicMark pageId={page.id} />}
             <PageState page={page} />
             <ReminderLine kind="page" id={page.id} />
           </>

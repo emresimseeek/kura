@@ -37,4 +37,6 @@ export const guestScreens = [
   "/verify-email?token=none",
   "/invite/none",
   "/public/none",
+  "/public/spaces/none",
+  "/public/none/releases",
 ];

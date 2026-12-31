@@ -59,7 +59,7 @@ kura runner
 
 ## Documentation
 
-- [Installation](docs/install.md), [Configuration](docs/configuration.md), [Standards](docs/standards.md), [Move from Jira](docs/import-jira.md)
+- [Installation](docs/install.md), [Configuration](docs/configuration.md), [Standards](docs/standards.md), [Move from Jira](docs/import-jira.md), [Reading without an account](docs/public-pages.md)
 - [Agents and MCP](docs/agents.md), [Runner](docs/runner.md), [API](docs/api.md), [Changelog](CHANGELOG.md)
 
 ## Contributing and License

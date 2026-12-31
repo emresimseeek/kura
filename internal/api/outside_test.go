@@ -791,6 +791,11 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"PUT /filters/{id}/pin":                refuse("outside_scope"),
 		"DELETE /filters/{id}/pin":             refuse("outside_scope"),
 
+		// What visitors would get, for a person who may switch it on.
+		"GET /spaces/{id}/public-preview":              refuse(),
+		"GET /spaces/{id}/public-preview/pages/{page}": refuse(),
+		"GET /projects/{id}/public-releases-preview":   refuse(),
+
 		// Wiki, templates, skills, short links.
 		"GET /workspaces/{id}/spaces":       allowRule,
 		"PATCH /spaces/{id}":                refuse(),
