@@ -216,7 +216,7 @@ WakeKeyCreated = {id, connection_id, prefix, token, created_at}
   with `bad_credentials`, like a wrong password. Two-factor sign-in protects the password.
   A linked account at a provider is a sign-in of its own and does not ask for the code.
 - Providers are `google`, `github` and `oidc`, which is an OpenID Connect server that is called
-  `oidc_name` in `/instance`, also while it is switched off. That is empty when `KURA_OIDC_NAME` is not set. The callback always redirects, to `/` after sign-in, to
+  `oidc_name` in `/instance`, also while it is switched off. That is empty when no name is set. The callback always redirects, to `/` after sign-in, to
   `/settings/account/security?linked=PROVIDER` after linking, or to the same page (signed
   out: `/sign-in`) with `?error=CODE`. A failure of the start path redirects there too, such as
   `oauth_unreachable` when the server or its keys give no answer. After that it is asked again in 10 seconds at the
@@ -1980,6 +1980,9 @@ Only administrators, only with a browser session.
 | GET `/admin/audit?before=&limit=&action=&actor_id=&target_type=&target_id=` | `[{id, actor_id, actor_name, action, target_type, target_id, target_name, details, ip, created_at}]` |
 | GET `/admin/system` | see below |
 | GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"\|"minor"\|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean, reports_project_id: string, reports_enabled: boolean, reports_reason: string}` |
+| GET `/admin/settings/providers` | AuthProvider[] |
+| PUT `/admin/settings/providers/{provider}` | AuthProviderInput; answers AuthProvider |
+| DELETE `/admin/settings/providers/{provider}` | 204 |
 | POST `/admin/autoupdate/allow` | `{version}`; answers AutoUpdateStatus |
 | POST `/admin/autoupdate/install-now` | `{version?}`; answers AutoUpdateStatus |
 | POST `/admin/test-email` | 204 |
@@ -1990,6 +1993,8 @@ Only administrators, only with a browser session.
 
 ```ts
 AdminUser = User & {last_seen_at, has_password, two_factor, providers: string[], email_verified: boolean}
+AuthProvider = {provider: "google"|"github"|"oidc", source: "none"|"env"|"db", configured: boolean, enabled: boolean, client_id: string, has_secret: boolean, redirect_url: string, issuer: string, name: string, trust_email: boolean, join: boolean}
+AuthProviderInput = {client_id, client_secret?, issuer?, name?, trust_email?: boolean, enabled?: boolean}
 System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_connections,
   database: {ok, engine, version, migrations, size_bytes, latency_ms},
   storage: {ok, backend: "disk"|"s3", bucket, files_bytes, free_bytes, last_backup_at,
@@ -2108,10 +2113,20 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
   password lasts 24 hours, a mailed one an hour; neither switches two-factor sign-in off.
 - An administrator can make a member `owner`, for a workspace that lost its own. Being an
   administrator gives no access to the content of a workspace.
-- `google` and `github` can be on only when they are configured, and `providers` in `/instance`
+- `google` and `github` can be on only when they are configured (either by environment variables or
+  through `/admin/settings/providers/{provider}`), and `providers` in `/instance`
   has only those that are on. The same holds for `oidc` and `oidc_join`, which lets new people join
   through it. `require_email_verification` needs email. `name` is shown in the
   page title and in mails, "Kura" when empty. With `workspace_creation: "admins"`, others get 403.
+- `/admin/settings/providers` manages `google`, `github` and `oidc` for signed-in administrators
+  only (agents, API keys and connected programs get 403 `session_required`). Environment variables
+  always win for a provider as a whole; such a provider has `source: "env"` and returns 409
+  `managed_by_env` on PUT or DELETE. Secrets are encrypted at rest and never returned (`has_secret`
+  only), never logged, audited or exported. Changing `client_id` or `issuer` requires sending
+  `client_secret` again (422 `invalid` otherwise). For `oidc`, the issuer entered through the API
+  must be a public `https://` address without a query, fragment or credentials, and its discovery
+  document is fetched before saving (a failure returns 422 `invalid` and saves nothing). Removing a
+  provider leaves account links intact (`oidc_identities` belongs to an issuer).
 - `version_check` looks once a day for a newer Kura. `update` compares what was found with the running
   version: `state` is `off` also for a build without a version, and `unknown` when there was no answer for
   7 days. `version`, `url` and `released_at` are those of the newest version, and empty unless it is `available`. `security` says that a version since the
