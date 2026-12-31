@@ -72,8 +72,8 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
       // The program of an agent tells it at every turn, and nothing else of the issue changed.
       return message.issue_id ? [keys.issueRuns(message.issue_id)] : [];
     case "space.updated":
-      // Whether everybody can read a wiki, and nothing else.
-      return [keys.spaces(workspace)];
+      // Whether everybody can read a wiki or pages of it, which the pages say too.
+      return [keys.spaces(workspace), ["pages"], ["page"]];
     case "filter.updated":
       return [keys.filters(workspace)];
     case "template.updated":

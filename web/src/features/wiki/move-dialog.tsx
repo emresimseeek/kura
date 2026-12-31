@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { t } from "@/i18n";
 import { useWiki } from "./space";
-import { buildTree, flatten, isWithin } from "./tree-data";
+import { becomesPublic, buildTree, flatten, isWithin } from "./tree-data";
 
 const top = "top";
 const last = "last";
@@ -48,6 +48,19 @@ function MoveForm({ page, onClose }: { page: PageNode; onClose: () => void }) {
   const move = useMovePage();
 
   const list = pages.data ?? [];
+  // With the archived ones, so that nothing between the page and those below it is missing.
+  const own = usePages(page.space_id, true);
+  const isPublic = (id: string) =>
+    spaces.data?.find((item) => item.id === id)?.public_wiki === true;
+  const publishes = becomesPublic(
+    own.data ?? [],
+    page.id,
+    {
+      wikiPublic: isPublic(page.space_id),
+      parent: own.data?.find((item) => item.id === page.parent_id),
+    },
+    { wikiPublic: isPublic(spaceId), parent: list.find((item) => item.id === parent) },
+  );
   const parents = flatten(buildTree(list)).filter((item) => !isWithin(list, item.page.id, page.id));
   const parentId = parent === top ? null : parent;
   const siblings = list.filter((item) => item.parent_id === parentId && item.id !== page.id);
@@ -107,13 +120,18 @@ function MoveForm({ page, onClose }: { page: PageNode; onClose: () => void }) {
             })),
           ]}
         />
+        {publishes && (
+          <p role="alert" className="font-medium">
+            {t("wiki.move.becomesPublic")}
+          </p>
+        )}
       </DialogBody>
-      <FormError error={spaces.error ?? pages.error ?? move.error} />
+      <FormError error={spaces.error ?? pages.error ?? own.error ?? move.error} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>
           {t("common.cancel")}
         </Button>
-        <Button type="submit" pending={move.isPending} disabled={pages.isPending}>
+        <Button type="submit" pending={move.isPending} disabled={pages.isPending || own.isPending}>
           {t("wiki.move.submit")}
         </Button>
       </DialogFooter>

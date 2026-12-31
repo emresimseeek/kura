@@ -5,6 +5,7 @@ import {
   Copy,
   FilePlus,
   FolderInput,
+  Globe,
   Link2,
   MoreHorizontal,
   PencilLine,
@@ -40,8 +41,9 @@ import { errorMessage } from "@/lib/errors";
 import { copyShortLink } from "@/lib/short-link";
 import { MoveDialog } from "./move-dialog";
 import { NewPageDialog } from "./new-page-dialog";
+import { PublicPageDialog } from "./public-page-dialog";
 import { ReplaceDialog } from "./replace-dialog";
-import { useCanEdit, useOpenPage } from "./space";
+import { useCanEdit, useOpenPage, useWiki } from "./space";
 
 interface PageActionsProps {
   page: PageNode;
@@ -54,9 +56,12 @@ interface PageActionsProps {
 /** The menu of a page, in the tree and on the page itself. Readers can copy its link or be reminded of it. */
 export function PageActions({ page, current, size = "icon-xs", className }: PageActionsProps) {
   const [dialog, setDialog] = useState<
-    "new" | "move" | "replace" | "remind" | "archive" | "trash" | null
+    "new" | "move" | "replace" | "public" | "remind" | "archive" | "trash" | null
   >(null);
   const editable = useCanEdit(page);
+  const wiki = useWiki();
+  // What everybody can read is for those who manage the wiki to decide, and not in an archived project.
+  const mayPublish = editable && wiki.canManage;
   const duplicate = useDuplicatePage();
   const update = useUpdatePage(page.id);
   const trash = useTrashPage();
@@ -118,6 +123,12 @@ export function PageActions({ page, current, size = "icon-xs", className }: Page
             <Link2 aria-hidden="true" />
             {t("issues.action.copyLink")}
           </DropdownMenuItem>
+          {mayPublish && (
+            <DropdownMenuItem onSelect={() => setDialog("public")}>
+              <Globe aria-hidden="true" />
+              {t("wiki.public.page.open")}
+            </DropdownMenuItem>
+          )}
           <RemindMenu about={{ kind: "page", id: page.id }} onOther={() => setDialog("remind")} />
           {editable && (
             <>
@@ -164,6 +175,7 @@ export function PageActions({ page, current, size = "icon-xs", className }: Page
       <NewPageDialog parentId={dialog === "new" ? page.id : null} onClose={close} />
       <MoveDialog page={dialog === "move" ? page : null} onClose={close} />
       <ReplaceDialog page={dialog === "replace" ? page : null} onClose={close} />
+      <PublicPageDialog page={dialog === "public" ? page : null} onClose={close} />
       <RemindDialog
         about={{ kind: "page", id: page.id }}
         open={dialog === "remind"}

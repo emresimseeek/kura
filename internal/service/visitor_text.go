@@ -38,9 +38,9 @@ type visitorResolver struct {
 	pageURL       func(id, fragment string) (string, bool)
 	fileURL       func(id string) (string, bool)
 	wikiURL       func(slug, projectKey string) (string, bool)
-	// A preview shows what visitors get once a switch is on: this wiki, or the
-	// release notes of this project, counts as public although it is still off.
-	previewSpaceID   string
+	// A preview shows what visitors get once a switch is on: this wiki or page, or
+	// the release notes of this project, counts as public although it is still off.
+	as               asIf
 	previewProjectID string
 }
 
@@ -52,11 +52,12 @@ type visitorPublicWikiSpace struct {
 }
 
 type visitorPublicWikiPage struct {
-	ID         string  `db:"id"`
-	SpaceID    string  `db:"space_id"`
-	ProjectID  *string `db:"project_id"`
-	ProjectKey *string `db:"project_key"`
-	Slug       string  `db:"slug"`
+	ID          string  `db:"id"`
+	SpaceID     string  `db:"space_id"`
+	WorkspaceID string  `db:"workspace_id"`
+	ProjectID   *string `db:"project_id"`
+	ProjectKey  *string `db:"project_key"`
+	Slug        string  `db:"slug"`
 }
 
 type visitorPublicIssue struct {
@@ -969,24 +970,17 @@ func (vc *visitorContext) loadTargets(ctx context.Context, q *store.Q, targets [
 }
 
 func (vc *visitorContext) loadPublicWikiTargets(ctx context.Context, q *store.Q, pageIDs, wikiSpaceIDs, wikiProjIDs, sharedWikiSlugs []string, wikiSlugProjKeys map[string][]string) error {
-	for chunk := range slices.Chunk(compactStrings(pageIDs), maxInQuery) {
-		var rows []visitorPublicWikiPage
-		if err := q.SelectIn(ctx, &rows, `SELECT pg.id, pg.space_id, sp.project_id, p.key AS project_key, w.slug
-			FROM pages pg
-			JOIN spaces sp ON sp.id = pg.space_id
-			JOIN workspaces w ON w.id = sp.workspace_id
-			LEFT JOIN space_public_wiki spw ON spw.space_id = sp.id
-			LEFT JOIN projects p ON p.id = sp.project_id
-			WHERE sp.workspace_id = ? AND (spw.enabled = TRUE OR sp.id = ?) AND (p.id IS NULL OR p.archived_at IS NULL)
-			  AND pg.state = 'published' AND pg.archived_at IS NULL AND pg.deleted_at IS NULL
-			  AND pg.id IN (?)`, vc.resolver.workspaceID, vc.resolver.previewSpaceID, chunk); err != nil {
-			return err
-		}
-		for _, r := range rows {
-			vc.publicPagesByID[r.ID] = r
+	readable, err := visitorsRead(ctx, q, pageIDs, vc.resolver.as)
+	if err != nil {
+		return err
+	}
+	for id, r := range readable {
+		if r.WorkspaceID == vc.resolver.workspaceID {
+			vc.publicPagesByID[id] = r
 		}
 	}
 
+	// A wiki with single public pages is private itself: a link to it says so.
 	const wikiSpaceSelect = `SELECT sp.id, sp.project_id, p.key AS project_key, w.slug
 		FROM spaces sp
 		JOIN workspaces w ON w.id = sp.workspace_id
@@ -996,7 +990,7 @@ func (vc *visitorContext) loadPublicWikiTargets(ctx context.Context, q *store.Q,
 
 	for chunk := range slices.Chunk(compactStrings(wikiSpaceIDs), maxInQuery) {
 		var rows []visitorPublicWikiSpace
-		if err := q.SelectIn(ctx, &rows, wikiSpaceSelect+` AND sp.id IN (?)`, vc.resolver.workspaceID, vc.resolver.previewSpaceID, chunk); err != nil {
+		if err := q.SelectIn(ctx, &rows, wikiSpaceSelect+` AND sp.id IN (?)`, vc.resolver.workspaceID, vc.resolver.as.wiki, chunk); err != nil {
 			return err
 		}
 		for _, r := range rows {
@@ -1005,7 +999,7 @@ func (vc *visitorContext) loadPublicWikiTargets(ctx context.Context, q *store.Q,
 	}
 	for chunk := range slices.Chunk(compactStrings(wikiProjIDs), maxInQuery) {
 		var rows []visitorPublicWikiSpace
-		if err := q.SelectIn(ctx, &rows, wikiSpaceSelect+` AND sp.project_id IN (?)`, vc.resolver.workspaceID, vc.resolver.previewSpaceID, chunk); err != nil {
+		if err := q.SelectIn(ctx, &rows, wikiSpaceSelect+` AND sp.project_id IN (?)`, vc.resolver.workspaceID, vc.resolver.as.wiki, chunk); err != nil {
 			return err
 		}
 		for _, r := range rows {
@@ -1014,7 +1008,7 @@ func (vc *visitorContext) loadPublicWikiTargets(ctx context.Context, q *store.Q,
 	}
 	for chunk := range slices.Chunk(compactStrings(sharedWikiSlugs), maxInQuery) {
 		var rows []visitorPublicWikiSpace
-		if err := q.SelectIn(ctx, &rows, wikiSpaceSelect+` AND sp.project_id IS NULL AND LOWER(w.slug) IN (?)`, vc.resolver.workspaceID, vc.resolver.previewSpaceID, chunk); err != nil {
+		if err := q.SelectIn(ctx, &rows, wikiSpaceSelect+` AND sp.project_id IS NULL AND LOWER(w.slug) IN (?)`, vc.resolver.workspaceID, vc.resolver.as.wiki, chunk); err != nil {
 			return err
 		}
 		for _, r := range rows {
@@ -1024,7 +1018,7 @@ func (vc *visitorContext) loadPublicWikiTargets(ctx context.Context, q *store.Q,
 	for _, slug := range slices.Sorted(maps.Keys(wikiSlugProjKeys)) {
 		for chunk := range slices.Chunk(compactStrings(wikiSlugProjKeys[slug]), maxInQuery) {
 			var rows []visitorPublicWikiSpace
-			if err := q.SelectIn(ctx, &rows, wikiSpaceSelect+` AND LOWER(w.slug) = ? AND p.key IN (?)`, vc.resolver.workspaceID, vc.resolver.previewSpaceID, slug, chunk); err != nil {
+			if err := q.SelectIn(ctx, &rows, wikiSpaceSelect+` AND LOWER(w.slug) = ? AND p.key IN (?)`, vc.resolver.workspaceID, vc.resolver.as.wiki, slug, chunk); err != nil {
 				return err
 			}
 			for _, r := range rows {

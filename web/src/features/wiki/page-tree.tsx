@@ -13,11 +13,12 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { Link } from "@tanstack/react-router";
-import { Archive, ChevronRight, FileCode2, ListX, PencilLine, Plus } from "lucide-react";
+import { Archive, ChevronRight, FileCode2, Globe, ListX, PencilLine, Plus } from "lucide-react";
 import { type ReactElement, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PageNode } from "@/api/types";
 import { useMovePage, usePages } from "@/api/wiki";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
@@ -51,12 +52,31 @@ import { PageIcon } from "./page-icon";
 import { PublicMark } from "./public-mark";
 import { TreeRowsSkeleton } from "./skeletons";
 import { usePageLink, useWiki } from "./space";
-import { ancestors, buildTree, expandedPages, isWithin, type TreeNode } from "./tree-data";
+import {
+  ancestors,
+  becomesPublic,
+  buildTree,
+  expandedPages,
+  isWithin,
+  type TreeNode,
+} from "./tree-data";
 
 type Zone = "before" | "inside" | "after";
 interface Target {
   id: string;
   zone: Zone;
+}
+
+/** Where a dragged page is let go. Without after_id it goes into the parent, at its end. */
+interface Drop {
+  id: string;
+  parent_id: string;
+  after_id?: string;
+}
+
+/** Opens a page that another one was put into. */
+function unfold({ parent_id, after_id }: Drop) {
+  if (after_id === undefined) expandedPages.set({ ...expandedPages.get(), [parent_id]: true });
 }
 
 /** The upper and lower quarter of a row place a page beside it, the middle places it inside. */
@@ -83,6 +103,8 @@ export function PageTree({ currentId }: { currentId?: string }) {
   const move = useMovePage();
   const [target, setTarget] = useState<Target | null>(null);
   const [activePage, setActivePage] = useState<PageNode | null>(null);
+  // A drop that would publish something waits here until it is confirmed.
+  const [held, setHeld] = useState<Drop | null>(null);
   const overlayMotion = useRef<OverlayMotionHandle>(null);
   // Mouse and touch only. The keyboard uses "Move to" in the menu of a page.
   const sensors = useSensors(
@@ -162,31 +184,33 @@ export function PageTree({ currentId }: { currentId?: string }) {
       setActivePage(null);
       return;
     }
-    if (next.zone === "inside") {
-      expandedPages.set({ ...expandedPages.get(), [over.id]: true });
-      move.mutate({ id: dragged, parent_id: over.id });
-      glidePage(dragged, {
-        kind: "drop",
-        expectedParent: over.id,
-        morph: "fade",
-      });
-      setActivePage(null);
-      return;
-    }
+    const inside = next.zone === "inside";
     const siblings = list.filter(
       (page) => page.parent_id === over.parent_id && page.id !== dragged,
     );
     const index = siblings.findIndex((page) => page.id === over.id);
     const afterId = next.zone === "after" ? over.id : (siblings[index - 1]?.id ?? "");
-    move.mutate({
-      id: dragged,
-      parent_id: over.parent_id ?? "",
-      after_id: afterId,
+    const change: Drop = inside
+      ? { id: dragged, parent_id: over.id }
+      : { id: dragged, parent_id: over.parent_id ?? "", after_id: afterId };
+
+    const place = (parentId: string | null | undefined) => ({
+      wikiPublic: wiki.isPublic === true,
+      parent: all.find((page) => page.id === parentId),
     });
+    if (becomesPublic(all, dragged, place(movedPage?.parent_id), place(change.parent_id))) {
+      // It goes back to where it was until somebody says yes.
+      glidePage(dragged, { kind: "cancel", expectedParent: movedPage?.parent_id ?? "" });
+      setActivePage(null);
+      setHeld(change);
+      return;
+    }
+    unfold(change);
+    move.mutate(change);
     glidePage(dragged, {
       kind: "drop",
-      expectedParent: over.parent_id ?? "",
-      expectedAfter: afterId,
+      expectedParent: change.parent_id,
+      ...(inside ? { morph: "fade" as const } : { expectedAfter: afterId }),
     });
     setActivePage(null);
   };
@@ -281,6 +305,19 @@ export function PageTree({ currentId }: { currentId?: string }) {
           )}
         </div>
       )}
+      <ConfirmDialog
+        open={held !== null}
+        onOpenChange={(open) => !open && setHeld(null)}
+        destructive={false}
+        title={t("wiki.move.title")}
+        description={t("wiki.move.becomesPublic")}
+        confirmLabel={t("wiki.move.submit")}
+        onConfirm={async () => {
+          if (!held) return;
+          await move.mutateAsync(held);
+          unfold(held);
+        }}
+      />
       <NewPageDialog parentId={creating ? "" : null} onClose={() => setCreating(false)} />
       <ImportDialog
         spaces={importing ? [{ id: wiki.spaceId }] : null}
@@ -405,6 +442,8 @@ function TreeItem({ node, afterId, currentId, openByDefault, target }: TreeItemP
             )}
           </Link>
         </FullName>
+        {/* Under a public wiki the mark above the list says it for every page. */}
+        {page.is_public && !wiki.isPublic && <RowMark page={page} />}
         {wiki.canWrite && (
           <PageActions
             page={page}
@@ -429,6 +468,23 @@ function TreeItem({ node, afterId, currentId, openByDefault, target }: TreeItemP
         </ul>
       )}
     </li>
+  );
+}
+
+/** A page that everyone can read, with the way to what they see. */
+function RowMark({ page }: { page: PageNode }) {
+  const { spaceId } = useWiki();
+  return (
+    <Link
+      to="/public/spaces/$spaceId/pages/$pageId"
+      params={{ spaceId, pageId: page.id }}
+      draggable={false}
+      title={t("wiki.public.markHint")}
+      aria-label={t("wiki.public.page.mark", { title: page.title })}
+      className="flex size-6 shrink-0 items-center justify-center self-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring lg:self-start"
+    >
+      <Globe aria-hidden="true" className="size-3.5" />
+    </Link>
   );
 }
 

@@ -76,3 +76,46 @@ test("a visitor reads a public wiki and its release notes without a failed call"
   await page.getByRole("link", { name: "Sign in to view page" }).click();
   await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
 });
+
+test("a manager switches one page on from its menu and off again", async ({
+  page: outside,
+  browser,
+}) => {
+  const page = await signedIn(browser, admin.email);
+  const api = new Api(page.request);
+  const project = await api.createProject();
+  const above = await api.post<{ id: string }>(`/spaces/${project.space_id}/pages`, {
+    title: "Internal notes",
+  });
+  const guide = await api.post<{ id: string }>(`/spaces/${project.space_id}/pages`, {
+    title: "Handbook",
+    parent_id: above.id,
+    body: "Plug it in.",
+  });
+
+  await page.goto(`/p/${guide.id}`);
+  await expect(page.getByRole("heading", { level: 1, name: "Handbook" })).toBeVisible();
+  const open = async () => {
+    await page.getByRole("button", { name: "Actions for Handbook" }).last().click();
+    await page.getByRole("menuitem", { name: "Public page" }).click();
+    return page.getByRole("dialog", { name: "Public page" });
+  };
+  let dialog = await open();
+  await dialog.getByRole("switch", { name: "This page" }).click();
+  const address = await dialog.getByRole("textbox", { name: "Public address" }).inputValue();
+  await dialog.getByRole("button", { name: "Close" }).first().click();
+  await expect(page.getByRole("link", { name: "Public", exact: true })).toBeVisible();
+
+  await outside.goto(address);
+  await expect(outside.getByRole("heading", { level: 1, name: "Handbook" })).toBeVisible();
+  await expect(outside.getByText("Plug it in.")).toBeVisible();
+  await expect(outside.getByText("Internal notes")).toHaveCount(0);
+  await expect(outside.getByText(project.name)).toHaveCount(0);
+
+  dialog = await open();
+  await dialog.getByRole("switch", { name: "This page" }).click();
+  await expect(dialog.getByRole("switch", { name: "This page" })).not.toBeChecked();
+  await outside.reload();
+  await expect(outside.getByRole("heading", { name: "No public wiki here" })).toBeVisible();
+  await page.context().close();
+});

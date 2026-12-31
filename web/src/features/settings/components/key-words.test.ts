@@ -126,6 +126,8 @@ describe("words", () => {
       "DELETE /issues/{issue}/reminder",
       "PUT /pages/{id}/reminder",
       "DELETE /pages/{id}/reminder",
+      // Only people decide what can be read without an account.
+      "PUT /pages/{id}/public",
     ]);
   });
 });

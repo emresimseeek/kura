@@ -45,6 +45,19 @@ export function useSetPublicWiki(workspaceId: string, spaceId: string) {
   });
 }
 
+/** Who may read one page without signing in. */
+export function useSetPagePublic(id: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { public: boolean; with_children: boolean }) =>
+      api.put<Page>(`/pages/${id}/public`, input),
+    onSuccess: (page) => {
+      queryClient.setQueryData(keys.page(id), page);
+      return refreshPages(queryClient);
+    },
+  });
+}
+
 /** Flat list in rank order. With archived, archived pages are part of it. */
 export function pagesQuery(spaceId: string | undefined, archived = false) {
   return queryOptions({
