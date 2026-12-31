@@ -137,8 +137,12 @@ func TestRunnersAndBrain(t *testing.T) {
 	workerAgent := str(adminUser.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "FlowWorker " + letters(4)}, "Member"), "user", "id")
 	adminUser.must(t, "PUT", projPath+"/members/"+leadAgent, obj{"role": "member"})
 	adminUser.must(t, "PUT", projPath+"/members/"+workerAgent, obj{"role": "member"})
+	adminUser.object(t, "PUT", "/agents/"+leadAgent+"/setup", obj{"runner_id": runnerID, "program": "codex", "repair_model": "codex-mini", "repair_effort": "low", "enabled": true}, "AgentSetup")
+	gotSetup := adminUser.object(t, "GET", "/agents/"+leadAgent+"/setup", nil, "AgentSetup|null")
+	if str(gotSetup, "repair_model") != "codex-mini" || str(gotSetup, "repair_effort") != "low" {
+		t.Fatalf("expected repair choice persisted on setup, got %v", gotSetup)
+	}
 	adminUser.object(t, "PUT", "/agents/"+leadAgent+"/setup", obj{"runner_id": runnerID, "program": "codex", "enabled": true}, "AgentSetup")
-	adminUser.object(t, "GET", "/agents/"+leadAgent+"/setup", nil, "AgentSetup|null")
 	adminUser.object(t, "PUT", "/agents/"+workerAgent+"/setup", obj{"runner_id": runnerID, "program": "codex", "enabled": true}, "AgentSetup")
 
 	leadNode := adminUser.object(t, "POST", projPath+"/team", obj{"role": "Lead", "duty": "works", "agent_id": leadAgent}, "TeamNode")
@@ -260,10 +264,14 @@ func TestRunnersAndBrain(t *testing.T) {
 	adminUser.object(t, "POST", "/jobs/"+jobID+"/message", obj{"body": "Keep going"}, "AgentJob")
 
 	// Proposals created by the top agent via MCP, then accepted and refused.
-	prop1 := str(jobMCP.use(t, "propose_agent", obj{"project": projID, "role": "Reviewer", "program": "codex", "reason": "Reviews"}), "id")
+	prop1Raw := jobMCP.use(t, "propose_agent", obj{"project": projID, "role": "Reviewer", "program": "codex", "repair_model": "codex-mini", "repair_effort": "low", "reason": "Reviews"})
+	prop1 := str(prop1Raw, "id")
 	prop2 := str(jobMCP.use(t, "propose_agent", obj{"project": projID, "role": "Docs", "program": "codex", "reason": "Docs"}), "id")
 	adminUser.list(t, projPath+"/proposals", "AgentProposal[]")
-	adminUser.object(t, "POST", projPath+"/proposals/"+prop1+"/accept", obj{"runner_id": runnerID}, "AcceptedProposal")
+	acc1 := adminUser.object(t, "POST", projPath+"/proposals/"+prop1+"/accept", obj{"runner_id": runnerID}, "AcceptedProposal")
+	if str(acc1, "setup", "repair_model") != "codex-mini" || str(acc1, "setup", "repair_effort") != "low" {
+		t.Fatalf("expected repair choice carried to accepted setup, got %v", acc1)
+	}
 	adminUser.object(t, "POST", projPath+"/proposals/"+prop2+"/refuse", nil, "AgentProposal")
 
 	// Brain CRUD and undo of an applied brain change.

@@ -54,6 +54,113 @@ func choiceLabel(program, model string, showModel bool) string {
 	return program
 }
 
+const (
+	choiceReasonRepair          = "repair"
+	choiceReasonRepairAfterFail = "repair_after_fail"
+)
+
+func hasRepairChoice(setup AgentSetup) bool {
+	return setup.RepairModel != "" || setup.RepairEffort != ""
+}
+
+func cleanRepairFields(rawModel, rawEffort string) (model, effort string, err error) {
+	model, err = line("Repair model", rawModel, 0, 120)
+	if err != nil {
+		return "", "", err
+	}
+	effort, err = line("Repair effort", rawEffort, 0, 40)
+	if err != nil {
+		return "", "", err
+	}
+	return model, effort, nil
+}
+
+// applyRepairChoice picks the configured cheaper model/effort for conflict and ci jobs on their
+// first try, and escalates back to the normal choice after a failed or consecutive cheap try for
+// the same issue and cause (or same issue, head, and cause).
+func applyRepairChoice(ctx context.Context, q *store.Q, runner Runner, setup AgentSetup, j AgentJob, primary runnerChoice, now int64) (runnerChoice, string, error) {
+	if j.TalkID != nil || j.IssueID == nil || !oneOf(j.Reason, "conflict", "ci") || !hasRepairChoice(setup) {
+		return primary, "", nil
+	}
+	repair := runnerChoice{
+		Program: primary.Program,
+		Model:   firstNonEmpty(setup.RepairModel, primary.Model),
+		Effort:  firstNonEmpty(setup.RepairEffort, primary.Effort),
+	}
+	if repair.Model == primary.Model && repair.Effort == primary.Effort {
+		return primary, "", nil
+	}
+	headSHA := j.HeadSHA
+	if headSHA == "" {
+		if err := q.Get(ctx, &headSHA, `SELECT head_sha FROM agent_pr_events
+			WHERE issue_id = ? AND kind = ? AND head_sha <> ''
+			ORDER BY created_at DESC, event_key DESC LIMIT 1`, *j.IssueID, j.Reason); err != nil && !store.NotFound(err) {
+			return primary, "", err
+		}
+	}
+	if headSHA != "" {
+		var triedHead bool
+		if err := q.Get(ctx, &triedHead, `SELECT EXISTS (SELECT 1 FROM agent_jobs
+			WHERE issue_id = ? AND id <> ? AND attempt > 0 AND talk_id IS NULL
+				AND reason = ? AND head_sha = ? AND choice_reason = ?)`,
+			*j.IssueID, j.ID, j.Reason, headSHA, choiceReasonRepair); err != nil {
+			return primary, "", err
+		}
+		if triedHead {
+			return primary, choiceReasonRepairAfterFail, nil
+		}
+	}
+	var prev struct {
+		Reason       string `db:"reason"`
+		ChoiceReason string `db:"choice_reason"`
+	}
+	if err := q.Get(ctx, &prev, `SELECT reason, choice_reason FROM agent_jobs
+		WHERE issue_id = ? AND id <> ? AND attempt > 0 AND talk_id IS NULL
+			AND reason NOT IN (?, ?)
+		ORDER BY COALESCE(handed_at, created_at) DESC, id DESC LIMIT 1`,
+		*j.IssueID, j.ID, jobReasonReview, jobReasonMerge); err == nil {
+		if prev.Reason == j.Reason && prev.ChoiceReason == choiceReasonRepair {
+			return primary, choiceReasonRepairAfterFail, nil
+		}
+	} else if !store.NotFound(err) {
+		return primary, "", err
+	}
+	if repair.Model != primary.Model {
+		ml, has, err := loadRunnerModelLimit(ctx, q, runner.ID, repair.Program, repair.Model)
+		if err != nil {
+			return primary, "", err
+		}
+		if has && ml.LimitUntil != nil && *ml.LimitUntil > now {
+			return primary, "", nil
+		}
+	}
+	return repair, choiceReasonRepair, nil
+}
+
+// repairModelChangedForSession reports whether switching into or out of a repair choice changed
+// the requested model relative to the previous non-review, non-merge attempt on the same program.
+func repairModelChangedForSession(ctx context.Context, q *store.Q, agentID, issueID, jobID, program, nextModel, choiceReason string) (bool, error) {
+	var prev struct {
+		Model        string `db:"model"`
+		ChoiceReason string `db:"choice_reason"`
+	}
+	err := q.Get(ctx, &prev, `SELECT model, choice_reason FROM agent_jobs
+		WHERE agent_id = ? AND issue_id = ? AND program = ? AND id <> ? AND attempt > 0
+			AND reason NOT IN (?, ?)
+		ORDER BY COALESCE(handed_at, created_at) DESC, id DESC LIMIT 1`,
+		agentID, issueID, program, jobID, jobReasonReview, jobReasonMerge)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if choiceReason == "" && prev.ChoiceReason != choiceReasonRepair {
+		return false, nil
+	}
+	return prev.Model != nextModel, nil
+}
+
 func cleanFallbackFields(primaryProgram, primaryModel, rawProg, rawModel, rawEffort string, signedOut bool) (prog, model, effort string, outSignedOut bool, err error) {
 	prog = strings.ToLower(strings.TrimSpace(rawProg))
 	if prog == "" {

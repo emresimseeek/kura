@@ -394,6 +394,8 @@ type AgentSetup struct {
 	FallbackModel     string     `db:"fallback_model" json:"fallback_model"`
 	FallbackEffort    string     `db:"fallback_effort" json:"fallback_effort"`
 	FallbackSignedOut bool       `db:"fallback_signed_out" json:"fallback_signed_out"`
+	RepairModel       string     `db:"repair_model" json:"repair_model"`
+	RepairEffort      string     `db:"repair_effort" json:"repair_effort"`
 	Enabled           bool       `db:"enabled" json:"enabled"`
 }
 
@@ -406,6 +408,8 @@ type AgentSetupInput struct {
 	FallbackModel     string      `json:"fallback_model,omitempty"`
 	FallbackEffort    string      `json:"fallback_effort,omitempty"`
 	FallbackSignedOut bool        `json:"fallback_signed_out,omitempty"`
+	RepairModel       string      `json:"repair_model,omitempty"`
+	RepairEffort      string      `json:"repair_effort,omitempty"`
 	Instructions      string      `json:"instructions,omitempty"`
 	Wakes             *SetupWakes `json:"wakes,omitempty"`
 	WorksFor          string      `json:"works_for,omitempty" enum:"owner,managers,members"`
@@ -436,6 +440,7 @@ type AgentJob struct {
 	FallbackReason  string  `db:"fallback_reason" json:"fallback_reason,omitempty"`
 	FallbackFrom    string  `db:"fallback_from" json:"-"`
 	FallbackContext string  `db:"fallback_context" json:"-"`
+	ChoiceReason    string  `db:"choice_reason" json:"choice_reason,omitempty"`
 	Reason          string  `db:"reason" json:"reason"`
 	State           string  `db:"state" json:"state" enum:"queued,running,waiting,done,failed,stopped,canceled"`
 	Attempt         int64   `db:"attempt" json:"attempt"`
@@ -507,7 +512,7 @@ const jobSelect = `SELECT j.id, j.agent_id, j.issue_id, j.talk_id, j.project_id,
 	COALESCE(NULLIF(j.model, ''), (SELECT u.model FROM agent_job_usage u WHERE u.job_id = j.id AND u.helper = FALSE AND u.model <> '' ORDER BY u.attempt DESC, (u.input + u.cache_write + u.cache_read + u.output) DESC, u.updated_at DESC, u.model ASC LIMIT 1), '') AS model,
 	j.model AS requested_model,
 	CASE WHEN j.attempt > 0 OR j.fallback_reason <> '' THEN j.effort ELSE COALESCE((SELECT tn.effort FROM team_nodes tn WHERE tn.project_id = j.project_id AND tn.agent_id = j.agent_id), (SELECT s.effort FROM agent_setups s WHERE s.agent_id = j.agent_id), '') END AS effort,
-	j.fallback_reason, j.fallback_from, j.fallback_context,
+	j.fallback_reason, j.fallback_from, j.fallback_context, j.choice_reason,
 	j.reason, j.state,
 	j.attempt, j.interrupts, j.detail, j.key_id, j.instance, j.handed_at, j.handed_seq, j.not_before, j.created_at, j.started_at, j.ended_at,
 	j.tokens_used, j.cache_read_tokens,
@@ -1213,7 +1218,7 @@ func (s *Service) AgentSetup(ctx context.Context, a Actor, agentID string) (*Age
 
 func loadSetup(ctx context.Context, q *store.Q, agentID string) (AgentSetup, error) {
 	var st AgentSetup
-	err := q.Get(ctx, &st, `SELECT agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, own_programs, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, fallback_program, fallback_model, fallback_effort, fallback_signed_out, enabled
+	err := q.Get(ctx, &st, `SELECT agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, own_programs, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, fallback_program, fallback_model, fallback_effort, fallback_signed_out, repair_model, repair_effort, enabled
 		FROM agent_setups WHERE agent_id = ?`, agentID)
 	if err != nil {
 		return st, err
@@ -1241,6 +1246,10 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 		return out, err
 	}
 	fallbackProgram, fallbackModel, fallbackEffort, fallbackSignedOut, err := cleanFallbackFields(program, model, in.FallbackProgram, in.FallbackModel, in.FallbackEffort, in.FallbackSignedOut)
+	if err != nil {
+		return out, err
+	}
+	repairModel, repairEffort, err := cleanRepairFields(in.RepairModel, in.RepairEffort)
 	if err != nil {
 		return out, err
 	}
@@ -1381,13 +1390,14 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 			}
 		}
 
-		if err := q.Exec(ctx, `INSERT INTO agent_setups (agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, own_programs, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, fallback_program, fallback_model, fallback_effort, fallback_signed_out, enabled)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		if err := q.Exec(ctx, `INSERT INTO agent_setups (agent_id, runner_id, program, model, effort, instructions, wakes, works_for, works_for_agents, own_programs, at_once, max_minutes, max_job_tokens, max_day_tokens, git_name, git_email, brain_after_web, fallback_program, fallback_model, fallback_effort, fallback_signed_out, repair_model, repair_effort, enabled)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (agent_id) DO UPDATE SET runner_id = excluded.runner_id, program = excluded.program, model = excluded.model, effort = excluded.effort,
 				instructions = excluded.instructions, wakes = excluded.wakes, works_for = excluded.works_for, works_for_agents = excluded.works_for_agents, own_programs = excluded.own_programs, at_once = excluded.at_once, max_minutes = excluded.max_minutes,
 				max_job_tokens = excluded.max_job_tokens, max_day_tokens = excluded.max_day_tokens, git_name = excluded.git_name, git_email = excluded.git_email, brain_after_web = excluded.brain_after_web,
-				fallback_program = excluded.fallback_program, fallback_model = excluded.fallback_model, fallback_effort = excluded.fallback_effort, fallback_signed_out = excluded.fallback_signed_out, enabled = excluded.enabled`,
-			agentID, runnerID, program, model, effort, instructions, toJSON(wakes), worksFor, toJSON(worksForAgents), ownPrograms, atOnce, maxMinutes, maxJobTokens, maxDayTokens, gitName, gitEmail, brainAfterWeb, fallbackProgram, fallbackModel, fallbackEffort, fallbackSignedOut, in.Enabled); err != nil {
+				fallback_program = excluded.fallback_program, fallback_model = excluded.fallback_model, fallback_effort = excluded.fallback_effort, fallback_signed_out = excluded.fallback_signed_out,
+				repair_model = excluded.repair_model, repair_effort = excluded.repair_effort, enabled = excluded.enabled`,
+			agentID, runnerID, program, model, effort, instructions, toJSON(wakes), worksFor, toJSON(worksForAgents), ownPrograms, atOnce, maxMinutes, maxJobTokens, maxDayTokens, gitName, gitEmail, brainAfterWeb, fallbackProgram, fallbackModel, fallbackEffort, fallbackSignedOut, repairModel, repairEffort, in.Enabled); err != nil {
 			return err
 		}
 		if err := withdrawAgentFromTeams(ctx, q, agentID, a.UserID, worksFor); err != nil {
@@ -1432,6 +1442,7 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 			MaxJobTokens: maxJobTokens, MaxDayTokens: maxDayTokens, DayTokensUsed: dayUsed,
 			GitName: gitName, GitEmail: gitEmail, BrainAfterWeb: brainAfterWeb,
 			FallbackProgram: fallbackProgram, FallbackModel: fallbackModel, FallbackEffort: fallbackEffort, FallbackSignedOut: fallbackSignedOut,
+			RepairModel: repairModel, RepairEffort: repairEffort,
 			Enabled: in.Enabled,
 		}
 		return s.audit(ctx, q, a, "agent.setup", "user", agentID, map[string]any{"program": program, "enabled": in.Enabled, "works_for": worksFor})
@@ -1462,7 +1473,7 @@ func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentI
 					return err
 				}
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', detail = ?,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = '', detail = ?,
 				move_to_runner_id = NULL, move_to_program = '', instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`, newRunner, program, waitDetail, j.ID); err != nil {
 				return err
 			}
@@ -1477,7 +1488,7 @@ func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentI
 			continue
 		}
 		if j.State == jobQueued && j.HandedAt == nil {
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', move_to_runner_id = NULL, move_to_program = '' WHERE id = ?`, newRunner, program, j.ID); err != nil {
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = '', move_to_runner_id = NULL, move_to_program = '' WHERE id = ?`, newRunner, program, j.ID); err != nil {
 				return err
 			}
 			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
@@ -1553,7 +1564,7 @@ func (s *Service) finishMoveJobToTarget(ctx context.Context, q *store.Q, j Agent
 	if err != nil {
 		return err
 	}
-	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', ignores_blockers = `+keepIgnoresBlockers+`, reason = `+resumeReason+`, runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '',
+	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', ignores_blockers = `+keepIgnoresBlockers+`, reason = `+resumeReason+`, runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = '',
 		move_to_runner_id = NULL, move_to_program = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`,
 		newRunner, newProgram, detail, j.ID); err != nil {
 		return err
@@ -4120,6 +4131,13 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			chosenChoice := chosen.Choice
 			fallbackReason := chosen.FallbackReason
 			fallbackFrom := chosen.FallbackFrom
+			var choiceReason string
+			if fallbackReason == "" && !chosen.Switched {
+				chosenChoice, choiceReason, err = applyRepairChoice(ctx, q, runnerObj, setup, j, chosenChoice, now)
+				if err != nil {
+					return err
+				}
+			}
 			var agentActive int64
 			if err := q.Get(ctx, &agentActive, `SELECT COUNT(*) FROM agent_jobs
 				WHERE agent_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
@@ -4353,33 +4371,43 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 						return err
 					}
 				} else {
-					if _, err := dropOtherIssueSessions(ctx, q, is.ID, *j.AgentID, chosenChoice.Program); err != nil {
-						return err
+					modelChanged, mErr := repairModelChangedForSession(ctx, q, *j.AgentID, is.ID, j.ID, chosenChoice.Program, chosenChoice.Model, choiceReason)
+					if mErr != nil {
+						return mErr
 					}
-					// Decide session continuation: keep only for the same agent, issue, program and runner
-					// when updated within brainSessionMaxIdle, and never resume an outside session for a
-					// normal job so it starts fresh with the project's full values.
-					var sessRow struct {
-						RunnerID  *string `db:"runner_id"`
-						Session   string  `db:"session"`
-						UpdatedAt int64   `db:"updated_at"`
-						Outside   bool    `db:"outside"`
-					}
-					err = q.Get(ctx, &sessRow, `SELECT runner_id, session, updated_at, outside FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`,
-						*j.AgentID, is.ID, chosenChoice.Program)
-					if err == nil {
-						if deref(sessRow.RunnerID) == ra.RunnerID && sessRow.Session != "" && now-sessRow.UpdatedAt < brainSessionMaxIdle.Milliseconds() && (!sessRow.Outside || outsideIssue) {
-							session = sessRow.Session
-							newSession = false
-							if outsideIssue && !sessRow.Outside {
-								if err := q.Exec(ctx, `UPDATE agent_sessions SET outside = TRUE WHERE agent_id = ? AND issue_id = ? AND program = ?`,
-									*j.AgentID, is.ID, chosenChoice.Program); err != nil {
-									return err
+					if modelChanged {
+						if err := q.Exec(ctx, `DELETE FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`, *j.AgentID, is.ID, chosenChoice.Program); err != nil {
+							return err
+						}
+					} else {
+						if _, err := dropOtherIssueSessions(ctx, q, is.ID, *j.AgentID, chosenChoice.Program); err != nil {
+							return err
+						}
+						// Decide session continuation: keep only for the same agent, issue, program and runner
+						// when updated within brainSessionMaxIdle, and never resume an outside session for a
+						// normal job so it starts fresh with the project's full values.
+						var sessRow struct {
+							RunnerID  *string `db:"runner_id"`
+							Session   string  `db:"session"`
+							UpdatedAt int64   `db:"updated_at"`
+							Outside   bool    `db:"outside"`
+						}
+						err = q.Get(ctx, &sessRow, `SELECT runner_id, session, updated_at, outside FROM agent_sessions WHERE agent_id = ? AND issue_id = ? AND program = ?`,
+							*j.AgentID, is.ID, chosenChoice.Program)
+						if err == nil {
+							if deref(sessRow.RunnerID) == ra.RunnerID && sessRow.Session != "" && now-sessRow.UpdatedAt < brainSessionMaxIdle.Milliseconds() && (!sessRow.Outside || outsideIssue) {
+								session = sessRow.Session
+								newSession = false
+								if outsideIssue && !sessRow.Outside {
+									if err := q.Exec(ctx, `UPDATE agent_sessions SET outside = TRUE WHERE agent_id = ? AND issue_id = ? AND program = ?`,
+										*j.AgentID, is.ID, chosenChoice.Program); err != nil {
+										return err
+									}
 								}
 							}
+						} else if !store.NotFound(err) {
+							return err
 						}
-					} else if !store.NotFound(err) {
-						return err
 					}
 				}
 				prompt, brainStats, err = composeJobPrompt(ctx, q, j, is, p, agName, issueK, repo != nil, now)
@@ -4411,11 +4439,11 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			brainStats.NewSession = newSession
 			brainStats.Outside = outside
 
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, instance = ?, handed_at = ?, handed_seq = ?,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, choice_reason = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, instance = ?, handed_at = ?, handed_seq = ?,
 				brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
 				brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), wait_cause = '',
 				detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-				attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, firstNonEmpty(callerInst, runnerObj.Instance), now, seq,
+				attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, choiceReason, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, firstNonEmpty(callerInst, runnerObj.Instance), now, seq,
 				brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
 				brainStats.NewSession, brainStats.Outside, outsideIssue,
 				waitBlocker, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,

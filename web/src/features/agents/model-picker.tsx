@@ -101,6 +101,7 @@ export function shouldPreselectRunner(
 interface ModelPickerProps {
   id?: string;
   label?: string;
+  emptyLabel?: string;
   value: string;
   onChange: (value: string) => void;
   models: readonly RunnerModel[];
@@ -113,6 +114,7 @@ interface ModelPickerProps {
 export function ModelPicker({
   id,
   label,
+  emptyLabel,
   value,
   onChange,
   models,
@@ -131,11 +133,13 @@ export function ModelPicker({
   }, [resetKey]);
 
   const defaultModel = getDefaultModel(models);
-  const defaultLabel = defaultModel
-    ? t("agents.settings.modelDefaultWithName", {
-        name: defaultModel.label || defaultModel.id,
-      })
-    : t("agents.settings.modelDefault");
+  const defaultLabel =
+    emptyLabel ??
+    (defaultModel
+      ? t("agents.settings.modelDefaultWithName", {
+          name: defaultModel.label || defaultModel.id,
+        })
+      : t("agents.settings.modelDefault"));
 
   if (models.length === 0 || manual) {
     return (
