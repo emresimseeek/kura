@@ -1,5 +1,45 @@
 [
   {
+    "version": "2.6.3",
+    "date": "2026-12-31",
+    "title": {
+      "en": "Lead alerts for stalled work, paged lists, and tighter outside scope",
+      "tr": "Takılan işler için lider uyarıları, sayfalı listeler ve daha sıkı dış kapsam"
+    },
+    "lines": {
+      "en": [
+        "Team leads are now notified once per round (at most once per issue in 24 hours unless it changes meaningfully, batched at 10 items) when open agent work has had no next event for 30 minutes, escalating to Needs you without email after 2 hours (or right away for outside issues or when no lead is eligible).",
+        "Team leads are now notified when working agents have no running or startable job for 30 continuous minutes while planned work waits, naming the blockers holding the most issues, offering team_idle_hold on update_project to silence alerts, repeating at most every 4 hours unless the top blocker changes, and escalating to Needs you without email after 2 hours.",
+        "Top team agents are now reminded when a planned release with top-agent releases stands still for 30 minutes without a tag (open issues blocked outside the release, or the ready job ended without requesting the tag), at most once per release in 24 hours within the daily limit, escalating to Needs you without email after 2 more hours.",
+        "list_pages and list_workspace_members now default to 50 items (max 200), accept limit and offset, and return total and cut when more items exist; list_pages also accepts parent_page_id and depth and marks pages with omitted direct children using more_children.",
+        "Jobs on text from outside can now see and change only their own issue and what a person linked to it across every list, export, report, notification update, and team view, and list_tasks with a saved filter now refuses them with outside_scope.",
+        "When a runner job ends (done, failed, time, or canceled because its own issue was resolved), other open issues it gave itself or claimed beside its own are now queued (carrying holds across re-handoffs and following blocker, limit, quiet-hour, wakes.assigned, approval, skip, and loop-prevention rules).",
+        "Consistent lock ordering avoids PostgreSQL deadlocks between changes review verdicts, git action results, and issue resolution, and covered update merges (covered by merge or already up to date) keep an approved pull request's place in the single before_merge update line.",
+        "Trimmed CI run responses now report omitted entries as steps of non-failed jobs and non-failed runs instead of calling cancelled, skipped, queued, or unfinished ones passing.",
+        "Partial live updates, optimistic edits, rollbacks, and cancelled reloads now keep issue lists, talks, projects, automations, notifications, pinned filters, and account data marked stale (preserving last-updated time) so off-screen lists reload when opened.",
+        "After an update from a version that did not load PostgreSQL dumps during backup checks, Kura now waits for the next nightly check (up to 36 hours after server start or after that check) before warning administrators about the old check, and shows it as waiting instead of red under Settings, Administration, System."
+      ],
+      "tr": [
+        "Açık bir agent işinde 30 dakika boyunca sonraki bir olay olmadığında ekip liderine tur başına bir kez (anlamlı bir değişiklik olmadıkça issue başına 24 saatte en fazla bir kez, 10'luk gruplar halinde) haber veriliyor; 2 saat içinde hareket olmazsa (dış issue'larda veya uygun lider yoksa hemen) e-postasız olarak Bekleyen işler'de gösteriliyor.",
+        "Planlı iş beklerken çalışan agent'ların kesintisiz 30 dakika boyunca çalışan veya başlatılabilir bir işi olmadığında ekip liderine en çok işi tutan engelleyicilerle haber veriliyor; update_project üzerindeki team_idle_hold uyarıları susturuyor, en büyük engelleyici değişmedikçe en fazla 4 saatte bir tekrar ediyor ve 2 saat içinde hareket olmazsa e-postasız olarak Bekleyen işler'de gösteriliyor.",
+        "Üst agent sürümüne açık planlı bir sürüm 30 dakika boyunca etiket olmadan beklediğinde (açık issue'lar sürüm dışındaki engelleyicilerde bekliyorsa veya hazır işi etiketi istemeden bittiyse) üst ekip agent'ına günlük sınır içinde 24 saatte en fazla bir kez hatırlatılıyor; 2 saat daha hareket olmazsa e-postasız olarak Bekleyen işler'de gösteriliyor.",
+        "list_pages ve list_workspace_members artık varsayılan olarak 50 öğe döndürüyor (en fazla 200), limit ve offset alıyor, daha fazlası varsa total ve cut dönüyor; list_pages ayrıca parent_page_id ve depth alıyor ve doğrudan alt sayfaları dışarıda kalan sayfaları more_children ile işaretliyor.",
+        "Dışarıdan gelen metinle çalışan işler artık her liste, dışa aktarma, rapor, bildirim güncellemesi ve ekip görünümünde yalnızca kendi issue'sunu ve bir kişinin ona bağladıklarını görüp değiştirebiliyor; kayıtlı filter ile çağrılan list_tasks artık outside_scope ile reddediliyor.",
+        "Bir runner işi bittiğinde (done, failed, time veya kendi issue'su çözüldüğü için iptal edildiğinde), kendine verdiği veya kendi işinin yanında üstlendiği diğer açık issue'lar sıraya alınıyor (sahiplenmeler yeniden devirlere taşınıyor; engelleyici, sınır, sessiz saat, wakes.assigned, onay, atlama ve döngü önleme kurallarına uyuluyor).",
+        "Tutarlı kilit sırası changes review kararları, git işlem sonuçları ve issue çözümlemesi arasındaki PostgreSQL kilitlenmelerini (deadlock) önlüyor; covered by merge veya already up to date olarak iptal edilen güncelleme merge'leri onaylı pull request'in tek before_merge güncelleme sırasındaki yerini koruyor.",
+        "Kısaltılan CI çalıştırma yanıtları artık iptal edilen, atlanan, sıradaki veya bitmemiş kayıtları geçen saymak yerine steps of non-failed jobs ve non-failed runs olarak bildiriyor.",
+        "Kısmi canlı güncellemeler, iyimser düzenlemeler, geri almalar ve iptal edilen yenilemeler artık issue listelerini, konuşmaları, projeleri, otomasyonları, bildirimleri, sabitlenen filtreleri ve hesap verilerini eski (son güncelleme zamanı korunmuş) olarak işaretli tutuyor; böylece ekran dışındaki listeler açıldığında yeniden yükleniyor.",
+        "Yedek kontrollerinde PostgreSQL dökümlerini yüklemeyen bir sürümden güncelleme yaptıktan sonra Kura, eski kontrol hakkında yöneticileri uyarmadan önce bir sonraki gece kontrolünü (sunucu başlangıcından veya o kontrolden sonra en fazla 36 saat) bekliyor ve Ayarlar, Yönetim, Sistem altında kırmızı yerine bekliyor olarak gösteriyor."
+      ]
+    },
+    "agents": [
+      "Lead watches alert on no-next-event work, stalled releases, and idle agents (team_idle_hold on update_project)",
+      "list_pages/list_workspace_members page (50/200, total, cut); list_pages adds parent_page_id, depth, more_children",
+      "Outside jobs refuse list_tasks filter (outside_scope) and stay confined",
+      "Ended jobs queue held issues"
+    ]
+  },
+  {
     "version": "2.6.2",
     "date": "2026-12-30",
     "title": {
