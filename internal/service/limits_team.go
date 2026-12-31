@@ -2129,7 +2129,7 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 			anchorAt, hasAnchor = at, true
 		} else {
 			err := q.Get(ctx, &anchorAt, `SELECT inp.created_at FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id
-				WHERE inp.id = ? AND j.talk_id = ? AND inp.kind IN ('message', ?, ?, ?, ?, ?)`, before, t.ID, inputKindTalkAnswer, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, jobReasonLeadWaiting, jobReasonLeadStuck)
+				WHERE inp.id = ? AND j.talk_id = ? AND inp.kind IN ('message', ?, ?, ?, ?, ?, ?)`, before, t.ID, inputKindTalkAnswer, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, jobReasonLeadWaiting, jobReasonLeadStuck, jobReasonLeadTeamIdle)
 			if err == nil {
 				hasAnchor = true
 			} else if !store.NotFound(err) {
@@ -2139,7 +2139,7 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 	}
 
 	f := filter{}
-	f.add("j.talk_id = ? AND inp.kind IN ('message', ?, ?, ?, ?, ?)", t.ID, inputKindTalkAnswer, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, jobReasonLeadWaiting, jobReasonLeadStuck)
+	f.add("j.talk_id = ? AND inp.kind IN ('message', ?, ?, ?, ?, ?, ?)", t.ID, inputKindTalkAnswer, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, jobReasonLeadWaiting, jobReasonLeadStuck, jobReasonLeadTeamIdle)
 	if before != "" {
 		if hasAnchor {
 			f.add("(inp.created_at < ? OR (inp.created_at = ? AND inp.id < ?))", anchorAt, anchorAt, anchorID)
@@ -2168,7 +2168,7 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 	}
 	issueIDs := []string{}
 	for _, r := range rows {
-		if oneOf(r.Kind, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, jobReasonLeadWaiting, jobReasonLeadStuck) {
+		if oneOf(r.Kind, inputKindTalkAgentAnswer, inputKindTalkNoAnswer, jobReasonLeadWaiting, jobReasonLeadStuck, jobReasonLeadTeamIdle) {
 			if tm := fromJSON[talkInputMeta](r.MetaRaw); tm.IssueID != "" {
 				issueIDs = append(issueIDs, tm.IssueID)
 			}
@@ -2209,7 +2209,7 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 				msg.IssueKey = tm.IssueKey
 			}
 			msg.Late = tm.Late
-		case jobReasonLeadWaiting, jobReasonLeadStuck:
+		case jobReasonLeadWaiting, jobReasonLeadStuck, jobReasonLeadTeamIdle:
 			tm := fromJSON[talkInputMeta](r.MetaRaw)
 			msg.Kind = "agent_answer"
 			msg.AuthorID = nil
