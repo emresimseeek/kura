@@ -602,52 +602,59 @@ func (s *Service) publicPageShownFiles(ctx context.Context, q *store.Q, sp Publi
 
 // allowedPublicSpaceFiles returns the subset of ids that belong to a public
 // Markdown page of sp and remain actively shown in that owning page's filtered
-// Markdown text.
+// Markdown text. Each owning page is read once, one after another, and only as
+// many as visitorOtherPages and visitorOtherBytes allow.
 func (s *Service) allowedPublicSpaceFiles(ctx context.Context, q *store.Q, sp PublicSpace, ids []string) (map[string]bool, error) {
 	allowed := map[string]bool{}
 	if len(ids) == 0 {
 		return allowed, nil
 	}
-	sortedIDs := slices.Clone(ids)
-	slices.Sort(sortedIDs)
-	sortedIDs = slices.Compact(sortedIDs)
-	pageShown := map[string]map[string]bool{}
-	for chunk := range slices.Chunk(sortedIDs, maxInQuery) {
+	byPage := map[string][]string{}
+	for chunk := range slices.Chunk(compactStrings(slices.Clone(ids)), maxInQuery) {
 		var rows []struct {
 			ID     string `db:"id"`
 			PageID string `db:"page_id"`
-			Body   string `db:"body"`
 		}
-		if err := q.SelectIn(ctx, &rows, `SELECT f.id, pg.id AS page_id, pg.body
+		if err := q.SelectIn(ctx, &rows, `SELECT f.id, f.page_id
 			FROM files f
 			JOIN pages pg ON pg.id = f.page_id
 			WHERE f.id IN (?) AND f.issue_id IS NULL AND f.template_id IS NULL AND f.standard_id IS NULL
 			  AND pg.space_id = ? AND NOT EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id)`, chunk, sp.ID); err != nil {
 			return nil, err
 		}
-		owners := make([]string, len(rows))
-		for i, r := range rows {
-			owners[i] = r.PageID
+		for _, r := range rows {
+			byPage[r.PageID] = append(byPage[r.PageID], r.ID)
 		}
-		readable, err := visitorsRead(ctx, q, owners, sp.as)
+	}
+	readable, err := visitorsRead(ctx, q, slices.Collect(maps.Keys(byPage)), sp.as)
+	if err != nil {
+		return nil, err
+	}
+	pages, size := 0, 0
+	for _, pageID := range slices.Sorted(maps.Keys(byPage)) {
+		if _, ok := readable[pageID]; !ok {
+			continue
+		}
+		if pages++; pages > visitorOtherPages {
+			break
+		}
+		var body string
+		if err := q.Get(ctx, &body, `SELECT body FROM pages WHERE id = ? AND space_id = ?`, pageID, sp.ID); err != nil {
+			if isNoRows(err) {
+				continue
+			}
+			return nil, err
+		}
+		if size += len(body); size > visitorOtherBytes {
+			break
+		}
+		res, err := s.publicPageShownFiles(ctx, q, sp, pageID, body, false)
 		if err != nil {
 			return nil, err
 		}
-		for _, r := range rows {
-			if _, ok := readable[r.PageID]; !ok {
-				continue
-			}
-			shown, ok := pageShown[r.PageID]
-			if !ok {
-				res, err := s.publicPageShownFiles(ctx, q, sp, r.PageID, r.Body, false)
-				if err != nil {
-					return nil, err
-				}
-				shown = res.shown
-				pageShown[r.PageID] = shown
-			}
-			if shown[r.ID] {
-				allowed[r.ID] = true
+		for _, id := range byPage[pageID] {
+			if res.shown[id] {
+				allowed[id] = true
 			}
 		}
 	}

@@ -158,6 +158,9 @@ func TestVisitorTextTakesTurns(t *testing.T) {
 	if _, err := s.shownFiles(t.Context(), "words", "space"); !errors.Is(err, errVisitorBusy) {
 		t.Errorf("no turn for the files: %v", err)
 	}
+	if _, err := s.publicText(t.Context(), "words"); !errors.Is(err, errVisitorBusy) {
+		t.Errorf("no turn for a text of a board: %v", err)
+	}
 	s.visitorWait = time.Minute
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -192,12 +195,26 @@ func TestPublicText(t *testing.T) {
 		`[ [one](/p/x)`:                                  `[ …`,
 		`\[[one](/p/x)\[[two](/p/y)`:                     `\[…\[…`,
 	} {
-		if got := s.publicText(md); got != want {
+		if got := publicTextIn(nil, s.Cfg.BaseURL, md); got != want {
 			t.Errorf("publicText(%q) = %q, want %q", md, got, want)
 		}
 	}
 	// Long ones end: each of these took minutes when every link was searched from its bracket on.
 	for _, unit := range []string{`\[[a](/p/x)`, `[a](/p/x) `, `![a](/p/x`, `[[a](`, `[a](/`} {
-		s.publicText(strings.Repeat(unit, 400_000/len(unit)))
+		publicTextIn(nil, s.Cfg.BaseURL, strings.Repeat(unit, 400_000/len(unit)))
+	}
+}
+
+// A text of a public board ends between two of its rules when nobody reads it any more.
+func TestPublicTextEndsWithoutAReader(t *testing.T) {
+	md := strings.Repeat("[a](/p/x) ", 20_000)
+	whole := &visitorWork{ctx: t.Context()}
+	publicTextIn(whole, "http://kura.test", md)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	looks := 0
+	w := &visitorWork{ctx: leaving{ctx, &looks, 2, cancel}}
+	if out := publicTextIn(w, "http://kura.test", md); out != "" || !errors.Is(w.err, context.Canceled) || w.read >= whole.read {
+		t.Errorf("%d bytes of text, %v, read %d of %d", len(out), w.err, w.read, whole.read)
 	}
 }

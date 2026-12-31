@@ -18,6 +18,14 @@ const (
 	// visitorHiddenTarget stands for a target that is not looked into and hidden like a private
 	// one. No address is written like this.
 	visitorHiddenTarget = "\x00hidden"
+	// visitorOtherPages and visitorOtherBytes limit what one request reads of other pages to
+	// know which of their files a page may show. A page shows files of a handful of them; the
+	// files of the pages beyond these limits are hidden.
+	visitorOtherPages = 10
+	visitorOtherBytes = 1 << 20
+	// visitorAnswerBytes limits the release notes that one list prepares. The list ends early
+	// with what is beyond, and is read on from there.
+	visitorAnswerBytes = 1 << 20
 	// visitorLook is how many bytes are read between two looks at whether to go on.
 	visitorLook = 4096
 	// visitorWait is how long a preparation waits for one of the others to end.

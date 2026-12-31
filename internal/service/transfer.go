@@ -3432,7 +3432,9 @@ func (s *Service) PublicProject(ctx context.Context, ip, id string) (PublicProje
 	if err != nil {
 		return p, err
 	}
-	p.Description = s.publicText(p.Description)
+	if p.Description, err = s.publicText(ctx, p.Description); err != nil {
+		return PublicProject{}, err
+	}
 	p.Statuses, p.Types, p.Labels = []Status{}, []IssueType{}, []PublicLabel{}
 	for _, l := range []struct {
 		dest  any
@@ -3546,14 +3548,33 @@ func (s *Service) PublicIssue(ctx context.Context, ip, projectID, ref string) (P
 	if err := q.Get(ctx, &d.Description, `SELECT description FROM issues WHERE id = ?`, d.ID); err != nil {
 		return d, err
 	}
-	d.Description = s.publicText(d.Description)
+	if d.Description, err = s.publicText(ctx, d.Description); err != nil {
+		return PublicIssueDetail{}, err
+	}
 	return d, nil
 }
 
-// publicText removes mentions of people, pages, files and every other link into this
+// publicText is publicTextIn when it is its turn.
+func (s *Service) publicText(ctx context.Context, md string) (string, error) {
+	if md == "" {
+		return "", nil
+	}
+	var out string
+	err := s.prepareForVisitors(ctx, func(w *visitorWork) error {
+		out = publicTextIn(w, s.Cfg.BaseURL, md)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+// publicTextIn removes mentions of people, pages, files and every other link into this
 // server from a text, and its comments in HTML: nobody sees those while reading. It takes time
-// that grows with the length of the text, whatever the text is.
-func (s *Service) publicText(md string) string {
+// that grows with the length of the text, whatever the text is. When the work is to stop it
+// returns nothing, because a text that is half done can still name what is private.
+func publicTextIn(w *visitorWork, baseURL, md string) string {
 	md = refs.WithoutComments(md)
 	remove := func(string) string { return "" }
 	for _, rule := range []linkHere{
@@ -3562,9 +3583,12 @@ func (s *Service) publicText(md string) string {
 		{under: []string{"p/", "api/"}, with: func(string) string { return "…" }},
 		{with: func(label string) string { return label }},
 	} {
-		md = replaceLinksHere(md, s.Cfg.BaseURL, rule)
+		if !w.step(len(md)) {
+			return ""
+		}
+		md = replaceLinksHere(md, baseURL, rule)
 	}
-	base := regexp.QuoteMeta(s.Cfg.BaseURL)
+	base := regexp.QuoteMeta(baseURL)
 	local := `(?:` + base + `)?/`
 	// Each of these begins with words that are its own or with a line, so no match is read twice.
 	for _, pattern := range []string{
@@ -3572,6 +3596,9 @@ func (s *Service) publicText(md string) string {
 		`<?` + base + `[^\s<>()\[\]]*>?`,
 		`/(?:u|p|i|api/v1/files)/[0-9a-fA-F-]{36}`,
 	} {
+		if !w.step(len(md)) {
+			return ""
+		}
 		md = regexp.MustCompile(pattern).ReplaceAllString(md, "")
 	}
 	return md
