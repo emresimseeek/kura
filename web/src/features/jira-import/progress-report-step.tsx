@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { AlertCircle, ChevronDown, ExternalLink, RotateCw, Square, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
+import { isApiError } from "@/api/client";
 import { useImportReport, useResumeImport, useStartImport, useStopImport } from "@/api/imports";
 import type { ImportConnection, ImportRun, Workspace } from "@/api/types";
 import { ErrorState, FormError } from "@/components/error-state";
@@ -23,10 +24,11 @@ import { formatDateTime, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ReplaceTokenForm } from "./connect-step";
 import {
-  detailText,
+  jiraErrorMessages,
   progressEntries,
   progressKindLabel,
   progressPercent,
+  reportDiffText,
   reportRowLabel,
   runNeedsToken,
   stateBadgeClass,
@@ -50,7 +52,9 @@ export function ProgressStep({
   const resume = useResumeImport(workspace.id, run.id);
   const active = run.state === "running" || run.state === "waiting";
   const entries = progressEntries(run.counts);
-  const showReplaceToken = connection && (runNeedsToken(run) || (!connection.has_token && !active));
+  const missingTokenError = isApiError(resume.error, "import_token_missing");
+  const showReplaceToken =
+    connection && (runNeedsToken(run) || (!connection.has_token && !active) || missingTokenError);
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-8">
@@ -98,9 +102,16 @@ export function ProgressStep({
           </ul>
         )}
         {showReplaceToken && (
-          <ReplaceTokenForm workspaceId={workspace.id} connection={connection} />
+          <ReplaceTokenForm
+            workspaceId={workspace.id}
+            connection={connection}
+            onSaved={() => resume.reset()}
+          />
         )}
-        <FormError error={stop.error ?? resume.error} />
+        <FormError
+          error={stop.error ?? resume.error}
+          messages={jiraErrorMessages(stop.error ?? resume.error)}
+        />
         <div className="flex flex-wrap items-center gap-2">
           {active && (
             <Button
@@ -116,7 +127,11 @@ export function ProgressStep({
           {(run.state === "stopped" || run.state === "failed") && (
             <Button
               pending={resume.isPending}
-              disabled={resume.isPending || (connection !== undefined && !connection.has_token)}
+              disabled={
+                resume.isPending ||
+                missingTokenError ||
+                (connection !== undefined && !connection.has_token)
+              }
               onClick={() => resume.mutate()}
             >
               <RotateCw aria-hidden="true" />
@@ -161,6 +176,8 @@ export function ReportStep({
   }
   const data = report.data;
   const relatesEntries = Object.entries(data.relates_links).sort(([a], [b]) => a.localeCompare(b));
+  const missingTokenError = isApiError(rerun.error, "import_token_missing");
+  const hasToken = (connection?.has_token ?? false) && !missingTokenError;
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-8">
@@ -203,11 +220,11 @@ export function ReportStep({
             {data.withheld && <p>{t("imports.jira.report.withheld")}</p>}
           </div>
         )}
-        <div className="min-w-0 overflow-x-auto rounded-md border">
-          <Table>
-            <TableHeader>
+        <div className="min-w-0 rounded-md border">
+          <Table className="@max-xl:block">
+            <TableHeader className="@max-xl:sr-only">
               <TableRow>
-                <TableHead>{t("imports.jira.report.col.kind")}</TableHead>
+                <TableHead className="first:pl-3">{t("imports.jira.report.col.kind")}</TableHead>
                 <TableHead className="text-right">{t("imports.jira.report.col.jira")}</TableHead>
                 <TableHead className="text-right">
                   {t("imports.jira.report.col.imported")}
@@ -216,33 +233,53 @@ export function ReportStep({
                   {t("imports.jira.report.col.existing")}
                 </TableHead>
                 <TableHead className="text-right">{t("imports.jira.report.col.skipped")}</TableHead>
-                <TableHead className="text-right">
+                <TableHead className="text-right last:pr-3">
                   {t("imports.jira.report.col.difference")}
                 </TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableBody className="@max-xl:block @max-xl:divide-y">
               {data.rows.map((row) => (
-                <TableRow key={row.kind}>
-                  <TableCell className="font-medium">{reportRowLabel(row.kind)}</TableCell>
-                  <TableCell className="text-right tabular-nums">
+                <TableRow
+                  key={row.kind}
+                  className="@max-xl:grid @max-xl:grid-cols-3 @max-xl:gap-x-3 @max-xl:gap-y-2 @max-xl:border-0 @max-xl:px-3 @max-xl:py-2.5"
+                >
+                  <TableCell className="font-medium @max-xl:col-span-3 @max-xl:p-0 @xl:first:pl-3">
+                    {reportRowLabel(row.kind)}
+                  </TableCell>
+                  <TableCell className="tabular-nums @max-xl:p-0 @max-xl:text-left @xl:text-right">
+                    <span className="block font-normal text-muted-foreground text-xs @xl:hidden">
+                      {t("imports.jira.report.col.jira")}
+                    </span>
                     {formatNumber(row.jira_count)}
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">
+                  <TableCell className="tabular-nums @max-xl:p-0 @max-xl:text-left @xl:text-right">
+                    <span className="block font-normal text-muted-foreground text-xs @xl:hidden">
+                      {t("imports.jira.report.col.imported")}
+                    </span>
                     {formatNumber(row.imported_count)}
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">
+                  <TableCell className="tabular-nums @max-xl:p-0 @max-xl:text-left @xl:text-right">
+                    <span className="block font-normal text-muted-foreground text-xs @xl:hidden">
+                      {t("imports.jira.report.col.existing")}
+                    </span>
                     {formatNumber(row.existing_count)}
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">
+                  <TableCell className="tabular-nums @max-xl:p-0 @max-xl:text-left @xl:text-right">
+                    <span className="block font-normal text-muted-foreground text-xs @xl:hidden">
+                      {t("imports.jira.report.col.skipped")}
+                    </span>
                     {formatNumber(row.skipped_count)}
                   </TableCell>
                   <TableCell
                     className={cn(
-                      "text-right tabular-nums",
+                      "tabular-nums @max-xl:p-0 @max-xl:text-left @xl:last:pr-3 @xl:text-right",
                       row.difference !== 0 && "font-medium text-[var(--tag-amber)]",
                     )}
                   >
+                    <span className="block font-normal text-muted-foreground text-xs @xl:hidden">
+                      {t("imports.jira.report.col.difference")}
+                    </span>
                     {formatNumber(row.difference)}
                   </TableCell>
                 </TableRow>
@@ -263,7 +300,7 @@ export function ReportStep({
                 key={`${diff.kind}-${idx}`}
                 className="flex min-w-0 items-start justify-between gap-4 py-2 text-sm"
               >
-                <span className="min-w-0 break-words">{detailText(diff.detail)}</span>
+                <span className="min-w-0 break-words">{reportDiffText(diff)}</span>
                 <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
                   {formatNumber(diff.count)}
                 </span>
@@ -334,21 +371,25 @@ export function ReportStep({
           title={t("imports.jira.report.rerun")}
           description={t("imports.jira.report.rerunHint")}
         >
-          {!connection.has_token && (
-            <ReplaceTokenForm workspaceId={workspace.id} connection={connection} />
+          {!hasToken && (
+            <ReplaceTokenForm
+              workspaceId={workspace.id}
+              connection={connection}
+              onSaved={() => rerun.reset()}
+            />
           )}
-          <FormError error={rerun.error} />
+          <FormError error={rerun.error} messages={jiraErrorMessages(rerun.error)} />
           <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
               pending={rerun.isPending}
-              disabled={!connection.has_token || rerun.isPending}
+              disabled={!hasToken || rerun.isPending}
               onClick={() => rerun.mutate({ id: run.id, input: {} }, { onSuccess: onRerun })}
             >
               <RotateCw aria-hidden="true" />
               {t("imports.jira.report.rerun")}
             </Button>
-            {connection.has_token && (
+            {hasToken && (
               <Button variant="outline" size="sm" onClick={onRemoveConnection}>
                 {t("imports.jira.removeToken")}
               </Button>

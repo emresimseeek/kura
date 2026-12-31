@@ -224,6 +224,7 @@ export const imports: Translation<typeof english> = {
   "jira.people.empty": "Görünen issue'larda kimse yer almadı.",
   "jira.people.counts": "Issue: {issues} · Yorum: {comments} · Süre kaydı: {worklogs}",
   "jira.people.keepAsText": "Adı metin olarak tut",
+  "jira.people.thisIsMe": "Bu benim",
   "jira.people.accountFor": "{name} için Kura hesabı",
   "jira.people.emailMissing": "Jira e-posta vermedi",
   "jira.people.emailMasked": "Jira'da maskelenmiş e-posta",
@@ -284,4 +285,170 @@ export const imports: Translation<typeof english> = {
     "Jira'daki yenileri ekler. Mevcut issue'lar değişmez, silinen issue'lar yeniden oluşturulmaz.",
   "jira.report.relatesLinks": "relates olarak alınan link türleri",
   "jira.report.priorityMerges": "Birleştirilen öncelikler",
+
+  "jira.error.keyTaken":
+    "Başka bir proje bu key'i kullanıyor veya kullandı. Başka bir proje key'i seç.",
+  "jira.error.keyTakenSuggested":
+    "Başka bir proje bu key'i kullanıyor veya kullandı. {key} kullan ya da başka bir proje key'i seç.",
+  "jira.error.noStandardType":
+    "Bir projede en az bir Standart issue türü gerekir. Bir issue türünü Standart yapıp yeniden dene.",
+  "jira.error.rateLimited":
+    "Jira yanıt vermeden önce beklememizi istedi. Biraz bekleyip yeniden dene.",
+  "jira.error.noSpace":
+    "Sunucuda bu projenin ek dosyaları için yeterli boş disk alanı yok. Yer açıp yeniden dene.",
+  "jira.error.forbidden":
+    "Bu seçeneği yalnızca tarayıcıdaki workspace yöneticisi kullanabilir. Yönetici seçeneklerini kapat ya da bir yöneticiden iste.",
+  "jira.error.sessionRequired":
+    "Bu seçenek bir workspace yöneticisinin tarayıcı oturumunu gerektirir.",
+
+  "jira.refusal.key_invalid":
+    "{key} key'i kullanılamaz. Harfle başlayan 2 ile 10 arası harf ve rakam gir.",
+  "jira.refusal.key_invalidSuggested":
+    "{key} key'i kullanılamaz. {suggested} kullan ya da harfle başlayan 2 ile 10 arası harf ve rakam gir.",
+  "jira.refusal.key_taken":
+    "Başka bir proje {key} key'ini kullanıyor veya kullandı. Başka bir proje key'i seç.",
+  "jira.refusal.key_takenSuggested":
+    "Başka bir proje {key} key'ini kullanıyor veya kullandı. {suggested} kullan ya da başka bir proje key'i seç.",
+  "jira.refusal.no_standard_type":
+    "Bir projede en az bir Standart issue türü gerekir. Aşağıda bir issue türünü Standart yap.",
+  "jira.refusal.issues_limit": "Bu proje 100.000 issue import sınırını aşıyor.",
+  "jira.refusal.items_limit":
+    "Bu proje yorum, süre kaydı, link ve dosyalarda 1.000.000 öğe sınırını aşıyor.",
+  "jira.refusal.issue_too_large": "Boyut veya öğe sınırını aşan issue'lar atlanacak.",
+  "jira.refusal.issue_too_largeCount": "{count} issue boyut veya öğe sınırını aştı ve atlanacak.",
+  "jira.refusal.file_too_large":
+    "{target} dosyası yükleme boyut sınırını aşıyor ve dışarıda bırakılacak.",
+  "jira.refusal.no_space":
+    "Sunucudaki boş disk alanı, kopyalanacak ek dosyaların toplam boyutundan küçük.",
+  "jira.refusal.label_too_long": "{target} label'ı 80 karakteri aşıyor ve dışarıda bırakılacak.",
+  "jira.refusal.field_too_many_options":
+    "{target} alanında 500'den fazla seçim seçeneği var; fazladan seçenekler dışarıda bırakılacak.",
+  "jira.refusal.option_too_long":
+    "{target} alanında {count} seçenek 100 karakteri aşıyor ve kısaltılacak.",
+  "jira.refusal.estimate_out_of_range":
+    "{count} issue'da story points değeri 0'ın altında veya 1.000.000'un üzerinde.",
+  "jira.refusal.start_after_due": "{count} issue'da başlangıç tarihi bitiş tarihinden sonra.",
+
+  "jira.dryRun.item.archived_issues":
+    "Arşivlenmiş Jira issue'ları arama uç noktaları tarafından okunmaz.",
+  "jira.dryRun.item.workflows": "İş akışları içe aktarılmaz; her durum değişikliğine izin verilir.",
+  "jira.dryRun.item.roles_and_permissions":
+    "Proje rolleri ve izin şemaları içe aktarılmaz; yeni proje gizlidir.",
+  "jira.dryRun.item.project_lead": "Proje lideri yalnızca bildirilir, içe aktarılmaz.",
+  "jira.dryRun.item.restricted_issues":
+    "Güvenlik düzeyi olan issue'lar dışarıda bırakılır. Yalnızca key'leri import raporunda yer alır.",
+  "jira.dryRun.item.restricted_comments": "Görünürlük kısıtı olan yorumlar dışarıda bırakılır.",
+  "jira.dryRun.item.restricted_worklogs":
+    "Görünürlük kısıtı olan süre kayıtları dışarıda bırakılır.",
+  "jira.dryRun.item.restricted_files":
+    "Yalnızca kısıtlı yorum veya süre kayıtlarında kullanılan dosyalar dışarıda bırakılır.",
+  "jira.dryRun.item.unmatched_restricted_files":
+    "Kısıtlı medya referansı bulunan issue'larda görünürlüğü kanıtlanamayan dosyalar güvenlik için dışarıda bırakıldı.",
+  "jira.dryRun.item.missing_issues":
+    "Kontrol sırasında silinen veya taşınan issue'lar dışarıda bırakıldı.",
+  "jira.dryRun.item.links_to_left_out_issues":
+    "Kısıtlı, çok büyük veya silinen issue'lara giden link'ler dışarıda bırakılır.",
+  "jira.dryRun.item.parent_left_out":
+    "Kısıtlı, çok büyük, silinen veya harici issue'lara giden üst/epic bağlantıları dışarıda bırakılır.",
+  "jira.dryRun.item.component_leads_descriptions":
+    "Bileşen liderleri ve açıklamaları yalnızca bildirilir.",
+  "jira.dryRun.item.remaining_estimate": "Kalan süre tahminleri içe aktarılmaz.",
+  "jira.dryRun.item.earlier_sprints":
+    "Birden fazla sprint'e bağlı issue'lardaki önceki sprint'ler yalnızca bildirilir.",
+  "jira.dryRun.item.remote_links_dropped":
+    "http/https olmayan veya 2.000 baytı aşan web link'leri dışarıda bırakılır.",
+  "jira.dryRun.item.watchers": "İzleyiciler yalnızca sayılır, abone yapılmaz.",
+  "jira.dryRun.item.votes": "Oylar yalnızca sayılır.",
+  "jira.dryRun.item.missing_sprints": "Sprint'ler Jira'da bulunamadı (404).",
+  "jira.dryRun.item.unknown_text_node":
+    "Bilinmeyen metin düğümü veya makro ({name}) okunabilir metin olarak korundu.",
+  "jira.dryRun.item.resolution_date_not_done":
+    "Bitti durumunda olmayan issue'ların bitiş tarihleri dışarıda bırakılır.",
+  "jira.dryRun.item.unsupported_custom_field": "Özel alan {name} ({schema}) içe aktarılmaz.",
+  "jira.dryRun.item.server_no_internal_comment_mark":
+    "Kendi barındırılan Jira iç servis projesi yorumlarını işaretlemediği için ayırt edilemez.",
+  "jira.dryRun.item.project_archived": "Bu Jira projesi arşivlenmiş.",
+  "jira.dryRun.item.multiple_active_sprints":
+    "Yalnızca en son başlayan aktif sprint aktif kalır; diğerleri planlı olur.",
+  "jira.dryRun.item.subtasks_promoted":
+    "Üst issue'su dışarıda bırakılan alt görevler üst issue olmadan ilk standart türe döner.",
+  "jira.dryRun.item.text_truncated": "500.000 baytı aşan metinler kırpıldı.",
+  "jira.dryRun.item.text_depth_exceeded": "100 düzeyden derin iç içe metinler düzleştirildi.",
+  "jira.dryRun.item.title_too_long": "300 karakteri aşan issue başlıkları kısaltılacak.",
+  "jira.dryRun.item.worklog_duration":
+    "1 saniye ile 31 gün dışındaki süre kayıtları atlanacak veya bildirilecek.",
+  "jira.dryRun.item.no_rank_field":
+    "Jira sıralama değeri bulunamadı; backlog sırası issue numarasını izleyecek.",
+  "jira.dryRun.item.internal_comments":
+    'İç Jira servis yorumları "Internal comment in Jira" ile başlayacak.',
+  "jira.dryRun.item.label_case_merged":
+    "Yalnızca büyük/küçük harf farkı olan label'lar Kura'da tek label olarak birleşir.",
+  "jira.dryRun.item.epic_above_epic": "Epic'ten epic'e üst bağlantılar relates link'ine dönüşür.",
+  "jira.dryRun.item.field_text_overflow":
+    "5.000 baytı aşan özel alan metinleri açıklamanın sonundaki bir bölüme taşınır.",
+
+  "jira.report.diff.restricted_issues":
+    "Güvenlik düzeyi olan issue'lar dışarıda bırakıldı. Key'leri aşağıda listelenir.",
+  "jira.report.diff.too_large_issues":
+    "Boyut veya öğe sınırlarını aşan issue'lar dışarıda bırakıldı.",
+  "jira.report.diff.missing_issues":
+    "Import sırasında silinen veya taşınan issue'lar dışarıda bırakıldı.",
+  "jira.report.diff.issues_limit":
+    "Import 100.000 issue sınırında durdu; kalan issue'lar dışarıda bırakıldı.",
+  "jira.report.diff.items_limit":
+    "Import 1.000.000 öğe sınırında durdu; kalan issue'lar dışarıda bırakıldı.",
+  "jira.report.diff.deleted_here":
+    "Önceden içe aktarılıp Kura'da silinen issue'lar yeniden oluşturulmadı.",
+  "jira.report.diff.issue_changed_since":
+    "Önceden içe aktarılan issue'lar önceki çalışmadan sonra Jira'da değişti; Kura kopyaları değişmedi.",
+  "jira.report.diff.issue_renumbered":
+    "Jira numarası Kura'da dolu olan issue'lar bir sonraki boş numarayı aldı.",
+  "jira.report.diff.restricted_comments": "Görünürlük kısıtı olan yorumlar dışarıda bırakıldı.",
+  "jira.report.diff.internal_comments":
+    'İç Jira servis yorumları "Internal comment in Jira" ile başlar.',
+  "jira.report.diff.restricted_worklogs":
+    "Görünürlük kısıtı olan süre kayıtları dışarıda bırakıldı.",
+  "jira.report.diff.worklog_duration":
+    "1 saniye ile 31 gün dışındaki süre kayıtları dışarıda bırakıldı.",
+  "jira.report.diff.epic_as_relates": "Epic'ten epic'e üst bağlantılar relates link'ine dönüştü.",
+  "jira.report.diff.subtasks_promoted":
+    "Üst issue'su dışarıda bırakılan alt görevler üst issue olmadan standart issue'ya dönüştü.",
+  "jira.report.diff.parent_left_out":
+    "Dışarıda bırakılan veya döngü oluşturan üst bağlantılar dışarıda bırakıldı.",
+  "jira.report.diff.links_left_out":
+    "Dışarıda bırakılan issue'lara giden link'ler dışarıda bırakıldı.",
+  "jira.report.diff.cross_project_links_waiting":
+    "Diğer proje içe aktarılana kadar başka projeye giden link'ler bir Jira link yer tutucusu korur.",
+  "jira.report.diff.cross_project_links_resolved":
+    "Başka projeye giden link'ler aynı workspace'teki içe aktarılan issue'lara bağlandı.",
+  "jira.report.diff.remote_links_dropped":
+    "http/https olmayan veya 2.000 baytı aşan web link'leri dışarıda bırakıldı.",
+  "jira.report.diff.demoted_sprints":
+    "Kura tek aktif sprint'e izin verdiği için fazladan aktif sprint'ler planlı yapıldı.",
+  "jira.report.diff.earlier_sprints":
+    "Birden fazla sprint'e bağlı issue'lardaki önceki sprint'ler atanmadı.",
+  "jira.report.diff.resolution_date_not_done":
+    "Bitti durumunda olmayan issue'ların bitiş tarihleri dışarıda bırakıldı.",
+  "jira.report.diff.field_text_overflow":
+    "5.000 baytı aşan özel alan metinleri açıklamanın sonundaki bölümlere taşındı.",
+  "jira.report.diff.estimate_out_of_range":
+    "0 ile 1.000.000 dışındaki story points değerleri boş bırakıldı.",
+  "jira.report.diff.start_after_due": "Bitiş tarihinden sonraki başlangıç tarihleri boş bırakıldı.",
+  "jira.report.diff.title_too_long": "300 karakteri aşan issue başlıkları kısaltıldı.",
+  "jira.report.diff.text_truncated": "500.000 baytı aşan metinler kırpıldı.",
+  "jira.report.diff.text_depth_exceeded": "100 düzeyden derin iç içe metinler düzleştirildi.",
+  "jira.report.diff.label_too_long": "80 karakteri aşan label'lar dışarıda bırakıldı.",
+  "jira.report.diff.assignees_as_text":
+    'Eşleşmeyen veya proje erişimi olmayan atananlar "Assignee in Jira" alanına yazıldı.',
+  "jira.report.diff.watchers": "İzleyiciler yalnızca sayıldı, abone yapılmadı.",
+  "jira.report.diff.votes": "Oylar yalnızca sayıldı.",
+  "jira.report.diff.credit_withheld":
+    "Başkalarının hesabına iş yazmayı yalnızca tarayıcıdaki workspace yöneticisi yapabilir; diğer adlar metin olarak tutuldu.",
+  "jira.report.diff.no_rank_field":
+    "Jira sıralama değeri bulunamadı; backlog sırası issue numarasını izliyor.",
+  "jira.report.diff.files_pending": "Ek dosya indirme bu import adımına dahil değil.",
+  "jira.report.diff.restricted_files":
+    "Yalnızca kısıtlı yorum veya süre kayıtlarında kullanılan dosyalar dışarıda bırakıldı.",
+  "jira.report.diff.priority_merged": "{priority} olarak birleştirilen öncelikler: {names}",
+  "jira.report.diff.relates_link_type": '"{name}" Jira link türü relates oldu.',
 };

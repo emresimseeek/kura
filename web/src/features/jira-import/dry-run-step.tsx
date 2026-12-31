@@ -2,12 +2,12 @@ import { AlertCircle, ChevronDown, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 import { useAccount } from "@/api/account";
+import { isApiError } from "@/api/client";
 import { useStartImport, useUpdateImportMapping } from "@/api/imports";
 import { useMembers } from "@/api/members";
 import type {
   ImportConnection,
   ImportRun,
-  JiraDryRunItem,
   JiraDryRunPerson,
   JiraMappingInput,
   JiraPersonChoice,
@@ -30,9 +30,15 @@ import { t } from "@/i18n";
 import { formatBytes, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ReplaceTokenForm } from "./connect-step";
-import { detailText } from "./format";
+import { dryRunItemText, jiraErrorMessages, refusalText } from "./format";
 
-function FoldedList({ title, items }: { title: string; items: JiraDryRunItem[] }) {
+function FoldedList({
+  title,
+  items,
+}: {
+  title: string;
+  items: { key: string; text: string; count: number }[];
+}) {
   const [open, setOpen] = useState(false);
   const id = useId();
   if (items.length === 0) return null;
@@ -58,13 +64,12 @@ function FoldedList({ title, items }: { title: string; items: JiraDryRunItem[] }
         />
       </Button>
       <ul id={id} hidden={!open} className="mt-1 divide-y border-y">
-        {items.map((item, idx) => (
+        {items.map((item) => (
           <li
-            // biome-ignore lint/suspicious/noArrayIndexKey: dry-run items have no unique id
-            key={`${item.kind}-${idx}`}
+            key={item.key}
             className="flex min-w-0 items-start justify-between gap-4 py-2 text-sm"
           >
-            <span className="min-w-0 break-words text-foreground">{detailText(item.detail)}</span>
+            <span className="min-w-0 break-words text-foreground">{item.text}</span>
             {item.count > 0 && (
               <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
                 {formatNumber(item.count)}
@@ -145,14 +150,13 @@ export function DryRunStep({
   );
   const [includeHistory, setIncludeHistory] = useState(run.mapping.include_history);
 
-  // Manager-only controls MUST all start off at first.
-  const [creditOthers, setCreditOthers] = useState(false);
-  const [onlyOwnPeople, setOnlyOwnPeople] = useState(false);
+  // Manager-only controls start off before the first save, and restore saved choices on return.
+  const [creditOthers, setCreditOthers] = useState(manage && run.mapping.credit_others);
+  const [onlyOwnPeople, setOnlyOwnPeople] = useState(manage && !run.outside);
   const [peopleDraft, setPeopleDraft] = useState<Record<string, JiraPersonChoice>>(() => {
     const out: Record<string, JiraPersonChoice> = {};
     for (const p of dryRun?.people ?? []) {
-      const initialUser = p.user_id || p.proposed_user_id || "";
-      out[p.jira_key] = { user_id: initialUser, add_to_project: false };
+      out[p.jira_key] = { user_id: p.user_id, add_to_project: p.add_to_project };
     }
     return out;
   });
@@ -166,30 +170,22 @@ export function DryRunStep({
   const memberRoleById = new Map(humanMembers.map((m) => [m.user.id, m.role]));
 
   const hasStandard = dryRun.types.some((item) => (types[item.id] ?? item.level) === "standard");
-  const hasToken = connection?.has_token ?? false;
+  const missingTokenError = isApiError(startImport.error, "import_token_missing");
+  const hasToken = (connection?.has_token ?? false) && !missingTokenError;
 
   const buildPeoplePayload = (): Record<string, JiraPersonChoice> => {
     const out: Record<string, JiraPersonChoice> = {};
     for (const p of dryRun.people) {
-      if (manage) {
-        if (!creditOthers) {
-          const selfMatch = p.proposed_user_id === account.id || p.user_id === account.id;
-          out[p.jira_key] = {
-            user_id: selfMatch ? account.id : "",
-            add_to_project: false,
-          };
-        } else {
-          const draft = peopleDraft[p.jira_key] ?? { user_id: "", add_to_project: false };
-          const isViewer = draft.user_id ? memberRoleById.get(draft.user_id) === "viewer" : false;
-          out[p.jira_key] = {
-            user_id: draft.user_id,
-            add_to_project: Boolean(draft.user_id) && !isViewer && draft.add_to_project,
-          };
-        }
-      } else {
-        const selfMatch = p.proposed_user_id === account.id || p.user_id === account.id;
+      const draft = peopleDraft[p.jira_key] ?? { user_id: "", add_to_project: false };
+      if (manage && creditOthers) {
+        const isViewer = draft.user_id ? memberRoleById.get(draft.user_id) === "viewer" : false;
         out[p.jira_key] = {
-          user_id: selfMatch ? account.id : "",
+          user_id: draft.user_id,
+          add_to_project: Boolean(draft.user_id) && !isViewer && draft.add_to_project,
+        };
+      } else {
+        out[p.jira_key] = {
+          user_id: draft.user_id === account.id ? account.id : "",
           add_to_project: false,
         };
       }
@@ -206,11 +202,21 @@ export function DryRunStep({
     start_date_field: startDateField,
     people: buildPeoplePayload(),
     include_history: includeHistory,
+    ...(manage ? { credit_others: creditOthers, outside: !onlyOwnPeople } : {}),
   });
 
   const handleSaveMapping = () => {
     saveMapping.mutate(buildMapping(), {
-      onSuccess: () => {
+      onSuccess: (updated) => {
+        setCreditOthers(manage && updated.mapping.credit_others);
+        setOnlyOwnPeople(manage && !updated.outside);
+        if (updated.dry_run) {
+          const synced: Record<string, JiraPersonChoice> = {};
+          for (const p of updated.dry_run.people) {
+            synced[p.jira_key] = { user_id: p.user_id, add_to_project: p.add_to_project };
+          }
+          setPeopleDraft(synced);
+        }
         setDirty(false);
         toast.success(t("imports.jira.dryRun.mappingSaved"));
       },
@@ -323,7 +329,7 @@ export function DryRunStep({
                 {dryRun.refused.map((item, idx) => (
                   // biome-ignore lint/suspicious/noArrayIndexKey: refusal entries have no unique id
                   <li key={`${item.code}-${idx}`} className="break-words">
-                    {detailText(item.detail)}
+                    {refusalText(item)}
                   </li>
                 ))}
               </ul>
@@ -340,7 +346,11 @@ export function DryRunStep({
       )}
 
       {connection && !hasToken && (
-        <ReplaceTokenForm workspaceId={workspace.id} connection={connection} />
+        <ReplaceTokenForm
+          workspaceId={workspace.id}
+          connection={connection}
+          onSaved={() => startImport.reset()}
+        />
       )}
 
       <Section title={t("imports.jira.dryRun.countsTitle")}>
@@ -356,16 +366,28 @@ export function DryRunStep({
           {dryRun.ready_to_start && dryRun.refused.length > 0 && (
             <FoldedList
               title={t("imports.jira.dryRun.refused", { count: dryRun.refused.length })}
-              items={dryRun.refused.map((r) => ({ kind: r.code, count: 0, detail: r.detail }))}
+              items={dryRun.refused.map((r, idx) => ({
+                key: `${r.code}-${idx}`,
+                text: refusalText(r),
+                count: 0,
+              }))}
             />
           )}
           <FoldedList
             title={t("imports.jira.dryRun.leftOut", { count: dryRun.left_out.length })}
-            items={dryRun.left_out}
+            items={dryRun.left_out.map((item, idx) => ({
+              key: `${item.kind}-${idx}`,
+              text: dryRunItemText(item),
+              count: item.count,
+            }))}
           />
           <FoldedList
             title={t("imports.jira.dryRun.warnings", { count: dryRun.warnings.length })}
-            items={dryRun.warnings}
+            items={dryRun.warnings.map((item, idx) => ({
+              key: `${item.kind}-${idx}`,
+              text: dryRunItemText(item),
+              count: item.count,
+            }))}
           />
         </div>
       </Section>
@@ -609,7 +631,10 @@ export function DryRunStep({
             label={t("imports.jira.dryRun.outsideTitle")}
             description={t("imports.jira.dryRun.outsideHint")}
             checked={onlyOwnPeople}
-            onChange={setOnlyOwnPeople}
+            onChange={(next) => {
+              setOnlyOwnPeople(next);
+              mark();
+            }}
           />
         </Section>
       )}
@@ -618,7 +643,10 @@ export function DryRunStep({
         {dirty && (
           <p className="text-muted-foreground text-sm">{t("imports.jira.dryRun.unsaved")}</p>
         )}
-        <FormError error={saveMapping.error ?? startImport.error} />
+        <FormError
+          error={saveMapping.error ?? startImport.error}
+          messages={jiraErrorMessages(saveMapping.error ?? startImport.error)}
+        />
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
@@ -672,7 +700,9 @@ function PersonRow({
   onChange: (patch: Partial<JiraPersonChoice>) => void;
 }) {
   const addId = useId();
-  const isSelf = person.proposed_user_id === accountId || person.user_id === accountId;
+  const selfId = useId();
+  const isSelf = draft.user_id === accountId;
+  const canClaimSelf = !person.proposed_user_id || person.proposed_user_id === accountId || isSelf;
   const emailNote =
     person.email ||
     (person.email_state === "masked"
@@ -698,13 +728,32 @@ function PersonRow({
             showManagerControls
               ? matchReasonText(person.match_reason)
               : isSelf
-                ? t("imports.jira.people.reason.own_account")
+                ? person.proposed_user_id === accountId
+                  ? t("imports.jira.people.reason.own_account")
+                  : t("imports.jira.people.reason.manual")
                 : t("imports.jira.people.reason.unmatched"),
           ]
             .filter(Boolean)
             .join(" · ")}
         </div>
       </div>
+      {!showManagerControls && canClaimSelf && (
+        <div className="flex items-center gap-2 @xl:justify-end">
+          <Checkbox
+            id={selfId}
+            checked={isSelf}
+            onCheckedChange={(checked) =>
+              onChange({
+                user_id: checked === true ? accountId : "",
+                add_to_project: false,
+              })
+            }
+          />
+          <label htmlFor={selfId} className="text-xs">
+            {t("imports.jira.people.thisIsMe")}
+          </label>
+        </div>
+      )}
       {showManagerControls && (
         <div className="grid min-w-0 grid-cols-1 gap-2">
           <Choice<string>

@@ -4235,6 +4235,7 @@ export interface JiraMapping {
   points_field: string;
   start_date_field: string;
   people: Record<string, JiraPersonChoice>;
+  credit_others: boolean;
   include_history: boolean;
 }
 
@@ -4246,7 +4247,9 @@ export interface JiraMappingInput {
   points_field?: string;
   start_date_field?: string;
   people?: Record<string, JiraPersonChoice>;
+  credit_others?: boolean;
   include_history?: boolean;
+  outside?: boolean;
 }
 
 export interface ImportCheckInput {

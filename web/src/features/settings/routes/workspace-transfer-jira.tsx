@@ -24,6 +24,7 @@ export default function WorkspaceTransferJiraRoute() {
         },
       ]}
     >
+      <h1 className="break-words font-semibold text-lg @xl:hidden">{t("imports.jira.title")}</h1>
       <JiraImportPage workspace={workspace} importId={importId} connectionId={connectionId} />
     </SettingsPage>
   );

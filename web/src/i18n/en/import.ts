@@ -225,6 +225,7 @@ export const imports = {
   "jira.people.empty": "No people appeared in the visible issues.",
   "jira.people.counts": "Issues: {issues} · Comments: {comments} · Work logs: {worklogs}",
   "jira.people.keepAsText": "Keep name as text",
+  "jira.people.thisIsMe": "This is me",
   "jira.people.accountFor": "Kura account for {name}",
   "jira.people.emailMissing": "No email from Jira",
   "jira.people.emailMasked": "Masked email in Jira",
@@ -291,4 +292,163 @@ export const imports = {
     "Adds what is new in Jira. Existing issues stay as they are, and deleted issues are not recreated.",
   "jira.report.relatesLinks": "Link types turned into relates",
   "jira.report.priorityMerges": "Merged priorities",
+
+  "jira.error.keyTaken": "Another project uses or used this key. Choose a different project key.",
+  "jira.error.keyTakenSuggested":
+    "Another project uses or used this key. Use {key} or choose a different project key.",
+  "jira.error.noStandardType":
+    "A project needs at least one Standard issue type. Change one issue type to Standard and try again.",
+  "jira.error.rateLimited": "Jira asked to wait before answering. Wait a moment and try again.",
+  "jira.error.noSpace":
+    "There is not enough free disk space on the server for the attachments in this project. Free up disk space and try again.",
+  "jira.error.forbidden":
+    "Only a workspace manager in the browser can use this option. Turn off manager-only options or ask a workspace manager.",
+  "jira.error.sessionRequired": "This option requires a browser session from a workspace manager.",
+
+  "jira.refusal.key_invalid":
+    "The key {key} cannot be used. Use 2 to 10 letters and digits starting with a letter.",
+  "jira.refusal.key_invalidSuggested":
+    "The key {key} cannot be used. Use {suggested} or pick 2 to 10 letters and digits starting with a letter.",
+  "jira.refusal.key_taken": "Another project uses or used {key}. Choose a different project key.",
+  "jira.refusal.key_takenSuggested":
+    "Another project uses or used {key}. Use {suggested} or choose a different project key.",
+  "jira.refusal.no_standard_type":
+    "A project needs at least one Standard issue type. Change one issue type to Standard below.",
+  "jira.refusal.issues_limit": "This project exceeds the 100,000 issue import limit.",
+  "jira.refusal.items_limit":
+    "This project exceeds the 1,000,000 item limit for comments, work logs, links and files.",
+  "jira.refusal.issue_too_large": "Issues that exceed the size or item limit will be skipped.",
+  "jira.refusal.issue_too_largeCount": {
+    one: "{count} issue exceeded the size or item limit and will be skipped.",
+    other: "{count} issues exceeded the size or item limit and will be skipped.",
+  },
+  "jira.refusal.file_too_large":
+    "File {target} exceeds the upload size limit and will be left out.",
+  "jira.refusal.no_space":
+    "Free disk space on the server is smaller than the total size of attachments to copy.",
+  "jira.refusal.label_too_long": "Label {target} exceeds 80 characters and will be left out.",
+  "jira.refusal.field_too_many_options":
+    "Field {target} has more than 500 select options; extra options will be left out.",
+  "jira.refusal.option_too_long": {
+    one: "In {target}, {count} option exceeds 100 characters and will be shortened.",
+    other: "In {target}, {count} options exceed 100 characters and will be shortened.",
+  },
+  "jira.refusal.estimate_out_of_range": {
+    one: "{count} issue has a story points value below 0 or above 1,000,000.",
+    other: "{count} issues have a story points value below 0 or above 1,000,000.",
+  },
+  "jira.refusal.start_after_due": {
+    one: "{count} issue has a start date after the due date.",
+    other: "{count} issues have a start date after the due date.",
+  },
+
+  "jira.dryRun.item.archived_issues": "Archived Jira issues are not read by the search endpoints.",
+  "jira.dryRun.item.workflows": "Workflows are not imported; every status change is allowed.",
+  "jira.dryRun.item.roles_and_permissions":
+    "Project roles and permission schemes are not imported; the new project is private.",
+  "jira.dryRun.item.project_lead": "Project lead is reported only and not imported.",
+  "jira.dryRun.item.restricted_issues":
+    "Issues with a security level are left out. Only their keys are kept in the import report.",
+  "jira.dryRun.item.restricted_comments": "Comments with visibility restrictions are left out.",
+  "jira.dryRun.item.restricted_worklogs": "Work logs with visibility restrictions are left out.",
+  "jira.dryRun.item.restricted_files":
+    "Files referenced only by restricted comments or work logs are left out.",
+  "jira.dryRun.item.unmatched_restricted_files":
+    "Files not proven visible alongside a restricted media reference were left out for safety.",
+  "jira.dryRun.item.missing_issues": "Issues deleted or moved during the check were left out.",
+  "jira.dryRun.item.links_to_left_out_issues":
+    "Links to restricted, too-large, or deleted issues are left out.",
+  "jira.dryRun.item.parent_left_out":
+    "Parent or epic links to restricted, too-large, deleted, or external issues are left out.",
+  "jira.dryRun.item.component_leads_descriptions":
+    "Component leads and descriptions are reported only.",
+  "jira.dryRun.item.remaining_estimate": "Remaining time estimates are not imported.",
+  "jira.dryRun.item.earlier_sprints": "Earlier sprints on multi-sprint issues are reported only.",
+  "jira.dryRun.item.remote_links_dropped":
+    "Web links that are not http/https or exceed 2,000 bytes are left out.",
+  "jira.dryRun.item.watchers": "Watchers are counted only and not subscribed.",
+  "jira.dryRun.item.votes": "Votes are counted only.",
+  "jira.dryRun.item.missing_sprints": "Sprints could not be found in Jira (404).",
+  "jira.dryRun.item.unknown_text_node":
+    "Unknown text node or macro ({name}) kept as readable text.",
+  "jira.dryRun.item.resolution_date_not_done":
+    "Finish dates on issues not in a done status are left out.",
+  "jira.dryRun.item.unsupported_custom_field": "Custom field {name} ({schema}) is not imported.",
+  "jira.dryRun.item.server_no_internal_comment_mark":
+    "Self-hosted Jira does not mark internal service-project comments, so they cannot be distinguished.",
+  "jira.dryRun.item.project_archived": "This Jira project is archived.",
+  "jira.dryRun.item.multiple_active_sprints":
+    "Only the most recently started active sprint stays active; others become planned.",
+  "jira.dryRun.item.subtasks_promoted":
+    "Subtasks whose parent was left out become the first standard type without a parent.",
+  "jira.dryRun.item.text_truncated": "Texts exceeding 500,000 bytes were truncated.",
+  "jira.dryRun.item.text_depth_exceeded": "Texts nested deeper than 100 levels were flattened.",
+  "jira.dryRun.item.title_too_long": "Issue titles over 300 characters will be trimmed.",
+  "jira.dryRun.item.worklog_duration":
+    "Work logs outside 1 second to 31 days will be skipped or reported.",
+  "jira.dryRun.item.no_rank_field":
+    "No Jira rank values were found; backlog order will follow issue number.",
+  "jira.dryRun.item.internal_comments":
+    'Internal Jira service comments will start with "Internal comment in Jira".',
+  "jira.dryRun.item.label_case_merged":
+    "Labels differing only in letter case merge into one label in Kura.",
+  "jira.dryRun.item.epic_above_epic": "Epic-to-epic parent links become relates links.",
+  "jira.dryRun.item.field_text_overflow":
+    "Custom field texts over 5,000 bytes move to a section at the end of the description.",
+
+  "jira.report.diff.restricted_issues":
+    "Issues with a security level were left out. Their keys are listed below.",
+  "jira.report.diff.too_large_issues": "Issues exceeding size or item limits were left out.",
+  "jira.report.diff.missing_issues": "Issues deleted or moved during the import were left out.",
+  "jira.report.diff.issues_limit":
+    "Import stopped at the 100,000 issue limit; remaining issues were left out.",
+  "jira.report.diff.items_limit":
+    "Import stopped at the 1,000,000 item limit; remaining issues were left out.",
+  "jira.report.diff.deleted_here": "Previously imported issues deleted in Kura were not recreated.",
+  "jira.report.diff.issue_changed_since":
+    "Previously imported issues changed in Jira after the earlier run; Kura copies stayed unchanged.",
+  "jira.report.diff.issue_renumbered":
+    "Issues whose Jira number was already taken in Kura received the next free number.",
+  "jira.report.diff.restricted_comments": "Comments with visibility restrictions were left out.",
+  "jira.report.diff.internal_comments":
+    'Internal Jira service comments start with "Internal comment in Jira".',
+  "jira.report.diff.restricted_worklogs": "Work logs with visibility restrictions were left out.",
+  "jira.report.diff.worklog_duration": "Work logs outside 1 second to 31 days were left out.",
+  "jira.report.diff.epic_as_relates": "Epic-to-epic parent links became relates links.",
+  "jira.report.diff.subtasks_promoted":
+    "Subtasks whose parent was left out became standard issues without a parent.",
+  "jira.report.diff.parent_left_out": "Parent links to left-out or cyclic issues were left out.",
+  "jira.report.diff.links_left_out": "Links to left-out issues were left out.",
+  "jira.report.diff.cross_project_links_waiting":
+    "Cross-project links keep a Jira link placeholder until the other project is imported.",
+  "jira.report.diff.cross_project_links_resolved":
+    "Cross-project links connected to imported issues in the same workspace.",
+  "jira.report.diff.remote_links_dropped":
+    "Web links that were not http/https or exceeded 2,000 bytes were left out.",
+  "jira.report.diff.demoted_sprints":
+    "Extra active sprints were set to planned because Kura allows one active sprint.",
+  "jira.report.diff.earlier_sprints": "Earlier sprints on multi-sprint issues were not assigned.",
+  "jira.report.diff.resolution_date_not_done":
+    "Finish dates on issues not in a done status were left out.",
+  "jira.report.diff.field_text_overflow":
+    "Custom field texts over 5,000 bytes moved to sections at the end of the description.",
+  "jira.report.diff.estimate_out_of_range": "Story points outside 0 to 1,000,000 were left empty.",
+  "jira.report.diff.start_after_due": "Start dates after due dates were left empty.",
+  "jira.report.diff.title_too_long": "Issue titles over 300 characters were trimmed.",
+  "jira.report.diff.text_truncated": "Texts over 500,000 bytes were truncated.",
+  "jira.report.diff.text_depth_exceeded": "Deeply nested texts over 100 levels were flattened.",
+  "jira.report.diff.label_too_long": "Labels over 80 characters were left out.",
+  "jira.report.diff.assignees_as_text":
+    'Unmatched assignees or assignees without project access were stored in "Assignee in Jira".',
+  "jira.report.diff.watchers": "Watchers were counted only and not subscribed.",
+  "jira.report.diff.votes": "Votes were counted only.",
+  "jira.report.diff.credit_withheld":
+    "Only someone who manages the workspace in the browser can credit work to other accounts; other names were kept as text.",
+  "jira.report.diff.no_rank_field":
+    "No Jira rank values were found; backlog order follows issue number.",
+  "jira.report.diff.files_pending": "Attachment downloads are not included in this import step.",
+  "jira.report.diff.restricted_files":
+    "Files used only by restricted comments or work logs were left out.",
+  "jira.report.diff.priority_merged": "Priorities merged into {priority}: {names}",
+  "jira.report.diff.relates_link_type": 'Jira link type "{name}" became relates.',
 } as const;

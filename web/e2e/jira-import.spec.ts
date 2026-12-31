@@ -337,8 +337,12 @@ test("moves a Jira project from connect through dry run, stop, resume, and repor
   await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
 
   await page.goto(`/settings/w/${slug}/transfer`);
-  await expect(page.getByText(/OPS → OPSX/)).toBeVisible();
-  await page.getByRole("link", { name: "Open" }).first().click();
+  const activeRow = page
+    .getByRole("listitem")
+    .filter({ hasText: "OPS → OPSX · Operations" })
+    .filter({ hasText: "Import" });
+  await expect(activeRow).toBeVisible();
+  await activeRow.getByRole("link", { name: "Open" }).click();
   await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
 
   await page.getByRole("button", { name: "Stop" }).click();

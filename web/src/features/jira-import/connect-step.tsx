@@ -24,6 +24,7 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { RowsSkeleton } from "@/features/settings/skeletons";
 import { t } from "@/i18n";
+import { jiraErrorMessages } from "./format";
 
 export function ConnectForm({
   workspaceId,
@@ -117,7 +118,7 @@ export function ConnectForm({
           required
           onChange={(event) => setToken(event.target.value)}
         />
-        <FormError error={connect.error} />
+        <FormError error={connect.error} messages={jiraErrorMessages(connect.error)} />
         <Button
           type="submit"
           className="justify-self-start"
@@ -176,7 +177,7 @@ export function ReplaceTokenForm({
           required
           onChange={(event) => setToken(event.target.value)}
         />
-        <FormError error={update.error} />
+        <FormError error={update.error} messages={jiraErrorMessages(update.error)} />
         <Button
           type="submit"
           className="justify-self-start"
@@ -257,7 +258,11 @@ export function ProjectsStep({
         {connection.has_token && projects.isPending && <RowsSkeleton two rows={3} icons={0} />}
         {connection.has_token && projects.isError && (
           <div className="grid grid-cols-1 gap-6">
-            <ErrorState error={projects.error} onRetry={() => void projects.refetch()} />
+            <ErrorState
+              error={projects.error}
+              messages={jiraErrorMessages(projects.error)}
+              onRetry={() => void projects.refetch()}
+            />
             <ReplaceTokenForm workspaceId={workspaceId} connection={connection} />
           </div>
         )}
@@ -266,7 +271,7 @@ export function ProjectsStep({
         )}
         {connection.has_token && projects.data && projects.data.length > 0 && (
           <div className="grid grid-cols-1 gap-4">
-            <FormError error={startCheck.error} />
+            <FormError error={startCheck.error} messages={jiraErrorMessages(startCheck.error)} />
             <ul className="divide-y border-y">
               {projects.data.map((project) => {
                 const value = keyFor(project);
