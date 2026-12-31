@@ -203,6 +203,8 @@ export const details: Record<string, string> = {
   "The file is too long for one page": "Dosya tek sayfa için çok uzun",
   "The file is not text in UTF-8": "Dosya UTF-8 metin değil",
   "The ZIP can have 10,000 entries": "ZIP'te en fazla 10.000 dosya ve klasör olabilir",
+  "Too much of the ZIP cannot be imported. Leave out files that are too large, damaged or have no valid name, and try again":
+    "ZIP'in çok büyük bir kısmı içe aktarılamıyor. Çok büyük, bozuk ya da adı geçersiz dosyaları çıkarıp yeniden dene",
   "The ZIP has no Markdown files that can be imported":
     "ZIP'te içe aktarılabilecek Markdown dosyası yok",
   "An import can have 5,000 pages": "Bir import'ta en fazla 5.000 sayfa olabilir",

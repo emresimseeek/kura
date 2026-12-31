@@ -61,7 +61,9 @@ them, while the switch is still off. Read it, then switch on.
 - **Wiki:** published pages with their tree, text and the pictures and files shown in the text, the
   name of who edited a page last, and the text of each page as Markdown.
 - **Single pages:** the same for those pages alone, without the name of the wiki.
-- **Release notes:** released versions with name, date and notes, and each version as Markdown.
+- **Release notes:** released versions with name, date and notes, and each version as Markdown. When
+  the project follows the releases of a repository, the notes of a version published there are public
+  at once, without a step in Kura.
 
 ## What stays hidden
 

@@ -99,7 +99,7 @@ func TestSecondFactorDay(t *testing.T) {
 func TestEmailLookupLimit(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
-		mia := e.person("Mia")
+		mia := addTestSession(e, e.person("Mia"))
 		ask := func(email string) error {
 			return skip(e.UpdateMe(t.Context(), mia, ProfileInput{Email: &email}))
 		}
@@ -189,7 +189,7 @@ func TestVerificationMailLimit(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
 		for i := range 8 {
-			a := e.person(fmt.Sprint("Person ", i))
+			a := addTestSession(e, e.person(fmt.Sprint("Person ", i)))
 			must(e.UpdateMe(t.Context(), a, ProfileInput{Email: ptr(fmt.Sprintf("victim+%d@example.com", i))}))(t)
 		}
 		if m := e.mails(); len(m) != 5 {
