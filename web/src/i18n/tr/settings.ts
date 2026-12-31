@@ -990,6 +990,7 @@ export const settings: Translation<typeof english> = {
   "automations.trigger.issue.overdue": "Issue geciktiğinde",
   "automations.trigger.pull.merged": "Pull request merge edildiğinde",
   "automations.trigger.pull.failed": "Pull request check'leri başarısız olduğunda",
+  "automations.trigger.pull.opened": "Pull request açıldığında",
   "automations.trigger.release.released": "Release yayımlandığında",
   "automations.trigger.schedule": "Zamanlamayla",
   "automations.field": "Alan",
@@ -1062,6 +1063,14 @@ export const settings: Translation<typeof english> = {
     "Yayımlanan release'in issue'su yoktur; yalnızca Issue oluştur ve Bildir kullanılabilir.",
   "automations.noIssueReleaseCondIgnored":
     "Yayımlanan release için koşullar kullanılmaz ve kaydedilmez.",
+  "automations.noIssuePullHint":
+    "Aynı depodaki her pull request için bir kez çalışır (fork'lar hariç). Yalnızca Issue oluştur ve Bildir kullanılabilir. Oluşturulan issue'lar dış metin olarak işaretlenir.",
+  "automations.noIssuePullCondIgnored":
+    "Açılan pull request için koşullar kullanılmaz ve kaydedilmez.",
+  "automations.pullAuthor": "Açan hesap (isteğe bağlı)",
+  "automations.pullAuthorPlaceholder": "dependabot[bot]",
+  "automations.pullAuthorHint":
+    "GitHub kullanıcı adı. Yalnızca Bot hesabıyla eşleşmesi için ad[bot], kişi için ad yaz.",
   "automations.takeoverSave":
     "Bu değişiklikleri kaydetmek otomasyonu {old} yerine {you} adına geçirir.",
   "automations.takeoverSaveNobody":
@@ -1081,6 +1090,9 @@ export const settings: Translation<typeof english> = {
     "Bu işlem için bir issue gerekir. Issue oluştur ya da Bildir seç veya Eğer altına bir koşul ekle.",
   "automations.error.actionNeedsIssueRelease":
     "Yayımlanan release'in issue'su yoktur. Issue oluştur ya da Bildir seç.",
+  "automations.error.actionNeedsIssuePull":
+    "Açılan pull request'in issue'su yoktur. Issue oluştur ya da Bildir seç.",
+  "automations.error.pullAuthor": "Bir GitHub kullanıcı adı ya da ad[bot] gir.",
   "automations.error.setEmpty": "Değiştirilecek en az bir alan seç.",
   "automations.error.commentRequired": "Yorum metni gir.",
   "automations.error.titleRequired": "Bir başlık gir.",
@@ -1096,6 +1108,8 @@ export const settings: Translation<typeof english> = {
     "Atanan ve açan için bir issue gerekir. Kaldır veya Eğer altına bir koşul ekle.",
   "automations.error.notifyIssueRecipientRelease":
     "Yayımlanan release'de atanan veya açan yoktur. Kaldır.",
+  "automations.error.notifyIssueRecipientPull":
+    "Açılan pull request'te atanan veya açan yoktur. Kaldır.",
   "automations.error.agentRequired": "Bir agent seç.",
   "automations.error.oneAgentOnly": "Bir otomasyon en fazla bir agent başlatır.",
   "automations.error.releaseCondition": "Yayımlanan release'in koşul uygulanacak bir issue'su yok.",
@@ -1183,6 +1197,8 @@ export const settings: Translation<typeof english> = {
   "automations.summary.on.issue.overdue": "issue geciktiğinde",
   "automations.summary.on.pull.merged": "pull request merge edildiğinde",
   "automations.summary.on.pull.failed": "pull request check'leri başarısız olduğunda",
+  "automations.summary.on.pull.opened": "pull request açıldığında",
+  "automations.summary.on.pull.openedBy": "{author} bir pull request açtığında",
   "automations.summary.on.release.released": "release yayımlandığında",
   "automations.summary.clock": "{when} → {actions}",
   "automations.summary.clockIf": "{when}, eğer {condition} → {actions}",

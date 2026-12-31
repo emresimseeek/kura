@@ -3946,6 +3946,7 @@ export type AutomationTriggerOn =
   | "issue.overdue"
   | "pull.merged"
   | "pull.failed"
+  | "pull.opened"
   | "release.released"
   | "schedule";
 
@@ -3957,6 +3958,7 @@ export interface AutomationTrigger {
   from?: string[];
   to?: string[];
   by?: AutomationTriggerBy;
+  author?: string;
   every?: string;
   time?: string;
   date?: string;

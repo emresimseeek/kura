@@ -845,6 +845,8 @@ export const details: Record<string, string> = {
     "Üzerinde çalışılacak issue yok: zamanlama için bir koşul gerekir, release'in ise issue'su yoktur. Issue oluştur ya da bildir",
   "A release has no issue to which a condition could apply":
     "Release'in koşul uygulanacak bir issue'su yok",
+  "A pull request has no issue to which a condition could apply":
+    "Pull request'in koşul uygulanacak bir issue'su yok",
   "There is no issue whose {{key}} or {{title}} could be filled in":
     "{{key}} ya da {{title}} yerine yazılacak bir issue yok",
   "{{title}} works in the title only. {{key}} shows the issue in a text":
@@ -874,6 +876,9 @@ export const details: Record<string, string> = {
   "by is people or agents": "by, people ya da agents olmalı",
   "by is for changes of issues and comments only":
     "Kimin değiştirdiği yalnızca issue değişiklikleri ve yorumlar için seçilebilir",
+  "author is for pull.opened only": "author yalnızca pull.opened için kullanılır",
+  "author must be a GitHub login or name[bot]":
+    "author bir GitHub kullanıcı adı ya da ad[bot] olmalı",
   "field, from and to are for issue.changed only":
     "field, from ve to yalnızca issue.changed için kullanılır",
   "every, time and date are for schedule only":
