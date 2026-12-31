@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/store/storetest"
@@ -827,6 +828,52 @@ func TestMigration0065QuestionReceivers(t *testing.T) {
 				if err := q.Exec(ctx, bad); !store.Broken(err) {
 					t.Errorf("%s: expected constraint error, got %v", name, err)
 				}
+			}
+		})
+	}
+}
+
+// A message that lay unread on an ended job of a resolved issue for more than a day
+// before the update is history: it must send nothing. Everything else stays unread.
+func TestMigrateUnreadAgentMessages(t *testing.T) {
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, "0103_undelivered_agent_messages"); err != nil {
+				t.Fatal(err)
+			}
+			q := db.Q()
+			insert := func(table, columns string, args ...any) {
+				t.Helper()
+				if err := q.Insert(ctx, table, columns, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			insert("workspaces", "id, slug, name, created_at, updated_at", "w", "w", "W", 1, 1)
+			insert("projects", "id, workspace_id, key, name, rank, created_at, updated_at", "p", "w", "P", "P", "a", 1, 1)
+			insert("issue_types", "id, project_id, name, level, rank", "t", "p", "Task", "standard", "a")
+			insert("statuses", "id, project_id, name, slug, category, rank", "s", "p", "Todo", "todo", "todo", "a")
+			insert("issues", "id, project_id, number, type_id, status_id, title, resolved_at, rank, created_at, updated_at", "done", "p", 1, "t", "s", "Done", 1, "a", 1, 1)
+			insert("issues", "id, project_id, number, type_id, status_id, title, rank, created_at, updated_at", "open", "p", 2, "t", "s", "Open", "a", 1, 1)
+			// The migration asks the database for the time, so the ages are real ones.
+			for _, job := range []struct {
+				id, issue string
+				age       time.Duration
+			}{{"old", "done", 48 * time.Hour}, {"recent", "done", time.Hour}, {"waiting", "open", 48 * time.Hour}} {
+				insert("agent_jobs", "id, issue_id, project_id, reason, state, ended_at, created_at", job.id, job.issue, "p", "agent_message", "canceled", time.Now().Add(-job.age).UnixMilli(), 1)
+				insert("agent_job_inputs", "id, job_id, kind, body, created_at", "i-"+job.id, job.id, "agent_message", "Hello", 1)
+			}
+
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var unread []string
+			if err := q.Select(ctx, &unread, `SELECT job_id FROM agent_job_inputs WHERE delivered_at IS NULL ORDER BY job_id`); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"recent", "waiting"}; !slices.Equal(unread, want) {
+				t.Errorf("unread after the update: %v, want %v", unread, want)
 			}
 		})
 	}

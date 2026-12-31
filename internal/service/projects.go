@@ -1914,7 +1914,7 @@ func (s *Service) refileIssues(ctx context.Context, q *store.Q, a Actor, p Proje
 		ResolvedAt *int64  `db:"resolved_at"`
 		StartDate  *string `db:"start_date"`
 	}
-	if err := q.Select(ctx, &issues, `SELECT id, resolved_at, start_date FROM issues WHERE project_id = ? AND status_id = ?`, p.ID, from.ID); err != nil {
+	if err := q.Select(ctx, &issues, `SELECT id, resolved_at, start_date FROM issues WHERE project_id = ? AND status_id = ? ORDER BY id`, p.ID, from.ID); err != nil {
 		return err
 	}
 	if to.Category == "done" && from.Category != "done" {
@@ -1947,6 +1947,15 @@ func (s *Service) refileIssues(ctx context.Context, q *store.Q, a Actor, p Proje
 		`+holder+` start_date = COALESCE(start_date, ?), updated_at = ? WHERE project_id = ? AND status_id = ?`,
 		to.ID, to.Category, resolved, today, now, p.ID, from.ID); err != nil {
 		return err
+	}
+	if to.Category == "done" {
+		for _, is := range issues {
+			if is.ResolvedAt == nil {
+				if err := s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobCanceled, jobCanceledResolvedDetail); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	if err := followRuns(ctx, q, a, "project_id = ? AND status_id = ?", p.ID, to.ID); err != nil {
 		return err

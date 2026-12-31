@@ -4041,6 +4041,16 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				return err
 			}
 			if !allowed {
+				if j.IssueID != nil && j.TalkID == nil {
+					if resolvedIs, resolved, err := loadResolvedIssue(ctx, q, *j.IssueID); err != nil {
+						return err
+					} else if resolved {
+						if err := s.endJobRow(ctx, q, systemActor, j, jobCanceled, jobCanceledResolvedDetail, true); err != nil {
+							return err
+						}
+						return s.claimResolvedJobUndeliveredAgentMessages(ctx, q, j.ID, resolvedIs)
+					}
+				}
 				return s.endJobRow(ctx, q, systemActor, j, jobCanceled, "Access or setup changed", true)
 			}
 			if canceled, err := s.cancelIfReassignedAtHandoff(ctx, q, p, is, j); err != nil || canceled {
@@ -4826,14 +4836,22 @@ func (s *Service) RunnerInputs(ctx context.Context, ra RunnerActor, jobID string
 		if err != nil {
 			return err
 		}
-		if j.State == jobCanceled && oneOf(j.Detail, jobCanceledReassignedDetail, jobCanceledNoHolderDetail) && j.IssueID != nil && j.TalkID == nil && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
+		// A late acknowledgement counts for a job canceled because its issue was resolved
+		// (or stopped on a resolved issue) or given to somebody else, so that what the
+		// program already got is not reported as unread.
+		resolved, err := s.allowLateResolvedInputAck(ctx, q, j)
+		if err != nil {
+			return err
+		}
+		if resolved || canceledByHandover(j) {
 			var f filter
 			f.add("job_id = ? AND delivered_at IS NULL", j.ID)
 			f.in("id", in.Delivered)
 			if err := q.Exec(ctx, `UPDATE agent_job_inputs SET delivered_at = ? WHERE `+f.String(), append([]any{s.clock().UnixMilli()}, f.args...)...); err != nil {
 				return err
 			}
-			stopped = true
+			// After a handover the runner still has to hear that the job is over.
+			stopped = !resolved
 			return nil
 		}
 		if j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil) {
@@ -4871,9 +4889,16 @@ func (s *Service) RunnerSession(ctx context.Context, ra RunnerActor, jobID strin
 	}
 	var stopped bool
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
-		j, err := s.lockRunnerJob(ctx, q, ra, jobID, &in.Attempt, false)
+		j, err := s.lockRunnerJob(ctx, q, ra, jobID, &in.Attempt, true)
 		if err != nil {
 			return err
+		}
+		// Accept (and discard) a late session update where a late acknowledgement counts:
+		// runners call SetSession before AckInputs and drop both when it is refused.
+		if lateOK, err := s.allowLateResolvedInputAck(ctx, q, j); err != nil {
+			return err
+		} else if lateOK || canceledByHandover(j) {
+			return nil
 		}
 		if j.State != jobRunning && !(j.State == jobQueued && j.HandedAt != nil) {
 			return errRunnerStopped
@@ -5225,12 +5250,17 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				return err
 			}
 			if j.State == jobCanceled && j.Detail == jobCanceledResolvedDetail {
+				if err := s.claimCanceledResolvedJobMessages(ctx, q, j); err != nil {
+					return err
+				}
 				heldFollowUp, err = s.collectHeldIssues(ctx, q, j)
 				if err != nil {
 					return err
 				}
+			} else if err := s.claimIfIssueResolved(ctx, q, j); err != nil {
+				return err
 			}
-			if j.State == jobCanceled && oneOf(j.Detail, jobCanceledReassignedDetail, jobCanceledNoHolderDetail) && j.IssueID != nil && j.TalkID == nil && !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
+			if canceledByHandover(j) {
 				if _, err := s.deliverIfLostByHandover(ctx, q, j, true); err != nil {
 					return err
 				}
@@ -5350,6 +5380,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				detail, now, j.ID); err != nil {
 				return err
 			}
+			if err := s.claimIfIssueResolved(ctx, q, j); err != nil {
+				return err
+			}
 			if err := resetProgramAfterSuccess(ctx, q, ra.RunnerID, j.Program, now); err != nil {
 				return err
 			}
@@ -5421,6 +5454,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				detail = firstNonEmpty(detail, pullMergedDetail)
 			}
 			rawFailureDetail := detail
+			if err := s.claimIfIssueResolved(ctx, q, j); err != nil {
+				return err
+			}
 			if branchMerged && keepReason == "" {
 				detail, err = withWaitingInputsDetail(ctx, q, j.ID, detail)
 				if err != nil {
@@ -5548,6 +5584,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 					}
 				}
 			}
+			if err := s.claimIfIssueResolved(ctx, q, j); err != nil {
+				return err
+			}
 			rawStopDetail := detail
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'stopped', wait_cause = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, ended_at = ? WHERE id = ?`,
 				detail, now, j.ID); err != nil {
@@ -5622,6 +5661,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err := s.handleLimitOrSignedOutEnd(ctx, q, ra, j, "signed_out", detail, nil, in.LastMessages, now); err != nil {
 				return err
 			}
+			if err := s.cancelIfResolvedAfterRequeue(ctx, q, j.ID); err != nil {
+				return err
+			}
 		case "limit":
 			if j.Instance != "" {
 				if err := q.Exec(ctx, `UPDATE agent_jobs SET instance = '' WHERE id = ?`, j.ID); err != nil {
@@ -5630,6 +5672,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 				j.Instance = ""
 			}
 			if err := s.handleLimitOrSignedOutEnd(ctx, q, ra, j, "limit", detail, in.Until, in.LastMessages, now); err != nil {
+				return err
+			}
+			if err := s.cancelIfResolvedAfterRequeue(ctx, q, j.ID); err != nil {
 				return err
 			}
 		}
@@ -7330,10 +7375,16 @@ func (s *Service) stopJobsWhereSkip(ctx context.Context, q *store.Q, a Actor, st
 }
 
 func (s *Service) stopJobsWhereSkipCause(ctx context.Context, q *store.Q, a Actor, state, detail, waitCause string, skip func(AgentJob) bool, where string, args ...any) error {
+	_, err := s.stopJobsWhereSkipCauseJobs(ctx, q, a, state, detail, waitCause, skip, where, args...)
+	return err
+}
+
+func (s *Service) stopJobsWhereSkipCauseJobs(ctx context.Context, q *store.Q, a Actor, state, detail, waitCause string, skip func(AgentJob) bool, where string, args ...any) ([]AgentJob, error) {
 	var jobs []AgentJob
 	if err := q.Select(ctx, &jobs, jobSelect+`WHERE j.state IN ('queued', 'running', 'waiting') AND `+where+` ORDER BY j.id`, args...); err != nil {
-		return err
+		return nil, err
 	}
+	var stopped []AgentJob
 	for _, j := range jobs {
 		if j.State == jobWaiting && state == jobWaiting {
 			continue
@@ -7342,10 +7393,11 @@ func (s *Service) stopJobsWhereSkipCause(ctx context.Context, q *store.Q, a Acto
 			continue
 		}
 		if err := s.endJobRowCause(ctx, q, a, j, state, detail, waitCause, state != jobWaiting); err != nil {
-			return err
+			return nil, err
 		}
+		stopped = append(stopped, j)
 	}
-	return nil
+	return stopped, nil
 }
 
 func (s *Service) stopJobsOfIssue(ctx context.Context, q *store.Q, a Actor, issueID, agentID, state, detail string) error {
@@ -7354,6 +7406,9 @@ func (s *Service) stopJobsOfIssue(ctx context.Context, q *store.Q, a Actor, issu
 		return state != jobStopped && isOwnActiveJob(a, j)
 	}
 	if agentID == "" {
+		if state == jobCanceled && detail == jobCanceledResolvedDetail {
+			return s.stopResolvedIssueJobs(ctx, q, a, issueID, skip)
+		}
 		return s.stopJobsWhereSkip(ctx, q, a, state, detail, skip, `j.issue_id = ?`, issueID)
 	}
 	main, err := mainAgent(ctx, q, agentID)
