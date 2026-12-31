@@ -201,7 +201,7 @@ func (w *world) build() {
 	w.params = map[string]string{"issue": one.ID, "automation_id": ruleID, "user_id": member.UserID, "type_id": p.Types[1].ID, "key_id": key.ID, "session_id": a.SessionID,
 		"n": "1", "number": "1", "provider": "google", "account": account.ID, "token": invite[strings.LastIndex(invite, "/")+1:],
 		"address_id": addressID, "changeID": changeID, "noteID": noteID, "pinID": pinID, "name": "APP_ENV", "allowId": allowID,
-		"work_id": plannedID, "proposal_id": proposalID, "agent_id": bot.User.ID, "node_id": nodeID, "key": one.Key, "release": w.ids["releases"]}
+		"work_id": plannedID, "proposal_id": proposalID, "agent_id": bot.User.ID, "node_id": nodeID, "key": one.Key, "release": w.ids["releases"], "page": w.ids["pages"], "file": w.ids["files"]}
 }
 
 // endpoint is an operation with an address and a body that would be accepted.

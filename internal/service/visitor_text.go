@@ -30,13 +30,29 @@ func visitorLink(text string) string {
 }
 
 // visitorResolver controls which internal links are visible to an unauthenticated
-// visitor. Public wiki (next task) supplies pageURL, fileURL, and wikiURL; public
-// release notes leave them nil so no wiki page or file is exposed.
+// visitor. Public wiki supplies publicSpaceID and fileURL; public release notes
+// leave them empty/nil so no wiki page or file is exposed.
 type visitorResolver struct {
-	workspaceID string
-	pageURL     func(id, fragment string) (string, bool)
-	fileURL     func(id string) (string, bool)
-	wikiURL     func(slug, projectKey string) (string, bool)
+	workspaceID   string
+	publicSpaceID string
+	pageURL       func(id, fragment string) (string, bool)
+	fileURL       func(id string) (string, bool)
+	wikiURL       func(slug, projectKey string) (string, bool)
+}
+
+type visitorPublicWikiSpace struct {
+	ID         string  `db:"id"`
+	ProjectID  *string `db:"project_id"`
+	ProjectKey *string `db:"project_key"`
+	Slug       string  `db:"slug"`
+}
+
+type visitorPublicWikiPage struct {
+	ID         string  `db:"id"`
+	SpaceID    string  `db:"space_id"`
+	ProjectID  *string `db:"project_id"`
+	ProjectKey *string `db:"project_key"`
+	Slug       string  `db:"slug"`
 }
 
 type visitorPublicIssue struct {
@@ -75,6 +91,7 @@ const (
 	vtPublicRelease
 	vtPublicWiki
 	vtPublicWikiPage
+	vtPublicSpaceFile
 	vtProjectReleases
 	vtProjectRelease
 	vtWorkspaceWiki
@@ -88,6 +105,7 @@ type visitorTarget struct {
 	slug       string
 	projectID  string
 	projectKey string
+	spaceID    string
 	id         string
 	ref        string
 	fragment   string
@@ -121,6 +139,11 @@ type visitorContext struct {
 	publicReleases        map[string]string            // release ID -> project ID
 	publicReleaseBySlug   map[string]map[string]string // lower(slug)+"\x00"+upper(key) -> project IDs
 	publicReleaseIDBySlug map[string]visitorPublicRel
+	publicPagesByID       map[string]visitorPublicWikiPage
+	publicWikisByID       map[string]visitorPublicWikiSpace
+	publicWikisByProject  map[string]visitorPublicWikiSpace
+	publicSharedWikiSlug  map[string]visitorPublicWikiSpace
+	publicWikisBySlugKey  map[string]visitorPublicWikiSpace
 	seenDefs              map[string]bool // normalized ref label of every definition in the text
 	maxSeenDefLen         int
 	redactedDefs          map[string]string // normalized ref label -> placeholder text
@@ -235,6 +258,11 @@ func newVisitorContext(baseURL string, vr visitorResolver) *visitorContext {
 		publicReleases:        map[string]string{},
 		publicReleaseBySlug:   map[string]map[string]string{},
 		publicReleaseIDBySlug: map[string]visitorPublicRel{},
+		publicPagesByID:       map[string]visitorPublicWikiPage{},
+		publicWikisByID:       map[string]visitorPublicWikiSpace{},
+		publicWikisByProject:  map[string]visitorPublicWikiSpace{},
+		publicSharedWikiSlug:  map[string]visitorPublicWikiSpace{},
+		publicWikisBySlugKey:  map[string]visitorPublicWikiSpace{},
 		seenDefs:              map[string]bool{},
 		redactedDefs:          map[string]string{},
 		redactedIssueDefs:     map[string]bool{},
@@ -429,14 +457,32 @@ func (vc *visitorContext) parseTarget(raw string) visitorTarget {
 			case "uploads", "downloads":
 				return visitorTarget{kind: vtFilePrivate}
 			case "public":
-				if len(parts) >= 5 && strings.EqualFold(parts[3], "projects") {
-					return parsePublicSubpath(parts[4:], frag, issueParam)
+				if len(parts) >= 5 {
+					switch strings.ToLower(parts[3]) {
+					case "projects":
+						return parsePublicSubpath(parts[4:], frag, issueParam)
+					case "spaces":
+						return parsePublicSpaceSubpath(parts[4:], frag)
+					case "html-pages":
+						if len(parts) == 6 && parts[4] != "" && parts[5] != "" {
+							return visitorTarget{kind: vtPublicWikiPage, spaceID: parts[4], id: parts[5], fragment: frag}
+						}
+					}
 				}
 			}
 		}
 		return visitorTarget{kind: vtInternalPrivate}
 	case "public":
 		if len(parts) >= 2 && parts[1] != "" {
+			switch strings.ToLower(parts[1]) {
+			case "spaces":
+				return parsePublicSpaceSubpath(parts[2:], frag)
+			case "html-pages":
+				if len(parts) == 4 && parts[2] != "" && parts[3] != "" {
+					return visitorTarget{kind: vtPublicWikiPage, spaceID: parts[2], id: parts[3], fragment: frag}
+				}
+				return visitorTarget{kind: vtInternalPrivate}
+			}
 			return parsePublicSubpath(parts[1:], frag, issueParam)
 		}
 		return visitorTarget{kind: vtInternalPrivate}
@@ -529,6 +575,43 @@ func parsePublicSubpath(parts []string, frag, issueParam string) visitorTarget {
 	return visitorTarget{kind: vtInternalPrivate}
 }
 
+func parsePublicSpaceSubpath(parts []string, frag string) visitorTarget {
+	if len(parts) == 0 || parts[0] == "" {
+		return visitorTarget{kind: vtInternalPrivate}
+	}
+	spaceID := parts[0]
+	if len(parts) == 1 {
+		return visitorTarget{kind: vtPublicWiki, spaceID: spaceID}
+	}
+	switch strings.ToLower(parts[1]) {
+	case "pages":
+		if len(parts) == 2 {
+			return visitorTarget{kind: vtPublicWiki, spaceID: spaceID}
+		}
+		if (len(parts) == 3 || (len(parts) == 4 && strings.EqualFold(parts[3], "markdown"))) && parts[2] != "" {
+			return visitorTarget{kind: vtPublicWikiPage, spaceID: spaceID, id: parts[2], fragment: frag}
+		}
+	case "files":
+		if len(parts) == 3 && parts[2] != "" {
+			return visitorTarget{kind: vtPublicSpaceFile, spaceID: spaceID, id: parts[2], fragment: frag}
+		}
+		return visitorTarget{kind: vtFilePrivate}
+	}
+	return visitorTarget{kind: vtInternalPrivate}
+}
+
+func (vc *visitorContext) addPublicWikiSpace(r visitorPublicWikiSpace) {
+	vc.publicWikisByID[r.ID] = r
+	if r.ProjectID != nil && *r.ProjectID != "" {
+		vc.publicWikisByProject[*r.ProjectID] = r
+		if r.ProjectKey != nil && *r.ProjectKey != "" {
+			vc.publicWikisBySlugKey[strings.ToLower(r.Slug)+"\x00"+strings.ToUpper(*r.ProjectKey)] = r
+		}
+		return
+	}
+	vc.publicSharedWikiSlug[strings.ToLower(r.Slug)] = r
+}
+
 func (vc *visitorContext) loadShortLinks(ctx context.Context, q *store.Q, codes []string) error {
 	for chunk := range slices.Chunk(codes, maxInQuery) {
 		var rows []struct {
@@ -556,9 +639,11 @@ func (vc *visitorContext) addPublicIssueRow(r visitorPublicIssue) {
 
 func (vc *visitorContext) loadTargets(ctx context.Context, q *store.Q, targets []visitorTarget, bareKeys []string) error {
 	var issueIDs, projIDs, relIDs []string
+	var pageIDs, wikiSpaceIDs, wikiProjIDs, sharedWikiSlugs []string
 	slugKeyNums := map[string]map[string][]int64{} // lower(slug) -> upper(projKey) -> numbers
 	projKeyNums := map[string]map[string][]int64{} // projectID -> upper(projKey) -> numbers
 	slugProjKeys := map[string][]string{}          // lower(slug) -> upper(projKey)s
+	wikiSlugProjKeys := map[string][]string{}      // lower(slug) -> upper(projKey)s
 
 	addRefNum := func(dst map[string]map[string][]int64, scope, ref string) {
 		projKey, num, ok := splitKey(ref)
@@ -598,6 +683,19 @@ func (vc *visitorContext) loadTargets(ctx context.Context, q *store.Q, targets [
 			slug := strings.ToLower(t.slug)
 			slugProjKeys[slug] = append(slugProjKeys[slug], strings.ToUpper(t.projectKey))
 			relIDs = append(relIDs, t.id)
+		case vtPageID, vtPageSlugID, vtPageProjectID, vtPublicWikiPage:
+			pageIDs = append(pageIDs, t.id)
+		case vtWorkspaceWiki:
+			sharedWikiSlugs = append(sharedWikiSlugs, strings.ToLower(t.slug))
+		case vtProjectWiki:
+			slug := strings.ToLower(t.slug)
+			wikiSlugProjKeys[slug] = append(wikiSlugProjKeys[slug], strings.ToUpper(t.projectKey))
+		case vtPublicWiki:
+			if t.spaceID != "" {
+				wikiSpaceIDs = append(wikiSpaceIDs, t.spaceID)
+			} else if t.projectID != "" {
+				wikiProjIDs = append(wikiProjIDs, t.projectID)
+			}
 		}
 	}
 
@@ -857,6 +955,79 @@ func (vc *visitorContext) loadTargets(ctx context.Context, q *store.Q, targets [
 			vc.publicReleaseIDBySlug[sk] = visitorPublicRel{projectID: r.ProjectID, releaseID: r.ID}
 		}
 	}
+
+	if vc.resolver.publicSpaceID != "" && vc.resolver.workspaceID != "" {
+		if err := vc.loadPublicWikiTargets(ctx, q, pageIDs, wikiSpaceIDs, wikiProjIDs, sharedWikiSlugs, wikiSlugProjKeys); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (vc *visitorContext) loadPublicWikiTargets(ctx context.Context, q *store.Q, pageIDs, wikiSpaceIDs, wikiProjIDs, sharedWikiSlugs []string, wikiSlugProjKeys map[string][]string) error {
+	for chunk := range slices.Chunk(compactStrings(pageIDs), maxInQuery) {
+		var rows []visitorPublicWikiPage
+		if err := q.SelectIn(ctx, &rows, `SELECT pg.id, pg.space_id, sp.project_id, p.key AS project_key, w.slug
+			FROM pages pg
+			JOIN spaces sp ON sp.id = pg.space_id
+			JOIN workspaces w ON w.id = sp.workspace_id
+			JOIN space_public_wiki spw ON spw.space_id = sp.id
+			LEFT JOIN projects p ON p.id = sp.project_id
+			WHERE sp.workspace_id = ? AND spw.enabled = TRUE AND (p.id IS NULL OR p.archived_at IS NULL)
+			  AND pg.state = 'published' AND pg.archived_at IS NULL AND pg.deleted_at IS NULL
+			  AND pg.id IN (?)`, vc.resolver.workspaceID, chunk); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			vc.publicPagesByID[r.ID] = r
+		}
+	}
+
+	const wikiSpaceSelect = `SELECT sp.id, sp.project_id, p.key AS project_key, w.slug
+		FROM spaces sp
+		JOIN workspaces w ON w.id = sp.workspace_id
+		JOIN space_public_wiki spw ON spw.space_id = sp.id
+		LEFT JOIN projects p ON p.id = sp.project_id
+		WHERE sp.workspace_id = ? AND spw.enabled = TRUE AND (p.id IS NULL OR p.archived_at IS NULL)`
+
+	for chunk := range slices.Chunk(compactStrings(wikiSpaceIDs), maxInQuery) {
+		var rows []visitorPublicWikiSpace
+		if err := q.SelectIn(ctx, &rows, wikiSpaceSelect+` AND sp.id IN (?)`, vc.resolver.workspaceID, chunk); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			vc.addPublicWikiSpace(r)
+		}
+	}
+	for chunk := range slices.Chunk(compactStrings(wikiProjIDs), maxInQuery) {
+		var rows []visitorPublicWikiSpace
+		if err := q.SelectIn(ctx, &rows, wikiSpaceSelect+` AND sp.project_id IN (?)`, vc.resolver.workspaceID, chunk); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			vc.addPublicWikiSpace(r)
+		}
+	}
+	for chunk := range slices.Chunk(compactStrings(sharedWikiSlugs), maxInQuery) {
+		var rows []visitorPublicWikiSpace
+		if err := q.SelectIn(ctx, &rows, wikiSpaceSelect+` AND sp.project_id IS NULL AND LOWER(w.slug) IN (?)`, vc.resolver.workspaceID, chunk); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			vc.addPublicWikiSpace(r)
+		}
+	}
+	for _, slug := range slices.Sorted(maps.Keys(wikiSlugProjKeys)) {
+		for chunk := range slices.Chunk(compactStrings(wikiSlugProjKeys[slug]), maxInQuery) {
+			var rows []visitorPublicWikiSpace
+			if err := q.SelectIn(ctx, &rows, wikiSpaceSelect+` AND LOWER(w.slug) = ? AND p.key IN (?)`, vc.resolver.workspaceID, slug, chunk); err != nil {
+				return err
+			}
+			for _, r := range rows {
+				vc.addPublicWikiSpace(r)
+			}
+		}
+	}
 	return nil
 }
 
@@ -981,6 +1152,15 @@ func (vc *visitorContext) decide(t visitorTarget) visitorDecision {
 		}
 		return visitorDecision{action: vaRedact, placeholder: visitorPlaceholderGeneric}
 	case vtPageID, vtPageSlugID, vtPageProjectID, vtPublicWikiPage:
+		if vc.resolver.publicSpaceID != "" {
+			if pub, ok := vc.publicPagesByID[t.id]; ok && matchesPublicPageTarget(pub, t) {
+				u := "/public/spaces/" + pub.SpaceID + "/pages/" + pub.ID
+				if isSafeVisitorFragment(t.fragment) {
+					u += "#" + t.fragment
+				}
+				return visitorDecision{action: vaRewrite, url: u}
+			}
+		}
 		if vc.resolver.pageURL != nil {
 			if u, ok := vc.resolver.pageURL(t.id, t.fragment); ok {
 				return visitorDecision{action: vaRewrite, url: u}
@@ -988,6 +1168,11 @@ func (vc *visitorContext) decide(t visitorTarget) visitorDecision {
 		}
 		return visitorDecision{action: vaRedact, placeholder: visitorPlaceholderPage}
 	case vtWorkspaceWiki:
+		if vc.resolver.publicSpaceID != "" {
+			if sp, ok := vc.publicSharedWikiSlug[strings.ToLower(t.slug)]; ok {
+				return visitorDecision{action: vaRewrite, url: "/public/spaces/" + sp.ID}
+			}
+		}
 		if vc.resolver.wikiURL != nil {
 			if u, ok := vc.resolver.wikiURL(t.slug, ""); ok {
 				return visitorDecision{action: vaRewrite, url: u}
@@ -995,6 +1180,11 @@ func (vc *visitorContext) decide(t visitorTarget) visitorDecision {
 		}
 		return visitorDecision{action: vaRedact, placeholder: visitorPlaceholderPage}
 	case vtProjectWiki:
+		if vc.resolver.publicSpaceID != "" {
+			if sp, ok := vc.publicWikisBySlugKey[strings.ToLower(t.slug)+"\x00"+strings.ToUpper(t.projectKey)]; ok {
+				return visitorDecision{action: vaRewrite, url: "/public/spaces/" + sp.ID}
+			}
+		}
 		if vc.resolver.wikiURL != nil {
 			if u, ok := vc.resolver.wikiURL(t.slug, t.projectKey); ok {
 				return visitorDecision{action: vaRewrite, url: u}
@@ -1002,12 +1192,36 @@ func (vc *visitorContext) decide(t visitorTarget) visitorDecision {
 		}
 		return visitorDecision{action: vaRedact, placeholder: visitorPlaceholderPage}
 	case vtPublicWiki:
+		if vc.resolver.publicSpaceID != "" {
+			var (
+				sp visitorPublicWikiSpace
+				ok bool
+			)
+			if t.spaceID != "" {
+				sp, ok = vc.publicWikisByID[t.spaceID]
+			} else if t.projectID != "" {
+				sp, ok = vc.publicWikisByProject[t.projectID]
+			}
+			if ok {
+				return visitorDecision{action: vaRewrite, url: "/public/spaces/" + sp.ID}
+			}
+		}
 		if vc.resolver.wikiURL != nil {
 			if u, ok := vc.resolver.wikiURL("", t.projectID); ok {
 				return visitorDecision{action: vaRewrite, url: u}
 			}
 		}
 		return visitorDecision{action: vaRedact, placeholder: visitorPlaceholderPage}
+	case vtPublicSpaceFile:
+		if vc.resolver.publicSpaceID != "" && t.spaceID == vc.resolver.publicSpaceID && vc.resolver.fileURL != nil {
+			if u, ok := vc.resolver.fileURL(t.id); ok {
+				if isWidthFragment(t.fragment) {
+					u += "#" + t.fragment
+				}
+				return visitorDecision{action: vaRewrite, url: u}
+			}
+		}
+		return visitorDecision{action: vaRedact, placeholder: visitorPlaceholderFile}
 	case vtFileID:
 		if vc.resolver.fileURL != nil {
 			if u, ok := vc.resolver.fileURL(t.id); ok {
@@ -1045,6 +1259,30 @@ func (vc *visitorContext) decide(t visitorTarget) visitorDecision {
 var widthFragRe = regexp.MustCompile(`^width=[1-9][0-9]{0,3}$`)
 
 func isWidthFragment(f string) bool { return widthFragRe.MatchString(f) }
+
+func isSafeVisitorFragment(f string) bool {
+	return f != "" && !strings.ContainsFunc(f, func(r rune) bool {
+		return unicode.IsSpace(r) || r < 0x20 || r == 0x7f || strings.ContainsRune("()[]<>\"'`\\", r)
+	})
+}
+
+func matchesPublicPageTarget(pub visitorPublicWikiPage, t visitorTarget) bool {
+	switch t.kind {
+	case vtPageID:
+		return true
+	case vtPageSlugID:
+		return strings.EqualFold(pub.Slug, t.slug)
+	case vtPageProjectID:
+		return strings.EqualFold(pub.Slug, t.slug) && pub.ProjectKey != nil && strings.EqualFold(*pub.ProjectKey, t.projectKey)
+	case vtPublicWikiPage:
+		if t.spaceID != "" {
+			return pub.SpaceID == t.spaceID
+		}
+		return t.projectID != "" && pub.ProjectID != nil && *pub.ProjectID == t.projectID
+	default:
+		return false
+	}
+}
 
 func normalizeRefLabel(label string) string {
 	return strings.ToLower(strings.Join(strings.Fields(label), " "))

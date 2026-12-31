@@ -666,6 +666,9 @@ var cases = map[string]func(x *env) request{
 	"DELETE /filters/{id}/pin":            func(x *env) request { return get("/filters/" + x.filter() + "/pin") },
 
 	"GET /workspaces/{id}/spaces": func(x *env) request { return get(x.wsPath() + "/spaces") },
+	"PATCH /spaces/{id}": func(x *env) request {
+		return request{path: "/spaces/" + str(x.proj, "space_id"), body: obj{"public_wiki": true}, watch: x.wsPath() + "/spaces"}
+	},
 	"GET /spaces/{id}/pages": func(x *env) request {
 		x.pagePath()
 		return get("/spaces/" + str(x.proj, "space_id") + "/pages")
