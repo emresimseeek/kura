@@ -3335,12 +3335,12 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 // the state.
 func (s *Service) agentWorked(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
 	if is.ResolvedAt != nil {
-		var queuedHeld []heldIssuesFollowUp
-		var queuedJobs []AgentJob
-		if err := q.Select(ctx, &queuedJobs, jobSelect+`WHERE j.issue_id = ? AND j.state = 'queued' AND j.handed_at IS NULL AND j.key_id IS NOT NULL ORDER BY j.id`, is.ID); err != nil {
+		var heldFollowUps []heldIssuesFollowUp
+		var pendingJobs []AgentJob
+		if err := q.Select(ctx, &pendingJobs, jobSelect+`WHERE j.issue_id = ? AND ((j.state = 'queued' AND j.handed_at IS NULL) OR j.state = 'waiting') AND j.key_id IS NOT NULL ORDER BY j.id`, is.ID); err != nil {
 			return err
 		}
-		for _, j := range queuedJobs {
+		for _, j := range pendingJobs {
 			if isOwnActiveJob(a, j) {
 				continue
 			}
@@ -3349,15 +3349,15 @@ func (s *Service) agentWorked(ctx context.Context, q *store.Q, a Actor, is *Issu
 				return err
 			}
 			if fu != nil {
-				queuedHeld = append(queuedHeld, *fu)
+				heldFollowUps = append(heldFollowUps, *fu)
 			}
 		}
-		if len(queuedHeld) > 0 {
+		if len(heldFollowUps) > 0 {
 			baseCtx := context.WithoutCancel(ctx)
 			q.AfterCommit(func() {
 				fuCtx, cancel := context.WithTimeout(baseCtx, heldFollowUpTimeout)
 				defer cancel()
-				for _, fu := range queuedHeld {
+				for _, fu := range heldFollowUps {
 					_ = s.followUpHeldIssues(fuCtx, fu)
 				}
 			})

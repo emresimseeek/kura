@@ -815,16 +815,17 @@ func TestHeldIssueOnResolvedCancellation(t *testing.T) {
 		ctx := t.Context()
 		f := e.runnerSetup("ResolvedBox", worksForOwner)
 
+		inst := "inst-res"
 		startAndHold := func(label string) (IssueDetail, RunnerJob, IssueDetail) {
 			t.Helper()
 			mainIs := e.issue("Main "+label, IssueInput{AssigneeID: &f.bot.UserID})
 			heldIs := e.issue("Held "+label, IssueInput{})
-			p := f.poll("inst-res", nil, 1)
+			p := f.poll(inst, nil, 1)
 			if len(p.Jobs) != 1 || p.Jobs[0].Issue.ID != mainIs.ID {
 				t.Fatalf("%s: expected job for %s, got %+v", label, mainIs.Key, p.Jobs)
 			}
 			rj := p.Jobs[0]
-			f.poll("inst-res", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 1)
+			f.poll(inst, []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 1)
 			k := must(e.KeyActor(ctx, rj.Key, "mcp", ""))(t)
 			must(e.UpdateIssue(ctx, k, heldIs.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
 			return mainIs, rj, heldIs
@@ -860,7 +861,33 @@ func TestHeldIssueOnResolvedCancellation(t *testing.T) {
 		e.ok(skip(e.StopJob(ctx, e.owner, qlJobs[0].ID)))
 		f.now = f.now.Add(11 * time.Minute)
 
-		// 3. Lost access cancellation -> no job.
+		// 3. Waiting job after double interruption canceled because its issue was resolved -> held issue queued immediately.
+		mainWait, jw1, heldWait := startAndHold("resolved-waiting-interrupt")
+		pw2 := f.poll("inst-res-w2", nil, 1)
+		if len(pw2.Jobs) != 1 || pw2.Jobs[0].ID != jw1.ID || pw2.Jobs[0].Attempt != 2 {
+			t.Fatalf("resolved waiting interrupt 1: expected same job attempt 2, got %+v", pw2.Jobs)
+		}
+		jw2 := pw2.Jobs[0]
+		f.poll("inst-res-w2", []RunnerRunningRef{{Job: jw2.ID, Attempt: jw2.Attempt}}, 1)
+		f.poll("inst-res-w3", nil, 1)
+		inst = "inst-res-w3"
+		if st := must(e.Job(ctx, e.owner, jw1.ID))(t).State; st != jobWaiting {
+			t.Fatalf("resolved waiting: expected job waiting after second interrupt, got %s", st)
+		}
+		must(e.UpdateIssue(ctx, e.owner, mainWait.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		if j := must(e.Job(ctx, e.owner, jw1.ID))(t); j.State != jobCanceled || j.Detail != jobCanceledResolvedDetail {
+			t.Fatalf("resolved waiting: expected canceled resolved job, got state=%q detail=%q", j.State, j.Detail)
+		}
+		waitJobs := must(e.IssueJobs(ctx, e.owner, heldWait.ID))(t)
+		if len(waitJobs) != 1 || waitJobs[0].State != jobQueued || waitJobs[0].Reason != "assigned" {
+			t.Fatalf("resolved waiting: expected 1 queued assigned job without RunnerEnd, got %+v", waitJobs)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = ?`, waitJobs[0].ID, inputKindSelfAssigned); n != 1 {
+			t.Fatalf("resolved waiting: expected 1 self_assigned input, got %d", n)
+		}
+		e.ok(skip(e.StopJob(ctx, e.owner, waitJobs[0].ID)))
+
+		// 4. Lost access cancellation -> no job.
 		_, rjAccess, heldAccess := startAndHold("lost-access")
 		e.sql(`UPDATE agent_jobs SET state = 'canceled', detail = 'Access or setup changed' WHERE id = ?`, rjAccess.ID)
 		if err := e.RunnerEnd(ctx, f.ra, rjAccess.ID, RunnerEndInput{Attempt: rjAccess.Attempt, Outcome: "done"}); err != errRunnerStopped {
@@ -870,7 +897,7 @@ func TestHeldIssueOnResolvedCancellation(t *testing.T) {
 			t.Fatalf("lost access: expected 0 jobs, got %d", n)
 		}
 
-		// 4. Resolved while job worked on outside text -> no job.
+		// 5. Resolved while job worked on outside text -> no job.
 		mainOut, rjOut, heldOut := startAndHold("resolved-outside")
 		e.sql(`UPDATE agent_jobs SET outside_issue = TRUE WHERE id = ?`, rjOut.ID)
 		must(e.UpdateIssue(ctx, e.owner, mainOut.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
@@ -881,7 +908,7 @@ func TestHeldIssueOnResolvedCancellation(t *testing.T) {
 			t.Fatalf("resolved outside: expected 0 jobs, got %d", n)
 		}
 
-		// 5. Stopped by a person -> no job.
+		// 6. Stopped by a person -> no job.
 		_, rjStop, heldStop := startAndHold("person-stop")
 		must(e.StopJob(ctx, e.owner, rjStop.ID))(t)
 		if err := e.RunnerEnd(ctx, f.ra, rjStop.ID, RunnerEndInput{Attempt: rjStop.Attempt, Outcome: "done"}); err != errRunnerStopped {
@@ -891,7 +918,7 @@ func TestHeldIssueOnResolvedCancellation(t *testing.T) {
 			t.Fatalf("person stop: expected 0 jobs, got %d", n)
 		}
 
-		// 6. Paused agent even when issue is resolved -> no job.
+		// 7. Paused agent even when issue is resolved -> no job.
 		mainPause, rjPause, heldPause := startAndHold("paused-resolved")
 		must(e.UpdateIssue(ctx, e.owner, mainPause.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
 		e.sql(`UPDATE users SET agent_paused_at = ? WHERE id = ?`, f.now.UnixMilli(), f.bot.UserID)

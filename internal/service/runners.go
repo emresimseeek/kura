@@ -5557,10 +5557,13 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			return pmErr
 		}
 	}
+	if heldErr != nil {
+		return heldErr
+	}
 	if stopped {
 		return errRunnerStopped
 	}
-	return heldErr
+	return nil
 }
 
 func (s *Service) notifyFailedJob(ctx context.Context, q *store.Q, j AgentJob, outcome, detail string) error {
