@@ -49,6 +49,7 @@ import {
 import { limits } from "./limits";
 import { useOptimisticMutation } from "./optimistic";
 import { projectQuery } from "./projects";
+import { patchQueryData } from "./query-client";
 import type {
   ArchiveDone,
   BulkIssues,
@@ -1045,7 +1046,7 @@ export function usePinFilter(workspaceId: string) {
           const at = afterId === "" ? 0 : rest.findIndex((item) => item.id === afterId) + 1;
           const next = [...rest];
           next.splice(at === 0 && afterId !== "" ? next.length : at, 0, existing);
-          queryClient.setQueryData(keys.pinnedFilters(workspaceId), next);
+          patchQueryData(queryClient, keys.pinnedFilters(workspaceId), next);
           return;
         }
         if (existing) return;
@@ -1053,7 +1054,7 @@ export function usePinFilter(workspaceId: string) {
           .getQueryData<SavedFilter[]>(keys.filters(workspaceId))
           ?.find((item) => item.id === id);
         if (!saved) return;
-        queryClient.setQueryData(keys.pinnedFilters(workspaceId), [
+        patchQueryData(queryClient, keys.pinnedFilters(workspaceId), [
           ...current,
           { ...saved, count: null },
         ]);
@@ -1068,7 +1069,7 @@ export function useUnpinFilter(workspaceId: string) {
     filters: [{ queryKey: keys.pinnedFilters(workspaceId), exact: true }],
     mutationFn: (id) => api.delete(`/filters/${id}/pin`),
     patch: (id) => (queryClient) => {
-      queryClient.setQueryData<PinnedFilter[]>(keys.pinnedFilters(workspaceId), (old) =>
+      patchQueryData<PinnedFilter[]>(queryClient, keys.pinnedFilters(workspaceId), (old) =>
         old?.filter((item) => item.id !== id),
       );
     },

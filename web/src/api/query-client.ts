@@ -2,9 +2,12 @@ import {
   CancelledError,
   type FetchQueryOptions,
   MutationCache,
+  notifyManager,
+  type Query,
   QueryCache,
   QueryClient,
   type QueryKey,
+  type Updater,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage, isErrorShown } from "@/lib/errors";
@@ -42,6 +45,47 @@ function forgetLost(queryCache: QueryCache) {
 /** Long enough for a form or a dialog to show the error in its own place. */
 const toastDelay = 100;
 
+const guardedCaches = new WeakSet<QueryCache>();
+
+/**
+ * Keeps a query's invalidation mark across cancels that revert to `#revertState`
+ * (from `cancelQueries` or the last observer leaving while a `signal`-reading fetch runs)
+ * until a real server answer arrives (or data is cleared or removed).
+ */
+export function keepMarks(queryCache: QueryCache) {
+  if (guardedCaches.has(queryCache)) return;
+  guardedCaches.add(queryCache);
+  const marked = new WeakSet<Query>();
+  for (const query of queryCache.getAll()) {
+    if (query.state.isInvalidated && query.state.data !== undefined) marked.add(query);
+  }
+  queryCache.subscribe((event) => {
+    if (event.type === "added") {
+      if (event.query.state.isInvalidated && event.query.state.data !== undefined) {
+        marked.add(event.query);
+      }
+      return;
+    }
+    if (event.type === "removed") {
+      marked.delete(event.query);
+      return;
+    }
+    if (event.type !== "updated") return;
+    const { action, query } = event;
+    if (action.type === "invalidate" || action.type === "error") {
+      if (query.state.data !== undefined) marked.add(query);
+    } else if (action.type === "success") {
+      marked.delete(query);
+    } else if (action.type === "setState") {
+      if (query.state.data === undefined) {
+        marked.delete(query);
+      } else if (marked.has(query) && !query.state.isInvalidated) {
+        query.invalidate();
+      }
+    }
+  });
+}
+
 export function createQueryClient(): QueryClient {
   const mutationCache = new MutationCache();
   mutationCache.subscribe((event) => {
@@ -53,6 +97,7 @@ export function createQueryClient(): QueryClient {
     }, toastDelay);
   });
   const queryCache = new QueryCache();
+  keepMarks(queryCache);
   forgetLost(queryCache);
   return new QueryClient({
     defaultOptions: { queries: { staleTime, gcTime: keepTime, retry: shouldRetry } },
@@ -113,6 +158,37 @@ export function dropVanished(
   client.removeQueries({
     type: "inactive",
     predicate: (query) => !always.has(String(query.queryKey[0])),
+  });
+}
+
+/**
+ * Updates cached data in place without clearing its invalidation mark or advancing dataUpdatedAt.
+ * Use for partial writes (such as placing one item into a list or an optimistic field change),
+ * where only a full server response for the query should mark it fresh.
+ */
+export function patchQueryData<T>(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  updater: Updater<T | undefined, T | undefined>,
+): T | undefined {
+  keepMarks(queryClient.getQueryCache());
+  const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+  if (!query || query.state.data === undefined) {
+    return queryClient.setQueryData<T>(queryKey, updater);
+  }
+  const { data, dataUpdatedAt, isInvalidated } = query.state;
+  const next =
+    typeof updater === "function"
+      ? (updater as (input: T | undefined) => T | undefined)(data as T)
+      : updater;
+  if (next === undefined) return undefined;
+  if (Object.is(next, data)) return data as T;
+  return notifyManager.batch(() => {
+    const written = queryClient.setQueryData<T>(queryKey, next, { updatedAt: dataUpdatedAt });
+    if (isInvalidated && written !== undefined) {
+      void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
+    }
+    return written;
   });
 }
 
