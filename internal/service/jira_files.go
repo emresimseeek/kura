@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"path"
 	"regexp"
 	"slices"
@@ -31,6 +32,8 @@ const (
 	jiraPageExtID          = "moved_from_jira"
 	jiraMaxFileNameRunes   = 255
 	jiraHistoryPartReserve = 32
+	// jiraFileLease covers one download at its longest and the saving of the file.
+	jiraFileLease = jira.FileTimeout + 2*time.Minute
 )
 
 var jiraEmailRe = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
@@ -264,80 +267,100 @@ func (j *jiraImportSource) runImportFilesPhase(
 				Content:  data.Content,
 			}
 
+			// A file has its full time even when the turn ends meanwhile: from here
+			// on only a stop of the import or of the server ends the work on it.
 			var saved File
 			var dlBytes int64
 			var dlErr error
+			var fileCtx context.Context
 			for attempt := 0; attempt < jiraMaxFileAttempts; attempt++ {
+				fileCtx, err = turn.holdLease(jiraFileLease)
+				if err != nil {
+					return jiraTurnError(err)
+				}
 				if attempt > 0 {
-					if err := sleepJiraRetry(ctx, turn.Service, attempt-1); err != nil {
+					if err := sleepJiraRetry(fileCtx, turn.Service, attempt-1); err != nil {
 						return ImportTurnResult{Outcome: ImportOutcomeContinue}
 					}
 				}
-				saved, dlBytes, dlErr = streamAndSaveJiraFile(ctx, client, turn.Service, att, cleanName, maxBytes, check)
-				if dlErr == nil || !retryableJiraFileError(dlErr) || ctx.Err() != nil {
+				saved, dlBytes, dlErr = streamAndSaveJiraFile(fileCtx, client, turn.Service, att, cleanName, maxBytes, check)
+				if dlErr == nil || !retryableJiraFileError(dlErr) || fileCtx.Err() != nil {
 					break
 				}
 			}
 
 			if dlErr != nil {
-				if ctx.Err() != nil && (errors.Is(dlErr, context.Canceled) || errors.Is(dlErr, context.DeadlineExceeded)) {
+				if fileCtx.Err() != nil && (errors.Is(dlErr, context.Canceled) || errors.Is(dlErr, context.DeadlineExceeded)) {
 					return ImportTurnResult{Outcome: ImportOutcomeContinue}
 				}
 				if isImportDiskFull(dlErr) {
-					j.noteImportDiskFull(ctx, turn, data.IssueKey, data.Filename, max(data.Size, dlBytes))
+					j.noteImportDiskFull(fileCtx, turn, data.IssueKey, data.Filename, max(data.Size, dlBytes))
 					return ImportTurnResult{Outcome: ImportOutcomeStop, StopReason: ImportStopNoSpace, Err: dlErr}
 				}
 				sizeBytes := max(data.Size, dlBytes)
 				switch jira.KindOf(dlErr) {
-				case jira.ErrAuth, jira.ErrWait:
+				case jira.ErrWait:
 					return jiraTurnError(dlErr)
+				case jira.ErrAuth:
+					if e, ok := errors.AsType[*jira.Error](dlErr); !ok || e.Status != http.StatusForbidden {
+						return jiraTurnError(dlErr)
+					}
+					// Jira also refuses single files. The token is good while it reads the project.
+					if _, err := client.Project(fileCtx, turn.Import.SourceKey); err != nil {
+						return jiraTurnError(err)
+					}
+					if res := j.skipJiraFile(fileCtx, turn, st, rec, data, "refused", "file_refused",
+						jiraFileNoteDetail("Jira refused access to the file: ", data.Filename, sizeBytes, ""),
+						map[string]any{"filename": data.Filename, "attachment_id": data.AttachmentID, "size_bytes": sizeBytes, "reason": "forbidden"}); res.Outcome != ImportOutcomeContinue {
+						return res
+					}
 				case jira.ErrTooLarge:
-					if res := j.skipJiraFile(ctx, turn, st, rec, data, "too_large", "file_too_large",
+					if res := j.skipJiraFile(fileCtx, turn, st, rec, data, "too_large", "file_too_large",
 						jiraFileNoteDetail("File exceeds upload limit: ", data.Filename, sizeBytes, "limit "+strconv.FormatInt(maxBytes, 10)+" bytes"),
 						map[string]any{"filename": data.Filename, "attachment_id": data.AttachmentID, "size_bytes": sizeBytes, "limit_bytes": maxBytes}); res.Outcome != ImportOutcomeContinue {
 						return res
 					}
 				case jira.ErrNotFound:
-					if res := j.skipJiraFile(ctx, turn, st, rec, data, "missing", "file_missing",
+					if res := j.skipJiraFile(fileCtx, turn, st, rec, data, "missing", "file_missing",
 						jiraFileNoteDetail("File is no longer available in Jira: ", data.Filename, sizeBytes, ""),
 						map[string]any{"filename": data.Filename, "attachment_id": data.AttachmentID, "size_bytes": sizeBytes}); res.Outcome != ImportOutcomeContinue {
 						return res
 					}
 				case jira.ErrBlocked:
-					if res := j.skipJiraFile(ctx, turn, st, rec, data, "refused", "file_refused",
+					if res := j.skipJiraFile(fileCtx, turn, st, rec, data, "refused", "file_refused",
 						jiraFileNoteDetail("File download address was refused: ", data.Filename, sizeBytes, ""),
 						map[string]any{"filename": data.Filename, "attachment_id": data.AttachmentID, "size_bytes": sizeBytes, "reason": "blocked"}); res.Outcome != ImportOutcomeContinue {
 						return res
 					}
 				case jira.ErrRedirect:
-					if res := j.skipJiraFile(ctx, turn, st, rec, data, "refused", "file_refused",
+					if res := j.skipJiraFile(fileCtx, turn, st, rec, data, "refused", "file_refused",
 						jiraFileNoteDetail("File download redirect was refused: ", data.Filename, sizeBytes, ""),
 						map[string]any{"filename": data.Filename, "attachment_id": data.AttachmentID, "size_bytes": sizeBytes, "reason": "redirect"}); res.Outcome != ImportOutcomeContinue {
 						return res
 					}
 				case jira.ErrBadResponse:
 					if e, ok := errors.AsType[*jira.Error](dlErr); ok && e.Status >= 500 {
-						if res := j.skipJiraFile(ctx, turn, st, rec, data, "download_failed", "file_failed",
+						if res := j.skipJiraFile(fileCtx, turn, st, rec, data, "download_failed", "file_failed",
 							jiraFileNoteDetail("File download failed after retries: ", data.Filename, sizeBytes, ""),
 							map[string]any{"filename": data.Filename, "attachment_id": data.AttachmentID, "size_bytes": sizeBytes}); res.Outcome != ImportOutcomeContinue {
 							return res
 						}
 					} else {
-						if res := j.skipJiraFile(ctx, turn, st, rec, data, "refused", "file_refused",
+						if res := j.skipJiraFile(fileCtx, turn, st, rec, data, "refused", "file_refused",
 							jiraFileNoteDetail("File download was refused: ", data.Filename, sizeBytes, ""),
 							map[string]any{"filename": data.Filename, "attachment_id": data.AttachmentID, "size_bytes": sizeBytes, "reason": "bad_response"}); res.Outcome != ImportOutcomeContinue {
 							return res
 						}
 					}
 				case jira.ErrUnreachable:
-					if res := j.skipJiraFile(ctx, turn, st, rec, data, "download_failed", "file_failed",
+					if res := j.skipJiraFile(fileCtx, turn, st, rec, data, "download_failed", "file_failed",
 						jiraFileNoteDetail("File download failed after retries: ", data.Filename, sizeBytes, ""),
 						map[string]any{"filename": data.Filename, "attachment_id": data.AttachmentID, "size_bytes": sizeBytes}); res.Outcome != ImportOutcomeContinue {
 						return res
 					}
 				default:
 					if isTooLargeError(dlErr) {
-						if res := j.skipJiraFile(ctx, turn, st, rec, data, "too_large", "file_too_large",
+						if res := j.skipJiraFile(fileCtx, turn, st, rec, data, "too_large", "file_too_large",
 							jiraFileNoteDetail("File exceeds upload limit: ", data.Filename, sizeBytes, "limit "+strconv.FormatInt(maxBytes, 10)+" bytes"),
 							map[string]any{"filename": data.Filename, "attachment_id": data.AttachmentID, "size_bytes": sizeBytes, "limit_bytes": maxBytes}); res.Outcome != ImportOutcomeContinue {
 							return res
@@ -351,11 +374,11 @@ func (j *jiraImportSource) runImportFilesPhase(
 
 			// Commit the file row, resolve import_records, and rewrite unique placeholders in one transaction.
 			stored := decodeJiraStored(turn.Import.Mapping)
-			if err := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
-				if err := lockProject(ctx, q, projectID); err != nil {
+			if err := turn.Tx(fileCtx, func(q *store.Q, ts *ImportTurnState) error {
+				if err := lockProject(fileCtx, q, projectID); err != nil {
 					return err
 				}
-				cur, found, err := ts.LookupRecord(ctx, projectID, jiraRecordFile, rec.ExternalID)
+				cur, found, err := ts.LookupRecord(fileCtx, projectID, jiraRecordFile, rec.ExternalID)
 				if err != nil {
 					return err
 				}
@@ -364,15 +387,15 @@ func (j *jiraImportSource) runImportFilesPhase(
 					return ts.SetPlace(st)
 				}
 				var proj Project
-				if err := q.Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, projectID); err != nil {
+				if err := q.Get(fileCtx, &proj, `SELECT * FROM projects WHERE id = ?`, projectID); err != nil {
 					return err
 				}
-				role, err := turn.Service.workspaceRole(ctx, q, turn.Actor, proj.WorkspaceID, canWrite)
+				role, err := turn.Service.workspaceRole(fileCtx, q, turn.Actor, proj.WorkspaceID, canWrite)
 				if err != nil {
 					return err
 				}
 				managed := workspaceLevel(role) == canManage && turn.Actor.Person() == nil
-				credit, _, err := buildJiraCredit(ctx, q, proj.WorkspaceID, turn.Actor, managed, stored)
+				credit, _, err := buildJiraCredit(fileCtx, q, proj.WorkspaceID, turn.Actor, managed, stored)
 				if err != nil {
 					return err
 				}
@@ -395,26 +418,35 @@ func (j *jiraImportSource) runImportFilesPhase(
 				saved.CreatedAt = createdAt
 				saved.URL = filesPath + saved.ID
 
-				if err := insertFile(ctx, q, saved); err != nil {
+				if err := insertFile(fileCtx, q, saved); err != nil {
 					return err
 				}
-				if data.NameUnique && data.Filename != "" {
-					placeholder := jira.EscapeFilePlaceholder(data.Filename)
-					replacement := saved.Markdown()
-					if err := rewriteIssueFilePlaceholders(ctx, q, proj, data.IssueID, placeholder, replacement); err != nil {
-						return err
+				if err := rewriteIssueTexts(fileCtx, q, proj, data.IssueID, func(text string) string {
+					if data.NameUnique && data.Filename != "" {
+						text = rewriteJiraFilePlaceholders(text, jira.EscapeFilePlaceholder(data.Filename), saved.Markdown())
 					}
+					return jira.MapFileLinks(text, func(image bool, label, target string) string {
+						switch {
+						case target != rec.ExternalID:
+							return jira.FileLink(image, label, target)
+						case image && saved.Inline():
+							return "![" + label + "](" + saved.URL + ")"
+						}
+						return "[" + label + "](" + saved.URL + ")"
+					})
+				}); err != nil {
+					return err
 				}
 				if credit.vouched && !st.Vouched {
 					st.Vouched = true
-					if err := q.Exec(ctx, `UPDATE spaces SET vouched = TRUE WHERE project_id = ? AND NOT vouched`, projectID); err != nil {
+					if err := q.Exec(fileCtx, `UPDATE spaces SET vouched = TRUE WHERE project_id = ? AND NOT vouched`, projectID); err != nil {
 						return err
 					}
 				}
 				if credit.withheld {
 					st.Withheld = true
 				}
-				if _, err := ts.ResolveRecord(ctx, projectID, jiraRecordFile, rec.ExternalID, saved.ID, data); err != nil {
+				if _, err := ts.ResolveRecord(fileCtx, projectID, jiraRecordFile, rec.ExternalID, saved.ID, data); err != nil {
 					return err
 				}
 				st.FilesCursor = rec.ID
@@ -442,6 +474,10 @@ func (j *jiraImportSource) skipJiraFile(
 ) ImportTurnResult {
 	projectID := deref(turn.Import.ProjectID)
 	err := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
+		// Texts of the issue change below.
+		if err := lockProject(ctx, q, projectID); err != nil {
+			return err
+		}
 		data.Reason = reason
 		raw, err := redactImportJSON(data, turn.Token)
 		if err != nil {
@@ -467,6 +503,20 @@ func (j *jiraImportSource) skipJiraFile(
 			}
 			st.Counts.SkippedFiles++
 			if _, err := ts.AddNote(ctx, noteReason, data.IssueKey, detail, noteData); err != nil {
+				return err
+			}
+			var proj Project
+			if err := q.Get(ctx, &proj, `SELECT * FROM projects WHERE id = ?`, projectID); err != nil {
+				return err
+			}
+			if err := rewriteIssueTexts(ctx, q, proj, data.IssueID, func(text string) string {
+				return jira.MapFileLinks(text, func(image bool, label, target string) string {
+					if target != rec.ExternalID {
+						return jira.FileLink(image, label, target)
+					}
+					return `\[` + label + `\]`
+				})
+			}); err != nil {
 				return err
 			}
 		}
@@ -535,10 +585,8 @@ func streamAndSaveJiraFile(
 	return f, dlBytes, nil
 }
 
-func rewriteIssueFilePlaceholders(ctx context.Context, q *store.Q, proj Project, issueID, placeholder, replacement string) error {
-	if placeholder == "" || replacement == "" || placeholder == replacement {
-		return nil
-	}
+// rewriteIssueTexts applies rewrite to the description and the comments of an issue.
+func rewriteIssueTexts(ctx context.Context, q *store.Q, proj Project, issueID string, rewrite func(string) string) error {
 	var iss struct {
 		Title       string `db:"title"`
 		Description string `db:"description"`
@@ -549,16 +597,13 @@ func rewriteIssueFilePlaceholders(ctx context.Context, q *store.Q, proj Project,
 	} else if err != nil {
 		return err
 	}
-	if strings.Contains(iss.Description, placeholder) {
-		next := rewriteJiraFilePlaceholders(iss.Description, placeholder, replacement)
-		if next != iss.Description && len(next) <= jira.MaxTextBytes {
-			checks, checked := refs.Checklist(next)
-			if err := q.Exec(ctx, `UPDATE issues SET description = ?, checklist_total = ?, checklist_done = ? WHERE id = ?`, next, checks, checked, issueID); err != nil {
-				return err
-			}
-			if err := indexIssue(ctx, q, proj, Issue{ID: issueID, Title: iss.Title, Description: next}); err != nil {
-				return err
-			}
+	if next := rewrite(iss.Description); next != iss.Description && len(next) <= jira.MaxTextBytes {
+		checks, checked := refs.Checklist(next)
+		if err := q.Exec(ctx, `UPDATE issues SET description = ?, checklist_total = ?, checklist_done = ? WHERE id = ?`, next, checks, checked, issueID); err != nil {
+			return err
+		}
+		if err := indexIssue(ctx, q, proj, Issue{ID: issueID, Title: iss.Title, Description: next}); err != nil {
+			return err
 		}
 	}
 	var cms []struct {
@@ -569,10 +614,7 @@ func rewriteIssueFilePlaceholders(ctx context.Context, q *store.Q, proj Project,
 		return err
 	}
 	for _, cm := range cms {
-		if !strings.Contains(cm.Body, placeholder) {
-			continue
-		}
-		next := rewriteJiraFilePlaceholders(cm.Body, placeholder, replacement)
+		next := rewrite(cm.Body)
 		if next != cm.Body && len(next) <= jira.MaxTextBytes {
 			if err := q.Exec(ctx, `UPDATE comments SET body = ? WHERE id = ?`, next, cm.ID); err != nil {
 				return err
@@ -997,20 +1039,26 @@ func (j *jiraImportSource) runImportHistoryPhase(
 	}
 
 	type issueRef struct {
-		recID   string
-		extID   string
-		reqRef  string
-		jiraKey string
-		kuraKey string
+		recID       string
+		extID       string
+		reqRef      string
+		jiraKey     string
+		kuraKey     string
+		hiddenFiles bool
 	}
+	var filter *jiraHistoryFilter
 
 	for ctx.Err() == nil && st.Phase == jiraRunPhaseHistory {
+		size := batchSize
+		if st.HistoryBatch > 0 {
+			size = min(st.HistoryBatch, batchSize)
+		}
 		var rows []importRecordRow
 		if err := turn.Service.DB.ReadTx(ctx, func(q *store.Q) error {
 			return q.Select(ctx, &rows, `SELECT `+importRecordColumns+` FROM import_records
 				WHERE project_id = ? AND source = ? AND site = ? AND kind = ? AND state = ? AND local_id IS NOT NULL AND id > ?
 				ORDER BY id LIMIT ?`,
-				projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordIssue, ImportRecordDone, st.HistoryCursor, batchSize)
+				projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordIssue, ImportRecordDone, st.HistoryCursor, size)
 		}); err != nil {
 			return jiraTurnError(err)
 		}
@@ -1042,11 +1090,12 @@ func (j *jiraImportSource) runImportHistoryPhase(
 				reqRef = d.Key
 			}
 			batch = append(batch, issueRef{
-				recID:   r.ID,
-				extID:   r.ExternalID,
-				reqRef:  reqRef,
-				jiraKey: d.Key,
-				kuraKey: d.KuraKey,
+				recID:       r.ID,
+				extID:       r.ExternalID,
+				reqRef:      reqRef,
+				jiraKey:     d.Key,
+				kuraKey:     d.KuraKey,
+				hiddenFiles: len(d.HiddenFileIDs) > 0,
 			})
 		}
 
@@ -1059,6 +1108,16 @@ func (j *jiraImportSource) runImportHistoryPhase(
 				return jiraTurnError(err)
 			}
 			continue
+		}
+
+		if filter == nil {
+			if err := turn.Service.DB.ReadTx(ctx, func(q *store.Q) error {
+				var err error
+				filter, err = loadJiraHistoryFilter(ctx, q, projectID, turn.Import.Source, turn.Import.SourceSite)
+				return err
+			}); err != nil {
+				return jiraTurnError(err)
+			}
 		}
 
 		check, err := turn.Service.checkDiskSpace()
@@ -1086,8 +1145,58 @@ func (j *jiraImportSource) runImportHistoryPhase(
 		}
 
 		hw := newJiraHistoryPartWriter(turn.Service, turn.Import.SourceKey, startPart, turn.Service.Cfg.MaxUploadBytes, check)
-		var truncatedKeys []string
+		var truncatedKeys, missingKeys []string
+		var itemsLeftOut, entriesLeftOut int64
 		var writeErr error
+		shrink := false
+
+		// The names of restricted files are not stored, so ask for them again
+		// where an issue has some: an old text in the history may name one.
+		hiddenNames := map[string][]string{}
+		for _, it := range batch {
+			if !it.hiddenFiles || ctx.Err() != nil {
+				continue
+			}
+			iss, err := client.Issue(ctx, it.reqRef, []string{"attachment"}, nil)
+			if err != nil {
+				if jira.KindOf(err) == jira.ErrNotFound {
+					continue
+				}
+				writeErr = err
+				break
+			}
+			var atts []jira.Attachment
+			decodeField(iss.Fields, "attachment", &atts)
+			for _, a := range atts {
+				if !filter.files[strings.TrimSpace(string(a.ID))] {
+					hiddenNames[it.extID] = append(hiddenNames[it.extID], a.Filename)
+				}
+			}
+		}
+
+		writeChanges := func(meta issueRef, changes []jira.Changelog) error {
+			names := append(filter.unseenFileNames(changes), hiddenNames[meta.extID]...)
+			for _, ch := range changes {
+				items, leftOut := filter.items(ch.Items, names)
+				itemsLeftOut += int64(leftOut)
+				if len(items) == 0 && leftOut > 0 {
+					entriesLeftOut++
+					continue
+				}
+				if _, err := hw.writeLine(ctx, jiraHistoryLine{
+					IssueID:     meta.extID,
+					IssueKey:    meta.jiraKey,
+					KuraKey:     meta.kuraKey,
+					ChangelogID: ch.ID,
+					Created:     ch.Created,
+					Author:      sanitizeJiraHistoryAuthor(ch.Author),
+					Items:       sanitizeJiraChangeItems(items),
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 
 		if j.kind == jira.KindCloud {
 			allowedByID := make(map[string]issueRef, len(batch))
@@ -1104,10 +1213,15 @@ func (j *jiraImportSource) runImportHistoryPhase(
 			for ctx.Err() == nil && writeErr == nil {
 				page, err := client.BulkChangelogs(ctx, reqIDs, jira.MaxBulkIssues, tok)
 				if err != nil {
-					if jira.KindOf(err) == jira.ErrNotFound {
-						break
+					switch {
+					case jira.KindOf(err) != jira.ErrNotFound:
+						writeErr = err
+					case len(batch) > 1:
+						// One issue that is gone fails the request for all of them.
+						shrink = true
+					default:
+						missingKeys = append(missingKeys, batch[0].jiraKey)
 					}
-					writeErr = err
 					break
 				}
 				for _, icl := range page.IssueChangeLogs {
@@ -1119,21 +1233,8 @@ func (j *jiraImportSource) runImportHistoryPhase(
 						// Never store history for any issue not in the imported (non-restricted) set.
 						continue
 					}
-					for _, ch := range icl.ChangeHistories {
-						if _, err := hw.writeLine(ctx, jiraHistoryLine{
-							IssueID:     meta.extID,
-							IssueKey:    meta.jiraKey,
-							KuraKey:     meta.kuraKey,
-							ChangelogID: ch.ID,
-							Created:     ch.Created,
-							Author:      sanitizeJiraHistoryAuthor(ch.Author),
-							Items:       sanitizeJiraChangeItems(ch.Items),
-						}); err != nil {
-							writeErr = err
-							break
-						}
-					}
-					if writeErr != nil {
+					if err := writeChanges(meta, icl.ChangeHistories); err != nil {
+						writeErr = err
 						break
 					}
 				}
@@ -1145,12 +1246,13 @@ func (j *jiraImportSource) runImportHistoryPhase(
 			}
 		} else {
 			for _, meta := range batch {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || writeErr != nil {
 					break
 				}
 				page, err := client.IssueChangelog(ctx, meta.jiraKey, 0, 100)
 				if err != nil {
 					if jira.KindOf(err) == jira.ErrNotFound {
+						missingKeys = append(missingKeys, meta.jiraKey)
 						continue
 					}
 					writeErr = err
@@ -1159,24 +1261,20 @@ func (j *jiraImportSource) runImportHistoryPhase(
 				if page.Total > len(page.Histories) {
 					truncatedKeys = append(truncatedKeys, meta.jiraKey)
 				}
-				for _, ch := range page.Histories {
-					if _, err := hw.writeLine(ctx, jiraHistoryLine{
-						IssueID:     meta.extID,
-						IssueKey:    meta.jiraKey,
-						KuraKey:     meta.kuraKey,
-						ChangelogID: ch.ID,
-						Created:     ch.Created,
-						Author:      sanitizeJiraHistoryAuthor(ch.Author),
-						Items:       sanitizeJiraChangeItems(ch.Items),
-					}); err != nil {
-						writeErr = err
-						break
-					}
-				}
-				if writeErr != nil {
-					break
-				}
+				writeErr = writeChanges(meta, page.Histories)
 			}
+		}
+
+		if shrink && writeErr == nil {
+			// Read a smaller batch from the same place; nothing of this one is kept.
+			hw.abort()
+			if err := turn.Tx(ctx, func(q *store.Q, ts *ImportTurnState) error {
+				st.HistoryBatch = max(1, len(rows)/2)
+				return ts.SetPlace(st)
+			}); err != nil {
+				return jiraTurnError(err)
+			}
+			continue
 		}
 
 		if writeErr == nil && ctx.Err() == nil {
@@ -1237,6 +1335,21 @@ func (j *jiraImportSource) runImportHistoryPhase(
 				}
 				st.HistoryPart = hw.nextPart
 				st.Counts.HistoryParts += int64(len(hw.saved))
+			}
+			st.Counts.HistoryItemsLeftOut += itemsLeftOut
+			st.Counts.HistoryEntriesLeftOut += entriesLeftOut
+			st.Counts.HistoryIssuesMissing += int64(len(missingKeys))
+			for _, k := range missingKeys {
+				if _, err := ts.AddNote(ctx, "history_missing", k, "Jira no longer returns the change history of this issue", nil); err != nil {
+					return err
+				}
+			}
+			// Grow back after a batch that had to shrink.
+			if st.HistoryBatch > 0 {
+				st.HistoryBatch *= 2
+				if st.HistoryBatch >= batchSize {
+					st.HistoryBatch = 0
+				}
 			}
 			st.Counts.HistoryChanges += hw.totalChanges
 			st.Counts.HistoryLinesSkipped += hw.skippedLines
@@ -1452,6 +1565,8 @@ func updateMovedFromJiraPage(ctx context.Context, q *store.Q, ts *ImportTurnStat
 	addCountNote("Files failed after retries", c.FilesFailed)
 	addCountNote("Watchers counted only", c.Watchers)
 	addCountNote("Votes counted only", c.Votes)
+	addCountNote("History items left out", c.HistoryItemsLeftOut)
+	addCountNote("Issues whose change history Jira no longer returns", c.HistoryIssuesMissing)
 	if len(countNotes) > 0 {
 		b.WriteString("\n## Left out and notes\n\n")
 		b.WriteString("Keys of left-out issues appear only in the import report.\n\n")

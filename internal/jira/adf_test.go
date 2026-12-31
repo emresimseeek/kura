@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/emresimseeek/kura/internal/mdtext"
 )
 
 func TestConvertADFExamples(t *testing.T) {
@@ -429,4 +431,79 @@ func FuzzConvertADF(f *testing.F) {
 			t.Fatalf("unknown map exceeded bound: %d", len(res.Unknown))
 		}
 	})
+}
+
+func TestConvertADFLargeTable(t *testing.T) {
+	table := func(cell string, rows int) []byte {
+		row := `{"type":"tableRow","content":[{"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"` + cell + `"}]}]}]}`
+		return []byte(`{"type":"doc","content":[{"type":"table","content":[` + strings.Repeat(row+",", rows-1) + row +
+			`]},{"type":"paragraph","content":[{"type":"text","text":"after"}]}]}`)
+	}
+
+	t.Run("a table over half the limit is whole", func(t *testing.T) {
+		got := ConvertADF(table(strings.Repeat("x", 1000), 300))
+		if got.Truncated {
+			t.Fatal("expected Truncated = false")
+		}
+		if n := strings.Count(got.Markdown, strings.Repeat("x", 1000)); n != 300 {
+			t.Fatalf("rows = %d, want 300", n)
+		}
+		if !strings.HasSuffix(got.Markdown, "\n\nafter") {
+			t.Fatal("the text after the table is lost")
+		}
+	})
+
+	t.Run("a table over the limit keeps its start and says so", func(t *testing.T) {
+		// Every "*" is escaped, so a row is 2000 bytes of Markdown.
+		got := ConvertADF(table(strings.Repeat("*", 1000), 300))
+		if !got.Truncated || len(got.Markdown) > TextMaxBytes {
+			t.Fatalf("truncated = %v, len = %d", got.Truncated, len(got.Markdown))
+		}
+		if n := strings.Count(got.Markdown, strings.Repeat(`\*`, 1000)); n < 240 {
+			t.Fatalf("whole rows = %d, want at least 240", n)
+		}
+	})
+
+	t.Run("one cell over the limit does not take the table with it", func(t *testing.T) {
+		got := ConvertADF(table(strings.Repeat("*", 260_000), 1))
+		if !got.Truncated || !strings.HasPrefix(got.Markdown, `| \*\*`) || len(got.Markdown) < TextMaxBytes-10 {
+			t.Fatalf("truncated = %v, len = %d", got.Truncated, len(got.Markdown))
+		}
+	})
+}
+
+func TestConvertADFCodeSpans(t *testing.T) {
+	doc := func(inlines string) []byte {
+		return []byte(`{"type":"doc","content":[{"type":"paragraph","content":[` + inlines + `]}]}`)
+	}
+	cases := []struct{ name, in, want string }{
+		{
+			"runs that differ only in emphasis",
+			`{"type":"text","text":"a","marks":[{"type":"code"}]},{"type":"text","text":"b","marks":[{"type":"code"},{"type":"strong"}]}`,
+			"`ab`",
+		},
+		{
+			"a span inside an unknown node",
+			`{"type":"text","text":"a","marks":[{"type":"code"}]},{"type":"x","content":[{"type":"text","text":"b","marks":[{"type":"code"}]}]}`,
+			"`a` `b`",
+		},
+	}
+	for _, tc := range cases {
+		if got := ConvertADF(doc(tc.in)).Markdown; got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	empty := `{"type":"doc","content":[{"type":"table","content":[{"type":"tableRow","content":[{"type":"tableCell","content":[{"type":"codeBlock"}]}]}]}]}`
+	if got := ConvertADF([]byte(empty)).Markdown; strings.Contains(got, "`") {
+		t.Errorf("empty code block in a cell wrote backticks: %q", got)
+	}
+
+	// The escapes double the text, so that the limit falls into the code.
+	long := `{"type":"text","text":"` + strings.Repeat("*", TextMaxBytes/2-10) + `"},{"type":"text","text":"` +
+		strings.Repeat("<", 100) + `","marks":[{"type":"code"}]}`
+	got := ConvertADF(doc(long))
+	if !got.Truncated || len(got.Markdown) > TextMaxBytes || !mdtext.EndsWithCodeSpan(got.Markdown) {
+		t.Errorf("cut left the code open: truncated %v, len %d, end %q", got.Truncated, len(got.Markdown), got.Markdown[len(got.Markdown)-30:])
+	}
 }

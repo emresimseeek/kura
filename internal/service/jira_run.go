@@ -180,6 +180,10 @@ type jiraRunCounts struct {
 	HistoryParts        int64 `json:"history_parts"`
 	HistoryLinesSkipped int64 `json:"history_lines_skipped,omitempty"`
 	HistorySkipped      bool  `json:"history_skipped,omitempty"`
+
+	HistoryItemsLeftOut   int64 `json:"history_items_left_out,omitempty"`
+	HistoryEntriesLeftOut int64 `json:"history_entries_left_out,omitempty"`
+	HistoryIssuesMissing  int64 `json:"history_issues_missing,omitempty"`
 }
 
 type jiraRunState struct {
@@ -225,6 +229,7 @@ type jiraRunState struct {
 	HistoryCursor    string                       `json:"history_cursor,omitempty"`
 	HistoryPart      int                          `json:"history_part,omitempty"`
 	HistoryPageID    string                       `json:"history_page_id,omitempty"`
+	HistoryBatch     int                          `json:"history_batch,omitempty"`
 	TokenRestarts    int                          `json:"token_restarts"`
 	Vouched          bool                         `json:"vouched"`
 	Withheld         bool                         `json:"withheld"`
@@ -312,6 +317,9 @@ type jiraIssueRecordData struct {
 	RunID        string `json:"run_id"`
 	CheckedRunID string `json:"checked_run_id,omitempty"`
 	Reason       string `json:"reason,omitempty"`
+	// What was left out of this issue, by ID only: the history must not name it.
+	HiddenIDs     []string `json:"hidden_ids,omitempty"` // restricted comments and work logs
+	HiddenFileIDs []string `json:"hidden_file_ids,omitempty"`
 }
 
 func jiraIssueCheckedThisRun(d jiraIssueRecordData, runID string) bool {
@@ -2227,6 +2235,10 @@ func (j *jiraImportSource) importOneIssue(
 				continue
 			}
 			visFileRefs = append(visFileRefs, textRes.Files...)
+			if !overflow {
+				// Only the description and comments get links to files later.
+				textRes.Markdown = jira.PlainFileLinks(textRes.Markdown)
+			}
 			if textRes.Truncated {
 				descTruncated = true
 			}
@@ -2630,9 +2642,11 @@ func (j *jiraImportSource) importOneIssue(
 		}
 
 		// Comments.
+		var hiddenIDs []string
 		for idx, cm := range comments {
 			if cm.Visibility != nil {
 				st.Counts.RestrictedComments++
+				hiddenIDs = append(hiddenIDs, cm.ID)
 				if len(cm.Body) > 0 {
 					res := jira.ExtractRawText(j.kind, cm.Body)
 					resFileRefs = append(resFileRefs, res.Files...)
@@ -2690,6 +2704,7 @@ func (j *jiraImportSource) importOneIssue(
 		for idx, wl := range worklogs {
 			if wl.Visibility != nil {
 				st.Counts.RestrictedWorklogs++
+				hiddenIDs = append(hiddenIDs, wl.ID)
 				if len(wl.Comment) > 0 {
 					res := jira.ExtractRawText(j.kind, wl.Comment)
 					resFileRefs = append(resFileRefs, res.Files...)
@@ -2717,7 +2732,7 @@ func (j *jiraImportSource) importOneIssue(
 			}
 			wlNote := ""
 			if len(wl.Comment) > 0 {
-				wlNote = wlRes.Markdown
+				wlNote = jira.PlainFileLinks(wlRes.Markdown)
 				if len(wlNote) > jiraMaxTimeNoteBytes {
 					wlNote = truncateUTF8String(wlNote, jiraMaxTimeNoteBytes)
 				}
@@ -2822,13 +2837,19 @@ func (j *jiraImportSource) importOneIssue(
 				return err
 			}
 		}
-		if len(keptAtts) > 0 {
-			attNameCount := make(map[string]int, len(atts))
-			for _, att := range atts {
-				if lower := strings.ToLower(strings.TrimSpace(att.Filename)); lower != "" {
-					attNameCount[lower]++
-				}
+		var hiddenFileIDs []string
+		for _, att := range droppedAtts {
+			hiddenFileIDs = append(hiddenFileIDs, strings.TrimSpace(string(att.ID)))
+		}
+		attNameCount := make(map[string]int, len(atts))
+		for _, att := range atts {
+			if lower := strings.ToLower(strings.TrimSpace(att.Filename)); lower != "" {
+				attNameCount[lower]++
 			}
+		}
+		// The kept file that a name in a text stands for, when only one has it.
+		linkTargets := map[string]string{}
+		if len(keptAtts) > 0 {
 			for idx, att := range keptAtts {
 				attID := strings.TrimSpace(string(att.ID))
 				attExtID := firstNonEmpty(attID, issueExtID+":a:"+strconv.Itoa(idx))
@@ -2860,8 +2881,26 @@ func (j *jiraImportSource) importOneIssue(
 				}
 				if inserted {
 					st.Counts.JiraFiles++
+					if attNameCount[lowerName] == 1 {
+						linkTargets[lowerName] = attExtID
+					}
 				}
 			}
+		}
+		// Links with a text of their own now name the file's record, or keep only the text.
+		if len(visFileRefs) > 0 {
+			resolve := func(text string) string {
+				return jira.MapFileLinks(text, func(image bool, label, target string) string {
+					if id, ok := linkTargets[strings.ToLower(strings.TrimSpace(target))]; ok {
+						return jira.FileLink(image, label, id)
+					}
+					return `\[` + label + `\]`
+				})
+			}
+			if err := rewriteIssueTexts(ctx, q, proj, issueID, resolve); err != nil {
+				return err
+			}
+			description = resolve(description)
 		}
 
 		// Search index + quiet issue.created event (no notification, webhook, automation, or agent).
@@ -2887,6 +2926,7 @@ func (j *jiraImportSource) importOneIssue(
 		issueData := jiraIssueRecordData{
 			Key: iss.Key, Number: jiraNum, KuraNumber: assignedNum, KuraKey: kuraKey,
 			Rank: jiraRank, UpdatedRaw: updatedRaw, UpdatedMs: updatedAt, RunID: turn.Import.ID, CheckedRunID: turn.Import.ID,
+			HiddenIDs: hiddenIDs, HiddenFileIDs: hiddenFileIDs,
 		}
 		if wasSkippedInDB {
 			if err := updateImportRecordState(ctx, q, projectID, turn.Import.Source, turn.Import.SourceSite, jiraRecordIssue, issueExtID, issueID, ImportRecordDone, issueData, nowMs); err != nil {
@@ -4316,10 +4356,10 @@ func buildJiraImportReport(ctx context.Context, q *store.Q, imp Import, st *jira
 			Difference: fileTotal - c.FilesImported - c.FilesExisting,
 		},
 		{
-			Kind: "history", JiraCount: c.HistoryChanges,
-			ImportedCount: c.HistoryChanges - c.HistoryLinesSkipped,
-			SkippedCount:  c.HistoryLinesSkipped,
-			Difference:    c.HistoryLinesSkipped,
+			Kind: "history", JiraCount: c.HistoryChanges + c.HistoryLinesSkipped + c.HistoryEntriesLeftOut,
+			ImportedCount: c.HistoryChanges,
+			SkippedCount:  c.HistoryLinesSkipped + c.HistoryEntriesLeftOut,
+			Difference:    c.HistoryLinesSkipped + c.HistoryEntriesLeftOut,
 			Detail:        historyDetail,
 		},
 		{
@@ -4404,6 +4444,8 @@ func buildJiraImportReport(ctx context.Context, q *store.Q, imp Import, st *jira
 	addDiff("file_refused", c.FilesRefused, "Files with disallowed addresses, redirects, or refused downloads were left out; names and sizes are in import notes")
 	addDiff("file_failed", c.FilesFailed, "Files that failed to download after retries were left out; names and sizes are in import notes")
 	addDiff("history_line_too_large", c.HistoryLinesSkipped, "History entries exceeding the upload limit were left out")
+	addDiff("history_items_left_out", c.HistoryItemsLeftOut, "History items that could name a left-out issue, comment, work log or file were not saved")
+	addDiff("history_missing", c.HistoryIssuesMissing, "Jira no longer returns the change history of these issues (deleted, moved or not visible); their keys are in the import notes")
 
 	var priorityMerges []jira.PriorityMerge
 	if dryRun != nil && len(dryRun.PriorityMerges) > 0 {

@@ -363,8 +363,12 @@ func PickListMarker(ordered bool, avoid string) string {
 }
 
 // InlineCodeSpan wraps literal text in a backtick span safe for Markdown (and
-// escapes pipes when placed inside a table cell).
+// escapes pipes when placed inside a table cell). Empty text stays empty, as two
+// backticks alone would open a span.
 func InlineCodeSpan(s string, inTable bool) string {
+	if s == "" {
+		return ""
+	}
 	s = strings.ReplaceAll(s, "\r\n", " ")
 	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "\n", " ")

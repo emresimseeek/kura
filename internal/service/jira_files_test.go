@@ -701,6 +701,13 @@ func TestJiraImportHistorySplitPartsAndSwitchOff(t *testing.T) {
 				}},
 			})
 		}
+		var huge strings.Builder
+		for i := range 60 {
+			h := sha256.Sum256(fmt.Appendf(nil, "huge-%d", i))
+			huge.WriteString(hex.EncodeToString(h[:]))
+		}
+		cls = append(cls, jira.Changelog{ID: "cl-huge", Created: "2026-01-01T23:00:00Z",
+			Items: []jira.ChangeItem{{Field: "description", ToString: huge.String()}}})
 		fake.AddIssue("HIST", jiratest.FakeIssue{
 			ID: "1", Key: "HIST-1",
 			Fields:     map[string]any{"summary": "Many changes", "issuetype": taskType, "status": stTodo, "created": "2026-01-01T00:00:00Z", "updated": "2026-01-02T00:00:00Z"},
@@ -749,6 +756,12 @@ func TestJiraImportHistorySplitPartsAndSwitchOff(t *testing.T) {
 		}
 		if len(seenIDs) != totalChanges {
 			t.Fatalf("got %d history lines across %d parts, want %d", len(seenIDs), len(parts), totalChanges)
+		}
+		rep := must(e.ImportReportView(ctx, e.owner, imp.ID))(t)
+		for _, row := range rep.Rows {
+			if row.Kind == "history" && (row.JiraCount != totalChanges+1 || row.ImportedCount != totalChanges || row.SkippedCount != 1 || row.Difference != 1) {
+				t.Fatalf("history row with one change too large: %+v", row)
+			}
 		}
 		assertNoTempFiles(t, e.Cfg.FilesDir())
 
@@ -827,5 +840,402 @@ func TestJiraImportFileHelpers(t *testing.T) {
 	}
 	if got := scrubJiraHistoryEmails("@alice plain status"); got != "@alice plain status" {
 		t.Fatalf("scrubJiraHistoryEmails altered non-email: %q", got)
+	}
+}
+
+// importedIssues is one Jira project with the given issues, checked and ready to import.
+func importedIssues(t *testing.T, e *env, kind jira.Kind, key string, issues ...jiratest.FakeIssue) (*jiratest.Fake, ImportConnection, ImportRun) {
+	t.Helper()
+	ctx := t.Context()
+	fake := jiraRunFixture(kind, key, key+" Project")
+	e.jiraHTTP = fake.Client()
+	taskType := jira.IssueType{ID: "2", Name: "Task"}
+	todo := jira.Status{ID: "s1", Name: "Todo", StatusCategory: jira.StatusCategory{Key: "new"}}
+	fake.SetIssueTypes(key, []jira.IssueType{taskType})
+	fake.SetStatuses(key, []jira.IssueTypeWithStatuses{{ID: "2", Name: "Task", Statuses: []jira.Status{todo}}})
+	for _, iss := range issues {
+		for name, v := range map[string]any{"summary": iss.Key, "issuetype": taskType, "status": todo,
+			"created": "2026-01-01T00:00:00Z", "updated": "2026-01-01T00:00:00Z"} {
+			if _, ok := iss.Fields[name]; !ok {
+				iss.Fields[name] = v
+			}
+		}
+		fake.AddIssue(key, iss)
+	}
+	in := ImportConnectionInput{Kind: ImportSourceJiraServer, Address: fake.BaseURL(), Token: fake.Token()}
+	if kind == jira.KindCloud {
+		in.Kind, in.Account = ImportSourceJiraCloud, fake.Email()
+	}
+	conn := must(e.ConnectImport(ctx, e.owner, e.ws.ID, in))(t)
+	dry := must(e.StartImportCheck(ctx, e.owner, conn.ID, ImportCheckInput{SourceKey: key}))(t)
+	runImportToEnd(t, e)
+	return fake, conn, dry
+}
+
+func historyText(t *testing.T, e *env, projectID string) string {
+	t.Helper()
+	var parts []File
+	e.ok(e.DB.Q().Select(t.Context(), &parts, `SELECT f.* FROM files f JOIN pages p ON p.id = f.page_id
+		JOIN spaces s ON s.id = p.space_id WHERE s.project_id = ? ORDER BY f.name`, projectID))
+	var all strings.Builder
+	for _, part := range parts {
+		_, raw := readGzipLines(t, e, part)
+		all.WriteString(raw)
+	}
+	return all.String()
+}
+
+func reportDiff(rep JiraImportReport, kind string) int64 {
+	for _, d := range rep.Differences {
+		if d.Kind == kind {
+			return d.Count
+		}
+	}
+	return 0
+}
+
+func TestJiraImportHistoryNamesNothingLeftOut(t *testing.T) {
+	for _, kind := range []jira.Kind{jira.KindCloud, jira.KindServer} {
+		t.Run(string(kind), func(t *testing.T) {
+			each(t, func(t *testing.T, e *env) {
+				ctx := t.Context()
+				restricted := &jira.Visibility{Type: "role", Value: "Admin"}
+				var resBody any = "[^secret.txt] [^same.txt]"
+				if kind == jira.KindCloud {
+					media := func(id, name string) any {
+						return map[string]any{"type": "mediaInline", "attrs": map[string]any{"type": "file", "id": id, "alt": name}}
+					}
+					resBody = map[string]any{"type": "doc", "version": 1, "content": []any{map[string]any{
+						"type": "paragraph", "content": []any{media("20002", "secret.txt"), media("20004", "same.txt")}}}}
+				}
+				file := func(id, name string) jiratest.FakeAttachment {
+					return jiratest.FakeAttachment{Meta: jira.Attachment{ID: jira.FlexID(id), Filename: name}, Data: []byte(name)}
+				}
+				item := func(field, from, fromString, to, toString string) jira.ChangeItem {
+					return jira.ChangeItem{Field: field, From: from, FromString: fromString, To: to, ToString: toString}
+				}
+				change := func(id string, items ...jira.ChangeItem) jira.Changelog {
+					return jira.Changelog{ID: id, Created: "2026-01-02T00:00:00Z", Items: items}
+				}
+				leftOut := []jira.ChangeItem{
+					item("Link", "", "", "HIDE-2", "This issue blocks HIDE-2"),
+					item("Link", "HIDE-2", "This issue is blocked by HIDE-2", "", ""),
+					item("IssueParentAssociation", "10002", "HIDE-2", "", ""),
+					item("Parent", "", "", "10002", ""),
+					item("Epic Link", "", "", "10002", "HIDE-2"),
+					item("Link", "", "", "HR-7", "This issue relates to HR-7"),
+					item("Attachment", "", "", "20002", "secret.txt"),
+					item("Attachment", "20004", "same.txt", "", ""),
+					item("Attachment", "29999", "gone-before.txt", "", ""),
+					item("description", "", "see [^secret.txt]", "", "see the notes"),
+					item("summary", "", "ask about gone-before.txt", "", "ask"),
+					item("description", "", "as in hide-2", "", ""),
+					item("description", "", "", "", "https://jira.example.com/browse/HIDE-3?focusedCommentId=30001"),
+					item("Comment", "30001", "SECRET_OLD_COMMENT", "", ""),
+					item("WorklogId", "40001", "40001", "", ""),
+				}
+				_, _, dry := importedIssues(t, e, kind, "HIDE",
+					jiratest.FakeIssue{
+						ID: "10001", Key: "HIDE-1", Fields: map[string]any{},
+						Attachments: []jiratest.FakeAttachment{file("20001", "kept.txt"), file("20002", "secret.txt"), file("20003", "same.txt"), file("20004", "same.txt")},
+						Comments:    []jira.Comment{{ID: "30001", Body: mustJSONRaw(resBody), Visibility: restricted, Created: "2026-01-01T00:00:00Z"}},
+						Worklogs:    []jira.Worklog{{ID: "40001", TimeSpentSeconds: 60, Visibility: restricted, Started: "2026-01-01T00:00:00Z"}},
+						Changelogs: []jira.Changelog{
+							change("cl-ok",
+								item("status", "1", "Todo", "3", "Done"),
+								item("Link", "", "", "HIDE-3", "This issue blocks HIDE-3"),
+								item("Parent", "", "", "10003", "HIDE-3"),
+								item("Attachment", "", "", "20001", "kept.txt")),
+							change("cl-mixed", append([]jira.ChangeItem{item("priority", "3", "Medium", "2", "High")}, leftOut...)...),
+							change("cl-none", item("Link", "", "", "HIDE-2", "This issue blocks HIDE-2")),
+						},
+					},
+					jiratest.FakeIssue{ID: "10002", Key: "HIDE-2", Fields: map[string]any{"security": map[string]any{"id": "1"}}},
+					jiratest.FakeIssue{ID: "10003", Key: "HIDE-3", Fields: map[string]any{}},
+				)
+				imp := must(e.StartImport(ctx, e.owner, dry.ID, JiraStartInput{}))(t)
+				runImportToEnd(t, e)
+				imp = must(e.ImportRunView(ctx, e.owner, imp.ID))(t)
+				if imp.State != ImportStateDone || imp.ProjectID == nil {
+					t.Fatalf("import: %s %s", imp.State, imp.StopReason)
+				}
+
+				raw := historyText(t, e, *imp.ProjectID)
+				for _, forbidden := range []string{"HIDE-2", "hide-2", "10002", "HR-7", "secret.txt", "20002", "same.txt", "20004",
+					"gone-before", "29999", "30001", "40001", "SECRET_OLD_COMMENT", "cl-none"} {
+					if strings.Contains(raw, forbidden) {
+						t.Errorf("history names %q:\n%s", forbidden, raw)
+					}
+				}
+				for _, wanted := range []string{"Done", "blocks HIDE-3", `"to":"10003"`, "kept.txt", `"toString":"High"`} {
+					if !strings.Contains(raw, wanted) {
+						t.Errorf("history lacks %q:\n%s", wanted, raw)
+					}
+				}
+				rep := must(e.ImportReportView(ctx, e.owner, imp.ID))(t)
+				if n := reportDiff(rep, "history_items_left_out"); n != int64(len(leftOut))+1 {
+					t.Errorf("items left out = %d, want %d", n, len(leftOut)+1)
+				}
+				for _, row := range rep.Rows {
+					if row.Kind == "history" && (row.JiraCount != 3 || row.ImportedCount != 2 || row.SkippedCount != 1) {
+						t.Errorf("history row: %+v", row)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A download may take longer than a turn; a stop and a shutdown still end it.
+func TestJiraImportLongDownload(t *testing.T) {
+	const turn = 2 * time.Second
+	slowIssue := func() jiratest.FakeIssue {
+		return jiratest.FakeIssue{ID: "1", Key: "SLOW-1", Fields: map[string]any{}, Attachments: []jiratest.FakeAttachment{
+			{Meta: jira.Attachment{ID: "1", Filename: "slow.txt"}, Data: []byte("slow bytes")},
+		}}
+	}
+
+	t.Run("outlasts the turn", func(t *testing.T) {
+		each(t, func(t *testing.T, e *env) {
+			ctx := t.Context()
+			e.importTurnTime = turn
+			fake, _, dry := importedIssues(t, e, jira.KindCloud, "SLOW", slowIssue())
+			var downloads atomic.Int32
+			var lockedFor atomic.Int64
+			base := fake.Client()
+			e.jiraHTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if !strings.Contains(r.URL.Path, "/attachment/content/") {
+					return base.Transport.RoundTrip(r)
+				}
+				downloads.Add(1)
+				var until int64
+				if err := e.DB.Q().Get(ctx, &until, `SELECT locked_until FROM imports WHERE locked_until IS NOT NULL`); err != nil {
+					return nil, err
+				}
+				lockedFor.Store(until - e.clock().UnixMilli())
+				select { // The download is slow: it ends after the turn that began it.
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				case <-time.After(turn + 200*time.Millisecond):
+					return base.Transport.RoundTrip(r)
+				}
+			})}
+			imp := must(e.StartImport(ctx, e.owner, dry.ID, JiraStartInput{}))(t)
+			runImportToEnd(t, e)
+			imp = must(e.ImportRunView(ctx, e.owner, imp.ID))(t)
+			if imp.State != ImportStateDone || downloads.Load() != 1 {
+				t.Fatalf("import: %s %s after %d downloads", imp.State, imp.StopReason, downloads.Load())
+			}
+			if e.count(`SELECT COUNT(*) FROM files WHERE name = 'slow.txt'`) != 1 {
+				t.Fatal("the slow file was not stored")
+			}
+			if got := time.Duration(lockedFor.Load()) * time.Millisecond; got < jira.FileTimeout {
+				t.Fatalf("the lease covers %s of a download of %s", got, jira.FileTimeout)
+			}
+		})
+	})
+
+	for _, end := range []string{"stop", "shutdown"} {
+		t.Run(end+" ends the download", func(t *testing.T) {
+			each(t, func(t *testing.T, e *env) {
+				ctx := t.Context()
+				fake, _, dry := importedIssues(t, e, jira.KindCloud, "SLOW", slowIssue())
+				started := make(chan struct{}, 1)
+				base := fake.Client()
+				e.jiraHTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if !strings.Contains(r.URL.Path, "/attachment/content/") {
+						return base.Transport.RoundTrip(r)
+					}
+					started <- struct{}{}
+					<-r.Context().Done() // Never answers: only the end of the work returns.
+					return nil, r.Context().Err()
+				})}
+				imp := must(e.StartImport(ctx, e.owner, dry.ID, JiraStartInput{}))(t)
+				server, shutdown := context.WithCancel(ctx)
+				defer shutdown()
+				ended := make(chan error, 1)
+				go func() {
+					for {
+						ran, err := e.RunNextImport(server)
+						if err != nil || !ran {
+							ended <- err
+							return
+						}
+					}
+				}()
+				select {
+				case <-started:
+				case err := <-ended:
+					t.Fatalf("the import ended without a download: %v", err)
+				}
+				want := ImportStateRunning
+				if end == "stop" {
+					want = ImportStateStopped
+					must(e.StopImportRun(ctx, e.owner, imp.ID))(t)
+				} else {
+					shutdown()
+				}
+				e.ok(<-ended)
+				imp = must(e.ImportRunView(ctx, e.owner, imp.ID))(t)
+				if imp.State != want {
+					t.Fatalf("state = %s, want %s", imp.State, want)
+				}
+				if e.count(`SELECT COUNT(*) FROM imports WHERE locked_until IS NOT NULL`) != 0 {
+					t.Fatal("the import is still locked")
+				}
+				if e.count(`SELECT COUNT(*) FROM files`) != 0 {
+					t.Fatal("a file was stored")
+				}
+				assertNoTempFiles(t, e.Cfg.FilesDir())
+			})
+		})
+	}
+}
+
+func TestJiraImportForbiddenFile(t *testing.T) {
+	forbidden := func() *http.Response {
+		return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}"))}
+	}
+	for _, tokenDead := range []bool{false, true} {
+		t.Run(fmt.Sprintf("token refused for all: %v", tokenDead), func(t *testing.T) {
+			each(t, func(t *testing.T, e *env) {
+				ctx := t.Context()
+				fake, _, dry := importedIssues(t, e, jira.KindCloud, "LOCK", jiratest.FakeIssue{
+					ID: "1", Key: "LOCK-1", Fields: map[string]any{},
+					Attachments: []jiratest.FakeAttachment{
+						{Meta: jira.Attachment{ID: "1", Filename: "locked.txt", Size: 7}, Data: []byte("locked!")},
+						{Meta: jira.Attachment{ID: "2", Filename: "open.txt"}, Data: []byte("open")},
+					},
+				})
+				var refused atomic.Bool
+				base := fake.Client()
+				e.jiraHTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if strings.HasSuffix(r.URL.Path, "/attachment/content/1") {
+						refused.Store(true)
+						return forbidden(), nil
+					}
+					if tokenDead && refused.Load() {
+						return forbidden(), nil
+					}
+					return base.Transport.RoundTrip(r)
+				})}
+				imp := must(e.StartImport(ctx, e.owner, dry.ID, JiraStartInput{}))(t)
+				runImportToEnd(t, e)
+				imp = must(e.ImportRunView(ctx, e.owner, imp.ID))(t)
+				if tokenDead {
+					if imp.State != ImportStateStopped || imp.StopReason != ImportStopAuthFailed {
+						t.Fatalf("import: %s %s, want stopped %s", imp.State, imp.StopReason, ImportStopAuthFailed)
+					}
+					return
+				}
+				if imp.State != ImportStateDone {
+					t.Fatalf("import: %s %s", imp.State, imp.StopReason)
+				}
+				if e.count(`SELECT COUNT(*) FROM files WHERE name = 'open.txt'`) != 1 {
+					t.Fatal("the file after the refused one is missing")
+				}
+				notes := must(e.ImportNotes(ctx, e.owner, imp.ID, "file_refused", 10, ""))(t)
+				if len(notes) != 1 || !strings.Contains(notes[0].Detail, "locked.txt") || !strings.Contains(notes[0].Detail, "7 bytes") {
+					t.Fatalf("notes: %+v", notes)
+				}
+			})
+		})
+	}
+}
+
+// Self-hosted links and pictures with a text of their own keep it and lead to their file.
+func TestJiraImportLabelledFileLinks(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.Cfg.MaxUploadBytes = 4096
+		file := func(id, name string, data []byte) jiratest.FakeAttachment {
+			return jiratest.FakeAttachment{Meta: jira.Attachment{ID: jira.FlexID(id), Filename: name, Size: int64(len(data))}, Data: data}
+		}
+		_, _, dry := importedIssues(t, e, jira.KindServer, "LBL", jiratest.FakeIssue{
+			ID: "1", Key: "LBL-1",
+			Fields: map[string]any{"description": "[Contract|^contract.pdf] !shot.png|alt=Login! [other.txt|^contract.pdf] [Big|^huge.bin] [Two|^dup.txt]"},
+			Attachments: []jiratest.FakeAttachment{
+				file("11", "contract.pdf", []byte("pdf")), file("12", "shot.png", tinyPNG), file("13", "other.txt", []byte("other")),
+				file("14", "huge.bin", bytes.Repeat([]byte("X"), 9000)), file("15", "dup.txt", []byte("one")), file("16", "dup.txt", []byte("two")),
+			},
+			Comments: []jira.Comment{{ID: "1", Body: mustJSONRaw("[Again|^contract.pdf]"), Created: "2026-01-01T00:00:00Z"}},
+			Worklogs: []jira.Worklog{{ID: "1", Comment: mustJSONRaw("[Hours|^contract.pdf]"), TimeSpentSeconds: 60, Started: "2026-01-01T00:00:00Z"}},
+		})
+		imp := must(e.StartImport(ctx, e.owner, dry.ID, JiraStartInput{}))(t)
+		runImportToEnd(t, e)
+		imp = must(e.ImportRunView(ctx, e.owner, imp.ID))(t)
+		if imp.State != ImportStateDone {
+			t.Fatalf("import: %s %s", imp.State, imp.StopReason)
+		}
+		url := func(name string) string {
+			var id string
+			e.ok(e.DB.Q().Get(ctx, &id, `SELECT id FROM files WHERE name = ?`, name))
+			return filesPath + id
+		}
+		var desc, comment, worklog string
+		e.ok(e.DB.Q().Get(ctx, &desc, `SELECT description FROM issues WHERE project_id = ?`, *imp.ProjectID))
+		e.ok(e.DB.Q().Get(ctx, &comment, `SELECT body FROM comments`))
+		e.ok(e.DB.Q().Get(ctx, &worklog, `SELECT note FROM time_entries`))
+		contract := url("contract.pdf")
+		want := "[Contract](" + contract + ") ![Login](" + url("shot.png") + ") [other.txt](" + contract + `) \[Big\] \[Two\]`
+		if desc != want {
+			t.Errorf("description = %q, want %q", desc, want)
+		}
+		if comment != "[Again]("+contract+")" {
+			t.Errorf("comment = %q", comment)
+		}
+		if worklog != `\[Hours\]` {
+			t.Errorf("work log note = %q", worklog)
+		}
+	})
+}
+
+// An issue whose history Jira no longer returns is named; the others keep theirs.
+func TestJiraImportHistoryGone(t *testing.T) {
+	for _, kind := range []jira.Kind{jira.KindCloud, jira.KindServer} {
+		t.Run(string(kind), func(t *testing.T) {
+			each(t, func(t *testing.T, e *env) {
+				ctx := t.Context()
+				issue := func(n string) jiratest.FakeIssue {
+					return jiratest.FakeIssue{ID: "1000" + n, Key: "GONE-" + n, Fields: map[string]any{}, Changelogs: []jira.Changelog{
+						{ID: "cl-" + n, Created: "2026-01-02T00:00:00Z", Items: []jira.ChangeItem{{Field: "status", FromString: "Todo", ToString: "Done"}}},
+					}}
+				}
+				fake, _, dry := importedIssues(t, e, kind, "GONE", issue("1"), issue("2"), issue("3"))
+				base := fake.Client()
+				e.jiraHTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					gone := strings.HasSuffix(r.URL.Path, "/issue/GONE-2") && strings.Contains(r.URL.RawQuery, "changelog")
+					if strings.HasSuffix(r.URL.Path, "/changelog/bulkfetch") {
+						body, err := io.ReadAll(r.Body)
+						if err != nil {
+							return nil, err
+						}
+						r.Body = io.NopCloser(bytes.NewReader(body))
+						gone = bytes.Contains(body, []byte(`"10002"`))
+					}
+					if gone {
+						return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+					}
+					return base.Transport.RoundTrip(r)
+				})}
+				imp := must(e.StartImport(ctx, e.owner, dry.ID, JiraStartInput{}))(t)
+				runImportToEnd(t, e)
+				imp = must(e.ImportRunView(ctx, e.owner, imp.ID))(t)
+				if imp.State != ImportStateDone || imp.ProjectID == nil {
+					t.Fatalf("import: %s %s", imp.State, imp.StopReason)
+				}
+				raw := historyText(t, e, *imp.ProjectID)
+				if !strings.Contains(raw, `"cl-1"`) || !strings.Contains(raw, `"cl-3"`) || strings.Count(raw, "\n") != 2 {
+					t.Errorf("history of the other issues:\n%s", raw)
+				}
+				notes := must(e.ImportNotes(ctx, e.owner, imp.ID, "history_missing", 10, ""))(t)
+				if len(notes) != 1 || notes[0].ExternalID != "GONE-2" {
+					t.Errorf("notes: %+v", notes)
+				}
+				if n := reportDiff(must(e.ImportReportView(ctx, e.owner, imp.ID))(t), "history_missing"); n != 1 {
+					t.Errorf("report: %d issues without history, want 1", n)
+				}
+			})
+		})
 	}
 }

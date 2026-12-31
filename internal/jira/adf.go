@@ -8,6 +8,8 @@ import (
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/emresimseeek/kura/internal/mdtext"
 )
 
 // ConvertADF converts an Atlassian Document Format (ADF) JSON payload into
@@ -162,7 +164,7 @@ func (r *adfRenderer) renderBlockNodeWithMarker(node jsonVal, inTable bool, dept
 			return body, ""
 		}
 		if len(body) > TextMaxBytes {
-			body, _ = truncateUTF8(body, TextMaxBytes)
+			body = truncateInner(body)
 			r.wTruncated = true
 		}
 		return prefixLines(body, "> ", "> ", ">"), ""
@@ -181,7 +183,7 @@ func (r *adfRenderer) renderBlockNodeWithMarker(node jsonVal, inTable bool, dept
 			return head, ""
 		}
 		if len(body) > TextMaxBytes {
-			body, _ = truncateUTF8(body, TextMaxBytes)
+			body = truncateInner(body)
 			r.wTruncated = true
 		}
 		return head + "\n" + prefixLines(body, "> ", "> ", ">"), ""
@@ -676,6 +678,9 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 		return strings.Join(lines, "<br>")
 	}
 
+	// Leaves add their bytes while a cell is rendered. The table's own size
+	// replaces them, so that no cell counts twice against TextMaxBytes.
+	beforeTable := r.outBytes
 	var rows [][]string
 	var spanLeft [maxTableCols]int
 	tableCols := 0
@@ -694,8 +699,9 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 				rows = append(rows, []string{s})
 				tableCols = max(tableCols, 1)
 				tableBytes += max(len(s)+5, tableCols*3+2)
-				if r.outBytes+tableBytes >= TextMaxBytes {
-					r.wTruncated = true
+				r.outBytes = beforeTable
+				r.addBytes(tableBytes)
+				if r.wTruncated {
 					break
 				}
 			}
@@ -722,6 +728,7 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 			colspan := min(maxTableCols, max(1, cellAttrs.intDefault("colspan", 1)))
 			rowspan := min(maxTableRowspan, max(1, cellAttrs.intDefault("rowspan", 1)))
 			var cellText string
+			cellStart := r.outBytes
 			if typ := cellNode.str("type"); typ != "tableHeader" && typ != "tableCell" {
 				r.c.addUnknown(typ)
 				cellText = r.renderUnknownNode(cellNode, true, depth+1)
@@ -729,6 +736,7 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 				cellText = r.renderBlocks(cellNode.arrVal("content"), true, depth+1)
 			}
 			cellText = strings.ReplaceAll(cellText, "\n", "<br>")
+			r.outBytes = cellStart + len(cellText) + 3
 			if col >= maxTableCols {
 				if cellText != "" {
 					last := len(row) - 1
@@ -764,16 +772,18 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 			tableCols = len(row)
 		}
 		tableBytes += max(rowBytes, tableCols*3+2)
-		if r.outBytes+tableBytes >= TextMaxBytes {
-			r.wTruncated = true
+		r.outBytes = beforeTable
+		r.addBytes(tableBytes)
+		if r.wTruncated {
 			break
 		}
 	}
-	budget := max(0, TextMaxBytes-r.outBytes)
-	table, trunc := formatTable(rows, budget)
+	table, trunc := formatTable(rows, TextMaxBytes-beforeTable)
 	if trunc {
 		r.wTruncated = true
 	}
+	r.outBytes = beforeTable
+	r.addBytes(len(table))
 	return table
 }
 
@@ -830,6 +840,10 @@ func (r *adfRenderer) parseMarks(nodes []jsonVal) adfMarks {
 			r.c.addUnknown("mark:" + typ)
 		}
 	}
+	if m.code {
+		// A code span takes no emphasis: runs that differ only there are one span.
+		m.strong, m.em, m.strike, m.underline = false, false, false, false
+	}
 	return m
 }
 
@@ -882,6 +896,12 @@ func (r *adfRenderer) renderInlines(nodes []jsonVal, inTable bool, depth int, li
 					prev.text = string(out[prevPlainStart:])
 				}
 			}
+		}
+		// The piece before is read only when this one opens a span.
+		endsCode := hasPrev && strings.HasPrefix(pc.text, "`") && mdtext.EndsWithCodeSpan(prev.text)
+		if sep := separateCodeSpan(endsCode, pc.text); sep != "" {
+			out = append(out, sep...)
+			r.addBytes(len(sep))
 		}
 		if pc.isPlain {
 			prevPlainStart = len(out)
