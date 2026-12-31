@@ -930,6 +930,9 @@ func (s *Service) ProjectRepos(ctx context.Context, a Actor, projectID string) (
 	if err != nil {
 		return nil, err
 	}
+	if a.outsideConfined() {
+		return nil, errOutsideScope
+	}
 	out, err := selectProjectRepos(ctx, q, `WHERE pr.project_id = ? AND pr.enabled ORDER BY pr.enabled_at, pr.id`, projectID)
 	if acc.Level < canManage {
 		for i := range out {

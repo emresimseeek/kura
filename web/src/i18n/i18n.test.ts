@@ -183,6 +183,59 @@ describe("details of the server", () => {
     expect(translateDetail("1 box is still open. Something new")).toBeUndefined();
   });
 
+  it("translates no-next-event details in Turkish", () => {
+    setLocale("tr");
+    expect(
+      translateDetail("No next event: in progress, last job done (assigned), no open job"),
+    ).toBe("Sonraki olay yok: sürüyor, son job bitti (atama), açık job yok");
+    expect(
+      translateDetail(
+        "No next event: in review, pull request #60 open and green, no verdict, no review job",
+      ),
+    ).toBe(
+      "Sonraki olay yok: incelemede, pull request #60 açık ve yeşil, karar yok, review job'ı yok",
+    );
+    expect(
+      translateDetail("No next event: in review, no pull request, no verdict, no review job"),
+    ).toBe("Sonraki olay yok: incelemede, pull request yok, karar yok, review job'ı yok");
+    expect(
+      translateDetail(
+        "No next event: in review, pull request #61 open and green, verdict ok, merge wake has no hold and no due time, no merge job",
+      ),
+    ).toBe(
+      "Sonraki olay yok: incelemede, pull request #61 açık ve yeşil, karar: ok, merge uyandırmasında bekletme ve süre yok, merge job'ı yok",
+    );
+    expect(
+      translateDetail(
+        "No next event: in review, pull request #62 draft with no checks reported, verdict changes on older head, update merge ended in conflict, no merge job",
+      ),
+    ).toBe(
+      "Sonraki olay yok: incelemede, pull request #62 taslak, check bildirilmedi, eski commit'te karar: değişiklik istiyor, güncelleme merge'i conflict ile bitti, merge job'ı yok",
+    );
+    expect(translateDetail("No next event: in progress, something new")).toBeUndefined();
+  });
+
+  it("translates stalled release details in Turkish", () => {
+    setLocale("tr");
+    expect(translateDetail("Ready with no tag requested")).toBe("Tag istenmeden hazır");
+    expect(
+      translateDetail("Open tasks waiting on outside blockers: KUR-1 (blocked by KUR-2)"),
+    ).toBe("Dış engelleyicileri bekleyen açık görevler: KUR-1 (engelleyen: KUR-2)");
+    expect(
+      translateDetail(
+        "Open tasks waiting on outside blockers: KUR-1 (blocked by KUR-2, 2 hidden blockers, and 1 more), KUR-3 (blocked by 1 hidden blocker), and 4 more",
+      ),
+    ).toBe(
+      "Dış engelleyicileri bekleyen açık görevler: KUR-1 (engelleyen: KUR-2, 2 gizli engelleyici ve 1 tane daha), KUR-3 (engelleyen: 1 gizli engelleyici) ve 4 tane daha",
+    );
+    expect(
+      translateDetail("Open tasks waiting on outside blockers: KUR-1 (blocked by something new)"),
+    ).toBeUndefined();
+    expect(
+      translateDetail("Open tasks waiting on outside blockers: something new"),
+    ).toBeUndefined();
+  });
+
   it("translate new and stored missing fields and sections refusals in Turkish", () => {
     setLocale("tr");
     const cases: [string, string][] = [

@@ -212,6 +212,7 @@ export const issues = {
   "needs.release.workflow_blocked": "Tag {tag} needs a person",
   "needs.release.workflow_blocked_sub": "Commit changes workflow files",
   "needs.release.tag_failed": "Tag {tag} workflow failed",
+  "needs.release.stalled": "Release {name} is stalled",
   "needs.release.openRun": "Run",
   "needs.agent.signed_out": "{program} is signed out on {runner}",
   "needs.agent.signed_out_sub": "Sign in again",

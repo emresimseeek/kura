@@ -907,10 +907,24 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID, of string) 
 		}
 		nowTime := s.clock()
 		nowMs := nowTime.UnixMilli()
+		var allowedIssues map[string]bool
+		var allowedIDs []string
+		if a.outsideConfined() {
+			var err error
+			allowedIssues, allowedIDs, err = s.outsideAllowedIssues(ctx, q, a)
+			if err != nil {
+				return nil, err
+			}
+		}
 		var openJobs []AgentJob
 		if err := q.Select(ctx, &openJobs, jobSelect+`WHERE j.project_id = ? AND j.agent_id IS NOT NULL AND j.state IN ('queued', 'running', 'waiting')
 			ORDER BY CASE j.state WHEN 'running' THEN 0 WHEN 'waiting' THEN 1 ELSE 2 END, j.id DESC`, projectID); err != nil {
 			return nil, err
+		}
+		if a.outsideConfined() {
+			openJobs = slices.DeleteFunc(openJobs, func(j AgentJob) bool {
+				return j.IssueID == nil || !allowedIssues[*j.IssueID]
+			})
 		}
 		if err := fillJobs(ctx, q, openJobs, a.UserID, nowMs); err != nil {
 			return nil, err
@@ -974,7 +988,18 @@ func (s *Service) TeamNodes(ctx context.Context, a Actor, projectID, of string) 
 			Tokens  int64  `db:"tokens"`
 		}
 		var err error
-		if teamOf == a.UserID {
+		if a.outsideConfined() {
+			if len(allowedIDs) > 0 {
+				var tf filter
+				tf.in("j.issue_id", allowedIDs)
+				args := slices.Concat([]any{projectID}, tf.args, []any{startMs, nextMs})
+				err = q.Select(ctx, &tokenRows, `SELECT j.agent_id, COALESCE(CAST(SUM(j.tokens_used) AS BIGINT), 0) AS tokens
+					FROM agent_jobs j
+					WHERE j.project_id = ? AND j.agent_id IS NOT NULL AND `+tf.String()+`
+						AND COALESCE(j.started_at, j.created_at) >= ? AND COALESCE(j.started_at, j.created_at) < ?
+					GROUP BY j.agent_id`, args...)
+			}
+		} else if teamOf == a.UserID {
 			err = q.Select(ctx, &tokenRows, `SELECT j.agent_id, COALESCE(CAST(SUM(j.tokens_used) AS BIGINT), 0) AS tokens
 				FROM agent_jobs j
 				WHERE j.project_id = ? AND j.agent_id IS NOT NULL
@@ -3124,6 +3149,9 @@ func (s *Service) AgentProposals(ctx context.Context, a Actor, projectID, state 
 	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return nil, err
 	}
+	if a.outsideConfined() {
+		return nil, errOutsideScope
+	}
 	owner := a.UserID
 	if a.Kind == "agent" {
 		var err error
@@ -3407,6 +3435,9 @@ func (s *Service) PlannedWorks(ctx context.Context, a Actor, projectID string) (
 	q := s.DB.Q()
 	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return nil, err
+	}
+	if a.outsideConfined() {
+		return nil, errOutsideScope
 	}
 	out := []PlannedWork{}
 	err := q.Select(ctx, &out, `SELECT `+plannedWorkCols+` FROM planned_work WHERE project_id = ? ORDER BY next_run_at ASC, id ASC`, projectID)

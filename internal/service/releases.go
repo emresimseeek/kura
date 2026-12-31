@@ -104,6 +104,13 @@ func (s *Service) Releases(ctx context.Context, a Actor, projectID string) ([]Re
 	if err := q.Select(ctx, &out, releaseSelect+`WHERE r.project_id = ? ORDER BY r.rank, r.id`, projectID); err != nil {
 		return nil, err
 	}
+	if a.outsideConfined() {
+		for i := range out {
+			out[i].Notes = ""
+			out[i].NotesFrom = ""
+		}
+		return out, nil
+	}
 	if err := attachGit(ctx, q, out, `JOIN releases r ON r.id = g.release_id WHERE r.project_id = ?`, projectID); err != nil {
 		return nil, err
 	}
@@ -112,7 +119,13 @@ func (s *Service) Releases(ctx context.Context, a Actor, projectID string) ([]Re
 
 func (s *Service) Release(ctx context.Context, a Actor, id string) (Release, error) {
 	r, _, err := s.release(ctx, s.DB.Q(), a, id, canRead)
-	return r, err
+	if err != nil {
+		return Release{}, err
+	}
+	if a.outsideConfined() {
+		return Release{}, errOutsideScope
+	}
+	return r, nil
 }
 
 func loadRelease(ctx context.Context, q *store.Q, id string) (Release, error) {

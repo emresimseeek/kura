@@ -278,12 +278,33 @@ func reportProjects(ctx context.Context, q *store.Q, workspaceID string, visible
 		if err != nil {
 			return nil, err
 		}
+		var noNextIDs []string
 		for i := range rows {
 			if jd, ok := jobDetails[rows[i].ID]; ok {
 				rows[i].JobReason = jd.Reason
 				rows[i].JobDetail = jd.Detail
 				rows[i].JobNextStep = jd.NextStep
 				rows[i].JobAt = jd.Since
+			}
+			if rows[i].ResolvedAt == nil && rows[i].ArchivedAt == nil && rows[i].JobReason != "waiting" {
+				noNextIDs = append(noNextIDs, rows[i].ID)
+			}
+		}
+		if len(noNextIDs) > 0 {
+			nnDetails, err := escalatedNoNextNeedDetails(ctx, q, noNextIDs)
+			if err != nil {
+				return nil, err
+			}
+			for i := range rows {
+				if rows[i].JobReason == "waiting" {
+					continue
+				}
+				if nn, ok := nnDetails[rows[i].ID]; ok {
+					rows[i].JobReason = "waiting"
+					rows[i].JobDetail = nn.Detail
+					rows[i].JobNextStep = "Review the issue and decide how to continue"
+					rows[i].JobAt = nn.Since
+				}
 			}
 		}
 	}
@@ -390,7 +411,7 @@ func reportRows(ctx context.Context, q *store.Q, projects []string, since int64,
 		f.in("i.id", allowedIDs)
 	}
 	f.add("i.deleted_at IS NULL")
-	f.add(`i.resolved_at >= ? OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND (st.waits_for_person OR i.agent_state IS NOT NULL OR x.id IS NOT NULL OR i.created_at >= ? OR `+jobWaitingSQL+` OR `+jobFailedSQL+`))`, since, since)
+	f.add(`i.resolved_at >= ? OR (i.resolved_at IS NULL AND i.archived_at IS NULL AND (st.waits_for_person OR i.agent_state IS NOT NULL OR x.id IS NOT NULL OR i.created_at >= ? OR `+jobWaitingSQL+` OR `+jobFailedSQL+` OR `+leadNoNextEscalatedSQL+`))`, since, since)
 	var rows []reportRow
 	return rows, q.Select(ctx, &rows, `SELECT i.id, i.project_id, p.key || '-' || i.number AS issue_key, i.title, i.status_id, st.waits_for_person, i.assignee_id,
 			i.agent_state, i.agent_state_at, i.created_at, i.resolved_at, i.archived_at,

@@ -120,6 +120,9 @@ func (s *Service) ProjectCode(ctx context.Context, a Actor, projectID string) (C
 	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return Code{}, err
 	}
+	if a.outsideConfined() {
+		return Code{}, errOutsideScope
+	}
 	next, err := firstPlanned(ctx, q, projectID)
 	if err != nil {
 		return Code{}, err
@@ -140,6 +143,9 @@ func (s *Service) ReleaseCode(ctx context.Context, a Actor, id string) (out Code
 	r, _, err := s.release(ctx, q, a, id, canRead)
 	if err != nil {
 		return out, err
+	}
+	if a.outsideConfined() {
+		return out, errOutsideScope
 	}
 	if r.State == "planned" {
 		next, err := firstPlanned(ctx, q, r.ProjectID)

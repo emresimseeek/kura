@@ -1813,7 +1813,7 @@ export interface ReleaseTag {
 }
 
 export interface ReleaseNeed {
-  kind: "announced" | "workflow_blocked" | "tag_failed";
+  kind: "announced" | "workflow_blocked" | "tag_failed" | "stalled";
   release_id: string;
   release_name: string;
   project_id: string;
