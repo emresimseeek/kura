@@ -19,6 +19,10 @@ import { releaseShow } from "./address";
 import { NotPublic, VisitorHeader } from "./frame";
 import { VisitorScreenSkeleton } from "./skeletons";
 
+/** The address of the list, or of one version, as a visitor has it. */
+const addressOf = (projectId: string, releaseId?: string) =>
+  `/public/${projectId}/releases${releaseId ? `/${releaseId}` : ""}`;
+
 const link =
   "rounded-sm outline-none hover:underline hover:underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -40,7 +44,7 @@ export function VisitorReleases({ projectId, preview }: { projectId: string; pre
   if (list.isPending) return <VisitorScreenSkeleton />;
   if (!project) return <Missing error={list.error} onRetry={() => void list.refetch()} />;
   return (
-    <Frame project={project} heading preview={preview}>
+    <Frame project={project} back={addressOf(projectId)} heading preview={preview}>
       {releases.length === 0 && (
         <EmptyState
           icon={Package}
@@ -56,6 +60,7 @@ export function VisitorReleases({ projectId, preview }: { projectId: string; pre
               projectId={projectId}
               release={release}
               preview={preview}
+              back={addressOf(projectId)}
               linked={!preview}
             />
           ))}
@@ -85,7 +90,7 @@ export function VisitorRelease({ projectId, releaseId }: { projectId: string; re
     return <Missing error={release.error} onRetry={() => void release.refetch()} />;
   }
   return (
-    <Frame project={release.data.project}>
+    <Frame project={release.data.project} back={addressOf(projectId, releaseId)}>
       <Column>
         <Link
           to="/public/$projectId/releases"
@@ -94,7 +99,13 @@ export function VisitorRelease({ projectId, releaseId }: { projectId: string; re
         >
           {t("planning.public.releases.all")}
         </Link>
-        <Notes projectId={projectId} release={release.data} preview={false} level={1} />
+        <Notes
+          projectId={projectId}
+          release={release.data}
+          preview={false}
+          back={addressOf(projectId, releaseId)}
+          level={1}
+        />
       </Column>
     </Frame>
   );
@@ -102,11 +113,14 @@ export function VisitorRelease({ projectId, releaseId }: { projectId: string; re
 
 function Frame({
   project,
+  back,
   heading,
   preview,
   children,
 }: {
   project: PublicReleaseProject;
+  /** Where the visitor is, to come back to after signing in. */
+  back: string;
   heading?: boolean;
   preview?: boolean;
   children: ReactNode;
@@ -117,6 +131,7 @@ function Frame({
         title={project.name}
         icon={<ProjectIcon project={project} className="size-4" />}
         detail={t("planning.public.releases.title")}
+        back={back}
         heading={heading}
         preview={preview}
       />
@@ -142,14 +157,15 @@ interface NotesProps {
   projectId: string;
   release: PublicRelease;
   preview: boolean;
+  back: string;
   /** The name leads to the version alone. */
   linked?: boolean;
   /** 1 where the version is what the screen is about. */
   level?: 1 | 2;
 }
 
-function Notes({ projectId, release, preview, linked, level = 2 }: NotesProps) {
-  const show = useMemo(() => releaseShow(projectId, preview), [projectId, preview]);
+function Notes({ projectId, release, preview, back, linked, level = 2 }: NotesProps) {
+  const show = useMemo(() => releaseShow(projectId, preview, back), [projectId, preview, back]);
   const Heading = level === 1 ? "h1" : "h2";
   return (
     <article className="grid min-w-0 grid-cols-1 gap-2">

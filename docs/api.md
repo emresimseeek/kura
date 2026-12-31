@@ -1857,7 +1857,8 @@ holds. For other kinds, or many issues at once, it refetches what it shows. It r
 growing delay and refetches everything after reconnecting.
 
 `kind` is an event kind, or one that is not in the history: `issue.moved` (new place),
-`issue.usage` (an agent's program told what a run used), `label.updated`, `filter.updated`, `template.updated`, `issue_template.updated`, `git.updated` (a GitHub account, or with `project_id` a
+`issue.usage` (an agent's program told what a run used), `label.updated`, `filter.updated`, `space.updated` (a wiki was made
+public or private; those who read it hear of it), `template.updated`, `issue_template.updated`, `git.updated` (a GitHub account, or with `project_id` a
 connected repository) and `notification`, which only its
 receiver gets. IDs that do not apply are left out, and clients accept kinds they do not know.
 Access is checked for each message. The connection closes when the session ends or access is

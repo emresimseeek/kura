@@ -1,3 +1,4 @@
+import { markedAccount } from "@/api/session";
 import type { Show } from "@/components/editor/markdown-view";
 import { t } from "@/i18n";
 
@@ -25,9 +26,12 @@ function below(href: string, root: string): string | undefined {
     : undefined;
 }
 
+/** The sign-in that leads back to a path of this app. The sign-in refuses every other address. */
+const signInTo = (back: string) => `/sign-in?redirect=${encodeURIComponent(back)}`;
+
 /** How a text of the wiki is shown. Signing in from a page leads to that page itself. */
 export function wikiShow(spaceId: string, pageId: string, preview: boolean): Show {
-  const signIn = `/sign-in?redirect=${encodeURIComponent(`/p/${pageId}`)}`;
+  const signIn = signInTo(`/p/${pageId}`);
   return {
     words,
     address: (href) => {
@@ -41,13 +45,19 @@ export function wikiShow(spaceId: string, pageId: string, preview: boolean): Sho
   };
 }
 
-/** How release notes are shown. A preview has no screen for one version, so it stays on the list. */
-export function releaseShow(projectId: string, preview: boolean): Show {
+/**
+ * How release notes are shown. Signing in from them leads back to the address the visitor was at,
+ * `back`. A preview has no screen for one version, so it stays on the list.
+ */
+export function releaseShow(projectId: string, preview: boolean, back: string): Show {
   return {
     words,
-    address: (href) =>
-      preview && below(href, `/public/${projectId}/releases`) !== undefined
+    address: (href) => {
+      // To who is signed in already it would lead to where they are.
+      if (href === "/sign-in") return markedAccount() === null ? signInTo(back) : href;
+      return preview && below(href, `/public/${projectId}/releases`) !== undefined
         ? `/preview/releases/${projectId}`
-        : href,
+        : href;
+    },
   };
 }

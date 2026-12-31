@@ -110,7 +110,7 @@ describe("a visitor", () => {
             name: "v1.0.0",
             release_date: "2026-01-15",
             released_at: time,
-            notes: "Faster search.",
+            notes: "Faster search.\n\n[Sign in to view issue](/sign-in)",
             markdown_url: markdown,
           },
         ],
@@ -125,6 +125,13 @@ describe("a visitor", () => {
       "href",
       markdown,
     );
+    // Signing in, from the top or from what is private, leads back here.
+    for (const name of ["Sign in", "Sign in to view issue"]) {
+      const href = screen.getByRole("link", { name }).getAttribute("href") ?? "";
+      const link = new URL(href, window.location.origin);
+      expect(link.pathname).toBe("/sign-in");
+      expect(link.searchParams.get("redirect")).toBe("/public/project-1/releases");
+    }
     expect(needSession(calls)).toEqual([]);
   });
 });

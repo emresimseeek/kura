@@ -20,10 +20,12 @@ interface SignInProps {
 function SignIn({ back, variant = "outline", preview = false }: SignInProps) {
   // A preview shows the button as a visitor reads it.
   const signedIn = !preview && markedAccount() !== null;
+  // Opening Kura from a public screen must not lead to that screen again.
+  const redirect = signedIn && back?.startsWith("/public/") ? undefined : back;
   return (
     <Button asChild variant={variant} size="sm">
       {/* Loading it ahead would ask for the account, which a visitor is refused. */}
-      <Link to="/sign-in" search={{ redirect: back }} preload={false}>
+      <Link to="/sign-in" search={{ redirect }} preload={false}>
         {t(signedIn ? "wiki.public.open" : "wiki.public.signIn")}
       </Link>
     </Button>

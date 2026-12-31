@@ -148,6 +148,10 @@ func (s *Service) UpdateSpace(ctx context.Context, a Actor, id string, in SpaceI
 					return err
 				}
 				sp.PublicWiki = *in.PublicWiki
+				// Those who read the wiki see on it whether everybody can.
+				if err := s.announce(ctx, q, a, Event{WorkspaceID: sp.WorkspaceID, ProjectID: sp.ProjectID, Kind: "space.updated"}); err != nil {
+					return err
+				}
 			}
 		}
 		out = sp
