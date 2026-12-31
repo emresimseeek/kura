@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -509,6 +510,20 @@ func (w *world) checkMessages(ctx context.Context, step int) (*Violation, error)
 		if row.JobState == "queued" || row.JobState == "running" || row.JobState == "waiting" {
 			continue
 		}
+		if (m.inputKind == "comment" || m.inputKind == "mentioned") &&
+			row.JobState == "canceled" && row.JobDetail == "Given to somebody else" && m.commentID != "" {
+			// Per internal/service/job_handover.go, session-bound comment/mentioned
+			// notices stay on the canceled job on reassignment because the comment
+			// remains on the issue for the next assignee's fresh session.
+			var commentExists bool
+			if cErr := w.db.Q().Get(ctx, &commentExists, `SELECT EXISTS (SELECT 1 FROM comments WHERE id = ?)`, m.commentID); cErr != nil {
+				return nil, cErr
+			}
+			if commentExists {
+				m.resolved = true
+				continue
+			}
+		}
 		heard, hErr := w.senderHeardWhy(ctx, *m)
 		if hErr != nil {
 			return nil, hErr
@@ -534,31 +549,76 @@ func (w *world) checkMessages(ctx context.Context, step int) (*Violation, error)
 }
 
 func (w *world) senderHeardWhy(ctx context.Context, m sentMessage) (bool, error) {
-	var hasInput bool
-	err := w.db.Q().Get(ctx, &hasInput, `SELECT EXISTS (
-		SELECT 1 FROM agent_job_inputs inp
-		JOIN agent_jobs j ON j.id = inp.job_id
-		WHERE j.agent_id = ? AND inp.id <> ? AND inp.created_at >= ?
-			AND (inp.kind IN ('talk_no_answer', 'message_limit', 'agent_stopped')
-				OR (inp.kind IN ('comment', 'message') AND (inp.body LIKE ? OR inp.body LIKE ?)))
-			AND (j.issue_id = ? OR inp.body LIKE ? OR inp.body LIKE ?)
-	)`, m.fromAgentID, m.inputID, m.sentAtMS, "%"+m.commentID+"%", "%unread%", m.issueID, "%"+m.issueKey+"%", "%"+m.commentID+"%")
-	if err != nil {
-		return false, err
+	if !m.fromHuman {
+		var inputs []struct {
+			Kind    string `db:"kind"`
+			Body    string `db:"body"`
+			MetaRaw string `db:"meta"`
+			TalkID  string `db:"talk_id"`
+		}
+		if err := w.db.Q().Select(ctx, &inputs, `SELECT inp.kind, inp.body, inp.meta, COALESCE(j.talk_id, '') AS talk_id
+			FROM agent_job_inputs inp
+			JOIN agent_jobs j ON j.id = inp.job_id
+			WHERE j.agent_id = ? AND inp.id <> ? AND inp.created_at >= ?
+				AND inp.kind IN ('talk_no_answer', 'comment', 'message')`,
+			m.fromAgentID, m.inputID, m.sentAtMS); err != nil {
+			return false, err
+		}
+		for _, inp := range inputs {
+			switch inp.Kind {
+			case "talk_no_answer":
+				var meta struct {
+					WaiterID string `json:"waiter_id"`
+				}
+				if inp.MetaRaw == "" || json.Unmarshal([]byte(inp.MetaRaw), &meta) != nil || meta.WaiterID == "" {
+					continue
+				}
+				var matched bool
+				err := w.db.Q().Get(ctx, &matched, `SELECT EXISTS (
+					SELECT 1 FROM talk_waiters w
+					WHERE w.id = ? AND w.asker_agent_id = ?
+						AND (? = '' OR w.talk_id = ?)
+						AND (
+							w.question_input_id = ?
+							OR (? <> '' AND w.comment_id = ?)
+							OR (? <> '' AND w.target_job_id = ? AND w.issue_id = ? AND (? = '' OR w.asked_agent_id = ?))
+						)
+				)`, meta.WaiterID, m.fromAgentID, inp.TalkID, inp.TalkID,
+					m.inputID,
+					m.commentID, m.commentID,
+					m.jobID, m.jobID, m.issueID, m.toAgentID, m.toAgentID)
+				if err != nil {
+					return false, err
+				}
+				if matched {
+					return true, nil
+				}
+			case "comment", "message":
+				// Never match an empty commentID (LIKE '%%' would match every body).
+				if m.commentID != "" && strings.Contains(inp.Body, m.commentID) {
+					return true, nil
+				}
+			}
+		}
 	}
-	if hasInput {
-		return true, nil
+	if m.toAgentID != "" && m.jobID != "" {
+		var hasNotif bool
+		err := w.db.Q().Get(ctx, &hasNotif, `SELECT EXISTS (
+			SELECT 1 FROM notifications n
+			JOIN events e ON e.id = n.event_id
+			JOIN agent_jobs j ON j.id = ?
+			WHERE n.user_id = ? AND e.issue_id = ? AND n.created_at >= ?
+				AND e.kind = 'agent.stopped'
+				AND COALESCE(e.new_value, '') = ?
+				AND j.state = 'stopped'
+				AND ((? <> '' AND e.id > ?) OR (? = '' AND e.created_at > ?))
+		)`, m.jobID, m.fromAgentID, m.issueID, m.sentAtMS, m.toAgentID, m.sentEventID, m.sentEventID, m.sentEventID, m.sentAtMS)
+		if err != nil {
+			return false, err
+		}
+		if hasNotif {
+			return true, nil
+		}
 	}
-	var hasNotif bool
-	err = w.db.Q().Get(ctx, &hasNotif, `SELECT EXISTS (
-		SELECT 1 FROM notifications n
-		JOIN events e ON e.id = n.event_id
-		WHERE n.user_id = ? AND e.issue_id = ? AND n.created_at >= ?
-			AND e.kind IN ('agent.message_limit', 'agent.stopped', 'agent.canceled', 'agent.failed')
-			AND (? = '' OR e.id > ?)
-	)`, m.fromAgentID, m.issueID, m.sentAtMS, m.sentEventID, m.sentEventID)
-	if err != nil {
-		return false, err
-	}
-	return hasNotif, nil
+	return false, nil
 }

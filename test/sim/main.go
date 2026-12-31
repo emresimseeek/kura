@@ -76,17 +76,22 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 }
 
 func main() {
+	os.Exit(runMain(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func runMain(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	defer cleanupPGTemplate()
-	o, err := parseOptions(os.Args[1:], os.Stderr)
+	o, err := parseOptions(args, stderr)
 	if err == nil {
-		err = runCLI(ctx, o, os.Stdout)
+		err = runCLI(ctx, o, stdout)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "sim:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "sim:", err)
+		return 1
 	}
+	return 0
 }
 
 func runCLI(ctx context.Context, o options, out io.Writer) error {

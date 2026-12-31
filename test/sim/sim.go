@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -79,13 +80,20 @@ type savedRunnerCall struct {
 	fn    func(ctx context.Context, w *world) (string, string)
 }
 
+type jobAttempt struct {
+	jobID   string
+	attempt int64
+}
+
 type sentMessage struct {
 	commentID   string
 	inputID     string
+	inputKind   string
 	sentEventID string
 	issueID     string
 	issueKey    string
 	fromAgentID string
+	fromHuman   bool
 	toAgentID   string
 	jobID       string
 	sentAtMS    int64
@@ -127,6 +135,7 @@ type world struct {
 	sentCalls        []savedRunnerCall
 	delayedCalls     []savedRunnerCall
 	sentMessages     []sentMessage
+	endedAttempts    map[jobAttempt]bool
 	pendingViolation *Violation
 	records          []Record
 	restoreSvcClock  func()
@@ -265,6 +274,7 @@ func newWorld(ctx context.Context, cfg Config) (*world, error) {
 		fake:            fake,
 		prByIssue:       map[string]*simPR{},
 		mainRevBySHA:    map[string]int{},
+		endedAttempts:   map[jobAttempt]bool{},
 		instanceSeq:     1,
 		instanceName:    "sim-runner-1",
 		restoreSvcClock: restoreClock,
@@ -522,6 +532,99 @@ func (w *world) jobsWithReason(reason string) []service.RunnerJob {
 	return out
 }
 
+func (w *world) setPendingViolation(v *Violation) {
+	if w.pendingViolation == nil {
+		w.pendingViolation = v
+	}
+}
+
+func (w *world) hasSentInput(inputID string) bool {
+	if inputID == "" {
+		return false
+	}
+	for _, m := range w.sentMessages {
+		if m.inputID == inputID {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *world) hasSentComment(commentID string) bool {
+	if commentID == "" {
+		return false
+	}
+	for _, m := range w.sentMessages {
+		if m.commentID == commentID {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *world) callRunnerEnd(ctx context.Context, jobID string, endIn service.RunnerEndInput) error {
+	err := w.svc.RunnerEnd(ctx, w.runner, jobID, endIn)
+	if err == nil {
+		w.endedAttempts[jobAttempt{jobID: jobID, attempt: endIn.Attempt}] = true
+	}
+	return err
+}
+
+func (w *world) trackCommentInputs(ctx context.Context, commentID, issueID, issueKey, authorID string, sentAtMS int64) error {
+	var rows []struct {
+		ID      string `db:"id"`
+		Kind    string `db:"kind"`
+		JobID   string `db:"job_id"`
+		ToAgent string `db:"to_agent_id"`
+		EventID string `db:"event_id"`
+	}
+	if err := w.db.Q().Select(ctx, &rows, `SELECT inp.id, inp.kind, inp.job_id, COALESCE(j.agent_id, '') AS to_agent_id, e.id AS event_id
+		FROM agent_job_inputs inp
+		JOIN agent_jobs j ON j.id = inp.job_id
+		JOIN events e ON e.id = inp.event_id
+		WHERE e.issue_id = ? AND inp.kind IN ('comment', 'mentioned')
+			AND (
+				(e.kind = 'comment.created' AND COALESCE(e.new_value, '') = ?)
+				OR (e.kind = 'mentioned' AND EXISTS (
+					SELECT 1 FROM notifications n WHERE n.event_id = e.id AND COALESCE(n.comment_id, '') = ?
+				))
+			)
+		ORDER BY inp.id`, issueID, commentID, commentID); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if w.hasSentInput(r.ID) {
+			continue
+		}
+		w.sentMessages = append(w.sentMessages, sentMessage{
+			commentID:   commentID,
+			inputID:     r.ID,
+			inputKind:   r.Kind,
+			sentEventID: r.EventID,
+			issueID:     issueID,
+			issueKey:    issueKey,
+			fromAgentID: authorID,
+			fromHuman:   true,
+			toAgentID:   r.ToAgent,
+			jobID:       r.JobID,
+			sentAtMS:    sentAtMS,
+		})
+	}
+	return nil
+}
+
+func (w *world) lookupAgentMessagedEventID(ctx context.Context, issueID, actorID, toAgentID string, atMS int64) (string, error) {
+	var id string
+	err := w.db.Q().Get(ctx, &id, `SELECT id FROM events
+		WHERE issue_id = ? AND kind = 'agent.messaged'
+			AND COALESCE(actor_id, '') = ? AND COALESCE(new_value, '') = ? AND created_at = ?
+		ORDER BY id DESC LIMIT 1`, issueID, actorID, toAgentID, atMS)
+	if store.NotFound(err) {
+		return "", nil
+	}
+	return id, err
+}
+
 func (w *world) recordPush(ctx context.Context, issueID string, prNum int64, sha, agentID string, jobID *string) error {
 	return w.db.Q().Exec(ctx,
 		`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -637,32 +740,38 @@ func (w *world) doMessage(ctx context.Context, idx int, ev Event) (string, strin
 				}
 				if !out.Queued {
 					if strings.TrimSpace(out.Note) == "" {
-						w.pendingViolation = &Violation{
+						w.setPendingViolation(&Violation{
 							Rule:      ruleMessageLost,
 							IssueKey:  is.key,
 							MessageID: out.Comment.ID,
 							Reason:    "message was not queued and returned no note telling sender why",
-						}
+						})
 					}
 					return "ok", "not_queued"
 				}
-				var inputID string
-				_ = w.db.Q().Get(ctx, &inputID, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND author_id = ? AND kind IN ('agent_message', 'talk_agent_answer') ORDER BY created_at DESC, id DESC LIMIT 1`, out.JobID, sender.id)
-				if inputID == "" {
-					w.pendingViolation = &Violation{
+				var inp struct {
+					ID   string `db:"id"`
+					Kind string `db:"kind"`
+				}
+				_ = w.db.Q().Get(ctx, &inp, `SELECT id, kind FROM agent_job_inputs WHERE job_id = ? AND author_id = ? AND kind IN ('agent_message', 'talk_answer') ORDER BY created_at DESC, id DESC LIMIT 1`, out.JobID, sender.id)
+				if inp.ID == "" || w.hasSentInput(inp.ID) {
+					w.setPendingViolation(&Violation{
 						Rule:      ruleMessageLost,
 						IssueKey:  is.key,
 						JobID:     out.JobID,
 						MessageID: out.Comment.ID,
 						Reason:    "MessageAgent returned queued=true but no agent_job_inputs row was stored",
-					}
+					})
 					return "ok", "queued_missing_input"
 				}
-				var sentEventID string
-				_ = w.db.Q().Get(ctx, &sentEventID, `SELECT id FROM events WHERE issue_id = ? AND kind = 'agent.messaged' AND ref = ? ORDER BY id DESC LIMIT 1`, is.id, out.Comment.ID)
+				sentEventID, err := w.lookupAgentMessagedEventID(ctx, is.id, sender.id, target.id, sentAt)
+				if err != nil {
+					return resultOf(err)
+				}
 				w.sentMessages = append(w.sentMessages, sentMessage{
 					commentID:   out.Comment.ID,
-					inputID:     inputID,
+					inputID:     inp.ID,
+					inputKind:   inp.Kind,
 					sentEventID: sentEventID,
 					issueID:     is.id,
 					issueKey:    is.key,
@@ -675,7 +784,13 @@ func (w *world) doMessage(ctx context.Context, idx int, ev Event) (string, strin
 			}
 		}
 	}
-	_, err := w.svc.AddComment(ctx, w.owner, is.id, "", text, "")
+	sentAt := w.fake.Now().UnixMilli()
+	cm, err := w.svc.AddComment(ctx, w.owner, is.id, "", text, "")
+	if err == nil {
+		if tErr := w.trackCommentInputs(ctx, cm.ID, is.id, is.key, w.owner.UserID, sentAt); tErr != nil {
+			return resultOf(tErr)
+		}
+	}
 	return resultOf(err)
 }
 
@@ -690,6 +805,16 @@ func (w *world) doJobTake(ctx context.Context, mode string) (string, string, err
 		_, err := w.svc.PollRunner(ctx, w.runner, pollIn)
 		return resultOf(err)
 	})
+	for _, j := range out.Jobs {
+		if w.endedAttempts[jobAttempt{jobID: j.ID, attempt: j.Attempt}] {
+			w.setPendingViolation(&Violation{
+				Rule:     ruleNoDuplicateRun,
+				IssueKey: j.Issue.Key,
+				JobID:    j.ID,
+				Reason:   fmt.Sprintf("PollRunner handed out ended job attempt %d again", j.Attempt),
+			})
+		}
+	}
 	if mode == "lost" {
 		return "ok", fmt.Sprintf("lost jobs=%d inputs=%d stop=%d git=%d wt=%d",
 			len(out.Jobs), len(out.Inputs), len(out.Stop), len(out.GitActions), len(out.WorktreeActions)), nil
@@ -708,20 +833,20 @@ func (w *world) doJobTake(ctx context.Context, mode string) (string, string, err
 		batchSeen := map[string]bool{}
 		for _, j := range out.Jobs {
 			if existing[j.ID] {
-				w.pendingViolation = &Violation{
+				w.setPendingViolation(&Violation{
 					Rule:     ruleNoDuplicateRun,
 					IssueKey: j.Issue.Key,
 					JobID:    j.ID,
 					Reason:   "PollRunner handed out a job that the runner is already running",
-				}
+				})
 			}
 			if j.Issue.ID != "" && batchSeen[j.Issue.ID] {
-				w.pendingViolation = &Violation{
+				w.setPendingViolation(&Violation{
 					Rule:     ruleNoDuplicateRun,
 					IssueKey: j.Issue.Key,
 					JobID:    j.ID,
 					Reason:   "PollRunner handed out two jobs for the same issue in one poll",
-				}
+				})
 			}
 			if j.Issue.ID != "" {
 				batchSeen[j.Issue.ID] = true
@@ -1020,13 +1145,13 @@ func (w *world) doJobEnd(ctx context.Context, idx int, ev Event) (string, string
 	}
 	jobID := j.ID
 	endFn := func(ctx context.Context, w *world) (string, string) {
-		return resultOf(w.svc.RunnerEnd(ctx, w.runner, jobID, endIn))
+		return resultOf(w.callRunnerEnd(ctx, jobID, endIn))
 	}
 	if ev.Mode == "delay" {
 		w.queueDelayedCall("end:"+jobID+":"+outcome, endFn)
 		return "ok", detail + " delayed"
 	}
-	err := w.svc.RunnerEnd(ctx, w.runner, j.ID, endIn)
+	err := w.callRunnerEnd(ctx, j.ID, endIn)
 	w.saveSentCall("end:"+jobID+":"+outcome, endFn)
 	if ev.Mode != "lost_reply" || errors.Is(err, errSimServerCrash) {
 		if !errors.Is(err, errSimServerCrash) {
@@ -1124,13 +1249,13 @@ func (w *world) finishJobAfter(ctx context.Context, j service.RunnerJob, mode st
 	endIn := service.RunnerEndInput{Attempt: j.Attempt, Outcome: "done"}
 	jobID := j.ID
 	endFn := func(ctx context.Context, w *world) (string, string) {
-		return resultOf(w.svc.RunnerEnd(ctx, w.runner, jobID, endIn))
+		return resultOf(w.callRunnerEnd(ctx, jobID, endIn))
 	}
 	if mode == "delay" {
 		w.queueDelayedCall("end:"+jobID+":done", endFn)
 		return "end:delayed"
 	}
-	endErr := w.svc.RunnerEnd(ctx, w.runner, j.ID, endIn)
+	endErr := w.callRunnerEnd(ctx, j.ID, endIn)
 	w.saveSentCall("end:"+jobID+":done", endFn)
 	if mode != "lost_reply" && !errors.Is(endErr, errSimServerCrash) {
 		w.removeRunning(j.ID)
@@ -1320,15 +1445,26 @@ func (w *world) doServerCrash(ctx context.Context, idx int, ev Event) (string, s
 			return "", "", err
 		}
 	}
-	var preMsgIDs map[string]bool
+	var (
+		preMsgIDs     map[string]bool
+		preCommentIDs map[string]bool
+	)
 	if target == "message" {
 		preMsgIDs = map[string]bool{}
 		var ids []string
-		if err := w.db.Q().Select(ctx, &ids, `SELECT id FROM agent_job_inputs WHERE kind IN ('agent_message', 'talk_agent_answer')`); err != nil {
+		if err := w.db.Q().Select(ctx, &ids, `SELECT id FROM agent_job_inputs WHERE kind IN ('agent_message', 'talk_answer', 'comment', 'mentioned')`); err != nil {
 			return "", "", err
 		}
 		for _, id := range ids {
 			preMsgIDs[id] = true
+		}
+		preCommentIDs = map[string]bool{}
+		var cids []string
+		if err := w.db.Q().Select(ctx, &cids, `SELECT id FROM comments`); err != nil {
+			return "", "", err
+		}
+		for _, id := range cids {
+			preCommentIDs[id] = true
 		}
 	}
 	if target == "time_passes" {
@@ -1398,34 +1534,113 @@ func (w *world) doServerCrash(ctx context.Context, idx int, ev Event) (string, s
 		var rows []struct {
 			ID       string `db:"id"`
 			JobID    string `db:"job_id"`
+			Kind     string `db:"kind"`
+			EventID  string `db:"event_id"`
+			Body     string `db:"body"`
+			MetaRaw  string `db:"meta"`
 			AuthorID string `db:"author_id"`
+			ToAgent  string `db:"to_agent_id"`
 			IssueID  string `db:"issue_id"`
 			AtMS     int64  `db:"created_at"`
 		}
-		if err := w.db.Q().Select(ctx, &rows, `SELECT inp.id, inp.job_id, COALESCE(inp.author_id, '') AS author_id, COALESCE(j.issue_id, '') AS issue_id, inp.created_at
+		if err := w.db.Q().Select(ctx, &rows, `SELECT inp.id, inp.job_id, inp.kind, COALESCE(inp.event_id, '') AS event_id, inp.body, inp.meta,
+			COALESCE(inp.author_id, '') AS author_id, COALESCE(j.agent_id, '') AS to_agent_id, COALESCE(j.issue_id, '') AS issue_id, inp.created_at
 			FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id
-			WHERE inp.kind IN ('agent_message', 'talk_agent_answer')`); err == nil {
+			WHERE inp.kind IN ('agent_message', 'talk_answer', 'comment', 'mentioned')
+			ORDER BY inp.created_at, inp.id`); err != nil {
+			return "", "", err
+		} else {
+			var newComments []struct {
+				ID        string `db:"id"`
+				IssueID   string `db:"issue_id"`
+				AuthorID  string `db:"author_id"`
+				ToAgentID string `db:"to_agent_id"`
+				Body      string `db:"body"`
+				AtMS      int64  `db:"created_at"`
+			}
+			if err := w.db.Q().Select(ctx, &newComments, `SELECT id, COALESCE(issue_id, '') AS issue_id, COALESCE(author_id, '') AS author_id,
+				COALESCE(to_agent_id, '') AS to_agent_id, body, created_at
+				FROM comments WHERE agent_message = TRUE ORDER BY created_at, id`); err != nil {
+				return "", "", err
+			}
 			for _, r := range rows {
-				if preMsgIDs[r.ID] {
+				if preMsgIDs[r.ID] || w.hasSentInput(r.ID) {
 					continue
 				}
-				already := false
-				for _, m := range w.sentMessages {
-					if m.inputID == r.ID {
-						already = true
-						break
+				if r.Kind == "comment" || r.Kind == "mentioned" {
+					if r.EventID == "" {
+						continue
+					}
+					var evRow struct {
+						ID        string `db:"id"`
+						IssueID   string `db:"issue_id"`
+						CommentID string `db:"comment_id"`
+						ActorID   string `db:"actor_id"`
+						ActorKind string `db:"actor_kind"`
+					}
+					if qErr := w.db.Q().Get(ctx, &evRow, `SELECT e.id, COALESCE(e.issue_id, '') AS issue_id,
+						CASE WHEN e.kind = 'comment.created' THEN COALESCE(e.new_value, '')
+							ELSE COALESCE((SELECT n.comment_id FROM notifications n WHERE n.event_id = e.id AND n.comment_id IS NOT NULL LIMIT 1), '') END AS comment_id,
+						COALESCE(e.actor_id, '') AS actor_id, COALESCE(u.kind, '') AS actor_kind
+						FROM events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.id = ?`, r.EventID); qErr == nil {
+						w.sentMessages = append(w.sentMessages, sentMessage{
+							commentID:   evRow.CommentID,
+							inputID:     r.ID,
+							inputKind:   r.Kind,
+							sentEventID: evRow.ID,
+							issueID:     evRow.IssueID,
+							issueKey:    w.issueKey(evRow.IssueID),
+							fromAgentID: evRow.ActorID,
+							fromHuman:   evRow.ActorKind == "human",
+							toAgentID:   r.ToAgent,
+							jobID:       r.JobID,
+							sentAtMS:    r.AtMS,
+						})
+					} else if !store.NotFound(qErr) {
+						return "", "", qErr
+					}
+					continue
+				}
+				issueID := r.IssueID
+				if issueID == "" && r.MetaRaw != "" {
+					var meta struct {
+						IssueID string `json:"issue_id"`
+					}
+					if json.Unmarshal([]byte(r.MetaRaw), &meta) == nil {
+						issueID = meta.IssueID
 					}
 				}
-				if !already {
-					w.sentMessages = append(w.sentMessages, sentMessage{
-						inputID:     r.ID,
-						jobID:       r.JobID,
-						issueID:     r.IssueID,
-						issueKey:    w.issueKey(r.IssueID),
-						fromAgentID: r.AuthorID,
-						sentAtMS:    r.AtMS,
-					})
+				var commentID, sentEventID string
+				for _, cm := range newComments {
+					if preCommentIDs[cm.ID] || w.hasSentComment(cm.ID) {
+						continue
+					}
+					if cm.AuthorID != r.AuthorID || cm.ToAgentID != r.ToAgent || cm.IssueID != issueID || cm.AtMS != r.AtMS {
+						continue
+					}
+					if cm.Body != r.Body && !strings.HasSuffix(cm.Body, "\n\n"+r.Body) {
+						continue
+					}
+					commentID = cm.ID
+					evID, qErr := w.lookupAgentMessagedEventID(ctx, issueID, r.AuthorID, r.ToAgent, r.AtMS)
+					if qErr != nil {
+						return "", "", qErr
+					}
+					sentEventID = evID
+					break
 				}
+				w.sentMessages = append(w.sentMessages, sentMessage{
+					commentID:   commentID,
+					inputID:     r.ID,
+					inputKind:   r.Kind,
+					sentEventID: sentEventID,
+					issueID:     issueID,
+					issueKey:    w.issueKey(issueID),
+					fromAgentID: r.AuthorID,
+					toAgentID:   r.ToAgent,
+					jobID:       r.JobID,
+					sentAtMS:    r.AtMS,
+				})
 			}
 		}
 	}
@@ -1458,6 +1673,10 @@ func (w *world) doRunnerCrash(ctx context.Context, idx int, ev Event) (string, s
 				Changes:   2,
 				Patch:     fmt.Sprintf("@@ -1 +1 @@\n-// old\n+// crash %d", idx),
 			})
+			if pr := w.prByIssue[j.Issue.ID]; pr != nil && pr.branch == j.Repo.Branch && w.repo.MergedMethod(pr.number) == "" {
+				w.repo.SetPullHead(pr.number, sha)
+				pr.headSHA = sha
+			}
 			pushed = " pushed=" + sha[:12]
 		}
 	}
@@ -1509,10 +1728,10 @@ func (w *world) doLimit(ctx context.Context, ev Event) (string, string) {
 		j := w.running[ev.Slot%len(w.running)]
 		until := w.fake.Now().Add(time.Duration(max(ev.Minutes, 1)) * time.Minute).UnixMilli()
 		endIn := service.RunnerEndInput{Attempt: j.Attempt, Outcome: "limit", Detail: "Simulated rate limit", Until: &until}
-		err := w.svc.RunnerEnd(ctx, w.runner, j.ID, endIn)
+		err := w.callRunnerEnd(ctx, j.ID, endIn)
 		jobID := j.ID
 		w.saveSentCall("limit:"+jobID, func(ctx context.Context, w *world) (string, string) {
-			return resultOf(w.svc.RunnerEnd(ctx, w.runner, jobID, endIn))
+			return resultOf(w.callRunnerEnd(ctx, jobID, endIn))
 		})
 		if !errors.Is(err, errSimServerCrash) {
 			w.removeRunning(j.ID)
@@ -1528,10 +1747,10 @@ func (w *world) doLimit(ctx context.Context, ev Event) (string, string) {
 		}
 		j := w.running[ev.Slot%len(w.running)]
 		endIn := service.RunnerEndInput{Attempt: j.Attempt, Outcome: "signed_out", Detail: "Simulated sign-out"}
-		err := w.svc.RunnerEnd(ctx, w.runner, j.ID, endIn)
+		err := w.callRunnerEnd(ctx, j.ID, endIn)
 		jobID := j.ID
 		w.saveSentCall("signed_out:"+jobID, func(ctx context.Context, w *world) (string, string) {
-			return resultOf(w.svc.RunnerEnd(ctx, w.runner, jobID, endIn))
+			return resultOf(w.callRunnerEnd(ctx, jobID, endIn))
 		})
 		if !errors.Is(err, errSimServerCrash) {
 			w.removeRunning(j.ID)

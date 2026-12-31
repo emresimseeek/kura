@@ -566,6 +566,27 @@ func TestRulesBrokenAndShortened(t *testing.T) {
 			},
 		},
 		{
+			name:      "rule 2 re-handed ended job attempt",
+			wantRule:  ruleNoDuplicateRun,
+			maxEvents: 4,
+			events: []Event{
+				{Kind: EventCommit, Mode: "main"},
+				{Kind: EventAssign, Issue: 0, Agent: 1, From: -1},
+				{Kind: EventCommit, Mode: "main"},
+				{Kind: EventJobTake},
+				{Kind: EventJobEnd, Slot: 0, Outcome: "failed"},
+				{Kind: EventJobTake},
+			},
+			afterStep: func(ctx context.Context, w *world, _ int, ev Event) error {
+				if ev.Kind == EventJobEnd {
+					for ja := range w.endedAttempts {
+						return w.db.Q().Exec(ctx, `UPDATE agent_jobs SET state = 'queued', attempt = attempt - 1, handed_at = NULL, handed_seq = 0, ended_at = NULL WHERE id = ? AND attempt = ?`, ja.jobID, ja.attempt)
+					}
+				}
+				return nil
+			},
+		},
+		{
 			name:      "rule 3 message lost",
 			wantRule:  ruleMessageLost,
 			maxEvents: 3,
@@ -672,7 +693,7 @@ func TestNewEvents(t *testing.T) {
 		{Kind: EventPerson, Mode: "hand_back", Issue: 0, Agent: 1},
 		{Kind: EventPerson, Mode: "close_issue", Issue: 0},
 		{Kind: EventPerson, Mode: "reopen_issue", Issue: 0},
-		{Kind: EventAssign, Issue: 0, Agent: 1, From: -1},
+		{Kind: EventAssign, Issue: 1, Agent: 1, From: -1},
 		{Kind: EventJobTake},
 		{Kind: EventLimit, Mode: "runner_limit", Minutes: 5},
 		{Kind: EventTimePasses, Minutes: 6},
@@ -686,20 +707,361 @@ func TestNewEvents(t *testing.T) {
 		{Kind: EventJobTake},
 	}
 	sc := Scenario{
-		Config: Config{Seed: 300, MergeMode: "top_agent", FollowMode: "never", Issues: 1, Workers: 1, Steps: len(events)},
+		Config: Config{Seed: 300, MergeMode: "top_agent", FollowMode: "never", Issues: 2, Workers: 1, Steps: len(events)},
 		Events: events,
 	}
 	first, firstTables, err := runScenario(ctx, sc, true)
 	if err != nil {
 		t.Fatalf("new events run failed: %v", err)
 	}
-	t.Logf("new events: events=%d violation=%v", first.EventsRun, first.Violation)
+	if first.Violation != nil {
+		t.Fatalf("new events run violated rule: %v\nrecords: %+v", first.Violation, first.Records)
+	}
+	if first.EventsRun != len(events) {
+		t.Fatalf("expected %d events run, got %d", len(events), first.EventsRun)
+	}
+	expectStep := func(idx int, wantRes string, wantSubs ...string) {
+		t.Helper()
+		rec := first.Records[idx]
+		if rec.Result != wantRes {
+			t.Errorf("step %d (%s mode=%q target=%q): got result %q (%s), want %q",
+				idx, rec.Event.Kind, rec.Event.Mode, rec.Event.Target, rec.Result, rec.Detail, wantRes)
+		}
+		for _, sub := range wantSubs {
+			if !strings.Contains(rec.Detail, sub) {
+				t.Errorf("step %d (%s mode=%q target=%q): detail %q missing %q",
+					idx, rec.Event.Kind, rec.Event.Mode, rec.Event.Target, rec.Detail, sub)
+			}
+		}
+	}
+	expectStep(0, "ok")
+	expectStep(1, "ok", "restart")
+	expectStep(2, "ok", "target=job_take", "crashed=true")
+	expectStep(3, "ok", "mode=hard_poll")
+	expectStep(4, "ok")
+	expectStep(5, "ok", "mode=push_then_crash", "pushed=")
+	expectStep(6, "ok", "mode=hard_poll")
+	expectStep(7, "ok", "job=")
+	expectStep(8, "ok", "delayed")
+	expectStep(9, "ok", "end:")
+	expectStep(10, "err:replaced", "poll")
+	expectStep(11, "ok", "mode=runner_max_jobs")
+	expectStep(12, "ok", "mode=project_at_once")
+	expectStep(13, "ok", "mode=day_tokens")
+	expectStep(14, "ok", "mode=month_tokens")
+	expectStep(15, "ok", "mode=clear_limits")
+	expectStep(16, "ok", "mode=github_fail")
+	expectStep(17, "ok", "mode=github_limit")
+	expectStep(18, "ok", "mode=late_pulls")
+	expectStep(19, "ok", "mode=pause_runner")
+	expectStep(20, "ok", "mode=resume_runner")
+	expectStep(21, "ok", "mode=pause_agent")
+	expectStep(22, "ok", "mode=resume_agent_start")
+	expectStep(23, "ok", "mode=stop_issue")
+	expectStep(24, "ok", "mode=take_over")
+	expectStep(25, "ok", "mode=hand_back")
+	expectStep(26, "ok", "mode=close_issue")
+	expectStep(27, "ok", "mode=reopen_issue")
+	expectStep(28, "ok")
+	expectStep(29, "ok", "job=")
+	expectStep(30, "ok", "mode=runner_limit")
+	expectStep(31, "ok")
+	expectStep(32, "ok", "job=")
+	expectStep(33, "ok", "mode=signed_out")
+	expectStep(34, "ok", "mode=signed_in")
+	expectStep(35, "ok", "lost jobs=1")
+	expectStep(36, "ok", "mode=hard_poll")
+	expectStep(37, "ok", "job=")
+	expectStep(38, "ok", "mode=stop_job")
+	expectStep(39, "ok", "stop=1")
+
 	// Same scenario must remain repeatable even with server/runner crashes and lost/dup/late answers.
 	second, secondTables, err := runScenario(ctx, sc, true)
 	if err != nil {
 		t.Fatalf("second new events run failed: %v", err)
 	}
+	if second.Violation != nil {
+		t.Fatalf("second new events run violated rule: %v", second.Violation)
+	}
+	if second.EventsRun != len(events) {
+		t.Fatalf("second run: expected %d events run, got %d", len(events), second.EventsRun)
+	}
 	assertIdenticalRuns(t, first, firstTables, second, secondTables)
+}
+
+func TestTalkAnswerAndMessageRuleEdgeCases(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("talk_answer reply is tracked without false alarm", func(t *testing.T) {
+		simMu.Lock()
+		defer simMu.Unlock()
+		w, err := newWorld(ctx, normalizeConfig(Config{Seed: 501, MergeMode: "top_agent", FollowMode: "never", Issues: 1, Workers: 1}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.close()
+
+		steps := []Event{
+			{Kind: EventAssign, Issue: 0, Agent: 1, From: -1},
+			{Kind: EventJobTake},
+			{Kind: EventJobEnd, Slot: 0, Outcome: "failed"},
+			{Kind: EventTimePasses, Minutes: 60}, // wakes lead in a project talk job
+			{Kind: EventJobTake},
+			{Kind: EventMessage, Issue: 0, Agent: 1, From: 0}, // lead asks worker 1 from its talk job
+			{Kind: EventJobTake},
+			{Kind: EventMessage, Issue: 0, Agent: 0, From: 1}, // worker 1 answers lead -> talk_answer
+		}
+		for i, ev := range steps {
+			rec, err := w.step(ctx, i, ev)
+			if err != nil {
+				t.Fatalf("step %d (%s): %v", i, ev.Kind, err)
+			}
+			if rec.Result != "ok" {
+				t.Fatalf("step %d (%s): %s (%s)", i, ev.Kind, rec.Result, rec.Detail)
+			}
+			viol, err := w.checkAllRules(ctx, i)
+			if err != nil {
+				t.Fatalf("check rules step %d: %v", i, err)
+			}
+			if viol != nil {
+				t.Fatalf("step %d (%s) violated rule: %v", i, ev.Kind, viol)
+			}
+		}
+		var foundTalkAnswer bool
+		for _, m := range w.sentMessages {
+			if m.inputKind == "talk_answer" {
+				foundTalkAnswer = true
+				if m.commentID == "" {
+					t.Fatalf("expected talk_answer sentMessage to have commentID, got %+v", m)
+				}
+			}
+		}
+		if !foundTalkAnswer {
+			t.Fatalf("expected a tracked talk_answer message, got %+v", w.sentMessages)
+		}
+	})
+
+	t.Run("crash during message and unrelated comment still fail rule 3", func(t *testing.T) {
+		simMu.Lock()
+		defer simMu.Unlock()
+		w, err := newWorld(ctx, normalizeConfig(Config{Seed: 502, MergeMode: "top_agent", FollowMode: "never", Issues: 1, Workers: 1}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.close()
+
+		for i, ev := range []Event{
+			{Kind: EventAssign, Issue: 0, Agent: 1, From: -1},
+			{Kind: EventJobTake},
+		} {
+			if _, err := w.step(ctx, i, ev); err != nil {
+				t.Fatalf("step %d: %v", i, err)
+			}
+		}
+		// Find the first write count that persists the agent_job_inputs row before crashing.
+		var crashedAt int
+		for after := 1; after <= 12; after++ {
+			rec, err := w.step(ctx, 2, Event{Kind: EventServerCrash, Target: "message", After: after, Issue: 0, Agent: 0, From: 1})
+			if err != nil {
+				t.Fatalf("crash after=%d: %v", after, err)
+			}
+			if len(w.sentMessages) > 0 {
+				crashedAt = after
+				t.Logf("message crash captured input at after=%d (%s)", after, rec.Detail)
+				break
+			}
+		}
+		if crashedAt == 0 || len(w.sentMessages) == 0 {
+			t.Fatalf("expected server_crash target=message to capture a committed message input")
+		}
+		m := w.sentMessages[0]
+		if m.commentID == "" {
+			t.Fatalf("expected crash-captured message to record commentID, got %+v", m)
+		}
+		if err := w.db.Q().Exec(ctx, `DELETE FROM agent_job_inputs WHERE id = ?`, m.inputID); err != nil {
+			t.Fatal(err)
+		}
+		// Add an unrelated comment input on the sender's job mentioning the issue key and "unread".
+		if err := w.db.Q().Exec(ctx, `INSERT INTO agent_job_inputs (id, job_id, kind, body, created_at) VALUES ('unrelated-cmt', ?, 'comment', ?, ?)`,
+			w.running[0].ID, "unrelated unread note on "+m.issueKey, w.fake.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		viol, err := w.checkMessages(ctx, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if viol == nil || viol.Rule != ruleMessageLost {
+			t.Fatalf("expected message_lost after crash and unrelated comment, got %v", viol)
+		}
+		// Even with an empty commentID, LIKE '%%' must never match unrelated inputs.
+		w.sentMessages[0].commentID = ""
+		heard, err := w.senderHeardWhy(ctx, w.sentMessages[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if heard {
+			t.Fatalf("expected senderHeardWhy to return false when commentID is empty and comment is unrelated")
+		}
+	})
+
+	t.Run("unrelated limit, unread, and stopped notices do not hide lost message", func(t *testing.T) {
+		simMu.Lock()
+		defer simMu.Unlock()
+		w, err := newWorld(ctx, normalizeConfig(Config{Seed: 503, MergeMode: "top_agent", FollowMode: "never", Issues: 1, Workers: 2}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.close()
+
+		steps := []Event{
+			{Kind: EventAssign, Issue: 0, Agent: 1, From: -1},
+			{Kind: EventJobTake},
+			{Kind: EventMessage, Issue: 0, Agent: 2, From: 1},
+		}
+		for i, ev := range steps {
+			rec, err := w.step(ctx, i, ev)
+			if err != nil {
+				t.Fatalf("step %d: %v", i, err)
+			}
+			if rec.Result != "ok" {
+				t.Fatalf("step %d: %s (%s)", i, rec.Result, rec.Detail)
+			}
+		}
+		if len(w.sentMessages) != 1 {
+			t.Fatalf("expected 1 tracked agent message, got %+v", w.sentMessages)
+		}
+		m := w.sentMessages[0]
+		now := w.fake.Now().UnixMilli()
+		if err := w.db.Q().Exec(ctx, `DELETE FROM agent_job_inputs WHERE id = ?`, m.inputID); err != nil {
+			t.Fatal(err)
+		}
+		// Unrelated message_limit notice mentioning the issue key.
+		if err := w.db.Q().Exec(ctx, `INSERT INTO agent_job_inputs (id, job_id, kind, body, created_at) VALUES ('lim-1', ?, 'message_limit', ?, ?)`,
+			w.running[0].ID, "Message limit reached on "+m.issueKey+" (20 per hour). Further agent messages are blocked for now.", now); err != nil {
+			t.Fatal(err)
+		}
+		// Unrelated comment mentioning "unread" and the issue key.
+		if err := w.db.Q().Exec(ctx, `INSERT INTO agent_job_inputs (id, job_id, kind, body, created_at) VALUES ('cmt-1', ?, 'comment', ?, ?)`,
+			w.running[0].ID, "Earlier unread message on "+m.issueKey, now); err != nil {
+			t.Fatal(err)
+		}
+		// Unrelated agent.stopped notification for a different agent on the same issue.
+		if err := w.db.Q().Exec(ctx, `INSERT INTO events (id, workspace_id, project_id, issue_id, actor_id, via, kind, field, new_value, created_at)
+			VALUES ('ev-stop-other', ?, ?, ?, ?, 'system', 'agent.stopped', '', ?, ?)`,
+			w.wsID, w.projectID, m.issueID, w.owner.UserID, w.agents[0].id, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.db.Q().Exec(ctx, `INSERT INTO notifications (id, user_id, event_id, topic, mail_waits, created_at)
+			VALUES ('notif-stop-other', ?, 'ev-stop-other', 'agent.stopped', FALSE, ?)`,
+			m.fromAgentID, now); err != nil {
+			t.Fatal(err)
+		}
+		viol, err := w.checkMessages(ctx, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if viol == nil || viol.Rule != ruleMessageLost {
+			t.Fatalf("expected unrelated notices not to hide lost message, got %v", viol)
+		}
+	})
+
+	t.Run("person comment input is tracked by rule 3", func(t *testing.T) {
+		simMu.Lock()
+		defer simMu.Unlock()
+		w, err := newWorld(ctx, normalizeConfig(Config{Seed: 504, MergeMode: "top_agent", FollowMode: "never", Issues: 1, Workers: 1}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.close()
+
+		for i, ev := range []Event{
+			{Kind: EventAssign, Issue: 0, Agent: 1, From: -1},
+			{Kind: EventJobTake},
+			{Kind: EventMessage, Issue: 0, From: -1},
+		} {
+			rec, err := w.step(ctx, i, ev)
+			if err != nil {
+				t.Fatalf("step %d: %v", i, err)
+			}
+			if rec.Result != "ok" {
+				t.Fatalf("step %d: %s (%s)", i, rec.Result, rec.Detail)
+			}
+		}
+		if len(w.sentMessages) != 1 || !w.sentMessages[0].fromHuman || w.sentMessages[0].inputKind != "comment" {
+			t.Fatalf("expected tracked human comment input, got %+v", w.sentMessages)
+		}
+		if err := w.db.Q().Exec(ctx, `DELETE FROM agent_job_inputs WHERE id = ?`, w.sentMessages[0].inputID); err != nil {
+			t.Fatal(err)
+		}
+		viol, err := w.checkMessages(ctx, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if viol == nil || viol.Rule != ruleMessageLost {
+			t.Fatalf("expected message_lost for deleted person comment input, got %v", viol)
+		}
+	})
+}
+
+func TestPushThenCrashMovesPullHead(t *testing.T) {
+	ctx := t.Context()
+	simMu.Lock()
+	defer simMu.Unlock()
+	w, err := newWorld(ctx, normalizeConfig(Config{Seed: 505, MergeMode: "top_agent", FollowMode: "never", Issues: 1, Workers: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+
+	steps := []Event{
+		{Kind: EventAssign, Issue: 0, Agent: 1, From: -1},
+		{Kind: EventJobTake},
+		{Kind: EventJobEnd, Slot: 0, WithPR: true, Outcome: "done"},
+		{Kind: EventChecksGreen, Slot: 0},
+		{Kind: EventReadGit},
+		{Kind: EventJobTake},
+		{Kind: EventVerdict, Slot: 0, Verdict: "changes"},
+		{Kind: EventReadGit},
+		{Kind: EventJobTake},
+	}
+	for i, ev := range steps {
+		rec, err := w.step(ctx, i, ev)
+		if err != nil {
+			t.Fatalf("step %d (%s): %v", i, ev.Kind, err)
+		}
+		if rec.Result != "ok" {
+			t.Fatalf("step %d (%s): %s (%s)", i, ev.Kind, rec.Result, rec.Detail)
+		}
+	}
+	if len(w.prs) != 1 {
+		t.Fatalf("expected 1 PR, got %d", len(w.prs))
+	}
+	pr := w.prs[0]
+	oldHead := pr.headSHA
+	rec, err := w.step(ctx, len(steps), Event{Kind: EventRunnerCrash, Mode: "push_then_crash", Slot: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Result != "ok" || !strings.Contains(rec.Detail, "pushed=") {
+		t.Fatalf("expected push_then_crash to push, got %+v", rec)
+	}
+	branchHead := w.repo.BranchHead(pr.branch)
+	pullHead := w.repo.PullHead(pr.number)
+	if branchHead == oldHead {
+		t.Fatalf("expected branch head to move past %s", oldHead)
+	}
+	if pullHead != branchHead || pr.headSHA != branchHead {
+		t.Fatalf("expected pull head (%s) and pr.headSHA (%s) to match branch head (%s)", pullHead, pr.headSHA, branchHead)
+	}
+	// If merged on that moved head without new checks/review, rule 2 catches it.
+	w.repo.Merge(pr.number, "squash")
+	viol, err := w.checkMergeRule(ctx, len(steps)+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if viol == nil || viol.Rule != ruleMergeNeedsReviewAndGreenCI {
+		t.Fatalf("expected merge rule violation on unreported push head, got %v", viol)
+	}
 }
 
 func TestSimPostgres(t *testing.T) {
@@ -735,7 +1097,7 @@ func TestSimPostgres(t *testing.T) {
 				t.Fatalf("postgres seed %d: %v", seed, err)
 			}
 			if res.Violation != nil {
-				t.Logf("postgres seed %d violation: %s", seed, res.Violation)
+				t.Fatalf("postgres seed %d violated rule: %s\n%s", seed, res.Violation, FormatGoTest(res.Scenario, res.Violation))
 			}
 		}
 	})
