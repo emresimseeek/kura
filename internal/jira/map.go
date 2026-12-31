@@ -368,6 +368,12 @@ func MapStatusCategory(st Status) (category string, known bool) {
 	}
 }
 
+// The IDs of the statuses that EnsureOpenAndDoneStatuses adds.
+const (
+	AddedTodoStatusID = "kura:added:todo"
+	AddedDoneStatusID = "kura:added:done"
+)
+
 // EnsureOpenAndDoneStatuses guarantees at least one open (non-done) status and
 // at least one done status exist, adding "Todo" and/or "Done" when missing.
 func EnsureOpenAndDoneStatuses(statuses []MappedStatus) (out []MappedStatus, added []string) {
@@ -394,7 +400,7 @@ func EnsureOpenAndDoneStatuses(statuses []MappedStatus) (out []MappedStatus, add
 	if !hasOpen {
 		name := pickName("Todo")
 		out = append(out, MappedStatus{
-			ID:           "kura:added:todo",
+			ID:           AddedTodoStatusID,
 			Name:         name,
 			KuraName:     name,
 			JiraCategory: "new",
@@ -406,7 +412,7 @@ func EnsureOpenAndDoneStatuses(statuses []MappedStatus) (out []MappedStatus, add
 	if !hasDone {
 		name := pickName("Done")
 		out = append(out, MappedStatus{
-			ID:           "kura:added:done",
+			ID:           AddedDoneStatusID,
 			Name:         name,
 			KuraName:     name,
 			JiraCategory: "done",
@@ -1222,30 +1228,68 @@ func resolveFileRefs(refs []TextFileRef, attByID map[string]bool, attCountByName
 	return matchedIDs, matchedNames, hasUnmatched
 }
 
-// UniqueName clamps base to maxRunes and appends " (2)", " (3)", ... until the
-// lower-cased result is not in taken, then records it in taken.
-func UniqueName(base, fallback string, maxRunes int, taken map[string]bool) (string, bool) {
+// Names hands out names that are not taken yet. It remembers where the numbers of a
+// stem go on, so that many alike names cost one pass together and not one pass each.
+type Names struct {
+	taken map[string]bool
+	next  map[nameStem]int
+}
+
+// nameStem is what stands before a number of a given length, in lower case.
+type nameStem struct {
+	prefix string
+	digits int
+}
+
+// NewNames starts from the taken names, in lower case, and records new ones in that map.
+func NewNames(taken map[string]bool) *Names {
+	return &Names{taken: taken, next: map[nameStem]int{}}
+}
+
+// Unique clamps base to maxRunes and appends " (2)", " (3)", ... until the
+// lower-cased result is not taken, then records it.
+func (n *Names) Unique(base, fallback string, maxRunes int) (string, bool) {
 	clamped, trunc := ClampRunes(base, maxRunes)
 	if clamped == "" {
 		clamped, _ = ClampRunes(fallback, maxRunes)
 	}
 	cand := clamped
-	for n := 2; taken[strings.ToLower(cand)]; n++ {
-		suffix := " (" + strconv.Itoa(n) + ")"
-		prefix, _ := ClampRunes(clamped, maxRunes-utf8.RuneCountInString(suffix))
-		cand = prefix + suffix
+	if n.taken[strings.ToLower(cand)] {
+		cand = n.numbered(clamped, maxRunes)
 	}
-	taken[strings.ToLower(cand)] = true
+	n.taken[strings.ToLower(cand)] = true
 	return cand, trunc
+}
+
+// numbered returns name with the lowest free number.
+func (n *Names) numbered(name string, maxRunes int) string {
+	// A longer number leaves less room for the name, so each length has a stem of its own.
+	for digits, from, to := 1, 2, 10; ; digits, from, to = digits+1, to, to*10 {
+		prefix, _ := ClampRunes(name, maxRunes-len(" ()")-digits)
+		stem := nameStem{strings.ToLower(prefix), digits}
+		for i := max(from, n.next[stem]); i < to; i++ {
+			cand := prefix + " (" + strconv.Itoa(i) + ")"
+			if !n.taken[strings.ToLower(cand)] {
+				n.next[stem] = i + 1
+				return cand
+			}
+		}
+		n.next[stem] = to
+	}
+}
+
+// UniqueName is Names.Unique for a single name.
+func UniqueName(base, fallback string, maxRunes int, taken map[string]bool) (string, bool) {
+	return NewNames(taken).Unique(base, fallback, maxRunes)
 }
 
 // UniqueTypeNames assigns collision-free Kura issue type names (max 40 runes).
 func UniqueTypeNames(types []MappedIssueType) []MappedIssueType {
 	out := slices.Clone(types)
-	taken := map[string]bool{}
+	names := NewNames(map[string]bool{})
 	for i := range out {
 		var trunc bool
-		out[i].KuraName, trunc = UniqueName(out[i].Name, out[i].ID, MaxTypeNameRunes, taken)
+		out[i].KuraName, trunc = names.Unique(out[i].Name, out[i].ID, MaxTypeNameRunes)
 		out[i].Truncated = out[i].Truncated || trunc
 	}
 	return out
@@ -1254,10 +1298,10 @@ func UniqueTypeNames(types []MappedIssueType) []MappedIssueType {
 // UniqueStatusNames assigns collision-free Kura status names (max 40 runes).
 func UniqueStatusNames(statuses []MappedStatus) []MappedStatus {
 	out := slices.Clone(statuses)
-	taken := map[string]bool{}
+	names := NewNames(map[string]bool{})
 	for i := range out {
 		var trunc bool
-		out[i].KuraName, trunc = UniqueName(out[i].Name, out[i].ID, MaxStatusNameRunes, taken)
+		out[i].KuraName, trunc = names.Unique(out[i].Name, out[i].ID, MaxStatusNameRunes)
 		out[i].NameTruncated = out[i].NameTruncated || trunc
 	}
 	return out
@@ -1266,10 +1310,10 @@ func UniqueStatusNames(statuses []MappedStatus) []MappedStatus {
 // UniqueReleaseNames assigns collision-free Kura release names (max 80 runes).
 func UniqueReleaseNames(releases []MappedRelease) []MappedRelease {
 	out := slices.Clone(releases)
-	taken := map[string]bool{}
+	names := NewNames(map[string]bool{})
 	for i := range out {
 		var trunc bool
-		out[i].Name, trunc = UniqueName(out[i].Name, out[i].ID, MaxReleaseNameRunes, taken)
+		out[i].Name, trunc = names.Unique(out[i].Name, out[i].ID, MaxReleaseNameRunes)
 		out[i].Truncated = out[i].Truncated || trunc
 	}
 	return out
@@ -1285,11 +1329,12 @@ func UniqueFieldNames(fields []MappedCustomField, reserved ...string) []MappedCu
 			taken[strings.ToLower(strings.TrimSpace(r))] = true
 		}
 	}
+	names := NewNames(taken)
 	for i := range out {
 		if out[i].Mode == FieldModeUnsupported {
 			continue
 		}
-		out[i].KuraName, _ = UniqueName(out[i].Name, out[i].ID, MaxFieldNameRunes, taken)
+		out[i].KuraName, _ = names.Unique(out[i].Name, out[i].ID, MaxFieldNameRunes)
 	}
 	return out
 }
