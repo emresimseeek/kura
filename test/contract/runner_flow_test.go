@@ -320,6 +320,15 @@ func TestRunnersAndBrain(t *testing.T) {
 		reviewStatus = adminUser.object(t, "POST", projPath+"/statuses", obj{"name": "In Review", "category": "in_progress"}, "Status")
 	}
 	adminUser.must(t, "PATCH", "/issues/"+isID, obj{"status_id": reviewStatus["id"]})
+	adminUser.send(t, "POST", "/issues/"+isID+"/review", obj{
+		"verdict":  "changes",
+		"findings": []obj{{"where": "a.go:1", "problem": "bug", "proof": obj{"test": "", "output": "FAIL"}}},
+	}).want(t, 422)
+	adminUser.object(t, "POST", "/issues/"+isID+"/review", obj{
+		"verdict":  "changes",
+		"findings": []obj{{"where": "a.go:1", "problem": "bug", "proof": obj{"test": "func TestBug(t *testing.T){}", "output": "FAIL"}}},
+	}, "IssueReview")
+	adminUser.must(t, "PATCH", "/issues/"+isID, obj{"status_id": reviewStatus["id"]})
 	adminUser.object(t, "POST", "/issues/"+isID+"/review", obj{"verdict": "ok"}, "IssueReview")
 
 	// Error sources, error ingestion (header and path token), outside issue accept, and pending brain accept/reject.

@@ -3,7 +3,10 @@
 // spooling, isolated git operations, and disk cleanup.
 package runner
 
-import "github.com/emresimseeek/kura/internal/runner/program"
+import (
+	"github.com/emresimseeek/kura/internal/runner/program"
+	"github.com/emresimseeek/kura/internal/runner/repo"
+)
 
 // Outcomes accepted by POST /api/v1/runner/jobs/{id}/end.
 const (
@@ -103,22 +106,23 @@ type WorktreeActionResult struct {
 
 // GitAction requests a program-free git operation (such as following a moved default branch).
 type GitAction struct {
-	ID            string   `json:"id"`
-	Kind          string   `json:"kind"`
-	IssueID       string   `json:"issue_id"`
-	IssueKey      string   `json:"issue_key"`
-	FormerKeys    []string `json:"former_keys,omitempty"`
-	RepoName      string   `json:"repo_name"`
-	Private       *bool    `json:"private,omitempty"`
-	CloneURL      string   `json:"clone_url"`
-	Branch        string   `json:"branch"`
-	DefaultBranch string   `json:"default_branch"`
-	TargetBranch  string   `json:"target_branch"`
-	ExpectedHead  string   `json:"expected_head"`
-	TargetSHA     string   `json:"target_sha"`
-	OldBaseSHA    string   `json:"old_base_sha,omitempty"`
-	AuthorName    string   `json:"author_name"`
-	AuthorEmail   string   `json:"author_email"`
+	ID            string            `json:"id"`
+	Kind          string            `json:"kind"`
+	IssueID       string            `json:"issue_id"`
+	IssueKey      string            `json:"issue_key"`
+	FormerKeys    []string          `json:"former_keys,omitempty"`
+	RepoName      string            `json:"repo_name"`
+	Private       *bool             `json:"private,omitempty"`
+	CloneURL      string            `json:"clone_url"`
+	Branch        string            `json:"branch"`
+	DefaultBranch string            `json:"default_branch"`
+	TargetBranch  string            `json:"target_branch"`
+	ExpectedHead  string            `json:"expected_head"`
+	TargetSHA     string            `json:"target_sha"`
+	OldBaseSHA    string            `json:"old_base_sha,omitempty"`
+	SquashBases   []repo.SquashBase `json:"squash_bases,omitempty"`
+	AuthorName    string            `json:"author_name"`
+	AuthorEmail   string            `json:"author_email"`
 }
 
 // GitActionResult reports the outcome of a GitAction.
@@ -265,19 +269,20 @@ type JobAgent struct {
 
 // JobRepo describes the repository and branch for a job.
 type JobRepo struct {
-	Name            string   `json:"name"`
-	GitHubID        int64    `json:"github_id,omitempty"`
-	CloneURL        string   `json:"clone_url"`
-	DefaultBranch   string   `json:"default_branch"`
-	BaseBranch      string   `json:"base_branch,omitempty"`
-	Branch          string   `json:"branch"`
-	ReviewBranch    string   `json:"review_branch,omitempty"`
-	ReviewPRNumber  int64    `json:"review_pr_number,omitempty"`
-	ReviewHeadSHA   string   `json:"review_head_sha,omitempty"`
-	MergeDefault    bool     `json:"merge_default,omitempty"`
-	Private         *bool    `json:"private,omitempty"`
-	ExpectNewBranch bool     `json:"expect_new_branch,omitempty"`
-	PushedHeadSHAs  []string `json:"pushed_head_shas,omitempty"`
+	Name            string            `json:"name"`
+	GitHubID        int64             `json:"github_id,omitempty"`
+	CloneURL        string            `json:"clone_url"`
+	DefaultBranch   string            `json:"default_branch"`
+	BaseBranch      string            `json:"base_branch,omitempty"`
+	Branch          string            `json:"branch"`
+	ReviewBranch    string            `json:"review_branch,omitempty"`
+	ReviewPRNumber  int64             `json:"review_pr_number,omitempty"`
+	ReviewHeadSHA   string            `json:"review_head_sha,omitempty"`
+	MergeDefault    bool              `json:"merge_default,omitempty"`
+	Private         *bool             `json:"private,omitempty"`
+	ExpectNewBranch bool              `json:"expect_new_branch,omitempty"`
+	PushedHeadSHAs  []string          `json:"pushed_head_shas,omitempty"`
+	SquashBases     []repo.SquashBase `json:"squash_bases,omitempty"`
 }
 
 func (r *JobRepo) isPrivate() bool {

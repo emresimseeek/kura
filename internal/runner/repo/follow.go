@@ -22,9 +22,10 @@ type FollowRequest struct {
 	FormerKeys    []string
 	Public        bool
 	ExpectedHead  string
-	// OldBaseSHA is the merge base for a stacked branch whose lower pull request was merged.
-	// With it a squash or rebase merge of the lower one neither repeats changes nor conflicts.
-	OldBaseSHA   string
+	// SquashBases lists pull requests that Kura merged as one squash commit.
+	// When a standard merge conflicts, the runner checks the narrow rule and may
+	// retry merge-tree with the matching pull request head as --merge-base.
+	SquashBases  []SquashBase
 	AuthorName   string
 	AuthorEmail  string
 	ReadToken    string
@@ -38,6 +39,8 @@ type FollowResult struct {
 	TargetOID     string
 	ConflictFiles []string
 	Detail        string
+	MergeBaseOID  string
+	MergeBasePR   int64
 }
 
 // FollowMerge fetches TargetBranch and Branch into the bare repository, verifies
@@ -109,31 +112,15 @@ func (m *Manager) FollowMerge(ctx context.Context, req FollowRequest) (FollowRes
 		return res, nil
 	}
 
-	mergeArgs := []string{"merge-tree", "--write-tree", "--name-only", "-z"}
-	// The old base counts only when the branch holds it. With a newer one, the merge would take
-	// the commits that the branch lacks for commits that it reverts.
-	if isHexOID(req.OldBaseSHA) {
-		if _, ok, bErr := m.revParseCommit(ctx, repoPath, req.OldBaseSHA); bErr == nil && ok {
-			held, aErr := m.isAncestor(ctx, repoPath, req.OldBaseSHA, remoteOID)
-			if aErr != nil {
-				unlock()
-				return res, aErr
-			}
-			if held {
-				mergeArgs = append(mergeArgs, "--merge-base="+req.OldBaseSHA)
-			}
-		}
-	}
-	raw, errStr, code, err := m.gitRunBytes(ctx, gitOpts{
-		gitDir:    repoPath,
-		emptyHome: m.emptyHome,
-	}, append(mergeArgs, "--", remoteOID, targetOID)...)
+	raw, errStr, code, usedBase, err := m.mergeTreeWithFallback(ctx, repoPath, remoteOID, targetOID, req.SquashBases)
 	if code == 1 {
 		_, files, _ := parseMergeTreeOutput(raw)
 		unlock()
 		res.Status = "conflict"
 		res.HeadOID = remoteOID
 		res.ConflictFiles = files
+		res.MergeBaseOID = usedBase.HeadSHA
+		res.MergeBasePR = usedBase.PRNumber
 		return res, nil
 	}
 	if code != 0 || err != nil {
@@ -241,6 +228,11 @@ func (m *Manager) FollowMerge(ctx context.Context, req FollowRequest) (FollowRes
 
 	res.Status = "merged"
 	res.HeadOID = mergeOID
+	res.MergeBaseOID = usedBase.HeadSHA
+	res.MergeBasePR = usedBase.PRNumber
+	if usedBase.HeadSHA != "" {
+		res.Detail = "merged" + FormatMergeBaseNote(usedBase.HeadSHA, usedBase.PRNumber)
+	}
 	return res, nil
 }
 

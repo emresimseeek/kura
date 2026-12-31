@@ -175,6 +175,13 @@ export const keys = {
   flow: (projectId: string) => ["flow", projectId],
   /** The same for what agents used, of a project or a whole workspace. */
   usage: (of: "projects" | "workspaces", id: string) => ["usage", of, id],
+  pullUsage: (projectId: string, since?: number, until?: number) => [
+    "usage",
+    "projects",
+    projectId,
+    "pulls",
+    { since, until },
+  ],
   projectStandards: (projectId: string) => ["project", projectId, "standards"],
   projectIncomplete: (projectId: string) => ["project", projectId, "standards", "incomplete"],
   similar: (projectId: string, title: string, except?: string) => [

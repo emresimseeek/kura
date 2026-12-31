@@ -145,6 +145,10 @@ func TestStackFollowAndRetargetModes(t *testing.T) {
 				runPlainGit(t, bare, "update-ref", "-d", "refs/heads/kura/kur-1")
 			}
 
+			var squashBases []SquashBase
+			if tc.mergeMode == "squash" {
+				squashBases = []SquashBase{{PRNumber: 1, HeadSHA: lower2, SquashSHA: mainHead}}
+			}
 			retRes, err := m.FollowMerge(ctx, FollowRequest{
 				RepoName:      "acme/stack",
 				CloneURL:      srv.url("acme/stack"),
@@ -152,7 +156,7 @@ func TestStackFollowAndRetargetModes(t *testing.T) {
 				Branch:        "kura/kur-2",
 				IssueKey:      "KUR-2",
 				ExpectedHead:  followRes.HeadOID,
-				OldBaseSHA:    lower2,
+				SquashBases:   squashBases,
 				ReadToken:     tok,
 				GetPushToken: func(context.Context) (string, error) {
 					if tc.wantConflict {
@@ -215,7 +219,9 @@ func TestStackThreeSteps(t *testing.T) {
 	// Retarget step 2 onto main; then step 3 follows step 2.
 	r2, err := m.FollowMerge(ctx, FollowRequest{
 		RepoName: "acme/stack3", CloneURL: srv.url("acme/stack3"), DefaultBranch: "main",
-		Branch: "kura/kur-2", IssueKey: "KUR-2", ExpectedHead: s2, OldBaseSHA: s1, ReadToken: tok,
+		Branch: "kura/kur-2", IssueKey: "KUR-2", ExpectedHead: s2,
+		SquashBases:  []SquashBase{{PRNumber: 1, HeadSHA: s1, SquashSHA: mainHead}},
+		ReadToken:    tok,
 		GetPushToken: func(context.Context) (string, error) { return tok, nil },
 	})
 	if err != nil || r2.Status != "merged" {
