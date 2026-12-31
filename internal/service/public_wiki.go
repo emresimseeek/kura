@@ -25,6 +25,16 @@ type PublicSpace struct {
 	WorkspaceID string  `db:"workspace_id" json:"-"`
 	ProjectID   *string `db:"project_id" json:"-"`
 	Name        string  `db:"name" json:"name"`
+	// preview marks a wiki that is read before its switch is on, see public_preview.go.
+	preview bool
+}
+
+// previewID is the wiki that counts as public although its switch is off.
+func (sp PublicSpace) previewID() string {
+	if sp.preview {
+		return sp.ID
+	}
+	return ""
 }
 
 // PublicPageNode is one entry in a public wiki's page tree. Only published,
@@ -126,11 +136,8 @@ func (s *Service) UpdateSpace(ctx context.Context, a Actor, id string, in SpaceI
 			return err
 		}
 		if in.PublicWiki != nil {
-			if err := a.Person(); err != nil {
+			if err := maySwitchPublic(a); err != nil {
 				return err
-			}
-			if a.Kind != "human" {
-				return errForbidden
 			}
 			if *in.PublicWiki != sp.PublicWiki {
 				now := s.clock().UnixMilli()
@@ -217,6 +224,12 @@ func (s *Service) PublicSpacePages(ctx context.Context, ip, spaceID string) (Pub
 	if err != nil {
 		return out, err
 	}
+	return publicPageTree(ctx, q, sp)
+}
+
+// publicPageTree is the tree of sp as a visitor gets it.
+func publicPageTree(ctx context.Context, q *store.Q, sp PublicSpace) (PublicPageTree, error) {
+	out := PublicPageTree{Items: []PublicPageNode{}}
 	parentOf, err := loadPublicParentFn(ctx, q, sp.ID)
 	if err != nil {
 		return out, err
@@ -236,14 +249,19 @@ func (s *Service) PublicSpacePages(ctx context.Context, ip, spaceID string) (Pub
 	return out, nil
 }
 
-// loadPublicPage is the single place in the service that reads a wiki page for
-// an unauthenticated visitor. PublicSpacePage, PublicSpacePageMarkdown, and
-// PublicSpaceHTMLPage all go through it.
+// loadPublicPage reads a page of a wiki whose switch is on. PublicSpacePage,
+// PublicSpacePageMarkdown, and PublicSpaceHTMLPage all go through it.
 func (s *Service) loadPublicPage(ctx context.Context, q *store.Q, spaceID, pageID string) (PublicPage, string, error) {
 	sp, err := publicWikiSpace(ctx, q, spaceID)
 	if err != nil {
 		return PublicPage{}, "", err
 	}
+	return s.publicPageOf(ctx, q, sp, pageID)
+}
+
+// publicPageOf is the single place in the service that reads a wiki page as a
+// visitor gets it, also for the preview.
+func (s *Service) publicPageOf(ctx context.Context, q *store.Q, sp PublicSpace, pageID string) (PublicPage, string, error) {
 	var row struct {
 		ID         string  `db:"id"`
 		SpaceID    string  `db:"space_id"`
@@ -255,7 +273,7 @@ func (s *Service) loadPublicPage(ctx context.Context, q *store.Q, spaceID, pageI
 		AuthorName string  `db:"author_name"`
 		UpdatedAt  int64   `db:"updated_at"`
 	}
-	err = q.Get(ctx, &row, `SELECT pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, `+pageKindSQL+`, pg.body, pg.updated_at,
+	err := q.Get(ctx, &row, `SELECT pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, `+pageKindSQL+`, pg.body, pg.updated_at,
 			COALESCE(uu.name,
 				CASE WHEN pg.updated_by IS NULL THEN (SELECT MAX(r.imported_name) FROM page_revisions r WHERE r.page_id = pg.id AND r.revision = pg.revision) END,
 				cu.name,
@@ -316,8 +334,9 @@ func (s *Service) loadPublicPage(ctx context.Context, q *store.Q, spaceID, pageI
 		maps.Copy(allowedFiles, otherAllowed)
 	}
 	pub.Body, err = s.filterTextForVisitor(ctx, q, row.Body, visitorResolver{
-		workspaceID:   sp.WorkspaceID,
-		publicSpaceID: sp.ID,
+		workspaceID:    sp.WorkspaceID,
+		publicSpaceID:  sp.ID,
+		previewSpaceID: sp.previewID(),
 		fileURL: func(id string) (string, bool) {
 			if !allowedFiles[id] {
 				return "", false
@@ -487,8 +506,9 @@ func (s *Service) publicPageShownFiles(ctx context.Context, q *store.Q, sp Publi
 		return out, nil
 	}
 	filtered, err := s.filterTextForVisitor(ctx, q, body, visitorResolver{
-		workspaceID:   sp.WorkspaceID,
-		publicSpaceID: sp.ID,
+		workspaceID:    sp.WorkspaceID,
+		publicSpaceID:  sp.ID,
+		previewSpaceID: sp.previewID(),
 		fileURL: func(id string) (string, bool) {
 			if !ownIDs[id] {
 				return "", false

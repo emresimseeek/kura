@@ -292,6 +292,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/sprints/{id}/close", area: project, level: write, answer: "Sprint"},
 	{method: "GET", path: "/projects/{id}/releases", area: project, answer: "Release[]"},
 	{method: "POST", path: "/projects/{id}/releases", area: project, level: write, answer: "Release & {skipped: string[]}"},
+	{method: "GET", path: "/projects/{id}/public-releases-preview", area: project, level: manage, session: true, answer: "{project: PublicReleaseProject, items: PublicRelease[], total: int}"},
 	{method: "GET", path: "/releases/{id}", area: project, answer: "Release"},
 	{method: "PATCH", path: "/releases/{id}", area: project, level: write, answer: "Release"},
 	{method: "DELETE", path: "/releases/{id}", area: project, level: write},
@@ -356,6 +357,8 @@ var endpoints = []endpoint{
 	// Wiki
 	{method: "GET", path: "/workspaces/{id}/spaces", area: workspace, answer: "Space[]"},
 	{method: "PATCH", path: "/spaces/{id}", area: project, level: manage, session: true, answer: "Space"},
+	{method: "GET", path: "/spaces/{id}/public-preview", area: project, level: manage, session: true, answer: "{space: PublicSpace, items: PublicPageNode[]}"},
+	{method: "GET", path: "/spaces/{id}/public-preview/pages/{page}", area: project, level: manage, session: true, answer: "PublicPage"},
 	{method: "GET", path: "/spaces/{id}/pages", area: project, answer: "PageNode[]"},
 	{method: "POST", path: "/spaces/{id}/pages", area: project, level: write, answer: "Page"},
 	{method: "GET", path: "/pages/{id}", area: project, answer: "Page"},
