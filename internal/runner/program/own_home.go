@@ -27,14 +27,14 @@ var ownToolDirs = [][2]string{
 	{"GRADLE_USER_HOME", ".gradle"},
 }
 
-// ownToolEnv does without the wall what it can for a job with an own home. It is for the programs
-// whose shell writes wherever the user can: what such a job caches and installs goes to its own
-// home. Claude Code and Codex hold their shell to the working copy, and moving these folders
-// would only hide from it what it reads today. HOME and the folders of the programs stay, because
-// the sign-ins are there.
+// ownToolEnv does without the wall what it can for a job with an own home. It is for Antigravity,
+// whose shell may write wherever the user can: what such a job caches and installs goes to its own
+// home. Claude Code and Codex hold their shell to the working copy, and moving these folders would
+// only hide from it what it reads today. OpenCode gets no such job. HOME and the folders of the
+// program stay, because the sign-in is there.
 func ownToolEnv(wall WallSpec, env []string) ([]string, error) {
 	if wall.CheckOnly || wall.RunnerDir == "" || !buildproto.IsOwnHomeID(wall.ProjectID) ||
-		(wall.Program != OpenCode && wall.Program != Antigravity) {
+		wall.Program != Antigravity {
 		return env, nil
 	}
 	home := filepath.Join(wall.RunnerDir, "state", "sessions", wall.ProjectID, "home")
