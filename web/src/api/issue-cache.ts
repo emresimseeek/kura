@@ -140,6 +140,39 @@ export async function askIssue(
   return held.revision === newest(before, answer.id)?.revision ? answer : held;
 }
 
+/** Every issue that a list or an open issue holds, each as the one with the highest revision. */
+function cachedRevisions(queryClient: QueryClient): Map<string, Issue> {
+  const found = new Map<string, Issue>();
+  const add = (issue: Issue) => {
+    if ((found.get(issue.id)?.revision ?? 0) < issue.revision) found.set(issue.id, issue);
+  };
+  eachList(queryClient, (_key, list) => list.items.forEach(add));
+  eachDetail(queryClient, (_key, detail) => add(detail));
+  return found;
+}
+
+/**
+ * The rule of askIssue for the issues of a list. Only the title and its revision are taken from the
+ * cache: which issues the list holds, and everything else of them, is as the answer says. So nothing
+ * returns to a list that it has left, and nothing has to be asked for again.
+ */
+export async function askIssueList(
+  queryClient: QueryClient,
+  ask: () => Promise<IssueList>,
+): Promise<IssueList> {
+  // Read once before and once after, however long the list is.
+  const before = cachedRevisions(queryClient);
+  const answer = await ask();
+  const held = cachedRevisions(queryClient);
+  const items = answer.items.map((item) => {
+    const now = held.get(item.id);
+    if (!now || now.revision <= item.revision) return item;
+    if (now.revision === before.get(item.id)?.revision) return item;
+    return { ...item, title: now.title, revision: now.revision };
+  });
+  return { ...answer, items };
+}
+
 /** The issue as the screens know it now. */
 export function cachedIssue(queryClient: QueryClient, id: string): Issue | IssueDetail | undefined {
   let found: Issue | IssueDetail | undefined;

@@ -21,6 +21,7 @@ import { isLive } from "./freshness";
 import {
   applyPatch,
   askIssue,
+  askIssueList,
   cachedIssue,
   compareRank,
   type DetailPart,
@@ -288,11 +289,13 @@ export function issueListQuery(workspaceId: string, query: IssueQuery) {
   return queryOptions({
     ...(query.q && { gcTime: searchedTime }),
     queryKey: keys.issueList(workspaceId, query),
-    queryFn: async ({ signal }) => {
-      const list = await api.get<IssueList>(
-        `/workspaces/${workspaceId}/issues`,
-        { limit: limits.issuePage, ...query },
-        signal,
+    queryFn: async ({ client, signal }) => {
+      const list = await askIssueList(client, () =>
+        api.get<IssueList>(
+          `/workspaces/${workspaceId}/issues`,
+          { limit: limits.issuePage, ...query },
+          signal,
+        ),
       );
       return [...pending].reduce((result, patch) => patchList(result, query, patch), list);
     },

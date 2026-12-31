@@ -1,18 +1,19 @@
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { type ReactNode, useState } from "react";
 import { useIssueTexts } from "@/features/issues/detail/texts";
+import { TitleInput } from "@/features/issues/title-input";
 import { usePageDraft } from "@/features/wiki/use-page-draft";
 import { clearDrafts } from "@/lib/drafts";
 import { makeDetail, makeIssue } from "@/test/fixtures";
 import { type ApiCall, mockApi, problem } from "@/test/mock-api";
 import { setLive } from "./freshness";
 import { applyPatch, patchFromAnswer, placeIssue } from "./issue-cache";
-import { issueQuery, useIssue } from "./issues";
+import { issueQuery, useIssue, useIssues, useSaveIssueTexts } from "./issues";
 import { keys } from "./keys";
 import { connectLive } from "./live";
 import { createQueryClient } from "./query-client";
-import type { IssueDetail, Page } from "./types";
+import type { IssueDetail, IssueList, Page } from "./types";
 import { usePage } from "./wiki";
 
 afterEach(() => {
@@ -34,9 +35,14 @@ function serve<T extends Text>(start: T, path: string, ...otherPaths: string[]) 
   /** Each takes what the server says instead, when it read later than it was asked. */
   const reads: ((later?: T) => void)[] = [];
   const writes: (() => void)[] = [];
-  const read = () => {
+  const read = ({ path }: ApiCall) => {
     const then = server.now;
-    return new Promise((resolve) => reads.push((later) => resolve(later ?? then)));
+    return new Promise((resolve) => {
+      reads.push((later) => {
+        const now = later ?? then;
+        resolve(path.endsWith("/issues") ? { items: [now], total: 1 } : now);
+      });
+    });
   };
   const write = ({ body }: ApiCall) =>
     new Promise((resolve) => {
@@ -326,6 +332,107 @@ it("believes it too when a live message is what tells of it", async () => {
   } finally {
     disconnect();
   }
+});
+
+/** The first issue of the list, with its revision and the field that renames it in place. */
+function Row() {
+  const item = useIssues("w", {}).data?.items[0];
+  const [renamed, setRenamed] = useState(0);
+  if (!item) return null;
+  return (
+    <>
+      <output>{item.revision}</output>
+      <TitleInput key={renamed} issue={item} onDone={() => setRenamed((count) => count + 1)} />
+    </>
+  );
+}
+
+/** The issue as a row of a list, which can be renamed in place. */
+function openList() {
+  const api = serve<IssueDetail>(before, "/issues/i1", "/workspaces/w/issues");
+  const { queryClient, wrapper: Wrapper } = client();
+  setLive(true);
+  const key = keys.issueList("w", {});
+  queryClient.setQueryData<IssueList>(key, { items: [before], total: 1 });
+  render(
+    <Wrapper>
+      <Row />
+    </Wrapper>,
+  );
+  const row = () => queryClient.getQueryData<IssueList>(key)?.items[0];
+  return {
+    ...api,
+    queryClient,
+    wrapper: Wrapper,
+    row,
+    rename: (title: string) => {
+      const field = screen.getByRole("textbox");
+      fireEvent.change(field, { target: { value: title } });
+      fireEvent.blur(field);
+    },
+    /** Like reload, and waits until the row shows what the cache then holds. */
+    reload: async () => {
+      let loaded: Promise<void> | undefined;
+      await act(async () => {
+        loaded = queryClient.invalidateQueries({ queryKey: key, exact: true });
+      });
+      expect(api.reads).toHaveLength(1);
+      return async () => {
+        await act(async () => {
+          api.reads.shift()?.();
+          await loaded;
+        });
+        await waitFor(() =>
+          expect(screen.getByRole("status")).toHaveTextContent(String(row()?.revision)),
+        );
+      };
+    },
+  };
+}
+
+it("renames a row with the revision of a save that an older list answer came after", async () => {
+  const list = openList();
+  const view = renderHook(() => useSaveIssueTexts(), { wrapper: list.wrapper });
+  const answer = await list.reload();
+  let saving: Promise<unknown> | undefined;
+  await act(async () => {
+    saving = view.result.current.mutateAsync({ id: "i1", description: "After.", revision: 1 });
+  });
+  await act(async () => {
+    list.writes.shift()?.();
+    await saving;
+  });
+  await answer();
+  expect(list.row()).toMatchObject({ revision: 2 });
+  await act(async () => list.rename("New title"));
+  expect(list.sent()).toEqual([1, 2]);
+  await act(async () => list.writes.shift()?.());
+  expect(list.server.now).toMatchObject({ title: "New title", description: "After." });
+});
+
+it("keeps the new title of a row when an older list answer arrives", async () => {
+  const list = openList();
+  const answer = await list.reload();
+  await act(async () => list.rename("New title"));
+  await act(async () => list.writes.shift()?.());
+  await answer();
+  expect(list.row()).toMatchObject({ title: "New title", revision: 2 });
+  await act(async () => list.rename("Newer title"));
+  expect(list.sent()).toEqual([1, 2]);
+  // Left on its way, it would be laid over the lists of the next test.
+  await act(async () => list.writes.shift()?.());
+  expect(list.server.now).toMatchObject({ title: "Newer title" });
+});
+
+it("believes a server that was put back, in a list too", async () => {
+  const list = openList();
+  await act(async () => list.rename("New title"));
+  await act(async () => list.writes.shift()?.());
+  await waitFor(() => expect(list.row()).toMatchObject({ revision: 2 }));
+  list.server.now = before;
+  const answer = await list.reload();
+  await answer();
+  expect(list.row()).toMatchObject({ title: "Title", revision: 1 });
 });
 
 it("keeps the save of a wiki page that was answered before an older read", async () => {
