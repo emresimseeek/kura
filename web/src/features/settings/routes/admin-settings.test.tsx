@@ -1,7 +1,14 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { keys } from "@/api/keys";
-import type { AdminSettings, AuthProvider, AutoUpdateStatus, System } from "@/api/types";
+import type {
+  AdminSettings,
+  AuthProvider,
+  AutoUpdateStatus,
+  BackupCheck,
+  BackupPlace,
+  System,
+} from "@/api/types";
 import { setLocale } from "@/i18n";
 import { instance, makeAccount, makeProject, makeWorkspace } from "@/test/fixtures";
 import { mockApi, problem } from "@/test/mock-api";
@@ -1175,6 +1182,132 @@ describe("AdminSystem automatic updates", () => {
         ),
       ).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /şimdi kur/ })).toBeNull();
+    } finally {
+      setLocale("en");
+    }
+  });
+});
+
+function makeBackupCheck(overrides: Partial<BackupCheck> = {}): BackupCheck {
+  return {
+    archive: "kura-nightly-2026-12-30.tar.gz",
+    checked_at: Date.UTC(2026, 11, 30, 3, 46),
+    state: "good",
+    error: "",
+    issues: 12,
+    pages: 4,
+    files: 2,
+    skipped: ["load"],
+    ...overrides,
+  };
+}
+
+function makeBackupPlace(overrides: Partial<BackupPlace> = {}): BackupPlace {
+  return {
+    place: "disk",
+    name: "/backups",
+    last_success_at: Date.UTC(2026, 11, 30, 3, 46),
+    last_error: "",
+    last_error_at: null,
+    problem: "",
+    check: makeBackupCheck(),
+    ...overrides,
+  };
+}
+
+describe("AdminSystem nightly backup checks", () => {
+  it("shows an old unloaded check quietly while waiting for the next nightly check", async () => {
+    const sys = makeSystem("2.6.3");
+    sys.storage.backups = [
+      makeBackupPlace({
+        problem: "",
+        check: makeBackupCheck({ skipped: ["load", "rows"] }),
+      }),
+    ];
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/system": () => sys,
+    });
+    renderApp("/settings/admin/system");
+
+    const waiting = await screen.findByText(
+      "The last check did not load the dump into a database yet. The next nightly check will.",
+    );
+    expect(waiting).toHaveClass("text-muted-foreground");
+    expect(waiting).not.toHaveClass("text-destructive");
+    expect(
+      screen.getByText("Not checked: the number of rows, which this backup does not tell"),
+    ).toHaveClass("text-muted-foreground");
+    expect(screen.queryByText(/no room or no time/)).toBeNull();
+    expect(screen.queryByText(/more than 36 hours/)).toBeNull();
+  });
+
+  it("shows the unloaded check in red once problem is unchecked or the check itself failed", async () => {
+    let place = makeBackupPlace({ problem: "unchecked" });
+    const sys = makeSystem("2.6.3");
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": makeAccount({ is_admin: true }),
+      "GET /me/notifications": { unread: 0, items: [] },
+      "GET /workspaces": [makeWorkspace()],
+      "GET /workspaces/workspace-1/projects": [makeProject()],
+      "GET /admin/system": () => ({ ...sys, storage: { ...sys.storage, backups: [place] } }),
+    });
+    const { queryClient } = renderApp("/settings/admin/system");
+
+    const red = await screen.findByText(
+      "Not checked: the dump of the database was read, not loaded into a database (no room or no time, or checked by an older version)",
+    );
+    expect(red).toHaveClass("text-destructive");
+    expect(screen.queryByText(/The next nightly check will/)).toBeNull();
+    expect(screen.queryByText(/more than 36 hours/)).toBeNull();
+
+    place = makeBackupPlace({
+      problem: "unchecked",
+      check: makeBackupCheck({
+        state: "unchecked",
+        error: "the dump was not loaded into a database: not enough free disk space",
+      }),
+    });
+    await queryClient.refetchQueries({ queryKey: keys.adminSystem });
+    const failed = await screen.findByText(/not enough free disk space/);
+    expect(failed).toHaveClass("text-destructive");
+  });
+
+  it("renders waiting and expired unloaded checks in Turkish", async () => {
+    setLocale("tr");
+    try {
+      let problem: BackupPlace["problem"] = "";
+      const sys = makeSystem("2.6.3");
+      mockApi({
+        "GET /instance": instance,
+        "GET /me": makeAccount({ is_admin: true, locale: "tr" }),
+        "GET /me/notifications": { unread: 0, items: [] },
+        "GET /workspaces": [makeWorkspace()],
+        "GET /workspaces/workspace-1/projects": [makeProject()],
+        "GET /admin/system": () => ({
+          ...sys,
+          storage: { ...sys.storage, backups: [makeBackupPlace({ problem })] },
+        }),
+      });
+      const { queryClient } = renderApp("/settings/admin/system");
+
+      const waiting = await screen.findByText(
+        "Son kontrol dump'ı henüz bir database'e yüklemedi. Bir sonraki gecelik kontrol yükleyecek.",
+      );
+      expect(waiting).toHaveClass("text-muted-foreground");
+      expect(waiting).not.toHaveClass("text-destructive");
+
+      problem = "unchecked";
+      await queryClient.refetchQueries({ queryKey: keys.adminSystem });
+      const red = await screen.findByText(
+        "Kontrol edilmedi: database dump'ı okundu ama bir database'e yüklenmedi (yer veya zaman kalmadı ya da eski bir sürüm kontrol etti)",
+      );
+      expect(red).toHaveClass("text-destructive");
     } finally {
       setLocale("en");
     }

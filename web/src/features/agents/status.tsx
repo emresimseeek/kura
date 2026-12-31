@@ -119,6 +119,7 @@ const knownJobReasons = new Set([
   "child_failed",
   "lead_waiting",
   "lead_stuck",
+  "lead_team_idle",
 ]);
 
 export function jobReasonLabel(reason: string): string {

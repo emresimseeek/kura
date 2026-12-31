@@ -1441,7 +1441,7 @@ func (t *toolset) tasks() {
 		taskFields
 		Plan []map[string]any `json:"plan,omitempty" jsonschema:"max 50 subtasks, all/none; task fields + ref, parent (ref/key/none; default this), blocked_by"`
 	}
-	add(t, "create_task", adds, "Create task (search first). Set dates/required fields. Without status: complete=planned, incomplete=backlog.",
+	add(t, "create_task", adds, "Create task (search first); set dates/required fields. No status: complete=planned, incomplete=backlog.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			p, err := c.projectMeta(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -1512,7 +1512,7 @@ func (t *toolset) tasks() {
 		textParts
 		taskFields
 	}
-	add(t, "update_task", changes, "Update given fields. Add handover when stopping early; send revision for title/description.",
+	add(t, "update_task", changes, "Update fields; handover when stopping early, revision for title/description.",
 		func(ctx context.Context, c *call, in update) (any, error) {
 			// It is no change of the task, but goes to the run of the agent.
 			doing := in.Doing
@@ -1546,7 +1546,7 @@ func (t *toolset) tasks() {
 		TaskRef
 		Title string `json:"title,omitempty" jsonschema:"default: source title"`
 	}
-	add(t, "duplicate_task", adds, "Copy task in its project (no comments, time, relations, subtasks).",
+	add(t, "duplicate_task", adds, "Copy task (no comments, time, relations, subtasks).",
 		func(ctx context.Context, c *call, in duplicate) (any, error) {
 			d, _, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -1572,7 +1572,7 @@ func (t *toolset) tasks() {
 		Remove    []string `json:"remove_labels,omitempty"`
 		Archived  *bool    `json:"archived,omitempty"`
 	}
-	add(t, "update_tasks", changes, "Bulk update tasks (values as update_task); refusals in failed. Use save_release for releases.",
+	add(t, "update_tasks", changes, "Bulk update (as update_task); refusals in failed. Releases: save_release.",
 		func(ctx context.Context, c *call, in updateMany) (any, error) {
 			if in.Status == nil && in.Priority == nil && in.Assignee == nil && in.Sprint == nil && in.Parent == nil && in.StartDate == nil &&
 				in.DueDate == nil && in.Archived == nil && len(in.AddLabels)+len(in.Remove) == 0 {
@@ -1647,7 +1647,7 @@ func (t *toolset) tasks() {
 		StartDate *string `json:"start_date,omitempty"`
 		DueDate   *string `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD, if unset"`
 	}
-	add(t, "update_task_status", changes, "Set status (review when checkable, done when finished).",
+	add(t, "update_task_status", changes, "Set status (review if checkable, done if finished).",
 		func(ctx context.Context, c *call, in setStatus) (any, error) {
 			return c.set(ctx, in.TaskRef, taskFields{Status: &in.Status, StartDate: in.StartDate, DueDate: in.DueDate})
 		})
@@ -1667,7 +1667,7 @@ func (t *toolset) tasks() {
 		Sprint  *string `json:"sprint,omitempty" jsonschema:"name/ID/active/none; same project"`
 		After   *string `json:"after_task_id,omitempty" jsonschema:"empty: first; same project"`
 	}
-	add(t, "move_task", changes, "Move task within project or to another project (changes key).",
+	add(t, "move_task", changes, "Move task in or across projects (changes key).",
 		func(ctx context.Context, c *call, in move) (any, error) {
 			d, from, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -1720,7 +1720,7 @@ func (t *toolset) tasks() {
 			return c.saved(ctx, is, nil)
 		})
 
-	add(t, "delete_task", deletes, "Trash task and subtasks (only when asked; restore_item undoes).",
+	add(t, "delete_task", deletes, "Trash task+subtasks (only if asked; restore_item undoes).",
 		func(ctx context.Context, c *call, ref TaskRef) (any, error) {
 			d, _, err := c.task(ctx, ref)
 			if err != nil {
@@ -1749,10 +1749,10 @@ func (t *toolset) tasks() {
 
 	type relate struct {
 		TaskRef
-		Relation string `json:"relation" jsonschema:"blocks/blocked_by/relates/duplicates/duplicated_by/subtask (target becomes child)"`
+		Relation string `json:"relation" jsonschema:"blocks/blocked_by/relates/duplicates/duplicated_by/subtask (target=child)"`
 		Target   string `json:"target_task_id" jsonschema:"key/ID"`
 	}
-	add(t, "create_task_relation", changes, "Relate task_id <relation> target_task_id. duplicates finishes task_id; duplicated_by finishes target.",
+	add(t, "create_task_relation", changes, "Relate tasks. blocks/blocked_by: real dependency only (order=dates/rank). duplicates closes task_id; duplicated_by target.",
 		func(ctx context.Context, c *call, in relate) (any, error) {
 			d, p, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -1783,7 +1783,7 @@ func (t *toolset) tasks() {
 			}
 			return out[0], nil
 		})
-	add(t, "get_task_relations", reads, "Parent, subtasks and relations (with relation_id).",
+	add(t, "get_task_relations", reads, "Parent, subtasks, relations (relation_id).",
 		func(ctx context.Context, c *call, ref TaskRef) (any, error) {
 			d, _, err := c.task(ctx, ref)
 			if err != nil {
@@ -1806,7 +1806,7 @@ func (t *toolset) tasks() {
 	type unrelate struct {
 		RelationID string `json:"relation_id" jsonschema:"from get_task_relations"`
 	}
-	add(t, "delete_task_relation", changes, "Remove relation (for subtasks, clear parent via update_task).",
+	add(t, "delete_task_relation", changes, "Remove relation (subtasks: clear parent in update_task).",
 		func(ctx context.Context, c *call, in unrelate) (any, error) {
 			return done, c.s.UnlinkIssues(ctx, c.a, in.RelationID)
 		})

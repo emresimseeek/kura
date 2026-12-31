@@ -399,6 +399,9 @@ folder for the unpacked dump and the temporary SQLite database (plus 64 MiB
 free). When there is not enough room or loading takes longer than 30 minutes,
 the check reports `unchecked` with `load` in `skipped` and the reason, never
 `good` silently, and does not retry that load every hour for the same archive.
+After an update from a version that did not load dumps yet, the old `good` check
+without a load is not reported as trouble until the next nightly check or 36
+hours after the server started (or after that check), whichever is first.
 For a backup in a bucket it downloads the whole archive once a night; when the
 same archive (compared by its SHA-256 checksum) already finished checking on
 disk, it is not loaded a second time.
