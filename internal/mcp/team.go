@@ -70,7 +70,7 @@ func (t *toolset) team() {
 			JobID      string `json:"job_id,omitempty"`
 		}{is.Key, deref(is.AgentState), jobID}, nil
 	})
-	add(t, "message_agent", adds, "Message connected/above/below/sibling agent; comment wakes it. Chat replies wake chat.", func(ctx context.Context, c *call, in struct {
+	add(t, "message_agent", adds, "Message team/connected agent; wakes it or chat.", func(ctx context.Context, c *call, in struct {
 		To    string `json:"to" jsonschema:"Name · Owner or ID"`
 		Task  string `json:"task" jsonschema:"key/ID"`
 		Text  string `json:"text" jsonschema:"max 4000 chars"`
@@ -108,7 +108,7 @@ func (t *toolset) team() {
 		Project      string `json:"project" jsonschema:"ID/key/name"`
 		Workspace    string `json:"workspace,omitempty" jsonschema:"if ambiguous"`
 		Role         string `json:"role"`
-		Program      string `json:"program" jsonschema:"claude code, codex, antigravity or opencode"`
+		Program      string `json:"program" jsonschema:"claude code|codex|antigravity|opencode"`
 		Model        string `json:"model,omitempty"`
 		Effort       string `json:"effort,omitempty"`
 		Instructions string `json:"instructions,omitempty" jsonschema:"max 20000 chars"`

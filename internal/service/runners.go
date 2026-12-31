@@ -838,9 +838,10 @@ type RunnerJobRepo struct {
 }
 
 type reviewPullTarget struct {
-	Number int64  `db:"number"`
-	Branch string `db:"branch"`
-	Head   string `db:"head"`
+	Number  int64  `db:"number"`
+	Branch  string `db:"branch"`
+	Head    string `db:"head"`
+	Outside bool   `db:"outside"`
 }
 
 func reviewPullForRepo(ctx context.Context, q *store.Q, issueID, repoID string) (reviewPullTarget, bool, error) {
@@ -848,7 +849,7 @@ func reviewPullForRepo(ctx context.Context, q *store.Q, issueID, repoID string) 
 		return reviewPullTarget{}, false, nil
 	}
 	var pr reviewPullTarget
-	err := q.Get(ctx, &pr, `SELECT gc.number, gc.branch, gc.head
+	err := q.Get(ctx, &pr, `SELECT gc.number, gc.branch, gc.head, gc.outside
 		FROM git_change_issues ci JOIN git_changes gc ON gc.id = ci.change_id
 		WHERE ci.issue_id = ? AND NOT ci.removed AND NOT gc.fork AND gc.state IN ('open', 'draft')
 		  AND gc.repo_id = ? AND gc.number IS NOT NULL AND gc.head IS NOT NULL AND gc.head <> ''
@@ -4310,6 +4311,9 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			if err != nil {
 				return err
 			}
+			if hasReviewPR && reviewPR.Outside {
+				outsideIssue = true
+			}
 			if isTalk {
 				if !chosen.Switched {
 					err = q.Get(ctx, &session, `SELECT session FROM project_talks WHERE id = ? AND runner_id = ? AND program = ?`, *j.TalkID, ra.RunnerID, chosenChoice.Program)
@@ -4382,7 +4386,9 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 						return err
 					}
 				}
-				prompt, brainStats, err = composeJobPrompt(ctx, q, j, is, p, agName, issueK, repo != nil, now)
+				promptJob := j
+				promptJob.OutsideIssue = promptJob.OutsideIssue || outsideIssue
+				prompt, brainStats, err = composeJobPrompt(ctx, q, promptJob, is, p, agName, issueK, repo != nil, now)
 				if err != nil {
 					return err
 				}
@@ -4507,7 +4513,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			var buildSetup string
 			var buildNetList bool
 			var buildNetHosts []string
-			if p.AgentsBuild && !readOnly {
+			if p.AgentsBuild && (!readOnly || j.Reason == jobReasonReview) {
 				buildSetup = p.BuildSetup
 				buildNetList = p.BuildNetList
 				buildNetHosts = fromJSON[[]string](p.BuildNetHostsRaw)

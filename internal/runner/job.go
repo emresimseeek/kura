@@ -1056,6 +1056,13 @@ func (j *runningJob) execute(jobDir string) (EndRequest, bool) {
 	if regErr != nil {
 		j.recordStep(StepStatus, "Build tool unavailable", j.redactor.Scrub(regErr.Error()), j.runner.now(), 0)
 	} else if buildReg != nil {
+		if j.isReview() && buildsOn {
+			defer func() {
+				rmCtx, rmCancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer rmCancel()
+				j.runner.builds.removeWorkCopy(rmCtx, j.worktreeKey())
+			}()
+		}
 		defer j.runner.builds.unregisterJob(buildReg)
 		j.redactor.Add(buildReg.token)
 		if exe, exeErr := os.Executable(); exeErr == nil {
