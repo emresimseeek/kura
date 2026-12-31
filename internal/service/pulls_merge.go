@@ -2172,12 +2172,49 @@ func (s *Service) askGitRepoIfBeforeMerge(ctx context.Context, q *store.Q, issue
 	return nil
 }
 
+type beforeMergeLineState struct {
+	ActivePR int64
+	Active   bool
+	lastPR   int64
+	lastEnd  int64
+	prevPR   int64
+	prevEnd  int64
+}
+
+func (st beforeMergeLineState) freedAtFor(prNumber int64) int64 {
+	if st.lastPR != prNumber {
+		return st.lastEnd
+	}
+	return st.prevEnd
+}
+
+func int64Val(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func firstPositiveInt64(vals ...int64) int64 {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
 // activeBeforeMergePull returns the open approved pull request currently holding
 // the single automatic before_merge update slot for (repoID, targetBranch), or
 // ok=false if none is active (including after fall-out or 60 minutes without progress).
 func (s *Service) activeBeforeMergePull(ctx context.Context, q *store.Q, repoID, targetBranch string, liveStates map[int64]beforeMergeLiveState, now int64) (int64, bool, error) {
+	st, err := findActiveBeforeMergePull(ctx, q, repoID, targetBranch, liveStates, now, false)
+	return st.ActivePR, st.Active, err
+}
+
+func findActiveBeforeMergePull(ctx context.Context, q *store.Q, repoID, targetBranch string, liveStates map[int64]beforeMergeLiveState, now int64, wantFreedAt bool) (beforeMergeLineState, error) {
 	if repoID == "" || targetBranch == "" {
-		return 0, false, nil
+		return beforeMergeLineState{}, nil
 	}
 	cutoff := now - beforeMergeLineTimeout.Milliseconds()
 	type row struct {
@@ -2190,11 +2227,19 @@ func (s *Service) activeBeforeMergePull(ctx context.Context, q *store.Q, repoID,
 		UpdatedAt           int64   `db:"updated_at"`
 		PRHead              string  `db:"pr_head"`
 		BuildState          string  `db:"build_state"`
+		GCState             string  `db:"gc_state"`
+		GCFork              bool    `db:"gc_fork"`
+		GCBase              string  `db:"gc_base"`
+		GCMergedAt          *int64  `db:"gc_merged_at"`
+		GCChangedAt         int64   `db:"gc_changed_at"`
 		ResolvedAt          *int64  `db:"resolved_at"`
 		ArchivedAt          *int64  `db:"archived_at"`
 		DeletedAt           *int64  `db:"deleted_at"`
 		AgentState          string  `db:"agent_state"`
+		AgentStateAt        *int64  `db:"agent_state_at"`
+		IssueUpdatedAt      int64   `db:"issue_updated_at"`
 		ProjectArchivedAt   *int64  `db:"project_archived_at"`
+		ProjectUpdatedAt    int64   `db:"project_updated_at"`
 		AgentsRun           bool    `db:"agents_run"`
 		AgentsMerge         string  `db:"agents_merge"`
 		AgentsRights        string  `db:"agents_rights"`
@@ -2202,22 +2247,95 @@ func (s *Service) activeBeforeMergePull(ctx context.Context, q *store.Q, repoID,
 		AgentsMergeReviewed bool    `db:"agents_merge_reviewed"`
 		MergedByRule        string  `db:"merged_by_rule"`
 		MergeRefusedHead    string  `db:"merge_refused_head"`
+		HeadSeenAt          *int64  `db:"head_seen_at"`
 		BasePRNumber        *int64  `db:"base_pr_number"`
 		HoldKind            string  `db:"hold_kind"`
 		StoppedByPerson     bool    `db:"stopped_by_person"`
 		AutoTries           int64   `db:"auto_tries"`
 		RefusedAt           *int64  `db:"refused_at"`
+		WakeHeldAt          *int64  `db:"wake_held_at"`
+		WakeUpdatedAt       *int64  `db:"wake_updated_at"`
 		FirstMergeJobAt     *int64  `db:"first_merge_job_at"`
+		LastMergeJobEndedAt *int64  `db:"last_merge_job_ended_at"`
 		HasOpenMergeJob     bool    `db:"has_open_merge_job"`
 		HasOpenQuestion     bool    `db:"has_open_question"`
+		OpenQuestionAt      *int64  `db:"open_question_at"`
 		HasConflictEvent    bool    `db:"has_conflict_event"`
+		ConflictEventAt     *int64  `db:"conflict_event_at"`
+		MergeRefusedEventAt *int64  `db:"merge_refused_event_at"`
 		HasMergedFollow     bool    `db:"has_merged_follow"`
 		LatestVerdict       string  `db:"latest_verdict"`
 		LatestReviewHead    string  `db:"latest_review_head"`
+		LatestReviewAt      *int64  `db:"latest_review_at"`
+	}
+	args := []any{jobReasonMerge, jobReasonMerge}
+	extraCols := ""
+	whereClause := `WHERE a.repo_id = ? AND a.target_branch = ? AND a.kind = 'follow' AND a.reason = 'before_merge'
+			AND gc.state = 'open' AND NOT gc.fork AND gc.base = ?
+			AND NOT EXISTS (
+				SELECT 1 FROM runner_git_actions a2
+				WHERE a2.repo_id = a.repo_id AND a2.pr_number = a.pr_number
+					AND a2.kind = 'follow' AND a2.reason = 'before_merge'
+					AND (a2.created_at > a.created_at OR (a2.created_at = a.created_at AND a2.id > a.id))
+			)
+			AND (
+				(a.state IN ('queued', 'sent') AND a.created_at > ?)
+				OR (a.state = 'done' AND (
+					a.updated_at > ?
+					OR EXISTS (
+						SELECT 1 FROM agent_jobs j
+						WHERE j.issue_id = a.issue_id AND j.repo_id = a.repo_id AND j.pr_number = a.pr_number
+							AND j.reason = ? AND j.head_sha = COALESCE(gc.head, '') AND j.created_at > ?
+					)
+				))
+			)`
+	if wantFreedAt {
+		endCutoff := now - (beforeMergeLineTimeout + noNextEventDelay).Milliseconds()
+		extraCols = `, gc.merged_at AS gc_merged_at, gc.changed_at AS gc_changed_at,
+			i.agent_state_at, i.updated_at AS issue_updated_at, p.updated_at AS project_updated_at,
+			ap.head_seen_at, w.held_at AS wake_held_at, w.updated_at AS wake_updated_at,
+			(SELECT MAX(j.ended_at) FROM agent_jobs j
+				WHERE j.issue_id = a.issue_id AND j.repo_id = a.repo_id AND j.pr_number = a.pr_number
+					AND j.reason = ? AND j.head_sha = COALESCE(gc.head, '') AND j.ended_at IS NOT NULL AND j.ended_at <= ?) AS last_merge_job_ended_at,
+			(SELECT MIN(q.created_at) FROM questions q
+				WHERE q.issue_id = a.issue_id AND q.state = 'open' AND q.holds) AS open_question_at,
+			(SELECT MIN(e.created_at) FROM agent_pr_events e
+				WHERE e.repo_id = a.repo_id AND e.pr_number = a.pr_number
+					AND e.head_sha = COALESCE(gc.head, '') AND e.kind = 'conflict') AS conflict_event_at,
+			(SELECT MIN(e.created_at) FROM events e
+				WHERE e.issue_id = a.issue_id AND e.kind = 'issue.merge_refused'
+					AND COALESCE(e.old_value, '') = COALESCE(gc.head, '')) AS merge_refused_event_at,
+			(SELECT ir.created_at FROM issue_reviews ir
+				WHERE ir.issue_id = a.issue_id ORDER BY ir.id DESC LIMIT 1) AS latest_review_at`
+		args = append(args, jobReasonMerge, now)
+		whereClause = `WHERE a.repo_id = ? AND a.target_branch = ? AND a.kind = 'follow' AND a.reason = 'before_merge'
+			AND a.created_at <= ?
+			AND NOT EXISTS (
+				SELECT 1 FROM runner_git_actions a2
+				WHERE a2.repo_id = a.repo_id AND a2.pr_number = a.pr_number
+					AND a2.kind = 'follow' AND a2.reason = 'before_merge'
+					AND a2.created_at <= ?
+					AND (a2.created_at > a.created_at OR (a2.created_at = a.created_at AND a2.id > a.id))
+			)
+			AND (
+				(a.state IN ('queued', 'sent', 'failed', 'canceled') AND a.created_at > ?)
+				OR (a.state = 'done' AND (
+					a.updated_at > ?
+					OR EXISTS (
+						SELECT 1 FROM agent_jobs j
+						WHERE j.issue_id = a.issue_id AND j.repo_id = a.repo_id AND j.pr_number = a.pr_number
+							AND j.reason = ? AND j.head_sha = COALESCE(gc.head, '') AND j.created_at > ? AND j.created_at <= ?
+					)
+				))
+			)`
+		args = append(args, repoID, targetBranch, now, now, endCutoff, endCutoff, jobReasonMerge, endCutoff, now)
+	} else {
+		args = append(args, repoID, targetBranch, targetBranch, cutoff, cutoff, jobReasonMerge, cutoff)
 	}
 	var rows []row
 	if err := q.Select(ctx, &rows, `SELECT a.pr_number, a.issue_id, a.expected_head, a.state, a.detail, a.created_at, a.updated_at,
 			COALESCE(gc.head, '') AS pr_head, COALESCE(gc.build_state, '') AS build_state,
+			gc.state AS gc_state, gc.fork AS gc_fork, COALESCE(gc.base, '') AS gc_base,
 			i.resolved_at, i.archived_at, i.deleted_at, COALESCE(i.agent_state, '') AS agent_state,
 			p.archived_at AS project_archived_at, p.agents_run, p.agents_merge, p.agents_rights,
 			p.agents_reviewer_id, p.agents_merge_reviewed,
@@ -2246,108 +2364,184 @@ func (s *Service) activeBeforeMergePull(ctx context.Context, q *store.Q, repoID,
 			COALESCE((SELECT ir.verdict FROM issue_reviews ir
 				WHERE ir.issue_id = a.issue_id ORDER BY ir.id DESC LIMIT 1), '') AS latest_verdict,
 			COALESCE((SELECT ir.head_sha FROM issue_reviews ir
-				WHERE ir.issue_id = a.issue_id ORDER BY ir.id DESC LIMIT 1), '') AS latest_review_head
+				WHERE ir.issue_id = a.issue_id ORDER BY ir.id DESC LIMIT 1), '') AS latest_review_head`+extraCols+`
 		FROM runner_git_actions a
 		JOIN git_changes gc ON gc.repo_id = a.repo_id AND gc.number = a.pr_number
 		JOIN issues i ON i.id = a.issue_id
 		JOIN projects p ON p.id = i.project_id
 		LEFT JOIN agent_pulls ap ON ap.repo_id = a.repo_id AND ap.pr_number = a.pr_number
 		LEFT JOIN agent_merge_wakes w ON w.repo_id = a.repo_id AND w.pr_number = a.pr_number AND w.head_sha = COALESCE(gc.head, '')
-		WHERE a.repo_id = ? AND a.target_branch = ? AND a.kind = 'follow' AND a.reason = 'before_merge'
-			AND gc.state = 'open' AND NOT gc.fork AND gc.base = ?
-			AND NOT EXISTS (
-				SELECT 1 FROM runner_git_actions a2
-				WHERE a2.repo_id = a.repo_id AND a2.pr_number = a.pr_number
-					AND a2.kind = 'follow' AND a2.reason = 'before_merge'
-					AND (a2.created_at > a.created_at OR (a2.created_at = a.created_at AND a2.id > a.id))
-			)
-			AND (
-				(a.state IN ('queued', 'sent') AND a.created_at > ?)
-				OR (a.state = 'done' AND (
-					a.updated_at > ?
-					OR EXISTS (
-						SELECT 1 FROM agent_jobs j
-						WHERE j.issue_id = a.issue_id AND j.repo_id = a.repo_id AND j.pr_number = a.pr_number
-							AND j.reason = ? AND j.head_sha = COALESCE(gc.head, '') AND j.created_at > ?
-					)
-				))
-			)
-		ORDER BY a.created_at, a.id`,
-		jobReasonMerge, jobReasonMerge, repoID, targetBranch, targetBranch, cutoff, cutoff, jobReasonMerge, cutoff); err != nil {
-		return 0, false, err
+		`+whereClause+`
+		ORDER BY a.created_at, a.id`, args...); err != nil {
+		return beforeMergeLineState{}, err
+	}
+	var st beforeMergeLineState
+	recordSlotEnd := func(prNum, endAt int64) {
+		if endAt <= 0 {
+			return
+		}
+		if prNum == st.lastPR {
+			if endAt > st.lastEnd {
+				st.lastEnd = endAt
+			}
+			return
+		}
+		if prNum == st.prevPR {
+			if endAt > st.prevEnd {
+				st.prevEnd = endAt
+			}
+			if st.prevEnd > st.lastEnd {
+				st.lastPR, st.prevPR = st.prevPR, st.lastPR
+				st.lastEnd, st.prevEnd = st.prevEnd, st.lastEnd
+			}
+			return
+		}
+		if endAt > st.lastEnd {
+			st.prevPR, st.prevEnd = st.lastPR, st.lastEnd
+			st.lastPR, st.lastEnd = prNum, endAt
+		} else if endAt > st.prevEnd {
+			st.prevPR, st.prevEnd = prNum, endAt
+		}
 	}
 	for _, r := range rows {
 		head := r.PRHead
 		live, hasLive := liveStates[r.PRNumber]
+		active := true
+		var exitAt int64
+		markExit := func(ts int64) {
+			active = false
+			if !wantFreedAt || ts <= 0 || ts > now {
+				return
+			}
+			if ts < r.CreatedAt {
+				ts = r.CreatedAt
+			}
+			if exitAt == 0 || ts < exitAt {
+				exitAt = ts
+			}
+		}
+		if r.GCState != "open" || r.GCFork || r.GCBase != targetBranch {
+			if r.GCState == "merged" && r.GCMergedAt != nil && *r.GCMergedAt > 0 {
+				markExit(*r.GCMergedAt)
+			} else {
+				markExit(r.GCChangedAt)
+			}
+		}
 		if hasLive {
 			if live.fork || live.state != github.Open || live.draft || live.base != targetBranch || live.hasConflict || live.redCheck {
-				continue
+				active = false
 			}
 			if live.head != "" {
 				head = live.head
 			}
 		}
 		if head == "" {
-			continue
+			markExit(r.GCChangedAt)
 		}
+		headChangeAt := r.GCChangedAt
+		if r.HeadSeenAt != nil && *r.HeadSeenAt >= r.CreatedAt {
+			headChangeAt = *r.HeadSeenAt
+		}
+		slotTimeoutAt := r.CreatedAt + beforeMergeLineTimeout.Milliseconds()
 		if r.State == "done" {
 			if r.Detail != "up_to_date" && (r.ExpectedHead == head || !r.HasMergedFollow) {
-				continue
+				markExit(r.UpdatedAt)
+			} else {
+				progressAt := r.UpdatedAt
+				if r.FirstMergeJobAt != nil && (!wantFreedAt || *r.FirstMergeJobAt <= now) && *r.FirstMergeJobAt > progressAt {
+					progressAt = *r.FirstMergeJobAt
+				}
+				slotTimeoutAt = progressAt + beforeMergeLineTimeout.Milliseconds()
+				if progressAt <= cutoff {
+					markExit(slotTimeoutAt)
+				}
 			}
-			progressAt := r.UpdatedAt
-			if r.FirstMergeJobAt != nil && *r.FirstMergeJobAt > progressAt {
-				progressAt = *r.FirstMergeJobAt
+		} else if r.State == "queued" || r.State == "sent" {
+			if r.ExpectedHead != head {
+				markExit(headChangeAt)
 			}
-			if progressAt <= cutoff {
-				continue
+			if r.CreatedAt <= cutoff {
+				markExit(slotTimeoutAt)
 			}
 		} else {
-			if r.ExpectedHead != head || r.CreatedAt <= cutoff {
-				continue
-			}
+			markExit(r.UpdatedAt)
 		}
-		if r.ResolvedAt != nil || r.ArchivedAt != nil || r.DeletedAt != nil || oneOf(r.AgentState, agentStopped, agentNeedsApproval) {
-			continue
+		if wantFreedAt && slotTimeoutAt <= now {
+			markExit(slotTimeoutAt)
 		}
-		if r.ProjectArchivedAt != nil || !r.AgentsRun || r.AgentsRights != rightsFull || r.AgentsMerge == mergePerson {
-			continue
+		if r.ResolvedAt != nil {
+			markExit(*r.ResolvedAt)
 		}
-		if r.MergedByRule != "" || (r.MergeRefusedHead != "" && r.MergeRefusedHead == head) || r.BasePRNumber != nil {
-			continue
+		if r.ArchivedAt != nil {
+			markExit(*r.ArchivedAt)
+		}
+		if r.DeletedAt != nil {
+			markExit(*r.DeletedAt)
+		}
+		if oneOf(r.AgentState, agentStopped, agentNeedsApproval) {
+			markExit(firstPositiveInt64(int64Val(r.AgentStateAt), r.IssueUpdatedAt))
+		}
+		if r.ProjectArchivedAt != nil {
+			markExit(*r.ProjectArchivedAt)
+		}
+		if !r.AgentsRun || r.AgentsRights != rightsFull || r.AgentsMerge == mergePerson {
+			markExit(r.ProjectUpdatedAt)
+		}
+		if r.MergedByRule != "" {
+			markExit(firstPositiveInt64(int64Val(r.GCMergedAt), r.GCChangedAt))
+		}
+		if r.MergeRefusedHead != "" && r.MergeRefusedHead == head {
+			markExit(firstPositiveInt64(int64Val(r.MergeRefusedEventAt), r.GCChangedAt))
+		}
+		if r.BasePRNumber != nil {
+			markExit(r.UpdatedAt)
 		}
 		if r.HoldKind != "" && r.HoldKind != "follow" {
-			continue
+			markExit(firstPositiveInt64(int64Val(r.WakeHeldAt), int64Val(r.WakeUpdatedAt)))
 		}
-		if r.StoppedByPerson || r.RefusedAt != nil || (r.AutoTries >= maxMergeAutoTries && !r.HasOpenMergeJob) {
-			continue
+		if r.StoppedByPerson {
+			markExit(int64Val(r.WakeUpdatedAt))
 		}
-		if r.HasOpenQuestion || r.HasConflictEvent || r.BuildState == "failed" {
-			continue
+		if r.RefusedAt != nil {
+			markExit(*r.RefusedAt)
 		}
-		if r.LatestVerdict == "changes" {
-			continue
+		if r.AutoTries >= maxMergeAutoTries && !r.HasOpenMergeJob {
+			markExit(firstPositiveInt64(int64Val(r.LastMergeJobEndedAt), int64Val(r.WakeUpdatedAt)))
 		}
-		if (r.AgentsMergeReviewed || deref(r.AgentsReviewerID) != "") && r.LatestVerdict != "ok" {
-			continue
+		if r.HasOpenQuestion {
+			markExit(int64Val(r.OpenQuestionAt))
 		}
-		if r.LatestVerdict == "ok" && r.LatestReviewHead != "" && r.LatestReviewHead != head {
+		if r.HasConflictEvent {
+			markExit(int64Val(r.ConflictEventAt))
+		}
+		if r.BuildState == "failed" {
+			markExit(r.GCChangedAt)
+		}
+		if r.LatestVerdict == "changes" || ((r.AgentsMergeReviewed || deref(r.AgentsReviewerID) != "") && r.LatestVerdict != "ok") {
+			markExit(firstPositiveInt64(int64Val(r.LatestReviewAt), r.CreatedAt))
+		} else if r.LatestVerdict == "ok" && r.LatestReviewHead != "" && r.LatestReviewHead != head && head != "" {
 			if hasLive && live.okChecked {
 				if !live.approved {
-					continue
+					active = false
 				}
-			} else {
+			} else if active || wantFreedAt {
 				followedFrom, err := loadFollowedMerges(ctx, q, r.IssueID, repoID, r.PRNumber)
 				if err != nil {
-					return 0, false, err
+					return beforeMergeLineState{}, err
 				}
 				if !reviewHeadCoversPR(r.LatestReviewHead, head, followedFrom) {
-					continue
+					markExit(headChangeAt)
 				}
 			}
 		}
-		return r.PRNumber, true, nil
+		if active {
+			return beforeMergeLineState{ActivePR: r.PRNumber, Active: true}, nil
+		}
+		if wantFreedAt {
+			recordSlotEnd(r.PRNumber, exitAt)
+		}
 	}
-	return 0, false, nil
+	return st, nil
 }
 
 func (s *Service) tryAutoMergePull(ctx context.Context, v *gitVisit, p Project, is Issue, pr github.PullDetail, defaultHead, agentID string, hasAnyChecks, isGreen, checksKnown, noChecksExpired bool, okValidForHead string, liveStates map[int64]beforeMergeLiveState) error {
