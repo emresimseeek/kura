@@ -2047,7 +2047,7 @@ func isWakeInboxEvent(userID, kind, eventKind, field string, newValue *string) b
 	if isWakeInboxKind(kind) {
 		return true
 	}
-	return (field == "assignee_id" && newValue != nil && userID != "" && *newValue == userID) || eventKind == "issue.review_needed"
+	return (field == "assignee_id" && newValue != nil && userID != "" && *newValue == userID) || eventKind == "issue.review_needed" || eventKind == "agent.message_undelivered"
 }
 
 func wakeCandidateRank(c wakeCandidate) int {

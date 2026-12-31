@@ -311,6 +311,7 @@ export const planning = {
   "inbox.planApproved": "approved a plan",
   "inbox.planSentBack": "sent a plan back",
   "inbox.agentMessaged": "sent a message to an agent",
+  "inbox.agentMessageUndelivered": "could not deliver a message to an agent",
   "inbox.childrenDone": "the last issue below it is finished",
   "inbox.releaseTagAnnounced": "announced a release tag",
   "inbox.releaseTagStopped": "stopped a release tag",

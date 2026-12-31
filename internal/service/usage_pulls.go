@@ -82,7 +82,7 @@ func usageJobKind(reason string, standalone, ignoresBlockers, hasPRNumber, resta
 	case jobReasonLeadWaiting, jobReasonLeadStuck, jobReasonLeadTeamIdle:
 		return usageKindLeadWatch
 	case "agent_message", "message", "answered", "mentioned", "comment", jobReasonPRComment,
-		"child_done", "child_question", "child_failed", inputKindTalkAgentAnswer, inputKindTalkNoAnswer:
+		"child_done", "child_question", "child_failed", inputKindTalkAgentAnswer, inputKindTalkNoAnswer, inputKindMessageUndelivered:
 		return usageKindMessages
 	case "assigned", "found":
 		return usageKindBuild

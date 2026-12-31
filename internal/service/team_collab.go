@@ -647,10 +647,11 @@ const (
 )
 
 type agentMessageMeta struct {
-	FromIssue string `json:"from_issue,omitempty"`
-	Waits     bool   `json:"waits,omitempty"`
-	FromTalk  bool   `json:"from_talk,omitempty"`
-	Late      bool   `json:"late,omitempty"`
+	FromIssue   string `json:"from_issue,omitempty"`
+	FromIssueID string `json:"from_issue_id,omitempty"`
+	Waits       bool   `json:"waits,omitempty"`
+	FromTalk    bool   `json:"from_talk,omitempty"`
+	Late        bool   `json:"late,omitempty"`
 }
 
 func formatAgentMessageInput(authorName, body string, outside bool, meta agentMessageMeta) string {
@@ -1340,6 +1341,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			// that a sender merely saw, as with an open internet, does not.
 			senderConfined = a.outsideConfined()
 			fromIssueKey   string
+			fromIssueID    string
 			senderTalkID   string
 		)
 		if a.JobID != "" {
@@ -1352,9 +1354,12 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			}
 			senderConfined = senderConfined || senderJob.OutsideIssue
 			senderTalkID = deref(senderJob.TalkID)
-			if senderJob.IssueID != nil && *senderJob.IssueID != is.ID {
-				if err := q.Get(ctx, &fromIssueKey, `SELECT p.key || '-' || i.number FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, *senderJob.IssueID); err != nil {
-					return err
+			if senderJob.IssueID != nil {
+				fromIssueID = *senderJob.IssueID
+				if *senderJob.IssueID != is.ID {
+					if err := q.Get(ctx, &fromIssueKey, `SELECT p.key || '-' || i.number FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, *senderJob.IssueID); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -1440,7 +1445,7 @@ func (s *Service) MessageAgent(ctx context.Context, a Actor, in MessageAgentInpu
 			return err
 		}
 
-		meta := toJSON(agentMessageMeta{FromIssue: fromIssueKey, Waits: in.Waits, FromTalk: senderTalkID != ""})
+		meta := toJSON(agentMessageMeta{FromIssue: fromIssueKey, FromIssueID: fromIssueID, Waits: in.Waits, FromTalk: senderTalkID != ""})
 		recordWaiter := func(targetJobID, questionInputID *string, noAnswerReason string) error {
 			if senderTalkID == "" {
 				return nil
