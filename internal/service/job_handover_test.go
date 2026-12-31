@@ -1412,6 +1412,67 @@ func TestHandoverUndeliveredAgentMessages(t *testing.T) {
 					if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered' AND field = ?`, isNoAck.ID, wantField); n != 1 {
 						t.Fatalf("expected 1 notice when canceled runner ended without acking, got %d", n)
 					}
+
+					// 5. Sent-but-unacked message where RunnerSteps gets stopped and no RunnerEnd follows:
+					// no notice before the grace time, exactly one after (including across repeated sweeps).
+					isNoEnd := e.issue("No end "+target, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+					must(e.UpdateIssue(ctx, e.owner, isNoEnd.ID, IssueInput{AssigneeID: &tf.w1.UserID}))(t)
+					jNoEnd, _ := tf.startJob(t, tf.f.jobID(isNoEnd.ID))
+					must(e.MessageAgent(ctx, w2Key, MessageAgentInput{To: tf.w1.UserID, Task: isNoEnd.ID, Text: "Received, no end"}))(t)
+					var noEndID string
+					e.ok(e.DB.Q().Get(ctx, &noEndID, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message' ORDER BY created_at DESC LIMIT 1`, jNoEnd.ID))
+					tf.pollRunning(t, 4)
+					var noEndSentAt *int64
+					e.ok(e.DB.Q().Get(ctx, &noEndSentAt, `SELECT sent_at FROM agent_job_inputs WHERE id = ?`, noEndID))
+					if noEndSentAt == nil {
+						t.Fatal("expected sent_at set after polling agent_message")
+					}
+					must(e.UpdateIssue(ctx, e.owner, isNoEnd.ID, IssueInput{AssigneeID: newAssignee}))(t)
+					e.refused(e.RunnerSteps(ctx, tf.f.ra, jNoEnd.ID, RunnerStepsInput{
+						Attempt: jNoEnd.Attempt,
+						Steps:   []RunnerStepInput{{Seq: 1, Kind: "text", Title: "working"}},
+					}), codeStopped)
+					tf.f.now = tf.f.now.Add(undeliveredSentGrace - time.Second)
+					e.ok(e.SweepUndeliveredAgentMessages(ctx, e.clock()))
+					if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered'`, isNoEnd.ID); n != 0 {
+						t.Fatalf("expected 0 notices before grace time when no RunnerEnd follows, got %d", n)
+					}
+					tf.f.now = tf.f.now.Add(time.Second)
+					e.ok(e.SweepUndeliveredAgentMessages(ctx, e.clock()))
+					e.ok(e.SweepUndeliveredAgentMessages(ctx, e.clock()))
+					if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered' AND field = ?`, isNoEnd.ID, wantField); n != 1 {
+						t.Fatalf("expected 1 notice after grace time across repeated sweeps, got %d", n)
+					}
+					if n := e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE id = ? AND delivered_at IS NULL`, noEndID); n != 0 {
+						t.Fatalf("expected sent-but-unacked input marked handled after sweep, got %d unread", n)
+					}
+
+					// 6. Sent-but-unacked message where RunnerSteps gets stopped, a late RunnerInputs ack
+					// arrives inside the grace time, and no RunnerEnd follows -> 0 notices after grace time.
+					isLateNoEnd := e.issue("Late ack no end "+target, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+					must(e.UpdateIssue(ctx, e.owner, isLateNoEnd.ID, IssueInput{AssigneeID: &tf.w1.UserID}))(t)
+					jLateNoEnd, _ := tf.startJob(t, tf.f.jobID(isLateNoEnd.ID))
+					must(e.MessageAgent(ctx, w2Key, MessageAgentInput{To: tf.w1.UserID, Task: isLateNoEnd.ID, Text: "Late ack, no end"}))(t)
+					var lateNoEndID string
+					e.ok(e.DB.Q().Get(ctx, &lateNoEndID, `SELECT id FROM agent_job_inputs WHERE job_id = ? AND kind = 'agent_message' ORDER BY created_at DESC LIMIT 1`, jLateNoEnd.ID))
+					tf.pollRunning(t, 4)
+					var lateNoEndSentAt *int64
+					e.ok(e.DB.Q().Get(ctx, &lateNoEndSentAt, `SELECT sent_at FROM agent_job_inputs WHERE id = ?`, lateNoEndID))
+					if lateNoEndSentAt == nil {
+						t.Fatal("expected sent_at set after polling agent_message")
+					}
+					must(e.UpdateIssue(ctx, e.owner, isLateNoEnd.ID, IssueInput{AssigneeID: newAssignee}))(t)
+					e.refused(e.RunnerSteps(ctx, tf.f.ra, jLateNoEnd.ID, RunnerStepsInput{
+						Attempt: jLateNoEnd.Attempt,
+						Steps:   []RunnerStepInput{{Seq: 1, Kind: "text", Title: "working"}},
+					}), codeStopped)
+					tf.f.now = tf.f.now.Add(undeliveredSentGrace / 2)
+					e.refused(e.RunnerInputs(ctx, tf.f.ra, jLateNoEnd.ID, RunnerInputsAck{Attempt: &jLateNoEnd.Attempt, Delivered: []string{lateNoEndID}}), codeStopped)
+					tf.f.now = tf.f.now.Add(undeliveredSentGrace)
+					e.ok(e.SweepUndeliveredAgentMessages(ctx, e.clock()))
+					if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.message_undelivered'`, isLateNoEnd.ID); n != 0 {
+						t.Fatalf("expected 0 notices after late RunnerInputs inside grace time with no RunnerEnd, got %d", n)
+					}
 				})
 			})
 		}
