@@ -548,3 +548,23 @@ func TestUniqueFieldNames(t *testing.T) {
 		t.Fatalf("release names did not stay unique/clamped: %+v", releases)
 	}
 }
+
+// Names that are alike after the cut get the lowest free number, also where a longer number
+// leaves less of the name. A cost that grows with the square would not end at this size.
+func TestUniqueNamesOfManyAlikeNames(t *testing.T) {
+	const n = 100_000
+	long := strings.Repeat("x", MaxReleaseNameRunes)
+	releases := []MappedRelease{{Name: long[:76] + " (3)"}}
+	for range n {
+		releases = append(releases, MappedRelease{Name: long + " tail"})
+	}
+	got := UniqueReleaseNames(releases)
+	for i, want := range map[int]string{
+		1: long, 2: long[:76] + " (2)", 3: long[:76] + " (4)", 8: long[:76] + " (9)",
+		9: long[:75] + " (10)", n: long[:71] + " (100001)",
+	} {
+		if got[i].Name != want {
+			t.Errorf("name %d is %q, want %q", i, got[i].Name, want)
+		}
+	}
+}

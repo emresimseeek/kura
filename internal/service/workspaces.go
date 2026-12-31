@@ -101,14 +101,35 @@ func slugify(name string) string {
 
 // unique returns base, or base with a number, whichever taken does not report.
 func unique(base string, taken []string) string {
-	used := make(map[string]bool, len(taken))
+	return newUniqueSlugs(taken).add(base)
+}
+
+// uniqueSlugs does that for many in a row. It remembers where the numbers of a base
+// go on, so that many alike bases cost one pass together and not one pass each.
+type uniqueSlugs struct {
+	used map[string]bool
+	next map[string]int
+}
+
+func newUniqueSlugs(taken []string) *uniqueSlugs {
+	u := &uniqueSlugs{used: make(map[string]bool, len(taken)), next: map[string]int{}}
 	for _, t := range taken {
-		used[t] = true
+		u.used[t] = true
 	}
+	return u
+}
+
+// add returns base, or base with the lowest free number, and takes it.
+func (u *uniqueSlugs) add(base string) string {
 	name := base
-	for n := 2; used[name]; n++ {
-		name = base + strconv.Itoa(n)
+	if u.used[name] {
+		n := max(2, u.next[base])
+		for u.used[base+strconv.Itoa(n)] {
+			n++
+		}
+		name, u.next[base] = base+strconv.Itoa(n), n+1
 	}
+	u.used[name] = true
 	return name
 }
 

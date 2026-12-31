@@ -1574,6 +1574,7 @@ type jiraScanState struct {
 	PointsStats              map[string]jiraPointsFieldFact    `json:"points_stats"`
 	StartDateStats           map[string]jiraStartDateFieldFact `json:"start_date_stats"`
 	People                   map[string]jiraScanPerson         `json:"people"`
+	IssueVersionIDs          map[string]bool                   `json:"issue_version_ids"`
 	KeyTypeIDs               map[string]string                 `json:"key_type_ids"`
 	IncludedKeys             map[string]bool                   `json:"included_keys"`
 	RestrictedKeys           map[string]bool                   `json:"restricted_keys"`
@@ -1617,6 +1618,7 @@ func newJiraScanState() jiraScanState {
 		PointsStats:      map[string]jiraPointsFieldFact{},
 		StartDateStats:   map[string]jiraStartDateFieldFact{},
 		People:           map[string]jiraScanPerson{},
+		IssueVersionIDs:  map[string]bool{},
 		KeyTypeIDs:       map[string]string{},
 		IncludedKeys:     map[string]bool{},
 		RestrictedKeys:   map[string]bool{},
@@ -1672,6 +1674,9 @@ func ensureScanMaps(st *jiraScanState) {
 	}
 	if st.People == nil {
 		st.People = map[string]jiraScanPerson{}
+	}
+	if st.IssueVersionIDs == nil {
+		st.IssueVersionIDs = map[string]bool{}
 	}
 	if st.KeyTypeIDs == nil {
 		st.KeyTypeIDs = map[string]string{}
@@ -1818,7 +1823,7 @@ func (j *jiraImportSource) runMetadataPhase(ctx context.Context, client *jira.Cl
 	if err != nil {
 		return jiraTurnError(err)
 	}
-	issueTypes, err := client.IssueTypes(ctx, proj.ID)
+	types, err := jiraProjectTypes(ctx, client, j.kind, proj)
 	if err != nil {
 		return jiraTurnError(err)
 	}
@@ -1838,13 +1843,8 @@ func (j *jiraImportSource) runMetadataPhase(ctx context.Context, client *jira.Cl
 	if err != nil {
 		return jiraTurnError(err)
 	}
-	statusIDs := map[string]bool{}
-	for _, group := range statusesByType {
-		for _, status := range group.Statuses {
-			statusIDs[status.ID] = true
-		}
-	}
-	if stop := jiraPlanTooLarge(len(statusIDs), len(proj.IssueTypes)+len(issueTypes), len(versions)); stop != nil {
+	statuses := jiraListedStatuses(statusesByType)
+	if stop := jiraPlanTooLarge(len(statuses), len(types), len(versions)); stop != nil {
 		return *stop
 	}
 	approx, err := client.ApproximateCount(ctx, key)
@@ -1863,17 +1863,8 @@ func (j *jiraImportSource) runMetadataPhase(ctx context.Context, client *jira.Cl
 	st.Special = jira.FindSpecialFields(fields)
 	jira.SortFieldCandidates(st.Special.PointsCandidates)
 	jira.SortFieldCandidates(st.Special.StartDateCandidates)
-	st.IssueTypes = mergeIssueTypes(proj.IssueTypes, issueTypes)
-	seenStatus := map[string]bool{}
-	st.Statuses = nil
-	for _, group := range statusesByType {
-		for _, s := range group.Statuses {
-			if s.ID != "" && !seenStatus[s.ID] {
-				seenStatus[s.ID] = true
-				st.Statuses = append(st.Statuses, s)
-			}
-		}
-	}
+	st.IssueTypes = types
+	st.Statuses = statuses
 	st.Priorities = priorities
 	st.Resolutions = resolutions
 	st.Components = components
@@ -1919,6 +1910,50 @@ func mergeIssueTypes(lists ...[]jira.IssueType) []jira.IssueType {
 	return out
 }
 
+// jiraProjectTypes are the issue types that a project brings. A self-hosted Jira has one
+// list of types for the whole instance, which counts only when the project names none.
+func jiraProjectTypes(ctx context.Context, client *jira.Client, kind jira.Kind, proj jira.Project) ([]jira.IssueType, error) {
+	if kind == jira.KindServer && len(proj.IssueTypes) > 0 {
+		return mergeIssueTypes(proj.IssueTypes), nil
+	}
+	listed, err := client.IssueTypes(ctx, proj.ID)
+	if err != nil {
+		return nil, err
+	}
+	return mergeIssueTypes(proj.IssueTypes, listed), nil
+}
+
+// jiraListedStatuses are the statuses of the workflows of a project, each once.
+func jiraListedStatuses(byType []jira.IssueTypeWithStatuses) []jira.Status {
+	var out []jira.Status
+	seen := map[string]bool{}
+	for _, group := range byType {
+		for _, s := range group.Statuses {
+			if s.ID != "" && !seen[s.ID] {
+				seen[s.ID] = true
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+// newJiraVersionIDs are the versions that an issue names and known does not report, each once.
+func newJiraVersionIDs(fields map[string]json.RawMessage, known func(id string) bool) []string {
+	var fixes, affects []jira.Version
+	decodeField(fields, "fixVersions", &fixes)
+	decodeField(fields, "versions", &affects)
+	var out []string
+	seen := map[string]bool{}
+	for _, v := range slices.Concat(fixes, affects) {
+		if v.ID != "" && !seen[v.ID] && !known(v.ID) {
+			seen[v.ID] = true
+			out = append(out, v.ID)
+		}
+	}
+	return out
+}
+
 func (j *jiraImportSource) searchFieldList(st *jiraScanState) []string {
 	list := slices.Clone(jiraIssueFields)
 	seen := make(map[string]bool, len(list))
@@ -1951,6 +1986,10 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 	seenPriority := make(map[string]bool, len(st.Priorities))
 	for _, p := range st.Priorities {
 		seenPriority[p.Name] = true
+	}
+	listedVersion := make(map[string]bool, len(st.Versions))
+	for _, v := range st.Versions {
+		listedVersion[v.ID] = true
 	}
 	pendingSprintSet := make(map[int64]bool, len(st.PendingSprintIDs))
 	for _, id := range st.PendingSprintIDs {
@@ -2147,6 +2186,14 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 					seenStatus[status.ID] = true
 					st.Statuses = append(st.Statuses, status)
 				}
+			}
+
+			for _, id := range newJiraVersionIDs(iss.Fields, func(id string) bool { return listedVersion[id] || st.IssueVersionIDs[id] }) {
+				st.IssueVersionIDs[id] = true
+			}
+			// The import makes what stands only on issues too. Stopping here also keeps the state small.
+			if stop := jiraPlanTooLarge(len(st.Statuses), len(st.IssueTypes), len(st.Versions)+len(st.IssueVersionIDs)); stop != nil {
+				return *stop
 			}
 
 			var pri jira.Priority

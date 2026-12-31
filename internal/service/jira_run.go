@@ -993,7 +993,7 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 	if err != nil {
 		return jiraTurnError(err)
 	}
-	issueTypes, err := client.IssueTypes(ctx, projMeta.ID)
+	allTypes, err := jiraProjectTypes(ctx, client, j.kind, projMeta)
 	if err != nil {
 		return jiraTurnError(err)
 	}
@@ -1032,16 +1032,10 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 		}
 	}
 
-	allTypes := mergeIssueTypes(projMeta.IssueTypes, issueTypes)
-	seenStatus := map[string]bool{}
-	var allStatuses []jira.Status
-	for _, grp := range statusesByType {
-		for _, s := range grp.Statuses {
-			if s.ID != "" && !seenStatus[s.ID] {
-				seenStatus[s.ID] = true
-				allStatuses = append(allStatuses, s)
-			}
-		}
+	allStatuses := jiraListedStatuses(statusesByType)
+	seenStatus := make(map[string]bool, len(allStatuses))
+	for _, s := range allStatuses {
+		seenStatus[s.ID] = true
 	}
 	// Include any statuses discovered only on issues during dry run.
 	if stored.DryRun != nil {
@@ -1120,15 +1114,16 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 			return err
 		}
 		takenStatusNames := map[string]bool{}
-		var takenSlugs []string
+		slugs := newUniqueSlugs(nil)
 		lastStatusRank := ""
 		for _, es := range existingStatuses {
 			takenStatusNames[strings.ToLower(es.Name)] = true
-			takenSlugs = append(takenSlugs, es.Slug)
+			slugs.used[es.Slug] = true
 			if es.Rank > lastStatusRank {
 				lastStatusRank = es.Rank
 			}
 		}
+		statusNames := jira.NewNames(takenStatusNames)
 		nowMs := turn.Clock().UnixMilli()
 		for _, ms := range mappedStatuses {
 			rec, found, err := ts.LookupRecord(ctx, projectID, jiraRecordStatus, ms.ID)
@@ -1152,7 +1147,7 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 			if ms.Added && st.SecondRun {
 				continue
 			}
-			name, _ := jira.UniqueName(ms.KuraName, ms.ID, jira.MaxStatusNameRunes, takenStatusNames)
+			name, _ := statusNames.Unique(ms.KuraName, ms.ID, jira.MaxStatusNameRunes)
 			rank, err := nextImportRank("", lastStatusRank)
 			if err != nil {
 				return err
@@ -1162,8 +1157,7 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 			if err := (StatusInput{Name: &name, Category: &ms.Category}).apply(&status); err != nil {
 				return err
 			}
-			status.Slug = unique(firstNonEmpty(slugify(status.Name), "status"), takenSlugs)
-			takenSlugs = append(takenSlugs, status.Slug)
+			status.Slug = slugs.add(firstNonEmpty(slugify(status.Name), "status"))
 			if err := q.Insert(ctx, "statuses", statusColumns, status.ID, status.ProjectID, status.Name, status.Slug, status.Category, status.Color, status.Icon, false, rank); err != nil {
 				return err
 			}
@@ -1200,15 +1194,14 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 				if !need.missing {
 					continue
 				}
-				name, _ := jira.UniqueName(need.base, need.base, jira.MaxStatusNameRunes, takenStatusNames)
+				name, _ := statusNames.Unique(need.base, need.base, jira.MaxStatusNameRunes)
 				rank, err := nextImportRank("", lastStatusRank)
 				if err != nil {
 					return err
 				}
 				lastStatusRank = rank
 				sid := store.NewID()
-				slug := unique(slugify(name), takenSlugs)
-				takenSlugs = append(takenSlugs, slug)
+				slug := slugs.add(slugify(name))
 				if err := q.Insert(ctx, "statuses", statusColumns, sid, projectID, name, slug, need.cat, statusColorForCategory(need.cat), statusIconForCategory(need.cat), false, rank); err != nil {
 					return err
 				}
@@ -1252,6 +1245,7 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 				lastTypeRank = et.Rank
 			}
 		}
+		typeNames := jira.NewNames(takenTypeNames)
 		for _, mt := range mappedTypes {
 			rec, found, err := ts.LookupRecord(ctx, projectID, jiraRecordType, mt.ID)
 			if err != nil {
@@ -1270,7 +1264,7 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 					return err
 				}
 			}
-			name, _ := jira.UniqueName(mt.KuraName, mt.ID, jira.MaxTypeNameRunes, takenTypeNames)
+			name, _ := typeNames.Unique(mt.KuraName, mt.ID, jira.MaxTypeNameRunes)
 			rank, err := nextImportRank("", lastTypeRank)
 			if err != nil {
 				return err
@@ -1355,6 +1349,7 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 				lastRelRank = er.Rank
 			}
 		}
+		releaseNames := jira.NewNames(takenRelNames)
 		for _, rel := range releases {
 			rec, found, err := ts.LookupRecord(ctx, projectID, jiraRecordRelease, rel.ID)
 			if err != nil {
@@ -1372,7 +1367,7 @@ func (j *jiraImportSource) runImportSchemaPhase(ctx context.Context, client *jir
 					return err
 				}
 			}
-			name, _ := jira.UniqueName(rel.Name, rel.ID, jira.MaxReleaseNameRunes, takenRelNames)
+			name, _ := releaseNames.Unique(rel.Name, rel.ID, jira.MaxReleaseNameRunes)
 			rank, err := nextImportRank("", lastRelRank)
 			if err != nil {
 				return err
@@ -1965,6 +1960,10 @@ func (j *jiraImportSource) importOneIssue(
 				fetchedSprints = append(fetchedSprints, jira.MapSprint(sp))
 			}
 		}
+	}
+
+	if stop := jiraIssueTooLarge(st, iss.Fields); stop != nil {
+		return *stop
 	}
 
 	// Commit this entire issue (fields, labels, releases, comments, worklogs, web links, waiting parent/links, import_records) in ONE transaction.
@@ -2587,6 +2586,7 @@ func (j *jiraImportSource) importOneIssue(
 		}
 
 		// Releases: fixVersions -> fixes, versions -> affects.
+		var inProject jiraProjectReleases
 		var fixVersions, affVersions []jira.Version
 		decodeField(iss.Fields, "fixVersions", &fixVersions)
 		decodeField(iss.Fields, "versions", &affVersions)
@@ -2600,7 +2600,7 @@ func (j *jiraImportSource) importOneIssue(
 				}
 				relID := st.ReleaseLocalIDs[v.ID]
 				if relID == "" {
-					relID, err = ensureJiraRelease(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, jira.MapVersion(v), nowMs)
+					relID, err = ensureJiraRelease(ctx, q, ts, turn.Import.Source, turn.Import.SourceSite, projectID, st, &inProject, jira.MapVersion(v), nowMs)
 					if err != nil {
 						return err
 					}
@@ -3327,7 +3327,56 @@ func recordLabelOnce(ctx context.Context, q *store.Q, ts *ImportTurnState, proje
 	return labelID, inserted
 }
 
-func ensureJiraRelease(ctx context.Context, q *store.Q, ts *ImportTurnState, source, site, projectID string, st *jiraRunState, rel jira.MappedRelease, nowMs int64) (string, error) {
+// jiraIssueTooLarge counts what an issue names and the run has not made yet together
+// with what it has, before the transaction of the issue makes it.
+func jiraIssueTooLarge(st *jiraRunState, fields map[string]json.RawMessage) *ImportTurnResult {
+	statuses, types := len(st.StatusLocalIDs), len(st.TypeLocalIDs)
+	// The statuses that Kura adds are not of the project.
+	for _, id := range []string{jira.AddedTodoStatusID, jira.AddedDoneStatusID} {
+		if st.StatusLocalIDs[id] != "" {
+			statuses--
+		}
+	}
+	var status jira.Status
+	if decodeField(fields, "status", &status) && status.ID != "" && st.StatusLocalIDs[status.ID] == "" {
+		statuses++
+	}
+	var it jira.IssueType
+	if decodeField(fields, "issuetype", &it) && it.ID != "" && st.TypeLocalIDs[it.ID] == "" {
+		types++
+	}
+	versions := newJiraVersionIDs(fields, func(id string) bool { return st.ReleaseLocalIDs[id] != "" })
+	return jiraPlanTooLarge(statuses, types, len(st.ReleaseLocalIDs)+len(versions))
+}
+
+// jiraProjectReleases are the names and the last rank of the releases of a project,
+// read once in a transaction however many versions it brings.
+type jiraProjectReleases struct {
+	names    *jira.Names
+	lastRank string
+}
+
+func (r *jiraProjectReleases) read(ctx context.Context, q *store.Q, projectID string) error {
+	if r.names != nil {
+		return nil
+	}
+	var existing []struct {
+		Name string `db:"name"`
+		Rank string `db:"rank"`
+	}
+	if err := q.Select(ctx, &existing, `SELECT name, rank FROM releases WHERE project_id = ?`, projectID); err != nil {
+		return err
+	}
+	taken := make(map[string]bool, len(existing))
+	for _, er := range existing {
+		taken[strings.ToLower(er.Name)] = true
+		r.lastRank = max(r.lastRank, er.Rank)
+	}
+	r.names = jira.NewNames(taken)
+	return nil
+}
+
+func ensureJiraRelease(ctx context.Context, q *store.Q, ts *ImportTurnState, source, site, projectID string, st *jiraRunState, have *jiraProjectReleases, rel jira.MappedRelease, nowMs int64) (string, error) {
 	if existing := st.ReleaseLocalIDs[rel.ID]; existing != "" {
 		return existing, nil
 	}
@@ -3347,26 +3396,15 @@ func ensureJiraRelease(ctx context.Context, q *store.Q, ts *ImportTurnState, sou
 			return "", err
 		}
 	}
-	var existing []struct {
-		Name string `db:"name"`
-		Rank string `db:"rank"`
-	}
-	if err := q.Select(ctx, &existing, `SELECT name, rank FROM releases WHERE project_id = ?`, projectID); err != nil {
+	if err := have.read(ctx, q, projectID); err != nil {
 		return "", err
 	}
-	taken := map[string]bool{}
-	lastRank := ""
-	for _, er := range existing {
-		taken[strings.ToLower(er.Name)] = true
-		if er.Rank > lastRank {
-			lastRank = er.Rank
-		}
-	}
-	name, _ := jira.UniqueName(rel.Name, rel.ID, jira.MaxReleaseNameRunes, taken)
-	rank, err := nextImportRank("", lastRank)
+	name, _ := have.names.Unique(rel.Name, rel.ID, jira.MaxReleaseNameRunes)
+	rank, err := nextImportRank("", have.lastRank)
 	if err != nil {
 		return "", err
 	}
+	have.lastRank = rank
 	r := Release{ID: store.NewID(), ProjectID: projectID, State: "planned"}
 	notes := rel.Notes
 	if err := (ReleaseInput{Name: &name, Notes: &notes, ReleaseDate: rel.ReleaseDate, State: &rel.State}).apply(&r); err != nil {

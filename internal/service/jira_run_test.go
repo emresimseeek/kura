@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -1725,7 +1726,8 @@ func mustJSONRaw(v any) json.RawMessage {
 }
 
 // Everything that a project brings is made in one transaction. A list that no project has is
-// refused, by the check and by an import that Jira answers differently than the check.
+// refused, by the check and by an import that Jira answers differently than the check, whether
+// the project lists it or only its issues name it.
 func TestJiraImportRefusesAnImplausibleProject(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
@@ -1733,44 +1735,179 @@ func TestJiraImportRefusesAnImplausibleProject(t *testing.T) {
 		e.clock = clock
 		fake := newCloudFake()
 		e.jiraHTTP = fake.Client()
-		fake.AddProject(jira.Project{ID: "900", Key: "BIG", Name: "Big"})
-		task := jira.IssueType{ID: "2", Name: "Task"}
-		fake.SetIssueTypes("BIG", []jira.IssueType{task})
-		statuses := func(n int) {
-			list := make([]jira.Status, n)
-			for i := range list {
-				list[i] = jira.Status{ID: fmt.Sprintf("s%d", i), Name: fmt.Sprintf("Status %d", i), StatusCategory: jira.StatusCategory{Key: []string{"new", "done"}[i%2]}}
-			}
-			fake.SetStatuses("BIG", []jira.IssueTypeWithStatuses{{ID: "2", Name: "Task", Statuses: list}})
-		}
 		conn := must(e.ConnectImport(ctx, e.owner, e.ws.ID, ImportConnectionInput{
 			Kind: ImportSourceJiraCloud, Address: fake.BaseURL(), Account: fake.Email(), Token: fake.Token(),
 		}))(t)
-		check := func() string {
-			dry := must(e.StartImportCheck(ctx, e.owner, conn.ID, ImportCheckInput{SourceKey: "BIG"}))(t)
-			runImportToEnd(t, e)
-			return dry.ID
+
+		task := jira.IssueType{ID: "2", Name: "Task"}
+		statuses := func(n int) []jira.Status {
+			list := make([]jira.Status, n)
+			for i := range list {
+				list[i] = jira.Status{ID: fmt.Sprintf("s%d", i), Name: fmt.Sprintf("Status %d", i), StatusCategory: jira.StatusCategory{Key: "new"}}
+			}
+			return list
+		}
+		types := func(n int) []jira.IssueType {
+			list := []jira.IssueType{task}
+			for i := 1; i < n; i++ {
+				list = append(list, jira.IssueType{ID: fmt.Sprintf("t%d", i), Name: fmt.Sprintf("Type %d", i)})
+			}
+			return list
+		}
+		versions := func(n int) []jira.Version {
+			list := make([]jira.Version, n)
+			for i := range list {
+				list[i] = jira.Version{ID: fmt.Sprintf("v%d", i), Name: fmt.Sprintf("Version %d", i)}
+			}
+			return list
+		}
+		// Cloud lists the types of a project twice: with the project and in a list of its own.
+		set := func(key string, st []jira.Status, ty []jira.IssueType) {
+			fake.SetIssueTypes(key, ty)
+			fake.SetStatuses(key, []jira.IssueTypeWithStatuses{{ID: task.ID, Name: task.Name, Statuses: st}})
+		}
+		project := func(key string, st []jira.Status, ty []jira.IssueType) {
+			fake.AddProject(jira.Project{ID: "id-" + key, Key: key, Name: key, IssueTypes: ty})
+			set(key, st, ty)
+		}
+		issue := func(key string, fields map[string]any) {
+			all := map[string]any{
+				"summary": "Work", "issuetype": task, "status": statuses(1)[0],
+				"created": "2026-06-01T10:00:00.000+0000", "updated": "2026-06-01T10:00:00.000+0000",
+			}
+			maps.Copy(all, fields)
+			fake.AddIssue(key, jiratest.FakeIssue{ID: "id-" + key + "-1", Key: key + "-1", Fields: all})
 		}
 		reason := func(id string) (out string) {
 			e.ok(e.DB.Q().Get(ctx, &out, `SELECT COALESCE(stop_reason, '') FROM imports WHERE id = ?`, id))
 			return out
 		}
+		check := func(key string) string {
+			dry := must(e.StartImportCheck(ctx, e.owner, conn.ID, ImportCheckInput{SourceKey: key}))(t)
+			runImportToEnd(t, e)
+			return dry.ID
+		}
+		refused := func(what, key string) {
+			t.Helper()
+			if got := reason(check(key)); got != "too_large" {
+				t.Errorf("%s: the check ended with %q", what, got)
+			}
+		}
+		passes := func(what, key string) string {
+			t.Helper()
+			dry := check(key)
+			if got := reason(dry); got != "" {
+				t.Fatalf("%s: the check ended with %q", what, got)
+			}
+			return dry
+		}
+		// start imports a checked project and returns why it ended and how many rows of table it left.
+		start := func(dry, key, table string) (string, int) {
+			t.Helper()
+			must(e.UpdateImportMapping(ctx, e.owner, dry, JiraMappingInput{TargetKey: ptr("N" + key)}))(t)
+			imp := must(e.StartImport(ctx, e.owner, dry, JiraStartInput{}))(t)
+			runImportToEnd(t, e)
+			return reason(imp.ID), e.count(`SELECT COUNT(*) FROM `+table+` WHERE project_id IN (SELECT id FROM projects WHERE key = ?)`, "N"+key)
+		}
 
-		statuses(maxJiraStatuses + 1)
-		if got := reason(check()); got != "too_large" {
-			t.Errorf("the check ended with %q", got)
+		project("STA", statuses(maxJiraStatuses+1), types(1))
+		refused("one status too many", "STA")
+		set("STA", statuses(maxJiraStatuses), types(1))
+		issue("STA", nil)
+		// None of them is a done status. The one that Kura adds is not counted against the project.
+		if got, n := start(passes("the longest list of statuses", "STA"), "STA", "issues"); got != "" || n != 1 {
+			t.Errorf("the longest list of statuses: the import ended with %q and %d issues", got, n)
 		}
-		statuses(maxJiraStatuses)
-		dry := check()
-		if got := reason(dry); got != "" {
-			t.Fatalf("the check of the longest list ended with %q", got)
+
+		project("LATE", statuses(maxJiraStatuses), types(1))
+		dry := passes("statuses before Jira changes", "LATE")
+		set("LATE", statuses(maxJiraStatuses+1), types(1))
+		if got, _ := start(dry, "LATE", "issues"); got != "too_large" {
+			t.Errorf("a status more than at the check: the import ended with %q", got)
 		}
-		must(e.UpdateImportMapping(ctx, e.owner, dry, JiraMappingInput{TargetKey: ptr("NEWBIG")}))(t)
-		statuses(maxJiraStatuses + 1)
-		imp := must(e.StartImport(ctx, e.owner, dry, JiraStartInput{}))(t)
+
+		project("OLD", statuses(maxJiraStatuses), types(1))
+		dry = passes("statuses before the issue", "OLD")
+		issue("OLD", map[string]any{"status": jira.Status{ID: "old", Name: "Old", StatusCategory: jira.StatusCategory{Key: "new"}}})
+		refused("a status that only an issue has", "OLD")
+		if got, n := start(dry, "OLD", "issues"); got != "too_large" || n != 0 {
+			t.Errorf("a status that only an issue has: the import ended with %q and %d issues", got, n)
+		}
+
+		project("TYP", statuses(1), types(maxJiraTypes))
+		passes("the longest list of types", "TYP")
+		set("TYP", statuses(1), types(maxJiraTypes+1))
+		refused("one type too many", "TYP")
+		set("TYP", statuses(1), types(maxJiraTypes))
+		dry = passes("types before the issue", "TYP")
+		issue("TYP", map[string]any{"issuetype": jira.IssueType{ID: "old", Name: "Old"}})
+		refused("a type that only an issue has", "TYP")
+		if got, n := start(dry, "TYP", "issues"); got != "too_large" || n != 0 {
+			t.Errorf("a type that only an issue has: the import ended with %q and %d issues", got, n)
+		}
+
+		// One version is listed and named by the issue as well, which counts once.
+		project("VER", statuses(1), types(1))
+		fake.SetVersions("VER", versions(1))
+		issue("VER", map[string]any{"fixVersions": versions(maxJiraVersions), "versions": versions(maxJiraVersions)})
+		passes("the most versions", "VER")
+
+		project("MANY", statuses(1), types(1))
+		dry = passes("versions before the issue", "MANY")
+		issue("MANY", map[string]any{"fixVersions": versions(maxJiraVersions), "versions": versions(maxJiraVersions + 1)})
+		refused("one version too many on an issue", "MANY")
+		if got, n := start(dry, "MANY", "releases"); got != "too_large" || n != 0 {
+			t.Errorf("too many versions on an issue: the import ended with %q and %d releases", got, n)
+		}
+	})
+}
+
+// A self-hosted Jira has one list of types for the whole instance. A project brings its own
+// and those of its issues, however many the instance has.
+func TestJiraImportTakesTheTypesOfTheProject(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		clock, _ := newImportClock(time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
+		e.clock = clock
+		fake := newServerFake()
+		e.jiraHTTP = fake.Client()
+
+		all := make([]jira.IssueType, maxJiraTypes+1)
+		for i := range all {
+			all[i] = jira.IssueType{ID: fmt.Sprintf("t%d", i), Name: fmt.Sprintf("Type %03d", i)}
+		}
+		fake.SetIssueTypes("", all)
+		fake.AddProject(jira.Project{ID: "1", Key: "OWN", Name: "Own", IssueTypes: all[:2]})
+		open := jira.Status{ID: "1", Name: "Open", StatusCategory: jira.StatusCategory{Key: "new"}}
+		fake.SetStatuses("OWN", []jira.IssueTypeWithStatuses{{ID: all[0].ID, Name: all[0].Name, Statuses: []jira.Status{open}}})
+		// The issue has a type that the project no longer lists, and versions that it never listed.
+		fake.AddIssue("OWN", jiratest.FakeIssue{ID: "10", Key: "OWN-1", Fields: map[string]any{
+			"summary": "Work", "issuetype": all[7], "status": open,
+			"fixVersions": []jira.Version{{ID: "a", Name: "Next"}, {ID: "b", Name: "Next"}, {ID: "c", Name: "Later"}},
+			"created":     "2026-06-01T10:00:00.000+0000", "updated": "2026-06-01T10:00:00.000+0000",
+		}})
+
+		conn := must(e.ConnectImport(ctx, e.owner, e.ws.ID, ImportConnectionInput{
+			Kind: ImportSourceJiraServer, Address: fake.BaseURL(), Token: fake.Token(),
+		}))(t)
+		dry := must(e.StartImportCheck(ctx, e.owner, conn.ID, ImportCheckInput{SourceKey: "OWN"}))(t)
 		runImportToEnd(t, e)
-		if got := reason(imp.ID); got != "too_large" {
-			t.Errorf("the import ended with %q", got)
+		must(e.UpdateImportMapping(ctx, e.owner, dry.ID, JiraMappingInput{TargetKey: ptr("NEWOWN")}))(t)
+		imp := must(e.StartImport(ctx, e.owner, dry.ID, JiraStartInput{}))(t)
+		runImportToEnd(t, e)
+		got := must(e.ImportRunView(ctx, e.owner, imp.ID))(t)
+		if got.State != ImportStateDone || got.ProjectID == nil {
+			t.Fatalf("the import ended %s %q", got.State, got.StopReason)
+		}
+
+		var names []string
+		e.ok(e.DB.Q().Select(ctx, &names, `SELECT name FROM issue_types WHERE project_id = ? ORDER BY name`, *got.ProjectID))
+		if want := []string{"Type 000", "Type 001", "Type 007"}; !slices.Equal(names, want) {
+			t.Errorf("types %v, want %v", names, want)
+		}
+		e.ok(e.DB.Q().Select(ctx, &names, `SELECT name FROM releases WHERE project_id = ? ORDER BY rank`, *got.ProjectID))
+		if want := []string{"Next", "Next (2)", "Later"}; !slices.Equal(names, want) {
+			t.Errorf("releases %v, want %v", names, want)
 		}
 	})
 }
