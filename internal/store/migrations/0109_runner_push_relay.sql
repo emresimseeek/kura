@@ -4,6 +4,8 @@
 -- changeover.
 
 ALTER TABLE agent_jobs ADD COLUMN relay_attempt BIGINT NOT NULL DEFAULT 0;
+-- Since when a job waits for its runner to be updated.
+ALTER TABLE agent_jobs ADD COLUMN runner_wait_at BIGINT;
 
 -- Tables of their own, because older releases read runner_git_actions with SELECT *.
 CREATE TABLE runner_git_action_relays (

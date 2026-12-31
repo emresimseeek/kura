@@ -1,8 +1,8 @@
 ### When you update
 
-- Update your runners too. Kura now passes their pushes on itself, and a runner of an older version is told to update when it wants to push something that the updated server handed out; its commits stay on the runner until then. Jobs and actions that were handed out before the update finish as before.
-- A reverse proxy in front of Kura has to allow requests as large as a push. With nginx set `client_max_body_size 2g`; a CDN such as Cloudflare limits a request to 100 MB on its smaller plans ([docs/install.md](docs/install.md#reverse-proxy)).
-- Migration `0109` is new. It only adds a column and two tables, so on PostgreSQL `deploy/changeover.sh` can change over while the old version keeps serving.
+- Runners have to be 2.7.1: until then a job that may push waits and says so, and after a day the team lead hears of it; jobs that only read go on, and work handed out before the update finishes as before. A runner with automatic updates does it within a day; on others run `kura update` and restart it, or pull the new image of its container.
+- A proxy in front of Kura has to let a push through: with nginx set `client_max_body_size 2g;`, and see [docs/install.md](docs/install.md#reverse-proxy) for proxies and CDNs with a fixed limit.
+- Migration `0109` is new. It only adds columns and two tables, so on PostgreSQL `deploy/changeover.sh` can change over while the old version keeps serving.
 
 ### Security
 

@@ -624,6 +624,7 @@ func agentHasRunningOrStartableJob(ctx context.Context, q *store.Q, curProject P
 		Reason          string  `db:"reason"`
 		WaitCause       string  `db:"wait_cause"`
 		Detail          string  `db:"detail"`
+		RunnerWaitAt    *int64  `db:"runner_wait_at"`
 		IgnoresBlockers bool    `db:"ignores_blockers"`
 		AgentsRun       bool    `db:"agents_run"`
 		ProjArchivedAt  *int64  `db:"proj_archived_at"`
@@ -635,7 +636,7 @@ func agentHasRunningOrStartableJob(ctx context.Context, q *store.Q, curProject P
 		ArchivedAt      *int64  `db:"archived_at"`
 		DeletedAt       *int64  `db:"deleted_at"`
 	}
-	if err := q.Select(ctx, &queued, `SELECT j.id, j.project_id, j.issue_id, j.talk_id, j.reason, j.wait_cause, j.detail, j.ignores_blockers,
+	if err := q.Select(ctx, &queued, `SELECT j.id, j.project_id, j.issue_id, j.talk_id, j.reason, j.wait_cause, j.detail, j.runner_wait_at, j.ignores_blockers,
 			p.agents_run, p.archived_at AS proj_archived_at,
 			st.category AS status_category, i.type_id, i.claimed_at, i.agent_state, i.resolved_at, i.archived_at, i.deleted_at
 		FROM agent_jobs j
@@ -655,6 +656,10 @@ func agentHasRunningOrStartableJob(ctx context.Context, q *store.Q, curProject P
 			continue
 		}
 		if oneOf(j.Detail, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner, waitDayLimit, waitMonthLimit) {
+			continue
+		}
+		// A fresh wait for the update of the runner is no standstill yet.
+		if pushRunnerOverdue(j.Detail, j.RunnerWaitAt, nowMs) {
 			continue
 		}
 		okMonth, checked := projMonthOK[j.ProjectID]
@@ -807,7 +812,7 @@ func loadTeamIdleOpenWork(ctx context.Context, q *store.Q, p Project, readyMembe
 			if seenWaiting[j.IssueID] {
 				continue
 			}
-			if oneOf(j.Detail, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner, waitDayLimit, waitMonthLimit, waitProjectLimit) {
+			if oneOf(j.Detail, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner, waitPushRunner, waitDayLimit, waitMonthLimit, waitProjectLimit) {
 				continue
 			}
 			bs, err := loadBlockers(j.IssueID)
@@ -873,6 +878,17 @@ func loadTeamIdleOpenWork(ctx context.Context, q *store.Q, p Project, readyMembe
 
 		out.Blockers = make([]teamIdleBlocker, 0, len(heldBy))
 		for id, set := range heldBy {
+			// What a blocker holds is no standstill while its own job freshly waits for the
+			// update of a runner.
+			var updating bool
+			if err := q.Get(ctx, &updating, `SELECT EXISTS (SELECT 1 FROM agent_jobs
+				WHERE issue_id = ? AND state = 'queued' AND handed_at IS NULL AND detail = ? AND runner_wait_at >= ?)`,
+				id, waitPushRunner, nowMs-pushRunnerPatience.Milliseconds()); err != nil {
+				return out, err
+			}
+			if updating {
+				continue
+			}
 			out.Blockers = append(out.Blockers, teamIdleBlocker{
 				ID:         id,
 				Key:        keyBy[id],
@@ -958,9 +974,10 @@ func blockerIdleReason(ctx context.Context, q *store.Q, blockerID string, nowMs 
 
 	var qJob struct {
 		WaitCause string `db:"wait_cause"`
+		Detail    string `db:"detail"`
 		NotBefore *int64 `db:"not_before"`
 	}
-	err := q.Get(ctx, &qJob, `SELECT wait_cause, not_before FROM agent_jobs
+	err := q.Get(ctx, &qJob, `SELECT wait_cause, detail, not_before FROM agent_jobs
 		WHERE issue_id = ? AND state = 'queued' AND handed_at IS NULL AND talk_id IS NULL
 		ORDER BY created_at, id LIMIT 1`, blockerID)
 	if err != nil && !store.NotFound(err) {
@@ -976,6 +993,9 @@ func blockerIdleReason(ctx context.Context, q *store.Q, blockerID string, nowMs 
 		}
 		if qJob.WaitCause != "" {
 			return fmt.Sprintf("nothing works on it until %s clears", limitWaitLabel(qJob.WaitCause)), nil
+		}
+		if qJob.Detail == waitPushRunner {
+			return "nothing works on it until the runner of its agent is updated", nil
 		}
 	}
 

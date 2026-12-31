@@ -792,7 +792,7 @@ func TestLeadWatchBlockerWait(t *testing.T) {
 		// If the lead cannot be woken for more than 2 hours (quiet hours on its runner),
 		// the unwoken blocker_wait event stays open and wakes the lead exactly once when ready.
 		leadCode := must(e.CreateRunnerCode(ctx, e.owner))(t)
-		leadPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: leadCode.Code, Name: "LeadQuietBox", Platform: "darwin/arm64", Version: "2.2.0"}, "192.0.2.2"))(t)
+		leadPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: leadCode.Code, Name: "LeadQuietBox", Platform: "darwin/arm64", Version: "2.7.1"}, "192.0.2.2"))(t)
 		leadRA := must(e.RunnerActor(ctx, leadPaired.Token, "192.0.2.2"))(t)
 		qh := QuietHours{Enabled: true, Days: quietWeekdays, From: "00:00", To: "23:59"}
 		must(e.UpdateRunner(ctx, e.owner, leadPaired.Runner.ID, RunnerInput{QuietHours: &qh}))(t)
@@ -1152,7 +1152,7 @@ func TestLeadWatchMergeRefused(t *testing.T) {
 			Role: "Lead", AgentID: f.bot.UserID, Duty: dutyWorks,
 		}))(t)
 		coderCode := must(e.CreateRunnerCode(ctx, e.owner))(t)
-		coderPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: coderCode.Code, Name: "MergeCoderBox", Platform: "darwin/arm64", Version: "2.2.0"}, "192.0.2.2"))(t)
+		coderPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: coderCode.Code, Name: "MergeCoderBox", Platform: "darwin/arm64", Version: "2.7.1"}, "192.0.2.2"))(t)
 		coderRA := must(e.RunnerActor(ctx, coderPaired.Token, "192.0.2.2"))(t)
 		coder := e.runnerAgent(e.owner, "MergeCoder")
 		must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{
@@ -1492,7 +1492,7 @@ func TestLeadWatchOutsideCommit(t *testing.T) {
 			Role: "Lead", AgentID: f.bot.UserID, Duty: dutyWorks,
 		}))(t)
 		coderCode := must(e.CreateRunnerCode(ctx, e.owner))(t)
-		coderPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: coderCode.Code, Name: "OutsideCoderBox", Platform: "darwin/arm64", Version: "2.2.0"}, "192.0.2.2"))(t)
+		coderPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: coderCode.Code, Name: "OutsideCoderBox", Platform: "darwin/arm64", Version: "2.7.1"}, "192.0.2.2"))(t)
 		coderRA := must(e.RunnerActor(ctx, coderPaired.Token, "192.0.2.2"))(t)
 		coder := e.runnerAgent(e.owner, "OutsideCoder")
 		must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{
@@ -1760,7 +1760,7 @@ func TestLeadWatchReviewUnavailable(t *testing.T) {
 			Role: "Lead", AgentID: f.bot.UserID,
 		}))(t)
 		coderCode := must(e.CreateRunnerCode(ctx, e.owner))(t)
-		coderPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: coderCode.Code, Name: "RevCoderBox", Platform: "darwin/arm64", Version: "2.2.0"}, "192.0.2.2"))(t)
+		coderPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: coderCode.Code, Name: "RevCoderBox", Platform: "darwin/arm64", Version: "2.7.1"}, "192.0.2.2"))(t)
 		coderRA := must(e.RunnerActor(ctx, coderPaired.Token, "192.0.2.2"))(t)
 		coder := e.runnerAgent(e.owner, "RevCoder")
 		must(e.SetAgentSetup(ctx, e.owner, coder.UserID, AgentSetupInput{

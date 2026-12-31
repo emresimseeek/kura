@@ -3772,8 +3772,8 @@ func (s *Service) reconcileJobWith(ctx context.Context, ra RunnerActor, seq int6
 					if inst == "" {
 						inst = callerInst
 					}
-					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, first_started_at = COALESCE(first_started_at, ?), instance = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-						now, now, inst, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, first_started_at = COALESCE(first_started_at, ?), instance = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+						now, now, inst, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner, waitPushRunner,
 						waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 						return err
 					}
@@ -4225,6 +4225,24 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 					}
 					return nil
 				}
+				// A job that may push waits for a runner that can, so that it does not do
+				// its work and then cannot bring it to the repository.
+				if repo != nil && p.AgentsRights != rightsLocal && !readOnly && lacksServerPush(runnerObj.Version) {
+					if j.HandedAt != nil {
+						if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+							return err
+						}
+					}
+					if j.Detail != waitPushRunner || j.WaitCause != "" || j.HandedAt != nil {
+						if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_wait_at = CASE WHEN detail = ? THEN runner_wait_at ELSE ? END,
+							detail = ?, wait_cause = '', instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`,
+							waitPushRunner, now, waitPushRunner, j.ID); err != nil {
+							return err
+						}
+						return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, p.ID, "job.changed", nil)
+					}
+					return nil
+				}
 				if repo != nil && j.Reason == jobReasonReview {
 					reviewPR, hasReviewPR, err = reviewPullForRepo(ctx, q, is.ID, chosenRepoID)
 					if err != nil {
@@ -4484,11 +4502,11 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, choice_reason = ?, repair_cause = ?, repair_head_sha = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, instance = ?, handed_at = ?, handed_seq = ?,
 				brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
 				brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), relay_attempt = ?, wait_cause = '',
-				detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+				detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
 				attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, choiceReason, repairCause, repairHead, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, firstNonEmpty(callerInst, runnerObj.Instance), now, seq,
 				brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
 				brainStats.NewSession, brainStats.Outside, outsideIssue, attempt,
-				waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
+				waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner, waitPushRunner,
 				waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 				if store.Conflict(err) {
 					// Another job on the same issue or talk won the unique index; roll back the minted key.
@@ -7537,7 +7555,7 @@ func isBlockerWaitDetail(detail string) bool {
 }
 
 func isWaitDetailText(detail string) bool {
-	return oneOf(detail, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner)
+	return oneOf(detail, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner, waitPushRunner)
 }
 
 func sqlStringLiterals(items []string) string {

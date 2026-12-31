@@ -189,6 +189,20 @@ func lacksReviewCommit(name string) bool {
 	return ok && needOK && len(v.pre) == 0 && v.compare(need) < 0
 }
 
+// lacksServerPush tells whether a runner is a released version before
+// serverPushRunnerVersion, which cannot push through the server.
+func lacksServerPush(name string) bool {
+	v, ok := parseVersion(name)
+	need, needOK := parseVersion(serverPushRunnerVersion)
+	return ok && needOK && len(v.pre) == 0 && v.compare(need) < 0
+}
+
+// pushRunnerOverdue tells whether a job has waited longer for the update of its runner
+// than an update takes by itself.
+func pushRunnerOverdue(detail string, since *int64, nowMs int64) bool {
+	return detail == waitPushRunner && (since == nil || nowMs-*since > pushRunnerPatience.Milliseconds())
+}
+
 // oldRunnerWait says why a job cannot run on a runner before 2.2, or nothing when it can.
 func oldRunnerWait(ctx context.Context, q *store.Q, p Project, j AgentJob) (string, error) {
 	readOnly, err := jobIsReadOnly(ctx, q, j)
@@ -613,8 +627,10 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 		return nil, err
 	}
 	oldNeutral := lacksNeutralBranch(runnerVersion)
+	oldPush := lacksServerPush(runnerVersion)
 	var rows []struct {
 		ID            string `db:"id"`
+		State         string `db:"state"`
 		Kind          string `db:"kind"`
 		RepoID        string `db:"repo_id"`
 		BasePRNumber  *int64 `db:"base_pr_number"`
@@ -634,7 +650,7 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 		AuthorName    string `db:"author_name"`
 		AuthorEmail   string `db:"author_email"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT a.id, a.kind, a.repo_id, ap.base_pr_number, a.issue_id, a.project_id, i.number AS issue_number, p.key AS project_key,
+	if err := q.Select(ctx, &rows, `SELECT a.id, a.state, a.kind, a.repo_id, ap.base_pr_number, a.issue_id, a.project_id, i.number AS issue_number, p.key AS project_key,
 		gr.name AS repo_name, gr.private, a.branch, gr.default_branch, COALESCE(gr.branch, '') AS repo_branch,
 		a.target_branch, a.expected_head, a.target_sha, a.old_base_sha, a.author_name, a.author_email
 		FROM runner_git_actions a
@@ -653,6 +669,11 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 	out := make([]RunnerGitActionRef, 0, len(rows))
 	for _, r := range rows {
 		if oldNeutral && matchesNeutralBranch(r.Branch, r.IssueID) {
+			continue
+		}
+		// One that was never sent waits for a runner that can push. It expires like any
+		// action that a runner does not take.
+		if oldPush && r.State == "queued" {
 			continue
 		}
 		busy, err := gitActionHasDrainJob(ctx, q, runnerID, drainInstance, r.IssueID, r.Branch)

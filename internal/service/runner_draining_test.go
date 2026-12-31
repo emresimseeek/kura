@@ -43,16 +43,16 @@ func TestRunnerFinishingOnReplaceAndIsolation(t *testing.T) {
 
 		is1 := e.issue("Old job", IssueInput{AssigneeID: &f.bot.UserID})
 		j1 := f.jobID(is1.ID)
-		pA1 := f.pollVer("inst-A", "2.4.0", ptr(false), nil, 4)
+		pA1 := f.pollVer("inst-A", "2.8.0", ptr(false), nil, 4)
 		if len(pA1.Jobs) != 1 || pA1.Jobs[0].ID != j1 {
 			t.Fatalf("expected j1 handed to A, got %+v", pA1.Jobs)
 		}
-		f.pollVer("inst-A", "2.4.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 3)
+		f.pollVer("inst-A", "2.8.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 3)
 
 		// Queue j2 while A still runs j1. B (2.4.1) replaces A.
 		is2 := e.issue("New job", IssueInput{AssigneeID: &f.bot.UserID})
 		j2 := f.jobID(is2.ID)
-		pB1 := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		pB1 := f.pollVer("inst-B", "2.8.1", ptr(false), nil, 4)
 		if pB1.Finishing {
 			t.Fatal("new active process B must not be marked finishing")
 		}
@@ -62,11 +62,11 @@ func TestRunnerFinishingOnReplaceAndIsolation(t *testing.T) {
 		if got1 := must(e.Job(ctx, e.owner, j1))(t); got1.State != jobRunning || got1.Interrupts != 0 {
 			t.Fatalf("B's poll disturbed A's running job j1: %+v", got1)
 		}
-		f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 3)
+		f.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 3)
 
 		// Runners list shows A finishing 1 job with version 2.4.0 while B stays 2.4.1.
 		rMid := f.loadMyRunner()
-		if rMid.Version != "2.4.1" || rMid.Finishing == nil || rMid.Finishing.Version != "2.4.0" || rMid.Finishing.RunningJobs != 1 {
+		if rMid.Version != "2.8.1" || rMid.Finishing == nil || rMid.Finishing.Version != "2.8.0" || rMid.Finishing.RunningJobs != 1 {
 			t.Fatalf("unexpected runner finishing state: version=%q finishing=%+v", rMid.Version, rMid.Finishing)
 		}
 
@@ -76,7 +76,7 @@ func TestRunnerFinishingOnReplaceAndIsolation(t *testing.T) {
 
 		// Even an in-flight finishing:false poll from A stays in the finishing slot and gets only j1's message.
 		pA2 := must(e.PollRunner(ctx, f.ra, RunnerPollInput{
-			Instance: "inst-A", Version: "2.4.0", Finishing: ptr(false), Platform: "linux/arm64",
+			Instance: "inst-A", Version: "2.8.0", Finishing: ptr(false), Platform: "linux/arm64",
 			Programs: map[string]RunnerProgram{"claude code": {Version: "9.9.9", SignedIn: true}},
 			Running:  []RunnerRunningRef{{Job: j1, Attempt: 1}, {Job: j2, Attempt: 1}}, Free: 4,
 		}))(t)
@@ -97,12 +97,12 @@ func TestRunnerFinishingOnReplaceAndIsolation(t *testing.T) {
 		}
 		// A's poll must not overwrite B's metadata/programs.
 		rAfterA := f.loadMyRunner()
-		if _, leaked := rAfterA.Programs["claude code"]; leaked || rAfterA.Version != "2.4.1" {
+		if _, leaked := rAfterA.Programs["claude code"]; leaked || rAfterA.Version != "2.8.1" {
 			t.Fatalf("A's poll overwrote B's metadata: %+v", rAfterA.Programs)
 		}
 
 		// B reporting j1 gets stop without disturbing j1, and gets only j2's input.
-		pB2 := f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}, {Job: j2, Attempt: 1}}, 3)
+		pB2 := f.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}, {Job: j2, Attempt: 1}}, 3)
 		if len(pB2.Inputs) != 1 || pB2.Inputs[0].Job != j2 {
 			t.Fatalf("expected only j2 input for B, got %+v", pB2.Inputs)
 		}
@@ -118,7 +118,7 @@ func TestRunnerFinishingOnReplaceAndIsolation(t *testing.T) {
 		if rDone := f.loadMyRunner(); rDone.Finishing != nil {
 			t.Fatalf("expected runner.finishing omitted once last job ended, got %+v", rDone.Finishing)
 		}
-		pADone := f.pollVer("inst-A", "2.4.0", ptr(true), nil, 0)
+		pADone := f.pollVer("inst-A", "2.8.0", ptr(true), nil, 0)
 		if !pADone.Finishing || len(pADone.Jobs) != 0 || len(pADone.Inputs) != 0 || len(pADone.Stop) != 0 {
 			t.Fatalf("expected clean finishing answer for A, got %+v", pADone)
 		}
@@ -148,24 +148,24 @@ func TestRunnerDualLongPollsIndependentSeqSynctest(t *testing.T) {
 
 			is1 := e.issue("A job", IssueInput{AssigneeID: &f.bot.UserID})
 			j1 := f.jobID(is1.ID)
-			pA := must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-A", Version: "2.4.0", Finishing: ptr(false), Free: 2}))(t)
-			must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-A", Version: "2.4.0", Finishing: ptr(false), Running: []RunnerRunningRef{{Job: pA.Jobs[0].ID, Attempt: 1}}, Free: 1}))(t)
+			pA := must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-A", Version: "2.8.0", Finishing: ptr(false), Free: 2}))(t)
+			must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-A", Version: "2.8.0", Finishing: ptr(false), Running: []RunnerRunningRef{{Job: pA.Jobs[0].ID, Attempt: 1}}, Free: 1}))(t)
 			// B replaces A with no queued job, so A moves into the finishing slot.
-			must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-B", Version: "2.4.1", Finishing: ptr(false), Free: 2}))(t)
+			must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-B", Version: "2.8.1", Finishing: ptr(false), Free: 2}))(t)
 
 			// Both A and B long-poll concurrently without superseding each other.
 			resA := make(chan RunnerPollOutput, 1)
 			resB := make(chan RunnerPollOutput, 1)
 			var wg sync.WaitGroup
 			wg.Go(func() {
-				out, err := e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-A", Version: "2.4.0", Finishing: ptr(true), Running: []RunnerRunningRef{{Job: j1, Attempt: 1}}, Free: 0})
+				out, err := e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-A", Version: "2.8.0", Finishing: ptr(true), Running: []RunnerRunningRef{{Job: j1, Attempt: 1}}, Free: 0})
 				if err != nil {
 					t.Errorf("A poll failed: %v", err)
 				}
 				resA <- out
 			})
 			wg.Go(func() {
-				out, err := e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-B", Version: "2.4.1", Finishing: ptr(false), Free: 1})
+				out, err := e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-B", Version: "2.8.1", Finishing: ptr(false), Free: 1})
 				if err != nil {
 					t.Errorf("B poll failed: %v", err)
 				}
@@ -212,8 +212,8 @@ func TestRunnerSelfInitiatedFinishing(t *testing.T) {
 		e.refused(skip(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "ghost", Finishing: ptr(true), Free: 0})), "replaced")
 
 		// Active instance with no jobs finishes cleanly right away, then gets 409 replaced.
-		f.pollVer("inst-idle", "2.4.0", ptr(false), nil, 2)
-		pIdle := f.pollVer("inst-idle", "2.4.0", ptr(true), nil, 0)
+		f.pollVer("inst-idle", "2.8.0", ptr(false), nil, 2)
+		pIdle := f.pollVer("inst-idle", "2.8.0", ptr(true), nil, 0)
 		if !pIdle.Finishing || len(pIdle.Jobs) != 0 {
 			t.Fatalf("expected immediate finishing output when idle, got %+v", pIdle)
 		}
@@ -224,7 +224,7 @@ func TestRunnerSelfInitiatedFinishing(t *testing.T) {
 		is1 := e.issue("Keep job", IssueInput{AssigneeID: &f.bot.UserID})
 		is2 := e.issue("Drop unconfirmed", IssueInput{AssigneeID: &f.bot.UserID})
 		j1, j2 := f.jobID(is1.ID), f.jobID(is2.ID)
-		p1 := f.pollVer("inst-A", "2.4.0", ptr(false), nil, 2)
+		p1 := f.pollVer("inst-A", "2.8.0", ptr(false), nil, 2)
 		if len(p1.Jobs) != 2 {
 			t.Fatalf("expected 2 jobs handed, got %d", len(p1.Jobs))
 		}
@@ -235,7 +235,7 @@ func TestRunnerSelfInitiatedFinishing(t *testing.T) {
 			}
 		}
 		// Self-drain reporting only j1 in running.
-		pDrain := f.pollVer("inst-A", "2.4.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
+		pDrain := f.pollVer("inst-A", "2.8.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
 		if !pDrain.Finishing {
 			t.Fatal("expected finishing=true on self-drain")
 		}
@@ -244,12 +244,12 @@ func TestRunnerSelfInitiatedFinishing(t *testing.T) {
 			t.Fatalf("expected j1 confirmed running on self-drain, got %+v", got1)
 		}
 		rSelf := f.loadMyRunner()
-		if !rSelf.Online || rSelf.Finishing == nil || rSelf.Finishing.RunningJobs != 1 || rSelf.Finishing.Version != "2.4.0" {
+		if !rSelf.Online || rSelf.Finishing == nil || rSelf.Finishing.RunningJobs != 1 || rSelf.Finishing.Version != "2.8.0" {
 			t.Fatalf("expected online runner with finishing=1 job during self-drain, got %+v", rSelf)
 		}
 
 		// New process B arrives and takes j2 while A still finishes j1.
-		pB := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 2)
+		pB := f.pollVer("inst-B", "2.8.1", ptr(false), nil, 2)
 		if len(pB.Jobs) != 1 || pB.Jobs[0].ID != j2 {
 			t.Fatalf("expected B to take released j2, got %+v", pB.Jobs)
 		}
@@ -270,19 +270,19 @@ func TestRunnerFinishingLimitsAndActions(t *testing.T) {
 		is3 := e.issue("Overflow task", IssueInput{AssigneeID: &f.bot.UserID})
 		j1, j2 := f.jobID(is1.ID), f.jobID(is2.ID)
 
-		pA := f.pollVer("inst-A", "2.4.0", ptr(false), nil, 1)
+		pA := f.pollVer("inst-A", "2.8.0", ptr(false), nil, 1)
 		if len(pA.Jobs) != 1 || pA.Jobs[0].ID != j1 {
 			t.Fatalf("expected j1 on A, got %+v", pA.Jobs)
 		}
-		f.pollVer("inst-A", "2.4.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
+		f.pollVer("inst-A", "2.8.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
 
 		// B polls with free=5, but max_jobs=2 minus A's 1 job allows only 1 job (j2, not j3).
-		pB := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 5)
+		pB := f.pollVer("inst-B", "2.8.1", ptr(false), nil, 5)
 		if len(pB.Jobs) != 1 || pB.Jobs[0].ID != j2 {
 			t.Fatalf("expected shared max_jobs cap to hand only j2 to B, got %+v", pB.Jobs)
 		}
-		f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 4)
-		if pBMore := f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 4); len(pBMore.Jobs) != 0 {
+		f.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 4)
+		if pBMore := f.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 4); len(pBMore.Jobs) != 0 {
 			t.Fatalf("expected j3 blocked by shared max_jobs, got %+v", pBMore.Jobs)
 		}
 
@@ -301,20 +301,20 @@ func TestRunnerFinishingLimitsAndActions(t *testing.T) {
 			f.runner.ID, e.p.ID, is1.ID, f.bot.UserID, nowMs, nowMs, nowMs)
 
 		// Finishing process A never receives worktree or git actions.
-		pAact := f.pollVer("inst-A", "2.4.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
+		pAact := f.pollVer("inst-A", "2.8.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
 		if len(pAact.WorktreeActions) != 0 || len(pAact.GitActions) != 0 {
 			t.Fatalf("finishing process received actions: wt=%+v git=%+v", pAact.WorktreeActions, pAact.GitActions)
 		}
 		// Active process B receives only wt-free; wt-held and gt-held wait.
-		pBact := f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 4)
+		pBact := f.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 4)
 		if len(pBact.WorktreeActions) != 1 || pBact.WorktreeActions[0].ID != "wt-free" || len(pBact.GitActions) != 0 {
 			t.Fatalf("expected only wt-free for B while A holds is1, got wt=%+v git=%+v", pBact.WorktreeActions, pBact.GitActions)
 		}
 
 		// Even past the 1-hour expiry window, actions blocked by A's job stay queued instead of failing.
 		f.now = f.now.Add(2 * time.Hour)
-		f.pollVer("inst-A", "2.4.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
-		f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 4)
+		f.pollVer("inst-A", "2.8.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
+		f.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 4)
 		if st := e.count(`SELECT COUNT(*) FROM runner_worktree_actions WHERE id = 'wt-held' AND state = 'queued'`); st != 1 {
 			t.Fatal("wt-held expired while finishing job held its copy")
 		}
@@ -324,7 +324,7 @@ func TestRunnerFinishingLimitsAndActions(t *testing.T) {
 
 		// Once A finishes j1, B immediately receives wt-held and gt-held.
 		e.ok(e.RunnerEnd(ctx, f.ra, j1, RunnerEndInput{Attempt: 1, Outcome: "done"}))
-		pBafter := f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 4)
+		pBafter := f.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 4)
 		if len(pBafter.WorktreeActions) != 1 || pBafter.WorktreeActions[0].ID != "wt-held" {
 			t.Fatalf("expected wt-held delivered after j1 ended, got %+v", pBafter.WorktreeActions)
 		}
@@ -345,42 +345,42 @@ func TestRunnerFinishingThirdProcessRule(t *testing.T) {
 
 		is1 := e.issue("Job A", IssueInput{AssigneeID: &f.bot.UserID})
 		j1 := f.jobID(is1.ID)
-		pA := f.pollVer("inst-A", "2.4.0", ptr(false), nil, 4)
+		pA := f.pollVer("inst-A", "2.8.0", ptr(false), nil, 4)
 		kA := pA.Jobs[0].Key
-		f.pollVer("inst-A", "2.4.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 3)
+		f.pollVer("inst-A", "2.8.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 3)
 
 		// B replaces A -> A enters finishing slot.
 		is2 := e.issue("Job B", IssueInput{AssigneeID: &f.bot.UserID})
 		j2 := f.jobID(is2.ID)
-		pB := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		pB := f.pollVer("inst-B", "2.8.1", ptr(false), nil, 4)
 		if len(pB.Jobs) != 1 || pB.Jobs[0].ID != j2 {
 			t.Fatalf("expected j2 handed to B, got %+v", pB.Jobs)
 		}
-		f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 3)
+		f.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 3)
 
 		// C arrives when B is idle? First verify an idle legacy B2 does NOT evict A.
 		// Start with B having 1 job: C replaces B -> B enters finishing slot, A is evicted and j1 re-queued once.
-		f.pollVer("inst-C", "2.4.2", ptr(false), nil, 4)
+		f.pollVer("inst-C", "2.8.2", ptr(false), nil, 4)
 		e.refused(skip(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-A", Finishing: ptr(true), Running: []RunnerRunningRef{{Job: j1, Attempt: 1}}, Free: 0})), "replaced")
 		e.refused(skip(e.KeyActor(ctx, kA, "mcp", "")), "bad_key")
 		got1 := must(e.Job(ctx, e.owner, j1))(t)
 		if got1.State != jobQueued || got1.Interrupts != 1 || got1.Reason != "resume" {
 			t.Fatalf("expected evicted A's job j1 re-queued once, got %+v", got1)
 		}
-		if rNow := f.loadMyRunner(); rNow.Finishing == nil || rNow.Finishing.Version != "2.4.1" || rNow.Finishing.RunningJobs != 1 {
+		if rNow := f.loadMyRunner(); rNow.Finishing == nil || rNow.Finishing.Version != "2.8.1" || rNow.Finishing.RunningJobs != 1 {
 			t.Fatalf("expected B in finishing slot, got %+v", rNow.Finishing)
 		}
 
 		// Legacy runner D (omits finishing) replaces C (which has 0 running jobs) -> B keeps the finishing slot!
-		f.pollVer("inst-D", "2.3.0", nil, nil, 4)
-		pBkeep := f.pollVer("inst-B", "2.4.1", ptr(true), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 0)
+		f.pollVer("inst-D", "2.7.3", nil, nil, 4)
+		pBkeep := f.pollVer("inst-B", "2.8.1", ptr(true), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 0)
 		if !pBkeep.Finishing {
 			t.Fatal("expected B to remain in finishing slot when C had no running jobs")
 		}
 		// Replacing D (legacy 2.3.0) with E returns 409 replaced to D immediately, still keeping B.
-		f.pollVer("inst-E", "2.4.3", ptr(false), nil, 4)
+		f.pollVer("inst-E", "2.8.3", ptr(false), nil, 4)
 		e.refused(skip(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-D", Free: 1})), "replaced")
-		if rAfter := f.loadMyRunner(); rAfter.Finishing == nil || rAfter.Finishing.Version != "2.4.1" {
+		if rAfter := f.loadMyRunner(); rAfter.Finishing == nil || rAfter.Finishing.Version != "2.8.1" {
 			t.Fatalf("expected B still in finishing slot, got %+v", rAfter.Finishing)
 		}
 	})
@@ -397,12 +397,12 @@ func TestRunnerFinishingSilenceTimeoutAndLegacy(t *testing.T) {
 
 		is1 := e.issue("Silent drain", IssueInput{AssigneeID: &f.bot.UserID})
 		j1 := f.jobID(is1.ID)
-		pA := f.pollVer("inst-A", "2.4.0", ptr(false), nil, 2)
+		pA := f.pollVer("inst-A", "2.8.0", ptr(false), nil, 2)
 		kA := pA.Jobs[0].Key
-		f.pollVer("inst-A", "2.4.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 1)
+		f.pollVer("inst-A", "2.8.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 1)
 
 		// B replaces A; A stops polling and disappears past runnerMissingAfter (15m).
-		f.pollVer("inst-B", "2.4.1", ptr(false), nil, 2)
+		f.pollVer("inst-B", "2.8.1", ptr(false), nil, 2)
 		f.now = f.now.Add(16 * time.Minute)
 		e.ok(e.CheckMissingRunners(ctx, f.now))
 
@@ -418,15 +418,15 @@ func TestRunnerFinishingSilenceTimeoutAndLegacy(t *testing.T) {
 		}
 
 		// B picks up j1 (attempt 2), then disappears after self-drain -> second interruption moves j1 to waiting.
-		pB := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 2)
+		pB := f.pollVer("inst-B", "2.8.1", ptr(false), nil, 2)
 		if len(pB.Jobs) != 1 || pB.Jobs[0].ID != j1 || pB.Jobs[0].Attempt != 2 {
 			t.Fatalf("expected B to pick up j1 attempt 2, got %+v", pB.Jobs)
 		}
-		f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 2}}, 1)
+		f.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 2}}, 1)
 		// C replaces B; C's poll past 15m expires B inside active pollStepWith too.
-		f.pollVer("inst-C", "2.4.2", ptr(false), nil, 2)
+		f.pollVer("inst-C", "2.8.2", ptr(false), nil, 2)
 		f.now = f.now.Add(16 * time.Minute)
-		pC := f.pollVer("inst-C", "2.4.2", ptr(false), nil, 2)
+		pC := f.pollVer("inst-C", "2.8.2", ptr(false), nil, 2)
 		if len(pC.Jobs) != 0 {
 			t.Fatalf("second interruption must not hand out j1 again: %+v", pC.Jobs)
 		}
@@ -460,14 +460,14 @@ func TestRunnerFinishingServerEndHoldsCopyAndNextJob(t *testing.T) {
 		// Case 1: StopJob + RetryJob while A finishes j1.
 		is1 := e.issue("Stop while draining", IssueInput{AssigneeID: &f.bot.UserID})
 		j1 := f.jobID(is1.ID)
-		pA := f.pollVer("inst-A", "2.4.0", ptr(false), nil, 4)
+		pA := f.pollVer("inst-A", "2.8.0", ptr(false), nil, 4)
 		if len(pA.Jobs) != 1 || pA.Jobs[0].ID != j1 {
 			t.Fatalf("expected j1 handed to A, got %+v", pA.Jobs)
 		}
-		f.pollVer("inst-A", "2.4.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 3)
+		f.pollVer("inst-A", "2.8.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 3)
 		e.sql(`UPDATE agent_jobs SET branch = 'kura/b1' WHERE id = ?`, j1)
 		// B replaces A so A moves into drain_instance.
-		f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		f.pollVer("inst-B", "2.8.1", ptr(false), nil, 4)
 
 		must(e.StopJob(ctx, e.owner, j1))(t)
 		j1Retry := must(e.RetryJob(ctx, e.owner, j1))(t).ID
@@ -482,28 +482,28 @@ func TestRunnerFinishingServerEndHoldsCopyAndNextJob(t *testing.T) {
 			f.runner.ID, e.p.ID, is1.ID, f.bot.UserID, nowMs, nowMs, nowMs)
 
 		// B polls before A: must get neither j1Retry nor any worktree/git action for is1.
-		pB1 := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		pB1 := f.pollVer("inst-B", "2.8.1", ptr(false), nil, 4)
 		if len(pB1.Jobs) != 0 || len(pB1.WorktreeActions) != 0 || len(pB1.GitActions) != 0 {
 			t.Fatalf("B took copy while A still held stopped j1: jobs=%+v wt=%+v git=%+v", pB1.Jobs, pB1.WorktreeActions, pB1.GitActions)
 		}
 
 		// A polls with j1 still running: gets stop reason "stopped", B still blocked.
-		pAStop := f.pollVer("inst-A", "2.4.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
+		pAStop := f.pollVer("inst-A", "2.8.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
 		if len(pAStop.Stop) != 1 || pAStop.Stop[0].Job != j1 || pAStop.Stop[0].Reason != jobStopped {
 			t.Fatalf("expected stop order 'stopped' for A, got %+v", pAStop.Stop)
 		}
-		pB2 := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		pB2 := f.pollVer("inst-B", "2.8.1", ptr(false), nil, 4)
 		if len(pB2.Jobs) != 0 || len(pB2.WorktreeActions) != 0 || len(pB2.GitActions) != 0 {
 			t.Fatalf("B took copy before A dropped j1: jobs=%+v wt=%+v git=%+v", pB2.Jobs, pB2.WorktreeActions, pB2.GitActions)
 		}
 
 		// A polls without j1: A exits drain cleanly, and B immediately gets j1Retry and all 3 actions.
-		pADone := f.pollVer("inst-A", "2.4.0", ptr(true), nil, 0)
+		pADone := f.pollVer("inst-A", "2.8.0", ptr(true), nil, 0)
 		if !pADone.Finishing || len(pADone.Stop) != 0 {
 			t.Fatalf("expected clean exit for A, got %+v", pADone)
 		}
 		e.refused(skip(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-A", Finishing: ptr(true), Free: 0})), "replaced")
-		pBAfter := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		pBAfter := f.pollVer("inst-B", "2.8.1", ptr(false), nil, 4)
 		if len(pBAfter.Jobs) != 1 || pBAfter.Jobs[0].ID != j1Retry {
 			t.Fatalf("expected j1Retry handed to B after A dropped j1, got %+v", pBAfter.Jobs)
 		}
@@ -515,13 +515,13 @@ func TestRunnerFinishingServerEndHoldsCopyAndNextJob(t *testing.T) {
 		// Case 2: Reassign while B finishes j2 and C replaces B.
 		is2 := e.issue("Reassign while draining", IssueInput{AssigneeID: &f.bot.UserID})
 		j2 := f.jobID(is2.ID)
-		pBStart := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		pBStart := f.pollVer("inst-B", "2.8.1", ptr(false), nil, 4)
 		if len(pBStart.Jobs) != 1 || pBStart.Jobs[0].ID != j2 {
 			t.Fatalf("expected j2 handed to B, got %+v", pBStart.Jobs)
 		}
-		f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 3)
+		f.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 3)
 		e.sql(`UPDATE agent_jobs SET branch = 'kura/b2' WHERE id = ?`, j2)
-		f.pollVer("inst-C", "2.4.2", ptr(false), nil, 4)
+		f.pollVer("inst-C", "2.8.2", ptr(false), nil, 4)
 
 		member := e.join("Mia Member", "member")
 		must(e.UpdateIssue(ctx, e.owner, is2.ID, IssueInput{AssigneeID: &member.UserID}))(t)
@@ -536,16 +536,16 @@ func TestRunnerFinishingServerEndHoldsCopyAndNextJob(t *testing.T) {
 			VALUES ('gt-re', ?, 'gr-hold', ?, ?, ?, 2, 'follow', 'kura/b2', 'main', 'abc', 'def', 'behind', 'Bot', 'b@example.com', 'queued', '', ?, ?, ?)`,
 			f.runner.ID, e.p.ID, is2.ID, bot2.UserID, nowMs, nowMs, nowMs)
 
-		pC1 := f.pollVer("inst-C", "2.4.2", ptr(false), nil, 4)
+		pC1 := f.pollVer("inst-C", "2.8.2", ptr(false), nil, 4)
 		if len(pC1.Jobs) != 0 || len(pC1.WorktreeActions) != 0 || len(pC1.GitActions) != 0 {
 			t.Fatalf("C took reassigned issue copy while B held j2: jobs=%+v wt=%+v git=%+v", pC1.Jobs, pC1.WorktreeActions, pC1.GitActions)
 		}
-		pBCancel := f.pollVer("inst-B", "2.4.1", ptr(true), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 0)
+		pBCancel := f.pollVer("inst-B", "2.8.1", ptr(true), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 0)
 		if len(pBCancel.Stop) != 1 || pBCancel.Stop[0].Job != j2 || pBCancel.Stop[0].Reason != jobCanceled {
 			t.Fatalf("expected stop reason 'canceled' for B, got %+v", pBCancel.Stop)
 		}
-		f.pollVer("inst-B", "2.4.1", ptr(true), nil, 0)
-		pCAfter := f.pollVer("inst-C", "2.4.2", ptr(false), nil, 4)
+		f.pollVer("inst-B", "2.8.1", ptr(true), nil, 0)
+		pCAfter := f.pollVer("inst-C", "2.8.2", ptr(false), nil, 4)
 		if len(pCAfter.Jobs) != 1 || pCAfter.Jobs[0].ID != j2New || len(pCAfter.WorktreeActions) != 1 || len(pCAfter.GitActions) != 1 {
 			t.Fatalf("expected j2New and actions delivered to C after B dropped j2, got jobs=%+v wt=%+v git=%+v", pCAfter.Jobs, pCAfter.WorktreeActions, pCAfter.GitActions)
 		}
@@ -554,20 +554,20 @@ func TestRunnerFinishingServerEndHoldsCopyAndNextJob(t *testing.T) {
 		// Case 3: Active instance_can_finish runner stopped then replaced before polling moves to drain.
 		is3 := e.issue("Stop active then replace", IssueInput{AssigneeID: &f.bot.UserID})
 		j3 := f.jobID(is3.ID)
-		f.pollVer("inst-C", "2.4.2", ptr(false), nil, 4)
-		f.pollVer("inst-C", "2.4.2", ptr(false), []RunnerRunningRef{{Job: j3, Attempt: 1}}, 3)
+		f.pollVer("inst-C", "2.8.2", ptr(false), nil, 4)
+		f.pollVer("inst-C", "2.8.2", ptr(false), []RunnerRunningRef{{Job: j3, Attempt: 1}}, 3)
 		must(e.StopJob(ctx, e.owner, j3))(t)
 		j3Retry := must(e.RetryJob(ctx, e.owner, j3))(t).ID
-		pD1 := f.pollVer("inst-D", "2.4.3", ptr(false), nil, 4)
+		pD1 := f.pollVer("inst-D", "2.8.3", ptr(false), nil, 4)
 		if len(pD1.Jobs) != 0 {
 			t.Fatalf("D got j3Retry before replaced C released j3: %+v", pD1.Jobs)
 		}
-		pCStop := f.pollVer("inst-C", "2.4.2", ptr(false), []RunnerRunningRef{{Job: j3, Attempt: 1}}, 0)
+		pCStop := f.pollVer("inst-C", "2.8.2", ptr(false), []RunnerRunningRef{{Job: j3, Attempt: 1}}, 0)
 		if !pCStop.Finishing || len(pCStop.Stop) != 1 || pCStop.Stop[0].Job != j3 || pCStop.Stop[0].Reason != jobStopped {
 			t.Fatalf("expected C moved to finishing with stopped order for j3, got %+v", pCStop)
 		}
-		f.pollVer("inst-C", "2.4.2", ptr(true), nil, 0)
-		if pDAfter := f.pollVer("inst-D", "2.4.3", ptr(false), nil, 4); len(pDAfter.Jobs) != 1 || pDAfter.Jobs[0].ID != j3Retry {
+		f.pollVer("inst-C", "2.8.2", ptr(true), nil, 0)
+		if pDAfter := f.pollVer("inst-D", "2.8.3", ptr(false), nil, 4); len(pDAfter.Jobs) != 1 || pDAfter.Jobs[0].ID != j3Retry {
 			t.Fatalf("expected j3Retry delivered to D after C dropped j3, got %+v", pDAfter.Jobs)
 		}
 		e.ok(e.RunnerEnd(ctx, f.ra, j3Retry, RunnerEndInput{Attempt: 1, Outcome: "done"}))
@@ -575,18 +575,18 @@ func TestRunnerFinishingServerEndHoldsCopyAndNextJob(t *testing.T) {
 		// Case 4: Silent finishing process expires while holding a server-stopped job.
 		is4 := e.issue("Expire held stopped job", IssueInput{AssigneeID: &f.bot.UserID})
 		j4 := f.jobID(is4.ID)
-		f.pollVer("inst-D", "2.4.3", ptr(false), nil, 4)
-		f.pollVer("inst-D", "2.4.3", ptr(false), []RunnerRunningRef{{Job: j4, Attempt: 1}}, 3)
-		f.pollVer("inst-E", "2.4.4", ptr(false), nil, 4)
+		f.pollVer("inst-D", "2.8.3", ptr(false), nil, 4)
+		f.pollVer("inst-D", "2.8.3", ptr(false), []RunnerRunningRef{{Job: j4, Attempt: 1}}, 3)
+		f.pollVer("inst-E", "2.8.4", ptr(false), nil, 4)
 		must(e.StopJob(ctx, e.owner, j4))(t)
 		j4Retry := must(e.RetryJob(ctx, e.owner, j4))(t).ID
-		if pEBlocked := f.pollVer("inst-E", "2.4.4", ptr(false), nil, 4); len(pEBlocked.Jobs) != 0 {
+		if pEBlocked := f.pollVer("inst-E", "2.8.4", ptr(false), nil, 4); len(pEBlocked.Jobs) != 0 {
 			t.Fatalf("expected j4Retry held while D still alive, got %+v", pEBlocked.Jobs)
 		}
 		f.now = f.now.Add(16 * time.Minute)
 		e.ok(e.CheckMissingRunners(ctx, f.now))
 		e.refused(skip(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-D", Finishing: ptr(true), Free: 0})), "replaced")
-		if pEAfter := f.pollVer("inst-E", "2.4.4", ptr(false), nil, 4); len(pEAfter.Jobs) != 1 || pEAfter.Jobs[0].ID != j4Retry {
+		if pEAfter := f.pollVer("inst-E", "2.8.4", ptr(false), nil, 4); len(pEAfter.Jobs) != 1 || pEAfter.Jobs[0].ID != j4Retry {
 			t.Fatalf("expected j4Retry handed to E after D expired, got %+v", pEAfter.Jobs)
 		}
 	})
@@ -618,7 +618,7 @@ func TestRunnerFinishingStopsMovesAndReasons(t *testing.T) {
 		}))(t)
 		// Target runner for move test.
 		code := must(e.CreateRunnerCode(ctx, e.owner))(t)
-		paired2 := must(e.PairRunner(ctx, PairRunnerInput{Code: code.Code, Name: "DstBox", Platform: "linux/arm64", Version: "2.4.0"}, "192.0.2.2"))(t)
+		paired2 := must(e.PairRunner(ctx, PairRunnerInput{Code: code.Code, Name: "DstBox", Platform: "linux/arm64", Version: "2.8.0"}, "192.0.2.2"))(t)
 		ra2 := must(e.RunnerActor(ctx, paired2.Token, "192.0.2.2"))(t)
 		f2 := &runnerFixture{env: e, now: f1.now, runner: paired2.Runner, token: paired2.Token, ra: ra2, bot: f1.bot}
 
@@ -634,7 +634,7 @@ func TestRunnerFinishingStopsMovesAndReasons(t *testing.T) {
 			RunnerID: &f1.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 8, MaxMinutes: 60, Enabled: true,
 		}))(t)
 
-		pA := f1.pollVer("inst-A", "2.4.0", ptr(false), nil, 8)
+		pA := f1.pollVer("inst-A", "2.8.0", ptr(false), nil, 8)
 		if len(pA.Jobs) != 5 {
 			t.Fatalf("expected 5 jobs handed to A, got %d", len(pA.Jobs))
 		}
@@ -645,16 +645,16 @@ func TestRunnerFinishingStopsMovesAndReasons(t *testing.T) {
 			{Job: jWait, Attempt: 1},
 			{Job: jEnd, Attempt: 1},
 		}
-		f1.pollVer("inst-A", "2.4.0", ptr(false), runningA, 3)
+		f1.pollVer("inst-A", "2.8.0", ptr(false), runningA, 3)
 
 		// B replaces A and picks up jB.
 		isB := e.issue("Active B job", IssueInput{AssigneeID: &botB.UserID})
 		jB := f1.jobID(isB.ID)
-		pB := f1.pollVer("inst-B", "2.4.1", ptr(false), nil, 8)
+		pB := f1.pollVer("inst-B", "2.8.1", ptr(false), nil, 8)
 		if len(pB.Jobs) != 1 || pB.Jobs[0].ID != jB {
 			t.Fatalf("expected only jB on B, got %+v", pB.Jobs)
 		}
-		f1.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: jB, Attempt: 1}}, 7)
+		f1.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: jB, Attempt: 1}}, 7)
 
 		// Trigger stop, cancel (reassign to person), waiting (disable setup), ended (day token limit), and move to f2.
 		member := e.join("Mia Cancel", "member")
@@ -672,16 +672,16 @@ func TestRunnerFinishingStopsMovesAndReasons(t *testing.T) {
 		}))(t)
 
 		// Active B on f1 sees NO stop orders (jB keeps running), and f2 does NOT receive jMove yet.
-		pBCheck := f1.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: jB, Attempt: 1}}, 7)
+		pBCheck := f1.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: jB, Attempt: 1}}, 7)
 		if len(pBCheck.Stop) != 0 {
 			t.Fatalf("active B got stop orders meant for A: %+v", pBCheck.Stop)
 		}
-		if pR2Early := f2.pollVer("inst-R2", "2.4.0", ptr(false), nil, 2); len(pR2Early.Jobs) != 0 {
+		if pR2Early := f2.pollVer("inst-R2", "2.8.0", ptr(false), nil, 2); len(pR2Early.Jobs) != 0 {
 			t.Fatalf("target runner received jMove before A stopped reporting it: %+v", pR2Early.Jobs)
 		}
 
 		// Finishing A gets every real reason: stopped, move, canceled, waiting, ended.
-		pAOrders := f1.pollVer("inst-A", "2.4.0", ptr(true), runningA, 0)
+		pAOrders := f1.pollVer("inst-A", "2.8.0", ptr(true), runningA, 0)
 		reasons := map[string]string{}
 		for _, so := range pAOrders.Stop {
 			reasons[so.Job] = so.Reason
@@ -700,12 +700,12 @@ func TestRunnerFinishingStopsMovesAndReasons(t *testing.T) {
 		}
 
 		// Once A polls without those jobs, jMove moves to f2 exactly once and jB stays running on B.
-		f1.pollVer("inst-A", "2.4.0", ptr(true), nil, 0)
-		pR2 := f2.pollVer("inst-R2", "2.4.0", ptr(false), nil, 2)
+		f1.pollVer("inst-A", "2.8.0", ptr(true), nil, 0)
+		pR2 := f2.pollVer("inst-R2", "2.8.0", ptr(false), nil, 2)
 		if len(pR2.Jobs) != 1 || pR2.Jobs[0].ID != jMove {
 			t.Fatalf("expected jMove handed to target runner once, got %+v", pR2.Jobs)
 		}
-		if pBStill := f1.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: jB, Attempt: 1}}, 7); len(pBStill.Jobs) != 0 || len(pBStill.Stop) != 0 {
+		if pBStill := f1.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: jB, Attempt: 1}}, 7); len(pBStill.Jobs) != 0 || len(pBStill.Stop) != 0 {
 			t.Fatalf("expected B undisturbed with jB running, got jobs=%+v stop=%+v", pBStill.Jobs, pBStill.Stop)
 		}
 		if gotB := must(e.Job(ctx, e.owner, jB))(t); gotB.State != jobRunning {
@@ -727,8 +727,8 @@ func TestRunnerActionExpiryWithoutFinishingProcess(t *testing.T) {
 		// Part 1: Legacy 2.3.0 runner (finishing == nil) — normal job ending in between must NOT extend expiry.
 		is1 := e.issue("Legacy expiry", IssueInput{AssigneeID: &f.bot.UserID})
 		j1 := f.jobID(is1.ID)
-		f.pollVer("inst-230", "2.3.0", nil, nil, 2)
-		f.pollVer("inst-230", "2.3.0", nil, []RunnerRunningRef{{Job: j1, Attempt: 1}}, 1)
+		f.pollVer("inst-230", "2.7.3", nil, nil, 2)
+		f.pollVer("inst-230", "2.7.3", nil, []RunnerRunningRef{{Job: j1, Attempt: 1}}, 1)
 		t0 := f.now.UnixMilli()
 		e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, created_at, updated_at)
 			VALUES ('wt-leg', ?, ?, 'kura/l1', 1, 'push', 'queued', '', ?, ?)`, f.runner.ID, is1.Key, t0, t0)
@@ -739,7 +739,7 @@ func TestRunnerActionExpiryWithoutFinishingProcess(t *testing.T) {
 		f.now = f.now.Add(30 * time.Minute)
 		e.ok(e.RunnerEnd(ctx, f.ra, j1, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 		f.now = f.now.Add(31 * time.Minute)
-		f.pollVer("inst-230", "2.3.0", nil, nil, 2)
+		f.pollVer("inst-230", "2.7.3", nil, nil, 2)
 		if n := e.count(`SELECT COUNT(*) FROM runner_worktree_actions WHERE id = 'wt-leg' AND state = 'failed'`); n != 1 {
 			t.Fatal("legacy worktree action did not fail after 1h despite no finishing process")
 		}
@@ -750,8 +750,8 @@ func TestRunnerActionExpiryWithoutFinishingProcess(t *testing.T) {
 		// Part 2: 2.4+ runner with no finishing process — normal job ending in between must NOT extend expiry.
 		is2 := e.issue("Active-only expiry", IssueInput{AssigneeID: &f.bot.UserID})
 		j2 := f.jobID(is2.ID)
-		f.pollVer("inst-240", "2.4.0", ptr(false), nil, 2)
-		f.pollVer("inst-240", "2.4.0", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 1)
+		f.pollVer("inst-240", "2.8.0", ptr(false), nil, 2)
+		f.pollVer("inst-240", "2.8.0", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 1)
 		t2 := f.now.UnixMilli()
 		e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, created_at, updated_at)
 			VALUES ('wt-24', ?, ?, 'kura/l2', 1, 'push', 'queued', '', ?, ?)`, f.runner.ID, is2.Key, t2, t2)
@@ -761,7 +761,7 @@ func TestRunnerActionExpiryWithoutFinishingProcess(t *testing.T) {
 		f.now = f.now.Add(30 * time.Minute)
 		e.ok(e.RunnerEnd(ctx, f.ra, j2, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 		f.now = f.now.Add(31 * time.Minute)
-		f.pollVer("inst-240", "2.4.0", ptr(false), nil, 2)
+		f.pollVer("inst-240", "2.8.0", ptr(false), nil, 2)
 		if n := e.count(`SELECT COUNT(*) FROM runner_worktree_actions WHERE id = 'wt-24' AND state = 'failed'`); n != 1 {
 			t.Fatal("2.4+ worktree action did not fail after 1h despite no finishing process")
 		}
@@ -773,9 +773,9 @@ func TestRunnerActionExpiryWithoutFinishingProcess(t *testing.T) {
 		// fresh hour runs from finishing job end, and a later normal job does NOT prolong it.
 		is3 := e.issue("Held then fresh hour", IssueInput{AssigneeID: &f.bot.UserID})
 		j3 := f.jobID(is3.ID)
-		f.pollVer("inst-240", "2.4.0", ptr(false), nil, 2)
-		f.pollVer("inst-240", "2.4.0", ptr(false), []RunnerRunningRef{{Job: j3, Attempt: 1}}, 1)
-		f.pollVer("inst-241", "2.4.1", ptr(false), nil, 2)
+		f.pollVer("inst-240", "2.8.0", ptr(false), nil, 2)
+		f.pollVer("inst-240", "2.8.0", ptr(false), []RunnerRunningRef{{Job: j3, Attempt: 1}}, 1)
+		f.pollVer("inst-241", "2.8.1", ptr(false), nil, 2)
 		t3 := f.now.UnixMilli()
 		e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, detail, created_at, updated_at)
 			VALUES ('wt-h', ?, ?, 'kura/l3', 1, 'push', 'queued', '', ?, ?)`, f.runner.ID, is3.Key, t3, t3)
@@ -786,7 +786,7 @@ func TestRunnerActionExpiryWithoutFinishingProcess(t *testing.T) {
 		f.now = f.now.Add(2 * time.Hour)
 		e.ok(e.RunnerEnd(ctx, f.ra, j3, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 		f.now = f.now.Add(time.Minute)
-		pFresh := f.pollVer("inst-241", "2.4.1", ptr(false), nil, 2)
+		pFresh := f.pollVer("inst-241", "2.8.1", ptr(false), nil, 2)
 		if len(pFresh.WorktreeActions) != 1 || pFresh.WorktreeActions[0].ID != "wt-h" {
 			t.Fatalf("expected wt-h preserved with fresh hour after finishing job ended, got %+v", pFresh.WorktreeActions)
 		}
@@ -796,14 +796,14 @@ func TestRunnerActionExpiryWithoutFinishingProcess(t *testing.T) {
 		// Run and end a normal active job on is3 30m later; it must NOT extend the fresh hour.
 		j3Norm := must(e.MessageJob(ctx, e.owner, j3, "follow-up"))(t).ID
 		f.now = f.now.Add(29 * time.Minute)
-		pNorm := f.pollVer("inst-241", "2.4.1", ptr(false), nil, 2)
+		pNorm := f.pollVer("inst-241", "2.8.1", ptr(false), nil, 2)
 		if len(pNorm.Jobs) != 1 || pNorm.Jobs[0].ID != j3Norm {
 			t.Fatalf("expected j3Norm handed to active runner, got %+v", pNorm.Jobs)
 		}
 		e.ok(e.RunnerEnd(ctx, f.ra, j3Norm, RunnerEndInput{Attempt: 1, Outcome: "done"}))
 		// At t3 + 3h01m (1h01m after j3 ended, only 31m after j3Norm ended), both actions must expire.
 		f.now = f.now.Add(31 * time.Minute)
-		f.pollVer("inst-241", "2.4.1", ptr(false), nil, 2)
+		f.pollVer("inst-241", "2.8.1", ptr(false), nil, 2)
 		if n := e.count(`SELECT COUNT(*) FROM runner_worktree_actions WHERE id = 'wt-h' AND state = 'failed'`); n != 1 {
 			t.Fatal("held worktree action was prolonged past its fresh hour by a normal job")
 		}
@@ -842,14 +842,14 @@ func TestRunnerFinishingLiveUpdates(t *testing.T) {
 		// until A polls without the job, at which point finishing is omitted and job.changed is published.
 		is1 := e.issue("Live stop poll", IssueInput{AssigneeID: &f.bot.UserID})
 		j1 := f.jobID(is1.ID)
-		pA := f.pollVer("inst-A", "2.4.0", ptr(false), nil, 2)
+		pA := f.pollVer("inst-A", "2.8.0", ptr(false), nil, 2)
 		if len(pA.Jobs) != 1 || pA.Jobs[0].ID != j1 {
 			t.Fatalf("expected j1 handed to A, got %+v", pA.Jobs)
 		}
-		f.pollVer("inst-A", "2.4.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 1)
+		f.pollVer("inst-A", "2.8.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 1)
 		drainLiveJobChanged(ownerSub, j1)
 
-		f.pollVer("inst-B", "2.4.1", ptr(false), nil, 2)
+		f.pollVer("inst-B", "2.8.1", ptr(false), nil, 2)
 		if !drainLiveJobChanged(ownerSub, j1) {
 			t.Fatal("expected job.changed when A entered finishing slot via replacement")
 		}
@@ -862,7 +862,7 @@ func TestRunnerFinishingLiveUpdates(t *testing.T) {
 		if r := f.loadMyRunner(); r.Finishing == nil || r.Finishing.RunningJobs != 1 {
 			t.Fatalf("expected finishing=1 still shown after StopJob before A drops it, got %+v", r.Finishing)
 		}
-		pAStop := f.pollVer("inst-A", "2.4.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
+		pAStop := f.pollVer("inst-A", "2.8.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
 		if len(pAStop.Stop) != 1 || pAStop.Stop[0].Job != j1 || pAStop.Stop[0].Reason != jobStopped {
 			t.Fatalf("expected stopped order for A, got %+v", pAStop.Stop)
 		}
@@ -871,7 +871,7 @@ func TestRunnerFinishingLiveUpdates(t *testing.T) {
 			t.Fatalf("expected finishing=1 still shown while A reports stopped j1, got %+v", r.Finishing)
 		}
 
-		f.pollVer("inst-A", "2.4.0", ptr(true), nil, 0)
+		f.pollVer("inst-A", "2.8.0", ptr(true), nil, 0)
 		if !drainLiveJobChanged(ownerSub, j1) {
 			t.Fatal("expected job.changed when A released stopped j1 via poll without it")
 		}
@@ -883,14 +883,14 @@ func TestRunnerFinishingLiveUpdates(t *testing.T) {
 		// finishing=1 until RunnerEnd on the stopped job clears instance and publishes job.changed.
 		is2 := e.issue("Live stop RunnerEnd", IssueInput{AssigneeID: &f.bot.UserID})
 		j2 := f.jobID(is2.ID)
-		pB := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 2)
+		pB := f.pollVer("inst-B", "2.8.1", ptr(false), nil, 2)
 		if len(pB.Jobs) != 1 || pB.Jobs[0].ID != j2 {
 			t.Fatalf("expected j2 handed to B, got %+v", pB.Jobs)
 		}
-		f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 1)
+		f.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 1)
 		drainLiveJobChanged(ownerSub, j2)
 
-		pBDrain := f.pollVer("inst-B", "2.4.1", ptr(true), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 0)
+		pBDrain := f.pollVer("inst-B", "2.8.1", ptr(true), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 0)
 		if !pBDrain.Finishing {
 			t.Fatal("expected B in finishing mode")
 		}
@@ -939,13 +939,13 @@ func TestRunnerFinishingBlockedDayLimitAndPermissions(t *testing.T) {
 		// refreshJobWait changes detail to waitBlocker and must keep agent_jobs.instance.
 		is1 := e.issue("Day limit blocked", IssueInput{AssigneeID: &f.bot.UserID})
 		j1 := f.jobID(is1.ID)
-		pA := f.pollVer("inst-A", "2.4.0", ptr(false), nil, 4)
+		pA := f.pollVer("inst-A", "2.8.0", ptr(false), nil, 4)
 		if len(pA.Jobs) != 1 || pA.Jobs[0].ID != j1 {
 			t.Fatalf("expected j1 handed to A, got %+v", pA.Jobs)
 		}
-		f.pollVer("inst-A", "2.4.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 3)
+		f.pollVer("inst-A", "2.8.0", ptr(false), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 3)
 		e.sql(`UPDATE agent_jobs SET branch = 'kura/dlim' WHERE id = ?`, j1)
-		f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		f.pollVer("inst-B", "2.8.1", ptr(false), nil, 4)
 
 		blocker := e.issue("Open blocker", IssueInput{})
 		e.sql(`INSERT INTO issue_links (id, kind, source_id, target_id, created_at) VALUES ('lnk-dlim', 'blocks', ?, ?, ?)`, blocker.ID, is1.ID, fake.Now().UnixMilli())
@@ -965,16 +965,16 @@ func TestRunnerFinishingBlockedDayLimitAndPermissions(t *testing.T) {
 			VALUES ('gt-dlim', ?, ?, ?, ?, ?, 1, 'follow', 'kura/dlim', 'main', 'abc', 'def', 'behind', 'Bot', 'b@example.com', 'queued', '', ?, ?, ?)`,
 			f.runner.ID, repoID, e.p.ID, is1.ID, f.bot.UserID, nowMs, nowMs, nowMs)
 
-		pB1 := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		pB1 := f.pollVer("inst-B", "2.8.1", ptr(false), nil, 4)
 		if len(pB1.Jobs) != 0 || len(pB1.WorktreeActions) != 0 || len(pB1.GitActions) != 0 {
 			t.Fatalf("B received job or actions while A still held day-limited blocked j1: jobs=%+v wt=%+v git=%+v", pB1.Jobs, pB1.WorktreeActions, pB1.GitActions)
 		}
-		pA1 := f.pollVer("inst-A", "2.4.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
+		pA1 := f.pollVer("inst-A", "2.8.0", ptr(true), []RunnerRunningRef{{Job: j1, Attempt: 1}}, 0)
 		if len(pA1.Stop) != 1 || pA1.Stop[0].Job != j1 || pA1.Stop[0].Reason != "ended" {
 			t.Fatalf("expected ended stop order for A, got %+v", pA1.Stop)
 		}
-		f.pollVer("inst-A", "2.4.0", ptr(true), nil, 0)
-		pBAfter1 := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		f.pollVer("inst-A", "2.8.0", ptr(true), nil, 0)
+		pBAfter1 := f.pollVer("inst-B", "2.8.1", ptr(false), nil, 4)
 		if len(pBAfter1.WorktreeActions) != 1 || pBAfter1.WorktreeActions[0].ID != "wt-dlim" || len(pBAfter1.GitActions) != 1 || pBAfter1.GitActions[0].ID != "gt-dlim" {
 			t.Fatalf("expected held actions delivered to B after A dropped j1, got wt=%+v git=%+v", pBAfter1.WorktreeActions, pBAfter1.GitActions)
 		}
@@ -988,13 +988,13 @@ func TestRunnerFinishingBlockedDayLimitAndPermissions(t *testing.T) {
 		// Case 2: permission wait on a finishing job requeued via checkGitAccount must keep instance.
 		is2 := e.issue("Perm wait draining", IssueInput{AssigneeID: &botPerm.UserID})
 		j2 := f.jobID(is2.ID)
-		pBStart := f.pollVer("inst-B", "2.4.1", ptr(false), nil, 4)
+		pBStart := f.pollVer("inst-B", "2.8.1", ptr(false), nil, 4)
 		if len(pBStart.Jobs) != 1 || pBStart.Jobs[0].ID != j2 {
 			t.Fatalf("expected j2 handed to B, got %+v", pBStart.Jobs)
 		}
 		branch2 := pBStart.Jobs[0].Repo.Branch
-		f.pollVer("inst-B", "2.4.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 3)
-		f.pollVer("inst-C", "2.4.2", ptr(false), nil, 4)
+		f.pollVer("inst-B", "2.8.1", ptr(false), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 3)
+		f.pollVer("inst-C", "2.8.2", ptr(false), nil, 4)
 
 		app.SetPermissions(github.ReadPermissions)
 		e.refused(skip(e.RunnerGitToken(ctx, f.ra, j2, RunnerGitTokenInput{Attempt: 1, For: "push", ThroughServer: true})), codeGitPermissions)
@@ -1014,16 +1014,16 @@ func TestRunnerFinishingBlockedDayLimitAndPermissions(t *testing.T) {
 			VALUES ('gt-perm', ?, ?, ?, ?, ?, 2, 'follow', ?, 'main', 'abc', 'def', 'behind', 'Bot', 'b@example.com', 'queued', '', ?, ?, ?)`,
 			f.runner.ID, repoID, e.p.ID, is2.ID, botPerm.UserID, branch2, nowMs, nowMs, nowMs)
 
-		pC1 := f.pollVer("inst-C", "2.4.2", ptr(false), nil, 4)
+		pC1 := f.pollVer("inst-C", "2.8.2", ptr(false), nil, 4)
 		if len(pC1.Jobs) != 0 || len(pC1.WorktreeActions) != 0 || len(pC1.GitActions) != 0 {
 			t.Fatalf("C received job or actions while B still held requeued permission j2: jobs=%+v wt=%+v git=%+v", pC1.Jobs, pC1.WorktreeActions, pC1.GitActions)
 		}
-		pBWait := f.pollVer("inst-B", "2.4.1", ptr(true), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 0)
+		pBWait := f.pollVer("inst-B", "2.8.1", ptr(true), []RunnerRunningRef{{Job: j2, Attempt: 1}}, 0)
 		if len(pBWait.Stop) != 1 || pBWait.Stop[0].Job != j2 || pBWait.Stop[0].Reason != "ended" {
 			t.Fatalf("expected ended stop order for B, got %+v", pBWait.Stop)
 		}
-		f.pollVer("inst-B", "2.4.1", ptr(true), nil, 0)
-		pCAfter := f.pollVer("inst-C", "2.4.2", ptr(false), nil, 4)
+		f.pollVer("inst-B", "2.8.1", ptr(true), nil, 0)
+		pCAfter := f.pollVer("inst-C", "2.8.2", ptr(false), nil, 4)
 		if len(pCAfter.Jobs) != 1 || pCAfter.Jobs[0].ID != j2 || len(pCAfter.WorktreeActions) != 1 || pCAfter.WorktreeActions[0].ID != "wt-perm" || len(pCAfter.GitActions) != 1 || pCAfter.GitActions[0].ID != "gt-perm" {
 			t.Fatalf("expected j2 and held actions delivered to C after B dropped j2, got jobs=%+v wt=%+v git=%+v", pCAfter.Jobs, pCAfter.WorktreeActions, pCAfter.GitActions)
 		}

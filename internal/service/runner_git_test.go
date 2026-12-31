@@ -2463,9 +2463,9 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 		}
 
 		// Updating to 2.3.0 hands out both jobs with neutral branches, private=false, expect_new_branch=true.
-		pNew := pollV("2.3.0", 2)
+		pNew := pollV("2.7.1", 2)
 		if len(pNew.Jobs) != 2 {
-			t.Fatalf("expected 2 jobs handed out on 2.3.0, got %d", len(pNew.Jobs))
+			t.Fatalf("expected 2 jobs handed out on 2.7.1, got %d", len(pNew.Jobs))
 		}
 		jobsByIssue := map[string]RunnerJob{}
 		for _, j := range pNew.Jobs {
@@ -2568,7 +2568,7 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 		if retry2.Branch != rj2.Repo.Branch+"-2" {
 			t.Fatalf("expected first fresh retry branch %q, got %q", rj2.Repo.Branch+"-2", retry2.Branch)
 		}
-		pR2 := pollV("2.3.0", 1)
+		pR2 := pollV("2.7.1", 1)
 		if len(pR2.Jobs) != 1 || pR2.Jobs[0].Repo.Branch != rj2.Repo.Branch+"-2" {
 			t.Fatalf("unexpected fresh retry handoff: %+v", pR2.Jobs)
 		}
@@ -2578,13 +2578,20 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 			t.Fatalf("expected second fresh retry branch %q, got %q", rj2.Repo.Branch+"-3", retry3.Branch)
 		}
 
-		// Existing kura/<key> branch from 2.2.1 keeps its name in a public repo and works on 2.2.1.
+		// The queued retry goes first, so that the next poll finds only the legacy job.
+		pR3 := pollV("2.7.1", 1)
+		if len(pR3.Jobs) != 1 || pR3.Jobs[0].Repo.Branch != rj2.Repo.Branch+"-3" {
+			t.Fatalf("unexpected second fresh retry handoff: %+v", pR3.Jobs)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, pR3.Jobs[0].ID, RunnerEndInput{Attempt: pR3.Jobs[0].Attempt, Outcome: "done"}))
+
+		// Existing kura/<key> branch from 2.2.1 keeps its name in a public repo.
 		legacy := e.issue("Legacy branch", IssueInput{AssigneeID: &f.bot.UserID})
 		legacyBranch := "kura/" + strings.ToLower(legacy.Key)
 		e.sql(`UPDATE agent_jobs SET repo_id = ?, branch = ? WHERE issue_id = ?`, repoID, legacyBranch, legacy.ID)
-		pLegacy := pollV("2.2.1", 1)
+		pLegacy := pollV("2.7.1", 1)
 		if len(pLegacy.Jobs) != 1 || pLegacy.Jobs[0].Issue.ID != legacy.ID || pLegacy.Jobs[0].Repo.Branch != legacyBranch {
-			t.Fatalf("expected legacy kura/<key> job to run on 2.2.1: %+v", pLegacy.Jobs)
+			t.Fatalf("expected the job to keep the legacy kura/<key> branch: %+v", pLegacy.Jobs)
 		}
 		e.ok(e.RunnerEnd(ctx, f.ra, pLegacy.Jobs[0].ID, RunnerEndInput{Attempt: pLegacy.Jobs[0].Attempt, Outcome: "done"}))
 

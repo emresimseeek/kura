@@ -67,7 +67,7 @@ func TestMergeHoldReleaseLifecycle(t *testing.T) {
 		must(e.PostTalkMessage(ctx, e.owner, e.p.ID, lead.AgentID, "check"))(t)
 		talkJob := handoffOneJob(t, e, ra, "inst-1")
 		talkPoll := must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64",
 			Running: []RunnerRunningRef{{Job: talkJob.ID, Attempt: talkJob.Attempt}},
 		}))(t)
 		for _, g := range talkPoll.Inputs {
@@ -393,7 +393,7 @@ func TestMergeHoldBackoffAndEndConditions(t *testing.T) {
 		// Drain the worker's answered wake job so it no longer blocks the merge check.
 		ansJob := handoffOneJob(t, e, ra, "inst-1")
 		ansPoll := must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64",
 			Running: []RunnerRunningRef{{Job: ansJob.ID, Attempt: ansJob.Attempt}},
 		}))(t)
 		for _, g := range ansPoll.Inputs {
@@ -842,7 +842,7 @@ func TestMergeHoldFollowCanceledAndFailed(t *testing.T) {
 		}
 
 		// Runner defers (cancels) the follow action while mj1 is active, and simulate no active follow left after mj1 ends.
-		poll1 := must(e.PollRunner(ctx, ra, RunnerPollInput{Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Running: []RunnerRunningRef{{Job: mj1.ID, Attempt: mj1.Attempt}}}))(t)
+		poll1 := must(e.PollRunner(ctx, ra, RunnerPollInput{Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Running: []RunnerRunningRef{{Job: mj1.ID, Attempt: mj1.Attempt}}}))(t)
 		if len(poll1.GitActions) != 1 {
 			t.Fatalf("expected 1 git action handed out, got %+v", poll1.GitActions)
 		}
@@ -868,7 +868,7 @@ func TestMergeHoldFollowCanceledAndFailed(t *testing.T) {
 
 		// Second merge job queues another follow action, which FAILS -> uses 2nd auto try AT ONCE.
 		polled2 := must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64",
 			Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 			Free:     1,
 		}))(t)
@@ -884,7 +884,7 @@ func TestMergeHoldFollowCanceledAndFailed(t *testing.T) {
 		if !strings.Contains(err2.Error(), "an update merge has been queued") {
 			t.Fatalf("expected 2nd follow queued message, got %q", err2.Error())
 		}
-		poll2 := must(e.PollRunner(ctx, ra, RunnerPollInput{Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Running: []RunnerRunningRef{{Job: mj2.ID, Attempt: mj2.Attempt}}}))(t)
+		poll2 := must(e.PollRunner(ctx, ra, RunnerPollInput{Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Running: []RunnerRunningRef{{Job: mj2.ID, Attempt: mj2.Attempt}}}))(t)
 		if len(poll2.GitActions) != 1 {
 			t.Fatalf("expected 2nd git action handed out, got %+v", poll2.GitActions)
 		}
@@ -1006,7 +1006,7 @@ func TestMergeHoldIdleLeadNotice(t *testing.T) {
 		// Drain the lead_waiting talk job so it does not precede mjNew later.
 		lwJob := handoffOneJob(t, e, ra, "inst-1")
 		lwPoll := must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64",
 			Running: []RunnerRunningRef{{Job: lwJob.ID, Attempt: lwJob.Attempt}},
 		}))(t)
 		for _, g := range lwPoll.Inputs {
@@ -1455,7 +1455,7 @@ func TestMergeWakeBehindMainUpdatesAndRespectsHolds(t *testing.T) {
 		}
 
 		// Complete update merge -> new head m2 turns green -> approval on h1 still counts -> 1 merge job, 0 extra reviews.
-		poll1 := must(e.PollRunner(ctx, ra, RunnerPollInput{Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64"}))(t)
+		poll1 := must(e.PollRunner(ctx, ra, RunnerPollInput{Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64"}))(t)
 		if len(poll1.GitActions) != 1 || poll1.GitActions[0].ExpectedHead != h1 || poll1.GitActions[0].TargetSHA != main2 {
 			t.Fatalf("expected 1 follow action for (%s, %s), got %+v", h1, main2, poll1.GitActions)
 		}
@@ -1552,7 +1552,7 @@ func TestMergeWakeBehindMainUpdatesAndRespectsHolds(t *testing.T) {
 		must(e.PostTalkMessage(ctx, e.owner, e.p.ID, lead.AgentID, "Check busy"))(t)
 		leadTalk := handoffOneJob(t, e, ra, "inst-1")
 		leadIn := must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64",
 			Running: []RunnerRunningRef{{Job: leadTalk.ID, Attempt: leadTalk.Attempt}},
 		}))(t)
 		for _, g := range leadIn.Inputs {
@@ -1670,7 +1670,7 @@ func TestMergeWakeJoblessFollowRecoveryAndTraps(t *testing.T) {
 		}
 		pollFollowAction := func(issueID string) RunnerGitActionRef {
 			t.Helper()
-			p := must(e.PollRunner(ctx, ra, RunnerPollInput{Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64"}))(t)
+			p := must(e.PollRunner(ctx, ra, RunnerPollInput{Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64"}))(t)
 			for _, a := range p.GitActions {
 				if a.IssueID == issueID {
 					return a
@@ -1802,7 +1802,7 @@ func TestMergeWakeJoblessFollowRecoveryAndTraps(t *testing.T) {
 		// Drain the author's conflict wake job (and ack its input) without pushing so the head remains hDone.
 		confJob := handoffOneJob(t, e, ra, "inst-1")
 		confIn := must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64",
 			Running: []RunnerRunningRef{{Job: confJob.ID, Attempt: confJob.Attempt}},
 		}))(t)
 		for _, g := range confIn.Inputs {

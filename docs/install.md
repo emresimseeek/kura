@@ -108,10 +108,10 @@ The two examples are for a proxy installed on the machine itself. A proxy in a
 container cannot reach `127.0.0.1:8080` of the machine; give it the address under
 which its network reaches Kura.
 
-The runners push their work through Kura, so the proxy has to let a request as
-large as a push through, up to the 2 GB that GitHub takes. A proxy or CDN with a
-lower limit refuses larger pushes; Cloudflare allows 100 MB on its Free and Pro
-plans.
+Runners have to be 2.7.1 or newer and push their work through Kura, so a proxy
+has to let a request of up to 2 GB through, as large as GitHub takes a push (with
+nginx `client_max_body_size 2g;`, while a CDN may allow less: Cloudflare 100 MB
+on its Free and Pro plans).
 
 ### Caddy
 

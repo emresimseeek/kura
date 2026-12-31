@@ -20,12 +20,12 @@ func setupAutoMergeWorld(t *testing.T, e *env) (fake *githubtest.Fake, runner Ru
 
 	code := must(e.CreateRunnerCode(ctx, e.owner))(t)
 	paired := must(e.PairRunner(ctx, PairRunnerInput{
-		Code: code.Code, Name: "Box", Platform: "linux/amd64", Version: "2.2.0",
+		Code: code.Code, Name: "Box", Platform: "linux/amd64", Version: "2.7.1",
 	}, "192.0.2.1"))(t)
 	ra = must(e.RunnerActor(ctx, paired.Token, "192.0.2.1"))(t)
 	runner = paired.Runner
 	must(e.PollRunner(ctx, ra, RunnerPollInput{
-		Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+		Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64",
 		Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 		Free:     0,
 	}))(t)
@@ -62,7 +62,7 @@ func failAutoMergeCI(t *testing.T, e *env, repo *githubtest.Repo, sha string) {
 func handoffOneJob(t *testing.T, e *env, ra RunnerActor, instance string) RunnerJob {
 	t.Helper()
 	polled := must(e.PollRunner(t.Context(), ra, RunnerPollInput{
-		Instance: instance, Version: "2.2.0", Platform: "linux/amd64",
+		Instance: instance, Version: "2.7.1", Platform: "linux/amd64",
 		Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 		Free:     1,
 	}))(t)

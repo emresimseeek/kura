@@ -359,7 +359,7 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		isHold := e.issue("Hold while author runs", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
 		wJob := handoffOneJob(t, e, ra, "inst-1")
 		must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 			Running: []RunnerRunningRef{{Job: wJob.ID, Attempt: wJob.Attempt}},
 		}))(t)
 		repo.Branch(wJob.Repo.Branch, "main")
@@ -383,7 +383,7 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsMerge: ptr(mergeTopAgent)}))(t)
 		must(e.PostTalkMessage(ctx, e.owner, e.p.ID, lead.AgentID, "Check merge"))(t)
 		leadPoll := must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64",
 			Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 			Free:     1,
 			Running:  []RunnerRunningRef{{Job: wJob.ID, Attempt: wJob.Attempt}},
@@ -393,7 +393,7 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		}
 		leadTalk := leadPoll.Jobs[0]
 		leadIn := must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 			Running: []RunnerRunningRef{{Job: wJob.ID, Attempt: wJob.Attempt}, {Job: leadTalk.ID, Attempt: leadTalk.Attempt}},
 		}))(t)
 		for _, g := range leadIn.Inputs {
@@ -471,7 +471,7 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		// A stop by a person still blocks merge_pull_request.
 		isPersonStop := e.issue("Person stopped PR", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
 		psPoll := must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64",
 			Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 			Free:     1,
 			Running:  []RunnerRunningRef{{Job: leadTalk.ID, Attempt: leadTalk.Attempt}},
@@ -481,7 +481,7 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		}
 		psJob := psPoll.Jobs[0]
 		must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 			Running: []RunnerRunningRef{{Job: leadTalk.ID, Attempt: leadTalk.Attempt}, {Job: psJob.ID, Attempt: psJob.Attempt}},
 		}))(t)
 		repo.Branch(psJob.Repo.Branch, "main")
@@ -581,7 +581,7 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 			t.Fatalf("expected lead_stuck talk job, got %+v", leadWake)
 		}
 		lwIn := must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 			Running: []RunnerRunningRef{{Job: leadWake.ID, Attempt: leadWake.Attempt}},
 		}))(t)
 		for _, g := range lwIn.Inputs {
@@ -693,7 +693,7 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		}
 		pollJob := func() RunnerJob {
 			p := must(e.PollRunner(ctx, ra, RunnerPollInput{
-				Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+				Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64",
 				Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 				Free:     1, Running: running,
 			}))(t)
@@ -704,7 +704,7 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 			j := p.Jobs[0]
 			running = append(running, RunnerRunningRef{Job: j.ID, Attempt: j.Attempt})
 			confirm := must(e.PollRunner(ctx, ra, RunnerPollInput{
-				Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+				Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64",
 				Free: 0, Running: running,
 			}))(t)
 			ackAll(confirm)
@@ -853,7 +853,7 @@ func TestPostMergeUnpushedNotificationAndMergeHold(t *testing.T) {
 		}
 		// Ack any queued lead_stuck inputs on leadTalk2 before ending it.
 		ackPoll := must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0, Running: running,
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0, Running: running,
 		}))(t)
 		ackAll(ackPoll)
 		e.ok(e.RunnerEnd(ctx, ra, leadTalk2.ID, RunnerEndInput{Attempt: leadTalk2.Attempt, Outcome: "done"}))
@@ -872,7 +872,7 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 		isRun := e.issue("Merged while running", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
 		wJob := handoffOneJob(t, e, ra, "inst-1")
 		must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 			Running: []RunnerRunningRef{{Job: wJob.ID, Attempt: wJob.Attempt}},
 		}))(t)
 		repo.Branch(wJob.Repo.Branch, "main")
@@ -919,7 +919,7 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 		isExt := e.issue("Queued and waiting on external merge", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
 		extJob := handoffOneJob(t, e, ra, "inst-1")
 		must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 			Running: []RunnerRunningRef{{Job: extJob.ID, Attempt: extJob.Attempt}},
 		}))(t)
 		repo.Branch(extJob.Repo.Branch, "main")
@@ -983,7 +983,7 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 			VALUES (?, ?, ?, ?, ?, 'codex', 'pr_comment', 'queued', 0, '', ?, ?, ?, ?, ?)`,
 			handoffStaleID, worker.AgentID, isHandoff.ID, e.p.ID, runnerID, repoID, wJob.Repo.Branch, pr1.Number, h1, now)
 		p := must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64",
 			Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 			Free:     1,
 		}))(t)
@@ -1006,7 +1006,7 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 		isMerge := e.issue("Merge cancels review job", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
 		mJob := handoffOneJob(t, e, ra, "inst-1")
 		must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 			Running: []RunnerRunningRef{{Job: mJob.ID, Attempt: mJob.Attempt}},
 		}))(t)
 		repo.Branch(mJob.Repo.Branch, "main")
@@ -1048,7 +1048,7 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 			t.Fatalf("expected repo job for %s, got id=%s reason=%s issue=%q", isLast.ID, lastJob.ID, lastJob.Reason, lastJob.Issue.ID)
 		}
 		must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 			Running: []RunnerRunningRef{{Job: lastJob.ID, Attempt: lastJob.Attempt}},
 		}))(t)
 		repo.Branch(lastJob.Repo.Branch, "main")
@@ -1079,7 +1079,7 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 		isKeep := e.issue("Keep job with human comment", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
 		keepJob := handoffOneJob(t, e, ra, "inst-1")
 		must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 			Running: []RunnerRunningRef{{Job: keepJob.ID, Attempt: keepJob.Attempt}},
 		}))(t)
 		repo.Branch(keepJob.Repo.Branch, "main")
@@ -1144,7 +1144,7 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 		isRetry := e.issue("Retry waiting job after merge", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
 		retryWaitJob := handoffOneJob(t, e, ra, "inst-1")
 		must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 			Running: []RunnerRunningRef{{Job: retryWaitJob.ID, Attempt: retryWaitJob.Attempt}},
 		}))(t)
 		repo.Branch(retryWaitJob.Repo.Branch, "main")
@@ -1172,7 +1172,7 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 		isResume := e.issue("Interrupted author job merged before resume", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
 		resJob := handoffOneJob(t, e, ra, "inst-1")
 		must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 			Running: []RunnerRunningRef{{Job: resJob.ID, Attempt: resJob.Attempt}},
 		}))(t)
 		repo.Branch(resJob.Repo.Branch, "main")
@@ -1212,7 +1212,7 @@ func TestMergedPullEndsJobsWithoutFailureAndCancelsQueued(t *testing.T) {
 			isEnd := e.issue("Merged end "+tc.name, IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
 			endJob := handoffOneJob(t, e, ra, "inst-1")
 			must(e.PollRunner(ctx, ra, RunnerPollInput{
-				Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+				Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 				Running: []RunnerRunningRef{{Job: endJob.ID, Attempt: endJob.Attempt}},
 			}))(t)
 			repo.Branch(endJob.Repo.Branch, "main")
@@ -1290,7 +1290,7 @@ func TestRetryFailedReviewChangesAfterMergeUsesNextBranch(t *testing.T) {
 		is := e.issue("Retry failed review_changes after merge", IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
 		wJob := handoffOneJob(t, e, ra, "inst-1")
 		must(e.PollRunner(ctx, ra, RunnerPollInput{
-			Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+			Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 			Running: []RunnerRunningRef{{Job: wJob.ID, Attempt: wJob.Attempt}},
 		}))(t)
 		repo.Branch(wJob.Repo.Branch, "main")
@@ -1348,7 +1348,7 @@ func TestTopAgentMergeFromAgentMessageJob(t *testing.T) {
 			is := e.issue(title, IssueInput{AssigneeID: &worker.AgentID, StatusID: &reviewStatus})
 			wj := handoffOneJob(t, e, ra, "inst-1")
 			must(e.PollRunner(ctx, ra, RunnerPollInput{
-				Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+				Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 				Running: []RunnerRunningRef{{Job: wj.ID, Attempt: wj.Attempt}},
 			}))(t)
 			repo.Branch(wj.Repo.Branch, "main")
@@ -1422,7 +1422,7 @@ func TestTopAgentReviewPromptAndMergeWake(t *testing.T) {
 			is := e.issue(title, IssueInput{AssigneeID: &worker.AgentID})
 			wj := handoffOneJob(t, e, ra, "inst-1")
 			must(e.PollRunner(ctx, ra, RunnerPollInput{
-				Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64", Free: 0,
+				Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64", Free: 0,
 				Running: []RunnerRunningRef{{Job: wj.ID, Attempt: wj.Attempt}},
 			}))(t)
 			repo.Branch(wj.Repo.Branch, "main")
@@ -1477,14 +1477,14 @@ func TestTopAgentReviewPromptAndMergeWake(t *testing.T) {
 		otherAgent := e.runnerAgent(ada, "OtherLead")
 		adaCode := must(e.CreateRunnerCode(ctx, ada))(t)
 		adaRunner := must(e.PairRunner(ctx, PairRunnerInput{
-			Code: adaCode.Code, Name: "AdaBox", Platform: "linux/amd64", Version: "2.2.0",
+			Code: adaCode.Code, Name: "AdaBox", Platform: "linux/amd64", Version: "2.7.1",
 		}, "192.0.2.2"))(t)
 		adaRA := must(e.RunnerActor(ctx, adaRunner.Token, "192.0.2.2"))(t)
 		must(e.SetAgentSetup(ctx, ada, otherAgent.UserID, AgentSetupInput{
 			RunnerID: &adaRunner.Runner.ID, Program: "codex", WorksFor: worksForManagers, MaxMinutes: 60, Enabled: true,
 		}))(t)
 		must(e.PollRunner(ctx, adaRA, RunnerPollInput{
-			Instance: "inst-ada", Version: "2.2.0", Platform: "linux/amd64",
+			Instance: "inst-ada", Version: "2.7.1", Platform: "linux/amd64",
 			Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 			Free:     0,
 		}))(t)

@@ -1118,7 +1118,7 @@ func (s *Service) messageJobWaitNote(ctx context.Context, q *store.Q, p Project,
 			return "", err
 		}
 	}
-	if waitDetail == "" && oneOf(j.Detail, waitOldRunner, waitNeutralBranchRunner) {
+	if waitDetail == "" && oneOf(j.Detail, waitOldRunner, waitNeutralBranchRunner, waitPushRunner) {
 		waitDetail = j.Detail
 	}
 	switch waitDetail {
@@ -1138,6 +1138,11 @@ func (s *Service) messageJobWaitNote(ctx context.Context, q *store.Q, p Project,
 	case waitOldRunner:
 		if sameOwner {
 			return fmt.Sprintf("Queued; runner %s needs Kura 2.2 or newer for this job. Update the runner so the job can start.", rName), nil
+		}
+		return "Queued; the runner needs a Kura update for this job. Ask its owner to update it.", nil
+	case waitPushRunner:
+		if sameOwner {
+			return fmt.Sprintf("Queued; runner %s needs Kura %s or newer to push. Run kura update there and restart it, or pull the new image of its container; automatic updates take up to a day.", rName, serverPushRunnerVersion), nil
 		}
 		return "Queued; the runner needs a Kura update for this job. Ask its owner to update it.", nil
 	case waitNeutralBranchRunner:

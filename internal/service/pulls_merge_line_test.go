@@ -110,7 +110,7 @@ func (f *beforeMergeLineFixture) mergeJobCount(issueID string) int {
 
 func (f *beforeMergeLineFixture) pollFollowAction(issueID string) RunnerGitActionRef {
 	f.t.Helper()
-	p := must(f.e.PollRunner(f.t.Context(), f.ra, RunnerPollInput{Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64"}))(f.t)
+	p := must(f.e.PollRunner(f.t.Context(), f.ra, RunnerPollInput{Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64"}))(f.t)
 	for _, a := range p.GitActions {
 		if a.IssueID == issueID {
 			return a
@@ -635,7 +635,7 @@ func TestBeforeMergeLineFalloutsAndBypass(t *testing.T) {
 			must(e.PostTalkMessage(ctx, e.owner, e.p.ID, f.lead.AgentID, "Merge PR2 explicitly"))(t)
 			leadTalk := handoffOneJob(t, e, f.ra, "inst-1")
 			leadIn := must(e.PollRunner(ctx, f.ra, RunnerPollInput{
-				Instance: "inst-1", Version: "2.2.0", Platform: "linux/amd64",
+				Instance: "inst-1", Version: "2.7.1", Platform: "linux/amd64",
 				Running: []RunnerRunningRef{{Job: leadTalk.ID, Attempt: leadTalk.Attempt}},
 			}))(t)
 			for _, g := range leadIn.Inputs {

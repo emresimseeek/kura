@@ -336,7 +336,7 @@ func TestReleaseTagCallerPermissions(t *testing.T) {
 		other := e.join("Other Member", "member")
 		otherBot := e.runnerAgent(other, "OtherLeadBot")
 		otherCode := must(e.CreateRunnerCode(ctx, other))(t)
-		otherPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: otherCode.Code, Name: "OtherBox", Platform: "darwin/arm64", Version: "2.2.0"}, "192.0.2.9"))(t)
+		otherPaired := must(e.PairRunner(ctx, PairRunnerInput{Code: otherCode.Code, Name: "OtherBox", Platform: "darwin/arm64", Version: "2.7.1"}, "192.0.2.9"))(t)
 		otherRA := must(e.RunnerActor(ctx, otherPaired.Token, "192.0.2.9"))(t)
 		must(e.SetAgentSetup(ctx, other, otherBot.UserID, AgentSetupInput{
 			RunnerID: &otherPaired.Runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
