@@ -8,10 +8,10 @@ import { useMinute } from "@/components/relative-time";
 import { ListSkeleton } from "@/components/skeletons";
 import { UserAvatar } from "@/components/user-avatar";
 import {
+  jobChoiceText,
   jobStateLabel,
   jobStateTone,
   jobWaitText,
-  programDisplayName,
   StatusDot,
 } from "@/features/agents/status";
 import { WaitCauseAction } from "@/features/agents/wait-cause-actions";
@@ -97,48 +97,53 @@ function JobRow({
   const agent = lookup.user(job.agent_id);
   const start = job.started_at ?? job.created_at;
   const detailText = jobWaitText(job);
+  const choiceText = jobChoiceText(job);
   return (
-    <li className="flex min-h-10 items-center gap-3 py-1.5 text-sm">
-      <StatusDot tone={jobStateTone(job.state, job.runner_away)} />
-      <UserAvatar user={agent} size="sm" decorative />
-      <span className="min-w-0 flex-1 truncate">
-        {[
-          agent ? personName(agent) : t("common.agent"),
-          job.program ? programDisplayName(job.program) : "",
-          detailText,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-      </span>
-      {job.branch && (
-        <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] max-sm:hidden">
-          {job.branch}
-        </code>
-      )}
-      <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
-        {job.ended_at ? formatSpan(start, job.ended_at) : formatClockTime(start)}
-      </span>
-      {job.tokens_used > 0 && (
-        <span className="shrink-0 text-muted-foreground text-xs tabular-nums max-sm:hidden">
-          {t("agents.run.tokens", { tokens: formatCompact(job.tokens_used) })}
-        </span>
-      )}
-      <span className="shrink-0 text-xs">{jobStateLabel(job)}</span>
-      <WaitCauseAction job={job} slug={slug} projectKey={projectKey} className="text-xs" />
-      {writable && (
-        <Link
-          to="/w/$slug/p/$projectKey/agents"
-          params={{ slug, projectKey }}
-          search={{
-            agent: job.agent_id ?? undefined,
-            tab: "runs",
-            job: job.id,
-          }}
-          className="shrink-0 text-xs underline decoration-foreground/30 underline-offset-4 hover:decoration-foreground"
-        >
-          {t("agents.run.jobLink")}
-        </Link>
-      )}
+    <li className="flex min-w-0 items-start gap-2.5 py-2 text-sm">
+      <StatusDot tone={jobStateTone(job.state, job.runner_away)} className="mt-1.5" />
+      <div className="grid min-w-0 flex-1 gap-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+          <UserAvatar user={agent} size="sm" decorative />
+          <span className="min-w-0 flex-1 truncate">
+            {agent ? personName(agent) : t("common.agent")}
+          </span>
+          <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+            {job.ended_at ? formatSpan(start, job.ended_at) : formatClockTime(start)}
+          </span>
+          {job.tokens_used > 0 && (
+            <span className="shrink-0 text-muted-foreground text-xs tabular-nums max-sm:hidden">
+              {t("agents.run.tokens", { tokens: formatCompact(job.tokens_used) })}
+            </span>
+          )}
+          <span className="shrink-0 text-xs">{jobStateLabel(job)}</span>
+          <WaitCauseAction job={job} slug={slug} projectKey={projectKey} className="text-xs" />
+          {writable && (
+            <Link
+              to="/w/$slug/p/$projectKey/agents"
+              params={{ slug, projectKey }}
+              search={{
+                agent: job.agent_id ?? undefined,
+                tab: "runs",
+                job: job.id,
+              }}
+              className="shrink-0 text-xs underline decoration-foreground/30 underline-offset-4 hover:decoration-foreground"
+            >
+              {t("agents.run.jobLink")}
+            </Link>
+          )}
+        </div>
+        {(choiceText || detailText || job.branch) && (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-7 text-muted-foreground text-xs">
+            {choiceText && <span>{choiceText}</span>}
+            {job.branch && (
+              <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] max-sm:hidden">
+                {job.branch}
+              </code>
+            )}
+            {detailText && <span className="break-words">{detailText}</span>}
+          </div>
+        )}
+      </div>
     </li>
   );
 }
