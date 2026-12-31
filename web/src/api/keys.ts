@@ -239,6 +239,7 @@ export const keys = {
   adminAuditList: (query: AuditQuery) => ["admin", "audit", query],
   adminSystem: ["admin", "system"],
   adminSettings: ["admin", "settings"],
+  adminAuthProviders: ["admin", "settings", "providers"],
   adminWebhooks: ["admin", "webhooks"],
   adminDeliveries: (webhookId: string) => ["admin", "webhooks", webhookId, "deliveries"],
 } as const;
