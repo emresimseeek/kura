@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -926,5 +927,156 @@ func TestBuildManagerReviewPriorityQueueAndSkipSyncBack(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(wtDir, "leak.txt")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("expected SkipSyncBack to keep leak.txt out of runner worktree, statErr=%v", statErr)
+	}
+}
+
+func TestBuildManagerReviewFullSyncKeepsSetupHash(t *testing.T) {
+	base := t.TempDir()
+	rm, err := repo.NewManager(filepath.Join(base, "repos"), filepath.Join(base, "work"), filepath.Join(base, "sync"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoPath := filepath.Join(rm.ReposDir, "acme", "app.git")
+	if err := os.MkdirAll(repoPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "--bare", repoPath).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v: %s", err, out)
+	}
+	wtDir := filepath.Join(rm.WorkDir, "KURA-1-review")
+	if err := os.MkdirAll(wtDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"a.go": "package p\n", "b.go": "package p\nvar B = 1\n"} {
+		if err := os.WriteFile(filepath.Join(wtDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type seenRun struct {
+		fullSync    bool
+		runSetup    bool
+		isolateCopy bool
+		files       []string
+	}
+	var (
+		mu       sync.Mutex
+		runs     []seenRun
+		outcomes = []struct {
+			exitCode int
+			timedOut bool
+			setupRan bool
+			setupOK  bool
+		}{
+			{exitCode: 1, setupRan: true, setupOK: true},
+			{timedOut: true, setupRan: false, setupOK: true},
+			{exitCode: 0, setupRan: true, setupOK: false},
+			{exitCode: 0, setupRan: true, setupOK: true},
+		}
+	)
+	sock := shortRunnerSock(t)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var req buildproto.WorkerMsg
+			if err := buildproto.ReadFrame(c, &req); err != nil {
+				_ = c.Close()
+				continue
+			}
+			var files []string
+			for {
+				var m buildproto.WorkerMsg
+				if err := buildproto.ReadFrame(c, &m); err != nil {
+					_ = c.Close()
+					return
+				}
+				if m.Type == buildproto.MsgFileStart && m.File != nil {
+					files = append(files, m.File.Path)
+				}
+				if m.Type == buildproto.MsgRunStart {
+					break
+				}
+			}
+			mu.Lock()
+			idx := len(runs)
+			runs = append(runs, seenRun{
+				fullSync:    req.FullSync,
+				runSetup:    req.RunSetup,
+				isolateCopy: req.IsolateCopy,
+				files:       files,
+			})
+			mu.Unlock()
+			out := outcomes[idx]
+			_ = buildproto.WriteFrame(c, buildproto.WorkerMsg{
+				Type:     buildproto.MsgDone,
+				ID:       req.ID,
+				ExitCode: out.exitCode,
+				TimedOut: out.timedOut,
+				SetupRan: out.setupRan,
+				SetupOK:  out.setupOK,
+			})
+			_ = c.Close()
+		}
+	}()
+
+	bm := newTestBuildManager(t, 1)
+	bm.r.repo = rm
+	bm.client = &BuildWorkerClient{Socket: sock}
+	bm.ready = true
+
+	reg := &buildJobReg{
+		ctx:     context.Background(),
+		workKey: "KURA-1-review",
+		job: Job{
+			ID:      "jr-sync",
+			Reason:  "review",
+			Issue:   JobIssue{ID: "i-1", Key: "KURA-1"},
+			Project: JobProject{ID: "proj-1", Key: "KURA", Build: true, ReadOnly: true, BuildSetup: "echo setup"},
+			Repo:    &JobRepo{Name: "acme/app"},
+		},
+		builds: map[string]string{},
+		items:  map[string]*buildQueueItem{},
+	}
+	for i := range outcomes {
+		it := &buildQueueItem{
+			id:         fmt.Sprintf("b-rev-%d", i+1),
+			reg:        reg,
+			command:    "go test ./...",
+			timeoutSec: 30,
+			state:      "running",
+			outputPath: filepath.Join(base, fmt.Sprintf("out-%d.log", i+1)),
+			ready:      make(chan struct{}),
+			done:       make(chan struct{}),
+		}
+		res := bm.execOnWorker(it)
+		if !res.OK {
+			t.Fatalf("run %d failed unexpectedly: %+v", i+1, res)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(runs) != len(outcomes) {
+		t.Fatalf("expected %d runs, got %d", len(outcomes), len(runs))
+	}
+	wantSetup := []bool{true, false, false, true}
+	for i, r := range runs {
+		if !r.fullSync || !r.isolateCopy {
+			t.Fatalf("run %d: expected fullSync=true isolateCopy=true, got %+v", i+1, r)
+		}
+		if r.runSetup != wantSetup[i] {
+			t.Fatalf("run %d: expected runSetup=%v, got %v", i+1, wantSetup[i], r.runSetup)
+		}
+		if strings.Join(r.files, ",") != "a.go,b.go" {
+			t.Fatalf("run %d: expected all files [a.go b.go], got %v", i+1, r.files)
+		}
 	}
 }

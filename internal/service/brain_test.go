@@ -778,5 +778,30 @@ func TestReviewPromptBuilderInstructions(t *testing.T) {
 				t.Fatalf("expected %q in builder-ready review prompt:\n%s", want, pReady)
 			}
 		}
+
+		// Divides-only read-only lead job with build and browser ready must not name run_build or browser tools.
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
+			Role: "Lead", Duty: dutyDivides, AgentID: f.bot.UserID,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsBuild: ptr(true), AgentsBrowser: ptr(true)}))(t)
+		e.sql(`UPDATE runners SET build_ready = TRUE, browser_ready = TRUE WHERE id = ?`, f.runner.ID)
+		jDiv := AgentJob{
+			ID:        "job-div-build",
+			AgentID:   &f.bot.UserID,
+			IssueID:   &is.ID,
+			ProjectID: e.p.ID,
+			RunnerID:  &f.runner.ID,
+			Reason:    "assigned",
+		}
+		pDiv, _, err := composeJobPrompt(ctx, e.DB.Q(), jDiv, is.Issue, must(e.Project(ctx, e.owner, e.p.ID))(t).Project, f.bot.Name, is.Key, true, f.now.UnixMilli())
+		e.ok(err)
+		if !strings.Contains(pDiv, "This job is read-only; no builds or tests run here.") {
+			t.Fatalf("expected read-only no-build line in divides prompt:\n%s", pDiv)
+		}
+		for _, forbid := range []string{"run_build", "start_app", "browser_show"} {
+			if strings.Contains(pDiv, forbid) {
+				t.Fatalf("did not expect %q in divides prompt:\n%s", forbid, pDiv)
+			}
+		}
 	})
 }

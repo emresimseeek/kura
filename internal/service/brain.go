@@ -749,7 +749,11 @@ func composeJobPrompt(ctx context.Context, q *store.Q, j AgentJob, is Issue, p P
 			taskB.WriteString(agentMessagePromptLine)
 		}
 	}
-	if !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
+	readOnly, err := jobIsReadOnly(ctx, q, j)
+	if err != nil {
+		return "", stats, err
+	}
+	if !readOnly {
 		var buildReady bool
 		if p.AgentsBuild {
 			buildReady, err = runnerBuildReady(ctx, q, j.RunnerID)
@@ -823,6 +827,8 @@ func composeJobPrompt(ctx context.Context, q *store.Q, j AgentJob, is Issue, p P
 				taskB.WriteString("\nIf this issue changes a screen, inspect its attached pictures with get_file before approving.")
 			}
 		}
+	} else if j.Reason != jobReasonMerge {
+		taskB.WriteString("\nThis job is read-only; no builds or tests run here.")
 	}
 	if oneOf(j.Reason, "child_done", "child_question", "child_failed") {
 		summary, sErr := subIssueSummary(ctx, q, is.ID)

@@ -1551,6 +1551,7 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 		return m.finishItem(it, "failed", nil, 0, false, "snapshot failed: "+err.Error(), nil, nil)
 	}
 
+	isReview := it.reg.job.Reason == "review"
 	prev, hasPrev := m.getCopyState(workKey)
 	// A copy cached under a different project ID cannot be reused for deltas.
 	if hasPrev && prev.ProjectID != projectID {
@@ -1562,7 +1563,9 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 	setupHash := repo.ComputeSetupHash(setupCmd, entries)
 	runSetup := setupCmd != "" && (!hasPrev || prev.SetupHash != setupHash)
 
-	toSend, deleted, full := diffSnapshots(entries, prev.Entries, !hasPrev)
+	// Review runs skip sync-back, so always full-sync to discard edits from
+	// earlier runs while keeping SetupHash so build_setup does not re-run.
+	toSend, deleted, full := diffSnapshots(entries, prev.Entries, !hasPrev || isReview)
 	outFile, err := os.OpenFile(it.outputPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return m.finishItem(it, "failed", nil, 0, false, "cannot open build log: "+err.Error(), nil, nil)
@@ -1650,7 +1653,6 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 	defer setWait("")
 
 	limits := m.workerLimits()
-	isReview := it.reg.job.Reason == "review"
 	wRes, err := m.client.RunBuild(runCtx, m.r.repo, workerRunParams{
 		ID:           it.id,
 		ProjectID:    projectID,
@@ -1677,6 +1679,8 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 		if m.r != nil && m.r.repo != nil {
 			m.r.repo.RemoveSnapshotIndex(repoName, workKey)
 		}
+		prev = buildCopyState{}
+		hasPrev = false
 		toSend, deleted, full = diffSnapshots(entries, nil, true)
 		runSetup = setupCmd != ""
 		wRes, err = m.client.RunBuild(runCtx, m.r.repo, workerRunParams{
@@ -1750,10 +1754,12 @@ func (m *buildManager) execOnWorker(it *buildQueueItem) buildproto.JobRPCRespons
 			delete(nextEntries, rel)
 		}
 		savedHash := prev.SetupHash
-		if full {
+		if full && !isReview {
 			savedHash = ""
 		}
-		if (wRes.SetupRan && wRes.SetupOK) || setupCmd == "" {
+		if wRes.SetupRan && !wRes.SetupOK {
+			savedHash = ""
+		} else if (wRes.SetupRan && wRes.SetupOK) || setupCmd == "" {
 			savedHash = setupHash
 		}
 		m.setCopyState(workKey, buildCopyState{ProjectID: projectID, Entries: nextEntries, SetupHash: savedHash, RepoName: repoName})
