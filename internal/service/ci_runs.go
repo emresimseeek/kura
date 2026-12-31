@@ -298,6 +298,29 @@ func (s *Service) scrubCIErr(ctx context.Context, accountID, token string, err e
 	return outErr
 }
 
+// jobCIRepo is the repository whose CI runs and artifacts a job reads: the one that it names
+// among those of the project, or its own when it names none. A job on text from outside
+// reads only its own.
+func (s *Service) jobCIRepo(ctx context.Context, q *store.Q, p Project, j AgentJob, is Issue, repoName, feature string) (target jobGitTarget, ownBranch string, outside bool, err error) {
+	if outside, err = jobIsOutsideIssue(ctx, q, j); err != nil {
+		return target, ownBranch, outside, err
+	}
+	if !outside && repoName != "" {
+		target, err = s.loadProjectRepoTarget(ctx, q, p, repoName, feature)
+		return target, ownBranch, outside, err
+	}
+	target, ownBranch, err = s.loadJobGitTarget(ctx, q, p, j, is)
+	if err != nil || repoName == "" || strings.EqualFold(repoName, target.RepoName) {
+		return target, ownBranch, outside, err
+	}
+	var formerName bool
+	err = q.Get(ctx, &formerName, `SELECT EXISTS (SELECT 1 FROM git_repo_names WHERE repo_id = ? AND LOWER(name) = LOWER(?))`, target.RepoID, repoName)
+	if err == nil && !formerName {
+		err = fail(http.StatusForbidden, "outside_scope", "This job works on an issue from outside and reads CI runs and artifacts only of its own repository; leave out repo")
+	}
+	return target, ownBranch, outside, err
+}
+
 func (s *Service) resolveJobCIRepo(ctx context.Context, ra RunnerActor, jobID string, attempt int64, repoName string) (target jobGitTarget, outside bool, ownPRNumber int64, err error) {
 	var stopped bool
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
@@ -322,55 +345,33 @@ func (s *Service) resolveJobCIRepo(ctx context.Context, ra RunnerActor, jobID st
 		if j.TalkID != nil || j.IssueID == nil {
 			return fail(http.StatusForbidden, "forbidden", "CI runs are only available for issue jobs")
 		}
-		outside, err = jobIsOutsideIssue(ctx, q, j)
+		var ownBranch string
+		target, ownBranch, outside, err = s.jobCIRepo(ctx, q, p, j, is, repoName, "CI runs")
 		if err != nil {
 			return err
 		}
-		if outside || repoName == "" {
-			var ownBranch string
-			target, ownBranch, err = s.loadJobGitTarget(ctx, q, p, j, is)
-			if err != nil {
-				return err
+		if outside {
+			if j.PRNumber != nil && *j.PRNumber > 0 {
+				ownPRNumber = *j.PRNumber
+			} else if ownBranch != "" {
+				var prNum int64
+				pErr := q.Get(ctx, &prNum, `SELECT pr_number FROM agent_pulls
+				WHERE repo_id = ? AND issue_id = ? AND branch = ?
+				ORDER BY created_at DESC, pr_number DESC LIMIT 1`, target.RepoID, is.ID, ownBranch)
+				if pErr != nil && !store.NotFound(pErr) {
+					return pErr
+				}
+				ownPRNumber = prNum
 			}
-			if outside {
-				if repoName != "" {
-					sameRepo := strings.EqualFold(repoName, target.RepoName)
-					if !sameRepo {
-						if err := q.Get(ctx, &sameRepo, `SELECT EXISTS (SELECT 1 FROM git_repo_names WHERE repo_id = ? AND LOWER(name) = LOWER(?))`, target.RepoID, repoName); err != nil {
-							return err
-						}
-					}
-					if !sameRepo {
-						return fail(http.StatusForbidden, "outside_scope", "This job works on an issue from outside and can only read CI runs for its own pull request")
-					}
-				}
-				if j.PRNumber != nil && *j.PRNumber > 0 {
-					ownPRNumber = *j.PRNumber
-				} else if ownBranch != "" {
-					var prNum int64
-					pErr := q.Get(ctx, &prNum, `SELECT pr_number FROM agent_pulls
-						WHERE repo_id = ? AND issue_id = ? AND branch = ?
-						ORDER BY created_at DESC, pr_number DESC LIMIT 1`, target.RepoID, is.ID, ownBranch)
-					if pErr != nil && !store.NotFound(pErr) {
-						return pErr
-					}
-					ownPRNumber = prNum
-				}
-				if ownPRNumber == 0 {
-					if rp, ok, rErr := reviewPullForRepo(ctx, q, is.ID, target.RepoID); rErr != nil {
-						return rErr
-					} else if ok {
-						ownPRNumber = rp.Number
-					}
-				}
-				if ownPRNumber == 0 {
-					return fail(http.StatusForbidden, "outside_scope", "This job works on an issue from outside and can only read CI runs for its own pull request, which does not exist yet")
+			if ownPRNumber == 0 {
+				if rp, ok, rErr := reviewPullForRepo(ctx, q, is.ID, target.RepoID); rErr != nil {
+					return rErr
+				} else if ok {
+					ownPRNumber = rp.Number
 				}
 			}
-		} else {
-			target, err = s.loadProjectRepoTarget(ctx, q, p, repoName, "CI runs")
-			if err != nil {
-				return err
+			if ownPRNumber == 0 {
+				return fail(http.StatusForbidden, "outside_scope", "This job works on an issue from outside and can only read CI runs for its own pull request, which does not exist yet")
 			}
 		}
 		if target.ExternalID <= 0 {

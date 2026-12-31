@@ -351,6 +351,47 @@ func TestRunnerArtifactsRefusesReviewJob(t *testing.T) {
 	})
 }
 
+func TestRunnerArtifactsOfAJobOnOutsideTextKeepToItsRepository(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		own := fake.NewRepo("nova-works/app", false)
+		other := fake.NewRepo("nova-works/private-core", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(own, other)
+		accID, ownID, _ := e.connected(app, instID, own)
+		e.connectRepoToProject(e.p.ID, accID, other, e.clock().UnixMilli())
+		for repo, bundle := range map[*githubtest.Repo]string{own: "app-bundle", other: "core-bundle"} {
+			sha := repo.Commit("main", "alice", "v1")
+			repo.Tag("v1", sha)
+			run := repo.AddWorkflowRunFor(repo.AddCheckSuite(sha, "completed", "success"), 20, "Build", "push", "v1", sha, "completed", "success")
+			repo.SetWorkflowRunSource(run, "push", ".github/workflows/build.yml", repo.ID(), repo.ID(), repo.Name(), repo.Name())
+			repo.AddArtifact(run, bundle, buildArtifactZip(t, map[string][]byte{"file.txt": []byte("x")}), false)
+		}
+
+		is := e.issue("Report", IssueInput{AssigneeID: &f.bot.UserID, RepoID: &ownID})
+		e.sql(`UPDATE agent_jobs SET outside_issue = TRUE WHERE id = ?`, f.jobID(is.ID))
+		rj := f.handoffOne("inst-1")
+
+		in := RunnerArtifactsInput{Attempt: rj.Attempt, Repo: other.Name(), Tag: "v1"}
+		e.refused(skip(e.RunnerListArtifacts(ctx, f.ra, rj.ID, in)), "outside_scope")
+		in.Name = "core-bundle"
+		e.refused(skip(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, in)), "outside_scope")
+
+		for _, repo := range []string{"", own.Name()} {
+			listed := must(e.RunnerListArtifacts(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Repo: repo, Tag: "v1"}))(t)
+			if listed.Repo != own.Name() || len(listed.Artifacts) != 1 || listed.Artifacts[0].Name != "app-bundle" {
+				t.Fatalf("own repository as %q: %+v", repo, listed)
+			}
+		}
+		dl := must(e.RunnerDownloadArtifact(ctx, f.ra, rj.ID, RunnerArtifactsInput{Attempt: rj.Attempt, Tag: "v1", Name: "app-bundle"}))(t)
+		e.ok(dl.Close())
+	})
+}
+
 func TestRunnerArtifactsRefusesDividesJob(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
