@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -120,6 +121,14 @@ func pgExecAdmin(ctx context.Context, base, stmt string) error {
 	return db.Q().Exec(ctx, stmt)
 }
 
+func newPGDBName(prefix string) (string, error) {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return prefix + hex.EncodeToString(b[:]), nil
+}
+
 func openSimPostgres(ctx context.Context, atMS int64) (*store.DB, func(), error) {
 	base, err := pgAdminURL()
 	if err != nil {
@@ -129,7 +138,10 @@ func openSimPostgres(ctx context.Context, atMS int64) (*store.DB, func(), error)
 	if err != nil {
 		return nil, nil, err
 	}
-	name := "kura_sim_" + strings.ReplaceAll(store.NewID(), "-", "")
+	name, err := newPGDBName("kura_sim_")
+	if err != nil {
+		return nil, nil, err
+	}
 	if err := pgExecAdmin(ctx, base, "CREATE DATABASE "+name+" TEMPLATE "+tplName); err != nil {
 		return nil, nil, fmt.Errorf("create sim postgres db: %w", err)
 	}
@@ -160,7 +172,10 @@ func ensurePGTemplate(ctx context.Context, base string, atMS int64) (string, err
 		_ = pgExecAdmin(context.Background(), pgTemplateURL, "DROP DATABASE IF EXISTS "+pgTemplateName+" WITH (FORCE)")
 		pgTemplateName = ""
 	}
-	name := "kura_sim_tpl_" + strings.ReplaceAll(store.NewID(), "-", "")
+	name, err := newPGDBName("kura_sim_tpl_")
+	if err != nil {
+		return "", err
+	}
 	if err := pgExecAdmin(ctx, base, "CREATE DATABASE "+name); err != nil {
 		return "", fmt.Errorf("create sim postgres template: %w", err)
 	}
