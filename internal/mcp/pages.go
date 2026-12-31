@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/service"
@@ -42,17 +44,18 @@ func sliceHTMLSource(s string, offset, limit int) (chunk string, start, next int
 
 type pageNode struct {
 	// Note is there when somebody reads a page that another one replaces, and comes first.
-	Note       string        `json:"note,omitempty"`
-	ID         string        `json:"id"`
-	ParentID   string        `json:"parent_page_id,omitempty"`
-	Title      string        `json:"title"`
-	Kind       string        `json:"kind,omitempty"`
-	State      string        `json:"state"`
-	Confirmed  *confirmation `json:"confirmed,omitempty"`
-	ReplacedBy *replacement  `json:"replaced_by,omitempty"`
-	UpdatedAt  string        `json:"updated_at"`
-	ArchivedAt string        `json:"archived_at,omitempty"`
-	Missing    []gap         `json:"missing,omitempty"`
+	Note         string        `json:"note,omitempty"`
+	ID           string        `json:"id"`
+	ParentID     string        `json:"parent_page_id,omitempty"`
+	Title        string        `json:"title"`
+	Kind         string        `json:"kind,omitempty"`
+	State        string        `json:"state"`
+	Confirmed    *confirmation `json:"confirmed,omitempty"`
+	ReplacedBy   *replacement  `json:"replaced_by,omitempty"`
+	UpdatedAt    string        `json:"updated_at"`
+	ArchivedAt   string        `json:"archived_at,omitempty"`
+	Missing      []gap         `json:"missing,omitempty"`
+	MoreChildren int           `json:"more_children,omitempty"`
 }
 
 // confirmation says which person called a page right.
@@ -100,7 +103,7 @@ func nodeView(people map[string]string, p service.PageNode) pageNode {
 		kind = "html"
 	}
 	return pageNode{"", p.ID, deref(p.ParentID), p.Title, kind, p.State, confirmationView(people, p.Confirmed), replacementView(p.ReplacedBy),
-		at(p.UpdatedAt), atPtr(p.ArchivedAt), sectionGaps(p.StandardMissing)}
+		at(p.UpdatedAt), atPtr(p.ArchivedAt), sectionGaps(p.StandardMissing), 0}
 }
 
 // nodeOf is nodeView for a single page, which looks for names only when one is needed.
@@ -290,15 +293,146 @@ type onePage struct {
 	PageID string `json:"page_id"`
 }
 
+// walkWikiPages orders pages depth-first (keeping s.Pages sibling rank order),
+// optionally scoped to descendants of rootParent and depth levels. When
+// skipArchived is true, archived pages are traversed without being listed,
+// counted toward depth, or counted in childCount/effectiveParent.
+func walkWikiPages(pages []service.PageNode, rootParent string, maxDepth int, skipArchived bool) (shown []service.PageNode, deeper int, childCount map[string]int, effectiveParent map[string]string) {
+	hasNode := make(map[string]bool, len(pages))
+	children := make(map[string][]service.PageNode)
+	childCount = make(map[string]int)
+	effectiveParent = make(map[string]string, len(pages))
+	for _, p := range pages {
+		hasNode[p.ID] = true
+		if parent := deref(p.ParentID); parent != "" {
+			children[parent] = append(children[parent], p)
+		}
+	}
+	var roots []service.PageNode
+	if rootParent != "" {
+		roots = children[rootParent]
+	} else {
+		for _, p := range pages {
+			if parent := deref(p.ParentID); parent == "" || !hasNode[parent] {
+				roots = append(roots, p)
+			}
+		}
+	}
+	seen := make(map[string]bool, len(pages))
+	var visit func(nodes []service.PageNode, level int, ancestor string)
+	visit = func(nodes []service.PageNode, level int, ancestor string) {
+		for _, p := range nodes {
+			if seen[p.ID] {
+				continue
+			}
+			seen[p.ID] = true
+			if skipArchived && p.ArchivedAt != nil {
+				visit(children[p.ID], level, ancestor)
+				continue
+			}
+			if ancestor != "" {
+				childCount[ancestor]++
+				effectiveParent[p.ID] = ancestor
+			}
+			if maxDepth > 0 && level > maxDepth {
+				deeper++
+			} else {
+				shown = append(shown, p)
+			}
+			visit(children[p.ID], level+1, p.ID)
+		}
+	}
+	visit(roots, 1, "")
+	return shown, deeper, childCount, effectiveParent
+}
+
+func pagesCut(offset, shown, total, deeper, depth int, wiki inWiki, parentID string, archived bool) string {
+	var scope []string
+	if wiki.SpaceID != "" {
+		scope = append(scope, fmt.Sprintf("space_id %q", wiki.SpaceID))
+	}
+	if wiki.Project != "" {
+		scope = append(scope, fmt.Sprintf("project %q", wiki.Project))
+	}
+	if wiki.Workspace != "" {
+		scope = append(scope, fmt.Sprintf("workspace %q", wiki.Workspace))
+	}
+	if parentID != "" {
+		scope = append(scope, fmt.Sprintf("parent_page_id %q", parentID))
+	}
+	var parts []string
+	if cut := offsetCut("pages", offset, shown, total); cut != "" {
+		keep := slices.Clone(scope)
+		if depth > 0 {
+			keep = append(keep, fmt.Sprintf("depth %d", depth))
+		}
+		if archived {
+			keep = append(keep, "include_archived true")
+		}
+		if len(keep) > 0 {
+			cut += " (keep " + strings.Join(keep, ", ") + ")"
+		} else {
+			cut += " (or use parent_page_id or depth)"
+		}
+		parts = append(parts, cut)
+	}
+	if deeper > 0 {
+		noun := "pages"
+		if deeper == 1 {
+			noun = "page"
+		}
+		msg := fmt.Sprintf("%d deeper %s left out by depth %d", deeper, noun, depth)
+		if len(parts) == 0 {
+			msg += ". Call again with parent_page_id for a branch or without depth for all levels"
+			keep := slices.Clone(scope)
+			if archived {
+				keep = append(keep, "include_archived true")
+			}
+			if len(keep) > 0 {
+				msg += " (keep " + strings.Join(keep, ", ") + ")"
+			}
+		}
+		parts = append(parts, msg)
+	}
+	return strings.Join(parts, "; ")
+}
+
 func (t *toolset) pages() {
 	type list struct {
 		inWiki
-		Archived bool `json:"include_archived,omitempty"`
+		ParentID string `json:"parent_page_id,omitempty" jsonschema:"branch"`
+		Depth    int    `json:"depth,omitempty" jsonschema:"levels"`
+		Archived bool   `json:"include_archived,omitempty"`
+		pageArgs
 	}
-	add(t, "list_pages", reads, "Wiki page tree; without space_id/project, all wikis. By words use search.",
+	add(t, "list_pages", reads, "Wiki tree; without space_id/project, all wikis. By words use search.",
 		func(ctx context.Context, c *call, in list) (any, error) {
+			if in.Depth < 0 {
+				return nil, refuse("depth must be 0 or greater")
+			}
 			var spaces []service.Space
-			if in.SpaceID != "" || in.Project != "" {
+			if in.ParentID != "" {
+				parent, err := c.s.Page(ctx, c.a, in.ParentID)
+				if err != nil {
+					return nil, err
+				}
+				if in.SpaceID != "" || in.Project != "" {
+					sp, err := c.wiki(ctx, in.inWiki)
+					if err != nil {
+						return nil, err
+					}
+					if parent.SpaceID != sp.ID {
+						return nil, refuse("parent_page_id is not in this wiki")
+					}
+					spaces = []service.Space{sp}
+				} else {
+					sp, err := c.space(ctx, parent.SpaceID)
+					if err != nil {
+						return nil, err
+					}
+					spaces = []service.Space{sp}
+				}
+			} else if in.SpaceID != "" || in.Project != "" {
 				sp, err := c.wiki(ctx, in.inWiki)
 				if err != nil {
 					return nil, err
@@ -313,6 +447,49 @@ func (t *toolset) pages() {
 					return nil, err
 				}
 			}
+			limit, offset := pageWindow(in.Limit, in.Offset)
+			type listedPage struct {
+				spaceIdx int
+				node     service.PageNode
+			}
+			fetchArchived := in.Archived || in.ParentID != ""
+			skipArchived := !in.Archived && in.ParentID != ""
+			var all []listedPage
+			deeper := 0
+			childCounts := make([]map[string]int, len(spaces))
+			effectiveParents := make([]map[string]string, len(spaces))
+			pagesCtx := ctx
+			if in.Project == "" && in.SpaceID == "" && in.ParentID == "" {
+				pagesCtx = service.WithoutSubject(ctx)
+			}
+			for i, sp := range spaces {
+				pages, err := c.s.Pages(pagesCtx, c.a, sp.ID, fetchArchived)
+				if err != nil {
+					return nil, err
+				}
+				shown, d, counts, parents := walkWikiPages(pages, in.ParentID, in.Depth, skipArchived)
+				deeper += d
+				childCounts[i] = counts
+				effectiveParents[i] = parents
+				for _, p := range shown {
+					all = append(all, listedPage{i, p})
+				}
+			}
+			total := len(all)
+			start := min(offset, total)
+			end := min(start+limit, total)
+			pageSlice := all[start:end]
+			shownChildren := make([]map[string]int, len(spaces))
+			grouped := make([][]service.PageNode, len(spaces))
+			for _, item := range pageSlice {
+				grouped[item.spaceIdx] = append(grouped[item.spaceIdx], item.node)
+				if parent := effectiveParents[item.spaceIdx][item.node.ID]; parent != "" {
+					if shownChildren[item.spaceIdx] == nil {
+						shownChildren[item.spaceIdx] = map[string]int{}
+					}
+					shownChildren[item.spaceIdx][parent]++
+				}
+			}
 			type wiki struct {
 				SpaceID   string     `json:"space_id"`
 				Name      string     `json:"name"`
@@ -320,14 +497,10 @@ func (t *toolset) pages() {
 				Pages     []pageNode `json:"pages"`
 			}
 			out := []wiki{}
-			pagesCtx := ctx
-			if in.Project == "" && in.SpaceID == "" {
-				pagesCtx = service.WithoutSubject(ctx)
-			}
-			for _, sp := range spaces {
-				pages, err := c.s.Pages(pagesCtx, c.a, sp.ID, in.Archived)
-				if err != nil {
-					return nil, err
+			for i, sp := range spaces {
+				pages := grouped[i]
+				if len(pages) == 0 && (total > 0 || offset > 0 || in.ParentID != "") {
+					continue
 				}
 				var confirmerIDs []string
 				for _, p := range pages {
@@ -337,18 +510,26 @@ func (t *toolset) pages() {
 				}
 				var people map[string]string
 				if len(confirmerIDs) > 0 {
-					people, err = c.peopleFor(ctx, sp.WorkspaceID, confirmerIDs...)
-					if err != nil {
+					var err error
+					if people, err = c.peopleFor(ctx, sp.WorkspaceID, confirmerIDs...); err != nil {
 						return nil, err
 					}
 				}
-				w := wiki{sp.ID, sp.Name, deref(sp.ProjectID), []pageNode{}}
+				w := wiki{sp.ID, sp.Name, deref(sp.ProjectID), make([]pageNode, 0, len(pages))}
 				for _, p := range pages {
-					w.Pages = append(w.Pages, nodeView(people, p))
+					v := nodeView(people, p)
+					if missing := childCounts[i][p.ID] - shownChildren[i][p.ID]; missing > 0 {
+						v.MoreChildren = missing
+					}
+					w.Pages = append(w.Pages, v)
 				}
 				out = append(out, w)
 			}
-			return map[string]any{"wikis": out}, nil
+			res := map[string]any{"wikis": out, "total": total}
+			if cut := pagesCut(offset, len(pageSlice), total, deeper, in.Depth, in.inWiki, in.ParentID, in.Archived); cut != "" {
+				res["cut"] = cut
+			}
+			return res, nil
 		})
 	type read struct {
 		onePage
@@ -358,7 +539,7 @@ func (t *toolset) pages() {
 		SourceLimit  *int   `json:"source_limit,omitempty" jsonschema:"HTML bytes (<=50000)"`
 		Download     bool   `json:"download,omitempty" jsonschema:"one-use URL"`
 	}
-	add(t, "get_page", reads, "Read page, links, files, revision; outline/section, source_offset (HTML), or download.",
+	add(t, "get_page", reads, "Read page, links, files, revision; outline/section, source_offset, download.",
 		func(ctx context.Context, c *call, in read) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
@@ -443,7 +624,7 @@ func (t *toolset) pages() {
 		State    *string `json:"state,omitempty" jsonschema:"draft/published"`
 		Template *string `json:"template,omitempty" jsonschema:"name/ID"`
 	}
-	add(t, "create_page", adds, "Write lasting knowledge. Without state, pages lacking required template sections start as draft (missing lists them).",
+	add(t, "create_page", adds, "Write lasting knowledge; without state, missing required template sections start as draft.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			if deref(in.ParentID) != "" && in.SpaceID == "" && in.Project == "" {
 				parent, err := c.s.Page(ctx, c.a, *in.ParentID)
