@@ -42,11 +42,12 @@ type TalkWaiter struct {
 }
 
 type talkInputMeta struct {
-	IssueID  string `json:"issue_id,omitempty"`
-	IssueKey string `json:"issue_key,omitempty"`
-	WaiterID string `json:"waiter_id,omitempty"`
-	Reason   string `json:"reason,omitempty"`
-	Late     bool   `json:"late,omitempty"`
+	IssueID   string `json:"issue_id,omitempty"`
+	IssueKey  string `json:"issue_key,omitempty"`
+	ReleaseID string `json:"release_id,omitempty"`
+	WaiterID  string `json:"waiter_id,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Late      bool   `json:"late,omitempty"`
 }
 
 const talkWaiterSelect = `SELECT w.id, w.talk_id, w.asked_agent_id AS agent_id,
