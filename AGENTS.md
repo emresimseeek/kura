@@ -92,6 +92,13 @@ what failed.
 Times are from a laptop with nothing else to do, unless the table says so. `KURA_TEST_POSTGRES_URL` adds
 PostgreSQL to the Go tests; the contract also needs `KURA_CONTRACT=postgres`.
 
+With 4 GB of memory or less, as in the build container of a runner, compile the
+service tests without optimisation: `go test -gcflags='-N -l' -run TestName
+./internal/service`. The compiler needs more than 4 GB otherwise and is killed. In a
+container with 4 GB and 2 CPUs this took 47 s, and `GOMAXPROCS=1 GOGC=25` took 190 s.
+Keep the flags the same, so that the build cache is used again. The race detector
+needs more memory and runs in CI.
+
 ## Tests
 
 - Write a test only when a user would notice the fault: behaviour, rights,
