@@ -2,9 +2,11 @@ import {
   CancelledError,
   type FetchQueryOptions,
   MutationCache,
+  notifyManager,
   QueryCache,
   QueryClient,
   type QueryKey,
+  type Updater,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage, isErrorShown } from "@/lib/errors";
@@ -113,6 +115,36 @@ export function dropVanished(
   client.removeQueries({
     type: "inactive",
     predicate: (query) => !always.has(String(query.queryKey[0])),
+  });
+}
+
+/**
+ * Updates cached data in place without clearing its invalidation mark or advancing dataUpdatedAt.
+ * Use for partial writes (such as placing one item into a list or an optimistic field change),
+ * where only a full server response for the query should mark it fresh.
+ */
+export function patchQueryData<T>(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  updater: Updater<T | undefined, T | undefined>,
+): T | undefined {
+  const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+  if (!query || query.state.data === undefined) {
+    return queryClient.setQueryData<T>(queryKey, updater);
+  }
+  const { data, dataUpdatedAt, isInvalidated } = query.state;
+  const next =
+    typeof updater === "function"
+      ? (updater as (input: T | undefined) => T | undefined)(data as T)
+      : updater;
+  if (next === undefined) return undefined;
+  if (Object.is(next, data)) return data as T;
+  return notifyManager.batch(() => {
+    const written = queryClient.setQueryData<T>(queryKey, next, { updatedAt: dataUpdatedAt });
+    if (isInvalidated && written !== undefined) {
+      void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
+    }
+    return written;
   });
 }
 

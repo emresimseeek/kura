@@ -1,5 +1,6 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { keys } from "./keys";
+import { patchQueryData } from "./query-client";
 import type {
   Account,
   Issue,
@@ -99,10 +100,10 @@ function eachDetail(
 
 export function applyPatch(queryClient: QueryClient, patch: Patch) {
   eachList(queryClient, (key, list) => {
-    queryClient.setQueryData(key, patchList(list, key[2] as IssueQuery, patch));
+    patchQueryData(queryClient, key, patchList(list, key[2] as IssueQuery, patch));
   });
   eachDetail(queryClient, (key, detail) => {
-    queryClient.setQueryData(key, patchDetail(detail, patch));
+    patchQueryData(queryClient, key, patchDetail(detail, patch));
   });
 }
 
@@ -503,14 +504,14 @@ function place(queryClient: QueryClient, workspaceId: string, issue: Issue | Iss
       projectRanks,
     );
     if (!next) unsure.push(key);
-    else if (next !== list) queryClient.setQueryData(key, next);
+    else if (next !== list) patchQueryData(queryClient, key, next);
   });
   // Asked for by its key before it existed, or before this person could see it.
   const byKey = keys.issueByKey(workspaceId, issue.key);
   if (queryClient.getQueryState(byKey)?.status === "error") unsure.push(byKey);
   eachDetail(queryClient, (key, detail) => {
     if (detail.id === issue.id) {
-      queryClient.setQueryData(key, { ...detail, ...issue });
+      patchQueryData(queryClient, key, { ...detail, ...issue });
       return;
     }
     const is = (item: Issue | null) => item?.id === issue.id;
@@ -520,7 +521,7 @@ function place(queryClient: QueryClient, workspaceId: string, issue: Issue | Iss
     if (!is(detail.parent) && !detail.children.some(is) && !detail.links.some((l) => is(l.issue))) {
       return;
     }
-    queryClient.setQueryData(key, {
+    patchQueryData(queryClient, key, {
       ...detail,
       children: detail.children.map((item) => (is(item) ? base : item)),
       parent: is(detail.parent) ? base : detail.parent,
@@ -693,6 +694,6 @@ export function dropIssue(queryClient: QueryClient, id: string) {
   eachList(queryClient, (key, list) => {
     if ((key[2] as IssueQuery).deleted || !list.items.some((item) => item.id === id)) return;
     const items = list.items.filter((item) => item.id !== id);
-    queryClient.setQueryData(key, { items, total: list.total - 1 });
+    patchQueryData(queryClient, key, { items, total: list.total - 1 });
   });
 }

@@ -9,6 +9,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { withKeepalive } from "./client";
+import { patchQueryData } from "./query-client";
 
 export type CachePatch = (queryClient: QueryClient) => void;
 
@@ -226,7 +227,7 @@ function applyOps(queryClient: QueryClient, ops: readonly SlotOp[], targetHash?:
       if (targetHash && hashKey(queryKey) !== targetHash) continue;
       if (op.match && !op.match(data, queryKey)) continue;
       const next = op.write(data, op.value, queryKey);
-      if (next !== data) queryClient.setQueryData(queryKey, next);
+      if (next !== data) patchQueryData(queryClient, queryKey, next);
     }
   }
 }
@@ -237,7 +238,7 @@ function restoreBaseSlots(queryClient: QueryClient, queue: ScopeQueue) {
     if (data === undefined) continue;
     if (slotState.match && !slotState.match(data, slotState.queryKey)) continue;
     const next = slotState.write(data, slotState.value, slotState.queryKey);
-    if (next !== data) queryClient.setQueryData(slotState.queryKey, next);
+    if (next !== data) patchQueryData(queryClient, slotState.queryKey, next);
   }
 }
 
@@ -263,7 +264,7 @@ function replayPending(queryClient: QueryClient, queue: ScopeQueue) {
         return;
       }
       for (const { queryKey, data } of queue.base.values()) {
-        queryClient.setQueryData(queryKey, data);
+        patchQueryData(queryClient, queryKey, data);
       }
       for (const entry of queue.pending) {
         entry.apply?.(queryClient);
@@ -382,6 +383,23 @@ export type OptimisticMutationOptions<TInput, TData = unknown> = OptimisticMutat
       }
   );
 
+function cancelKeepingMark(queryClient: QueryClient, filter: QueryFilters) {
+  const marked = queryClient
+    .getQueryCache()
+    .findAll(filter)
+    .filter((query) => query.state.isInvalidated);
+  void queryClient.cancelQueries(filter);
+  for (const query of marked) {
+    if (!query.state.isInvalidated) {
+      void queryClient.invalidateQueries({
+        queryKey: query.queryKey,
+        exact: true,
+        refetchType: "none",
+      });
+    }
+  }
+}
+
 /**
  * Shared mutation helper that changes cached data at once, restores the previous state on refusal
  * (leaving error reporting to MutationCache or FormError), keeps rapid clicks in order without
@@ -410,7 +428,7 @@ export function useOptimisticMutation<TInput, TData = unknown>(
         const entry: PendingEntry = { ops: optimistic ? ops : undefined, optimistic };
         if (optimistic) {
           for (const filter of queue.filters) {
-            void queryClient.cancelQueries(filter);
+            cancelKeepingMark(queryClient, filter);
           }
           captureMissingSlots(queryClient, queue, ops);
         }
@@ -430,7 +448,7 @@ export function useOptimisticMutation<TInput, TData = unknown>(
       const entry: PendingEntry = { apply, optimistic: apply !== undefined };
       if (apply) {
         for (const filter of queue.filters) {
-          void queryClient.cancelQueries(filter);
+          cancelKeepingMark(queryClient, filter);
         }
         captureMissing(queryClient, queue);
       }
@@ -464,7 +482,7 @@ export function useOptimisticMutation<TInput, TData = unknown>(
             return;
           }
           for (const { queryKey, data: baseData } of queue.base.values()) {
-            queryClient.setQueryData(queryKey, baseData);
+            patchQueryData(queryClient, queryKey, baseData);
           }
           if (options.applyAnswer) options.applyAnswer(queryClient, data, input);
           else entry.apply?.(queryClient);

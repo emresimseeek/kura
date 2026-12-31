@@ -6,11 +6,12 @@ import { mockApi, problem } from "@/test/mock-api";
 import { renderWithClient } from "@/test/render";
 import { useSaveNotificationSettings } from "./account";
 import { useDeleteErrorSource, useErrorSources, useUpdateErrorSource } from "./error-sources";
-import { useWatch } from "./issues";
+import { usePinFilter, useWatch } from "./issues";
 import { keys } from "./keys";
 import { useUnreadCount } from "./notifications";
 import { inboxQuery, useInbox, useMarkRead } from "./planning";
 import { useUpdateProject } from "./projects";
+import { patchQueryData } from "./query-client";
 import { useRequireDates, useSwitchWorkspaceStandards } from "./standards";
 import type {
   ErrorSource,
@@ -18,7 +19,9 @@ import type {
   Notification,
   NotificationList,
   NotificationSettings,
+  PinnedFilter,
   ProjectDetail,
+  SavedFilter,
   Workspace,
 } from "./types";
 
@@ -390,4 +393,114 @@ it("sends small optimistic writes with keepalive and leaves large writes as norm
   expect(datesCall?.keepalive).toBe(true);
   expect(watchCall?.keepalive).toBe(true);
   expect(longCall?.keepalive).toBeUndefined();
+});
+
+it("keeps invalidation mark and dataUpdatedAt across optimistic write, cancel, and refusal", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  let refuseWatch = (_value: unknown) => {};
+  mockApi({
+    // Hold refetches pending so rollback and cancellation state come from the optimistic layer.
+    "GET /issues/i-1": () => new Promise(() => {}),
+    "PUT /issues/i-1/watch": () =>
+      new Promise((resolve) => {
+        refuseWatch = resolve;
+      }),
+  });
+  const detail = {
+    id: "i-1",
+    key: "WEB-1",
+    status_id: "todo",
+    watching: false,
+    children: [],
+    parent: null,
+    links: [],
+  } as unknown as IssueDetail;
+  const { queryClient } = renderWithClient(<WatchButton issueId="i-1" />);
+  const key = keys.issue("i-1");
+  queryClient.setQueryData(key, detail);
+  await queryClient.invalidateQueries({ queryKey: key, exact: true, refetchType: "none" });
+  // Start a background fetch and run a partial write so Query's #revertState records isInvalidated: false.
+  const pendingFetch = queryClient.prefetchQuery({
+    queryKey: key,
+    queryFn: () => new Promise<IssueDetail>(() => {}),
+  });
+  vi.setSystemTime(5_000);
+  patchQueryData<IssueDetail>(queryClient, key, (old) => old && { ...old, title: "Patched" });
+  expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(key)?.dataUpdatedAt).toBe(1_000);
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Watch" }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  await pendingFetch;
+  expect(queryClient.getQueryData<IssueDetail>(key)?.watching).toBe(true);
+  expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(key)?.dataUpdatedAt).toBe(1_000);
+
+  await act(async () => {
+    refuseWatch(problem(403, "forbidden"));
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(queryClient.getQueryData<IssueDetail>(key)?.watching).toBe(false);
+  expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(key)?.dataUpdatedAt).toBe(1_000);
+});
+
+function PinButton() {
+  const pin = usePinFilter("w-1");
+  return (
+    <button type="button" onClick={() => pin.mutate({ id: "f-2" })}>
+      Pin
+    </button>
+  );
+}
+
+it("keeps pinned filters marked stale on optimistic pin and rollback", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  let refusePin = (_value: unknown) => {};
+  mockApi({
+    "GET /workspaces/w-1/pinned-filters": () => new Promise(() => {}),
+    "PUT /filters/f-2/pin": () =>
+      new Promise((resolve) => {
+        refusePin = resolve;
+      }),
+  });
+  const saved: SavedFilter = {
+    id: "f-2",
+    workspace_id: "w-1",
+    project_id: null,
+    owner_id: "u-1",
+    name: "Second",
+    query: {},
+    is_shared: false,
+  };
+  const pinned: PinnedFilter = { ...saved, id: "f-1", name: "First", count: 3 };
+  const { queryClient } = renderWithClient(<PinButton />);
+  const pinKey = keys.pinnedFilters("w-1");
+  queryClient.setQueryData(keys.filters("w-1"), [saved]);
+  queryClient.setQueryData(pinKey, [pinned]);
+  await queryClient.invalidateQueries({ queryKey: pinKey, exact: true, refetchType: "none" });
+  vi.setSystemTime(5_000);
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Pin" }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(queryClient.getQueryData<PinnedFilter[]>(pinKey)?.map((item) => item.id)).toEqual([
+    "f-1",
+    "f-2",
+  ]);
+  expect(queryClient.getQueryState(pinKey)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(pinKey)?.dataUpdatedAt).toBe(1_000);
+
+  await act(async () => {
+    refusePin(problem(403, "forbidden"));
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(queryClient.getQueryData<PinnedFilter[]>(pinKey)?.map((item) => item.id)).toEqual(["f-1"]);
+  expect(queryClient.getQueryState(pinKey)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(pinKey)?.dataUpdatedAt).toBe(1_000);
 });
