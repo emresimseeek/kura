@@ -1186,6 +1186,10 @@ export const details: Record<string, string> = {
     "Tekrar denemelere rağmen indirilemeyen dosyalar dışarıda bırakıldı; ad ve boyutları import notlarında",
   "History entries exceeding the upload limit were left out":
     "Yükleme sınırını aşan geçmiş kayıtları dışarıda bırakıldı",
+  "History items that could name a left-out issue, comment, work log or file were not saved":
+    "Dışarıda bırakılan bir issue, yorum, iş kaydı veya dosyanın adını verebilecek geçmiş kayıtları kaydedilmedi",
+  "Jira no longer returns the change history of these issues (deleted, moved or not visible); their keys are in the import notes":
+    "Jira bu issue'ların değişiklik geçmişini artık vermiyor (silinmiş, taşınmış veya görünmüyor); key'leri import notlarında",
   "Priorities merged into {a}: {b}": "{a} olarak birleştirilen öncelikler: {b}",
   'Jira link type "{x}" became relates': '"{x}" Jira link türü relates oldu',
 };
