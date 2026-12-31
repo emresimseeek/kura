@@ -1776,3 +1776,361 @@ func TestLeadNoNextEventsStaleOpenStepsSetWorkAndReport(t *testing.T) {
 		}
 	})
 }
+
+func TestLeadNoNextEventsBeforeMergeLine(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		nf := newNoNextFixture(t, e)
+		base := nf.now
+		t0 := nf.baseMs
+
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsFollow: ptr(followNeeded),
+		}))(t)
+
+		nextExtID := int64(9200)
+		addRepo := func(name string) string {
+			nextExtID++
+			id := store.NewID()
+			e.sql(`INSERT INTO git_repos (id, workspace_id, external_id, name, default_branch, next_read_at, created_at)
+				VALUES (?, ?, ?, ?, 'main', ?, ?)`, id, e.ws.ID, nextExtID, name, t0, t0)
+			return id
+		}
+		addIssueIn := func(projID, title, statusName string, assignee *string) IssueDetail {
+			is := e.issueIn(projID, title)
+			e.sql(`DELETE FROM agent_jobs WHERE issue_id = ?`, is.ID)
+			var stID string
+			e.ok(e.DB.Q().Get(ctx, &stID, `SELECT id FROM statuses WHERE project_id = ? AND name = ?`, projID, statusName))
+			e.sql(`UPDATE issues SET status_id = ?, assignee_id = ?, agent_state = NULL, agent_state_at = NULL, created_at = ?, updated_at = ? WHERE id = ?`,
+				stID, assignee, t0, t0, is.ID)
+			return is
+		}
+		addPR := func(repoID, issueID string, prNum int64, baseBranch, state, head, buildState string, changedAt int64) {
+			chID := store.NewID()
+			var build any
+			if buildState != "" {
+				build = buildState
+			}
+			e.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, author, bot, outside, fork, branch, base, head, state, build_state, changed_at, created_at)
+				VALUES (?, ?, ?, 'PR title', 'https://github.com/nova-works/net/pull/1', 'kura', TRUE, FALSE, FALSE, ?, ?, ?, ?, ?, ?, ?)`,
+				chID, repoID, prNum, fmt.Sprintf("kura/pr-%d", prNum), baseBranch, head, state, build, changedAt, t0)
+			e.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, created_at)
+				VALUES (?, ?, 'hand', TRUE, ?)`, chID, issueID, t0)
+			e.sql(`INSERT INTO agent_pulls (repo_id, pr_number, issue_id, branch, opened_by_kura, head_sha, head_seen_at, created_at)
+				VALUES (?, ?, ?, ?, TRUE, ?, ?, ?)`, repoID, prNum, issueID, fmt.Sprintf("kura/pr-%d", prNum), head, changedAt, t0)
+		}
+		addAction := func(id, repoID, projID, issueID string, prNum int64, targetBranch, expectedHead, state, detail string, createdAt, updatedAt int64) {
+			e.sql(`INSERT INTO runner_git_actions (id, runner_id, repo_id, project_id, issue_id, agent_id, pr_number, kind, branch, target_branch, expected_head, target_sha, reason, state, detail, not_before, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, 'follow', ?, ?, ?, 'main-next', 'before_merge', ?, ?, ?, ?, ?)`,
+				id, nf.runner.ID, repoID, projID, issueID, nf.coder.UserID, prNum, fmt.Sprintf("kura/pr-%d", prNum), targetBranch, expectedHead, state, detail, createdAt, createdAt, updatedAt)
+		}
+		addReviewBy := func(reviewerID, issueID, head, verdict string, at int64) {
+			e.sql(`INSERT INTO issue_reviews (id, issue_id, reviewer_id, author_id, head_sha, verdict, findings, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, '[]', ?)`,
+				store.NewID(), issueID, reviewerID, nf.coder.UserID, head, verdict, at)
+		}
+
+		// 1. PR1 holds the line on e.p (top_agent, agents_follow=needed); PR2 (no wake row),
+		// PR3 (post-release wake row), and PR4 (deferred before_merge action) must stay silent past 30m.
+		// Refused, tries-used-up, unapproved, and wrong-target-branch PRs must NOT be covered.
+		isHold := addIssueIn(e.p.ID, "Line holder", "In Review", &nf.coder.UserID)
+		addPR(nf.repoID, isHold.ID, 101, "main", "open", "h-line-101", "passed", t0)
+		nf.addReview(isHold.ID, "h-line-101", "ok", t0)
+		addAction("act-line-101", nf.repoID, e.p.ID, isHold.ID, 101, "main", "h-line-101", "queued", "", t0, t0)
+
+		isWaitNoWake := addIssueIn(e.p.ID, "Wait no wake", "In Review", &nf.coder.UserID)
+		addPR(nf.repoID, isWaitNoWake.ID, 102, "main", "open", "h-line-102", "passed", t0)
+		nf.addReview(isWaitNoWake.ID, "h-line-102", "ok", t0)
+
+		isWaitRelease := addIssueIn(e.p.ID, "Wait release wake", "In Review", &nf.coder.UserID)
+		addPR(nf.repoID, isWaitRelease.ID, 103, "main", "open", "h-line-103", "passed", t0)
+		nf.addReview(isWaitRelease.ID, "h-line-103", "ok", t0)
+		nf.addMergeWake(isWaitRelease.ID, 103, "h-line-103", "", "", nil, "release", 0, false, nil, "", "")
+
+		isWaitDeferred := addIssueIn(e.p.ID, "Wait deferred action", "In Review", &nf.coder.UserID)
+		addPR(nf.repoID, isWaitDeferred.ID, 104, "main", "open", "h-line-104", "passed", t0)
+		nf.addReview(isWaitDeferred.ID, "h-line-104", "ok", t0)
+		addAction("act-line-104", nf.repoID, e.p.ID, isWaitDeferred.ID, 104, "main", "h-line-104", "canceled", "issue is busy", t0, t0)
+		nf.addMergeWake(isWaitDeferred.ID, 104, "h-line-104", "follow", "updating", nil, "", 0, false, nil, "", "act-line-104")
+
+		isRefusedWake := addIssueIn(e.p.ID, "Refused wake", "In Review", &nf.coder.UserID)
+		addPR(nf.repoID, isRefusedWake.ID, 105, "main", "open", "h-line-105", "passed", t0)
+		nf.addReview(isRefusedWake.ID, "h-line-105", "ok", t0)
+		e.sql(`INSERT INTO agent_merge_wakes (repo_id, pr_number, head_sha, issue_id, job_id, attempts, refused_reason, refused_at, hold_kind, hold_reason, wait_release_id, wait_release_name, held_at, follow_action_id, auto_tries, wake_due_at, wake_kind, stopped_by_person, named_at, created_at, updated_at)
+			VALUES (?, 105, 'h-line-105', ?, NULL, 1, 'bad commit', ?, '', '', NULL, '', NULL, NULL, 0, NULL, 'release', FALSE, NULL, ?, ?)`,
+			nf.repoID, isRefusedWake.ID, t0, t0, t0)
+
+		isExhausted := addIssueIn(e.p.ID, "Tries exhausted", "In Review", &nf.coder.UserID)
+		addPR(nf.repoID, isExhausted.ID, 106, "main", "open", "h-line-106", "passed", t0)
+		nf.addReview(isExhausted.ID, "h-line-106", "ok", t0)
+		nf.addMergeWake(isExhausted.ID, 106, "h-line-106", "", "", nil, "release", maxMergeAutoTries, false, nil, "", "")
+
+		isUnapproved := addIssueIn(e.p.ID, "Unapproved PR", "In Review", &nf.coder.UserID)
+		addPR(nf.repoID, isUnapproved.ID, 107, "main", "open", "h-line-107", "passed", t0)
+
+		isOtherTarget := addIssueIn(e.p.ID, "Other target branch", "In Review", &nf.coder.UserID)
+		addPR(nf.repoID, isOtherTarget.ID, 108, "release-1", "open", "h-line-108", "passed", t0)
+		nf.addReview(isOtherTarget.ID, "h-line-108", "ok", t0)
+
+		// 2. Same with agents_merge = auto.
+		autoProj := e.project("AutoLine", "ALIN")
+		autoLead := e.runnerAgent(e.owner, "AutoLineLead")
+		autoCoder := e.runnerAgent(e.owner, "AutoLineCoder")
+		must(e.SetAgentSetup(ctx, e.owner, autoLead.UserID, AgentSetupInput{RunnerID: &nf.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, autoCoder.UserID, AgentSetupInput{RunnerID: &nf.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true}))(t)
+		autoLeadNode := must(e.CreateTeamNode(ctx, e.owner, autoProj.ID, TeamNodeInput{Role: "Lead", AgentID: autoLead.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, autoProj.ID, TeamNodeInput{Role: "Coder", AgentID: autoCoder.UserID, ParentID: &autoLeadNode.ID}))(t)
+		must(e.UpdateProject(ctx, e.owner, autoProj.ID, ProjectInput{
+			AgentsRun:        ptr(true),
+			AgentsRights:     ptr(rightsFull),
+			AgentsMerge:      ptr(mergeAuto),
+			AgentsFollow:     ptr(followNeeded),
+			AgentsReviewerID: &autoLead.UserID,
+			AgentsLeadWatch:  ptr(true),
+		}))(t)
+		autoRepo := addRepo("nova-works/auto-line")
+		isAutoHold := addIssueIn(autoProj.ID, "Auto holder", "In Review", &autoCoder.UserID)
+		addPR(autoRepo, isAutoHold.ID, 201, "main", "open", "h-auto-201", "passed", t0)
+		addReviewBy(autoLead.UserID, isAutoHold.ID, "h-auto-201", "ok", t0)
+		addAction("act-auto-201", autoRepo, autoProj.ID, isAutoHold.ID, 201, "main", "h-auto-201", "queued", "", t0, t0)
+		isAutoWait := addIssueIn(autoProj.ID, "Auto waiter", "In Review", &autoCoder.UserID)
+		addPR(autoRepo, isAutoWait.ID, 202, "main", "open", "h-auto-202", "passed", t0)
+		addReviewBy(autoLead.UserID, isAutoWait.ID, "h-auto-202", "ok", t0)
+
+		// 3. Line frees on merge, fall-out (conflict and red check), and 60-minute limit.
+		mergeRepo := addRepo("nova-works/line-merge")
+		isMergeHold := addIssueIn(e.p.ID, "Merge holder", "In Review", &nf.coder.UserID)
+		addPR(mergeRepo, isMergeHold.ID, 301, "main", "open", "h-mrg-301-m", "passed", t0)
+		nf.addReview(isMergeHold.ID, "h-mrg-301", "ok", t0)
+		e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, field, old_value, new_value, created_at)
+			VALUES (?, ?, ?, ?, 'system', 'issue.pull_followed', 'head', 'h-mrg-301', 'h-mrg-301-m', ?)`,
+			store.NewID(), e.ws.ID, e.p.ID, isMergeHold.ID, t0)
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at)
+			VALUES (?, ?, 301, 'h-mrg-301-m', ?, NULL, ?)`, isMergeHold.ID, mergeRepo, nf.coder.UserID, t0)
+		addAction("act-mrg-301", mergeRepo, e.p.ID, isMergeHold.ID, 301, "main", "h-mrg-301", "done", "merged", t0, t0)
+		isMergeWait := addIssueIn(e.p.ID, "Merge waiter", "In Review", &nf.coder.UserID)
+		addPR(mergeRepo, isMergeWait.ID, 302, "main", "open", "h-mrg-302", "passed", t0)
+		nf.addReview(isMergeWait.ID, "h-mrg-302", "ok", t0)
+
+		falloutRepo := addRepo("nova-works/line-fallout")
+		isFallHold := addIssueIn(e.p.ID, "Fallout holder", "In Review", &nf.coder.UserID)
+		addPR(falloutRepo, isFallHold.ID, 401, "main", "open", "h-fall-401", "passed", t0)
+		nf.addReview(isFallHold.ID, "h-fall-401", "ok", t0)
+		addAction("act-fall-401", falloutRepo, e.p.ID, isFallHold.ID, 401, "main", "h-fall-401", "queued", "", t0, t0)
+		isFallWait := addIssueIn(e.p.ID, "Fallout waiter", "In Review", &nf.coder.UserID)
+		addPR(falloutRepo, isFallWait.ID, 402, "main", "open", "h-fall-402", "passed", t0)
+		nf.addReview(isFallWait.ID, "h-fall-402", "ok", t0)
+
+		redRepo := addRepo("nova-works/line-red")
+		isRedHold := addIssueIn(e.p.ID, "Red holder", "In Review", &nf.coder.UserID)
+		addPR(redRepo, isRedHold.ID, 451, "main", "open", "h-red-451", "passed", t0)
+		nf.addReview(isRedHold.ID, "h-red-451", "ok", t0)
+		addAction("act-red-451", redRepo, e.p.ID, isRedHold.ID, 451, "main", "h-red-451", "queued", "", t0, t0)
+		isRedWait := addIssueIn(e.p.ID, "Red waiter", "In Review", &nf.coder.UserID)
+		addPR(redRepo, isRedWait.ID, 452, "main", "open", "h-red-452", "passed", t0)
+		nf.addReview(isRedWait.ID, "h-red-452", "ok", t0)
+
+		timeoutRepo := addRepo("nova-works/line-timeout")
+		isTimeoutHold := addIssueIn(e.p.ID, "Timeout holder", "In Review", &nf.coder.UserID)
+		addPR(timeoutRepo, isTimeoutHold.ID, 501, "main", "open", "h-to-501", "passed", t0)
+		nf.addReview(isTimeoutHold.ID, "h-to-501", "ok", t0)
+		addAction("act-to-501", timeoutRepo, e.p.ID, isTimeoutHold.ID, 501, "main", "h-to-501", "queued", "", t0, t0)
+		isTimeoutWait := addIssueIn(e.p.ID, "Timeout waiter", "In Review", &nf.coder.UserID)
+		addPR(timeoutRepo, isTimeoutWait.ID, 502, "main", "open", "h-to-502", "passed", t0)
+		nf.addReview(isTimeoutWait.ID, "h-to-502", "ok", t0)
+
+		// 4. Holders on another target branch or in another repository must NOT cover PR2.
+		otherBranchRepo := addRepo("nova-works/line-branch")
+		isOtherBrHold := addIssueIn(e.p.ID, "Other branch holder", "In Review", &nf.coder.UserID)
+		addPR(otherBranchRepo, isOtherBrHold.ID, 601, "release-1", "open", "h-br-601", "passed", t0)
+		nf.addReview(isOtherBrHold.ID, "h-br-601", "ok", t0)
+		addAction("act-br-601", otherBranchRepo, e.p.ID, isOtherBrHold.ID, 601, "release-1", "h-br-601", "queued", "", t0, t0)
+		isOtherBrWait := addIssueIn(e.p.ID, "Main waiter on branch repo", "In Review", &nf.coder.UserID)
+		addPR(otherBranchRepo, isOtherBrWait.ID, 602, "main", "open", "h-br-602", "passed", t0)
+		nf.addReview(isOtherBrWait.ID, "h-br-602", "ok", t0)
+
+		otherRepoA := addRepo("nova-works/line-other-a")
+		otherRepoB := addRepo("nova-works/line-other-b")
+		isOtherRepoHold := addIssueIn(e.p.ID, "Other repo holder", "In Review", &nf.coder.UserID)
+		addPR(otherRepoA, isOtherRepoHold.ID, 701, "main", "open", "h-ra-701", "passed", t0)
+		nf.addReview(isOtherRepoHold.ID, "h-ra-701", "ok", t0)
+		addAction("act-ra-701", otherRepoA, e.p.ID, isOtherRepoHold.ID, 701, "main", "h-ra-701", "queued", "", t0, t0)
+		isOtherRepoWait := addIssueIn(e.p.ID, "Other repo waiter", "In Review", &nf.coder.UserID)
+		addPR(otherRepoB, isOtherRepoWait.ID, 702, "main", "open", "h-rb-702", "passed", t0)
+		nf.addReview(isOtherRepoWait.ID, "h-rb-702", "ok", t0)
+
+		// 5. Open find closes when the PR begins waiting in the line.
+		closeRepo := addRepo("nova-works/line-close")
+		isCloseWait := addIssueIn(e.p.ID, "Close on wait", "In Review", &nf.coder.UserID)
+		addPR(closeRepo, isCloseWait.ID, 802, "main", "open", "h-cl-802", "passed", t0)
+		nf.addReview(isCloseWait.ID, "h-cl-802", "ok", t0)
+
+		findMap := func(at time.Time) map[string]NoNextEventFind {
+			finds, err := FindNoNextEvents(ctx, e.DB, at)
+			e.ok(err)
+			m := make(map[string]NoNextEventFind, len(finds))
+			for _, f := range finds {
+				m[f.IssueID] = f
+			}
+			return m
+		}
+
+		// Sweep at +35m: waiting PRs have no find, no lead message, nothing in Needs you.
+		at35 := base.Add(35 * time.Minute)
+		nf.now = at35
+		nf.poll("inst-net", nil, 4)
+		e.ok(e.SweepLeadWatch(ctx, at35))
+
+		coveredIDs := []struct {
+			name string
+			id   string
+			key  string
+		}{
+			{"top_agent no wake", isWaitNoWake.ID, isWaitNoWake.Key},
+			{"top_agent release wake", isWaitRelease.ID, isWaitRelease.Key},
+			{"top_agent deferred action", isWaitDeferred.ID, isWaitDeferred.Key},
+			{"auto waiter", isAutoWait.ID, isAutoWait.Key},
+			{"merge waiter", isMergeWait.ID, isMergeWait.Key},
+			{"fallout waiter", isFallWait.ID, isFallWait.Key},
+			{"red waiter", isRedWait.ID, isRedWait.Key},
+			{"timeout waiter", isTimeoutWait.ID, isTimeoutWait.Key},
+		}
+		leadMsgs := strings.Join(nf.leadNoNextMessages(nf.lead.UserID), "\n")
+		for _, c := range coveredIDs {
+			if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ?`, c.id); n != 0 {
+				t.Fatalf("expected 0 finds for %s (%s) while holder is active, got %d", c.name, c.key, n)
+			}
+			if strings.Contains(leadMsgs, c.key) {
+				t.Fatalf("expected %s (%s) omitted from lead message, got:\n%s", c.name, c.key, leadMsgs)
+			}
+			if _, shown := nf.needItemFor(c.id); shown {
+				t.Fatalf("expected %s (%s) absent from Needs you", c.name, c.key)
+			}
+		}
+		if autoMsgs := nf.leadNoNextMessages(autoLead.UserID); len(autoMsgs) != 0 {
+			t.Fatalf("expected 0 lead messages for auto project while holder is active, got %v", autoMsgs)
+		}
+
+		// Negative cases, other-branch/other-repo holders, and close-repo (no holder yet) MUST be found.
+		mustFind35 := []struct {
+			name string
+			id   string
+		}{
+			{"refused wake", isRefusedWake.ID},
+			{"exhausted tries", isExhausted.ID},
+			{"unapproved PR", isUnapproved.ID},
+			{"other target branch", isOtherTarget.ID},
+			{"holder on other branch", isOtherBrWait.ID},
+			{"holder in other repo", isOtherRepoWait.ID},
+			{"close on wait before holder", isCloseWait.ID},
+		}
+		for _, c := range mustFind35 {
+			if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ? AND resolved_at IS NULL`, c.id); n != 1 {
+				t.Fatalf("expected open find at 35m for %s, got %d", c.name, n)
+			}
+		}
+
+		// Scenario 5: PR1 starts holding closeRepo at +35m; PR2's open find closes immediately.
+		isCloseHold := addIssueIn(e.p.ID, "Close holder", "In Review", &nf.coder.UserID)
+		addPR(closeRepo, isCloseHold.ID, 801, "main", "open", "h-cl-801", "passed", at35.UnixMilli())
+		nf.addReview(isCloseHold.ID, "h-cl-801", "ok", at35.UnixMilli())
+		addAction("act-cl-801", closeRepo, e.p.ID, isCloseHold.ID, 801, "main", "h-cl-801", "queued", "", at35.UnixMilli(), at35.UnixMilli())
+		e.ok(e.SweepLeadWatch(ctx, at35))
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ? AND resolved_at IS NULL`, isCloseWait.ID); n != 0 {
+			t.Fatalf("expected open find for %s closed once holder entered line, got %d open", isCloseWait.Key, n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ? AND resolved_at IS NOT NULL`, isCloseWait.ID); n != 1 {
+			t.Fatalf("expected closed find row for %s, got %d", isCloseWait.Key, n)
+		}
+
+		// Scenario 3: at +40m, mergeRepo holder merges, falloutRepo holder conflicts, redRepo holder fails CI.
+		// Still no find at +40m or +69m; found at +70m with since_at = t40.
+		at40 := base.Add(40 * time.Minute)
+		t40 := at40.UnixMilli()
+		e.sql(`UPDATE git_changes SET state = 'merged', merged_at = ?, changed_at = ? WHERE repo_id = ? AND number = 301`, t40, t40, mergeRepo)
+		e.sql(`UPDATE agent_pulls SET merged_by_rule = 'top_agent' WHERE repo_id = ? AND pr_number = 301`, mergeRepo)
+		e.sql(`UPDATE runner_git_actions SET state = 'done', detail = 'conflict', updated_at = ? WHERE id = 'act-fall-401'`, t40)
+		e.sql(`UPDATE git_changes SET build_state = 'failed', changed_at = ? WHERE repo_id = ? AND number = 451`, t40, redRepo)
+
+		nf.now = at40
+		nf.poll("inst-net", nil, 4)
+		f40 := findMap(at40)
+		for _, c := range []struct {
+			name string
+			id   string
+		}{
+			{"merge waiter at 40m", isMergeWait.ID},
+			{"fallout waiter at 40m", isFallWait.ID},
+			{"red waiter at 40m", isRedWait.ID},
+		} {
+			if _, ok := f40[c.id]; ok {
+				t.Fatalf("expected no immediate find for %s, got %+v", c.name, f40[c.id])
+			}
+		}
+
+		// At +59m, timeoutRepo holder still holds the line. At +60m, timeoutRepo hits the 60m limit.
+		at59 := base.Add(59 * time.Minute)
+		nf.now = at59
+		nf.poll("inst-net", nil, 4)
+		if f, ok := findMap(at59)[isTimeoutWait.ID]; ok {
+			t.Fatalf("expected timeout waiter covered at 59m, got %+v", f)
+		}
+		at60 := base.Add(60 * time.Minute)
+		nf.now = at60
+		nf.poll("inst-net", nil, 4)
+		if f, ok := findMap(at60)[isTimeoutWait.ID]; ok {
+			t.Fatalf("expected timeout waiter waiting right after 60m limit, got %+v", f)
+		}
+
+		at69 := base.Add(69 * time.Minute)
+		nf.now = at69
+		nf.poll("inst-net", nil, 4)
+		f69 := findMap(at69)
+		for _, id := range []string{isMergeWait.ID, isFallWait.ID, isRedWait.ID, isTimeoutWait.ID} {
+			if f, ok := f69[id]; ok {
+				t.Fatalf("expected no find at 69m for %s, got %+v", id, f)
+			}
+		}
+
+		at70 := base.Add(70 * time.Minute)
+		nf.now = at70
+		nf.poll("inst-net", nil, 4)
+		f70 := findMap(at70)
+		for _, c := range []struct {
+			name string
+			id   string
+		}{
+			{"merge waiter at 70m", isMergeWait.ID},
+			{"fallout waiter at 70m", isFallWait.ID},
+			{"red waiter at 70m", isRedWait.ID},
+		} {
+			got, ok := f70[c.id]
+			if !ok {
+				t.Fatalf("expected find for %s 30m after line freed", c.name)
+			}
+			if got.SinceAt != t40 {
+				t.Fatalf("expected %s since_at=%d, got %d", c.name, t40, got.SinceAt)
+			}
+		}
+		if f, ok := f70[isTimeoutWait.ID]; ok {
+			t.Fatalf("expected timeout waiter still waiting at 70m, got %+v", f)
+		}
+
+		at89 := base.Add(89 * time.Minute)
+		nf.now = at89
+		nf.poll("inst-net", nil, 4)
+		if f, ok := findMap(at89)[isTimeoutWait.ID]; ok {
+			t.Fatalf("expected timeout waiter still waiting at 89m, got %+v", f)
+		}
+		at90 := base.Add(90 * time.Minute)
+		nf.now = at90
+		nf.poll("inst-net", nil, 4)
+		gotTO, ok := findMap(at90)[isTimeoutWait.ID]
+		if !ok {
+			t.Fatal("expected timeout waiter found at 90m (30m after 60m slot limit)")
+		}
+		if gotTO.SinceAt != at60.UnixMilli() {
+			t.Fatalf("expected timeout waiter since_at=%d, got %d", at60.UnixMilli(), gotTO.SinceAt)
+		}
+	})
+}
