@@ -1037,7 +1037,43 @@ func (s *Service) SweepLeadWatch(ctx context.Context, now time.Time) error {
 	if err := s.sweepLeadWaiting(ctx, now); err != nil {
 		return err
 	}
+	if err := s.sweepLeadTeamIdle(ctx, now); err != nil {
+		return err
+	}
 	return s.sweepLeadNoNextEvents(ctx, now)
+}
+
+// readyTeamChildSetup checks whether a child team node is currently ready to take work:
+// not paused, setup enabled, runner online and unpaused, eligible in the project,
+// outside quiet hours, and not at a token or program limit.
+func readyTeamChildSetup(ctx context.Context, q *store.Q, p Project, ch *teamStatusRow, nowMs int64) (AgentSetup, Runner, bool, error) {
+	if ch.PausedAt != nil || !ch.HasSetup || !ch.SetupEnabled || !ch.HasRunner || ch.RunnerPaused != nil || ch.RunnerSeenAt == nil || nowMs-*ch.RunnerSeenAt > runnerOnlineWindow.Milliseconds() {
+		return AgentSetup{}, Runner{}, false, nil
+	}
+	cSetup, cOwner, cOK, err := leaderEligibleForSetup(ctx, q, p, ch.AgentID)
+	if err != nil || !cOK {
+		return AgentSetup{}, Runner{}, false, err
+	}
+	cRunner, err := loadRunnerStateAt(ctx, q, *cSetup.RunnerID, nowMs)
+	if errors.Is(err, errNotFound) {
+		return AgentSetup{}, Runner{}, false, nil
+	}
+	if err != nil {
+		return AgentSetup{}, Runner{}, false, err
+	}
+	if cRunner.PausedAt != nil {
+		return AgentSetup{}, Runner{}, false, nil
+	}
+	if quiet, _ := inQuietHours(cRunner.QuietHours, location(cRunner.OwnerTimeZone), time.UnixMilli(nowMs)); quiet {
+		return AgentSetup{}, Runner{}, false, nil
+	}
+	if tok, err := tokenLimitState(ctx, q, cSetup, p, cOwner, time.UnixMilli(nowMs)); err != nil || tok.Cause != "" {
+		return AgentSetup{}, Runner{}, false, err
+	}
+	if chosen, err := chooseJobProgram(ctx, q, cRunner, cSetup, AgentJob{}, nowMs); err != nil || chosen.WaitCause != "" {
+		return AgentSetup{}, Runner{}, false, err
+	}
+	return cSetup, cRunner, true, nil
 }
 
 func (s *Service) sweepLeadBlockerWaits(ctx context.Context, now time.Time) error {
@@ -1109,27 +1145,11 @@ func (s *Service) checkBlockerWaitsForLeader(ctx context.Context, projectID, tea
 	for i := range children {
 		ch := &children[i]
 		ch.fill(nowMs)
-		if ch.PausedAt != nil || !ch.HasSetup || !ch.SetupEnabled || !ch.HasRunner || ch.RunnerPaused != nil || ch.RunnerSeenAt == nil || nowMs-*ch.RunnerSeenAt > runnerOnlineWindow.Milliseconds() {
-			continue
-		}
-		cSetup, cOwner, cOK, err := leaderEligibleForSetup(ctx, q, p, ch.AgentID)
-		if err != nil || !cOK {
-			continue
-		}
-		cRunner, err := loadRunnerStateAt(ctx, q, *cSetup.RunnerID, nowMs)
-		if errors.Is(err, errNotFound) {
-			continue
-		}
+		cSetup, cRunner, ready, err := readyTeamChildSetup(ctx, q, p, ch, nowMs)
 		if err != nil {
 			return err
 		}
-		if quiet, _ := inQuietHours(cRunner.QuietHours, location(cRunner.OwnerTimeZone), time.UnixMilli(nowMs)); quiet {
-			continue
-		}
-		if tok, err := tokenLimitState(ctx, q, cSetup, p, cOwner, time.UnixMilli(nowMs)); err != nil || tok.Cause != "" {
-			continue
-		}
-		if chosen, err := chooseJobProgram(ctx, q, cRunner, cSetup, AgentJob{}, nowMs); err != nil || chosen.WaitCause != "" {
+		if !ready {
 			continue
 		}
 		readyAgentIDs = append(readyAgentIDs, ch.AgentID)
@@ -1597,27 +1617,11 @@ func (s *Service) checkWaitingForLeader(ctx context.Context, projectID, teamOf, 
 		ch := &children[i]
 		ch.fill(nowMs)
 		nameByAgent[ch.AgentID] = ch.AgentName
-		if ch.PausedAt != nil || !ch.HasSetup || !ch.SetupEnabled || !ch.HasRunner || ch.RunnerPaused != nil || ch.RunnerSeenAt == nil || nowMs-*ch.RunnerSeenAt > runnerOnlineWindow.Milliseconds() {
-			continue
-		}
-		cSetup, cOwner, cOK, err := leaderEligibleForSetup(ctx, q, p, ch.AgentID)
-		if err != nil || !cOK {
-			continue
-		}
-		cRunner, err := loadRunnerStateAt(ctx, q, *cSetup.RunnerID, nowMs)
-		if errors.Is(err, errNotFound) {
-			continue
-		}
+		_, _, ready, err := readyTeamChildSetup(ctx, q, p, ch, nowMs)
 		if err != nil {
 			return err
 		}
-		if quiet, _ := inQuietHours(cRunner.QuietHours, location(cRunner.OwnerTimeZone), time.UnixMilli(nowMs)); quiet {
-			continue
-		}
-		if tok, err := tokenLimitState(ctx, q, cSetup, p, cOwner, time.UnixMilli(nowMs)); err != nil || tok.Cause != "" {
-			continue
-		}
-		if chosen, err := chooseJobProgram(ctx, q, cRunner, cSetup, AgentJob{}, nowMs); err != nil || chosen.WaitCause != "" {
+		if !ready {
 			continue
 		}
 		if ch.WaitingCount == 0 {

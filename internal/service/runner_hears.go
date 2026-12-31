@@ -52,7 +52,7 @@ type UnpushedWorktree struct {
 // AgentNeed is an actionable runner, program, proposal, or brain item waiting on the caller.
 // It is returned beside issue items in NeedsYou and Report and leaves the list once resolved.
 type AgentNeed struct {
-	Kind       string `json:"kind" enum:"signed_out,runner_away,disk_low,unpushed,proposal,brain_change"`
+	Kind       string `json:"kind" enum:"signed_out,runner_away,disk_low,unpushed,proposal,brain_change,team_idle"`
 	ID         string `json:"id"`
 	ProjectID  string `json:"project_id,omitempty"`
 	RunnerID   string `json:"runner_id,omitempty"`
@@ -972,6 +972,11 @@ func agentNeeds(ctx context.Context, q *store.Q, a Actor, visible []string, only
 			Since:     c.CreatedAt,
 		})
 	}
+	idleNeeds, err := teamIdleNeeds(ctx, q, a, visible, onlyProject, now)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, idleNeeds...)
 	slices.SortFunc(out, func(x, y AgentNeed) int {
 		return cmp.Or(cmp.Compare(x.Since, y.Since), cmp.Compare(x.ID, y.ID))
 	})
