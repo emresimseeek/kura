@@ -5171,7 +5171,7 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			return nil
 		}
 		// Idempotent repeat of end for the same attempt and outcome.
-		if j.State == jobDone || (j.State == jobFailed && oneOf(in.Outcome, "failed", "time")) ||
+		if j.State == jobDone || (j.State == jobFailed && (oneOf(in.Outcome, "failed", "time") || (in.Outcome == "done" && strings.HasPrefix(j.Detail, permissionRefusedPrefix)))) ||
 			(j.State == jobWaiting && in.Outcome == "waiting") ||
 			(j.State == jobQueued && j.HandedAt == nil && in.Outcome == "signed_out" && (j.WaitCause == waitCauseSignedOut || j.FallbackReason == "signed_out")) ||
 			(j.State == jobQueued && j.HandedAt == nil && in.Outcome == "limit" && (j.WaitCause == waitCauseLimit || j.FallbackReason == "limit")) {
@@ -5264,6 +5264,15 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 		}
 		switch in.Outcome {
 		case "done":
+			if j.IssueID != nil && j.TalkID == nil {
+				handled, err := s.handlePermissionRefusedDone(ctx, q, ra, j, in, detail, now, &heldFollowUp, &closedWaiterIDs)
+				if err != nil {
+					return err
+				}
+				if handled {
+					return nil
+				}
+			}
 			if detail == "" {
 				if emptyDetail, emptyErr := s.emptyDoneDetail(ctx, q, j); emptyErr == nil && emptyDetail != "" {
 					detail = emptyDetail

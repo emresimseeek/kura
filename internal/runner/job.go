@@ -225,6 +225,8 @@ type runningJob struct {
 	conflictPendingParent string
 	conflictPending       map[string]bool
 	keptConflictFiles     []string
+	lastPermissionRefusal string
+	lastRefusalFromNotice bool
 	leakRepairTurns       int
 	commitSubjectRetries  int
 	lastCommitSubject     string
@@ -1846,6 +1848,8 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 		j.state.SessionSynced = ""
 		j.finishing = false
 		j.closingTurn = false
+		j.lastPermissionRefusal = ""
+		j.lastRefusalFromNotice = false
 		j.stateMu.Unlock()
 		j.textBuf.SetClosingTurn(false)
 		_ = j.saveState()
@@ -1916,6 +1920,11 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 			endDetail = j.redactor.Scrub(pushRejectedMessage(pushErr, j.mergedDefaultOnReject))
 		} else {
 			endDetail = turnPushErr.Error()
+		}
+	}
+	if outcome == OutcomeDone && endDetail == "" && j.job.Issue.Key != "" && !j.madeCodeChangesInJob() {
+		if refusal := j.takePermissionRefusal(); refusal != "" {
+			endDetail = refusal
 		}
 	}
 	if outcome == OutcomeDone && j.job.Repo != nil && !j.isReadOnly() && endDetail == "" {
@@ -2193,9 +2202,15 @@ func (j *runningJob) handleEvent(ev program.Event) {
 		kind := StepResult
 		if ev.Failed {
 			kind = StepError
+			j.recordPermissionRefusal(ev)
+		} else {
+			j.clearPermissionRefusal()
 		}
 		j.recordStep(kind, ev.Title, ev.Body, ev.At, ev.Took.Milliseconds())
 	case program.Notice:
+		if ev.Failed && ev.Title == program.PermissionRefusedTitle {
+			j.recordPermissionRefusal(ev)
+		}
 		j.recordStep(StepStatus, ev.Title, ev.Body, ev.At, 0)
 	case program.Problem:
 		j.recordStep(StepError, ev.Title, ev.Body, ev.At, 0)
@@ -3001,6 +3016,102 @@ func (j *runningJob) recordCreatedCommitLocked(oid string) {
 	if len(j.state.CreatedCommits) > maxCreatedCommits {
 		j.state.CreatedCommits = j.state.CreatedCommits[len(j.state.CreatedCommits)-maxCreatedCommits:]
 	}
+}
+
+func (j *runningJob) recordPermissionRefusal(ev program.Event) {
+	if j.isClosingTurn() {
+		return
+	}
+	var text string
+	fromNotice := false
+	switch {
+	case ev.Kind == program.Notice && ev.Failed && ev.Title == program.PermissionRefusedTitle:
+		fromNotice = true
+		text = strings.TrimSpace(ev.Body)
+	case ev.Kind == program.ToolResult && ev.Failed && program.IsPermissionRefusal(ev.Body):
+		body := firstNonEmptyLine(ev.Body)
+		if title := strings.TrimSpace(ev.Title); title != "" && !strings.Contains(strings.ToLower(body), strings.ToLower(title)) {
+			text = title + ": " + body
+		} else {
+			text = body
+		}
+	default:
+		return
+	}
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	// Keep the runner's refusal summary (which names the refused tool and target) when
+	// the program follows it immediately with a generic tool-level denial message.
+	if !fromNotice && j.lastRefusalFromNotice && j.lastPermissionRefusal != "" {
+		return
+	}
+	j.lastPermissionRefusal = formatPermissionRefusal(j.redactor.Scrub(text))
+	j.lastRefusalFromNotice = fromNotice
+}
+
+func (j *runningJob) clearPermissionRefusal() {
+	if j.isClosingTurn() {
+		return
+	}
+	j.stateMu.Lock()
+	j.lastPermissionRefusal = ""
+	j.lastRefusalFromNotice = false
+	j.stateMu.Unlock()
+}
+
+func (j *runningJob) takePermissionRefusal() string {
+	j.stateMu.Lock()
+	defer j.stateMu.Unlock()
+	out := j.lastPermissionRefusal
+	j.lastPermissionRefusal = ""
+	j.lastRefusalFromNotice = false
+	return out
+}
+
+func firstNonEmptyLine(s string) string {
+	for _, ln := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(ln); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+const permissionRefusedPrefix = "Permission refused: "
+
+func formatPermissionRefusal(text string) string {
+	const maxRunes = 270
+	clean := strings.TrimSpace(strings.TrimPrefix(singleLine(text, 300), permissionRefusedPrefix))
+	if clean == "" {
+		clean = "permission check failed"
+	}
+	avail := max(maxRunes-utf8.RuneCountInString(permissionRefusedPrefix), 20)
+	if r := []rune(clean); len(r) > avail {
+		clean = string(r[:avail-3]) + "..."
+	}
+	return permissionRefusedPrefix + clean
+}
+
+func (j *runningJob) madeCodeChangesInJob() bool {
+	if j.isReadOnly() || j.job.Repo == nil {
+		return false
+	}
+	j.stateMu.Lock()
+	made := j.madeCommit || len(j.state.CreatedCommits) > 0
+	baseOID := j.state.BaseOID
+	j.stateMu.Unlock()
+	if made {
+		return true
+	}
+	if baseOID != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		headOID, err := j.runner.repo.BranchHeadFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys)
+		if err != nil || headOID != baseOID {
+			return true
+		}
+	}
+	return false
 }
 
 func (j *runningJob) doneWithoutCodeChanges() bool {
