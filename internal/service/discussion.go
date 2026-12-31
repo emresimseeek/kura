@@ -630,6 +630,9 @@ func (s *Service) AddWorkspaceFile(ctx context.Context, a Actor, workspaceID, na
 	if err := s.writesSomewhere(ctx, s.DB.Q(), a, workspaceID); err != nil {
 		return File{}, err
 	}
+	if a.outsideConfined() {
+		return File{}, errOutsideScope
+	}
 	check, err := s.checkDiskSpace()
 	if err != nil {
 		return File{}, err

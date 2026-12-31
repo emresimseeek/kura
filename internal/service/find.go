@@ -79,7 +79,11 @@ func (s *Service) Filters(ctx context.Context, a Actor, workspaceID string) ([]S
 	out := []SavedFilter{}
 	for _, f := range all {
 		if (f.ProjectID == nil && !limited) || (f.ProjectID != nil && slices.Contains(visible, *f.ProjectID)) {
-			f.Query = fromJSON[map[string]string](f.QueryRaw)
+			if a.outsideConfined() {
+				f.Query = map[string]string{}
+			} else {
+				f.Query = fromJSON[map[string]string](f.QueryRaw)
+			}
 			out = append(out, f)
 		}
 	}
@@ -2563,6 +2567,17 @@ func (s *Service) changeNotifications(ctx context.Context, a Actor, statement st
 		if a.limited() {
 			vis.in("p.id", a.Projects)
 		}
+		if a.outsideConfined() {
+			q := s.DB.Q()
+			var oi, op filter
+			if err := s.outsideIssueFilter(ctx, q, a, &oi, "i.id"); err != nil {
+				return err
+			}
+			if err := s.outsidePageFilter(ctx, q, a, &op, "pg.id"); err != nil {
+				return err
+			}
+			vis.add(oi.String()+" OR "+op.String(), slices.Concat(oi.args, op.args)...)
+		}
 		f.add("id IN (SELECT n.id "+notificationJoins+" WHERE "+vis.String()+")", vis.args...)
 	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
@@ -2677,6 +2692,9 @@ func (s *Service) Trash(ctx context.Context, a Actor, workspaceID string) (Trash
 	var issues filter
 	issues.in("i.project_id", visible)
 	issues.add("i.deleted_at IS NOT NULL")
+	if err := s.outsideIssueFilter(ctx, q, a, &issues, "i.id"); err != nil {
+		return out, err
+	}
 	found, err := selectIssues(ctx, q, "WHERE "+issues.String()+" ORDER BY i.deleted_at DESC, i.id", issues.args...)
 	if err != nil {
 		return out, err
@@ -2707,6 +2725,9 @@ func (s *Service) Trash(ctx context.Context, a Actor, workspaceID string) (Trash
 	pages.add(draftVisible)
 	if a.limited() {
 		pages.in("sp.project_id", a.Projects)
+	}
+	if err := s.outsidePageFilter(ctx, q, a, &pages, "pg.id"); err != nil {
+		return out, err
 	}
 	var nodes []PageNode
 	if err := q.Select(ctx, &nodes, `SELECT `+nodeColumns+` FROM pages pg `+pageJoins+` WHERE `+pages.String()+` ORDER BY pg.deleted_at DESC, pg.id`, pages.args...); err != nil {

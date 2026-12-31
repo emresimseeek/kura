@@ -146,6 +146,9 @@ func (s *Service) CountRipe(ctx context.Context, a Actor, projectID string, days
 	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return out, err
 	}
+	if a.outsideConfined() {
+		return out, errOutsideScope
+	}
 	if days < 1 || days > 3650 {
 		return out, invalid("Give a number of days")
 	}

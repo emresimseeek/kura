@@ -197,6 +197,9 @@ func (s *Service) PrepareUpload(ctx context.Context, a Actor, issueID, pageID, w
 		if err := s.writesSomewhere(ctx, q, a, workspaceID); err != nil {
 			return UploadTicket{}, err
 		}
+		if a.outsideConfined() {
+			return UploadTicket{}, errOutsideScope
+		}
 	}
 	clean, err := fileName(name)
 	if err != nil {

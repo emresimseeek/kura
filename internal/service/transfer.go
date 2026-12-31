@@ -326,12 +326,12 @@ func (s *Service) ExportProject(ctx context.Context, a Actor, id, format string)
 	emails := m.seesEmails()
 	// Drafts are only for people who can write.
 	drafts := acc.Level >= canWrite
+	if a.outsideConfined() {
+		return Download{}, errOutsideScope
+	}
 	viewerOwner, err := userHumanOwner(ctx, q, firstNonEmpty(a.AgentID, a.UserID))
 	if err != nil {
 		return Download{}, err
-	}
-	if a.outsideConfined() {
-		viewerOwner = ""
 	}
 	name := acc.Project.Key
 	switch format {
@@ -381,12 +381,12 @@ func (s *Service) ExportProjectFile(ctx context.Context, a Actor, id, format str
 	if err != nil {
 		return ExportFile{}, err
 	}
+	if a.outsideConfined() {
+		return ExportFile{}, errOutsideScope
+	}
 	viewerOwner, err := userHumanOwner(ctx, q, firstNonEmpty(a.AgentID, a.UserID))
 	if err != nil {
 		return ExportFile{}, err
-	}
-	if a.outsideConfined() {
-		viewerOwner = ""
 	}
 	return s.exportProjectFile(ctx, id, acc.Project.Key, format, m.seesEmails(), acc.Level >= canWrite, viewerOwner, gzipOK)
 }
