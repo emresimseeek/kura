@@ -1102,6 +1102,7 @@ Runs of programs connected over MCP have `usage: null` and are not counted in re
 |---|---|---|
 | PUT `/usage` (deprecated; removed in 3.0) | `{session, runs: {id, lines: UsageLine[]}[]}` | `{saved: 0, refused: []}` |
 | GET `/projects/{id}/usage` | | UsageReport |
+| GET `/projects/{id}/usage/pulls?since=&until=` | | PullUsageReport |
 | GET `/workspaces/{id}/usage` | | UsageReport |
 
 ```ts
@@ -1109,7 +1110,18 @@ UsageLine = {model: string, helper: boolean, input: number, cache_write: number,
 UsageReport = {runs: number, weeks: {start: date, runs: number, input: number, cache_write: number, cache_read: number, output: number}[],
   models: UsageShare[], agents: UsageShare[], epics?: UsageShare[], projects?: UsageShare[]}
 UsageShare = {id: string|null, name, runs: number, input: number, cache_write: number, cache_read: number, output: number}
+PullUsageReport = {since: time, until: time, valid_from: date, valid_from_version: string, older_jobs: int, merged_pulls: int,
+  pulls: PullUsageModel[], standalone: PullUsageModel[], other_issues: PullUsageModel[]}
+PullUsageModel = {model: string, jobs: int, input: number, cache_write: number, cache_read: number, output: number, per_pull?: PullUsagePerPull, kinds: PullUsageKind[]}
+PullUsageKind = {kind: "build"|"review"|"review_changes"|"conflict"|"ci"|"merge"|"messages"|"lead_watch"|"other", jobs: int, input: number, cache_write: number, cache_read: number, output: number, per_pull?: PullUsagePerPull}
+PullUsagePerPull = {jobs: number, input: number, cache_write: number, cache_read: number, output: number}
 ```
+
+- `GET /projects/{id}/usage/pulls` breaks runner tokens in a project down by merged pull requests, model, and kind of job (`build`, `review`, `review_changes`, `conflict`, `ci`, `merge`, `messages`, `lead_watch`, `other`; interrupted/limited jobs whose original reason was rewritten to `resume` or `limit` count under `build` on issues and `messages` on talks, and unrecognized reasons such as `release_ready`/`release_tag` count under `other`). Different models are never added into one sum; each model has its own entry and `per_pull` averages (`jobs` rounded to 2 decimals, tokens rounded to the nearest integer).
+- `since` (inclusive) and `until` (exclusive) are Unix ms timestamps; when omitted, `until` defaults to now and `since` to 7 days before `until`. Negative values, `since >= until`, and periods longer than 366 days return 422 `invalid`.
+- `pulls` counts merged pull requests (`git_changes.state = 'merged'`, `merged_at` in `[since, until)`, linked via `agent_pulls` or moving non-removed `git_change_issues` to non-trashed project issues) that have at least one matched runner job with rows in `agent_job_usage`, together with all matched jobs on those issues (including jobs started before `since`). Jobs with `pr_number` match that pull request; jobs without `pr_number` match the earliest merged pull request on the issue whose `merged_at` (with 999 ms grace for whole-second GitHub timestamps) is at or after the job start. Human-only merged pull requests without runner usage are excluded.
+- `standalone` holds jobs with no pull request (`talk_id IS NOT NULL` or `issue_id IS NULL`) started in `[since, until)`, such as lead chat and lead watch, never divided by `merged_pulls`. Talk jobs are visible only to the owner of the agent and to the agent itself. `other_issues` holds issue jobs started in `[since, until)` whose issue has no merged pull request in the period.
+- `valid_from` (`2026-12-28`) and `valid_from_version` (`2.5.4`) mark when runners stopped double-counting resumed chats; `older_jobs` counts how many jobs in the answer started before `valid_from`. Confined outside jobs receive 403 `outside_scope`.
 
 - The four numbers are tokens and exclude each other: new `input`, what was written to the cache (`cache_write`), what was read
   from it (`cache_read`), and `output` with what the model thought. `helper` marks what helpers of the agent used. `tokens` of a run is

@@ -268,6 +268,7 @@ release `v1.4.0`, `to do` for the status `Todo`. An input may be called `project
 | Comments and time | `create_task_comment`, `list_task_comments`, `update_task_comment`, `delete_task_comment`, `create_time_entry`, `update_time_entry`, `list_task_time_entries` |
 | Standards and templates | `get_project_standards`, `save_page_template` |
 | Sprints | `list_sprints`, `create_sprint`, `update_sprint`, `start_sprint`, `close_sprint`, `get_sprint_report` |
+| Usage | `get_usage_report` |
 | Releases | `list_releases`, `get_release`, `save_release`, `publish_release` |
 | Wiki | `list_pages`, `get_page`, `create_page`, `update_page`, `move_page`, `list_page_versions`, `link_page_to_task`, `list_page_comments`, `create_page_comment` |
 | Finding | `search`, `list_filters`, `save_filter`, `list_activity`, `list_notifications`, `mark_notifications_read`, `list_conversations`, `watch`, `short_link`, `report_to_kura` |

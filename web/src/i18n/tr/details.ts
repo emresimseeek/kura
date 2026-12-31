@@ -748,6 +748,10 @@ export const details: Record<string, string> = {
     "Raporların gideceği projeyi seçen kişinin artık yazma yetkisi yok",
   "kind must be declined or exists": "kind, declined ya da exists olmalı",
   "Report number must be positive": "Rapor numarası pozitif olmalı",
+  "Start time cannot be negative": "Başlangıç zamanı negatif olamaz",
+  "End time cannot be negative": "Bitiş zamanı negatif olamaz",
+  "Start time must be before end time": "Başlangıç zamanı bitiş zamanından önce olmalı",
+  "Choose a period of at most 366 days": "En fazla 366 günlük bir dönem seçin",
   "Review limit reached ({x}/{y} reviews requesting changes); a manager can raise review rounds in project settings, or a person can reassign the issue or retry a waiting, failed, stopped, or canceled job":
     "Review sınırına ulaşıldı ({x}/{y} değişiklik isteyen review); bir yönetici proje ayarlarında review turunu artırabilir ya da bir kişi issue'yu yeniden atayabilir veya bekleyen, fail olan, durdurulmuş ya da iptal edilmiş bir job'ı yeniden deneyebilir",
   "No next event: {x}": "Sonraki olay yok: {x}",

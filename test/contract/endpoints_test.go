@@ -258,6 +258,7 @@ var endpoints = []endpoint{
 	{method: "PUT", path: "/usage", area: account, answer: "{saved: int, refused: id[]}", keys: true,
 		except: except(forbidden, outsider, viewer, member, lead, wsAdmin, owner, admin, limitedHere, limitedThere, readKey, noDeleteKey, hereKey, otherKey, adminKey)},
 	{method: "GET", path: "/projects/{id}/usage", area: project, answer: "UsageReport"},
+	{method: "GET", path: "/projects/{id}/usage/pulls", area: project, answer: "PullUsageReport"},
 	{method: "GET", path: "/workspaces/{id}/usage", area: workspace, answer: "UsageReport"},
 
 	// Comments, files, history

@@ -627,6 +627,7 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"DELETE /fields/{id}":                                 refuse(),
 		"GET /projects/{id}/flow":                             refuse("outside_scope"),
 		"GET /projects/{id}/usage":                            refuse("outside_scope"),
+		"GET /projects/{id}/usage/pulls":                      refuse("outside_scope"),
 		"GET /projects/{id}/export":                           refuse("outside_scope"),
 		"GET /projects/{id}/env":                              refuse("outside_scope"),
 		"PUT /projects/{id}/env/{name}":                       refuse(),

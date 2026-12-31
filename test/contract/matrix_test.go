@@ -473,8 +473,9 @@ var cases = map[string]func(x *env) request{
 		_, run := x.run(x.t)
 		return request{path: "/usage", body: usageOf(run, 1200)}
 	},
-	"GET /projects/{id}/usage":   func(x *env) request { return get(x.projectPath() + "/usage") },
-	"GET /workspaces/{id}/usage": func(x *env) request { return get(x.wsPath() + "/usage") },
+	"GET /projects/{id}/usage":       func(x *env) request { return get(x.projectPath() + "/usage") },
+	"GET /projects/{id}/usage/pulls": func(x *env) request { return get(x.projectPath() + "/usage/pulls") },
+	"GET /workspaces/{id}/usage":     func(x *env) request { return get(x.wsPath() + "/usage") },
 	"POST /projects/{id}/issues/plan": func(x *env) request {
 		return request{path: x.projectPath() + "/issues/plan", body: obj{"issue": obj{"title": "Import " + letters(6)},
 			"plan": []obj{{"ref": "api", "title": "The API"}, {"title": "The page", "blocked_by": []string{"api"}}}}}
