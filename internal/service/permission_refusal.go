@@ -352,12 +352,20 @@ func jobHasIssueOutput(ctx context.Context, q *store.Q, j AgentJob, in RunnerEnd
 			return hasCommits, err
 		}
 	}
+	agentID := deref(j.AgentID)
+	// Taking the issue up is no result: claim_task assigns it to the agent, moves it
+	// into progress and sets its dates, and every job begins with that.
 	var hasIssueEvent bool
 	if err := q.Get(ctx, &hasIssueEvent, `SELECT EXISTS (SELECT 1 FROM events e
 		WHERE e.job_id = ? AND e.kind IN ('issue.created', 'issue.updated', 'issue.resolved', 'issue.reopened', 'issue.deleted', 'issue.restored', 'issue.planned', 'issue.pull_merged')
-			AND (e.issue_id = ? OR EXISTS (SELECT 1 FROM issues c WHERE c.id = e.issue_id AND c.parent_id = ?)))
+			AND (e.issue_id = ? OR EXISTS (SELECT 1 FROM issues c WHERE c.id = e.issue_id AND c.parent_id = ?))
+			AND NOT (e.issue_id = ? AND e.kind = 'issue.updated' AND (e.field IN ('start_date', 'due_date')
+				OR (e.field = 'assignee_id' AND EXISTS (SELECT 1 FROM users u WHERE u.id = e.new_value AND (u.id = ? OR u.program_of = ?)))
+				OR (e.field = 'status_id'
+					AND EXISTS (SELECT 1 FROM statuses f WHERE f.id = e.old_value AND f.category IN ('backlog', 'todo'))
+					AND EXISTS (SELECT 1 FROM statuses t WHERE t.id = e.new_value AND t.category = 'in_progress')))))
 		OR EXISTS (SELECT 1 FROM issues c WHERE c.parent_id = ? AND c.created_by_job_id = ?)`,
-		j.ID, *j.IssueID, *j.IssueID, *j.IssueID, j.ID); err != nil || hasIssueEvent {
+		j.ID, *j.IssueID, *j.IssueID, *j.IssueID, agentID, agentID, *j.IssueID, j.ID); err != nil || hasIssueEvent {
 		return hasIssueEvent, err
 	}
 	startedAt := j.CreatedAt
@@ -366,7 +374,6 @@ func jobHasIssueOutput(ctx context.Context, q *store.Q, j AgentJob, in RunnerEnd
 	} else if j.StartedAt != nil && *j.StartedAt > 0 {
 		startedAt = *j.StartedAt
 	}
-	agentID := deref(j.AgentID)
 	var hasComment bool
 	if agentID != "" {
 		if err := q.Get(ctx, &hasComment, `SELECT EXISTS (SELECT 1 FROM comments

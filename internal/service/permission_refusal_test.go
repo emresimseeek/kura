@@ -337,6 +337,33 @@ func TestPermissionRefusedDoneRetryAndLeadStop(t *testing.T) {
 			t.Fatalf("lead job that created sub-issue should stay done, got state=%q detail=%q", got.State, got.Detail)
 		}
 
+		// Taking the issue up is not a result: a job that only claims it fails.
+		f.now = f.now.Add(time.Minute)
+		claimIs := e.issue("Claim then refusal", IssueInput{AssigneeID: &coder.UserID})
+		pcl := pollAgy(1)
+		if len(pcl.Jobs) != 1 || pcl.Jobs[0].Issue.ID != claimIs.ID {
+			t.Fatalf("expected job for %s, got %+v", claimIs.Key, pcl.Jobs)
+		}
+		clj := pcl.Jobs[0]
+		var claimKey string
+		if err := e.DB.Q().Get(ctx, &claimKey, `SELECT key_id FROM agent_jobs WHERE id = ?`, clj.ID); err != nil {
+			t.Fatal(err)
+		}
+		jobActor := Actor{UserID: coder.UserID, Kind: "agent", KeyID: claimKey, AgentID: coder.UserID, JobID: clj.ID, JobProjectID: e.p.ID, JobIssueID: claimIs.ID, Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		must(e.ClaimIssue(ctx, jobActor, claimIs.ID, ClaimInput{}))(t)
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE job_id = ? AND issue_id = ? AND field = 'status_id'`, clj.ID, claimIs.ID); n != 1 {
+			t.Fatalf("expected the claim to move the status, got %d events", n)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, clj.ID, RunnerEndInput{Attempt: clj.Attempt, Outcome: "done", Detail: refusal}))
+		if got := must(e.Job(ctx, e.owner, clj.ID))(t); got.State != jobFailed {
+			t.Fatalf("job that only claimed its issue: got state=%q detail=%q, want failed", got.State, got.Detail)
+		}
+		pclRetry := pollAgy(1)
+		if len(pclRetry.Jobs) != 1 || pclRetry.Jobs[0].Issue.ID != claimIs.ID {
+			t.Fatalf("expected retry job for %s, got %+v", claimIs.Key, pclRetry.Jobs)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, pclRetry.Jobs[0].ID, RunnerEndInput{Attempt: pclRetry.Jobs[0].Attempt, Outcome: "stopped"}))
+
 		f.now = f.now.Add(time.Minute)
 		e.sql(`UPDATE projects SET agents_merge = ?, agents_rights = ? WHERE id = ?`, mergeTopAgent, rightsFull, e.p.ID)
 		mJobIs := e.issue("Merge job output", IssueInput{AssigneeID: &coder.UserID})
