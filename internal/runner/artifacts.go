@@ -365,10 +365,10 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 		}
 		var trimmed []string
 		if cutGreenSteps {
-			trimmed = append(trimmed, "steps of passing jobs")
+			trimmed = append(trimmed, "steps of non-failed jobs")
 		}
 		if cutGreenRuns {
-			trimmed = append(trimmed, "passing runs")
+			trimmed = append(trimmed, "non-failed runs")
 		}
 		if cutFailedOtherSteps && !cutFailedSteps {
 			trimmed = append(trimmed, "non-failed steps of failed jobs")
@@ -465,7 +465,7 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 		return markerOnly, true
 	}
 	// Shrink progressively so the response stays concise and always fits maxSize:
-	// 1. Steps of passing jobs (oldest run first), keeping job times and as many steps as fit.
+	// 1. Steps of non-failed jobs (oldest run first), keeping job times and as many steps as fit.
 	for !fits() {
 		changed := false
 		for ri := len(resp.Runs) - 1; ri >= 0 && !changed; ri-- {
@@ -485,7 +485,7 @@ func formatCIRunsResponse(res CIRunsResponse) buildproto.JobRPCResponse {
 		}
 		appendNote()
 	}
-	// 2. Passing runs (oldest first), preserving failed runs and keeping at least one run.
+	// 2. Non-failed runs (oldest first), preserving failed runs and keeping at least one run.
 	for !fits() && len(resp.Runs) > 1 {
 		idx := -1
 		for ri := len(resp.Runs) - 1; ri >= 0; ri-- {
