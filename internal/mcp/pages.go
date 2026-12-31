@@ -134,6 +134,7 @@ type pageDetail struct {
 	Tasks         []taskRef `json:"tasks,omitempty"`
 	LinkedFrom    []pageRef `json:"linked_from,omitempty"`
 	Files         []file    `json:"files,omitempty"`
+	Public        string    `json:"public,omitempty"`
 }
 
 // space finds a wiki by its ID.
@@ -217,6 +218,7 @@ func (c *call) page(ctx context.Context, p service.PageDetail) (any, error) {
 	out := pageDetail{pageNode: nodeView(people, p.PageNode), SpaceID: p.SpaceID, Body: body, SourceTotal: sourceTotal, Revision: p.Revision, CreatedAt: at(p.CreatedAt),
 		UpdatedBy: credited(people, p.UpdatedBy, p.Imported), UpdatedByRole: authorRole(roles, p.UpdatedBy, p.Imported)}
 	out.Note = readInstead(p.ReplacedBy)
+	out.Public = readByAll(p.Public)
 	if len(p.LabelIDs) > 0 {
 		labels, err := c.labels(ctx, sp.WorkspaceID)
 		if err != nil {
@@ -238,6 +240,23 @@ func (c *call) page(ctx context.Context, p service.PageDetail) (any, error) {
 		out.Files = append(out.Files, fileView(f))
 	}
 	return out, nil
+}
+
+// readByAll says why people without an account can read a page. It is empty when
+// they cannot.
+func readByAll(v service.PageVisitors) string {
+	switch {
+	case !v.Readable:
+		return ""
+	case v.Wiki:
+		return "no sign-in needed: public wiki"
+	case v.Own != nil:
+		return "no sign-in needed: this page is switched public"
+	case v.Above != nil && v.Above.ID != nil:
+		return "no sign-in needed: below public page " + *v.Above.ID
+	default:
+		return "no sign-in needed"
+	}
 }
 
 // partOfPage is a page without its whole text.

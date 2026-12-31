@@ -811,6 +811,7 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"POST /pages/{id}/restore":          refuse("outside_scope"),
 		"PUT /pages/{id}/confirmation":      refuse("outside_scope"),
 		"DELETE /pages/{id}/confirmation":   refuse("outside_scope"),
+		"PUT /pages/{id}/public":            refuse(),
 		"GET /pages/{id}/revisions":         refuse("outside_scope"),
 		"GET /pages/{id}/revisions/{n}":     refuse("outside_scope"),
 		"GET /pages/{id}/comments":          refuse("outside_scope"),

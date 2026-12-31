@@ -408,6 +408,50 @@ func TestPublicWiki(t *testing.T) {
 	nobody.send(t, "GET", "/public/html-pages/"+spaceID+"/"+str(htmlPage, "id"), nil).refused(t, 404, "not_found")
 }
 
+func TestPublicPage(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	nobody, author := w.callers[signedOut], w.callers[lead]
+	p := w.newProject(t, obj{"name": "Quiet Wiki " + letters(6)})
+	spaceID := str(p, "space_id")
+	treePath := "/public/spaces/" + spaceID + "/pages"
+	above := author.page(t, p, obj{"title": "PrivateAboveTitle"})
+	page := author.page(t, p, obj{"title": "Handbook", "parent_id": str(above, "id")})
+	sub := author.page(t, p, obj{"title": "Install", "parent_id": str(page, "id")})
+	path := "/pages/" + str(page, "id") + "/public"
+
+	// A key and an agent cannot switch it, and the request says what it sets.
+	w.callers[agentKey].send(t, "PUT", path, obj{"public": true}).refused(t, 403, "forbidden")
+	w.admin.key(t, "page-owner", obj{"scopes": allScopes}).send(t, "PUT", path, obj{"public": true}).refused(t, 403, "session_required")
+	w.admin.send(t, "PUT", path, obj{}).refused(t, 422, "invalid")
+	nobody.send(t, "PUT", path, obj{"public": true}).refused(t, 401, "unauthenticated")
+	nobody.send(t, "GET", treePath, nil).refused(t, 404, "not_found")
+
+	w.admin.object(t, "PUT", path, obj{"public": true, "with_children": true}, "Page")
+	tree := nobody.object(t, "GET", treePath, nil, answerOf("GET /public/spaces/{id}/pages"))
+	sameSet(t, "public pages", pluck(objects(tree["items"]), "id"), []string{str(page, "id"), str(sub, "id")})
+	answer := nobody.send(t, "GET", treePath, nil)
+	for _, hidden := range []string{"PrivateAboveTitle", str(above, "id"), str(p, "name")} {
+		if strings.Contains(string(answer.body), hidden) {
+			t.Errorf("the tree has %q: %s", hidden, answer.body)
+		}
+	}
+	nobody.object(t, "GET", treePath+"/"+str(sub, "id"), nil, answerOf("GET /public/spaces/{id}/pages/{page}"))
+	nobody.send(t, "GET", treePath+"/"+str(above, "id"), nil).refused(t, 404, "not_found")
+	author.object(t, "GET", "/pages/"+str(sub, "id"), nil, "Page")
+	author.object(t, "GET", "/spaces/"+spaceID+"/pages", nil, "PageNode[]")
+	preview := "/spaces/" + spaceID + "/public-preview?with_page=" + str(page, "id") + "&with_children=true"
+	same(t, "preview tree", w.admin.object(t, "GET", preview, nil, answerOf("GET /spaces/{id}/public-preview")), tree)
+
+	w.admin.object(t, "PUT", path, obj{"public": false}, "Page")
+	nobody.send(t, "GET", treePath, nil).refused(t, 404, "not_found")
+	nobody.send(t, "GET", treePath+"/"+str(sub, "id"), nil).refused(t, 404, "not_found")
+
+	// A page in the trash cannot be switched.
+	author.must(t, "DELETE", "/pages/"+str(page, "id"), nil)
+	w.admin.send(t, "PUT", path, obj{"public": true}).refused(t, 409, "deleted")
+}
+
 // A page loads its data before it connects. What changes in between must reach it.
 func TestLiveTellsWhatChangedWhileThePageLoaded(t *testing.T) {
 	t.Parallel()

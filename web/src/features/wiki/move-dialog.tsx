@@ -48,6 +48,21 @@ function MoveForm({ page, onClose }: { page: PageNode; onClose: () => void }) {
   const move = useMovePage();
 
   const list = pages.data ?? [];
+  // A page moved below a public one can become public without a switch of its own, so say it first.
+  const covers = (space: string, below: PageNode | undefined) =>
+    spaces.data?.find((item) => item.id === space)?.public_wiki === true ||
+    below?.public_below === true;
+  const own = usePages(page.space_id).data ?? [];
+  const becomesPublic =
+    covers(
+      spaceId,
+      list.find((item) => item.id === parent),
+    ) &&
+    !covers(
+      page.space_id,
+      own.find((item) => item.id === page.parent_id),
+    ) &&
+    own.some((item) => !item.is_public && isWithin(own, item.id, page.id));
   const parents = flatten(buildTree(list)).filter((item) => !isWithin(list, item.page.id, page.id));
   const parentId = parent === top ? null : parent;
   const siblings = list.filter((item) => item.parent_id === parentId && item.id !== page.id);
@@ -107,6 +122,11 @@ function MoveForm({ page, onClose }: { page: PageNode; onClose: () => void }) {
             })),
           ]}
         />
+        {becomesPublic && (
+          <p role="alert" className="font-medium">
+            {t("wiki.move.becomesPublic")}
+          </p>
+        )}
       </DialogBody>
       <FormError error={spaces.error ?? pages.error ?? move.error} />
       <DialogFooter>

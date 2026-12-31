@@ -13,7 +13,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { Link } from "@tanstack/react-router";
-import { Archive, ChevronRight, FileCode2, ListX, PencilLine, Plus } from "lucide-react";
+import { Archive, ChevronRight, FileCode2, Globe, ListX, PencilLine, Plus } from "lucide-react";
 import { type ReactElement, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PageNode } from "@/api/types";
@@ -405,6 +405,8 @@ function TreeItem({ node, afterId, currentId, openByDefault, target }: TreeItemP
             )}
           </Link>
         </FullName>
+        {/* Under a public wiki the mark above the list says it for every page. */}
+        {page.is_public && !wiki.isPublic && <RowMark page={page} />}
         {wiki.canWrite && (
           <PageActions
             page={page}
@@ -429,6 +431,23 @@ function TreeItem({ node, afterId, currentId, openByDefault, target }: TreeItemP
         </ul>
       )}
     </li>
+  );
+}
+
+/** A page that everyone can read, with the way to what they see. */
+function RowMark({ page }: { page: PageNode }) {
+  const { spaceId } = useWiki();
+  return (
+    <Link
+      to="/public/spaces/$spaceId/pages/$pageId"
+      params={{ spaceId, pageId: page.id }}
+      draggable={false}
+      title={t("wiki.public.markHint")}
+      aria-label={t("wiki.public.page.mark", { title: page.title })}
+      className="flex size-6 shrink-0 items-center justify-center self-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring lg:self-start"
+    >
+      <Globe aria-hidden="true" className="size-3.5" />
+    </Link>
   );
 }
 

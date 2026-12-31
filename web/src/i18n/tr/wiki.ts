@@ -92,6 +92,8 @@ export const wiki: Translation<typeof english> = {
   "move.last": "En sona",
   "move.after": "{title} sayfasından sonra",
   "move.submit": "Sayfayı taşı",
+  "move.becomesPublic":
+    "Yeni yer herkese açık: bu sayfanın ve altındakilerin yayımlanmış kısmını herkes oturum açmadan okuyabilir.",
   "save.unsaved": "Kaydedilmedi",
   "save.saving": "Kaydediliyor",
   "save.saved": "Kaydedildi",
@@ -212,4 +214,22 @@ export const wiki: Translation<typeof english> = {
   "public.address": "Herkese açık adres",
   "public.mark": "Herkese açık",
   "public.markHint": "Bunu herkes oturum açmadan okuyabilir. Onların gördüğünü açar.",
+  "public.singlePages": "Tek bir sayfa da kendi menüsünden herkese açılabilir.",
+  "public.page.open": "Herkese açık sayfa",
+  "public.page.title": "Herkese açık sayfa",
+  "public.page.description":
+    "Adresi bilen herkes {title} sayfasını hesapsız okuyabilir: metnini, içinde gösterilen görselleri ve dosyaları, bir de onu son kimin düzenlediğini.",
+  "public.page.switch": "Bu sayfa",
+  "public.page.children": "Alt sayfalar da",
+  "public.page.childrenHint":
+    "Toplam {count} sayfa. Sonradan altına eklenen ya da taşınan sayfalar da açık olur; bunu bir agent yapsa da.",
+  "public.page.draft": "Bu sayfa taslak. Yayımlanınca okunabilir olur.",
+  "public.page.archived": "Bu sayfa arşivde. Arşivden çıkana kadar hesapsız okunamaz.",
+  "public.page.hidden":
+    "Gizli kalanlar: taslaklar, arşivlenen sayfalar, yorumlar, eski sürümler, bağlı issue'lar, wiki'nin adı ve diğer sayfaları. Gizli bir şeye giden bağlantı yalnızca oturum açmak gerektiğini söyler. Arama motorlarından sayfayı listelememesi istenir.",
+  "public.page.wholeWiki": "Wiki'nin tamamı herkese açık, bu sayfa da öyle.",
+  "public.page.wikiSettings": "Ayarlardan değiştir",
+  "public.page.above": "Şu sayfanın alt sayfaları açık olduğu için herkese açık:",
+  "public.page.aboveHidden": "Üstündeki, senin açamadığın bir sayfa yüzünden herkese açık.",
+  "public.page.mark": "{title} herkese açık: ziyaretçinin gördüğünü aç",
 };

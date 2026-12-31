@@ -64,24 +64,42 @@ export function usePublicIssue(projectId: string, ref: string) {
 
 const fresh = (preview: boolean) => (preview ? { staleTime: 0 } : {});
 
-export function publicPagesQuery(spaceId: string, preview: boolean) {
+/** A preview of the switch of one page, rather than of the whole wiki. */
+export interface PreviewMark {
+  with_page: string;
+  with_children?: boolean;
+}
+
+const markKey = (mark?: PreviewMark) =>
+  mark ? `${mark.with_page}:${mark.with_children === true}` : "";
+
+const markQuery = (mark?: PreviewMark) =>
+  mark && { with_page: mark.with_page, with_children: mark.with_children || undefined };
+
+export function publicPagesQuery(spaceId: string, preview: boolean, mark?: PreviewMark) {
   return queryOptions({
-    queryKey: keys.publicPages(spaceId, preview),
+    queryKey: keys.publicPages(spaceId, preview, markKey(mark)),
     queryFn: ({ signal }) =>
       api.get<PublicPageTree>(
         preview ? `/spaces/${spaceId}/public-preview` : `/public/spaces/${spaceId}/pages`,
-        undefined,
+        markQuery(mark),
         signal,
       ),
     ...fresh(preview),
   });
 }
 
-export function publicPageQuery(spaceId: string, pageId: string, preview: boolean) {
+export function publicPageQuery(
+  spaceId: string,
+  pageId: string,
+  preview: boolean,
+  mark?: PreviewMark,
+) {
   const tree = preview ? `/spaces/${spaceId}/public-preview` : `/public/spaces/${spaceId}`;
   return queryOptions({
-    queryKey: keys.publicPage(spaceId, pageId, preview),
-    queryFn: ({ signal }) => api.get<PublicWikiPage>(`${tree}/pages/${pageId}`, undefined, signal),
+    queryKey: keys.publicPage(spaceId, pageId, preview, markKey(mark)),
+    queryFn: ({ signal }) =>
+      api.get<PublicWikiPage>(`${tree}/pages/${pageId}`, markQuery(mark), signal),
     ...fresh(preview),
   });
 }

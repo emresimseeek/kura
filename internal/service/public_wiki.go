@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"maps"
 	"slices"
@@ -19,27 +20,20 @@ type SpaceInput struct {
 	PublicWiki *bool `json:"public_wiki,omitempty" doc:"Makes published pages readable without sign-in. Only a signed-in person who manages the wiki changes it"`
 }
 
-// PublicSpace identifies a wiki space whose public switch is on.
+// PublicSpace identifies a wiki of which visitors read all or single pages.
 type PublicSpace struct {
 	ID          string  `db:"id" json:"id"`
 	WorkspaceID string  `db:"workspace_id" json:"-"`
 	ProjectID   *string `db:"project_id" json:"-"`
-	Name        string  `db:"name" json:"name"`
-	// preview marks a wiki that is read before its switch is on, see public_preview.go.
-	preview bool
+	Name        string  `db:"name" json:"name" doc:"Empty while only single pages of the wiki are public"`
+	// Whole says that the wiki is public, and not only pages of it.
+	Whole bool `db:"whole" json:"-"`
+	// as is what a preview takes for granted, see public_preview.go.
+	as asIf
 }
 
-// previewID is the wiki that counts as public although its switch is off.
-func (sp PublicSpace) previewID() string {
-	if sp.preview {
-		return sp.ID
-	}
-	return ""
-}
-
-// PublicPageNode is one entry in a public wiki's page tree. Only published,
-// non-archived, non-deleted pages appear, with parent_id lifted to the nearest
-// public ancestor above.
+// PublicPageNode is one entry in a public wiki's page tree. Only pages that
+// visitors can read appear, with parent_id lifted to the nearest such page above.
 type PublicPageNode struct {
 	ID        string  `db:"id" json:"id"`
 	SpaceID   string  `db:"space_id" json:"space_id"`
@@ -160,103 +154,140 @@ func (s *Service) UpdateSpace(ctx context.Context, a Actor, id string, in SpaceI
 	return out, err
 }
 
-func publicWikiSpace(ctx context.Context, q *store.Q, spaceID string) (PublicSpace, error) {
+// publicSpace reads a wiki for a visitor. It says nothing about whether there is
+// anything to read: the pages are asked for that one by one, see visitorsRead.
+func publicSpace(ctx context.Context, q *store.Q, spaceID string, as asIf) (PublicSpace, error) {
 	var sp PublicSpace
-	err := q.Get(ctx, &sp, `SELECT sp.id, sp.workspace_id, sp.project_id, sp.name
+	err := q.Get(ctx, &sp, `SELECT sp.id, sp.workspace_id, sp.project_id, sp.name, COALESCE(spw.enabled, FALSE) AS whole
 		FROM spaces sp
-		JOIN space_public_wiki spw ON spw.space_id = sp.id
+		LEFT JOIN space_public_wiki spw ON spw.space_id = sp.id
 		LEFT JOIN projects p ON p.id = sp.project_id
-		WHERE sp.id = ? AND spw.enabled = TRUE AND (p.id IS NULL OR p.archived_at IS NULL)`, spaceID)
-	return sp, orNotFound(err)
+		WHERE sp.id = ? AND (p.id IS NULL OR p.archived_at IS NULL)`, spaceID)
+	if err != nil {
+		return PublicSpace{}, orNotFound(err)
+	}
+	sp.Whole = sp.Whole || as.wiki == sp.ID
+	sp.as = as
+	// Who made single pages public did not give away what the wiki is called.
+	if !sp.Whole {
+		sp.Name = ""
+	}
+	return sp, nil
 }
 
-type spacePageMeta struct {
-	ID         string  `db:"id"`
-	ParentID   *string `db:"parent_id"`
-	State      string  `db:"state"`
-	ArchivedAt *int64  `db:"archived_at"`
-	DeletedAt  *int64  `db:"deleted_at"`
-}
-
-func (m spacePageMeta) isPublic() bool {
-	return m.State == "published" && m.ArchivedAt == nil && m.DeletedAt == nil
-}
-
-// loadPublicParentFn returns a lookup that maps any page ID to its nearest
-// published, non-archived, non-deleted ancestor in the same space (or nil).
-func loadPublicParentFn(ctx context.Context, q *store.Q, spaceID string) (func(*string) *string, error) {
-	var rows []spacePageMeta
-	if err := q.Select(ctx, &rows, `SELECT id, parent_id, state, archived_at, deleted_at FROM pages WHERE space_id = ?`, spaceID); err != nil {
+// spaceParents gives the parent of each page of a wiki.
+func spaceParents(ctx context.Context, q *store.Q, spaceID string) (map[string]*string, error) {
+	var rows []struct {
+		ID       string  `db:"id"`
+		ParentID *string `db:"parent_id"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT id, parent_id FROM pages WHERE space_id = ?`, spaceID); err != nil {
 		return nil, err
 	}
-	byID := make(map[string]spacePageMeta, len(rows))
+	out := make(map[string]*string, len(rows))
 	for _, r := range rows {
-		byID[r.ID] = r
+		out[r.ID] = r.ParentID
 	}
-	return func(parentID *string) *string {
-		seen := map[string]bool{}
-		cur := parentID
-		for cur != nil && *cur != "" {
-			if seen[*cur] {
-				return nil
-			}
-			seen[*cur] = true
-			meta, ok := byID[*cur]
-			if !ok {
-				return nil
-			}
-			if meta.isPublic() {
-				id := meta.ID
-				return &id
-			}
-			cur = meta.ParentID
-		}
-		return nil
-	}, nil
+	return out, nil
 }
 
-// PublicSpacePages returns the public page tree of a wiki whose public switch
-// is on. Draft, archived, and deleted pages are omitted, and public pages below
-// them hang at the nearest public ancestor above.
+// pagesAbove lists the pages above the one with this parent, the nearest first.
+func pagesAbove(parents map[string]*string, parentID *string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for cur := parentID; cur != nil && *cur != "" && !seen[*cur]; cur = parents[*cur] {
+		seen[*cur] = true
+		out = append(out, *cur)
+	}
+	return out
+}
+
+// nearestRead is the nearest page above that visitors can read, or nil. No other
+// page above one is ever named to them.
+func nearestRead(parents map[string]*string, parentID *string, readable map[string]visitorPublicWikiPage) *string {
+	for _, id := range pagesAbove(parents, parentID) {
+		if _, ok := readable[id]; ok {
+			return &id
+		}
+	}
+	return nil
+}
+
+// PublicSpacePages returns the pages of a wiki that visitors can read: all
+// published ones of a public wiki, else those switched on by themselves. Pages
+// below one that is left out hang at the nearest listed page above.
 func (s *Service) PublicSpacePages(ctx context.Context, ip, spaceID string) (PublicPageTree, error) {
 	out := PublicPageTree{Items: []PublicPageNode{}}
 	if err := s.takePublicReadLimit(ip); err != nil {
 		return out, err
 	}
 	q := s.DB.Q()
-	sp, err := publicWikiSpace(ctx, q, spaceID)
+	sp, err := publicSpace(ctx, q, spaceID, asIf{})
 	if err != nil {
 		return out, err
 	}
-	return publicPageTree(ctx, q, sp)
+	tree, err := publicPageTree(ctx, q, sp)
+	if err != nil {
+		return out, err
+	}
+	// Nothing to read: it answers as a wiki that does not exist.
+	if !sp.Whole && len(tree.Items) == 0 {
+		return out, errNotFound
+	}
+	return tree, nil
 }
 
 // publicPageTree is the tree of sp as a visitor gets it.
 func publicPageTree(ctx context.Context, q *store.Q, sp PublicSpace) (PublicPageTree, error) {
 	out := PublicPageTree{Items: []PublicPageNode{}}
-	parentOf, err := loadPublicParentFn(ctx, q, sp.ID)
+	// A wiki with no switch at all answers without reading its pages.
+	if !sp.Whole && sp.as.page == "" {
+		on, err := pageSwitches(ctx, q, []string{sp.ID})
+		if err != nil {
+			return out, err
+		}
+		if len(on) == 0 {
+			out.Space = sp
+			return out, nil
+		}
+	}
+	// Every page of the wiki, for the way up. visitorsRead picks those to list.
+	var all []PublicPageNode
+	if err := q.Select(ctx, &all, `SELECT pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, `+pageKindSQL+`, pg.rank, pg.updated_at
+		FROM pages pg WHERE pg.space_id = ? ORDER BY pg.rank, pg.id`, sp.ID); err != nil {
+		return out, err
+	}
+	ids := make([]string, len(all))
+	parents := make(map[string]*string, len(all))
+	for i := range all {
+		ids[i] = all[i].ID
+		parents[all[i].ID] = all[i].ParentID
+	}
+	readable, err := visitorsRead(ctx, q, ids, sp.as)
 	if err != nil {
 		return out, err
 	}
-	var items []PublicPageNode
-	if err := q.Select(ctx, &items, `SELECT pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, `+pageKindSQL+`, pg.rank, pg.updated_at
-		FROM pages pg
-		WHERE pg.space_id = ? AND pg.state = 'published' AND pg.archived_at IS NULL AND pg.deleted_at IS NULL
-		ORDER BY pg.rank, pg.id`, sp.ID); err != nil {
-		return out, err
-	}
-	for i := range items {
-		items[i].ParentID = parentOf(items[i].ParentID)
+	items := make([]PublicPageNode, 0, len(readable))
+	for _, n := range all {
+		if _, ok := readable[n.ID]; !ok {
+			continue
+		}
+		n.ParentID = nearestRead(parents, n.ParentID, readable)
+		// The ranks of single pages would tell how many others stand between them.
+		if !sp.Whole {
+			n.Rank = fmt.Sprintf("%06d", len(items))
+		}
+		items = append(items, n)
 	}
 	out.Space = sp
-	out.Items = orEmpty(items)
+	out.Items = items
 	return out, nil
 }
 
-// loadPublicPage reads a page of a wiki whose switch is on. PublicSpacePage,
+// loadPublicPage reads a page for a visitor. PublicSpacePage,
 // PublicSpacePageMarkdown, and PublicSpaceHTMLPage all go through it.
 func (s *Service) loadPublicPage(ctx context.Context, q *store.Q, spaceID, pageID string) (PublicPage, string, error) {
-	sp, err := publicWikiSpace(ctx, q, spaceID)
+	sp, err := publicSpace(ctx, q, spaceID, asIf{})
 	if err != nil {
 		return PublicPage{}, "", err
 	}
@@ -285,18 +316,29 @@ func (s *Service) publicPageOf(ctx context.Context, q *store.Q, sp PublicSpace, 
 		FROM pages pg
 		LEFT JOIN users uu ON uu.id = pg.updated_by
 		LEFT JOIN users cu ON cu.id = pg.created_by
-		WHERE pg.id = ? AND pg.space_id = ? AND pg.state = 'published' AND pg.archived_at IS NULL AND pg.deleted_at IS NULL`,
+		WHERE pg.id = ? AND pg.space_id = ?`,
 		pageID, sp.ID)
 	if err != nil {
 		return PublicPage{}, "", orNotFound(err)
 	}
+	readable, err := visitorsRead(ctx, q, []string{row.ID}, sp.as)
+	if err != nil {
+		return PublicPage{}, "", err
+	}
+	if _, ok := readable[row.ID]; !ok {
+		return PublicPage{}, "", errNotFound
+	}
 	var parentID *string
 	if row.ParentID != nil {
-		parentOf, err := loadPublicParentFn(ctx, q, sp.ID)
+		parents, err := spaceParents(ctx, q, sp.ID)
 		if err != nil {
 			return PublicPage{}, "", err
 		}
-		parentID = parentOf(row.ParentID)
+		above, err := visitorsRead(ctx, q, pagesAbove(parents, row.ParentID), sp.as)
+		if err != nil {
+			return PublicPage{}, "", err
+		}
+		parentID = nearestRead(parents, row.ParentID, above)
 	}
 	pub := PublicPage{
 		Space:      sp,
@@ -338,9 +380,9 @@ func (s *Service) publicPageOf(ctx context.Context, q *store.Q, sp PublicSpace, 
 		maps.Copy(allowedFiles, otherAllowed)
 	}
 	pub.Body, err = s.filterTextForVisitor(ctx, q, row.Body, visitorResolver{
-		workspaceID:    sp.WorkspaceID,
-		publicSpaceID:  sp.ID,
-		previewSpaceID: sp.previewID(),
+		workspaceID:   sp.WorkspaceID,
+		publicSpaceID: sp.ID,
+		as:            sp.as,
 		fileURL: func(id string) (string, bool) {
 			if !allowedFiles[id] {
 				return "", false
@@ -388,8 +430,7 @@ func (s *Service) PublicSpacePageMarkdown(ctx context.Context, ip, spaceID, page
 	}, nil
 }
 
-// PublicSpaceHTMLPage returns the raw document of a published HTML page in a
-// public wiki so the API can serve it with the same sandbox isolation headers
+// PublicSpaceHTMLPage returns the raw document of a public HTML page so the API can serve it with the same sandbox isolation headers
 // as GET /html-pages/{id}. Markdown pages answer 404.
 func (s *Service) PublicSpaceHTMLPage(ctx context.Context, ip, spaceID, pageID string) (string, error) {
 	if err := s.takePublicReadLimit(ip); err != nil {
@@ -412,7 +453,7 @@ func (s *Service) PublicSpaceFile(ctx context.Context, ip, spaceID, fileID strin
 		return File{}, nil, err
 	}
 	q := s.DB.Q()
-	sp, err := publicWikiSpace(ctx, q, spaceID)
+	sp, err := publicSpace(ctx, q, spaceID, asIf{})
 	if err != nil {
 		return File{}, nil, err
 	}
@@ -421,10 +462,17 @@ func (s *Service) PublicSpaceFile(ctx context.Context, ip, spaceID, fileID strin
 		WHERE id = ? AND page_id IS NOT NULL AND issue_id IS NULL AND template_id IS NULL AND standard_id IS NULL`, fileID); err != nil {
 		return File{}, nil, orNotFound(err)
 	}
+	readable, err := visitorsRead(ctx, q, []string{*f.PageID}, sp.as)
+	if err != nil {
+		return File{}, nil, err
+	}
+	if _, ok := readable[*f.PageID]; !ok {
+		return File{}, nil, errNotFound
+	}
 	var pageBody string
 	if err := q.Get(ctx, &pageBody, `SELECT pg.body
 		FROM pages pg
-		WHERE pg.id = ? AND pg.space_id = ? AND pg.state = 'published' AND pg.archived_at IS NULL AND pg.deleted_at IS NULL
+		WHERE pg.id = ? AND pg.space_id = ?
 		  AND NOT EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id)`, *f.PageID, sp.ID); err != nil {
 		return File{}, nil, orNotFound(err)
 	}
@@ -492,11 +540,21 @@ func (s *Service) publicPageShownFiles(ctx context.Context, q *store.Q, sp Publi
 				FROM files f
 				JOIN pages pg ON pg.id = f.page_id
 				WHERE f.id IN (?) AND f.issue_id IS NULL AND f.template_id IS NULL AND f.standard_id IS NULL
-				  AND pg.space_id = ? AND pg.state = 'published' AND pg.archived_at IS NULL AND pg.deleted_at IS NULL
-				  AND NOT EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id)`, chunk, sp.ID); err != nil {
+				  AND pg.space_id = ? AND NOT EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id)`, chunk, sp.ID); err != nil {
+				return out, err
+			}
+			owners := make([]string, len(rows))
+			for i, r := range rows {
+				owners[i] = r.PageID
+			}
+			readable, err := visitorsRead(ctx, q, owners, sp.as)
+			if err != nil {
 				return out, err
 			}
 			for _, r := range rows {
+				if _, ok := readable[r.PageID]; !ok {
+					continue
+				}
 				if r.PageID == pageID {
 					ownIDs[r.ID] = true
 				} else {
@@ -510,9 +568,9 @@ func (s *Service) publicPageShownFiles(ctx context.Context, q *store.Q, sp Publi
 		return out, nil
 	}
 	filtered, err := s.filterTextForVisitor(ctx, q, body, visitorResolver{
-		workspaceID:    sp.WorkspaceID,
-		publicSpaceID:  sp.ID,
-		previewSpaceID: sp.previewID(),
+		workspaceID:   sp.WorkspaceID,
+		publicSpaceID: sp.ID,
+		as:            sp.as,
 		fileURL: func(id string) (string, bool) {
 			if !ownIDs[id] {
 				return "", false
@@ -556,11 +614,21 @@ func (s *Service) allowedPublicSpaceFiles(ctx context.Context, q *store.Q, sp Pu
 			FROM files f
 			JOIN pages pg ON pg.id = f.page_id
 			WHERE f.id IN (?) AND f.issue_id IS NULL AND f.template_id IS NULL AND f.standard_id IS NULL
-			  AND pg.space_id = ? AND pg.state = 'published' AND pg.archived_at IS NULL AND pg.deleted_at IS NULL
-			  AND NOT EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id)`, chunk, sp.ID); err != nil {
+			  AND pg.space_id = ? AND NOT EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id)`, chunk, sp.ID); err != nil {
+			return nil, err
+		}
+		owners := make([]string, len(rows))
+		for i, r := range rows {
+			owners[i] = r.PageID
+		}
+		readable, err := visitorsRead(ctx, q, owners, sp.as)
+		if err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
+			if _, ok := readable[r.PageID]; !ok {
+				continue
+			}
 			shown, ok := pageShown[r.PageID]
 			if !ok {
 				res, err := s.publicPageShownFiles(ctx, q, sp, r.PageID, r.Body, false)

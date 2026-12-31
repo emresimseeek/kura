@@ -52,6 +52,10 @@ type PageNode struct {
 	SkillLine     *string `db:"skill_line" json:"skill_line,omitempty" doc:"One-line trigger description when marked as a skill"`
 	SkillApproved bool    `db:"-" json:"skill_approved,omitempty" doc:"True when the current revision of a skill page is approved by a manager"`
 
+	// IsPublic and PublicBelow are filled for the tree of a wiki only.
+	IsPublic    bool `db:"-" json:"is_public,omitempty" doc:"In the tree of a wiki: people without an account can read the page. Absent otherwise"`
+	PublicBelow bool `db:"-" json:"public_below,omitempty" doc:"In the tree of a wiki: a switch of this page or of one above includes the pages below it"`
+
 	ConfirmedAt           *int64  `db:"confirmed_at" json:"-"`
 	ConfirmedBy           *string `db:"confirmed_by" json:"-"`
 	ConfirmedRevision     *int64  `db:"confirmed_revision" json:"-"`
@@ -82,6 +86,8 @@ type PageDetail struct {
 	Watching   bool        `json:"watching"`
 	Issues     []PageIssue `json:"issues"`
 	LinkedFrom []PageNode  `json:"linked_from"`
+
+	Public PageVisitors `json:"public"`
 }
 
 // PageIssue is an issue that is linked to a page.
@@ -376,12 +382,15 @@ func (s *Service) Pages(ctx context.Context, a Actor, spaceID string, archived b
 	if err := q.Select(ctx, &out, `SELECT `+nodeColumns+` FROM pages pg WHERE `+f.String()+` ORDER BY pg.rank, pg.id`, f.args...); err != nil {
 		return nil, err
 	}
+	if err := markReadByVisitors(ctx, q, sp, out); err != nil {
+		return nil, err
+	}
 	return orEmpty(out), s.pageStates(ctx, q, a, nodesOf(out)...)
 }
 
 func (s *Service) Page(ctx context.Context, a Actor, id string) (PageDetail, error) {
 	q := s.DB.Q()
-	p, _, err := s.page(ctx, q, a, id, canRead)
+	p, sp, err := s.page(ctx, q, a, id, canRead)
 	if err != nil {
 		return PageDetail{}, err
 	}
@@ -389,6 +398,9 @@ func (s *Service) Page(ctx context.Context, a Actor, id string) (PageDetail, err
 		return PageDetail{}, err
 	}
 	d := PageDetail{Page: p, LabelIDs: []string{}, Issues: []PageIssue{}}
+	if d.Public, err = s.pageVisitors(ctx, q, a, sp, p); err != nil {
+		return d, err
+	}
 	if err := q.Select(ctx, &d.LabelIDs, `SELECT label_id FROM page_labels WHERE page_id = ? ORDER BY label_id`, id); err != nil {
 		return d, err
 	}
@@ -1178,6 +1190,10 @@ func (s *Service) MovePage(ctx context.Context, a Actor, id string, in MovePageI
 			if err := passVouched(ctx, q, from.ID, to.ID); err != nil {
 				return err
 			}
+			// The people of the other wiki did not decide what of it everybody reads.
+			if err := forgetPageSwitches(ctx, q, ids); err != nil {
+				return err
+			}
 			var moved filter
 			moved.in("pg.id", ids)
 			if err := markPages(ctx, q, moved.String(), moved.args...); err != nil {
@@ -1287,6 +1303,12 @@ func (s *Service) trashBranch(ctx context.Context, q *store.Q, a Actor, sp Space
 	ids, err := setBranch(ctx, q, p, "deleted_at", p.DeletedAt, at)
 	if err != nil {
 		return err
+	}
+	// Taking a page out of the trash must not publish it again.
+	if at != nil {
+		if err := forgetPageSwitches(ctx, q, ids); err != nil {
+			return err
+		}
 	}
 	events := make([]Event, len(ids))
 	for i, id := range ids {

@@ -581,6 +581,13 @@ Pages in `get_page`, `list_pages` and `search` say how far you can rely on them:
 When you write a page that takes the place of another, set `replaced_by` of the old one with `update_page`, so that nobody
 follows it any more. The new page has to be published and in the same workspace. An empty value takes that back.
 
+**Pages that everybody can read**
+
+`get_page` answers with `public` when people without an account can read the page: the whole wiki is public, this page is, or a
+page above it is public with its sub-pages. Then whatever you write there is out at once, and so is a page that you create or move
+below a page that is public with its sub-pages. Write nothing there that is not meant for everybody. Only a signed-in person turns
+these switches.
+
 **Lists of issues in pages**
 
 People see a code block with the language `issues` in a page as a live list. `get_page` gives you its text, not the issues: call

@@ -130,7 +130,7 @@ export function PublicWikiSwitch({ workspaceId, projectId, label }: WikiSwitchPr
   return (
     <PublicSwitch
       label={label}
-      description={t("wiki.public.switchDescription")}
+      description={`${t("wiki.public.switchDescription")} ${t("wiki.public.singlePages")}`}
       on={on}
       amount={html > 0 ? `${count} ${t("wiki.public.htmlCount", { count: html })}` : count}
       hidden={[t("wiki.public.hidden"), t("wiki.public.unfiltered")]}

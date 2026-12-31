@@ -2081,6 +2081,21 @@ export interface PageNode {
   skill_line?: string;
   /** True when the current revision of a skill page is approved by a manager. */
   skill_approved?: boolean;
+  /** In the tree of a wiki: people without an account can read it. */
+  is_public?: boolean;
+  /** In the tree of a wiki: they can read what is published below it too. */
+  public_below?: boolean;
+}
+
+/** Whether people without an account can read a page, and why. */
+export interface PageVisitors {
+  readable: boolean;
+  /** The whole wiki is public. */
+  wiki: boolean;
+  /** The switch of the page itself, or null while it is off. */
+  own: { with_children: boolean } | null;
+  /** The nearest page above whose switch includes this one. Null fields when you cannot read it. */
+  above: { id: string | null; title: string | null } | null;
 }
 
 /** Who read a page and called it right. */
@@ -2114,6 +2129,7 @@ export interface Page extends PageNode {
   watching: boolean;
   issues: (Issue & { origin: PageIssueOrigin })[];
   linked_from: PageNode[];
+  public?: PageVisitors;
 }
 
 export interface PageCreate {

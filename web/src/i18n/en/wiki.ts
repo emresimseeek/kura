@@ -88,6 +88,8 @@ export const wiki = {
   "move.last": "Last",
   "move.after": "After {title}",
   "move.submit": "Move page",
+  "move.becomesPublic":
+    "The new place is public: whatever is published of this page and the pages below it can then be read by anyone, without signing in.",
   "save.unsaved": "Unsaved changes",
   "save.saving": "Saving",
   "save.saved": "Saved",
@@ -218,4 +220,26 @@ export const wiki = {
   "public.address": "Public address",
   "public.mark": "Public",
   "public.markHint": "Anyone can read this without signing in. Opens what they see.",
+  "public.singlePages": "A single page can be made public from its menu instead.",
+  "public.page.open": "Public page",
+  "public.page.title": "Public page",
+  "public.page.description":
+    "Anyone with the address can read {title} without an account: its text, the pictures and files shown in it, and who edited it last.",
+  "public.page.switch": "This page",
+  "public.page.children": "Sub-pages too",
+  "public.page.childrenHint": {
+    one: "{count} page in all. Pages added or moved below it later are public too, also when an agent does it.",
+    other:
+      "{count} pages in all. Pages added or moved below it later are public too, also when an agent does it.",
+  },
+  "public.page.draft": "This page is a draft. It becomes readable once it is published.",
+  "public.page.archived":
+    "This page is archived. Nobody can read it without an account until it is unarchived.",
+  "public.page.hidden":
+    "Hidden: drafts, archived pages, comments, earlier versions, linked issues, the name of the wiki and its other pages. A link to something private only says that it needs a sign-in. Search engines are asked not to list the page.",
+  "public.page.wholeWiki": "The whole wiki is public, so this page is too.",
+  "public.page.wikiSettings": "Change it in the settings",
+  "public.page.above": "Public with the sub-pages of",
+  "public.page.aboveHidden": "Public because of a page above that you cannot open.",
+  "public.page.mark": "{title} is public: open what visitors see",
 } as const;

@@ -3,10 +3,13 @@ import { Globe } from "lucide-react";
 import { t } from "@/i18n";
 import { useWiki } from "./space";
 
-/** Says to readers with an account that everyone can read this, and leads to what others see. */
+/**
+ * Says to readers with an account that everyone can read this, and leads to what others see. With a
+ * page, put it only where visitors can read that page. Without one it is about the whole wiki.
+ */
 export function PublicMark({ pageId }: { pageId?: string }) {
   const { isPublic, spaceId } = useWiki();
-  if (!isPublic) return null;
+  if (!pageId && !isPublic) return null;
   return (
     <Link
       {...(pageId

@@ -382,15 +382,25 @@ const startRoute = createRoute({
 
 const previewWiki = () => import("@/features/public/routes/preview-wiki");
 
+/** The page whose switch a preview takes to be on, when it is not the whole wiki. */
+const previewSearch = (
+  search: Record<string, unknown>,
+): { with_page?: string; with_children?: boolean } => ({
+  with_page: text(search.with_page),
+  with_children: search.with_children === true || search.with_children === "true" || undefined,
+});
+
 const previewWikiRoute = createRoute({
   getParentRoute: () => accountRoute,
   path: "/preview/wiki/$spaceId",
+  validateSearch: previewSearch,
   ...screen(VisitorScreenSkeleton, previewWiki),
 });
 
 const previewWikiPageRoute = createRoute({
   getParentRoute: () => accountRoute,
   path: "/preview/wiki/$spaceId/pages/$pageId",
+  validateSearch: previewSearch,
   ...screen(VisitorScreenSkeleton, previewWiki),
 });
 
