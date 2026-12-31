@@ -1,4 +1,4 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { useIssueTexts } from "@/features/issues/detail/texts";
@@ -7,8 +7,8 @@ import { clearDrafts } from "@/lib/drafts";
 import { makeDetail, makeIssue } from "@/test/fixtures";
 import { type ApiCall, mockApi, problem } from "@/test/mock-api";
 import { setLive } from "./freshness";
-import { placeIssue } from "./issue-cache";
-import { useIssue } from "./issues";
+import { applyPatch, patchFromAnswer, placeIssue } from "./issue-cache";
+import { issueQuery, useIssue } from "./issues";
 import { keys } from "./keys";
 import { connectLive } from "./live";
 import { createQueryClient } from "./query-client";
@@ -31,11 +31,12 @@ interface Text {
  */
 function serve<T extends Text>(start: T, path: string, ...otherPaths: string[]) {
   const server = { now: start };
-  const reads: (() => void)[] = [];
+  /** Each takes what the server says instead, when it read later than it was asked. */
+  const reads: ((later?: T) => void)[] = [];
   const writes: (() => void)[] = [];
   const read = () => {
     const then = server.now;
-    return new Promise((resolve) => reads.push(() => resolve(then)));
+    return new Promise((resolve) => reads.push((later) => resolve(later ?? then)));
   };
   const write = ({ body }: ApiCall) =>
     new Promise((resolve) => {
@@ -121,29 +122,22 @@ async function rename(issue: OpenIssue) {
   expect(issue.server.now).toMatchObject({ title: "New title", description: "After." });
 }
 
-it.each(["i1", "KEY-1"])(
-  "keeps a save that was answered before an older read of %s",
-  async (ref) => {
-    const issue = openIssue(ref);
-    let loaded: Promise<void> | undefined;
-    await act(async () => {
-      loaded = issue.queryClient.invalidateQueries({ queryKey: issue.key, exact: true });
-    });
-    expect(issue.reads).toHaveLength(1);
-    await saveDescription(issue);
-    await act(async () => {
-      issue.reads.shift()?.();
+/** Starts a read that the server answers from what is true now, and gives its answer later. */
+async function reload(issue: OpenIssue) {
+  let loaded: Promise<void> | undefined;
+  await act(async () => {
+    loaded = issue.queryClient.invalidateQueries({ queryKey: issue.key, exact: true });
+  });
+  expect(issue.reads).toHaveLength(1);
+  return (later?: IssueDetail) =>
+    act(async () => {
+      issue.reads.shift()?.(later);
       await loaded;
     });
-    expect(issue.queryClient.getQueryData(issue.key)).toMatchObject({
-      description: "After.",
-      revision: 2,
-    });
-    await rename(issue);
-  },
-);
+}
 
-it("keeps it when the older read was asked for because of a live message", async () => {
+/** A live connection that says what the test tells it to. */
+async function connect(queryClient: QueryClient) {
   const sockets: FakeSocket[] = [];
   class FakeSocket {
     onopen?: () => void;
@@ -154,17 +148,85 @@ it("keeps it when the older read was asked for because of a live message", async
     close() {}
   }
   vi.stubGlobal("WebSocket", FakeSocket);
+  const disconnect = connectLive(queryClient);
+  await act(async () => sockets[0]?.onopen?.());
+  const tell = () =>
+    act(async () =>
+      sockets[0]?.onmessage?.({
+        data: JSON.stringify({ kind: "comment.created", workspace_id: "w", issue_id: "i1" }),
+      }),
+    );
+  return { tell, disconnect };
+}
+
+it.each(["i1", "KEY-1"])(
+  "keeps a save that was answered before an older read of %s",
+  async (ref) => {
+    const issue = openIssue(ref);
+    const answer = await reload(issue);
+    await saveDescription(issue);
+    await answer();
+    expect(issue.queryClient.getQueryData(issue.key)).toMatchObject({
+      description: "After.",
+      revision: 2,
+    });
+    await rename(issue);
+  },
+);
+
+it("keeps a title that was saved before an older read, for the description after it", async () => {
+  const issue = openIssue("KEY-1");
+  const answer = await reload(issue);
+  await issue.do((texts) => texts.setTitle("New title"));
+  await issue.do((texts) => texts.saveTitle());
+  await act(async () => issue.writes.shift()?.());
+  await waitFor(() => expect(issue.now().texts.dirty).toBe(false));
+  await answer();
+  expect(issue.queryClient.getQueryData(issue.key)).toMatchObject({
+    title: "New title",
+    revision: 2,
+  });
+  await saveDescription(issue);
+  expect(issue.sent()).toEqual([1, 2]);
+  expect(issue.server.now).toMatchObject({ title: "New title", description: "After." });
+});
+
+it.each([
+  ["i1", "KEY-1"],
+  ["KEY-1", "i1"],
+])("keeps a save made on %s when an older read by %s arrives", async (shown, asked) => {
+  const issue = openIssue(shown);
+  // Nothing is cached under the other name yet, as for a link that is pointed at.
+  let other: Promise<IssueDetail> | undefined;
+  await act(async () => {
+    other = issue.queryClient.fetchQuery(issueQuery("w", asked));
+  });
+  await saveDescription(issue);
+  await act(async () => {
+    issue.reads.shift()?.();
+    await other;
+  });
+  for (const key of [keys.issue("i1"), keys.issueByKey("w", "KEY-1")]) {
+    expect(issue.queryClient.getQueryData(key)).toMatchObject({ revision: 2 });
+  }
+  await rename(issue);
+});
+
+it("takes what changed besides the texts, which leaves the revision as it is", async () => {
+  const issue = openIssue("i1");
+  const answer = await reload(issue);
+  await saveDescription(issue);
+  await answer({ ...issue.server.now, label_ids: ["label"] });
+  expect(issue.queryClient.getQueryData(issue.key)).toMatchObject({ label_ids: ["label"] });
+});
+
+it("keeps it when the older read was asked for because of a live message", async () => {
   const issue = openIssue("i1");
   // Marked once the message is dealt with.
   issue.queryClient.setQueryData(keys.page("other"), {});
-  const disconnect = connectLive(issue.queryClient);
+  const { tell, disconnect } = await connect(issue.queryClient);
   try {
-    await act(async () => {
-      sockets[0]?.onopen?.();
-      sockets[0]?.onmessage?.({
-        data: JSON.stringify({ kind: "comment.created", workspace_id: "w", issue_id: "i1" }),
-      });
-    });
+    await tell();
     await waitFor(() => expect(issue.reads).toHaveLength(1));
     await saveDescription(issue);
     await act(async () => issue.reads.shift()?.());
@@ -192,18 +254,45 @@ it("keeps it when an older read of its parent shows it", async () => {
   await rename(issue);
 });
 
+const theirs = { ...before, title: "Their title", description: "Theirs.", revision: 2 };
+const summary = makeIssue({ id: "i1", key: "KEY-1", title: "Their title", revision: 2 });
+
+// A newer revision over the description that is still here would pass for the person's own.
+it.each([
+  [
+    "its parent",
+    (queryClient: QueryClient) => {
+      const parent = makeDetail({ id: "parent", children: [summary] });
+      // The open issue is behind, so it is asked for again.
+      expect(placeIssue(queryClient, "w", parent).unsure).toContainEqual(keys.issue("i1"));
+    },
+  ],
+  [
+    "the answer to a move",
+    (queryClient: QueryClient) => applyPatch(queryClient, patchFromAnswer(summary)),
+  ],
+])("shows a conflict when only %s tells that somebody else saved", async (_, hear) => {
+  const issue = openIssue("i1");
+  issue.server.now = theirs;
+  await act(async () => hear(issue.queryClient));
+  await issue.do((texts) => texts.setText("Mine."));
+  await issue.do((texts) => texts.save());
+  await act(async () => issue.writes.shift()?.());
+  // Asked by the write that failed, and again by the draft, in place of the first.
+  await waitFor(() => expect(issue.reads).toHaveLength(2));
+  await act(async () => {
+    for (const read of issue.reads.splice(0)) read();
+  });
+  await waitFor(() => expect(issue.now().texts.conflict).toBe(true));
+  expect(issue.server.now.description).toBe("Theirs.");
+});
+
 it("still shows that somebody else saved in the meantime", async () => {
   const issue = openIssue("i1");
   await issue.do((texts) => texts.setText("Mine."));
-  issue.server.now = { ...before, description: "Theirs.", revision: 2 };
-  let loaded: Promise<void> | undefined;
-  await act(async () => {
-    loaded = issue.queryClient.invalidateQueries({ queryKey: issue.key, exact: true });
-  });
-  await act(async () => {
-    issue.reads.shift()?.();
-    await loaded;
-  });
+  issue.server.now = theirs;
+  const answer = await reload(issue);
+  await answer();
   await waitFor(() => expect(issue.now().texts.conflict).toBe(true));
 });
 
@@ -211,18 +300,32 @@ it("believes a server that was put back to an older revision", async () => {
   const issue = openIssue("i1");
   await saveDescription(issue);
   issue.server.now = before;
-  let loaded: Promise<void> | undefined;
-  await act(async () => {
-    loaded = issue.queryClient.invalidateQueries({ queryKey: issue.key, exact: true });
-  });
-  await act(async () => {
-    issue.reads.shift()?.();
-    await loaded;
-  });
+  const answer = await reload(issue);
+  await answer();
   expect(issue.queryClient.getQueryData(issue.key)).toMatchObject({
     description: "Before.",
     revision: 1,
   });
+});
+
+it("believes it too when a live message is what tells of it", async () => {
+  const issue = openIssue("i1");
+  await saveDescription(issue);
+  issue.server.now = before;
+  const { tell, disconnect } = await connect(issue.queryClient);
+  try {
+    await tell();
+    await waitFor(() => expect(issue.reads).toHaveLength(1));
+    await act(async () => issue.reads.shift()?.());
+    // The entry is ahead of that answer, so the issue is asked for once more.
+    await waitFor(() => expect(issue.reads).toHaveLength(1));
+    await act(async () => issue.reads.shift()?.());
+    await waitFor(() =>
+      expect(issue.queryClient.getQueryData(issue.key)).toMatchObject({ revision: 1 }),
+    );
+  } finally {
+    disconnect();
+  }
 });
 
 it("keeps the save of a wiki page that was answered before an older read", async () => {

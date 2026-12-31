@@ -72,7 +72,11 @@ export function patchDetail(detail: IssueDetail, patch: Patch): IssueDetail {
     parent: detail.parent && apply(detail.parent),
     links: detail.links.map((link) => ({ ...link, issue: apply(link.issue) })),
   };
-  return detail.id === patch.id ? { ...next, ...patch.detail } : next;
+  if (detail.id !== patch.id) return next;
+  // The revision stands for the title and the description together. A newer number over the old
+  // description would let the next save overwrite what somebody else wrote, without a conflict.
+  const revision = patch.detail.description === undefined ? detail.revision : next.revision;
+  return { ...next, ...patch.detail, revision };
 }
 
 const isList = (data: unknown): data is IssueList =>
@@ -105,6 +109,35 @@ export function applyPatch(queryClient: QueryClient, patch: Patch) {
   eachDetail(queryClient, (key, detail) => {
     patchQueryData(queryClient, key, patchDetail(detail, patch));
   });
+}
+
+function cachedDetails(queryClient: QueryClient): IssueDetail[] {
+  const found: IssueDetail[] = [];
+  eachDetail(queryClient, (_key, detail) => found.push(detail));
+  return found;
+}
+
+/** An issue can be cached by its ID and by its key, and one of them can be ahead. */
+function newest(details: IssueDetail[], id: string): IssueDetail | undefined {
+  return details
+    .filter((detail) => detail.id === id)
+    .sort((a, b) => b.revision - a.revision || b.updated_at - a.updated_at)[0];
+}
+
+/**
+ * Asks for an issue. When a newer revision got into the cache meanwhile, the answer was read before
+ * a save that is known here and would take it back, so what is held counts. Only what arrived
+ * meanwhile does: a server that was put back to an older state is believed.
+ */
+export async function askIssue(
+  queryClient: QueryClient,
+  ask: () => Promise<IssueDetail>,
+): Promise<IssueDetail> {
+  const before = cachedDetails(queryClient);
+  const answer = await ask();
+  const held = newest(cachedDetails(queryClient), answer.id);
+  if (!held || held.revision <= answer.revision) return answer;
+  return held.revision === newest(before, answer.id)?.revision ? answer : held;
 }
 
 /** The issue as the screens know it now. */
@@ -493,8 +526,15 @@ function place(queryClient: QueryClient, workspaceId: string, issue: Issue | Iss
       .getQueryData<Project[]>(keys.projects(workspaceId))
       ?.map((item) => [item.id, item.rank]) ?? [],
   );
+  // An entry that is ahead was saved after this answer was read, or the server was put back to an
+  // older state. It stays, and is asked for again, which tells the two apart.
+  const ahead = (held: Issue | null | undefined) => (held?.revision ?? 0) > issue.revision;
   eachList(queryClient, (key, list) => {
     if (key[1] !== workspaceId) return;
+    if (ahead(list.items.find((item) => item.id === issue.id))) {
+      unsure.push(key);
+      return;
+    }
     const query = key[2] as IssueQuery;
     const next = placeInList(
       list,
@@ -511,10 +551,16 @@ function place(queryClient: QueryClient, workspaceId: string, issue: Issue | Iss
   if (queryClient.getQueryState(byKey)?.status === "error") unsure.push(byKey);
   eachDetail(queryClient, (key, detail) => {
     if (detail.id === issue.id) {
-      patchQueryData(queryClient, key, { ...detail, ...issue });
+      const whole = "description" in issue;
+      // A summary with another revision does not bring the description that belongs to it.
+      if (ahead(detail) || (!whole && issue.revision !== detail.revision)) unsure.push(key);
+      if (ahead(detail)) return;
+      const revision = whole ? issue.revision : detail.revision;
+      patchQueryData(queryClient, key, { ...detail, ...issue, revision });
       return;
     }
     const is = (item: Issue | null) => item?.id === issue.id;
+    const takes = (item: Issue | null) => is(item) && !ahead(item);
     // It became a child of this issue, or is none any more.
     const child = issue.parent_id === detail.id && issue.deleted_at === null;
     if (child !== detail.children.some(is)) unsure.push(key);
@@ -523,9 +569,9 @@ function place(queryClient: QueryClient, workspaceId: string, issue: Issue | Iss
     }
     patchQueryData(queryClient, key, {
       ...detail,
-      children: detail.children.map((item) => (is(item) ? base : item)),
-      parent: is(detail.parent) ? base : detail.parent,
-      links: detail.links.map((link) => (is(link.issue) ? { ...link, issue: base } : link)),
+      children: detail.children.map((item) => (takes(item) ? base : item)),
+      parent: takes(detail.parent) ? base : detail.parent,
+      links: detail.links.map((link) => (takes(link.issue) ? { ...link, issue: base } : link)),
     });
   });
   // What was changed here and is still on its way stays on screen.
@@ -645,14 +691,6 @@ const nothing: Placed = {
 };
 
 /**
- * Whether the cache holds a newer title or description. The revision only grows, so this answer was
- * read before a save that is known here, and would take it back.
- */
-function outdated(queryClient: QueryClient, issue: Issue): boolean {
-  return (cachedIssue(queryClient, issue.id)?.revision ?? 0) > issue.revision;
-}
-
-/**
  * Puts an issue with all that belongs to it into the cache, wherever it is shown. isLatest says
  * whether this is the newest answer about an issue. An older one changes nothing.
  */
@@ -663,7 +701,7 @@ export function placeIssue(
   isLatest: (id: string) => boolean = () => true,
   beforeOverride?: Issue | IssueDetail,
 ): Placed {
-  if (!isLatest(issue.id) || outdated(queryClient, issue)) return nothing;
+  if (!isLatest(issue.id)) return nothing;
   const before = beforeOverride ?? cachedIssue(queryClient, issue.id);
   const projects = new Set<string>();
   const sprints = new Set<string>();
@@ -678,7 +716,7 @@ export function placeIssue(
   const unsure = place(queryClient, workspaceId, issue);
   const around = [issue.parent, ...issue.children, ...issue.links.map((link) => link.issue)];
   for (const other of around) {
-    if (!other || !isLatest(other.id) || outdated(queryClient, other)) continue;
+    if (!other || !isLatest(other.id)) continue;
     // It can be newer here than the cache. Its own message finds no difference any more.
     const known = cachedIssue(queryClient, other.id);
     unsure.push(...place(queryClient, workspaceId, other));

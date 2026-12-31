@@ -20,6 +20,7 @@ import {
 import { isLive } from "./freshness";
 import {
   applyPatch,
+  askIssue,
   cachedIssue,
   compareRank,
   type DetailPart,
@@ -328,18 +329,15 @@ export function issueQuery(workspaceId: string, ref: string) {
   const isKey = keyPattern.test(ref);
   return queryOptions({
     queryKey: isKey ? keys.issueByKey(workspaceId, ref.toUpperCase()) : keys.issue(ref),
-    queryFn: async ({ client, queryKey, signal }) => {
-      const asked = client.getQueryData<IssueDetail>(queryKey)?.revision;
-      const answer = await api.get<IssueDetail>(
-        `/issues/${encodeURIComponent(ref)}`,
-        { workspace_id: isKey ? workspaceId : undefined },
-        signal,
+    queryFn: async ({ client, signal }) => {
+      const answer = await askIssue(client, () =>
+        api.get<IssueDetail>(
+          `/issues/${encodeURIComponent(ref)}`,
+          { workspace_id: isKey ? workspaceId : undefined },
+          signal,
+        ),
       );
-      // A save answered while this was on its way is newer, and the answer would take it back. Only
-      // what arrived meanwhile counts, so a server that was put back to an older state is believed.
-      const held = client.getQueryData<IssueDetail>(queryKey);
-      const newer = held && held.revision !== asked && held.revision > answer.revision;
-      const detail = [...pending].reduce(patchDetail, newer ? held : answer);
+      const detail = [...pending].reduce(patchDetail, answer);
       // The same issue is asked for by its ID, and it brings its web addresses along.
       if (isKey) client.setQueryData(keys.issue(detail.id), detail);
       client.setQueryData(keys.issueUrls(detail.id), detail.urls);
