@@ -303,6 +303,94 @@ func TestPublicReleaseNotes(t *testing.T) {
 	nobody.send(t, "GET", path+"/"+rid+"/markdown", nil).refused(t, 404, "not_found")
 }
 
+func TestPublicWiki(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	nobody, author := w.callers[signedOut], w.callers[lead]
+	p := w.newProject(t, obj{"name": "Secret Wiki " + letters(6)})
+	spaceID := str(p, "space_id")
+	treePath := "/public/spaces/" + spaceID + "/pages"
+
+	// Off by default, identical 404 to an unknown space and without space name.
+	offRes := nobody.send(t, "GET", treePath, nil)
+	offRes.refused(t, 404, "not_found")
+	missingRes := nobody.send(t, "GET", "/public/spaces/"+unknownID+"/pages", nil)
+	missingRes.refused(t, 404, "not_found")
+	same(t, "off vs missing body", string(offRes.body), string(missingRes.body))
+	if strings.Contains(string(offRes.body), str(p, "name")) {
+		t.Fatalf("off 404 leaked space name: %s", offRes.body)
+	}
+
+	// API key and agent cannot enable public wiki.
+	w.callers[agentKey].send(t, "PATCH", "/spaces/"+spaceID, obj{"public_wiki": true}).refused(t, 403, "forbidden")
+	ownerKey := w.admin.key(t, "wiki-owner", obj{"scopes": allScopes})
+	ownerKey.send(t, "PATCH", "/spaces/"+spaceID, obj{"public_wiki": true}).refused(t, 403, "session_required")
+
+	// Signed-in manager enables public wiki.
+	updated := w.admin.object(t, "PATCH", "/spaces/"+spaceID, obj{"public_wiki": true}, "Space")
+	if b, _ := updated["public_wiki"].(bool); !b {
+		t.Fatalf("expected public_wiki=true, got %v", updated["public_wiki"])
+	}
+
+	privIssue := author.issue(t, p, obj{"title": "PrivateWikiIssueTitle"})
+	draft := author.page(t, p, obj{"title": "DraftWikiTitle", "state": "draft", "body": "hidden"})
+	pubPage := author.page(t, p, obj{"title": "PublicGuide", "parent_id": str(draft, "id"), "body": "Initial"})
+	shownFile := rawObject(t, author, "POST", "/pages/"+str(pubPage, "id")+"/files", upload{name: "shown.txt", mimeType: "text/plain", content: []byte("public-file")})
+	unrefFile := rawObject(t, author, "POST", "/pages/"+str(pubPage, "id")+"/files", upload{name: "unref.txt", mimeType: "text/plain", content: []byte("secret-file")})
+	body := strings.Join([]string{
+		"Public guide.<!-- hidden comment -->",
+		"Issue: [PrivateWikiIssueTitle](/i/" + str(privIssue, "id") + ") " + str(privIssue, "key"),
+		"Draft: [DraftWikiTitle](/p/" + str(draft, "id") + ")",
+		"File: [shown.txt](" + str(shownFile, "url") + ")",
+	}, "\n")
+	author.must(t, "PATCH", "/pages/"+str(pubPage, "id"), obj{"body": body})
+	htmlPage := author.page(t, p, obj{"title": "Chart", "kind": "html", "body": "<h1>Chart</h1>"})
+
+	treeResp := nobody.send(t, "GET", treePath, nil)
+	treeResp.want(t, 200)
+	same(t, "tree cache-control", treeResp.header.Get("Cache-Control"), "no-store")
+	same(t, "tree x-robots-tag", treeResp.header.Get("X-Robots-Tag"), "noindex")
+	tree := nobody.object(t, "GET", treePath, nil, answerOf("GET /public/spaces/{id}/pages"))
+	same(t, "only published pages in tree", len(objects(tree["items"])), 2)
+
+	detail := nobody.object(t, "GET", treePath+"/"+str(pubPage, "id"), nil, answerOf("GET /public/spaces/{id}/pages/{page}"))
+	mdResp := nobody.send(t, "GET", treePath+"/"+str(pubPage, "id")+"/markdown", nil)
+	mdResp.want(t, 200)
+	same(t, "md cache-control", mdResp.header.Get("Cache-Control"), "no-store")
+	same(t, "md x-robots-tag", mdResp.header.Get("X-Robots-Tag"), "noindex")
+	if !strings.HasPrefix(mdResp.header.Get("Content-Type"), "text/markdown") {
+		t.Fatalf("markdown Content-Type = %q", mdResp.header.Get("Content-Type"))
+	}
+	for _, hidden := range []string{"hidden comment", "PrivateWikiIssueTitle", str(privIssue, "key"), "DraftWikiTitle", str(draft, "id"), "unref.txt", str(unrefFile, "id")} {
+		if strings.Contains(str(detail, "body"), hidden) || strings.Contains(string(mdResp.body), hidden) {
+			t.Errorf("leaked %q in page JSON or Markdown", hidden)
+		}
+	}
+
+	// Shown file returns 200; unreferenced file returns 404.
+	fileResp := nobody.send(t, "GET", "/public/spaces/"+spaceID+"/files/"+str(shownFile, "id"), nil)
+	fileResp.want(t, 200)
+	same(t, "file cache-control", fileResp.header.Get("Cache-Control"), "no-store")
+	same(t, "file x-robots-tag", fileResp.header.Get("X-Robots-Tag"), "noindex")
+	nobody.send(t, "GET", "/public/spaces/"+spaceID+"/files/"+str(unrefFile, "id"), nil).refused(t, 404, "not_found")
+	nobody.send(t, "GET", treePath+"/"+str(draft, "id"), nil).refused(t, 404, "not_found")
+
+	// HTML page returns sandboxed document; markdown route returns 404.
+	htmlResp := nobody.send(t, "GET", "/public/html-pages/"+spaceID+"/"+str(htmlPage, "id"), nil)
+	htmlResp.want(t, 200)
+	same(t, "html cache-control", htmlResp.header.Get("Cache-Control"), "no-store")
+	same(t, "html x-robots-tag", htmlResp.header.Get("X-Robots-Tag"), "noindex")
+	nobody.send(t, "GET", treePath+"/"+str(htmlPage, "id")+"/markdown", nil).refused(t, 404, "not_found")
+
+	// Turning it off takes effect immediately.
+	w.admin.must(t, "PATCH", "/spaces/"+spaceID, obj{"public_wiki": false})
+	nobody.send(t, "GET", treePath, nil).refused(t, 404, "not_found")
+	nobody.send(t, "GET", treePath+"/"+str(pubPage, "id"), nil).refused(t, 404, "not_found")
+	nobody.send(t, "GET", treePath+"/"+str(pubPage, "id")+"/markdown", nil).refused(t, 404, "not_found")
+	nobody.send(t, "GET", "/public/spaces/"+spaceID+"/files/"+str(shownFile, "id"), nil).refused(t, 404, "not_found")
+	nobody.send(t, "GET", "/public/html-pages/"+spaceID+"/"+str(htmlPage, "id"), nil).refused(t, 404, "not_found")
+}
+
 // A page loads its data before it connects. What changes in between must reach it.
 func TestLiveTellsWhatChangedWhileThePageLoaded(t *testing.T) {
 	t.Parallel()

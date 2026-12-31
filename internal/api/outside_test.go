@@ -270,7 +270,7 @@ func outsideAPIWorld(t *testing.T) *outsideAPIEnv {
 		"issue": foreign.ID, "automation_id": auto.ID, "user_id": otherUser.ID, "type_id": p.Types[1].ID, "key_id": ownerKey.ID, "session_id": owner.SessionID,
 		"n": "1", "number": "1", "provider": "google", "account": account.ID, "token": invite[strings.LastIndex(invite, "/")+1:],
 		"address_id": addressID, "changeID": brainChangeID, "noteID": noteID, "pinID": pinID, "name": "APP_ENV", "allowId": allowID,
-		"work_id": plannedID, "proposal_id": proposalID, "agent_id": worker.User.ID, "node_id": workerNode.ID, "key": foreign.Key, "release": release.ID,
+		"work_id": plannedID, "proposal_id": proposalID, "agent_id": worker.User.ID, "node_id": workerNode.ID, "key": foreign.Key, "release": release.ID, "page": foreignPage.ID, "file": foreignFile.ID,
 	}
 
 	// Start the real confined runner job for Lead on own issue (disable worker briefly so only Lead's own job is polled).
@@ -536,6 +536,11 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"GET /public/projects/{id}/releases":                    skipRule,
 		"GET /public/projects/{id}/releases/{release}":          skipRule,
 		"GET /public/projects/{id}/releases/{release}/markdown": skipRule,
+		"GET /public/spaces/{id}/pages":                         skipRule,
+		"GET /public/spaces/{id}/pages/{page}":                  skipRule,
+		"GET /public/spaces/{id}/pages/{page}/markdown":         skipRule,
+		"GET /public/spaces/{id}/files/{file}":                  skipRule,
+		"GET /public/html-pages/{id}/{page}":                    skipRule,
 		"GET /invitations/{token}":                              skipRule,
 		"POST /invitations/{token}/accept":                      skipRule,
 		"POST /uploads/{token}":                                 skipRule,
@@ -778,6 +783,7 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 
 		// Wiki, templates, skills, short links.
 		"GET /workspaces/{id}/spaces":       allowRule,
+		"PATCH /spaces/{id}":                refuse(),
 		"GET /spaces/{id}/pages":            allowRule,
 		"POST /spaces/{id}/pages":           refuse("outside_scope"),
 		"GET /spaces/{id}/export":           refuse("outside_scope"),

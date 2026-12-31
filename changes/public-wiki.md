@@ -1,0 +1,3 @@
+### Added
+
+- Wikis (including the shared workspace wiki) can opt in to public reading without sign-in (`public_wiki` via `PATCH /spaces/{id}`, off by default, changeable only by a signed-in person who manages the wiki). Public routes serve the page tree (with children of hidden pages lifted to the nearest public ancestor), single pages using a standalone `PublicPage` response type, plain Markdown, active files shown in the current text of a public Markdown page, and sandboxed HTML pages with the same isolation headers as signed-in HTML pages, all with `Cache-Control: no-store`, `X-Robots-Tag: noindex`, neutral link cards, shared per-address rate limiting, and visitor filtering of links, tables, code links, short links, and references.
