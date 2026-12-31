@@ -7,7 +7,17 @@ import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { Form, Modal } from "@/features/settings/components/form";
 import { t } from "@/i18n";
+import { formatEffortLabel } from "./run-steps";
 import { ProgramTile, programDisplayName } from "./status";
+
+function proposalRepairSummary(proposal: AgentProposal): string {
+  return [
+    proposal.repair_model,
+    proposal.repair_effort ? formatEffortLabel(proposal.repair_effort) : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 interface ProposalCardProps {
   projectId: string;
@@ -20,6 +30,7 @@ interface ProposalCardProps {
 export function ProposalCard({ projectId, proposal, canManage, className }: ProposalCardProps) {
   const refuse = useRefuseProposal(projectId);
   const [acceptOpen, setAcceptOpen] = useState(false);
+  const repairSummary = proposalRepairSummary(proposal);
 
   return (
     <div className={className} data-proposal-id={proposal.id}>
@@ -35,6 +46,11 @@ export function ProposalCard({ projectId, proposal, canManage, className }: Prop
                 .filter(Boolean)
                 .join(" · ")}
             </p>
+            {repairSummary && (
+              <p className="mt-0.5 text-muted-foreground text-xs">
+                {t("agents.proposal.repair", { choice: repairSummary })}
+              </p>
+            )}
             {proposal.reason && <p className="mt-2 text-sm leading-5">{proposal.reason}</p>}
           </div>
         </div>
@@ -87,6 +103,7 @@ function AcceptProposalDialog({
 
   const list = runners.data ?? [];
   const chosenRunner = runnerId || list[0]?.id || "";
+  const repairSummary = proposalRepairSummary(proposal);
 
   return (
     <Modal
@@ -112,6 +129,11 @@ function AcceptProposalDialog({
           onClose();
         }}
       >
+        {repairSummary && (
+          <p className="text-muted-foreground text-sm">
+            {t("agents.proposal.repair", { choice: repairSummary })}
+          </p>
+        )}
         <TextField
           label={t("agents.proposal.name")}
           value={name}

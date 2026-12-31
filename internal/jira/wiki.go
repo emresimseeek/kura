@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/emresimseeek/kura/internal/mdtext"
 )
 
 // ConvertWiki converts Jira wiki markup (Text Formatting Notation, used by
@@ -170,7 +172,7 @@ func (f *wikiFrame) render(p *wikiParser) string {
 	f.flushAll(p)
 	body := strings.Join(f.blocks, "\n\n")
 	if len(body) > TextMaxBytes {
-		body, _ = truncateUTF8(body, TextMaxBytes)
+		body, _ = truncateMarkdown(body)
 		p.truncated = true
 	}
 	switch f.kind {
@@ -194,7 +196,7 @@ func (f *wikiFrame) render(p *wikiParser) string {
 			return head
 		}
 		if len(body) > TextMaxBytes {
-			body, _ = truncateUTF8(body, TextMaxBytes)
+			body, _ = truncateMarkdown(body)
 			p.truncated = true
 		}
 		return head + "\n" + prefixLines(body, "> ", "> ", ">")
@@ -1468,8 +1470,11 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 						} else {
 							code = inlineCodeSpan(body, false)
 						}
-						pieces = append(pieces, wikiPiece{kind: wpRaw, text: code})
-						atLineStart = false
+						// An empty piece would hide a "!" from a link that follows.
+						if code != "" {
+							pieces = append(pieces, wikiPiece{kind: wpRaw, text: code})
+							atLineStart = false
+						}
 						i = relCloseEnd
 						continue
 					}
@@ -1482,8 +1487,10 @@ func (p *wikiParser) parseInlineDepth(s string, baseOff int, inTable, lineStart 
 						relCloseStart := m.closeStart - baseOff
 						relCloseEnd := m.closeEnd - baseOff
 						inner := p.parseInlineDepth(s[relOpenEnd:relCloseStart], m.openEnd, inTable, atLineStart, depth+1)
-						pieces = append(pieces, wikiPiece{kind: wpRaw, text: inner})
-						atLineStart = strings.HasSuffix(inner, "\n")
+						if inner != "" {
+							pieces = append(pieces, wikiPiece{kind: wpRaw, text: inner})
+							atLineStart = strings.HasSuffix(inner, "\n")
+						}
 						i = relCloseEnd
 						continue
 					}
@@ -1705,12 +1712,19 @@ func resolveWikiEmphasis(pieces []wikiPiece) string {
 	}
 	var out strings.Builder
 	out.Grow(estBytes)
+	endsCode := false
 	for i := range n {
+		text := pieces[i].text
 		if pieces[i].kind == wpDelim {
-			out.WriteString(escapeText(pieces[i].text, false))
-		} else {
-			out.WriteString(pieces[i].text)
+			text = escapeText(text, false)
 		}
+		// Superscript and subscript markers leave nothing between their neighbors.
+		if text == "" {
+			continue
+		}
+		out.WriteString(separateCodeSpan(endsCode, text))
+		out.WriteString(text)
+		endsCode = mdtext.EndsWithCodeSpan(text)
 	}
 	return out.String()
 }

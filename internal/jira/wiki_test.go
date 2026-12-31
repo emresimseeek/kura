@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/emresimseeek/kura/internal/mdtext"
 )
 
 func TestConvertWikiExamples(t *testing.T) {
@@ -404,4 +406,32 @@ func FuzzConvertWiki(f *testing.F) {
 			t.Fatalf("unknown map exceeded bound: %d", len(res.Unknown))
 		}
 	})
+}
+
+func TestConvertWikiKeepsCodeSpansApart(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"monospace spans that touch", "{{x}}{{`<img src=x>`}}", "`x` `` `<img src=x>` ``"},
+		{"code macro after monospace", "{{a}}{code}b{code}{noformat}c{noformat}", "`a` `b` `c`"},
+		{"span that ends a color", "{color:red}{{a}}{color}{{b}}", "`a` `b`"},
+		{"markers that leave nothing", "{{a}}^{{b}}^", "`a` `b`"},
+		{"empty code", "a {code}{code}{noformat}{noformat} b", "a  b"},
+		{"empty code in a table", "|{code}{code}|x|", "|  | x |\n| --- | --- |"},
+		{"empty code before a link", "Look!{code}{code}[x|https://example.com]", "Look\\![x](https://example.com)"},
+	}
+	for _, tc := range cases {
+		if got := ConvertWiki(tc.in).Markdown; got != tc.want {
+			t.Errorf("%s: ConvertWiki(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestConvertWikiCutClosesCodeSpan(t *testing.T) {
+	// The escapes double the text, so that the limit falls into the code.
+	got := ConvertWiki(strings.Repeat("<", TextMaxBytes/2-10) + "{{" + strings.Repeat("<", 100) + "}}")
+	if !got.Truncated {
+		t.Fatal("expected Truncated = true")
+	}
+	if len(got.Markdown) > TextMaxBytes || !mdtext.EndsWithCodeSpan(got.Markdown) {
+		t.Fatalf("cut left the code open: len %d, end %q", len(got.Markdown), got.Markdown[len(got.Markdown)-30:])
+	}
 }
