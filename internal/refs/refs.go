@@ -120,6 +120,9 @@ func OutsideCode(md string, fn func(text string) string) string {
 // OutsideCodeWithSpans is OutsideCode, also giving fn the literal code spans
 // that correspond to the \x00n\x00 signs in text.
 func OutsideCodeWithSpans(md string, fn func(text string, spans []string) string) string {
+	// The signs are made of NUL, so one in the text could stand for a span that it repeats. CommonMark
+	// reads NUL as the replacement character.
+	md = strings.ReplaceAll(md, "\x00", "\uFFFD")
 	return eachBlock(md, func(line string) string { return line }, func(text string) string {
 		var out strings.Builder
 		var spans []string

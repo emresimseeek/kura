@@ -131,6 +131,7 @@ type visitorDecision struct {
 }
 
 type visitorContext struct {
+	work     *visitorWork
 	baseHost string // normalized host[:non-default-port], lowercase
 	basePath string // "" or "/subpath" without trailing slash
 	resolver visitorResolver
@@ -170,14 +171,35 @@ func (s *Service) filterTextForVisitor(ctx context.Context, q *store.Q, md strin
 	if md == "" {
 		return "", nil
 	}
+	var out string
+	err := s.prepareForVisitors(ctx, func(w *visitorWork) (err error) {
+		out, err = s.filterForVisitor(w, q, md, vr)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+// filterForVisitor is filterTextForVisitor once it is its turn.
+func (s *Service) filterForVisitor(w *visitorWork, q *store.Q, md string, vr visitorResolver) (string, error) {
+	ctx := w.ctx
 	vc := newVisitorContext(s.Cfg.BaseURL, vr)
+	vc.work = w
 	// Strip HTML comments outside code first so nothing hidden inside or split by
 	// a comment leaks or evades scanning.
 	md = refs.WithoutComments(md)
+	if !w.step(len(md)) {
+		return "", w.err
+	}
 
 	// Pass 1a: collect every candidate reference across Markdown links, short links,
 	// bare URLs/paths, HTML tags, inline targets refused by refs.Links, and bare issue keys.
 	links := refs.Links(md)
+	if !w.step(len(md)) {
+		return "", w.err
+	}
 	var shortCodes []string
 	seenCodes := map[string]bool{}
 	addCode := func(code string) {
@@ -207,6 +229,9 @@ func (s *Service) filterTextForVisitor(ctx context.Context, q *store.Q, md strin
 		}
 	}
 	for _, l := range links {
+		if !w.step(1) {
+			return "", w.err
+		}
 		recordTarget(vc.parseTarget(l.Address(md)))
 	}
 
@@ -217,6 +242,10 @@ func (s *Service) filterTextForVisitor(ctx context.Context, q *store.Q, md strin
 		vc.collectProseTargets(text, spans, recordTarget, addKey)
 		return text
 	})
+
+	if !w.step(len(md)) {
+		return "", w.err
+	}
 
 	// Resolve collected short links from DB and inspect their stored targets too.
 	if err := vc.loadShortLinks(ctx, q, shortCodes); err != nil {
@@ -239,6 +268,9 @@ func (s *Service) filterTextForVisitor(ctx context.Context, q *store.Q, md strin
 	// Pass 1b: rewrite/redact refs.Links spans, redact full list items that begin
 	// with a non-public issue link, and collect redacted reference definitions.
 	md = vc.rewriteLinks(md, links)
+	if !w.step(len(md)) {
+		return "", w.err
+	}
 
 	// Pass 2: outside code blocks and inline code spans, redact list items starting
 	// with a non-public issue key/link, redacted reference link usages, malformed or
@@ -246,9 +278,10 @@ func (s *Service) filterTextForVisitor(ctx context.Context, q *store.Q, md strin
 	// bare issue keys.
 	out := refs.OutsideCodeWithSpans(md, func(text string, spans []string) string {
 		pi := newProseIndex(text, len(vc.redactedDefs) > 0)
+		pi.work = w
 		return vc.rewriteProseRange(text, 0, len(text), 0, false, spans, pi)
 	})
-	return out, nil
+	return out, w.err
 }
 
 func newVisitorContext(baseURL string, vr visitorResolver) *visitorContext {
@@ -340,6 +373,10 @@ func (vc *visitorContext) stripBasePath(p string) (string, bool) {
 // parseTarget normalizes raw (a link target, bare URL/path, or HTML attribute value)
 // and classifies whether it points into this Kura server.
 func (vc *visitorContext) parseTarget(raw string) visitorTarget {
+	if len(raw) > visitorMaxTarget || raw == visitorHiddenTarget {
+		return visitorTarget{kind: vtInternalPrivate}
+	}
+	vc.work.step(len(raw))
 	clean := stripURLControls(html.UnescapeString(raw))
 	if clean == "" || strings.HasPrefix(clean, "#") {
 		return visitorTarget{kind: vtSafeOwn}
@@ -734,6 +771,9 @@ func (vc *visitorContext) loadTargets(ctx context.Context, q *store.Q, targets [
 	// Load public issues referenced by /w/<slug>/issue/<KEY-NUM> (or board?issue=...),
 	// scoped strictly to the named workspace slug and exact issue numbers.
 	for _, slug := range slices.Sorted(maps.Keys(slugKeyNums)) {
+		if err := vc.work.look(); err != nil {
+			return err
+		}
 		keyNums := slugKeyNums[slug]
 		for keyChunk := range slices.Chunk(slices.Sorted(maps.Keys(keyNums)), maxInQuery) {
 			var projects []struct {
@@ -808,6 +848,9 @@ func (vc *visitorContext) loadTargets(ctx context.Context, q *store.Q, targets [
 	// /public/<projectID>/issues/<KEY-NUM>, scoped strictly to that project and
 	// exact issue numbers.
 	for _, projID := range slices.Sorted(maps.Keys(projKeyNums)) {
+		if err := vc.work.look(); err != nil {
+			return err
+		}
 		var proj struct {
 			ID          string `db:"id"`
 			WorkspaceID string `db:"workspace_id"`
@@ -913,6 +956,9 @@ func (vc *visitorContext) loadTargets(ctx context.Context, q *store.Q, targets [
 	}
 
 	for _, slug := range slices.Sorted(maps.Keys(slugProjKeys)) {
+		if err := vc.work.look(); err != nil {
+			return err
+		}
 		for chunk := range slices.Chunk(compactStrings(slugProjKeys[slug]), maxInQuery) {
 			var rows []struct {
 				ID   string `db:"id"`
@@ -1016,6 +1062,9 @@ func (vc *visitorContext) loadPublicWikiTargets(ctx context.Context, q *store.Q,
 		}
 	}
 	for _, slug := range slices.Sorted(maps.Keys(wikiSlugProjKeys)) {
+		if err := vc.work.look(); err != nil {
+			return err
+		}
 		for chunk := range slices.Chunk(compactStrings(wikiSlugProjKeys[slug]), maxInQuery) {
 			var rows []visitorPublicWikiSpace
 			if err := q.SelectIn(ctx, &rows, wikiSpaceSelect+` AND LOWER(w.slug) = ? AND p.key IN (?)`, vc.resolver.workspaceID, vc.resolver.as.wiki, slug, chunk); err != nil {
@@ -1073,8 +1122,7 @@ func (vc *visitorContext) isRedactedIssueDecision(t visitorTarget, d visitorDeci
 }
 
 func (vc *visitorContext) decideRaw(raw string) (visitorTarget, visitorDecision) {
-	clean := stripURLControls(html.UnescapeString(raw))
-	if vc.rewrittenURLs[clean] {
+	if len(raw) <= visitorMaxTarget && vc.rewrittenURLs[stripURLControls(html.UnescapeString(raw))] {
 		return visitorTarget{kind: vtSafeOwn}, visitorDecision{action: vaKeep}
 	}
 	t := vc.parseTarget(raw)
@@ -1352,7 +1400,13 @@ func normalizeLabelIfFits(s string, from, to int, spans []string, pi *proseIndex
 		return true
 	}
 
-	for i := from; i < to; {
+	i := from
+	defer func() {
+		if pi != nil {
+			pi.work.step(i - from)
+		}
+	}()
+	for i < to {
 		if end := codeSignEnd(s, i); end > i && end <= to {
 			idx := parseUintASCII(s[i+1 : end-1])
 			part := s[i:end]
@@ -1499,6 +1553,9 @@ func (vc *visitorContext) rewriteLinks(md string, links []refs.Link) string {
 	}
 
 	for _, l := range sorted {
+		if !vc.work.step(1) {
+			break
+		}
 		if l.From < redactedEnd {
 			continue
 		}
@@ -1612,8 +1669,9 @@ var (
 	visitorLinkEscRe  = regexp.MustCompile(`(?i)\\[!-/:-@\[-` + "`" + `{-~]|&(?:#[0-9]{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]{1,31});`)
 )
 
+// unescapeLinkAddress leaves a target that is too long as it is: its length already decides.
 func unescapeLinkAddress(s string) string {
-	if !strings.ContainsAny(s, `\&`) {
+	if len(s) > visitorMaxTarget || !strings.ContainsAny(s, `\&`) {
 		return s
 	}
 	return visitorLinkEscRe.ReplaceAllStringFunc(s, func(tok string) string {
@@ -1831,7 +1889,12 @@ func skipAutolink(s string, i int) int {
 }
 
 type proseIndex struct {
-	textLen      int
+	work    *visitorWork
+	textLen int
+	// targetEnds[i] is where a link target that reaches i ends, and opens[i] how many "("
+	// stand before i. Both are built when first needed.
+	targetEnds   []int32
+	opens        []int32
 	brackets     []int32 // brackets[openPos] = closePos + 1 (0 = unmatched)
 	parens       []int32 // parens[openPos] = closePos + 1 (0 = unmatched)
 	nextNonSpace []int32 // nextNonSpace[i] = first index >= i that is not ASCII/Unicode space
@@ -1995,6 +2058,36 @@ func (pi *proseIndex) setNoTitleClose(last byte) {
 	}
 }
 
+// targetEnd returns where the target that begins at from ends: at the first blank that no
+// backslash takes the meaning from. It is worked out once for the whole text, so that targets
+// that begin inside one another are not each walked again.
+func (pi *proseIndex) targetEnd(text string, from int) int {
+	if pi.targetEnds == nil {
+		n := len(text)
+		ends, opens := make([]int32, n+2), make([]int32, n+1)
+		ends[n], ends[n+1] = int32(n), int32(n)
+		for i := n - 1; i >= 0; i-- {
+			switch {
+			case text[i] <= ' ':
+				ends[i] = int32(i)
+			case text[i] == '\\' && i+1 < n:
+				ends[i] = ends[i+2]
+			default:
+				ends[i] = ends[i+1]
+			}
+		}
+		for i := range n {
+			opens[i+1] = opens[i]
+			if text[i] == '(' {
+				opens[i+1]++
+			}
+		}
+		pi.targetEnds, pi.opens = ends, opens
+		pi.work.step(2 * n)
+	}
+	return int(pi.targetEnds[from])
+}
+
 // parseValidLinkRest parses an inline link target and optional title starting at
 // '(' (s[openParen] == '('), matching internal/refs link rules: it succeeds only
 // when everything after the target is whitespace, an optional valid title, and ')'.
@@ -2003,6 +2096,9 @@ func parseValidLinkRest(s string, openParen, limit int, pi *proseIndex) (target 
 		return "", 0, 0, 0, 0, 0, false, false
 	}
 	i := openParen + 1
+	if pi != nil {
+		defer func() { pi.work.step(i - openParen) }()
+	}
 	skipSpace := func() {
 		for i < limit && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
 			i++
@@ -2103,7 +2199,9 @@ func parseValidLinkRest(s string, openParen, limit int, pi *proseIndex) (target 
 
 // extractLinkTarget parses the target of an inline link starting at '(' (s[openParen] == '('),
 // using the precomputed paren match table so malformed or nested links rejected by refs.Links
-// are still parsed and checked in O(1) amortized time.
+// are still parsed and checked. It finds where the target ends without walking it. A target
+// longer than visitorMaxTarget, or with more parentheses than a link may have, comes back as one
+// to hide: targets that begin inside one another would else each be read to the same end.
 func extractLinkTarget(s string, openParen, limit int, pi *proseIndex) (target string, tFrom, tTo, end int, ok bool) {
 	if openParen >= limit || s[openParen] != '(' {
 		return "", 0, 0, 0, false
@@ -2116,6 +2214,7 @@ func extractLinkTarget(s string, openParen, limit int, pi *proseIndex) (target s
 	for i < closeParen && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
 		i++
 	}
+	pi.work.step(i - openParen)
 	if i >= closeParen {
 		return "", i, i, closeParen + 1, true
 	}
@@ -2132,6 +2231,7 @@ func extractLinkTarget(s string, openParen, limit int, pi *proseIndex) (target s
 			}
 			j++
 		}
+		pi.work.step(j - tFrom)
 		if j >= closeParen || s[j] != '>' {
 			return "", 0, 0, 0, false
 		}
@@ -2139,15 +2239,10 @@ func extractLinkTarget(s string, openParen, limit int, pi *proseIndex) (target s
 		return unescapeLinkAddress(s[tFrom:tTo]), tFrom, tTo, closeParen + 1, true
 	}
 	tFrom = i
-	j := tFrom
-	for j < closeParen && s[j] > ' ' {
-		if s[j] == '\\' && j+1 < closeParen {
-			j += 2
-			continue
-		}
-		j++
+	tTo = min(pi.targetEnd(s, tFrom), closeParen)
+	if tTo-tFrom > visitorMaxTarget || int(pi.opens[tTo]-pi.opens[tFrom]) > visitorMaxParens {
+		return visitorHiddenTarget, tFrom, tTo, closeParen + 1, true
 	}
-	tTo = j
 	return unescapeLinkAddress(s[tFrom:tTo]), tFrom, tTo, closeParen + 1, true
 }
 
@@ -2172,8 +2267,12 @@ func (vc *visitorContext) barePathLen(s string, i, limit int) int {
 
 func (vc *visitorContext) collectProseTargets(text string, spans []string, record func(visitorTarget), addKey func(string)) {
 	pi := newProseIndex(text, false)
+	pi.work = vc.work
 
 	for i := 0; i < len(text); {
+		if !vc.work.step(1) {
+			return
+		}
 		if i == 0 || text[i-1] == '\n' {
 			if cs, _, isList := listItemPrefixAt(text, i, len(text)); isList {
 				if key, ok := leadingCodeIssueKey(text, cs, len(text), spans, pi, 0); ok {
@@ -2481,6 +2580,9 @@ func (vc *visitorContext) rewriteProseRange(text string, from, to, depth int, pl
 	out.Grow(to - from)
 
 	for i := from; i < to; {
+		if !vc.work.step(1) {
+			break
+		}
 		if depth == 0 && (i == from || text[i-1] == '\n') {
 			if cs, qDepth, isList := listItemPrefixAt(text, i, to); isList {
 				if ph, redactItem := vc.leadingPrivateIssuePlaceholder(text, cs, to, spans, pi, 0); redactItem {
