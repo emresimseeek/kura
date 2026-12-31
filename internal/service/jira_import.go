@@ -292,11 +292,12 @@ type jiraDryRunFacts struct {
 }
 
 type jiraStoredMapping struct {
-	Mapping                JiraMapping      `json:"mapping"`
-	DryRun                 *JiraDryRun      `json:"dry_run,omitempty"`
-	Facts                  *jiraDryRunFacts `json:"facts,omitempty"`
-	PointsFieldExplicit    bool             `json:"points_field_explicit,omitempty"`
-	StartDateFieldExplicit bool             `json:"start_date_field_explicit,omitempty"`
+	Mapping                JiraMapping       `json:"mapping"`
+	DryRun                 *JiraDryRun       `json:"dry_run,omitempty"`
+	Facts                  *jiraDryRunFacts  `json:"facts,omitempty"`
+	Report                 *JiraImportReport `json:"report,omitempty"`
+	PointsFieldExplicit    bool              `json:"points_field_explicit,omitempty"`
+	StartDateFieldExplicit bool              `json:"start_date_field_explicit,omitempty"`
 }
 
 func defaultJiraMapping() JiraMapping {
@@ -1584,6 +1585,13 @@ func ensureScanMaps(st *jiraScanState) {
 }
 
 func (j *jiraImportSource) RunTurn(ctx context.Context, turn *ImportTurn) ImportTurnResult {
+	if turn.Import.Mode == ImportModeImport {
+		client, err := turn.Service.newJiraClient(j.kind, turn.Connection.Address, turn.Connection.Account, turn.Token)
+		if err != nil {
+			return jiraTurnError(err)
+		}
+		return j.runImportTurn(ctx, client, turn, decodeJiraStored(turn.Import.Mapping))
+	}
 	if turn.Import.Mode != ImportModeDryRun {
 		return ImportTurnResult{Outcome: ImportOutcomeFail, StopReason: "not_implemented"}
 	}
