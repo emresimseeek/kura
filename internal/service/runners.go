@@ -5410,6 +5410,9 @@ func (s *Service) RunnerEnd(ctx context.Context, ra RunnerActor, jobID string, i
 			if err != nil {
 				return err
 			}
+			if err := s.followReviewWithoutVerdict(ctx, q, j, detail); err != nil {
+				return err
+			}
 			if j.IssueID != nil && j.AgentID != nil && j.TalkID == nil {
 				if err := s.tryOwedReview(ctx, q, *j.IssueID, *j.AgentID); err != nil {
 					return err

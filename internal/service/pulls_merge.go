@@ -1270,26 +1270,39 @@ func (s *Service) requeueStaleReviewOnce(ctx context.Context, q *store.Q, p Proj
 		return err
 	}
 	latest, err := s.latestIssueReview(ctx, q, p, is.ID)
-	if err != nil || latest == nil {
+	if err != nil {
 		return err
 	}
-	switch latest.Verdict {
-	case "ok":
-		if latest.HeadSHA == headSHA || (okValidForHead != "" && latest.HeadSHA == okValidForHead) {
-			return nil
-		}
-	case "changes":
-		if latest.HeadSHA == headSHA || (skipChangesReviewID != "" && latest.ID == skipChangesReviewID) {
-			return nil
-		}
-	default:
-		return nil
-	}
-	now := s.clock().UnixMilli()
 	since, err := reviewResetAt(ctx, q, is.ID)
 	if err != nil {
 		return err
 	}
+	if latest == nil {
+		// Only a review that ran and gave no verdict is brought back: where none ever ran,
+		// whoever moved the issue into review has already heard why.
+		if oneOf(deref(is.AgentState), agentStopped, agentNeedsApproval) {
+			return nil
+		}
+		var ran bool
+		if err := q.Get(ctx, &ran, `SELECT EXISTS (SELECT 1 FROM agent_jobs WHERE issue_id = ? AND reason = ? AND state IN ('done', 'failed'))`,
+			is.ID, jobReasonReview); err != nil || !ran {
+			return err
+		}
+	} else {
+		switch latest.Verdict {
+		case "ok":
+			if latest.HeadSHA == headSHA || (okValidForHead != "" && latest.HeadSHA == okValidForHead) {
+				return nil
+			}
+		case "changes":
+			if latest.HeadSHA == headSHA || (skipChangesReviewID != "" && latest.ID == skipChangesReviewID) {
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
+	now := s.clock().UnixMilli()
 	var startedForHead bool
 	if err := q.Get(ctx, &startedForHead, `SELECT EXISTS (SELECT 1 FROM agent_jobs j
 		WHERE j.issue_id = ? AND j.reason = ? AND j.head_sha = ? AND j.created_at >= ?

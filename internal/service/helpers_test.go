@@ -193,3 +193,11 @@ var started = time.Now()
 
 // day is counted in UTC, which is the zone of new accounts.
 func day(offset int) string { return started.UTC().AddDate(0, 0, offset).Format(time.DateOnly) }
+
+// endSilentReview ends a review job without a verdict and takes back the second review Kura starts
+// for it, for tests that are about something else.
+func (e *env) endSilentReview(ra RunnerActor, job RunnerJob) {
+	e.t.Helper()
+	e.ok(e.RunnerEnd(e.t.Context(), ra, job.ID, RunnerEndInput{Attempt: job.Attempt, Outcome: "done"}))
+	e.sql(`DELETE FROM agent_jobs WHERE state = 'queued' AND prompt_extra = ?`, reviewRetryNote)
+}
