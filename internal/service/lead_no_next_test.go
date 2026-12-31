@@ -407,6 +407,10 @@ func TestLeadNoNextEventsEachNextEventStaysSilent(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		nf := newNoNextFixture(t, e)
+		// Keep this test isolated from the before_merge update line (covered by TestLeadNoNextEventsBeforeMergeLine).
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsFollow: ptr(followNever),
+		}))(t)
 		base := nf.now
 		at := base.Add(60 * time.Minute)
 		nf.now = at
@@ -2000,7 +2004,7 @@ func TestLeadNoNextEventsBeforeMergeLine(t *testing.T) {
 			if n := e.count(`SELECT COUNT(*) FROM lead_no_next_events WHERE issue_id = ?`, c.id); n != 0 {
 				t.Fatalf("expected 0 finds for %s (%s) while holder is active, got %d", c.name, c.key, n)
 			}
-			if strings.Contains(leadMsgs, c.key) {
+			if containsIssueKey(leadMsgs, c.key) {
 				t.Fatalf("expected %s (%s) omitted from lead message, got:\n%s", c.name, c.key, leadMsgs)
 			}
 			if _, shown := nf.needItemFor(c.id); shown {
@@ -2133,4 +2137,28 @@ func TestLeadNoNextEventsBeforeMergeLine(t *testing.T) {
 			t.Fatalf("expected timeout waiter since_at=%d, got %d", at60.UnixMilli(), gotTO.SinceAt)
 		}
 	})
+}
+
+func containsIssueKey(text, key string) bool {
+	if key == "" {
+		return false
+	}
+	isKeyChar := func(b byte) bool {
+		return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '-'
+	}
+	for off := 0; off < len(text); {
+		idx := strings.Index(text[off:], key)
+		if idx < 0 {
+			return false
+		}
+		start := off + idx
+		end := start + len(key)
+		leftOK := start == 0 || !isKeyChar(text[start-1])
+		rightOK := end == len(text) || !isKeyChar(text[end])
+		if leftOK && rightOK {
+			return true
+		}
+		off = start + 1
+	}
+	return false
 }
