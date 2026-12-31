@@ -89,6 +89,7 @@ func (e *env) fill() {
 	e.sql(`INSERT INTO api_keys (id, user_id, kind, name, prefix, key_hash, scopes, limited, own_names, created_at) VALUES (?, ?, 'browser', 'Mac', 'oauth', 'oauth-no-key-hash', 'read,write', FALSE, FALSE, ?)`, oauthKey, bot.UserID, now)
 	teamRoot, teamChild, talk, brainCore, brainNote := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
 	errSource, issueTpl, questionRow, reportID := store.NewID(), store.NewID(), store.NewID(), store.NewID()
+	importConn, importRun := store.NewID(), store.NewID()
 	// This row comes before that of the agent that it belongs to.
 	e.sql(`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES ('0tool', 'agent', ?, ?, 'Tool', 1, 1)`, e.owner.UserID, bot.UserID)
 	convA, convB := orderedPair("0tool", bot.UserID)
@@ -199,6 +200,10 @@ func (e *env) fill() {
 		{"short_links", "code, path, created_by, created_at", []any{"Ab12Cd3", "/i/" + first.ID, e.owner.UserID, now}},
 		{"reports", "id, sender_id, owner_id, workspace_id, issue_id, number, kind, title, decline_kind, decline_reason, declined_at, declined_by, created_at, updated_at", []any{reportID, e.owner.UserID, e.owner.UserID, e.ws.ID, first.ID, 1, "broken", odd, "declined", "Out of scope", now, bot.UserID, now, now}},
 		{"report_notices", "id, report_id, kind, ref_key, created_at", []any{store.NewID(), reportID, noticeReportDeclined, "1", now}},
+		{"import_connections", "id, workspace_id, kind, address, account, token, token_expires_at, token_version, created_by, created_at, updated_at", []any{importConn, e.ws.ID, "test_source", "https://source.example.com", "importer@example.com", "sealed", now + 86_400_000, 1, e.owner.UserID, now, now}},
+		{"imports", "id, workspace_id, connection_id, project_id, source, source_site, source_key, source_name, target_key, mode, state, mapping, place, counts, note_counts, progress_at, stop_reason, outside, started_by, started_key_id, started_via, token_version, created_at, updated_at", []any{importRun, e.ws.ID, importConn, e.p.ID, "test_source", "https://source.example.com", "SRC", "Source", e.p.Key, ImportModeImport, ImportStateStopped, "{}", `{"cursor":"1"}`, `{"issues":{"done":1,"total":2}}`, `{"note":1}`, now, ImportStopUser, true, e.owner.UserID, nil, "web", nil, now, now}},
+		{"import_records", "id, project_id, source, site, kind, external_id, local_id, state, data, created_at, updated_at", []any{store.NewID(), e.p.ID, "test_source", "https://source.example.com", "issue", "SRC-1", first.ID, ImportRecordDone, `{"note":"ok"}`, now, now}},
+		{"import_notes", "id, import_id, reason, external_id, detail, data, created_at", []any{store.NewID(), importRun, "skipped", "SRC-2", odd, `{"k":"v"}`, now}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))
@@ -442,8 +447,8 @@ func TestRestoreWithOtherKey(t *testing.T) {
 			t.Fatal(err)
 		}
 		o := &env{Service: s, t: t}
-		if n := o.count(`SELECT COUNT(*) FROM webhooks WHERE enabled`) + o.count(`SELECT COUNT(*) FROM two_factor`); n != 0 {
-			t.Errorf("%d webhooks and second factors are still on", n)
+		if n := o.count(`SELECT COUNT(*) FROM webhooks WHERE enabled`) + o.count(`SELECT COUNT(*) FROM two_factor`) + o.count(`SELECT COUNT(*) FROM import_connections WHERE token IS NOT NULL`); n != 0 {
+			t.Errorf("%d webhooks, second factors and import tokens are still present", n)
 		}
 		must(o.login("tina@example.com", password, ""))(t)
 	})
