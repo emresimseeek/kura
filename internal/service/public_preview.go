@@ -22,7 +22,14 @@ func maySwitchPublic(a Actor) error {
 	return nil
 }
 
-func (s *Service) previewWiki(ctx context.Context, q *store.Q, a Actor, spaceID string) (PublicSpace, error) {
+// PublicPreview names the page whose switch a preview takes to be on. Without
+// one it takes the switch of the whole wiki to be on.
+type PublicPreview struct {
+	WithPage     string `query:"with_page" doc:"Preview the switch of this page instead of that of the whole wiki"`
+	WithChildren bool   `query:"with_children" doc:"With with_page: the pages below it count too"`
+}
+
+func (s *Service) previewWiki(ctx context.Context, q *store.Q, a Actor, spaceID string, in PublicPreview) (PublicSpace, error) {
 	sp, err := s.space(ctx, q, a, spaceID, canManage)
 	if err != nil {
 		return PublicSpace{}, err
@@ -30,25 +37,36 @@ func (s *Service) previewWiki(ctx context.Context, q *store.Q, a Actor, spaceID 
 	if err := maySwitchPublic(a); err != nil {
 		return PublicSpace{}, err
 	}
-	return PublicSpace{ID: sp.ID, WorkspaceID: sp.WorkspaceID, ProjectID: sp.ProjectID, Name: sp.Name, preview: true}, nil
+	as := asIf{wiki: sp.ID}
+	if in.WithPage != "" {
+		var deletedAt *int64
+		if err := q.Get(ctx, &deletedAt, `SELECT deleted_at FROM pages WHERE id = ? AND space_id = ?`, in.WithPage, sp.ID); err != nil {
+			return PublicSpace{}, orNotFound(err)
+		}
+		if deletedAt != nil {
+			return PublicSpace{}, errPageDeleted
+		}
+		as = asIf{page: in.WithPage, children: in.WithChildren}
+	}
+	return publicSpace(ctx, q, sp.ID, as)
 }
 
-// PreviewPublicPages is PublicSpacePages for a wiki that may still be off.
-func (s *Service) PreviewPublicPages(ctx context.Context, a Actor, spaceID string) (PublicPageTree, error) {
+// PreviewPublicPages is PublicSpacePages with a switch that may still be off.
+func (s *Service) PreviewPublicPages(ctx context.Context, a Actor, spaceID string, in PublicPreview) (PublicPageTree, error) {
 	q := s.DB.Q()
-	sp, err := s.previewWiki(ctx, q, a, spaceID)
+	sp, err := s.previewWiki(ctx, q, a, spaceID, in)
 	if err != nil {
 		return PublicPageTree{Items: []PublicPageNode{}}, err
 	}
 	return publicPageTree(ctx, q, sp)
 }
 
-// PreviewPublicPage is PublicSpacePage for a wiki that may still be off. The
+// PreviewPublicPage is PublicSpacePage with a switch that may still be off. The
 // addresses in the answer are those of the public routes, which answer only
 // while the switch is on.
-func (s *Service) PreviewPublicPage(ctx context.Context, a Actor, spaceID, pageID string) (PublicPage, error) {
+func (s *Service) PreviewPublicPage(ctx context.Context, a Actor, spaceID, pageID string, in PublicPreview) (PublicPage, error) {
 	q := s.DB.Q()
-	sp, err := s.previewWiki(ctx, q, a, spaceID)
+	sp, err := s.previewWiki(ctx, q, a, spaceID, in)
 	if err != nil {
 		return PublicPage{}, err
 	}

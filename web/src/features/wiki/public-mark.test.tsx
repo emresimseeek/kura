@@ -46,6 +46,22 @@ const onPage = "/public/spaces/space-1/pages/page-1";
 const marks = () =>
   screen.queryAllByRole("link", { name: "Public" }).map((link) => link.getAttribute("href"));
 
+/** What the server says about who can read the page, when only the wiki has a switch. */
+const visitors = (
+  wiki: Space,
+  shown: Page,
+  project: { archived_at: number | null },
+): Page["public"] => ({
+  readable:
+    wiki.public_wiki &&
+    project.archived_at === null &&
+    shown.state === "published" &&
+    shown.archived_at === null,
+  wiki: wiki.public_wiki,
+  own: null,
+  above: null,
+});
+
 /** Opens the page as a member who reads it, once the wiki knows whether it is public. */
 async function open(options: { isPublic?: boolean; page?: Partial<Page>; archived?: number } = {}) {
   // A reader gets no editor, which these tests do not need.
@@ -71,7 +87,7 @@ async function open(options: { isPublic?: boolean; page?: Partial<Page>; archive
     "GET /workspaces/workspace-1/people": [],
     "GET /workspaces/workspace-1/labels": [],
     "GET /spaces/space-1/pages": [shown],
-    "GET /pages/page-1": shown,
+    "GET /pages/page-1": () => ({ ...shown, public: visitors(server.wiki, shown, values) }),
     "GET /pages/page-1/comments": [],
   });
   const app = renderApp("/w/acme/p/WEB/wiki/page-1");

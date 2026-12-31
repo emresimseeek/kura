@@ -72,7 +72,11 @@ export function patchDetail(detail: IssueDetail, patch: Patch): IssueDetail {
     parent: detail.parent && apply(detail.parent),
     links: detail.links.map((link) => ({ ...link, issue: apply(link.issue) })),
   };
-  return detail.id === patch.id ? { ...next, ...patch.detail } : next;
+  if (detail.id !== patch.id) return next;
+  // The revision stands for the title and the description together. A newer number over the old
+  // description would let the next save overwrite what somebody else wrote, without a conflict.
+  const revision = patch.detail.description === undefined ? detail.revision : next.revision;
+  return { ...next, ...patch.detail, revision };
 }
 
 const isList = (data: unknown): data is IssueList =>
@@ -105,6 +109,68 @@ export function applyPatch(queryClient: QueryClient, patch: Patch) {
   eachDetail(queryClient, (key, detail) => {
     patchQueryData(queryClient, key, patchDetail(detail, patch));
   });
+}
+
+function cachedDetails(queryClient: QueryClient): IssueDetail[] {
+  const found: IssueDetail[] = [];
+  eachDetail(queryClient, (_key, detail) => found.push(detail));
+  return found;
+}
+
+/** An issue can be cached by its ID and by its key, and one of them can be ahead. */
+function newest(details: IssueDetail[], id: string): IssueDetail | undefined {
+  return details
+    .filter((detail) => detail.id === id)
+    .sort((a, b) => b.revision - a.revision || b.updated_at - a.updated_at)[0];
+}
+
+/**
+ * Asks for an issue. When a newer revision got into the cache meanwhile, the answer was read before
+ * a save that is known here and would take it back, so what is held counts. Only what arrived
+ * meanwhile does: a server that was put back to an older state is believed.
+ */
+export async function askIssue(
+  queryClient: QueryClient,
+  ask: () => Promise<IssueDetail>,
+): Promise<IssueDetail> {
+  const before = cachedDetails(queryClient);
+  const answer = await ask();
+  const held = newest(cachedDetails(queryClient), answer.id);
+  if (!held || held.revision <= answer.revision) return answer;
+  return held.revision === newest(before, answer.id)?.revision ? answer : held;
+}
+
+/** Every issue that a list or an open issue holds, each as the one with the highest revision. */
+function cachedRevisions(queryClient: QueryClient): Map<string, Issue> {
+  const found = new Map<string, Issue>();
+  const add = (issue: Issue) => {
+    if ((found.get(issue.id)?.revision ?? 0) < issue.revision) found.set(issue.id, issue);
+  };
+  eachList(queryClient, (_key, list) => list.items.forEach(add));
+  eachDetail(queryClient, (_key, detail) => add(detail));
+  return found;
+}
+
+/**
+ * The rule of askIssue for the issues of a list. Only the title and its revision are taken from the
+ * cache: which issues the list holds, and everything else of them, is as the answer says. So nothing
+ * returns to a list that it has left, and nothing has to be asked for again.
+ */
+export async function askIssueList(
+  queryClient: QueryClient,
+  ask: () => Promise<IssueList>,
+): Promise<IssueList> {
+  // Read once before and once after, however long the list is.
+  const before = cachedRevisions(queryClient);
+  const answer = await ask();
+  const held = cachedRevisions(queryClient);
+  const items = answer.items.map((item) => {
+    const now = held.get(item.id);
+    if (!now || now.revision <= item.revision) return item;
+    if (now.revision === before.get(item.id)?.revision) return item;
+    return { ...item, title: now.title, revision: now.revision };
+  });
+  return { ...answer, items };
 }
 
 /** The issue as the screens know it now. */
@@ -493,8 +559,15 @@ function place(queryClient: QueryClient, workspaceId: string, issue: Issue | Iss
       .getQueryData<Project[]>(keys.projects(workspaceId))
       ?.map((item) => [item.id, item.rank]) ?? [],
   );
+  // An entry that is ahead was saved after this answer was read, or the server was put back to an
+  // older state. It stays, and is asked for again, which tells the two apart.
+  const ahead = (held: Issue | null | undefined) => (held?.revision ?? 0) > issue.revision;
   eachList(queryClient, (key, list) => {
     if (key[1] !== workspaceId) return;
+    if (ahead(list.items.find((item) => item.id === issue.id))) {
+      unsure.push(key);
+      return;
+    }
     const query = key[2] as IssueQuery;
     const next = placeInList(
       list,
@@ -511,10 +584,16 @@ function place(queryClient: QueryClient, workspaceId: string, issue: Issue | Iss
   if (queryClient.getQueryState(byKey)?.status === "error") unsure.push(byKey);
   eachDetail(queryClient, (key, detail) => {
     if (detail.id === issue.id) {
-      patchQueryData(queryClient, key, { ...detail, ...issue });
+      const whole = "description" in issue;
+      // A summary with another revision does not bring the description that belongs to it.
+      if (ahead(detail) || (!whole && issue.revision !== detail.revision)) unsure.push(key);
+      if (ahead(detail)) return;
+      const revision = whole ? issue.revision : detail.revision;
+      patchQueryData(queryClient, key, { ...detail, ...issue, revision });
       return;
     }
     const is = (item: Issue | null) => item?.id === issue.id;
+    const takes = (item: Issue | null) => is(item) && !ahead(item);
     // It became a child of this issue, or is none any more.
     const child = issue.parent_id === detail.id && issue.deleted_at === null;
     if (child !== detail.children.some(is)) unsure.push(key);
@@ -523,9 +602,9 @@ function place(queryClient: QueryClient, workspaceId: string, issue: Issue | Iss
     }
     patchQueryData(queryClient, key, {
       ...detail,
-      children: detail.children.map((item) => (is(item) ? base : item)),
-      parent: is(detail.parent) ? base : detail.parent,
-      links: detail.links.map((link) => (is(link.issue) ? { ...link, issue: base } : link)),
+      children: detail.children.map((item) => (takes(item) ? base : item)),
+      parent: takes(detail.parent) ? base : detail.parent,
+      links: detail.links.map((link) => (takes(link.issue) ? { ...link, issue: base } : link)),
     });
   });
   // What was changed here and is still on its way stays on screen.

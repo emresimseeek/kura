@@ -720,12 +720,23 @@ func agentHasRunningOrStartableJob(ctx context.Context, q *store.Q, curProject P
 			return false, err
 		}
 		if !skipBlockers {
-			_, ready, _, err := stackBlockerFor(ctx, q, *j.IssueID)
-			if err != nil {
-				return false, err
-			}
-			if !ready {
-				continue
+			// A job that waits for its blocker to finish does not start on a green one.
+			if j.Detail == waitBlockerDone {
+				open, err := openBlockersFor(ctx, q, *j.IssueID, 1)
+				if err != nil {
+					return false, err
+				}
+				if len(open) > 0 {
+					continue
+				}
+			} else {
+				_, ready, _, err := stackBlockerFor(ctx, q, *j.IssueID)
+				if err != nil {
+					return false, err
+				}
+				if !ready {
+					continue
+				}
 			}
 		}
 		return true, nil
@@ -806,7 +817,7 @@ func loadTeamIdleOpenWork(ctx context.Context, q *store.Q, p Project, readyMembe
 			if len(bs) == 0 {
 				continue
 			}
-			if p.AgentsStack {
+			if p.AgentsStack && j.Detail != waitBlockerDone {
 				_, ready, waitText, err := stackBlockerFor(ctx, q, j.IssueID)
 				if err != nil {
 					return out, err

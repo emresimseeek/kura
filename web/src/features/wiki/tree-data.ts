@@ -30,6 +30,43 @@ export function ancestors(pages: PageNode[], id: string | undefined): PageNode[]
   return result;
 }
 
+/** A page and all pages below it. */
+export function branchOf(pages: PageNode[], id: string): PageNode[] {
+  const below = new Map<string | null, PageNode[]>();
+  for (const page of pages) {
+    const beside = below.get(page.parent_id);
+    if (beside) beside.push(page);
+    else below.set(page.parent_id, [page]);
+  }
+  const branch = pages.filter((page) => page.id === id);
+  // It grows while it is walked, level by level.
+  for (const page of branch) branch.push(...(below.get(page.id) ?? []));
+  return branch;
+}
+
+/** What visitors can get of a public page: only what is published. */
+export const isPublished = (page: PageNode) =>
+  page.state === "published" && page.archived_at === null;
+
+/** Where a page lies: whether its wiki is public as a whole, and the page above it. */
+export interface Place {
+  wikiPublic: boolean;
+  parent: PageNode | undefined;
+}
+
+/**
+ * Whether moving a page makes it, or something published below it, readable without sign-in. A page
+ * moved below a public one needs no switch of its own, so whoever moves it is asked or told first.
+ */
+export function becomesPublic(pages: PageNode[], id: string, from: Place, to: Place): boolean {
+  const covers = ({ wikiPublic, parent }: Place) => wikiPublic || parent?.public_below === true;
+  return (
+    covers(to) &&
+    !covers(from) &&
+    branchOf(pages, id).some((page) => isPublished(page) && !page.is_public)
+  );
+}
+
 /** A page cannot be moved to itself or below itself. */
 export function isWithin(pages: PageNode[], id: string, rootId: string): boolean {
   return id === rootId || ancestors(pages, id).some((page) => page.id === rootId);

@@ -699,6 +699,10 @@ var cases = map[string]func(x *env) request{
 		path := x.pagePath()
 		return request{path: path, watch: path}
 	},
+	"PUT /pages/{id}/public": func(x *env) request {
+		path := x.pagePath()
+		return request{path: path + "/public", body: obj{"public": true}, watch: path}
+	},
 	"PUT /pages/{id}/confirmation": func(x *env) request {
 		path := x.pagePath()
 		return request{path: path + "/confirmation", body: obj{"revision": 1}, watch: path}

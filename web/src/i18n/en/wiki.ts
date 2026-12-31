@@ -88,6 +88,8 @@ export const wiki = {
   "move.last": "Last",
   "move.after": "After {title}",
   "move.submit": "Move page",
+  "move.becomesPublic":
+    "The new place is public: whatever is published of this page and the pages below it can then be read by anyone, without signing in.",
   "save.unsaved": "Unsaved changes",
   "save.saving": "Saving",
   "save.saved": "Saved",
@@ -218,4 +220,39 @@ export const wiki = {
   "public.address": "Public address",
   "public.mark": "Public",
   "public.markHint": "Anyone can read this without signing in. Opens what they see.",
+  "public.byThemselves": {
+    one: "{count} page is public by itself.",
+    other: "{count} pages are public by themselves.",
+  },
+  "public.openWiki": "Open the wiki",
+  "public.offTitle": "Switch the public wiki off?",
+  "public.offDescription": {
+    one: "{count} page stays public by itself. Its switch is in the menu of the page.",
+    other: "{count} pages stay public by themselves. Their switches are in the menus of the pages.",
+  },
+  "public.offConfirm": "Switch off",
+  "public.singlePages": "A single page can be made public from its menu instead.",
+  "public.page.open": "Public page",
+  "public.page.title": "Public page",
+  "public.page.description":
+    "Anyone with the address can read {title} without an account: its text, the pictures and files shown in it, and who edited it last.",
+  "public.page.switch": "This page",
+  "public.page.children": "Sub-pages too",
+  "public.page.childrenHint": {
+    one: "{count} page in all. Pages added or moved below it later are public too, also when an agent does it.",
+    other:
+      "{count} pages in all. Pages added or moved below it later are public too, also when an agent does it.",
+  },
+  "public.page.childrenLater":
+    "Pages added or moved below it later are public too, also when an agent does it.",
+  "public.page.draft": "This page is a draft. It becomes readable once it is published.",
+  "public.page.archived":
+    "This page is archived. Nobody can read it without an account until it is unarchived.",
+  "public.page.hidden":
+    "The rest of the wiki and all comments stay hidden. A link to something private only says that it needs a sign-in.",
+  "public.page.wholeWiki": "The whole wiki is public, so this page is too.",
+  "public.page.wikiSettings": "Change it in the settings",
+  "public.page.above": "Public with the sub-pages of",
+  "public.page.aboveHidden": "Public because of a page above that you cannot open.",
+  "public.page.mark": "{title} is public: open what visitors see",
 } as const;

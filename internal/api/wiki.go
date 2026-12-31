@@ -37,14 +37,18 @@ func registerWiki(r *router) {
 	}) (service.Space, error) {
 		return r.s.UpdateSpace(ctx, a, in.ID, in.Body)
 	})
-	route(r, "GET", "/spaces/{id}/public-preview", "Preview the public wiki", func(ctx context.Context, a service.Actor, in *IDPath) (service.PublicPageTree, error) {
-		return r.s.PreviewPublicPages(ctx, a, in.ID)
+	route(r, "GET", "/spaces/{id}/public-preview", "Preview the public wiki", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		service.PublicPreview
+	}) (service.PublicPageTree, error) {
+		return r.s.PreviewPublicPages(ctx, a, in.ID, in.PublicPreview)
 	})
 	route(r, "GET", "/spaces/{id}/public-preview/pages/{page}", "Preview a public wiki page", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
+		service.PublicPreview
 		Page string `path:"page"`
 	}) (service.PublicPage, error) {
-		return r.s.PreviewPublicPage(ctx, a, in.ID, in.Page)
+		return r.s.PreviewPublicPage(ctx, a, in.ID, in.Page, in.PublicPreview)
 	})
 	route(r, "GET", "/public/spaces/{id}/pages", "List public wiki pages", func(ctx context.Context, _ service.Actor, in *IDPath) (service.PublicPageTree, error) {
 		return r.s.PublicSpacePages(ctx, exchangeOf(ctx).ip, in.ID)
@@ -130,6 +134,12 @@ func registerWiki(r *router) {
 		Body service.PageInput
 	}) (service.PageDetail, error) {
 		return r.s.UpdatePage(ctx, a, in.ID, in.Body)
+	})
+	route(r, "PUT", "/pages/{id}/public", "Set the public switch of a page", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.PagePublicInput
+	}) (service.PageDetail, error) {
+		return r.s.SetPagePublic(ctx, a, in.ID, in.Body)
 	})
 	action(r, "DELETE", "/pages/{id}", "Delete a page", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath

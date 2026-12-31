@@ -40,12 +40,12 @@ func TestPublicWikiPreviewIsWhatVisitorsGet(t *testing.T) {
 			return string(raw)
 		}
 		pages := []string{other.ID, guide.ID, chart.ID}
-		tree := text(must(e.PreviewPublicPages(ctx, e.owner, space))(t))
+		tree := text(must(e.PreviewPublicPages(ctx, e.owner, space, PublicPreview{}))(t))
 		previews := map[string]string{}
 		for _, id := range pages {
-			previews[id] = text(must(e.PreviewPublicPage(ctx, e.owner, space, id))(t))
+			previews[id] = text(must(e.PreviewPublicPage(ctx, e.owner, space, id, PublicPreview{}))(t))
 		}
-		e.refused(skip(e.PreviewPublicPage(ctx, e.owner, space, draft.ID)), "not_found")
+		e.refused(skip(e.PreviewPublicPage(ctx, e.owner, space, draft.ID, PublicPreview{})), "not_found")
 
 		// The preview switched nothing on.
 		e.refused(skip(e.PublicSpacePages(ctx, "198.51.100.1", space)), "not_found")
@@ -152,23 +152,23 @@ func TestPublicPreviewNeedsTheRightOfTheSwitch(t *testing.T) {
 			{"agent", agentSession, "forbidden"},
 		} {
 			t.Log(c.name)
-			e.refused(skip(e.PreviewPublicPages(ctx, c.who, space)), c.want)
-			e.refused(skip(e.PreviewPublicPage(ctx, c.who, space, page.ID)), c.want)
+			e.refused(skip(e.PreviewPublicPages(ctx, c.who, space, PublicPreview{})), c.want)
+			e.refused(skip(e.PreviewPublicPage(ctx, c.who, space, page.ID, PublicPreview{})), c.want)
 			e.refused(skip(e.PreviewPublicReleases(ctx, c.who, e.p.ID, 0, 0)), c.want)
 		}
 
 		// A project lead switches the wiki of the project, not that of the workspace.
-		must(e.PreviewPublicPages(ctx, lead, space))(t)
+		must(e.PreviewPublicPages(ctx, lead, space, PublicPreview{}))(t)
 		must(e.PreviewPublicReleases(ctx, lead, e.p.ID, 0, 0))(t)
-		e.refused(skip(e.PreviewPublicPages(ctx, lead, shared)), "forbidden")
-		must(e.PreviewPublicPages(ctx, e.owner, shared))(t)
+		e.refused(skip(e.PreviewPublicPages(ctx, lead, shared, PublicPreview{})), "forbidden")
+		must(e.PreviewPublicPages(ctx, e.owner, shared, PublicPreview{}))(t)
 
 		// The page of another wiki is not part of this preview.
-		e.refused(skip(e.PreviewPublicPage(ctx, e.owner, shared, page.ID)), "not_found")
+		e.refused(skip(e.PreviewPublicPage(ctx, e.owner, shared, page.ID, PublicPreview{})), "not_found")
 
 		// Nothing can be switched in an archived project, so there is nothing to preview.
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{Archived: ptr(true)}))(t)
-		e.refused(skip(e.PreviewPublicPages(ctx, e.owner, space)), "archived")
+		e.refused(skip(e.PreviewPublicPages(ctx, e.owner, space, PublicPreview{})), "archived")
 		e.refused(skip(e.PreviewPublicReleases(ctx, e.owner, e.p.ID, 0, 0)), "archived")
 	})
 }

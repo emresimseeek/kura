@@ -244,12 +244,19 @@ export const keys = {
   publicIssues: (id: string) => ["public", id, "issues"],
   publicIssue: (id: string, ref: string) => ["public", id, "issue", ref],
   /** A preview asks other routes than a visitor, so the two are kept apart. */
-  publicPages: (spaceId: string, preview: boolean) => ["public", "wiki", spaceId, preview],
-  publicPage: (spaceId: string, pageId: string, preview: boolean) => [
+  publicPages: (spaceId: string, preview: boolean, mark = "") => [
     "public",
     "wiki",
     spaceId,
     preview,
+    mark,
+  ],
+  publicPage: (spaceId: string, pageId: string, preview: boolean, mark = "") => [
+    "public",
+    "wiki",
+    spaceId,
+    preview,
+    mark,
     pageId,
   ],
   publicReleases: (projectId: string, preview: boolean) => [

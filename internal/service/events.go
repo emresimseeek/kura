@@ -169,6 +169,13 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 		if err := s.onIssueReleaseEvent(ctx, q, e); err != nil {
 			return err
 		}
+		// A review may be owed until a question of the issue is closed.
+		if e.IssueID != nil && oneOf(e.Kind, "agent.answered", "agent.withdrew", "question.answered", "question.plan_decided", "question.closed") {
+			issueID := *e.IssueID
+			if err := q.BeforeCommit(func() error { return s.tryOwedReview(ctx, q, issueID, "") }); err != nil {
+				return err
+			}
+		}
 		if a.Via != "import" {
 			switch {
 			case e.Kind == "issue.reopened" && e.IssueID != nil:

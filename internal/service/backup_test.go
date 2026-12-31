@@ -198,6 +198,7 @@ func (e *env) fill() {
 		{"project_release_settings", "project_id, who, wait_minutes, updated_at", []any{e.p.ID, "top_agent", 15, now}},
 		{"project_public_release_notes", "project_id, enabled, updated_at", []any{e.p.ID, true, now}},
 		{"space_public_wiki", "space_id, enabled, updated_at", []any{space, true, now}},
+		{"page_public", "page_id, with_children, updated_at", []any{child.ID, true, now}},
 		{"release_ready_state", "release_id, project_id, dirty, is_ready, ready_seq, woken_seq, updated_at", []any{release.ID, e.p.ID, false, true, 1, 1, now}},
 		{"release_ready_wakes", "id, release_id, project_id, job_id, woken_at", []any{store.NewID(), release.ID, e.p.ID, job, now}},
 		{"release_stalls", "id, project_id, release_id, kind, open_issues_json, since_at, found_at, leader_agent_id, woken_at, job_id, ready_wake_id, escalated_at, resolved_at", []any{store.NewID(), e.p.ID, release.ID, releaseStallBlockedOpen, `[{"key":"NOVA-1","blockers":[{"key":"NOVA-2","project_id":"` + e.p.ID + `"}]}]`, now - 1_800_000, now, bot.UserID, now, job, nil, nil, nil}},

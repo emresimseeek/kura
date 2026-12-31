@@ -1,6 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useParams } from "@tanstack/react-router";
 import { api, isApiError } from "@/api/client";
+import { askIssue } from "@/api/issue-cache";
 import { keys } from "@/api/keys";
 import { projectQuery } from "@/api/projects";
 import type { IssueDetail, Workspace } from "@/api/types";
@@ -27,7 +28,7 @@ async function findIssue(
   const path = `/issues/${encodeURIComponent(ref)}`;
   const workspaces = await queryClient.fetchQuery(workspacesQuery);
   try {
-    const issue = await api.get<IssueDetail>(path, undefined, signal);
+    const issue = await askIssue(queryClient, () => api.get<IssueDetail>(path, undefined, signal));
     const project = await queryClient.fetchQuery(projectQuery(issue.project_id));
     // The screen it leads to asks by the key, and does not have to load it once more.
     queryClient.setQueryData(keys.issue(issue.id), issue);
@@ -42,7 +43,9 @@ async function findIssue(
   const matches = await Promise.all(
     workspaces.map(async (workspace) => {
       try {
-        const issue = await api.get<IssueDetail>(path, { workspace_id: workspace.id }, signal);
+        const issue = await askIssue(queryClient, () =>
+          api.get<IssueDetail>(path, { workspace_id: workspace.id }, signal),
+        );
         return { issue, workspace };
       } catch (error) {
         if (isApiError(error, "not_found")) return null;

@@ -1713,7 +1713,7 @@ func TestGreenCIAfterChangesRequiresNewWork(t *testing.T) {
 			t.Fatalf("one new commit after changes must open one review, status=%s jobs=%d", e.load(is.ID).StatusID, reviewJobCount(is.ID))
 		}
 		rj2 := f.handoffOne("inst-1")
-		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rj2)
 
 		// Conflict-resolved merge counts as new work.
 		isConf, prConf, brConf, _ := openWithChanges("Conflict merge")
@@ -1729,7 +1729,7 @@ func TestGreenCIAfterChangesRequiresNewWork(t *testing.T) {
 			t.Fatalf("conflict-resolved merge must open review")
 		}
 		rjConf := f.handoffOne("inst-1")
-		e.ok(e.RunnerEnd(ctx, f.ra, rjConf.ID, RunnerEndInput{Attempt: rjConf.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rjConf)
 
 		// Conflict resolved to base version (same blob SHA and counts, different removed line) counts as new work.
 		isToBase, prToBase, brToBase, _ := openWithChanges("Conflict resolved to base")
@@ -1744,7 +1744,7 @@ func TestGreenCIAfterChangesRequiresNewWork(t *testing.T) {
 			t.Fatalf("conflict resolved to base version must open review")
 		}
 		rjToBase := f.handoffOne("inst-1")
-		e.ok(e.RunnerEnd(ctx, f.ra, rjToBase.ID, RunnerEndInput{Attempt: rjToBase.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rjToBase)
 
 		// Merge of a non-base branch counts as new work.
 		isSide, prSide, brSide, _ := openWithChanges("Side branch merge")
@@ -1758,7 +1758,7 @@ func TestGreenCIAfterChangesRequiresNewWork(t *testing.T) {
 			t.Fatalf("merge of non-base branch must open review")
 		}
 		rjSide := f.handoffOne("inst-1")
-		e.ok(e.RunnerEnd(ctx, f.ra, rjSide.ID, RunnerEndInput{Attempt: rjSide.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rjSide)
 
 		// Octopus merge (3 parents) counts as new work.
 		isOct, prOct, brOct, hOct := openWithChanges("Octopus merge")
@@ -1773,7 +1773,7 @@ func TestGreenCIAfterChangesRequiresNewWork(t *testing.T) {
 			t.Fatalf("octopus merge must open review")
 		}
 		rjOct := f.handoffOne("inst-1")
-		e.ok(e.RunnerEnd(ctx, f.ra, rjOct.ID, RunnerEndInput{Attempt: rjOct.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rjOct)
 
 		// Too many merges (> maxMergeOnlyCommits) counts as new work.
 		isMany, prMany, brMany, _ := openWithChanges("Too many merges")
@@ -1789,7 +1789,7 @@ func TestGreenCIAfterChangesRequiresNewWork(t *testing.T) {
 			t.Fatalf("more than %d merges must be treated as new work", maxMergeOnlyCommits)
 		}
 		rjMany := f.handoffOne("inst-1")
-		e.ok(e.RunnerEnd(ctx, f.ra, rjMany.ID, RunnerEndInput{Attempt: rjMany.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rjMany)
 
 		// Work commit followed by clean base merge opens review.
 		isWM, prWM, brWM, _ := openWithChanges("Work then merge")
@@ -1803,7 +1803,7 @@ func TestGreenCIAfterChangesRequiresNewWork(t *testing.T) {
 			t.Fatalf("work commit followed by base merge must open review")
 		}
 		rjWM := f.handoffOne("inst-1")
-		e.ok(e.RunnerEnd(ctx, f.ra, rjWM.ID, RunnerEndInput{Attempt: rjWM.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, rjWM)
 
 		// GitHub error (500 on /commits/) and gone old head (404 on /compare/) both count as new work.
 		for _, tc := range []struct {
@@ -1836,7 +1836,7 @@ func TestGreenCIAfterChangesRequiresNewWork(t *testing.T) {
 				t.Fatalf("%s must be treated as new work", tc.name)
 			}
 			rjErr := f.handoffOne("inst-1")
-			e.ok(e.RunnerEnd(ctx, f.ra, rjErr.ID, RunnerEndInput{Attempt: rjErr.Attempt, Outcome: "done"}))
+			e.endSilentReview(f.ra, rjErr)
 		}
 	})
 }
@@ -1896,7 +1896,7 @@ func TestOutsidePullHeadCleanMergeAndForeignCommit(t *testing.T) {
 		finishReview := func() RunnerJob {
 			t.Helper()
 			rj := f.handoffOne("inst-1")
-			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+			e.endSilentReview(f.ra, rj)
 			return rj
 		}
 		submitReview := func(isID, verdict string) {
@@ -2141,7 +2141,7 @@ func TestOutsidePullHeadCleanMergeAndForeignCommit(t *testing.T) {
 		repo.SetPullHead(prPin, hPinForeign)
 		e.sql(`UPDATE git_changes SET head = ? WHERE repo_id = ? AND number = ?`, hPinForeign, repoID, prPin)
 		revPin := f.handoffOne("inst-1")
-		e.ok(e.RunnerEnd(ctx, f.ra, revPin.ID, RunnerEndInput{Attempt: revPin.Attempt, Outcome: "done"}))
+		e.endSilentReview(f.ra, revPin)
 		var revPinHead, revPinPushed string
 		e.ok(e.DB.Q().Get(ctx, &revPinHead, `SELECT head_sha FROM agent_jobs WHERE id = ?`, revPin.ID))
 		e.ok(e.DB.Q().Get(ctx, &revPinPushed, `SELECT pushed_head_sha FROM agent_jobs WHERE id = ?`, revPin.ID))

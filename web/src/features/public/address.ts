@@ -1,3 +1,4 @@
+import type { PreviewMark } from "@/api/public";
 import { markedAccount } from "@/api/session";
 import type { Show } from "@/components/editor/markdown-view";
 import { t } from "@/i18n";
@@ -29,8 +30,22 @@ function below(href: string, root: string): string | undefined {
 /** The sign-in that leads back to a path of this app. The sign-in refuses every other address. */
 const signInTo = (back: string) => `/sign-in?redirect=${encodeURIComponent(back)}`;
 
+/** The address of a preview, which keeps what it previews. */
+function keeping(path: string, mark?: PreviewMark): string {
+  if (!mark) return path;
+  const [before, fragment] = path.split("#", 2);
+  const query = new URLSearchParams({ with_page: mark.with_page });
+  if (mark.with_children) query.set("with_children", "true");
+  return `${before}?${query}${fragment === undefined ? "" : `#${fragment}`}`;
+}
+
 /** How a text of the wiki is shown. Signing in from a page leads to that page itself. */
-export function wikiShow(spaceId: string, pageId: string, preview: boolean): Show {
+export function wikiShow(
+  spaceId: string,
+  pageId: string,
+  preview: boolean,
+  mark?: PreviewMark,
+): Show {
   const signIn = signInTo(`/p/${pageId}`);
   return {
     words,
@@ -40,7 +55,7 @@ export function wikiShow(spaceId: string, pageId: string, preview: boolean): Sho
       const file = below(href, `/api/v1/public/spaces/${spaceId}/files`);
       if (file) return `/api/v1/files${file}`;
       const page = below(href, `/public/spaces/${spaceId}`);
-      return page === undefined ? href : `/preview/wiki/${spaceId}${page}`;
+      return page === undefined ? href : keeping(`/preview/wiki/${spaceId}${page}`, mark);
     },
   };
 }

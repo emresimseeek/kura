@@ -230,7 +230,7 @@ function PublicSwitchSkeleton({
 const publicWikiSkeleton = (label: string) => (
   <PublicSwitchSkeleton
     label={label}
-    description={t("wiki.public.switchDescription")}
+    description={`${t("wiki.public.switchDescription")} ${t("wiki.public.singlePages")}`}
     hidden={[t("wiki.public.hidden"), t("wiki.public.unfiltered")]}
     preview={t("wiki.public.previewOpen")}
   />

@@ -3,7 +3,7 @@ import { Link, Navigate } from "@tanstack/react-router";
 import { ListTree } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isApiError } from "@/api/client";
-import { publicPageQuery, publicPagesQuery } from "@/api/public";
+import { type PreviewMark, publicPageQuery, publicPagesQuery } from "@/api/public";
 import type { PublicPageNode, PublicWikiPage } from "@/api/types";
 import { Markdown } from "@/components/editor";
 import { EmptyState } from "@/components/empty-state";
@@ -48,19 +48,21 @@ interface Wiki {
   spaceId: string;
   /** Shows the wiki to who may switch it on, as a visitor would get it. */
   preview: boolean;
+  /** For a preview of the switch of one page. */
+  mark?: PreviewMark;
 }
 
 /** Link props of a page of the wiki. */
-function pageLink({ spaceId, preview }: Wiki, pageId: string) {
+function pageLink({ spaceId, preview, mark }: Wiki, pageId: string) {
   const params = { spaceId, pageId };
   return preview
-    ? ({ to: "/preview/wiki/$spaceId/pages/$pageId", params } as const)
+    ? ({ to: "/preview/wiki/$spaceId/pages/$pageId", params, search: mark ?? {} } as const)
     : ({ to: "/public/spaces/$spaceId/pages/$pageId", params } as const);
 }
 
 /** A wiki for reading without an account. */
-export function VisitorWiki({ spaceId, preview, pageId }: Wiki & { pageId?: string }) {
-  const tree = useQuery(publicPagesQuery(spaceId, preview));
+export function VisitorWiki({ spaceId, preview, mark, pageId }: Wiki & { pageId?: string }) {
+  const tree = useQuery(publicPagesQuery(spaceId, preview, mark));
   // The drawer belongs to the page it was opened on, so following a link closes it.
   const [drawer, setDrawer] = useState<string | null>(null);
   const here = pageId ?? "";
@@ -82,16 +84,16 @@ export function VisitorWiki({ spaceId, preview, pageId }: Wiki & { pageId?: stri
     );
   }
 
-  const list = <Tree wiki={{ spaceId, preview }} pages={tree.data.items} currentId={pageId} />;
+  const wiki = { spaceId, preview, mark };
+  // Where only single pages are public, the server does not say what the wiki is called. One such
+  // page stands alone, without a list of pages.
+  const name = tree.data.space.name || undefined;
+  const alone = name === undefined && tree.data.items.length === 1;
+  const list = <Tree wiki={wiki} pages={tree.data.items} currentId={pageId} />;
   return (
     <PublicPage>
-      <VisitorHeader
-        title={tree.data.space.name}
-        heading={pageId === undefined}
-        back={back}
-        preview={preview}
-      >
-        {pageId && (
+      <VisitorHeader title={name} heading={pageId === undefined} back={back} preview={preview}>
+        {pageId && !alone && (
           <Button
             variant="ghost"
             size="sm"
@@ -104,12 +106,12 @@ export function VisitorWiki({ spaceId, preview, pageId }: Wiki & { pageId?: stri
         )}
       </VisitorHeader>
       <div className="flex min-h-0 flex-1">
-        <TreeColumn withPage={pageId !== undefined}>{list}</TreeColumn>
-        <div className={pageColumnClass(pageId !== undefined)}>
+        {!alone && <TreeColumn withPage={pageId !== undefined}>{list}</TreeColumn>}
+        <div className={pageColumnClass(alone || pageId !== undefined)}>
           {pageId ? (
-            <Page key={pageId} wiki={{ spaceId, preview }} pageId={pageId} />
+            <Page key={`${pageId}:${mark?.with_page}`} wiki={wiki} pageId={pageId} />
           ) : (
-            <Start wiki={{ spaceId, preview }} pages={tree.data.items} />
+            <Start wiki={wiki} pages={tree.data.items} alone={alone} />
           )}
         </div>
       </div>
@@ -132,10 +134,10 @@ export function VisitorWiki({ spaceId, preview, pageId }: Wiki & { pageId?: stri
 }
 
 /** Beside the list the wiki starts with its first page. On a phone the list is the start. */
-function Start({ wiki, pages }: { wiki: Wiki; pages: PublicPageNode[] }) {
+function Start({ wiki, pages, alone }: { wiki: Wiki; pages: PublicPageNode[]; alone: boolean }) {
   const beside = window.matchMedia("(min-width: 64rem)").matches;
   const first = pages.find((page) => page.parent_id === null);
-  return beside && first ? <Navigate {...pageLink(wiki, first.id)} replace /> : null;
+  return (alone || beside) && first ? <Navigate {...pageLink(wiki, first.id)} replace /> : null;
 }
 
 function Tree({
@@ -195,8 +197,8 @@ function Tree({
 }
 
 function Page({ wiki, pageId }: { wiki: Wiki; pageId: string }) {
-  const page = useQuery(publicPageQuery(wiki.spaceId, pageId, wiki.preview));
-  if (page.data) return <Text page={page.data} preview={wiki.preview} />;
+  const page = useQuery(publicPageQuery(wiki.spaceId, pageId, wiki.preview, wiki.mark));
+  if (page.data) return <Text page={page.data} preview={wiki.preview} mark={wiki.mark} />;
   if (page.isPending) return <PageSkeleton />;
   return isApiError(page.error, "not_found") ? (
     <NotPublic title={t("wiki.public.missingPage")} back={`/p/${pageId}`} />
@@ -205,12 +207,12 @@ function Page({ wiki, pageId }: { wiki: Wiki; pageId: string }) {
   );
 }
 
-function Text({ page, preview }: { page: PublicWikiPage; preview: boolean }) {
+function Text({ page, preview, mark }: Pick<Wiki, "preview" | "mark"> & { page: PublicWikiPage }) {
   const content = useRef<HTMLDivElement>(null);
   const { headings, jumpTo, onReady } = useHeadingLinks(page.id, page.body, content);
   const show = useMemo(
-    () => wikiShow(page.space_id, page.id, preview),
-    [page.space_id, page.id, preview],
+    () => wikiShow(page.space_id, page.id, preview, mark),
+    [page.space_id, page.id, preview, mark],
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: once is enough.
   useEffect(() => onReady(), []);

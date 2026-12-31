@@ -1248,7 +1248,7 @@ func TestReviewRequeueAfterChangesWhileInReview(t *testing.T) {
 			t.Fatalf("expected no duplicate review job for h3, got %d", n)
 		}
 		revA2 := handoffOneJob(t, e, ra, "inst-1")
-		e.ok(e.RunnerEnd(ctx, ra, revA2.ID, RunnerEndInput{Attempt: revA2.Attempt, Outcome: "done"}))
+		e.endSilentReview(ra, revA2)
 
 		// Subcase B: agent sets In Review on h2 (afterStatusToReview starts 1 job for h2) -> CI green on h2 -> still 1 job;
 		// h3 pushed while h2 job is open -> CI green on h3 -> still 1 job, and once h2 job ends without verdict, h3 gets 1 job.
@@ -1303,7 +1303,7 @@ func TestReviewRequeueAfterChangesWhileInReview(t *testing.T) {
 			t.Fatalf("expected 1 review job for bh3 once revB2 ended without verdict (total 3), got %d", n)
 		}
 		revB3 := handoffOneJob(t, e, ra, "inst-1")
-		e.ok(e.RunnerEnd(ctx, ra, revB3.ID, RunnerEndInput{Attempt: revB3.Attempt, Outcome: "done"}))
+		e.endSilentReview(ra, revB3)
 
 		// Subcase C: clean base merge while already in In Review after changes starts NO review.
 		isC := e.issue("Clean base merge after changes", IssueInput{AssigneeID: &worker.AgentID})
