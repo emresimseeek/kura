@@ -213,6 +213,13 @@ func (s *Service) ask(ctx context.Context, asking *discovery, cfg resolvedOIDC) 
 	close(asking.done)
 }
 
+var asymmetricOIDCAlgs = []string{
+	oidc.RS256, oidc.RS384, oidc.RS512,
+	oidc.ES256, oidc.ES384, oidc.ES512,
+	oidc.PS256, oidc.PS384, oidc.PS512,
+	oidc.EdDSA,
+}
+
 func (s *Service) discover(ctx context.Context, cfg config.OIDC, fromEnv bool) (*oidcServer, error) {
 	client := s.oidcHTTP(fromEnv)
 	discoverClient := *client
@@ -256,7 +263,7 @@ func (s *Service) discover(ctx context.Context, cfg config.OIDC, fromEnv bool) (
 	// An algorithm with a shared secret, or none, is never accepted.
 	hadSigns := len(said.Signs) > 0
 	algorithms := slices.DeleteFunc(said.Signs, func(a string) bool {
-		return !oneOf(a, oidc.RS256, oidc.RS384, oidc.RS512, oidc.ES256, oidc.ES384, oidc.ES512, oidc.PS256, oidc.PS384, oidc.PS512, oidc.EdDSA)
+		return !slices.Contains(asymmetricOIDCAlgs, a)
 	})
 	if hadSigns && len(algorithms) == 0 {
 		return nil, oidcProblem("it does not support an asymmetric signing algorithm")

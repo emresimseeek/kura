@@ -97,6 +97,7 @@ export function makeProject(values: Partial<Project> = {}): Project {
     sprints_enabled: false,
     agent_approval: false,
     release_auto: false,
+    public_release_notes: false,
     agent_quiet_minutes: 60,
     agent_take_back: false,
     agents_run: false,

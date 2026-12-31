@@ -56,8 +56,8 @@ const (
 	bulkResult   = "{changed: int, failed: {id, code: id, detail: id, missing?: StandardMissing[]}[]}"
 	notifyRules  = `{email: boolean, kinds: ("assigned"|"mentioned"|"commented"|"status"|"due")[], due_reminder_minutes: int, workspaces: NotificationRule[]}`
 	calendarFeed = "{active: boolean, project_id, url?}"
-	settings     = `{name, registration, google, github, workspace_creation: "everyone"|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"|"minor"|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean, reports_project_id: string, reports_enabled: boolean, reports_reason: string}`
-	authProvider = `{provider: "google"|"github"|"oidc", source: "none"|"env"|"db", configured: boolean, enabled: boolean, client_id: string, has_secret: boolean, redirect_url: string, issuer: string, name: string, trust_email: boolean, join: boolean}`
+	settings     = `{name, registration, google, google_domains: string[], github, workspace_creation: "everyone"|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"|"minor"|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean, reports_project_id: string, reports_enabled: boolean, reports_reason: string}`
+	authProvider = `{provider: "google"|"github"|"oidc", source: "none"|"env"|"db", configured: boolean, enabled: boolean, client_id: string, has_secret: boolean, redirect_url: string, issuer: string, name: string, trust_email: boolean, join: boolean, allowed_domains: string[]}`
 )
 
 // endpoints holds every endpoint of docs/api.md, in the order of the document.
@@ -355,6 +355,7 @@ var endpoints = []endpoint{
 
 	// Wiki
 	{method: "GET", path: "/workspaces/{id}/spaces", area: workspace, answer: "Space[]"},
+	{method: "PATCH", path: "/spaces/{id}", area: project, level: manage, session: true, answer: "Space"},
 	{method: "GET", path: "/spaces/{id}/pages", area: project, answer: "PageNode[]"},
 	{method: "POST", path: "/spaces/{id}/pages", area: project, level: write, answer: "Page"},
 	{method: "GET", path: "/pages/{id}", area: project, answer: "Page"},
@@ -406,10 +407,23 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/imports/{id}", area: open, answer: "ImportRun", flow: "TestJiraImportContract", noSuccess: true},
 	{method: "PATCH", path: "/imports/{id}/mapping", area: open, answer: "ImportRun", flow: "TestJiraImportContract", noSuccess: true},
 	{method: "GET", path: "/imports/{id}/notes", area: open, answer: "ImportNote[]", flow: "TestJiraImportContract", noSuccess: true},
+	{method: "POST", path: "/imports/{id}/start", area: open, answer: "ImportRun", flow: "TestJiraImportLifecycleContract"},
+	{method: "POST", path: "/imports/{id}/stop", area: open, answer: "ImportRun", flow: "TestJiraImportLifecycleContract"},
+	{method: "POST", path: "/imports/{id}/resume", area: open, answer: "ImportRun", flow: "TestJiraImportLifecycleContract"},
+	{method: "DELETE", path: "/imports/{id}", area: open, flow: "TestJiraImportLifecycleContract"},
+	{method: "GET", path: "/imports/{id}/report", area: open, answer: "JiraImportReport", flow: "TestJiraImportLifecycleContract"},
 	{method: "GET", path: "/calendar/{token}.ics", area: open, answer: file, flow: "TestCalendarFeed"},
 	{method: "GET", path: "/public/projects/{id}", area: open, answer: "PublicProject", flow: "TestPublicProject"},
 	{method: "GET", path: "/public/projects/{id}/issues", area: open, answer: "{items: PublicIssue[], total: int}", flow: "TestPublicProject"},
 	{method: "GET", path: "/public/projects/{id}/issues/{issue}", area: open, answer: "PublicIssue & {description}", flow: "TestPublicProject"},
+	{method: "GET", path: "/public/projects/{id}/releases", area: open, answer: "{project: PublicReleaseProject, items: PublicRelease[], total: int}", flow: "TestPublicReleaseNotes"},
+	{method: "GET", path: "/public/projects/{id}/releases/{release}", area: open, answer: "PublicRelease & {project: PublicReleaseProject}", flow: "TestPublicReleaseNotes"},
+	{method: "GET", path: "/public/projects/{id}/releases/{release}/markdown", area: open, answer: file, flow: "TestPublicReleaseNotes"},
+	{method: "GET", path: "/public/spaces/{id}/pages", area: open, answer: "{space: PublicSpace, items: PublicPageNode[]}", flow: "TestPublicWiki"},
+	{method: "GET", path: "/public/spaces/{id}/pages/{page}", area: open, answer: "PublicPage", flow: "TestPublicWiki"},
+	{method: "GET", path: "/public/spaces/{id}/pages/{page}/markdown", area: open, answer: file, flow: "TestPublicWiki"},
+	{method: "GET", path: "/public/spaces/{id}/files/{file}", area: open, answer: file, flow: "TestPublicWiki"},
+	{method: "GET", path: "/public/html-pages/{id}/{page}", area: open, answer: file, flow: "TestPublicWiki"},
 
 	// Administration
 	{method: "GET", path: "/admin/overview", area: administration, answer: "{users: int, agents: int, workspaces: int, projects: int, issues: int, pages: int, files_bytes}"},

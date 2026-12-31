@@ -11,7 +11,6 @@ export const auth = {
   "signIn.continueWith": "Continue with {name}",
   "signIn.continueWithUnnamed": "Continue with single sign-on",
   "signIn.oidc": "Single sign-on",
-  "signIn.unreachable": "{name} cannot be reached right now. You can sign in with your password.",
   "signIn.or": "or",
   "register.title": "Create your account",
   "register.submit": "Create account",

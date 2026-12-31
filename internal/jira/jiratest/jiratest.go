@@ -773,6 +773,15 @@ func parseJQLProjectAndAfterKey(jql string) (projectKey, afterKey string) {
 	return projectKey, afterKey
 }
 
+func jqlOrderKeyDesc(jql string) bool {
+	upper := strings.ToUpper(jql)
+	idx := strings.Index(upper, "ORDER BY")
+	if idx < 0 {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(upper[idx+len("ORDER BY"):]), "KEY DESC")
+}
+
 func issueNum(key string) int {
 	_, n, ok := strings.Cut(key, "-")
 	if !ok {
@@ -916,6 +925,9 @@ func (f *Fake) serveSearchCloud(w http.ResponseWriter, r *http.Request) {
 	}
 	pk, _ := parseJQLProjectAndAfterKey(body.JQL)
 	list := f.liveIssues(pk)
+	if jqlOrderKeyDesc(body.JQL) {
+		slices.Reverse(list)
+	}
 	maxRes := body.MaxResults
 	if maxRes <= 0 {
 		maxRes = jira.DefaultPageSize
@@ -984,6 +996,9 @@ func (f *Fake) serveSearchServer(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		list = all
+	}
+	if jqlOrderKeyDesc(body.JQL) {
+		slices.Reverse(list)
 	}
 	maxRes := jira.DefaultPageSize
 	if body.MaxResults != nil {

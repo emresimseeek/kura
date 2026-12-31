@@ -85,7 +85,7 @@ func (e *env) fill() {
 
 	now := store.Now()
 	account, repo, link, gitIssue, change, run := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
-	runner, job, gitAction := store.NewID(), store.NewID(), store.NewID()
+	runner, job, jobInput, gitAction := store.NewID(), store.NewID(), store.NewID(), store.NewID()
 	oauthKey := store.NewID()
 	e.sql(`INSERT INTO api_keys (id, user_id, kind, name, prefix, key_hash, scopes, limited, own_names, created_at) VALUES (?, ?, 'browser', 'Mac', 'oauth', 'oauth-no-key-hash', 'read,write', FALSE, FALSE, ?)`, oauthKey, bot.UserID, now)
 	teamRoot, teamChild, talk, brainCore, brainNote := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
@@ -133,7 +133,7 @@ func (e *env) fill() {
 		{"runner_codes", "code_hash, user_id, expires_at", []any{"code-hash", e.owner.UserID, now + 60_000}},
 		{"agent_setups", "agent_id, runner_id, program, model, effort, instructions, wakes, works_for, at_once, max_minutes, git_name, git_email, enabled", []any{bot.UserID, runner, "codex", "gpt-5", "high", odd, `{"assigned":true,"answered":true,"comment":true,"mentioned":true,"ci":true}`, "owner", 2, 120, "Bot", "bot@example.com", true}},
 		{"agent_jobs", "id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, created_at", []any{job, bot.UserID, first.ID, e.p.ID, runner, "codex", "assigned", "queued", 0, odd, now}},
-		{"agent_job_inputs", "id, job_id, kind, body, created_at", []any{store.NewID(), job, "message", odd, now}},
+		{"agent_job_inputs", "id, job_id, kind, body, created_at, sent_at", []any{jobInput, job, "message", odd, now, now}},
 		{"agent_job_steps", "job_id, seq, attempt, kind, title, body, at, ms", []any{job, 0, 1, "tool", "Read", odd, now, 12}},
 		{"agent_sessions", "agent_id, issue_id, program, runner_id, session, updated_at, outside", []any{bot.UserID, first.ID, "codex", runner, "sess-1", now, true}},
 		{"agent_job_pushes", "issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at", []any{first.ID, repo, 4, "abc1234", bot.UserID, job, now}},
@@ -174,6 +174,7 @@ func (e *env) fill() {
 		{"oauth_codes", "code_hash, user_id, workspace_id, scopes, client_id, client_name, client_program, redirect_uri, code_challenge, computer, expires_at, used_at, api_key_id, created_at", []any{"oauth-code-hash", e.owner.UserID, e.ws.ID, "read,write", "kura_oc_test", "Claude Code", "claude code", "http://127.0.0.1:8080/cb", strings.Repeat("a", 43), "Mac", now + 300_000, nil, oauthKey, now}},
 		{"oauth_tokens", "token_hash, api_key_id, kind, client_id, expires_at, replaced_at, created_at", []any{"oauth-tok-hash", oauthKey, "refresh", "kura_oc_test", now + 60_000, nil, now}},
 		{"talk_waiters", "id, talk_id, project_id, issue_id, asker_agent_id, asked_agent_id, target_job_id, question_input_id, comment_id, state, reason, created_at, closed_at, deadline_at, notice_sent_at", []any{store.NewID(), talk, e.p.ID, first.ID, bot.UserID, "0tool", job, nil, question.ID, "waiting", "", now, nil, now + 900_000, nil}},
+		{"undelivered_agent_message_notices", "input_id, issue_id, old_agent_id, new_agent_id, sender_id, from_issue_id, from_issue, reason, created_at, delivered_at", []any{jobInput, first.ID, bot.UserID, nil, bot.UserID, first.ID, first.Key, "unassigned", now, nil}},
 		{"talk_questions", "question_id, talk_id, project_id, issue_id, created_at", []any{questionRow, talk, e.p.ID, first.ID, now}},
 		{"question_texts", "id, question_id, author_id, body, created_at", []any{store.NewID(), questionRow, e.owner.UserID, odd, now}},
 		{"question_receivers", "question_id, user_id, position, seen_at, seen_by, answer, answered_by, answered_at, comment_id", []any{questionRow, e.owner.UserID, 0, now, e.owner.UserID, odd, e.owner.UserID, now, question.ID}},
@@ -195,6 +196,8 @@ func (e *env) fill() {
 		{"lead_team_idle_state", "project_id, team_of, leader_agent_id, episode_at, woken_at, last_woken_at, last_blocker_id, last_blocker_key, top_blocker_id, top_blocker_key, job_id, input_id, escalated_at, summary, hold_reason, hold_until, hold_by, hold_at, updated_at", []any{e.p.ID, e.owner.UserID, bot.UserID, now, now, now, first.ID, first.Key, first.ID, first.Key, job, "inp-idle", nil, odd, odd, now + 60_000, bot.UserID, now, now}},
 		{"default_branch_red_alerts", "project_id, repo_id, branch, commit_sha, state, failed_checks, leader_agent_id, job_id, input_id, woken_at, resolved_at, created_at, updated_at", []any{e.p.ID, repo, "main", "abc1234", "woken", `[{"name":"test","url":"https://github.com/nova-works/rocket/commit/abc1234"}]`, bot.UserID, job, "inp-1", now, nil, now, now}},
 		{"project_release_settings", "project_id, who, wait_minutes, updated_at", []any{e.p.ID, "top_agent", 15, now}},
+		{"project_public_release_notes", "project_id, enabled, updated_at", []any{e.p.ID, true, now}},
+		{"space_public_wiki", "space_id, enabled, updated_at", []any{space, true, now}},
 		{"release_ready_state", "release_id, project_id, dirty, is_ready, ready_seq, woken_seq, updated_at", []any{release.ID, e.p.ID, false, true, 1, 1, now}},
 		{"release_ready_wakes", "id, release_id, project_id, job_id, woken_at", []any{store.NewID(), release.ID, e.p.ID, job, now}},
 		{"release_stalls", "id, project_id, release_id, kind, open_issues_json, since_at, found_at, leader_agent_id, woken_at, job_id, ready_wake_id, escalated_at, resolved_at", []any{store.NewID(), e.p.ID, release.ID, releaseStallBlockedOpen, `[{"key":"NOVA-1","blockers":[{"key":"NOVA-2","project_id":"` + e.p.ID + `"}]}]`, now - 1_800_000, now, bot.UserID, now, job, nil, nil, nil}},

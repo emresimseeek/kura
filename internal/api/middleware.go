@@ -160,7 +160,8 @@ const baseContentPolicy = "default-src 'none'; script-src 'self'; style-src 'sel
 	"connect-src 'self'; media-src 'self'; manifest-src 'self'; form-action 'self' https://github.com; base-uri 'none'; frame-ancestors 'none'"
 
 const (
-	htmlPagePrefix = prefix + "/html-pages/"
+	htmlPagePrefix       = prefix + "/html-pages/"
+	publicHTMLPagePrefix = prefix + "/public/html-pages/"
 	// htmlPagePolicy sandboxes HTML wiki pages even when opened directly in a tab.
 	htmlPagePolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
 		"img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
@@ -169,13 +170,13 @@ const (
 func (srv *Server) contentPolicy() string {
 	frameSrc := "'none'"
 	if base := strings.TrimSuffix(srv.s.Cfg.BaseURL, "/"); base != "" {
-		frameSrc = base + htmlPagePrefix
+		frameSrc = base + htmlPagePrefix + " " + base + publicHTMLPagePrefix
 	}
 	return baseContentPolicy + "; frame-src " + frameSrc
 }
 
 func isHTMLPage(path string) bool {
-	return strings.HasPrefix(path, htmlPagePrefix)
+	return strings.HasPrefix(path, htmlPagePrefix) || strings.HasPrefix(path, publicHTMLPagePrefix)
 }
 
 func isPageJSONWrite(r *http.Request) bool {
@@ -200,7 +201,12 @@ func (srv *Server) secured(next http.Handler) http.Handler {
 			h.Set("Cross-Origin-Opener-Policy", "same-origin")
 			h.Set("Cross-Origin-Resource-Policy", "same-origin")
 			h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-			h.Set("Cache-Control", "private, no-store")
+			if isPublicWikiPath(r.URL.Path) {
+				h.Set("Cache-Control", "no-store")
+				h.Set("X-Robots-Tag", "noindex")
+			} else {
+				h.Set("Cache-Control", "private, no-store")
+			}
 		} else {
 			h.Set("Content-Security-Policy", srv.contentPolicy())
 			h.Set("X-Content-Type-Options", "nosniff")
@@ -211,6 +217,10 @@ func (srv *Server) secured(next http.Handler) http.Handler {
 			h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 			if isAPI(r.URL.Path) {
 				h.Set("Cache-Control", "no-store")
+			}
+			if isPublicReleaseNotesPath(r.URL.Path) || isPublicWikiPath(r.URL.Path) {
+				h.Set("Cache-Control", "no-store")
+				h.Set("X-Robots-Tag", "noindex")
 			}
 		}
 		if strings.HasPrefix(srv.s.Cfg.BaseURL, "https://") {

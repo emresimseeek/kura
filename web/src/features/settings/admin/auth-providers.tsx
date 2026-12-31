@@ -10,7 +10,7 @@ import type { AuthProvider, Provider } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
 import { Section } from "@/components/layout";
-import { TextField } from "@/components/text-field";
+import { TextAreaField, TextField } from "@/components/text-field";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FieldGroup } from "@/components/ui/field";
@@ -113,10 +113,13 @@ function ProviderRow({ item }: { item: AuthProvider }) {
 
 function ProviderBody({ item }: { item: AuthProvider }) {
   const toggle = useSaveAdminSettings();
+  const isGoogle = item.provider === "google";
   const isOIDC = item.provider === "oidc";
   const [savedNotice, setSavedNotice] = useState(false);
+  const [domainsSaved, setDomainsSaved] = useState(false);
   const onToggle = (checked: boolean) => {
     setSavedNotice(false);
+    setDomainsSaved(false);
     toggle.mutate(
       item.provider === "google"
         ? { google: checked }
@@ -150,6 +153,17 @@ function ProviderBody({ item }: { item: AuthProvider }) {
             />
           )}
           <FormError error={toggle.error} />
+        </div>
+      )}
+
+      {isGoogle && item.configured && (
+        <div className="border-b pb-4">
+          <GoogleDomainsForm
+            key={item.allowed_domains.join("\n")}
+            domains={item.allowed_domains}
+            savedNotice={domainsSaved}
+            onSavedNotice={setDomainsSaved}
+          />
         </div>
       )}
 
@@ -419,5 +433,67 @@ function ProviderForm({
         />
       )}
     </>
+  );
+}
+
+function GoogleDomainsForm({
+  domains,
+  savedNotice,
+  onSavedNotice,
+}: {
+  domains: string[];
+  savedNotice: boolean;
+  onSavedNotice: (shown: boolean) => void;
+}) {
+  const save = useSaveAdminSettings();
+  const [text, setText] = useState(domains.join("\n"));
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    save.reset();
+    onSavedNotice(false);
+    const list = text
+      .split(/[\n,]+/)
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    try {
+      const saved = await save.mutateAsync({ google_domains: list });
+      setText(saved.google_domains.join("\n"));
+      onSavedNotice(true);
+    } catch {
+      // FormError renders the failure below.
+    }
+  };
+
+  return (
+    <form
+      onSubmit={(event) => void handleSubmit(event)}
+      noValidate
+      className="grid min-w-0 grid-cols-1 gap-3"
+    >
+      <TextAreaField
+        label={t("settings.instance.googleDomains")}
+        description={t("settings.instance.googleDomainsHint")}
+        placeholder="example.com"
+        rows={3}
+        spellCheck={false}
+        autoCapitalize="none"
+        autoCorrect="off"
+        className="w-full min-w-0 font-mono text-sm"
+        value={text}
+        onChange={(event) => {
+          save.reset();
+          onSavedNotice(false);
+          setText(event.target.value);
+        }}
+      />
+      <FormError error={save.error} />
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" variant="outline" size="sm" pending={save.isPending}>
+          {t("settings.instance.googleDomainsSave")}
+        </Button>
+        {savedNotice && <span role="status">{t("settings.saved")}</span>}
+      </div>
+    </form>
   );
 }
