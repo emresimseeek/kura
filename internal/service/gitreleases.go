@@ -1019,6 +1019,9 @@ func (s *Service) ReleaseForm(ctx context.Context, a Actor, id string) (out Rele
 	if err != nil {
 		return out, err
 	}
+	if a.outsideConfined() {
+		return out, errOutsideScope
+	}
 	if r.State != "planned" {
 		return out, errReleaseState
 	}
