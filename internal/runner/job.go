@@ -219,6 +219,7 @@ type runningJob struct {
 	finishing             bool
 	closingTurn           bool
 	madeCommit            bool
+	madeAgentCommit       bool
 	conflictTurns         int
 	conflictAskedParent   string
 	conflictAsked         map[string]bool
@@ -227,6 +228,9 @@ type runningJob struct {
 	keptConflictFiles     []string
 	lastPermissionRefusal string
 	lastRefusalFromNotice bool
+	toolSeq               int64
+	refusalSeq            int64
+	toolStartSeq          map[string]int64
 	leakRepairTurns       int
 	commitSubjectRetries  int
 	lastCommitSubject     string
@@ -709,6 +713,7 @@ func clonePtr[T any](p *T) *T {
 
 func (s jobState) clone() jobState {
 	s.CreatedCommits = slices.Clone(s.CreatedCommits)
+	s.RunnerMergeCommits = slices.Clone(s.RunnerMergeCommits)
 	s.SentInputs = slices.Clone(s.SentInputs)
 	s.DeliveredInputs = slices.Clone(s.DeliveredInputs)
 	s.PendingInputsAck = slices.Clone(s.PendingInputsAck)
@@ -1850,6 +1855,9 @@ func (j *runningJob) runOneSession(specPtr *program.Spec, shellNotice string, pr
 		j.closingTurn = false
 		j.lastPermissionRefusal = ""
 		j.lastRefusalFromNotice = false
+		j.toolSeq = 0
+		j.refusalSeq = 0
+		j.toolStartSeq = nil
 		j.stateMu.Unlock()
 		j.textBuf.SetClosingTurn(false)
 		_ = j.saveState()
@@ -1964,7 +1972,7 @@ func (j *runningJob) fillEndCodeStats(req *EndRequest, refreshDefault bool) {
 		return
 	}
 	j.stateMu.Lock()
-	commits := int64(len(j.state.CreatedCommits))
+	commits := j.agentCommitCountLocked()
 	baseOID := j.state.BaseOID
 	lastPushedOID := j.state.LastPushedOID
 	remoteOID := j.state.RemoteOID
@@ -2068,6 +2076,8 @@ func (j *runningJob) commitLocalOnStop() {
 	if com.Committed {
 		j.stateMu.Lock()
 		j.madeCommit = true
+		j.madeAgentCommit = true
+		j.state.AgentCommitMade = true
 		j.recordCreatedCommitLocked(com.HeadOID)
 		baseOID, remoteOID := j.state.BaseOID, j.state.RemoteOID
 		j.stateMu.Unlock()
@@ -2197,14 +2207,20 @@ func (j *runningJob) handleEvent(ev program.Event) {
 	switch ev.Kind {
 	case program.Tool:
 		j.textBuf.MarkTool()
+		j.recordToolStart(ev.Ref)
 		j.recordStep(StepTool, ev.Title, ev.Body, ev.At, 0)
 	case program.ToolResult:
 		kind := StepResult
 		if ev.Failed {
 			kind = StepError
-			j.recordPermissionRefusal(ev)
+			if program.IsPermissionRefusal(ev.Body) {
+				j.finishToolStart(ev.Ref)
+				j.recordPermissionRefusal(ev)
+			} else {
+				j.clearPermissionRefusal(ev.Ref)
+			}
 		} else {
-			j.clearPermissionRefusal()
+			j.clearPermissionRefusal(ev.Ref)
 		}
 		j.recordStep(kind, ev.Title, ev.Body, ev.At, ev.Took.Milliseconds())
 	case program.Notice:
@@ -2459,12 +2475,18 @@ func (j *runningJob) integrateTargetResult(targetOID, label string, isRemoteJobB
 		Public:            public,
 		SquashBases:       j.squashBasesFor(label, isRemoteJobBranch),
 	})
-	recordMadeCommit := func(oid string) {
+	recordCommit := func(oid string, agentCommit bool) {
 		if oid == "" {
 			return
 		}
 		j.stateMu.Lock()
 		j.madeCommit = true
+		if agentCommit {
+			j.madeAgentCommit = true
+			j.state.AgentCommitMade = true
+		} else {
+			j.recordRunnerMergeCommitLocked(oid)
+		}
 		j.recordCreatedCommitLocked(oid)
 		baseOID, remoteOID := j.state.BaseOID, j.state.RemoteOID
 		j.stateMu.Unlock()
@@ -2473,7 +2495,7 @@ func (j *runningJob) integrateTargetResult(targetOID, label string, isRemoteJobB
 		}
 	}
 	if intRes.CommittedOID != "" {
-		recordMadeCommit(intRes.CommittedOID)
+		recordCommit(intRes.CommittedOID, true)
 	}
 	if intRes.Conflicts {
 		j.runner.setWorktreeConflicts(wtKey, j.job, intRes.SecondParent, label, intRes.ConflictFiles, intRes.ConflictState, intRes.ConflictRenames)
@@ -2488,9 +2510,17 @@ func (j *runningJob) integrateTargetResult(targetOID, label string, isRemoteJobB
 			j.clearConflictAsked(secondParent)
 		}
 		if intRes.Merged {
-			recordMadeCommit(intRes.HeadOID)
+			recordCommit(intRes.HeadOID, false)
 		}
 		baseAdvanced := false
+		if intRes.Merged || (intRes.Changed && intRes.HeadOID != "") {
+			j.stateMu.Lock()
+			j.state.LastIntegratedOID = intRes.HeadOID
+			if !isRemoteJobBranch {
+				j.state.DefaultIntegrated = true
+			}
+			j.stateMu.Unlock()
+		}
 		if !isRemoteJobBranch && !intRes.Merged && intRes.Changed && intRes.HeadOID != "" {
 			j.stateMu.Lock()
 			if j.state.RemoteOID == "" && j.state.LastPushedOID == "" && !j.madeCommit && len(j.state.CreatedCommits) == 0 {
@@ -2504,9 +2534,11 @@ func (j *runningJob) integrateTargetResult(targetOID, label string, isRemoteJobB
 			j.state.RemoteOID = targetOID
 			j.stateMu.Unlock()
 			_ = j.saveState()
-		} else if baseAdvanced {
+		} else if baseAdvanced || intRes.Merged || intRes.Changed {
 			_ = j.saveState()
-			_ = j.runner.repo.NoteWorktreeBase(wtKey, intRes.HeadOID)
+			if baseAdvanced {
+				_ = j.runner.repo.NoteWorktreeBase(wtKey, intRes.HeadOID)
+			}
 		}
 	}
 
@@ -2622,6 +2654,8 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 	if committed.Committed {
 		j.stateMu.Lock()
 		j.madeCommit = true
+		j.madeAgentCommit = true
+		j.state.AgentCommitMade = true
 		j.recordCreatedCommitLocked(committed.HeadOID)
 		baseOID, remoteOID := j.state.BaseOID, j.state.RemoteOID
 		j.stateMu.Unlock()
@@ -3018,6 +3052,50 @@ func (j *runningJob) recordCreatedCommitLocked(oid string) {
 	}
 }
 
+func (j *runningJob) recordRunnerMergeCommitLocked(oid string) {
+	if oid == "" || slices.Contains(j.state.RunnerMergeCommits, oid) {
+		return
+	}
+	j.state.RunnerMergeCommits = append(j.state.RunnerMergeCommits, oid)
+	if len(j.state.RunnerMergeCommits) > maxCreatedCommits {
+		j.state.RunnerMergeCommits = j.state.RunnerMergeCommits[len(j.state.RunnerMergeCommits)-maxCreatedCommits:]
+	}
+}
+
+func (j *runningJob) agentCommitCountLocked() int64 {
+	var n int64
+	for _, oid := range j.state.CreatedCommits {
+		if !slices.Contains(j.state.RunnerMergeCommits, oid) {
+			n++
+		}
+	}
+	return n
+}
+
+func (j *runningJob) recordToolStart(ref string) {
+	if j.isClosingTurn() {
+		return
+	}
+	j.stateMu.Lock()
+	j.toolSeq++
+	if ref != "" {
+		if j.toolStartSeq == nil {
+			j.toolStartSeq = make(map[string]int64)
+		}
+		j.toolStartSeq[ref] = j.toolSeq
+	}
+	j.stateMu.Unlock()
+}
+
+func (j *runningJob) finishToolStart(ref string) {
+	if ref == "" {
+		return
+	}
+	j.stateMu.Lock()
+	delete(j.toolStartSeq, ref)
+	j.stateMu.Unlock()
+}
+
 func (j *runningJob) recordPermissionRefusal(ev program.Event) {
 	if j.isClosingTurn() {
 		return
@@ -3047,16 +3125,31 @@ func (j *runningJob) recordPermissionRefusal(ev program.Event) {
 	}
 	j.lastPermissionRefusal = formatPermissionRefusal(j.redactor.Scrub(text))
 	j.lastRefusalFromNotice = fromNotice
+	j.refusalSeq = j.toolSeq
 }
 
-func (j *runningJob) clearPermissionRefusal() {
+func (j *runningJob) clearPermissionRefusal(ref string) {
 	if j.isClosingTurn() {
 		return
 	}
 	j.stateMu.Lock()
-	j.lastPermissionRefusal = ""
-	j.lastRefusalFromNotice = false
-	j.stateMu.Unlock()
+	defer j.stateMu.Unlock()
+	var startedAt int64
+	var known bool
+	if ref != "" {
+		startedAt, known = j.toolStartSeq[ref]
+		delete(j.toolStartSeq, ref)
+	}
+	if j.lastPermissionRefusal == "" {
+		return
+	}
+	// Clear only when this result belongs to a call started after the refusal
+	// (or when the stream emits bare ToolResult events without Tool starts).
+	if (j.toolSeq == 0 && ref == "") || (known && startedAt > j.refusalSeq) {
+		j.lastPermissionRefusal = ""
+		j.lastRefusalFromNotice = false
+		j.refusalSeq = 0
+	}
 }
 
 func (j *runningJob) takePermissionRefusal() string {
@@ -3065,6 +3158,7 @@ func (j *runningJob) takePermissionRefusal() string {
 	out := j.lastPermissionRefusal
 	j.lastPermissionRefusal = ""
 	j.lastRefusalFromNotice = false
+	j.refusalSeq = 0
 	return out
 }
 
@@ -3097,17 +3191,26 @@ func (j *runningJob) madeCodeChangesInJob() bool {
 		return false
 	}
 	j.stateMu.Lock()
-	made := j.madeCommit || len(j.state.CreatedCommits) > 0
+	madeAgent := j.madeAgentCommit || j.state.AgentCommitMade
+	madeAny := j.madeCommit || len(j.state.CreatedCommits) > 0
+	defaultIntegrated := j.state.DefaultIntegrated
 	baseOID := j.state.BaseOID
+	lastIntegrated := j.state.LastIntegratedOID
 	j.stateMu.Unlock()
-	if made {
+	if madeAgent {
+		return true
+	}
+	if j.job.Reason == "conflict" && (madeAny || defaultIntegrated) {
 		return true
 	}
 	if baseOID != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		headOID, err := j.runner.repo.BranchHeadFor(ctx, j.job.Repo.Name, j.job.Issue.ID, j.job.Issue.Key, j.job.Repo.Branch, j.job.Repo.DefaultBranch, j.job.Issue.FormerKeys)
-		if err != nil || headOID != baseOID {
+		if err != nil {
+			return true
+		}
+		if headOID != baseOID && (lastIntegrated == "" || headOID != lastIntegrated) {
 			return true
 		}
 	}

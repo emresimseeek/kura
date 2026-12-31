@@ -29,9 +29,13 @@ type jobState struct {
 	BaseOID          string      `json:"base_oid,omitempty"`
 	RemoteOID        string      `json:"remote_oid,omitempty"`
 	LastPushedOID    string      `json:"last_pushed_oid,omitempty"`
-	PushedHeadSHA    string      `json:"pushed_head_sha,omitempty"`
-	CreatedCommits   []string    `json:"created_commits,omitempty"`
-	PRNumber         int         `json:"pr_number,omitempty"`
+	PushedHeadSHA      string      `json:"pushed_head_sha,omitempty"`
+	CreatedCommits     []string    `json:"created_commits,omitempty"`
+	RunnerMergeCommits []string    `json:"runner_merge_commits,omitempty"`
+	AgentCommitMade    bool        `json:"agent_commit_made,omitempty"`
+	LastIntegratedOID  string      `json:"last_integrated_oid,omitempty"`
+	DefaultIntegrated  bool        `json:"default_integrated,omitempty"`
+	PRNumber           int         `json:"pr_number,omitempty"`
 	PRURL            string      `json:"pr_url,omitempty"`
 	PRTitle          string      `json:"pr_title,omitempty"`
 	PRBody           string      `json:"pr_body,omitempty"`

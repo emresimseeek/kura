@@ -270,5 +270,279 @@ func TestPermissionRefusedDoneRetryAndLeadStop(t *testing.T) {
 		if !found {
 			t.Fatalf("expected solo issue %s in NeedsYou as failed, got %+v", soloIs.Key, needs.Items)
 		}
+
+		// 8. Runner-made merge commit ("Merged main") with no agent commit still fails on refusal;
+		// a conflict job whose whole task was that merge stays done.
+		f.now = f.now.Add(time.Minute)
+		mergeDefIs := e.issue("Merge default refusal", IssueInput{AssigneeID: &coder.UserID})
+		pm := pollAgy(1)
+		if len(pm.Jobs) != 1 || pm.Jobs[0].Issue.ID != mergeDefIs.ID {
+			t.Fatalf("expected job for %s, got %+v", mergeDefIs.Key, pm.Jobs)
+		}
+		mj := pm.Jobs[0]
+		mergeSHA := "abcdef1234567890abcdef1234567890abcdef12"
+		repoID := store.NewID()
+		e.sql(`INSERT INTO git_repos (id, workspace_id, external_id, name, private, default_branch, next_read_at, created_at) VALUES (?, ?, 527, 'acme/perm', TRUE, 'main', 0, ?)`,
+			repoID, e.ws.ID, f.now.UnixMilli())
+		e.sql(`INSERT INTO agent_job_steps (job_id, seq, attempt, kind, title, body, at, ms) VALUES (?, 1, ?, 'status', 'Merged main', 'abcdef1', ?, 0)`,
+			mj.ID, mj.Attempt, f.now.UnixMilli())
+		e.sql(`INSERT INTO agent_job_pushes (issue_id, repo_id, pr_number, head_sha, agent_id, job_id, created_at) VALUES (?, ?, 12, ?, ?, ?, ?)`,
+			mergeDefIs.ID, repoID, mergeSHA, coder.UserID, mj.ID, f.now.UnixMilli())
+		oneCommit := int64(1)
+		e.ok(e.RunnerEnd(ctx, f.ra, mj.ID, RunnerEndInput{
+			Attempt: mj.Attempt, Outcome: "done", Detail: refusal,
+			CommitsCount: &oneCommit, HeadSHA: mergeSHA, PushedHeadSHA: mergeSHA,
+		}))
+		if got := must(e.Job(ctx, e.owner, mj.ID))(t); got.State != jobFailed || !strings.HasPrefix(got.Detail, permissionRefusedPrefix) {
+			t.Fatalf("merge_default job without agent commit: got state=%q detail=%q, want failed", got.State, got.Detail)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, mergeDefIs.ID); n != 1 {
+			t.Fatalf("expected 1 retry for merge_default refusal, got %d", n)
+		}
+		// Drain retry from queue.
+		pmRetry := pollAgy(1)
+		e.ok(e.RunnerEnd(ctx, f.ra, pmRetry.Jobs[0].ID, RunnerEndInput{Attempt: pmRetry.Jobs[0].Attempt, Outcome: "stopped"}))
+
+		f.now = f.now.Add(time.Minute)
+		confIs := e.issue("Conflict clean merge", IssueInput{AssigneeID: &coder.UserID})
+		e.sql(`UPDATE agent_jobs SET reason = 'conflict', merge_default = TRUE WHERE issue_id = ? AND state = 'queued'`, confIs.ID)
+		pc := pollAgy(1)
+		if len(pc.Jobs) != 1 || pc.Jobs[0].Issue.ID != confIs.ID {
+			t.Fatalf("expected conflict job for %s, got %+v", confIs.Key, pc.Jobs)
+		}
+		cj := pc.Jobs[0]
+		e.sql(`INSERT INTO agent_job_steps (job_id, seq, attempt, kind, title, body, at, ms) VALUES (?, 1, ?, 'status', 'Merged main', 'abcdef1', ?, 0)`,
+			cj.ID, cj.Attempt, f.now.UnixMilli())
+		e.ok(e.RunnerEnd(ctx, f.ra, cj.ID, RunnerEndInput{
+			Attempt: cj.Attempt, Outcome: "done", Detail: refusal,
+			CommitsCount: &oneCommit, HeadSHA: mergeSHA, PushedHeadSHA: mergeSHA,
+		}))
+		if got := must(e.Job(ctx, e.owner, cj.ID))(t); got.State != jobDone {
+			t.Fatalf("conflict job whose merge succeeded should stay done, got state=%q detail=%q", got.State, got.Detail)
+		}
+
+		// 9. Board events (lead creating a sub-issue) and merge job events count as output.
+		f.now = f.now.Add(time.Minute)
+		leadIs := e.issue("Lead splits issue", IssueInput{AssigneeID: &coder.UserID})
+		pld := pollAgy(1)
+		if len(pld.Jobs) != 1 || pld.Jobs[0].Issue.ID != leadIs.ID {
+			t.Fatalf("expected lead job for %s, got %+v", leadIs.Key, pld.Jobs)
+		}
+		lj := pld.Jobs[0]
+		childIs := e.issue("Sub-issue", IssueInput{ParentID: &leadIs.ID})
+		e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, actor_id, job_id, via, kind, created_at) VALUES (?, ?, ?, ?, ?, ?, 'mcp', 'issue.created', ?)`,
+			store.NewID(), e.ws.ID, e.p.ID, childIs.ID, coder.UserID, lj.ID, f.now.UnixMilli())
+		e.ok(e.RunnerEnd(ctx, f.ra, lj.ID, RunnerEndInput{Attempt: lj.Attempt, Outcome: "done", Detail: refusal}))
+		if got := must(e.Job(ctx, e.owner, lj.ID))(t); got.State != jobDone {
+			t.Fatalf("lead job that created sub-issue should stay done, got state=%q detail=%q", got.State, got.Detail)
+		}
+
+		f.now = f.now.Add(time.Minute)
+		e.sql(`UPDATE projects SET agents_merge = ?, agents_rights = ? WHERE id = ?`, mergeTopAgent, rightsFull, e.p.ID)
+		mJobIs := e.issue("Merge job output", IssueInput{AssigneeID: &coder.UserID})
+		e.sql(`UPDATE agent_jobs SET agent_id = ?, program = 'codex', reason = 'merge' WHERE issue_id = ? AND state = 'queued'`, f.bot.UserID, mJobIs.ID)
+		pmj := f.poll("inst-1", nil, 1)
+		if len(pmj.Jobs) != 1 || pmj.Jobs[0].Issue.ID != mJobIs.ID {
+			t.Fatalf("expected merge job for %s, got %+v", mJobIs.Key, pmj.Jobs)
+		}
+		mj2 := pmj.Jobs[0]
+		e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, actor_id, job_id, via, kind, field, created_at) VALUES (?, ?, ?, ?, ?, ?, 'mcp', 'issue.pull_merged', 'merge', ?)`,
+			store.NewID(), e.ws.ID, e.p.ID, mJobIs.ID, f.bot.UserID, mj2.ID, f.now.UnixMilli())
+		e.ok(e.RunnerEnd(ctx, f.ra, mj2.ID, RunnerEndInput{Attempt: mj2.Attempt, Outcome: "done", Detail: refusal}))
+		if got := must(e.Job(ctx, e.owner, mj2.ID))(t); got.State != jobDone {
+			t.Fatalf("merge job that merged PR should stay done, got state=%q detail=%q", got.State, got.Detail)
+		}
+		// Restore original project merge/rights settings for later scenarios.
+		e.sql(`UPDATE projects SET agents_merge = 'person', agents_rights = 'pull_request' WHERE id = ?`, e.p.ID)
+
+		// 10. Retry preserves talk_waiter linked to an undelivered agent_message input.
+		f.now = f.now.Add(time.Minute)
+		twIs := e.issue("Talk waiter retry", IssueInput{AssigneeID: &coder.UserID})
+		ptw := pollAgy(1)
+		if len(ptw.Jobs) != 1 || ptw.Jobs[0].Issue.ID != twIs.ID {
+			t.Fatalf("expected job for %s, got %+v", twIs.Key, ptw.Jobs)
+		}
+		twj := ptw.Jobs[0]
+		var talkID string
+		if err := e.DB.Q().Get(ctx, &talkID, `SELECT id FROM project_talks WHERE project_id = ? AND agent_id = ?`, e.p.ID, f.bot.UserID); err != nil {
+			t.Fatal(err)
+		}
+		inpID := store.NewID()
+		waiterID := store.NewID()
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, created_at) VALUES (?, ?, 'agent_message', 'Status please', ?)`,
+			inpID, twj.ID, f.now.UnixMilli())
+		e.sql(`INSERT INTO talk_waiters (id, talk_id, project_id, issue_id, asker_agent_id, asked_agent_id, target_job_id, question_input_id, state, created_at, deadline_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)`,
+			waiterID, talkID, e.p.ID, twIs.ID, f.bot.UserID, coder.UserID, twj.ID, inpID, f.now.UnixMilli(), f.now.Add(10*time.Minute).UnixMilli())
+		e.ok(e.RunnerEnd(ctx, f.ra, twj.ID, RunnerEndInput{Attempt: twj.Attempt, Outcome: "done", Detail: refusal}))
+		var twState, twTarget string
+		if err := e.DB.Q().Get(ctx, &twState, `SELECT state FROM talk_waiters WHERE id = ?`, waiterID); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.DB.Q().Get(ctx, &twTarget, `SELECT target_job_id FROM talk_waiters WHERE id = ?`, waiterID); err != nil {
+			t.Fatal(err)
+		}
+		var twRetryID string
+		if err := e.DB.Q().Get(ctx, &twRetryID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, twIs.ID); err != nil {
+			t.Fatal(err)
+		}
+		if twState != "waiting" || twTarget != twRetryID {
+			t.Fatalf("expected talk waiter moved to retry job %s and still waiting, got state=%q target=%q", twRetryID, twState, twTarget)
+		}
+		ptwRetry := pollAgy(1)
+		e.ok(e.RunnerEnd(ctx, f.ra, ptwRetry.Jobs[0].ID, RunnerEndInput{Attempt: ptwRetry.Jobs[0].Attempt, Outcome: "stopped"}))
+		// Stopping the retry job closes the talk waiter and queues talk_no_answer; drain it before later polls.
+		if ptna := pollAgy(1); len(ptna.Jobs) == 1 && ptna.Jobs[0].Reason == inputKindTalkNoAnswer {
+			tj := ptna.Jobs[0]
+			tIn := must(e.PollRunner(ctx, f.ra, RunnerPollInput{
+				Instance: "inst-1", Version: "2.6.3", Platform: "linux/amd64", Free: 0,
+				Running: []RunnerRunningRef{{Job: tj.ID, Attempt: tj.Attempt}},
+			}))(t)
+			for _, g := range tIn.Inputs {
+				var ids []string
+				for _, it := range g.Items {
+					ids = append(ids, it.ID)
+				}
+				e.ok(e.RunnerInputs(ctx, f.ra, g.Job, RunnerInputsAck{Delivered: ids}))
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, tj.ID, RunnerEndInput{Attempt: tj.Attempt, Outcome: "done"}))
+		} else {
+			t.Fatalf("expected talk_no_answer job to drain after stopping retry, got %+v", ptna.Jobs)
+		}
+
+		// 11. Second refusal with a new person message starts a follow-up job;
+		// refusal after handover delivers undelivered inputs to the new assignee.
+		f.now = f.now.Add(time.Minute)
+		msgIs := e.issue("Repeat refusal with new message", IssueInput{AssigneeID: &coder.UserID})
+		pmsg1 := pollAgy(1)
+		e.ok(e.RunnerEnd(ctx, f.ra, pmsg1.Jobs[0].ID, RunnerEndInput{Attempt: pmsg1.Jobs[0].Attempt, Outcome: "done", Detail: refusal}))
+		pmsg2 := pollAgy(1)
+		if len(pmsg2.Jobs) != 1 || pmsg2.Jobs[0].Issue.ID != msgIs.ID {
+			t.Fatalf("expected second job for %s, got %+v", msgIs.Key, pmsg2.Jobs)
+		}
+		msgInpID := store.NewID()
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, author_id, body, created_at) VALUES (?, ?, 'message', ?, 'Try reading docs/api.md instead', ?)`,
+			msgInpID, pmsg2.Jobs[0].ID, e.owner.UserID, f.now.UnixMilli())
+		e.ok(e.RunnerEnd(ctx, f.ra, pmsg2.Jobs[0].ID, RunnerEndInput{Attempt: pmsg2.Jobs[0].Attempt, Outcome: "done", Detail: refusal}))
+		var nextMsgJob struct {
+			ID     string `db:"id"`
+			Reason string `db:"reason"`
+		}
+		if err := e.DB.Q().Get(ctx, &nextMsgJob, `SELECT id, reason FROM agent_jobs WHERE issue_id = ? AND state = 'queued'`, msgIs.ID); err != nil {
+			t.Fatalf("expected follow-up job queued for new message on second refusal: %v", err)
+		}
+		if nextMsgJob.Reason != "message" {
+			t.Fatalf("expected follow-up reason 'message', got %q", nextMsgJob.Reason)
+		}
+		var movedInpJob string
+		if err := e.DB.Q().Get(ctx, &movedInpJob, `SELECT job_id FROM agent_job_inputs WHERE id = ?`, msgInpID); err != nil {
+			t.Fatal(err)
+		}
+		if movedInpJob != nextMsgJob.ID {
+			t.Fatalf("expected message input moved to %s, got %s", nextMsgJob.ID, movedInpJob)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM lead_stuck_events WHERE issue_id = ?`, msgIs.ID); n != 0 {
+			t.Fatalf("expected no lead_stuck_events when new message started a follow-up job, got %d", n)
+		}
+		pmsg3 := pollAgy(1)
+		e.ok(e.RunnerEnd(ctx, f.ra, pmsg3.Jobs[0].ID, RunnerEndInput{Attempt: pmsg3.Jobs[0].Attempt, Outcome: "stopped"}))
+
+		f.now = f.now.Add(time.Minute)
+		hoIs := e.issue("Handover refusal input", IssueInput{AssigneeID: &coder.UserID})
+		pho1 := pollAgy(1)
+		if len(pho1.Jobs) != 1 || pho1.Jobs[0].Issue.ID != hoIs.ID {
+			t.Fatalf("expected job for %s, got %+v", hoIs.Key, pho1.Jobs)
+		}
+		hoInpID := store.NewID()
+		// Reassign to lead bot (which triggers lostIssueByHandover), then attach an undelivered input to the old running job.
+		must(e.UpdateIssue(ctx, e.owner, hoIs.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, author_id, body, created_at) VALUES (?, ?, 'message', ?, 'Carry this to the new assignee', ?)`,
+			hoInpID, pho1.Jobs[0].ID, e.owner.UserID, f.now.UnixMilli())
+		var newAssigneeJobID string
+		if err := e.DB.Q().Get(ctx, &newAssigneeJobID, `SELECT id FROM agent_jobs WHERE issue_id = ? AND agent_id = ? AND state = 'queued'`, hoIs.ID, f.bot.UserID); err != nil {
+			t.Fatal(err)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, pho1.Jobs[0].ID, RunnerEndInput{Attempt: pho1.Jobs[0].Attempt, Outcome: "done", Detail: refusal}))
+		var hoMovedTo, hoAgent string
+		if err := e.DB.Q().Get(ctx, &hoMovedTo, `SELECT job_id FROM agent_job_inputs WHERE id = ?`, hoInpID); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.DB.Q().Get(ctx, &hoAgent, `SELECT agent_id FROM agent_jobs WHERE id = ?`, hoMovedTo); err != nil {
+			t.Fatal(err)
+		}
+		if hoMovedTo == pho1.Jobs[0].ID || hoMovedTo != newAssigneeJobID || hoAgent != f.bot.UserID {
+			t.Fatalf("expected handover input moved to new assignee job %s (%s), got %s (%s)", newAssigneeJobID, f.bot.UserID, hoMovedTo, hoAgent)
+		}
+		phoDrain := f.poll("inst-1", nil, 1)
+		if len(phoDrain.Jobs) == 1 {
+			e.ok(e.RunnerEnd(ctx, f.ra, phoDrain.Jobs[0].ID, RunnerEndInput{Attempt: phoDrain.Jobs[0].Attempt, Outcome: "stopped"}))
+		}
+
+		// 12. Older runner step fallback handles parallel calls and non-refusal failures.
+		for _, tc := range []struct {
+			name     string
+			steps    string
+			wantFail bool
+		}{
+			{
+				name: "earlier parallel call succeeds after refusal",
+				steps: `(?, 1, ?, 'tool', 'run_command', 'echo ok', ?, 0),
+					(?, 2, ?, 'tool', 'read_file', 'secret', ?, 0),
+					(?, 3, ?, 'error', 'read_file', 'permission check failed: user denied permission', ?, 10),
+					(?, 4, ?, 'result', 'run_command', 'ok', ?, 10)`,
+				wantFail: true,
+			},
+			{
+				name: "earlier parallel call non-refusal failure after refusal",
+				steps: `(?, 1, ?, 'tool', 'run_command', 'false', ?, 0),
+					(?, 2, ?, 'tool', 'read_file', 'secret', ?, 0),
+					(?, 3, ?, 'error', 'read_file', 'permission check failed: user denied permission', ?, 10),
+					(?, 4, ?, 'error', 'run_command', 'exit status 1', ?, 10)`,
+				wantFail: true,
+			},
+			{
+				name: "later started call succeeds after refusal",
+				steps: `(?, 1, ?, 'tool', 'read_file', 'secret', ?, 0),
+					(?, 2, ?, 'error', 'read_file', 'permission check failed: user denied permission', ?, 10),
+					(?, 3, ?, 'tool', 'run_command', 'echo ok', ?, 0),
+					(?, 4, ?, 'result', 'run_command', 'ok', ?, 10)`,
+				wantFail: false,
+			},
+			{
+				name: "later started call non-refusal failure clears refusal",
+				steps: `(?, 1, ?, 'tool', 'read_file', 'secret', ?, 0),
+					(?, 2, ?, 'error', 'read_file', 'permission check failed: user denied permission', ?, 10),
+					(?, 3, ?, 'tool', 'run_command', 'false', ?, 0),
+					(?, 4, ?, 'error', 'run_command', 'exit status 1', ?, 10)`,
+				wantFail: false,
+			},
+		} {
+			f.now = f.now.Add(time.Minute)
+			parIs := e.issue("Parallel "+tc.name, IssueInput{AssigneeID: &coder.UserID})
+			ppar := pollAgy(1)
+			if len(ppar.Jobs) != 1 || ppar.Jobs[0].Issue.ID != parIs.ID {
+				t.Fatalf("%s: expected job for %s, got %+v", tc.name, parIs.Key, ppar.Jobs)
+			}
+			pj := ppar.Jobs[0]
+			ts := f.now.UnixMilli()
+			e.sql(`INSERT INTO agent_job_steps (job_id, seq, attempt, kind, title, body, at, ms) VALUES `+tc.steps,
+				pj.ID, pj.Attempt, ts,
+				pj.ID, pj.Attempt, ts,
+				pj.ID, pj.Attempt, ts,
+				pj.ID, pj.Attempt, ts)
+			e.ok(e.RunnerEnd(ctx, f.ra, pj.ID, RunnerEndInput{Attempt: pj.Attempt, Outcome: "done"}))
+			got := must(e.Job(ctx, e.owner, pj.ID))(t)
+			wantState := jobDone
+			if tc.wantFail {
+				wantState = jobFailed
+			}
+			if got.State != wantState {
+				t.Fatalf("%s: got state=%q detail=%q, want %q", tc.name, got.State, got.Detail, wantState)
+			}
+			if tc.wantFail {
+				if dr := pollAgy(1); len(dr.Jobs) == 1 {
+					e.ok(e.RunnerEnd(ctx, f.ra, dr.Jobs[0].ID, RunnerEndInput{Attempt: dr.Jobs[0].Attempt, Outcome: "stopped"}))
+				}
+			}
+		}
 	})
 }

@@ -54,6 +54,18 @@ func (s *Service) handlePermissionRefusedDone(
 		}
 	}
 	if !queued {
+		var hasInputs bool
+		if err := q.Get(ctx, &hasInputs, `SELECT EXISTS (SELECT 1 FROM agent_job_inputs WHERE job_id = ? AND delivered_at IS NULL)`, j.ID); err != nil {
+			return false, err
+		}
+		if hasInputs {
+			queued, err = s.followUpJobWith(ctx, q, ra, j, now, false, "")
+			if err != nil {
+				return false, err
+			}
+		}
+	}
+	if !queued {
 		withNote, wErr := withWaitingInputsDetail(ctx, q, j.ID, refusalDetail)
 		if wErr != nil {
 			return false, wErr
@@ -113,32 +125,83 @@ func findPermissionRefusalDetail(ctx context.Context, q *store.Q, j AgentJob, at
 	if detail != "" && detail != emptyDoneDetailText {
 		return "", nil
 	}
-	var step struct {
+	var steps []struct {
+		Seq   int64  `db:"seq"`
 		Kind  string `db:"kind"`
 		Title string `db:"title"`
 		Body  string `db:"body"`
 	}
-	err := q.Get(ctx, &step, `SELECT kind, title, body FROM agent_job_steps
+	err := q.Select(ctx, &steps, `SELECT seq, kind, title, body FROM agent_job_steps
 		WHERE job_id = ? AND attempt = ?
-			AND (kind IN ('result', 'error') OR (kind = 'status' AND title = ?))
-		ORDER BY seq DESC LIMIT 1`, j.ID, attempt, permissionRefusedTitle)
-	if store.NotFound(err) {
-		return "", nil
-	}
+			AND (kind IN ('tool', 'result', 'error') OR (kind = 'status' AND title = ?))
+		ORDER BY seq DESC LIMIT 200`, j.ID, attempt, permissionRefusedTitle)
 	if err != nil {
 		return "", err
 	}
-	if step.Kind == "status" && step.Title == permissionRefusedTitle {
-		return formatPermissionRefusalDetail(step.Body), nil
+	if len(steps) == 0 {
+		return "", nil
 	}
-	if step.Kind == "error" && isPermissionRefusalText(step.Body) {
-		body := firstNonEmptyTrimmedLine(step.Body)
-		if title := strings.TrimSpace(step.Title); title != "" && !strings.Contains(strings.ToLower(body), strings.ToLower(title)) {
-			body = title + ": " + body
+	slices.Reverse(steps)
+	openTools := map[string][]int64{}
+	hasAnyTool := false
+	var (
+		refusalDetail string
+		fromNotice    bool
+		refusalSeq    int64
+	)
+	popToolStart := func(title string) int64 {
+		list := openTools[title]
+		if len(list) == 0 {
+			return 0
 		}
-		return formatPermissionRefusalDetail(body), nil
+		start := list[0]
+		if len(list) == 1 {
+			delete(openTools, title)
+		} else {
+			openTools[title] = list[1:]
+		}
+		return start
 	}
-	return "", nil
+	clearIfAfter := func(startSeq int64) {
+		if refusalDetail == "" {
+			return
+		}
+		if !hasAnyTool || startSeq > refusalSeq {
+			refusalDetail = ""
+			fromNotice = false
+			refusalSeq = 0
+		}
+	}
+	for _, st := range steps {
+		switch {
+		case st.Kind == "tool":
+			hasAnyTool = true
+			openTools[st.Title] = append(openTools[st.Title], st.Seq)
+		case st.Kind == "status" && st.Title == permissionRefusedTitle:
+			refusalDetail = formatPermissionRefusalDetail(st.Body)
+			fromNotice = true
+			refusalSeq = st.Seq
+		case st.Kind == "error":
+			startSeq := popToolStart(st.Title)
+			if isPermissionRefusalText(st.Body) {
+				if !fromNotice || refusalDetail == "" {
+					body := firstNonEmptyTrimmedLine(st.Body)
+					if title := strings.TrimSpace(st.Title); title != "" && !strings.Contains(strings.ToLower(body), strings.ToLower(title)) {
+						body = title + ": " + body
+					}
+					refusalDetail = formatPermissionRefusalDetail(body)
+					fromNotice = false
+					refusalSeq = st.Seq
+				}
+			} else {
+				clearIfAfter(startSeq)
+			}
+		case st.Kind == "result":
+			startSeq := popToolStart(st.Title)
+			clearIfAfter(startSeq)
+		}
+	}
+	return refusalDetail, nil
 }
 
 // isPermissionRefusalText mirrors internal/runner/program.IsPermissionRefusal
@@ -185,21 +248,117 @@ func firstNonEmptyTrimmedLine(s string) string {
 	return ""
 }
 
+func jobHasAgentCommits(ctx context.Context, q *store.Q, j AgentJob, in RunnerEndInput) (bool, error) {
+	inHead := strings.ToLower(strings.TrimSpace(in.HeadSHA))
+	inPushed := strings.ToLower(strings.TrimSpace(in.PushedHeadSHA))
+	prevHead := strings.ToLower(strings.TrimSpace(j.HeadSHA))
+	hasInCommits := in.CommitsCount != nil && *in.CommitsCount > 0
+	headChanged := (inHead != "" && inHead != prevHead) || (inPushed != "" && inPushed != prevHead)
+
+	var pushes []string
+	if err := q.Select(ctx, &pushes, `SELECT head_sha FROM agent_job_pushes WHERE issue_id = ? AND job_id = ?`, *j.IssueID, j.ID); err != nil {
+		return false, err
+	}
+	if !hasInCommits && !headChanged && len(pushes) == 0 {
+		return false, nil
+	}
+	// A conflict job's purpose is to merge the target branch into the job branch.
+	if j.Reason == "conflict" {
+		return true, nil
+	}
+	// Distinguish agent commits from merge/fast-forward commits created by the runner itself.
+	var steps []struct {
+		Title string `db:"title"`
+		Body  string `db:"body"`
+	}
+	if err := q.Select(ctx, &steps, `SELECT title, body FROM agent_job_steps
+		WHERE job_id = ? AND kind = 'status'
+			AND (title LIKE 'Committed %' OR title LIKE 'Merged %' OR title LIKE 'Updated to %')`, j.ID); err != nil {
+		return false, err
+	}
+	var mergeSHAs []string
+	var updatedSHAs []string
+	for _, st := range steps {
+		switch {
+		case strings.HasPrefix(st.Title, "Committed "):
+			return true, nil
+		case strings.HasPrefix(st.Title, "Merged "):
+			if sha := leadingHexOID(st.Body); sha != "" {
+				mergeSHAs = append(mergeSHAs, sha)
+			}
+		case strings.HasPrefix(st.Title, "Updated to "):
+			if sha := leadingHexOID(st.Body); sha != "" {
+				updatedSHAs = append(updatedSHAs, sha)
+			}
+		}
+	}
+	if len(mergeSHAs) == 0 && len(updatedSHAs) == 0 {
+		return true, nil
+	}
+	isRunnerOID := func(sha string) bool {
+		low := strings.ToLower(strings.TrimSpace(sha))
+		if low == "" || low == prevHead {
+			return true
+		}
+		for _, pre := range mergeSHAs {
+			if strings.HasPrefix(low, pre) || strings.HasPrefix(pre, low) {
+				return true
+			}
+		}
+		for _, pre := range updatedSHAs {
+			if strings.HasPrefix(low, pre) || strings.HasPrefix(pre, low) {
+				return true
+			}
+		}
+		return false
+	}
+	if in.CommitsCount != nil && *in.CommitsCount > int64(len(mergeSHAs)) {
+		return true, nil
+	}
+	if inHead != "" && !isRunnerOID(inHead) {
+		return true, nil
+	}
+	if inPushed != "" && !isRunnerOID(inPushed) {
+		return true, nil
+	}
+	for _, sha := range pushes {
+		if !isRunnerOID(sha) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func leadingHexOID(s string) string {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return ""
+	}
+	tok := strings.ToLower(fields[0])
+	if len(tok) < 7 {
+		return ""
+	}
+	for _, c := range tok {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return ""
+		}
+	}
+	return tok
+}
+
 func jobHasIssueOutput(ctx context.Context, q *store.Q, j AgentJob, in RunnerEndInput) (bool, error) {
 	if !oneOf(j.Reason, jobReasonReview, jobReasonMerge) {
-		if in.CommitsCount != nil && *in.CommitsCount > 0 {
-			return true, nil
+		if hasCommits, err := jobHasAgentCommits(ctx, q, j, in); err != nil || hasCommits {
+			return hasCommits, err
 		}
-		inHead := strings.ToLower(strings.TrimSpace(in.HeadSHA))
-		inPushed := strings.ToLower(strings.TrimSpace(in.PushedHeadSHA))
-		prevHead := strings.ToLower(strings.TrimSpace(j.HeadSHA))
-		if (inHead != "" && inHead != prevHead) || (inPushed != "" && inPushed != prevHead) {
-			return true, nil
-		}
-		var hasPush bool
-		if err := q.Get(ctx, &hasPush, `SELECT EXISTS (SELECT 1 FROM agent_job_pushes WHERE issue_id = ? AND job_id = ?)`, *j.IssueID, j.ID); err != nil || hasPush {
-			return hasPush, err
-		}
+	}
+	var hasIssueEvent bool
+	if err := q.Get(ctx, &hasIssueEvent, `SELECT EXISTS (SELECT 1 FROM events e
+		WHERE e.job_id = ? AND e.kind IN ('issue.created', 'issue.updated', 'issue.resolved', 'issue.reopened', 'issue.deleted', 'issue.restored', 'issue.planned', 'issue.pull_merged')
+			AND (e.issue_id = ? OR EXISTS (SELECT 1 FROM issues c WHERE c.id = e.issue_id AND c.parent_id = ?)))
+		OR EXISTS (SELECT 1 FROM issues c WHERE c.parent_id = ? AND c.created_by_job_id = ?)`,
+		j.ID, *j.IssueID, *j.IssueID, *j.IssueID, j.ID); err != nil || hasIssueEvent {
+		return hasIssueEvent, err
 	}
 	startedAt := j.CreatedAt
 	if j.FirstStartedAt != nil && *j.FirstStartedAt > 0 {
@@ -351,6 +510,9 @@ func (s *Service) queuePermissionRefusalRetry(ctx context.Context, q *store.Q, r
 	}
 	if len(inputs) > 0 {
 		if err := q.Exec(ctx, `UPDATE agent_job_inputs SET job_id = ? WHERE job_id = ? AND delivered_at IS NULL`, nextID, ended.ID); err != nil {
+			return false, err
+		}
+		if err := moveTalkWaiters(ctx, q, ended.ID, nextID); err != nil {
 			return false, err
 		}
 	}

@@ -15,7 +15,7 @@ import (
 )
 
 func TestJobReportsPermissionRefusalOnCleanEmptyEnd(t *testing.T) {
-	runCase := func(t *testing.T, withRepo bool, emit func(sess *captureSendSession, spec program.Spec)) EndRequest {
+	runCaseWith := func(t *testing.T, withRepo bool, reason string, mergeDefault bool, emit func(sess *captureSendSession, spec program.Spec)) EndRequest {
 		t.Helper()
 		fs := newFakeServer(t, "kura_runner_perm")
 		var repoSpec *JobRepo
@@ -32,6 +32,15 @@ func TestJobReportsPermissionRefusalOnCleanEmptyEnd(t *testing.T) {
 			mustGit(t, wt, "add", "existing.txt")
 			mustGit(t, wt, "commit", "-m", "seed branch")
 			mustGit(t, wt, "push", bare, "HEAD:refs/heads/kura/kur-527")
+			if mergeDefault {
+				mustGit(t, wt, "checkout", "main")
+				if err := os.WriteFile(filepath.Join(wt, "main-ahead.txt"), []byte("main\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				mustGit(t, wt, "add", "main-ahead.txt")
+				mustGit(t, wt, "commit", "-m", "advance main")
+				mustGit(t, wt, "push", bare, "HEAD:refs/heads/main")
+			}
 			priv := true
 			repoSpec = &JobRepo{
 				Name:          "acme/perm",
@@ -39,6 +48,7 @@ func TestJobReportsPermissionRefusalOnCleanEmptyEnd(t *testing.T) {
 				DefaultBranch: "main",
 				Branch:        "kura/kur-527",
 				Private:       &priv,
+				MergeDefault:  mergeDefault,
 			}
 		}
 		var sent atomic.Bool
@@ -50,7 +60,7 @@ func TestJobReportsPermissionRefusalOnCleanEmptyEnd(t *testing.T) {
 					Jobs: []Job{{
 						ID:      "job-perm",
 						Attempt: 1,
-						Reason:  "agent_message",
+						Reason:  reason,
 						Key:     "kura_key_perm",
 						MCPURL:  fs.srv.URL + "/mcp",
 						Issue:   JobIssue{ID: "i1", Key: "KUR-527", Title: "Permission stop"},
@@ -105,6 +115,10 @@ func TestJobReportsPermissionRefusalOnCleanEmptyEnd(t *testing.T) {
 		cancel()
 		<-done
 		return end
+	}
+	runCase := func(t *testing.T, withRepo bool, emit func(sess *captureSendSession, spec program.Spec)) EndRequest {
+		t.Helper()
+		return runCaseWith(t, withRepo, "agent_message", false, emit)
 	}
 
 	t.Run("program refusal then clean end on existing branch", func(t *testing.T) {
@@ -186,6 +200,90 @@ func TestJobReportsPermissionRefusalOnCleanEmptyEnd(t *testing.T) {
 		})
 		if end.Outcome != OutcomeDone || strings.HasPrefix(end.Detail, permissionRefusedPrefix) {
 			t.Fatalf("expected OutcomeDone without permission refusal detail when code changed, got %+v", end)
+		}
+	})
+
+	t.Run("parallel earlier tool success keeps refusal", func(t *testing.T) {
+		end := runCase(t, false, func(cs *captureSendSession, _ program.Spec) {
+			cs.events <- program.Event{Kind: program.Tool, Ref: "b", Title: "run_command", At: time.UnixMilli(1)}
+			cs.events <- program.Event{Kind: program.Tool, Ref: "a", Title: "read_file", At: time.UnixMilli(2)}
+			cs.events <- program.Event{Kind: program.Notice, Title: program.PermissionRefusedTitle, Body: "read_file: /etc/passwd", Failed: true, At: time.UnixMilli(3)}
+			cs.events <- program.Event{Kind: program.ToolResult, Ref: "a", Title: "read_file", Body: "permission check failed: user denied permission", Failed: true, At: time.UnixMilli(4)}
+			cs.events <- program.Event{Kind: program.ToolResult, Ref: "b", Title: "run_command", Body: "ok", At: time.UnixMilli(5)}
+		})
+		if end.Outcome != OutcomeDone || end.Detail != "Permission refused: read_file: /etc/passwd" {
+			t.Fatalf("expected refusal kept after earlier parallel tool succeeded, got %+v", end)
+		}
+	})
+
+	t.Run("parallel earlier tool non-refusal error keeps refusal", func(t *testing.T) {
+		end := runCase(t, false, func(cs *captureSendSession, _ program.Spec) {
+			cs.events <- program.Event{Kind: program.Tool, Ref: "b", Title: "run_command", At: time.UnixMilli(1)}
+			cs.events <- program.Event{Kind: program.Tool, Ref: "a", Title: "read_file", At: time.UnixMilli(2)}
+			cs.events <- program.Event{Kind: program.ToolResult, Ref: "a", Title: "read_file", Body: "permission check failed: user denied permission", Failed: true, At: time.UnixMilli(3)}
+			cs.events <- program.Event{Kind: program.ToolResult, Ref: "b", Title: "run_command", Body: "exit status 1", Failed: true, At: time.UnixMilli(4)}
+		})
+		if end.Outcome != OutcomeDone || !strings.HasPrefix(end.Detail, permissionRefusedPrefix) {
+			t.Fatalf("expected refusal kept after earlier parallel tool failed, got %+v", end)
+		}
+	})
+
+	t.Run("later started tool success clears refusal", func(t *testing.T) {
+		end := runCase(t, false, func(cs *captureSendSession, _ program.Spec) {
+			cs.events <- program.Event{Kind: program.Tool, Ref: "a", Title: "read_file", At: time.UnixMilli(1)}
+			cs.events <- program.Event{Kind: program.ToolResult, Ref: "a", Title: "read_file", Body: "permission check failed: user denied permission", Failed: true, At: time.UnixMilli(2)}
+			cs.events <- program.Event{Kind: program.Tool, Ref: "c", Title: "run_command", At: time.UnixMilli(3)}
+			cs.events <- program.Event{Kind: program.ToolResult, Ref: "c", Title: "run_command", Body: "ok", At: time.UnixMilli(4)}
+		})
+		if end.Outcome != OutcomeDone || strings.HasPrefix(end.Detail, permissionRefusedPrefix) {
+			t.Fatalf("expected refusal cleared after later started tool succeeded, got %+v", end)
+		}
+	})
+
+	t.Run("later started tool non-refusal error clears refusal", func(t *testing.T) {
+		end := runCase(t, false, func(cs *captureSendSession, _ program.Spec) {
+			cs.events <- program.Event{Kind: program.Tool, Ref: "a", Title: "read_file", At: time.UnixMilli(1)}
+			cs.events <- program.Event{Kind: program.ToolResult, Ref: "a", Title: "read_file", Body: "permission check failed: user denied permission", Failed: true, At: time.UnixMilli(2)}
+			cs.events <- program.Event{Kind: program.Tool, Ref: "c", Title: "run_command", At: time.UnixMilli(3)}
+			cs.events <- program.Event{Kind: program.ToolResult, Ref: "c", Title: "run_command", Body: "exit status 1", Failed: true, At: time.UnixMilli(4)}
+		})
+		if end.Outcome != OutcomeDone || strings.HasPrefix(end.Detail, permissionRefusedPrefix) {
+			t.Fatalf("expected refusal cleared after later started tool failed without refusal, got %+v", end)
+		}
+	})
+
+	t.Run("merge default commit does not hide refusal", func(t *testing.T) {
+		end := runCaseWith(t, true, "agent_message", true, func(cs *captureSendSession, _ program.Spec) {
+			cs.events <- program.Event{
+				Kind:   program.ToolResult,
+				Ref:    "r1",
+				Title:  "read_file",
+				Body:   "permission check failed: user denied permission",
+				Failed: true,
+				At:     time.UnixMilli(1),
+			}
+		})
+		if end.Outcome != OutcomeDone || !strings.HasPrefix(end.Detail, permissionRefusedPrefix) {
+			t.Fatalf("expected permission refusal detail despite runner merge commit, got %+v", end)
+		}
+		if end.CommitsCount != nil && *end.CommitsCount != 0 {
+			t.Fatalf("expected runner merge commit excluded from commits_count, got %d", *end.CommitsCount)
+		}
+	})
+
+	t.Run("conflict job clean merge stays done after refusal", func(t *testing.T) {
+		end := runCaseWith(t, true, "conflict", true, func(cs *captureSendSession, _ program.Spec) {
+			cs.events <- program.Event{
+				Kind:   program.ToolResult,
+				Ref:    "r1",
+				Title:  "read_file",
+				Body:   "permission check failed: user denied permission",
+				Failed: true,
+				At:     time.UnixMilli(1),
+			}
+		})
+		if end.Outcome != OutcomeDone || strings.HasPrefix(end.Detail, permissionRefusedPrefix) {
+			t.Fatalf("expected conflict job whose merge succeeded to stay done, got %+v", end)
 		}
 	})
 }
