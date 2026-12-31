@@ -7,10 +7,10 @@ import {
 } from "@tanstack/react-query";
 import { api } from "./client";
 import { completed } from "./completion";
+import { issueListQuery } from "./issues";
 import { keys } from "./keys";
 import { useOptimisticMutation } from "./optimistic";
 import type {
-  IssueList,
   Page,
   PageCreate,
   PageInput,
@@ -257,12 +257,8 @@ export function useUnconfirmPage(id: string) {
 
 /** Issues of the workspace that match a search, for linking one to a page. */
 export function useIssueMatches(workspaceId: string, q: string) {
-  const query = { q, limit: 20 };
-  return useQuery({
-    queryKey: keys.issueList(workspaceId, query),
-    queryFn: ({ signal }) => api.get<IssueList>(`/workspaces/${workspaceId}/issues`, query, signal),
-    enabled: q !== "",
-  });
+  // The same query as every list, so that the same rules hold for what it puts into the cache.
+  return useQuery({ ...issueListQuery(workspaceId, { q, limit: 20 }), enabled: q !== "" });
 }
 
 export function usePageIssueLink(pageId: string) {

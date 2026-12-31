@@ -20,6 +20,8 @@ import {
 import { isLive } from "./freshness";
 import {
   applyPatch,
+  askIssue,
+  askIssueList,
   cachedIssue,
   compareRank,
   type DetailPart,
@@ -287,11 +289,13 @@ export function issueListQuery(workspaceId: string, query: IssueQuery) {
   return queryOptions({
     ...(query.q && { gcTime: searchedTime }),
     queryKey: keys.issueList(workspaceId, query),
-    queryFn: async ({ signal }) => {
-      const list = await api.get<IssueList>(
-        `/workspaces/${workspaceId}/issues`,
-        { limit: limits.issuePage, ...query },
-        signal,
+    queryFn: async ({ client, signal }) => {
+      const list = await askIssueList(client, () =>
+        api.get<IssueList>(
+          `/workspaces/${workspaceId}/issues`,
+          { limit: limits.issuePage, ...query },
+          signal,
+        ),
       );
       return [...pending].reduce((result, patch) => patchList(result, query, patch), list);
     },
@@ -329,10 +333,12 @@ export function issueQuery(workspaceId: string, ref: string) {
   return queryOptions({
     queryKey: isKey ? keys.issueByKey(workspaceId, ref.toUpperCase()) : keys.issue(ref),
     queryFn: async ({ client, signal }) => {
-      const answer = await api.get<IssueDetail>(
-        `/issues/${encodeURIComponent(ref)}`,
-        { workspace_id: isKey ? workspaceId : undefined },
-        signal,
+      const answer = await askIssue(client, () =>
+        api.get<IssueDetail>(
+          `/issues/${encodeURIComponent(ref)}`,
+          { workspace_id: isKey ? workspaceId : undefined },
+          signal,
+        ),
       );
       const detail = [...pending].reduce(patchDetail, answer);
       // The same issue is asked for by its ID, and it brings its web addresses along.
