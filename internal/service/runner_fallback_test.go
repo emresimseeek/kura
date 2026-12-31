@@ -524,7 +524,7 @@ func TestReviewStaysReviewAfterMoveToAnotherRunner(t *testing.T) {
 		ctx := t.Context()
 		f := e.runnerSetup("rev-a", worksForOwner)
 		cB := must(e.CreateRunnerCode(ctx, e.owner))(t)
-		rB := must(e.PairRunner(ctx, PairRunnerInput{Code: cB.Code, Name: "rev-b", Version: "2.2.0"}, "192.0.2.2"))(t)
+		rB := must(e.PairRunner(ctx, PairRunnerInput{Code: cB.Code, Name: "rev-b", Version: "2.7.1"}, "192.0.2.2"))(t)
 		raB := must(e.RunnerActor(ctx, rB.Token, "192.0.2.2"))(t)
 		progs := map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}}
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsReviewerID: &f.bot.UserID}))(t)
@@ -546,7 +546,7 @@ func TestReviewStaysReviewAfterMoveToAnotherRunner(t *testing.T) {
 		}
 
 		// Pick up on B -> still reason=review.
-		pB := must(e.PollRunner(ctx, raB, RunnerPollInput{Instance: "inst-b1", Version: "2.2.0", Programs: progs, Free: 1}))(t)
+		pB := must(e.PollRunner(ctx, raB, RunnerPollInput{Instance: "inst-b1", Version: "2.7.1", Programs: progs, Free: 1}))(t)
 		if len(pB.Jobs) != 1 || pB.Jobs[0].Reason != jobReasonReview {
 			t.Fatalf("expected review delivered on B, got %+v", pB.Jobs)
 		}
@@ -558,7 +558,7 @@ func TestMergeStaysMergeOnLimitAndInterruption(t *testing.T) {
 		ctx := t.Context()
 		f := e.runnerSetup("merge-a", worksForOwner)
 		cB := must(e.CreateRunnerCode(ctx, e.owner))(t)
-		rB := must(e.PairRunner(ctx, PairRunnerInput{Code: cB.Code, Name: "merge-b", Version: "2.2.0"}, "192.0.2.2"))(t)
+		rB := must(e.PairRunner(ctx, PairRunnerInput{Code: cB.Code, Name: "merge-b", Version: "2.7.1"}, "192.0.2.2"))(t)
 		raB := must(e.RunnerActor(ctx, rB.Token, "192.0.2.2"))(t)
 		progs := map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}}
 		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{RunnerID: &f.runner.ID, Program: "codex", Enabled: true}))(t)
@@ -638,7 +638,7 @@ func TestMergeStaysMergeOnLimitAndInterruption(t *testing.T) {
 		if got := must(e.Job(ctx, e.owner, j.ID))(t); got.State != jobQueued || got.Reason != jobReasonMerge || deref(got.RunnerID) != rB.Runner.ID {
 			t.Fatalf("after move: %+v", got)
 		}
-		pB := must(e.PollRunner(ctx, raB, RunnerPollInput{Instance: "inst-b1", Version: "2.2.0", Programs: progs, Free: 1}))(t)
+		pB := must(e.PollRunner(ctx, raB, RunnerPollInput{Instance: "inst-b1", Version: "2.7.1", Programs: progs, Free: 1}))(t)
 		if len(pB.Jobs) != 1 {
 			t.Fatalf("expected merge job on B, got %+v", pB.Jobs)
 		}

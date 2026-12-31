@@ -317,8 +317,11 @@ func registerRunners(r *router) {
 	}) (service.RunnerOpenQuestionOutput, error) {
 		return r.s.RunnerHasOpenQuestion(ctx, ra, in.ID, in.Attempt)
 	})
-	runnerRoute(r, http.MethodPost, "/runner/worktrees/{id}/git", "Mint a push token for a worktree action", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *IDPath) (service.RunnerGitTokenOutput, error) {
-		return r.s.RunnerWorktreeGitToken(ctx, ra, in.ID)
+	runnerRoute(r, http.MethodPost, "/runner/worktrees/{id}/git", "Mint a push token for a worktree action", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
+		IDPath
+		Body service.RunnerWorktreeGitTokenInput
+	}) (service.RunnerGitTokenOutput, error) {
+		return r.s.RunnerWorktreeGitToken(ctx, ra, in.ID, in.Body)
 	})
 	runnerRoute(r, http.MethodPost, "/runner/worktrees/{id}/result", "Report the outcome of a worktree action", maxJSON, func(ctx context.Context, ra service.RunnerActor, in *struct {
 		IDPath

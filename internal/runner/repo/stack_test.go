@@ -107,7 +107,7 @@ func TestStackFollowAndRetargetModes(t *testing.T) {
 				IssueKey:      "KUR-2",
 				ExpectedHead:  pushRes.HeadOID,
 				ReadToken:     tok,
-				GetPushToken:  func(context.Context) (string, error) { return tok, nil },
+				GetPushAccess: func(context.Context) (PushAccess, error) { return PushAccess{Token: tok}, nil },
 			})
 			if err != nil || followRes.Status != "merged" || followRes.TargetOID != lower2 {
 				t.Fatalf("FollowMerge lower failed: %+v err=%v", followRes, err)
@@ -158,11 +158,11 @@ func TestStackFollowAndRetargetModes(t *testing.T) {
 				ExpectedHead:  followRes.HeadOID,
 				SquashBases:   squashBases,
 				ReadToken:     tok,
-				GetPushToken: func(context.Context) (string, error) {
+				GetPushAccess: func(context.Context) (PushAccess, error) {
 					if tc.wantConflict {
 						t.Fatal("push token must not be requested on conflict")
 					}
-					return tok, nil
+					return PushAccess{Token: tok}, nil
 				},
 			})
 			if err != nil {
@@ -220,9 +220,9 @@ func TestStackThreeSteps(t *testing.T) {
 	r2, err := m.FollowMerge(ctx, FollowRequest{
 		RepoName: "acme/stack3", CloneURL: srv.url("acme/stack3"), DefaultBranch: "main",
 		Branch: "kura/kur-2", IssueKey: "KUR-2", ExpectedHead: s2,
-		SquashBases:  []SquashBase{{PRNumber: 1, HeadSHA: s1, SquashSHA: mainHead}},
-		ReadToken:    tok,
-		GetPushToken: func(context.Context) (string, error) { return tok, nil },
+		SquashBases:   []SquashBase{{PRNumber: 1, HeadSHA: s1, SquashSHA: mainHead}},
+		ReadToken:     tok,
+		GetPushAccess: func(context.Context) (PushAccess, error) { return PushAccess{Token: tok}, nil },
 	})
 	if err != nil || r2.Status != "merged" {
 		t.Fatalf("step 2 retarget failed: %+v err=%v", r2, err)
@@ -233,7 +233,7 @@ func TestStackThreeSteps(t *testing.T) {
 	f3, err := m.FollowMerge(ctx, FollowRequest{
 		RepoName: "acme/stack3", CloneURL: srv.url("acme/stack3"), DefaultBranch: "main",
 		TargetBranch: "kura/kur-2", Branch: "kura/kur-3", IssueKey: "KUR-3", ExpectedHead: s3, ReadToken: tok,
-		GetPushToken: func(context.Context) (string, error) { return tok, nil },
+		GetPushAccess: func(context.Context) (PushAccess, error) { return PushAccess{Token: tok}, nil },
 	})
 	if err != nil || f3.Status != "merged" {
 		t.Fatalf("step 3 follow failed: %+v err=%v", f3, err)

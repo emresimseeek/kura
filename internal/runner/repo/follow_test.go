@@ -52,9 +52,9 @@ func TestFollowMergeCleanAndConflict(t *testing.T) {
 		AuthorName:    "Bot",
 		AuthorEmail:   "bot@example.invalid",
 		ReadToken:     tok,
-		GetPushToken: func(context.Context) (string, error) {
+		GetPushAccess: func(context.Context) (PushAccess, error) {
 			gotPush = true
-			return tok, nil
+			return PushAccess{Token: tok}, nil
 		},
 	})
 	if err != nil {
@@ -79,9 +79,9 @@ func TestFollowMergeCleanAndConflict(t *testing.T) {
 		IssueKey:      "KUR-10",
 		ExpectedHead:  res.HeadOID,
 		ReadToken:     tok,
-		GetPushToken: func(context.Context) (string, error) {
+		GetPushAccess: func(context.Context) (PushAccess, error) {
 			gotPush = true
-			return tok, nil
+			return PushAccess{Token: tok}, nil
 		},
 	})
 	if err != nil || res2.Status != "up_to_date" || gotPush {
@@ -98,9 +98,9 @@ func TestFollowMergeCleanAndConflict(t *testing.T) {
 		IssueKey:      "KUR-10",
 		ExpectedHead:  branchHead,
 		ReadToken:     tok,
-		GetPushToken: func(context.Context) (string, error) {
+		GetPushAccess: func(context.Context) (PushAccess, error) {
 			t.Fatal("push token must not be requested when remote moved")
-			return "", nil
+			return PushAccess{}, nil
 		},
 	})
 	if err != nil || resMoved.Status != "remote_moved" {
@@ -123,9 +123,9 @@ func TestFollowMergeCleanAndConflict(t *testing.T) {
 		IssueKey:      "KUR-10",
 		ExpectedHead:  res.HeadOID,
 		ReadToken:     tok,
-		GetPushToken: func(context.Context) (string, error) {
+		GetPushAccess: func(context.Context) (PushAccess, error) {
 			t.Fatal("push token must not be requested on conflict")
-			return "", nil
+			return PushAccess{}, nil
 		},
 	})
 	if err != nil || resConf.Status != "conflict" || len(resConf.ConflictFiles) == 0 {
@@ -196,7 +196,7 @@ func testIdleWorktree(t *testing.T, between string) {
 	followed, err := m.FollowMerge(ctx, FollowRequest{
 		RepoName: "acme/idle", CloneURL: srv.url("acme/idle"), DefaultBranch: "main", TargetBranch: "main",
 		Branch: "kura/kur-11", IssueKey: "KUR-11", ExpectedHead: committed.HeadOID, ReadToken: tok,
-		GetPushToken: func(context.Context) (string, error) { return tok, nil },
+		GetPushAccess: func(context.Context) (PushAccess, error) { return PushAccess{Token: tok}, nil },
 	})
 	if err != nil || followed.Status != "merged" {
 		t.Fatalf("got %+v, %v", followed, err)
@@ -320,9 +320,9 @@ func TestFollowMergeOldBaseSHA(t *testing.T) {
 	resL2, err := m.FollowMerge(ctx, FollowRequest{
 		RepoName: "acme/stackbase", CloneURL: srv.url("acme/stackbase"), DefaultBranch: "main", TargetBranch: "main",
 		Branch: "kura/kur-2", IssueKey: "KUR-2", ExpectedHead: upperHead,
-		SquashBases:  []SquashBase{{PRNumber: 1, HeadSHA: l2, SquashSHA: squashSHA}},
-		ReadToken:    tok,
-		GetPushToken: func(context.Context) (string, error) { return tok, nil },
+		SquashBases:   []SquashBase{{PRNumber: 1, HeadSHA: l2, SquashSHA: squashSHA}},
+		ReadToken:     tok,
+		GetPushAccess: func(context.Context) (PushAccess, error) { return PushAccess{Token: tok}, nil },
 	})
 	if err != nil {
 		t.Fatalf("FollowMerge(L2) failed: %v", err)
@@ -350,9 +350,9 @@ func TestFollowMergeOldBaseSHA(t *testing.T) {
 	resFull, err := m.FollowMerge(ctx, FollowRequest{
 		RepoName: "acme/stackbase", CloneURL: srv.url("acme/stackbase"), DefaultBranch: "main", TargetBranch: "main",
 		Branch: "kura/kur-2", IssueKey: "KUR-2", ExpectedHead: upperWithL2,
-		SquashBases:  []SquashBase{{PRNumber: 1, HeadSHA: l2, SquashSHA: squashSHA2}},
-		ReadToken:    tok,
-		GetPushToken: func(context.Context) (string, error) { return tok, nil },
+		SquashBases:   []SquashBase{{PRNumber: 1, HeadSHA: l2, SquashSHA: squashSHA2}},
+		ReadToken:     tok,
+		GetPushAccess: func(context.Context) (PushAccess, error) { return PushAccess{Token: tok}, nil },
 	})
 	if err != nil || resFull.Status != "merged" || resFull.MergeBaseOID != l2 {
 		t.Fatalf("FollowMerge(full L2) failed: %+v, err=%v", resFull, err)

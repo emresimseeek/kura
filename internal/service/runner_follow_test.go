@@ -80,9 +80,9 @@ func TestFollowPullNeededAndAlways(t *testing.T) {
 		act := pAfter.GitActions[0]
 
 		// Scoped tokens work while action is active.
-		tok := must(e.RunnerGitActionToken(ctx, f.ra, act.ID, RunnerGitActionTokenInput{For: "push"}))(t)
+		tok := must(e.RunnerGitActionToken(ctx, f.ra, act.ID, RunnerGitActionTokenInput{For: "push", ThroughServer: true}))(t)
 		_, perms, _, ok := fake.TokenInfo(tok.Token)
-		if !ok || perms["contents"] != "write" || len(perms) != 1 {
+		if !ok || perms["contents"] != "read" || len(perms) != 1 || tok.PushPath != "/git-actions/"+act.ID+"/push/repo.git" {
 			t.Fatalf("unexpected git action token perms: %v", perms)
 		}
 
@@ -278,7 +278,7 @@ func TestFollowRevokedBeforeToken(t *testing.T) {
 					must(e.SetProjectMember(ctx, e.owner, e.p.ID, member.UserID, "member"))(t)
 					bot := e.runnerAgent(member, "MemberBot")
 					c := must(e.CreateRunnerCode(ctx, member))(t)
-					paired := must(e.PairRunner(ctx, PairRunnerInput{Code: c.Code, Name: "MBox", Version: "2.2.0"}, "192.0.2.1"))(t)
+					paired := must(e.PairRunner(ctx, PairRunnerInput{Code: c.Code, Name: "MBox", Version: "2.7.1"}, "192.0.2.1"))(t)
 					ra := must(e.RunnerActor(ctx, paired.Token, "192.0.2.1"))(t)
 					must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRun: ptr(true), AgentsRights: ptr(rightsPullRequest), AgentsFollow: ptr(followAlways)}))(t)
 					must(e.SetAgentSetup(ctx, member, bot.UserID, AgentSetupInput{
@@ -328,7 +328,7 @@ func TestFollowRevokedBeforeToken(t *testing.T) {
 				e.clock = fake.Now
 				must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsFollow: ptr(followAlways)}))(t)
 				c2 := must(e.CreateRunnerCode(ctx, e.owner))(t)
-				r2 := must(e.PairRunner(ctx, PairRunnerInput{Code: c2.Code, Name: "Box2", Version: "2.2.0"}, "192.0.2.2"))(t)
+				r2 := must(e.PairRunner(ctx, PairRunnerInput{Code: c2.Code, Name: "Box2", Version: "2.7.1"}, "192.0.2.2"))(t)
 				repo := fake.NewRepo("nova-works/rocket", true)
 				app := fake.NewApp("nova-works")
 				instID := app.Install(repo)

@@ -33,11 +33,17 @@ const (
 const (
 	reviewCommitRunnerVersion = "2.6.0"
 	ownHomeRunnerVersion      = "2.7.1"
+	// serverPushRunnerVersion is the first runner that pushes through the server.
+	serverPushRunnerVersion = "2.7.1"
+	// pushRunnerPatience is how long a job waits for that runner before the wait counts
+	// as a standstill: a runner that updates itself looks once a day.
+	pushRunnerPatience = 25 * time.Hour
 
 	waitOpenCodeOutside     = "Waiting: a job on text from outside does not run with OpenCode, which keeps the sign-in and the transcripts of all jobs in one database; give the agent another program in its settings"
 	waitOldRunner           = "Waiting: the runner needs Kura 2.2 or newer for this job, update it"
 	waitNeutralBranchRunner = "Waiting: the runner needs Kura 2.3 or newer for a neutral branch in a public repository, update it"
 	waitReviewCommitRunner  = "Waiting: the runner needs Kura " + reviewCommitRunnerVersion + " or newer to review a pull request from a branch Kura did not create, update it"
+	waitPushRunner          = "Waiting for the runner to be updated to " + serverPushRunnerVersion + ": run kura update there and restart it, or pull the new image of its container. Automatic updates take up to a day"
 	waitDayLimit            = "Waiting: daily token limit reached"
 	waitMonthLimit          = "Waiting: monthly token limit reached"
 	waitQuietHours          = "Waiting for quiet hours to end"

@@ -603,6 +603,8 @@ func TestOutsideSessionNotResumedByNormalJob(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("Box", worksForMembers)
+		// This one gives every job of a project the same home, so jobs may share a session.
+		f.version = "2.7.0"
 		wantHosts := []string{"mirror.example.org"}
 		const wantSetup = "echo setup"
 		must(e.SetProjectEnv(ctx, e.owner, e.p.ID, "APP_ENV", ProjectEnvInput{Value: "test"}))(t)

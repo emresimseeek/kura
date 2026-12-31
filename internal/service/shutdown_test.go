@@ -32,7 +32,7 @@ func TestPollRunnerStopsWithoutHandoff(t *testing.T) {
 				ch := make(chan pollRes, 1)
 				go func() {
 					out, err := e.PollRunner(ctx, f.ra, RunnerPollInput{
-						Instance: "shut-wait", Version: "2.2.0", Platform: "darwin/arm64",
+						Instance: "shut-wait", Version: "2.7.1", Platform: "darwin/arm64",
 						Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 						Free:     1,
 					})
@@ -75,7 +75,7 @@ func TestPollRunnerStopsWithoutHandoff(t *testing.T) {
 				ch := make(chan pollRes, 1)
 				go func() {
 					out, err := e.PollRunner(ctx, f.ra, RunnerPollInput{
-						Instance: "shut-paused", Version: "2.2.0", Platform: "darwin/arm64",
+						Instance: "shut-paused", Version: "2.7.1", Platform: "darwin/arm64",
 						Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 						Free:     1,
 					})
@@ -115,7 +115,7 @@ func TestPollRunnerStopsWithoutHandoff(t *testing.T) {
 				ch := make(chan pollRes, 1)
 				go func() {
 					out, err := e.PollRunner(ctx, f.ra, RunnerPollInput{
-						Instance: "shut-race", Version: "2.2.0", Platform: "darwin/arm64",
+						Instance: "shut-race", Version: "2.7.1", Platform: "darwin/arm64",
 						Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 						Free:     1,
 					})
@@ -195,7 +195,7 @@ func TestPollRunnerStopsWithoutHandoff(t *testing.T) {
 				ch := make(chan pollRes, 1)
 				go func() {
 					out, err := e.PollRunner(ctx, f.ra, RunnerPollInput{
-						Instance: "shut-git", Version: "2.2.0", Platform: "darwin/arm64",
+						Instance: "shut-git", Version: "2.7.1", Platform: "darwin/arm64",
 						Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 						Free:     1,
 					})
@@ -264,7 +264,7 @@ func TestPollRunnerStopsWithoutHandoff(t *testing.T) {
 				wtID, f.runner.ID, is.Key, e.owner.UserID, now, now)
 
 			in := RunnerPollInput{
-				Instance: "shut-wt", Version: "2.2.0", Platform: "darwin/arm64",
+				Instance: "shut-wt", Version: "2.7.1", Platform: "darwin/arm64",
 				Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 				Free:     1,
 			}
@@ -341,7 +341,7 @@ func TestPollRunnerStopsWithoutHandoff(t *testing.T) {
 			is2 := e.issue("Second job at stop", IssueInput{AssigneeID: &bot2.UserID})
 
 			in := RunnerPollInput{
-				Instance: "shut-two-jobs", Version: "2.2.0", Platform: "darwin/arm64",
+				Instance: "shut-two-jobs", Version: "2.7.1", Platform: "darwin/arm64",
 				Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 				Free:     2,
 			}
@@ -400,7 +400,7 @@ func TestPollRunnerStopsWithoutHandoff(t *testing.T) {
 
 			e.Shutdown()
 			out, err := e.PollRunner(ctx, f.ra, RunnerPollInput{
-				Instance: "shut-after", Version: "2.2.0", Platform: "darwin/arm64",
+				Instance: "shut-after", Version: "2.7.1", Platform: "darwin/arm64",
 				Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 				Free:     1,
 			})

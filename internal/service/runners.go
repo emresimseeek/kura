@@ -1484,7 +1484,7 @@ func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentI
 					return err
 				}
 			}
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = CASE WHEN attempt > 0 THEN choice_reason ELSE '' END, detail = ?,
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', runner_wait_at = NULL, runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = CASE WHEN attempt > 0 THEN choice_reason ELSE '' END, detail = ?,
 				move_to_runner_id = NULL, move_to_program = '', instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`, newRunner, program, waitDetail, j.ID); err != nil {
 				return err
 			}
@@ -1499,7 +1499,7 @@ func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentI
 			continue
 		}
 		if j.State == jobQueued && j.HandedAt == nil {
-			if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = CASE WHEN attempt > 0 THEN choice_reason ELSE '' END, move_to_runner_id = NULL, move_to_program = '' WHERE id = ?`, newRunner, program, j.ID); err != nil {
+			if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_wait_at = NULL, runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = CASE WHEN attempt > 0 THEN choice_reason ELSE '' END, move_to_runner_id = NULL, move_to_program = '' WHERE id = ?`, newRunner, program, j.ID); err != nil {
 				return err
 			}
 			if err := s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, j.ProjectID, "job.changed", nil); err != nil {
@@ -1531,7 +1531,7 @@ func (s *Service) moveAgentJobs(ctx context.Context, q *store.Q, a Actor, agentI
 		if err := s.endJobRow(ctx, q, a, j, jobWaiting, "Agent was moved to another runner", false); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_id = ?, move_to_runner_id = NULL, move_to_program = '' WHERE id = ?`, newRunner, j.ID); err != nil {
+		if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_wait_at = NULL, runner_id = ?, move_to_runner_id = NULL, move_to_program = '' WHERE id = ?`, newRunner, j.ID); err != nil {
 			return err
 		}
 	}
@@ -1575,7 +1575,7 @@ func (s *Service) finishMoveJobToTarget(ctx context.Context, q *store.Q, j Agent
 	if err != nil {
 		return err
 	}
-	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', ignores_blockers = `+keepIgnoresBlockers+`, reason = `+resumeReason+`, runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = CASE WHEN attempt > 0 THEN choice_reason ELSE '' END,
+	if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', ignores_blockers = `+keepIgnoresBlockers+`, reason = `+resumeReason+`, runner_wait_at = NULL, runner_id = ?, program = ?, model = '', effort = '', fallback_reason = '', fallback_from = '', choice_reason = CASE WHEN attempt > 0 THEN choice_reason ELSE '' END,
 		move_to_runner_id = NULL, move_to_program = '', detail = ?, instance = '', handed_at = NULL, handed_seq = 0, started_at = NULL, ended_at = NULL WHERE id = ?`,
 		newRunner, newProgram, detail, j.ID); err != nil {
 		return err
@@ -2121,16 +2121,16 @@ func (s *Service) RetryJobWith(ctx context.Context, a Actor, id string, in Retry
 				}
 			}
 			if in.Fresh && talkID == "" {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, ignores_blockers = ?, outside_issue = ?, runner_id = ?, program = ?, detail = ?,
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, ignores_blockers = ?, outside_issue = ?, runner_wait_at = CASE WHEN runner_id = ? THEN runner_wait_at END, runner_id = ?, program = ?, detail = ?,
 					branch = ?, head_sha = '', pushed_head_sha = '', pr_number = NULL, merge_default = FALSE,
 					instance = ?, handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, first_started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
-					nextReason, nextIgnoresBlockers, nextOutside, setup.RunnerID, setup.Program, waitDetail, nextBranch, keepInst, now, j.ID); err != nil {
+					nextReason, nextIgnoresBlockers, nextOutside, setup.RunnerID, setup.RunnerID, setup.Program, waitDetail, nextBranch, keepInst, now, j.ID); err != nil {
 					return err
 				}
 			} else {
-				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, ignores_blockers = ?, outside_issue = ?, runner_id = ?, program = ?, detail = ?,
+				if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'queued', wait_cause = '', reason = ?, ignores_blockers = ?, outside_issue = ?, runner_wait_at = CASE WHEN runner_id = ? THEN runner_wait_at END, runner_id = ?, program = ?, detail = ?,
 					instance = ?, handed_at = NULL, handed_seq = 0, not_before = NULL, started_at = NULL, first_started_at = NULL, ended_at = NULL, interrupts = 0, restarted_at = ? WHERE id = ?`,
-					nextReason, nextIgnoresBlockers, nextOutside, setup.RunnerID, setup.Program, waitDetail, keepInst, now, j.ID); err != nil {
+					nextReason, nextIgnoresBlockers, nextOutside, setup.RunnerID, setup.RunnerID, setup.Program, waitDetail, keepInst, now, j.ID); err != nil {
 					return err
 				}
 			}
@@ -3778,8 +3778,8 @@ func (s *Service) reconcileJobWith(ctx context.Context, ra RunnerActor, seq int6
 					if inst == "" {
 						inst = callerInst
 					}
-					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, first_started_at = COALESCE(first_started_at, ?), instance = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
-						now, now, inst, waitOpenCodeOutside, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET state = 'running', wait_cause = '', started_at = ?, first_started_at = COALESCE(first_started_at, ?), instance = ?, detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+						now, now, inst, waitOpenCodeOutside, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner, waitPushRunner,
 						waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 						return err
 					}
@@ -4231,6 +4231,27 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 					}
 					return nil
 				}
+				// A job that may push waits for a runner that can, so that it does not do
+				// its work and then cannot bring it to the repository.
+				if repo != nil && p.AgentsRights != rightsLocal && !readOnly && lacksServerPush(runnerObj.Version) {
+					if j.HandedAt != nil {
+						if err := s.revokeJobKey(ctx, q, systemActor, deref(j.KeyID)); err != nil {
+							return err
+						}
+					}
+					// The first time counts, also when another wait stood in detail meanwhile.
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET runner_wait_at = ? WHERE id = ? AND runner_wait_at IS NULL`, now, j.ID); err != nil {
+						return err
+					}
+					if j.Detail != waitPushRunner || j.WaitCause != "" || j.HandedAt != nil {
+						if err := q.Exec(ctx, `UPDATE agent_jobs SET detail = ?, wait_cause = '', instance = '', handed_at = NULL, handed_seq = 0 WHERE id = ?`,
+							waitPushRunner, j.ID); err != nil {
+							return err
+						}
+						return s.publishJobTarget(ctx, q, j.ID, j.IssueID, j.TalkID, p.ID, "job.changed", nil)
+					}
+					return nil
+				}
 				if repo != nil && j.Reason == jobReasonReview {
 					reviewPR, hasReviewPR, err = reviewPullForRepo(ctx, q, is.ID, chosenRepoID)
 					if err != nil {
@@ -4524,12 +4545,12 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 
 			if err := q.Exec(ctx, `UPDATE agent_jobs SET attempt = ?, program = ?, model = ?, effort = ?, fallback_reason = ?, fallback_from = ?, choice_reason = ?, repair_cause = ?, repair_head_sha = ?, key_id = ?, repo_id = ?, branch = ?, head_sha = ?, base_branch = ?, base_pr_number = ?, base_head_sha = ?, instance = ?, handed_at = ?, handed_seq = ?,
 				brain_role_bytes = ?, brain_common_bytes = ?, brain_project_bytes = ?, brain_task_bytes = ?, brain_skills_bytes = ?,
-				brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), own_home = ?, wait_cause = '',
-				detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
+				brain_new_session = ?, brain_outside = ?, outside_issue = (outside_issue OR ?), relay_attempt = ?, own_home = ?, runner_wait_at = NULL, wait_cause = '',
+				detail = CASE WHEN detail IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) OR wait_cause IN (?, ?, ?, ?, ?) THEN '' ELSE detail END WHERE id = ?`,
 				attempt, chosenChoice.Program, chosenChoice.Model, chosenChoice.Effort, fallbackReason, fallbackFrom, choiceReason, repairCause, repairHead, keyID, optional(chosenRepoID), chosenBranch, headSHA, j.BaseBranch, j.BasePRNumber, j.BaseHeadSHA, firstNonEmpty(callerInst, runnerObj.Instance), now, seq,
 				brainStats.RoleBytes, brainStats.CommonBytes, brainStats.ProjectBytes, brainStats.TaskBytes, brainStats.SkillsBytes,
-				brainStats.NewSession, brainStats.Outside, outsideIssue, ownSession,
-				waitOpenCodeOutside, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner,
+				brainStats.NewSession, brainStats.Outside, outsideIssue, attempt, ownSession,
+				waitOpenCodeOutside, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner, waitPushRunner,
 				waitCauseSignedOut, waitCauseProgramMissing, waitCauseLimit, waitCauseDayLimit, waitCauseMonthLimit, j.ID); err != nil {
 				if store.Conflict(err) {
 					// Another job on the same issue or talk won the unique index; roll back the minted key.
@@ -7609,7 +7630,7 @@ func isBlockerWaitDetail(detail string) bool {
 }
 
 func isWaitDetailText(detail string) bool {
-	return oneOf(detail, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner, waitOpenCodeOutside)
+	return oneOf(detail, waitBlocker, waitBlockerDone, waitBacklog, waitIssueBusy, waitProjectLimit, waitDayLimit, waitMonthLimit, waitQuietHours, waitOldRunner, waitNeutralBranchRunner, waitReviewCommitRunner, waitPushRunner, waitOpenCodeOutside)
 }
 
 func sqlStringLiterals(items []string) string {

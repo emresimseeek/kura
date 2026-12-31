@@ -117,13 +117,16 @@ func (r *Runner) runGitAction(ctx context.Context, act GitAction) {
 		AuthorName:    act.AuthorName,
 		AuthorEmail:   act.AuthorEmail,
 		ReadToken:     readTok.Token,
-		GetPushToken: func(pctx context.Context) (string, error) {
+		GetPushAccess: func(pctx context.Context) (repo.PushAccess, error) {
 			tok, pErr := r.client.GitActionToken(pctx, act.ID, "push")
 			if pErr != nil {
-				return "", pErr
+				return repo.PushAccess{}, pErr
 			}
 			red.Add(tok.Token)
-			return tok.Token, nil
+			access, pErr := r.client.pushAccess(tok)
+			access.Again = r.pushPauses()
+			red.Add(access.Token)
+			return access, pErr
 		},
 	})
 	if err != nil {

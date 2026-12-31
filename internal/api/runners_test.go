@@ -192,7 +192,7 @@ func TestRunnerArtifactDownloadHTTP(t *testing.T) {
 
 		bot := must(w.s.CreateAgentWith(ctx, w.owner, w.ws, service.CreateAgentInput{Name: "ArtBot", Type: "runner"}))(t)
 		rcode := must(w.s.CreateRunnerCode(ctx, w.owner))(t)
-		paired := must(w.s.PairRunner(ctx, service.PairRunnerInput{Code: rcode.Code, Name: "ArtBox", Platform: "linux/amd64", Version: "2.5.8"}, "192.0.2.1"))(t)
+		paired := must(w.s.PairRunner(ctx, service.PairRunnerInput{Code: rcode.Code, Name: "ArtBox", Platform: "linux/amd64", Version: "2.7.1"}, "192.0.2.1"))(t)
 		ra := must(w.s.RunnerActor(ctx, paired.Token, "192.0.2.1"))(t)
 		must(w.s.SetAgentSetup(ctx, w.owner, bot.User.ID, service.AgentSetupInput{
 			RunnerID: &paired.Runner.ID, Program: "codex", WorksFor: "owner", AtOnce: 1, Enabled: true,
@@ -202,14 +202,14 @@ func TestRunnerArtifactDownloadHTTP(t *testing.T) {
 			Title: ptr("Fetch artifact"), AssigneeID: &bot.User.ID, RepoID: &projRepo.RepoID,
 		}))(t)
 		poll := must(w.s.PollRunner(ctx, ra, service.RunnerPollInput{
-			Instance: "inst-http", Version: "2.5.8", Platform: "linux/amd64", Free: 1,
+			Instance: "inst-http", Version: "2.7.1", Platform: "linux/amd64", Free: 1,
 		}))(t)
 		if len(poll.Jobs) != 1 {
 			t.Fatalf("expected 1 handed job, got %d", len(poll.Jobs))
 		}
 		job := poll.Jobs[0]
 		must(w.s.PollRunner(ctx, ra, service.RunnerPollInput{
-			Instance: "inst-http", Version: "2.5.8", Platform: "linux/amd64",
+			Instance: "inst-http", Version: "2.7.1", Platform: "linux/amd64",
 			Running: []service.RunnerRunningRef{{Job: job.ID, Attempt: job.Attempt}}, Free: 0,
 		}))(t)
 

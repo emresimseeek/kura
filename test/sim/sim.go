@@ -361,7 +361,7 @@ func (w *world) bootstrap(ctx context.Context) error {
 		return fmt.Errorf("create runner code: %w", err)
 	}
 	paired, err := w.svc.PairRunner(ctx, service.PairRunnerInput{
-		Code: code.Code, Name: "SimBox", Platform: "linux/amd64", Version: "2.6.0",
+		Code: code.Code, Name: "SimBox", Platform: "linux/amd64", Version: "2.7.1",
 	}, "192.0.2.1")
 	if err != nil {
 		return fmt.Errorf("pair runner: %w", err)
@@ -484,7 +484,7 @@ func (w *world) pollInput(free int) service.RunnerPollInput {
 	}
 	return service.RunnerPollInput{
 		Instance: w.instanceName,
-		Version:  "2.6.0",
+		Version:  "2.7.1",
 		Platform: "linux/amd64",
 		Programs: map[string]service.RunnerProgram{"codex": {Version: "1.0", SignedIn: !w.signedOut}},
 		Running:  running,

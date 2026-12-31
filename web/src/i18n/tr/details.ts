@@ -542,6 +542,7 @@ export const details: Record<string, string> = {
     "Merge'i bekletmek için wait_for_release veya hold_reason verin",
   "Release not found in this project": "Release bu projede bulunamadı",
   "for must be read or push": "for, read ya da push olmalı",
+  "repo must name the repository of the worktree": "repo, worktree'nin repository'sini belirtmeli",
   "head must be a commit SHA": "head bir commit SHA olmalı",
   "at most 100 commits may be listed": "En fazla 100 commit listelenebilir",
   "commits must contain commit SHAs": "commits yalnızca commit SHA içermeli",
@@ -608,6 +609,13 @@ export const details: Record<string, string> = {
     "PR #{x}, Kura tarafından push edilmemiş {y} commit'ini içeriyor; devam etmek için incele, geri al ya da issue'yu kendin taşı",
   "Waiting: the runner needs Kura 2.2 or newer for this job, update it":
     "Bekliyor: runner bu job için Kura 2.2 veya üzeri gerektiriyor, güncelleyin",
+  "Waiting for the runner to be updated to 2.7.1: run kura update there and restart it, or pull the new image of its container. Automatic updates take up to a day":
+    "Runner'ın 2.7.1'e güncellenmesi bekleniyor: makinesinde kura update çalıştırıp yeniden başlatın ya da container'ının yeni image'ını çekin. Otomatik güncelleme en geç bir günde gelir",
+  "This is not a push that Kura passes on: it takes the update of one branch, without shallow or signed push lines":
+    "Kura bu push'u iletmiyor: yalnız tek bir branch güncellemesi alır, shallow ya da signed push satırı olmadan",
+  "A push may change one branch only": "Bir push yalnız tek bir branch'i değiştirebilir",
+  "The push did not arrive": "Push ulaşmadı",
+  "Push options are not passed on": "Push option'ları iletilmez",
   "The agent may not change this pull request now": "Agent şu anda bu pull request'i değiştiremez",
   "A browser connection cannot use separate program names":
     "Tarayıcıdan kurulan bir bağlantı ayrı program adları kullanamaz",

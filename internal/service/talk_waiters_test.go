@@ -537,6 +537,8 @@ func TestTalkAnswerOutsideTextConfinement(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		tf := newTalkTeam(t, e)
+		// This one gives a running chat turn also text of a confined job.
+		tf.f.version = "2.7.0"
 		foreign := e.issue("Secret internal issue", IssueInput{StatusID: ptr(e.p.status("Todo"))})
 
 		// One finished issue, one that waits for a person and one open pull request for team_status.

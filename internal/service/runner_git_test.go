@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -64,10 +65,13 @@ func TestRunnerGitTokenAndPullRequest(t *testing.T) {
 			t.Fatalf("unexpected read expiry: %v vs %d", expires, readTok.ExpiresAt)
 		}
 
-		pushTok := must(e.RunnerGitToken(ctx, f.ra, rj.ID, RunnerGitTokenInput{Attempt: rj.Attempt, For: "push"}))(t)
-		repos, perms, _, ok = fake.TokenInfo(pushTok.Token)
-		if !ok || !slices.Equal(repos, []int64{repo.ID()}) || perms["contents"] != "write" || len(perms) != 1 {
-			t.Fatalf("unexpected push token: ok=%v repos=%v perms=%v", ok, repos, perms)
+		push := must(e.RunnerGitToken(ctx, f.ra, rj.ID, RunnerGitTokenInput{Attempt: rj.Attempt, For: "push", ThroughServer: true}))(t)
+		repos, perms, _, ok = fake.TokenInfo(push.Token)
+		if !ok || !slices.Equal(repos, []int64{repo.ID()}) || perms["contents"] != "read" || len(perms) != 1 {
+			t.Fatalf("a push may give the runner a token that only reads: ok=%v repos=%v perms=%v", ok, repos, perms)
+		}
+		if want := "/jobs/" + rj.ID + "/push/" + strconv.FormatInt(rj.Attempt, 10) + "/repo.git"; push.PushPath != want {
+			t.Fatalf("push path %q, want %q", push.PushPath, want)
 		}
 
 		// Wrong attempt is refused with 409 stopped.
@@ -188,7 +192,7 @@ func TestRunnerUnapprovedPermissionsWaitWithoutLoop(t *testing.T) {
 		rj := f.handoffOne("inst-1")
 
 		// Push token fails with 409 git_permissions, records missing_permissions + permissions_url, and waits job.
-		e.refused(skip(e.RunnerGitToken(ctx, f.ra, rj.ID, RunnerGitTokenInput{Attempt: rj.Attempt, For: "push"})), codeGitPermissions)
+		e.refused(skip(e.RunnerGitToken(ctx, f.ra, rj.ID, RunnerGitTokenInput{Attempt: rj.Attempt, For: "push", ThroughServer: true})), codeGitPermissions)
 		j := must(e.Job(ctx, e.owner, rj.ID))(t)
 		if j.State != jobWaiting || !strings.Contains(j.Detail, waitPermissionsPrefix) {
 			t.Fatalf("expected waiting permission job, got %+v", j)
@@ -263,7 +267,7 @@ func TestRunnerRetryJobAfterPermissionsApproved(t *testing.T) {
 
 		e.issue("Retry after perms", IssueInput{AssigneeID: &f.bot.UserID})
 		rj := f.handoffOne("inst-1")
-		e.refused(skip(e.RunnerGitToken(ctx, f.ra, rj.ID, RunnerGitTokenInput{Attempt: rj.Attempt, For: "push"})), codeGitPermissions)
+		e.refused(skip(e.RunnerGitToken(ctx, f.ra, rj.ID, RunnerGitTokenInput{Attempt: rj.Attempt, For: "push", ThroughServer: true})), codeGitPermissions)
 
 		app.SetPermissions(github.Permissions)
 		got := must(e.RetryJob(ctx, e.owner, rj.ID))(t)
@@ -2459,9 +2463,9 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 		}
 
 		// Updating to 2.3.0 hands out both jobs with neutral branches, private=false, expect_new_branch=true.
-		pNew := pollV("2.3.0", 2)
+		pNew := pollV("2.7.1", 2)
 		if len(pNew.Jobs) != 2 {
-			t.Fatalf("expected 2 jobs handed out on 2.3.0, got %d", len(pNew.Jobs))
+			t.Fatalf("expected 2 jobs handed out on 2.7.1, got %d", len(pNew.Jobs))
 		}
 		jobsByIssue := map[string]RunnerJob{}
 		for _, j := range pNew.Jobs {
@@ -2564,7 +2568,7 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 		if retry2.Branch != rj2.Repo.Branch+"-2" {
 			t.Fatalf("expected first fresh retry branch %q, got %q", rj2.Repo.Branch+"-2", retry2.Branch)
 		}
-		pR2 := pollV("2.3.0", 1)
+		pR2 := pollV("2.7.1", 1)
 		if len(pR2.Jobs) != 1 || pR2.Jobs[0].Repo.Branch != rj2.Repo.Branch+"-2" {
 			t.Fatalf("unexpected fresh retry handoff: %+v", pR2.Jobs)
 		}
@@ -2574,13 +2578,20 @@ func TestPublicRepoNeutralBranchEndToEnd(t *testing.T) {
 			t.Fatalf("expected second fresh retry branch %q, got %q", rj2.Repo.Branch+"-3", retry3.Branch)
 		}
 
-		// Existing kura/<key> branch from 2.2.1 keeps its name in a public repo and works on 2.2.1.
+		// The queued retry goes first, so that the next poll finds only the legacy job.
+		pR3 := pollV("2.7.1", 1)
+		if len(pR3.Jobs) != 1 || pR3.Jobs[0].Repo.Branch != rj2.Repo.Branch+"-3" {
+			t.Fatalf("unexpected second fresh retry handoff: %+v", pR3.Jobs)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, pR3.Jobs[0].ID, RunnerEndInput{Attempt: pR3.Jobs[0].Attempt, Outcome: "done"}))
+
+		// Existing kura/<key> branch from 2.2.1 keeps its name in a public repo.
 		legacy := e.issue("Legacy branch", IssueInput{AssigneeID: &f.bot.UserID})
 		legacyBranch := "kura/" + strings.ToLower(legacy.Key)
 		e.sql(`UPDATE agent_jobs SET repo_id = ?, branch = ? WHERE issue_id = ?`, repoID, legacyBranch, legacy.ID)
-		pLegacy := pollV("2.2.1", 1)
+		pLegacy := pollV("2.7.1", 1)
 		if len(pLegacy.Jobs) != 1 || pLegacy.Jobs[0].Issue.ID != legacy.ID || pLegacy.Jobs[0].Repo.Branch != legacyBranch {
-			t.Fatalf("expected legacy kura/<key> job to run on 2.2.1: %+v", pLegacy.Jobs)
+			t.Fatalf("expected the job to keep the legacy kura/<key> branch: %+v", pLegacy.Jobs)
 		}
 		e.ok(e.RunnerEnd(ctx, f.ra, pLegacy.Jobs[0].ID, RunnerEndInput{Attempt: pLegacy.Jobs[0].Attempt, Outcome: "done"}))
 

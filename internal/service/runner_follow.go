@@ -47,6 +47,8 @@ type RunnerGitActionRef struct {
 // RunnerGitActionTokenInput is posted to /runner/git-actions/{id}/git.
 type RunnerGitActionTokenInput struct {
 	For string `json:"for" enum:"read,push"`
+	// ThroughServer says that the runner pushes through the server.
+	ThroughServer bool `json:"through_server,omitempty"`
 }
 
 // RunnerGitActionResultInput is posted to /runner/git-actions/{id}/result.
@@ -185,6 +187,20 @@ func lacksReviewCommit(name string) bool {
 	v, ok := parseVersion(name)
 	need, needOK := parseVersion(reviewCommitRunnerVersion)
 	return ok && needOK && len(v.pre) == 0 && v.compare(need) < 0
+}
+
+// lacksServerPush tells whether a runner is a released version before
+// serverPushRunnerVersion, which cannot push through the server.
+func lacksServerPush(name string) bool {
+	v, ok := parseVersion(name)
+	need, needOK := parseVersion(serverPushRunnerVersion)
+	return ok && needOK && len(v.pre) == 0 && v.compare(need) < 0
+}
+
+// pushRunnerOverdue tells whether a job has waited longer for the update of its runner
+// than an update takes by itself. A job whose runner has just changed has no time yet.
+func pushRunnerOverdue(detail string, since *int64, nowMs int64) bool {
+	return detail == waitPushRunner && since != nil && nowMs-*since > pushRunnerPatience.Milliseconds()
 }
 
 // lacksOwnHomes tells whether a runner is a released version before ownHomeRunnerVersion,
@@ -634,8 +650,10 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 		return nil, err
 	}
 	oldNeutral := lacksNeutralBranch(runnerVersion)
+	oldPush := lacksServerPush(runnerVersion)
 	var rows []struct {
 		ID            string `db:"id"`
+		State         string `db:"state"`
 		Kind          string `db:"kind"`
 		RepoID        string `db:"repo_id"`
 		BasePRNumber  *int64 `db:"base_pr_number"`
@@ -655,7 +673,7 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 		AuthorName    string `db:"author_name"`
 		AuthorEmail   string `db:"author_email"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT a.id, a.kind, a.repo_id, ap.base_pr_number, a.issue_id, a.project_id, i.number AS issue_number, p.key AS project_key,
+	if err := q.Select(ctx, &rows, `SELECT a.id, a.state, a.kind, a.repo_id, ap.base_pr_number, a.issue_id, a.project_id, i.number AS issue_number, p.key AS project_key,
 		gr.name AS repo_name, gr.private, a.branch, gr.default_branch, COALESCE(gr.branch, '') AS repo_branch,
 		a.target_branch, a.expected_head, a.target_sha, a.old_base_sha, a.author_name, a.author_email
 		FROM runner_git_actions a
@@ -676,6 +694,11 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 		if oldNeutral && matchesNeutralBranch(r.Branch, r.IssueID) {
 			continue
 		}
+		// One that was never sent waits for a runner that can push. It expires like any
+		// action that a runner does not take.
+		if oldPush && r.State == "queued" {
+			continue
+		}
 		busy, err := gitActionHasDrainJob(ctx, q, runnerID, drainInstance, r.IssueID, r.Branch)
 		if err != nil {
 			return nil, err
@@ -688,6 +711,9 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID, drainInstance st
 		}
 		formerKeys, err := projectFormerKeys(ctx, q, r.ProjectID)
 		if err != nil {
+			return nil, err
+		}
+		if err := markGitActionRelayed(ctx, q, r.ID); err != nil {
 			return nil, err
 		}
 		if err := q.Exec(ctx, `UPDATE runner_git_actions SET state = 'sent', updated_at = ? WHERE id = ?`, now, r.ID); err != nil {
@@ -746,7 +772,35 @@ func (s *Service) RunnerGitActionToken(ctx context.Context, ra RunnerActor, acti
 	if !oneOf(in.For, "read", "push") {
 		return RunnerGitTokenOutput{}, invalid("for must be read or push")
 	}
-	var target jobGitTarget
+	target, _, err := s.gitActionGit(ctx, ra, actionID)
+	if err != nil {
+		return RunnerGitTokenOutput{}, err
+	}
+	level := "read"
+	if in.For == "push" {
+		work := PushWork{Kind: PushGitAction, ID: actionID}
+		if in.ThroughServer {
+			return s.pushThroughServer(ctx, ra, work, target)
+		}
+		if err := s.mayHoldWriteToken(ctx, work); err != nil {
+			return RunnerGitTokenOutput{}, err
+		}
+		level = "write"
+	}
+	tok, err := s.targetToken(ctx, target, level)
+	if err != nil {
+		return RunnerGitTokenOutput{}, err
+	}
+	return RunnerGitTokenOutput{Token: tok.Token, ExpiresAt: tok.ExpiresAt.UnixMilli()}, nil
+}
+
+// gitActionGit checks that the git action may use its repository now, and returns the
+// repository and the branch of the action.
+func (s *Service) gitActionGit(ctx context.Context, ra RunnerActor, actionID string) (jobGitTarget, string, error) {
+	var (
+		target jobGitTarget
+		branch string
+	)
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var act gitActionRow
 		if err := q.Get(ctx, &act, `SELECT * FROM runner_git_actions WHERE id = ? AND runner_id = ?`, actionID, ra.RunnerID); err != nil {
@@ -809,28 +863,13 @@ func (s *Service) RunnerGitActionToken(ctx context.Context, ra RunnerActor, acti
 		} else if !ok {
 			return fail(http.StatusConflict, "wrong_state", "The branch does not match the branch Kura keeps for this issue")
 		}
+		branch = act.Branch
 		return nil
 	})
 	if err != nil {
-		return RunnerGitTokenOutput{}, err
+		return jobGitTarget{}, "", err
 	}
-	level := "read"
-	if in.For == "push" {
-		level = "write"
-	}
-	perms := map[string]string{"contents": level}
-	if missing := filterMissingPerms(target.MissingPerms, perms); len(missing) > 0 {
-		return RunnerGitTokenOutput{}, errMissingPermissions(missing, target.PermissionsURL)
-	}
-	app, err := s.gitApp(ctx, target.AccountID)
-	if err != nil {
-		return RunnerGitTokenOutput{}, gitProblem(err)
-	}
-	tok, err := app.RepoToken(ctx, *target.InstallationID, target.ExternalID, perms)
-	if err != nil {
-		return RunnerGitTokenOutput{}, s.asked(ctx, target.AccountID, err)
-	}
-	return RunnerGitTokenOutput{Token: tok.Token, ExpiresAt: tok.ExpiresAt.UnixMilli()}, nil
+	return target, branch, nil
 }
 
 // RunnerGitActionResult records the outcome of a runner-side follow merge.

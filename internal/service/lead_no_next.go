@@ -154,12 +154,15 @@ type noNextJobRow struct {
 	Reason    string  `db:"reason"`
 	State     string  `db:"state"`
 	WaitCause string  `db:"wait_cause"`
-	Instance  string  `db:"instance"`
-	HandedAt  *int64  `db:"handed_at"`
-	NotBefore *int64  `db:"not_before"`
-	CreatedAt int64   `db:"created_at"`
-	StartedAt *int64  `db:"started_at"`
-	EndedAt   *int64  `db:"ended_at"`
+	Detail    string  `db:"detail"`
+	// RunnerWaitAt is since when the job waits for its runner to be updated.
+	RunnerWaitAt *int64 `db:"runner_wait_at"`
+	Instance     string `db:"instance"`
+	HandedAt     *int64 `db:"handed_at"`
+	NotBefore    *int64 `db:"not_before"`
+	CreatedAt    int64  `db:"created_at"`
+	StartedAt    *int64 `db:"started_at"`
+	EndedAt      *int64 `db:"ended_at"`
 }
 
 type noNextPRRow struct {
@@ -473,7 +476,7 @@ func loadNoNextPageData(ctx context.Context, q *store.Q, page []noNextIssueRow, 
 
 	// Open non-talk jobs loaded before users/setups/runners so job agents and runners are included.
 	var openJobs []noNextJobRow
-	if err := q.SelectIn(ctx, &openJobs, `SELECT id, issue_id, agent_id, runner_id, program, model, reason, state, wait_cause, instance, handed_at, not_before, created_at, started_at, ended_at
+	if err := q.SelectIn(ctx, &openJobs, `SELECT id, issue_id, agent_id, runner_id, program, model, reason, state, wait_cause, detail, runner_wait_at, instance, handed_at, not_before, created_at, started_at, ended_at
 		FROM agent_jobs
 		WHERE issue_id IN (?) AND talk_id IS NULL AND state IN ('queued', 'running', 'waiting')`, issueIDs); err != nil {
 		return nil, err
@@ -573,7 +576,7 @@ func loadNoNextPageData(ctx context.Context, q *store.Q, page []noNextIssueRow, 
 
 	// Latest job per issue (non-talk).
 	var allLastJobs []noNextJobRow
-	if err := q.SelectIn(ctx, &allLastJobs, `SELECT j.id, j.issue_id, j.agent_id, j.runner_id, j.program, j.model, j.reason, j.state, j.wait_cause, j.instance, j.handed_at, j.not_before, j.created_at, j.started_at, j.ended_at
+	if err := q.SelectIn(ctx, &allLastJobs, `SELECT j.id, j.issue_id, j.agent_id, j.runner_id, j.program, j.model, j.reason, j.state, j.wait_cause, j.detail, j.runner_wait_at, j.instance, j.handed_at, j.not_before, j.created_at, j.started_at, j.ended_at
 		FROM agent_jobs j
 		WHERE j.issue_id IN (?) AND j.talk_id IS NULL
 			AND NOT EXISTS (
@@ -1169,6 +1172,10 @@ func (d *noNextPageData) isJobNextEvent(projectID string, agentsAtOnce int64, j 
 				return true
 			}
 			online = rOnline
+			// The update comes by itself for a day. After that somebody has to act.
+			if j.Detail == waitPushRunner {
+				return !pushRunnerOverdue(j.Detail, j.RunnerWaitAt, nowMs)
+			}
 			r := d.runners[*j.RunnerID]
 			if r.DrainInstance != "" && j.Instance == r.DrainInstance {
 				return true
