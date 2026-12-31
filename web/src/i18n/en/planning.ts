@@ -451,6 +451,23 @@ export const planning = {
   "public.releases.signInIssue": "Sign in to view issue",
   "public.releases.signInPage": "Sign in to view page",
   "public.releases.signInFile": "Sign in to view file",
+  "public.releases.noNotes": "No notes.",
+  "public.releases.all": "All released versions",
+  "public.releases.older": "Show older versions",
+  "public.releases.markdownOf": "{name} as Markdown",
+  "public.releases.draftsEmpty":
+    "Notes that Kura drafted and nobody edited are shown empty. Search engines are asked not to list the notes.",
+  "public.releases.becomes": {
+    one: "Switching this on makes {count} released version readable.",
+    other: "Switching this on makes {count} released versions readable.",
+  },
+  "public.releases.readable": {
+    one: "{count} released version is readable now.",
+    other: "{count} released versions are readable now.",
+  },
+  "public.releases.previewOpen": "Preview the release notes",
+  "public.releases.confirmTitle": "Make the release notes public?",
+  "public.releases.confirm": "Make public",
   "activity.emptyTitle": "Nothing has happened yet",
   "activity.emptyDescription": "Changes to issues and pages show up here.",
   "activity.summary": "Summary",

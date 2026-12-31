@@ -40,6 +40,7 @@ import { PageCheck } from "./page-check";
 import { IconPicker, PageIcon } from "./page-icon";
 import { AddLine, LinkedFrom, LinkedIssues, PageFiles, PageLabels } from "./page-meta";
 import { PageState, ReplacedNotice } from "./page-state";
+import { PublicMark } from "./public-mark";
 import { PageActionsSkeleton, PageSkeleton } from "./skeletons";
 import { useCanEdit, useWiki } from "./space";
 import { useHeadingLinks } from "./use-heading-links";
@@ -125,6 +126,10 @@ function issueTitle(text: string): string {
     .trim()
     .slice(0, limits.title);
 }
+
+/** Whether a public wiki shows this page: published, and neither archived nor in the trash. */
+const isListed = (page: Page) =>
+  page.state === "published" && page.archived_at === null && page.deleted_at === null;
 
 function LoadedHtmlPage({ page, treeButton }: { page: Page; treeButton: ReactNode }) {
   const wiki = useWiki();
@@ -248,6 +253,7 @@ function LoadedHtmlPage({ page, treeButton }: { page: Page; treeButton: ReactNod
                   {t("wiki.state.draft")}
                 </span>
               )}
+              {isListed(page) && <PublicMark pageId={page.id} />}
               <PageState page={page} />
               <ReminderLine kind="page" id={page.id} />
             </div>
@@ -557,6 +563,7 @@ function StatusLine({ page, draft, editable }: StatusLineProps) {
                 {t("wiki.state.draft")}
               </span>
             )}
+            {isListed(page) && <PublicMark pageId={page.id} />}
             <PageState page={page} />
             <ReminderLine kind="page" id={page.id} />
           </>

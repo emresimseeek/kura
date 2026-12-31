@@ -60,6 +60,7 @@ export default function WikiRoute() {
     slug: workspace.slug,
     projectId: project?.id,
     projectKey: project?.key,
+    isPublic: spaces.data?.find((space) => space.id === spaceId)?.public_wiki,
     canWrite: project
       ? project.access !== "read" && project.archived_at === null
       : workspace.role !== "viewer",

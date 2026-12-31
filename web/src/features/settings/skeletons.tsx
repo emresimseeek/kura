@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import { Package, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Eye, Package, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
 import { accountQuery } from "@/api/account";
 import { instanceQuery } from "@/api/instance";
@@ -195,6 +195,46 @@ function SwitchSkeleton({ label, description }: { label: ReactNode; description?
     </div>
   );
 }
+
+/** A switch that lets people without an account read something, before its numbers are there. */
+function PublicSwitchSkeleton({
+  label,
+  description,
+  hidden,
+  preview,
+}: {
+  label: string;
+  description: string;
+  hidden: string[];
+  preview: string;
+}) {
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-2">
+      <SwitchSkeleton label={label} description={description} />
+      <Waiting className="flex h-5 items-center">
+        <Line width={220} />
+      </Waiting>
+      {hidden.map((sentence) => (
+        <p key={sentence} className="text-muted-foreground">
+          {sentence}
+        </p>
+      ))}
+      <Button variant="outline" size="sm" className="justify-self-start">
+        <Eye aria-hidden="true" />
+        {preview}
+      </Button>
+    </div>
+  );
+}
+
+const publicWikiSkeleton = (label: string) => (
+  <PublicSwitchSkeleton
+    label={label}
+    description={t("wiki.public.switchDescription")}
+    hidden={[t("wiki.public.hidden"), t("wiki.public.unfiltered")]}
+    preview={t("wiki.public.previewOpen")}
+  />
+);
 
 function CheckSkeleton({ label, description }: { label: string; description?: ReactNode }) {
   return (
@@ -780,6 +820,11 @@ export function WorkspaceGeneralScreenSkeleton() {
           <Button>{t("settings.workspace.save")}</Button>
         </div>
       </div>
+      {workspace && canManageWorkspace(workspace) && (
+        <Section title={t("wiki.public.section")}>
+          {publicWikiSkeleton(t("wiki.public.sharedSwitch"))}
+        </Section>
+      )}
       <ActSkeleton
         title={t("settings.workspace.leave")}
         description={t("settings.workspace.leaveHint")}
@@ -1148,7 +1193,8 @@ export function MembersOfProjectSkeleton() {
 
 export function ProjectAccessScreenSkeleton() {
   const manages = useManagesProject();
-  const isPublic = useKnownProject()?.visibility === "public";
+  const project = useKnownProject();
+  const isPublic = project?.visibility === "public";
   return (
     <SettingsPage title={t("settings.page.access")} description={readOnly(manages)}>
       <div className="grid gap-4">
@@ -1160,6 +1206,19 @@ export function ProjectAccessScreenSkeleton() {
           </Field>
         )}
       </div>
+      {manages && project?.archived_at === null && (
+        <Section title={t("wiki.public.section")}>
+          <div className="grid min-w-0 grid-cols-1 gap-6">
+            {publicWikiSkeleton(t("wiki.public.switch"))}
+            <PublicSwitchSkeleton
+              label={t("planning.public.releases.switch")}
+              description={t("planning.public.releases.switchDescription")}
+              hidden={[t("planning.public.releases.draftsEmpty")]}
+              preview={t("planning.public.releases.previewOpen")}
+            />
+          </div>
+        </Section>
+      )}
       <Section
         title={t("settings.access.members")}
         actions={
