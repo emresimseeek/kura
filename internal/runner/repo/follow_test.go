@@ -284,7 +284,6 @@ func TestFollowMergeOldBaseSHA(t *testing.T) {
 	runPlainGit(t, seed, "add", "shared.txt")
 	runPlainGit(t, seed, "commit", "-m", "L1")
 	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/kura/kur-1")
-	l1 := strings.TrimSpace(runPlainGit(t, seed, "rev-parse", "HEAD"))
 
 	// Upper branch from L1 with one commit on another file.
 	runPlainGit(t, seed, "checkout", "-b", "kura/kur-2")
@@ -314,38 +313,52 @@ func TestFollowMergeOldBaseSHA(t *testing.T) {
 	runPlainGit(t, seed, "add", "shared.txt")
 	runPlainGit(t, seed, "commit", "-m", "squash L2")
 	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/main")
+	squashSHA := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/main"))
 
-	// With OldBaseSHA = L2: keeps line 2 (or reports conflict), never reverts to line 1.
+	// With SquashBases containing final head L2 (not contained in upperHead):
+	// candidate is rejected, so merge conflicts instead of reverting shared.txt to line 1.
 	resL2, err := m.FollowMerge(ctx, FollowRequest{
 		RepoName: "acme/stackbase", CloneURL: srv.url("acme/stackbase"), DefaultBranch: "main", TargetBranch: "main",
-		Branch: "kura/kur-2", IssueKey: "KUR-2", ExpectedHead: upperHead, OldBaseSHA: l2, ReadToken: tok,
+		Branch: "kura/kur-2", IssueKey: "KUR-2", ExpectedHead: upperHead,
+		SquashBases:  []SquashBase{{PRNumber: 1, HeadSHA: l2, SquashSHA: squashSHA}},
+		ReadToken:    tok,
 		GetPushToken: func(context.Context) (string, error) { return tok, nil },
 	})
 	if err != nil {
 		t.Fatalf("FollowMerge(L2) failed: %v", err)
 	}
-	if resL2.Status == "merged" {
-		got := runPlainGit(t, bare, "show", resL2.HeadOID+":shared.txt")
-		if strings.TrimSpace(got) != "line 2" {
-			t.Fatalf("OldBaseSHA=L2 reverted shared.txt to %q, want line 2", got)
-		}
-		// Reset remote branch back to upperHead for the L1 check.
-		runPlainGit(t, bare, "update-ref", "refs/heads/kura/kur-2", upperHead)
-	} else if resL2.Status != "conflict" {
-		t.Fatalf("FollowMerge(L2) unexpected status: %+v", resL2)
+	if resL2.Status != "conflict" || resL2.MergeBaseOID != "" || resL2.Detail != "" {
+		t.Fatalf("FollowMerge(L2) expected conflict without squash base or detail, got %+v", resL2)
 	}
 
-	// With OldBaseSHA = L1: merges cleanly and gets line 2.
-	resL1, err := m.FollowMerge(ctx, FollowRequest{
+	// Verify L1 (only part of the PR) is never sent by the server; when L2 is complete,
+	// FollowMerge merges cleanly and keeps line 2.
+	runPlainGit(t, seed, "checkout", "kura/kur-2")
+	runPlainGit(t, seed, "merge", "--no-ff", l2, "-m", "take final L2")
+	runPlainGit(t, seed, "push", bare, "HEAD:refs/heads/kura/kur-2")
+	upperWithL2 := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/kura/kur-2"))
+	// Edit shared.txt in main's squash commit so normal merge conflicts.
+	runPlainGit(t, seed, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(seed, "shared.txt"), []byte("line 2 squashed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, seed, "add", "shared.txt")
+	runPlainGit(t, seed, "commit", "--amend", "-m", "squash L2")
+	runPlainGit(t, seed, "push", "--force", bare, "HEAD:refs/heads/main")
+	squashSHA2 := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/main"))
+
+	resFull, err := m.FollowMerge(ctx, FollowRequest{
 		RepoName: "acme/stackbase", CloneURL: srv.url("acme/stackbase"), DefaultBranch: "main", TargetBranch: "main",
-		Branch: "kura/kur-2", IssueKey: "KUR-2", ExpectedHead: upperHead, OldBaseSHA: l1, ReadToken: tok,
+		Branch: "kura/kur-2", IssueKey: "KUR-2", ExpectedHead: upperWithL2,
+		SquashBases:  []SquashBase{{PRNumber: 1, HeadSHA: l2, SquashSHA: squashSHA2}},
+		ReadToken:    tok,
 		GetPushToken: func(context.Context) (string, error) { return tok, nil },
 	})
-	if err != nil || resL1.Status != "merged" {
-		t.Fatalf("FollowMerge(L1) failed: %+v, err=%v", resL1, err)
+	if err != nil || resFull.Status != "merged" || resFull.MergeBaseOID != l2 {
+		t.Fatalf("FollowMerge(full L2) failed: %+v, err=%v", resFull, err)
 	}
-	got := runPlainGit(t, bare, "show", resL1.HeadOID+":shared.txt")
-	if strings.TrimSpace(got) != "line 2" {
-		t.Fatalf("OldBaseSHA=L1 shared.txt = %q, want line 2", got)
+	got := runPlainGit(t, bare, "show", resFull.HeadOID+":shared.txt")
+	if strings.TrimSpace(got) != "line 2 squashed" {
+		t.Fatalf("FollowMerge(full L2) shared.txt = %q, want line 2 squashed", got)
 	}
 }

@@ -800,6 +800,9 @@ type agentPullRow struct {
 	MergeRefusedHead   string  `db:"merge_refused_head"`
 	MergeRefusedReason string  `db:"merge_refused_reason"`
 	MergedByRule       string  `db:"merged_by_rule"`
+	MergeMethod        string  `db:"merge_method"`
+	MergeCommitSHA     string  `db:"merge_commit_sha"`
+	MergedHeadSHA      string  `db:"merged_head_sha"`
 	ClosedNoticedAt    *int64  `db:"closed_noticed_at"`
 	DefaultRedChecks   string  `db:"default_red_checks"`
 	DefaultRedHead     string  `db:"default_red_head"`
@@ -2081,8 +2084,13 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 				return err
 			}
 		}
-		if err := q.Exec(ctx, `UPDATE agent_pulls SET merged_by_rule = ?, merge_claimed_head = '', merge_claimed_at = NULL, merge_refused_head = '', merge_refused_reason = '' WHERE repo_id = ? AND pr_number = ?`,
-			rule, repo.ID, pr.Number); err != nil {
+		mergeCommitSHA := strings.ToLower(strings.TrimSpace(res.SHA))
+		mergedHeadSHA := strings.ToLower(strings.TrimSpace(pr.Head))
+		if !github.CommitID.MatchString(mergeCommitSHA) || !github.CommitID.MatchString(mergedHeadSHA) {
+			mergeCommitSHA, mergedHeadSHA = "", ""
+		}
+		if err := q.Exec(ctx, `UPDATE agent_pulls SET merged_by_rule = ?, merge_method = ?, merge_commit_sha = ?, merged_head_sha = ?, merge_claimed_head = '', merge_claimed_at = NULL, merge_refused_head = '', merge_refused_reason = '' WHERE repo_id = ? AND pr_number = ?`,
+			rule, method, mergeCommitSHA, mergedHeadSHA, repo.ID, pr.Number); err != nil {
 			return err
 		}
 		if err := clearActiveMergeHoldsForPull(ctx, q, repo.ID, pr.Number, "", doneAt); err != nil {

@@ -237,6 +237,7 @@ type runningJob struct {
 	pendingSyncBranch     string
 	pendingSyncSHA        string
 	pendingSyncInputs     []InputItem
+	syncSquashBases       []repo.SquashBase
 	sentUsage             []program.Usage
 	codexDir              string
 
@@ -2434,6 +2435,7 @@ func (j *runningJob) integrateTargetResult(targetOID, label string, isRemoteJobB
 		ConflictRenames:   j.runner.worktreeConflictRenames(wtKey),
 		LeakAllow:         j.job.Project.LeakAllow,
 		Public:            public,
+		SquashBases:       j.squashBasesFor(label, isRemoteJobBranch),
 	})
 	recordMadeCommit := func(oid string) {
 		if oid == "" {
@@ -2486,10 +2488,11 @@ func (j *runningJob) integrateTargetResult(targetOID, label string, isRemoteJobB
 		}
 	}
 
+	baseNote := repo.FormatMergeBaseNote(intRes.MergeBaseOID, intRes.MergeBasePR)
 	if intRes.Conflicts {
-		j.recordStep(StepStatus, "Merge conflicts in "+label, strings.Join(intRes.ConflictFiles, ", "), j.runner.now(), 0)
+		j.recordStep(StepStatus, "Merge conflicts in "+label, strings.Join(intRes.ConflictFiles, ", ")+baseNote, j.runner.now(), 0)
 	} else if intRes.Merged {
-		j.recordStep(StepStatus, "Merged "+label, shortOID(intRes.HeadOID), j.runner.now(), 0)
+		j.recordStep(StepStatus, "Merged "+label, shortOID(intRes.HeadOID)+baseNote, j.runner.now(), 0)
 	} else if intRes.Changed {
 		j.recordStep(StepStatus, "Updated to "+label, shortOID(intRes.HeadOID), j.runner.now(), 0)
 	}
