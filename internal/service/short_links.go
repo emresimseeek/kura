@@ -130,7 +130,9 @@ func (s *Service) CreateShortLink(ctx context.Context, a Actor, raw string) (Sho
 
 // ResolveShortLink returns the safe relative redirect target for code, or ok=false
 // when code is malformed, unknown, or its stored row is not a safe Kura path.
-func (s *Service) ResolveShortLink(ctx context.Context, code string) (target string, ok bool, err error) {
+// Somebody without an account is told no workspace, project or number that they
+// cannot read anyway.
+func (s *Service) ResolveShortLink(ctx context.Context, code string, signedIn bool) (target string, ok bool, err error) {
 	if !shortCodeRe.MatchString(code) {
 		return "", false, nil
 	}
@@ -144,6 +146,10 @@ func (s *Service) ResolveShortLink(ctx context.Context, code string) (target str
 	if !isSafeShortLinkPath(stored) {
 		s.Log.Warn("ignoring unsafe short link path", "code", code)
 		return "", false, nil
+	}
+	if !signedIn {
+		target, err := s.shortLinkForVisitor(ctx, q, code, stored)
+		return target, err == nil, err
 	}
 	switch {
 	case strings.HasPrefix(stored, "/i/"):

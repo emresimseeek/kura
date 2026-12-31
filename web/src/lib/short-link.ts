@@ -77,3 +77,6 @@ export function resolveShortLinks(
 export function copyShortLink(path: string, options?: ShortLinkOptions): Promise<boolean> {
   return copyText(resolveShortLink(path, options));
 }
+
+/** The server answers a short link, so the app leaves itself to go to one. */
+export const isShortLink = (path: string | undefined) => path?.startsWith("/s/") === true;

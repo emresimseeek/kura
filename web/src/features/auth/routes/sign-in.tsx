@@ -11,6 +11,7 @@ import { FormError } from "@/components/error-state";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
+import { isShortLink } from "@/lib/short-link";
 import { rules, submitShown } from "../fields";
 import { ProviderButtons } from "../providers";
 import { keepReturnPath } from "../return-path";
@@ -40,7 +41,10 @@ export default function SignInRoute() {
         code: secondStep ? code.trim() : undefined,
       });
       startSession(queryClient, account);
-      await navigate({ href: search.redirect ?? "/" });
+      await navigate({
+        href: search.redirect ?? "/",
+        reloadDocument: isShortLink(search.redirect),
+      });
     } catch (error) {
       if (isApiError(error, "two_factor_required")) setSecondStep(true);
     }

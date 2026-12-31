@@ -120,6 +120,7 @@ import {
   WhatsNewScreenSkeleton,
 } from "@/features/shell/skeletons";
 import { PageLinkScreenSkeleton, WikiScreenSkeleton } from "@/features/wiki/skeletons";
+import { isShortLink } from "@/lib/short-link";
 import {
   activityData,
   issueData,
@@ -283,7 +284,12 @@ const guestRoute = createRoute({
   }),
   beforeLoad: async ({ context, search }) => {
     const account = await loadAccount(context.queryClient);
-    if (account) throw redirect({ href: search.redirect ?? "/" });
+    if (account) {
+      throw redirect({
+        href: search.redirect ?? "/",
+        reloadDocument: isShortLink(search.redirect),
+      });
+    }
   },
 });
 

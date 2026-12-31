@@ -71,10 +71,17 @@ func TestShortLinkRedirectAndCard(t *testing.T) {
 		}
 		srv := New(s, app)
 
+		ask := func(method, path, session string) *http.Request {
+			req := httptest.NewRequest(method, path, nil)
+			if session != "" {
+				req.AddCookie(&http.Cookie{Name: sessionCookie, Value: session})
+			}
+			return req
+		}
 		check := func(shortCode, wantLoc string) {
 			t.Helper()
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
-				req := httptest.NewRequest(method, "/s/"+shortCode, nil)
+				req := ask(method, "/s/"+shortCode, tok)
 				rec := httptest.NewRecorder()
 				srv.ServeHTTP(rec, req)
 				if rec.Code != http.StatusFound {
@@ -87,19 +94,29 @@ func TestShortLinkRedirectAndCard(t *testing.T) {
 					t.Errorf("%s /s/%s: Location = %q, want %q", method, shortCode, got, wantLoc)
 				}
 			}
-			// Card after following redirect matches the long URL card.
-			longRec := httptest.NewRecorder()
-			srv.ServeHTTP(longRec, httptest.NewRequest(http.MethodGet, wantLoc, nil))
-			redirRec := httptest.NewRecorder()
-			srv.ServeHTTP(redirRec, httptest.NewRequest(http.MethodGet, "/s/"+shortCode, nil))
-			followRec := httptest.NewRecorder()
-			srv.ServeHTTP(followRec, httptest.NewRequest(http.MethodGet, redirRec.Header().Get("Location"), nil))
-			if got, want := metaTags(followRec.Body.String()), metaTags(longRec.Body.String()); got != want || !strings.Contains(got, "og:url") {
-				t.Errorf("card mismatch for %s:\ngot:\n%s\nwant:\n%s", wantLoc, got, want)
-			}
 		}
 		check(issueLink.Code, "/w/"+ws[0].Slug+"/issue/"+is.Key)
 		check(pageLink.Code, "/w/"+ws[0].Slug+"/p/"+proj.Key+"/wiki/"+pg.ID)
+
+		// A chat program has no session: neither the address nor the card it
+		// draws says the workspace, the project or the number. A session that
+		// does not work is none.
+		for _, session := range []string{"", "not-a-session"} {
+			for code, want := range map[string]string{issueLink.Code: "/i/" + is.ID, pageLink.Code: "/p/" + pg.ID} {
+				rec := httptest.NewRecorder()
+				srv.ServeHTTP(rec, ask(http.MethodGet, "/s/"+code, session))
+				if rec.Code != http.StatusFound || rec.Header().Get("Location") != want {
+					t.Fatalf("session %q: %d %q, want %q", session, rec.Code, rec.Header().Get("Location"), want)
+				}
+				followed := httptest.NewRecorder()
+				srv.ServeHTTP(followed, ask(http.MethodGet, want, session))
+				for _, named := range []string{is.Key, proj.Key + "/", ws[0].Slug, "Card issue", "Card page"} {
+					if card := metaTags(followed.Body.String()); strings.Contains(card, named) {
+						t.Errorf("the card names %q: %s", named, card)
+					}
+				}
+			}
+		}
 
 		// Unknown and malformed codes serve the web app without a redirect or hint.
 		for _, bad := range []string{"abcdefg", "abc", "abcdefghi", "abc_def"} {

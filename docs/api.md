@@ -2805,7 +2805,7 @@ Short links turn a Kura path into a 7-character base62 code served at `/s/{code}
 | Method and path | Body | Answer |
 |---|---|---|
 | POST `/short-links` | `{path}` | ShortLink |
-| GET `/s/{code}` | — | Redirect (302) to the page, or the web app "not found" page (outside `/api/v1`) |
+| GET `/s/{code}` | — | Redirect (302) to the page, the sign-in or a public screen, or the web app "not found" page (outside `/api/v1`) |
 
 ```ts
 ShortLink = {code: id, url: string}
@@ -2820,7 +2820,8 @@ ShortLink = {code: id, url: string}
   - Project views: `/w/{slug}/p/{projectKey}/{view}` for `board`, `list`, `backlog`, `calendar`, `timeline` (keeps `filters` and optional `issue`), `sprints`, `releases`, and `reports` (keeps optional `issue`).
   - New issue form: `/w/{slug}/new` (keeps optional `project` and `template`).
 - Unknown query parameters and empty values are dropped; kept parameters are sorted and trailing slashes removed so equivalent addresses share one code.
-- `GET` and `HEAD /s/{code}` require no session, send `Cache-Control: no-store`, and return `302` without a fragment in `Location` (browsers carry over `#heading` from the short URL). Issues and wiki pages redirect to their current long path (`/w/{slug}/issue/{KEY}` or `/w/{slug}/p/{KEY}/wiki/{id}` / `/w/{slug}/wiki/{id}`) so chat link cards match the long URL; deleted or trashed targets redirect to the stored `/i/{id}` or `/p/{id}` path. Unknown, malformed, or unsafe targets serve the web app's usual "not found" page without hinting whether a code was close.
+- `GET` and `HEAD /s/{code}` require no session, send `Cache-Control: no-store`, and return `302` without a fragment in `Location` (browsers carry over `#heading` from the short URL). With a browser session, issues and wiki pages redirect to their current long path (`/w/{slug}/issue/{KEY}` or `/w/{slug}/p/{KEY}/wiki/{id}` / `/w/{slug}/wiki/{id}`); deleted or trashed targets redirect to the stored `/i/{id}` or `/p/{id}` path.
+- Without a session the answer names no workspace, project or issue number that is not public. A target that visitors can read leads to its public screen: an issue or the issues of a public project to `/public/{projectId}` (with `?issue=`), a public page or a wiki with public pages to `/public/spaces/{id}`, public release notes to `/public/{projectId}/releases`. Any other issue or page leads to `/i/{id}` or `/p/{id}`, where the app asks to sign in and finds the way; every other target leads to `/sign-in?redirect=/s/{code}` and back. Link cards of chat programs stay neutral. Unknown, malformed, or unsafe targets serve the web app's usual "not found" page without hinting whether a code was close.
 - Server backup and restore keep `short_links` rows. Project export and import do not include short links.
 
 ## Reports

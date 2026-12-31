@@ -1,0 +1,134 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"strings"
+
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+// shortLinkForVisitor is where a short link leads somebody without an account: to
+// the public screen of what it names, and else to the sign-in and back.
+func (s *Service) shortLinkForVisitor(ctx context.Context, q *store.Q, code, stored string) (string, error) {
+	path, query, _ := strings.Cut(stored, "?")
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	public, err := publicAddress(ctx, q, parts, query)
+	switch {
+	case err != nil && !errors.Is(err, errNotFound):
+		return "", err
+	case err == nil && public != "":
+		return public, nil
+	case parts[0] == "i" || parts[0] == "p":
+		// Only an ID. The app asks to sign in and finds the way from it.
+		return stored, nil
+	}
+	// The path says names, so the way back is the short link itself.
+	return "/sign-in?redirect=" + url.QueryEscape("/s/"+code), nil
+}
+
+// publicAddress gives the screen for visitors that shows what a stored path of a
+// short link names. It is empty, or errNotFound, when there is none.
+func publicAddress(ctx context.Context, q *store.Q, parts []string, query string) (string, error) {
+	switch {
+	case parts[0] == "i" && len(parts) == 2:
+		return publicIssueAddress(ctx, q, "", parts[1])
+	case parts[0] == "p" && len(parts) == 2:
+		readable, err := visitorsRead(ctx, q, []string{parts[1]}, asIf{})
+		page, ok := readable[parts[1]]
+		if err != nil || !ok {
+			return "", err
+		}
+		return "/public/spaces/" + page.SpaceID + "/pages/" + page.ID, nil
+	case parts[0] == "w" && len(parts) == 3 && parts[2] == "wiki":
+		var spaceID string
+		if err := q.Get(ctx, &spaceID, `SELECT sp.id FROM spaces sp JOIN workspaces w ON w.id = sp.workspace_id
+			WHERE w.slug = ? AND sp.project_id IS NULL`, parts[1]); err != nil {
+			return "", orNotFound(err)
+		}
+		return publicWikiAddress(ctx, q, spaceID)
+	case parts[0] == "w" && len(parts) >= 5 && parts[2] == "p":
+		return publicProjectAddress(ctx, q, parts[1], parts[3], parts[4:], query)
+	}
+	return "", nil
+}
+
+// publicProjectAddress is publicAddress for a screen of a project: its wiki, its
+// release notes or its issues, each public by a switch of its own.
+func publicProjectAddress(ctx context.Context, q *store.Q, slug, key string, screen []string, query string) (string, error) {
+	var projectID string
+	if err := q.Get(ctx, &projectID, `SELECT p.id FROM projects p JOIN workspaces w ON w.id = p.workspace_id
+		WHERE w.slug = ? AND p.archived_at IS NULL AND (p.key = ? OR p.id IN
+			(SELECT k.project_id FROM project_keys k WHERE k.workspace_id = w.id AND k.key = ?))
+		ORDER BY CASE WHEN p.key = ? THEN 0 ELSE 1 END LIMIT 1`, slug, key, key, key); err != nil {
+		return "", orNotFound(err)
+	}
+	switch screen[0] {
+	case "wiki":
+		var spaceID string
+		if err := q.Get(ctx, &spaceID, `SELECT id FROM spaces WHERE project_id = ?`, projectID); err != nil {
+			return "", orNotFound(err)
+		}
+		return publicWikiAddress(ctx, q, spaceID)
+	case "releases":
+		if _, err := publicReleaseNotesProject(ctx, q, projectID); err != nil {
+			return "", err
+		}
+		list := "/public/" + projectID + "/releases"
+		if len(screen) == 1 {
+			return list, nil
+		}
+		var releaseID string
+		if err := q.Get(ctx, &releaseID, `SELECT id FROM releases WHERE id = ? AND project_id = ? AND state = 'released'`, screen[1], projectID); err != nil {
+			return "", orNotFound(err)
+		}
+		return list + "/" + releaseID, nil
+	}
+	if _, err := publicProject(ctx, q, projectID); err != nil {
+		return "", err
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return "", nil
+	}
+	if ref := values.Get("issue"); ref != "" {
+		return publicIssueAddress(ctx, q, projectID, ref)
+	}
+	return "/public/" + projectID, nil
+}
+
+// publicIssueAddress is the address of an issue that visitors can read, by its ID,
+// or by its key within a project.
+func publicIssueAddress(ctx context.Context, q *store.Q, projectID, ref string) (string, error) {
+	if projectID == "" {
+		if err := q.Get(ctx, &projectID, `SELECT project_id FROM issues WHERE id = ?`, ref); err != nil {
+			return "", orNotFound(err)
+		}
+	}
+	if _, err := publicProject(ctx, q, projectID); err != nil {
+		return "", err
+	}
+	column, value := "i.id", any(ref)
+	if _, number, ok := splitKey(ref); ok {
+		column, value = "i.number", number
+	}
+	found, err := publicIssues(ctx, q, publicWhere+` AND `+column+` = ?`, projectID, value)
+	if err != nil || len(found) == 0 {
+		return "", err
+	}
+	return "/public/" + projectID + "?issue=" + url.QueryEscape(found[0].Key), nil
+}
+
+// publicWikiAddress is the address of a wiki of which visitors can read anything.
+func publicWikiAddress(ctx context.Context, q *store.Q, spaceID string) (string, error) {
+	sp, err := publicSpace(ctx, q, spaceID, asIf{})
+	if err != nil {
+		return "", err
+	}
+	tree, err := publicPageTree(ctx, q, sp)
+	if err != nil || (!sp.Whole && len(tree.Items) == 0) {
+		return "", err
+	}
+	return "/public/spaces/" + sp.ID, nil
+}
