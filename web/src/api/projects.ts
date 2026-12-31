@@ -9,7 +9,7 @@ import {
 import { api } from "./client";
 import { keys } from "./keys";
 import { pickDefined, useOptimisticMutation } from "./optimistic";
-import { dropVanished } from "./query-client";
+import { dropVanished, patchQueryData } from "./query-client";
 import type {
   Color,
   CustomField,
@@ -185,12 +185,13 @@ function patchProjectCaches(
   projectId: string,
   updater: <T extends Project>(project: T) => T,
 ) {
-  queryClient.setQueryData<ProjectDetail>(keys.project(projectId), (old) => old && updater(old));
+  patchQueryData<ProjectDetail>(queryClient, keys.project(projectId), (old) => old && updater(old));
   for (const [queryKey, list] of queryClient.getQueriesData<Project[]>({
     predicate: (query) => query.queryKey[0] === "workspace" && query.queryKey[2] === "projects",
   })) {
     if (!list?.some((item) => item.id === projectId)) continue;
-    queryClient.setQueryData<Project[]>(
+    patchQueryData<Project[]>(
+      queryClient,
       queryKey,
       list.map((item) => (item.id === projectId ? updater(item) : item)),
     );
@@ -225,7 +226,8 @@ export function useUpdateProject(projectId: string) {
         predicate: (query) => query.queryKey[0] === "workspace" && query.queryKey[2] === "projects",
       })) {
         if (!list?.some((item) => item.id === projectId)) continue;
-        queryClient.setQueryData<Project[]>(
+        patchQueryData<Project[]>(
+          queryClient,
           queryKey,
           list.map((item) => (item.id === projectId ? summary : item)),
         );

@@ -14,6 +14,7 @@ import { defaultLook, forgetOlderMode, getLook, type Look, olderMode, setLook } 
 import { api } from "./client";
 import { keys } from "./keys";
 import { useOptimisticMutation } from "./optimistic";
+import { patchQueryData } from "./query-client";
 import { sessionLeft, sessionStarted } from "./session";
 import type {
   Account,
@@ -129,7 +130,8 @@ export function useUpdateAccount() {
           ([key, value]) => key === "show_github_star" || value === undefined,
         );
       if (starOnly) {
-        queryClient.setQueryData<Account>(
+        patchQueryData<Account>(
+          queryClient,
           keys.account,
           (old) => old && { ...old, show_github_star: account.show_github_star },
         );

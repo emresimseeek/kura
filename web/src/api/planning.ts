@@ -13,6 +13,7 @@ import { api } from "./client";
 import { keys } from "./keys";
 import { newChange } from "./last-change";
 import { useOptimisticMutation } from "./optimistic";
+import { patchQueryData } from "./query-client";
 import type {
   Burndown,
   ChangedRelease,
@@ -353,7 +354,8 @@ function applyMarkRead(queryClient: QueryClient, body: MarkReadBody) {
 
   if (body.all) {
     if (!markAsRead) return;
-    queryClient.setQueryData<NotificationList>(
+    patchQueryData<NotificationList>(
+      queryClient,
       keys.unreadCount,
       (old) => old && clearNotificationCounts(old),
     );
@@ -361,7 +363,7 @@ function applyMarkRead(queryClient: QueryClient, body: MarkReadBody) {
       if (!data) continue;
       const query = queryKey[2] as NotificationQuery | undefined;
       if (isInfiniteNotifications(data)) {
-        queryClient.setQueryData<InfiniteData<NotificationList>>(queryKey, {
+        patchQueryData<InfiniteData<NotificationList>>(queryClient, queryKey, {
           ...data,
           pages: data.pages.map((page) => ({
             ...clearNotificationCounts(page),
@@ -373,7 +375,7 @@ function applyMarkRead(queryClient: QueryClient, body: MarkReadBody) {
           })),
         });
       } else {
-        queryClient.setQueryData<NotificationList>(queryKey, {
+        patchQueryData<NotificationList>(queryClient, queryKey, {
           ...clearNotificationCounts(data),
           items: query?.unread
             ? []
@@ -423,7 +425,8 @@ function applyMarkRead(queryClient: QueryClient, body: MarkReadBody) {
     };
   };
 
-  queryClient.setQueryData<NotificationList>(
+  patchQueryData<NotificationList>(
+    queryClient,
     keys.unreadCount,
     (old) => old && adjustNotificationCounts(old, totalDelta, byWorkspaceDelta, systemDelta),
   );
@@ -431,12 +434,12 @@ function applyMarkRead(queryClient: QueryClient, body: MarkReadBody) {
     if (!data) continue;
     const unreadOnly = Boolean((queryKey[2] as NotificationQuery | undefined)?.unread);
     if (isInfiniteNotifications(data)) {
-      queryClient.setQueryData<InfiniteData<NotificationList>>(queryKey, {
+      patchQueryData<InfiniteData<NotificationList>>(queryClient, queryKey, {
         ...data,
         pages: data.pages.map((page) => updatePage(page, unreadOnly)),
       });
     } else {
-      queryClient.setQueryData<NotificationList>(queryKey, updatePage(data, unreadOnly));
+      patchQueryData<NotificationList>(queryClient, queryKey, updatePage(data, unreadOnly));
     }
   }
 }
