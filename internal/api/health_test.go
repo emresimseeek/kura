@@ -148,7 +148,8 @@ func TestHealthCountsOnlyFaultsOfTheServer(t *testing.T) {
 			w.t.Fatalf("after clients that left: %d errors", errs)
 		}
 
-		// A panic is a fault of the server. A database that cannot be reached shows in ready.
+		// A panic is a fault of the server. A database that cannot be reached
+		// is no error of a request, but the server is not ready then.
 		_, unreachable := pgx.Connect(w.t.Context(), "postgres://kura@127.0.0.1:1/kura?sslmode=disable")
 		for _, h := range []http.HandlerFunc{
 			func(rw http.ResponseWriter, _ *http.Request) { w.writeFailure(rw, unreachable) },
@@ -158,6 +159,25 @@ func TestHealthCountsOnlyFaultsOfTheServer(t *testing.T) {
 		}
 		if errs, _ := w.health.snapshot(); errs != 1 {
 			w.t.Fatalf("after a database that is not there and a panic: %d errors", errs)
+		}
+		ready := func() (out HealthStatus) {
+			r := httptest.NewRequestWithContext(w.t.Context(), http.MethodGet, "http://127.0.0.1:8080"+internalHealthPath, nil)
+			r.RemoteAddr = "127.0.0.1:54321"
+			rec := httptest.NewRecorder()
+			w.ServeHTTP(rec, r)
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+				w.t.Fatal(err)
+			}
+			return out
+		}
+		if !ready().Ready {
+			w.t.Error("not ready with its database")
+		}
+		if err := w.s.DB.Close(); err != nil {
+			w.t.Fatal(err)
+		}
+		if ready().Ready {
+			w.t.Error("ready without its database")
 		}
 	})
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -26,7 +27,7 @@ type healthBucket struct {
 // script goes back to the old version when too many fail, so only an answer of 500
 // counts, which is an unexpected error or a panic. The codes above 500 are given on
 // purpose: another server did not answer, the disk has no room, or the server starts,
-// stops or waits for its database, which the script sees by asking whether it is ready.
+// stops or waits for its database, which handleAutoupdateHealth looks at itself.
 type healthCounter struct {
 	mu      sync.Mutex
 	now     func() time.Time
@@ -105,10 +106,15 @@ func (srv *Server) handleAutoupdateHealth(w http.ResponseWriter, r *http.Request
 		return
 	}
 	errs, total := srv.health.snapshot()
+	// A server that lost its database answers, but serves nobody. The command that asks
+	// here waits 4 seconds.
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	ready := srv.s.Ready() && srv.s.DB.Ping(ctx) == nil
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(HealthStatus{
-		Ready:         srv.s.Ready(),
+		Ready:         ready,
 		WindowSeconds: HealthWindowSeconds,
 		Errors:        errs,
 		Total:         total,
