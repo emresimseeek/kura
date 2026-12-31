@@ -607,20 +607,25 @@ func (s *Service) SetSettings(ctx context.Context, a Actor, in SettingsInput) (S
 				}
 				values["workspace_creation"] = *in.WorkspaceCreation
 			}
+			ssoVals, err := s.loadSSOValues(ctx, q, allSSOSettingKeys)
+			if err != nil {
+				return err
+			}
+			sso := s.resolveSSO(ssoVals)
 			for _, p := range []struct {
 				key        string
 				value      *bool
 				configured bool
-			}{{"google", in.Google, s.Cfg.Google.Enabled()}, {"github", in.GitHub, s.Cfg.GitHub.Enabled()},
-				{"oidc", in.OIDC, s.Cfg.OIDC.Enabled()}, {"oidc_join", in.OIDCJoin, s.Cfg.OIDC.Enabled()}} {
+			}{{googleProvider, in.Google, sso.google.configured}, {githubProvider, in.GitHub, sso.github.configured},
+				{ownProvider, in.OIDC, sso.oidc.configured}, {"oidc_join", in.OIDCJoin, sso.oidc.configured}} {
 				if p.value == nil {
 					continue
 				}
 				if *p.value && !p.configured && strings.HasPrefix(p.key, ownProvider) {
-					return invalid("Set KURA_OIDC_ISSUER and the client on the server first")
+					return invalid("Configure OpenID Connect first before turning it on")
 				}
 				if *p.value && !p.configured {
-					return invalid("Set the client ID and secret of " + p.key + " on the server first")
+					return invalid("Configure " + p.key + " first before turning it on")
 				}
 				// Off without being configured would stay off when it is set up later.
 				if p.configured {

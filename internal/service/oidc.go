@@ -19,6 +19,7 @@ import (
 
 	"github.com/emresimseeek/kura/internal/config"
 	"github.com/emresimseeek/kura/internal/store"
+	"github.com/emresimseeek/kura/internal/webhook"
 )
 
 // ownProvider is the name of the OpenID Connect server that this installation is set
@@ -39,18 +40,22 @@ const (
 // oidcState is what is known about the server.
 type oidcState struct {
 	mu     sync.Mutex
+	key    [32]byte
+	hasKey bool
+	gen    uint64
 	server *oidcServer
 	// next is when the server is asked again, after a good answer or a failure.
 	next time.Time
 	// asking is the question that is on its way. Everybody who comes meanwhile shares it.
 	asking *discovery
-	// warned is for the hint about addresses, once per start.
-	warned sync.Once
+	// warned is for the hint about addresses, once per configuration.
+	warned bool
 }
 
 // discovery is one question to the server. Once done is closed, server is what counts
 // now, or nil when nothing is known.
 type discovery struct {
+	gen    uint64
 	done   chan struct{}
 	server *oidcServer
 }
@@ -68,17 +73,36 @@ func (o *oidcServer) start(st oauthState) string {
 	return o.oauth.AuthCodeURL(st.State, oidc.Nonce(st.Nonce), oauth2.S256ChallengeOption(st.Verifier))
 }
 
-// oidcHTTP is s.HTTP for calls to the server. Only questions follow a redirect, never
-// the call with the secret, and none leads to an address that is not safe.
-func (s *Service) oidcHTTP() *http.Client {
-	c := *s.HTTP
+// oidcHTTP returns the HTTP client for calls to the server. Only questions
+// follow a redirect, never the call with the secret, and none leads to an
+// address that is not allowed. Screen-configured issuers follow the stricter
+// address rules for URLs entered by people.
+func (s *Service) oidcHTTP(fromEnv bool) *http.Client {
+	var c http.Client
+	if fromEnv || (s.HTTP != nil && s.HTTP.Transport != nil) {
+		c = *s.HTTP
+	} else {
+		c = *webhook.NewClient(false)
+		if s.HTTP != nil && s.HTTP.Timeout > 0 {
+			c.Timeout = s.HTTP.Timeout
+		}
+	}
 	base := c.Transport
 	if base == nil {
 		base = http.DefaultTransport
 	}
 	c.Jar, c.Transport = nil, shortAnswers{base}
 	c.CheckRedirect = func(r *http.Request, via []*http.Request) error {
-		if via[0].Method != http.MethodGet || !config.SafeAddress(r.URL) || len(via) > 5 {
+		if via[0].Method != http.MethodGet || len(via) > 5 {
+			return http.ErrUseLastResponse
+		}
+		if fromEnv {
+			if !config.SafeAddress(r.URL) {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		}
+		if !allowedEnteredAddress(r.URL) {
 			return http.ErrUseLastResponse
 		}
 		return nil
@@ -101,25 +125,54 @@ func (t shortAnswers) RoundTrip(r *http.Request) (*http.Response, error) {
 	return res, nil
 }
 
+func (s *Service) cacheOIDCDiscovery(cfg config.OIDC, server *oidcServer) {
+	fp := oidcFingerprint(cfg)
+	s.oidc.mu.Lock()
+	defer s.oidc.mu.Unlock()
+	s.oidc.key, s.oidc.hasKey = fp, true
+	s.oidc.gen++
+	s.oidc.server = server
+	s.oidc.next = s.clock().Add(discoveryLifetime)
+	s.oidc.asking = nil
+	s.oidc.warned = false
+}
+
+func (s *Service) clearOIDCDiscovery() {
+	s.oidc.mu.Lock()
+	defer s.oidc.mu.Unlock()
+	s.oidc.key, s.oidc.hasKey = [32]byte{}, false
+	s.oidc.gen++
+	s.oidc.server = nil
+	s.oidc.next = time.Time{}
+	s.oidc.asking = nil
+	s.oidc.warned = false
+}
+
 // oidcServer reads what the server says about itself, at the first sign-in and then
 // every hour. While that fails, the old answer is used. There is never more than one
 // question on its way, and none for a while after a failure, so nobody can tie up
 // connections by asking for a sign-in again and again.
-func (s *Service) oidcServer(ctx context.Context) (*oidcServer, error) {
+func (s *Service) oidcServer(ctx context.Context, cfg resolvedOIDC) (*oidcServer, error) {
+	fp := oidcFingerprint(cfg.OIDC)
 	s.oidc.mu.Lock()
-	server, asking := s.oidc.server, s.oidc.asking
+	if !s.oidc.hasKey || s.oidc.key != fp {
+		s.oidc.key, s.oidc.hasKey = fp, true
+		s.oidc.gen++
+		s.oidc.server, s.oidc.next, s.oidc.asking, s.oidc.warned = nil, time.Time{}, nil, false
+	}
+	server, asking, gen := s.oidc.server, s.oidc.asking, s.oidc.gen
 	if s.clock().Before(s.oidc.next) {
 		s.oidc.mu.Unlock()
 		if server == nil {
-			return nil, s.oidcUnreachable()
+			return nil, oidcUnreachable(cfg.Title())
 		}
 		return server, nil
 	}
 	if asking == nil {
-		asking = &discovery{done: make(chan struct{})}
+		asking = &discovery{gen: gen, done: make(chan struct{})}
 		s.oidc.asking = asking
 		// The others still wait when the one who came first leaves.
-		go s.ask(context.WithoutCancel(ctx), asking)
+		go s.ask(context.WithoutCancel(ctx), asking, cfg)
 	}
 	s.oidc.mu.Unlock()
 	select {
@@ -128,19 +181,24 @@ func (s *Service) oidcServer(ctx context.Context) (*oidcServer, error) {
 	case <-asking.done:
 	}
 	if asking.server == nil {
-		return nil, s.oidcUnreachable()
+		return nil, oidcUnreachable(cfg.Title())
 	}
 	return asking.server, nil
 }
 
 // ask ends with the time limit of s.HTTP at the latest.
-func (s *Service) ask(ctx context.Context, asking *discovery) {
-	fresh, err := s.discover(ctx)
+func (s *Service) ask(ctx context.Context, asking *discovery, cfg resolvedOIDC) {
+	fresh, err := s.discover(ctx, cfg.OIDC, cfg.fromEnv())
 	if err != nil {
-		s.oidcFailed("discovery", err)
+		s.oidcFailed("discovery", err, cfg.fromEnv())
 	}
 	s.oidc.mu.Lock()
 	defer s.oidc.mu.Unlock()
+	if s.oidc.gen != asking.gen {
+		asking.server = nil
+		close(asking.done)
+		return
+	}
 	pause := discoveryLifetime
 	switch {
 	case err == nil:
@@ -155,10 +213,11 @@ func (s *Service) ask(ctx context.Context, asking *discovery) {
 	close(asking.done)
 }
 
-func (s *Service) discover(ctx context.Context) (*oidcServer, error) {
-	set := s.Cfg.OIDC
-	client := s.oidcHTTP()
-	p, err := oidc.NewProvider(oidc.ClientContext(ctx, client), set.Issuer)
+func (s *Service) discover(ctx context.Context, cfg config.OIDC, fromEnv bool) (*oidcServer, error) {
+	client := s.oidcHTTP(fromEnv)
+	discoverClient := *client
+	discoverClient.Transport = onlyGood{client.Transport}
+	p, err := oidc.NewProvider(oidc.ClientContext(ctx, &discoverClient), cfg.Issuer)
 	if err != nil {
 		return nil, err
 	}
@@ -179,8 +238,13 @@ func (s *Service) discover(ctx context.Context) (*oidcServer, error) {
 		if x.address == "" && x.name == "userinfo_endpoint" {
 			continue
 		}
-		if u, err := url.Parse(x.address); err != nil || !config.SafeAddress(u) {
-			return nil, oidcProblem("its " + x.name + " is missing or has no https")
+		u, err := url.Parse(x.address)
+		if fromEnv {
+			if err != nil || !config.SafeAddress(u) {
+				return nil, oidcProblem("its " + x.name + " is missing or has no https")
+			}
+		} else if err != nil || !allowedEnteredAddress(u) {
+			return nil, oidcProblem("its " + x.name + " is missing or not allowed")
 		}
 	}
 	endpoint := p.Endpoint()
@@ -190,13 +254,17 @@ func (s *Service) discover(ctx context.Context) (*oidcServer, error) {
 		endpoint.AuthStyle = oauth2.AuthStyleInParams
 	}
 	// An algorithm with a shared secret, or none, is never accepted.
+	hadSigns := len(said.Signs) > 0
 	algorithms := slices.DeleteFunc(said.Signs, func(a string) bool {
 		return !oneOf(a, oidc.RS256, oidc.RS384, oidc.RS512, oidc.ES256, oidc.ES384, oidc.ES512, oidc.PS256, oidc.PS384, oidc.PS512, oidc.EdDSA)
 	})
+	if hadSigns && len(algorithms) == 0 {
+		return nil, oidcProblem("it does not support an asymmetric signing algorithm")
+	}
 	forKeys := *client
 	forKeys.Transport = onlyGood{client.Transport}
-	keys := oidc.NewRemoteKeySet(oidc.ClientContext(ctx, &forKeys), said.Keys)
-	return &oidcServer{keys: keys, algorithms: algorithms, provider: p, oauth: oauth2.Config{ClientID: set.ClientID, ClientSecret: set.ClientSecret, Endpoint: endpoint,
+	keys := oidc.NewRemoteKeySet(oidc.ClientContext(context.WithoutCancel(ctx), &forKeys), said.Keys)
+	return &oidcServer{keys: keys, algorithms: algorithms, provider: p, oauth: oauth2.Config{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, Endpoint: endpoint,
 		RedirectURL: s.callbackURL(ownProvider), Scopes: []string{oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail}}}, nil
 }
 
@@ -243,40 +311,40 @@ func (y *yes) UnmarshalJSON(b []byte) error {
 
 // oidcIdentity turns the code of the callback into who signed in. Nobody is known
 // without an ID token that passed every check of OpenID Connect Core 3.1.3.7.
-func (s *Service) oidcIdentity(ctx context.Context, st oauthState, code string) (oauthIdentity, error) {
+func (s *Service) oidcIdentity(ctx context.Context, cfg resolvedOIDC, st oauthState, code string) (oauthIdentity, error) {
 	refused := fail(502, "oauth_failed", "The provider did not accept the sign-in")
-	server, err := s.oidcServer(ctx)
+	server, err := s.oidcServer(ctx, cfg)
 	if err != nil {
 		return oauthIdentity{}, err
 	}
-	ctx = oidc.ClientContext(ctx, s.oidcHTTP())
+	ctx = oidc.ClientContext(ctx, s.oidcHTTP(cfg.fromEnv()))
 	tok, err := server.oauth.Exchange(ctx, code, oauth2.VerifierOption(st.Verifier))
 	if ctx.Err() != nil {
 		return oauthIdentity{}, ctx.Err()
 	}
 	if err != nil {
-		s.oidcFailed("token", err)
+		s.oidcFailed("token", err, cfg.fromEnv())
 		if _, silent := errors.AsType[*url.Error](err); silent {
-			return oauthIdentity{}, s.oidcUnreachable()
+			return oauthIdentity{}, oidcUnreachable(cfg.Title())
 		}
 		return oauthIdentity{}, refused
 	}
 	raw, _ := tok.Extra("id_token").(string)
 	if raw == "" {
-		s.oidcFailed("token", oidcProblem("the answer has no ID token"))
+		s.oidcFailed("token", oidcProblem("the answer has no ID token"), cfg.fromEnv())
 		return oauthIdentity{}, refused
 	}
 	keys := &askedKeys{KeySet: server.keys}
-	id, err := oidc.NewVerifier(s.Cfg.OIDC.Issuer, keys, &oidc.Config{ClientID: s.Cfg.OIDC.ClientID, SupportedSigningAlgs: server.algorithms, Now: s.clock}).Verify(ctx, raw)
+	id, err := oidc.NewVerifier(cfg.Issuer, keys, &oidc.Config{ClientID: cfg.ClientID, SupportedSigningAlgs: server.algorithms, Now: s.clock}).Verify(ctx, raw)
 	if ctx.Err() != nil {
 		return oauthIdentity{}, ctx.Err()
 	}
 	if _, silent := errors.AsType[*url.Error](keys.err); silent {
-		s.oidcFailed("keys", keys.err)
-		return oauthIdentity{}, s.oidcUnreachable()
+		s.oidcFailed("keys", keys.err, cfg.fromEnv())
+		return oauthIdentity{}, oidcUnreachable(cfg.Title())
 	}
 	if err != nil {
-		s.oidcFailed("id token", err)
+		s.oidcFailed("id token", err, cfg.fromEnv())
 		return oauthIdentity{}, refused
 	}
 	// The library leaves the nonce and the authorized party to its caller.
@@ -286,29 +354,29 @@ func (s *Service) oidcIdentity(ctx context.Context, st oauthState, code string) 
 		err = oidcProblem("it belongs to another sign-in")
 	case id.Claims(&c) != nil:
 		err = oidcProblem("its name or address cannot be read")
-	case c.Party != "" && c.Party != s.Cfg.OIDC.ClientID:
+	case c.Party != "" && c.Party != cfg.ClientID:
 		err = oidcProblem("it was made for another client")
 	case id.Subject == "" || len(id.Subject) > 255 || strings.ContainsRune(id.Subject, 0):
 		err = oidcProblem("it does not say who signed in")
 	}
 	if err != nil {
-		s.oidcFailed("id token", err)
+		s.oidcFailed("id token", err, cfg.fromEnv())
 		return oauthIdentity{}, refused
 	}
 	who := oauthIdentity{Subject: id.Subject, Email: c.Email, Name: c.Name, EmailVerified: bool(c.EmailVerified)}
 	if who.Email == "" && server.provider.UserInfoEndpoint() != "" {
-		who = s.withUserInfo(ctx, server, tok, who)
+		who = s.withUserInfo(ctx, server, tok, cfg.fromEnv(), who)
 	}
 	if who.Email, err = normalEmail(who.Email); err != nil {
 		who.Email, who.EmailVerified = "", false
 	}
-	who.EmailVerified = who.EmailVerified || s.Cfg.OIDC.TrustEmail && who.Email != ""
+	who.EmailVerified = who.EmailVerified || cfg.TrustEmail && who.Email != ""
 	return who, nil
 }
 
 // withUserInfo asks for the address that the ID token does not have. Without a usable
 // answer the person is still known, but has no address.
-func (s *Service) withUserInfo(ctx context.Context, server *oidcServer, tok *oauth2.Token, who oauthIdentity) oauthIdentity {
+func (s *Service) withUserInfo(ctx context.Context, server *oidcServer, tok *oauth2.Token, fromEnv bool, who oauthIdentity) oauthIdentity {
 	info, err := server.provider.UserInfo(ctx, oauth2.StaticTokenSource(tok))
 	var c oidcClaims
 	switch {
@@ -319,7 +387,7 @@ func (s *Service) withUserInfo(ctx context.Context, server *oidcServer, tok *oau
 		err = oidcProblem("the answer cannot be read")
 	}
 	if err != nil {
-		s.oidcFailed("user info", err)
+		s.oidcFailed("user info", err, fromEnv)
 		return who
 	}
 	// Whether an address is verified counts only from where the address is.
@@ -327,20 +395,29 @@ func (s *Service) withUserInfo(ctx context.Context, server *oidcServer, tok *oau
 	return who
 }
 
-func (s *Service) oidcUnreachable() error {
-	return fail(502, "oauth_unreachable", s.Cfg.OIDC.Title()+" cannot be reached right now. You can sign in with your password")
+func oidcUnreachable(title string) error {
+	return fail(502, "oauth_unreachable", title+" cannot be reached right now. You can sign in with your password")
 }
 
 // warnUnverified tells the administrator why nobody new gets in, which the refusal
 // that the person sees does not say.
-func (s *Service) warnUnverified(who oauthIdentity) {
-	s.oidc.warned.Do(func() {
-		if who.Email == "" {
-			s.Log.Warn("the sign-in server gives no email address, so nobody gets a new account through it", "name", s.Cfg.OIDC.Title())
-			return
-		}
-		s.Log.Warn(s.Cfg.OIDC.Title() + " does not say that addresses are verified; see KURA_OIDC_TRUST_EMAIL")
-	})
+func (s *Service) warnUnverified(cfg resolvedOIDC, who oauthIdentity) {
+	s.oidc.mu.Lock()
+	if s.oidc.warned {
+		s.oidc.mu.Unlock()
+		return
+	}
+	s.oidc.warned = true
+	s.oidc.mu.Unlock()
+	if who.Email == "" {
+		s.Log.Warn("the sign-in server gives no email address, so nobody gets a new account through it", "name", cfg.Title())
+		return
+	}
+	if cfg.fromEnv() {
+		s.Log.Warn(cfg.Title() + " does not say that addresses are verified; see KURA_OIDC_TRUST_EMAIL")
+		return
+	}
+	s.Log.Warn(cfg.Title() + " does not say that addresses are verified; enable Trust email addresses in administration settings")
 }
 
 // oidcProblem is a failure in our own words, which can be logged.
@@ -350,9 +427,13 @@ func (p oidcProblem) Error() string { return string(p) }
 
 // oidcFailed logs the step and the kind of a failure. The errors of the library can
 // have the answer of the server in them, so they are never written themselves.
-func (s *Service) oidcFailed(step string, err error) {
+func (s *Service) oidcFailed(step string, err error, fromEnv bool) {
 	if m, ok := errors.AsType[*oidc.IssuerMismatchError](err); ok {
-		s.Log.Warn("the sign-in server calls itself something else than KURA_OIDC_ISSUER", "kura_oidc_issuer", m.Provided, "server", m.Discovered)
+		if fromEnv {
+			s.Log.Warn("the sign-in server calls itself something else than KURA_OIDC_ISSUER", "kura_oidc_issuer", m.Provided, "server", m.Discovered)
+			return
+		}
+		s.Log.Warn("the sign-in server calls itself something else than the configured issuer", "issuer", m.Provided, "server", cleanReportedIssuer(m.Discovered))
 		return
 	}
 	s.Log.Warn("sign-in through a provider failed", "provider", ownProvider, "step", step, "problem", oidcKind(err))
@@ -361,6 +442,9 @@ func (s *Service) oidcFailed(step string, err error) {
 func oidcKind(err error) string {
 	if p, ok := errors.AsType[oidcProblem](err); ok {
 		return string(p)
+	}
+	if errors.Is(err, webhook.ErrBlockedAddress) {
+		return "this address is not allowed"
 	}
 	if e, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
 		// These are the words of the standard. Anything else could be more than a word.
@@ -397,15 +481,15 @@ type linkTable struct {
 	column, value string
 }
 
-func (s *Service) links(provider string) linkTable {
+func linksFor(provider, issuer string) linkTable {
 	if provider == ownProvider {
-		return linkTable{"oidc_identities", "issuer", s.Cfg.OIDC.Issuer}
+		return linkTable{"oidc_identities", "issuer", issuer}
 	}
 	return linkTable{"identities", "provider", provider}
 }
 
-func (s *Service) addIdentity(ctx context.Context, q *store.Q, userID, provider string, who oauthIdentity) error {
-	t := s.links(provider)
+func addIdentity(ctx context.Context, q *store.Q, userID, provider, issuer string, who oauthIdentity) error {
+	t := linksFor(provider, issuer)
 	if provider == ownProvider {
 		// One link for a person. That of a former server counts no more.
 		if err := q.Exec(ctx, `DELETE FROM oidc_identities WHERE user_id = ? AND issuer <> ?`, userID, t.value); err != nil {
@@ -422,12 +506,20 @@ func (s *Service) addIdentity(ctx context.Context, q *store.Q, userID, provider 
 // providersOf lists the providers of one person, or of all when userID is empty. A
 // link to a former server is no way in, so it is not among them.
 func (s *Service) providersOf(ctx context.Context, q *store.Q, userID string) (map[string][]string, error) {
+	cfg, err := s.activeOIDC(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	issuer := ""
+	if cfg.configured {
+		issuer = cfg.Issuer
+	}
 	var rows []struct {
 		UserID   string `db:"user_id"`
 		Provider string `db:"provider"`
 	}
 	query, args := `SELECT user_id, provider FROM (SELECT user_id, provider FROM identities
-		UNION ALL SELECT user_id, 'oidc' AS provider FROM oidc_identities WHERE issuer = ?) l`, []any{s.Cfg.OIDC.Issuer}
+		UNION ALL SELECT user_id, 'oidc' AS provider FROM oidc_identities WHERE issuer = ?) l`, []any{issuer}
 	if userID != "" {
 		query, args = query+` WHERE user_id = ?`, append(args, userID)
 	}
