@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -52,6 +53,281 @@ func choiceLabel(program, model string, showModel bool) string {
 		return program + " (default model)"
 	}
 	return program
+}
+
+const (
+	choiceReasonRepair          = "repair"
+	choiceReasonRepairAfterFail = "repair_after_fail"
+)
+
+func hasRepairChoice(setup AgentSetup) bool {
+	return setup.RepairModel != "" || setup.RepairEffort != ""
+}
+
+func cleanRepairFields(rawModel, rawEffort string) (model, effort string, err error) {
+	model, err = line("Repair model", rawModel, 0, 120)
+	if err != nil {
+		return "", "", err
+	}
+	effort, err = line("Repair effort", rawEffort, 0, 40)
+	if err != nil {
+		return "", "", err
+	}
+	return model, effort, nil
+}
+
+var checkSuiteFallbackRe = regexp.MustCompile(`(?i)^check suite \d+$`)
+
+func effectiveRepairCause(j AgentJob) string {
+	if oneOf(j.Reason, "conflict", "ci") {
+		return j.Reason
+	}
+	if j.RepairCause != "" && oneOf(j.Reason, "resume", "limit", "retry") {
+		return j.RepairCause
+	}
+	return ""
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseFailedCheckNames(text string) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "Check: ")
+		if !ok {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(rest))
+		if name == "" || checkSuiteFallbackRe.MatchString(name) {
+			continue
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func ciChecksForJob(ctx context.Context, q *store.Q, jobID, promptExtra string) ([]string, error) {
+	out := parseFailedCheckNames(promptExtra)
+	var inputs []string
+	if err := q.Select(ctx, &inputs, `SELECT body FROM agent_job_inputs WHERE job_id = ? AND kind = 'ci'`, jobID); err != nil {
+		return nil, err
+	}
+	for _, body := range inputs {
+		for _, name := range parseFailedCheckNames(body) {
+			if !slices.Contains(out, name) {
+				out = append(out, name)
+			}
+		}
+	}
+	var keys []string
+	if err := q.Select(ctx, &keys, `SELECT event_key FROM agent_pr_events WHERE job_id = ? AND kind = 'ci' AND event_key <> ''`, jobID); err != nil {
+		return nil, err
+	}
+	for _, k := range keys {
+		k = strings.ToLower(strings.TrimSpace(k))
+		if k == "" || isAllDigits(k) {
+			continue
+		}
+		if !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+
+func checksOverlap(a, b []string) bool {
+	for _, x := range a {
+		if slices.Contains(b, x) {
+			return true
+		}
+	}
+	return false
+}
+
+// applyRepairChoice picks the configured cheaper model/effort for conflict and ci jobs on their
+// first try, preserves already-chosen state across requeues of the same job, skips repair when
+// a team node overrides the setup program, and escalates back to the normal choice after an
+// unresolved or same-check/same-head cheap try for the same issue and cause.
+func applyRepairChoice(ctx context.Context, q *store.Q, runner Runner, setup AgentSetup, setupProgram string, j AgentJob, primary runnerChoice, now int64) (choice runnerChoice, choiceReason, repairCause, repairHead string, err error) {
+	cause := effectiveRepairCause(j)
+	if j.TalkID != nil || j.IssueID == nil || cause == "" {
+		return primary, j.ChoiceReason, j.RepairCause, j.RepairHeadSHA, nil
+	}
+	repairCause = cause
+	repairHead = firstNonEmpty(j.RepairHeadSHA, j.HeadSHA)
+	if repairHead == "" {
+		if err := q.Get(ctx, &repairHead, `SELECT head_sha FROM agent_pr_events
+			WHERE issue_id = ? AND kind = ? AND head_sha <> ''
+			ORDER BY created_at DESC, event_key DESC LIMIT 1`, *j.IssueID, cause); err != nil && !store.NotFound(err) {
+			return primary, j.ChoiceReason, repairCause, "", err
+		}
+	}
+	// Preserve an already-decided choice across interrupts, limits, sign-outs, and moves.
+	if j.Attempt > 0 {
+		switch j.ChoiceReason {
+		case choiceReasonRepairAfterFail:
+			return primary, choiceReasonRepairAfterFail, repairCause, repairHead, nil
+		case choiceReasonRepair:
+			if primary.Program != setupProgram || !hasRepairChoice(setup) {
+				return primary, choiceReasonRepairAfterFail, repairCause, repairHead, nil
+			}
+			repair := runnerChoice{
+				Program: primary.Program,
+				Model:   firstNonEmpty(setup.RepairModel, primary.Model),
+				Effort:  firstNonEmpty(setup.RepairEffort, primary.Effort),
+			}
+			if repair.Model == primary.Model && repair.Effort == primary.Effort {
+				return primary, choiceReasonRepairAfterFail, repairCause, repairHead, nil
+			}
+			if repair.Model != primary.Model {
+				ml, has, err := loadRunnerModelLimit(ctx, q, runner.ID, repair.Program, repair.Model)
+				if err != nil {
+					return primary, choiceReasonRepair, repairCause, repairHead, err
+				}
+				if has && ml.LimitUntil != nil && *ml.LimitUntil > now {
+					return primary, choiceReasonRepairAfterFail, repairCause, repairHead, nil
+				}
+			}
+			return repair, choiceReasonRepair, repairCause, repairHead, nil
+		default:
+			return primary, j.ChoiceReason, repairCause, repairHead, nil
+		}
+	}
+	if primary.Program != setupProgram || !hasRepairChoice(setup) {
+		return primary, "", repairCause, repairHead, nil
+	}
+	repair := runnerChoice{
+		Program: primary.Program,
+		Model:   firstNonEmpty(setup.RepairModel, primary.Model),
+		Effort:  firstNonEmpty(setup.RepairEffort, primary.Effort),
+	}
+	if repair.Model == primary.Model && repair.Effort == primary.Effort {
+		return primary, "", repairCause, repairHead, nil
+	}
+	if repairHead != "" {
+		var triedHead bool
+		if err := q.Get(ctx, &triedHead, `SELECT EXISTS (SELECT 1 FROM agent_jobs
+			WHERE issue_id = ? AND id <> ? AND attempt > 0 AND talk_id IS NULL
+				AND COALESCE(NULLIF(repair_cause, ''), reason) = ?
+				AND COALESCE(NULLIF(repair_head_sha, ''), head_sha) = ?
+				AND choice_reason IN (?, ?))`,
+			*j.IssueID, j.ID, cause, repairHead, choiceReasonRepair, choiceReasonRepairAfterFail); err != nil {
+			return primary, "", repairCause, repairHead, err
+		}
+		if triedHead {
+			return primary, choiceReasonRepairAfterFail, repairCause, repairHead, nil
+		}
+	}
+	var prev struct {
+		ID            string `db:"id"`
+		State         string `db:"state"`
+		RepairHeadSHA string `db:"repair_head_sha"`
+		HeadSHA       string `db:"head_sha"`
+		PushedHeadSHA string `db:"pushed_head_sha"`
+		ChoiceReason  string `db:"choice_reason"`
+		PromptExtra   string `db:"prompt_extra"`
+	}
+	if err := q.Get(ctx, &prev, `SELECT id, state, repair_head_sha, head_sha, pushed_head_sha, choice_reason, prompt_extra FROM agent_jobs
+		WHERE issue_id = ? AND id <> ? AND attempt > 0 AND talk_id IS NULL
+			AND COALESCE(NULLIF(repair_cause, ''), reason) = ?
+		ORDER BY COALESCE(handed_at, created_at) DESC, id DESC LIMIT 1`,
+		*j.IssueID, j.ID, cause); err == nil {
+		if prev.ChoiceReason == choiceReasonRepair {
+			prevHead := firstNonEmpty(prev.RepairHeadSHA, prev.HeadSHA)
+			pushedNew := prev.PushedHeadSHA != "" && (prevHead == "" || prev.PushedHeadSHA != prevHead)
+			escalate := true
+			if prev.State == jobDone && pushedNew {
+				if cause == "conflict" {
+					escalate = repairHead == "" || repairHead == prevHead
+				} else if cause == "ci" {
+					prevChecks, err := ciChecksForJob(ctx, q, prev.ID, prev.PromptExtra)
+					if err != nil {
+						return primary, "", repairCause, repairHead, err
+					}
+					curChecks, err := ciChecksForJob(ctx, q, j.ID, j.PromptExtra)
+					if err != nil {
+						return primary, "", repairCause, repairHead, err
+					}
+					if len(prevChecks) > 0 && len(curChecks) > 0 && !checksOverlap(prevChecks, curChecks) {
+						escalate = false
+					}
+				}
+			}
+			if escalate {
+				return primary, choiceReasonRepairAfterFail, repairCause, repairHead, nil
+			}
+		}
+	} else if !store.NotFound(err) {
+		return primary, "", repairCause, repairHead, err
+	}
+	if repair.Model != primary.Model {
+		ml, has, err := loadRunnerModelLimit(ctx, q, runner.ID, repair.Program, repair.Model)
+		if err != nil {
+			return primary, "", repairCause, repairHead, err
+		}
+		if has && ml.LimitUntil != nil && *ml.LimitUntil > now {
+			return primary, "", repairCause, repairHead, nil
+		}
+	}
+	return repair, choiceReasonRepair, repairCause, repairHead, nil
+}
+
+// repairNeedsFreshSession reports whether entering, leaving, or retrying a repair choice
+// needs a fresh session because the model changed, an empty normal effort would leave a
+// resumed session on the repair effort, or an ACP program's effort changed (ACP only emits a
+// notice if session/set_config_option is missing or rejected on resume).
+func repairNeedsFreshSession(ctx context.Context, q *store.Q, agentID, issueID string, j AgentJob, program, nextModel, nextEffort, choiceReason string) (bool, error) {
+	var prev struct {
+		Model        string `db:"model"`
+		Effort       string `db:"effort"`
+		ChoiceReason string `db:"choice_reason"`
+	}
+	if j.Attempt > 0 && j.Program == program {
+		prev.Model = j.RequestedModel
+		prev.Effort = j.Effort
+		prev.ChoiceReason = j.ChoiceReason
+	} else {
+		err := q.Get(ctx, &prev, `SELECT model, effort, choice_reason FROM agent_jobs
+			WHERE agent_id = ? AND issue_id = ? AND program = ? AND id <> ? AND attempt > 0
+				AND reason NOT IN (?, ?)
+			ORDER BY COALESCE(handed_at, created_at) DESC, id DESC LIMIT 1`,
+			agentID, issueID, program, j.ID, jobReasonReview, jobReasonMerge)
+		if store.NotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	inRepair := choiceReason == choiceReasonRepair || choiceReason == choiceReasonRepairAfterFail ||
+		prev.ChoiceReason == choiceReasonRepair || prev.ChoiceReason == choiceReasonRepairAfterFail
+	if !inRepair {
+		return false, nil
+	}
+	if prev.Model != nextModel {
+		return true, nil
+	}
+	if prev.Effort != nextEffort {
+		if nextEffort == "" && prev.Effort != "" {
+			return true, nil
+		}
+		if oneOf(program, "opencode", "antigravity") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func cleanFallbackFields(primaryProgram, primaryModel, rawProg, rawModel, rawEffort string, signedOut bool) (prog, model, effort string, outSignedOut bool, err error) {
@@ -337,17 +613,19 @@ func earlier(a, b int64) int64 {
 
 func (s *Service) handleLimitOrSignedOutEnd(ctx context.Context, q *store.Q, ra RunnerActor, j AgentJob, outcome, detail string, until *int64, lastMessages string, now int64) error {
 	var (
-		hasSetup bool
-		setup    AgentSetup
-		proj     Project
-		hasProj  bool
-		is       Issue
-		hasIssue bool
+		hasSetup     bool
+		setup        AgentSetup
+		setupProgram string
+		proj         Project
+		hasProj      bool
+		is           Issue
+		hasIssue     bool
 	)
 	if j.AgentID != nil {
 		st, err := loadSetup(ctx, q, *j.AgentID)
 		if err == nil {
 			setup = st
+			setupProgram = st.Program
 			hasSetup = true
 			if ovErr := applyTeamNodeOverrides(ctx, q, j.ProjectID, *j.AgentID, &setup); ovErr != nil {
 				return ovErr
@@ -417,7 +695,9 @@ func (s *Service) handleLimitOrSignedOutEnd(ctx context.Context, q *store.Q, ra 
 	}
 	res := jobChoiceResult{WaitCause: waitCauseSignedOut, WaitDetail: waitProgramSignedOutDetail(j.Program)}
 	if outcome == "limit" {
-		modelOnly := hasSetup && hasSameProgramFallback(setup)
+		onRepairModel := hasSetup && j.ChoiceReason == choiceReasonRepair &&
+			j.RequestedModel != "" && j.Program == setupProgram && j.RequestedModel != setup.Model
+		modelOnly := hasSetup && (hasSameProgramFallback(setup) || onRepairModel)
 		scopeModel := ""
 		if modelOnly {
 			scopeModel = j.RequestedModel
@@ -425,6 +705,16 @@ func (s *Service) handleLimitOrSignedOutEnd(ctx context.Context, q *store.Q, ra 
 		res = jobChoiceResult{WaitCause: waitCauseLimit, WaitDetail: waitProgramLimitDetail(j.Program, detail), LimitScope: programLimitNoticeScope(ra.RunnerID, j.Program, scopeModel)}
 		if res.WakeAt, err = s.recordJobLimit(ctx, q, ra.RunnerID, j.Program, j.RequestedModel, modelOnly, detail, until, now); err != nil {
 			return err
+		}
+		if onRepairModel && !hasUsableFallbackConfig(setup) {
+			pWait, pCause, pWake, pNotify, pScope, wErr := programChoiceWaitReasonScope(ctx, q, runner, setup.Program, setup.Model, now)
+			if wErr != nil {
+				return wErr
+			}
+			res = jobChoiceResult{Choice: setupPrimaryChoice(setup), WaitDetail: pWait, WaitCause: pCause, WakeAt: pWake, LimitScope: pScope}
+			if pNotify {
+				res.NotifyProgram, res.NotifyDetail = setup.Program, pWait
+			}
 		}
 	} else if j.Program != "" {
 		// Told once, also when the work goes on with another program: a person has to sign in.

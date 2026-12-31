@@ -81,6 +81,8 @@ export function AgentSettingsView({
   const [fallbackModel, setFallbackModel] = useState("");
   const [fallbackEffort, setFallbackEffort] = useState("high");
   const [fallbackSignedOut, setFallbackSignedOut] = useState(false);
+  const [repairModel, setRepairModel] = useState("");
+  const [repairEffort, setRepairEffort] = useState("");
   const [instructions, setInstructions] = useState(node.effective_instructions);
   const [wakes, setWakes] = useState<SetupWakes>({
     assigned: true,
@@ -117,6 +119,8 @@ export function AgentSettingsView({
       setFallbackModel("");
       setFallbackEffort("high");
       setFallbackSignedOut(false);
+      setRepairModel("");
+      setRepairEffort("");
     }
     setRole(node.role);
     setPurpose(node.purpose);
@@ -144,6 +148,8 @@ export function AgentSettingsView({
     setFallbackModel(setup.fallback_model || "");
     setFallbackEffort(setup.fallback_effort || "high");
     setFallbackSignedOut(Boolean(setup.fallback_signed_out));
+    setRepairModel(setup.repair_model || "");
+    setRepairEffort(setup.repair_effort || "");
     setInstructions(setup.instructions);
     setWakes(setup.wakes);
     setWorksFor(setup.works_for);
@@ -165,6 +171,11 @@ export function AgentSettingsView({
   const modelListEmptyReason = getModelListEmptyReason(selectedRunner, program);
   const modelEfforts = getModelEfforts(programModels, model);
   const effortOptions = modelEfforts.includes(effort) ? modelEfforts : [effort, ...modelEfforts];
+  const repairEfforts = getModelEfforts(programModels, repairModel || model);
+  const repairEffortOptions =
+    repairEffort && !repairEfforts.includes(repairEffort)
+      ? [repairEffort, ...repairEfforts]
+      : repairEfforts;
   const fallbackModels = fallbackProgram ? getRunnerModels(selectedRunner, fallbackProgram) : [];
   const fallbackListEmptyReason = fallbackProgram
     ? getModelListEmptyReason(selectedRunner, fallbackProgram)
@@ -193,6 +204,10 @@ export function AgentSettingsView({
     if (!nextEfforts.includes(effort)) {
       setEffort(nextEfforts.includes("high") ? "high" : (nextEfforts[0] ?? "high"));
     }
+    setRepairModel("");
+    if (repairEffort && !nextEfforts.includes(repairEffort)) {
+      setRepairEffort("");
+    }
   };
 
   const handleModelChange = (nextModel: string) => {
@@ -200,6 +215,14 @@ export function AgentSettingsView({
     const nextEfforts = getModelEfforts(programModels, nextModel);
     if (!nextEfforts.includes(effort)) {
       setEffort(nextEfforts.includes("high") ? "high" : (nextEfforts[0] ?? "high"));
+    }
+  };
+
+  const handleRepairModelChange = (nextModel: string) => {
+    setRepairModel(nextModel);
+    const nextEfforts = getModelEfforts(programModels, nextModel || model);
+    if (repairEffort && !nextEfforts.includes(repairEffort)) {
+      setRepairEffort("");
     }
   };
 
@@ -269,6 +292,8 @@ export function AgentSettingsView({
         fallback_model: fallbackProgram ? fallbackModel.trim() : "",
         fallback_effort: fallbackProgram ? fallbackEffort : "",
         fallback_signed_out: fallbackProgram ? fallbackSignedOut : false,
+        repair_model: repairModel.trim(),
+        repair_effort: repairEffort,
         instructions,
         wakes,
         works_for: worksFor,
@@ -437,6 +462,42 @@ export function AgentSettingsView({
               )}
             </div>
           </FormRow>
+
+          {perms.canReadSetup && (
+            <FormRow label={t("agents.settings.repair")}>
+              <div className="grid gap-1.5">
+                <div className="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
+                  <ModelPicker
+                    label={t("agents.settings.repairModel")}
+                    emptyLabel={t("agents.settings.repairSame")}
+                    value={repairModel}
+                    onChange={handleRepairModelChange}
+                    models={programModels}
+                    disabled={!perms.canEditSetup}
+                    className={controlHeight}
+                    resetKey={`${node.agent_id}:${runnerId}:repair:${program}`}
+                  />
+                  <Choice
+                    label={t("agents.settings.repairEffort")}
+                    className={`${controlHeight} w-full`}
+                    disabled={!perms.canEditSetup}
+                    value={repairEffort || "__same__"}
+                    options={[
+                      { value: "__same__", label: t("agents.settings.repairSame") },
+                      ...repairEffortOptions.map((level) => ({
+                        value: level,
+                        label: effortLabel(level),
+                      })),
+                    ]}
+                    onChange={(val) => setRepairEffort(val === "__same__" ? "" : val)}
+                  />
+                </div>
+                <p className="text-muted-foreground text-xs leading-4">
+                  {t("agents.settings.repairHint")}
+                </p>
+              </div>
+            </FormRow>
+          )}
 
           {perms.canReadSetup && (
             <FormRow label={t("agents.settings.fallback")}>
