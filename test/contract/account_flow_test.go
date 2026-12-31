@@ -590,7 +590,7 @@ func TestCalendarFeed(t *testing.T) {
 // newProjectWithout makes a private project that only administrators see.
 func (w *world) newProjectWithout(t *testing.T) obj {
 	t.Helper()
-	path := "/projects/" + str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/projects", obj{"name": "Hidden", "key": letters(5)}, "ProjectDetail"), "id")
+	path := "/projects/" + str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/projects", obj{"name": "Hidden", "key": newKey()}, "ProjectDetail"), "id")
 	return w.admin.object(t, "PATCH", path, obj{"visibility": "private"}, "ProjectDetail")
 }
 

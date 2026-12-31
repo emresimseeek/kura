@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -72,6 +73,19 @@ func letters(n int) string {
 		raw[i] = 'A' + raw[i]%26
 	}
 	return string(raw)
+}
+
+// projectKeys counts the keys that newKey has handed out.
+var projectKeys atomic.Uint32
+
+// newKey returns a project key that no other call of this run returns. A world
+// keeps every key its tests have used, so random ones collided now and then.
+func newKey() string {
+	key := []byte("KAAAAAA")
+	for i, n := len(key)-1, projectKeys.Add(1); n > 0; i, n = i-1, n/26 {
+		key[i] = 'A' + byte(n%26)
+	}
+	return string(key)
 }
 
 func newWorld(t *testing.T) *world {
@@ -203,7 +217,7 @@ var allScopes = []string{"read", "write", "delete"}
 func (w *world) newProject(t *testing.T, change obj, only ...persona) obj {
 	t.Helper()
 	made := w.admin.object(t, "POST", "/workspaces/"+w.ws+"/projects",
-		obj{"name": "Nova", "key": letters(5), "description": "Made-up project", "icon": "rocket"}, "ProjectDetail")
+		obj{"name": "Nova", "key": newKey(), "description": "Made-up project", "icon": "rocket"}, "ProjectDetail")
 	path := "/projects/" + str(made, "id")
 	if change != nil {
 		w.admin.must(t, "PATCH", path, change)

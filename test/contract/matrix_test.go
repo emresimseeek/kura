@@ -251,7 +251,7 @@ var cases = map[string]func(x *env) request{
 
 	"GET /workspaces/{id}/projects": func(x *env) request { return get(x.wsPath() + "/projects") },
 	"POST /workspaces/{id}/projects": func(x *env) request {
-		return request{path: x.wsPath() + "/projects", body: obj{"name": "Atlas", "key": letters(5)}, watch: x.wsPath() + "/projects"}
+		return request{path: x.wsPath() + "/projects", body: obj{"name": "Atlas", "key": newKey()}, watch: x.wsPath() + "/projects"}
 	},
 	"GET /projects/{id}": func(x *env) request { return get(x.projectPath()) },
 	"PATCH /projects/{id}": func(x *env) request {

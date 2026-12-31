@@ -141,7 +141,7 @@ func TestLiveReachesOnlyPeopleWithAccess(t *testing.T) {
 			t.Error("somebody else heard of a notification")
 		}
 	}
-	page := str(w.callers[outsider].object(t, "POST", "/workspaces/"+w.ws2+"/projects", obj{"name": "Else", "key": letters(5)}, "ProjectDetail"), "id")
+	page := str(w.callers[outsider].object(t, "POST", "/workspaces/"+w.ws2+"/projects", obj{"name": "Else", "key": newKey()}, "ProjectDetail"), "id")
 	for _, m := range stranger.until(t, "news of the own workspace", func(m obj) bool { return m["project_id"] == page }) {
 		if m["workspace_id"] == w.ws {
 			t.Errorf("another workspace heard %v", m)

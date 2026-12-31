@@ -189,7 +189,7 @@ func (w *world) everyTool(t *testing.T, way string) {
 	if find(objects(m.use(t, "list_workspace_members", obj{"workspace": "Example"})["members"]), "user_id", w.callers[member].id) == nil {
 		t.Error("list_workspace_members lacks a member")
 	}
-	key := letters(6)
+	key := newKey()
 	p := m.use(t, "create_project", obj{"name": "Tools " + key, "key": key})
 	m.use(t, "update_project", obj{"project": key, "description": "Made with tools", "agents_lead_watch": false, "team_idle_hold": obj{"reason": "Waiting for approval", "until": time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)}})
 	m.refused(t, "invalid", "update_project", obj{"project": key, "team_idle_hold": obj{"reason": "Missing until", "until": ""}})
