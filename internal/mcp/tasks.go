@@ -502,7 +502,7 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 
 // TaskRef names a task in the input of a tool.
 type TaskRef struct {
-	TaskID string `json:"task_id" jsonschema:"key/ID"`
+	TaskID string `json:"task_id"`
 	// Workspace is for a key that several have. The refusal of such a key asks for it.
 	Workspace string `json:"workspace,omitempty"`
 }
@@ -528,9 +528,9 @@ func (c *call) task(ctx context.Context, ref TaskRef) (service.IssueDetail, serv
 type taskFields struct {
 	Description *string   `json:"description,omitempty" jsonschema:"Markdown as in create_page"`
 	FileID      *string   `json:"file_id,omitempty" jsonschema:".md/.markdown/.txt ID"`
-	Status      *string   `json:"status,omitempty" jsonschema:"name/ID"`
+	Status      *string   `json:"status,omitempty"`
 	Priority    *string   `json:"priority,omitempty" jsonschema:"none/low/medium/high/urgent"`
-	Type        *string   `json:"type,omitempty" jsonschema:"name/ID"`
+	Type        *string   `json:"type,omitempty"`
 	Assignee    *string   `json:"assignee,omitempty" jsonschema:"user/email/ID/me/none"`
 	Labels      *[]string `json:"labels,omitempty" jsonschema:"names/IDs; replaces all"`
 	Parent      *string   `json:"parent,omitempty" jsonschema:"key/ID; empty clears"`
@@ -1643,7 +1643,7 @@ func (t *toolset) tasks() {
 
 	type setStatus struct {
 		TaskRef
-		Status    string  `json:"status" jsonschema:"name/ID"`
+		Status    string  `json:"status"`
 		StartDate *string `json:"start_date,omitempty"`
 		DueDate   *string `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD, if unset"`
 	}
@@ -1731,7 +1731,7 @@ func (t *toolset) tasks() {
 
 	type labelled struct {
 		TaskRef
-		Label string `json:"label" jsonschema:"name/ID"`
+		Label string `json:"label"`
 	}
 	change := func(detach bool) func(context.Context, *call, labelled) (any, error) {
 		return func(ctx context.Context, c *call, in labelled) (any, error) {

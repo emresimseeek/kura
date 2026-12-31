@@ -137,6 +137,7 @@ func each(t *testing.T, fn func(t *testing.T, w *world)) {
 			"decision":      "approve",
 			"id":            must(s.AddTime(ctx, a, one.ID, service.TimeInput{Seconds: ptr(int64(60))}))(t).ID,
 			"path":          "/i/" + one.ID,
+			"do":            "progress",
 		}
 		fn(t, w)
 	})
@@ -232,7 +233,7 @@ func (w *world) refuses(t *testing.T, tool *sdk.Tool, read, limited client) {
 			t.Errorf("a read key: %s says %s", tool.Name, text)
 		}
 	}
-	if len(args) > 0 && tool.Name != "search" && tool.Name != "mark_notifications_read" && !strings.HasSuffix(tool.Name, "_label") && tool.Name != "create_project" {
+	if len(args) > 0 && tool.Name != "search" && tool.Name != "mark_notifications_read" && !strings.HasSuffix(tool.Name, "_label") && tool.Name != "create_project" && tool.Name != "jira_import" {
 		text, ok := limited.call(tool.Name, args)
 		// A change of several tasks says for each what is wrong with it.
 		if ok && tool.Name != "update_tasks" || !strings.Contains(text, "not_found") && !strings.Contains(text, "There is no project") && !strings.Contains(text, "No sprint has this ID") && !(tool.Name == "message_agent" && strings.Contains(text, "forbidden")) {

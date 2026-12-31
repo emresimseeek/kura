@@ -228,6 +228,7 @@ func newServer(s *service.Service, schemas *sdk.SchemaCache, deletable, jobKey, 
 	t.builds()
 	t.paths()
 	t.shortLinks()
+	t.jiraImport()
 	if reportsOn {
 		t.reports()
 	}
@@ -244,7 +245,10 @@ const (
 	deletes
 )
 
-const toolUnlink = "delete_task_relation"
+const (
+	toolUnlink = "delete_task_relation"
+	toolImport = "jira_import"
+)
 
 func (t *toolset) offers(name string, k kind) bool {
 	if name == toolUnlink {
@@ -316,13 +320,18 @@ func advise(a service.Actor, tool, code, message string, k kind) string {
 	next := ""
 	switch code {
 	case "forbidden":
-		if next = "The access of a project in list_projects says what you may do there"; k != reads && !slices.Contains(a.Scopes, service.ScopeWrite) {
+		if next = "The access of a project in list_projects says what you may do there"; tool == toolImport {
+			next = "An import needs the right to create projects: a member of the workspace, with a key that is not limited to projects"
+		}
+		if k != reads && !slices.Contains(a.Scopes, service.ScopeWrite) {
 			next = "This key can only read. Ask its owner for one with the scope write"
 		}
 	case "session_required":
 		next = "Ask someone to do it in the web app"
 	case "not_found":
-		next = "Look for it with search or a list tool"
+		if next = "Look for it with search or a list tool"; tool == toolImport {
+			next = "do progress without import lists yours"
+		}
 		if a.Limited {
 			next += ". This key reaches only some projects, see list_projects"
 		}

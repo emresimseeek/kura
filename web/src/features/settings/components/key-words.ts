@@ -65,6 +65,7 @@ const tools: Record<string, Words> = {
   mark_notifications_read: ["markRead", "inbox"],
   search: ["search", "in"],
   get_usage_report: ["read", "tokensOf"],
+  jira_import: ["import", "data"],
   list_filters: ["read", "filters"],
   save_filter: ["change", "filter"],
   list_automations: ["read", "automations"],

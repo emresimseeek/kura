@@ -358,7 +358,7 @@ func (t *toolset) asking() {
 		QuestionID  string   `json:"question_id,omitempty" jsonschema:"for withdraw"`
 		Workspace   string   `json:"workspace,omitempty"`
 		Question    string   `json:"question,omitempty"`
-		Explanation string   `json:"explanation,omitempty" jsonschema:"context"`
+		Explanation string   `json:"explanation,omitempty"`
 		Options     []string `json:"options,omitempty" jsonschema:"2-4 answers (required without to)"`
 		Plan        string   `json:"plan,omitempty" jsonschema:"plan for approval"`
 		ForPerson   bool     `json:"for_person,omitempty" jsonschema:"person only"`
