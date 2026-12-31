@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
-import { member, slug } from "./env";
-import { expect, signedIn, signedOut, signIn, test } from "./test";
+import { member, password, slug } from "./env";
+import { Api, expect, signedIn, signedOut, signIn, test } from "./test";
 
 test.describe("without a session", () => {
   test.use({ storageState: signedOut });
@@ -12,6 +12,25 @@ test.describe("without a session", () => {
     await page.goto(`/w/${slug}/projects`);
     await expect(page.getByRole("heading", { level: 1, name: "Projects" })).toBeVisible();
     await expect(page.getByRole("main").getByText("Tarnwick App")).toBeVisible();
+  });
+
+  test("a short link names nothing and leads back after the sign-in", async ({ page, browser }) => {
+    const other = await signedIn(browser, member.email);
+    const api = new Api(other.request);
+    const id = await api.workspaceId();
+    const projects = await api.get<{ key: string; name: string }[]>(`/workspaces/${id}/projects`);
+    const key = projects.find((item) => item.name === "Tarnwick App")?.key;
+    const link = await api.post<{ code: string }>("/short-links", {
+      path: `/w/${slug}/p/${key}/board`,
+    });
+    await other.context().close();
+
+    await page.goto(`/s/${link.code}`);
+    await expect(page).toHaveURL(`/sign-in?redirect=%2Fs%2F${link.code}`);
+    await page.getByLabel("Email").fill(member.email);
+    await page.getByLabel("Password").fill(password);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page).toHaveURL(`/w/${slug}/p/${key}/board`);
   });
 });
 

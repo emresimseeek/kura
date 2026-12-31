@@ -120,6 +120,7 @@ import {
   WhatsNewScreenSkeleton,
 } from "@/features/shell/skeletons";
 import { PageLinkScreenSkeleton, WikiScreenSkeleton } from "@/features/wiki/skeletons";
+import { isShortLink } from "@/lib/short-link";
 import {
   activityData,
   issueData,
@@ -283,7 +284,12 @@ const guestRoute = createRoute({
   }),
   beforeLoad: async ({ context, search }) => {
     const account = await loadAccount(context.queryClient);
-    if (account) throw redirect({ href: search.redirect ?? "/" });
+    if (account) {
+      throw redirect({
+        href: search.redirect ?? "/",
+        reloadDocument: isShortLink(search.redirect),
+      });
+    }
   },
 });
 
@@ -368,7 +374,7 @@ const startRoute = createRoute({
   beforeLoad: async ({ context }) => {
     // Back from a provider, which knows only this page.
     const wanted = safePath(takeReturnPath());
-    if (wanted) throw redirect({ href: wanted });
+    if (wanted) throw redirect({ href: wanted, reloadDocument: isShortLink(wanted) });
     const workspaces = await atHand(context.queryClient, workspacesQuery);
     const last = workspaces.find((workspace) => workspace.slug === lastWorkspace.get());
     const workspace = last ?? workspaces[0];

@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -129,10 +131,18 @@ func (s *Service) CreateShortLink(ctx context.Context, a Actor, raw string) (Sho
 }
 
 // ResolveShortLink returns the safe relative redirect target for code, or ok=false
-// when code is malformed, unknown, or its stored row is not a safe Kura path.
-func (s *Service) ResolveShortLink(ctx context.Context, code string) (target string, ok bool, err error) {
+// when code is malformed, unknown, its stored row is not a safe Kura path, or the
+// path says names of a screen that the caller may not read. Without an account a
+// has only the address of the caller, which the limit of the public screens counts.
+// Nobody is told a workspace, project or number that they cannot read.
+func (s *Service) ResolveShortLink(ctx context.Context, a Actor, code string) (target string, ok bool, err error) {
 	if !shortCodeRe.MatchString(code) {
 		return "", false, nil
+	}
+	if a.UserID == "" {
+		if err := s.takePublicReadLimit(a.IP); err != nil {
+			return "", false, err
+		}
 	}
 	q := s.DB.Q()
 	var stored string
@@ -145,6 +155,18 @@ func (s *Service) ResolveShortLink(ctx context.Context, code string) (target str
 		s.Log.Warn("ignoring unsafe short link path", "code", code)
 		return "", false, nil
 	}
+	if a.UserID == "" {
+		target, err := s.shortLinkForVisitor(ctx, q, code, stored)
+		return target, err == nil, err
+	}
+	followed, readable, err := s.followShortPath(ctx, q, a, stored)
+	if err != nil {
+		return "", false, err
+	}
+	if !readable {
+		return shortLinkForOutsider(ctx, q, stored)
+	}
+	stored = followed
 	switch {
 	case strings.HasPrefix(stored, "/i/"):
 		id := strings.TrimPrefix(stored, "/i/")
@@ -196,6 +218,44 @@ func (s *Service) ResolveShortLink(ctx context.Context, code string) (target str
 		return "", false, nil
 	}
 	return target, true, nil
+}
+
+// followShortPath is the stored path of a short link as a may follow it, or
+// ok=false when a may not read its screen. The checks are those that making the
+// link ran. A parameter that names nothing a can read is left out.
+func (s *Service) followShortPath(ctx context.Context, q *store.Q, a Actor, stored string) (target string, ok bool, err error) {
+	path, rawQuery, _ := strings.Cut(stored, "?")
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return "", false, nil
+	}
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	reads := func(query url.Values) (bool, error) {
+		_, err := s.canonicalShortPath(ctx, q, a, parts, query)
+		if status, _, _ := StatusOf(err); err != nil && status >= http.StatusInternalServerError {
+			return false, err
+		}
+		return err == nil, nil
+	}
+	if ok, err := reads(query); ok || err != nil {
+		return stored, ok, err
+	}
+	if ok, err := reads(nil); !ok || err != nil {
+		return "", false, err
+	}
+	kept := url.Values{}
+	// In sorted order a project is there before the template that is looked up in it.
+	for _, name := range slices.Sorted(maps.Keys(query)) {
+		kept[name] = query[name]
+		ok, err := reads(kept)
+		if err != nil {
+			return "", false, err
+		}
+		if !ok {
+			delete(kept, name)
+		}
+	}
+	return joinQuery(path, kept), true, nil
 }
 
 func parseRawShortLink(raw string) (rawPath string, rawQuery url.Values, err error) {

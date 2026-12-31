@@ -9,6 +9,7 @@ import { FormError } from "@/components/error-state";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { getLocale, t } from "@/i18n";
+import { isShortLink } from "@/lib/short-link";
 import { rules, submitShown, timeZone } from "./fields";
 
 interface RegisterFormProps {
@@ -42,7 +43,7 @@ export function RegisterForm({ invite, email = "", submitLabel, redirect }: Regi
   const submit = submitShown(form, async (input) => {
     try {
       startSession(queryClient, await register.mutateAsync(input));
-      await navigate({ href: redirect ?? "/" });
+      await navigate({ href: redirect ?? "/", reloadDocument: isShortLink(redirect) });
     } catch {
       // Shown below from register.error.
     }
