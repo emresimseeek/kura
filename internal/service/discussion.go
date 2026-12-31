@@ -616,6 +616,11 @@ func (s *Service) addFile(ctx context.Context, a Actor, issueID, pageID, name st
 		if err := insertFile(ctx, q, f); err != nil {
 			return err
 		}
+		if f.PageID != nil {
+			if err := endSkillApprovals(ctx, q, a, c.WorkspaceID, *f.PageID); err != nil {
+				return err
+			}
+		}
 		if err := s.record(ctx, q, a, c.updated().changed("files", nil, &f.Name)); err != nil {
 			return err
 		}
@@ -755,6 +760,11 @@ func (s *Service) DeleteFile(ctx context.Context, a Actor, id string) error {
 		}
 		if f.IssueID == nil && f.PageID == nil {
 			return nil
+		}
+		if f.PageID != nil {
+			if err := endSkillApprovals(ctx, q, a, c.WorkspaceID, *f.PageID); err != nil {
+				return err
+			}
 		}
 		if err := s.record(ctx, q, a, c.updated().changed("files", &f.Name, nil)); err != nil {
 			return err
