@@ -2080,3 +2080,158 @@ func TestStackResumeWaitsForBlockerToFinish(t *testing.T) {
 		}
 	})
 }
+
+func TestSquashMergeBasesRecordedAndSent(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{
+			AgentsStack: ptr(true), AgentsRights: ptr(rightsFull), AgentsMerge: ptr(mergeTopAgent), AgentsReviewerID: ptr(f.bot.UserID),
+		}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+		var gr gitRepo
+		e.ok(e.DB.Q().Get(ctx, &gr, `SELECT * FROM git_repos WHERE id = ?`, repoID))
+		proj := must(e.Project(ctx, e.owner, e.p.ID))(t).Project
+
+		openAndPush := func(title string) (IssueDetail, RunnerJob, string, RunnerPullRequestOutput) {
+			t.Helper()
+			is := e.issue(title, IssueInput{AssigneeID: &f.bot.UserID})
+			rj := f.handoffOne("inst-sq")
+			repo.Branch(rj.Repo.Branch, "main")
+			head := repo.Commit(rj.Repo.Branch, "bot", title)
+			pr := must(e.RunnerPullRequest(ctx, f.ra, rj.ID, RunnerPullRequestInput{
+				Attempt: rj.Attempt, Branch: rj.Repo.Branch, Head: head, Title: is.Key + " " + title, Body: "Done",
+			}))(t)
+			e.ok(e.RunnerEnd(ctx, f.ra, rj.ID, RunnerEndInput{Attempt: rj.Attempt, Outcome: "done"}))
+			return is, rj, head, pr
+		}
+
+		mergeWithMethod := func(is IssueDetail, prNum int64, squash, mergeCommit, rebase bool) (string, string) {
+			t.Helper()
+			repo.SetMergeMethods(squash, mergeCommit, rebase)
+			tok := must(e.mintRepoToken(ctx, gr, map[string]string{"pull_requests": "write", "contents": "read"}))(t)
+			if repo.IsPullDraft(prNum) {
+				e.ok(e.github().Token(tok).MarkPullReady(ctx, repo.PullNodeID(prNum)))
+			}
+			pd := must(e.github().Token(tok).Pull(ctx, repo.Name(), prNum))(t)
+			_, merged, err := e.claimAndMergePull(ctx, systemActor, mergeTopAgent, proj, is.Issue, gr, pd)
+			e.ok(err)
+			if !merged {
+				t.Fatalf("expected PR #%d merged", prNum)
+			}
+			return pd.Head, repo.BranchHead("main")
+		}
+
+		// PR 1: squash-merged by Kura.
+		is1, rj1, _, pr1 := openAndPush("Squashed PR")
+		h1, s1 := mergeWithMethod(is1, pr1.Number, true, false, false)
+
+		// PR 2: merge-commit merged by Kura (must NOT appear in squash_bases).
+		is2, _, _, pr2 := openAndPush("Merge commit PR")
+		h2, s2 := mergeWithMethod(is2, pr2.Number, false, true, false)
+
+		// PR 3: rebase merged by Kura (must NOT appear in squash_bases).
+		is3, _, _, pr3 := openAndPush("Rebase PR")
+		h3, s3 := mergeWithMethod(is3, pr3.Number, false, false, true)
+
+		var rows []struct {
+			PRNumber       int64  `db:"pr_number"`
+			MergeMethod    string `db:"merge_method"`
+			MergeCommitSHA string `db:"merge_commit_sha"`
+			MergedHeadSHA  string `db:"merged_head_sha"`
+		}
+		e.ok(e.DB.Q().Select(ctx, &rows, `SELECT pr_number, merge_method, merge_commit_sha, merged_head_sha FROM agent_pull_merges WHERE repo_id = ? ORDER BY pr_number`, repoID))
+		if len(rows) != 3 {
+			t.Fatalf("expected 3 agent_pull_merges rows, got %+v", rows)
+		}
+		want := []struct {
+			pr     int64
+			method string
+			head   string
+			commit string
+		}{
+			{pr1.Number, "squash", h1, s1},
+			{pr2.Number, "merge", h2, s2},
+			{pr3.Number, "rebase", h3, s3},
+		}
+		for i, w := range want {
+			if rows[i].PRNumber != w.pr || rows[i].MergeMethod != w.method || rows[i].MergedHeadSHA != w.head || rows[i].MergeCommitSHA != w.commit {
+				t.Fatalf("row %d = %+v, want %+v", i, rows[i], w)
+			}
+		}
+
+		// Write job receives ONLY the squash-merged PR in squash_bases.
+		_ = e.issue("Writer", IssueInput{AssigneeID: &f.bot.UserID})
+		rjW := f.handoffOne("inst-sq")
+		if rjW.Repo == nil || len(rjW.Repo.SquashBases) != 1 {
+			t.Fatalf("expected 1 squash base on write job, got %+v", rjW.Repo)
+		}
+		got := rjW.Repo.SquashBases[0]
+		if got.PRNumber != pr1.Number || got.HeadSHA != h1 || got.SquashSHA != s1 {
+			t.Fatalf("write job squash base = %+v, want PR #%d (%s -> %s)", got, pr1.Number, h1, s1)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rjW.ID, RunnerEndInput{Attempt: rjW.Attempt, Outcome: "done"}))
+
+		// Review and merge jobs omit squash_bases.
+		for _, reason := range []string{jobReasonReview, jobReasonMerge} {
+			isX := e.issue("Skip "+reason, IssueInput{StatusID: ptr(e.p.status("In Review"))})
+			e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, repo_id, branch, created_at)
+				VALUES (?, ?, ?, ?, ?, 'codex', ?, 'queued', 0, '', ?, ?, ?)`,
+				"j-skip-"+reason, f.bot.UserID, isX.ID, e.p.ID, f.runner.ID, reason, repoID, "kura/"+strings.ToLower(isX.Key), fake.Now().UnixMilli())
+			rjX := f.handoffOne("inst-sq")
+			if rjX.Repo != nil && len(rjX.Repo.SquashBases) != 0 {
+				t.Fatalf("expected no squash_bases on %s job, got %+v", reason, rjX.Repo.SquashBases)
+			}
+			e.ok(e.RunnerEnd(ctx, f.ra, rjX.ID, RunnerEndInput{Attempt: rjX.Attempt, Outcome: "done"}))
+		}
+
+		// Retarget action carries squash_bases and clears old_base_sha; follow of an open lower PR omits squash_bases.
+		isUpper := e.issue("Stacked", IssueInput{AssigneeID: &f.bot.UserID})
+		rjU := f.handoffOne("inst-sq")
+		repo.Branch(rjU.Repo.Branch, rj1.Repo.Branch)
+		hU := repo.Commit(rjU.Repo.Branch, "bot", "Upper")
+		prU := must(e.RunnerPullRequest(ctx, f.ra, rjU.ID, RunnerPullRequestInput{
+			Attempt: rjU.Attempt, Branch: rjU.Repo.Branch, Head: hU, Title: isUpper.Key + " Upper", Body: "Done",
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, rjU.ID, RunnerEndInput{Attempt: rjU.Attempt, Outcome: "done"}))
+		e.sql(`UPDATE agent_pulls SET base_branch = ?, base_pr_number = ?, base_head_sha = ? WHERE repo_id = ? AND pr_number = ?`,
+			rj1.Repo.Branch, pr1.Number, h1, repoID, prU.Number)
+
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			_, err := e.queueStackAction(ctx, q, proj, isUpper.Issue, gr, prU.Number, rjU.Repo.Branch, "retarget", "main", hU, s3, h1, f.bot.UserID, true)
+			return err
+		}))
+		pRet := f.poll("inst-sq", nil, 1)
+		if len(pRet.GitActions) != 1 || pRet.GitActions[0].Kind != "retarget" {
+			t.Fatalf("expected 1 retarget action, got %+v", pRet.GitActions)
+		}
+		if pRet.GitActions[0].OldBaseSHA != "" {
+			t.Fatalf("expected retarget old_base_sha cleared, got %q", pRet.GitActions[0].OldBaseSHA)
+		}
+		if len(pRet.GitActions[0].SquashBases) != 1 || pRet.GitActions[0].SquashBases[0].PRNumber != pr1.Number {
+			t.Fatalf("expected retarget squash_bases with PR #%d, got %+v", pr1.Number, pRet.GitActions[0].SquashBases)
+		}
+		e.ok(e.RunnerGitActionResult(ctx, f.ra, pRet.GitActions[0].ID, RunnerGitActionResultInput{Status: "up_to_date", HeadOID: hU, TargetOID: s3}))
+
+		// Follow targeting an open lower PR branch (not main) omits squash_bases.
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			_, err := e.queueStackAction(ctx, q, proj, isUpper.Issue, gr, prU.Number, rjU.Repo.Branch, "follow", rj1.Repo.Branch, hU, h1, "", f.bot.UserID, true)
+			return err
+		}))
+		pFol := f.poll("inst-sq", nil, 1)
+		if len(pFol.GitActions) != 1 || pFol.GitActions[0].Kind != "follow" {
+			t.Fatalf("expected 1 follow action, got %+v", pFol.GitActions)
+		}
+		if len(pFol.GitActions[0].SquashBases) != 0 {
+			t.Fatalf("expected no squash_bases on follow of open lower PR, got %+v", pFol.GitActions[0].SquashBases)
+		}
+	})
+}

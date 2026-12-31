@@ -78,6 +78,10 @@ func (m *Manager) CheckGitVersion(ctx context.Context) error {
 }
 
 func checkGitVersionString(out string) error {
+	return checkGitVersionMin(out, 2, 38)
+}
+
+func checkGitVersionMin(out string, wantMaj, wantMin int) error {
 	fields := strings.Fields(out)
 	for i := 0; i < len(fields); i++ {
 		if fields[i] == "version" && i+1 < len(fields) {
@@ -93,10 +97,10 @@ func checkGitVersionString(out string) error {
 				}
 				minV, err2 := strconv.Atoi(minStr)
 				if err1 == nil && err2 == nil {
-					if maj > 2 || (maj == 2 && minV >= 38) {
+					if maj > wantMaj || (maj == wantMaj && minV >= wantMin) {
 						return nil
 					}
-					return fmt.Errorf("git 2.38 or newer is required for merge-tree --write-tree, found %s", fields[i+1])
+					return fmt.Errorf("git %d.%d or newer is required for merge-tree --write-tree, found %s", wantMaj, wantMin, fields[i+1])
 				}
 			}
 		}
@@ -1284,6 +1288,7 @@ type IntegrateRequest struct {
 	ConflictAsked     []string
 	LeakAllow         []string
 	Public            bool
+	SquashBases       []SquashBase
 }
 
 // IntegrateResult reports the outcome of integrating a commit into the branch and worktree.
@@ -1299,6 +1304,8 @@ type IntegrateResult struct {
 	ConflictState     map[string]string
 	ConflictRenames   map[string][]string
 	KeptConflictFiles []string
+	MergeBaseOID      string
+	MergeBasePR       int64
 }
 
 // FetchRemoteBranch fetches refs/heads/<branch> (if present) into repos/<name>.git
@@ -1930,10 +1937,7 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 	}
 
 	// Diverged: perform a three-way merge in memory/objects using git merge-tree --write-tree.
-	raw, errStr, code, err := m.gitRunBytes(ctx, gitOpts{
-		gitDir:    repoPath,
-		emptyHome: m.emptyHome,
-	}, "merge-tree", "--write-tree", "--name-only", "-z", "--", localOID, req.TargetOID)
+	raw, errStr, code, usedBase, err := m.mergeTreeWithFallback(ctx, repoPath, localOID, req.TargetOID, req.SquashBases)
 	if code == 0 && err == nil {
 		treeOID, _, _ := parseMergeTreeOutput(raw)
 		if !isHexOID(treeOID) {
@@ -1985,6 +1989,8 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 		res.HeadOID = mergeOID
 		res.Changed = true
 		res.Merged = true
+		res.MergeBaseOID = usedBase.HeadSHA
+		res.MergeBasePR = usedBase.PRNumber
 		return res, m.noteWorktreeHead(wtKey, mergeOID)
 	}
 	if code == 1 {
@@ -2004,6 +2010,8 @@ func (m *Manager) Integrate(ctx context.Context, req IntegrateRequest) (Integrat
 		res.ConflictFiles = files
 		res.ConflictState = conflictState
 		res.ConflictRenames = conflictRenames
+		res.MergeBaseOID = usedBase.HeadSHA
+		res.MergeBasePR = usedBase.PRNumber
 		if snapErr != nil {
 			return res, snapErr
 		}

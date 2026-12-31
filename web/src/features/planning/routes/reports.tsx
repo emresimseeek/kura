@@ -12,6 +12,7 @@ import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { Chart } from "../charts";
 import { FlowReport } from "../flow-report";
+import { PullUsage } from "../pull-usage-report";
 import {
   ChartAreaSkeleton,
   chartsClass,
@@ -55,6 +56,7 @@ export default function ReportsRoute() {
           <div className={reportsClass}>
             <FlowReport flow={data} project={project} />
             <ProjectUsage project={project} usage={usage} />
+            <PullUsage project={project} />
             {project.sprints_enabled && <SprintReports projectId={project.id} />}
           </div>
         )}

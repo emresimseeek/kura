@@ -2081,8 +2081,22 @@ func (s *Service) claimAndMergePull(ctx context.Context, actor Actor, rule strin
 				return err
 			}
 		}
+		mergeCommitSHA := strings.ToLower(strings.TrimSpace(res.SHA))
+		mergedHeadSHA := strings.ToLower(strings.TrimSpace(pr.Head))
+		if !github.CommitID.MatchString(mergeCommitSHA) || !github.CommitID.MatchString(mergedHeadSHA) {
+			mergeCommitSHA, mergedHeadSHA = "", ""
+		}
 		if err := q.Exec(ctx, `UPDATE agent_pulls SET merged_by_rule = ?, merge_claimed_head = '', merge_claimed_at = NULL, merge_refused_head = '', merge_refused_reason = '' WHERE repo_id = ? AND pr_number = ?`,
 			rule, repo.ID, pr.Number); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `INSERT INTO agent_pull_merges (repo_id, pr_number, merge_method, merge_commit_sha, merged_head_sha)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (repo_id, pr_number) DO UPDATE SET
+				merge_method = excluded.merge_method,
+				merge_commit_sha = excluded.merge_commit_sha,
+				merged_head_sha = excluded.merged_head_sha`,
+			repo.ID, pr.Number, method, mergeCommitSHA, mergedHeadSHA); err != nil {
 			return err
 		}
 		if err := clearActiveMergeHoldsForPull(ctx, q, repo.ID, pr.Number, "", doneAt); err != nil {

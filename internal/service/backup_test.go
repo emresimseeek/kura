@@ -160,6 +160,7 @@ func (e *env) fill() {
 		{"agent_mcp_servers", "id, owner_id, name, url, key_sealed, enabled, builtin, created_at, updated_at", []any{store.NewID(), e.owner.UserID, "docs", "https://example.com/mcp", "sealed-mcp-key", true, nil, now, now}},
 		{"runner_program_states", "runner_id, program, signed_out, signed_out_at, signed_out_notified_at, signed_out_hits, signed_out_until, limit_until, limit_hits, limit_detail, updated_at", []any{runner, "codex", false, nil, nil, 0, nil, now + 60_000, 1, "rate limit", now}},
 		{"agent_pulls", "repo_id, pr_number, issue_id, job_id, branch, opened_by_kura, node_id, head_sha, head_seen_at, ready_tried_head, merge_claimed_head, merge_claimed_at, merge_refused_head, merge_refused_reason, merged_by_rule, closed_noticed_at, created_at", []any{repo, 4, first.ID, job, "kura/NOVA-1", true, "PR_node_1", "abc1234", now, "", "", nil, "", "", "", nil, now}},
+		{"agent_pull_merges", "repo_id, pr_number, merge_method, merge_commit_sha, merged_head_sha", []any{repo, 4, "squash", "def5678", "abc1234"}},
 		{"agent_builds", "id, job_id, issue_id, project_id, runner_id, command, state, sort_order, queued_at, started_at, ended_at, exit_code", []any{store.NewID(), job, first.ID, e.p.ID, runner, "go test ./...", "done", 0, now - 2000, now - 1500, now, 0}},
 		{"project_env", "project_id, name, value, updated_by, updated_at", []any{e.p.ID, "APP_ENV", "test", e.owner.UserID, now}},
 		{"project_leak_allows", "id, project_id, pattern, created_by, created_at", []any{store.NewID(), e.p.ID, "testdata/fake_key.txt", e.owner.UserID, now}},

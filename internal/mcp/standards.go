@@ -432,7 +432,7 @@ func (t *toolset) standards() {
 		inProject
 		Type string `json:"type,omitempty" jsonschema:"name/ID; default: all"`
 	}
-	add(t, "get_project_standards", reads, "Task/page rules, required fields, before_done, templates.",
+	add(t, "get_project_standards", reads, "Rules, required fields, before_done, templates.",
 		func(ctx context.Context, c *call, in ask) (any, error) {
 			p, err := c.projectMeta(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -504,7 +504,7 @@ func (t *toolset) standards() {
 		Name     *string `json:"name,omitempty"`
 		Body     *string `json:"body,omitempty" jsonschema:"Markdown with headings and guidance"`
 	}
-	add(t, "save_page_template", changes, "Create or edit a page template (only people can mark headings required).",
+	add(t, "save_page_template", changes, "Create/edit page template.",
 		func(ctx context.Context, c *call, in save) (any, error) {
 			sp, err := c.wiki(ctx, in.inWiki)
 			if err != nil {

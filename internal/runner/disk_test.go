@@ -181,7 +181,7 @@ func TestDiskLowResumeWithoutFlappingAndSmallDiskDefault(t *testing.T) {
 	}
 }
 
-func TestCleanupRemovesFreshStartCopySkipsReviewAndKeepsUnpushedWorktree(t *testing.T) {
+func TestCleanupRemovesFreshStartAndReviewCopiesAndKeepsUnpushedWorktree(t *testing.T) {
 	fs := newFakeServer(t, "kura_runner_wt")
 	cloneURL := startLocalGitRemote(t, fs.gitToken, "acme/fresh")
 	dir := t.TempDir()
@@ -231,7 +231,7 @@ func TestCleanupRemovesFreshStartCopySkipsReviewAndKeepsUnpushedWorktree(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Review worktree KUR-1-review: worktree removed, build copy NOT touched.
+	// Review worktree KUR-1-review: worktree AND build copy removed.
 	prepRev, err := r.repo.Prepare(context.Background(), repo.PrepareRequest{
 		RepoName: "acme/fresh", CloneURL: cloneURL, DefaultBranch: "main",
 		Branch: "kura/kur-1", IssueKey: "KUR-1", WorktreeKey: "KUR-1-review", ReadToken: fs.gitToken,
@@ -283,7 +283,7 @@ func TestCleanupRemovesFreshStartCopySkipsReviewAndKeepsUnpushedWorktree(t *test
 		t.Fatal("expected unpushed reason recorded")
 	}
 	got := strings.Join(removedCopies, ",")
-	if !strings.Contains(got, "proj-1/KUR-1-2") || !strings.Contains(got, "proj-2/KUR-2") || strings.Contains(got, "KUR-1-review") {
+	if !strings.Contains(got, "proj-1/KUR-1-2") || !strings.Contains(got, "proj-1/KUR-1-review") || !strings.Contains(got, "proj-2/KUR-2") {
 		t.Fatalf("unexpected removed build copies: %v", removedCopies)
 	}
 }
