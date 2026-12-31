@@ -1517,6 +1517,11 @@ func (s *Service) Templates(ctx context.Context, a Actor, workspaceID string) ([
 	var out []Template
 	err = q.Select(ctx, &out, `SELECT `+templateColumns+` FROM page_templates WHERE workspace_id = ? ORDER BY rank, id`, workspaceID)
 	for i := range out {
+		if a.outsideConfined() {
+			out[i].Body = ""
+			out[i].Sections = []StandardSection{}
+			continue
+		}
 		out[i].decode()
 	}
 	return orEmpty(slices.DeleteFunc(out, func(t Template) bool { return hidden(t.ProjectID) })), err

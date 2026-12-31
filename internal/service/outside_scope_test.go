@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 func TestOutsideJobKeyConfinementAndAuthorRoles(t *testing.T) {
@@ -717,5 +719,160 @@ func TestConfinedJobMessageManagingProgram(t *testing.T) {
 		// An unaccepted outside=true issue stays refused for connected programs.
 		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, se2.ID)
 		e.refused(skip(e.MessageAgent(ctx, mJobKey, MessageAgentInput{To: mgrProg.User.ID, Task: se2.ID, Text: "unaccepted"})), "not_found")
+	})
+}
+
+func TestOutsideNotificationsTeamFlowAndLists(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		worker := e.runnerAgent(e.owner, "Worker")
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, worker.UserID, "member"))(t)
+		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60, MaxDayTokens: ptr(int64(1)),
+		}))(t)
+		leadNode := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: f.bot.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: worker.UserID, ParentID: &leadNode.ID}))(t)
+
+		projSpaceID := e.space(e.p.ID)
+		foreign := e.issue("Foreign task", IssueInput{Description: ptr("foreign body")})
+		foreign2 := e.issue("Foreign task 2", IssueInput{})
+		foreignPage := must(e.CreatePage(ctx, e.owner, projSpaceID, NewPageInput{Title: "Foreign page", Body: ptr("secret page")}))(t)
+
+		// Templates, issue templates, filters, and pinned filter with foreign content.
+		must(e.CreateTemplate(ctx, e.owner, e.ws.ID, TemplateInput{ProjectID: &e.p.ID, Name: ptr("TplName"), Body: ptr("## Secret\nTplBody")}))(t)
+		must(e.SaveIssueTemplate(ctx, e.owner, foreign.ID, "IssueTplName"))(t)
+		flt := must(e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{ProjectID: &e.p.ID, Name: ptr("SavedName"), IsShared: ptr(true), Query: &map[string]string{"q": "Foreign task"}}))(t)
+		e.ok(e.PinFilter(ctx, f.bot, flt.ID, PinInput{}))
+
+		// Accept an error-source issue and start a confined job for f.bot.
+		src := must(e.CreateErrorSource(ctx, e.owner, e.p.ID, ErrorSourceInput{Name: ptr("Prod")}))(t)
+		own := must(e.ReceiveError(ctx, src.Token, "198.51.100.55", []byte(`{"title":"External crash","body":"boom"}`)))(t)
+		must(e.AcceptOutsideIssue(ctx, e.owner, own.ID))(t)
+
+		// Mention f.bot on own issue, foreign issue, foreign2 (already read), and foreign page.
+		must(e.AddComment(ctx, e.owner, own.ID, "", "[@"+f.bot.Name+"](/u/"+f.bot.UserID+") own ping", ""))(t)
+		must(e.AddComment(ctx, e.owner, foreign.ID, "", "[@"+f.bot.Name+"](/u/"+f.bot.UserID+") foreign ping", ""))(t)
+		must(e.AddComment(ctx, e.owner, foreign2.ID, "", "[@"+f.bot.Name+"](/u/"+f.bot.UserID+") foreign read ping", ""))(t)
+		must(e.AddComment(ctx, e.owner, "", foreignPage.ID, "[@"+f.bot.Name+"](/u/"+f.bot.UserID+") page ping", ""))(t)
+
+		notifID := func(col, val string) string {
+			t.Helper()
+			var id string
+			e.ok(e.DB.Q().Get(ctx, &id, `SELECT n.id FROM notifications n JOIN events e ON e.id = n.event_id WHERE n.user_id = ? AND e.`+col+` = ? ORDER BY n.id DESC LIMIT 1`, f.bot.UserID, val))
+			return id
+		}
+		isRead := func(id string) bool {
+			t.Helper()
+			var readAt *int64
+			e.ok(e.DB.Q().Get(ctx, &readAt, `SELECT read_at FROM notifications WHERE id = ?`, id))
+			return readAt != nil
+		}
+		ownNotif := notifID("issue_id", own.ID)
+		foreignNotif := notifID("issue_id", foreign.ID)
+		foreignReadNotif := notifID("issue_id", foreign2.ID)
+		foreignPageNotif := notifID("page_id", foreignPage.ID)
+		e.sql(`UPDATE notifications SET read_at = ? WHERE id = ?`, f.now.UnixMilli(), foreignReadNotif)
+
+		// Seed running/done token usage and a queued foreign job on worker so owner sees ActiveJob, LimitWait, and TokensToday.
+		nowMs := f.now.UnixMilli()
+		doneJobID, queuedJobID := store.NewID(), store.NewID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, tokens_used, created_at, started_at, ended_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'done', 1, 'done-secret', 'branch-done', 50, ?, ?, ?)`,
+			doneJobID, worker.UserID, foreign.ID, e.p.ID, f.runner.ID, nowMs-2000, nowMs-1000, nowMs-500)
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, created_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'queued', 0, 'queued-secret', 'branch-queued', ?)`,
+			queuedJobID, worker.UserID, foreign2.ID, e.p.ID, f.runner.ID, nowMs)
+
+		// Start the real confined job for f.bot on own.
+		e.sql(`UPDATE agent_setups SET enabled = FALSE WHERE agent_id = ?`, worker.UserID)
+		must(e.UpdateIssue(ctx, e.owner, own.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		poll := f.poll("inst-1", nil, 1)
+		e.sql(`UPDATE agent_setups SET enabled = TRUE WHERE agent_id = ?`, worker.UserID)
+		if len(poll.Jobs) != 1 || poll.Jobs[0].Issue.ID != own.ID {
+			t.Fatalf("expected 1 job on own issue, got %+v", poll.Jobs)
+		}
+		rj := poll.Jobs[0]
+		f.poll("inst-1", []RunnerRunningRef{{Job: rj.ID, Attempt: rj.Attempt}}, 0)
+		jobKey := must(f.KeyActor(ctx, rj.Key, "mcp", ""))(t)
+		if !jobKey.JobOutside {
+			t.Fatal("expected confined job key")
+		}
+
+		// Sanity: owner still sees worker's queued job, limit wait, and tokens today.
+		ownerNodes := must(e.TeamNodes(ctx, e.owner, e.p.ID, e.owner.UserID))(t)
+		var ownerWorker *TeamNode
+		for i := range ownerNodes {
+			if ownerNodes[i].AgentID == worker.UserID {
+				ownerWorker = &ownerNodes[i]
+			}
+		}
+		if ownerWorker == nil || ownerWorker.ActiveJob == nil || ownerWorker.ActiveJob.ID != queuedJobID || ownerWorker.LimitWait == nil || ownerWorker.TokensToday != 50 {
+			t.Fatalf("owner should see worker job/limit/tokens, got %+v", ownerWorker)
+		}
+
+		// Confined job sees none of worker's foreign job, limit wait, or tokens today.
+		jobNodes := must(e.TeamNodes(ctx, jobKey, e.p.ID, ""))(t)
+		for _, n := range jobNodes {
+			if n.AgentID == worker.UserID {
+				if n.ActiveJob != nil || n.LimitWait != nil || n.TokensToday != 0 {
+					t.Fatalf("confined TeamNodes leaked worker state: %+v", n)
+				}
+			}
+		}
+
+		// Also verify a running foreign job is hidden from confined TeamNodes.
+		runningJobID := store.NewID()
+		e.sql(`INSERT INTO agent_jobs (id, agent_id, issue_id, project_id, runner_id, program, reason, state, attempt, detail, branch, tokens_used, created_at, started_at)
+			VALUES (?, ?, ?, ?, ?, 'codex', 'assigned', 'running', 1, 'running-secret', 'branch-running', 25, ?, ?)`,
+			runningJobID, worker.UserID, foreign.ID, e.p.ID, f.runner.ID, nowMs, nowMs)
+		jobNodes = must(e.TeamNodes(ctx, jobKey, e.p.ID, ""))(t)
+		for _, n := range jobNodes {
+			if n.AgentID == worker.UserID && (n.ActiveJob != nil || n.LimitWait != nil || n.TokensToday != 0) {
+				t.Fatalf("confined TeamNodes leaked running foreign job: %+v", n)
+			}
+		}
+
+		// MarkNotifications (by ID, all=true, read=true and read=false) never touches foreign issue/page notifications.
+		e.ok(e.MarkNotifications(ctx, jobKey, []string{foreignNotif, foreignPageNotif}, false, true))
+		if isRead(foreignNotif) || isRead(foreignPageNotif) || isRead(ownNotif) {
+			t.Fatalf("mark by foreign ID changed read state: foreign=%v page=%v own=%v", isRead(foreignNotif), isRead(foreignPageNotif), isRead(ownNotif))
+		}
+		e.ok(e.MarkNotifications(ctx, jobKey, []string{foreignReadNotif}, false, false))
+		if !isRead(foreignReadNotif) {
+			t.Fatal("mark unread by foreign ID cleared read state on foreign notification")
+		}
+		e.ok(e.MarkNotifications(ctx, jobKey, nil, true, true))
+		if !isRead(ownNotif) || isRead(foreignNotif) || isRead(foreignPageNotif) {
+			t.Fatalf("mark all read wrong state: own=%v foreign=%v page=%v", isRead(ownNotif), isRead(foreignNotif), isRead(foreignPageNotif))
+		}
+		e.ok(e.MarkNotifications(ctx, jobKey, nil, true, false))
+		if isRead(ownNotif) || !isRead(foreignReadNotif) || isRead(foreignNotif) || isRead(foreignPageNotif) {
+			t.Fatalf("mark all unread wrong state: own=%v foreignRead=%v foreign=%v page=%v", isRead(ownNotif), isRead(foreignReadNotif), isRead(foreignNotif), isRead(foreignPageNotif))
+		}
+
+		// Flow report is refused for confined jobs.
+		e.refused(skip(e.Flow(ctx, jobKey, e.p.ID)), "outside_scope")
+
+		// Templates, issue templates, filters, and pinned filters omit foreign content; pinned count is confined.
+		for _, tpl := range must(e.Templates(ctx, jobKey, e.ws.ID))(t) {
+			if tpl.Name == "TplName" && (tpl.Body != "" || len(tpl.Sections) != 0) {
+				t.Fatalf("confined Templates leaked body/sections: %+v", tpl)
+			}
+		}
+		for _, it := range must(e.IssueTemplates(ctx, jobKey, e.p.ID))(t) {
+			if it.Name == "IssueTplName" && (it.Title != "" || it.Description != "" || len(it.SubIssues) != 0 || len(it.Fields) != 0) {
+				t.Fatalf("confined IssueTemplates leaked fields: %+v", it)
+			}
+		}
+		for _, sf := range must(e.Filters(ctx, jobKey, e.ws.ID))(t) {
+			if sf.ID == flt.ID && len(sf.Query) != 0 {
+				t.Fatalf("confined Filters leaked query: %+v", sf)
+			}
+		}
+		pinned := must(e.PinnedFilters(ctx, jobKey, e.ws.ID))(t)
+		if len(pinned) != 1 || pinned[0].ID != flt.ID || len(pinned[0].Query) != 0 || pinned[0].Count == nil || *pinned[0].Count != 0 {
+			t.Fatalf("confined PinnedFilters leaked query or foreign count: %+v", pinned)
+		}
 	})
 }

@@ -686,12 +686,16 @@ function ReleaseNeedRow({ item }: { item: ReleaseNeed }) {
       ? t("issues.needs.release.announced", { tag: item.tag_name })
       : item.kind === "workflow_blocked"
         ? t("issues.needs.release.workflow_blocked", { tag: item.tag_name })
-        : t("issues.needs.release.tag_failed", { tag: item.tag_name });
+        : item.kind === "stalled"
+          ? t("issues.needs.release.stalled", { name: item.release_name })
+          : t("issues.needs.release.tag_failed", { tag: item.tag_name });
   const parts = [project?.name, item.repo_name, sha];
   if (item.kind === "announced" && item.tag_at) {
     parts.push(formatDateTime(item.tag_at));
   } else if (item.kind === "workflow_blocked") {
     parts.push(t("issues.needs.release.workflow_blocked_sub"));
+  } else if (item.kind === "stalled" && item.detail) {
+    parts.push(translateDetail(item.detail) ?? item.detail);
   } else if (item.kind === "tag_failed" && item.failed_jobs?.length) {
     parts.push(item.failed_jobs.join(", "));
   }

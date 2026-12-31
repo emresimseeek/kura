@@ -125,6 +125,11 @@ func (s *Service) Sprints(ctx context.Context, a Actor, projectID string) ([]Spr
 	}
 	out := []Sprint{}
 	err := q.Select(ctx, &out, sprintSelect+`WHERE sp.project_id = ? ORDER BY sp.rank, sp.id`, projectID)
+	if a.outsideConfined() {
+		for i := range out {
+			out[i].Goal = ""
+		}
+	}
 	return out, err
 }
 
@@ -479,8 +484,14 @@ func (s *Service) Burndown(ctx context.Context, a Actor, sprintID string) (Burnd
 	out := Burndown{Unit: "issues", Days: []BurndownDay{}}
 	q := s.DB.Q()
 	sp, _, err := s.sprint(ctx, q, a, sprintID, canRead)
-	if err != nil || sp.StartedAt == nil || sp.StartDate == nil || sp.EndDate == nil {
+	if err != nil {
 		return out, err
+	}
+	if a.outsideConfined() {
+		return out, errOutsideScope
+	}
+	if sp.StartedAt == nil || sp.StartDate == nil || sp.EndDate == nil {
+		return out, nil
 	}
 	h, err := loadSprintHistory(ctx, q, []string{sp.ID}, *sp.StartedAt)
 	if err != nil {
@@ -542,6 +553,9 @@ func (s *Service) Velocity(ctx context.Context, a Actor, projectID string) ([]Ve
 	q := s.DB.Q()
 	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
 		return out, err
+	}
+	if a.outsideConfined() {
+		return out, errOutsideScope
 	}
 	var sprints []Sprint
 	if err := q.Select(ctx, &sprints, `SELECT id, name, started_at, closed_at FROM sprints
