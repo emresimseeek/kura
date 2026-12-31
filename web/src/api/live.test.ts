@@ -770,4 +770,108 @@ describe("connectLive", () => {
     expect(client.getQueryState(talkKey)?.dataUpdatedAt).toBe(1_000);
     disconnect();
   });
+
+  it.each(["live", "applyPatch"] as const)(
+    "keeps the mark when unsubscribing after a %s write during a reload",
+    async (source) => {
+      const project = makeProject({ statuses: makeProjectDetail().statuses });
+      const backlog = project.statuses.find((item) => item.category === "backlog")?.id ?? "";
+      const todo = project.statuses.find((item) => item.category === "todo")?.id ?? "";
+      const ids = ["a", "b", "c", "d", "e", "f", "g"];
+      const items = ids.map((id, index) =>
+        makeIssue({
+          id,
+          key: `KUR-${index + 1}`,
+          project_id: project.id,
+          status_id: backlog,
+          rank: id,
+        }),
+      );
+      const issueG = makeIssue({
+        id: "g",
+        key: "KUR-7",
+        project_id: project.id,
+        status_id: todo,
+        rank: "g",
+      });
+      const freshList: IssueList = {
+        items: items.map((item) => ({ ...item, status_id: todo })),
+        total: items.length,
+      };
+      mockApi({ "GET /issues/g": makeDetail(issueG) });
+      const requests: { signal: AbortSignal; resolve: (list: IssueList) => void }[] = [];
+      const queryFn = ({ signal }: { signal: AbortSignal }) =>
+        new Promise<IssueList>((resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason));
+          requests.push({ signal, resolve });
+        });
+      const client = new QueryClient({ defaultOptions: { queries: { staleTime } } });
+      const list = keys.issueList("w", { project_id: project.id });
+      client.setQueryData(keys.projects("w"), [project]);
+      vi.setSystemTime(1_000);
+      const disconnect = connectLive(client);
+      sockets[0]?.onopen?.();
+
+      vi.setSystemTime(3_000);
+      const close = new QueryObserver(client, { queryKey: list, queryFn }).subscribe(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toHaveLength(1);
+      requests[0]?.resolve({ items, total: items.length });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.getQueryState(list)?.dataUpdatedAt).toBe(3_000);
+
+      for (const id of ids.slice(0, 6)) {
+        sockets[0]?.onmessage?.({
+          data: JSON.stringify({
+            kind: "issue.updated",
+            workspace_id: "w",
+            project_id: project.id,
+            issue_id: id,
+          }),
+        });
+      }
+      await vi.advanceTimersByTimeAsync(500);
+      expect(requests).toHaveLength(2);
+      expect(client.getQueryState(list)?.isInvalidated).toBe(true);
+
+      vi.setSystemTime(5_000);
+      if (source === "live") {
+        sockets[0]?.onmessage?.({
+          data: JSON.stringify({
+            kind: "issue.updated",
+            workspace_id: "w",
+            project_id: project.id,
+            issue_id: "g",
+          }),
+        });
+        await vi.advanceTimersByTimeAsync(500);
+      } else {
+        applyPatch(client, { id: "g", issue: { status_id: todo }, detail: {} });
+      }
+      expect(client.getQueryState(list)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(list)?.dataUpdatedAt).toBe(3_000);
+      expect(
+        client.getQueryData<IssueList>(list)?.items.find((item) => item.id === "g")?.status_id,
+      ).toBe(todo);
+      expect(requests).toHaveLength(2);
+
+      close();
+      expect(requests[1]?.signal.aborted).toBe(true);
+      expect(client.getQueryState(list)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(list)?.dataUpdatedAt).toBe(3_000);
+
+      const reopen = new QueryObserver(client, { queryKey: list, queryFn }).subscribe(() => {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toHaveLength(3);
+      requests[2]?.resolve(freshList);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toHaveLength(3);
+      expect(client.getQueryState(list)?.isInvalidated).toBe(false);
+      expect(
+        client.getQueryData<IssueList>(list)?.items.every((item) => item.status_id === todo),
+      ).toBe(true);
+      reopen();
+      disconnect();
+    },
+  );
 });

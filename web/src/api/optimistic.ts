@@ -9,7 +9,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { withKeepalive } from "./client";
-import { patchQueryData } from "./query-client";
+import { keepMarks, patchQueryData } from "./query-client";
 
 export type CachePatch = (queryClient: QueryClient) => void;
 
@@ -383,23 +383,6 @@ export type OptimisticMutationOptions<TInput, TData = unknown> = OptimisticMutat
       }
   );
 
-function cancelKeepingMark(queryClient: QueryClient, filter: QueryFilters) {
-  const marked = queryClient
-    .getQueryCache()
-    .findAll(filter)
-    .filter((query) => query.state.isInvalidated);
-  void queryClient.cancelQueries(filter);
-  for (const query of marked) {
-    if (!query.state.isInvalidated) {
-      void queryClient.invalidateQueries({
-        queryKey: query.queryKey,
-        exact: true,
-        refetchType: "none",
-      });
-    }
-  }
-}
-
 /**
  * Shared mutation helper that changes cached data at once, restores the previous state on refusal
  * (leaving error reporting to MutationCache or FormError), keeps rapid clicks in order without
@@ -427,8 +410,9 @@ export function useOptimisticMutation<TInput, TData = unknown>(
         const optimistic = ops.length > 0;
         const entry: PendingEntry = { ops: optimistic ? ops : undefined, optimistic };
         if (optimistic) {
+          keepMarks(queryClient.getQueryCache());
           for (const filter of queue.filters) {
-            cancelKeepingMark(queryClient, filter);
+            void queryClient.cancelQueries(filter);
           }
           captureMissingSlots(queryClient, queue, ops);
         }
@@ -447,8 +431,9 @@ export function useOptimisticMutation<TInput, TData = unknown>(
       const apply = options.patch(input);
       const entry: PendingEntry = { apply, optimistic: apply !== undefined };
       if (apply) {
+        keepMarks(queryClient.getQueryCache());
         for (const filter of queue.filters) {
-          cancelKeepingMark(queryClient, filter);
+          void queryClient.cancelQueries(filter);
         }
         captureMissing(queryClient, queue);
       }
