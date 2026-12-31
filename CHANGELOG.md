@@ -9,6 +9,60 @@ Unreleased entries live as separate files in `changes/` and move here at release
 
 ## [Unreleased]
 
+## [2.7.1] - 2026-12-31
+
+**When you update:**
+
+- Update your runners and builders to 2.7.1 too. A runner before 2.7.1 gets no job that may push: the job waits and says so, and after a day the team lead hears of it. Jobs that only read go on, and work handed out before the update finishes as before. A job on text from outside gets a home of its own only on a runner of 2.7.1; an older one keeps one home per project. A runner with automatic updates does it within a day; on others run `kura update` and restart it, or pull the new image of its container.
+- A proxy in front of Kura has to let a push through: with nginx set `client_max_body_size 2g;`, and see [docs/install.md](docs/install.md#reverse-proxy) for proxies and CDNs with a fixed limit.
+- Migrations `0105` to `0109` are new. They add columns, tables and indexes and fill the new ones, and `0106` marks old unread comments on finished issues as read. On PostgreSQL `deploy/changeover.sh` can change over while the old version keeps serving. No page becomes public by the update.
+
+### Added
+
+- Single wiki pages can be read without sign-in, with or without their sub-pages: **Public page** in the menu of a page, for those who manage the wiki, with a preview of what visitors get. The switch of a whole wiki stays as it is.
+
+### Changed
+
+- An import from a self-hosted Jira creates only the issue types that the project lists or its issues use, not every type of the Jira instance.
+- A push of a runner that breaks off because the server restarts is tried again. For its push to Kura git trusts `SSL_CERT_FILE` and `SSL_CERT_DIR`, as the runner does.
+
+### Fixed
+
+- When an app cannot be started because its build setup cannot run, the answer and the output now say why.
+- A wiki page, release note or public issue with an empty list item no longer fails to load for visitors.
+- The team lead hears of an idle agent also when its only queued job waits for a blocker to finish, and the message names that blocker.
+- A review that ends without a verdict is started once more for the same commit, after an open question is closed if one is in the way. When that one gives none either, the team lead or a project manager hears why, and a new commit with green checks gets a review of its own.
+- Changing the title of an issue right after saving its description no longer shows a conflict with your own change. An answer that the server gave before a save no longer brings the old text back, in the open issue and in lists and on boards.
+- A description that somebody else changed is no longer overwritten without a conflict when the open issue had only heard of the change from a moved card or a related issue.
+- A comment that no agent read before its issue was finished no longer goes unnoticed: its author finds a note in the inbox. No mail is sent and no agent starts.
+
+### Security
+
+- A job on text from outside now lists and downloads CI artifacts only of its own repository, as it does for CI runs.
+- An import from Jira stops with a message when the project has more than 500 statuses, 200 issue types or 5,000 versions, instead of holding up everybody else who saves.
+- A new password also ends a change of the e-mail address that was not confirmed yet. Its link no longer works.
+- An import of a wiki stops with a message when too much of the ZIP cannot be imported.
+- A handover note of a job on text from outside is now shown as data, and another agent that is handed it is confined, as with a comment of such a job. On an issue that is not from outside itself, such a job changes no title or description (ticking a box still works), text or link field or link title, adds no file or time note, and changes no text of a wiki page. Its questions and plans keep a mark: agents see them as data, and one that is woken by them is confined. Titles of its pull requests stay marked until somebody else replaces them. Automations that its changes start stay confined, also when Kura finishes the parent issue.
+- A job on text from outside has its own home, session folder and build home, shared with the other such jobs of its issue only. Reviews and builds of a branch that it wrote run there too, with the same narrowed access. Its builds start with cold caches.
+- Such a job does not run with OpenCode, which keeps the sign-in and all transcripts in one database. It waits and says so; give the agent another program.
+- Only a signed-in person moves an existing page to where it becomes readable without an account,
+  below a page that is public with its sub-pages or into a public wiki. Agents and API keys can
+  still create new pages there. The audit log records a move by a person that makes pages public.
+- An API key without the right to delete keeps an attached file whose text it uses with `file_id`.
+- The public board of a project has the same limit of reads for each address as the other public pages, and reads only what its answer shows.
+- Long texts are prepared for visitors without an account, on public wiki pages, release notes and public boards, in time that grows with their length. The work ends when the reader leaves or the server stops, and only a few texts are prepared at once, after which the answer is `busy`.
+- A link or address longer than 8192 bytes reads as `Sign in to view` for visitors.
+- One request for a public page shows files of at most 10 other pages, and a long list of public release notes ends early and is read on with the next request, so that one request cannot take all memory.
+- Runners no longer get a token that can write to a repository. A runner reads with a token that only reads and pushes to the Kura server, which lets through only the branch of that job or action and passes it on to GitHub.
+- A short link opened without an account no longer says the workspace, the project or the number of
+  what it names. It leads to the public screen where there is one, and else to the sign-in and back.
+  For somebody who may read the target it works as before; an account without that right learns no
+  names from the link either. Visits without an account count against the request limit of the
+  public screens.
+- Naming another page in `replaced_by` of a wiki skill now ends its approval, and a replaced page is no longer listed among the skills of a job. The approval also ends when an agent, an import or somebody outside the workspace takes `replaced_by` back, changes the draft state or archive of the page, moves it to another wiki, takes it out of the trash, or adds or removes a file, in a comment too.
+- The update script counts only faults of the server itself (an unexpected error or a panic) when it judges a new version, and whether the server is ready and reaches its database. What another service answers, a full disk for one upload, or a client that leaves in the middle of a request no longer counts.
+- A person and their agents can connect an import or change its token 10 times in 15 minutes.
+
 ## [2.7.0] - 2026-12-31
 
 **When you update:**
@@ -1512,6 +1566,7 @@ To upgrade, make a backup and start the new version; there are no new settings o
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.7.1]: https://github.com/emresimseeek/kura/releases/tag/v2.7.1
 [2.7.0]: https://github.com/emresimseeek/kura/releases/tag/v2.7.0
 [2.6.3]: https://github.com/emresimseeek/kura/releases/tag/v2.6.3
 [2.6.2]: https://github.com/emresimseeek/kura/releases/tag/v2.6.2
