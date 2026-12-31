@@ -522,9 +522,32 @@ func TestOnlyAPersonMovesAPageToWhereEverybodyReadsIt(t *testing.T) {
 
 		// A person does it, and the audit log says so.
 		must(e.MovePage(ctx, e.owner, private, below))(t)
-		if n := e.count(`SELECT COUNT(*) FROM audit_log WHERE action = 'page.public_by_move' AND target_id = ? AND details LIKE ?`, private, `%"pages":2%`); n != 1 {
+		if n := e.count(`SELECT COUNT(*) FROM audit_log WHERE action = 'page.public_by_move' AND target_id = ? AND target_name = 'Private' AND details LIKE ? AND details LIKE '%"title":"Private"%' AND details LIKE '%"title":"Inside"%'`, private, `%"pages":2%`); n != 1 {
 			t.Errorf("%d audit entries for two pages that became public", n)
 		}
+	})
+}
+
+// What lies in the trash below a page is not covered by its switch, before a move or
+// after it, but the page right below the moved one would be once it is restored.
+func TestTrashBelowAPageThatMovesWithinAPublicPlace(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		space := e.space(e.p.ID)
+		bot := e.agent(e.owner, "Bot")
+		open := e.newPage(space, "Handbook", NewPageInput{})
+		inside := e.newPage(space, "Inside", NewPageInput{ParentID: &open})
+		old := e.newPage(space, "Old", NewPageInput{ParentID: &inside})
+		e.newPage(space, "Below old", NewPageInput{ParentID: &old})
+		alone := e.newPage(space, "Alone", NewPageInput{})
+		gone := e.newPage(space, "Gone", NewPageInput{ParentID: &alone})
+		e.switchPage(open, true, true)
+		e.switchPage(alone, true, false)
+		e.ok(e.DeletePage(ctx, e.owner, old, false))
+		e.ok(e.DeletePage(ctx, e.owner, gone, false))
+
+		must(e.MovePage(ctx, bot, inside, MovePageInput{AfterID: ptr("")}))(t)
+		e.refused(skip(e.MovePage(ctx, bot, alone, MovePageInput{ParentID: &open})), "session_required")
 	})
 }
 
