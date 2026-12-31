@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestPublicWikiSwitchAccessAndExportImport(t *testing.T) {
@@ -255,6 +256,24 @@ func TestPublicWikiNoPrivateLeaksAndTreeRemapping(t *testing.T) {
 		commentFile := must(e.AddFile(ctx, e.owner, "", child.ID, "MARK_COMMENT_FILE.txt", strings.NewReader("MARK_COMMENT_FILE_CONTENT")))(t)
 		codeFile := must(e.AddFile(ctx, e.owner, "", child.ID, "MARK_CODE_FILE.txt", strings.NewReader("MARK_CODE_FILE_CONTENT")))(t)
 		unusedDefFile := must(e.AddFile(ctx, e.owner, "", child.ID, "MARK_UNUSED_DEF_FILE.txt", strings.NewReader("MARK_UNUSED_DEF_FILE_CONTENT")))(t)
+		// Files placed only inside passages removed by the visitor filter:
+		listIssueFile := must(e.AddFile(ctx, e.owner, "", child.ID, "MARK_LIST_ISSUE_FILE.txt", strings.NewReader("MARK_LIST_ISSUE_FILE_CONTENT")))(t)
+		listContFile := must(e.AddFile(ctx, e.owner, "", child.ID, "MARK_LIST_CONT_FILE.txt", strings.NewReader("MARK_LIST_CONT_FILE_CONTENT")))(t)
+		privLinkFile := must(e.AddFile(ctx, e.owner, "", child.ID, "MARK_PRIV_LINK_FILE.txt", strings.NewReader("MARK_PRIV_LINK_FILE_CONTENT")))(t)
+		privIssueLinkFile := must(e.AddFile(ctx, e.owner, "", child.ID, "MARK_PRIV_ISSUE_LINK_FILE.txt", strings.NewReader("MARK_PRIV_ISSUE_LINK_FILE_CONTENT")))(t)
+		privShortLinkFile := must(e.AddFile(ctx, e.owner, "", child.ID, "MARK_PRIV_SHORT_LINK_FILE.txt", strings.NewReader("MARK_PRIV_SHORT_LINK_FILE_CONTENT")))(t)
+		privRefLinkFile := must(e.AddFile(ctx, e.owner, "", child.ID, "MARK_PRIV_REF_LINK_FILE.txt", strings.NewReader("MARK_PRIV_REF_LINK_FILE_CONTENT")))(t)
+		privHTMLAnchorFile := must(e.AddFile(ctx, e.owner, "", child.ID, "MARK_PRIV_HTML_A_FILE.txt", strings.NewReader("MARK_PRIV_HTML_A_FILE_CONTENT")))(t)
+		removedRefDefFile := must(e.AddFile(ctx, e.owner, "", child.ID, "MARK_REMOVED_REF_DEF_FILE.txt", strings.NewReader("MARK_REMOVED_REF_DEF_FILE_CONTENT")))(t)
+		// File shown inside a removed passage AND a second time outside it: must stay visible.
+		reusedFile := must(e.AddFile(ctx, e.owner, "", child.ID, "reused.png", strings.NewReader("REUSED_PNG_DATA")))(t)
+
+		// Sibling public page in the SAME space owning a file hidden by a removed list item.
+		sibling := must(e.CreatePage(ctx, e.owner, spaceID, NewPageInput{Title: "Sibling Guide", Body: ptr("Sibling.")}))(t)
+		siblingHiddenFile := must(e.AddFile(ctx, e.owner, "", sibling.ID, "MARK_SIBLING_HIDDEN_FILE.txt", strings.NewReader("MARK_SIBLING_HIDDEN_FILE_CONTENT")))(t)
+		must(e.UpdatePage(ctx, e.owner, sibling.ID, PageInput{
+			Body: ptr("- " + privIssue.Key + " ![x](" + siblingHiddenFile.URL + ")"),
+		}))(t)
 
 		// Short links: private issue, private page, private file, public page.
 		slPrivIssue := must(e.CreateShortLink(ctx, e.owner, "/i/"+privIssue.ID))(t)
@@ -294,8 +313,19 @@ func TestPublicWikiNoPrivateLeaksAndTreeRemapping(t *testing.T) {
 			"Mention: [@" + e.owner.Name + "](/u/" + e.owner.UserID + ")",
 			"List item with private issue:",
 			"- " + privIssue.Key + " MARK_LIST_PRIVATE_ISSUE_REST",
+			"  ![cont](" + listContFile.URL + ")",
+			"- " + privIssue.Key + " ![listfile](" + listIssueFile.URL + ")",
+			"- " + privIssue.Key + " ![removedref][removedimg]",
+			"Private inline link image: [![x](" + privLinkFile.URL + ")](/p/" + draftParent.ID + ")",
+			"Private issue link image: [![x](" + privIssueLinkFile.URL + ")](/i/" + privIssue.ID + ")",
+			"Private short link image: [![x](" + privShortLinkFile.URL + ")](/s/" + slPrivPage.Code + ")",
+			"Private ref link image: [![x](" + privRefLinkFile.URL + ")][privref]",
+			`Private HTML anchor image: <a href="/p/` + draftParent.ID + `">![x](` + privHTMLAnchorFile.URL + `)</a>`,
+			`Hidden then shown again: <a href="/p/` + draftParent.ID + `">![x](` + reusedFile.URL + `)</a>`,
+			"Sibling hidden file: [MARK_SIBLING_HIDDEN_LINK](" + siblingHiddenFile.URL + ")",
 			"",
 			"Shown inline: ![diagram](" + shownInlineFile.URL + "#width=320)",
+			"Shown reused: ![reused](" + reusedFile.URL + ")",
 			"Shown ref: [guide][pubguide]",
 			"",
 			"```",
@@ -304,6 +334,7 @@ func TestPublicWikiNoPrivateLeaksAndTreeRemapping(t *testing.T) {
 			"",
 			"[pubguide]: " + shownRefFile.URL,
 			"[unuseddef]: " + unusedDefFile.URL,
+			"[removedimg]: " + removedRefDefFile.URL,
 			"[privref]: /p/" + privOtherPage.ID,
 			"Using [MARK_PRIV_REF][privref].",
 		}, "\n")
@@ -377,7 +408,7 @@ func TestPublicWikiNoPrivateLeaksAndTreeRemapping(t *testing.T) {
 			gotFileIDs[i] = f.ID
 		}
 		slices.Sort(gotFileIDs)
-		wantFileIDs := []string{shownInlineFile.ID, shownRefFile.ID}
+		wantFileIDs := []string{shownInlineFile.ID, shownRefFile.ID, reusedFile.ID}
 		slices.Sort(wantFileIDs)
 		if !slices.Equal(gotFileIDs, wantFileIDs) {
 			t.Fatalf("PublicPage files = %v, want %v", gotFileIDs, wantFileIDs)
@@ -412,6 +443,16 @@ func TestPublicWikiNoPrivateLeaksAndTreeRemapping(t *testing.T) {
 			"MARK_UNREF_FILE.txt", unrefFile.ID,
 			"MARK_COMMENT_FILE.txt", commentFile.ID,
 			"MARK_UNUSED_DEF_FILE.txt", unusedDefFile.ID,
+			"MARK_LIST_ISSUE_FILE.txt", listIssueFile.ID,
+			"MARK_LIST_CONT_FILE.txt", listContFile.ID,
+			"MARK_PRIV_LINK_FILE.txt", privLinkFile.ID,
+			"MARK_PRIV_ISSUE_LINK_FILE.txt", privIssueLinkFile.ID,
+			"MARK_PRIV_SHORT_LINK_FILE.txt", privShortLinkFile.ID,
+			"MARK_PRIV_REF_LINK_FILE.txt", privRefLinkFile.ID,
+			"MARK_PRIV_HTML_A_FILE.txt", privHTMLAnchorFile.ID,
+			"MARK_REMOVED_REF_DEF_FILE.txt", removedRefDefFile.ID,
+			"MARK_SIBLING_HIDDEN_FILE.txt", siblingHiddenFile.ID,
+			"MARK_SIBLING_HIDDEN_LINK",
 			"MARK_CONFIRMER_NAME", confirmer.UserID,
 			"MARK_WATCHER_NAME", watcher.UserID,
 			"MARK_SKILL_LINE",
@@ -444,6 +485,7 @@ func TestPublicWikiNoPrivateLeaksAndTreeRemapping(t *testing.T) {
 			"/public/spaces/" + spaceID + "/pages/" + root.ID,
 			"@" + e.owner.Name,
 			publicSpaceFileURL(spaceID, shownInlineFile.ID) + "#width=320",
+			publicSpaceFileURL(spaceID, reusedFile.ID),
 			publicSpaceFileURL(spaceID, shownRefFile.ID),
 			"[Sign in to view](/sign-in)",
 		} {
@@ -460,7 +502,7 @@ func TestPublicWikiNoPrivateLeaksAndTreeRemapping(t *testing.T) {
 		}
 
 		// Shown files open with 200; every private or non-shown file returns 404 even with the right ID.
-		for _, okFile := range []string{shownInlineFile.ID, shownRefFile.ID} {
+		for _, okFile := range []string{shownInlineFile.ID, shownRefFile.ID, reusedFile.ID} {
 			_, content, err := e.PublicSpaceFile(ctx, "198.51.100.2", spaceID, okFile)
 			e.ok(err)
 			data, err := io.ReadAll(content)
@@ -470,8 +512,14 @@ func TestPublicWikiNoPrivateLeaksAndTreeRemapping(t *testing.T) {
 				t.Errorf("file %s returned empty content", okFile)
 			}
 		}
-		for _, deniedFile := range []string{draftFile.ID, archivedFile.ID, issueFile.ID, oldRevFile.ID, unrefFile.ID, commentFile.ID, codeFile.ID, unusedDefFile.ID, pubOtherFile.ID} {
+		for _, deniedFile := range []string{
+			draftFile.ID, archivedFile.ID, issueFile.ID, oldRevFile.ID, unrefFile.ID, commentFile.ID, codeFile.ID, unusedDefFile.ID, pubOtherFile.ID,
+			listIssueFile.ID, listContFile.ID, privLinkFile.ID, privIssueLinkFile.ID, privShortLinkFile.ID, privRefLinkFile.ID, privHTMLAnchorFile.ID, removedRefDefFile.ID, siblingHiddenFile.ID,
+		} {
 			e.refused(func() error { _, _, err := e.PublicSpaceFile(ctx, "198.51.100.2", spaceID, deniedFile); return err }(), "not_found")
+		}
+		if sib := must(e.PublicSpacePage(ctx, "198.51.100.2", spaceID, sibling.ID))(t); len(sib.Files) != 0 {
+			t.Fatalf("sibling page leaked hidden files: %+v", sib.Files)
 		}
 
 		// HTML page: JSON omits raw body and markdown_url; Markdown route returns 404; HTML route serves raw doc.
@@ -485,4 +533,42 @@ func TestPublicWikiNoPrivateLeaksAndTreeRemapping(t *testing.T) {
 			t.Fatalf("unexpected public HTML body: %q", got)
 		}
 	})
+}
+
+func TestSafeMarkdownNameUTF8(t *testing.T) {
+	tests := []struct {
+		name  string
+		title string
+		want  string
+	}{
+		{
+			name:  "turkish",
+			title: "a" + strings.Repeat("ş", 41),
+			want:  "a" + strings.Repeat("ş", 39) + ".md",
+		},
+		{
+			name:  "cyrillic",
+			title: "a" + strings.Repeat("ж", 41),
+			want:  "a" + strings.Repeat("ж", 39) + ".md",
+		},
+		{
+			name:  "japanese",
+			title: strings.Repeat("日", 30),
+			want:  strings.Repeat("日", 26) + ".md",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := safeMarkdownName(tc.title, "page")
+			if !utf8.ValidString(got) {
+				t.Fatalf("invalid UTF-8 filename %q", got)
+			}
+			if got != tc.want {
+				t.Fatalf("safeMarkdownName(%q) = %q, want %q", tc.title, got, tc.want)
+			}
+			if stem := strings.TrimSuffix(got, ".md"); len(stem) > 80 {
+				t.Fatalf("stem length %d exceeds 80 bytes", len(stem))
+			}
+		})
+	}
 }

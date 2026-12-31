@@ -294,16 +294,27 @@ func (s *Service) loadPublicPage(ctx context.Context, q *store.Q, spaceID, pageI
 	}
 	pub.MarkdownURL = publicSpaceMarkdownURL(sp.ID, row.ID)
 
-	shown := shownFileIDsInMarkdown(s.Cfg.BaseURL, row.Body, sp.ID)
-	allowedFiles, err := s.allowedPublicSpaceFiles(ctx, q, sp.ID, row.ID, shown)
+	res, err := s.publicPageShownFiles(ctx, q, sp, row.ID, row.Body, true)
 	if err != nil {
 		return PublicPage{}, "", err
 	}
-	pubFiles, err := loadPublicPageFiles(ctx, q, sp.ID, row.ID, shown)
+	pubFiles, err := loadPublicPageFiles(ctx, q, sp.ID, row.ID, res.shown)
 	if err != nil {
 		return PublicPage{}, "", err
 	}
 	pub.Files = pubFiles
+	if len(res.otherIDs) == 0 && len(res.shown) == res.ownCount {
+		pub.Body = res.filteredBody
+		return pub, "", nil
+	}
+	allowedFiles := maps.Clone(res.shown)
+	if len(res.otherIDs) > 0 {
+		otherAllowed, err := s.allowedPublicSpaceFiles(ctx, q, sp, res.otherIDs)
+		if err != nil {
+			return PublicPage{}, "", err
+		}
+		maps.Copy(allowedFiles, otherAllowed)
+	}
 	pub.Body, err = s.filterTextForVisitor(ctx, q, row.Body, visitorResolver{
 		workspaceID:   sp.WorkspaceID,
 		publicSpaceID: sp.ID,
@@ -394,7 +405,11 @@ func (s *Service) PublicSpaceFile(ctx context.Context, ip, spaceID, fileID strin
 		  AND NOT EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id)`, *f.PageID, sp.ID); err != nil {
 		return File{}, nil, orNotFound(err)
 	}
-	if !shownFileIDsInMarkdown(s.Cfg.BaseURL, pageBody, sp.ID)[f.ID] {
+	res, err := s.publicPageShownFiles(ctx, q, sp, *f.PageID, pageBody, false)
+	if err != nil {
+		return File{}, nil, err
+	}
+	if !res.shown[f.ID] {
 		return File{}, nil, errNotFound
 	}
 	f.URL = publicSpaceFileURL(sp.ID, f.ID)
@@ -424,18 +439,90 @@ func loadPublicPageFiles(ctx context.Context, q *store.Q, spaceID, pageID string
 	return orEmpty(out), nil
 }
 
-// allowedPublicSpaceFiles returns the subset of shown file IDs that belong to a
-// public Markdown page of spaceID and are currently shown in that owning page's
+type publicPageFilesResult struct {
+	shown        map[string]bool
+	ownCount     int
+	otherIDs     []string
+	filteredBody string
+}
+
+// publicPageShownFiles runs filterTextForVisitor on body allowing only files
+// owned by pageID, then collects which of those owned files remain actively
+// shown in the filtered Markdown. loadPublicPage, PublicSpaceFile, and
+// allowedPublicSpaceFiles all decide file visibility through this function so
+// files inside passages removed by the filter are never listed or served.
+func (s *Service) publicPageShownFiles(ctx context.Context, q *store.Q, sp PublicSpace, pageID, body string, wantFiltered bool) (publicPageFilesResult, error) {
+	out := publicPageFilesResult{shown: map[string]bool{}}
+	if body == "" {
+		return out, nil
+	}
+	candidates := shownFileIDsInMarkdown(s.Cfg.BaseURL, body, sp.ID)
+	ownIDs := map[string]bool{}
+	if len(candidates) > 0 {
+		ids := slices.Sorted(maps.Keys(candidates))
+		for chunk := range slices.Chunk(ids, maxInQuery) {
+			var rows []struct {
+				ID     string `db:"id"`
+				PageID string `db:"page_id"`
+			}
+			if err := q.SelectIn(ctx, &rows, `SELECT f.id, f.page_id
+				FROM files f
+				JOIN pages pg ON pg.id = f.page_id
+				WHERE f.id IN (?) AND f.issue_id IS NULL AND f.template_id IS NULL AND f.standard_id IS NULL
+				  AND pg.space_id = ? AND pg.state = 'published' AND pg.archived_at IS NULL AND pg.deleted_at IS NULL
+				  AND NOT EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id)`, chunk, sp.ID); err != nil {
+				return out, err
+			}
+			for _, r := range rows {
+				if r.PageID == pageID {
+					ownIDs[r.ID] = true
+				} else {
+					out.otherIDs = append(out.otherIDs, r.ID)
+				}
+			}
+		}
+	}
+	out.ownCount = len(ownIDs)
+	if len(ownIDs) == 0 && !wantFiltered {
+		return out, nil
+	}
+	filtered, err := s.filterTextForVisitor(ctx, q, body, visitorResolver{
+		workspaceID:   sp.WorkspaceID,
+		publicSpaceID: sp.ID,
+		fileURL: func(id string) (string, bool) {
+			if !ownIDs[id] {
+				return "", false
+			}
+			return publicSpaceFileURL(sp.ID, id), true
+		},
+	})
+	if err != nil {
+		return out, err
+	}
+	out.filteredBody = filtered
+	if len(ownIDs) > 0 {
+		for id := range shownFileIDsInMarkdown(s.Cfg.BaseURL, filtered, sp.ID) {
+			if ownIDs[id] {
+				out.shown[id] = true
+			}
+		}
+	}
+	return out, nil
+}
+
+// allowedPublicSpaceFiles returns the subset of ids that belong to a public
+// Markdown page of sp and remain actively shown in that owning page's filtered
 // Markdown text.
-func (s *Service) allowedPublicSpaceFiles(ctx context.Context, q *store.Q, spaceID, pageID string, shown map[string]bool) (map[string]bool, error) {
+func (s *Service) allowedPublicSpaceFiles(ctx context.Context, q *store.Q, sp PublicSpace, ids []string) (map[string]bool, error) {
 	allowed := map[string]bool{}
-	if len(shown) == 0 {
+	if len(ids) == 0 {
 		return allowed, nil
 	}
-	ids := slices.Sorted(maps.Keys(shown))
-	otherBodies := map[string]string{}
-	otherShown := map[string]map[string]bool{}
-	for chunk := range slices.Chunk(ids, maxInQuery) {
+	sortedIDs := slices.Clone(ids)
+	slices.Sort(sortedIDs)
+	sortedIDs = slices.Compact(sortedIDs)
+	pageShown := map[string]map[string]bool{}
+	for chunk := range slices.Chunk(sortedIDs, maxInQuery) {
 		var rows []struct {
 			ID     string `db:"id"`
 			PageID string `db:"page_id"`
@@ -446,21 +533,20 @@ func (s *Service) allowedPublicSpaceFiles(ctx context.Context, q *store.Q, space
 			JOIN pages pg ON pg.id = f.page_id
 			WHERE f.id IN (?) AND f.issue_id IS NULL AND f.template_id IS NULL AND f.standard_id IS NULL
 			  AND pg.space_id = ? AND pg.state = 'published' AND pg.archived_at IS NULL AND pg.deleted_at IS NULL
-			  AND NOT EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id)`, chunk, spaceID); err != nil {
+			  AND NOT EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id)`, chunk, sp.ID); err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
-			if r.PageID == pageID {
-				allowed[r.ID] = true
-				continue
-			}
-			body, ok := otherBodies[r.PageID]
+			shown, ok := pageShown[r.PageID]
 			if !ok {
-				body = r.Body
-				otherBodies[r.PageID] = body
-				otherShown[r.PageID] = shownFileIDsInMarkdown(s.Cfg.BaseURL, body, spaceID)
+				res, err := s.publicPageShownFiles(ctx, q, sp, r.PageID, r.Body, false)
+				if err != nil {
+					return nil, err
+				}
+				shown = res.shown
+				pageShown[r.PageID] = shown
 			}
-			if otherShown[r.PageID][r.ID] {
+			if shown[r.ID] {
 				allowed[r.ID] = true
 			}
 		}
@@ -624,7 +710,11 @@ func safeMarkdownName(name, fallback string) string {
 		clean = fallback
 	}
 	if len(clean) > 80 {
-		clean = clean[:80]
+		end := 80
+		for end > 0 && !utf8.RuneStart(clean[end]) {
+			end--
+		}
+		clean = clean[:end]
 	}
 	return clean + ".md"
 }
