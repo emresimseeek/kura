@@ -1050,3 +1050,74 @@ func TestHandleRunSurfacesExecError(t *testing.T) {
 		})
 	}
 }
+
+func TestAppStartSaysWhyBuildSetupFailed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell")
+	}
+	workDir := filepath.Join(t.TempDir(), "work")
+	if err := os.MkdirAll(filepath.Join(workDir, "projects", "proj-a", "builds", "KUR-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w, err := New(Options{
+		Dir:        workDir,
+		Socket:     shortSockPath(t),
+		Unconfined: true,
+		Statfs:     func(string) (uint64, uint64, error) { return 20 << 30, 50 << 30, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cConn, sConn := net.Pipe()
+	defer cConn.Close()
+	appDone := make(chan struct{})
+	go func() {
+		defer close(appDone)
+		defer sConn.Close()
+		w.handleAppStart(context.Background(), sConn, buildproto.WorkerMsg{
+			Type:      buildproto.MsgAppStart,
+			Protocol:  buildproto.ProtocolVersion,
+			ID:        "app-setup",
+			ProjectID: "proj-a",
+			WorkKey:   "KUR-1",
+			// No process can be started with a NUL byte in its arguments.
+			SetupCmd:   "echo \x00",
+			RunSetup:   true,
+			Command:    "exit 0",
+			Port:       49152,
+			TimeoutSec: 15,
+		})
+	}()
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		_ = buildproto.WriteFrame(cConn, buildproto.WorkerMsg{Type: buildproto.MsgRunStart, ID: "app-setup"})
+	}()
+	var out strings.Builder
+	var last buildproto.WorkerMsg
+	for {
+		var m buildproto.WorkerMsg
+		if err := buildproto.ReadFrame(cConn, &m); err != nil {
+			t.Fatalf("read app frame: %v", err)
+		}
+		if m.Type == buildproto.MsgOutput {
+			out.Write(m.Data)
+		} else if m.Type == buildproto.MsgDone || m.Type == buildproto.MsgError {
+			last = m
+			break
+		}
+	}
+	<-writeDone
+	<-appDone
+
+	if last.Type != buildproto.MsgDone || last.SetupOK || last.ExitCode != 1 {
+		t.Fatalf("unexpected answer: %+v out=%q", last, out.String())
+	}
+	if !strings.HasPrefix(last.Error, "build_setup failed: ") || !strings.Contains(last.Error, "invalid argument") {
+		t.Fatalf("expected the answer to say why the setup failed, got %q", last.Error)
+	}
+	if !strings.Contains(out.String(), "build worker: ") || !strings.Contains(out.String(), "invalid argument") {
+		t.Fatalf("expected the reason in the output, got %q", out.String())
+	}
+}
