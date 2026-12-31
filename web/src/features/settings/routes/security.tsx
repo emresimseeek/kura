@@ -115,7 +115,7 @@ function Providers() {
       <FormError
         error={failure ? new ApiError(400, failure as ErrorCode, "") : null}
         messages={{
-          oauth_unreachable: t("settings.security.unreachable", { name: nameOf("oidc") }),
+          oauth_unreachable: t("settings.security.unreachable"),
         }}
       />
       <ul className={rowsClass}>

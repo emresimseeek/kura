@@ -3007,6 +3007,8 @@ export interface AdminSettings {
   name: string;
   registration: Registration;
   google: boolean;
+  /** Google Workspace domains allowed to join without an invitation. */
+  google_domains: string[];
   github: boolean;
   workspace_creation: WorkspaceCreation;
   require_email_verification: boolean;
@@ -3042,6 +3044,7 @@ export interface AuthProvider {
   name: string;
   trust_email: boolean;
   join: boolean;
+  allowed_domains: string[];
 }
 
 export interface AuthProviderInput {

@@ -223,8 +223,10 @@ WakeKeyCreated = {id, connection_id, prefix, token, created_at}
   earliest. Opened while signed in, the start path links the
   provider. An invitation counts only when its token was sent as `invite` and the
   provider's verified email is the invited one. With `oidc_join`, somebody new with a verified email gets an account
-  through `oidc` without an invitation, and no workspace. An account that has the email already is never linked by it: that is
-  `not_linked`, as without an account. A provider that is switched off is `not_found`.
+  through `oidc` without an invitation, and no workspace. With `google_domains` set, somebody new signing in through
+  `google` gets an account without an invitation and without a workspace when the verified Google ID token carries a
+  matching `hd` claim and `email_verified` is `true` (never by email suffix or a request parameter). An account that
+  has the email already is never linked by it: that is `not_linked`, as without an account. A provider that is switched off is `not_found`.
 - Email: opening a mailed link (verification or password reset) or signing in through a
   provider with the same verified address verifies it. An invitation link does not,
   because the person who invites sees it too. A mailed password reset that verifies an
@@ -2016,7 +2018,7 @@ Only administrators, only with a browser session.
 | PUT, DELETE `/admin/workspaces/{id}/members/{user_id}` | `{role}`; Member. PUT also adds someone |
 | GET `/admin/audit?before=&limit=&action=&actor_id=&target_type=&target_id=` | `[{id, actor_id, actor_name, action, target_type, target_id, target_name, details, ip, created_at}]` |
 | GET `/admin/system` | see below |
-| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"\|"minor"\|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean, reports_project_id: string, reports_enabled: boolean, reports_reason: string}` |
+| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, google_domains: string[], github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean, job_steps_days: int, auto_update_mode: "off"\|"minor"\|"major", auto_update_wait_hours: int, auto_update_quiet_start: string, auto_update_quiet_end: string, auto_update_quiet_tz: string, auto_update_paused: boolean, reports_project_id: string, reports_enabled: boolean, reports_reason: string}` |
 | GET `/admin/settings/providers` | AuthProvider[] |
 | PUT `/admin/settings/providers/{provider}` | AuthProviderInput; answers AuthProvider |
 | DELETE `/admin/settings/providers/{provider}` | 204 |
@@ -2030,7 +2032,7 @@ Only administrators, only with a browser session.
 
 ```ts
 AdminUser = User & {last_seen_at, has_password, two_factor, providers: string[], email_verified: boolean}
-AuthProvider = {provider: "google"|"github"|"oidc", source: "none"|"env"|"db", configured: boolean, enabled: boolean, client_id: string, has_secret: boolean, redirect_url: string, issuer: string, name: string, trust_email: boolean, join: boolean}
+AuthProvider = {provider: "google"|"github"|"oidc", source: "none"|"env"|"db", configured: boolean, enabled: boolean, client_id: string, has_secret: boolean, redirect_url: string, issuer: string, name: string, trust_email: boolean, join: boolean, allowed_domains: string[]}
 AuthProviderInput = {client_id, client_secret?, issuer?, name?, trust_email?: boolean, enabled?: boolean}
 System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_connections,
   database: {ok, engine, version, migrations, size_bytes, latency_ms},
@@ -2153,7 +2155,11 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
 - `google` and `github` can be on only when they are configured (either by environment variables or
   through `/admin/settings/providers/{provider}`), and `providers` in `/instance`
   has only those that are on. The same holds for `oidc` and `oidc_join`, which lets new people join
-  through it. `require_email_verification` needs email. `name` is shown in the
+  through it, and for `google_domains` (at most 100 ASCII domain names, empty by default; also editable
+  when Google is configured by environment variables), which lets Google Workspace accounts whose
+  verified ID token has a matching `hd` claim and `email_verified: true` join without an invitation and
+  without a workspace. Existing accounts are never linked by email. Removing `google` through
+  `/admin/settings/providers/google` clears `google_domains`. `require_email_verification` needs email. `name` is shown in the
   page title and in mails, "Kura" when empty. With `workspace_creation: "admins"`, others get 403.
 - `/admin/settings/providers` manages `google`, `github` and `oidc` for signed-in administrators
   only (agents, API keys and connected programs get 403 `session_required`). Environment variables
