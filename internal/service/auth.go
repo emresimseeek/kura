@@ -615,6 +615,12 @@ func (s *Service) UpdateMe(ctx context.Context, a Actor, in ProfileInput) (Accou
 		if err != nil {
 			return err
 		}
+		if in.Email != nil {
+			// The password was asked for before the lock. A new one ended the session since.
+			if err := stillSignedIn(ctx, q, a); err != nil {
+				return err
+			}
+		}
 		if in.Name != nil {
 			if u.Name, err = line("Name", *in.Name, 1, 80); err != nil {
 				return err
@@ -743,6 +749,13 @@ func (s *Service) ChangePassword(ctx context.Context, a Actor, current, next str
 	}
 	hash := s.hashPassword(next)
 	return s.DB.Tx(ctx, func(q *store.Q) error {
+		// The current password was asked for before the lock. A new one ended the session since.
+		if err := q.Lock(ctx, "users", a.UserID); err != nil {
+			return err
+		}
+		if err := stillSignedIn(ctx, q, a); err != nil {
+			return err
+		}
 		if err := s.replacePassword(ctx, q, a.UserID, hash, a.SessionID); err != nil {
 			return err
 		}

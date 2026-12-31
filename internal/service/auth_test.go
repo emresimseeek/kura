@@ -250,6 +250,24 @@ func TestEmailVerification(t *testing.T) {
 	})
 }
 
+// The password is asked for before the account is locked, and a new one can come in between.
+// Here it is the same again, so that only the session tells that this happened.
+func TestAccountChangesEndWithTheSession(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		u := must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
+		me := must(e.login("tina@example.com", password, ""))(t)
+		e.ok(e.SetPasswordByEmail(ctx, "tina@example.com", password))
+		e.refused(skip(e.UpdateMe(ctx, me, ProfileInput{Email: ptr("other@example.com"), Password: ptr(password)})), "unauthenticated")
+		e.refused(e.ChangePassword(ctx, me, password, "from the old one"), "unauthenticated")
+		if n := e.count(`SELECT COUNT(*) FROM email_verifications WHERE user_id = ?`, u.ID); n != 0 {
+			t.Errorf("%d open changes of the address", n)
+		}
+		must(e.login("tina@example.com", password, ""))(t)
+	})
+}
+
 func TestTheme(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
