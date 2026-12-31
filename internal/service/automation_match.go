@@ -12,6 +12,26 @@ import (
 	"github.com/emresimseeek/kura/internal/store"
 )
 
+// rulePull carries pull request context for a pull.opened run.
+// Title, Branch, Base, and Text are scrubbed untrusted data from GitHub.
+type rulePull struct {
+	Repo           string   `json:"repo"`
+	Number         int64    `json:"number"`
+	Title          string   `json:"title"`
+	URL            string   `json:"url"`
+	Author         string   `json:"author"`
+	Bot            bool     `json:"bot,omitempty"`
+	Branch         string   `json:"branch"`
+	Base           string   `json:"base"`
+	Text           string   `json:"text,omitempty"`
+	TextMissing    bool     `json:"text_missing,omitempty"`
+	WorkflowFiles  []string `json:"workflow_files,omitempty"`
+	WorkflowMore   int      `json:"workflow_more,omitempty"`
+	FilesTruncated bool     `json:"files_truncated,omitempty"`
+	Fork           bool     `json:"-"`
+	Outside        bool     `json:"-"`
+}
+
 // ruleSignal is something that can start rules of a project.
 type ruleSignal struct {
 	On        string
@@ -24,6 +44,8 @@ type ruleSignal struct {
 	by        Actor
 	// made is a release that was just made. Most are not released then.
 	made string
+	// pull is set for pull.opened.
+	pull *rulePull
 }
 
 // ruleCause is what a run remembers of its signal.
@@ -35,11 +57,12 @@ type ruleCause struct {
 	EventID string `json:"event_id,omitempty"`
 	ActorID string `json:"actor_id,omitempty"`
 	// More counts the issues that a schedule found beyond those it handles at once.
-	More int `json:"more,omitempty"`
+	More int       `json:"more,omitempty"`
+	Pull *rulePull `json:"pull,omitempty"`
 }
 
 func (g ruleSignal) cause() ruleCause {
-	return ruleCause{On: g.On, Field: g.Field, Old: cutRunes(g.Old, 300), New: cutRunes(g.New, 300), EventID: g.EventID, ActorID: g.by.UserID}
+	return ruleCause{On: g.On, Field: g.Field, Old: cutRunes(g.Old, 300), New: cutRunes(g.New, 300), EventID: g.EventID, ActorID: g.by.UserID, Pull: g.pull}
 }
 
 // ruleSignal translates an entry of the history. Most give none.
@@ -69,6 +92,24 @@ func (e Event) ruleSignal(by Actor) (g ruleSignal, ok bool) {
 	return g, g.On != ""
 }
 
+// matchesPull reports whether a repository pull request matches a pull.opened trigger.
+// Forks and outside pull requests never match. An author ending in [bot] matches only a
+// GitHub Bot account with that login; any other author matches only a non-Bot account.
+func (t AutomationTrigger) matchesPull(c Change) bool {
+	if c.Number == nil || c.Fork || c.Outside {
+		return false
+	}
+	want := strings.TrimSpace(t.Author)
+	if want == "" {
+		return true
+	}
+	low := strings.ToLower(want)
+	if name, isBot := strings.CutSuffix(low, "[bot]"); isBot {
+		return c.Bot && strings.EqualFold(c.Author, name)
+	}
+	return !c.Bot && strings.EqualFold(c.Author, low)
+}
+
 // starts reports whether a signal is what the trigger waits for.
 func (t AutomationTrigger) starts(g ruleSignal) bool {
 	if t.On != g.On {
@@ -76,6 +117,15 @@ func (t AutomationTrigger) starts(g ruleSignal) bool {
 	}
 	if t.By != "" && (g.by.UserID == "" || t.By == "agents" != (g.by.Kind == "agent")) {
 		return false
+	}
+	if t.On == onPullOpened {
+		return g.pull != nil && t.matchesPull(Change{
+			Number:  &g.pull.Number,
+			Author:  g.pull.Author,
+			Bot:     g.pull.Bot,
+			Fork:    g.pull.Fork,
+			Outside: g.pull.Outside,
+		})
 	}
 	if t.On != onIssueChanged {
 		return true
@@ -303,6 +353,65 @@ func (s *Service) signalPull(ctx context.Context, q *store.Q, was, now Change) e
 			if err := q.Collect(g, s.settle(ctx, q)); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// matchingPullOpenedProjects returns the connected projects whose enabled pull.opened rules
+// match c (and for which c was opened after the repository was connected). Pull requests
+// tracked in agent_pulls (opened for Kura agent jobs) are skipped.
+func (s *Service) matchingPullOpenedProjects(ctx context.Context, v *gitVisit, c Change) ([]string, error) {
+	if c.Number == nil || c.Fork || c.Outside {
+		return nil, nil
+	}
+	var fromAgent bool
+	if err := s.DB.Q().Get(ctx, &fromAgent, `SELECT EXISTS (SELECT 1 FROM agent_pulls WHERE repo_id = ? AND pr_number = ?)`, v.repo.ID, *c.Number); err != nil || fromAgent {
+		return nil, err
+	}
+	var candidateIDs []string
+	for _, pr := range v.projects {
+		if c.CreatedAt >= pr.EnabledAt {
+			candidateIDs = append(candidateIDs, pr.ProjectID)
+		}
+	}
+	if len(candidateIDs) == 0 {
+		return nil, nil
+	}
+	var rules []automationRow
+	if err := s.DB.Q().SelectIn(ctx, &rules, `SELECT * FROM automation_rules WHERE project_id IN (?) AND enabled AND trigger_on = ? ORDER BY id`, candidateIDs, onPullOpened); err != nil {
+		return nil, err
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range rules {
+		if !seen[r.ProjectID] && r.trigger().matchesPull(c) {
+			seen[r.ProjectID] = true
+			out = append(out, r.ProjectID)
+		}
+	}
+	return out, nil
+}
+
+// signalPullOpened queues pull.opened rules when a same-repository pull request is seen with
+// its changed files for the first time. Forks, outside pull requests, and Kura agent pull
+// requests are skipped.
+func (s *Service) signalPullOpened(ctx context.Context, q *store.Q, v *gitVisit, c Change, p *rulePull) error {
+	if p == nil || c.Number == nil || c.Fork || c.Outside || p.Fork || p.Outside {
+		return nil
+	}
+	var fromAgent bool
+	if err := q.Get(ctx, &fromAgent, `SELECT EXISTS (SELECT 1 FROM agent_pulls WHERE repo_id = ? AND pr_number = ?)`, v.repo.ID, *c.Number); err != nil || fromAgent {
+		return err
+	}
+	now := s.clock().UnixMilli()
+	for _, pr := range v.projects {
+		if c.CreatedAt < pr.EnabledAt {
+			continue
+		}
+		g := ruleSignal{On: onPullOpened, ProjectID: pr.ProjectID, New: p.URL, At: now, by: systemActor, pull: p}
+		if err := q.Collect(g, s.settle(ctx, q)); err != nil {
+			return err
 		}
 	}
 	return nil

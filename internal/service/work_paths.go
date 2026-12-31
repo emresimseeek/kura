@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/leak"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -26,6 +27,8 @@ const (
 	maxPathsPromptBytes  = 1536
 	maxOverlapShowPaths  = 15
 	maxOpenPathListItems = 100
+	maxPullRuleText      = 8000
+	maxPullWorkflowFiles = 20
 )
 
 var ignoredLockNames = map[string]bool{
@@ -538,18 +541,67 @@ func (s *Service) notifyJobPathOverlaps(ctx context.Context, p Project, is Issue
 	return nil
 }
 
+// pullWorkflowFiles extracts distinct normalized paths under .github/workflows/ from a
+// pull request's changed files, including renames into or out of that directory.
+func pullWorkflowFiles(files []github.PullFile) (shown []string, more int) {
+	var all []string
+	seen := map[string]bool{}
+	check := func(raw string) {
+		cleaned := cleanWorkPath(raw)
+		if cleaned == "" {
+			return
+		}
+		cleaned = path.Clean(strings.TrimLeft(cleaned, "/"))
+		low := strings.ToLower(cleaned)
+		if (low == ".github/workflows" || strings.HasPrefix(low, ".github/workflows/")) && !seen[cleaned] {
+			seen[cleaned] = true
+			all = append(all, cleaned)
+		}
+	}
+	for _, f := range files {
+		check(f.Filename)
+		check(f.PreviousFilename)
+	}
+	sort.Strings(all)
+	if len(all) > maxPullWorkflowFiles {
+		return all[:maxPullWorkflowFiles], len(all) - maxPullWorkflowFiles
+	}
+	return all, 0
+}
+
+func safePullURL(raw string) string {
+	clean := gitLine(raw, 500)
+	if strings.HasPrefix(clean, "https://") {
+		return clean
+	}
+	return ""
+}
+
 // readPullPaths fetches changed files from GitHub for open/draft pull requests whose
 // head SHA changed since paths were last read, bounded per visit and respecting client limits.
+// The first time a same-repository pull request has its files read, matching pull.opened
+// automations are queued with its workflow-file status and scrubbed description.
 func (s *Service) readPullPaths(ctx context.Context, v *gitVisit) error {
 	if len(v.projects) == 0 {
 		return nil
 	}
 	var rows []struct {
-		ID     string `db:"id"`
-		Number int64  `db:"number"`
-		Head   string `db:"head"`
+		ID        string `db:"id"`
+		Number    int64  `db:"number"`
+		Head      string `db:"head"`
+		PathsHead string `db:"paths_head"`
+		Title     string `db:"title"`
+		URL       string `db:"url"`
+		Author    string `db:"author"`
+		Bot       bool   `db:"bot"`
+		Outside   bool   `db:"outside"`
+		Fork      bool   `db:"fork"`
+		Branch    string `db:"branch"`
+		Base      string `db:"base"`
+		State     string `db:"state"`
+		CreatedAt int64  `db:"created_at"`
 	}
-	if err := s.DB.Q().Select(ctx, &rows, `SELECT id, number, COALESCE(head, '') AS head
+	if err := s.DB.Q().Select(ctx, &rows, `SELECT id, number, COALESCE(head, '') AS head, paths_head, title, url, author, bot, outside, fork, branch, base, state, created_at
 		FROM git_changes
 		WHERE repo_id = ? AND state IN ('open', 'draft') AND number IS NOT NULL
 			AND COALESCE(head, '') <> '' AND paths_head <> COALESCE(head, '')
@@ -558,7 +610,7 @@ func (s *Service) readPullPaths(ctx context.Context, v *gitVisit) error {
 	}
 	now := s.clock().UnixMilli()
 	for _, r := range rows {
-		files, _, err := v.client.PullFiles(ctx, v.repo.Name, r.Number, maxWorkPaths)
+		files, truncated, err := v.client.PullFiles(ctx, v.repo.Name, r.Number, maxWorkPaths)
 		if github.KindOf(err) == github.Limited || github.KindOf(err) == github.SignIn || github.KindOf(err) == github.NoAccess {
 			return err
 		}
@@ -568,6 +620,68 @@ func (s *Service) readPullPaths(ctx context.Context, v *gitVisit) error {
 		if err != nil {
 			s.Log.Warn("reading pull request files failed", "repo", v.repo.Name, "pr", r.Number, "err", err)
 			continue
+		}
+		change := Change{
+			ID: r.ID, RepoID: v.repo.ID, Number: &r.Number, Title: r.Title, URL: r.URL,
+			Author: r.Author, Bot: r.Bot, Outside: r.Outside, Fork: r.Fork,
+			Branch: r.Branch, Base: r.Base, State: r.State, CreatedAt: r.CreatedAt,
+		}
+		var pullCause *rulePull
+		if r.PathsHead == "" && !change.Fork && !change.Outside {
+			matching, err := s.matchingPullOpenedProjects(ctx, v, change)
+			if err != nil {
+				return err
+			}
+			if len(matching) > 0 {
+				text, hasText := v.pullText[r.Number]
+				var textMissing, skipSignal bool
+				if !hasText {
+					detail, err := v.client.Pull(ctx, v.repo.Name, r.Number)
+					if github.KindOf(err) == github.Limited || github.KindOf(err) == github.SignIn || github.KindOf(err) == github.NoAccess {
+						return err
+					}
+					if github.KindOf(err) == github.Gone {
+						continue
+					}
+					if err != nil {
+						s.Log.Warn("reading pull request description failed", "repo", v.repo.Name, "pr", r.Number, "err", err)
+						textMissing = true
+					} else {
+						change.Title, change.URL = gitLine(detail.Title, 500), detail.URL
+						change.Author, change.Bot = gitLine(detail.Author, 100), detail.Bot
+						change.Outside, change.Fork = detail.Outside(), detail.Fork
+						change.Branch, change.Base, change.State = detail.Branch, detail.Base, detail.State
+						if change.Fork || change.Outside {
+							skipSignal = true
+						} else {
+							text = cutRunes(leak.Scrub(detail.Text), maxPullRuleText)
+						}
+					}
+				}
+				if !skipSignal {
+					wfFiles, wfMore := pullWorkflowFiles(files)
+					for i, wf := range wfFiles {
+						wfFiles[i] = leak.Scrub(wf)
+					}
+					pullCause = &rulePull{
+						Repo:           v.repo.Name,
+						Number:         r.Number,
+						Title:          gitLine(leak.Scrub(change.Title), 500),
+						URL:            safePullURL(change.URL),
+						Author:         change.Author,
+						Bot:            change.Bot,
+						Branch:         gitLine(leak.Scrub(change.Branch), 200),
+						Base:           gitLine(leak.Scrub(change.Base), 200),
+						Text:           text,
+						TextMissing:    textMissing,
+						WorkflowFiles:  wfFiles,
+						WorkflowMore:   wfMore,
+						FilesTruncated: truncated,
+						Fork:           change.Fork,
+						Outside:        change.Outside,
+					}
+				}
+			}
 		}
 		var raw []string
 		for _, f := range files {
@@ -580,13 +694,17 @@ func (s *Service) readPullPaths(ctx context.Context, v *gitVisit) error {
 		}
 		paths := normalizeWorkPaths(raw)
 		if err := s.changeCode(ctx, v, func(q *store.Q) error {
-			if err := q.Exec(ctx, `UPDATE git_changes SET paths_head = ? WHERE id = ?`, r.Head, r.ID); err != nil {
+			n, err := q.ExecN(ctx, `UPDATE git_changes SET paths_head = ? WHERE id = ? AND paths_head = ?`, r.Head, r.ID, r.PathsHead)
+			if err != nil || n == 0 {
 				return err
 			}
 			for _, pr := range v.projects {
 				if err := replaceWorkPaths(ctx, q, pr.ProjectID, v.repo.ID, "pull", r.ID, paths, now); err != nil {
 					return err
 				}
+			}
+			if pullCause != nil {
+				return s.signalPullOpened(ctx, q, v, change, pullCause)
 			}
 			return nil
 		}); err != nil {

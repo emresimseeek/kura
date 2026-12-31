@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -40,12 +41,26 @@ const (
 	onIssueOverdue    = "issue.overdue"
 	onPullMerged      = "pull.merged"
 	onPullFailed      = "pull.failed"
+	onPullOpened      = "pull.opened"
 	onReleaseReleased = "release.released"
 	onSchedule        = "schedule"
 )
 
 var ruleTriggers = []string{onIssueCreated, onIssueChanged, onIssueResolved, onIssueReopened, onCommentCreated, onIssueOverdue,
-	onPullMerged, onPullFailed, onReleaseReleased, onSchedule}
+	onPullMerged, onPullFailed, onPullOpened, onReleaseReleased, onSchedule}
+
+var pullAuthorRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$`)
+
+func validPullAuthor(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 100 {
+		return false
+	}
+	if strings.HasSuffix(strings.ToLower(s), "[bot]") {
+		s = s[:len(s)-len("[bot]")]
+	}
+	return pullAuthorRe.MatchString(s)
+}
 
 // ruleFields are the fields of issue.changed. Custom fields are named field:ID or field:NAME.
 var ruleFields = []string{"title", "description", "type_id", "status_id", "priority", "assignee_id", "parent_id", "sprint_id", "estimate",
@@ -65,14 +80,15 @@ var ruleActions = []string{doSet, doComment, doCreateIssue, doLink, doNotify, do
 
 // AutomationTrigger says when a rule is looked at.
 type AutomationTrigger struct {
-	On    string   `json:"on" enum:"issue.created,issue.changed,issue.resolved,issue.reopened,comment.created,issue.overdue,pull.merged,pull.failed,release.released,schedule"`
-	Field string   `json:"field,omitempty" doc:"For issue.changed: title, description, type_id, status_id, priority, assignee_id, parent_id, sprint_id, estimate, start_date, due_date, label_ids, release_ids, links, field:ID or field:NAME. Any field when absent"`
-	From  []string `json:"from,omitempty" doc:"For issue.changed: one of these was the value before, or was taken away from labels and releases. none means empty"`
-	To    []string `json:"to,omitempty" doc:"For issue.changed: one of these is the value now, or was added to labels and releases. none means empty"`
-	By    string   `json:"by,omitempty" enum:"people,agents" doc:"Only changes by people, or only those by agents"`
-	Every string   `json:"every,omitempty" doc:"For schedule: 1d, 2w, 1m, or 1w:mon,thu"`
-	Time  string   `json:"time,omitempty" doc:"For schedule: HH:MM in the time zone of whoever the rule acts for. 09:00 when absent"`
-	Date  string   `json:"date,omitempty" doc:"For schedule: the first day"`
+	On     string   `json:"on" enum:"issue.created,issue.changed,issue.resolved,issue.reopened,comment.created,issue.overdue,pull.merged,pull.failed,pull.opened,release.released,schedule"`
+	Field  string   `json:"field,omitempty" doc:"For issue.changed: title, description, type_id, status_id, priority, assignee_id, parent_id, sprint_id, estimate, start_date, due_date, label_ids, release_ids, links, field:ID or field:NAME. Any field when absent"`
+	From   []string `json:"from,omitempty" doc:"For issue.changed: one of these was the value before, or was taken away from labels and releases. none means empty"`
+	To     []string `json:"to,omitempty" doc:"For issue.changed: one of these is the value now, or was added to labels and releases. none means empty"`
+	By     string   `json:"by,omitempty" enum:"people,agents" doc:"Only changes by people, or only those by agents"`
+	Author string   `json:"author,omitempty" doc:"For pull.opened: GitHub account login. Use name[bot] for a bot account (such as dependabot[bot]), or name for a user account"`
+	Every  string   `json:"every,omitempty" doc:"For schedule: 1d, 2w, 1m, or 1w:mon,thu"`
+	Time   string   `json:"time,omitempty" doc:"For schedule: HH:MM in the time zone of whoever the rule acts for. 09:00 when absent"`
+	Date   string   `json:"date,omitempty" doc:"For schedule: the first day"`
 }
 
 // AutomationAction is one step of a rule.
@@ -257,7 +273,9 @@ func (in AutomationInput) apply(r *automationRow) (err error) {
 		}
 	}
 	if in.Trigger != nil {
-		r.TriggerRaw, r.TriggerOn = toJSON(*in.Trigger), in.Trigger.On
+		tr := *in.Trigger
+		tr.Author = strings.TrimSpace(tr.Author)
+		r.TriggerRaw, r.TriggerOn = toJSON(tr), tr.On
 	}
 	if in.Condition != nil {
 		condition := map[string]string{}
@@ -712,7 +730,10 @@ func (s *Service) checkRule(ctx context.Context, q *store.Q, a Actor, acc projec
 	if t.On == onReleaseReleased && len(condition) > 0 {
 		return invalid("A release has no issue to which a condition could apply")
 	}
-	hasIssue := t.On != onReleaseReleased && (t.On != onSchedule || len(condition) > 0)
+	if t.On == onPullOpened && len(condition) > 0 {
+		return invalid("A pull request has no issue to which a condition could apply")
+	}
+	hasIssue := !oneOf(t.On, onReleaseReleased, onPullOpened) && (t.On != onSchedule || len(condition) > 0)
 	starts := 0
 	for i := range actions {
 		start, err := s.checkRuleAction(ctx, q, a, acc, &actions[i], hasIssue, scopes)
@@ -747,6 +768,12 @@ func (t AutomationTrigger) check(scopes ruleScopes) error {
 	}
 	if t.By != "" && !oneOf(t.On, onIssueCreated, onIssueChanged, onIssueResolved, onIssueReopened, onCommentCreated) {
 		return invalid("by is for changes of issues and comments only")
+	}
+	if t.Author != "" && t.On != onPullOpened {
+		return invalid("author is for pull.opened only")
+	}
+	if t.Author != "" && !validPullAuthor(t.Author) {
+		return invalid("author must be a GitHub login or name[bot]")
 	}
 	if t.On != onIssueChanged && (t.Field != "" || len(t.From)+len(t.To) > 0) {
 		return invalid("field, from and to are for issue.changed only")

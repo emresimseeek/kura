@@ -126,9 +126,18 @@ const triggerOns: readonly AutomationTriggerOn[] = [
   "issue.overdue",
   "pull.merged",
   "pull.failed",
+  "pull.opened",
   "release.released",
   "schedule",
 ];
+
+const pullAuthorPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}(?:\[bot\])?$/i;
+
+function isValidPullAuthor(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 100) return false;
+  return pullAuthorPattern.test(trimmed);
+}
 
 /** Only these have somebody who did it. The others Kura sees by itself. */
 const knowsAuthor = new Set<AutomationTriggerOn>([
@@ -214,7 +223,11 @@ function parseStrictInteger(raw: string): number | null {
 }
 
 function triggerHasIssue(triggerOn: AutomationTriggerOn, condCount: number): boolean {
-  return triggerOn !== "release.released" && (triggerOn !== "schedule" || condCount > 0);
+  return (
+    triggerOn !== "release.released" &&
+    triggerOn !== "pull.opened" &&
+    (triggerOn !== "schedule" || condCount > 0)
+  );
 }
 
 type PickerUser = Parameters<typeof personName>[0] & { id: string };
@@ -630,6 +643,8 @@ function cleanTriggerValue(trigger: AutomationTrigger): AutomationTrigger {
     if (trigger.every?.trim()) cleanTrigger.every = trigger.every.trim();
     if (trigger.time?.trim()) cleanTrigger.time = trigger.time.trim();
     if (trigger.date?.trim()) cleanTrigger.date = trigger.date.trim();
+  } else if (trigger.on === "pull.opened") {
+    if (trigger.author?.trim()) cleanTrigger.author = trigger.author.trim();
   } else {
     if (knowsAuthor.has(trigger.on) && trigger.by) {
       cleanTrigger.by = trigger.by;
@@ -675,7 +690,9 @@ function payloadFromState(state: {
   revision?: number;
 }): AutomationInput {
   const condition =
-    state.trigger.on === "release.released" ? {} : buildCondition(state.knownCond, state.otherCond);
+    state.trigger.on === "release.released" || state.trigger.on === "pull.opened"
+      ? {}
+      : buildCondition(state.knownCond, state.otherCond);
   const cleanTrigger = cleanTriggerValue(state.trigger);
   const hasIssue = triggerHasIssue(cleanTrigger.on, Object.keys(condition).length);
   const parsedMax = parseStrictInteger(state.maxPerHour);
@@ -753,7 +770,9 @@ function trialSnapshotState(state: {
 }): string {
   const cleanTrigger = cleanTriggerValue(state.trigger);
   const condition =
-    cleanTrigger.on === "release.released" ? {} : buildCondition(state.knownCond, state.otherCond);
+    cleanTrigger.on === "release.released" || cleanTrigger.on === "pull.opened"
+      ? {}
+      : buildCondition(state.knownCond, state.otherCond);
   const hasIssue = triggerHasIssue(cleanTrigger.on, Object.keys(condition).length);
   const parsedMax = parseStrictInteger(state.maxPerHour);
   return canonicalJSON({
@@ -783,6 +802,7 @@ function errorElementId(key: string): string {
   if (key === "name") return "automation-name";
   if (key === "maxPerHour") return "automation-max-per-hour";
   if (key === "trigger.time") return "auto-schedule-time";
+  if (key === "trigger.author") return "auto-trigger-author";
   if (key === "trigger.from") return "auto-trigger-from";
   if (key === "trigger.to") return "auto-trigger-to";
   if (key.startsWith("action.")) {
@@ -864,6 +884,10 @@ function validateDraft(state: {
   }
 
   const isRelease = state.trigger.on === "release.released";
+  const isPullOpened = state.trigger.on === "pull.opened";
+  if (isPullOpened && state.trigger.author?.trim() && !isValidPullAuthor(state.trigger.author)) {
+    setError("trigger.author", t("settings.automations.error.pullAuthor"));
+  }
   const agentIds = new Set(state.agents.map((a) => a.id));
   const startingUids: string[] = [];
   const placeholderVars = { key: "{{key}}", title: "{{title}}" };
@@ -876,7 +900,9 @@ function validateDraft(state: {
         t(
           isRelease
             ? "settings.automations.error.actionNeedsIssueRelease"
-            : "settings.automations.error.actionNeedsIssueSchedule",
+            : isPullOpened
+              ? "settings.automations.error.actionNeedsIssuePull"
+              : "settings.automations.error.actionNeedsIssueSchedule",
         ),
         uid,
       );
@@ -991,7 +1017,9 @@ function validateDraft(state: {
             t(
               isRelease
                 ? "settings.automations.error.notifyIssueRecipientRelease"
-                : "settings.automations.error.notifyIssueRecipientSchedule",
+                : isPullOpened
+                  ? "settings.automations.error.notifyIssueRecipientPull"
+                  : "settings.automations.error.notifyIssueRecipientSchedule",
             ),
             uid,
           );
@@ -1960,8 +1988,10 @@ export function AutomationRulePage({
 
   const conditionCount = countConditions(knownCond, otherCond);
   const isReleaseTrigger = trigger.on === "release.released";
+  const isPullOpenedTrigger = trigger.on === "pull.opened";
+  const isNoIssueEventTrigger = isReleaseTrigger || isPullOpenedTrigger;
   const hasIssue = triggerHasIssue(trigger.on, conditionCount);
-  const showConditions = !isReleaseTrigger;
+  const showConditions = !isNoIssueEventTrigger;
 
   // Recompute existing inline errors whenever trigger, conditions, actions, or other inputs change.
   useEffect(() => {
@@ -2006,8 +2036,8 @@ export function AutomationRulePage({
   ]);
 
   const effectiveCondition = useMemo(
-    () => (isReleaseTrigger ? {} : buildCondition(knownCond, otherCond)),
-    [isReleaseTrigger, knownCond, otherCond],
+    () => (isNoIssueEventTrigger ? {} : buildCondition(knownCond, otherCond)),
+    [isNoIssueEventTrigger, knownCond, otherCond],
   );
   const effectiveActions = useMemo(
     () => actions.map((entry) => cleanAction(entry.action, hasIssue)),
@@ -2801,7 +2831,12 @@ export function AutomationRulePage({
                       onChange={(on) => {
                         const nextOn = on as AutomationTriggerOn;
                         clearTransientErrors();
-                        clearErrorKeys("trigger.time", "trigger.from", "trigger.to");
+                        clearErrorKeys(
+                          "trigger.time",
+                          "trigger.author",
+                          "trigger.from",
+                          "trigger.to",
+                        );
                         setFromNumberDraft("");
                         setToNumberDraft("");
                         setTrigger((prev) => ({
@@ -2812,7 +2847,9 @@ export function AutomationRulePage({
                                 time: prev.time ?? "09:00",
                                 date: prev.date,
                               }
-                            : { by: prev.by }),
+                            : nextOn === "pull.opened"
+                              ? { author: prev.author }
+                              : { by: prev.by }),
                         }));
                         syncActionsForIssueState(triggerHasIssue(nextOn, conditionCount));
                       }}
@@ -2824,6 +2861,34 @@ export function AutomationRulePage({
                           ? t("settings.automations.noIssueReleaseCondIgnored")
                           : t("settings.automations.noIssueReleaseHint")}
                       </p>
+                    )}
+
+                    {isPullOpenedTrigger && (
+                      <>
+                        <p className="text-muted-foreground text-xs">
+                          {conditionCount > 0
+                            ? t("settings.automations.noIssuePullCondIgnored")
+                            : t("settings.automations.noIssuePullHint")}
+                        </p>
+                        <TextField
+                          id="auto-trigger-author"
+                          label={t("settings.automations.pullAuthor")}
+                          placeholder={t("settings.automations.pullAuthorPlaceholder")}
+                          description={t("settings.automations.pullAuthorHint")}
+                          error={fieldErrors["trigger.author"]}
+                          autoComplete="off"
+                          spellCheck={false}
+                          value={trigger.author ?? ""}
+                          onChange={(e) => {
+                            clearTransientErrors();
+                            clearErrorKeys("trigger.author");
+                            setTrigger({
+                              ...trigger,
+                              author: e.target.value || undefined,
+                            });
+                          }}
+                        />
+                      </>
                     )}
 
                     {trigger.on === "schedule" && !hasIssue && (
@@ -3432,6 +3497,7 @@ export function AutomationRulePage({
                                     dueText={activeDueText(entry)}
                                     hasIssue={hasIssue}
                                     isRelease={isReleaseTrigger}
+                                    isPullOpened={isPullOpenedTrigger}
                                     errors={fieldErrors}
                                     onChange={(next) => updateAction(entry.uid, next)}
                                     onDueTextChange={(kind, raw) =>
@@ -3764,6 +3830,9 @@ function ReadOnlyTrigger({
           )}
         </>
       )}
+      {trigger.on === "pull.opened" && trigger.author && (
+        <FactLine label={t("settings.automations.pullAuthor")} value={trigger.author} />
+      )}
       {knowsAuthor.has(trigger.on) && (
         <FactLine label={t("settings.automations.by")} value={byLabel} />
       )}
@@ -4077,6 +4146,7 @@ function ActionEditor({
   dueText,
   hasIssue,
   isRelease,
+  isPullOpened,
   errors,
   onChange,
   onDueTextChange,
@@ -4096,6 +4166,7 @@ function ActionEditor({
   dueText: string;
   hasIssue: boolean;
   isRelease: boolean;
+  isPullOpened: boolean;
   errors: Record<string, string>;
   onChange: (next: AutomationAction) => void;
   onDueTextChange: (kind: "set" | "create_issue", raw: string) => void;
@@ -4524,7 +4595,9 @@ function ActionEditor({
                   {t(
                     isRelease
                       ? "settings.automations.error.notifyIssueRecipientRelease"
-                      : "settings.automations.error.notifyIssueRecipientSchedule",
+                      : isPullOpened
+                        ? "settings.automations.error.notifyIssueRecipientPull"
+                        : "settings.automations.error.notifyIssueRecipientSchedule",
                   )}
                 </FieldError>
               )}
