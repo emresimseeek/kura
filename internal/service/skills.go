@@ -32,6 +32,37 @@ type SkillPage struct {
 	UpdatedAt        int64   `db:"updated_at" json:"updated_at"`
 }
 
+// keepsSkillApproval reports whether a change by a leaves the approval of a skill standing:
+// one of a person of the workspace, not one of an agent or an import.
+func keepsSkillApproval(ctx context.Context, q *store.Q, a Actor, workspaceID string) (bool, error) {
+	if a.Kind != "human" || a.Via == "import" || a.UserID == "" {
+		return false, nil
+	}
+	var member bool
+	err := q.Get(ctx, &member, `SELECT EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ?)`, workspaceID, a.UserID)
+	return member, err
+}
+
+// endSkillApprovals takes the approval from the skills among the pages, after a change of
+// what an agent reads there or of which jobs are told of them. A new text needs no call: the
+// approval holds for one revision.
+func endSkillApprovals(ctx context.Context, q *store.Q, a Actor, workspaceID string, pageIDs ...string) error {
+	if len(pageIDs) == 0 {
+		return nil
+	}
+	if keeps, err := keepsSkillApproval(ctx, q, a, workspaceID); err != nil || keeps {
+		return err
+	}
+	return dropSkillApprovals(ctx, q, pageIDs...)
+}
+
+// dropSkillApprovals takes the approval from the skills among the pages, whoever made the change.
+func dropSkillApprovals(ctx context.Context, q *store.Q, pageIDs ...string) error {
+	var f filter
+	f.in("id", pageIDs)
+	return q.Exec(ctx, `UPDATE pages SET skill_approved_revision = NULL WHERE skill_line IS NOT NULL AND `+f.String(), f.args...)
+}
+
 func (sk *SkillPage) fill() {
 	sk.Approved = sk.ApprovedRevision != nil && *sk.ApprovedRevision == sk.Revision
 	sk.NeedsApproval = !sk.Approved
@@ -192,6 +223,8 @@ func promptSkillsBlock(ctx context.Context, q *store.Q, p Project, limited bool)
 	f.add("pg.state = 'published'")
 	f.add("pg.skill_line IS NOT NULL AND pg.skill_line <> ''")
 	f.add("pg.skill_approved_revision IS NOT NULL AND pg.skill_approved_revision = pg.revision")
+	// Its readers are sent on to another page.
+	f.add("pg.replaced_by IS NULL")
 	f.add("NOT EXISTS (SELECT 1 FROM html_pages hp WHERE hp.page_id = pg.id)")
 	if limited {
 		f.add("sp.project_id = ?", p.ID)

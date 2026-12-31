@@ -2012,7 +2012,7 @@ func (s *Service) CreateIssue(ctx context.Context, a Actor, projectID string, in
 			return err
 		}
 		if loaded != nil {
-			if err := consumeTextFile(ctx, q, a, acc.Project.WorkspaceID, "", "", *loaded, true); err != nil {
+			if _, err := consumeTextFile(ctx, q, a, acc.Project.WorkspaceID, "", "", *loaded, true); err != nil {
 				return err
 			}
 		}
@@ -2209,7 +2209,7 @@ func (s *Service) UpdateIssue(ctx context.Context, a Actor, ref string, in Issue
 			return err
 		}
 		if loaded != nil {
-			if err := consumeTextFile(ctx, q, a, acc.Project.WorkspaceID, "", is.ID, *loaded, true); err != nil {
+			if _, err := consumeTextFile(ctx, q, a, acc.Project.WorkspaceID, "", is.ID, *loaded, true); err != nil {
 				return err
 			}
 		}

@@ -606,7 +606,7 @@ func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in Ne
 			return err
 		}
 		if loaded != nil {
-			if err := consumeTextFile(ctx, q, a, sp.WorkspaceID, "", "", *loaded, p.Kind == pageKindMarkdown); err != nil {
+			if _, err := consumeTextFile(ctx, q, a, sp.WorkspaceID, "", "", *loaded, p.Kind == pageKindMarkdown); err != nil {
 				return err
 			}
 		}
@@ -729,15 +729,13 @@ func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, b
 		// A previously approved skill stays approved only when edited by a human member
 		// inside the workspace; imports, agents, or unapproved edits require manager approval.
 		if p.SkillLine != nil && p.SkillApprovedRevision != nil && *p.SkillApprovedRevision == before.Revision {
-			if a.Kind == "human" && a.Via != "import" && a.UserID != "" {
-				var member bool
-				if err := q.Get(ctx, &member, `SELECT EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ?)`, sp.WorkspaceID, a.UserID); err != nil {
-					return false, err
-				}
-				if member {
-					rev := p.Revision
-					p.SkillApprovedRevision = &rev
-				}
+			keeps, err := keepsSkillApproval(ctx, q, a, sp.WorkspaceID)
+			if err != nil {
+				return false, err
+			}
+			if keeps {
+				rev := p.Revision
+				p.SkillApprovedRevision = &rev
 			}
 		}
 	}
@@ -830,8 +828,9 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 		if err := in.apply(&p); err != nil {
 			return err
 		}
+		var detached bool
 		if loaded != nil {
-			if err := consumeTextFile(ctx, q, a, sp.WorkspaceID, id, "", *loaded, p.Kind == pageKindMarkdown); err != nil {
+			if detached, err = consumeTextFile(ctx, q, a, sp.WorkspaceID, id, "", *loaded, p.Kind == pageKindMarkdown); err != nil {
 				return err
 			}
 		}
@@ -871,12 +870,20 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 				add("label_ids", optional(old), optional(new))
 			}
 		}
+		// The pages that agents are sent to or away from differently than before.
+		var withdrawn bool
+		var redirected []string
+		if p.State != before.State || detached {
+			redirected = append(redirected, id)
+		}
 		if in.ReplacedBy != nil {
 			replaced, err := s.replacePage(ctx, q, a, sp, p, *in.ReplacedBy)
 			if err != nil {
 				return err
 			}
 			if replaced {
+				redirected = append(redirected, id)
+				withdrawn = *in.ReplacedBy != ""
 				// Without the ID, because not everybody who reads this can read the other page.
 				was, is := "", ""
 				if p.ReplacedByID != nil {
@@ -897,12 +904,14 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 			if err != nil {
 				return err
 			}
+			redirected = append(redirected, ids...)
 			for _, id := range ids {
 				events = append(events, pageEvent(sp, id, "page.updated").changed("archived_at", millis(p.ArchivedAt), millis(at)))
 			}
 		}
 		if len(events) == 0 && note == "" && p.Body == before.Body {
-			return nil
+			// A file of the page that was read into it is gone all the same.
+			return endSkillApprovals(ctx, q, a, sp.WorkspaceID, redirected...)
 		}
 		if p.State == "draft" && before.State != "draft" {
 			// Told now, because readers are no longer part of the audience afterwards.
@@ -927,6 +936,17 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 		follows, err := s.savePage(ctx, q, a, sp, before, &p, note)
 		if err != nil {
 			return err
+		}
+		// After savePage, which writes the approval that the page had.
+		if err := endSkillApprovals(ctx, q, a, sp.WorkspaceID, redirected...); err != nil {
+			return err
+		}
+		// Whoever says that another page holds now withdraws this one. It does not come back by
+		// itself when that other page is gone.
+		if withdrawn {
+			if err := dropSkillApprovals(ctx, q, id); err != nil {
+				return err
+			}
 		}
 		if p.Body != before.Body {
 			e := pageEvent(sp, id, "page.updated").changed("body", nil, nil)
@@ -1205,6 +1225,10 @@ func (s *Service) MovePage(ctx context.Context, a Actor, id string, in MovePageI
 			if err := passVouched(ctx, q, from.ID, to.ID); err != nil {
 				return err
 			}
+			// Other jobs are told of a skill now than whoever approved it had in mind.
+			if err := endSkillApprovals(ctx, q, a, to.WorkspaceID, ids...); err != nil {
+				return err
+			}
 			// The people of the other wiki did not decide what of it everybody reads.
 			if err := forgetPageSwitches(ctx, q, ids); err != nil {
 				return err
@@ -1318,6 +1342,11 @@ func (s *Service) trashBranch(ctx context.Context, q *store.Q, a Actor, sp Space
 	ids, err := setBranch(ctx, q, p, "deleted_at", p.DeletedAt, at)
 	if err != nil {
 		return err
+	}
+	if at == nil {
+		if err := endSkillApprovals(ctx, q, a, sp.WorkspaceID, ids...); err != nil {
+			return err
+		}
 	}
 	// Taking a page out of the trash must not publish it again.
 	if at != nil {

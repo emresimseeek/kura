@@ -637,7 +637,7 @@ func (s *Service) CreateIssueFrom(ctx context.Context, a Actor, projectID string
 			return err
 		}
 		if loaded != nil {
-			if err := consumeTextFile(ctx, q, a, acc.Project.WorkspaceID, "", "", *loaded, true); err != nil {
+			if _, err := consumeTextFile(ctx, q, a, acc.Project.WorkspaceID, "", "", *loaded, true); err != nil {
 				return err
 			}
 		}
