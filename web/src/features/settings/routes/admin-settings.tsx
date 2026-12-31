@@ -1,7 +1,7 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { adminSettingsQuery, useAdminSettings, useSaveAdminSettings } from "@/api/admin";
-import { useInstance, useProviderText } from "@/api/instance";
+import { useInstance } from "@/api/instance";
 import { canWriteProject, projectsQuery } from "@/api/projects";
 import type { AdminSettings, WorkspaceCreation } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
@@ -11,6 +11,7 @@ import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { FieldGroup } from "@/components/ui/field";
 import { t, translateDetail } from "@/i18n";
+import { AuthProvidersSection } from "../admin/auth-providers";
 import { CheckRow, Form, SelectField } from "../components/form";
 import { Loaded } from "../components/layout";
 import { SettingsPage } from "../settings-page";
@@ -45,7 +46,6 @@ function Fields({ settings }: { settings: AdminSettings }) {
   const save = useSaveAdminSettings();
   const reenable = useSaveAdminSettings();
   const email = useInstance().data?.email ?? false;
-  const textOf = useProviderText();
   const workspaces = useWorkspaces().data ?? [];
   const projectLists = useQueries({
     queries: workspaces.map((workspace) => projectsQuery(workspace.id)),
@@ -235,32 +235,6 @@ function Fields({ settings }: { settings: AdminSettings }) {
             onChange={(open) => change({ registration: open ? "open" : "closed" })}
           />
           <CheckRow
-            label={t("settings.instance.google")}
-            description={t("settings.instance.providerHint")}
-            checked={draft.google}
-            onChange={(google) => change({ google })}
-          />
-          <CheckRow
-            label={t("settings.instance.github")}
-            description={t("settings.instance.providerHint")}
-            checked={draft.github}
-            onChange={(github) => change({ github })}
-          />
-          <CheckRow
-            label={textOf("settings.instance.oidc", "oidc")}
-            description={t("settings.instance.oidcHint")}
-            checked={draft.oidc}
-            onChange={(oidc) => change({ oidc })}
-          />
-          {draft.oidc && (
-            <CheckRow
-              label={textOf("settings.instance.oidcJoin", "oidc")}
-              description={t("settings.instance.oidcJoinHint")}
-              checked={draft.oidc_join}
-              onChange={(oidc_join) => change({ oidc_join })}
-            />
-          )}
-          <CheckRow
             label={t("settings.instance.verify")}
             description={email ? undefined : t("settings.notifications.noEmail")}
             disabled={!email && !draft.require_email_verification}
@@ -342,6 +316,9 @@ function Fields({ settings }: { settings: AdminSettings }) {
         </FieldGroup>
         {save.isSuccess && <p role="status">{t("settings.saved")}</p>}
       </Form>
+      <div className="mt-8 border-t pt-6">
+        <AuthProvidersSection />
+      </div>
       {confirm !== null && (
         <ConfirmDialog
           open

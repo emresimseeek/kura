@@ -449,7 +449,8 @@ func (s *Service) loadDatabase(ctx context.Context, name string, m manifest, oth
 			statements = append(statements, `DELETE FROM wake_issue_holders`)
 		}
 		if otherKey {
-			statements = append(statements, `DELETE FROM recovery_codes`, `DELETE FROM two_factor`, `UPDATE webhooks SET enabled = FALSE`)
+			statements = append(statements, `DELETE FROM recovery_codes`, `DELETE FROM two_factor`, `UPDATE webhooks SET enabled = FALSE`,
+				`DELETE FROM settings WHERE key IN ('auth_google_secret', 'auth_github_secret', 'auth_oidc_secret')`)
 		}
 		for _, query := range statements {
 			if err := q.Exec(ctx, query); err != nil {

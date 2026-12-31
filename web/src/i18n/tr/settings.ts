@@ -632,6 +632,52 @@ export const settings: Translation<typeof english> = {
   "instance.oidcJoin": "Yeni kişiler {name} ile katılabilir",
   "instance.oidcJoinUnnamed": "Yeni kişiler single sign-on ile katılabilir",
   "instance.oidcJoinHint": "Kapalıyken davet ya da bağlı bir hesap gerekir.",
+  "instance.providers": "Giriş sağlayıcıları",
+  "instance.providersHint":
+    "Değişiklikler yeniden başlatmadan hemen geçerli olur. Ortam değişkenleri buradaki ayarlardan önceliklidir.",
+  "instance.providerStatusOn": "Açık",
+  "instance.providerStatusOff": "Kapalı",
+  "instance.providerStatusUnset": "Kurulmadı",
+  "instance.providerEnvBadge": "Ortam değişkeni",
+  "instance.providerEnvHint":
+    "Sunucuda ortam değişkenleriyle ayarlandı. Burada düzenlemek için o değişkenleri değiştir ya da kaldır.",
+  "instance.providerSetUp": "Kur",
+  "instance.providerEdit": "Düzenle",
+  "instance.providerView": "Göster",
+  "instance.providerHide": "Gizle",
+  "instance.providerRedirect": "Yönlendirme adresi",
+  "instance.providerIssuer": "Issuer",
+  "instance.providerIssuerHint":
+    "Sunucunun kendini tanıttığı herkese açık tam https:// adresi. Özel bir sunucu ya da localhost için sunucuda KURA_OIDC_ISSUER ayarla.",
+  "instance.providerIssuerRequired": "Issuer adresini gir.",
+  "instance.providerIssuerChangeWarning":
+    "Issuer'ı değiştirmek, önceki sunucuya bağlı kişilerin hesaplarını yeniden bağlamasını gerektirir. Geri dönersen eski bağlantıları durur. Client secret'ı yeniden gir.",
+  "instance.providerClientId": "Client ID",
+  "instance.providerClientIdRequired": "Client ID gir.",
+  "instance.providerClientSecret": "Client secret",
+  "instance.providerSecretHint": "Şifreli saklanır ve bir daha gösterilmez.",
+  "instance.providerSecretKeep":
+    "Bir secret kayıtlı. Client ID'yi değiştirmiyorsan korumak için boş bırak.",
+  "instance.providerSecretKeepOidc":
+    "Bir secret kayıtlı. Issuer ya da client ID'yi değiştirmiyorsan korumak için boş bırak.",
+  "instance.providerSecretRequired": "Client secret gir.",
+  "instance.providerSecretReenter": "Client ID'yi değiştirirken client secret'ı yeniden gir.",
+  "instance.providerSecretReenterOidc":
+    "Issuer ya da client ID'yi değiştirirken client secret'ı yeniden gir.",
+  "instance.providerSecretSet": "Ayarlı",
+  "instance.providerSecretUnset": "Ayarlı değil",
+  "instance.providerOidcName": "Düğme adı",
+  "instance.providerOidcNameHint":
+    "İsteğe bağlı, en fazla 40 karakter. Boş bırakılırsa Single sign-on görünür.",
+  "instance.providerTrustEmail": "Bu sunucudaki e-posta adreslerine güven",
+  "instance.providerTrustEmailHint":
+    "Bu sunucudan gelen her e-posta adresini doğrulanmış sayar. Yalnızca kişilerin başkasının adresini giremediği yerlerde aç.",
+  "instance.providerSave": "Kaydet",
+  "instance.providerRemove": "Kaldır",
+  "instance.providerRemoveTitle": "{name} kaldırılsın mı?",
+  "instance.providerRemoveBody":
+    "Kayıtlı bilgileri siler ve bu sağlayıcıyı kapatır. Mevcut hesap bağlantıları kalır ve aynı sağlayıcıyı daha sonra yeniden kurarsan çalışır.",
+  "instance.providerRemoveConfirm": "Sağlayıcıyı kaldır",
   "instance.versionCheck": "Günde bir kez yeni sürüm ara",
   "instance.versionCheckHint":
     "GitHub'dan release listesini ister. Bu sunucu hakkında hiçbir şey göndermez.",
