@@ -2361,7 +2361,7 @@ func (j *jiraImportSource) runIssuesPhase(ctx context.Context, client *jira.Clie
 				}
 			}
 			for _, uf := range unmatchedFilesThisPage {
-				detail := "Left out " + strconv.Itoa(uf.count) + " unreferenced file(s) because a restricted text referenced an unmatched attachment"
+				detail := "Left out " + strconv.Itoa(uf.count) + " file(s) not proven visible because a restricted text referenced an unmatched or colliding-name attachment"
 				if _, err := ts.AddNote(ctx, "restricted_file_unmatched", uf.key, detail, map[string]any{"count": uf.count}); err != nil {
 					return err
 				}
@@ -2962,7 +2962,7 @@ func buildJiraDryRun(
 	addLeft("restricted_comments", counts.RestrictedComments, "Comments with visibility restrictions are left out")
 	addLeft("restricted_worklogs", counts.RestrictedWorklogs, "Work logs with visibility restrictions are left out")
 	addLeft("restricted_files", counts.RestrictedFiles, "Files referenced only by restricted comments or work logs are left out")
-	addLeft("unmatched_restricted_files", st.UnmatchedRestrictedFiles, "Unreferenced files on issues with an unmatched restricted media reference were left out for safety")
+	addLeft("unmatched_restricted_files", st.UnmatchedRestrictedFiles, "Files not proven visible on issues with an unmatched or colliding-name restricted media reference were left out for safety")
 	addLeft("missing_issues", int64(len(st.MissingKeys)), "Issues deleted or moved during the dry run were left out")
 	addLeft("links_to_left_out_issues", droppedLinks, "Links to restricted, too-large, or deleted issues are left out")
 	addLeft("parent_left_out", droppedParents, "Parent or epic links to restricted, too-large, deleted, or external issues are left out")

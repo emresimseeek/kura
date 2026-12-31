@@ -1150,16 +1150,16 @@ func ExtractCustomFieldValue(kind Kind, f Field, mode string, raw json.RawMessag
 
 // FindRestrictedOnlyAttachments splits an issue's attachments into kept and
 // dropped. An attachment referenced by a restricted comment/worklog and NOT
-// referenced by any visible text (description, custom field, visible comment,
-// or visible worklog) is dropped. When a reference ID matches an attachment ID,
-// the ID decides and its filename is ignored so colliding names cannot expose
-// a restricted file.
+// proven visible is dropped. A visible reference proves an attachment is visible
+// only when it matches by attachment ID or by a filename unique on the issue.
 //
-// In Jira Cloud REST API v3, ADF media attrs.id is an Atlassian Media Services
-// UUID rather than the numeric attachment ID from fields.attachment, and no
-// metadata field maps between them. Any unmatched restricted file reference is
-// treated as unsafe: unreferenced attachments on that issue are dropped and
-// counted in unmatchedDropped.
+// If a restricted reference matches only by name and several attachments share
+// that name, every matching attachment not visible by ID is dropped and counted
+// in unmatchedDropped. In Jira Cloud REST API v3, ADF media attrs.id is an
+// Atlassian Media Services UUID rather than the numeric attachment ID from
+// fields.attachment, and no metadata field maps between them. Any unmatched
+// non-external restricted file reference is treated as unsafe: every attachment
+// not proven visible is dropped and counted in unmatchedDropped.
 func FindRestrictedOnlyAttachments(attachments []Attachment, visibleRefs, restrictedRefs []TextFileRef) (kept, dropped []Attachment, unmatchedDropped int) {
 	if len(attachments) == 0 {
 		return nil, nil, 0
@@ -1179,16 +1179,16 @@ func FindRestrictedOnlyAttachments(attachments []Attachment, visibleRefs, restri
 	for _, att := range attachments {
 		id := strings.TrimSpace(string(att.ID))
 		name := strings.ToLower(strings.TrimSpace(att.Filename))
+		uniqueName := name != "" && attCountByName[name] == 1
 		resByID := id != "" && resIDs[id]
 		resByName := name != "" && resNames[name]
 		visByID := id != "" && visIDs[id]
 		visByName := name != "" && visNames[name]
-		inVis := visByID || (visByName && (!resByID || attCountByName[name] == 1))
-		inRes := resByID || resByName
+		inVis := visByID || (visByName && uniqueName)
 		switch {
-		case inRes && !inVis:
+		case (resByID || (resByName && uniqueName)) && !inVis:
 			dropped = append(dropped, att)
-		case resUnmatched && !visByID && !visByName:
+		case ((resByName && !uniqueName) || resUnmatched) && !inVis:
 			dropped = append(dropped, att)
 			unmatchedDropped++
 		default:
