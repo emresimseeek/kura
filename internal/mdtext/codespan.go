@@ -1,13 +1,10 @@
 package mdtext
 
-import (
-	"regexp"
-	"strings"
-)
+import "strings"
 
-// containerPrefixRe matches the quote, list and task markers that may stand in
-// front of a code fence inside a block.
-var containerPrefixRe = regexp.MustCompile(`^(?:[ \t>]+|(?:[-*+]|[0-9]{1,9}[.)]) |\[[ x]\] )*`)
+// containerMarks are the signs of the quote, list and task markers that may
+// stand in front of a code fence inside a block.
+const containerMarks = " \t>-*+.)[]x0123456789"
 
 // TruncateMarkdown is TruncateUTF8 for converted Markdown. A code span that the
 // cut leaves open is closed again, or dropped when nothing of it fits, because
@@ -17,13 +14,11 @@ func TruncateMarkdown(md string, maxBytes int) (string, bool) {
 	if !truncated {
 		return md, false
 	}
-	lineStart := strings.LastIndexByte(cut, '\n') + 1
-	if inFence(cut[:lineStart]) {
-		return cut, true
-	}
 	// Converters write no code span across lines, so only the last one can be open.
+	lineStart := strings.LastIndexByte(cut, '\n') + 1
 	open, run, _ := scanCodeSpans(cut[lineStart:])
-	if open < 0 {
+	// The lines before are read only when the last one leaves something open.
+	if open < 0 || inFence(cut[:lineStart]) {
 		return cut, true
 	}
 	open += lineStart
@@ -87,19 +82,32 @@ func scanCodeSpans(line string) (open, run int, closed bool) {
 
 // inFence reports whether text ends inside a fenced code block. A fence is
 // longer than any backtick run in its block, so the first such line closes it.
+// Only lines with three backticks are looked at, so that long texts stay cheap.
 func inFence(text string) bool {
 	fence := 0
-	for line := range strings.SplitSeq(text, "\n") {
-		rest := line[len(containerPrefixRe.FindString(line)):]
-		n := backtickRun(rest)
-		switch {
-		case fence == 0 && n >= 3 && !strings.Contains(rest[n:], "`"):
-			fence = n
-		case fence > 0 && n >= fence && strings.TrimRight(rest[n:], " \t") == "":
-			fence = 0
+	for {
+		at := strings.Index(text, "```")
+		if at < 0 {
+			return fence > 0
 		}
+		start := strings.LastIndexByte(text[:at], '\n') + 1
+		end := strings.IndexByte(text[at:], '\n')
+		if end < 0 {
+			end = len(text) - at
+		}
+		end += at
+		n := backtickRun(text[at:end])
+		rest := text[at+n : end]
+		if strings.Trim(text[start:at], containerMarks) == "" {
+			switch {
+			case fence == 0 && !strings.Contains(rest, "`"):
+				fence = n
+			case fence > 0 && n >= fence && strings.TrimRight(rest, " \t") == "":
+				fence = 0
+			}
+		}
+		text = text[end:]
 	}
-	return fence > 0
 }
 
 func backtickRun(s string) int {

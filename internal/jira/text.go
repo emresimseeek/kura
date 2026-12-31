@@ -324,8 +324,12 @@ func formatTable(rows [][]string, maxBytes int) (string, bool) {
 	return mdtext.FormatTable(rows, maxBytes)
 }
 
-func truncateMarkdown(s string) (string, bool) {
-	return mdtext.TruncateMarkdown(s, TextMaxBytes)
+// truncateInner keeps a body that goes into a quote, panel or frame from growing
+// with every level. It stays over the limit, so that finalizeResult still sees
+// the cut and closes what it leaves open, once for all levels.
+func truncateInner(s string) string {
+	s, _ = truncateUTF8(s, TextMaxBytes+utf8.UTFMax)
+	return s
 }
 
 // separateCodeSpan returns what goes between prev and next so that the
@@ -398,7 +402,7 @@ func finalizeResult(md string, c *textCollector) TextResult {
 	md = sanitizeUTF8(md)
 	md = strings.Trim(md, "\n")
 	if len(md) > TextMaxBytes {
-		md, _ = truncateMarkdown(md)
+		md, _ = mdtext.TruncateMarkdown(md, TextMaxBytes)
 		c.truncated = true
 	}
 	return TextResult{
