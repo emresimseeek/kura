@@ -101,14 +101,17 @@ type Service struct {
 	wakePollTimeout time.Duration
 	importTurnTime  time.Duration
 	// onImportStep runs at named stages inside runNextImport. Tests set it.
-	onImportStep  func(step, id string)
-	jiraHTTP      *http.Client
-	importMu      sync.RWMutex
-	importSources map[string]ImportSource
-	activeImports map[string]context.CancelFunc
-	stop          context.CancelFunc
-	stopped       context.Context
-	ready         atomic.Bool
+	onImportStep    func(step, id string)
+	jiraHTTP        *http.Client
+	maxImportIssues int64
+	maxImportItems  int64
+	importBatchSize int
+	importMu        sync.RWMutex
+	importSources   map[string]ImportSource
+	activeImports   map[string]context.CancelFunc
+	stop            context.CancelFunc
+	stopped         context.Context
+	ready           atomic.Bool
 }
 
 func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Service, error) {

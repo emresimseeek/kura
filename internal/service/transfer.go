@@ -1587,18 +1587,184 @@ type importer struct {
 	res *ImportResult
 	// ids maps the IDs of the file to new or existing ones.
 	ids map[string]string
-	// credited are the people whose work in the file may count as theirs here,
-	// and names what everyone in it is called.
-	credited, names map[string]string
-	// managed says that someone who manages the workspace imports in the browser.
-	managed bool
-	// withheld says that somebody was not credited because of that, and vouched
-	// that somebody besides the importer was.
-	withheld, vouched bool
+	// credit resolves who a row of the file belongs to here.
+	creditState importCredit
 	// templates does the same for page templates.
 	templates map[string]string
 	keys      *regexp.Regexp
 	number    map[int64]bool
+}
+
+// importCredit decides whether an imported record credits a Kura user or falls
+// back to imported_name. Only a workspace manager importing in a browser
+// session may credit accounts other than the actor's own.
+type importCredit struct {
+	actorID  string
+	managed  bool
+	known    map[string]string
+	credited map[string]string
+	names    map[string]string
+	withheld bool
+	vouched  bool
+}
+
+func newImportCredit(actorID string, managed bool) importCredit {
+	return importCredit{
+		actorID:  actorID,
+		managed:  managed,
+		known:    map[string]string{},
+		credited: map[string]string{},
+		names:    map[string]string{},
+	}
+}
+
+func (c *importCredit) allow(sourceID, userID, displayName string) {
+	if sourceID == "" {
+		return
+	}
+	if displayName != "" {
+		c.names[sourceID] = displayName
+	}
+	if userID != "" {
+		c.known[sourceID] = userID
+		if c.managed || userID == c.actorID {
+			c.credited[sourceID] = userID
+		}
+	}
+}
+
+func (c *importCredit) resolve(old, imported *string) (id, name *string, err error) {
+	if old != nil {
+		if user := c.credited[*old]; user != "" {
+			c.vouched = c.vouched || user != c.actorID
+			return &user, nil, nil
+		}
+		c.withheld = c.withheld || c.known[*old] != "" && c.names[*old] != ""
+		if given := c.names[*old]; given != "" {
+			imported = &given
+		}
+	}
+	given, err := line("Name", deref(imported), 0, 80)
+	return nil, optional(given), err
+}
+
+func rewriteIssueKeys(v string, re *regexp.Regexp, targetKey string, hasNumber func(int64) bool) string {
+	return re.ReplaceAllStringFunc(v, func(key string) string {
+		n, _ := strconv.ParseInt(key[strings.LastIndexByte(key, '-')+1:], 10, 64)
+		if hasNumber(n) {
+			return issueKey(targetKey, n)
+		}
+		return key
+	})
+}
+
+func nextIssueNumberFrom(base int64, numbers ...int64) (int64, error) {
+	if base > math.MaxInt32 {
+		return 0, errBadExport
+	}
+	next := max(base, 1)
+	for _, n := range numbers {
+		if n < 1 || n > math.MaxInt32 {
+			return 0, errBadExport
+		}
+		next = max(next, n+1)
+	}
+	return next, nil
+}
+
+func raiseNextIssueNumber(ctx context.Context, q *store.Q, projectID string, minNext int64) error {
+	if minNext < 1 {
+		minNext = 1
+	}
+	return q.Exec(ctx, `UPDATE projects SET next_issue_number = ? WHERE id = ? AND next_issue_number < ?`, minNext, projectID, minNext)
+}
+
+func nextImportRank(srcRank, last string) (string, error) {
+	if validRank(srcRank) && srcRank > last {
+		return srcRank, nil
+	}
+	return store.RankBetween(last, "")
+}
+
+func applyImportFieldValue(ctx context.Context, q *store.Q, f CustomField, issueID string, v any) error {
+	if isEmptyValue(v) {
+		return nil
+	}
+	f.Options = slices.Concat(f.Options, f.Hidden)
+	if err := f.check(v); err != nil {
+		return err
+	}
+	return q.Insert(ctx, "custom_field_values", "issue_id, field_id, value", issueID, f.ID, toJSON(v))
+}
+
+func loadWorkspaceLabelMap(ctx context.Context, q *store.Q, workspaceID string) (map[string]string, error) {
+	var have []dumpLabel
+	if err := q.Select(ctx, &have, `SELECT id, workspace_id, name, color FROM labels WHERE workspace_id = ?`, workspaceID); err != nil {
+		return nil, err
+	}
+	known := make(map[string]string, len(have))
+	for _, l := range have {
+		known[strings.ToLower(l.Name)] = l.ID
+	}
+	return known, nil
+}
+
+func ensureImportLabel(ctx context.Context, q *store.Q, workspaceID string, known map[string]string, rawName, rawColor, requestedID string) (id string, reused bool, err error) {
+	name, err := line("Label name", rawName, 1, 80)
+	if err != nil {
+		return "", false, err
+	}
+	col, err := color(rawColor)
+	if err != nil {
+		// Other names are shown as gray anyway.
+		col = "gray"
+	}
+	lower := strings.ToLower(name)
+	if existing := known[lower]; existing != "" {
+		return existing, true, nil
+	}
+	id = firstNonEmpty(requestedID, store.NewID())
+	if err := q.Insert(ctx, "labels", "id, workspace_id, name, color", id, workspaceID, name, col); err != nil {
+		return "", false, err
+	}
+	known[lower] = id
+	return id, false, nil
+}
+
+func indexComment(ctx context.Context, q *store.Q, workspaceID, projectID string, issueID, pageID *string, commentID, body string) error {
+	return q.IndexDoc(ctx, store.SearchDoc{Kind: "comment", ID: commentID, WorkspaceID: workspaceID, ProjectID: &projectID,
+		IssueID: issueID, PageID: pageID, Body: body})
+}
+
+func countIncompleteProject(ctx context.Context, q *store.Q, projectID string) (int, error) {
+	var n int
+	err := q.Get(ctx, &n, `SELECT (SELECT COUNT(*) FROM issues WHERE project_id = ? AND standard_missing IS NOT NULL)
+		+ (SELECT COUNT(*) FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ? AND pg.standard_missing IS NOT NULL)`, projectID, projectID)
+	return n, err
+}
+
+func insertImportIssueURL(ctx context.Context, q *store.Q, issueID string, src IssueURL, createdBy *string) (IssueURL, bool, error) {
+	u, err := newIssueURL(IssueURLInput{URL: src.URL, Title: src.Title, Kind: src.Kind, State: src.State})
+	if err != nil {
+		return IssueURL{}, false, err
+	}
+	u.IssueID, u.CreatedAt, u.CreatedBy = issueID, src.CreatedAt, createdBy
+	all, err := issueURLs(ctx, q, issueID)
+	if err != nil {
+		return IssueURL{}, false, err
+	}
+	if matches := matchingIssueURLs(all, u.URL, nil, nil); len(matches) > 0 {
+		plan := mergeIssueURLGroup(append(matches, u), false)
+		plan.drop = slices.DeleteFunc(plan.drop, func(id string) bool { return id == u.ID })
+		if err := applyIssueURLMerge(ctx, q, plan); err != nil {
+			return IssueURL{}, true, err
+		}
+		if plan.winner.ID != "" {
+			return plan.winner, true, nil
+		}
+		return u, true, nil
+	}
+	return u, false, insertIssueURL(ctx, q, u)
 }
 
 func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, in ImportInput) (ImportResult, error) {
@@ -1628,7 +1794,7 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 			return err
 		}
 		m := &importer{s: s, q: q, a: a, d: &d, res: &res, ids: map[string]string{}, number: map[int64]bool{},
-			credited: map[string]string{}, names: map[string]string{}, managed: workspaceLevel(role) == canManage && a.Person() == nil}
+			creditState: newImportCredit(a.UserID, workspaceLevel(role) == canManage && a.Person() == nil)}
 		for _, step := range []func(context.Context) error{
 			func(ctx context.Context) error { return m.project(ctx, workspaceID, in.Key) },
 			m.people, m.workflow, m.labels, m.planning, m.issues, m.standards, m.issueTemplates, m.pages, m.discussion, m.agentWork, m.marks,
@@ -1637,12 +1803,12 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 				return err
 			}
 		}
-		if m.vouched {
+		if m.creditState.vouched {
 			if err := q.Exec(ctx, `UPDATE spaces SET vouched = TRUE WHERE project_id = ?`, m.p.ID); err != nil {
 				return err
 			}
 		}
-		if m.withheld {
+		if m.creditState.withheld {
 			res.Failed = append(res.Failed, ImportFailure{Detail: "Only someone who manages the workspace can import work in the name of others, so their names were kept as text"})
 		}
 		res.ProjectID, res.Created = m.p.ID, len(d.Issues)
@@ -1680,18 +1846,7 @@ func (m *importer) ref(old *string) *string {
 // the name the file gives. Anybody can write a file, so it is no proof that
 // someone said or did what it holds.
 func (m *importer) credit(old, imported *string) (id, name *string, err error) {
-	if old != nil {
-		if user := m.credited[*old]; user != "" {
-			m.vouched = m.vouched || user != m.a.UserID
-			return &user, nil, nil
-		}
-		m.withheld = m.withheld || m.ids[*old] != "" && m.names[*old] != ""
-		if given := m.names[*old]; given != "" {
-			imported = &given
-		}
-	}
-	given, err := line("Name", deref(imported), 0, 80)
-	return nil, optional(given), err
+	return m.creditState.resolve(old, imported)
 }
 
 var idLink = regexp.MustCompile(`\]\(/(p|u|i)/([A-Za-z0-9_-]+)`)
@@ -1706,13 +1861,7 @@ func (m *importer) text(v string) (string, error) {
 		return link
 	})
 	if m.keys != nil {
-		v = m.keys.ReplaceAllStringFunc(v, func(key string) string {
-			n, _ := strconv.ParseInt(key[strings.LastIndexByte(key, '-')+1:], 10, 64)
-			if m.number[n] {
-				return issueKey(m.p.Key, n)
-			}
-			return key
-		})
+		v = rewriteIssueKeys(v, m.keys, m.p.Key, func(n int64) bool { return m.number[n] })
 	}
 	return body(v)
 }
@@ -1805,23 +1954,20 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 	if err := m.q.Get(ctx, &last, `SELECT COALESCE(MAX(rank), '') FROM projects WHERE workspace_id = ?`, workspaceID); err != nil {
 		return err
 	}
-	m.p.Rank = src.Rank
-	if !validRank(src.Rank) || src.Rank <= last {
-		var err error
-		if m.p.Rank, err = store.RankBetween(last, ""); err != nil {
-			return err
-		}
+	if m.p.Rank, err = nextImportRank(src.Rank, last); err != nil {
+		return err
 	}
-	if src.NextIssueNumber > math.MaxInt32 {
-		return errBadExport
-	}
-	next := max(src.NextIssueNumber, 1)
-	for _, is := range m.d.Issues {
-		if is.Number < 1 || is.Number > math.MaxInt32 || m.number[is.Number] {
+	nums := make([]int64, len(m.d.Issues))
+	for i, is := range m.d.Issues {
+		if m.number[is.Number] {
 			return errBadExport
 		}
 		m.number[is.Number] = true
-		next = max(next, is.Number+1)
+		nums[i] = is.Number
+	}
+	next, err := nextIssueNumberFrom(src.NextIssueNumber, nums...)
+	if err != nil {
+		return err
 	}
 	if err := m.q.Insert(ctx, "projects", `id, workspace_id, key, name, description, icon, visibility, next_issue_number, sprints_enabled,
 		agent_approval, release_auto, agent_quiet_minutes, agent_take_back, parent_done, archive_after_days, sprints_auto, sprints_auto_by, agent_text, standards, dates, dates_since, rank, archived_at, created_at, updated_at`, m.p.ID, workspaceID, m.p.Key, m.p.Name, m.p.Description, m.p.Icon,
@@ -2070,8 +2216,9 @@ func (m *importer) marks(ctx context.Context) error {
 	if err := markProject(ctx, m.q, m.p.ID); err != nil {
 		return err
 	}
-	return m.q.Get(ctx, &m.res.Incomplete, `SELECT (SELECT COUNT(*) FROM issues WHERE project_id = ? AND standard_missing IS NOT NULL)
-		+ (SELECT COUNT(*) FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ? AND pg.standard_missing IS NOT NULL)`, m.p.ID, m.p.ID)
+	var err error
+	m.res.Incomplete, err = countIncompleteProject(ctx, m.q, m.p.ID)
+	return err
 }
 
 // accessByEmail maps the lower-case addresses of those with access to their IDs.
@@ -2101,14 +2248,12 @@ func (m *importer) people(ctx context.Context) error {
 		if m.ids[p.ID] != "" {
 			return errBadExport
 		}
-		m.names[p.ID] = p.Name
 		if id := found[lowerEmail(deref(p.Email))]; id != "" {
 			m.ids[p.ID] = id
-			if m.managed || id == m.a.UserID {
-				m.credited[p.ID] = id
-			}
+			m.creditState.allow(p.ID, id, p.Name)
 			continue
 		}
+		m.creditState.allow(p.ID, "", p.Name)
 		who := p.Name
 		if p.Email != nil {
 			who += " (" + *p.Email + ")"
@@ -2207,34 +2352,27 @@ func (m *importer) workflow(ctx context.Context) error {
 
 // labels reuses the workspace's labels of the same name and adds the others.
 func (m *importer) labels(ctx context.Context) error {
-	var have []dumpLabel
-	if err := m.q.Select(ctx, &have, `SELECT id, workspace_id, name, color FROM labels WHERE workspace_id = ?`, m.p.WorkspaceID); err != nil {
+	known, err := loadWorkspaceLabelMap(ctx, m.q, m.p.WorkspaceID)
+	if err != nil {
 		return err
 	}
-	known := make(map[string]string, len(have))
-	for _, l := range have {
-		known[strings.ToLower(l.Name)] = l.ID
-	}
 	for _, src := range m.d.Labels {
+		if m.ids[src.ID] != "" {
+			return errBadExport
+		}
 		name, err := line("Label name", src.Name, 1, 80)
 		if err != nil {
 			return err
 		}
-		color, err := color(src.Color)
-		if err != nil {
-			// Other names are shown as gray anyway.
-			color = "gray"
-		}
-		if id := known[strings.ToLower(name)]; id != "" {
-			m.ids[src.ID] = id
+		if existing := known[strings.ToLower(name)]; existing != "" {
+			m.ids[src.ID] = existing
 			continue
 		}
-		id, err := m.newID(src.ID)
+		newID, err := m.newID(src.ID)
 		if err != nil {
 			return err
 		}
-		known[strings.ToLower(name)] = id
-		if err := m.q.Insert(ctx, "labels", "id, workspace_id, name, color", id, m.p.WorkspaceID, name, color); err != nil {
+		if _, _, err := ensureImportLabel(ctx, m.q, m.p.WorkspaceID, known, name, src.Color, newID); err != nil {
 			return err
 		}
 	}
@@ -2395,14 +2533,8 @@ func (m *importer) issues(ctx context.Context) error {
 			if old, isText := v.(string); isText && f.Type == "user" {
 				v = m.ids[old]
 			}
-			if isEmptyValue(v) {
-				continue
-			}
-			f.Options = slices.Concat(f.Options, f.Hidden)
-			if err := f.check(v); err != nil {
-				return err
-			}
-			if err := m.q.Insert(ctx, "custom_field_values", "issue_id, field_id, value", id, m.ids[field], toJSON(v)); err != nil {
+			f.ID = m.ids[field]
+			if err := applyImportFieldValue(ctx, m.q, f, id, v); err != nil {
 				return err
 			}
 		}
@@ -2473,24 +2605,12 @@ func (m *importer) issues(ctx context.Context) error {
 
 // url adds an address to an issue. New IDs keep the order of the file.
 func (m *importer) url(ctx context.Context, issueID string, src IssueURL) error {
-	u, err := newIssueURL(IssueURLInput{URL: src.URL, Title: src.Title, Kind: src.Kind, State: src.State})
+	createdBy, _, err := m.credit(src.CreatedBy, nil)
 	if err != nil {
 		return err
 	}
-	u.IssueID, u.CreatedAt = issueID, src.CreatedAt
-	if u.CreatedBy, _, err = m.credit(src.CreatedBy, nil); err != nil {
-		return err
-	}
-	all, err := issueURLs(ctx, m.q, issueID)
-	if err != nil {
-		return err
-	}
-	if matches := matchingIssueURLs(all, u.URL, nil, nil); len(matches) > 0 {
-		plan := mergeIssueURLGroup(append(matches, u), false)
-		plan.drop = slices.DeleteFunc(plan.drop, func(id string) bool { return id == u.ID })
-		return applyIssueURLMerge(ctx, m.q, plan)
-	}
-	return insertIssueURL(ctx, m.q, u)
+	_, _, err = insertImportIssueURL(ctx, m.q, issueID, src, createdBy)
+	return err
 }
 
 func (m *importer) pages(ctx context.Context) error {
@@ -2696,8 +2816,7 @@ func (m *importer) discussion(ctx context.Context) error {
 			id, issueID, pageID, parent, author, imported, content, c.ResolvedAt, c.EditedAt, c.CreatedAt); err != nil {
 			return err
 		}
-		if err := m.q.IndexDoc(ctx, store.SearchDoc{Kind: "comment", ID: id, WorkspaceID: m.p.WorkspaceID, ProjectID: &m.p.ID,
-			IssueID: issueID, PageID: pageID, Body: content}); err != nil {
+		if err := indexComment(ctx, m.q, m.p.WorkspaceID, m.p.ID, issueID, pageID, id, content); err != nil {
 			return err
 		}
 	}

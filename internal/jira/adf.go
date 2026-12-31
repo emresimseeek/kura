@@ -670,7 +670,7 @@ func (r *adfRenderer) renderTable(rowNodes []jsonVal, inTable bool, depth int) s
 				}
 			}
 			if len(cells) > 0 {
-				lines = append(lines, strings.Join(cells, " | "))
+				lines = append(lines, strings.Join(cells, ` \| `))
 			}
 		}
 		return strings.Join(lines, "<br>")

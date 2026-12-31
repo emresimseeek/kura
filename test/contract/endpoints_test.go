@@ -355,6 +355,7 @@ var endpoints = []endpoint{
 
 	// Wiki
 	{method: "GET", path: "/workspaces/{id}/spaces", area: workspace, answer: "Space[]"},
+	{method: "PATCH", path: "/spaces/{id}", area: project, level: manage, session: true, answer: "Space"},
 	{method: "GET", path: "/spaces/{id}/pages", area: project, answer: "PageNode[]"},
 	{method: "POST", path: "/spaces/{id}/pages", area: project, level: write, answer: "Page"},
 	{method: "GET", path: "/pages/{id}", area: project, answer: "Page"},
@@ -406,6 +407,11 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/imports/{id}", area: open, answer: "ImportRun", flow: "TestJiraImportContract", noSuccess: true},
 	{method: "PATCH", path: "/imports/{id}/mapping", area: open, answer: "ImportRun", flow: "TestJiraImportContract", noSuccess: true},
 	{method: "GET", path: "/imports/{id}/notes", area: open, answer: "ImportNote[]", flow: "TestJiraImportContract", noSuccess: true},
+	{method: "POST", path: "/imports/{id}/start", area: open, answer: "ImportRun", flow: "TestJiraImportLifecycleContract"},
+	{method: "POST", path: "/imports/{id}/stop", area: open, answer: "ImportRun", flow: "TestJiraImportLifecycleContract"},
+	{method: "POST", path: "/imports/{id}/resume", area: open, answer: "ImportRun", flow: "TestJiraImportLifecycleContract"},
+	{method: "DELETE", path: "/imports/{id}", area: open, flow: "TestJiraImportLifecycleContract"},
+	{method: "GET", path: "/imports/{id}/report", area: open, answer: "JiraImportReport", flow: "TestJiraImportLifecycleContract"},
 	{method: "GET", path: "/calendar/{token}.ics", area: open, answer: file, flow: "TestCalendarFeed"},
 	{method: "GET", path: "/public/projects/{id}", area: open, answer: "PublicProject", flow: "TestPublicProject"},
 	{method: "GET", path: "/public/projects/{id}/issues", area: open, answer: "{items: PublicIssue[], total: int}", flow: "TestPublicProject"},
@@ -413,6 +419,11 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/public/projects/{id}/releases", area: open, answer: "{project: PublicReleaseProject, items: PublicRelease[], total: int}", flow: "TestPublicReleaseNotes"},
 	{method: "GET", path: "/public/projects/{id}/releases/{release}", area: open, answer: "PublicRelease & {project: PublicReleaseProject}", flow: "TestPublicReleaseNotes"},
 	{method: "GET", path: "/public/projects/{id}/releases/{release}/markdown", area: open, answer: file, flow: "TestPublicReleaseNotes"},
+	{method: "GET", path: "/public/spaces/{id}/pages", area: open, answer: "{space: PublicSpace, items: PublicPageNode[]}", flow: "TestPublicWiki"},
+	{method: "GET", path: "/public/spaces/{id}/pages/{page}", area: open, answer: "PublicPage", flow: "TestPublicWiki"},
+	{method: "GET", path: "/public/spaces/{id}/pages/{page}/markdown", area: open, answer: file, flow: "TestPublicWiki"},
+	{method: "GET", path: "/public/spaces/{id}/files/{file}", area: open, answer: file, flow: "TestPublicWiki"},
+	{method: "GET", path: "/public/html-pages/{id}/{page}", area: open, answer: file, flow: "TestPublicWiki"},
 
 	// Administration
 	{method: "GET", path: "/admin/overview", area: administration, answer: "{users: int, agents: int, workspaces: int, projects: int, issues: int, pages: int, files_bytes}"},
