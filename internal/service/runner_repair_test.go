@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/emresimseeek/kura/internal/github/githubtest"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -891,6 +892,178 @@ func TestAgentRepairTeamNodeProgramOverrideIgnoresRepair(t *testing.T) {
 		}
 		if got := must(e.Job(ctx, e.owner, j1ID))(t); got.ChoiceReason != "" {
 			t.Fatalf("expected empty choice_reason when node overrides program, got %q", got.ChoiceReason)
+		}
+	})
+}
+
+func TestAgentRepairWaitingThenReviewChanges(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("rp-revchg", worksForOwner)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID:     &f.runner.ID,
+			Program:      "codex",
+			Model:        "gpt-5",
+			Effort:       "xhigh",
+			RepairModel:  "gpt-5-mini",
+			RepairEffort: "low",
+			Enabled:      true,
+		}))(t)
+		progs := map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}}
+		reviewStatus := e.p.status("In Review")
+		is := e.issue("Repair waiting then review changes", IssueInput{AssigneeID: &f.bot.UserID})
+
+		// Initial normal job saves sess-norm.
+		p0 := must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-1", Programs: progs, Free: 1}))(t)
+		j0 := p0.Jobs[0]
+		e.ok(e.RunnerSession(ctx, f.ra, j0.ID, RunnerSessionInput{Attempt: j0.Attempt, Session: "sess-norm"}))
+		e.ok(e.RunnerEnd(ctx, f.ra, j0.ID, RunnerEndInput{Attempt: j0.Attempt, Outcome: "done"}))
+
+		h1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		h2 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+		// Cheap CI job starts on h1 and saves sess-cheap.
+		f.now = f.now.Add(time.Minute)
+		j1ID := insertRepairJob(t, e, f, is.ID, "ci", h1)
+		e.sql(`UPDATE agent_jobs SET prompt_extra = ?, outside_issue = TRUE WHERE id = ?`, "Check: tests\nLog: fail", j1ID)
+		p1 := must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-1", Programs: progs, Free: 1}))(t)
+		j1 := p1.Jobs[0]
+		if j1.ID != j1ID || j1.Model != "gpt-5-mini" || j1.Effort != "low" || j1.Session != "" {
+			t.Fatalf("expected cheap ci job in fresh session, got %+v", j1)
+		}
+		must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-1", Programs: progs, Running: []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}}}))(t)
+		e.ok(e.RunnerSession(ctx, f.ra, j1.ID, RunnerSessionInput{Attempt: j1.Attempt, Session: "sess-cheap"}))
+
+		// Interrupt twice so j1 lands in waiting with wait_cause=''.
+		f.now = f.now.Add(time.Minute)
+		pInt1 := must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-2", Programs: progs, Free: 1}))(t)
+		if len(pInt1.Jobs) != 1 || pInt1.Jobs[0].ID != j1ID || pInt1.Jobs[0].Model != "gpt-5-mini" || pInt1.Jobs[0].Session != "sess-cheap" {
+			t.Fatalf("expected first interrupt to keep cheap choice and session, got %+v", pInt1.Jobs)
+		}
+		must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-2", Programs: progs, Running: []RunnerRunningRef{{Job: j1.ID, Attempt: pInt1.Jobs[0].Attempt}}}))(t)
+		f.now = f.now.Add(time.Minute)
+		pInt2 := must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-3", Programs: progs, Free: 1}))(t)
+		if len(pInt2.Jobs) != 0 {
+			t.Fatalf("expected no job handed out on second interrupt, got %+v", pInt2.Jobs)
+		}
+		waiting := must(e.Job(ctx, e.owner, j1ID))(t)
+		if waiting.State != jobWaiting || waiting.WaitCause != "" || waiting.ChoiceReason != choiceReasonRepair || waiting.RepairCause != "ci" {
+			t.Fatalf("expected waiting cheap ci job, got state=%q wait=%q choice=%q cause=%q", waiting.State, waiting.WaitCause, waiting.ChoiceReason, waiting.RepairCause)
+		}
+
+		// Queue an undelivered comment input before review asks for changes.
+		inputID := store.NewID()
+		e.ok(e.DB.Q().Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, created_at", inputID, j1ID, "comment", "extra note", f.now.UnixMilli()))
+
+		// Review requests changes: j1 is canceled preserving repair history; fresh review_changes job starts.
+		f.now = f.now.Add(time.Minute)
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &reviewStatus}))(t)
+		must(e.ReviewIssue(ctx, e.owner, is.ID, ReviewInput{
+			Verdict:  "changes",
+			Findings: []ReviewFinding{{Where: "a.go:1", Problem: "fix it"}},
+		}))(t)
+
+		oldJob := must(e.Job(ctx, e.owner, j1ID))(t)
+		if oldJob.State != jobCanceled || oldJob.ChoiceReason != choiceReasonRepair || oldJob.RepairCause != "ci" || oldJob.RepairHeadSHA != h1 {
+			t.Fatalf("expected old repair job canceled with history kept, got state=%q choice=%q cause=%q head=%q", oldJob.State, oldJob.ChoiceReason, oldJob.RepairCause, oldJob.RepairHeadSHA)
+		}
+
+		pRev := must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-3", Programs: progs, Free: 1}))(t)
+		if len(pRev.Jobs) != 1 {
+			t.Fatalf("expected review_changes job, got %+v", pRev.Jobs)
+		}
+		jRev := pRev.Jobs[0]
+		if jRev.ID == j1ID || jRev.Reason != jobReasonReviewChanges || jRev.Model != "gpt-5" || jRev.Effort != "xhigh" || jRev.Session != "" {
+			t.Fatalf("expected fresh normal review_changes job without cheap session, got id=%s reason=%q model=%q effort=%q session=%q", jRev.ID, jRev.Reason, jRev.Model, jRev.Effort, jRev.Session)
+		}
+		storedRev := must(e.Job(ctx, e.owner, jRev.ID))(t)
+		if storedRev.ChoiceReason != "" || storedRev.RepairCause != "" || !storedRev.OutsideIssue {
+			t.Fatalf("expected clean repair fields and preserved outside_issue on review_changes job, got choice=%q cause=%q outside=%v", storedRev.ChoiceReason, storedRev.RepairCause, storedRev.OutsideIssue)
+		}
+		var movedJobID string
+		e.ok(e.DB.Q().Get(ctx, &movedJobID, `SELECT job_id FROM agent_job_inputs WHERE id = ?`, inputID))
+		if movedJobID != jRev.ID {
+			t.Fatalf("expected undelivered input moved to %s, got %s", jRev.ID, movedJobID)
+		}
+		e.ok(e.RunnerInputs(ctx, f.ra, jRev.ID, RunnerInputsAck{Attempt: &jRev.Attempt, Delivered: []string{inputID}}))
+		e.sql(`UPDATE agent_jobs SET branch = 'kura/test-revchg' WHERE id = ?`, jRev.ID)
+		e.ok(e.RunnerEnd(ctx, f.ra, jRev.ID, RunnerEndInput{Attempt: jRev.Attempt, Outcome: "done", HeadSHA: h2, PushedHeadSHA: h2}))
+
+		// Same CI check failing again after review_changes still escalates.
+		f.now = f.now.Add(time.Minute)
+		j2ID := insertRepairJob(t, e, f, is.ID, "ci", h2)
+		e.sql(`UPDATE agent_jobs SET prompt_extra = ? WHERE id = ?`, "Check: tests\nLog: still fail", j2ID)
+		p2 := must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-3", Programs: progs, Free: 1}))(t)
+		if len(p2.Jobs) != 1 || p2.Jobs[0].ID != j2ID {
+			t.Fatalf("expected escalated ci job %s, got %+v", j2ID, p2.Jobs)
+		}
+		j2 := p2.Jobs[0]
+		if j2.Model != "gpt-5" || j2.Effort != "xhigh" {
+			t.Fatalf("expected escalated normal choice for repeated ci check, got model=%q effort=%q", j2.Model, j2.Effort)
+		}
+		if got := must(e.Job(ctx, e.owner, j2ID))(t); got.ChoiceReason != choiceReasonRepairAfterFail {
+			t.Fatalf("expected choice_reason=%q, got %q", choiceReasonRepairAfterFail, got.ChoiceReason)
+		}
+	})
+}
+
+func TestAgentRepairDetachedFromMergedPull(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("rp-detach", worksForOwner)
+		// e.runnerSetup resets e.clock; restore fake.Now so githubtest JWT checks agree.
+		e.clock = fake.Now
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID:     &f.runner.ID,
+			Program:      "codex",
+			Model:        "gpt-5",
+			Effort:       "xhigh",
+			RepairModel:  "gpt-5-mini",
+			RepairEffort: "low",
+			Enabled:      true,
+		}))(t)
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		_, repoID, _ := e.connected(app, instID, repo)
+		progs := map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}}
+
+		is := e.issue("Detached repair job", IssueInput{AssigneeID: &f.bot.UserID})
+		p0 := must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-1", Programs: progs, Free: 1}))(t)
+		j0 := p0.Jobs[0]
+		repo.Branch(j0.Repo.Branch, "main")
+		h1 := repo.Commit(j0.Repo.Branch, "bot", "Initial work")
+		pr := must(e.RunnerPullRequest(ctx, f.ra, j0.ID, RunnerPullRequestInput{
+			Attempt: j0.Attempt, Branch: j0.Repo.Branch, Head: h1, Title: is.Key + " Initial work", Body: "",
+		}))(t)
+		e.ok(e.RunnerSession(ctx, f.ra, j0.ID, RunnerSessionInput{Attempt: j0.Attempt, Session: "sess-norm"}))
+		e.ok(e.RunnerEnd(ctx, f.ra, j0.ID, RunnerEndInput{Attempt: j0.Attempt, Outcome: "done"}))
+		repo.Merge(pr.Number, "squash")
+		e.sql(`UPDATE git_repos SET next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+
+		// Insert an unstarted ci job tied to the merged PR with an unread comment input.
+		fake.Pass(time.Minute)
+		j1ID := store.NewID()
+		e.ok(e.DB.Q().Insert(ctx, "agent_jobs",
+			"id, agent_id, issue_id, project_id, runner_id, program, reason, ignores_blockers, state, attempt, detail, repo_id, branch, pr_number, head_sha, created_at",
+			j1ID, f.bot.UserID, is.ID, e.p.ID, f.runner.ID, "codex", "ci", true, jobQueued, 0, "", repoID, j0.Repo.Branch, pr.Number, h1, fake.Now().UnixMilli()))
+		e.ok(e.DB.Q().Insert(ctx, "agent_job_inputs", "id, job_id, kind, body, created_at",
+			store.NewID(), j1ID, "comment", "follow up after merge", fake.Now().UnixMilli()))
+
+		p1 := must(e.PollRunner(ctx, f.ra, RunnerPollInput{Instance: "inst-1", Programs: progs, Free: 1}))(t)
+		if len(p1.Jobs) != 1 || p1.Jobs[0].ID != j1ID {
+			t.Fatalf("expected detached job %s, got %+v", j1ID, p1.Jobs)
+		}
+		j1 := p1.Jobs[0]
+		if j1.Reason != "comment" || j1.Model != "gpt-5" || j1.Effort != "xhigh" || j1.Session != "sess-norm" {
+			t.Fatalf("expected detached job to run normal choice as comment, got reason=%q model=%q effort=%q session=%q", j1.Reason, j1.Model, j1.Effort, j1.Session)
+		}
+		stored := must(e.Job(ctx, e.owner, j1ID))(t)
+		if stored.ChoiceReason != "" || stored.RepairCause != "" || stored.RepairHeadSHA != "" {
+			t.Fatalf("expected cleared repair fields on detached job, got choice=%q cause=%q head=%q", stored.ChoiceReason, stored.RepairCause, stored.RepairHeadSHA)
 		}
 	})
 }

@@ -79,11 +79,11 @@ func cleanRepairFields(rawModel, rawEffort string) (model, effort string, err er
 var checkSuiteFallbackRe = regexp.MustCompile(`(?i)^check suite \d+$`)
 
 func effectiveRepairCause(j AgentJob) string {
-	if j.RepairCause != "" {
-		return j.RepairCause
-	}
 	if oneOf(j.Reason, "conflict", "ci") {
 		return j.Reason
+	}
+	if j.RepairCause != "" && oneOf(j.Reason, "resume", "limit", "retry") {
+		return j.RepairCause
 	}
 	return ""
 }

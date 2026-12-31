@@ -4134,26 +4134,6 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				}
 				return nil
 			}
-			chosenChoice := chosen.Choice
-			fallbackReason := chosen.FallbackReason
-			fallbackFrom := chosen.FallbackFrom
-			var choiceReason string
-			repairCause := j.RepairCause
-			repairHead := j.RepairHeadSHA
-			if fallbackReason == "" && !chosen.Switched {
-				chosenChoice, choiceReason, repairCause, repairHead, err = applyRepairChoice(ctx, q, runnerObj, setup, setupProgram, j, chosenChoice, now)
-				if err != nil {
-					return err
-				}
-			} else if j.Attempt > 0 {
-				choiceReason = j.ChoiceReason
-				if repairCause == "" && oneOf(j.Reason, "conflict", "ci") {
-					repairCause = j.Reason
-				}
-				if repairHead == "" {
-					repairHead = j.HeadSHA
-				}
-			}
 			var agentActive int64
 			if err := q.Get(ctx, &agentActive, `SELECT COUNT(*) FROM agent_jobs
 				WHERE agent_id = ? AND id <> ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)
@@ -4324,6 +4304,27 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 							return err
 						}
 					}
+				}
+			}
+			// Pick repair choice after merged-PR detachment so a detached job uses the normal choice.
+			chosenChoice := chosen.Choice
+			fallbackReason := chosen.FallbackReason
+			fallbackFrom := chosen.FallbackFrom
+			var choiceReason string
+			repairCause := j.RepairCause
+			repairHead := j.RepairHeadSHA
+			if fallbackReason == "" && !chosen.Switched {
+				chosenChoice, choiceReason, repairCause, repairHead, err = applyRepairChoice(ctx, q, runnerObj, setup, setupProgram, j, chosenChoice, now)
+				if err != nil {
+					return err
+				}
+			} else if j.Attempt > 0 {
+				choiceReason = j.ChoiceReason
+				if repairCause == "" && oneOf(j.Reason, "conflict", "ci") {
+					repairCause = j.Reason
+				}
+				if repairHead == "" {
+					repairHead = j.HeadSHA
 				}
 			}
 			// Lost answer: same job, same attempt, revoke old key and mint a new one.
