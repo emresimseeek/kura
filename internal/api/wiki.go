@@ -4,9 +4,13 @@ import (
 	"context"
 	_ "embed"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+
+	"github.com/klauspost/compress/gzhttp"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -26,6 +30,58 @@ type PageIssuePath struct {
 func registerWiki(r *router) {
 	route(r, "GET", "/workspaces/{id}/spaces", "List wiki spaces", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.Space, error) {
 		return r.s.Spaces(ctx, a, in.ID)
+	})
+	route(r, "PATCH", "/spaces/{id}", "Update a wiki space", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.SpaceInput
+	}) (service.Space, error) {
+		return r.s.UpdateSpace(ctx, a, in.ID, in.Body)
+	})
+	route(r, "GET", "/public/spaces/{id}/pages", "List public wiki pages", func(ctx context.Context, _ service.Actor, in *IDPath) (service.PublicPageTree, error) {
+		return r.s.PublicSpacePages(ctx, exchangeOf(ctx).ip, in.ID)
+	})
+	route(r, "GET", "/public/spaces/{id}/pages/{page}", "Get a public wiki page", func(ctx context.Context, _ service.Actor, in *struct {
+		IDPath
+		Page string `path:"page"`
+	}) (service.PublicPage, error) {
+		return r.s.PublicSpacePage(ctx, exchangeOf(ctx).ip, in.ID, in.Page)
+	})
+	raw(r, "GET", "/public/spaces/{id}/pages/{page}/markdown", "Get a public wiki page as Markdown", func(w http.ResponseWriter, req *http.Request, _ service.Actor) error {
+		d, err := r.s.PublicSpacePageMarkdown(req.Context(), exchangeOf(req.Context()).ip, req.PathValue("id"), req.PathValue("page"))
+		if err != nil {
+			return err
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		r.send(w, req, d, "inline")
+		return nil
+	})
+	raw(r, "GET", "/public/spaces/{id}/files/{file}", "Get a public wiki file", func(w http.ResponseWriter, req *http.Request, _ service.Actor) error {
+		f, content, err := r.s.PublicSpaceFile(req.Context(), exchangeOf(req.Context()).ip, req.PathValue("id"), req.PathValue("file"))
+		if err != nil {
+			return err
+		}
+		defer content.Close()
+		servePublicFile(w, req, f, content)
+		return nil
+	})
+	raw(r, "GET", "/public/html-pages/{id}/{page}", "Get a public HTML wiki page document", func(w http.ResponseWriter, req *http.Request, _ service.Actor) error {
+		spaceID, pageID := req.PathValue("id"), req.PathValue("page")
+		doc, err := r.s.PublicSpaceHTMLPage(req.Context(), exchangeOf(req.Context()).ip, spaceID, pageID)
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(req.Header.Get("Sec-Fetch-Dest"), "document") {
+			http.Redirect(w, req, "/public/spaces/"+url.PathEscape(spaceID)+"/pages/"+url.PathEscape(pageID), http.StatusFound)
+			return nil
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if req.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return nil
+		}
+		_, err = io.WriteString(w, doc+htmlLinks)
+		return err
 	})
 	route(r, "GET", "/spaces/{id}/pages", "List pages", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
@@ -128,4 +184,31 @@ func registerWiki(r *router) {
 	action(r, "DELETE", "/templates/{id}", "Delete a page template", func(ctx context.Context, a service.Actor, in *IDPath) error {
 		return r.s.DeleteTemplate(ctx, a, in.ID)
 	})
+}
+
+// servePublicFile sends a file from a public wiki without caching validators,
+// so switching the wiki off takes effect at once.
+func servePublicFile(w http.ResponseWriter, req *http.Request, f service.File, content io.Reader) {
+	kind, disposition := "application/octet-stream", "attachment"
+	if f.Inline() {
+		kind = f.MimeType
+		if req.URL.Query().Get("download") != "1" {
+			disposition = "inline"
+		}
+	}
+	h := w.Header()
+	h.Set("Content-Type", kind)
+	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": f.Name}))
+	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Robots-Tag", "noindex")
+	h.Set("Accept-Ranges", "none")
+	h.Set("Content-Length", strconv.FormatInt(f.Size, 10))
+	h.Set(gzhttp.HeaderNoCompression, "1")
+	if req.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = io.Copy(w, content)
 }

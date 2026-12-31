@@ -197,6 +197,7 @@ func (e *env) fill() {
 		{"default_branch_red_alerts", "project_id, repo_id, branch, commit_sha, state, failed_checks, leader_agent_id, job_id, input_id, woken_at, resolved_at, created_at, updated_at", []any{e.p.ID, repo, "main", "abc1234", "woken", `[{"name":"test","url":"https://github.com/nova-works/rocket/commit/abc1234"}]`, bot.UserID, job, "inp-1", now, nil, now, now}},
 		{"project_release_settings", "project_id, who, wait_minutes, updated_at", []any{e.p.ID, "top_agent", 15, now}},
 		{"project_public_release_notes", "project_id, enabled, updated_at", []any{e.p.ID, true, now}},
+		{"space_public_wiki", "space_id, enabled, updated_at", []any{space, true, now}},
 		{"release_ready_state", "release_id, project_id, dirty, is_ready, ready_seq, woken_seq, updated_at", []any{release.ID, e.p.ID, false, true, 1, 1, now}},
 		{"release_ready_wakes", "id, release_id, project_id, job_id, woken_at", []any{store.NewID(), release.ID, e.p.ID, job, now}},
 		{"release_stalls", "id, project_id, release_id, kind, open_issues_json, since_at, found_at, leader_agent_id, woken_at, job_id, ready_wake_id, escalated_at, resolved_at", []any{store.NewID(), e.p.ID, release.ID, releaseStallBlockedOpen, `[{"key":"NOVA-1","blockers":[{"key":"NOVA-2","project_id":"` + e.p.ID + `"}]}]`, now - 1_800_000, now, bot.UserID, now, job, nil, nil, nil}},
