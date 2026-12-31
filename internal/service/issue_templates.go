@@ -314,7 +314,18 @@ func (s *Service) IssueTemplates(ctx context.Context, a Actor, projectID string)
 	}
 	out := make([]IssueTemplate, len(rows))
 	for i, r := range rows {
-		out[i] = parts.template(r)
+		t := parts.template(r)
+		if a.outsideConfined() {
+			t.Title = ""
+			t.Description = ""
+			t.AssigneeID = nil
+			t.Estimate = nil
+			t.LabelIDs = []string{}
+			t.Fields = map[string]any{}
+			t.SubIssues = []string{}
+			t.LeftOut = []LeftOut{}
+		}
+		out[i] = t
 	}
 	return out, nil
 }

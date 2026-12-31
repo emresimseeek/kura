@@ -45,6 +45,9 @@ func (s *Service) ExportSpace(ctx context.Context, a Actor, id string) (Download
 		}
 		access = workspaceLevel(role)
 	}
+	if a.outsideConfined() {
+		return Download{}, errOutsideScope
+	}
 	name := firstNonEmpty(slugify(sp.Name), "wiki")
 	return s.wikiZip(ctx, q, id, name+"-wiki.zip", access >= canWrite)
 }
