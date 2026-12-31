@@ -257,6 +257,9 @@ func (s *Service) WorkspaceAgents(ctx context.Context, a Actor, workspaceID stri
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
 		return nil, err
 	}
+	if a.outsideConfined() {
+		return nil, errOutsideScope
+	}
 	me, err := s.membership(ctx, q, a, workspaceID)
 	if err != nil {
 		return nil, err
