@@ -1,0 +1,4 @@
+### Fixed
+
+- Allow Antigravity and OpenCode ACP permission checks to read files inside the job worktree when the tool passes `Path` (capital `P`), a `file://` URI, or omits fields from a `ToolCallUpdate`, while keeping paths outside the worktree (including `file:///...` URIs) refused.
+- Do not end an issue job silently as `done` right after a refused permission without an agent change (runner-made merges count only on conflict jobs), board event on the issue or its children (including merging the pull request), comment, handover, question, or review verdict: fail it, retry once with the refusal reason (keeping waiting talk questions attached), hand off any undelivered inputs if no retry is queued, and notify the lead (or Needs you) if it stops on a refused permission again with nothing waiting. Also recognize declined approvals and items in Codex, and clear a refusal only on a result from a tool call started after it.
