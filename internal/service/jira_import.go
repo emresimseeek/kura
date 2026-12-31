@@ -473,6 +473,21 @@ func jiraServiceError(err error, token string) error {
 	return fail(http.StatusBadGateway, "import_unreachable", "Could not reach Jira. Check the address and try again")
 }
 
+// takeImportTry limits how often the server tries an import source for somebody,
+// because each try is a request to an address that they name. A person and their
+// agents share the count.
+func (s *Service) takeImportTry(ctx context.Context, a Actor) error {
+	var person string
+	if err := s.DB.Q().Get(ctx, &person, `SELECT COALESCE(owner_id, id) FROM users WHERE id = ?`, firstNonEmpty(a.AgentID, a.UserID)); err != nil {
+		return orNotFound(err)
+	}
+	_, err := s.limits.take(limit{"import-try:" + person, maxImportTries})
+	return err
+}
+
+// maxImportTries counts over the window of s.limits, 15 minutes.
+const maxImportTries = 10
+
 // ConnectImport verifies address policy, credentials, and reachability against Jira,
 // then saves the connection with its token sealed.
 func (s *Service) ConnectImport(ctx context.Context, a Actor, workspaceID string, in ImportConnectionInput) (ImportConnection, error) {
@@ -507,6 +522,9 @@ func (s *Service) ConnectImport(ctx context.Context, a Actor, workspaceID string
 	}
 	if jiraKind == jira.KindServer && account != "" {
 		return ImportConnection{}, invalid("Self-hosted Jira uses a personal access token, not an email and password")
+	}
+	if err := s.takeImportTry(ctx, a); err != nil {
+		return ImportConnection{}, err
 	}
 	client, err := s.newJiraClient(jiraKind, address, account, token)
 	if err != nil {
@@ -562,6 +580,9 @@ func (s *Service) UpdateImportConnectionToken(ctx context.Context, a Actor, id, 
 	}
 	token, err := validateImportToken(rawToken)
 	if err != nil {
+		return ImportConnection{}, err
+	}
+	if err := s.takeImportTry(ctx, a); err != nil {
 		return ImportConnection{}, err
 	}
 	client, err := s.newJiraClient(jiraKind, conn.Address, conn.Account, token)

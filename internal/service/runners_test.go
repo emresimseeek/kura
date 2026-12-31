@@ -24,6 +24,8 @@ type runnerFixture struct {
 	runner Runner
 	token  string
 	ra     RunnerActor
+	// version is what the runner says it is, 2.7.1 when empty.
+	version string
 }
 
 func (e *env) runnerSetup(name string, worksFor string) *runnerFixture {
@@ -54,7 +56,7 @@ func (e *env) runnerSetup(name string, worksFor string) *runnerFixture {
 func (f *runnerFixture) poll(instance string, running []RunnerRunningRef, free int) RunnerPollOutput {
 	f.t.Helper()
 	return must(f.PollRunner(f.t.Context(), f.ra, RunnerPollInput{
-		Instance: instance, Version: "2.7.1", Platform: "darwin/arm64",
+		Instance: instance, Version: firstNonEmpty(f.version, "2.7.1"), Platform: "darwin/arm64",
 		Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
 		Running:  running, Free: free,
 	}))(f.t)

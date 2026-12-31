@@ -203,6 +203,29 @@ func pushRunnerOverdue(detail string, since *int64, nowMs int64) bool {
 	return detail == waitPushRunner && (since == nil || nowMs-*since > pushRunnerPatience.Milliseconds())
 }
 
+// lacksOwnHomes tells whether a runner is a released version before ownHomeRunnerVersion,
+// which ignores own_home and gives every job of a project the same home.
+func lacksOwnHomes(name string) bool {
+	v, ok := parseVersion(name)
+	need, needOK := parseVersion(ownHomeRunnerVersion)
+	return ok && needOK && len(v.pre) == 0 && v.compare(need) < 0
+}
+
+// runnerHasOwnHomes is lacksOwnHomes, the other way round, for the runner of a job.
+func runnerHasOwnHomes(ctx context.Context, q *store.Q, runnerID *string) (bool, error) {
+	if runnerID == nil {
+		return false, nil
+	}
+	var version string
+	if err := q.Get(ctx, &version, `SELECT version FROM runners WHERE id = ?`, *runnerID); err != nil {
+		if store.NotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return !lacksOwnHomes(version), nil
+}
+
 // oldRunnerWait says why a job cannot run on a runner before 2.2, or nothing when it can.
 func oldRunnerWait(ctx context.Context, q *store.Q, p Project, j AgentJob) (string, error) {
 	readOnly, err := jobIsReadOnly(ctx, q, j)

@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -461,6 +462,12 @@ func (w *Worker) handleConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
+	case buildproto.MsgRemoveHome:
+		if err := w.removeOwnHome(ctx, first.ProjectID); err != nil {
+			_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgError, Error: err.Error()})
+			return
+		}
+		_ = buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgDone, OK: true})
 	case buildproto.MsgRun:
 		w.handleRun(ctx, conn, first)
 	case buildproto.MsgAppStart:
@@ -540,6 +547,13 @@ func (w *Worker) handleList(conn net.Conn) {
 		}
 	}
 	sortCopyRefs(copies)
+	homes := slices.DeleteFunc(listProjects(root), func(pid string) bool { return !buildproto.IsOwnHomeID(pid) })
+	for i := 0; i < len(homes); i += listCopiesChunkLimit {
+		end := min(i+listCopiesChunkLimit, len(homes))
+		if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{Type: buildproto.MsgList, Homes: homes[i:end]}); err != nil {
+			return
+		}
+	}
 	for i := 0; i < len(copies); i += listCopiesChunkLimit {
 		end := min(i+listCopiesChunkLimit, len(copies))
 		if err := buildproto.WriteFrame(conn, buildproto.WorkerMsg{
@@ -627,7 +641,7 @@ func (w *Worker) waitIfDrainingOrRemoving(ctx context.Context, runID string, ref
 				return ctx.Err()
 			}
 		}
-		if w.removing[ck] {
+		if w.removing[ck] || w.removing[copyKey(ref.ProjectID, "")] {
 			ch := w.removeDoneCh
 			w.mu.Unlock()
 			notify(buildproto.WaitRemovingCopy)

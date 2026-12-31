@@ -141,6 +141,67 @@ func coveredBy(chains []chainRow, on map[string]bool) map[string]bool {
 	return out
 }
 
+// Moving an existing page to where people without an account read it publishes
+// it, so only a signed-in person does that, as with the switches.
+var errPublicMove = fail(403, "session_required", "The new place can be read without sign-in. A signed-in person has to move the page there")
+
+// openedPage is a page that a move made readable without an account.
+type openedPage struct {
+	ID    string `db:"id" json:"id"`
+	Title string `db:"title" json:"title"`
+}
+
+// openedByMove says what a move of the page id, with ids from it downwards, to below
+// parent in to opens to people without an account: whether any of them comes under a
+// public switch that did not cover it, whatever its state, and which can be read at once.
+func openedByMove(ctx context.Context, q *store.Q, from, to Space, parent *string, id string, ids []string) (opened bool, readable []openedPage, err error) {
+	if from.PublicWiki {
+		return false, nil, nil
+	}
+	public := to.PublicWiki
+	if !public && parent != nil {
+		on, err := pageSwitches(ctx, q, []string{to.ID})
+		if err != nil {
+			return false, nil, err
+		}
+		chain, err := pageChains(ctx, q, []string{*parent})
+		if err != nil {
+			return false, nil, err
+		}
+		public = slices.ContainsFunc(chain, func(c chainRow) bool { return on[c.ID] })
+	}
+	if !public {
+		return false, nil, nil
+	}
+	on, err := pageSwitches(ctx, q, []string{from.ID})
+	if err != nil {
+		return false, nil, err
+	}
+	chains, err := pageChains(ctx, q, ids)
+	if err != nil {
+		return false, nil, err
+	}
+	covered := coveredBy(chains, on)
+	// No switch of a page reaches past one in the trash, neither here nor there. That of a
+	// whole wiki does.
+	reached := map[string]bool{}
+	for _, c := range chains {
+		if to.PublicWiki || c.ID == id {
+			reached[c.Leaf] = true
+		}
+	}
+	private := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return covered[id] || !reached[id] })
+	for chunk := range slices.Chunk(private, maxInQuery) {
+		var rows []openedPage
+		if err := q.SelectIn(ctx, &rows, `SELECT id, title FROM pages
+			WHERE state = 'published' AND archived_at IS NULL AND deleted_at IS NULL AND id IN (?) ORDER BY id`, chunk); err != nil {
+			return false, nil, err
+		}
+		readable = append(readable, rows...)
+	}
+	return len(private) > 0, readable, nil
+}
+
 // PagePublicInput is the public switch of one page.
 type PagePublicInput struct {
 	Public       bool `json:"public" doc:"Whether people without an account can read this page"`

@@ -147,6 +147,12 @@ func startProcessWithWall(ctx context.Context, name string, args []string, dir s
 		}
 		return startProcessCore(ctx, name, args, dir, env, &w)
 	}
+	if wall != nil {
+		var err error
+		if env, err = ownToolEnv(*wall, env); err != nil {
+			return nil, err
+		}
+	}
 	return startProcessCore(ctx, name, args, dir, env, nil)
 }
 

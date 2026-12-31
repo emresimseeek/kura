@@ -34,12 +34,19 @@ func (p *Problem) GetHeaders() http.Header {
 	return http.Header{"Retry-After": {p.retryAfter}}
 }
 
+// brokenBody is what huma says about a body that breaks off, as an error of the server.
+const brokenBody = "cannot read request body"
+
 // Decoding and validation errors come from huma, so its error shape and array
 // rules are replaced once for the whole program.
 func init() {
 	huma.DefaultArrayNullable = false
 	huma.NewError = func(status int, message string, errs ...error) huma.StatusError {
 		code := "invalid"
+		if status == http.StatusInternalServerError && message == brokenBody {
+			// Whoever sent it has gone, or announced more than they sent.
+			status, message, errs = http.StatusUnprocessableEntity, "The request ended before its body was complete", nil
+		}
 		switch status {
 		case http.StatusBadRequest, http.StatusUnsupportedMediaType:
 			// A body that cannot be read is as invalid as one with a wrong value.
