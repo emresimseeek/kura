@@ -1,7 +1,14 @@
 -- Record the merge method, squash commit SHA, and squashed pull request head
--- so merging the default branch into a stacked branch can use the narrow --merge-base rule.
--- Add-only so the previous release keeps running during changeover.
+-- in a separate table so merging the default branch into a stacked branch can
+-- use the narrow --merge-base rule without altering agent_pulls, which the
+-- previous release reads with SELECT * during changeover.
 
-ALTER TABLE agent_pulls ADD COLUMN merge_method TEXT NOT NULL DEFAULT '';
-ALTER TABLE agent_pulls ADD COLUMN merge_commit_sha TEXT NOT NULL DEFAULT '';
-ALTER TABLE agent_pulls ADD COLUMN merged_head_sha TEXT NOT NULL DEFAULT '';
+CREATE TABLE agent_pull_merges (
+  repo_id TEXT NOT NULL,
+  pr_number BIGINT NOT NULL,
+  merge_method TEXT NOT NULL DEFAULT '',
+  merge_commit_sha TEXT NOT NULL DEFAULT '',
+  merged_head_sha TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (repo_id, pr_number),
+  FOREIGN KEY (repo_id, pr_number) REFERENCES agent_pulls (repo_id, pr_number) ON DELETE CASCADE
+);

@@ -1743,9 +1743,9 @@ func TestSquashMergeBasesRecordedAndSent(t *testing.T) {
 			MergeCommitSHA string `db:"merge_commit_sha"`
 			MergedHeadSHA  string `db:"merged_head_sha"`
 		}
-		e.ok(e.DB.Q().Select(ctx, &rows, `SELECT pr_number, merge_method, merge_commit_sha, merged_head_sha FROM agent_pulls WHERE repo_id = ? ORDER BY pr_number`, repoID))
+		e.ok(e.DB.Q().Select(ctx, &rows, `SELECT pr_number, merge_method, merge_commit_sha, merged_head_sha FROM agent_pull_merges WHERE repo_id = ? ORDER BY pr_number`, repoID))
 		if len(rows) != 3 {
-			t.Fatalf("expected 3 agent_pulls rows, got %+v", rows)
+			t.Fatalf("expected 3 agent_pull_merges rows, got %+v", rows)
 		}
 		want := []struct {
 			pr     int64

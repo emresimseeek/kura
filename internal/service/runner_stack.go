@@ -36,10 +36,11 @@ func loadSquashBaseCandidates(ctx context.Context, q *store.Q, repoID string, pr
 		HeadSHA   string `db:"merged_head_sha"`
 		SquashSHA string `db:"merge_commit_sha"`
 	}
-	err := q.Select(ctx, &rows, `SELECT ap.pr_number, ap.merged_head_sha, ap.merge_commit_sha
+	err := q.Select(ctx, &rows, `SELECT ap.pr_number, apm.merged_head_sha, apm.merge_commit_sha
 		FROM agent_pulls ap
-		WHERE ap.repo_id = ? AND ap.merged_by_rule <> '' AND ap.merge_method = 'squash'
-			AND ap.merged_head_sha <> '' AND ap.merge_commit_sha <> ''
+		JOIN agent_pull_merges apm ON apm.repo_id = ap.repo_id AND apm.pr_number = ap.pr_number
+		WHERE ap.repo_id = ? AND ap.merged_by_rule <> '' AND apm.merge_method = 'squash'
+			AND apm.merged_head_sha <> '' AND apm.merge_commit_sha <> ''
 		ORDER BY CASE WHEN ap.pr_number = ? THEN 0 ELSE 1 END,
 			COALESCE((SELECT gc.merged_at FROM git_changes gc WHERE gc.repo_id = ap.repo_id AND gc.number = ap.pr_number), ap.created_at) DESC,
 			ap.pr_number DESC
