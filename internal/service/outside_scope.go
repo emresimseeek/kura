@@ -101,8 +101,8 @@ func markPullTitles(ctx context.Context, q *store.Q, urls []IssueURL, code []Iss
 	}
 	var marked []string
 	if err := q.SelectIn(ctx, &marked, `SELECT c.id FROM git_changes c
-		JOIN agent_pulls ap ON ap.repo_id = c.repo_id AND ap.pr_number = c.number
-		WHERE c.id IN (?) AND ap.title_outside`, ids); err != nil {
+		JOIN agent_pull_outside_titles t ON t.repo_id = c.repo_id AND t.pr_number = c.number
+		WHERE c.id IN (?)`, ids); err != nil {
 		return err
 	}
 	for i := range urls {

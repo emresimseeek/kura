@@ -3,4 +3,10 @@
 -- request.
 ALTER TABLE handovers ADD COLUMN outside_job BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE questions ADD COLUMN outside_job BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE agent_pulls ADD COLUMN title_outside BOOLEAN NOT NULL DEFAULT FALSE;
+-- A table of its own, because older releases read agent_pulls with SELECT *.
+CREATE TABLE agent_pull_outside_titles (
+  repo_id TEXT NOT NULL,
+  pr_number BIGINT NOT NULL,
+  PRIMARY KEY (repo_id, pr_number),
+  FOREIGN KEY (repo_id, pr_number) REFERENCES agent_pulls (repo_id, pr_number) ON DELETE CASCADE
+);

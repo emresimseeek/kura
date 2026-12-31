@@ -1582,8 +1582,11 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		// The mark stays with who wrote the title, not with who pushed last. A confined job also
 		// wrote one that is found to be its own, as after a call that was repeated.
 		if wrote := saveTitleHash != ""; wrote || writesOutside && hashPRText(pr.Title) == hashPRText(title) {
-			if err := q.Exec(ctx, `UPDATE agent_pulls SET title_outside = ? WHERE repo_id = ? AND pr_number = ?`,
-				writesOutside, target.RepoID, pr.Number); err != nil {
+			set := `DELETE FROM agent_pull_outside_titles WHERE repo_id = ? AND pr_number = ?`
+			if writesOutside {
+				set = `INSERT INTO agent_pull_outside_titles (repo_id, pr_number) VALUES (?, ?) ON CONFLICT DO NOTHING`
+			}
+			if err := q.Exec(ctx, set, target.RepoID, pr.Number); err != nil {
 				return err
 			}
 		}
