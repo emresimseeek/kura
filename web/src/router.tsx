@@ -374,7 +374,7 @@ const startRoute = createRoute({
   beforeLoad: async ({ context }) => {
     // Back from a provider, which knows only this page.
     const wanted = safePath(takeReturnPath());
-    if (wanted) throw redirect({ href: wanted });
+    if (wanted) throw redirect({ href: wanted, reloadDocument: isShortLink(wanted) });
     const workspaces = await atHand(context.queryClient, workspacesQuery);
     const last = workspaces.find((workspace) => workspace.slug === lastWorkspace.get());
     const workspace = last ?? workspaces[0];

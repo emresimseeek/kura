@@ -24,6 +24,11 @@ func (srv *Server) handleShortLink(app fs.FS) http.HandlerFunc {
 		if err == nil {
 			target, ok, err = srv.s.ResolveShortLink(r.Context(), a, r.PathValue("code"))
 		}
+		if status, _, _ := service.StatusOf(err); err != nil && status == http.StatusTooManyRequests {
+			w.Header().Set("Cache-Control", "no-store")
+			srv.writeFailure(w, err)
+			return
+		}
 		if err != nil {
 			srv.s.Log.Error("short link lookup failed", "err", err)
 			w.Header().Set("Cache-Control", "no-store")
@@ -41,16 +46,17 @@ func (srv *Server) handleShortLink(app fs.FS) http.HandlerFunc {
 	}
 }
 
-// pageActor is who the session of the browser that asks belongs to, and empty
-// without one. Pages outside the API are not looked at by authenticated.
+// pageActor is who the session of the browser that asks belongs to, and without
+// one only its address. Pages outside the API are not looked at by authenticated.
 func (srv *Server) pageActor(r *http.Request) (service.Actor, error) {
+	visitor := service.Actor{IP: exchangeOf(r.Context()).ip}
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || c.Value == "" {
-		return service.Actor{}, nil
+		return visitor, nil
 	}
-	a, err := srv.s.SessionActor(r.Context(), c.Value, exchangeOf(r.Context()).ip)
+	a, err := srv.s.SessionActor(r.Context(), c.Value, visitor.IP)
 	if status, _, _ := service.StatusOf(err); status == http.StatusUnauthorized {
-		return service.Actor{}, nil
+		return visitor, nil
 	}
 	return a, err
 }

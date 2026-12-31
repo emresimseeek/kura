@@ -77,6 +77,24 @@ describe("guards", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/w/acme"));
   });
 
+  it("leave the app for a short link after a provider, which the server answers", async () => {
+    sessionStorage.setItem("kura.return-path", "/s/Abc1234");
+    mockApi(signedIn);
+    const replace = vi.fn();
+    const original = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...original, replace },
+    });
+    try {
+      renderApp("/");
+      await waitFor(() => expect(replace).toHaveBeenCalledWith("/s/Abc1234"));
+      expect(screen.queryByText("Page not found")).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: original });
+    }
+  });
+
   it("forget that place when the sign-in begins anew, and never leave the site for it", async () => {
     sessionStorage.setItem("kura.return-path", "//evil.example.com");
     mockApi(signedIn);

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/store"
@@ -110,32 +111,43 @@ func publicProjectAddress(ctx context.Context, q *store.Q, slug, key string, scr
 	if err != nil {
 		return "", nil
 	}
+	// The screen decides: an issue that visitors cannot read is left out.
 	if ref := values.Get("issue"); ref != "" {
-		return publicIssueAddress(ctx, q, projectID, ref)
+		if address, err := publicIssueAddress(ctx, q, projectID, ref); address != "" || err != nil {
+			return address, err
+		}
 	}
 	return "/public/" + projectID, nil
 }
 
 // publicIssueAddress is the address of an issue that visitors can read, by its ID,
-// or by its key within a project.
+// or by its key within a project. It is empty when there is none.
 func publicIssueAddress(ctx context.Context, q *store.Q, projectID, ref string) (string, error) {
 	if projectID == "" {
 		if err := q.Get(ctx, &projectID, `SELECT project_id FROM issues WHERE id = ?`, ref); err != nil {
 			return "", orNotFound(err)
 		}
 	}
-	if _, err := publicProject(ctx, q, projectID); err != nil {
+	project, err := publicProject(ctx, q, projectID)
+	if err != nil {
 		return "", err
 	}
-	column, value := "i.id", any(ref)
-	if _, number, ok := splitKey(ref); ok {
-		column, value = "i.number", number
+	match, args := `i.id = ?`, []any{projectID, ref}
+	if key, number, ok := splitKey(ref); ok {
+		// A key names its project too, by the key of today or an earlier one.
+		const named = `(SELECT n.id FROM projects n WHERE n.workspace_id = (SELECT workspace_id FROM projects WHERE id = ?)
+			AND (n.key = ? OR n.id IN (SELECT k.project_id FROM project_keys k WHERE k.workspace_id = n.workspace_id AND k.key = ?)))`
+		match = `i.id IN (SELECT id FROM issues WHERE number = ? AND project_id IN ` + named + `
+			UNION SELECT issue_id FROM issue_keys WHERE number = ? AND project_id IN ` + named + `)`
+		args = []any{projectID, number, projectID, key, key, number, projectID, key, key}
 	}
-	found, err := publicIssues(ctx, q, publicWhere+` AND `+column+` = ?`, projectID, value)
-	if err != nil || len(found) == 0 {
+	var number int64
+	if err := q.Get(ctx, &number, `SELECT i.number FROM issues i `+publicWhere+` AND `+match, args...); store.NotFound(err) {
+		return "", nil
+	} else if err != nil {
 		return "", err
 	}
-	return "/public/" + projectID + "?issue=" + url.QueryEscape(found[0].Key), nil
+	return "/public/" + projectID + "?issue=" + url.QueryEscape(project.Key+"-"+strconv.FormatInt(number, 10)), nil
 }
 
 // publicWikiAddress is the address of a wiki of which visitors can read anything.
@@ -144,9 +156,12 @@ func publicWikiAddress(ctx context.Context, q *store.Q, spaceID string) (string,
 	if err != nil {
 		return "", err
 	}
-	tree, err := publicPageTree(ctx, q, sp)
-	if err != nil || (!sp.Whole && len(tree.Items) == 0) {
-		return "", err
+	// Only where single pages are public does it take the pages to know of any.
+	if !sp.Whole {
+		tree, err := publicPageTree(ctx, q, sp)
+		if err != nil || len(tree.Items) == 0 {
+			return "", err
+		}
 	}
 	return "/public/spaces/" + sp.ID, nil
 }

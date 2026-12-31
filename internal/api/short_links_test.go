@@ -129,5 +129,16 @@ func TestShortLinkRedirectAndCard(t *testing.T) {
 				t.Errorf("/s/%s unexpectedly redirected to %q", bad, loc)
 			}
 		}
+
+		// Without a session a link counts against the public read limit.
+		var last *httptest.ResponseRecorder
+		for range 121 {
+			last = httptest.NewRecorder()
+			srv.ServeHTTP(last, ask(http.MethodGet, "/s/"+issueLink.Code, ""))
+		}
+		if last.Code != http.StatusTooManyRequests || last.Header().Get("Location") != "" {
+			t.Errorf("after many visits: %d %q", last.Code, last.Header().Get("Location"))
+		}
+		check(issueLink.Code, "/w/"+ws[0].Slug+"/issue/"+is.Key)
 	})
 }

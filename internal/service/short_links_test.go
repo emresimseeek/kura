@@ -450,3 +450,84 @@ func TestShortLinkForSomebodyWhoMayNotReadIt(t *testing.T) {
 		}
 	})
 }
+
+// The screen decides where a short link leads. What one of its parameters named
+// and is gone or closed is left out, and an issue is only found under its own key.
+func TestShortLinkOfAScreenWithAParameterThatNoLongerResolves(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		base := "/w/" + e.ws.Slug
+		project := base + "/p/" + e.p.Key
+		link := func(path string) string {
+			t.Helper()
+			return must(e.CreateShortLink(ctx, e.owner, path))(t).Code
+		}
+		leads := func(who string, a Actor, code, want string) {
+			t.Helper()
+			target, ok, err := e.ResolveShortLink(ctx, a, code)
+			if err != nil || !ok || target != want {
+				t.Errorf("%s: %q, %v, %v, want %q", who, target, ok, err, want)
+			}
+		}
+
+		first := e.issue("First", IssueInput{})
+		gone := e.issue("Gone", IssueInput{})
+		closed := e.project("Closed", "HID")
+		secret := must(e.CreateIssue(ctx, e.owner, closed.ID, IssueInput{Title: ptr("Secret")}))(t)
+		template := must(e.SaveIssueTemplate(ctx, e.owner, first.ID, "Bug"))(t)
+
+		member := e.join("Mia", "member", e.p.ID)
+		leaver := e.join("Lee", "member")
+		withLeaver := link(base + "/conversations?with=" + leaver.UserID)
+		all := link(base + "/conversations?tab=all")
+		withSecret := link(project + "/board?issue=" + secret.Key)
+		withGone := link(project + "/list?issue=" + gone.Key)
+		form := link(base + "/new?project=" + e.p.Key + "&template=" + template.ID)
+
+		e.ok(e.RemoveMember(ctx, e.owner, e.ws.ID, leaver.UserID))
+		e.ok(e.DeleteIssue(ctx, e.owner, gone.ID, false))
+		e.ok(e.DeleteIssue(ctx, e.owner, gone.ID, true))
+		e.ok(e.DeleteIssueTemplate(ctx, e.owner, template.ID))
+
+		leads("a person who left", e.owner, withLeaver, base+"/conversations")
+		leads("a tab of admins", member, all, base+"/conversations")
+		leads("an issue of a closed project", member, withSecret, project+"/board")
+		leads("an issue that is gone", member, withGone, project+"/list")
+		leads("a template that is gone", member, form, base+"/new?project="+e.p.Key)
+
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{Visibility: ptr("public")}))(t)
+		foreigner := e.person("Fay")
+		public := "/public/" + e.p.ID
+		for who, a := range map[string]Actor{"visitor": {}, "foreigner": foreigner} {
+			// HID-1 is not the first issue of this project.
+			leads(who+", issue of another project", a, withSecret, public)
+			leads(who+", issue that is gone", a, withGone, public)
+		}
+
+		// An earlier key of the project still names its issues.
+		old := link(project + "/board?issue=" + first.Key)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{Key: ptr("STAR")}))(t)
+		leads("earlier key", Actor{}, old, public+"?issue=STAR-1")
+	})
+}
+
+func TestShortLinkWithoutAccountIsLimitedLikeThePublicScreens(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		is := e.issue("Plan", IssueInput{})
+		code := must(e.CreateShortLink(ctx, e.owner, "/i/"+is.ID))(t).Code
+		visitor := Actor{IP: "192.0.2.7"}
+		for range maxPublicReadsPerMinute {
+			if _, ok, err := e.ResolveShortLink(ctx, visitor, code); err != nil || !ok {
+				t.Fatalf("resolve: %v, %v", ok, err)
+			}
+		}
+		_, _, err := e.ResolveShortLink(ctx, visitor, code)
+		e.refused(err, "rate_limited")
+		for who, a := range map[string]Actor{"another address": {IP: "192.0.2.8"}, "with a session": e.owner} {
+			if _, ok, err := e.ResolveShortLink(ctx, a, code); err != nil || !ok {
+				t.Errorf("%s: %v, %v", who, ok, err)
+			}
+		}
+	})
+}
