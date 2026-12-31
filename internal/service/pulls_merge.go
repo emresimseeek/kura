@@ -2276,6 +2276,7 @@ func findActiveBeforeMergePull(ctx context.Context, q *store.Q, repoID, targetBr
 				SELECT 1 FROM runner_git_actions a2
 				WHERE a2.repo_id = a.repo_id AND a2.pr_number = a.pr_number
 					AND a2.kind = 'follow' AND a2.reason = 'before_merge'
+					AND NOT (a2.state = 'canceled' AND a2.detail IN ('covered by merge', 'already up to date'))
 					AND (a2.created_at > a.created_at OR (a2.created_at = a.created_at AND a2.id > a.id))
 			)
 			AND (
@@ -2315,6 +2316,7 @@ func findActiveBeforeMergePull(ctx context.Context, q *store.Q, repoID, targetBr
 				WHERE a2.repo_id = a.repo_id AND a2.pr_number = a.pr_number
 					AND a2.kind = 'follow' AND a2.reason = 'before_merge'
 					AND a2.created_at <= ?
+					AND NOT (a2.state = 'canceled' AND a2.detail IN ('covered by merge', 'already up to date'))
 					AND (a2.created_at > a.created_at OR (a2.created_at = a.created_at AND a2.id > a.id))
 			)
 			AND (
