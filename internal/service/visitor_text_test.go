@@ -246,6 +246,97 @@ func TestFilterTextForVisitor(t *testing.T) {
 			t.Errorf("non-link parens / link title not idempotent:\nfirst:\n%s\nsecond:\n%s", parenGot, parenAgain)
 		}
 
+		// Non-ASCII letters after backslash in reference labels and plain text,
+		// adjacent unlinked bracket runs, and escaped backslashes before shortcuts.
+		bsPage := must(e.CreatePage(ctx, e.owner, spaceID, NewPageInput{Title: "BACKSLASH_PRIV_PAGE", Body: ptr("secret")}))(t)
+		bsIssue := e.issue("BACKSLASH_PRIV_ISSUE", IssueInput{})
+		bsFile := must(e.AddFile(ctx, e.owner, bsIssue.ID, "", "bs-secret.pdf", strings.NewReader("classified")))(t)
+		refEdgeMD := strings.Join([]string{
+			"Unicode escape shortcut: [Yedek C:\\Şirket planı].",
+			"Unicode escape full ref: [BS_FULL_WORDS][C:\\Şirket].",
+			"Plain unicode escape: C:\\Şirket stays intact.",
+			"Page adjacent (a): [Fix][API][BS_ADJ_PAGE_A].",
+			"Page adjacent (b): [Fix][BS_ADJ_PAGE_B][bspr].",
+			"Page escaped backslash (c): \\\\[BS_ESC_PAGE_C].",
+			"Page after external ref: [text][bsext][BS_AFTER_EXT_PAGE].",
+			"File adjacent (a): [Fix][API][BS_ADJ_FILE_A].",
+			"File adjacent (b): [Fix][BS_ADJ_FILE_B][bsfr].",
+			"File escaped backslash (c): \\\\[BS_ESC_FILE_C].",
+			"File after external ref: [text][bsext][BS_AFTER_EXT_FILE].",
+			"Issue adjacent (a): [Fix][API][BS_ADJ_ISSUE_A].",
+			"Issue adjacent (b): [Fix][BS_ADJ_ISSUE_B][bsir].",
+			"Issue escaped backslash (c): \\\\[BS_ESC_ISSUE_C].",
+			"Issue after external ref: [text][bsext][BS_AFTER_EXT_ISSUE].",
+			"List item shortcut before undefined bracket:",
+			"- [BS_LIST_ISSUE][undef] BS_LIST_REST",
+			"- [BS_LIST_PAGE][undef] BS_LIST_KEEP",
+			"",
+			"[Yedek C:\\Şirket planı]: /p/" + bsPage.ID,
+			"[C:\\Şirket]: /p/" + bsPage.ID,
+			"[bsext]: https://example.com/ext",
+			"[BS_ADJ_PAGE_A]: /p/" + bsPage.ID,
+			"[bspr]: /p/" + bsPage.ID,
+			"[BS_ESC_PAGE_C]: /p/" + bsPage.ID,
+			"[BS_AFTER_EXT_PAGE]: /p/" + bsPage.ID,
+			"[BS_ADJ_FILE_A]: " + bsFile.URL,
+			"[bsfr]: " + bsFile.URL,
+			"[BS_ESC_FILE_C]: " + bsFile.URL,
+			"[BS_AFTER_EXT_FILE]: " + bsFile.URL,
+			"[BS_ADJ_ISSUE_A]: /i/" + bsIssue.ID,
+			"[bsir]: /i/" + bsIssue.ID,
+			"[BS_ESC_ISSUE_C]: /i/" + bsIssue.ID,
+			"[BS_AFTER_EXT_ISSUE]: /i/" + bsIssue.ID,
+			"[BS_LIST_ISSUE]: /i/" + bsIssue.ID,
+			"[BS_LIST_PAGE]: /p/" + bsPage.ID,
+		}, "\n")
+		refEdgeGot, err := e.filterTextForVisitor(ctx, q, refEdgeMD, visitorResolver{workspaceID: e.ws.ID})
+		e.ok(err)
+		for _, hidden := range []string{
+			"BACKSLASH_PRIV_PAGE", bsPage.ID,
+			"BACKSLASH_PRIV_ISSUE", bsIssue.ID,
+			"bs-secret.pdf", bsFile.ID,
+			"BS_FULL_WORDS",
+			"BS_ADJ_PAGE_A", "BS_ADJ_PAGE_B", "BS_ESC_PAGE_C", "BS_AFTER_EXT_PAGE",
+			"BS_ADJ_FILE_A", "BS_ADJ_FILE_B", "BS_ESC_FILE_C", "BS_AFTER_EXT_FILE",
+			"BS_ADJ_ISSUE_A", "BS_ADJ_ISSUE_B", "BS_ESC_ISSUE_C", "BS_AFTER_EXT_ISSUE",
+			"BS_LIST_ISSUE", "BS_LIST_REST", "BS_LIST_PAGE",
+			"[bspr]:", "[bsfr]:", "[bsir]:",
+			"/p/", "/i/", "/api/v1/files/",
+			"\uFFFD",
+		} {
+			if strings.Contains(refEdgeGot, hidden) {
+				t.Errorf("unicode backslash / adjacent ref leaked %q:\n%s", hidden, refEdgeGot)
+			}
+		}
+		for _, want := range []string{
+			"Unicode escape shortcut: [Sign in to view page](/sign-in).",
+			"Unicode escape full ref: [Sign in to view page](/sign-in).",
+			"Plain unicode escape: C:\\Şirket stays intact.",
+			"Page adjacent (a): [Fix][Sign in to view page](/sign-in).",
+			"Page adjacent (b): [Fix][Sign in to view page](/sign-in).",
+			"Page escaped backslash (c): \\\\[Sign in to view page](/sign-in).",
+			"Page after external ref: [text][bsext][Sign in to view page](/sign-in).",
+			"File adjacent (a): [Fix][Sign in to view file](/sign-in).",
+			"File adjacent (b): [Fix][Sign in to view file](/sign-in).",
+			"File escaped backslash (c): \\\\[Sign in to view file](/sign-in).",
+			"File after external ref: [text][bsext][Sign in to view file](/sign-in).",
+			"Issue adjacent (a): [Fix][Sign in to view issue](/sign-in).",
+			"Issue adjacent (b): [Fix][Sign in to view issue](/sign-in).",
+			"Issue escaped backslash (c): \\\\[Sign in to view issue](/sign-in).",
+			"Issue after external ref: [text][bsext][Sign in to view issue](/sign-in).",
+			"- [Sign in to view issue](/sign-in)\n- [Sign in to view page](/sign-in)[undef] BS_LIST_KEEP",
+			"[bsext]: https://example.com/ext",
+		} {
+			if !strings.Contains(refEdgeGot, want) {
+				t.Errorf("unicode backslash / adjacent ref missing %q:\n%s", want, refEdgeGot)
+			}
+		}
+		refEdgeAgain, err := e.filterTextForVisitor(ctx, q, refEdgeGot, visitorResolver{workspaceID: e.ws.ID})
+		e.ok(err)
+		if refEdgeAgain != refEdgeGot {
+			t.Errorf("unicode backslash / adjacent ref not idempotent:\nfirst:\n%s\nsecond:\n%s", refEdgeGot, refEdgeAgain)
+		}
+
 		// Idempotence: filtering a second time produces the exact same output.
 		again, err := e.filterTextForVisitor(ctx, q, got, visitorResolver{workspaceID: e.ws.ID})
 		e.ok(err)
@@ -473,6 +564,11 @@ func TestFilterTextForVisitorNeverEnds(t *testing.T) {
 		longDef := "[" + strings.Repeat("a", 160_000) + "]: /p/x\n\n"
 		rem := (500_000 - len(longDef)) / 2
 		run("long redacted def with nested brackets", longDef+strings.Repeat("[", rem)+strings.Repeat("]", rem))
+
+		// 500 KB: long external definition label (160 KB) + nested brackets paragraph.
+		longExtDef := "[" + strings.Repeat("b", 160_000) + "]: https://example.com/ext\n\n"
+		remExt := (500_000 - len(longExtDef)) / 2
+		run("long external def with nested brackets", longExtDef+strings.Repeat("[", remExt)+strings.Repeat("]", remExt))
 
 		// 500 KB: single non-list line of repeated redacted issue links.
 		run("repeated redacted issue links", strings.Repeat("[](/i/x)", 500_000/len("[](/i/x)")))

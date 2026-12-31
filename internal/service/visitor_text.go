@@ -121,6 +121,8 @@ type visitorContext struct {
 	publicReleases        map[string]string            // release ID -> project ID
 	publicReleaseBySlug   map[string]map[string]string // lower(slug)+"\x00"+upper(key) -> project IDs
 	publicReleaseIDBySlug map[string]visitorPublicRel
+	seenDefs              map[string]bool // normalized ref label of every definition in the text
+	maxSeenDefLen         int
 	redactedDefs          map[string]string // normalized ref label -> placeholder text
 	redactedIssueDefs     map[string]bool   // normalized ref label -> true if redacted issue or short link to issue
 	maxRedactedDefLen     int
@@ -233,6 +235,7 @@ func newVisitorContext(baseURL string, vr visitorResolver) *visitorContext {
 		publicReleases:        map[string]string{},
 		publicReleaseBySlug:   map[string]map[string]string{},
 		publicReleaseIDBySlug: map[string]visitorPublicRel{},
+		seenDefs:              map[string]bool{},
 		redactedDefs:          map[string]string{},
 		redactedIssueDefs:     map[string]bool{},
 		rewrittenURLs:         map[string]bool{},
@@ -1047,6 +1050,21 @@ func normalizeRefLabel(label string) string {
 	return strings.ToLower(strings.Join(strings.Fields(label), " "))
 }
 
+func (vc *visitorContext) lookupDef(s string, from, to int, spans []string, pi *proseIndex) (placeholder string, isIssue, redacted, exists bool) {
+	if len(vc.seenDefs) == 0 {
+		return "", false, false, false
+	}
+	norm, fits := normalizeLabelIfFits(s, from, to, spans, pi, vc.maxSeenDefLen)
+	if !fits || !vc.seenDefs[norm] {
+		return "", false, false, false
+	}
+	ph, found := vc.redactedDefs[norm]
+	if !found {
+		return "", false, false, true
+	}
+	return ph, vc.redactedIssueDefs[norm], true, true
+}
+
 func (vc *visitorContext) lookupRedactedDef(s string, from, to int, spans []string, pi *proseIndex) (placeholder string, isIssue bool, ok bool) {
 	if len(vc.redactedDefs) == 0 {
 		return "", false, false
@@ -1112,10 +1130,11 @@ func normalizeLabelIfFits(s string, from, to int, spans []string, pi *proseIndex
 			continue
 		}
 		if s[i] == '\\' && i+1 < to && s[i+1] != '\n' {
-			if !writePart(s[i : i+2]) {
+			_, size := utf8.DecodeRuneInString(s[i+1 : to])
+			if !writePart(s[i : i+1+size]) {
 				return "", false
 			}
-			i += 2
+			i += 1 + size
 			continue
 		}
 		// Unescaped brackets outside code cannot match linkDefinitionRe, so stop
@@ -1212,7 +1231,6 @@ func (vc *visitorContext) rewriteLinks(md string, links []refs.Link) string {
 	})
 
 	var edits []spanEdit
-	seenDef := map[string]bool{}
 	redactedEnd := -1
 	var keptEnds []int
 	lineStart := 0
@@ -1256,9 +1274,12 @@ func (vc *visitorContext) rewriteLinks(md string, links []refs.Link) string {
 		if l.Kind == refs.Definition {
 			norm := normalizeRefLabel(l.Words.Of(md))
 			d := vc.decide(t)
-			firstDef := norm != "" && !seenDef[norm]
+			firstDef := norm != "" && !vc.seenDefs[norm]
 			if norm != "" {
-				seenDef[norm] = true
+				vc.seenDefs[norm] = true
+				if len(norm) > vc.maxSeenDefLen {
+					vc.maxSeenDefLen = len(norm)
+				}
 			}
 			switch d.action {
 			case vaRedact:
@@ -2132,13 +2153,15 @@ check:
 					if strings.TrimSpace(text[rFrom:rTo]) == "" {
 						rFrom, rTo = openPos+1, closeIdx
 					}
-					if ph, isIssue, redacted := vc.lookupRedactedDef(text, rFrom, rTo, spans, pi); redacted {
-						if isIssue {
-							return ph, true
+					if ph, isIssue, redacted, exists := vc.lookupDef(text, rFrom, rTo, spans, pi); exists {
+						if redacted {
+							if isIssue {
+								return ph, true
+							}
+							return "", false
 						}
-						return "", false
+						return vc.leadingPrivateIssuePlaceholder(text, openPos+1, closeIdx, spans, pi, depth+1)
 					}
-					return vc.leadingPrivateIssuePlaceholder(text, openPos+1, closeIdx, spans, pi, depth+1)
 				}
 			}
 			if ph, isIssue, redacted := vc.lookupRedactedDef(text, openPos+1, closeIdx, spans, pi); redacted {
@@ -2239,8 +2262,9 @@ func (vc *visitorContext) rewriteProseRange(text string, from, to, depth int, pl
 			continue
 		}
 		if text[i] == '\\' && i+1 < to {
-			out.WriteString(text[i : i+2])
-			i += 2
+			_, size := utf8.DecodeRuneInString(text[i+1 : to])
+			out.WriteString(text[i : i+1+size])
+			i += 1 + size
 			continue
 		}
 		if text[i] == '<' {
@@ -2418,7 +2442,9 @@ func (vc *visitorContext) handleBracket(text string, start, limit int, image boo
 		}
 	}
 
-	// Reference link/image: [label][ref] or [ref][]
+	// Reference link/image: [label][ref] or [ref][].
+	// Only consume [a][b] as a pair when b is a definition in the text; otherwise
+	// let the first bracket be checked as a shortcut reference and continue at b.
 	if after < limit && text[after] == '[' {
 		refClose := pi.matchBracket(after, limit)
 		if refClose >= 0 {
@@ -2426,27 +2452,28 @@ func (vc *visitorContext) handleBracket(text string, start, limit int, image boo
 			if strings.TrimSpace(text[rFrom:rTo]) == "" {
 				rFrom, rTo = labelStart, closeIdx
 			}
-			if ph, _, redacted := vc.lookupRedactedDef(text, rFrom, rTo, spans, pi); redacted {
-				return placeholderFor(ph, plain), refClose + 1, true
+			if ph, _, redacted, exists := vc.lookupDef(text, rFrom, rTo, spans, pi); exists {
+				if redacted {
+					return placeholderFor(ph, plain), refClose + 1, true
+				}
+				prefix := "["
+				if image {
+					prefix = "!["
+				}
+				inner := vc.rewriteProseRange(text, labelStart, closeIdx, depth+1, true, spans, pi)
+				return prefix + inner + text[closeIdx:refClose+1], refClose + 1, true
 			}
-			prefix := "["
-			if image {
-				prefix = "!["
-			}
-			inner := vc.rewriteProseRange(text, labelStart, closeIdx, depth+1, true, spans, pi)
-			return prefix + inner + text[closeIdx:refClose+1], refClose + 1, true
 		}
 	}
 
 	// Shortcut reference link/image: [ref] or ![ref].
 	// Do not skip when ':' follows (a paragraph line like "[TITLE]: more text"
-	// is a shortcut reference usage) or when '(' follows something that failed
-	// inline-link validation (like "[TITLE](see below)").
-	if (start == 0 || (text[start-1] != ']' && text[start-1] != '\\')) &&
-		(after >= limit || text[after] != '[') {
-		if ph, _, redacted := vc.lookupRedactedDef(text, labelStart, closeIdx, spans, pi); redacted {
-			return placeholderFor(ph, plain), after, true
-		}
+	// is a shortcut reference usage), when '(' follows something that failed
+	// inline-link validation (like "[TITLE](see below)"), when ']' precedes it
+	// (e.g. after "[text][ext]"), or when '\\' precedes it (escaped brackets are
+	// already stepped over by the loop, so "\\[ref]" is not escaped).
+	if ph, _, redacted := vc.lookupRedactedDef(text, labelStart, closeIdx, spans, pi); redacted {
+		return placeholderFor(ph, plain), after, true
 	}
 	return "", 0, false
 }
