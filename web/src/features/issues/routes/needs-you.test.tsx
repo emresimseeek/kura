@@ -1169,4 +1169,39 @@ describe("Needs you questions", () => {
       ),
     ).toBeInTheDocument();
   });
+
+  it("shows a team_idle row on the Needs you screen linking to project agents", async () => {
+    const at = Date.UTC(2026, 11, 30, 18, 30);
+    setup({
+      total: 0,
+      items: [],
+      questions: [],
+      github: [],
+      agents: [
+        {
+          kind: "team_idle",
+          id: "project-1:u-owner",
+          project_id: "project-1",
+          agent_id: ownAgent.id,
+          issue_id: "issue-4",
+          issue_key: "NOVA-4",
+          title: "NOVA",
+          reason:
+            "Free: Coder-1. NOVA-4 holds 3 issues; nothing works on it until 2026-12-31 14:00 UTC",
+          next_step: "Remove order blockers, plan backlog work, or set team_idle_hold",
+          since: at,
+        },
+      ],
+    });
+
+    renderApp("/w/acme/needs-you");
+
+    const link = await screen.findByRole("link", { name: "Working agents idle in NOVA" });
+    expect(link).toHaveAttribute("href", "/w/acme/p/NOVA/agents?view=list");
+    expect(
+      screen.getByText(
+        "Free: Coder-1. NOVA-4 holds 3 issues; nothing works on it until 2026-12-31 14:00 UTC",
+      ),
+    ).toBeInTheDocument();
+  });
 });

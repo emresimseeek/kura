@@ -1,22 +1,16 @@
 package jira
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"io"
 	"maps"
-	"math/rand/v2"
 	"net/http"
 	"net/url"
-	"path"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/outbound"
@@ -49,23 +43,8 @@ type Options struct {
 // Client talks to one Jira Cloud or self-hosted instance. It only performs
 // read operations, serializes requests, and never follows redirects.
 type Client struct {
-	kind           Kind
-	base           *url.URL
-	baseURL        string
-	baseHost       string
-	basePort       string
-	basePath       string
-	authHeader     string
-	http           *http.Client
-	now            func() time.Time
-	sleep          func(ctx context.Context, d time.Duration) error
-	jitter         func() float64
-	maxAnswerBytes int64
-	maxItems       int
-	maxInlineWait  time.Duration
-
-	calls          sync.Mutex
-	nearLimitUntil time.Time
+	kind   Kind
+	reader *outbound.Reader
 }
 
 // New validates opts and returns a read-only Jira client.
@@ -87,12 +66,12 @@ func New(opts Options) (*Client, error) {
 	if err != nil || u.RawQuery != "" || strings.ContainsAny(rawBase, "?#") || u.User != nil {
 		return nil, &Error{Kind: ErrBadResponse, Message: "invalid Jira URL"}
 	}
-	host, port, _, ok := outbound.NormalizeHostPort(u)
+	host, _, _, ok := outbound.NormalizeHostPort(u)
 	if !ok {
 		return nil, blockedErr()
 	}
 	basePath := strings.TrimRight(u.Path, "/")
-	if hasDotSegment(basePath) {
+	if outbound.HasDotSegment(basePath) {
 		return nil, &Error{Kind: ErrBadResponse, Message: "invalid Jira URL"}
 	}
 	if opts.Kind == KindCloud && host == "api.atlassian.com" {
@@ -101,86 +80,43 @@ func New(opts Options) (*Client, error) {
 			return nil, &Error{Kind: ErrBadResponse, Message: "invalid Jira Cloud gateway URL"}
 		}
 	}
-	if opts.Token == "" || hasControl(opts.Token) {
-		return nil, &Error{Kind: ErrAuth, Message: "a Jira token is required"}
+	authMode := outbound.AuthBasic
+	allowedPost := []string{
+		"/rest/api/3/search/jql",
+		"/rest/api/3/search/approximate-count",
+		"/rest/api/3/changelog/bulkfetch",
 	}
-	var authHeader string
-	switch opts.Kind {
-	case KindCloud:
-		if opts.Email == "" || hasControl(opts.Email) || strings.ContainsRune(opts.Email, ':') {
-			return nil, &Error{Kind: ErrAuth, Message: "Jira Cloud requires an email address and API token"}
-		}
-		authHeader = "Basic " + base64.StdEncoding.EncodeToString([]byte(opts.Email+":"+opts.Token))
-	case KindServer:
-		if opts.Email != "" {
-			return nil, &Error{Kind: ErrAuth, Message: "self-hosted Jira uses a personal access token, not an email and password"}
-		}
-		authHeader = "Bearer " + opts.Token
+	if opts.Kind == KindServer {
+		authMode = outbound.AuthBearer
+		allowedPost = []string{"/rest/api/2/search"}
 	}
-
-	var hc *http.Client
-	if opts.HTTP != nil {
-		copied := *opts.HTTP
-		copied.Jar = nil
-		copied.Timeout = 0
-		copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		hc = &copied
-	} else {
-		hc = opts.Policy.NewClient(0)
+	reader, err := outbound.NewReader(outbound.ReaderOptions{
+		Product:          "Jira",
+		BaseURL:          rawBase,
+		AuthMode:         authMode,
+		Email:            opts.Email,
+		Token:            opts.Token,
+		AllowedPostPaths: allowedPost,
+		Policy:           opts.Policy,
+		HTTP:             opts.HTTP,
+		Now:              opts.Now,
+		Sleep:            opts.Sleep,
+		Jitter:           opts.Jitter,
+		MaxAnswerBytes:   opts.MaxAnswerBytes,
+		MaxItems:         opts.MaxItems,
+		MaxInlineWait:    opts.MaxInlineWait,
+	})
+	if err != nil {
+		return nil, mapErr(err)
 	}
-	nowFn := opts.Now
-	if nowFn == nil {
-		nowFn = time.Now
-	}
-	sleepFn := opts.Sleep
-	if sleepFn == nil {
-		sleepFn = defaultSleep
-	}
-	jitterFn := opts.Jitter
-	if jitterFn == nil {
-		jitterFn = func() float64 { return 0.7 + rand.Float64()*0.6 }
-	}
-	maxAnswer := opts.MaxAnswerBytes
-	if maxAnswer <= 0 {
-		maxAnswer = MaxJSONBytes
-	}
-	maxItems := opts.MaxItems
-	if maxItems <= 0 {
-		maxItems = MaxItems
-	}
-	maxInline := opts.MaxInlineWait
-	if maxInline <= 0 {
-		maxInline = MaxInlineWait
-	}
-	canon := *u
-	canon.Path = basePath
-	canon.RawPath = ""
-	canon.RawQuery = ""
-	canon.Fragment = ""
-
-	return &Client{
-		kind:           opts.Kind,
-		base:           &canon,
-		baseURL:        strings.TrimRight(canon.String(), "/"),
-		baseHost:       host,
-		basePort:       port,
-		basePath:       basePath,
-		authHeader:     authHeader,
-		http:           hc,
-		now:            nowFn,
-		sleep:          sleepFn,
-		jitter:         jitterFn,
-		maxAnswerBytes: maxAnswer,
-		maxItems:       maxItems,
-		maxInlineWait:  maxInline,
-	}, nil
+	return &Client{kind: opts.Kind, reader: reader}, nil
 }
 
 // Kind returns KindCloud or KindServer.
 func (c *Client) Kind() Kind { return c.kind }
 
 // BaseURL returns the normalized Jira base URL without a trailing slash.
-func (c *Client) BaseURL() string { return c.baseURL }
+func (c *Client) BaseURL() string { return c.reader.BaseURL() }
 
 func (c *Client) apiPrefix() string {
 	if c.kind == KindCloud {
@@ -189,87 +125,12 @@ func (c *Client) apiPrefix() string {
 	return "/rest/api/2"
 }
 
-func defaultSleep(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return ctx.Err()
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
-}
-
-func hasControl(s string) bool {
-	for i := range len(s) {
-		if s[i] < 0x20 || s[i] == 0x7f {
-			return true
-		}
-	}
-	return false
-}
-
-func hasDotSegment(p string) bool {
-	for seg := range strings.SplitSeq(p, "/") {
-		if seg == "." || seg == ".." {
-			return true
-		}
-	}
-	return false
-}
-
-func (c *Client) allowedPostPath(p string) bool {
-	switch p {
-	case "/rest/api/3/search/jql",
-		"/rest/api/3/search/approximate-count",
-		"/rest/api/3/changelog/bulkfetch":
-		return c.kind == KindCloud
-	case "/rest/api/2/search":
-		return c.kind == KindServer
-	}
-	return false
-}
-
-// sameOriginAndPrefix reports whether raw shares scheme, host, port, and base
-// path prefix with the configured Jira connection.
-func (c *Client) sameOriginAndPrefix(raw string) (*url.URL, bool) {
-	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Fragment != "" || strings.ContainsRune(raw, '#') {
-		return nil, false
-	}
-	if !strings.EqualFold(u.Scheme, c.base.Scheme) {
-		return nil, false
-	}
-	host, port, _, ok := outbound.NormalizeHostPort(u)
-	if !ok || host != c.baseHost || port != c.basePort {
-		return nil, false
-	}
-	// Reject traversal segments before checking prefix.
-	rawPath := u.EscapedPath()
-	if hasDotSegment(u.Path) || hasDotSegment(rawPath) {
-		return nil, false
-	}
-	cleaned := path.Clean(u.Path)
-	if c.basePath == "" {
-		if !strings.HasPrefix(cleaned, "/") {
-			return nil, false
-		}
-		return u, true
-	}
-	if !strings.HasPrefix(cleaned, c.basePath+"/") {
-		return nil, false
-	}
-	return u, true
-}
-
 func pathSegment(s string) (string, error) {
-	if s == "" || s == "." || s == ".." || strings.ContainsAny(s, "/\\?#") {
+	seg, ok := outbound.PathSegment(s)
+	if !ok {
 		return "", &Error{Kind: ErrBadResponse, Message: "invalid Jira identifier"}
 	}
-	return url.PathEscape(s), nil
+	return seg, nil
 }
 
 var (
@@ -283,237 +144,14 @@ func quoteJQL(s string) string {
 	return `"` + s + `"`
 }
 
-var errBodyTooLarge = errors.New("response body too large")
-
-// limited fails only when more than left bytes are available and records read errors.
-type limited struct {
-	r       io.Reader
-	left    int64
-	read    int64
-	readErr error
-}
-
-func (l *limited) Read(p []byte) (int, error) {
-	if l.left <= 0 {
-		return 0, errBodyTooLarge
-	}
-	n, err := l.r.Read(p[:min(int64(len(p)), l.left)])
-	l.left -= int64(n)
-	l.read += int64(n)
-	if err != nil && !errors.Is(err, io.EOF) {
-		l.readErr = err
-	}
-	if l.left <= 0 && (err == nil || errors.Is(err, io.EOF)) {
-		return n, errBodyTooLarge
-	}
-	return n, err
-}
-
-func (c *Client) waitNearLimit(ctx context.Context) error {
-	if !c.nearLimitUntil.IsZero() {
-		if wait := c.nearLimitUntil.Sub(c.now()); wait > 0 {
-			if err := c.sleep(ctx, wait); err != nil {
-				return err
-			}
-		}
-		c.nearLimitUntil = time.Time{}
-	}
-	return nil
-}
-
-func (c *Client) noteNearLimit(h http.Header) {
-	if strings.EqualFold(strings.TrimSpace(h.Get("X-RateLimit-NearLimit")), "true") {
-		c.nearLimitUntil = c.now().Add(NearLimitPause)
-	}
-}
-
-func (c *Client) backoffDuration(attempt int) time.Duration {
-	base := BackoffBase * (1 << min(attempt, 10))
-	factor := c.jitter()
-	if factor < 0.7 {
-		factor = 0.7
-	}
-	if factor > 1.3 {
-		factor = 1.3
-	}
-	return time.Duration(float64(base) * factor)
-}
-
-func (c *Client) handleRateWait(ctx context.Context, status int, h http.Header, attempt int) error {
-	now := c.now()
-	if wait, ok := parseRetryAfter(h.Get("Retry-After"), now); ok {
-		if wait > c.maxInlineWait {
-			return &Error{
-				Kind:      ErrWait,
-				Status:    status,
-				Wait:      wait,
-				WaitUntil: now.Add(wait),
-				Message:   "Jira asked to wait before continuing",
-			}
-		}
-		if attempt >= MaxRetries {
-			fw := wait
-			if fw < FallbackWait {
-				fw = FallbackWait
-			}
-			return &Error{
-				Kind:      ErrWait,
-				Status:    status,
-				Wait:      fw,
-				WaitUntil: now.Add(fw),
-				Message:   "Jira asked to wait before continuing",
-			}
-		}
-		return c.sleep(ctx, wait)
-	}
-	if attempt >= MaxRetries {
-		return &Error{
-			Kind:      ErrWait,
-			Status:    status,
-			Wait:      FallbackWait,
-			WaitUntil: now.Add(FallbackWait),
-			Message:   "Jira rate limit reached; try again later",
-		}
-	}
-	return c.sleep(ctx, c.backoffDuration(attempt))
-}
-
-func (c *Client) doOnce(ctx context.Context, method, target string, body []byte, timeout time.Duration, accept string) (*http.Response, error) {
-	if _, ok := c.sameOriginAndPrefix(target); !ok {
-		return nil, blockedErr()
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	var bodyReader io.Reader
-	if body != nil {
-		bodyReader = bytes.NewReader(body)
-	}
-	req, err := http.NewRequestWithContext(reqCtx, method, target, bodyReader)
-	if err != nil {
-		cancel()
-		return nil, &Error{Kind: ErrBadResponse, Message: "invalid Jira request"}
-	}
-	req.Header.Set("Authorization", c.authHeader)
-	req.Header.Set("User-Agent", "Kura")
-	if accept != "" {
-		req.Header.Set("Accept", accept)
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	res, err := c.http.Do(req)
-	if err != nil {
-		cancel()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if errors.Is(err, outbound.ErrBlockedAddress) {
-			return nil, blockedErr()
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, &Error{Kind: ErrUnreachable, Message: "request timed out"}
-		}
-		return nil, &Error{Kind: ErrUnreachable, Message: "request failed"}
-	}
-	res.Body = &cancelOnClose{ReadCloser: res.Body, cancel: cancel}
-	return res, nil
-}
-
-type cancelOnClose struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (c *cancelOnClose) Close() error {
-	err := c.ReadCloser.Close()
-	c.cancel()
-	return err
-}
-
 func (c *Client) doJSON(ctx context.Context, method, relPath string, in, out any) error {
 	_, err := c.doJSONSized(ctx, method, relPath, in, out)
 	return err
 }
 
 func (c *Client) doJSONSized(ctx context.Context, method, relPath string, in, out any) (int64, error) {
-	if method != http.MethodGet {
-		pathOnly, _, _ := strings.Cut(relPath, "?")
-		if method != http.MethodPost || !c.allowedPostPath(pathOnly) {
-			return 0, &Error{Kind: ErrBadResponse, Message: "operation not allowed"}
-		}
-	}
-	var payload []byte
-	if in != nil {
-		var err error
-		payload, err = json.Marshal(in)
-		if err != nil {
-			return 0, &Error{Kind: ErrBadResponse, Message: "request could not be encoded"}
-		}
-	}
-	target := c.baseURL + relPath
-
-	c.calls.Lock()
-	defer c.calls.Unlock()
-
-	for attempt := 0; ; attempt++ {
-		if err := c.waitNearLimit(ctx); err != nil {
-			return 0, err
-		}
-		res, err := c.doOnce(ctx, method, target, payload, RequestTimeout, "application/json")
-		if err != nil {
-			return 0, err
-		}
-		c.noteNearLimit(res.Header)
-		if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
-			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
-			_ = res.Body.Close()
-			if err := c.handleRateWait(ctx, res.StatusCode, res.Header, attempt); err != nil {
-				return 0, err
-			}
-			continue
-		}
-		if res.StatusCode >= 300 && res.StatusCode < 400 {
-			_ = res.Body.Close()
-			return 0, &Error{Kind: ErrRedirect, Status: res.StatusCode, Message: "redirects are not followed"}
-		}
-		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
-			_ = res.Body.Close()
-			return 0, &Error{Kind: ErrAuth, Status: res.StatusCode, Message: "token was refused; provide a new token"}
-		}
-		if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusGone {
-			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
-			_ = res.Body.Close()
-			return 0, &Error{Kind: ErrNotFound, Status: res.StatusCode, Message: "resource not found"}
-		}
-		if res.StatusCode < 200 || res.StatusCode > 299 {
-			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
-			_ = res.Body.Close()
-			return 0, &Error{Kind: ErrBadResponse, Status: res.StatusCode, Message: "unexpected status from Jira"}
-		}
-		if out == nil || res.StatusCode == http.StatusNoContent {
-			_ = res.Body.Close()
-			return 0, nil
-		}
-		lim := &limited{r: res.Body, left: c.maxAnswerBytes + 1}
-		decErr := json.NewDecoder(lim).Decode(out)
-		_ = res.Body.Close()
-		if decErr != nil {
-			if errors.Is(decErr, errBodyTooLarge) {
-				return lim.read, &Error{Kind: ErrTooLarge, Status: res.StatusCode, Message: "response exceeded size limit"}
-			}
-			if ctx.Err() != nil {
-				return lim.read, ctx.Err()
-			}
-			if lim.readErr != nil {
-				if errors.Is(lim.readErr, context.DeadlineExceeded) {
-					return lim.read, &Error{Kind: ErrUnreachable, Status: res.StatusCode, Message: "request timed out"}
-				}
-				return lim.read, &Error{Kind: ErrUnreachable, Status: res.StatusCode, Message: "response connection lost"}
-			}
-			return lim.read, &Error{Kind: ErrBadResponse, Status: res.StatusCode, Message: "response could not be read"}
-		}
-		return lim.read, nil
-	}
+	meta, err := c.reader.DoJSON(ctx, method, relPath, in, out)
+	return meta.Bytes, mapErr(err)
 }
 
 func isStatus400(err error) bool {
@@ -562,7 +200,7 @@ func (c *Client) Projects(ctx context.Context) ([]Project, error) {
 			return nil, err
 		}
 		totalBytes += n
-		if totalBytes > c.maxAnswerBytes {
+		if totalBytes > c.reader.MaxAnswerBytes() {
 			return nil, &Error{Kind: ErrTooLarge, Message: "project list exceeded size limit"}
 		}
 		added := 0
@@ -574,7 +212,7 @@ func (c *Client) Projects(ctx context.Context) ([]Project, error) {
 			if id != "" && seen[id] {
 				continue
 			}
-			if len(all) >= c.maxItems {
+			if len(all) >= c.reader.MaxItems() {
 				return nil, &Error{Kind: ErrTooLarge, Message: "project list exceeded item limit"}
 			}
 			if id != "" {
@@ -666,7 +304,7 @@ func (c *Client) Components(ctx context.Context, keyOrID string) ([]Component, e
 			return nil, err
 		}
 		totalBytes += n
-		if totalBytes > c.maxAnswerBytes {
+		if totalBytes > c.reader.MaxAnswerBytes() {
 			return nil, &Error{Kind: ErrTooLarge, Message: "component list exceeded size limit"}
 		}
 		added := 0
@@ -678,7 +316,7 @@ func (c *Client) Components(ctx context.Context, keyOrID string) ([]Component, e
 			if id != "" && seen[id] {
 				continue
 			}
-			if len(all) >= c.maxItems {
+			if len(all) >= c.reader.MaxItems() {
 				return nil, &Error{Kind: ErrTooLarge, Message: "component list exceeded item limit"}
 			}
 			if id != "" {
@@ -721,7 +359,7 @@ func (c *Client) Versions(ctx context.Context, keyOrID string) ([]Version, error
 			return nil, err
 		}
 		totalBytes += n
-		if totalBytes > c.maxAnswerBytes {
+		if totalBytes > c.reader.MaxAnswerBytes() {
 			return nil, &Error{Kind: ErrTooLarge, Message: "version list exceeded size limit"}
 		}
 		added := 0
@@ -733,7 +371,7 @@ func (c *Client) Versions(ctx context.Context, keyOrID string) ([]Version, error
 			if id != "" && seen[id] {
 				continue
 			}
-			if len(all) >= c.maxItems {
+			if len(all) >= c.reader.MaxItems() {
 				return nil, &Error{Kind: ErrTooLarge, Message: "version list exceeded item limit"}
 			}
 			if id != "" {
@@ -1106,7 +744,7 @@ func (c *Client) RemainingComments(ctx context.Context, keyOrID string, embedded
 			return nil, err
 		}
 		totalBytes += n
-		if totalBytes > c.maxAnswerBytes {
+		if totalBytes > c.reader.MaxAnswerBytes() {
 			return nil, &Error{Kind: ErrTooLarge, Message: "comment list exceeded size limit"}
 		}
 		if len(page.Comments) == 0 {
@@ -1117,7 +755,7 @@ func (c *Client) RemainingComments(ctx context.Context, keyOrID string, embedded
 			if cm.ID != "" && seen[cm.ID] {
 				continue
 			}
-			if len(out) >= c.maxItems {
+			if len(out) >= c.reader.MaxItems() {
 				return nil, &Error{Kind: ErrTooLarge, Message: "comment list exceeded item limit"}
 			}
 			if cm.ID != "" {
@@ -1177,7 +815,7 @@ func (c *Client) RemainingWorklogs(ctx context.Context, keyOrID string, embedded
 			return nil, err
 		}
 		totalBytes += n
-		if totalBytes > c.maxAnswerBytes {
+		if totalBytes > c.reader.MaxAnswerBytes() {
 			return nil, &Error{Kind: ErrTooLarge, Message: "worklog list exceeded size limit"}
 		}
 		if len(page.Worklogs) == 0 {
@@ -1188,7 +826,7 @@ func (c *Client) RemainingWorklogs(ctx context.Context, keyOrID string, embedded
 			if wl.ID != "" && seen[wl.ID] {
 				continue
 			}
-			if len(out) >= c.maxItems {
+			if len(out) >= c.reader.MaxItems() {
 				return nil, &Error{Kind: ErrTooLarge, Message: "worklog list exceeded item limit"}
 			}
 			if wl.ID != "" {
@@ -1302,93 +940,13 @@ func (c *Client) DownloadAttachment(ctx context.Context, att Attachment, maxByte
 		if err != nil {
 			return 0, err
 		}
-		target = c.baseURL + "/rest/api/3/attachment/content/" + seg + "?redirect=false"
+		target = c.reader.BaseURL() + "/rest/api/3/attachment/content/" + seg + "?redirect=false"
 	} else {
 		if att.Content == "" {
 			return 0, &Error{Kind: ErrBadResponse, Message: "attachment has no download address"}
 		}
-		if _, ok := c.sameOriginAndPrefix(att.Content); !ok {
-			return 0, blockedErr()
-		}
 		target = att.Content
 	}
-
-	c.calls.Lock()
-	defer c.calls.Unlock()
-
-	for attempt := 0; ; attempt++ {
-		if err := c.waitNearLimit(ctx); err != nil {
-			return 0, err
-		}
-		res, err := c.doOnce(ctx, http.MethodGet, target, nil, FileTimeout, "")
-		if err != nil {
-			return 0, err
-		}
-		c.noteNearLimit(res.Header)
-		if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
-			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
-			_ = res.Body.Close()
-			if err := c.handleRateWait(ctx, res.StatusCode, res.Header, attempt); err != nil {
-				return 0, err
-			}
-			continue
-		}
-		if res.StatusCode >= 300 && res.StatusCode < 400 {
-			_ = res.Body.Close()
-			return 0, &Error{Kind: ErrRedirect, Status: res.StatusCode, Message: "redirects are not followed"}
-		}
-		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
-			_ = res.Body.Close()
-			return 0, &Error{Kind: ErrAuth, Status: res.StatusCode, Message: "token was refused; provide a new token"}
-		}
-		if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusGone {
-			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
-			_ = res.Body.Close()
-			return 0, &Error{Kind: ErrNotFound, Status: res.StatusCode, Message: "attachment not found"}
-		}
-		if res.StatusCode < 200 || res.StatusCode > 299 {
-			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
-			_ = res.Body.Close()
-			return 0, &Error{Kind: ErrBadResponse, Status: res.StatusCode, Message: "unexpected status from Jira"}
-		}
-		defer res.Body.Close()
-		var r io.Reader = res.Body
-		if maxBytes > 0 {
-			r = io.LimitReader(res.Body, maxBytes+1)
-		}
-		buf := make([]byte, 32<<10)
-		var total int64
-		for {
-			nr, rerr := r.Read(buf)
-			if nr > 0 {
-				nw, werr := dst.Write(buf[:nr])
-				if nw > 0 {
-					total += int64(nw)
-				}
-				if werr != nil {
-					return total, werr
-				}
-				if nr != nw {
-					return total, io.ErrShortWrite
-				}
-			}
-			if rerr == io.EOF {
-				break
-			}
-			if rerr != nil {
-				if ctx.Err() != nil {
-					return total, ctx.Err()
-				}
-				if errors.Is(rerr, context.DeadlineExceeded) {
-					return total, &Error{Kind: ErrUnreachable, Status: res.StatusCode, Message: "attachment download timed out"}
-				}
-				return total, &Error{Kind: ErrUnreachable, Status: res.StatusCode, Message: "attachment download failed"}
-			}
-		}
-		if maxBytes > 0 && total > maxBytes {
-			return total, &Error{Kind: ErrTooLarge, Message: "attachment exceeded size limit"}
-		}
-		return total, nil
-	}
+	n, err := c.reader.Download(ctx, target, maxBytes, dst)
+	return n, mapErr(err)
 }

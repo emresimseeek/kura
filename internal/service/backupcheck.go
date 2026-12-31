@@ -748,7 +748,12 @@ func trouble(b backupState, c checkState, now, started time.Time) (problem strin
 	case c.State == checkDamaged || c.State == checkUnchecked:
 		return c.State, false
 	case c.State == checkGood && slices.Contains(c.Skipped, skippedLoad):
-		return checkUnchecked, false
+		// Written by an older version that could not load dumps yet; wait for
+		// this version's turn, but still bound by the age of the check.
+		if now.Sub(started) > backupPatience || late(c.CheckedAt) {
+			return checkUnchecked, false
+		}
+		return "", false
 	case late(c.CheckedAt):
 		return checkUnchecked, false
 	}

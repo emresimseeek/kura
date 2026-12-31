@@ -432,7 +432,7 @@ func (t *toolset) standards() {
 		inProject
 		Type string `json:"type,omitempty" jsonschema:"name/ID; default: all"`
 	}
-	add(t, "get_project_standards", reads, "Task/page rules, required fields, before_done, templates. Read before writing.",
+	add(t, "get_project_standards", reads, "Task/page rules, required fields, before_done, templates.",
 		func(ctx context.Context, c *call, in ask) (any, error) {
 			p, err := c.projectMeta(ctx, in.Project, in.Workspace)
 			if err != nil {
