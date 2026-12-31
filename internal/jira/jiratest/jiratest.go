@@ -391,6 +391,15 @@ func (f *Fake) SetKeyCursorError(msg string) {
 	f.cursorErrMsg = msg
 }
 
+// UpdateIssue changes an issue in place, as work that goes on in Jira does.
+func (f *Fake) UpdateIssue(key string, change func(*FakeIssue)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if iss := f.findIssue(key); iss != nil {
+		change(iss)
+	}
+}
+
 // DeleteComment removes a comment from an issue.
 func (f *Fake) DeleteComment(issueKey, commentID string) {
 	f.mu.Lock()

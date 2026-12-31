@@ -622,7 +622,7 @@ func (t *toolset) pages() {
 		FileID   *string `json:"file_id,omitempty" jsonschema:".md/.markdown/.txt or HTML file ID"`
 		ParentID *string `json:"parent_page_id,omitempty" jsonschema:"parent"`
 		State    *string `json:"state,omitempty" jsonschema:"draft/published"`
-		Template *string `json:"template,omitempty" jsonschema:"name/ID"`
+		Template *string `json:"template,omitempty"`
 	}
 	add(t, "create_page", adds, "Write page; missing required sections start as draft.",
 		func(ctx context.Context, c *call, in create) (any, error) {
@@ -802,7 +802,7 @@ func (t *toolset) pages() {
 	type pageComment struct {
 		PageID  string `json:"page_id"`
 		Body    string `json:"body" jsonschema:"as in create_page"`
-		ReplyTo string `json:"reply_to,omitempty" jsonschema:"parent"`
+		ReplyTo string `json:"reply_to,omitempty"`
 	}
 	add(t, "create_page_comment", adds, "Comment on page.",
 		func(ctx context.Context, c *call, in pageComment) (any, error) {

@@ -625,6 +625,8 @@ func TestConfinedJobEveryTool(t *testing.T) {
 		"delete_item":    {args: map[string]any{"kind": "page", "id": e.foreignPage}, codes: []string{"outside_scope", "forbidden"}, unoffered: true},
 		"short_link":     {args: map[string]any{"path": e.foreign.ID}, codes: []string{"outside_scope"}},
 
+		"jira_import": {args: map[string]any{"do": "progress"}, codes: []string{"outside_scope"}},
+
 		// Questions, plans, conversations, team, builds, paths.
 		"ask_question":       {args: map[string]any{"task_id": e.foreign.ID, "question": "Bad?", "options": []string{"A", "B"}}, codes: []string{"outside_scope"}},
 		"answer_question":    {args: map[string]any{"question_id": e.foreignQuestion, "answer": "Tampered"}, codes: []string{"outside_scope"}},

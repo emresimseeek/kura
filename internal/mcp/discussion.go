@@ -437,7 +437,7 @@ func (t *toolset) discussion() {
 	type add_ struct {
 		TaskRef
 		Body    string `json:"body" jsonschema:"as in create_page"`
-		ReplyTo string `json:"reply_to,omitempty" jsonschema:"parent"`
+		ReplyTo string `json:"reply_to,omitempty"`
 	}
 	add(t, "create_task_comment", adds, "Comment result, checks, or reason for stopping.",
 		func(ctx context.Context, c *call, in add_) (any, error) {

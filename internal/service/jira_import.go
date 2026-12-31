@@ -534,7 +534,7 @@ func (s *Service) ImportConnectionViews(ctx context.Context, a Actor, workspaceI
 	if workspaceLevel(role) == canManage && a.Person() == nil {
 		err = q.Select(ctx, &rows, `SELECT `+importConnectionColumns+` FROM import_connections WHERE workspace_id = ? ORDER BY id DESC`, workspaceID)
 	} else {
-		err = q.Select(ctx, &rows, `SELECT `+importConnectionColumns+` FROM import_connections WHERE workspace_id = ? AND created_by = ? ORDER BY id DESC`, workspaceID, a.UserID)
+		err = q.Select(ctx, &rows, `SELECT `+importConnectionColumns+` FROM import_connections WHERE workspace_id = ? AND created_by IN `+oneAgent+` ORDER BY id DESC`, workspaceID, a.UserID)
 	}
 	if err != nil {
 		return nil, err

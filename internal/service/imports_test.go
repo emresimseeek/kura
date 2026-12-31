@@ -1489,3 +1489,39 @@ func TestImportValidation(t *testing.T) {
 		e.refused(skip(e.CreateImport(ctx, e.owner, CreateImportInput{ConnectionID: conn.ID, SourceKey: "K", Mapping: json.RawMessage(`{bad`)})), "invalid")
 	})
 }
+
+// The API knows an agent by its own account and MCP by the name of its program. A connection made
+// with curl has to serve the program, and what the program starts has to show under the API.
+func TestImportOfAnAgentUnderEveryName(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		agent := e.agent(e.owner, "Agent").UserID
+		token, _ := e.newKey(agent)
+		overAPI := must(e.KeyActor(ctx, token, "api", ""))(t)
+		// The first program works under the agent's own name, the second gets one of its own.
+		_ = e.as(token, "codex-mcp-client")
+		program := e.as(token, "opencode")
+		if program.UserID == overAPI.UserID {
+			t.Fatal("the program has no name of its own")
+		}
+		conn := e.importConn(overAPI, ImportSourceJiraCloud, "token")
+		if got := must(e.ImportConnectionViews(ctx, program, e.ws.ID))(t); len(got) != 1 || got[0].ID != conn.ID {
+			t.Errorf("the program sees %v", got)
+		}
+		imp := e.startImport(program, conn.ID, "OPS", ImportModeDryRun, nil)
+		if got := must(e.ImportRunViews(ctx, overAPI, e.ws.ID))(t); len(got) != 1 || got[0].ID != imp.ID {
+			t.Errorf("the API sees %v", got)
+		}
+		must(e.StopImport(ctx, overAPI, imp.ID))(t)
+
+		other := e.agent(e.owner, "Other")
+		if got := must(e.ImportConnectionViews(ctx, other, e.ws.ID))(t); len(got) != 0 {
+			t.Errorf("another agent sees %v", got)
+		}
+		if got := must(e.ImportRunViews(ctx, other, e.ws.ID))(t); len(got) != 0 {
+			t.Errorf("another agent sees %v", got)
+		}
+		e.refused(skip(e.ImportConnection(ctx, other, conn.ID)), "not_found")
+		e.refused(skip(e.ResumeImport(ctx, other, imp.ID)), "not_found")
+	})
+}

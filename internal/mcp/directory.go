@@ -370,7 +370,7 @@ func (t *toolset) directory() {
 		Name        string  `json:"name"`
 		Key         *string `json:"key,omitempty" jsonschema:"2-10 alnum; auto"`
 		Description *string `json:"description,omitempty"`
-		Icon        *string `json:"icon,omitempty" jsonschema:"icon"`
+		Icon        *string `json:"icon,omitempty"`
 	}
 	add(t, "create_project", adds, "Create project (only if asked).",
 		func(ctx context.Context, c *call, in create) (any, error) {
@@ -422,7 +422,7 @@ func (t *toolset) directory() {
 	type label struct {
 		inWorkspace
 		Name  string  `json:"name"`
-		Color *string `json:"color,omitempty" jsonschema:"color"`
+		Color *string `json:"color,omitempty"`
 	}
 	add(t, "create_label", adds, "Create label.",
 		func(ctx context.Context, c *call, in label) (any, error) {
@@ -434,7 +434,7 @@ func (t *toolset) directory() {
 		})
 	type editLabel struct {
 		inWorkspace
-		Label string  `json:"label" jsonschema:"name/ID"`
+		Label string  `json:"label"`
 		Name  *string `json:"name,omitempty"`
 		Color *string `json:"color,omitempty"`
 	}
@@ -452,7 +452,7 @@ func (t *toolset) directory() {
 		})
 	type dropLabel struct {
 		inWorkspace
-		Label string `json:"label" jsonschema:"name/ID"`
+		Label string `json:"label"`
 	}
 	add(t, "delete_label", deletes, "Delete label everywhere (one: detach_label_from_task).",
 		func(ctx context.Context, c *call, in dropLabel) (any, error) {

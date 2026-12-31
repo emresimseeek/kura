@@ -130,7 +130,7 @@ func (t *toolset) releases() {
 
 	type get struct {
 		inProject
-		Release string `json:"release" jsonschema:"name/ID"`
+		Release string `json:"release"`
 		Draft   bool   `json:"draft_notes,omitempty" jsonschema:"draft notes from finished tasks"`
 	}
 	add(t, "get_release", reads, "Read a release with notes, tasks and code.",

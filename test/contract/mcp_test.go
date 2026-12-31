@@ -293,6 +293,10 @@ func (w *world) everyTool(t *testing.T, way string) {
 	same(t, "usage valid_from_version", str(m.use(t, "get_usage_report", obj{"project": key}), "valid_from_version"), "2.5.4")
 	m.refused(t, "invalid", "get_usage_report", obj{"project": key, "since": "2026-12-30", "until": "2026-12-29"})
 
+	// Import from Jira. TestJiraImportLifecycleContract covers what it does with one.
+	m.use(t, "jira_import", obj{"do": "progress"})
+	m.refused(t, "invalid", "jira_import", obj{"do": "report"})
+
 	// Releases.
 	m.use(t, "save_release", obj{"project": key, "name": "1.0", "add_tasks": []string{ref}})
 	same(t, "releases", pluck(objects(m.use(t, "list_releases", obj{"project": key})["releases"]), "name"), []string{"1.0"})
@@ -432,6 +436,7 @@ func TestToolsAccess(t *testing.T) {
 			m.use(t, "get_task", ref)
 			m.refused(t, "forbidden", "update_task", change)
 			m.refused(t, "forbidden", "create_task_comment", with(ref, obj{"body": "x"}))
+			m.refused(t, "forbidden", "jira_import", obj{"do": "progress", "workspace": w.ws})
 		} else {
 			m.use(t, "get_task", ref)
 			m.use(t, "update_task", change)
