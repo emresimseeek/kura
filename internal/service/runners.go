@@ -823,18 +823,19 @@ type RunnerJobAgent struct {
 }
 
 type RunnerJobRepo struct {
-	Name            string   `json:"name"`
-	CloneURL        string   `json:"clone_url"`
-	DefaultBranch   string   `json:"default_branch"`
-	BaseBranch      string   `json:"base_branch,omitempty"`
-	Branch          string   `json:"branch"`
-	ReviewBranch    string   `json:"review_branch,omitempty"`
-	ReviewPRNumber  int64    `json:"review_pr_number,omitempty"`
-	ReviewHeadSHA   string   `json:"review_head_sha,omitempty"`
-	MergeDefault    bool     `json:"merge_default"`
-	Private         *bool    `json:"private,omitempty"`
-	ExpectNewBranch bool     `json:"expect_new_branch,omitempty"`
-	PushedHeadSHAs  []string `json:"pushed_head_shas,omitempty"`
+	Name            string             `json:"name"`
+	CloneURL        string             `json:"clone_url"`
+	DefaultBranch   string             `json:"default_branch"`
+	BaseBranch      string             `json:"base_branch,omitempty"`
+	Branch          string             `json:"branch"`
+	ReviewBranch    string             `json:"review_branch,omitempty"`
+	ReviewPRNumber  int64              `json:"review_pr_number,omitempty"`
+	ReviewHeadSHA   string             `json:"review_head_sha,omitempty"`
+	MergeDefault    bool               `json:"merge_default"`
+	Private         *bool              `json:"private,omitempty"`
+	ExpectNewBranch bool               `json:"expect_new_branch,omitempty"`
+	PushedHeadSHAs  []string           `json:"pushed_head_shas,omitempty"`
+	SquashBases     []RunnerSquashBase `json:"squash_bases,omitempty"`
 }
 
 type reviewPullTarget struct {
@@ -4281,6 +4282,16 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 					} else if j.BaseBranch != "" && j.BasePRNumber != nil {
 						repo.BaseBranch = j.BaseBranch
 					}
+					if !readOnly && j.Reason != jobReasonMerge {
+						var preferPR int64
+						if j.BasePRNumber != nil {
+							preferPR = *j.BasePRNumber
+						}
+						repo.SquashBases, err = loadSquashBaseCandidates(ctx, q, chosenRepoID, preferPR)
+						if err != nil {
+							return err
+						}
+					}
 				}
 			}
 			// Lost answer: same job, same attempt, revoke old key and mint a new one.
@@ -4506,6 +4517,7 @@ func (s *Service) handoffJobWith(ctx context.Context, ra RunnerActor, seq, now i
 				projectRights = rightsLocal
 				if repo != nil {
 					repo.MergeDefault = false
+					repo.SquashBases = nil
 				}
 			}
 			internet := p.AgentsInternet

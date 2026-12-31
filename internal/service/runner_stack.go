@@ -12,9 +12,60 @@ import (
 )
 
 const (
-	maxStackDepth = 3
-	maxStackTries = 3
+	maxStackDepth           = 3
+	maxStackTries           = 3
+	maxSquashBaseCandidates = 100
 )
+
+// RunnerSquashBase identifies a pull request that Kura merged as one squash commit.
+// HeadSHA is the exact PR head that was squashed; SquashSHA is the single squash commit on the base branch.
+type RunnerSquashBase struct {
+	PRNumber  int64  `json:"pr_number,omitempty"`
+	HeadSHA   string `json:"head_sha"`
+	SquashSHA string `json:"squash_sha"`
+}
+
+// loadSquashBaseCandidates returns squash-merged PRs whose exact squashed head
+// and squash commit SHA were recorded by Kura. When preferPR > 0, that PR is ordered first.
+func loadSquashBaseCandidates(ctx context.Context, q *store.Q, repoID string, preferPR int64) ([]RunnerSquashBase, error) {
+	if repoID == "" {
+		return nil, nil
+	}
+	var rows []struct {
+		PRNumber  int64  `db:"pr_number"`
+		HeadSHA   string `db:"merged_head_sha"`
+		SquashSHA string `db:"merge_commit_sha"`
+	}
+	err := q.Select(ctx, &rows, `SELECT ap.pr_number, apm.merged_head_sha, apm.merge_commit_sha
+		FROM agent_pulls ap
+		JOIN agent_pull_merges apm ON apm.repo_id = ap.repo_id AND apm.pr_number = ap.pr_number
+		WHERE ap.repo_id = ? AND ap.merged_by_rule <> '' AND apm.merge_method = 'squash'
+			AND apm.merged_head_sha <> '' AND apm.merge_commit_sha <> ''
+		ORDER BY CASE WHEN ap.pr_number = ? THEN 0 ELSE 1 END,
+			COALESCE((SELECT gc.merged_at FROM git_changes gc WHERE gc.repo_id = ap.repo_id AND gc.number = ap.pr_number), ap.created_at) DESC,
+			ap.pr_number DESC
+		LIMIT ?`, repoID, preferPR, maxSquashBaseCandidates)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	out := make([]RunnerSquashBase, 0, len(rows))
+	for _, r := range rows {
+		head := strings.ToLower(strings.TrimSpace(r.HeadSHA))
+		squash := strings.ToLower(strings.TrimSpace(r.SquashSHA))
+		if !github.CommitID.MatchString(head) || !github.CommitID.MatchString(squash) {
+			continue
+		}
+		out = append(out, RunnerSquashBase{
+			PRNumber:  r.PRNumber,
+			HeadSHA:   head,
+			SquashSHA: squash,
+		})
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
 
 type stackBase struct {
 	RepoID   string
@@ -461,7 +512,7 @@ func (s *Service) handleStackTransitions(ctx context.Context, v *gitVisit) error
 				if landed, err := pullLanded(ctx, q, v.repo.ID, r.BasePRNumber, v.repo.branch()); err != nil || !landed {
 					return err
 				}
-				_, err = s.queueStackAction(ctx, q, p, is, v.repo, r.PRNumber, r.Branch, "retarget", v.repo.branch(), r.HeadSHA, defaultHead, r.BaseHeadSHA, r.AgentID, true)
+				_, err = s.queueStackAction(ctx, q, p, is, v.repo, r.PRNumber, r.Branch, "retarget", v.repo.branch(), r.HeadSHA, defaultHead, "", r.AgentID, true)
 				return err
 
 			case github.Closed:
