@@ -1,5 +1,6 @@
 // Command sim runs a simulated agent team against the real internal/service on
-// SQLite with githubtest as GitHub and a deterministic clock, ID stream, and PRNG.
+// SQLite or PostgreSQL with githubtest as GitHub and a deterministic clock, ID
+// stream, and PRNG.
 //
 //	go run ./test/sim -seed 1
 //	go run ./test/sim -for 30s
@@ -23,10 +24,12 @@ type options struct {
 	steps      int
 	issues     int
 	workers    int
+	dialect    string
 	mergeMode  string
 	followMode string
 	eventsPath string
 	outPath    string
+	shrink     bool
 	dump       bool
 	verbose    bool
 }
@@ -40,10 +43,12 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	fs.IntVar(&o.steps, "steps", 100, "events per seed run")
 	fs.IntVar(&o.issues, "issues", 3, "number of issues in the simulated project")
 	fs.IntVar(&o.workers, "workers", 2, "number of worker agents besides the lead")
+	fs.StringVar(&o.dialect, "db", dialectSQLite, "database dialect: sqlite or postgres (postgres reads KURA_TEST_POSTGRES_URL)")
 	fs.StringVar(&o.mergeMode, "merge", "", "merge mode override: top_agent or auto (empty picks from seed)")
 	fs.StringVar(&o.followMode, "follow", "", "follow mode override: never or always (empty picks from seed)")
 	fs.StringVar(&o.eventsPath, "events", "", "replay a Scenario JSON file instead of generating from -seed (- for stdin)")
-	fs.StringVar(&o.outPath, "out", "", "write the executed Scenario JSON to a file (- for stdout)")
+	fs.StringVar(&o.outPath, "out", "", "write the executed (or shortened on failure) Scenario JSON to a file (- for stdout)")
+	fs.BoolVar(&o.shrink, "shrink", true, "shorten failing scenarios to the fewest events")
 	fs.BoolVar(&o.dump, "dump", false, "print final database hashes")
 	fs.BoolVar(&o.verbose, "v", false, "print every executed step")
 	if err := fs.Parse(args); err != nil {
@@ -54,6 +59,9 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	}
 	if o.steps < 1 || o.issues < 1 || o.workers < 1 {
 		return o, fmt.Errorf("invalid flags: require -steps>=1, -issues>=1, -workers>=1")
+	}
+	if o.dialect != dialectSQLite && o.dialect != dialectPostgres {
+		return o, fmt.Errorf("-db must be sqlite or postgres")
 	}
 	if o.mergeMode != "" && o.mergeMode != "top_agent" && o.mergeMode != "auto" {
 		return o, fmt.Errorf("-merge must be top_agent or auto")
@@ -68,27 +76,63 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 }
 
 func main() {
+	os.Exit(runMain(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func runMain(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	o, err := parseOptions(os.Args[1:], os.Stderr)
+	defer cleanupPGTemplate()
+	o, err := parseOptions(args, stderr)
 	if err == nil {
-		err = runCLI(ctx, o, os.Stdout)
+		err = runCLI(ctx, o, stdout)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "sim:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "sim:", err)
+		return 1
 	}
+	return 0
 }
 
 func runCLI(ctx context.Context, o options, out io.Writer) error {
+	handleFailure := func(res RunResult) error {
+		printRun(out, res, o.dump, o.verbose)
+		finalRes := res
+		if o.shrink && res.Violation != nil {
+			shrunk, attempts, err := Shrink(ctx, res.Scenario, res, res.Violation.Rule, RunScenario)
+			if err != nil {
+				return fmt.Errorf("shrink failed: %w (original: %s)", err, res.Violation)
+			}
+			finalRes = shrunk
+			fmt.Fprintf(out, "shortened %d -> %d events (%d attempts)\n", len(res.Scenario.Events), len(shrunk.Scenario.Events), attempts)
+			fmt.Fprintf(out, "shortened violation: %s\n", shrunk.Violation)
+			fmt.Fprintln(out, FormatGoTest(shrunk.Scenario, shrunk.Violation))
+		}
+		if o.outPath != "" {
+			if err := SaveScenario(o.outPath, finalRes.Scenario); err != nil {
+				return err
+			}
+		}
+		if o.eventsPath == "" {
+			fmt.Fprintf(out, "replay: %s\n", replayCommand(res.Scenario.Config))
+		}
+		return finalRes.Violation
+	}
+
 	if o.eventsPath != "" {
 		sc, err := LoadScenario(o.eventsPath)
 		if err != nil {
 			return err
 		}
+		if o.dialect != dialectSQLite || sc.Config.Dialect == "" {
+			sc.Config.Dialect = o.dialect
+		}
 		res, err := RunScenario(ctx, sc)
 		if err != nil {
 			return err
+		}
+		if res.Violation != nil {
+			return handleFailure(res)
 		}
 		printRun(out, res, o.dump, o.verbose)
 		if o.outPath != "" {
@@ -96,15 +140,13 @@ func runCLI(ctx context.Context, o options, out io.Writer) error {
 				return err
 			}
 		}
-		if res.Violation != nil {
-			return res.Violation
-		}
 		return nil
 	}
 
 	if o.duration <= 0 {
 		cfg := Config{
 			Seed:       o.seed,
+			Dialect:    o.dialect,
 			MergeMode:  o.mergeMode,
 			FollowMode: o.followMode,
 			Issues:     o.issues,
@@ -115,14 +157,14 @@ func runCLI(ctx context.Context, o options, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if res.Violation != nil {
+			return handleFailure(res)
+		}
 		printRun(out, res, o.dump, o.verbose)
 		if o.outPath != "" {
 			if err := SaveScenario(o.outPath, res.Scenario); err != nil {
 				return err
 			}
-		}
-		if res.Violation != nil {
-			return res.Violation
 		}
 		return nil
 	}
@@ -138,6 +180,7 @@ func runCLI(ctx context.Context, o options, out io.Writer) error {
 		}
 		cfg := Config{
 			Seed:       seed,
+			Dialect:    o.dialect,
 			MergeMode:  o.mergeMode,
 			FollowMode: o.followMode,
 			Issues:     o.issues,
@@ -152,12 +195,7 @@ func runCLI(ctx context.Context, o options, out io.Writer) error {
 		totalEvents += res.EventsRun
 		totalMerges += res.Merges
 		if res.Violation != nil {
-			printRun(out, res, o.dump, o.verbose)
-			if o.outPath != "" {
-				_ = SaveScenario(o.outPath, res.Scenario)
-			}
-			fmt.Fprintf(out, "replay: %s\n", replayCommand(res.Scenario.Config))
-			return fmt.Errorf("seed %d failed: %w", seed, res.Violation)
+			return fmt.Errorf("seed %d failed: %w", seed, handleFailure(res))
 		}
 	}
 	elapsed := time.Since(start)
@@ -171,8 +209,12 @@ func runCLI(ctx context.Context, o options, out io.Writer) error {
 }
 
 func replayCommand(cfg Config) string {
-	return fmt.Sprintf("go run ./test/sim -seed %d -steps %d -issues %d -workers %d -merge %s -follow %s",
+	cmd := fmt.Sprintf("go run ./test/sim -seed %d -steps %d -issues %d -workers %d -merge %s -follow %s",
 		cfg.Seed, cfg.Steps, cfg.Issues, cfg.Workers, cfg.MergeMode, cfg.FollowMode)
+	if cfg.Dialect == dialectPostgres {
+		cmd += " -db postgres"
+	}
+	return cmd
 }
 
 func printRun(out io.Writer, res RunResult, dump, verbose bool) {

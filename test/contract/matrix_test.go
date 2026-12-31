@@ -783,6 +783,21 @@ var cases = map[string]func(x *env) request{
 	"GET /imports/{id}/notes": func(x *env) request {
 		return get("/imports/" + unknownID + "/notes")
 	},
+	"POST /imports/{id}/start": func(x *env) request {
+		return request{path: "/imports/" + unknownID + "/start", body: obj{}}
+	},
+	"POST /imports/{id}/stop": func(x *env) request {
+		return request{path: "/imports/" + unknownID + "/stop", body: obj{}}
+	},
+	"POST /imports/{id}/resume": func(x *env) request {
+		return request{path: "/imports/" + unknownID + "/resume", body: obj{}}
+	},
+	"DELETE /imports/{id}": func(x *env) request {
+		return request{path: "/imports/" + unknownID}
+	},
+	"GET /imports/{id}/report": func(x *env) request {
+		return get("/imports/" + unknownID + "/report")
+	},
 
 	"GET /admin/overview": func(x *env) request { return get("/admin/overview") },
 	"GET /admin/users":    func(x *env) request { return get("/admin/users") },

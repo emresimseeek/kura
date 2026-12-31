@@ -13,20 +13,37 @@ const (
 )
 
 var (
-	issueLink   = regexp.MustCompile(`^/(?:w/[^/]+/issue|i)/([A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8})/?$`)
-	projectLink = regexp.MustCompile(`^/w/[^/]+/p/([A-Z][A-Z0-9]{1,9})(/wiki/[^/]+)?(?:/.*)?$`)
-	plainPath   = regexp.MustCompile(`^[A-Za-z0-9/_-]{1,300}$`)
-	pageLink    = regexp.MustCompile(`^/(?:w/[^/]+/wiki|p)/[^/]+/?$`)
+	issueLink          = regexp.MustCompile(`^/(?:w/[^/]+/issue|i)/([A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8})/?$`)
+	projectLink        = regexp.MustCompile(`^/w/[^/]+/p/([A-Z][A-Z0-9]{1,9})(/wiki/[^/]+)?(?:/.*)?$`)
+	publicReleasesLink = regexp.MustCompile(`^/public/[^/]+/releases(?:/[^/]+)?/?$`)
+	plainPath          = regexp.MustCompile(`^[A-Za-z0-9/_-]{1,300}$`)
+	pageLink           = regexp.MustCompile(`^/(?:w/[^/]+/wiki|p)/[^/]+/?$`)
 )
+
+func isPublicReleaseNotesPath(path string) bool {
+	if publicReleasesLink.MatchString(path) {
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, prefix+"/public/projects/")
+	if !ok {
+		return false
+	}
+	_, after, ok := strings.Cut(rest, "/")
+	return ok && (after == "releases" || strings.HasPrefix(after, "releases/"))
+}
 
 // linkCard returns the tags from which chats draw a preview of a link. Whoever
 // draws it is not signed in, so the card says only what the address says itself:
 // it neither looks into the database nor tells whether the issue or page exists.
 func linkCard(baseURL, path string) string {
-	title, about := "Kura", "An issue tracker and wiki that people and agents work in together."
+	title, about, robots := "Kura", "An issue tracker and wiki that people and agents work in together.", ""
 	const signIn = "Sign in to Kura to open it."
 	if m := issueLink.FindStringSubmatch(path); m != nil {
 		title, about = m[1]+" · Kura", "Issue. "+signIn
+	} else if publicReleasesLink.MatchString(path) {
+		title, about = "Release notes · Kura", "Release notes on Kura."
+		robots = `
+    <meta name="robots" content="noindex" />`
 	} else if m := projectLink.FindStringSubmatch(path); m != nil {
 		title, about = m[1]+" · Kura", "Project. "+signIn
 		if m[2] != "" {
@@ -42,7 +59,7 @@ func linkCard(baseURL, path string) string {
     <meta property="og:url" content="` + html.EscapeString(base+path) + `" />`
 	}
 	// Only letters, digits and a hyphen of the path get here, so title and about need no escaping.
-	return `<meta name="description" content="` + about + `" />
+	return `<meta name="description" content="` + about + `" />` + robots + `
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Kura" />` + address + `
     <meta property="og:title" content="` + title + `" />
