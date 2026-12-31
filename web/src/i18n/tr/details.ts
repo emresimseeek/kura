@@ -979,6 +979,8 @@ export const details: Record<string, string> = {
     "{x} hesabı bu çalışma alanının etkin bir üyesi değil. Önce davet et veya etkinleştir ya da adı metin olarak tutmak için user_id alanını boş bırak",
   "A workspace viewer cannot be added as a project member for assignments. Change their workspace role to member first, or leave add_to_project false":
     "Çalışma alanı görüntüleyicisi atamalar için proje üyesi olarak eklenemez. Önce rolünü member yap ya da add_to_project değerini false bırak",
+  "The key must be 2 to 10 letters and digits and start with a letter":
+    "Anahtar harfle başlayan 2 ile 10 harf ve rakamdan oluşmalı",
 };
 
 /** Built-in field names used in standard_unmet messages (internal/service/standards.go). */

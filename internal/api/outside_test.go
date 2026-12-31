@@ -612,6 +612,11 @@ func TestConfinedJobEveryEndpoint(t *testing.T) {
 		"GET /imports/{id}":                             refuse("outside_scope"),
 		"PATCH /imports/{id}/mapping":                   refuse("outside_scope"),
 		"GET /imports/{id}/notes":                       refuse("outside_scope"),
+		"POST /imports/{id}/start":                      refuse("outside_scope"),
+		"POST /imports/{id}/stop":                       refuse("outside_scope"),
+		"POST /imports/{id}/resume":                     refuse("outside_scope"),
+		"DELETE /imports/{id}":                          refuse("outside_scope"),
+		"GET /imports/{id}/report":                      refuse("outside_scope"),
 
 		// Projects, statuses, types, fields, transitions, standards, leak allows, error sources, env, builds.
 		"GET /workspaces/{id}/projects":                       allowRule,

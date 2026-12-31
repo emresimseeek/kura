@@ -24,6 +24,11 @@ func TestJiraImportContract(t *testing.T) {
 		{"GET", "/imports/" + unknownID, nil},
 		{"PATCH", "/imports/" + unknownID + "/mapping", obj{"target_key": "OPS"}},
 		{"GET", "/imports/" + unknownID + "/notes", nil},
+		{"POST", "/imports/" + unknownID + "/start", obj{}},
+		{"POST", "/imports/" + unknownID + "/stop", obj{}},
+		{"POST", "/imports/" + unknownID + "/resume", obj{}},
+		{"DELETE", "/imports/" + unknownID, nil},
+		{"GET", "/imports/" + unknownID + "/report", nil},
 	} {
 		nobody.send(t, r.method, r.path, r.body).refused(t, 401, "unauthenticated")
 		if r.path != wsConn {
